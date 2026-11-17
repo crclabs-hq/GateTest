@@ -23,6 +23,10 @@
 
 'use strict';
 
+const {
+  identifierSegments, isSecretIdentifier, isWholeMarker, isProseWord, looksSecret, secretKeyHeadAt, cutBeforeNextSecretKey, redactKeyedValues,
+} = require('./feedback-redact-keyed');
+
 const MAX_TEXT_LEN = 1000;
 const MAX_RAW_TEXT_LEN = 4000;
 const MAX_SURFACE_LEN = 40;
@@ -61,7 +65,8 @@ const VENDOR_TOKEN_RES = [
 ];
 // A vendor match ends at its own character class; the token it starts runs on to the next
 // whitespace, quote or bracket (`sk_live_abc!Rest`, `ghp_x.more`), so that tail goes with it.
-// Sentence punctuation at the very end of the token stays.
+// Sentence punctuation at the very end of the token stays, and the tail stops before a secret key's
+// head glued on after it (`Bearer abcdefghijklmnop:SECRET=x`), which the keyed pass then reads.
 const TOKEN_TAIL_RE = /[^\s"'`<>()[\]{},;]*/y;
 function redactVendorTokens(input) {
   let s = input;
@@ -73,24 +78,25 @@ function redactVendorTokens(input) {
       TOKEN_TAIL_RE.lastIndex = m.index + m[0].length;
       const tail = TOKEN_TAIL_RE.exec(s)[0].replace(/[.!?:]+$/, '');
       out += s.slice(cursor, m.index) + '[redacted]';
-      cursor = m.index + m[0].length + tail.length;
+      // A cut inside the match itself is a key head after `Bearer ` (`Bearer token.x:y`): it is left too.
+      const cut = cutBeforeNextSecretKey(s, m.index, m[0].length + tail.length);
+      cursor = m.index + (cut > 0 ? cut : m[0].length);
     }
     s = out + s.slice(cursor);
   }
   return s;
 }
-// A value that is only a redaction marker (quoted, or with trailing punctuation) was handled
-// by an earlier pass. One that starts with a marker and goes on still holds secret text.
-const WHOLE_MARKER_RE = /^["'`]?\[redacted[^\]]*\]["'`]?[.,;:!?)]*$/;
-function isWholeMarker(v) {
-  return WHOLE_MARKER_RE.test(v);
-}
 // `Bearer <value>` of any length, except where the next word is ordinary prose
 // ("the Bearer token header").
 const BEARER_ANY_RE = /\bBearer\s+([A-Za-z0-9._~+/=-]+)/g;
 const BEARER_PROSE = new Set(['token', 'tokens', 'auth', 'authentication', 'authorization', 'scheme', 'header', 'headers', 'is', 'in', 'the', 'a', 'an', 'and', 'or', 'of', 'for', 'with', 'not', 'to', 'on', 'as', 'are', 'was', 'missing', 'invalid', 'required']);
+// `Bearer password="x"`, `Bearer token: x`: the word is a secret key's head, so the keyed pass reads
+// its value; redacting the head alone would leave the value with no key in front of it.
 function redactBearer(s) {
-  return s.replace(BEARER_ANY_RE, (m, v) => (BEARER_PROSE.has(v.toLowerCase()) ? m : '[redacted]'));
+  return s.replace(BEARER_ANY_RE, (m, v, at) => {
+    if (BEARER_PROSE.has(v.toLowerCase())) return m;
+    return secretKeyHeadAt(s, at + m.length - v.length) === v.split('=')[0] ? m : '[redacted]';
+  });
 }
 // user:pass@host inside a URL (user may be empty: redis://:pw@host; a
 // password may itself contain '@', so it runs to the last '@' before a '/').
@@ -251,274 +257,11 @@ function redactCardData(raw) {
 }
 
 
-// ---- Identifier-keyed values (segments, not substrings: Doctrine 5) ------
-// An identifier is split into lower-case segments on any non-alphanumeric
-// character and on camelCase boundaries; it is secret-bearing when ONE segment
-// is a credential word. `DB_PASSWORD`, `clientSecret`, `x-api-key`,
-// `STRIPE_WEBHOOK` match; `monkey`, `passenger`, `author`, `passed` do not.
-// `key` on its own counts, so `sort_key = 3` is over-redacted on purpose: text
-// bound for a public issue may lose a character it did not need to lose, never
-// leak one.
-const SECRET_SEGMENTS = new Set([
-  'pass', 'passwd', 'password', 'passphrase', 'pwd', 'pw', 'secret', 'secrets', 'token', 'tokens',
-  'apikey', 'key', 'keys', 'credential', 'credentials', 'auth', 'authorization', 'authorisation',
-  'bearer', 'webhook', 'private', 'sig', 'signature',
-  'session', 'sessionid', 'sid', 'csrf', 'xsrf', 'otp', 'pin', 'jwt', 'pat', 'cookie',
-]);
-// Words that are ordinary English as often as they are credentials. Alone, followed by ": ",
-// they need a secret-looking value ("key: sort order wrong" is prose).
-const WEAK_SEGMENTS = new Set(['key', 'keys', 'auth', 'session', 'sid', 'pin', 'pat', 'cookie', 'private', 'bearer', 'webhook', 'sig', 'signature', 'secrets', 'tokens', 'credentials']);
-
-function identifierSegments(name) {
-  return name
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .toLowerCase()
-    .split(/[^a-z0-9]+/);
-}
-
-function isSecretIdentifier(name) {
-  return identifierSegments(name).some((seg) => SECRET_SEGMENTS.has(seg));
-}
-
-// `identifier`, then either an assignment separator (optional closing quote
-// of the key, `=`, `==`, `:`, `=>`, a percent-encoded `=` or `:`) or whitespace
-// followed by a quote (the descriptive form `password "value"`). Only the key
-// and separator are matched; the value is read by a sticky regex so a
-// non-secret key never swallows a secret one inside its value
-// (`next=password=x`). The lookbehind confines attempts to identifier starts,
-// so the scan stays linear.
-const KEYED_HEAD_RE = /(?<![\w.-])([A-Za-z_][\w.-]*)(?:(?:["'`]|&quot;|&#39;)?\s*(?:=>|={1,3}|:|%3[Dd]|%3[Aa])\s*|(\s+)(?=["'`]))/g;
-// A quoted value, or a bare run; a quote inside a bare run belongs to the value only when a
-// non-space follows it (`ab'cd`), so a closing backtick or quote after the value is left alone.
-// A leading `Bearer `/`Basic `/`Token ` scheme word (the value may start on the next line) is part of the value.
-const KEYED_VALUE_RE = /(?:(?:Bearer|Basic|Token)\s+)?(?:"[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^\s"'`])(?:[^\s"'`]|["'`](?=\S)|"[^"\n]*"|'[^'\n]*'|`[^`\n]*`)*/iy;
-const QUOTED_VALUE_RE = /(?:"[^"\n]+"?|'[^'\n]+'?|`[^`\n]+`?)/y;
-const REST_OF_LINE_RE = /[^\n]*/y;
-const BLOCK_SCALAR_RE = /(?:[ \t]*\n[ \t]+[^\n]*)+/y;
-// Code, not data, and only these: the JSX attribute `key={expr}`, and a call or index on an
-// identifier that repeats the key's own stem whose brackets hold nothing, a short lower-case
-// identifier or the stem (`token = tokens[i]`, `session = getSession()`). Everything else
-// under a secret key is redacted, a declaration (`const password = ...`) included.
-const JSX_VALUE_RE = /^\{[^{}\s]*\}[>/]*$/;
-// A right side rooted in a known code root and identifiers all the way: `process.env.X`, `req.body.x`, `this.x`.
-const ROOTED_PATH_RE = /^(?:process\.env|req\.body|req\.query|req\.params|request|os\.environ|env|config|settings|this|self|options|opts|args|params|props)(?:\.[A-Za-z_$][\w$]*)+[;,)]*$/;
-const CALL_HEAD_RE = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)(?=[[(])/;
-const CALL_GROUP_RE = /\[([^[\]\s]*)\]|\(([^()\s]*)\)|\.[A-Za-z_$][\w$]*/y;
-const LITERAL_VALUES = new Set(['true', 'false', 'none', 'null', 'nil', 'undefined', 'nan', 'include', 'omit', 'same-origin', 'string', 'number', 'boolean', 'any', 'unknown', 'object', 'void', 'never', 'str', 'int', 'bool', 'float', 'bytes']);
-// A value that stands for a value: dots, an ellipsis, <token>, a run of three or more x, ***, REDACTED.
-const PLACEHOLDER_RE = /^(?:\$\{[A-Za-z_]\w*\}|\$[A-Z_][A-Z0-9_]*|[{[(]|\.{2,}|…+|<(?:redacted|token|secret|password|key|value|string|api[_-]?key|your[-_][a-z_-]+)>|[xX]{3,}|\*+|REDACTED|redacted|\[redacted[^\]]*\])$/;
-function isPlaceholder(v) {
-  return PLACEHOLDER_RE.test(v.replace(/^(?:Bearer|Basic|Token)\s+/i, '').replace(/^["'`]+|["'`,;)]+$/g, ''));
-}
-const SOURCE_EXT = new Set(['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'json', 'py', 'rb', 'go', 'java', 'kt', 'rs', 'c', 'h', 'cc', 'cpp', 'cs', 'php', 'md', 'yml', 'yaml', 'toml', 'env', 'txt', 'sh', 'html', 'css', 'vue', 'svelte', 'tf', 'sql', 'xml', 'ini', 'cfg', 'conf', 'lock', 'swift', 'scala', 'ex', 'exs', 'dart', 'pem', 'key']);
-// Ordinary words that follow "is" or a colon in a sentence about a credential.
-const PROSE_WORDS = new Set([
-  'required', 'missing', 'invalid', 'wrong', 'incorrect', 'empty', 'set', 'not', 'too', 'weak', 'expired', 'valid', 'hashed', 'stored',
-  'the', 'a', 'an', 'unset', 'optional', 'used', 'sent', 'correct', 'in', 'on', 'also', 'still', 'being', 'always', 'never', 'only',
-  'shown', 'visible', 'hidden', 'logged', 'blank', 'null', 'undefined', 'none', 'this', 'that', 'my', 'your', 'our', 'it', 'stale', 'ok',
-]);
-
-// Rule ids are `module:rule`; the `module` part is a name the engine's generated manifest lists
-// (camelCase there, kebab in ids), or a hyphenated prefix of one (`cookie-sec` for cookieSecurity).
-// Identity, not shape: `db-password:letmein` is a credential, `auth-bypass:idor-shadow` is a rule.
-const kebab = (n) => n.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
-const MODULE_NAMES = (() => {
-  try { return Object.keys(require('../../../src/core/module-manifest.js')).map(kebab); } catch { return []; }
-})();
-function isModuleName(left) {
-  return MODULE_NAMES.includes(left) || (left.length >= 6 && left.includes('-') && MODULE_NAMES.some((n) => n.startsWith(left)));
-}
-function isRuleIdKey(s, at, name, head) {
-  if (head.endsWith(':') && isModuleName(name)) return true;
-  if (s[at - 1] !== ':') return false;
-  const left = /([a-z][a-z0-9-]*)$/.exec(s.slice(Math.max(0, at - 60), at - 1));
-  return Boolean(left) && isModuleName(left[1]);
-}
-
-/** A stop word suppresses only when it is the whole value; trailing !?. still counts as whole. */
-function isProseWord(v) {
-  return PROSE_WORDS.has(v.toLowerCase().replace(/[!?.]+$/, ''));
-}
-
-// Does one token look like key material rather than a word? Strong: a digit, an inner capital, or a
-// symbol. Weak: 12+ plain characters, and then only when no lowercase prose word follows it.
-// Three characters or fewer, or no letter or digit at all, is never a secret here.
-const SYMBOL_RE = /[^A-Za-z0-9\s.,;:!?()'"[\]{}]/;
-function looksSecret(value, strongOnly, followedByProse) {
-  const v = value.replace(/[.!?,;:]+$/, '');
-  if (v.length < 3 || !/[A-Za-z0-9]/.test(v) || v.startsWith('-') || isPlaceholder(v)) return false;
-  if (/\d/.test(v) || /[a-z][A-Z]/.test(v) || SYMBOL_RE.test(v)) return true;
-  return !strongOnly && v.length >= 12 && !followedByProse;
-}
-const LOWER_WORD_NEXT_RE = /^[ \t]+[a-z]+(?![\w-])/;
-
-function isFileLine(name, head, s, end) {
-  const dot = name.lastIndexOf('.');
-  if (dot < 0 || !head.endsWith(':')) return false;
-  if (!SOURCE_EXT.has(name.slice(dot + 1).toLowerCase())) return false;
-  return /^\d+(?![\w-])/.test(s.slice(end, end + 12));
-}
-
-function isCookieHeader(name, s, at, head) {
-  if (!/^(?:Set-)?cookie$/i.test(name) || !head.endsWith(':') && !/:\s+$/.test(head)) return false;
-  return /^[CS]/.test(name) || at === 0 || s[at - 1] === '\n';
-}
-
-const COOKIE_ATTR_RE = /^(?:httponly|secure|samesite|path|domain|max-age|expires|priority|partitioned)\b/i;
-/** A Cookie / Set-Cookie header value, pair by pair: values go, attribute names and placeholders stay. */
-function redactCookiePairs(rest) {
-  return rest.split(';').map((part) => {
-    const lead = /^\s*/.exec(part)[0];
-    const body = part.slice(lead.length);
-    if (!body || COOKIE_ATTR_RE.test(body)) return part;
-    const eq = body.indexOf('=');
-    const value = eq < 0 ? body : body.slice(eq + 1);
-    if (!value.trim() || isPlaceholder(value.trim())) return part;
-    return lead + (eq < 0 ? '' : body.slice(0, eq + 1)) + '[redacted]';
-  }).join(';');
-}
-
-function isQuietCode(name, head, value) {
-  if (JSX_VALUE_RE.test(value)) return name === 'key' && head === 'key=';
-  if (ROOTED_PATH_RE.test(value)) return true;
-  const call = CALL_HEAD_RE.exec(value);
-  if (!call) return false;
-  const stem = call[1].toLowerCase();
-  const stems = identifierSegments(name).filter((seg) => SECRET_SEGMENTS.has(seg));
-  if (!stems.some((seg) => stem.includes(seg))) return false;
-  let at = call[1].length;
-  for (;;) {
-    CALL_GROUP_RE.lastIndex = at;
-    const g = CALL_GROUP_RE.exec(value);
-    if (!g) break;
-    const inner = g[1] !== undefined ? g[1] : g[2];
-    if (inner && !/^(?:[A-Za-z]|idx|key|id|name)$/.test(inner)) return false;
-    at += g[0].length;
-  }
-  return /^[;,)]*$/.test(value.slice(at));
-}
-
-/** `-e "DB_SECRET=Zq9 xTr4m"`: the key sits just inside an opening quote, so the value runs to the closing one. */
-function openQuoteValue(s, at, name, end, value) {
-  const q = s[at - 1];
-  if (q !== '"' && q !== "'" || s[at + name.length] === q) return value;
-  const close = s.indexOf(q, end);
-  const nl = s.indexOf('\n', end);
-  return close >= end && (nl < 0 || close < nl) ? s.slice(end, close) : value;
-}
-
-/** True when the keyed match is a sentence or other prose, so the value is left alone. */
-function isQuietProse(name, head, value, after) {
-  if (/^["'`]/.test(value)) return false;
-  const bare = value.replace(/[`'".,;:)]+$/, '');
-  if (LITERAL_VALUES.has(bare.toLowerCase())) return true;
-  if (!/:\s/.test(head.slice(-4)) && !/:\s+$/.test(head)) return false;
-  if (isProseWord(value)) return true;
-  const segs = identifierSegments(name);
-  return segs.length === 1 && WEAK_SEGMENTS.has(segs[0]) && !looksSecret(value, false, LOWER_WORD_NEXT_RE.test(after));
-}
-
-/** A key that is a standard HTTP header or fetch option name, not a credential: Access-Control-Allow-Credentials. */
-const ACCESS_CONTROL_RE = /^access-control-(?:allow-(?:origin|credentials|headers|methods)|expose-headers|max-age|request-(?:headers|method))$/i;
-// Two names from GitHub's OIDC that read as credentials and are not, each with the exact values
-// it takes. The value is the word alone, or the word and the closing backtick of a Markdown code span
-// followed by punctuation, whitespace or the end (the value reader runs on from that backtick into the
-// next span, which is separate prose and is still scanned). Text joined on right after the backtick
-// is part of the value and is redacted, as is any other value under these keys.
-//   `id-token: write`  an Actions `permissions:` scope (read | write | none), not a token value
-//   `token.actions.githubusercontent.com:sub`  a claim on that issuer, named in trust policies
-const ACTIONS_PERMISSION_RE = /^(?:read|write|none)(?:$|`[.,;:!?)]*$|`\s)/;
-const ACTIONS_OIDC_CLAIM_RE = /^(?:sub|aud|iss|repository|repository_owner|repository_id|ref|ref_type|environment|job_workflow_ref|workflow_ref|actor)(?:$|`[.,;:!?)]*$|`\s)/;
-function isStandardName(name, value) {
-  if (/^id-token$/i.test(name)) return ACTIONS_PERMISSION_RE.test(value);
-  if (name === 'token.actions.githubusercontent.com') return ACTIONS_OIDC_CLAIM_RE.test(value);
-  if (!ACCESS_CONTROL_RE.test(name)) return false;
-  return !/credentials$/i.test(name) || /^(?:true|false)$/.test(value);
-}
-
-const TYPED_SEP_RE = /[ \t]*={1,3}[ \t]*/y;
-const TYPE_WORDS = new Set(['string', 'number', 'boolean', 'any', 'unknown', 'object', 'str', 'int', 'bool', 'float', 'bytes']);
-/** `password: string = hunter2x`: a type word then `=` and a value; the value goes, the type stays. */
-function typedAssignment(s, end, value) {
-  if (!TYPE_WORDS.has(value.toLowerCase())) return null;
-  TYPED_SEP_RE.lastIndex = end + value.length;
-  const sep = TYPED_SEP_RE.exec(s);
-  if (!sep) return null;
-  KEYED_VALUE_RE.lastIndex = end + value.length + sep[0].length;
-  const v = KEYED_VALUE_RE.exec(s);
-  if (!v || !v[0] || isPlaceholder(v[0]) || isWholeMarker(v[0])) return null;
-  return [value.length + sep[0].length + v[0].length, value + sep[0] + '[redacted]'];
-}
-
-// The same key-head shape, searched (not iterated) inside one value.
-const KEYED_HEAD_IN_VALUE_RE = new RegExp(KEYED_HEAD_RE.source, 'g');
-/** A value read across a quote or a Markdown code span can run over the next key (`password: x` and
- *  `token: y`). The cursor then jumps past that key's head and its secret comes back unkeyed. Once
- *  the value holds whitespace, it ends where the next secret key's head begins; that key is then
- *  redacted on its own. Each value is searched once and values never overlap, so the scan stays linear. */
-function cutBeforeNextSecretKey(s, end, len) {
-  const stop = end + len;
-  const space = s.slice(end, stop).search(/\s/);
-  if (space < 0) return len;
-  KEYED_HEAD_IN_VALUE_RE.lastIndex = end + space;
-  for (let m = KEYED_HEAD_IN_VALUE_RE.exec(s); m && m.index < stop; m = KEYED_HEAD_IN_VALUE_RE.exec(s)) {
-    if (isSecretIdentifier(m[1])) return m.index - end;
-  }
-  return len;
-}
-
-/** [length of the value after the key, replacement text] for what must go, or null to leave this match alone. */
-function keyedValueSpan(s, m, end) {
-  const name = m[1];
-  const descriptive = m[2] !== undefined;
-  if (isFileLine(name, m[0], s, end) || isRuleIdKey(s, m.index, name, m[0])) return null;
-  const segs = identifierSegments(name);
-  let re = KEYED_VALUE_RE;
-  if (descriptive) re = QUOTED_VALUE_RE;
-  else if (isCookieHeader(name, s, m.index, m[0])) re = REST_OF_LINE_RE;
-  re.lastIndex = end;
-  const v = re.exec(s);
-  if (!v || !v[0] || isWholeMarker(v[0])) return null;
-  if (re === REST_OF_LINE_RE) {
-    const text = redactCookiePairs(v[0]);
-    return text === v[0] ? null : [v[0].length, text];
-  }
-  if (descriptive) {
-    // `cookie "sid"` names a cookie; `token '%'` is not a secret.
-    const inner = v[0].replace(/^["'`]|["'`]$/g, '');
-    const code = v[0].startsWith('`') && /[\s:]/.test(inner);
-    return code || segs.includes('cookie') || inner.length < 3 || !/[A-Za-z0-9]/.test(inner) || isPlaceholder(v[0]) ? null : [v[0].length, '[redacted]'];
-  }
-  const value = openQuoteValue(s, m.index, name, end, v[0]);
-  if (isStandardName(name, value) || isPlaceholder(value) || isQuietCode(name, m[0], value)) return null;
-  const typed = typedAssignment(s, end, value);
-  if (typed) return typed;
-  if (isQuietProse(name, m[0], value, s.slice(end + value.length, end + value.length + 40))) return null;
-  let len = cutBeforeNextSecretKey(s, end, value.length);
-  if (/^[|>][+-]?$/.test(value)) { BLOCK_SCALAR_RE.lastIndex = end + len; const b = BLOCK_SCALAR_RE.exec(s); if (b) len += b[0].length; }
-  return [len, '[redacted]'];
-}
-
-function redactKeyedValues(s) {
-  let out = '';
-  let cursor = 0;
-  for (const m of s.matchAll(KEYED_HEAD_RE)) {
-    if (m.index < cursor || !isSecretIdentifier(m[1])) continue;
-    const end = m.index + m[0].length;
-    const span = keyedValueSpan(s, m, end);
-    if (!span) continue;
-    out += s.slice(cursor, m.index) + m[0] + span[1];
-    cursor = end + span[0];
-  }
-  return out + s.slice(cursor);
-}
-
 // ---- Command lines and prose ---------------------------------------------
 // Each regex restates the flag value: a quoted string, or a run not starting
 // with '-'. Literals, not built strings, so the scanner can read them. The
 // value may start on the next line.
-const LONG_FLAG_RE = /(?<![\w-])--([A-Za-z][A-Za-z0-9_-]*)(=|\s+(?:\\\s+)?)("[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^\s"'`-]\S*)/g;
+const LONG_FLAG_RE = /(?<![\w-])--([A-Za-z][A-Za-z0-9_-]*)(=|\s+(?:\\\s+)?)("[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^\s"'`:=-]\S*)/g;
 const USER_FLAG_RE = /(?<![\w-])(-u\s+(?:\\\s+)?|--user(?:=|\s+(?:\\\s+)?))("[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^\s"'`-]\S*)/g;
 const CLIENT_P_RE = /\b(mysql|MYSQL|Mysql|mysqladmin|MYSQLADMIN|mysqldump|MYSQLDUMP|mysqlimport|mariadb|MARIADB|psql|PSQL|Psql|pg_dump|PG_DUMP|pg_dumpall|pg_restore|redis-cli|REDIS-CLI|mongo|MONGO|mongosh|mongodump|mongorestore|sshpass|SSHPASS)\b([^\n|;&]{0,300}?\s)-p(?:\s+(?:\\\s+)?|(?=[^\s-]))("[^"\n]*"?|'[^'\n]*'?|`[^`\n]*`?|[^\s"'`-]\S*)/g;
 const FLAG_PROSE = new Set(['flag', 'option', 'argument', 'param', 'parameter', 'instead', 'is', 'and', 'or', 'in', 'on', 'to', 'the', 'a', 'an', 'not', 'required', 'missing']);
@@ -533,10 +276,11 @@ function isSecretFlag(name) {
 
 function redactFlags(s) {
   return s
-    .replace(LONG_FLAG_RE, (m, name, sep, v) => {
+    .replace(LONG_FLAG_RE, (m, name, sep, v, at) => {
       if (!isSecretFlag(name) || isWholeMarker(v)) return m;
       if (sep !== '=' && FLAG_PROSE.has(v.toLowerCase())) return m;
-      return `--${name}${sep}[redacted]`;
+      const len = cutBeforeNextSecretKey(s, at + m.length - v.length, v.length);
+      return len ? `--${name}${sep}[redacted]${v.slice(len)}` : m;
     })
     .replace(USER_FLAG_RE, (m, head, v) => (!isWholeMarker(v) && (/^[^\s:]*:/.test(v) || head.startsWith('--')) ? head + '[redacted]' : m))
     .replace(CLIENT_P_RE, (m, client, mid, v) => (isWholeMarker(v) || (/^(?:psql|pg_)/i.test(client) && /^\d{1,5}$/.test(v)) ? m : `${client}${mid}-p [redacted]`));
@@ -553,8 +297,8 @@ const PROSE_DASH_RE = /(?<![\w.-])(?:pass(?:word|wd|phrase)|pwd|pw|secret|token|
 const PROSE_PAREN_RE = /(?<![\w.-])(?:pass(?:word|wd|phrase)|pwd|pw|secret|token|pin|otp|api[ _-]?key)[ \t]+\(([^()\s]{3,100})\)/gi;
 const PROSE_BARE_RE = /(?<![\w.-])(?:pass(?:word|wd|phrase)|pwd|pw|secret|token|pin|otp|api[ _-]?key)[ \t]+([^\s"'`()]{3,})/gi;
 
-function redactProse(s) {
-  return s
+function redactProse(input) {
+  const s = input
     .replace(NETRC_RE, '$1[redacted]')
     .replace(PROSE_IS_RE, (m, v, next) => {
       if (isWholeMarker(v) || isProseWord(v.replace(/^["'`]|["'`]$/g, ''))) return m;
@@ -564,8 +308,13 @@ function redactProse(s) {
       return m.slice(0, m.length - v.length - (next || '').length) + '[redacted]' + tail + (next || '');
     })
     .replace(PROSE_DASH_RE, (m, v) => (!isWholeMarker(v) && looksSecret(v, true) ? m.slice(0, m.length - v.length) + '[redacted]' + (v.match(/[.,;:!?)]+$/) || [''])[0] : m))
-    .replace(PROSE_PAREN_RE, (m, v) => (!isWholeMarker(v) && looksSecret(v, true) ? m.slice(0, m.length - v.length - 1) + '[redacted])' : m))
-    .replace(PROSE_BARE_RE, (m, v) => (isWholeMarker(v) || !looksSecret(v, true) ? m : m.slice(0, m.length - v.length) + '[redacted]'));
+    .replace(PROSE_PAREN_RE, (m, v) => (!isWholeMarker(v) && looksSecret(v, true) ? m.slice(0, m.length - v.length - 1) + '[redacted])' : m));
+  // A bare run can hold a key glued on after it (`pwd :x`id-token: y`): it ends before that key's head.
+  return s.replace(PROSE_BARE_RE, (m, v, at) => {
+    if (isWholeMarker(v) || !looksSecret(v, true)) return m;
+    const len = cutBeforeNextSecretKey(s, at + m.length - v.length, v.length);
+    return len ? m.slice(0, m.length - v.length) + '[redacted]' + v.slice(len) : m;
+  });
 }
 
 /**
