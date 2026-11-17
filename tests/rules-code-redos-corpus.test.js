@@ -35,8 +35,12 @@ describe('redos analysis limits', () => {
     assert.ok(Date.now() - t < 1000, `${Date.now() - t} ms`);
   });
 
-  it('text that is not a regex is nothing to check, not unknown', () => {
-    for (const s of ['(', '[', 'a{', '(?<', '\\']) { const { steps, ...rest } = analyzeRegex(s); assert.ok(steps >= 0); assert.deepStrictEqual(rest, { kind: null, shape: null, uncertain: false, unknown: false }); }
+  // Review 34ddfe45: a pattern that fails to parse is NOT CHECKED (the module then falls back to main's shape checks).
+  it('text the parser cannot read is unknown (unparseable), never a quiet pass', () => {
+    for (const s of ['(', '[', '(?<', '\\', '(?(1)a|b)']) { const { steps, ...rest } = analyzeRegex(s); assert.ok(steps >= 0); assert.deepStrictEqual(rest, { kind: null, shape: null, uncertain: false, unknown: true, reason: 'unparseable' }, s); }
+    const { steps, ...plain } = analyzeRegex('a{');
+    assert.ok(steps >= 0);
+    assert.deepStrictEqual(plain, { kind: null, shape: null, uncertain: false, unknown: false });
   });
 
   it('an unmodelled lookaround guarding the repeat makes the finding uncertain, not an error', () => {

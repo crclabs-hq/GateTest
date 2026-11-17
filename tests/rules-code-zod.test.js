@@ -68,4 +68,19 @@ describe('zodSchemaPresence named exports and not-checked (item 10)', () => {
     });
     assert.deepStrictEqual(typed.missing.map((n) => n.split(':').pop()).sort(), ['src/Item.tsx', 'src/Tag.tsx']);
   });
+
+  // Review 34ddfe45, F3: a component built with React.createElement and no JSX was judged by main and missed here.
+  it('judges a component that renders with React.createElement only', async () => {
+    const r = await scan({
+      'Card.tsx': "import React from 'react';\nexport default function Card({ title }) {\n  return React.createElement('h2', null, title);\n}\n",
+      'Badge.tsx': "import { createElement } from 'react';\nexport function Badge(props: BadgeProps) {\n  return createElement('span', null, props.label);\n}\n",
+      'Pill.tsx': "import React from 'react';\nexport const Pill = ({ text }: { text: string }) => React.createElement('i', null, text);\n",
+    });
+    assert.deepStrictEqual(r.missing.map((n) => n.split(':').pop()).sort(), ['src/Badge.tsx', 'src/Card.tsx', 'src/Pill.tsx']);
+  });
+
+  it("never judges fewer files than main's component shape: a default export taking destructured props", async () => {
+    const r = await scan({ 'Layout.tsx': 'export default function Layout({ children }) {\n  return children;\n}\n' });
+    assert.deepStrictEqual(r.missing.map((n) => n.split(':').pop()), ['src/Layout.tsx']);
+  });
 });

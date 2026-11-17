@@ -26,8 +26,9 @@
  * error). A pattern that is too deep, too long or too wide is `unknown`: it is
  * not checked, never passed.
  *
- * Character sets are 128-entry membership masks; two atoms overlap when some
- * ASCII code is in both. Unparseable input is `unknown`.
+ * Character sets are membership masks over ASCII and OTHER (any code point of
+ * 128 and above, see regex-ast.js); two atoms overlap when some entry is in
+ * both. Unparseable input is `unknown` (reason `unparseable`): not checked.
  */
 const {
   INF, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, TooComplex, BudgetExceeded, startMeter, charge, stepsUsed, sliced, Parser,
@@ -169,7 +170,8 @@ function alphabetMask(nodes) {
   return mask((c) => chars.has(c));
 }
 
-function loopFinding(g, found, ctx) {
+function loopFinding(n, found, ctx) {
+  const g = n.node;
   const bodyFirst = g.alts.reduce((m, seq) => union(m, firstOfSeq(seq)), EMPTY);
   let kind = null;
   let shape = null;
@@ -185,7 +187,7 @@ function loopFinding(g, found, ctx) {
   }
   if (!kind) return null;
   const bodyAll = alphabetMask(g.alts.flat());
-  const failure = continuationFailure(buildCont(ctx), bodyFirst, bodyAll, g.alts); // can anything after the repeat fail?
+  const failure = continuationFailure(buildCont(ctx), bodyFirst, bodyAll, g.alts, n); // can anything after the repeat fail?
   if (!failure) return null;
   return { kind, shape, uncertain: failure === 'maybe' || hasGuard({ t: 'group', alts: g.alts }) };
 }
@@ -275,7 +277,7 @@ function collect(alts, ctxParent, out) {
       const ctx = frame(seq, j + 1, ctxParent);
       charge();
       if (j === 0) out.push({ kind: 'adjacent', tail: seq.length + (ctxParent ? ctxParent.tail : 0), run: () => adjacentFinding(seq, ctxParent) });
-      if (n.t === 'q' && n.max === INF && n.node.t === 'group') out.push({ kind: 'loop', tail: ctx.tail, run: (found) => loopFinding(n.node, found, ctx) });
+      if (n.t === 'q' && n.max === INF && n.node.t === 'group') out.push({ kind: 'loop', tail: ctx.tail, run: (found) => loopFinding(n, found, ctx) });
       if (n.t === 'q' && n.max !== INF && n.max >= 2 && n.node.t === 'group') out.push({ kind: 'bounded', tail: ctx.tail, run: () => boundedFinding(n, ctx) });
       const inner = n.t === 'q' ? n.node : n;
       if (inner.t === 'group') collect(inner.alts, ctx, out);
@@ -340,10 +342,15 @@ const CANDIDATE_BUDGET = 50000;
 const QUICK_CANDIDATE_BUDGET = 600;
 const QUICK_ROUND_SHARE = 0.2;
 
-function analyzeRegex(src, flags = '') {
+/**
+ * `opts.endAnchored`: the call site anchors the match at the end without a `$` (Python `re.fullmatch`); the pattern is
+ * judged as if followed by one, added to the parsed pattern (not to its text, which a `(?x)` comment could swallow).
+ */
+function analyzeRegex(src, flags = '', opts = {}) {
   const none = { kind: null, shape: null, uncertain: false, unknown: true, reason: 'budget' };
+  const end = opts.endAnchored === true;
   try {
-    const out = flags !== null ? analyzeKnown(src, String(flags)) : analyzeUnknownFlags(src);
+    const out = flags !== null ? analyzeKnown(src, String(flags), false, end) : analyzeUnknownFlags(src, end);
     return { ...out, steps: stepsUsed() };
   } catch (e) {
     if (e instanceof BudgetExceeded) return { ...none, steps: stepsUsed() };
@@ -360,11 +367,11 @@ const FLAG_COMBOS = ['', 'i', 's', 'm', 'is', 'im', 'sm', 'ism'];
  * verdict is kept as it is established: if the meter runs out part-way the result is built from the sets that were
  * evaluated and says which were not (`flagSets`), and is NOT CHECKED only when none of them found anything.
  */
-function analyzeUnknownFlags(src) {
+function analyzeUnknownFlags(src, end) {
   startMeter(UNKNOWN_FLAGS_BUDGET);
   const verdicts = {};
   for (const f of FLAG_COMBOS) {
-    try { verdicts[f] = analyzeKnown(src, f, true); } catch (e) {
+    try { verdicts[f] = analyzeKnown(src, f, true, end); } catch (e) {
       if (!(e instanceof BudgetExceeded)) throw e;
       break;
     }
@@ -387,16 +394,18 @@ function analyzeUnknownFlags(src) {
   return { ...worst, uncertain: true, conditional: { when: 'only', flags: relevant } };
 }
 
-function analyzeKnown(src, flags, shared = false) {
+function analyzeKnown(src, flags, shared = false, end = false) {
   const none = { kind: null, shape: null, uncertain: false, unknown: false };
   const text = String(src);
   if (text.length > MAX_LENGTH) return { ...none, unknown: true, reason: 'length' };
   if (!shared) startMeter(PATTERN_BUDGET);
   let ast;
   try { ast = new Parser(text, String(flags)).parse(); } catch (e) {
-    // too deep is NOT CHECKED; text that is not a regex at all (a division the extractor took for one) is nothing to check
-    return e instanceof TooComplex ? { ...none, unknown: true, reason: e.message === 'syntax' ? 'syntax' : 'depth' } : none;
+    // too deep, a syntax error, or syntax the parser does not know (`(?(1)a|b)`): NOT CHECKED, never a quiet pass
+    if (e instanceof TooComplex) return { ...none, unknown: true, reason: e.message === 'syntax' ? 'syntax' : 'depth' };
+    return { ...none, unknown: true, reason: 'unparseable' };
   }
+  if (end) ast = [[{ t: 'group', alts: ast, single: false }, { t: 'empty', k: 'end' }]];
   const found = { hit: null, unknown: false, incomplete: false };
   let failure = null;
   try {

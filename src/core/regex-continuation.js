@@ -3,7 +3,7 @@
  * "Can the continuation fail?" for the redos analysis: a small backtracking matcher over the regex AST
  * (src/core/regex-ast.js) run on symbolic inputs. See regex-ambiguity.js for how the verdict is used.
  */
-const { isWord, mask, refTarget, charge } = require('./regex-ast');
+const { isWord, mask, refTarget, charge, SIZE } = require('./regex-ast');
 
 // ---- Can the continuation fail? ----
 //
@@ -76,7 +76,7 @@ function assertionHolds(node, input, pos, guardValue) {
 function alphabetOf(nodes, out = new Set()) {
   for (const n of nodes) {
     charge();
-    if (n.t === 'set') { for (let c = 0; c < 128; c += 1) if (n.m[c]) out.add(c); }
+    if (n.t === 'set') { for (let c = 0; c < SIZE; c += 1) if (n.m[c]) out.add(c); }
     else if (n.t === 'q') alphabetOf([n.node], out);
     else if (n.t === 'group' || n.t === 'look') n.alts.forEach((seq) => alphabetOf(seq, out));
     else if (n.t === 'bref') { const t = refTarget(n); if (t) alphabetOf([t], out); }
@@ -118,7 +118,7 @@ function collectMasks(nodes, out) {
   return out;
 }
 
-/** One representative code per class of the ASCII alphabet induced by `masks`, ascending. */
+/** One representative code per class of the alphabet (ASCII and OTHER) induced by `masks`, ascending. */
 function classRepresentatives(masks) {
   const unique = new Map();
   for (const m of [...masks, WORD_MASK, BREAK_MASK]) {
@@ -128,7 +128,7 @@ function classRepresentatives(masks) {
   const list = [...unique.values()];
   charge(1 + ((128 * list.length) >> 6));
   const reps = new Map();
-  for (let c = 0; c < 128; c += 1) {
+  for (let c = 0; c < SIZE; c += 1) {
     let sig = '';
     for (const m of list) sig += m[c];
     if (!reps.has(sig)) reps.set(sig, c);
@@ -136,8 +136,12 @@ function classRepresentatives(masks) {
   return [...reps.values()];
 }
 
-/** @returns {'definite'|'maybe'|null} whether a failing continuation exists for a repeat over `bodyFirst`. */
-function continuationFailure(cont, bodyFirst, bodyAll = bodyFirst, bodyAlts = []) {
+/**
+ * @returns {'definite'|'maybe'|null} whether a failing continuation exists for a repeat over `bodyFirst`.
+ * `loop` (the repeat itself) enables the two-symbol probe: a body that takes every character on its own
+ * (`(\S+\s?)+$`) leaves no single next symbol, yet a run followed by two symbols (`a  `) can still fail.
+ */
+function continuationFailure(cont, bodyFirst, bodyAll = bodyFirst, bodyAlts = [], loop = null) {
   if (cont.length === 0) return null;
   if (cont.every(alwaysMatches)) return null; // nothing after the repeat can fail, whatever the input
   charge(1 + (cont.length >> 3));
@@ -164,6 +168,23 @@ function continuationFailure(cont, bodyFirst, bodyAll = bodyFirst, bodyAlts = []
       };
       if (fails(true)) return 'definite';
       if (fails(false)) maybe = true;
+    }
+  }
+  if (maybe || !loop) return maybe ? 'maybe' : null;
+  return pairFailure([loop, ...cont], runs, reps);
+}
+
+/** Does the repeat AND its continuation fail on a run of `c` followed by two symbols, for some c, f, g? */
+function pairFailure(whole, runs, reps) {
+  let maybe = false;
+  for (const c of runs) {
+    for (const f of reps) {
+      for (const g of [-1, ...reps]) {
+        const input = g >= 0 ? [c, c, f, g] : [c, c, f];
+        const fails = (guardValue) => { charge(); return !matchTop(whole, 0, input, 0, guardValue, new Set()); };
+        if (fails(true)) return 'definite';
+        if (fails(false)) maybe = true;
+      }
     }
   }
   return maybe ? 'maybe' : null;

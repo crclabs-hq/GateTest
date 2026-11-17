@@ -73,7 +73,10 @@ function exportedComponentNames(content) {
   return [...names];
 }
 
-/** A component returns JSX or is typed as one; `export function Helper(x: number) { return x + 1 }` is not. */
+/**
+ * A component returns JSX, builds its element with `createElement`, or is typed as one;
+ * `export function Helper(x: number) { return x + 1 }` is not.
+ */
 function rendersJsx(content, name) {
   const decl = new RegExp(String.raw`\b(?:function\s*\*?\s+|(?:const|let)\s+|class\s+)${name}\b`).exec(content);
   if (!decl) return false;
@@ -81,6 +84,7 @@ function rendersJsx(content, name) {
   const next = rest.slice(1).search(/\n(?:export\s|function\s|const\s|class\s)/);
   const region = next === -1 ? rest.slice(0, 8000) : rest.slice(0, Math.min(next + 1, 8000));
   return /(?:\breturn|=>|[(?:&|])\s*\(?\s*<\s*(?:[A-Za-z][\w.:-]*|>)/.test(region)
+    || /\b(?:React\s*\.\s*)?createElement\s*\(/.test(region)
     || /\b(?:JSX\.Element|ReactElement|ReactNode|FC|FunctionComponent)\b/.test(region.slice(0, 300));
 }
 
@@ -93,6 +97,15 @@ function acceptsProps(content, name) {
   if (new RegExp(String.raw`\b(?:const|let)\s+${name}\s*:\s*(?:React\.)?(?:FC|FunctionComponent)\s*<`).test(content)) return true;
   return new RegExp(String.raw`\bclass\s+${name}\s+extends\s+(?:React\.)?(?:Pure)?Component\s*<`).test(content);
 }
+
+// main's component shape (a default or FC-typed export, and a function taking `({` or `props: Type`), kept as a second
+// way in: the rule never judges fewer files than main did (review 34ddfe45, F3).
+const LEGACY_EXPORT_RE = /export\s+default\s+(?:(?:async\s+)?function|class)\s+([A-Z][a-zA-Z0-9]*)/;
+const LEGACY_CONST_RE  = /export\s+(?:default\s+)?(?:const|let)\s+([A-Z][a-zA-Z0-9]*)\s*(?::\s*(?:React\.)?FC|=\s*(?:\([^)]*\)\s*=>|\([^)]*\):\s*(?:React\.)?(?:JSX\.Element|ReactElement|ReactNode)))/;
+const LEGACY_PROPS_RE  = /(?:function\s+[A-Z][a-zA-Z0-9]*|=\s*(?:async\s*)?\(|=>\s*\{)\s*\(\s*\{/;
+const LEGACY_TYPED_RE  = /(?:function|const)\s+[A-Z][a-zA-Z0-9]*\s*(?::\s*(?:React\.)?FC\s*<|=\s*\(\s*props\s*:\s*[A-Z])/;
+const legacyComponent = (content) => (LEGACY_EXPORT_RE.test(content) || LEGACY_CONST_RE.test(content))
+  && (LEGACY_PROPS_RE.test(content) || LEGACY_TYPED_RE.test(content));
 
 // ─── module ────────────────────────────────────────────────────────────────
 
@@ -169,7 +182,8 @@ class ZodSchemaPresence extends BaseModule {
       if (honoured('zod-ok', content.includes('// zod-ok'))) continue;
 
       // Must export a component that accepts props (not a no-arg component)
-      if (!exportedComponentNames(content).some((name) => acceptsProps(content, name) && rendersJsx(content, name))) continue;
+      const judged = exportedComponentNames(content).some((name) => acceptsProps(content, name) && rendersJsx(content, name));
+      if (!judged && !legacyComponent(content)) continue;
 
       checked++;
 

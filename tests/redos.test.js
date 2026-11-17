@@ -250,17 +250,18 @@ describe('RedosModule — Python', () => {
   });
   // Review of 1e2915fd (FAIL): `re.fullmatch` is anchored at the end with no `$`, so a repeat with nothing
   // after it still backtracks when the match fails (measured in CPython: doubling per character). A
-  // compiled pattern can be used with `.fullmatch` anywhere, so it is judged as anchored too.
-  for (const [what, src] of [
-    ['re.fullmatch', 're.fullmatch(r"(\\w+)+", s)'],
-    ['re.compile(...).fullmatch', 're.compile(r"(\\w+)+").fullmatch(s)'],
-    ['re.compile held in a name', 'PAT = re.compile("(\\\\d+)*")'],
+  // compiled pattern can be used with `.fullmatch` anywhere, so it is judged as anchored too; when the call site does
+  // not show `.fullmatch`, that anchor is assumed, so the finding is a warning (review 34ddfe45, F4).
+  for (const [what, src, severity] of [
+    ['re.fullmatch', 're.fullmatch(r"(\\w+)+", s)', 'error'],
+    ['re.compile(...).fullmatch', 're.compile(r"(\\w+)+").fullmatch(s)', 'error'],
+    ['re.compile held in a name', 'PAT = re.compile("(\\\\d+)*")', 'warning'],
   ]) {
-    it(`errors on ${what} with a nested repeat and no $`, async () => {
+    it(`reports ${what} with a nested repeat and no $ (${severity})`, async () => {
       write(tmp, 'src/a.py', `import re\n${src}\n`);
       const hits = live(await run(tmp)).filter((c) => c.name.startsWith('redos:nested-quantifier:'));
       assert.strictEqual(hits.length, 1, JSON.stringify(hits));
-      assert.strictEqual(hits[0].severity, 'error');
+      assert.strictEqual(hits[0].severity, severity);
     });
   }
   it('CONTROL: re.search with a nested repeat and nothing after it succeeds on its first pass: quiet', async () => {

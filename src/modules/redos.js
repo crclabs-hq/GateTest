@@ -83,8 +83,19 @@ const REASON_TEXT = {
   'file-budget': 'skipped by the per-file analysis budget',
   syntax: 'a back-reference with no such group in u/v mode (a syntax error)',
   error: 'not analysable',
-  unparseable: 'not analysable',
+  unparseable: 'not parseable',
 };
+
+// main's shape checks (before the ambiguity analysis), kept as the fallback for a pattern the analysis could NOT check
+// (unparseable, too deep, over budget): such a pattern is still counted as not checked, and it is never caught less
+// often than main caught it (review 34ddfe45). They test the pattern's text; they never build a RegExp from it.
+const LEGACY_SHAPES = [
+  ['nested-quantifier', /\(\s*(?:\?\s*:)?(?:\\[wds]|\.|\[\^?[^\]]*\])[*+](?:\?)?\s*\)\s*[*+]/],
+  ['nested-quantifier', /\(\?\s*:\s*(?:\\[wds]|\.|\[\^?[^\]]*\])[*+](?:\?)?\s*\)\s*[*+]/],
+  ['overlapping-alternation', /\((?:\?\s*:)?\s*([^()|]+)\s*\|\s*\1[+*]?\s*\)\s*[*+]/],
+  ['overlapping-alternation', /\((?:\?\s*:)?\s*(\\[dws]|[A-Za-z])\s*\|\s*\1[+*]\s*\)\s*[*+]/],
+];
+const legacyShape = (pat) => (LEGACY_SHAPES.find(([, re]) => re.test(pat)) || [])[0] || null;
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -210,7 +221,7 @@ class RedosModule extends BaseModule {
       // real findings (same class as tls-security/cookie-security 2026-07-15).
       const patterns = this._extractRegexSources(code, line);
 
-      for (const { pattern: pat, flags, endAnchored } of patterns) {
+      for (const { pattern: pat, flags, endAnchored, fullmatchShown } of patterns) {
         const lineNo = i + 1;
         const sev = isTest ? 'warning' : 'error';
 
@@ -220,10 +231,31 @@ class RedosModule extends BaseModule {
           this._countUnknown('file-budget');
           continue;
         }
-        // An end-anchored call is analysed with its anchor written out; messages still show the source pattern.
-        const verdict = analyzeRegex(endAnchored ? `(?:${pat})$` : pat, flags);
+        // An end-anchored call is analysed as if a `$` followed the pattern; messages still show the source pattern.
+        const verdict = analyzeRegex(pat, flags, { endAnchored: endAnchored === true });
         fileSteps += verdict.steps || 0;
         if (verdict.unknown) this._countUnknown(verdict.reason || 'unparseable');
+        const legacy = verdict.unknown && !verdict.kind ? legacyShape(pat) : null;
+        if (legacy) {
+          result.addCheck(`redos:${legacy}:${rel}:${lineNo}`, false, {
+            severity: sev,
+            message: `${legacy === 'nested-quantifier' ? 'Nested quantifier in regex' : 'Alternation with overlapping branches inside quantifier'} — catastrophic backtracking risk (shape check; the ambiguity analysis could not check this pattern): /${this._truncate(pat)}/`,
+            file: rel,
+            line: lineNo,
+            pattern: this._truncate(pat),
+            complexity: 'exponential-unconfirmed',
+          });
+          issues += 1;
+          continue;
+        }
+        // A compiled pattern is judged as if used with .fullmatch; when only that assumed anchor makes it fail and
+        // the call site does not show `.fullmatch`, the finding is a warning (review 34ddfe45, F4).
+        let assumedAnchor = false;
+        if (verdict.kind && endAnchored && !fullmatchShown) {
+          const plain = analyzeRegex(pat, flags);
+          fileSteps += plain.steps || 0;
+          assumedAnchor = !plain.kind && !plain.unknown;
+        }
         // Adjacent overlapping repeats (`a*a*b`) are quadratic by construction and ubiquitous (297 on this
         // repo alone): the analysis classifies them, the report does not carry them.
         // A bounded outer repeat of degree < 3 over an ambiguous inner repeat is quadratic at worst: also analysed, not reported.
@@ -231,9 +263,9 @@ class RedosModule extends BaseModule {
           const exponential = verdict.kind === 'exponential' && !verdict.uncertain;
           const shape = verdict.shape === 'alternation' ? 'overlapping-alternation' : 'nested-quantifier';
           result.addCheck(`redos:${shape}:${rel}:${lineNo}`, false, {
-            // exponential stays an error; quadratic or an unmodelled guard is a warning
-            severity: exponential ? sev : (isTest ? 'info' : 'warning'),
-            message: this._verdictMessage(verdict, pat),
+            // exponential stays an error; quadratic, an unmodelled guard or an assumed .fullmatch is a warning
+            severity: exponential && !assumedAnchor ? sev : (isTest ? 'info' : 'warning'),
+            message: this._verdictMessage(verdict, pat) + (assumedAnchor ? ' Only when the compiled pattern is used with .fullmatch (the end anchor it adds).' : ''),
             file: rel,
             line: lineNo,
             pattern: this._truncate(pat),
@@ -313,16 +345,18 @@ class RedosModule extends BaseModule {
     // `.fullmatch` anywhere, so both are judged as end-anchored (`endAnchored`): a repeat with nothing
     // after it still backtracks there when the match fails (review of 1e2915fd).
     const anchoredCall = (m) => /^re\.(?:compile|fullmatch)\b/.test(m[0]);
+    // `re.fullmatch(...)` or `re.compile(...).fullmatch(...)` on the line: the anchor is shown, not assumed
+    const shown = (m) => /^re\.fullmatch\b/.test(m[0]) || /^\s*\)\s*\.\s*fullmatch\s*\(/.test(code.slice(m.index + m[0].length).replace(/^\s*,[^)]*/, ''));
     const pyRawRe = /\bre\.(?:compile|match|search|findall|finditer|sub|fullmatch)\s*\(\s*r(['"])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
     while ((m = pyRawRe.exec(code)) !== null) {
-      out.push({ pattern: raw(m), index: m.index, endAnchored: anchoredCall(m) });
+      out.push({ pattern: raw(m), index: m.index, endAnchored: anchoredCall(m), fullmatchShown: shown(m) });
     }
     const pyStrRe = /\bre\.(?:compile|match|search|findall|finditer|sub|fullmatch)\s*\(\s*(['"])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
     while ((m = pyStrRe.exec(code)) !== null) {
       // Skip raw strings (already captured above)
       const prefixIdx = m.index + m[0].indexOf(m[1]) - 1;
       if (prefixIdx >= 0 && code[prefixIdx] === 'r') continue;
-      out.push({ pattern: this._unescapeStringLiteral(raw(m)), index: m.index, endAnchored: anchoredCall(m) });
+      out.push({ pattern: this._unescapeStringLiteral(raw(m)), index: m.index, endAnchored: anchoredCall(m), fullmatchShown: shown(m) });
     }
 
     return out;
