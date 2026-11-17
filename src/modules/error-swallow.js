@@ -724,7 +724,9 @@ class ErrorSwallowModule extends BaseModule {
     if (/^\s*(?:\}\s*else\s+)?if\s*\(/.test(before) && depth >= 1) {
       return { guarded: true, shape: 'consumed-sentinel', context: 'the `if` condition' };
     }
-    if (/^\s*return\s/.test(before) && /^\)*\s*(?:;|\?\?|\|\||$)/.test(rest)) {
+    // A type-only tail (`as T`, `satisfies T`, `!`) does not change that the
+    // value is returned: `return (await r.json().catch(() => null)) as T | null;`.
+    if (/^\s*return\s/.test(before) && /^\)*\s*!?\s*(?:(?:as|satisfies)\s[^;]*)?(?:;|\?\?|\|\||$)/.test(rest)) {
       return { guarded: true, shape: 'consumed-sentinel', context: 'the `return` expression' };
     }
 
