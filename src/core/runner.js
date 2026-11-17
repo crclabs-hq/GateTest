@@ -1833,7 +1833,7 @@ class GateTestRunner extends EventEmitter {
     // #19550: a licensed module the caller asked for (--module noSlop, or the
     // suite named after its entitlement) that could not run is NOT CHECKED, never
     // PASSED. A real blocking finding elsewhere still BLOCKS.
-    const required = licensed.requiredLicensedModules({ suite: this.options.suite, moduleName: this.options.moduleName });
+    const required = licensed.requiredLicensedModules({ suite: this.options.suite, moduleName: this.options.moduleName, requestedModules: this.options.requestedModules });
     const licenseNotChecked = this.results
       .filter((r) => r.licenseNotChecked && required.includes(r.module))
       .map((r) => ({ module: r.module, reason: r.licenseNotChecked }));

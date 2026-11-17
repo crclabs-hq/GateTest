@@ -146,6 +146,7 @@ test('findByApiKey() returns null for unknown key', async () => {
 // ---------------------------------------------------------------------------
 test('upsertMcpSubscription() is idempotent — returns the row on conflict', async () => {
   const { upsertMcpSubscription, generateApiKey } = require('../website/app/lib/mcp-subscription-store.js');
+  ledger.at(4); // the upsert reads stripe_subscription_lifecycle (migration 0004)
   const key = generateApiKey();
   let callCount = 0;
   const sql = makeMockSql([{ id: 1, stripe_subscription_id: 'sub_test', api_key: key, status: 'active' }], () => { callCount++; });

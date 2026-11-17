@@ -85,7 +85,7 @@ const { MemoryStore } = require('../src/core/memory.js');
 const { computeSmartSuite } = require('../src/core/smart-suite-selector.js');
 const { apiBaseUrl, siteUrl } = require('../src/core/site-url.js');
 const { withRef } = require('../src/core/attribution.js');
-const { budgetVerdictSentence, GATE_LABELS } = require('../src/core/gate-status.js');
+const { budgetVerdictSentence, GATE_LABELS, licenseNotCheckedEntries } = require('../src/core/gate-status.js');
 const { applyEmbedderArtifactPolicy, resolveVisualStorage, artifactsDisabled } = require('../src/core/report-paths.js');
 
 // Move 17 (2026-10-15): this server scans checkouts it does not own, and
@@ -998,6 +998,14 @@ function formatScanResult(result) {
     lines.push(`### Not checked (${notChecked.length})`);
     for (const d of notChecked) lines.push(`  - \`${d.module}\` — ${d.reason}. Runs in: ${d.runsIn}`);
   }
+  // A licensed module that did not run (no key) is listed here with its reason,
+  // whatever else the run found: a BLOCKED headline must not hide it (#19550).
+  const unlicensed = licenseNotCheckedEntries(result);
+  if (unlicensed.length > 0) {
+    lines.push('');
+    lines.push(`### Not checked — licensed module(s) did not run (${unlicensed.length})`);
+    for (const l of unlicensed) lines.push(`  - \`${l.module}\` — ${l.reason}${l.requested ? ' (requested: this is not a pass)' : ''}`);
+  }
 
   // Next step (read by the AI agent). Only findings whose own module attached
   // a fixer are "fixable" (src/core/fixable.js); this used to be errors +
@@ -1032,7 +1040,7 @@ async function handleScanLocal(args) {
     let result;
     if (modules && Array.isArray(modules) && modules.length > 0) {
       // Run specific modules
-      result = await runPreservingExitCode(() => gt._run(modules));
+      result = await runPreservingExitCode(() => gt._run(modules, { requested: modules }));
     } else {
       const s = suite || 'standard';
       result = await runPreservingExitCode(() => gt.runSuite(s));
@@ -1060,12 +1068,14 @@ async function handleScanLocal(args) {
 
     if (format !== 'full') {
       return {
+        ...(result.gateStatus === 'NOT_CHECKED' ? { isError: true, status: 'not_checked', notChecked: result.licenseNotChecked || [] } : {}),
         content: [{ type: 'text', text: formatCompact(result, { fullToolHint: '`get_report` or `format: "full"`' }) }],
       };
     }
     const text = formatScanResult(result);
     const json = JSON.stringify(result, null, 2);
     return {
+      ...(result.gateStatus === 'NOT_CHECKED' ? { isError: true, status: 'not_checked', notChecked: result.licenseNotChecked || [] } : {}),
       content: [
         { type: 'text', text },
         { type: 'text', text: `\n<details>\n<summary>Full JSON result</summary>\n\n\`\`\`json\n${json}\n\`\`\`\n</details>` },
@@ -1637,7 +1647,7 @@ async function handleVerifyFix(args) {
     let modulesRan;
     let selectionNote;
     if (smart.modules) {
-      result = await runPreservingExitCode(() => gt._run(smart.modules));
+      result = await runPreservingExitCode(() => gt._run(smart.modules, { requested: smart.modules }));
       modulesRan = smart.modules;
       selectionNote = smart.selectionReason;
     } else {
