@@ -191,10 +191,10 @@ suite('scan queue on a real PostgreSQL', () => {
   describe('supersede', () => {
     const H1 = '1'.repeat(40);
     const H2 = '2'.repeat(40);
-    const enq = (eventId, o) => store.enqueueScan({ eventId, repository: 'o/r', sha: H1, host: 'github', sql, ...o });
-    const stateOf = async (eventId) => (await sql`SELECT status, result_json, metadata FROM scan_queue WHERE event_id = ${eventId}`)[0];
+    const enq = (eventId, o) => store.enqueueScan({ eventId, repository: 'o/r', sha: H1, host: 'github', supersedes: true, sql, ...o });
+    const stateOf = async (eventId) => (await sql`SELECT status, result_json, metadata FROM scan_queue WHERE event_id = ${eventId} OR event_id = ${eventId + ':superseded:'} || id::text`)[0];
 
-    it('fires: two heads of one PR leave one queued row; the old one is not_checked "superseded" and its notice is handed out once', async () => {
+    it('fires: two heads of one PR leave one queued row; the old one is not_checked "superseded" and records what replaced it (no host notice: the Merjax hook has no neutral status)', async () => {
       await reset(2, 0);
       await enq('old', { pullRequestNumber: 7, sha: H1 });
       const out = await enq('new', { pullRequestNumber: 7, sha: H2 });
@@ -203,9 +203,8 @@ suite('scan queue on a real PostgreSQL', () => {
       const rj = (await stateOf('old')).result_json;
       assert.equal((typeof rj === 'string' ? JSON.parse(rj) : rj).reason, 'superseded');
       assert.equal((await stateOf('new')).status, 'queued');
-      const notices = await store.claimSupersededNotices(sql);
-      assert.deepEqual(notices.map((r) => [r.sha, r.superseded_by]), [[H1, H2]]);
-      assert.deepEqual(await store.claimSupersededNotices(sql), [], 'exactly once');
+      const md = (await stateOf('old')).metadata;
+      assert.equal((typeof md === 'string' ? JSON.parse(md) : md).supersededBy, H2);
       assert.equal((await claim(2)).job.sha, H2, 'the claim takes the new head, never the superseded one');
     });
 
@@ -213,6 +212,44 @@ suite('scan queue on a real PostgreSQL', () => {
       await reset(2, 0);
       await enq('old', { ref: 'refs/heads/b', sha: H1, host: 'gluecron' });
       assert.equal((await enq('new', { ref: 'refs/heads/b', sha: H2, host: 'gluecron' })).superseded, 1);
+    });
+
+    it('quiet: estate-sweep and onboarding rows (no supersedes flag) neither supersede nor are superseded', async () => {
+      await reset(2, 0);
+      await enq('estate', { ref: 'refs/heads/main', sha: H1, supersedes: false, triggeredBy: 'estate-sweep' });
+      await enq('onboard', { ref: 'refs/heads/main', sha: H1, supersedes: false });
+      assert.equal((await enq('hook', { ref: 'refs/heads/main', sha: H2 })).superseded, 0, 'a webhook row does not replace non-webhook rows');
+      assert.equal((await enq('estate2', { ref: 'refs/heads/main', sha: H2, supersedes: false, triggeredBy: 'estate-sweep' })).superseded, 0);
+      for (const id of ['estate', 'onboard', 'hook', 'estate2']) assert.equal((await stateOf(id)).status, 'queued', id);
+    });
+
+    it('owner/repo are compared case-insensitively', async () => {
+      await reset(2, 0);
+      await enq('old', { repository: 'Owner/Repo', pullRequestNumber: 7, sha: H1 });
+      assert.equal((await enq('new', { repository: 'owner/repo', pullRequestNumber: 7, sha: H2 })).superseded, 1);
+      assert.equal((await enq('other', { repository: 'owner/repo2', pullRequestNumber: 7, sha: H2 })).superseded, 0, 'exact match, not a prefix');
+    });
+
+    it('a fork PR whose branch is named like a base-repo branch never matches a push row, and vice versa', async () => {
+      await reset(2, 0);
+      // PR rows carry the base repo and the PR number; a fork's head branch name is never a key.
+      await enq('fork-pr', { pullRequestNumber: 9, ref: 'refs/heads/main', sha: H1 });
+      assert.equal((await enq('push-main', { ref: 'refs/heads/main', sha: H2 })).superseded, 0);
+      assert.equal((await stateOf('fork-pr')).status, 'queued');
+      await enq('push-dev-old', { ref: 'refs/heads/dev', sha: H1 });
+      assert.equal((await enq('fork-pr-new', { pullRequestNumber: 10, ref: 'refs/heads/dev', sha: H2 })).superseded, 0);
+      assert.equal((await stateOf('push-dev-old')).status, 'queued');
+    });
+
+    it('a superseded head can be queued again: the same event id is not a duplicate, and the echo id survives', async () => {
+      await reset(2, 0);
+      const UUID = '11111111-2222-4333-8444-555555555555';
+      await enq('deterministic-1', { ref: 'refs/heads/b', sha: H1, host: 'gluecron', metadata: { eventId: UUID } });
+      await enq('newer', { ref: 'refs/heads/b', sha: H2, host: 'gluecron' });
+      const again = await enq('deterministic-1', { ref: 'refs/heads/b', sha: H1, host: 'gluecron' });
+      assert.equal(again.duplicate, false);
+      const [old] = await sql`SELECT metadata FROM scan_queue WHERE status = 'not_checked'`;
+      assert.equal((typeof old.metadata === 'string' ? JSON.parse(old.metadata) : old.metadata).eventId, UUID, 'the echo id stays on the superseded row');
     });
 
     it('quiet: another PR, another repo, another branch, another host, the same sha, and a running row are untouched', async () => {

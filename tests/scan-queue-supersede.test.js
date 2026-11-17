@@ -1,43 +1,52 @@
 'use strict';
-// A newer head supersedes an older queued one (the SQL itself is proven on a real
-// PostgreSQL in tests/heavy/scan-queue-real-postgres.test.js). Here: the worker tells
-// the host the old head was NOT scanned, as an error verdict and never a pass, once.
+// A newer head supersedes an older queued one. The SQL is proven on a real PostgreSQL in
+// tests/heavy/scan-queue-real-postgres.test.js. Here: only the webhooks opt in, it is one
+// statement, and the host is told NOTHING (Merjax's hook has no neutral status: `pending`
+// holds, `error` triggers a re-request loop on a dead head, anything else is stored failed).
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { runWorkerTick } = require('../website/app/lib/scan-worker.js');
+const fs = require('node:fs');
+const path = require('node:path');
+const { enqueueScan } = require('../website/app/lib/scan-queue-store.js');
 
-const sql = async () => [];
-const idleStore = (rows) => ({
-  reclaimStuck: async () => ({ requeued: 0, deadLettered: [] }),
-  claimSupersededNotices: async () => rows,
-  claimNextJobOutcome: async () => ({ job: null }),
-  claimNextJob: async () => null,
-  getQueueDepth: async () => 0,
-});
-const row = (o) => ({ id: 1, event_id: 'e1', repository: 'o/r', sha: 'a'.repeat(40), ref: 'refs/heads/b', pull_request_number: 7, host: 'github', metadata: {}, superseded_by: 'b'.repeat(40), ...o });
-const tick = (queueStore, sendCallback) => runWorkerTick({ sql, queueStore, runScan: async () => ({}), sendCallback });
+const lib = (f) => fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'lib', f), 'utf8');
+const SHA = 'a'.repeat(40);
 
-describe('superseded heads are reported honestly', () => {
-  it('fires: one callback per superseded row, a failed (never passed) verdict naming the newer sha', async () => {
-    const calls = [];
-    await tick(idleStore([row({}), row({ id: 2, host: 'gluecron', pull_request_number: null })]), async (a) => { calls.push(a); });
-    assert.equal(calls.length, 2);
-    for (const c of calls) {
-      assert.equal(c.scanResult.status, 'failed');
-      assert.match(c.scanResult.error, /superseded by bbbbbbb/);
-      assert.equal(c.scanResult.totalIssues, 0);
-    }
-    assert.deepEqual(calls.map((c) => c.host), ['github', 'gluecron']);
+function fakeSql() {
+  const calls = [];
+  const sql = async (strings, ...values) => { calls.push({ text: strings.join('?'), values }); return [{ id: 1, superseded: 0 }]; };
+  sql.calls = calls;
+  return sql;
+}
+
+describe('supersede is opt-in, one statement, and silent toward the host', () => {
+  it('fires: supersedes:true marks the row supersedable and arms the supersede clause', async () => {
+    const sql = fakeSql();
+    await enqueueScan({ eventId: 'e', repository: 'o/r', sha: SHA, pullRequestNumber: 3, host: 'github', supersedes: true, sql });
+    assert.equal(sql.calls.length, 1, 'insert and supersede are one statement');
+    assert.match(sql.calls[0].text, /lower\(q\.repository\) = lower\(/);
+    assert.ok(sql.calls[0].values.includes(true), 'supersede armed');
+    assert.ok(sql.calls[0].values.some((v) => typeof v === 'string' && v.includes('"supersedable":true')));
   });
 
-  it('quiet: no superseded rows, a store without the function, and an api-host row send nothing', async () => {
-    const calls = [];
-    const send = async (a) => { calls.push(a); };
-    await tick(idleStore([]), send);
-    const bare = idleStore([row({})]);
-    delete bare.claimSupersededNotices;
-    await tick(bare, send);
-    await tick(idleStore([row({ host: 'api' })]), send);
-    assert.equal(calls.length, 0);
+  it('quiet: default (estate sweep, onboarding), the api host and a flagged api row never arm it', async () => {
+    for (const o of [{ host: 'github' }, { host: 'gluecron', triggeredBy: 'estate-sweep' }, { host: 'api', supersedes: true }]) {
+      const sql = fakeSql();
+      await enqueueScan({ eventId: 'e', repository: 'o/r', sha: SHA, ref: 'refs/heads/b', sql, ...o });
+      assert.ok(!sql.calls[0].values.includes(true), JSON.stringify(o));
+      assert.ok(!sql.calls[0].values.some((v) => typeof v === 'string' && v.includes('supersedable')), JSON.stringify(o));
+    }
+  });
+
+  it('only the two webhooks opt in; estate sweep and onboarding do not', () => {
+    assert.match(lib('github-events.js'), /supersedes: true/);
+    assert.match(lib('events-push.js'), /supersedes: true/);
+    assert.doesNotMatch(lib('estate-sweep.js'), /supersedes/);
+    assert.doesNotMatch(lib('onboarding.js'), /supersedes/);
+  });
+
+  it('the worker sends no superseded callback: no notifier exists and the store hands none out', () => {
+    assert.doesNotMatch(lib('scan-worker.js'), /superseded/i);
+    assert.equal(require('../website/app/lib/scan-queue-store.js').claimSupersededNotices, undefined);
   });
 });

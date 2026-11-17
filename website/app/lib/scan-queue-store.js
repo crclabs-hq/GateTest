@@ -204,7 +204,6 @@ const TRIGGERED_BY_MAX_LEN = 200;
  */
 /** Hosts whose newer head replaces an older queued one (never `api`: those are paid one-off scans). */
 const SUPERSEDING_HOSTS = Object.freeze(['github', 'gluecron']);
-const SUPERSEDED_NOTICE_BATCH = 50;
 
 function normalizeHost(host) {
   if (host === undefined || host === null || host === '') return DEFAULT_HOST;
@@ -273,6 +272,9 @@ async function ensureScanSlots(sql, opts = {}) {
  *                                          ('gluecron'); an unknown value THROWS
  * @param {string|null} [opts.triggeredBy]  who asked — e.g. "api_key:<id>"; stored verbatim
  *                                          (≤ 200 chars); omitted → null (unattributed)
+ * @param {boolean} [opts.supersedes]    true only from the PR/push webhooks: this row may replace an older
+ *                                          still-queued webhook head of the same PR/branch, and be replaced in turn.
+ *                                          Estate sweep, onboarding and api rows never pass it.
  * @param {object|null} [opts.metadata]     producer payload, stored as JSONB; omitted → null
  * @param {Function} opts.sql
  * @returns {Promise<{duplicate: boolean, id: number|null}>}
@@ -287,6 +289,7 @@ async function enqueueScan({
   host = DEFAULT_HOST,
   triggeredBy = null,
   metadata = null,
+  supersedes = false,
   sql,
 }) {
   if (!sql || typeof sql !== 'function') {
@@ -322,13 +325,25 @@ async function enqueueScan({
     }
     metadataJson = JSON.stringify(metadata);
   }
+  if (supersedes === true && SUPERSEDING_HOSTS.includes(safeHost)) metadataJson = JSON.stringify({ ...(metadata || {}), supersedable: true });
 
+  // NO host notice is sent for a superseded head, on purpose. Merjax's GateTest hook
+  // (src/routes/hooks.ts, gate-check-display.ts gateTestCallbackRead) accepts only
+  // passed/success, pending (blocks, held), error (blocks and auto re-requests: on a
+  // dead head that is a re-ask loop) and anything else stored as failed; there is no
+  // neutral value. Merjax already asked for the newer head, and re-requests this one
+  // with a new event_id if it goes live again (the event id is freed below, so that
+  // enqueues). If Merjax adds a `superseded` status, send it from here. On GitHub the
+  // enqueue-time `pending` is fire-and-forget and not tracked, so we cannot know one
+  // exists; a stale pending on a sha that is no longer the PR head is harmless.
+  // The supersede is recorded in our own row only (not_checked, reason superseded),
+  // which /scan/status shows. Never a PR comment.
   // A newer head for the same PR (or, with no PR, the same branch) on a
   // repository host replaces the older head still waiting: one statement, so the
   // insert and the supersede land together or not at all. Running rows are never
   // touched (status = 'queued' only), `api` rows are paid one-off scans and never
   // superseded, and the same sha is a re-run, not a newer head.
-  const supersede = SUPERSEDING_HOSTS.includes(safeHost);
+  const supersede = supersedes === true && SUPERSEDING_HOSTS.includes(safeHost);
   const supersededJson = JSON.stringify({ notChecked: true, reason: 'superseded', supersededBy: sha, findings: [] });
   const rows = await sql`
     WITH ins AS (
@@ -344,13 +359,15 @@ async function enqueueScan({
           result_json = ${supersededJson}::jsonb,
           completed_at = NOW(),
           last_error = NULL,
-          metadata = COALESCE(q.metadata, '{}'::jsonb)
-                     || jsonb_build_object('supersededNoticePending', true, 'supersededBy', ${sha}::text)
+          -- frees the head's event id: a later push of the same sha (a derived, per-head id) must enqueue, not be a duplicate
+          event_id = q.event_id || ':superseded:' || q.id::text,
+          metadata = COALESCE(q.metadata, '{}'::jsonb) || jsonb_build_object('supersededBy', ${sha}::text)
       WHERE ${supersede}::boolean
         AND EXISTS (SELECT 1 FROM ins)
         AND q.status = 'queued'
         AND q.host = ${safeHost}
-        AND q.repository = ${repository}
+        AND q.metadata->>'supersedable' = 'true'
+        AND lower(q.repository) = lower(${repository})
         AND q.sha <> ${sha}
         AND ((${prNum}::int IS NOT NULL AND q.pull_request_number = ${prNum}::int)
           OR (${prNum}::int IS NULL AND ${ref}::text IS NOT NULL
@@ -365,37 +382,6 @@ async function enqueueScan({
   }
   // ON CONFLICT fired — no row returned, the event was already queued.
   return { duplicate: true, id: null, superseded: 0 };
-}
-
-/**
- * Hand out, exactly once, the rows enqueueScan superseded, so the worker can tell
- * the host the old head was not scanned. One statement flips the pending flag, so
- * a row is in exactly one caller's result (the reclaimStuck contract).
- *
- * @param {Function} sql
- * @returns {Promise<Array<{id:number, event_id:string, repository:string, sha:string, ref:string|null, pull_request_number:number|null, host:string, metadata:object|null, superseded_by:string}>>}
- */
-async function claimSupersededNotices(sql) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('claimSupersededNotices: sql tagged-template is required');
-  }
-  const rows = await sql`
-    WITH due AS (
-      SELECT id FROM scan_queue
-      WHERE status = 'not_checked'
-        AND metadata->>'supersededNoticePending' = 'true'
-      ORDER BY id
-      LIMIT ${SUPERSEDED_NOTICE_BATCH}::int
-      FOR UPDATE SKIP LOCKED
-    )
-    UPDATE scan_queue q
-    SET metadata = q.metadata - 'supersededNoticePending'
-    FROM due
-    WHERE q.id = due.id
-    RETURNING q.id, q.event_id, q.repository, q.sha, q.ref, q.pull_request_number,
-              q.host, q.metadata, q.metadata->>'supersededBy' AS superseded_by
-  `;
-  return Array.isArray(rows) ? rows : [];
 }
 
 /**
@@ -1310,7 +1296,6 @@ module.exports = {
   ensureScanSlots,
   scanConcurrency,
   enqueueScan,
-  claimSupersededNotices,
   claimNextJob,
   claimNextJobOutcome,
   claimOf,

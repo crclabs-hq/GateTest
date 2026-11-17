@@ -597,43 +597,6 @@ async function notifyReclaimDeadLetters({ rows, sendCallback }) {
 }
 
 /**
- * Tell the host that a head replaced by a newer one on its PR/branch was not
- * scanned. Never a pass: the callbacks render this failed result as an error
- * verdict ("cannot tell"), the same path a lost worker takes. Once per row
- * (claimSupersededNotices), best-effort like every callback here.
- */
-async function notifySuperseded({ queueStore, sql, sendCallback }) {
-  if (!sendCallback || typeof queueStore.claimSupersededNotices !== 'function') return 0;
-  let rows = [];
-  try {
-    rows = await queueStore.claimSupersededNotices(sql);
-  } catch (err) {
-    console.error('[scan-worker] claimSupersededNotices failed:', err && err.message ? err.message : err);
-    return 0;
-  }
-  let sent = 0;
-  for (const row of rows) {
-    const host = row.host || DEFAULT_HOST;
-    if (!REPO_HOSTS.includes(host)) continue;
-    try {
-      await callWithRetry(() => sendCallback({
-        repository: row.repository,
-        sha: row.sha,
-        ref: row.ref,
-        pullRequestNumber: row.pull_request_number,
-        host,
-        ...eventIdArgOf(row),
-        scanResult: workerLostScanResult(`superseded by ${String(row.superseded_by || '').slice(0, 7)}: a newer commit is queued, this one was not scanned`),
-      }));
-      sent += 1;
-    } catch (err) {
-      console.error('[scan-worker] superseded callback failed after retries:', err && err.message ? err.message : err);
-    }
-  }
-  return sent;
-}
-
-/**
  * Orchestrate one worker tick. Reclaims stuck rows, claims one job,
  * runs the scan, writes result + callback.
  *
@@ -700,7 +663,6 @@ async function runWorkerTick({
     );
   }
   const notified = await notifyReclaimDeadLetters({ rows: deadLettered, sendCallback });
-  await notifySuperseded({ queueStore, sql, sendCallback });
 
   const result = await claimAndRunNextJob({
     sql, queueStore, runScan, sendCallback, continuousStore, usageStore, recordModuleStats, recordEstateTelemetry, tier, env, reclaimed, timers,

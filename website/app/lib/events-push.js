@@ -295,6 +295,7 @@ async function processPushEvent({
       pullRequestNumber: payload.pullRequestNumber,
       baseSha: payload.baseSha || null,
       host: 'gluecron',
+      supersedes: true,
       // The id the sender itself put in the body, kept so the status callback can
       // echo it. Never the derived idempotency key: that is ours, not the host's.
       ...(validEventId(sentEventId) ? { metadata: { eventId: sentEventId } } : {}),
