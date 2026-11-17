@@ -451,6 +451,23 @@ function typedAssignment(s, end, value) {
   return [value.length + sep[0].length + v[0].length, value + sep[0] + '[redacted]'];
 }
 
+// The same key-head shape, searched (not iterated) inside one value.
+const KEYED_HEAD_IN_VALUE_RE = new RegExp(KEYED_HEAD_RE.source, 'g');
+/** A value read across a quote or a Markdown code span can run over the next key (`password: x` and
+ *  `token: y`). The cursor then jumps past that key's head and its secret comes back unkeyed. Once
+ *  the value holds whitespace, it ends where the next secret key's head begins; that key is then
+ *  redacted on its own. Each value is searched once and values never overlap, so the scan stays linear. */
+function cutBeforeNextSecretKey(s, end, len) {
+  const stop = end + len;
+  const space = s.slice(end, stop).search(/\s/);
+  if (space < 0) return len;
+  KEYED_HEAD_IN_VALUE_RE.lastIndex = end + space;
+  for (let m = KEYED_HEAD_IN_VALUE_RE.exec(s); m && m.index < stop; m = KEYED_HEAD_IN_VALUE_RE.exec(s)) {
+    if (isSecretIdentifier(m[1])) return m.index - end;
+  }
+  return len;
+}
+
 /** [length of the value after the key, replacement text] for what must go, or null to leave this match alone. */
 function keyedValueSpan(s, m, end) {
   const name = m[1];
@@ -478,7 +495,7 @@ function keyedValueSpan(s, m, end) {
   const typed = typedAssignment(s, end, value);
   if (typed) return typed;
   if (isQuietProse(name, m[0], value, s.slice(end + value.length, end + value.length + 40))) return null;
-  let len = value.length;
+  let len = cutBeforeNextSecretKey(s, end, value.length);
   if (/^[|>][+-]?$/.test(value)) { BLOCK_SCALAR_RE.lastIndex = end + len; const b = BLOCK_SCALAR_RE.exec(s); if (b) len += b[0].length; }
   return [len, '[redacted]'];
 }

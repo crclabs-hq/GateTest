@@ -485,6 +485,25 @@ describe('feedback redaction: GitHub OIDC names stay readable, nothing else loos
   });
 });
 
+// Review of bdec7452 (F4): a value read across a Markdown code span swallowed the next key's
+// head, and the cursor jump skipped it, so the second secret came back unkeyed and whole.
+describe('feedback redaction: a value never swallows the next secret key', () => {
+  for (const [text, secrets] of [
+    ['`password: hunter2x` and `token: Zq9xTr4mPw`', ['hunter2x', 'Zq9xTr4mPw']],
+    ['`password: hunter2x` then `api_key: Zq9xTr4mPw` and `secret: Kp7vWq2zLm`', ['hunter2x', 'Zq9xTr4mPw', 'Kp7vWq2zLm']],
+    ['password: "hunter2x" and token: Zq9xTr4mPw', ['hunter2x', 'Zq9xTr4mPw']],
+    ["`db_password: hunter2x` or 'token: Zq9xTr4mPw'", ['hunter2x', 'Zq9xTr4mPw']],
+  ]) {
+    it(`FIRES: every secret in ${text}`, () => {
+      const out = r(text);
+      for (const v of secrets) assert.ok(!out.includes(v), `${v} survived: ${out}`);
+    });
+  }
+  it('CONTROL: a key after a value that is not secret keeps its own name and loses only its value', () => {
+    assert.strictEqual(r('`mode: fast` and `token: Zq9xTr4mPw`'), '`mode: fast` and `token: [redacted]`');
+  });
+});
+
 describe('feedback redaction: the finding messages our modules emit (precision control)', () => {
   const fs = require('node:fs');
   const path = require('node:path');
