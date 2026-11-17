@@ -111,12 +111,12 @@ export function PlatformsTab() {
             onChange={(e) => setPlatformUrl(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && addPlatform()}
             placeholder="https://github.com/vapron-ai  or  vapron-ai"
-            className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[var(--gt-admin-sky)]"
           />
           <button
             onClick={addPlatform}
             disabled={!platformUrl.trim()}
-            className="px-4 py-2 text-sm font-medium bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-40 transition-colors"
+            className="px-4 py-2 text-sm font-medium btn-primary rounded-lg disabled:opacity-40 transition-colors"
           >
             Add
           </button>
@@ -148,7 +148,7 @@ export function PlatformsTab() {
             <tbody>
               {platforms.map((p) => (
                 <tr key={p.id} className="border-b border-gray-100 last:border-0">
-                  <td className="px-4 py-3 font-mono text-xs font-semibold text-emerald-700">
+                  <td className="px-4 py-3 font-mono text-xs font-semibold text-[var(--gt-admin-sky)]">
                     {p.github_org}
                   </td>
                   <td className="px-4 py-3 text-xs text-gray-500">

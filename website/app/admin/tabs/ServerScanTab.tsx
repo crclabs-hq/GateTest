@@ -69,7 +69,7 @@ export function ServerScanTab() {
             onChange={(e) => setUrl(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") runServerScan(); }}
             placeholder="https://example.com"
-            className="flex-1 px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/30 text-sm"
+            className="flex-1 px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-[var(--gt-admin-sky)] focus:outline-none focus:ring-1 focus:ring-[var(--gt-admin-sky)]/30 text-sm"
           />
           <button onClick={runServerScan} disabled={scanning} className="btn-primary px-6 py-3 text-sm disabled:opacity-50">
             {scanning ? "Scanning..." : "Scan Server"}
@@ -87,7 +87,7 @@ export function ServerScanTab() {
 
       {result && !scanning && (
         <div className="space-y-4">
-          <div className={`rounded-xl bg-white border border-gray-200 shadow-sm p-6 ${totalIssues === 0 ? "border-l-4 border-l-emerald-500" : "border-l-4 border-l-amber-500"}`}>
+          <div className={`rounded-xl bg-white border border-gray-200 shadow-sm p-6 ${totalIssues === 0 ? "border-l-4 border-l-[var(--gt-admin-blue-mark)]" : "border-l-4 border-l-amber-500"}`}>
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-xl font-bold">
@@ -98,7 +98,7 @@ export function ServerScanTab() {
                 </p>
               </div>
               <span className={`text-sm font-bold px-3 py-1.5 rounded-full ${
-                totalIssues === 0 ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"
+                totalIssues === 0 ? "bg-[var(--gt-admin-sel)] text-[var(--gt-admin-sky)]" : "bg-amber-100 text-amber-700"
               }`}>
                 {totalIssues === 0 ? "PASSED" : `${totalIssues} ISSUES`}
               </span>
@@ -171,14 +171,14 @@ export function ServerScanTab() {
             const details = (mod.details as string[]) || [];
             return (
               <div key={mod.name as string} className={`rounded-xl bg-white border border-gray-200 shadow-sm p-4 ${
-                status === "passed" ? "border-l-4 border-l-emerald-500" :
+                status === "passed" ? "border-l-4 border-l-[var(--gt-admin-blue-mark)]" :
                 status === "warning" ? "border-l-4 border-l-amber-500" :
                 "border-l-4 border-l-red-500"
               }`}>
                 <div className="flex items-center justify-between mb-2">
                   <span className="font-semibold text-sm text-gray-800">{mod.label as string || mod.name as string}</span>
                   <span className={`text-xs font-bold ${
-                    status === "passed" ? "text-emerald-600" : status === "warning" ? "text-amber-600" : "text-red-600"
+                    status === "passed" ? "text-[var(--gt-admin-sky)]" : status === "warning" ? "text-amber-600" : "text-red-600"
                   }`}>
                     {status === "passed" ? "PASS" : status === "warning" ? "WARN" : "FAIL"}
                   </span>
@@ -189,7 +189,7 @@ export function ServerScanTab() {
                       <li key={i} className={`text-xs font-mono ${
                         d.startsWith("error") ? "text-red-600" :
                         d.startsWith("warning") ? "text-amber-600" :
-                        d.startsWith("pass") ? "text-emerald-600" :
+                        d.startsWith("pass") ? "text-[var(--gt-admin-sky)]" :
                         "text-gray-500"
                       }`}>
                         {d}

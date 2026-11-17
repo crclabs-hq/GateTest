@@ -8,7 +8,7 @@ import { Stat } from "../_ui/Stat";
 type Snapshot = ComplianceSnapshot;
 
 const STATUS_COLOUR: Record<ControlStatus["status"], string> = {
-  in_place: "bg-emerald-100 text-emerald-800 border-emerald-200",
+  in_place: "bg-[var(--gt-admin-sel)] text-[var(--gt-admin-sky)] border-[var(--gt-admin-lit-line)]",
   manual: "bg-amber-100 text-amber-800 border-amber-200",
   todo: "bg-red-100 text-red-800 border-red-200",
 };
@@ -49,7 +49,7 @@ export default function CompliancePage() {
       <nav className="border-b border-gray-200 bg-white px-4 sm:px-6 py-4">
         <div className="max-w-5xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-emerald-600 flex items-center justify-center shadow-sm">
+            <div className="w-9 h-9 rounded-lg bg-[var(--gt-admin-panel)] border border-[var(--gt-admin-panel-line)] flex items-center justify-center">
               <span className="text-white font-bold text-base font-mono">C</span>
             </div>
             <span className="text-lg font-semibold tracking-tight text-gray-900">Compliance</span>
@@ -128,7 +128,7 @@ export default function CompliancePage() {
                 {data.audit.chainOk === null && !data.audit.chainNotCheckedReason && (
                   <span className="text-gray-500">Hash chain: nothing to verify yet (audit_log is empty)</span>
                 )}
-                {data.audit.chainOk === true && <span className="text-emerald-700 font-semibold">✓ Hash chain intact across the recent 200-row probe window</span>}
+                {data.audit.chainOk === true && <span className="text-[var(--gt-admin-sky)] font-semibold">✓ Hash chain intact across the recent 200-row probe window</span>}
                 {data.audit.chainOk === false && (
                   <span className="text-red-700 font-semibold">✗ Hash chain broken at id {data.audit.chainBrokenAt} — tampering or migration error. Investigate.</span>
                 )}
@@ -199,7 +199,7 @@ function SchemaLine({ name, present, notChecked }: { name: string; present: bool
   }
   return (
     <li className="flex items-center gap-2 font-mono text-xs">
-      <span className={present ? "text-emerald-700" : "text-gray-400"}>{present ? "✓" : "○"}</span>
+      <span className={present ? "text-[var(--gt-admin-sky)]" : "text-gray-400"}>{present ? "✓" : "○"}</span>
       <span className={present ? "text-gray-900" : "text-gray-500"}>{name}</span>
       <span className="text-gray-400">{present ? "present" : "not yet initialised"}</span>
     </li>

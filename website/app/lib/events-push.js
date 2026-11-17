@@ -42,7 +42,7 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const crypto = require('crypto');
 const { merjaxEnv } = require('./git-host-config');
-const { resendUndeliveredVerdict } = require('./gluecron-callback');
+const { resendUndeliveredVerdict, validEventId } = require('./gluecron-callback');
 
 // Backpressure threshold. Above this queue depth we 429.
 const QUEUE_FULL_THRESHOLD = 500;
@@ -268,6 +268,7 @@ async function processPushEvent({
     return { status: 400, body: { error: `malformed: ${validation.error}` } };
   }
   const payload = validation.payload;
+  const sentEventId = parsed && typeof parsed === 'object' ? parsed.eventId : undefined;
 
   // Backpressure — don't let the queue balloon past THRESHOLD.
   let depth = 0;
@@ -295,6 +296,9 @@ async function processPushEvent({
       pullRequestNumber: payload.pullRequestNumber,
       baseSha: payload.baseSha || null,
       host: 'gluecron',
+      // The id the sender itself put in the body, kept so the status callback can
+      // echo it. Never the derived idempotency key: that is ours, not the host's.
+      ...(validEventId(sentEventId) ? { metadata: { eventId: sentEventId } } : {}),
       sql,
     });
   } catch (err) {

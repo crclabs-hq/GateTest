@@ -11,19 +11,19 @@ Two kinds of actor write to Craig's repositories:
 | **medic** — the autonomous site medic (jarvis-platform; Tallrig's own medic on box B) | its own API key, on a schedule | always `medic/…` |
 | **session** — a Claude Code session on Craig's subscription | Craig's account | anything except `medic/…` |
 
-Both follow the same rule on every platform (GitHub and Gluecron repos):
+Both follow the same rule on every platform (GitHub and Merjax (formerly Gluecron) repos):
 
 > **Before you start a change, take a lease on every file you will edit — and
 > on red main if you are fixing red main. If any lease is held, do not start.**
 
-## The lease store: Gluecron agent leases
+## The lease store: Merjax agent leases
 
-Gluecron already has exclusive leases (`src/lib/agent-multiplayer.ts` in
-`gluecron.com/ccantynz/Gluecron.com`): one active lease per exact
+Merjax already has exclusive leases (`src/lib/agent-multiplayer.ts` in
+`merjax.com/ccantynz/merjax.com`): one active lease per exact
 `(target_type, target_id)`, enforced by a partial UNIQUE index, so two actors
 can never both win. An expired lease frees itself on the next acquire. They are
-reached through Gluecron's MCP endpoint (`POST https://gluecron.com/mcp`,
-JSON-RPC `tools/call` `gluecron_acquire_lease` / `gluecron_release_lease`,
+reached through Merjax's MCP endpoint (`POST https://gluecron.com/mcp`,
+JSON-RPC `tools/call` `merjax_acquire_lease` / `merjax_release_lease`,
 Bearer token with `repo` scope).
 
 ### Target keys (one convention for every platform)
@@ -97,7 +97,7 @@ Names: the script reads `MERJAX_API_TOKEN` and `MERJAX_BASE_URL` first (default
 `merjaxEnv`); the old names below keep working.
 
 Env: `GLUECRON_API_TOKEN` (repo scope, never printed), `WORK_CLAIM_AGENT_SESSION`
-(this actor's Gluecron agent-session id), optional `GLUECRON_BASE_URL`.
+(this actor's Merjax agent-session id), optional `GLUECRON_BASE_URL`.
 
 ## The CI backstop
 
@@ -118,8 +118,8 @@ the hand check (above) is the backstop.
 
 ## One-time setup (Craig)
 
-1. With a Gluecron token that has **admin** scope, create two agent sessions —
-   `gluecron_create_agent_session` with name `medic` and name `claude-sessions`
+1. With a Merjax token that has **admin** scope, create two agent sessions —
+   `merjax_create_agent_session` with name `medic` and name `claude-sessions`
    (one per actor; Tallrig's medic can share `medic` or get its own). Keep each
    session's **id**. The one-time token it also returns is not needed for leases.
 2. Put the ids where each actor reads them:

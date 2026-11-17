@@ -18,7 +18,7 @@ Cloudflare DNS (gatetest.io, www → A <box-ip>, DNS-only)
 
 - **Front-door decision (deliberate, per onboarding brief):** written doctrine mentioned a
   bun-gateway owning 80/443, but Traefik (`coolify-proxy`) is what actually listens and already
-  serves gluecron.com and mcp.gatetest.io. Traefik serves gatetest.io. Revisit only as part of a
+  serves merjax.com and mcp.gatetest.io. Traefik serves gatetest.io. Revisit only as part of a
   planned front-door migration (Tallrig/other) — swing the route, don't run two owners of :80/:443.
 - **Bind address:** the app binds `10.0.1.1:3000` only (`-H 10.0.1.1`). Literal 127.0.0.1-only is
   impossible here — Traefik runs in a container and cannot reach host loopback. 10.0.1.1 is not

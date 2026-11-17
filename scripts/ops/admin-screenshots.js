@@ -1,17 +1,30 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Admin screenshots — both themes, 1440px (issue #691, item 5).
+ * Admin screenshots: the admin is dark only (DESIGN.md, 2026-11-16), so one
+ * set, at 1440 and 390 wide (issue #691, item 5).
  *
  * Bounded, one-shot: builds the website with `next build --webpack`
  * (Turbopack fails in a worktree because of the node_modules junction —
  * same reason the signed-in smoke test uses it, see
- * tests/heavy/admin-signed-in-smoke.test.js), starts it, signs in with a
- * throwaway admin password, screenshots every /admin/* page in light and
- * dark, then exits. Playwright is already a dev dependency (@playwright/test).
+ * tests/heavy/admin-signed-in-smoke.test.js), starts it, screenshots the
+ * signed-out login screen, signs in with a throwaway admin password,
+ * screenshots every /admin/* page, then exits. Playwright is already a dev
+ * dependency (@playwright/test).
  *
  * Usage: node scripts/ops/admin-screenshots.js [--skip-build]
  *   --skip-build   reuse an existing website/.next (faster iteration)
+ *
+ * Flags (all optional):
+ *   --dir <folder>        output folder (default docs/screenshots/issue-691)
+ *   --base-url <url>      use a server that is already running there instead
+ *                         of building and starting one
+ *   --cookie <name=value> an admin session for that server, instead of
+ *                         signing in with the password
+ *
+ * A run that could not sign in captures the login screen only, says
+ * "NOT CHECKED" for every signed-in page, and exits 2: it never reads as a
+ * complete set.
  */
 
 const { spawn, execFileSync } = require('node:child_process');
@@ -24,7 +37,13 @@ const WEBSITE = path.join(REPO, 'website');
 // `playwright` (via @playwright/test) is a website devDependency, not a
 // root one — resolve it from there rather than adding a root dependency.
 const { chromium } = require(path.join(WEBSITE, 'node_modules', 'playwright'));
-const OUT_DIR = path.join(REPO, 'docs', 'screenshots', 'issue-691');
+const flag = (name) => {
+  const at = process.argv.indexOf(`--${name}`);
+  return at !== -1 && process.argv[at + 1] ? process.argv[at + 1] : null;
+};
+const OUT_DIR = flag('dir') || path.join(REPO, 'docs', 'screenshots', 'issue-691');
+const BASE_URL = flag('base-url');
+const COOKIE = flag('cookie');
 const BUILD_TIMEOUT_MS = 300_000;
 const START_TIMEOUT_MS = 60_000;
 // Not a credential: this script's own throwaway admin login for a build it
@@ -36,19 +55,26 @@ const START_TIMEOUT_MS = 60_000;
 const TEST_PASSWORD = process.env.GATETEST_SCREENSHOT_ADMIN_PASSWORD || 'changeme-admin-screenshots';
 const SKIP_BUILD = process.argv.includes('--skip-build');
 
+// The twelve rail items of AdminShell.tsx, in menu order.
 const PAGES = [
   { path: '/admin', name: 'overview' },
   { path: '/admin/health', name: 'health' },
   { path: '/admin/triage', name: 'triage' },
   { path: '/admin/compliance', name: 'compliance' },
   { path: '/admin/feedback', name: 'feedback' },
+  { path: '/admin/support', name: 'support' },
   { path: '/admin/learning', name: 'learning' },
   { path: '/admin/pipeline-trace', name: 'pipeline-trace' },
   { path: '/admin/integrations/tallrig', name: 'integrations-tallrig' },
+  { path: '/admin/secrets', name: 'secrets' },
+  { path: '/admin/devices', name: 'devices' },
   { path: '/admin/hn-launch', name: 'launch' },
 ];
 
-const THEMES = ['light', 'dark'];
+const VIEWPORTS = [
+  { width: 1440, height: 900 },
+  { width: 390, height: 844 },
+];
 
 function findFreePort() {
   return new Promise((resolve, reject) => {
@@ -74,89 +100,102 @@ async function waitForServer(url, deadline) {
   throw new Error(`server did not become ready: ${url}`);
 }
 
-async function main() {
-  fs.mkdirSync(OUT_DIR, { recursive: true });
+/**
+ * `name=value` from a Set-Cookie header or the cookie env value. Split at the
+ * FIRST `=` only: a session value that carries one (base64 padding) must
+ * survive whole, and one without a name must fail loudly, never become
+ * `{ name: '', value: undefined }`.
+ */
+function parseCookiePair(raw) {
+  const pair = String(raw || '').split(';')[0];
+  const at = pair.indexOf('=');
+  if (at <= 0) return null;
+  return { name: pair.slice(0, at).trim(), value: pair.slice(at + 1).trim() };
+}
 
+/** The admin session cookie, or null (with the reason printed) when sign-in is not possible. */
+async function adminCookie(baseUrl) {
+  if (COOKIE) return parseCookiePair(COOKIE);
+  const res = await fetch(`${baseUrl}/api/admin/auth`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: TEST_PASSWORD }),
+  });
+  if (!res.ok) {
+    console.error(`NOT CHECKED: sign-in answered HTTP ${res.status}; the signed-in pages are not captured`);
+    return null;
+  }
+  const cookie = parseCookiePair(res.headers.get('set-cookie'));
+  if (!cookie) console.error('NOT CHECKED: sign-in returned no session cookie; the signed-in pages are not captured');
+  return cookie;
+}
+
+async function shoot(page, baseUrl, p, vp, who) {
+  try {
+    // 'load', not 'networkidle': /admin/pipeline-trace holds a live feed open, so the network never idles.
+    await page.goto(`${baseUrl}${p.path}`, { waitUntil: 'load', timeout: 60000 });
+    await page.waitForTimeout(1500);
+    const file = path.join(OUT_DIR, `${p.name}-${vp.width}.png`);
+    await page.screenshot({ path: file, fullPage: true });
+    console.log(`  ok ${who} ${p.path} -> ${path.relative(REPO, file)}`);
+    return true;
+  } catch (err) {
+    console.error(`  FAILED ${who} ${p.path}: ${err.message}`);
+    return false;
+  }
+}
+
+async function capture(browser, baseUrl, cookie) {
+  let complete = true;
+  for (const vp of VIEWPORTS) {
+    console.log(`\n[${vp.width}x${vp.height}]`);
+    const context = await browser.newContext({ viewport: vp });
+    const page = await context.newPage();
+    // Signed out, /admin is the login screen: no session is needed to see it.
+    complete = (await shoot(page, baseUrl, { path: '/admin', name: 'login' }, vp, 'signed out')) && complete;
+    await context.close();
+    if (!cookie) continue;
+    const signedIn = await browser.newContext({ viewport: vp });
+    await signedIn.addCookies([{ name: cookie.name, value: cookie.value, url: baseUrl }]);
+    const signedInPage = await signedIn.newPage();
+    for (const p of PAGES) complete = (await shoot(signedInPage, baseUrl, p, vp, 'signed in')) && complete;
+    await signedIn.close();
+  }
+  return complete;
+}
+
+async function startServer() {
+  if (BASE_URL) return { baseUrl: BASE_URL, server: null };
   if (!SKIP_BUILD) {
     console.log('Building website (next build --webpack)...');
-    execFileSync('npx', ['next', 'build', '--webpack'], {
-      cwd: WEBSITE,
-      stdio: 'inherit',
-      shell: true,
-      timeout: BUILD_TIMEOUT_MS,
-    });
+    execFileSync('npx', ['next', 'build', '--webpack'], { cwd: WEBSITE, stdio: 'inherit', shell: true, timeout: BUILD_TIMEOUT_MS });
   }
-
   const port = await findFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   console.log(`Starting server on ${baseUrl} ...`);
-
   const server = spawn('npx', ['next', 'start', '-p', String(port)], {
     cwd: WEBSITE,
     shell: true,
     env: { ...process.env, GATETEST_ADMIN_PASSWORD: TEST_PASSWORD, NEXT_PUBLIC_BASE_URL: baseUrl },
     stdio: 'inherit',
   });
+  await waitForServer(baseUrl, Date.now() + START_TIMEOUT_MS);
+  return { baseUrl, server };
+}
 
+async function main() {
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  const { baseUrl, server } = await startServer();
   try {
-    await waitForServer(baseUrl, Date.now() + START_TIMEOUT_MS);
-
-    const loginRes = await fetch(`${baseUrl}/api/admin/auth`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: TEST_PASSWORD }),
-    });
-    if (!loginRes.ok) throw new Error(`login failed: HTTP ${loginRes.status}`);
-    const setCookie = loginRes.headers.get('set-cookie') || '';
-    const [cookieName, cookieRest] = setCookie.split(';')[0].split('=');
-    if (!cookieName || cookieRest === undefined) throw new Error('login did not return a session cookie');
-
+    const cookie = await adminCookie(baseUrl);
     const browser = await chromium.launch({ headless: true });
-
-    for (const theme of THEMES) {
-      console.log(`\n[${theme}]`);
-      const context = await browser.newContext({
-        viewport: { width: 1440, height: 900 },
-        colorScheme: theme,
-      });
-      await context.addCookies([
-        { name: cookieName, value: cookieRest, domain: '127.0.0.1', path: '/' },
-      ]);
-      // Stamp the explicit choice BEFORE any page script runs, so the admin
-      // pre-hydration script (getAdminThemeScript, app/admin/theme-script.ts)
-      // applies it deterministically instead of following the OS preference.
-      await context.addInitScript(
-        (t) => {
-          try {
-            window.localStorage.setItem('gatetest-admin-theme', t);
-          } catch {
-            /* ignore */
-          }
-        },
-        theme,
-      );
-      const page = await context.newPage();
-
-      for (const p of PAGES) {
-        try {
-          await page.goto(`${baseUrl}${p.path}`, { waitUntil: 'networkidle', timeout: 30000 });
-          await page.waitForTimeout(500);
-          const file = path.join(OUT_DIR, `${p.name}-${theme}-1440.png`);
-          await page.screenshot({ path: file, fullPage: true });
-          console.log(`  ✓ ${p.path} -> ${path.relative(REPO, file)}`);
-        } catch (err) {
-          console.error(`  ✗ ${p.path}: ${err.message}`);
-        }
-      }
-      await context.close();
-    }
-
+    const complete = await capture(browser, baseUrl, cookie);
     await browser.close();
+    if (!cookie || !complete) process.exitCode = 2;
   } finally {
-    server.kill();
+    if (server) server.kill();
   }
-
-  console.log(`\nDone. Screenshots in ${path.relative(REPO, OUT_DIR)}/`);
+  console.log(`\nDone. Screenshots in ${path.relative(REPO, OUT_DIR)}/ (exit ${process.exitCode || 0})`);
 }
 
 main().catch((err) => {

@@ -80,7 +80,7 @@ interface RefreshStatus {
 }
 
 const ACTION_TONE: Record<TrackedModule["action"], string> = {
-  trust: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  trust: "bg-[var(--gt-admin-sel)] text-[var(--gt-admin-sky)] border-[var(--gt-admin-lit-line)]",
   downgrade: "bg-amber-50 text-amber-700 border-amber-200",
   "double-down": "bg-orange-50 text-orange-700 border-orange-200",
   suppress: "bg-red-50 text-red-700 border-red-200",
@@ -157,7 +157,7 @@ export default function LearningDashboard() {
             <div className="flex items-center gap-2 mb-1">
               <span
                 className="inline-flex items-center justify-center w-7 h-7 rounded-md text-xs font-bold text-white"
-                style={{ background: "linear-gradient(135deg, #0f766e 0%, #14b8a6 100%)" }}
+                style={{ background: "var(--gt-admin-brand-fill)" }}
                 aria-hidden
               >
                 ✦
@@ -183,7 +183,7 @@ export default function LearningDashboard() {
         </div>
 
         {refreshMessage && (
-          <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-700 mb-4">
+          <div className="p-3 rounded-lg bg-[var(--gt-admin-sel)] border border-[var(--gt-admin-lit-line)] text-sm text-[var(--gt-admin-sky)] mb-4">
             {refreshMessage}
           </div>
         )}
@@ -364,7 +364,7 @@ function TrendSummary({
   }
   const tone =
     summary.direction === "improving"
-      ? "text-emerald-700"
+      ? "text-[var(--gt-admin-sky)]"
       : summary.direction === "regressing"
         ? "text-amber-700"
         : "text-foreground";
@@ -409,8 +409,8 @@ function TrendChart({ buckets }: { buckets: TrendBucket[] }) {
                     height: `${heightPct}%`,
                     background:
                       b.fpRate == null
-                        ? "var(--color-surface-light, #f1f5f9)"
-                        : "linear-gradient(180deg, #14b8a6 0%, #0f766e 100%)",
+                        ? "var(--color-surface-light)"
+                        : "var(--gt-admin-lacquer-fill)",
                     opacity: b.fpRate == null ? 0.3 : 0.85,
                   }}
                 />
@@ -439,7 +439,7 @@ function KindBar({ kind, count, total }: { kind: string; count: number; total: n
     <div className="flex items-center gap-2 text-xs">
       <span className="font-medium text-foreground w-44 truncate">{KIND_LABEL[kind] || kind}</span>
       <div className="flex-1 h-2 rounded-full bg-background-alt overflow-hidden">
-        <div className="h-full rounded-full" style={{ width: `${pct}%`, background: "linear-gradient(90deg, #0f766e 0%, #14b8a6 100%)" }} />
+        <div className="h-full rounded-full" style={{ width: `${pct}%`, background: "var(--gt-admin-lacquer-fill)" }} />
       </div>
       <span className="text-muted tabular-nums w-20 text-right">{count} ({pct}%)</span>
     </div>

@@ -40,8 +40,14 @@ function entitlementFor(moduleName) {
  * @param {{ suite?: string|null, moduleName?: string|null }} ctx
  * @returns {string[]}
  */
-function requiredLicensedModules({ suite, moduleName } = {}) {
+function requiredLicensedModules({ suite, moduleName, requestedModules } = {}) {
   if (moduleName && isLicensed(moduleName)) return [moduleName];
+  // An explicit module list (MCP scan_local `modules`, crawl selection): every
+  // licensed module in it was asked for by name, so its absence is NOT CHECKED.
+  if (Array.isArray(requestedModules) && requestedModules.length) {
+    const named = requestedModules.filter(isLicensed);
+    if (named.length) return named;
+  }
   if (suite) return Object.keys(LICENSED_MODULES).filter((m) => LICENSED_MODULES[m] === suite);
   return [];
 }
