@@ -121,7 +121,7 @@ describe('Gluecron-hosted job: no GitHub host is ever contacted', () => {
     const c = client(transport(200));
     const auth = await c.resolveRepoAuth('o', 'r', { host: 'gluecron' });
     assert.equal(auth.token, null);
-    assert.match(auth.error, /hosted on Gluecron/);
+    assert.match(auth.error, /hosted on Merjax/);
     assert.deepEqual(githubUrls, []);
   });
 });

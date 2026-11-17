@@ -231,7 +231,7 @@ describe('4. Next actions — from the same reads, ranked, every one goes somewh
     );
     assert.deepEqual(actions.map((a) => a.key), ['worker:down', 'deliveries:down']);
     assert.equal(actions[0].href, '/admin/pipeline-trace');
-    assert.equal(actions[1].href, '/admin/secrets/GLUECRON_EMITTER_SECRET');
+    assert.equal(actions[1].href, '/admin/secrets/MERJAX_EMITTER_SECRET');
   });
 });
 

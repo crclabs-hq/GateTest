@@ -23,7 +23,7 @@
 // tests/ci-numbers.test.js; this file does the fetching and the writing.
 //
 // Usage:
-//   GLUECRON_TOKEN=... node scripts/ci-numbers.js [--days 7] [--repo owner/name]
+//   MERJAX_TOKEN=... node scripts/ci-numbers.js [--days 7] [--repo owner/name]
 //       [--out docs/ops/CI-NUMBERS.md] [--max-pages 60] [--timings durations.json] [--stdout]
 // Behind an HTTPS proxy on Node 22, add NODE_USE_ENV_PROXY=1. The token is only
 // ever sent as the Authorization header; it is never printed or written.
@@ -38,7 +38,7 @@ const path = require('node:path');
 
 const GATE_NAME = 'CI — merge gate';
 const DEFAULT_REPO = 'ccantynz/gatetest';
-const DEFAULT_BASE = 'https://gluecron.com';
+const { DEFAULT_GIT_HOST_URL: DEFAULT_BASE, merjaxEnv } = require('../src/core/git-host-config');
 const DEFAULT_OUT = 'docs/ops/CI-NUMBERS.md';
 const DAY_MS = 86400000;
 const FINISHED = new Set(['success', 'failure']);
@@ -327,7 +327,7 @@ function knownWorkflowNames(dir = path.join(__dirname, '..', '.gluecron', 'workf
  * @returns {Promise<{ runs: object[], pages: number, error: string|null, exhausted: boolean, unreached: string[] }>}
  */
 async function fetchRuns({ repo = DEFAULT_REPO, token, knownWorkflows, days = 7, now = Date.now(), perPage = 100, maxPages = 60, base = DEFAULT_BASE, fetchImpl = globalThis.fetch }) {
-  if (!token) return { runs: [], pages: 0, error: 'GLUECRON_TOKEN is not set, so the runs API was not asked', exhausted: false, unreached: [...(knownWorkflows || [])] };
+  if (!token) return { runs: [], pages: 0, error: 'MERJAX_TOKEN (or GLUECRON_TOKEN) is not set, so the runs API was not asked', exhausted: false, unreached: [...(knownWorkflows || [])] };
   if (typeof fetchImpl !== 'function') return { runs: [], pages: 0, error: 'this Node has no fetch', exhausted: false, unreached: [...(knownWorkflows || [])] };
   // Paging may stop early only against a known set of workflows: with none, a
   // workflow whose runs sit on a later page cannot be told from one that has none.
@@ -387,14 +387,14 @@ async function main(argv = process.argv.slice(2), env = process.env) {
   const o = parseArgs(argv);
   const now = Date.now();
   const known = knownWorkflowNames();
-  const fetched = await fetchRuns({ repo: o.repo, token: env.GLUECRON_TOKEN, knownWorkflows: known, days: o.days, now, maxPages: o.maxPages });
+  const fetched = await fetchRuns({ repo: o.repo, token: merjaxEnv('TOKEN', env), knownWorkflows: known, days: o.days, now, maxPages: o.maxPages });
   const numbers = computeNumbers(fetched.runs, { now, days: o.days });
   const notes = workflowNotes(fetched, known, o.days, now);
   const md = renderMarkdown(numbers, {
     generatedAt: new Date(now).toISOString(),
     repo: o.repo,
     runsUrl: `${DEFAULT_BASE}/api/v2/repos/${o.repo}/actions/runs?per_page=100&page=N`,
-    command: 'GLUECRON_TOKEN=<read-only token> node scripts/ci-numbers.js',
+    command: 'MERJAX_TOKEN=<read-only token> node scripts/ci-numbers.js',
     notes,
     timings: readTimings(o.timings),
   });

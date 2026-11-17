@@ -371,7 +371,7 @@ export async function runScan(
   // definition); anything it does not recognise is invalid, never a guess.
   const parsedRepo = parseHostedRepoUrl(repoUrl);
   if (!parsedRepo) {
-    return emptyResult(startTime, "Invalid repository URL (expected github.com/<owner>/<repo> or gluecron.com/<owner>/<repo>)");
+    return emptyResult(startTime, "Invalid repository URL (expected github.com/<owner>/<repo> or merjax.com/<owner>/<repo>)");
   }
   const { owner, repo, host } = parsedRepo;
 
