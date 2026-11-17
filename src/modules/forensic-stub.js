@@ -24,6 +24,10 @@
  *          pass. `.skip` / `.todo` are warnings (legitimate uses exist).
  *          fake-fix-detector reports the same shapes on a DIFF; this is the
  *          whole-repo view of what is already committed.
+ *   warning: command-result-discarded, success-before-deferred-effect  A stop/kill/rm
+ *          command whose result is thrown away in a function that reports the
+ *          outcome; an effect that only runs in a timer while the caller already
+ *          says it happened (forensic-stub-outcome.js).
  *
  * NOT CHECKED, said here and in the summary check:
  *   - Swallowed errors are owned by `errorSwallow`; not re-implemented.
@@ -46,6 +50,7 @@ const BaseModule = require('./base-module');
 const { HARNESS_DIR_RE } = require('../core/scan-scope');
 const { maskSource } = require('../core/source-strip');
 const S = require('./forensic-stub-scan');
+const { scanOutcome } = require('./forensic-stub-outcome');
 
 const CODE_EXTS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'];
 const CONFIG_EXTS = ['.yml', '.yaml', '.sh', '.json'];
@@ -81,6 +86,7 @@ class ForensicStubModule extends BaseModule {
     const files = this._collectFiles(root, [...CODE_EXTS, ...CONFIG_EXTS]);
     let issues = 0;
     let scanned = 0;
+    this._outcome = { notChecked: 0 };
     for (const file of files) {
       const rel = repoRelative(root, file).replace(/\\/g, '/');
       const kind = this._kind(rel, path.extname(file).toLowerCase());
@@ -90,7 +96,7 @@ class ForensicStubModule extends BaseModule {
     }
     result.addCheck('forensicStub:summary', true, {
       severity: 'info',
-      message: `Forensic stub scan: ${scanned} file(s), ${issues} issue(s). Not checked: UI handlers that only set unread local state, route handlers passed by reference; swallowed errors are errorSwallow's.`,
+      message: `Forensic stub scan: ${scanned} file(s), ${issues} issue(s). Not checked: UI handlers that only set unread local state, route handlers passed by reference; swallowed errors are errorSwallow's.${this._outcome.notChecked ? ` The outcome rules could not fully read ${this._outcome.notChecked} file(s) (unbalanced brackets or over the work budget).` : ''}`,
     });
   }
 
@@ -148,6 +154,7 @@ class ForensicStubModule extends BaseModule {
       out.push(...S.scanHollowRoute(content, masked, rel));
     }
     if (/\bon(?:Click|Submit)\s*=\s*\{/.test(masked)) out.push(...S.scanDeadUiWire(masked));
+    out.push(...scanOutcome(content, masked, this._outcome));
     return out;
   }
 }

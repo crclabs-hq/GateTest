@@ -27,12 +27,12 @@ const STACK_PRODUCTS = [
     isHome: true,
   },
   {
-    name: "Gluecron",
+    name: "Merjax",
     tagline: "A git host, with its own CI gate.",
-    href: "https://gluecron.com",
+    href: "https://merjax.com",
     external: true,
     accent: "from-accent/10 to-transparent",
-    badge: monogram("Gluecron"),
+    badge: monogram("Merjax"),
     badgeColor: NEUTRAL_BADGE,
   },
   {

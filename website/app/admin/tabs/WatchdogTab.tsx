@@ -177,7 +177,7 @@ export function WatchdogTab() {
                 let v = e.target.value;
                 // Auto-strip full GitHub/Gluecron URLs to owner/repo format
                 if (watchType === "repo") {
-                  const m = v.match(/(?:github\.com|gluecron\.com)\/([^/\s]+\/[^/\s?#]+)/);
+                  const m = v.match(/(?:github\.com|merjax\.com|gluecron\.com)\/([^/\s]+\/[^/\s?#]+)/);
                   if (m) v = m[1].replace(/\.git$/, "");
                 }
                 setWatchTarget(v);
