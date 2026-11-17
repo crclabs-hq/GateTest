@@ -259,4 +259,37 @@ describe('assertion-removed — the moved settlement needs positive proof the ad
   it('QUIET: an assertion re-indented in place, in the same test', async () => {
     await quiet('re-indented in place', `describe('route', () => {\n  it('a', async () => {\n        ${same}\n    assert.ok(x);\n  });\n});\n`);
   });
+
+  // Round 5: an in-place replacement is held to the same proof as a moved copy.
+  const ONE = 'expect(a).toBe(1);';
+  const inPlace = (lines) => ({ base: { [FILE]: suite(it1('a', [ONE, 'assert.ok(x);'])) }, head: { [FILE]: suite(it1('a', [...lines, 'assert.ok(x);'])) } });
+  const replacedFires = async (label, lines) => {
+    const { base, head } = inPlace(lines);
+    for (const [way, found] of await bothWays(base, head)) assert.equal(found.length, 1, `${label} (${way}): ${JSON.stringify(found)}`);
+    const viaJudge = judgeDiffPatterns(diffOf(base, head)).filter((f) => f.ruleId === 'assertion-removed');
+    assert.equal(viaJudge.length, 1, `${label} (judgeDiffPatterns)`);
+  };
+  const replacedQuiet = async (label, lines) => {
+    const { base, head } = inPlace(lines);
+    for (const [way, found] of await bothWays(base, head)) assert.deepEqual(found, [], `${label} (${way})`);
+    assert.equal(judgeDiffPatterns(diffOf(base, head)).filter((f) => f.ruleId === 'assertion-removed').length, 0, `${label} (judgeDiffPatterns)`);
+  };
+
+  it('FIRES: the removed assertion is replaced in place by one that never runs (timer, un-awaited then, [].map, uncalled function, dead if)', async () => {
+    await replacedFires('setTimeout', ['setTimeout(() => { expect(a).toBe(1); }, 0);']);
+    await replacedFires('un-awaited then', ['p.then(() => expect(a).toBe(1));']);
+    await replacedFires('[].map', ['[].map(() => expect(a).toBe(1));']);
+    await replacedFires('uncalled function', ['function later() { expect(a).toBe(1); }']);
+    await replacedFires('const ok = false', ['const ok = false;', 'if (ok) { expect(a).toBe(1); }']);
+  });
+
+  it('QUIET: honest in-place replacements (swapped matcher, await added, for / forEach over a real array, if on a call-bound name)', async () => {
+    await replacedQuiet('swapped matcher', ['expect(a).toStrictEqual(1);']);
+    await replacedQuiet('await added', ['await expect(a).resolves.toBe(1);']);
+    await replacedQuiet('for of a variable', ['for (const q of qs) { expect(a).toBe(1); }']);
+    await replacedQuiet('forEach on a variable', ['qs.forEach((q) => { expect(a).toBe(1); });']);
+    await replacedQuiet('if on a call-bound name', ['const ready = isReady();', 'if (ready) { expect(a).toBe(1); }']);
+    await replacedQuiet('if on a plain name', ['if (ok) { expect(a).toBe(1); }']);
+    await replacedQuiet('a rewritten setup and its assertion', ['const a = f(2);', 'expect(a).toBe(1);']);
+  });
 });

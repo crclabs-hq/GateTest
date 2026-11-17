@@ -83,6 +83,9 @@ function classify(header, lines = []) {
   const h = header.replace(/\s+/g, ' ').trim();
   const optionOff = /\b(?:skip|todo|fixme)\s*:/.test(h);
   // A hook runs with its tests: a setup assertion moved into one is still checked.
+  // Playwright: `test.describe(...)` (serial / parallel / only) is a describe; `test.beforeEach(...)` and its kin are hooks.
+  if (/^(?:await\s+)?test\s*\.\s*describe(?:\s*\.\s*(?:serial|parallel|only))*\s*\(/.test(h)) return !optionOff && CALLBACK_END_RE.test(h) ? { kind: 'describe' } : { kind: 'unknown' };
+  if (/^(?:await\s+)?test\s*\.\s*(?:beforeEach|afterEach|beforeAll|afterAll)\s*\(/.test(h)) return CALLBACK_END_RE.test(h) ? { kind: 'test', hook: true } : { kind: 'unknown' };
   const test = callHead(h, 'it|test', TEST_MODS);
   if (test !== null) return !optionOff && CALLBACK_END_RE.test(h) ? { kind: 'test' } : { kind: 'unknown' };
   // A hook runs only with the tests of its describe (`hookLive` asks whether it has a live one).
@@ -296,15 +299,20 @@ function createLive(prepared, readHead) {
     }
     return false;
   };
-  const provenJs = (p, at, shape) => {
-    const v = viewOf(p, at);
-    if (v.idx < 0) return false;
-    const proof = frameProof(p, v, v.idx, 2);
+  // `replacing`: the line takes a removed one's place in the same edit, where the edit may rewrite the setup too, so what the
+  // subject names is not judged (a shadowed name is); where and whether the line runs, and `expect` itself, are.
+  const provenJs = (p, at, shape, replacing = false, col = 0) => {
+    const whole = viewOf(p, at);
+    if (whole.idx < 0) return false;
+    // A replacement is read at the assertion itself: a one-line test (`it('b', () => { expect(..) })`) is inside its callback there,
+    // and `setTimeout(() => { expect(..) })` or `p.then(() => expect(..))` is inside an arrow that proves nothing.
+    const v = col > 0 ? { ...whole, partial: true, masked: whole.masked.map((l, j) => (j === whole.idx ? l.slice(0, col) : l)) } : whole;
+    const proof = frameProof(p, v, col > 0 ? v.idx + 1 : v.idx, 2);
     if (!proof) return false;
     const { stack, s } = proof;
-    const word = shape.matcher.startsWith('assert') ? 'assert' : 'expect';
+    const word = (shape ? shape.matcher.startsWith('assert') : /(?<![\w$.])assert\b/.test(p.code[at])) ? 'assert' : 'expect';
     if (runnerRedefined(v.masked, word)) return false;
-    const roots = subjectRoots(shape.subject);
+    const roots = replacing || !shape ? [] : subjectRoots(shape.subject);
     const from = stack[s].line < 0 ? 0 : stack[s].line;
     const to = v.full ? closeLine(v.masked, from) : v.masked.length - 1;
     for (const name of roots) {
@@ -316,7 +324,7 @@ function createLive(prepared, readHead) {
     }
     return true;
   };
-  const provenPy = (p, at) => {
+  const provenPy = (p, at, replacing = false) => {
     const v = viewOf(p, at);
     if (v.idx < 0) return false;
     const L = v.masked;
@@ -347,7 +355,7 @@ function createLive(prepared, readHead) {
       if (first === undefined) continue;
       for (let k = first; k < stop; k += 1) if (!blank(k) && ind(k) === ind(first) && PY_DEAD_RE.test(L[k])) return false;
     }
-    const roots = new Set([...L[v.idx].matchAll(/(?<![\w.])([A-Za-z_]\w*)/g)].map((m) => m[1]));
+    const roots = replacing ? new Set() : new Set([...L[v.idx].matchAll(/(?<![\w.])([A-Za-z_]\w*)/g)].map((m) => m[1]));
     for (const name of roots) {
       const re = new RegExp(`^\\s*${name}\\s*(?:[-+*/]?=(?!=)|:=)|\\bfor\\s+${name}\\b|\\bas\\s+${name}\\b|\\bdef\\s+\\w+\\([^)]*\\b${name}\\b`);
       for (let k = chain[defAt] + 1; k < L.length && k <= v.idx; k += 1) if (k !== v.idx && re.test(L[k]) && !carried(p, v, k)) return false;
@@ -368,9 +376,9 @@ function createLive(prepared, readHead) {
   };
   return {
     proveCall,
-    prove(p, at, shape) {
-      if (p.lang === 'js') return Boolean(shape) && provenJs(p, at, shape);
-      if (p.lang === 'py') return provenPy(p, at);
+    prove(p, at, shape, replacing = false, col = 0) {
+      if (p.lang === 'js') return (replacing || Boolean(shape)) && provenJs(p, at, shape, replacing, col);
+      if (p.lang === 'py') return provenPy(p, at, replacing);
       return null;
     },
   };

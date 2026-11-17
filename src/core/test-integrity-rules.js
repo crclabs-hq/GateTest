@@ -81,8 +81,12 @@ own.configure({ isAssertion, isWeak, TEST_OPENER_RE, ASSERTION_RE, NEUTERED_RE }
  * statement (`callShape`); Go and Rust keep the older `reachable` scan. Every way a removal is settled reads this pool, so one
  * gate covers them all. Where that cannot be decided the line does not vouch: the finding fires.
  */
-function standsAsAssertion(p, i, live) {
-  const proven = live.prove(p, i, p.lang === 'js' ? callShape(p, i) : null);
+function standsAsAssertion(p, i, live, replacing = false) {
+  const shape = p.lang === 'js' ? callShape(p, i) : null;
+  // A replacement may be a chai / ava / cypress form callShape does not read: it is judged where the assertion stands on its line.
+  if (p.lang === 'js' && !shape && !replacing) return false;
+  const at = replacing && p.lang === 'js' ? ASSERTION_RE.js.exec(p.code[i]) : null;
+  const proven = live.prove(p, i, shape, replacing, at ? at.index : 0);
   return proven === null ? reachable(p, i) : proven;
 }
 
@@ -306,7 +310,7 @@ function replacementInRun(p, i) {
   const [start, end] = changeRun(p, i);
   const at = (sign) => {
     const out = [];
-    for (let k = start; k <= end; k += 1) if (p.sign[k] === sign && isAssertion(p, k)) out.push(k);
+    for (let k = start; k <= end; k += 1) if (p.sign[k] === sign && isAssertion(p, k) && (sign === '-' || !p.stands || p.stands(k))) out.push(k);
     return out;
   };
   return at('+')[at('-').indexOf(i)];
@@ -489,6 +493,11 @@ function judgeRemoval(prepared, out, p, i, used, j) {
 function collectAssertions(prepared, out) {
   const live = createLive(prepared, out.readHead);
   const pools = addedAssertionPools(prepared, live);
+  // One proof for every way an added line can stand in for a removed one: a moved copy, an in-place replacement, a far replacement.
+  for (const p of prepared) {
+    const cache = new Map();
+    p.stands = (k) => { if (!cache.has(k)) cache.set(k, standsAsAssertion(p, k, live, true)); return cache.get(k); };
+  }
   const helpers = addedAssertionHelpers(prepared);
   const spent = new Map();
   const survivors = settleSurvivors(prepared, pools, spent);
