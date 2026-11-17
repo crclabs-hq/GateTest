@@ -265,7 +265,7 @@
       "id": "ci-runner-box",
       "title": "Give GateTest its own Gluecron CI runner: order gatetest-ci-1 and finish ADR-013 section 9 (GT-F.149)",
       "since": "2026-11-06",
-      "unblocks": "The merge gate and tag publishes stop queueing on Gluecron's shared pool (7 slots, 16 queued at 14:35Z) and stop dying on its thread limit (runs ff033325, 4ec88985). Design: docs/plans/ADR-013-own-ci-runner.md (about $96/mo estimated).",
+      "unblocks": "The merge gate and tag publishes stop queueing on Gluecron's shared pool (7 slots, 16 queued at 14:35Z) and stop dying on its thread limit (runs ff033325, 4ec88985). Design: docs/plans/ADR-013-own-ci-runner.md (about $96/mo estimated). As reported by the orchestrator 2026-11-17: the shared pool is saturated, about 73 queued on 7 slots.",
       "step": "1 Order gatetest-ci-1 (Vultr, Ubuntu 24.04, 4 vCPU / 16 GB, your SSH key). 2 Add the DNS A record for its hostname. 3 Confirm Gluecron's app IP for the 443 firewall rule. 4 Run infra/ci-runner/bootstrap.sh on the box as root. 5 Mint a registration token and type it on the box with sudo gatetest-ci-set-token (never in chat). 6 Later, set allowSharedOverflow: true.",
       "where": "Vultr; the registrar; the new box",
       "priority": 1,
@@ -1395,6 +1395,76 @@
       "since": "2026-11-17",
       "unblocks": "A clean npm audit. Each package upgrade is a dependency change and needs approval (Boss Rule 2); none is started.",
       "step": "Name the packages you approve; each gets its own PR with the suite and the quick self-scan.",
+      "where": "reply in the session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-box-capacity-2026-11-17",
+      "title": "Box capacity: one 2 vCPU / 4 GB scan lane; upgrade the box only if the queue fixes do not close the gap",
+      "since": "2026-11-17",
+      "unblocks": "Hosted-scan waits. As reported by the orchestrator 2026-11-17: the queue peaked near 71 queued with the oldest wait about 234 min. Fixes in flight: PRs 9023, 9042 and 9043 (about 4x cheaper per PR scan). Not re-measured here: /api/platform-status exposes no queue counts and reads healthy false (deep_queue_not_ok) at 17:15Z.",
+      "step": "Nothing yet. After 9023, 9042 and 9043 deploy the orchestrator re-measures the queue and brings the numbers; you decide on a bigger box only if they do not close the gap.",
+      "where": "the gatetest-1 box (Vultr)",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-continuous-diff-scope-adr-020",
+      "title": "Continuous tier: decide whether its PR scans become diff-scoped (ADR-020)",
+      "since": "2026-11-17",
+      "unblocks": "Cost of Continuous PR scans. Today Continuous PR rows stay full scans; diff-scoped hosted scans (PR 9043) apply to the other paths first.",
+      "step": "Say go or no on diff scope for Continuous after reading ADR-020 (on PR 9043). Tier behaviour is yours (Boss Rule 3).",
+      "where": "reply in the session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "box-reload-after-8909-2026-11-17",
+      "title": "After PR 8909 deploys: run systemctl daemon-reload and restart gatetest-web on the box",
+      "since": "2026-11-17",
+      "unblocks": "PR 8909 (reviewed and armed, as reported by the orchestrator 2026-11-17, waiting on CI) changes a unit file; the change takes effect only after a reload.",
+      "step": "On the box after the deploy lands: sudo systemctl daemon-reload && sudo systemctl restart gatetest-web.",
+      "where": "the production box (gatetest-1)",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "merjax-workflow-database-url-2026-11-17",
+      "title": "Add DATABASE_URL to the Merjax workflow secrets",
+      "since": "2026-11-17",
+      "unblocks": "Workflow jobs that need the database (as reported by the orchestrator 2026-11-17).",
+      "step": "Merjax repo settings, workflow secrets: add DATABASE_URL (type it yourself; never through chat).",
+      "where": "Merjax (ccantynz/gatetest) workflow secrets",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "confirm-gluecron-base-url-2026-11-17",
+      "title": "Confirm GLUECRON_BASE_URL on the box (a compatibility name; the host answers on merjax.com and gluecron.com)",
+      "since": "2026-11-17",
+      "unblocks": "Host callbacks and file reads that use it (as reported by the orchestrator 2026-11-17).",
+      "step": "Check the value at /admin/secrets and say whether it is right.",
+      "where": "/admin/secrets",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "trademark-search-offer-2026-11-17",
+      "title": "Reply on the offered trademark search",
+      "since": "2026-11-17",
+      "unblocks": "A decision on whether to run the search (as reported by the orchestrator 2026-11-17).",
+      "step": "Say yes or no to the offer.",
+      "where": "reply in the session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "nyilo-card-signoff-2026-11-17",
+      "title": "Sign off the Nyilo card",
+      "since": "2026-11-17",
+      "unblocks": "The Nyilo card change (as reported by the orchestrator 2026-11-17).",
+      "step": "Review and approve or reject the card.",
       "where": "reply in the session",
       "priority": 3,
       "done": false
