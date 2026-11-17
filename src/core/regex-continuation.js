@@ -3,7 +3,8 @@
  * "Can the continuation fail?" for the redos analysis: a small backtracking matcher over the regex AST
  * (src/core/regex-ast.js) run on symbolic inputs. See regex-ambiguity.js for how the verdict is used.
  */
-const { isWord, mask, refTarget, charge, SIZE, OTHER } = require('./regex-ast');
+const { isWord, mask, refTarget, charge, SIZE, NON_ASCII } = require('./regex-ast');
+const { NW, ND } = require('./regex-charset');
 
 // ---- Can the continuation fail? ----
 //
@@ -22,8 +23,11 @@ const PROBE_RUN = 3;
 let mode = { python: false, unicodeWords: false, wideFold: false };
 function setMode(next) { mode = next; }
 const WIDE_FOLDS = [73, 75, 83, 105, 107, 115];
-/** Does the set read a character the probe alphabet collapses into OTHER? */
-const readsOther = (m) => m[OTHER] === 1 || (mode.wideFold && WIDE_FOLDS.some((c) => m[c] === 1));
+/** Does the set read a code point of 128 or above, which the probe alphabet collapses into its category? */
+const readsOther = (m) => NON_ASCII.some((c) => m[c] === 1) || (mode.wideFold && WIDE_FOLDS.some((c) => m[c] === 1));
+// Python's \b reads letters, numbers and digits of 128 and above as word characters; JS reads ASCII only (under /iu, also
+// two letters: then the exactness check below calls a boundary after such a run uncertain)
+const wordOf = (c) => isWord(c) || (mode.python && (c === NW || c === ND));
 
 function matchNode(node, input, pos, guardValue, kont) {
   charge();
@@ -69,7 +73,7 @@ function matchTop(seq, i, input, pos, guardValue, failed) {
 
 function assertionHolds(node, input, pos, guardValue) {
   if (node.guard) return guardValue;
-  const wordAt = (i) => i >= 0 && i < input.length && isWord(input[i]);
+  const wordAt = (i) => i >= 0 && i < input.length && wordOf(input[i]);
   switch (node.k) {
     case 'end': return pos === input.length;
     case 'mend': return pos === input.length || input[pos] === 10 || input[pos] === 13;
@@ -128,7 +132,7 @@ function collectMasks(nodes, out) {
   return out;
 }
 
-/** One representative code per class of the alphabet (ASCII and OTHER) induced by `masks`, ascending. */
+/** One representative code per class of the alphabet (ASCII and the non-ASCII categories) induced by `masks`, ascending. */
 function classRepresentatives(masks) {
   const unique = new Map();
   for (const m of [...masks, WORD_MASK, BREAK_MASK]) {
@@ -183,9 +187,9 @@ function continuationFailure(cont, bodyFirst, bodyAll = bodyFirst, bodyAlts = []
   const found = maybe ? 'maybe' : (loop ? pairFailure([loop, ...cont], runs, reps) : null);
   if (found) return found;
   // "cannot fail" is a proof only where the matcher models the tail exactly; anything else is uncertain, never clean
-  // OTHER stands for every code point of 128 and above, so a tail set that reads one is not decided exactly (review a1505c4f, B1)
+  // one category symbol stands for many code points, so a tail set that reads one is not decided exactly (review a1505c4f, B1)
   if (collectMasks(cont, []).some(readsOther)) return 'maybe';
-  const mixed = bodyAll.some((v, c) => v && WORD_MASK[c]) && bodyAll.some((v, c) => v && !WORD_MASK[c]);
+  const mixed = bodyAll.some((v, c) => v && wordOf(c)) && bodyAll.some((v, c) => v && !wordOf(c));
   // a non-ASCII body character's word-ness is unknown where \b is Unicode-aware (B2)
   const wordsUnknown = mode.unicodeWords && collectMasks(bodyAlts.flat(), [bodyAll]).some(readsOther);
   return cont.every((n) => exactOn(n, mixed || wordsUnknown)) ? null : 'maybe';
@@ -218,7 +222,7 @@ function exactOn(node, mixedRun) {
 }
 
 function oneCharacterSets(node) {
-  if (node.t === 'set') return !node.m[OTHER] && node.m.reduce((a, v) => a + v, 0) === 1;
+  if (node.t === 'set') return !NON_ASCII.some((c) => node.m[c]) && node.m.reduce((a, v) => a + v, 0) === 1;
   if (node.t === 'q') return oneCharacterSets(node.node);
   if (node.t === 'group') return node.alts.every((seq) => seq.every(oneCharacterSets));
   return node.t === 'empty' && node.guard !== true;

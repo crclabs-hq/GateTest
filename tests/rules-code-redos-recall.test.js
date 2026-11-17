@@ -301,3 +301,83 @@ describe('round 4 B1/B2: non-ASCII spaces and the Kelvin sign', () => {
     });
   }
 });
+
+async function scanFiles(files) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rdm-'));
+  try {
+    fs.mkdirSync(path.join(root, 'src'));
+    for (const [rel, code] of Object.entries(files)) fs.writeFileSync(path.join(root, 'src', rel), code);
+    const hits = [];
+    await new Redos().run({
+      addCheck: (n, p, d = {}) => { if (p === false && /^redos:(?:nested-quantifier|overlapping-alternation):/.test(n)) hits.push(`${d.file}:${d.line}/${d.severity}`); },
+    }, { projectRoot: root });
+    return hits;
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+describe('round 5 B1: \\s, \\d and \\w are as wide as the engine reads them', () => {
+  for (const [file, code] of [
+    ['a.js', 'const r = /(?:[ \\t\\n\\r\\v\\f]+)+(?!\\s)/;\n'],
+    ['a.js', 'const r = /(?:[ \\t\\n\\r\\v\\f]+)+(?!\\s)/u;\n'],
+    ['a.js', 'const r = /(?:[ \\t\\n\\r\\v\\f]+)+(?!\\s)/i;\n'],
+    ['a.js', 'const r = /(?:[\\t-\\r ]+)+(?!\\s)/m;\n'],
+    ['a.js', 'const r = /(?:[ \\t\\n\\r\\v\\f]+)+(?![\\s])/;\n'],
+    ['a.py', "import re\nre.search(r'(?:[0-9]+)+(?!\\d)', s)\n"],
+    ['a.py', "import re\nre.match(r'(?:[0-9]+)+(?![\\d])', s)\n"],
+    ['a.py', "import re\nre.sub(r'(?:[ \\t\\n\\r\\f\\v]+)+(?!\\s)', '', s)\n"],
+    ['a.py', "import re\nre.findall(r'(?:[\\t-\\r ]+)+(?!\\s)', s)\n"],
+    ['a.py', "import re\nre.search('(?:[0-9]+)+(?!\\\\d)', s)\n"],
+  ]) {
+    it(`errors on ${code.trim().split('\n').pop()}`, async () => {
+      assert.deepStrictEqual((await scan(file, code)).hits, ['error']);
+    });
+  }
+  it('CONTROL: (?a) narrows Python to ASCII, and an ASCII-only tail after an ASCII body stays proven', async () => {
+    assert.deepStrictEqual((await scan('a.py', "import re\nre.search(r'(?a)(?:[0-9]+)+(?!\\d)', s)\n")).hits, []);
+    assert.deepStrictEqual((await scan('a.js', 'const r = /(?:[0-9]+)+(?!\\d)/;\n')).hits, []);
+  });
+});
+
+describe('round 5 B2: a regex literal not used in place as a regex keeps main\'s finding', () => {
+  for (const code of [
+    "const R = [/(\\d+)+/];\nconst r = new RegExp(R[0].source + '$');\n",
+    "const R = { a: /(\\d+)+/ };\nconst r = new RegExp(R['a'].source + '$');\n",
+    "const f = () => /(\\d+)+/;\nconst r = new RegExp(f().source + '$');\n",
+    "function f() { return /(\\d+)+/; }\nconst r = new RegExp(f().source + '$');\n",
+    "const A = /(\\d+)+/;\nconst r = new RegExp(A?.source + '$');\n",
+    "const A = /(\\d+)+/;\nconst r = new RegExp(A['source'] + '$');\n",
+    "const A = /(\\d+)+/;\nconst { source } = A;\nconst r = new RegExp(source + '$');\n",
+    "const A = ok ? /(\\d+)+/ : /x/;\nconst r = new RegExp(A.source + '$');\n",
+    "function g(x) { return new RegExp(x.source + '$'); }\ng(/(\\d+)+/);\n",
+    "const r = new RegExp([/(\\d+)+/, /$/].map((x) => x.source).join(''));\n",
+    "const r = new RegExp(String(/(\\d+)+/).slice(1, -1) + '$');\n",
+    "const r = new RegExp(/(\\d+)+/.toString().slice(1, -1) + '$');\n",
+  ]) {
+    it(`errors on ${JSON.stringify(code.trim())}`, async () => {
+      assert.ok((await scanFiles({ 'a.js': code })).some((h) => /\/error$/.test(h)));
+    });
+  }
+  it('errors on an exported literal whose .source another file reads', async () => {
+    const hits = await scanFiles({
+      'a.js': 'export const DIGITS = /(\\d+)+/;\n',
+      'b.js': "import { DIGITS } from './a';\nexport const r = new RegExp(DIGITS.source + '$');\n",
+    });
+    assert.deepStrictEqual(hits, ['src/a.js:1/error']);
+  });
+  it('CONTROL: a literal used in place, directly or through a file-local const, stays quiet', async () => {
+    for (const code of [
+      '/(\\d+)+/.test(s);\n',
+      "s.replace(/(\\d+)+/g, '');\n",
+      's.split(/(\\d+)+/);\n',
+      'const A = /(\\d+)+/;\nA.test(s);\ns.match(A);\n',
+    ]) assert.deepStrictEqual(await scanFiles({ 'a.js': code }), [], code);
+  });
+});
+
+describe('round 5 NB: a non-raw Python string pattern is read as Python', () => {
+  it("errors on re.search('(?:[!é]+)+\\\\B', s)", async () => {
+    assert.deepStrictEqual((await scan('a.py', "import re\nre.search('(?:[!é]+)+\\\\B', s)\n")).hits, ['error']);
+  });
+});

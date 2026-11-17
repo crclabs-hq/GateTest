@@ -2,8 +2,8 @@
 /**
  * Regex source -> small AST for the redos ambiguity analysis (src/core/regex-ambiguity.js).
  * Escapes, classes, groups, captures, backreferences, lookarounds, quantifiers and inline flags (`(?i)`, `(?x)`,
- * `(?#..)`, `(?i:..)`, `(?-i:..)`); character sets are SIZE-entry membership masks: one entry per ASCII code and one,
- * OTHER, for "some code point of 128 or above" (a class naming any such code point, or a \p{..} property, holds it).
+ * `(?#..)`, `(?i:..)`, `(?-i:..)`); character sets are SIZE-entry membership masks: one entry per ASCII code and one per
+ * category of code points of 128 and above (src/core/regex-charset.js).
  * Depth-bounded: a pattern nested deeper than MAX_DEPTH throws TooComplex (the caller reports it as not checked).
  * Backreferences take the set of the group they name.
  */
@@ -13,35 +13,11 @@ const MAX_DEPTH = 120;
 const MAX_LENGTH = 4000;
 const MAX_ALTERNATIVES = 64;
 
-const OTHER = 128;
-const SIZE = 129;
-const mask = (fn) => { const m = new Uint8Array(SIZE); for (let c = 0; c < SIZE; c += 1) m[c] = fn(c) ? 1 : 0; return m; };
-/** The mask of one code point: its own entry below 128, OTHER from 128 up. */
-const codeMask = (code) => mask((x) => x === (code >= 128 ? OTHER : code));
-const isDigit = (c) => c >= 48 && c <= 57;
-const isWord = (c) => isDigit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
-const isSpace = (c) => c === 32 || (c >= 9 && c <= 13);
-const CLASS_ESC = {
-  d: isDigit, w: isWord, s: isSpace,
-  D: (c) => !isDigit(c), W: (c) => !isWord(c), S: (c) => !isSpace(c),
-};
+const {
+  SIZE, NON_ASCII, EMPTY, mask, codeMask, addRange, classEscape, propertyMask, isWord, CLASS_ESC,
+} = require('./regex-charset');
 const CTRL = { n: 10, r: 13, t: 9, f: 12, v: 11, '0': 0 };
-const EMPTY = new Uint8Array(SIZE);
-// The ASCII members of the \p{..} properties written most often; each property also holds OTHER. A property not
-// named here holds OTHER only: it can share a non-ASCII character with another set, never claim an ASCII one.
-const isUpper = (c) => c >= 65 && c <= 90;
-const isLower = (c) => c >= 97 && c <= 122;
-const isLetter = (c) => isUpper(c) || isLower(c);
-const isPunct = (c) => '!"#%&\'()*,-./:;?@[\\]_{}'.includes(String.fromCharCode(c));
-const PROPERTY_ASCII = {
-  L: isLetter, Letter: isLetter, Alphabetic: isLetter, Alpha: isLetter, LC: isLetter, 'L&': isLetter, Cased_Letter: isLetter,
-  Latin: isLetter, Latn: isLetter, Lu: isUpper, Uppercase_Letter: isUpper, Uppercase: isUpper, Upper: isUpper,
-  Ll: isLower, Lowercase_Letter: isLower, Lowercase: isLower, Lower: isLower,
-  N: isDigit, Number: isDigit, Nd: isDigit, Decimal_Number: isDigit, digit: isDigit,
-  White_Space: isSpace, space: isSpace, Z: (c) => c === 32, Zs: (c) => c === 32, Space_Separator: (c) => c === 32,
-  ASCII: () => true, Any: () => true,
-  P: isPunct, Punctuation: isPunct,
-};
+const isClassEscape = (c) => c !== undefined && Object.prototype.hasOwnProperty.call(CLASS_ESC, c.toLowerCase());
 const NOOP = { t: 'noop' };
 // Stands for pattern text not known at scan time (`'^(\\w+)+' + END`, a template substitution): read as an unmodelled
 // guard, so a finding it could hide or cause is uncertain, never clean (src/modules/redos.js).
@@ -89,7 +65,8 @@ function sliced(slice, fn) {
 }
 
 class Parser {
-  constructor(src, flags = '') {
+  constructor(src, flags = '', python = false) {
+    this.python = python; this.asciiOnly = false; // Python str patterns are Unicode-aware unless (?a)
     this.fold = flags.includes('i'); // ASCII case folding
     this.dotAll = flags.includes('s');
     this.unicode = flags.includes('u') || flags.includes('v');
@@ -135,12 +112,13 @@ class Parser {
 
   /** Inline flags (`imsx`) turned on (`on`) and off (`off`); returns the previous state for a scoped group to restore. */
   applyFlags(on, off) {
-    const before = { fold: this.fold, dotAll: this.dotAll, multiline: this.multiline, verbose: this.verbose };
+    const before = { fold: this.fold, dotAll: this.dotAll, multiline: this.multiline, verbose: this.verbose, asciiOnly: this.asciiOnly };
     const set = (letters, v) => {
       if (letters.includes('i')) this.fold = v;
       if (letters.includes('s')) this.dotAll = v;
       if (letters.includes('m')) this.multiline = v;
       if (letters.includes('x')) this.verbose = v;
+      if (letters.includes('a')) this.asciiOnly = v;
     };
     set(on, true);
     set(off, false);
@@ -271,7 +249,7 @@ class Parser {
     const c = this.s[this.i];
     this.i += 1;
     if (c === undefined) throw new Error('dangling');
-    if (CLASS_ESC[c]) return { t: 'set', m: mask(CLASS_ESC[c]) };
+    if (isClassEscape(c)) return { t: 'set', m: classEscape(c, this).m };
     if (!inClass && /[bBAZGz]/.test(c)) return { t: 'empty', k: { b: 'wordb', B: 'nwordb', A: 'start', Z: 'end', z: 'end' }[c] || 'other' };
     if (!inClass && /[1-9]/.test(c)) {
       const m = /^\d*/.exec(this.s.slice(this.i, this.i + 3));
@@ -293,12 +271,11 @@ class Parser {
     return { t: 'set', lit: true, m: this.folded(codeMask(this.escapeCode(c))) };
   }
 
-  /** `\p{Name}` / `\p{Key=Name}` / `\P{..}`: the ASCII members of a known property, and OTHER (see PROPERTY_ASCII). */
+  /** `\p{Name}` / `\p{Key=Name}` / `\P{..}` (see propertyMask). */
   property(negated) {
     const m = /^\{(?:[A-Za-z_]+=)?([^}]*)\}/.exec(this.s.slice(this.i, this.i + 60));
     if (m) this.i += m[0].length;
-    const ascii = m && Object.prototype.hasOwnProperty.call(PROPERTY_ASCII, m[1]) ? PROPERTY_ASCII[m[1]] : null;
-    return this.folded(mask((x) => x === OTHER || (ascii !== null && (negated ? !ascii(x) : ascii(x)))));
+    return this.folded(propertyMask(m ? m[1] : null, negated));
   }
 
   /** Legacy octal escape starting at digit `first` (already consumed): up to 3 digits, value <= 0o377. */
@@ -332,8 +309,8 @@ class Parser {
     const neg = this.s[this.i] === '^';
     if (neg) this.i += 1;
     const m = new Uint8Array(SIZE);
-    // OTHER stands for many code points: a negated class keeps it unless the class named every one of them
-    this.allOther = false;
+    // a category of code points of 128 and above stays in a negated class unless the class named every one of them
+    this.full = new Set();
     let first = true;
     while (this.i < this.s.length && (this.s[this.i] !== ']' || first)) {
       first = false;
@@ -342,7 +319,7 @@ class Parser {
     if (this.s[this.i] !== ']') throw new Error('class');
     this.i += 1;
     const folded = this.folded(m);
-    return { t: 'set', m: neg ? mask((x) => (x === OTHER ? !this.allOther : !folded[x])) : folded };
+    return { t: 'set', m: neg ? mask((x) => (x >= 128 ? !this.full.has(x) : !folded[x])) : folded };
   }
 
   classItem(m) {
@@ -353,9 +330,7 @@ class Parser {
       this.i += 1;
       const hi = this.classChar();
       if (hi.set) { addSet(codeMask(lo.code)); m[45] = 1; addSet(hi.set); return; }
-      for (let c = lo.code; c <= hi.code && c < 128; c += 1) m[c] = 1;
-      if (hi.code >= 128 && hi.code >= lo.code) m[OTHER] = 1;
-      if (lo.code <= 128 && hi.code >= 0xFFFF) this.allOther = true;
+      addRange(m, lo.code, hi.code, this.full);
       return;
     }
     addSet(codeMask(lo.code));
@@ -367,7 +342,7 @@ class Parser {
     if (c !== '\\') return { code: c.charCodeAt(0) };
     const e = this.s[this.i];
     if (e === 'b') { this.i += 1; return { code: 8 }; }
-    if (CLASS_ESC[e]) { this.i += 1; if (e === 'S' || e === 'W' || e === 'D') this.allOther = true; return { set: mask(CLASS_ESC[e]) }; }
+    if (isClassEscape(e)) { this.i += 1; const k = classEscape(e, this); k.full.forEach((x) => this.full.add(x)); return { set: k.m }; }
     if (e === 'p' || e === 'P') { this.i += 1; return { set: this.property(e === 'P') }; }
     this.i += 1;
     return { code: this.escapeCode(e) };
@@ -474,6 +449,6 @@ function firstSet(n) {
 
 
 module.exports = {
-  INF, MAX_DEPTH, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, SIZE, OTHER, UNKNOWN_TEXT, TooComplex, BudgetExceeded, startMeter, charge, stepsUsed, meterExhausted, sliced, Parser,
+  INF, MAX_DEPTH, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, SIZE, NON_ASCII, UNKNOWN_TEXT, TooComplex, BudgetExceeded, startMeter, charge, stepsUsed, meterExhausted, sliced, Parser,
   mask, isWord, overlap, union, refTarget, singleSetOf, nullable, firstSet, firstOfSeq,
 };

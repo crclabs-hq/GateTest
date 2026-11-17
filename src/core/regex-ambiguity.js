@@ -26,9 +26,9 @@
  * error). A pattern that is too deep, too long or too wide is `unknown`: it is
  * not checked, never passed.
  *
- * Character sets are membership masks over ASCII and OTHER (any code point of
- * 128 and above, see regex-ast.js); two atoms overlap when some entry is in
- * both. Unparseable input is `unknown` (reason `unparseable`): not checked.
+ * Character sets are membership masks over ASCII and six categories of code
+ * points of 128 and above (regex-charset.js); two atoms overlap when some entry
+ * is in both. Unparseable input is `unknown` (reason `unparseable`): not checked.
  */
 const {
   INF, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, TooComplex, BudgetExceeded, startMeter, charge, stepsUsed, sliced, Parser,
@@ -404,7 +404,7 @@ function analyzeKnown(src, flags, shared = false, end = false, python = false) {
   if (text.length > MAX_LENGTH) return { ...none, unknown: true, reason: 'length' };
   if (!shared) startMeter(PATTERN_BUDGET);
   let ast;
-  try { ast = new Parser(text, String(flags)).parse(); } catch (e) {
+  try { ast = new Parser(text, String(flags), python).parse(); } catch (e) {
     // too deep, a syntax error, or syntax the parser does not know (`(?(1)a|b)`): NOT CHECKED, never a quiet pass
     if (e instanceof TooComplex) return { ...none, unknown: true, reason: e.message === 'syntax' ? 'syntax' : 'depth' };
     return { ...none, unknown: true, reason: 'unparseable' };
