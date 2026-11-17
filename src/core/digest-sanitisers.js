@@ -35,8 +35,12 @@
 
 // The sink names (cross-file-taint.js SINKS) where a digest is a safe value.
 const PATH_SINKS = new Set(['file-read', 'file-write', 'path-join']);
+const { countBindings } = require('./binding-scopes');
+
 const FNS = ['createHash', 'createHmac'];
+const PATH_FNS = ['join', 'resolve'];
 const CRYPTO_MOD = String.raw`['"](?:node:)?crypto['"]`;
+const PATH_MOD = String.raw`['"](?:node:)?path(?:/posix)?['"]`;
 const esc = (n) => n.replace(/\$/g, '\\$');
 
 // Index just past the `)` matching the `(` at `open`, or -1.
@@ -49,28 +53,54 @@ function closeParen(text, open) {
   return -1;
 }
 
+// Names a file imports from `mod`: `named` (wanted members, by their own name)
+// and `ns` (bound to the whole module).
+function importsFrom(raw, mod, wanted) {
+  const named = new Set();
+  const ns = new Set();
+  const pick = (list) => list.split(',').map((t) => t.trim()).filter((t) => wanted.includes(t));
+  for (const m of raw.matchAll(new RegExp(String.raw`import\s*\{([^}]*)\}\s*from\s*${mod}`, 'g'))) pick(m[1]).forEach((n) => named.add(n));
+  for (const m of raw.matchAll(new RegExp(String.raw`(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*${mod}\s*\)`, 'g'))) pick(m[1]).forEach((n) => named.add(n));
+  for (const m of raw.matchAll(new RegExp(String.raw`import\s+(?:\*\s+as\s+)?([\w$]+)\s+from\s*${mod}`, 'g'))) ns.add(m[1]);
+  for (const m of raw.matchAll(new RegExp(String.raw`(?:const|let|var)\s+([\w$]+)\s*=\s*require\(\s*${mod}\s*\)`, 'g'))) ns.add(m[1]);
+  return { named, ns };
+}
+
+// `masked` with every import statement and require-declaration blanked, so the
+// import's OWN declaration is not mistaken for a rebinding of its name. A
+// `const NAME = require(` is only blanked when the file shows as many crypto/path
+// requires as masked ones (a require of anything else cannot be told apart in
+// masked text, so an extra one is left in and counts as a rebinding).
+function withoutImports(masked, raw, names) {
+  const blank = (m) => m.replace(/[^\n]/g, ' ');
+  let out = masked.replace(/\bimport\b[^;]*?\bfrom\b/g, blank).replace(/(?:const|let|var)\s*\{[^}]*\}\s*=\s*require\s*\(/g, blank);
+  for (const name of names) {
+    const decl = new RegExp(String.raw`(?:const|let|var)\s+${esc(name)}\s*=\s*require\s*\(`, 'g');
+    const rawN = (raw.match(new RegExp(String.raw`(?:const|let|var)\s+${esc(name)}\s*=\s*require\(\s*(?:${CRYPTO_MOD}|${PATH_MOD})\s*\)`, 'g')) || []).length;
+    if ((out.match(decl) || []).length === rawN) out = out.replace(decl, blank);
+  }
+  return out;
+}
+
 /**
- * What the file proves about the digest API: `bare` = createHash/createHmac
- * imported by name from crypto, `ns` = names bound to the whole crypto module.
- * A local declaration or parameter of the same name removes it. `raw` is the
- * file text (import specifiers are strings, which the masked text blanks);
- * `masked` is the string-masked text, used for declarations. `fns` is filled by
- * digestOnlyFunctions.
+ * What the file proves about its imports. `bare` / `ns`: createHash/createHmac
+ * imported by name from crypto / names bound to the whole crypto module.
+ * `pathFns` / `pathNs`: join/resolve from path, and path itself (the one call
+ * a digest-only return may wrap a digest in). A name that is also declared,
+ * written or passed as a parameter anywhere else is dropped. `raw` is the file
+ * text (import specifiers are strings, which the masked text blanks); `masked`
+ * is the string-masked text. `fns` is filled by digestOnlyFunctions.
  */
 function digestApi(raw, masked) {
-  const bare = new Set();
-  const ns = new Set();
-  const named = (list) => list.split(',').map((t) => t.trim()).filter((t) => FNS.includes(t));
-  for (const m of raw.matchAll(new RegExp(String.raw`import\s*\{([^}]*)\}\s*from\s*${CRYPTO_MOD}`, 'g'))) named(m[1]).forEach((n) => bare.add(n));
-  for (const m of raw.matchAll(new RegExp(String.raw`(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*${CRYPTO_MOD}\s*\)`, 'g'))) named(m[1]).forEach((n) => bare.add(n));
-  for (const m of raw.matchAll(new RegExp(String.raw`import\s+(?:\*\s+as\s+)?([\w$]+)\s+from\s*${CRYPTO_MOD}`, 'g'))) ns.add(m[1]);
-  for (const m of raw.matchAll(new RegExp(String.raw`(?:const|let|var)\s+([\w$]+)\s*=\s*require\(\s*${CRYPTO_MOD}\s*\)`, 'g'))) ns.add(m[1]);
-  for (const name of [...bare, ...ns]) {
-    const n = esc(name);
-    const shadow = new RegExp(String.raw`\b(?:function|class)\s+${n}\b|\b(?:const|let|var)\s+${n}\b|[(,]\s*${n}\s*[,)=:]`);
-    if (shadow.test(masked)) { bare.delete(name); ns.delete(name); }
-  }
-  return { bare, ns, fns: new Set() };
+  const crypto = importsFrom(raw, CRYPTO_MOD, FNS);
+  const path = importsFrom(raw, PATH_MOD, PATH_FNS);
+  const all = [...crypto.named, ...crypto.ns, ...path.named, ...path.ns];
+  const text = withoutImports(masked, raw, all);
+  const free = (set) => new Set([...set].filter((name) => {
+    const b = countBindings(text, name);
+    return b.declarations === 0 && b.others === 0;
+  }));
+  return { bare: free(crypto.named), ns: free(crypto.ns), pathFns: free(path.named), pathNs: free(path.ns), fns: new Set(), pure: new Set() };
 }
 
 function chainRe(api) {
@@ -172,27 +202,54 @@ function paramNames(list) {
 }
 
 /**
- * Judge one callable body. Every `return` is read to the end of its expression
- * (across lines) and must hold a digest and, once the digest is blanked,
- * mention no parameter and no local. Nested callables, destructuring
- * declarations, `this` and `arguments` make the function not digest-only.
+ * Is `expr` INERT: once digest chains and calls to digest-only functions are
+ * blanked, nothing is left but literals, operators, `process.env.X`, path
+ * join/resolve calls and zero-argument calls to functions already proved inert
+ * (`api.pure`)? No parameter, local or free variable may remain: any of them
+ * could carry request input into the value.
  */
-function judgeBody(body, params, api) {
-  if (!params || hasNestedCallable(body) || /\b(?:const|let|var)\s*[{[]/.test(body)) return false;
-  const locals = [...body.matchAll(/\b(?:const|let|var)\s+([\w$]+)/g)].map((m) => m[1]);
-  const names = params.concat(locals);
-  const returns = [];
+function isInert(expr, api) {
+  let out = blankDigests(expr, api).replace(/process\s*\.\s*env\s*(?:\.\s*[\w$]+|\[\s*\])/g, '0');
+  const pathCall = [...api.pathFns].map(esc);
+  if (pathCall.length) out = out.replace(new RegExp(String.raw`(?<![\w$.])(?:${pathCall.join('|')})\s*\(`, 'g'), '0(');
+  const ns = [...api.pathNs].map(esc);
+  if (ns.length) out = out.replace(new RegExp(String.raw`(?<![\w$.])(?:${ns.join('|')})\s*\.\s*(?:join|resolve)\s*\(`, 'g'), '0(');
+  for (const name of api.pure) out = out.replace(new RegExp(String.raw`(?<![\w$.])${esc(name)}\s*\(\s*\)`, 'g'), '0');
+  out = out.replace(/\b0[xXbBoO][\da-fA-F]+\b|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\b(?:true|false|null)\b/g, '0');
+  return !/[A-Za-z_$]/.test(out);
+}
+
+// Every `return` expression in `body`, each read to its end across lines.
+function returnsOf(body) {
+  const out = [];
   const re = /(?<![\w$.])return(?![\w$])/g;
   let m;
-  while ((m = re.exec(body))) returns.push(body.slice(m.index + m[0].length, exprEnd(body, m.index + m[0].length)));
-  const refs = (t) => names.some((n) => new RegExp(`(?<![\\w$.])${esc(n)}(?![\\w$])`).test(t));
-  return returns.length > 0 && returns.every((r) => hasDigest(r, api) && !refs(blankDigests(r, api)));
+  while ((m = re.exec(body))) out.push(body.slice(m.index + m[0].length, exprEnd(body, m.index + m[0].length)));
+  return out;
+}
+
+const unsafeBody = (body, params) => !params || hasNestedCallable(body) || /\b(?:const|let|var)\s*[{[]/.test(body);
+
+/** digest-only: every return holds a digest and is otherwise inert. */
+function judgeDigest(body, params, api) {
+  if (unsafeBody(body, params)) return false;
+  const returns = returnsOf(body);
+  return returns.length > 0 && returns.every((r) => hasDigest(r, api) && isInert(r, api));
+}
+
+/** pure: takes nothing, and every return is inert (a constant or an env read). */
+function judgePure(body, params, api) {
+  if (unsafeBody(body, params) || params.length > 0) return false;
+  const returns = returnsOf(body);
+  return returns.length > 0 && returns.every((r) => isInert(r, api));
 }
 
 /**
- * Fills `api.fns` with the names of functions in one file whose every
- * `return` is digest-only: declarations (`function f(a) { ... }`) and
- * single-expression arrows (`const f = (a) => expr`).
+ * Fills `api.pure` and `api.fns` with the names of functions in one file that
+ * are inert / digest-only: declarations (`function f(a) { ... }`) and
+ * single-expression arrows (`const f = (a) => expr`). A name qualifies only if
+ * it has exactly ONE binding in the whole file and is never written again, so
+ * a later `f = ...`, a parameter named `f` or a second definition disqualifies.
  */
 function digestOnlyFunctions(masked, api) {
   const text = masked.join('\n');
@@ -210,10 +267,12 @@ function digestOnlyFunctions(masked, api) {
     const start = m.index + m[0].length;
     found.push([m[1], paramNames(m[2]), `return ${text.slice(start, exprEnd(text, start))}`]);
   }
-  // A name defined twice (two scopes) is only digest-only if every definition is.
-  const verdict = new Map();
-  for (const [name, params, body] of found) verdict.set(name, (verdict.get(name) ?? true) && judgeBody(body, params, api));
-  for (const [name, ok] of verdict) if (ok) api.fns.add(name);
+  const sole = (name) => { const b = countBindings(text, name); return b.declarations === 1 && b.others === 0; };
+  const candidates = found.filter(([name]) => sole(name));
+  for (let pass = 0; pass < 3; pass += 1) {
+    for (const [name, params, body] of candidates) if (judgePure(body, params, api)) api.pure.add(name);
+  }
+  for (const [name, params, body] of candidates) if (judgeDigest(body, params, api)) api.fns.add(name);
   return api;
 }
 

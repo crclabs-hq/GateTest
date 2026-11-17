@@ -119,6 +119,16 @@ describe('crossFileTaint — a digest in a path (src/core/digest-sanitisers.js)'
     assert.deepStrictEqual(await sinks(handler(`  const k = createHash('s').update(input).digest('hex');\n${PAD}  readFileSync(k);`)), ['taint:sink:file-read']);
   });
 
+  // Third review (PR 8958).
+  it('quiet: crypto.createHash with crypto imported as const crypto = require("crypto")', async () => {
+    const src = "const crypto = require('crypto');\n" + handler(`  const key = crypto.createHash('sha256').update(input).digest('hex');\n${PAD}  readFileSync(path.join(dir, key));`);
+    assert.deepStrictEqual(await sinks(src), []);
+  });
+  it('fires: the same name proved in one handler is not believed in another', async () => {
+    const two = CRY + "app.post('/a', async (req, res) => {\n  const input = req.body.input;\n  const h = createHash('sha256').update(input).digest('hex');\n" + PAD + "  readFileSync(path.join(dir, h));\n});\n"
+      + "app.post('/b', async (req, res) => {\n  let h;\n  h = req.query.q;\n" + PAD + "  readFileSync(h);\n});\n";
+    assert.deepStrictEqual(await sinks(two), ['taint:sink:file-read']);
+  });
   it('hash -> SQL still fires', async () => {
     assert.deepStrictEqual(await sinks(hashed('  await db.query(`select * from t where k = ${key}`);')), ['taint:sink:sql-query']);
   });
@@ -163,6 +173,33 @@ describe('crossFileTaint — a digest-only helper called with request input', ()
       assert.deepStrictEqual(await pair(head + fn + run.replace('cachePath(text)', 'cachePath(text, text)')), both);
     });
   }
+  const free = {
+    'a free variable added to the digest': `const z = 'k';\nfunction cachePath(t) {\n  return join('/c', ${D}) + z;\n}\n`,
+    'a free variable in an || branch': `const z = 'k';\nfunction cachePath(t) {\n  return ${D} || z;\n}\n`,
+    'a free property read': `const cfg = { dir: 'd' };\nfunction cachePath(t) {\n  return ${D} + cfg.dir;\n}\n`,
+    'a free variable in an arrow': `const z = 'k';\nconst cachePath = (t) => join('/c', ${D}) + z;\n`,
+  };
+  for (const [name, fn] of Object.entries(free)) {
+    it(`fires: ${name}`, async () => {
+      assert.deepStrictEqual(await pair(head + fn + run), both);
+    });
+  }
+  it('fires: the helper is rebound later in the file', async () => {
+    assert.deepStrictEqual(await pair(head + `function cachePath(t) {\n  return join('/c', ${D});\n}\ncachePath = (b) => b;\n` + run), both);
+  });
+  it('fires: the helper name is bound as a parameter in the file', async () => {
+    const other = 'export const other = (req, res, cachePath) => cachePath(req.query.text);\n';
+    assert.deepStrictEqual(await pair(head + other + key(D) + run), both);
+  });
+  it('fires: the name is a digest in one function and the raw parameter in another', async () => {
+    const lib = head + "app.get('/a', (req, res) => {\n  const input = req.body.input;\n  const h = createHash('sha256').update(input).digest('hex');\n  res.send(h);\n});\n"
+      + "// a\n// b\n// c\n// d\nexport async function run(h) {\n  // a\n  // b\n  // c\n  // d\n  return readFileSync(h);\n}\n";
+    assert.ok((await pair(lib)).includes('taint:sink:file-read'));
+  });
+  it('quiet: a digest-only helper whose only other call is a constant env read (the tts.js shape)', async () => {
+    const env = "export const dirOf = () => process.env.CACHE_DIR || '/opt/cache';\n";
+    assert.deepStrictEqual(await pair(head + env + `function cachePath(t) {\n  return join(dirOf(), ${D} + '.mp3');\n}\n` + run), []);
+  });
   it('fires: createHash that is a local function, not the crypto import', async () => {
     const local = "import { join } from 'path';\nimport { existsSync, readFileSync, writeFileSync } from 'fs';\nfunction createHash() { return { update: () => ({ digest: (e) => e }) }; }\n";
     assert.deepStrictEqual(await pair(local + key("createHash('sha256').update(t).digest('hex')") + run), both);
