@@ -223,6 +223,9 @@ class RedosModule extends BaseModule {
     const masked = this._maskedLines(text, rel);
     let issues = 0;
     let fileSteps = 0;
+    // names whose `.source` this file reads: a regex literal assigned to one is joined into some other pattern
+    this._sourceNames = new Set();
+    for (const code of masked) for (const x of (code || '').matchAll(/([A-Za-z_$][\w$]*)\s*\.\s*source\b/g)) this._sourceNames.add(x[1]);
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];        // raw: the pattern text, the RegExp argument, suppressions
@@ -241,7 +244,7 @@ class RedosModule extends BaseModule {
       // real findings (same class as tls-security/cookie-security 2026-07-15).
       const patterns = this._extractRegexSources(code, line);
 
-      for (const { pattern: pat, flags, endAnchored, fullmatchShown } of patterns) {
+      for (const { pattern: pat, flags, endAnchored, fullmatchShown, python } of patterns) {
         const lineNo = i + 1;
         const sev = isTest ? 'warning' : 'error';
 
@@ -268,7 +271,7 @@ class RedosModule extends BaseModule {
           continue;
         }
         // An end-anchored call is analysed as if a `$` followed the pattern; messages still show the source pattern.
-        const verdict = analyzeRegex(pat, flags, { endAnchored: endAnchored === true });
+        const verdict = analyzeRegex(pat, flags, { endAnchored: endAnchored === true, python: python === true });
         fileSteps += verdict.steps || 0;
         if (verdict.unknown) this._countUnknown(verdict.reason || 'unparseable');
         if (legacy && verdict.unknown && !verdict.kind) {
@@ -279,7 +282,7 @@ class RedosModule extends BaseModule {
         // the call site does not show `.fullmatch`, the finding is a warning (review 34ddfe45, F4).
         let assumedAnchor = false;
         if (verdict.kind && endAnchored && !fullmatchShown) {
-          const plain = analyzeRegex(pat, flags);
+          const plain = analyzeRegex(pat, flags, { python: python === true });
           fileSteps += plain.steps || 0;
           assumedAnchor = !plain.kind && !plain.unknown;
         }
@@ -352,7 +355,10 @@ class RedosModule extends BaseModule {
     const literalRe = /(^|[=([,!&|?:;{}]|\breturn\b|\btypeof\b|\b=>\s*)\s*\/((?:\\.|[^/\n\\])+?)\/([gimsuy]*)/gd;
     let m;
     while ((m = literalRe.exec(code)) !== null) {
-      out.push({ pattern: raw(m), flags: line.slice(m.indices[3][0], m.indices[3][1]), index: m.index });
+      // `/…/.source` is joined into a pattern whose rest is not read here (`+ '$'`, a template, a join): unknown text follows (review a1505c4f, B4)
+      const named = /([A-Za-z_$][\w$]*)\s*[=:]\s*$/.exec(code.slice(0, m.indices[2][0] - 1));
+      const joined = /^\s*\.\s*source\b/.test(code.slice(m.indices[0][1])) || (named !== null && (this._sourceNames || new Set()).has(named[1]));
+      out.push({ pattern: raw(m) + (joined ? UNKNOWN_TEXT : ''), flags: line.slice(m.indices[3][0], m.indices[3][1]), index: m.index });
     }
 
     // `new RegExp("pattern"...)` / `RegExp("pattern"...)`
@@ -378,7 +384,7 @@ class RedosModule extends BaseModule {
     const pyRawRe = /\bre\.(?:compile|match|search|findall|finditer|sub|fullmatch)\s*\(\s*r(['"])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
     while ((m = pyRawRe.exec(code)) !== null) {
       const arg = this._patternArgument(code, line, m, true, true);
-      out.push({ pattern: arg.pattern, index: m.index, endAnchored: anchoredCall(m), fullmatchShown: shown(m, arg.end) });
+      out.push({ pattern: arg.pattern, index: m.index, endAnchored: anchoredCall(m), fullmatchShown: shown(m, arg.end), python: true });
     }
     const pyStrRe = /\bre\.(?:compile|match|search|findall|finditer|sub|fullmatch)\s*\(\s*(['"])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
     while ((m = pyStrRe.exec(code)) !== null) {
@@ -386,7 +392,7 @@ class RedosModule extends BaseModule {
       const prefixIdx = m.index + m[0].indexOf(m[1]) - 1;
       if (prefixIdx >= 0 && code[prefixIdx] === 'r') continue;
       const arg = this._patternArgument(code, line, m, true, false);
-      out.push({ pattern: arg.pattern, index: m.index, endAnchored: anchoredCall(m), fullmatchShown: shown(m, arg.end) });
+      out.push({ pattern: arg.pattern, index: m.index, endAnchored: anchoredCall(m), fullmatchShown: shown(m, arg.end), python: true });
     }
 
     return out;

@@ -16,6 +16,15 @@ const { isWord, mask, refTarget, charge, SIZE, OTHER } = require('./regex-ast');
 // the optimistic reading is definite, one that needs the pessimistic reading is uncertain.
 const PROBE_RUN = 3;
 
+// What the pattern's dialect does with characters the probes do not tell apart, set per pattern (regex-ambiguity.js):
+// Python's back-reference to a group that took no part fails; in Python and under JS /iu, \w and \b take more than
+// ASCII, and case folding joins s, k and i to code points of 128 and above (U+017F, U+212A, U+0131).
+let mode = { python: false, unicodeWords: false, wideFold: false };
+function setMode(next) { mode = next; }
+const WIDE_FOLDS = [73, 75, 83, 105, 107, 115];
+/** Does the set read a character the probe alphabet collapses into OTHER? */
+const readsOther = (m) => m[OTHER] === 1 || (mode.wideFold && WIDE_FOLDS.some((c) => m[c] === 1));
+
 function matchNode(node, input, pos, guardValue, kont) {
   charge();
   switch (node.t) {
@@ -174,8 +183,12 @@ function continuationFailure(cont, bodyFirst, bodyAll = bodyFirst, bodyAlts = []
   const found = maybe ? 'maybe' : (loop ? pairFailure([loop, ...cont], runs, reps) : null);
   if (found) return found;
   // "cannot fail" is a proof only where the matcher models the tail exactly; anything else is uncertain, never clean
+  // OTHER stands for every code point of 128 and above, so a tail set that reads one is not decided exactly (review a1505c4f, B1)
+  if (collectMasks(cont, []).some(readsOther)) return 'maybe';
   const mixed = bodyAll.some((v, c) => v && WORD_MASK[c]) && bodyAll.some((v, c) => v && !WORD_MASK[c]);
-  return cont.every((n) => exactOn(n, mixed)) ? null : 'maybe';
+  // a non-ASCII body character's word-ness is unknown where \b is Unicode-aware (B2)
+  const wordsUnknown = mode.unicodeWords && collectMasks(bodyAlts.flat(), [bodyAll]).some(readsOther);
+  return cont.every((n) => exactOn(n, mixed || wordsUnknown)) ? null : 'maybe';
 }
 
 /**
@@ -195,7 +208,11 @@ function exactOn(node, mixedRun) {
     case 'look': return node.alts.every((seq) => seq.length === 1 && seq[0].t === 'set');
     case 'q': return exactOn(node.node, mixedRun);
     case 'group': return node.alts.every((seq) => seq.every((n) => exactOn(n, mixedRun)));
-    case 'bref': { const t = refTarget(node); return t !== null && oneCharacterSets(t); }
+    case 'bref': {
+      if (mode.python) return false; // Python: a group that took no part fails the reference instead of matching empty (B3)
+      const t = refTarget(node);
+      return t !== null && oneCharacterSets(t);
+    }
     default: return false;
   }
 }
@@ -223,4 +240,4 @@ function pairFailure(whole, runs, reps) {
   return maybe ? 'maybe' : null;
 }
 
-module.exports = { continuationFailure, alphabetOf, alwaysMatches, classRepresentatives, collectMasks };
+module.exports = { setMode, continuationFailure, alphabetOf, alwaysMatches, classRepresentatives, collectMasks };

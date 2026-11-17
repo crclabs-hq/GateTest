@@ -223,3 +223,81 @@ describe('round 3 B2: a concatenated pattern is judged whole, an unknown part ke
     assert.deepStrictEqual((await scan('a.py', 'import re\nre.compile(r"^a+" r"$")\n')).hits, []);
   });
 });
+
+describe('round 4 B1: a code point of 128 or above is one probe symbol, so a tail that reads one is never proven unfailable', () => {
+  for (const [file, code] of [
+    ['a.js', 'const r = /(?:[é]+)+è/;\n'],
+    ['a.js', 'const r = /(?:[^\\n]+)+[^\\r]/;\n'],
+    ['a.js', 'const r = /(?:[^a]+)+[^é]/;\n'],
+    ['a.js', 'const r = /(?:[é]+)+(?=è)/;\n'],
+    ['a.py', "import re\nre.search(r'(?:[é]+)+è', s)\n"],
+  ]) {
+    it(`errors on ${code.trim().split('\n').pop()}`, async () => {
+      assert.deepStrictEqual((await scan(file, code)).hits, ['error']);
+    });
+  }
+  it('CONTROL: an ASCII-only body and tail stays proven: /(\\w+)+\\b/ and /(\\d+)*(?!b)/ are quiet', async () => {
+    for (const re of ['/(\\w+)+\\b/', '/(\\d+)*(?!b)/']) assert.deepStrictEqual((await scan('a.js', `const r = ${re};\n`)).hits, [], re);
+  });
+});
+
+describe('round 4 B2: word boundaries are Unicode-aware in Python and under JS /iu', () => {
+  for (const [file, code] of [
+    ['a.py', "import re\nre.search(r'(?:[!é]+)+\\B', s)\n"],
+    ['a.js', 'const r = /(?:[!ſ]+)+\\B/iu;\n'],
+  ]) {
+    it(`errors on ${code.trim().split('\n').pop()}`, async () => {
+      assert.deepStrictEqual((await scan(file, code)).hits, ['error']);
+    });
+  }
+});
+
+describe('round 4 B3: a Python back-reference to a group that did not take part fails the match', () => {
+  it("errors on re.search(r'(?:(a)|b)(?:[a]+)+\\1', s)", async () => {
+    assert.deepStrictEqual((await scan('a.py', "import re\nre.search(r'(?:(a)|b)(?:[a]+)+\\1', s)\n")).hits, ['error']);
+  });
+});
+
+describe('round 4 B4: a regex literal whose .source is joined into another pattern has an unknown tail', () => {
+  for (const code of [
+    "const r = new RegExp(/(\\d+)+/.source + '$');\n",
+    'const r = new RegExp(/(\\d+)+/.source + END);\n',
+    'const r = new RegExp(`${/(\\d+)+/.source}$`);\n',
+    "const r = new RegExp([/(\\d+)+/.source, '$'].join(''));\n",
+  ]) {
+    it(`errors on ${code.trim()}`, async () => {
+      assert.deepStrictEqual((await scan('a.js', code)).hits, ['error']);
+    });
+  }
+});
+
+describe('round 4 NB: a lookaround wider than one character is not modelled exactly', () => {
+  it('(\\d+)*(?!ab), (a+)+(?=a+) and (\\w+)+(?!\\w\\w\\w\\w) are uncertain, never clean', () => {
+    for (const re of ['(\\d+)*(?!ab)', '(a+)+(?=a+)', '(\\w+)+(?!\\w\\w\\w\\w)']) {
+      const a = analyzeRegex(re);
+      assert.ok(a.kind, re);
+      assert.strictEqual(a.uncertain, true, re);
+    }
+  });
+});
+
+describe('round 4 B4: a named regex literal whose .source the file reads has an unknown tail', () => {
+  it("errors on const A = /^(\\d+)+/; then new RegExp(A.source + '$')", async () => {
+    assert.deepStrictEqual((await scan('a.js', "const A = /^(\\d+)+/;\nconst r = new RegExp(A.source + '$');\n")).hits, ['error']);
+  });
+  it('CONTROL: the same literal with no .source read anywhere stays quiet', async () => {
+    assert.deepStrictEqual((await scan('a.js', 'const A = /^(\\d+)+/;\nA.test(s);\n')).hits, []);
+  });
+});
+
+describe('round 4 B1/B2: non-ASCII spaces and the Kelvin sign', () => {
+  for (const code of [
+    'const r = /(?:[ ]+)+./;\n',
+    'const r = /(?:[^\\n]+)+[^ ]/;\n',
+    'const r = /(?:[!K]+)+\\B/iu;\n',
+  ]) {
+    it(`errors on ${JSON.stringify(code.trim())}`, async () => {
+      assert.deepStrictEqual((await scan('a.js', code)).hits, ['error']);
+    });
+  }
+});

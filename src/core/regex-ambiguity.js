@@ -34,7 +34,7 @@ const {
   INF, MAX_LENGTH, MAX_ALTERNATIVES, EMPTY, TooComplex, BudgetExceeded, startMeter, charge, stepsUsed, sliced, Parser,
   mask, overlap, union, singleSetOf, nullable, firstSet, firstOfSeq,
 } = require('./regex-ast');
-const { continuationFailure, alphabetOf, alwaysMatches } = require('./regex-continuation');
+const { setMode, continuationFailure, alphabetOf, alwaysMatches } = require('./regex-continuation');
 
 const isVariable = (r) => r.t !== 'set' && (r.t !== 'q' || r.min !== r.max);
 const worse = (a, b) => (a === 'exponential' || b === 'exponential' ? 'exponential' : a || b || null);
@@ -349,8 +349,9 @@ const QUICK_ROUND_SHARE = 0.2;
 function analyzeRegex(src, flags = '', opts = {}) {
   const none = { kind: null, shape: null, uncertain: false, unknown: true, reason: 'budget' };
   const end = opts.endAnchored === true;
+  const python = opts.python === true;
   try {
-    const out = flags !== null ? analyzeKnown(src, String(flags), false, end) : analyzeUnknownFlags(src, end);
+    const out = flags !== null ? analyzeKnown(src, String(flags), false, end, python) : analyzeUnknownFlags(src, end, python);
     return { ...out, steps: stepsUsed() };
   } catch (e) {
     if (e instanceof BudgetExceeded) return { ...none, steps: stepsUsed() };
@@ -367,11 +368,11 @@ const FLAG_COMBOS = ['', 'i', 's', 'm', 'is', 'im', 'sm', 'ism'];
  * verdict is kept as it is established: if the meter runs out part-way the result is built from the sets that were
  * evaluated and says which were not (`flagSets`), and is NOT CHECKED only when none of them found anything.
  */
-function analyzeUnknownFlags(src, end) {
+function analyzeUnknownFlags(src, end, python) {
   startMeter(UNKNOWN_FLAGS_BUDGET);
   const verdicts = {};
   for (const f of FLAG_COMBOS) {
-    try { verdicts[f] = analyzeKnown(src, f, true, end); } catch (e) {
+    try { verdicts[f] = analyzeKnown(src, f, true, end, python); } catch (e) {
       if (!(e instanceof BudgetExceeded)) throw e;
       break;
     }
@@ -394,7 +395,10 @@ function analyzeUnknownFlags(src, end) {
   return { ...worst, uncertain: true, conditional: { when: 'only', flags: relevant } };
 }
 
-function analyzeKnown(src, flags, shared = false, end = false) {
+function analyzeKnown(src, flags, shared = false, end = false, python = false) {
+  // Python is Unicode-aware and its flags argument is not read; JS is under /iu or /iv
+  const wide = python || (flags.includes('i') && /[uv]/.test(flags));
+  setMode({ python, unicodeWords: wide, wideFold: wide });
   const none = { kind: null, shape: null, uncertain: false, unknown: false };
   const text = String(src);
   if (text.length > MAX_LENGTH) return { ...none, unknown: true, reason: 'length' };
