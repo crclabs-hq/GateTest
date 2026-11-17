@@ -19,6 +19,8 @@ const path = require('node:path');
 const WEBSITE = path.join(__dirname, '..', 'website', 'app');
 const tokensCss = fs.readFileSync(path.join(WEBSITE, 'admin', 'tokens.css'), 'utf8');
 const globalsCss = fs.readFileSync(path.join(WEBSITE, 'globals.css'), 'utf8');
+// The public tokens live in app/tokens.css (the first of the three stylesheets layout.tsx imports).
+const publicTokensCss = fs.readFileSync(path.join(WEBSITE, 'tokens.css'), 'utf8');
 
 const block = (css, opener) => {
   const at = css.indexOf(opener);
@@ -28,7 +30,7 @@ const block = (css, opener) => {
 const decls = (body) => Object.fromEntries([...body.matchAll(/(--[a-z0-9-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
 
 const SCOPE = decls(block(tokensCss, '.gt-admin-scope {'));
-const PUBLIC_ROOT = decls(block(globalsCss, ':root {'));
+const PUBLIC_ROOT = decls(block(publicTokensCss, ':root {'));
 
 // What each public token must resolve to inside the admin.
 const EXPECTED = {
@@ -45,6 +47,8 @@ const EXPECTED = {
   '--surface': '--gt-admin-surface',
   '--surface-solid': '--gt-admin-navy-2',
   '--panel': '--gt-admin-panel',
+  '--mist': '--gt-admin-panel', // bg-panel reads --mist in the public @theme
+  '--blue': '--gt-admin-blue', // bg-brand reads --blue
   '--panel-alt': '--gt-admin-hover',
   '--panel-foreground': '--gt-admin-ink-1',
   '--panel-muted': '--gt-admin-ink-2',
@@ -67,16 +71,19 @@ describe('admin re-maps every public colour token inside its scope', () => {
     }
   });
 
-  it('every public colour token in globals.css :root is re-mapped or named here (a new one cannot slip through)', () => {
+  it('every colour token the public @theme feeds to Tailwind utilities is re-mapped or named here (a new one cannot slip through)', () => {
+    const theme = block(globalsCss, '@theme inline {');
+    const consumed = [...new Set([...theme.matchAll(/var\((--[a-z0-9-]+)\)/g)].map((m) => m[1]))];
+    assert.ok(consumed.length > 15, 'anti-vacuity: the @theme block was read');
     assert.ok(Object.keys(PUBLIC_ROOT).length > 30, 'anti-vacuity: the public :root was read');
-    const unmapped = Object.keys(PUBLIC_ROOT).filter((n) => !NOT_COLOUR.test(n) && !(n in EXPECTED) && !/^--v2-(ok|warn|bad|accent|bg|bg-alt|line|line-strong)$/.test(n));
+    const unmapped = consumed.filter((n) => !NOT_COLOUR.test(n) && !(n in EXPECTED));
     assert.deepEqual(unmapped, [], 'add the token to EXPECTED and to the scope block in admin/tokens.css');
   });
 
   it('control: the public :root values are NOT what the admin uses (a token missing from the scope falls back to them)', () => {
     assert.notEqual(PUBLIC_ROOT['--accent'], undefined);
     for (const pub of ['--accent', '--muted', '--foreground', '--background']) {
-      assert.ok(!/var\(--gt-admin/.test(PUBLIC_ROOT[pub]), `${pub} in globals.css is the public value`);
+      assert.ok(!/var\(--gt-admin/.test(PUBLIC_ROOT[pub]), `${pub} in tokens.css is the public value`);
       assert.ok(/^var\(--gt-admin-/.test(SCOPE[pub]), `${pub} is overridden in the admin scope`);
     }
     // A scope that lost one definition is detected by the same lookup.
@@ -95,6 +102,6 @@ describe('admin re-maps every public colour token inside its scope', () => {
     assert.match(globalsCss, /@theme inline \{/);
     assert.match(globalsCss, /--color-accent:\s*var\(--accent\)/);
     assert.match(globalsCss, /--color-muted:\s*var\(--muted\)/);
-    assert.match(globalsCss, /--color-panel:\s*var\(--panel\)/);
+    assert.match(globalsCss, /--color-panel:\s*var\(--mist\)/);
   });
 });

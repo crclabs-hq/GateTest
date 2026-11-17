@@ -989,7 +989,7 @@ export default function ScanStatus() {
                       disabled={upgradingToFix}
                       className="group relative p-5 rounded-lg border-2 border-accent bg-[var(--surface-solid)]hover:bg-accent/5 hover:shadow-lg transition-all text-left ring-2 ring-accent/20 disabled:opacity-60"
                     >
-                      <div className="absolute -top-2.5 left-4 px-2 py-0.5 rounded-full bg-accent text-white text-2xs font-bold uppercase tracking-wider">
+                      <div className="absolute -top-2.5 left-4 px-2 py-0.5 rounded-full bg-brand text-white text-2xs font-bold uppercase tracking-wider">
                         Most popular
                       </div>
                       <p className="text-xs uppercase tracking-wider text-accent font-semibold mb-1 mt-1">Recommended for you</p>
