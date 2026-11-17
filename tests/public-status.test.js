@@ -133,12 +133,39 @@ describe('Hosted scans — queue posture', () => {
 });
 
 describe('Scan worker — heartbeat inferred from the queue', () => {
-  it('jobs waiting past the ceiling → down (even with recent activity); the same queue with a fresh oldest job → operational', () => {
-    const stuck = healthy({ queue: { queued: 2, running: 0, dead: 0, oldest_queued_age_s: QUEUE_STALE_SECONDS + 60 } });
-    assert.strictEqual(byName(summarisePublicStatus(stuck), 'Scan worker').state, 'down');
+  it('jobs waiting past the ceiling with NO recent activity → down; fresh oldest job → operational', () => {
+    const stuck = healthy({
+      queue: { queued: 3, running: 0, dead: 0, oldest_queued_age_s: 1000 },
+      worker: { lastActivityAt: new Date(NOW - 1200 * 1000).toISOString() },
+    });
+    const c = byName(summarisePublicStatus(stuck), 'Scan worker');
+    assert.strictEqual(c.state, 'down');
+    assert.strictEqual(c.detail, 'Jobs are waiting and none has been picked up for over 15 minutes.');
     const fresh = healthy({ queue: { queued: 2, running: 0, dead: 0, oldest_queued_age_s: 30 } });
     assert.strictEqual(byName(summarisePublicStatus(fresh), 'Scan worker').state, 'operational');
     assert.match(byName(summarisePublicStatus(fresh), 'Scan worker').detail, /^Processing — last job activity 2 min ago\.$/);
+  });
+
+  it('backlog with an active worker → degraded (not down), detail carries the real counts', () => {
+    const s = healthy({
+      queue: { queued: 12, running: 2, dead: 0, oldest_queued_age_s: 1000 },
+      worker: { lastActivityAt: new Date(NOW - 30 * 1000).toISOString() },
+    });
+    const c = byName(summarisePublicStatus(s), 'Scan worker');
+    assert.strictEqual(c.state, 'degraded');
+    assert.strictEqual(c.detail, 'Backlog: 12 waiting, oldest 16 min; the worker is draining (last activity 30 s ago).');
+  });
+
+  it('backlog with an unknown or unusable worker heartbeat → down (fail closed)', () => {
+    const q = { queued: 3, running: 0, dead: 0, oldest_queued_age_s: 1000 };
+    for (const worker of [{ lastActivityAt: null }, { error: 'x' }, undefined]) {
+      assert.strictEqual(byName(summarisePublicStatus(healthy({ queue: q, worker })), 'Scan worker').state, 'down');
+    }
+  });
+
+  it('empty queue is unchanged: idle, operational', () => {
+    const idle = healthy({ queue: { queued: 0, running: 0, dead: 0, oldest_queued_age_s: null } });
+    assert.strictEqual(byName(summarisePublicStatus(idle), 'Scan worker').state, 'operational');
   });
 
   it('an empty queue with past activity → operational (idle); no activity ever → unknown, said plainly', () => {
