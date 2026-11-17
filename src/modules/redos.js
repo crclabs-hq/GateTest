@@ -323,7 +323,7 @@ class RedosModule extends BaseModule {
     return out;
   }
 
-  /** The flags of `new RegExp(pattern, <here>)`: '' when absent, constant letters when knowable, else null. */
+  /** The flags argument (the second) of a RegExp constructor call: '' when absent, constant letters when knowable, else null. */
   _flagsArgument(code, line, from) {
     if (!/^\s*,/.test(code.slice(from))) return '';
     const start = code.indexOf(',', from) + 1;

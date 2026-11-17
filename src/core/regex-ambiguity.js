@@ -354,7 +354,7 @@ function analyzeRegex(src, flags = '') {
 const FLAG_COMBOS = ['', 'i', 's', 'm', 'is', 'im', 'sm', 'ism'];
 
 /**
- * The flags are not statically known (`new RegExp(src, flags)` with a variable). When the verdict is the same under
+ * The flags are not statically known (the RegExp constructor's second argument is a variable). When the verdict is the same under
  * every i/s/m combination it is reported as is; when it DEPENDS on a flag the result is uncertain and says which
  * flags change it: `conditional: { when: 'unless'|'only', flags: ['i'] }`. The eight sets share one meter. Each set's
  * verdict is kept as it is established: if the meter runs out part-way the result is built from the sets that were
