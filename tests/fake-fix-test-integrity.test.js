@@ -657,9 +657,80 @@ describe('assertion-removed — an assertion whose OWN text a line of this diff 
     assert.deepEqual(snippets(await moved('assert.equal(c.box.seen, 0);', 'assert.equal(c.box.seen, 0);')), []);
   });
 
-  it('NEGATIVE: a specific pattern kept inside a stricter pattern on a renamed subject is carried on', async () => {
-    const hits = await moved('assert.match(block, /\\{\\.\\.\\.result\\.healthScore\\}/);', 'assert.match(cov, /<HealthScoreCard \\{\\.\\.\\.result\\.healthScore\\}/);');
+  it('NEGATIVE: a specific pattern kept inside a stricter pattern on the SAME subject is carried on', async () => {
+    const hits = await moved('assert.match(block, /\\{\\.\\.\\.result\\.healthScore\\}/);', 'assert.match(block, /<HealthScoreCard \\{\\.\\.\\.result\\.healthScore\\}/);');
     assert.deepEqual(snippets(hits), []);
+  });
+
+  it('POSITIVE CONTROL: the same stricter pattern on a RENAMED subject is a finding (it used to be quiet: the subject was never checked)', async () => {
+    const hits = await moved('assert.match(block, /\\{\\.\\.\\.result\\.healthScore\\}/);', 'assert.match(cov, /<HealthScoreCard \\{\\.\\.\\.result\\.healthScore\\}/);');
+    assert.equal(snippets(hits).length, 1);
+  });
+
+  // The reviewer's holes (PR 8953): every added line below once settled the removal of `expect(res.body).toMatch(/secret-token-value/)`.
+  const GONE = 'expect(res.body).toMatch(/secret-token-value/);';
+  const same = 'expect(res.body).toMatch(/secret-token-value/);';
+  const head = (...tests) => suite(it1('a', ['assert.ok(x);']), ...tests);
+  const firesWith = async (label, headSrc, gone = GONE) => {
+    const found = snippets(await scan({ [FILE]: suite(it1('a', [gone, 'assert.ok(x);'])) }, { [FILE]: headSrc }));
+    assert.equal(found.length, 1, `${label}: ${JSON.stringify(found)}`);
+  };
+
+  it('POSITIVE CONTROL control: the same line in a live new test is carried on (the harness is not blind)', async () => {
+    await assert.rejects(firesWith('live', head(it1('b', [same]))));
+  });
+
+  it('POSITIVE CONTROL: a skipped or todo test settles nothing (it.skip, xit, describe.skip, test.todo)', async () => {
+    const line = 'expect(otherThing.zzz).toMatch(/secret-token-value-extra/);';
+    for (const [label, open] of [['it.skip', "it.skip('b', async () => {"], ['xit', "xit('b', async () => {"], ['describe.skip', "describe.skip('b', () => {"], ['test.todo', "test.todo('b', async () => {"]]) {
+      await firesWith(label, head(`  ${open}\n    ${same}\n  });\n`));
+      await firesWith(`${label} (subject differs)`, head(`  ${open}\n    ${line}\n  });\n`));
+    }
+  });
+
+  it('POSITIVE CONTROL: a swapped matcher keeps the regex only as an ignored argument', async () => {
+    await firesWith('toBeDefined', head(it1('b', ['expect(res.body).toBeDefined(/secret-token-value/);'])));
+    await firesWith('weaker toBeTruthy', head(it1('b', ['expect(res.body).toBeTruthy(/secret-token-value/);'])));
+  });
+
+  it('POSITIVE CONTROL: dead code settles nothing (after return, if (false), for-of an empty array, a swallowing try/catch)', async () => {
+    const shapes = {
+      'after return': ['return;', same],
+      'if (false)': ['if (false) {', `  ${same}`, '}'],
+      'for of []': ['for (const q of []) {', `  ${same}`, '}'],
+      'try/catch': ['try {', `  ${same}`, '} catch (e) {}'],
+    };
+    for (const [label, body] of Object.entries(shapes)) await firesWith(label, head(it1('b', body)));
+  });
+
+  it('POSITIVE CONTROL: a different subject is not the removed assertion', async () => {
+    await firesWith('otherThing.zzz', head(it1('b', ['expect(otherThing.zzz).toMatch(/secret-token-value-extra/);'])));
+  });
+
+  it('POSITIVE CONTROL: the text in a comment or in another call\'s argument is not an assertion of it', async () => {
+    await firesWith('trailing comment', head(it1('b', [`expect(1).toBe(1); // ${same}`])));
+    await firesWith('another call argument', head(it1('b', ['expect(typeof res).toBe("string", /secret-token-value/);'])));
+    await firesWith('inside a string', head(it1('b', [`expect(1).toBe("${same}");`])));
+  });
+
+  it('POSITIVE CONTROL: a negated or promise matcher chain is not the plain one (.resolves.toMatch, .not.toMatch)', async () => {
+    await firesWith('.resolves.toMatch with an empty alternative', head(it1('b', ['expect(res.body).resolves.toMatch(/secret-token-value|/);'])));
+    await firesWith('.not.toMatch', head(it1('b', ['expect(res.body).not.toMatch(/secret-token-value/);'])));
+  });
+
+  it('POSITIVE CONTROL: a LOOSER surviving pattern does not settle (alternation, optional, wildcard, dropped anchors)', async () => {
+    for (const looser of ['/secret-token-value|.*/', '/(?:secret-token-value)?/', '/(?:secret-token-value)*/', '/[\\s\\S]*secret-token-value[\\s\\S]*/', '/secret-token-valu/', '/secret-token-value/i']) {
+      await firesWith(looser, head(it1('b', [`expect(res.body).toMatch(${looser});`])));
+    }
+    await firesWith('dropped anchors', head(it1('b', ['expect(res.body).toMatch(/secret-token-value/);'])), 'expect(res.body).toMatch(/^secret-token-value$/);');
+    await firesWith('extra alternation beside a stricter literal', head(it1('b', ['expect(res.body).toMatch(/a|secret-token-value/);'])));
+  });
+
+  it('NEGATIVE: the same call with the pattern made stricter (extra required text, anchors added) stays carried on', async () => {
+    for (const stricter of ['/secret-token-value-more/', '/^secret-token-value$/', '/prefix secret-token-value/']) {
+      const found = snippets(await scan({ [FILE]: suite(it1('a', [GONE, 'assert.ok(x);'])) }, { [FILE]: head(it1('b', [`expect(res.body).toMatch(${stricter});`])) }));
+      assert.deepEqual(found, [], stricter);
+    }
   });
 
   it('POSITIVE CONTROL: the line is gone and the diff only adds OTHER assertions: still an error', async () => {

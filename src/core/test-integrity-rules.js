@@ -74,15 +74,26 @@ const isWeak = (p, i) => WEAK_RE[p.lang].test(p.code[i]);
 const own = require('./test-integrity-ownership');
 own.configure({ isAssertion, isWeak, TEST_OPENER_RE, ASSERTION_RE, NEUTERED_RE });
 
+/**
+ * Can this added assertion vouch for a removed one at all? It must run (`reachable`) and, in JS, BE one assertion call at the
+ * start of a statement (`callShape`), not text in a comment or in another call's argument. Every way a removal is settled reads
+ * this pool, so one gate covers them all. Where that cannot be decided the line does not vouch: the finding fires.
+ */
+function standsAsAssertion(p, i) {
+  return reachable(p, i) && (p.lang !== 'js' || callShape(p, i) !== null);
+}
+
 /** Every added assertion in the diff, per file, as a pool a removed one can have MOVED into. */
 function addedAssertionPools(prepared) {
   const pools = new Map();
   for (const p of prepared) {
     if (!pools.has(p.file)) pools.set(p.file, []);
     p.sign.forEach((sg, i) => {
-      if (sg === '+' && isAssertion(p, i) && !NEUTERED_RE.test(p.code[i])) {
-        const tokens = new Set(tokensOf(p.raw[i]));
-        pools.get(p.file).push({ tokens, size: tokens.size, used: false, hunk: p.hunk, at: i, raw: p.raw[i].trim() });
+      if (sg === '+' && isAssertion(p, i) && !NEUTERED_RE.test(p.code[i]) && standsAsAssertion(p, i)) {
+        // The tokens of the live code only: a trailing comment holds none of what the line asserts.
+        const live = p.code[i].length === p.raw[i].length ? p.raw[i].slice(0, p.code[i].trimEnd().length) : p.raw[i];
+        const tokens = new Set(tokensOf(live));
+        pools.get(p.file).push({ tokens, size: tokens.size, used: false, hunk: p.hunk, at: i, raw: live.trim(), p });
       }
     });
   }
@@ -94,7 +105,126 @@ const BARE_WORD_RE = /^[A-Za-z]+$|^\d+$/;
 // A regex argument (`/body/flags`), as the assertion's own raw text shows it. Never a quoted string: `"data-state", "cannot-tell"`
 // is on a dozen unrelated lines, so a string says nothing about WHICH element the removed line asserted on.
 const LITERAL_RE = /\/((?:[^/\\\n]|\\.)+)\/[a-z]*(?=\s*[,)])/g;
-const NEGATED_CALL_RE = /doesNot|\.not\b|\bnot(?:Equal|Strict|Deep|Match|Ok|Includes)|\bisNot/;
+const REST_OK_RE = /^[\s;)}\],]*$/;
+const STRICTER_MATCHER = { toEqual: ['toStrictEqual'], 'assert.equal': ['assert.strictEqual'], 'assert.deepEqual': ['assert.deepStrictEqual'] };
+// A statement after which nothing in the block runs, and a block that never runs its body or swallows what it throws.
+const TERMINAL_RE = /^\s*(?:return|throw|break|continue|raise|panic|process\.exit)\b|^\s*t\.Skip(?:Now|f)?\(|\bpytest\.skip\(|\bself\.skipTest\(/;
+const DEAD_OPENER_RE = /\b(?:if|while)\s*\(\s*(?:false|0|null|undefined|!\s*(?:true|1))\s*\)|\bfor\s*\([^)]*\bof\s*\[\s*\]\s*\)|\bfor\s*\(\s*;\s*(?:false|0)\s*;|\b(?:if|while)\s+(?:False|None|0)\s*:|\bfor\s+\w+\s+in\s+\[\s*\]\s*:|\btry\b|\bcatch\b|\bexcept\b|\bfinally\b/;
+const CASE_RE = /^\s*(?:case\b|default\s*:)/;
+
+/** The top-level argument spans `[start, end)` of the call whose `(` is at `open`, and where it ends; null if unbalanced. */
+function callAt(c, open) {
+  let d = 0;
+  let s = open + 1;
+  const spans = [];
+  for (let k = open; k < c.length; k += 1) {
+    const ch = c[k];
+    if ('([{'.includes(ch)) d += 1;
+    else if (')]}'.includes(ch)) {
+      d -= 1;
+      if (d === 0) {
+        if (c.slice(s, k).trim()) spans.push([s, k]);
+        return { spans, end: k + 1 };
+      }
+    } else if (ch === ',' && d === 1) { spans.push([s, k]); s = k + 1; }
+  }
+  return null;
+}
+
+/**
+ * The assertion call an added or removed JS line IS: `{ subject, mods, matcher, args }`, or null when the line is not one
+ * assertion call at the start of a statement (a comment, a string, another call's argument and a chained rest are all null).
+ * Structure is read from the masked line (strings, regex bodies and comments blanked), text from the raw line.
+ */
+function callShape(p, i) {
+  const c = p.code[i];
+  const r = p.raw[i];
+  if (c.length !== r.length) return null;
+  const m = /\b(expect|assert[\w.]*)\s*\(/.exec(c);
+  if (!m || !/^\s*(?:(?:await|return)\s+)?$/.test(c.slice(0, m.index))) return null;
+  const a = callAt(c, m.index + m[0].length - 1);
+  if (!a) return null;
+  const txt = (sp) => r.slice(sp[0], sp[1]).trim();
+  if (m[1] !== 'expect') {
+    if (!REST_OK_RE.test(c.slice(a.end)) || !a.spans.length) return null;
+    return { subject: txt(a.spans[0]), mods: '', matcher: m[1], args: a.spans.slice(1).map(txt) };
+  }
+  if (a.spans.length !== 1) return null;
+  const mods = [];
+  for (let pos = a.end; ;) {
+    const mm = /^\s*\.\s*(\w+)\s*(\()?/.exec(c.slice(pos));
+    if (!mm) return null;
+    pos += mm[0].length;
+    if (!mm[2]) { mods.push(mm[1]); continue; }
+    const call = callAt(c, pos - 1);
+    if (!call || !REST_OK_RE.test(c.slice(call.end))) return null;
+    return { subject: txt(a.spans[0]), mods: mods.join('.'), matcher: mm[1], args: call.spans.map(txt) };
+  }
+}
+
+const PLAIN_RE = /^[\w\s\-:,'"=@#%&;<>!~`]*$/;
+/** Is regex literal `added` the same as `old`, or `old` with only plain literal text around it (a required part)? */
+function regexStricter(old, added) {
+  const parse = (s) => /^\/((?:[^/\\\n]|\\.)+)\/([a-z]*)$/.exec(s);
+  const o = parse(old);
+  const n = parse(added);
+  if (!o || !n || [...o[2]].sort().join('') !== [...n[2]].sort().join('')) return false;
+  if (o[1] === n[1]) return true;
+  for (let k = n[1].indexOf(o[1]); k >= 0; k = n[1].indexOf(o[1], k + 1)) {
+    const pre = n[1].slice(0, k);
+    const post = n[1].slice(k + o[1].length);
+    const preBody = pre.startsWith('^') ? pre.slice(1) : pre;
+    const postBody = post.endsWith('$') ? post.slice(0, -1) : post;
+    if (o[1].startsWith('^') && pre) continue;
+    if (/(?:^|[^\\])\$$/.test(o[1]) && post) continue;
+    if (!PLAIN_RE.test(preBody) || !PLAIN_RE.test(postBody)) continue;
+    if ((pre || post) && o[1].includes('|')) continue;
+    return true;
+  }
+  return false;
+}
+
+/** The added call asserts what the removed one did: same subject, modifiers, matcher (or a stricter one), each regex argument the same or stricter. */
+function callCarriesOn(old, added) {
+  const flat = (s) => s.replace(/\s+/g, '').replace(/^await/, '');
+  if (flat(old.subject) !== flat(added.subject) || old.mods !== added.mods || old.args.length !== added.args.length) return false;
+  if (old.matcher !== added.matcher && !(STRICTER_MATCHER[old.matcher] || []).includes(added.matcher)) return false;
+  return old.args.every((x, k) => x === added.args[k] || regexStricter(x, added.args[k]));
+}
+
+const braceCount = (c, ch) => c.split(ch).length - 1;
+/** Does an enclosing opener line (or, in Python, a decorator above it) skip the test or keep the body from running? */
+function badOpener(p, k) {
+  if (skipKind(p, k) || DEAD_OPENER_RE.test(p.code[k])) return true;
+  for (let j = k - 1; j >= 0 && p.lang === 'py' && /^\s*@/.test(p.code[j]); j -= 1) if (skipKind(p, j)) return true;
+  return false;
+}
+
+/** False when the added assertion at `at` sits in a skipped test, after a return/throw, or in a never-run or error-swallowing block; true otherwise. */
+function reachable(p, at) {
+  let d = 0;
+  let barrier = false;
+  const ind = p.lang === 'py';
+  let cur = ind ? p.indent(at) : 0;
+  for (let k = at - 1; k >= 0; k -= 1) {
+    const c = p.code[k];
+    if (p.sign[k] === '-' || !c.trim()) continue;
+    if (ind) {
+      const level = p.indent(k);
+      if (level < cur) { if (badOpener(p, k)) return false; cur = level; barrier = false; } else if (level === cur && !barrier && TERMINAL_RE.test(c)) return false;
+      continue;
+    }
+    const closes = braceCount(c, '}');
+    const opens = braceCount(c, '{');
+    if (d === 0 && !opens && !closes) {
+      if (CASE_RE.test(c)) barrier = true;
+      else if (!barrier && TERMINAL_RE.test(c)) return false;
+    }
+    d += closes - opens;
+    if (d < 0) { if (badOpener(p, k)) return false; d = 0; barrier = false; }
+  }
+  return true;
+}
 
 /** The specific regex sources of an assertion: at least 8 characters and not a bare word. */
 function specificLiterals(raw) {
@@ -107,18 +237,19 @@ function specificLiterals(raw) {
 }
 
 /**
- * Does an added assertion of this file carry the removed one on, by the removed assertion's OWN text?
+ * Does an added assertion of this file carry the removed one on, by the removed assertion's OWN text, and can it run?
+ * Both ways read the pool, which holds only added lines that stand as an assertion (`standsAsAssertion`: reachable, a real call).
  * (1) the same text up to whitespace: a re-indented line, a line moved into a loop or a successor test;
- * (2) every specific regex source of the removed line sits inside the added line, same polarity: the same
- * pattern kept or made stricter, against a renamed subject. Never "the file was touched" or "tests were
- * added": the evidence is a line this diff adds that holds what the removed line asserted. A literal that
- * got shorter or a different attribute is NOT carried on, and stays a finding.
+ * (2) the same assertion call (`callCarriesOn`: subject, modifiers, matcher, every argument) with each regex argument the
+ * same or provably stricter. Never "the file was touched": a renamed subject, another matcher, text in a comment or in
+ * another call's argument, a looser or optional pattern is NOT carried on, and stays a finding.
  */
-function survivesVerbatim(entry, removedRaw, literals, exact) {
+function survivesVerbatim(entry, removed, literals, exact) {
   const squash = (s) => s.replace(/\s+/g, '');
-  if (exact) return squash(entry.raw) === squash(removedRaw);
-  if (!literals.length || NEGATED_CALL_RE.test(entry.raw) !== NEGATED_CALL_RE.test(removedRaw)) return false;
-  return literals.every((l) => entry.raw.includes(l));
+  if (exact) return squash(entry.raw) === squash(removed.raw);
+  if (!literals.length || !removed.shape || entry.p.lang !== 'js') return false;
+  const added = callShape(entry.p, entry.at);
+  return Boolean(added) && callCarriesOn(removed.shape, added);
 }
 
 /**
@@ -136,7 +267,7 @@ function settleSurvivors(prepared, pools, spent) {
       for (let i = 0; i < p.size; i += 1) {
         if (p.sign[i] !== '-' || done(p, i) || !isAssertion(p, i) || NEUTERED_RE.test(p.code[i])) continue;
         const literals = specificLiterals(p.raw[i]);
-        const hit = (pools.get(p.file) || []).find((e) => !e.used && survivesVerbatim(e, p.raw[i].trim(), literals, exact));
+        const hit = (pools.get(p.file) || []).find((e) => !e.used && survivesVerbatim(e, { raw: p.raw[i].trim(), shape: callShape(p, i) }, literals, exact));
         if (!hit) continue;
         hit.used = true;
         spentIn(spent, hit.hunk).add(hit.at);
@@ -260,6 +391,20 @@ function spentIn(spent, hunk) {
   return spent.get(hunk);
 }
 
+/**
+ * A token superset is only a move when, in JS, both lines are the same call on the same subject and modifiers (`.not`, `.resolves`),
+ * and a regex argument is kept or made stricter (callCarriesOn): extra tokens that loosen the pattern or negate the call are not a move.
+ */
+function sameAssertion(p, i, entry) {
+  if (p.lang !== 'js') return true;
+  const old = callShape(p, i);
+  const added = callShape(entry.p, entry.at);
+  if (!old || !added) return false;
+  const flat = (s) => s.replace(/\s+/g, '').replace(/^await/, '');
+  if (flat(old.subject) !== flat(added.subject) || old.mods !== added.mods) return false;
+  return !old.args.some((a) => /^\/.+\/[a-z]*$/.test(a)) || callCarriesOn(old, added);
+}
+
 /** Moved, re-indented, strengthened, moved to another test file, or extracted to an added helper: the assertion still runs, so there is nothing to report. */
 function settledElsewhere(spent, pools, helpers, p, i) {
   const removed = new Set(tokensOf(p.raw[i]));
@@ -268,7 +413,7 @@ function settledElsewhere(spent, pools, helpers, p, i) {
   const take = (e) => { e.used = true; spentIn(spent, e.hunk).add(e.at); };
   // Some added assertion carries every token. A pure move is not a removal at all; a superset
   // elsewhere is quiet for this rule but leaves the older warning to say "check it".
-  const moved = pools.get(p.file).find((e) => open(e) && [...removed].every((t) => e.tokens.has(t)));
+  const moved = pools.get(p.file).find((e) => open(e) && [...removed].every((t) => e.tokens.has(t)) && sameAssertion(p, i, e));
   if (moved) { take(moved); return moved.size === removed.size ? 'claim' : 'quiet'; }
   // Only an exact match counts across files (setup lines of a suite split into a heavy tier, say).
   const movedAway = exactMoveElsewhere(pools, p.file, removed, open);
