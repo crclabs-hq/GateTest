@@ -452,24 +452,31 @@ describe('feedback redaction: per-call time on 4000-character worst cases', () =
 });
 
 // The merge with main brought ciSecurity's and terraform's OIDC messages into the corpus: three came
-// back altered. Each quiet line keeps its neighbour that must still go (Doctrine 3).
-describe('feedback redaction: code spans, Actions permissions and host-name keys', () => {
+// back altered. Two GitHub OIDC names are quiet with their exact values only; every neighbour that
+// carries a real value still goes (Doctrine 3), including the shapes the review of 94100a62 found leaking.
+describe('feedback redaction: GitHub OIDC names stay readable, nothing else loosens', () => {
   it('QUIET: `id-token: write` in prose, with the sentence after the span intact', () => {
     const t = 'value grants `id-token: write` in a pwn-request-shaped workflow (`pull_request_target` + PR head checkout)';
     assert.strictEqual(r(t), t);
     assert.strictEqual(r('permissions:\n  id-token: read'), 'permissions: id-token: read', 'whitespace folds, the value stays');
   });
-  it('FIRES: an id-token key with a real value, inside or outside a code span', () => {
+  it('FIRES: an id-token key with any other value, inside or outside a code span', () => {
     assert.strictEqual(r('`id-token: eyJhbGciOiJIUzI1NiJ9x`'), '`id-token: [redacted]`');
     assert.strictEqual(r('id-token: Zq9xTr4mPw'), 'id-token: [redacted]');
+    assert.strictEqual(r('id-token: writeZq9xTr4m'), 'id-token: [redacted]');
   });
-  it('FIRES: a code span ends the value at its closing backtick, and the secret still goes', () => {
-    assert.strictEqual(r('set `api_token: hunter2xyz` then retry'), 'set `api_token: [redacted]` then retry');
-  });
-  it('QUIET: an OIDC claim on a host-name key; FIRES: a secret-looking value on one', () => {
+  it('QUIET: a named claim on the Actions OIDC issuer; FIRES: any other value on it', () => {
     const t = 'Pin `token.actions.githubusercontent.com:sub` under `StringEquals` to `repo:<owner>/<repo>:ref:refs/heads/<branch>`.';
     assert.strictEqual(r(t), t);
-    assert.strictEqual(r('auth.example.com:Zq9xTr4mPw'), 'auth.example.com:[redacted]');
+    assert.ok(!r('token.actions.githubusercontent.com:Zq9xTr4mPw').includes('Zq9xTr4mPw'));
+  });
+  it('FIRES: the shapes that leaked at 94100a62 (code span closing at the separator, host-name keys)', () => {
+    for (const [text, secret] of [
+      ['DB_PASSWORD=` Zq9xTr4mPw', 'Zq9xTr4mPw'],
+      ['set `api_token: hunter2xyz` then retry', 'hunter2xyz'],
+      ["password.example.com: 'hunter'", 'hunter'],
+      ['auth.example.com: dragon', 'dragon'],
+    ]) assert.ok(!r(text).includes(secret), `${text} -> ${r(text)}`);
   });
 });
 

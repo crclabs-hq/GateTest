@@ -399,11 +399,10 @@ function isQuietCode(name, head, value) {
   return /^[;,)]*$/.test(value.slice(at));
 }
 
-/** `-e "DB_SECRET=Zq9 xTr4m"`: the key sits just inside an opening quote, so the value runs to the closing one.
- *  A Markdown code span (`id-token: write`) is the same shape: the value ends at the closing backtick, never past it. */
+/** `-e "DB_SECRET=Zq9 xTr4m"`: the key sits just inside an opening quote, so the value runs to the closing one. */
 function openQuoteValue(s, at, name, end, value) {
   const q = s[at - 1];
-  if (q !== '"' && q !== "'" && q !== '`' || s[at + name.length] === q) return value;
+  if (q !== '"' && q !== "'" || s[at + name.length] === q) return value;
   const close = s.indexOf(q, end);
   const nl = s.indexOf('\n', end);
   return close >= end && (nl < 0 || close < nl) ? s.slice(end, close) : value;
@@ -422,13 +421,16 @@ function isQuietProse(name, head, value, after) {
 
 /** A key that is a standard HTTP header or fetch option name, not a credential: Access-Control-Allow-Credentials. */
 const ACCESS_CONTROL_RE = /^access-control-(?:allow-(?:origin|credentials|headers|methods)|expose-headers|max-age|request-(?:headers|method))$/i;
-// A GitHub Actions `permissions:` scope: `id-token: write` grants OIDC minting, it is not a token value.
-const ACTIONS_PERMISSION_RE = /^(?:read|write|none)$/;
-// A DNS name used as a key (`token.actions.githubusercontent.com:sub`, an OIDC claim on that issuer).
-const HOST_KEY_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.(?:com|net|org|io|dev|app|cloud|ai|co)$/;
+// Two names from GitHub's OIDC that read as credentials and are not, each with the exact values
+// it takes. The value is the whole match or ends at a closing backtick (a Markdown code span); any
+// other value under these keys is still redacted.
+//   `id-token: write`  an Actions `permissions:` scope (read | write | none), not a token value
+//   `token.actions.githubusercontent.com:sub`  a claim on that issuer, named in trust policies
+const ACTIONS_PERMISSION_RE = /^(?:read|write|none)(?:`|$)/;
+const ACTIONS_OIDC_CLAIM_RE = /^(?:sub|aud|iss|repository|repository_owner|repository_id|ref|ref_type|environment|job_workflow_ref|workflow_ref|actor)(?:`|$)/;
 function isStandardName(name, value) {
   if (/^id-token$/i.test(name)) return ACTIONS_PERMISSION_RE.test(value);
-  if (HOST_KEY_RE.test(name)) return !looksSecret(value, false, false);
+  if (name === 'token.actions.githubusercontent.com') return ACTIONS_OIDC_CLAIM_RE.test(value);
   if (!ACCESS_CONTROL_RE.test(name)) return false;
   return !/credentials$/i.test(name) || /^(?:true|false)$/.test(value);
 }
