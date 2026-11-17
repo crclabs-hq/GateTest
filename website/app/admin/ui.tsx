@@ -21,7 +21,7 @@ export interface TabDef {
   /**
    * Problem state for this section, surfaced as a badge on the tab itself so
    * the operator sees it without opening the tab. `danger` above is a static
-   * styling flag (Forensic is permanently red); this is live state.
+   * styling flag (Forensic is permanently bold and ink, never amber: amber means a finding); this is live state.
    */
   status?: "error" | "warn";
   /** Number shown inside the badge. Omit for a bare dot. */
@@ -43,6 +43,7 @@ function TabStatusBadge({ status, count, label }: { status: "error" | "warn"; co
   const word = isError ? "error" : "warning";
   return (
     <span
+      data-finding={isError ? "" : undefined}
       className={`ml-1.5 inline-flex items-center justify-center rounded-full ring-1 tabular-nums ${tone} ${
         typeof count === "number" ? "min-w-5 px-1.5 h-5 text-2xs font-bold" : "w-2 h-2"
       }`}
@@ -94,9 +95,9 @@ export function AdminTabs({
             className={`px-4 py-2.5 text-sm font-medium border-b-2 -mb-px transition-colors whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/40 rounded-t ${
               selected
                 ? t.danger
-                  ? "border-[var(--danger)] text-[var(--danger)] font-bold"
+                  ? "border-[var(--foreground)] text-[var(--foreground)] font-bold"
                   : "border-[var(--accent)] text-[var(--foreground)]"
-                : `border-transparent hover:text-[var(--foreground)] ${t.danger ? "text-[var(--danger)]/70" : "text-[var(--muted)]"}`
+                : "border-transparent hover:text-[var(--foreground)] text-[var(--muted)]"
             }`}
           >
             {t.label}

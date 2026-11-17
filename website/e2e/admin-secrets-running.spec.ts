@@ -2,7 +2,7 @@ import { test, expect as baseExpect, type Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 import hue from "../app/lib/admin-hue.js";
-import { expectNoBannedHues } from "./helpers/design-law";
+import { designColour, expectAmberOnlyOnFindings, sameColour } from "./helpers/admin-colour-law";
 
 // Secrets gap s2 (2026-10-16): the panel says whether each STORED value is
 // the one the running process holds — per row (live / waiting for the
@@ -30,10 +30,6 @@ test.beforeEach(() => {
 
 const SCREENS = path.join(__dirname, "__screens__", "admin-secrets-running");
 const LISTING = "**/api/admin/secrets";
-const THEMES = [
-  { name: "white", stored: "light" },
-  { name: "black", stored: "dark" },
-] as const;
 const VIEWPORTS = [
   { width: 1440, height: 900 },
   { width: 390, height: 844 },
@@ -128,7 +124,7 @@ test.describe("the running-process card: three states", () => {
     await expect(page.locator("body")).not.toContainText("outside the store");
   });
 
-  test("ok: every stored value is running — the only accented mark is pass", async ({ page }) => {
+  test("ok: every stored value is running — the only blue mark is pass", async ({ page }) => {
     await openPanel(page, ALL_LIVE);
     await expect(card(page)).toHaveAttribute("data-running-state", "ok");
     await expect(card(page)).toContainText("2 of 2 stored values are in the running process");
@@ -150,16 +146,15 @@ test.describe("the running-process card: three states", () => {
   });
 });
 
-test.describe("White and Black, desktop and phone", () => {
+test.describe("the one dark palette, desktop and phone", () => {
   for (const vp of VIEWPORTS) {
-    for (const theme of THEMES) {
-      test(`${theme.name} @ ${vp.width}x${vp.height}: monochrome marks, no warm hue, no overflow`, async ({ page }) => {
+    {
+      test(`@ ${vp.width}x${vp.height}: marks coloured by meaning, amber only on findings, no overflow`, async ({ page }) => {
         await page.setViewportSize(vp);
-        await page.addInitScript((stored) => localStorage.setItem("gatetest-admin-theme", stored), theme.stored);
         await signIn(page);
         await openPanel(page, WAITING);
         await page.evaluate(() => document.fonts.ready);
-        await expect(page.locator("html")).toHaveAttribute("data-theme", theme.stored);
+        await expect(page.locator("html"), "the admin has no theme switch to stamp").not.toHaveAttribute("data-theme", /.*/);
         await expect(card(page)).toHaveAttribute("data-running-state", "waiting");
 
         // Marks are shapes from the one console sprite, decorative, each beside a word.
@@ -178,12 +173,13 @@ test.describe("White and Black, desktop and phone", () => {
           expect(m.resolves, `${m.kind} resolves to a sprite symbol`).toBe(true);
         }
 
-        await expectNoBannedHues(page.locator(".gs-wrap"), `/admin/secrets ${theme.name} ${vp.width}`);
-        const warm = await page.locator(".gs-wrap svg.gt-mk").evaluateAll((svgs) => svgs.map((s) => getComputedStyle(s).color));
-        for (const c of warm) {
-          const rgb = hue.parseColor(c);
-          expect(rgb && hue.breaksHueLaw(rgb), `mark colour ${c}`).not.toBe(true);
-        }
+        await expectAmberOnlyOnFindings(page.locator(".gs-wrap"), `/admin/secrets ${vp.width}`);
+        // Each mark's colour is its meaning's token: passed blue, high the found amber, medium the warn mark.
+        const tokenFor: Record<string, string> = { pass: "--blue-mark", high: "--found", medium: "--warn" };
+        const painted = await page.locator(".gs-wrap svg.gt-mk").evaluateAll((svgs) => svgs.map((s) => ({ kind: s.getAttribute("data-mark") ?? "", color: getComputedStyle(s).color })));
+        expect(painted.length, "anti-vacuity: marks measured").toBeGreaterThan(0);
+        for (const m of painted) expect(sameColour(m.color, tokenFor[m.kind]), `${m.kind} mark colour ${m.color}`).toBe(true);
+        expect(hue.isGreen(designColour("--blue-mark"))).toBe(false);
 
         // What this PR adds never spills or scrolls inside its own box: the
         // running card wraps its sentence, each running line stays in its cell.
@@ -209,7 +205,7 @@ test.describe("White and Black, desktop and phone", () => {
         test.info().annotations.push({ type: "gs-wrap-overflow-px (shell, PR #4)", description: String(wrapOverflow) });
 
         fs.mkdirSync(SCREENS, { recursive: true });
-        await page.screenshot({ path: path.join(SCREENS, `secrets-running-${theme.name}-${vp.width}.png`), fullPage: true });
+        await page.screenshot({ path: path.join(SCREENS, `secrets-running-${vp.width}.png`), fullPage: true });
       });
     }
   }

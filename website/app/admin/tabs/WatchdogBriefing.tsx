@@ -50,7 +50,7 @@ export function WatchdogBriefing() {
         </h3>
         <button
           onClick={loadBriefing}
-          className="text-xs px-3 py-1.5 rounded-lg border border-gray-300 text-gray-600 hover:border-emerald-500 hover:text-emerald-700 transition-colors"
+          className="text-xs px-3 py-1.5 rounded-lg border border-gray-300 text-gray-600 hover:border-[var(--gt-admin-sky)] hover:text-[var(--gt-admin-white)] transition-colors"
         >
           Refresh
         </button>
@@ -70,9 +70,9 @@ export function WatchdogBriefing() {
         <>
           {stats && (
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
-              <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-center">
-                <div className="text-lg font-bold text-emerald-700">{stats.healthy}</div>
-                <div className="text-2xs text-emerald-700/70">healthy</div>
+              <div className="rounded-lg bg-[var(--gt-admin-sel)] border border-[var(--gt-admin-lit-line)] px-3 py-2 text-center">
+                <div className="text-lg font-bold text-[var(--gt-admin-sky)]">{stats.healthy}</div>
+                <div className="text-2xs text-[var(--gt-admin-ink-2)]">healthy</div>
               </div>
               <div className={`rounded-lg px-3 py-2 text-center border ${stats.degraded + stats.down > 0 ? "bg-red-50 border-red-200" : "bg-gray-50 border-gray-200"}`}>
                 <div className={`text-lg font-bold ${stats.degraded + stats.down > 0 ? "text-red-700" : "text-gray-500"}`}>{stats.degraded + stats.down}</div>

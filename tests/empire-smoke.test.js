@@ -49,6 +49,9 @@ const {
  */
 function makeFetch(responses) {
   return async (url) => {
+    // An exact URL wins over a shorter prefix: 'https://tallrig.com/api/health'
+    // is a prefix of '.../api/health/status', which has its own handler.
+    if (Object.prototype.hasOwnProperty.call(responses, url)) return responses[url]();
     for (const [prefix, builder] of Object.entries(responses)) {
       if (url.startsWith(prefix)) {
         return builder();
@@ -344,6 +347,68 @@ test('platform-status reads `overall` when an override points at /api/health/sta
   // The boolean wins when both are present.
   const both = await probePlatformStatus(makeFetch({ 'https://x/': () => okJson({ healthy: false, overall: 'ok' }) }), 'https://x/');
   assert.equal(both.status, 'fail');
+});
+
+// 2026-11-17: Tallrig said healthy:false for 24 h while every check it ran
+// passed; the only cause was stripe "unknown" (no key set, pre-launch).
+// Unverified is yellow and names the cause; anything observed broken, or a
+// cause list nobody can read, stays red.
+function healthStatus(cause, ageMs = 0) {
+  return () => okJson({
+    timestamp: new Date(Date.now() - ageMs).toISOString(),
+    overall: 'degraded',
+    checks: [{ name: 'stripe', ok: false }],
+    cause,
+  });
+}
+
+test('platform-status: healthy:false with only unverified causes warns, naming them', async () => {
+  const report = await run({
+    'https://tallrig.com/api/platform-status': () => okJson({ product: 'tallrig', healthy: false, commit: 'b98d3f8' }),
+    'https://tallrig.com/api/health/status': healthStatus([{ name: 'stripe', status: 'unknown', summary: 'state unverified' }]),
+  });
+  const probe = report.probes.find((p) => p.name === 'platform-status');
+  assert.equal(probe.status, 'warn', probe.detail);
+  assert.match(probe.detail, /unverified stripe/);
+  assert.equal(report.status, 'yellow');
+});
+
+test('platform-status: any degraded or down cause stays red', async () => {
+  for (const status of ['degraded', 'down']) {
+    const report = await run({
+      'https://tallrig.com/api/platform-status': () => okJson({ product: 'tallrig', healthy: false, commit: 'b98d3f8' }),
+      'https://tallrig.com/api/health/status': healthStatus([
+        { name: 'stripe', status: 'unknown', summary: 'state unverified' },
+        { name: 'database', status, summary: 'x' },
+      ]),
+    });
+    assert.equal(report.probes.find((p) => p.name === 'platform-status').status, 'fail', status);
+    assert.equal(report.status, 'red');
+  }
+});
+
+test('platform-status: an unreadable, empty or stale cause list stays red', async () => {
+  const unverified = [{ name: 'stripe', status: 'unknown' }];
+  const cases = {
+    'no causes': healthStatus([]),
+    'cause missing': () => okJson({ timestamp: new Date().toISOString(), overall: 'degraded' }),
+    'stale snapshot': healthStatus(unverified, 10 * 60 * 1000),
+    'no timestamp': () => okJson({ overall: 'degraded', cause: unverified }),
+    'http 503': () => ({ status: 503, json: async () => ({}), headers: { get: () => null } }),
+    'bad json': () => ({ status: 200, json: async () => { throw new Error('bad'); }, headers: { get: () => null } }),
+    'network error': () => { throw new Error('ECONNRESET'); },
+  };
+  for (const [name, builder] of Object.entries(cases)) {
+    const report = await run({
+      'https://tallrig.com/api/platform-status': () => okJson({ product: 'tallrig', healthy: false, commit: 'b98d3f8' }),
+      'https://tallrig.com/api/health/status': builder,
+    });
+    assert.equal(report.probes.find((p) => p.name === 'platform-status').status, 'fail', name);
+  }
+});
+
+test('platform-status: the cause lookup targets the platform\'s /api/health/status', () => {
+  assert.equal(DEFAULT_URLS.platformCauses, 'https://tallrig.com/api/health/status');
 });
 
 test('platform-status requires healthy:true', async () => {
