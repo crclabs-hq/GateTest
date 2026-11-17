@@ -9,11 +9,11 @@
  * HostBridge + gluecron-client split is that callers shouldn't have to
  * care which host they're talking to beyond the import line.
  *
- * Auth: a single PAT carried in the `GLUECRON_API_TOKEN` env var (format:
+ * Auth: a single PAT carried in the `MERJAX_API_TOKEN` env var (alias `GLUECRON_API_TOKEN`) (format:
  * `glc_<64hex>`, `repo` scope). No JWT, no installation tokens — Gluecron
  * is PAT-first by design.
  *
- * Base URL: `GLUECRON_BASE_URL` (defaults to https://gluecron.com).
+ * Base URL: `MERJAX_BASE_URL` / `GLUECRON_BASE_URL` (defaults to https://merjax.com).
  *
  * Wire contract endpoints used here:
  *   GET  /api/v2/repos/:owner/:repo            — metadata / access probe
@@ -55,6 +55,11 @@ const hostCredential = require("./host-credential") as {
   bearerHeaderFor: (url: string, token: string) => Record<string, string>;
 };
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const gitHostConfig = require("./git-host-config") as {
+  gitHostBaseUrl: (env?: Record<string, string | undefined>) => string;
+  merjaxEnv: (suffix: string, env?: Record<string, string | undefined>) => string | undefined;
+};
 // Bounded retries, pacing and the read tally (host-read.js, the one definition
 // of "a read that did not work is not a missing file").
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -135,11 +140,10 @@ function retryDeps(deps: ReadDeps): Record<string, unknown> {
   return { deadlineMs: deps.deadlineMs, policy: deps.policy, sleep: deps.sleep, now: deps.now, onThrottle: (ms: number) => deps.pacer?.holdFor(ms) };
 }
 
-const DEFAULT_BASE_URL = "https://gluecron.com";
 const GITHUB_API_TIMEOUT_MS = 60000;
 
 function getBaseUrl(): string {
-  const raw = process.env.GLUECRON_BASE_URL || DEFAULT_BASE_URL;
+  const raw = gitHostConfig.gitHostBaseUrl();
   return raw.replace(/\/+$/, "");
 }
 
@@ -165,7 +169,7 @@ function fetchWithTimeout(url: string, options?: RequestInit): Promise<Response>
  *   - host "gluecron": the git-host API is called with `supplied` when it is a Gluecron
  *     credential, otherwise it is not called (that API is PAT-only), and no GitHub read is
  *     attempted for a repository that lives on the other host;
- *   - never process.env.GLUECRON_API_TOKEN, whatever the caller passed.
+ *   - never the server token (MERJAX_API_TOKEN, alias GLUECRON_API_TOKEN), whatever the caller passed.
  * The admin/operator path does not enter this scope and keeps today's behaviour. Scoped by
  * async context, not module state (Forbidden #2: nothing is shared between requests).
  */
@@ -178,7 +182,7 @@ export function withoutServerCredential<T>(host: "github" | "gluecron", supplied
 function getToken(): string {
   const scope = readScope.getStore();
   if (scope) return scope.host === "gluecron" && hostCredential.isGluecronToken(scope.supplied) ? scope.supplied : "";
-  return process.env.GLUECRON_API_TOKEN || "";
+  return gitHostConfig.merjaxEnv("API_TOKEN") || "";
 }
 
 export function getGithubToken(): string {
@@ -429,7 +433,7 @@ export async function resolveRepoAuth(
  */
 async function resolveGluecronJobAuth(owner: string, repo: string, deps: ReadDeps): Promise<GluecronTokenResolution> {
   const glcToken = getToken();
-  if (!glcToken) return { token: null, source: "none", error: "No Gluecron token configured (GLUECRON_API_TOKEN); this repository is hosted on Gluecron and is never read from another host." };
+  if (!glcToken) return { token: null, source: "none", error: "No Merjax token configured (MERJAX_API_TOKEN; GLUECRON_API_TOKEN still works); this repository is hosted on Merjax and is never read from another host." };
   const ping = await hostRead.readWithRetry(
     () => gluecronApi("GET", `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`),
     retryDeps(deps),

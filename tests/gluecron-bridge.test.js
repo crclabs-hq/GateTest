@@ -66,7 +66,10 @@ describe('GluecronBridge Resilience', () => {
       const orig = process.env.GLUECRON_BASE_URL;
       delete process.env.GLUECRON_BASE_URL;
       try {
-        assert.strictEqual(resolveBaseUrl(), 'https://gluecron.com');
+        assert.strictEqual(resolveBaseUrl(), 'https://merjax.com');
+        process.env.MERJAX_BASE_URL = 'https://m.example/';
+        assert.strictEqual(resolveBaseUrl(), 'https://m.example', 'the new name wins');
+        delete process.env.MERJAX_BASE_URL;
         process.env.GLUECRON_BASE_URL = 'https://staging.gluecron.com/';
         assert.strictEqual(resolveBaseUrl(), 'https://staging.gluecron.com');
         assert.strictEqual(resolveBaseUrl('https://custom/'), 'https://custom');
@@ -208,7 +211,7 @@ describe('GluecronBridge Resilience', () => {
       bridge.token = null;
       await assert.rejects(
         bridge.verifyAuth(),
-        /No Gluecron token configured/,
+        /No Merjax token configured.*MERJAX_API_TOKEN/,
       );
     });
   });
