@@ -34,11 +34,22 @@ case "$1" in
     REF="$2"
     DIR="$3"
     N=0
-    # Files present on the rolling ref and absent from HEAD (main).
+    # The list below comes from a process substitution, whose failure the loop
+    # cannot see: resolve the ref first so a bad one fails here, loudly.
+    if ! git rev-parse --verify --quiet "${REF}^{commit}" >/dev/null; then
+      echo "trainer-dated-reports: rolling ref '${REF}' does not resolve to a commit" >&2
+      exit 1
+    fi
+    LIST="$(mktemp)"
+    trap 'rm -f "$LIST"' EXIT
+    # Files present on the rolling ref and absent from HEAD (main). --no-renames:
+    # with rename detection a file only main has pairs with a similar unmerged
+    # night, and --diff-filter=A then drops that night silently.
+    git diff --no-renames --name-only --diff-filter=A -z HEAD "$REF" -- "$DIR" > "$LIST"
     while IFS= read -r -d '' f; do
       git checkout "$REF" -- "$f"
       N=$((N + 1))
-    done < <(git diff --name-only --diff-filter=A -z HEAD "$REF" -- "$DIR")
+    done < "$LIST"
     echo "carried forward ${N} unmerged report file(s); files main already has are left as main has them"
     ;;
   place)

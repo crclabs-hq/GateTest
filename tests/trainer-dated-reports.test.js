@@ -88,6 +88,26 @@ describe('trainer-dated-reports.sh', () => {
     assert.equal(read(dir, 'docs/trainer/2026-11-16-hacker-news.json'), 'second\n');
   });
 
+  it('carry: a night main lacks is carried even when main holds a near-identical file the rolling ref lacks', () => {
+    // Review of 9996c1cc (B1): git's rename detection paired main's file with the unmerged night,
+    // so --diff-filter=A dropped that night with no message.
+    write(dir, 'docs/trainer/2026-11-14-hacker-news.json', '{"generatedAt":"2026-11-15T03:00:00Z"}\n');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'main gains a night the rolling branch lacks');
+    const r = run(dir, 'carry', 'rolling', 'docs/trainer/');
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(read(dir, 'docs/trainer/2026-11-15-hacker-news.json'), /2026-11-15/);
+    assert.match(r.stdout, /carried forward 1 unmerged report file/);
+  });
+
+  it('carry: a rolling ref that does not resolve fails loudly, never "carried forward 0"', () => {
+    // Review of 9996c1cc (B2): the list came from a process substitution, so a failing git diff was ignored.
+    const r = run(dir, 'carry', 'no-such-ref', 'docs/trainer/');
+    assert.notEqual(r.status, 0);
+    assert.doesNotMatch(r.stdout, /carried forward/);
+    assert.match(r.stderr, /no-such-ref/);
+  });
+
   it('bad arguments exit 2', () => {
     assert.equal(run(dir, 'carry', 'rolling').status, 2);
     assert.equal(run(dir, 'move', 'a', 'b').status, 2);
