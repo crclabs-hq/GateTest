@@ -230,6 +230,17 @@ function mapScanWorker(worker, queue, now) {
   const queued = q ? asCount(q.queued) : 0;
   const oldest = q ? Number(q.oldest_queued_age_s) : NaN;
   if (q && queued > 0 && Number.isFinite(oldest) && oldest > QUEUE_STALE_SECONDS) {
+    // An old oldest-job is a backlog when the worker is working through it and
+    // a stall only when nothing has started or finished inside the ceiling.
+    // An unusable or unparseable heartbeat fails closed: down, never healthy.
+    const last = usable(worker) ? parseTime(worker.lastActivityAt) : null;
+    const sinceMs = last === null ? NaN : now - last;
+    if (Number.isFinite(sinceMs) && sinceMs >= 0 && sinceMs <= QUEUE_STALE_SECONDS * 1000) {
+      return {
+        state: 'degraded',
+        detail: `Backlog: ${queued} waiting, oldest ${Math.floor(oldest / 60)} min; the worker is draining (last activity ${Math.floor(sinceMs / 1000)} s ago).`,
+      };
+    }
     return {
       state: 'down',
       detail: `Jobs are waiting and none has been picked up for over ${Math.floor(QUEUE_STALE_SECONDS / 60)} minutes.`,

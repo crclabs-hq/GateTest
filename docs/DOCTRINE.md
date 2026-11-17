@@ -20,6 +20,7 @@ session was this shape: the customer gate ran `--report-only`, the "known-good
 corpus" was two synthetic fixtures, `checkTsSyntax` returned *valid* when the
 compiler was missing, the WordPress probes reported *Good* when the site was
 unreachable, and `--diff` printed "diff-only (20 files)" over a report of 379.
+The same shape hides in capability that is built but never switched on (Craig 2026-11-15, "built means on"): `cveFeed` was built and tested but never registered, so it ran nowhere while the docs told users to run it. Turning it on, with tests, is the fix; it stays off only on recorded evidence of harm.
 
 **Method.** Every time you touch a code path that can return a success value,
 ask: *what happens when the input is missing, the tool is absent, the network
@@ -278,6 +279,24 @@ quick scan < 15s, full scan < 60s — are precision bars in disguise.
 **Method.** Measure wall-clock on the standard commands before and after any
 change to the runner, a walker, or a module's file set, and put the numbers
 in the commit.
+
+## 15. Security posture is measured, and patches have a clock
+
+GateTest holds customers' code and the keys to their git hosts, and ships a CLI that runs inside their CI. Its own posture is a product feature and is measured like one. Every credential has a scope, a TTL, an owner and, where the provider supports it, an IP restriction, recorded in `docs/ops/credential-inventory.json`. Patches have a clock: critical or KEV-listed within 24 h, high within 72 h, Postgres minors within 72 h, Node security releases within 7 days, everything else within 14 days. `doctor` and `/api/platform-status` report days behind, and a stale floor reads *not checked*.
+
+**Earned by.** The Cursor/Fireworks breach (2026-11), where one vendor key led to a poisoned extension shipped to developers, and by our own 2FA-bypass npm token publishing without provenance.
+
+**Method.** `tests/credential-inventory.test.js` fails when a catalogue secret has no inventory entry. `docs/ops/INCIDENT-RESPONSE.md` is the first-hour runbook. Design: `docs/plans/ADR-015-security-first-gate.md`.
+
+## 16. Every rule has a measured precision and a standing
+
+"Zero false positives" is a target enforced by measurement, not a claim. A rule blocks only while the Wilson lower bound of its judged precision on the corpus is at least 0.95 over at least 20 findings. Below 0.80 it reports *not checked*, with the reason printed. Bars only tighten. Field telemetry can demote a rule but never promote one, and it can never take `secrets`, `supply-chain` or `injection` rules below warning.
+
+**Earned by.** `data/rule-demotions.json`, generated once (2026-09-17, zero scans) and never again.
+
+**Method.** Per-rule precision comes from the corpus verdicts (`reliability-corpus/real-world.json`); the build-plan items GT-S.12 to GT-S.16 make the loop automatic.
+
+---
 
 ---
 
