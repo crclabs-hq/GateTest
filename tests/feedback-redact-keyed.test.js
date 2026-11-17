@@ -455,6 +455,7 @@ describe('feedback redaction: per-call time on 4000-character worst cases', () =
 // back altered. Two GitHub OIDC names are quiet with their exact values only; every neighbour that
 // carries a real value still goes (Doctrine 3), including the shapes the review of 94100a62 found leaking.
 describe('feedback redaction: GitHub OIDC names stay readable, nothing else loosens', () => {
+  // FIRES list below also carries the shapes the review of b7d91c90 found (F3).
   it('QUIET: `id-token: write` in prose, with the sentence after the span intact', () => {
     const t = 'value grants `id-token: write` in a pwn-request-shaped workflow (`pull_request_target` + PR head checkout)';
     assert.strictEqual(r(t), t);
@@ -476,6 +477,10 @@ describe('feedback redaction: GitHub OIDC names stay readable, nothing else loos
       ['set `api_token: hunter2xyz` then retry', 'hunter2xyz'],
       ["password.example.com: 'hunter'", 'hunter'],
       ['auth.example.com: dragon', 'dragon'],
+      // Review of b7d91c90 (F3): text joined on after the allowed word's backtick is part of the value.
+      ['id-token: write`Zq9xTr4mPw', 'Zq9xTr4mPw'],
+      ['token.actions.githubusercontent.com:sub`hunter', 'hunter'],
+      ['`id-token: none`aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3`', 'aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3'],
     ]) assert.ok(!r(text).includes(secret), `${text} -> ${r(text)}`);
   });
 });

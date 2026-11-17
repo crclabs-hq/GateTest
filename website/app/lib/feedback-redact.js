@@ -422,12 +422,14 @@ function isQuietProse(name, head, value, after) {
 /** A key that is a standard HTTP header or fetch option name, not a credential: Access-Control-Allow-Credentials. */
 const ACCESS_CONTROL_RE = /^access-control-(?:allow-(?:origin|credentials|headers|methods)|expose-headers|max-age|request-(?:headers|method))$/i;
 // Two names from GitHub's OIDC that read as credentials and are not, each with the exact values
-// it takes. The value is the whole match or ends at a closing backtick (a Markdown code span); any
-// other value under these keys is still redacted.
+// it takes. The value is the word alone, or the word and the closing backtick of a Markdown code span
+// followed by punctuation, whitespace or the end (the value reader runs on from that backtick into the
+// next span, which is separate prose and is still scanned). Text joined on right after the backtick
+// is part of the value and is redacted, as is any other value under these keys.
 //   `id-token: write`  an Actions `permissions:` scope (read | write | none), not a token value
 //   `token.actions.githubusercontent.com:sub`  a claim on that issuer, named in trust policies
-const ACTIONS_PERMISSION_RE = /^(?:read|write|none)(?:`|$)/;
-const ACTIONS_OIDC_CLAIM_RE = /^(?:sub|aud|iss|repository|repository_owner|repository_id|ref|ref_type|environment|job_workflow_ref|workflow_ref|actor)(?:`|$)/;
+const ACTIONS_PERMISSION_RE = /^(?:read|write|none)(?:$|`[.,;:!?)]*$|`\s)/;
+const ACTIONS_OIDC_CLAIM_RE = /^(?:sub|aud|iss|repository|repository_owner|repository_id|ref|ref_type|environment|job_workflow_ref|workflow_ref|actor)(?:$|`[.,;:!?)]*$|`\s)/;
 function isStandardName(name, value) {
   if (/^id-token$/i.test(name)) return ACTIONS_PERMISSION_RE.test(value);
   if (name === 'token.actions.githubusercontent.com') return ACTIONS_OIDC_CLAIM_RE.test(value);
