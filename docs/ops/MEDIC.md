@@ -55,7 +55,7 @@ The sweep is carried by the watchdog tick (`/api/watches/tick`, box cron
 
 Until 2026-10-24 every Sentry alert made `/api/heal/sentry-webhook` spend
 the platform's AI key synchronously and open a GitHub issue on
-`crclabs-hq/GateTest`, whose main is FROZEN (production follows Gluecron
+`crclabs-hq/GateTest`, whose main is FROZEN (production follows Merjax (formerly Gluecron)
 main) — the issue reached nobody, and the response said `healed: true`.
 KI #119 (a) folds that spend under the medic's decision loop:
 
@@ -74,7 +74,7 @@ KI #119 (a) folds that spend under the medic's decision loop:
   engine-models, `anthropic-config` for URL/version), book the spend in
   the usage ledger under route `medic:surgeon` (`recordServerSpend`),
   write diagnosis / patch / confidence to the row (`diagnosed`), then
-  fetch the file from the default branch on Gluecron, apply the patch
+  fetch the file from the default branch on Merjax, apply the patch
   **strictly** (`website/app/lib/heal/unified-diff.js`: exact context, one
   match, right path — no fuzz), push `medic/surgeon/<id>-<slug>`, and open
   a **draft** pull request (`proposed`, with `proposal_url`). The PR body
@@ -83,7 +83,7 @@ KI #119 (a) folds that spend under the medic's decision loop:
   surgeon rung. It merges only through the normal gate and an independent
   review; the medic never merges."
 - **When it cannot propose** (no git host auth, GitHub-only auth — GitHub
-  main is frozen, so the surgeon writes to Gluecron only — file not
+  main is frozen, so the surgeon writes to Merjax only — file not
   readable, patch does not apply, API refused): the row is `failed` with
   the exact reason, the diagnosis stays on it, and `escalate` runs with
   that diagnosis in the email. A failed row is a human's now; the board
@@ -109,7 +109,7 @@ KI #119 (a) folds that spend under the medic's decision loop:
      mid-sweep for the remaining rows.
   - `GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP` — rows per sweep; unset uses
     `DEFAULT_SURGEON_MAX_PER_SWEEP` in budget.js (the one documented
-    default). `GATETEST_MEDIC_SURGEON_REPO` — `owner/repo` on Gluecron;
+    default). `GATETEST_MEDIC_SURGEON_REPO` — `owner/repo` on Merjax;
     unset uses the code of record.
 - **Unbookable spend stops the rung** (review D1 of PR 6956): a model
   call the usage ledger refuses to book (`recordServerSpend` →
@@ -172,14 +172,14 @@ KI #119 (a) folds that spend under the medic's decision loop:
 The AI CI fixer, folded under the same decision loop. The GitHub-era
 `scripts/ai-ci-fixer.js` is a CLI step for customer repositories and is
 untouched; this rung treats GateTest's OWN merge gate on `main` being red
-(case `ci:main-red`), on Gluecron, as the surgeon treats a production
+(case `ci:main-red`), on Merjax, as the surgeon treats a production
 error — same gates, same ledger, same proposer, same stop rules, its own
 control.
 
 - **What it does for the ONE run the probe named** (`website/app/lib/
   medic/fixer.js`): record the run in `heal_log` (kind `ci`, `source_id` =
-  the Gluecron run id — idempotent, below), read the run's logs from
-  Gluecron (`fetchWorkflowRunLogs`, JSON: `failedSteps`, per-job steps,
+  the Merjax run id — idempotent, below), read the run's logs from
+  Merjax (`fetchWorkflowRunLogs`, JSON: `failedSteps`, per-job steps,
   log text), keep the failed jobs' ANSI-stripped tail of at most
   `LOG_TAIL_MAX_CHARS` (`website/app/lib/heal/ci-log.js`, 12 000
   characters from the END — the failure is at the end, the start is
@@ -268,7 +268,7 @@ control.
 - **Idempotence and the record — one table, two kinds.** `heal_log` gained
   `kind` (`'sentry'` for every row before this rung, `'ci'` for the
   fixer's) and `source_id` (the dedupe key: the Sentry issue id for kind
-  `sentry`, backfilled from `sentry_id`; the Gluecron run id for kind
+  `sentry`, backfilled from `sentry_id`; the Merjax run id for kind
   `ci`). The one insert (`observe`) is idempotent on `(kind, source_id)`;
   every work-list read (`listObserved`, `observedSummary`) names a kind,
   so the surgeon never takes a ci row and the fixer never takes a sentry
@@ -310,7 +310,7 @@ control.
   `tests/medic-fixer.test.js` (no dispatch / cancel / rerun / `refs/heads/
   main` reference in the fixer, the proposer, the case or the CI readers;
   the two new client functions `listWorkflowRuns` and
-  `fetchWorkflowRunLogs` are `GET`-only and Gluecron-only, the token in
+  `fetchWorkflowRunLogs` are `GET`-only and Merjax-only, the token in
   the `Authorization` header never a URL) and by the merge-call walk in
   `tests/medic-surgeon.test.js`, which covers every file under
   `lib/medic` and `lib/heal`.
@@ -320,7 +320,7 @@ control.
   endpoint is camelCase (`runs[].commitSha`, `runNumber`, `ref`); the
   reader accepts both and answers `null` / `ok: false` for anything else,
   never an empty pass. NOT CHECKED against the live API from the build
-  session (no Gluecron token on the build box): the exact field names the
+  session (no Merjax token on the build box): the exact field names the
   REST listing and `/actions/runs/:id/logs` return — the proof-after-deploy
   steps below measure them.
 - **Proof after deploy** (the ledger's `build-medic-phase2` nextAction):
@@ -352,7 +352,7 @@ control.
   outside the box and goes red on anything but 200; its header lists the
   expected states and their owners, so a red run is never a mystery.
   Measured 2026-10-23T23:01Z, the monitor's first dispatch: HTTP 200
-  `fresh`, age 24 min — production follows Gluecron main, so the medic sweep
+  `fresh`, age 24 min — production follows Merjax main, so the medic sweep
   is live. A 404 from now on means a deploy regression — red by design.
   The public body never carries a DB error message; that goes to the server log.
 - **Autopilot off:** `INSERT INTO medic_controls (key, value) VALUES

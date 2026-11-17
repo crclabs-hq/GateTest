@@ -1,6 +1,6 @@
 # Website E2E — Nightly (`.gluecron/workflows/e2e.yml`)
 
-The website's Playwright matrix (`website/e2e/*.spec.ts`), run on Gluecron
+The website's Playwright matrix (`website/e2e/*.spec.ts`), run on Merjax (formerly Gluecron)
 every night at 04:00 UTC and on demand. **Non-blocking:** it is not the
 merge gate (`ci.yml`) and no PR waits on it. Born on Gluecron 2026-10-24;
 never had a GitHub file (inventory row in [off-github.md](off-github.md)).
@@ -94,15 +94,15 @@ passed under `--project system` after, 8 failed / 72 before.
 
 ## What the first dispatch proves (the runner probe)
 
-Nothing in this repo has ever installed a browser on a Gluecron runner.
-`docs/RUNNER.md` (Gluecron) says `npx playwright install chromium` works
+Nothing in this repo has ever installed a browser on a Merjax runner.
+`docs/RUNNER.md` (Merjax) says `npx playwright install chromium` works
 without root and headless Chromium launches; `--with-deps` fails (apt as
 root). The first dispatch, with **`probe_only=true`**, is that measurement:
 steps 1–6 run (facts, install, cache key, cache, `playwright install
 chromium`, a headless launch printing the Chromium version) and the job
 stops green. The log carries the download wall time and `du -sh` of
 `website/.pw`, which answers the egress question and seeds the browser
-cache — Gluecron saves `actions/cache` paths **only after a fully green
+cache — Merjax saves `actions/cache` paths **only after a fully green
 job**, so a red-by-design matrix run never saves it; the probe does.
 
 Then dispatch with `subset=system` (156 tests, no themed projects, ~3 min of
@@ -117,7 +117,7 @@ test time) before the first `full`.
 | `probe_only` | boolean | `false` | Steps 1–6 only (the runner probe above); the build and the tests do not run and the verdict says so. |
 
 A scheduled run has no inputs: every step defaults them in bash
-(`INPUT_<NAME>`, the way Gluecron hands dispatch inputs to a step).
+(`INPUT_<NAME>`, the way Merjax hands dispatch inputs to a step).
 
 ## Environment contract
 
@@ -135,7 +135,7 @@ values are inlined at build time.
 
 ## Evidence
 
-`actions/upload-artifact` (Gluecron built-in) uploads `website-e2e`:
+`actions/upload-artifact` (Merjax built-in) uploads `website-e2e`:
 `results.json` (the JSON report **without** `config.webServer.env` — the
 reporter serialises the whole config, and until `fix/e2e-ci-ready` keeps it
 out that block holds the throwaway admin password), `summary.txt` (from
@@ -160,7 +160,7 @@ opening anything.
   workflow's last step before the verdict, "Restore files the build rewrote
   (shared checkout)", runs `git checkout --` on those three paths with
   `if: always()` and prints `git status --short` for them.
-- **Own-checkout runners.** Gluecron `docs/RUNNER.md` says the
+- **Own-checkout runners.** Merjax `docs/RUNNER.md` says the
   workspace-bound built-ins (`actions/cache`, the artifact actions) are
   skipped with a note on a runner that fetched its own checkout; two of the
   three shared executors are that kind. The verdict is unaffected (the
@@ -171,7 +171,7 @@ opening anything.
 ## Not checked when this page was written
 
 The workflow has never run: the box this was built on cannot reach a
-Gluecron runner. Open until the first dispatch: egress to
+Merjax runner. Open until the first dispatch: egress to
 `cdn.playwright.dev`; whether `${{ env.PW_CACHE_KEY }}` expands in a
 built-in's `with:` (if not, the key is a constant and the cache is
 unversioned — `playwright install` still verifies the revision, so only
