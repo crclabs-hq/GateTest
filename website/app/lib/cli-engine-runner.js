@@ -339,7 +339,7 @@ function scopedModulesMeta(requested, rawResults, deferred) {
 }
 
 /**
- * What a diff-scoped run checked and did not (ADR-019). `repoWideChecks.ranWholeTree` are the
+ * What a diff-scoped run checked and did not (ADR-020). `repoWideChecks.ranWholeTree` are the
  * modules that cannot be narrowed by file: they read the whole tree and were held to the change
  * afterwards. `notRun` are modules the engine deferred (budget) that are repo-wide.
  */
@@ -393,7 +393,7 @@ function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo }) {
  *   or not truncated = a complete tree, findings unchanged. `treePaths` (the loader's `paths`, the
  *   whole tree) lets a rule tell "absent" from "in the repository, not handed over" (the loader drops
  *   lockfiles, bundles and source maps even on a complete read; `presentButUnread`).
- * @param {{ base: string, changed: string[] }} [opts.diffScope]  run the engine's own diff mode (ADR-019):
+ * @param {{ base: string, changed: string[] }} [opts.diffScope]  run the engine's own diff mode (ADR-020):
  *   the changed files plus their direct importers and importees (diff-scope.js `expandOneHop`) are the
  *   scan set; repo-wide modules still run on the whole tree and are held to it. Absent = a full scan.
  *   The result's `engineMeta.diffScope` says what was and was not checked.
@@ -513,7 +513,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     // the parent. We don't care about exitCode here; the summary already
     // carries gateStatus.
     const previousExitCode = process.exitCode;
-    // ADR-019: the engine's diff mode over the changed files and their one-hop neighbours.
+    // ADR-020: the engine's diff mode over the changed files and their one-hop neighbours.
     let scope = null;
     if (diffScope && Array.isArray(diffScope.changed) && diffScope.changed.length > 0) {
       scope = expandOneHop(workspaceRoot, diffScope.changed);
@@ -581,7 +581,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         filesSkipped: writeStats.filesSkipped,
         workspaceBytes: writeStats.bytesWritten,
         gateStatus: summary.gateStatus,
-        // ADR-019: non-null only for a diff-scoped run; every surface prints its sentence.
+        // ADR-020: non-null only for a diff-scoped run; every surface prints its sentence.
         ...(diffScopeMeta ? { diffScope: diffScopeMeta } : {}),
         // Non-null only for a run over a tree declared partial: absence checks were reported
         // as not checked, with the count (src/core/tree-coverage.js).

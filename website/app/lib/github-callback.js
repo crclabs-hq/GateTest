@@ -318,7 +318,7 @@ function notCheckedLines(scanResult, modules) {
   if (scanResult.coverageTruncated === true && typeof scanResult.filesAnalysed === 'number' && typeof scanResult.filesInRepo === 'number') {
     out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed — the repository is over the per-scan file cap, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read.`);
   }
-  // ADR-019: a diff-scoped scan says what its scope was, on every comment that lists what was not checked.
+  // ADR-020: a diff-scoped scan says what its scope was, on every comment that lists what was not checked.
   const diffScope = diffScopeOf(scanResult);
   if (diffScope) out.push(`> **Scope:** ${diffScope.sentence}.`);
   // The budget's sentence; a crash is said once, in the "Did not complete" line below.

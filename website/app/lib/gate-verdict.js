@@ -793,7 +793,7 @@ function treeCoverageOf(scanResult) {
 }
 
 /**
- * ADR-019: the scope fact of a diff-scoped scan (`engineMeta.diffScope`, written by cli-engine-runner.js),
+ * ADR-020: the scope fact of a diff-scoped scan (`engineMeta.diffScope`, written by cli-engine-runner.js),
  * or null for a full scan. A scope, never a failed read: it is not `readPartial`, and its sentence must
  * never read like the host's "could not be read" wording (that wording makes the host refuse to judge).
  * @returns {{scope:'diff', base:string, filesChecked:number, changedFiles:number, neighbourFiles:number, filesNotChecked:number, repoWideChecks:{ranWholeTree:string[], notRun:string[]}, sentence:string}|null}

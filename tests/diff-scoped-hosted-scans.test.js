@@ -1,6 +1,6 @@
 'use strict';
 /**
- * ADR-019: a free pull-request scan checks the change, not the whole repository.
+ * ADR-020: a free pull-request scan checks the change, not the whole repository.
  *
  * Real engine, real executor (transpiled by load-ts-tree); only the repository
  * download is an in-memory repository with a base tree and a head tree.
@@ -19,6 +19,9 @@ const { loadTsTree } = require('./helpers/load-ts-tree');
 const { planDiffScope, diffScopeEnabled, DIFF_SCOPE_ENV } = require('../src/core/diff-scope');
 const { buildGluecronPayload } = require('../website/app/lib/gluecron-callback.js');
 const { runWorkerTick } = require('../website/app/lib/scan-worker.js');
+const { processPushEvent } = require('../website/app/lib/events-push.js');
+const { runFullEngine } = require('../website/app/lib/cli-engine-runner');
+const crypto = require('crypto');
 
 const BASE_SHA = 'a'.repeat(40);
 const LOG = 'function d() { console.log("x"); }\nmodule.exports = d;\n';
@@ -48,7 +51,7 @@ before(() => {
     './gluecron-client': {
       loadRepoFiles: async (_o, _r, ref) => tree(ref, { deleteUnrelated: deleting }),
       loadGitlabRepoFiles: async () => { throw new Error('not used'); },
-      resolveRepoAuth: async () => ({ token: '', source: 'none' }),
+      resolveRepoAuth: async () => ({ token: 'test-token', source: 'test' }),
       isRepoNotFound: () => false,
     },
   }));
@@ -64,7 +67,7 @@ describe('planDiffScope: every fallback is named, the control diff-scopes', () =
     assert.deepEqual(planDiffScope(ok), { scope: 'diff', base: BASE_SHA, changed: ['src/a.js'] });
   });
   for (const [why, patch, reason] of [
-    ['not a free PR row', { eligible: false }, /not a free pull-request/],
+    ['not a free PR row', { eligible: false }, /not a free pull-request or branch scan/],
     ['no base commit', { base: null }, /no base commit/],
     ['base tree unreadable', { changed: null }, /could not be compared/],
     ['capped read', { truncated: true }, /file cap/],
@@ -184,11 +187,17 @@ describe('the worker decides who is eligible', () => {
     });
     return seen.diffScope.eligible;
   }
-  it('control: a free pull-request row is eligible', async () => {
+  it('control: a free pull-request row is eligible, even on a default-looking head name', async () => {
     assert.equal(await eligibleFor({ pull_request_number: 7 }), true);
+    assert.equal(await eligibleFor({ pull_request_number: 7, ref: 'refs/heads/main' }), true);
   });
-  it('a push (the default branch is not on the row) is not', async () => {
-    assert.equal(await eligibleFor({ pull_request_number: null }), false);
+  it('a push to a non-default branch head is eligible (the merge gate sends no PR number)', async () => {
+    assert.equal(await eligibleFor({ pull_request_number: null, ref: 'refs/heads/fix/x' }), true);
+  });
+  it('a push to a default-looking branch, a tag and a bare ref are not', async () => {
+    for (const ref of ['refs/heads/main', 'refs/heads/master', 'refs/heads/Develop', 'refs/tags/v1', 'feature', null]) {
+      assert.equal(await eligibleFor({ pull_request_number: null, ref }), false, String(ref));
+    }
   });
   it('a Continuous subscriber\'s PR row is not (a paid tier is Craig\'s decision)', async () => {
     const continuousStore = {
@@ -200,7 +209,102 @@ describe('the worker decides who is eligible', () => {
   });
 });
 
-describe('the callback says "diff-scoped" in `coverage`, never as a failed read', () => {
+describe('a real Merjax merge-gate request becomes a diff-scoped scan, end to end', () => {
+  // The body shape tests/events-push.test.js pins for the merge gate: an eventId, no eventType, no PR
+  // number, a baseSha (the merge-base with the default branch) and a feature-branch ref.
+  const gateBody = { eventId: 'gate-9f3c1c1e-0001', repository: 'acme/d', ref: 'refs/heads/fix/x', sha: 'b'.repeat(40), baseSha: BASE_SHA, source: 'gluecron', mode: 'blocking' };
+  const SECRET = 'diff-scope-test-secret';
+  const queueFor = (row) => ({
+    reclaimStuck: async () => ({ requeued: 0, deadLettered: [] }),
+    claimNextJob: async () => row,
+    markDone: async () => ({ updated: true, stale: false }),
+    markFailed: async () => ({ updated: true, stale: false }),
+    markNotChecked: async () => ({ updated: true, stale: false }),
+  });
+
+  it('events-push queues it, the worker marks it eligible, the real scan is diff-scoped and the callback says so', async () => {
+    const enqueued = [];
+    const raw = JSON.stringify(gateBody);
+    const res = await processPushEvent({
+      rawBody: raw,
+      signatureHeader: 'sha256=' + crypto.createHmac('sha256', SECRET).update(raw).digest('hex'),
+      env: { GLUECRON_EMITTER_SECRET: SECRET },
+      sql: () => [],
+      queueStore: { getQueueDepth: async () => 0, enqueueScan: async (a) => { enqueued.push(a); return { id: 5, duplicate: false }; } },
+    });
+    assert.equal(res.status, 202);
+    assert.equal(enqueued[0].pullRequestNumber, null, 'a gate row carries no PR number: the old rule left it a full scan');
+    assert.equal(enqueued[0].baseSha, BASE_SHA);
+
+    const row = { id: 5, event_id: enqueued[0].eventId, repository: 'acme/d', sha: enqueued[0].sha, ref: enqueued[0].ref, pull_request_number: null, base_sha: enqueued[0].baseSha, host: 'gluecron', attempts: 1 };
+    const callbacks = [];
+    await runWorkerTick({ sql: () => [], queueStore: queueFor(row), runScan, sendCallback: async (a) => { callbacks.push(a); } });
+    assert.ok(callbacks.length >= 1, 'a verdict callback was sent');
+    const scanResult = callbacks[0].scanResult;
+    assert.equal(scanResult.engineMeta.diffScope.scope, 'diff', 'the gate row was diff-scoped');
+    assert.ok(files(scanResult).has('src/execa.js') && !files(scanResult).has('src/unrelated.js'));
+    const payload = buildGluecronPayload({ repository: 'acme/d', sha: row.sha, scanResult });
+    assert.equal(payload.coverage.scope, 'diff');
+    assert.equal('readPartial' in payload, false);
+  });
+
+  it('control: the same gate body for the default branch stays a full scan', async () => {
+    const row = { id: 6, event_id: 'g2', repository: 'acme/d', sha: 'b'.repeat(40), ref: 'refs/heads/main', pull_request_number: null, base_sha: BASE_SHA, host: 'gluecron', attempts: 1 };
+    const callbacks = [];
+    await runWorkerTick({ sql: () => [], queueStore: queueFor(row), runScan, sendCallback: async (a) => { callbacks.push(a); } });
+    assert.equal(callbacks[0].scanResult.engineMeta.diffScope, undefined);
+    assert.ok(files(callbacks[0].scanResult).has('src/unrelated.js'));
+  });
+});
+
+describe('repo-wide modules: a finding that cites a changed file is kept, one that cites only an unchanged file is dropped', () => {
+  const cyc = (self, other) => `import { ${other} } from './${other === 'b' ? 'c1b' : 'c1a'}.js';\nexport const ${self} = () => ${other};\n`;
+  const repo = [
+    { path: 'package.json', content: '{"name":"t","version":"1.0.0"}\n' },
+    { path: 'src/c1a.js', content: cyc('a', 'b') }, { path: 'src/c1b.js', content: cyc('b', 'a') },
+    { path: 'src/c2a.js', content: "import { b } from './c2b.js';\nexport const a = () => b;\n" },
+    { path: 'src/c2b.js', content: "import { a } from './c2a.js';\nexport const b = () => a;\n" },
+    { path: 'src/e1.js', content: 'export const k = process.env.ZZ_ONE_SECRET_TOKEN;\n' },
+    { path: 'src/e2.js', content: 'export const k = process.env.ZZ_TWO_SECRET_TOKEN;\n' },
+    { path: '.env.example', content: 'OTHER=1\n' },
+    { path: 'src/o1.js', content: 'export function neverUsedOne() { return 1; }\n' },
+    { path: 'src/o2.js', content: 'export function neverUsedTwo() { return 2; }\n' },
+    { path: 'openapi.json', content: JSON.stringify({ openapi: '3.0.0', info: { title: 't', version: '1' }, paths: { '/alpha': { get: { responses: { 200: { description: 'ok' } } } } } }) },
+    { path: 'src/routes1.js', content: "const express = require('express');\nconst app = express();\napp.get('/alpha', (req, res) => res.end());\napp.get('/gamma', (req, res) => res.end());\n" },
+    { path: 'src/routes2.js', content: "const express = require('express');\nconst app = express();\napp.get('/delta', (req, res) => res.end());\n" },
+  ];
+  const run = (diffScope) => runFullEngine({ suite: 'full', modules: ['importCycle', 'envVars', 'deadCode', 'openapiDrift'], fileContents: repo, deadlineMs: Date.now() + 120000, ...(diffScope ? { diffScope } : {}) });
+  const has = (res, module, file, needle) => (res.findings || []).some((f) => f.module === module && f.file === file && (!needle || String(f.message).includes(needle)));
+  let full; let diff;
+  before(async () => {
+    full = await run(null);
+    diff = await run({ base: BASE_SHA, changed: ['src/c1a.js', 'src/e1.js', 'src/o1.js', 'src/routes1.js'] });
+  });
+
+  it('control: the full scan reports every one of them, so each drop below is the scope', () => {
+    assert.ok(has(full, 'envVars', 'src/e2.js') && has(full, 'deadCode', 'src/o2.js') && has(full, 'openapiDrift', 'src/routes2.js'));
+    assert.equal(full.findings.filter((f) => f.module === 'importCycle').length, 2);
+  });
+  it('envVars: kept for the changed reader, dropped for the unchanged one', () => {
+    assert.ok(has(diff, 'envVars', 'src/e1.js', 'ZZ_ONE_SECRET_TOKEN'));
+    assert.ok(!has(diff, 'envVars', 'src/e2.js'));
+  });
+  it('deadCode: kept for the changed file, dropped for the unchanged one', () => {
+    assert.ok(has(diff, 'deadCode', 'src/o1.js', 'neverUsedOne'));
+    assert.ok(!has(diff, 'deadCode', 'src/o2.js'));
+  });
+  it('openapiDrift: a changed route missing from the spec is kept, an unchanged one is dropped', () => {
+    assert.ok(has(diff, 'openapiDrift', 'src/routes1.js', '/gamma'));
+    assert.ok(!has(diff, 'openapiDrift', 'src/routes2.js'));
+  });
+  it('importCycle cannot attribute a cycle to a file (file: null): it runs whole-tree and reports ALL cycles (recorded limit, ADR-020)', () => {
+    const cycles = diff.findings.filter((f) => f.module === 'importCycle');
+    assert.equal(cycles.length, 2, 'the cycle through the changed file and the one that does not touch it');
+    assert.ok(cycles.every((f) => !f.file));
+  });
+});
+
+describe('the callback says"diff-scoped" in `coverage`, never as a failed read', () => {
   const diffScope = {
     scope: 'diff', base: BASE_SHA, filesChecked: 6, changedFiles: 5, neighbourFiles: 1, filesNotChecked: 44,
     repoWideChecks: { ranWholeTree: ['crossFileTaint'], notRun: ['mutation'] },

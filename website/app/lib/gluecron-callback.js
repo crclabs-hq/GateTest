@@ -149,7 +149,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     summary = `${moduleCount} module${moduleCount === 1 ? "" : "s"} passed, 0 issues`;
   }
 
-  // ADR-019: a pass on a diff-scoped scan says what it covered, in the words every surface shares
+  // ADR-020: a pass on a diff-scoped scan says what it covered, in the words every surface shares
   // (a "N modules passed" line alone would read as the whole repository).
   if (verdict.diffScope && status !== "error" && status !== "pending") summary = `${summary} · ${verdict.diffScope.sentence}`;
 
@@ -165,7 +165,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     // Structured read-partial facts, present only for a read-partial scan: the
     // host matches on this, not on the summary text.
     ...(verdict.readPartial ? { readPartial: verdict.readPartial } : {}),
-    // ADR-019: a diff-scoped scan says so here, in its own field. It is never `readPartial`
+    // ADR-020: a diff-scoped scan says so here, in its own field. It is never `readPartial`
     // (the host turns any readPartial into a could-not-judge verdict, which blocks the merge).
     ...(verdict.diffScope ? { coverage: coverageOfDiffScope(verdict.diffScope) } : {}),
     details: result,

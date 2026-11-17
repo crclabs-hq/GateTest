@@ -2,7 +2,7 @@
 
 /**
  * DIFF SCOPE — the one definition of "this hosted scan checks the change, not
- * the whole repository" (ADR-019).
+ * the whole repository" (ADR-020).
  *
  * The engine already has a diff mode (`options.diffOnly` + `options.changedFiles`,
  * runner.js): `_collectFiles` narrows every module that walks through it, and
@@ -28,6 +28,31 @@ const DIFF_SCOPE_ENV = 'GATETEST_HOSTED_DIFF_SCOPE';
 const MAX_CHANGED_FILES = 150;
 const MAX_CHANGED_FRACTION = 0.25;
 
+/**
+ * Branch names that are treated as a default branch when the event does not say which branch is the
+ * default (neither the Merjax merge-gate body nor the GitHub push carries it, 2026-11-18: events-push.js
+ * `normaliseLegacyPayload`). A push to one of these is NEVER diff-scoped, so the default branch stays
+ * fully covered. The list errs toward full scans: a feature branch with one of these names just gets a
+ * full scan. Replace it with the repository's recorded default when the event carries one.
+ */
+const DEFAULT_BRANCH_NAMES = Object.freeze(['main', 'master', 'trunk', 'develop', 'development', 'dev', 'production', 'prod', 'stable', 'release']);
+
+/**
+ * Is this queue row the kind that may be diff-scoped? A pull-request row, or a webhook / merge-gate row
+ * for a non-default BRANCH head (`refs/heads/<name>`); the merge gate's body has no PR number but carries
+ * `baseSha`, the merge-base with the default branch. Tags, other refs and default-looking branches: no.
+ * The base sha itself is checked by `planDiffScope` (no base: full, with the reason named).
+ *
+ * @param {{ pullRequestNumber?: number|null, ref?: string|null }} row
+ */
+function isDiffScopeRow(row) {
+  if (!row) return false;
+  const pr = Number(row.pullRequestNumber);
+  if (Number.isInteger(pr) && pr > 0) return true;
+  const m = /^refs\/heads\/(.+)$/.exec(String(row.ref || ''));
+  return Boolean(m) && !DEFAULT_BRANCH_NAMES.includes(m[1].toLowerCase());
+}
+
 function diffScopeEnabled(env = process.env) {
   const v = String((env && env[DIFF_SCOPE_ENV]) || '').trim().toLowerCase();
   return !(v === '0' || v === 'off' || v === 'false');
@@ -46,7 +71,7 @@ function diffScopeEnabled(env = process.env) {
  */
 function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, truncated = false, env = process.env }) {
   if (!diffScopeEnabled(env)) return { scope: 'full', reason: `switched off (${DIFF_SCOPE_ENV}=0)` };
-  if (!eligible) return { scope: 'full', reason: 'this scan is not a free pull-request scan' };
+  if (!eligible) return { scope: 'full', reason: 'this scan is not a free pull-request or branch scan' };
   if (!base) return { scope: 'full', reason: 'no base commit' };
   if (!Array.isArray(changed)) return { scope: 'full', reason: 'the base tree could not be compared' };
   if (truncated) return { scope: 'full', reason: 'the repository is over the per-scan file cap' };
@@ -117,4 +142,4 @@ function diffScopeSentence(d) {
   return `diff-scoped: ${n} changed file${n === 1 ? '' : 's'}${near} checked; ${wide}; the other ${d.filesNotChecked} file${d.filesNotChecked === 1 ? ' was' : 's were'} outside this scan`;
 }
 
-module.exports = { DIFF_SCOPE_ENV, MAX_CHANGED_FILES, MAX_CHANGED_FRACTION, diffScopeEnabled, planDiffScope, expandOneHop, repoWideModules, diffScopeSentence };
+module.exports = { DEFAULT_BRANCH_NAMES, isDiffScopeRow, DIFF_SCOPE_ENV, MAX_CHANGED_FILES, MAX_CHANGED_FRACTION, diffScopeEnabled, planDiffScope, expandOneHop, repoWideModules, diffScopeSentence };

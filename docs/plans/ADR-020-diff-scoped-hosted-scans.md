@@ -1,11 +1,11 @@
-# ADR-019: Diff-scoped hosted scans for free pull-request rows
+# ADR-020: Diff-scoped hosted scans for free pull-request rows
 
 **Status:** PROPOSED and BUILT behind a default-ON switch, 2026-11-18. Design and build ship in one branch (`feat/hosted-diff-scoped-scans`), as two commits. Two product questions are Craig's and are NOT built (section 8).
 **Relates to:** ADR-001 (stateless control plane, one scan lane), ADR-010 (engine on a worker thread), Doctrine 1, 6, 14, `docs/DOCTRINE.md` §4 (one definition), the Merjax hook contract (section 6).
 
 ## Decision
 
-For a queue row that is a **free pull-request row** with a valid base commit, the hosted scan runs the engine in the **same diff mode the CLI uses** (`options.diffOnly` + `options.changedFiles`, `src/core/runner.js`) over the changed files plus their **direct importers and importees (one hop)**. Repo-wide modules still run over the whole tree and are held to the change. Every other row stays a full scan. The report says what was and was not checked, in its own field, never as a failed read.
+For a queue row that is a **free pull-request row, or a free row for a non-default branch head** (the Merjax merge gate's shape), with a valid base commit, the hosted scan runs the engine in the **same diff mode the CLI uses** (`options.diffOnly` + `options.changedFiles`, `src/core/runner.js`) over the changed files plus their **direct importers and importees (one hop)**. Repo-wide modules still run over the whole tree and are held to the change. Every other row stays a full scan. The report says what was and was not checked, in its own field, never as a failed read.
 
 ## 1. What is true today (measured 2026-11-17 and 2026-11-18)
 
@@ -35,10 +35,12 @@ The one definition (Doctrine 4) is the engine's own: a module that sets `_respec
 | Module | Scope in a diff scan | What it loses (honest, per check) |
 |---|---|---|
 | crossFileTaint | whole tree, report only findings anchored in the scan set or citing a changed file (runner rule) | Taint from a changed source to a sink in an unchanged file that is not a neighbour and whose message does not name the changed path. Sink in a changed file: fires (tested). Sink in an importee/importer of a changed file: in the scan set. |
-| deadCode | whole tree, same report rule | An export in an unchanged, non-neighbour file that becomes dead because of a two-hop change. The direct case (changed file stops importing X) anchors in X, a neighbour: kept. |
-| importCycle, spineHealth | whole tree | A cycle through a changed file is anchored on files that name it: kept when the message cites the changed path. Not tested here: unverified. |
+| deadCode | whole tree, held to the change (tested both ways) | An export in an unchanged, non-neighbour file that becomes dead because of a two-hop change. The direct case (changed file stops importing X) anchors in X, a neighbour: kept. |
+| importCycle | whole tree, **reports all findings** | It cannot attribute a cycle to a file (`file: null`), so the runner's file rule keeps every cycle: a cycle that does not touch the change is reported too (tested, `tests/diff-scoped-hosted-scans.test.js`). Not enforced against the change (no file, so not `inDiff`), but listed. A recorded limit, not a loss. |
+| spineHealth | whole tree | Structural, repo-level findings carry no file and are kept. Not tested here. |
 | duplicateCode | whole tree | The twin is cited in the finding: kept. A duplicate pair neither of which is changed: hidden (pre-existing). |
-| openapiDrift, envVars, deployContract, cacheHeaders | whole tree | A changed route versus an unchanged spec or example env file: the finding is anchored on the unchanged file and kept only when its text names the changed file. **May lose real drift; not measured.** A full scan (every push to the default branch, section 5) still finds it. |
+| envVars, openapiDrift | whole tree, held to the change | Tested both ways: a finding anchored on a changed file is kept, one anchored on an unchanged file is dropped. Loses: a changed route removed from code leaves the spec's "ghost route" finding on the unchanged spec, which is dropped (tested: the spec-side finding is absent). A full scan (every default-branch push, section 5) still finds it. |
+| deployContract, cacheHeaders | whole tree | Config-anchored; not tested here. |
 | undefinedRef | own whole-tree walk, report held to the scan set | A removed export's callers are direct importers, so in the scan set: kept. Undefined references in files two hops away: hidden. |
 | Everything else (82 minus the above): secrets, security, syntax, codeQuality, ... | the scan set only (`_collectFiles`), or whole walk narrowed at the report | Issues in files outside the scan set, which a change reaches only by two hops or by coupling that is not an import (config, dynamic require, shared environment). |
 | mutation, aiReview, agentic | not run (hosted-unsafe or AI, as on every hosted scan) | Unchanged by this ADR; reported as not run in the same sentence. |
@@ -66,13 +68,20 @@ Consumers, all through `gate-verdict.js` `diffScopeOf`:
 
 ## 5. Who is diff-scoped, and who is not
 
+`isDiffScopeRow` (`src/core/diff-scope.js`) is the one eligibility rule; the worker calls it. Measured 2026-11-18 from `events-push.js` and the merge-gate body pinned in `tests/events-push.test.js`: a Merjax merge-gate request is `{ eventId, repository, ref: "refs/heads/<branch>", sha, baseSha, source, mode: "blocking" }` with **no PR number** (`pullRequestNumber` normalises to null) and `baseSha` = the merge-base with the default branch. The first version of this ADR keyed on the PR number, so **every Merjax gate row was ineligible and the change would have done almost nothing for the backlog.** The rule is now:
+
 | Row | Scan | Why |
 |---|---|---|
-| Free pull-request row (webhook, tier `deterministic`, no subscription) | **diff-scoped** | the target |
-| Any push, including the default branch | full | the default branch is not on the queue row; resolving it needs a host read. A push to `main` must stay fully covered, so every push stays full. Non-default-branch pushes are deferred (section 9). |
-| Continuous ($49/mo) row | full | `CLAUDE.md` PRICING: "Scan every push", a paid tier. Narrowing what a paid tier covers is Craig's decision (section 8, item 1), not built. |
+| Free row with a PR number (GitHub webhook) | **diff-scoped** | the target |
+| Free row for `refs/heads/<name>` where `<name>` is not default-looking (the Merjax merge gate, GitHub branch pushes) | **diff-scoped** | `baseSha` is the merge-base (gate) or the push's old sha (GitHub); the head is not the default branch |
+| Push to `main`, `master`, `trunk`, `develop`, `development`, `dev`, `production`, `prod`, `stable`, `release`; tags; any ref that is not `refs/heads/...` | full | neither event carries the default branch, so the rule treats these names as the default branch. It errs toward full: a feature branch with such a name just gets a full scan. Replace the list with the repository's recorded default when an event carries it. |
+| Continuous ($49/mo) row | full | `CLAUDE.md` PRICING: "Scan every push", a paid tier. Narrowing it is Craig's decision (section 8), not built. |
 | Full ($99), Scan+Fix ($199), Forensic ($399) | full | these tiers run through the paid job, not the worker's repo-host path; `scan-executor.ts` additionally refuses diff scope for any tier other than `deterministic` (tested for `full`, `scan_fix`, `nuclear`). |
-| `api` host rows, module-scoped scans (`modules`) | full | different code path; `modules` rows are refused diff scope in the executor. |
+| `api` host rows, module-scoped scans (`modules`) | full | different code path. |
+
+What share of Merjax gate rows this makes eligible: by shape, **every gate row for a non-default branch that carries a `baseSha`**, which is every PR head (the host sends the merge-base on new branches too, Merjax PR 8700); a gate row without a `baseSha` falls back to full with "no base commit". The live share is **not measured**: the queue is not readable from here. Read `engineMeta.diffScope` against `diffScopeFallback` on stored results to get it.
+
+A GitHub branch push (no PR number) is diffed against the push's old sha, so it checks only that push's changes; earlier pushes to the same branch were scanned when they arrived.
 
 So **no paid tier delivers less than the pricing table says.** The free public-repo comment (D-AL, "only new findings in the diff") is unchanged in what it lists: those findings are line-attributed against the base as before. It gains one `Scope:` line when it posts; a clean scan stays silent, as D-AL decided (silence means no finding in the change, not a claim about the rest).
 
@@ -91,7 +100,7 @@ So **no paid tier delivers less than the pricing table says.** The free public-r
 
 ## 9. Not built, and why
 
-- **Non-default-branch pushes.** The queue row has no default-branch name. A wrong guess would diff-scope a push to the default branch. Needs the default branch carried on the event or one host read; then pushes to other branches join the free PR path.
+- **A recorded default branch.** The eligibility rule uses a name list because no event carries the default branch (section 5). Carrying it on the event (Merjax gate body, GitHub `repository.default_branch`) would replace the list.
 - **Skipping repo-wide modules on very large diffs, or making `undefinedRef`, `secrets` and `duplicateCode` walk only the scan set.** About half of the remaining time. Needs the corpus to prove no loss.
 - **Two-hop neighbours, base-tree importers of deleted files.** Deleted files fall back to full instead.
 

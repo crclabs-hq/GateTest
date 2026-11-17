@@ -495,7 +495,7 @@ export async function runScan(
     return { ...f, inChangedFile, inDiff: inChangedFile && lineInChange(lines, f.line) };
   };
 
-  // ADR-019: a free pull-request scan checks the change (its changed files and their one-hop
+  // ADR-020: a free pull-request scan checks the change (its changed files and their one-hop
   // neighbours) in the engine's diff mode; every other scan is a full scan. The plan names its
   // fallback, and the result carries the reason, so a full scan is never silently a narrowed one.
   const diffPlan = planDiffScope({

@@ -89,7 +89,7 @@ interface EngineDispatchInput {
    *  an "X is absent" check is NOT CHECKED on a truncated tree, and for a file the tree lists but
    *  the loader dropped (lockfiles, bundles, source maps). Absent = the caller makes no claim. */
   coverage?: { truncated: boolean };
-  /** ADR-019: run the engine's diff mode over these changed files (and their one-hop neighbours). Absent = a full scan. */
+  /** ADR-020: run the engine's diff mode over these changed files (and their one-hop neighbours). Absent = a full scan. */
   diffScope?: { base: string; changed: string[] };
 }
 
