@@ -332,8 +332,9 @@ async function enqueueScan({
   // passed/success, pending (blocks, held), error (blocks and auto re-requests: on a
   // dead head that is a re-ask loop) and anything else stored as failed; there is no
   // neutral value. Merjax already asked for the newer head, and re-requests this one
-  // with a new event_id if it goes live again (the event id is freed below, so that
-  // enqueues). If Merjax adds a `superseded` status, send it from here. On GitHub the
+  // with a new event_id if it goes live again. The event_id is never
+  // freed or renamed: a redelivery of a superseded event stays a duplicate, so it can
+  // never supersede the live head. If Merjax adds a `superseded` status, send it from here. On GitHub the
   // enqueue-time `pending` is fire-and-forget and not tracked, so we cannot know one
   // exists; a stale pending on a sha that is no longer the PR head is harmless.
   // The supersede is recorded in our own row only (not_checked, reason superseded),
@@ -359,8 +360,6 @@ async function enqueueScan({
           result_json = ${supersededJson}::jsonb,
           completed_at = NOW(),
           last_error = NULL,
-          -- frees the head's event id: a later push of the same sha (a derived, per-head id) must enqueue, not be a duplicate
-          event_id = q.event_id || ':superseded:' || q.id::text,
           metadata = COALESCE(q.metadata, '{}'::jsonb) || jsonb_build_object('supersededBy', ${sha}::text)
       WHERE ${supersede}::boolean
         AND EXISTS (SELECT 1 FROM ins)

@@ -40,9 +40,14 @@ describe('supersede is opt-in, one statement, and silent toward the host', () =>
 
   it('only the two webhooks opt in; estate sweep and onboarding do not', () => {
     assert.match(lib('github-events.js'), /supersedes: true/);
-    assert.match(lib('events-push.js'), /supersedes: true/);
+    assert.match(lib('events-push.js'), /supersedes: typeof sentEventId/);
     assert.doesNotMatch(lib('estate-sweep.js'), /supersedes/);
     assert.doesNotMatch(lib('onboarding.js'), /supersedes/);
+  });
+
+  it('events-push opts in only for a sender-supplied eventId; a derived id is never supersedable', () => {
+    assert.match(lib('events-push.js'), /supersedes: typeof sentEventId === 'string'/);
+    assert.doesNotMatch(lib('scan-queue-store.js'), /:superseded:/, 'event_id is never renamed');
   });
 
   it('the worker sends no superseded callback: no notifier exists and the store hands none out', () => {

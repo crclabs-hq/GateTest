@@ -192,7 +192,7 @@ suite('scan queue on a real PostgreSQL', () => {
     const H1 = '1'.repeat(40);
     const H2 = '2'.repeat(40);
     const enq = (eventId, o) => store.enqueueScan({ eventId, repository: 'o/r', sha: H1, host: 'github', supersedes: true, sql, ...o });
-    const stateOf = async (eventId) => (await sql`SELECT status, result_json, metadata FROM scan_queue WHERE event_id = ${eventId} OR event_id = ${eventId + ':superseded:'} || id::text`)[0];
+    const stateOf = async (eventId) => (await sql`SELECT status, result_json, metadata FROM scan_queue WHERE event_id = ${eventId}`)[0];
 
     it('fires: two heads of one PR leave one queued row; the old one is not_checked "superseded" and records what replaced it (no host notice: the Merjax hook has no neutral status)', async () => {
       await reset(2, 0);
@@ -241,15 +241,21 @@ suite('scan queue on a real PostgreSQL', () => {
       assert.equal((await stateOf('push-dev-old')).status, 'queued');
     });
 
-    it('a superseded head can be queued again: the same event id is not a duplicate, and the echo id survives', async () => {
+    it('a redelivery of a superseded event stays a duplicate and never supersedes the live head; a NEW event for that sha does', async () => {
       await reset(2, 0);
       const UUID = '11111111-2222-4333-8444-555555555555';
-      await enq('deterministic-1', { ref: 'refs/heads/b', sha: H1, host: 'gluecron', metadata: { eventId: UUID } });
-      await enq('newer', { ref: 'refs/heads/b', sha: H2, host: 'gluecron' });
-      const again = await enq('deterministic-1', { ref: 'refs/heads/b', sha: H1, host: 'gluecron' });
-      assert.equal(again.duplicate, false);
-      const [old] = await sql`SELECT metadata FROM scan_queue WHERE status = 'not_checked'`;
-      assert.equal((typeof old.metadata === 'string' ? JSON.parse(old.metadata) : old.metadata).eventId, UUID, 'the echo id stays on the superseded row');
+      await enq('E1', { pullRequestNumber: 7, sha: H1, metadata: { eventId: UUID } });
+      assert.equal((await enq('E2', { pullRequestNumber: 7, sha: H2 })).superseded, 1);
+      const redelivered = await enq('E1', { pullRequestNumber: 7, sha: H1 });
+      assert.equal(redelivered.duplicate, true);
+      assert.equal((await stateOf('E2')).status, 'queued', 'the live head is untouched');
+      const [old] = await sql`SELECT status, metadata FROM scan_queue WHERE event_id = 'E1'`;
+      assert.equal(old.status, 'not_checked');
+      assert.equal((typeof old.metadata === 'string' ? JSON.parse(old.metadata) : old.metadata).eventId, UUID, 'the echo id stays on the row');
+      const fresh = await enq('E3', { pullRequestNumber: 7, sha: H1 });
+      assert.equal(fresh.duplicate, false);
+      assert.equal(fresh.superseded, 1, 'a genuinely new request for sha1 is now the latest and replaces E2');
+      assert.equal((await stateOf('E2')).status, 'not_checked');
     });
 
     it('quiet: another PR, another repo, another branch, another host, the same sha, and a running row are untouched', async () => {

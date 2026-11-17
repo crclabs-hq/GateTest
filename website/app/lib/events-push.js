@@ -295,7 +295,10 @@ async function processPushEvent({
       pullRequestNumber: payload.pullRequestNumber,
       baseSha: payload.baseSha || null,
       host: 'gluecron',
-      supersedes: true,
+      // Only an event whose sender supplied its own id carries a per-request signal. A
+      // derived id (repo+ref+sha) is the same for a re-ask as for a redelivery, so those
+      // rows are never supersedable.
+      supersedes: typeof sentEventId === 'string' && sentEventId.length > 0,
       // The id the sender itself put in the body, kept so the status callback can
       // echo it. Never the derived idempotency key: that is ours, not the host's.
       ...(validEventId(sentEventId) ? { metadata: { eventId: sentEventId } } : {}),
