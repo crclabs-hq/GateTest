@@ -68,6 +68,8 @@ interface CallbackArgs {
   scanResult: unknown;
   /** The worker re-queued this job once for a deadline-partial read: post pending, not error. */
   readRetrying?: boolean;
+  /** The id Merjax sent with the event this job was queued from (validated at intake); echoed to Merjax only. */
+  eventId?: string;
 }
 
 /** Three-state delivery the worker records: delivered / undelivered (with the host's status) / not_configured. */
@@ -122,6 +124,7 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
       ref: args.ref ?? undefined,
       scanResult,
       readRetrying: args.readRetrying === true,
+      ...(args.eventId ? { eventId: args.eventId } : {}),
     });
     let delivery: Delivery["delivery"] = hook.sent
       ? "delivered"

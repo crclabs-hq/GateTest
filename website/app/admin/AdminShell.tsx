@@ -4,7 +4,6 @@ import { usePathname } from "next/navigation";
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { requestAdminSignOut } from "./sign-out";
-import { ThemeToggle } from "./ThemeToggle";
 import { BuildStatusBar } from "./BuildStatusBar";
 import { isConsolePath } from "./(console)/_ui/lib/routes";
 
@@ -102,7 +101,6 @@ export function AdminShell({
       <div className="gt-admin-main">
         <header className="gt-admin-topbar">
           <BuildStatusBar />
-          <ThemeToggle />
         </header>
         <main className="gt-admin-content">
           <div className="gt-admin-page">{children}</div>

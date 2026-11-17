@@ -16,9 +16,8 @@ import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { SupportConversation } from "./support/SupportConversation";
 import { watchSupportOwner } from "./support/ownerWatch";
+import { chatHiddenOn } from "./chat-hidden";
 
-/** Pages that ARE the conversation, where a second copy would be noise. */
-const HIDDEN_ON = ["/support"];
 
 export function ChatWidget() {
   const pathname = usePathname();
@@ -50,7 +49,7 @@ export function ChatWidget() {
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
 
-  if (pathname && HIDDEN_ON.some((p) => pathname === p || pathname.startsWith(`${p}/`))) return null;
+  if (chatHiddenOn(pathname)) return null;
 
   return (
     <>

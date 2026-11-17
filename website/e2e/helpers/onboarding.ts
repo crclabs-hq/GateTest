@@ -18,7 +18,6 @@ import { expect, test, type Locator, type Page, type TestInfo } from "@playwrigh
 import fs from "node:fs";
 import path from "node:path";
 import { THEME_STORAGE_KEY } from "../../app/components/ThemeToggle";
-import { ADMIN_THEME_STORAGE_KEY } from "../../app/admin/theme-script";
 import { SALES_PAUSED_MESSAGE } from "../../app/lib/sales-pause";
 
 export type Theme = "white" | "black";
@@ -42,8 +41,8 @@ export const VIEWPORTS: Record<Width, { width: number; height: number }> = {
  */
 export const TAP_TARGET_MIN = { wcag: 24, mobile: 44 } as const;
 
-/** The site's two theme keys (customer pages and the admin shell). */
-const THEME_KEYS = [THEME_STORAGE_KEY, ADMIN_THEME_STORAGE_KEY];
+/** The customer site's theme key (the admin has no theme choice since DESIGN.md, 2026-11-16). */
+const THEME_KEYS = [THEME_STORAGE_KEY];
 
 export const PROJECT_NAMES: readonly ProjectName[] = ["white-1440", "black-1440", "white-390", "black-390"];
 

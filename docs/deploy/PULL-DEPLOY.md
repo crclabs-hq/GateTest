@@ -67,7 +67,7 @@ Before running anything piped from git, `pull-deploy.sh` refuses unless:
    normalize to `https://github.com/crclabs-hq/GateTest` (the `https://` and
    `git@github.com:` forms both match, `.git` suffix optional) or, since
    2026-10-08, to `https://gluecron.com/ccantynz/gatetest` (see "Deploying
-   from Gluecron" — that origin adds a CI check the GitHub one does not
+   from Merjax (formerly Gluecron)" — that origin adds a CI check the GitHub one does not
    need). A remote
    pointed anywhere else — deliberately or by mistake — is refused with
    `origin remote is not the expected GateTest repository`, before any
@@ -89,25 +89,25 @@ verification (`required_signatures` on the branch protection rule, or
 deploying). Not implemented here — flagged for Craig, since it changes what a
 contributor's local git setup must do to land a change at all.
 
-## Deploying from Gluecron
+## Deploying from Merjax
 
 The box pulls `https://gluecron.com/ccantynz/gatetest` and deploys a commit
-only after Gluecron's merge gate (`.gluecron/workflows/ci.yml`, "CI — merge
+only after Merjax's merge gate (`.gluecron/workflows/ci.yml`, "CI — merge
 gate") has passed on that exact commit.
 
-**One credential.** The box holds one Gluecron credential: a read-only
+**One credential.** The box holds one Merjax credential: a read-only
 **deploy token** (`gcdt_…`) for `ccantynz/gatetest`, in
 `/etc/gatetest/gluecron-ci-read.token` (root only). It is used twice:
 
 - `git fetch` reads the file through a git credential helper (username
   `deploy`, password = the file). The token is never in `.git/config`, the
   remote URL, a command argument or the journal.
-- `pull-deploy.sh` sends it to Gluecron's runs API as a Bearer token on
-  curl's stdin. Gluecron accepts a deploy token there for exactly three
+- `pull-deploy.sh` sends it to Merjax's runs API as a Bearer token on
+  curl's stdin. Merjax accepts a deploy token there for exactly three
   reads of its own repository's CI runs. Every other route and every other
-  repository is refused (Gluecron PR #6842, `src/lib/deploy-token-api.ts`).
+  repository is refused (Merjax PR #6842, `src/lib/deploy-token-api.ts`).
 
-**What `pull-deploy.sh` does on a Gluecron origin**, after the provenance
+**What `pull-deploy.sh` does on a Merjax origin**, after the provenance
 checks in "Security model":
 
 1. It asks
@@ -140,7 +140,7 @@ so it travels inside the SSH session and is never a command argument or a
 chat message.
 
 ```bash
-# 0. The box runs the Gluecron-aware pull-deploy.sh.
+# 0. The box runs the Merjax-aware pull-deploy.sh.
 #    You should see:  2   and then   9b42cb6 2026-10-12   (or a later commit/date).
 ssh jarvis "grep -c gluecron_ci_gate /opt/gatetest/scripts/deploy/pull-deploy.sh; sudo git -C /opt/gatetest log -1 --format='%h %cs'"
 
@@ -149,7 +149,7 @@ ssh jarvis "grep -c gluecron_ci_gate /opt/gatetest/scripts/deploy/pull-deploy.sh
 #    You should see:  gcdt_
 ssh -t jarvis "sudo install -d -m 700 /etc/gatetest && sudo sh -c 'umask 077; cat > /etc/gatetest/gluecron-ci-read.token' && sudo cut -c1-5 /etc/gatetest/gluecron-ci-read.token"
 
-# 2. Point the checkout at Gluecron. git reads the same token file through a
+# 2. Point the checkout at Merjax. git reads the same token file through a
 #    credential helper. Then check the switch is a fast-forward of what is
 #    deployed.
 #    You should see git's fetch lines, then:  FAST-FORWARD-OK
@@ -164,20 +164,20 @@ ssh jarvis "sudo systemctl start gatetest-pull-deploy.service; tail -n1 /var/lib
 **If something else appears:**
 
 - **Step 0 prints `0`, or a date before 2026-10-11:** the box's script does not
-  know Gluecron yet. Do steps 1 and 2. Then, before step 3, run
+  know Merjax yet. Do steps 1 and 2. Then, before step 3, run
   `ssh jarvis "cd /opt/gatetest && sudo git merge --ff-only 9b42cb6"`; you
   should see `Fast-forward`. That moves the checkout to a commit that has the
-  Gluecron-aware script. The next tick deploys Gluecron's main.
+  Merjax-aware script. The next tick deploys Merjax's main.
 - **Step 2 stops before `FAST-FORWARD-OK`:** `Authentication failed` means the
   token in step 1 was mistyped; re-run step 1. No `FAST-FORWARD-OK` after a
-  good fetch means Gluecron's main does not contain the deployed commit. Stop
+  good fetch means Merjax's main does not contain the deployed commit. Stop
   and ask for it to be fixed.
-- **Step 3 says `HTTP 401`:** the token was revoked or mistyped, or Gluecron
+- **Step 3 says `HTTP 401`:** the token was revoked or mistyped, or Merjax
   does not accept deploy tokens on the runs API yet (PR #6842 not live).
   **`HTTP 403`:** the token belongs to another repository. **`HTTP 404`:**
   the repository or workflow is not readable with this token.
 
-From then on a change reaches production by merging to Gluecron's main and
+From then on a change reaches production by merging to Merjax's main and
 passing the merge gate. The 5-minute timer does the rest.
 
 ## One-time install (someone with mesh access to the box, as root)
@@ -569,7 +569,7 @@ exit code, so each refusal has its own:
 | 11 | tracked files changed that the deploy did not change | `git status` / `git diff` in the app dir; keep what matters in a PR, then `DEPLOY_RECOVER=1` |
 | 12 | a `next build` is still running after the wait | `pgrep -af "next build"` |
 | 13 | `systemctl list-unit-files` failed | systemd health |
-| 14 | the checked commit (`PULL_DEPLOY_TARGET_COMMIT`, Gluecron origin) is not on `origin/main` | `git log origin/main` — main was rewritten between the CI check and the fetch |
+| 14 | the checked commit (`PULL_DEPLOY_TARGET_COMMIT`, Merjax origin) is not on `origin/main` | `git log origin/main` — main was rewritten between the CI check and the fetch |
 | 15 | the build stamped a different commit into `build-info.json` than the checkout it built | `GIT_COMMIT` / `VERCEL_GIT_COMMIT_SHA` set in the deploy's environment |
 | 16 | after the restart the public `/api/platform-status` does not report the deployed commit | the restart did not take, or no restart mechanism was found — `systemctl status gatetest-web*`. If the message names `.env.local` or `platform.env`, a non-blank `GIT_COMMIT` there overrides the commit the build stamped (`website/app/lib/engine-build.js`): remove it |
 | 18 | busy: another deploy holds the deploy lock (the timer's, or a human's) and did not release it within `DEPLOY_LOCK_WAIT` seconds. **Not a build failure**; nothing was touched | wait, or `cat /var/lock/gatetest-pull-deploy.lock.pid` for the holder (see "One lock for every deploy path") |
@@ -910,15 +910,15 @@ picked up the pushed commit in that window.
 ## History
 
 Until 2026-10-08 the box pulled from GitHub (`crclabs-hq/GateTest`), where
-branch protection's required checks stood in for the Gluecron CI check. The
+branch protection's required checks stood in for the Merjax CI check. The
 allowlist still accepts that origin. The first Gluecron switch (2026-10-11)
-needed a deploy token for git plus a PAT minted as a second Gluecron user,
-because Gluecron's runs API did not accept deploy tokens until PR #6842.
+needed a deploy token for git plus a PAT minted as a second Merjax user,
+because Merjax's runs API did not accept deploy tokens until PR #6842.
 
 To point the box back at the old origin:
 `ssh jarvis "cd /opt/gatetest && sudo git remote set-url origin https://github.com/crclabs-hq/GateTest.git && sudo git fetch origin main"`.
 The token file and credential helper can stay; nothing reads them on that
-origin. Once the box has deployed a commit that exists only on Gluecron, that
+origin. Once the box has deployed a commit that exists only on Merjax, that
 origin's main no longer contains the deployed commit, and every tick refuses
 with the not-a-fast-forward error. That is loud and safe, but deploys stop
 until the commit is on both, or until a deliberate `DEPLOY_RECOVER` ("How
