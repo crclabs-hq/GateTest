@@ -222,10 +222,16 @@ describe('error exits release the connection', () => {
   });
 
   it('a parser throw: the body is cancelled', async () => {
+    // The archive is incompressible so the body outlasts gunzip's first output.
+    // A compressible one (300 KB of 'A' is 384 bytes gzipped) was read to the end
+    // before the parser threw whenever zlib's threadpool was busy, so nothing was
+    // left to cancel and the assertion failed on a loaded runner. The pool is kept
+    // busy here on purpose: that is the condition the merge gate runs under.
     const orig = TarStreamParser.prototype.push;
     TarStreamParser.prototype.push = () => { throw new Error('boom'); };
+    for (let i = 0; i < 4; i++) crypto.pbkdf2(Buffer.alloc(8), Buffer.alloc(8), 200_000, 32, 'sha256', () => {});
     try {
-      const { seen, res } = cancellable(zlib.gzipSync(tarOf([entry(W + 'a.js', T('A'.repeat(300_000)))])), 50);
+      const { seen, res } = cancellable(zlib.gzipSync(tarOf([entry(W + 'a.js', crypto.randomBytes(300_000))])), 50);
       await assert.rejects(run(res), /boom/);
       assert.equal(seen.cancelled, true);
     } finally { TarStreamParser.prototype.push = orig; }
