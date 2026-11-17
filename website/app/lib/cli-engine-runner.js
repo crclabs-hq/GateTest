@@ -34,6 +34,7 @@ const { AsyncResource } = require('async_hooks');
 // One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
 const { normaliseCoverage } = require('../../../src/core/tree-coverage.js');
+const { expandOneHop, repoWideModules, diffScopeSentence } = require('../../../src/core/diff-scope.js');
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
 
@@ -338,6 +339,33 @@ function scopedModulesMeta(requested, rawResults, deferred) {
 }
 
 /**
+ * What a diff-scoped run checked and did not (ADR-019). `repoWideChecks.ranWholeTree` are the
+ * modules that cannot be narrowed by file: they read the whole tree and were held to the change
+ * afterwards. `notRun` are modules the engine deferred (budget) that are repo-wide.
+ */
+function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo }) {
+  const results = Array.isArray(summary.results) ? summary.results : [];
+  const ran = results.filter((r) => !r.skipped).map((r) => r.module || r.name).filter(Boolean);
+  const deferred = (Array.isArray(summary.deferred) ? summary.deferred : []).map((d) => (d && d.module) || d);
+  const cfg = engine && engine.config && engine.config.config;
+  const skipList = (cfg && cfg.incremental && cfg.incremental.skipList) || [];
+  const instanceOf = (name) => (engine && engine.registry ? engine.registry.get(name) : null);
+  const meta = {
+    scope: 'diff',
+    base,
+    filesChecked: scope.scanSet.length,
+    changedFiles: scope.changed.length,
+    neighbourFiles: scope.neighbours.length,
+    filesNotChecked: Math.max(0, filesInRepo - scope.scanSet.length),
+    repoWideChecks: {
+      ranWholeTree: repoWideModules(ran, instanceOf, skipList),
+      notRun: repoWideModules(deferred, instanceOf, skipList),
+    },
+  };
+  return { ...meta, sentence: diffScopeSentence(meta) };
+}
+
+/**
  * Run the full CLI engine against an in-memory file map. Returns the
  * website-shaped result envelope.
  *
@@ -365,6 +393,10 @@ function scopedModulesMeta(requested, rawResults, deferred) {
  *   or not truncated = a complete tree, findings unchanged. `treePaths` (the loader's `paths`, the
  *   whole tree) lets a rule tell "absent" from "in the repository, not handed over" (the loader drops
  *   lockfiles, bundles and source maps even on a complete read; `presentButUnread`).
+ * @param {{ base: string, changed: string[] }} [opts.diffScope]  run the engine's own diff mode (ADR-019):
+ *   the changed files plus their direct importers and importees (diff-scope.js `expandOneHop`) are the
+ *   scan set; repo-wide modules still run on the whole tree and are held to it. Absent = a full scan.
+ *   The result's `engineMeta.diffScope` says what was and was not checked.
  * @param {string[]} [opts.skipModules]            extra registry names to skip (e.g. the
  *   Anthropic-calling modules for a "deterministic" run) — merged with the
  *   always-skipped mutation/chaos pair, never replacing it
@@ -378,7 +410,7 @@ function scopedModulesMeta(requested, rawResults, deferred) {
  *   stops the scan (the engine's onProgress hook swallows it).
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
-async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, trust, modules, licensedModules, coverage }) {
+async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, trust, modules, licensedModules, coverage, diffScope }) {
   if (!Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
   }
@@ -481,8 +513,16 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     // the parent. We don't care about exitCode here; the summary already
     // carries gateStatus.
     const previousExitCode = process.exitCode;
+    // ADR-019: the engine's diff mode over the changed files and their one-hop neighbours.
+    let scope = null;
+    if (diffScope && Array.isArray(diffScope.changed) && diffScope.changed.length > 0) {
+      scope = expandOneHop(workspaceRoot, diffScope.changed);
+      opts.diffOnly = true;
+      opts.changedFiles = scope.scanSet;
+    }
 
     let summary;
+    let summaryEngine = null;
     try {
       // mutation/chaos never run on the website-only scan flow (Bible
       // commitment — GitHub Action only, since neither module has a real
@@ -495,6 +535,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // mutation) to keep the main gate fast; reused here to keep the
       // website's paid scans honest about what actually ran.
       const engine = new GateTest(workspaceRoot, opts).init();
+      summaryEngine = engine;
       summary = requested
         ? await engine.runModules(requested, { suite: null })
         : await engine.runSuite(suite, {
@@ -514,6 +555,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     }
 
     const translated = translateSummary(summary);
+    const diffScopeMeta = scope ? diffScopeMetaOf({ scope, base: diffScope.base, summary, engine: summaryEngine, filesInRepo: writeStats.filesWritten }) : null;
     return {
       modules: translated.modules,
       totalIssues: translated.totalIssues,
@@ -539,6 +581,8 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         filesSkipped: writeStats.filesSkipped,
         workspaceBytes: writeStats.bytesWritten,
         gateStatus: summary.gateStatus,
+        // ADR-019: non-null only for a diff-scoped run; every surface prints its sentence.
+        ...(diffScopeMeta ? { diffScope: diffScopeMeta } : {}),
         // Non-null only for a run over a tree declared partial: absence checks were reported
         // as not checked, with the count (src/core/tree-coverage.js).
         coverage: summary.coverage || null,

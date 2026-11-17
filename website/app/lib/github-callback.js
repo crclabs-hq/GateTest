@@ -27,7 +27,7 @@ const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
-const { computeGateVerdict, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence } = require('./gate-verdict');
+const { computeGateVerdict, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence, diffScopeOf } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -318,6 +318,9 @@ function notCheckedLines(scanResult, modules) {
   if (scanResult.coverageTruncated === true && typeof scanResult.filesAnalysed === 'number' && typeof scanResult.filesInRepo === 'number') {
     out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed — the repository is over the per-scan file cap, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read.`);
   }
+  // ADR-019: a diff-scoped scan says what its scope was, on every comment that lists what was not checked.
+  const diffScope = diffScopeOf(scanResult);
+  if (diffScope) out.push(`> **Scope:** ${diffScope.sentence}.`);
   // The budget's sentence; a crash is said once, in the "Did not complete" line below.
   const cut = budgetCutOf(scanResult);
   const budgetLine = cut && (cut.byBudget || cut.byRead) ? partialSentence(scanResult) : null;

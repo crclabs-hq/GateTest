@@ -89,6 +89,8 @@ interface EngineDispatchInput {
    *  an "X is absent" check is NOT CHECKED on a truncated tree, and for a file the tree lists but
    *  the loader dropped (lockfiles, bundles, source maps). Absent = the caller makes no claim. */
   coverage?: { truncated: boolean };
+  /** ADR-019: run the engine's diff mode over these changed files (and their one-hop neighbours). Absent = a full scan. */
+  diffScope?: { base: string; changed: string[] };
 }
 
 export interface RankedFinding {
@@ -149,6 +151,7 @@ interface CliEngineRunner {
     modules?: string[];
     licensedModules?: string[];
     coverage?: { truncated: boolean; filesAnalysed: number; filesInRepo: number; treePaths: string[] };
+    diffScope?: { base: string; changed: string[] };
   }) => Promise<{
     modules: ModuleResultEnvelope[];
     totalIssues: number;
@@ -272,6 +275,7 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
           ? { coverage: { truncated: input.coverage.truncated === true, filesAnalysed: fileContents.length, filesInRepo: files.length, treePaths: files } }
           : {}),
         ...(modules ? { modules } : {}),
+        ...(input.diffScope && !modules ? { diffScope: input.diffScope } : {}),
       });
       // A run the time budget stopped before ANY module started is not a crash:
       // it has no modules because it never started them, and the engine said so

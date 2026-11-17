@@ -816,7 +816,11 @@ async function claimAndRunNextJob({
     // other caller of the engine.
     // One read-options object for both runs of this job (the audience re-run
     // must read the repository exactly as the first run did).
-    const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules };
+    // ADR-019: only a free pull-request row is diff-scoped. A Continuous subscriber's run (a paid
+    // tier: what it delivers is Craig's decision), a push (the default branch is not known on the row,
+    // so every push stays a full scan) and an api or checkout row never are.
+    const diffScope = { eligible: Boolean(job.pull_request_number) && !continuousSubscription && !paidRun && scanTier === 'deterministic' };
+    const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules, diffScope };
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
       run: () => withPaidRun(paidRun, () => scanForAudience(
