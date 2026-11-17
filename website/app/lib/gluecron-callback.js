@@ -44,6 +44,34 @@
 
 const { computeGateVerdict, partialSentence, fallbackSentence } = require("./gate-verdict");
 
+const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The one definition of a usable Merjax eventId (their contract, PR #8676): a
+ * 36-character UUID-shaped string, echoed back unchanged. Anything else is
+ * not an id the host sent, so it is dropped (null), never repaired or invented.
+ * @param {unknown} v
+ * @returns {string|null}
+ */
+function validEventId(v) {
+  return typeof v === "string" && v.length === 36 && EVENT_ID_RE.test(v) ? v : null;
+}
+
+/**
+ * The eventId a job's metadata carries, as `{ eventId }` or `{}` so a caller can
+ * spread it and a job with none keeps its argument shape unchanged.
+ * @param {{metadata?: unknown}|null|undefined} job
+ * @returns {{eventId?: string}}
+ */
+function eventIdArgOf(job) {
+  let m = job && job.metadata;
+  if (typeof m === "string") {
+    try { m = JSON.parse(m); } catch { m = null; }
+  }
+  const id = m && typeof m === "object" ? validEventId(m.eventId) : null;
+  return id ? { eventId: id } : {};
+}
+
 /**
  * Build the payload Gluecron expects from a raw scan result.
  *
@@ -52,9 +80,11 @@ const { computeGateVerdict, partialSentence, fallbackSentence } = require("./gat
  * @param {string} opts.sha            full 40-char commit sha
  * @param {string} [opts.ref]          defaults to "refs/heads/main"
  * @param {object} opts.scanResult     the scan result object (passed as details)
- * @returns {{repository:string, sha:string, ref:string, status:"passed"|"failed"|"error", summary:string, details:object, durationMs:number}}
+ * @param {boolean} [opts.readRetrying] the worker re-queued the job once for its deadline-partial read: status "pending"
+ * @param {string} [opts.eventId]      the eventId Merjax sent with the event this scan was queued from; echoed when valid, omitted otherwise
+ * @returns {{repository:string, sha:string, ref:string, status:"passed"|"failed"|"error"|"pending", summary:string, readPartial?:object, details:object, durationMs:number}}
  */
-function buildGluecronPayload({ repository, sha, ref, scanResult }) {
+function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, eventId }) {
   const result = scanResult || {};
   const totalIssues = typeof result.totalIssues === "number" ? result.totalIssues : 0;
   const durationMs = typeof result.duration === "number" ? result.duration : 0;
@@ -66,12 +96,16 @@ function buildGluecronPayload({ repository, sha, ref, scanResult }) {
   // blocking findings in this change fail; warnings and low-confidence
   // errors are reported in `details`, never fail. Before 2026-09-02 this
   // failed on `totalIssues > 0`, so a single warning failed the push.
-  const verdict = computeGateVerdict(result, "strict");
+  const verdict = computeGateVerdict(result, "strict", { readRetrying });
   const issuesWord = `${totalIssues} issue${totalIssues === 1 ? "" : "s"} across ${moduleCount} module${moduleCount === 1 ? "" : "s"}`;
-  /** @type {"passed"|"failed"|"error"} */
+  /** @type {"passed"|"failed"|"error"|"pending"} */
   let status;
   let summary;
-  if (verdict.state === "error") {
+  if (verdict.state === "pending") {
+    // A deadline-partial read whose one re-read is queued: not a verdict yet.
+    status = "pending";
+    summary = String(verdict.reason).slice(0, 500);
+  } else if (verdict.state === "error") {
     status = "error";
     summary = String(result.error || verdict.reason).slice(0, 500);
   } else if (verdict.state === "failure") {
@@ -104,12 +138,18 @@ function buildGluecronPayload({ repository, sha, ref, scanResult }) {
     summary = `${moduleCount} module${moduleCount === 1 ? "" : "s"} passed, 0 issues`;
   }
 
+  const echoedEventId = validEventId(eventId);
   return {
     repository,
     sha,
     ref: ref || "refs/heads/main",
     status,
     summary,
+    // Merjax's own event id, echoed unchanged; absent for a scan no Merjax event started.
+    ...(echoedEventId ? { eventId: echoedEventId } : {}),
+    // Structured read-partial facts, present only for a read-partial scan: the
+    // host matches on this, not on the summary text.
+    ...(verdict.readPartial ? { readPartial: verdict.readPartial } : {}),
     details: result,
     durationMs,
   };
@@ -126,6 +166,8 @@ function buildGluecronPayload({ repository, sha, ref, scanResult }) {
  * @param {string} opts.sha
  * @param {string} [opts.ref]
  * @param {object} opts.scanResult
+ * @param {boolean} [opts.readRetrying]
+ * @param {string} [opts.eventId]
  * @param {typeof fetch} [opts.fetchImpl]  override for testing
  * @param {{ GLUECRON_CALLBACK_URL?: string, GLUECRON_CALLBACK_SECRET?: string }} [opts.env]
  * @returns {Promise<{ sent: boolean, reason?: string, status?: number, attempts?: number }>}
@@ -302,7 +344,7 @@ async function resendUndeliveredVerdict({ eventId, repository, sha, sql, queueSt
     if (resends >= MAX_RESENDS) return { resent: false, reason: "resend-cap" };
     const out = await sendGluecronCallback({
       repository: row.repository, sha: row.sha, ref: row.ref || undefined,
-      scanResult: row.result_json, env: env || process.env, fetchImpl, sleepImpl,
+      scanResult: row.result_json, ...eventIdArgOf(row), env: env || process.env, fetchImpl, sleepImpl,
     });
     await queueStore.recordCallbackDelivery(row.id, {
       state: out.sent ? "delivered" : "undelivered", status: out.status || 0, resends: resends + 1,
@@ -315,6 +357,8 @@ async function resendUndeliveredVerdict({ eventId, repository, sha, sql, queueSt
 }
 
 module.exports = {
+  validEventId,
+  eventIdArgOf,
   buildGluecronPayload,
   sendGluecronCallback,
   postGluecronPayload,

@@ -40,7 +40,7 @@ export function GuidancePanel({ guidance, onClose }: { guidance: GuidanceItem[];
             {g.commands && g.commands.length > 0 && (
               <div className="mt-3 space-y-1">
                 {g.commands.map((cmd, j) => (
-                  <pre key={j} className="bg-gray-900 text-emerald-400 text-xs font-mono p-2 rounded overflow-x-auto">{cmd}</pre>
+                  <pre key={j} className="bg-gray-900 text-[var(--gt-admin-sky)] text-xs font-mono p-2 rounded overflow-x-auto">{cmd}</pre>
                 ))}
               </div>
             )}

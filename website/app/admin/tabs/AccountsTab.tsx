@@ -137,14 +137,14 @@ export function AccountsTab() {
               value={ghLabel}
               onChange={(e) => setGhLabel(e.target.value)}
               placeholder="Label  (e.g. crclabs-hq personal)"
-              className="px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[var(--gt-admin-sky)]"
             />
             <input
               type="text"
               value={ghOrgs}
               onChange={(e) => setGhOrgs(e.target.value)}
               placeholder="Orgs / users  (comma-separated, e.g. crclabs-hq, ccantynz-alt)"
-              className="px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[var(--gt-admin-sky)]"
             />
           </div>
           <div className="flex gap-2">
@@ -154,12 +154,12 @@ export function AccountsTab() {
               onChange={(e) => setGhToken(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && addGhProfile()}
               placeholder="GitHub Personal Access Token  (ghp_...)"
-              className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono"
+              className="flex-1 px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[var(--gt-admin-sky)] font-mono"
             />
             <button
               onClick={addGhProfile}
               disabled={ghProfileAdding || !ghLabel.trim() || !ghToken.trim()}
-              className="px-4 py-2 text-sm font-medium bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-40 transition-colors"
+              className="px-4 py-2 text-sm font-medium btn-primary rounded-lg disabled:opacity-40 transition-colors"
             >
               {ghProfileAdding ? "Adding…" : "Add"}
             </button>
@@ -205,7 +205,7 @@ export function AccountsTab() {
               {load.profiles.map((p) => (
                 <tr key={p.id} className="border-b border-gray-100 last:border-0">
                   <td className="px-4 py-3 font-medium text-gray-900 text-xs">{p.label}</td>
-                  <td className="px-4 py-3 font-mono text-xs text-emerald-700">
+                  <td className="px-4 py-3 font-mono text-xs text-[var(--gt-admin-sky)]">
                     {p.github_login ? `@${p.github_login}` : <span className="text-gray-400">unverified</span>}
                   </td>
                   <td className="px-4 py-3 font-mono text-xs text-gray-500">{p.token_hint}</td>

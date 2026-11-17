@@ -39,11 +39,11 @@ function statusPalette(status: SiblingStatus) {
   switch (status) {
     case "up":
       return {
-        dot: "bg-emerald-400",
-        pulse: "bg-emerald-400/40",
-        text: "text-emerald-300",
+        dot: "bg-[image:var(--gt-admin-orb)]",
+        pulse: "bg-[var(--gt-admin-blue-mark)]/40",
+        text: "text-[var(--gt-admin-sky)]",
         label: "UP",
-        border: "border-emerald-500/20",
+        border: "border-[var(--gt-admin-lit-line)]",
       };
     case "down":
       return {
@@ -109,7 +109,7 @@ export default function PlatformSiblings() {
       <div className="flex items-center justify-between mb-4">
         <div>
           <h3 className="text-sm font-bold text-[var(--gt-admin-ink-1)]">Platform Family</h3>
-          <p className="text-xs text-[var(--gt-admin-ink-3)]">
+          <p className="text-xs text-[var(--gt-admin-ink-2)]">
             Live health across {PLATFORM_NAME}, Merjax, and GateTest.
             {report?.cached && <span className="ml-1">(cached)</span>}
           </p>
@@ -200,7 +200,7 @@ export default function PlatformSiblings() {
       </div>
 
       {report?.generated_at && (
-        <p className="text-2xs text-[var(--gt-admin-ink-3)] mt-3 font-mono">
+        <p className="text-2xs text-[var(--gt-admin-ink-2)] mt-3 font-mono">
           Generated <RelativeTime value={report.generated_at} />
         </p>
       )}
