@@ -202,6 +202,10 @@ const TRIGGERED_BY_MAX_LEN = 200;
  * @param {unknown} host
  * @returns {'gluecron'|'github'|'api'}
  */
+/** Hosts whose newer head replaces an older queued one (never `api`: those are paid one-off scans). */
+const SUPERSEDING_HOSTS = Object.freeze(['github', 'gluecron']);
+const SUPERSEDED_NOTICE_BATCH = 50;
+
 function normalizeHost(host) {
   if (host === undefined || host === null || host === '') return DEFAULT_HOST;
   if (typeof host === 'string' && KNOWN_HOSTS.includes(host)) return host;
@@ -319,20 +323,79 @@ async function enqueueScan({
     metadataJson = JSON.stringify(metadata);
   }
 
+  // A newer head for the same PR (or, with no PR, the same branch) on a
+  // repository host replaces the older head still waiting: one statement, so the
+  // insert and the supersede land together or not at all. Running rows are never
+  // touched (status = 'queued' only), `api` rows are paid one-off scans and never
+  // superseded, and the same sha is a re-run, not a newer head.
+  const supersede = SUPERSEDING_HOSTS.includes(safeHost);
+  const supersededJson = JSON.stringify({ notChecked: true, reason: 'superseded', supersededBy: sha, findings: [] });
   const rows = await sql`
-    INSERT INTO scan_queue
-      (event_id, repository, sha, ref, pull_request_number, host, base_sha, status, attempts, next_run_at, triggered_by, metadata)
-    VALUES
-      (${eventId}, ${repository}, ${sha}, ${ref}, ${prNum}, ${safeHost}, ${safeBase}, 'queued', 0, NOW(), ${safeTriggeredBy}, ${metadataJson}::jsonb)
-    ON CONFLICT (event_id) DO NOTHING
-    RETURNING id
+    WITH ins AS (
+      INSERT INTO scan_queue
+        (event_id, repository, sha, ref, pull_request_number, host, base_sha, status, attempts, next_run_at, triggered_by, metadata)
+      VALUES
+        (${eventId}, ${repository}, ${sha}, ${ref}, ${prNum}, ${safeHost}, ${safeBase}, 'queued', 0, NOW(), ${safeTriggeredBy}, ${metadataJson}::jsonb)
+      ON CONFLICT (event_id) DO NOTHING
+      RETURNING id
+    ), sup AS (
+      UPDATE scan_queue q
+      SET status = 'not_checked',
+          result_json = ${supersededJson}::jsonb,
+          completed_at = NOW(),
+          last_error = NULL,
+          metadata = COALESCE(q.metadata, '{}'::jsonb)
+                     || jsonb_build_object('supersededNoticePending', true, 'supersededBy', ${sha}::text)
+      WHERE ${supersede}::boolean
+        AND EXISTS (SELECT 1 FROM ins)
+        AND q.status = 'queued'
+        AND q.host = ${safeHost}
+        AND q.repository = ${repository}
+        AND q.sha <> ${sha}
+        AND ((${prNum}::int IS NOT NULL AND q.pull_request_number = ${prNum}::int)
+          OR (${prNum}::int IS NULL AND ${ref}::text IS NOT NULL
+              AND q.pull_request_number IS NULL AND q.ref = ${ref}::text))
+      RETURNING q.id
+    )
+    SELECT ins.id AS id, (SELECT COUNT(*)::int FROM sup) AS superseded FROM ins
   `;
 
   if (Array.isArray(rows) && rows.length > 0) {
-    return { duplicate: false, id: rows[0].id ?? null };
+    return { duplicate: false, id: rows[0].id ?? null, superseded: Number(rows[0].superseded) || 0 };
   }
   // ON CONFLICT fired — no row returned, the event was already queued.
-  return { duplicate: true, id: null };
+  return { duplicate: true, id: null, superseded: 0 };
+}
+
+/**
+ * Hand out, exactly once, the rows enqueueScan superseded, so the worker can tell
+ * the host the old head was not scanned. One statement flips the pending flag, so
+ * a row is in exactly one caller's result (the reclaimStuck contract).
+ *
+ * @param {Function} sql
+ * @returns {Promise<Array<{id:number, event_id:string, repository:string, sha:string, ref:string|null, pull_request_number:number|null, host:string, metadata:object|null, superseded_by:string}>>}
+ */
+async function claimSupersededNotices(sql) {
+  if (!sql || typeof sql !== 'function') {
+    throw new Error('claimSupersededNotices: sql tagged-template is required');
+  }
+  const rows = await sql`
+    WITH due AS (
+      SELECT id FROM scan_queue
+      WHERE status = 'not_checked'
+        AND metadata->>'supersededNoticePending' = 'true'
+      ORDER BY id
+      LIMIT ${SUPERSEDED_NOTICE_BATCH}::int
+      FOR UPDATE SKIP LOCKED
+    )
+    UPDATE scan_queue q
+    SET metadata = q.metadata - 'supersededNoticePending'
+    FROM due
+    WHERE q.id = due.id
+    RETURNING q.id, q.event_id, q.repository, q.sha, q.ref, q.pull_request_number,
+              q.host, q.metadata, q.metadata->>'supersededBy' AS superseded_by
+  `;
+  return Array.isArray(rows) ? rows : [];
 }
 
 /**
@@ -1247,6 +1310,7 @@ module.exports = {
   ensureScanSlots,
   scanConcurrency,
   enqueueScan,
+  claimSupersededNotices,
   claimNextJob,
   claimNextJobOutcome,
   claimOf,

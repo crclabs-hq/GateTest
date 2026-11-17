@@ -208,7 +208,8 @@ describe('enqueueScan', () => {
     assert.match(call.text, /INSERT INTO\s+scan_queue/i);
     assert.match(call.text, /ON CONFLICT \(event_id\) DO NOTHING/i);
     assert.match(call.text, /RETURNING id/i);
-    assert.deepStrictEqual(call.values, [
+    // the first nine values are the INSERT's; the rest belong to the supersede CTE (tests/scan-queue-supersede.test.js)
+    assert.deepStrictEqual(call.values.slice(0, 9), [
       'evt-abc-1',
       'alice/webapp',
       '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b',
@@ -241,7 +242,7 @@ describe('enqueueScan', () => {
       sha: 'b'.repeat(40),
       sql,
     });
-    assert.deepStrictEqual(sql.calls[0].values, [
+    assert.deepStrictEqual(sql.calls[0].values.slice(0, 9), [
       'evt-x',
       'alice/webapp',
       'b'.repeat(40),

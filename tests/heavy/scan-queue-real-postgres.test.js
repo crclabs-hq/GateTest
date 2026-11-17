@@ -186,6 +186,56 @@ suite('scan queue on a real PostgreSQL', () => {
     assert.deepEqual(await heldJobs(), []);
   });
 
+  // ---- a newer head supersedes an older queued one ---------------------------
+
+  describe('supersede', () => {
+    const H1 = '1'.repeat(40);
+    const H2 = '2'.repeat(40);
+    const enq = (eventId, o) => store.enqueueScan({ eventId, repository: 'o/r', sha: H1, host: 'github', sql, ...o });
+    const stateOf = async (eventId) => (await sql`SELECT status, result_json, metadata FROM scan_queue WHERE event_id = ${eventId}`)[0];
+
+    it('fires: two heads of one PR leave one queued row; the old one is not_checked "superseded" and its notice is handed out once', async () => {
+      await reset(2, 0);
+      await enq('old', { pullRequestNumber: 7, sha: H1 });
+      const out = await enq('new', { pullRequestNumber: 7, sha: H2 });
+      assert.equal(out.superseded, 1);
+      assert.equal((await stateOf('old')).status, 'not_checked');
+      const rj = (await stateOf('old')).result_json;
+      assert.equal((typeof rj === 'string' ? JSON.parse(rj) : rj).reason, 'superseded');
+      assert.equal((await stateOf('new')).status, 'queued');
+      const notices = await store.claimSupersededNotices(sql);
+      assert.deepEqual(notices.map((r) => [r.sha, r.superseded_by]), [[H1, H2]]);
+      assert.deepEqual(await store.claimSupersededNotices(sql), [], 'exactly once');
+      assert.equal((await claim(2)).job.sha, H2, 'the claim takes the new head, never the superseded one');
+    });
+
+    it('fires for push events with no PR: same branch supersedes', async () => {
+      await reset(2, 0);
+      await enq('old', { ref: 'refs/heads/b', sha: H1, host: 'gluecron' });
+      assert.equal((await enq('new', { ref: 'refs/heads/b', sha: H2, host: 'gluecron' })).superseded, 1);
+    });
+
+    it('quiet: another PR, another repo, another branch, another host, the same sha, and a running row are untouched', async () => {
+      await reset(2, 0);
+      await enq('pr8', { pullRequestNumber: 8 });
+      await enq('other-repo', { repository: 'o/other', pullRequestNumber: 7 });
+      await enq('other-branch', { ref: 'refs/heads/x' });
+      await enq('other-host', { ref: 'refs/heads/b', host: 'gluecron' });
+      await enq('api', { ref: 'refs/heads/b', host: 'api' });
+      await enq('same-sha', { pullRequestNumber: 7, sha: H2 });
+      const running = await insertRow('running-old', 'running', 1);
+      await sql`UPDATE scan_queue SET repository = 'o/r', pull_request_number = 7, sha = ${H1} WHERE id = ${running}`;
+      const out = await enq('new', { pullRequestNumber: 7, sha: H2 });
+      assert.equal(out.superseded, 0);
+      const out2 = await enq('new-branch', { ref: 'refs/heads/b', sha: H2 });
+      assert.equal(out2.superseded, 0, 'the gluecron and api rows on that branch are other hosts');
+      for (const id of ['pr8', 'other-repo', 'other-branch', 'other-host', 'api', 'same-sha']) {
+        assert.equal((await stateOf(id)).status, 'queued', id);
+      }
+      assert.equal((await rowOf(running)).status, 'running');
+    });
+  });
+
   // ---- reclaim and the attempts cap ----------------------------------------
 
   it('reclaimStuck requeues below MAX_ATTEMPTS and dead-letters at it; fresh, queued-below-cap and finished rows are untouched', async () => {
