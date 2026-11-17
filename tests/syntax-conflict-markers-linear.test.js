@@ -24,8 +24,12 @@ const SHAPES = {
   'one long line of Lua openers': (n) => '[['.repeat(n * 4) + '\n',
   // Review of f35cf99f: the shape that was quadratic in the old per-line Lua lookahead.
   'one long line of closed Lua pairs': (n) => '[[]]'.repeat(n * 4) + '\n',
+  // Review of 0d07dc7f: the YAML block-scalar header test backtracked over the rest of the line at every
+  // `- | #` when the line ends in a lone CR or U+2028 (which `.` does not cross).
+  'YAML: one long line of block-scalar headers ending in U+2028': (n) => '- | #'.repeat(n) + '\u2028\n',
+  'YAML: one long line of block-scalar headers ending in a lone CR': (n) => '- | #'.repeat(n) + '\r',
 };
-const fileFor = (shape) => (shape.includes('HTML') || shape.includes('markup') ? 'page.html' : 'script.sh');
+const fileFor = (shape) => (shape.startsWith('YAML') ? 'a.yml' : shape.includes('HTML') || shape.includes('markup') ? 'page.html' : 'script.sh');
 
 describe('syntax:conflict-marker — cost grows linearly with the file', () => {
   for (const [shape, body] of Object.entries(SHAPES)) {

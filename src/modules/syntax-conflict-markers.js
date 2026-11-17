@@ -313,7 +313,9 @@ function yamlScalarLines(lines) {
   lines.forEach((l, i) => {
     const lead = l.length - l.trimStart().length;
     if (indent >= 0 && (l.trim() === '' || lead > indent)) { inside[i] = true; return; }
-    indent = /[:-]\s+[|>][+-]?\d*\s*(?:#.*)?$/.test(l) ? lead : -1;
+    // `#[\s\S]*`, not `#.*`: `.` stops at a lone CR or U+2028, and the failed match then backtracked
+    // over the rest of the line at every header-shaped spot (quadratic; review of 0d07dc7f).
+    indent = /[:-]\s+[|>][+-]?\d*\s*(?:#[\s\S]*)?$/.test(l) ? lead : -1;
   });
   return inside;
 }
