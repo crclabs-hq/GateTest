@@ -17,7 +17,7 @@ Verdict: the page and endpoint ARE on production, serve the current main commit,
 
 ## GT-F.64 — fleet crawl (`.gluecron/workflows/fleet-crawl.yml`, cron `53 5 * * *`)
 
-`gluecron_list_workflow_runs` (ccantynz/gatetest, event `schedule`, newest first):
+`merjax_list_workflow_runs` (ccantynz/gatetest, event `schedule`, newest first):
 
 | Window read | Runs found | Workflow | Conclusion |
 | --- | --- | --- | --- |

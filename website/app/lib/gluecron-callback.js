@@ -11,9 +11,9 @@
  * break the sync response.
  *
  * Env vars (two spellings each — see resolveCallbackTarget for why):
- *   GLUECRON_CALLBACK_URL     — e.g. https://gluecron.com/api/hooks/gatetest
- *     or GLUECRON_URL         — the host's origin; /api/hooks/gatetest is appended
- *   GLUECRON_CALLBACK_SECRET  — bearer token Gluecron expects
+ *   MERJAX_CALLBACK_URL       — e.g. https://merjax.com/api/hooks/gatetest (alias GLUECRON_CALLBACK_URL)
+ *     or MERJAX_URL           (alias GLUECRON_URL) — the host's origin; /api/hooks/gatetest is appended
+ *   MERJAX_CALLBACK_SECRET    (alias GLUECRON_CALLBACK_SECRET) — bearer token Gluecron expects
  *     or GATETEST_CALLBACK_SECRET
  *   GATETEST_HMAC_SECRET      — alternative to the bearer: X-GateTest-Signature
  *                               sha256=<hmac(rawBody)> (GATETEST_HOOK.md)
@@ -43,6 +43,35 @@
  */
 
 const { computeGateVerdict, partialSentence, fallbackSentence } = require("./gate-verdict");
+const { merjaxEnv } = require("./git-host-config");
+
+const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The one definition of a usable Merjax eventId (their contract, PR #8676): a
+ * 36-character UUID-shaped string, echoed back unchanged. Anything else is
+ * not an id the host sent, so it is dropped (null), never repaired or invented.
+ * @param {unknown} v
+ * @returns {string|null}
+ */
+function validEventId(v) {
+  return typeof v === "string" && v.length === 36 && EVENT_ID_RE.test(v) ? v : null;
+}
+
+/**
+ * The eventId a job's metadata carries, as `{ eventId }` or `{}` so a caller can
+ * spread it and a job with none keeps its argument shape unchanged.
+ * @param {{metadata?: unknown}|null|undefined} job
+ * @returns {{eventId?: string}}
+ */
+function eventIdArgOf(job) {
+  let m = job && job.metadata;
+  if (typeof m === "string") {
+    try { m = JSON.parse(m); } catch { m = null; }
+  }
+  const id = m && typeof m === "object" ? validEventId(m.eventId) : null;
+  return id ? { eventId: id } : {};
+}
 
 /**
  * Build the payload Gluecron expects from a raw scan result.
@@ -53,9 +82,10 @@ const { computeGateVerdict, partialSentence, fallbackSentence } = require("./gat
  * @param {string} [opts.ref]          defaults to "refs/heads/main"
  * @param {object} opts.scanResult     the scan result object (passed as details)
  * @param {boolean} [opts.readRetrying] the worker re-queued the job once for its deadline-partial read: status "pending"
+ * @param {string} [opts.eventId]      the eventId Merjax sent with the event this scan was queued from; echoed when valid, omitted otherwise
  * @returns {{repository:string, sha:string, ref:string, status:"passed"|"failed"|"error"|"pending", summary:string, readPartial?:object, details:object, durationMs:number}}
  */
-function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying }) {
+function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, eventId }) {
   const result = scanResult || {};
   const totalIssues = typeof result.totalIssues === "number" ? result.totalIssues : 0;
   const durationMs = typeof result.duration === "number" ? result.duration : 0;
@@ -106,15 +136,26 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying }
     summary = `${issuesWord}, none blocking${verdict.attributed ? " in this change" : ""} (${verdict.reason})`;
   } else {
     status = "passed";
-    summary = `${moduleCount} module${moduleCount === 1 ? "" : "s"} passed, 0 issues`;
+    summary = verdict.coverage
+      ? `${moduleCount} module${moduleCount === 1 ? "" : "s"}, 0 issues in the files read`
+      : `${moduleCount} module${moduleCount === 1 ? "" : "s"} passed, 0 issues`;
+  }
+  // A scan that read only part of the repository says so on every branch that
+  // carries a verdict (Doctrine 1): a clean pass on 3% of a repo is not a pass.
+  // The failure and findings branches already carry it through verdict.reason.
+  if (verdict.coverage && (status === "passed" || status === "failed") && !summary.includes(verdict.coverage.sentence)) {
+    summary = `${summary} — ${verdict.coverage.sentence}`;
   }
 
+  const echoedEventId = validEventId(eventId);
   return {
     repository,
     sha,
     ref: ref || "refs/heads/main",
     status,
     summary,
+    // Merjax's own event id, echoed unchanged; absent for a scan no Merjax event started.
+    ...(echoedEventId ? { eventId: echoedEventId } : {}),
     // Structured read-partial facts, present only for a read-partial scan: the
     // host matches on this, not on the summary text.
     ...(verdict.readPartial ? { readPartial: verdict.readPartial } : {}),
@@ -135,6 +176,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying }
  * @param {string} [opts.ref]
  * @param {object} opts.scanResult
  * @param {boolean} [opts.readRetrying]
+ * @param {string} [opts.eventId]
  * @param {typeof fetch} [opts.fetchImpl]  override for testing
  * @param {{ GLUECRON_CALLBACK_URL?: string, GLUECRON_CALLBACK_SECRET?: string }} [opts.env]
  * @returns {Promise<{ sent: boolean, reason?: string, status?: number, attempts?: number }>}
@@ -165,15 +207,16 @@ async function sendGluecronCallback(opts) {
  * @returns {{ url: string, bearer: string|null, hmacKey: string|null }|null}
  */
 function resolveCallbackTarget(env) {
-  let url = (env.GLUECRON_CALLBACK_URL || "").trim();
-  if (!url && env.GLUECRON_URL) {
+  let url = (merjaxEnv("CALLBACK_URL", env) || "").trim();
+  const hostOrigin = merjaxEnv("URL", env);
+  if (!url && hostOrigin) {
     try {
-      url = new URL("/api/hooks/gatetest", env.GLUECRON_URL.trim()).toString();
+      url = new URL("/api/hooks/gatetest", hostOrigin.trim()).toString();
     } catch {
       url = "";
     }
   }
-  const bearer = (env.GLUECRON_CALLBACK_SECRET || env.GATETEST_CALLBACK_SECRET || "").trim() || null;
+  const bearer = (merjaxEnv("CALLBACK_SECRET", env) || env.GATETEST_CALLBACK_SECRET || "").trim() || null;
   const hmacKey = (env.GATETEST_HMAC_SECRET || "").trim() || null;
   if (!url || (!bearer && !hmacKey)) return null;
   return { url, bearer, hmacKey };
@@ -311,7 +354,7 @@ async function resendUndeliveredVerdict({ eventId, repository, sha, sql, queueSt
     if (resends >= MAX_RESENDS) return { resent: false, reason: "resend-cap" };
     const out = await sendGluecronCallback({
       repository: row.repository, sha: row.sha, ref: row.ref || undefined,
-      scanResult: row.result_json, env: env || process.env, fetchImpl, sleepImpl,
+      scanResult: row.result_json, ...eventIdArgOf(row), env: env || process.env, fetchImpl, sleepImpl,
     });
     await queueStore.recordCallbackDelivery(row.id, {
       state: out.sent ? "delivered" : "undelivered", status: out.status || 0, resends: resends + 1,
@@ -324,6 +367,8 @@ async function resendUndeliveredVerdict({ eventId, repository, sha, sql, queueSt
 }
 
 module.exports = {
+  validEventId,
+  eventIdArgOf,
   buildGluecronPayload,
   sendGluecronCallback,
   postGluecronPayload,

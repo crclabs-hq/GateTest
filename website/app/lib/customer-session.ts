@@ -7,6 +7,10 @@
 
 import crypto from "crypto";
 import { gluecronOAuthBaseUrl } from "./gluecron-oauth.js";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { merjaxEnv } = require("./git-host-config") as {
+  merjaxEnv: (suffix: string, env?: Record<string, string | undefined>) => string | undefined;
+};
 
 export const CUSTOMER_COOKIE_NAME = "gatetest_customer";
 export const CUSTOMER_MAX_AGE_SECONDS = 30 * 24 * 60 * 60; // 30 days
@@ -368,8 +372,8 @@ interface GluecronOAuthConfigStatus {
 }
 
 export function getGluecronOAuthConfig(): GluecronOAuthConfigStatus {
-  const clientId = process.env.GLUECRON_OAUTH_CLIENT_ID || "";
-  const clientSecret = process.env.GLUECRON_OAUTH_CLIENT_SECRET || "";
+  const clientId = merjaxEnv("OAUTH_CLIENT_ID") || "";
+  const clientSecret = merjaxEnv("OAUTH_CLIENT_SECRET") || "";
   const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "";
   const redirectUri = baseUrl
     ? `${baseUrl.replace(/\/$/, "")}/api/auth/gluecron/callback`
@@ -378,10 +382,10 @@ export function getGluecronOAuthConfig(): GluecronOAuthConfigStatus {
   const gluecronBaseUrl: string = gluecronOAuthBaseUrl(process.env);
 
   const missing: string[] = [];
-  if (!clientId) missing.push("GLUECRON_OAUTH_CLIENT_ID");
+  if (!clientId) missing.push("MERJAX_OAUTH_CLIENT_ID");
   if (!redirectUri) missing.push("NEXT_PUBLIC_BASE_URL");
   if (!sessionSecret) missing.push("SESSION_SECRET");
-  if (!gluecronBaseUrl) missing.push("GLUECRON_OAUTH_BASE_URL");
+  if (!gluecronBaseUrl) missing.push("MERJAX_OAUTH_BASE_URL");
 
   if (missing.length > 0) return { ok: false, missing };
   return {

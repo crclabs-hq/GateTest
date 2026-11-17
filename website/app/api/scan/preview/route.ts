@@ -133,7 +133,7 @@ export async function POST(req: NextRequest) {
   const parsed = parseHostedRepoUrl(repoUrl);
   if (!parsed) {
     return NextResponse.json(
-      { ok: false, error: "expected a github.com or gluecron.com URL", hint: "e.g. https://github.com/vercel/next.js" },
+      { ok: false, error: "expected a github.com or merjax.com URL", hint: "e.g. https://github.com/vercel/next.js" },
       { status: 400 }
     );
   }

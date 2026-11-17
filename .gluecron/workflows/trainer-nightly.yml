@@ -337,25 +337,26 @@ jobs:
               exit 1
             fi
           fi
+          # Only the nights main does not have are carried, and a dated report
+          # main already holds is never rewritten (scripts/ops/
+          # trainer-dated-reports.sh: a same-day rerun on 2026-10-25 was
+          # carried over main's copy every night after, PR 7017).
+          DATED="$SRC/scripts/ops/trainer-dated-reports.sh"
           if [ -n "$REMOTE_SHA" ]; then
             git fetch --quiet --depth 1 origin "$BRANCH"
-            if git checkout FETCH_HEAD -- docs/trainer/ 2>/dev/null; then
-              echo "carried forward $(git diff --cached --name-only -- docs/trainer/ | wc -l) unmerged report file(s)"
-            else
-              echo "no docs/trainer/ on $BRANCH yet — nothing to carry forward"
-            fi
+            bash "$DATED" carry FETCH_HEAD docs/trainer/
           fi
 
           mkdir -p docs/trainer
           DATE=$(date -u +%Y-%m-%d)
-          cp "$SRC/.gatetest-train/report.md"   "docs/trainer/${DATE}-pattern-miner.md"
-          cp "$SRC/.gatetest-train/report.json" "docs/trainer/${DATE}-pattern-miner.json"
+          bash "$DATED" place "$SRC/.gatetest-train/report.md"   "docs/trainer/${DATE}-pattern-miner.md"
+          bash "$DATED" place "$SRC/.gatetest-train/report.json" "docs/trainer/${DATE}-pattern-miner.json"
           # Optional reports: a trainer that did not run this night leaves no
           # file, which is information, not an error to swallow — say which.
           for name in recipe-promoter regression-test-generator adversarial-mutator recipe-auto-promoter cross-repo-promoter confidence-calibrator hacker-news; do
             for ext in md json; do
               if [ -f "$SRC/.gatetest-train/$name.$ext" ]; then
-                cp "$SRC/.gatetest-train/$name.$ext" "docs/trainer/${DATE}-$name.$ext"
+                bash "$DATED" place "$SRC/.gatetest-train/$name.$ext" "docs/trainer/${DATE}-$name.$ext"
               else
                 echo "no $name.$ext this run"
               fi

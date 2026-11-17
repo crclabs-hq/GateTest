@@ -4,7 +4,8 @@ import path from "node:path";
 import * as M from "../app/lib/admin-overview-model";
 import { buildNextActions } from "../app/lib/admin-next-actions";
 import { STUCK_RUNNING_MINUTES } from "../app/lib/scan-queue-store";
-import { deadHrefs, expectNoBannedHues, expectNone, hrefsIn } from "./helpers/design-law";
+import { deadHrefs, expectNone, hrefsIn } from "./helpers/design-law";
+import { expectAmberOnlyOnFindings } from "./helpers/admin-colour-law";
 import { CONTROL_SELECTOR, walkControlContrast, lowContrast, unmeasuredControls } from "./admin-contrast";
 
 // Admin PR #3 — "Overview honest, rule zero, Next actions"
@@ -34,10 +35,6 @@ test.beforeEach(() => {
 
 const SCREENS = path.join(__dirname, "__screens__", "admin-overview");
 const ENDPOINT = "**/api/admin/overview";
-const THEMES = [
-  { name: "white", stored: "light" },
-  { name: "black", stored: "dark" },
-] as const;
 const VIEWPORTS = [
   { width: 1440, height: 900 },
   { width: 390, height: 844 },
@@ -263,22 +260,21 @@ test.describe("proof 3: the Overview never shows more than it read", () => {
   });
 });
 
-test.describe("proof 3: White and Black, desktop and phone", () => {
+test.describe("proof 3: the one dark palette, desktop and phone", () => {
   for (const vp of VIEWPORTS) {
-    for (const theme of THEMES) {
-      test(`${theme.name} @ ${vp.width}x${vp.height}: no warm hue, readable controls, live links, no overflow`, async ({ page }) => {
+    {
+      test(`@ ${vp.width}x${vp.height}: amber only on findings, readable controls, live links, no overflow`, async ({ page }) => {
         await page.setViewportSize(vp);
-        await page.addInitScript((stored) => localStorage.setItem("gatetest-admin-theme", stored), theme.stored);
         await signIn(page);
         const q = liveQueue({ lastActivityAt: ago(26 * 3600), lastDeliveryAt: ago(26 * 3600) });
         await answer(page, facts(panels({ queue: M.okRead(q), worker: worker(q), deliveries: M.classifyDeliveries(q.lastDeliveryAt, INGRESS, NOW) }, ["ANTHROPIC_API_KEY", "RESEND_API_KEY"])));
         await page.goto("/admin");
         await page.evaluate(() => document.fonts.ready);
-        await expect(page.locator("html")).toHaveAttribute("data-theme", theme.stored);
+        await expect(page.locator("html"), "the admin has no theme switch to stamp").not.toHaveAttribute("data-theme", /.*/);
         await expect(headline(page)).toContainText("Cannot tell whether the gate is running");
 
         const ov = page.locator(".gt-ov");
-        await expectNoBannedHues(ov, `/admin overview (${theme.name})`);
+        await expectAmberOnlyOnFindings(ov, "/admin overview");
         const controls = await page.evaluate(walkControlContrast, CONTROL_SELECTOR);
         expect(controls.length, "anti-vacuity: controls measured").toBeGreaterThan(3);
         expect(lowContrast("/admin", controls)).toEqual([]);
@@ -313,7 +309,7 @@ test.describe("proof 3: White and Black, desktop and phone", () => {
         expect(spills, "Overview parts overflowing their container").toEqual([]);
 
         fs.mkdirSync(SCREENS, { recursive: true });
-        await page.screenshot({ path: path.join(SCREENS, `overview-${theme.name}-${vp.width}.png`), fullPage: true });
+        await page.screenshot({ path: path.join(SCREENS, `overview-${vp.width}.png`), fullPage: true });
       });
     }
   }

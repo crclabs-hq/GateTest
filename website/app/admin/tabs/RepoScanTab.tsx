@@ -147,13 +147,13 @@ export function RepoScanTab({ onScanRecorded }: { onScanRecorded: () => void }) 
             onChange={(e) => setRepoUrl(e.target.value)}
             placeholder="https://github.com/owner/repo or https://gluecron.com/owner/repo"
             aria-label="Repository URL"
-            className="px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500/30 text-sm w-full"
+            className="px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 focus:border-[var(--gt-admin-sky)] focus:outline-none focus:ring-1 focus:ring-[var(--gt-admin-sky)]/30 text-sm w-full"
           />
           <select
             value={tier}
             onChange={(e) => setTier(e.target.value)}
             aria-label="Scan tier"
-            className="px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 focus:border-emerald-500 focus:outline-none text-sm"
+            className="px-4 py-3 rounded-xl border border-gray-300 bg-white text-gray-900 focus:border-[var(--gt-admin-sky)] focus:outline-none text-sm"
           >
             {TIER_OPTIONS.map((o) => (
               <option key={o.key} value={o.key}>{o.label}</option>
