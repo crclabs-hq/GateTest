@@ -24,7 +24,7 @@ export function HomeCorpus() {
       <div className="hm-in">
         <h2 id="hm-corpus-h" className="hm-h2">A gate that blocks clean code gets uninstalled. So the numbers are public.</h2>
         <p className="hm-lede">
-          Every push runs the suite on {CORPUS_SIZE} pinned commits of repositories we do not control. Each has a
+          Measured nightly on {CORPUS_SIZE} pinned commits of repositories we do not control. Each has a
           ceiling on blocking findings that only goes down. {clean} of them have none today.
         </p>
         <div className="hm-plate hm-corpus-plate">

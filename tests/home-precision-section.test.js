@@ -30,6 +30,9 @@ describe('homepage precision + honesty sections', () => {
     assert.match(corpus, /import precision from "\.\.\/\.\.\/data\/precision\.json"/);
     assert.match(corpus, /precision\.repos as Repo\[\]/);
     assert.match(corpus, /withCeiling\.map\(/, 'a row per pinned repository');
+    // The corpus is not in the per-push gate (ci.yml has no corpus step); precision.yml runs it nightly.
+    assert.match(corpus, /Measured nightly on \{CORPUS_SIZE\} pinned commits/, 'the lede says when the corpus runs');
+    assert.ok(!/Every push runs/.test(corpus), 'the corpus is not run on every push');
     assert.match(corpus, /href="\/precision"/, 'the corpus reaches /precision');
   });
 
