@@ -30,7 +30,7 @@
  */
 
 const zlib = require("node:zlib");
-const { githubCredential, bearerHeaderFor } = require("./host-credential");
+const { githubCredential, bearerHeaderFor, bearerHeaderForRedirect } = require("./host-credential");
 const { readWithRetry } = require("./host-read");
 const { TarStreamParser, field, octal, looksBinary } = require("./tar-stream-parse");
 
@@ -355,11 +355,16 @@ function gluecronArchiveUrl(baseUrl, owner, repo, ref) {
  *  every hop (bearerHeaderFor), so it never reaches another origin. */
 async function archiveRequest(startUrl, token, fetchImpl, signal) {
   let url = startUrl;
+  let from = null;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const headers = { "User-Agent": "GateTest", Accept: "application/octet-stream", ...bearerHeaderFor(url, token) };
+    // The credential follows a redirect only to the host's declared canonical
+    // name (host-credential.js CANONICAL_GIT_HOSTS); any other hop re-decides.
+    const auth = from ? bearerHeaderForRedirect(from, url, token) : bearerHeaderFor(url, token);
+    const headers = { "User-Agent": "GateTest", Accept: "application/octet-stream", ...auth };
     const res = await fetchImpl(url, { headers, redirect: "manual", signal });
     const location = res.status >= 300 && res.status < 400 ? res.headers && res.headers.get && res.headers.get("location") : null;
     if (!location) return res;
+    from = url;
     url = new URL(location, url).toString();
   }
   return { status: 508, headers: { get: () => null } };
