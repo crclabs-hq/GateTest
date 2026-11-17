@@ -241,7 +241,7 @@ describe('feedback redaction: the safety net alone holds main\'s line', () => {
   ]) it(`removes: ${input}`, () => assert.ok(!keepMainRedactions(input, input).includes(secret), keepMainRedactions(input, input)));
   it('the readable forms pass through it untouched', () => {
     for (const t of ['password = this.name', 'password=process.env.DB_PASSWORD', 'token = this.authToken', 'password = getPassword()', 'token = tokens[i]',
-      'value grants `id-token: write` here', 'secrets:hardcoded-password:src/a.js:12']) {
+      'value grants `id-token: write` here']) {
       assert.strictEqual(keepMainRedactions(t, t), t);
     }
   });

@@ -58,8 +58,8 @@ describe('L4: a key right after a rule-id prefix', () => {
   for (const input of ['secrets:token=' + Z, 'auth-bypass:password=' + Z, 'secrets:pwd==' + Z, 'secrets:token:' + Z, 'secrets:password: ' + Z]) {
     it(`FIRES: ${input}`, () => gone(input, Z));
   }
-  it('CONTROL: a rule id followed by a source path stays', () => {
-    for (const t of ['secrets:hardcoded-password:src/a.js:12', 'auth-bypass:token-reuse:app/routes/a.js', 'The secrets:token finding is wrong']) assert.strictEqual(r(t), t);
+  it('CONTROL: a rule id with no key word main reads, and prose naming one, stay', () => {
+    for (const t of ['ci-security:tag-pin:src/a.js:12', 'auth-bypass:idor-shadow:app/routes/a.js', 'The secrets:token finding is wrong']) assert.strictEqual(r(t), t);
   });
 });
 
@@ -148,9 +148,22 @@ describe('B3: `module:key:word` is a key with its value unless it reads as a rul
     // Review of ac4784dc: a word after a rule-shaped name is still the key's value.
     ['secrets:hardcoded-password:idor-shadow', 'idor-shadow'], ['auth-bypass:token-reuse:idor-shadow', 'idor-shadow'],
   ]) it(`FIRES: ${input}`, () => gone(input, secret));
-  it('CONTROL: a source path after the key stays', () => {
-    for (const t of ['secrets:hardcoded-password:src/a.js:12', 'secrets:token:src/a.js:12']) assert.strictEqual(r(t), t);
-  });
+});
+
+// Review of ac426e75: a path after a rule name main reads as a key is that key's value, as main
+// has it. Each of these was kept on ac426e75.
+describe('B1 (ac426e75): no path exemption under a key word main redacts', () => {
+  for (const [input, secret] of [
+    ['secrets:password:abcdef1234/x.py', 'abcdef1234'], ['auth-bypass:token:abcdef1234/x.py', 'abcdef1234'],
+    ['cookie-security:session-token:abc12def/a.js', 'abc12def'], ['secrets:hardcoded-password:./hunter2qx7kp9.js', 'hunter2qx7kp9'],
+    ['secrets:hardcoded-password:../hunter2/qx7kp9.js', 'qx7kp9'], ['secrets:hardcoded-password:hunter2qx7kp9/x.pem', 'hunter2qx7kp9'],
+    ['secrets:hardcoded-password:hunter2qx7kp9/x.key', 'hunter2qx7kp9'], ['secrets:hardcoded-password:hunt/er2a/qx7k/p9zz.js', 'p9zz'],
+    ['secrets:hardcoded-password:hunter2/qx7kp9.js', 'qx7kp9'], ['secrets:hardcoded-password:src/hunter2qx7.js', 'hunter2qx7'],
+    ['secrets:hardcoded-password:hunter2qx7kp9/x.txt:1:2:3', 'hunter2qx7kp9'], ['secrets:hardcoded-password:src/a.js:12', 'src/a.js'],
+    ['secrets:token:src/a.js:12', 'src/a.js'], ['secrets:x-password:letmein99/x.js', 'letmein99'], ['secrets:my-token:Zq9xTr4mWp/a.js', 'Zq9xTr4mWp'],
+    ['secrets:hardcoded-password:hun-ter2/qx7-kp9.js', 'kp9'], ['secrets:hardcoded-password:hun_ter2/qx7_kp9.js', 'kp9'],
+  ]) it(`FIRES: ${input}`, () => gone(input, secret));
+  it('FIRES: a placeholder-shaped bracket main redacts', () => gone('password=<your-sunshinedragon>', 'sunshinedragon'));
 });
 
 describe('N1: a prose word is not a value under a strong key; a sentence after a weak key is', () => {

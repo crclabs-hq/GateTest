@@ -25,7 +25,7 @@
 
 const {
   isWholeMarker, isProseWord, looksSecret, secretKeyHeadAt, cutBeforeNextSecretKey, redactKeyedValues,
-  isReadableValue, isReadableRuleId, isStructureWord,
+  isReadableValue, isStructureWord,
 } = require('./feedback-redact-keyed');
 
 const MAX_TEXT_LEN = 1000;
@@ -390,8 +390,8 @@ function settle(text) {
 // any pattern changed). They run on the original text; every letter-digit run a pass removes is
 // material, less the structural words of isStructureWord, and any word of the output that shares
 // five characters in a row with that material, or equals a shorter run of it, is replaced. The
-// one exemption is a keyed value in an exact readable form: isReadableValue / isReadableRuleId
-// (`password = this.name`, `getPassword()`, `secrets:hardcoded-password:src/a.js:12`).
+// one exemption is a keyed value in an exact readable form, isReadableValue (`password = this.name`,
+// `getPassword()`).
 const MAIN_VENDOR_TOKEN_RES = [
   /-----BEGIN[^-]*-----[\s\S]*?-----END[^-]*-----/g,
   /\b[sprk]k_(?:live|test)_[A-Za-z0-9]{8,}\b/g,
@@ -417,8 +417,7 @@ function mainKeyedPass(s) {
   return s.replace(MAIN_PATTERNS.IDENTIFIER_KEYED_RE, (m, key, at, all) => {
     const sep = MAIN_KEYED_SEP_RE.exec(m.slice(key.length))[0];
     const value = m.slice(key.length + sep.length);
-    const readable = isReadableValue(key, value, all.slice(Math.max(0, at - 3), at)) || isReadableRuleId(all, at, key, sep, value);
-    return readable ? m : `${key}=[redacted]`;
+    return isReadableValue(key, value, all.slice(Math.max(0, at - 3), at)) ? m : `${key}=[redacted]`;
   });
 }
 const MAIN_PASSES = [

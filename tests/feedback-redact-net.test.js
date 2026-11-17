@@ -55,3 +55,31 @@ describe('N3: the net replaces a word sharing five characters in a row with what
     assert.strictEqual(keepMainRedactions('token=Ab9-Qx7-Zz2', 'token: Ab9 Qx7'), 'token: [redacted] [redacted]');
   });
 });
+
+// Review of ac426e75: each of these leaks a value main removes when the net is switched off (the
+// finer passes take the vendor token and leave the user name), so the net is exercised through
+// redactFeedbackText itself, not only on its own.
+describe('the net, through the redactor: what only the net removes', () => {
+  const GHP = 'gh' + 'p_' + 'abcdefghijklmnopqrstuvwx1234';
+  const LIVE = 'sk' + '_live_' + 'abcdefgh12345';
+  for (const [input, secret] of [
+    ['https://Qx7Kp9vW2m:' + GHP + '@github.com/a', 'Qx7Kp9vW2m'], ['https://deploybot:' + GHP + '@github.com/a', 'deploybot'],
+    ['see https://Qx7Kp9vW2m:' + LIVE + '@h/x', 'Qx7Kp9vW2m'], ['https://hunteruser:' + 'sk-' + 'abcdefghijklmnop1234@h', 'hunteruser'],
+    ['redis://Qx7Kp9vW2mUser:process.env.' + LIVE + '@db:5432', 'Qx7Kp9vW2mUser'],
+  ]) it(`FIRES: ${input.replace(/[A-Za-z0-9_]{20,}/g, '...')}`, () => gone(input, secret));
+});
+
+describe('pins: the net has no git-id exemption, and the value window is 256 characters', () => {
+  const HEX = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b';
+  for (const t of [`commit ${HEX} landed`, `${HEX}`, `the sha ${HEX.repeat(2).slice(0, 64)} was reverted`]) {
+    it(`the net alone removes a git id: ${t.slice(0, 30)}`, () => assert.ok(!keepMainRedactions(t, t).includes('9f86d0818'), keepMainRedactions(t, t)));
+  }
+  const path = (k) => 'config.' + 'name.'.repeat(k) + 'name';
+  it('a readable path that fits the window stays (251 characters)', () => {
+    assert.strictEqual(path(48).length, 251);
+    assert.strictEqual(r(`password = ${path(48)}`), `password = ${path(48)}`);
+  });
+  it('one past the window is read as a value and goes (261 characters)', () => {
+    assert.strictEqual(r(`password = ${path(50)}`), 'password = [redacted]');
+  });
+});

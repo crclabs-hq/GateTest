@@ -80,7 +80,7 @@ const JSX_VALUE_RE = /^\{[^{}\s]*\}[>/]*$/;
 const ROOTED_PATH_RE = /^(?:process\.env|req\.body|req\.query|req\.params|request|os\.environ|env|config|settings|this|self|options|opts|args|params|props)(?:\.[A-Za-z_$][\w$]*)+[;,)]*$/;
 const LITERAL_VALUES = new Set(['true', 'false', 'none', 'null', 'nil', 'undefined', 'nan', 'include', 'omit', 'same-origin', 'string', 'number', 'boolean', 'any', 'unknown', 'object', 'void', 'never', 'str', 'int', 'bool', 'float', 'bytes']);
 // A value that stands for a value: dots, an ellipsis, <token>, a run of three or more x, ***, REDACTED.
-const PLACEHOLDER_RE = /^(?:\$\{[A-Za-z_]\w*\}|\$[A-Z_][A-Z0-9_]*|[{[(]|\.{2,}|…+|<(?:redacted|token|secret|password|key|value|string|api[_-]?key|your[-_][a-z_-]+)>|[xX]{3,}|\*+|REDACTED|redacted|\[redacted(?:-card|-email)?\])$/;
+const PLACEHOLDER_RE = /^(?:\$\{[A-Za-z_]\w*\}|\$[A-Z_][A-Z0-9_]*|[{[(]|\.{2,}|…+|<(?:redacted|token|secret|password|key|value|string|api[_-]?key)>|[xX]{3,}|\*+|REDACTED|redacted|\[redacted(?:-card|-email)?\])$/;
 // `$TOKEN` and `${api_token}` name a variable; `${Qx7Kp9vW2m}` and `${sunshine}` are values in a placeholder's clothes.
 function isPlaceholder(v) {
   const bare = v.replace(/^(?:Bearer|Basic|Token)\s+/i, '').replace(/^["'`]+|["'`,;)]+$/g, '');
@@ -106,27 +106,20 @@ const MODULE_NAMES = (() => {
 function isModuleName(left) {
   return MODULE_NAMES.includes(left) || (left.length >= 6 && left.includes('-') && MODULE_NAMES.some((n) => n.startsWith(left)));
 }
-// After `module:`, a key is the rule's own name only when the rule name has the engine's shape
-// (lower-case kebab, case-sensitive), a bare `:` follows it, and the value is a source path with a
-// directory (`secrets:hardcoded-password:src/a.js:12`). Anything else is a key with its value
-// (`secrets:token=x`, `secrets:password:hunterhunter`, `secrets:API-KEY:sunshine`, `secrets:token:x.see`).
+// A rule id's module (`secrets:`, `auth-bypass:`) is not a key. After `module:rule-name:` a source
+// path is the finding's location, but only for a rule name main never treated as a key
+// (`ci-security:tag-pin:src/a.js:12`). Under a word main's keyed pass reads, the path is a value
+// like any other and goes, as main has it go (`secrets:hardcoded-password:src/a.js:12`,
+// `secrets:password:hunter2/qx7kp9.js`; review of ac426e75).
+const MAIN_KEY_WORD_RE = /\b(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|authorization)\b/i;
 const RULE_PATH_RE = /^(?:[a-z0-9_.-]+\/)+[a-z0-9_-]+\.([a-z]{1,6})(?::\d+)*[.,;)]*$/;
 const RULE_ID_NAME_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-function isRulePath(value) {
-  const m = RULE_PATH_RE.exec(value);
-  return Boolean(m) && SOURCE_EXT.has(m[1]);
-}
 function isRuleIdKey(s, at, name, head, value) {
   if (head.endsWith(':') && isModuleName(name)) return true;
-  if (s[at - 1] !== ':' || head !== `${name}:` || !RULE_ID_NAME_RE.test(name) || !isRulePath(value)) return false;
+  if (s[at - 1] !== ':' || head !== `${name}:` || !RULE_ID_NAME_RE.test(name) || MAIN_KEY_WORD_RE.test(name)) return false;
+  const path = RULE_PATH_RE.exec(value);
   const left = /([a-z][a-z0-9-]*)$/.exec(s.slice(Math.max(0, at - 60), at - 1));
-  return Boolean(left) && isModuleName(left[1]);
-}
-/** The safety net's rule-id form: `module:rule-name:path`, where main's key (`password`) ends the rule name. */
-function isReadableRuleId(s, at, key, sep, value) {
-  if (sep !== ':') return false;
-  const m = /([a-z][a-z0-9-]*):([a-z0-9-]*)$/.exec(s.slice(Math.max(0, at - 80), at));
-  return Boolean(m) && isModuleName(m[1]) && RULE_ID_NAME_RE.test(m[2] + key) && isRulePath(value);
+  return Boolean(path) && SOURCE_EXT.has(path[1]) && Boolean(left) && isModuleName(left[1]);
 }
 
 /** A stop word suppresses only when it is the whole value; trailing !?. still counts as whole. */
@@ -464,6 +457,5 @@ module.exports = {
   cutBeforeNextSecretKey,
   redactKeyedValues,
   isReadableValue,
-  isReadableRuleId,
   isStructureWord,
 };
