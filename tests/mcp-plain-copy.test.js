@@ -92,7 +92,9 @@ describe('MCP copy is plain', () => {
   });
 
   it('no shipped copy file uses the retired phrase', () => {
-    const bad = files.filter((f) => RETIRED.test(read(f)));
+    // The generated changelog quotes commit titles verbatim, including the one
+    // that records this retirement: dated evidence, never rewritten (Sync Rule).
+    const bad = files.filter((f) => f !== 'website/app/data/changelog.json' && RETIRED.test(read(f)));
     assert.deepStrictEqual(bad, []);
   });
 
