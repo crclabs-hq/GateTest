@@ -35,7 +35,7 @@ function isFunctionPrefix(prefix) {
 /**
  * [open, close] of every function body in masked text `m`, or null when the braces do not balance. A `;`
  * inside parentheses (a `for (init; cond; step)` header) does not start a new prefix, so the header stays
- * in the prefix and its body is a loop, not a function.
+ * in the prefix and its body is a loop, not a function; so does a `{...}` inside the parentheses.
  */
 function functionSpans(m) {
   const spans = [];
@@ -52,10 +52,12 @@ function functionSpans(m) {
       if (top === undefined) return null;
       if (top.fn) spans.push([top.open, i]);
       parens = top.parens;
-      last = i;
+      // A brace inside parentheses (`for (const { a } of xs)`, `if (ok(r, {}))`) is part of the header: the
+      // prefix of the next `{` runs from where it ran before this brace opened.
+      last = parens > 0 ? top.last : i;
     } else if (ch === '{') {
       const prefix = m.slice(Math.max(last + 1, i - 600), i);
-      stack.push({ open: i, fn: isFunctionPrefix(prefix), parens });
+      stack.push({ open: i, fn: isFunctionPrefix(prefix), parens, last });
       parens = 0;
       last = i;
     }
@@ -92,7 +94,8 @@ function ownTexts(m, spans, budget) {
 
 /**
  * Bracket pairs of one function's masked text, the innermost open brace before every offset, and
- * stmt[i]: one past the last `;`, `{` or `}` at or before offset i (0 when there is none).
+ * stmt[i]: one past the last `;`, `{` or `}` at or before offset i (0 when there is none), and
+ * semi[i]: the first `;` at or after offset i (-1 when there is none).
  */
 function structure(t) {
   const pair = new Int32Array(t.length).fill(-1);
@@ -116,7 +119,10 @@ function structure(t) {
   }
   brace[t.length] = braces.length ? braces[braces.length - 1] : -1;
   stmt[t.length] = lastStop + 1;
-  return { pair, brace, stmt };
+  const semi = new Int32Array(t.length + 1);
+  semi[t.length] = -1;
+  for (let i = t.length - 1; i >= 0; i -= 1) semi[i] = t[i] === ';' ? i : semi[i + 1];
+  return { pair, brace, stmt, semi };
 }
 
 module.exports = { functionSpans, ownTexts, structure, DEPTH_CAP };

@@ -53,7 +53,8 @@ const esc = (v) => v.replace(/\$/g, '\\$');
 function responseVars(t) {
   const out = [];
   // The type annotation is bounded: an unbounded `[^=;]+` rescanned a long object literal from every key (19 s at 700 KB).
-  const re = new RegExp(`\\b(?:(?:const|let|var)\\s+)?(${ID})\\s*(?::[^=;{}()]{1,200})?=\\s*await\\s+`, 'g');
+  // `(?<![\\w$])`, not `\\b`: `\\b` also holds after a `$`, so `a$a$...` restarted the identifier at every `$` (review of 1416a774).
+  const re = new RegExp(`(?<![\\w$])(?:(?:const|let|var)\\s+)?(${ID})\\s*(?::[^=;{}()]{1,200})?=\\s*await\\s+`, 'g');
   let m;
   while ((m = re.exec(t))) {
     FETCHISH.lastIndex = m.index + m[0].length - 1;
@@ -92,6 +93,8 @@ function exprEnd(F, from, cap) {
 function envFor(F, v, at) {
   return {
     resp: v,
+    budget: F.budget,
+    memo: new Map(),
     decl(name) {
       const list = F.decls.get(name);
       if (!list) return null;
@@ -163,14 +166,12 @@ function statementRange(F, pos, depth = 0) {
     const el = /^\s*else(?![\w$])/.exec(own.slice(cons[1] + 1, cons[1] + 40));
     return el ? [s, statementRange(F, cons[1] + 1 + el[0].length, depth + 1)[1]] : [s, cons[1]];
   }
-  const semi = own.indexOf(';', s);
-  const end = semi < 0 ? own.length : semi;
-  F.budget.n -= end - s;
-  return [s, end];
+  const semi = S.semi[s];
+  return [s, semi < 0 ? own.length : semi];
 }
 
-const EXIT_RE = /\b(?:return|throw)\b/;
-const IF_RE = /\bif\s*\(/g;
+const EXIT_RE = /(?<![\w$])(?:return|throw)(?![\w$])/;
+const IF_RE = /(?<![\w$])if\s*\(/g;
 
 /** Every `if (` of the function, once: { open, close, cons, alt }, and whether each branch exits (computed on first use). */
 function ifIndex(F) {
@@ -225,7 +226,6 @@ function guarded(F, fetchAt, at, v) {
     const inAlt = !!alt && at > alt[0] && at < alt[1];
     const after = at > (alt ? alt[1] : cons[1]);
     if (!inCons && !inAlt && !after) continue;
-    F.budget.n -= g.close - g.open;
     const t = streamTruth(F.raw.slice(g.open + 1, g.close), env);
     if (inCons && t === false) return true;
     if (inAlt && t === true) return true;
@@ -248,17 +248,42 @@ function callArgs(F, open) {
   return [own.slice(open + 1, close), ''];
 }
 
+// A whole identifier not after a `.`: one pattern and a name set, not one compiled regex per buffered value.
+const NAME_RE = new RegExp(`(?<![\\w$.])${ID}(?![\\w$])`, 'g');
+const NEW_RESP_RE = new RegExp(`\\bnew\\s+${RESP}\\s*\\(`, 'g');
 const JSON_REENCODE = /\.json\s*\(|JSON\s*\.\s*stringify\s*\(/;
+
+/** The per-response patterns of forwardIn, compiled once per function and response name (not once per segment). */
+function forwardRes(F, v) {
+  F.fwd ||= new Map();
+  if (!F.fwd.has(v)) {
+    const ve = esc(v);
+    F.fwd.set(v, {
+      field: new RegExp(`\\b${ve}\\.(?:status|statusText|headers)\\b(?!\\s*\\.\\s*(?:get|has)\\b)`),
+      copy: new RegExp(`(?:new\\s+Headers\\s*\\(\\s*|of\\s+|\\.\\.\\.|Object\\.fromEntries\\s*\\(\\s*)${ve}\\.headers\\b|${ve}\\.headers\\.(?:forEach|entries)`),
+      ret: new RegExp(`\\breturn\\s+(?:await\\s+)?${ve}\\s*[;)}\\n]`),
+      ex: new RegExp(`\\.(?:status|writeHead|setHeader|header|set)\\s*\\(\\s*${ve}\\.(?:status|statusCode|headers)\\b[^;]{0,500}`, 'g'),
+    });
+  }
+  return F.fwd.get(v);
+}
 
 /** Does own[from, to) answer with upstream `v`'s status or headers? `kind` is the read; `bufs` its values. */
 function forwardIn(F, from, to, v, kind, bufs) {
   const seg = F.own.slice(from, to);
-  F.budget.n -= seg.length;
-  const ve = esc(v);
-  const field = new RegExp(`\\b${ve}\\.(?:status|statusText|headers)\\b(?!\\s*\\.\\s*(?:get|has)\\b)`);
-  const copy = new RegExp(`(?:new\\s+Headers\\s*\\(\\s*|of\\s+|\\.\\.\\.|Object\\.fromEntries\\s*\\(\\s*)${ve}\\.headers\\b|${ve}\\.headers\\.(?:forEach|entries)`).test(seg);
-  const hasBuf = (a) => /\bawait\s/.test(a) || [...bufs].some((b) => new RegExp(`(?<![\\w$.])${esc(b)}(?![\\w$])`).test(a));
-  const re = new RegExp(`\\bnew\\s+${RESP}\\s*\\(`, 'g');
+  F.budget.n -= seg.length + 16;
+  const R = forwardRes(F, v);
+  const { field } = R;
+  const copy = R.copy.test(seg);
+  const hasBuf = (a) => {
+    if (/\bawait\s/.test(a)) return true;
+    F.budget.n -= a.length;
+    NAME_RE.lastIndex = 0;
+    for (let n = NAME_RE.exec(a); n; n = NAME_RE.exec(a)) if (bufs.has(n[0])) return true;
+    return false;
+  };
+  const re = NEW_RESP_RE;
+  re.lastIndex = 0;
   for (let m = re.exec(seg); m; m = re.exec(seg)) {
     const args = callArgs(F, from + m.index + m[0].length - 1);
     if (!args) continue;
@@ -266,8 +291,9 @@ function forwardIn(F, from, to, v, kind, bufs) {
     // Only the init (the second argument) answers with a status or headers; the body may report them as data.
     if (field.test(args[1]) || (copy && /\bheaders\b/.test(args[1])) || args[1].trim() === v) return true;
   }
-  if (new RegExp(`\\breturn\\s+(?:await\\s+)?${ve}\\s*[;)}\\n]`).test(seg)) return true;
-  const ex = new RegExp(`\\.(?:status|writeHead|setHeader|header|set)\\s*\\(\\s*${ve}\\.(?:status|statusCode|headers)\\b[^;]{0,500}`, 'g');
+  if (R.ret.test(seg)) return true;
+  const { ex } = R;
+  ex.lastIndex = 0;
   for (let m = ex.exec(seg); m; m = ex.exec(seg)) {
     if (hasBuf(m[0]) && !(kind === 'json' && JSON_REENCODE.test(m[0].replace(/^\.\w+\s*\(/, '')))) return true;
   }
@@ -343,17 +369,26 @@ function timerUncleared(F, full, ctl) {
   return timer.checked;
 }
 
-/** A reader loop streams onward only when the loop body itself writes, enqueues or sends each chunk. */
+/**
+ * A reader loop streams onward only when the loop body itself writes, enqueues or sends each chunk. A loop
+ * whose body lies inside a body already read is skipped: that body held no write (or no read), so neither
+ * does any part of it. Nested loops then cost their outermost body once (review of 1416a774).
+ */
 function readerLoopForwards(F) {
   const { own, S } = F;
-  const re = /\b(?:while|for)\s*\(/g;
+  const re = /(?<![\w$])(?:while|for)\s*\(/g;
+  let outer = [-1, -1];
   for (let m = re.exec(own); m; m = re.exec(own)) {
+    if (F.budget.n < 0) return false;
+    F.budget.n -= 4;
     const close = S.pair[m.index + m[0].length - 1];
     if (close < 0) continue;
     const [s, e] = statementRange(F, close + 1);
+    if (s >= outer[0] && e <= outer[1]) continue;
     const body = own.slice(s, e + 1);
     F.budget.n -= body.length;
     if (/\.read\s*\(/.test(body) && /\b(?:write|enqueue|send)\s*\(/.test(body)) return true;
+    if (e > outer[1]) outer = [s, e];
   }
   return false;
 }

@@ -425,7 +425,9 @@ describe('proxy-stream rules: guards, clears and nesting are bounded', () => {
     const c = scanProxyStream(SHAPES.clearsInCatch(4000), 'src/a.ts');
     assert.deepStrictEqual([c.notChecked, c.findings.map((f) => f.rule)], [false, ['fetch-timeout-covers-stream']]);
   });
-  it('functions nested deeper than the cap are "not checked", never a pass', () => {
+  it('functions nested 33 deep are "not checked", never a pass; 32 deep are judged', () => {
+    const nest = (d) => `async function h(u){ const r = await fetch(u);\n${'x(() => {\n'.repeat(d - 1)}${'});\n'.repeat(d - 1)} return new Response(await r.text(), { status: r.status }); }\n`;
+    assert.deepStrictEqual([scanProxyStream(nest(33), 'src/a.ts').notChecked, scanProxyStream(nest(32), 'src/a.ts').notChecked], [true, false]);
     assert.strictEqual(scanProxyStream(SHAPES.nestedArrows(2000), 'src/a.ts').notChecked, true);
   });
   it('8000 nested loops or functions fit in a 64 MB heap', () => {
@@ -444,4 +446,54 @@ describe('proxy-buffers-upstream-body: a for-loop body belongs to its function',
       await fires(`async function h(u) {\n  const r = await fetch(u);\n  ${loop} {\n    const b = await r.text();\n    return new Response(b, { status: r.status, headers: r.headers });\n  }\n}\n`, A);
     });
   }
+});
+
+// Review of 1416a774 (FAIL): four more shapes did super-linear work. A guard through a chain of declarations
+// re-evaluated every initializer per mention (3 KB, 27 s); each `.status(...)` beside many buffered values
+// compiled one regex per value (12 KB, 2.4 s, checked); `\b` before an identifier restarted inside
+// `a$a$...`; and nested loops each re-read their whole body for the reader-loop check.
+describe('proxy-stream rules: guard chains, buffered values, $ identifiers and nested loops are bounded', () => {
+  const { assertNotSuperlinear } = require('./helpers/bounded-work');
+  const { scanProxyStream } = require('../src/modules/resource-leak-proxy-stream');
+  const fn = (body) => `async function h(u, res){\n const r = await fetch(u);\n${body}\n}\n`;
+  const SHAPES = {
+    // Four declarations deep, each naming the one before `w` times: re-evaluating per mention is w^4.
+    declChain: (w) => {
+      let s = 'const a0 = r.ok;\n';
+      for (let d = 1; d <= 4; d += 1) s += `const a${d} = ${Array(w).fill(`a${d - 1}`).join(' && ')};\n`;
+      return fn(`${s}if (a4) { return new Response(await r.text(), { status: r.status }); }`);
+    },
+    bufsXstatus: (n) => fn(Array.from({ length: n }, (_, i) => `const b${i} = await r.text();`).join('\n') + '\n' + 'res.status(r.status);\n'.repeat(n)),
+    dollarIdent: (n) => fn(`x = ${'a$'.repeat(n)};\nreturn new Response(await r.text(), { status: r.status });`),
+    deepWhileReader: (n) => `async function h(u, out){\n const r = await fetch(u, { signal: AbortSignal.timeout(5) });\n const rd = r.body.getReader();\n${'while (a) {\n'.repeat(n)}${'}\n'.repeat(n)}}\n`,
+  };
+  const SIZES = { declChain: [4, 32], bufsXstatus: [100, 800], dollarIdent: [2000, 16000], deepWhileReader: [250, 2000] };
+  for (const [shape, mk] of Object.entries(SHAPES)) {
+    it(`${shape} grows linearly`, async () => {
+      await assertNotSuperlinear(assert, `proxy stream: ${shape}`, (n) => {
+        const src = mk(n);
+        return () => scanProxyStream(src, 'src/a.ts');
+      }, { sizes: SIZES[shape] });
+    });
+  }
+  it('CONTROL: each shape at the size the review measured is judged, with the findings it had', () => {
+    const run = (src) => { const o = scanProxyStream(src, 'src/a.ts'); return [o.notChecked, o.findings.map((f) => f.rule)]; };
+    let chain = 'const a0 = r.ok;\n';
+    for (let d = 1; d <= 4; d += 1) chain += `const a${d} = ${Array(100).fill(`a${d - 1}`).join(' && ')};\n`;
+    assert.deepStrictEqual(run(fn(`${chain}if (a4) { return new Response(await r.text(), { status: r.status }); }`)), [false, ['proxy-buffers-upstream-body']]);
+    assert.deepStrictEqual(run(SHAPES.bufsXstatus(250)), [false, []]);
+    assert.deepStrictEqual(run(SHAPES.dollarIdent(16000)), [false, ['proxy-buffers-upstream-body']]);
+    assert.deepStrictEqual(run(SHAPES.deepWhileReader(2000)), [false, []]);
+  });
+});
+
+describe('proxy-stream rules: a brace inside a header, and `$if`', () => {
+  for (const hdr of ['for (const { a } of xs)', 'for (const [a, b] of Object.entries({}))', 'if (ok(r, {}))']) {
+    it(`FIRES: buffered and forwarded inside \`${hdr} {\``, async () => {
+      await fires(`async function h(u) {\n  const r = await fetch(u);\n  ${hdr} {\n    const b = await r.text();\n    return new Response(b, { status: r.status, headers: r.headers });\n  }\n}\n`, A);
+    });
+  }
+  it('FIRES: `$if(...)` is a call, not a guard', async () => {
+    await fires(`async function h(u) {\n  const r = await fetch(u);\n  $if(r.ok) || log.throw();\n  const b = await r.text();\n  return new Response(b, { status: r.status });\n}\n`, A);
+  });
 });

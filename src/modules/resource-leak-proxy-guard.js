@@ -90,6 +90,10 @@ function streamTruth(src, env, depth = 0) {
 
 function evaluate(src, env, depth) {
   if (depth > MAX_DEPTH) return UNKNOWN;
+  if (env.budget) {
+    env.budget.n -= src.length + 16; // + 16: a call costs more than its characters (tokens, closures)
+    if (env.budget.n < 0) return UNKNOWN;
+  }
   const toks = tokenize(src);
   if (!toks || !toks.length) return UNKNOWN;
   let k = 0;
@@ -111,7 +115,7 @@ function evaluate(src, env, depth) {
     if (name === env.resp) return RESP;
     if (Object.prototype.hasOwnProperty.call(BUILTINS, name)) return { builtin: name };
     const init = env.decl(name);
-    return init === null ? UNKNOWN : evaluate(init, env, depth + 1);
+    return init === null ? UNKNOWN : declared(init, env, depth + 1);
   }
 
   function member(obj, prop) {
@@ -258,6 +262,19 @@ function evaluate(src, env, depth) {
     if (e instanceof GuardSyntax) return UNKNOWN;
     throw e;
   }
+}
+
+/**
+ * The value of a local's initializer at `depth`. With `env.memo`, each (initializer, depth) is evaluated once
+ * per guard environment: a chain of declarations that each name the one before many times was re-evaluated
+ * per mention, exponential in the chain (review of 1416a774: 3 KB took 27 s). Within one environment the
+ * value depends only on the text and the depth, so the memo gives the same answer.
+ */
+function declared(init, env, depth) {
+  if (!env.memo) return evaluate(init, env, depth);
+  const key = `${depth}\u0000${init}`;
+  if (!env.memo.has(key)) env.memo.set(key, evaluate(init, env, depth));
+  return env.memo.get(key);
 }
 
 class GuardSyntax extends Error {}
