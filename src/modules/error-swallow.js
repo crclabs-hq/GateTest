@@ -738,7 +738,7 @@ class ErrorSwallowModule extends BaseModule {
 
     // same-statement: `) ?? DEFAULT` / `) || fallback` right after the call
     // closes (any wrapping parens from `(await x.catch(...))` close first).
-    if (/^\s*\)*\s*(?:\?\?|\|\|)\s*(?:\S|$)/.test(rest)) {
+    if (/^\s*(?:\)\s*)*(?:\?\?|\|\|)\s*(?:\S|$)/.test(rest)) {
       return { guarded: true, shape: 'consumed-sentinel', context: 'the following `??`/`||`' };
     }
 
@@ -770,7 +770,7 @@ class ErrorSwallowModule extends BaseModule {
     // slot the caller reads, exactly like an assignment.
     // The array is found by bracket balance, not distance: an element can be
     // a 10-line query chain (Gluecron health-score.ts).
-    if (/^\)*\s*,?\s*$/.test(rest)) {
+    if (/^\)*\s*(?:,\s*)?$/.test(rest)) {
       const opener = this._enclosingArrayOpen(masked, lineIdx, before);
       if (opener && /\bPromise\.(?:all|allSettled)\s*\(\s*$/.test(opener.head)) {
         return { guarded: true, shape: 'consumed-sentinel', context: 'a `Promise.all` result', consumerLine: opener.line + 1 };
@@ -902,7 +902,7 @@ class ErrorSwallowModule extends BaseModule {
     const rest = mline.slice(match.index + match[0].length);
 
     // rethrow: statement ends here and the next code line throws.
-    if (/^\s*;?\s*$/.test(rest)) {
+    if (/^\s*(?:;\s*)?$/.test(rest)) {
       for (let k = lineIdx + 1; k < Math.min(masked.length, lineIdx + 4); k += 1) {
         const next = masked[k] || '';
         if (!next.trim()) continue;

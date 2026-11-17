@@ -74,8 +74,17 @@ describe('errorSwallow catch-noop: a sentinel returned to the caller (control pa
     });
   }
 
-  it('a long whitespace run after the catch is linear work (no ReDoS)', async () => {
-    const make = (n) => { const src = fn(`return (await res.json().catch(() => null))${' '.repeat(n)}`); return () => scan(src); };
-    await assertNotSuperlinear(assert, 'return tail whitespace', make, { sizes: [25000, 200000] });
-  });
+  // The tail is a non-space last character on purpose: trailing spaces are
+  // trimmed, so a whitespace-only tail never reaches the backtracking path.
+  const SHAPES = {
+    'return tail (cast regex)': (n) => `return (await res.json().catch(() => null))${' '.repeat(n)}x;`,
+    'bare statement tail (rethrow regex)': (n) => `p.catch(() => null)${' '.repeat(n)}x;`,
+    'Promise.all slot tail': (n) => `const [a] = await Promise.all([\n    p.catch(() => null))${' '.repeat(n)}x;`,
+  };
+  for (const [label, line] of Object.entries(SHAPES)) {
+    it(`linear work, no ReDoS: ${label}`, async () => {
+      const make = (n) => { const src = fn(line(n)); return () => scan(src); };
+      await assertNotSuperlinear(assert, label, make, { sizes: [12500, 100000] });
+    });
+  }
 });
