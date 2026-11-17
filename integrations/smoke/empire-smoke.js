@@ -98,6 +98,12 @@ const DEFAULT_URLS = {
   gluecronStatus: 'https://gluecron.com/api/platform-status',
   // Never a literal — the domain lives in exactly one place (Bible: THE DOMAIN).
   gatetestStatus: siteUrl('/api/platform-status'),
+  /**
+   * The platform's public status view, read only when its platform-status
+   * says healthy:false, to tell "unverified" from "broken"
+   * (see probePlatformStatus's `causesUrl`).
+   */
+  platformCauses: platform.platformStatusUrl().replace(/\/api\/platform-status$/, '/api/health/status'),
   certHost: platform.PLATFORM_HOST,
   certPort: 443,
 };
@@ -274,6 +280,50 @@ async function probeGluecronApex(fetchFn, resolveFn, url) {
 }
 
 /**
+ * Read a platform's public status view (Tallrig's /api/health/status:
+ * `{overall, checks, cause: [{name, status, summary}]}`) and return the names
+ * of its causes when EVERY cause is `status: "unknown"` ("state unverified":
+ * nothing was observed, nothing was observed broken). Anything else returns
+ * null and the caller keeps its red: a degraded or down cause, an empty or
+ * missing cause list, a non-200, unparseable JSON or a network error.
+ *
+ * Why (2026-11-17): Tallrig's platform-status sets healthy only when its
+ * rollup is "ok", and its rollup turns any "unknown" service into
+ * "degraded". With no STRIPE_SECRET_KEY set (pre-launch, owner-gated env),
+ * stripe is "unknown", so tallrig.com said healthy:false while every check
+ * it ran passed, and Estate Probe went red on 39 of its 40 schedule runs in
+ * the 24 h to 2026-11-17 00:00Z. A red nobody can act on trains people to
+ * ignore the job (see the CLI note below); an unverified state is yellow,
+ * printed with its cause, and anything observed broken stays red.
+ */
+const CAUSES_MAX_AGE_MS = 3 * 60 * 1000;
+
+async function onlyUnverifiedCauses(fetchFn, url) {
+  let res;
+  try {
+    res = await fetchFn(url, { method: 'GET' });
+  } catch {
+    return null;
+  }
+  if (!res || res.status !== 200 || typeof res.json !== 'function') return null;
+  let body;
+  try {
+    body = await res.json();
+  } catch {
+    return null;
+  }
+  // A frozen monitor is not a verdict: platform-status also goes false when
+  // the snapshot is older than 3 minutes (Tallrig SNAPSHOT_MAX_AGE_MS), and
+  // the stale snapshot's causes say nothing about now. Same window here.
+  const age = Date.now() - Date.parse(body && body.timestamp);
+  if (!Number.isFinite(age) || Math.abs(age) > CAUSES_MAX_AGE_MS) return null;
+  const causes = body && Array.isArray(body.cause) ? body.cause : [];
+  if (causes.length === 0) return null;
+  if (!causes.every((c) => c && c.status === 'unknown' && typeof c.name === 'string')) return null;
+  return causes.map((c) => c.name);
+}
+
+/**
  * Probe: the shared /api/platform-status contract (docs/PLATFORM_STATUS.md).
  *
  * `requireCommit` additionally asserts the build identifies itself. A
@@ -281,7 +331,7 @@ async function probeGluecronApex(fetchFn, resolveFn, url) {
  * silently running something nobody can name — and a green homepage hides it
  * completely. Only asked of products known to populate the field.
  */
-async function probePlatformStatus(fetchFn, url, { requireCommit = false } = {}) {
+async function probePlatformStatus(fetchFn, url, { requireCommit = false, causesUrl = null } = {}) {
   const res = await fetchFn(url, { method: 'GET' });
   if (!res || res.status !== 200) {
     return { status: 'fail', detail: `expected 200, got ${res && res.status}` };
@@ -301,7 +351,14 @@ async function probePlatformStatus(fetchFn, url, { requireCommit = false } = {})
   const usesOverall = typeof payload.healthy !== 'boolean' && typeof payload.overall === 'string';
   const healthy = usesOverall ? payload.overall === 'ok' : payload.healthy;
   if (healthy !== true) {
-    return { status: 'fail', detail: usesOverall ? `overall=${payload.overall}` : `healthy=${payload.healthy}` };
+    const detail = usesOverall ? `overall=${payload.overall}` : `healthy=${payload.healthy}`;
+    if (causesUrl) {
+      const unverified = await onlyUnverifiedCauses(fetchFn, causesUrl);
+      if (unverified) {
+        return { status: 'warn', detail: `${detail}, but nothing observed broken: unverified ${unverified.join(', ')}` };
+      }
+    }
+    return { status: 'fail', detail };
   }
   if (requireCommit) {
     const commit = String(payload.commit || '').trim();
@@ -412,7 +469,7 @@ async function runEmpireSmoke(opts = {}) {
   const probes = await Promise.all([
     runProbe('platform-home', () => probePlatformHome(fetchFn, urls.platformHome, urls.platformKeyword), timeoutMs, slowMs),
     runProbe('platform-api-health', () => probeApiHealth(fetchFn, urls.platformApiHealth), timeoutMs, slowMs),
-    runProbe('platform-status', () => probePlatformStatus(fetchFn, urls.platformStatus, { requireCommit: true }), timeoutMs, slowMs),
+    runProbe('platform-status', () => probePlatformStatus(fetchFn, urls.platformStatus, { requireCommit: true, causesUrl: urls.platformCauses }), timeoutMs, slowMs),
     runProbe('gluecron-apex', () => probeGluecronApex(fetchFn, resolveFn, urls.gluecronApex), timeoutMs, slowMs),
     runProbe('gluecron-status', () => probePlatformStatus(fetchFn, urls.gluecronStatus), timeoutMs, slowMs),
     runProbe('gatetest-status', () => probePlatformStatus(fetchFn, urls.gatetestStatus, { requireCommit: true }), timeoutMs, slowMs),

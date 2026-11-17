@@ -27,7 +27,7 @@
 .gt-selftest-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .gt-selftest-acts .gt-admin-btn { min-height: 32px; }
 .gt-health-ready { margin: 0 0 10px; font-size: 13px; line-height: 18px; }
-.gt-health-meta { margin: 10px 0 0; font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-3); }
+.gt-health-meta { margin: 10px 0 0; font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-2); }
 .gt-selftest .gt-loading { margin: 0 0 10px; }
 .gt-selftest .gt-fail { margin-bottom: 12px; }
 .gt-selftest > .gt-panel-b > .gt-cannot { margin: 0 0 12px; }
@@ -66,9 +66,9 @@ button.gt-check-h:focus-visible { outline-offset: -2px; } /* the ring itself is 
   font: 400 12px/16px var(--gt-admin-mono);
   color: var(--gt-admin-ink-2);
 }
-.gt-check-t { margin-left: auto; font: 400 12px/18px var(--gt-admin-mono); font-variant-numeric: tabular-nums; color: var(--gt-admin-ink-3); }
+.gt-check-t { margin-left: auto; font: 400 12px/18px var(--gt-admin-mono); font-variant-numeric: tabular-nums; color: var(--gt-admin-ink-2); }
 .gt-check-b { padding: 0 10px 12px 10px; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
-.gt-check-b h3 { margin: 8px 0 2px; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--gt-admin-ink-3); }
+.gt-check-b h3 { margin: 8px 0 2px; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--gt-admin-ink-2); }
 .gt-check-b p { margin: 0; color: var(--gt-admin-ink-1); }
 .gt-check-b p.gt-mono { font-size: 12px; white-space: pre-wrap; }
 .gt-check-b .gt-copy-btn { margin-top: 6px; margin-left: -4px; }

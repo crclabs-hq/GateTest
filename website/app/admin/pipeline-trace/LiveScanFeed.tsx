@@ -38,7 +38,7 @@ async function probeStream(): Promise<{ status: number; ok: boolean } | null> {
 }
 
 const STATUS_COLOR: Record<string, string> = {
-  completed: "text-emerald-400",
+  completed: "text-[var(--gt-admin-sky)]",
   failed: "text-red-400",
   running: "text-yellow-300",
   pending: "text-gray-500",
@@ -169,7 +169,7 @@ export function LiveScanFeed() {
           <span
             aria-hidden="true"
             className={`w-2 h-2 rounded-full shrink-0 ${
-              connected ? "bg-emerald-400 animate-pulse" : "bg-gray-600"
+              connected ? "bg-[image:var(--gt-admin-orb)] animate-pulse" : "bg-gray-600"
             }`}
           />
           <span className="text-xs font-bold text-gray-200 uppercase tracking-wider">

@@ -17,8 +17,8 @@
 }
 .gt-ov-sec-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-bottom: 8px; }
 .gt-ov-sec-h h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; }
-.gt-ov-hint { margin-left: auto; font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-3); }
-.gt-ov-def { margin: 8px 0 0; font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-3); }
+.gt-ov-hint { margin-left: auto; font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-2); }
+.gt-ov-def { margin: 8px 0 0; font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-2); }
 
 .gt-ov-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
 
@@ -28,7 +28,7 @@
 .gt-ov-fig:hover .gt-ov-mid { text-decoration: underline; text-underline-offset: 3px; }
 .gt-ov-big { font-size: 24px; line-height: 32px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .gt-ov-mid { font-size: 20px; line-height: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.gt-ov-cap { font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-3); }
+.gt-ov-cap { font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-2); }
 
 .gt-ov a:not(.gt-admin-btn):not(.gt-stat):not(.gt-ov-fig) { color: var(--gt-admin-ink-1); text-decoration: underline; text-underline-offset: 2px; }
 .gt-ov-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }

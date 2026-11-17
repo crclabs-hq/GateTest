@@ -32,41 +32,18 @@ const { withPaidRun } = require("../../lib/server-spend-guard") as {
 import { getDb } from "../../lib/db";
 
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
-const STRIPE_WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET || "";
-
-function verifyStripeSignature(payload: string, sigHeader: string): boolean {
-  // FAIL CLOSED — if the webhook secret is missing from env, refuse the
-  // event. Accepting unverified Stripe events = attacker can forge payment
-  // captures. Bible Forbidden #15 + security-audit 2026-04-18.
-  if (!STRIPE_WEBHOOK_SECRET) return false;
-  if (!sigHeader) return false;
-
-  const parts = sigHeader.split(",").reduce(
-    (acc, part) => {
-      const [key, val] = part.split("=");
-      if (key === "t") acc.timestamp = val;
-      if (key === "v1") acc.signatures.push(val);
-      return acc;
-    },
-    { timestamp: "", signatures: [] as string[] }
-  );
-
-  if (parts.signatures.length === 0) return false;
-
-  const signedPayload = `${parts.timestamp}.${payload}`;
-  const expected = crypto
-    .createHmac("sha256", STRIPE_WEBHOOK_SECRET)
-    .update(signedPayload)
-    .digest("hex");
-
-  return parts.signatures.some((sig) => {
-    try {
-      return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig));
-    } catch {
-      return false;
-    }
-  });
-}
+// Signature check: the one home is lib/stripe-signature.js (timestamp tolerance, rotation, fail closed).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { verifyStripeSignature } = require("@/app/lib/stripe-signature") as {
+  verifyStripeSignature: (payload: string, header: string, secrets: string) => { ok: boolean; reason?: string };
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const eventLedger = require("@/app/lib/stripe-event-ledger") as {
+  claimEvent: (sql: unknown, e: { eventId: string; type: string }) => Promise<"claimed" | "duplicate" | "in_progress">;
+  finishEvent: (sql: unknown, eventId: string, ok: boolean) => Promise<void>;
+  recordLifecycle: (sql: unknown, e: { subscriptionId: string; status: string; at: number }) => Promise<boolean>;
+  lifecycleOf: (sql: unknown, subscriptionId: string) => Promise<{ status: string; lastEventAt: number } | null>;
+};
 
 function stripeApi(
   method: string,
@@ -123,22 +100,112 @@ function deriveJobId(sessionId: string): string {
     .slice(0, 32);
 }
 
+type StripeEvent = {
+  id?: string;
+  type?: string;
+  created?: number;
+  data?: { object?: Record<string, unknown> };
+};
+
 export async function POST(req: NextRequest) {
   try {
   const body = await req.text();
   const sig = req.headers.get("stripe-signature") || "";
 
-  if (!verifyStripeSignature(body, sig)) {
+  const verdict = verifyStripeSignature(body, sig, process.env.STRIPE_WEBHOOK_SECRET || "");
+  if (!verdict.ok) {
     return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
   }
 
-  let event: { id?: string; type?: string; data?: { object?: Record<string, unknown> } };
+  let event: StripeEvent;
   try {
     event = JSON.parse(body);
   } catch {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 
+  // Process each Stripe event id at most once (migration 0004). A signed event with no id
+  // cannot come from Stripe; it is processed without the ledger rather than refused.
+  const eventId = typeof event.id === "string" ? event.id : "";
+  if (!eventId) {
+    console.warn("[GateTest] stripe webhook: signed event has no id, processing without the idempotency ledger", { type: event.type });
+    return processEvent(event);
+  }
+  try {
+    const claim = await eventLedger.claimEvent(getDb(), { eventId, type: event.type || "unknown" });
+    if (claim === "duplicate") return NextResponse.json({ received: true, duplicate: true });
+    if (claim === "in_progress") return NextResponse.json({ error: "event_in_progress" }, { status: 409 });
+  } catch (err) {
+    return ledgerFailure(err);
+  }
+  let res: Response | NextResponse;
+  try {
+    res = await processEvent(event);
+  } catch (err) {
+    await settle(eventId, false);
+    throw err;
+  }
+  await settle(eventId, res.status < 400);
+  return res;
+  } catch (err) {
+    if (err && (err as { code?: string }).code === "schema_not_checked") return ledgerFailure(err);
+    console.error("[GateTest] Stripe webhook handler crashed:", err);
+    return NextResponse.json({ error: "Internal error" }, { status: 500 });
+  }
+}
+
+/** The ledger cannot be read: answer 503 so Stripe retries rather than double-running or dropping the event. */
+function ledgerFailure(err: unknown) {
+  console.error("[GateTest] stripe event ledger unavailable (not checked)", {
+    error: err instanceof Error ? err.message : "unknown",
+  });
+  return NextResponse.json({ error: "event_ledger_unavailable", state: "not_checked" }, { status: 503 });
+}
+
+async function settle(eventId: string, ok: boolean) {
+  try {
+    await eventLedger.finishEvent(getDb(), eventId, ok);
+  } catch (err) { // error-ok — effects are idempotent, so a retry after a missed mark is safe; the log is what shows it
+    console.error("[GateTest] could not record stripe event outcome", {
+      eventPrefix: eventId.slice(0, 12) + "...",
+      ok,
+      error: err instanceof Error ? err.message : "unknown",
+    });
+  }
+}
+
+type StatusSetter = (sql: unknown, subscriptionId: string, status: string) => Promise<unknown>;
+
+/**
+ * After a completion's store write: true when the subscription is cancelled and the caller must
+ * deliver nothing. The write itself returns 'canceled' for any cancellation committed before it
+ * ran. A cancellation committed while it ran recorded its lifecycle row first and then updated a
+ * store row that was not there yet; this re-read, after our row is committed, sees that lifecycle
+ * row, so between the two statements every interleaving ends cancelled.
+ */
+async function supersededAfterWrite(
+  row: { status?: string } | null,
+  subscriptionId: string,
+  completedAt: number,
+  setStatus: StatusSetter,
+): Promise<boolean> {
+  let cancelled = Boolean(row && row.status === "canceled");
+  if (!cancelled) {
+    const known = await eventLedger.lifecycleOf(getDb(), subscriptionId);
+    if (known && known.status === "canceled" && known.lastEventAt >= completedAt) {
+      await setStatus(getDb(), subscriptionId, "canceled");
+      cancelled = true;
+    }
+  }
+  if (cancelled) {
+    console.warn("[GateTest] checkout.session.completed superseded by a cancellation; nothing delivered", {
+      subPrefix: subscriptionId.slice(0, 12) + "...",
+    });
+  }
+  return cancelled;
+}
+
+async function processEvent(event: StripeEvent) {
   // Subscription lifecycle — keep local records in sync for both the
   // Continuous ($49/mo, repo-based) and MCP ($29/mo, key-based) tiers.
   // We try both stores; whichever has the matching sub ID updates its row.
@@ -159,8 +226,18 @@ export async function POST(req: NextRequest) {
         ? "past_due"
         : "canceled";
     if (subId) {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { getDb } = require("@/app/lib/db");
+      // Lifecycle ordering: an event older than the newest one recorded for this
+      // subscription is acknowledged and ignored, so a delayed `updated` can never undo
+      // a `deleted`. A ledger failure throws to the caller (503 / 500, Stripe retries).
+      const eventAt = typeof event.created === "number" ? event.created : Math.floor(Date.now() / 1000);
+      const fresh = await eventLedger.recordLifecycle(getDb(), { subscriptionId: subId, status, at: eventAt });
+      if (!fresh) {
+        console.warn("[GateTest] stale subscription lifecycle event ignored", {
+          type: event.type,
+          subPrefix: subId.slice(0, 12) + "...",
+        });
+        return NextResponse.json({ received: true, note: "stale_lifecycle_event" });
+      }
       // Continuous store
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -204,7 +281,13 @@ export async function POST(req: NextRequest) {
     event.type === "checkout.session.async_payment_succeeded" ||
     event.type === "checkout.session.async_payment_failed";
   if (event.type !== "checkout.session.completed" && !isAsyncResult) {
-    return NextResponse.json({ received: true });
+    // Acknowledged (a 5xx would make Stripe retry something we do not act on) but never silent:
+    // the type is logged so a money event that arrives unhandled is visible in the box logs.
+    console.warn("[GateTest] stripe webhook: unhandled event type acknowledged, no action taken", {
+      type: event.type || "unknown",
+      eventPrefix: typeof event.id === "string" ? event.id.slice(0, 12) + "..." : null,
+    });
+    return NextResponse.json({ received: true, handled: false });
   }
 
   const session = (event.data?.object || {}) as Record<string, unknown>;
@@ -236,6 +319,27 @@ export async function POST(req: NextRequest) {
         : null;
     const subTier = sessionMetadata.tier || "";
 
+    // A completion must not move a subscription backwards. If a lifecycle event at or after
+    // this completion already cancelled it, this one is late or replayed: ignore it. Otherwise
+    // activate with the newest known state (e.g. past_due), not blindly 'active'.
+    // This read only picks the status and the early answer. The guarantee is the store write
+    // itself: it consults stripe_subscription_lifecycle in the same statement and returns
+    // 'canceled' when a cancellation landed after this read (supersededAfterWrite below).
+    let activationStatus = "active";
+    const completedAt = typeof event.created === "number" ? event.created : Math.floor(Date.now() / 1000);
+    if (subscriptionId) {
+      const known = await eventLedger.lifecycleOf(getDb(), subscriptionId);
+      if (known && known.lastEventAt >= completedAt) {
+        if (known.status === "canceled") {
+          console.warn("[GateTest] late checkout.session.completed for a cancelled subscription ignored", {
+            subPrefix: subscriptionId.slice(0, 12) + "...",
+          });
+          return NextResponse.json({ received: true, note: "superseded_by_cancellation" });
+        }
+        activationStatus = known.status;
+      }
+    }
+
     // ── No-Slop Gate (monthly per org, key-based; ADR-011) ──────────────────
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { fulfilNoSlopCheckout, isNoSlopSession } = require("@/app/lib/no-slop-gate-fulfilment");
@@ -253,18 +357,27 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ received: true, note: "missing_subscription_id" });
       }
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { generateApiKey, upsertMcpSubscription } = require("@/app/lib/mcp-subscription-store");
+      const { generateApiKey, upsertMcpSubscription, setMcpSubscriptionStatus } = require("@/app/lib/mcp-subscription-store");
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { getDb: getMcpDb } = require("@/app/lib/db");
       const apiKey = generateApiKey();
+      let storedKey = "";
       try {
-        await upsertMcpSubscription(getMcpDb(), {
+        const row = await upsertMcpSubscription(getMcpDb(), {
           stripeSubscriptionId: subscriptionId,
           stripeCustomerId: customerId,
           apiKey,
-          status: "active",
+          status: activationStatus,
           customerEmail: subCustomerEmail,
+          notCancelledSince: completedAt,
         });
+        if (await supersededAfterWrite(row, subscriptionId, completedAt, setMcpSubscriptionStatus)) {
+          return NextResponse.json({ received: true, note: "superseded_by_cancellation" });
+        }
+        // The key to deliver is the STORED one: on a retry the row already exists and keeps
+        // its original key, so the freshly generated one above is discarded.
+        storedKey = row && typeof row.api_key === "string" ? row.api_key : "";
+        if (!storedKey) throw new Error("upsert returned no api_key");
       } catch (err) {
         console.error("[GateTest] MCP subscription record write failed", {
           subPrefix: subscriptionId.slice(0, 12) + "...",
@@ -283,7 +396,7 @@ export async function POST(req: NextRequest) {
         const { sendApiKeyEmail } = require("@/app/lib/digest-mailer");
         const emailResult: { ok: boolean; error?: string } = await sendApiKeyEmail({
           to: subCustomerEmail,
-          apiKey,
+          apiKey: storedKey,
         });
         if (!emailResult.ok) {
           console.error("[mcp-key-email] delivery failed — not acking so Stripe retries:", {
@@ -314,16 +427,20 @@ export async function POST(req: NextRequest) {
     }
     try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { upsertSubscription } = require("@/app/lib/continuous-subscription-store");
+      const { upsertSubscription, setSubscriptionStatus } = require("@/app/lib/continuous-subscription-store");
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { getDb } = require("@/app/lib/db");
-      await upsertSubscription(getDb(), {
+      const row = await upsertSubscription(getDb(), {
         stripeSubscriptionId: subscriptionId,
         stripeCustomerId: customerId,
         repoUrl: subRepoUrl,
-        status: "active",
+        status: activationStatus,
         customerEmail: subCustomerEmail,
+        notCancelledSince: completedAt,
       });
+      if (await supersededAfterWrite(row, subscriptionId, completedAt, setSubscriptionStatus)) {
+        return NextResponse.json({ received: true, note: "superseded_by_cancellation" });
+      }
     } catch (err) {
       console.error("[GateTest] subscription record write failed", {
         subPrefix: subscriptionId.slice(0, 12) + "...",
@@ -480,8 +597,4 @@ export async function POST(req: NextRequest) {
   });
 
   return NextResponse.json({ received: true, jobId, scanId });
-  } catch (err) {
-    console.error("[GateTest] Stripe webhook handler crashed:", err);
-    return NextResponse.json({ error: "Internal error" }, { status: 500 });
-  }
 }
