@@ -61,13 +61,29 @@ function callHead(header, names, allowed) {
   return /^\s*\(/.test(header.slice(pos)) ? header.slice(pos) : null;
 }
 
+const CONST_WORDS_OK = new Set(['true', 'false', 'null', 'undefined', 'NaN', 'Infinity', 'typeof', 'void']);
+/** Is `name` bound anywhere in the file to a literal or an expression of literals only (so an `if (name)` is decided before it runs)? */
+function literalBound(lines, name) {
+  const re = new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}\\s*=(?!=)\\s*([^;\\n]*)`, 'g');
+  for (const m of lines.join('\n').matchAll(re)) {
+    const rhs = m[1].trim();
+    if (!rhs || /^[{[]/.test(rhs)) return true;
+    const ids = rhs.replace(/(['"`]).*?\1/g, '0').match(/[A-Za-z_$][\w$]*/g) || [];
+    if (ids.every((w) => CONST_WORDS_OK.has(w))) return true;
+  }
+  return false;
+}
+
 /** What a block opened by `header` is, for the proof: describe, test, loop, foreach, if, func (with its name) or unknown. */
-function classify(header) {
+function classify(header, lines = []) {
   const h = header.replace(/\s+/g, ' ').trim();
   const optionOff = /\b(?:skip|todo|fixme)\s*:/.test(h);
   // A hook runs with its tests: a setup assertion moved into one is still checked.
-  const test = callHead(h, 'it|test', TEST_MODS) ?? callHead(h, 'before|after|beforeEach|afterEach|beforeAll|afterAll', new Set());
+  const test = callHead(h, 'it|test', TEST_MODS);
   if (test !== null) return !optionOff && CALLBACK_END_RE.test(h) ? { kind: 'test' } : { kind: 'unknown' };
+  // A hook runs only with the tests of its describe (`hookLive` asks whether it has a live one).
+  const hook = callHead(h, 'before|after|beforeEach|afterEach|beforeAll|afterAll', new Set());
+  if (hook !== null) return CALLBACK_END_RE.test(h) ? { kind: 'test', hook: true } : { kind: 'unknown' };
   const desc = callHead(h, 'describe|suite|context', DESCRIBE_MODS);
   if (desc !== null) return !optionOff && CALLBACK_END_RE.test(h) ? { kind: 'describe' } : { kind: 'unknown' };
   for (const re of FN_HEADER_RES) {
@@ -80,7 +96,8 @@ function classify(header) {
     return dead ? { kind: 'unknown' } : { kind: 'loop' };
   }
   const cond = /^if\s*\(\s*([^()]*?)\s*\)$/.exec(h);
-  if (cond && PLAIN_COND_RE.test(cond[1]) && !CONSTANT_WORDS.has(cond[1].split(/\s*\.\s*/)[0])) return { kind: 'if' };
+  const root = cond && cond[1].split(/\s*\.\s*/)[0];
+  if (cond && PLAIN_COND_RE.test(cond[1]) && !CONSTANT_WORDS.has(root) && !literalBound(lines, root)) return { kind: 'if' };
   return { kind: 'unknown' };
 }
 
@@ -186,7 +203,16 @@ function createLive(prepared, readHead) {
     }
     const keep = [];
     p.sign.forEach((sg, i) => { if (sg !== '-') keep.push(i); });
-    return { masked: keep.map((i) => p.code[i]), idx: keep.indexOf(at), full: false, lineNo: (k) => p.line(keep[k]) };
+    // Without the file the openers above the hunk are unseen. `top` says the hunk starts at line 1, so nothing is above it; otherwise
+    // frameProof / provenPy accept only a block whose opener stands at column 0 in the hunk (nothing can enclose it).
+    return {
+      masked: keep.map((i) => p.code[i]),
+      raw: keep.map((i) => p.raw[i]),
+      idx: keep.indexOf(at),
+      full: false,
+      top: keep.length > 0 && p.line(keep[0]) === 1,
+      lineNo: (k) => p.line(keep[k]),
+    };
   };
   const carried = (p, v, k) => {
     const line = v.lineNo(k);
@@ -197,18 +223,45 @@ function createLive(prepared, readHead) {
   const frameProof = (p, v, idx, depth) => {
     const { stack, underflow } = scanFrames(v.masked, idx);
     if (underflow) return null;
+    // From the hunk alone, the outermost block opener must stand at column 0: anything indented may sit under a skipped describe above.
+    if (!v.full && !v.top && (stack.length < 2 || !/^\S/.test(v.raw[stack[1].line] || ' '))) return null;
     let s = 1;
-    while (s < stack.length && classify(stack[s].header).kind === 'describe') s += 1;
+    while (s < stack.length && classify(stack[s].header, v.masked).kind === 'describe') s += 1;
     if (s >= stack.length) return null;
-    const first = classify(stack[s].header);
+    const first = classify(stack[s].header, v.masked);
     if (first.kind !== 'test' && first.kind !== 'func') return null;
+    if (first.kind === 'test' && first.hook && !hookLive(v, stack, s)) return null;
     for (let f = s; f < stack.length; f += 1) {
-      const c = classify(stack[f].header);
+      const c = classify(stack[f].header, v.masked);
       if (!['test', 'loop', 'foreach', 'if', 'func'].includes(c.kind) || (c.kind === 'test' && f !== s)) return null;
       if (c.kind === 'func' && !(depth > 0 && calledLive(p, v, c.name, stack[f], depth - 1))) return null;
       if (stack[f].done.some((st) => JS_DEAD_RE.test(st))) return null;
     }
     return { stack, s };
+  };
+  // A hook is live only when the describe around it holds a live (not skipped, not empty) test.
+  const hookLive = (v, stack, s) => {
+    const from = s > 1 ? stack[s - 1].line : 0;
+    const to = v.full ? closeLine(v.masked, Math.max(from, 0)) : v.masked.length - 1;
+    for (let k = from + 1; k <= to && k < v.masked.length; k += 1) {
+      if (!/(?<![\w$.])(?:it|test)\b/.test(v.masked[k])) continue;
+      const inner = scanFrames(v.masked, k + 1).stack;
+      const last = inner[inner.length - 1];
+      const kinds = inner.slice(1, -1).map((fr) => classify(fr.header, v.masked).kind);
+      const c = classify(last.header, v.masked);
+      if (c.kind === 'test' && !c.hook && kinds.every((x) => x === 'describe')) return true;
+    }
+    return false;
+  };
+  // Is the helper's name rebound (a same-name const, parameter, assignment) in the body that calls it? Its own declaration is not.
+  const shadowed = (v, proof, name, idx) => {
+    const from = proof.stack[proof.s].line;
+    const to = v.full ? closeLine(v.masked, from) : v.masked.length - 1;
+    const ownDecl = (line) => FN_HEADER_RES.some((re) => (re.exec(line.trim().replace(/\s*\{$/, '')) || [])[1] === name);
+    for (let j = from; j <= Math.min(to, v.masked.length - 1); j += 1) {
+      if (j !== idx && bindsName(v.masked[j], name) && !ownDecl(v.masked[j])) return true;
+    }
+    return false;
   };
   const calledLive = (p, v, name, frame, depth) => {
     const re = new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}\\s*\\(`, 'g');
@@ -217,7 +270,9 @@ function createLive(prepared, readHead) {
       if (k >= frame.line && k <= close) continue;
       for (const m of v.masked[k].matchAll(re)) {
         if (/\bfunction\s*\*?\s*$/.test(v.masked[k].slice(0, m.index))) continue;
-        if (frameProof(p, { ...v, masked: v.masked.map((l, j) => (j === k ? l.slice(0, m.index) : l)) }, k + 1, depth)) return true;
+        const site = { ...v, masked: v.masked.map((l, j) => (j === k ? l.slice(0, m.index) : l)) };
+        const proof = frameProof(p, site, k + 1, depth);
+        if (proof && !shadowed(site, proof, name, k)) return true;
       }
     }
     return false;
@@ -256,6 +311,8 @@ function createLive(prepared, readHead) {
       cur = ind(k);
     }
     if (cur > 0 || !chain.length) return false;
+    // From the hunk alone, a decorator above the outermost line would be unseen.
+    if (!v.full && !v.top && chain[0] === 0) return false;
     const heads = chain.map((k) => L[k].trim());
     const defAt = heads.findIndex((h) => /^(?:async\s+)?def\s+/.test(h));
     if (defAt < 0 || !/^(?:async\s+)?def\s+test_\w*\s*\(/.test(heads[defAt])) return false;
@@ -278,7 +335,18 @@ function createLive(prepared, readHead) {
     }
     return true;
   };
+  // A call to a helper this change adds: it counts only from a position proven live, and where nothing in the body rebinds the name.
+  const proveCall = (p, k, name) => {
+    if (p.lang !== 'js' && p.lang !== 'py') return null;
+    if (p.lang === 'py') return provenPy(p, k);
+    const v = viewOf(p, k);
+    if (v.idx < 0) return false;
+    const proof = frameProof(p, v, v.idx, 2);
+    if (!proof) return false;
+    return !shadowed(v, proof, name, v.idx);
+  };
   return {
+    proveCall,
     prove(p, at, shape) {
       if (p.lang === 'js') return Boolean(shape) && provenJs(p, at, shape);
       if (p.lang === 'py') return provenPy(p, at);

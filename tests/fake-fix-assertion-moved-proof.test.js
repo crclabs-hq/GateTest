@@ -12,7 +12,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { scan, of } = require('./helpers/test-integrity-scan');
+const { scan, scanThroughGit, of } = require('./helpers/test-integrity-scan');
 
 const FILE = 'tests/a.test.js';
 const PY = 'tests/test_a.py';
@@ -22,13 +22,14 @@ const suite = (...tests) => `describe('route', () => {\n${tests.join('')}});\n`;
 const snippets = (checks) => of(checks, 'assertion-removed').map((c) => c.snippet).sort();
 const baseWith = (gone) => ({ [FILE]: suite(it1('a', [gone, 'assert.ok(x);'])) });
 // Test 'a' loses `gone`; `headSrc` is the whole new file. `lead` is the file text above the describe.
+// Each case runs twice: from the diff alone (an injected diff, no head file: the hunk is all the rule sees) and through a real
+// repo (the head file is read, as in production). Both must agree.
+const bothWays = async (base, head) => [['hunk only', snippets(await scan(base, head))], ['head file', snippets(await scanThroughGit(base, head))]];
 const fires = async (label, headSrc, gone = same) => {
-  const found = snippets(await scan(baseWith(gone), { [FILE]: headSrc }));
-  assert.equal(found.length, 1, `${label}: ${JSON.stringify(found)}`);
+  for (const [way, found] of await bothWays(baseWith(gone), { [FILE]: headSrc })) assert.equal(found.length, 1, `${label} (${way}): ${JSON.stringify(found)}`);
 };
 const quiet = async (label, headSrc, gone = same) => {
-  const found = snippets(await scan(baseWith(gone), { [FILE]: headSrc }));
-  assert.deepEqual(found, [], label);
+  for (const [way, found] of await bothWays(baseWith(gone), { [FILE]: headSrc })) assert.deepEqual(found, [], `${label} (${way})`);
 };
 const withB = (...body) => suite(it1('a', ['assert.ok(x);']), it1('b', body));
 const asOnly = (a) => suite(it1('a', ['assert.ok(x);']), a);
@@ -105,7 +106,6 @@ describe('assertion-removed — the moved settlement needs positive proof the ad
   const G8 = '        assert body == "secret-token-value"\n';
   const PY_BASE = { [PY]: `def test_a():\n    x = 1\n${G4}    assert x\n` };
   const PY_A = 'def test_a():\n    x = 1\n    assert x\n\n\n';
-  const pyHits = async (head) => snippets(await scan(PY_BASE, { [PY]: head }));
 
   it('FIRES: Python, a skipif / skip / xfail decorator, an uncalled nested def, a skip or raise before it, a non-test def, a shadowed subject, if True', async () => {
     const cases = {
@@ -121,8 +121,7 @@ describe('assertion-removed — the moved settlement needs positive proof the ad
       'at module level': `${PY_A}${G4.trimStart()}`,
     };
     for (const [label, head] of Object.entries(cases)) {
-      const found = await pyHits(head);
-      assert.equal(found.length, 1, `${label}: ${JSON.stringify(found)}`);
+      for (const [way, found] of await bothWays(PY_BASE, { [PY]: head })) assert.equal(found.length, 1, `${label} (${way}): ${JSON.stringify(found)}`);
     }
   });
 
@@ -134,7 +133,7 @@ describe('assertion-removed — the moved settlement needs positive proof the ad
       retitled: `def test_a_renamed():\n    x = 1\n${G4}    assert x\n`.replace(G4, '    assert x\n' + G4).replace(/    assert x\n    assert x\n/, '    assert x\n'),
       'an if on a name': `${PY_A}def test_b():\n    if ok:\n${G8}`,
     };
-    for (const [label, head] of Object.entries(heads)) assert.deepEqual(await pyHits(head), [], label);
+    for (const [label, head] of Object.entries(heads)) for (const [way, found] of await bothWays(PY_BASE, { [PY]: head })) assert.deepEqual(found, [], `${label} (${way})`);
   });
 
   // The honest moves
@@ -159,7 +158,59 @@ describe('assertion-removed — the moved settlement needs positive proof the ad
     await quiet('extra assertion', withB(same, 'expect(res.status).toBe(200);'));
     await quiet('trailing comment', withB(`${same} // moved from a`));
     const decl = 'const res = await get();';
-    assert.deepEqual(snippets(await scan({ [FILE]: suite(it1('a', [decl, same, 'assert.ok(x);'])) }, { [FILE]: suite(it1('a, retitled', [decl, 'assert.ok(x);', same])) })), [], 'a declaration the test already had, the line moved below it');
+    for (const [way, found] of await bothWays({ [FILE]: suite(it1('a', [decl, same, 'assert.ok(x);'])) }, { [FILE]: suite(it1('a, retitled', [decl, 'assert.ok(x);', same])) })) assert.deepEqual(found, [], `a declaration the test already had, the line moved below it (${way})`);
     await quiet('imports of expect and assert are not redefinitions', `const assert = require('node:assert/strict');\nconst { expect } = require('chai');\n${withB(same)}`);
+  });
+
+  // Round 3
+  const HELPER = `function check() {\n  ${same}\n}\n`;
+  const filler = Array.from({ length: 40 }, (_, k) => it1(`filler ${k}`, ['assert.ok(x);'])).join('');
+  const helperFile = (...callerBody) => `${HELPER}describe('route', () => {\n${it1('a', ['assert.ok(x);'])}${filler}${it1('b', callerBody)}});\n`;
+
+  it('FIRES: a helper this change adds, called only from dead code (if (1 > 2), setTimeout, after skip, a same-name shadow, an uncalled outer helper)', async () => {
+    const callers = {
+      'if (1 > 2)': ['if (1 > 2) {', '  check();', '}'],
+      setTimeout: ['setTimeout(() => {', '  check();', '}, 0);'],
+      'after this.skip()': ['this.skip();', 'check();'],
+      'a same-name shadow': ['const check = () => {};', 'check();'],
+      registerLater: ['registerLater(() => {', '  check();', '});'],
+    };
+    for (const [label, body] of Object.entries(callers)) await fires(`helper called from ${label}`, helperFile(...body));
+    await fires('an uncalled outer helper', `${HELPER}function outer() {\n  check();\n}\ndescribe('route', () => {\n${it1('a', ['assert.ok(x);'])}${filler}});\n`);
+    await fires('a helper nobody calls', helperFile('assert.ok(y);'));
+  });
+
+  it('QUIET control: the same helper called from a live test (with the filler between) settles the removal', async () => {
+    await quiet('called from a live test', helperFile('check();'));
+    await quiet('called from an if on a name', helperFile('if (ok) {', '  check();', '}'));
+  });
+
+  it('FIRES: a hook in a describe with no live test (all skipped, none at all, or the describe itself skipped)', async () => {
+    const hook = `  beforeEach(async () => {\n    ${same}\n  });\n`;
+    const first = `describe('outer', () => {\n${it1('a', ['assert.ok(x);'])}});\n`;
+    await fires('all tests skipped', `${first}describe('route', () => {\n${hook}  it.skip('t', () => {});\n  xit('u', () => {});\n});\n`);
+    await fires('no tests', `${first}describe('route', () => {\n${hook}});\n`);
+    await fires('describe.skip', `${first}describe.skip('route', () => {\n${hook}  it('t', () => {});\n});\n`);
+    await fires('afterAll too', `${first}describe('route', () => {\n  afterAll(async () => {\n    ${same}\n  });\n});\n`);
+  });
+
+  it('FIRES: an if on an identifier the file binds to a literal or a constant expression', async () => {
+    const guarded = ['if (ok) {', `  ${same}`, '}'];
+    for (const lead of ['const ok = false;', 'let ok = 0;', 'const ok = 1 > 2;', 'const ok = null;', "const ok = '';", 'var ok = !1;']) {
+      await fires(lead, `${lead}\n${withB(...guarded)}`);
+    }
+    await fires('a member of a literal object', `const opts = { strict: false };\n${withB('if (opts.strict) {', `  ${same}`, '}')}`);
+    await quiet('an identifier bound to a call is not a constant', `const ok = isEnabled();\n${withB(...guarded)}`);
+  });
+
+  it('FIRES: with no head file (an injected diff), a describe.skip or xdescribe far above the moved line is not proven', async () => {
+    const bodyFill = Array.from({ length: 12 }, (_, k) => `  it('c${k}', () => { assert.ok(x); });\n`).join('');
+    for (const open of ["describe.skip('route', () => {", "xdescribe('route', () => {"]) {
+      const head = `${open}\n${it1('a', ['assert.ok(x);'])}${bodyFill}${it1('b', [same])}});\n`;
+      const found = snippets(await scan(baseWith(same), { [FILE]: head }));
+      assert.equal(found.length, 1, `${open}: ${JSON.stringify(found)}`);
+    }
+    const live = `describe('route', () => {\n${it1('a', ['assert.ok(x);'])}${bodyFill}${it1('b', [same])}});\n`;
+    assert.deepEqual(snippets(await scanThroughGit(baseWith(same), { [FILE]: live })), [], 'the head file shows a live describe');
   });
 });

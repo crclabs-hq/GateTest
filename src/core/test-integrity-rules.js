@@ -355,12 +355,15 @@ function addedAssertionHelpers(prepared) {
 }
 
 /** Does this hunk add a call to one of those helpers? (A declaration line is not a call.) */
-function callsAddedHelper(p, helpers) {
+function callsAddedHelper(p, helpers, live) {
   if (!helpers.size) return false;
   for (let k = 0; k < p.size; k += 1) {
     if (p.sign[k] !== '+' || declaredName(p, k)) continue;
     for (const name of helpers) {
-      if (new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}\\s*\\(`).test(p.code[k])) return true;
+      if (!new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}\\s*\\(`).test(p.code[k])) continue;
+      // The call must itself run: from a live test body, never from dead code, a timer, a skipped test or an uncalled function.
+      const proven = live.proveCall(p, k, name);
+      if (proven === null || proven) return true;
     }
   }
   return false;
@@ -416,7 +419,7 @@ function sameAssertion(p, i, entry) {
 }
 
 /** Moved, re-indented, strengthened, moved to another test file, or extracted to an added helper: the assertion still runs, so there is nothing to report. */
-function settledElsewhere(spent, pools, helpers, p, i) {
+function settledElsewhere(spent, pools, helpers, live, p, i) {
   const removed = new Set(tokensOf(p.raw[i]));
   // One added line settles ONE removal, whichever way it is found: the pool entry and the shared `spent` set agree.
   const open = (e) => !e.used && !spentIn(spent, e.hunk).has(e.at);
@@ -428,7 +431,7 @@ function settledElsewhere(spent, pools, helpers, p, i) {
   // Only an exact match counts across files (setup lines of a suite split into a heavy tier, say).
   const movedAway = exactMoveElsewhere(pools, p.file, removed, open);
   if (movedAway) { take(movedAway); return 'claim'; }
-  return callsAddedHelper(p, helpers) ? 'claim' : null;
+  return callsAddedHelper(p, helpers, live) ? 'claim' : null;
 }
 
 /** The in-run replacement, unless the diff shows it sits in a different test than the removed line's own (git paired lines across two tests: that is alignment, not a replacement). */
@@ -483,7 +486,8 @@ function judgeRemoval(prepared, out, p, i, used, j) {
 
 /** assertion-removed: an assertion deleted with nothing replacing it, or weakened. */
 function collectAssertions(prepared, out) {
-  const pools = addedAssertionPools(prepared, createLive(prepared, out.readHead));
+  const live = createLive(prepared, out.readHead);
+  const pools = addedAssertionPools(prepared, live);
   const helpers = addedAssertionHelpers(prepared);
   const spent = new Map();
   const survivors = settleSurvivors(prepared, pools, spent);
@@ -500,7 +504,7 @@ function collectAssertions(prepared, out) {
       // line's subject in its place: the older per-assertion warning inside it has nothing to add.
       if (j.kind === 'whole' || openerDropped(out, p, i) || replacedBySkip(p, i)) { claim(out.claimed, p, i); continue; }
       if (wallClockRemoval(out, p, i)) continue;
-      const settled = settledElsewhere(spent, pools, helpers, p, i);
+      const settled = settledElsewhere(spent, pools, helpers, live, p, i);
       if (settled) { if (settled === 'claim') claim(out.claimed, p, i); continue; }
       judgeRemoval(prepared, out, p, i, used, j);
     }
