@@ -158,6 +158,11 @@ describe('env catalogue drift — every process.env read is catalogued or ignore
         const n = m[1] || m[2];
         if (!out.has(n)) out.set(n, path.relative(ROOT, f));
       }
+      // merjaxEnv('NAME') -> MERJAX_NAME (the git host's env alias reader)
+      for (const m of src.matchAll(/\bmerjaxEnv\(\s*['"]([A-Z_][A-Z0-9_]*)['"]/g)) {
+        const n = `MERJAX_${m[1]}`;
+        if (!out.has(n)) out.set(n, path.relative(ROOT, f));
+      }
       for (const m of src.matchAll(/\bplatformEnv(?:Names)?\(\s*['"]([A-Z_][A-Z0-9_]*)['"]/g)) {
         const n = `TALLRIG_${m[1]}`;
         if (!out.has(n)) out.set(n, path.relative(ROOT, f));

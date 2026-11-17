@@ -22,7 +22,7 @@ When unsure, take the higher severity. A false alarm costs an hour; a missed Sev
    - **Stop the AI spend** if a model key is involved: `GATETEST_DAILY_API_BUDGET_USD` caps automatic callers; setting it to a tiny positive value is the fastest ceiling (`website/app/lib/server-spend-guard.js`).
    - **Merjax side:** the host has its own kill switch and credential revocation tools; use them from the owner session, not from a scan.
 3. **Revoke credentials in this order** (the ADR-010 section 11 order; revoke the one the incident touched first, then continue down the list). Record each revocation time in the incident file. **[CRAIG]** for the provider accounts.
-   1. the owner-level `GLUECRON_API_TOKEN` (replace with a narrower token for web-side use);
+   1. the owner-level `MERJAX_API_TOKEN` (alias `GLUECRON_API_TOKEN`; replace with a narrower token for web-side use);
    2. the GitHub PAT (`GITHUB_TOKEN` / `GATETEST_GITHUB_TOKEN`), or remove it;
    3. the GitHub App private key (`GATETEST_PRIVATE_KEY`), then regenerate it so old installation tokens die;
    4. the Stripe secret key and webhook signing secret;

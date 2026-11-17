@@ -70,8 +70,10 @@ function normalizeOwnerScope(input) {
   const raw = input.trim();
   const asUrl = normalizeRepoUrl(raw);
   const parts = (asUrl || raw.toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '')).split('/');
-  const [host, owner] = parts.length === 1 ? ['github.com', parts[0]] : parts;
-  if (!NO_SLOP_OWNER_HOSTS.includes(host)) return null;
+  const [rawHost, owner] = parts.length === 1 ? ['github.com', parts[0]] : parts;
+  if (!NO_SLOP_OWNER_HOSTS.includes(rawHost)) return null;
+  // Scopes are stored under the host's original domain; merjax.com is the same host.
+  const host = rawHost === 'merjax.com' ? 'gluecron.com' : rawHost;
   if (!owner || !OWNER_PATTERN.test(owner)) return null;
   return `${host}/${owner}`;
 }
