@@ -99,12 +99,26 @@ function redactBearer(s) {
     return secretKeyHeadAt(s, at + m.length - v.length) === v.split('=')[0] ? m : '[redacted]';
   });
 }
-// user:pass@host inside a URL (user may be empty: redis://:pw@host; a
-// password may itself contain '@', so it runs to the last '@' before a '/').
-const URL_USERINFO_RE = /(?<![\w+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]{0,128}:[^\s/]{1,200}@/gi;
-// A database or broker URL: the password may hold '/' too, so it runs to the
-// last '@' within 200 characters of the same word.
-const DB_URL_USERINFO_RE = /(?<![\w+.-])((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?):\/\/)[^\s/@:]{0,128}:[^\s]{1,200}@/gi;
+// user:pass@host inside a URL (user may be empty: redis://:pw@host; a password may itself contain
+// '@', so it runs to the last '@' before a '/'). The scheme is the whole run of scheme characters
+// before `://`, so `-https://`, `.https://` and `+https://` are read as main reads them, and each run
+// is tried once; nothing is capped, as main caps nothing.
+const URL_USERINFO_RE = /(?<![\w+.-])([\w+.-]*:\/\/)[^\s/@:]*:[^\s/]+@/gi;
+// A database or broker URL: the password may hold '/' too, so it runs to the last '@' of the same
+// word. Read per word (one scan each), not by a pattern that would rescan the word from every scheme.
+const DB_SCHEME_RE = /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?):\/\//i;
+function redactDbUserinfo(s) {
+  return s.replace(/\S+/g, (word) => {
+    const scheme = word.includes('://') && DB_SCHEME_RE.exec(word);
+    if (!scheme) return word;
+    const from = scheme.index + scheme[0].length;
+    const at = word.lastIndexOf('@');
+    const colon = word.indexOf(':', from);
+    const slash = word.indexOf('/', from);
+    if (at <= from || colon < 0 || colon > at || (slash >= 0 && slash < colon)) return word;
+    return `${word.slice(0, from)}[redacted]${word.slice(at)}`;
+  });
+}
 // A 40+ character run mixing letters and digits is key material, not prose.
 const LONG_OPAQUE_RUN_RE = /[A-Za-z0-9+/_-]{40,}/g;
 // A git object id goes too: main redacts it, and its shape is a 40-hex token's (review of a668d44e).
@@ -360,10 +374,15 @@ function redactFeedbackText(raw) {
   // reads escaped control characters in a regex literal as the characters.
   const original = cutRaw(raw).replace(/(?![\t\n\r])\p{Cc}/gu, '');
   let out = settle(original);
-  // The safety net; when it removes something, the passes run again on its result so the
-  // output stays a fixed point.
-  const netted = keepMainRedactions(original, out);
-  if (netted !== out) out = settle(netted);
+  // The safety net, on the original text first, then on the output itself (what main would
+  // remove from it), with the passes run again after each change, so the output stays a fixed point.
+  let source = original;
+  for (let round = 0; round < 5; round++) {
+    const netted = keepMainRedactions(source, out);
+    if (netted !== out) out = settle(netted);
+    else if (source === out) break;
+    source = out;
+  }
   return out || null;
 }
 
@@ -387,9 +406,10 @@ function settle(text) {
 // keeps what main removes" true by construction. MAIN_PASSES is main 466c9255's
 // redactFeedbackText, pass for pass and in its order, with its patterns restated verbatim
 // (tests/feedback-redact-main-passes.test.js reads main's file and fails on any pass left out or
-// any pattern changed). They run on the original text; every letter-digit run a pass removes is
-// material, less the structural words of isStructureWord, and any word of the output that shares
-// five characters in a row with that material, or equals a shorter run of it, is replaced. The
+// any pattern changed). They run on the original text and record every span they remove, whatever
+// its characters (letters, digits, other scripts, symbols, words that are also key names); any
+// stretch of the output holding five characters in a row of one, or a shorter piece of one standing
+// on its own, is replaced (keepMainRedactions). The
 // one exemption is a keyed value in an exact readable form, isReadableValue (`password = this.name`,
 // `getPassword()`).
 const MAIN_VENDOR_TOKEN_RES = [
@@ -413,61 +433,98 @@ const MAIN_PATTERNS = {
   LONG_OPAQUE_RE: /\b(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])[A-Za-z0-9+/_-]{40,}\b/g,
 };
 const MAIN_KEYED_SEP_RE = /^\s*[:=]\s*["']?/;
-function mainKeyedPass(s) {
+function mainKeyedPass(s, take) {
   return s.replace(MAIN_PATTERNS.IDENTIFIER_KEYED_RE, (m, key, at, all) => {
     const sep = MAIN_KEYED_SEP_RE.exec(m.slice(key.length))[0];
     const value = m.slice(key.length + sep.length);
-    return isReadableValue(key, value, all.slice(Math.max(0, at - 3), at)) ? m : `${key}=[redacted]`;
+    return isReadableValue(key, value, all.slice(Math.max(0, at - 3), at)) ? m : `${key}=${take(value)}`;
   });
 }
+/** Main's card pass, with what it removed: the text it returns is the normalised input with each removal replaced by the marker. */
+function mainCardPass(s, take) {
+  const out = redactCardData(s);
+  if (out === s) return s;
+  const n = normaliseForCardScan(s);
+  const kept = out.split('[redacted-card]');
+  let pos = kept[0].length;
+  for (let i = 1; i < kept.length; i++) {
+    const at = i === kept.length - 1 ? n.length - kept[i].length : n.indexOf(kept[i], pos);
+    take(n.slice(pos, at));
+    pos = at + kept[i].length;
+  }
+  return out;
+}
+// Each pass is (text, take) => text, where take(removed) records what the pass removed and returns
+// its marker.
 const MAIN_PASSES = [
-  ['VENDOR_TOKEN_RES', (s) => MAIN_VENDOR_TOKEN_RES.reduce((t, re) => t.replace(re, '[redacted]'), s)],
+  ['VENDOR_TOKEN_RES', (s, take) => MAIN_VENDOR_TOKEN_RES.reduce((t, re) => t.replace(re, take), s)],
   // Only text with `://` can match; skipping the rest avoids the pattern's quadratic scan of `a-a-a-...`.
-  ['URL_USERINFO_RE', (s) => (s.includes('://') ? s.replace(MAIN_PATTERNS.URL_USERINFO_RE, '$1[redacted]@') : s)],
+  ['URL_USERINFO_RE', (s, take) => (s.includes('://') ? s.replace(MAIN_PATTERNS.URL_USERINFO_RE, (m, scheme) => `${scheme}${take(m.slice(scheme.length, -1))}@`) : s)],
   ['IDENTIFIER_KEYED_RE', mainKeyedPass],
   // Only text with `@` can match; skipping the rest avoids the pattern's quadratic scan of `a.a.a...`.
-  ['EMAIL_RE', (s) => (s.includes('@') ? s.replace(MAIN_PATTERNS.EMAIL_RE, '[redacted-email]') : s)],
+  ['EMAIL_RE', (s, take) => (s.includes('@') ? s.replace(MAIN_PATTERNS.EMAIL_RE, take) : s)],
   // The same function main runs: the test holds this file's card block to main's, byte for byte.
-  ['redactCardData', redactCardData],
+  ['redactCardData', mainCardPass],
   // Run per character run: the same matches (a run's edges are word boundaries either way),
   // without the pattern's quadratic lookaheads on a long run that has no digit.
-  ['LONG_OPAQUE_RE', (s) => s.replace(/[A-Za-z0-9+/_-]{40,}/g, (run) =>
-    (/\d/.test(run) && /[A-Za-z]/.test(run) ? run.replace(MAIN_PATTERNS.LONG_OPAQUE_RE, '[redacted]') : run))],
+  ['LONG_OPAQUE_RE', (s, take) => s.replace(/[A-Za-z0-9+/_-]{40,}/g, (run) =>
+    (/\d/.test(run) && /[A-Za-z]/.test(run) ? run.replace(MAIN_PATTERNS.LONG_OPAQUE_RE, take) : run))],
 ];
-const RUN_RE = /[A-Za-z0-9]+/g;
-function runCounts(s) {
-  const counts = new Map();
-  for (const [run] of s.matchAll(RUN_RE)) counts.set(run, (counts.get(run) || 0) + 1);
-  return counts;
-}
-/** The letter-digit runs main's passes remove from `input` (fewer of them after a pass than before). */
-function mainRemovedRuns(input) {
-  const removed = new Set();
+/** Everything main's passes remove from `input`, character for character, whatever the characters are. */
+function mainRemovedSpans(input) {
+  const spans = [];
+  const take = (span) => { spans.push(span); return '[redacted]'; };
   let s = input;
-  let before = null;
-  for (const [, pass] of MAIN_PASSES) {
-    const next = pass(s);
-    if (next === s) continue;
-    if (!before) before = runCounts(s);
-    const after = runCounts(next);
-    for (const [run, n] of before) if ((after.get(run) || 0) < n && !isStructureWord(run)) removed.add(run);
-    s = next;
-    before = after;
-  }
-  return removed;
+  for (const [, pass] of MAIN_PASSES) s = pass(s, take);
+  return spans;
 }
 const GRAM = 5;
+const MARKER_SPLIT_RE = /(\[redacted(?:-card|-email)?\])/;
+const SCHEME_ONLY_RE = /^(?:bearer|basic|digest)$/i;
+// What a stretch of material spreads to: the rest of its word, up to whitespace or a delimiter.
+const WORD_CHAR_RE = /[^\s=:"'`,;()[\]{}<>]/u;
+const LETTER_OR_DIGIT_RE = /[\p{L}\p{N}]/u;
+const SUB_RUN_RE = /[\p{L}\p{N}]{3,}/gu;
+/**
+ * Replace, in the redactor's output, every word that holds what main removed, whatever its
+ * characters: five characters in a row of a removed span (each whitespace-separated piece of it,
+ * as written and NFKC-normalised, since a found card returns the whole text normalised), or a
+ * shorter piece, or a letter-digit run of three or more that is not a structural word, standing
+ * on its own. A piece that is only an auth scheme name (main's
+ * keyed pattern stops after `Bearer`) is not material. Markers are never matched.
+ */
 function keepMainRedactions(input, out) {
-  const runs = mainRemovedRuns(input);
-  if (!runs.size) return out;
   const grams = new Set();
-  for (const run of runs) for (let i = 0; i + GRAM <= run.length; i++) grams.add(run.slice(i, i + GRAM));
-  const material = (word) => {
-    if (runs.has(word)) return true;
-    for (let i = 0; i + GRAM <= word.length; i++) if (grams.has(word.slice(i, i + GRAM))) return true;
-    return false;
-  };
-  return out.replace(RUN_RE, (word) => (!isStructureWord(word) && material(word) ? '[redacted]' : word));
+  const shorts = new Set();
+  for (const span of mainRemovedSpans(input)) {
+    for (const piece of `${span} ${span.normalize('NFKC')}`.split(/\s+/)) {
+      if (SCHEME_ONLY_RE.test(piece)) continue;
+      if (piece.length >= GRAM) for (let i = 0; i + GRAM <= piece.length; i++) grams.add(piece.slice(i, i + GRAM));
+      else if (piece.length >= 2) shorts.add(piece);
+      for (const [run] of piece.matchAll(SUB_RUN_RE)) if (run.length < GRAM && !isStructureWord(run)) shorts.add(run);
+    }
+  }
+  if (!grams.size && !shorts.size) return out;
+  return out.split(MARKER_SPLIT_RE).map((part, i) => (i % 2 ? part : replaceMaterial(part, grams, shorts))).join('');
+}
+function replaceMaterial(text, grams, shorts) {
+  const hit = new Uint8Array(text.length);
+  for (let i = 0; i + GRAM <= text.length; i++) if (grams.has(text.slice(i, i + GRAM))) hit.fill(1, i, i + GRAM);
+  for (const piece of shorts) {
+    for (let at = text.indexOf(piece); at >= 0; at = text.indexOf(piece, at + 1)) {
+      const end = at + piece.length;
+      if (!LETTER_OR_DIGIT_RE.test(text[at - 1] || ' ') && !LETTER_OR_DIGIT_RE.test(text[end] || ' ')) hit.fill(1, at, end);
+    }
+  }
+  // Spread each hit to the whole word around it, so no edge of the material is left behind.
+  for (let i = 1; i < text.length; i++) if (hit[i - 1] && !hit[i] && WORD_CHAR_RE.test(text[i])) hit[i] = 1;
+  for (let i = text.length - 2; i >= 0; i--) if (hit[i + 1] && !hit[i] && WORD_CHAR_RE.test(text[i])) hit[i] = 1;
+  let res = '';
+  for (let i = 0; i < text.length; i++) {
+    if (!hit[i]) res += text[i];
+    else if (i === 0 || !hit[i - 1]) res += '[redacted]';
+  }
+  return res;
 }
 
 function redactRound(input) {
@@ -476,7 +533,7 @@ function redactRound(input) {
   let s = redactCardData(redactPem(input));
   s = redactVendorTokens(s);
   s = redactBearer(s);
-  s = s.replace(DB_URL_USERINFO_RE, '$1[redacted]@').replace(URL_USERINFO_RE, '$1[redacted]@');
+  s = redactDbUserinfo(s).replace(URL_USERINFO_RE, '$1[redacted]@');
   s = redactFlags(s);
   s = redactKeyedValues(s);
   s = redactProse(s);
@@ -533,6 +590,8 @@ function validateFeedbackBody(body) {
 
 module.exports = {
   redactFeedbackText,
+  // The finer passes alone, without the safety net: the tests hold each of them to main on its own.
+  redactBeforeNet: (raw) => settle(cutRaw(raw).replace(/(?![\t\n\r])\p{Cc}/gu, '')) || null,
   keepMainRedactions,
   MAIN_PASSES,
   MAIN_PATTERNS,

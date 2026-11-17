@@ -26,7 +26,7 @@ function isWholeMarker(v) {
 // leak one.
 const SECRET_SEGMENTS = new Set([
   'pass', 'passwd', 'password', 'passphrase', 'pwd', 'pw', 'secret', 'secrets', 'token', 'tokens',
-  'apikey', 'key', 'keys', 'credential', 'credentials', 'auth', 'authorization', 'authorisation',
+  'apikey', 'accesskey', 'privatekey', 'key', 'keys', 'credential', 'credentials', 'auth', 'authorization', 'authorisation',
   'bearer', 'webhook', 'private', 'sig', 'signature',
   'session', 'sessionid', 'sid', 'csrf', 'xsrf', 'otp', 'pin', 'jwt', 'pat', 'cookie',
 ]);
