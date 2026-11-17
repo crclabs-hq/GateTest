@@ -84,15 +84,17 @@ describe('crossFileTaint — query output is not a taint source', () => {
 // above each sink so the older context-window pattern cannot decide the result.
 describe('crossFileTaint — a digest in a path (src/core/digest-sanitisers.js)', () => {
   const PAD = '  // filler\n  // filler\n  // filler\n  // filler\n';
-  const hashed = (use) => handler(`  const key = createHash('sha256').update(input).digest('hex');\n${PAD}${use}`);
+  const CRY = "import { createHash, createHmac } from 'crypto';\n";
+  const hd = (body) => CRY + handler(body);
+  const hashed = (use) => hd(`  const key = createHash('sha256').update(input).digest('hex');\n${PAD}${use}`);
 
   it('hash -> file read / write / path-join stays quiet', async () => {
     assert.deepStrictEqual(await sinks(hashed("  const b = readFileSync(join(dir, key + '.mp3'));\n  writeFileSync(join(dir, key), b);")), []);
     assert.deepStrictEqual(await sinks(hashed('  const p = path.join(root, key);\n  res.send(p);')), []);
   });
   it('the chain inline at the sink, with and without an encoding, stays quiet', async () => {
-    assert.deepStrictEqual(await sinks(handler("  readFileSync(createHash('sha1').update(input).digest('hex'));")), []);
-    assert.deepStrictEqual(await sinks(handler("  readFileSync(createHmac('sha256', k).update(input).digest());")), []);
+    assert.deepStrictEqual(await sinks(hd("  readFileSync(createHash('sha1').update(input).digest('hex'));")), []);
+    assert.deepStrictEqual(await sinks(hd("  readFileSync(createHmac('sha256', k).update(input).digest());")), []);
   });
   it('raw -> file read still fires', async () => {
     assert.deepStrictEqual(await sinks(hashed('  readFileSync(join(dir, input));')), ['taint:sink:file-read']);
@@ -100,9 +102,23 @@ describe('crossFileTaint — a digest in a path (src/core/digest-sanitisers.js)'
   });
   it('hash + raw still fires', async () => {
     assert.deepStrictEqual(await sinks(hashed('  readFileSync(join(dir, key + input));')), ['taint:sink:file-read']);
-    assert.deepStrictEqual(await sinks(handler("  readFileSync(createHash('sha256').update(input).digest('hex') + input);")), ['taint:sink:file-read']);
+    assert.deepStrictEqual(await sinks(hd("  readFileSync(createHash('sha256').update(input).digest('hex') + input);")), ['taint:sink:file-read']);
     assert.deepStrictEqual(await sinks(hashed('  const both = key + input;\n  readFileSync(both);')), ['taint:sink:file-read']);
   });
+  // Review holes (PR 8958): each fires, none involves a digest the engine can prove.
+  it('a destructure is never path-safe', async () => {
+    assert.deepStrictEqual(await sinks(hd('  const { name } = req.query;\n  readFileSync(path.join(dir, name));')), ['taint:sink:file-read', 'taint:sink:path-join']);
+    assert.deepStrictEqual(await sinks(hd('  const { a } = req.body;\n  readFileSync(a);')), ['taint:sink:file-read']);
+  });
+  it('a digest name written again stops being safe (let, =, +=)', async () => {
+    assert.deepStrictEqual(await sinks(hd(`  let p = createHash('sha256').update(input).digest('hex');\n${PAD}  p = input;\n  readFileSync(p);`)), ['taint:sink:file-read']);
+    assert.deepStrictEqual(await sinks(hd(`  let p = createHash('sha256').update(input).digest('hex');\n${PAD}  p += input;\n  readFileSync(p);`)), ['taint:sink:file-read']);
+  });
+  it('createHash that is not the crypto import: local function, parameter, or no import', async () => {
+    assert.deepStrictEqual(await sinks(hd("  function createHash(x) { return x; }\n  const k = createHash(input);\n" + PAD + '  readFileSync(k);')), ['taint:sink:file-read']);
+    assert.deepStrictEqual(await sinks(handler(`  const k = createHash('s').update(input).digest('hex');\n${PAD}  readFileSync(k);`)), ['taint:sink:file-read']);
+  });
+
   it('hash -> SQL still fires', async () => {
     assert.deepStrictEqual(await sinks(hashed('  await db.query(`select * from t where k = ${key}`);')), ['taint:sink:sql-query']);
   });
@@ -129,6 +145,27 @@ describe('crossFileTaint — a digest-only helper called with request input', ()
   });
   it('cachePath mixes the raw value in: fires', async () => {
     assert.deepStrictEqual(await pair(head + key("createHash('sha256').update(t).digest('hex') + t") + run), ['taint:sink:file-read', 'taint:sink:file-write'].map((r) => `cross-file-${r}`));
+  });
+  const D = "createHash('sha256').update(t).digest('hex')";
+  const both = ['taint:sink:file-read', 'taint:sink:file-write'].map((r) => `cross-file-${r}`);
+  // Review holes (PR 8958): a return the helper's parser used to miss.
+  const variants = {
+    'an early `if (b) return b;`': `function cachePath(t, b) {\n  if (b) return b;\n  return join('/c', ${D});\n}\n`,
+    'an early `if (b) { return b; }`': `function cachePath(t, b) {\n  if (b) {\n    return b;\n  }\n  return join('/c', ${D});\n}\n`,
+    'a return inside a switch': `function cachePath(t, b) {\n  switch (b) {\n    case 1: return b;\n    default: return join('/c', ${D});\n  }\n}\n`,
+    'a return continued on the next line': `function cachePath(t, b) {\n  return join('/c', ${D}\n    + b);\n}\n`,
+    'a nested arrow returning the raw value': `function cachePath(t, b) {\n  const f = () => b;\n  return f() || join('/c', ${D});\n}\n`,
+    'an arrow continued on the next line': `const cachePath = (t, b) => join('/c', ${D})\n  + b;\n`,
+    'a local that holds the raw value': `function cachePath(t, b) {\n  const x = b;\n  return join('/c', ${D}, x);\n}\n`,
+  };
+  for (const [name, fn] of Object.entries(variants)) {
+    it(`fires: ${name}`, async () => {
+      assert.deepStrictEqual(await pair(head + fn + run.replace('cachePath(text)', 'cachePath(text, text)')), both);
+    });
+  }
+  it('fires: createHash that is a local function, not the crypto import', async () => {
+    const local = "import { join } from 'path';\nimport { existsSync, readFileSync, writeFileSync } from 'fs';\nfunction createHash() { return { update: () => ({ digest: (e) => e }) }; }\n";
+    assert.deepStrictEqual(await pair(local + key("createHash('sha256').update(t).digest('hex')") + run), both);
   });
   it('no digest at all: fires', async () => {
     assert.deepStrictEqual(await pair(head + key('t') + run), ['taint:sink:file-read', 'taint:sink:file-write'].map((r) => `cross-file-${r}`));

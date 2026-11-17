@@ -94,7 +94,9 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { taintReachesSqlText, blankSanitised, blankSanitiserCalls, sanitisedKind, sqlStateBefore, slotAllows } = require('../core/sql-sanitizers');
-const { PATH_SINKS, blankDigests, digestOnlyFunctions } = require('../core/digest-sanitisers');
+const { PATH_SINKS, blankDigests, digestApi, digestOnlyFunctions } = require('../core/digest-sanitisers');
+// Only a `const` can be path-safe: any other binding can be written again.
+const CONST_DECL_RE = /^\s*(?:export\s+)?const\s+[\w$]+\s*=/;
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -583,14 +585,18 @@ class CrossFileTaintModule extends BaseModule {
     const sqlSafe = new Map(); // name -> quoting kind its value may sit in
     // Tainted names whose value is only a cryptographic DIGEST of the input
     // (src/core/digest-sanitisers.js): not tainted for the path sinks.
-    const digestFns = digestOnlyFunctions(masked);
+    const digestFns = digestOnlyFunctions(masked, digestApi(text, masked.join('\n')));
     const pathSafe = new Set();
     let blankedLine = '';
     let curRaw = '';
     const markTainted = (name, line) => {
       tainted.add(name);
-      const digestRhs = blankDigests((TAINT_ASSIGN_RE.exec(line) || [])[2] || '', digestFns);
-      if (TAINT_SOURCE_RES.some((re) => re.test(digestRhs))) pathSafe.delete(name); else pathSafe.add(name);
+      // Safe only on positive proof: a const whose right-hand side holds a
+      // digest and, behind it, no request source. A destructure, an
+      // unmatched line or a non-const never is.
+      const rhs0 = (TAINT_ASSIGN_RE.exec(line) || [])[2] || '';
+      const digestRhs = blankDigests(rhs0, digestFns);
+      if (CONST_DECL_RE.test(line) && digestRhs !== rhs0 && !TAINT_SOURCE_RES.some((re) => re.test(digestRhs))) pathSafe.add(name); else pathSafe.delete(name);
       if (TAINT_SOURCE_RES.some((re) => re.test(blankedLine))) sqlSafe.delete(name);
       else sqlSafe.set(name, sanitisedKind(curRaw.slice(curRaw.length - ((TAINT_ASSIGN_RE.exec(line) || [])[2] || '').length)) || 'literal');
       if (ROUTE_PARAM_SOURCE_RE.test(line) && !NON_PARAM_SOURCE_RE.test(line)) paramOnly.add(name);
@@ -733,7 +739,7 @@ class CrossFileTaintModule extends BaseModule {
           const name = assignProp[1];
           tainted.add(name);
           const digestRhs = blankDigests(rhs, digestFns);
-          if (carried.every((v) => pathSafe.has(v) || !this._lineReferencesVar(digestRhs, v))) pathSafe.add(name); else pathSafe.delete(name);
+          if (CONST_DECL_RE.test(sinkSafeLine) && carried.every((v) => pathSafe.has(v) || !this._lineReferencesVar(digestRhs, v))) pathSafe.add(name); else pathSafe.delete(name);
           const blankRhs = (TAINT_ASSIGN_RE.exec(blankedLine) || [])[2] || '';
           if (carried.every((v) => sqlSafe.has(v) || !this._lineReferencesVar(blankRhs, v))) sqlSafe.set(name, 'literal'); else sqlSafe.delete(name);
           if (carried.every((v) => paramOnly.has(v))) paramOnly.add(name); else paramOnly.delete(name);
@@ -822,7 +828,7 @@ class CrossFileTaintModule extends BaseModule {
 
   _analyseFunctionParamTaint(lines, masked) {
     const funcs = new Map();
-    const digestFns = digestOnlyFunctions(masked);
+    const digestFns = digestOnlyFunctions(masked, digestApi(lines.join('\n'), masked.join('\n')));
     const FUNC_DEF_RE = /^\s*(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(([^)]*)\)/;
 
     let activeFn = null;
@@ -869,7 +875,7 @@ class CrossFileTaintModule extends BaseModule {
             activeFn.origin.set(assign[1], idx);
             // Only a digest of the parameter: safe in a path, nowhere else.
             const raw = Array.from(activeFn.origin.keys()).some((v) => this._lineReferencesVar(digestRhs, v) && !activeFn.pathSafe.has(v));
-            if (!raw) activeFn.pathSafe.add(assign[1]);
+            if (!raw && CONST_DECL_RE.test(codeLine)) activeFn.pathSafe.add(assign[1]);
             break;
           }
         }
