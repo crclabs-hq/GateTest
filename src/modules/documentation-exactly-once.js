@@ -59,7 +59,7 @@ function fenceEnd(lines, i, fence) {
 /** Lines outside closed fences, trailing whitespace trimmed, as {n, text}; computed once per file. */
 function visibleLines(content) {
   const out = [];
-  const lines = content.split('\n');
+  const lines = content.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i].replace(/\s+$/, '');
     const f = /^ {0,3}(`{3,}|~{3,})/.exec(l);
