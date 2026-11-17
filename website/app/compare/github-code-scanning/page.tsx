@@ -52,7 +52,7 @@ const faqItems = [
   },
   {
     q: "Does GateTest work with repos on git hosts other than GitHub?",
-    a: "Yes. GateTest was built with a host-agnostic HostBridge abstraction. It supports GitHub natively and Gluecron via the Signal Bus. Support for additional git hosts is in the roadmap. GitHub Code Scanning is GitHub-exclusive.",
+    a: "Yes. GateTest was built with a host-agnostic HostBridge abstraction. It supports GitHub natively and Merjax via the Signal Bus. Support for additional git hosts is in the roadmap. GitHub Code Scanning is GitHub-exclusive.",
   },
   {
     q: "Can GateTest auto-fix the issues it finds?",
@@ -208,7 +208,7 @@ export default function GitHubCodeScanningPage() {
               },
               {
                 title: "Host-agnostic by design",
-                body: "GitHub Code Scanning is permanently tied to GitHub. GateTest's HostBridge architecture means it works across git hosts — GitHub today, Gluecron and others as the ecosystem evolves. If you ever migrate away from GitHub, your quality gate moves with you.",
+                body: "GitHub Code Scanning is permanently tied to GitHub. GateTest's HostBridge architecture means it works across git hosts — GitHub today, Merjax and others as the ecosystem evolves. If you ever migrate away from GitHub, your quality gate moves with you.",
               },
             ].map((card) => (
               <div

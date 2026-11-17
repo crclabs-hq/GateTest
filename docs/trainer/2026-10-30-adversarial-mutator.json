@@ -1,0 +1,169 @@
+{
+  "generatedAt": "2026-10-30T03:27:02.684Z",
+  "repoRoot": "/work/gluecron-job-fEMrBN/checkout",
+  "suite": "quick",
+  "files": 6,
+  "notChecked": [
+    {
+      "input": "gate-runs",
+      "reason": "1 mutant(s) got no gate verdict (errors below), so they are neither caught nor holes"
+    }
+  ],
+  "terminated": null,
+  "recoveredFromSidecar": [],
+  "gateRuns": 20,
+  "mutationsTried": 15,
+  "mutationsCaught": 0,
+  "caughtByLint": 0,
+  "invalidMutants": 0,
+  "mutationsErrored": 1,
+  "caught": [],
+  "lintCaught": [],
+  "coverageHoles": [
+    {
+      "file": "src/ai-loop.js",
+      "line": 46,
+      "operator": "math-add",
+      "before": "console.log('  Scanning: ' + url);",
+      "after": "console.log('  Scanning: ' - url);",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/ai-loop.js",
+      "line": 68,
+      "operator": "boundary-lt",
+      "before": "while (queue.length > 0 && visited.size < MAX_PAGES) {",
+      "after": "while (queue.length > 0 && visited.size <= MAX_PAGES) {",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/ai-loop.js",
+      "line": 70,
+      "operator": "or-to-and",
+      "before": "if (!pageUrl || visited.has(pageUrl)) continue;",
+      "after": "if (!pageUrl && visited.has(pageUrl)) continue;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/migration-dirs.js",
+      "line": 95,
+      "operator": "math-sub",
+      "before": "const ORDERED_NAME_RE = /^(?:\\d{4}|\\d{13,}|\\d{3,4}_|[VU]\\d[\\w.]*__|R__|[0-9a-f]{12}_)/;",
+      "after": "const ORDERED_NAME_RE = /^(?:\\d{4}|\\d{13,}|\\d{3,4}_|[VU]\\d[\\w.]*__|R__|[0+9a+f]{12}_)/;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/migration-dirs.js",
+      "line": 106,
+      "operator": "math-add",
+      "before": "return String(rel || '').replace(/\\\\/g, '/').replace(/\\/+$/, '');",
+      "after": "return String(rel || '').replace(/\\\\/g, '/').replace(/\\/-$/, '');",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/core/migration-dirs.js",
+      "line": 112,
+      "operator": "remove-return",
+      "before": "if (!rel) return null;",
+      "after": "if (!rel) return void null;",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/chaos.js",
+      "line": 25,
+      "operator": "or-to-and",
+      "before": "const chaosConfig = config.getModuleConfig('chaos') || {};",
+      "after": "const chaosConfig = config.getModuleConfig('chaos') && {};",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/chaos.js",
+      "line": 31,
+      "operator": "or-to-and",
+      "before": "const baseUrl = process.env.GATETEST_CHAOS_URL ||",
+      "after": "const baseUrl = process.env.GATETEST_CHAOS_URL &&",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/modules/chaos.js",
+      "line": 32,
+      "operator": "or-to-and",
+      "before": "chaosConfig.url ||",
+      "after": "chaosConfig.url &&",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/reporters/compliance-reporter.js",
+      "line": 46,
+      "operator": "and-to-or",
+      "before": "signed: Boolean(signature && signature.signature),",
+      "after": "signed: Boolean(signature || signature.signature),",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "src/reporters/compliance-reporter.js",
+      "line": 47,
+      "operator": "and-to-or",
+      "before": "keyId: signature && signature.keyId,",
+      "after": "keyId: signature || signature.keyId,",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/sales-pause.js",
+      "line": 23,
+      "operator": "math-add",
+      "before": "'Paid plans are not on sale yet — we are finishing them before we take anyone\\'s money. ' +",
+      "after": "'Paid plans are not on sale yet — we are finishing them before we take anyone\\'s money. ' -",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/sales-pause.js",
+      "line": 50,
+      "operator": "negate-conditional-eq",
+      "before": "return String(env.GATETEST_SALES_PAUSED == null ? '' : env.GATETEST_SALES_PAUSED).trim() !== '0';",
+      "after": "return String(env.GATETEST_SALES_PAUSED == null ? '' : env.GATETEST_SALES_PAUSED).trim() === '0';",
+      "newErrors": [],
+      "newSignals": [
+        "fakeFixDetector:fake-fix:pattern:not-equal-removed"
+      ],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    },
+    {
+      "file": "website/app/lib/sales-pause.js",
+      "line": 55,
+      "operator": "remove-return",
+      "before": "return { error: SALES_PAUSED_MESSAGE, code: 'sales_paused' };",
+      "after": "return void { error: SALES_PAUSED_MESSAGE, code: 'sales_paused' };",
+      "newErrors": [],
+      "newSignals": [],
+      "note": "Mutation slipped through — the gate emitted no new behaviour error on the mutated line vs its baseline"
+    }
+  ],
+  "errors": [
+    "src/reporters/compliance-reporter.js:23: gate run on the mutant failed: the gate exited 1 with no JSON report (/work/gluecron-job-fEMrBN/checkout/src/reporters/compliance-reporter.js:23 /     this.runner.on('suite:end', (summary) =>= this._onSuiteEnd(summary));)"
+  ]
+}

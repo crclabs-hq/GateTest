@@ -35,6 +35,7 @@
 
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
+const { readBoundedText } = require('../core/bounded-body');
 
 // Published PHP branch dates, ISO yyyy-mm-dd. activeEnd = end of active
 // (bug-fix) support, securityEnd = end of life (last security release).
@@ -279,12 +280,12 @@ class WpPhpVersionEolModule extends BaseModule {
       }, this._egress());
       const headersObj = {};
       res.headers.forEach((v, k) => { headersObj[k.toLowerCase()] = v; });
-      let body = '';
-      try { body = await res.text(); } catch { /* error-ok — body read failed — status and headers are still returned */ }
+      // A body that cannot be read in full throws (bounded-body.js): the probe is then reported not checked, never judged on a partial page.
+      const body = await readBoundedText(res, { maxBytes: 32 * 1024, signal: ac.signal });
       return {
         status: res.status,
         headers: headersObj,
-        body: body.slice(0, 32 * 1024),
+        body,
       };
     } finally {
       clearTimeout(timer);
