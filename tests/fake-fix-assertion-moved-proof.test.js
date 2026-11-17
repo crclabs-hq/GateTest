@@ -110,7 +110,7 @@ describe('assertion-removed — the moved settlement needs positive proof the ad
   it('FIRES: Python, a skipif / skip / xfail decorator, an uncalled nested def, a skip or raise before it, a non-test def, a shadowed subject, if True', async () => {
     const cases = {
       skipif: `${PY_A}@pytest.mark.skipif(True, reason="x")\ndef test_b():\n${G4}`,
-      skip: `${PY_A}@pytest.mark.skip\ndef test_b():\n${G4}`,
+      'bare skip decorator': `${PY_A}@pytest.mark.skip\ndef test_b():\n${G4}`,
       xfail: `${PY_A}@pytest.mark.xfail\ndef test_b():\n${G4}`,
       'nested def': `${PY_A}def test_b():\n    def never():\n${G8}`,
       'pytest.skip()': `${PY_A}def test_b():\n    pytest.skip("x")\n${G4}`,
