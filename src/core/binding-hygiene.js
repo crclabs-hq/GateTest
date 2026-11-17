@@ -16,7 +16,7 @@ const word = (n) => `(?<![\\w$.])${esc(n)}(?![\\w$])`;
  */
 function nameIsBound(masked, name) {
   const n = esc(name);
-  if (builtinWritten(masked, name)) return true;
+  if (!builtinsTrusted(masked, name) || builtinWritten(masked, name)) return true;
   if (new RegExp(`\\b(?:function|class|const|let|var|import|catch)\\s*\\*?\\s*\\(?\\s*${n}\\b`).test(masked)) return true;
   return new RegExp(`${word(name)}(?!\\s*[(.])`).test(masked);
 }
@@ -43,6 +43,44 @@ function builtinWritten(masked, name) {
     `\\b(?:Object\\s*\\.\\s*(?:defineProperty|defineProperties|assign|setPrototypeOf)|Reflect\\s*\\.\\s*(?:set|defineProperty|setPrototypeOf|deleteProperty))\\s*\\(\\s*(?:(?:${GLOBALS})\\b|${n}\\b)`,
   ];
   return writes.some((w) => new RegExp(w).test(masked));
+}
+
+// What may follow `<global>.member` for it to be a plain READ: a call, a closer, a comparison, a logical operator.
+const READ_AFTER = /^(?:\(|[),;}\]:?]|[=!]==?(?!>)|&&|\|\||\?\?|$)/;
+// Anything that can reach or rewrite the global object, or run text as code, without naming a built-in.
+const REACH = /(?<![\w$.])(?:eval|Proxy|with)\b(?!\s*:)|(?<![\w$.])Function\s*\(|\bnew\s+Function\b|(?<![\w$])Reflect\s*\.|\bObject\s*\.\s*(?:defineProperty|defineProperties|assign|setPrototypeOf)\b|\.\s*constructor\s*\(|\brun(?:InThisContext|InContext|InNewContext)\b/;
+
+/**
+ * The inverted rule (round 3 of the review): `Number`, `parseInt`, `parseFloat` and `Math` are the real
+ * built-ins only in a file where nothing can plausibly rewrite them. NOT trusted when the file has
+ *  - a global object (`globalThis`, `window`, `global`, `self`) as anything but a plain member READ
+ *    (`window.fetch(`): an alias, an argument, `typeof window`, `g[..]`, a write target, a for-of or
+ *    destructuring target; a bare `this` or `this[..]` (an alias or an argument; `this.x` stays fine, a
+ *    write to `this.Number` is caught by the next rule);
+ *  - the name as anything but a callee (`Number(`) or a `.member(` call: `.Number` on anything else,
+ *    an argument, an alias, an array element, `Math.PI`;
+ *  - `eval`, `Function(`, `new Function`, `with`, `Proxy`, `Reflect.`, `Object.defineProperty/-ies/assign/
+ *    setPrototypeOf`, `.constructor(` or a vm `run...Context`.
+ * Over-fires on unusual files, which is the safe side: the finding stands.
+ */
+function builtinsTrusted(masked, name) {
+  if (REACH.test(masked)) return false;
+  for (const m of masked.matchAll(new RegExp(`(?<![\\w$.])(?:${GLOBALS})\\b`, 'g'))) {
+    const rest = masked.slice(m.index + m[0].length);
+    const member = /^\s*\.\s*[\w$]+/.exec(rest);
+    if (!member || !READ_AFTER.test(rest.slice(member[0].length).trimStart())) return false;
+  }
+  for (const m of masked.matchAll(/(?<![\w$.])this\b/g)) {
+    if (!/^\s*\.\s*[\w$]/.test(masked.slice(m.index + 4))) return false;
+  }
+  const n = esc(name);
+  for (const m of masked.matchAll(new RegExp(`(?<![\\w$])${n}(?![\\w$])`, 'g'))) {
+    const rest = masked.slice(m.index + m[0].length);
+    const dotted = masked[m.index - 1] === '.' || /\.\s*$/.test(masked.slice(Math.max(0, m.index - 4), m.index));
+    const ok = dotted ? /^\s*\(/.test(rest) : /^\s*\(|^\s*\.\s*[\w$]+\s*\(/.test(rest);
+    if (!ok) return false;
+  }
+  return true;
 }
 
 /** Index of the bracket closing the `{`/`[` at `open`, or -1. */

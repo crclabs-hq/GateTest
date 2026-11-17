@@ -136,3 +136,36 @@ describe('SQL splice — a WRITE to a built-in or its members clears nothing (se
     it(label, () => assert.strictEqual(scan({ 'src/a.js': `${pre}\n${viaConst(expr)}` }).length, 1));
   }
 });
+
+describe('SQL splice — the inverted rule: a file that can reach the global object clears nothing (round 3)', () => {
+  const reach = {
+    'alias of globalThis': ['const g = globalThis;\ng.Number = (x) => x;', 'Number(req.query.l)'],
+    'alias chained through a second const': ['const g = globalThis;\nconst h = g;\nh.Number = (x) => x;', 'Number(req.query.l)'],
+    'var alias of window with a bracket write': ['var w = window;\nw["Number"] = (x) => x;', 'Number(req.query.l)'],
+    'Object.defineProperty on an alias': ['const g = globalThis;\nObject.defineProperty(g, "Number", { value: (x) => x });', 'Number(req.query.l)'],
+    'Reflect.set on an alias': ['const g = globalThis;\nReflect.set(g, "Number", (x) => x);', 'Number(req.query.l)'],
+    'Object.defineProperty(this, ...)': ['Object.defineProperty(this, "Number", { value: (x) => x });', 'Number(req.query.l)'],
+    'Function("return this")()': ['Function("return this")().Number = (x) => x;', 'Number(req.query.l)'],
+    'this.Number =': ['this.Number = (x) => x;', 'Number(req.query.l)'],
+    'bare this passed on': ['patch(this);', 'Number(req.query.l)'],
+    'array destructuring write to a global member': ['[globalThis.Number] = [(x) => x];', 'Number(req.query.l)'],
+    'for-of write to a global member': ['for (globalThis.Number of [(x) => x]) {}', 'Number(req.query.l)'],
+    'eval of a write': ['eval("Number = String");', 'Number(req.query.l)'],
+    'eval of a member write': ['eval("Math.max = String");', 'Math.max(req.query.l, 1)'],
+    'new Function': ['new Function("Number = String")();', 'Number(req.query.l)'],
+    'with statement': ['with (obj) { run(); }', 'Number(req.query.l)'],
+    'Proxy': ['const p = new Proxy({}, {});', 'Number(req.query.l)'],
+    'the name aliased': ['const N = Number;', 'Number(req.query.l)'],
+    'the name passed as an argument': ['list.map(parseInt);', 'parseInt(req.query.l)'],
+    'the name in an array': ['const fns = [Number, String];', 'Number(req.query.l)'],
+    'a non-call member read (Math.PI)': ['const c = Math.PI;', 'Math.max(req.query.l, 1)'],
+    'typeof window': ['const web = typeof window !== "undefined";', 'Number(req.query.l)'],
+  };
+  for (const [label, [pre, expr]] of Object.entries(reach)) {
+    it(label, () => assert.strictEqual(scan({ 'src/a.js': `${pre}\n${viaConst(expr)}` }).length, 1));
+  }
+  it('quiet twin: a plain member read of a global and an own this.x assignment', () => {
+    const pre = 'window.addEventListener("x", () => {});\nclass K { constructor() { this.x = 1; } }';
+    assert.deepStrictEqual(scan({ 'src/a.js': `${pre}\n${viaConst('Math.max(Number(req.query.l), 1)')}` }), []);
+  });
+});
