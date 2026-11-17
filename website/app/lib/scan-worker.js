@@ -29,6 +29,7 @@
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const shutdown = require('./scan-shutdown');
 const { MAX_ATTEMPTS, isTerminalScanResult, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
@@ -494,9 +495,11 @@ async function withSlotHeartbeat({ job, sql, queueStore, run, timers }) {
   };
   const timer = t.setInterval(beat, SLOT_HEARTBEAT_SECONDS * 1000);
   if (timer && typeof timer.unref === 'function') timer.unref();
+  const forget = shutdown.track(job.id, claimOf(job)); // a SIGTERM hands this job back (scan-shutdown.js)
   try {
     return await run();
   } finally {
+    forget();
     t.clearInterval(timer);
   }
 }
@@ -643,6 +646,9 @@ async function runWorkerTick({
   if (!queueStore || !runScan) {
     return { ok: false, error: 'queueStore and runScan are required' };
   }
+
+  // Shutting down (SIGTERM): claim nothing new; running scans are handed back.
+  if (shutdown.isStopping()) return { ok: true, idle: true, stopping: true, claimed: false };
 
   // Reclaim first so an orphaned row can be re-picked immediately. Rows whose
   // worker was lost MAX_ATTEMPTS times come back dead-lettered instead of
