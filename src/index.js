@@ -206,6 +206,7 @@ class GateTest {
       // that actually ran.
       suite: runOpts.suite || null,
       moduleName: runOpts.module || null,
+      requestedModules: runOpts.requested || null,
     });
 
     // Register modules

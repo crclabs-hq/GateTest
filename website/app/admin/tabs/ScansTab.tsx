@@ -33,7 +33,7 @@ export function ScansTab({ dbData, dbLoading }: { dbData: DbData | null; dbLoadi
                   <td className="px-4 py-3 text-gray-700">{scan.tier}</td>
                   <td className="px-4 py-3">
                     <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${
-                      scan.status === "completed" ? "bg-emerald-100 text-emerald-700" :
+                      scan.status === "completed" ? "bg-[var(--gt-admin-sel)] text-[var(--gt-admin-sky)]" :
                       scan.status === "failed" ? "bg-red-100 text-red-700" :
                       "bg-amber-100 text-amber-700"
                     }`}>

@@ -57,7 +57,7 @@ function CountsTable({ title, counts }: { title: string; counts: Count[] }) {
             {counts.map((c) => (
               <tr key={c.surface} className="border-t border-gray-100">
                 <td className="py-1 font-mono">{c.surface}</td>
-                <td className="py-1 text-right tabular-nums text-emerald-700">{c.up}</td>
+                <td className="py-1 text-right tabular-nums text-[var(--gt-admin-sky)]">{c.up}</td>
                 <td className="py-1 text-right tabular-nums text-rose-700">{c.down}</td>
               </tr>
             ))}
@@ -137,7 +137,7 @@ export default function AdminFeedbackPage() {
                     <td className="px-3 py-2 whitespace-nowrap text-gray-600">{new Date(r.ts).toLocaleString()}</td>
                     <td className="px-3 py-2 font-mono">{r.surface}</td>
                     <td className="px-3 py-2 font-mono text-gray-600">{r.tier || "—"}</td>
-                    <td className={`px-3 py-2 font-semibold ${r.rating === "up" ? "text-emerald-700" : "text-rose-700"}`}>{r.rating}</td>
+                    <td className={`px-3 py-2 font-semibold ${r.rating === "up" ? "text-[var(--gt-admin-sky)]" : "text-rose-700"}`}>{r.rating}</td>
                     <td className="px-3 py-2 font-mono text-gray-600">{r.rule || "—"}</td>
                     <td className="px-3 py-2 max-w-md break-words text-gray-800">{r.text || "—"}</td>
                     <td className="px-3 py-2 font-mono text-gray-600">{r.page || "—"}</td>

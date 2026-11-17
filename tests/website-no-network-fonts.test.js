@@ -101,4 +101,18 @@ describe('website build never fetches a font over the network', () => {
     // DESIGN.md section 3: the text face is declared 400 to 600 only.
     assert.match(layout, /weight: "400 600"/);
   });
+
+  it('website/app/admin/layout.tsx loads the admin faces (Schibsted Grotesk, Geist Mono) via next/font/local, and the README documents every font file', () => {
+    const adminLayout = fs.readFileSync(path.join(WEBSITE_DIR, 'app', 'admin', 'layout.tsx'), 'utf8');
+    assert.match(adminLayout, /from ["']next\/font\/local["']/);
+    const fontsDir = path.join(WEBSITE_DIR, 'public', 'fonts');
+    for (const file of ['schibsted-grotesk-latin-400-600.woff2', 'geist-mono-latin.woff2']) {
+      assert.ok(fs.existsSync(path.join(fontsDir, file)), `${file} is not under website/public/fonts`);
+      assert.ok(adminLayout.includes(`public/fonts/${file}`), `admin/layout.tsx does not load ${file}`);
+    }
+    const readme = fs.readFileSync(path.join(fontsDir, 'README.md'), 'utf8');
+    const undocumented = fs.readdirSync(fontsDir).filter((f) => f.endsWith('.woff2') && !readme.includes(f));
+    assert.deepStrictEqual(undocumented, [], 'every self-hosted .woff2 must be named in public/fonts/README.md with its source and licence');
+    assert.match(readme, /Schibsted/, 'README.md must document Schibsted Grotesk');
+  });
 });

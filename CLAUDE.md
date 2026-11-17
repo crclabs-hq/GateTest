@@ -26,7 +26,7 @@ No work happens outside this framework: no scatter-gun, no drift, no "just this 
 | `docs/MODULES.md` | Adding or changing a module, or writing copy about module coverage |
 | `docs/ROADMAP.md` | New work: evolution tiers, **open Known Issues**, remote-MCP plan |
 | `docs/HISTORY.md` | Whether something was already built or decided: completed plans, every version changelog, resolved Known Issues |
-| `docs/DOCTRINE.md` | Before touching the engine or a rule: the fourteen principles, each with the defect that proved it and the method that prevents it |
+| `docs/DOCTRINE.md` | Before touching the engine or a rule: the sixteen principles, each with the defect that proved it and the method that prevents it |
 | `docs/ENGINEERING_STANDARD.md` | Before opening ANY PR: the estate-wide rules (Craig 2026-10-10) mapped to this gate, the five-section PR evidence contract, the Engineering Operating System (§9: no bolt-on patches, plan first, 10-year architecture, two-turn design for major capabilities) |
 | `docs/THE-FIFTY.md` | The fifty-move plan with status and evidence per move |
 
@@ -89,7 +89,7 @@ When in doubt, ask Craig: asking costs 30 seconds, acting wrong costs days. **Pr
 
 ---
 
-## ENGINEERING DOCTRINE (fourteen principles; method and the defect behind each in `docs/DOCTRINE.md`)
+## ENGINEERING DOCTRINE (sixteen principles; method and the defect behind each in `docs/DOCTRINE.md`)
 
 1. **The bug that matters most is "reports success while doing nothing."** Prefer three-state answers: clean, found, **not checked**, and print the third.
 2. **Precision is measured on code we did not write.** `scripts/real-world-precision.js` over `reliability-corpus/real-world.json`; ceilings only ratchet down; NodeGoat is a floor. A rule change is unvalidated until the corpus says otherwise.
@@ -105,6 +105,8 @@ When in doubt, ask Craig: asking costs 30 seconds, acting wrong costs days. **Pr
 12. **Edit files the way their bytes are stored.** CRLF and BOMs survive scripted edits; a diff far larger than the change is a line-ending accident.
 13. **Commit as coherent units; push and merge without being asked** (Craig). One cause per commit with the measurement in the message; a red PR is never "waiting on review". "Without being asked" never means without the merge contract.
 14. **Speed is a precision feature.** Measure wall-clock before and after any change to the runner, a walker or a file set.
+15. **Security posture is measured, and patches have a clock.** Every credential is inventoried (scope, TTL, owner, IP restriction); critical patches within 24 h, Postgres minors 72 h, Node security 7 days; `/api/platform-status` `patch` reports days behind.
+16. **Every rule has a measured precision and a standing.** A rule blocks only while its judged precision lower bound is at least 0.95; below 0.80 it reports *not checked*; telemetry can demote but never promote, and never below warning for `secrets`, `supply-chain`, `injection`.
 
 ---
 
@@ -141,6 +143,8 @@ Craig: *"if you're coding and you see something that's broken you fix it, if you
 **Before you build:** read the relevant doctrine and this file; confirm the task is in the build plan; confirm it does not need Craig (Boss Rule); copy the patterns of similar files; confirm any dependency is already approved; name the tests you will add; plan the commit message. **Commit as you go:** a broken-then-fixed state is captured in a commit, never left in the working tree. Every new route or page is actually clicked; every flow is tested end to end, not just compiled.
 
 While working, if you see broken state (failing test or build, dead link, runtime or type error, dependency drift), a Bible violation (anything on the Forbidden List, `continue-on-error: true` on the gate, in-memory state across requests, an unhandled error path), an obviously missing capability (a known false positive, an untested module, a `TODO`/`FIXME` in code you touched, a HIGH Known Issue inside the pre-authorization) or drift (a file changed and this one not updated), act on it before ending the turn. **A green sweep is a valid ending**: if the sweep is green and Craig's ask is satisfied, stop and report; pick up the next Known Issue unasked only after "go autonomous" in the current session. A failing test, build or gate you caused is fixed now; anything else goes to `docs/ROADMAP.md` Known Issues or to Craig. This never overrides the Boss Rule.
+
+**Built means on (Craig 2026-11-15).** *"new rule across the platfroms we must tuen on all that is built at all times we come across so much which has never been tuurned on unless it brings great harm to us but that would be fixed with testing"*. Capability that is built but not switched on (an unregistered module, a flag defaulting off, a generator never run, a dormant probe) is a defect. The fix is to turn it on in a PR, with tests proving it safe: a control pair, the corpus on rule changes, the determinism check on module changes, and the self-scan. It stays off only when testing shows real harm, and that evidence is recorded as a Known Issue. Box switches and Boss Rule items still go to Craig, with the case for turning them on written down.
 
 ### The sweep (every turn ends with it; self-scan and corpus go LAST because they judge the tree as it will be pushed)
 
@@ -239,6 +243,7 @@ The first protected platform was renamed twice (2026-06-12, 2026-09-14): its ori
 - [ ] No hardcoded secrets, API keys or tokens, and none in git history
 - [ ] All user input validated
 - [ ] All database queries parameterised
+- [ ] Patch SLA met (`/api/platform-status` `patch`)
 - [ ] No eval of strings or innerHTML with unsanitised content
 
 ### 4. Website & UX
@@ -433,3 +438,6 @@ These hold on every change. A violation found in existing code is a defect to fi
 - **SSRF and tenant scoping.**
   - Every outbound webhook and probe blocks RFC 1918, loopback, link-local and the internal mesh range `10.77.0.0/24`.
   - Every SQL query (Postgres, and SQLite wherever it is used) is scoped to its tenant, across the API, webhooks, crons and workers.
+- **AI-agent artifacts are secret-bearing files.** `.claude/settings.local.json`, `.mcp.json`, agent transcripts and tool traces are scanned as credentials, ignored by the repository's own `.gitignore` (never only a personal global ignore), and pass the one redactor (planned as `GT-S.17`) before they are written anywhere, committed transcripts included.
+- **No secret reaches a log, trace, telemetry record or model prompt.** Every model call goes through the one gateway and the one redactor; a direct provider call is a test failure.
+- **Releases are verifiable.** Every published artifact carries signed checksums and our own SBOM; publish credentials are granular, expiring and network-restricted.

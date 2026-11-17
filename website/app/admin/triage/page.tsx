@@ -70,7 +70,7 @@ const LAYER_BADGE: Record<Layer, string> = {
 };
 
 const CONFIDENCE_BADGE: Record<Confidence, string> = {
-  high: "bg-emerald-100 text-emerald-800",
+  high: "bg-[var(--gt-admin-sel)] text-[var(--gt-admin-sky)]",
   medium: "bg-amber-100 text-amber-800",
   low: "bg-gray-100 text-gray-600",
 };
@@ -189,13 +189,13 @@ export default function TriageDashboard() {
       <nav className="border-b border-gray-200 bg-white px-4 sm:px-6 py-4">
         <div className="max-w-5xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-emerald-600 flex items-center justify-center shadow-sm">
+            <div className="w-9 h-9 rounded-lg bg-[var(--gt-admin-panel)] border border-[var(--gt-admin-panel-line)] flex items-center justify-center">
               <span className="text-white font-bold text-base font-mono">T</span>
             </div>
             <span className="text-lg font-semibold tracking-tight text-gray-900">Triage</span>
           </div>
           <div className="flex items-center gap-4">
-            <a href="/admin/pipeline-trace" className="text-sm text-emerald-700 hover:text-emerald-800 font-semibold transition-colors">
+            <a href="/admin/pipeline-trace" className="text-sm text-[var(--gt-admin-sky)] hover:text-[var(--gt-admin-white)] font-semibold transition-colors">
               Pipeline Trace
             </a>
             <a href="/admin" className="text-sm text-gray-500 hover:text-gray-900 transition-colors">
@@ -231,7 +231,7 @@ export default function TriageDashboard() {
               value={repoUrl}
               onChange={(e) => setRepoUrl(e.target.value)}
               placeholder="https://github.com/owner/repo"
-              className="w-full px-3 py-2 bg-white border border-gray-300 text-gray-900 placeholder:text-gray-400 rounded-lg text-sm focus:outline-none focus:border-emerald-500"
+              className="w-full px-3 py-2 bg-white border border-gray-300 text-gray-900 placeholder:text-gray-400 rounded-lg text-sm focus:outline-none focus:border-[var(--gt-admin-sky)]"
             />
           </div>
           <div>
@@ -246,7 +246,7 @@ export default function TriageDashboard() {
               value={liveUrl}
               onChange={(e) => setLiveUrl(e.target.value)}
               placeholder="https://example.com"
-              className="w-full px-3 py-2 bg-white border border-gray-300 text-gray-900 placeholder:text-gray-400 rounded-lg text-sm focus:outline-none focus:border-emerald-500"
+              className="w-full px-3 py-2 bg-white border border-gray-300 text-gray-900 placeholder:text-gray-400 rounded-lg text-sm focus:outline-none focus:border-[var(--gt-admin-sky)]"
             />
           </div>
           <div>
@@ -260,13 +260,13 @@ export default function TriageDashboard() {
               value={serverUrl}
               onChange={(e) => setServerUrl(e.target.value)}
               placeholder="https://api.example.com"
-              className="w-full px-3 py-2 bg-white border border-gray-300 text-gray-900 placeholder:text-gray-400 rounded-lg text-sm focus:outline-none focus:border-emerald-500"
+              className="w-full px-3 py-2 bg-white border border-gray-300 text-gray-900 placeholder:text-gray-400 rounded-lg text-sm focus:outline-none focus:border-[var(--gt-admin-sky)]"
             />
           </div>
           <button
             type="submit"
             disabled={loading || !repoUrl.trim() || !liveUrl.trim()}
-            className="w-full sm:w-auto px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg text-sm disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
+            className="w-full sm:w-auto px-5 py-2.5 btn-primary font-semibold rounded-lg text-sm disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
           >
             {loading && (
               <span
@@ -309,8 +309,8 @@ export default function TriageDashboard() {
               <p className="text-sm text-gray-700 leading-relaxed mb-4 whitespace-pre-wrap">
                 {result.verdict.rationale}
               </p>
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
-                <div className="text-2xs uppercase tracking-wider text-emerald-700 font-bold mb-1">
+              <div className="rounded-lg border border-[var(--gt-admin-lit-line)] bg-[var(--gt-admin-sel)] p-3">
+                <div className="text-2xs uppercase tracking-wider text-[var(--gt-admin-sky)] font-bold mb-1">
                   Recommended next
                 </div>
                 <div className="text-sm text-gray-900 leading-relaxed whitespace-pre-wrap">
@@ -333,7 +333,7 @@ export default function TriageDashboard() {
                         {key}
                       </span>
                       <span
-                        className={`text-xs font-semibold ${layer.ok ? "text-emerald-600" : "text-red-600"}`}
+                        className={`text-xs font-semibold ${layer.ok ? "text-[var(--gt-admin-sky)]" : "text-red-600"}`}
                         title={layer.error || undefined}
                       >
                         {layer.ok ? "✓ ran" : "✗ failed"}
@@ -410,7 +410,7 @@ export default function TriageDashboard() {
                           <button
                             type="button"
                             onClick={() => setExpanded((s) => ({ ...s, [key]: !s[key] }))}
-                            className="mt-2 text-xs text-emerald-700 hover:text-emerald-800 font-medium"
+                            className="mt-2 text-xs text-[var(--gt-admin-sky)] hover:text-[var(--gt-admin-white)] font-medium"
                           >
                             {expanded[key]
                               ? `Show top 5`
@@ -433,14 +433,14 @@ export default function TriageDashboard() {
                 <div className="flex items-center gap-2">
                   <button
                     onClick={handleCopyAll}
-                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-xs font-semibold border border-emerald-600 transition-colors"
+                    className="px-3 py-1.5 btn-primary rounded-md text-xs font-semibold border border-[var(--gt-admin-lacquer-line)] transition-colors"
                     title="Copy verdict + every layer + every finding as plain text"
                   >
                     {copied === "all" ? "Copied ✓" : "Copy all findings"}
                   </button>
                   <button
                     onClick={handleCopy}
-                    className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-md text-xs font-medium border border-emerald-200 transition-colors"
+                    className="px-3 py-1.5 bg-[var(--gt-admin-sel)] hover:bg-[var(--gt-admin-hover)] text-[var(--gt-admin-sky)] rounded-md text-xs font-medium border border-[var(--gt-admin-lit-line)] transition-colors"
                     title="Copy the markdown summary only"
                   >
                     {copied === "markdown" ? "Copied ✓" : "Copy markdown"}
