@@ -707,9 +707,12 @@ function claimOf(job) {
  * @param {number} id
  * @param {object} resultJson
  * @param {Function} sql
- * @param {{claim?: {attempts:number}}} [opts]  the claimed row's token; with
- *   it the write only lands while the row is still `running` under that attempt
- * @returns {Promise<{updated:boolean, stale:boolean}>}
+ * @param {{claim?: {attempts:number}, coalesce?: boolean, host?: string}} [opts]  the claimed row's token; with
+ *   it the write only lands while the row is still `running` under that attempt. `coalesce` + a
+ *   webhook `host` also finishes every still-queued twin (same host, lower(repository), sha, ref,
+ *   base_sha, triggered_by, PR on github, and equal metadata apart from per-request keys; both rows
+ *   webhook-supersedable) with this result, in the same statement, and returns them as `twins`.
+ * @returns {Promise<{updated:boolean, stale:boolean, twins:object[]}>}
  */
 async function markDone(id, resultJson, sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
@@ -720,6 +723,28 @@ async function markDone(id, resultJson, sql, opts = {}) {
   }
   const attempts = claimAttempts(opts && opts.claim, 'markDone');
   const json = JSON.stringify(resultJson || {});
+  const coalesce = Boolean(opts && opts.coalesce) && SUPERSEDING_HOSTS.includes(opts.host);
+  if (!coalesce) {
+    const rows = await sql`
+      WITH moved AS (
+        UPDATE scan_queue
+        SET status = 'done',
+            result_json = ${json}::jsonb,
+            completed_at = NOW(),
+            last_error = NULL
+        WHERE (${attempts}::int IS NULL OR (status = 'running' AND attempts = ${attempts}::int))
+          AND id = ${id}
+        RETURNING id, attempts
+      ), released AS (
+        UPDATE scan_slots s
+        SET job_id = NULL, attempts = NULL, claimed_at = NULL
+        FROM moved
+        WHERE s.job_id = moved.id AND s.attempts = moved.attempts
+      )
+      SELECT id FROM moved
+    `;
+    return writeOutcome(rows, id, attempts, 'markDone');
+  }
   const rows = await sql`
     WITH moved AS (
       UPDATE scan_queue
@@ -729,16 +754,43 @@ async function markDone(id, resultJson, sql, opts = {}) {
           last_error = NULL
       WHERE (${attempts}::int IS NULL OR (status = 'running' AND attempts = ${attempts}::int))
         AND id = ${id}
-      RETURNING id, attempts
+      RETURNING id, attempts, host, repository, sha, ref, base_sha, pull_request_number, triggered_by, metadata
     ), released AS (
       UPDATE scan_slots s
       SET job_id = NULL, attempts = NULL, claimed_at = NULL
       FROM moved
       WHERE s.job_id = moved.id AND s.attempts = moved.attempts
+    ), cand AS (
+      SELECT t.id, m.id AS from_id
+      FROM scan_queue t, moved m
+      WHERE ${coalesce}::boolean
+        AND t.status = 'queued' AND t.id <> m.id
+        AND t.host = m.host AND lower(t.repository) = lower(m.repository) AND t.sha = m.sha
+        AND t.ref IS NOT DISTINCT FROM m.ref AND t.base_sha IS NOT DISTINCT FROM m.base_sha
+        AND t.triggered_by IS NOT DISTINCT FROM m.triggered_by
+        AND (m.host <> 'github' OR t.pull_request_number IS NOT DISTINCT FROM m.pull_request_number)
+        AND t.metadata->>'supersedable' = 'true' AND m.metadata->>'supersedable' = 'true'
+        AND (COALESCE(t.metadata, '{}'::jsonb) - 'eventId' - 'supersedable' - 'supersededBy' - 'callback' - 'readRetry' - 'coalescedFrom')
+            = (COALESCE(m.metadata, '{}'::jsonb) - 'eventId' - 'supersedable' - 'supersededBy' - 'callback' - 'readRetry' - 'coalescedFrom')
+      FOR UPDATE OF t SKIP LOCKED
+    ), twins AS (
+      UPDATE scan_queue t
+      SET status = 'done',
+          result_json = ${json}::jsonb,
+          completed_at = NOW(),
+          last_error = NULL,
+          metadata = COALESCE(t.metadata, '{}'::jsonb) || jsonb_build_object('coalescedFrom', cand.from_id)
+      FROM cand
+      WHERE t.id = cand.id AND t.status = 'queued'
+      RETURNING t.id, t.event_id, t.ref, t.base_sha, t.pull_request_number, t.metadata, t.host, t.repository, t.sha
     )
-    SELECT id FROM moved
+    SELECT id, NULL::text AS event_id, NULL::text AS ref, NULL::text AS base_sha, NULL::int AS pull_request_number, NULL::jsonb AS metadata, NULL::text AS host, NULL::text AS repository, NULL::text AS sha, 'self' AS kind FROM moved
+    UNION ALL
+    SELECT id, event_id, ref, base_sha, pull_request_number, metadata, host, repository, sha, 'twin' AS kind FROM twins
   `;
-  return writeOutcome(rows, id, attempts, 'markDone');
+  const list = Array.isArray(rows) ? rows : [];
+  const outcome = writeOutcome(list.filter((r) => r.kind === 'self'), id, attempts, 'markDone');
+  return { ...outcome, twins: list.filter((r) => r.kind === 'twin') };
 }
 
 /**
@@ -1247,6 +1299,28 @@ async function readRecentTerminal(sql) {
   return { checked: true, window_hours: hours, dead: row.dead, done: row.done, last_completed_at: stamp(row.last_completed_at), last_dead_at: stamp(row.last_dead_at) };
 }
 
+/**
+ * Queued rows that share (host, lower(repository), sha): the backlog the coalescing in markDone
+ * will answer without scanning. COUNTS ONLY (no repository, no sha), so it is safe on any admin
+ * surface. Not checked when the read fails.
+ */
+async function readDuplicateShaRows(sql) {
+  const rows = await sql`
+    SELECT COUNT(*)::int AS groups, COALESCE(SUM(n), 0)::int AS rows
+    FROM (
+      SELECT COUNT(*) AS n FROM scan_queue
+      WHERE status = 'queued'
+      GROUP BY host, lower(repository), sha
+      HAVING COUNT(*) > 1
+    ) d
+  `;
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row || typeof row.groups !== 'number') {
+    return { checked: false, reason: 'not checked: the duplicate-sha read returned no usable row' };
+  }
+  return { checked: true, groups: row.groups, rows: row.rows };
+}
+
 /** A recent read that did not answer. Never echoes a connection string. */
 function recentNotChecked(err) {
   const raw = String(err && err.message ? err.message : err).replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<url>').slice(0, 200);
@@ -1272,7 +1346,7 @@ async function getQueueStats(sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('getQueueStats: sql tagged-template is required');
   }
-  const [rows, slots, recent] = await Promise.all([
+  const [rows, slots, recent, duplicateShaRows] = await Promise.all([
     sql`
       SELECT status, COUNT(*)::int AS n,
              EXTRACT(EPOCH FROM (NOW() - MIN(created_at)))::int AS oldest_age_s
@@ -1281,13 +1355,14 @@ async function getQueueStats(sql, opts = {}) {
     `,
     readSlotUsage(sql, opts).catch(slotsNotChecked),
     readRecentTerminal(sql).catch(recentNotChecked),
+    readDuplicateShaRows(sql).catch(recentNotChecked),
   ]);
   const stats = { queued: 0, running: 0, done: 0, dead: 0, oldest_queued_age_s: null };
   for (const r of Array.isArray(rows) ? rows : []) {
     if (r.status in stats) stats[r.status] = r.n;
     if (r.status === 'queued') stats.oldest_queued_age_s = r.oldest_age_s;
   }
-  return { ...stats, slots, recent };
+  return { ...stats, slots, recent, duplicateShaRows };
 }
 
 module.exports = {
@@ -1309,6 +1384,7 @@ module.exports = {
   getQueueDepth,
   getQueueStats,
   readRecentTerminal,
+  readDuplicateShaRows,
   readSlotUsage,
   classifySlotUsage,
   describeSlotUsage,

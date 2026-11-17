@@ -1041,7 +1041,8 @@ describe('getQueueStats', () => {
       { status: 'done', n: 40, oldest_age_s: 90000 },
       { status: 'dead', n: 2, oldest_age_s: 500 },
     ];
-    const { slots, recent, ...counts } = await getQueueStats(sql);
+    const { slots, recent, duplicateShaRows, ...counts } = await getQueueStats(sql);
+    assert.strictEqual(duplicateShaRows.checked, false, 'an unreadable duplicate read is not checked, never zeros');
     assert.strictEqual(recent.checked, false, 'a recent read that came back unreadable is not checked, never zeros (AUDIT-4)');
     assert.deepStrictEqual(counts, { queued: 3, running: 1, done: 40, dead: 2, oldest_queued_age_s: 120 });
     // This fake answers every statement with the status rows, so the slot read
@@ -1051,7 +1052,8 @@ describe('getQueueStats', () => {
   });
 
   it('empty queue → zeros and null age', async () => {
-    const { slots, recent, ...counts } = await getQueueStats(async () => []);
+    const { slots, recent, duplicateShaRows, ...counts } = await getQueueStats(async () => []);
+    assert.strictEqual(duplicateShaRows.checked, false);
     assert.strictEqual(recent.checked, false, 'no row from the recent read is not "nothing happened"');
     assert.deepStrictEqual(counts, { queued: 0, running: 0, done: 0, dead: 0, oldest_queued_age_s: null });
     assert.strictEqual(slots.checked, false, 'no row from the slot read is not "0 slots held"');
