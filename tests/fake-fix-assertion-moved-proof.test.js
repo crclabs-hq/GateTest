@@ -12,7 +12,8 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { scan, scanThroughGit, of } = require('./helpers/test-integrity-scan');
+const { scan, scanThroughGit, diffOf, of } = require('./helpers/test-integrity-scan');
+const { judgeDiffPatterns } = require('../src/modules/fake-fix-detector');
 
 const FILE = 'tests/a.test.js';
 const PY = 'tests/test_a.py';
@@ -212,5 +213,50 @@ describe('assertion-removed — the moved settlement needs positive proof the ad
     }
     const live = `describe('route', () => {\n${it1('a', ['assert.ok(x);'])}${bodyFill}${it1('b', [same])}});\n`;
     assert.deepEqual(snippets(await scanThroughGit(baseWith(same), { [FILE]: live })), [], 'the head file shows a live describe');
+  });
+
+  // Round 4
+  it('FIRES: a helper called from a braceless arrow callback (setTimeout, a promise then, [].map)', async () => {
+    const callers = {
+      setTimeout: ['setTimeout(() => check(), 0);'],
+      'promise then': ['Promise.resolve().then(() => check());'],
+      '[].map': ['[].map(() => check());'],
+      'a parameter arrow': ['later((q) => check(q));'],
+      'a multi-line braceless arrow': ['setTimeout(() =>', '  check(), 0);'],
+    };
+    for (const [label, body] of Object.entries(callers)) await fires(`helper called from ${label}`, helperFile(...body));
+  });
+
+  it('FIRES: the same shape through judgeDiffPatterns, the production path that has no checkout', () => {
+    const base = { 'tests/p.test.js': `test('a', () => {\n  assert.ok(x);\n  ${same}\n});\n` };
+    const headOf = (call) => ({ 'tests/p.test.js': `test('a', () => {\n  assert.ok(x);\n  ${call}\n});\n\nfunction check() {\n  ${same}\n}\n` });
+    const removed = (call) => judgeDiffPatterns(diffOf(base, headOf(call))).filter((f) => f.ruleId === 'assertion-removed');
+    for (const call of ['setTimeout(() => check(), 0);', 'Promise.resolve().then(() => check());', '[].map(() => check());']) assert.equal(removed(call).length, 1, call);
+    assert.equal(removed('check();').length, 0, 'a direct call from the test body is quiet');
+    assert.equal(removed('qs.forEach((q) => check());').length, 0, 'a forEach on a non-literal receiver is quiet');
+  });
+
+  it('QUIET: a braceless arrow that is the live wrapper (forEach on a non-literal receiver), and a block arrow after braceless ones', async () => {
+    await quiet('qs.forEach braceless', helperFile('qs.forEach((q) => check());'));
+    await quiet('a braceless const arrow does not swallow the next statement', helperFile('const get = () => 1', 'check();'));
+  });
+
+  it('FIRES: it.each / describe.each over an empty literal table', async () => {
+    await fires('it.each([])', asOnly(`  it.each([])('b %i', async (n) => {\n    ${same}\n  });\n`));
+    await fires('it.each([ ])', asOnly(`  it.each([ ])('b %i', async (n) => {\n    ${same}\n  });\n`));
+    await fires('describe.each([])', `describe.each([])('route %i', (n) => {\n${it1('b', [same])}});\n${suite(it1('a', ['assert.ok(x);']))}`);
+    await quiet('it.each over a table the file builds', asOnly(`  it.each(rows)('b %i', async (n) => {\n    ${same}\n  });\n`));
+  });
+
+  it('FIRES: an if on an identifier bound through Boolean(0), Number(0), String(\'\'), or destructured from a literal', async () => {
+    const guarded = ['if (ok) {', `  ${same}`, '}'];
+    for (const lead of ['const ok = Boolean(0);', 'const ok = Number(0);', "const ok = String('');", 'const ok = Boolean(Number(0));', 'const { ok } = { ok: false };', 'const [ok] = [false];', 'let { ok: ok } = { ok: 0 };']) {
+      await fires(lead, `${lead}\n${withB(...guarded)}`);
+    }
+    await quiet('destructured from a call', `const { ok } = load();\n${withB(...guarded)}`);
+  });
+
+  it('QUIET: an assertion re-indented in place, in the same test', async () => {
+    await quiet('re-indented in place', `describe('route', () => {\n  it('a', async () => {\n        ${same}\n    assert.ok(x);\n  });\n});\n`);
   });
 });

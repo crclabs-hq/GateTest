@@ -53,8 +53,10 @@ function callHead(header, names, allowed) {
     if (!allowed.has(mm[1])) return null;
     pos += mm[0].length;
     if (mm[1] === 'each' && /^\s*\(/.test(header.slice(pos))) {
-      const end = skipParens(header, pos + header.slice(pos).indexOf('('));
-      if (end < 0) return null;
+      const open = pos + header.slice(pos).indexOf('(');
+      const end = skipParens(header, open);
+      // An empty literal table runs nothing; a table the file builds elsewhere is not judged here.
+      if (end < 0 || /^\[\s*\]$/.test(header.slice(open + 1, end - 1).trim())) return null;
       pos = end;
     }
   }
@@ -68,10 +70,12 @@ function literalBound(lines, name) {
   for (const m of lines.join('\n').matchAll(re)) {
     const rhs = m[1].trim();
     if (!rhs || /^[{[]/.test(rhs)) return true;
-    const ids = rhs.replace(/(['"`]).*?\1/g, '0').match(/[A-Za-z_$][\w$]*/g) || [];
+    const ids = rhs.replace(/^(?:(?:Boolean|Number|String)\s*\()+/, '').replace(/(['"`]).*?\1/g, '0').match(/[A-Za-z_$][\w$]*/g) || [];
     if (ids.every((w) => CONST_WORDS_OK.has(w))) return true;
   }
-  return false;
+  // `const { ok } = { ok: false }` / `const [ok] = [false]`: bound by destructuring from a literal.
+  const des = new RegExp(`\\b(?:const|let|var)\\s*[{[][^=;]*(?<![\\w$.])${name.replace(/\$/g, '\\$')}(?![\\w$])[^=;]*[}\\]]\\s*=\\s*[{[]`);
+  return des.test(lines.join('\n'));
 }
 
 /** What a block opened by `header` is, for the proof: describe, test, loop, foreach, if, func (with its name) or unknown. */
@@ -108,19 +112,34 @@ const OPERATOR_END_RE = /[,+\-*/%&|^=<>?:.([]$/;
  * Walk masked `lines` from the start to line `upTo` (0-based, exclusive): the open blocks at that point, each with its header
  * text and the statements completed directly inside it. `underflow` is true when a block closed that this text never saw open.
  */
-function scanFrames(lines, upTo) {
+function scanFrames(lines, upTo, partial = false) {
   const stack = [{ header: '', line: -1, done: [], buf: '', paren: 0 }];
   let underflow = false;
-  const text = lines.slice(0, upTo).join('\n');
+  // Every line but the last is complete; `partial` marks a last line cut off at a call (no statement break after it).
+  const text = lines.slice(0, upTo).join('\n') + (partial ? '' : '\n');
   const lineAt = [];
   let ln = 0;
   for (let k = 0; k < text.length; k += 1) { lineAt[k] = ln; if (text[k] === '\n') ln += 1; }
   const top = () => stack[stack.length - 1];
   const end = (f) => { if (f.buf.trim()) f.done.push(f.buf.trim()); f.buf = ''; };
+  // A braceless arrow body (`() => check()`) is a frame too: it ends at the `)` / `,` / `;` / `}` that closes it, or at a statement break.
+  const endsExpr = (fr, k) => {
+    const c = text[k];
+    if (fr.paren > 0) return false;
+    if (')]},;'.includes(c)) return true;
+    if (c !== '\n' || !fr.buf.trim() || OPERATOR_END_RE.test(fr.buf.trim())) return false;
+    const next = /\S/.exec(text.slice(k + 1));
+    return !next || !/^[.?:,)\]]/.test(text.slice(k + 1 + next.index));
+  };
   for (let k = 0; k < text.length; k += 1) {
     const ch = text[k];
+    while (top().expr && endsExpr(top(), k)) { stack.pop(); top().buf += ' _ '; }
     const f = top();
-    if (ch === '(' || ch === '[') { f.paren += 1; f.buf += ch; } else if (ch === ')' || ch === ']') { f.paren = Math.max(0, f.paren - 1); f.buf += ch; } else if (ch === '{') {
+    if (ch === '>' && text[k - 1] === '=') {
+      f.buf += ch;
+      const next = /\S/.exec(text.slice(k + 1));
+      if (!next || text[k + 1 + next.index] !== '{') stack.push({ header: f.buf.trim(), line: lineAt[k], open: k, done: [], buf: '', paren: 0, expr: true });
+    } else if (ch === '(' || ch === '[') { f.paren += 1; f.buf += ch; } else if (ch === ')' || ch === ']') { f.paren = Math.max(0, f.paren - 1); f.buf += ch; } else if (ch === '{') {
       stack.push({ header: f.buf.trim(), line: lineAt[k], open: k, done: [], buf: '', paren: 0 });
     } else if (ch === '}') {
       if (stack.length === 1) { underflow = true; continue; }
@@ -221,7 +240,7 @@ function createLive(prepared, readHead) {
   };
   // The frames around line `idx` and whether they prove it runs (helper calls resolved up to `depth` levels).
   const frameProof = (p, v, idx, depth) => {
-    const { stack, underflow } = scanFrames(v.masked, idx);
+    const { stack, underflow } = scanFrames(v.masked, idx, Boolean(v.partial));
     if (underflow) return null;
     // From the hunk alone, the outermost block opener must stand at column 0: anything indented may sit under a skipped describe above.
     if (!v.full && !v.top && (stack.length < 2 || !/^\S/.test(v.raw[stack[1].line] || ' '))) return null;
@@ -270,7 +289,7 @@ function createLive(prepared, readHead) {
       if (k >= frame.line && k <= close) continue;
       for (const m of v.masked[k].matchAll(re)) {
         if (/\bfunction\s*\*?\s*$/.test(v.masked[k].slice(0, m.index))) continue;
-        const site = { ...v, masked: v.masked.map((l, j) => (j === k ? l.slice(0, m.index) : l)) };
+        const site = { ...v, partial: true, masked: v.masked.map((l, j) => (j === k ? l.slice(0, m.index) : l)) };
         const proof = frameProof(p, site, k + 1, depth);
         if (proof && !shadowed(site, proof, name, k)) return true;
       }
@@ -336,14 +355,16 @@ function createLive(prepared, readHead) {
     return true;
   };
   // A call to a helper this change adds: it counts only from a position proven live, and where nothing in the body rebinds the name.
-  const proveCall = (p, k, name) => {
+  const proveCall = (p, k, name, col = 0) => {
     if (p.lang !== 'js' && p.lang !== 'py') return null;
     if (p.lang === 'py') return provenPy(p, k);
     const v = viewOf(p, k);
     if (v.idx < 0) return false;
-    const proof = frameProof(p, v, v.idx, 2);
+    // Read the frames at the call itself, not at the start of its line: `setTimeout(() => check(), 0)` opens an arrow before the call.
+    const site = { ...v, partial: true, masked: v.masked.map((l, j) => (j === v.idx ? l.slice(0, col) : l)) };
+    const proof = frameProof(p, site, v.idx + 1, 2);
     if (!proof) return false;
-    return !shadowed(v, proof, name, v.idx);
+    return !shadowed(site, proof, name, v.idx);
   };
   return {
     proveCall,

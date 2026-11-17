@@ -360,10 +360,11 @@ function callsAddedHelper(p, helpers, live) {
   for (let k = 0; k < p.size; k += 1) {
     if (p.sign[k] !== '+' || declaredName(p, k)) continue;
     for (const name of helpers) {
-      if (!new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}\\s*\\(`).test(p.code[k])) continue;
-      // The call must itself run: from a live test body, never from dead code, a timer, a skipped test or an uncalled function.
-      const proven = live.proveCall(p, k, name);
-      if (proven === null || proven) return true;
+      // The call must itself run: from a live test body, never from dead code, a timer or promise callback (braced or not), a skipped test or an uncalled function.
+      for (const m of p.code[k].matchAll(new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}\\s*\\(`, 'g'))) {
+        const proven = live.proveCall(p, k, name, m.index);
+        if (proven === null || proven) return true;
+      }
     }
   }
   return false;
