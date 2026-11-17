@@ -10,6 +10,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { getDb } from "@/app/lib/db";
 import { siteUrl } from "@/app/lib/site-url";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { resolveGradePage } = require("@/app/lib/grade-page") as {
   resolveGradePage: (p: {
@@ -57,13 +58,13 @@ export async function generateMetadata({ params }: { params: Params }): Promise<
     ? `Grade ${model.grade} for ${model.repository} from a requested scan, with what was not checked listed on the page.`
     : `A requested scan of ${model.repository}. No grade is given: the page lists what was not checked.`;
   const url = siteUrl(`/r/${model.repository}`);
-  return {
+  return withDefaultOgImage({
     title,
     description,
     alternates: { canonical: url },
     openGraph: { title, description, url, type: "website", siteName: "GateTest" },
     twitter: { card: "summary", title, description },
-  };
+  });
 }
 
 export default async function GradePage({ params }: { params: Params }) {
