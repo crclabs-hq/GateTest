@@ -25,6 +25,7 @@
 
 const {
   identifierSegments, isSecretIdentifier, isWholeMarker, isProseWord, looksSecret, secretKeyHeadAt, cutBeforeNextSecretKey, redactKeyedValues,
+  isReadableValue, isReadableRuleId, isStructureWord,
 } = require('./feedback-redact-keyed');
 
 const MAX_TEXT_LEN = 1000;
@@ -371,18 +372,87 @@ function redactFeedbackText(raw) {
   // Drop control characters (keep tab / newline for the whitespace collapse
   // below). Unicode property escape, not `\u` ranges — the homoglyph rule
   // reads escaped control characters in a regex literal as the characters.
-  let cur = cutRaw(raw).replace(/(?![\t\n\r])\p{Cc}/gu, '');
+  const original = cutRaw(raw).replace(/(?![\t\n\r])\p{Cc}/gu, '');
+  let out = settle(original);
+  // The safety net; when it removes something, the passes run again on its result so the
+  // output stays a fixed point.
+  const netted = keepMainRedactions(original, out);
+  if (netted !== out) out = settle(netted);
+  return out || null;
+}
+
+// Collapsing newlines can put a key next to a value it was not beside; run
+// again on the result until it stops changing, so redact(redact(x)) is
+// redact(x). Text with nothing to redact settles in one round.
+function settle(text) {
+  let cur = text;
   let out = '';
-  // Collapsing newlines can put a key next to a value it was not beside; run
-  // again on the result until it stops changing, so redact(redact(x)) is
-  // redact(x). Text with nothing to redact settles in one round.
   for (let round = 0; round < 4; round++) {
     const pre = redactRound(cur);
     out = pre.replace(/\s+/g, ' ').trim().slice(0, MAX_TEXT_LEN);
     if (out === cur) break;
     cur = out;
   }
-  return out || null;
+  return out;
+}
+
+// ---- Safety net: nothing main redacted survives (review of ac4784dc) ----
+// The redactor main shipped (466c9255), restated verbatim. Each round of review found a new
+// route through the finer passes below; this makes "head never keeps what main removes" true by
+// construction. Main's passes run, in main's order, on the original text; every span they remove
+// gives up its material (its letter-digit runs, less the structural words of STRUCTURE_WORD), and
+// any word of the output that shares five characters in a row with that material, or equals a
+// shorter run, is replaced. The spans exempt are exact readable forms only: a keyed value of
+// isReadableValue / isReadableRuleId (`password = this.name`, `getPassword()`,
+// `secrets:hardcoded-password:src/a.js:12`), and a git object id (40 or 64 lower-case hex).
+const MAIN_VENDOR_TOKEN_RES = [
+  /-----BEGIN[^-]*-----[\s\S]*?-----END[^-]*-----/g,
+  /\b[sprk]k_(?:live|test)_[A-Za-z0-9]{8,}\b/g,
+  /\bsk-[A-Za-z0-9_-]{16,}/g,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,
+  /\bgtmcp_[A-Za-z0-9]{20,}\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi,
+];
+const MAIN_KEYED_RE =
+  /\b(password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|authorization)\b(\s*[:=]\s*["']?)([^\s"',;]{6,})/gi;
+const MAIN_URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi;
+const MAIN_LONG_OPAQUE_RE = /\b(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])[A-Za-z0-9+/_-]{40,}\b/g;
+const GIT_ID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+function mainRemovedSpans(input) {
+  const spans = [];
+  const take = (span) => { spans.push(span); return '[redacted]'; };
+  let s = input;
+  for (const re of MAIN_VENDOR_TOKEN_RES) s = s.replace(re, take);
+  // Only text with `://` can match; skipping the rest avoids the pattern's quadratic scan of `a-a-a-...`.
+  if (s.includes('://')) s = s.replace(MAIN_URL_USERINFO_RE, (m, scheme) => `${scheme}${take(m.slice(scheme.length))}`);
+  s = s.replace(MAIN_KEYED_RE, (m, key, sep, value, at, all) =>
+    (isReadableValue(key, value, all.slice(Math.max(0, at - 3), at)) || isReadableRuleId(all, at, key, sep, value) ? m : `${key}${sep}${take(value)}`));
+  s = s.replace(EMAIL_RE, take);
+  // Main's opaque pattern, run per character run: the same matches (a run's edges are word
+  // boundaries either way), without its quadratic lookaheads on a long run with no digit.
+  for (const run of s.match(/[A-Za-z0-9+/_-]{40,}/g) || []) {
+    if (/\d/.test(run) && /[A-Za-z]/.test(run)) run.replace(MAIN_LONG_OPAQUE_RE, (m) => (GIT_ID_RE.test(m) ? m : take(m)));
+  }
+  return spans;
+}
+function keepMainRedactions(input, out) {
+  const runs = new Set();
+  for (const span of mainRemovedSpans(input)) {
+    for (const run of span.split(/[^A-Za-z0-9]+/)) if (run && !isStructureWord(run)) runs.add(run);
+  }
+  if (!runs.size) return out;
+  const grams = new Set();
+  for (const run of runs) for (let i = 0; i + 5 <= run.length; i++) grams.add(run.slice(i, i + 5));
+  const material = (word) => {
+    if (runs.has(word)) return true;
+    for (let i = 0; i + 5 <= word.length; i++) if (grams.has(word.slice(i, i + 5))) return true;
+    return false;
+  };
+  return out.replace(/[A-Za-z0-9]+/g, (word) => (!isStructureWord(word) && material(word) ? '[redacted]' : word));
 }
 
 function redactRound(input) {
@@ -447,6 +517,7 @@ function validateFeedbackBody(body) {
 
 module.exports = {
   redactFeedbackText,
+  keepMainRedactions,
   redactCardData,
   luhnValid,
   validateFeedbackBody,

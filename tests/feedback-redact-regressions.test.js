@@ -58,8 +58,8 @@ describe('L4: a key right after a rule-id prefix', () => {
   for (const input of ['secrets:token=' + Z, 'auth-bypass:password=' + Z, 'secrets:pwd==' + Z, 'secrets:token:' + Z, 'secrets:password: ' + Z]) {
     it(`FIRES: ${input}`, () => gone(input, Z));
   }
-  it('CONTROL: a rule id followed by a file path or a rule name stays', () => {
-    for (const t of ['secrets:hardcoded-password:src/a.js:12', 'auth-bypass:token-reuse:idor-shadow', 'The secrets:token finding is wrong']) assert.strictEqual(r(t), t);
+  it('CONTROL: a rule id followed by a source path stays', () => {
+    for (const t of ['secrets:hardcoded-password:src/a.js:12', 'auth-bypass:token-reuse:app/routes/a.js', 'The secrets:token finding is wrong']) assert.strictEqual(r(t), t);
   });
 });
 
@@ -162,9 +162,11 @@ describe('B3: `module:key:word` is a key with its value unless it reads as a rul
   for (const [input, secret] of [
     ['secrets:password:hunterhunter', 'hunterhunter'], ['secrets:token:letmeinplease', 'letmeinplease'],
     ['auth-bypass:password:hunterhunter', 'hunterhunter'], ['see secrets:token:sunshine-rainbow', 'sunshine-rainbow'], ['secrets:api_key:sunshine', 'sunshine'],
+    // Review of ac4784dc: a word after a rule-shaped name is still the key's value.
+    ['secrets:hardcoded-password:idor-shadow', 'idor-shadow'], ['auth-bypass:token-reuse:idor-shadow', 'idor-shadow'],
   ]) it(`FIRES: ${input}`, () => gone(input, secret));
-  it('CONTROL: a hyphenated rule name, or a file path after the key, stays', () => {
-    for (const t of ['secrets:hardcoded-password:src/a.js:12', 'secrets:token:src/a.js:12', 'secrets:hardcoded-password:idor-shadow']) assert.strictEqual(r(t), t);
+  it('CONTROL: a source path after the key stays', () => {
+    for (const t of ['secrets:hardcoded-password:src/a.js:12', 'secrets:token:src/a.js:12']) assert.strictEqual(r(t), t);
   });
 });
 
@@ -207,4 +209,54 @@ describe('pins: a secret that needs a later round, the second keyed pass, or the
   for (const [input, secret] of [
     ['password = getPasswordSunshine()', 'Sunshine'], ['token = readTokenHunter()', 'Hunter'], ['secret = secretsDragon[i]', 'Dragon'],
   ]) it(`FIRES (callee words): ${input}`, () => gone(input, secret));
+});
+
+// Review of ac4784dc (C1-C3): each exemption grammar leaked through a new route, so the redactor
+// now ends with a safety net built from main's own passes (keepMainRedactions). These are the
+// review's examples; each fails on ac4784dc.
+describe('C1: an UPPER_SNAKE name is known only when every part is a known word', () => {
+  for (const [input, secret] of [
+    ['password = env.CORRECT_HORSE_BATTERY_KEY', 'CORRECT_HORSE'], ['password = this.HUNTER_PASSWORD', 'HUNTER'],
+    ['password=$ZQ9XKP2MT7VW_PASS', 'ZQ9XKP2MT7VW'], ['password=${BATTERYSTAPLE_SECRET}', 'BATTERYSTAPLE'],
+    ['password = process.env.ZQ9XKP2MT7VW_KEY', 'ZQ9XKP2MT7VW'], ['password=${ZQ9XKP2MT7VW_PASS}', 'ZQ9XKP2MT7VW'],
+    ['password = env.CORRECTHORSEBATTERYSTAPLE_KEY', 'CORRECTHORSE'], ['token = $HUNTERHUNTER_TOKEN', 'HUNTERHUNTER'],
+  ]) it(`FIRES: ${input}`, () => gone(input, secret));
+  it('CONTROL: env names made of known words stay', () => {
+    for (const t of ['password=process.env.DB_PASSWORD', 'key = env.STRIPE_SECRET_KEY', 'token=${API_TOKEN}', 'password: $DB_PASSWORD', 'url = process.env.DATABASE_URL']) {
+      assert.strictEqual(r(t), t);
+    }
+  });
+});
+
+describe('C2: nothing after a call or an index is exempt', () => {
+  for (const [input, secret] of [
+    ['password = getPassword().hunterhunter', 'hunterhunter'], ['token = tokens[i].' + Z, Z], ['secret = readSecret().letmeinplease;', 'letmeinplease'],
+    ['token = tokens[i].value.' + Z, Z], ['password = getPassword()[0].sunshinedragon', 'sunshinedragon'], ['token = getToken(' + Z + ')', Z],
+    ['token = tokens[secretword]', 'secretword'],
+  ]) it(`FIRES: ${input}`, () => gone(input, secret));
+  it('CONTROL: the accessor forms stay', () => {
+    for (const t of ['password = getPassword()', 'token = tokens[i]', 'token = this.authToken', 'secret = readSecret()', 'token = getAccessToken()']) assert.strictEqual(r(t), t);
+  });
+});
+
+describe('C3: a rule id is case-sensitive and needs a real source path', () => {
+  for (const [input, secret] of [
+    ['secrets:API-KEY:sunshine', 'sunshine'], ['secrets:token:x.see', 'x.see'], ['secrets:Hardcoded-Password:src/a.js', 'src/a.js'],
+    ['secrets:hardcoded-password:Zq9xKp2m.js', 'Zq9xKp2m'], ['secrets:token:hunterhunter.js', 'hunterhunter'], ['secrets:API_KEY:sunshine', 'sunshine'],
+  ]) it(`FIRES: ${input}`, () => gone(input, secret));
+});
+
+describe('the safety net: what main removes never survives, the readable forms stay', () => {
+  it('CONTROL: the readability controls the review named', () => {
+    for (const t of ['password = this.name', 'config.password', 'process.env.DB_PASSWORD', 'token = this.authToken', 'getPassword()', 'tokens[i]',
+      'value grants `id-token: write` here', 'commit 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b landed', 'Authorization: Bearer $TOKEN']) {
+      assert.strictEqual(r(t), t);
+    }
+  });
+  for (const [input, secret] of [
+    ['password = this.Zq9xKp2mPassword', 'Zq9xKp2m'], ['token: this.hunterToken', 'hunter'], ['password = config.nameZq9xKp2m', 'Zq9xKp2m'],
+    ['password = this.user_hunter2', 'hunter2'], ['password = this.passwordhunter', 'passwordhunter'], ['password: string = hunter2xx', 'hunter2xx'],
+    ['see.https://user:hunter2pass@host.com/x', 'hunter2pass'], ['foo-https://user:hunter2pass@host.com/x', 'hunter2pass'],
+    ['id-token: hunterhunter', 'hunterhunter'], ['id-token: writehunter', 'writehunter'],
+  ]) it(`FIRES: ${input}`, () => gone(input, secret));
 });

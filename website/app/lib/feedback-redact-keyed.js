@@ -77,8 +77,6 @@ const JSX_VALUE_RE = /^\{[^{}\s]*\}[>/]*$/;
 // A right side rooted in a known code root and identifiers all the way: `process.env.X`, `req.body.x`, `this.x`.
 // The root says the value MAY be code; it is left alone only when every name in it is a root word or a known name.
 const ROOTED_PATH_RE = /^(?:process\.env|req\.body|req\.query|req\.params|request|os\.environ|env|config|settings|this|self|options|opts|args|params|props)(?:\.[A-Za-z_$][\w$]*)+[;,)]*$/;
-const CALL_HEAD_RE = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)(?=[[(])/;
-const CALL_GROUP_RE = /\[([^[\]\s]*)\]|\(([^()\s]*)\)|\.[A-Za-z_$][\w$]*/y;
 const LITERAL_VALUES = new Set(['true', 'false', 'none', 'null', 'nil', 'undefined', 'nan', 'include', 'omit', 'same-origin', 'string', 'number', 'boolean', 'any', 'unknown', 'object', 'void', 'never', 'str', 'int', 'bool', 'float', 'bytes']);
 // A value that stands for a value: dots, an ellipsis, <token>, a run of three or more x, ***, REDACTED.
 const PLACEHOLDER_RE = /^(?:\$\{[A-Za-z_]\w*\}|\$[A-Z_][A-Z0-9_]*|[{[(]|\.{2,}|…+|<(?:redacted|token|secret|password|key|value|string|api[_-]?key|your[-_][a-z_-]+)>|[xX]{3,}|\*+|REDACTED|redacted|\[redacted[^\]]*\])$/;
@@ -107,21 +105,27 @@ const MODULE_NAMES = (() => {
 function isModuleName(left) {
   return MODULE_NAMES.includes(left) || (left.length >= 6 && left.includes('-') && MODULE_NAMES.some((n) => n.startsWith(left)));
 }
-// After `module:`, a key is the rule's own name only when a bare `:` follows it and either the value
-// is a file path (`secrets:hardcoded-password:src/a.js:12`) or the name is hyphenated like a rule,
-// with a word no key is named with, and the value is a rule name
-// (`secrets:hardcoded-password:idor-shadow`; `secrets:api-key:sunshine` is a key). An `=` separator,
-// a bare credential word before a word, or any other value is a key with its value
-// (`secrets:token=x`, `secrets:password:hunterhunter`).
-const RULE_PATH_RE = /^(?:[\w.-]+\/)*[\w-]+\.[a-z]{1,5}(?::\d+)*[.,;)]*$/;
-const RULE_NAME_RE = /^[a-z][a-z-]*[.,;)]*$/;
-const isRuleName = (name) => name.includes('-') && name.split('-').some((w) => w.length >= 3 && !isKnownWord(w));
+// After `module:`, a key is the rule's own name only when the rule name has the engine's shape
+// (lower-case kebab, case-sensitive), a bare `:` follows it, and the value is a source path with a
+// directory (`secrets:hardcoded-password:src/a.js:12`). Anything else is a key with its value
+// (`secrets:token=x`, `secrets:password:hunterhunter`, `secrets:API-KEY:sunshine`, `secrets:token:x.see`).
+const RULE_PATH_RE = /^(?:[a-z0-9_.-]+\/)+[a-z0-9_-]+\.([a-z]{1,6})(?::\d+)*[.,;)]*$/;
+const RULE_ID_NAME_RE = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+function isRulePath(value) {
+  const m = RULE_PATH_RE.exec(value);
+  return Boolean(m) && SOURCE_EXT.has(m[1]);
+}
 function isRuleIdKey(s, at, name, head, value) {
   if (head.endsWith(':') && isModuleName(name)) return true;
-  if (s[at - 1] !== ':' || head !== `${name}:`) return false;
-  if (!RULE_PATH_RE.test(value) && !(isRuleName(name) && RULE_NAME_RE.test(value))) return false;
+  if (s[at - 1] !== ':' || head !== `${name}:` || !RULE_ID_NAME_RE.test(name) || !isRulePath(value)) return false;
   const left = /([a-z][a-z0-9-]*)$/.exec(s.slice(Math.max(0, at - 60), at - 1));
   return Boolean(left) && isModuleName(left[1]);
+}
+/** The safety net's rule-id form: `module:rule-name:path`, where main's key (`password`) ends the rule name. */
+function isReadableRuleId(s, at, key, sep, value) {
+  if (sep !== ':') return false;
+  const m = /([a-z][a-z0-9-]*):([a-z0-9-]*)$/.exec(s.slice(Math.max(0, at - 80), at));
+  return Boolean(m) && isModuleName(m[1]) && RULE_ID_NAME_RE.test(m[2] + key) && isRulePath(value);
 }
 
 /** A stop word suppresses only when it is the whole value; trailing !?. still counts as whole. */
@@ -175,19 +179,18 @@ function redactCookiePairs(rest) {
 const NAME_WORDS = new Set([
   'name', 'username', 'user', 'email', 'id', 'host', 'hostname', 'port', 'url', 'uri', 'path', 'value', 'db', 'database',
   'api', 'access', 'client', 'app', 'admin', 'service', 'default', 'current', 'new', 'old', 'raw', 'hashed', 'encrypted', 'refresh',
+  // Vendor prefixes of common environment names (`STRIPE_SECRET_KEY`, `AWS_ACCESS_KEY`).
+  'aws', 'gcp', 'stripe', 'github', 'slack', 'smtp', 'redis', 'npm',
 ]);
-// An UPPER_SNAKE environment name ending in one of these is a variable name whatever its prefix
-// (`STRIPE_SECRET_KEY`, `DATABASE_URL`).
-const ENV_SUFFIX_RE = /_(?:KEY|TOKEN|SECRET|PASSWORD|PASS|PWD|URL|URI|HOST|PORT|USER|NAME|ID)$/;
 const isKnownWord = (w) => SECRET_SEGMENTS.has(w) || NAME_WORDS.has(w);
 const NAME_SEGMENT_RE = /^(?:[a-z]+(?:_[a-z]+)*|[A-Z]+(?:_[A-Z]+)*|[a-z]+(?:[A-Z][a-z]+)+|(?:[A-Z][a-z]+)+)$/;
 /** One case style, letters only, at most 32 characters: the spelling of an identifier, not a judgement on it. */
 function isNameSegment(seg) {
   return seg.length <= 32 && NAME_SEGMENT_RE.test(seg);
 }
-/** A variable or field name made of known words (`DB_PASSWORD`, `authToken`, `username`), or an env name with a known suffix. */
+/** A variable or field name made of known words only (`DB_PASSWORD`, `authToken`, `username`).
+ *  No suffix rule: `CORRECT_HORSE_BATTERY_KEY` is not one. */
 function isKnownName(word) {
-  if (/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(word) && ENV_SUFFIX_RE.test(word)) return true;
   return isNameSegment(word) && identifierSegments(word).every(isKnownWord);
 }
 // A callee that reads a credential: an optional verb, then known words that include the key's own
@@ -213,19 +216,38 @@ function isKeyName(name) {
 
 function isQuietCode(name, head, value) {
   if (JSX_VALUE_RE.test(value)) return name === 'key' && head === 'key=';
-  if (ROOTED_PATH_RE.test(value)) return value.replace(/[;,)]+$/, '').split('.').every((seg) => ROOT_WORDS.has(seg) || isKnownName(seg));
-  const call = CALL_HEAD_RE.exec(value);
-  if (!call || !isAccessorOf(name, call[1])) return false;
-  let at = call[1].length;
-  for (;;) {
-    CALL_GROUP_RE.lastIndex = at;
-    const g = CALL_GROUP_RE.exec(value);
-    if (!g) break;
-    const inner = g[1] !== undefined ? g[1] : g[2];
-    if (inner && !/^(?:[A-Za-z]|idx|key|id|name)$/.test(inner)) return false;
-    at += g[0].length;
+  return isReadableCode(name, value) || isReadableCode(name, value.replace(/[.,;:`}]+$/, ''));
+}
+
+// Words that are structure, not material: the credential and name words, the code roots, the
+// auth scheme words and the redaction markers. Never secret text on their own.
+const SCHEME_WORDS = new Set(['bearer', 'basic', 'digest', 'redacted', 'email', 'card']);
+function isStructureWord(word) {
+  const w = word.toLowerCase();
+  const known = (seg) => isKnownWord(singular(seg)) || ROOT_WORDS.has(seg) || SCHEME_WORDS.has(seg);
+  return known(w) || identifierSegments(word).every(known);
+}
+/**
+ * The safety net's exact readable forms (feedback-redact.js, keepMainRedactions): a value main's
+ * keyed pass removes stays only when it is one of these, whole. No prefix, suffix or substring rule.
+ */
+// One call with no arguments, or one index by a loop or name variable, and nothing after it:
+// `getPassword().hunterhunter` and `tokens[i].Zq9x` are values.
+const INDEX_CALL_RE = /^([A-Za-z_]\w*)(?:\(\)|\[(?:i|j|idx|key|id|name)\])$/;
+function isReadableValue(key, value, before) {
+  const bare = value.replace(/^`+/, '');
+  for (const v of [bare, bare.replace(/[.,;:`}]+$/, '')]) {
+    // GitHub's OIDC permission (`id-token: write`).
+    if (/id-$/i.test(before) && key.toLowerCase() === 'token' && /^(?:write|read|none)$/.test(v)) return true;
+    if (isWholeMarker(v) || isPlaceholder(v) || LITERAL_VALUES.has(v.toLowerCase()) || isReadableCode(key, v)) return true;
   }
-  return /^[;,)]*$/.test(value.slice(at));
+  return false;
+}
+/** `this.name`, `process.env.DB_PASSWORD` (every name known), or `getPassword()` / `tokens[i]` (an accessor of the key), whole. */
+function isReadableCode(key, v) {
+  if (ROOTED_PATH_RE.test(v)) return v.replace(/[;,)]+$/, '').split('.').every((seg) => ROOT_WORDS.has(seg) || isKnownName(seg));
+  const call = INDEX_CALL_RE.exec(v);
+  return Boolean(call) && isAccessorOf(key, call[1]);
 }
 
 /** `-e "DB_SECRET=Zq9 xTr4m"`: the key sits just inside an opening quote, so the value runs to the closing one. */
@@ -406,4 +428,7 @@ module.exports = {
   secretKeyHeadAt,
   cutBeforeNextSecretKey,
   redactKeyedValues,
+  isReadableValue,
+  isReadableRuleId,
+  isStructureWord,
 };
