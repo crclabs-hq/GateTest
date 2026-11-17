@@ -54,6 +54,21 @@ describe('syntax:conflict-marker — cost grows linearly with the file', () => {
     });
   }
 
+  // Review of 15199cd7: on ONE line, each distinct `=` level's opener looked up its close with a
+  // lastIndexOf over the whole line; a line holds about sqrt(L) levels, so the line cost L^1.5.
+  it('one line of distinct Lua levels, each closed, then a long tail', async () => {
+    const make = (size) => {
+      const levels = Math.round(Math.sqrt(size / 4));
+      const eq = (k) => '='.repeat(k);
+      const line = Array.from({ length: levels }, (_, k) => `[${eq(k)}[`).join(' ')
+        + Array.from({ length: levels }, (_, k) => `]${eq(levels - 1 - k)}]`).join(' ') + 'x'.repeat(size / 2);
+      const content = MARKER + line + '\n';
+      return () => findConflictMarkers(content, 'a.lua');
+    };
+    const m = await measureGrowth(make, { sizes: [40000, 640000] });
+    assert.ok(!m.notChecked && m.ratio < m.k ** 1.25, `x${m.k} input took x${m.ratio.toFixed(1)} time (limit x${(m.k ** 1.25).toFixed(1)})`);
+  });
+
   it('CONTROL: the block above the openers is still found', () => {
     assert.strictEqual(findConflictMarkers(MARKER + '/* open\n'.repeat(50), 'script.sh').length, 1);
   });

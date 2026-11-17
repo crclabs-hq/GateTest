@@ -175,12 +175,15 @@ const fixedPair = (open, close) => (l) => {
 /** `[[` / `[==[` (Lua long strings): the first opener whose own `]=*]` does not follow it. */
 function luaLongOpen(l) {
   if (!l.includes('[')) return null;
-  const lastClose = new Map(); // `=` run -> last index of its close on this line
+  // `=` count -> last index of its close `]=*]` on this line, from one pass: a lastIndexOf per level
+  // made a line of sqrt(L) distinct levels cost L^1.5 (review of 15199cd7).
+  const lastClose = new Map();
+  const closes = /\](=*)(?=\])/g;
+  for (let c = closes.exec(l); c; c = closes.exec(l)) lastClose.set(c[1].length, c.index);
   const re = /\[(=*)\[/g;
   for (let m = re.exec(l); m; m = re.exec(l)) {
-    const close = `]${m[1]}]`;
-    if (!lastClose.has(close)) lastClose.set(close, l.lastIndexOf(close));
-    if (lastClose.get(close) < m.index + m[0].length) return close;
+    const at = lastClose.has(m[1].length) ? lastClose.get(m[1].length) : -1;
+    if (at < m.index + m[0].length) return `]${m[1]}]`;
     re.lastIndex = m.index + 1;
   }
   return null;
