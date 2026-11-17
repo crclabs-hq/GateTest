@@ -106,6 +106,8 @@ export interface ScanResult {
   filesAnalysed?: number;
   filesInRepo?: number;
   coverageTruncated?: boolean;
+  /** why the host archive was not used and the read fell back to a capped per-file sample (gate-verdict.js prints it) */
+  coverageReason?: string | null;
   /** files the host refused or failed to serve (429 / 5xx / network): unread, not absent. gate-verdict.js reads it so the scan is partial / not checked, never passed. */
   readCoverage?: { intended: number; unread: number; statuses: Record<string, number>; unreadPaths: string[] } | null;
   engine?: "cli" | "runTier";
@@ -543,6 +545,7 @@ export async function runScan(
     filesAnalysed: fileContents.length,
     filesInRepo: files.length,
     coverageTruncated: loaded.truncated,
+    coverageReason: loaded.archiveFallback ? loaded.archiveFallback.reason : null,
     readCoverage: loaded.readCoverage && loaded.readCoverage.unread > 0 ? loaded.readCoverage : null,
     engine: engineUsed,
     findings: findings ? findings.map(attribute) : findings,

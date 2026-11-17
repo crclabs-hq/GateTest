@@ -432,6 +432,23 @@ describe('the status description names the scope', () => {
   it('control: the same result without a scope still reads "All 1 module passed"', () => {
     assert.match(buildDescription(clean({})), /^All 1 module passed/);
   });
+  it('diff-scoped AND partially read: both are stated, with the reason, within 140', () => {
+    const r = clean({ diffScope: ds });
+    r.coverageTruncated = true; r.filesAnalysed = 200; r.filesInRepo = 6512; r.coverageReason = 'HTTP 404 on 12 blobs';
+    const d = buildDescription(r, 'strict');
+    assert.match(d, /Diff-scoped/);
+    assert.match(d, /Partial: 200 of 6512 files read/);
+    assert.ok(d.includes('404'), d);
+    assert.ok(d.length <= 140, String(d.length));
+    assert.doesNotMatch(d, /All \d+ module/);
+  });
+  it('a time-cut diff-scoped result keeps "Diff-scoped" and says it was cut', () => {
+    const r = clean({ diffScope: ds, gateStatus: 'PARTIAL', deferred: [], budget: { seconds: 240, intended: 4, ran: 1, deferredCount: 3, deferred: [] } });
+    const d = buildDescription(r, 'strict');
+    assert.match(d, /^Diff-scoped/);
+    assert.match(d, /Partial|time budget/i);
+    assert.ok(d.length <= 140);
+  });
   it('findings on a diff-scoped scan name the scope too', () => {
     const r = { ...clean({ diffScope: ds }), totalIssues: 3, modules: [{ name: 'lint', status: 'passed', checks: 1, issues: 3 }] };
     assert.match(buildDescription(r), /Diff-scoped: 12 changed files 3 issues/);

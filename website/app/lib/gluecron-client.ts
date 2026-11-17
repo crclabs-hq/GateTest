@@ -1036,6 +1036,8 @@ interface RepoFilesResult {
   warning: string | null;
   /** per-file read tally on the "api" source; null when an archive supplied every file at once */
   readCoverage?: ReadCoverage | null;
+  /** why the host archive was not used (Gluecron-hosted loads that fell back to per-file reads); null when it was used or never tried. Reaches the verdict text (gate-verdict.js). */
+  archiveFallback?: { reason: string; status: number | null; elapsedMs: number } | null;
 }
 
 interface LoadRepoFilesOptions {
@@ -1292,6 +1294,7 @@ export async function loadRepoFiles(
     deadlineMs,
   } = opts;
   const failures: string[] = [];
+  let archiveFallback: RepoFilesResult["archiveFallback"] = null;
 
   // 0: a Gluecron-hosted repository is read through the host's own archive
   // endpoint (/{owner}/{repo}/archive/{ref}.tar.gz): one request for the whole
@@ -1302,13 +1305,19 @@ export async function loadRepoFiles(
   // Only with a Gluecron credential in hand: a load that holds none (a paid
   // session that must not use the server's token) never asks the host at all.
   if (gluecronHosted && hostCredential.isGluecronToken(token)) {
+    const archiveStart = Date.now();
     try {
       const snap = await repoSnapshot.fetchGluecronArchiveSnapshot(owner, repo, ref || "HEAD", {
         baseUrl: getBaseUrl(), token, retry: retryDeps(readDeps), maxFiles: Math.max(maxFiles * 3, maxFiles + 2000),
       });
       return resultFromSnapshot(snap, "gluecron-archive", filter, prioritize, maxFiles);
     } catch (err) {
-      failures.push(err instanceof Error ? err.message : String(err));
+      const reason = err instanceof Error ? err.message : String(err);
+      failures.push(reason);
+      const status = archiveStatus(err) || null;
+      archiveFallback = { reason, status, elapsedMs: Date.now() - archiveStart };
+      // eslint-disable-next-line no-console
+      console.error(`[git-host-archive] ${owner}/${repo} fallback status=${status ?? "none"} elapsedMs=${archiveFallback.elapsedMs} reason=${JSON.stringify(reason.slice(0, 300))}`);
     }
   }
 
@@ -1394,7 +1403,7 @@ export async function loadRepoFiles(
     const unreadNote = `${readCoverage.unread} of ${readCoverage.intended} files could not be read from the git host (${codes}) — not checked, this is not a full scan.`;
     warning = warning ? `${warning} ${unreadNote}` : unreadNote;
   }
-  return { paths: tree.paths, fileContents, source: "api", truncated, warning, readCoverage };
+  return { paths: tree.paths, fileContents, source: "api", truncated, warning, readCoverage, archiveFallback };
 }
 
 // ── gitlab.com support (board item, PR #599 follow-up) ────────────────────

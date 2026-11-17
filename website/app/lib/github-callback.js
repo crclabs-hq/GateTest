@@ -27,7 +27,7 @@ const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
-const { computeGateVerdict, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence, diffScopeOf } = require('./gate-verdict');
+const { computeGateVerdict, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -186,14 +186,28 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
     return `${GATE_SHAPES.PARTIAL} Partial: ${rp.unread} of ${rp.attempted} files could not be read from the git host · retrying the unread files`.slice(0, 140);
   }
   if (verdict.state === 'error' && readVerdictSentence(scanResult)) return readVerdictSentence(scanResult).slice(0, 140);
-  if (verdict.cut && verdict.state !== 'failure') return partialDescription(verdict.cut, totalIssues, mode).slice(0, 140);
+  if (verdict.cut && verdict.state !== 'failure') {
+    const cutText = partialDescription(verdict.cut, totalIssues, mode);
+    return (diffScopeOf(scanResult) ? `Diff-scoped · ${cutText}` : cutText).slice(0, 140);
+  }
   // The in-memory fallback ran a subset: never "All N modules passed".
   if (isEngineFallback(scanResult) && verdict.state !== 'failure') {
     const found = totalIssues > 0 ? `${totalIssues} issue${totalIssues === 1 ? '' : 's'}, none blocking; ` : '';
     return `Partial — fallback ran ${moduleCount} module${moduleCount === 1 ? '' : 's'}, ${found}rest not checked${suffix}`.slice(0, 140);
   }
-  // ADR-020: a diff-scoped result names its scope; "All N modules passed" would read as the whole repository.
+  // ADR-020: a diff-scoped result names its scope on every green line below; "All N modules passed" would
+  // read as the whole repository, and a partial read or a time cut must not drop the words either.
   const diffScope = diffScopeOf(scanResult);
+  // A read the host or the file cap cut short is never "All N modules passed".
+  const cov = verdict.state !== 'failure' ? treeCoverageOf(scanResult) : null;
+  if (cov) {
+    const lead = diffScope ? 'Diff-scoped · ' : '';
+    const head = `${lead}${GATE_SHAPES.PARTIAL} Partial: ${cov.filesAnalysed !== null && cov.filesInRepo !== null ? `${cov.filesAnalysed} of ${cov.filesInRepo} files read` : 'part of the repository read'}`;
+    const tail = `, rest not checked${suffix}`;
+    const room = 140 - head.length - tail.length - 4;
+    const why = cov.reason && room > 12 ? ` (${cov.reason.replace(/\s+/g, ' ').slice(0, room)})` : '';
+    return `${head}${why}${tail}`.slice(0, 140);
+  }
   if (diffScope && verdict.state !== 'failure') {
     const found = totalIssues === 0 ? 'clean' : `${totalIssues} issue${totalIssues === 1 ? '' : 's'}`;
     return `Diff-scoped: ${diffScope.changedFiles} changed file${diffScope.changedFiles === 1 ? '' : 's'} ${found} · ${diffScope.repoWideChecks.ranWholeTree.length} repo-wide checks ran${suffix}`.slice(0, 140);
@@ -323,7 +337,9 @@ function notCheckedLines(scanResult, modules) {
     out.push(`> ${STATE_MARKS.cannotTell} **${fallbackSentence(scanResult, modules.length)}** The next push re-runs the full engine.`);
   }
   if (scanResult.coverageTruncated === true && typeof scanResult.filesAnalysed === 'number' && typeof scanResult.filesInRepo === 'number') {
-    out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed — the repository is over the per-scan file cap, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read.`);
+    const why = treeCoverageOf(scanResult).reason;
+    const cause = why ? `the whole-repository archive was not used (${why.slice(0, 200)})` : 'the repository is over the per-scan file cap';
+    out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed — ${cause}, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read.`);
   }
   // ADR-020: a diff-scoped scan says what its scope was, on every comment that lists what was not checked.
   const diffScope = diffScopeOf(scanResult);

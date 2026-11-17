@@ -30,6 +30,14 @@ const GITHUB_HOSTS = Object.freeze([GITHUB_DOMAIN, `api.${GITHUB_DOMAIN}`, `code
 /** The REST API origin, the destination every GitHub-bound header is checked against. */
 const GITHUB_API_ORIGIN = `https://api.${GITHUB_DOMAIN}`;
 const DEFAULT_GLUECRON_BASE_URL = "https://gluecron.com";
+/**
+ * Renamed git hosts: configured host -> the host it permanently redirects to
+ * (gluecron.com became merjax.com, Craig 2026-11-10; gluecron.com answers 301).
+ * The ONE place a rename is declared. A credential follows a redirect only
+ * along an entry here (credentialMayFollowRedirect); the default
+ * GLUECRON_BASE_URL is unchanged.
+ */
+const CANONICAL_GIT_HOSTS = Object.freeze({ "gluecron.com": "merjax.com" });
 const GITHUB_TOKEN_PREFIXES = Object.freeze(["ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_"]);
 const GLUECRON_TOKEN_PREFIX = "glc_";
 
@@ -106,12 +114,42 @@ function credentialMayGoTo(url, token) {
 }
 
 /**
+ * May the credential that was valid for `fromUrl` follow a redirect to `toUrl`?
+ * Only https to https, from the configured git host to its declared canonical
+ * host (CANONICAL_GIT_HOSTS), with the path and query unchanged. Every other
+ * cross-host hop drops it, so the rename cannot be used to carry the token
+ * to another origin.
+ */
+function credentialMayFollowRedirect(fromUrl, toUrl, token) {
+  if (!credentialMayGoTo(fromUrl, token)) return false;
+  let from;
+  let to;
+  try {
+    from = new URL(String(fromUrl));
+    to = new URL(String(toUrl));
+  } catch {
+    return false;
+  }
+  if (from.protocol !== "https:" || to.protocol !== "https:") return false;
+  const fromHost = from.hostname.toLowerCase();
+  if (fromHost !== gluecronHost()) return false;
+  const canonical = Object.prototype.hasOwnProperty.call(CANONICAL_GIT_HOSTS, fromHost) ? CANONICAL_GIT_HOSTS[fromHost] : null;
+  if (!canonical || to.hostname.toLowerCase() !== canonical || to.port !== from.port) return false;
+  return to.pathname === from.pathname && to.search === from.search;
+}
+
+/**
  * The only function that builds an Authorization header for a git-host
  * request: `{ Authorization: "Bearer …" }` when the credential belongs to the
  * destination, `{}` otherwise.
  */
 function bearerHeaderFor(url, token) {
   return credentialMayGoTo(url, token) ? { Authorization: `Bearer ${token}` } : {};
+}
+
+/** `bearerHeaderFor` for a redirect hop: the header for `toUrl`, given the request that was redirected from `fromUrl`. */
+function bearerHeaderForRedirect(fromUrl, toUrl, token) {
+  return credentialMayFollowRedirect(fromUrl, toUrl, token) ? { Authorization: `Bearer ${token}` } : bearerHeaderFor(toUrl, token);
 }
 
 /**
@@ -130,6 +168,9 @@ function githubAuthHeader(token) {
 }
 
 module.exports = {
+  CANONICAL_GIT_HOSTS,
+  credentialMayFollowRedirect,
+  bearerHeaderForRedirect,
   GITHUB_HOSTS,
   GITHUB_API_ORIGIN,
   isGluecronToken,

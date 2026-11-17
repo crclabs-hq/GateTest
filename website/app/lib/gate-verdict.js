@@ -791,7 +791,9 @@ function treeCoverageOf(scanResult) {
   const read = typeof scanResult.filesAnalysed === 'number' ? scanResult.filesAnalysed : null;
   const total = typeof scanResult.filesInRepo === 'number' ? scanResult.filesInRepo : null;
   const counts = read !== null && total !== null ? `${read} of ${total} files read` : 'only part of the repository was read';
-  return { truncated: true, filesAnalysed: read, filesInRepo: total, sentence: `${counts} — a verdict on those files; checks that a file, entry or route is missing were not made` };
+  const reason = typeof scanResult.coverageReason === 'string' && scanResult.coverageReason ? scanResult.coverageReason : null;
+  const why = reason ? ` (the whole-repository archive was not used: ${reason.slice(0, 200)})` : '';
+  return { truncated: true, filesAnalysed: read, filesInRepo: total, reason, sentence: `${counts}${why} — a verdict on those files; checks that a file, entry or route is missing were not made` };
 }
 
 /**
