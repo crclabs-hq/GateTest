@@ -7,7 +7,7 @@
  * median of 48 undersized text targets per page (max 390 on /changelog).
  *
  * The fix lives at the source — the shared chrome (Navbar.tsx, Footer.tsx),
- * the theme toggle (ThemeToggle.tsx), and the two hand-rolled list rows
+ * (the theme toggle was removed 2026-11-17), and the two hand-rolled list rows
  * (/testing's CycleRow, /changelog's EntryRow + ModuleChip) — not per page.
  * This test reads those five files as text and asserts every interactive
  * element they render carries an explicit min-height or min-width utility
@@ -109,16 +109,14 @@ describe('Navbar.tsx — shared chrome', () => {
   });
 });
 
-describe('ThemeToggle.tsx — theme toggle', () => {
-  const file = path.join(APP, 'components', 'ThemeToggle.tsx');
-  const src = read(file);
-
-  it('each radio button is 44x44 below md, and shrinks back only at md and up', () => {
-    assert.match(
-      src,
-      /min-h-11 min-w-11 md:min-h-0 md:min-w-0/,
-      'ThemeToggle button className missing the responsive 44x44 sizing'
-    );
+describe('ThemeToggle.tsx — removed with the three-state theme (public site is one dark theme)', () => {
+  // The toggle's 44x44 radio buttons were pinned here. The control is gone
+  // (tests/theme-toggle.test.js pins that), so its hit area cannot regress:
+  // assert that no radio-sized control hides in the header either. The
+  // hamburger that shares its row keeps its fixed 44px box (test above).
+  it('the file is gone and the header renders no radio control', () => {
+    assert.equal(fs.existsSync(path.join(APP, 'components', 'ThemeToggle.tsx')), false);
+    assert.doesNotMatch(read(path.join(APP, 'components', 'Navbar.tsx')), /role="radio/);
   });
 });
 

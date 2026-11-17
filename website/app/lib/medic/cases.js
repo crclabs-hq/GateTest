@@ -116,7 +116,9 @@ async function probeQueueDrain(deps) {
   try {
     rows = await deps.sql`
       SELECT EXTRACT(EPOCH FROM (NOW() - MIN(created_at)))::int AS oldest_seconds,
-             COUNT(*)::int AS queued
+             COUNT(*)::int AS queued,
+             (SELECT EXTRACT(EPOCH FROM (NOW() - MAX(GREATEST(started_at, completed_at))))::int
+                FROM scan_queue WHERE started_at IS NOT NULL) AS last_activity_seconds
       FROM scan_queue WHERE status = 'queued'
     `;
   } catch (err) {
@@ -128,6 +130,16 @@ async function probeQueueDrain(deps) {
   const oldestSeconds = rows.length > 0 ? rows[0].oldest_seconds : null;
   if (queued === 0) return verdict('pass', 'queue empty');
   if (oldestSeconds !== null && oldestSeconds > QUEUE_STUCK_MINUTES * 60) {
+    // An old oldest-row with a worker active inside the ceiling is a backlog
+    // being drained, not a stall. Unknown activity fails closed (stall).
+    const last = rows[0].last_activity_seconds;
+    if (typeof last === 'number' && last >= 0 && last <= QUEUE_STUCK_MINUTES * 60) {
+      return verdict('pass', `backlog: ${queued} queued, oldest ${Math.round(oldestSeconds / 60)} min; worker draining (last activity ${last}s ago)`, {
+        queued,
+        oldestSeconds,
+        lastActivitySeconds: last,
+      });
+    }
     return verdict('fail', `oldest queued row waiting ${Math.round(oldestSeconds / 60)} min`, {
       queued,
       oldestSeconds,

@@ -22,7 +22,7 @@ const NO_SLOP_KEY_PREFIX = 'gtns_';
 const NO_SLOP_KEY_LENGTH = 69;
 
 /** Hosts a subscription scope may name (the hosts GateTest scans from). */
-const NO_SLOP_OWNER_HOSTS = Object.freeze(['github.com', 'gluecron.com']);
+const NO_SLOP_OWNER_HOSTS = Object.freeze(['github.com', 'gluecron.com', 'merjax.com']);
 
 /** What the card and the e-mail list. Facts about the module, not copy. */
 const NO_SLOP_GATE_CHECKS = Object.freeze([

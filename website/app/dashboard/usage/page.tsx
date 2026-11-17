@@ -164,7 +164,7 @@ export default function UsagePage() {
                   }}
                   aria-pressed={days === w}
                   className={`px-3 py-1.5 text-sm font-medium transition-colors ${
-                    days === w ? "bg-accent text-white" : "text-muted hover:text-foreground hover:bg-[var(--background-alt)]"
+                    days === w ? "bg-brand text-white" : "text-muted hover:text-foreground hover:bg-[var(--background-alt)]"
                   }`}
                 >
                   {w}d

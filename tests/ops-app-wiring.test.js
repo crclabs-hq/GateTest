@@ -210,7 +210,7 @@ describe('hygiene of the library', () => {
 
   it('every env var the app reads is catalogued (APNs set, so the secrets panel can show it)', () => {
     const all = new Set([...catalogue.REQUIRED, ...catalogue.IMPORTANT].map((v) => v.name).concat(catalogue.OPTIONAL));
-    for (const name of ['APNS_KEY_P8', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_BUNDLE_ID', 'CRON_SECRET', 'GLUECRON_API_TOKEN', 'GLUECRON_BASE_URL']) assert.ok(all.has(name), name);
+    for (const name of ['APNS_KEY_P8', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_BUNDLE_ID', 'CRON_SECRET', 'MERJAX_API_TOKEN', 'MERJAX_BASE_URL']) assert.ok(all.has(name), name);
     for (const name of ['APNS_KEY_P8', 'APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_BUNDLE_ID']) {
       assert.ok(catalogue.OPTIONAL_WHY[name] && catalogue.OPTIONAL_WHY[name].length > 20, `${name} has a why`);
       assert.match(read(path.join(ROOT, '.env.example')), new RegExp(`^${name}=`, 'm'), `${name} is in .env.example`);

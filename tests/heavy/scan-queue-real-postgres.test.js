@@ -29,6 +29,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { startLocalPg } = require('../helpers/pg-local');
 const store = require('../../website/app/lib/scan-queue-store.js');
+const { eventIdArgOf } = require('../../website/app/lib/gluecron-callback.js');
 const { runMigrations } = require('../../website/app/lib/migrate/runner');
 const { fromUrl } = require('../../website/app/lib/migrate/adapter');
 const gate = require('../../website/app/lib/migrate/require-schema');
@@ -570,5 +571,99 @@ suite('scan queue on a real PostgreSQL', () => {
     } finally {
       await holder.close();
     }
+  });
+
+  // ---- the single read-retry (a deadline-partial scan is re-queued once) ----
+  describe('requeueForReadRetry: one bounded re-queue, on real SQL', () => {
+    const claimed = async (n = 2) => { const o = await claim(n); assert.ok(o.job, 'a job was claimed'); return o.job; };
+    const meta = async (id) => (await sql`SELECT metadata->'readRetry' AS rr, jsonb_typeof(metadata->'readRetry') AS rr_type, EXTRACT(EPOCH FROM (next_run_at - NOW()))::int AS wait FROM scan_queue WHERE id = ${id}`)[0];
+
+    it('(a) re-queued exactly once: status queued, marker set, next_run_at pushed back by the first backoff step, slot released', async () => {
+      await reset(2, 1);
+      const job = await claimed();
+      const out = await store.requeueForReadRetry(job.id, 'deadline', sql, { claim: store.claimOf(job) });
+      assert.equal(out.retried, true);
+      assert.equal((await rowOf(job.id)).status, 'queued');
+      const m = await meta(job.id);
+      assert.equal(m.rr_type, 'object', 'a real JSON object, not a string');
+      const rr = JSON.parse(m.rr);
+      assert.equal(rr.count, 1);
+      assert.equal(rr.cause, 'deadline');
+      const step = store.RETRY_BACKOFF_SECONDS[0];
+      assert.ok(m.wait > step - 5 && m.wait <= step, `next_run_at is ${m.wait} s ahead, the first backoff step is ${step} s`);
+      assert.deepEqual(await heldJobs(), [], 'the capacity slot was released');
+      assert.equal((await claim(2)).job, null, 'not claimable during the backoff');
+    });
+
+    it('(b) a second call for the same job is refused: no second re-queue, marker unchanged, status untouched', async () => {
+      await reset(2, 1);
+      const job = await claimed();
+      assert.equal((await store.requeueForReadRetry(job.id, 'deadline', sql, { claim: store.claimOf(job) })).retried, true);
+      const first = (await meta(job.id)).rr;
+      await sql`UPDATE scan_queue SET next_run_at = NOW() - interval '1 second' WHERE id = ${job.id}`;
+      const again = await claimed();
+      assert.equal(again.id, job.id);
+      assert.equal(again.attempts, 2);
+      const second = await store.requeueForReadRetry(job.id, 'deadline', sql, { claim: store.claimOf(again) });
+      assert.equal(second.retried, false, 'the marker bounds it: no loop');
+      assert.equal((await rowOf(job.id)).status, 'running', 'the refused call changed nothing');
+      assert.deepEqual((await meta(job.id)).rr, first, 'the marker is the first one');
+    });
+
+    it('(e) metadata.eventId survives enqueue, claim and the re-queue unchanged, beside the readRetry marker; a job enqueued without one has none', async () => {
+      await reset(2, 0);
+      const ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+      await store.enqueueScan({ eventId: 'ev-with', repository: 'o/with', sha: SHA, metadata: { eventId: ID }, sql });
+      const job = await claimed();
+      assert.equal(job.event_id, 'ev-with');
+      const live = async (id) => (await sql`SELECT metadata->>'eventId' AS id, metadata ? 'readRetry' AS marked FROM scan_queue WHERE id = ${id}`)[0];
+      assert.deepEqual(eventIdArgOf(job), { eventId: ID }, 'the claimed row hands the worker the id (object or JSON text, as the driver returns it)');
+      assert.equal((await store.requeueForReadRetry(job.id, 'deadline', sql, { claim: store.claimOf(job) })).retried, true);
+      assert.deepEqual(await live(job.id), { id: ID, marked: true }, 'merged, not overwritten');
+      await sql`UPDATE scan_queue SET next_run_at = NOW() - interval '1 second' WHERE id = ${job.id}`;
+      const again = await claimed();
+      assert.equal(again.id, job.id);
+      assert.deepEqual(eventIdArgOf(again), { eventId: ID }, 'the retry run still reads the original id');
+
+      await store.enqueueScan({ eventId: 'ev-none', repository: 'o/none', sha: SHA, sql });
+      const none = await sql`SELECT metadata->>'eventId' AS id FROM scan_queue WHERE event_id = 'ev-none'`;
+      assert.equal(none[0].id, null, 'no id was invented');
+    });
+
+    it('(c) a job at MAX_ATTEMPTS is not re-queued', async () => {
+      await reset(2, 0);
+      const id = await insertRow('cap', 'queued', MAX - 1);
+      const job = await claimed();
+      assert.equal(job.id, id);
+      assert.equal(job.attempts, MAX);
+      const out = await store.requeueForReadRetry(id, 'deadline', sql, { claim: store.claimOf(job) });
+      assert.equal(out.retried, false);
+      assert.equal((await rowOf(id)).status, 'running');
+      assert.equal((await meta(id)).rr, null, 'no marker written');
+    });
+
+    it('(d) concurrent claimers: after the backoff the re-queued job is claimable again, by exactly one of them', async () => {
+      await reset(4, 1);
+      const job = await claimed(4);
+      assert.equal((await store.requeueForReadRetry(job.id, 'deadline', sql, { claim: store.claimOf(job) })).retried, true);
+      await sql`UPDATE scan_queue SET next_run_at = NOW() - interval '1 second' WHERE id = ${job.id}`;
+      const outcomes = await Promise.all([1, 2, 3, 4, 5, 6].map(() => claim(4)));
+      const won = outcomes.filter((o) => o.job);
+      assert.equal(won.length, 1, 'exactly one claimer got it');
+      assert.equal(won[0].job.id, job.id);
+      assert.equal(won[0].job.attempts, 2);
+      assert.equal(await countRunning(), 1);
+      assert.deepEqual(await heldJobs(), [job.id]);
+    });
+
+    it('a stale claim (the row was claimed again meanwhile) re-queues nothing', async () => {
+      await reset(2, 1);
+      const job = await claimed();
+      await sql`UPDATE scan_queue SET attempts = attempts + 1 WHERE id = ${job.id}`;
+      const out = await store.requeueForReadRetry(job.id, 'deadline', sql, { claim: store.claimOf(job) });
+      assert.equal(out.retried, false);
+      assert.equal(out.stale, true);
+      assert.equal((await rowOf(job.id)).status, 'running');
+    });
   });
 });

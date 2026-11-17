@@ -29,14 +29,14 @@
  *   node scripts/work-claims.js acquire --repo crclabs-hq/GateTest --files a.js,b.js [--main-red] [--hours 3]
  *   node scripts/work-claims.js release --leases <id>,<id>
  * Env:
- *   GLUECRON_API_TOKEN        Gluecron token with `repo` scope (never printed)
+ *   MERJAX_API_TOKEN          Merjax token (alias GLUECRON_API_TOKEN) with `repo` scope (never printed)
  *   WORK_CLAIM_AGENT_SESSION  the Gluecron agent-session id of THIS actor
  *                             (one for the medic, one for Claude sessions — docs/ops/WORK-CLAIMS.md)
- *   GLUECRON_BASE_URL         default https://gluecron.com
+ *   MERJAX_BASE_URL           default https://merjax.com (alias GLUECRON_BASE_URL)
  */
 
 const DEFAULT_HOURS = 3;
-const DEFAULT_BASE = 'https://gluecron.com';
+const { DEFAULT_GIT_HOST_URL: DEFAULT_BASE, merjaxEnv } = require('../src/core/git-host-config');
 
 /** Canonical lease targets for a change. Pure. */
 function targetsFor({ host = 'github', repo, files = [], mainRed = false }) {
@@ -125,7 +125,7 @@ const EXIT = { acquired: 0, held: 3, not_checked: 2 };
 
 async function main(argv, env = process.env) {
   const args = parseArgs(argv);
-  const call = mcpCaller({ baseUrl: env.GLUECRON_BASE_URL || DEFAULT_BASE, token: env.GLUECRON_API_TOKEN });
+  const call = mcpCaller({ baseUrl: merjaxEnv('BASE_URL', env) || DEFAULT_BASE, token: merjaxEnv('API_TOKEN', env) });
   if (args.cmd === 'acquire') {
     let targets;
     try { targets = targetsFor({ host: args.host, repo: args.repo, files: args.files, mainRed: args.mainRed }); }

@@ -44,7 +44,7 @@ read the version and digest, change both in the `FROM` line.
 `.gluecron/workflows/docker-build.yml` builds the image (no push), starts it
 and waits for `/api/health` — on dispatch only (its weekly schedule was removed
 2026-10-26: every scheduled run was red by design and failed in about 5 s), and
-red by design until a Gluecron runner carries the `docker` label
+red by design until a Merjax (formerly Gluecron) runner carries the `docker` label
 (`docs/ops/off-github.md`, row `docker-build.yml`, `G-DOCKER`). Until
 2026-10-08 the GitHub original also ran on every PR touching the
 Dockerfile, the website, the engine or the scripts; that PR trigger is
@@ -88,7 +88,7 @@ all. `/api/status` reports which of them are missing on a running app.
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` / `GITHUB_OAUTH_REDIRECT_URI` | customer "Sign in with GitHub" |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`, `GITLAB_CLIENT_ID` / `GITLAB_CLIENT_SECRET` | the other two OAuth logins |
 | `GATETEST_APP_ID` / `GATETEST_PRIVATE_KEY` / `GATETEST_WEBHOOK_SECRET` | the GitHub App: commit statuses, PR comments, private-repo scans |
-| `GLUECRON_API_TOKEN` / `GLUECRON_EMITTER_SECRET` | the Gluecron host: repo reads and the push ingress |
+| `GLUECRON_API_TOKEN` / `GLUECRON_EMITTER_SECRET` | the Merjax host: repo reads and the push ingress |
 | `RESEND_API_KEY`, `MAIL_FROM` | outbound e-mail (MCP API-key delivery, digests) |
 | `GATETEST_INTERNAL_TOKEN` | HMAC key CI uses to publish the self-scan badge (`/api/internal/self-scan-status`); without it the homepage shows the last committed measurement, dated |
 | `TALLRIG_BASE_URL` / `TALLRIG_API_TOKEN` / `TALLRIG_DISPATCH_SECRET` (`VAPRON_*` legacy names) | runtime-scan dispatch to the platform worker tier |

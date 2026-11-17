@@ -8,30 +8,34 @@ import { SiteHeader, SiteFooter } from "./components/SiteChrome";
 import { organizationSchema, webSiteSchema, jsonLd } from "./lib/seo/schema";
 import { SITE_URL } from "./lib/site-url";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
-import { THEME_INIT_SCRIPT } from "./components/ThemeToggle";
 
-// Editorial display face for headlines — gives the marketing surfaces a
-// distinctive, premium voice without restyling body copy. Exposed as a CSS
-// variable so only elements that opt in (.font-display) use it.
+// Self-hosted type (DESIGN.md section 3): Schibsted Grotesk for everything
+// read as prose, Geist Mono for code, paths and columns of data. Weights 400
+// to 600 only. Files live in website/public/fonts; nothing is fetched from a
+// font host at build or at run time (tests/website-no-network-fonts.test.js).
+const sansFont = localFont({
+  src: "../public/fonts/schibsted-grotesk-latin-400-600.woff2",
+  weight: "400 600",
+  style: "normal",
+  variable: "--font-sans",
+  display: "swap",
+});
+
+// The display face is the same family: headings differ by weight and
+// tracking, not by a second typeface.
 const displayFont = localFont({
-  src: [
-    {
-      path: "../public/fonts/bricolage-grotesque-latin-600-800.woff2",
-      weight: "600",
-      style: "normal",
-    },
-    {
-      path: "../public/fonts/bricolage-grotesque-latin-600-800.woff2",
-      weight: "700",
-      style: "normal",
-    },
-    {
-      path: "../public/fonts/bricolage-grotesque-latin-600-800.woff2",
-      weight: "800",
-      style: "normal",
-    },
-  ],
+  src: "../public/fonts/schibsted-grotesk-latin-400-600.woff2",
+  weight: "400 600",
+  style: "normal",
   variable: "--font-display",
+  display: "swap",
+});
+
+const monoFont = localFont({
+  src: "../public/fonts/geist-mono-latin.woff2",
+  weight: "100 900",
+  style: "normal",
+  variable: "--font-mono",
   display: "swap",
 });
 
@@ -39,7 +43,10 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   maximumScale: 5,
-  themeColor: "#0f766e",
+  // The navy ground (--ground in globals.css). A meta value cannot read a
+  // CSS variable, so it is the one place the value is typed twice.
+  themeColor: "#040b22",
+  colorScheme: "dark",
 };
 
 export const metadata: Metadata = {
@@ -114,26 +121,18 @@ export default async function RootLayout({
 }>) {
   // GT-10 (outside reviewer, 2026-09-26): script-src can no longer carry
   // 'unsafe-inline' (website/proxy.ts + app/lib/csp.js), so every
-  // hand-written inline <script> below — the theme bootstrap and the
-  // JSON-LD blocks — needs the same per-request nonce Next.js already
-  // attaches to its own inline scripts. Reading `headers()` here opts the
+  // hand-written inline <script> below (the JSON-LD blocks) needs the same
+  // per-request nonce Next.js already attaches to its own inline scripts. Reading `headers()` here opts the
   // whole tree into dynamic rendering, which per-request nonces require.
   const nonce = (await headers()).get("x-nonce") ?? undefined;
-  // suppressHydrationWarning: THEME_INIT_SCRIPT stamps `data-theme` on <html>
-  // before React hydrates, so the server HTML and the client differ by that
-  // one attribute for every visitor with a stored theme. Without this, each
-  // such load logs a hydration error (and opens the dev error overlay). It
-  // covers <html>'s own attributes only, not its children.
+  // The public site is one dark theme: it never stamps data-theme and runs
+  // no pre-hydration script, and neither does the operator console under
+  // /admin (also dark only). suppressHydrationWarning stays on <html> for
+  // attributes a browser extension may add before hydration; it covers
+  // <html>'s own attributes, not its children.
   return (
-    <html lang="en" className={`h-full antialiased ${displayFont.variable}`} suppressHydrationWarning>
+    <html lang="en" className={`h-full antialiased ${sansFont.variable} ${displayFont.variable} ${monoFont.variable}`} suppressHydrationWarning>
       <head>
-        {/* Theme system (issue #690): read the stored light/dark choice and
-            stamp data-theme on <html> before first paint. Must be the first
-            thing in <head> and a plain synchronous script (not next/script,
-            which defers) — otherwise a stored explicit theme flashes the
-            other one for a frame. "system" needs no JS: globals.css's
-            prefers-color-scheme media query handles it on its own. */}
-        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         <link rel="manifest" href="/manifest.json" />
       </head>
       <body className="min-h-full flex flex-col">
