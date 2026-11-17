@@ -4,7 +4,9 @@
  * each upstream response re-scanned its whole function for its clones, reads, buffered values, streaming,
  * signal assignment and timers, outside the budget, so thousands of responses in one function were
  * quadratic (400 KB took 11.5 s). Each lookup here is one pass per function into a name index, charged to
- * the function's budget (`F.budget`), built on first use. Names are matched whole.
+ * the function's budget (`F.budget`), built on first use. Names are matched whole, and every index is
+ * keyed by the name's id (B.id), never by the name: a key built from a long name was hashed per lookup,
+ * uncharged (review of 892b13f1).
  */
 
 const B = require('./resource-leak-proxy-budget');
@@ -27,13 +29,14 @@ function lineOf(newlines, idx) {
   return lo + 1;
 }
 
-/** name -> [values] for every `re` match (name in group `key`, value from `val(m)`), in source order: one pass. */
+/** name id -> [values] for every `re` match (name in group `key`, value from `val(m, id)`), in source order: one pass. */
 function groupBy(F, re, key, val) {
   const out = new Map();
   re.lastIndex = 0;
   for (let m = B.exec(F.budget, re, F.own); m; m = B.exec(F.budget, re, F.own)) {
-    if (!out.has(m[key])) out.set(m[key], []);
-    out.get(m[key]).push(val(m));
+    const k = B.id(F.budget, m[key]);
+    if (!out.has(k)) out.set(k, []);
+    out.get(k).push(val(m, k));
   }
   return out;
 }
@@ -52,9 +55,9 @@ function index(F) {
   if (F.ix) return F.ix;
   const lazy = (build) => { let v; return () => (v === undefined ? (v = build()) : v); };
   F.ix = {
-    clones: lazy(() => groupBy(F, CLONE_RE, 2, (m) => m[1])),
-    reads: lazy(() => groupBy(F, READ_RE, 1, (m) => ({ index: m.index, name: m[1], kind: m[2] }))),
-    bufs: lazy(() => groupBy(F, BUF_RE, 2, (m) => m[1])),
+    clones: lazy(() => groupBy(F, CLONE_RE, 2, (m) => B.id(F.budget, m[1]))),
+    reads: lazy(() => groupBy(F, READ_RE, 1, (m, k) => ({ index: m.index, id: k, json: m[2] === 'json' ? 1 : 0 }))),
+    bufs: lazy(() => groupBy(F, BUF_RE, 2, (m) => B.id(F.budget, m[1]))),
     streamed: lazy(() => streamedNames(F)),
     assigned: lazy(() => assignments(F)),
     timers: lazy(() => timerIndex(F)),
@@ -100,7 +103,7 @@ function onErrorPath(t, at, encl, budget, memo = null) {
     if (c === '(' && B.test(budget, CATCH_CALL_RE, head)) { verdict = true; break; }
     if (c === '{' && B.test(budget, FN_HEAD_RE, head)) break;
   }
-  if (memo) for (const i of walked) memo[i] = verdict ? 1 : 2;
+  if (memo) for (let k = 0; k < walked.length; k += 1) memo[walked[k]] = verdict ? 1 : 2;
   return verdict;
 }
 
@@ -108,7 +111,7 @@ const TIMER_RE = new RegExp(`(?:(?:const|let|var)\\s+(${ID})\\s*=\\s*)?setTimeou
 const ABORT_RE = new RegExp(`(?<![\\w$])(${ID})\\.abort\\b`, 'g');
 const CLEAR_RE = new RegExp(`clearTimeout\\s*\\(\\s*(${ID})(?![\\w$])`, 'g');
 
-/** controller name -> the first setTimeout whose callback aborts it ({ name } of the timer variable, or none). */
+/** controller id -> the first setTimeout whose callback aborts it ({ id } of the timer variable, 0 for none). */
 function timerIndex(F) {
   const { own, S } = F;
   const firstFor = new Map();
@@ -119,19 +122,23 @@ function timerIndex(F) {
     if (close < 0) continue;
     const args = B.slice(F.budget, own, open, close);
     ABORT_RE.lastIndex = 0;
-    for (let a = B.exec(F.budget, ABORT_RE, args); a; a = B.exec(F.budget, ABORT_RE, args)) if (!firstFor.has(a[1])) firstFor.set(a[1], { name: m[1] });
+    for (let a = B.exec(F.budget, ABORT_RE, args); a; a = B.exec(F.budget, ABORT_RE, args)) {
+      const ctl = B.id(F.budget, a[1]);
+      if (!firstFor.has(ctl)) firstFor.set(ctl, { id: m[1] === undefined ? 0 : B.id(F.budget, m[1]) });
+    }
   }
   return firstFor;
 }
 
-/** timer name -> offsets of its clearTimeout calls in `full`, one pass per function. */
+/** timer id -> offsets of its clearTimeout calls in `full`, one pass per function. */
 function clearsIn(F, full) {
   if (F.clears) return F.clears;
   F.clears = new Map();
   CLEAR_RE.lastIndex = 0;
   for (let c = B.exec(F.budget, CLEAR_RE, full); c; c = B.exec(F.budget, CLEAR_RE, full)) {
-    if (!F.clears.has(c[1])) F.clears.set(c[1], []);
-    F.clears.get(c[1]).push(c.index);
+    const k = B.id(F.budget, c[1]);
+    if (!F.clears.has(k)) F.clears.set(k, []);
+    F.clears.get(k).push(c.index);
   }
   return F.clears;
 }
@@ -146,22 +153,22 @@ const STREAM_RES = [
 ];
 const READER_RE = new RegExp(`(?<![\\w$])(${ID})\\.body\\??\\.getReader\\s*\\(`, 'g');
 
-/** { onward, reader }: names whose body is streamed onward, and names with a body reader. */
+/** { onward, reader }: ids of names whose body is streamed onward, and of names with a body reader (Maps of id -> true). */
 function streamedNames(F) {
-  const names = (re) => new Set(groupBy(F, re, 1, () => true).keys());
-  const onward = new Set();
-  for (const re of STREAM_RES) for (const n of names(re)) onward.add(n);
-  return { onward, reader: names(READER_RE) };
+  const onward = new Map();
+  for (let i = 0; i < STREAM_RES.length; i += 1) groupBy(F, STREAM_RES[i], 1, () => true).forEach((_, k) => onward.set(k, true));
+  return { onward, reader: groupBy(F, READER_RE, 1, () => true) };
 }
 
-/** name -> the value of its first `name = value;` (up to 500 characters), as the per-name pattern found it. */
+/** name id -> the value of its first `name = value;` (up to 500 characters), as the per-name pattern found it. */
 const ASSIGN_RE = new RegExp(`(?<![\\w$])(${ID})\\s*=\\s*([^;]{1,500});`, 'g');
 function assignments(F) {
   const out = new Map();
   const { own } = F;
   ASSIGN_RE.lastIndex = 0;
   for (let m = B.exec(F.budget, ASSIGN_RE, own); m; m = B.exec(F.budget, ASSIGN_RE, own)) {
-    if (!out.has(m[1])) out.set(m[1], m[2]);
+    const k = B.id(F.budget, m[1]);
+    if (!out.has(k)) out.set(k, m[2]);
     ASSIGN_RE.lastIndex = m.index + m[1].length; // an assignment inside this one's value is still seen
   }
   return out;

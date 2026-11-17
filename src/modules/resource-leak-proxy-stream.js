@@ -64,21 +64,22 @@ function responseVars(t, b) {
   for (let m = B.exec(b, RESPONSE_RE, t); m; m = B.exec(b, RESPONSE_RE, t)) {
     FETCHISH.lastIndex = m.index + m[0].length - 1;
     const c = B.exec(b, FETCHISH, t);
-    if (c && calleeIsFetch(c[1], b)) out.push({ name: m[1], at: m.index, callOpen: FETCHISH.lastIndex - 1 });
+    if (c && calleeIsFetch(c[1], b)) out.push({ name: m[1], id: B.id(b, m[1]), at: m.index, callOpen: FETCHISH.lastIndex - 1 });
   }
   return out;
 }
 const DECL_RE = new RegExp(`(?:const|let|var)\\s+(${ID})\\s*(?::[^=;{}()]{1,200})?=(?![=>])`, 'g');
 
-/** Local declarations, name -> [{ at, init }] in source order; the initializer is read from the raw text. */
+/** Local declarations, name id -> [{ at, init }] in source order; the initializer is read from the raw text. */
 function declarations(F) {
   const out = new Map();
   DECL_RE.lastIndex = 0;
   for (let m = B.exec(F.budget, DECL_RE, F.own); m; m = B.exec(F.budget, DECL_RE, F.own)) {
     const from = m.index + m[0].length;
     const to = exprEnd(F, from, Math.min(F.own.length, from + 500));
-    if (!out.has(m[1])) out.set(m[1], []);
-    out.get(m[1]).push({ at: m.index, init: B.slice(F.budget, F.raw, from, to) });
+    const k = B.id(F.budget, m[1]);
+    if (!out.has(k)) out.set(k, []);
+    out.get(k).push({ at: m.index, init: B.slice(F.budget, F.raw, from, to) });
   }
   return out;
 }
@@ -106,7 +107,7 @@ function envFor(F, v, at) {
     memo: new Map(),
     usedDecl: false,
     decl(name) {
-      const list = F.decls.get(name);
+      const list = F.decls.get(B.id(F.budget, name));
       if (!list) return null;
       this.usedDecl = true;
       // The last declaration before `at` (the list is in source order).
@@ -114,7 +115,7 @@ function envFor(F, v, at) {
       let hi = list.length;
       while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid].at < at) lo = mid + 1; else hi = mid; }
       B.charge(F.budget, 32 - Math.clz32(list.length) + 1);
-      return lo > 0 ? list[lo - 1].init : null;
+      return lo > 0 ? list[lo - 1] : null;
     },
   };
 }
@@ -251,17 +252,17 @@ function exits(F, g, which) {
  * value at every read, so it is kept per response name (the review shape deepIfGuard re-evaluated each
  * guard per read).
  */
-function ifTruth(F, g, v, env) {
+function ifTruth(F, g, vid, env) {
   g.truth ||= new Map();
-  if (g.truth.has(v)) return g.truth.get(v);
+  if (g.truth.has(vid)) return g.truth.get(vid);
   env.usedDecl = false;
   const t = streamTruth(B.slice(F.budget, F.raw, g.open + 1, g.close), env);
-  if (!env.usedDecl) g.truth.set(v, t);
+  if (!env.usedDecl) g.truth.set(vid, t);
   return t;
 }
 
 /** Is the read at `at` out of reach of a successful event-stream answer? One indexed pass over the ifs between fetch and read. */
-function guarded(F, fetchAt, at, v) {
+function guarded(F, fetchAt, at, v, vid) {
   const env = envFor(F, v, at);
   const stmtStart = F.S.stmt[at];
   if (inlineGuard(F, stmtStart, at, env)) return true;
@@ -278,7 +279,7 @@ function guarded(F, fetchAt, at, v) {
     const inAlt = !!alt && at > alt[0] && at < alt[1];
     const after = at > (alt ? alt[1] : cons[1]);
     if (!inCons && !inAlt && !after) continue;
-    const t = ifTruth(F, g, v, env);
+    const t = ifTruth(F, g, vid, env);
     if (inCons && t === false) return true;
     if (inAlt && t === true) return true;
     if (after && t === true && exits(F, g, 'cons')) return true;
@@ -291,37 +292,40 @@ function guarded(F, fetchAt, at, v) {
  * Reads of `v` or of a clone of `v`, in source order: built once per name (review of c6daa6da: rebuilt and
  * sorted per response, 1.28 MB took 13.4 s), and entered by binary search at the response.
  */
-function readsOf(F, v) {
+function readsOf(F, vid) {
   F.readsBy ||= new Map();
-  if (!F.readsBy.has(v)) {
+  if (!F.readsBy.has(vid)) {
     const ix = index(F);
+    const names = new Map([[vid, true]]);
+    (ix.clones().get(vid) || []).forEach((c) => names.set(c, true));
     const all = [];
-    for (const n of new Set([v, ...(ix.clones().get(v) || [])])) for (const r of ix.reads().get(n) || []) all.push(r);
-    B.charge(F.budget, all.length * 4 + 1);
-    F.readsBy.set(v, all.sort((x, y) => x.index - y.index));
+    names.forEach((_, n) => (ix.reads().get(n) || []).forEach((r) => all.push(r)));
+    B.charge(F.budget, all.length * 4 + names.size + 1);
+    F.readsBy.set(vid, all.sort((x, y) => x.index - y.index));
   }
-  return F.readsBy.get(v);
+  return F.readsBy.get(vid);
 }
 
-/** The buffered values read from `name`, one Set per name. */
-function bufsOf(F, name) {
+/** The ids of the buffered values read from name `nid`, one Set per name. */
+function bufsOf(F, nid) {
   F.bufsBy ||= new Map();
-  if (!F.bufsBy.has(name)) F.bufsBy.set(name, new Set(index(F).bufs().get(name) || []));
-  return F.bufsBy.get(name);
+  if (!F.bufsBy.has(nid)) { const ids = new Set(); (index(F).bufs().get(nid) || []).forEach((k) => ids.add(k)); F.bufsBy.set(nid, ids); }
+  return F.bufsBy.get(nid);
 }
 
 function bufferingFindings(F, vars) {
   const hits = [];
-  for (const { name: v, at } of vars) {
-    const reads = readsOf(F, v);
+  for (let i = 0; i < vars.length; i += 1) {
+    const { name: v, id: vid, at } = vars[i];
+    const reads = readsOf(F, vid);
     let lo = 0;
     let hi = reads.length;
     while (lo < hi) { const mid = (lo + hi) >> 1; if (reads[mid].index < at) lo = mid + 1; else hi = mid; }
     B.charge(F.budget, 32 - Math.clz32(reads.length) + 1);
     for (let k = lo; k < reads.length; k += 1) {
       const m = reads[k];
-      if (guarded(F, at, m.index, v)) continue;
-      if (!forwardedAfter(F, m.index, v, m.kind, m.name, bufsOf(F, m.name))) continue;
+      if (guarded(F, at, m.index, v, vid)) continue;
+      if (!forwardedAfter(F, m.index, v, vid, m.json, m.id, bufsOf(F, m.id))) continue;
       hits.push(m.index);
       break;
     }
@@ -372,13 +376,12 @@ function signalExpr(F, open) {
 function timerUncleared(F, full, ctl) {
   const timer = index(F).timers().get(ctl);
   if (!timer) return false;
-  if (!timer.name) return true;
+  if (!timer.id) return true;
   if (timer.checked !== undefined) return timer.checked;
   timer.checked = true;
   if (!F.fullEncl) { F.fullEncl = enclosers(full, F.budget); F.fullMemo = new Int8Array(full.length + 1); }
-  for (const at of clearsIn(F, full).get(timer.name) || []) {
-    if (!onErrorPath(full, at, F.fullEncl, F.budget, F.fullMemo)) { timer.checked = false; break; }
-  }
+  const clears = clearsIn(F, full).get(timer.id) || [];
+  for (let i = 0; i < clears.length && timer.checked; i += 1) if (!onErrorPath(full, clears[i], F.fullEncl, F.budget, F.fullMemo)) timer.checked = false;
   return timer.checked;
 }
 
@@ -421,15 +424,17 @@ const NEW_CONTROLLER = /new\s+AbortController\b/;
 function timeoutFindings(F, full, vars) {
   const hits = [];
   const b = F.budget;
-  for (const { name: r, callOpen } of vars) {
+  for (let i = 0; i < vars.length; i += 1) {
+    const { id: r, callOpen } = vars[i];
     const expr = B.trim(b, signalExpr(F, callOpen));
     if (!expr || !streamedOnward(F, r)) continue;
     const id = B.exec(b, SIGNAL_NAME, expr);
     let bad = B.test(b, TIMEOUT_CALL, expr);
     if (!bad && id) {
-      const asg = index(F).assigned().get(id[1]);
+      const nid = B.id(b, id[1]);
+      const asg = index(F).assigned().get(nid);
       bad = asg !== undefined && B.test(b, TIMEOUT_CALL, asg);
-      if (!bad && asg !== undefined && B.test(b, NEW_CONTROLLER, asg)) bad = timerUncleared(F, full, id[1]);
+      if (!bad && asg !== undefined && B.test(b, NEW_CONTROLLER, asg)) bad = timerUncleared(F, full, nid);
     }
     if (bad) hits.push(callOpen);
   }
@@ -454,15 +459,16 @@ function scanFile(content, rel, b, findings) {
   if (!fns) return false;
   const rawLines = B.split(b, content, /\r?\n/);
   const newlines = newlineIndex(content, b);
-  const okMemo = new Map();
-  for (const { span, base, text: own } of fns) {
+  const okMemo = new Map(); // 2 * line + (rule is the timeout rule) -> suppressed
+  for (let it = fns.next(); !it.done; it = fns.next()) {
+    const { span, base, text: own } = it.value;
     const vars = responseVars(own, b);
     if (!vars.length) continue;
     const F = { own, raw: B.slice(b, content, base, base + own.length), S: structure(own, b), budget: b };
     F.decls = declarations(F);
     const full = B.slice(b, masked, base, span[1]);
     const ok = (rule, l) => {
-      const key = `${rule}:${l}`;
+      const key = 2 * l + (rule === 'fetch-timeout-covers-stream' ? 1 : 0);
       if (!okMemo.has(key)) okMemo.set(key, B.test(b, OK_RE[rule], rawLines[l - 1] || ''));
       return okMemo.get(key);
     };
@@ -470,8 +476,8 @@ function scanFile(content, rel, b, findings) {
       const line = lineOf(newlines, base + at);
       if (!ok(rule, line) && !ok(rule, line - 1)) findings.push({ rule, line, message: RULES[rule] });
     };
-    for (const at of bufferingFindings(F, vars)) add('proxy-buffers-upstream-body', at);
-    for (const at of timeoutFindings(F, full, vars)) add('fetch-timeout-covers-stream', at);
+    bufferingFindings(F, vars).forEach((at) => add('proxy-buffers-upstream-body', at));
+    timeoutFindings(F, full, vars).forEach((at) => add('fetch-timeout-covers-stream', at));
   }
   return true;
 }

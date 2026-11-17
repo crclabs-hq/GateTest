@@ -80,14 +80,14 @@ function tokenize(src, b) {
 const isPrim = (v) => v === null || v === undefined || ['string', 'number', 'boolean'].includes(typeof v);
 const truth = (v) => (v === UNKNOWN ? UNKNOWN : (v === RESP || v === HEADERS || Array.isArray(v) ? true : Boolean(v)));
 
-const STRING_METHODS = new Set(['includes', 'startsWith', 'endsWith', 'indexOf', 'toLowerCase', 'toUpperCase', 'trim', 'split', 'slice', 'toString']);
-const BUILTINS = {
-  Number: (a) => Number(a), parseInt: (a, b) => parseInt(a, b), parseFloat: (a) => parseFloat(a), String: (a) => String(a), Boolean: (a) => Boolean(a),
-};
+// The string methods and conversions the evaluator runs, each through the budget helper (B.stringMethod,
+// B.builtin). A name is looked up only when it is no longer than the longest of them, so no long
+// identifier of the guard text is hashed as a key.
+const NAME_MAX = 11;
 
 /**
  * Evaluate `src` in the stream scenario. `env.resp` is the upstream variable; `env.decl(name)` returns the
- * initializer text of a local declared before the guard, or null.
+ * declaration ({ at, init }: its offset and initializer text) of a local declared before the guard, or null.
  * @returns {true|false|symbol} truthiness of the condition, or UNKNOWN
  */
 function streamTruth(src, env, depth = 0) {
@@ -117,9 +117,9 @@ function evaluate(src, env, depth) {
     if (name === 'null') return null;
     if (name === 'undefined') return undefined;
     if (name === env.resp) return RESP;
-    if (Object.prototype.hasOwnProperty.call(BUILTINS, name)) return { builtin: name };
-    const init = env.decl(name);
-    return init === null ? UNKNOWN : declared(init, env, depth + 1);
+    if (name.length <= NAME_MAX && B.BUILTIN_NAMES.has(name)) return { builtin: name };
+    const d = env.decl(name);
+    return d === null ? UNKNOWN : declared(d, env, depth + 1);
   }
 
   function member(obj, prop) {
@@ -128,7 +128,7 @@ function evaluate(src, env, depth) {
     if (obj === HEADERS) return prop === 'get' ? { method: 'get', self: HEADERS } : UNKNOWN;
     if (typeof obj === 'string') {
       if (prop === 'length') return obj.length;
-      return STRING_METHODS.has(prop) ? { method: prop, self: obj } : UNKNOWN;
+      return prop.length <= NAME_MAX && B.STRING_METHOD_NAMES.has(prop) ? { method: prop, self: obj } : UNKNOWN;
     }
     if (Array.isArray(obj)) return prop === 'length' ? obj.length : UNKNOWN;
     return UNKNOWN;
@@ -136,7 +136,7 @@ function evaluate(src, env, depth) {
 
   function header(name) {
     if (typeof name !== 'string') return UNKNOWN;
-    const n = name.toLowerCase();
+    const n = B.lower(b, name);
     if (n === 'content-type') return STREAM_TYPE;
     if (n === 'content-length') return null;
     return UNKNOWN;
@@ -145,11 +145,11 @@ function evaluate(src, env, depth) {
   function call(fn, args) {
     if (fn === UNKNOWN || !fn || typeof fn !== 'object') return UNKNOWN;
     if (args.some((a) => a === UNKNOWN)) return UNKNOWN;
-    if (fn.builtin) return args.every(isPrim) ? BUILTINS[fn.builtin](...args) : UNKNOWN;
+    if (fn.builtin) return args.every(isPrim) ? B.builtin(b, fn.builtin, args) : UNKNOWN;
     if (fn.method === 'get' && fn.self === HEADERS) return header(args[0]);
     if (typeof fn.self === 'string') {
       if (!args.every(isPrim)) return UNKNOWN;
-      return String.prototype[fn.method].apply(fn.self, args);
+      return B.stringMethod(b, fn.self, fn.method, args);
     }
     return UNKNOWN;
   }
@@ -202,18 +202,19 @@ function evaluate(src, env, depth) {
 
   const REL = new Set(['<', '>', '<=', '>=']);
   const EQ = new Set(['===', '!==', '==', '!=']);
-  function compare(a, op, b) {
-    if (!isPrim(a) || !isPrim(b)) return UNKNOWN;
+  function compare(x, op, y) {
+    if (!isPrim(x) || !isPrim(y)) return UNKNOWN;
+    if (typeof x === 'string' && typeof y === 'string') B.charge(b, Math.min(x.length, y.length) + 1); // compared character by character
     switch (op) {
-      case '<': return a < b;
-      case '>': return a > b;
-      case '<=': return a <= b;
-      case '>=': return a >= b;
-      case '===': return a === b;
-      case '!==': return a !== b;
+      case '<': return x < y;
+      case '>': return x > y;
+      case '<=': return x <= y;
+      case '>=': return x >= y;
+      case '===': return x === y;
+      case '!==': return x !== y;
       // Loose equality between primitives only, so no user code can run.
-      case '==': return a == b;
-      default: return a != b;
+      case '==': return x == y;
+      default: return x != y;
     }
   }
   function relational() {
@@ -269,15 +270,17 @@ function evaluate(src, env, depth) {
 }
 
 /**
- * The value of a local's initializer at `depth`. With `env.memo`, each (initializer, depth) is evaluated once
- * per guard environment: a chain of declarations that each name the one before many times was re-evaluated
- * per mention, exponential in the chain (review of 1416a774: 3 KB took 27 s). Within one environment the
- * value depends only on the text and the depth, so the memo gives the same answer.
+ * The value of declaration `d`'s initializer at `depth`. With `env.memo`, each (declaration, depth) is
+ * evaluated once per guard environment: a chain of declarations that each name the one before many times
+ * was re-evaluated per mention, exponential in the chain (review of 1416a774: 3 KB took 27 s). Within one
+ * environment the value depends only on the text and the depth, so the memo gives the same answer. The key
+ * is the declaration's offset and the depth, a number: a key built from the text was hashed per mention,
+ * uncharged (review of 892b13f1).
  */
-function declared(init, env, depth) {
-  if (!env.memo) return evaluate(init, env, depth);
-  const key = `${depth}\u0000${init}`;
-  if (!env.memo.has(key)) env.memo.set(key, evaluate(init, env, depth));
+function declared(d, env, depth) {
+  if (!env.memo) return evaluate(d.init, env, depth);
+  const key = d.at * (MAX_DEPTH + 2) + depth;
+  if (!env.memo.has(key)) env.memo.set(key, evaluate(d.init, env, depth));
   return env.memo.get(key);
 }
 

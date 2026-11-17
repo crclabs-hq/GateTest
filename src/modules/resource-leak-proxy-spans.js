@@ -14,6 +14,7 @@
 const B = require('./resource-leak-proxy-budget');
 
 const KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'else', 'return', 'typeof', 'new']);
+const KEYWORD_MAX = 6;
 const DEPTH_CAP = 32;
 const IS_WS = /\s/;
 const IS_IDCHAR = /[\w$]/;
@@ -73,7 +74,7 @@ function isFunctionPrefix(p, from, to, b) {
   B.charge(b, open - k + 1);
   while (k < be && !IS_IDSTART.test(p[k])) k += 1;
   if (k >= be) return false;
-  return !KEYWORDS.has(B.slice(b, p, k, be));
+  return be - k > KEYWORD_MAX || !KEYWORDS.has(B.slice(b, p, k, be)); // a longer word is no keyword, and is not hashed
 }
 
 /**
@@ -118,7 +119,8 @@ function ownTexts(m, spans, b) {
   B.charge(b, 4 * spans.length + 1);
   const sorted = spans.map((s) => ({ s, kids: [] })).sort((x, y) => x.s[0] - y.s[0]);
   const stack = [];
-  for (const node of sorted) {
+  for (let i = 0; i < sorted.length; i += 1) {
+    const node = sorted[i];
     while (stack.length && stack[stack.length - 1].s[1] < node.s[0]) stack.pop();
     if (stack.length) stack[stack.length - 1].kids.push(node.s);
     stack.push(node);
@@ -126,11 +128,13 @@ function ownTexts(m, spans, b) {
   }
   let blank = null; // `m` with every character but a newline made a space, built once and sliced per child
   return (function* texts() {
-    for (const node of sorted) {
+    for (let i = 0; i < sorted.length; i += 1) {
+      const node = sorted[i];
       const base = node.s[0] + 1;
       let out = '';
       let at = base;
-      for (const k of node.kids) {
+      for (let j = 0; j < node.kids.length; j += 1) {
+        const k = node.kids[j];
         blank ||= B.replace(b, m, /[^\n]/g, ' ');
         out += B.slice(b, m, at, k[0]) + B.slice(b, blank, k[0], k[1] + 1);
         at = k[1] + 1;
