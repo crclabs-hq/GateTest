@@ -310,10 +310,12 @@ function replacementInRun(p, i) {
   const [start, end] = changeRun(p, i);
   const at = (sign) => {
     const out = [];
-    for (let k = start; k <= end; k += 1) if (p.sign[k] === sign && isAssertion(p, k) && (sign === '-' || !p.stands || p.stands(k))) out.push(k);
+    for (let k = start; k <= end; k += 1) if (p.sign[k] === sign && isAssertion(p, k)) out.push(k);
     return out;
   };
-  return at('+')[at('-').indexOf(i)];
+  const partner = at('+')[at('-').indexOf(i)];
+  // It sits where the removed line sat: only what the added lines open around it can make it dead (see live.replacementDead).
+  return partner !== undefined && p.inPlaceDead && p.inPlaceDead(partner) ? undefined : partner;
 }
 
 // A function declaration, per language, with the name captured.
@@ -493,9 +495,10 @@ function judgeRemoval(prepared, out, p, i, used, j) {
 function collectAssertions(prepared, out) {
   const live = createLive(prepared, out.readHead);
   const pools = addedAssertionPools(prepared, live);
-  // One proof for every way an added line can stand in for a removed one: a moved copy, an in-place replacement, a far replacement.
+  // A moved copy and a far replacement sit somewhere else and keep the full proof (`p.stands`); an in-place one inherits its frames (`p.inPlaceDead`).
   for (const p of prepared) {
     const cache = new Map();
+    p.inPlaceDead = (k) => live.replacementDead(p, k, p.lang === 'js' ? (ASSERTION_RE.js.exec(p.code[k]) || { index: 0 }).index : 0);
     p.stands = (k) => { if (!cache.has(k)) cache.set(k, standsAsAssertion(p, k, live, true)); return cache.get(k); };
   }
   const helpers = addedAssertionHelpers(prepared);

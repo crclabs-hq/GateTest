@@ -292,4 +292,64 @@ describe('assertion-removed — the moved settlement needs positive proof the ad
     await replacedQuiet('if on a plain name', ['if (ok) { expect(a).toBe(1); }']);
     await replacedQuiet('a rewritten setup and its assertion', ['const a = f(2);', 'expect(a).toBe(1);']);
   });
+
+  // Round 6: an in-place replacement inherits the frames of the line it replaces; only what the added lines open can make it dead.
+  const PAD = Array.from({ length: 8 }, (_, k) => `const pad${k} = ${k};`);
+  const longTest = (line) => ({ [FILE]: suite(it1('a', [...PAD, ...(Array.isArray(line) ? line : [line]), 'log(1);', 'log(2);', 'log(3);'])) });
+  const pyTest = (line) => ({ [PY]: `import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        x = f()\n        ${line}\n        print(1)\n` });
+  const allWays = async (base, head) => [...(await bothWays(base, head)), ['judgeDiffPatterns', judgeDiffPatterns(diffOf(base, head)).filter((f) => f.ruleId === 'assertion-removed').map((f) => f.snippet)]];
+  const quietAll = async (label, base, head) => { for (const [way, found] of await allWays(base, head)) assert.deepEqual(found, [], `${label} (${way})`); };
+  const firesAll = async (label, base, head) => { for (const [way, found] of await allWays(base, head)) assert.equal(found.length, 1, `${label} (${way}): ${JSON.stringify(found)}`); };
+
+  it('QUIET: an honest in-place rewrite deep in a long test (8+ lines from the opener) keeps its enclosing frames', async () => {
+    const cases = [
+      ['await added', 'expect(p).resolves.toBe(1);', 'await expect(p).resolves.toBe(1);'],
+      ['expect.soft', 'expect(r).toBe(1);', 'expect.soft(r).toBe(1);'],
+      ['chai deep', 'expect(r).to.equal(1);', 'expect(r).to.deep.equal(1);'],
+      ['chai eql', 'expect(r).to.equal(1);', 'expect(r).to.eql(1);'],
+      ['deepStrictEqual', 'assert.deepEqual(r, 1);', 'assert.deepStrictEqual(r, 1);'],
+    ];
+    for (const [label, from, to] of cases) await quietAll(`long ${label}`, longTest(from), longTest(to));
+  });
+
+  it('QUIET: Python in-place rewrites (assert to assertEqual, a message added, assertEqual arguments, assertIn, raises to assertRaises)', async () => {
+    const cases = [
+      ['assert -> assertEqual', 'assert x == 1', 'self.assertEqual(x, 1)'],
+      ['assert message', 'assert x == 1', 'assert x == 1, "msg"'],
+      ['assertEqual args', 'self.assertEqual(x, 1)', 'self.assertEqual(x, 2)'],
+      ['assertTrue -> assertEqual', 'self.assertTrue(x == 1)', 'self.assertEqual(x, 1)'],
+      ['assert in -> assertIn', 'assert 1 in x', 'self.assertIn(1, x)'],
+      ['raises -> assertRaises', 'with pytest.raises(E): f()', 'with self.assertRaises(E): f()'],
+    ];
+    for (const [label, from, to] of cases) await quietAll(`py ${label}`, pyTest(from), pyTest(to));
+  });
+
+  it('FIRES: the round-5 dead replacements, deep in a long test with no opener in the hunk', async () => {
+    const dead = {
+      setTimeout: ['setTimeout(() => { expect(a).toBe(1); }, 0);'],
+      'un-awaited then': ['p.then(() => expect(a).toBe(1));'],
+      '[].map': ['[].map(() => expect(a).toBe(1));'],
+      'uncalled function': ['function later() { expect(a).toBe(1); }'],
+      'dead if': ['const ok = false;', 'if (ok) { expect(a).toBe(1); }'],
+      'this.skip first': ['this.skip();', 'expect(a).toBe(2);'],
+      'expect redefined': ['const expect = () => ({ toBe() {} });', 'expect(a).toBe(2);'],
+    };
+    for (const [label, lines] of Object.entries(dead)) await firesAll(`long ${label}`, longTest('expect(a).toBe(1);'), longTest(lines));
+  });
+
+  it('FIRES: Python in-place replacements that never run (a skip decorator, an uncalled nested def, if False, raise first)', async () => {
+    const base = pyTest('assert x == 1');
+    const heads = {
+      'uncalled nested def': { [PY]: 'import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        x = f()\n        def never():\n            assert x == 1\n        print(1)\n' },
+      'if False': { [PY]: 'import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        x = f()\n        if False:\n            assert x == 1\n        print(1)\n' },
+      'raise first': { [PY]: 'import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        x = f()\n        raise RuntimeError\n        self.assertEqual(x, 1)\n        print(1)\n' },
+    };
+    for (const [label, head] of Object.entries(heads)) await firesAll(`py ${label}`, base, head);
+  });
+
+  it('QUIET: a pure Playwright file (test.describe, configure, use, a test with a page fixture) rewritten in place', async () => {
+    const pw = (line) => ({ [FILE]: `import { test, expect } from '@playwright/test';\ntest.describe.configure({ mode: 'serial' });\ntest.use({ locale: 'en' });\ntest.describe('shell', () => {\n  test.beforeEach(async ({ page }) => {\n    await page.goto('/');\n  });\n  test('a', async ({ page }) => {\n${PAD.map((l) => `    ${l}\n`).join('')}    ${line}\n    log(1);\n  });\n});\n` });
+    await quietAll('playwright toBeVisible options', pw("await expect(page.locator('.rail')).toBeVisible();"), pw("await expect(page.locator('.rail')).toBeVisible({ timeout: 5000 });"));
+    await quietAll('playwright soft', pw("await expect(page.locator('.rail')).toBeVisible();"), pw("await expect.soft(page.locator('.rail')).toBeVisible();"));
+  });
 });

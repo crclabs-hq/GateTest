@@ -15,6 +15,7 @@
  * diff hunk alone; where that does not show the enclosing test, nothing is proven. Pure: the reader is handed in.
  */
 const { maskSource } = require('./source-strip');
+const { changeRun } = require('./test-integrity-lang');
 
 const squash = (s) => s.replace(/\s+/g, '');
 const PLAIN_COND_RE = /^[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*$/;
@@ -76,6 +77,18 @@ function literalBound(lines, name) {
   // `const { ok } = { ok: false }` / `const [ok] = [false]`: bound by destructuring from a literal.
   const des = new RegExp(`\\b(?:const|let|var)\\s*[{[][^=;]*(?<![\\w$.])${name.replace(/\$/g, '\\$')}(?![\\w$])[^=;]*[}\\]]\\s*=\\s*[{[]`);
   return des.test(lines.join('\n'));
+}
+
+/** A block header the added lines open that provably never runs its body, or runs it later: a callback, a skipped test, a constant `if`, a loop over nothing. */
+function deadHeader(h, lines) {
+  if (CALLBACK_END_RE.test(h) || /\.\s*(?:skip|todo|fixme)\b|^x(?:it|describe|test)\b|\bof\s*\[\s*\]\s*\)$/.test(h)) return true;
+  const cond = /^if\s*\((.*)\)$/.exec(h);
+  if (!cond) return false;
+  const body = cond[1].trim();
+  const ids = body.replace(/(['"`]).*?\1/g, '0').match(/[A-Za-z_$][\w$]*/g) || [];
+  if (ids.every((w) => CONST_WORDS_OK.has(w))) return true;
+  if (/&&\s*(?:false|0|null|undefined|NaN)\s*$/.test(body)) return true;
+  return PLAIN_COND_RE.test(body) && literalBound(lines, body.split(/\s*\.\s*/)[0]);
 }
 
 /** What a block opened by `header` is, for the proof: describe, test, loop, foreach, if, func (with its name) or unknown. */
@@ -374,7 +387,42 @@ function createLive(prepared, readHead) {
     if (!proof) return false;
     return !shadowed(site, proof, name, v.idx);
   };
+  // An in-place replacement sits where the removed line sat, so it inherits that line's enclosing frames. Only what the ADDED
+  // lines open between the change run's start and the assertion can make it dead: a deferred callback, a new function, an `if` on a
+  // constant, a skip, `expect` redefined. Dead fires; live or unknown (no new frame, or one this cannot classify) inherits.
+  const replacementDead = (p, k, col = 0) => {
+    const [start] = changeRun(p, k);
+    const added = [];
+    for (let j = start; j < k; j += 1) if (p.sign[j] === '+') added.push(j);
+    if (p.lang === 'py') return pyReplacementDead(p, k, added);
+    if (p.lang !== 'js') return false;
+    const lines = [...added.map((j) => p.code[j]), col > 0 ? p.code[k].slice(0, col) : p.code[k]];
+    const context = viewOf(p, k).masked;
+    const { stack } = scanFrames(lines, lines.length, true);
+    if (stack.some((fr) => fr.done.some((st) => JS_DEAD_RE.test(st)))) return true;
+    for (const fr of stack.slice(1)) {
+      const c = classify(fr.header, context);
+      const h = fr.header.replace(/\s+/g, ' ').trim();
+      if (c.kind === 'func' || (c.kind === 'unknown' && deadHeader(h, context))) return true;
+    }
+    const word = /(?<![\w$.])assert\b/.test(p.code[k]) ? 'assert' : 'expect';
+    return runnerRedefined(lines, word);
+  };
+  const pyReplacementDead = (p, k, added) => {
+    const ind = (t) => (/^[ \t]*/.exec(t)[0].length);
+    for (const j of added) {
+      const t = p.code[j];
+      if (PY_SKIP_DECORATOR_RE.test(t)) return true;
+      if (ind(p.raw[j]) <= ind(p.raw[k]) && PY_DEAD_RE.test(t)) return true;
+      if (ind(p.raw[j]) >= ind(p.raw[k]) || !t.trim().endsWith(':')) continue;
+      const h = t.trim();
+      const def = /^(?:async\s+)?def\s+(\w+)/.exec(h);
+      if (def ? !def[1].startsWith('test') : /^if\s+(?:False|None|0)\s*:$|^for\s.*\bin\s*\[\s*\]\s*:$/.test(h)) return true;
+    }
+    return false;
+  };
   return {
+    replacementDead,
     proveCall,
     prove(p, at, shape, replacing = false, col = 0) {
       if (p.lang === 'js') return (replacing || Boolean(shape)) && provenJs(p, at, shape, replacing, col);
