@@ -306,7 +306,7 @@ const ROOTED_PATH_RE = /^(?:process\.env|req\.body|req\.query|req\.params|reques
 const CALL_HEAD_RE = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)(?=[[(])/;
 const CALL_GROUP_RE = /\[([^[\]\s]*)\]|\(([^()\s]*)\)|\.[A-Za-z_$][\w$]*/y;
 const LITERAL_VALUES = new Set(['true', 'false', 'none', 'null', 'nil', 'undefined', 'nan', 'include', 'omit', 'same-origin', 'string', 'number', 'boolean', 'any', 'unknown', 'object', 'void', 'never', 'str', 'int', 'bool', 'float', 'bytes']);
-// A value that stands for a value: dots, an ellipsis, <token>, xxx, ***, REDACTED.
+// A value that stands for a value: dots, an ellipsis, <token>, a run of three or more x, ***, REDACTED.
 const PLACEHOLDER_RE = /^(?:\$\{[A-Za-z_]\w*\}|\$[A-Z_][A-Z0-9_]*|[{[(]|\.{2,}|…+|<(?:redacted|token|secret|password|key|value|string|api[_-]?key|your[-_][a-z_-]+)>|[xX]{3,}|\*+|REDACTED|redacted|\[redacted[^\]]*\])$/;
 function isPlaceholder(v) {
   return PLACEHOLDER_RE.test(v.replace(/^(?:Bearer|Basic|Token)\s+/i, '').replace(/^["'`]+|["'`,;)]+$/g, ''));
