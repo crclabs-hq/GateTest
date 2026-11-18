@@ -7,7 +7,7 @@
 //      non-constant text except through resource-leak-proxy-budget.js, which charges what it reads;
 //   2. a growth test for every shape a review measured;
 //   3. a backstop: every review shape at about 1 MB takes under 2 s of CPU, and when it comes back
-//      checked its time grows no faster than ~linearly from 1/8 of that size.
+//      checked its time grows no faster than ~linearly from 1/8 of that size (minimum against minimum).
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
@@ -235,6 +235,40 @@ describe('proxy-stream rules: the c6daa6da review shapes grow linearly and are j
   });
 });
 
+/**
+ * The backstop's growth verdict: 8x the input may cost at most 8^1.5 (22.6x) the time, with 5 ms of clock grain.
+ * `firstBigMs` is the 1 MB run already timed for the 2 s ceiling; `timeBig` and `timeSmall` time one more run.
+ * Both sides are minima. The 1/8 size is the best of three warm runs; the 1 MB size was one cold run, which
+ * carries the JIT warm-up and the first GC (run 2107, PR #8622: manyFetches 458 ms vs 18.4 ms, x25, where
+ * both sizes grow x6-x8 per 8x when warm). So a miss is confirmed before failing, the rule of
+ * tests/helpers/bounded-work.js: the 1 MB size is re-timed up to three times and its minimum judged.
+ * A real super-linear term shows at every sample; the limit and the 2 s ceiling are unchanged.
+ */
+function linearWhenJudged(firstBigMs, timeBig, timeSmall) {
+  const small = Math.min(timeSmall(), timeSmall(), timeSmall());
+  const within = (ms) => ms < 22.6 * small + 5;
+  let big = firstBigMs;
+  for (let i = 0; i < 3 && !within(big); i += 1) big = Math.min(big, timeBig());
+  return { ok: within(big), big, small };
+}
+
+describe('proxy-stream rules: the 1 MB backstop compares like with like', () => {
+  const seq = (ms) => { let i = 0; return () => ms[Math.min(i++, ms.length - 1)]; };
+  it('a cold first 1 MB run (JIT warm-up, first GC) is not read as growth (run 2107: 458 ms vs 18.4 ms)', () => {
+    const v = linearWhenJudged(458, seq([150, 148, 149]), seq([18.4, 19, 18.6]));
+    assert.deepStrictEqual([v.ok, v.big, v.small], [true, 150, 18.4]);
+  });
+  it('CONTROL: work that is super-linear at every sample still fails', () => {
+    const v = linearWhenJudged(458, seq([455, 460, 457]), seq([18.4, 19, 18.6]));
+    assert.deepStrictEqual([v.ok, v.big], [false, 455]);
+  });
+  it('CONTROL: a clean first run is judged on that run alone', () => {
+    let extra = 0;
+    const v = linearWhenJudged(150, () => { extra += 1; return 1; }, seq([18.4]));
+    assert.deepStrictEqual([v.ok, extra], [true, 0]);
+  });
+});
+
 describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
   const cpu = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
   const timed = (src) => { const t = cpu(); const r = scanProxyStream(src, 'src/a.ts'); return { ms: cpu() - t, r }; };
@@ -243,13 +277,13 @@ describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
     it(`${shape}: under 2 s of CPU at 1 MB, and linear when judged`, () => {
       const unit = Math.max(1, mk(2).length - mk(1).length);
       const n = Math.max(8, Math.round((1 << 20) / unit));
-      const big = timed(mk(n));
-      assert.ok(big.ms < 2000, `${shape}: ${Math.round(big.ms)} ms of CPU at ${n} (${mk(n).length} bytes)`);
+      const bigSrc = mk(n);
+      const big = timed(bigSrc);
+      assert.ok(big.ms < 2000, `${shape}: ${Math.round(big.ms)} ms of CPU at ${n} (${bigSrc.length} bytes)`);
       if (big.r.notChecked) return;
       const small = mk(Math.max(1, Math.round(n / 8)));
-      const best = Math.min(...[0, 1, 2].map(() => timed(small).ms));
-      // A backstop beside the growth tests: 8x the input may cost at most 8^1.5 (22.6x) the time, with 5 ms of clock grain.
-      assert.ok(big.ms < 22.6 * best + 5, `${shape}: judged at 1 MB but ${Math.round(big.ms)} ms vs ${best.toFixed(1)} ms at 1/8`);
+      const v = linearWhenJudged(big.ms, () => timed(bigSrc).ms, () => timed(small).ms);
+      assert.ok(v.ok, `${shape}: judged at 1 MB but ${Math.round(v.big)} ms vs ${v.small.toFixed(1)} ms at 1/8`);
     });
   }
 });
