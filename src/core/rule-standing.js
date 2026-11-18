@@ -70,18 +70,31 @@ const FAMILY_CLASSES = Object.freeze({
 });
 const FAMILY_RULE_TOKENS = Object.freeze({
   secrets: ['secret', 'secrets', 'credential', 'credentials', 'password', 'passwords', 'apikey', 'token'],
-  injection: ['injection', 'sqli', 'sql', 'nosql', 'xss', 'xxe', 'ldap', 'xpath', 'traversal', 'ssrf', 'prototype',
-    'pollution', 'rce', 'eval', 'exec', 'shell', 'command', 'deserial', 'deserialize', 'deserialization', 'ssti'],
+  injection: ['injection', 'sqli', 'nosql', 'xss', 'xxe', 'ldap', 'xpath', 'traversal', 'ssrf', 'prototype',
+    'pollution', 'rce', 'eval', 'exec', 'shell', 'deserial', 'deserialize', 'deserialization', 'ssti'],
   'supply-chain': ['supply', 'dependency', 'dependencies', 'sbom', 'typosquat', 'lockfile'],
+});
+// A TOPIC word floors only beside a SINK word: `sql` is migration safety on its own
+// (`sql:drop-table`) and `command` a UI noun (`command-palette`); `sql-concat` and
+// `command-exec` are injection. A sink word is a whole token, or an `interpolat*` token.
+const FAMILY_TOPIC_WITH_SINK = Object.freeze({
+  injection: Object.freeze({ topics: ['sql', 'command'], sinks: ['injection', 'concat', 'sprintf', 'format', 'raw', 'exec', 'shell'], sinkPrefixes: ['interpolat'] }),
 });
 // Two-word rule ids (adjacent whole tokens): `hardcoded-key`, `private-key`, `jwt-none`.
 const FAMILY_RULE_PHRASES = Object.freeze({
   secrets: ['hardcoded key', 'private key', 'jwt none'],
 });
 
-/** Lower-cased word tokens of a rule id, split on non-alphanumerics and camelCase. */
+/**
+ * Lower-cased word tokens of a rule id's NAME, split on non-alphanumerics and
+ * camelCase. The first segment of a `module:rule` id is the module (a topic, `sql:`,
+ * `env-vars:`), never evidence of a defect, and an ALL-CAPS segment is a data name
+ * (`AUTH_GITHUB_SECRET`): neither floors on its own.
+ */
 function ruleTokens(ruleId) {
-  return String(ruleId || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const segs = String(ruleId || '').split(':');
+  const name = segs.length > 1 ? segs.slice(1).filter((s) => !/^[A-Z0-9_]+$/.test(s)).join(' ') : segs[0];
+  return name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 }
 
 /** The protected family of a finding: its defect class, then its rule id tokens, then its module. */
@@ -90,6 +103,10 @@ function protectedFamilyFor({ module, rule, cls }) {
   const tokens = ruleTokens(rule);
   for (const [family, words] of Object.entries(FAMILY_RULE_TOKENS)) {
     if (tokens.some((t) => words.includes(t))) return family;
+  }
+  for (const [family, { topics, sinks, sinkPrefixes }] of Object.entries(FAMILY_TOPIC_WITH_SINK)) {
+    const hasSink = tokens.some((t) => sinks.includes(t) || sinkPrefixes.some((p) => t.startsWith(p)));
+    if (hasSink && tokens.some((t) => topics.includes(t))) return family;
   }
   const spaced = ` ${tokens.join(' ')} `;
   for (const [family, phrases] of Object.entries(FAMILY_RULE_PHRASES)) {
