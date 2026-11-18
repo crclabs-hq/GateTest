@@ -35,6 +35,17 @@ describe('secrets: Database URL schemes', () => {
     // socket-form URL that DOES carry a password, still fire.
     'postgresql://app:Sup3rS3cret${X:-a}Pw@db.internal:5432/prod',
     'postgresql://app:Sup3rS3cretPw@/prod?host=%2Frun%2Fpostgresql',
+    // a default that is itself the password is judged as the value
+    'postgres://${U:-a}:${P:-Hunter2RealPw}@db.internal/db',
+    'postgres://u:${P:-RealPassw0rd123}@db.internal/db',
+    'postgres://u:${P-RealPassw0rd123}@db.internal/db',
+    // a password in the query string is a credential, whatever the userinfo says
+    'postgresql://role@/db?password=Hunter2Real&host=/run/pg',
+    'postgresql://role@/db?host=/run/pg&pwd=Hunter2Real',
+    'rediss://host.internal:6379?password=Hunter2Real',
+    'redis://host.internal:6379?password=Hunter2Real',
+    'amqps://mq.internal:5671?pass=Hunter2Real',
+    'redis://localhost:6379?password=Hunter2Real',
   ]) {
     it(`fires: ${url.split('//')[0]}// with a real credential, and the finding never prints the password`, async () => {
       const f = await dbFindings(url);
@@ -57,6 +68,13 @@ describe('secrets: Database URL schemes', () => {
     // our own docker-compose.yml:44 and scripts/new-box/bootstrap.sh:248
     'postgresql://${POSTGRES_USER:-gatetest}:${POSTGRES_PASSWORD:-gatetest}@postgres:5432/${POSTGRES_DB:-gatetest}?sslmode=disable',
     'postgresql://%s@/%s?host=%%2Fvar%%2Frun%%2Fpostgresql',
+    // empty / placeholder defaults and placeholder query passwords stay references
+    'postgres://${U:-a}:${P:-changeme}@db.internal/db',
+    'postgres://${U:-a}:${P:-}@db.internal/db',
+    'postgres://${U:-a}:${P-password}@db.internal/db',
+    'postgresql://role@/db?password=${DB_PASS}&host=/run/pg',
+    'rediss://host.internal:6379?password=changeme',
+    'redis://redis:6379?db=1',
   ]) {
     it(`quiet: ${url}`, async () => {
       assert.deepStrictEqual(await dbFindings(url), []);

@@ -85,6 +85,29 @@ const MASKED_VALUE_RE = /[\u2022*]{3,}/;
 const DB_URL_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#]*)(?::([^@/?#]*))?@)?(\[[^\]]+\]|[^:/?#]+)/i;
 const LOOPBACK_HOST_RE = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|::1)$/i;
 const PLACEHOLDER_HOST_RE = /^(?:host|hostname|server|db[-_]?host|your[-_]?host|my[-_]?host|(?:[a-z0-9-]+\.)*example\.(?:com|org|net))$/i;
+const COMPOSE_SAME_DEFAULT_RE = /^[a-z][a-z0-9+.-]*:\/\/\$\{[A-Za-z_]\w*:?-([A-Za-z0-9_]+)\}:\$\{[A-Za-z_]\w*:?-\1\}@[a-z0-9_-]+(?::\d+)?(?:[/?#]|$)/i;
+const QUERY_PASSWORD_PARAM_RE = /^(?:password|passwd|pwd|pass)$/i;
+
+/**
+ * True when the URL's query string carries a password parameter whose value
+ * is a real literal: not empty, not a reference, not a placeholder. A
+ * `?password=...` credential is a credential whatever the userinfo says.
+ * @param {string} url
+ * @returns {boolean}
+ */
+function queryCarriesPassword(url) {
+  const q = String(url).split('?')[1];
+  if (!q) return false;
+  for (const pair of q.split(/[&;#]/)) {
+    const eq = pair.indexOf('=');
+    if (eq < 0 || !QUERY_PASSWORD_PARAM_RE.test(pair.slice(0, eq))) continue;
+    const v = pair.slice(eq + 1);
+    if (!v || /^\$\{[^}]*\}$|^\$\w+$|^\{\{[^}]+\}\}$|^%s$/.test(v)) continue;
+    if (PLACEHOLDER_CREDENTIAL_RE.test(v) || PLACEHOLDER_VALUE_RE.test(v)) continue;
+    return true;
+  }
+  return false;
+}
 const PLACEHOLDER_CREDENTIAL_RE = /^(?:user|username|pass|password|passwd|pwd)$/i;
 
 /**
@@ -608,13 +631,20 @@ class SecretsModule extends BaseModule {
     // :27017/nodegoat` recall floor). A real `redis://default:<password>@host`
     // still carries the `@` this test checks for and falls through to it.
     // The same holds for `rediss://` (TLS) and the broker schemes `amqp(s)://`.
-    if (/^(?:rediss?|amqps?):\/\//i.test(url) && !url.includes('@')) return true;
+    if (/^(?:rediss?|amqps?):\/\//i.test(url) && !url.includes('@') && !queryCarriesPassword(url)) return true;
     // A host on the reserved `.invalid` TLD, or an HTML-escaped
     // `&lt;password&gt;` - one definition, src/core/secret-value-shape.js.
     if (connectionStringIsInert(url)) return true;
     // `scheme://role@/db?host=/run/...` is the socket form: a role with no
     // password and no host. Nothing in it can authenticate over the network.
-    if (/^[a-z][a-z0-9+.-]*:\/\/[^:@/?#\s]*@\//i.test(url)) return true;
+    if (/^[a-z][a-z0-9+.-]*:\/\/[^:@/?#\s]*@\//i.test(url) && !queryCarriesPassword(url)) return true;
+    // Compose dev default: user and password share one `${X:-default}` default
+    // (our docker-compose.yml) and the host is a single-label service name, so
+    // the value is the role name on a network that never leaves the compose file.
+    if (COMPOSE_SAME_DEFAULT_RE.test(url)) return true;
+    // A real `?password=` parameter is a credential whatever the userinfo or
+    // host says (loopback included).
+    if (queryCarriesPassword(url)) return false;
     const parts = url.match(DB_URL_PARTS_RE);
     if (!parts) return false;
     const [, user = '', password = '', host = ''] = parts;

@@ -1,4 +1,5 @@
 'use strict';
+const { PLACEHOLDER_VALUE_RE } = require('./env-placeholder');
 /**
  * Does a credential-named assignment's VALUE name something, rather than
  * hold a credential? The one definition, shared by the two rules that ask:
@@ -329,6 +330,25 @@ function isRoleMapping(identifier, value) {
   return slotWords(identifier).includes(value);
 }
 
+const INERT_DEFAULT_RE = /^(?:user|username|pass|password|passwd|pwd)$/i;
+
+/**
+ * What a `${NAME}` expansion stands for in a connection string. A bare
+ * reference, or one whose `:-`/`-` default is empty or an obvious placeholder,
+ * is `${X}` (a reference). Any other default IS the value used when the
+ * variable is unset, so it is judged as the literal it is. The `:-` colon
+ * would otherwise split the userinfo in the wrong place.
+ * @param {string} expansion e.g. `${P:-hunter2}`
+ * @returns {string}
+ */
+function expansionStandIn(expansion) {
+  const d = /^\$\{[^}:=-]*:?-([^}]*)\}$/.exec(expansion);
+  if (!d) return '${X}';
+  const value = d[1];
+  if (!value || INERT_DEFAULT_RE.test(value) || PLACEHOLDER_VALUE_RE.test(value)) return '${X}';
+  return value;
+}
+
 /**
  * A connection string whose credential cannot authenticate anywhere: the host
  * is on the reserved `.invalid` TLD, or the password is an HTML-escaped
@@ -337,10 +357,7 @@ function isRoleMapping(identifier, value) {
  * @returns {boolean}
  */
 function connectionStringIsInert(url) {
-  // `${VAR:-default}` carries a colon of its own, which would split the
-  // userinfo in the wrong place: reduce each expansion to a bare `${X}` first.
-  // `S3cr3t${x}` keeps its literal part, so it is still not inert.
-  const m = CONNECTION_PARTS_RE.exec(String(url || '').replace(/\$\{[^}]*\}/g, '${X}'));
+  const m = CONNECTION_PARTS_RE.exec(String(url || '').replace(/\$\{[^}]*\}/g, expansionStandIn));
   if (!m) return false;
   if (INVALID_HOST_RE.test(m[3])) return true;
   if (m[2] && CREDENTIAL_REFERENCE_RE.test(m[2])) return true;
