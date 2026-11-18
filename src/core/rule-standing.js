@@ -97,9 +97,14 @@ function ruleTokens(ruleId) {
   return name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 }
 
+// A module segment that IS a defect, never a topic: `ssrf:tainted-url`.
+const DEFECT_MODULE_SEGMENTS = Object.freeze({ ssrf: 'injection' });
+
 /** The protected family of a finding: its defect class, then its rule id tokens, then its module. */
 function protectedFamilyFor({ module, rule, cls }) {
   if (cls && FAMILY_CLASSES[cls]) return FAMILY_CLASSES[cls];
+  const lead = String(rule || '').split(':')[0].toLowerCase();
+  if (DEFECT_MODULE_SEGMENTS[lead]) return DEFECT_MODULE_SEGMENTS[lead];
   const tokens = ruleTokens(rule);
   for (const [family, words] of Object.entries(FAMILY_RULE_TOKENS)) {
     if (tokens.some((t) => words.includes(t))) return family;

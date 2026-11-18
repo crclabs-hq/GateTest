@@ -151,7 +151,7 @@ describe('protected floors follow what the finding is, not only the module name'
     r.addCheck('lint:odd-rule', false, { severity: 'error', file: 'a.js', message: 'hardcoded API key found', confidence: 0.95 });
     assert.equal(r.checks[0].standing.state, 'warning');
   });
-  for (const rule of ['go:sql-sprintf', 'java:sql-concat', 'rust:sql-format', 'python:sql-concat', 'security:sql-injection', 'ci-security:shell-injection', 'python:exec', 'security:secret', 'cookie-sec:js-weak-secret', 'secret-rotation:stale:private-key', 'a:sql-string-interpolation', 'a:command-exec']) {
+  for (const rule of ['go:sql-sprintf', 'java:sql-concat', 'rust:sql-format', 'python:sql-concat', 'security:sql-injection', 'ci-security:shell-injection', 'python:exec', 'security:secret', 'cookie-sec:js-weak-secret', 'secret-rotation:stale:private-key', 'a:sql-string-interpolation', 'a:command-exec', 'ssrf:tainted-url']) {
     it(`${rule} is floored`, () => assert.ok(standing.protectedFamilyFor({ module: 'a', rule }), rule));
   }
   for (const rule of ['sql:add-notnull-no-default', 'sql:drop-column', 'sql:drop-table', 'sql:set-notnull', 'env-vars:missing-from-example:AUTH_GITHUB_SECRET', 'a:command-palette', 'a:sql-style-guide']) {
