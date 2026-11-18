@@ -21,13 +21,27 @@ describe('secrets: regex password slots are inert', () => {
   for (const line of quiet) {
     it(`quiet: ${line}`, () => {
       const m = URL_RE.exec(line);
-      if (m) assert.strictEqual(connectionStringIsInert(m[0]), true);
+      if (m) assert.strictEqual(connectionStringIsInert(m[0], line), true);
     });
   }
-  for (const url of ['redis://[^:]*:([^@]+)@host', 'postgres://u:[^@]+@h/db', 'mysql://u:\\1@h/db', 'mysql://u:(\\w+)@h/db']) {
-    it(`inert: ${url}`, () => {
-      assert.strictEqual(connectionStringIsInert(url), true);
-      assert.strictEqual(mod._databaseUrlIsPlaceholder(url), true);
+  const regexLine = (u) => `sed -nE 's#^${u}#x#p'`;
+  for (const url of ['redis://[^:]*:([^@]+)@host', 'postgres://u:[^@]+@h/db', 'mysql://(\\w+):([^@]+)@h/db']) {
+    it(`inert on a regex line: ${url}`, () => {
+      assert.strictEqual(connectionStringIsInert(url, regexLine(url)), true);
+      assert.strictEqual(mod._databaseUrlIsPlaceholder(url, false, regexLine(url)), true);
+    });
+    it(`not inert without regex context: ${url}`, () => {
+      assert.strictEqual(connectionStringIsInert(url, 'const u = "' + url + '";'), false);
+      assert.strictEqual(connectionStringIsInert(url), false);
+    });
+  }
+  const probes = ['[abc]', '[abcdef]', '[Ss3cr3t]', '[a-z]{8}', '(secret.pw)', '(p4ss|w0rd)', 'p@ss[1]x', '(hunter2)', '[abc]x',
+    '[abc][def]', '(a1b2c3)', 'hunter2[a]', '[a]+hunter2', '(x)(y)', '\\1', '\\w+x', '[^@]+x1', '(hunter2)+', '\\1\\2', 'pa[ss]', '[a]b', '^secret+'];
+  for (const pw of probes) {
+    it(`fires even on a regex line: ${pw}`, () => {
+      const url = 'postgres://app:' + pw + '@db:5432/x';
+      assert.strictEqual(connectionStringIsInert(url, regexLine(url)), false);
+      assert.strictEqual(mod._databaseUrlIsPlaceholder(url, false, regexLine(url)), false);
     });
   }
   for (const url of [
@@ -36,7 +50,7 @@ describe('secrets: regex password slots are inert', () => {
     'mongodb://u:p4ss(word)99@h/db',
   ]) {
     it(`fires: ${url}`, () => {
-      assert.strictEqual(connectionStringIsInert(url), false);
+      assert.strictEqual(connectionStringIsInert(url, regexLine(url)), false);
       assert.strictEqual(mod._databaseUrlIsPlaceholder(url), false);
     });
   }
@@ -75,6 +89,12 @@ describe('secrets: regex password slots, end to end', () => {
   });
   it('fires: real password with brackets', async () => {
     assert.equal(await fires('a.js', 'const u = "postgres://app:S3cr3t[x]pw@db:5432/app";\n'), true);
+  });
+  it('fires: probe [abc] in a plain string', async () => {
+    assert.equal(await fires('a.js', 'const u = "postgres://app:[abc]@db:5432/x";\n'), true);
+  });
+  it('fires: probe (p4ss|w0rd) on a sed line', async () => {
+    assert.equal(await fires('a.sh', "sed -n 's#postgres://app:(p4ss|w0rd)@db:5432/x#y#p'\n"), true);
   });
   it('fires: real password with parens', async () => {
     assert.equal(await fires('a.js', 'const u = "mongodb://u:p4ss(word)99@h/db";\n'), true);
