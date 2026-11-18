@@ -667,6 +667,8 @@ function budgetMetaOf(scanResult) {
     gateStatus: meta.gateStatus,
     deferred: Array.isArray(meta.deferred) ? meta.deferred : [],
     budget: meta.budget && typeof meta.budget === 'object' ? meta.budget : null,
+    // ADR-020: a stored or returned result of a diff-scoped scan keeps saying so.
+    ...(meta.diffScope && typeof meta.diffScope === 'object' ? { diffScope: meta.diffScope } : {}),
   };
 }
 
@@ -795,6 +797,23 @@ function treeCoverageOf(scanResult) {
 }
 
 /**
+ * ADR-020: the scope fact of a diff-scoped scan (`engineMeta.diffScope`, written by cli-engine-runner.js),
+ * or null for a full scan. A scope, never a failed read: it is not `readPartial`, and its sentence must
+ * never read like the host's "could not be read" wording (that wording makes the host refuse to judge).
+ * @returns {{scope:'diff', base:string, filesChecked:number, changedFiles:number, neighbourFiles:number, filesNotChecked:number, repoWideChecks:{ranWholeTree:string[], notRun:string[]}, sentence:string}|null}
+ */
+function diffScopeLead(verdict) {
+  const d = verdict && verdict.diffScope;
+  return d ? `Diff-scoped: ${d.changedFiles} changed file${d.changedFiles === 1 ? '' : 's'} · ` : '';
+}
+
+function diffScopeOf(scanResult) {
+  const d = scanResult && scanResult.engineMeta && scanResult.engineMeta.diffScope;
+  if (!d || d.scope !== 'diff' || typeof d.sentence !== 'string') return null;
+  return d;
+}
+
+/**
  * @param {object} scanResult
  * @param {'advisory'|'strict'|'admin'} [mode='advisory']
  * @returns {{
@@ -868,8 +887,10 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   if (sentence) reason = `${sentence} · ${reason}`;
   const coverage = treeCoverageOf(scanResult);
   if (coverage) reason += ` · ${coverage.sentence}`;
+  const diffScope = diffScopeOf(scanResult);
+  if (diffScope) reason += ` · ${diffScope.sentence}`;
 
-  return { ...base, ...counts, state, wouldFail, partial: cut ? cut.status : null, cut, coverage, reason };
+  return { ...base, ...counts, state, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, reason };
 }
 
 function countBlocking(scanResult) {
@@ -931,4 +952,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, treeCoverageOf, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
