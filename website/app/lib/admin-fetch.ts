@@ -65,7 +65,7 @@ export function bodyReason(body: unknown): string | null {
   return null;
 }
 
-const NOT_CONFIGURED_RE = /\bnot[\s_-]?configured\b|\bis unset\b|\bnot set\b/i;
+const NOT_CONFIGURED_RE = /\bnot[\s_-]?configured\b|\bunset\b|\bnot set\b/i;
 
 /** A 503 that means "this deployment has no such store", not "the store broke". */
 export function isNotConfigured(body: unknown): boolean {

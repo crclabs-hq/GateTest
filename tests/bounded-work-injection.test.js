@@ -35,15 +35,6 @@ describe('bounded-work: theft that hits only one size', () => {
     });
   }
 
-  it('CONTROL: planted quadratic work still fails when the only early clean small sample is itself stolen from x3.5 (real contention on top of the injected theft): a near miss is confirmed, not passed', async () => {
-    // Without the near-miss confirm the ratio stops at ~x17 (under the x22.6 limit) after 2 rounds and passes.
-    const disturb = (which, i) => (which !== 'small' ? 1 : i % 4 !== 3 ? 8 : i === 3 ? 3.5 : 1);
-    await assert.rejects(
-      assertNotSuperlinear(assert, 'quadratic, small inflated', heavyQuadratic, { ...HEAVY, sizes: [100, 800], disturb }),
-      /super-linear growth/,
-    );
-  });
-
   it('CONTROL: the injected theft is real: with every sample of the large size stolen from, linear work is judged super-linear (so the cases above prove the clean sample is found, not that the seam is inert)', async () => {
     await assert.rejects(
       assertNotSuperlinear(assert, 'linear, every large sample stolen', heavyLinear, { ...HEAVY, disturb: (which) => (which === 'large' ? 6 : 1) }),
@@ -74,5 +65,60 @@ describe('bounded-work: confirming a miss, and the clock option', () => {
 
   it('CONTROL: quadratic WAITING fails with the wall clock option', async () => {
     await assert.rejects(assertNotSuperlinear(assert, 'quadratic waits, wall clock', sleeps, { ...WAITING, clock: () => performance.now() }), /super-linear growth/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Deterministic controls: a VIRTUAL clock. The work advances it by a fixed cost per call (times the
+// stretch `disturb` last chose), so no real timing enters the verdict: the same samples give the same
+// answer on an idle laptop and on a loaded shared runner (merge gate 2026-11-17, 08:40Z: the real-timed
+// version of the near-miss control passed the planted quadratic once, because the single clean small
+// sample the confirm phase reached was itself inflated by real contention).
+// `disturb` returns 1 (no real busy-wait: that would not move a virtual clock) and records the stretch.
+// ---------------------------------------------------------------------------------------------------
+function virtual(costOf) {
+  let now = 0;
+  let stretch = 1;
+  return {
+    clock: () => now,
+    makeWork: (n) => () => { now += costOf(n) * stretch; },
+    disturbWith: (fn) => (which, i) => { stretch = fn(which, i); return 1; },
+  };
+}
+const VIRTUAL = { sizes: [100, 800], runs: 3, targetMs: 1, maxEscalation: 1, samplingBudgetMs: 80, maxRounds: 10 };
+const quadCost = (n) => (n * n) / 2000; // 5 ms at 100, 320 ms at 800: x64 for x8 input
+const linCost = (n) => n / 20; // x8 for x8 input
+
+describe('bounded-work: virtual-clock controls (no real timing)', () => {
+  const nearMiss = (which, i) => (which !== 'small' ? 1 : i % 4 !== 3 ? 8 : i === 3 ? 3.5 : 1);
+
+  it('CONTROL: planted quadratic work is rejected when the only early clean small sample is stolen from x3.5 (a x18 near miss is confirmed, not passed)', async () => {
+    const v = virtual(quadCost);
+    await assert.rejects(
+      assertNotSuperlinear(assert, 'quadratic, small inflated, virtual', v.makeWork, { ...VIRTUAL, clock: v.clock, disturb: v.disturbWith(nearMiss) }),
+      /super-linear growth/,
+    );
+  });
+
+  it('CONTROL: the near-miss band is real: with the small size stolen from x3.5 on EVERY sample the quadratic ratio sits under the limit, so only the clean sample the confirm phase reaches can reject it', async () => {
+    const v = virtual(quadCost);
+    const m = await assertNotSuperlinear(assert, 'quadratic, every small sample x3.5, virtual', v.makeWork, { ...VIRTUAL, clock: v.clock, disturb: v.disturbWith((which) => (which === 'small' ? 3.5 : 1)) });
+    assert.ok(m.ratio > 17 && m.ratio < 19 && !m.superlinear, `ratio ${m.ratio.toFixed(1)} is the x64 / 3.5 near miss`);
+  });
+
+  it('linear work passes on the virtual clock, undisturbed and with 3 of 4 small samples stolen from', async () => {
+    for (const fn of [() => 1, theftOn('small')]) {
+      const v = virtual(linCost);
+      const m = await assertNotSuperlinear(assert, 'linear, virtual', v.makeWork, { ...VIRTUAL, clock: v.clock, disturb: v.disturbWith(fn) });
+      assert.ok(Math.abs(m.ratio - 8) < 0.01, `ratio ${m.ratio} is the linear x8`);
+    }
+  });
+
+  it('CONTROL: undisturbed planted quadratic work is rejected on the virtual clock', async () => {
+    const v = virtual(quadCost);
+    await assert.rejects(
+      assertNotSuperlinear(assert, 'quadratic, virtual', v.makeWork, { ...VIRTUAL, clock: v.clock, disturb: v.disturbWith(() => 1) }),
+      /super-linear growth/,
+    );
   });
 });

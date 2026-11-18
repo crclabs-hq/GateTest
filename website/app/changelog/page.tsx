@@ -7,7 +7,7 @@ import StatTiles from "../components/site/StatTiles";
 import { Hero, Section } from "../components/v2";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
-import { namesAnAiVendor } from "@/app/lib/public-copy-filter";
+import { namesAnAiVendor, usesRetiredPhrase } from "@/app/lib/public-copy-filter";
 import { publicModuleName } from "@/app/lib/module-label";
 
 // Every entry on this page comes from website/app/data/changelog.json, which
@@ -49,7 +49,7 @@ function RepoLink({ path, className, children }: { path: string; className: stri
 // entries with empty `modules` and `null` `version` (2026-09-26 refresh) makes
 // the inferred shape non-overlapping with Entry and TS2352 breaks the build.
 // The shape is enforced by tests/changelog-sync.test.js, not by inference.
-const entries = (changelog.entries as unknown as Entry[]).filter((e) => !namesAnAiVendor(e.title));
+const entries = (changelog.entries as unknown as Entry[]).filter((e) => !namesAnAiVendor(e.title) && !usesRetiredPhrase(e.title));
 const generated = new Date(changelog.generatedAt);
 
 const AREA_LABEL: Record<string, string> = {

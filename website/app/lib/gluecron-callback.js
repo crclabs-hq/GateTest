@@ -11,9 +11,9 @@
  * break the sync response.
  *
  * Env vars (two spellings each — see resolveCallbackTarget for why):
- *   GLUECRON_CALLBACK_URL     — e.g. https://gluecron.com/api/hooks/gatetest
- *     or GLUECRON_URL         — the host's origin; /api/hooks/gatetest is appended
- *   GLUECRON_CALLBACK_SECRET  — bearer token Gluecron expects
+ *   MERJAX_CALLBACK_URL       — e.g. https://merjax.com/api/hooks/gatetest (alias GLUECRON_CALLBACK_URL)
+ *     or MERJAX_URL           (alias GLUECRON_URL) — the host's origin; /api/hooks/gatetest is appended
+ *   MERJAX_CALLBACK_SECRET    (alias GLUECRON_CALLBACK_SECRET) — bearer token Gluecron expects
  *     or GATETEST_CALLBACK_SECRET
  *   GATETEST_HMAC_SECRET      — alternative to the bearer: X-GateTest-Signature
  *                               sha256=<hmac(rawBody)> (GATETEST_HOOK.md)
@@ -43,6 +43,7 @@
  */
 
 const { computeGateVerdict, partialSentence, fallbackSentence } = require("./gate-verdict");
+const { merjaxEnv } = require("./git-host-config");
 
 const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -135,7 +136,15 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     summary = `${issuesWord}, none blocking${verdict.attributed ? " in this change" : ""} (${verdict.reason})`;
   } else {
     status = "passed";
-    summary = `${moduleCount} module${moduleCount === 1 ? "" : "s"} passed, 0 issues`;
+    summary = verdict.coverage
+      ? `${moduleCount} module${moduleCount === 1 ? "" : "s"}, 0 issues in the files read`
+      : `${moduleCount} module${moduleCount === 1 ? "" : "s"} passed, 0 issues`;
+  }
+  // A scan that read only part of the repository says so on every branch that
+  // carries a verdict (Doctrine 1): a clean pass on 3% of a repo is not a pass.
+  // The failure and findings branches already carry it through verdict.reason.
+  if (verdict.coverage && (status === "passed" || status === "failed") && !summary.includes(verdict.coverage.sentence)) {
+    summary = `${summary} — ${verdict.coverage.sentence}`;
   }
 
   const echoedEventId = validEventId(eventId);
@@ -198,15 +207,16 @@ async function sendGluecronCallback(opts) {
  * @returns {{ url: string, bearer: string|null, hmacKey: string|null }|null}
  */
 function resolveCallbackTarget(env) {
-  let url = (env.GLUECRON_CALLBACK_URL || "").trim();
-  if (!url && env.GLUECRON_URL) {
+  let url = (merjaxEnv("CALLBACK_URL", env) || "").trim();
+  const hostOrigin = merjaxEnv("URL", env);
+  if (!url && hostOrigin) {
     try {
-      url = new URL("/api/hooks/gatetest", env.GLUECRON_URL.trim()).toString();
+      url = new URL("/api/hooks/gatetest", hostOrigin.trim()).toString();
     } catch {
       url = "";
     }
   }
-  const bearer = (env.GLUECRON_CALLBACK_SECRET || env.GATETEST_CALLBACK_SECRET || "").trim() || null;
+  const bearer = (merjaxEnv("CALLBACK_SECRET", env) || env.GATETEST_CALLBACK_SECRET || "").trim() || null;
   const hmacKey = (env.GATETEST_HMAC_SECRET || "").trim() || null;
   if (!url || (!bearer && !hmacKey)) return null;
   return { url, bearer, hmacKey };

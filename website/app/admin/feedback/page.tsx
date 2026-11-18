@@ -5,9 +5,16 @@
  * Reads GET /api/admin/feedback (admin-gated): up / down per surface over
  * 7 and 30 days, then the last 200 events with their escalation state.
  * Linked from every issue the escalation opens.
+ *
+ * Every panel is one of the three read states (Panel): a read that failed is
+ * "Failed" with its endpoint and status, never an empty table; an ok read
+ * with no rows is "None. Verified: GET … → 200, 0 rows".
  */
 
-import { useEffect, useState } from "react";
+import { Panel, RelativeTime, StatusLabel, useAdminFetch } from "../_ui";
+import { DataTable, type Column } from "./DataTable";
+import { pickView, type Picked } from "./pick-view";
+import "./data-screens.css";
 
 interface Row {
   id: string;
@@ -34,132 +41,117 @@ interface Payload {
   error?: string;
 }
 
-function CountsTable({ title, counts }: { title: string; counts: Count[] }) {
+const ENDPOINT = "/api/admin/feedback";
+const NO_COUNTS = "The server answered without the per-surface counts, so this window was not read.";
+const NO_ROWS = "The server answered without the event list, so the events were not read.";
+
+const SHAPE = "The server answered, but this part of its answer was not read. No figure is shown because none was read.";
+
+const isHttpUrl = (v: string) => /^https?:\/\//i.test(v);
+
+const COUNT_COLUMNS: ReadonlyArray<Column<Count>> = [
+  { header: "Surface", mono: true, rowHeader: true, cell: (c) => c.surface },
+  { header: "Up", mono: true, end: true, cell: (c) => c.up },
+  { header: "Down", mono: true, end: true, cell: (c) => c.down },
+];
+
+function CountsBody({ counts, window }: { counts: Count[]; window: string }) {
   const up = counts.reduce((n, c) => n + c.up, 0);
   const down = counts.reduce((n, c) => n + c.down, 0);
   return (
-    <div className="rounded-xl border border-gray-200 bg-white p-4">
-      <h2 className="text-sm font-semibold text-gray-900 mb-2">
-        {title} <span className="text-gray-500 font-normal">— {up} up · {down} down</span>
-      </h2>
-      {counts.length === 0 ? (
-        <p className="text-xs text-gray-500">No feedback in this window.</p>
-      ) : (
-        <table className="w-full text-xs">
-          <thead>
-            <tr className="text-left text-gray-500">
-              <th className="py-1 font-medium">Surface</th>
-              <th className="py-1 font-medium text-right">Up</th>
-              <th className="py-1 font-medium text-right">Down</th>
-            </tr>
-          </thead>
-          <tbody>
-            {counts.map((c) => (
-              <tr key={c.surface} className="border-t border-gray-100">
-                <td className="py-1 font-mono">{c.surface}</td>
-                <td className="py-1 text-right tabular-nums text-[var(--gt-admin-sky)]">{c.up}</td>
-                <td className="py-1 text-right tabular-nums text-rose-700">{c.down}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </div>
+    <>
+      <p className="gt-ds-sum">
+        <StatusLabel kind="pass">{up} up</StatusLabel>
+        {down > 0 ? <StatusLabel kind="high">{down} down</StatusLabel> : <span>0 down</span>}
+      </p>
+      <DataTable label={`Ratings by surface, ${window}`} columns={COUNT_COLUMNS} rows={counts} rowKey={(c) => c.surface} />
+    </>
   );
 }
 
-export default function AdminFeedbackPage() {
-  const [data, setData] = useState<Payload | null>(null);
-  const [error, setError] = useState<string | null>(null);
+function RatingLabel({ rating }: { rating: Row["rating"] }) {
+  return rating === "up" ? <StatusLabel kind="pass">Up</StatusLabel> : <StatusLabel kind="high">Down</StatusLabel>;
+}
 
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch("/api/admin/feedback", { cache: "no-store" });
-        const json = (await res.json()) as Payload;
-        if (cancelled) return;
-        if (res.status === 401) setError("Not signed in as admin. Sign in at /admin first.");
-        else if (!res.ok || !json.ok) setError(json.error || `HTTP ${res.status}`);
-        else setData(json);
-      } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Network error");
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
+function Escalation({ row }: { row: Row }) {
+  if (row.escalation_ref && isHttpUrl(row.escalation_ref)) {
+    return (
+      <a href={row.escalation_ref} target="_blank" rel="noopener noreferrer">
+        #{row.issue_number ?? "issue"}
+      </a>
+    );
+  }
+  if (row.rating === "down") return <span className="gt-quiet">not escalated</span>;
+  return <span className="gt-quiet">—</span>;
+}
+
+const ROW_COLUMNS: ReadonlyArray<Column<Row>> = [
+  { header: "When", cell: (r) => <RelativeTime value={r.ts} unknown="unknown time" /> },
+  { header: "Surface", mono: true, cell: (r) => r.surface },
+  { header: "Tier", mono: true, cell: (r) => r.tier || "—" },
+  { header: "Rating", cell: (r) => <RatingLabel rating={r.rating} /> },
+  { header: "Rule", mono: true, cell: (r) => r.rule || "—" },
+  { header: "Text", wrap: true, cell: (r) => r.text || "—" },
+  { header: "Page", mono: true, cell: (r) => r.page || "—" },
+  { header: "Escalation", cell: (r) => <Escalation row={r} /> },
+];
+
+const pickCounts = (key: "d7" | "d30") => (d: Payload): Picked<Count[]> =>
+  d.counts?.[key] ? { ok: true, data: d.counts[key] } : { ok: false, reason: NO_COUNTS };
+
+const pickRows = (d: Payload): Picked<Row[]> => (d.rows ? { ok: true, data: d.rows } : { ok: false, reason: NO_ROWS });
+
+export default function AdminFeedbackPage() {
+  const read = useAdminFetch<Payload>(ENDPOINT);
+  const d7 = pickView(read, pickCounts("d7"));
+  const d30 = pickView(read, pickCounts("d30"));
+  const rows = pickView(read, pickRows);
 
   return (
-    <main className="gt-admin-page">
-      <div className="max-w-6xl mx-auto space-y-6">
-        <div className="flex items-baseline justify-between gap-4">
-          <div>
-            <h1 className="text-lg font-semibold text-gray-900">Customer feedback</h1>
-            <p className="text-xs text-gray-500">
-              Scan-result ratings and finding-wrong reports. Down ratings with text and finding-wrong
-              clicks open issues on the repository automatically.
-            </p>
-          </div>
-          <a href="/admin" className="text-xs text-indigo-700 hover:underline">Back to admin</a>
-        </div>
+    <div className="gt-admin-page gt-ds">
+      <header className="gt-page-h">
+        <h1>Customer feedback</h1>
+        <p>
+          Scan-result ratings and finding-wrong reports. Down ratings with text and finding-wrong clicks open issues on
+          the repository automatically.
+        </p>
+      </header>
 
-        {error && <p className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</p>}
-        {!error && !data && <p className="text-sm text-gray-500">Loading…</p>}
-
-        {data?.counts && (
-          <div className="grid gap-4 sm:grid-cols-2">
-            <CountsTable title="Last 7 days" counts={data.counts.d7} />
-            <CountsTable title="Last 30 days" counts={data.counts.d30} />
-          </div>
-        )}
-
-        {data?.rows && (
-          <div className="rounded-xl border border-gray-200 bg-white overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="text-left text-gray-500 bg-gray-50">
-                  <th className="px-3 py-2 font-medium">When</th>
-                  <th className="px-3 py-2 font-medium">Surface</th>
-                  <th className="px-3 py-2 font-medium">Tier</th>
-                  <th className="px-3 py-2 font-medium">Rating</th>
-                  <th className="px-3 py-2 font-medium">Rule</th>
-                  <th className="px-3 py-2 font-medium">Text</th>
-                  <th className="px-3 py-2 font-medium">Page</th>
-                  <th className="px-3 py-2 font-medium">Escalation</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.rows.length === 0 && (
-                  <tr><td colSpan={8} className="px-3 py-6 text-center text-gray-500">No feedback recorded yet.</td></tr>
-                )}
-                {data.rows.map((r) => (
-                  <tr key={r.id} className="border-t border-gray-100 align-top">
-                    <td className="px-3 py-2 whitespace-nowrap text-gray-600">{new Date(r.ts).toLocaleString()}</td>
-                    <td className="px-3 py-2 font-mono">{r.surface}</td>
-                    <td className="px-3 py-2 font-mono text-gray-600">{r.tier || "—"}</td>
-                    <td className={`px-3 py-2 font-semibold ${r.rating === "up" ? "text-[var(--gt-admin-sky)]" : "text-rose-700"}`}>{r.rating}</td>
-                    <td className="px-3 py-2 font-mono text-gray-600">{r.rule || "—"}</td>
-                    <td className="px-3 py-2 max-w-md break-words text-gray-800">{r.text || "—"}</td>
-                    <td className="px-3 py-2 font-mono text-gray-600">{r.page || "—"}</td>
-                    <td className="px-3 py-2">
-                      {r.escalation_ref ? (
-                        <a href={r.escalation_ref} target="_blank" rel="noopener noreferrer" className="text-indigo-700 hover:underline">
-                          #{r.issue_number ?? "issue"}
-                        </a>
-                      ) : r.rating === "down" ? (
-                        <span className="text-gray-400">not escalated</span>
-                      ) : (
-                        <span className="text-gray-400">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        {data?.generatedAt && <p className="text-2xs text-gray-400">Generated {new Date(data.generatedAt).toLocaleString()}</p>}
+      <div className="gt-ds-pair">
+        <Panel
+          title="Last 7 days"
+          view={d7}
+          what="the 7-day ratings"
+          isEmpty={(c) => c.length === 0}
+          emptyFill="No feedback in this window."
+          cannotTell={{ explain: SHAPE }}
+        >
+          {(c) => <CountsBody counts={c} window="last 7 days" />}
+        </Panel>
+        <Panel
+          title="Last 30 days"
+          view={d30}
+          what="the 30-day ratings"
+          isEmpty={(c) => c.length === 0}
+          emptyFill="No feedback in this window."
+          cannotTell={{ explain: SHAPE }}
+        >
+          {(c) => <CountsBody counts={c} window="last 30 days" />}
+        </Panel>
       </div>
-    </main>
+
+      <Panel
+        title="Events"
+        view={rows}
+        what="the feedback events"
+        cannotTell={{ explain: SHAPE }}
+        consequence="No event is shown because none was read."
+        isEmpty={(r) => r.length === 0}
+        emptyFill="No feedback recorded yet."
+        definition="The last 200 feedback events, with the issue each escalation opened. A down rating that carries text, or a finding-wrong click, escalates on its own."
+      >
+        {(r) => <DataTable label="Feedback events" columns={ROW_COLUMNS} rows={r} rowKey={(row) => row.id} />}
+      </Panel>
+    </div>
   );
 }

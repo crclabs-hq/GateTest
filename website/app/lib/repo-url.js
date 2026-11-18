@@ -13,9 +13,15 @@
 const HOSTS = Object.freeze({
   'github.com': 'github',
   'www.github.com': 'github',
+  // The git host was renamed Gluecron -> Merjax (2026-11-10); both names are the same host,
+  // matched by exact hostname. The host value stays 'gluecron' (a stored value).
+  'merjax.com': 'gluecron',
+  'www.merjax.com': 'gluecron',
   'gluecron.com': 'gluecron',
   'www.gluecron.com': 'gluecron',
 });
+/** The exact hostnames a paid binding may name for each host value (a binding is made from the same URL). */
+const BOUND_HOSTS = Object.freeze({ github: ['github.com'], gluecron: ['merjax.com', 'gluecron.com'] });
 const SEGMENT = /^[A-Za-z0-9._-]{1,100}$/;
 
 /**
@@ -59,4 +65,16 @@ function parseHostedRepoUrl(raw) {
   return { host, owner, repo };
 }
 
-module.exports = { parseHostedRepoUrl, withScheme };
+/**
+ * Does a paid session's bound target host name the same platform as a parsed URL's host value?
+ * Exact hostnames only (BOUND_HOSTS), never a suffix.
+ * @param {'github' | 'gluecron'} host
+ * @param {unknown} boundHost
+ * @returns {boolean}
+ */
+function boundHostMatches(host, boundHost) {
+  const names = BOUND_HOSTS[host];
+  return Array.isArray(names) && typeof boundHost === 'string' && names.includes(boundHost);
+}
+
+module.exports = { parseHostedRepoUrl, withScheme, boundHostMatches };

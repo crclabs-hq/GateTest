@@ -1,0 +1,157 @@
+/*
+ * The parts Feedback, Support, Learning and Pipeline trace share: the page
+ * stack, a ruled data table, pills, text fields, the action row, the note
+ * line and the lit meter. Tokens only (tokens.css): no colour literal, and
+ * no amber of its own. A finding is drawn with a <Mark> (primitives.css),
+ * whose amber lives under [data-mark="blocker|high|failed"] there.
+ *
+ * DESIGN.md section 7: text on a glass plate is --ink or --ink-2, never
+ * --ink-3. A table is ruled, never a grid of boxes.
+ */
+
+.gt-ds { display: grid; gap: 16px; max-width: 1360px; color: var(--gt-admin-ink-1); }
+.gt-ds > .gt-page-h { margin-bottom: 0; }
+.gt-ds-pair { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.gt-ds-stack { display: grid; gap: 16px; min-width: 0; }
+@media (max-width: 1100px) {
+  .gt-ds-pair { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---- ruled data table --------------------------------------------------- */
+.gt-dt-wrap {
+  margin: 0 -16px;
+  overflow-x: auto;
+  border-top: 1px solid var(--gt-admin-line);
+}
+.gt-dt-wrap:focus-visible { outline-offset: -2px; }
+.gt-dt { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 18px; }
+.gt-dt th {
+  padding: 10px 16px;
+  text-align: left;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--gt-admin-ink-2);
+  white-space: nowrap;
+  border-bottom: 1px solid var(--gt-admin-line);
+}
+.gt-dt td,
+.gt-dt tbody th {
+  padding: 9px 16px;
+  vertical-align: top;
+  text-align: left;
+  font-weight: 400;
+  color: var(--gt-admin-ink-1);
+  border-bottom: 1px solid var(--gt-admin-line);
+}
+.gt-dt tbody tr:last-child > * { border-bottom: 0; }
+.gt-dt tbody tr:hover > * { background: var(--gt-admin-hover); }
+.gt-dt .gt-end { text-align: right; }
+.gt-dt .gt-wrapcell { min-width: 16rem; max-width: 32rem; white-space: normal; overflow-wrap: anywhere; }
+.gt-dt .gt-nowrap { white-space: nowrap; }
+.gt-dt .gt-quiet { color: var(--gt-admin-ink-2); }
+
+/* ---- pills, notes, banners --------------------------------------------- */
+.gt-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 0 11px;
+  border-radius: var(--gt-admin-radius-pill);
+  border: 1px solid var(--gt-admin-line-2);
+  background: var(--gt-admin-panel);
+  box-shadow: inset 0 1px 0 var(--gt-admin-panel-top);
+  color: var(--gt-admin-ink-2);
+  font: 500 12.5px/16px var(--gt-admin-mono);
+  white-space: nowrap;
+}
+.gt-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.gt-ds-note { display: flex; align-items: flex-start; gap: 10px; margin: 0; color: var(--gt-admin-ink-2); font-size: 14px; line-height: 20px; }
+.gt-ds-note .gt-mk { margin-top: 4px; }
+.gt-ds-sum { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; margin: 0 0 10px; font-size: 14px; line-height: 20px; }
+.gt-ds-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--gt-admin-line-2);
+  background: var(--gt-admin-panel);
+  box-shadow: inset 0 1px 0 var(--gt-admin-panel-top);
+  color: var(--gt-admin-ink-1);
+  font-size: 14px;
+  line-height: 20px;
+}
+.gt-ds-banner .gt-mk { margin-top: 4px; }
+.gt-ds .gt-admin-callout { border-radius: 16px; }
+.gt-ds .gt-panel-b > .gt-admin-callout { margin: 12px 0 0; }
+.gt-ds-note + .gt-ds-rows { margin-top: 12px; }
+.gt-ds-hint + .gt-ds-sum,
+.gt-ds-hint + .gt-trend-sum,
+.gt-ds-hint + .gt-kinds { margin-top: 10px; }
+
+/* ---- fields and the action row ------------------------------------------ */
+.gt-ds-form { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; padding-top: 4px; }
+.gt-ds-fld { display: grid; gap: 6px; min-width: 0; }
+.gt-ds-fld > span { font-size: 13px; line-height: 18px; color: var(--gt-admin-ink-2); }
+.gt-ds-fld input {
+  height: 42px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 14px;
+  border-width: 1px;
+  border-style: solid;
+  font: 400 14px/20px var(--gt-admin-mono);
+}
+.gt-ds-acts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.gt-ds-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 14px -16px -14px;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--gt-admin-line);
+}
+.gt-ds-hint { font-size: 13px; line-height: 18px; color: var(--gt-admin-ink-2); }
+.gt-ds-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
+.gt-ds-bar .gt-ds-hint { margin-right: auto; }
+@media (max-width: 760px) {
+  .gt-ds-form { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---- plain list rows inside a panel ------------------------------------- */
+.gt-ds-rows { list-style: none; margin: 0; padding: 0; }
+.gt-ds-rows > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 14px;
+  min-height: 38px;
+  padding: 8px 0;
+  border-top: 1px solid var(--gt-admin-line);
+  font-size: 13px;
+  line-height: 20px;
+}
+.gt-ds-rows > li:first-child { border-top: 0; }
+.gt-ds-rows .gt-k { flex: 0 1 11rem; min-width: 0; color: var(--gt-admin-ink-2); }
+.gt-ds-rows .gt-v { flex: 1 1 10rem; min-width: 0; overflow-wrap: anywhere; }
+
+/* ---- the lit meter: a lacquered fill on a sunk groove ------------------- */
+.gt-meter {
+  position: relative;
+  height: 10px;
+  overflow: hidden;
+  border-radius: var(--gt-admin-radius-pill);
+  background: var(--gt-admin-field);
+  box-shadow: var(--gt-admin-field-shadow);
+}
+.gt-meter > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  display: block;
+  border-radius: var(--gt-admin-radius-pill);
+  background: var(--gt-admin-lacquer-fill);
+  border: 1px solid var(--gt-admin-lacquer-line);
+  box-shadow: var(--gt-admin-lacquer-shadow);
+}

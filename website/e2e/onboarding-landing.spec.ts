@@ -11,10 +11,12 @@ import {
 } from "./helpers/onboarding";
 
 /**
- * Design law, measured on the landing page: one structure in two themes.
- * White and black may change token values only — never which elements
- * render. A component that swaps markup by theme (a dark-only logo, a
- * light-only illustration) shows up here as a divergent outline.
+ * Design law, measured on the landing page: one structure whatever the OS
+ * asks. The site is one dark theme (DESIGN.md section 2), so "white" and
+ * "black" are the OS preference only and must render the SAME dark page:
+ * gotoInTheme asserts no data-theme, color-scheme dark and a dark ground,
+ * and the outline comparison catches any markup that still swaps by
+ * preference (a dark-only logo, a light-only illustration).
  */
 test.describe("onboarding landing: one structure in white and black", () => {
   test.beforeEach(async ({ page }) => {
@@ -37,6 +39,13 @@ test.describe("onboarding landing: one structure in white and black", () => {
     expect(white.some((l) => l.trim() === "main"), "landing has no <main>").toBe(true);
     const diff = outlineDiff(white, black, [`white-${width}`, `black-${width}`]);
     expect(diff, diff ?? "").toBeNull();
+  });
+
+  test("the header carries no theme control, and the page is dark under a light OS (the toggle is gone)", async ({ page }) => {
+    await gotoInTheme(page, "/", "white");
+    await expect(page.getByRole("radiogroup", { name: "Theme" })).toHaveCount(0);
+    await expect(page.getByRole("radio", { name: /theme/i })).toHaveCount(0);
+    expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => /theme/i.test(k) && !k.startsWith("gatetest-admin")))).toEqual([]);
   });
 
   test("the outline comparison catches a theme-only element (control)", async ({ page }) => {

@@ -21,7 +21,7 @@ const STACK_PRODUCTS = [
     name: "GateTest",
     tagline: "QA + security audit for any codebase or website.",
     href: "/",
-    accent: "from-teal-500/20 to-transparent",
+    accent: "from-accent/20 to-transparent",
     badge: "G",
     badgeColor: "bg-accent text-white",
     isHome: true,

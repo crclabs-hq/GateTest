@@ -21,6 +21,8 @@
  */
 
 /** Hosts whose run URLs `gatetest replay` can actually fetch. */
+const { isGitHostDomain } = require('./git-host-config');
+
 const REPLAYABLE_HOSTS = new Set(['github.com', 'www.github.com']);
 
 /** Fallback local command when the caller has nothing more specific. */
@@ -65,7 +67,7 @@ function isReplayableRunUrl(url) {
  */
 function runHostLabel(url) {
   const host = _hostname(url) || 'this host';
-  if (host === 'gluecron.com' || host.endsWith('.gluecron.com')) return 'Gluecron';
+  if (isGitHostDomain(host)) return 'Gluecron';
   if (REPLAYABLE_HOSTS.has(host)) return 'GitHub';
   return host;
 }
