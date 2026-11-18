@@ -1488,6 +1488,16 @@
       "where": "reply in the session",
       "priority": 2,
       "done": false
+    },
+    {
+      "id": "kvm-detonation-host-and-shield-bootstrap",
+      "title": "ADR-024: order the KVM host for microVM detonation, and run the runtime-shield bootstrap on our own boxes",
+      "since": "2026-11-19",
+      "unblocks": "ADR-024 Stages 1 and 2, and ADR-023 Stage 1. No box today can run untrusted code safely, and no runtime watcher exists on gatetest-1 or the estate boxes. Stage 0 (repo-only policies, schema, parsers, image recipe) proceeds without this.",
+      "step": "1) Order bare metal, or an instance type with nested virtualisation shown to work, as gatetest-detonate-1; give it no GateTest secret; type its one-time agent token on the box (keyboard to the box, never through chat) and add the pinned operator SSH address. 2) After the Stage 1 PR merges, run the shield bootstrap it names on gatetest-1 and each estate box; reboot only if the kernel lsm= parameter needs bpf. Price and tier for any customer-facing shield are a later, separate decision (Boss Rule 2).",
+      "where": "the hosting provider account; ssh to each box",
+      "priority": 2,
+      "done": false
     }
   ]
 }
