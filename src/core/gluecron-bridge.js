@@ -20,14 +20,15 @@
  * Wire contract: see the Bible (CLAUDE.md) and Gluecron.com/GATETEST_HOOK.md.
  *
  * Env vars:
- *   GLUECRON_BASE_URL   — e.g. https://gluecron.com
- *   GLUECRON_API_TOKEN  — PAT with `repo` scope, format `glc_<64hex>`
+ *   MERJAX_BASE_URL     — e.g. https://merjax.com (alias GLUECRON_BASE_URL)
+ *   MERJAX_API_TOKEN    — (alias GLUECRON_API_TOKEN) PAT with `repo` scope, format `glc_<64hex>`
  */
 
 const https = require('https');
 const http = require('http');
 const { URL } = require('url');
 const { HostBridge, registerBridge } = require('./host-bridge');
+const { merjaxEnv, gitHostBaseUrl, GIT_HOST_NAME } = require('./git-host-config');
 const { gluecronCommentPort } = require('../../lib/pr-comment');
 
 const USER_AGENT = 'GateTest/1.2.0 (+gluecron-bridge)';
@@ -126,15 +127,15 @@ async function respectRateLimit() {
  * Resolve token from env — no config-file fallback, Gluecron is env-only.
  */
 function resolveToken() {
-  return process.env.GLUECRON_API_TOKEN || null;
+  return merjaxEnv('API_TOKEN') || null;
 }
 
 /**
- * Resolve base URL. Defaults to https://gluecron.com if unset so a bridge
+ * Resolve base URL. Defaults to the git host's origin (git-host-config.js) if unset so a bridge
  * instance is always usable; overrideable for staging / self-hosted.
  */
 function resolveBaseUrl(override) {
-  const raw = override || process.env.GLUECRON_BASE_URL || 'https://gluecron.com';
+  const raw = override || gitHostBaseUrl();
   return raw.replace(/\/+$/, ''); // strip trailing slash for clean concat
 }
 
@@ -283,8 +284,8 @@ class GluecronBridge extends HostBridge {
 
   /**
    * @param {object} options
-   * @param {string} [options.token]      - Gluecron PAT (glc_<64hex>). Falls back to GLUECRON_API_TOKEN.
-   * @param {string} [options.baseUrl]    - Override base URL. Falls back to GLUECRON_BASE_URL.
+   * @param {string} [options.token]      - Gluecron PAT (glc_<64hex>). Falls back to MERJAX_API_TOKEN / GLUECRON_API_TOKEN.
+   * @param {string} [options.baseUrl]    - Override base URL. Falls back to MERJAX_BASE_URL / GLUECRON_BASE_URL.
    * @param {string} [options.projectRoot]
    */
   constructor(options = {}) {
@@ -359,7 +360,7 @@ class GluecronBridge extends HostBridge {
   async verifyAuth() {
     if (!this.token) {
       throw new Error(
-        '[GateTest] No Gluecron token configured. Set GLUECRON_API_TOKEN ' +
+        `[GateTest] No ${GIT_HOST_NAME} token configured. Set MERJAX_API_TOKEN (GLUECRON_API_TOKEN still works) ` +
         '(format: glc_<64hex>, scope: repo).'
       );
     }

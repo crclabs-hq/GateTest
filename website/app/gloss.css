@@ -1,0 +1,179 @@
+/* ===================================================================== */
+/* GLOSS LAYER — lacquered buttons, headline gradient, glass plate rules */
+/* and the shared header shell (DESIGN.md sections 3, 4 and 7). Imported */
+/* by globals.css; every colour here is a token from tokens.css.         */
+/* ===================================================================== */
+
+/* === BUTTONS — lacquered (DESIGN.md section 4, gloss of 2026-11-17) ===
+   .btn-cta is the white primary (the header's "Scan free"); .btn-primary and
+   .v2-btn-primary are the blue primary; .btn-secondary and .v2-btn are the
+   glass secondary. Every one carries a hover sheen that prefers-reduced-motion
+   removes. A fill that carries small white text is --blue-based (5.2:1). */
+.btn-primary,
+.btn-cta,
+.btn-white,
+.btn-secondary,
+.v2-btn,
+.hero-cta {
+  position: relative;
+  overflow: hidden;
+  border-radius: 999px;
+  font-weight: 600;
+  transition: transform var(--v2-motion-fast) ease, border-color var(--v2-motion-fast) ease;
+}
+
+.btn-primary::after,
+.btn-cta::after,
+.btn-white::after,
+.btn-secondary::after,
+.v2-btn::after,
+.hero-cta::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -60%;
+  width: 45%;
+  background: var(--lacquer-sheen);
+  transform: skewX(-18deg);
+  transition: left 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
+  pointer-events: none;
+}
+
+.btn-primary:hover::after,
+.btn-primary:focus-visible::after,
+.btn-cta:hover::after,
+.btn-cta:focus-visible::after,
+.btn-white:hover::after,
+.btn-white:focus-visible::after,
+.btn-secondary:hover::after,
+.btn-secondary:focus-visible::after,
+.v2-btn:hover::after,
+.v2-btn:focus-visible::after,
+.hero-cta:hover::after,
+.hero-cta:focus-visible::after {
+  left: 120%;
+}
+
+.btn-primary,
+.v2-btn-primary {
+  background: var(--lacquer-blue);
+  box-shadow: var(--lacquer-blue-shadow);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  color: #ffffff;
+  display: inline-block;
+}
+
+.btn-primary::before,
+.v2-btn-primary:not(.v2-btn-white)::before,
+.hero-cta::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 8px;
+  background: var(--lacquer-blue-gloss);
+  pointer-events: none;
+}
+
+.btn-primary:hover,
+.btn-primary:active,
+.v2-btn-primary:hover {
+  transform: translateY(-1px);
+}
+
+.btn-cta,
+.btn-white {
+  background: var(--lacquer-white);
+  box-shadow: var(--lacquer-white-shadow);
+  color: var(--on-lacquer);
+  border: 1px solid transparent;
+  display: inline-block;
+}
+
+.btn-cta:hover,
+.btn-white:hover {
+  transform: translateY(-1px);
+}
+
+.btn-secondary {
+  background: var(--lacquer-glass);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  color: var(--v2-fg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  display: inline-block;
+}
+
+.btn-secondary:hover {
+  border-color: var(--sky);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-primary::after,
+  .btn-cta::after,
+  .btn-white::after,
+  .btn-secondary::after,
+  .v2-btn::after,
+  .hero-cta::after { display: none; }
+  .btn-primary, .btn-cta, .btn-white, .btn-secondary, .v2-btn, .hero-cta { transition: none; }
+  .btn-primary:hover, .btn-cta:hover, .btn-white:hover, .v2-btn-primary:hover { transform: none; filter: brightness(1.1); }
+}
+
+
+/* ── Headline gradient (DESIGN.md section 3) ─────────────────────────────
+   Page headlines (h1), the .v2-h1 / .v2-h2 / .font-display headline classes
+   and key figures only, and only when the element is plain text: a heading
+   that holds a span, link or code keeps its own colours (a gradient text
+   fill would repaint them). Never on body text, labels, buttons, links,
+   code, anything under 20px, or amber text (a found heading uses
+   --g-text-found). */
+:is(h1, .v2-h1, .v2-h2, .font-display, .v2-stat-value, .stat-num):not(:has(*)):not(.text-warning, .text-danger, .text-muted, .text-accent) {
+  background: var(--g-text);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  padding-bottom: 0.06em;
+}
+:is(h1, .v2-h1, .v2-h2, .font-display, .v2-stat-value, .stat-num).text-warning:not(:has(*)),
+:is(h1, .v2-h1, .v2-h2, .font-display, .v2-stat-value, .stat-num).text-danger:not(:has(*)) {
+  background: var(--g-text-found);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  padding-bottom: 0.06em;
+}
+
+/* ── Glass plates: ink-3 never sits on glass (DESIGN.md section 7) ───────
+   Inside any glass surface the muted tokens are ink-2 (7.2:1 on the lightest
+   plain glass; ink-3 is 4.4). The scope covers Tailwind's text-muted too,
+   because that utility reads var(--muted) at the element. */
+.card, .card-highlight, .v2-card, .v2-callout, .gh, .term, .glass, .glass-strong, .glass-card,
+.product-card, .product-chip, .replace-pill, .site-bar, .site-sheet {
+  --muted: var(--ink-2);
+  --v2-muted: var(--ink-2);
+  --panel-muted: var(--ink-2);
+}
+.term-head, .term .dim { color: var(--ink-2); }
+
+/* ── Corner sheen: the specular band on a plate (DESIGN.md section 4) ────
+   Painted between the plate's background and its content (z-index -1 in an
+   isolated stacking context), limited to the top-left diagonal, so no text
+   sits under it. */
+.card, .v2-card, .glass, .glass-card, .product-chip, .site-bar {
+  position: relative;
+  isolation: isolate;
+}
+.card::before, .v2-card::before, .glass::before, .glass-card::before, .product-chip::before, .site-bar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--g-sheen);
+  pointer-events: none;
+}

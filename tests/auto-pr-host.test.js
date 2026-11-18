@@ -39,7 +39,11 @@ describe('parseGitRemote / classifyRemote', () => {
   it('classifies by whole hostname, not substring', () => {
     const k = (u, env = {}) => classifyRemote(parseGitRemote(u), env);
     assert.equal(k('https://gluecron.com/o/r'), 'gluecron');
-    assert.equal(k('https://git.gluecron.com/o/r'), 'gluecron');
+    assert.equal(k('https://merjax.com/o/r'), 'gluecron');
+    // deliberate tightening: a subdomain of the git host is not the host the token is held for
+    assert.equal(k('https://git.gluecron.com/o/r'), 'other');
+    assert.equal(k('https://foo.merjax.com/o/r'), 'other');
+    assert.equal(k('https://merjax.com.evil.io/o/r'), 'other');
     assert.equal(k('https://github.com/o/r'), 'github');
     assert.equal(k('git@github.com:o/r.git'), 'github');
     // negative controls: lookalikes are neither
@@ -89,10 +93,10 @@ describe('openPullRequest — Gluecron path', () => {
   });
   afterEach(async () => { await new Promise((resolve) => server.close(resolve)); });
 
-  it('a gluecron.com remote POSTs owner/repo/head/base/title with the token and never runs gh', async () => {
+  it('a remote on the configured git host (the test server stands in for it) POSTs owner/repo/head/base/title with the token and never runs gh', async () => {
     const { calls, runGh } = ghSpy();
     const r = await openPullRequest({
-      remoteUrl: 'https://gluecron.com/ccantynz/gatetest.git', ...PR, runGh,
+      remoteUrl: 'https://127.0.0.1/ccantynz/gatetest.git', ...PR, runGh,
       env: { GLUECRON_API_TOKEN: 'glc_test', GLUECRON_BASE_URL: baseUrl },
     });
     assert.equal(requests.length, 1);
@@ -110,11 +114,11 @@ describe('openPullRequest — Gluecron path', () => {
   it('no token: not opened, reason names the env var, no network call', async () => {
     const { calls, runGh } = ghSpy();
     const r = await openPullRequest({
-      remoteUrl: 'https://gluecron.com/o/r', ...PR, runGh, env: { GLUECRON_BASE_URL: baseUrl },
+      remoteUrl: 'https://127.0.0.1/o/r', ...PR, runGh, env: { GLUECRON_BASE_URL: baseUrl },
     });
     assert.equal(r.opened, false);
     assert.equal(r.host, 'gluecron');
-    assert.match(r.reason, /GLUECRON_API_TOKEN is not set/);
+    assert.match(r.reason, /MERJAX_API_TOKEN \(or GLUECRON_API_TOKEN\) is not set/);
     assert.equal(requests.length, 0);
     assert.equal(calls.length, 0);
   });
@@ -135,11 +139,62 @@ describe('openPullRequest — Gluecron path', () => {
   it('a Gluecron refusal is "not opened" with the status, never a success', async () => {
     respond = (res) => { res.writeHead(403, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'forbidden' })); };
     const r = await openPullRequest({
-      remoteUrl: 'https://gluecron.com/o/r', ...PR, runGh: ghSpy().runGh,
+      remoteUrl: 'https://127.0.0.1/o/r', ...PR, runGh: ghSpy().runGh,
       env: { GLUECRON_API_TOKEN: 'glc_test', GLUECRON_BASE_URL: baseUrl },
     });
     assert.equal(r.opened, false);
     assert.match(r.reason, /Gluecron refused the pull request/);
+  });
+});
+
+describe('openPullRequest — the token goes only to the exact git host (subdomains tightened)', () => {
+  let server; let requests; let baseUrl;
+  beforeEach(async () => {
+    requests = [];
+    server = http.createServer((req, res) => {
+      requests.push({ url: req.url, auth: req.headers.authorization || '', host: req.headers.host });
+      res.writeHead(201, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ number: 7 }));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    baseUrl = `http://127.0.0.1:${server.address().port}`;
+  });
+  afterEach(async () => { await new Promise((resolve) => server.close(resolve)); });
+
+  for (const remoteUrl of ['https://git.gluecron.com/o/r', 'https://foo.merjax.com/o/r', 'https://merjax.com.evil.io/o/r']) {
+    it(`${remoteUrl}: not attempted, with the reason, and no request carries the token`, async () => {
+      const { calls, runGh } = ghSpy();
+      const r = await openPullRequest({ remoteUrl, ...PR, runGh, env: { MERJAX_API_TOKEN: 'glc_secret', MERJAX_BASE_URL: baseUrl } });
+      assert.equal(r.opened, false);
+      assert.equal(r.host, 'other');
+      assert.match(r.reason, /open the PR from branch/);
+      if (!remoteUrl.includes('evil')) assert.match(r.reason, /subdomain of the git host.*token is not sent/);
+      assert.equal(requests.length, 0, 'nothing was sent anywhere');
+      assert.ok(requests.every((q) => !q.auth));
+      assert.equal(calls.length, 0);
+    });
+  }
+
+  it('control: merjax.com and gluecron.com remotes (host set as the configured exact host) open the PR with the token', async () => {
+    // The base URL is a local test server, so the exact-host rule is exercised with that host configured.
+    const host = '127.0.0.1';
+    const r = await openPullRequest({
+      remoteUrl: `https://${host}/o/r`, ...PR, runGh: ghSpy().runGh,
+      env: { MERJAX_API_TOKEN: 'glc_test', MERJAX_BASE_URL: baseUrl },
+    });
+    assert.equal(r.opened, true);
+    assert.equal(requests[0].auth, 'Bearer glc_test');
+    for (const remoteUrl of ['https://merjax.com/o/r', 'https://gluecron.com/o/r']) {
+      assert.equal(classifyRemote(parseGitRemote(remoteUrl), {}), 'gluecron', remoteUrl);
+    }
+  });
+
+  it('a self-hosted instance works by setting the base URL to that exact hostname', () => {
+    const env = { MERJAX_BASE_URL: 'https://git.acme.test' };
+    assert.equal(classifyRemote(parseGitRemote('https://git.acme.test/o/r'), env), 'gluecron');
+    assert.equal(classifyRemote(parseGitRemote('https://x.git.acme.test/o/r'), env), 'other');
+    // with a third host configured, the default names are not the git host any more
+    assert.equal(classifyRemote(parseGitRemote('https://merjax.com/o/r'), env), 'other');
   });
 });
 

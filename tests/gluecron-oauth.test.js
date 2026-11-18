@@ -127,17 +127,19 @@ describe('discovery — metadata honoured, fixed URLs when it is not there', () 
 
   it('the default deadline is 5 s and the fixed URLs are the default base', () => {
     assert.equal(glc.GLUECRON_OAUTH_TIMEOUT_MS, 5000);
-    assert.equal(glc.DEFAULT_GLUECRON_BASE_URL, 'https://gluecron.com');
+    assert.equal(glc.DEFAULT_GLUECRON_BASE_URL, 'https://merjax.com');
   });
 });
 
 describe('base URL — one env resolution', () => {
   it('GLUECRON_OAUTH_BASE_URL > GLUECRON_BASE_URL > default; trailing slash dropped; junk -> default', () => {
-    assert.equal(glc.gluecronOAuthBaseUrl({}), 'https://gluecron.com');
+    assert.equal(glc.gluecronOAuthBaseUrl({}), 'https://merjax.com');
+    assert.equal(glc.gluecronOAuthBaseUrl({ MERJAX_BASE_URL: 'https://n.test', GLUECRON_BASE_URL: 'https://o.test' }), 'https://n.test', 'MERJAX_ name wins');
+    assert.equal(glc.gluecronOAuthBaseUrl({ MERJAX_OAUTH_BASE_URL: 'https://c.test', GLUECRON_OAUTH_BASE_URL: 'https://d.test' }), 'https://c.test');
     assert.equal(glc.gluecronOAuthBaseUrl({ GLUECRON_BASE_URL: 'https://staging.gluecron.com/' }), 'https://staging.gluecron.com');
     assert.equal(glc.gluecronOAuthBaseUrl({ GLUECRON_BASE_URL: 'https://a.test', GLUECRON_OAUTH_BASE_URL: 'https://b.test' }), 'https://b.test');
-    assert.equal(glc.gluecronOAuthBaseUrl({ GLUECRON_OAUTH_BASE_URL: 'not a url' }), 'https://gluecron.com');
-    assert.equal(glc.gluecronOAuthBaseUrl({ GLUECRON_OAUTH_BASE_URL: 'ftp://x.test' }), 'https://gluecron.com');
+    assert.equal(glc.gluecronOAuthBaseUrl({ GLUECRON_OAUTH_BASE_URL: 'not a url' }), 'https://merjax.com');
+    assert.equal(glc.gluecronOAuthBaseUrl({ GLUECRON_OAUTH_BASE_URL: 'ftp://x.test' }), 'https://merjax.com');
   });
 });
 
@@ -251,8 +253,8 @@ describe('route wiring (source level)', () => {
   it('the getter: ok needs client id + SESSION_SECRET + NEXT_PUBLIC_BASE_URL; the secret is optional', () => {
     const src = read('app/lib/customer-session.ts');
     assert.match(src, /export function getGluecronOAuthConfig\(\)/);
-    assert.match(src, /missing\.push\("GLUECRON_OAUTH_CLIENT_ID"\)/);
-    assert.doesNotMatch(src, /missing\.push\("GLUECRON_OAUTH_CLIENT_SECRET"\)/);
+    assert.match(src, /missing\.push\("MERJAX_OAUTH_CLIENT_ID"\)/);
+    assert.doesNotMatch(src, /missing\.push\("MERJAX_OAUTH_CLIENT_SECRET"\)/);
     assert.match(src, /\/api\/auth\/gluecron\/callback/);
   });
 
@@ -260,9 +262,9 @@ describe('route wiring (source level)', () => {
     // The lists moved to app/lib/env-catalogue.js (2026-09-30); /api/status imports them.
     const src = read('app/lib/env-catalogue.js');
     const important = src.slice(src.indexOf('const IMPORTANT'), src.indexOf('const OPTIONAL'));
-    assert.match(important, /\{ name: "GLUECRON_OAUTH_CLIENT_ID", why: "customer 'Sign in with Gluecron' button is absent from \/login until set/);
+    assert.match(important, /\{ name: "MERJAX_OAUTH_CLIENT_ID", why: "\(alias GLUECRON_OAUTH_CLIENT_ID\) customer 'Sign in with Gluecron' button is absent from \/login until set/);
     const optional = src.slice(src.indexOf('const OPTIONAL = '), src.indexOf('const OPTIONAL_WHY'));
-    assert.match(optional, /"GLUECRON_OAUTH_CLIENT_SECRET", "GLUECRON_OAUTH_BASE_URL"/);
+    assert.match(optional, /"MERJAX_OAUTH_CLIENT_SECRET", "MERJAX_OAUTH_BASE_URL"/);
   });
 
   it('legal cookie table lists the three Gluecron cookies', () => {

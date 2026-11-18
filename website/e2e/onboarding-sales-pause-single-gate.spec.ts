@@ -27,10 +27,10 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
-import { THEME_STORAGE_KEY } from "../app/components/ThemeToggle";
 import { CUSTOMER_COOKIE_NAME, signCustomerSession } from "../app/lib/customer-session";
 import { SALES_PAUSED_LINE, SALES_PAUSED_MESSAGE, SALES_UNKNOWN_LINE } from "../app/lib/sales-pause";
 import { encodeShareData } from "../app/lib/web-scan-share";
+import { expectOneDarkTheme } from "./helpers/onboarding";
 
 const SPEC = "onboarding-sales-pause-single-gate";
 const SESSION_SECRET = process.env.E2E_SESSION_SECRET || "";
@@ -258,7 +258,6 @@ async function stubSales(page: Page, answer: Answer): Promise<() => number> {
 async function openThemed(page: Page, url: string, theme: Theme) {
   const dataTheme = SCHEME[theme];
   await page.emulateMedia({ colorScheme: dataTheme });
-  await page.addInitScript(([k, v]) => { try { localStorage.setItem(k, v); } catch { /* private mode: the media emulation still applies */ } }, [THEME_STORAGE_KEY, dataTheme] as const);
   // DOM ready, not "load": the gate and every prompt are client-rendered and
   // asserted below with their own waits; "load" also waits on fonts and
   // images a cold dev server can take minutes to serve.
@@ -267,7 +266,8 @@ async function openThemed(page: Page, url: string, theme: Theme) {
   const res = await page.goto(url, { waitUntil: "domcontentloaded" })
     .catch((e: Error) => (/ERR_ABORTED/.test(e.message) ? page.goto(url, { waitUntil: "domcontentloaded" }) : Promise.reject(e)));
   expect(res?.status() ?? 0, `${url} answered HTTP ${res?.status()}`).toBeLessThan(400);
-  await expect(page.locator("html")).toHaveAttribute("data-theme", dataTheme);
+  // One dark theme whatever the OS asks (DESIGN.md section 2): no stamp, dark scheme and ground.
+  await expectOneDarkTheme(page, `${url} under a ${dataTheme} OS`);
 }
 
 async function visibleText(page: Page): Promise<string> {
@@ -275,8 +275,8 @@ async function visibleText(page: Page): Promise<string> {
 }
 
 /** The shared §7 assertions on the gate's own output (the `[data-sales-gate]` lines). */
-async function gateRegionChecks(page: Page, theme: Theme) {
-  const report = await page.evaluate((black) => {
+async function gateRegionChecks(page: Page) {
+  const report = await page.evaluate((dark) => {
     const parse = (c: string) => (c.match(/[\d.]+/g) || []).map(Number);
     const hueOf = ([r, g, b]: number[]) => {
       const R = r / 255, G = g / 255, B = b / 255, max = Math.max(R, G, B), min = Math.min(R, G, B), d = max - min;
@@ -306,8 +306,8 @@ async function gateRegionChecks(page: Page, theme: Theme) {
           if (banned(cs.getPropertyValue(prop))) problems.push(`${el.tagName.toLowerCase()} ${prop} ${cs.getPropertyValue(prop)}`);
         }
         const bg = parse(cs.backgroundColor);
-        if (black && bg.length >= 3 && !(bg.length > 3 && bg[3] === 0) && lum(cs.backgroundColor) > 0.2) {
-          problems.push(`light background ${cs.backgroundColor} in black`);
+        if (dark && bg.length >= 3 && !(bg.length > 3 && bg[3] === 0) && lum(cs.backgroundColor) > 0.2) {
+          problems.push(`light background ${cs.backgroundColor} on the one dark theme`);
         }
       }
     }
@@ -320,7 +320,7 @@ async function gateRegionChecks(page: Page, theme: Theme) {
     // `pageStates` is the page's own gate notes, the ones the browser's answer drives.
     const own = notes.filter((n) => !n.closest("footer"));
     return { count: notes.length, states: notes.map((n) => n.dataset.salesGate), pageStates: own.map((n) => n.dataset.salesGate), problems };
-  }, theme === "black");
+  }, true); // one dark theme: the dark-ground rule holds under a light OS too (was: black only)
   expect(report.problems, report.problems.join("\n")).toEqual([]);
   return report;
 }
@@ -386,7 +386,7 @@ for (const { theme, width } of COMBOS) {
             }
           }
 
-          const gate = await gateRegionChecks(page, theme);
+          const gate = await gateRegionChecks(page);
           if (answer === "paused" && view.note) expect(gate.states.every((s) => s === "paused")).toBe(true);
           await expectNoHorizontalScroll(page, `${view.name} ${combo}`);
           await saveScreen(page, testInfo, `${combo}-${view.name}-${answer}`);
@@ -428,7 +428,7 @@ for (const { theme, width } of COMBOS) {
         await expect(page.getByText(SALES_UNKNOWN_LINE).first()).toBeVisible();
         const text = await visibleText(page);
         for (const s of SELLING) expect(text.match(s.re), `${view.name} shows ${s.label} when it cannot tell`).toBeNull();
-        const gate = await gateRegionChecks(page, theme);
+        const gate = await gateRegionChecks(page);
         expect(gate.pageStates.length, "the page's own gate note is missing").toBeGreaterThan(0);
         expect(gate.pageStates.every((s) => s === "unknown")).toBe(true);
         await expectNoHorizontalScroll(page, `${view.name} ${combo}`);

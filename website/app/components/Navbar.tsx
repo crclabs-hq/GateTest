@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { NAV_GROUPS, NAV_LINKS, NAV_ACTIONS, scanAction, type NavItem } from "./site-nav";
-import { ThemeToggle } from "./ThemeToggle";
 import { useSalesStatus } from "./useSalesStatus";
 import { AccountLink, useAccount } from "./AccountLink";
 
@@ -13,8 +12,10 @@ import { AccountLink, useAccount } from "./AccountLink";
  * must never import it themselves (tests/site-shell.test.js enforces this).
  *
  * Sticky and in-flow (not fixed), so no page needs top padding to clear it.
+ * A floating glass bar (.site-bar), glass dropdown panels and a glass drawer
+ * (.site-sheet, solid enough that page text never shows through).
  * Grouped disclosure menus on desktop; a drawer with 44px targets on phones.
- * Every colour is a token, so the header renders in either theme.
+ * Every colour is a token; the site has one dark theme.
  */
 
 // Tap-target rule (WCAG 2.5.8, GT-07): every interactive element in this
@@ -23,7 +24,7 @@ import { AccountLink, useAccount } from "./AccountLink";
 // padding + line-height math. min-h-6 = 24px (the WCAG 2.5.8 minimum, used
 // where the desktop-only bar already has room); min-h-11 = 44px (the AAA
 // target, used anywhere the phone drawer renders the same element).
-const LINK = "text-sm text-muted hover:text-foreground transition-colors inline-flex items-center min-h-6";
+const LINK = "text-sm text-foreground-secondary hover:text-foreground transition-colors inline-flex items-center min-h-6";
 
 function ItemLink({
   item,
@@ -41,12 +42,12 @@ function ItemLink({
       <span className={`block font-medium ${current ? "text-accent" : "text-foreground"}`}>
         {item.label}{item.external ? " ↗" : ""}
       </span>
-      {item.desc && <span className="block text-xs text-muted mt-0.5">{item.desc}</span>}
+      {item.desc && <span className="block text-xs text-foreground-secondary mt-0.5">{item.desc}</span>}
     </>
   );
   // Renders in both the desktop dropdown and the phone drawer — min-h-11
   // (44px) covers the drawer case, the primary nav's <768px target.
-  const cls = `flex flex-col justify-center min-h-11 rounded-lg px-3 py-2.5 hover:bg-[var(--background-alt)] transition-colors ${className}`;
+  const cls = `flex flex-col justify-center min-h-11 rounded-xl px-3 py-2.5 hover:bg-[var(--surface)] focus-visible:bg-[var(--surface)] transition-colors ${className}`;
   return item.external ? (
     <a href={item.href} className={cls} onClick={onClick} rel="noopener noreferrer">{inner}</a>
   ) : (
@@ -85,12 +86,12 @@ export default function Navbar() {
   return (
     <header
       ref={rootRef}
-      className="sticky top-0 z-50 border-b border-border bg-[color-mix(in_srgb,var(--background)_88%,transparent)] backdrop-blur-xl"
+      className="site-header sticky top-0 z-50 px-3 sm:px-6"
     >
-      <div className="mx-auto max-w-7xl px-6 h-16 flex items-center justify-between gap-4">
+      <div className="site-bar mx-auto max-w-7xl pl-5 pr-3 h-16 flex items-center justify-between gap-4">
         <Link href="/" className="flex items-center gap-2.5 shrink-0" aria-label="GateTest home">
-          <span className="w-8 h-8 rounded-lg bg-accent flex items-center justify-center text-white font-bold text-sm font-mono">G</span>
-          <span className="text-lg font-bold tracking-tight text-foreground">Gate<span className="text-accent-light">Test</span></span>
+          <span className="w-8 h-8 rounded-lg bg-brand flex items-center justify-center text-white font-semibold text-sm font-mono">G</span>
+          <span className="text-lg font-semibold tracking-tight text-foreground">Gate<span className="text-accent-light">Test</span></span>
         </Link>
 
         {/* Desktop */}
@@ -103,7 +104,7 @@ export default function Navbar() {
               <div key={g.label} className="relative" onMouseEnter={() => setOpen(g.label)} onMouseLeave={() => setOpen((o) => (o === g.label ? null : o))}>
                 <button
                   type="button"
-                  className={`${LINK} px-3 py-2 rounded-md inline-flex items-center gap-1 ${isOpen || hasCurrent ? "text-foreground" : ""}`}
+                  className={`${LINK} px-3 py-2 rounded-full inline-flex items-center gap-1 hover:bg-[var(--surface)] ${isOpen || hasCurrent ? "text-foreground" : ""}`}
                   aria-expanded={isOpen}
                   aria-controls={id}
                   aria-current={hasCurrent ? "true" : undefined}
@@ -118,7 +119,7 @@ export default function Navbar() {
                   hidden={!isOpen}
                   className="absolute left-0 top-full pt-2"
                 >
-                  <div className="w-136 grid grid-cols-2 gap-1 p-2 rounded-xl border border-border bg-[var(--surface-solid)] shadow-[var(--shadow-lg)]">
+                  <div className="site-sheet w-136 grid grid-cols-2 gap-1 p-2">
                     {g.items.map((item) => <ItemLink key={item.href} item={item} current={!item.external && item.href === pathname} />)}
                   </div>
                 </div>
@@ -126,14 +127,13 @@ export default function Navbar() {
             );
           })}
           {links.map((l) => (
-            <Link key={l.href} href={l.href} className={`${LINK} px-3 py-2 rounded-md ${pathname === l.href ? "text-foreground font-medium" : ""}`} aria-current={pathname === l.href ? "page" : undefined}>{l.label}</Link>
+            <Link key={l.href} href={l.href} className={`${LINK} px-3 py-2 rounded-full hover:bg-[var(--surface)] ${pathname === l.href ? "text-foreground font-medium" : ""}`} aria-current={pathname === l.href ? "page" : undefined}>{l.label}</Link>
           ))}
         </nav>
 
         <div className="hidden lg:flex items-center gap-2">
-          <ThemeToggle />
           <AccountLink account={account} variant="bar" signInHref={NAV_ACTIONS.signIn.href} signInLabel={NAV_ACTIONS.signIn.label} />
-          <Link href={scan.href} className={`${scan.filled ? "btn-cta" : "border border-border text-foreground hover:border-[var(--v2-fg)]"} inline-flex items-center min-h-6 px-4 py-2 text-sm font-semibold rounded-lg whitespace-nowrap`}>
+          <Link href={scan.href} className={`${scan.filled ? "btn-cta" : "btn-white"} inline-flex items-center min-h-6 px-4 py-2 text-sm font-semibold rounded-full whitespace-nowrap`}>
             {NAV_ACTIONS.primary.label} →
           </Link>
         </div>
@@ -141,7 +141,7 @@ export default function Navbar() {
         {/* Phone / tablet */}
         <button
           type="button"
-          className="lg:hidden inline-flex items-center justify-center w-11 h-11 -mr-2 rounded-lg text-foreground hover:bg-[var(--background-alt)]"
+          className="lg:hidden inline-flex items-center justify-center w-11 h-11 -mr-2 rounded-full text-foreground hover:bg-[var(--surface)]"
           aria-label={drawer ? "Close menu" : "Open menu"}
           aria-expanded={drawer}
           aria-controls="site-menu"
@@ -153,11 +153,11 @@ export default function Navbar() {
         </button>
       </div>
 
-      <div id="site-menu" hidden={!drawer} className="lg:hidden border-t border-border bg-[var(--surface-solid)] max-h-[calc(100vh-4rem)] overflow-y-auto">
+      <div id="site-menu" hidden={!drawer} className="site-sheet lg:hidden mx-auto max-w-7xl mt-2 max-h-[calc(100vh-6rem)] overflow-y-auto">
         <nav aria-label="Primary (mobile)" className="mx-auto max-w-7xl px-4 py-3">
           {NAV_GROUPS.map((g) => (
             <div key={g.label} className="py-2">
-              <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wider text-muted">{g.label}</p>
+              <p className="px-3 pb-1 text-xs font-semibold uppercase tracking-wider text-foreground-secondary">{g.label}</p>
               {g.items.map((item) => (
                 <ItemLink
                   key={item.href}
@@ -184,11 +184,7 @@ export default function Navbar() {
             <AccountLink account={account} variant="drawer" signInHref={NAV_ACTIONS.signIn.href} signInLabel={NAV_ACTIONS.signIn.label} onNavigate={() => setDrawer(false)} />
           </div>
           <div className="grid gap-2 p-3">
-            <Link href={scan.href} className={`${scan.filled ? "btn-cta" : "border border-border text-foreground"} flex items-center justify-center min-h-11 text-center px-4 py-3 rounded-lg font-semibold`} onClick={() => setDrawer(false)}>{NAV_ACTIONS.primary.label} →</Link>
-          </div>
-          <div className="flex items-center justify-between px-3 py-3 border-t border-border">
-            <span className="text-xs font-semibold uppercase tracking-wider text-muted">Theme</span>
-            <ThemeToggle />
+            <Link href={scan.href} className={`${scan.filled ? "btn-cta" : "btn-white"} flex items-center justify-center min-h-11 text-center px-4 py-3 rounded-full font-semibold`} onClick={() => setDrawer(false)}>{NAV_ACTIONS.primary.label} →</Link>
           </div>
         </nav>
       </div>
