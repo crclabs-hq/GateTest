@@ -49,11 +49,6 @@ const DESIGN = hue.parseDesignTokens(read(ROOT, 'DESIGN.md'));
 // reaching empty is first-wave PR #12's exit criterion.
 const RATCHET = Object.freeze({
   'compliance/page.tsx': 20,
-  'feedback/page.tsx': 5,
-  'learning/page.tsx': 13,
-  'pipeline-trace/formatters.ts': 2,
-  'pipeline-trace/LiveScanFeed.tsx': 6,
-  'pipeline-trace/page.tsx': 22,
   'tabs/KeysTab.tsx': 4,
   'tabs/NuclearFixSnippets.tsx': 3,
   'tabs/PlatformSiblings.tsx': 10,

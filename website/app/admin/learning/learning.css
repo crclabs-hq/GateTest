@@ -1,0 +1,102 @@
+/*
+ * /admin/learning — the lit tile, the trend columns and the kind meters.
+ * Tokens only (tokens.css). The columns and the meters are the lacquered
+ * blue of a primary button (lit top edge, light border, blue under-glow), so
+ * they read as glass-and-lacquer, not as a flat fill. Blue means selected or
+ * passed; nothing here is amber: a regressing trend carries the found mark.
+ */
+
+.gt-learn-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px 20px; }
+.gt-learn-head > .gt-learn-title { flex: 1 1 24rem; min-width: 0; }
+.gt-learn-head .gt-page-h { margin-bottom: 0; }
+.gt-learn-head .gt-admin-btn { align-self: center; }
+
+/* The star tile: the brand lacquer with its corner sheen and a lit edge. */
+.gt-learn-tile {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  overflow: hidden;
+  border-radius: var(--gt-admin-radius-inner);
+  border: 1px solid var(--gt-admin-lacquer-line);
+  background: var(--gt-admin-brand-fill);
+  box-shadow: var(--gt-admin-lacquer-shadow);
+  color: var(--gt-admin-white);
+}
+.gt-learn-tile::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--gt-admin-glass-sheen);
+}
+.gt-learn-tile svg { position: relative; width: 22px; height: 22px; }
+
+/* ---- trend: one lacquered column per bucket ----------------------------- */
+.gt-trend { display: flex; align-items: flex-end; gap: 6px; min-height: 150px; padding-top: 8px; overflow-x: auto; }
+.gt-trend-col { flex: 1 0 40px; min-width: 40px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.gt-trend-well { position: relative; width: 100%; height: 110px; display: flex; align-items: flex-end; }
+.gt-trend-bar {
+  width: 100%;
+  min-height: 3px;
+  border-radius: 8px 8px 3px 3px;
+  background: var(--gt-admin-lacquer-fill);
+  border: 1px solid var(--gt-admin-lacquer-line);
+  box-shadow: var(--gt-admin-lacquer-shadow);
+}
+/* A bucket with dissent but no computed rate: drawn as glass, not as a rate. */
+.gt-trend-bar[data-rate="none"] {
+  background: var(--gt-admin-panel);
+  border-style: dashed;
+  box-shadow: none;
+}
+.gt-trend-rate {
+  position: absolute;
+  top: -6px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0 5px;
+  border-radius: var(--gt-admin-radius-sm);
+  background: var(--gt-admin-navy-2);
+  border: 1px solid var(--gt-admin-line-2);
+  font: 500 12px/18px var(--gt-admin-mono);
+  color: var(--gt-admin-ink-1);
+  opacity: 0;
+  pointer-events: none;
+}
+.gt-trend-col:is(:hover, :focus-visible) .gt-trend-rate { opacity: 1; }
+.gt-trend-col:focus-visible { outline-offset: 2px; border-radius: var(--gt-admin-radius-sm); }
+.gt-trend-date { width: 100%; text-align: center; font: 400 12px/16px var(--gt-admin-mono); color: var(--gt-admin-ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gt-trend-key { margin: 12px 0 0; font-size: 12.5px; line-height: 18px; color: var(--gt-admin-ink-2); max-width: 78ch; }
+
+.gt-trend-sum { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin: 0 0 12px; }
+.gt-trend-fig { font-size: 26px; line-height: 32px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.gt-trend-words { font-size: 13.5px; line-height: 20px; color: var(--gt-admin-ink-2); min-width: 0; flex: 1 1 18rem; }
+
+/* ---- dissent by kind: a ruled row with a lit meter ---------------------- */
+.gt-kinds { list-style: none; margin: 0; padding: 0; }
+.gt-kinds > li {
+  display: grid;
+  grid-template-columns: minmax(8rem, 12rem) minmax(0, 1fr) minmax(5.5rem, auto);
+  align-items: center;
+  gap: 4px 14px;
+  min-height: 38px;
+  padding: 8px 0;
+  border-top: 1px solid var(--gt-admin-line);
+  font-size: 13px;
+  line-height: 18px;
+}
+.gt-kinds > li:first-child { border-top: 0; padding-top: 0; }
+.gt-kinds .gt-kind-n { text-align: right; font-family: var(--gt-admin-mono); font-variant-numeric: tabular-nums; color: var(--gt-admin-ink-2); }
+@media (max-width: 560px) {
+  .gt-kinds > li { grid-template-columns: minmax(0, 1fr) auto; }
+  .gt-kinds .gt-meter { grid-column: 1 / -1; grid-row: 2; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gt-trend-rate { transition: opacity 150ms ease; }
+}

@@ -181,6 +181,9 @@ const HELP = `
     --noise            Show which modules are noisy for this repo (fire-rate +
                        dismissals, learned from scan history) and which have
                        been auto-softened. Silence noise via .gatetestignore.
+    --standing         Show how many rules are proven / warning / unproven
+                       (ADR-021). Read-only: it labels rules, it does not change
+                       what blocks. "unproven" means not yet proven.
     --list             List all available test modules
     --init             Initialize GateTest in the current project
     --init-claude-md   Generate CLAUDE.md for this project, install the Claude Code
@@ -1060,6 +1063,10 @@ async function main() {
   if (args.noise) {
     showNoiseReport(projectRoot);
     return;
+  }
+
+  if (args.standing) {
+    process.exit(require('../src/core/rule-standing-report').printStanding(console.log));
   }
 
   if (args.feedback) {
