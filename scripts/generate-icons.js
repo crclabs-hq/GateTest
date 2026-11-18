@@ -22,14 +22,21 @@ const GRAD = '<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="9.54" y1
 // The arch is drawn at 18/34 of the tile (24 * .75 = 18), centred.
 const ARCH_G = `<g transform="translate(8 8) scale(.75)" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"><path d="${ARCH}"/></g>`;
 
-// rounded: the design tile with its inner highlight; false: full-bleed square (apple-touch).
+// rounded: the design tile with its inner highlight and a ~4% transparent margin;
+// false: full-bleed square (apple-touch). The highlight is a hairline INSIDE the
+// top edge (inset 0 1px 0 rgba(255,255,255,.7)): the tile outline stroked 2 wide,
+// clipped to the tile so only 1 unit shows, fading out down the sides.
 function tileSvg(rounded) {
   const shape = rounded ? TILE : FLAT;
   const hi = rounded
-    ? `<mask id="m"><path d="${shape}" fill="#fff"/><path d="${shape}" fill="#000" transform="translate(0 1)"/></mask>`
-      + `<path d="${shape}" fill="#fff" fill-opacity=".7" mask="url(#m)"/>` : '';
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 34" width="34" height="34"><defs>${GRAD}</defs>`
-    + `<path d="${shape}" fill="url(#g)"/>${hi}${ARCH_G}</svg>\n`;
+    ? `<clipPath id="c"><path d="${shape}"/></clipPath>`
+      + '<linearGradient id="h" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="9">'
+      + '<stop offset="0" stop-color="#fff" stop-opacity=".7"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>' : '';
+  const line = rounded
+    ? `<path d="${shape}" fill="none" stroke="url(#h)" stroke-width="2" clip-path="url(#c)"/>` : '';
+  const vb = rounded ? '-1.4 -1.4 36.8 36.8' : '0 0 34 34';
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb}" width="34" height="34"><defs>${GRAD}${hi}</defs>`
+    + `<path d="${shape}" fill="url(#g)"/>${line}${ARCH_G}</svg>\n`;
 }
 // maskable: solid #2463EB, arch inside the 80% safe zone.
 function maskableSvg() {
