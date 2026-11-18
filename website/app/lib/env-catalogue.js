@@ -59,10 +59,10 @@ const IMPORTANT = [
   // is now the host we actively want customers on, so its ingress going dark
   // has to be visible here. Confirmed dead in production on 2026-08-29 —
   // POST /api/events/push returned 503 and nothing in this probe said so.
-  { name: "GLUECRON_EMITTER_SECRET", why: "the Gluecron push ingress (POST /api/events/push) fails closed with 503 — every push from our PREFERRED git host is rejected, so no scan is ever queued for a Gluecron customer" },
-  { name: "GLUECRON_BASE_URL", why: "Gluecron API base URL (defaults to https://gluecron.com) — set it explicitly when pointing at a non-default deployment" },
-  { name: "GLUECRON_API_TOKEN", why: "no Gluecron PAT means repo reads fall back to a GitHub token, and private Gluecron repos cannot be scanned at all" },
-  { name: "GLUECRON_OAUTH_CLIENT_ID", why: "customer 'Sign in with Gluecron' button is absent from /login until set (the OAuth app is registered at gluecron.com/settings/applications with redirect URI {NEXT_PUBLIC_BASE_URL}/api/auth/gluecron/callback)" },
+  { name: "MERJAX_EMITTER_SECRET", why: "(alias GLUECRON_EMITTER_SECRET) the Merjax push ingress (POST /api/events/push) fails closed with 503 — every push from our PREFERRED git host is rejected, so no scan is ever queued for a Gluecron customer" },
+  { name: "MERJAX_BASE_URL", why: "(alias GLUECRON_BASE_URL) Merjax API base URL (defaults to https://merjax.com) — set it explicitly when pointing at a non-default deployment" },
+  { name: "MERJAX_API_TOKEN", why: "(alias GLUECRON_API_TOKEN) no Merjax PAT means repo reads fall back to a GitHub token, and private Gluecron repos cannot be scanned at all" },
+  { name: "MERJAX_OAUTH_CLIENT_ID", why: "(alias GLUECRON_OAUTH_CLIENT_ID) customer 'Sign in with Gluecron' button is absent from /login until set (the OAuth app is registered at merjax.com/settings/applications with redirect URI {NEXT_PUBLIC_BASE_URL}/api/auth/gluecron/callback)" },
   // ── The GitHub App credentials. Previously listed ONLY in the extras array
   // handed to findPlaceholders, so they could be reported as fake while no
   // classified list contained them — nothing could act on the finding.
@@ -85,8 +85,8 @@ const OPTIONAL = [
   "GITLAB_CLIENT_ID", "GITLAB_CLIENT_SECRET",
   // Gluecron sign-in works as a public client (PKCE only) without these two;
   // the secret adds client_secret_post, the base URL re-points the OAuth
-  // server away from GLUECRON_BASE_URL / https://gluecron.com.
-  "GLUECRON_OAUTH_CLIENT_SECRET", "GLUECRON_OAUTH_BASE_URL",
+  // server away from MERJAX_BASE_URL / https://merjax.com.
+  "MERJAX_OAUTH_CLIENT_SECRET", "MERJAX_OAUTH_BASE_URL",
   "SENTRY_AUTH_TOKEN", "DATADOG_API_KEY", "ROLLBAR_READ_TOKEN",
   "GATETEST_FIX_MODEL", "CONTINUOUS_AI_BUDGET_USD",
   "GATETEST_DB_DRIVER", "GATETEST_DB_POOL_MAX", "GATETEST_DB_CONNECT_TIMEOUT_MS", "GATETEST_DB_IDLE_TIMEOUT_MS", "GATETEST_DB_STATEMENT_TIMEOUT_MS",
@@ -95,7 +95,7 @@ const OPTIONAL = [
   // already reads that no list named, so the secrets panel could not show them.
   "GITHUB_WEBHOOK_SECRET", "GITHUB_MARKETPLACE_WEBHOOK_SECRET",
   "GITHUB_TOKEN", "GATETEST_GITHUB_TOKEN", "GITHUB_OAUTH_REDIRECT_URI",
-  "GLUECRON_CALLBACK_SECRET", "GLUECRON_CALLBACK_URL",
+  "MERJAX_CALLBACK_SECRET", "MERJAX_CALLBACK_URL",
   "GATETEST_INTERNAL_TOKEN", "GATETEST_INTERNAL_API_KEY",
   "INTEGRATIONS_SECRET", "INDEXNOW_KEY", "OPENAI_API_KEY",
   "SENTRY_CLIENT_ID", "SENTRY_CLIENT_SECRET", "SENTRY_WEBHOOK_SECRET_HEAL",
@@ -143,7 +143,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "TALLRIG_API_KEY", why: "Tallrig platform mail transport bearer (MAIL_PROVIDER=tallrig) — falls back to TALLRIG_API_TOKEN when unset" },
   { name: "MAIL_PROVIDER", why: "which service sends e-mail: 'resend' or 'tallrig' — unset sends through Resend while RESEND_API_KEY is set" },
   { name: "MAIL_FROM", why: "From-address for outgoing mail — unset uses watchdog@ on the site domain" },
-  { name: "GATETEST_HMAC_SECRET", why: "alternative to GLUECRON_CALLBACK_SECRET: signs scan-result callbacks to Gluecron with X-GateTest-Signature" },
+  { name: "GATETEST_HMAC_SECRET", why: "alternative to MERJAX_CALLBACK_SECRET: signs scan-result callbacks to Gluecron with X-GateTest-Signature" },
   { name: "GATETEST_ADMIN_ORGS", why: "admin allowlist by GitHub org: members of these orgs pass the admin GitHub sign-in" },
   { name: "SENTRY_ORG", why: "pairs with SENTRY_AUTH_TOKEN — which Sentry org production-error correlation reads" },
   { name: "SENTRY_PROJECT", why: "pairs with SENTRY_AUTH_TOKEN — which Sentry project production-error correlation reads" },
@@ -157,8 +157,8 @@ const OPTIONAL_WHY_LIST = [
   { name: "SLACK_WEBHOOK_URL", why: "scan-result notifications to Slack are skipped" },
   { name: "GITLAB_CLIENT_ID", why: "customer 'Sign in with GitLab' disabled" },
   { name: "GITLAB_CLIENT_SECRET", why: "pairs with GITLAB_CLIENT_ID" },
-  { name: "GLUECRON_OAUTH_CLIENT_SECRET", why: "Gluecron sign-in runs as a public PKCE client without it (still works)" },
-  { name: "GLUECRON_OAUTH_BASE_URL", why: "re-points Gluecron OAuth away from GLUECRON_BASE_URL — unset means the default host" },
+  { name: "MERJAX_OAUTH_CLIENT_SECRET", why: "Gluecron sign-in runs as a public PKCE client without it (still works)" },
+  { name: "MERJAX_OAUTH_BASE_URL", why: "re-points Gluecron OAuth away from MERJAX_BASE_URL — unset means the default host" },
   { name: "SENTRY_AUTH_TOKEN", why: "production-error correlation (src/core/production-errors.js) skips Sentry" },
   { name: "DATADOG_API_KEY", why: "production-error correlation skips Datadog" },
   { name: "ROLLBAR_READ_TOKEN", why: "production-error correlation skips Rollbar" },
@@ -187,8 +187,8 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_SUPPORT_MAX_TICKETS_PER_IP_PER_DAY", why: "support@ hand-off tickets one client may cause per UTC day — unset uses DEFAULT_MAX_TICKETS_PER_IP_PER_DAY in website/app/lib/support/budget.js" },
   { name: "GATETEST_SUPPORT_RETENTION_DAYS", why: "days a support conversation is kept after its last message (lib/support/store.js) — unset keeps everything; no deletion job runs yet, the purge exists for when Craig sets the window" },
   { name: "GITHUB_OAUTH_REDIRECT_URI", why: "admin GitHub OAuth redirect override — unset derives it from NEXT_PUBLIC_BASE_URL" },
-  { name: "GLUECRON_CALLBACK_SECRET", why: "bearer for the scan-result callback to Gluecron — without it (or GLUECRON_CALLBACK_URL) the callback is skipped" },
-  { name: "GLUECRON_CALLBACK_URL", why: "where scan results are posted back to Gluecron — unset skips the callback" },
+  { name: "MERJAX_CALLBACK_SECRET", why: "bearer for the scan-result callback to Gluecron — without it (or MERJAX_CALLBACK_URL) the callback is skipped" },
+  { name: "MERJAX_CALLBACK_URL", why: "where scan results are posted back to Gluecron — unset skips the callback" },
   { name: "GATETEST_INTERNAL_TOKEN", why: "internal /api/fixes and /api/releases/notify fall back to the admin password as their bearer" },
   { name: "GATETEST_INTERNAL_API_KEY", why: "Slack events route calls the scan API without an Authorization bearer" },
   { name: "INTEGRATIONS_SECRET", why: "external integration credentials cannot be encrypted — the integrations store refuses to save" },
@@ -231,8 +231,18 @@ const ALIASES = {
   TALLRIG_API_KEY: ["VAPRON_API_KEY", "CRONTECH_API_KEY"],
   // gluecron-callback.js reads either name of each pair (one-definition merge
   // of the .ts and .js callbacks, which had each used one of them).
-  GLUECRON_CALLBACK_SECRET: ["GATETEST_CALLBACK_SECRET"],
-  GLUECRON_CALLBACK_URL: ["GLUECRON_URL"],
+  MERJAX_CALLBACK_SECRET: ["GLUECRON_CALLBACK_SECRET", "GATETEST_CALLBACK_SECRET"],
+  MERJAX_CALLBACK_URL: ["GLUECRON_CALLBACK_URL", "MERJAX_URL", "GLUECRON_URL"],
+  // The Merjax rename (Craig 2026-11-10): MERJAX_* is canonical, the GLUECRON_* name still works
+  // (git-host-config.js merjaxEnv), so a box that has not renamed its variables stays "set".
+  MERJAX_EMITTER_SECRET: ["GLUECRON_EMITTER_SECRET"],
+  MERJAX_BASE_URL: ["GLUECRON_BASE_URL"],
+  MERJAX_API_TOKEN: ["GLUECRON_API_TOKEN", "MERJAX_TOKEN", "GLUECRON_TOKEN"],
+  MERJAX_API_URL: ["GLUECRON_API_URL"],
+  MERJAX_OAUTH_CLIENT_ID: ["GLUECRON_OAUTH_CLIENT_ID"],
+  MERJAX_OAUTH_CLIENT_SECRET: ["GLUECRON_OAUTH_CLIENT_SECRET"],
+  MERJAX_OAUTH_BASE_URL: ["GLUECRON_OAUTH_BASE_URL"],
+  MERJAX_STATUS_URL: ["GLUECRON_STATUS_URL"],
 };
 
 /**

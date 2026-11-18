@@ -192,6 +192,9 @@
   --accent-hover: var(--gt-admin-sky);
   /* bg-panel, text-panel-muted, border-panel-border and the rest of the public panel set. */
   --panel: var(--gt-admin-panel);
+  /* The public @theme now reads bg-panel from --mist and bg-brand from --blue (globals.css). */
+  --mist: var(--gt-admin-panel);
+  --blue: var(--gt-admin-blue);
   --panel-alt: var(--gt-admin-hover);
   --panel-foreground: var(--gt-admin-ink-1);
   --panel-muted: var(--gt-admin-ink-2);
@@ -245,7 +248,7 @@
  * source ratchet (tests/admin-hue-ratchet.test.js) drives each file's count
  * to zero, and a mapping is deleted once nothing uses its utility.
  */
-.gt-admin-scope :is(.text-red-500, .text-red-600, .text-red-700, .text-red-800, .text-red-700\/70, .text-rose-700, .text-rose-800, .hover\:text-red-600:hover, .hover\:text-red-700:hover) {
+.gt-admin-scope :is(.text-red-500, .text-red-600, .text-red-700, .text-red-800, .text-red-700\/70, .text-rose-800, .hover\:text-red-600:hover, .hover\:text-red-700:hover) {
   color: var(--gt-admin-found-ink);
   font-weight: 600;
 }

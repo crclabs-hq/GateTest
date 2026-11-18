@@ -67,6 +67,15 @@ describe('hosted scan over a partial tree', () => {
     assert.deepStrictEqual(blockingEnv(run), []);
   });
 
+  it('the verdict says WHY the read was partial when the archive failed; silent when no reason is given', () => {
+    const base = { status: 'complete', modules: [], findings: [], findingSummary: { total: 0 }, coverageTruncated: true, filesAnalysed: 200, filesInRepo: 6512 };
+    const withWhy = treeCoverageOf({ ...base, coverageReason: 'git-host archive for o/r@HEAD not found (404)' });
+    assert.match(withWhy.sentence, /200 of 6512 files read \(the whole-repository archive was not used: git-host archive for o\/r@HEAD not found \(404\)\)/);
+    assert.strictEqual(withWhy.reason, 'git-host archive for o/r@HEAD not found (404)');
+    const without = treeCoverageOf(base);
+    assert.doesNotMatch(without.sentence, /archive was not used/);
+  });
+
   it('CONTROL: a presence error on a partial tree still fails the verdict', async () => {
     const run = await hosted(PRESENCE_FILES, COVERAGE);
     assert.ok(run.findings.some((f) => f.blocking), 'the syntax error in a file that WAS read is blocking');
