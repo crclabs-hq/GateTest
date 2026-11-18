@@ -67,6 +67,7 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
+const { analyseMounts, joinUrl } = require('../core/route-mounts');
 
 // One definition (src/core/walk-excludes.js); `.terraform` — the extra this
 // module once had to add beyond BaseModule's defaults (KI #104) — is in it.
@@ -132,10 +133,13 @@ class OpenApiDriftModule extends BaseModule {
     // Phase 2: harvest code routes.
     const codeFiles = this._findCodeFiles(projectRoot);
     const codeRoutes = new Map(); // "METHOD /path" -> { file, line }
+    this._mounts = analyseMounts(codeFiles, (f) => { try { return fs.readFileSync(f, 'utf-8'); } catch { return ''; } });
+    this._unresolved = new Map(); // file -> ["METHOD /path", ...] whose mount prefix is unknown
     for (const cf of codeFiles) {
       this._harvestCode(cf, projectRoot, codeRoutes);
     }
     this._harvestNextAppRouter(projectRoot, codeRoutes);
+    this._reportUnresolvedMounts(result);
 
     result.addCheck('openapi-drift:code-scanned', true, {
       severity: 'info',
@@ -297,11 +301,7 @@ class OpenApiDriftModule extends BaseModule {
         }
         const p = m[2];
         if (!p.startsWith('/')) continue;
-        const normalized = this._normalizeCodePath(p);
-        const key = `${method} ${normalized}`;
-        if (!codeRoutes.has(key)) {
-          codeRoutes.set(key, { file: rel, line: i + 1 });
-        }
+        this._addRoute(codeRoutes, file, rel, method, this._normalizeCodePath(p), i + 1);
       }
     }
 
@@ -314,8 +314,7 @@ class OpenApiDriftModule extends BaseModule {
       if (!p.startsWith('/')) continue;
       const before = content.slice(0, m.index);
       const lineNum = before.split(/\r?\n/).length;
-      const key = `${method} ${this._normalizeCodePath(p)}`;
-      if (!codeRoutes.has(key)) codeRoutes.set(key, { file: rel, line: lineNum });
+      this._addRoute(codeRoutes, file, rel, method, this._normalizeCodePath(p), lineNum);
     }
     FASTIFY_ROUTE_OBJ_ALT_RE.lastIndex = 0;
     while ((m = FASTIFY_ROUTE_OBJ_ALT_RE.exec(content)) !== null) {
@@ -324,8 +323,38 @@ class OpenApiDriftModule extends BaseModule {
       if (!p.startsWith('/')) continue;
       const before = content.slice(0, m.index);
       const lineNum = before.split(/\r?\n/).length;
-      const key = `${method} ${this._normalizeCodePath(p)}`;
-      if (!codeRoutes.has(key)) codeRoutes.set(key, { file: rel, line: lineNum });
+      this._addRoute(codeRoutes, file, rel, method, this._normalizeCodePath(p), lineNum);
+    }
+  }
+
+  // A router file's paths are relative to wherever it is mounted (src/core/route-mounts.js).
+  // Unmounted file: the raw path, as before. Mounted: every composed prefix. Mounted
+  // under a prefix we cannot read: NOT CHECKED, never a verdict.
+  _addRoute(codeRoutes, file, rel, method, normalized, line) {
+    const mount = this._mounts.forFile(file);
+    if (mount.mounted && mount.unresolved) {
+      const list = this._unresolved.get(rel) || [];
+      list.push(`${method} ${normalized}`);
+      this._unresolved.set(rel, list);
+      return;
+    }
+    const urls = mount.mounted
+      ? mount.prefixes.map((pre) => this._normalizeCodePath(joinUrl(pre, normalized)))
+      : [normalized];
+    for (const url of urls) {
+      const key = `${method} ${url}`;
+      if (!codeRoutes.has(key)) codeRoutes.set(key, { file: rel, line });
+    }
+  }
+
+  _reportUnresolvedMounts(result) {
+    for (const [rel, routes] of this._unresolved) {
+      result.addCheck(`openapi-drift:not-checked:mount-prefix-unresolved:${rel}`, false, {
+        severity: 'info',
+        notChecked: true,
+        file: rel,
+        message: `${rel} route(s) ${routes.join(', ')} NOT checked: mount prefix unresolved (the router is mounted under a dynamic or unreadable prefix, so its URL is unknown)`,
+      });
     }
   }
 
