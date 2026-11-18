@@ -1679,6 +1679,13 @@ class GateTestRunner extends EventEmitter {
     //
     // Deduped per scan so one noisy file can't inflate the count — the signal
     // is "the user silenced this rule", once per run, regardless of hit count.
+    // What the ignore lines did this run (null when the file was not applied).
+    let ignoreUsage = null;
+    if (this._ignoreMatcher && typeof this._ignoreMatcher.usage === 'function' && _ignoreFile) {
+      const norm = _ignoreFile.normToken;
+      const known = new Set([...Object.keys(require('./registry').BUILT_IN_MODULES), ...this.results.map((r) => r.module)].map(norm));
+      ignoreUsage = this._ignoreMatcher.usage(known, new Set(this.results.map((r) => norm(r.module))));
+    }
     const suppressedRules = [];
     {
       const seen = new Set();
@@ -2059,9 +2066,12 @@ class GateTestRunner extends EventEmitter {
       fileSizeLimit: this._scanLimits
         ? { bytes: Number.isFinite(this._scanLimits.maxFileBytes) ? this._scanLimits.maxFileBytes : null, source: this._scanLimits.source, warning: this._scanLimits.warning }
         : null,
-      ignoreWarnings: (this._ignoreMatcher && Array.isArray(this._ignoreMatcher.warnings))
-        ? this._ignoreMatcher.warnings
-        : [],
+      // `ignoreFile` is the same story as one object: how many lines, how many
+      // did something this run, and every line that did not (parse failure,
+      // unknown module, matched nothing). `ignoreWarnings` carries those lines
+      // to every reporter; null when the scan did not apply the file.
+      ignoreWarnings: ignoreUsage ? ignoreUsage.warnings : [],
+      ignoreFile: ignoreUsage ? { path: '.gatetestignore', lines: ignoreUsage.lines, applied: ignoreUsage.applied, warnings: ignoreUsage.warnings } : null,
       overrides: acceptedRiskOverrides,
       flaky,
       flake,

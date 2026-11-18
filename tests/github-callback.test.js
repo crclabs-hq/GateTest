@@ -1018,6 +1018,12 @@ describe('buildMarkdownComment — says what it did not check', () => {
     assert.doesNotMatch(body, /Partial scan|Not checked|Coverage:/);
   });
 
+  it('a dead ignore line is said in the comment; a scan with none says nothing (control pair)', () => {
+    const dead = base({ engineMeta: { ignoreWarnings: [{ file: '.gatetestignore', line: 2, text: 'accessiblity:a11y:invalid-role', reason: 'unknown module "accessiblity" — it suppresses nothing' }] } });
+    assert.match(notCheckedLines(dead, dead.modules).join('\n'), /Ignore lines that did nothing:\*\* 1 line.*accessiblity:a11y:invalid-role.*unknown module/);
+    assert.deepStrictEqual(notCheckedLines(base({ engineMeta: { ignoreWarnings: [] } }), base().modules), []);
+  });
+
   it('an engine fallback cannot wear the green tick', () => {
     const body = buildMarkdownComment('o/r', 'abc1234def', base({ engine: 'runTier' }), null, 'strict');
     assert.match(body, /## ◐ GateTest — Partial scan, not a pass — engine fallback/);

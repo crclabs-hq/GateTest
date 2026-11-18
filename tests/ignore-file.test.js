@@ -310,3 +310,53 @@ describe('ignore-file — a malformed line suppresses nothing and says so', () =
     });
   });
 });
+
+// =============================================================================
+// Full rule id: `module:<rule id a finding shows>[@glob]`.
+// =============================================================================
+describe('ignore-file — full rule id form', () => {
+  const a11y = { module: 'accessibility', ruleKey: 'a11y:invalid-role:packages/ui/src/primitives/meter-bar.tsx:12', file: 'packages/ui/src/primitives/meter-bar.tsx' };
+  const money = { module: 'moneyFloat', ruleKey: 'money-float:arithmetic:apps/web/lib/admin/view-models.ts:9', file: 'apps/web/lib/admin/view-models.ts' };
+  const oapi = { module: 'openapiDrift', ruleKey: 'openapi-drift:undocumented-route:GET:/domain-check', file: 'apps/api/src/routes/domain-check.ts' };
+
+  it('the full id suppresses its finding, with and without a file scope', () => {
+    assert.equal(parse('accessibility:a11y:invalid-role').matches(a11y), true);
+    assert.equal(parse('accessibility:a11y:invalid-role@packages/ui/src/primitives/meter-bar.tsx').matches(a11y), true);
+    assert.equal(parse('moneyFloat:money-float:arithmetic@apps/web/lib/admin/view-models.ts').matches(money), true);
+    assert.equal(parse('openapiDrift:openapi-drift:undocumented-route@apps/api/src/routes/domain-check.ts').matches(oapi), true);
+    assert.equal(parse('*:a11y:invalid-role').matches(a11y), true);
+  });
+  it('control: a different module, rule, id prefix or file stays visible', () => {
+    assert.equal(parse('seo:a11y:invalid-role').matches(a11y), false);
+    assert.equal(parse('accessibility:a11y:invalid-rol').matches(a11y), false);
+    assert.equal(parse('accessibility:a11y:invalid').matches(a11y), false);
+    assert.equal(parse('accessibility:a11y:invalid-role').matches({ ...a11y, ruleKey: 'a11y:missing-alt:x.tsx:1' }), false);
+    assert.equal(parse('accessibility:a11y:invalid-role@other/**').matches(a11y), false);
+    assert.equal(parse('*:a11y:invalid-role').matches({ ...a11y, module: 'seo', ruleKey: 'seo:title' }), false);
+  });
+  it('control: the old forms are unchanged', () => {
+    assert.equal(parse('accessibility:invalid-role').matches(a11y), true);
+    assert.equal(parse('accessibility:invalid-role@packages/**').matches(a11y), true);
+    assert.equal(parse('accessibility').matches(a11y), true);
+    assert.equal(parse('*:invalid-role').matches(a11y), true);
+    assert.equal(parse('packages/ui/**').matches(a11y), true);
+    assert.equal(parse('accessibility:missing-alt').matches(a11y), false);
+  });
+  it('a multi-part id with an empty part is still a warning', () => {
+    const m = parse('accessibility:a11y::role');
+    assert.equal(m.rules.length, 0);
+    assert.equal(m.warnings.length, 1);
+  });
+  it('usage() names unknown modules and lines that matched nothing, and counts applied lines', () => {
+    const m = parse('accessibility:a11y:invalid-role\nnopeModule:x\nseo:title\n');
+    m.matchKind(a11y);
+    const u = m.usage(new Set(['accessibility', 'seo']), new Set(['accessibility', 'seo']));
+    assert.equal(u.applied, 1);
+    assert.equal(u.lines, 3);
+    assert.deepEqual(u.warnings.map((w) => w.text), ['nopeModule:x', 'seo:title']);
+    assert.match(u.warnings[0].reason, /unknown module/);
+    assert.match(u.warnings[1].reason, /matched no finding/);
+    // a module that did not run is not judged
+    assert.equal(m.usage(new Set(['accessibility', 'seo']), new Set(['accessibility'])).warnings.length, 1);
+  });
+});

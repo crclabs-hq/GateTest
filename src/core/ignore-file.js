@@ -13,6 +13,9 @@
  *   module:*  OR  module suppress an entire module
  *   *:rule               suppress a rule across all modules
  *   module:rule@glob     suppress only in files matching the glob
+ *   module:a:b[@glob]    the FULL rule id a finding shows (`accessibility:a11y:invalid-role`);
+ *                        whole segments, from the start of the rule id
+ *   *:a:b                the full rule id across all modules
  *   path/glob/**         suppress any finding whose file matches the glob
  *
  * A line that does not parse into a valid, non-empty pattern (`[[[`, `:::`,
@@ -29,6 +32,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { ruleIdentity } = require('./rule-identity');
 const { toPosix } = require('./repo-path');
 const { compileIgnoreGlob, MAX_PATTERN } = require('./glob-match');
 
@@ -76,17 +80,24 @@ function _parseLine(line) {
   if (fileGlob === '') return { reason: 'empty file glob after "@"' };
 
   if (body.includes(':')) {
-    // module:rule form — exactly one colon; a third segment is ambiguous.
-    const parts = body.split(':');
-    if (parts.length !== 2) return { reason: 'expected "module:rule" (found more than one ":")' };
-    const module = _normToken(parts[0].trim());
-    const rule = _normToken(parts[1].trim());
+    // module:rule form. The first colon ends the module; everything after it
+    // is the rule, which may be the FULL rule id a finding displays
+    // (`accessibility:a11y:invalid-role`, `moneyFloat:money-float:arithmetic`).
+    const colon = body.indexOf(':');
+    const module = _normToken(body.slice(0, colon).trim());
+    const ruleText = body.slice(colon + 1).trim();
     if (module === '') return { reason: 'no module name before ":"' };
+    const segs = ruleText.split(':').map((x) => _normToken(x.trim()));
+    if (segs.length > 1 && segs.some((x) => x === '' || x === '*')) {
+      return { reason: 'a multi-part rule id ("module:a:b") must have no empty or "*" part' };
+    }
+    const rule = segs.length === 1 ? segs[0] : null;
     return {
       rule: {
         kind: 'moduleRule',
         module: module === '*' ? null : module,
         rule: rule === '*' || rule === '' ? null : rule,
+        ruleSegs: segs.length > 1 ? segs : null,
         fileRe: fileGlob ? _compileGlob(fileGlob) : null,
       },
     };
@@ -122,6 +133,7 @@ function _parseEntries(entries) {
     const trimmed = text.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
     const parsed = _parseLine(trimmed);
+    if (parsed.rule) parsed.rule.source = { file, line, text: _clip(trimmed) };
     if (parsed.rule && _overCap(parsed.rule)) {
       warnings.push({ file, line, text: _clip(trimmed), reason: `pattern is longer than ${MAX_PATTERN.toLocaleString('en-US')} characters and was not applied` });
     } else if (parsed.rule) rules.push(parsed.rule);
@@ -145,6 +157,17 @@ function parse(text, opts) {
 }
 
 function _buildMatcher({ rules, warnings }) {
+  const hits = new Set();
+  // Full rule id (`a11y:invalid-role`): the finding's own rule identity
+  // (rule-identity.js, file and line already stripped) must START with these
+  // segments, whole segments only, so `a11y:invalid` never matches
+  // `a11y:invalid-role`.
+  function fullIdMatches(segs, finding) {
+    const id = ruleIdentity({ name: String(finding.ruleKey || finding.name || ''), file: finding.file || finding.filePath })
+      .toLowerCase().split(':').map(_normToken);
+    return segs.length <= id.length && segs.every((x, i) => x === id[i]);
+  }
+
   function ruleKeyMatches(rule, finding) {
     // A finding's rule identity is its ruleKey (may be "module:rule") or name.
     const key = String(finding.ruleKey || finding.name || '').toLowerCase();
@@ -179,25 +202,48 @@ function _buildMatcher({ rules, warnings }) {
     if (!finding) return null;
     const mod = _normToken(finding.module);
     const file = _normPath(finding.file || finding.filePath);
+    let kind = null;
+    // Every rule is tried (not first-hit) so `hits` can say which lines did
+    // something this run; the answer is still the first matching kind.
     for (const r of rules) {
       if (r.kind === 'path') {
-        if (file && r.fileRe.test(file)) return 'path';
+        if (file && r.fileRe.test(file)) { hits.add(r); kind = kind || 'path'; }
         continue;
       }
       // moduleRule
       if (r.module && r.module !== mod) continue;
-      if (!ruleKeyMatches(r.rule, finding)) continue;
+      if (r.ruleSegs ? !fullIdMatches(r.ruleSegs, finding) : !ruleKeyMatches(r.rule, finding)) continue;
       if (r.fileRe && !(file && r.fileRe.test(file))) continue;
-      return 'moduleRule';
+      hits.add(r);
+      kind = kind || 'moduleRule';
     }
-    return null;
+    return kind;
   }
 
   function matches(finding) {
     return matchKind(finding) !== null;
   }
 
-  return { matches, matchKind, rules, warnings, isEmpty: rules.length === 0 };
+  /**
+   * What the lines did in THIS run: `applied` rules matched at least one
+   * finding; every other line gets a warning (Doctrine #1/#6: a dead line
+   * must not look like a live one). `knownModules` (normalised tokens) lets
+   * a misspelt module be named as such; `ranModules` limits the
+   * "matched nothing" verdict to modules that actually ran.
+   */
+  function usage(knownModules, ranModules) {
+    const extra = [];
+    for (const r of rules) {
+      if (!r.source) continue;
+      const unknown = r.module && knownModules && !knownModules.has(r.module);
+      if (unknown) extra.push({ ...r.source, reason: `unknown module "${r.module}" — it suppresses nothing` });
+      // A line for a module that did not run this time is not dead, just unjudged.
+      else if (!hits.has(r) && (!r.module || !ranModules || ranModules.has(r.module))) extra.push({ ...r.source, reason: 'matched no finding in this run' });
+    }
+    return { lines: rules.length + warnings.length, applied: hits.size, warnings: [...warnings, ...extra] };
+  }
+
+  return { matches, matchKind, usage, rules, warnings, isEmpty: rules.length === 0 };
 }
 
 /**
@@ -293,4 +339,4 @@ function formatWarning(w) {
 // lives in foreign-markers.js and is re-exported here, the ignore line's home.
 const foreign = require('./foreign-markers');
 
-module.exports = { parse, load, suggestLine, formatWarning, IGNORE_FILENAME, foreign };
+module.exports = { parse, load, suggestLine, normToken: _normToken, formatWarning, IGNORE_FILENAME, foreign };

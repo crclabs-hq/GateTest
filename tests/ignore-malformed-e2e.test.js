@@ -95,4 +95,19 @@ describe('malformed .gatetestignore end to end', () => {
     assert.equal(json.ignoreWarnings.length, 1);
     assert.equal(json.ignoreWarnings[0].line, 1);
   });
+
+  it('ignoreFile in the JSON report counts lines, applied lines, and names unknown-module and matched-nothing lines', () => {
+    fs.writeFileSync(path.join(root, '.gatetestignore'), 'codeQuality\ncodeQualty\ncodeQuality:no-such-rule\n[[[\n');
+    const { json } = scan(root);
+    assert.equal(json.gateStatus, 'PASSED');
+    assert.equal(json.ignoreFile.path, '.gatetestignore');
+    assert.equal(json.ignoreFile.lines, 4);
+    assert.equal(json.ignoreFile.applied, 1);
+    const why = Object.fromEntries(json.ignoreFile.warnings.map((w) => [w.text, w.reason]));
+    assert.match(why.codeQualty, /unknown module/);
+    assert.match(why['codeQuality:no-such-rule'], /matched no finding/);
+    assert.ok(why['[[[']);
+    assert.equal(json.ignoreFile.warnings.length, 3);
+    assert.equal(json.ignoreWarnings.length, 3);
+  });
 });
