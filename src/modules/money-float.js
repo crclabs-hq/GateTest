@@ -164,17 +164,19 @@ const GENERIC_MONEY_NAMES = new Set(['total', 'balance', 'credit', 'margin']);
 const TRIVIAL_INCREMENT_RHS_RE = /^\s*\d+\s*;?\s*$/;
 const DOT_LENGTH_RHS_RE = /^\s*[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.length\s*;?\s*$/;
 
+// sazvy #9003: `totals.sent` / `metrics.totals.clicks` - a money word in a
+// NON-final segment with a final segment that is a known COUNT word is a
+// message/event count, not money. Every other leaf behaves as before.
+const COUNT_LEAF_RE = /^(sent|deferred|opened|clicks?|clicked|count|delivered|bounced|failed|retr(?:y|ies)|attempts?|views?|visits?|items?|rows?|messages?|emails?|users?|errors?|hits?|events?)$/i;
+function isCountLeafOnMoneyParent(identifier) {
+  const parts = String(identifier || '').split('.');
+  if (parts.length < 2 || !COUNT_LEAF_RE.test(parts[parts.length - 1])) return false;
+  return parts.slice(0, -1).some((p) => MONEY_NAME_RE.test(p));
+}
+
 function isGenericMoneyName(identifier) {
   const parts = String(identifier || '').split('.');
-  const generic = (p) => GENERIC_MONEY_NAMES.has(p.toLowerCase().replace(/s$/, ''));
-  if (generic(parts[parts.length - 1])) return true;
-  // sazvy #9003: `totals.sent` — the leaf carries no money word, so the money
-  // meaning sits in the parent segment(s). Generic only when EVERY segment
-  // that matches a money word is itself generic (`totals.price` stays specific).
-  const camel = (p) => p.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[\s_-]+/);
-  const moneySegs = parts.filter((p) => camel(p).some((w) => MONEY_NAME_RE.test(w)));
-  return moneySegs.length > 0 && !camel(parts[parts.length - 1]).some((w) => MONEY_NAME_RE.test(w))
-    && moneySegs.every(generic);
+  return GENERIC_MONEY_NAMES.has(parts[parts.length - 1].toLowerCase());
 }
 
 function isTrivialIncrementRhs(rhs) {
@@ -192,13 +194,10 @@ function isTrivialIncrementRhs(rhs) {
 function hasCorroboratingMoneyIdentifier(line, exclude) {
   const excludeParts = String(exclude || '').toLowerCase().split('.');
   const excludeLast = excludeParts[excludeParts.length - 1];
-  // sazvy #9003: when the leaf carries no money word (`totals.sent`) the money
-  // word is a parent segment, which must not corroborate itself either.
-  const selfParts = MONEY_NAME_RE.test(excludeLast) ? [excludeLast] : excludeParts;
   const idRe = /[A-Za-z_$][\w$]*/g;
   let m;
   while ((m = idRe.exec(line)) !== null) {
-    if (selfParts.includes(m[0].toLowerCase())) continue;
+    if (m[0].toLowerCase() === excludeLast) continue;
     if (MONEY_NAME_RE.test(m[0])) return true;
   }
   return false;
@@ -679,6 +678,7 @@ class MoneyFloatModule extends BaseModule {
     }
     const mArith = JS_MONEY_MULDIV_RE.exec(code);
     if (!mArith || !MONEY_NAME_RE.test(mArith[1])) return 0;
+    if (isCountLeafOnMoneyParent(mArith[1])) return 0;
     // #666: bare mul/div (no cast, no compound accumulator) is the shape a
     // unit-conversion helper uses too (`seconds * 60`, `ms / 1000`) — unlike
     // the compound-assign accumulator above, a single arithmetic expression

@@ -1,5 +1,5 @@
-// Control pair (sazvy #9003): a generic money word in a parent segment
-// (`totals.sent`) is a count, not money; a real money word still fires.
+// Control pair (sazvy #9003): a count leaf under a money-word parent
+// (`totals.sent`) is a count; every other leaf keeps firing as on main.
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -21,14 +21,17 @@ async function count(src) {
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
-describe('money-float: generic parent segment', () => {
+describe('money-float: count leaf under a money-word parent', () => {
   for (const src of [
     'const r = totals.sent / totals.deferred;',
+    'const o = totals.opened * 2;',
+    'const c = metrics.totals.clicks * 2;',
     'const n = stats.totals.count * 2;',
   ]) it(`QUIET: ${src}`, async () => assert.strictEqual(await count(src), 0));
-  for (const src of [
-    'const a = invoice.total * 1.15;',
-    'const b = invoice.amountDue * 0.9;',
-    'const c = totals.price * 1.1;',
-  ]) it(`FIRES: ${src}`, async () => assert.ok(await count(src) >= 1));
+  for (const e of [
+    'totals.net * 1.2', 'totals.gross * 0.8', 'totals.due * 1.05', 'totals.paid * 1.1',
+    'totals.refunded * rate', 'balances.available * fx', 'balances.pending * 0.5',
+    'cart.totals.shipping * 1.2', 'payout.totals.sum * 0.97',
+    'totals.price * 1.1', 'invoice.amountDue * 0.9',
+  ]) it(`FIRES: ${e}`, async () => assert.ok(await count(`const x = ${e};`) >= 1));
 });
