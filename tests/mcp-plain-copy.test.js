@@ -20,7 +20,8 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 // The metaphor in any of its spellings: "eyes, ears & hands", "eyes (...), ears",
 // the EyesEarsHands identifier, the eyes-ears-hands keyword, and the
 // "Eyes —" / "Hands —" tool-table labels.
-const RETIRED = /eyes[^.\n]{0,60}\bears\b|eyes-ears-hands|EyesEarsHands|\b(?:Eyes|Ears|Hands) —|your eyes on/i;
+const { RETIRED_PHRASE: RETIRED, usesRetiredPhrase } = require('../website/app/lib/public-copy-filter.js');
+const { isChangelogWorthy } = require('../scripts/generate-changelog.js');
 
 // Nothing in the walked scope may carry the phrase any more. Dated evidence
 // (docs/HISTORY.md, docs/ROADMAP.md, docs/drafts, docs/marketing, the inert
@@ -92,8 +93,16 @@ describe('MCP copy is plain', () => {
   });
 
   it('no shipped copy file uses the retired phrase', () => {
-    const bad = files.filter((f) => RETIRED.test(read(f)));
+    // The one file that defines the pattern necessarily spells it; every other file, the generated changelog included, is scanned.
+    const bad = files.filter((f) => f !== 'website/app/lib/public-copy-filter.js' && RETIRED.test(read(f)));
     assert.deepStrictEqual(bad, []);
+  });
+
+  it('CONTROL PAIR: the public changelog drops a title carrying the retired phrase and keeps a plain one', () => {
+    assert.ok(usesRetiredPhrase('MCP: plain wording in place of "eyes, ears and hands"'));
+    assert.equal(isChangelogWorthy({ title: '[copy] MCP: plain wording in place of "eyes, ears and hands"', areas: { website: 3 } }), false);
+    assert.equal(isChangelogWorthy({ title: '[copy] MCP: plain wording for the tool groups', areas: { website: 3 } }), true);
+    assert.match(read('website/app/changelog/page.tsx'), /usesRetiredPhrase\(e\.title\)/);
   });
 
   it('the orphan home component is gone and nothing imports either name', () => {

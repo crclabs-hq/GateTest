@@ -129,7 +129,7 @@ export function buildNextActions(p: OverviewPanels): NextAction[] {
       title: "No push can reach the gate",
       detail: `${p.deliveries.value.down}. Set the Gluecron emitter secret or the GitHub App credentials.`,
       verb: "Set secret",
-      href: secretHref("GLUECRON_EMITTER_SECRET"),
+      href: secretHref("MERJAX_EMITTER_SECRET"),
     });
   }
   if (p.secrets.state === "ok") out.push(...p.secrets.value.problems.map(fromSecret));
