@@ -187,6 +187,40 @@ describe('Gluecron-hosted load reads the host archive', () => {
   });
 });
 
+describe('the archive fallback reason is a fact of the result (reaches the verdict)', () => {
+  let errs;
+  let savedErr;
+  beforeEach(() => { errs = []; savedErr = console.error; console.error = (m) => errs.push(String(m)); });
+  after(() => { if (savedErr) console.error = savedErr; });
+
+  it('control: an archive that succeeds gives every file and no fallback reason', async () => {
+    script = [reply(200, { gz: archive({ 'a.js': 'A', 'b.js': 'B' }) })];
+    const r = await load(client(nodeCalls));
+    assert.equal(r.source, 'gluecron-archive');
+    assert.equal(r.fileContents.length, 2);
+    assert.equal(r.archiveFallback ?? null, null);
+    assert.ok(!errs.some((m) => /git-host-archive/.test(m)));
+  });
+
+  for (const [name, status] of [['401', 401], ['404', 404]]) {
+    it(`archive ${name}: fallback carries status, elapsed time and reason, and is logged`, async () => {
+      script = [reply(status)];
+      const r = await load(client(nodeCalls));
+      assert.equal(r.source, 'api');
+      assert.equal(r.archiveFallback.status, status);
+      assert.equal(typeof r.archiveFallback.elapsedMs, 'number');
+      assert.match(r.archiveFallback.reason, /git-host archive for o\/r@/);
+      assert.ok(errs.some((m) => new RegExp(`\\[git-host-archive\\] o/r fallback status=${status} elapsedMs=\\d+ reason=`).test(m)), errs.join('|'));
+    });
+  }
+
+  it('oversize archive: the reason names the size cap', async () => {
+    script = [reply(200, { gz: archive({ 'a.js': 'A' }), headers: { 'Content-Length': String(600 * 1024 * 1024) } })];
+    const r = await load(client(nodeCalls));
+    assert.match(r.archiveFallback.reason, /over the \d+-byte snapshot cap/);
+  });
+});
+
 describe('the credential stays on the Gluecron host', () => {
   it('a redirect to another origin is followed without the Authorization header; same host keeps it', async () => {
     script = [

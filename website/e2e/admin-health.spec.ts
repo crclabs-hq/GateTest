@@ -1,7 +1,8 @@
 import { test, expect as baseExpect, type Page, type Route } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
-import { expectNoBannedHues, expectWordBesideEveryGlyph } from "./helpers/design-law";
+import { expectWordBesideEveryGlyph } from "./helpers/design-law";
+import { designColour, expectAmberOnlyOnFindings, sameColour } from "./helpers/admin-colour-law";
 import { CONTROL_SELECTOR, walkControlContrast, lowContrast, unmeasuredControls } from "./admin-contrast";
 import composite from "../app/lib/health-composite.js";
 
@@ -34,10 +35,6 @@ const SCREENS = path.join(__dirname, "__screens__", "admin-health");
 const HEALTH = "**/api/admin/health";
 const BUILD = "**/api/admin/build-status";
 const ROSTER: ReadonlyArray<{ id: string; label: string }> = composite.SELF_TEST_CHECKS;
-const THEMES = [
-  { name: "white", stored: "light" },
-  { name: "black", stored: "dark" },
-] as const;
 const VIEWPORTS = [
   { width: 1440, height: 900 },
   { width: 390, height: 844 },
@@ -259,38 +256,40 @@ test.describe("proof 6: health and deploy truth", () => {
   });
 });
 
-test.describe("proof 6 in White and Black, desktop and phone", () => {
+test.describe("proof 6 on the one dark palette, desktop and phone", () => {
   for (const vp of VIEWPORTS) {
-    for (const theme of THEMES) {
-      test(`${theme.name} @ ${vp.width}x${vp.height}: marks with words, no warm hue, readable controls, no overflow`, async ({ page }) => {
+    {
+      test(`@ ${vp.width}x${vp.height}: marks with words, amber only on findings, readable controls, no overflow`, async ({ page }) => {
         await page.setViewportSize(vp);
-        await page.addInitScript((stored) => localStorage.setItem("gatetest-admin-theme", stored), theme.stored);
         await signIn(page);
         await page.route(BUILD, (r) => json(r, buildAnswer("identical")));
         await page.route(HEALTH, (r) => json(r, report({ "git-host": "fail", payments: "warn" })));
         await page.goto("/admin/health");
         await page.evaluate(() => document.fonts.ready);
-        await expect(page.locator("html")).toHaveAttribute("data-theme", theme.stored);
+        await expect(page.locator("html"), "the admin has no theme switch to stamp").not.toHaveAttribute("data-theme", /.*/);
         await expect(deployPanel(page).locator(".gt-readiness")).toContainText("= main · 0 behind");
 
         const root = page.locator(".gt-health");
         fs.mkdirSync(SCREENS, { recursive: true });
-        await page.screenshot({ path: path.join(SCREENS, `health-before-${theme.name}-${vp.width}.png`), fullPage: true });
+        await page.screenshot({ path: path.join(SCREENS, `health-before-${vp.width}.png`), fullPage: true });
 
         await runSelfTest(page);
         await expect(row(page, "git-host")).toHaveAttribute("data-mark", "blocker");
         await expect(row(page, "payments")).toHaveAttribute("data-mark", "high");
 
-        await expectNoBannedHues(root, `/admin/health ${theme.name} ${vp.width}`);
-        await expectWordBesideEveryGlyph(root, `/admin/health ${theme.name} ${vp.width}`);
+        await expectAmberOnlyOnFindings(root, `/admin/health ${vp.width}`);
+        await expectWordBesideEveryGlyph(root, `/admin/health ${vp.width}`);
         const controls = await page.evaluate(walkControlContrast, CONTROL_SELECTOR);
         expect(controls.length, "anti-vacuity: controls measured").toBeGreaterThan(3);
         expect(lowContrast("/admin/health", controls)).toEqual([]);
         expect(unmeasuredControls("/admin/health", controls)).toEqual([]);
 
-        // Only the pass mark is accented: a blocker row's mark is ink.
+        // Colour follows meaning (DESIGN.md): a passed mark is the blue mark, a blocker is the
+        // found amber, a high-severity finding is the found amber too.
         const markColour = (sel: string) => page.locator(sel).first().evaluate((el) => getComputedStyle(el).color);
-        expect(await markColour('li[data-check="git-host"] svg.gt-mk')).not.toBe(await markColour('li[data-check="db"] svg.gt-mk'));
+        expect(sameColour(await markColour('li[data-check="db"] svg.gt-mk'), "--blue-mark"), "a passed mark is blue").toBe(true);
+        expect(sameColour(await markColour('li[data-check="git-host"] svg.gt-mk'), "--found"), "a blocker mark is the found amber").toBe(true);
+        expect(designColour("--found")).not.toEqual(designColour("--blue-mark"));
 
         const spills = await root.evaluate((el) => {
           const out: string[] = [];
@@ -303,7 +302,7 @@ test.describe("proof 6 in White and Black, desktop and phone", () => {
           return out;
         });
         expect(spills, "health panels overflowing their container").toEqual([]);
-        await page.screenshot({ path: path.join(SCREENS, `health-run-${theme.name}-${vp.width}.png`), fullPage: true });
+        await page.screenshot({ path: path.join(SCREENS, `health-run-${vp.width}.png`), fullPage: true });
       });
     }
   }

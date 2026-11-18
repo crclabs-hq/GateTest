@@ -65,6 +65,17 @@ const STUCK_MARGIN_MINUTES = 6;
  * read "Gate held" for up to 24 h).
  */
 const STUCK_RUNNING_MINUTES = Math.ceil(HOSTED_SCAN_BUDGET_MS / 60_000) + STUCK_MARGIN_MINUTES;
+/**
+ * A reclaimed row (its worker died mid-scan) goes to the BACK of the line:
+ * next_run_at = NOW() + RECLAIM_BACKOFF_BASE_SECONDS * 2^(attempts-1), capped
+ * at RECLAIM_BACKOFF_MAX_SECONDS (1, 2, 4, 8 min). The claim orders by
+ * next_run_at, so without this the reclaimed row was first again at once and a
+ * job that kills its worker (OOM) held the head of the queue for
+ * MAX_ATTEMPTS x STUCK_RUNNING_MINUTES.
+ */
+const RECLAIM_BACKOFF_BASE_SECONDS = 60;
+const RECLAIM_BACKOFF_MAX_SECONDS = 480;
+const SHUTDOWN_RELEASE_NOTE = 'interrupted by a deploy restart; requeued without using an attempt';
 const RETRY_BACKOFF_SECONDS = [30, 120, 300, 900, 1800]; // 30s, 2m, 5m, 15m, 30m
 
 /**
@@ -771,6 +782,89 @@ async function markFailed(id, error, willRetry, sql, opts = {}) {
 }
 
 /**
+ * Re-queue a job ONCE because its scan came back read-partial from the git host
+ * for the deadline alone (transient). Same row, same slot release as a retried
+ * failure; `next_run_at` is the first backoff step. The one-retry bound is
+ * durable in `metadata.readRetry` (no new column): the worker reads it on the
+ * next claim and never asks again. Refuses (updated:false, retried:false) when
+ * the row already carries the marker or has used every attempt, so it cannot loop.
+ *
+ * @param {number} id
+ * @param {string} cause   the read status that caused it (e.g. 'deadline')
+ * @param {Function} sql
+ * @param {{claim?: {attempts:number}}} [opts]  see markDone
+ * @returns {Promise<{updated:boolean, stale:boolean, retried:boolean}>}
+ */
+async function requeueForReadRetry(id, cause, sql, opts = {}) {
+  if (!sql || typeof sql !== 'function') throw new Error('requeueForReadRetry: sql tagged-template is required');
+  if (id === null || id === undefined) throw new Error('requeueForReadRetry: id is required');
+  const claimed = claimAttempts(opts && opts.claim, 'requeueForReadRetry');
+  const marker = JSON.stringify({ count: 1, cause: String(cause || 'deadline').slice(0, 40), at: new Date().toISOString() });
+  const backoffSec = RETRY_BACKOFF_SECONDS[0];
+  const rows = await sql`
+    WITH moved AS (
+      UPDATE scan_queue
+      SET status = 'queued',
+          last_error = ${'read-partial: ' + String(cause || 'deadline').slice(0, 40)},
+          next_run_at = NOW() + (${backoffSec} || ' seconds')::interval,
+          metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('readRetry', ${marker}::jsonb)
+      WHERE (${claimed}::int IS NULL OR (status = 'running' AND attempts = ${claimed}::int))
+        AND id = ${id}
+        AND attempts < ${MAX_ATTEMPTS}::int
+        AND NOT (COALESCE(metadata, '{}'::jsonb) ? 'readRetry')
+      RETURNING id, attempts
+    ), released AS (
+      UPDATE scan_slots s
+      SET job_id = NULL, attempts = NULL, claimed_at = NULL
+      FROM moved
+      WHERE s.job_id = moved.id AND s.attempts = moved.attempts
+    )
+    SELECT id FROM moved
+  `;
+  const retried = Array.isArray(rows) && rows.length > 0;
+  return { ...writeOutcome(rows, id, claimed, 'requeueForReadRetry'), retried };
+}
+
+/**
+ * Hand a running job back because this process is shutting down (a deploy
+ * restart), not because the scan failed. Requeued due NOW, the slot freed, and
+ * the attempt it consumed given back (`attempts - 1`), so a deploy never
+ * counts towards MAX_ATTEMPTS. Guarded by the claim token like every write; a
+ * stale run releases nothing. The caller must stop the old run's writes (the
+ * process exits right after), because the next claim reuses the token.
+ *
+ * @param {number} id
+ * @param {Function} sql
+ * @param {{claim?: {attempts:number}}} [opts]  see markDone
+ * @returns {Promise<{updated:boolean, stale:boolean}>}
+ */
+async function releaseForShutdown(id, sql, opts = {}) {
+  if (!sql || typeof sql !== 'function') throw new Error('releaseForShutdown: sql tagged-template is required');
+  if (id === null || id === undefined) throw new Error('releaseForShutdown: id is required');
+  const claimed = claimAttempts(opts && opts.claim, 'releaseForShutdown');
+  const rows = await sql`
+    WITH moved AS (
+      UPDATE scan_queue
+      SET status = 'queued',
+          attempts = GREATEST(attempts - 1, 0),
+          next_run_at = NOW(),
+          last_error = ${SHUTDOWN_RELEASE_NOTE}
+      WHERE (${claimed}::int IS NULL OR attempts = ${claimed}::int)
+        AND status = 'running'
+        AND id = ${id}
+      RETURNING id, attempts + 1 AS claimed_attempts
+    ), released AS (
+      UPDATE scan_slots s
+      SET job_id = NULL, attempts = NULL, claimed_at = NULL
+      FROM moved
+      WHERE s.job_id = moved.id AND s.attempts = moved.claimed_attempts
+    )
+    SELECT id FROM moved
+  `;
+  return writeOutcome(rows, id, claimed, 'releaseForShutdown');
+}
+
+/**
  * Mark a job as executed but honestly unable to be checked — Doctrine #1's
  * third state (clean / found / not checked), the terminal state added for
  * KI #113 Phase 2. Used for `api`-host rows whose target needs a capability
@@ -908,6 +1002,13 @@ async function reclaimStuck(sql) {
       UPDATE scan_queue q
       SET status = CASE WHEN q.attempts >= ${MAX_ATTEMPTS}::int THEN 'dead' ELSE 'queued' END,
           completed_at = CASE WHEN q.attempts >= ${MAX_ATTEMPTS}::int THEN NOW() ELSE q.completed_at END,
+          next_run_at = CASE
+            WHEN q.attempts < ${MAX_ATTEMPTS}::int
+              THEN NOW() + make_interval(secs => LEAST(
+                     ${RECLAIM_BACKOFF_BASE_SECONDS}::int * power(2, GREATEST(q.attempts - 1, 0)),
+                     ${RECLAIM_BACKOFF_MAX_SECONDS}::int))
+            ELSE q.next_run_at
+          END,
           last_error = CASE
             WHEN q.attempts < ${MAX_ATTEMPTS}::int
               THEN COALESCE(q.last_error, 'reclaimed from stuck running state')
@@ -1211,6 +1312,8 @@ module.exports = {
   recordCallbackDelivery,
   markDone,
   markFailed,
+  requeueForReadRetry,
+  releaseForShutdown,
   markNotChecked,
   deadLetter,
   getQueueDepth,
@@ -1230,6 +1333,8 @@ module.exports = {
   REPO_HOSTS,
   DEFAULT_HOST,
   MAX_ATTEMPTS,
+  RECLAIM_BACKOFF_BASE_SECONDS,
+  RECLAIM_BACKOFF_MAX_SECONDS,
   SCAN_CONCURRENCY_DEFAULT,
   SCAN_CONCURRENCY_MAX,
   SLOT_HEARTBEAT_SECONDS,

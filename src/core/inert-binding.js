@@ -24,96 +24,15 @@
 const { STATIC_LITERAL } = require('./static-literal');
 const { sanitisedKind, holeIsSanitised } = require('./sql-sanitizers');
 const { splitTopLevel } = require('./source-strip');
+const { isNumericExpr } = require('./numeric-binding');
+const { nameIsBound } = require('./binding-hygiene');
+const { counterRe, declRe, lineBindsName, declIsComplete, onlyInTemplateHoles, splitTernary } = require('./binding-lines');
 
 const LOOKBACK = 150;
 const MAX_DEPTH = 4;
 const IDENT_RE = /^[A-Za-z_$][\w$]*$/;
 const NUMBER_RE = /^\d+(?:\.\d+)?$/;
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/** `for (let i = 0; …; i++)` — an integer counter stepped by ++/--/+=N. */
-function counterRe(id) {
-  const n = esc(id);
-  return new RegExp(`\\bfor\\s*\\(\\s*(?:let|var)\\s+${n}\\s*=\\s*\\d+\\s*;[^;]*;\\s*(?:${n}\\s*(?:\\+\\+|--|[+-]=\\s*\\d+)|(?:\\+\\+|--)\\s*${n})\\s*\\)`);
-}
-
-function declRe(id) {
-  return new RegExp(`(?:^|[;{}(\\s])(const|let|var)\\s+${esc(id)}\\b\\s*(?::[^=;]+)?=\\s*([^;]*?)\\s*;?\\s*$`);
-}
-
-/**
- * Does the USE line itself (re)bind `ident`? The walk reads declarations above
- * the use; a binding on the use's own line — `{ let i = req.query.x; db.query(…${i}) }`,
- * `(req, res) => { const i = req.query.id; … }`, `catch (i)`, `i += x` — is
- * invisible to it, and would let a counter two lines up vouch for a value that
- * is not the counter. Over-reports (any `let/const/var` declarator or destructuring naming it, any
- * parameter list, any assignment operator): an over-report only withholds the
- * exemption (review of #6803).
- */
-function lineBindsName(code, ident) {
-  const n = esc(ident);
-  const w = `(?<![\\w$.])${n}(?![\\w$])`;
-  return new RegExp(`\\b(?:const|let|var)\\s+(?:[^=;]*[,{\\[]\\s*)?${w}\\s*(?:[=,;:}\\]]|$)`).test(code)
-    || new RegExp(`${w}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)`).test(code)
-    || new RegExp(`\\(\\s*[^()]*${w}[^()]*\\)\\s*=>`).test(code)
-    || new RegExp(`${w}\\s*=>`).test(code)
-    || new RegExp(`\\b(?:function|catch)\\b[^()]*\\([^()]*${w}[^()]*\\)`).test(code)
-    || new RegExp(`\\bfor\\s*\\(\\s*(?:const|let|var)?\\s*[^;)]*${w}[^;)]*\\b(?:of|in)\\b`).test(code);
-}
-
-/**
- * A declaration line is a COMPLETE statement only when it ends in `;` or the
- * next statement-bearing line cannot continue it. `const name = "a"` followed
- * by `+ req.query.x;` declares `name` as input (review of #6803).
- */
-const CONTINUATION_RE = /^[-+*/%.?:,&|=<>^([`]/;
-function declIsComplete(rawLines, maskedLines, l) {
-  const own = (maskedLines[l] || '').trimEnd();
-  if (own.endsWith(';')) return true;
-  if (/[-+*/%.?:,&|=<>^([`]$/.test(own)) return false;
-  for (let k = l + 1; k < maskedLines.length && k < l + 8; k += 1) {
-    const next = (maskedLines[k] || '').trim();
-    if (!next) continue;
-    return !CONTINUATION_RE.test(next);
-  }
-  return true;
-}
-
-/**
- * A line that mentions the name only inside `${…}` holes is a USE of it (the
- * next query in the same loop), not a place it was bound — walk past it. Any
- * other mention (a parameter list, a destructuring, a `let`) is a binding site
- * the walk must judge, and judging it as anything but an inert const is "no".
- */
-function onlyInTemplateHoles(code, word) {
-  const outside = code.replace(/\$\{[^{}]*\}/g, ' ');
-  return !word.test(outside);
-}
-
-/**
- * Split `a ? b : c` at depth 0 (outside strings/templates). Null when `e` is
- * not a conditional. A `?.`, `??` or a `?` that is a TS optional marker never
- * splits: only a `?` followed later by a depth-0 `:` does.
- */
-function splitTernary(e) {
-  let depth = 0;
-  let q = -1;
-  let nested = 0;
-  for (let k = 0; k < e.length; k += 1) {
-    const ch = e[k];
-    if (ch === '"' || ch === "'" || ch === '`') {
-      for (k += 1; k < e.length && e[k] !== ch; k += 1) if (e[k] === '\\') k += 1;
-    } else if (ch === '(' || ch === '[' || ch === '{') depth += 1;
-    else if (ch === ')' || ch === ']' || ch === '}') depth -= 1;
-    else if (depth === 0 && ch === '?' && e[k + 1] !== '.' && e[k + 1] !== '?' && e[k - 1] !== '?') {
-      if (q === -1) q = k; else nested += 1;
-    } else if (depth === 0 && ch === ':' && q !== -1) {
-      if (nested > 0) nested -= 1;
-      else return [e.slice(0, q), e.slice(q + 1, k), e.slice(k + 1)];
-    }
-  }
-  return null;
-}
 
 /**
  * Is the expression `expr` made only of fixed strings, numbers, inert
@@ -174,23 +93,34 @@ function declLineAbove(rawLines, at, re) {
  */
 function clauseListIsFixed(rawLines, maskedLines, at, ident) {
   const n = esc(ident);
-  const decl = new RegExp(`\\bconst\\s+${n}\\b\\s*(?::[^=;]+)?=\\s*\\[\\s*\\]\\s*;?\\s*$`);
-  const push = new RegExp(`^\\s*${n}\\s*\\.\\s*push\\s*\\((.*)\\)\\s*;?\\s*$`);
-  const read = new RegExp(`(?<![\\w$.])${n}\\s*\\.\\s*(?:length|join)\\b`);
+  const decl = new RegExp(`\\bconst\\s+${n}\\b\\s*(?::[^=;]+)?=\\s*\\[(.*)\\]\\s*;?\\s*$`);
+  const push = new RegExp(`(?<![\\w$.])${n}\\s*\\.\\s*push\\s*\\(`, 'g');
+  const read = new RegExp(`(?<![\\w$.])${n}\\s*\\.\\s*(?:length|join)\\b`, 'g');
   const from = declLineAbove(rawLines, at, decl);
   if (from === -1) return false;
+  const fixed = (l, e) => exprIsInert(rawLines, maskedLines, l, e, MAX_DEPTH - 1);
   let declared = false;
   for (const l of mentions(maskedLines, from, ident)) {
-    const code = maskedLines[l];
     const raw = rawLines[l] || '';
-    if (decl.test(raw)) { declared = true; continue; }
-    const p = push.exec(raw);
-    if (p) {
-      if (splitTopLevel(p[1], ',').length !== 1 || !exprIsInert(rawLines, maskedLines, l, p[1], MAX_DEPTH - 1)) return false;
+    const d = decl.exec(raw);
+    if (d) {
+      // The initial elements are judged like pushed ones: `['archived_at IS NULL']`.
+      if (declared || splitTopLevel(d[1], ',').some((e) => e.trim() && !fixed(l, e))) return false;
+      declared = true;
       continue;
     }
-    const rest = code.replace(new RegExp(`(?<![\\w$.])${n}\\s*\\.\\s*(?:length|join)\\b`, 'g'), ' ');
-    if (new RegExp(`(?<![\\w$.])${n}(?![\\w$])`).test(rest) || !read.test(code)) return false;
+    // Every `name.push(<one fixed fragment>)` on the line (an `if (q) { name.push(..); }` too) is a write the
+    // list may take; what is left after blanking them and the reads must not name the list at all.
+    let rest = maskedLines[l];
+    for (const p of [...rest.matchAll(push)].reverse()) {
+      const open = p.index + p[0].length - 1;
+      const close = rest.indexOf(')', open);
+      const arg = raw.slice(open + 1, close);
+      if (close === -1 || /[()]/.test(rest.slice(open + 1, close)) || splitTopLevel(arg, ',').length !== 1 || !fixed(l, arg)) return false;
+      rest = rest.slice(0, p.index) + ' '.repeat(close + 1 - p.index) + rest.slice(close + 1);
+    }
+    rest = rest.replace(read, ' ');
+    if (new RegExp(`(?<![\\w$.])${n}(?![\\w$])`).test(rest)) return false;
   }
   return declared;
 }
@@ -262,12 +192,8 @@ function bindingIsInert(rawLines, maskedLines, at, ident, depth = 0) {
   return false;
 }
 
-/**
- * The quoting kind ('ident' | 'literal' | 'mixed') of `ident` when its nearest
- * visible declaration is `const ident = <one sanitising call>`, else null. The
- * caller decides whether the slot it interpolates into allows that kind.
- */
-function bindingSanitisedKind(rawLines, maskedLines, at, ident) {
+/** `{ expr, line }` of the nearest visible COMPLETE `const ident = expr` above `at`, else null. */
+function visibleConstInit(rawLines, maskedLines, at, ident) {
   if (!IDENT_RE.test(ident) || lineBindsName(maskedLines[at] || '', ident)) return null;
   const word = new RegExp(`(?<![\\w$.])${esc(ident)}(?![\\w$])`);
   const decl = declRe(ident);
@@ -277,7 +203,11 @@ function bindingSanitisedKind(rawLines, maskedLines, at, ident) {
     const code = maskedLines[l] || '';
     if (level === min && word.test(code) && !onlyInTemplateHoles(code, word)) {
       const m = decl.exec(rawLines[l] || '');
-      return m && m[1] === 'const' && declIsComplete(rawLines, maskedLines, l) ? sanitisedKind(m[2]) : null;
+      if (!m || m[1] !== 'const' || !declIsComplete(rawLines, maskedLines, l)) return null;
+      // Any other mention between the declaration and the use (a multi-line destructuring or a
+      // parameter of a nested function that rebinds the name) and the declaration is not trusted.
+      const between = maskedLines.slice(l + 1, at).join('\n').replace(new RegExp(`\\$\\{\\s*${esc(ident)}\\s*\\}`, 'g'), ' ');
+      return word.test(between) ? null : { expr: m[2], line: l };
     }
     for (let k = code.length - 1; k >= 0; k -= 1) {
       if (code[k] === '}') level += 1;
@@ -287,4 +217,37 @@ function bindingSanitisedKind(rawLines, maskedLines, at, ident) {
   return null;
 }
 
-module.exports = { bindingIsInert, bindingSanitisedKind };
+/**
+ * The quoting kind ('ident' | 'literal' | 'mixed') of `ident` when its nearest
+ * visible declaration is `const ident = <one sanitising call>`, else null. The
+ * caller decides whether the slot it interpolates into allows that kind.
+ */
+function bindingSanitisedKind(rawLines, maskedLines, at, ident) {
+  const d = visibleConstInit(rawLines, maskedLines, at, ident);
+  return d ? sanitisedKind(d.expr) : null;
+}
+
+/**
+ * Is `expr` (as read on line `at`) always a number: `parseInt(..)`, a const bound to one, or a call to a
+ * helper whose every return is one (src/core/numeric-binding.js)? `helper(name)` resolves a callee's source.
+ */
+const fileText = new WeakMap();
+function exprIsNumeric(rawLines, maskedLines, at, expr, helper = () => null, depth = 0) {
+  if (!fileText.has(maskedLines)) fileText.set(maskedLines, maskedLines.join('\n'));
+  const env = {
+    helper,
+    shadowed: (id) => nameIsBound(fileText.get(maskedLines), id),
+    ident: (id) => {
+      const d = depth < MAX_DEPTH && visibleConstInit(rawLines, maskedLines, at, id);
+      return Boolean(d) && exprIsNumeric(rawLines, maskedLines, d.line, d.expr, helper, depth + 1);
+    },
+  };
+  return isNumericExpr(expr, env);
+}
+
+/** `exprIsInert` for a `${expr}` hole read on line `at` (a name, a ternary of fixed parts, a fixed clause list's join). */
+function holeIsInert(rawLines, maskedLines, at, expr) {
+  return exprIsInert(rawLines, maskedLines, at, expr, 0);
+}
+
+module.exports = { bindingIsInert, bindingSanitisedKind, exprIsNumeric, holeIsInert };

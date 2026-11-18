@@ -8,8 +8,8 @@
  * the contract is that BOTH render the same dark page, never stamp
  * `data-theme` on <html>, and carry no theme control. Running the matrix
  * under a light OS preference is what proves the page does not follow it.
- * The operator console keeps its own stored White / Black choice, so for
- * /admin paths the helpers still write that choice and expect its stamp.
+ * The operator console is dark only too (no stored choice), so every path,
+ * /admin included, is held to the same one-dark-theme assertion.
  *
  * The design law these helpers measure: one structure whatever the OS
  * asks, no horizontal scroll at any width, tap targets of
@@ -19,14 +19,13 @@
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
-import { ADMIN_THEME_STORAGE_KEY } from "../../app/admin/theme-script";
 import { SALES_PAUSED_MESSAGE } from "../../app/lib/sales-pause";
 
 export type Theme = "white" | "black";
 export type Width = 1440 | 390;
 export type ProjectName = `${Theme}-${Width}`;
 
-/** The two values each project sets: the OS preference and the console's stored choice (admin paths only). */
+/** The two values each project sets: the OS preference and the legacy stored-choice value (no key stores it any more). */
 export const THEMES: Record<Theme, { colorScheme: "light" | "dark"; dataTheme: "light" | "dark" }> = {
   white: { colorScheme: "light", dataTheme: "light" },
   black: { colorScheme: "dark", dataTheme: "dark" },
@@ -43,8 +42,8 @@ export const VIEWPORTS: Record<Width, { width: number; height: number }> = {
  */
 export const TAP_TARGET_MIN = { wcag: 24, mobile: 44 } as const;
 
-/** The one stored theme key left: the admin shell's. Public pages have none. */
-const THEME_KEYS = [ADMIN_THEME_STORAGE_KEY];
+/** No stored theme key is left: the public site and the admin are both one dark theme (DESIGN.md section 2). */
+const THEME_KEYS: readonly string[] = [];
 
 export const PROJECT_NAMES: readonly ProjectName[] = ["white-1440", "black-1440", "white-390", "black-390"];
 
@@ -55,7 +54,7 @@ export function projectOf(testInfo: TestInfo): { theme: Theme; width: Width } {
   return { theme: m[1] as Theme, width: Number(m[2]) as Width };
 }
 
-/** `storageState` for a project: the console's stored choice, so an admin first paint is already themed. */
+/** `storageState` for a project: no theme is stored (none exists), so it carries no keys. */
 export function themeStorageState(baseURL: string, theme: Theme) {
   const value = THEMES[theme].dataTheme;
   return {
@@ -88,12 +87,10 @@ export async function expectOneDarkTheme(page: Page, where: string): Promise<voi
 /**
  * Open `pathname` the way a returning visitor would, with the OS preference
  * the project names. Public pages must come up as the one dark theme either
- * way (expectOneDarkTheme); /admin pages get the console's stored choice
- * written and its `data-theme` stamp checked. Fails on an error status.
+ * way (expectOneDarkTheme), /admin included. Fails on an error status.
  */
 export async function gotoInTheme(page: Page, pathname: string, theme: Theme): Promise<void> {
   const { colorScheme, dataTheme } = THEMES[theme];
-  const admin = pathname === "/admin" || pathname.startsWith("/admin/");
   await page.emulateMedia({ colorScheme });
   await page.goto(pathname);
   await page.evaluate(([keys, v]) => {
@@ -102,8 +99,7 @@ export async function gotoInTheme(page: Page, pathname: string, theme: Theme): P
   const res = await page.reload();
   expect(res?.status() ?? 0, `${pathname} answered HTTP ${res?.status()}`).toBeLessThan(400);
   await settle(page);
-  if (admin) await expect(page.locator("html")).toHaveAttribute("data-theme", dataTheme);
-  else await expectOneDarkTheme(page, `${pathname} under a ${colorScheme} OS`);
+  await expectOneDarkTheme(page, `${pathname} under a ${colorScheme} OS`);
 }
 
 /**

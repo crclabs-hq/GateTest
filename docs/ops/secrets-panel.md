@@ -7,7 +7,7 @@ closed rather than copied.
 ## Source of truth: GateTest's own vault (ADR-007, Craig 2026-10-31)
 
 This panel and the encrypted store behind it are the single source of truth for
-GateTest's runtime secrets. Tallrig and Gluecron hold none, nothing is pulled
+GateTest's runtime secrets. Tallrig and Merjax (formerly Gluecron) hold none, nothing is pulled
 from them, and the panel links nowhere into them ("these platforms need to be
 kept separate mandatory end of story"). Decision record:
 `docs/plans/ADR-007-secrets-platform-separation.md`.
