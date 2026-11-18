@@ -922,11 +922,13 @@ describe('buildMarkdownComment — What matters budget', () => {
   const base = { status: 'complete', totalIssues: 12, duration: 1200, modules: [{ name: 'security', status: 'failed', checks: 20, issues: 12, duration: 5, details: Array.from({ length: 12 }, (_, i) => `[error] finding ${i}`) }] };
 
   it('shows at most 5 ranked findings, says how many more, and reports folded duplicates + held-back errors', () => {
-    const findings = [...Array.from({ length: 9 }, (_, i) => mk(i)), mk(99, { duplicateOf: 'm:r0' }), mk(98, { duplicateOf: 'm:r1' })];
-    const body = buildMarkdownComment('o/r', 'abc1234def', { ...base, findings, findingSummary: { total: 9, blocking: 9, softErrors: 0, warnings: 0, info: 0, duplicatesCollapsed: 2, hiddenLowConfidence: 1 } }, null, 'strict');
-    assert.match(body, /### What matters \(5 of 9, blocking first\)/);
-    assert.strictEqual((body.split('### What matters')[1].match(/^- ■ blocking \*\*security:rule\d\*\*/gm) || []).length, 5, 'exactly five inline items');
-    assert.match(body, /…4 more, by module below/);
+    const findings = [...Array.from({ length: 9 }, (_, i) => mk(i, i < 2 ? {} : { severity: 'warning', blocking: false })), mk(99, { duplicateOf: 'm:r0' }), mk(98, { duplicateOf: 'm:r1' })];
+    const body = buildMarkdownComment('o/r', 'abc1234def', { ...base, findings, findingSummary: { total: 9, blocking: 2, softErrors: 0, warnings: 0, info: 0, duplicatesCollapsed: 2, hiddenLowConfidence: 1 } }, null, 'strict');
+    assert.match(body, /### Blocking — 2 to fix/);
+    assert.match(body, /### What matters \(5 of 7 not listed above, blocking first\)/);
+    assert.strictEqual((body.split('### What matters')[1].match(/^- \S .+? \*\*security:rule\d\*\*/gm) || []).length, 5, 'exactly five inline items');
+    assert.strictEqual((body.match(/\*\*security:rule0\*\*/g) || []).length, 1, 'a blocker is listed once');
+    assert.match(body, /…2 more, by module below/);
     assert.match(body, /2 duplicate reports folded/);
     assert.match(body, /1 low-confidence error held back from blocking/);
     assert.match(body, /<details><summary>All findings by module<\/summary>/, 'the per-module wall is collapsed when a ranked view exists');
@@ -954,7 +956,7 @@ describe('buildMarkdownComment — in-this-change attribution', () => {
       changedFiles: 3, baseRef: 'b'.repeat(40),
     }, null, 'strict');
     assert.match(body, /### What matters — 1 in this change, 3 pre-existing/);
-    const items = body.split('### What matters')[1].split('\n').filter((l) => /^- ■ blocking /.test(l));
+    const items = body.split('\n').filter((l) => /^- ■ blocking /.test(l));
     assert.match(items[0], /security:rule2.*`in this change`/);
     assert.match(items[1], /`pre-existing`/);
   });
@@ -975,7 +977,7 @@ describe('buildMarkdownComment — in-this-change attribution', () => {
       changedFiles: 2, baseRef: 'b'.repeat(40),
     }, null, 'strict');
     assert.match(body, /### What matters — 1 in this change, 2 pre-existing/);
-    const items = body.split('### What matters')[1].split('\n').filter((l) => /^- ■ blocking /.test(l));
+    const items = body.split('\n').filter((l) => /^- ■ blocking /.test(l));
     assert.match(items[0], /security:rule2.*`in this change`/);
     assert.match(items[1], /security:rule1.*`pre-existing, in a changed file`/);
     assert.match(items[2], /security:rule0\*\* `pre-existing` \[/);

@@ -914,7 +914,7 @@ function blockingFindingsOf(scanResult, counts) {
   if (counts.source === 'registry') {
     return scanResult.findings
       .filter((f) => f && !f.duplicateOf && f.blocking === true && (!counts.attributed || f.inDiff))
-      .map((f) => ({ rule: String(f.rule || f.module || 'unknown'), where: f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '', message: String(f.message || '') }));
+      .map((f) => ({ src: f, rule: String(f.rule || f.module || 'unknown'), where: f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '', message: String(f.message || '') }));
   }
   if (counts.source !== 'legacy') return [];
   const out = [];

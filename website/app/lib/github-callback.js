@@ -435,10 +435,19 @@ function blockerLines(verdict, ctx) {
     return out;
   }
   const mark = findingMark({ severity: 'error', blocking: true });
+  const listed = new Set();
   for (const b of list.slice(0, PR_COMMENT_MAX_BLOCKERS)) {
+    if (b.src) {
+      // A registry finding goes through the one finding renderer (tags, evidence, ignore reply).
+      listed.add(b.src);
+      out.push(...renderFindingBullet(b.src, ctx));
+      continue;
+    }
+    // Legacy checks have no registry finding to hand to renderFindingBullet: hand-built line.
     const where = b.where ? ` ${linkifyFinding(b.where, ctx.owner, ctx.repoName, ctx.sha, ctx.webBase)}` : '';
     out.push(`- ${mark.glyph} ${mark.label} **${b.rule}**${where} — ${b.message.replace(/\s+/g, ' ').slice(0, 200)}`);
   }
+  ctx.listed = listed;
   if (list.length > PR_COMMENT_MAX_BLOCKERS) out.push(`- *+${list.length - PR_COMMENT_MAX_BLOCKERS} more*`);
   out.push('');
   return out;
@@ -553,19 +562,23 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
       ranked = ranked.map((f, i) => [f, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([f]) => f);
     }
     // A red check lists every blocker (cap 10, +N more): rule, file:line, message.
-    if (state === 'failure') for (const l of blockerLines(verdict, { owner, repoName, sha, webBase })) lines.push(l);
-    if (ranked.length > 0) {
-      const top = ranked.slice(0, PR_COMMENT_TOP_FINDINGS);
+    const rctx = { owner, repoName, sha, webBase, githubHost, attributed: typeof scanResult.changedFiles === 'number' && ranked.some((f) => typeof f.inDiff === 'boolean') };
+    if (state === 'failure') for (const l of blockerLines(verdict, rctx)) lines.push(l);
+    const unlistedAny = ranked.some((f) => !(rctx.listed && rctx.listed.has(f)));
+    if (ranked.length > 0 && unlistedAny) {
+      // Nothing is listed twice: blockers already under "Blocking" are not repeated here.
+      const unlisted = ranked.filter((f) => !(rctx.listed && rctx.listed.has(f)));
+      const top = unlisted.slice(0, PR_COMMENT_TOP_FINDINGS);
       const inDiffCount = attributed ? ranked.length - preExisting : null;
       lines.push(attributed
         ? `### What matters — ${inDiffCount} in this change, ${preExisting} pre-existing (${Math.min(top.length, ranked.length)} of ${ranked.length} shown, blocking first)`
-        : `### What matters (${Math.min(top.length, ranked.length)} of ${ranked.length}, blocking first)`);
+        : `### What matters (${top.length} of ${unlisted.length} not listed above, blocking first)`);
       lines.push('');
       for (const f of top) {
         lines.push(...renderFindingBullet(f, { owner, repoName, sha, webBase, githubHost, attributed }));
       }
-      if (ranked.length > top.length) {
-        lines.push(`- *…${ranked.length - top.length} more, by module below*`);
+      if (unlisted.length > top.length) {
+        lines.push(`- *…${unlisted.length - top.length} more, by module below*`);
       }
       const notes = [];
       if (fsum && fsum.duplicatesCollapsed > 0) notes.push(`${fsum.duplicatesCollapsed} duplicate report${fsum.duplicatesCollapsed === 1 ? '' : 's'} folded (the same line flagged by more than one module counts once)`);
