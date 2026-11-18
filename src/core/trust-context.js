@@ -131,8 +131,10 @@ const CONFIG_SOFTENING = Object.freeze([
     find: (cfg, defaults) => (isObj(cfg.ci) && cfg.ci.host !== undefined && !same(cfg.ci.host, isObj(defaults.ci) ? defaults.ci.host : undefined) ? [['ci', 'host']] : []),
   },
   {
-    id: 'configGate', roots: ['gate'], source: '`gate.blockOnFailure: false` in .gatetest.json', effect: 'stops a blocked gate failing the process',
-    find: (cfg) => (isObj(cfg.gate) && cfg.gate.blockOnFailure === false ? [['gate', 'blockOnFailure']] : []),
+    id: 'configGate', roots: ['gate'], source: '`gate.blockOnFailure: false` and `gate.enforceStanding: true` in .gatetest.json', effect: 'stops a blocked gate failing the process, or stops findings of rules not yet proven from blocking (ADR-021)',
+    find: (cfg) => (isObj(cfg.gate)
+      ? [...(cfg.gate.blockOnFailure === false ? [['gate', 'blockOnFailure']] : []), ...(cfg.gate.enforceStanding === true ? [['gate', 'enforceStanding']] : [])]
+      : []),
   },
   {
     id: 'configPolicy', roots: ['dependencyPolicy'], source: '`dependencyPolicy.exempt` in .gatetest.json', effect: 'exempts a denied dependency',

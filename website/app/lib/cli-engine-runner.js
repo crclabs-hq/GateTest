@@ -532,6 +532,8 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // say why — until 2026-10-15 it was dropped here and only the Action
       // comment ever carried one. Null on a passed run.
       rootCause: hostedRootCause(summary.rootCause, workspaceRoot),
+      // ADR-021 Stage 1: what rule standing did (grace, warned, not checked), for the PR comment.
+      standing: summary.standing || null,
       duration: Date.now() - started,
       engine: 'cli',
       engineMeta: {

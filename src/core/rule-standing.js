@@ -7,9 +7,14 @@
  * The Wilson function, the thresholds and the protected-family list live here
  * and nowhere else; tests/rule-standing.test.js refuses a second copy.
  *
- * STAGE 0 IS READ-ONLY. A standing is a label on a finding. It never changes
- * severity, confidence or `blocking`: what blocks is still decided by
- * src/core/confidence.js alone. Enforcement is Stage 1 and needs Craig's go.
+ * Stage 0 labelled; STAGE 1 (ADR-021, decided by the lead) ENFORCES, with a
+ * grace period. `standingDecision` is the ONE function that turns a stamp
+ * into an effect (block / warn / not checked); the runner applies it once in
+ * `addCheck`, so every reporter and the hosted verdict read the finding's
+ * severity and need no second rule. Enforcement is on for a hosted scan, or
+ * with `gate.enforceStanding`, `--enforce-standing` or
+ * GATETEST_ENFORCE_STANDING=1 (`=0` forces it off); the CLI default flips at
+ * Stage 2.
  *
  * Three standings (ADR-021's `provisional` / `not_checked` read as
  * `warning` / `unproven` here; the same conditions):
@@ -32,6 +37,12 @@ const MIN_JUDGED = 20;
 const PROVEN_BOUND = 0.95;
 const WARNING_BOUND = 0.8;
 
+// Stage 1 grace (ADR-021 section 4): for GRACE_DAYS from GRACE_START a rule
+// that blocks today but has too few judged findings to be decided keeps
+// blocking, labelled. The one home of these two values; the end date is derived.
+const GRACE_START = '2026-11-18';
+const GRACE_DAYS = 60;
+
 const STANDINGS = Object.freeze(['proven', 'warning', 'unproven']);
 
 // Protected families, as module names (ADR-021 2.2). A test pins every name
@@ -48,6 +59,19 @@ const PROTECTED_FAMILIES = Object.freeze({
 const PLAUSIBLE_RULE_ID = /^[A-Za-z][A-Za-z0-9:_.-]*$/;
 
 const DEFAULT_LEDGER_PATH = path.join(__dirname, '..', '..', 'website', 'app', 'data', 'rule-standing.json');
+
+/** The grace end date (YYYY-MM-DD, UTC): GRACE_START plus GRACE_DAYS. */
+function graceEnd() {
+  const d = new Date(`${GRACE_START}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + GRACE_DAYS);
+  return d.toISOString().slice(0, 10);
+}
+
+/** Is the grace period still running at `now` (a Date or epoch ms; default the clock)? */
+function graceActive(now = Date.now()) {
+  const t = now instanceof Date ? now.getTime() : Number(now);
+  return t < Date.parse(`${graceEnd()}T00:00:00Z`);
+}
 
 /** The family a module belongs to, or null. */
 function protectedFamily(module) {
@@ -136,6 +160,67 @@ function explain(entry) {
   return entry.standing === 'proven'
     ? `proven rule (${entry.reason.replace(/^proven: /, '')})`
     : `unproven rule: ${entry.reason.replace(/^not yet proven: /, 'not yet proven; ')}`;
+}
+
+/**
+ * Does the stamp rest on enough judged evidence to decide the rule? Fewer than
+ * MIN_JUDGED findings, or a precision that would prove it but for the missing
+ * control pair (a precondition, not a verdict on precision), is not enough.
+ */
+function hasEnoughEvidence(stamp) {
+  if (!stamp || stamp.n < MIN_JUDGED) return false;
+  if (!stamp.controlPair && stamp.bound !== null && stamp.bound >= PROVEN_BOUND) return false;
+  return true;
+}
+
+/**
+ * THE decision (ADR-021 Stage 1): what a finding's standing does to the gate.
+ *   unchanged    not enforcing, or no stamp (ledger not checked): today's rule
+ *   block        proven (bound >= 0.95), or unproven-for-lack-of-evidence under grace (`grace: true`, labelled)
+ *   warn         0.80 <= bound < 0.95: a warning, never blocks
+ *   not-checked  bound < 0.80, or no control pair: reported as not checked with the reason
+ * A protected family never reaches `not-checked`: computeStanding floors it at `warning`.
+ * @param {object|null} stamp check.standing
+ * @param {{enforce?:boolean, now?:Date|number}} [opts] `now` is injected so grace is testable
+ * @returns {{effect:string, grace?:boolean, until?:string, label:string|null}}
+ */
+function standingDecision(stamp, opts = {}) {
+  if (!opts.enforce || !stamp) return { effect: 'unchanged', label: null };
+  if (stamp.state === 'proven') return { effect: 'block', label: null };
+  if (!hasEnoughEvidence(stamp) && graceActive(opts.now)) {
+    const until = graceEnd();
+    return { effect: 'block', grace: true, until, label: `unproven — blocking under grace until ${until}` };
+  }
+  const detail = String(stamp.reason || '').replace(/^not yet proven: /, '');
+  if (stamp.state === 'warning') return { effect: 'warn', label: `not blocking: unproven rule (${detail})` };
+  return { effect: 'not-checked', label: `not checked: unproven rule (${detail})` };
+}
+
+/**
+ * Apply the decision to one failing error check, once. A warn lowers severity
+ * to warning, not-checked to info (never `notChecked: true`, which closes the
+ * gate on a module); `wouldBlock` is left as the confidence rule set it.
+ * @returns {string} the effect applied
+ */
+function applyStanding(check, opts = {}) {
+  if (!check || check.passed === true || check.severity !== 'error') return 'unchanged';
+  const d = standingDecision(check.standing, opts);
+  if (d.effect === 'warn') check.severity = 'warning';
+  else if (d.effect === 'not-checked') check.severity = 'info';
+  if (d.label) check.standingEffect = { effect: d.effect, label: d.label, ...(d.grace ? { grace: true, until: d.until } : {}) };
+  return d.effect;
+}
+
+/**
+ * Is standing enforced? `explicit` is the option / config value; the env
+ * switch beats it both ways; hosted scans default on (Stage 1).
+ */
+function enforcementOn({ explicit, hosted, env = process.env } = {}) {
+  if (env.GATETEST_ENFORCE_STANDING === '0') return false;
+  if (env.GATETEST_ENFORCE_STANDING === '1') return true;
+  if (explicit === true) return true;
+  if (explicit === false) return false;
+  return hosted === true;
 }
 
 /**
@@ -257,11 +342,12 @@ function standingFor(ruleId, module, opts = {}) {
 
 /**
  * The one provenance line (ADR-021 2.4): which ledger stamped this report.
- * `enforcement` is always 'shadow' in Stage 0.
+ * `enforcement` is 'shadow' or 'enforced'; under grace it names the end date.
  */
 function provenanceLine(opts = {}) {
+  const enforcement = opts.enforce ? 'enforced' : 'shadow';
   const loaded = loadLedger(opts.ledgerPath);
-  if (loaded.status !== 'ok') return { status: 'not checked', reason: loaded.reason, enforcement: 'shadow' };
+  if (loaded.status !== 'ok') return { status: 'not checked', reason: loaded.reason, enforcement };
   const l = loaded.ledger;
   return {
     status: 'ok',
@@ -269,12 +355,14 @@ function provenanceLine(opts = {}) {
     sourceGeneratedAt: l.sourceGeneratedAt || null,
     sha256: loaded.sha256,
     counts: l.counts,
-    enforcement: 'shadow',
+    enforcement,
+    ...(opts.enforce ? { grace: { start: GRACE_START, until: graceEnd(), active: graceActive(opts.now) } } : {}),
   };
 }
 
 module.exports = {
-  Z, MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, STANDINGS, PROTECTED_FAMILIES, DEFAULT_LEDGER_PATH,
+  Z, MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, GRACE_START, GRACE_DAYS, STANDINGS,
+  graceEnd, graceActive, hasEnoughEvidence, standingDecision, applyStanding, enforcementOn, PROTECTED_FAMILIES, DEFAULT_LEDGER_PATH,
   wilsonLowerBound, computeStanding, buildLedger, countStandings, protectedFamily, explain,
   loadLedger, standingFor, provenanceLine, _resetCache, _useLedger,
 };

@@ -247,6 +247,11 @@ class TestResult {
     // keep today's behaviour for deterministic findings and get the safer
     // (non-blocking) behaviour for model ones.
     this._modelVerdictsBlock = options.modelVerdictsBlock === true;
+    // ADR-021 Stage 1: rule standing gates blocking (src/core/rule-standing.js
+    // `standingDecision`, the one decision). Off when absent, so a TestResult
+    // built directly keeps today's behaviour.
+    this._enforceStanding = options.enforceStanding === true;
+    this._standingNow = options.now;
   }
 
   start() {
@@ -364,11 +369,16 @@ class TestResult {
       wouldBlock: wouldBlockFinding({ severity, confidence, passed }, this._blockThreshold),
     };
     if (demotedBy) check.demotedBy = demotedBy;
-    // Stage 0 of ADR-021: label only. Set after `severity` and `wouldBlock`
-    // are final and read by nothing that decides blocking.
+    // ADR-021: stamp the rule's standing after `severity` and `wouldBlock`
+    // are final; under enforcement (Stage 1) the one decision lowers a
+    // finding of a rule that has not earned blocking, or labels it as
+    // blocking under grace. Every reader below sees the resulting severity.
     if (!passed && _ruleStanding) {
       const stamp = _ruleStanding.standingFor(_ruleIdentity({ name, file: details.file || details.filePath }), this.module);
-      if (stamp) check.standing = stamp;
+      if (stamp) {
+        check.standing = stamp;
+        _ruleStanding.applyStanding(check, { enforce: this._enforceStanding, now: this._standingNow });
+      }
     }
 
     // .gatetestignore suppression — mark, don't drop, so it stays auditable.
@@ -751,6 +761,15 @@ class GateTestRunner extends EventEmitter {
     this._modelVerdictsBlock = options.modelVerdictsBlock === true
       || (config && typeof config.get === 'function' && config.get('gate.modelVerdictsBlock') === true)
       || process.env.GATETEST_MODEL_VERDICTS_BLOCK === '1';
+    // ADR-021 Stage 1: rule standing gates blocking. Explicit option > config
+    // `gate.enforceStanding` > hosted default on; GATETEST_ENFORCE_STANDING
+    // 1/0 beats all (src/core/rule-standing.js `enforcementOn`, the one rule).
+    this._enforceStanding = _ruleStanding ? _ruleStanding.enforcementOn({
+      explicit: options.enforceStanding === true ? true
+        : (config && typeof config.get === 'function' && typeof config.get('gate.enforceStanding') === 'boolean'
+          ? config.get('gate.enforceStanding') : options.enforceStanding),
+      hosted: require('./hosted-mode').isHosted(this.options),
+    }) : false;
     // Shared source cache for confidence scoring across all modules
     const projectRoot = (config && config.projectRoot) || process.cwd();
     this._sourceCache = new SourceCache(projectRoot);
@@ -804,6 +823,23 @@ class GateTestRunner extends EventEmitter {
       ? options.budgetMs
       : null;
     this._budgetDeferredModules = [];
+  }
+
+  /**
+   * What rule standing did in this run (ADR-021 Stage 1), for the console, the
+   * JSON provenance and the PR comment: never silent about a finding it kept
+   * blocking under grace, lowered to a warning, or reported as not checked.
+   */
+  _standingSummary() {
+    const live = this.results.flatMap(r => r.checks).filter(c => c.standingEffect && !c.suppressed);
+    const by = (pred) => live.filter(pred).length;
+    return {
+      enforced: this._enforceStanding === true,
+      graceUntil: _ruleStanding ? _ruleStanding.graceEnd() : null,
+      blockingUnderGrace: by(c => c.standingEffect.grace === true),
+      notBlockingWarning: by(c => c.standingEffect.effect === 'warn'),
+      notChecked: by(c => c.standingEffect.effect === 'not-checked'),
+    };
   }
 
   register(name, moduleInstance) {
@@ -1130,6 +1166,8 @@ class GateTestRunner extends EventEmitter {
       projectRoot: this._projectRoot,
       confidencePenalties: this._confidencePenalties,
       modelVerdictsBlock: this._modelVerdictsBlock,
+      enforceStanding: this._enforceStanding,
+      now: this.options.now,
       severityOverride: this.config && typeof this.config.getModuleConfig === 'function'
         ? (this.config.getModuleConfig(name) || {}).severity
         : null,
@@ -2124,6 +2162,8 @@ class GateTestRunner extends EventEmitter {
       // rule on it actually fired this scan. `checks.demoted` above is the
       // per-scan count of findings it actually softened.
       demotedRuleCount: _ruleDemotion ? _ruleDemotion.activeDemotionCount() : 0,
+      // ADR-021 Stage 1: what rule standing did to this run's findings.
+      standing: this._standingSummary(),
       fixes: {
         total: totalFixes,
         details: this.results.flatMap(r => r.fixes),
