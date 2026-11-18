@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { RelativeTime } from "../_ui/RelativeTime";
+import { Mark, RelativeTime } from "../_ui";
 
 interface FleetSignature {
   module_name: string;
@@ -57,82 +57,60 @@ export function FleetIntelligencePanel() {
     return () => { cancelled = true; };
   }, []);
 
+  const stamp = loading ? "reading" : error ? "not read" : data?.note ? "not checked" : data ? `${data.scansAnalyzed} scans analysed · last 30 days` : "not read";
   return (
-    <section className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-4 sm:p-5 mb-6">
-      <header className="flex items-center justify-between mb-4">
-        <div>
-          <h2 className="text-sm font-bold text-gray-900">Fleet Intelligence</h2>
-          <p className="text-xs text-gray-500 mt-0.5">
-            Top vulnerability signatures across all customer scans · last 30 days
+    <section className="gt-panel gt-tr-fleet" aria-labelledby="gt-tr-fleet-h" aria-busy={loading || undefined}>
+      <div className="gt-panel-h">
+        <h2 id="gt-tr-fleet-h">Fleet Intelligence</h2>
+        <span className="gt-read-stamp">{stamp}</span>
+      </div>
+      <div className="gt-a-b">
+        {loading ? (
+          <p className="gt-loading">Reading the fleet signatures…</p>
+        ) : error ? (
+          <p role="alert" className="gt-fail">
+            <b className="gt-state-t">Failed to read.</b> {error} No number is shown because none was read.
           </p>
-        </div>
-        {data && !loading && !data.note && (
-          <div className="text-2xs text-gray-400 text-right shrink-0 ml-4">
-            <div className="font-semibold text-gray-600">{data.scansAnalyzed} scans</div>
-            <div>analyzed</div>
+        ) : data?.note ? (
+          // The route answers with a `note` when it could not look (e.g. the scan
+          // history table is missing). That is "not checked", not "no fleet data".
+          <p role="status" className="gt-a-none">
+            <Mark kind="notrun" />
+            <span>Not checked — {data.note}</span>
+          </p>
+        ) : !data || data.signatures.length === 0 ? (
+          <p className="gt-a-none">
+            <Mark kind="notrun" />
+            <span>No fleet data yet. It appears once customers have completed scans in the last 30 days.</span>
+          </p>
+        ) : (
+          <div className="gt-a-tw gt-tr-fleet-tw">
+            <table className="gt-a-tbl">
+              <caption className="gt-a-hint">Top vulnerability signatures across all customer scans, by number of scans</caption>
+              <thead>
+                <tr>
+                  <th scope="col">#</th>
+                  <th scope="col">Signature</th>
+                  <th scope="col">Scans</th>
+                  <th scope="col">Repos</th>
+                  <th scope="col">Last seen</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.signatures.map((sig, i) => (
+                  <tr key={sig.module_name}>
+                    <td className="gt-a-m">{i + 1}</td>
+                    <th scope="row">{fmtModule(sig.module_name)}</th>
+                    <td className="gt-a-m">{sig.occurrences}</td>
+                    <td className="gt-a-m">{sig.affected_repos}</td>
+                    <td>{sig.last_seen ? <RelativeTime value={sig.last_seen} /> : <span className="gt-a-hint">not recorded</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
-      </header>
-
-      {loading ? (
-        <div className="flex flex-wrap gap-2">
-          {[1, 2, 3, 4, 5].map((i) => (
-            <div
-              key={i}
-              className="flex-1 min-w-32.5 h-18 bg-white/70 rounded-lg border border-indigo-100 animate-pulse"
-            />
-          ))}
-        </div>
-      ) : error ? (
-        <p role="alert" className="text-xs text-red-700">{error}</p>
-      ) : data?.note ? (
-        // The route answers with a `note` when it could not look (e.g. the scan
-        // history table is missing). That is "not checked", not "no fleet data".
-        <p role="status" className="text-xs text-amber-800">Not checked — {data.note}</p>
-      ) : !data || data.signatures.length === 0 ? (
-        <p className="text-xs text-gray-400 italic">
-          No fleet data yet — appears once customers have completed scans in the last 30 days.
-        </p>
-      ) : (
-        <div className="flex flex-wrap gap-2">
-          {data.signatures.map((sig, i) => {
-            const maxOcc = data.signatures[0].occurrences;
-            const barPct = Math.round((sig.occurrences / maxOcc) * 100);
-            return (
-              <article
-                key={sig.module_name}
-                className="flex-1 min-w-32.5 bg-white rounded-lg border border-indigo-100 shadow-sm p-3"
-              >
-                <div className="flex items-start justify-between gap-1 mb-1.5">
-                  <span className="text-2xs font-bold text-gray-800 leading-snug break-words">
-                    {fmtModule(sig.module_name)}
-                  </span>
-                  <span className="shrink-0 text-2xs text-gray-400 font-mono mt-0.5">#{i + 1}</span>
-                </div>
-                <div className="w-full h-1 bg-indigo-100 rounded-full mb-2">
-                  <div
-                    className="h-1 bg-red-400 rounded-full transition-all"
-                    style={{ width: `${barPct}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between text-2xs text-gray-500">
-                  <span>
-                    <span className="font-semibold text-gray-800">{sig.occurrences}</span> scans
-                  </span>
-                  <span>
-                    <span className="font-semibold text-gray-800">{sig.affected_repos}</span> repos
-                  </span>
-                </div>
-                {sig.last_seen && (
-                  <div className="text-2xs text-gray-400 mt-1">
-                    last seen <RelativeTime value={sig.last_seen} />
-                  </div>
-                )}
-              </article>
-            );
-          })}
-        </div>
-      )}
+      </div>
     </section>
   );
 }
