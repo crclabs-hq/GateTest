@@ -263,7 +263,11 @@ describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
       const small = mk(Math.max(1, Math.round(n / 8)));
       const best = Math.min(...[0, 1, 2].map(() => timed(small).ms));
       // A backstop beside the growth tests: 8x the input may cost at most 8^1.5 (22.6x) the time, with 5 ms of clock grain.
-      assert.ok(big.ms < 22.6 * best + 5, `${shape}: judged at 1 MB but ${Math.round(big.ms)} ms vs ${best.toFixed(1)} ms at 1/8`);
+      // Both sides are best of 3: comparing ONE large sample against the best of three small ones let a single GC pause
+      // or a preempted slice on a loaded runner fail linear code (CI run 2130: manyFetches 474 ms vs 20.6 ms). A real
+      // super-linear rule loses on every sample, so the minimum still fails it. The large side re-runs only when needed.
+      const bigBest = big.ms < 22.6 * best + 5 ? big.ms : Math.min(big.ms, timed(src).ms, timed(src).ms);
+      assert.ok(bigBest < 22.6 * best + 5, `${shape}: judged at 1 MB but ${Math.round(bigBest)} ms (best of 3) vs ${best.toFixed(1)} ms at 1/8`);
     });
   }
 });
