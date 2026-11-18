@@ -358,6 +358,15 @@ function isIntegerTimesConstant(line, mArith, opIdx, intNames) {
   return INT_CONSTANT_RE.test(line.slice(opIdx + 1));
 }
 
+// A template literal handed DIRECTLY to a logging sink — `console.log(\`refund ${x / 100}\`)`,
+// `logger.warn(\`...\`)`, `log(\`...\`)`, `debug(\`...\`)` — whose `${` is still open where
+// the arithmetic starts. The value is formatted into a log line and goes nowhere
+// else. A template that is assigned or passed to any other call is not matched.
+const LOG_SINK_TEMPLATE_RE = /(?:\bconsole\s*\.\s*\w+|\blogger\s*\.\s*\w+|(?<![.\w$])(?:log|debug))\s*\(\s*`[^`]*\$\{[^}]*$/;
+function isLoggedInTemplate(line, mArith) {
+  return LOG_SINK_TEMPLATE_RE.test(line.slice(0, mArith.index));
+}
+
 function isMinorUnitsDisplay(line, mArith, opIdx) {
   if (mArith[2] !== '/') return false;
   if (!MINOR_UNITS_NAME_RE.test(mArith[1])) return false;
@@ -647,7 +656,7 @@ class MoneyFloatModule extends BaseModule {
     const fires = !isRegexLiteralTail && !isDisplayOfMinorUnits && !isExactIntegerScale && (generic ? hasCorroboratingMoneyIdentifier(code, mArith[1]) : true);
     if (!fires) return 0;
     result.addCheck(`money-float:arithmetic:${at.rel}:${at.line}`, false, {
-      severity: at.sev.err,
+      severity: isLoggedInTemplate(code, mArith) ? 'info' : at.sev.err,
       message: `Money-named value "${mArith[1]}" used directly in \`${mArith[2]}\` arithmetic — plain float math on a JS number, the same precision-loss risk as parseFloat/Number. Use Decimal.js / big.js / dinero.js.`,
       file: at.rel,
       line: at.line,
