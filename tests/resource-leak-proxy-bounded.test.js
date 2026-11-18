@@ -252,6 +252,20 @@ function linearWhenJudged(firstBigMs, timeBig, timeSmall) {
   return { ok: within(big), big, small };
 }
 
+/**
+ * The backstop's 2 s ceiling, under the same confirm-before-failing rule. A 1 MB input that the budget cuts
+ * off (200 units per character) costs the time to spend that budget, about 0.65 s here. Run 2141 on PR #8622
+ * timed it once, cold, beside three other test files and nine other lanes, and read 2022 ms for ifElseChain.
+ * process.cpuUsage also counts V8's parallel GC threads. So a miss re-times the same input up to three
+ * times and judges the minimum. Work that really overruns the ceiling misses at every sample. The 2 s limit
+ * is unchanged.
+ */
+function underCeilingWhenJudged(firstMs, timeAgain) {
+  let ms = firstMs;
+  for (let i = 0; i < 3 && ms >= 2000; i += 1) ms = Math.min(ms, timeAgain());
+  return { ok: ms < 2000, ms };
+}
+
 describe('proxy-stream rules: the 1 MB backstop compares like with like', () => {
   const seq = (ms) => { let i = 0; return () => ms[Math.min(i++, ms.length - 1)]; };
   it('a cold first 1 MB run (JIT warm-up, first GC) is not read as growth (run 2107: 458 ms vs 18.4 ms)', () => {
@@ -267,6 +281,19 @@ describe('proxy-stream rules: the 1 MB backstop compares like with like', () => 
     const v = linearWhenJudged(150, () => { extra += 1; return 1; }, seq([18.4]));
     assert.deepStrictEqual([v.ok, extra], [true, 0]);
   });
+  it('a cold 1 MB run over the 2 s ceiling is re-timed, not failed (run 2141: ifElseChain 2022 ms)', () => {
+    const v = underCeilingWhenJudged(2022, seq([1210, 1190, 1205]));
+    assert.deepStrictEqual([v.ok, v.ms], [true, 1210]);
+  });
+  it('CONTROL: work over the 2 s ceiling at every sample still fails', () => {
+    const v = underCeilingWhenJudged(2400, seq([2350, 2390, 2310]));
+    assert.deepStrictEqual([v.ok, v.ms], [false, 2310]);
+  });
+  it('CONTROL: a first run under the ceiling is judged on that run alone', () => {
+    let extra = 0;
+    const v = underCeilingWhenJudged(640, () => { extra += 1; return 1; });
+    assert.deepStrictEqual([v.ok, v.ms, extra], [true, 640, 0]);
+  });
 });
 
 describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
@@ -279,10 +306,11 @@ describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
       const n = Math.max(8, Math.round((1 << 20) / unit));
       const bigSrc = mk(n);
       const big = timed(bigSrc);
-      assert.ok(big.ms < 2000, `${shape}: ${Math.round(big.ms)} ms of CPU at ${n} (${bigSrc.length} bytes)`);
+      const ceil = underCeilingWhenJudged(big.ms, () => timed(bigSrc).ms);
+      assert.ok(ceil.ok, `${shape}: ${Math.round(ceil.ms)} ms of CPU at ${n} (${bigSrc.length} bytes), the least of up to four runs`);
       if (big.r.notChecked) return;
       const small = mk(Math.max(1, Math.round(n / 8)));
-      const v = linearWhenJudged(big.ms, () => timed(bigSrc).ms, () => timed(small).ms);
+      const v = linearWhenJudged(ceil.ms, () => timed(bigSrc).ms, () => timed(small).ms);
       assert.ok(v.ok, `${shape}: judged at 1 MB but ${Math.round(v.big)} ms vs ${v.small.toFixed(1)} ms at 1/8`);
     });
   }
