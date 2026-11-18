@@ -284,7 +284,7 @@ function isBrandWordInTokenSlot(identifier, value) {
   // AUTH_TOKEN keeps firing: ten random letters are not told from a word by
   // their shape, so the slot has to say what the value is.
   const named = (i) => w[i] === 'user' && w[i + 1] === 'agent';
-  const identity = w.some((x, i) => x === 'ua' || x === 'useragent' || x === 'product' || x === 'brand'
+  const identity = w.some((x, i) => x === 'ua' || x === 'agent' || x === 'useragent' || x === 'product' || x === 'brand'
     || named(i) || ((x === 'app' || x === 'client') && w[i + 1] === 'name'));
   if (!identity) return false;
   if (!/^[A-Za-z]{4,11}$/.test(value) || WEAK_WORD_RE.test(value)) return false;
