@@ -33,5 +33,6 @@ describe('money-float: count leaf under a money-word parent', () => {
     'totals.refunded * rate', 'balances.available * fx', 'balances.pending * 0.5',
     'cart.totals.shipping * 1.2', 'payout.totals.sum * 0.97',
     'totals.price * 1.1', 'invoice.amountDue * 0.9',
+    'totals.items * 9.99', 'balances.events * fx', 'cart.totals.rows * unitPrice',
   ]) it(`FIRES: ${e}`, async () => assert.ok(await count(`const x = ${e};`) >= 1));
 });

@@ -174,6 +174,27 @@ function isCountLeafOnMoneyParent(identifier) {
   return parts.slice(0, -1).some((p) => MONEY_NAME_RE.test(p));
 }
 
+// quantity x price is real money math: the count-leaf exception holds only when
+// no OTHER operand in the expression is money-shaped (a money-named or
+// price/rate/fx-style identifier, a 2-decimal literal, or a dotted name that is
+// not itself a count leaf).
+const MONEY_OPERAND_RE = /\b(price|rate|fx|cost|fee|amount|tax)s?\b/i;
+function hasMoneyShapedOperand(code, mArith) {
+  const before = code.slice(0, mArith.index);
+  const eq = before.lastIndexOf('=');
+  const expr = (eq >= 0 ? before.slice(eq + 1) : before)
+    + ' ' + code.slice(mArith.index + mArith[1].length);
+  if (/(?:^|[^\w.])\d*\.\d{2}(?!\d)/.test(expr)) return true;
+  const idRe = /[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*/g;
+  let m;
+  while ((m = idRe.exec(expr)) !== null) {
+    if (isCountLeafOnMoneyParent(m[0])) continue;
+    const spaced = m[0].replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[._]/g, ' ');
+    if (MONEY_NAME_RE.test(spaced) || MONEY_OPERAND_RE.test(spaced)) return true;
+  }
+  return false;
+}
+
 function isGenericMoneyName(identifier) {
   const parts = String(identifier || '').split('.');
   return GENERIC_MONEY_NAMES.has(parts[parts.length - 1].toLowerCase());
@@ -678,7 +699,7 @@ class MoneyFloatModule extends BaseModule {
     }
     const mArith = JS_MONEY_MULDIV_RE.exec(code);
     if (!mArith || !MONEY_NAME_RE.test(mArith[1])) return 0;
-    if (isCountLeafOnMoneyParent(mArith[1])) return 0;
+    if (isCountLeafOnMoneyParent(mArith[1]) && !hasMoneyShapedOperand(code, mArith)) return 0;
     // #666: bare mul/div (no cast, no compound accumulator) is the shape a
     // unit-conversion helper uses too (`seconds * 60`, `ms / 1000`) — unlike
     // the compound-assign accumulator above, a single arithmetic expression
