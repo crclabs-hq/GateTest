@@ -34,6 +34,27 @@ describe('money-float: arithmetic formatted into a log line', () => {
   it('FIRES: template in a non-log call', async () => {
     assert.deepStrictEqual(await sevs('res.json({ msg: `${charge.amount / 100}` });'), ['error']);
   });
+  it('FIRES: logged use plus a returned use on one line', async () => {
+    assert.deepStrictEqual(await sevs('logger.info(`${amount*rate}`); return amount*rate;'), ['error']);
+  });
+  it('FIRES: logged use plus an object-argument use', async () => {
+    assert.deepStrictEqual(await sevs('logger.error(`${amount*rate}`, { amount: amount*rate });'), ['error']);
+  });
+  it('FIRES: logged use plus a paid use', async () => {
+    assert.deepStrictEqual(await sevs('console.log(`${amount*rate}` + await pay(amount*rate));'), ['error']);
+  });
+  it('FIRES: a call inside the hole is not formatting', async () => {
+    assert.deepStrictEqual(await sevs('console.log(`${await charge(amount*rate)}`);'), ['error']);
+  });
+  it('FIRES: an assignment inside the hole is not formatting', async () => {
+    assert.deepStrictEqual(await sevs('console.log(`${(total = amount*rate)}`);'), ['error']);
+  });
+  it('FIRES: a bare log() is not a sink', async () => {
+    assert.deepStrictEqual(await sevs('log(`refund ${charge.amount_refunded / 100}`);'), ['error']);
+  });
+  it('FIRES: template assigned, then logged and sent', async () => {
+    assert.deepStrictEqual(await sevs('const msg=`${fee*rate}`; console.log(msg); send(msg);'), ['error']);
+  });
   it('FIRES: assigned template', async () => {
     assert.deepStrictEqual(await sevs('const s = `${charge.amount_refunded / 100}`;'), ['error']);
   });
