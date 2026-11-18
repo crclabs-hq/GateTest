@@ -119,6 +119,24 @@ function literalAssignedBefore(lines, idx, target) {
   return false;
 }
 
+/**
+ * Judge what an EMPTY variable leaves behind in an `rm -r` target. Only a
+ * target that collapses to the cwd or `/` is the hazard: `$X`, `$X/`, `$X/*`,
+ * `"$X"/*`, `/$X`. A literal non-slash suffix (`$X.new`, `${X}-old`) leaves
+ * `.new` / `-old`, a harmless name. `${X:?}` aborts on empty, so it is guarded.
+ */
+function emptyVarReachesRoot(target) {
+  if (/^\/?\$\{\w+:\?/.test(target)) return false;
+  const m = /^(\/?)(")?\$(?:\w+|\{\w+\})(")?(.*)$/.exec(target);
+  if (!m) return false;
+  const [, lead, openQ, closeQ, rest] = m;
+  // A quoted bare "$X" is `rm -rf ""`, an error; only "$X"/... reaches root.
+  if (openQ && closeQ && !rest.startsWith('/')) return false;
+  if (openQ && !closeQ) return false;
+  if (lead) return true;
+  return !/^[A-Za-z0-9._-]/.test(rest);
+}
+
 class ShellModule extends BaseModule {
   constructor() {
     super('shell', 'Shell Script Security — curl|sh, unsafe rm, eval injection, hardcoded secrets, set -e, POSIX compliance');
@@ -245,7 +263,7 @@ class ShellModule extends BaseModule {
       if (rmRecursive) {
         const target = rmMatch[2];
         // Bare `$VAR` or `${VAR}` without quotes, or literal `/` / `/*`.
-        const unquotedVar = /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/.test(target) && !literalAssignedBefore(lines, i, target);
+        const unquotedVar = emptyVarReachesRoot(target) && !literalAssignedBefore(lines, i, target.replace(/^\/?"?(\$\{?\w+\}?)"?/, '$1'));
         const rootish = /^\/(?:\*)?$/.test(target) || /^\/[^/]+\/\*?$/.test(target) && target.split('/').length <= 3;
         if (unquotedVar || rootish) {
           issues += flag(`shell:unsafe-rm:${rel}:${i + 1}`, {

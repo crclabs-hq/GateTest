@@ -101,6 +101,10 @@ const ENV_SLOT_NAME_RE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/;
 const INVALID_HOST_RE = /^(?:[a-z0-9-]+\.)*[a-z0-9-]+\.invalid$/i;
 // `&lt;password&gt;` / `&#60;password&#62;`: an HTML-escaped placeholder.
 const ESCAPED_PLACEHOLDER_RE = /^(?:&lt;|&#0*60;)[^&<>]{1,40}(?:&gt;|&#0*62;)$/i;
+// A credential slot that READS a value instead of holding one: `${dbpw}`,
+// `$DB_PW`, `{{ pw }}`, `%(pw)s`, `<password>`, `process.env.DB_PW`. The whole
+// slot must be the reference; `S3cr3t${x}` still carries a literal.
+const CREDENTIAL_REFERENCE_RE = /^(?:\$\{[^}]+\}|\$[A-Za-z_]\w*|\{\{[^}]+\}\}|%\([^)]+\)s|<[^<>]+>|process\.env\.[A-Za-z_]\w*)$/;
 const CONNECTION_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#\s]*)(?::([^@/?#\s]*))?@)?([^:/?#\s'"`]+)/i;
 
 // What the NAME of the assigned slot says about its value. The head noun of
@@ -335,6 +339,7 @@ function connectionStringIsInert(url) {
   const m = CONNECTION_PARTS_RE.exec(url || '');
   if (!m) return false;
   if (INVALID_HOST_RE.test(m[3])) return true;
+  if (m[2] && CREDENTIAL_REFERENCE_RE.test(m[2])) return true;
   return Boolean(m[2]) && ESCAPED_PLACEHOLDER_RE.test(m[2]);
 }
 
