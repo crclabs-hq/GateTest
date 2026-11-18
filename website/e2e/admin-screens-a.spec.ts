@@ -36,7 +36,7 @@ const SNAPSHOT = {
   controls: [
     { id: "CC6.1", framework: "SOC2", name: "Logical access controls", status: "in_place", evidence: "src/admin-auth.js" },
     { id: "CC7.2", framework: "SOC2", name: "Incident response runbook", status: "manual", evidence: "docs/incident.md" },
-    { id: "CC9.2", framework: "BOTH", name: "Vendor risk review", status: "todo", evidence: "not yet written" },
+    { id: "CC9.2", framework: "BOTH", name: "Vendor risk review", status: "open", evidence: "not yet written" },
   ],
   audit: { totalEvents: 1840, last30Days: 412, last24Hours: 19, distinctActorsLast30Days: 3, countsNotCheckedReason: null as string | null, chainOk: true as boolean | null, chainBrokenAt: undefined as number | undefined, chainNotCheckedReason: null as string | null },
   adminAuth: { lockedAccountsNow: 0, failedAttemptsLast24Hours: 2, notCheckedReason: null as string | null },
@@ -49,7 +49,7 @@ test.describe("Compliance", () => {
     await signIn(page);
   });
 
-  test("manual is a neutral ring, a to-do control is the found square, an intact chain is the blue mark; amber only on the finding", async ({ page }) => {
+  test("manual is a neutral ring, an open-item control is the found square, an intact chain is the blue mark; amber only on the finding", async ({ page }) => {
     await page.route("**/api/admin/compliance", (r) => json(r, SNAPSHOT));
     await page.goto("/admin/compliance");
     const rows = page.locator(".gt-cp-controls .gt-a-tbl tbody tr");
@@ -57,7 +57,7 @@ test.describe("Compliance", () => {
     await expect(rows.nth(0).locator("span[data-mark=pass]")).toContainText("In place");
     await expect(rows.nth(1).locator("span[data-mark=notrun]")).toContainText("Manual");
     await expect(rows.nth(1).locator("[data-mark=blocker]")).toHaveCount(0);
-    await expect(rows.nth(2).locator("span[data-mark=blocker]")).toContainText("To do");
+    await expect(rows.nth(2).locator("span[data-mark=blocker]")).toContainText("Open item");
     const manual = await rows.nth(1).locator(".gt-sev").evaluate((el) => getComputedStyle(el.querySelector(".gt-mk")!).color);
     const todo = await rows.nth(2).locator(".gt-sev").evaluate((el) => getComputedStyle(el.querySelector(".gt-mk")!).color);
     expect(manual, "manual is not amber").not.toBe(todo);
