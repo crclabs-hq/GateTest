@@ -70,6 +70,7 @@ const FLAG_SPEC = [
   { flags: ['--list'], key: 'list', type: 'boolean' },
   { flags: ['--report'], key: 'report', type: 'boolean' },
   { flags: ['--noise'], key: 'noise', type: 'boolean' },
+  { flags: ['--standing'], key: 'standing', type: 'boolean' },
   { flags: ['--all'], key: 'all', type: 'boolean' },
   { flags: ['--init'], key: 'init', type: 'boolean' },
   { flags: ['--init-claude-md'], key: 'initClaudeMd', type: 'boolean' },
