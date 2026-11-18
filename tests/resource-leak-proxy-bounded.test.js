@@ -5,16 +5,18 @@
 // found a new uncharged scan, so this file holds the guarantee in three ways:
 //   1. a source rule: no proxy module calls a text method (test, exec, slice, indexOf, ...) on
 //      non-constant text except through resource-leak-proxy-budget.js, which charges what it reads;
-//   2. a growth test for every shape a review measured;
+//   2. a growth test for every shape a review measured (tests/resource-leak-proxy-growth.test.js);
 //   3. a backstop: every review shape at about 1 MB takes under 2 s of CPU, and when it comes back
-//      checked its time grows no faster than ~linearly from 1/8 of that size (minimum against minimum).
+//      checked its time grows no faster than ~linearly from 1/8 of that size (tests/resource-leak-proxy-backstop.test.js).
+// The three were one file until run 2156 on PR #8622, where together they passed the 60 s --test-timeout
+// under CI load; split, each file has its own. The review shapes are in tests/helpers/resource-leak-proxy-shapes.js.
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const acorn = require('acorn');
-const { assertNotSuperlinear } = require('./helpers/bounded-work');
+const { fn, REVIEW_C, REVIEW_AB, LONG_NAMES, colliding, manyColliding } = require('./helpers/resource-leak-proxy-shapes');
 const { scanProxyStream } = require('../src/modules/resource-leak-proxy-stream');
 
 const MODULES = path.join(__dirname, '../src/modules');
@@ -171,62 +173,7 @@ describe('proxy-stream rules: every text scan is charged', () => {
   });
 });
 
-const pre = 'async function h(req) {\n  const ac = new AbortController(); AbortSignal; fetch(x);\n';
-const fn = (body) => `async function h(u, res){\n const r = await fetch(u);\n${body}\n}\n`;
-// Review of c6daa6da: five uncharged quadratic paths that came back checked, and the prefix test.
-const REVIEW_C = {
-  nestResp: (n) => `${pre}  const r = await fetch(u);\n  const b = await r.text();\n  return ${'new Response(b, '.repeat(n)}b${')'.repeat(n)};\n}\n`,
-  nestRespJson: (n) => `${pre}  const r = await fetch(u);\n  const b = await r.json();\n  return ${'new Response('.repeat(n)}b${')'.repeat(n)};\n}\n`,
-  nestFetch: (n) => `${pre}  const s = await fetch(u); s.body.pipeTo(w);\n${'r = await fetch('.repeat(n)}\n}\n`,
-  nestFetchClosed: (n) => `${pre}${'r = await fetch('.repeat(n)}u${')'.repeat(n)};\n}\n`,
-  readsThenVars: (n) => `${pre}${'  await r.text();\n'.repeat(n)}${'  r = await fetch(u);\n'.repeat(n)}}\n`,
-  bufBlocks: (n) => `${pre}  const r = await fetch(u);\n${'  { const x = await r.text(); return; }\n'.repeat(n)}}\n`,
-  spans: (n) => `fetch(x); AbortSignal;\nx(${`${'a'.repeat(500)}+${'(){}'.repeat(25)}`.repeat(n)});\n`,
-};
-// Reviews of 9391bebb and 1416a774.
-const REVIEW_AB = {
-  guardedReads: (n) => `async function h(u){ const r = await fetch(u); if (!r.ok) {\n${'await r.text();\n'.repeat(n)}} return new Response("x"); }\n`,
-  clearsInCatch: (n) => `async function h(u, out){\n const ctl = new AbortController();\n const t = setTimeout(() => ctl.abort(), 9);\n const r = await fetch(u, { signal: ctl.signal });\n out.write(r.body);\n try { x(); } catch (e) {\n${'if (a) {\n'.repeat(n)}${'clearTimeout(t);\n'.repeat(n)}${'}\n'.repeat(n)}}\n}\n`,
-  nestedArrows: (n) => `async function h(u){ const r = await fetch(u);\n${'x(() => {\n'.repeat(n)}${'});\n'.repeat(n)} return new Response(await r.text(), { status: r.status }); }\n`,
-  nestedFor: (n) => `async function h(u){ const r = await fetch(u);\n${'for (;;) {\n'.repeat(n)}${'}\n'.repeat(n)} return new Response(await r.text(), { status: r.status }); }\n`,
-  declChain: (n) => { let s = 'const a0 = r.ok;\n'; for (let d = 1; d <= n; d += 1) s += `const a${d} = ${Array(100).fill(`a${d - 1}`).join(' && ')};\n`; return fn(`${s}if (a${n}) { return new Response(await r.text(), { status: r.status }); }`); },
-  bufsXstatus: (n) => fn(`${Array.from({ length: n }, (_, i) => `const b${i} = await r.text();`).join('\n')}\n${'res.status(r.status);\n'.repeat(n)}`),
-  dollarIdent: (n) => fn(`x = ${'a$'.repeat(n)};\nreturn new Response(await r.text(), { status: r.status });`),
-  longWordLine: (n) => fn(`let q = ${'ab '.repeat(n)};\nreturn new Response(await r.text(), { status: r.status });`),
-  manyFetches: (n) => fn(Array.from({ length: n }, (_, i) => `const r${i} = await fetch(u); if (!r${i}.ok) { await r${i}.text(); }`).join('\n')),
-  manyIfs: (n) => fn(`${'if (a) { x(); }\n'.repeat(n)}return new Response(await r.text(), { status: r.status });`),
-  ifElseChain: (n) => fn(`${'if (a) x(); else '.repeat(n)}y();\nreturn new Response(await r.text(), { status: r.status });`),
-  nestedIfNoSemi: (n) => fn(`${'if (a) '.repeat(n)}{}\nreturn new Response(await r.text(), { status: r.status })`),
-  readsNoSemi: (n) => fn(`${'await r.text()\n'.repeat(n)}return new Response(await r.text(), { status: r.status })`),
-  loopsNoSemi: (n) => fn(`${'while (a) x()\n'.repeat(n)}const rd = r.body.getReader()\nconst ctl = new AbortController()\n`),
-  timersMany: (n) => `async function h(u, out){ const ctl = new AbortController();\n${'const t = setTimeout(() => ctl.abort(), 9);\n'.repeat(n)} const r = await fetch(u, { signal: ctl.signal }); out.write(r.body);\n try { x(); } catch (e) { ${'clearTimeout(t);\n'.repeat(n)} } }\n`,
-  deepParens: (n) => fn(`x = ${'('.repeat(n)}${')'.repeat(n)};\nreturn new Response(await r.text(), { status: r.status });`),
-  unbalancedParens: (n) => fn(`x = ${'('.repeat(n)};\nreturn new Response(await r.text(), { status: r.status });`),
-  deepBlocks: (n) => fn(`${'{\n'.repeat(n)}return new Response(await r.text(), { status: r.status });\n${'}\n'.repeat(n)}`),
-  deepBlocksReads: (n) => fn(`${'{\n'.repeat(n)}${'await r.text();\n'.repeat(n)}${'}\n'.repeat(n)}`),
-  ternaryReads: (n) => fn(`const ok = r.ok;\n${'x = ok ? y : await r.text();\n'.repeat(n)}`),
-  inlineGuardLong: (n) => fn(`x = ${'a, '.repeat(n)}b ? c : await r.text();\n`),
-  manyFns: (n) => Array.from({ length: n }, () => 'async function h(u){ const r = await fetch(u); return new Response(await r.text(), { status: r.status }); }').join('\n'),
-  forwardMany: (n) => fn(`${'{ await r.text(); }\n'.repeat(n)}${'res.status(r.status).send(x);\n'.repeat(n)}`),
-  deepFns31: (n) => `async function h(u){ const r = await fetch(u);\n${'x(() => {\n'.repeat(30)}${'await r.text(); y();\n'.repeat(n)}${'});\n'.repeat(30)} return new Response(await r.text(), { status: r.status }); }`,
-  deepFnsWide: (n) => `async function h(u){\n${'x(async () => { const r = await fetch(u); await r.text();\n'.repeat(30)}${'q();\n'.repeat(n)}${'return new Response(await r.text(), { status: r.status }); });\n'.repeat(30)} }`,
-  statusMany: (n) => fn(`return new Response(await r.text(), { status: r.status });\n${'new Response(x, { status: r.status, headers: r.headers });\n'.repeat(n)}`),
-  callArgsMany: (n) => fn(`const b = await r.text();\nif (z) return;\n${`new Response(${'a,'.repeat(50)} {});\n`.repeat(n)}`),
-  deepWhileReader: (n) => `async function h(u, out){\n const r = await fetch(u, { signal: AbortSignal.timeout(5) });\n const rd = r.body.getReader();\n${'while (a) {\n'.repeat(n)}${'}\n'.repeat(n)}}\n`,
-  deepIfGuard: (n) => `async function h(u){\n const r = await fetch(u);\n${'if (a) {\n'.repeat(n)}${'await r.text();\n'.repeat(n)}${'}\n'.repeat(n)} return new Response("x"); }\n`,
-  longGuardCond: (n) => `async function h(u){\n const r = await fetch(u);\n${`if (${'a && '.repeat(300)}r.ok) { await r.text(); }\n`.repeat(n)} return new Response(await r.text(), { status: r.status }); }\n`,
-};
-
-describe('proxy-stream rules: the c6daa6da review shapes grow linearly and are judged', () => {
-  const SIZES = { nestResp: [500, 4000], nestRespJson: [500, 4000], nestFetch: [500, 4000], readsThenVars: [500, 4000], bufBlocks: [500, 4000], spans: [25, 200] };
-  for (const [shape, sizes] of Object.entries(SIZES)) {
-    it(`${shape} grows linearly`, async () => {
-      await assertNotSuperlinear(assert, `proxy stream: ${shape}`, (n) => {
-        const src = REVIEW_C[shape](n);
-        return () => scanProxyStream(src, 'src/a.ts');
-      }, { sizes });
-    });
-  }
+describe('proxy-stream rules: the c6daa6da review shapes are judged', () => {
   it('CONTROL: at the sizes the review measured, each comes back judged, with no finding', () => {
     for (const [shape, n] of [['nestResp', 16000], ['nestRespJson', 16000], ['nestFetch', 16000], ['readsThenVars', 16000], ['bufBlocks', 16000], ['spans', 1600]]) {
       const r = scanProxyStream(REVIEW_C[shape](n), 'src/a.ts');
@@ -235,105 +182,8 @@ describe('proxy-stream rules: the c6daa6da review shapes grow linearly and are j
   });
 });
 
-/**
- * The backstop's growth verdict: 8x the input may cost at most 8^1.5 (22.6x) the time, with 5 ms of clock grain.
- * `firstBigMs` is the 1 MB run already timed for the 2 s ceiling; `timeBig` and `timeSmall` time one more run.
- * Both sides are minima. The 1/8 size is the best of three warm runs; the 1 MB size was one cold run, which
- * carries the JIT warm-up and the first GC (run 2107, PR #8622: manyFetches 458 ms vs 18.4 ms, x25, where
- * both sizes grow x6-x8 per 8x when warm). So a miss is confirmed before failing, the rule of
- * tests/helpers/bounded-work.js: the 1 MB size is re-timed up to three times and its minimum judged.
- * A real super-linear term shows at every sample; the limit and the 2 s ceiling are unchanged.
- */
-function linearWhenJudged(firstBigMs, timeBig, timeSmall) {
-  const small = Math.min(timeSmall(), timeSmall(), timeSmall());
-  const within = (ms) => ms < 22.6 * small + 5;
-  let big = firstBigMs;
-  for (let i = 0; i < 3 && !within(big); i += 1) big = Math.min(big, timeBig());
-  return { ok: within(big), big, small };
-}
-
-/**
- * The backstop's 2 s ceiling, under the same confirm-before-failing rule. A 1 MB input that the budget cuts
- * off (200 units per character) costs the time to spend that budget, about 0.65 s here. Run 2141 on PR #8622
- * timed it once, cold, beside three other test files and nine other lanes, and read 2022 ms for ifElseChain.
- * process.cpuUsage also counts V8's parallel GC threads. So a miss re-times the same input up to three
- * times and judges the minimum. Work that really overruns the ceiling misses at every sample. The 2 s limit
- * is unchanged.
- */
-function underCeilingWhenJudged(firstMs, timeAgain) {
-  let ms = firstMs;
-  for (let i = 0; i < 3 && ms >= 2000; i += 1) ms = Math.min(ms, timeAgain());
-  return { ok: ms < 2000, ms };
-}
-
-describe('proxy-stream rules: the 1 MB backstop compares like with like', () => {
-  const seq = (ms) => { let i = 0; return () => ms[Math.min(i++, ms.length - 1)]; };
-  it('a cold first 1 MB run (JIT warm-up, first GC) is not read as growth (run 2107: 458 ms vs 18.4 ms)', () => {
-    const v = linearWhenJudged(458, seq([150, 148, 149]), seq([18.4, 19, 18.6]));
-    assert.deepStrictEqual([v.ok, v.big, v.small], [true, 150, 18.4]);
-  });
-  it('CONTROL: work that is super-linear at every sample still fails', () => {
-    const v = linearWhenJudged(458, seq([455, 460, 457]), seq([18.4, 19, 18.6]));
-    assert.deepStrictEqual([v.ok, v.big], [false, 455]);
-  });
-  it('CONTROL: a clean first run is judged on that run alone', () => {
-    let extra = 0;
-    const v = linearWhenJudged(150, () => { extra += 1; return 1; }, seq([18.4]));
-    assert.deepStrictEqual([v.ok, extra], [true, 0]);
-  });
-  it('a cold 1 MB run over the 2 s ceiling is re-timed, not failed (run 2141: ifElseChain 2022 ms)', () => {
-    const v = underCeilingWhenJudged(2022, seq([1210, 1190, 1205]));
-    assert.deepStrictEqual([v.ok, v.ms], [true, 1210]);
-  });
-  it('CONTROL: work over the 2 s ceiling at every sample still fails', () => {
-    const v = underCeilingWhenJudged(2400, seq([2350, 2390, 2310]));
-    assert.deepStrictEqual([v.ok, v.ms], [false, 2310]);
-  });
-  it('CONTROL: a first run under the ceiling is judged on that run alone', () => {
-    let extra = 0;
-    const v = underCeilingWhenJudged(640, () => { extra += 1; return 1; });
-    assert.deepStrictEqual([v.ok, v.ms, extra], [true, 640, 0]);
-  });
-});
-
-describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
-  const cpu = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
-  const timed = (src) => { const t = cpu(); const r = scanProxyStream(src, 'src/a.ts'); return { ms: cpu() - t, r }; };
-  const all = { ...REVIEW_AB, ...REVIEW_C };
-  for (const [shape, mk] of Object.entries(all)) {
-    it(`${shape}: under 2 s of CPU at 1 MB, and linear when judged`, () => {
-      const unit = Math.max(1, mk(2).length - mk(1).length);
-      const n = Math.max(8, Math.round((1 << 20) / unit));
-      const bigSrc = mk(n);
-      const big = timed(bigSrc);
-      const ceil = underCeilingWhenJudged(big.ms, () => timed(bigSrc).ms);
-      assert.ok(ceil.ok, `${shape}: ${Math.round(ceil.ms)} ms of CPU at ${n} (${bigSrc.length} bytes), the least of up to four runs`);
-      if (big.r.notChecked) return;
-      const small = mk(Math.max(1, Math.round(n / 8)));
-      const v = linearWhenJudged(ceil.ms, () => timed(bigSrc).ms, () => timed(small).ms);
-      assert.ok(v.ok, `${shape}: judged at 1 MB but ${Math.round(v.big)} ms vs ${v.small.toFixed(1)} ms at 1/8`);
-    });
-  }
-});
-
-// Review of 892b13f1 (B1): Map keys built from a response or clone name were hashed per block walked,
-// uncharged, so a name of L characters read beneath D blocks cost L x D (and above 16383 characters V8
-// hashes a string by its length alone, so every long key collided). L and D grow together here.
-const LONG_NAMES = {
-  longName: (n, d = n) => { const L = 'a'.repeat(n); return `async function h(u){ const ${L} = await fetch(u);\n${'{\n'.repeat(d)}await ${L}.text();\n${'}\n'.repeat(d)} return new Response("x"); }\n`; },
-  longClone: (n, d = n) => { const L = 'c'.repeat(n); return `async function h(u){ const r = await fetch(u); const ${L} = r.clone();\n${'{\n'.repeat(d)}await ${L}.text();\n${'}\n'.repeat(d)} return new Response("x"); }\n`; },
-};
-describe('proxy-stream rules: a long name read under many blocks costs linear time and bounded heap', () => {
-  // A response name over 4096 characters is not judged (its patterns are compiled from it), so longName
-  // stays at the sizes given; the clone name is never compiled, and longClone may climb.
-  for (const [shape, sizes, maxEscalation] of [['longName', [500, 4000], 1], ['longClone', [1000, 8000], undefined]]) {
-    it(`${shape}: name length and block depth grow together, linearly`, async () => {
-      await assertNotSuperlinear(assert, `proxy stream: ${shape}`, (n) => {
-        const src = LONG_NAMES[shape](n);
-        return () => scanProxyStream(src, 'src/a.ts');
-      }, { sizes, maxEscalation });
-    });
-  }
+// Review of 892b13f1 (B1): a long name read under many blocks (LONG_NAMES; growth in tests/resource-leak-proxy-growth.test.js).
+describe('proxy-stream rules: a long name read under many blocks costs bounded heap', () => {
   it('a 4000-character name (20000 for a clone) under 20000 blocks fits in a 64 MB heap and is judged', () => {
     const { spawnSync } = require('child_process');
     const mod = path.join(__dirname, '../src/modules/resource-leak-proxy-stream.js');
@@ -389,25 +239,13 @@ describe('proxy-stream rules: no Map or Set key is built from the input', () => 
   }
 });
 
-// Review of b0e46feb (F1): B.id's hash (FNV-1a, 32 bits) has precomputable collisions. This table is a
-// Joux multicollision (13 chained pairs of 7-letter blocks after 'z', generated once): the 8192 names
-// that pick one block of each pair all share one hash, so they all land in one bucket of B.id.
-const MULTI = ['nhknmkp rnbjwbb', 'umpwxln bqqcxkm', 'zubyolj tvfjslp', 'pyzhhhh xnwyofr', 'adrjnfm lmybuwl', 'oeoswqa uuneqgd',
-  'uyvhzco fzyanga', 'lgcystt xunqlgi', 'sigskyd iprdzfa', 'trjzwin jwjpeci', 'pffdckh ahdtwoq', 'oyqyaak eaowdkf', 'cmyrsil leijiss']
-  .map((p) => p.split(' '));
-const colliding = (k) => Array.from({ length: k }, (_, m) => `z${MULTI.map((p, j) => p[(m >> j) & 1]).join('')}`);
-const manyColliding = (k) => `async function h(u){ const r = await fetch(u); AbortSignal;\n${colliding(k).map((n) => `const ${n} = 1;`).join('\n')}\n}\n`;
+// Review of b0e46feb (F1): B.id's hash (FNV-1a, 32 bits) has precomputable collisions; `colliding` is a Joux
+// multicollision table (tests/helpers/resource-leak-proxy-shapes.js). The growth test is in tests/resource-leak-proxy-growth.test.js.
 describe('proxy-stream rules: names whose hashes collide', () => {
   it('the table is a multicollision: 8192 names, one FNV-1a hash', () => {
     const fnv = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i += 1) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
     const names = colliding(8192);
     assert.deepStrictEqual([new Set(names).size, new Set(names.map(fnv)).size], [8192, 1]);
-  });
-  it('many colliding names cost linear time: each comparison in the bucket is charged', async () => {
-    await assertNotSuperlinear(assert, 'proxy stream: colliding names', (k) => {
-      const src = manyColliding(k);
-      return () => scanProxyStream(src, 'src/a.ts');
-    }, { sizes: [1024, 8192], maxEscalation: 1 });
   });
   it('8192 colliding names spend the budget and come back not checked', () => {
     assert.strictEqual(scanProxyStream(manyColliding(8192), 'src/a.ts').notChecked, true);
