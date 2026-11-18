@@ -86,12 +86,18 @@ const DB_URL_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#]*)(?::([^@/?#]*))?@)
 const LOOPBACK_HOST_RE = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|::1)$/i;
 const PLACEHOLDER_HOST_RE = /^(?:host|hostname|server|db[-_]?host|your[-_]?host|my[-_]?host|(?:[a-z0-9-]+\.)*example\.(?:com|org|net))$/i;
 const COMPOSE_SAME_DEFAULT_RE = /^[a-z][a-z0-9+.-]*:\/\/\$\{[A-Za-z_]\w*:?-([A-Za-z0-9_]+)\}:\$\{[A-Za-z_]\w*:?-\1\}@[a-z0-9_-]+(?::\d+)?(?:[/?#]|$)/i;
-const QUERY_PASSWORD_PARAM_RE = /^(?:password|passwd|pwd|pass)$/i;
+const QUERY_PASSWORD_PARAM_RE = /(?:password|passwd|pwd|pass)$/i;
+
+function safeDecode(text) {
+  try { return decodeURIComponent(String(text).replace(/\+/g, ' ')); } catch { return String(text); }
+}
 
 /**
  * True when the URL's query string carries a password parameter whose value
- * is a real literal: not empty, not a reference, not a placeholder. A
+ * is a real literal: not empty, not a reference, not wholly a placeholder. A
  * `?password=...` credential is a credential whatever the userinfo says.
+ * Parameter names are URL-decoded first (`pass%77ord`) and any name ENDING in
+ * password / passwd / pwd / pass counts (`sslpassword`).
  * @param {string} url
  * @returns {boolean}
  */
@@ -100,15 +106,33 @@ function queryCarriesPassword(url) {
   if (!q) return false;
   for (const pair of q.split(/[&;#]/)) {
     const eq = pair.indexOf('=');
-    if (eq < 0 || !QUERY_PASSWORD_PARAM_RE.test(pair.slice(0, eq))) continue;
+    if (eq < 0 || !QUERY_PASSWORD_PARAM_RE.test(safeDecode(pair.slice(0, eq)))) continue;
     const v = pair.slice(eq + 1);
-    if (!v || /^\$\{[^}]*\}$|^\$\w+$|^\{\{[^}]+\}\}$|^%s$/.test(v)) continue;
-    if (PLACEHOLDER_CREDENTIAL_RE.test(v) || PLACEHOLDER_VALUE_RE.test(v)) continue;
+    if (/^%s$/.test(v) || isPlaceholderValue(safeDecode(v))) continue;
     return true;
   }
   return false;
 }
-const PLACEHOLDER_CREDENTIAL_RE = /^(?:user|username|pass|password|passwd|pwd)$/i;
+
+/**
+ * A Database URL with its credential VALUES taken out (expansions resolved,
+ * the userinfo password and every password-named query value removed), so the
+ * generic "this match contains a placeholder word" gate judges the host and
+ * path only. The credential itself is judged whole by
+ * `_databaseUrlIsPlaceholder`: `changeme2024!` contains a placeholder word and
+ * is still a password.
+ * @param {string} url
+ * @returns {string}
+ */
+function urlWithoutCredentialValues(url) {
+  const [head, query = ''] = resolveExpansions(url).split('?');
+  const bare = head.replace(/(\/\/[^:@/\s]*):[^@/\s]*@/, '$1@');
+  const kept = query.split(/[&;#]/).filter((pair) => {
+    const eq = pair.indexOf('=');
+    return eq < 0 || !QUERY_PASSWORD_PARAM_RE.test(safeDecode(pair.slice(0, eq)));
+  });
+  return kept.length ? `${bare}?${kept.join('&')}` : bare;
+}
 
 /**
  * Is column `col` of `line` JSX DISPLAY TEXT — plain text rendered between a
@@ -321,7 +345,7 @@ const OAUTH_FIELD_RE = /\b(?:grant_type|token_type|response_type)\s*[:=]/i;
 // src/core/secret-value-shape.js (shared with security.js's security:secret).
 const {
   FILENAME_VALUE_RE, CREDENTIAL_SHAPE_MIN_LENGTH, isCredentialShaped, assignmentNamesSomething,
-  connectionStringIsInert, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, envNamesReadIn,
+  connectionStringIsInert, isPlaceholderValue, resolveExpansions, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, envNamesReadIn,
 } = require('../core/secret-value-shape');
 
 /**
@@ -645,7 +669,7 @@ class SecretsModule extends BaseModule {
     // A real `?password=` parameter is a credential whatever the userinfo or
     // host says (loopback included).
     if (queryCarriesPassword(url)) return false;
-    const parts = url.match(DB_URL_PARTS_RE);
+    const parts = resolveExpansions(url).match(DB_URL_PARTS_RE);
     if (!parts) return false;
     const [, user = '', password = '', host = ''] = parts;
     const loopback = LOOPBACK_HOST_RE.test(host);
@@ -660,8 +684,7 @@ class SecretsModule extends BaseModule {
     // happened to contain the literal substring "&lt;" elsewhere from being
     // waved through by this rule.
     const decodedPassword = isJsxText ? password.replace(/&lt;/gi, '<').replace(/&gt;/gi, '>') : password;
-    if (PLACEHOLDER_VALUE_RE.test(decodedPassword)) return true;
-    if (PLACEHOLDER_CREDENTIAL_RE.test(password)) return true;
+    if (isPlaceholderValue(decodedPassword)) return true;
     // `postgres:postgres@127.0.0.1` — the image default on the dev machine.
     return loopback && user.toLowerCase() === password.toLowerCase();
   }
@@ -1333,7 +1356,7 @@ class SecretsModule extends BaseModule {
               // contains the substring — including AWS's canonical
               // AKIAIOSFODNN7EXAMPLE — and a secrets module must fail
               // toward detection, never toward silence.
-              if (PLACEHOLDER_VALUE_RE.test(val)) continue;
+              if (PLACEHOLDER_VALUE_RE.test(pattern.type === 'Database URL' ? urlWithoutCredentialValues(m[0]) : val)) continue;
               // A masked display value — `secret: "whsec_••••••••"` — shows
               // bullets/asterisks standing in for the real bytes. See
               // MASKED_VALUE_RE.

@@ -331,22 +331,58 @@ function isRoleMapping(identifier, value) {
 }
 
 const INERT_DEFAULT_RE = /^(?:user|username|pass|password|passwd|pwd)$/i;
+const PLACEHOLDER_PIECES_RE = new RegExp(PLACEHOLDER_VALUE_RE.source, 'gi');
+const PLACEHOLDER_FILLER_WORDS = new Set(['here', 'the', 'a', 'an', 'my', 'your', 'goes', 'value', 'for', 'to', 'me', 'this', 'with', 'in', 'of']);
+// Private stand-in for a resolved reference while expansions are folded innermost-first.
+const REF = '\uE000';
+const EXPANSION_RE = /^\$\{[A-Za-z_]\w*(:?[-=+?])([^}]*)\}$/;
+const INNERMOST_EXPANSION_RE = /\$\{[^${}]*\}/g;
 
 /**
- * What a `${NAME}` expansion stands for in a connection string. A bare
- * reference, or one whose `:-`/`-` default is empty or an obvious placeholder,
- * is `${X}` (a reference). Any other default IS the value used when the
- * variable is unset, so it is judged as the literal it is. The `:-` colon
- * would otherwise split the userinfo in the wrong place.
+ * Is the WHOLE value a placeholder? `changeme`, `password`, `xxx`,
+ * `<your-key>`, `your_password_here`: yes. `changeme2024!` and `Hunter2_todo`
+ * merely CONTAIN a placeholder word, so they are a real credential and are
+ * not. The test removes every placeholder word and filler word; if anything
+ * is left, it is not a placeholder. Empty counts: nothing is committed.
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isPlaceholderValue(value) {
+  const v = String(value == null ? '' : value);
+  if (!v || v === REF || INERT_DEFAULT_RE.test(v) || CREDENTIAL_REFERENCE_RE.test(v)) return true;
+  let hit = false;
+  const rest = v.replace(PLACEHOLDER_PIECES_RE, () => { hit = true; return ' '; });
+  return hit && rest.split(/[\s_.:-]+/).every((w) => !w || PLACEHOLDER_FILLER_WORDS.has(w.toLowerCase()));
+}
+
+/**
+ * What a `${NAME...}` expansion stands for in a connection string. A bare
+ * reference, or one whose word (any of `:-` `-` `:=` `=` `:+` `+` `:?` `?`) is
+ * empty or wholly a placeholder, is `${X}` (a reference). Any other word IS
+ * the value the expansion can yield, so it is judged as the literal it is.
  * @param {string} expansion e.g. `${P:-hunter2}`
  * @returns {string}
  */
 function expansionStandIn(expansion) {
-  const d = /^\$\{[^}:=-]*:?-([^}]*)\}$/.exec(expansion);
-  if (!d) return '${X}';
-  const value = d[1];
-  if (!value || INERT_DEFAULT_RE.test(value) || PLACEHOLDER_VALUE_RE.test(value)) return '${X}';
-  return value;
+  const d = EXPANSION_RE.exec(expansion);
+  if (!d || isPlaceholderValue(d[2])) return REF;
+  return d[2];
+}
+
+/**
+ * Resolve every `${...}` expansion in a string, innermost first, so a nested
+ * default (`${P:-${Q:-RealPw99}}`) is judged by its innermost literal.
+ * @param {string} text
+ * @returns {string}
+ */
+function resolveExpansions(text) {
+  let out = String(text || '');
+  for (let i = 0; i < 16 && INNERMOST_EXPANSION_RE.test(out); i++) {
+    INNERMOST_EXPANSION_RE.lastIndex = 0;
+    out = out.replace(INNERMOST_EXPANSION_RE, expansionStandIn);
+  }
+  INNERMOST_EXPANSION_RE.lastIndex = 0;
+  return out.split(REF).join('${X}');
 }
 
 /**
@@ -357,7 +393,7 @@ function expansionStandIn(expansion) {
  * @returns {boolean}
  */
 function connectionStringIsInert(url) {
-  const m = CONNECTION_PARTS_RE.exec(String(url || '').replace(/\$\{[^}]*\}/g, expansionStandIn));
+  const m = CONNECTION_PARTS_RE.exec(resolveExpansions(url));
   if (!m) return false;
   if (INVALID_HOST_RE.test(m[3])) return true;
   if (m[2] && CREDENTIAL_REFERENCE_RE.test(m[2])) return true;
@@ -393,4 +429,6 @@ module.exports = {
   valueNamesSomething,
   assignmentNamesSomething,
   connectionStringIsInert,
+  isPlaceholderValue,
+  resolveExpansions,
 };

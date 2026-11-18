@@ -46,6 +46,24 @@ describe('secrets: Database URL schemes', () => {
     'redis://host.internal:6379?password=Hunter2Real',
     'amqps://mq.internal:5671?pass=Hunter2Real',
     'redis://localhost:6379?password=Hunter2Real',
+    // nested defaults: the innermost literal is the value
+    'postgres://u:${P:-${Q:-RealPw99}}@db.internal/db',
+    // every expansion operator yields its word as a value
+    'postgres://u:${P:=RealPw99}@db.internal/db',
+    'postgres://u:${P=RealPw99}@db.internal/db',
+    'postgres://u:${P:+RealPw99}@db.internal/db',
+    'postgres://u:${P+RealPw99}@db.internal/db',
+    'postgres://u:${P:?RealPw99}@db.internal/db',
+    'postgres://u:${P?RealPw99}@db.internal/db',
+    // a real password that merely CONTAINS a placeholder word
+    'postgres://u:${P:-changeme2024!}@db.internal/db',
+    'postgres://u:${P:-Hunter2_todo}@db.internal/db',
+    'postgres://u:changeme2024!@db.internal/db',
+    'rediss://host.internal:6379?password=changeme2024!',
+    // query parameter names are decoded and matched by suffix
+    'postgresql://role@/db?pass%77ord=Hunter2Real&host=/run/pg',
+    'postgresql://role@/db?sslpassword=Hunter2Real&host=/run/pg',
+    'rediss://host.internal:6379?sslpassword=Hunter2Real',
   ]) {
     it(`fires: ${url.split('//')[0]}// with a real credential, and the finding never prints the password`, async () => {
       const f = await dbFindings(url);
@@ -75,6 +93,14 @@ describe('secrets: Database URL schemes', () => {
     'postgresql://role@/db?password=${DB_PASS}&host=/run/pg',
     'rediss://host.internal:6379?password=changeme',
     'redis://redis:6379?db=1',
+    // whole-value placeholders in every expansion form, nested and in userinfo
+    'postgres://u:${P:-${Q:-changeme}}@db.internal/db',
+    'postgres://u:${P:=changeme}@db.internal/db',
+    'postgres://u:${P:+xxx}@db.internal/db',
+    'postgres://u:${P:?your_password_here}@db.internal/db',
+    'postgres://u:changeme@db.internal/db',
+    'postgres://u:your_password_here@db.internal/db',
+    'rediss://host.internal:6379?pass%77ord=changeme',
   ]) {
     it(`quiet: ${url}`, async () => {
       assert.deepStrictEqual(await dbFindings(url), []);
