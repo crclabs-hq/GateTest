@@ -4,9 +4,11 @@
  * TREE COVERAGE — the one definition of "the tree this run was given is
  * declared incomplete" (hosted scans over a capped file read).
  *
- * A hosted scan reads at most N files of a repository (`maxBlobReads`, 200 of
- * 6,101 for this repo on 2026-11-14) and runs the whole engine on that
- * sample. A check whose finding is "X is ABSENT" (no `.gitignore`, a name
+ * A hosted scan normally reads the whole tree through the git host's archive (up to
+ * `maxFiles`). Only when that archive could not be read does it fall back to a capped
+ * per-file sample (`maxBlobReads`, 200 of 6,101 for this repo on 2026-11-14): an
+ * EXCEPTION, never the expected state, and the verdict says why (`coverageReason`).
+ * The engine then runs on that sample. A check whose finding is "X is ABSENT" (no `.gitignore`, a name
  * missing from the example env file, no route handler for a health URL, no
  * sitemap, a link target that does not exist) is then wrong in a specific way:
  * the thing was simply not fetched. Such a finding, at error severity, closed

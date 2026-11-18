@@ -50,6 +50,6 @@ export function secretsFacts(): SecretsFacts {
 export function gitHostIngress() {
   return {
     gitHubApp: ["GITHUB_WEBHOOK_SECRET", "GATETEST_APP_ID", "GATETEST_PRIVATE_KEY"].every((n) => catalogue.isSet(n)),
-    gluecron: catalogue.isSet("GLUECRON_EMITTER_SECRET"),
+    gluecron: catalogue.isSet("MERJAX_EMITTER_SECRET"),
   };
 }

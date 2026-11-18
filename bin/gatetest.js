@@ -194,7 +194,7 @@ const HELP = `
                        and open a pull request on your git host with the fixes.
                        Needs ANTHROPIC_API_KEY plus the host's credentials:
                        GitHub remote -> gh CLI authenticated (or GH_TOKEN);
-                       Gluecron remote -> GLUECRON_API_TOKEN. Any other host:
+                       Merjax remote -> MERJAX_API_TOKEN (alias GLUECRON_API_TOKEN). Any other host:
                        the fix branch is pushed and the PR is left for you
                        ("PR not opened: <reason>" is printed).
                        Use this in CI to turn "gate blocked" into "gate blocked
@@ -1484,7 +1484,7 @@ function printWithheld(orchestration) {
  * Pre-conditions checked at runtime:
  *   - We're inside a git repository
  *   - GitHub remote: `gh` CLI is on PATH and authenticated (or GH_TOKEN is set)
- *   - Gluecron remote: GLUECRON_API_TOKEN is set (else the PR is not opened and
+ *   - Merjax remote: MERJAX_API_TOKEN (alias GLUECRON_API_TOKEN) is set (else the PR is not opened and
  *     the pushed branch is reported)
  *   - ANTHROPIC_API_KEY is set
  */
