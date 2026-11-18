@@ -29,11 +29,14 @@ async function secretFinding(source) {
 }
 
 describe('Database URL whose credential slot is a variable reference', () => {
-  for (const ref of ['${dbpw}', '$dbpw', '{{ dbpw }}', '%(dbpw)s', '<dbpw>', 'process.env.DB_PW']) {
+  for (const ref of ['${dbpw}', '$dbpw', '{{ dbpw }}', '%(dbpw)s', '<dbpw>', '${process.env.DB_PW}']) {
     it(`QUIET: postgres://u:${ref}@h`, async () => {
       assert.equal(await secretFinding(`const a = "postgres://u:${ref}@h.internal/app";\n`), undefined);
     });
   }
+  it('FIRES: bare process.env.X text inside the string is a literal', async () => {
+    assert.ok(await secretFinding('const a = "postgres://u:process.env.DB_PW@h.internal/app";\n'));
+  });
   it('QUIET: the sazvy line', async () => {
     assert.equal(await secretFinding('echo "DATABASE_URL=postgresql://sazvy:${dbpw}@127.0.0.1:5432/sazvy"\n'), undefined);
   });
@@ -72,4 +75,23 @@ describe('connectionStringIsInert — the one definition shared with security:se
   const { connectionStringIsInert } = require('../src/core/secret-value-shape');
   it('QUIET: postgresql://u:${dbpw}@h', () => assert.equal(connectionStringIsInert('postgresql://u:${dbpw}@h'), true));
   it('FIRES: postgresql://u:S3cr3tPass@h', () => assert.equal(connectionStringIsInert('postgresql://u:S3cr3tPass@h'), false));
+});
+
+describe('security:secret preview', () => {
+  const SecurityModule = require('../src/modules/security');
+  it('carries 4 characters and the length, and the JSON report never holds the key', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-sec-prev-'));
+    try {
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'src/a.js'), `const k = "${AWS}";\n`);
+      const checks = [];
+      await new SecurityModule().run({ checks, addCheck(name, passed, meta) { checks.push({ name, passed, ...(meta || {}) }); } }, { projectRoot: root });
+      const f = checks.find((c) => !c.passed && c.name.startsWith('security:secret:'));
+      assert.ok(f, 'control: the planted key fires');
+      assert.match(f.preview, /^AKIA\u2026 \(20 chars\)$/);
+      assert.ok(!JSON.stringify(checks).includes(AWS), 'the key leaked into the report JSON');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

@@ -126,10 +126,12 @@ function literalAssignedBefore(lines, idx, target) {
  * `.new` / `-old`, a harmless name. `${X:?}` aborts on empty, so it is guarded.
  */
 function emptyVarReachesRoot(target) {
-  if (/^\/?\$\{\w+:\?/.test(target)) return false;
-  const m = /^(\/?)(")?\$(?:\w+|\{\w+\})(")?(.*)$/.exec(target);
+  // `${X:?}` / `${X?msg}` abort on empty: guarded. Every other `${X<op>...}`
+  // (`:-`, `:=`, `%/`, `#`...) still expands to nothing when X is empty.
+  const m = /^(\/?)(")?\$(?:\w+|\{\w+([^}]*)\})(")?(.*)$/.exec(target);
   if (!m) return false;
-  const [, lead, openQ, closeQ, rest] = m;
+  const [, lead, openQ, op = '', closeQ, rest] = m;
+  if (/^:?\?/.test(op)) return false;
   // A quoted bare "$X" is `rm -rf ""`, an error; only "$X"/... reaches root.
   if (openQ && closeQ && !rest.startsWith('/')) return false;
   if (openQ && !closeQ) return false;

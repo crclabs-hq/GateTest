@@ -57,7 +57,7 @@ const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
-const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert } = require('../core/secret-value-shape');
+const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert, secretShape } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const http = require('http');
 const https = require('https');
@@ -1737,9 +1737,7 @@ class SecurityModule extends BaseModule {
             // Preview comes from the ORIGINAL line — the mask is
             // length-preserving, so the offsets carry over.
             const matchedText = line.slice(match.index, match.index + match[0].length);
-            const redacted = matchedText.length > 10
-              ? matchedText.slice(0, 6) + '***REDACTED***' + matchedText.slice(-2)
-              : '***REDACTED***';
+            const redacted = secretShape(matchedText);
 
             result.addCheck(`security:secret:${relPath}:${i + 1}`, false, {
               file: relPath,

@@ -34,7 +34,7 @@ describe('shell:unsafe-rm — what an empty variable leaves behind', () => {
       assert.deepEqual(await findings(ShellModule, line), ['shell:unsafe-rm/error']);
     });
   }
-  for (const line of ['rm -rf $APP2_ATT.new', 'rm -rf $LEGACY_ATT.new', 'rm -rf ${X}-old', 'rm -rf ${X:?}', 'rm -rf ${X:?set it}/cache']) {
+  for (const line of ['rm -rf $APP2_ATT.new', 'rm -rf $LEGACY_ATT.new', 'rm -rf ${X}-old', 'rm -rf ${X:?}', 'rm -rf ${X:?}.new', 'rm -rf ${X:?set it}/cache']) {
     it(`QUIET: ${line}`, async () => {
       assert.deepEqual(await findings(ShellModule, line), []);
     });

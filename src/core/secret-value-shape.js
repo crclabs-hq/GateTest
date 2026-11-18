@@ -102,9 +102,10 @@ const INVALID_HOST_RE = /^(?:[a-z0-9-]+\.)*[a-z0-9-]+\.invalid$/i;
 // `&lt;password&gt;` / `&#60;password&#62;`: an HTML-escaped placeholder.
 const ESCAPED_PLACEHOLDER_RE = /^(?:&lt;|&#0*60;)[^&<>]{1,40}(?:&gt;|&#0*62;)$/i;
 // A credential slot that READS a value instead of holding one: `${dbpw}`,
-// `$DB_PW`, `{{ pw }}`, `%(pw)s`, `<password>`, `process.env.DB_PW`. The whole
+// `$DB_PW`, `{{ pw }}`, `%(pw)s`, `<password>`. A bare `process.env.X` inside a string is literal
+// text, not a reference (`${process.env.X}` is, via `${...}`). The whole
 // slot must be the reference; `S3cr3t${x}` still carries a literal.
-const CREDENTIAL_REFERENCE_RE = /^(?:\$\{[^}]+\}|\$[A-Za-z_]\w*|\{\{[^}]+\}\}|%\([^)]+\)s|<[^<>]+>|process\.env\.[A-Za-z_]\w*)$/;
+const CREDENTIAL_REFERENCE_RE = /^(?:\$\{[^}]+\}|\$[A-Za-z_]\w*|\{\{[^}]+\}\}|%\([^)]+\)s|<[^<>]+>)$/;
 const CONNECTION_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#\s]*)(?::([^@/?#\s]*))?@)?([^:/?#\s'"`]+)/i;
 
 // What the NAME of the assigned slot says about its value. The head noun of
@@ -343,7 +344,19 @@ function connectionStringIsInert(url) {
   return Boolean(m[2]) && ESCAPED_PLACEHOLDER_RE.test(m[2]);
 }
 
+/**
+ * What any finding may say about a matched credential: first four characters
+ * and the length, never the value. The one helper behind secrets and
+ * security:secret previews.
+ */
+function secretShape(matchText) {
+  const quoted = /(["'`])((?:(?!\1).)+)\1\s*[;,)]?\s*$/.exec(matchText || '');
+  const value = quoted ? quoted[2] : String(matchText || '');
+  return value ? `${value.slice(0, 4)}\u2026 (${value.length} chars)` : 'value not captured';
+}
+
 module.exports = {
+  secretShape,
   FILENAME_VALUE_RE,
   CREDENTIAL_SHAPE_MIN_LENGTH,
   shannonEntropy,

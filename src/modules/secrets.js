@@ -298,7 +298,7 @@ const OAUTH_FIELD_RE = /\b(?:grant_type|token_type|response_type)\s*[:=]/i;
 // src/core/secret-value-shape.js (shared with security.js's security:secret).
 const {
   FILENAME_VALUE_RE, CREDENTIAL_SHAPE_MIN_LENGTH, isCredentialShaped, assignmentNamesSomething,
-  connectionStringIsInert, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, envNamesReadIn,
+  connectionStringIsInert, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, envNamesReadIn,
 } = require('../core/secret-value-shape');
 
 /**
@@ -494,12 +494,6 @@ function redactSecrets(text) {
  * `redactSecrets` (the one redactor over the one pattern table) so a second
  * credential on the same line is removed too.
  */
-function secretShape(matchText) {
-  const quoted = /(["'`])((?:(?!\1).)+)\1\s*[;,)]?\s*$/.exec(matchText || '');
-  const value = quoted ? quoted[2] : String(matchText || '');
-  return value ? `${value.slice(0, 4)}\u2026 (${value.length} chars)` : 'value not captured';
-}
-
 function safePreview(line, matchText, type) {
   let out = String(line);
   if (matchText && out.includes(matchText)) out = out.split(matchText).join(`[REDACTED ${type}]`);
@@ -1331,14 +1325,6 @@ class SecretsModule extends BaseModule {
               // mirroring _inRegexLiteral just below.
               if (pattern.type === 'Database URL'
                 && this._databaseUrlIsPlaceholder(m[0], this._isJsxDisplayText(line, line.indexOf(m[0]), ext))) continue;
-              // The neutraliser above rewrites `process.env.X` to `0`, so a
-              // URL whose password slot READS the environment is judged on
-              // the raw line's own text.
-              if (pattern.type === 'Database URL' && scanLine !== line) {
-                const at = line.indexOf(m[0].slice(0, m[0].indexOf('://') + 3));
-                const rawUrl = at < 0 ? '' : (/^[^'"`\s]+/.exec(line.slice(at)) || [''])[0];
-                if (rawUrl && connectionStringIsInert(rawUrl)) continue;
-              }
               // `DYNAMIC_TOKEN = 'DYNAMIC_TOKEN'`, `'jwtSecret' in options`.
               if (this._isSelfReferentialValue(scanLine, m)) continue;
               // Stripe `pk_live_…`, an Algolia DocSearch key in its block.
