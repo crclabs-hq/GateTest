@@ -67,7 +67,7 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
-const { analyseMounts, joinUrl } = require('../core/route-mounts');
+const { analyseMounts, joinUrl } = require('../core/route-registry');
 
 // One definition (src/core/walk-excludes.js); `.terraform` — the extra this
 // module once had to add beyond BaseModule's defaults (KI #104) — is in it.
@@ -133,7 +133,10 @@ class OpenApiDriftModule extends BaseModule {
     // Phase 2: harvest code routes.
     const codeFiles = this._findCodeFiles(projectRoot);
     const codeRoutes = new Map(); // "METHOD /path" -> { file, line }
-    this._mounts = analyseMounts(codeFiles, (f) => { try { return fs.readFileSync(f, 'utf-8'); } catch { return ''; } });
+    // A mount that only a test file declares is not the app's mount (the one test-path definition).
+    const mountFiles = codeFiles.filter((f) => !this._isTestPath(repoRelative(projectRoot, f)));
+    this._mounts = analyseMounts(mountFiles, (f) => { try { return fs.readFileSync(f, 'utf-8'); } catch { return ''; } });
+    this._unknownTails = [];
     this._unresolved = new Map(); // file -> ["METHOD /path", ...] whose mount prefix is unknown
     for (const cf of codeFiles) {
       this._harvestCode(cf, projectRoot, codeRoutes);
@@ -167,6 +170,7 @@ class OpenApiDriftModule extends BaseModule {
     for (const [key, meta] of specPaths) {
       if (!this._matchesAnyCode(key, codeRoutes)) {
         const [method, p] = key.split(' ', 2);
+        if (this._underUnknownMount(p)) continue; // a router with an unresolved mount may serve it
         // 'no matching handler found' is an ABSENCE: the handler may sit in a file this run never read.
         issues += this._absence(result, this._cfg, `openapi-drift:spec-ghost-route:${method}:${p}`, {
           severity: 'warning',
@@ -333,10 +337,13 @@ class OpenApiDriftModule extends BaseModule {
   _addRoute(codeRoutes, file, rel, method, normalized, line) {
     const mount = this._mounts.forFile(file);
     if (mount.mounted && mount.unresolved) {
+      // Some mount of this router has a dynamic prefix: its URL there is unknown. The prefixes that
+      // ARE known are still judged below; the unknown ones are NOT CHECKED and excuse matching spec paths.
       const list = this._unresolved.get(rel) || [];
       list.push(`${method} ${normalized}`);
       this._unresolved.set(rel, list);
-      return;
+      this._unknownTails.push(normalized);
+      if (mount.prefixes.length === 0) return;
     }
     const urls = mount.mounted
       ? mount.prefixes.map((pre) => this._normalizeCodePath(joinUrl(pre, normalized)))
@@ -347,13 +354,20 @@ class OpenApiDriftModule extends BaseModule {
     }
   }
 
+  // True when a route whose mount prefix is unknown could be this spec path (same tail; a bare `/`
+  // route could be anywhere, so it excuses every path).
+  _underUnknownMount(specPath) {
+    const shape = (x) => x.replace(/\{[^}]+\}/g, '{*}');
+    return this._unknownTails.some((t) => t === '/' || shape(specPath).endsWith(shape(t)));
+  }
+
   _reportUnresolvedMounts(result) {
     for (const [rel, routes] of this._unresolved) {
       result.addCheck(`openapi-drift:not-checked:mount-prefix-unresolved:${rel}`, false, {
         severity: 'info',
         notChecked: true,
         file: rel,
-        message: `${rel} route(s) ${routes.join(', ')} NOT checked: mount prefix unresolved (the router is mounted under a dynamic or unreadable prefix, so its URL is unknown)`,
+        message: `${rel} route(s) ${routes.join(', ')} NOT checked: mount prefix unresolved (the router is also mounted under a dynamic or unreadable prefix, so that URL is unknown; spec paths it could serve are not reported as ghosts)`,
       });
     }
   }

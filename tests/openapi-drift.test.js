@@ -283,6 +283,41 @@ describe('OpenApiDriftModule — mount prefixes', () => {
     assert.strictEqual(nc.passed, false);
   });
 
+  it('a mount that only a TEST file declares does not prefix the real routes', async () => {
+    write(tmp, 'openapi.yaml', spec(['/wrong', '/wrong/stream']));
+    write(tmp, 'src/routes/domain-check.ts', router);
+    write(tmp, 'tests/app.test.ts', "import domainCheck from '../src/routes/domain-check';\napp.route('/wrong', domainCheck);\n");
+    const r = await run(tmp);
+    assert.strictEqual(undoc(r).length, 2, 'raw paths still judged');
+  });
+
+  it('QUIET: a router imported through a re-export barrel is followed', async () => {
+    write(tmp, 'docs/api/openapi.yaml', spec(['/v1/public/domain-check', '/v1/public/domain-check/stream']));
+    write(tmp, 'src/routes/domain-check.ts', router);
+    write(tmp, 'src/routes/index.ts', "export { default as domainCheck } from './domain-check';\n");
+    write(tmp, 'src/app.ts', "import { domainCheck } from './routes';\napp.route('/v1/public/domain-check', domainCheck);\n");
+    const r = await run(tmp);
+    assert.deepStrictEqual(undoc(r), []);
+    assert.deepStrictEqual(r.checks.filter((c) => c.name.startsWith('openapi-drift:spec-ghost-route')), []);
+  });
+
+  it('a static AND a dynamic mount: the static prefix is judged, the dynamic one is not checked and makes no ghost', async () => {
+    write(tmp, 'docs/api/openapi.yaml', spec(['/a', '/a/stream', '/zzz/stream']));
+    write(tmp, 'src/routes/domain-check.ts', router);
+    write(tmp, 'src/app.ts', "import dc from './routes/domain-check';\napp.route('/a', dc);\napp.route(`${BASE}/dyn`, dc);\n");
+    const r = await run(tmp);
+    assert.deepStrictEqual(undoc(r), [], 'static prefix is documented');
+    assert.deepStrictEqual(r.checks.filter((c) => c.name.startsWith('openapi-drift:spec-ghost-route')), [], 'no ghost from the unknown prefix');
+    assert.ok(r.checks.find((c) => c.notChecked && /mount prefix unresolved/.test(c.message)));
+  });
+
+  it('FIRES: the known prefix of a half-dynamic router is still judged', async () => {
+    write(tmp, 'docs/api/openapi.yaml', spec(['/a']));
+    write(tmp, 'src/routes/domain-check.ts', router);
+    write(tmp, 'src/app.ts', "import dc from './routes/domain-check';\napp.route('/a', dc);\napp.route(`${BASE}/dyn`, dc);\n");
+    assert.deepStrictEqual(undoc(await run(tmp)).map((c) => c.name), ['openapi-drift:undocumented-route:GET:/a/stream']);
+  });
+
   it('a router file mounted nowhere keeps the raw-path behaviour', async () => {
     write(tmp, 'openapi.yaml', spec(['/other']));
     write(tmp, 'src/routes/domain-check.ts', router);
