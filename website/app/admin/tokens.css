@@ -248,7 +248,7 @@
  * source ratchet (tests/admin-hue-ratchet.test.js) drives each file's count
  * to zero, and a mapping is deleted once nothing uses its utility.
  */
-.gt-admin-scope :is(.text-red-500, .text-red-600, .text-red-700, .text-red-800, .text-red-700\/70, .text-rose-700, .text-rose-800, .hover\:text-red-600:hover, .hover\:text-red-700:hover) {
+.gt-admin-scope :is(.text-red-500, .text-red-600, .text-red-700, .text-red-800, .text-red-700\/70, .text-rose-800, .hover\:text-red-600:hover, .hover\:text-red-700:hover) {
   color: var(--gt-admin-found-ink);
   font-weight: 600;
 }
