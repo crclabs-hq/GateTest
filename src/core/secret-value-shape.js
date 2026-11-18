@@ -337,7 +337,10 @@ function isRoleMapping(identifier, value) {
  * @returns {boolean}
  */
 function connectionStringIsInert(url) {
-  const m = CONNECTION_PARTS_RE.exec(url || '');
+  // `${VAR:-default}` carries a colon of its own, which would split the
+  // userinfo in the wrong place: reduce each expansion to a bare `${X}` first.
+  // `S3cr3t${x}` keeps its literal part, so it is still not inert.
+  const m = CONNECTION_PARTS_RE.exec(String(url || '').replace(/\$\{[^}]*\}/g, '${X}'));
   if (!m) return false;
   if (INVALID_HOST_RE.test(m[3])) return true;
   if (m[2] && CREDENTIAL_REFERENCE_RE.test(m[2])) return true;

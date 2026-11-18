@@ -460,7 +460,7 @@ function buildSecretPatterns() {
     // way a quote closes a string; without it `mongodb://localhost` in a
     // sentence of docs/HISTORY.md read as `localhost\`` — a host that no
     // loopback test could recognise (2026-09-13).
-    { regex: /(?:mongodb|postgres|mysql|redis):\/\/[^'"`\s]{10,}/gi, type: 'Database URL' },
+    { regex: /(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?):\/\/[^'"`\s]{10,}/gi, type: 'Database URL' },
     { regex: /AKIA[A-Z0-9]{16}/g, type: 'AWS Access Key ID' },
     { regex: /(?:sendgrid|mailgun|twilio).{0,20}['"][A-Za-z0-9.]{20,}/gi, type: 'Service API Key' },
   ];
@@ -607,10 +607,14 @@ class SecretsModule extends BaseModule {
     // to a NAMED host stays reported there (NodeGoat's `mongodb://mongo
     // :27017/nodegoat` recall floor). A real `redis://default:<password>@host`
     // still carries the `@` this test checks for and falls through to it.
-    if (/^redis:\/\//i.test(url) && !url.includes('@')) return true;
+    // The same holds for `rediss://` (TLS) and the broker schemes `amqp(s)://`.
+    if (/^(?:rediss?|amqps?):\/\//i.test(url) && !url.includes('@')) return true;
     // A host on the reserved `.invalid` TLD, or an HTML-escaped
     // `&lt;password&gt;` - one definition, src/core/secret-value-shape.js.
     if (connectionStringIsInert(url)) return true;
+    // `scheme://role@/db?host=/run/...` is the socket form: a role with no
+    // password and no host. Nothing in it can authenticate over the network.
+    if (/^[a-z][a-z0-9+.-]*:\/\/[^:@/?#\s]*@\//i.test(url)) return true;
     const parts = url.match(DB_URL_PARTS_RE);
     if (!parts) return false;
     const [, user = '', password = '', host = ''] = parts;
