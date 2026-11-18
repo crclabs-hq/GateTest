@@ -165,7 +165,7 @@ export function WatchdogTab() {
             <select
               value={watchType}
               onChange={(e) => setWatchType(e.target.value as "repo" | "server")}
-              className="px-3 py-2.5 rounded-lg border border-gray-300 bg-white text-gray-900 text-sm focus:border-emerald-500 focus:outline-none"
+              className="px-3 py-2.5 rounded-lg border border-gray-300 bg-white text-gray-900 text-sm focus:border-[var(--gt-admin-sky)] focus:outline-none"
             >
               <option value="repo">Repo</option>
               <option value="server">Server</option>
@@ -177,13 +177,13 @@ export function WatchdogTab() {
                 let v = e.target.value;
                 // Auto-strip full GitHub/Gluecron URLs to owner/repo format
                 if (watchType === "repo") {
-                  const m = v.match(/(?:github\.com|gluecron\.com)\/([^/\s]+\/[^/\s?#]+)/);
+                  const m = v.match(/(?:github\.com|merjax\.com|gluecron\.com)\/([^/\s]+\/[^/\s?#]+)/);
                   if (m) v = m[1].replace(/\.git$/, "");
                 }
                 setWatchTarget(v);
               }}
               placeholder={watchType === "repo" ? "owner/repo or paste GitHub URL" : "https://example.com"}
-              className="px-4 py-2.5 rounded-lg border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 text-sm focus:border-emerald-500 focus:outline-none"
+              className="px-4 py-2.5 rounded-lg border border-gray-300 bg-white text-gray-900 placeholder:text-gray-400 text-sm focus:border-[var(--gt-admin-sky)] focus:outline-none"
             />
             <div className="flex items-center gap-2">
               <input
@@ -191,7 +191,7 @@ export function WatchdogTab() {
                 value={watchInterval}
                 onChange={(e) => setWatchInterval(Number(e.target.value))}
                 min={5} max={1440}
-                className="w-20 px-3 py-2.5 rounded-lg border border-gray-300 bg-white text-gray-900 text-sm focus:border-emerald-500 focus:outline-none text-center"
+                className="w-20 px-3 py-2.5 rounded-lg border border-gray-300 bg-white text-gray-900 text-sm focus:border-[var(--gt-admin-sky)] focus:outline-none text-center"
               />
               <span className="text-gray-500 text-xs whitespace-nowrap">min</span>
             </div>
@@ -200,7 +200,7 @@ export function WatchdogTab() {
                 type="checkbox"
                 checked={watchAutoFix}
                 onChange={(e) => setWatchAutoFix(e.target.checked)}
-                className="w-4 h-4 accent-emerald-500"
+                className="w-4 h-4 accent-[var(--gt-admin-blue-mark)]"
               />
               Auto-fix
             </label>
@@ -219,7 +219,7 @@ export function WatchdogTab() {
         <div className="rounded-xl bg-white border border-gray-200 shadow-sm overflow-hidden">
           <div className="flex items-center justify-between px-5 py-4 border-b border-gray-200">
             <span className="font-semibold text-gray-900 text-sm">Active Watches</span>
-            <button onClick={loadWatches} className="text-xs text-gray-400 hover:text-emerald-600 transition-colors">↻ Refresh</button>
+            <button onClick={loadWatches} className="text-xs text-gray-400 hover:text-[var(--gt-admin-white)] transition-colors">↻ Refresh</button>
           </div>
           {rowActionError && (
             <p role="alert" className="px-5 py-3 text-xs text-red-700 bg-red-50 border-b border-red-200">{rowActionError}</p>
@@ -255,7 +255,7 @@ export function WatchdogTab() {
                       <td className="px-4 py-3">
                         <span className={`px-2 py-0.5 rounded text-xs font-medium ${
                           !w.enabled ? "bg-gray-100 text-gray-400" :
-                          w.last_status === "healthy" ? "bg-emerald-100 text-emerald-700" :
+                          w.last_status === "healthy" ? "bg-[var(--gt-admin-sel)] text-[var(--gt-admin-sky)]" :
                           w.last_status === "degraded" ? "bg-amber-100 text-amber-700" :
                           w.last_status === "down" ? "bg-red-100 text-red-700" :
                           "bg-gray-100 text-gray-400"
@@ -265,7 +265,7 @@ export function WatchdogTab() {
                       </td>
                       <td className="px-4 py-3 text-gray-500">{w.last_issue_count ?? "—"}</td>
                       <td className="px-4 py-3">
-                        <span className={`text-xs font-medium ${w.auto_fix_enabled ? "text-emerald-600" : "text-gray-400"}`}>
+                        <span className={`text-xs font-medium ${w.auto_fix_enabled ? "text-[var(--gt-admin-sky)]" : "text-gray-400"}`}>
                           {w.auto_fix_enabled ? "✓ on" : "off"}
                         </span>
                       </td>
@@ -280,7 +280,7 @@ export function WatchdogTab() {
                               headers: { "Content-Type": "application/json" },
                               body: JSON.stringify({ enabled: !w.enabled }),
                             })}
-                            className="text-xs text-gray-400 hover:text-emerald-600 transition-colors"
+                            className="text-xs text-gray-400 hover:text-[var(--gt-admin-white)] transition-colors"
                           >
                             {w.enabled ? "Pause" : "Resume"}
                           </button>
@@ -321,14 +321,14 @@ export function WatchdogTab() {
           {tickOutcome && (
             <p
               role={tickOutcome.ok ? "status" : "alert"}
-              className={`text-xs mt-3 ${tickOutcome.ok ? "text-emerald-700" : "text-red-700"}`}
+              className={`text-xs mt-3 ${tickOutcome.ok ? "text-[var(--gt-admin-sky)]" : "text-red-700"}`}
             >
               {tickOutcome.text}
             </p>
           )}
           <p className="text-xs text-gray-400 mt-3">
-            In production a scheduler on Tallrig must hit <code className="font-mono text-emerald-700">/api/watches/tick</code> (GET or POST) every ~5 min with{" "}
-            <code className="font-mono text-emerald-700">Authorization: Bearer $CRON_SECRET</code>. This is <strong>not</strong> automatic —
+            In production a scheduler on Tallrig must hit <code className="font-mono text-[var(--gt-admin-sky)]">/api/watches/tick</code> (GET or POST) every ~5 min with{" "}
+            <code className="font-mono text-[var(--gt-admin-sky)]">Authorization: Bearer $CRON_SECRET</code>. This is <strong>not</strong> automatic —
             we left Vercel Cron behind, and if nothing is scheduled, watches never run at all.
           </p>
         </div>

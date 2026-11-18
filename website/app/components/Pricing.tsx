@@ -220,8 +220,8 @@ function TierCard({
     // Scan/continuous → reveal the repo input first, then check out.
     if (!expanded) { setExpanded(true); return; }
     const url = repo.trim();
-    if (!(url.includes("github.com") || url.includes("gluecron.com"))) {
-      setError("Enter a public GitHub or Gluecron repo URL.");
+    if (!(url.includes("github.com") || url.includes("merjax.com") || url.includes("gluecron.com"))) { // retired-ok: old host URLs still pasted
+      setError("Enter a public GitHub or Merjax repo URL.");
       return;
     }
     setBusy(true);

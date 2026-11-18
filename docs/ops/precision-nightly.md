@@ -1,6 +1,6 @@
 # Precision corpus — Nightly (`.gluecron/workflows/precision.yml`)
 
-The false-positive gate (docs/DOCTRINE.md §2), run on Gluecron every night at
+The false-positive gate (docs/DOCTRINE.md §2), run on Merjax (formerly Gluecron) every night at
 05:00 UTC (after the 04:00 e2e nightly) and on demand: the known-good and
 known-bad corpus, determinism, and the real-world precision corpus — 20
 pinned third-party repositories in `reliability-corpus/real-world.json`.
@@ -177,12 +177,12 @@ gets the FAIL.
 | `shards` | `1`–`4` | `3` | How many shard steps the real-world corpus is split across. Validated once in Runner facts; shard steps past it print `not used` and do nothing. |
 
 A scheduled run has no inputs: Runner facts defaults them (`job=all`,
-`shards=3`), the way Gluecron hands dispatch inputs to a step
+`shards=3`), the way Merjax hands dispatch inputs to a step
 (`INPUT_<NAME>`).
 
 ## The shard rule
 
-The job has one 55-minute budget. This repo's notes on Gluecron's caps
+The job has one 55-minute budget. This repo's notes on Merjax's caps
 disagree, and neither was re-verified for this page: `fleet-crawl.yml`
 (2026-10-18) cites a hard 30-minute step and 60-minute run cap
 (`workflow-runner.ts` `STEP_BUDGET_HARD_CAP_MS`, `STUCK_RUN_MS`);
@@ -217,7 +217,7 @@ as Collect, Upload, Restore and the Verdict. The checkout's time on the
 runner is not measured (on the shared checkout it is a fetch of an existing
 clone). The upload has no timeout of its own, so the step carries
 `timeout-minutes: 3`, inside the reserve; step-level `timeout-minutes` is
-honoured on Gluecron per `trainer-nightly.yml`'s reading
+honoured on Merjax per `trainer-nightly.yml`'s reading
 (`workflow-parser-ext.ts:658`), but whether it also bounds a built-in
 `uses:` step is **not verified** — the first run shows it.
 
@@ -296,7 +296,7 @@ equal to `real-world.json`, so a floor change is not finished until
 website/app/data/precision.json` has run on the merged tree. That run is
 serial and took more than 10 minutes on a 4-vCPU box (15 of 20 repos in 590 s),
 so a session whose commands are capped at 10 minutes cannot produce it; run
-it where the cap is 30 (the nightly's Gluecron step) or from a shell with
+it where the cap is 30 (the nightly's Merjax step) or from a shell with
 no cap, and commit the file as written.
 
 ## Evidence
@@ -325,7 +325,7 @@ both corpora and determinism: no tracked file changed. The
 
 ## Not checked when this page was written
 
-The workflow has never run on a Gluecron runner: this branch was built on a
+The workflow has never run on a Merjax runner: this branch was built on a
 container that cannot reach one. Open until the first dispatch: the
 runner's wall time per shard; which toolchains the runner has (and so how
 many `unit-tests:run` findings are environment there); whether the runner

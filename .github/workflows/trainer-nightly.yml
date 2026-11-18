@@ -36,12 +36,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout (full history for ingestion)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0   # we need the full git log
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
 
@@ -167,7 +167,7 @@ jobs:
           fi
 
       - name: Upload trainer artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: flywheel-trainer-${{ github.run_id }}
           path: .gatetest-train/
@@ -201,24 +201,21 @@ jobs:
           git fetch origin main
           git checkout -B "$BRANCH" origin/main
           if git fetch origin "$BRANCH" 2>/dev/null; then
-            # Carry forward reports from nights that have not been merged yet.
-            if git checkout FETCH_HEAD -- docs/trainer/ 2>/dev/null; then
-              echo "carried forward $(git diff --cached --name-only -- docs/trainer/ | wc -l) unmerged report file(s)"
-            else
-              echo "no docs/trainer/ on $BRANCH yet — nothing to carry forward"
-            fi
+            # Carry forward reports from nights that have not been merged yet;
+            # a dated report main already has is never rewritten (PR 7017).
+            bash scripts/ops/trainer-dated-reports.sh carry FETCH_HEAD docs/trainer/
           fi
 
           mkdir -p docs/trainer
           DATE=$(date -u +%Y-%m-%d)
-          cp .gatetest-train/report.md                   "docs/trainer/${DATE}-pattern-miner.md"
-          cp .gatetest-train/report.json                 "docs/trainer/${DATE}-pattern-miner.json"
+          bash scripts/ops/trainer-dated-reports.sh place .gatetest-train/report.md   "docs/trainer/${DATE}-pattern-miner.md"
+          bash scripts/ops/trainer-dated-reports.sh place .gatetest-train/report.json "docs/trainer/${DATE}-pattern-miner.json"
           # Optional reports: a trainer that did not run this night leaves no
           # file, which is information, not an error to swallow — say which.
           for name in recipe-promoter regression-test-generator adversarial-mutator recipe-auto-promoter cross-repo-promoter confidence-calibrator hacker-news; do
             for ext in md json; do
               if [ -f ".gatetest-train/$name.$ext" ]; then
-                cp ".gatetest-train/$name.$ext" "docs/trainer/${DATE}-$name.$ext"
+                bash scripts/ops/trainer-dated-reports.sh place ".gatetest-train/$name.$ext" "docs/trainer/${DATE}-$name.$ext"
               else
                 echo "no $name.$ext this run"
               fi

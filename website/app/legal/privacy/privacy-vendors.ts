@@ -19,5 +19,5 @@ export const OPENAI = vendor("OpenAI");
 export const STRIPE = vendor("Stripe");
 export const SENTRY = vendor("Sentry");
 export const GITHUB = vendor("GitHub");
-export const GLUECRON = vendor("Gluecron");
+export const GLUECRON = vendor("Merjax");
 export const RESEND = vendor("Resend");

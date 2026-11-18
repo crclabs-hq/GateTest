@@ -29,6 +29,7 @@
  */
 
 const { guardedFetch } = require('../core/guarded-fetch');
+const { readBoundedText } = require('../core/bounded-body');
 const BaseModule = require('./base-module');
 const { blockedReason, addNotChecked } = require('./wp-probe-judge');
 
@@ -208,9 +209,9 @@ class WpXmlrpcExposedModule extends BaseModule {
         body: opts.body,
         signal: ac.signal,
       }, { ...this._egress(), follow: false });
-      let body = '';
-      try { body = await res.text(); } catch { /* error-ok — body read failed — status and headers are still returned */ }
-      return { status: res.status, body: body.slice(0, 32 * 1024) };
+      // A body that cannot be read in full throws (bounded-body.js): the probe is then reported not checked, never judged on a partial page.
+      const body = await readBoundedText(res, { maxBytes: 32 * 1024, signal: ac.signal });
+      return { status: res.status, body };
     } finally {
       clearTimeout(timer);
     }

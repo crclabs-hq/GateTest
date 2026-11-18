@@ -220,7 +220,7 @@ describe('fetchRuns - paging, failure and the token', () => {
     let called = false;
     const r = await fetchRuns({ token: '', fetchImpl: async () => { called = true; return page([]); } });
     assert.equal(called, false);
-    assert.match(r.error, /GLUECRON_TOKEN is not set/);
+    assert.match(r.error, /MERJAX_TOKEN \(or GLUECRON_TOKEN\) is not set/);
     assert.deepEqual(r.runs, []);
   });
 
@@ -313,6 +313,24 @@ describe('verifyPage - a hand-typed number fails', () => {
     const nc = renderMarkdown(computeNumbers([], { now: NOW }), { ...meta, timings: undefined, notes: ['GLUECRON_TOKEN is not set'] });
     assert.deepEqual(verifyPage(nc), { ok: true });
     assert.equal(verifyPage(nc.replace('is not set', 'is set')).ok, false);
+  });
+});
+
+describe('.gluecron/workflows/ci-numbers.yml - the job token can read the runs list', () => {
+  // Gluecron's job token answers GET /actions/runs only with actions:read
+  // (merjax.com src/lib/workflow-token.ts, the `actions` allowlist rows). With
+  // `contents: read` alone every run read HTTP 403 on page 1 and published
+  // NOT CHECKED (repair issues #22344, #22821).
+  it('grants actions: read in its permissions block', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const yml = fs.readFileSync(path.join(__dirname, '..', '.gluecron', 'workflows', 'ci-numbers.yml'), 'utf8');
+    const lines = yml.split('\n');
+    const start = lines.findIndex((l) => l === 'permissions:');
+    assert.notEqual(start, -1, 'ci-numbers.yml has no top-level permissions: block');
+    const block = [];
+    for (let i = start + 1; i < lines.length && /^\s+\S/.test(lines[i]); i += 1) block.push(lines[i].trim());
+    assert.ok(block.includes('actions: read') || block.includes('actions: write'), `permissions block is [${block.join(', ')}]`);
   });
 });
 

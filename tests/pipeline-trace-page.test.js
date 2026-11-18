@@ -126,7 +126,9 @@ test("pipeline-trace page: uses the prescribed layer colour scheme (verdict badg
   assert.match(src, /bg-orange-100[^"']*text-orange-800/);
   assert.match(src, /bg-amber-100[^"']*text-amber-800/);
   assert.match(src, /bg-pink-100[^"']*text-pink-800/);
-  assert.match(src, /bg-emerald-100[^"']*text-emerald-800/);
+  // "synced" was emerald; the admin has no green (DESIGN.md), so passed / in sync is the blue tint with sky text.
+  assert.match(src, /bg-\[var\(--gt-admin-sel\)\][^"']*text-\[var\(--gt-admin-sky\)\]/);
+  assert.doesNotMatch(src, /emerald/);
 });
 
 test("pipeline-trace page: file under 600 lines", () => {

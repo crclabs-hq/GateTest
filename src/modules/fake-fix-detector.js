@@ -529,6 +529,9 @@ const PATTERN_RULES = [
 
 ];
 
+// Source a deleted feature's literal can still live in (the working-tree check of the test-integrity rules).
+const TREE_SOURCE_EXTENSIONS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.py', '.go', '.rs', '.vue', '.svelte', '.css', '.scss', '.html'];
+
 class FakeFixDetectorModule extends BaseModule {
   constructor() {
     super('fakeFixDetector', 'Fake Fix Detector — Catches symptom patching and skipped tests');
@@ -536,6 +539,8 @@ class FakeFixDetectorModule extends BaseModule {
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
+    this._treeRoot = projectRoot;
+    this._treeText = null;
     const moduleConfig = config.getModuleConfig
       ? config.getModuleConfig('fakeFixDetector')
       : {};
@@ -762,11 +767,46 @@ class FakeFixDetectorModule extends BaseModule {
    * findings, the diff lines whose weaker older finding they supersede, and
    * the older skip findings the same change makes blocking.
    */
+  /**
+   * Does any non-test source file in the working tree still contain `literal`? The test-integrity rules ask
+   * before they accept "its source was deleted" as the reason an assertion went. true / false, or null when
+   * the tree cannot be read (never a silent false: the rule then says it did not check). The walk is
+   * BaseModule._collectFiles with the diff narrowing and the path filter off, because the question is about
+   * the whole repository, not the files this change touched.
+   */
+  _treeHas(literal) {
+    if (!this._treeRoot) return null;
+    try {
+      if (!this._treeText) this._treeText = this._readTreeSources(this._treeRoot);
+      // A tree with no source in it is a tree this scan could not read (a hosted diff with no checkout), not an empty repository.
+      if (this._treeText.length === 0) return null;
+      return this._treeText.some((text) => text.includes(literal));
+    } catch {
+      return null;
+    }
+  }
+
+  _readTreeSources(root) {
+    const fs = require('fs');
+    const path = require('path');
+    const saved = [this._respectsIncremental, this._scanPathFilter];
+    this._respectsIncremental = false;
+    this._scanPathFilter = null;
+    try {
+      return this._collectFiles(root, TREE_SOURCE_EXTENSIONS)
+        .filter((f) => !this._isTestPath(path.relative(root, f).split(path.sep).join('/')))
+        .map((f) => fs.readFileSync(f, 'utf8'));
+    } finally {
+      [this._respectsIncremental, this._scanPathFilter] = saved;
+    }
+  }
+
   _judgeTestIntegrity(hunks) {
     const judged = hunks.filter((h) => !this._isDemoFile(h.file));
     const ctx = {
       isTestPath: (f) => this._isTestPath(f),
       isSourceFile: (f) => this._isSourceFile(f),
+      treeHas: (literal) => this._treeHas(literal),
       legacyCovers: (kind, diffLine) => kind === 'skip'
         && PATTERN_RULES.some((r) => TEST_DISABLING_RULES.has(r.id) && r.pattern.test(diffLine)),
     };

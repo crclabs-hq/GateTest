@@ -52,23 +52,28 @@ describe('website build never fetches a font over the network', () => {
     );
   });
 
-  it('website/app/layout.tsx loads the display font via next/font/local', () => {
+  it('website/app/layout.tsx loads the fonts via next/font/local', () => {
     const layout = fs.readFileSync(path.join(WEBSITE_DIR, 'app', 'layout.tsx'), 'utf8');
     assert.match(
       layout,
       /from ["']next\/font\/local["']/,
-      'layout.tsx should import next/font/local for the self-hosted display font'
+      'layout.tsx should import next/font/local for the self-hosted fonts'
     );
   });
 
-  it('the self-hosted Bricolage Grotesque font file and its README exist', () => {
+  it('the self-hosted Schibsted Grotesk and Geist Mono files, the OFL text and the README exist', () => {
     const fontsDir = path.join(WEBSITE_DIR, 'public', 'fonts');
     assert.ok(fs.existsSync(fontsDir), 'website/public/fonts is missing');
     const files = fs.readdirSync(fontsDir);
-    const woff2Files = files.filter((f) => f.endsWith('.woff2'));
+    for (const f of ['schibsted-grotesk-latin-400-600.woff2', 'geist-mono-latin.woff2']) {
+      assert.ok(files.includes(f), `website/public/fonts/${f} is missing`);
+      // A real WOFF2 starts with the magic bytes "wOF2".
+      const head = fs.readFileSync(path.join(fontsDir, f)).subarray(0, 4).toString('latin1');
+      assert.strictEqual(head, 'wOF2', `${f} is not a WOFF2 file`);
+    }
     assert.ok(
-      woff2Files.length > 0,
-      'website/public/fonts has no .woff2 font file — self-hosted fonts must be woff2'
+      files.includes('schibsted-grotesk-OFL.txt'),
+      'schibsted-grotesk-OFL.txt is missing: the licence text must ship beside the font'
     );
     assert.ok(
       files.includes('README.md'),
@@ -76,5 +81,38 @@ describe('website build never fetches a font over the network', () => {
     );
     const readme = fs.readFileSync(path.join(fontsDir, 'README.md'), 'utf8');
     assert.match(readme, /Open Font License|OFL/i, 'README.md must note the font license');
+    assert.match(readme, /Schibsted Grotesk/, 'README.md must document Schibsted Grotesk');
+  });
+
+  it('layout.tsx loads exactly those files as --font-sans, --font-display and --font-mono', () => {
+    const layout = fs.readFileSync(path.join(WEBSITE_DIR, 'app', 'layout.tsx'), 'utf8');
+    assert.match(layout, /schibsted-grotesk-latin-400-600\.woff2/);
+    assert.match(layout, /geist-mono-latin\.woff2/);
+    for (const v of ['--font-sans', '--font-display', '--font-mono']) {
+      assert.ok(layout.includes(`variable: "${v}"`), `layout.tsx does not expose ${v}`);
+    }
+  });
+
+  it('the retired display face is gone: no file, no reference, no heavy weight on Schibsted', () => {
+    const fontsDir = path.join(WEBSITE_DIR, 'public', 'fonts');
+    assert.ok(!fs.existsSync(path.join(fontsDir, 'bricolage-grotesque-latin-600-800.woff2')));
+    const layout = fs.readFileSync(path.join(WEBSITE_DIR, 'app', 'layout.tsx'), 'utf8');
+    assert.doesNotMatch(layout, /bricolage/i);
+    // DESIGN.md section 3: the text face is declared 400 to 600 only.
+    assert.match(layout, /weight: "400 600"/);
+  });
+
+  it('website/app/admin/layout.tsx loads the admin faces (Schibsted Grotesk, Geist Mono) via next/font/local, and the README documents every font file', () => {
+    const adminLayout = fs.readFileSync(path.join(WEBSITE_DIR, 'app', 'admin', 'layout.tsx'), 'utf8');
+    assert.match(adminLayout, /from ["']next\/font\/local["']/);
+    const fontsDir = path.join(WEBSITE_DIR, 'public', 'fonts');
+    for (const file of ['schibsted-grotesk-latin-400-600.woff2', 'geist-mono-latin.woff2']) {
+      assert.ok(fs.existsSync(path.join(fontsDir, file)), `${file} is not under website/public/fonts`);
+      assert.ok(adminLayout.includes(`public/fonts/${file}`), `admin/layout.tsx does not load ${file}`);
+    }
+    const readme = fs.readFileSync(path.join(fontsDir, 'README.md'), 'utf8');
+    const undocumented = fs.readdirSync(fontsDir).filter((f) => f.endsWith('.woff2') && !readme.includes(f));
+    assert.deepStrictEqual(undocumented, [], 'every self-hosted .woff2 must be named in public/fonts/README.md with its source and licence');
+    assert.match(readme, /Schibsted/, 'README.md must document Schibsted Grotesk');
   });
 });

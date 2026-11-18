@@ -3,29 +3,29 @@
  * (docs/onboarding-audit/05-synthesis.md §8, PR 1).
  *
  * Every onboarding journey runs in four projects: white-1440, black-1440,
- * white-390, black-390. "Black" is the OS asking for dark
- * (`colorScheme: "dark"`) AND the site's own explicit choice stamped as
- * `data-theme="dark"` by the pre-hydration script in app/layout.tsx; "white"
- * is the same pair for light. Both halves are set, so a page that styles
- * only one of the two theme paths in globals.css is caught either way.
+ * white-390, black-390. The public site is ONE dark theme (DESIGN.md
+ * section 2): "white" and "black" are the OS asking for light or dark, and
+ * the contract is that BOTH render the same dark page, never stamp
+ * `data-theme` on <html>, and carry no theme control. Running the matrix
+ * under a light OS preference is what proves the page does not follow it.
+ * The operator console is dark only too (no stored choice), so every path,
+ * /admin included, is held to the same one-dark-theme assertion.
  *
- * The design law these helpers measure: one structure in both themes (only
- * token values change), no horizontal scroll at any width, tap targets of
+ * The design law these helpers measure: one structure whatever the OS
+ * asks, no horizontal scroll at any width, tap targets of
  * at least 24 px (WCAG 2.5.8), and every page tested while paid plans are
  * paused, because that is what a visitor sees today.
  */
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
-import { THEME_STORAGE_KEY } from "../../app/components/ThemeToggle";
-import { ADMIN_THEME_STORAGE_KEY } from "../../app/admin/theme-script";
 import { SALES_PAUSED_MESSAGE } from "../../app/lib/sales-pause";
 
 export type Theme = "white" | "black";
 export type Width = 1440 | 390;
 export type ProjectName = `${Theme}-${Width}`;
 
-/** The two values each theme sets: the OS preference and the stored site choice. */
+/** The two values each project sets: the OS preference and the legacy stored-choice value (no key stores it any more). */
 export const THEMES: Record<Theme, { colorScheme: "light" | "dark"; dataTheme: "light" | "dark" }> = {
   white: { colorScheme: "light", dataTheme: "light" },
   black: { colorScheme: "dark", dataTheme: "dark" },
@@ -42,8 +42,8 @@ export const VIEWPORTS: Record<Width, { width: number; height: number }> = {
  */
 export const TAP_TARGET_MIN = { wcag: 24, mobile: 44 } as const;
 
-/** The site's two theme keys (customer pages and the admin shell). */
-const THEME_KEYS = [THEME_STORAGE_KEY, ADMIN_THEME_STORAGE_KEY];
+/** No stored theme key is left: the public site and the admin are both one dark theme (DESIGN.md section 2). */
+const THEME_KEYS: readonly string[] = [];
 
 export const PROJECT_NAMES: readonly ProjectName[] = ["white-1440", "black-1440", "white-390", "black-390"];
 
@@ -54,7 +54,7 @@ export function projectOf(testInfo: TestInfo): { theme: Theme; width: Width } {
   return { theme: m[1] as Theme, width: Number(m[2]) as Width };
 }
 
-/** `storageState` for a project: the stored theme choice, so the first paint is already themed. */
+/** `storageState` for a project: no theme is stored (none exists), so it carries no keys. */
 export function themeStorageState(baseURL: string, theme: Theme) {
   const value = THEMES[theme].dataTheme;
   return {
@@ -64,11 +64,30 @@ export function themeStorageState(baseURL: string, theme: Theme) {
 }
 
 /**
- * Open `pathname` in `theme` the way a returning visitor would: the stored
- * choice is written, the OS preference emulated, and the page reloaded so
- * the pre-hydration script stamps `data-theme` before first paint. Fails if
- * the stamp did not land, so a broken theme bootstrap cannot pass as "white",
- * and if the page answered an error status.
+ * The public single-theme contract, asserted on the loaded page: <html> has
+ * no `data-theme`, the page declares `color-scheme: dark` whatever the OS
+ * asked, and the body paints a dark ground (luminance under 0.1). A page
+ * that followed a light OS preference, or a leftover theme stamp, fails here.
+ */
+export async function expectOneDarkTheme(page: Page, where: string): Promise<void> {
+  await expect(page.locator("html"), `${where}: <html> carries a data-theme`).not.toHaveAttribute("data-theme", /./);
+  const probe = await page.evaluate(() => {
+    const cs = getComputedStyle(document.documentElement);
+    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+    ctx.fillStyle = getComputedStyle(document.body).backgroundColor;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+    const lin = (v: number) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+    return { scheme: cs.colorScheme, luminance: 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b) };
+  });
+  expect(probe.scheme, `${where}: color-scheme`).toBe("dark");
+  expect(probe.luminance, `${where}: body ground luminance ${probe.luminance.toFixed(3)} is not dark`).toBeLessThan(0.1);
+}
+
+/**
+ * Open `pathname` the way a returning visitor would, with the OS preference
+ * the project names. Public pages must come up as the one dark theme either
+ * way (expectOneDarkTheme), /admin included. Fails on an error status.
  */
 export async function gotoInTheme(page: Page, pathname: string, theme: Theme): Promise<void> {
   const { colorScheme, dataTheme } = THEMES[theme];
@@ -80,7 +99,7 @@ export async function gotoInTheme(page: Page, pathname: string, theme: Theme): P
   const res = await page.reload();
   expect(res?.status() ?? 0, `${pathname} answered HTTP ${res?.status()}`).toBeLessThan(400);
   await settle(page);
-  await expect(page.locator("html")).toHaveAttribute("data-theme", dataTheme);
+  await expectOneDarkTheme(page, `${pathname} under a ${colorScheme} OS`);
 }
 
 /**

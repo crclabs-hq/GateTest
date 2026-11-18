@@ -2,8 +2,8 @@
 
 import { usePathname } from "next/navigation";
 import Link from "next/link";
-import type { ReactNode } from "react";
-import { ThemeToggle } from "./ThemeToggle";
+import { useState, type ReactNode } from "react";
+import { requestAdminSignOut } from "./sign-out";
 import { BuildStatusBar } from "./BuildStatusBar";
 import { isConsolePath } from "./(console)/_ui/lib/routes";
 
@@ -35,14 +35,6 @@ function isCurrent(pathname: string | null, href: string): boolean {
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
-async function signOut() {
-  try {
-    await fetch("/api/admin/auth", { method: "DELETE", credentials: "same-origin" });
-  } finally {
-    window.location.href = "/admin";
-  }
-}
-
 export function AdminShell({
   adminLogin,
   consoleOwnsRoutes = false,
@@ -54,6 +46,22 @@ export function AdminShell({
   children: ReactNode;
 }) {
   const pathname = usePathname();
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+
+  // Navigate only when the server confirmed; otherwise say so and stay put.
+  async function signOut() {
+    setSigningOut(true);
+    setSignOutError(null);
+    const result = await requestAdminSignOut((url, init) => fetch(url, init));
+    if (result.ok) {
+      window.location.href = "/admin";
+      return;
+    }
+    setSignOutError(result.error);
+    setSigningOut(false);
+  }
+
   if (consoleOwnsRoutes && isConsolePath(pathname)) return <>{children}</>;
 
   return (
@@ -79,16 +87,20 @@ export function AdminShell({
           <span>
             Signed in as <strong className="font-medium">{adminLogin}</strong>
           </span>
-          <button type="button" className="gt-admin-signout" onClick={signOut}>
-            Sign out
+          <button type="button" className="gt-admin-signout" onClick={signOut} disabled={signingOut}>
+            {signingOut ? "Signing out..." : "Sign out"}
           </button>
+          {signOutError && (
+            <p role="alert" style={{ color: "var(--gt-admin-ink-1)", fontWeight: 600, margin: 0 }}>
+              {signOutError}
+            </p>
+          )}
         </div>
       </aside>
 
       <div className="gt-admin-main">
         <header className="gt-admin-topbar">
           <BuildStatusBar />
-          <ThemeToggle />
         </header>
         <main className="gt-admin-content">
           <div className="gt-admin-page">{children}</div>

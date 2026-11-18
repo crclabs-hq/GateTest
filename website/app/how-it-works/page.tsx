@@ -54,7 +54,7 @@ const DATA_FLOW = [
   { label: "Database", value: "Postgres on Neon. Holds scan_queue, audit log, fix-recipe store, customer sessions." },
   { label: "Payments", value: "Stripe upfront-charge. Scan tiers are one-time payments at checkout — no auto-renew. Continuous ($49/mo) and MCP ($29/mo) are monthly subscriptions, cancel anytime." },
   { label: "AI layer", value: "AI-powered fix and review engine — deeper analysis on the paid fix tiers (Scan + Fix, Forensic), a lighter pass on the free and high-volume paths. Our key for managed scans; your key for the fix workflow in your own repo." },
-  { label: "Git host",  value: "Dual-host: GitHub App webhook and Gluecron Signal Bus. HostBridge abstraction means new hosts plug in without rewiring." },
+  { label: "Git host",  value: "Dual-host: GitHub App webhook and Merjax Signal Bus. HostBridge abstraction means new hosts plug in without rewiring." },
   { label: "Browser",   value: "A real headless Chromium, driven by the engine for the chaos, explorer, and runtime-error modules; Firefox and WebKit join for cross-browser diffs." },
 ];
 

@@ -2,7 +2,8 @@
  * Admin authentication endpoint.
  *
  *   POST /api/admin/auth   → { password } → 200 + Set-Cookie  | 401 | 429
- *   DELETE /api/admin/auth → revokes THIS session and clears its cookie (logout)
+ *   DELETE /api/admin/auth → revokes THIS session and clears its cookie (logout);
+ *     also clears an allow-listed customer session, which /admin accepts too
  *
  * Password is compared in constant time against the `GATETEST_ADMIN_PASSWORD`
  * environment variable. On success we record a session in admin_sessions and
@@ -29,6 +30,7 @@ import {
   buildAdminSessionCookieHeader,
   buildAdminSessionClearCookieHeader,
   revokeCurrentAdminSession,
+  customerAdminClearCookieHeader,
 } from "@/app/lib/admin-session";
 import { clientIp, clientKey } from "@lib/client-ip";
 import {
@@ -146,9 +148,16 @@ export async function DELETE(req: NextRequest) {
   // Revoke first, clear the cookie either way: a cookie we cannot revoke
   // (store down) is still removed from this browser, and `revoked` says which.
   const revoked = await revokeCurrentAdminSession(req.cookies);
-  const response = NextResponse.json({ ok: true, revoked });
+  // /admin also admits a customer session whose verified e-mail is on the
+  // allow-list, so signing out of the admin ends that identity too (else the
+  // reload finds the owner still signed in). A customer session that is not
+  // an admin identity is someone's ordinary sign-in and is left alone.
+  const customerClear = customerAdminClearCookieHeader(req.cookies);
+  const customerSessionCleared = customerClear !== null;
+  const response = NextResponse.json({ ok: true, revoked, customerSessionCleared });
   response.headers.append("Set-Cookie", buildAdminSessionClearCookieHeader());
   response.headers.append("Set-Cookie", buildAdminClearCookieHeader());
   response.headers.append("Set-Cookie", buildFreshClearCookieHeader());
+  if (customerClear) response.headers.append("Set-Cookie", customerClear);
   return response;
 }

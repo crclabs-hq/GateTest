@@ -94,7 +94,7 @@ export default async function AdminMedicPage() {
                 {view.rows.map((r) => (
                   <tr key={r.caseId} className="border-t border-gray-100 align-top">
                     <td className="px-2 py-1 font-mono">{r.caseId}</td>
-                    <td className={`px-2 py-1 font-mono ${r.status === "pass" ? "text-emerald-700" : "font-semibold"}`}>{r.status === "not_checked" ? "not checked" : r.status}</td>
+                    <td className={`px-2 py-1 font-mono ${r.status === "pass" ? "text-[var(--gt-admin-sky)]" : "font-semibold"}`}>{r.status === "not_checked" ? "not checked" : r.status}</td>
                     <td className="px-2 py-1 whitespace-nowrap">{formatAge(r.checkedAgeMs)} ago</td>
                     <td className="px-2 py-1 whitespace-nowrap">{r.redAgeMs == null ? "—" : formatAge(r.redAgeMs)}</td>
                     <td className="px-2 py-1">{r.lastAction ? `${r.lastAction.actionId} · ${r.lastAction.status} · ${formatAge(r.lastAction.ageMs)} ago` : "none recorded"}</td>

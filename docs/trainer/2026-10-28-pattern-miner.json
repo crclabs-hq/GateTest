@@ -1,0 +1,240 @@
+{
+  "generatedAt": "2026-10-28T03:03:08.628Z",
+  "inputs": {
+    "sessionFixCount": 439,
+    "fixAttemptCount": 6483,
+    "mcpEventCount": 510
+  },
+  "notChecked": [
+    {
+      "input": "fix-attempts",
+      "reason": "/home/bun/.gatetest/telemetry/fix-attempts.jsonl holds 13908 record(s) under test-fixture rule keys (totally-novel-rule 6832, rule-A 1220, novel-rule-x 1220, no-such-rule 1220, test-rule-key 1220, rare-rule 488, rule-B 488, rule-a 244, rule-b 244, rule-c 244, src-sensitive-file.js 244, old-rule 244): the test suite wrote into this store. Those are excluded below, but the same test runs also wrote records under real-looking keys that cannot be told apart, so the rule-key and layer figures are not production data"
+    }
+  ],
+  "fixtureRecordsExcluded": {
+    "count": 13908,
+    "keys": {
+      "rule-a": 244,
+      "rule-b": 244,
+      "rule-c": 244,
+      "src-sensitive-file.js": 244,
+      "rare-rule": 488,
+      "rule-A": 1220,
+      "rule-B": 488,
+      "old-rule": 244,
+      "totally-novel-rule": 6832,
+      "novel-rule-x": 1220,
+      "no-such-rule": 1220,
+      "test-rule-key": 1220
+    }
+  },
+  "topModulesByFixCount": [
+    {
+      "module": "support",
+      "count": 47
+    },
+    {
+      "module": "security",
+      "count": 19
+    },
+    {
+      "module": "admin",
+      "count": 13
+    },
+    {
+      "module": "perf:event-cleanup",
+      "count": 13
+    },
+    {
+      "module": "website",
+      "count": 10
+    },
+    {
+      "module": "deploy",
+      "count": 9
+    },
+    {
+      "module": "engine",
+      "count": 8
+    },
+    {
+      "module": "secrets",
+      "count": 7
+    },
+    {
+      "module": "medic",
+      "count": 7
+    },
+    {
+      "module": "quality:console",
+      "count": 7
+    }
+  ],
+  "topRuleKeysByAttempts": [
+    {
+      "ruleKey": "js-reject-unauthorized",
+      "attempts": 1220
+    },
+    {
+      "ruleKey": "missing-header",
+      "attempts": 1220
+    },
+    {
+      "ruleKey": "(unspecified)",
+      "attempts": 976
+    },
+    {
+      "ruleKey": "py-float-cast",
+      "attempts": 976
+    },
+    {
+      "ruleKey": "logic:throws — parse throws",
+      "attempts": 627
+    },
+    {
+      "ruleKey": "add() returns the wrong value",
+      "attempts": 488
+    },
+    {
+      "ruleKey": "unitTests:unit-tests:run — failing test \"clamp\" — Expected values to be strictly equal:\n\n1 !== 5",
+      "attempts": 488
+    },
+    {
+      "ruleKey": "logic:arith — add() returns the wrong value",
+      "attempts": 244
+    },
+    {
+      "ruleKey": "empty-catch",
+      "attempts": 244
+    }
+  ],
+  "recurringSubjects": [
+    {
+      "pattern": "fix(website): changelog page casts the gener",
+      "hits": 4,
+      "sampleShas": [
+        "c2d74c86440893b4ff25bd7a83ef1b9e24a5f81b",
+        "dccca5b4dac31a48fbc1f7c6fb28522293c35987",
+        "ed467cca174c3592544091fcd693799660d9a7b1",
+        "8cb7b5b02537128ba697668dcd0474f28f5aa07b"
+      ]
+    },
+    {
+      "pattern": "fix(cli): one pre-scan line honours both",
+      "hits": 3,
+      "sampleShas": [
+        "2978aa435247184520eb4e46c8b292995bede2ac",
+        "6af34faa8209013d2d5e70f9b89d6ee74c06acbc",
+        "8540f2801e8628cc41ccb5cfaaeca67d57817d10"
+      ]
+    },
+    {
+      "pattern": "fix(gitignore): env contract files stay in sco",
+      "hits": 3,
+      "sampleShas": [
+        "d47e3f842494cbc0c364dc5c00598d21b3444b55",
+        "f7d4237934df563191222dd5e1fbf25e74483fb0",
+        "c46e89a723ad5b07f1d0a3315e089aa9e958975e"
+      ]
+    }
+  ],
+  "underTestedModules": [],
+  "layerStats": {
+    "layers": {
+      "ast": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "rule": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "recipe": {
+        "attempts": 0,
+        "successes": 0
+      },
+      "claude": {
+        "attempts": 6483,
+        "successes": 5019
+      },
+      "null": {
+        "attempts": 0,
+        "successes": 0
+      }
+    },
+    "total": 6483,
+    "claudeShare": 1,
+    "deterministicShare": 0
+  },
+  "mcpUsage": {
+    "totalCalls": 510,
+    "tools": [
+      {
+        "tool": "scan_local",
+        "calls": 340,
+        "successRate": 1,
+        "avgLatencyMs": 85,
+        "gatedDenials": 0
+      },
+      {
+        "tool": "run_module",
+        "calls": 170,
+        "successRate": 1,
+        "avgLatencyMs": 2,
+        "gatedDenials": 0
+      }
+    ],
+    "neverCalled": [
+      "scan_url",
+      "check_health",
+      "list_modules",
+      "get_badge"
+    ],
+    "highFailTools": []
+  },
+  "recommendations": [
+    {
+      "kind": "investigate-module",
+      "module": "support",
+      "reason": "47 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "investigate-module",
+      "module": "security",
+      "reason": "19 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "investigate-module",
+      "module": "admin",
+      "reason": "13 session-fixes recorded — high-touch module, candidate for refactor or rule split"
+    },
+    {
+      "kind": "candidate-recipe",
+      "pattern": "fix(website): changelog page casts the gener",
+      "hits": 4,
+      "reason": "4 commits with this signature — convert to deterministic recipe"
+    },
+    {
+      "kind": "candidate-recipe",
+      "pattern": "fix(cli): one pre-scan line honours both",
+      "hits": 3,
+      "reason": "3 commits with this signature — convert to deterministic recipe"
+    },
+    {
+      "kind": "candidate-recipe",
+      "pattern": "fix(gitignore): env contract files stay in sco",
+      "hits": 3,
+      "reason": "3 commits with this signature — convert to deterministic recipe"
+    },
+    {
+      "kind": "mcp-never-called",
+      "tools": [
+        "scan_url",
+        "check_health",
+        "list_modules",
+        "get_badge"
+      ],
+      "reason": "Free MCP tools never invoked: scan_url, check_health, list_modules, get_badge — improve discoverability (prompts endpoint, description, /mcp page)"
+    }
+  ]
+}

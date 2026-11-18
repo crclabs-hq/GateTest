@@ -21,7 +21,7 @@ const GITHUB_HOSTS = new Set(['github.com', 'www.github.com']);
 // Repository URLs on git hosts the free scan cannot read yet. Their home
 // pages are still websites and go to /web like any other.
 const OTHER_GIT_HOSTS = new Set([
-  'gitlab.com', 'www.gitlab.com', 'bitbucket.org', 'www.bitbucket.org', 'gluecron.com', 'www.gluecron.com',
+  'gitlab.com', 'www.gitlab.com', 'bitbucket.org', 'www.bitbucket.org', 'merjax.com', 'www.merjax.com', 'gluecron.com', 'www.gluecron.com',
 ]);
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const REPO = /^[A-Za-z0-9._-]{1,100}$/;

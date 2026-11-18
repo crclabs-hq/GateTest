@@ -46,8 +46,18 @@ const FILENAME_VALUE_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:bat|cmd|sh|bash|zsh|
 // `.` separates too: a dotted storage-key name (`context.secrets.store(
 // "<ext>.pat", token)`, Gluecron editor-extensions/vscode) names the slot a
 // credential lives in. `pat` is a personal access token.
-const LABEL_VALUE_RE = /^[_-]?[a-z]+(?:[_.-][a-z]+){1,3}[_-]?$/;
-const LABEL_CREDENTIAL_WORD_RE = /(?:^|[_.-])(?:password|passwd|secret|token|key|credential|auth|pat)(?:[_.-]|$)/;
+// Two to six words. Four was too few: `wrong_password:
+// "delete-step-up-wrong-password"` (merjax.com #8755, an error-code map) is
+// five lower-case words and blocked as a secret while the four-word
+// "step-up-wrong-password" beside it passed. A label still needs a credential
+// word as a whole segment, and isCredentialShaped still overrides it.
+const LABEL_VALUE_RE = /^[_-]?[a-z]+(?:[_.-][a-z]+){1,5}[_-]?$/;
+// A template-default segment (`here`, `your`, `changeme`, ...) means the value is a
+// template default someone is meant to overwrite; shipped as runtime config it
+// IS the credential: `cookieSecret: "session_cookie_secret_key_here"` (OWASP
+// NodeGoat config/env/all.js). It is not a label that merely names a slot.
+const LABEL_PLACEHOLDER_WORD_RE = /(?:^|[_.-])(?:here|your|yours|changeme|change|replace|replaceme|insert|fixme|todo|example|sample|dummy|placeholder|xxx+)(?:[_.-]|$)/;
+const LABEL_CREDENTIAL_WORD_RE =/(?:^|[_.-])(?:password|passwd|secret|token|key|credential|auth|pat)(?:[_.-]|$)/;
 const CREDENTIAL_SHAPE_MIN_LENGTH = 16;
 const CREDENTIAL_SHAPE_MIN_ENTROPY = 3.5;
 
@@ -241,7 +251,8 @@ function valueNamesSomething(value) {
   if (isCredentialShaped(value)) return false;
   if (FILENAME_VALUE_RE.test(value)) return true;
   if (SENTINEL_VALUE_RE.test(value) || NEGATIVE_PROBE_RE.test(value)) return true;
-  return LABEL_VALUE_RE.test(value) && LABEL_CREDENTIAL_WORD_RE.test(value);
+  return LABEL_VALUE_RE.test(value) && LABEL_CREDENTIAL_WORD_RE.test(value)
+    && !LABEL_PLACEHOLDER_WORD_RE.test(value);
 }
 
 // Short letters-only words that ARE what people use as passwords. A token or

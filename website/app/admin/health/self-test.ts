@@ -74,8 +74,8 @@ export const FIXES: Readonly<Record<string, Partial<Record<CheckStatus, string>>
     warn: "Create the missing tables with POST /api/db/init (admin session required), then run the self-test again.",
   },
   "git-host": {
-    fail: "Check GLUECRON_API_TOKEN (and GLUECRON_BASE_URL when not the default) at /admin/secrets; the token needs API scope.",
-    warn: "Set GLUECRON_API_TOKEN at /admin/secrets so private Gluecron repos can be scanned.",
+    fail: "Check MERJAX_API_TOKEN (and MERJAX_BASE_URL when not the default; the GLUECRON_ names still work) at /admin/secrets; the token needs API scope.",
+    warn: "Set MERJAX_API_TOKEN at /admin/secrets so private Merjax repos can be scanned.",
   },
   payments: {
     fail: "Check STRIPE_SECRET_KEY at /admin/secrets — test keys start sk_test_, live keys sk_live_.",

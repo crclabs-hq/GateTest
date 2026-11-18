@@ -64,7 +64,7 @@ const SECTIONS_1: LegalSection[] = [
     body: [
       { p: "Every hosted scan follows the same path. Nothing is skipped and nothing is added for particular customers." },
       { list: [
-        "**Fetch.** The engine downloads an archive of the commit to be scanned from your git host, using the installation token (GitHub) or the token you issued (Gluecron).",
+        "**Fetch.** The engine downloads an archive of the commit to be scanned from your git host, using the installation token (GitHub) or the token you issued (Merjax).",
         `**Memoise.** The archive is held in memory for at most ${F.REPO_SNAPSHOT_SECONDS} seconds so that a burst of events for the same commit does not fetch it repeatedly.`,
         "**Unpack.** The archive is extracted into a temporary workspace on the scanning server, private to that scan.",
         "**Scan.** The deterministic modules read the workspace. On AI tiers, the files under review are sent to the AI provider (see [AI provider security](#ai-provider-security)).",
@@ -109,8 +109,8 @@ const SECTIONS_1: LegalSection[] = [
       { p: githubAppIdentitySentence() },
       { h3: "Sign-in" },
       { p: oauthScopesSentence() },
-      { h3: "Gluecron" },
-      { p: "Gluecron repositories are connected through a push contract: Gluecron sends push events to our endpoint authenticated with a shared secret (bearer token or HMAC signature), and the engine fetches the commit with a token you issue for scanning. We hold no standing credential to your Gluecron account beyond that token." },
+      { h3: "Merjax" },
+      { p: "Merjax repositories are connected through a push contract: Merjax sends push events to our endpoint authenticated with a shared secret (bearer token or HMAC signature), and the engine fetches the commit with a token you issue for scanning. We hold no standing credential to your Merjax account beyond that token." },
     ],
   },
   {
@@ -137,7 +137,7 @@ const SECTIONS_1: LegalSection[] = [
     heading: "Webhooks and integrity",
     body: [
       { list: [
-        "**Fail-closed verification.** Every inbound webhook — Stripe, GitHub and Gluecron — is verified before anything else happens. A missing, malformed or invalid signature or bearer token is rejected, and the comparison is constant-time so timing cannot leak the secret.",
+        "**Fail-closed verification.** Every inbound webhook — Stripe, GitHub and Merjax — is verified before anything else happens. A missing, malformed or invalid signature or bearer token is rejected, and the comparison is constant-time so timing cannot leak the secret.",
         "**Placeholder detection.** Configuration is checked for placeholder secrets. An integration whose secret is still a placeholder is treated as unconfigured, not as trusted.",
         "**Cron secret.** Scheduled endpoints require a dedicated secret; nothing on a timer can be triggered anonymously.",
         "**Parameterised SQL.** All database access uses parameterised queries.",

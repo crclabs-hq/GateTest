@@ -1,0 +1,49 @@
+{
+  "generatedAt": "2026-11-15T04:16:29.730Z",
+  "windowHours": 24,
+  "notChecked": [],
+  "summary": {
+    "totalUniqueHits": 1,
+    "searchHitsDiscarded": 0,
+    "gatetestMentions": 0,
+    "competitorMentions": {
+      "Snyk": 0,
+      "SonarQube": 0,
+      "Semgrep": 1,
+      "CodeQL": 0,
+      "DeepSource": 0,
+      "Codacy": 0,
+      "Veracode": 0,
+      "Checkmarx": 0
+    },
+    "painPointsFound": 0
+  },
+  "gatetestMentions": [],
+  "competitorMentions": {
+    "Snyk": [],
+    "SonarQube": [],
+    "Semgrep": [
+      {
+        "objectId": "50497513",
+        "author": "jdefr89",
+        "type": "story",
+        "title": "Show HN: SrcWranglr v0.13 – A C/C++ Graphical Code Explorer for Vuln. Research",
+        "text": "SrcWranglr my open-source, Rust-powered C/C++ source-code exploration and security analysis toolkit. I had originally developed this in Python as a prototype for a couple years… That’s until you Rustaceans got in my damn year…If you ever used SourceTrail or Understand, this is my idea of how it should have been done. It helps visualize complex codebases C/C++ it combines interactive call graphs, cross-references, semantic code search, reachability analysis, and inter-procedural value tracing.Security-focused features include vulnerability discovery, attack-surface analysis, automated fuzz harness generation, and integration with external static analyzers. My favorite feature is the ability to generate semgrep rules for the specific code base.Powered by tree-sitter, SrcWranglr can analyze codebases without requiring a successful build or compilation database.Using this tool and my AAVR (Agentic Augmented Vuln Research) methodology I found several vulnerabilities in projects I won’t name as I just disclose to maintainers, in just a couple of hours.https://github.com/jdefrancesco/SrcWranglr",
+        "url": "https://github.com/jdefrancesco/SrcWranglr",
+        "points": 3,
+        "numComments": 0,
+        "storyId": 50497513,
+        "createdAt": "2026-11-14T14:55:16Z",
+        "createdAtUnix": 1794668116,
+        "intent": "neutral"
+      }
+    ],
+    "CodeQL": [],
+    "DeepSource": [],
+    "Codacy": [],
+    "Veracode": [],
+    "Checkmarx": []
+  },
+  "painPoints": [],
+  "actionItems": []
+}

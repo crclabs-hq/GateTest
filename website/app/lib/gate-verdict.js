@@ -171,15 +171,48 @@ function readStatusOf(scanResult) {
 }
 
 /** The one sentence for a scan whose file reads were refused. Says partial / not checked, never passed. */
-function readVerdictSentence(scanResult) {
+function readVerdictSentence(scanResult, opts = {}) {
   const rc = readCoverageOf(scanResult);
   if (!rc) return null;
+  // The first run's unreadable files were all the deadline's: the worker has
+  // re-queued the job once, so the sentence says so (the "Partial:" prefix and
+  // "could not be read from the git host" are matched by the host: keep them).
+  const retry = opts.retrying ? ' · retrying the unread files' : '';
   const codes = Object.entries(rc.statuses).map(([k, n]) => `${/^\d+$/.test(k) ? 'HTTP ' : ''}${k} x${n}`).join(', ');
   const why = codes ? ` (${codes})` : '';
   if (readStatusOf(scanResult) === 'NOT_CHECKED') {
-    return `${GATE_SHAPES.NOT_CHECKED} Not checked: none of ${rc.intended} files could be read from the git host${why} — nothing was inspected, this is not a pass.`;
+    return `${GATE_SHAPES.NOT_CHECKED} Not checked: none of ${rc.intended} files could be read from the git host${why} — nothing was inspected, this is not a pass${retry}.`;
   }
-  return `${GATE_SHAPES.PARTIAL} Partial: ${rc.unread} of ${rc.intended} files could not be read from the git host${why} — findings cover only the files that were read, this is not a pass.`;
+  return `${GATE_SHAPES.PARTIAL} Partial: ${rc.unread} of ${rc.intended} files could not be read from the git host${why} — findings cover only the files that were read, this is not a pass${retry}.`;
+}
+
+/**
+ * Is every unreadable file of this scan the deadline's (transient: a re-read can
+ * succeed)? False for no read gap, and for any other status (404, too large, ...),
+ * which a re-read would answer identically. The one definition the worker retries by.
+ */
+function isDeadlineReadPartial(scanResult) {
+  const rc = readCoverageOf(scanResult);
+  if (!rc) return false;
+  const keys = Object.keys(rc.statuses);
+  return keys.length > 0 && keys.every((k) => k === 'deadline');
+}
+
+/**
+ * The structured read-partial facts the git host matches on instead of text:
+ * `{cause, unread, attempted, retrying}`, or null when no file read was refused.
+ * `cause` is 'deadline' when every gap was the deadline's, else the most common
+ * other read status.
+ */
+function readPartialOf(scanResult, opts = {}) {
+  const rc = readCoverageOf(scanResult);
+  if (!rc) return null;
+  let cause = 'deadline';
+  if (!isDeadlineReadPartial(scanResult)) {
+    const others = Object.entries(rc.statuses).filter(([k]) => k !== 'deadline').sort((a, b) => b[1] - a[1]);
+    cause = others.length ? others[0][0] : 'unknown';
+  }
+  return { cause, unread: rc.unread, attempted: rc.intended, retrying: Boolean(opts.retrying) };
 }
 
 /**
@@ -756,7 +789,9 @@ function treeCoverageOf(scanResult) {
   const read = typeof scanResult.filesAnalysed === 'number' ? scanResult.filesAnalysed : null;
   const total = typeof scanResult.filesInRepo === 'number' ? scanResult.filesInRepo : null;
   const counts = read !== null && total !== null ? `${read} of ${total} files read` : 'only part of the repository was read';
-  return { truncated: true, filesAnalysed: read, filesInRepo: total, sentence: `${counts} — a verdict on those files; checks that a file, entry or route is missing were not made` };
+  const reason = typeof scanResult.coverageReason === 'string' && scanResult.coverageReason ? scanResult.coverageReason : null;
+  const why = reason ? ` (the whole-repository archive was not used: ${reason.slice(0, 200)})` : '';
+  return { truncated: true, filesAnalysed: read, filesInRepo: total, reason, sentence: `${counts}${why} — a verdict on those files; checks that a file, entry or route is missing were not made` };
 }
 
 /**
@@ -778,7 +813,7 @@ function treeCoverageOf(scanResult) {
  *   reason: string,
  * }}
  */
-function computeGateVerdict(scanResult, mode = 'advisory') {
+function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   const enforced = ENFORCING_MODES.has(mode);
   const base = {
     enforced,
@@ -806,7 +841,10 @@ function computeGateVerdict(scanResult, mode = 'advisory') {
   // push or a re-run reads again. Files beyond the maxBlobReads cap are NOT here:
   // they were never intended reads (`coverageTruncated`, declared separately).
   if (readStatusOf(scanResult)) {
-    return { ...base, state: 'error', reason: readVerdictSentence(scanResult), partial: readStatusOf(scanResult), cut: budgetCutOf(scanResult) };
+    // While the worker's single read-retry is pending the verdict is `pending`
+    // (not checked yet), never a terminal `error`: the retry's own run decides.
+    const retrying = Boolean(opts && opts.readRetrying) && isDeadlineReadPartial(scanResult);
+    return { ...base, state: retrying ? 'pending' : 'error', reason: readVerdictSentence(scanResult, { retrying }), partial: readStatusOf(scanResult), cut: budgetCutOf(scanResult), readPartial: readPartialOf(scanResult, { retrying }) };
   }
 
   const counts = countBlocking(scanResult);
@@ -893,4 +931,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, treeCoverageOf, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, treeCoverageOf, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };

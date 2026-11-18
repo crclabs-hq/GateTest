@@ -12,6 +12,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
+import { merjaxEnv } from "@/app/lib/git-host-config";
 import { resolveBaseBranchSha } from "@/app/lib/gluecron-client";
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -30,8 +31,8 @@ export const runtime = "nodejs";
 
 async function resolveHead(entry: { repo: string }): Promise<{ sha: string | null; ref?: string; reason?: string }> {
   const [owner, repo] = entry.repo.split("/");
-  const token = process.env.GLUECRON_API_TOKEN || "";
-  if (!token) return { sha: null, reason: "GLUECRON_API_TOKEN is not set" };
+  const token = merjaxEnv("API_TOKEN") || "";
+  if (!token) return { sha: null, reason: "MERJAX_API_TOKEN (or GLUECRON_API_TOKEN) is not set" };
   const head = await resolveBaseBranchSha(owner, repo, "", token);
   return head.sha
     ? { sha: head.sha, ref: `refs/heads/${head.defaultBranch}` }

@@ -29,11 +29,14 @@
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const shutdown = require('./scan-shutdown');
 const { MAX_ATTEMPTS, isTerminalScanResult, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
 const { recordCompletedScan, hostDomainOf, repoUrlFor } = require('./scan-history-store');
+const { isDeadlineReadPartial } = require('./gate-verdict');
+const { eventIdArgOf } = require('./gluecron-callback');
 const { withPaidRun } = require('./server-spend-guard');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
@@ -411,6 +414,46 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
 }
 
 /**
+ * The single read-retry (see the call site). Returns the tick result when the
+ * job was re-queued (the interim `pending` callback is sent), or null to carry
+ * on down the normal path: not a deadline-only partial, already retried, no
+ * attempts left, a store without the call, or the re-queue write refused/threw.
+ * Never throws.
+ */
+async function tryReadRetry({ job, scanResult, sql, queueStore, sendCallback, repository, reclaimed }) {
+  if (!isDeadlineReadPartial(scanResult)) return null;
+  if ((parseJobMetadata(job) || {}).readRetry) return null;
+  if (job.attempts >= MAX_ATTEMPTS) return null;
+  if (!queueStore || typeof queueStore.requeueForReadRetry !== 'function') return null;
+  let outcome;
+  try {
+    outcome = await queueStore.requeueForReadRetry(job.id, 'deadline', sql, { claim: claimOf(job) });
+  } catch (err) { // error-ok — fall back to the terminal verdict below: a lost re-queue must never hide the result
+    console.error('[scan-worker] requeueForReadRetry failed:', err && err.message ? err.message : err);
+    return null;
+  }
+  if (!outcome || outcome.retried !== true) return null;
+  try {
+    if (sendCallback) {
+      await callWithRetry(() => sendCallback({
+        repository,
+        sha: job.sha,
+        ref: job.ref,
+        pullRequestNumber: job.pull_request_number,
+        host: job.host || 'gluecron',
+        repoVisibility: jobRepoVisibility(job),
+        ...eventIdArgOf(job),
+        scanResult,
+        readRetrying: true,
+      }));
+    }
+  } catch (err) { // error-ok — the retry run posts the verdict; a lost interim status is logged
+    console.error('[scan-worker] read-retry pending callback failed after retries:', err && err.message ? err.message : err);
+  }
+  return { ok: true, jobId: job.id, readRetry: true, requeued: true, reclaimed };
+}
+
+/**
  * Run a claimed job's scan while keeping its capacity slot alive (GT-3.13).
  *
  * Every SLOT_HEARTBEAT_SECONDS the slot is refreshed (queueStore.heartbeatSlot,
@@ -454,9 +497,11 @@ async function withSlotHeartbeat({ job, sql, queueStore, run, timers }) {
   };
   const timer = t.setInterval(beat, SLOT_HEARTBEAT_SECONDS * 1000);
   if (timer && typeof timer.unref === 'function') timer.unref();
+  const forget = shutdown.track(job.id, claimOf(job)); // a SIGTERM hands this job back (scan-shutdown.js)
   try {
     return await run();
   } finally {
+    forget();
     t.clearInterval(timer);
   }
 }
@@ -539,6 +584,7 @@ async function notifyReclaimDeadLetters({ rows, sendCallback }) {
         ref: row.ref,
         pullRequestNumber: row.pull_request_number,
         host,
+        ...eventIdArgOf(row),
         scanResult: workerLostScanResult(row.last_error),
       }));
       out.sent += 1;
@@ -603,6 +649,9 @@ async function runWorkerTick({
   if (!queueStore || !runScan) {
     return { ok: false, error: 'queueStore and runScan are required' };
   }
+
+  // Shutting down (SIGTERM): claim nothing new; running scans are handed back.
+  if (shutdown.isStopping()) return { ok: true, idle: true, stopping: true, claimed: false };
 
   // Reclaim first so an orphaned row can be re-picked immediately. Rows whose
   // worker was lost MAX_ATTEMPTS times come back dead-lettered instead of
@@ -819,6 +868,15 @@ async function claimAndRunNextJob({
     }
   }
 
+  // A deadline-partial read (transient: the git host timed out) is re-queued
+  // ONCE, the host sees `pending` meanwhile, and the retry's own run posts the
+  // real verdict. The bound is durable in the row's metadata (`readRetry`); a
+  // second partial, or any non-deadline unreadable status, completes as before.
+  if (!scanFailed) {
+    const retry = await tryReadRetry({ job, scanResult, sql, queueStore, sendCallback, repository, reclaimed });
+    if (retry) return retry;
+  }
+
   if (!scanFailed) {
     try {
       // A stale run (row reclaimed and re-claimed while this scan ran) records
@@ -913,6 +971,7 @@ async function claimAndRunNextJob({
           pullRequestNumber: job.pull_request_number,
           host: job.host || 'gluecron',
           repoVisibility: jobRepoVisibility(job),
+          ...eventIdArgOf(job),
           scanResult,
         }));
       }
@@ -970,6 +1029,7 @@ async function claimAndRunNextJob({
           pullRequestNumber: job.pull_request_number,
           host: job.host || 'gluecron',
           repoVisibility: jobRepoVisibility(job),
+          ...eventIdArgOf(job),
           scanResult,
         }));
       }
