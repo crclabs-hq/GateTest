@@ -166,7 +166,15 @@ const DOT_LENGTH_RHS_RE = /^\s*[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.length\s
 
 function isGenericMoneyName(identifier) {
   const parts = String(identifier || '').split('.');
-  return GENERIC_MONEY_NAMES.has(parts[parts.length - 1].toLowerCase());
+  const generic = (p) => GENERIC_MONEY_NAMES.has(p.toLowerCase().replace(/s$/, ''));
+  if (generic(parts[parts.length - 1])) return true;
+  // sazvy #9003: `totals.sent` — the leaf carries no money word, so the money
+  // meaning sits in the parent segment(s). Generic only when EVERY segment
+  // that matches a money word is itself generic (`totals.price` stays specific).
+  const camel = (p) => p.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[\s_-]+/);
+  const moneySegs = parts.filter((p) => camel(p).some((w) => MONEY_NAME_RE.test(w)));
+  return moneySegs.length > 0 && !camel(parts[parts.length - 1]).some((w) => MONEY_NAME_RE.test(w))
+    && moneySegs.every(generic);
 }
 
 function isTrivialIncrementRhs(rhs) {
@@ -184,10 +192,13 @@ function isTrivialIncrementRhs(rhs) {
 function hasCorroboratingMoneyIdentifier(line, exclude) {
   const excludeParts = String(exclude || '').toLowerCase().split('.');
   const excludeLast = excludeParts[excludeParts.length - 1];
+  // sazvy #9003: when the leaf carries no money word (`totals.sent`) the money
+  // word is a parent segment, which must not corroborate itself either.
+  const selfParts = MONEY_NAME_RE.test(excludeLast) ? [excludeLast] : excludeParts;
   const idRe = /[A-Za-z_$][\w$]*/g;
   let m;
   while ((m = idRe.exec(line)) !== null) {
-    if (m[0].toLowerCase() === excludeLast) continue;
+    if (selfParts.includes(m[0].toLowerCase())) continue;
     if (MONEY_NAME_RE.test(m[0])) return true;
   }
   return false;
