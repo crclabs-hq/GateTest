@@ -1,0 +1,197 @@
+/* ===================================================================== */
+/* THE HOME PAGE, upper half: hero, scan, marquee, proof, run, answers.  */
+/* DESIGN.md (glossy finish) and the approved draft of 2026-11-16. Every */
+/* colour is a token from tokens.css, or a colour-mix of one: no literal */
+/* lives here (tests/no-hardcoded-color-literals). home-lower.css holds  */
+/* the rest. Amber appears only inside elements marked data-finding.     */
+/* ===================================================================== */
+
+.hm {
+  /* The marks. Shape carries the meaning; the gloss only finishes it. */
+  --hm-orb: radial-gradient(circle at 32% 28%, color-mix(in srgb, var(--sky) 45%, white) 0, var(--blue-mark) 48%, color-mix(in srgb, var(--blue) 60%, black) 100%);
+  --hm-orb-glow: 0 0 12px color-mix(in srgb, var(--blue-mark) 90%, transparent);
+  --hm-found: linear-gradient(160deg, color-mix(in srgb, var(--found-hot) 70%, white) 0, var(--found) 55%, color-mix(in srgb, var(--found) 78%, black) 100%);
+  --hm-found-glow: 0 0 12px color-mix(in srgb, var(--found) 85%, transparent), inset 0 1px 0 color-mix(in srgb, white 60%, transparent);
+  --hm-scrim: var(--ground-deep);
+  --hm-rule: linear-gradient(90deg, transparent, var(--line-2) 30%, color-mix(in srgb, var(--sky) 45%, transparent) 50%, var(--line-2) 70%, transparent);
+  --hm-header: 84px; /* the sticky glass header: 18px + 66px */
+  color: var(--ink);
+}
+.hm a:focus-visible,
+.hm button:focus-visible,
+.hm input:focus-visible { outline: 3px solid var(--sky); outline-offset: 3px; }
+
+.hm-in { width: 100%; max-width: 1560px; margin: 0 auto; padding-left: clamp(16px, 5vw, 72px); padding-right: clamp(16px, 5vw, 72px); }
+.hm-section { position: relative; padding: clamp(72px, 9vw, 150px) 0; border-top: 1px solid transparent; border-image: var(--hm-rule) 1; }
+
+/* ── type ──────────────────────────────────────────────────────────── */
+.hm-h2, .hm-states h3, .hm-card h3 a, .hm-fam b {
+  background: var(--g-text);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  padding-bottom: 0.06em;
+}
+.hm-h2 { margin: 0; font-size: clamp(32px, 4vw, 60px); line-height: 1.05; letter-spacing: -0.03em; font-weight: 600; max-width: 14ch; text-wrap: balance; }
+.hm-lede { margin: 24px 0 0; font-size: clamp(19px, 1.6vw, 24px); line-height: 1.45; color: var(--ink-2); max-width: 30em; }
+.hm-note { margin: 22px 0 0; font-size: 14.5px; line-height: 1.5; color: var(--ink-2); max-width: 46em; }
+.hm-note a { display: inline-flex; align-items: center; min-height: 28px; color: var(--sky); text-decoration: underline; text-underline-offset: 3px; }
+
+/* ── marks ─────────────────────────────────────────────────────────── */
+.hm-orb, .hm-found-mark, .hm-ring { display: inline-block; flex: none; width: 10px; height: 10px; }
+.hm-orb { border-radius: 50%; background: var(--hm-orb); box-shadow: var(--hm-orb-glow); }
+.hm-found-mark { border-radius: 2px; background: var(--hm-found); box-shadow: var(--hm-found-glow); }
+.hm-ring { border-radius: 50%; border: 2px solid var(--ink-2); box-shadow: 0 0 8px color-mix(in srgb, var(--ink-2) 45%, transparent); }
+
+/* ── the glass plate (DESIGN.md section 4) ─────────────────────────── */
+.hm-plate {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--g-fill);
+  border: var(--g-line);
+  box-shadow: var(--g-shadow);
+  backdrop-filter: var(--g-blur);
+  -webkit-backdrop-filter: var(--g-blur);
+  --muted: var(--ink-2);
+  --v2-muted: var(--ink-2);
+}
+.hm-plate::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--g-sheen); pointer-events: none; }
+
+/* ── buttons: the sheen and lacquer come from gloss.css ────────────── */
+.hm-btn { display: inline-flex; align-items: center; justify-content: center; height: 56px; padding: 0 30px; font-size: 18px; white-space: nowrap; }
+
+/* ── hero ──────────────────────────────────────────────────────────── */
+.hm-hero {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  min-height: 540px;
+  aspect-ratio: 16 / 9;
+  max-height: min(920px, calc(100svh - var(--hm-header)));
+  background: var(--ground-deep);
+}
+.hm-hero-art, .hm-hero-scrim { position: absolute; inset: 0; }
+.hm-hero-img, .hm-film { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 100%; }
+.hm-film[hidden] { display: none; }
+.hm-hero-scrim {
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--hm-scrim) 78%, transparent) 0, color-mix(in srgb, var(--hm-scrim) 35%, transparent) 40%, transparent 62%),
+    linear-gradient(0deg, var(--ground) 0, transparent 14%),
+    /* the text band: keeps the sentence and the chips at 4.5:1 over the cubes' reflections */
+    linear-gradient(0deg, color-mix(in srgb, var(--hm-scrim) 82%, transparent) 0, transparent 34%);
+}
+.hm-hero-in { position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column; padding-bottom: clamp(20px, 3vw, 40px); }
+.hm-hero h1 {
+  margin: clamp(24px, 4vw, 64px) 0 0;
+  max-width: 5em; /* stacked: "Nothing" / "ships" / "unchecked." at any width */
+  font-size: clamp(40px, 5.6vw, 92px);
+  line-height: 1;
+  letter-spacing: -0.035em;
+  font-weight: 600;
+  filter: drop-shadow(0 6px 30px color-mix(in srgb, var(--ground-deep) 70%, transparent));
+}
+.hm-hero-b { margin-top: auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 580px); gap: clamp(24px, 4vw, 56px); align-items: end; padding-top: 24px; }
+.hm-hero-l p { margin: 0 0 22px; max-width: 30em; font-size: clamp(17px, 1.5vw, 22px); line-height: 1.45; color: var(--ink); text-shadow: 0 2px 20px color-mix(in srgb, var(--ground-deep) 90%, transparent); }
+@media (min-width: 1700px) {
+  .hm-hero { max-width: 1636px; margin-inline: auto; background: transparent; }
+  .hm-hero-art, .hm-hero-scrim { -webkit-mask-image: linear-gradient(90deg, transparent, black 12%, black 88%, transparent); mask-image: linear-gradient(90deg, transparent, black 12%, black 88%, transparent); }
+}
+
+/* the scan form: a glass field and the one lacquered-white primary */
+.hm-scanform { margin: 0; }
+.hm-field {
+  display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 24px; border-radius: 999px;
+  background: var(--lacquer-glass); border: var(--g-line);
+  box-shadow: inset 0 2px 6px color-mix(in srgb, black 50%, transparent), 0 1px 0 color-mix(in srgb, white 12%, transparent);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+}
+.hm-field:focus-within { border-color: var(--sky); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue-mark) 40%, transparent); }
+.hm-field-input { flex: 1; min-width: 0; min-height: 44px; border: 0; background: transparent; color: var(--ink); font: 400 15px var(--font-mono); }
+.hm-field-input::placeholder { color: var(--ink-2); }
+.hm-field-input:focus-visible { outline: none; }
+.hm-scan-go { flex: none; height: 52px; padding: 0 30px; font-size: 18px; }
+.hm-scan-msg { margin: 8px 0 0 24px; min-height: 20px; font-size: 14px; color: var(--ink); }
+.hm-scan-status { margin-top: 4px; }
+.hm-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 2px 0 0 4px; font-size: 14px; color: var(--ink-2); text-shadow: 0 1px 12px color-mix(in srgb, var(--ground-deep) 90%, transparent); }
+.hm-chip { height: auto; min-height: 32px; padding: 4px 14px; font-size: 13px; display: inline-flex; align-items: center; }
+
+/* the two other ways in, under the picture */
+.hm-after { padding-top: 20px; padding-bottom: 8px; }
+.hm-install { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+.hm-install-btn { min-height: 44px; padding: 0 20px; display: inline-flex; align-items: center; height: auto; }
+.hm-install-cmd { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
+.hm-install-cmd code { min-width: 0; max-width: 100%; overflow-wrap: anywhere; padding: 10px 14px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--panel); color: var(--ink); font-size: 14px; }
+
+/* ── held at the gate ──────────────────────────────────────────────── */
+.hm-scan { position: relative; overflow: hidden; background: var(--ground-deep); padding: clamp(72px, 9vw, 140px) 0; }
+.hm-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 0; }
+.hm-bg-scan { object-position: 0% 50%; }
+.hm-scan-scrim {
+  position: absolute; inset: 0;
+  background:
+    linear-gradient(90deg, transparent 30%, color-mix(in srgb, var(--hm-scrim) 70%, transparent) 54%, color-mix(in srgb, var(--hm-scrim) 90%, transparent) 100%),
+    linear-gradient(0deg, var(--ground) 0, transparent 14%),
+    linear-gradient(180deg, var(--ground) 0, transparent 14%);
+}
+.hm-scan > .hm-in { position: relative; }
+.hm-scan-t { margin-left: auto; width: min(100%, 640px); }
+.hm-tally { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: clamp(24px, 3vw, 40px) 0 0; border-top: 1px solid var(--line-2); }
+.hm-tally > div { padding: 16px 16px 0 0; }
+.hm-tally > div + div { padding-left: 16px; border-left: 1px solid var(--line); }
+.hm-tally dt { font-size: 13.5px; line-height: 1.3; color: var(--ink-2); }
+.hm-tally dd { margin: 6px 0 0; font-size: clamp(30px, 3.2vw, 46px); font-weight: 600; letter-spacing: -0.03em; line-height: 1; background: var(--g-text); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; color: transparent; padding-bottom: 0.06em; }
+.hm-tally dd.hm-hot { background: none; -webkit-text-fill-color: var(--found-hot); color: var(--found-hot); text-shadow: 0 0 28px color-mix(in srgb, var(--found) 60%, transparent); }
+.hm-findings { list-style: none; margin: clamp(24px, 3vw, 36px) 0 0; padding: 6px 0; border-radius: 20px; }
+.hm-findings li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; align-items: start; padding: 14px 22px; }
+.hm-findings li + li { border-top: 1px solid var(--line); }
+.hm-findings .hm-found-mark { margin-top: 8px; }
+.hm-findings b { display: block; font-weight: 600; font-size: 16.5px; line-height: 1.35; }
+.hm-findings b code { font-size: 0.88em; }
+.hm-findings code { font: 13.5px var(--font-mono); color: var(--ink-2); overflow-wrap: anywhere; }
+
+/* ── marquee of the check names ────────────────────────────────────── */
+.hm-mq { overflow: hidden; padding: clamp(28px, 3.2vw, 52px) 0; -webkit-mask-image: linear-gradient(90deg, transparent, black 12%, black 88%, transparent); mask-image: linear-gradient(90deg, transparent, black 12%, black 88%, transparent); }
+.hm-mq-row { display: flex; width: max-content; animation: hm-mq 150s linear infinite; }
+.hm-mq-rev { animation-direction: reverse; animation-duration: 170s; margin-top: clamp(6px, 1vw, 14px); }
+.hm-mq:hover .hm-mq-row { animation-play-state: paused; }
+.hm-mq-track { display: flex; flex: none; list-style: none; margin: 0; padding: 0; }
+.hm-mq-track li { flex: none; display: flex; align-items: center; padding: 0 clamp(14px, 1.6vw, 28px); font-size: clamp(20px, 2.1vw, 32px); font-weight: 500; letter-spacing: -0.02em; line-height: 1.15; white-space: nowrap; color: var(--ink); }
+.hm-mq-track li::after { content: ""; width: 0.26em; height: 0.26em; margin-left: clamp(28px, 3.2vw, 56px); border-radius: 50%; background: var(--hm-orb); box-shadow: var(--hm-orb-glow); }
+.hm-mq-rev .hm-mq-track li { color: var(--sky); }
+@keyframes hm-mq { to { transform: translateX(-50%); } }
+
+/* ── proof, run ────────────────────────────────────────────────────── */
+.hm-proof { background: radial-gradient(900px 520px at 88% 30%, color-mix(in srgb, var(--blue-mark) 24%, transparent) 0, transparent 62%); }
+.hm-run { background: radial-gradient(900px 520px at 85% 0%, color-mix(in srgb, var(--blue-mark) 34%, transparent) 0, transparent 65%); }
+.hm-two { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: clamp(32px, 6vw, 96px); align-items: start; }
+.hm-code { margin: 0; border-radius: 24px; font: 15px/1.9 var(--font-mono); color: var(--ink); }
+.hm-code-h { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 16px 24px; border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink); }
+.hm-code-h a { color: var(--sky); text-decoration: underline; text-underline-offset: 3px; }
+.hm-code pre, .hm-term pre { margin: 0; overflow-x: auto; }
+.hm-code pre { padding: 20px 0; }
+.hm-l { display: block; padding: 0 24px; white-space: pre; }
+.hm-l i { display: inline-block; width: 2.4em; color: var(--ink-2); font-style: normal; }
+.hm-code .hm-l[data-finding] { background: linear-gradient(90deg, color-mix(in srgb, var(--found) 30%, transparent), color-mix(in srgb, var(--found) 8%, transparent)); box-shadow: inset 4px 0 0 var(--found), 0 0 30px color-mix(in srgb, var(--found) 25%, transparent); color: var(--ink); }
+.hm-k { color: var(--sky); }
+.hm-find { padding: 20px 24px 24px; border-top: 1px solid var(--line); font: 16.5px/1.5 var(--font-sans); color: var(--ink); }
+.hm-find b { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font: 500 14px var(--font-mono); color: var(--found-ink); }
+.hm-term { position: relative; border-radius: 24px; padding: 28px; font: clamp(14px, 1.25vw, 18px)/2 var(--font-mono); color: var(--ink); }
+.hm-term .hm-l { padding: 0; }
+.hm-term b { color: var(--sky); font-weight: 400; }
+.hm-copy { position: absolute; top: 18px; right: 18px; z-index: 2; min-height: 36px; padding: 8px 18px; border: 0; border-radius: 999px; background: linear-gradient(180deg, white, color-mix(in srgb, var(--sky) 40%, white)); color: var(--on-lacquer); font: 600 14px var(--font-sans); cursor: pointer; box-shadow: inset 0 1px 0 white, 0 8px 20px -8px color-mix(in srgb, var(--blue-mark) 80%, transparent); }
+.hm-out { display: flex; align-items: center; gap: 10px; margin: 18px 0 0; font: 15px var(--font-mono); color: var(--found-hot); }
+
+/* ── three answers ─────────────────────────────────────────────────── */
+.hm-three { background: radial-gradient(900px 520px at 10% 10%, color-mix(in srgb, var(--blue-mark) 20%, transparent) 0, transparent 62%); }
+.hm-states { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(12px, 1.4vw, 20px); margin-top: clamp(40px, 5vw, 72px); }
+.hm-states .hm-plate { padding: 30px clamp(20px, 2.2vw, 34px) 32px; border-radius: 24px; }
+.hm-states h3 { display: flex; align-items: center; gap: 16px; margin: 0; font-size: clamp(24px, 2.4vw, 36px); line-height: 1; letter-spacing: -0.025em; font-weight: 600; }
+.hm-states h3 .hm-orb { width: 0.42em; height: 0.42em; box-shadow: 0 0 18px color-mix(in srgb, var(--blue-mark) 90%, transparent); }
+.hm-states h3 .hm-found-mark { width: 0.42em; height: 0.42em; }
+.hm-states h3 .hm-ring { width: 0.42em; height: 0.42em; border-width: 0.07em; }
+.hm-states .hm-h3-found { background: var(--g-text-found); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; color: transparent; padding-bottom: 0.06em; }
+.hm-states h3 i { -webkit-text-fill-color: initial; }
+.hm-states p { margin: 16px 0 0; max-width: 24em; font-size: 18px; color: var(--ink-2); }
+.hm-states code { display: block; margin-top: 18px; font: 14.5px var(--font-mono); color: var(--sky); overflow-wrap: anywhere; }
