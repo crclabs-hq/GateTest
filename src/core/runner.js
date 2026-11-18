@@ -374,7 +374,10 @@ class TestResult {
     // finding of a rule that has not earned blocking, or labels it as
     // blocking under grace. Every reader below sees the resulting severity.
     if (!passed && _ruleStanding) {
-      const stamp = _ruleStanding.standingFor(_ruleIdentity({ name, file: details.file || details.filePath }), this.module);
+      // The defect class (finding-registry's taxonomy, same input as `finding.class`) lets a
+      // protected family's floor follow what the finding IS, whichever module emitted it.
+      const cls = require('./finding-registry').classify(`${typeof details.classMessage === 'string' ? details.classMessage : (details.message || '')} ${name || ''}`);
+      const stamp = _ruleStanding.standingFor(_ruleIdentity({ name, file: details.file || details.filePath }), this.module, { cls });
       if (stamp) {
         check.standing = stamp;
         _ruleStanding.applyStanding(check, { enforce: this._enforceStanding, now: this._standingNow });

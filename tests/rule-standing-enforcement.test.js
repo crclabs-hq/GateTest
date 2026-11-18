@@ -22,6 +22,8 @@ const { TestResult } = require(path.join(ROOT, 'src', 'core', 'runner.js'));
 const { normalizeFindings } = require(path.join(ROOT, 'src', 'core', 'finding-registry.js'));
 const { buildProvenance } = require(path.join(ROOT, 'src', 'core', 'report-provenance.js'));
 const { renderStandingLines } = require(path.join(ROOT, 'lib', 'pr-comment.js'));
+const trust = require(path.join(ROOT, 'src', 'core', 'trust-context.js'));
+const { DEFAULT_CONFIG } = require(path.join(ROOT, 'src', 'core', 'config.js'));
 
 afterEach(() => standing._resetCache());
 
@@ -115,6 +117,54 @@ describe('protected families keep their floor', () => {
   it('control: an unprotected rule with the same evidence is not checked', () => {
     const rules = [{ ruleId: 'lint:aws-key', module: 'lint', tp: 10, fp: 30, controlPairs: 1 }];
     assert.equal(scan({ rule: 'lint:aws-key', rules }).check.severity, 'info');
+  });
+});
+
+describe('protected floors follow what the finding is, not only the module name', () => {
+  // The evidence is poor (bound < 0.5, enough findings): an unprotected rule is not checked.
+  const poorRule = (ruleId, module) => ({ ruleId, module, tp: 10, fp: 30, controlPairs: 1 });
+  const floored = [
+    ['security:secret', 'security'],
+    ['security:sql-injection', 'security'],
+    ['security:weak-password-hash', 'security'],
+    ['dataIntegrity:sql-injection', 'dataIntegrity'],
+    ['codeQuality:path-traversal', 'codeQuality'],
+    ['dependencies:typosquat', 'codeQuality'],
+  ];
+  for (const [rule, module] of floored) {
+    it(`${rule} (module ${module}) stays at least a warning, never not checked`, () => {
+      const out = scan({ rule, module, rules: [poorRule(rule, module)], now: AFTER_GRACE_END });
+      assert.equal(out.check.standing.state, 'warning', rule);
+      assert.equal(out.check.severity, 'warning');
+      assert.equal(out.blocking, 0);
+    });
+  }
+  it('the defect class floors a finding whose rule id says nothing (class secret, from the message)', () => {
+    standing._useLedger(ledgerWith([poorRule('lint:odd-rule', 'lint')]));
+    const r = new TestResult('lint', { blockThreshold: 0.7, enforceStanding: true, now: AFTER_GRACE_END });
+    r.addCheck('lint:odd-rule', false, { severity: 'error', file: 'a.js', message: 'hardcoded API key found', confidence: 0.95 });
+    assert.equal(r.checks[0].standing.state, 'warning');
+  });
+  it('control: errorSwallow:catch-noop, same evidence, goes to not checked', () => {
+    const out = scan({ rule: 'errorSwallow:catch-noop', module: 'errorSwallow', rules: [poorRule('errorSwallow:catch-noop', 'errorSwallow')], now: AFTER_GRACE_END });
+    assert.equal(out.check.standing.state, 'unproven');
+    assert.equal(out.check.severity, 'info');
+  });
+});
+
+describe('untrusted config cannot move enforcement, in either direction', () => {
+  for (const value of [true, false]) {
+    it(`a committed gate.enforceStanding: ${value} is withheld, named, and the default applies`, () => {
+      const { config, withheld } = trust.effectiveConfig({ gate: { enforceStanding: value } }, DEFAULT_CONFIG, { untrusted: true });
+      assert.notEqual(config.gate.enforceStanding, value);
+      assert.equal(config.gate.enforceStanding, DEFAULT_CONFIG.gate.enforceStanding);
+      assert.ok(withheld.some((w) => w.key === 'gate.enforceStanding' && w.id === 'configGate'));
+    });
+  }
+  it('control: a trusted run keeps the committed value and withholds nothing', () => {
+    const { config, withheld } = trust.effectiveConfig({ gate: { enforceStanding: false } }, DEFAULT_CONFIG, { untrusted: false });
+    assert.equal(config.gate.enforceStanding, false);
+    assert.deepEqual(withheld, []);
   });
 });
 

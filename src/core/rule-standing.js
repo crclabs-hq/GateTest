@@ -60,6 +60,35 @@ const PLAUSIBLE_RULE_ID = /^[A-Za-z][A-Za-z0-9:_.-]*$/;
 
 const DEFAULT_LEDGER_PATH = path.join(__dirname, '..', '..', 'website', 'app', 'data', 'rule-standing.json');
 
+// A finding is in a protected family by WHAT IT IS, whichever module emits it
+// (`security:secret`, `dataIntegrity:sql-injection` ...), not only by module name:
+// its defect class (finding-registry.js CLASS_PATTERNS, the one taxonomy) or a
+// token of its rule id. The module-name list above is the fallback.
+const FAMILY_CLASSES = Object.freeze({
+  secret: 'secrets',
+  sqli: 'injection', 'shell-exec': 'injection', eval: 'injection', innerhtml: 'injection',
+});
+const FAMILY_RULE_TOKENS = Object.freeze({
+  secrets: ['secret', 'secrets', 'credential', 'credentials', 'password', 'passwords', 'apikey', 'token'],
+  injection: ['injection', 'sqli', 'sql', 'xss', 'traversal', 'ssrf', 'prototype', 'pollution', 'rce', 'eval'],
+  'supply-chain': ['supply', 'dependency', 'dependencies', 'sbom', 'typosquat', 'lockfile'],
+});
+
+/** Lower-cased word tokens of a rule id, split on non-alphanumerics and camelCase. */
+function ruleTokens(ruleId) {
+  return String(ruleId || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+/** The protected family of a finding: its defect class, then its rule id tokens, then its module. */
+function protectedFamilyFor({ module, rule, cls }) {
+  if (cls && FAMILY_CLASSES[cls]) return FAMILY_CLASSES[cls];
+  const tokens = ruleTokens(rule);
+  for (const [family, words] of Object.entries(FAMILY_RULE_TOKENS)) {
+    if (tokens.some((t) => words.includes(t))) return family;
+  }
+  return protectedFamily(module);
+}
+
 /** The grace end date (YYYY-MM-DD, UTC): GRACE_START plus GRACE_DAYS. */
 function graceEnd() {
   const d = new Date(`${GRACE_START}T00:00:00Z`);
@@ -126,7 +155,7 @@ function computeStanding(input) {
     standing = standing === 'proven' ? 'warning' : 'unproven';
     notes.push('stepped down one standing by field-measured demotion');
   }
-  const family = protectedFamily(module);
+  const family = protectedFamilyFor({ module, rule: input.rule, cls: input.cls });
   if (family && standing === 'unproven') {
     standing = 'warning';
     notes.push(`protected family "${family}": never below warning`);
@@ -326,14 +355,14 @@ function standingFor(ruleId, module, opts = {}) {
     ? { status: 'ok', byRule: new Map(opts.ledger.rules.map((r) => [r.ruleId, r])), memo: new Map() }
     : loadLedger(opts.ledgerPath);
   if (loaded.status !== 'ok' || !ruleId) return null;
-  const key = `${module || ''}\u0000${ruleId}`;
+  const key = `${module || ''}\u0000${ruleId}\u0000${opts.cls || ''}`;
   let stamp = loaded.memo.get(key);
   if (!stamp) {
     const e = loaded.byRule.get(ruleId) || {};
     // Recomputed from the ledger's evidence with the module the finding came
     // from, so a protected family's floor holds even for a rule the ledger
     // learned from a control-pair marker alone (module unknown there).
-    const c = computeStanding({ rule: ruleId, module: e.module || module, tp: e.tp, fp: e.fp, controlPairs: e.controlPairs, demoted: e.demoted });
+    const c = computeStanding({ rule: ruleId, module: e.module || module, tp: e.tp, fp: e.fp, controlPairs: e.controlPairs, demoted: e.demoted, cls: opts.cls });
     stamp = Object.freeze({ state: c.standing, n: c.n, fp: c.fp, bound: c.lowerBound, controlPair: c.controlPair, reason: c.reason });
     loaded.memo.set(key, stamp);
   }
@@ -362,7 +391,7 @@ function provenanceLine(opts = {}) {
 
 module.exports = {
   Z, MIN_JUDGED, PROVEN_BOUND, WARNING_BOUND, GRACE_START, GRACE_DAYS, STANDINGS,
-  graceEnd, graceActive, hasEnoughEvidence, standingDecision, applyStanding, enforcementOn, PROTECTED_FAMILIES, DEFAULT_LEDGER_PATH,
+  FAMILY_CLASSES, FAMILY_RULE_TOKENS, protectedFamilyFor, graceEnd, graceActive, hasEnoughEvidence, standingDecision, applyStanding, enforcementOn, PROTECTED_FAMILIES, DEFAULT_LEDGER_PATH,
   wilsonLowerBound, computeStanding, buildLedger, countStandings, protectedFamily, explain,
   loadLedger, standingFor, provenanceLine, _resetCache, _useLedger,
 };
