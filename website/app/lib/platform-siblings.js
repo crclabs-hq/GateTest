@@ -31,6 +31,7 @@
 // closes over an origin resolved once at module load, which cannot be
 // exercised in a test and cannot follow an env change after boot.
 const { resolveSiteUrl } = require('./site-url');
+const { DEFAULT_GIT_HOST_URL } = require('./git-host-config');
 
 /**
  * Ordered registry. `defaultUrl: null` means the URL is derived at call time
@@ -85,12 +86,14 @@ const SIBLING_REGISTRY = [
   {
     id: 'gluecron',
     name: 'Gluecron',
-    envVar: 'GLUECRON_STATUS_URL',
+    envVar: 'MERJAX_STATUS_URL',
+    /** MERJAX_STATUS_URL first, the legacy name still honoured. */
+    envVars: ['MERJAX_STATUS_URL', 'GLUECRON_STATUS_URL'],
     // Resolves to <box-ip> — the same host GateTest production runs on.
     // gluecron.com is the one Gluecron host; the old second instance under
     // the legacy platform domain is retired (Tallrig docs/CURRENT.md). Do not
     // repoint this without re-measuring DNS.
-    defaultUrl: 'https://gluecron.com/api/platform-status',
+    defaultUrl: `${DEFAULT_GIT_HOST_URL}/api/platform-status`,
     requiresAuth: false,
   },
   {

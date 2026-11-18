@@ -9,6 +9,13 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
     await import("./sentry.server.config");
+    // A deploy restart hands running scans back to the queue instead of
+    // killing them mid-run (app/lib/scan-shutdown.js).
+    const { installShutdownHandler } = await import("./app/lib/scan-shutdown");
+    installShutdownHandler(async () => ({
+      sql: (await import("./app/lib/db")).getDb(),
+      queueStore: await import("./app/lib/scan-queue-store"),
+    }));
   }
   if (process.env.NEXT_RUNTIME === "edge") {
     await import("./sentry.edge.config");

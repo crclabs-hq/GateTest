@@ -230,6 +230,22 @@ non-zero. After the switch, it polls the **public** `/api/platform-status`
 (through the proxy) once a second for 30 seconds and exits non-zero with a
 clear log line on the first non-200.
 
+**What a stop does to a running scan.** Hosted scans run inside the web
+process's tick request, so stopping an instance (blue/green retiring the old
+one, or an in-place restart) used to kill a scan mid-run and leave its row
+`running` until `reclaimStuck` found it ten minutes later. Both web units
+(`scripts/deploy/systemd/gatetest-web@.service` and
+`infra/systemd/gatetest-web.service`) now set `KillSignal=SIGTERM` and
+`TimeoutStopSec=30` (systemd's default is 90 s). On SIGTERM
+`website/app/lib/scan-shutdown.js` stops the worker claiming new jobs, waits
+up to 10 s for scans about to finish, then hands every scan still running back
+to the queue (`releaseForShutdown`: queued, due now, slot freed, attempt not
+consumed) and exits; SIGKILL follows only if the process is still alive after
+30 s. A row whose worker died without that hand-back is still reclaimed by
+`reclaimStuck`, but it now goes to the back of the line: `next_run_at` is
+pushed out 60 s x 2^(attempts-1), capped at 480 s (1, 2, 4, 8 min), so a job
+that kills its worker cannot hold the head of the queue.
+
 **The real front door — corrected 2026-09-22, verified read-only on box 161
 by the platform team.** CLAUDE.md's Deployment Doctrine describes the
 *intended end state* — Tallrig's own `tallrig-bun-gateway` fronting the box,

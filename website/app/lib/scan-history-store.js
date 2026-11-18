@@ -220,6 +220,14 @@ function countModuleStatuses(summary) {
  */
 const SCAN_HOSTS = ['github.com', 'gluecron.com'];
 
+/**
+ * Scan rows are hashed under the host's original domain (a stored value that
+ * must not change); merjax.com is the same host and maps onto it.
+ */
+function canonicalScanHost(host) {
+  return host === 'merjax.com' ? SCAN_HOSTS[1] : host;
+}
+
 /** Domain a queue job's `host` ('github' | 'gluecron') is recorded under. */
 function hostDomainOf(jobHost) {
   return jobHost === 'github' ? SCAN_HOSTS[0] : SCAN_HOSTS[1];
@@ -243,7 +251,8 @@ function repoUrlFor(host, ownerRepo) {
  * @param {string} repo
  * @param {string} [host]
  */
-async function getLatestScanForRepo(sql, owner, repo, host = 'github.com') {
+async function getLatestScanForRepo(sql, owner, repo, hostIn = 'github.com') {
+  const host = canonicalScanHost(hostIn);
   if (typeof sql !== 'function') throw new Error('getLatestScanForRepo: sql is required');
   if (!owner || !repo) throw new Error('getLatestScanForRepo: owner and repo are required');
   if (!SCAN_HOSTS.includes(host)) throw new Error(`getLatestScanForRepo: unknown host ${host}`);
@@ -272,6 +281,7 @@ module.exports = {
   countModuleStatuses,
   SCAN_HOSTS,
   hostDomainOf,
+  canonicalScanHost,
   repoUrlFor,
   getLatestScanForRepo,
 };
