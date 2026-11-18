@@ -329,7 +329,7 @@ describe('5. compliance-status reports not-checked instead of intact / zero', ()
     // Replaces the amber MANUAL badge (bg-amber-100 text-amber-800): manual is not a finding.
     const src = read(app('admin/compliance/ComplianceParts.tsx'));
     assert.match(src, /manual: \{ mark: "notrun", word: "Manual" \}/);
-    assert.match(src, /todo: \{ mark: "blocker", word: "To do" \}/);
+    assert.match(src, /open: \{ mark: "blocker", word: "Open item" \}/);
     assert.match(src, /in_place: \{ mark: "pass", word: "In place" \}/);
     const code = src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
     assert.doesNotMatch(code, /amber|bg-red|text-red|bg-purple|bg-indigo|bg-blue-/);

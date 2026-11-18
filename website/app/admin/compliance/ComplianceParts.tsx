@@ -43,12 +43,12 @@ export function NotRead({ cols, children }: { cols: number; children: ReactNode 
 }
 
 // Control status: in place passed (blue circle), manual is not checked by this
-// page (hollow ring, a neutral word, never amber: it is not a finding), to do
-// is a gap (the found square, amber).
+// page (hollow ring, a neutral word, never amber: it is not a finding), an open
+// item is a gap (the found square, amber).
 const CONTROL_MARK: Record<ControlStatus["status"], { mark: MarkKind; word: string }> = {
   in_place: { mark: "pass", word: "In place" },
   manual: { mark: "notrun", word: "Manual" },
-  todo: { mark: "blocker", word: "To do" },
+  open: { mark: "blocker", word: "Open item" },
 };
 
 export function ControlsTable({ data }: { data: Snapshot }) {
