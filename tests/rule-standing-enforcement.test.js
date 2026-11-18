@@ -130,6 +130,12 @@ describe('protected floors follow what the finding is, not only the module name'
     ['dataIntegrity:sql-injection', 'dataIntegrity'],
     ['codeQuality:path-traversal', 'codeQuality'],
     ['dependencies:typosquat', 'codeQuality'],
+    // injection family, ids with no class from a module off the list
+    ['misc:nosql-where', 'misc'], ['misc:xxe', 'misc'], ['misc:ldap-query', 'misc'], ['misc:xpath-concat', 'misc'],
+    ['misc:shell-exec', 'misc'], ['python:exec', 'python'], ['misc:command-injection', 'misc'],
+    ['misc:unsafe-deserialize', 'misc'], ['misc:ssti', 'misc'],
+    // secret family
+    ['misc:hardcoded-key', 'misc'], ['misc:private-key', 'misc'], ['misc:jwt-none', 'misc'], ['misc:credential-leak', 'misc'],
   ];
   for (const [rule, module] of floored) {
     it(`${rule} (module ${module}) stays at least a warning, never not checked`, () => {
@@ -145,6 +151,13 @@ describe('protected floors follow what the finding is, not only the module name'
     r.addCheck('lint:odd-rule', false, { severity: 'error', file: 'a.js', message: 'hardcoded API key found', confidence: 0.95 });
     assert.equal(r.checks[0].standing.state, 'warning');
   });
+  for (const [rule, module] of [['codeQuality:executor-name', 'codeQuality'], ['syntax:tokenizer', 'syntax'], ['misc:key-order', 'misc']]) {
+    it(`control: ${rule} (whole tokens, not substrings) is not floored: not checked`, () => {
+      const out = scan({ rule, module, rules: [poorRule(rule, module)], now: AFTER_GRACE_END });
+      assert.equal(out.check.standing.state, 'unproven', rule);
+      assert.equal(out.check.severity, 'info');
+    });
+  }
   it('control: errorSwallow:catch-noop, same evidence, goes to not checked', () => {
     const out = scan({ rule: 'errorSwallow:catch-noop', module: 'errorSwallow', rules: [poorRule('errorSwallow:catch-noop', 'errorSwallow')], now: AFTER_GRACE_END });
     assert.equal(out.check.standing.state, 'unproven');

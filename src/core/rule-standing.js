@@ -70,8 +70,13 @@ const FAMILY_CLASSES = Object.freeze({
 });
 const FAMILY_RULE_TOKENS = Object.freeze({
   secrets: ['secret', 'secrets', 'credential', 'credentials', 'password', 'passwords', 'apikey', 'token'],
-  injection: ['injection', 'sqli', 'sql', 'xss', 'traversal', 'ssrf', 'prototype', 'pollution', 'rce', 'eval'],
+  injection: ['injection', 'sqli', 'sql', 'nosql', 'xss', 'xxe', 'ldap', 'xpath', 'traversal', 'ssrf', 'prototype',
+    'pollution', 'rce', 'eval', 'exec', 'shell', 'command', 'deserial', 'deserialize', 'deserialization', 'ssti'],
   'supply-chain': ['supply', 'dependency', 'dependencies', 'sbom', 'typosquat', 'lockfile'],
+});
+// Two-word rule ids (adjacent whole tokens): `hardcoded-key`, `private-key`, `jwt-none`.
+const FAMILY_RULE_PHRASES = Object.freeze({
+  secrets: ['hardcoded key', 'private key', 'jwt none'],
 });
 
 /** Lower-cased word tokens of a rule id, split on non-alphanumerics and camelCase. */
@@ -85,6 +90,10 @@ function protectedFamilyFor({ module, rule, cls }) {
   const tokens = ruleTokens(rule);
   for (const [family, words] of Object.entries(FAMILY_RULE_TOKENS)) {
     if (tokens.some((t) => words.includes(t))) return family;
+  }
+  const spaced = ` ${tokens.join(' ')} `;
+  for (const [family, phrases] of Object.entries(FAMILY_RULE_PHRASES)) {
+    if (phrases.some((p) => spaced.includes(` ${p} `))) return family;
   }
   return protectedFamily(module);
 }
