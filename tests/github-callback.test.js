@@ -925,7 +925,7 @@ describe('buildMarkdownComment — What matters budget', () => {
     const findings = [...Array.from({ length: 9 }, (_, i) => mk(i)), mk(99, { duplicateOf: 'm:r0' }), mk(98, { duplicateOf: 'm:r1' })];
     const body = buildMarkdownComment('o/r', 'abc1234def', { ...base, findings, findingSummary: { total: 9, blocking: 9, softErrors: 0, warnings: 0, info: 0, duplicatesCollapsed: 2, hiddenLowConfidence: 1 } }, null, 'strict');
     assert.match(body, /### What matters \(5 of 9, blocking first\)/);
-    assert.strictEqual((body.match(/^- ■ blocking \*\*security:rule\d\*\*/gm) || []).length, 5, 'exactly five inline items');
+    assert.strictEqual((body.split('### What matters')[1].match(/^- ■ blocking \*\*security:rule\d\*\*/gm) || []).length, 5, 'exactly five inline items');
     assert.match(body, /…4 more, by module below/);
     assert.match(body, /2 duplicate reports folded/);
     assert.match(body, /1 low-confidence error held back from blocking/);
@@ -954,7 +954,7 @@ describe('buildMarkdownComment — in-this-change attribution', () => {
       changedFiles: 3, baseRef: 'b'.repeat(40),
     }, null, 'strict');
     assert.match(body, /### What matters — 1 in this change, 3 pre-existing/);
-    const items = body.split('\n').filter((l) => /^- ■ blocking /.test(l));
+    const items = body.split('### What matters')[1].split('\n').filter((l) => /^- ■ blocking /.test(l));
     assert.match(items[0], /security:rule2.*`in this change`/);
     assert.match(items[1], /`pre-existing`/);
   });
@@ -975,7 +975,7 @@ describe('buildMarkdownComment — in-this-change attribution', () => {
       changedFiles: 2, baseRef: 'b'.repeat(40),
     }, null, 'strict');
     assert.match(body, /### What matters — 1 in this change, 2 pre-existing/);
-    const items = body.split('\n').filter((l) => /^- ■ blocking /.test(l));
+    const items = body.split('### What matters')[1].split('\n').filter((l) => /^- ■ blocking /.test(l));
     assert.match(items[0], /security:rule2.*`in this change`/);
     assert.match(items[1], /security:rule1.*`pre-existing, in a changed file`/);
     assert.match(items[2], /security:rule0\*\* `pre-existing` \[/);

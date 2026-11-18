@@ -51,6 +51,7 @@
 
 // ONE definition of the budget-cut sentence and the state names: the engine's
 // own gate-status.js (the console banner and the CLI summary use the same).
+const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
 const ENFORCING_MODES = new Set(['strict', 'admin']);
@@ -870,12 +871,14 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   const wouldFail = counts.attributed ? counts.blockingInChange > 0 : counts.blocking > 0;
   const state = enforced && wouldFail ? 'failure' : 'success';
 
+  const blockers = wouldFail ? blockingFindingsOf(scanResult, counts) : [];
+  const named = blockers.length > 0 ? `: ${blockerBrief(blockers[0])}${blockers.length > 1 ? ` +${blockers.length - 1} more` : ''}` : '';
   let reason;
   if (counts.source === 'none') reason = 'no findings';
   else if (!wouldFail && counts.blocking > 0) reason = `${counts.blocking} blocking finding(s), all pre-existing — not enforced on this change`;
   else if (!wouldFail) reason = counts.softErrors > 0 ? `${counts.softErrors} low-confidence error(s) held back` : 'no blocking findings';
-  else if (counts.attributed) reason = `${counts.blockingInChange} blocking finding(s) in this change`;
-  else reason = `${counts.blocking} blocking finding(s) (base unknown — whole repo enforced)`;
+  else if (counts.attributed) reason = `${counts.blockingInChange} blocking finding(s) in this change${named}`;
+  else reason = `${counts.blocking} blocking finding(s) (base unknown — whole repo enforced)${named}`;
   if (!enforced && wouldFail) reason += ' · advisory mode, not enforced';
 
   // A budget-cut run keeps its state (we never block a customer for our own
@@ -890,7 +893,40 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   const diffScope = diffScopeOf(scanResult);
   if (diffScope) reason += ` · ${diffScope.sentence}`;
 
-  return { ...base, ...counts, state, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, reason };
+  return { ...base, ...counts, blockers, state, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, reason };
+}
+
+/** The one rendering of a blocker's location and name: `rule file:line`. */
+function blockerBrief(b) {
+  return `${b.rule}${b.where ? ` ${b.where}` : ''}`;
+}
+
+/**
+ * The blocking findings behind a failing verdict, named (Doctrine 1/6: a red
+ * check that does not say what made it red makes the author ask a human).
+ * Same set countBlocking counted: registry findings that block (only those in
+ * the change when attributed), or the legacy checks of severity error. An engine
+ * BLOCKED verdict without a finding list yields [] and the caller says so.
+ * @returns {{rule:string, where:string, message:string}[]}
+ */
+function blockingFindingsOf(scanResult, counts) {
+  if (!scanResult || !counts) return [];
+  if (counts.source === 'registry') {
+    return scanResult.findings
+      .filter((f) => f && !f.duplicateOf && f.blocking === true && (!counts.attributed || f.inDiff))
+      .map((f) => ({ rule: String(f.rule || f.module || 'unknown'), where: f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '', message: String(f.message || '') }));
+  }
+  if (counts.source !== 'legacy') return [];
+  const out = [];
+  for (const m of Array.isArray(scanResult.modules) ? scanResult.modules : []) {
+    if (!m || !Array.isArray(m.checks)) continue;
+    for (const c of m.checks) {
+      if (!c || c.severity !== 'error' || c.passed === true) continue;
+      const file = c.file || c.filePath || '';
+      out.push({ rule: ruleIdentity(c) || m.name || 'unknown', where: file ? `${file}${c.line ? `:${c.line}` : ''}` : '', message: String(c.message || '') });
+    }
+  }
+  return out;
 }
 
 function countBlocking(scanResult) {
@@ -952,4 +988,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
