@@ -37,26 +37,44 @@ async function ensureSchema() {
   await assertSchema(1);
 }
 
+/** The upsert reads stripe_subscription_lifecycle, which migration 0004 owns. */
+const UPSERT_SCHEMA_VERSION = 4;
+
 /**
  * Create-or-update an MCP subscription record (idempotent on
  * stripe_subscription_id — Stripe retries webhooks).
  *
- * On conflict, the api_key is preserved so the customer's existing key
- * is never rotated by a webhook retry.
+ * On conflict, the api_key AND the status are preserved: the key is never
+ * rotated by a webhook retry, and a replayed or late activation never moves a
+ * subscription backwards (only setMcpSubscriptionStatus, fed by the lifecycle
+ * events, changes status). The RETURNED api_key is the stored one: callers must
+ * deliver that key, never the one they generated.
+ *
+ * Never re-activates a cancellation, enforced by this one statement rather than a prior read:
+ * when stripe_subscription_lifecycle holds a cancellation at or after `notCancelledSince` (unix
+ * seconds; omitted = any recorded cancellation) the row is written, or moved to, 'canceled'.
+ * Callers read the returned status and deliver no key for a 'canceled' row.
  */
 async function upsertMcpSubscription(sql, opts) {
-  const { stripeSubscriptionId, stripeCustomerId, apiKey, status, customerEmail } = opts || {};
+  const { stripeSubscriptionId, stripeCustomerId, apiKey, status, customerEmail, notCancelledSince } = opts || {};
   if (!sql || typeof sql !== 'function') throw new Error('sql is required');
   if (!stripeSubscriptionId) throw new Error('stripeSubscriptionId is required');
   if (!apiKey) throw new Error('apiKey is required');
   const safeStatus = VALID_STATUSES.has(status) ? status : 'active';
-  await ensureSchema(sql);
+  const since = Number.isFinite(notCancelledSince) ? Math.floor(notCancelledSince) : 0;
+  await assertSchema(UPSERT_SCHEMA_VERSION);
   const rows = await sql`INSERT INTO mcp_subscriptions
       (stripe_subscription_id, stripe_customer_id, api_key, status, customer_email)
-    VALUES (${stripeSubscriptionId}, ${stripeCustomerId || null}, ${apiKey}, ${safeStatus}, ${customerEmail || null})
+    SELECT ${stripeSubscriptionId}::text, ${stripeCustomerId || null}::text, ${apiKey}::text,
+      CASE WHEN EXISTS (SELECT 1 FROM stripe_subscription_lifecycle l
+                        WHERE l.stripe_subscription_id = ${stripeSubscriptionId}::text
+                          AND l.status = 'canceled' AND l.last_event_at >= ${since}::bigint)
+           THEN 'canceled' ELSE ${safeStatus}::text END,
+      ${customerEmail || null}::text
     ON CONFLICT (stripe_subscription_id) DO UPDATE SET
       stripe_customer_id = COALESCE(EXCLUDED.stripe_customer_id, mcp_subscriptions.stripe_customer_id),
-      status             = EXCLUDED.status,
+      status             = CASE WHEN EXCLUDED.status = 'canceled' THEN 'canceled'
+                                ELSE mcp_subscriptions.status END,
       customer_email     = COALESCE(EXCLUDED.customer_email, mcp_subscriptions.customer_email),
       updated_at         = NOW()
     RETURNING id, stripe_subscription_id, api_key, status`;

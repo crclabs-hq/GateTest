@@ -30,7 +30,7 @@
  */
 
 const zlib = require("node:zlib");
-const { githubCredential, bearerHeaderFor } = require("./host-credential");
+const { githubCredential, bearerHeaderFor, bearerHeaderForRedirect } = require("./host-credential");
 const { readWithRetry } = require("./host-read");
 const { TarStreamParser, field, octal, looksBinary } = require("./tar-stream-parse");
 
@@ -355,11 +355,16 @@ function gluecronArchiveUrl(baseUrl, owner, repo, ref) {
  *  every hop (bearerHeaderFor), so it never reaches another origin. */
 async function archiveRequest(startUrl, token, fetchImpl, signal) {
   let url = startUrl;
+  let from = null;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const headers = { "User-Agent": "GateTest", Accept: "application/octet-stream", ...bearerHeaderFor(url, token) };
+    // The credential follows a redirect only to the host's declared canonical
+    // name (host-credential.js CANONICAL_GIT_HOSTS); any other hop re-decides.
+    const auth = from ? bearerHeaderForRedirect(from, url, token) : bearerHeaderFor(url, token);
+    const headers = { "User-Agent": "GateTest", Accept: "application/octet-stream", ...auth };
     const res = await fetchImpl(url, { headers, redirect: "manual", signal });
     const location = res.status >= 300 && res.status < 400 ? res.headers && res.headers.get && res.headers.get("location") : null;
     if (!location) return res;
+    from = url;
     url = new URL(location, url).toString();
   }
   return { status: 508, headers: { get: () => null } };
@@ -373,7 +378,9 @@ const DEFAULT_MAX_RETAINED_BYTES = 96 * 1024 * 1024; // kept text bound (memory)
 
 /** Yield the response body as Buffers, enforcing the transfer bound. An early
  *  exit (throw, or the consumer stopping) cancels the body so the socket closes. */
-async function* bodyChunks(res, maxDownloadBytes, label, ac) {
+const STOP = Symbol("archive-stop");
+
+async function* bodyChunks(res, maxDownloadBytes, label, ac, stop) {
   const declared = Number(res.headers.get("content-length") || 0);
   const over = () => new Error(`${label} exceeded the ${maxDownloadBytes}-byte snapshot cap`);
   if (declared > maxDownloadBytes) throw new Error(`${label} is ${declared} bytes compressed — over the ${maxDownloadBytes}-byte snapshot cap`);
@@ -388,7 +395,11 @@ async function* bodyChunks(res, maxDownloadBytes, label, ac) {
   let finished = false;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      // A failure elsewhere (the parser, gunzip) must not wait on a body that
+      // has gone quiet: stop wins the race and the finally below cancels it.
+      const r = await Promise.race([reader.read(), stop]);
+      if (r === STOP) return;
+      const { done, value } = r;
       if (done) { finished = true; return; }
       total += value.byteLength;
       if (total > maxDownloadBytes) { ac.abort(); throw over(); }
@@ -411,9 +422,11 @@ async function streamArchive(res, parser, maxDownloadBytes, label, ac) {
     gunzip.on("end", resolve);
     gunzip.on("error", (err) => reject(new Error(`${label} could not be decompressed (${err && err.message ? err.message : "gunzip failed"})`)));
   });
-  done.catch((err) => { failed = err; });
+  const stop = new Promise((resolve) => {
+    done.catch((err) => { failed = err; resolve(STOP); });
+  });
   try {
-    for await (const chunk of bodyChunks(res, maxDownloadBytes, label, ac)) {
+    for await (const chunk of bodyChunks(res, maxDownloadBytes, label, ac, stop)) {
       if (failed) throw failed;
       if (!gunzip.write(chunk)) await Promise.race([new Promise((r) => gunzip.once("drain", r)), done]);
     }

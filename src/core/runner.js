@@ -94,6 +94,10 @@ const { resolveGateStatus } = require('./gate-status');
 // missing/malformed data/rule-demotions.json never blocks a scan.
 let _ruleDemotion = null;
 try { _ruleDemotion = require('./rule-demotion'); } catch { _ruleDemotion = null; }
+// Rule standing (ADR-021 Stage 0): a read-only label stamped on each failing
+// check. It never touches severity or `blocking`; see src/core/rule-standing.js.
+let _ruleStanding = null;
+try { _ruleStanding = require('./rule-standing'); } catch { _ruleStanding = null; }
 
 /**
  * `.gatetest.json`'s `ignore` key (KI #112 G4, widened issue #657) feeds the
@@ -360,6 +364,12 @@ class TestResult {
       wouldBlock: wouldBlockFinding({ severity, confidence, passed }, this._blockThreshold),
     };
     if (demotedBy) check.demotedBy = demotedBy;
+    // Stage 0 of ADR-021: label only. Set after `severity` and `wouldBlock`
+    // are final and read by nothing that decides blocking.
+    if (!passed && _ruleStanding) {
+      const stamp = _ruleStanding.standingFor(_ruleIdentity({ name, file: details.file || details.filePath }), this.module);
+      if (stamp) check.standing = stamp;
+    }
 
     // .gatetestignore suppression — mark, don't drop, so it stays auditable.
     // The path-glob lines (`scripts/**`, from a bare .gatetestignore line OR
@@ -1833,7 +1843,7 @@ class GateTestRunner extends EventEmitter {
     // #19550: a licensed module the caller asked for (--module noSlop, or the
     // suite named after its entitlement) that could not run is NOT CHECKED, never
     // PASSED. A real blocking finding elsewhere still BLOCKS.
-    const required = licensed.requiredLicensedModules({ suite: this.options.suite, moduleName: this.options.moduleName });
+    const required = licensed.requiredLicensedModules({ suite: this.options.suite, moduleName: this.options.moduleName, requestedModules: this.options.requestedModules });
     const licenseNotChecked = this.results
       .filter((r) => r.licenseNotChecked && required.includes(r.module))
       .map((r) => ({ module: r.module, reason: r.licenseNotChecked }));

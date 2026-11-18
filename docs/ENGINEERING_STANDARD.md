@@ -84,7 +84,7 @@ to Craig from file existence; the truth was merged-never-verified-on-box.
   reading the diff against this page. Findings are fixed or answered with
   evidence.
 - Automation never merges past a review hold; a PR under CHANGES NEEDED
-  goes to draft at once. (GateTest, on Gluecron, on every PR: the
+  goes to draft at once. (GateTest, on Merjax (formerly Gluecron), on every PR: the
   orchestrator arms auto-merge on the reviewed head; see
   `docs/handoff/LEDGER.json` `mergeContract`. Until 2026-10-25 this said
   "non-trivial PRs", and no one could say which those were. The scanner's own findings count as one
@@ -207,7 +207,7 @@ The failure that earned it in this repo, closed the same day:
 
    How errors are handled:
    - **Ours:** fix it in this repo, with a test that fails without the fix.
-   - **Another platform's** (Gluecron, Tallrig, a runner, a monitor): send
+   - **Another platform's** (Merjax, Tallrig, a runner, a monitor): send
      it to that platform's session the moment it is seen. Include the URL
      or route, the time in UTC, the observed result, the impact, and the
      run or PR numbers. Ask for the fix PR or run back. Then verify the fix

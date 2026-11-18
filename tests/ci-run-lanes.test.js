@@ -1,0 +1,146 @@
+'use strict';
+// Control pair for scripts/ci/run-lanes.js (the merge gate's concurrent lanes)
+// and a guard that .gluecron/workflows/ci.yml still runs every check it ran
+// when each was its own step. The failure this prevents: "faster" CI that
+// quietly stops running a check, or a lane runner that reports green when a
+// lane failed or hung.
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { makeTempDir } = require('./helpers/tmp-dir');
+
+const ROOT = path.resolve(__dirname, '..');
+const RUNNER = path.join(ROOT, 'scripts', 'ci', 'run-lanes.js');
+const CI = path.join(ROOT, '.gluecron', 'workflows', 'ci.yml');
+
+function run(args) {
+  const dir = makeTempDir('lanes-');
+  const r = spawnSync(process.execPath, [RUNNER, '--log-dir', dir, '--heartbeat-ms', '60000', ...args], { encoding: 'utf8', timeout: 60000 });
+  return { code: r.status, out: r.stdout + r.stderr };
+}
+
+describe('run-lanes: control pair', () => {
+  it('all lanes pass: exit 0, every lane in the summary', () => {
+    const r = run(['--lane', 'one=echo first-lane-output', '--lane', 'two=echo second-lane-output']);
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /===== lane: one \| ok/);
+    assert.match(r.out, /first-lane-output/);
+    assert.match(r.out, /LANES PASSED: 2 of 2/);
+  });
+
+  it('one lane fails: non-zero, the failing lane is named and its log printed, the others still ran', () => {
+    const r = run(['--lane', 'good=echo good-ran', '--lane', 'bad=echo bad-evidence-line >&2; exit 7', '--lane', 'also-good=echo also-ran']);
+    assert.notEqual(r.code, 0);
+    assert.match(r.out, /LANES FAILED: bad\b/);
+    assert.match(r.out, /lane: bad \| FAILED \(exit 7\)/);
+    assert.match(r.out, /bad-evidence-line/);
+    assert.match(r.out, /good-ran/);
+    assert.match(r.out, /also-ran/);
+    assert.doesNotMatch(r.out, /LANES FAILED:.*good/);
+  });
+
+  it('a hung lane is bounded by its timeout and reported as a failure', () => {
+    const t0 = Date.now();
+    const r = run(['--lane', 'hang@1=sleep 30', '--lane', 'fine=echo fine-done']);
+    assert.ok(Date.now() - t0 < 20000, 'the hung lane must not hold the step for its full sleep');
+    assert.notEqual(r.code, 0);
+    assert.match(r.out, /lane: hang \| TIMEOUT/);
+    assert.match(r.out, /TIMEOUT: lane hang exceeded 1 s/);
+    assert.match(r.out, /LANES FAILED: hang\b/);
+    assert.match(r.out, /fine-done/);
+  });
+
+  it('lanes really run concurrently', () => {
+    const t0 = Date.now();
+    const r = run(['--lane', 'a=sleep 1.5', '--lane', 'b=sleep 1.5', '--lane', 'c=sleep 1.5']);
+    assert.equal(r.code, 0, r.out);
+    assert.ok(Date.now() - t0 < 4000, 'three 1.5 s lanes must take about 1.5 s, not 4.5 s');
+  });
+
+  it('refuses to pass with nothing to run, and a bad spec is not a pass', () => {
+    assert.equal(run([]).code, 2);
+    assert.equal(run(['--lane', 'no-command']).code, 2);
+    assert.equal(run(['--lane', 'x=echo 1', '--lane', 'x=echo 2']).code, 2);
+  });
+});
+
+// Every command the gate ran as its own step before the lanes. Each entry is
+// a substring that must appear in a `run:` value of ci.yml or in a script that
+// ci.yml invokes; deleting a check turns one of these red.
+const EVERY_CHECK = [
+  'merge-base HEAD origin/main',
+  '--module noSlop --since origin/main',
+  'scripts/ops/doc-impact.js --base origin/main',
+  'scripts/install-workspaces.sh',
+  'scripts/ops/playwright-chromium.sh install',
+  'scripts/ops/playwright-chromium.sh probe',
+  'npx tsc --noEmit -p .',
+  'npm run lint',
+  'node bin/gatetest.js --list',
+  '-lt 120',
+  'AKIA[0-9A-Z]{16}',
+  'GATETEST_REQUIRE_BABEL=1',
+  'GATETEST_REQUIRE_BROWSER=1',
+  'GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest',
+  'tests/*.test.js',
+  'tests/heavy/package-smoke.test.js',
+  'tests/heavy/inert-fixture-sweep.test.js',
+  'GATETEST_REQUIRE_PG=1',
+  'tests/heavy/scan-queue-real-postgres.test.js',
+  'tests/heavy/admin-session-store-pg.test.js',
+  'tests/heavy/support-inbound-pg.test.js',
+  'tests/heavy/installation-store-pg.test.js',
+  'tests/heavy/noise-dismissals-pg.test.js',
+  'tests/heavy/control-core-pg.test.js',
+  'tests/heavy/db-backup-pg.test.js',
+  'tests/heavy/db-migrate-pg.test.js',
+  'tests/heavy/ci-templates-execute.test.js',
+  '--suite quick --parallel',
+  '--suite full --confidence-threshold 0.95 --parallel --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity',
+  'npm run build',
+];
+
+function loadWorkflow() {
+  let yaml;
+  try { yaml = require(path.join(ROOT, 'node_modules', 'js-yaml')); } catch { yaml = require('js-yaml'); }
+  return yaml.load(fs.readFileSync(CI, 'utf8'));
+}
+
+describe('ci.yml still runs every check', () => {
+  const wf = loadWorkflow();
+  const steps = wf.jobs.gate.steps;
+  const runs = steps.map((s) => s.run).filter(Boolean).map(String);
+  const referenced = new Set();
+  for (const r of runs) for (const m of r.matchAll(/scripts\/ci\/[\w.-]+\.sh/g)) referenced.add(m[0]);
+  const corpus = runs.join('\n') + '\n' + [...referenced].map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
+
+  it('one job only (a second job costs a runner seat)', () => {
+    assert.deepEqual(Object.keys(wf.jobs), ['gate']);
+  });
+
+  for (const needle of EVERY_CHECK) {
+    it(`runs: ${needle}`, () => assert.ok(corpus.includes(needle), `${needle} is no longer run by the gate`));
+  }
+
+  it('no check is soft-failed', () => {
+    const yml = fs.readFileSync(CI, 'utf8');
+    for (const st of steps) assert.ok(!('continue-on-error' in st), `${st.name} soft-fails`);
+    for (const m of yml.matchAll(/--lane '([^']*)'/g)) assert.doesNotMatch(m[1], /\|\|\s*true/, m[1]);
+  });
+
+  it('every lane is declared in a run-lanes step; install, probe and build stay sequential', () => {
+    const lanes = [];
+    for (const r of runs) for (const m of r.matchAll(/--lane '([\w.-]+)(?:@\d+)?=/g)) lanes.push(m[1]);
+    for (const want of ['fast-suite', 'tsc', 'lint', 'modules-load', 'secrets', 'package-smoke', 'inert-sweep', 'pg-queue', 'pg-stores', 'ci-templates', 'self-scan', 'full-scan']) {
+      assert.ok(lanes.includes(want), `lane ${want} is missing`);
+    }
+    const names = steps.map((s) => s.name);
+    const idx = (re) => names.findIndex((n) => re.test(n));
+    assert.ok(idx(/Install all workspaces/) < idx(/concurrent lanes \(tests/));
+    assert.ok(idx(/Chromium install and launch probe/) < idx(/concurrent lanes \(tests/));
+    assert.ok(idx(/Self-scan and full scan/) < idx(/Website builds clean/), 'the build writes tracked files, so it runs after the scans');
+    assert.ok(idx(/concurrent lanes \(tests/) < idx(/Self-scan and full scan/), 'scans judge the tree after the test lanes');
+  });
+});

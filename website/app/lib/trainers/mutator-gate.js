@@ -9,7 +9,8 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const os = require('os');
+const { spawn, spawnSync } = require('child_process');
 
 const DEFAULT_TIMEOUT_PER_RUN_MS = 180_000;
 // This package's own CLI: the gate under test, whichever repo is scanned.
@@ -86,6 +87,41 @@ function parseJsonSafe(text) {
   } catch {
     return null;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Parse check — a mutant that does not parse is the engine's fault, not a
+// gate result. Checked BEFORE the gate runs so such a mutant is classified
+// `invalid` with a reason; a gate crash on a mutant that DOES parse stays an
+// error (NOT CHECKED). Only JavaScript is checkable here (`node --check`);
+// anything else answers 'unchecked' and goes to the gate as before.
+// ---------------------------------------------------------------------------
+
+const JS_EXT = new Set(['.js', '.cjs', '.mjs']);
+
+function parsesAs(source, ext) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mutator-parse-'));
+  const file = path.join(dir, `candidate${ext}`);
+  try {
+    fs.writeFileSync(file, source, 'utf8');
+    const r = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'ignore', 'pipe'] });
+    return r.status === 0 ? { ok: true } : { ok: false, why: String(r.stderr || '').split('\n').find((l) => /Error/.test(l)) || 'does not parse' };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** @returns {{ state: 'ok'|'invalid'|'unchecked', why?: string }} */
+function parseCheck(source, rel) {
+  const ext = path.extname(rel).toLowerCase();
+  if (!JS_EXT.has(ext)) return { state: 'unchecked', why: `${ext || 'this file type'} is not parse-checked` };
+  const exts = ext === '.js' ? ['.js', '.mjs'] : [ext];
+  let last = null;
+  for (const e of exts) {
+    last = parsesAs(source, e);
+    if (last.ok) return { state: 'ok' };
+  }
+  return { state: 'invalid', why: last.why };
 }
 
 // ---------------------------------------------------------------------------
@@ -284,4 +320,5 @@ module.exports = {
   errorCountByRule,
   classifyMutant,
   mutationWasCaught,
+  parseCheck,
 };

@@ -181,6 +181,9 @@ const HELP = `
     --noise            Show which modules are noisy for this repo (fire-rate +
                        dismissals, learned from scan history) and which have
                        been auto-softened. Silence noise via .gatetestignore.
+    --standing         Show how many rules are proven / warning / unproven
+                       (ADR-021). Read-only: it labels rules, it does not change
+                       what blocks. "unproven" means not yet proven.
     --list             List all available test modules
     --init             Initialize GateTest in the current project
     --init-claude-md   Generate CLAUDE.md for this project, install the Claude Code
@@ -194,7 +197,7 @@ const HELP = `
                        and open a pull request on your git host with the fixes.
                        Needs ANTHROPIC_API_KEY plus the host's credentials:
                        GitHub remote -> gh CLI authenticated (or GH_TOKEN);
-                       Gluecron remote -> GLUECRON_API_TOKEN. Any other host:
+                       Merjax remote -> MERJAX_API_TOKEN (alias GLUECRON_API_TOKEN). Any other host:
                        the fix branch is pushed and the PR is left for you
                        ("PR not opened: <reason>" is printed).
                        Use this in CI to turn "gate blocked" into "gate blocked
@@ -1062,6 +1065,10 @@ async function main() {
     return;
   }
 
+  if (args.standing) {
+    process.exit(require('../src/core/rule-standing-report').printStanding(console.log));
+  }
+
   if (args.feedback) {
     showCrawlFeedback(projectRoot);
     return;
@@ -1484,7 +1491,7 @@ function printWithheld(orchestration) {
  * Pre-conditions checked at runtime:
  *   - We're inside a git repository
  *   - GitHub remote: `gh` CLI is on PATH and authenticated (or GH_TOKEN is set)
- *   - Gluecron remote: GLUECRON_API_TOKEN is set (else the PR is not opened and
+ *   - Merjax remote: MERJAX_API_TOKEN (alias GLUECRON_API_TOKEN) is set (else the PR is not opened and
  *     the pushed branch is reported)
  *   - ANTHROPIC_API_KEY is set
  */

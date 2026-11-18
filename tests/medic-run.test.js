@@ -183,3 +183,16 @@ describe('medic sweep — honesty of the third state', () => {
     assert.equal(summary.reason, 'sweep errored');
   });
 });
+describe('queue:drain — backlog vs stall', () => {
+  const { MEDIC_CASES } = require('../website/app/lib/medic/cases.js');
+  const drain = MEDIC_CASES.find((c) => c.id === 'queue:drain');
+  const run = (row) => drain.probe({ sql: async () => [row] });
+  it('old oldest row with a worker active 30 s ago → pass (backlog)', async () => {
+    const v = await run({ oldest_seconds: 1000, queued: 12, last_activity_seconds: 30 });
+    assert.equal(v.status, 'pass');
+  });
+  it('old oldest row with activity 1200 s ago or unknown → fail (stall)', async () => {
+    assert.equal((await run({ oldest_seconds: 1000, queued: 3, last_activity_seconds: 1200 })).status, 'fail');
+    assert.equal((await run({ oldest_seconds: 1000, queued: 3, last_activity_seconds: null })).status, 'fail');
+  });
+});

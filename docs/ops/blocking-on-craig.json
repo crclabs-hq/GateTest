@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-16",
+  "updated": "2026-11-18",
   "items": [
     {
       "id": "stripe-live-delayed-payment-events",
@@ -265,7 +265,7 @@
       "id": "ci-runner-box",
       "title": "Give GateTest its own Gluecron CI runner: order gatetest-ci-1 and finish ADR-013 section 9 (GT-F.149)",
       "since": "2026-11-06",
-      "unblocks": "The merge gate and tag publishes stop queueing on Gluecron's shared pool (7 slots, 16 queued at 14:35Z) and stop dying on its thread limit (runs ff033325, 4ec88985). Design: docs/plans/ADR-013-own-ci-runner.md (about $96/mo estimated).",
+      "unblocks": "The merge gate and tag publishes stop queueing on Gluecron's shared pool (7 slots, 16 queued at 14:35Z) and stop dying on its thread limit (runs ff033325, 4ec88985). Design: docs/plans/ADR-013-own-ci-runner.md (about $96/mo estimated). As reported by the orchestrator 2026-11-17: the shared pool is saturated, about 73 queued on 7 slots. Refreshed 2026-11-18: armed PRs (9043, 9061, 9079, 9081) still wait on the shared pool for their merge gate.",
       "step": "1 Order gatetest-ci-1 (Vultr, Ubuntu 24.04, 4 vCPU / 16 GB, your SSH key). 2 Add the DNS A record for its hostname. 3 Confirm Gluecron's app IP for the 443 firewall rule. 4 Run infra/ci-runner/bootstrap.sh on the box as root. 5 Mint a registration token and type it on the box with sudo gatetest-ci-set-token (never in chat). 6 Later, set allowSharedOverflow: true.",
       "where": "Vultr; the registrar; the new box",
       "priority": 1,
@@ -328,8 +328,8 @@
       "id": "cron-secret-repo",
       "title": "Rotate CRON_SECRET on box 161 and the Tallrig cron jobs",
       "since": "2026-09-16",
-      "unblocks": "The tick bearer stops being a value copied off the compromised box 158 (box destroyed per Craig, 2026-10-21; the copies taken on 2026-09-10 were not). The repo-secret half is moot: the Gluecron cron-ticks workflow was deleted on 2026-10-26 (decision D-F), and the box's systemd timers plus Tallrig Cron are the callers.",
-      "step": "Tallrig (read-only, 2026-09-16) found Tallrig Cron already calls /api/scan/worker/tick and /api/watches/tick every 2 and 5 minutes with a bearer that matches box 161 — so the current CRON_SECRET is stored in cron-job headers on box 158, the compromised box: treat it as burned. Box 158 is destroyed (Craig, 2026-10-21), so nothing is left to clean there, but the value is still burned. Over SSH, never in chat: generate a new value → /opt/gatetest/website/.env.local on 161 → restart gatetest-web.service → the two Tallrig cron jobs (ccj_gatetest_scan_worker, ccj_gatetest_watches). All in one sitting; the tick endpoints answer 401 to any caller still on the old value. Two callers remain: the box's own gatetest-tick/gatetest-watches timers and Tallrig Cron; both read the new value from where they are configured.",
+      "unblocks": "The tick bearer stops being a value copied off the compromised box 158 (box destroyed per Craig, 2026-10-21; the copies taken on 2026-09-10 were not). The repo-secret half is moot: the Gluecron cron-ticks workflow was deleted on 2026-10-26 (decision D-F), and the box's systemd timers plus Tallrig Cron are the callers. Refreshed 2026-11-18: PR 9066 (tick secret off curl's argv) makes a fresh value safe to put in the unit; rotate once 9066 is deployed, not before, so the new value is never exposed in a process listing.",
+      "step": "Tallrig (read-only, 2026-09-16) found Tallrig Cron already calls /api/scan/worker/tick and /api/watches/tick every 2 and 5 minutes with a bearer that matches box 161 — so the current CRON_SECRET is stored in cron-job headers on box 158, the compromised box: treat it as burned. Box 158 is destroyed (Craig, 2026-10-21), so nothing is left to clean there, but the value is still burned. Over SSH, never in chat: generate a new value → /opt/gatetest/website/.env.local on 161 → restart gatetest-web.service → the two Tallrig cron jobs (ccj_gatetest_scan_worker, ccj_gatetest_watches). All in one sitting; the tick endpoints answer 401 to any caller still on the old value. Two callers remain: the box's own gatetest-tick/gatetest-watches timers and Tallrig Cron; both read the new value from where they are configured. Order: confirm /api/platform-status commit contains 9066, then rotate.",
       "where": "box 161 over SSH and the Tallrig cron jobs",
       "priority": 1,
       "done": false
@@ -1367,6 +1367,116 @@
       "step": "Name the ones you want; each gets an ADR first, then your go to execute. Or say none.",
       "where": "BLOCKERS.md (PR 8819) lists them; reply in the session",
       "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-scan-throughput-lanes-2026-11-17",
+      "title": "Raise scan throughput: set GATETEST_DRAIN_LANES=3 and GATETEST_SCAN_CONCURRENCY=3 together on the box, then watch peak web RSS and health latency",
+      "since": "2026-11-17",
+      "unblocks": "The hosted-scan backlog (16 queued, oldest waited 46 min at 2026-11-17T00:08Z; bursts of 12 scans on 2 lanes stall for hours). Scans run inside the web process (MemoryMax=2G), so more lanes trade memory for throughput. Proposed by the Gluecron lead session 2026-11-17; mechanism from code reading, not box-verified.",
+      "step": "Box env change (vault or unit drop-in), both variables to 3 in the same restart, then watch peak web RSS (keep under 2 GB) and /api/health p95 for a day; revert to 2 if either degrades.",
+      "where": "the box env (Craig's hands)",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "nextjs-ghsa-mfr8-8qww-v76h-2026-11-17",
+      "title": "Next.js advisory GHSA-mfr8-8qww-v76h: upgrade 16.4.1 to 16.4.5 (authorized 2026-11-17, in PR 8866, reviewed and armed; resolved when it merges)",
+      "since": "2026-11-17",
+      "unblocks": "Closes the advisory on the website's Next.js. Nothing further needed from Craig; resolved-pending-merge, flip to done once PR 8866 is on main and production runs it.",
+      "step": "None. Verify /api/platform-status commit includes the 8866 merge.",
+      "where": "PR 8866 on Merjax",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-npm-audit-remaining-2026-11-17",
+      "title": "Approve upgrades for the remaining npm audit findings: sentry, typescript-eslint, glob, js-yaml, minimatch, zod",
+      "since": "2026-11-17",
+      "unblocks": "A clean npm audit. Each package upgrade is a dependency change and needs approval (Boss Rule 2); none is started.",
+      "step": "Name the packages you approve; each gets its own PR with the suite and the quick self-scan.",
+      "where": "reply in the session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-box-capacity-2026-11-17",
+      "title": "Box capacity: one 2 vCPU / 4 GB scan lane; upgrade the box only if the queue fixes do not close the gap",
+      "since": "2026-11-17",
+      "unblocks": "Hosted-scan waits. Measured 2026-11-17 (orchestrator): roughly 50 to 69 queued, oldest wait up to about 230 min. Measured 2026-11-18T00:09Z by the lead session: 34 queued, 1 running, oldest 223 min, worker draining. Fixes in flight: PRs 9023, 9042 and 9043 (about 4x cheaper per PR scan). Case for a second lane or bigger box: one 2 vCPU / 4 GB lane is the ceiling; the fixes cut cost per scan, not burst size.",
+      "step": "Nothing yet. After 9023, 9042 and 9043 deploy the orchestrator re-measures the queue and brings the numbers; you decide on a second scan lane (decision-scan-throughput-lanes-2026-11-17) or a bigger box (Vultr control panel, resize gatetest-1) only if they do not close the gap.",
+      "where": "the gatetest-1 box (Vultr)",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-continuous-diff-scope-adr-020",
+      "title": "Continuous tier: decide whether its PR scans become diff-scoped (ADR-020)",
+      "since": "2026-11-17",
+      "unblocks": "Cost of Continuous PR scans. Today Continuous PR rows stay full scans; diff-scoped hosted scans (PR 9043) apply to the other paths first. Refreshed 2026-11-18: 9043 (ADR-020) is armed, so the diff-scoped path lands for the other tiers first; Continuous stays full-scan until you say go.",
+      "step": "Say go or no on diff scope for Continuous after reading ADR-020 (on PR 9043). Tier behaviour is yours (Boss Rule 3).",
+      "where": "reply in the session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "box-reload-after-8909-2026-11-17",
+      "title": "After PR 8909 deploys: run systemctl daemon-reload and restart gatetest-web on the box",
+      "since": "2026-11-17",
+      "unblocks": "PR 8909 (reviewed and armed, as reported by the orchestrator 2026-11-17, waiting on CI) changes a unit file; the change takes effect only after a reload.",
+      "step": "On the box after the deploy lands: sudo systemctl daemon-reload && sudo systemctl restart gatetest-web.",
+      "where": "the production box (gatetest-1)",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "merjax-workflow-database-url-2026-11-17",
+      "title": "Add DATABASE_URL to the Merjax workflow secrets (confidence-calibrator trainer)",
+      "since": "2026-11-17",
+      "unblocks": "The confidence-calibrator trainer in Merjax CI, which reads finding_dismissals. Case: without it the trainer reports not checked and calibration never learns from dismissals. Caveat from code reading 2026-11-18: the reader reads Neon only (dismissals-reader.js:29; a non-Neon host is not checked by design), so the ADR-009 box-local Postgres cutover leaves the trainer blind again unless the reader moves in the GT-4.4 driver swap (KI 143). Other workflow jobs that need the database are also blocked (orchestrator, 2026-11-17).",
+      "step": "Merjax repo settings, workflow secrets: add DATABASE_URL (the Neon read connection string; type it yourself, never through chat). Then ask that GT-4.4 cover dismissals-reader.js.",
+      "where": "Merjax (ccantynz/gatetest) workflow secrets",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "confirm-gluecron-base-url-2026-11-17",
+      "title": "Confirm GLUECRON_BASE_URL on the box (a compatibility name; the host answers on merjax.com and gluecron.com)",
+      "since": "2026-11-17",
+      "unblocks": "Host callbacks and file reads that use it (as reported by the orchestrator 2026-11-17).",
+      "step": "Check the value at /admin/secrets and say whether it is right.",
+      "where": "/admin/secrets",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "trademark-search-offer-2026-11-17",
+      "title": "Reply on the offered trademark search",
+      "since": "2026-11-17",
+      "unblocks": "A decision on whether to run the search (as reported by the orchestrator 2026-11-17).",
+      "step": "Say yes or no to the offer.",
+      "where": "reply in the session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "nyilo-card-signoff-2026-11-17",
+      "title": "Sign off the Nyilo card",
+      "since": "2026-11-17",
+      "unblocks": "The Nyilo card change (as reported by the orchestrator 2026-11-17).",
+      "step": "Review and approve or reject the card.",
+      "where": "reply in the session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "decision-adr-021-stage-1-enforcement-2026-11-18",
+      "title": "ADR-021: go for Stage 1 enforcement of rule standing in the blocking path, and the grace period",
+      "since": "2026-11-18",
+      "unblocks": "Doctrine 16 in the blocking path. Today a rule blocks when severity=error, confidence >= 0.7 and not model-sourced; nothing checks its judged precision lower bound (KI 139). Example: errorSwallow:catch-noop blocked nyilo #9019 with 0 control pairs. Stage 0 (PR 9085, draft in review) measured 0 proven / 42 warning / 71 unproven of 113 rules, so enforcing at once would demote most rules; a grace period lets rules earn standing first. Proposed grace: 60 days. Enforcement changes what blocks customers, so it is yours.",
+      "step": "After PR 9085 merges and the nightly standing file is generated, reply in the session with go or no on Stage 1 and accept or change the 60-day grace period (ADR-021, PR 9079).",
+      "where": "reply in the session",
+      "priority": 2,
       "done": false
     }
   ]
