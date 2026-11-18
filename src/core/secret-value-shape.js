@@ -102,10 +102,10 @@ const INVALID_HOST_RE = /^(?:[a-z0-9-]+\.)*[a-z0-9-]+\.invalid$/i;
 // `&lt;password&gt;` / `&#60;password&#62;`: an HTML-escaped placeholder.
 const ESCAPED_PLACEHOLDER_RE = /^(?:&lt;|&#0*60;)[^&<>]{1,40}(?:&gt;|&#0*62;)$/i;
 // A credential slot that READS a value instead of holding one: `${dbpw}`,
-// `$DB_PW`, `{{ pw }}`, `%(pw)s`, `<password>`. A bare `process.env.X` inside a string is literal
+// `$DB_PW`, `{{ pw }}`, `%(pw)s`, printf `%s`/`%d`, `<password>`. A bare `process.env.X` inside a string is literal
 // text, not a reference (`${process.env.X}` is, via `${...}`). The whole
 // slot must be the reference; `S3cr3t${x}` still carries a literal.
-const CREDENTIAL_REFERENCE_RE = /^(?:\$\{[^}]+\}|\$[A-Za-z_]\w*|\{\{[^}]+\}\}|%\([^)]+\)s|<[^<>]+>)$/;
+const CREDENTIAL_REFERENCE_RE = /^(?:\$\{[^}]+\}|\$[A-Za-z_]\w*|\{\{[^}]+\}\}|%[sd]|%\([^)]+\)s|<[^<>]+>)$/;
 const CONNECTION_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#\s]*)(?::([^@/?#\s]*))?@)?([^:/?#\s'"`]+)/i;
 
 // What the NAME of the assigned slot says about its value. The head noun of
