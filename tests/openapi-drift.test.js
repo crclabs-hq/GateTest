@@ -318,6 +318,37 @@ describe('OpenApiDriftModule — mount prefixes', () => {
     assert.deepStrictEqual(undoc(await run(tmp)).map((c) => c.name), ['openapi-drift:undocumented-route:GET:/a/stream']);
   });
 
+  const ghosts = (r) => r.checks.filter((c) => c.name.startsWith('openapi-drift:spec-ghost-route')).map((c) => c.name);
+  const rootRouter = "const router = new Hono();\nrouter.get('/', h);\nexport default router;\n";
+
+  it('A: a root route mounted statically AND dynamically excuses only a one-segment spec path', async () => {
+    write(tmp, 'openapi.yaml', spec(['/known', '/totally/ghost']));
+    write(tmp, 'src/a.ts', rootRouter);
+    write(tmp, 'src/app.ts', "import a from './a';\napp.route(prefix, a);\napp.route('/known', a);\n");
+    assert.deepStrictEqual(ghosts(await run(tmp)), ['openapi-drift:spec-ghost-route:GET:/totally/ghost']);
+  });
+
+  it('I: a dynamic-only mount of a root route still ghosts a deeper spec path', async () => {
+    write(tmp, 'openapi.yaml', spec(['/real/ghost']));
+    write(tmp, 'src/a.ts', rootRouter);
+    write(tmp, 'src/app.ts', "import a from './a';\napp.route(prefix, a);\n");
+    assert.deepStrictEqual(ghosts(await run(tmp)), ['openapi-drift:spec-ghost-route:GET:/real/ghost']);
+  });
+
+  it('H: a dynamically mounted /x router does not excuse an unrelated spec path', async () => {
+    write(tmp, 'openapi.yaml', spec(['/other/ghost']));
+    write(tmp, 'src/a.ts', "const router = new Hono();\nrouter.get('/x', h);\nexport default router;\n");
+    write(tmp, 'src/app.ts', "import a from './a';\napp.route(prefix, a);\n");
+    assert.deepStrictEqual(ghosts(await run(tmp)), ['openapi-drift:spec-ghost-route:GET:/other/ghost']);
+  });
+
+  it('QUIET: a dynamically mounted /x router excuses a spec path ending in /x', async () => {
+    write(tmp, 'openapi.yaml', spec(['/v9/x']));
+    write(tmp, 'src/a.ts', "const router = new Hono();\nrouter.get('/x', h);\nexport default router;\n");
+    write(tmp, 'src/app.ts', "import a from './a';\napp.route(prefix, a);\n");
+    assert.deepStrictEqual(ghosts(await run(tmp)), []);
+  });
+
   it('a router file mounted nowhere keeps the raw-path behaviour', async () => {
     write(tmp, 'openapi.yaml', spec(['/other']));
     write(tmp, 'src/routes/domain-check.ts', router);

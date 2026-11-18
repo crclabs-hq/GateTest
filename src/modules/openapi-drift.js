@@ -354,11 +354,18 @@ class OpenApiDriftModule extends BaseModule {
     }
   }
 
-  // True when a route whose mount prefix is unknown could be this spec path (same tail; a bare `/`
-  // route could be anywhere, so it excuses every path).
+  // True when a route this repo defines, mounted under a prefix we could not read, could be this spec
+  // path: its own tail (whole trailing SEGMENTS) must end the spec path with at least one segment of
+  // prefix in front. A bare `/` route excuses only a one-segment path (`/<prefix>`), never deeper ones.
   _underUnknownMount(specPath) {
-    const shape = (x) => x.replace(/\{[^}]+\}/g, '{*}');
-    return this._unknownTails.some((t) => t === '/' || shape(specPath).endsWith(shape(t)));
+    const segs = (x) => x.replace(/\{[^}]+\}/g, '{*}').split('/').filter(Boolean);
+    const spec = segs(specPath);
+    return this._unknownTails.some((t) => {
+      const tail = segs(t);
+      if (tail.length === 0) return spec.length === 1;
+      if (spec.length <= tail.length) return false;
+      return tail.every((seg, k) => seg === spec[spec.length - tail.length + k]);
+    });
   }
 
   _reportUnresolvedMounts(result) {
