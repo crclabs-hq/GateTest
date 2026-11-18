@@ -64,7 +64,13 @@ function generate(root = ROOT) {
   });
 }
 
-const render = (ledger) => `${JSON.stringify(ledger, null, 2)}\n`;
+// One line per rule: the ledger is generated data and a PR that regenerates it
+// should not read as a thousand-line change.
+const render = (ledger) => {
+  const { rules, ...head } = ledger;
+  const body = JSON.stringify(head, null, 2).replace(/\n}$/, `,\n  "rules": [\n${rules.map((r) => `    ${JSON.stringify(r)}`).join(',\n')}\n  ]\n}`);
+  return `${body}\n`;
+};
 
 function main(argv) {
   const ledger = generate();
