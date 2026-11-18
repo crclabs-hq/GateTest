@@ -1,6 +1,6 @@
 /**
  * Generate GateTest's browser icon set from the Gloss mark (one definition).
- * Outputs (website/): public/icon.svg, public/logo.svg, public/icon.png,
+ * Outputs (website/): public/icon.svg, public/logo.svg, public/icon.png, public/icon-400.png,
  * public/icon-180.png (apple-touch), public/icon-192.png, public/icon-512.png,
  * public/icon-maskable-512.png, public/logo-512.png, app/favicon.ico (16/32/48).
  * Run: node scripts/generate-icons.js   (headless Chromium from @playwright/test)
@@ -75,7 +75,7 @@ async function main() {
   const tile = tileSvg(true);
   w('public/icon.svg', tile);
   w('public/logo.svg', tile);
-  for (const [name, size] of [['icon', 400], ['icon-192', 192], ['icon-512', 512], ['logo-512', 512]]) {
+  for (const [name, size] of [['icon', 400], ['icon-400', 400],['icon-192', 192], ['icon-512', 512], ['logo-512', 512]]) {
     w(`public/${name}.png`, await png(tile, size, true));
   }
   w('public/icon-180.png', await png(tileSvg(false), 180, false));
