@@ -106,6 +106,15 @@ const ESCAPED_PLACEHOLDER_RE = /^(?:&lt;|&#0*60;)[^&<>]{1,40}(?:&gt;|&#0*62;)$/i
 // text, not a reference (`${process.env.X}` is, via `${...}`). The whole
 // slot must be the reference; `S3cr3t${x}` still carries a literal.
 const CREDENTIAL_REFERENCE_RE = /^(?:\$\{[^}]+\}|\$[A-Za-z_]\w*|\{\{[^}]+\}\}|%[sd]|%\([^)]+\)s|<[^<>]+>)$/;
+// A password slot written in REGEX syntax, as in `sed 's#^redis://[^:]*:([^@]+)@.*#\1#p'`:
+// the slot is nothing but character classes (`[^@]+`, `[^:]*`), a group that
+// holds regex syntax (`([^@]+)`), shorthand classes (`\w+`) or a backref
+// (`\1`). Anchored on the whole slot: `S3cr3t[x]pw` has literals outside
+// the classes and is not matched.
+const REGEX_SLOT_TOKEN = String.raw`(?:\[\^?[^\]\s]+\](?:[+*?]|\{\d+(?:,\d*)?\})?|\\[wWdDsS1-9][+*?]?|\((?=[^)]*[\[\\*+?|.])[^()\s]*(?:\([^()\s]*\)[^()\s]*)*\)[+*?]?)`;
+// The whole userinfo, because the class `[^:]` holds a colon the generic
+// parts regex would split on: `(user-or-regex):(regex)@`.
+const REGEX_USERINFO_RE = new RegExp('^[a-z][a-z0-9+.-]*://(?:' + REGEX_SLOT_TOKEN + '|[\\w.-])*:' + REGEX_SLOT_TOKEN + '+@', 'i');
 const CONNECTION_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#\s]*)(?::([^@/?#\s]*))?@)?([^:/?#\s'"`]+)/i;
 
 // What the NAME of the assigned slot says about its value. The head noun of
@@ -337,6 +346,7 @@ function isRoleMapping(identifier, value) {
  * @returns {boolean}
  */
 function connectionStringIsInert(url) {
+  if (REGEX_USERINFO_RE.test(url || '')) return true;
   const m = CONNECTION_PARTS_RE.exec(url || '');
   if (!m) return false;
   if (INVALID_HOST_RE.test(m[3])) return true;
