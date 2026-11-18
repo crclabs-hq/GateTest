@@ -128,7 +128,7 @@ function literalAssignedBefore(lines, idx, target) {
 function emptyVarReachesRoot(target) {
   // `${X:?}` / `${X?msg}` abort on empty: guarded. Every other `${X<op>...}`
   // (`:-`, `:=`, `%/`, `#`...) still expands to nothing when X is empty.
-  const m = /^(\/?)(")?\$(?:\w+|\{\w+([^}]*)\})(")?(.*)$/.exec(target);
+  const m = /^(\/?)(")?\$(?:\w+|\{!?\w+([^}]*)\})(")?(.*)$/.exec(target);
   if (!m) return false;
   const [, lead, openQ, op = '', closeQ, rest] = m;
   if (/^:?\?/.test(op)) return false;

@@ -29,12 +29,17 @@ async function findings(Module, script) {
 }
 
 describe('shell:unsafe-rm — what an empty variable leaves behind', () => {
-  for (const line of ['rm -rf $X', 'rm -rf $X/', 'rm -rf $X/*', 'rm -rf "$X"/*', 'rm -rf /$X']) {
+  for (const line of ['rm -rf $X', 'rm -rf $X/', 'rm -rf $X/*', 'rm -rf "$X"/*', 'rm -rf /$X',
+    'rm -rf ${X:-}', 'rm -rf ${X:-}/*', 'rm -rf ${X%/}/*', 'rm -rf ${X:=}/', 'rm -rf ${X:-}/x/../..',
+    // Indirect expansion `${!X}` can expand to empty, so it is the same hazard.
+    'rm -rf ${!X}/*', 'rm -rf ${!X}', 'rm -rf ${!X:-}/']) {
     it(`FIRES: ${line}`, async () => {
       assert.deepEqual(await findings(ShellModule, line), ['shell:unsafe-rm/error']);
     });
   }
-  for (const line of ['rm -rf $APP2_ATT.new', 'rm -rf $LEGACY_ATT.new', 'rm -rf ${X}-old', 'rm -rf ${X:?}', 'rm -rf ${X:?}.new', 'rm -rf ${X:?set it}/cache']) {
+  // QUIET `${#X}`: a length expansion always yields a number, never an empty
+  // string, so it cannot collapse to the cwd or `/`.
+  for (const line of ['rm -rf $APP2_ATT.new', 'rm -rf $LEGACY_ATT.new', 'rm -rf ${X}-old', 'rm -rf ${!X:?}', 'rm -rf ${#X}','rm -rf ${X:?}','rm -rf ${X:?}.new', 'rm -rf ${X:?set it}/cache']) {
     it(`QUIET: ${line}`, async () => {
       assert.deepEqual(await findings(ShellModule, line), []);
     });
