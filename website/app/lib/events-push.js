@@ -44,6 +44,7 @@ const crypto = require('crypto');
 const { defaultBranchName } = require('./diff-scope');
 const { merjaxEnv } = require('./git-host-config');
 const { resendUndeliveredVerdict, validEventId } = require('./gluecron-callback');
+const { SUPERSEDES_MAX_LEN } = require('./scan-queue-store');
 
 // Backpressure threshold. Above this queue depth we 429.
 const QUEUE_FULL_THRESHOLD = 500;
@@ -145,6 +146,7 @@ function normaliseLegacyPayload(parsed) {
     emittedAt: parsed.emittedAt || new Date().toISOString(),
     legacyShape: true,
     ...(parsed.defaultBranch !== undefined ? { defaultBranch: parsed.defaultBranch } : {}),
+    ...(parsed.supersedes !== undefined ? { supersedes: parsed.supersedes } : {}),
   };
 }
 
@@ -209,6 +211,17 @@ function validatePushPayload(parsed) {
     baseSha = p.baseSha.toLowerCase();
   }
 
+  // supersedes (optional, Merjax 2026-11-19): the eventId of an earlier request for the same
+  // PR at a different head, so its still-queued scan is dropped. Validated like every field:
+  // a value that is present but not a usable id is rejected, never ignored.
+  let supersedes = null;
+  if (p.supersedes !== null && p.supersedes !== undefined) {
+    if (typeof p.supersedes !== 'string' || !p.supersedes || p.supersedes.length > SUPERSEDES_MAX_LEN) {
+      return { ok: false, error: `supersedes must be a non-empty string of at most ${SUPERSEDES_MAX_LEN} chars when present` };
+    }
+    supersedes = p.supersedes;
+  }
+
   return {
     ok: true,
     payload: {
@@ -219,6 +232,7 @@ function validatePushPayload(parsed) {
       ref: p.ref,
       pullRequestNumber: prNum,
       baseSha,
+      supersedes,
       emittedAt: p.emittedAt,
       // Merjax's `defaultBranch` (every request body): kept only when it is a plausible branch name.
       defaultBranch: defaultBranchName(p.defaultBranch),
@@ -308,6 +322,12 @@ async function processPushEvent({
       pullRequestNumber: payload.pullRequestNumber,
       baseSha: payload.baseSha || null,
       host: 'gluecron',
+      // Only an event whose sender supplied its own id carries a per-request signal. A
+      // derived id (repo+ref+sha) is the same for a re-ask as for a redelivery, so those
+      // rows are never supersedable.
+      supersedes: typeof sentEventId === 'string' && sentEventId.length > 0,
+      // The host named the request this one replaces: only that queued row is superseded.
+      supersedesEventId: payload.supersedes,
       // The id the sender itself put in the body, kept so the status callback can
       // echo it. Never the derived idempotency key: that is ours, not the host's.
       ...(queueMetadata(sentEventId, payload.defaultBranch) ? { metadata: queueMetadata(sentEventId, payload.defaultBranch) } : {}),
@@ -357,9 +377,11 @@ async function processPushEvent({
     if (resend.resent || resend.reason === 'resend-cap' || resend.status) body.callback = resend.resent ? 'delivered' : 'undelivered';
     return { status: 200, body };
   }
+  // Say what was dropped, so the sender can see its supersedes took effect (or did not).
+  const supersededCount = Number(enq.superseded) || 0;
   return {
     status: 202,
-    body: { queued: true, eventId: payload.eventId },
+    body: { queued: true, eventId: payload.eventId, ...(payload.supersedes || supersededCount > 0 ? { superseded: supersededCount } : {}) },
   };
 }
 

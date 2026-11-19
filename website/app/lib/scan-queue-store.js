@@ -203,6 +203,8 @@ const KNOWN_HOSTS = Object.freeze(['gluecron', 'github', 'api']);
 const REPO_HOSTS = Object.freeze(['gluecron', 'github']);
 const DEFAULT_HOST = 'gluecron';
 const TRIGGERED_BY_MAX_LEN = 200;
+/** The longest host event id a `supersedes` may name (Merjax sends uuids; one home for the API and the store). */
+const SUPERSEDES_MAX_LEN = 200;
 
 /**
  * Validate a caller-supplied host against KNOWN_HOSTS.
@@ -213,6 +215,9 @@ const TRIGGERED_BY_MAX_LEN = 200;
  * @param {unknown} host
  * @returns {'gluecron'|'github'|'api'}
  */
+/** Hosts whose newer head replaces an older queued one (never `api`: those are paid one-off scans). */
+const SUPERSEDING_HOSTS = Object.freeze(['github', 'gluecron']);
+
 function normalizeHost(host) {
   if (host === undefined || host === null || host === '') return DEFAULT_HOST;
   if (typeof host === 'string' && KNOWN_HOSTS.includes(host)) return host;
@@ -353,9 +358,16 @@ async function afterWrite(sql, opts, kind, id, attempts, outcome) {
  *                                          ('gluecron'); an unknown value THROWS
  * @param {string|null} [opts.triggeredBy]  who asked — e.g. "api_key:<id>"; stored verbatim
  *                                          (≤ 200 chars); omitted → null (unattributed)
+ * @param {boolean} [opts.supersedes]    true only from the PR/push webhooks: this row may replace an older
+ *                                          still-queued webhook head of the same PR/branch, and be replaced in turn.
+ *                                          Estate sweep, onboarding and api rows never pass it.
+ * @param {string|null} [opts.supersedesEventId]  the host named the earlier request this one replaces
+ *                                          (Merjax `supersedes`): only the row with that event_id is superseded,
+ *                                          and only when it is still queued, same repository and host, same PR or
+ *                                          branch, at a different sha. Needs `supersedes: true`.
  * @param {object|null} [opts.metadata]     producer payload, stored as JSONB; omitted → null
  * @param {Function} opts.sql
- * @returns {Promise<{duplicate: boolean, id: number|null}>}
+ * @returns {Promise<{duplicate: boolean, id: number|null, superseded: number, supersededIds: number[]}>}
  */
 async function enqueueScan({
   eventId,
@@ -367,6 +379,8 @@ async function enqueueScan({
   host = DEFAULT_HOST,
   triggeredBy = null,
   metadata = null,
+  supersedes = false,
+  supersedesEventId = null,
   emit = false,
   sink = undefined,
   sql,
@@ -404,22 +418,84 @@ async function enqueueScan({
     }
     metadataJson = JSON.stringify(metadata);
   }
+  if (supersedes === true && SUPERSEDING_HOSTS.includes(safeHost)) metadataJson = JSON.stringify({ ...(metadata || {}), supersedable: true });
 
+  // NO host notice is sent for a superseded head, on purpose. Merjax's GateTest hook
+  // (src/routes/hooks.ts, gate-check-display.ts gateTestCallbackRead) accepts only
+  // passed/success, pending (blocks, held), error (blocks and auto re-requests: on a
+  // dead head that is a re-ask loop) and anything else stored as failed; there is no
+  // neutral value. Merjax already asked for the newer head, and re-requests this one
+  // with a new event_id if it goes live again. The event_id is never
+  // freed or renamed: a redelivery of a superseded event stays a duplicate, so it can
+  // never supersede the live head. If Merjax adds a `superseded` status, send it from here. On GitHub the
+  // enqueue-time `pending` is fire-and-forget and not tracked, so we cannot know one
+  // exists; a stale pending on a sha that is no longer the PR head is harmless.
+  // The supersede is recorded in our own row only (not_checked, reason superseded),
+  // which /scan/status shows. Never a PR comment.
+  // A newer head for the same PR (or, with no PR, the same branch) on a
+  // repository host replaces the older head still waiting: one statement, so the
+  // insert and the supersede land together or not at all. Running rows are never
+  // touched (status = 'queued' only), `api` rows are paid one-off scans and never
+  // superseded, and the same sha is a re-run, not a newer head.
+  const supersede = supersedes === true && SUPERSEDING_HOSTS.includes(safeHost);
+  if (supersedesEventId !== null && supersedesEventId !== undefined
+    && (typeof supersedesEventId !== 'string' || !supersedesEventId || supersedesEventId.length > SUPERSEDES_MAX_LEN)) {
+    throw new Error(`enqueueScan: supersedesEventId must be a non-empty string of at most ${SUPERSEDES_MAX_LEN} chars when supplied`);
+  }
+  const namedTarget = typeof supersedesEventId === 'string' ? supersedesEventId : null;
+  const supersededJson = JSON.stringify({ notChecked: true, reason: 'superseded', supersededBy: sha, findings: [] });
   const rows = await sql`
-    INSERT INTO scan_queue
-      (event_id, repository, sha, ref, pull_request_number, host, base_sha, status, attempts, next_run_at, triggered_by, metadata)
-    VALUES
-      (${eventId}, ${repository}, ${sha}, ${ref}, ${prNum}, ${safeHost}, ${safeBase}, 'queued', 0, NOW(), ${safeTriggeredBy}, ${metadataJson}::jsonb)
-    ON CONFLICT (event_id) DO NOTHING
-    RETURNING id
+    WITH ins AS (
+      INSERT INTO scan_queue
+        (event_id, repository, sha, ref, pull_request_number, host, base_sha, status, attempts, next_run_at, triggered_by, metadata)
+      VALUES
+        (${eventId}, ${repository}, ${sha}, ${ref}, ${prNum}, ${safeHost}, ${safeBase}, 'queued', 0, NOW(), ${safeTriggeredBy}, ${metadataJson}::jsonb)
+      ON CONFLICT (event_id) DO NOTHING
+      RETURNING id
+    ), sup AS (
+      UPDATE scan_queue q
+      SET status = 'not_checked',
+          result_json = ${supersededJson}::jsonb,
+          completed_at = NOW(),
+          last_error = NULL,
+          metadata = COALESCE(q.metadata, '{}'::jsonb) || jsonb_build_object('supersededBy', ${sha}::text)
+      WHERE ${supersede}::boolean
+        AND EXISTS (SELECT 1 FROM ins)
+        AND q.status = 'queued'
+        AND q.host = ${safeHost}
+        AND q.metadata->>'supersedable' = 'true'
+        AND lower(q.repository) = lower(${repository})
+        AND q.sha <> ${sha}
+        AND (${namedTarget}::text IS NULL OR q.event_id = ${namedTarget}::text)
+        AND ((${prNum}::int IS NOT NULL AND q.pull_request_number = ${prNum}::int)
+          OR (${prNum}::int IS NULL AND ${ref}::text IS NOT NULL
+              AND q.pull_request_number IS NULL AND q.ref = ${ref}::text))
+      RETURNING q.id
+    )
+    SELECT ins.id AS id,
+           (SELECT COUNT(*)::int FROM sup) AS superseded,
+           (SELECT COALESCE(json_agg(sup.id), '[]'::json) FROM sup) AS superseded_ids
+    FROM ins
   `;
 
   if (Array.isArray(rows) && rows.length > 0) {
-    if (emit === true) await emitQueueEvent(sql, QUEUE_EVENT_KINDS.enqueued, rows[0].id ?? null, 0, safeHost, sink);
-    return { duplicate: false, id: rows[0].id ?? null };
+    const supersededIds = parseIdList(rows[0].superseded_ids);
+    if (emit === true) {
+      await emitQueueEvent(sql, QUEUE_EVENT_KINDS.enqueued, rows[0].id ?? null, 0, safeHost, sink);
+      // A superseded head is a terminal transition too (not_checked): it reaches the feed like any other.
+      for (const sid of supersededIds) await emitQueueEvent(sql, QUEUE_EVENT_KINDS.notChecked, sid, undefined, safeHost, sink);
+    }
+    return { duplicate: false, id: rows[0].id ?? null, superseded: Number(rows[0].superseded) || 0, supersededIds };
   }
   // ON CONFLICT fired — no row returned, the event was already queued.
-  return { duplicate: true, id: null };
+  return { duplicate: true, id: null, superseded: 0, supersededIds: [] };
+}
+
+/** The superseded ids as a list of numbers, whether the driver hands json_agg back parsed or as text. */
+function parseIdList(v) {
+  let list = v;
+  if (typeof v === 'string') { try { list = JSON.parse(v); } catch { list = []; } } // error-ok — an unreadable list means no ids to report, never a failed enqueue
+  return Array.isArray(list) ? list.map(Number).filter((n) => Number.isFinite(n)) : [];
 }
 
 /**
@@ -1401,6 +1477,7 @@ function withQueueEvents(base, sink) {
 }
 
 module.exports = {
+  SUPERSEDES_MAX_LEN,
   withQueueEvents,
   QUEUE_EVENT_KINDS,
   emitQueueEvent,
