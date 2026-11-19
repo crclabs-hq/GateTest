@@ -94,15 +94,19 @@ const FASTIFY_PRE = /fastify\.register\s*\([^,]+,\s*\{[^}]*prefix\s*:\s*['"`]([^
 const SOURCE_EXTS = ['.js', '.ts', '.mjs', '.cjs', '.jsx', '.tsx'];
 const OTHER_LANG_EXTS = ['.py', '.go', '.java', '.rb', '.php', '.cs', '.kt', '.rs', '.ex', '.swift'];
 
-// Code with comments removed: a commented-out route is not a route. Strings are
-// matched first and kept whole, so a comment marker INSIDE a string is not a comment:
-// `app.use("/v1/reports/*", limiter)` used to open a block comment that swallowed the
-// `app.route(...)` mount on the next line (found 2026-11-19). A quote with no partner on
-// its line is not a string (an apostrophe in JSX text), and `://` outside a string
-// (a bare URL) is not a line comment.
-const COMMENT_OR_STRING = /("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\[\s\S])*`)|\/\*[\s\S]*?\*\/|(?<![:\\])\/\/.*$/gm;
+// Code with comments removed: a commented-out route is not a route. The `://`
+// guard keeps URLs inside strings intact.
+//
+// One pass, leftmost match wins, so each marker is read in the context it sits in (found
+// 2026-11-19 on a customer server.ts, where both shapes swallowed live `app.route(...)` mounts):
+//   - a `/*` inside a PATH STRING is not a comment: `app.use("/v1/reports/*", limiter)`;
+//   - a `/*` inside a line comment is not a block comment: `// the /v1/reports/* mount below`.
+// A path string is only: a quote, a `/` at once, no whitespace, the same quote closing it.
+// Quotes are deliberately NOT paired in general: an apostrophe in JSX text or a quote inside a
+// regex literal has no partner, and pairing it hid real comments behind it (review of PR 9273).
+const PATH_STRING_OR_COMMENT = /(["'`])\/(?:(?!\1)[^\s\\])*\1|\/\*[\s\S]*?\*\/|(?<![:'"`\\])\/\/.*$/gm;
 function stripComments(content) {
-  return content.replace(COMMENT_OR_STRING, (m, str) => (str ? m : ''));
+  return content.replace(PATH_STRING_OR_COMMENT, (m, quote) => (quote ? m : ''));
 }
 
 // File-system routes: Next.js App Router `app/**/route.ts`, Pages `pages/api/**`.

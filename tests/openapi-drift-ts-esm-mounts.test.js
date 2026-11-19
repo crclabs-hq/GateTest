@@ -121,6 +121,23 @@ describe('route-registry: comments are stripped, strings are kept', () => {
     }
   });
 
+  it('a block-comment marker inside a line comment does not open a block comment', () => {
+    const src = `${head}// the /v1/r/* mount below keeps its own middleware\napp.route("/v1/r", r);\n// see /v1/other/*/x\n`;
+    assert.deepEqual(mounts(src).prefixes, ['/v1/r']);
+    assert.equal(mounts(`${head}// note /a/* here\n// app.route("/v1/r", r);\n`).mounted, false, 'the next commented line stays a comment');
+  });
+
+  it('a quote with no partner does not hide the comment after it (review of PR 9273)', () => {
+    const dead = [
+      "const t = <p>Don't</p>; // app.route('/v1/r', r);",
+      "const q = /['\"]/; // app.route('/v1/r', r);",
+      "const b = /`/;\n// app.route('/v1/r', r);\nconst c = `x`;",
+      "const t = <p>Don't</p>; /* app.route('/v1/r', r); */",
+      "/* app.use('/a/*', x); app.route('/v1/r', r); */",
+    ];
+    for (const body of dead) assert.equal(mounts(`${head}${body}\n`).mounted, false, body);
+  });
+
   it('an apostrophe in text does not swallow the mount below it', () => {
     assert.deepEqual(mounts(`${head}const t = <p>don't</p>;\napp.route("/v1/r", r);\n`).prefixes, ['/v1/r']);
   });
