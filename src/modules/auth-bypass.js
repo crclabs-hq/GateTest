@@ -233,7 +233,19 @@ function extractHandlerBody(content, matchIndex) {
   }
   let depth = 0;
   let start = -1;
-  for (let i = matchIndex; i < code.length; i++) {
+  // The body's `{` comes AFTER the parameter list: a destructured second
+  // argument (`{ params }: Ctx`) is a brace pair too, and balancing it made the
+  // "body" `{ params }` -- so a handler with an auth gate in its real body was
+  // reported unprotected (KI 167, the count defect).
+  let from = matchIndex;
+  if (isDeclaration) {
+    let pd = 0;
+    for (let i = open; i < code.length; i++) {
+      if (code[i] === '(') pd++;
+      else if (code[i] === ')' && --pd === 0) { from = i + 1; break; }
+    }
+  }
+  for (let i = from; i < code.length; i++) {
     if (code[i] === '{') {
       if (start === -1) start = i;
       depth++;
@@ -861,7 +873,56 @@ function makeGuardClassifier(projectRoot, files) {
     if (active.size === 0) memo.set(key, kind);
     return kind;
   };
-  return (file, content) => (name) => classify(file, content, name, new Set());
+  // A project-local function is a GATE when its definition (in the repo, found
+  // through the import graph) calls a recognised guard, directly or through
+  // another project function, or refuses on authentication itself: it stops or
+  // returns a verdict AND its body says 401/403/unauthorized/forbidden. A
+  // helper that merely returns null for a missing row is not a gate.
+  const REFUSES_AUTH_RE = /\b(?:401|403|unauthori[sz]ed|forbidden|unauthenticated)\b/i;
+  const provesGate = (file, content, name, depth = 0, seen = new Set()) => {
+    if (depth > 3 || !/^[A-Za-z_$][\w$]*$/.test(name)) return false;
+    const def = locate(file, content, name);
+    if (!def) return false;
+    const body = bodiesOf(def.file, def.text).get(def.name);
+    const key = `${def.file}#${def.name}`;
+    if (body === undefined || seen.has(key)) return false;
+    seen.add(key);
+    const code = maskOf(body);
+    if (AUTH_SIGNAL_RE.test(code)) return true;
+    const kind = classify(def.file, def.text, def.name, new Set());
+    if ((kind === 'stops' || kind === 'verdict') && REFUSES_AUTH_RE.test(stripComments(body))) return true;
+    return callsIn(code).some((c) => c.chain.length === 1 && c.chain[0] !== def.name
+      && provesGate(def.file, def.text, c.chain[0], depth + 1, seen));
+  };
+  return (file, content) => {
+    const kindOf = (name) => classify(file, content, name, new Set());
+    kindOf.provesGate = (name) => provesGate(file, content, name);
+    return kindOf;
+  };
+}
+
+// An in-repo gate whose NAME is not a guard name (`admitSiteWrite(req, id)`):
+// proven by its definition, so it is rewritten to a guard-shaped name and judged
+// by the same shape rules as a named guard. Only calls in the handler's opening
+// window count: a gate reached after side-effecting work gates nothing.
+const PROVEN_GATE_PREFIX = 'requireAuth_GT_';
+const EARLY_WINDOW = 700;
+function withProvenGates(text, kindOf) {
+  if (typeof kindOf.provesGate !== 'function') return text;
+  const head = text.slice(0, EARLY_WINDOW);
+  const names = new Set();
+  for (const c of callsIn(maskOf(head))) {
+    const n = c.chain[0];
+    if (c.chain.length === 1 && !AUTH_SIGNAL_RE.test(n) && kindOf.provesGate(n)) names.add(n);
+  }
+  let out = text;
+  for (const n of names) out = out.replace(new RegExp(`(?<![\\w$.])${n}(?=\\s*\\()`, 'g'), PROVEN_GATE_PREFIX + n);
+  return out;
+}
+/** The classifier as the shape rules see it: a rewritten gate name is looked up by its real name. */
+function unwrapGateKind(kindOf) {
+  const f = (name) => kindOf(name.startsWith(PROVEN_GATE_PREFIX) ? name.slice(PROVEN_GATE_PREFIX.length) : name);
+  return f;
 }
 
 let namedFnContent = null;
@@ -1318,7 +1379,8 @@ class AuthBypassDetector extends BaseModule {
         if (context.includes('// auth-public') || context.includes('// no-auth')) continue;
 
         const body = extractHandlerBody(content, matchIdx);
-        if (hasAuth(withoutInertGuards(stripComments(body), this._guardClassifier(file, content)))) continue;
+        const kindOf = this._guardClassifier(file, content);
+        if (hasAuth(withoutInertGuards(withProvenGates(stripComments(body), kindOf), unwrapGateKind(kindOf)))) continue;
         if (hasPublicByDesignReason(context + '\n' + lineText + '\n' + commentsIn(body), method)) continue;
 
         // A method stub that only 405s is not an endpoint.
