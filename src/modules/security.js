@@ -160,7 +160,7 @@ function credentialIsFullyExpanded(matchedText) {
 const PLACEHOLDER_PASSWORD_RE = /^(?:password|passwd|passwort|pwd|pass|secret|changeme|change_me|example|placeholder|x{3,})$/i;
 const LOCAL_HOST_RE = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal|[a-z0-9_-]+)$/i;
 
-function connectionStringIsDevDefault(matchedText) {
+function connectionStringIsDevDefault(matchedText, line) {
   const schemeEnd = matchedText.indexOf('://');
   if (schemeEnd === -1) return false;
   const at = matchedText.indexOf('@', schemeEnd + 3);
@@ -173,7 +173,7 @@ function connectionStringIsDevDefault(matchedText) {
   if (!password) return false;
   if (PLACEHOLDER_PASSWORD_RE.test(password)) return true;
   // `.invalid` host / HTML-escaped `&lt;password&gt;`: src/core/secret-value-shape.js.
-  if (connectionStringIsInert(matchedText)) return true;
+  if (connectionStringIsInert(matchedText, line)) return true;
   const host = matchedText.slice(at + 1).split(/[/:?#]/)[0];
   return user === password && LOCAL_HOST_RE.test(host);
 }
@@ -1719,7 +1719,7 @@ class SecurityModule extends BaseModule {
             // are the one place a mask can still satisfy the pattern, so the
             // password position is checked explicitly.
             if (credentialIsFullyExpanded(match[0])) continue;
-            if (connectionStringIsDevDefault(match[0])) continue;
+            if (connectionStringIsDevDefault(match[0], line)) continue;
             if (pattern.identifierKeyed && labelValue(match[0], { before: (line.slice(0, match.index).match(/[\w$]*$/) || [''])[0], readNames })) continue;
             // AWS documents `AKIAIOSFODNN7EXAMPLE` as THE key to write in
             // docs; it authenticates nothing anywhere. secrets.js already
