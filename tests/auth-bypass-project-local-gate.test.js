@@ -219,3 +219,47 @@ describe('authBypass: a proven gate must refuse, and the handler must obey it', 
     assert.equal((await fire(VET_THROWS, ['await db.insert(id);', 'await vetCaller(req);'])).length, 1);
   });
 });
+
+// Second review: only exact shapes are proven. Each case below is an
+// unprotected route that must fire; the quiet controls above keep the real shapes.
+describe('authBypass: exact-shape proof (second review regressions)', () => {
+  const R = ['const r = await vetCaller(req);', 'if (r instanceof Response) return r;', 'await db.insert(id);'];
+  const lib = (body) => `export async function vetCaller(req: Request) {\n${body}\n}`;
+  it('FIRES b: the helper only throws on a bad body and never checks the user', async () => {
+    const l = lib('  const body = await req.json();\n  if (!body) throw new Error("bad");\n  return { ok: true };');
+    assert.equal((await fire(l, R)).length, 1);
+  });
+  it('FIRES q: the helper throws on an unrelated value', async () => {
+    const l = lib('  const t = req.headers.get("x-trace");\n  if (t === "boom") throw new Error("x");\n  return 1;');
+    assert.equal((await fire(l, ['await vetCaller(req);', 'await db.insert(id);'])).length, 1);
+  });
+  it('FIRES c: the 403 is unreachable behind an unconditional return', async () => {
+    const l = lib('  return null;\n  return new Response(null, { status: 403 });');
+    assert.equal((await fire(l, ['const r = await vetCaller(req);', 'if (!r) return Response.json({ e: 1 });', 'await db.insert(id);'])).length, 1);
+    assert.equal((await fire(l, R)).length, 1);
+  });
+  it('FIRES e / e2: the result test is inverted', async () => {
+    assert.equal((await fire(VET_REFUSES, ['const r = await vetCaller(req);', 'if (!(r instanceof Response)) return r;', 'await db.insert(id);'])).length, 1);
+    assert.equal((await fire(VET_REFUSES, ['const r = await vetCaller(req);', 'if (!r) return r;', 'await db.insert(id);'])).length, 1);
+  });
+  it('FIRES k: the test has an else and the then-branch does not leave', async () => {
+    assert.equal((await fire(VET_REFUSES, ['const r = await vetCaller(req);', 'if (r) { audit(r); } else { return Response.json({}); }', 'await db.insert(id);'])).length, 1);
+  });
+  it('FIRES l: the test carries an extra && false', async () => {
+    assert.equal((await fire(VET_REFUSES, ['const r = await vetCaller(req);', 'if (r && false) return r;', 'await db.insert(id);'])).length, 1);
+  });
+  it('FIRES g2: the gate is handed something other than the handler request', async () => {
+    assert.equal((await fire(VET_REFUSES, ['const r = await vetCaller(fakeReq);', 'if (r instanceof Response) return r;', 'await db.insert(id);'])).length, 1);
+  });
+  it('FIRES i2: a side effect hides inside the gate arguments', async () => {
+    assert.equal((await fire(VET_REFUSES, ['const r = await vetCaller((await db.insert(id)) && req);', 'if (r instanceof Response) return r;'])).length, 1);
+  });
+  it('QUIET control: `if (r) return r` and `return await gate(req, id)`', async () => {
+    assert.equal((await fire(VET_REFUSES, ['const r = await vetCaller(req, id);', 'if (r) return r;', 'await db.insert(id);'])).length, 0);
+    assert.equal((await fire(VET_REFUSES, ['return await vetCaller(req, id);'])).length, 0);
+  });
+  it('QUIET control: the refusal sits inside an if on a session variable', async () => {
+    const l = lib('  const session = await getSession(req);\n  if (!session) {\n    return new Response(null, { status: 403 });\n  }\n  return null;');
+    assert.equal((await fire(l, R)).length, 0);
+  });
+});

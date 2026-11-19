@@ -873,11 +873,13 @@ function makeGuardClassifier(projectRoot, files) {
     if (active.size === 0) memo.set(key, kind);
     return kind;
   };
-  // A project-local function is a GATE when its definition (in the repo, found
-  // through the import graph) calls a recognised guard, directly or through
-  // another project function, or refuses on authentication itself: it stops or
-  // returns a verdict AND its body says 401/403/unauthorized/forbidden. A
-  // helper that merely returns null for a missing row is not a gate.
+  // A project-local function is a GATE only in two exact shapes. (1) Its masked
+  // definition REFUSES on an auth path: a reachable `throw` or `return` of a
+  // 401/403 Response inside an `if` whose condition reads an auth source
+  // (`refusesOnAuth`). (2) It delegates: its first effectful statement is one of
+  // the handler-side shapes (`leadingGateCall`) calling a recognised guard or
+  // another proven gate. Anything else (a throw on a bad body, a 403 in a log
+  // line, an unreachable refusal) proves nothing.
   const provesGate = (file, content, name, depth = 0, seen = new Set()) => {
     if (depth > 3 || !/^[A-Za-z_$][\w$]*$/.test(name)) return false;
     const def = locate(file, content, name);
@@ -887,12 +889,11 @@ function makeGuardClassifier(projectRoot, files) {
     if (body === undefined || seen.has(key)) return false;
     seen.add(key);
     const code = maskOf(body);
-    // a recognised guard CALLED in the definition; a status literal or a header name merely mentioned is not a call
-    if (callsIn(code).some((c) => AUTH_SIGNAL_RE.test(c.chain.join('.')))) return true;
-    const kind = classify(def.file, def.text, def.name, new Set());
-    if ((kind === 'stops' || kind === 'verdict') && refusesOnAuth(code)) return true;
-    return callsIn(code).some((c) => c.chain.length === 1 && c.chain[0] !== def.name
-      && provesGate(def.file, def.text, c.chain[0], depth + 1, seen));
+    if (refusesOnAuth(code, body)) return true;
+    const param = paramNameOf(def.text, def.name);
+    const inner = (n) => classify(def.file, def.text, n, new Set());
+    return leadingGateCall(code, code.indexOf('{') + 1, param,
+      (n) => n !== def.name && (AUTH_SIGNAL_RE.test(n) || provesGate(def.file, def.text, n, depth + 1, seen)), inner) !== null;
   };
   return (file, content) => {
     const kindOf = (name) => classify(file, content, name, new Set());
@@ -904,28 +905,60 @@ function makeGuardClassifier(projectRoot, files) {
 /** A literal text as a RegExp source (a gate name may contain `$`). */
 const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+const AUTH_LITERAL_RE = /authorization|cookie|x-api-key|bearer/i;
+const SESSION_CALL_RE = /^(?:get|read|load|fetch|current|resolve|decode)\w*(?:Session|User|Token|Principal|Identity|Auth)\w*$|^(?:auth|session|currentUser)$/;
+const callName = (c) => c.chain[c.chain.length - 1].replace(/\(\)$/, '');
+const wordRe = (v) => new RegExp(`(?<![\\w$.])${escapeRe(v)}(?![\\w$])`);
+
+/** Does a fragment read an auth source: an auth / session call, the authorization or cookie header, or a variable assigned from one? */
+function readsAuth(code, raw, vars) {
+  if (callsIn(code).some((c) => AUTH_SIGNAL_RE.test(c.chain.join('.')) || SESSION_CALL_RE.test(callName(c)))) return true;
+  if (/\bcookies\b/.test(code)) return true;
+  for (const m of code.matchAll(/(["'`])[ ]*\1/g)) {
+    if (AUTH_LITERAL_RE.test(raw.slice(m.index, m.index + m[0].length))) return true;
+  }
+  return [...vars].some((v) => wordRe(v).test(code));
+}
+
+const isRefusalStmt = (t) => /^\s*throw\b/.test(t)
+  || (/^\s*return\b/.test(t) && /\b40[13]\b|\b(?:unauthorized|forbidden)\s*\(/.test(t));
+
 /**
- * Does a MASKED body (strings and comments blanked) refuse on its auth path? A
- * `throw`, or a `return` whose expression carries a 401 / 403 status or calls
- * `unauthorized()` / `forbidden()`. A 403 in a log line, a string, or a
- * Response that is built and never returned or thrown refuses nothing.
+ * Walk the statements of a block in order. A refusal counts only inside an `if`
+ * whose condition reads an auth source, and only when no unconditional
+ * `return` / `throw` precedes it at the same level (an earlier exit makes
+ * everything after it unreachable).
  */
-function refusesOnAuth(code) {
-  if (/\bthrow\b|\bPromise\.reject\s*\(/.test(code)) return true;
-  const ret = /\breturn\b/g;
-  let m;
-  while ((m = ret.exec(code)) !== null) {
-    let depth = 0;
-    let end = code.length;
-    for (let i = m.index + m[0].length; i < code.length; i += 1) {
-      const ch = code[i];
-      if ('([{'.includes(ch)) depth += 1;
-      else if (')]}'.includes(ch)) { if ((depth -= 1) < 0) { end = i; break; } }
-      else if (depth === 0 && (ch === ';' || ch === '\n') && /\S/.test(code.slice(m.index + m[0].length, i))) { end = i; break; }
+function scanRefusal(code, raw, from, to, vars, inAuthIf) {
+  for (const [s0, e0] of topStatements(code.slice(from, to))) {
+    const a = from + s0;
+    const b = from + e0;
+    const t = code.slice(a, b);
+    const decl = /^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/.exec(t);
+    if (decl && readsAuth(t.slice(decl[0].length), raw.slice(a + decl[0].length, b), vars)) vars.add(decl[1]);
+    const im = /^\s*if\s*\(/.exec(t);
+    if (im) {
+      const open = a + im[0].length - 1;
+      const cond = balancedArgs(code, open);
+      const ce = open + 1 + cond.length;
+      if (readsAuth(cond, raw.slice(open + 1, ce), vars)) {
+        let bs = ce + 1;
+        while (bs < b && /\s/.test(code[bs])) bs += 1;
+        const [f, e] = code[bs] === '{' ? [bs + 1, code.lastIndexOf('}', b)] : [bs, b];
+        if (scanRefusal(code, raw, f, Math.max(f, e), vars, true)) return true;
+      }
+      continue;
     }
-    if (/\b40[13]\b|\b(?:unauthorized|forbidden)\s*\(/.test(code.slice(m.index, end))) return true;
+    if (isRefusalStmt(t)) return inAuthIf;
+    if (/^\s*(?:return|throw)\b/.test(t)) return false;
   }
   return false;
+}
+
+/** Does a MASKED function body refuse on an auth path? (`raw` is the same text with strings kept.) */
+function refusesOnAuth(code, raw) {
+  if (!/^\s*\{/.test(code)) return false;
+  return scanRefusal(code, raw, code.indexOf('{') + 1, code.lastIndexOf('}'), new Set(), false);
 }
 
 /** Top-level statements of a masked body as [start, end) offsets. */
@@ -949,65 +982,69 @@ function topStatements(code) {
 
 const BENIGN_CALL_RE = /^(?:URL|URLSearchParams|parseInt|parseFloat|Date|JSON\.parse|Object\.\w+|Math\.\w+)$|\.(?:get|has|json|text|formData|trim|toLowerCase|split|startsWith|endsWith)$/;
 const callIsEffectful = (c) => !isSafeBuiltin(c.chain) && !BENIGN_CALL_RE.test(c.chain.join('.'));
-const exitsFlow = (t) => /\breturn\b|\bthrow\b/.test(t);
+const PURE_ARG_RE = /^(?:[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*|-?\d+(?:\.\d+)?|(["'])\s*\1)$/;
 
-/**
- * A statement of the handler's opening that is a call to `name`, as
- * { name, at, vars, bound, awaited, returned }, or null. The call must be the whole statement.
- */
-function gateCallOf(code, [from, to]) {
-  const stmt = code.slice(from, to);
-  const m = /^\s*(?:(return)\s+|(?:const|let|var)\s+(\{[^}]*\}|\[[^\]]*\]|[A-Za-z_$][\w$]*)\s*=\s*)?(await\s+)?([A-Za-z_$][\w$]*)\s*\(/.exec(stmt);
-  if (!m) return null;
-  const open = from + m[0].length - 1;
-  const close = open + balancedArgs(code, open).length + 1;
-  if (code[close] !== ')' || /\S/.test(code.slice(close + 1, to).replace(/;/g, ''))) return null;
-  const vars = m[2] ? (m[2].match(/[A-Za-z_$][\w$]*/g) || []) : [];
-  return { name: m[4], at: from + m[0].lastIndexOf(m[4]), vars, bound: Boolean(m[2]), returned: Boolean(m[1]) };
+/** Gate arguments: the handler's own request first, then identifiers, member reads and literals; no call, no await. */
+function argsPure(args, param) {
+  const parts = args.split(',').map((x) => x.trim());
+  return parts[0] === param && parts.every((x) => PURE_ARG_RE.test(x));
 }
 
-/** After `const r = gate(..)`: the next statement must test r and leave the handler on failure. */
-function resultObeyed(code, stmts, i, vars) {
+/** The one statement allowed to follow `const r = await G(req)`: a positive test of r that returns r itself, with no else. */
+function resultReturned(code, stmts, i, v) {
   const next = stmts[i + 1];
-  if (!next || vars.length === 0) return false;
-  const t = code.slice(next[0], next[1]);
-  const im = /^\s*if\s*\(/.exec(t);
-  if (!im) return false;
-  const open = next[0] + im[0].length - 1;
-  const cond = balancedArgs(code, open);
-  if (!vars.some((v) => new RegExp(`(?<![\\w$.])${escapeRe(v)}(?![\\w$])`).test(cond))) return false;
-  const rest = code.slice(open + cond.length + 2, next[1]);
-  const elseAt = rest.search(/\belse\b/);
-  return exitsFlow(elseAt === -1 ? rest : rest.slice(0, elseAt)) || (elseAt !== -1 && exitsFlow(rest.slice(elseAt)));
+  if (!next) return false;
+  const r = escapeRe(v);
+  const re = new RegExp(`^\\s*if\\s*\\(\\s*(?:${r}\\s+instanceof\\s+(?:Next)?Response|${r})\\s*\\)\\s*(?:return\\s+${r}\\s*;?|\\{\\s*return\\s+${r}\\s*;?\\s*\\})\\s*;?\\s*$`);
+  return re.test(code.slice(next[0], next[1])) && !/^\s*else\b/.test(code.slice(next[1]));
+}
+
+/** First parameter name of the function `name` defined in `text`, or null. */
+function paramNameOf(text, name) {
+  const n = escapeRe(name);
+  const m = new RegExp(`function\\s*\\*?\\s*${n}\\s*\\(|(?:const|let|var)\\s+${n}\\s*=\\s*(?:async\\s*)?\\(`).exec(text);
+  return m ? firstParamName(paramListAt(text, m.index + m[0].length - 1)) : null;
+}
+
+/**
+ * The gate call that opens a body, or null. After the benign reads, the FIRST
+ * statement must be exactly one of: `return [await] G(req, ..)`;
+ * `const|let r = await G(req, ..)` followed by `if (r instanceof Response) return r;`
+ * or `if (r) return r;`; or a bare `await G(req, ..);` where G throws. Returns { name, at }.
+ */
+function leadingGateCall(code, from, param, isGate, kindOf) {
+  if (!param) return null;
+  const stmts = topStatements(code.slice(from)).map(([a, b]) => [a + from, b + from]);
+  for (let i = 0; i < stmts.length; i += 1) {
+    const [a, b] = stmts[i];
+    const t = code.slice(a, b);
+    const m = /^\s*(?:(return)\s+|(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*)?(await\s+)?([A-Za-z_$][\w$]*)\s*\(/.exec(t);
+    if (m && isGate(m[4])) {
+      const open = a + m[0].length - 1;
+      const args = balancedArgs(code, open);
+      const close = open + args.length + 1;
+      if (code[close] !== ')' || /\S/.test(code.slice(close + 1, b).replace(/;/g, '')) || !argsPure(args, param)) return null;
+      const hit = { name: m[4], at: a + m[0].lastIndexOf(m[4]) };
+      if (m[1]) return hit;
+      if (m[2]) return m[3] && resultReturned(code, stmts, i, m[2]) ? hit : null;
+      return m[3] && kindOf(m[4]) === 'stops' ? hit : null;
+    }
+    if (callsIn(t).some(callIsEffectful)) return null;
+  }
+  return null;
 }
 
 // An in-repo gate whose NAME is not a guard name (`admitSiteWrite(req, id)`):
-// proven by its definition (it must REFUSE on its auth path), then rewritten to a
-// guard-shaped name and judged by the same shape rules as a named guard. The call
-// must be the handler's first effectful statement and its result must flow into
-// control: returned, tested before the handler goes on, or the helper throws.
+// proven by its definition, then rewritten to a guard-shaped name and judged by
+// the same shape rules as a named guard. Only the exact opening shapes of
+// `leadingGateCall` are rewritten; everything else stays unprotected.
 const PROVEN_GATE_PREFIX = 'requireAuth_GT_';
-function withProvenGates(text, kindOf) {
+function withProvenGates(text, kindOf, paramName) {
   if (typeof kindOf.provesGate !== 'function') return text;
   const code = stripStringsAndComments(text);
-  const inner = /^\s*\{/.test(code) ? code.indexOf('{') + 1 : 0;
-  const stmts = topStatements(code.slice(inner)).map(([a, b]) => [a + inner, b + inner]);
-  for (let i = 0; i < stmts.length; i += 1) {
-    const g = gateCallOf(code, stmts[i]);
-    if (g && !AUTH_SIGNAL_RE.test(g.name) && kindOf.provesGate(g.name)) {
-      const obeyed = g.returned || kindOf(g.name) === 'stops' || (g.bound && resultObeyed(code, stmts, i, g.vars));
-      if (!obeyed) return text;
-      return text.slice(0, g.at) + PROVEN_GATE_PREFIX + text.slice(g.at);
-    }
-    const [from, to] = stmts[i];
-    const stmt = code.slice(from, to);
-    const head = /^\s*if\s*\(/.exec(stmt);
-    const scope = head ? balancedArgs(code, from + head[0].length - 1) + (exitsFlow(stmt) ? '' : stmt) : stmt;
-    if (!exitsFlow(stmt) || head) {
-      if (callsIn(scope).some(callIsEffectful)) return text;
-    }
-  }
-  return text;
+  const from = /^\s*\{/.test(code) ? code.indexOf('{') + 1 : 0;
+  const g = leadingGateCall(code, from, paramName, (n) => !AUTH_SIGNAL_RE.test(n) && kindOf.provesGate(n), kindOf);
+  return g ? text.slice(0, g.at) + PROVEN_GATE_PREFIX + text.slice(g.at) : text;
 }
 /** The classifier as the shape rules see it: a rewritten gate name is looked up by its real name. */
 function unwrapGateKind(kindOf) {
@@ -1470,7 +1507,7 @@ class AuthBypassDetector extends BaseModule {
 
         const body = extractHandlerBody(content, matchIdx);
         const kindOf = this._guardClassifier(file, content);
-        if (hasAuth(withoutInertGuards(withProvenGates(stripComments(body), kindOf), unwrapGateKind(kindOf)))) continue;
+        if (hasAuth(withoutInertGuards(withProvenGates(stripComments(body), kindOf, firstParamName(paramListAt(content, matchIdx))), unwrapGateKind(kindOf)))) continue;
         if (hasPublicByDesignReason(context + '\n' + lineText + '\n' + commentsIn(body), method)) continue;
 
         // A method stub that only 405s is not an endpoint.
