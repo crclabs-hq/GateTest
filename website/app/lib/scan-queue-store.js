@@ -68,7 +68,8 @@ const STUCK_RUNNING_MINUTES = Math.ceil(HOSTED_SCAN_BUDGET_MS / 60_000) + STUCK_
 
 /**
  * Claim priority (KI 162, 2026-11-19). A request the git host's MERGE GATE is waiting on
- * (Merjax sends `reason: "merge_gate"` for an armed head) is claimed before ordinary scans:
+ * (Merjax sends `reason: "merge_gate"` for an armed head), or one a person re-requested
+ * (`reason: "rerequest"`), is claimed before ordinary scans:
  * a late verdict there throws away a green merge-train run on another platform. Starvation
  * guard: an ordinary row that has been due for PRIORITY_STARVE_MINUTES joins the first class
  * and competes by age, so no scan waits behind a stream of merge-gate requests for longer than
@@ -76,6 +77,9 @@ const STUCK_RUNNING_MINUTES = Math.ceil(HOSTED_SCAN_BUDGET_MS / 60_000) + STUCK_
  * events-push.js validates against.
  */
 const MERGE_GATE_REASON = 'merge_gate';
+// A person re-requested a scan of a head and is waiting on it (Merjax's emitter sends exactly
+// `push`, `merge_gate` and `rerequest`): the same first class as the merge gate (gatetest-8e).
+const REREQUEST_REASON = 'rerequest';
 const PRIORITY_STARVE_MINUTES = 60;
 const QUEUE_REASON_MAX_LEN = 32;
 /**
@@ -592,6 +596,7 @@ function runSlotClaim(sql, concurrency) {
              ${SLOT_STALE_SECONDS}::int AS stale_s,
              ${MAX_ATTEMPTS}::int AS max_attempts,
              ${MERGE_GATE_REASON}::text AS first_reason,
+             ${REREQUEST_REASON}::text AS second_reason,
              ${PRIORITY_STARVE_MINUTES}::int AS starve_m
     ), slot AS (
       SELECT s.slot FROM scan_slots s, cfg
@@ -610,7 +615,7 @@ function runSlotClaim(sql, concurrency) {
       WHERE EXISTS (SELECT 1 FROM slot)
         AND status = 'queued' AND next_run_at <= NOW()
         AND attempts < cfg.max_attempts
-      ORDER BY CASE WHEN metadata->>'reason' = cfg.first_reason
+      ORDER BY CASE WHEN metadata->>'reason' IN (cfg.first_reason, cfg.second_reason)
                       OR next_run_at <= NOW() - make_interval(mins => cfg.starve_m)
                     THEN 0 ELSE 1 END,
                next_run_at ASC, id ASC
@@ -1619,6 +1624,7 @@ function withQueueEvents(base, sink) {
 
 module.exports = {
   MERGE_GATE_REASON,
+  REREQUEST_REASON,
   PRIORITY_STARVE_MINUTES,
   QUEUE_REASON_MAX_LEN,
   SUPERSEDES_MAX_LEN,

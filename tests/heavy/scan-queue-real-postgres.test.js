@@ -496,6 +496,12 @@ suite('scan queue on a real PostgreSQL', () => {
       assert.deepEqual(await order(3), ['a', 'b', 'c']);
     });
 
+    it('fires: a rerequest (a person waiting on a head) is claimed with the merge-gate class, oldest first', async () => {
+      await reset(9, 0);
+      await put('old', null, 20); await put('gate', 'merge_gate', 2); await put('again', 'rerequest', 5);
+      assert.deepEqual(await order(3), ['again', 'gate', 'old']);
+    });
+
     it('control: another reason is stored but gets no priority', async () => {
       await reset(9, 0);
       await put('old', null, 20); await put('other', 'push', 1);
