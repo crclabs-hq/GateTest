@@ -25,9 +25,9 @@ function scan(n) {
 const RULE_AND_LOC = /security:rule\d src\/f\d\.js:\d+/;
 
 describe('blocking verdict names the finding', () => {
-  it('GitHub status description carries rule and file:line, +N more', () => {
+  it('GitHub status description names the blockers (rule file:line) as far as 140 characters allow', () => {
     const d = buildDescription(scan(3), 'strict');
-    assert.match(d, /security:rule0 src\/f0\.js:10 \+2 more/);
+    assert.match(d, /security:rule0 src\/f0\.js:10, security:rule1 src\/f1\.js:11/);
     assert.ok(d.length <= 140);
   });
   it('Merjax summary and verdict reason carry rule and file:line', () => {
@@ -36,12 +36,12 @@ describe('blocking verdict names the finding', () => {
     assert.match(p.summary, /security:rule0 src\/f0\.js:10/);
     assert.match(computeGateVerdict(scan(1), 'strict').reason.slice(0, 140), /security:rule0 src\/f0\.js:10/);
   });
-  it('comment lists each blocker with message, capped at 10 with +N more', () => {
-    const md = buildMarkdownComment('o/r', SHA, scan(12), null, 'strict');
+  it('comment lists each blocker with message, capped at 25 with +N more', () => {
+    const md = buildMarkdownComment('o/r', SHA, scan(27), null, 'strict');
     const section = md.split('### Blocking')[1].split('###')[0];
-    assert.equal((section.match(/\*\*security:rule\d+\*\*/g) || []).length, 10);
+    assert.equal((section.match(/\*\*security:rule\d+\*\*/g) || []).length, 25);
     assert.match(section, /message 0/);
-    assert.match(section, /\+2 more/);
+    assert.match(section, /\+2 more \(full list in the scan report\)/);
   });
   it('a blocking verdict never renders without a rule and a location (any rendering)', () => {
     for (const n of [1, 2, 12]) {
