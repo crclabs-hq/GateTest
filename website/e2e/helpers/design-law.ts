@@ -4,8 +4,11 @@
  * so a token, a Tailwind utility and an inline style are all judged the
  * same way:
  *
- *   - no warm (red, orange, amber, yellow) or green colour: severity is
- *     shape, weight and a word; the accent (teal, ~173°) is the one colour;
+ *   - no green colour anywhere, and no warm (red, orange, amber, yellow)
+ *     colour except on a FINDING: DESIGN.md (the glossy finish) makes amber
+ *     mean a finding and nothing else, so a warm colour is allowed only on an
+ *     element that is, or sits inside, a finding mark (FOUND_OK below). Blue
+ *     is the passed colour; the shape and the word still carry the meaning;
  *   - a word beside every status glyph;
  *   - in black, no surface lighter than the darkest raised surface
  *     (`--surface-solid`) outside the ink primary button: this is what
@@ -22,12 +25,21 @@ import { expect, type Locator, type Page } from "@playwright/test";
 export const CONTENT = "main";
 
 /**
+ * Where amber may appear (DESIGN.md section 2: "Amber means a finding and
+ * nothing else"): a finding's state mark (a blocking square, a held diamond, a
+ * warning), or any element a page marks `data-found` because it IS a finding
+ * (a found figure, a found chip, a fix strip). Warm colour anywhere else is
+ * still an offender; green is an offender everywhere.
+ */
+export const FOUND_OK = '[data-found], [data-glyph="blocking"], [data-glyph="high"], [data-glyph="medium"]';
+
+/**
  * Elements whose computed colours are warm or green. Colours are normalised
  * through a canvas, so `oklch()`, `color(srgb …)` and `rgb()` all compare.
  * Near-black, near-white and greyish colours carry no hue and are ignored.
  */
 export async function warmOrGreenColours(page: Page, scope = CONTENT): Promise<string[]> {
-  return page.evaluate((sel) => {
+  return page.evaluate(([sel, foundOk]) => {
     const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
     const rgba = (css: string) => {
       ctx.clearRect(0, 0, 1, 1);
@@ -65,6 +77,7 @@ export async function warmOrGreenColours(page: Page, scope = CONTENT): Promise<s
         if (el instanceof SVGElement) props.push(["fill", cs.fill], ["stroke", cs.stroke]);
         for (const [prop, value] of props) {
           const why = banned(value);
+          if (why && why.startsWith("warm") && el.closest(foundOk)) continue;
           if (why) {
             const text = (el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 30);
             out.push(`${el.tagName.toLowerCase()} "${text}" ${prop} ${value} (${why})`);
@@ -73,7 +86,7 @@ export async function warmOrGreenColours(page: Page, scope = CONTENT): Promise<s
       }
     }
     return out;
-  }, scope);
+  }, [scope, FOUND_OK] as const);
 }
 
 /** Status glyphs that must never stand alone (the legend in §3, plus the old warning sign). */

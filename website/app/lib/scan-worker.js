@@ -29,6 +29,7 @@
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const shutdown = require('./scan-shutdown');
 const { MAX_ATTEMPTS, isTerminalScanResult, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
@@ -37,6 +38,7 @@ const { recordCompletedScan, hostDomainOf, repoUrlFor } = require('./scan-histor
 const { isDeadlineReadPartial } = require('./gate-verdict');
 const { eventIdArgOf } = require('./gluecron-callback');
 const { withPaidRun } = require('./server-spend-guard');
+const { diffScopeRowDecision } = require('./diff-scope');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
 const { licensedModulesForRun } = require('./licensed-entitlement');
@@ -496,9 +498,11 @@ async function withSlotHeartbeat({ job, sql, queueStore, run, timers }) {
   };
   const timer = t.setInterval(beat, SLOT_HEARTBEAT_SECONDS * 1000);
   if (timer && typeof timer.unref === 'function') timer.unref();
+  const forget = shutdown.track(job.id, claimOf(job)); // a SIGTERM hands this job back (scan-shutdown.js)
   try {
     return await run();
   } finally {
+    forget();
     t.clearInterval(timer);
   }
 }
@@ -647,6 +651,9 @@ async function runWorkerTick({
     return { ok: false, error: 'queueStore and runScan are required' };
   }
 
+  // Shutting down (SIGTERM): claim nothing new; running scans are handed back.
+  if (shutdown.isStopping()) return { ok: true, idle: true, stopping: true, claimed: false };
+
   // Reclaim first so an orphaned row can be re-picked immediately. Rows whose
   // worker was lost MAX_ATTEMPTS times come back dead-lettered instead of
   // requeued; each of them gets its terminal callback here, once (below).
@@ -772,10 +779,14 @@ async function claimAndRunNextJob({
   let scanTier = tier;
   let continuousSubscription = null;
   let paidRun = false;
+  // A failed subscription lookup leaves the row on the free tier, but the tier is UNKNOWN: such a row is
+  // never diff-scoped (a paying org's scan must not be narrowed by an outage).
+  let subscriptionUnknown = false;
   if (continuousStore) {
     try {
       continuousSubscription = await continuousStore.findActiveByRepo(sql, repoUrl);
     } catch (err) {
+      subscriptionUnknown = true;
       console.error(
         '[scan-worker] continuous subscription lookup failed:',
         err && err.message ? err.message : err
@@ -816,7 +827,13 @@ async function claimAndRunNextJob({
     // other caller of the engine.
     // One read-options object for both runs of this job (the audience re-run
     // must read the repository exactly as the first run did).
-    const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules };
+    // ADR-020: only a free row for a pull request or a non-default branch head is diff-scoped (the
+    // merge gate's body has no PR number: isDiffScopeRow). A Continuous subscriber's run (a paid tier:
+    // what it delivers is Craig's decision), a push to a default-looking branch, a tag and an api or
+    // checkout row never are.
+    const decision = diffScopeRowDecision({ pullRequestNumber: job.pull_request_number, ref: job.ref, defaultBranch: (parseJobMetadata(job) || {}).defaultBranch });
+    const diffScope = { eligible: decision.eligible && !subscriptionUnknown && !continuousSubscription && !paidRun && scanTier === 'deterministic', decidedBy: decision.decidedBy };
+    const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules, diffScope };
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
       run: () => withPaidRun(paidRun, () => scanForAudience(

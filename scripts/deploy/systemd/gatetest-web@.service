@@ -35,6 +35,12 @@ EnvironmentFile=-/var/lib/gatetest/unit-env/platform.env
 ExecStart=/usr/bin/npm run start -- -p %i -H 10.0.1.1
 Restart=on-failure
 RestartSec=2
+# Deploy restarts: SIGTERM first (the app hands running scans back to the queue,
+# website/app/lib/scan-shutdown.js: up to 10 s grace, then release), SIGKILL only
+# after 30 s. systemd's 90 s default let a scan run on until it was killed
+# mid-flight and left its row `running` for ten minutes.
+KillSignal=SIGTERM
+TimeoutStopSec=30
 # DEFAULT-FOR-NOW, same reasoning as gatetest-pull-deploy.service: root
 # matches every other operation on this checkout today. See
 # docs/deploy/PULL-DEPLOY.md "Recommended hardening: run as non-root".

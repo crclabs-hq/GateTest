@@ -123,10 +123,10 @@ const STANDARD_FIELDS_6 = [
 // literals and comments blanked, offsets kept), where the call and its quote
 // delimiters survive and the expression is blanks; `d` flag so the
 // expression can be read from the raw line over the same offsets.
-const JS_CRON_CALL_RE = /(?:cron|schedule|scheduleJob|Cron|nodeSchedule)\s*(?:\.(?:schedule|scheduleJob|fromCronTab))?\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1/gd;
-const JS_NEW_CRON_RE = /\bnew\s+Cron\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1/gd;
-const PY_CRON_CALL_RE = /\b(?:CronTrigger\.from_crontab|CronTab)\s*\(\s*r?(['"])((?:\\.|(?!\1).)*)\1/gd;
-const SPRING_SCHEDULED_RE = /@Scheduled\s*\(\s*cron\s*=\s*(['"])((?:\\.|(?!\1).)*)\1/gd;
+const JS_CRON_CALL_RE = /(?:cron|schedule|scheduleJob|Cron|nodeSchedule)\s*(?:\.(?:schedule|scheduleJob|fromCronTab))?\s*\(\s*(['"`])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
+const JS_NEW_CRON_RE = /\bnew\s+Cron\s*\(\s*(['"`])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
+const PY_CRON_CALL_RE = /\b(?:CronTrigger\.from_crontab|CronTab)\s*\(\s*r?(['"])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
+const SPRING_SCHEDULED_RE = /@Scheduled\s*\(\s*cron\s*=\s*(['"])((?:\\[\s\S]|(?!\1)[^\\])*)\1/gd;
 // YAML GitHub Actions schedule: `- cron: '...'`
 const YAML_CRON_RE = /^\s*-?\s*cron\s*:\s*(['"]?)([^'"#\n]+?)\1\s*(?:#.*)?$/;
 // Kubernetes: `schedule: '...'`

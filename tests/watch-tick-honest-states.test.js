@@ -37,6 +37,8 @@ async function runTick({ remaining = 50_000, scan = async () => FAILING, fix, in
     '@/app/lib/admin-guard': { requireAdminRouteAsync: async () => null },
     '@/app/lib/site-url': { SITE_URL: 'https://site.example' },
     '@/app/lib/control/stores/heartbeats': { beat: async () => ({ state: 'ok' }) },
+    // Ticks do not migrate: the route asserts the console schema read-only before its heartbeat.
+    '@/app/lib/control/migrate': { consoleSchemaState: async () => ({ state: 'ok' }) },
     '@/app/lib/engine-models': { CHEAP_MODEL: 'm' },
     '@/app/lib/anthropic-config': { apiUrl: () => 'http://127.0.0.1:9/x', apiVersion: () => 'x' },
     '@/app/lib/server-spend-guard': { checkServerSpend: async () => ({ allowed: true }), recordServerSpend: async () => ({}), describeNotChecked: () => ({ code: 'c', message: 'm' }), AUTOMATIC_CALLER_HEADER: 'x-auto', WATCH_AUTO_FIX_CALLER: 'watch' },

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { NAV_GROUPS, NAV_LINKS, NAV_ACTIONS, scanAction, type NavItem } from "./site-nav";
@@ -90,7 +91,7 @@ export default function Navbar() {
     >
       <div className="site-bar mx-auto max-w-7xl pl-5 pr-3 h-16 flex items-center justify-between gap-4">
         <Link href="/" className="flex items-center gap-2.5 shrink-0" aria-label="GateTest home">
-          <span className="w-8 h-8 rounded-lg bg-brand flex items-center justify-center text-white font-semibold text-sm font-mono">G</span>
+          <Image src="/icon.svg" alt="" width={32} height={32} unoptimized priority />
           <span className="text-lg font-semibold tracking-tight text-foreground">Gate<span className="text-accent-light">Test</span></span>
         </Link>
 

@@ -1,7 +1,9 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { AdminTabs, type TabDef } from "./ui";
+import type { TabDef } from "./ui";
+import { GlassTabs, GlassTabPanel } from "./overview/GlassTabs";
+import "./overview/glass-parts.css";
 import { OverviewDashboard } from "./OverviewDashboard";
 import { LiveOps } from "./LiveOps";
 import type { DbData } from "./tabs/types";
@@ -182,8 +184,8 @@ export default function AdminPanel({ adminLogin, initialTab }: AdminPanelProps) 
             /api/admin/stats read below stays only for the Scans and
             Customers tabs and their signal, which leave with PR 4. */}
 
-        {/* Tab navigation — accessible (role=tab, aria-selected, arrow-key nav) */}
-        <AdminTabs tabs={tabs} active={activeTab} onChange={(id) => setActiveTab(id as AdminTabId)} />
+        {/* Tab navigation: a WAI-ARIA tablist (arrows, Home, End, aria-controls) as glass pills */}
+        <GlassTabs tabs={tabs} active={activeTab} onChange={(id) => setActiveTab(id as AdminTabId)} />
 
         {/* A failing stats endpoint used to be indistinguishable from an
             empty database. Say which it is. */}
@@ -204,22 +206,24 @@ export default function AdminPanel({ adminLogin, initialTab }: AdminPanelProps) 
           </div>
         )}
 
-        {/* The Overview — verdict, Next actions, readiness, panels — then live operations. */}
-        {activeTab === "overview" && (
-          <>
-            <OverviewDashboard />
-            <LiveOps />
-          </>
-        )}
-        {activeTab === "scan" && <RepoScanTab onScanRecorded={loadDbData} />}
-        {activeTab === "server" && <ServerScanTab />}
-        {activeTab === "nuclear" && <NuclearScanTab />}
-        {activeTab === "watchdog" && <WatchdogTab />}
-        {activeTab === "scans" && <ScansTab dbData={dbData} dbLoading={dbLoading} />}
-        {activeTab === "customers" && <CustomersTab dbData={dbData} dbLoading={dbLoading} />}
-        {activeTab === "keys" && <KeysTab />}
-        {activeTab === "platforms" && <PlatformsTab />}
-        {activeTab === "accounts" && <AccountsTab />}
+        <GlassTabPanel id={activeTab}>
+          {/* The Overview — verdict, Next actions, readiness, panels — then live operations. */}
+          {activeTab === "overview" && (
+            <>
+              <OverviewDashboard />
+              <LiveOps />
+            </>
+          )}
+          {activeTab === "scan" && <RepoScanTab onScanRecorded={loadDbData} />}
+          {activeTab === "server" && <ServerScanTab />}
+          {activeTab === "nuclear" && <NuclearScanTab />}
+          {activeTab === "watchdog" && <WatchdogTab />}
+          {activeTab === "scans" && <ScansTab dbData={dbData} dbLoading={dbLoading} />}
+          {activeTab === "customers" && <CustomersTab dbData={dbData} dbLoading={dbLoading} />}
+          {activeTab === "keys" && <KeysTab />}
+          {activeTab === "platforms" && <PlatformsTab />}
+          {activeTab === "accounts" && <AccountsTab />}
+        </GlassTabPanel>
       </div>
     </div>
   );

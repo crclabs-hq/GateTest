@@ -164,6 +164,37 @@ const GENERIC_MONEY_NAMES = new Set(['total', 'balance', 'credit', 'margin']);
 const TRIVIAL_INCREMENT_RHS_RE = /^\s*\d+\s*;?\s*$/;
 const DOT_LENGTH_RHS_RE = /^\s*[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.length\s*;?\s*$/;
 
+// sazvy #9003: `totals.sent` / `metrics.totals.clicks` - a money word in a
+// NON-final segment with a final segment that is a known COUNT word is a
+// message/event count, not money. Every other leaf behaves as before.
+const COUNT_LEAF_RE = /^(sent|deferred|opened|clicks?|clicked|count|delivered|bounced|failed|retr(?:y|ies)|attempts?|views?|visits?|items?|rows?|messages?|emails?|users?|errors?|hits?|events?)$/i;
+function isCountLeafOnMoneyParent(identifier) {
+  const parts = String(identifier || '').split('.');
+  if (parts.length < 2 || !COUNT_LEAF_RE.test(parts[parts.length - 1])) return false;
+  return parts.slice(0, -1).some((p) => MONEY_NAME_RE.test(p));
+}
+
+// quantity x price is real money math: the count-leaf exception holds only when
+// no OTHER operand in the expression is money-shaped (a money-named or
+// price/rate/fx-style identifier, a 2-decimal literal, or a dotted name that is
+// not itself a count leaf).
+const MONEY_OPERAND_RE = /\b(price|rate|fx|cost|fee|amount|tax)s?\b/i;
+function hasMoneyShapedOperand(code, mArith) {
+  const before = code.slice(0, mArith.index);
+  const eq = before.lastIndexOf('=');
+  const expr = (eq >= 0 ? before.slice(eq + 1) : before)
+    + ' ' + code.slice(mArith.index + mArith[1].length);
+  if (/(?:^|[^\w.])\d*\.\d{2}(?!\d)/.test(expr)) return true;
+  const idRe = /[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*/g;
+  let m;
+  while ((m = idRe.exec(expr)) !== null) {
+    if (isCountLeafOnMoneyParent(m[0])) continue;
+    const spaced = m[0].replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[._]/g, ' ');
+    if (MONEY_NAME_RE.test(spaced) || MONEY_OPERAND_RE.test(spaced)) return true;
+  }
+  return false;
+}
+
 function isGenericMoneyName(identifier) {
   const parts = String(identifier || '').split('.');
   return GENERIC_MONEY_NAMES.has(parts[parts.length - 1].toLowerCase());
@@ -203,8 +234,35 @@ const REGEX_LITERAL_TAIL_RE = /^[a-z]{0,3}\./;
 
 // JS: `const price = parseFloat(...)` / `let total = Number(...)` /
 // `var amount = +input`.
-const JS_ASSIGN_FLOAT_RE =
-  /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*[:\w<>\s,|&]*=\s*(parseFloat|Number)\s*\(/;
+// `const price: number = parseFloat(` -- scanned, not matched: the old regex's
+// `[:\w<>\s,|&]*=` ran to the end of the line from every `let`/`const`
+// (quadratic on a long line). `runEnd` memoises the end of the annotation run
+// across the ascending candidates, so the whole line costs O(n).
+const DECL_HEAD_RE = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*/g;
+const ANNOTATION_CHAR_RE = /[:\w<>\s,|&]/;
+const FLOAT_CALL_RE = /\s*(parseFloat|Number)\s*\(/y;
+function matchAssignFloat(code) {
+  const head = new RegExp(DECL_HEAD_RE.source, 'g');
+  let runStart = -1;
+  let runEnd = -1;
+  let h;
+  while ((h = head.exec(code)) !== null) {
+    const k = head.lastIndex;
+    if (k < runStart || k > runEnd) {
+      runStart = k;
+      runEnd = k;
+      while (runEnd < code.length && ANNOTATION_CHAR_RE.test(code[runEnd])) runEnd += 1;
+    }
+    if (code[runEnd] !== '=') continue;
+    FLOAT_CALL_RE.lastIndex = runEnd + 1;
+    const call = FLOAT_CALL_RE.exec(code);
+    if (!call) continue;
+    const m = [code.slice(h.index, FLOAT_CALL_RE.lastIndex), h[1], call[1]];
+    m.index = h.index;
+    return m;
+  }
+  return null;
+}
 // Class / object property form: `this.price = parseFloat(...)` /
 // `obj.total = Number(...)`.
 const JS_PROP_FLOAT_RE =
@@ -227,7 +285,41 @@ const JS_COMPOUND_ASSIGN_RE = /\b([A-Za-z_$][\w$]*)\s*(\+=|-=|\*=|\/=)/;
 // money-named property access (`price * (...)`, `item.price * item.qty`).
 // Negative lookahead on `=` excludes `*=`/`/=` (handled by the compound-
 // assignment rule above) and `==`/`===`.
-const JS_MONEY_MULDIV_RE = /\b((?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*)\s*([*/])(?!=)\s*\S/;
+// Linear scan, not a regex: `\b(ident\.)*ident\s*[*/]` backtracked quadratically
+// on a long dotted chain with no operator (160 KB `total.total.` took seconds).
+// Returns the same shape the regex did: [full, chain, op] with `.index`.
+const IDENT_START_RE = /[A-Za-z_$]/;
+const WORD_CHAR_RE = /[\w$]/;
+function chainEndingAt(code, end) {
+  let i = end;
+  while (i > 0 && WORD_CHAR_RE.test(code[i - 1])) i -= 1;
+  if (i === end || !IDENT_START_RE.test(code[i])) return -1;
+  while (i > 1 && code[i - 1] === '.' && WORD_CHAR_RE.test(code[i - 2])) {
+    let j = i - 1;
+    while (j > 0 && WORD_CHAR_RE.test(code[j - 1])) j -= 1;
+    if (!IDENT_START_RE.test(code[j])) break;
+    i = j;
+  }
+  return i;
+}
+function nonSpaceFollows(code, from) {
+  for (let i = from; i < code.length; i += 1) if (!/\s/.test(code[i])) return true;
+  return false;
+}
+function matchMulDiv(code) {
+  for (let op = 0; op < code.length; op += 1) {
+    const ch = code[op];
+    if ((ch !== '*' && ch !== '/') || code[op + 1] === '=' || !nonSpaceFollows(code, op + 1)) continue;
+    let end = op;
+    while (end > 0 && /\s/.test(code[end - 1])) end -= 1;
+    const start = chainEndingAt(code, end);
+    if (start < 0) continue;
+    const m = [code.slice(start, op + 1), code.slice(start, end), ch];
+    m.index = start;
+    return m;
+  }
+  return null;
+}
 
 // Minor-units display: `cents / 100` (or 1000, 10000) whose result is
 // consumed by a formatter on the same line — Math.round/floor/ceil,
@@ -255,7 +347,27 @@ const DISPLAY_TARGET_WORDS = new Set([
 // `const label =` / `let display: string =` / bare `label = ` reassignment,
 // optionally opening one or more parens before the arithmetic starts
 // (`const label = (cents / 100).toFixed(2)`).
-const ASSIGN_TARGET_RE = /(?:\b(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*\(*$/;
+// Linear scan replacing `(?:kw\s+)?(ident)\s*(?::[^=]+)?=\s*\(*$`, whose
+// `:[^=]+` ran to the end of the line from every identifier (quadratic on a
+// long annotation-looking line). Returns [full, name] or null.
+const IDENT_TOKEN_RE = /[A-Za-z_$][\w$]*/g;
+function assignTarget(before) {
+  let end = before.length;
+  while (end > 0 && before[end - 1] === '(') end -= 1;
+  while (end > 0 && /\s/.test(before[end - 1])) end -= 1;
+  if (end === 0 || before[end - 1] !== '=') return null;
+  const head = before.slice(0, end - 1);
+  const region = head.slice(head.lastIndexOf('=') + 1);
+  IDENT_TOKEN_RE.lastIndex = 0;
+  let t;
+  while ((t = IDENT_TOKEN_RE.exec(region)) !== null) {
+    let k = t.index + t[0].length;
+    while (k < region.length && /\s/.test(region[k])) k += 1;
+    if (region[k] === ':' && k + 1 < region.length) return [region.slice(t.index), t[0]];
+  }
+  const tail = /([A-Za-z_$][\w$]*)\s*$/.exec(head.slice(Math.max(0, head.length - 256)));
+  return tail ? [tail[0], tail[1]] : null;
+}
 function nameWords(name) {
   return String(name || '')
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
@@ -301,7 +413,7 @@ const GEOMETRY_ATTR_RE = /\b(?:x|y|x1|x2|y1|y2|cx|cy|r|rx|ry|width|height|points
 function isGeometryUse(code, mArith, opIdx, layout) {
   if (mArith[2] !== '/' || !/^\s*\(?\s*[A-Za-z_$]/.test(code.slice(opIdx + 1))) return false;
   const before = code.slice(0, mArith.index);
-  const target = ASSIGN_TARGET_RE.exec(before);
+  const target = assignTarget(before);
   const placed = GEOMETRY_ATTR_RE.test(before)
     || (layout && !!target && nameWords(target[1]).some((w) => GEOMETRY_TARGET_WORDS.has(w)));
   if (!placed) return false;
@@ -343,19 +455,76 @@ function isCountCast(name, rest, countKeys) {
 // Names the file itself pins to an integer: `const amount =
 // Math.max(0, Math.floor(x))` / `Math.round(x)`. An integer times an integer
 // constant (`amount * BPS`, `dollars * 100`) is exact — no IEEE-754 drift.
-const INT_DECL_RE =
-  /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:Math\.max\(\s*\d+\s*,\s*)?Math\.(?:floor|round|trunc|ceil)\s*\(/g;
+const INT_DECL_HEAD_RE = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*/g;
+const INT_DECL_TAIL_RE = /\s*(?:Math\.max\(\s*\d+\s*,\s*)?Math\.(?:floor|round|trunc|ceil)\s*\(/y;
 function integerNames(text) {
   const names = new Set();
-  const re = new RegExp(INT_DECL_RE.source, 'g');
+  const head = new RegExp(INT_DECL_HEAD_RE.source, 'g');
+  let eq = -2; // next '=' at or after the last probe; candidates ascend, so one indexOf per gap
   let m;
-  while ((m = re.exec(text)) !== null) names.add(m[1]);
+  while ((m = head.exec(text)) !== null) {
+    const k = head.lastIndex;
+    let at = k;
+    if (text[k] === ':') {
+      if (eq < k + 1) eq = text.indexOf('=', k + 1);
+      if (eq === -1) break; // no '=' left in the file: no later declaration can match
+      if (eq === k + 1) continue; // `[^=]+` needs one char of annotation
+      at = eq;
+    }
+    if (text[at] !== '=') continue;
+    INT_DECL_TAIL_RE.lastIndex = at + 1;
+    if (INT_DECL_TAIL_RE.test(text)) names.add(m[1]);
+  }
   return names;
 }
 const INT_CONSTANT_RE = /^\s*(?:\d[\d_]*|[A-Z][A-Z0-9_]*)\b(?!\s*[.(\w])/;
 function isIntegerTimesConstant(line, mArith, opIdx, intNames) {
   if (mArith[2] !== '*' || !intNames.has(mArith[1])) return false;
   return INT_CONSTANT_RE.test(line.slice(opIdx + 1));
+}
+
+// Arithmetic formatted only into a log line. The line is info only when EVERY
+// `*` or `/` on it sits inside a `${...}` hole of a template literal that is the
+// direct first argument of a `console.*` / `logger.*` / `log.*` sink, and the hole
+// holds no call, await, assignment, `++`/`--` or nested template. Any other
+// occurrence (a later `return a*b`, an object argument, a second call) keeps the
+// error. Bare `log(...)` / `debug(...)` are NOT sinks: a local one can send anywhere.
+const LOG_SINK_OPEN_RE = /(?:\bconsole|\blogger|\blog)\s*\.\s*\w+\s*\(\s*`/g;
+const IMPURE_HOLE_RE = /[\w$\])]\s*\(|\bawait\b|\+\+|--|`|(?<![=!<>])=(?![=>])/;
+function logTemplateHoles(line, from) {
+  const holes = [];
+  let i = from;
+  while (i < line.length && line[i] !== '`') {
+    if (line[i] === '$' && line[i + 1] === '{') {
+      let depth = 1;
+      let j = i + 2;
+      while (j < line.length && depth > 0) {
+        if (line[j] === '{') depth += 1;
+        else if (line[j] === '}') depth -= 1;
+        j += 1;
+      }
+      holes.push([i + 2, depth === 0 ? j - 1 : line.length]);
+      i = j;
+    } else i += 1;
+  }
+  return holes;
+}
+function isLoggedInTemplate(line) {
+  const pure = [];
+  const re = new RegExp(LOG_SINK_OPEN_RE.source, 'g');
+  let m;
+  while ((m = re.exec(line)) !== null) {
+    for (const [s, e] of logTemplateHoles(line, m.index + m[0].length)) {
+      if (!IMPURE_HOLE_RE.test(line.slice(s, e))) pure.push([s, e]);
+    }
+  }
+  let seen = false;
+  for (let k = 0; k < line.length; k += 1) {
+    if (line[k] !== '*' && line[k] !== '/') continue;
+    if (!pure.some(([s, e]) => k >= s && k < e)) return false;
+    seen = true;
+  }
+  return seen;
 }
 
 function isMinorUnitsDisplay(line, mArith, opIdx) {
@@ -368,14 +537,14 @@ function isMinorUnitsDisplay(line, mArith, opIdx) {
   const before = line.slice(0, mArith.index);
   const inTemplate = /\$\{[^}]*$/.test(before);
   if (DISPLAY_FORMATTER_RE.test(before) || inTemplate) return true;
-  const target = ASSIGN_TARGET_RE.exec(before);
+  const target = assignTarget(before);
   return !!(target && isDisplayTargetName(target[1]));
 }
 
 // issue #771 (GT-06): JSX prose such as `<p>$19.99/month</p>` or
 // `<span>tax/fee included</span>` was read as arithmetic — a money-named
 // word ("tax") immediately followed by "/" and a non-space character is
-// exactly the shape JS_MONEY_MULDIV_RE looks for, and BaseModule's shared
+// exactly the shape matchMulDiv looks for, and BaseModule's shared
 // masker (_maskedLines) only blanks JS strings/templates/comments, not JSX
 // text nodes (which carry no quotes at all). Text nodes and string literals
 // are never arithmetic, so a text run of the form `>...<` with no `{`/`}`
@@ -396,7 +565,9 @@ function maskJsxTextNodes(line) {
 // exempt for the lines inside its body.
 const CONVERSION_FN_NAME_RE = /toCents|fromCents|toMicros|fromMicros|toMinorUnits|fromMinorUnits/i;
 const CONVERSION_FN_OPEN_RE =
-  /\bfunction\s*\*?\s+([A-Za-z_$][\w$]*)\s*\(|\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)|\b([A-Za-z_$][\w$]*)\s*\([^()]*\)\s*\{/;
+  /\bfunction\s*\*?\s+([A-Za-z_$][\w$]*)\s*\(|\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b|\([^)]{0,400}\)\s*=>|[A-Za-z_$][\w$]*\s*=>)|\b([A-Za-z_$][\w$]*)\s*\([^()]{0,400}\)\s*\{/;
+// ^ the parameter lists are bounded ({0,400}): an unbounded `[^)]*` scanned to
+// the end of the line from every `(` (quadratic on a long line).
 
 // Walks the masked lines once and returns a boolean per line: true when that
 // line sits inside a conversion helper's body (brace-depth tracked from the
@@ -559,7 +730,7 @@ class MoneyFloatModule extends BaseModule {
   // Rule 1: money-named var assigned from parseFloat / Number
   _castRule(code, at, result) {
     let issues = 0;
-    const m1 = JS_ASSIGN_FLOAT_RE.exec(code);
+    const m1 = matchAssignFloat(code);
     if (m1 && MONEY_NAME_RE.test(m1[1])
       && !(m1[2] === 'Number' && isMinorUnitsIdentifier(m1[1]))
       && !isCountCast(m1[1], code.slice(m1.index + m1[0].length), at.countKeys)) {
@@ -622,8 +793,9 @@ class MoneyFloatModule extends BaseModule {
       });
       return 1;
     }
-    const mArith = JS_MONEY_MULDIV_RE.exec(code);
+    const mArith = matchMulDiv(code);
     if (!mArith || !MONEY_NAME_RE.test(mArith[1])) return 0;
+    if (isCountLeafOnMoneyParent(mArith[1]) && !hasMoneyShapedOperand(code, mArith)) return 0;
     // #666: bare mul/div (no cast, no compound accumulator) is the shape a
     // unit-conversion helper uses too (`seconds * 60`, `ms / 1000`) — unlike
     // the compound-assign accumulator above, a single arithmetic expression
@@ -647,7 +819,7 @@ class MoneyFloatModule extends BaseModule {
     const fires = !isRegexLiteralTail && !isDisplayOfMinorUnits && !isExactIntegerScale && (generic ? hasCorroboratingMoneyIdentifier(code, mArith[1]) : true);
     if (!fires) return 0;
     result.addCheck(`money-float:arithmetic:${at.rel}:${at.line}`, false, {
-      severity: at.sev.err,
+      severity: isLoggedInTemplate(code) ? 'info' : at.sev.err,
       message: `Money-named value "${mArith[1]}" used directly in \`${mArith[2]}\` arithmetic — plain float math on a JS number, the same precision-loss risk as parseFloat/Number. Use Decimal.js / big.js / dinero.js.`,
       file: at.rel,
       line: at.line,
