@@ -27,7 +27,7 @@ const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
-const { computeGateVerdict, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf } = require('./gate-verdict');
+const { computeGateVerdict, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -225,8 +225,12 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
     const tag = diffScopeOf(scanResult) ? ' · diff-scoped' : '';
     // Name the first blocker (`rule file:line`, +N more) before the counts so the 140-char cut
     // never drops it.
-    const first = v.blockerHeadline ? `${v.blockerHeadline} · ` : '';
-    return `${first}${v.blockingInChange} blocking finding${v.blockingInChange === 1 ? '' : 's'}${scope} (${totalIssues} total)${held}${tag}`.slice(0, 140);
+    const tail = `${v.blockingInChange} blocking finding${v.blockingInChange === 1 ? '' : 's'}${scope} (${totalIssues} total)${held}${tag}`;
+    // Up to five names (`rule file:line`), as many as fit in the 140 characters; the rest is "+N more".
+    const first = v.blockers && v.blockers.length > 0
+      ? `${namedBlockers(v.blockers, { room: 140 - tail.length - 3 })} · `
+      : (v.blockerHeadline ? `${v.blockerHeadline} · ` : '');
+    return `${first}${tail}`.slice(0, 140);
   }
   if (v.enforced && v.blocking > 0) {
     return `${totalIssues} issue${totalIssues === 1 ? '' : 's'} found — ${v.blocking} blocking, all pre-existing, not enforced on this change`.slice(0, 140);
@@ -425,7 +429,7 @@ function renderFindingBullet(f, ctx) {
   return out;
 }
 
-const PR_COMMENT_MAX_BLOCKERS = 10;
+const PR_COMMENT_MAX_BLOCKERS = BLOCKERS_LISTED_MAX;
 
 /** The "Blocking" section of a red comment; always says something when the verdict is red. */
 function blockerLines(verdict, ctx) {
@@ -452,7 +456,7 @@ function blockerLines(verdict, ctx) {
     out.push(`- ${mark.glyph} ${mark.label} **${b.rule}**${where} — ${b.message.replace(/\s+/g, ' ').slice(0, 200)}`);
   }
   ctx.listed = listed;
-  if (list.length > PR_COMMENT_MAX_BLOCKERS) out.push(`- *+${list.length - PR_COMMENT_MAX_BLOCKERS} more*`);
+  if (list.length > PR_COMMENT_MAX_BLOCKERS) out.push(`- *+${list.length - PR_COMMENT_MAX_BLOCKERS} more (full list in the scan report)*`);
   out.push('');
   return out;
 }

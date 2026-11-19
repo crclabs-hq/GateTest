@@ -65,6 +65,23 @@ const STUCK_MARGIN_MINUTES = 6;
  * read "Gate held" for up to 24 h).
  */
 const STUCK_RUNNING_MINUTES = Math.ceil(HOSTED_SCAN_BUDGET_MS / 60_000) + STUCK_MARGIN_MINUTES;
+
+/**
+ * Claim priority (KI 162, 2026-11-19). A request the git host's MERGE GATE is waiting on
+ * (Merjax sends `reason: "merge_gate"` for an armed head), or one a person re-requested
+ * (`reason: "rerequest"`), is claimed before ordinary scans:
+ * a late verdict there throws away a green merge-train run on another platform. Starvation
+ * guard: an ordinary row that has been due for PRIORITY_STARVE_MINUTES joins the first class
+ * and competes by age, so no scan waits behind a stream of merge-gate requests for longer than
+ * that. Any other `reason` is stored but gets no priority. QUEUE_REASON_MAX_LEN is the one bound
+ * events-push.js validates against.
+ */
+const MERGE_GATE_REASON = 'merge_gate';
+// A person re-requested a scan of a head and is waiting on it (Merjax's emitter sends exactly
+// `push`, `merge_gate` and `rerequest`): the same first class as the merge gate (gatetest-8e).
+const REREQUEST_REASON = 'rerequest';
+const PRIORITY_STARVE_MINUTES = 60;
+const QUEUE_REASON_MAX_LEN = 32;
 /**
  * A reclaimed row (its worker died mid-scan) goes to the BACK of the line:
  * next_run_at = NOW() + RECLAIM_BACKOFF_BASE_SECONDS * 2^(attempts-1), capped
@@ -577,7 +594,10 @@ function runSlotClaim(sql, concurrency) {
     WITH cfg AS (
       SELECT ${concurrency}::int AS n,
              ${SLOT_STALE_SECONDS}::int AS stale_s,
-             ${MAX_ATTEMPTS}::int AS max_attempts
+             ${MAX_ATTEMPTS}::int AS max_attempts,
+             ${MERGE_GATE_REASON}::text AS first_reason,
+             ${REREQUEST_REASON}::text AS second_reason,
+             ${PRIORITY_STARVE_MINUTES}::int AS starve_m
     ), slot AS (
       SELECT s.slot FROM scan_slots s, cfg
       WHERE s.slot <= cfg.n
@@ -595,7 +615,10 @@ function runSlotClaim(sql, concurrency) {
       WHERE EXISTS (SELECT 1 FROM slot)
         AND status = 'queued' AND next_run_at <= NOW()
         AND attempts < cfg.max_attempts
-      ORDER BY next_run_at ASC, id ASC
+      ORDER BY CASE WHEN metadata->>'reason' IN (cfg.first_reason, cfg.second_reason)
+                      OR next_run_at <= NOW() - make_interval(mins => cfg.starve_m)
+                    THEN 0 ELSE 1 END,
+               next_run_at ASC, id ASC
       FOR UPDATE OF scan_queue SKIP LOCKED
       LIMIT 1
     ), claimed AS (
@@ -661,6 +684,49 @@ async function getScanByEventId(eventId, sql) {
   `;
   if (!Array.isArray(rows) || rows.length === 0) return null;
   return rows[0];
+}
+
+/**
+ * One row by primary key (same columns as getScanByEventId). The resend path follows a silent
+ * row's `metadata.callback.via` to the row whose callback answered its group (KI 163).
+ * @param {number} id
+ * @param {Function} sql
+ */
+async function getScanById(id, sql) {
+  if (!sql || typeof sql !== 'function') throw new Error('getScanById: sql tagged-template is required');
+  const n = Number(id);
+  if (!Number.isSafeInteger(n) || n <= 0) return null;
+  const rows = await sql`
+    SELECT id, event_id, repository, sha, ref, pull_request_number, host,
+           triggered_by, metadata, status, attempts, last_error, result_json,
+           created_at, started_at, completed_at
+    FROM scan_queue
+    WHERE id = ${n}
+    LIMIT 1
+  `;
+  return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+}
+
+/**
+ * Mark a row that got NO callback of its own as answered by another row's callback
+ * (`metadata.callback = { via: <chosen row id> }`). It carries no delivery state and no resend
+ * counter: both live on the chosen row only, so a group re-sends at most MAX_RESENDS times
+ * however many members are redelivered (KI 163).
+ * @param {number} id
+ * @param {number} viaId
+ * @param {Function} sql
+ */
+async function recordCallbackVia(id, viaId, sql) {
+  if (!sql || typeof sql !== 'function') throw new Error('recordCallbackVia: sql tagged-template is required');
+  if (id === null || id === undefined) throw new Error('recordCallbackVia: id is required');
+  const via = Number(viaId);
+  if (!Number.isSafeInteger(via) || via <= 0) throw new Error('recordCallbackVia: viaId must be a row id');
+  const json = JSON.stringify({ via, at: new Date().toISOString() });
+  await sql`
+    UPDATE scan_queue
+    SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('callback', ${json}::jsonb)
+    WHERE id = ${id}
+  `;
 }
 
 /**
@@ -1557,6 +1623,10 @@ function withQueueEvents(base, sink) {
 }
 
 module.exports = {
+  MERGE_GATE_REASON,
+  REREQUEST_REASON,
+  PRIORITY_STARVE_MINUTES,
+  QUEUE_REASON_MAX_LEN,
   SUPERSEDES_MAX_LEN,
   withQueueEvents,
   QUEUE_EVENT_KINDS,
@@ -1570,6 +1640,8 @@ module.exports = {
   claimOf,
   heartbeatSlot,
   getScanByEventId,
+  getScanById,
+  recordCallbackVia,
   recordCallbackDelivery,
   markDone,
   markFailed,

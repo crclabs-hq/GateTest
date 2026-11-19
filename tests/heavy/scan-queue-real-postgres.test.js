@@ -474,6 +474,57 @@ suite('scan queue on a real PostgreSQL', () => {
     assert.equal(worst, 3);
   });
 
+  // ---- merge-gate requests are claimed first (KI 162) -------------------------
+
+  describe('merge-gate priority', () => {
+    const SHA_P = 'e'.repeat(40);
+    const put = async (eventId, reason, agoMinutes) => {
+      await store.enqueueScan({ eventId, repository: `o/${eventId}`, sha: SHA_P, host: 'gluecron', metadata: reason ? { reason } : undefined, sql });
+      await sql`UPDATE scan_queue SET next_run_at = NOW() - make_interval(mins => ${agoMinutes}::int) WHERE event_id = ${eventId}`;
+    };
+    const order = async (n) => { const out = []; for (let i = 0; i < n; i += 1) { const o = await claim(9); out.push(o.job ? o.job.event_id : null); } return out; };
+
+    it('fires: a merge-gate request queued last is claimed before older ordinary scans', async () => {
+      await reset(9, 0);
+      await put('old-1', null, 20); await put('old-2', null, 10); await put('gate', 'merge_gate', 1);
+      assert.deepEqual(await order(3), ['gate', 'old-1', 'old-2']);
+    });
+
+    it('control: without a merge-gate row the order is oldest first, as before', async () => {
+      await reset(9, 0);
+      await put('a', null, 20); await put('b', null, 10); await put('c', null, 1);
+      assert.deepEqual(await order(3), ['a', 'b', 'c']);
+    });
+
+    it('fires: a rerequest (a person waiting on a head) is claimed with the merge-gate class, oldest first', async () => {
+      await reset(9, 0);
+      await put('old', null, 20); await put('gate', 'merge_gate', 2); await put('again', 'rerequest', 5);
+      assert.deepEqual(await order(3), ['again', 'gate', 'old']);
+    });
+
+    it('control: another reason is stored but gets no priority', async () => {
+      await reset(9, 0);
+      await put('old', null, 20); await put('other', 'push', 1);
+      assert.deepEqual(await order(2), ['old', 'other']);
+      const [row] = await sql`SELECT metadata FROM scan_queue WHERE event_id = 'other'`;
+      assert.equal((typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata).reason, 'push');
+    });
+
+    it('starvation guard: an ordinary row due for PRIORITY_STARVE_MINUTES goes before newer merge-gate rows', async () => {
+      await reset(9, 0);
+      await put('starved', null, store.PRIORITY_STARVE_MINUTES + 1); await put('gate-1', 'merge_gate', 5); await put('gate-2', 'merge_gate', 1);
+      await put('young', null, 30);
+      assert.deepEqual(await order(4), ['starved', 'gate-1', 'gate-2', 'young']);
+    });
+
+    it('merge-gate rows among themselves stay oldest first, and a backed-off one is not claimed early', async () => {
+      await reset(9, 0);
+      await put('g-new', 'merge_gate', 1); await put('g-old', 'merge_gate', 9); await put('g-later', 'merge_gate', 0);
+      await sql`UPDATE scan_queue SET next_run_at = NOW() + interval '1 hour' WHERE event_id = 'g-later'`;
+      assert.deepEqual(await order(3), ['g-old', 'g-new', null]);
+    });
+  });
+
   // ---- releasing slots ------------------------------------------------------
 
   it('every exit frees exactly its own slot; a stale release frees nothing', async () => {
@@ -940,6 +991,23 @@ suite('scan queue on a real PostgreSQL', () => {
       const a = await claim(3); const b = await claim(3);
       const [x, y] = await Promise.all([done(a, { status: 'complete' }), done(b, { status: 'complete' })]);
       assert.equal(x.twins.length + y.twins.length, 1, 'the one queued twin is answered by exactly one lane');
+    });
+
+    it('KI 163: recordCallbackVia points a silent row at the chosen row and keeps its other metadata; getScanById reads it back', async () => {
+      await reset(3, 0);
+      await gl('chosen'); await gl('silent');
+      const chosen = await stat('chosen');
+      const [{ id: chosenId }] = await sql`SELECT id FROM scan_queue WHERE event_id = 'q-chosen'`;
+      const [{ id: silentId }] = await sql`SELECT id FROM scan_queue WHERE event_id = 'q-silent'`;
+      await store.recordCallbackVia(silentId, chosenId, sql);
+      const row = await store.getScanById(silentId, sql);
+      assert.equal(obj(row.metadata).callback.via, chosenId);
+      assert.equal(obj(row.metadata).eventId, uid('silent'), 'the echo id stays');
+      assert.equal(obj(row.metadata).callback.state, undefined, 'no delivery state on a silent row');
+      assert.equal((await store.getScanById(chosenId, sql)).event_id, 'q-chosen');
+      assert.ok(chosen);
+      for (const bad of [0, -1, 'x', null, 1.5]) assert.equal(await store.getScanById(bad, sql), null, String(bad));
+      await assert.rejects(store.recordCallbackVia(silentId, 'x', sql), /viaId/);
     });
 
     it('measurement: duplicateShaRows counts queued rows sharing (host, repo, sha), counts only', async () => {

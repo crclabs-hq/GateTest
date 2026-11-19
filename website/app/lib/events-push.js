@@ -44,7 +44,7 @@ const crypto = require('crypto');
 const { defaultBranchName } = require('./diff-scope');
 const { merjaxEnv } = require('./git-host-config');
 const { resendUndeliveredVerdict, validEventId } = require('./gluecron-callback');
-const { SUPERSEDES_MAX_LEN } = require('./scan-queue-store');
+const { SUPERSEDES_MAX_LEN, QUEUE_REASON_MAX_LEN } = require('./scan-queue-store');
 
 // Backpressure threshold. Above this queue depth we 429.
 const QUEUE_FULL_THRESHOLD = 500;
@@ -101,11 +101,12 @@ function verifyBearer(headerValue, secret) {
  * as Gluecron's own scheme (gluecron-com-78, PR #5624): the version tag,
  * repository, ref, sha, baseSha-or-empty, mode — joined with a newline.
  */
-/** The queue row's metadata: the sender's own eventId and the default branch it stated, when valid. */
-function queueMetadata(sentEventId, defaultBranch) {
+/** The queue row's metadata: the sender's own eventId, the default branch and the reason it stated, when valid. */
+function queueMetadata(sentEventId, defaultBranch, reason) {
   const meta = {};
   if (validEventId(sentEventId)) meta.eventId = sentEventId;
   if (defaultBranch) meta.defaultBranch = defaultBranch;
+  if (reason) meta.reason = reason;
   return Object.keys(meta).length > 0 ? meta : null;
 }
 
@@ -146,6 +147,7 @@ function normaliseLegacyPayload(parsed) {
     emittedAt: parsed.emittedAt || new Date().toISOString(),
     legacyShape: true,
     ...(parsed.defaultBranch !== undefined ? { defaultBranch: parsed.defaultBranch } : {}),
+    ...(parsed.reason !== undefined ? { reason: parsed.reason } : {}),
     ...(parsed.supersedes !== undefined ? { supersedes: parsed.supersedes } : {}),
   };
 }
@@ -222,6 +224,18 @@ function validatePushPayload(parsed) {
     supersedes = p.supersedes;
   }
 
+  // reason (optional): why the host asks. `merge_gate` (an armed head its merge gate waits on) and
+  // `rerequest` (a person waiting on a head) are claimed first (scan-queue-store.js
+  // MERGE_GATE_REASON, REREQUEST_REASON); any other well-formed value is kept on
+  // the row but gets no priority. A malformed one is a 400, never silently dropped.
+  let reason = null;
+  if (p.reason !== null && p.reason !== undefined) {
+    if (typeof p.reason !== 'string' || !/^[a-z0-9][a-z0-9_.-]*$/i.test(p.reason) || p.reason.length > QUEUE_REASON_MAX_LEN) {
+      return { ok: false, error: `reason must be a word of at most ${QUEUE_REASON_MAX_LEN} characters (letters, digits, "_", "." or "-") when present` };
+    }
+    reason = p.reason.toLowerCase();
+  }
+
   return {
     ok: true,
     payload: {
@@ -236,6 +250,7 @@ function validatePushPayload(parsed) {
       emittedAt: p.emittedAt,
       // Merjax's `defaultBranch` (every request body): kept only when it is a plausible branch name.
       defaultBranch: defaultBranchName(p.defaultBranch),
+      reason,
     },
   };
 }
@@ -330,7 +345,7 @@ async function processPushEvent({
       supersedesEventId: payload.supersedes,
       // The id the sender itself put in the body, kept so the status callback can
       // echo it. Never the derived idempotency key: that is ours, not the host's.
-      ...(queueMetadata(sentEventId, payload.defaultBranch) ? { metadata: queueMetadata(sentEventId, payload.defaultBranch) } : {}),
+      ...(queueMetadata(sentEventId, payload.defaultBranch, payload.reason) ? { metadata: queueMetadata(sentEventId, payload.defaultBranch, payload.reason) } : {}),
       sql,
     });
   } catch (err) {
