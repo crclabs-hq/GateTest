@@ -25,11 +25,12 @@ describe('ensureMigrated', () => {
     const first = await migrate.ensureMigrated(sql, { dir });
     assert.equal(first.state, 'ok');
     assert.deepEqual(first.applied, ['0001_a.sql', '0002_b.sql']);
-    assert.deepEqual(db.statements, ['CREATE TABLE a (x int)', 'CREATE INDEX a_x ON a (x)', 'CREATE TABLE b (x int)']);
+    const ran = () => db.statements.filter((t) => !/^CREATE TABLE IF NOT EXISTS control_migrations/.test(t));
+    assert.deepEqual(ran(), ['CREATE TABLE a (x int)', 'CREATE INDEX a_x ON a (x)', 'CREATE TABLE b (x int)']);
     assert.match(db.ledger.get('0001_a.sql'), /^[0-9a-f]{64}$/);
     const again = await migrate.ensureMigrated(sql, { dir });
     assert.deepEqual([again.state, again.applied], ['ok', []]);
-    assert.equal(db.statements.length, 3, 'nothing ran twice');
+    assert.equal(ran().length, 3, 'nothing ran twice');
   });
 
   it('a file whose hash changed after it was applied is REFUSED, and nothing later runs', async () => {
@@ -110,5 +111,93 @@ describe('login bridge refuses what it should', () => {
     assert.equal(cross.status, 403);
     const noLegacy = await sessionRoute.POST(makeReq({ method: 'POST', headers: { 'sec-fetch-site': 'same-origin' } }));
     assert.equal(noLegacy.status, 401);
+  });
+});
+
+describe('the console schema section of /api/platform-status (readConsoleSchemaStatus)', () => {
+  const sha = (t) => require('node:crypto').createHash('sha256').update(t).digest('hex');
+  const dir = () => dirWith({ '0001_a.sql': 'A', '0002_b.sql': 'B' });
+  /** A tagged client answering the plan's two reads. */
+  const client = ({ present = true, rows = [], boom, hang } = {}) => {
+    const sql = (strings) => {
+      if (hang) return new Promise(() => {});
+      if (boom) return Promise.reject(new Error(boom));
+      return Promise.resolve(/to_regclass/.test(strings.join('?')) ? [{ present }] : rows);
+    };
+    sql.query = sql;
+    return () => sql;
+  };
+  const rows = (...pairs) => pairs.map(([name, t]) => ({ name, sha256: sha(t) }));
+  const read = (get, d) => { migrate.resetConsoleSchemaCache(); return migrate.readConsoleSchemaStatus(get, { dir: d, force: true, timeoutMs: 80 }); };
+
+  it('current: every file applied', async () => {
+    assert.deepEqual(await read(client({ rows: rows(['0001_a.sql', 'A'], ['0002_b.sql', 'B']) }), dir()), { status: 'current', applied: 2, latest: '0002_b.sql' });
+  });
+  it('behind: the count and the first pending file; a missing ledger is every file behind', async () => {
+    assert.deepEqual(await read(client({ rows: rows(['0001_a.sql', 'A']) }), dir()), { status: 'behind', applied: 1, latest: '0002_b.sql', pending: 1, firstPending: '0002_b.sql' });
+    assert.deepEqual(await read(client({ present: false }), dir()), { status: 'behind', applied: 0, latest: '0002_b.sql', pending: 2, firstPending: '0001_a.sql' });
+  });
+  it('not_checked: unreadable, hung, changed, no connection and no files each say why, with no driver text or path', async () => {
+    const d = dir();
+    const cases = [
+      [client({ boom: 'connect ECONNREFUSED 10.9.9.9:5432 /var/secret/path' }), /ledger unreadable/],
+      [client({ hang: true }), /timed out/],
+      [client({ rows: [{ name: '0001_a.sql', sha256: 'f'.repeat(64) }] }), /1 applied file\(s\) changed/],
+      [() => { throw new Error('DATABASE_URL is not set postgres://u:pw@h/db'); }, /no database connection/],
+    ];
+    for (const [get, re] of cases) {
+      const v = await read(get, d);
+      assert.equal(v.status, 'not_checked');
+      assert.match(v.reason, re);
+      assert.doesNotMatch(v.reason, /10\.9\.9\.9|\/var\/|postgres:|pw@/);
+    }
+    assert.equal((await read(client(), dirWith({}))).status, 'not_checked');
+  });
+  it('answers are remembered for 30 s and asked again after (a read memo, not request state)', async () => {
+    migrate.resetConsoleSchemaCache();
+    let n = 0;
+    const get = () => { n += 1; return client({ present: false })(); };
+    const d = dir();
+    await migrate.readConsoleSchemaStatus(get, { dir: d, now: 1000 });
+    await migrate.readConsoleSchemaStatus(get, { dir: d, now: 20000 });
+    assert.equal(n, 1);
+    await migrate.readConsoleSchemaStatus(get, { dir: d, now: 40000 });
+    assert.equal(n, 2);
+  });
+  it('the route is wired to it, beside schema', () => {
+    const src = fs.readFileSync(path.join(WEB, 'app/api/platform-status/route.ts'), 'utf8');
+    assert.match(src, /consoleSchema = await readConsoleSchemaStatus/);
+    assert.match(src, /^\s+consoleSchema,$/m);
+  });
+});
+
+describe('console sign-in on a database the deploy has not migrated', () => {
+  const real = loadControl('app/lib/control/contracts.ts');
+  const login = (state, fake) => loadControl('app/api/control/session/route.ts', {
+    'app/lib/admin-session.ts': { getAdminSessionLoginAsync: async () => 'craig' },
+    'app/lib/control/contracts.ts': { ...real, controlSql: () => fake.sql },
+    'app/lib/control/migrate.ts': { consoleSchemaState: async () => state },
+  });
+  const post = (route) => route.POST(makeReq({ method: 'POST', headers: { 'sec-fetch-site': 'same-origin' } }));
+  const keyed = async (fn) => {
+    const was = process.env.CONTROL_AUDIT_KEY;
+    process.env.CONTROL_AUDIT_KEY = 'k'.repeat(32);
+    try { return await fn(); } finally { if (was === undefined) delete process.env.CONTROL_AUDIT_KEY; else process.env.CONTROL_AUDIT_KEY = was; }
+  };
+
+  it('behind: 503 not_checked naming the deploy and the reason; no statement of any kind was sent', async () => {
+    const fake = makeFakeSql();
+    const res = await keyed(() => post(login({ state: 'not_checked', reason: '18 pending (first 0001_control_audit.sql)' }, fake)));
+    assert.equal(res.status, 503);
+    assert.equal(res.body.error, 'not_checked');
+    assert.match(res.body.reason, /console schema not applied by the deploy: 18 pending \(first 0001_control_audit\.sql\)/);
+    assert.deepEqual(fake.db.statements, []);
+    assert.equal(fake.db.ledger.size, 0, 'the sign-in created no ledger');
+  });
+  it('CONTROL: current gets past the schema check (a login with no role row is refused for that, not for the schema)', async () => {
+    const fake = makeFakeSql();
+    const res = await keyed(() => post(login({ state: 'ok' }, fake)));
+    assert.notEqual(res.body.error, 'not_checked');
+    assert.equal(res.status, 403);
   });
 });

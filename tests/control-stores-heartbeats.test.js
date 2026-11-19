@@ -15,7 +15,7 @@ describe('heartbeats store', () => {
     const r = await hb.beat(sql, 'worker_tick', 'ok', { n: 2 }, { ensureMigrated: okMigrated, now: minutesAgo(1) });
     assert.deepEqual(r, { state: 'ok' });
     assert.equal(t.heartbeats.size, 1);
-    assert.deepEqual(t.heartbeats.get('worker_tick').detail, { n: 2 });
+    assert.deepEqual(t.heartbeats.get('worker_tick').detail, { n: 2, intervalSeconds: 120 }); // the declared period rides every beat (ADR-015 A06)
   });
 
   it('a recent beat reads fresh; one past its limit reads stale; a never-beaten source reads not_checked', async () => {

@@ -78,7 +78,9 @@ test('compliance dashboard page: posts to GET /api/admin/compliance, handles 401
 });
 
 test('compliance dashboard page: renders chain verification status', () => {
-  const src = fs.readFileSync(PAGE_PATH, 'utf8');
+  // The cards moved to ComplianceParts.tsx (admin screens A); page.tsx reads and lays out.
+  const src = fs.readFileSync(path.join(path.dirname(PAGE_PATH), 'ComplianceParts.tsx'), 'utf8');
   assert.match(src, /Hash chain intact/);
   assert.match(src, /Hash chain broken/);
+  assert.match(fs.readFileSync(PAGE_PATH, 'utf8'), /<ChainCard data=\{data\} \/>/);
 });

@@ -38,6 +38,7 @@ const { recordCompletedScan, hostDomainOf, repoUrlFor } = require('./scan-histor
 const { isDeadlineReadPartial } = require('./gate-verdict');
 const { eventIdArgOf } = require('./gluecron-callback');
 const { withPaidRun } = require('./server-spend-guard');
+const { diffScopeRowDecision } = require('./diff-scope');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
 const { licensedModulesForRun } = require('./licensed-entitlement');
@@ -553,6 +554,41 @@ function workerLostScanResult(error) {
 }
 
 /**
+ * Which row of a coalesced group the host hears from. Merjax writes a gate run, a merge signal
+ * and an audit row per callback, notifies the owner on every failed one, rate-limits per repo and
+ * reads the NEWEST row for a head, so a burst of twins would be throttled and could drop the real
+ * verdict: ONE callback per group, with the NEWEST row's own eventId (Merjax looks its request
+ * base up by that id). Rows carrying a base (base_sha) are preferred, so a pass is never read as
+ * whole-repository; only rows with a valid eventId qualify. GitHub: the commit status is per sha
+ * and the sticky comment per PR, already posted by the scan itself, so no row is chosen.
+ *
+ * @returns {object|null} the chosen row (job or twin), or null when no callback is owed beyond the default
+ */
+function chooseCallbackRow(job, twins) {
+  if ((job.host || 'gluecron') === 'github') return null;
+  const group = [job, ...twins].filter((r) => eventIdArgOf(r).eventId);
+  const withBase = group.filter((r) => r.base_sha);
+  const pool = withBase.length > 0 ? withBase : group;
+  if (pool.length === 0) return null;
+  return pool.reduce((a, b) => (Number(b.id) > Number(a.id) ? b : a));
+}
+
+/**
+ * Record the rows that were answered on our side and got NO callback of their own, with the
+ * chosen row's delivery state (a twin is never re-sent under its own eventId).
+ */
+async function recordSilentRows({ rows, delivery, queueStore, sql }) {
+  const state = delivery === 'undelivered' ? 'undelivered' : 'delivered';
+  for (const r of rows) {
+    try {
+      await queueStore.recordCallbackDelivery(r.id, { state, status: 0 }, sql);
+    } catch (err) {
+      console.error('[scan-worker] could not record coalesced twin delivery:', err && err.message ? err.message : err);
+    }
+  }
+}
+
+/**
  * Send the terminal callback for every row reclaimStuck just dead-lettered.
  *
  * Exactly once: `rows` is the RETURNING set of the single UPDATE that moved
@@ -778,10 +814,14 @@ async function claimAndRunNextJob({
   let scanTier = tier;
   let continuousSubscription = null;
   let paidRun = false;
+  // A failed subscription lookup leaves the row on the free tier, but the tier is UNKNOWN: such a row is
+  // never diff-scoped (a paying org's scan must not be narrowed by an outage).
+  let subscriptionUnknown = false;
   if (continuousStore) {
     try {
       continuousSubscription = await continuousStore.findActiveByRepo(sql, repoUrl);
     } catch (err) {
+      subscriptionUnknown = true;
       console.error(
         '[scan-worker] continuous subscription lookup failed:',
         err && err.message ? err.message : err
@@ -822,7 +862,13 @@ async function claimAndRunNextJob({
     // other caller of the engine.
     // One read-options object for both runs of this job (the audience re-run
     // must read the repository exactly as the first run did).
-    const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules };
+    // ADR-020: only a free row for a pull request or a non-default branch head is diff-scoped (the
+    // merge gate's body has no PR number: isDiffScopeRow). A Continuous subscriber's run (a paid tier:
+    // what it delivers is Craig's decision), a push to a default-looking branch, a tag and an api or
+    // checkout row never are.
+    const decision = diffScopeRowDecision({ pullRequestNumber: job.pull_request_number, ref: job.ref, defaultBranch: (parseJobMetadata(job) || {}).defaultBranch });
+    const diffScope = { eligible: decision.eligible && !subscriptionUnknown && !continuousSubscription && !paidRun && scanTier === 'deterministic', decidedBy: decision.decidedBy };
+    const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules, diffScope };
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
       run: () => withPaidRun(paidRun, () => scanForAudience(
@@ -877,14 +923,19 @@ async function claimAndRunNextJob({
     if (retry) return retry;
   }
 
+  let twins = [];
   if (!scanFailed) {
     try {
       // A stale run (row reclaimed and re-claimed while this scan ran) records
       // nothing and posts nothing: no usage row (the newer run's is the one
       // that counts) and no commit status / PR comment over the newer run's.
-      if (isStale(await queueStore.markDone(job.id, scanResult, sql, { claim: claimOf(job) }))) {
+      // `coalesce`: still-queued twins (same host, repo, sha, ref, base, metadata) are finished in
+      // this same statement with this exact result; each is answered below, never scanned.
+      const marked = await queueStore.markDone(job.id, scanResult, sql, { claim: claimOf(job), coalesce: true, host: job.host || 'gluecron' });
+      if (isStale(marked)) {
         return staleTickResult(job, reclaimed);
       }
+      twins = marked && Array.isArray(marked.twins) ? marked.twins : [];
       // One history row per finished scan (GT-F.107), only once this claim's
       // markDone landed: a throw above leaves the row to be reclaimed and
       // re-run, which must not leave two rows. Never throws.
@@ -962,16 +1013,17 @@ async function claimAndRunNextJob({
     // failures — a lost callback makes a perfect scan look like it never
     // ran. Still never throws to the tick.
     let callback;
+    const target = chooseCallbackRow(job, twins) || job;
     try {
       if (sendCallback) {
         callback = await callWithRetry(() => sendCallback({
-          repository,
-          sha: job.sha,
-          ref: job.ref,
-          pullRequestNumber: job.pull_request_number,
+          repository: target.repository || repository,
+          sha: target.sha || job.sha,
+          ref: target.ref,
+          pullRequestNumber: target.pull_request_number,
           host: job.host || 'gluecron',
-          repoVisibility: jobRepoVisibility(job),
-          ...eventIdArgOf(job),
+          repoVisibility: jobRepoVisibility(target),
+          ...eventIdArgOf(target),
           scanResult,
         }));
       }
@@ -982,9 +1034,14 @@ async function claimAndRunNextJob({
       );
       callback = { delivery: 'undelivered', status: 0 };
     }
-    const delivery = await recordDelivery({ queueStore, sql, job, callback });
+    const delivery = await recordDelivery({ queueStore, sql, job: target, callback });
 
     const done = { ok: true, ran: job.id, reclaimed };
+    if (twins.length > 0) {
+      const silent = [job, ...twins].filter((r) => r !== target);
+      await recordSilentRows({ rows: silent, delivery, queueStore, sql });
+      done.coalesced = { rows: twins.length, callbackFor: target === job ? 'scanned' : 'twin', silent: silent.length };
+    }
     if (persistence) done.persistence = persistence;
     if (delivery) done.callback = delivery;
     return done;

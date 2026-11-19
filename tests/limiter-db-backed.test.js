@@ -108,6 +108,9 @@ const FAIL_CLOSED = {
   "scan-guidance": "up to 20 model calls per request on OUR key",
   "scan-fleet": "up to 20 sequential paid inner scans per request, and the request uses the operator's GitHub token",
   "scan-fix-stream": "wrapper in front of scan-fix, which spends OUR paid-API key; same preset, same fail mode",
+  "control-search": "console search reads five tables per call and the console is the operator surface; an unreadable counter store must refuse, not admit unmetered reads (ADR-015 A29)",
+  "control-action": "every console write path funnels through this route; an unreadable counter store must refuse rather than admit unmetered writes (ADR-015 A29)",
+  "control-signin": "the console sign-in bridge mints an admin session; an unreadable counter store must refuse rather than admit unmetered attempts (ADR-015 A29)",
 };
 
 let scanned;

@@ -1,0 +1,4 @@
+{
+  "owner": "session (A05)",
+  "actions": [{ "name": "session.revoke", "test": "tests/control-actions.test.js" }]
+}

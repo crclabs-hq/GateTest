@@ -42,14 +42,15 @@
 #       build failure ("The deploy lock" below).
 #   19  migrate NOT CHECKED: no DATABASE_URL in the box's env files, or the
 #       read-only plan could not read the migration ledger (unreachable database,
-#       checksum drift, unreadable migrations directory). Built, NOT swapped,
+#       checksum drift, unreadable migrations directory), for the product schema
+#       or for the admin console's ledger. Built, NOT swapped,
 #       NOT restarted: the old build keeps serving ("The migrate step" below).
 #   20  migrate snapshot failed: pg_dump missing or older than a non-Neon server,
 #       the dump failed or timed out, or `pg_restore --list` of it listed nothing.
 #       (Older pg_dump on a Neon host is not a failure: a point-in-time restore
 #       point is recorded instead.) The operator override file clears 19/20/21 once. Nothing was applied; not
 #       swapped, not restarted.
-#   21  migrate apply failed: `node scripts/db-migrate.js` exited non-zero (the
+#   21  migrate apply failed: `node scripts/db-migrate.js` (schema, or `--console`) exited non-zero (the
 #       failing migration is named in the log; its transaction rolled back). Not
 #       swapped, not restarted.
 #   other  the failing command's own status (git 128, npm/next build 1, …)
@@ -69,7 +70,11 @@
 # website/migrations/schema/: plan (read-only, one query); if nothing is pending
 # log "migrate: current at N" and go on; otherwise snapshot with `pg_dump -Fc`
 # into $GATETEST_PRE_MIGRATE_DIR (default /var/lib/gatetest/pre-migrate, mode 700,
-# files 600, verified, newest 5 kept), then apply. A failure at any point exits
+# files 600, verified, newest 5 kept), then apply. The admin console's own files
+# (website/migrations/*.sql, ledger control_migrations; ADR-015 section 8.4) are
+# planned the same way (`db-migrate.js --console --plan`, before any apply), share
+# the ONE snapshot taken when either runner has pending files, and are applied
+# after the schema (`db-migrate.js --console`). A failure at any point exits
 # 19/20/21 with the old build still serving. Migrations are additive (expand
 # first), so the OLD build also runs against the NEW schema: that is what makes a
 # deploy that fails after the migrate (health, exit 16) safe. The URL is read from
@@ -625,13 +630,50 @@ else
     echo "[deploy] ERROR: migrate NOT CHECKED - the plan printed no current/latest/pending; nothing is swapped or restarted" >&2
     exit 19
   fi
-  if [ "$MIG_PENDING" -eq 0 ]; then
-    echo "[deploy] migrate: current at $MIG_FROM"
+  # The admin console's own migrations (ADR-015 section 8.4): website/migrations/*.sql against the
+  # control_migrations ledger. Planned read-only here, before anything is applied, so a ledger that
+  # cannot be read or an applied file that changed stops the deploy exactly as the schema plan does.
+  # Only when THIS checkout's db-migrate.js knows the flag. The file being deployed is the file that
+  # will run, and a script that supports `--console` names it in its own argument handling, so the
+  # grep cannot say yes for a script that would treat `--console --plan` as the schema plan. A
+  # commit older than this step (a rollback) takes the same road as one with no db-migrate.js at all.
+  CON_PENDING=0
+  CON_CURRENT="n/a"
+  CON_LATEST="n/a"
+  CON_FIRST=""
+  CON_SUPPORTED=0
+  if grep -q -- '--console' scripts/db-migrate.js; then CON_SUPPORTED=1; fi
+  if [ "$CON_SUPPORTED" -eq 1 ]; then
+    CPLAN_RC=0
+    CPLAN_OUT="$( (export DATABASE_URL="$MIGRATE_URL"; node scripts/db-migrate.js --console --plan) 2>&1 )" || CPLAN_RC=$?
+    say "$CPLAN_OUT"
+    if [ "$CPLAN_RC" -ne 0 ]; then
+      echo "[deploy] ERROR: migrate NOT CHECKED - the console plan could not compare (exit $CPLAN_RC; an unreadable ledger or a changed applied file, named above); nothing is applied, swapped or restarted, the old build keeps serving" >&2
+      exit 19
+    fi
+    CON_LINE="$(printf '%s\n' "$CPLAN_OUT" | grep -E 'db:migrate console plan (CURRENT|PENDING):' | head -n1)" || CON_LINE=""
+    CON_CURRENT="$(printf '%s' "$CON_LINE" | sed -nE 's/.*current=([^ ]+).*/\1/p')"
+    CON_LATEST="$(printf '%s' "$CON_LINE" | sed -nE 's/.*latest=([^ ]+).*/\1/p')"
+    CON_PENDING="$(printf '%s' "$CON_LINE" | sed -nE 's/.*pending=([0-9]+).*/\1/p')"
+    CON_FIRST="$(printf '%s' "$CON_LINE" | sed -nE 's/.*pending=[0-9]+ \(([^,)]*).*/\1/p')"
+    if [ -z "$CON_CURRENT" ] || [ -z "$CON_LATEST" ] || [ -z "$CON_PENDING" ]; then
+      echo "[deploy] ERROR: migrate NOT CHECKED - the console plan printed no current/latest/pending; nothing is applied, swapped or restarted" >&2
+      exit 19
+    fi
   else
+    echo "[deploy] migrate(console): NOT CHECKED - this commit's db-migrate.js predates --console; the console ledger is left as is"
+  fi
+  if [ "$((MIG_PENDING + CON_PENDING))" -eq 0 ]; then
+    echo "[deploy] migrate: current at $MIG_FROM"
+    if [ "$CON_SUPPORTED" -eq 1 ]; then echo "[deploy] migrate(console): current at $CON_CURRENT"; fi
+  else
+    if [ "$CON_PENDING" -gt 0 ]; then
+      echo "[deploy] migrate(console): $CON_PENDING pending (first $CON_FIRST; latest $CON_LATEST)"
+    fi
     if [ "$OVERRIDE_MODE" = "skip-snapshot" ]; then
-      echo "[deploy] migrate: $MIG_PENDING pending ($MIG_FROM -> $MIG_TO); snapshot SKIPPED by override"
+      echo "[deploy] migrate: $MIG_PENDING pending ($MIG_FROM -> $MIG_TO), console $CON_PENDING pending; snapshot SKIPPED by override"
     else
-      echo "[deploy] migrate: $MIG_PENDING pending ($MIG_FROM -> $MIG_TO); snapshot first"
+      echo "[deploy] migrate: $MIG_PENDING pending ($MIG_FROM -> $MIG_TO), console $CON_PENDING pending; snapshot first"
       SNAP_RC=0
       SNAP_OUT="$( (export DATABASE_URL="$MIGRATE_URL"; node scripts/db-migrate.js --snapshot "${GATETEST_PRE_MIGRATE_DIR:-/var/lib/gatetest/pre-migrate}" --from "$MIG_FROM" --to "$MIG_TO") 2>&1 )" || SNAP_RC=$?
       say "$SNAP_OUT"
@@ -644,14 +686,26 @@ else
         exit 20
       fi
     fi
-    APPLY_RC=0
-    APPLY_OUT="$( (export DATABASE_URL="$MIGRATE_URL"; node scripts/db-migrate.js) 2>&1 )" || APPLY_RC=$?
-    say "$APPLY_OUT"
-    if [ "$APPLY_RC" -ne 0 ]; then
-      echo "[deploy] ERROR: migrate apply failed (exit $APPLY_RC) - the failing migration is named above and its transaction rolled back; the snapshot is in ${GATETEST_PRE_MIGRATE_DIR:-/var/lib/gatetest/pre-migrate}; nothing is swapped or restarted, the old build keeps serving" >&2
-      exit 21
+    if [ "$MIG_PENDING" -gt 0 ]; then
+      APPLY_RC=0
+      APPLY_OUT="$( (export DATABASE_URL="$MIGRATE_URL"; node scripts/db-migrate.js) 2>&1 )" || APPLY_RC=$?
+      say "$APPLY_OUT"
+      if [ "$APPLY_RC" -ne 0 ]; then
+        echo "[deploy] ERROR: migrate apply failed (exit $APPLY_RC) - the failing migration is named above and its transaction rolled back; the snapshot is in ${GATETEST_PRE_MIGRATE_DIR:-/var/lib/gatetest/pre-migrate}; nothing is swapped or restarted, the old build keeps serving" >&2
+        exit 21
+      fi
+      echo "[deploy] migrate: applied, schema now at $MIG_TO"
     fi
-    echo "[deploy] migrate: applied, schema now at $MIG_TO"
+    if [ "$CON_PENDING" -gt 0 ]; then
+      CAPPLY_RC=0
+      CAPPLY_OUT="$( (export DATABASE_URL="$MIGRATE_URL"; node scripts/db-migrate.js --console) 2>&1 )" || CAPPLY_RC=$?
+      say "$CAPPLY_OUT"
+      if [ "$CAPPLY_RC" -ne 0 ]; then
+        echo "[deploy] ERROR: migrate(console) apply failed (exit $CAPPLY_RC) - the failing migration is named above and its transaction rolled back; the snapshot is in ${GATETEST_PRE_MIGRATE_DIR:-/var/lib/gatetest/pre-migrate}; nothing is swapped or restarted, the old build keeps serving and scanning" >&2
+        exit 21
+      fi
+      echo "[deploy] migrate(console): applied, console now at $CON_LATEST"
+    fi
   fi
 fi
 step swap

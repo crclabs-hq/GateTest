@@ -302,6 +302,23 @@ const MAX_FILE_SIZE = 2 * 1024 * 1024; // 2 MB
 // Module
 // ---------------------------------------------------------------------------
 
+// Where a function that other files can import is defined, on one masked line:
+//   function f(a) {            export function f(a) {
+//   exports.f = function (a) { module.exports.f = async (a) => {   exports.f = a => a
+// Returns { name, paramsText, expressionBody } or null.
+const FUNC_DEF_RE = /^\s*(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(([^)]*)\)/;
+const EXPORT_FUNC_DEF_RE = /^\s*(?:module\.)?exports\.(\w+)\s*=\s*(?:async\s+)?function\b[^(]*\(([^)]*)\)/;
+const EXPORT_ARROW_DEF_RE = /^\s*(?:module\.)?exports\.(\w+)\s*=\s*(?:async\s*)?(?:\(([^)]*)\)|([A-Za-z_$][\w$]*))\s*=>(.*)$/;
+const EXPORT_ALIAS_RE = /^\s*(?:module\.)?exports\.(\w+)\s*=\s*([A-Za-z_$][\w$]*)\s*;?\s*$/;
+
+function matchFunctionDef(codeLine) {
+  const plain = FUNC_DEF_RE.exec(codeLine) || EXPORT_FUNC_DEF_RE.exec(codeLine);
+  if (plain) return { name: plain[1], paramsText: plain[2], expressionBody: false };
+  const arrow = EXPORT_ARROW_DEF_RE.exec(codeLine);
+  if (!arrow) return null;
+  return { name: arrow[1], paramsText: arrow[2] !== undefined ? arrow[2] : arrow[3], expressionBody: !arrow[4].includes('{') };
+}
+
 class CrossFileTaintModule extends BaseModule {
   constructor() {
     super(
@@ -845,7 +862,6 @@ class CrossFileTaintModule extends BaseModule {
     const digestFns = digestOnlyFunctions(masked, digestApi(lines.join('\n'), joined));
     const scopes = bindingScopes(joined);
     const lineStart = lineOffsets(masked);
-    const FUNC_DEF_RE = /^\s*(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(([^)]*)\)/;
 
     let activeFn = null;
     let depth = 0;
@@ -866,16 +882,16 @@ class CrossFileTaintModule extends BaseModule {
       const codeLine = masked[i] || '';
 
       if (!activeFn) {
-        const m = FUNC_DEF_RE.exec(codeLine);
+        const m = matchFunctionDef(codeLine);
         if (!m) continue;
-        const params = m[2]
+        const params = m.paramsText
           .split(',')
           .map((p) => p.trim().split(/[=:]/)[0].trim().replace(/^\.\.\./, ''))
           .filter((p) => /^[A-Za-z_$][\w$]*$/.test(p));
         if (params.length === 0) continue;
         const origin = new Map();
         params.forEach((p, idx) => origin.set(p, idx));
-        activeFn = { name: m[1], hits: [], origin, paramNames: params, pathSafe: new Map() };
+        activeFn = { name: m.name, hits: [], origin, paramNames: params, expressionBody: m.expressionBody, pathSafe: new Map() };
         depth = 0;
         everOpened = false;
       }
@@ -940,13 +956,23 @@ class CrossFileTaintModule extends BaseModule {
         else if (ch === '}') { depth -= 1; }
       }
 
-      if (everOpened && depth <= 0) {
+      if ((everOpened && depth <= 0) || (activeFn.expressionBody && !everOpened)) {
         if (activeFn.hits.length > 0) funcs.set(activeFn.name, activeFn.hits);
         activeFn = null;
       }
     }
 
+    this._addExportAliases(funcs, masked);
     return funcs;
+  }
+
+  // `exports.run = runQuery` / `module.exports.run = runQuery`: the exported name
+  // carries the local function's parameter-sink hits under its own name.
+  _addExportAliases(funcs, masked) {
+    for (const line of masked) {
+      const alias = EXPORT_ALIAS_RE.exec(line || '');
+      if (alias && alias[1] !== alias[2] && funcs.has(alias[2]) && !funcs.has(alias[1])) funcs.set(alias[1], funcs.get(alias[2]));
+    }
   }
 
   // True when `argText` (raw call-site argument text) is tainted: either it

@@ -740,6 +740,9 @@ const DEFAULT_CONFIG = {
     // constructor for precedence). `wouldBlock` on the finding always shows
     // what a stricter policy would have decided.
     modelVerdictsBlock: false,
+    // ADR-021 Stage 1: rule standing gates blocking. `null` = not set: a
+    // hosted scan enforces, a CLI scan does not until Stage 2 (runner.js).
+    enforceStanding: null,
   },
 
   // Flaky-test ledger (launch board move 6, src/core/flaky-ledger.js). When

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "scan-outcome.v1.schema.json",
+  "title": "GateTest scan-outcome event, version 1 (ADR-019)",
+  "type": "object",
+  "required": ["schemaVersion", "eventId", "outcome", "repository", "sha", "emittedAt"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "eventId": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$" },
+    "outcome": { "enum": ["merged_clean", "merged_overridden", "reverted", "fixed_after_finding", "marked_false_positive"] },
+    "repository": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$" },
+    "host": { "enum": ["gluecron", "github"] },
+    "sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "pullRequestNumber": { "type": "integer", "minimum": 1 },
+    "emittedAt": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,3})?Z$" },
+    "findingIds": {
+      "type": "array",
+      "maxItems": 200,
+      "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$" }
+    },
+    "reasonCode": { "enum": ["false_positive", "accepted_risk", "not_applicable", "hotfix", "other", "gate_unavailable", "urgent_fix"] },
+    "expiresAt": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,3})?Z$" },
+    "revertSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "fixedBySha": { "type": "string", "pattern": "^[0-9a-f]{40}$" }
+  },
+  "allOf": [
+    { "if": { "properties": { "outcome": { "const": "merged_overridden" } } },
+      "then": { "required": ["reasonCode"], "not": { "required": ["findingIds"] }, "properties": { "reasonCode": { "enum": ["false_positive", "accepted_risk", "gate_unavailable", "urgent_fix", "other"] } } } },
+    { "if": { "properties": { "outcome": { "const": "reverted" } } },
+      "then": { "required": ["revertSha"] } },
+    { "if": { "properties": { "outcome": { "const": "fixed_after_finding" } } },
+      "then": { "required": ["findingIds", "fixedBySha"], "properties": { "findingIds": { "minItems": 1 } } } },
+    { "if": { "properties": { "outcome": { "const": "marked_false_positive" } } },
+      "then": { "required": ["findingIds", "reasonCode"], "properties": { "findingIds": { "minItems": 1 }, "reasonCode": { "enum": ["false_positive", "not_applicable", "other"] } } } }
+  ]
+}

@@ -1,0 +1,121 @@
+/*
+ * /admin/pipeline-trace — the verdict, the four-step chain, the per-stage
+ * details, the markdown plate and the live engine feed. Tokens only
+ * (tokens.css); no colour literal, no amber of its own. A stage that is
+ * behind, a failed run and a stuck commit are drawn with a <Mark> and the
+ * callout (amber lives under their finding selectors), never with a class
+ * here. The copy buttons are <CopyButton>, dressed as the glass secondary.
+ */
+
+/* ---- copy buttons wear the glass secondary ------------------------------ */
+.gt-ds .gt-copy-btn.gt-admin-btn {
+  min-height: 38px;
+  padding: 0 1rem;
+  border: 1px solid var(--gt-admin-btn-line);
+  background: var(--gt-admin-secondary-fill);
+  color: var(--gt-admin-white);
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.gt-ds .gt-copy-btn.gt-admin-btn:hover { color: var(--gt-admin-white); }
+
+/* ---- verdict ------------------------------------------------------------ */
+.gt-trace-headline { margin: 14px 0 6px; font-size: 20px; line-height: 28px; font-weight: 600; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.gt-trace-why { margin: 0; font-size: 14px; line-height: 21px; color: var(--gt-admin-ink-1); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 78ch; }
+.gt-trace-next {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: var(--gt-admin-radius-inner);
+  border: 1px solid var(--gt-admin-lit-line);
+  background: var(--gt-admin-sel);
+  box-shadow: inset 0 1px 0 var(--gt-admin-panel-top);
+}
+.gt-trace-next-h { margin-bottom: 4px; font-size: 12.5px; line-height: 16px; font-weight: 600; color: var(--gt-admin-ink-1); }
+
+/* ---- the four-step chain: ruled cells, a mark per step ------------------ */
+.gt-flow { list-style: none; margin: 0 -16px; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--gt-admin-line); }
+.gt-flow-cell { display: grid; align-content: start; justify-items: start; gap: 6px; min-width: 0; padding: 14px 16px 6px; }
+.gt-flow-cell + .gt-flow-cell { border-left: 1px solid var(--gt-admin-line); }
+.gt-flow-name { font-size: 15px; line-height: 20px; font-weight: 600; }
+.gt-flow-gap { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; line-height: 16px; color: var(--gt-admin-ink-2); }
+.gt-flow-err { font-size: 12.5px; line-height: 16px; overflow-wrap: anywhere; }
+.gt-flow-facts { display: grid; gap: 3px; margin: 4px 0 0; font-size: 13px; line-height: 18px; width: 100%; }
+.gt-flow-fact { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.gt-flow-fact dt { flex: 0 1 6rem; color: var(--gt-admin-ink-2); }
+.gt-flow-fact dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.gt-flow-details { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 2px; font-size: 12.5px; line-height: 17px; color: var(--gt-admin-ink-2); overflow-wrap: anywhere; }
+.gt-flow-link { display: inline-flex; align-items: center; min-height: 28px; margin-bottom: 6px; font-size: 13px; font-weight: 500; }
+@media (max-width: 1100px) {
+  .gt-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gt-flow-cell:nth-child(odd) { border-left: 0; }
+  .gt-flow-cell:nth-child(n + 3) { border-top: 1px solid var(--gt-admin-line); }
+}
+@media (max-width: 560px) {
+  .gt-flow { grid-template-columns: minmax(0, 1fr); }
+  .gt-flow-cell + .gt-flow-cell { border-left: 0; border-top: 1px solid var(--gt-admin-line); }
+}
+
+/* ---- commits, per-stage details, markdown ------------------------------- */
+.gt-trace-commits { margin-top: 12px; }
+.gt-trace-rows { display: grid; }
+.gt-trace-row { border-top: 1px solid var(--gt-admin-line); font-size: 13px; line-height: 18px; }
+.gt-trace-row:first-child { border-top: 0; }
+.gt-trace-row > summary,
+div.gt-trace-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-height: 38px; padding: 6px 0; }
+.gt-trace-row > summary { cursor: pointer; list-style: none; }
+.gt-trace-row > summary::-webkit-details-marker { display: none; }
+.gt-trace-row > summary::after { content: "+"; margin-left: auto; color: var(--gt-admin-ink-2); font-family: var(--gt-admin-mono); }
+.gt-trace-row[open] > summary::after { content: "−"; }
+.gt-trace-stage { flex: 0 0 4.5rem; font-size: 12.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+.gt-trace-lines { list-style: none; margin: 0; padding: 0 0 8px; display: grid; gap: 4px; font-size: 12.5px; line-height: 18px; color: var(--gt-admin-ink-1); overflow-wrap: anywhere; }
+.gt-trace-md {
+  margin: 0;
+  max-height: 24rem;
+  overflow: auto;
+  padding: 12px 14px;
+  border-radius: var(--gt-admin-radius-inner);
+  border: 1px solid var(--gt-admin-line-2);
+  background: var(--gt-admin-field);
+  box-shadow: var(--gt-admin-field-shadow);
+  color: var(--gt-admin-ink-1);
+  font: 400 12.5px/19px var(--gt-admin-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---- live engine feed ---------------------------------------------------- */
+.gt-feed-stamp { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.gt-feed-count { font-family: var(--gt-admin-mono); font-variant-numeric: tabular-nums; }
+.gt-feed-log {
+  height: 16rem;
+  overflow-y: auto;
+  padding: 10px 14px;
+  border-radius: var(--gt-admin-radius-inner);
+  border: 1px solid var(--gt-admin-line-2);
+  background: var(--gt-admin-field);
+  box-shadow: var(--gt-admin-field-shadow);
+  font: 400 12.5px/20px var(--gt-admin-mono);
+  color: var(--gt-admin-ink-1);
+}
+.gt-feed-log:focus-visible { outline-offset: 2px; }
+.gt-feed-empty { margin: 0; display: flex; align-items: flex-start; gap: 10px; color: var(--gt-admin-ink-2); font-family: var(--gt-admin-sans); font-size: 13.5px; line-height: 20px; }
+.gt-feed-empty .gt-mk { margin-top: 4px; }
+.gt-feed-row {
+  display: grid;
+  grid-template-columns: 5.5rem 7.5rem 6rem minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0 12px;
+  padding: 2px 0;
+}
+.gt-feed-row > span { min-width: 0; }
+.gt-feed-time,
+.gt-feed-tier,
+.gt-feed-score { color: var(--gt-admin-ink-2); }
+.gt-feed-repo { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) {
+  .gt-feed-row { grid-template-columns: 5.5rem minmax(0, 1fr) auto; padding: 4px 0; border-top: 1px solid var(--gt-admin-line); }
+  .gt-feed-row:first-child { border-top: 0; }
+  .gt-feed-tier { display: none; }
+  .gt-feed-repo { grid-column: 1 / -1; white-space: normal; overflow-wrap: anywhere; }
+}

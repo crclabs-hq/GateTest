@@ -67,7 +67,7 @@ const MutationEngine = require('../../../../src/core/mutation-engine.js');
 const { notCheckedLines } = require('./not-checked.js');
 const {
   DEFAULT_TIMEOUT_PER_RUN_MS, gateArgs, runGate, parseJsonSafe, sidecarPath, writeSidecar, clearSidecar,
-  restoreFromSidecar, SIDECAR_SKIPPED, LINT_STYLE_MODULES, errorCountByRule, classifyMutant, mutationWasCaught,
+  restoreFromSidecar, SIDECAR_SKIPPED, LINT_STYLE_MODULES, errorCountByRule, classifyMutant, mutationWasCaught, parseCheck,
 } = require('./mutator-gate.js');
 
 const DEFAULT_MAX_FILES = 6;
@@ -173,6 +173,7 @@ async function run(opts = {}) {
     mutationsCaught: 0,
     caughtByLint: 0,
     invalidMutants: 0,
+    invalidReasons: [],
     mutationsErrored: 0,
     caught: [],
     lintCaught: [],
@@ -255,6 +256,8 @@ async function run(opts = {}) {
         continue;
       }
 
+      // A mutant is only judged invalid when the ORIGINAL parses by the same check.
+      const originalParses = parseCheck(source, rel).state === 'ok';
       let reached = 0;
       for (const candidate of candidates) {
         if (result.terminated || Date.now() - startedAt > budgetMs) break;
@@ -264,6 +267,15 @@ async function run(opts = {}) {
         result.mutationsTried++;
         const at = `${rel}:${candidate.lineNumber}`;
         const operator = (candidate.mutation && candidate.mutation.name) || '?';
+
+        if (originalParses) {
+          const parsed = parseCheck(mutated, rel);
+          if (parsed.state === 'invalid') {
+            result.invalidMutants++;
+            result.invalidReasons.push(`${at} (${operator}): the mutant does not parse - ${parsed.why}`);
+            continue;
+          }
+        }
 
         let mut;
         try {
