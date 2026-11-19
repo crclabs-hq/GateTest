@@ -21,6 +21,7 @@ const job = (over = {}) => ({ id: 7, event_id: 'e', repository: 'o/r', sha: SHA,
 async function tick(j, twins, scanResult = clean) {
   const marks = [];
   const recorded = [];
+  const vias = [];
   const queueStore = {
     reclaimStuck: async () => ({ requeued: 0, deadLettered: [] }),
     claimNextJob: async () => j,
@@ -28,10 +29,11 @@ async function tick(j, twins, scanResult = clean) {
     markFailed: async () => ({ updated: true, stale: false }),
     markNotChecked: async () => ({ updated: true, stale: false }),
     recordCallbackDelivery: async (id, d) => { recorded.push([id, d.state]); },
+    recordCallbackVia: async (id, via) => { vias.push([id, via]); },
   };
   const sent = [];
   const out = await runWorkerTick({ sql: () => [], queueStore, runScan: async () => scanResult, sendCallback: async (a) => { sent.push(a); return { delivery: 'delivered', status: 200 }; } });
-  return { sent, marks, out, recorded };
+  return { sent, marks, out, recorded, vias };
 }
 
 describe('worker answers coalesced twins with one callback', () => {
@@ -55,11 +57,11 @@ describe('worker answers coalesced twins with one callback', () => {
     assert.strictEqual(sent[0].eventId, idN(3));
   });
 
-  it('the other rows are recorded as answered with no callback of their own', async () => {
-    const { sent, recorded } = await tick(job(), [twin(20, 2), twin(40, 4)]);
+  it('the other rows, the scanned row included, point at the chosen row and carry no delivery state of their own (KI 163)', async () => {
+    const { sent, recorded, vias } = await tick(job(), [twin(20, 2), twin(40, 4)]);
     assert.strictEqual(sent.length, 1);
-    assert.deepStrictEqual(recorded.map((r) => r[0]).sort((a, b) => a - b), [7, 20]);
-    assert.ok(recorded.every((r) => r[1] === 'delivered'));
+    assert.deepStrictEqual(vias.sort((a, b) => a[0] - b[0]), [[7, 40], [20, 40]], 'every silent row points at the chosen twin 40');
+    assert.deepStrictEqual(recorded, [], 'a delivered callback records nothing, and silent rows get no state of their own');
   });
 
   it('control: no twins, no change: the scanned row is answered under its own eventId', async () => {
