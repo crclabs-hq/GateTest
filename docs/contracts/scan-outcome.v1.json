@@ -1,0 +1,119 @@
+{
+  "contract": "scan-outcome.v1",
+  "schema": "scan-outcome.v1.schema.json",
+  "valid": [
+    {
+      "name": "merged_clean",
+      "event": {
+        "schemaVersion": 1,
+        "eventId": "3f2b8c1e-0d4a-4b7e-9a51-6c2d8e4f1a07",
+        "outcome": "merged_clean",
+        "repository": "acme/widgets",
+        "host": "gluecron",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pullRequestNumber": 42,
+        "emittedAt": "2026-11-17T09:30:00Z"
+      }
+    },
+    {
+      "name": "merged_overridden",
+      "event": {
+        "schemaVersion": 1,
+        "eventId": "3f2b8c1e-0d4a-4b7e-9a51-6c2d8e4f1a07",
+        "outcome": "merged_overridden",
+        "repository": "acme/widgets",
+        "host": "gluecron",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pullRequestNumber": 42,
+        "emittedAt": "2026-11-17T09:30:00Z",
+        "reasonCode": "accepted_risk",
+        "expiresAt": "2026-11-24T09:30:00Z"
+      }
+    },
+    {
+      "name": "reverted",
+      "event": {
+        "schemaVersion": 1,
+        "eventId": "3f2b8c1e-0d4a-4b7e-9a51-6c2d8e4f1a07",
+        "outcome": "reverted",
+        "repository": "acme/widgets",
+        "host": "gluecron",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pullRequestNumber": 42,
+        "emittedAt": "2026-11-19T14:02:11.250Z",
+        "revertSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    {
+      "name": "fixed_after_finding",
+      "event": {
+        "schemaVersion": 1,
+        "eventId": "3f2b8c1e-0d4a-4b7e-9a51-6c2d8e4f1a07",
+        "outcome": "fixed_after_finding",
+        "repository": "acme/widgets",
+        "host": "gluecron",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pullRequestNumber": 42,
+        "emittedAt": "2026-11-17T10:05:00Z",
+        "findingIds": ["xss:unescaped-output"],
+        "fixedBySha": "cccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    {
+      "name": "marked_false_positive",
+      "event": {
+        "schemaVersion": 1,
+        "eventId": "3f2b8c1e-0d4a-4b7e-9a51-6c2d8e4f1a07",
+        "outcome": "marked_false_positive",
+        "repository": "acme/widgets",
+        "host": "gluecron",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "pullRequestNumber": 42,
+        "emittedAt": "2026-11-17T09:41:00Z",
+        "findingIds": ["lint:unused-var"],
+        "reasonCode": "false_positive"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "overridden_without_reason",
+      "violates": "merged_overridden requires reasonCode",
+      "expectedError": "required $.reasonCode",
+      "event": {
+        "schemaVersion": 1,
+        "eventId": "3f2b8c1e-0d4a-4b7e-9a51-6c2d8e4f1a07",
+        "outcome": "merged_overridden",
+        "repository": "acme/widgets",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "emittedAt": "2026-11-17T09:30:00Z"
+      }
+    },
+    {
+      "name": "short_sha",
+      "violates": "sha is 40 lowercase hex",
+      "expectedError": "pattern $.sha",
+      "event": {
+        "schemaVersion": 1,
+        "eventId": "3f2b8c1e-0d4a-4b7e-9a51-6c2d8e4f1a07",
+        "outcome": "merged_clean",
+        "repository": "acme/widgets",
+        "sha": "abc123",
+        "emittedAt": "2026-11-17T09:30:00Z"
+      }
+    },
+    {
+      "name": "unknown_outcome_enum",
+      "violates": "outcome is one of the five values",
+      "expectedError": "enum $.outcome",
+      "event": {
+        "schemaVersion": 1,
+        "eventId": "3f2b8c1e-0d4a-4b7e-9a51-6c2d8e4f1a07",
+        "outcome": "approved_by_vibes",
+        "repository": "acme/widgets",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "emittedAt": "2026-11-17T09:30:00Z"
+      }
+    }
+  ]
+}

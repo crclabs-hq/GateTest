@@ -369,7 +369,16 @@ function isCoverageScript(name) {
 // Both placements of the `|| true` — after the substitution and inside it
 // (`origin_url=$(git remote get-url "$R" 2>/dev/null || true)`, ktor's
 // switch-base-branch.sh:133) — trade the exit status for the output.
-const CAPTURE_SWALLOW_RE = /^\s*(?:export\s+|local\s+)?([A-Za-z_][A-Za-z0-9_]*)=\$\((?:.*\)\s*\|\|\s*true\b|.*\|\|\s*true\s*\))/;
+const CAPTURE_SWALLOW_RE = /^\s*(?:export\s+|local\s+)?([A-Za-z_][A-Za-z0-9_]*)="?\$\((?:.*\)"?\s*\|\|\s*true\b|.*\|\|\s*true\s*\))/;
+
+/**
+ * A shell-option probe: `shopt -u patsub_replacement 2>/dev/null || true`,
+ * `set -o pipefail || true`. Older shells lack the option, so the toggle is
+ * feature-detected on purpose; the exit status carries nothing the script
+ * can act on. Exempt ONLY when the whole statement is the toggle: anything
+ * chained after it, or any other command, keeps its finding.
+ */
+const SHELL_OPTION_PROBE_RE = /^\s*(?:shopt\s+-[su]q?\s+[\w]+(?:\s+[\w]+)*|set\s+[-+]o\s+\w+)\s*(?:(?:2>|&>|>)\s*\/dev\/null(?:\s+2>&1)?\s*)?\|\|\s*true\s*$/;
 
 class BashSafetyModule extends BaseModule {
   constructor() { super('bashSafety', 'Bash / Shell Error-Swallow Detector'); }
@@ -472,6 +481,7 @@ class BashSafetyModule extends BaseModule {
         // `2>/dev/null || true` is reported once, as devnull-swallow — the
         // same line under pipe-true too doubled every such finding.
         if (rule.code === 'pipe-true' && DEVNULL_SWALLOW_RE.test(codeLine)) continue;
+        if ((rule.code === 'pipe-true' || rule.code === 'devnull-swallow') && SHELL_OPTION_PROBE_RE.test(codeLine)) continue;
         if (rule.code === 'set-e-disabled' && this._errexitHandled(lines, idx, mode)) continue;
 
         // `message` + rel path + line are what the finding registry, the

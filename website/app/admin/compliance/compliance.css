@@ -1,0 +1,13 @@
+/*
+ * /admin/compliance: layout only. Tokens only (tokens.css), no colour
+ * literal; the shared glass parts are ../overview/glass-parts.css.
+ */
+.gt-cp { display: grid; gap: 16px; max-width: 1360px; color: var(--gt-admin-ink-1); min-width: 0; align-content: start; }
+.gt-cp > * { min-width: 0; }
+.gt-cp .gt-page-h { margin-bottom: 0; }
+.gt-cp .gt-page-h p { font-size: 15px; line-height: 22px; max-width: 70ch; }
+.gt-cp-figures .gt-cp-plate { border-top: 1px solid var(--gt-admin-line-2); }
+.gt-cp .gt-panel-b, .gt-cp .gt-a-b { font-size: 14px; line-height: 20px; }
+.gt-cp-chain { padding-top: 2px; }
+.gt-cp-chain[data-state="fail"] { box-shadow: inset 2px 0 0 var(--gt-admin-found); }
+.gt-cp .gt-a-tbl tbody td:first-child { white-space: nowrap; }

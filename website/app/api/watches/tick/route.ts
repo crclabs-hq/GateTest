@@ -15,6 +15,7 @@ import { deriveAdminToken } from "../../../lib/admin-auth";
 import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { SITE_URL } from "@/app/lib/site-url";
 import { beat } from "@/app/lib/control/stores/heartbeats";
+import { consoleSchemaState } from "@/app/lib/control/migrate";
 import {
   resolveRepoAuth,
   resolveBaseBranchSha,
@@ -681,12 +682,15 @@ export async function GET(req: NextRequest) {
   }
 
   // Mission Control S0 heartbeats. Failures are reported, never thrown.
-  const watchesBeat = await beat(sql, "watches_tick", "ok", { checked: due.length - unattempted });
+  // Ticks do not migrate: assert the console schema (read-only, bounded); behind means no heartbeat.
+  const consoleState = await consoleSchemaState(sql);
+  const migrateDeps = { ensureMigrated: async () => ({ state: consoleState.state, reason: (consoleState as { reason?: string }).reason, applied: [] }) };
+  const watchesBeat = await beat(sql, "watches_tick", "ok", { checked: due.length - unattempted }, migrateDeps);
   const medicRan = (medic as { ran?: boolean; reason?: string } | null)?.ran === true;
   const medicErrored = (medic as { reason?: string } | null)?.reason === "sweep errored";
   // A "swept recently" skip is not a new sweep, so it is not a beat.
   const medicBeat = medicRan || medicErrored
-    ? await beat(sql, "medic", medicRan ? "ok" : "error", {})
+    ? await beat(sql, "medic", medicRan ? "ok" : "error", {}, migrateDeps)
     : { state: "ok" as const, skipped: "no new sweep this tick" };
 
   return NextResponse.json({

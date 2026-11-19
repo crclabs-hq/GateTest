@@ -341,6 +341,19 @@ class ConsoleReporter {
     if (summary.demotedRuleCount > 0) {
       console.log(`${COLORS.dim}  ${summary.demotedRuleCount} rule(s) demoted by field silence data (see /noise)${COLORS.reset}`);
     }
+    // ADR-021 Stage 1 — never silent about what rule standing did.
+    const st = summary.standing;
+    if (st && st.enforced) {
+      if (st.blockingUnderGrace > 0) {
+        console.log(`${COLORS.yellow}  ${st.blockingUnderGrace} finding(s) from unproven rules: blocking under grace until ${st.graceUntil}${COLORS.reset}`);
+      }
+      if (st.notBlockingWarning > 0) {
+        console.log(`${COLORS.dim}  ${st.notBlockingWarning} finding(s) from unproven rules reported as warnings, not blocking${COLORS.reset}`);
+      }
+      if (st.notChecked > 0) {
+        console.log(`${COLORS.dim}  ${st.notChecked} finding(s) from rules below the precision bar: not checked, not blocking${COLORS.reset}`);
+      }
+    }
     if (summary.pathFilter) {
       const pf = summary.pathFilter;
       const parts = [];

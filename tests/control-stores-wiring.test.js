@@ -37,9 +37,11 @@ function loadWorkerTick(sql) {
     '@/app/lib/gate-verdict': { computeGateVerdict: () => ({}) },
     '@/app/lib/site-url': { siteUrl: () => 'https://site.test' },
     '@/app/lib/control/stores/heartbeats': heartbeatsMock(),
+    '@/app/lib/control/migrate': { consoleSchemaState: async () => ({ state: 'ok' }) },
+    '@/app/lib/control/stores/jobs': { enqueueJob: async () => ({ state: 'ok' }), purgeKey: () => 'h', EVENTS_PURGE_KIND: 'events_purge', runJobs: async () => ({ state: 'ok', data: { ran: 0, failed: 0, reaped: 0, unhandled: 0, timedOut: 0 } }) },
     '@/app/lib/scan-telemetry-store': { recordScanBatch: async () => ({ ok: true }) },
     '@/app/lib/control/stores/module-stats': moduleStatsMock(),
-    '@/app/lib/scan-queue-store': idleQueue(),
+    '@/app/lib/scan-queue-store': { ...idleQueue(), withQueueEvents: (q) => q },
   });
 }
 
@@ -99,5 +101,61 @@ describe('scan worker records module stats', () => {
   it('control: without a recorder the tick result is unchanged (no persistence key)', async () => {
     const out = await runWorkerTick({ sql: () => [], queueStore: queue(), runScan: scan, sendCallback: async () => {} });
     assert.deepEqual(out, { ok: true, ran: 7, reclaimed: 0, claimed: true });
+  });
+});
+
+// The stores' DEFAULT guard (no injected check) is the real read-only ledger check (ADR-015 section 8.4).
+describe('stores with the default guard: ledger behind writes nothing, ledger current writes', () => {
+  const path = require('node:path');
+  const core = require('../website/app/lib/control/migrate-core');
+  const { WEB } = require('./helpers/load-ts-route');
+  const files = core.listFiles(path.join(WEB, 'migrations')).files;
+  const run = { source: 'fleet', platform: 'github', repo: 'o/r', state: 'ok', complete: true };
+
+  /** The fake database plus a control_migrations ledger holding `rows`; counts every statement it was sent. */
+  function withLedger(rows) {
+    const { sql, t } = makeDb();
+    const seen = [];
+    const wrapped = async (strings, ...v) => {
+      const q = strings.join('?').replace(/\s+/g, ' ');
+      seen.push(q);
+      if (/FROM control_migrations/.test(q)) return rows;
+      return sql(strings, ...v);
+    };
+    return { sql: wrapped, t, seen };
+  }
+  const full = files.map((f) => ({ name: f.name, sha256: f.sha }));
+
+  it('behind (nothing applied): estate and self-scan answer not_checked with the reason and run no statement but the ledger read', async () => {
+    core.resetCache();
+    const { sql, t, seen } = withLedger([]);
+    const estate = loadStore('estate');
+    const r = await estate.recordRun(sql, run);
+    assert.equal(r.persistence.state, 'not_checked');
+    assert.match(r.persistence.reason, /^\d+ pending \(first 0001_control_audit\.sql\)$/);
+    assert.equal(t.runs.length, 0);
+    assert.deepEqual([...new Set(seen)], ['SELECT name, sha256 FROM control_migrations']);
+    const heartbeats = loadStore('heartbeats');
+    assert.equal((await heartbeats.beat(sql, 'worker_tick', 'ok', {})).state, 'not_checked');
+    assert.equal(t.heartbeats.size, 0);
+  });
+
+  it('a changed applied file is not_checked and names it', async () => {
+    core.resetCache();
+    const { sql } = withLedger(full.map((x, i) => (i === 0 ? { ...x, sha256: 'e'.repeat(64) } : x)));
+    const r = await loadStore('estate').recordRun(sql, run);
+    assert.deepEqual(r.persistence, { state: 'not_checked', reason: `${files[0].name} changed` });
+  });
+
+  it('CONTROL: current: the estate and self-scan stores (no tick wires them) write', async () => {
+    core.resetCache();
+    const { sql, t } = withLedger(full);
+    const r = await loadStore('estate').recordRun(sql, run);
+    assert.deepEqual(r.persistence, { state: 'ok' });
+    assert.equal(t.runs.length, 1);
+    const hb = await loadStore('heartbeats').beat(sql, 'worker_tick', 'ok', { n: 1 });
+    assert.deepEqual(hb, { state: 'ok' });
+    assert.ok(t.heartbeats.has('worker_tick'));
+    core.resetCache();
   });
 });
