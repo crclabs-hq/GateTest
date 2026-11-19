@@ -63,4 +63,40 @@ describe('scan-shutdown: one registry per process, whatever the bundle', () => {
     assert.deepStrictEqual(store.released, []);
     assert.strictEqual(exited, false, 'with nothing in flight the framework finishes its own shutdown');
   });
+
+  it('a second SIGTERM is a no-op: the first shutdown owns the rows (control: the first one releases)', async () => {
+    const m = freshCopy();
+    m.track(43, { attempts: 1 });
+    const store = fakeStore();
+    const first = await m.beginShutdown({ sql: () => [], queueStore: store, graceMs: 0, exit: () => {}, log: () => {} });
+    const second = await m.beginShutdown({ sql: () => [], queueStore: store, graceMs: 0, exit: () => {}, log: () => {} });
+    assert.deepStrictEqual(first.released, [43]);
+    assert.strictEqual(second.repeated, true);
+    assert.deepStrictEqual(second.failed, [], 'nothing reported as not released');
+    assert.strictEqual(store.released.length, 1, 'each row is released once');
+  });
+
+  it('a store that cannot load still exits when scans are in flight, and stays alive when none are', async () => {
+    for (const [running, wantExit] of [[true, 143], [false, null]]) {
+      const m = freshCopy();
+      if (running) m.track(44, { attempts: 1 });
+      const before = process.listeners('SIGTERM').length;
+      let code = null;
+      const origError = console.error;
+      console.error = () => {};
+      try {
+        m.installShutdownHandler(async () => { throw new Error('DATABASE_URL is not set'); }, { exit: (c) => { code = c; } });
+        const mine = process.listeners('SIGTERM').slice(before);
+        assert.strictEqual(mine.length, 1);
+        mine[0]();
+        await new Promise((r) => setTimeout(r, 20));
+      } finally {
+        console.error = origError;
+        for (const l of process.listeners('SIGTERM').slice(before)) process.removeListener('SIGTERM', l);
+      }
+      assert.strictEqual(code, wantExit, running ? 'in flight: exit instead of waiting for SIGKILL' : 'control: nothing in flight, Next finishes its own shutdown');
+      assert.strictEqual(m.isStopping(), true, 'no new claims after SIGTERM either way');
+      delete globalThis[KEY];
+    }
+  });
 });

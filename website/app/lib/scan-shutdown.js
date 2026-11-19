@@ -58,6 +58,9 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 async function beginShutdown({ sql, queueStore, graceMs = DEFAULT_GRACE_MS, exit, log }) {
   const st = state();
   const { inFlight } = st;
+  // A second SIGTERM (npm forwards one on top of systemd's own) must not release the same rows
+  // again and log them as "not released": the first shutdown owns them.
+  if (st.stopping) return { released: [], failed: [], waitedMs: 0, repeated: true };
   st.stopping = true;
   const say = log || ((m) => console.warn(`[scan-shutdown] ${m}`));
   const started = Date.now();
@@ -89,9 +92,17 @@ function installShutdownHandler(load, opts = {}) {
   process.on('SIGTERM', () => {
     Promise.resolve()
       .then(load)
-      .then(({ sql, queueStore }) => beginShutdown({ sql, queueStore, exit: (c) => process.exit(c), ...opts }))
+      .then(({ sql, queueStore }) => beginShutdown({ sql, queueStore, exit: opts.exit || ((c) => process.exit(c)), ...opts }))
       .catch((err) => { // error-ok — never block the framework's own shutdown
         console.error('[scan-shutdown] failed:', err && err.message ? err.message : err);
+        // Without a store the scans cannot be handed back (reclaim recovers them), but the process
+        // must still exit: Next's own cleanup would wait on the scan request until SIGKILL.
+        const st2 = state();
+        st2.stopping = true;
+        if (st2.inFlight.size > 0) {
+          console.error(`[scan-shutdown] SIGTERM: ${st2.inFlight.size} running scan(s) not released (no store); exiting, reclaim will recover them`);
+          (opts.exit || ((c) => process.exit(c)))(143);
+        }
       });
   });
   return true;
