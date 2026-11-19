@@ -38,6 +38,7 @@ const {
   findingMark,
   modelJudgedTag,
   renderRootCauseLines,
+  renderStandingLines,
   upsertPrComment,
   githubCommentPort,
   commentAuthor,
@@ -638,6 +639,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
   // replay command; the same renderer the Action comment uses. Until
   // 2026-10-15 the hosted comment never carried it: cli-engine-runner
   // dropped `summary.rootCause`. A red check without one says so.
+  lines.push(...renderStandingLines(scanResult && scanResult.standing));
   if (state === 'failure') {
     const rc = renderRootCauseLines(scanResult && scanResult.rootCause);
     lines.push('');
