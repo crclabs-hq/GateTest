@@ -143,16 +143,46 @@ test("LiveScanFeed: has aria-live for screen-reader accessibility", () => {
   assert.match(src, /role=["']log["']/);
 });
 
-test("LiveScanFeed: shows connection status indicator", () => {
+test("LiveScanFeed: the connection state is a mark plus a word for all four states, in one polite live region", () => {
   const src = fs.readFileSync(FEED, "utf8");
-  assert.match(src, /connected/);
-  assert.match(src, /animate-pulse/);
+  // shape: connecting is the ring, live the orb, a reconnect the warning, a stopped feed the finding
+  assert.match(src, /connecting: "notrun"/);
+  assert.match(src, /live: "pass"/);
+  assert.match(src, /reconnecting: "medium"/);
+  assert.match(src, /disconnected: "failed"/);
+  // word: the state's own words sit beside the mark (StatusLabel), never colour alone
+  assert.match(src, /<StatusLabel kind=\{feed\}>\{statusLabel\}<\/StatusLabel>/);
+  // a live region for screen readers that announces a change of state, not every event
+  assert.match(src, /<span role="status" aria-live="polite" aria-atomic="true">\s*<StatusLabel/);
+  assert.match(src, /<span className="gt-feed-count">\{events\.length\} events<\/span>/);
+  // DESIGN.md section 6: nothing pulses; the orb carries "live", the old pulse is gone
+  assert.doesNotMatch(src, /animate-pulse|animate-spin|animation:/);
 });
 
-test("LiveScanFeed: dark-mode terminal — bg-gray-900 container", () => {
+test("LiveScanFeed: every scan status is a mark and its own word (completed passed, failed a finding, moving a ring)", () => {
   const src = fs.readFileSync(FEED, "utf8");
-  assert.match(src, /bg-gray-900/);
-  assert.match(src, /font-mono/);
+  assert.match(src, /completed: "pass"/);
+  assert.match(src, /failed: "failed"/);
+  assert.match(src, /running: "low"/);
+  assert.match(src, /pending: "low"/);
+  assert.match(src, /<StatusLabel kind=\{STATUS_MARK\[ev\.status\] \?\? "low"\}>\{ev\.status\}<\/StatusLabel>/);
+});
+
+test("LiveScanFeed: the log is the sunk glass well in Geist Mono, and follows new events inside itself, not the page", () => {
+  const src = fs.readFileSync(FEED, "utf8");
+  const css = fs.readFileSync(path.join(ROOT, "website/app/admin/pipeline-trace/pipeline-trace.css"), "utf8");
+  assert.match(src, /className="gt-feed-log"/);
+  assert.match(css, /\.gt-feed-log \{[^}]*background: var\(--gt-admin-field\)[^}]*font: 400 12\.5px\/20px var\(--gt-admin-mono\)/);
+  assert.match(src, /el\.scrollTop = el\.scrollHeight/);
+  // the old call scrolled the whole page on every event, smoothly
+  assert.doesNotMatch(src, /scrollIntoView/);
+  assert.doesNotMatch(src, /\bbg-gray-\d+|text-gray-\d+|text-purple-\d+|text-red-\d+|text-yellow-\d+/);
+});
+
+test("LiveScanFeed: the log is a keyboard-reachable named log region", () => {
+  const src = fs.readFileSync(FEED, "utf8");
+  assert.match(src, /role="log"[\s\S]{0,80}aria-live="polite"[\s\S]{0,120}tabIndex=\{0\}/);
+  assert.match(src, /aria-label="Live scan execution events"/);
 });
 
 // ── Integration: page wires in LiveScanFeed ───────────────────────────────────

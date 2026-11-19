@@ -25,6 +25,7 @@ const https  = require('https');
 const fs     = require('fs');
 const path   = require('path');
 const BaseModule = require('./base-module');
+const { aiCallError, aiNotCheckedReason } = require('../core/ai-call-errors');
 // MODEL resolves through engine-models so GATETEST_CHEAP_MODEL reaches
 // this call site — it was a hardcoded literal, invisible to the override (KI #78).
 const { CHEAP_MODEL } = require('../core/engine-models');
@@ -61,7 +62,8 @@ function callAnthropic(apiKey, systemPrompt, userMessage) {
       res.on('end', () => {
         try {
           const parsed = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
-          if (parsed.error) return reject(new Error(parsed.error.message));
+          if (parsed.error) return reject(aiCallError(String(parsed.error.type || 'api_error'), res.statusCode));
+          if (parsed.stop_reason === 'refusal') return reject(aiCallError('refusal', res.statusCode));
           resolve(parsed?.content?.[0]?.text || '');
         } catch (e) { reject(e); }
       });
@@ -136,10 +138,8 @@ class ArchitectureDrift extends BaseModule {
   async run(result, config) {
     const apiKey = process.env.ANTHROPIC_API_KEY;
     if (!apiKey) {
-      result.addCheck('architecture-drift:no-key', true, {
-        severity: 'info',
-        message: 'Architecture drift check skipped — set ANTHROPIC_API_KEY to enable',
-      });
+      // No key means the review did not run: not checked, never a pass.
+      this._notChecked(result, 'Architecture drift check did not run: no ANTHROPIC_API_KEY is set (reason: no key)');
       return;
     }
 
@@ -148,9 +148,11 @@ class ArchitectureDrift extends BaseModule {
     // Load docs
     const docs = loadArchitectureDocs(projectRoot);
     if (docs.length === 0) {
+      // Nothing documents a rule, so there is nothing to enforce: not applicable, not a pass.
       result.addCheck('architecture-drift:no-docs', true, {
         severity: 'info',
-        message: 'No architecture documentation found (CLAUDE.md, ARCHITECTURE.md, ADRs) — drift check skipped',
+        notApplicable: true,
+        message: 'No architecture documentation found (CLAUDE.md, ARCHITECTURE.md, ADRs): there is no documented rule to check the diff against',
       });
       return;
     }
@@ -161,10 +163,7 @@ class ArchitectureDrift extends BaseModule {
     if (!diff) diff = safeGit(['diff', '--staged'], projectRoot, hosted);
 
     if (!diff || diff.trim().length < 30) {
-      result.addCheck('architecture-drift:no-diff', true, {
-        severity: 'info',
-        message: 'No diff to analyse — architecture drift check skipped',
-      });
+      this._notChecked(result, 'Architecture drift check did not run: no git diff was found to review');
       return;
     }
 
@@ -238,10 +237,9 @@ If no violations found: {"violations": [], "summary": "No architectural violatio
         );
       }
     } catch (err) {
-      result.addCheck('architecture-drift:error', true, {
-        severity: 'info',
-        message: `Architecture drift check failed: ${err.message}`,
-      });
+      // A key typo, an outage, a timeout or a refusal ends the review without a
+      // verdict: not checked, with the error CLASS (never the key or the body).
+      this._notChecked(result, aiNotCheckedReason('Architecture drift check', err));
     }
   }
 }

@@ -113,6 +113,8 @@ describe('the route', () => {
       '@/app/lib/db-health': { readOldestTransactionAge: async () => ({ checked: true }) },
       '@/app/lib/migrate/status': { readSchemaStatus: async () => ({ status: 'current' }) },
       '@/app/lib/migrate/adapter': { fromSql: () => ({}) },
+      // ADR-015 section 8.4: the console migrations beside `schema` (read-only, never throws).
+      '@/app/lib/control/migrate': { readConsoleSchemaStatus: async () => ({ status: 'current', applied: 1, latest: '0001_control_audit.sql' }) },
       '@/app/lib/platform-health': require('../website/app/lib/platform-health.js'),
       '@/app/lib/health-deep': {
         getRequiredCheckResults: async () => { if (throws) throw new Error('cache layer down'); return required; },
@@ -127,7 +129,7 @@ describe('the route', () => {
     assert.equal(body.healthy, false);
     assert.deepEqual(body.healthReasons, ['deep_queue_not_ok', 'backups_failed']);
     assert.deepEqual(body.healthNotes, ['ai_unverified']);
-    for (const key of ['product', 'version', 'commit', 'builtAt', 'timestamp', 'siblings', 'lastTallrigDeploy', 'lastPullDeploy', 'backups', 'database', 'schema']) {
+    for (const key of ['product', 'version', 'commit', 'builtAt', 'timestamp', 'siblings', 'lastTallrigDeploy', 'lastPullDeploy', 'backups', 'database', 'schema', 'consoleSchema']) {
       assert.ok(key in body, `the response keeps ${key}`);
     }
     assert.equal(body.commit, 'a'.repeat(40));

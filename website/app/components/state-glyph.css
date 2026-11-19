@@ -1,0 +1,25 @@
+/* ===================================================================== */
+/* STATE MARKS — DESIGN.md section 4 "State marks". Shape carries the     */
+/* meaning, the gloss only finishes it: a passed mark is the lit blue     */
+/* orb (never flat blue on glass), a finding is the lit amber square, a   */
+/* check that did not run is a ring. Tokens only.                         */
+/* ===================================================================== */
+.sg { color: inherit; }
+.sg-mark { flex: none; display: inline-block; }
+.sg-orb {
+  width: 12px; height: 12px; border-radius: 50%; margin: 2px;
+  background: radial-gradient(circle at 32% 28%, var(--ink) 0, var(--blue-mark) 48%, color-mix(in srgb, var(--blue) 70%, var(--ground-deep)) 100%);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--blue-mark) 95%, transparent);
+}
+.sg-square {
+  width: 11px; height: 11px; border-radius: 2px; margin: 2.5px;
+  background: linear-gradient(160deg, var(--found-hot) 0, var(--found) 55%, color-mix(in srgb, var(--found) 70%, var(--ground-deep)) 100%);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--found) 90%, transparent), inset 0 1px 0 color-mix(in srgb, var(--ink) 60%, transparent);
+}
+/* The marks drawn as line art take a token colour; amber only on findings. */
+.sg-high { color: var(--found-ink); }
+.sg-medium { color: var(--warn); }
+.sg-low, .sg-queued { color: var(--ink-2); }
+.sg-notChecked { color: var(--ink-2); filter: drop-shadow(0 0 4px color-mix(in srgb, var(--ink-2) 45%, transparent)); }
+.sg-running { color: var(--sky); }
+.sg-failed, .sg-unavailable { color: var(--ink); }

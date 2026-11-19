@@ -12,30 +12,38 @@
  *    that carry no mutable execution logic.
  */
 
+// A `>` that closes a generic / JSX tag opened earlier on the same line
+// (`<T>`, `<div className="x">`) is not a relational operator. A relational
+// `<` is always followed by whitespace in the operator table, so an open `<`
+// directly followed by an identifier means the `>` closes it.
+function _insideOpenAngle(line, offset) {
+  return /<[A-Za-z_$/][^<>]*$/.test(line.slice(0, offset));
+}
+
 const MUTATIONS = [
   // Conditional / equality mutations
-  { name: 'negate-conditional',     pattern: /===\s/g,                replace: '!== ', desc: 'Negated conditional (=== → !==)' },
+  { name: 'negate-conditional',     pattern: /(?<![=!<>])===\s/g,       replace: '!== ', desc: 'Negated conditional (=== → !==)' },
   { name: 'negate-conditional-eq',  pattern: /!==\s/g,                replace: '=== ', desc: 'Negated conditional (!== → ===)' },
   // Boundary mutations
-  { name: 'boundary-lt',            pattern: /<\s/g,                  replace: '<= ',  desc: 'Boundary tightened (< → <=)' },
-  { name: 'boundary-lte',           pattern: /<=\s/g,                 replace: '< ',   desc: 'Boundary loosened (<= → <)' },
-  { name: 'boundary-gt',            pattern: />\s/g,                  replace: '>= ',  desc: 'Boundary tightened (> → >=)' },
-  { name: 'boundary-gte',           pattern: />=\s/g,                 replace: '> ',   desc: 'Boundary loosened (>= → >)' },
+  { name: 'boundary-lt',            pattern: /(?<![<=])<(?![<=])\s/g,  replace: '<= ',  desc: 'Boundary tightened (< → <=)' },
+  { name: 'boundary-lte',           pattern: /(?<![<>=!])<=\s/g,       replace: '< ',   desc: 'Boundary loosened (<= → <)' },
+  { name: 'boundary-gt',            pattern: /(?<![=>-])>\s/g,       replace: '>= ',  desc: 'Boundary tightened (> → >=)', skipIf: _insideOpenAngle },
+  { name: 'boundary-gte',           pattern: /(?<![>=])>=\s/g,         replace: '> ',   desc: 'Boundary loosened (>= → >)' },
   // Math operator swaps
-  { name: 'math-add',               pattern: /\+(?!=)/g,              replace: '-',    desc: 'Math swap (+ → -)' },
-  { name: 'math-sub',               pattern: /(?<!=)-(?!=)/g,         replace: '+',    desc: 'Math swap (- → +)' },
+  { name: 'math-add',               pattern: /(?<!\+)\+(?![+=])/g,   replace: '-',    desc: 'Math swap (+ → -)' },
+  { name: 'math-sub',               pattern: /(?<![-=])-(?![-=>])/g,  replace: '+',    desc: 'Math swap (- → +)' },
   // Return-value flips
   // Word-boundary anchors: `return true` should not match `return trueish`.
   { name: 'return-true',            pattern: /return true\b/g,        replace: 'return false', desc: 'Flipped return true' },
   { name: 'return-false',           pattern: /return false\b/g,       replace: 'return true',  desc: 'Flipped return false' },
   { name: 'remove-return',          pattern: /return\s+(?!;)/g,       replace: 'return void ', desc: 'Voided return value' },
-  { name: 'empty-string',           pattern: /return ['"](.+?)['"]/g, replace: 'return ""',    desc: 'Emptied return string' },
-  { name: 'zero-constant',          pattern: /return\s+(\d+)/g,       replace: 'return 0',     desc: 'Zeroed return constant' },
+  { name: 'empty-string',           pattern: /return (['"])(?:\\.|(?!\1)[^\\])+\1/g, replace: 'return ""',    desc: 'Emptied return string' },
+  { name: 'zero-constant',          pattern: /return\s+(\d+)(?![.\w])/g, replace: 'return 0',     desc: 'Zeroed return constant' },
   { name: 'null-return',            pattern: /return\s+\{/g,          replace: 'return null && {', desc: 'Nulled return object' },
   { name: 'array-empty',            pattern: /return\s+\[/g,          replace: 'return [] && [', desc: 'Emptied return array' },
   // Increment / decrement
   { name: 'increment-swap',         pattern: /\+\+/g,                 replace: '--',   desc: 'Swapped ++ for --' },
-  { name: 'decrement-swap',         pattern: /--/g,                   replace: '++',   desc: 'Swapped -- for ++' },
+  { name: 'decrement-swap',         pattern: /(?<!-)--(?![->])/g,      replace: '++',   desc: 'Swapped -- for ++' },
   // Logical operator swaps
   { name: 'and-to-or',              pattern: /&&/g,                   replace: '||',   desc: 'Swapped && for ||' },
   { name: 'or-to-and',              pattern: /\|\|/g,                 replace: '&&',   desc: 'Swapped || for &&' },
@@ -197,6 +205,7 @@ function applyMutation(line, mutation, masked) {
     // `empty-string` — which intentionally span into a string literal — still
     // fire when the `return` keyword itself is outside the string.
     if (lexMask.has(offset)) return match; // preserve original
+    if (mutation.skipIf && mutation.skipIf(line, offset)) return match;
     return mutation.replace;
   });
   mutation.pattern.lastIndex = 0;

@@ -23,7 +23,7 @@ const { honoured } = require('../core/inline-markers');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe, splitTopLevel } = require('../core/inner-html-safety');
-const { bindingIsInert, bindingSanitisedKind } = require('../core/inert-binding');
+const { bindingSanitisedKind, exprIsNumeric, holeIsInert } = require('../core/inert-binding');
 const { holeIsSanitised, sanitisedSpans, sqlStateBefore, slotAllows } = require('../core/sql-sanitizers');
 const { everyEvalIsFixedLiteral } = require('../core/static-literal');
 const fs = require('fs');
@@ -57,7 +57,7 @@ const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
-const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert } = require('../core/secret-value-shape');
+const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert, secretShape } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const http = require('http');
 const https = require('https');
@@ -296,7 +296,7 @@ const SQL_CONSTANT_SPLICE_RE = /^\s*(?:[A-Z][A-Z0-9_]+|\d+(?:\.\d+)?)\s*$/;
 const SQL_PLAIN_IDENT_RE = /^[A-Za-z_$][\w$]*$/;
 
 function sqlSpliceIsConstantOnly(line, match, inert = () => false, sanitisedBinding = () => null) {
-  const isInert = (s) => SQL_CONSTANT_SPLICE_RE.test(s) || (SQL_PLAIN_IDENT_RE.test(s.trim()) && inert(s.trim()));
+  const isInert = (s) => SQL_CONSTANT_SPLICE_RE.test(s) || inert(s.trim());
   // `const q = escapeLiteral(a)` is clear where its kind fits the quote slot.
   const boundOk = (id, state) => SQL_PLAIN_IDENT_RE.test(id.trim()) && slotAllows(sanitisedBinding(id.trim()), state);
   const text = match[0];
@@ -339,6 +339,13 @@ function sqlSpliceIsConstantOnly(line, match, inert = () => false, sanitisedBind
   }
   if (/^\s*\+/.test(rest)) return false; // a `+ something` we could not parse
   return sawIdent;
+}
+
+// A callee's source for the numeric proof: a function of this file, else a relative import (one hop).
+function helperFor(lines, masked, resolveImport) {
+  const text = masked.join('\n');
+  return (name) => (new RegExp(`(?<![\\w$.])(?:function\\s+${name}\\s*\\(|(?:const|let|var)\\s+${name}\\s*(?::[^=;]+)?=)`).test(text)
+    ? { lines, masked, name } : resolveImport(name));
 }
 
 // Every SQL-looking splice on a line, concat form and template form, in
@@ -857,6 +864,7 @@ class SecurityModule extends BaseModule {
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/components\/howitworks|website\/app\/for|website\/app\/api\/admin\/auth|website\/app\/api\/scan|website\/app\/components\/LiveScanTerminal|tests|integrations\/infra)\//;
 
     let totalFindings = 0;
+    const importCache = new Map(); // one per run: a helper file is read once
 
     for (const file of files) {
       const relPath = repoRelative(projectRoot, file);
@@ -877,13 +885,14 @@ class SecurityModule extends BaseModule {
       // counter this replaced (2026-09-05) could not see either spanning
       // lines.
       const masked = this._maskedLines(content);
+      const resolveImport = makeImportResolver({ projectRoot, file, lines, cache: importCache });
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         // EVERY splice on the line is judged: a line holding two queries is
         // clean only when each one is (a constant-only first query used to
         // vouch for a request-input second one — review of #6803).
-        const inert = (id) => bindingIsInert(lines, masked, i, id);
+        const inert = (id) => holeIsInert(lines, masked, i, id) || exprIsNumeric(lines, masked, i, id, helperFor(lines, masked, resolveImport));
         const live = sqlMatchesOnLine(line).some((m) => !this._insideLiteral(masked, lines, i, m.index) && !sqlSpliceIsConstantOnly(line, m, inert, (id) => bindingSanitisedKind(lines, masked, i, id)));
         if (!live) continue;
 
@@ -1737,9 +1746,7 @@ class SecurityModule extends BaseModule {
             // Preview comes from the ORIGINAL line — the mask is
             // length-preserving, so the offsets carry over.
             const matchedText = line.slice(match.index, match.index + match[0].length);
-            const redacted = matchedText.length > 10
-              ? matchedText.slice(0, 6) + '***REDACTED***' + matchedText.slice(-2)
-              : '***REDACTED***';
+            const redacted = secretShape(matchedText);
 
             result.addCheck(`security:secret:${relPath}:${i + 1}`, false, {
               file: relPath,

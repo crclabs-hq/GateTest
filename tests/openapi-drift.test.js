@@ -224,3 +224,134 @@ describe('OpenApiDriftModule — summary', () => {
     assert.match(s.message, /spec path\(s\).*code route\(s\)/);
   });
 });
+
+describe('OpenApiDriftModule — mount prefixes', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-oa-mount-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const spec = (paths) => ['openapi: 3.0.0', 'info:', '  title: A', '  version: "1"', 'paths:']
+    .concat(paths.flatMap((p) => [`  ${p}:`, '    get:', '      summary: x'])).concat(['']).join('\n');
+  const router = [
+    "import { Hono } from 'hono';",
+    'const router = new Hono();',
+    "router.get('/', h);",
+    "router.get('/stream', h);",
+    'export default router;',
+    '',
+  ].join('\n');
+  const undoc = (r) => r.checks.filter((c) => c.name.startsWith('openapi-drift:undocumented-route'));
+  const mountApp = "import domainCheck from './routes/domain-check';\napp.route('/v1/public/domain-check', domainCheck);\n";
+
+  it('QUIET: a Hono router mounted under a prefix whose paths are in the spec', async () => {
+    write(tmp, 'docs/api/openapi.yaml', spec(['/v1/public/domain-check', '/v1/public/domain-check/stream']));
+    write(tmp, 'src/routes/domain-check.ts', router);
+    write(tmp, 'src/app.ts', mountApp);
+    assert.deepStrictEqual(undoc(await run(tmp)), []);
+  });
+
+  it('FIRES: a mounted router with a path missing from the spec, under the full URL', async () => {
+    write(tmp, 'docs/api/openapi.yaml', spec(['/v1/public/domain-check']));
+    write(tmp, 'src/routes/domain-check.ts', router);
+    write(tmp, 'src/app.ts', mountApp);
+    const r = await run(tmp);
+    assert.deepStrictEqual(undoc(r).map((c) => c.name), ['openapi-drift:undocumented-route:GET:/v1/public/domain-check/stream']);
+  });
+
+  it('QUIET: Express use() and nested mounts compose', async () => {
+    write(tmp, 'openapi.yaml', spec(['/api/v2/users']));
+    write(tmp, 'src/users.js', "const router = require('express').Router();\nrouter.get('/', h);\nmodule.exports = router;\n");
+    write(tmp, 'src/v2.js', "const users = require('./users');\nconst r = require('express').Router();\nr.use('/users', users);\nmodule.exports = r;\n");
+    write(tmp, 'src/app.js', "const v2 = require('./v2');\napp.use('/api/v2', v2);\n");
+    assert.deepStrictEqual(undoc(await run(tmp)), []);
+  });
+
+  it('QUIET: Fastify register prefix', async () => {
+    write(tmp, 'openapi.yaml', spec(['/items']));
+    write(tmp, 'src/items.js', "module.exports = async (fastify) => { fastify.get('/', h); };\n");
+    write(tmp, 'src/app.js', "const items = require('./items');\nfastify.register(items, { prefix: '/items' });\n");
+    assert.deepStrictEqual(undoc(await run(tmp)), []);
+  });
+
+  it('NOT CHECKED: a dynamic mount prefix files no error and says why', async () => {
+    write(tmp, 'docs/api/openapi.yaml', spec(['/other']));
+    write(tmp, 'src/routes/domain-check.ts', router);
+    write(tmp, 'src/app.ts', "import domainCheck from './routes/domain-check';\napp.route(`${BASE}/domain-check`, domainCheck);\n");
+    const r = await run(tmp);
+    assert.deepStrictEqual(undoc(r), []);
+    const nc = r.checks.find((c) => c.notChecked && /mount prefix unresolved/.test(c.message));
+    assert.ok(nc, 'reports not checked');
+    assert.strictEqual(nc.passed, false);
+  });
+
+  it('a mount that only a TEST file declares does not prefix the real routes', async () => {
+    write(tmp, 'openapi.yaml', spec(['/wrong', '/wrong/stream']));
+    write(tmp, 'src/routes/domain-check.ts', router);
+    write(tmp, 'tests/app.test.ts', "import domainCheck from '../src/routes/domain-check';\napp.route('/wrong', domainCheck);\n");
+    const r = await run(tmp);
+    assert.strictEqual(undoc(r).length, 2, 'raw paths still judged');
+  });
+
+  it('QUIET: a router imported through a re-export barrel is followed', async () => {
+    write(tmp, 'docs/api/openapi.yaml', spec(['/v1/public/domain-check', '/v1/public/domain-check/stream']));
+    write(tmp, 'src/routes/domain-check.ts', router);
+    write(tmp, 'src/routes/index.ts', "export { default as domainCheck } from './domain-check';\n");
+    write(tmp, 'src/app.ts', "import { domainCheck } from './routes';\napp.route('/v1/public/domain-check', domainCheck);\n");
+    const r = await run(tmp);
+    assert.deepStrictEqual(undoc(r), []);
+    assert.deepStrictEqual(r.checks.filter((c) => c.name.startsWith('openapi-drift:spec-ghost-route')), []);
+  });
+
+  it('a static AND a dynamic mount: the static prefix is judged, the dynamic one is not checked and makes no ghost', async () => {
+    write(tmp, 'docs/api/openapi.yaml', spec(['/a', '/a/stream', '/zzz/stream']));
+    write(tmp, 'src/routes/domain-check.ts', router);
+    write(tmp, 'src/app.ts', "import dc from './routes/domain-check';\napp.route('/a', dc);\napp.route(`${BASE}/dyn`, dc);\n");
+    const r = await run(tmp);
+    assert.deepStrictEqual(undoc(r), [], 'static prefix is documented');
+    assert.deepStrictEqual(r.checks.filter((c) => c.name.startsWith('openapi-drift:spec-ghost-route')), [], 'no ghost from the unknown prefix');
+    assert.ok(r.checks.find((c) => c.notChecked && /mount prefix unresolved/.test(c.message)));
+  });
+
+  it('FIRES: the known prefix of a half-dynamic router is still judged', async () => {
+    write(tmp, 'docs/api/openapi.yaml', spec(['/a']));
+    write(tmp, 'src/routes/domain-check.ts', router);
+    write(tmp, 'src/app.ts', "import dc from './routes/domain-check';\napp.route('/a', dc);\napp.route(`${BASE}/dyn`, dc);\n");
+    assert.deepStrictEqual(undoc(await run(tmp)).map((c) => c.name), ['openapi-drift:undocumented-route:GET:/a/stream']);
+  });
+
+  const ghosts = (r) => r.checks.filter((c) => c.name.startsWith('openapi-drift:spec-ghost-route')).map((c) => c.name);
+  const rootRouter = "const router = new Hono();\nrouter.get('/', h);\nexport default router;\n";
+
+  it('A: a root route mounted statically AND dynamically excuses only a one-segment spec path', async () => {
+    write(tmp, 'openapi.yaml', spec(['/known', '/totally/ghost']));
+    write(tmp, 'src/a.ts', rootRouter);
+    write(tmp, 'src/app.ts', "import a from './a';\napp.route(prefix, a);\napp.route('/known', a);\n");
+    assert.deepStrictEqual(ghosts(await run(tmp)), ['openapi-drift:spec-ghost-route:GET:/totally/ghost']);
+  });
+
+  it('I: a dynamic-only mount of a root route still ghosts a deeper spec path', async () => {
+    write(tmp, 'openapi.yaml', spec(['/real/ghost']));
+    write(tmp, 'src/a.ts', rootRouter);
+    write(tmp, 'src/app.ts', "import a from './a';\napp.route(prefix, a);\n");
+    assert.deepStrictEqual(ghosts(await run(tmp)), ['openapi-drift:spec-ghost-route:GET:/real/ghost']);
+  });
+
+  it('H: a dynamically mounted /x router does not excuse an unrelated spec path', async () => {
+    write(tmp, 'openapi.yaml', spec(['/other/ghost']));
+    write(tmp, 'src/a.ts', "const router = new Hono();\nrouter.get('/x', h);\nexport default router;\n");
+    write(tmp, 'src/app.ts', "import a from './a';\napp.route(prefix, a);\n");
+    assert.deepStrictEqual(ghosts(await run(tmp)), ['openapi-drift:spec-ghost-route:GET:/other/ghost']);
+  });
+
+  it('QUIET: a dynamically mounted /x router excuses a spec path ending in /x', async () => {
+    write(tmp, 'openapi.yaml', spec(['/v9/x']));
+    write(tmp, 'src/a.ts', "const router = new Hono();\nrouter.get('/x', h);\nexport default router;\n");
+    write(tmp, 'src/app.ts', "import a from './a';\napp.route(prefix, a);\n");
+    assert.deepStrictEqual(ghosts(await run(tmp)), []);
+  });
+
+  it('a router file mounted nowhere keeps the raw-path behaviour', async () => {
+    write(tmp, 'openapi.yaml', spec(['/other']));
+    write(tmp, 'src/routes/domain-check.ts', router);
+    assert.strictEqual(undoc(await run(tmp)).length, 2);
+  });
+});

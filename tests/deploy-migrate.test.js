@@ -26,11 +26,13 @@ function migrateBlock() {
 const STUB = `'use strict';
 const fs = require('fs');
 const a = process.argv.slice(2);
-const mode = a[0] === '--plan' ? 'plan' : a[0] === '--snapshot' ? 'snapshot' : 'apply';
+const mode = a[0] === '--console' ? (a.includes('--plan') ? 'cplan' : 'capply') : a[0] === '--plan' ? 'plan' : a[0] === '--snapshot' ? 'snapshot' : 'apply';
 fs.appendFileSync('calls.log', mode + ' url_in_env=' + (process.env.DATABASE_URL ? 'yes' : 'no') + ' argv=' + a.join(' ') + '\\n');
 const e = process.env;
 if (e.FAKE_LEAK) console.log('connecting to ' + process.env.DATABASE_URL);
 if (mode === 'plan') { console.log(e.FAKE_PLAN || 'db:migrate plan CURRENT: current=3 latest=3 pending=0'); process.exit(Number(e.FAKE_PLAN_RC || 0)); }
+if (mode === 'cplan') { console.log(e.FAKE_CPLAN || 'db:migrate console plan CURRENT: current=0034_control_jobs.sql latest=0034_control_jobs.sql pending=0'); process.exit(Number(e.FAKE_CPLAN_RC || 0)); }
+if (mode === 'capply') { console.log(e.FAKE_CAPPLY_RC ? 'db:migrate console NOT CHECKED (apply_failed):\\n  - migration 0035_boom.sql failed and was rolled back: syntax error' : 'db:migrate console APPLIED 1: 0035_x.sql'); process.exit(Number(e.FAKE_CAPPLY_RC || 0)); }
 if (mode === 'snapshot') { console.log(e.FAKE_SNAP_LINE || 'db:migrate snapshot ' + (e.FAKE_SNAP_RC ? 'FAILED' : 'OK')); process.exit(Number(e.FAKE_SNAP_RC || 0)); }
 console.log(e.FAKE_APPLY_RC ? 'db:migrate NOT CHECKED (apply_failed):\\n  - migration 0004_boom failed and was rolled back: syntax error' : 'db:migrate APPLIED 1: 0004_x');
 process.exit(Number(e.FAKE_APPLY_RC || 0));
@@ -40,12 +42,16 @@ const PENDING = 'db:migrate plan PENDING: current=3 latest=4 pending=1 (0004_x)'
 const dirs = [];
 afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 
-function run({ env = {}, withUrl = true, urlFile = false, stub = true, override, overrideMode = 0o600, overrideLink = false } = {}) {
+// A db-migrate.js from before the console step: no `--console` anywhere, so `--console --plan` would run as the schema plan.
+const OLD_STUB = STUB.split('\n').filter((l) => !/^if \(mode === 'c(plan|apply)'\)/.test(l))
+  .map((l) => (l.startsWith('const mode =') ? "const mode = a[0] === '--plan' ? 'plan' : a[0] === '--snapshot' ? 'snapshot' : 'apply';" : l)).join('\n');
+
+function run({ stubText = STUB, env = {}, withUrl = true, urlFile = false, stub = true, override, overrideMode = 0o600, overrideLink = false } = {}) {
   const dir = makeTempDir('gt-migrate-');
   dirs.push(dir);
   fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'website'), { recursive: true });
-  if (stub) fs.writeFileSync(path.join(dir, 'scripts/db-migrate.js'), STUB);
+  if (stub) fs.writeFileSync(path.join(dir, 'scripts/db-migrate.js'), stubText);
   if (urlFile) fs.writeFileSync(path.join(dir, 'website/.env.local'), `OTHER=1\nDATABASE_URL="${SECRET}"\n`);
   const overrideFile = path.join(dir, 'migrate-override');
   if (override !== undefined) {
@@ -69,7 +75,7 @@ describe('deploy migrate step', () => {
   it('current: one plan, no dump, no apply, the restart is reached', () => {
     const r = run();
     assert.equal(r.status, 0, r.all);
-    assert.deepEqual(r.calls, ['plan']);
+    assert.deepEqual(r.calls, ['plan', 'cplan']);
     assert.match(r.out, /\[deploy\] migrate: current at 3/);
     assert.ok(r.restart);
   });
@@ -77,7 +83,7 @@ describe('deploy migrate step', () => {
   it('pending: snapshot, then apply, then the restart, in that order', () => {
     const r = run({ env: { FAKE_PLAN: PENDING } });
     assert.equal(r.status, 0, r.all);
-    assert.deepEqual(r.calls, ['plan', 'snapshot', 'apply']);
+    assert.deepEqual(r.calls, ['plan', 'cplan', 'snapshot', 'apply']);
     assert.match(fs.readFileSync(path.join(r.dir, 'calls.log'), 'utf8'), /snapshot .*argv=--snapshot .*\/pre --from 3 --to 4/);
     assert.match(r.out, /applied, schema now at 4/);
     assert.ok(r.restart);
@@ -86,7 +92,7 @@ describe('deploy migrate step', () => {
   it('snapshot fails: exit 20, apply never ran, no restart (control: the pending case above)', () => {
     const r = run({ env: { FAKE_PLAN: PENDING, FAKE_SNAP_RC: '4' } });
     assert.equal(r.status, 20);
-    assert.deepEqual(r.calls, ['plan', 'snapshot']);
+    assert.deepEqual(r.calls, ['plan', 'cplan', 'snapshot']);
     assert.ok(!r.restart);
     assert.match(r.err, /snapshot failed/);
   });
@@ -94,7 +100,7 @@ describe('deploy migrate step', () => {
   it('apply fails: exit 21, the failing migration is named, no restart', () => {
     const r = run({ env: { FAKE_PLAN: PENDING, FAKE_APPLY_RC: '1' } });
     assert.equal(r.status, 21);
-    assert.deepEqual(r.calls, ['plan', 'snapshot', 'apply']);
+    assert.deepEqual(r.calls, ['plan', 'cplan', 'snapshot', 'apply']);
     assert.ok(!r.restart);
     assert.match(r.out, /migration 0004_boom failed/);
     assert.match(r.err, /old build keeps serving/);
@@ -151,6 +157,92 @@ describe('deploy migrate step', () => {
   });
 });
 
+describe('deploy migrate step: the admin console migrations (ADR-015 section 8.4)', () => {
+  const CPENDING = 'db:migrate console plan PENDING: current=0033_self_scan_runs.sql latest=0035_x.sql pending=2 (0034_control_jobs.sql, 0035_x.sql)';
+
+  it('a rollback to a commit whose db-migrate.js predates --console: the schema step still runs, the console is NOT CHECKED, the deploy proceeds', () => {
+    assert.ok(!OLD_STUB.includes('--console'), 'the old stub really has no --console');
+    const r = run({ stubText: OLD_STUB, env: { FAKE_PLAN: PENDING } });
+    assert.equal(r.status, 0, r.all);
+    assert.deepEqual(r.calls, ['plan', 'snapshot', 'apply'], 'no console plan, and the schema plan ran once (not as a console plan)');
+    assert.match(r.out, /migrate\(console\): NOT CHECKED - this commit's db-migrate\.js predates --console/);
+    assert.match(r.out, /applied, schema now at 4/);
+    assert.ok(r.restart);
+    const cur = run({ stubText: OLD_STUB });
+    assert.equal(cur.status, 0, cur.all);
+    assert.deepEqual(cur.calls, ['plan']);
+    assert.ok(cur.restart);
+  });
+
+  it('both current: the console plan runs, nothing is snapshotted or applied, the restart is reached', () => {
+    const r = run();
+    assert.equal(r.status, 0, r.all);
+    assert.deepEqual(r.calls, ['plan', 'cplan']);
+    assert.match(r.out, /migrate\(console\): current at 0034_control_jobs\.sql/);
+    assert.ok(r.restart);
+  });
+
+  it('only the console has files pending: ONE snapshot (schema versions, equal), the console apply, no schema apply', () => {
+    const r = run({ env: { FAKE_CPLAN: CPENDING } });
+    assert.equal(r.status, 0, r.all);
+    assert.deepEqual(r.calls, ['plan', 'cplan', 'snapshot', 'capply']);
+    assert.match(fs.readFileSync(path.join(r.dir, 'calls.log'), 'utf8'), /snapshot .*--from 3 --to 3/);
+    assert.match(r.out, /migrate\(console\): 2 pending \(first 0034_control_jobs\.sql; latest 0035_x\.sql\)/);
+    assert.match(r.out, /migrate\(console\): applied, console now at 0035_x\.sql/);
+    assert.ok(r.restart);
+  });
+
+  it('both have files pending: one snapshot, the schema apply first, then the console apply', () => {
+    const r = run({ env: { FAKE_PLAN: PENDING, FAKE_CPLAN: CPENDING } });
+    assert.equal(r.status, 0, r.all);
+    assert.deepEqual(r.calls, ['plan', 'cplan', 'snapshot', 'apply', 'capply']);
+    assert.ok(r.restart);
+  });
+
+  it('a console plan that cannot compare (unreadable ledger, or an applied file changed) is exit 19: nothing applied, no restart', () => {
+    for (const out of ['db:migrate console plan NOT CHECKED (ledger_unreadable):\n  - the console ledger could not be read: refused',
+      'db:migrate console plan NOT CHECKED (checksum_changed):\n  - 0003_control_roles.sql changed after it was applied: add a new migration instead']) {
+      const r = run({ env: { FAKE_PLAN: PENDING, FAKE_CPLAN: out, FAKE_CPLAN_RC: '1' } });
+      assert.equal(r.status, 19, r.all);
+      assert.deepEqual(r.calls, ['plan', 'cplan'], 'no snapshot and no apply of either runner');
+      assert.ok(!r.restart);
+      assert.match(r.err, /console plan could not compare/);
+    }
+  });
+
+  it('a console plan with no current/latest/pending line is exit 19, not "nothing pending"', () => {
+    const r = run({ env: { FAKE_CPLAN: 'something else entirely' } });
+    assert.equal(r.status, 19);
+    assert.ok(!r.restart);
+    assert.match(r.err, /console plan printed no current\/latest\/pending/);
+  });
+
+  it('a failed console apply is exit 21 like a failed schema apply: the file is named, no restart; the schema applied first stays', () => {
+    const r = run({ env: { FAKE_PLAN: PENDING, FAKE_CPLAN: CPENDING, FAKE_CAPPLY_RC: '1' } });
+    assert.equal(r.status, 21);
+    assert.deepEqual(r.calls, ['plan', 'cplan', 'snapshot', 'apply', 'capply']);
+    assert.ok(!r.restart);
+    assert.match(r.out, /migration 0035_boom\.sql failed/);
+    assert.match(r.err, /migrate\(console\) apply failed .* old build keeps serving and scanning/);
+  });
+
+  it('a failed snapshot with only the console pending is exit 20 and the console apply never runs (control: the same without the fault restarts)', () => {
+    const bad = run({ env: { FAKE_CPLAN: CPENDING, FAKE_SNAP_RC: '4' } });
+    assert.equal(bad.status, 20);
+    assert.deepEqual(bad.calls, ['plan', 'cplan', 'snapshot']);
+    assert.ok(!bad.restart);
+    assert.ok(run({ env: { FAKE_CPLAN: CPENDING } }).restart);
+  });
+
+  it('skip-snapshot covers the console too; skip-migrate skips both plans', () => {
+    const a = run({ env: { FAKE_CPLAN: CPENDING, FAKE_SNAP_RC: '4' }, override: 'skip-snapshot\nreason here\n' });
+    assert.equal(a.status, 0, a.all);
+    assert.deepEqual(a.calls, ['plan', 'cplan', 'capply']);
+    const b = run({ withUrl: false, override: 'skip-migrate\nreason here\n' });
+    assert.deepEqual(b.calls, []);
+  });
+});
+
 describe('deploy migrate step: the operator override', () => {
   it('CONTROL: without a file the snapshot-failure case still exits 20', () => {
     const r = run({ env: { FAKE_PLAN: PENDING, FAKE_SNAP_RC: '4' } });
@@ -160,7 +252,7 @@ describe('deploy migrate step: the operator override', () => {
   it('skip-snapshot: applies without a snapshot, audit line printed, file deleted, restart reached', () => {
     const r = run({ env: { FAKE_PLAN: PENDING, FAKE_SNAP_RC: '4' }, override: 'skip-snapshot\nneon pg_dump too old, PITR taken by hand #42\n' });
     assert.equal(r.status, 0, r.all);
-    assert.deepEqual(r.calls, ['plan', 'apply'], 'no snapshot call');
+    assert.deepEqual(r.calls, ['plan', 'cplan', 'apply'], 'no snapshot call');
     assert.match(r.out, /^\[deploy\] migrate: OVERRIDE skip-snapshot by operator file: neon pg_dump too old, PITR taken by hand #42$/m);
     assert.match(r.out, /snapshot SKIPPED by override/);
     assert.equal(r.overrideExists, false, 'one-shot: deleted');
