@@ -76,7 +76,7 @@ test('under CI=true the mutator gets a baseline, tries mutants, reports the lint
   assert.strictEqual(report.mutationsTried, 3);
   assert.strictEqual(report.mutationsCaught, 0, 'a lint-only finding is not a behaviour catch');
   assert.strictEqual(report.caughtByLint, 1);
-  assert.deepStrictEqual(report.lintCaught.map((c) => [c.line, c.operator]), [[4, 'math-add']]);
+  assert.deepStrictEqual(report.lintCaught.map((c) => [c.line, c.operator]), [[4, 'increment-swap']]);
   assert.ok(report.lintCaught[0].newErrors.some((k) => k.startsWith('lint:')), JSON.stringify(report.lintCaught));
   assert.deepStrictEqual(report.coverageHoles.map((h) => [h.line, h.operator, h.before, h.after]),
     [[7, 'remove-return', 'return out;', 'return void out;'], [11, 'boundary-gte', 'return age >= 18;', 'return age > 18;']]);

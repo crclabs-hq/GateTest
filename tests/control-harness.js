@@ -63,6 +63,12 @@ function loadControl(rel, overrides = {}) {
   return load(path.join(WEB, rel));
 }
 
+/** A21: a session found by its display handle (the SQL digest in lib/control/session-handle.ts, computed here in JS). */
+const handleOf = (id) => require('node:crypto').createHash('sha256').update(`gatetest-session-handle:v1:${id}`).digest('hex').slice(0, 16);
+const sessionOf = (db, text, key) => (/gatetest-session-handle/.test(text)
+  ? [...db.sessions.values()].find((x) => handleOf(x.id) === key && !x.revoked_at)
+  : db.sessions.get(key));
+
 const flat = (strings) => strings.reduce((t, s, i) => t + (i ? `$${i}` : '') + s, '').replace(/\s+/g, ' ').trim();
 
 function makeFakeSql(opts = {}) {
@@ -83,7 +89,7 @@ function makeFakeSql(opts = {}) {
     }
     if (/^SELECT .* FROM control_sessions WHERE id/.test(text)) return db.sessions.has(v[0]) ? [{ ...db.sessions.get(v[0]) }] : [];
     if (/^UPDATE control_sessions SET last_seen_at/.test(text)) { const s = db.sessions.get(v[1]); if (s) s.last_seen_at = v[0]; return []; }
-    if (/^UPDATE control_sessions SET revoked_at/.test(text)) { const s = db.sessions.get(v[1]); if (s && !s.revoked_at) s.revoked_at = v[0]; return []; }
+    if (/^UPDATE control_sessions SET revoked_at/.test(text)) { const s = sessionOf(db, text, v[1]); if (s && !s.revoked_at) s.revoked_at = v[0]; return []; }
     return auditEventsMigrations(text, v);
   };
   const auditEventsMigrations = (text, v) => {
@@ -105,8 +111,27 @@ function makeFakeSql(opts = {}) {
   const run = (text, values) => rows(text, values);
   const lazy = (text, values) => ({ text, values, exec: () => run(text, values), then: (res, rej) => { try { return Promise.resolve(run(text, values)).then(res, rej); } catch (e) { return Promise.reject(e).then(res, rej); } } });
   const sql = (strings, ...values) => lazy(flat(strings), values);
+  // expectRows wraps a statement in a data-modifying CTE plus a count check the fake cannot run as SQL: unwrap it,
+  // run the inner statement, and raise the marker the database raises when the count is wrong. Row counts are
+  // known for the session revoke only (a live session); any other wrapped statement is counted as one row.
+  // tests/heavy/control-actions-rowcount-pg.test.js proves the real SQL.
+  const WRAP = /^WITH control_expect AS \((.*) RETURNING 1\) SELECT CASE WHEN \(SELECT count\(\*\) FROM control_expect\) (>=|=) (\d+) THEN/;
+  const wrapped = (t, params) => {
+    const m = WRAP.exec(t);
+    const inner = sql(Object.assign([m[1]], { raw: [m[1]] }), ...params);
+    const exec = () => {
+      const s = /^UPDATE control_sessions SET revoked_at/.test(m[1]) ? sessionOf(db, m[1], params[1]) : null;
+      const touched = /^UPDATE control_sessions SET revoked_at/.test(m[1]) ? (s && !s.revoked_at ? 1 : 0) : 1;
+      if (!(m[2] === '>=' ? touched >= Number(m[3]) : touched === Number(m[3]))) {
+        throw new Error(`invalid input syntax for type integer: "control_expected_rows_not_met:${touched}"`);
+      }
+      return inner.exec();
+    };
+    return { text: t, values: params, exec, then: (res, rej) => { try { return Promise.resolve(exec()).then(res, rej); } catch (e) { return Promise.reject(e).then(res, rej); } } };
+  };
   sql.query = (text, params = []) => {
     const t = text.replace(/\s+/g, ' ').trim();
+    if (WRAP.test(t)) return wrapped(t, params);
     const exec = () => { db.statements.push(t); return []; };
     return { text: t, values: params, exec, then: (res, rej) => Promise.resolve(exec()).then(res, rej) };
   };

@@ -13,7 +13,7 @@
  * skipped every monorepo whose members carry their own dependencies.
  *
  * This module flags React component files (.tsx) that:
- *   1. Export a default function/const/class (the component).
+ *   1. Export a function/const/class component (default or named, or listed in `export { A }`).
  *   2. Accept a props argument (not void/no-arg).
  *   3. Have no Zod schema import or schema variable present.
  *
@@ -47,13 +47,65 @@ const ZOD_USAGE_RE       = /\bz\s*\.\s*(?:object|string|number|boolean|array|uni
 const PROPTYPES_RE       = /\bPropTypes\s*\./;
 const PARSE_CALL_RE      = /\.\s*(?:parse|safeParse|parseAsync)\s*\(/;
 
-// Exported default component: export default function Foo / export default class Foo / const Foo = ...
-const COMPONENT_EXPORT_RE = /export\s+default\s+(?:(?:async\s+)?function|class)\s+([A-Z][a-zA-Z0-9]*)/;
-const COMPONENT_CONST_RE  = /export\s+(?:default\s+)?(?:const|let)\s+([A-Z][a-zA-Z0-9]*)\s*(?::\s*(?:React\.)?FC|=\s*(?:\([^)]*\)\s*=>|\([^)]*\):\s*(?:React\.)?(?:JSX\.Element|ReactElement|ReactNode)))/;
+// ---- Which exported components take props ----
+//
+// A component is a capitalised function / arrow / class the file EXPORTS: a
+// default export, a named export (`export function Button`, `export const Card =`),
+// or a name listed in `export { A, B as C }` / `export default A`. The ones that
+// accept props are judged. This used to look at `export default` only, so a file
+// of named-export components with zod installed reported "no components".
+const EXPORT_DECL_RES = [
+  /\bexport\s+(?:default\s+)?(?:async\s+)?(?:function\s*\*?|class)\s+([A-Z][A-Za-z0-9]*)/g,
+  /\bexport\s+(?:default\s+)?(?:const|let)\s+([A-Z][A-Za-z0-9]*)\b/g,
+  /\bexport\s+default\s+([A-Z][A-Za-z0-9]*)\s*;?\s*$/gm,
+];
+const EXPORT_LIST_RE = /\bexport\s*\{([^}]*)\}(?!\s*from)/g;
 
-// Props detection: function has at least one param that is not empty
-const PROPS_PARAM_RE  = /(?:function\s+[A-Z][a-zA-Z0-9]*|=\s*(?:async\s*)?\(|=>\s*\{)\s*\(\s*\{/;
-const TYPED_PROPS_RE  = /(?:function|const)\s+[A-Z][a-zA-Z0-9]*\s*(?::\s*(?:React\.)?FC\s*<|=\s*\(\s*props\s*:\s*[A-Z])/;
+function exportedComponentNames(content) {
+  const names = new Set();
+  for (const re of EXPORT_DECL_RES) for (const m of content.matchAll(re)) names.add(m[1]);
+  for (const m of content.matchAll(EXPORT_LIST_RE)) {
+    for (const part of m[1].split(',')) {
+      const local = part.trim().split(/\s+as\s+/)[0].trim();
+      if (/^[A-Z][A-Za-z0-9]*$/.test(local)) names.add(local);
+    }
+  }
+  return [...names];
+}
+
+/**
+ * A component returns JSX, builds its element with `createElement`, or is typed as one;
+ * `export function Helper(x: number) { return x + 1 }` is not.
+ */
+function rendersJsx(content, name) {
+  const decl = new RegExp(String.raw`\b(?:function\s*\*?\s+|(?:const|let)\s+|class\s+)${name}\b`).exec(content);
+  if (!decl) return false;
+  const rest = content.slice(decl.index);
+  const next = rest.slice(1).search(/\n(?:export\s|function\s|const\s|class\s)/);
+  const region = next === -1 ? rest.slice(0, 8000) : rest.slice(0, Math.min(next + 1, 8000));
+  return /(?:\breturn|=>|[(?:&|])\s*\(?\s*<\s*(?:[A-Za-z][\w.:-]*|>)/.test(region)
+    || /\b(?:React\s*\.\s*)?createElement\s*\(/.test(region)
+    || /\b(?:JSX\.Element|ReactElement|ReactNode|FC|FunctionComponent)\b/.test(region.slice(0, 300));
+}
+
+/** Does the component `name` declared in `content` accept props? Function, arrow, FC-typed or class form. */
+function acceptsProps(content, name) {
+  const fn = new RegExp(String.raw`\bfunction\s*\*?\s+${name}\s*(?:<[^>(]*>)?\s*\(([^)]*)\)`).exec(content);
+  if (fn) return fn[1].trim() !== '';
+  const arrow = new RegExp(String.raw`\b(?:const|let)\s+${name}\s*(?::\s*([^=]+?))?\s*=\s*(?:(?:React\.)?(?:memo|forwardRef)\s*(?:<[^>(]*>)?\s*\(\s*)?(?:async\s*)?(?:\(([^)]*)\)|([A-Za-z_$][\w$]*))\s*(?::[^=]+?)?=>`).exec(content);
+  if (arrow) return (arrow[2] !== undefined ? arrow[2].trim() !== '' : arrow[3] !== undefined) || /\bFC\s*<|FunctionComponent\s*</.test(arrow[1] || '');
+  if (new RegExp(String.raw`\b(?:const|let)\s+${name}\s*:\s*(?:React\.)?(?:FC|FunctionComponent)\s*<`).test(content)) return true;
+  return new RegExp(String.raw`\bclass\s+${name}\s+extends\s+(?:React\.)?(?:Pure)?Component\s*<`).test(content);
+}
+
+// main's component shape (a default or FC-typed export, and a function taking `({` or `props: Type`), kept as a second
+// way in: the rule never judges fewer files than main did (review 34ddfe45, F3).
+const LEGACY_EXPORT_RE = /export\s+default\s+(?:(?:async\s+)?function|class)\s+([A-Z][a-zA-Z0-9]*)/;
+const LEGACY_CONST_RE  = /export\s+(?:default\s+)?(?:const|let)\s+([A-Z][a-zA-Z0-9]*)\s*(?::\s*(?:React\.)?FC|=\s*(?:\([^)]*\)\s*=>|\([^)]*\):\s*(?:React\.)?(?:JSX\.Element|ReactElement|ReactNode)))/;
+const LEGACY_PROPS_RE  = /(?:function\s+[A-Z][a-zA-Z0-9]*|=\s*(?:async\s*)?\(|=>\s*\{)\s*\(\s*\{/;
+const LEGACY_TYPED_RE  = /(?:function|const)\s+[A-Z][a-zA-Z0-9]*\s*(?::\s*(?:React\.)?FC\s*<|=\s*\(\s*props\s*:\s*[A-Z])/;
+const legacyComponent = (content) => (LEGACY_EXPORT_RE.test(content) || LEGACY_CONST_RE.test(content))
+  && (LEGACY_PROPS_RE.test(content) || LEGACY_TYPED_RE.test(content));
 
 // ─── module ────────────────────────────────────────────────────────────────
 
@@ -129,12 +181,9 @@ class ZodSchemaPresence extends BaseModule {
 
       if (honoured('zod-ok', content.includes('// zod-ok'))) continue;
 
-      // Must have a component export
-      if (!COMPONENT_EXPORT_RE.test(content) && !COMPONENT_CONST_RE.test(content)) continue;
-
-      // Must accept props (not a no-arg component)
-      const hasProps = PROPS_PARAM_RE.test(content) || TYPED_PROPS_RE.test(content);
-      if (!hasProps) continue;
+      // Must export a component that accepts props (not a no-arg component)
+      const judged = exportedComponentNames(content).some((name) => acceptsProps(content, name) && rendersJsx(content, name));
+      if (!judged && !legacyComponent(content)) continue;
 
       checked++;
 
@@ -167,10 +216,8 @@ class ZodSchemaPresence extends BaseModule {
         message: `All ${checked} props-accepting component(s) have schema validation`,
       });
     } else if (checked === 0) {
-      result.addCheck('zod-schema:no-components', true, {
-        severity: 'info',
-        message: 'No props-accepting React components found',
-      });
+      // Nothing applicable was read: that is "not checked", never a pass.
+      this._notChecked(result, `no props-accepting exported React component found in ${files.length} .tsx/.jsx file(s) — the schema-presence rule had nothing to judge`);
     }
   }
 }

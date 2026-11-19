@@ -38,6 +38,7 @@ const { recordCompletedScan, hostDomainOf, repoUrlFor } = require('./scan-histor
 const { isDeadlineReadPartial } = require('./gate-verdict');
 const { eventIdArgOf } = require('./gluecron-callback');
 const { withPaidRun } = require('./server-spend-guard');
+const { diffScopeRowDecision } = require('./diff-scope');
 // The ONE visibility vocabulary (GT-D.7): public / private / not checked.
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
 const { licensedModulesForRun } = require('./licensed-entitlement');
@@ -778,10 +779,14 @@ async function claimAndRunNextJob({
   let scanTier = tier;
   let continuousSubscription = null;
   let paidRun = false;
+  // A failed subscription lookup leaves the row on the free tier, but the tier is UNKNOWN: such a row is
+  // never diff-scoped (a paying org's scan must not be narrowed by an outage).
+  let subscriptionUnknown = false;
   if (continuousStore) {
     try {
       continuousSubscription = await continuousStore.findActiveByRepo(sql, repoUrl);
     } catch (err) {
+      subscriptionUnknown = true;
       console.error(
         '[scan-worker] continuous subscription lookup failed:',
         err && err.message ? err.message : err
@@ -822,7 +827,13 @@ async function claimAndRunNextJob({
     // other caller of the engine.
     // One read-options object for both runs of this job (the audience re-run
     // must read the repository exactly as the first run did).
-    const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules };
+    // ADR-020: only a free row for a pull request or a non-default branch head is diff-scoped (the
+    // merge gate's body has no PR number: isDiffScopeRow). A Continuous subscriber's run (a paid tier:
+    // what it delivers is Craig's decision), a push to a default-looking branch, a tag and an api or
+    // checkout row never are.
+    const decision = diffScopeRowDecision({ pullRequestNumber: job.pull_request_number, ref: job.ref, defaultBranch: (parseJobMetadata(job) || {}).defaultBranch });
+    const diffScope = { eligible: decision.eligible && !subscriptionUnknown && !continuousSubscription && !paidRun && scanTier === 'deterministic', decidedBy: decision.decidedBy };
+    const readOptions = { ref: job.sha || undefined, branchRef: job.ref || undefined, baseRef: job.base_sha || undefined, licensedModules, diffScope };
     scanResult = await withSlotHeartbeat({
       job, sql, queueStore, timers,
       run: () => withPaidRun(paidRun, () => scanForAudience(

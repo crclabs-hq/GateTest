@@ -389,7 +389,11 @@ describe('GT-3.12 — consumers of /api/scan/run never read a cut run as passed'
 
     const dog = read('website/app/admin/tabs/WatchdogPanel.tsx');
     assert.match(dog, /const cut = cutOfResponse\(scanData\);/);
-    assert.match(dog, /state\.notChecked && \(/);
+    // The row drawing is WatchdogRepoRow.tsx: a cut run with no findings is "not checked" (a ring and its
+    // words), and that branch comes BEFORE the "No issues found" pass, so a cut run is never read as a pass.
+    const row = read('website/app/admin/tabs/WatchdogRepoRow.tsx');
+    assert.match(row, /state\.issues === 0 && state\.notChecked\) return <StatusLabel kind="notrun">\{state\.notChecked\}<\/StatusLabel>/);
+    assert.ok(row.indexOf('state.notChecked)') < row.indexOf('No issues found'), 'the not-checked branch precedes the pass');
 
     const fleet = read('website/app/api/scan/fleet/route.ts');
     assert.match(fleet, /data\.checked === "partial" \|\| data\.checked === "not_checked"[\s\S]*?score: null,\s+grade: "\?",/, 'no score and no grade for a cut run');

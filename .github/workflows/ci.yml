@@ -1,4 +1,6 @@
-name: CI
+# NOT the merge gate. The merge gate is .gluecron/workflows/ci.yml ("CI — merge gate"), run by Merjax.
+# This file is the GitHub Actions workflow of the frozen GitHub mirror; where each workflow runs: docs/ops/off-github.md.
+name: GitHub mirror CI (frozen 2026-10-12; not the merge gate)
 
 on:
   push:

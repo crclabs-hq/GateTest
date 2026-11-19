@@ -74,6 +74,7 @@
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
+const { literalKindAt, maskSource } = require('../core/source-strip');
 
 const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
 
@@ -136,34 +137,84 @@ const DB_FIND_RES = [
 ];
 
 // DB mutate patterns on the SAME model.
+// `upsert` is deliberately absent: it is the atomic fix, so `findFirst` then
+// `upsert` on the same model is not a get-or-create race.
 const DB_MUTATE_METHODS = [
   'create', 'createMany', 'save', 'insert',
-  'update', 'updateOne', 'updateMany', 'upsert',
+  'update', 'updateOne', 'updateMany',
   'delete', 'deleteOne', 'deleteMany', 'destroy', 'remove',
 ];
 
-// Transaction wrappers — if any of these is visible in the window,
-// the get-then-act is safe.
-const TX_MARKERS = [
-  /\$transaction\s*\(/,
-  /\.transaction\s*\(/,
-  /\bSERIALIZABLE\b/,
-  /\bisolationLevel\b/,
-  /\bFOR\s+UPDATE\b/i,
-  /\btransaction\s*\(\s*async/,
-  /\bwithTransaction\s*\(/,
-  /\bsequelize\.transaction\s*\(/,
-  /\bprisma\.\$transaction\s*\(/,
+// An exemption rests on the operation itself, never on a keyword nearby
+// (a comment saying "FOR UPDATE not used" once exempted the finding).
+//   - the find sits lexically inside a transaction callback;
+//   - the find call carries `transaction:` / `lock:` (Sequelize);
+//   - a SQL lock / ON CONFLICT / SERIALIZABLE string literal (comments do not
+//     count) names the same model's table;
+//   - a unique-violation code is handled in a catch.
+const TX_OPENER_RE = /(?:\$transaction|\.transaction|\bwithTransaction)\s*\(/g;
+const FIND_OPTION_RE = /\b(?:transaction|lock)\s*:/;
+const SQL_GUARD_RES = [/\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b/i, /\bON\s+CONFLICT\b/i];
+const SESSION_GUARD_RE = /\bSERIALIZABLE\b/i;
+const UNIQUE_CODE_RES = [/\bP2002\b/, /\bER_DUP_ENTRY\b/, /\b23505\b/];
+
+/** Words naming a model's table: `prisma.userAccount` -> user_account / useraccount, singular and plural. */
+function tableNames(modelExpr) {
+  const last = modelExpr.split('.').pop();
+  const snake = last.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+  return [...new Set([snake, snake.replace(/_/g, '')])];
+}
+
+/** Is line `i`, column `col` inside the callback of a transaction opener? Balanced on masked text. */
+function insideTransaction(masked, i, col) {
+  const from = Math.max(0, i - 80);
+  const text = masked.slice(from, i + 1).map((l, k) => (from + k === i ? l.slice(0, col) : l)).join('\n');
+  TX_OPENER_RE.lastIndex = 0;
+  let m;
+  while ((m = TX_OPENER_RE.exec(text)) !== null) {
+    let depth = 0;
+    for (let k = m.index + m[0].length - 1; k < text.length; k += 1) {
+      if (text[k] === '(') depth += 1;
+      else if (text[k] === ')' && --depth === 0) break;
+      if (k === text.length - 1 && depth > 0) return true;
+    }
+  }
+  return false;
+}
+
+/** The string/template literal of `text` that contains offset `idx`, or '' when idx sits in code. */
+function literalAround(text, idx) {
+  // In the canonical mask a string keeps its delimiters and loses its interior, so a literal is a delimiter, blanks, the same delimiter.
+  const blanked = maskSource(text);
+  for (const m of blanked.matchAll(/(["'`])([ \r\n]*)\1/g)) {
+    if (idx > m.index && idx < m.index + m[0].length - 1) return text.slice(m.index, m.index + m[0].length);
+  }
+  return '';
+}
+
+/** Window lines with comments blanked and string contents kept (SQL text is string content). */
+function commentFreeWindow(lines, masked, start, count) {
+  const out = [];
+  for (let k = start; k < Math.min(lines.length, start + count); k += 1) {
+    let text = '';
+    for (let c = 0; c < lines[k].length; c += 1) {
+      const kind = masked[k][c] === lines[k][c] ? 'code' : literalKindAt(lines, masked, k, c);
+      text += kind === 'comment' ? ' ' : lines[k][c];
+    }
+    out.push(text);
+  }
+  return out.join('\n');
+}
+
+// `a.b.n = a.b.n + 1` / `a.b.n += 1` / `a.b.n++`: the object that is later saved.
+const LOST_UPDATE_RES = [
+  /\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.([A-Za-z_$][\w$]*)\s*=\s*\1\.\2\s*[-+*]/,
+  /\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.[A-Za-z_$][\w$]*\s*(?:[-+*]=|\+\+|--)/,
 ];
 
-// Unique-constraint-try / on-conflict = the other legitimate fix.
-const UNIQUE_FALLBACK_RES = [
-  /\bON\s+CONFLICT\b/i,
-  /\bupsert\s*\(/,
-  /\bP2002\b/,              // Prisma unique-constraint error code
-  /\bER_DUP_ENTRY\b/,       // MySQL duplicate-key error
-  /\b23505\b/,              // Postgres unique-violation SQLSTATE
-];
+// `const acct = await prisma.account.findUnique(...)` -- a row read into a variable, to be written back with a
+// value computed from it (`data: { balance: acct.balance + 10 }`).
+const ROW_READ_RE = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?((?:prisma\.)?[A-Za-z_$][\w$]*)\.(?:findUnique|findFirst|findOne|findByPk|findById|findOneBy)\s*\(/;
 
 class RaceConditionModule extends BaseModule {
   constructor() {
@@ -295,6 +346,9 @@ class RaceConditionModule extends BaseModule {
         break;
       }
 
+      issues += this._lostUpdate(lines, masked, i, rel, result);
+      issues += this._ormLostUpdate(lines, masked, i, rel, result);
+
       // --- DB get-or-create / get-then-update races ---
       for (const findRe of DB_FIND_RES) {
         const m = findRe.exec(code);
@@ -302,28 +356,13 @@ class RaceConditionModule extends BaseModule {
         const modelExpr = m[1];
         if (!modelExpr) continue;
 
-        // Raw window: the transaction and unique-constraint markers below are
-        // SQL (`FOR UPDATE`, `ON CONFLICT`) and error codes (`'P2002'`) — string
-        // content, blank on the masked lines.
-        const window = this._forwardWindow(lines, i, 15);
-
         // Is there a mutating call on the same model? A call, so masked.
         const mutateRe = new RegExp(
           `\\b${modelExpr.replace(/[.$]/g, (c) => `\\${c}`)}\\.(?:${DB_MUTATE_METHODS.join('|')})\\s*\\(`,
         );
         const mutateMatch = this._forwardWindow(masked, i, 15).match(mutateRe);
         if (!mutateMatch) continue;
-
-        // Transaction wrapper visible?
-        const txVisible = TX_MARKERS.some((re) => re.test(window))
-          || UNIQUE_FALLBACK_RES.some((re) => re.test(window));
-        if (txVisible) continue;
-
-        // Also scan a broader enclosing-function window (back ~20 lines
-        // + forward ~20) for a `$transaction` wrapper. This avoids
-        // false positives when the entire function IS the tx callback.
-        const enclosing = lines.slice(Math.max(0, i - 20), Math.min(lines.length, i + 30)).join('\n');
-        if (TX_MARKERS.some((re) => re.test(enclosing))) continue;
+        if (this._dbRaceGuarded(lines, masked, i, m, modelExpr)) continue;
 
         issues += this._flag(result, `race-condition:get-or-create:${rel}:${i + 1}`, {
           severity: 'warning',
@@ -340,6 +379,67 @@ class RaceConditionModule extends BaseModule {
     }
 
     return issues;
+  }
+
+  /** True when the find itself runs under a transaction, lock or conflict guard on the same model. */
+  _dbRaceGuarded(lines, masked, i, findMatch, modelExpr) {
+    if (insideTransaction(masked, i, findMatch.index)) return true;
+    const args = balancedFirstArg(
+      masked[i].slice(findMatch.index + findMatch[0].length) + '\n' + this._forwardWindow(masked, i, 6),
+      masked[i].slice(findMatch.index + findMatch[0].length) + '\n' + this._forwardWindow(masked, i, 6),
+    );
+    if (FIND_OPTION_RE.test(args)) return true;
+    const text = commentFreeWindow(lines, masked, i, 16);
+    if (SESSION_GUARD_RE.test(text)) return true;
+    const tables = tableNames(modelExpr);
+    const guardNearTable = SQL_GUARD_RES.some((re) => {
+      const hit = re.exec(text);
+      if (!hit) return false;
+      const around = literalAround(text, hit.index).toLowerCase();
+      return tables.some((t) => new RegExp(`(?:^|[^a-z0-9])${t}s?(?:[^a-z0-9]|$)`).test(around));
+    });
+    if (guardNearTable) return true;
+    const handled = /\bcatch\b/.test(this._forwardWindow(masked, i, 15));
+    return handled && UNIQUE_CODE_RES.some((re) => re.test(text));
+  }
+
+  /** `const acct = await db.account.findUnique(..); db.account.update({ data: { balance: acct.balance + 10 } })`. */
+  _ormLostUpdate(lines, masked, i, rel, result) {
+    const read = ROW_READ_RE.exec(masked[i]);
+    if (!read) return 0;
+    const [, row, model] = read;
+    const esc = (t) => t.replace(/[.$]/g, (c) => `\\${c}`);
+    const window = this._forwardWindow(masked, i, 12);
+    const update = new RegExp(`\\b${esc(model)}\\.(?:update|updateOne|updateMany)\\s*\\(`).exec(window);
+    if (!update) return 0;
+    const call = window.slice(update.index, update.index + 500);
+    const derived = new RegExp(`\\b${esc(row)}\\s*\\??\\.\\s*[A-Za-z_$][\\w$]*\\s*[-+*]\\s*[\\w$(]`).exec(call);
+    if (!derived || this._dbRaceGuarded(lines, masked, i, read, model)) return 0;
+    return this._flag(result, `race-condition:lost-update:${rel}:${i + 1}`, {
+      severity: 'warning',
+      file: rel,
+      line: i + 1,
+      message: `${rel}:${i + 1} lost-update race — \`${row}\` is read, then \`${update[0].trim()}\` writes a value computed from it (\`${derived[0].trim()}\`); two concurrent requests read the same value and one change is lost`,
+      suggestion: 'Use an atomic update (`{ increment: n }`, `UPDATE ... SET n = n + $1`, `{ $inc: ... }`) or read with `FOR UPDATE` inside a transaction.',
+    });
+  }
+
+  /** `row.count = row.count + 1; await row.save()` -- the in-memory read-modify-write (lost update). */
+  _lostUpdate(lines, masked, i, rel, result) {
+    const code = masked[i];
+    const m = LOST_UPDATE_RES.map((re) => re.exec(code)).find(Boolean);
+    if (!m) return 0;
+    const row = m[1];
+    const saveRe = new RegExp(`\\b${row.replace(/[.$]/g, (c) => `\\${c}`)}\\.(?:save|update)\\s*\\(`);
+    const save = this._forwardWindow(masked, i, 8).match(saveRe);
+    if (!save || insideTransaction(masked, i, m.index)) return 0;
+    return this._flag(result, `race-condition:lost-update:${rel}:${i + 1}`, {
+      severity: 'warning',
+      file: rel,
+      line: i + 1,
+      message: `${rel}:${i + 1} lost-update race — \`${m[0].trim()}\` then \`${save[0].trim()}\`; two concurrent requests read the same value and one increment is lost`,
+      suggestion: 'Use an atomic increment (`row.increment("field")`, `UPDATE ... SET n = n + 1`, `{ $inc: ... }`, Prisma `{ increment: 1 }`) or lock the row (`SELECT ... FOR UPDATE`) inside a transaction.',
+    });
   }
 
   _forwardWindow(lines, startLine, count) {

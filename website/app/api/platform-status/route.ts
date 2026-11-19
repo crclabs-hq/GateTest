@@ -12,6 +12,8 @@ import * as backupStatus from "@/app/lib/backup-status";
 import * as dbHealth from "@/app/lib/db-health";
 import * as schemaStatus from "@/app/lib/migrate/status";
 import * as migrateAdapter from "@/app/lib/migrate/adapter";
+import { readConsoleSchemaStatus } from "@/app/lib/control/migrate";
+import type { Sql as ControlSql } from "@/app/lib/control/contracts";
 import * as platformHealth from "@/app/lib/platform-health";
 import { getRequiredCheckResults, composeHealth, type Verdict } from "@/app/lib/health-deep";
 
@@ -78,6 +80,9 @@ export async function GET() {
     getAdapter: () => migrateAdapter.fromSql(getDb()),
   });
 
+  // ADR-015 section 8.4: the console migrations the deploy applied, beside `schema`. Read-only,
+  // never throws; a fixed-vocabulary reason, never a driver message or a path.
+  const consoleSchema = await readConsoleSchemaStatus(() => getDb() as unknown as ControlSql);
   // `healthy` is derived, never typed (AUDIT-4): the required deep-health checks and the
   // backups, by the rule in lib/platform-health.js. A read that cannot be made is
   // "cannot tell", which is not healthy. The deploy scripts read only `commit` and the
@@ -109,6 +114,7 @@ export async function GET() {
       backups,
       database: { oldestTransaction },
       schema,
+      consoleSchema,
     },
     {
       headers: {

@@ -298,7 +298,7 @@ const OAUTH_FIELD_RE = /\b(?:grant_type|token_type|response_type)\s*[:=]/i;
 // src/core/secret-value-shape.js (shared with security.js's security:secret).
 const {
   FILENAME_VALUE_RE, CREDENTIAL_SHAPE_MIN_LENGTH, isCredentialShaped, assignmentNamesSomething,
-  connectionStringIsInert, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, envNamesReadIn,
+  connectionStringIsInert, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, envNamesReadIn,
 } = require('../core/secret-value-shape');
 
 /**
@@ -485,6 +485,24 @@ function redactSecrets(text) {
   return out;
 }
 
+/**
+ * What a finding may say about a matched credential: never the value. The
+ * stored finding used to carry `evidence: null` (no pattern name, so the repo
+ * owner could not triage) and `details[].preview` held the raw source line,
+ * secret included. A reader now gets the pattern name, the first four
+ * characters and the length, and a preview with the match replaced. Built on
+ * `redactSecrets` (the one redactor over the one pattern table) so a second
+ * credential on the same line is removed too.
+ */
+function safePreview(line, matchText, type) {
+  let out = String(line);
+  if (matchText && out.includes(matchText)) out = out.split(matchText).join(`[REDACTED ${type}]`);
+  // No captured match (an env fallback): blank every quoted literal.
+  else out = out.replace(/(["'`])(?:(?!\1).){4,}\1/g, '$1[REDACTED]$1');
+  out = redactSecrets(out).trim();
+  return out.length > 80 ? `${out.substring(0, 80).trim()}...` : out;
+}
+
 class SecretsModule extends BaseModule {
   constructor() {
     super('secrets', 'Secret & Credential Detection');
@@ -578,9 +596,10 @@ class SecretsModule extends BaseModule {
    *
    * @param {string} url - the matched URL, e.g. `postgres://u:p@h:5432/db`
    * @param {boolean} [isJsxText] - is this match sitting in JSX display text?
+   * @param {string} [line] - the source line, for the regex-syntax password-slot rule
    * @returns {boolean}
    */
-  _databaseUrlIsPlaceholder(url, isJsxText = false) {
+  _databaseUrlIsPlaceholder(url, isJsxText = false, line = '') {
     // Redis ships with no auth by default, so `redis://host:port` carrying
     // no userinfo AT ALL (AlecRae docker-compose.yml:170/250 —
     // `REDIS_URL: redis://redis:6379`) just names the service to talk to,
@@ -592,7 +611,7 @@ class SecretsModule extends BaseModule {
     if (/^redis:\/\//i.test(url) && !url.includes('@')) return true;
     // A host on the reserved `.invalid` TLD, or an HTML-escaped
     // `&lt;password&gt;` - one definition, src/core/secret-value-shape.js.
-    if (connectionStringIsInert(url)) return true;
+    if (connectionStringIsInert(url, line)) return true;
     const parts = url.match(DB_URL_PARTS_RE);
     if (!parts) return false;
     const [, user = '', password = '', host = ''] = parts;
@@ -1210,13 +1229,14 @@ class SecretsModule extends BaseModule {
               file: relPath,
               line: i + 1,
               message: 'A commented-out default secret/password fallback is still worth removing, even though the code beside it never runs',
-              details: [{ type: 'Fallback Secret', line: i + 1, preview: line.substring(0, 80).trim() + (line.length > 80 ? '...' : '') }],
+              details: [{ type: 'Fallback Secret', line: i + 1, preview: safePreview(line, null, 'Fallback Secret') }],
             });
           } else if (fallback) {
             found.push({
               type: 'Fallback Secret',
               line: i + 1,
-              preview: line.substring(0, 80).trim() + (line.length > 80 ? '...' : ''),
+              preview: safePreview(line, null, 'Fallback Secret'),
+              shape: 'literal fallback',
             });
           }
           // Neutralise the env READ and carry on into the generic patterns
@@ -1249,7 +1269,8 @@ class SecretsModule extends BaseModule {
             found.push({
               type: 'Password/Secret',
               line: i + 1,
-              preview: line.substring(0, 80).trim() + (line.length > 80 ? '...' : ''),
+              preview: safePreview(line, un[0], 'Password/Secret'),
+              shape: secretShape(un[2]),
               live: true,
             });
           }
@@ -1304,7 +1325,7 @@ class SecretsModule extends BaseModule {
               // been rewritten by the comparison/env-read neutralisers),
               // mirroring _inRegexLiteral just below.
               if (pattern.type === 'Database URL'
-                && this._databaseUrlIsPlaceholder(m[0], this._isJsxDisplayText(line, line.indexOf(m[0]), ext))) continue;
+                && this._databaseUrlIsPlaceholder(m[0], this._isJsxDisplayText(line, line.indexOf(m[0]), ext), line)) continue;
               // `DYNAMIC_TOKEN = 'DYNAMIC_TOKEN'`, `'jwtSecret' in options`.
               if (this._isSelfReferentialValue(scanLine, m)) continue;
               // Stripe `pk_live_…`, an Algolia DocSearch key in its block.
@@ -1333,7 +1354,8 @@ class SecretsModule extends BaseModule {
             found.push({
               type: pattern.type,
               line: i + 1,
-              preview: line.substring(0, 80).trim() + (line.length > 80 ? '...' : ''),
+              preview: safePreview(line, m ? m[0] : null, pattern.type),
+              shape: secretShape(m ? m[0] : ''),
               // Decides the tier in a test tree or prose; irrelevant in src/.
               live: this._couldBeLive(pattern, m ? m[0] : '', lines, i),
             });
@@ -1397,9 +1419,14 @@ class SecretsModule extends BaseModule {
         //   prose, could be live       error at confidence 1 (lifted out of the doc discount)
         //   prose, illustration        info
         const live = found.some((f) => f.live);
-        const details = found.map(({ live: _live, ...f }) => f);
+        const details = found.map(({ live: _live, shape: _shape, ...f }) => f);
+        // Pattern name, line, first four characters and length of each match,
+        // never a value: what the owner needs to triage (stored as `evidence`).
+        const evidence = found.slice(0, 5)
+          .map((f) => `${f.type} at line ${f.line}: ${f.shape}`)
+          .join('; ') + (found.length > 5 ? `; and ${found.length - 5} more` : '');
         let severity = 'error';
-        let message = `${found.length} potential secret(s) found`;
+        let message = `${found.length} potential secret(s) found (${[...new Set(found.map((f) => f.type))].slice(0, 4).join(', ')})`;
         let suggestion = 'Move secrets to environment variables and add file to .gitignore';
         if (isTest && !live) {
           severity = 'info';
@@ -1421,6 +1448,7 @@ class SecretsModule extends BaseModule {
           // keeps its own line in `details` (#842 DR-b).
           line: found[0].line,
           message,
+          evidence,
           details,
           // An explicit confidence wins over the signal-based score, so this
           // lifts a vendor-shaped credential back out of the doc discount.

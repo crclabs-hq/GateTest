@@ -129,6 +129,14 @@ function normalizeFindings(results, opts = {}) {
         // gate itself does not block on it (a model-judged finding by
         // default). See `isBlockingFinding` / `gate.modelVerdictsBlock`.
         wouldBlock: c.wouldBlock === true,
+        // ADR-021 Stage 0: how far this rule has earned the right to block
+        // (src/core/rule-standing.js). A label only; `blocking` below does
+        // not read it. Null when the standing ledger was not available.
+        standing: c.standing || null,
+        // ADR-021 Stage 1: what enforced standing did to this finding
+        // (blocking under grace, not blocking, or not checked), with its
+        // reason. Null when standing is not enforced or changed nothing.
+        standingEffect: c.standingEffect || null,
         // An ACTIVE accepted-risk override (src/core/accept-risk.js, set on
         // the check by runner.js) keeps the finding visible but off the
         // gate — exactly `blockingErrorChecks`'s rule. Until move 3's audit
@@ -417,7 +425,7 @@ const SUPPRESSED_MESSAGE_MAX = 300;
  *
  * Each record carries the finding's own fields and the `reason` it was hidden
  * ('ignore' | 'baseline'). It does NOT carry `evidence` (a code quote),
- * `suggestion`, `ignoreLine` or crawl `pages`, and its message is clipped: the
+ * `suggestion`, `ignoreLine`, `standing`, `standingEffect` or crawl `pages`, and its message is clipped: the
  * list is capped and holds nothing a finding does not already show.
  *
  * @param {Array<{module:string, checks?:Array}>} results  summary results (JSON shape)
@@ -441,7 +449,7 @@ function suppressedFindings(results, opts = {}) {
   }
   const all = shadow.length > 0 ? normalizeFindings(shadow, opts) : [];
   const entries = all.slice(0, cap).map((f) => {
-    const { evidence, suggestion, ignoreLine, pages, ...rest } = f; // eslint-disable-line no-unused-vars
+    const { evidence, suggestion, ignoreLine, pages, standing, standingEffect, ...rest } = f; // eslint-disable-line no-unused-vars
     return { ...rest, message: rest.message.slice(0, SUPPRESSED_MESSAGE_MAX), reason: reasonOf.get(f.id) || 'ignore' };
   });
   return { entries, total: all.length, truncated: all.length > entries.length };
