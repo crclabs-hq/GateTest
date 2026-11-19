@@ -17,19 +17,33 @@
  *
  * The registry below is bookkeeping of this process's own running scans (what
  * to hand back when THIS process dies), not shared request state.
+ *
+ * ONE registry per process, on globalThis (2026-11-19). Next bundles
+ * instrumentation.ts (which installs the SIGTERM handler) separately from the
+ * route handlers (whose tick calls track()), and each bundle carries its own
+ * copy of this module. With module-level state the handler read an empty map,
+ * released nothing, and the process waited on the tick request until systemd
+ * killed it: every restart orphaned the running scans for STUCK_RUNNING_MINUTES.
+ * Every copy now reads and writes the same object under one Symbol.for key.
  */
 
 const DEFAULT_GRACE_MS = 10_000;
 const POLL_MS = 250;
+const STATE_KEY = Symbol.for('gatetest.scan-shutdown.state');
 
-const inFlight = new Map(); // job id -> claim token ({attempts})
-let stopping = false;
-let installed = false;
+function state() {
+  if (!globalThis[STATE_KEY]) {
+    // job id -> claim token ({attempts}); stopping: SIGTERM seen; installed: handler registered
+    globalThis[STATE_KEY] = { inFlight: new Map(), stopping: false, installed: false };
+  }
+  return globalThis[STATE_KEY];
+}
 
-function isStopping() { return stopping; }
+function isStopping() { return state().stopping; }
 
 /** Record a running scan; returns the function that forgets it. */
 function track(jobId, claim) {
+  const { inFlight } = state();
   inFlight.set(jobId, claim);
   return () => { inFlight.delete(jobId); };
 }
@@ -42,7 +56,9 @@ function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
  * @returns {Promise<{released:number[], failed:number[], waitedMs:number}>}
  */
 async function beginShutdown({ sql, queueStore, graceMs = DEFAULT_GRACE_MS, exit, log }) {
-  stopping = true;
+  const st = state();
+  const { inFlight } = st;
+  st.stopping = true;
   const say = log || ((m) => console.warn(`[scan-shutdown] ${m}`));
   const started = Date.now();
   while (inFlight.size > 0 && Date.now() - started < graceMs) await sleep(POLL_MS);
@@ -67,8 +83,9 @@ async function beginShutdown({ sql, queueStore, graceMs = DEFAULT_GRACE_MS, exit
 
 /** Register the SIGTERM handler once. `load` resolves {sql, queueStore}. */
 function installShutdownHandler(load, opts = {}) {
-  if (installed) return false;
-  installed = true;
+  const st = state();
+  if (st.installed) return false;
+  st.installed = true;
   process.on('SIGTERM', () => {
     Promise.resolve()
       .then(load)
@@ -81,6 +98,6 @@ function installShutdownHandler(load, opts = {}) {
 }
 
 /** Test seam: forget all state. */
-function resetForTests() { inFlight.clear(); stopping = false; installed = false; }
+function resetForTests() { const st = state(); st.inFlight.clear(); st.stopping = false; st.installed = false; }
 
 module.exports = { track, isStopping, beginShutdown, installShutdownHandler, resetForTests, DEFAULT_GRACE_MS };
