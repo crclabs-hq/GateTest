@@ -17,6 +17,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { makeTempDir } = require('./helpers/tmp-dir');
+const { assertNotSuperlinear } = require('./helpers/bounded-work');
 
 const DeployContract = require('../src/modules/deploy-contract');
 
@@ -131,16 +132,19 @@ describe('deployContract: a variable authority is skipped, not substituted', () 
 });
 
 describe('deployContract: tokenised curl parse is linear', () => {
-  test('perf: a 1 MB one-line adversarial `curl -s -s ...` input finishes under 1 s', async () => {
-    // Just under the 1 MiB scan size ceiling, so the file really is read.
-    const line = 'curl ' + '-s '.repeat(330000) + 'http://localhost:3000/gone-health\n';
-    assert(line.length > 900000 && line.length < 1048576);
-    const t0 = Date.now();
-    const errors = await scan("app.get('/health', h);\n", line);
-    const ms = Date.now() - t0;
-    // Positive control: the file was read and the URL at its end was checked.
-    assert.deepStrictEqual(errors, ['deploy-contract:/gone-health']);
-    assert(ms < 1000, `took ${ms} ms`);
+  test('perf: a one-line adversarial `curl -s -s ...` input grows linearly (CPU time, 128 KB -> ~1 MB)', async () => {
+    const line = (flags) => 'curl ' + '-s '.repeat(flags) + 'http://localhost:3000/gone-health\n';
+    // Just under the 1 MiB scan size ceiling, so the large file really is read.
+    assert(line(330000).length > 900000 && line(330000).length < 1048576);
+    // Positive control: the file is read and the URL at its end is checked.
+    assert.deepStrictEqual(await scan("app.get('/health', h);\n", line(330000)), ['deploy-contract:/gone-health']);
+    // maxEscalation 1: files over 1 MiB are not read, so the window must stay at the sizes given.
+    await assertNotSuperlinear(assert, 'deployContract: curl flag run', (flags) => {
+      const tmp = makeTempDir('gt-rules-deploy-contract-perf-');
+      write(tmp, 'src/server.js', "app.get('/health', h);\n");
+      write(tmp, 'scripts/deploy-health.sh', line(flags));
+      return () => new DeployContract().run(makeResult(), { projectRoot: tmp });
+    }, { sizes: [41250, 330000], maxEscalation: 1 });
   });
 
   test('fires and stays quiet: the output-flag value is a file, the URL after it is still checked', async () => {

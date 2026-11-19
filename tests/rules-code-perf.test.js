@@ -1,23 +1,22 @@
 'use strict';
-// Item 2: moneyFloat must be linear on one adversarial line (1 MB under 1 s).
-const { describe, it } = require('node:test');
+// Item 2: moneyFloat must be linear on one adversarial line (128 KB -> 1 MB must not grow faster than linear).
+// Measured as growth of CPU time between two sizes (tests/helpers/bounded-work.js), not wall clock, so CI load cannot fail it.
+const { describe, it, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const MoneyFloat = require('../src/modules/money-float');
+const { assertNotSuperlinear } = require('./helpers/bounded-work');
 
-async function timeScan(code) {
+const roots = [];
+// Builds the project OUTSIDE the clock; returns a thunk that does only the scan.
+function makeScan(code) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rcr-perf-'));
-  try {
-    fs.mkdirSync(path.join(root, 'src'));
-    fs.writeFileSync(path.join(root, 'src/a.js'), `${code}\n`);
-    const started = Date.now();
-    await new MoneyFloat().run({ addCheck() {} }, { projectRoot: root });
-    return Date.now() - started;
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
+  roots.push(root);
+  fs.mkdirSync(path.join(root, 'src'));
+  fs.writeFileSync(path.join(root, 'src/a.js'), `${code}\n`);
+  return () => new MoneyFloat().run({ addCheck() {} }, { projectRoot: root });
 }
 
 const UNITS = [
@@ -29,11 +28,14 @@ const UNITS = [
 ];
 
 describe('moneyFloat is linear on an adversarial single line (item 2)', () => {
+  after(() => { for (const r of roots) fs.rmSync(r, { recursive: true, force: true }); });
   for (const unit of UNITS) {
-    it(`1 MB of ${JSON.stringify(unit)} scans in under 1 s`, async () => {
-      const line = unit.repeat(Math.ceil((1024 * 1024) / unit.length));
-      const ms = await timeScan(line);
-      assert.ok(ms < 1000, `took ${ms} ms`);
+    it(`${JSON.stringify(unit)} on one line: 128 KB -> 1 MB grows linearly`, async () => {
+      // maxEscalation 1: the module skips files over 1 MiB, so the window must stay at the sizes given.
+      const m = await assertNotSuperlinear(assert, `moneyFloat ${JSON.stringify(unit)}`,
+        (bytes) => makeScan(unit.repeat(Math.ceil(bytes / unit.length))),
+        { sizes: [128 * 1024, 1024 * 1024], maxEscalation: 1 });
+      assert.ok(m.ratio < m.limit, `x${m.ratio.toFixed(1)} time for x${m.k} input`);
     });
   }
 
