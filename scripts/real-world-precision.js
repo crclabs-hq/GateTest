@@ -436,7 +436,9 @@ function scan(dir, run = runFreshScan) {
   // (scripts/lib/fresh-scan-report.js), never from the clone — a repo that
   // commits its own gatetest-report-latest.json cannot lend a crashed scan
   // its numbers.
-  const r = run([GATETEST, 'scan', '--suite', 'full', '--project', dir], {
+  // cveFeed is skipped: the corpus measures rule precision on pinned bytes, and a live advisory feed answers
+  // differently on each day an advisory is published (it has its own control tests, tests/cve-feed*.test.js).
+  const r = run([GATETEST, 'scan', '--suite', 'full', '--skip-module', 'cveFeed', '--project', dir], {
     cwd: ROOT,
     maxBuffer: 64 * 1024 * 1024,
     timeout: 20 * 60 * 1000,

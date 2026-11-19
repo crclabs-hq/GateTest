@@ -232,12 +232,12 @@ describe('OSV MAL- advisories (control pair)', () => {
     const r = await runFeed([{ vulns: [{ id: 'MAL-2025-1234', summary: 'Malicious code in evil-pkg' }] }, {}]);
     const mal = r.checks.filter((c) => c.name.startsWith('cve-feed:malicious:'));
     assert.deepStrictEqual(mal.map((c) => [c.name, c.passed, c.severity]), [['cve-feed:malicious:npm:evil-pkg', false, 'error']]);
-    assert.ok(!r.checks.some((c) => c.name === 'cve-feed:npm:lodash'));
+    assert.ok(!r.checks.some((c) => c.name.startsWith('cve-feed:npm:lodash:')));
   });
 
   it('an ordinary advisory is not reported as malware', async () => {
     const r = await runFeed([{ vulns: [{ id: 'GHSA-xxxx-yyyy-zzzz', summary: 'prototype pollution' }] }, {}]);
     assert.strictEqual(r.checks.filter((c) => c.name.startsWith('cve-feed:malicious:')).length, 0);
-    assert.ok(r.checks.some((c) => c.name === 'cve-feed:npm:evil-pkg'));
+    assert.ok(r.checks.some((c) => c.name === 'cve-feed:npm:evil-pkg:GHSA-xxxx-yyyy-zzzz'));
   });
 });
