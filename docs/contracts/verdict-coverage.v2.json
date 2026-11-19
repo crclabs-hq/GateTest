@@ -1,0 +1,58 @@
+{
+  "contract": "verdict-coverage.v2",
+  "field": "coverage",
+  "additive": true,
+  "supersedes": "the diff-only `coverage` of ADR-020 (scope 'diff' is unchanged)",
+  "about": "Added to the Merjax verdict callback payload on EVERY callback that carries a finished scan result (omitted for an error result with nothing to cover). scope: 'diff' = the engine ran in diff mode; 'full' = a whole-repo read. attribution: 'base' = findings were judged against the base commit (blocking is enforced on lines this change touched); 'base_unreadable' = a base was given but could not be read, so the whole repo is enforced; 'none' = no base was given. base: the base sha, or null. fallbackReason: present only when the row was eligible for a diff scope and ran in full (file cap, one_hop_too_large, deletes/renames, no base commit, ...). filesChecked / filesNotChecked: numbers, or null when the scan result did not carry them. repoWideChecks: scope 'diff' only. The payload also carries pullRequestNumber (a positive integer) when the job has one, and omits it otherwise. status: 'pending' is sent only for the interim callback while the worker's single re-read of deadline-unread files is queued; a final could-not-judge read (some or all files unread) is status 'error', with readPartial.",
+  "examples": [
+    {
+      "name": "diff",
+      "pullRequestNumber": 42,
+      "scanResult": {
+        "status": "complete", "totalIssues": 0, "modules": [{}], "duration": 5,
+        "baseRef": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "changedFiles": 3, "filesAnalysed": 12, "filesInRepo": 200,
+        "engineMeta": { "diffScope": { "scope": "diff", "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "filesChecked": 12, "changedFiles": 3, "neighbourFiles": 9, "filesNotChecked": 188, "repoWideChecks": { "ranWholeTree": ["a"], "notRun": ["b"] }, "sentence": "12 of 200 files checked" } }
+      },
+      "expect": {
+        "status": "passed",
+        "pullRequestNumber": 42,
+        "coverage": { "scope": "diff", "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "attribution": "base", "filesChecked": 12, "filesNotChecked": 188, "repoWideChecks": { "ranWholeTree": ["a"], "notRun": ["b"] } }
+      }
+    },
+    {
+      "name": "full+base",
+      "scanResult": {
+        "status": "complete", "totalIssues": 0, "modules": [{}], "duration": 5,
+        "baseRef": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "changedFiles": 40, "filesAnalysed": 200, "filesInRepo": 200,
+        "engineMeta": { "diffScopeFallback": "one_hop_too_large" }
+      },
+      "expect": {
+        "status": "passed",
+        "coverage": { "scope": "full", "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "attribution": "base", "fallbackReason": "one_hop_too_large", "filesChecked": 200, "filesNotChecked": 0 }
+      }
+    },
+    {
+      "name": "base_unreadable",
+      "scanResult": {
+        "status": "complete", "totalIssues": 0, "modules": [{}], "duration": 5,
+        "baseRef": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "changedFiles": null, "filesAnalysed": 200, "filesInRepo": 200
+      },
+      "expect": {
+        "status": "passed",
+        "coverage": { "scope": "full", "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "attribution": "base_unreadable", "filesChecked": 200, "filesNotChecked": 0 }
+      }
+    },
+    {
+      "name": "partial-to-error",
+      "scanResult": {
+        "status": "complete", "totalIssues": 0, "modules": [{}], "duration": 5,
+        "filesAnalysed": 150, "filesInRepo": 200,
+        "readCoverage": { "unread": 50, "intended": 200, "statuses": { "deadline": 50 } }
+      },
+      "expect": {
+        "status": "error",
+        "coverage": { "scope": "full", "base": null, "attribution": "none", "filesChecked": 150, "filesNotChecked": 50 }
+      }
+    }
+  ]
+}

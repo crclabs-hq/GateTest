@@ -126,6 +126,7 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
       ref: args.ref ?? undefined,
       scanResult,
       readRetrying: args.readRetrying === true,
+      ...(typeof args.pullRequestNumber === "number" ? { pullRequestNumber: args.pullRequestNumber } : {}),
       ...(args.eventId ? { eventId: args.eventId } : {}),
     });
     let delivery: Delivery["delivery"] = hook.sent

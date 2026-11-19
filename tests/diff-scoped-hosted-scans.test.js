@@ -465,7 +465,7 @@ describe('the callback says "diff-scoped" in `coverage`, never as a failed read'
 
   it('carries { scope, base, filesChecked, filesNotChecked, repoWideChecks } and no readPartial', () => {
     const p = buildGluecronPayload({ repository: 'acme/d', sha: 'b'.repeat(40), scanResult: scanResult({ diffScope }) });
-    assert.deepEqual(p.coverage, { scope: 'diff', base: BASE_SHA, filesChecked: 6, filesNotChecked: 44, repoWideChecks: diffScope.repoWideChecks });
+    assert.deepEqual(p.coverage, { scope: 'diff', base: BASE_SHA, attribution: 'none', filesChecked: 6, filesNotChecked: 44, repoWideChecks: diffScope.repoWideChecks });
     assert.equal('readPartial' in p, false);
     assert.equal(p.status, 'passed');
     assert.match(p.summary, /diff-scoped/);
@@ -476,16 +476,16 @@ describe('the callback says "diff-scoped" in `coverage`, never as a failed read'
     assert.doesNotMatch(JSON.stringify(p), /be read from the git host/i);
   });
 
-  it('control: a full scan has no coverage field', () => {
+  it('control: a full scan says scope full, not diff (verdict-coverage.v2: every scan result carries coverage)', () => {
     const p = buildGluecronPayload({ repository: 'acme/d', sha: 'b'.repeat(40), scanResult: scanResult({}) });
-    assert.equal('coverage' in p, false);
+    assert.equal(p.coverage.scope, 'full');
   });
 
   it('control: a genuine read failure still says readPartial, and the sentence the host matches', () => {
     const readCoverage = { intended: 10, read: 8, unread: 2, byReason: { 'http_503': 2 } };
     const p = buildGluecronPayload({ repository: 'acme/d', sha: 'b'.repeat(40), scanResult: { ...scanResult({ diffScope }), readCoverage } });
     assert.ok(p.readPartial, 'a failed read is still reported as readPartial');
-    assert.equal('coverage' in p, false, 'the failed-read verdict returns before any scope claim');
+    assert.equal(p.status, 'error', 'the failed-read verdict is an error, whatever the scope');
   });
 });
 
