@@ -353,15 +353,26 @@ const ENV_BRACKET_FALLBACK_RE = /\b(?:[A-Za-z_$][\w$]*\s*\??\.\s*)*env\s*(?:\?\.
 // An env value that is shipped to browsers, read on the same expression as the
 // fallback: its localhost default reaches every visitor, so it is a leak.
 const PUBLIC_ENV_FALLBACK_RE = /\b(?:NEXT_PUBLIC|NUXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC|GATSBY|PUBLIC)_[A-Z0-9_]*['"`]?\s*\]?\s*\)?\s*(?:\|\||\?\?)\s*['"`]$/;
-// Client-bundle paths, by segment: whatever is in them ships to the browser.
-const CLIENT_DIR_SEGMENTS = new Set(['components', 'public', 'client', 'frontend', 'static']);
-const CLIENT_APP_FILE_RE = /^(?:page|layout|template|loading|error|not-found)\.[jt]sx?$/;
+// The exemption is for code that is CLEARLY server-side; everything else keeps
+// the error (a browser-shipped localhost default reaches every visitor).
+// Server-side means: a .ts/.js/.mjs/.cjs file (never .tsx/.jsx), outside the
+// UI directories below (by segment, never substring), not `*.client.*`, not an
+// App Router page/layout, and without a 'use client' directive.
+// Known limit: indirection (`const e = process.env.X; e || "http://localhost"`)
+// was never recognised as an env read, here or before this rule; left as it was.
+const SERVER_EXT_RE = /\.(?:[cm]?js|ts)$/;
+const UI_DIR_SEGMENTS = new Set(['pages', 'components', 'public', 'ui', 'hooks', 'client', 'frontend', 'static']);
+const CLIENT_NAME_RE = /\.client\.[^/]+$|^(?:page|layout|template|loading|error|not-found)\.[^/]+$/;
+const USE_CLIENT_RE = /^\s*(?:\/\*[\s\S]*?\*\/\s*|\/\/[^\n]*\n\s*)*['"]use client['"]/;
 
-/** Does this file ship to a browser? Segments, never substrings. */
-function isClientBundlePath(rel) {
+/** Is this file clearly server-side? Segments, never substrings. */
+function isServerSideFile(rel, content) {
   const parts = rel.split('/');
-  if (parts.slice(0, -1).some((p) => CLIENT_DIR_SEGMENTS.has(p))) return true;
-  return parts.includes('app') && CLIENT_APP_FILE_RE.test(parts[parts.length - 1]);
+  const base = parts[parts.length - 1];
+  if (!SERVER_EXT_RE.test(base) || /\.d\.ts$/.test(base)) return false;
+  if (parts.slice(0, -1).some((p) => UI_DIR_SEGMENTS.has(p))) return false;
+  if (CLIENT_NAME_RE.test(base)) return false;
+  return !USE_CLIENT_RE.test(content);
 }
 const ENV_HELPER_CALL_RE = /\b([A-Za-z_$][\w$]*)\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*['"`]$/;
 const NAMED_DEFAULT_DECL_RE = /\b(?:const|let|var)\s+((?:[A-Z][A-Z0-9_]*_)?DEFAULT[A-Z0-9_]*)\s*(?::\s*string\s*)?=\s*['"`]$/;
@@ -543,7 +554,7 @@ class HardcodedUrlModule extends BaseModule {
     const where = isTestFile
       ? 'in a test file — a fixture, not a leak'
       : 'in a dev-only tool (scripts/, bin/, cli/) — never shipped';
-    const clientFile = isClientBundlePath(rel);
+    const clientFile = !isServerSideFile(rel, content);
     const lines = content.split(/\r?\n/);
     const masked = this._maskedLines(content);
     const maskedAll = masked.join('\n');

@@ -43,4 +43,11 @@ describe('hardcodedUrl: loopback fallback of a server-side env read is not a lea
     assert.deepStrictEqual(await severities('app/dash/page.tsx', 'export const a = deps.env["API_URL"] || "http://localhost:3000";\n'), ['error']);
     assert.deepStrictEqual(await severities('public/app.js', 'const a = env.API_URL || "http://localhost:3000";\n'), ['error']);
   });
+  it('FIRES: anything not clearly server-side (review of 79a42b697)', async () => {
+    const line = 'export const a = process.env["API_URL"] || "http://localhost:3000";\n';
+    for (const rel of ['pages/index.tsx', 'src/x.client.ts', 'src/ui/App.tsx', 'src/hooks/useApi.ts', 'src/Widget.jsx']) {
+      assert.deepStrictEqual(await severities(rel, line), ['error'], rel);
+    }
+    assert.deepStrictEqual(await severities('src/flag.ts', `'use client';\n${line}`), ['error']);
+  });
 });
