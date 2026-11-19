@@ -10,7 +10,7 @@ const MoneyFloat = require('../src/modules/money-float');
 const { assertNotSuperlinear, cpuClock } = require('./helpers/bounded-work');
 
 // Absolute CPU budget beside the growth check (growth cannot see a constant-factor slowdown). Same 1000 ms limit as the
-// old wall-clock bound, but on CPU time and calibrated like tests/resource-leak-proxy-bounded.test.js: sixteen linear
+// old wall-clock bound, but on CPU time and calibrated like tests/resource-leak-proxy-1mb.test.js: sixteen linear
 // regex passes over 1 MB, timed just before (best of 3), say how fast this host is right now; budget = max(1000, 40 x that).
 const CPU_BUDGET_FLOOR_MS = 1000;
 const CALIBRATION_K = 40;
