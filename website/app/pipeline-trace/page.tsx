@@ -201,7 +201,7 @@ const EYEBROW =
   "inline-flex items-center gap-2 px-3 py-1 rounded-full border border-border bg-[var(--surface-solid)] text-2xs text-muted font-mono uppercase tracking-widest mb-4";
 
 function LiveScanCounter() {
-  // off-by-default: 2026-11-19 the counter is a placeholder with no stats endpoint behind it (class c); docs/ops/FEATURE-SWITCHES.md
+  // off-by-default: 2026-11-19 the counter has no stats endpoint behind it (class c); docs/ops/FEATURE-SWITCHES.md
   if (process.env.NEXT_PUBLIC_LIVE_COUNTER !== "1") return null;
   return (
     <div className="text-xs text-muted font-mono">

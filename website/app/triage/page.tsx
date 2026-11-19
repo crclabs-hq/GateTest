@@ -196,7 +196,7 @@ function LiveScanCounter() {
   // Placeholder — reads from /api/scan/stats if it eventually exists.
   // For now this renders a static, defensible string and hides cleanly
   // if the endpoint isn't wired (we never claim a number we cannot prove).
-  // off-by-default: 2026-11-19 the counter is a placeholder with no stats endpoint behind it (class c); docs/ops/FEATURE-SWITCHES.md
+  // off-by-default: 2026-11-19 the counter has no stats endpoint behind it (class c); docs/ops/FEATURE-SWITCHES.md
   if (process.env.NEXT_PUBLIC_LIVE_COUNTER !== "1") return null;
   return (
     <div className="text-xs text-muted font-mono">
