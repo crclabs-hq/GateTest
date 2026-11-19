@@ -148,6 +148,8 @@ export interface ScanResult {
   engineMeta?: Record<string, unknown>;
   /** number of files this push/PR changed vs baseRef (null = no base known) */
   changedFiles?: number | null;
+  /** true: a base was known and every changed path was loaded; false: a base was known and at least one changed path was not; null: no base (or no usable one) */
+  changedAllRead?: boolean | null;
   baseRef?: string | null;
 }
 
@@ -362,6 +364,7 @@ async function runGitlabScan(
     rootCause: rootCause ?? null,
     engineMeta,
     changedFiles: null,
+    changedAllRead: null,
     baseRef: null,
   };
 }
@@ -482,6 +485,7 @@ export async function runScan(
   // With no base (first push, force-push, unreadable base) the whole repo
   // is enforced and the verdict says so.
   let changedFiles: Map<string, ReturnType<typeof changedLines>> | null = null;
+  let changedAllRead: boolean | null = null;
   let deletedFiles: string[] = [];
   // The base load is a refinement: skipped when the head load already lost
   // files to the host (the host is struggling) or the deadline has passed, so
@@ -520,6 +524,8 @@ export async function runScan(
         const c = changedAll.get(f.path);
         if (c !== undefined) changedFiles.set(f.path, c);
       }
+      // A head read cut at the wide cap may have lost changed files before the set was known: not all read.
+      changedAllRead = capped.changedBeyondCap === 0 && loaded.truncated !== true;
       // Changed paths that did not fit mean the change was not fully checked: say so, never a pass.
       if (capped.changedBeyondCap > 0) {
         loaded.truncated = true;
@@ -528,6 +534,7 @@ export async function runScan(
     } catch (err) { // error-ok — attribution is a refinement; a base read failure must not fail the scan
       console.warn(`[scan-executor] ${owner}/${repo}: base ${baseRef.slice(0, 7)} unreadable, findings not attributed:`, err instanceof Error ? err.message : String(err));
       changedFiles = null;
+      changedAllRead = null;
     }
   }
   if (engineTier && fileContents.length > ENGINE_MAX_FILES) {
@@ -599,6 +606,7 @@ export async function runScan(
     rootCause: rootCause ?? null,
     engineMeta,
     changedFiles: changedFiles ? changedFiles.size : null,
+    changedAllRead,
     baseRef,
   };
 }

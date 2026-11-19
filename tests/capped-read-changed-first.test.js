@@ -16,10 +16,12 @@ const CHANGED = 'zzz/last.js';
 const OLD = 'module.exports = 1;\n';
 const NEW = 'const key = "AKIAIOSFODNN7EXAMPLF2";\nmodule.exports = 2;\n';
 
+let allDiffer = false; // when set, every file of the base differs from the head
 function repoFiles(ref) {
   const files = [{ path: 'package.json', content: '{"name":"cap","version":"1.0.0"}\n' }];
   for (let i = 0; i < 4100; i++) files.push({ path: `src/f${String(i).padStart(5, '0')}.js`, content: `module.exports = ${i};\n` });
   files.push({ path: CHANGED, content: ref === BASE_SHA ? OLD : NEW });
+  if (allDiffer && ref === BASE_SHA) for (const f of files) f.content += '// base\n';
   return files;
 }
 
@@ -77,11 +79,21 @@ describe('capped read puts the changed paths first', () => {
     const hits = (res.findings || []).filter((f) => f.file === CHANGED);
     assert.ok(hits.length > 0, 'the secret on the changed file is found');
     assert.ok(hits.every((f) => f.inChangedFile === true));
+    assert.strictEqual(res.changedAllRead, true, 'base known and every changed path loaded');
   });
 
   it('control: with no base the capped read leaves the last file out, as today', async () => {
     const res = await mod.runScan('https://github.com/acme/cap', 'full', { trust: 'untrusted' });
     assert.equal(res.status, 'complete');
     assert.equal((res.findings || []).filter((f) => f.file === CHANGED).length, 0);
+    assert.ok(res.changedAllRead == null, 'no base: the field is null or absent');
+  });
+
+  it('more changed paths than the cap: changedAllRead is false and the scan says it was not checked', async () => {
+    allDiffer = true;
+    try {
+      const res = await mod.runScan('https://github.com/acme/cap', 'full', { baseRef: BASE_SHA, trust: 'untrusted' });
+      assert.strictEqual(res.changedAllRead, false);
+    } finally { allDiffer = false; }
   });
 });
