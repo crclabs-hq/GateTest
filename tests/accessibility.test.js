@@ -390,6 +390,15 @@ describe('AccessibilityModule — findings carry the element line (#842 DR-b)', 
     assert.strictEqual(at('heading-hierarchy').line, 7);
   });
 
+  it('ARIA 1.2 roles stay quiet; abstract and unknown roles fire (control pair)', async () => {
+    const page = (body) => `<html lang="en"><head><title>t</title></head><body><main>${body}</main></body></html>`;
+    w('pages/ok.html', page('<div role="meter" aria-valuenow="1">m</div><div role="generic">g</div><p role="paragraph">p</p><span role="time">t</span>'));
+    w('pages/abstract.html', page('<div role="widget">w</div>'));
+    w('pages/bogus.html', page('<div role="bogus">b</div>'));
+    const f = (await run()).filter((c) => c.name.startsWith('a11y:invalid-role:'));
+    assert.deepStrictEqual(f.map((c) => c.name).sort(), ['a11y:invalid-role:pages/abstract.html', 'a11y:invalid-role:pages/bogus.html'], JSON.stringify(f));
+  });
+
   it('NEGATIVE: an <input> inside a JSX comment `{/* … */}` is not "unlabelled"', async () => {
     w('app/form.tsx', 'export const F = () => (\n  <form>\n    {/* <input type="text" /> */}\n  </form>\n);\n');
     const f = (await run()).filter((c) => c.name.startsWith('a11y:input-label:'));

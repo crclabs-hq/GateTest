@@ -61,6 +61,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { runFreshScan } = require('./lib/fresh-scan-report');
+const { startHeartbeat } = require('./lib/scan-heartbeat');
 
 const ROOT = path.resolve(__dirname, '..');
 const MANIFEST = path.join(ROOT, 'reliability-corpus', 'real-world.json');
@@ -436,11 +437,17 @@ function scan(dir, run = runFreshScan) {
   // (scripts/lib/fresh-scan-report.js), never from the clone — a repo that
   // commits its own gatetest-report-latest.json cannot lend a crashed scan
   // its numbers.
-  const r = run([GATETEST, 'scan', '--suite', 'full', '--project', dir], {
-    cwd: ROOT,
-    maxBuffer: 64 * 1024 * 1024,
-    timeout: 20 * 60 * 1000,
-  }, { label: 'realworld' });
+  const beat = startHeartbeat(path.basename(dir));
+  let r;
+  try {
+    r = run([GATETEST, 'scan', '--suite', 'full', '--project', dir], {
+      cwd: ROOT,
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: 20 * 60 * 1000,
+    }, { label: 'realworld' });
+  } finally {
+    beat.stop();
+  }
   if (r.crash) throw new Error(`NOT CHECKED: ${r.crash}`);
   const m = r.output.match(/^\s*Errors:\s*(\d+)\s*(?:blocking)?/m);
   if (!m) {

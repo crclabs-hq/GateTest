@@ -207,6 +207,8 @@ unit — see "Blue/green" below for that one-time migration.
 
 The app's other timers are not installed by this script: `gatetest-tick.timer`, `gatetest-watches.timer` and, since ADR-012 (2026-11-04), `gatetest-estate-sweep.timer`, which POSTs `/api/estate/sweep` with the `CRON_SECRET` bearer at 03:30 UTC (`OnCalendar`, `Persistent=true`, so a box that was down then sweeps on boot) and enqueues one scan per repo in `website/app/data/estate-repos.json`. They are listed and enabled in `scripts/deploy/systemd/README.md`, which also covers `gatetest-queue-drain.service` (GT-F.120): the long-lived driver that asks `/api/scan/worker/tick` again the moment a job was claimed, so a scan starts within seconds, not at the next 2-minute tick. It is installed by the same `cp` and started with `systemctl enable --now gatetest-queue-drain.service`; `gatetest-tick.timer` stays as the sweeper and backstop. Neither is touched by `install-pull-deploy.sh`; on `gatetest-1`, `scripts/new-box/bootstrap.sh` installs them and `verify-host.sh` checks them.
 
+**The tick scripts never put the secret in a process's arguments.** `scripts/deploy/tick.sh` (the 2-minute and 5-minute timers) hands the `CRON_SECRET` bearer header to `curl` on stdin as a config line (`curl -K -`), the same way `pull-deploy.sh` does for its deploy token, because a process's arguments are readable by every local user through `ps` and `/proc/<pid>/cmdline` (a read-only `ps` on `gatetest-1` on 2026-11-15 showed the secret that way). If you hand-run the tick, do not `curl -H "Authorization: Bearer ..."` on the command line; `tests/tick-secret-not-in-argv.test.js` pins the script.
+
 ## Blue/green — no more 502s on every deploy (issue #663)
 
 **The problem this replaces:** every deploy used to restart `gatetest-web` in
@@ -236,12 +238,20 @@ one, or an in-place restart) used to kill a scan mid-run and leave its row
 `running` until `reclaimStuck` found it ten minutes later. Both web units
 (`scripts/deploy/systemd/gatetest-web@.service` and
 `infra/systemd/gatetest-web.service`) now set `KillSignal=SIGTERM` and
-`TimeoutStopSec=30` (systemd's default is 90 s). On SIGTERM
-`website/app/lib/scan-shutdown.js` stops the worker claiming new jobs, waits
+`TimeoutStopSec=30` (systemd's default is 90 s), and state
+`KillMode=control-group` so SIGTERM reaches next-server itself, not only npm,
+and no next-server outlives a stop. A drop-in still overrides any of these, so
+`systemctl cat gatetest-web` on the box is the truth: on 2026-11-19 the live
+unit still waited 90 s, because the installed unit was older than these files.
+On SIGTERM `website/app/lib/scan-shutdown.js` stops the worker claiming new jobs, waits
 up to 10 s for scans about to finish, then hands every scan still running back
 to the queue (`releaseForShutdown`: queued, due now, slot freed, attempt not
 consumed) and exits; SIGKILL follows only if the process is still alive after
-30 s. A row whose worker died without that hand-back is still reclaimed by
+30 s. Its registry of running scans lives on `globalThis` (one per process):
+Next bundles `instrumentation.ts`, which installs the handler, apart from the
+route handlers, which call `track()`. Until 2026-11-19 each bundle had its own
+copy of the module, so the handler saw no scans, released nothing, never exited,
+and every restart orphaned the running scans until SIGKILL (PR 9270). A row whose worker died without that hand-back is still reclaimed by
 `reclaimStuck`, but it now goes to the back of the line: `next_run_at` is
 pushed out 60 s x 2^(attempts-1), capped at 480 s (1, 2, 4, 8 min), so a job
 that kills its worker cannot hold the head of the queue.

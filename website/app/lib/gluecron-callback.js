@@ -42,7 +42,7 @@
  *   }
  */
 
-const { computeGateVerdict, partialSentence, fallbackSentence } = require("./gate-verdict");
+const { computeGateVerdict, partialSentence, fallbackSentence, inChangeBlockersOf } = require("./gate-verdict");
 const { merjaxEnv } = require("./git-host-config");
 
 const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -163,6 +163,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
   if (verdict.diffScope && status !== "error" && status !== "pending") summary = `${summary} · ${verdict.diffScope.sentence}`;
 
   const echoedEventId = validEventId(eventId);
+  const blocking = inChangeBlockersOf(result);
   return {
     repository,
     sha,
@@ -177,6 +178,11 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     // ADR-020: a diff-scoped scan says so here, in its own field. It is never `readPartial`
     // (the host turns any readPartial into a could-not-judge verdict, which blocks the merge).
     ...(verdict.diffScope ? { coverage: coverageOfDiffScope(verdict.diffScope) } : {}),
+    // The findings that block THIS change, named (additive): the totals in `summary` and
+    // `details` are whole-repo, this is the list the author has to fix. Capped, the cap stated.
+    // Present only when there is at least one (a clean or out-of-change-only result keeps the
+    // payload's key set unchanged, pinned by tests/callback-event-id.test.js).
+    ...(blocking.total > 0 ? { blockingInChange: blocking } : {}),
     details: result,
     durationMs,
   };
@@ -307,6 +313,12 @@ async function retryTransient(fn, opts = {}) {
  * @param {{ target?: object, env?: object, fetchImpl?: typeof fetch, sleepImpl?: (ms:number)=>Promise<void> }} [opts]
  * @returns {Promise<{ sent: boolean, reason?: string, status?: number, attempts: number }>}
  */
+/** event/repo/sha of a payload for a log line: identifiers only, never a URL, header, secret or body. */
+function callbackIdentity(payload) {
+  const part = (v, n) => (typeof v === "string" && v ? v.slice(0, n).replace(/\s/g, "") : "-");
+  return `event=${part(payload && payload.eventId, 8)} repo=${part(payload && payload.repository, 100)} sha=${part(payload && payload.sha, 9)}`;
+}
+
 async function postGluecronPayload(payload, opts = {}) {
   const target = opts.target || resolveCallbackTarget(opts.env || process.env);
   if (!target) return { sent: false, reason: "missing-config", attempts: 0 };
@@ -322,6 +334,8 @@ async function postGluecronPayload(payload, opts = {}) {
   }
 
   let attempts = 0;
+  const startedAt = Date.now();
+  const who = callbackIdentity(payload);
   try {
     const res = await retryTransient(async () => {
       attempts += 1;
@@ -340,12 +354,14 @@ async function postGluecronPayload(payload, opts = {}) {
       return { status: r && r.ok ? status || 200 : status || 599, retryAfter: ra };
     }, { sleepImpl: opts.sleepImpl });
     if (res.status < 200 || res.status >= 300) {
-      console.error(`[gluecron-callback] non-OK response: ${res.status} after ${attempts} attempt(s)`);
+      console.error(`[gluecron-callback] non-OK response: ${who} status=${res.status} attempts=${attempts} ms=${Date.now() - startedAt}`);
       return { sent: false, reason: "non-ok", status: res.status === 599 ? 0 : res.status, attempts };
     }
+    // Success was only ever inferred from silence; one line per delivered verdict (never the URL, headers, secret or body).
+    console.warn(`[gluecron-callback] delivered ${who} status=${res.status} ms=${Date.now() - startedAt}`);
     return { sent: true, status: res.status, attempts };
   } catch (err) {
-    console.error("[gluecron-callback] POST failed:", err && err.message ? err.message : err);
+    console.error(`[gluecron-callback] POST failed: ${who} attempts=${attempts} error=${err && err.name ? err.name : "Error"}`);
     return { sent: false, reason: "fetch-error", attempts };
   }
 }
