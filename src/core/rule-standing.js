@@ -277,6 +277,7 @@ function applyStanding(check, opts = {}) {
  */
 function enforcementOn({ explicit, hosted, env = process.env } = {}) {
   if (env.GATETEST_ENFORCE_STANDING === '0') return false;
+  // off-by-default: 2026-11-19 force-on for local runs (class b): hosted scans already default on (Stage 1); a local run opts in; docs/ops/FEATURE-SWITCHES.md
   if (env.GATETEST_ENFORCE_STANDING === '1') return true;
   if (explicit === true) return true;
   if (explicit === false) return false;
