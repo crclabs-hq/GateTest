@@ -103,6 +103,10 @@ export default function ConfigurationDocs() {
                   <td>that rule across all modules</td>
                 </tr>
                 <tr>
+                  <td className="v2-mono text-xs">taint:sink:redirect</td>
+                  <td>a rule whose id has colons, as the report prints it (or with the module in front)</td>
+                </tr>
+                <tr>
                   <td className="v2-mono text-xs">module:rule@glob</td>
                   <td>that rule, only in matching files</td>
                 </tr>
