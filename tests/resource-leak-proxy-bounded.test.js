@@ -14,7 +14,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const acorn = require('acorn');
-const { assertNotSuperlinear } = require('./helpers/bounded-work');
+const { assertNotSuperlinear, cpuClock } = require('./helpers/bounded-work');
 const { scanProxyStream } = require('../src/modules/resource-leak-proxy-stream');
 
 const MODULES = path.join(__dirname, '../src/modules');
@@ -236,7 +236,8 @@ describe('proxy-stream rules: the c6daa6da review shapes grow linearly and are j
 });
 
 describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
-  const cpu = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
+  // The one CPU clock (tests/helpers/bounded-work.js): the calling thread's CPU time, so V8's GC helper threads are not charged.
+  const cpu = cpuClock;
   const timed = (src) => { const t = cpu(); const r = scanProxyStream(src, 'src/a.ts'); return { ms: cpu() - t, r }; };
   const all = { ...REVIEW_AB, ...REVIEW_C };
   // A raw CPU budget on a contended host measures the host (SMT siblings, frequency scaling, cache contention
@@ -251,7 +252,7 @@ describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
     return Math.max(1, Math.min(once(), once(), once()));
   };
   for (const [shape, mk] of Object.entries(all)) {
-    it(`${shape}: bounded CPU at 1 MB (calibrated), and linear when judged`, () => {
+    it(`${shape}: bounded CPU at 1 MB (calibrated), and linear when judged`, async () => {
       const unit = Math.max(1, mk(2).length - mk(1).length);
       const n = Math.max(8, Math.round((1 << 20) / unit));
       const src = mk(n);
@@ -260,14 +261,13 @@ describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
       const budget = Math.max(2000, CALIBRATION_K * ref);
       assert.ok(big.ms < budget, `${shape}: ${Math.round(big.ms)} ms of CPU at ${n} (${src.length} bytes), budget ${Math.round(budget)} ms (reference ${ref.toFixed(1)} ms)`);
       if (big.r.notChecked) return;
-      const small = mk(Math.max(1, Math.round(n / 8)));
-      const best = Math.min(...[0, 1, 2].map(() => timed(small).ms));
-      // A backstop beside the growth tests: 8x the input may cost at most 8^1.5 (22.6x) the time, with 5 ms of clock grain.
-      // Both sides are best of 3: comparing ONE large sample against the best of three small ones let a single GC pause
-      // or a preempted slice on a loaded runner fail linear code (CI run 2130: manyFetches 474 ms vs 20.6 ms). A real
-      // super-linear rule loses on every sample, so the minimum still fails it. The large side re-runs only when needed.
-      const bigBest = big.ms < 22.6 * best + 5 ? big.ms : Math.min(big.ms, timed(src).ms, timed(src).ms);
-      assert.ok(bigBest < 22.6 * best + 5, `${shape}: judged at 1 MB but ${Math.round(bigBest)} ms (best of 3) vs ${best.toFixed(1)} ms at 1/8`);
+      // The backstop is the shared growth check: 8x the input may cost at most 8^1.5 (22.6x) the time, measured as the
+      // minimum over adaptive samples of the main thread's CPU time, with a confirm-before-failing phase.
+      const small = Math.max(1, Math.round(n / 8));
+      await assertNotSuperlinear(assert, `${shape}: judged at 1 MB`, (m) => {
+        const text = mk(m);
+        return () => scanProxyStream(text, 'src/a.ts');
+      }, { sizes: [small, n], maxEscalation: 1 });
     });
   }
 });
