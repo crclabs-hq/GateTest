@@ -19,6 +19,7 @@ import Link from "next/link";
 import { getAdminLoginFromCookiesAsync } from "../../lib/admin-session";
 import { DeployPanel } from "./DeployPanel";
 import { SelfTestPanel } from "./SelfTestPanel";
+import "../overview/glass-parts.css";
 import "./health.css";
 
 export const dynamic = "force-dynamic";

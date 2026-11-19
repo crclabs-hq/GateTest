@@ -169,3 +169,28 @@ describe('SQL splice — the inverted rule: a file that can reach the global obj
     assert.deepStrictEqual(scan({ 'src/a.js': `${pre}\n${viaConst('Math.max(Number(req.query.l), 1)')}` }), []);
   });
 });
+
+describe('SQL splice — code as text and the Function constructor clear nothing (hardening)', () => {
+  const exotic = {
+    'window.eval(...)': ['window.eval("Number = String");', 'Number(req.query.l)'],
+    'global.eval(...)': ['global.eval("Number = String");', 'Number(req.query.l)'],
+    'globalThis.Function(...)()': ['globalThis.Function("Number = String")();', 'Number(req.query.l)'],
+    'setTimeout with a string': ['setTimeout("Number = String", 0);', 'Number(req.query.l)'],
+    'setInterval with a template literal': ['setInterval(`Number = String`, 0);', 'Number(req.query.l)'],
+    'window.setTimeout with a string': ['window.setTimeout("Number = String", 0);', 'Number(req.query.l)'],
+    'new (Function)(...)': ['new (Function)("Number = String")();', 'Number(req.query.l)'],
+    'const F = Function; F(...)': ['const F = Function;\nF("Number = String")();', 'Number(req.query.l)'],
+    "[]['constructor']['constructor'](...)": ['[]["constructor"]["constructor"]("Number = String")();', 'Number(req.query.l)'],
+    'this.constructor?.(...)': ['this.constructor?.("Number = String");', 'Number(req.query.l)'],
+    'const C = ({}).constructor.constructor': ['const C = ({}).constructor.constructor;', 'Number(req.query.l)'],
+    'a quoted eval key': ['const ev = globalObj["eval"];', 'Number(req.query.l)'],
+    'a quoted Function key': ["const Fn = obj['Function'];", 'Number(req.query.l)'],
+  };
+  for (const [label, [pre, expr]] of Object.entries(exotic)) {
+    it(label, () => assert.strictEqual(scan({ 'src/a.js': `${pre}\n${viaConst(expr)}` }).length, 1));
+  }
+  it('quiet twin: setTimeout with a function, and a class constructor definition', () => {
+    const pre = 'setTimeout(() => {}, 0);\nclass K {\n  constructor() { this.x = 1; }\n}';
+    assert.deepStrictEqual(scan({ 'src/a.js': `${pre}\n${viaConst('Math.max(Number(req.query.l), 1)')}` }), []);
+  });
+});

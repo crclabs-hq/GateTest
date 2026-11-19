@@ -130,6 +130,13 @@ const DEFAULT_EXCLUDE_PATTERNS = [
   // Minified / bundled
   /\.min\.(?:js|css|mjs)$/,
   /\.bundle\.(?:js|css|mjs)$/,
+  // drizzle-kit writes <out>/meta/NNNN_snapshot.json and <out>/meta/_journal.json on
+  // every migration: generated schema payloads (+25k lines), like a lockfile. The out
+  // directory is configurable, so no migrations/ or drizzle/ parent is required; the
+  // meta/ parent plus the four-digit _snapshot.json name (or the _journal.json name)
+  // keeps it narrow: meta/notes.json and src/meta/0023_snapshot.ts stay counted.
+  /(?:^|\/)meta\/\d{4}_snapshot\.json$/,
+  /(?:^|\/)meta\/_journal\.json$/,
   // Snapshot tests
   /\.snap$/,
   // Binary-ish formats that git sometimes treats as text

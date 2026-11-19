@@ -4,12 +4,16 @@
  * bar of a blocker (docs/admin-audit/05-synthesis.md §2 "Marks").
  */
 
-.gt-health { max-width: 960px; color: var(--gt-admin-ink-1); }
+.gt-health { max-width: 1360px; color: var(--gt-admin-ink-1); }
+.gt-health .gt-page-h p { font-size: 15px; line-height: 22px; max-width: 70ch; }
 .gt-health-grid { display: grid; gap: 16px; }
 .gt-health a { color: var(--gt-admin-ink-1); text-decoration: underline; text-underline-offset: 2px; }
 
 /* ---- deployed build ----------------------------------------------------- */
-.gt-readiness { margin: 0 0 12px; font-size: 14px; line-height: 20px; }
+.gt-readiness { margin: 0 0 12px; font-size: 15px; line-height: 22px; }
+/* The figure plate bleeds to the card edge, under a hairline. */
+.gt-hl-plate { margin: 0 -16px; border-top: 1px solid var(--gt-admin-line-2); border-bottom: 1px solid var(--gt-admin-line); }
+.gt-hl-ids { margin-top: 12px; }
 .gt-readiness .gt-sev { flex-wrap: wrap; }
 .gt-readiness[data-mark="pass"] .gt-sev { font-weight: 500; }
 
@@ -22,7 +26,7 @@
   gap: 8px 16px;
   margin-bottom: 12px;
 }
-.gt-health-verdict { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; min-width: 0; }
+.gt-health-verdict { margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; min-width: 0; }
 .gt-health-verdict[data-mark="pass"] .gt-sev { color: var(--gt-admin-ink-1); }
 .gt-selftest-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .gt-selftest-acts .gt-admin-btn { min-height: 32px; }
@@ -34,15 +38,16 @@
 
 .gt-checks { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--gt-admin-line); }
 .gt-check { border-bottom: 1px solid var(--gt-admin-line); }
-.gt-check[data-mark="blocker"] { box-shadow: inset 2px 0 0 var(--gt-admin-ink-1); }
+.gt-check[data-mark="blocker"] { box-shadow: inset 2px 0 0 var(--gt-admin-found); }
 .gt-check-h {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 2px 12px;
   width: 100%;
-  min-height: 36px;
-  padding: 8px 8px 8px 10px;
+  min-height: 44px;
+  align-items: center;
+  padding: 9px 12px 9px 14px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -67,7 +72,7 @@ button.gt-check-h:focus-visible { outline-offset: -2px; } /* the ring itself is 
   color: var(--gt-admin-ink-2);
 }
 .gt-check-t { margin-left: auto; font: 400 12px/18px var(--gt-admin-mono); font-variant-numeric: tabular-nums; color: var(--gt-admin-ink-2); }
-.gt-check-b { padding: 0 10px 12px 10px; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.gt-check-b { padding: 0 14px 14px 14px; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
 .gt-check-b h3 { margin: 8px 0 2px; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--gt-admin-ink-2); }
 .gt-check-b p { margin: 0; color: var(--gt-admin-ink-1); }
 .gt-check-b p.gt-mono { font-size: 12px; white-space: pre-wrap; }
@@ -76,3 +81,4 @@ button.gt-check-h:focus-visible { outline-offset: -2px; } /* the ring itself is 
 @media (max-width: 600px) {
   .gt-check-w { flex-basis: 100%; }
 }
+.gt-hl-ids .gt-kv-row > dt { flex: 0 0 9.5rem; }

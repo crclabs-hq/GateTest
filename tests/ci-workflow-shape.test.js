@@ -76,9 +76,9 @@ test('npm test (fast suite) only runs tests/*.test.js, not tests/heavy/', () => 
   assert.match(testScript, /tests\/\*\.test\.js/, 'npm test must use tests/*.test.js glob');
 });
 
-test('the Gluecron gate\'s "All tests pass" step merges stderr into its pipe, so the runner\'s heartbeat reaches the idle watcher, and still exits with the runner\'s status', () => {
+test('the Gluecron gate\'s fast-suite lane (inside the concurrent-lanes step) merges stderr into its pipe, so the runner\'s heartbeat reaches the idle watcher, and still exits with the runner\'s status', () => {
   const src = fs.readFileSync(path.join(ROOT, '.gluecron', 'workflows', 'ci.yml'), 'utf8');
-  const step = src.slice(src.indexOf('- name: All tests pass'));
+  const step = src.slice(src.indexOf('- name: Independent checks as concurrent lanes'));
   const block = step.slice(0, step.indexOf('\n      - name:', 10));
   assert.match(block, /node scripts\/run-tests\.js [^\n]*tests\/\*\.test\.js 2>&1 \| tee \/tmp\/test-suite\.tap/, 'stderr (the heartbeat) must be in the piped stream');
   assert.match(block, /set -o pipefail/);

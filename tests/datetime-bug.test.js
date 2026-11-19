@@ -116,8 +116,8 @@ describe('DatetimeBugModule — JS new Date(y, m, d) one-based month', () => {
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-dt-jsone-')); });
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
-  it('warns on new Date(2026, 2, 14) — Feb or Mar?', async () => {
-    write(tmp, 'src/a.js', 'const d = new Date(2026, 2, 14);\n');
+  it('warns on february = new Date(2026, 2, 14) — a named month one past the literal', async () => {
+    write(tmp, 'src/a.js', 'const february = new Date(2026, 2, 14);\n');
     const r = await run(tmp);
     const hit = r.checks.find((c) => c.name && c.name.startsWith('datetime-bug:one-based-month:'));
     assert.ok(hit);
@@ -139,11 +139,10 @@ describe('DatetimeBugModule — JS new Date(y, m, d) one-based month', () => {
     assert.strictEqual(hits.length, 0);
   });
 
-  it('flags new Date(2026, 11, 25) — month 11 is ambiguous (Nov 1-idx or Dec 0-idx)', async () => {
-    // Per docblock: any 1..12 literal is ambiguous and deserves a flag.
+  it('does not flag new Date(2026, 11, 25) — a valid 0-based December with no contrary evidence', async () => {
     write(tmp, 'src/a.js', 'const d = new Date(2026, 11, 25);\n');
     const r = await run(tmp);
-    assert.ok(r.checks.find((c) => c.name && c.name.startsWith('datetime-bug:one-based-month:')));
+    assert.strictEqual(r.checks.filter((c) => c.passed === false && c.name.startsWith('datetime-bug:')).length, 0);
   });
 });
 
@@ -152,8 +151,8 @@ describe('DatetimeBugModule — JS Date.UTC(y, m, d) one-based month', () => {
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-dt-jsutc-')); });
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
-  it('warns on Date.UTC(2026, 2, 14)', async () => {
-    write(tmp, 'src/a.js', 'const t = Date.UTC(2026, 2, 14);\n');
+  it('warns on february = Date.UTC(2026, 2, 14) — a named month one past the literal', async () => {
+    write(tmp, 'src/a.js', 'const february = Date.UTC(2026, 2, 14);\n');
     const r = await run(tmp);
     const hit = r.checks.find((c) => c.name && c.name.startsWith('datetime-bug:utc-one-based-month:'));
     assert.ok(hit);
@@ -217,7 +216,7 @@ describe('DatetimeBugModule — suppressions', () => {
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
   it('honours // datetime-ok on the same line (JS)', async () => {
-    write(tmp, 'src/a.js', 'const d = new Date(2026, 2, 14); // datetime-ok — legacy epoch\n');
+    write(tmp, 'src/a.js', 'const february = new Date(2026, 2, 14); // datetime-ok — legacy epoch\n');
     const r = await run(tmp);
     const hits = r.checks.filter(
       (c) => c.passed === false && c.name && c.name.startsWith('datetime-bug:'),
@@ -250,7 +249,7 @@ describe('DatetimeBugModule — comment stripping', () => {
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
   it('ignores matches inside JS line comments', async () => {
-    write(tmp, 'src/a.js', '// example: new Date(2026, 2, 14)\nconst x = 1;\n');
+    write(tmp, 'src/a.js', '// example: const february = new Date(2026, 2, 14)\nconst x = 1;\n');
     const r = await run(tmp);
     const hits = r.checks.filter(
       (c) => c.passed === false && c.name && c.name.startsWith('datetime-bug:'),
@@ -259,7 +258,7 @@ describe('DatetimeBugModule — comment stripping', () => {
   });
 
   it('ignores matches inside JS block comments', async () => {
-    write(tmp, 'src/a.js', '/* new Date(2026, 2, 14) */\nconst x = 1;\n');
+    write(tmp, 'src/a.js', '/* const february = new Date(2026, 2, 14) */\nconst x = 1;\n');
     const r = await run(tmp);
     const hits = r.checks.filter(
       (c) => c.passed === false && c.name && c.name.startsWith('datetime-bug:'),
