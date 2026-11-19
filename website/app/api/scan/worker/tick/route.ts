@@ -40,6 +40,8 @@ import {
 import { computeGateVerdict, diffScopeLead } from "@/app/lib/gate-verdict";
 import { siteUrl } from "@/app/lib/site-url";
 import { beat } from "@/app/lib/control/stores/heartbeats";
+import { consoleSchemaState } from "@/app/lib/control/migrate";
+import { enqueueJob, purgeKey, runJobs, EVENTS_PURGE_KIND, type JobSql } from "@/app/lib/control/stores/jobs";
 import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { makeEstateFeed } = require("@/app/lib/estate-flywheel") as { makeEstateFeed: (deps: { recordBatch: (records: unknown[]) => Promise<{ ok: boolean; reason?: string }> }) => (job: unknown) => Promise<{ state: string }> };
@@ -237,9 +239,17 @@ export async function POST(req: NextRequest) {
       console.error("[scan-worker/tick] schema ensure failed (continuing):", err);
     }
 
+    // Ticks do not migrate (ADR-015 A06). The console schema is asserted by one read-only,
+    // lock-free, time-bounded check; when it is behind or unreadable, scans are claimed and run
+    // exactly as before and heartbeats, jobs and events are skipped (`console: not_checked`).
+    const consoleState = await consoleSchemaState(sql);
+    const consoleOk = consoleState.state === "ok";
+    const eventsReport = { written: 0, dropped: 0, reason: null as string | null, tripped: false, skipped: 0, skippedReason: null as string | null };
+    const migrateDeps = { ensureMigrated: async () => ({ state: consoleState.state, reason: (consoleState as { reason?: string }).reason, applied: [] }) };
+
     const result = await scanWorker.runWorkerTick({
       sql,
-      queueStore,
+      queueStore: consoleOk ? queueStore.withQueueEvents(queueStore, eventsReport) : queueStore,
       runScan,
       sendCallback: (args: CallbackArgs) => dispatchCallback(args),
       continuousStore,
@@ -253,9 +263,21 @@ export async function POST(req: NextRequest) {
     // changes the tick's outcome; it is reported as persistence: not_checked.
     const heartbeat = await beat(sql, "worker_tick", result && result.ok === false ? "error" : "ok", {
       ran: (result as { ran?: unknown })?.ran ?? null,
-    });
+    }, migrateDeps);
+
+    // Long admin work (control_jobs) is drained after the scans, bounded; a throw here never
+    // turns a tick that already ran scans into an error. The hourly outbox purge is one such job.
+    let jobs: unknown = { state: "not_checked", reason: "console schema not asserted" };
+    if (consoleOk) {
+      try {
+        await enqueueJob(sql as unknown as JobSql, { kind: EVENTS_PURGE_KIND, dedupeKey: purgeKey(), actor: "system" });
+        jobs = await runJobs(sql as unknown as JobSql, undefined, { worker: "worker_tick" });
+      } catch (err) { // error-ok — reported in the response; the scan result is already decided
+        jobs = { state: "not_checked", reason: err instanceof Error ? err.message : "job drain failed" };
+      }
+    }
     const persistence = (result as { persistence?: unknown })?.persistence ?? heartbeat;
-    return NextResponse.json({ ...result, persistence, heartbeat }, { status: 200 });
+    return NextResponse.json({ ...result, persistence, heartbeat, jobs, console: consoleState, events: consoleOk ? (eventsReport.dropped > 0 ? { state: "not_checked", ...eventsReport } : { state: "ok", ...eventsReport }) : { state: "not_checked", reason: "console schema not asserted" } }, { status: 200 });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "worker tick crashed";
     console.error("[scan-worker/tick] crashed:", msg);

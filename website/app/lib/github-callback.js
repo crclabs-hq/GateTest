@@ -27,7 +27,7 @@ const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
-const { computeGateVerdict, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf } = require('./gate-verdict');
+const { blockerBrief, computeGateVerdict, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -38,6 +38,7 @@ const {
   findingMark,
   modelJudgedTag,
   renderRootCauseLines,
+  renderStandingLines,
   upsertPrComment,
   githubCommentPort,
   commentAuthor,
@@ -222,7 +223,10 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
     const scope = v.attributed ? ' in this change' : '';
     const held = v.blockingPreExisting > 0 ? ` · ${v.blockingPreExisting} pre-existing not enforced` : '';
     const tag = diffScopeOf(scanResult) ? ' · diff-scoped' : '';
-    return `${v.blockingInChange} blocking finding${v.blockingInChange === 1 ? '' : 's'}${scope} (${totalIssues} total)${held}${tag}`.slice(0, 140);
+    // Name the first blocker (`rule file:line`, +N more) before the counts so the 140-char cut
+    // never drops it.
+    const first = v.blockers && v.blockers.length > 0 ? `${blockerBrief(v.blockers[0])}${v.blockers.length > 1 ? ` +${v.blockers.length - 1} more` : ''} · ` : '';
+    return `${first}${v.blockingInChange} blocking finding${v.blockingInChange === 1 ? '' : 's'}${scope} (${totalIssues} total)${held}${tag}`.slice(0, 140);
   }
   if (v.enforced && v.blocking > 0) {
     return `${totalIssues} issue${totalIssues === 1 ? '' : 's'} found — ${v.blocking} blocking, all pre-existing, not enforced on this change`.slice(0, 140);
@@ -421,6 +425,35 @@ function renderFindingBullet(f, ctx) {
   return out;
 }
 
+const PR_COMMENT_MAX_BLOCKERS = 10;
+
+/** The "Blocking" section of a red comment; always says something when the verdict is red. */
+function blockerLines(verdict, ctx) {
+  const list = verdict.blockers || [];
+  const out = [`### Blocking — ${list.length > 0 ? list.length : verdict.blockingInChange} to fix`, ''];
+  if (list.length === 0) {
+    out.push('- The engine reported the gate BLOCKED without a finding list, so the blocking finding is not named here; open the full report.', '');
+    return out;
+  }
+  const mark = findingMark({ severity: 'error', blocking: true });
+  const listed = new Set();
+  for (const b of list.slice(0, PR_COMMENT_MAX_BLOCKERS)) {
+    if (b.src) {
+      // A registry finding goes through the one finding renderer (tags, evidence, ignore reply).
+      listed.add(b.src);
+      out.push(...renderFindingBullet(b.src, ctx));
+      continue;
+    }
+    // Legacy checks have no registry finding to hand to renderFindingBullet: hand-built line.
+    const where = b.where ? ` ${linkifyFinding(b.where, ctx.owner, ctx.repoName, ctx.sha, ctx.webBase)}` : '';
+    out.push(`- ${mark.glyph} ${mark.label} **${b.rule}**${where} — ${b.message.replace(/\s+/g, ' ').slice(0, 200)}`);
+  }
+  ctx.listed = listed;
+  if (list.length > PR_COMMENT_MAX_BLOCKERS) out.push(`- *+${list.length - PR_COMMENT_MAX_BLOCKERS} more*`);
+  out.push('');
+  return out;
+}
+
 /**
  * @param {string} repository  "owner/name"
  * @param {string} sha
@@ -529,18 +562,24 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
       const rank = (f) => (f.inDiff ? 0 : f.inChangedFile ? 1 : 2);
       ranked = ranked.map((f, i) => [f, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([f]) => f);
     }
-    if (ranked.length > 0) {
-      const top = ranked.slice(0, PR_COMMENT_TOP_FINDINGS);
+    // A red check lists every blocker (cap 10, +N more): rule, file:line, message.
+    const rctx = { owner, repoName, sha, webBase, githubHost, attributed: typeof scanResult.changedFiles === 'number' && ranked.some((f) => typeof f.inDiff === 'boolean') };
+    if (state === 'failure') for (const l of blockerLines(verdict, rctx)) lines.push(l);
+    const unlistedAny = ranked.some((f) => !(rctx.listed && rctx.listed.has(f)));
+    if (ranked.length > 0 && unlistedAny) {
+      // Nothing is listed twice: blockers already under "Blocking" are not repeated here.
+      const unlisted = ranked.filter((f) => !(rctx.listed && rctx.listed.has(f)));
+      const top = unlisted.slice(0, PR_COMMENT_TOP_FINDINGS);
       const inDiffCount = attributed ? ranked.length - preExisting : null;
       lines.push(attributed
         ? `### What matters — ${inDiffCount} in this change, ${preExisting} pre-existing (${Math.min(top.length, ranked.length)} of ${ranked.length} shown, blocking first)`
-        : `### What matters (${Math.min(top.length, ranked.length)} of ${ranked.length}, blocking first)`);
+        : `### What matters (${top.length} of ${unlisted.length} not listed above, blocking first)`);
       lines.push('');
       for (const f of top) {
         lines.push(...renderFindingBullet(f, { owner, repoName, sha, webBase, githubHost, attributed }));
       }
-      if (ranked.length > top.length) {
-        lines.push(`- *…${ranked.length - top.length} more, by module below*`);
+      if (unlisted.length > top.length) {
+        lines.push(`- *…${unlisted.length - top.length} more, by module below*`);
       }
       const notes = [];
       if (fsum && fsum.duplicatesCollapsed > 0) notes.push(`${fsum.duplicatesCollapsed} duplicate report${fsum.duplicatesCollapsed === 1 ? '' : 's'} folded (the same line flagged by more than one module counts once)`);
@@ -600,6 +639,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
   // replay command; the same renderer the Action comment uses. Until
   // 2026-10-15 the hosted comment never carried it: cli-engine-runner
   // dropped `summary.rootCause`. A red check without one says so.
+  lines.push(...renderStandingLines(scanResult && scanResult.standing));
   if (state === 'failure') {
     const rc = renderRootCauseLines(scanResult && scanResult.rootCause);
     lines.push('');
