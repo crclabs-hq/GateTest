@@ -359,11 +359,11 @@ const EXPANSION_RE = /^\$\{[A-Za-z_]\w*(:?[-=+?])([^}]*)\}$/;
 const INNERMOST_EXPANSION_RE = /\$\{[^${}]*\}/g;
 
 /**
- * Is the WHOLE value a placeholder? `changeme`, `password`, `xxx`,
+ * Is the WHOLE value a stand-in? `changeme`, `password`, `****`,
  * `<your-key>`, `your_password_here`: yes. `changeme2024!` and `Hunter2_todo`
- * merely CONTAIN a placeholder word, so they are a real credential and are
- * not. The test removes every placeholder word and filler word; if anything
- * is left, it is not a placeholder. Empty counts: nothing is committed.
+ * merely CONTAIN a stand-in word, so they are a real credential and are
+ * not. The test removes every stand-in word and filler word; if anything
+ * is left, it is not a stand-in. Empty counts: nothing is committed.
  * @param {string} value
  * @returns {boolean}
  */
@@ -378,7 +378,7 @@ function isPlaceholderValue(value) {
 /**
  * What a `${NAME...}` expansion stands for in a connection string. A bare
  * reference, or one whose word (any of `:-` `-` `:=` `=` `:+` `+` `:?` `?`) is
- * empty or wholly a placeholder, is `${X}` (a reference). Any other word IS
+ * empty or wholly a stand-in, is `${X}` (a reference). Any other word IS
  * the value the expansion can yield, so it is judged as the literal it is.
  * @param {string} expansion e.g. `${P:-hunter2}`
  * @returns {string}

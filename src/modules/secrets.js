@@ -94,7 +94,7 @@ function safeDecode(text) {
 
 /**
  * True when the URL's query string carries a password parameter whose value
- * is a real literal: not empty, not a reference, not wholly a placeholder. A
+ * is a real literal: not empty, not a reference, not wholly a stand-in. A
  * `?password=...` credential is a credential whatever the userinfo says.
  * Parameter names are URL-decoded first (`pass%77ord`) and any name ENDING in
  * password / passwd / pwd / pass counts (`sslpassword`).
@@ -117,9 +117,9 @@ function queryCarriesPassword(url) {
 /**
  * A Database URL with its credential VALUES taken out (expansions resolved,
  * the userinfo password and every password-named query value removed), so the
- * generic "this match contains a placeholder word" gate judges the host and
+ * generic "this match contains a stand-in word" gate judges the host and
  * path only. The credential itself is judged whole by
- * `_databaseUrlIsPlaceholder`: `changeme2024!` contains a placeholder word and
+ * `_databaseUrlIsPlaceholder`: `changeme2024!` contains a stand-in word and
  * is still a password.
  * @param {string} url
  * @returns {string}
