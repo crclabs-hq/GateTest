@@ -17,7 +17,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { makeTempDir } = require('./helpers/tmp-dir');
-const { assertNotSuperlinear } = require('./helpers/bounded-work');
+const { assertNotSuperlinear, cpuClock } = require('./helpers/bounded-work');
 
 const DeployContract = require('../src/modules/deploy-contract');
 
@@ -31,6 +31,28 @@ function write(root, rel, content) {
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, content);
 }
+
+// Absolute CPU budget beside the growth check (growth cannot see a constant-factor slowdown). Same 1000 ms limit as the
+// old wall-clock bound, but on CPU time and calibrated like tests/resource-leak-proxy-bounded.test.js: sixteen linear
+// regex passes over 1 MB, timed just before (best of 3), say how fast this host is right now; budget = max(1000, 40 x that).
+const CPU_BUDGET_FLOOR_MS = 1000;
+const CALIBRATION_K = 40;
+const REF_TEXT = 'abc def(ghi) {jkl};\n'.repeat(Math.ceil((1 << 20) / 20));
+function referenceMs() {
+  const once = () => { const t = cpuClock(); for (let k = 0; k < 16; k += 1) { const re = /[a-z]+\(/g; while (re.exec(REF_TEXT)) { /* linear scan */ } } return cpuClock() - t; };
+  return Math.max(1, Math.min(once(), once(), once()));
+}
+// Best of 3 CPU runs of the 1 MB work against the calibrated budget; returns { ms, budget }.
+async function assertCpuBudget(label, thunk) {
+  const ref = referenceMs();
+  let ms = Infinity;
+  for (let i = 0; i < 3; i += 1) { const t = cpuClock(); await thunk(); ms = Math.min(ms, cpuClock() - t); }
+  const budget = Math.max(CPU_BUDGET_FLOOR_MS, CALIBRATION_K * ref);
+  assert.ok(ms < budget, `${label}: ${Math.round(ms)} ms of CPU at 1 MB, budget ${Math.round(budget)} ms (reference ${ref.toFixed(1)} ms)`);
+  return { ms, budget };
+}
+// Control stub: linear, but 1.5 x the 1 MB budget of extra CPU per MB, so it is over budget at 1 MB and in proportion below.
+const slowLinear = (bytes, thunk) => async () => { await thunk(); const end = cpuClock() + 1.5 * Math.max(CPU_BUDGET_FLOOR_MS, CALIBRATION_K * referenceMs()) * (bytes / (1 << 20)); while (cpuClock() < end); };
 
 async function scan(server, script, name = 'scripts/deploy-health.sh') {
   const tmp = makeTempDir('gt-rules-deploy-contract-');
@@ -139,12 +161,25 @@ describe('deployContract: tokenised curl parse is linear', () => {
     // Positive control: the file is read and the URL at its end is checked.
     assert.deepStrictEqual(await scan("app.get('/health', h);\n", line(330000)), ['deploy-contract:/gone-health']);
     // maxEscalation 1: files over 1 MiB are not read, so the window must stay at the sizes given.
-    await assertNotSuperlinear(assert, 'deployContract: curl flag run', (flags) => {
+    const mk = (flags) => {
       const tmp = makeTempDir('gt-rules-deploy-contract-perf-');
       write(tmp, 'src/server.js', "app.get('/health', h);\n");
       write(tmp, 'scripts/deploy-health.sh', line(flags));
       return () => new DeployContract().run(makeResult(), { projectRoot: tmp });
-    }, { sizes: [41250, 330000], maxEscalation: 1 });
+    };
+    await assertNotSuperlinear(assert, 'deployContract: curl flag run', mk, { sizes: [41250, 330000], maxEscalation: 1 });
+    await assertCpuBudget('deployContract: curl flag run', mk(330000));
+  });
+
+  test('control: a linear but slow stub passes the growth check and fails the absolute CPU budget', async () => {
+    const mk = (flags) => {
+      const tmp = makeTempDir('gt-rules-deploy-contract-perf-');
+      write(tmp, 'src/server.js', "app.get('/health', h);\n");
+      write(tmp, 'scripts/deploy-health.sh', 'curl ' + '-s '.repeat(flags) + 'http://localhost:3000/gone-health\n');
+      return slowLinear(flags * 3, () => new DeployContract().run(makeResult(), { projectRoot: tmp }));
+    };
+    await assertNotSuperlinear(assert, 'slow linear stub', mk, { sizes: [41250, 330000], maxEscalation: 1 });
+    await assert.rejects(assertCpuBudget('slow linear stub', mk(330000)), /budget/);
   });
 
   test('fires and stays quiet: the output-flag value is a file, the URL after it is still checked', async () => {
