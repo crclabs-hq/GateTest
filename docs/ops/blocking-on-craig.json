@@ -1521,12 +1521,32 @@
     },
     {
       "id": "switch-audit-integrations-legal-2026-11-19",
-      "title": "Built means on: the switch audit needs your explicit words for two integrations/ counts and one legal sub-processor line",
+      "title": "Built means on: the switch audit (answered 2026-11-19 ~07:00Z)",
       "since": "2026-11-19",
-      "unblocks": "The GateTest switch audit (branch feat/built-means-on-switches, head 87475f483, not a PR yet), which turns on built capability per your 2026-11-15 rule. Its review failed on two things only this repo's protected and legal files can fix: integrations/marketplace/screenshots.md:15 and integrations/homebrew/gatetest.rb:16 still say 124 modules, and the cveFeed module (now on) sends package names, never code, to osv.dev on hosted scans while website/app/legal/_facts.js does not list OSV.dev as a sub-processor. integrations/ is protected (CLAUDE.md, Protected Platforms rule 1) and the legal list is public-facing, so the sessions may not edit either without your words. Every other estate platform has finished its audit.",
+      "unblocks": "The GateTest switch audit (branch feat/built-means-on-switches, head 87475f483, not a PR yet), which turns on built capability per your 2026-11-15 rule. Its review failed on two things only this repo's protected and legal files can fix: integrations/marketplace/screenshots.md:15 and integrations/homebrew/gatetest.rb:16 still say 124 modules, and the cveFeed module (now on) sends package names, never code, to osv.dev on hosted scans while website/app/legal/_facts.js does not list OSV.dev as a sub-processor. integrations/ is protected (CLAUDE.md, Protected Platforms rule 1) and the legal list is public-facing, so the sessions may not edit either without your words. Every other estate platform has finished its audit. ANSWERED: Craig in the lead session at about 07:00Z, 'you can make these decisions as lead 1,2 3 ok'. The lead's branch feat/built-means-on-switches now carries the two integrations/ counts, the OSV.dev sub-processor line and the module-count-sync widening.",
       "step": "Reply in the session, in your own words: yes, update the two module counts in integrations/ (marketplace/screenshots.md:15 to '92 of the 125', homebrew/gatetest.rb:16 to 125) and add OSV.dev to website/app/legal/_facts.js. The lead then fixes both on the branch, widens tests/module-count-sync.test.js to cover integrations/, gets the review, opens the PR and arms it.",
       "where": "reply in the session",
       "priority": 2,
+      "done": true
+    },
+    {
+      "id": "ci-runner-adr-013-stage-1-approved-2026-11-19",
+      "title": "Own CI runner (ADR-013 stage 1, GT-F.149): approved by the lead, needs Craig's hands for the box, the DNS record and the runner token",
+      "since": "2026-11-19",
+      "unblocks": "GateTest PRs stop waiting in the shared Merjax queue (44 runs queued for 12 slots at 07:30Z on 2026-11-19; the 19:00Z designs deadline on 2026-11-18 was missed in it). Lead decision 2026-11-19 (Craig: lead decides): ADR-013 stage 1 is approved on a 4 vCPU / 16 GB high-performance instance, about $96 a month.",
+      "step": "Order the box (vhp 4c/16GB) on GateTest's own provider account, add its DNS record, and type the runner registration token into the box (keyboard to the box, never through chat). The lead then runs the bootstrap in docs/plans/ADR-013-own-ci-runner.md.",
+      "where": "GateTest's host provider account, the DNS panel, and the box console",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "repo-secrets-decision-2026-11-19",
+      "title": "Repo secrets after the 12 Nov restore: only NPM_TOKEN comes back (lead decision); it needs Craig to mint it",
+      "since": "2026-11-19",
+      "unblocks": "The v1.64.0 npm publish (tag v1.64.0, .gluecron/workflows/publish.yml). Lead decision 2026-11-19: DATABASE_URL and GATETEST_ADMIN_PASSWORD are NOT restored to the Merjax repo secrets, because production credentials do not go on shared runners. Their users move to box timers instead (the confidence-calibrator trainer, and the digest trigger through CRON_SECRET): code work for the lead, not Craig's. This narrows the earlier item release-v1-64-0-repo-secrets-2026-11-19 to NPM_TOKEN alone.",
+      "step": "Mint a granular npm token: publish-only, scoped to the @gatetest packages, 90-day expiry. Enter it as NPM_TOKEN at the Merjax repo settings for ccantynz/gatetest (keyboard to the panel). Then dispatch \"Publish to npm\" on refs/tags/v1.64.0, or tell the lead to.",
+      "where": "npmjs.com access tokens, then the Merjax repo secrets panel",
+      "priority": 1,
       "done": false
     }
   ]
