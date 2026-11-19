@@ -235,37 +235,6 @@ describe('proxy-stream rules: the c6daa6da review shapes grow linearly and are j
   });
 });
 
-/**
- * The fastest of up to `tries` samples, sampling again only while every sample so far is at or over `limitMs`:
- * a miss is confirmed before it fails, as tests/helpers/bounded-work.js does (its point 3). PR #8944's
- * merge gate failed ifElseChain at 2030 ms against 2000 on one sample, under ten concurrent lanes. More
- * samples can only lower the minimum toward the true cost, and work that really is over the limit misses on every one.
- */
-function confirmedMs(limitMs, sample, tries = 3) {
-  let best = sample();
-  for (let i = 1; i < tries && best.ms >= limitMs; i += 1) {
-    const s = sample();
-    if (s.ms < best.ms) best = s;
-  }
-  return best;
-}
-
-describe('proxy-stream rules: a 1 MB miss is confirmed before it fails', () => {
-  const clock = (msList) => { let i = 0; const calls = () => i; return { calls, sample: () => ({ ms: msList[i++], r: null }) }; };
-  it('one sample stolen by a neighbour (2030 ms, then 1500 ms) passes on the second look', () => {
-    const c = clock([2030, 1500, 1400]);
-    assert.deepStrictEqual([confirmedMs(2000, c.sample).ms, c.calls()], [1500, 2]);
-  });
-  it('CONTROL: work over the limit on every look still fails', () => {
-    const c = clock([2030, 2100, 2050]);
-    assert.deepStrictEqual([confirmedMs(2000, c.sample).ms, c.calls()], [2030, 3]);
-  });
-  it('CONTROL: a first sample under the limit is not sampled again', () => {
-    const c = clock([1200, 900]);
-    assert.deepStrictEqual([confirmedMs(2000, c.sample).ms, c.calls()], [1200, 1]);
-  });
-});
-
 describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
   const cpu = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
   const timed = (src) => { const t = cpu(); const r = scanProxyStream(src, 'src/a.ts'); return { ms: cpu() - t, r }; };
@@ -274,9 +243,8 @@ describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
     it(`${shape}: under 2 s of CPU at 1 MB, and linear when judged`, () => {
       const unit = Math.max(1, mk(2).length - mk(1).length);
       const n = Math.max(8, Math.round((1 << 20) / unit));
-      const src = mk(n);
-      const big = confirmedMs(2000, () => timed(src));
-      assert.ok(big.ms < 2000, `${shape}: ${Math.round(big.ms)} ms of CPU at ${n} (${src.length} bytes), the best of 3 samples`);
+      const big = timed(mk(n));
+      assert.ok(big.ms < 2000, `${shape}: ${Math.round(big.ms)} ms of CPU at ${n} (${mk(n).length} bytes)`);
       if (big.r.notChecked) return;
       const small = mk(Math.max(1, Math.round(n / 8)));
       const best = Math.min(...[0, 1, 2].map(() => timed(small).ms));
