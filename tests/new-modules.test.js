@@ -971,8 +971,11 @@ describe('IntentVerification', () => {
     const result = makeResult('intentVerification');
     await m.run(result, { projectRoot: tmp });
     assert.strictEqual(result.errorChecks.length, 0);
-    const info = result.checks.find(c => c.name === 'intent-verification:no-key');
-    assert.ok(info, 'Should emit no-key info check');
+    // No key means the review did not run: a not-checked result, never a passed info check.
+    const info = result.checks.find(c => c.name === 'intentVerification:not-checked');
+    assert.ok(info, 'Should emit a not-checked result');
+    assert.strictEqual(info.passed, false);
+    assert.match(info.message, /no key/);
   });
 });
 

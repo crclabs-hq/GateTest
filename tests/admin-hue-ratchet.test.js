@@ -48,7 +48,6 @@ const DESIGN = hue.parseDesignTokens(read(ROOT, 'DESIGN.md'));
 // ONLY EVER LOWER THESE. A file reaching zero leaves the list; the list
 // reaching empty is first-wave PR #12's exit criterion.
 const RATCHET = Object.freeze({
-  'compliance/page.tsx': 20,
   'integrations/tallrig/page.tsx': 3,
   'tabs/KeysTab.tsx': 4,
   'tabs/NuclearFixSnippets.tsx': 3,
@@ -57,10 +56,7 @@ const RATCHET = Object.freeze({
   'tabs/ScansTab.tsx': 4,
   'tabs/ServerScanTab.tsx': 13,
   'tabs/WatchdogBriefing.tsx': 7,
-  'tabs/WatchdogPanel.tsx': 15,
   'tabs/WatchdogTab.tsx': 11,
-  'triage/FleetIntelligencePanel.tsx': 3,
-  'triage/page.tsx': 17,
   'ui.tsx': 3,
 });
 
@@ -447,8 +443,18 @@ describe('token contract (website/app/admin/tokens.css)', () => {
     assert.match(title, /font-size:\s*clamp\(34px, 4vw, 52px\)/);
     for (const file of adminSources().filter((f) => notConsole(f))) {
       const n = (read(file).match(/var\(--gt-admin-g-text\)/g) || []).length;
-      assert.equal(n, rel(file) === 'admin.css' ? 1 : 0, `${rel(file)}: the headline gradient is used on the page title only`);
+      // DESIGN.md section 3 allows the gradient on page titles AND status sentences: the Overview's
+      // verdict sentence is the one status sentence, and it is the only other use.
+      const allowed = { 'admin.css': 1, 'overview/overview.css': 1 }[rel(file)] || 0;
+      assert.equal(n, allowed, `${rel(file)}: the headline gradient is used on the page title and the Overview verdict sentence only`);
     }
+    // The one other use: the Overview verdict's own text, and it is switched off for a verdict that is a finding.
+    const overviewCss = read(ADMIN, 'overview', 'overview.css');
+    const verdictText = rule(overviewCss, '.gt-ov .gt-verdict-h > span');
+    assert.match(verdictText, /background:\s*var\(--gt-admin-g-text\)/);
+    const foundVerdict = rule(overviewCss, '.gt-ov .gt-verdict[data-verdict="read-failed"] .gt-verdict-h > span,\n.gt-ov .gt-verdict[data-verdict="not-running"] .gt-verdict-h > span');
+    assert.match(foundVerdict, /background:\s*none/);
+    assert.match(foundVerdict, /color:\s*var\(--gt-admin-found-ink\)/);
     assert.match(rule(adminCss, '.gt-admin-badge'), /border-radius:\s*var\(--gt-admin-radius-pill\)/);
     // The tile grid is a figure row: ruled, no fill and no box per figure.
     const tile = rule(adminCss, '.gt-admin-ops-tile');

@@ -12,6 +12,7 @@
  * Protocol (all data is structured-cloneable):
  *   parent -> worker   workerData: the runFullEngine options, minus onModuleEnd
  *   worker -> parent   { type: 'ready' }                  the engine code loaded
+ *                      { type: 'progress', name }         a module started (name only)
  *                      { type: 'module', envelope }       one per finished module
  *                      { type: 'done', result }           runFullEngine's return
  *                      { type: 'error', name, message }   runFullEngine threw
@@ -49,6 +50,7 @@ async function main() {
   try {
     const result = await runFullEngine({
       ...workerData,
+      onModuleStart: (name) => post({ type: 'progress', name }),
       onModuleEnd: (envelope) => post({ type: 'module', envelope }),
     });
     post({ type: 'done', result });

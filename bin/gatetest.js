@@ -257,6 +257,14 @@ const HELP = `
                        gate.modelVerdictsBlock in .gatetest.json, or
                        GATETEST_MODEL_VERDICTS_BLOCK=1) to opt model-judged
                        findings INTO blocking like a deterministic one.
+    --enforce-standing Let each rule's measured precision decide whether it
+                       blocks (ADR-021): a proven rule (Wilson lower bound
+                       >= 0.95) blocks, 0.80 to 0.95 is a warning, below
+                       that is reported as not checked. Rules that block
+                       today without enough judged findings keep blocking,
+                       labelled, until the grace date. Hosted scans enforce
+                       by default; or set gate.enforceStanding, or
+                       GATETEST_ENFORCE_STANDING=1 (=0 forces it off).
     --baseline         Snapshot every CURRENT finding into
                        .gatetest/baseline.json ("clean as you code").
                        Commit the file; later runs only fail on NEW
@@ -999,6 +1007,8 @@ async function main() {
     // The Fifty, move 14 — CLI flag wins; config key / env var are read
     // inside GateTestRunner's constructor when this is absent.
     ...(args.modelVerdictsBlock === true ? { modelVerdictsBlock: true } : {}),
+    // ADR-021 Stage 1 — the flag wins; config key / env are read in the runner.
+    ...(args.enforceStanding === true ? { enforceStanding: true } : {}),
     ...(args.baseline ? { captureBaseline: true } : {}),
     ...(incrementalSince ? { incrementalSince } : {}),
     ...(typeof args.confidenceThreshold === 'number'

@@ -72,7 +72,7 @@ function exportedNames(code) {
   const dflt = new RegExp(`export\\s+default\\s+(${ID})\\b`, 'g');
   while ((m = dflt.exec(code)) !== null) out.add(m[1]);
   const lists = /(?:export\s*\{([^}]*)\}|(?:module\.)?exports\s*=\s*\{([^}]*)\})/g;
-  while ((m = lists.exec(code)) !== null) take(m[1] || m[2]);
+  while ((m = lists.exec(code)) !== null) take(m[1] || m[2] || '');
   const decl = new RegExp(`export\\s+(?:const|let|var)\\s+(${ID})\\b`, 'g');
   while ((m = decl.exec(code)) !== null) out.add(m[1]);
   return out;
