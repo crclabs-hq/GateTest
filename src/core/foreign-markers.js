@@ -36,7 +36,7 @@
 const { ruleIdentity } = require('./rule-identity');
 const { maskSource, literalKindAt } = require('./source-strip');
 
-const FAMILY = Object.freeze({ SECRET: 'secret', SECURITY: 'security', ALL: 'all' });
+const FAMILY = Object.freeze({ SECRET: 'secret', SECURITY: 'security', REDOS: 'redos', ALL: 'all' });
 
 /**
  * Families. `modules` are registry names; `rules` are tested against the rule
@@ -52,6 +52,8 @@ const FAMILIES = Object.freeze({
       'shell', 'terraform', 'kubernetes', 'ssrf', 'authBypass', 'cookieSecurity', 'tlsSecurity', 'crossFileTaint', 'redos', 'webHeaders'],
     excludeRules: SECRET_RULE_RE,
   },
+  // `redos-ok` is this tool's own marker for the one module whose findings are about a regex's cost.
+  [FAMILY.REDOS]: { modules: ['redos'] },
 });
 
 const WORD = '(?<![\\w-])';
@@ -72,12 +74,13 @@ const MARKERS = Object.freeze({
   'nosemgrep': { re: new RegExp(`${WORD}nosemgrep${END}${RULE_LIST}`, 'i'), families: [FAMILY.SECURITY], rules: true },
   'gluecron:allow-secret': { re: new RegExp(`${WORD}gluecron:allow-secret${END}`, 'i'), families: [FAMILY.SECRET] },
   'gluecron:allow-static-scan': { re: new RegExp(`${WORD}gluecron:allow-static-scan${END}`, 'i'), families: [FAMILY.SECURITY] },
+  'redos-ok': { re: new RegExp(`${WORD}redos-ok${END}`), families: [FAMILY.REDOS] },
   'selfcheck-ignore': { re: new RegExp(`${WORD}selfcheck-ignore${END}(?:[ \\t]+([\\w.\\-/:]+))?`, 'i'), families: [FAMILY.SECRET, FAMILY.SECURITY], rules: true },
 });
 
 const UNMAPPED_MARKERS = Object.freeze(['host-ambient:', 'verdict-site:']);
 
-const KEYWORDS = ['gitleaks', 'nosec', 'nosonar', 'nosemgrep', 'gluecron:allow', 'selfcheck-ignore'];
+const KEYWORDS = ['gitleaks', 'nosec', 'nosonar', 'nosemgrep', 'gluecron:allow', 'selfcheck-ignore', 'redos-ok'];
 
 const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9*]/g, '');
 
@@ -192,6 +195,7 @@ function familiesOf(check) {
   if (sec.modules.includes(mod) || (sec.ruleModules.includes(mod) && sec.rules.test(rule))) out.add(FAMILY.SECRET);
   const st = FAMILIES[FAMILY.SECURITY];
   if (st.modules.includes(mod) && !(sec.ruleModules.includes(mod) && st.excludeRules.test(rule))) out.add(FAMILY.SECURITY);
+  if (FAMILIES[FAMILY.REDOS].modules.includes(mod)) out.add(FAMILY.REDOS);
   return out;
 }
 
