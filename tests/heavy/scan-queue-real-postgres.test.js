@@ -942,6 +942,23 @@ suite('scan queue on a real PostgreSQL', () => {
       assert.equal(x.twins.length + y.twins.length, 1, 'the one queued twin is answered by exactly one lane');
     });
 
+    it('KI 163: recordCallbackVia points a silent row at the chosen row and keeps its other metadata; getScanById reads it back', async () => {
+      await reset(3, 0);
+      await gl('chosen'); await gl('silent');
+      const chosen = await stat('chosen');
+      const [{ id: chosenId }] = await sql`SELECT id FROM scan_queue WHERE event_id = 'q-chosen'`;
+      const [{ id: silentId }] = await sql`SELECT id FROM scan_queue WHERE event_id = 'q-silent'`;
+      await store.recordCallbackVia(silentId, chosenId, sql);
+      const row = await store.getScanById(silentId, sql);
+      assert.equal(obj(row.metadata).callback.via, chosenId);
+      assert.equal(obj(row.metadata).eventId, uid('silent'), 'the echo id stays');
+      assert.equal(obj(row.metadata).callback.state, undefined, 'no delivery state on a silent row');
+      assert.equal((await store.getScanById(chosenId, sql)).event_id, 'q-chosen');
+      assert.ok(chosen);
+      for (const bad of [0, -1, 'x', null, 1.5]) assert.equal(await store.getScanById(bad, sql), null, String(bad));
+      await assert.rejects(store.recordCallbackVia(silentId, 'x', sql), /viaId/);
+    });
+
     it('measurement: duplicateShaRows counts queued rows sharing (host, repo, sha), counts only', async () => {
       await reset(3, 0);
       await gl('a'); await gl('b'); await gl('c'); await gl('d', { sha: S2 });

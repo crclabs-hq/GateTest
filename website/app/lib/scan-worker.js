@@ -574,14 +574,17 @@ function chooseCallbackRow(job, twins) {
 }
 
 /**
- * Record the rows that were answered on our side and got NO callback of their own, with the
- * chosen row's delivery state (a twin is never re-sent under its own eventId).
+ * Record the rows that were answered on our side and got NO callback of their own. Each points at
+ * the row whose callback answered the group (`via`), including the scanned row when a twin was
+ * chosen. Delivery state and the resend counter stay on the chosen row only, so a redelivery of
+ * any member re-sends the chosen row's verdict under the chosen row's eventId, once per group
+ * (KI 163). A store without recordCallbackVia records nothing: such a row cannot be re-sent.
  */
-async function recordSilentRows({ rows, delivery, queueStore, sql }) {
-  const state = delivery === 'undelivered' ? 'undelivered' : 'delivered';
+async function recordSilentRows({ rows, target, queueStore, sql }) {
+  if (!queueStore || typeof queueStore.recordCallbackVia !== 'function') return;
   for (const r of rows) {
     try {
-      await queueStore.recordCallbackDelivery(r.id, { state, status: 0 }, sql);
+      await queueStore.recordCallbackVia(r.id, target.id, sql);
     } catch (err) {
       console.error('[scan-worker] could not record coalesced twin delivery:', err && err.message ? err.message : err);
     }
@@ -1039,7 +1042,7 @@ async function claimAndRunNextJob({
     const done = { ok: true, ran: job.id, reclaimed };
     if (twins.length > 0) {
       const silent = [job, ...twins].filter((r) => r !== target);
-      await recordSilentRows({ rows: silent, delivery, queueStore, sql });
+      await recordSilentRows({ rows: silent, target, queueStore, sql });
       done.coalesced = { rows: twins.length, callbackFor: target === job ? 'scanned' : 'twin', silent: silent.length };
     }
     if (persistence) done.persistence = persistence;

@@ -664,6 +664,49 @@ async function getScanByEventId(eventId, sql) {
 }
 
 /**
+ * One row by primary key (same columns as getScanByEventId). The resend path follows a silent
+ * row's `metadata.callback.via` to the row whose callback answered its group (KI 163).
+ * @param {number} id
+ * @param {Function} sql
+ */
+async function getScanById(id, sql) {
+  if (!sql || typeof sql !== 'function') throw new Error('getScanById: sql tagged-template is required');
+  const n = Number(id);
+  if (!Number.isSafeInteger(n) || n <= 0) return null;
+  const rows = await sql`
+    SELECT id, event_id, repository, sha, ref, pull_request_number, host,
+           triggered_by, metadata, status, attempts, last_error, result_json,
+           created_at, started_at, completed_at
+    FROM scan_queue
+    WHERE id = ${n}
+    LIMIT 1
+  `;
+  return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+}
+
+/**
+ * Mark a row that got NO callback of its own as answered by another row's callback
+ * (`metadata.callback = { via: <chosen row id> }`). It carries no delivery state and no resend
+ * counter: both live on the chosen row only, so a group re-sends at most MAX_RESENDS times
+ * however many members are redelivered (KI 163).
+ * @param {number} id
+ * @param {number} viaId
+ * @param {Function} sql
+ */
+async function recordCallbackVia(id, viaId, sql) {
+  if (!sql || typeof sql !== 'function') throw new Error('recordCallbackVia: sql tagged-template is required');
+  if (id === null || id === undefined) throw new Error('recordCallbackVia: id is required');
+  const via = Number(viaId);
+  if (!Number.isSafeInteger(via) || via <= 0) throw new Error('recordCallbackVia: viaId must be a row id');
+  const json = JSON.stringify({ via, at: new Date().toISOString() });
+  await sql`
+    UPDATE scan_queue
+    SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('callback', ${json}::jsonb)
+    WHERE id = ${id}
+  `;
+}
+
+/**
  * Record whether the verdict callback reached the git host, in the row's
  * metadata (`metadata.callback`): no new column, no migration. The duplicate
  * push path reads it to re-send a verdict the host never received.
@@ -1570,6 +1613,8 @@ module.exports = {
   claimOf,
   heartbeatSlot,
   getScanByEventId,
+  getScanById,
+  recordCallbackVia,
   recordCallbackDelivery,
   markDone,
   markFailed,
