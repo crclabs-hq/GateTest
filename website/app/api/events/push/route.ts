@@ -71,7 +71,7 @@ function logRefusal(status: number, rawBody: string) {
   let repo = "-";
   try {
     const b = JSON.parse(rawBody);
-    const clean = (v: unknown, n: number) => (typeof v === "string" && v ? v.slice(0, n).replace(/\s/g, "") : "-");
+    const clean = (v: unknown, n: number) => (typeof v === "string" && v ? v.replace(/[^\x21-\x7e]/g, "").slice(0, n) || "-" : "-");
     eventId = clean(b && b.eventId, 8);
     repo = clean(b && b.repository, 100);
   } catch {

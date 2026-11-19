@@ -98,6 +98,15 @@ describe('push route refusal visibility', () => {
     const { lines } = await capture(() => POST(reqOf({ authorization: BAD }, 'not json')));
     assert.deepEqual(lines, ['[events-push] refused status=401 reason=auth eventId=- repo=-']);
   });
+  it('control characters and ANSI escapes in an unauthenticated body never reach the log', async () => {
+    process.env.MERJAX_EMITTER_SECRET = 'emitter-secret-abc';
+    const { POST } = loadRoute();
+    const hostile = JSON.stringify({ eventId: '\u001b[31m1234\n5678', repository: 'own\u001b]0;x\u0007er/na\r\nme', sha: SHA, ref: 'refs/heads/main' });
+    const { lines } = await capture(() => POST(reqOf({ authorization: BAD }, hostile)));
+    assert.equal(lines.length, 1);
+    assert.ok(!/[^\x20-\x7e]/.test(lines[0]), `non-printable byte in: ${JSON.stringify(lines[0])}`);
+    assert.equal(lines[0], '[events-push] refused status=401 reason=auth eventId=[31m1234 repo=own]0;xer/name');
+  });
   it('a valid push logs no refused line', async () => {
     process.env.MERJAX_EMITTER_SECRET = 'emitter-secret-abc';
     const { POST } = loadRoute();
