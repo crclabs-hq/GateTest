@@ -65,6 +65,19 @@ const STUCK_MARGIN_MINUTES = 6;
  * read "Gate held" for up to 24 h).
  */
 const STUCK_RUNNING_MINUTES = Math.ceil(HOSTED_SCAN_BUDGET_MS / 60_000) + STUCK_MARGIN_MINUTES;
+
+/**
+ * Claim priority (KI 162, 2026-11-19). A request the git host's MERGE GATE is waiting on
+ * (Merjax sends `reason: "merge_gate"` for an armed head) is claimed before ordinary scans:
+ * a late verdict there throws away a green merge-train run on another platform. Starvation
+ * guard: an ordinary row that has been due for PRIORITY_STARVE_MINUTES joins the first class
+ * and competes by age, so no scan waits behind a stream of merge-gate requests for longer than
+ * that. Any other `reason` is stored but gets no priority. QUEUE_REASON_MAX_LEN is the one bound
+ * events-push.js validates against.
+ */
+const MERGE_GATE_REASON = 'merge_gate';
+const PRIORITY_STARVE_MINUTES = 60;
+const QUEUE_REASON_MAX_LEN = 32;
 /**
  * A reclaimed row (its worker died mid-scan) goes to the BACK of the line:
  * next_run_at = NOW() + RECLAIM_BACKOFF_BASE_SECONDS * 2^(attempts-1), capped
@@ -501,7 +514,9 @@ function runSlotClaim(sql, concurrency) {
     WITH cfg AS (
       SELECT ${concurrency}::int AS n,
              ${SLOT_STALE_SECONDS}::int AS stale_s,
-             ${MAX_ATTEMPTS}::int AS max_attempts
+             ${MAX_ATTEMPTS}::int AS max_attempts,
+             ${MERGE_GATE_REASON}::text AS first_reason,
+             ${PRIORITY_STARVE_MINUTES}::int AS starve_m
     ), slot AS (
       SELECT s.slot FROM scan_slots s, cfg
       WHERE s.slot <= cfg.n
@@ -519,7 +534,10 @@ function runSlotClaim(sql, concurrency) {
       WHERE EXISTS (SELECT 1 FROM slot)
         AND status = 'queued' AND next_run_at <= NOW()
         AND attempts < cfg.max_attempts
-      ORDER BY next_run_at ASC, id ASC
+      ORDER BY CASE WHEN metadata->>'reason' = cfg.first_reason
+                      OR next_run_at <= NOW() - make_interval(mins => cfg.starve_m)
+                    THEN 0 ELSE 1 END,
+               next_run_at ASC, id ASC
       FOR UPDATE OF scan_queue SKIP LOCKED
       LIMIT 1
     ), claimed AS (
@@ -1401,6 +1419,9 @@ function withQueueEvents(base, sink) {
 }
 
 module.exports = {
+  MERGE_GATE_REASON,
+  PRIORITY_STARVE_MINUTES,
+  QUEUE_REASON_MAX_LEN,
   withQueueEvents,
   QUEUE_EVENT_KINDS,
   emitQueueEvent,
