@@ -1,11 +1,14 @@
 import type { ReactNode } from "react";
+import "./state-glyph.css";
 
 /**
  * StateGlyph — the ONE status mark (onboarding audit 2026-10-08, §3 legend;
- * owner design law). Meaning is carried by SHAPE, fill and weight, never by
- * hue, and every glyph is printed with its word beside it:
+ * owner design law). Meaning is carried by SHAPE, fill and weight; the gloss
+ * of DESIGN.md section 4 only finishes it (state-glyph.css: a lit blue orb
+ * for a pass, a lit amber square for a blocking finding, a ring for not
+ * checked), and every glyph is printed with its word beside it:
  *
- *   ●  pass         the one place the accent appears
+ *   ●  pass         the one place the accent appears; a glossy blue orb
  *   ■  blocking     solid square, word at weight 600
  *   ◆  high         solid diamond
  *   ◐  medium       half-filled circle
@@ -17,8 +20,9 @@ import type { ReactNode } from "react";
  *                   the visitor allows motion; still under reduced motion)
  *   ⦸  unavailable  slashed circle: a closed door, not a not-checked ring
  *
- * The SVG is aria-hidden; the word is the accessible text. Colours are theme
- * tokens, so the same DOM renders in the white and the black theme.
+ * The mark is aria-hidden; the word is the accessible text. Colours are
+ * tokens (state-glyph.css), never a literal. Pass and blocking are drawn by
+ * CSS (a gradient needs no SVG defs, so the same mark renders on the server).
  */
 export type GlyphState =
   | "pass"
@@ -50,9 +54,8 @@ const STROKE = { fill: "none", stroke: "currentColor", strokeWidth: 1.6 } as con
 function Shape({ state }: { state: GlyphState }) {
   switch (state) {
     case "pass":
-      return <circle cx="8" cy="8" r="5" fill="currentColor" />;
     case "blocking":
-      return <rect x="3" y="3" width="10" height="10" rx="1" fill="currentColor" />;
+      return null; // drawn by CSS, see StateGlyph below
     case "high":
       return <path d="M8 2.2 13.8 8 8 13.8 2.2 8z" fill="currentColor" />;
     case "medium":
@@ -97,14 +100,17 @@ export function StateGlyph({
   label?: ReactNode;
   className?: string;
 }) {
-  // Pass is the one accent; low is muted; everything else is ink.
-  const ink = state === "pass" ? "text-accent" : state === "low" ? "text-[var(--v2-muted)]" : "";
+  const drawn = state === "pass" || state === "blocking";
   return (
-    <span className={`inline-flex items-center gap-1.5 ${className}`} data-glyph={state}>
-      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" className={`shrink-0 ${ink} ${state === "running" ? "motion-safe:animate-spin" : ""}`}>
-        <Shape state={state} />
-      </svg>
-      <span className={`${state === "blocking" ? "font-semibold" : ""} ${state === "low" ? "text-[var(--v2-muted)]" : ""}`}>
+    <span className={`sg inline-flex items-center gap-1.5 ${className}`} data-glyph={state}>
+      {drawn ? (
+        <span className={`sg-mark ${state === "pass" ? "sg-orb" : "sg-square"}`} aria-hidden="true" />
+      ) : (
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" className={`sg-mark sg-${state} shrink-0 ${state === "running" ? "motion-safe:animate-spin" : ""}`}>
+          <Shape state={state} />
+        </svg>
+      )}
+      <span className={state === "blocking" ? "font-semibold" : ""}>
         {label ?? GLYPH_WORD[state]}
       </span>
     </span>

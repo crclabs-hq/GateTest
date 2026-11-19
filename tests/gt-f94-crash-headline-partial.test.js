@@ -208,7 +208,7 @@ describe('GT-F.94 hosted scans: a crash is partial, never Passed', () => {
     it('strict: red status naming the blocking finding, blocking headline, no crash line', async () => {
       const r = await post(blocked, 'strict');
       assert.strictEqual(r.status.state, 'failure');
-      assert.match(r.status.description, /^1 blocking finding in this change/);
+      assert.match(r.status.description, /^security:secret src\/a\.js:2 · 1 blocking finding in this change/);
       assert.match(r.headline, /1 blocking finding in this change/);
       assert.doesNotMatch(r.body, /Did not complete/);
       assert.strictEqual(verdict.computeGateVerdict(blocked, 'strict').cut, null);
@@ -219,7 +219,7 @@ describe('GT-F.94 hosted scans: a crash is partial, never Passed', () => {
     it('strict: failure status, blocking headline, and the "Did not complete" line', async () => {
       const r = await post(crashAndBlocked, 'strict');
       assert.strictEqual(r.status.state, 'failure');
-      assert.match(r.status.description, /^1 blocking finding in this change/);
+      assert.match(r.status.description, /^security:secret src\/a\.js:2 · 1 blocking finding in this change/);
       assert.match(r.headline, /1 blocking finding in this change/);
       assert.doesNotMatch(r.headline, /Partial|Passed/);
       assert.match(r.body, /Did not complete:\*\* `syntax`/);

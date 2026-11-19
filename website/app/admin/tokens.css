@@ -248,30 +248,30 @@
  * source ratchet (tests/admin-hue-ratchet.test.js) drives each file's count
  * to zero, and a mapping is deleted once nothing uses its utility.
  */
-.gt-admin-scope :is(.text-red-500, .text-red-600, .text-red-700, .text-red-800, .text-red-700\/70, .text-rose-800, .hover\:text-red-600:hover, .hover\:text-red-700:hover) {
+.gt-admin-scope :is(.text-red-500, .text-red-600, .text-red-700, .text-red-700\/70, .text-rose-800, .hover\:text-red-600:hover, .hover\:text-red-700:hover) {
   color: var(--gt-admin-found-ink);
   font-weight: 600;
 }
-.gt-admin-scope :is(.text-amber-600, .text-amber-700, .text-amber-800, .text-amber-900, .text-orange-800) {
+.gt-admin-scope :is(.text-amber-600, .text-amber-700, .text-amber-800) {
   color: var(--gt-admin-warn);
 }
 .gt-admin-scope :is(.text-red-300) { color: var(--gt-admin-found-ink); }
 .gt-admin-scope :is(.text-amber-300) { color: var(--gt-admin-warn); }
 
-.gt-admin-scope :is(.bg-red-50, .bg-red-100, .bg-rose-50, .bg-amber-50, .bg-amber-100, .bg-amber-500\/12, .bg-orange-100) {
+.gt-admin-scope :is(.bg-red-50, .bg-red-100, .bg-rose-50, .bg-amber-50, .bg-amber-100, .bg-amber-500\/12) {
   background-color: var(--gt-admin-found-fill);
 }
-.gt-admin-scope :is(.bg-red-400, .bg-red-500) {
+.gt-admin-scope :is(.bg-red-400) {
   background-color: var(--gt-admin-found);
   color: var(--gt-admin-navy-0);
 }
-.gt-admin-scope :is(.bg-amber-400, .bg-amber-500) {
+.gt-admin-scope :is(.bg-amber-400) {
   background-color: var(--gt-admin-warn);
   color: var(--gt-admin-navy-0);
 }
 .gt-admin-scope :is(.bg-red-400\/40, .bg-amber-400\/40) { background-color: var(--gt-admin-found-line); }
 
-.gt-admin-scope :is(.border-red-200, .border-red-500\/20, .border-rose-200, .border-amber-200, .border-amber-300, .border-amber-500\/20) {
+.gt-admin-scope :is(.border-red-200, .border-red-500\/20, .border-rose-200, .border-amber-200, .border-amber-500\/20) {
   border-color: var(--gt-admin-found-line);
 }
 .gt-admin-scope .border-l-red-500 { border-left-color: var(--gt-admin-found); }

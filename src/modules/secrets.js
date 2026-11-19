@@ -596,9 +596,10 @@ class SecretsModule extends BaseModule {
    *
    * @param {string} url - the matched URL, e.g. `postgres://u:p@h:5432/db`
    * @param {boolean} [isJsxText] - is this match sitting in JSX display text?
+   * @param {string} [line] - the source line, for the regex-syntax password-slot rule
    * @returns {boolean}
    */
-  _databaseUrlIsPlaceholder(url, isJsxText = false) {
+  _databaseUrlIsPlaceholder(url, isJsxText = false, line = '') {
     // Redis ships with no auth by default, so `redis://host:port` carrying
     // no userinfo AT ALL (AlecRae docker-compose.yml:170/250 —
     // `REDIS_URL: redis://redis:6379`) just names the service to talk to,
@@ -610,7 +611,7 @@ class SecretsModule extends BaseModule {
     if (/^redis:\/\//i.test(url) && !url.includes('@')) return true;
     // A host on the reserved `.invalid` TLD, or an HTML-escaped
     // `&lt;password&gt;` - one definition, src/core/secret-value-shape.js.
-    if (connectionStringIsInert(url)) return true;
+    if (connectionStringIsInert(url, line)) return true;
     const parts = url.match(DB_URL_PARTS_RE);
     if (!parts) return false;
     const [, user = '', password = '', host = ''] = parts;
@@ -1324,7 +1325,7 @@ class SecretsModule extends BaseModule {
               // been rewritten by the comparison/env-read neutralisers),
               // mirroring _inRegexLiteral just below.
               if (pattern.type === 'Database URL'
-                && this._databaseUrlIsPlaceholder(m[0], this._isJsxDisplayText(line, line.indexOf(m[0]), ext))) continue;
+                && this._databaseUrlIsPlaceholder(m[0], this._isJsxDisplayText(line, line.indexOf(m[0]), ext), line)) continue;
               // `DYNAMIC_TOKEN = 'DYNAMIC_TOKEN'`, `'jwtSecret' in options`.
               if (this._isSelfReferentialValue(scanLine, m)) continue;
               // Stripe `pk_live_…`, an Algolia DocSearch key in its block.

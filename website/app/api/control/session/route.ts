@@ -14,7 +14,8 @@ import { getAdminSessionLoginAsync } from "@/app/lib/admin-session";
 import { append, auditKey } from "@/app/lib/control/audit";
 import { refuse, requireActor, sameOrigin } from "@/app/lib/control/authz";
 import { controlSql, sha256Hex, type Role } from "@/app/lib/control/contracts";
-import { ensureMigrated } from "@/app/lib/control/migrate";
+import { consoleSchemaState } from "@/app/lib/control/migrate";
+import { limitSignin } from "@/app/lib/control/rate";
 import { resolveRole } from "@/app/lib/control/roles";
 import { cookieHeader, createSession } from "@/app/lib/control/session";
 
@@ -44,13 +45,16 @@ async function requireLegacyAdminLogin(req: NextRequest): Promise<string | null>
 
 export async function POST(req: NextRequest) {
   if (!sameOrigin(req)) return refuse(403, "cross_origin");
+  const limited = await limitSignin(req);
+  if (limited) return limited;
   const login = await requireLegacyAdminLogin(req);
   if (!login) return refuse(401, "unauthorized", "no valid admin session to bridge from");
   const sql = controlSql();
   if (!sql) return refuse(503, "not_checked", "database is not configured");
   if (!auditKey()) return refuse(503, "not_checked", "CONTROL_AUDIT_KEY is not set: console login refused");
-  const migrated = await ensureMigrated(sql);
-  if (migrated.state !== "ok") return refuse(503, "not_checked", migrated.reason);
+  // The deploy applies the console migrations; a sign-in only asks (ADR-015 section 8.4).
+  const migrated = await consoleSchemaState(sql);
+  if (migrated.state !== "ok") return refuse(503, "not_checked", `console schema not applied by the deploy: ${migrated.reason}`);
   const role = await roleFor(sql, login);
   if (role.state === "not_checked") return refuse(503, "not_checked", role.reason);
   if (role.state === "empty" || !role.data) return refuse(403, "forbidden", "this login has no console role");

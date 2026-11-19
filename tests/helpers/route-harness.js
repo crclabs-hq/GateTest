@@ -94,6 +94,10 @@ function installTsRequire() {
   Module._extensions['.ts'] = loadTs;
   // eslint-disable-next-line node/no-deprecated-api
   Module._extensions['.tsx'] = loadTs;
+  // A stylesheet import is a side effect for the bundler (Next injects it) and
+  // means nothing to a test that renders to a string: loading it is a no-op.
+  // eslint-disable-next-line node/no-deprecated-api
+  Module._extensions['.css'] = () => {};
 }
 
 /**
