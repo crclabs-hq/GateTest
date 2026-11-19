@@ -6,7 +6,7 @@
  * scan can run uncharged, and no input can cost more than the budget and still come back checked.
  * Names are hashed only here (id): every Map and Set in those modules is keyed by ids, offsets or
  * constants, never by text of the input. Reviews of 9391bebb, 1416a774, c6daa6da and 892b13f1 each found
- * a new uncharged path; tests/resource-leak-proxy-bounded.test.js fails when a proxy module reads, builds
+ * a new uncharged path; tests/resource-leak-proxy-charged.test.js fails when a proxy module reads, builds
  * or hashes input text another way (a source rule), or keys a Map or Set by it at run time. Hand-written
  * character loops (`s[i]`) are outside the source rule; each charges its own steps.
  *
