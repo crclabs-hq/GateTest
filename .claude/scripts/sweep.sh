@@ -65,9 +65,21 @@ if [ "$clean_tree" -eq 0 ]; then
 # 1. Tests — through the project runner (Bible sweep checklist, 2026-09-05):
 # the bare `node --test` form hangs for hours on a leaked handle, and the
 # `--test-force-exit` form exits before every file has reported.
-if ! node scripts/run-tests.js --timeout 60000 tests/*.test.js >"${SWEEP_TMP_DIR}/gatetest-sweep-tests.log" 2>&1; then
-  failed=$(grep -E "^(✗ |not ok|# fail|SUITE: FAILED)" "${SWEEP_TMP_DIR}/gatetest-sweep-tests.log" | head -5 | sed 's/^/    /')
-  findings+=$'\n- Tests failing:\n'"$failed"
+# A suite that stopped before its SUITE line (killed by the hook's time limit, a signal,
+# a crash of the runner) judged nothing: it is NOT CHECKED, never "failing" with an empty
+# list and never a pass (measured 2026-11-20: a sweep killed at 785/1315 files printed
+# "Tests failing:" and no file).
+tests_log="${SWEEP_TMP_DIR}/gatetest-sweep-tests.log"
+node scripts/run-tests.js --timeout 60000 tests/*.test.js >"$tests_log" 2>&1
+tests_rc=$?
+if [ "$tests_rc" -ne 0 ]; then
+  if grep -aq '^SUITE: ' "$tests_log"; then
+    failed=$(grep -aE "^(✗ |not ok|# fail|SUITE: FAILED)" "$tests_log" | head -5 | sed 's/^/    /')
+    findings+=$'\n- Tests failing:\n'"$failed"
+  else
+    last=$(grep -a 'heartbeat' "$tests_log" | tail -1 | sed 's/^# runner: heartbeat /    last progress: /')
+    findings+=$'\n- Tests NOT CHECKED: the suite stopped before it reported (exit '"$tests_rc"$'; no SUITE line in '"$tests_log"$')\n'"$last"
+  fi
 fi
 
 # 2. Website build — one build at a time across overlapping sweeps, with a
