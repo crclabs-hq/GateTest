@@ -302,6 +302,40 @@ const MAX_FILE_SIZE = 2 * 1024 * 1024; // 2 MB
 // Module
 // ---------------------------------------------------------------------------
 
+// A value read only inside the `if (…)` head that guards a sink call decides
+// WHETHER the call runs, not what it receives:
+//   if (!rate.allowed) return c.redirect(`${WEB_URL}/login?error=signup_rate_limited`);
+// (sazvy.com apps/api/src/routes/auth.ts:538, 2026-11-19: reported as `rate`
+// reaching the redirect). The head's contents are blanked for the reference
+// test, offsets kept. Everything from the head's closing paren on stays live,
+// so `if (next) return c.redirect(next)` and `c.redirect(rate.next)` still
+// reference their value. Only a line that IS an if statement whose head is
+// followed by nothing but `{`, return/await/void and the call's receiver
+// qualifies: a ternary, `a && sink(a)` or a sink inside the head does not.
+// Not applied to sql-query (the query text is judged by its own rules) or
+// dom-inject (an assignment, not a call).
+const GUARD_HEAD_RE = /^\s*(?:\}\s*)?(?:else\s+)?if\s*\(/;
+const GUARD_TO_CALL_RE = /^\s*\{?\s*(?:(?:return|await|void)\s+)*[\w$.]*$/;
+const GUARD_EXEMPT_SINKS = new Set(['sql-query', 'dom-inject']);
+
+function blankGuardHead(maskedLine, sink) {
+  if (GUARD_EXEMPT_SINKS.has(sink.name)) return maskedLine;
+  const head = GUARD_HEAD_RE.exec(maskedLine);
+  if (!head) return maskedLine;
+  const open = head[0].length - 1;
+  let depth = 0;
+  let close = -1;
+  for (let k = open; k < maskedLine.length; k += 1) {
+    if (maskedLine[k] === '(') depth += 1;
+    else if (maskedLine[k] === ')') { depth -= 1; if (depth === 0) { close = k; break; } }
+  }
+  if (close === -1) return maskedLine;
+  const call = sink.re.exec(maskedLine);
+  if (!call || call.index <= close) return maskedLine;
+  if (!GUARD_TO_CALL_RE.test(maskedLine.slice(close + 1, call.index))) return maskedLine;
+  return maskedLine.slice(0, open + 1) + ' '.repeat(close - open - 1) + maskedLine.slice(close);
+}
+
 // Where a function that other files can import is defined, on one masked line:
 //   function f(a) {            export function f(a) {
 //   exports.f = function (a) { module.exports.f = async (a) => {   exports.f = a => a
@@ -372,7 +406,7 @@ class CrossFileTaintModule extends BaseModule {
 
         // Find which tainted var triggered this sink hit
         const triggerVar = Array.from(data.localTaintedVars).find(
-          (v) => this._lineReferencesVar(hit.rawLine, v),
+          (v) => this._lineReferencesVar(hit.refLine || hit.rawLine, v),
         );
         // An allowlist membership check that leaves the handler first:
         // `if (!branches.includes(branchName)) return …` (gluecron-src
@@ -419,7 +453,7 @@ class CrossFileTaintModule extends BaseModule {
 
           // Does the sink line reference any of our tainted imports?
           for (const binding of taintedImports) {
-            if (this._lineReferencesVar(hit.rawLine, binding)) {
+            if (this._lineReferencesVar(hit.refLine || hit.rawLine, binding)) {
               if (!this._hasSanitiser(hit.rawLine, hit.contextLines, hit.sink)) {
                 const importeeRel = repoRelative(projectRoot, importee);
                 let severity = isTest ? 'warning' : 'error';
@@ -808,8 +842,9 @@ class CrossFileTaintModule extends BaseModule {
         // query string, or whose target was verified by a negated guard
         // earlier in the same handler, is not an open redirect.
         let paramOnlyRedirect = false;
+        const useLine = blankGuardHead(sinkSafeLine, sink);
         if (sink.name === 'redirect') {
-          const allRefs = Array.from(tainted).filter((v) => this._lineReferencesVar(sinkSafeLine, v));
+          const allRefs = Array.from(tainted).filter((v) => this._lineReferencesVar(useLine, v));
           const refs = allRefs.filter((v) => !redirectSafe.has(v));
           if (allRefs.length > 0 && refs.length === 0) continue;
           if (refs.length > 0 && this._redirectCannotBeOpen(raw, masked, i, refs)) continue;
@@ -823,7 +858,7 @@ class CrossFileTaintModule extends BaseModule {
         }
         // Is a tainted var present on this line?
         const isPath = PATH_SINKS.has(sink.name);
-        const refLine = isPath ? blankDigests(sinkSafeLine, digestFns) : sinkSafeLine;
+        const refLine = isPath ? blankDigests(useLine, digestFns) : useLine;
         for (const v of tainted) {
           if (isSql && this._sqlSafeHere(raw, sinkSafeLine, sink, v, sqlSafe.get(v))) continue;
           if (isPath && safeHere(v)) continue;
@@ -835,6 +870,8 @@ class CrossFileTaintModule extends BaseModule {
               sink: sink.name,
               contextLines,
               paramOnly: paramOnlyRedirect,
+              // Set only when a guard head was blanked: the line to name the value from.
+              refLine: useLine === sinkSafeLine ? null : useLine,
             });
             break; // one hit per line per sink type is enough
           }
