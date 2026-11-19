@@ -27,7 +27,7 @@ const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
-const { blockerBrief, computeGateVerdict, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf } = require('./gate-verdict');
+const { computeGateVerdict, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -225,7 +225,7 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
     const tag = diffScopeOf(scanResult) ? ' · diff-scoped' : '';
     // Name the first blocker (`rule file:line`, +N more) before the counts so the 140-char cut
     // never drops it.
-    const first = v.blockers && v.blockers.length > 0 ? `${blockerBrief(v.blockers[0])}${v.blockers.length > 1 ? ` +${v.blockers.length - 1} more` : ''} · ` : '';
+    const first = v.blockerHeadline ? `${v.blockerHeadline} · ` : '';
     return `${first}${v.blockingInChange} blocking finding${v.blockingInChange === 1 ? '' : 's'}${scope} (${totalIssues} total)${held}${tag}`.slice(0, 140);
   }
   if (v.enforced && v.blocking > 0) {
@@ -432,7 +432,10 @@ function blockerLines(verdict, ctx) {
   const list = verdict.blockers || [];
   const out = [`### Blocking — ${list.length > 0 ? list.length : verdict.blockingInChange} to fix`, ''];
   if (list.length === 0) {
-    out.push('- The engine reported the gate BLOCKED without a finding list, so the blocking finding is not named here; open the full report.', '');
+    const mods = verdict.blockedModules || [];
+    const who = verdict.source === 'engine' ? 'The engine reported the gate BLOCKED' : 'The scan reported a blocking failure';
+    const where = mods.length > 0 ? ` (failed module${mods.length === 1 ? '' : 's'}: ${mods.slice(0, PR_COMMENT_MAX_BLOCKERS).map((n) => `**${n}**`).join(', ')}${mods.length > PR_COMMENT_MAX_BLOCKERS ? ` +${mods.length - PR_COMMENT_MAX_BLOCKERS} more` : ''})` : '';
+    out.push(`- ${who} without a finding list${where}, so the blocking finding is not named here; open the full report.`, '');
     return out;
   }
   const mark = findingMark({ severity: 'error', blocking: true });
