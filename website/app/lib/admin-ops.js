@@ -106,6 +106,8 @@ async function readQueue({ sql, sqlReason, getQueueStats }) {
     done: s.done,
     dead: s.dead,
     oldestQueuedAgeSec: s.oldest_queued_age_s ?? null,
+    // Queued rows sharing (host, repo, sha): counts only, answered without a scan when one finishes.
+    duplicateShaRows: s.duplicateShaRows ?? { checked: false, reason: 'not checked: the queue store did not report it' },
   };
   const findings = [];
   const oldest = queue.oldestQueuedAgeSec;

@@ -49,6 +49,9 @@ const {
   REPO_HOSTS,
   DEFAULT_HOST,
   MAX_ATTEMPTS,
+  MERGE_GATE_REASON,
+  REREQUEST_REASON,
+  PRIORITY_STARVE_MINUTES,
   STUCK_RUNNING_MINUTES,
   STUCK_MARGIN_MINUTES,
   HOSTED_SCAN_BUDGET_MS,
@@ -208,7 +211,8 @@ describe('enqueueScan', () => {
     assert.match(call.text, /INSERT INTO\s+scan_queue/i);
     assert.match(call.text, /ON CONFLICT \(event_id\) DO NOTHING/i);
     assert.match(call.text, /RETURNING id/i);
-    assert.deepStrictEqual(call.values, [
+    // the first nine values are the INSERT's; the rest belong to the supersede CTE (tests/scan-queue-supersede.test.js)
+    assert.deepStrictEqual(call.values.slice(0, 9), [
       'evt-abc-1',
       'alice/webapp',
       '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b',
@@ -241,7 +245,7 @@ describe('enqueueScan', () => {
       sha: 'b'.repeat(40),
       sql,
     });
-    assert.deepStrictEqual(sql.calls[0].values, [
+    assert.deepStrictEqual(sql.calls[0].values.slice(0, 9), [
       'evt-x',
       'alice/webapp',
       'b'.repeat(40),
@@ -420,7 +424,7 @@ describe('claimNextJob', () => {
     await claimNextJob(sql);
     const call = sql.calls[0];
     assert.match(call.text, /AND attempts < cfg\.max_attempts/);
-    assert.deepStrictEqual(call.values, [2, SLOT_STALE_SECONDS, MAX_ATTEMPTS]);
+    assert.deepStrictEqual(call.values, [2, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES]);
   });
 
   it('returns null when the queue is empty', async () => {
@@ -451,10 +455,10 @@ describe('claimNextJob — one statement claims a job AND a free slot (GT-3.13)'
     assert.match(text, /UPDATE scan_slots s\s+SET job_id = claimed\.id, attempts = claimed\.attempts, claimed_at = NOW\(\)\s+FROM slot, claimed/);
   });
 
-  it('binds the cap, the slot staleness threshold and MAX_ATTEMPTS once, in cfg', async () => {
+  it('binds the cap, the slot staleness threshold, MAX_ATTEMPTS and the merge-gate priority once, in cfg', async () => {
     const sql = makeFakeSql([[]]);
     await claimNextJob(sql, { concurrency: 7 });
-    assert.deepStrictEqual(sql.calls[0].values, [7, SLOT_STALE_SECONDS, MAX_ATTEMPTS]);
+    assert.deepStrictEqual(sql.calls[0].values, [7, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES]);
     const sql2 = makeFakeSql([[]]);
     await claimNextJob(sql2, { env: { GATETEST_SCAN_CONCURRENCY: '3' } });
     assert.strictEqual(sql2.calls[0].values[0], 3, 'the env var is the cap');
@@ -1040,7 +1044,8 @@ describe('getQueueStats', () => {
       { status: 'done', n: 40, oldest_age_s: 90000 },
       { status: 'dead', n: 2, oldest_age_s: 500 },
     ];
-    const { slots, recent, ...counts } = await getQueueStats(sql);
+    const { slots, recent, duplicateShaRows, ...counts } = await getQueueStats(sql);
+    assert.strictEqual(duplicateShaRows.checked, false, 'an unreadable duplicate read is not checked, never zeros');
     assert.strictEqual(recent.checked, false, 'a recent read that came back unreadable is not checked, never zeros (AUDIT-4)');
     assert.deepStrictEqual(counts, { queued: 3, running: 1, done: 40, dead: 2, oldest_queued_age_s: 120 });
     // This fake answers every statement with the status rows, so the slot read
@@ -1050,7 +1055,8 @@ describe('getQueueStats', () => {
   });
 
   it('empty queue → zeros and null age', async () => {
-    const { slots, recent, ...counts } = await getQueueStats(async () => []);
+    const { slots, recent, duplicateShaRows, ...counts } = await getQueueStats(async () => []);
+    assert.strictEqual(duplicateShaRows.checked, false);
     assert.strictEqual(recent.checked, false, 'no row from the recent read is not "nothing happened"');
     assert.deepStrictEqual(counts, { queued: 0, running: 0, done: 0, dead: 0, oldest_queued_age_s: null });
     assert.strictEqual(slots.checked, false, 'no row from the slot read is not "0 slots held"');
