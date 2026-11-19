@@ -229,7 +229,7 @@ describe('.gluecron/workflows/ci.yml — the merge gate runs the browser tests',
 
   it('control: each rule fires on a deliberately broken copy', () => {
     const broken = [
-      [raw.replace('          export GATETEST_REQUIRE_BROWSER=1\n          echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"\n          node scripts/run-tests.js --timeout 60000 --timings /tmp/test-timings.json --slowest 15 tests/*.test.js 2>&1 | tee /tmp/test-suite.tap', '          node scripts/run-tests.js --timeout 60000 tests/*.test.js 2>&1 | tee /tmp/test-suite.tap'), /"All tests pass" does not export GATETEST_REQUIRE_BROWSER=1/],
+      [raw.replace('          export GATETEST_REQUIRE_BROWSER=1\n          echo "required: GATETEST_REQUIRE_BABEL=1 GATETEST_REQUIRE_BROWSER=1 PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH:-unset (the Chromium step handed none on)}"\n          node scripts/run-tests.js --timeout 60000 --timings /tmp/test-timings.json --slowest 15 tests/*.test.js 2>&1 | tee /tmp/test-suite.tap', '          node scripts/run-tests.js --timeout 60000 tests/*.test.js 2>&1 | tee /tmp/test-suite.tap'), /"Independent checks as concurrent lanes[^"]*" does not export GATETEST_REQUIRE_BROWSER=1/],
       [raw.replace('          key: ${{ env.PW_CACHE_KEY }}\n', '          key: ${{ env.PW_CACHE_KEY }}\n          restore-keys: |\n            pw-chromium-\n'), /restore-keys/],
       [raw.replace('          bash scripts/ops/playwright-chromium.sh probe\n', ''), /does not run the launch probe/],
       [raw.replace('          bash scripts/ops/playwright-chromium.sh install\n', '          echo skipped\n'), /does not run the shared install/],

@@ -96,4 +96,13 @@ function useAdapterForTests(adapter) {
   state.clear();
 }
 
-module.exports = { requireSchema, assertSchema, SchemaNotCheckedError, useAdapterForTests, RETRY_MS };
+/**
+ * The reason a response body may carry for a schema refusal: its fixed vocabulary ("schema at N, needs M")
+ * or "schema ledger unreadable". A ledger read's own text (a driver message) is never returned to a caller.
+ */
+function publicSchemaReason(err) {
+  const reason = err && typeof err === 'object' ? err.reason : undefined;
+  return typeof reason === 'string' && /^schema at \d+, needs \d+$/.test(reason) ? reason : 'schema ledger unreadable';
+}
+
+module.exports = { requireSchema, assertSchema, publicSchemaReason, SchemaNotCheckedError, useAdapterForTests, RETRY_MS };

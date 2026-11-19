@@ -147,7 +147,7 @@ function helperReturnsNumber(def, name, argsText, callerEnv, depth) {
   const none = { helper: () => null, ident: () => false, shadowed: () => true };
   const env = {
     helper: () => null,
-    shadowed: (id) => nameIsBound(masked, id),
+    shadowed: (id) => nameIsBound(masked, id, raw),
     ident: (id) => {
       const at = fn.params.findIndex((p) => p.name === id);
       if (at !== -1) {

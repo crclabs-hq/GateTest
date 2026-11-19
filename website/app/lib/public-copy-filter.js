@@ -18,4 +18,14 @@ function namesAnAiVendor(text) {
   return VENDOR_WORD.test(s) || VENDOR_IDENTIFIER.test(s);
 }
 
-module.exports = { namesAnAiVendor };
+// The retired MCP body-part metaphor in all its spellings (owner ruling
+// 2026-11-13), kept out of generated public text. The one list:
+// tests/mcp-plain-copy.test.js imports it; generated text that uses it is
+// dropped, as with vendor names.
+const RETIRED_PHRASE = /eyes[^.\n]{0,60}\bears\b|eyes-ears-hands|EyesEarsHands|\b(?:Eyes|Ears|Hands) \u2014|your eyes on/i;
+
+function usesRetiredPhrase(text) {
+  return RETIRED_PHRASE.test(String(text == null ? '' : text));
+}
+
+module.exports = { namesAnAiVendor, RETIRED_PHRASE, usesRetiredPhrase };

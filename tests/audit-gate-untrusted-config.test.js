@@ -208,7 +208,7 @@ describe('AUDIT-1 A: the withheld keys come from one definition', () => {
   it('source-shape tripwire: runner.js and index.js read only config keys that trust-context accounts for', () => {
     const accounted = new Set([
       'ignore', 'reportOnlyUntil', 'gate.modelVerdictsBlock', 'maxFileSize', 'reporting.noArtifacts', 'owner',
-      'targetUrl', 'gate.blockOnFailure',
+      'targetUrl', 'gate.blockOnFailure', 'gate.enforceStanding',
     ]);
     for (const file of ['src/core/runner.js', 'src/index.js']) {
       const text = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
