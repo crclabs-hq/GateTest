@@ -333,7 +333,9 @@ function partialSentence(scanResult) {
   if (cut.byRead) return readVerdictSentence(scanResult);
   const base = cut.byBudget
     ? budgetVerdictSentence({
-      gateStatus: cut.status,
+      // The engine's own verdict, not the cut's: a run that was cut AND has a blocking
+      // finding must say it blocked (budgetVerdictSentence reads gateStatus for that).
+      gateStatus: (scanResult.engineMeta && scanResult.engineMeta.gateStatus) || cut.status,
       budget: { seconds: cut.seconds === null ? undefined : cut.seconds, intended: cut.intended, ran: cut.ran, deferredCount: cut.deferred },
     })
     : crashVerdictSentence(cut);
