@@ -318,3 +318,34 @@ describe('authBypass: helper whitelist (third review regressions)', () => {
     }
   });
 });
+
+// Fourth review: a returned refusal is only a Response with a 401 / 403 status
+// or unauthorized() / forbidden(). A plain object fails the handler's
+// `instanceof Response` test and the request falls through to the write.
+describe('authBypass: a returned refusal must be a Response (fourth review regressions)', () => {
+  const NS = 'import { getSession } from "@/auth";\n';
+  const helper = (ret) => `${NS}export async function vetCaller(req: Request) {\n  const s = await getSession();\n  if (!s) ${ret}\n  return null;\n}`;
+  const R = ['const r = await vetCaller(req);', 'if (r instanceof Response) return r;', 'await db.insert(id);'];
+  it('FIRES J1: return { status: 401 }', async () => {
+    assert.equal((await fire(helper('return { status: 401 };'), R)).length, 1);
+  });
+  it('FIRES J3: return { ok: false, code: 403 }', async () => {
+    assert.equal((await fire(helper('return { ok: false, code: 403 };'), R)).length, 1);
+  });
+  it('FIRES X18: return audit(403)', async () => {
+    assert.equal((await fire(helper('return audit(403);'), R)).length, 1);
+  });
+  it('QUIET controls: every accepted refusal shape', async () => {
+    for (const ret of [
+      'return new Response(null, { status: 401 });',
+      'return Response.json({ e: 1 }, { status: 403 });',
+      'return NextResponse.json({ e: 1 }, { status: 401 });',
+      'return new NextResponse(null, { status: 403 });',
+      'return unauthorized();',
+      'return forbidden();',
+      'throw new Error("401");',
+    ]) {
+      assert.equal((await fire(helper(ret), R)).length, 0, ret);
+    }
+  });
+});

@@ -909,8 +909,20 @@ const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const VERIFYING_SESSION_RE = /^(?:getSession|getServerSession|auth|currentUser)$/;
 const AUTH_HEADER_NAMES = 'authorization|cookie|x-api-key';
 
+/** A returned refusal is a Response with a 401 / 403 status, or `unauthorized()` / `forbidden()`: never a plain object or another call. */
+function returnsRefusal(t) {
+  const m = /^\s*return\s+(?:await\s+)?/.exec(t);
+  if (!m) return false;
+  const expr = t.slice(m[0].length).replace(/[\s;]+$/, '');
+  if (/^(?:unauthorized|forbidden)\s*\(\s*\)$/.test(expr)) return true;
+  const call = /^(?:new\s+(?:Next)?Response|(?:Next)?Response\.json)\s*\(/.exec(expr);
+  if (!call) return false;
+  const args = balancedArgs(expr, call[0].length - 1);
+  return call[0].length + args.length + 1 === expr.length && /\bstatus\s*:\s*40[13]\b/.test(args);
+}
+
 const isRefusalStmt = (t) => /^\s*throw\b/.test(t)
-  || (/^\s*return\b/.test(t) && /\b40[13]\b|\b(?:unauthorized|forbidden)\s*\(/.test(t))
+  || returnsRefusal(t)
   || /^\s*(?:unauthorized|forbidden)\s*\(\s*\)\s*;?\s*$/.test(t);
 
 /** `<NEG>`: an `||` of `!v`, `!v.prop` / `!v?.prop` chains, and `v == null` / `=== null` / `=== undefined`. Nothing else. */
