@@ -259,7 +259,7 @@ describe('authBypass: exact-shape proof (second review regressions)', () => {
     assert.equal((await fire(VET_REFUSES, ['return await vetCaller(req, id);'])).length, 0);
   });
   it('QUIET control: the refusal sits inside an if on a session variable', async () => {
-    const l = lib('  const session = await getSession(req);\n  if (!session) {\n    return new Response(null, { status: 403 });\n  }\n  return null;');
+    const l = 'import { getSession } from "@/auth";\n' + lib('  const session = await getSession(req);\n  if (!session) {\n    return new Response(null, { status: 403 });\n  }\n  return null;');
     assert.equal((await fire(l, R)).length, 0);
   });
 });
@@ -269,7 +269,7 @@ describe('authBypass: exact-shape proof (second review regressions)', () => {
 // `if (<negation of s>) <refuse>`, (c) `if (!req.headers.get('authorization' |
 // 'cookie' | 'x-api-key')) <refuse>` (or that read bound first), or delegation.
 describe('authBypass: helper whitelist (third review regressions)', () => {
-  const NS = 'import { getSession, decodeToken } from "@/auth";\n';
+  const NS = 'import { getSession, getServerSession, requireOwner, decodeToken } from "@/auth";\nimport { unauthorized, forbidden } from "next/navigation";\n';
   const helper = (body) => `${NS}export async function vetCaller(req: Request) {\n  ${body}\n}`;
   const R = ['const r = await vetCaller(req);', 'if (r instanceof Response) return r;', 'await db.insert(id);'];
   const T = ['await vetCaller(req);', 'await db.insert(id);'];
@@ -323,7 +323,7 @@ describe('authBypass: helper whitelist (third review regressions)', () => {
 // or unauthorized() / forbidden(). A plain object fails the handler's
 // `instanceof Response` test and the request falls through to the write.
 describe('authBypass: a returned refusal must be a Response (fourth review regressions)', () => {
-  const NS = 'import { getSession } from "@/auth";\n';
+  const NS = 'import { getSession } from "@/auth";\nimport { unauthorized, forbidden } from "next/navigation";\n';
   const helper = (ret) => `${NS}export async function vetCaller(req: Request) {\n  const s = await getSession();\n  if (!s) ${ret}\n  return null;\n}`;
   const R = ['const r = await vetCaller(req);', 'if (r instanceof Response) return r;', 'await db.insert(id);'];
   it('FIRES J1: return { status: 401 }', async () => {
@@ -347,5 +347,50 @@ describe('authBypass: a returned refusal must be a Response (fourth review regre
     ]) {
       assert.equal((await fire(helper(ret), R)).length, 0, ret);
     }
+  });
+});
+
+// Fifth review: tighter helper proofs. Each FIRES case is an unprotected route.
+describe('authBypass: tighter helper proofs (fifth review regressions)', () => {
+  const IMP = 'import { getSession } from "@/auth";\n';
+  const NAV = 'import { unauthorized, forbidden } from "next/navigation";\n';
+  const T = ['await vetCaller(req);', 'await db.insert(id);'];
+  const R = ['const r = await vetCaller(req);', 'if (r instanceof Response) return r;', 'await db.insert(id);'];
+  const body = (b, pre = IMP) => `${pre}export async function vetCaller(req: Request) { ${b} }`;
+  const good = 'const s = await getSession(); if (!s) throw new Error("401"); return null;';
+  const cases = [
+    ['x04 auth() declared in the helper file', body('const s = await auth(); if (!s) throw new Error("401"); return null;', 'async function auth() { return {}; }\n'), T],
+    ['x04b getSession declared in the helper file', body(good, 'async function getSession() { return {}; }\n'), T],
+    ['x20c getSession shadowed inside the helper', body('const getSession = async () => ({}); ' + good), T],
+    ['x20d getSession is a parameter and not imported', 'export async function vetCaller(req: Request, getSession: any) { ' + good + ' }', T],
+    ['x17 getSession never imported', 'export const vetCaller = async (req: Request) => { ' + good + ' };', T],
+    ['x22 helper without a request parameter', 'export async function vetCaller() { ' + good + ' }', T],
+    ['x21 session read not awaited', body('const s = getSession(); if (!s) throw new Error("401"); return null;'), T],
+    ['x21b auth() not awaited', body('const s = auth(); if (!s) throw new Error("401"); return null;', 'import { auth } from "@/auth";\n'), T],
+    ['x07 only an unrelated property', body('const s = await getSession(); if (!s.theme) throw new Error("401"); return null;'), T],
+    ['x07b only an unrelated property chain', body('const s = await getSession(); if (!s?.prefs?.theme) throw new Error("401"); return null;'), T],
+    ['A1 a same-file unauthorized()', body('const s = await getSession(); if (!s) { return unauthorized(); } return null;', IMP + 'function unauthorized() { return null; }\n'), R],
+    ['A2 forbidden() imported from another module', body('const s = await getSession(); if (!s) { return forbidden(); } return null;', IMP + 'import { forbidden } from "./nothing";\n'), R],
+    ['B1 Response.json with the status inside the body', body('const s = await getSession(); if (!s) { return Response.json({ status: 401 }); } return null;'), R],
+    ['B2 new Response with no init', body('const s = await getSession(); if (!s) { return new Response("401"); } return null;'), R],
+    ['B3 a status that is not the init', body('const s = await getSession(); if (!s) { return new Response(null, { headers: { status: 403 } }); } return null;'), R],
+    ['B4 a conditional status', body('const s = await getSession(); if (!s) { return new Response(null, { status: s ? 403 : 200 }); } return null;'), R],
+  ];
+  for (const [name, lib, lines] of cases) {
+    it(`FIRES ${name}`, async () => {
+      assert.equal((await fire(lib, lines)).length, 1);
+    });
+  }
+  it('QUIET controls: imported, awaited, identity-shaped, and navigation refusals', async () => {
+    const ok = [
+      body(good),
+      body('const s = await getSession(); if (!s || !s.theme) throw new Error("401"); return null;'),
+      body('const s = await getSession(); if (!s?.user) throw new Error("401"); return null;'),
+      body('const s = await getSession(); if (s == null) throw new Error("401"); return null;'),
+      body('const s = await getSession(); if (!s) { return unauthorized(); } return null;', IMP + NAV),
+      body('const s = await getSession(); if (!s) { return Response.json({ e: 1 }, { status: 403 }); } return null;'),
+      body('const s = await getSession(); if (!s) { return new Response(null, { status: 401 }); } return null;'),
+    ];
+    for (const lib of ok) assert.equal((await fire(lib, R)).length, 0, lib);
   });
 });

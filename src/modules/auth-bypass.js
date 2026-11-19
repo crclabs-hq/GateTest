@@ -890,7 +890,7 @@ function makeGuardClassifier(projectRoot, files) {
     seen.add(key);
     const code = maskOf(body);
     const params = paramListOf(def.text, def.name);
-    if (refusesOnAuth(code, body, params)) return true;
+    if (refusesOnAuth(code, body, params, { refusers: navigationRefusers(def.text), imported: importedLocals(def.text) })) return true;
     const inner = (n) => classify(def.file, def.text, n, new Set());
     return leadingGateCall(code, code.indexOf('{') + 1, params,
       (n) => n !== def.name && (AUTH_SIGNAL_RE.test(n) || provesGate(def.file, def.text, n, depth + 1, seen)), inner) !== null;
@@ -909,33 +909,102 @@ const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const VERIFYING_SESSION_RE = /^(?:getSession|getServerSession|auth|currentUser)$/;
 const AUTH_HEADER_NAMES = 'authorization|cookie|x-api-key';
 
-/** A returned refusal is a Response with a 401 / 403 status, or `unauthorized()` / `forbidden()`: never a plain object or another call. */
-function returnsRefusal(t) {
+/** Local names under which a file imports next/navigation's `unauthorized` / `forbidden` (the only calls that refuse by themselves). */
+function navigationRefusers(content) {
+  let statements;
+  try { ({ statements } = readImports(content)); } catch { return []; }
+  const out = [];
+  for (const st of statements) {
+    if (st.form !== 'import' || st.typeOnly || !/^next\/navigation(?:\.js)?$/.test(st.spec)) continue;
+    for (const b of st.bindings) if (b.imported === 'unauthorized' || b.imported === 'forbidden') out.push(b.local);
+  }
+  return out;
+}
+
+/** Local names a file imports (type-only imports excluded). */
+function importedLocals(content) {
+  let statements;
+  try { ({ statements } = readImports(content)); } catch { return new Set(); }
+  const out = new Set();
+  for (const st of statements) {
+    if (st.typeOnly) continue;
+    for (const b of st.bindings) out.add(b.local);
+  }
+  return out;
+}
+
+/** Top-level `,`-separated parts of a masked argument list. */
+function topArgs(args) {
+  const parts = [];
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i < args.length; i += 1) {
+    if ('([{'.includes(args[i])) depth += 1;
+    else if (')]}'.includes(args[i])) depth -= 1;
+    else if (args[i] === ',' && depth === 0) { parts.push(args.slice(from, i)); from = i + 1; }
+  }
+  parts.push(args.slice(from));
+  return parts.map((x) => x.trim());
+}
+
+/** Is `init` an object literal with its own top-level `status: 401|403`? Nested objects do not count. */
+function initHasRefusalStatus(init) {
+  if (!init || init[0] !== '{') return false;
+  let depth = 0;
+  let flat = '';
+  for (const ch of init) {
+    if ('([{'.includes(ch)) { depth += 1; if (depth === 1) flat += ch; continue; }
+    if (')]}'.includes(ch)) { depth -= 1; if (depth === 0) flat += ch; continue; }
+    if (depth === 1) flat += ch;
+  }
+  return /[{,]\s*status\s*:\s*40[13]\s*(?=[,}])/.test(flat);
+}
+
+/**
+ * A returned refusal is a Response whose INIT argument (the second) is an object
+ * literal with `status: 401|403`, or `unauthorized()` / `forbidden()` imported
+ * from next/navigation: never a plain object, another call, or a status in the body.
+ */
+function returnsRefusal(t, refusers) {
   const m = /^\s*return\s+(?:await\s+)?/.exec(t);
   if (!m) return false;
   const expr = t.slice(m[0].length).replace(/[\s;]+$/, '');
-  if (/^(?:unauthorized|forbidden)\s*\(\s*\)$/.test(expr)) return true;
+  const named = /^([A-Za-z_$][\w$]*)\s*\(\s*\)$/.exec(expr);
+  if (named) return refusers.includes(named[1]);
   const call = /^(?:new\s+(?:Next)?Response|(?:Next)?Response\.json)\s*\(/.exec(expr);
   if (!call) return false;
   const args = balancedArgs(expr, call[0].length - 1);
-  return call[0].length + args.length + 1 === expr.length && /\bstatus\s*:\s*40[13]\b/.test(args);
+  return call[0].length + args.length + 1 === expr.length && initHasRefusalStatus(topArgs(args)[1]);
 }
 
-const isRefusalStmt = (t) => /^\s*throw\b/.test(t)
-  || returnsRefusal(t)
-  || /^\s*(?:unauthorized|forbidden)\s*\(\s*\)\s*;?\s*$/.test(t);
+const isRefusalStmt = (t, refusers) => /^\s*throw\b/.test(t)
+  || returnsRefusal(t, refusers)
+  || ((m) => Boolean(m) && refusers.includes(m[1]))(/^\s*([A-Za-z_$][\w$]*)\s*\(\s*\)\s*;?\s*$/.exec(t));
 
-/** `<NEG>`: an `||` of `!v`, `!v.prop` / `!v?.prop` chains, and `v == null` / `=== null` / `=== undefined`. Nothing else. */
+const IDENTITY_PROP_RE = /^(?:user|id|userId|uid|sub|email|session)$/;
+
+/**
+ * `<NEG>`: an `||` of `!v`, `!v.prop` / `!v?.prop` chains, and `v == null` /
+ * `=== null` / `=== undefined`. Nothing else. A property term counts only beside
+ * a bare `!v` / `v == null` term, or when its LAST segment is identity-shaped:
+ * `!s.theme` alone is not a gate.
+ */
 function isNegation(cond, v) {
-  if (/[()]|&|\?(?!\.)/.test(cond)) return false;
+  if (/[()&]|\?(?!\.)/.test(cond)) return false;
   const x = escapeRe(v);
-  const term = new RegExp(`^(?:!\\s*${x}(?:\\??\\.[A-Za-z_$][\\w$]*)*|${x}\\s*(?:==|===)\\s*(?:null|undefined))$`);
+  const bare = new RegExp(`^(?:!\\s*${x}|${x}\\s*(?:==|===)\\s*(?:null|undefined))$`);
+  const prop = new RegExp(`^!\\s*${x}((?:\\??\\.[A-Za-z_$][\\w$]*)+)$`);
   const parts = cond.split('||').map((t) => t.trim());
-  return parts.every((t) => term.test(t));
+  const hasBare = parts.some((t) => bare.test(t));
+  return parts.every((t) => {
+    if (bare.test(t)) return true;
+    const m = prop.exec(t);
+    return Boolean(m) && (hasBare || IDENTITY_PROP_RE.test(m[1].split('.').pop()));
+  });
 }
 
 /** `if (<NEG of v>) <refuse>` where <refuse> is one statement or a block whose first statement is. `subst` rewrites the condition first. */
-function negatedRefusal(code, raw, stmt, v, subst) {
+function negatedRefusal(code, raw, stmt, v, subst, refusers) {
   if (!stmt) return false;
   const [a, b] = stmt;
   const im = /^\s*if\s*\(/.exec(code.slice(a, b));
@@ -953,7 +1022,7 @@ function negatedRefusal(code, raw, stmt, v, subst) {
     : [0, b - bs];
   if (!first) return false;
   const base = code[bs] === '{' ? bs + 1 : bs;
-  return isRefusalStmt(code.slice(base + first[0], base + first[1]));
+  return isRefusalStmt(code.slice(base + first[0], base + first[1]), refusers);
 }
 
 /**
@@ -964,7 +1033,7 @@ function negatedRefusal(code, raw, stmt, v, subst) {
  * | 'cookie' | 'x-api-key')>) <refuse>`, or that read bound to a variable first.
  * An earlier `if`, `return` or effectful call disqualifies it.
  */
-function refusesOnAuth(code, raw, params) {
+function refusesOnAuth(code, raw, params, ctx) {
   if (!/^\s*\{/.test(code)) return false;
   const base = code.indexOf('{') + 1;
   const stmts = topStatements(code.slice(base, code.lastIndexOf('}'))).map(([a, b]) => [a + base, b + base]);
@@ -974,7 +1043,7 @@ function refusesOnAuth(code, raw, params) {
     const [a, b] = stmts[i];
     const t = code.slice(a, b);
     if (/^\s*if\s*\(/.test(t)) {
-      return Boolean(readRe) && negatedRefusal(code, raw, stmts[i], '__H', readRe);
+      return Boolean(readRe) && negatedRefusal(code, raw, stmts[i], '__H', readRe, ctx.refusers);
     }
     if (/^\s*(?:return|throw)\b/.test(t)) return false;
     const d = /^\s*(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(await\s+)?/.exec(t);
@@ -982,11 +1051,13 @@ function refusesOnAuth(code, raw, params) {
       const rhs = t.slice(d[0].length).replace(/;\s*$/, '');
       const call = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/.exec(rhs);
       const wholeCall = call && balancedArgs(rhs, call[0].length - 1).length + call[0].length + 1 === rhs.trim().length;
-      if (wholeCall && (AUTH_SIGNAL_RE.test(call[1]) || VERIFYING_SESSION_RE.test(call[1]))) {
-        return negatedRefusal(code, raw, stmts[i + 1], d[1], null);
+      const head = wholeCall ? call[1].split('.')[0] : '';
+      if (wholeCall && d[2] && ctx.imported.has(head) && !shadowed(head, params, code)
+        && (AUTH_SIGNAL_RE.test(call[1]) || VERIFYING_SESSION_RE.test(call[1]))) {
+        return negatedRefusal(code, raw, stmts[i + 1], d[1], null, ctx.refusers);
       }
       const rawRhs = raw.slice(a + d[0].length, b).replace(/;\s*$/, '').trim();
-      if (readRe && new RegExp(`^${readRe.source}$`, 'i').test(rawRhs)) return negatedRefusal(code, raw, stmts[i + 1], d[1], null);
+      if (readRe && new RegExp(`^${readRe.source}$`, 'i').test(rawRhs)) return negatedRefusal(code, raw, stmts[i + 1], d[1], null, ctx.refusers);
     }
     if (callsIn(t).some(callIsEffectful)) return false;
   }
