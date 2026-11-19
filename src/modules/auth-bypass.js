@@ -874,9 +874,9 @@ function makeGuardClassifier(projectRoot, files) {
     return kind;
   };
   // A project-local function is a GATE only in two exact shapes. (1) Its masked
-  // definition REFUSES on an auth path: a reachable `throw` or `return` of a
-  // 401/403 Response inside an `if` whose condition reads an auth source
-  // (`refusesOnAuth`). (2) It delegates: its first effectful statement is one of
+  // definition opens with a VERIFIED auth read (an imported recognised auth
+  // call, awaited) and refuses on its negation (`refusesOnAuth`); a header-presence
+  // check is not verification. (2) It delegates: its first effectful statement is one of
   // the handler-side shapes (`leadingGateCall`) calling a recognised guard or
   // another proven gate. Anything else (a throw on a bad body, a 403 in a log
   // line, an unreachable refusal) proves nothing.
@@ -890,7 +890,7 @@ function makeGuardClassifier(projectRoot, files) {
     seen.add(key);
     const code = maskOf(body);
     const params = paramListOf(def.text, def.name);
-    if (refusesOnAuth(code, body, params, { refusers: navigationRefusers(def.text), imported: importedLocals(def.text) })) return true;
+    if (refusesOnAuth(code, params, { refusers: navigationRefusers(def.text), imported: importedLocals(def.text) })) return true;
     const inner = (n) => classify(def.file, def.text, n, new Set());
     return leadingGateCall(code, code.indexOf('{') + 1, params,
       (n) => n !== def.name && (AUTH_SIGNAL_RE.test(n) || provesGate(def.file, def.text, n, depth + 1, seen)), inner) !== null;
@@ -907,7 +907,6 @@ const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Names that VERIFY a session. `decode*` / `parse*` only read a token and prove nothing.
 const VERIFYING_SESSION_RE = /^(?:getSession|getServerSession|auth|currentUser)$/;
-const AUTH_HEADER_NAMES = 'authorization|cookie|x-api-key';
 
 /** Local names under which a file imports next/navigation's `unauthorized` / `forbidden` (the only calls that refuse by themselves). */
 function navigationRefusers(content) {
@@ -1003,17 +1002,15 @@ function isNegation(cond, v) {
   });
 }
 
-/** `if (<NEG of v>) <refuse>` where <refuse> is one statement or a block whose first statement is. `subst` rewrites the condition first. */
-function negatedRefusal(code, raw, stmt, v, subst, refusers) {
+/** `if (<NEG of v>) <refuse>` where <refuse> is one statement or a block whose first statement is. */
+function negatedRefusal(code, stmt, v, refusers) {
   if (!stmt) return false;
   const [a, b] = stmt;
   const im = /^\s*if\s*\(/.exec(code.slice(a, b));
   if (!im) return false;
   const open = a + im[0].length - 1;
   const condLen = balancedArgs(code, open).length;
-  let cond = raw.slice(open + 1, open + 1 + condLen);
-  if (subst) cond = cond.replace(subst, v);
-  else cond = code.slice(open + 1, open + 1 + condLen);
+  const cond = code.slice(open + 1, open + 1 + condLen);
   if (!isNegation(cond, v)) return false;
   let bs = open + condLen + 2;
   while (bs < b && /\s/.test(code[bs])) bs += 1;
@@ -1026,38 +1023,29 @@ function negatedRefusal(code, raw, stmt, v, subst, refusers) {
 }
 
 /**
- * Does a MASKED helper body (`raw`: the same text, strings kept) refuse on an
- * auth read? Exactly two opening shapes, after statements that do nothing:
- * (b) `const|let s = [await] A(..)` with A a recognised auth call, then
- * `if (<NEG of s>) <refuse>`; (c) `if (<NEG of req.headers.get('authorization'
- * | 'cookie' | 'x-api-key')>) <refuse>`, or that read bound to a variable first.
- * An earlier `if`, `return` or effectful call disqualifies it.
+ * Does a MASKED helper body refuse on a verified auth read? One opening shape,
+ * after statements that do nothing: `const|let s = await A(..)` with A an
+ * imported, unshadowed recognised auth call, then `if (<NEG of s>) <refuse>`.
+ * A header-presence check (`req.headers.get('authorization')`) verifies nothing
+ * and is not a gate. An earlier `if`, `return` or effectful call disqualifies it.
  */
-function refusesOnAuth(code, raw, params, ctx) {
+function refusesOnAuth(code, params, ctx) {
   if (!/^\s*\{/.test(code)) return false;
   const base = code.indexOf('{') + 1;
   const stmts = topStatements(code.slice(base, code.lastIndexOf('}'))).map(([a, b]) => [a + base, b + base]);
-  const P = firstParamName(params);
-  const readRe = P ? new RegExp(`${escapeRe(P)}\\.headers\\.get\\(\\s*(['"\`])(?:${AUTH_HEADER_NAMES})\\1\\s*\\)`, 'gi') : null;
   for (let i = 0; i < stmts.length; i += 1) {
-    const [a, b] = stmts[i];
-    const t = code.slice(a, b);
-    if (/^\s*if\s*\(/.test(t)) {
-      return Boolean(readRe) && negatedRefusal(code, raw, stmts[i], '__H', readRe, ctx.refusers);
-    }
-    if (/^\s*(?:return|throw)\b/.test(t)) return false;
-    const d = /^\s*(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(await\s+)?/.exec(t);
+    const t = code.slice(stmts[i][0], stmts[i][1]);
+    if (/^\s*(?:if\s*\(|return\b|throw\b)/.test(t)) return false;
+    const d = /^\s*(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(await\s+)/.exec(t);
     if (d) {
       const rhs = t.slice(d[0].length).replace(/;\s*$/, '');
       const call = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/.exec(rhs);
       const wholeCall = call && balancedArgs(rhs, call[0].length - 1).length + call[0].length + 1 === rhs.trim().length;
       const head = wholeCall ? call[1].split('.')[0] : '';
-      if (wholeCall && d[2] && ctx.imported.has(head) && !shadowed(head, params, code)
+      if (wholeCall && ctx.imported.has(head) && !shadowed(head, params, code)
         && (AUTH_SIGNAL_RE.test(call[1]) || VERIFYING_SESSION_RE.test(call[1]))) {
-        return negatedRefusal(code, raw, stmts[i + 1], d[1], null, ctx.refusers);
+        return negatedRefusal(code, stmts[i + 1], d[1], ctx.refusers);
       }
-      const rawRhs = raw.slice(a + d[0].length, b).replace(/;\s*$/, '').trim();
-      if (readRe && new RegExp(`^${readRe.source}$`, 'i').test(rawRhs)) return negatedRefusal(code, raw, stmts[i + 1], d[1], null, ctx.refusers);
     }
     if (callsIn(t).some(callIsEffectful)) return false;
   }

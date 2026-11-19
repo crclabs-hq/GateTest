@@ -161,14 +161,18 @@ describe('authBypass: a protected GET is not counted with its unprotected siblin
 // the gate as the handler's first effectful statement. Each shape below is
 // unprotected and must fire; its quiet twin is covered above.
 const VET_REFUSES = [
+  'import { getSession } from "@/auth";',
   'export async function vetCaller(req: Request) {',
-  '  if (!req.headers.get("authorization")) return new Response(null, { status: 403 });',
+  '  const s = await getSession();',
+  '  if (!s) return new Response(null, { status: 403 });',
   '  return null;',
   '}',
 ].join('\n');
 const VET_THROWS = [
+  'import { getSession } from "@/auth";',
   'export async function vetCaller(req: Request) {',
-  '  if (!req.headers.get("authorization")) throw new Response(null, { status: 401 });',
+  '  const s = await getSession();',
+  '  if (!s) throw new Response(null, { status: 401 });',
   '}',
 ].join('\n');
 const routeWith = (imp, lines) => [
@@ -290,6 +294,22 @@ describe('authBypass: helper whitelist (third review regressions)', () => {
       assert.equal((await fire(helper(body), lines)).length, 1);
     });
   }
+  // x06 / x06b / x06c: a header-PRESENCE check verifies nothing, so a helper made
+  // of one is not a gate (the same check written inline already fires). This
+  // includes the synthetic `control_nyilo_like` shape from the review harness.
+  // KI 167's real code is admitSiteWrite delegating to requireOwner: that is
+  // shape (a), covered by the QUIET controls at the top of this file, and its
+  // proof is the NAME `requireOwner` (AUTH_SIGNAL_RE), not the body of REQUIRE_OWNER.
+  for (const [name, body, lines] of [
+    ['x06 authorization presence in an if', 'if (!req.headers.get("authorization")) throw new Error("401"); return null;', T],
+    ['x06b authorization presence bound first', 'const h = req.headers.get("authorization"); if (!h) throw new Error("401"); return null;', T],
+    ['x06c cookie presence bound first', 'const h = req.headers.get("cookie"); if (!h) throw new Error("401"); return null;', T],
+    ['control_nyilo_like: header presence returning a 401 Response', 'if (!req.headers.get("authorization")) return new Response("no", { status: 401 }); return { ok: true };', R],
+  ]) {
+    it(`FIRES ${name}`, async () => {
+      assert.equal((await fire(helper(body), lines)).length, 1);
+    });
+  }
   it('FIRES n12b: the handler parameter is named like the gate', async () => {
     const f = unprotected(await findings({
       'tsconfig.json': TSCONFIG, 'src/lib/vet.ts': VET_REFUSES,
@@ -309,8 +329,6 @@ describe('authBypass: helper whitelist (third review regressions)', () => {
       'const s = await getSession(); if (!s) throw new Error("401"); return null;',
       'const s = await getSession(); if (!s || !s.user) { return new Response(null, { status: 401 }); } return null;',
       'const s = await getServerSession(); if (s == null) return unauthorized(); return null;',
-      'if (!req.headers.get("authorization")) return new Response(null, { status: 401 }); return null;',
-      'const h = req.headers.get("cookie"); if (!h) throw new Response(null, { status: 401 }); return null;',
       'const s = await requireOwner(req); if (!s?.id) return new Response(null, { status: 403 }); return null;',
     ];
     for (const body of ok) {
