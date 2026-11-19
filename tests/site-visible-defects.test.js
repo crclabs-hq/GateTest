@@ -31,10 +31,16 @@ test('stack cards take the badge from the name and use no arbitrary hues', () =>
 });
 
 test('corpus size on the homepage counts every pinned repo, from data (control: filter on ceiling would drop NodeGoat)', () => {
-  const page = read('website/app/page.tsx');
-  assert.ok(/const corpusSize = precision\.repos\.length;/.test(page));
-  assert.ok(!/r\.ceiling/.test(page), 'page must not filter the corpus by ceiling');
-  assert.ok(!/\b(19|20) pinned/.test(page), 'count typed by hand');
+  // The glossy home page keeps the count in home-data.ts (CORPUS_SIZE) and the
+  // corpus section prints it; neither derives it by filtering on a ceiling.
+  const data = read('website/app/components/home/home-data.ts');
+  const corpusSection = read('website/app/components/home/HomeCorpus.tsx');
+  assert.ok(/export const CORPUS_SIZE = precision\.repos\.length;/.test(data));
+  assert.ok(!/CORPUS_SIZE[^;]*ceiling/.test(data), 'the count must not filter the corpus by ceiling');
+  assert.ok(/\{CORPUS_SIZE\} pinned commits/.test(corpusSection), 'the section prints the count from data');
+  assert.ok(!/\b(19|20) pinned/.test(read('website/app/page.tsx') + corpusSection), 'count typed by hand');
+  // Every pinned repository is drawn: the ceiling rows plus the floor rows.
+  assert.ok(/typeof r\.ceiling === "number"/.test(corpusSection) && /typeof r\.floor === "number"/.test(corpusSection), 'rows cover ceiling repos and floor repos');
   const corpus = JSON.parse(read('reliability-corpus/real-world.json')).repos;
   const published = JSON.parse(read('website/app/data/precision.json')).repos;
   assert.strictEqual(published.length, corpus.length, 'precision.json is stale against the corpus: rerun scripts/real-world-precision.js');

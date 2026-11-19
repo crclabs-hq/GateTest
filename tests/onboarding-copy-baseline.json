@@ -1,7 +1,4 @@
 {
-  "website/app/components/FindingsPanel.tsx": {
-    "colour": 23
-  },
   "website/app/components/LiveScanTerminal.tsx": {
     "colour": 9
   },

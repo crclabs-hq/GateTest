@@ -5,6 +5,16 @@ Completed build plans, shipped specs, version changelogs, and resolved Known Iss
 > Split out of CLAUDE.md (the Bible) 2026-07-07 to keep every session's context lean.
 > The Bible holds rules + current truth; this file holds the detail. Nothing was deleted.
 
+## 2026-11-17 — v1.64.0 prepared (@gatetest/cli 1.64.0, @gatetest/mcp-server 1.3.1)
+
+Craig approved a release on 2026-11-17. Not on npm until the tag `v1.64.0` is pushed after merge (`.gluecron/workflows/publish.yml`).
+
+**Why now:** the MCP formatters no longer report a PASSED for a licensed module that was requested and did not run: on `scan_local` (explicit modules, compact and full) it reads NOT CHECKED with its reason (#8905, finishing #19550).
+
+**Also shipped since v1.63.0 (`git log v1.63.0..main -- src bin packages`):** the CI-security module gains cache and artifact poisoning, OIDC in an untrusted context, known-compromised actions and any-repo OIDC trust; an "X is absent" check on a partial tree is NOT CHECKED, not a finding; the documentation and docs-site checks resolve root-absolute links and recognise more docs sites; precision fixes for fake-fix, forensicStub, secrets, Ruby (`system-interp` and the masker), retryHygiene, webhookPayload, prSize and ssrf; live-scan body reads are bounded and have a deadline; browser temp directories are removed after an awaited close; the MCP key check posts the key in a JSON body, is rate limited and bounded.
+
+**Packages:** `@gatetest/mcp-server` 1.3.1 carries plain-wording metadata, the support link, the launcher reporting its own version and `@modelcontextprotocol/sdk` ^1.32.2; it still requires `@gatetest/cli` `^1.62.0`, never the version being released.
+
 ## 2026-11-17 — Next.js 16.4.1 to 16.4.5: GHSA-mfr8-8qww-v76h resolved
 
 **Resolved:** GHSA-mfr8-8qww-v76h (moderate, CWE-362): information disclosure across root params when a `use cache` function is called through `unstable_cache()`; affects `next` `>=16.3.0 <=16.4.4`. Lowest fix on 16.x is 16.4.5 (`npm audit` offered 16.4.6). `website/package.json` and `package-lock.json` pin `next` exactly at 16.4.5; `eslint-config-next` is unchanged (16.2.10). `npm audit` no longer lists `next`; the Next security nudge is gone from both `next build` and `next build --webpack`.
