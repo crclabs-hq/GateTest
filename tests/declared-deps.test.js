@@ -149,7 +149,8 @@ describe('declared-deps: the published package', () => {
   it('playwright and typescript are optional peers, never installed for the customer', () => {
     assert.deepEqual([...OPTIONAL].sort(), ['playwright', 'typescript']);
     for (const n of OPTIONAL) {
-      assert.equal(pkg.peerDependencies[n], '*');
+      // A floor, never a wildcard (our own dependencies:wildcard rule) and never an upper bound a customer's newer install would trip.
+      assert.match(pkg.peerDependencies[n], /^>=\d+\.\d+\.\d+$/);
       assert.ok(!RUNTIME.has(n) && !(pkg.optionalDependencies || {})[n]);
     }
   });
