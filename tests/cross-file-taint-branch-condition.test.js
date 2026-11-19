@@ -52,6 +52,17 @@ describe('crossFileTaint — the value in or after the sink call still fires', (
   it('a different tainted value is the target', async () => {
     assert.deepStrictEqual(await sinks(hono('  if (!rate.allowed) return c.redirect(next);')), ['taint:sink:redirect']);
   });
+  // Review of 1aee2d84a: three real open redirects the first version hid.
+  it('an assignment in the head hands the value to the name the call uses', async () => {
+    assert.deepStrictEqual(await sinks(hono('  let t; if ((t = next)) c.redirect(t);')), ['taint:sink:redirect']);
+    assert.deepStrictEqual(await sinks(hono("  let u;\n  if ((u = next + '/x')) return c.redirect(u);")), ['taint:sink:redirect']);
+  });
+  it('a call that does not close on the line keeps the whole line', async () => {
+    assert.deepStrictEqual(await sinks(hono('  if (email) return c.redirect(\n    next);')), ['taint:sink:redirect']);
+  });
+  it('comparisons and arrows in the head are not assignments', async () => {
+    assert.deepStrictEqual(await sinks(hono('  if (rate.count >= 3 && rate.scope !== "ip" && [1].some((n) => n === rate.n)) return c.redirect(LOGIN_URL);')), []);
+  });
   it('a ternary or && is not an if-head: the whole line is still read', async () => {
     assert.deepStrictEqual(await sinks(express('  input && exec(input);')), ['taint:sink:exec']);
     assert.deepStrictEqual(await sinks(express('  const out = ok ? exec(input) : null;')), ['taint:sink:exec']);

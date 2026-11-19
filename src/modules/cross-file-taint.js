@@ -312,27 +312,43 @@ const MAX_FILE_SIZE = 2 * 1024 * 1024; // 2 MB
 // reference their value. Only a line that IS an if statement whose head is
 // followed by nothing but `{`, return/await/void and the call's receiver
 // qualifies: a ternary, `a && sink(a)` or a sink inside the head does not.
+// Two shapes keep the whole line (review of 1aee2d84a, each a real open
+// redirect the first version hid):
+//   - an assignment in the head, `if ((t = next)) res.redirect(t)`: the head
+//     is where the value is handed to the name the call uses;
+//   - a call that does not close on the line, `if (input) return res.redirect(`
+//     with the target on the next line: its arguments are not on this line to
+//     be judged, so the line keeps the evidence it had.
 // Not applied to sql-query (the query text is judged by its own rules) or
 // dom-inject (an assignment, not a call).
 const GUARD_HEAD_RE = /^\s*(?:\}\s*)?(?:else\s+)?if\s*\(/;
 const GUARD_TO_CALL_RE = /^\s*\{?\s*(?:(?:return|await|void)\s+)*[\w$.]*$/;
 const GUARD_EXEMPT_SINKS = new Set(['sql-query', 'dom-inject']);
+// A bare `=` (also `+=`, `??=`): not `==`, `===`, `!=`, `<=`, `>=` or `=>`.
+const ASSIGNMENT_RE = /(?<![=!<>])=(?![=>])/;
+
+// Index of the paren closing the one at `open`, or -1 when it is not on the line.
+function closingParen(line, open) {
+  let depth = 0;
+  for (let k = open; k < line.length; k += 1) {
+    if (line[k] === '(') depth += 1;
+    else if (line[k] === ')') { depth -= 1; if (depth === 0) return k; }
+  }
+  return -1;
+}
 
 function blankGuardHead(maskedLine, sink) {
   if (GUARD_EXEMPT_SINKS.has(sink.name)) return maskedLine;
   const head = GUARD_HEAD_RE.exec(maskedLine);
   if (!head) return maskedLine;
   const open = head[0].length - 1;
-  let depth = 0;
-  let close = -1;
-  for (let k = open; k < maskedLine.length; k += 1) {
-    if (maskedLine[k] === '(') depth += 1;
-    else if (maskedLine[k] === ')') { depth -= 1; if (depth === 0) { close = k; break; } }
-  }
+  const close = closingParen(maskedLine, open);
   if (close === -1) return maskedLine;
+  if (ASSIGNMENT_RE.test(maskedLine.slice(open + 1, close))) return maskedLine;
   const call = sink.re.exec(maskedLine);
-  if (!call || call.index <= close) return maskedLine;
+  if (!call || call.index <= close || !call[0].endsWith('(')) return maskedLine;
   if (!GUARD_TO_CALL_RE.test(maskedLine.slice(close + 1, call.index))) return maskedLine;
+  if (closingParen(maskedLine, call.index + call[0].length - 1) === -1) return maskedLine;
   return maskedLine.slice(0, open + 1) + ' '.repeat(close - open - 1) + maskedLine.slice(close);
 }
 
