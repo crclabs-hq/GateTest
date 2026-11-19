@@ -26,6 +26,7 @@ const { verifyBearer, verifySignalSignature } = require('../events-push');
 const { dbLimiter } = require('../db-rate-limit');
 const store = require('./store');
 
+// off-by-default: 2026-11-19 same switch as inboundEnabled() (class d); docs/ops/FEATURE-SWITCHES.md
 const INBOUND_ENABLED_ENV = 'GATETEST_SUPPORT_INBOUND_ENABLED';
 const INBOUND_SECRET_ENV = 'GATETEST_SUPPORT_INBOUND_SECRET';
 const MAX_RAW_BYTES = 64 * 1024;
@@ -35,6 +36,7 @@ const SENDER_WINDOW = { windowMs: 60_000, maxRequests: 5 };
 const GLOBAL_WINDOW = { windowMs: 60_000, maxRequests: 60 };
 const EMAIL_RE = /^[^\s@<>]{1,64}@[^\s@<>]{1,255}\.[^\s@<>]{2,}$/;
 
+// off-by-default: 2026-11-19 inbound mail needs the support agent privacy gate and a signed secret, both Craig's (class d); docs/ops/FEATURE-SWITCHES.md
 const inboundEnabled = (env) => Boolean(env) && env[INBOUND_ENABLED_ENV] === '1';
 const reply = (status, body) => ({ status, body });
 const sha = (x) => crypto.createHash('sha256').update(x).digest('hex');

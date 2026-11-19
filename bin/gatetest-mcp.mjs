@@ -2696,6 +2696,7 @@ const isMain = (() => {
  * wrapper.
  */
 const startedByProxyBin = (() => {
+  // off-by-default: 2026-11-19 test and embedding hook (class b): the server starts itself only when run as the entry point
   if (process.env.GATETEST_MCP_AUTOSTART === '1') return true;
   if (!process.argv[1]) return false;
   try {

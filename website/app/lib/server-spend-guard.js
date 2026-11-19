@@ -79,6 +79,7 @@ function toMicros(usd) {
 
 /** Parse GATETEST_DAILY_API_BUDGET_USD. Empty/unset is "off", not zero. */
 function parseCeilingUsd() {
+  // off-by-default: 2026-11-19 money on our key (class d): unset means no ceiling, and the ceiling amount is Craig's decision
   const raw = process.env.GATETEST_DAILY_API_BUDGET_USD;
   const trimmed = typeof raw === 'string' ? raw.trim() : '';
   if (!trimmed) return { configured: false };

@@ -750,6 +750,7 @@ class GateTestRunner extends EventEmitter {
     // `GATETEST_MODEL_VERDICTS_BLOCK=1`.
     this._modelVerdictsBlock = options.modelVerdictsBlock === true
       || (config && typeof config.get === 'function' && config.get('gate.modelVerdictsBlock') === true)
+      // off-by-default: 2026-11-19 policy (class b): a model-judged finding has no measured precision standing (Doctrine 16), so it never blocks alone unless asked
       || process.env.GATETEST_MODEL_VERDICTS_BLOCK === '1';
     // Shared source cache for confidence scoring across all modules
     const projectRoot = (config && config.projectRoot) || process.cwd();
