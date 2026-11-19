@@ -70,13 +70,10 @@
  */
 
 const MIN_BATCH_MS = 5;
-// A batch spans at least this many steps of the clock, so it never reads 0 and rounding to the tick at
-// most halves one reading: a linear ratio can at most double (x16 for x8 input, limit x22.6), a quadratic
-// (x64) stays far over. A Linux runner's thread clock steps in scheduler ticks of a few ms; 4096 reps of a
+// A batch spans at least this many steps of the clock, so rounding to its tick moves one reading by a
+// quarter at most. A Linux runner's thread clock steps in scheduler ticks of a few ms; 4096 reps of a
 // 0.0006 ms work there were one 2.6 ms batch that read 0, "too fast to time" (merge gate run 2341).
-// Two, not four: four steps cost resource-leak-proxy-bounded about a third more time on a 4 ms tick
-// (31 s vs 23 s simulated) and it crossed the 60 s file limit in merge gate run 2342.
-const TICKS_PER_BATCH = 2;
+const TICKS_PER_BATCH = 4;
 const MAX_REPS = 1 << 22; // a ceiling on reps per batch, reached only by work far cheaper than a microsecond
 const CLOCK_PROBE_MS = 25; // real CPU the step probe may spin: over two 10 ms ticks (HZ=100); a virtual clock that moves only with the work never steps
 const DEFAULT_RUNS = 5;
