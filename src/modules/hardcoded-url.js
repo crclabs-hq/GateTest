@@ -66,6 +66,7 @@
 
 const fs = require('fs');
 const { honoured } = require('../core/inline-markers');
+const { hasUseClientDirective } = require('../core/use-client-directive');
 const { literalKindAt } = require('../core/source-strip');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -363,7 +364,6 @@ const PUBLIC_ENV_FALLBACK_RE = /\b(?:NEXT_PUBLIC|NUXT_PUBLIC|VITE|REACT_APP|EXPO
 const SERVER_EXT_RE = /\.(?:[cm]?js|ts)$/;
 const UI_DIR_SEGMENTS = new Set(['pages', 'components', 'public', 'ui', 'hooks', 'client', 'frontend', 'static']);
 const CLIENT_NAME_RE = /\.client\.[^/]+$|^(?:page|layout|template|loading|error|not-found)\.[^/]+$/;
-const USE_CLIENT_RE = /^\s*(?:\/\*[\s\S]*?\*\/\s*|\/\/[^\n]*\n\s*)*['"]use client['"]/;
 
 /** Is this file clearly server-side? Segments, never substrings. */
 function isServerSideFile(rel, content) {
@@ -372,7 +372,7 @@ function isServerSideFile(rel, content) {
   if (!SERVER_EXT_RE.test(base) || /\.d\.ts$/.test(base)) return false;
   if (parts.slice(0, -1).some((p) => UI_DIR_SEGMENTS.has(p))) return false;
   if (CLIENT_NAME_RE.test(base)) return false;
-  return !USE_CLIENT_RE.test(content);
+  return !hasUseClientDirective(content);
 }
 const ENV_HELPER_CALL_RE = /\b([A-Za-z_$][\w$]*)\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*['"`]$/;
 const NAMED_DEFAULT_DECL_RE = /\b(?:const|let|var)\s+((?:[A-Z][A-Z0-9_]*_)?DEFAULT[A-Z0-9_]*)\s*(?::\s*string\s*)?=\s*['"`]$/;

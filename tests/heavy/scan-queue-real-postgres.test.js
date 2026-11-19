@@ -188,6 +188,204 @@ suite('scan queue on a real PostgreSQL', () => {
     assert.deepEqual(await heldJobs(), []);
   });
 
+  // ---- a newer head supersedes an older queued one ---------------------------
+
+  describe('supersede', () => {
+    const H1 = '1'.repeat(40);
+    const H2 = '2'.repeat(40);
+    const enq = (eventId, o) => store.enqueueScan({ eventId, repository: 'o/r', sha: H1, host: 'github', supersedes: true, sql, ...o });
+    const stateOf = async (eventId) => (await sql`SELECT status, result_json, metadata FROM scan_queue WHERE event_id = ${eventId}`)[0];
+
+    it('fires: two heads of one PR leave one queued row; the old one is not_checked "superseded" and records what replaced it (no host notice: the Merjax hook has no neutral status)', async () => {
+      await reset(2, 0);
+      await enq('old', { pullRequestNumber: 7, sha: H1 });
+      const out = await enq('new', { pullRequestNumber: 7, sha: H2 });
+      assert.equal(out.superseded, 1);
+      assert.equal((await stateOf('old')).status, 'not_checked');
+      const rj = (await stateOf('old')).result_json;
+      assert.equal((typeof rj === 'string' ? JSON.parse(rj) : rj).reason, 'superseded');
+      assert.equal((await stateOf('new')).status, 'queued');
+      const md = (await stateOf('old')).metadata;
+      assert.equal((typeof md === 'string' ? JSON.parse(md) : md).supersededBy, H2);
+      assert.equal((await claim(2)).job.sha, H2, 'the claim takes the new head, never the superseded one');
+    });
+
+    it('fires for push events with no PR: same branch supersedes', async () => {
+      await reset(2, 0);
+      await enq('old', { ref: 'refs/heads/b', sha: H1, host: 'gluecron' });
+      assert.equal((await enq('new', { ref: 'refs/heads/b', sha: H2, host: 'gluecron' })).superseded, 1);
+    });
+
+    it('quiet: estate-sweep and onboarding rows (no supersedes flag) neither supersede nor are superseded', async () => {
+      await reset(2, 0);
+      await enq('estate', { ref: 'refs/heads/main', sha: H1, supersedes: false, triggeredBy: 'estate-sweep' });
+      await enq('onboard', { ref: 'refs/heads/main', sha: H1, supersedes: false });
+      assert.equal((await enq('hook', { ref: 'refs/heads/main', sha: H2 })).superseded, 0, 'a webhook row does not replace non-webhook rows');
+      assert.equal((await enq('estate2', { ref: 'refs/heads/main', sha: H2, supersedes: false, triggeredBy: 'estate-sweep' })).superseded, 0);
+      for (const id of ['estate', 'onboard', 'hook', 'estate2']) assert.equal((await stateOf(id)).status, 'queued', id);
+    });
+
+    it('owner/repo are compared case-insensitively', async () => {
+      await reset(2, 0);
+      await enq('old', { repository: 'Owner/Repo', pullRequestNumber: 7, sha: H1 });
+      assert.equal((await enq('new', { repository: 'owner/repo', pullRequestNumber: 7, sha: H2 })).superseded, 1);
+      assert.equal((await enq('other', { repository: 'owner/repo2', pullRequestNumber: 7, sha: H2 })).superseded, 0, 'exact match, not a prefix');
+    });
+
+    it('a fork PR whose branch is named like a base-repo branch never matches a push row, and vice versa', async () => {
+      await reset(2, 0);
+      // PR rows carry the base repo and the PR number; a fork's head branch name is never a key.
+      await enq('fork-pr', { pullRequestNumber: 9, ref: 'refs/heads/main', sha: H1 });
+      assert.equal((await enq('push-main', { ref: 'refs/heads/main', sha: H2 })).superseded, 0);
+      assert.equal((await stateOf('fork-pr')).status, 'queued');
+      await enq('push-dev-old', { ref: 'refs/heads/dev', sha: H1 });
+      assert.equal((await enq('fork-pr-new', { pullRequestNumber: 10, ref: 'refs/heads/dev', sha: H2 })).superseded, 0);
+      assert.equal((await stateOf('push-dev-old')).status, 'queued');
+    });
+
+    it('a redelivery of a superseded event stays a duplicate and never supersedes the live head; a NEW event for that sha does', async () => {
+      await reset(2, 0);
+      const UUID = '11111111-2222-4333-8444-555555555555';
+      await enq('E1', { pullRequestNumber: 7, sha: H1, metadata: { eventId: UUID } });
+      assert.equal((await enq('E2', { pullRequestNumber: 7, sha: H2 })).superseded, 1);
+      const redelivered = await enq('E1', { pullRequestNumber: 7, sha: H1 });
+      assert.equal(redelivered.duplicate, true);
+      assert.equal((await stateOf('E2')).status, 'queued', 'the live head is untouched');
+      const [old] = await sql`SELECT status, metadata FROM scan_queue WHERE event_id = 'E1'`;
+      assert.equal(old.status, 'not_checked');
+      assert.equal((typeof old.metadata === 'string' ? JSON.parse(old.metadata) : old.metadata).eventId, UUID, 'the echo id stays on the row');
+      const fresh = await enq('E3', { pullRequestNumber: 7, sha: H1 });
+      assert.equal(fresh.duplicate, false);
+      assert.equal(fresh.superseded, 1, 'a genuinely new request for sha1 is now the latest and replaces E2');
+      assert.equal((await stateOf('E2')).status, 'not_checked');
+    });
+
+    it('quiet: another PR, another repo, another branch, another host, the same sha, and a running row are untouched', async () => {
+      await reset(2, 0);
+      await enq('pr8', { pullRequestNumber: 8 });
+      await enq('other-repo', { repository: 'o/other', pullRequestNumber: 7 });
+      await enq('other-branch', { ref: 'refs/heads/x' });
+      await enq('other-host', { ref: 'refs/heads/b', host: 'gluecron' });
+      await enq('api', { ref: 'refs/heads/b', host: 'api' });
+      await enq('same-sha', { pullRequestNumber: 7, sha: H2 });
+      const running = await insertRow('running-old', 'running', 1);
+      await sql`UPDATE scan_queue SET repository = 'o/r', pull_request_number = 7, sha = ${H1} WHERE id = ${running}`;
+      const out = await enq('new', { pullRequestNumber: 7, sha: H2 });
+      assert.equal(out.superseded, 0);
+      const out2 = await enq('new-branch', { ref: 'refs/heads/b', sha: H2 });
+      assert.equal(out2.superseded, 0, 'the gluecron and api rows on that branch are other hosts');
+      for (const id of ['pr8', 'other-repo', 'other-branch', 'other-host', 'api', 'same-sha']) {
+        assert.equal((await stateOf(id)).status, 'queued', id);
+      }
+      assert.equal((await rowOf(running)).status, 'running');
+    });
+
+    // Merjax names the request it replaces (`supersedes`, 2026-11-19, sent at arming time):
+    // then ONLY that row is dropped, and only inside the same tenant, PR and host.
+    describe('explicit supersedes (the host names the replaced event)', () => {
+      const H3 = '3'.repeat(40);
+      it('fires: B names A while A is still queued; A is not_checked superseded, B runs, and an unnamed head of the same PR is kept', async () => {
+        await reset(2, 0);
+        const a = await enq('A', { pullRequestNumber: 7, sha: H1, host: 'gluecron' });
+        // C names a request that is not queued: with a named target only that row may go, so A survives C.
+        assert.equal((await enq('C', { pullRequestNumber: 7, sha: H3, host: 'gluecron', supersedesEventId: 'not-queued' })).superseded, 0);
+        assert.equal((await stateOf('A')).status, 'queued', 'a named target narrows the sweep: the implicit rule would have dropped A here');
+        const b = await enq('B', { pullRequestNumber: 7, sha: H2, host: 'gluecron', supersedesEventId: 'A' });
+        assert.equal(b.superseded, 1);
+        assert.deepEqual(b.supersededIds, [a.id], 'the dropped row is reported by id');
+        assert.equal((await stateOf('A')).status, 'not_checked');
+        const rj = (await stateOf('A')).result_json;
+        assert.equal((typeof rj === 'string' ? JSON.parse(rj) : rj).reason, 'superseded', 'superseded, never passed');
+        assert.equal((await stateOf('C')).status, 'queued', 'the host named A only: C, another head of the same PR, is kept');
+        assert.equal((await stateOf('B')).status, 'queued');
+      });
+
+      it('quiet: A already running finishes as normal', async () => {
+        await reset(2, 0);
+        await enq('A', { pullRequestNumber: 7, sha: H1, host: 'gluecron' });
+        const running = (await claim(2)).job;
+        assert.equal(running.sha, H1);
+        const b = await enq('B', { pullRequestNumber: 7, sha: H2, host: 'gluecron', supersedesEventId: 'A' });
+        assert.equal(b.superseded, 0);
+        assert.equal((await rowOf(running.id)).status, 'running');
+        assert.deepEqual(await store.markDone(running.id, { v: 1 }, sql), { updated: true, stale: false }, 'its result still lands');
+      });
+
+      it('quiet: a supersedes naming another repository\'s event changes nothing (tenant scoping)', async () => {
+        await reset(2, 0);
+        await enq('A', { repository: 'victim/repo', pullRequestNumber: 7, sha: H1, host: 'gluecron' });
+        const b = await enq('B', { repository: 'o/r', pullRequestNumber: 7, sha: H2, host: 'gluecron', supersedesEventId: 'A' });
+        assert.equal(b.superseded, 0);
+        assert.equal((await stateOf('A')).status, 'queued');
+      });
+
+      it('quiet: another PR, another host, the same sha, or an unknown id named by supersedes is untouched', async () => {
+        await reset(2, 0);
+        await enq('pr8', { pullRequestNumber: 8, sha: H1, host: 'gluecron' });
+        await enq('gh', { pullRequestNumber: 7, sha: H1, host: 'github' });
+        await enq('same', { pullRequestNumber: 7, sha: H2, host: 'gluecron' });
+        for (const target of ['pr8', 'gh', 'same', 'no-such-event']) {
+          const out = await enq(`B-${target}`, { pullRequestNumber: 7, sha: H2, host: 'gluecron', supersedesEventId: target });
+          assert.equal(out.superseded, 0, target);
+        }
+        for (const id of ['pr8', 'gh', 'same']) assert.equal((await stateOf(id)).status, 'queued', id);
+      });
+
+      // The Merjax contract (gatetest-8e, 2026-11-19), through the real HTTP handler on a real
+      // database: a WELL-FORMED supersedes that names nothing droppable is accepted, the new
+      // request queues, the 202 says superseded: 0, and the named row keeps its status. Only a
+      // malformed value is a 400 (tests/events-push-supersedes.test.js). No status value is added
+      // and no callback is sent for a dropped job (the handler has no host transport here).
+      it('contract: supersedes naming a finished, running, already superseded, failed, dead, unknown, other-tenant, other-host or other-PR event is accepted with superseded: 0', async () => {
+        await reset(2, 0);
+        const { processPushEvent } = require('../../website/app/lib/events-push.js');
+        const SECRET = 'contract-secret-0123456789abcdef';
+        const repo = 'o/r';
+        const targets = {};
+        const put = async (key, status, o = {}) => {
+          await enq(key, { pullRequestNumber: 7, sha: H1, host: 'gluecron', ...o });
+          if (status !== 'queued') await sql`UPDATE scan_queue SET status = ${status} WHERE event_id = ${key}`;
+          targets[key] = status;
+        };
+        await put('finished', 'done');
+        await put('running', 'running');
+        await put('superseded', 'not_checked');
+        await put('failed', 'failed');
+        await put('dead', 'dead');
+        await put('tenant', 'queued', { repository: 'victim/repo' });
+        await put('host', 'queued', { host: 'github' });
+        await put('pr', 'queued', { pullRequestNumber: 8 });
+        const named = [...Object.keys(targets), 'unknown-to-us'];
+        let n = 0;
+        for (const target of named) {
+          n += 1;
+          const body = {
+            eventId: `new-${target}`, eventType: 'push.received', emittedAt: new Date().toISOString(),
+            repository: repo, ref: 'refs/heads/armed', sha: String(n).padStart(40, 'c'), pullRequestNumber: 7,
+            source: 'gluecron', mode: 'blocking', supersedes: target,
+          };
+          const res = await processPushEvent({
+            rawBody: JSON.stringify(body), signatureHeader: null, authorizationHeader: `Bearer ${SECRET}`,
+            env: { GLUECRON_EMITTER_SECRET: SECRET }, sql, queueStore: store,
+          });
+          assert.equal(res.status, 202, `${target}: ${JSON.stringify(res.body)}`);
+          assert.equal(res.body.superseded, 0, target);
+          assert.equal((await stateOf(`new-${target}`)).status, 'queued', `${target}: the new request queues`);
+        }
+        for (const [key, status] of Object.entries(targets)) assert.equal((await stateOf(key)).status, status, `${key} keeps its status`);
+        const statuses = (await sql`SELECT DISTINCT status FROM scan_queue`).map((r) => r.status).sort();
+        for (const st of statuses) assert.ok(['dead', 'done', 'failed', 'not_checked', 'queued', 'running'].includes(st), `no new status value: ${st}`);
+      });
+
+      it('rejects a supersedesEventId that is not a usable id', async () => {
+        await reset(2, 0);
+        for (const bad of [7, '', 'x'.repeat(store.SUPERSEDES_MAX_LEN + 1)]) {
+          await assert.rejects(enq(`bad-${typeof bad}-${String(bad).length}`, { pullRequestNumber: 7, sha: H2, supersedesEventId: bad }), /supersedesEventId/);
+        }
+      });
+    });
+  });
+
   // ---- reclaim and the attempts cap ----------------------------------------
 
   it('reclaimStuck requeues below MAX_ATTEMPTS and dead-letters at it; fresh, queued-below-cap and finished rows are untouched', async () => {
@@ -274,6 +472,57 @@ suite('scan queue on a real PostgreSQL', () => {
       await sql`UPDATE scan_slots SET job_id = NULL, attempts = NULL, claimed_at = NULL`;
     }
     assert.equal(worst, 3);
+  });
+
+  // ---- merge-gate requests are claimed first (KI 162) -------------------------
+
+  describe('merge-gate priority', () => {
+    const SHA_P = 'e'.repeat(40);
+    const put = async (eventId, reason, agoMinutes) => {
+      await store.enqueueScan({ eventId, repository: `o/${eventId}`, sha: SHA_P, host: 'gluecron', metadata: reason ? { reason } : undefined, sql });
+      await sql`UPDATE scan_queue SET next_run_at = NOW() - make_interval(mins => ${agoMinutes}::int) WHERE event_id = ${eventId}`;
+    };
+    const order = async (n) => { const out = []; for (let i = 0; i < n; i += 1) { const o = await claim(9); out.push(o.job ? o.job.event_id : null); } return out; };
+
+    it('fires: a merge-gate request queued last is claimed before older ordinary scans', async () => {
+      await reset(9, 0);
+      await put('old-1', null, 20); await put('old-2', null, 10); await put('gate', 'merge_gate', 1);
+      assert.deepEqual(await order(3), ['gate', 'old-1', 'old-2']);
+    });
+
+    it('control: without a merge-gate row the order is oldest first, as before', async () => {
+      await reset(9, 0);
+      await put('a', null, 20); await put('b', null, 10); await put('c', null, 1);
+      assert.deepEqual(await order(3), ['a', 'b', 'c']);
+    });
+
+    it('fires: a rerequest (a person waiting on a head) is claimed with the merge-gate class, oldest first', async () => {
+      await reset(9, 0);
+      await put('old', null, 20); await put('gate', 'merge_gate', 2); await put('again', 'rerequest', 5);
+      assert.deepEqual(await order(3), ['again', 'gate', 'old']);
+    });
+
+    it('control: another reason is stored but gets no priority', async () => {
+      await reset(9, 0);
+      await put('old', null, 20); await put('other', 'push', 1);
+      assert.deepEqual(await order(2), ['old', 'other']);
+      const [row] = await sql`SELECT metadata FROM scan_queue WHERE event_id = 'other'`;
+      assert.equal((typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata).reason, 'push');
+    });
+
+    it('starvation guard: an ordinary row due for PRIORITY_STARVE_MINUTES goes before newer merge-gate rows', async () => {
+      await reset(9, 0);
+      await put('starved', null, store.PRIORITY_STARVE_MINUTES + 1); await put('gate-1', 'merge_gate', 5); await put('gate-2', 'merge_gate', 1);
+      await put('young', null, 30);
+      assert.deepEqual(await order(4), ['starved', 'gate-1', 'gate-2', 'young']);
+    });
+
+    it('merge-gate rows among themselves stay oldest first, and a backed-off one is not claimed early', async () => {
+      await reset(9, 0);
+      await put('g-new', 'merge_gate', 1); await put('g-old', 'merge_gate', 9); await put('g-later', 'merge_gate', 0);
+      await sql`UPDATE scan_queue SET next_run_at = NOW() + interval '1 hour' WHERE event_id = 'g-later'`;
+      assert.deepEqual(await order(3), ['g-old', 'g-new', null]);
+    });
   });
 
   // ---- releasing slots ------------------------------------------------------
@@ -667,6 +916,105 @@ suite('scan queue on a real PostgreSQL', () => {
       assert.equal(out.retried, false);
       assert.equal(out.stale, true);
       assert.equal((await rowOf(job.id)).status, 'running');
+    });
+  });
+  // ---- a finished scan answers its still-queued twins ------------------------
+
+  describe('coalesce twins', () => {
+    const S1 = 'a'.repeat(40);
+    const S2 = 'b'.repeat(40);
+    const uid = (n) => `00000000-0000-4000-8000-${Buffer.from(n).toString('hex').padStart(12, '0').slice(-12)}`;
+    const gl = (eventId, o = {}) => store.enqueueScan({
+      eventId: `q-${eventId}`, repository: 'o/r', sha: S1, host: 'gluecron', supersedes: true,
+      metadata: { eventId: uid(eventId) }, sql, ...o,
+    });
+    const stat = async (eventId) => (await sql`SELECT status, result_json, metadata FROM scan_queue WHERE event_id = ${`q-${eventId}`}`)[0];
+    const obj = (v) => (typeof v === 'string' ? JSON.parse(v) : v);
+    const done = (o, result) => store.markDone(o.job.id, result, sql, { claim: store.claimOf(o.job), coalesce: true, host: o.job.host });
+
+    it('fires: three queued twins are finished with the same result, each returned with its OWN eventId, none scanned', async () => {
+      await reset(3, 0);
+      await gl('fin'); await gl('t1'); await gl('t2', { repository: 'O/R' }); await gl('t3');
+      const result = { status: 'complete', totalIssues: 2, partial: { cut: 3 } };
+      const o = await claim(3);
+      assert.ok(o.job);
+      const out = await done(o, result);
+      assert.equal(out.updated, true);
+      assert.deepEqual(out.twins.map((t) => eventIdArgOf(t).eventId).sort(), ['t1', 't2', 't3'].map(uid).sort());
+      for (const e of ['t1', 't2', 't3']) {
+        const r = await stat(e);
+        assert.equal(r.status, 'done');
+        assert.deepEqual(obj(r.result_json), result, 'the partial coverage travels with it');
+        assert.ok(obj(r.metadata).coalescedFrom);
+      }
+      assert.equal(await countRunning(), 0, 'no twin was ever claimed or scanned');
+    });
+
+    it('control: nothing that would scan differently is a twin', async () => {
+      await reset(3, 0);
+      await gl('fin');
+      await gl('tier', { triggeredBy: 'api_key:9' });
+      await gl('sha', { sha: S2 });
+      await gl('repo', { repository: 'o/other' });
+      await gl('ref', { ref: 'refs/heads/x' });
+      await gl('meta', { metadata: { eventId: uid('meta'), paid: true } });
+      await gl('nosup', { supersedes: false });
+      await store.enqueueScan({ eventId: 'q-gh', repository: 'o/r', sha: S1, host: 'github', supersedes: true, sql });
+      await store.enqueueScan({ eventId: 'q-api', repository: 'o/r', sha: S1, host: 'api', metadata: { url: 'https://example.com' }, sql });
+      const out = await done(await claim(3), { status: 'complete' });
+      assert.deepEqual(out.twins, []);
+      assert.equal((await sql`SELECT COUNT(*)::int AS n FROM scan_queue WHERE status = 'queued'`)[0].n, 8);
+    });
+
+    it('github: a twin is finished but no callback is owed (status is per sha)', async () => {
+      await reset(3, 0);
+      const g = (id) => store.enqueueScan({ eventId: id, repository: 'o/r', sha: S1, host: 'github', pullRequestNumber: 4, supersedes: true, sql });
+      await g('g1'); await g('g2');
+      const out = await done(await claim(3), { status: 'complete' });
+      assert.equal(out.twins.length, 1);
+      assert.equal(out.twins[0].host, 'github');
+    });
+
+    it('a twin already running is untouched', async () => {
+      await reset(3, 0);
+      await gl('fin'); await gl('run'); await gl('wait');
+      const a = await claim(3); const b = await claim(3);
+      assert.ok(a.job && b.job);
+      const out = await done(a, { status: 'complete' });
+      assert.deepEqual(out.twins.map((t) => eventIdArgOf(t).eventId), [uid('wait')]);
+      assert.equal((await sql`SELECT status FROM scan_queue WHERE id = ${b.job.id}`)[0].status, 'running');
+    });
+
+    it('a race: two lanes finishing two twins at once answer the third twin exactly once', async () => {
+      await reset(3, 0);
+      await gl('a'); await gl('b'); await gl('c');
+      const a = await claim(3); const b = await claim(3);
+      const [x, y] = await Promise.all([done(a, { status: 'complete' }), done(b, { status: 'complete' })]);
+      assert.equal(x.twins.length + y.twins.length, 1, 'the one queued twin is answered by exactly one lane');
+    });
+
+    it('KI 163: recordCallbackVia points a silent row at the chosen row and keeps its other metadata; getScanById reads it back', async () => {
+      await reset(3, 0);
+      await gl('chosen'); await gl('silent');
+      const chosen = await stat('chosen');
+      const [{ id: chosenId }] = await sql`SELECT id FROM scan_queue WHERE event_id = 'q-chosen'`;
+      const [{ id: silentId }] = await sql`SELECT id FROM scan_queue WHERE event_id = 'q-silent'`;
+      await store.recordCallbackVia(silentId, chosenId, sql);
+      const row = await store.getScanById(silentId, sql);
+      assert.equal(obj(row.metadata).callback.via, chosenId);
+      assert.equal(obj(row.metadata).eventId, uid('silent'), 'the echo id stays');
+      assert.equal(obj(row.metadata).callback.state, undefined, 'no delivery state on a silent row');
+      assert.equal((await store.getScanById(chosenId, sql)).event_id, 'q-chosen');
+      assert.ok(chosen);
+      for (const bad of [0, -1, 'x', null, 1.5]) assert.equal(await store.getScanById(bad, sql), null, String(bad));
+      await assert.rejects(store.recordCallbackVia(silentId, 'x', sql), /viaId/);
+    });
+
+    it('measurement: duplicateShaRows counts queued rows sharing (host, repo, sha), counts only', async () => {
+      await reset(3, 0);
+      await gl('a'); await gl('b'); await gl('c'); await gl('d', { sha: S2 });
+      const d = (await store.getQueueStats(sql, { concurrency: 3 })).duplicateShaRows;
+      assert.deepEqual(d, { checked: true, groups: 1, rows: 3 });
     });
   });
 

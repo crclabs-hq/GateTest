@@ -410,7 +410,7 @@ function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo }) {
  *   stops the scan (the engine's onProgress hook swallows it).
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
-async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, trust, modules, licensedModules, coverage, diffScope }) {
+async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, onModuleStart, trust, modules, licensedModules, coverage, diffScope }) {
   if (!Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
   }
@@ -504,7 +504,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // threshold un-time-boxed. It was an opt-in flag until every caller
       // rendered the cut; a new caller must render it too.
       ...(deadlineMs ? { budgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
-      ...(typeof onModuleEnd === 'function' ? { onProgress: progressHook(onModuleEnd) } : {}),
+      ...(typeof onModuleEnd === 'function' || typeof onModuleStart === 'function' ? { onProgress: progressHook(onModuleEnd, onModuleStart) } : {}),
     };
 
     // Save process.exitCode around the run — the CLI engine sets exitCode=1
@@ -628,12 +628,58 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
  * `module:end` carries the live TestResult; its toJSON() is the same shape
  * `summary.results` holds, so the streamed envelope and the final one match.
  */
-function progressHook(onModuleEnd) {
+function progressHook(onModuleEnd, onModuleStart) {
   return (event, payload) => {
-    if (event !== 'module:end' || !payload) return;
+    if (!payload) return;
+    if (event === 'module:start' && typeof onModuleStart === 'function') {
+      onModuleStart(String(payload.name || ''));
+      return;
+    }
+    if (event !== 'module:end' || typeof onModuleEnd !== 'function') return;
     const json = typeof payload.toJSON === 'function' ? payload.toJSON() : payload;
     onModuleEnd(translateResult(json));
   };
+}
+
+const SLOWEST_SHOWN = 3;
+
+/**
+ * Per-call record of which module is running and how long each finished one took, so a worker that
+ * is killed or dies can say WHICH module held it (Doctrine 1/6). Names and times only: never
+ * findings, file contents or paths. Local to one runFullEngineOffThread call; nothing is shared
+ * between scans.
+ */
+function makeProgressTracker(now = Date.now) {
+  let inFlight = null;
+  const finished = [];
+  return {
+    start(name) { inFlight = { name: String(name || ''), at: now() }; },
+    end(name) {
+      const at = inFlight && inFlight.name === name ? inFlight.at : now();
+      finished.push({ name: String(name || ''), ms: now() - at });
+      if (inFlight && inFlight.name === name) inFlight = null;
+    },
+    /** @returns {{inFlightModule: {name: string, seconds: number}|null, completedModules: number, slowestModules: {name: string, ms: number}[]}} */
+    snapshot() {
+      return {
+        inFlightModule: inFlight ? { name: inFlight.name, seconds: Math.round((now() - inFlight.at) / 1000) } : null,
+        completedModules: finished.length,
+        slowestModules: [...finished].sort((a, b) => b.ms - a.ms).slice(0, SLOWEST_SHOWN),
+      };
+    },
+  };
+}
+
+/** The short form folded into `err.threadKilled` and logged; '' when no module ever started. */
+function progressSummary(snap) {
+  if (!snap.inFlightModule && snap.completedModules === 0) return '';
+  const parts = [];
+  if (snap.inFlightModule) parts.push(`in flight: ${snap.inFlightModule.name} for ${snap.inFlightModule.seconds} s`);
+  parts.push(`${snap.completedModules} modules finished`);
+  if (snap.slowestModules.length) {
+    parts.push(`slowest: ${snap.slowestModules.map((m) => `${m.name} ${m.ms < 1000 ? `${m.ms} ms` : `${Math.round(m.ms / 1000)} s`}`).join(', ')}`);
+  }
+  return parts.join('; ');
 }
 
 /**
@@ -778,6 +824,18 @@ function runFullEngineOffThread(opts) {
     let ready = false;
     let settled = false;
     let killTimer = null;
+    const progress = makeProgressTracker();
+    // Adds the progress record to a kill/crash error and logs it once, so the journal names the slow module.
+    const annotate = (err) => {
+      const snap = progress.snapshot();
+      Object.assign(err, snap);
+      const text = progressSummary(snap);
+      if (text) {
+        err.threadKilled = `${err.threadKilled}; ${text}`;
+        console.warn(`[engine-thread] ${err.threadKilled}`);
+      }
+      return err;
+    };
     const settle = (fn) => {
       if (settled) return;
       settled = true;
@@ -791,7 +849,7 @@ function runFullEngineOffThread(opts) {
       threadCounts[counter] += 1;
       const err = new Error(`engine worker thread ended before finishing: ${why}`);
       err.threadKilled = why;
-      return err;
+      return annotate(err);
     };
     const lost = (why, oom) => settle(() => {
       if (!ready) { inline(why).then(resolve, reject); return; }
@@ -816,14 +874,16 @@ function runFullEngineOffThread(opts) {
         threadCounts.killedDeadline += 1;
         const err = new Error('engine worker exceeded its deadline: not checked');
         err.threadKilled = `no result ${Math.round(killAfterMs / 1000)} s after the scan started (deadline plus grace)`;
-        reject(err);
+        reject(annotate(err));
       });
     }, killAfterMs);
     killTimer.unref();
     worker.on('message', (msg) => {
       if (!msg || settled) return;
       if (msg.type === 'ready') { ready = true; return; }
+      if (msg.type === 'progress') { progress.start(msg.name); return; }
       if (msg.type === 'module') {
+        if (msg.envelope && typeof msg.envelope.name === 'string') progress.end(msg.envelope.name);
         if (notify) {
           try { notify(msg.envelope); } catch { /* error-ok: a failing progress hook never stops the scan (as in-process) */ }
         }

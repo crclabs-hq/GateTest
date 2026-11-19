@@ -211,7 +211,9 @@ async function measureGrowth(makeWork, opts) {
     const cost = await cpuMs(makeWork(large0 * factor));
     if (budget === undefined) budget = Math.max(BUDGET_FACTOR * cost, 40 * targetMs);
     if (cost >= targetMs) break;
-    if (spentMs() > budget) { stoppedEarly = true; break; }
+    // `>=`, not `>`: a first window cheaper than the CPU clock's resolution reads 0 ms spent, and
+    // `0 > 0` doubled a climb whose budget was 0 (CI run 2266, bounded-work.test.js CONTROL 5).
+    if (spentMs() >= budget) { stoppedEarly = true; break; }
     factor *= 2;
   }
   if (stoppedEarly) {
