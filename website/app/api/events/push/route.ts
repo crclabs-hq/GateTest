@@ -29,6 +29,11 @@
  *   Responses:
  *     202 { queued: true, eventId }
  *     200 { duplicate: true, eventId }
+ *         A repeat of an event id we hold, from the same repository, also carries state:
+ *         { duplicate, eventId, state: "done", verdict: <the callback body for that row> },
+ *         or state "queued" | "running" | "failed" | "not_checked" with no verdict. A different
+ *         repository, or a read error, gets the plain answer.
+ *         Contract: docs/contracts/events-push-duplicate.v1.json
  *     429 queue full, Retry-After: 30
  *     401 invalid signature
  *     400 malformed
