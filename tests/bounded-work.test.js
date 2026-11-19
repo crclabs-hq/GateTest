@@ -25,7 +25,10 @@ describe('bounded-work: growth, not the wall clock', () => {
   });
 
   it('CONTROL: fails linear work hiding a tiny-constant quadratic (n^2/20 here, n^2/40 in the PR 7760 plant), which a fixed-size two-point ratio passes', async () => {
-    const fixed = await measureGrowth(sneaky, { sizes: [100, 800], maxEscalation: 1, ...FAST });
+    // The hiding is shown on the plant's own step counts (same loop bounds as the fixtures' sneaky), not on a
+    // timed two-point ratio: a loaded runner's noise can push a timed fixed ratio over the limit (CI run 2269).
+    const sneakyCount = (n) => { const m = n * 4; let steps = n * 2 * 400; for (let i = 0; i < m; i += 1) for (let j = 0; j < m / 20; j += 1) steps += 1; return steps; };
+    const fixed = await measureGrowth(null, { sizes: [100, 800], count: sneakyCount });
     assert.ok(!fixed.superlinear, `without the climb the plant hides (x${fixed.ratio.toFixed(1)} < x${fixed.limit.toFixed(1)}): this is what the control proves is fixed`);
     await assert.rejects(assertNotSuperlinear(assert, 'sneaky', sneaky, { sizes: [100, 800], ...FAST, targetMs: 30 }), /super-linear growth/);
   });
