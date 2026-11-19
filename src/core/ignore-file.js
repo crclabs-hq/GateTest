@@ -13,6 +13,7 @@
  *   module:*  OR  module suppress an entire module
  *   *:rule               suppress a rule across all modules
  *   module:rule@glob     suppress only in files matching the glob
+ *   module:a:b  OR  a:b:c  a rule id that itself contains colons (ignore-rule-id.js)
  *   path/glob/**         suppress any finding whose file matches the glob
  *
  * A line that does not parse into a valid, non-empty pattern (`[[[`, `:::`,
@@ -31,6 +32,7 @@ const fs = require('fs');
 const path = require('path');
 const { toPosix } = require('./repo-path');
 const { compileIgnoreGlob, MAX_PATTERN } = require('./glob-match');
+const { parseSegmentedRule, segmentedRuleMatches } = require('./ignore-rule-id');
 
 const IGNORE_FILENAME = '.gatetestignore';
 
@@ -39,9 +41,7 @@ const IGNORE_FILENAME = '.gatetestignore';
  * from the scanned repo: `a*a*a*a*b` stalled the regex engine). The matcher is
  * glob-match.js `compileIgnoreGlob`, bounded by pattern length x path length.
  */
-function _compileGlob(glob) {
-  return compileIgnoreGlob(glob);
-}
+const _compileGlob = (glob) => compileIgnoreGlob(glob);
 
 function _normPath(p) {
   return typeof p === 'string' ? toPosix(p) : '';
@@ -76,9 +76,13 @@ function _parseLine(line) {
   if (fileGlob === '') return { reason: 'empty file glob after "@"' };
 
   if (body.includes(':')) {
-    // module:rule form — exactly one colon; a third segment is ambiguous.
     const parts = body.split(':');
-    if (parts.length !== 2) return { reason: 'expected "module:rule" (found more than one ":")' };
+    if (parts.length > 2) {
+      // A rule id with colons of its own (`taint:sink:redirect`): ignore-rule-id.js.
+      const seg = parseSegmentedRule(body);
+      if (seg.reason) return { reason: seg.reason };
+      return { rule: { kind: 'moduleRule', module: null, rule: null, segmented: seg, fileRe: fileGlob ? _compileGlob(fileGlob) : null } };
+    }
     const module = _normToken(parts[0].trim());
     const rule = _normToken(parts[1].trim());
     if (module === '') return { reason: 'no module name before ":"' };
@@ -186,16 +190,15 @@ function _buildMatcher({ rules, warnings }) {
       }
       // moduleRule
       if (r.module && r.module !== mod) continue;
-      if (!ruleKeyMatches(r.rule, finding)) continue;
+      if (r.segmented && !segmentedRuleMatches(r.segmented, mod, finding.ruleKey || finding.name)) continue;
+      if (!r.segmented && !ruleKeyMatches(r.rule, finding)) continue;
       if (r.fileRe && !(file && r.fileRe.test(file))) continue;
       return 'moduleRule';
     }
     return null;
   }
 
-  function matches(finding) {
-    return matchKind(finding) !== null;
-  }
+  const matches = (finding) => matchKind(finding) !== null;
 
   return { matches, matchKind, rules, warnings, isEmpty: rules.length === 0 };
 }

@@ -123,6 +123,34 @@ describe('the transition statement is the queue\'s own; the event is a second st
     assert.equal(q.calls.length, 2);
   });
 
+  // Rows that change state as a side effect of another transition reach the feed too:
+  // twins a finished scan answered (done) and heads a newer request superseded (not_checked).
+  it('markDone with coalesce: the finished row and each twin it answered emit done, in that order', async () => {
+    const rows = [{ id: 7, kind: 'self' }, { id: 8, kind: 'twin', host: 'gluecron' }, { id: 9, kind: 'twin', host: 'gluecron' }];
+    const r = recorder({ rowsFor: () => rows });
+    const out = await store.markDone(7, {}, r.sql, { ...claim, coalesce: true, host: 'gluecron', emit: true });
+    assert.deepEqual(out.twins.map((t) => t.id), [8, 9]);
+    const ev = r.calls.slice(1);
+    assert.equal(ev.length, 3);
+    assert.deepEqual(ev.map((c) => c.values[0]), [KINDS.done, KINDS.done, KINDS.done]);
+    assert.deepEqual(ev.map((c) => JSON.parse(c.values[2]).id), [7, 8, 9]);
+    const quiet = recorder({ rowsFor: () => rows });
+    await store.markDone(7, {}, quiet.sql, { ...claim, coalesce: true, host: 'gluecron' });
+    assert.equal(quiet.calls.length, 1, 'control: without emit, twins add no statement');
+  });
+
+  it('enqueueScan with supersede: the new row emits enqueued and each superseded row emits not_checked', async () => {
+    const r = recorder({ rowsFor: () => [{ id: 5, superseded: 2, superseded_ids: [3, 4] }] });
+    const out = await store.enqueueScan({ eventId: 'e2', repository: 'o/r', sha: 'b'.repeat(40), host: 'gluecron', supersedes: true, sql: r.sql, emit: true });
+    assert.deepEqual(out.supersededIds, [3, 4]);
+    const ev = r.calls.slice(1);
+    assert.deepEqual(ev.map((c) => c.values[0]), [KINDS.enqueued, KINDS.notChecked, KINDS.notChecked]);
+    assert.deepEqual(ev.map((c) => JSON.parse(c.values[2]).id), [5, 3, 4]);
+    const none = recorder({ rowsFor: () => [{ id: 5, superseded: 0, superseded_ids: [] }] });
+    await store.enqueueScan({ eventId: 'e3', repository: 'o/r', sha: 'b'.repeat(40), host: 'gluecron', supersedes: true, sql: none.sql, emit: true });
+    assert.equal(none.calls.length, 2, 'control: nothing superseded, only enqueued is emitted');
+  });
+
   it('the store header says the feed is not the source of truth and may have gaps', () => {
     const src = require('node:fs').readFileSync(require.resolve('../website/app/lib/scan-queue-store.js'), 'utf8');
     assert.match(src, /NOT the\n \* source of truth/);
