@@ -492,6 +492,8 @@ export async function runScan(
   // a hanging host cannot cost the head load AND a second one (a double run
   // past the stuck-row threshold).
   const headUnread = loaded.readCoverage ? loaded.readCoverage.unread : 0;
+  const headCount = fileContents.length;
+  const headCutAtWideCap = loaded.truncated === true;
   if (baseRef && engineTier && headUnread === 0 && Date.now() < deadlineMs) {
     try {
       const loadBase = () => loadRepoFiles(owner, repo, baseRef, token, {
@@ -502,19 +504,28 @@ export async function runScan(
       });
       // The base commit is read under the same rule as the head: a caller-supplied
       // credential means NO server credential on any rung.
-      const baseLoaded = await (opts.credential ? withoutServerCredential(host, token, loadBase) : loadBase());
+      let baseLoaded: Awaited<ReturnType<typeof loadRepoFiles>> | null = await (opts.credential ? withoutServerCredential(host, token, loadBase) : loadBase());
       // A base tree that could not be read in full would make every unread file
       // look "new in this change"; unattributed is the honest answer.
       if (baseLoaded.readCoverage && baseLoaded.readCoverage.unread > 0) {
         throw new Error(`${baseLoaded.readCoverage.unread} base files could not be read from the git host`);
       }
-      const baseByPath = new Map(baseLoaded.fileContents.map((f) => [f.path, f.content]));
+      // Keep base text only for paths that differ from the head (changedLines needs it for those and
+      // no others), then release the whole base read: peak retention is the changed files, not 6000.
+      const headByPath = new Map(fileContents.map((f) => [f.path, f.content]));
+      const baseByPath = new Map<string, string>();
+      const sameAsHead = new Set<string>();
+      for (const f of baseLoaded.fileContents) {
+        if (headByPath.get(f.path) === f.content) sameAsHead.add(f.path);
+        else baseByPath.set(f.path, f.content);
+      }
       const headPaths = new Set(files);
       deletedFiles = baseLoaded.paths.filter((p: string) => !headPaths.has(p));
+      baseLoaded = null;
       const changedAll = new Map<string, ReturnType<typeof changedLines>>();
       for (const f of fileContents) {
         const before = baseByPath.get(f.path);
-        if (before === undefined || before !== f.content) changedAll.set(f.path, changedLines(before, f.content));
+        if (!sameAsHead.has(f.path)) changedAll.set(f.path, changedLines(before, f.content));
       }
       // The cap is applied now: manifests, then the changed paths, then the rest.
       const capped = capChangedFirst(fileContents, new Set(changedAll.keys()), ENGINE_MAX_FILES);
@@ -524,12 +535,16 @@ export async function runScan(
         const c = changedAll.get(f.path);
         if (c !== undefined) changedFiles.set(f.path, c);
       }
-      // A head read cut at the wide cap may have lost changed files before the set was known: not all read.
-      changedAllRead = capped.changedBeyondCap === 0 && loaded.truncated !== true;
-      // Changed paths that did not fit mean the change was not fully checked: say so, never a pass.
+      // Two separate signals. changedAllRead: false only when a changed path did not fit, or the head
+      // read was cut at the wide cap (the change set itself may be incomplete).
+      changedAllRead = capped.changedBeyondCap === 0 && !headCutAtWideCap;
+      // The repository was capped whenever more files were read than the cap, changed ones or not.
       if (capped.changedBeyondCap > 0) {
         loaded.truncated = true;
         loaded.warning = `${capped.changedBeyondCap} changed file(s) are beyond the ${ENGINE_MAX_FILES}-file scan cap — not checked for this change.`;
+      } else if (headCount > ENGINE_MAX_FILES) {
+        loaded.truncated = true;
+        loaded.warning = loaded.warning || `Repository has more text files than the ${ENGINE_MAX_FILES}-file scan cap — analysed the first ${ENGINE_MAX_FILES}, with the files this change touched among them; findings in the remainder are not reported.`;
       }
     } catch (err) { // error-ok — attribution is a refinement; a base read failure must not fail the scan
       console.warn(`[scan-executor] ${owner}/${repo}: base ${baseRef.slice(0, 7)} unreadable, findings not attributed:`, err instanceof Error ? err.message : String(err));

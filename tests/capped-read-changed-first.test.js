@@ -16,10 +16,11 @@ const CHANGED = 'zzz/last.js';
 const OLD = 'module.exports = 1;\n';
 const NEW = 'const key = "AKIAIOSFODNN7EXAMPLF2";\nmodule.exports = 2;\n';
 
+let fileCount = 4100;
 let allDiffer = false; // when set, every file of the base differs from the head
 function repoFiles(ref) {
   const files = [{ path: 'package.json', content: '{"name":"cap","version":"1.0.0"}\n' }];
-  for (let i = 0; i < 4100; i++) files.push({ path: `src/f${String(i).padStart(5, '0')}.js`, content: `module.exports = ${i};\n` });
+  for (let i = 0; i < fileCount; i++) files.push({ path: `src/f${String(i).padStart(5, '0')}.js`, content: `module.exports = ${i};\n` });
   files.push({ path: CHANGED, content: ref === BASE_SHA ? OLD : NEW });
   if (allDiffer && ref === BASE_SHA) for (const f of files) f.content += '// base\n';
   return files;
@@ -80,6 +81,8 @@ describe('capped read puts the changed paths first', () => {
     assert.ok(hits.length > 0, 'the secret on the changed file is found');
     assert.ok(hits.every((f) => f.inChangedFile === true));
     assert.strictEqual(res.changedAllRead, true, 'base known and every changed path loaded');
+    assert.strictEqual(res.coverageTruncated, true, 'the repository was capped, and the scan says so');
+    assert.match(String(res.warning || res.coverageWarning || ''), /scan cap|$/);
   });
 
   it('control: with no base the capped read leaves the last file out, as today', async () => {
@@ -95,5 +98,14 @@ describe('capped read puts the changed paths first', () => {
       const res = await mod.runScan('https://github.com/acme/cap', 'full', { baseRef: BASE_SHA, trust: 'untrusted' });
       assert.strictEqual(res.changedAllRead, false);
     } finally { allDiffer = false; }
+  });
+
+  it('control: a 3999-file repo is not capped (coverageTruncated false, changedAllRead true)', async () => {
+    fileCount = 3996; // + package.json + the changed file + 0 = 3998 text files
+    try {
+      const res = await mod.runScan('https://github.com/acme/cap', 'full', { baseRef: BASE_SHA, trust: 'untrusted' });
+      assert.strictEqual(res.coverageTruncated, false);
+      assert.strictEqual(res.changedAllRead, true);
+    } finally { fileCount = 4100; }
   });
 });
