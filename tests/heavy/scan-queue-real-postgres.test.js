@@ -474,6 +474,51 @@ suite('scan queue on a real PostgreSQL', () => {
     assert.equal(worst, 3);
   });
 
+  // ---- merge-gate requests are claimed first (KI 162) -------------------------
+
+  describe('merge-gate priority', () => {
+    const SHA_P = 'e'.repeat(40);
+    const put = async (eventId, reason, agoMinutes) => {
+      await store.enqueueScan({ eventId, repository: `o/${eventId}`, sha: SHA_P, host: 'gluecron', metadata: reason ? { reason } : undefined, sql });
+      await sql`UPDATE scan_queue SET next_run_at = NOW() - make_interval(mins => ${agoMinutes}::int) WHERE event_id = ${eventId}`;
+    };
+    const order = async (n) => { const out = []; for (let i = 0; i < n; i += 1) { const o = await claim(9); out.push(o.job ? o.job.event_id : null); } return out; };
+
+    it('fires: a merge-gate request queued last is claimed before older ordinary scans', async () => {
+      await reset(9, 0);
+      await put('old-1', null, 20); await put('old-2', null, 10); await put('gate', 'merge_gate', 1);
+      assert.deepEqual(await order(3), ['gate', 'old-1', 'old-2']);
+    });
+
+    it('control: without a merge-gate row the order is oldest first, as before', async () => {
+      await reset(9, 0);
+      await put('a', null, 20); await put('b', null, 10); await put('c', null, 1);
+      assert.deepEqual(await order(3), ['a', 'b', 'c']);
+    });
+
+    it('control: another reason is stored but gets no priority', async () => {
+      await reset(9, 0);
+      await put('old', null, 20); await put('other', 'push', 1);
+      assert.deepEqual(await order(2), ['old', 'other']);
+      const [row] = await sql`SELECT metadata FROM scan_queue WHERE event_id = 'other'`;
+      assert.equal((typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata).reason, 'push');
+    });
+
+    it('starvation guard: an ordinary row due for PRIORITY_STARVE_MINUTES goes before newer merge-gate rows', async () => {
+      await reset(9, 0);
+      await put('starved', null, store.PRIORITY_STARVE_MINUTES + 1); await put('gate-1', 'merge_gate', 5); await put('gate-2', 'merge_gate', 1);
+      await put('young', null, 30);
+      assert.deepEqual(await order(4), ['starved', 'gate-1', 'gate-2', 'young']);
+    });
+
+    it('merge-gate rows among themselves stay oldest first, and a backed-off one is not claimed early', async () => {
+      await reset(9, 0);
+      await put('g-new', 'merge_gate', 1); await put('g-old', 'merge_gate', 9); await put('g-later', 'merge_gate', 0);
+      await sql`UPDATE scan_queue SET next_run_at = NOW() + interval '1 hour' WHERE event_id = 'g-later'`;
+      assert.deepEqual(await order(3), ['g-old', 'g-new', null]);
+    });
+  });
+
   // ---- releasing slots ------------------------------------------------------
 
   it('every exit frees exactly its own slot; a stale release frees nothing', async () => {
