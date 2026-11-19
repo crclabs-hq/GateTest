@@ -331,6 +331,52 @@ suite('scan queue on a real PostgreSQL', () => {
         for (const id of ['pr8', 'gh', 'same']) assert.equal((await stateOf(id)).status, 'queued', id);
       });
 
+      // The Merjax contract (gatetest-8e, 2026-11-19), through the real HTTP handler on a real
+      // database: a WELL-FORMED supersedes that names nothing droppable is accepted, the new
+      // request queues, the 202 says superseded: 0, and the named row keeps its status. Only a
+      // malformed value is a 400 (tests/events-push-supersedes.test.js). No status value is added
+      // and no callback is sent for a dropped job (the handler has no host transport here).
+      it('contract: supersedes naming a finished, running, already superseded, failed, dead, unknown, other-tenant, other-host or other-PR event is accepted with superseded: 0', async () => {
+        await reset(2, 0);
+        const { processPushEvent } = require('../../website/app/lib/events-push.js');
+        const SECRET = 'contract-secret-0123456789abcdef';
+        const repo = 'o/r';
+        const targets = {};
+        const put = async (key, status, o = {}) => {
+          await enq(key, { pullRequestNumber: 7, sha: H1, host: 'gluecron', ...o });
+          if (status !== 'queued') await sql`UPDATE scan_queue SET status = ${status} WHERE event_id = ${key}`;
+          targets[key] = status;
+        };
+        await put('finished', 'done');
+        await put('running', 'running');
+        await put('superseded', 'not_checked');
+        await put('failed', 'failed');
+        await put('dead', 'dead');
+        await put('tenant', 'queued', { repository: 'victim/repo' });
+        await put('host', 'queued', { host: 'github' });
+        await put('pr', 'queued', { pullRequestNumber: 8 });
+        const named = [...Object.keys(targets), 'unknown-to-us'];
+        let n = 0;
+        for (const target of named) {
+          n += 1;
+          const body = {
+            eventId: `new-${target}`, eventType: 'push.received', emittedAt: new Date().toISOString(),
+            repository: repo, ref: 'refs/heads/armed', sha: String(n).padStart(40, 'c'), pullRequestNumber: 7,
+            source: 'gluecron', mode: 'blocking', supersedes: target,
+          };
+          const res = await processPushEvent({
+            rawBody: JSON.stringify(body), signatureHeader: null, authorizationHeader: `Bearer ${SECRET}`,
+            env: { GLUECRON_EMITTER_SECRET: SECRET }, sql, queueStore: store,
+          });
+          assert.equal(res.status, 202, `${target}: ${JSON.stringify(res.body)}`);
+          assert.equal(res.body.superseded, 0, target);
+          assert.equal((await stateOf(`new-${target}`)).status, 'queued', `${target}: the new request queues`);
+        }
+        for (const [key, status] of Object.entries(targets)) assert.equal((await stateOf(key)).status, status, `${key} keeps its status`);
+        const statuses = (await sql`SELECT DISTINCT status FROM scan_queue`).map((r) => r.status).sort();
+        for (const st of statuses) assert.ok(['dead', 'done', 'failed', 'not_checked', 'queued', 'running'].includes(st), `no new status value: ${st}`);
+      });
+
       it('rejects a supersedesEventId that is not a usable id', async () => {
         await reset(2, 0);
         for (const bad of [7, '', 'x'.repeat(store.SUPERSEDES_MAX_LEN + 1)]) {
