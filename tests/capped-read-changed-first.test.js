@@ -1,0 +1,87 @@
+'use strict';
+
+/**
+ * A hosted scan that hits the 4,000-file read cap must still read the files the change touched.
+ * Control pair: (1) a 4,100-file repo whose one changed file sorts last is loaded and analysed;
+ * (2) with no base the order is unchanged (manifests first, then the loader's own order).
+ */
+
+const { describe, it, before } = require('node:test');
+const assert = require('node:assert/strict');
+const { loadTsTree } = require('./helpers/load-ts-tree');
+
+const BASE_SHA = 'b'.repeat(40);
+const CAP = 4000;
+const CHANGED = 'zzz/last.js';
+const OLD = 'module.exports = 1;\n';
+const NEW = 'const key = "AKIAIOSFODNN7EXAMPLF2";\nmodule.exports = 2;\n';
+
+function repoFiles(ref) {
+  const files = [{ path: 'package.json', content: '{"name":"cap","version":"1.0.0"}\n' }];
+  for (let i = 0; i < 4100; i++) files.push({ path: `src/f${String(i).padStart(5, '0')}.js`, content: `module.exports = ${i};\n` });
+  files.push({ path: CHANGED, content: ref === BASE_SHA ? OLD : NEW });
+  return files;
+}
+
+// A loader that behaves like the real one: manifests first (the caller's prioritize), then the cap.
+function fakeLoad(extra = {}) {
+  return async (_o, _r, ref, _t, opts) => {
+    const all = repoFiles(ref);
+    const ordered = [...all.filter((f) => opts.prioritize(f.path)), ...all.filter((f) => !opts.prioritize(f.path))];
+    const fileContents = ordered.slice(0, opts.maxFiles);
+    return { paths: all.map((f) => f.path), fileContents, truncated: ordered.length > fileContents.length, warning: null, ...extra };
+  };
+}
+
+let mod;
+before(() => {
+  mod = loadTsTree('app/lib/scan-executor.ts', {
+    './db': { getDb: () => { throw new Error('no database in this test'); } },
+    './gluecron-client': {
+      loadRepoFiles: fakeLoad(),
+      loadGitlabRepoFiles: async () => { throw new Error('not used'); },
+      resolveRepoAuth: async () => ({ token: '', source: 'none' }),
+      isRepoNotFound: () => false,
+    },
+  });
+});
+
+describe('capped read puts the changed paths first', () => {
+  it('control: the capped read with no change set keeps the loader order and drops the last file', () => {
+    const files = repoFiles('head');
+    const { kept, changedBeyondCap } = mod.capChangedFirst(files, null, CAP);
+    assert.equal(kept.length, CAP);
+    assert.equal(kept[0].path, 'package.json');
+    assert.ok(!kept.some((f) => f.path === CHANGED), 'before the fix a last-sorting changed file is not loaded');
+    assert.equal(changedBeyondCap, 0);
+  });
+
+  it('fix: with a change set the changed file is loaded, after the manifests and before the rest', () => {
+    const { kept, changedBeyondCap } = mod.capChangedFirst(repoFiles('head'), new Set([CHANGED]), CAP);
+    assert.equal(kept.length, CAP);
+    assert.deepEqual(kept.slice(0, 2).map((f) => f.path), ['package.json', CHANGED]);
+    assert.equal(changedBeyondCap, 0);
+  });
+
+  it('more changed paths than the cap: the overflow is counted, never silently dropped', () => {
+    const files = repoFiles('head');
+    const changed = new Set(files.slice(1).map((f) => f.path));
+    const { kept, changedBeyondCap } = mod.capChangedFirst(files, changed, CAP);
+    assert.equal(kept.length, CAP);
+    assert.equal(changedBeyondCap, files.length - 1 - (CAP - 1));
+  });
+
+  it('end to end: the changed last-sorting file is analysed in a capped read with a base', async () => {
+    const res = await mod.runScan('https://github.com/acme/cap', 'full', { baseRef: BASE_SHA, trust: 'untrusted' });
+    assert.equal(res.status, 'complete');
+    const hits = (res.findings || []).filter((f) => f.file === CHANGED);
+    assert.ok(hits.length > 0, 'the secret on the changed file is found');
+    assert.ok(hits.every((f) => f.inChangedFile === true));
+  });
+
+  it('control: with no base the capped read leaves the last file out, as today', async () => {
+    const res = await mod.runScan('https://github.com/acme/cap', 'full', { trust: 'untrusted' });
+    assert.equal(res.status, 'complete');
+    assert.equal((res.findings || []).filter((f) => f.file === CHANGED).length, 0);
+  });
+});

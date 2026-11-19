@@ -68,6 +68,32 @@ const PRIORITY_FILES = new Set([
 ]);
 const prioritizeManifest = (p: string): boolean => PRIORITY_FILES.has(p.split("/").pop() ?? "");
 
+/** Read headroom when a base is known: the cap is applied after the change set is known, so the
+ *  files the change touched are never the ones a capped read leaves out. */
+const WIDE_MAX_FILES = ENGINE_MAX_FILES + 2000;
+
+/**
+ * Order loaded files manifests first, then the changed paths, then the rest (each group in its
+ * loaded order), and keep the first `cap`. `changedBeyondCap` counts changed paths that did not fit.
+ * One definition of the capped-read priority; with no changed set the order is the loader's own.
+ */
+export function capChangedFirst(
+  contents: Array<{ path: string; content: string }>,
+  changed: ReadonlySet<string> | null,
+  cap: number,
+): { kept: Array<{ path: string; content: string }>; changedBeyondCap: number } {
+  if (!changed || contents.length <= cap) {
+    return { kept: contents.slice(0, cap), changedBeyondCap: 0 };
+  }
+  const groups: Array<Array<{ path: string; content: string }>> = [[], [], []];
+  for (const f of contents) groups[prioritizeManifest(f.path) ? 0 : changed.has(f.path) ? 1 : 2].push(f);
+  const kept = [...groups[0], ...groups[1], ...groups[2]].slice(0, cap);
+  const keptPaths = new Set(kept.map((f) => f.path));
+  let changedBeyondCap = 0;
+  for (const p of changed) if (!keptPaths.has(p)) changedBeyondCap++;
+  return { kept, changedBeyondCap };
+}
+
 interface ScanModuleResult {
   name: string;
   status: "passed" | "failed" | "skipped";
@@ -397,7 +423,7 @@ export async function runScan(
   let loaded;
   try {
     const load = () => loadRepoFiles(owner, repo, ref, token, {
-      maxFiles: engineTier ? ENGINE_MAX_FILES : QUICK_MAX_FILES,
+      maxFiles: engineTier ? (baseRef ? WIDE_MAX_FILES : ENGINE_MAX_FILES) : QUICK_MAX_FILES,
       prioritize: prioritizeManifest,
       deadlineMs,
       host,
@@ -429,7 +455,8 @@ export async function runScan(
       auth.source
     );
   }
-  const { paths: files, fileContents } = loaded;
+  const { paths: files } = loaded;
+  let fileContents = loaded.fileContents;
   if (files.length === 0) {
     return emptyResult(
       startTime,
@@ -464,7 +491,7 @@ export async function runScan(
   if (baseRef && engineTier && headUnread === 0 && Date.now() < deadlineMs) {
     try {
       const loadBase = () => loadRepoFiles(owner, repo, baseRef, token, {
-        maxFiles: ENGINE_MAX_FILES,
+        maxFiles: WIDE_MAX_FILES,
         prioritize: prioritizeManifest,
         deadlineMs,
         host,
@@ -480,15 +507,34 @@ export async function runScan(
       const baseByPath = new Map(baseLoaded.fileContents.map((f) => [f.path, f.content]));
       const headPaths = new Set(files);
       deletedFiles = baseLoaded.paths.filter((p: string) => !headPaths.has(p));
-      changedFiles = new Map();
+      const changedAll = new Map<string, ReturnType<typeof changedLines>>();
       for (const f of fileContents) {
         const before = baseByPath.get(f.path);
-        if (before === undefined || before !== f.content) changedFiles.set(f.path, changedLines(before, f.content));
+        if (before === undefined || before !== f.content) changedAll.set(f.path, changedLines(before, f.content));
+      }
+      // The cap is applied now: manifests, then the changed paths, then the rest.
+      const capped = capChangedFirst(fileContents, new Set(changedAll.keys()), ENGINE_MAX_FILES);
+      fileContents = capped.kept;
+      changedFiles = new Map();
+      for (const f of fileContents) {
+        const c = changedAll.get(f.path);
+        if (c !== undefined) changedFiles.set(f.path, c);
+      }
+      // Changed paths that did not fit mean the change was not fully checked: say so, never a pass.
+      if (capped.changedBeyondCap > 0) {
+        loaded.truncated = true;
+        loaded.warning = `${capped.changedBeyondCap} changed file(s) are beyond the ${ENGINE_MAX_FILES}-file scan cap — not checked for this change.`;
       }
     } catch (err) { // error-ok — attribution is a refinement; a base read failure must not fail the scan
       console.warn(`[scan-executor] ${owner}/${repo}: base ${baseRef.slice(0, 7)} unreadable, findings not attributed:`, err instanceof Error ? err.message : String(err));
       changedFiles = null;
     }
+  }
+  if (engineTier && fileContents.length > ENGINE_MAX_FILES) {
+    // No base (or no usable one): the loader's own order, cut at the cap, as before the wide read.
+    fileContents = fileContents.slice(0, ENGINE_MAX_FILES);
+    loaded.truncated = true;
+    loaded.warning = loaded.warning || `Repository has more text files than the ${ENGINE_MAX_FILES}-file scan cap — analysed the first ${ENGINE_MAX_FILES}; findings in the remainder are not reported.`;
   }
   const attribute = (f: RankedFinding) => {
     if (!changedFiles) return f;
