@@ -28,14 +28,30 @@
  * Time mode, and why it resists load (merge gate, 2026-11-14: six PRs failed
  * tests/bounded-work.test.js with the small size clean at 2.3 ms and the large
  * size's BEST of 4-8 samples at 71-128 ms, x31-x55 against a limit of x22.6):
- *   1. The clock is the process's CPU time (process.cpuUsage user + system),
- *      not the wall clock. CAVEAT: CPU time does not see WAITING: sleep, I/O wait
- *      and child processes cost wall time, not this process's CPU. A caller whose
- *      work waits (a timer, a socket, a spawn) must pass the wall clock,
- *      `clock: () => performance.now()`, and then owns the load tolerance that
- *      implies; none of the callers in this repo measures waiting. A busy neighbour stretches wall time by
- *      (runnable processes / cores) but takes nothing off the CPU time this
- *      process is charged, so most of the theft is never measured at all.
+ *   1. The clock is the CPU time of the thread that runs the work (the main
+ *      thread: process.threadCpuUsage user + system), not the wall clock and not
+ *      the whole process. A busy neighbour stretches wall time by (runnable
+ *      processes / cores) but takes nothing off the CPU time this thread is
+ *      charged, so most of the theft is never measured at all.
+ *      Why the thread and not the process (merge gate, 2026-11-17: ssrf-guard-clause
+ *      x26.7 and x29.1, forensic-stub-outcome x23.6, against a limit of x22.6, on
+ *      linear code): process CPU also counts V8's helper threads (parallel and
+ *      concurrent GC, background compilation). The small size has GC-free calls,
+ *      so its minimum carries no GC; every call of the large size allocates past
+ *      the young generation and pays a collection, much of it on helper threads
+ *      whose CPU grows when they are preempted mid-collection. Measured on one
+ *      long ssrf line: at 4000 units the fastest call spent 0 % off the main
+ *      thread, at 32000 units 40 % (53.2 ms process, 32.7 ms main thread), so
+ *      the process ratio was x13 at rest and reached x29 under load while the
+ *      main-thread ratio stays near the linear x8.
+ *      Where the runtime has no per-thread clock (no process.threadCpuUsage) the
+ *      process clock is the fallback; `CLOCK_KIND` says which one is in use.
+ *      CAVEAT: this clock does not see WAITING (sleep, I/O wait, child
+ *      processes) nor work handed to other threads (libuv's pool: async fs,
+ *      zlib, crypto). A caller whose cost is waiting or off-thread work must
+ *      pass the wall clock, `clock: () => performance.now()`, and then owns the
+ *      load tolerance that implies; none of the callers in this repo measures
+ *      waiting, and none times work whose cost is mostly off the main thread.
  *   2. The estimator is a MINIMUM over many samples, and the number of samples
  *      is adaptive, not fixed: the two sizes are sampled in alternating blocks
  *      until neither minimum has improved by more than 3 % for one round
@@ -67,8 +83,12 @@ const SAMPLING_BUDGET_MS = 400; // CPU the first sampling phase may spend (or 6 
 const MISS_BUDGET_FACTOR = 2; // the confirm-before-failing phase may spend this many times that
 const MISS_STABLE_ROUNDS = 2;
 
-/** Cumulative CPU milliseconds of this process (user + system). Only differences are meaningful. */
-const cpuClock = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
+/** Which CPU clock `cpuClock` reads: 'thread' (the calling thread only) where the runtime has one, else 'process'. */
+const CLOCK_KIND = typeof process.threadCpuUsage === 'function' ? 'thread' : 'process';
+/** Cumulative CPU milliseconds (user + system) of the calling thread, or of the process as the fallback. Only differences are meaningful. */
+const cpuClock = CLOCK_KIND === 'thread'
+  ? () => { const u = process.threadCpuUsage(); return (u.user + u.system) / 1000; }
+  : () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
 
 async function batchMs(thunk, reps, clock, factor = 1) {
   const t0 = clock();
@@ -131,13 +151,12 @@ async function makeSampler(small, large, runs, clock, disturb, limits) {
   return { best, refine, rounds: () => rounds };
 }
 
-/** CPU milliseconds one warm call of `thunk` takes (user + system); load on the machine barely moves it. */
+/** CPU milliseconds one warm call of `thunk` takes on `cpuClock`; load on the machine barely moves it. */
 async function cpuMs(thunk) {
   await thunk();
-  const c0 = process.cpuUsage();
+  const c0 = cpuClock();
   await thunk();
-  const d = process.cpuUsage(c0);
-  return (d.user + d.system) / 1000;
+  return cpuClock() - c0;
 }
 
 /**
@@ -171,7 +190,7 @@ async function measureSteps({ sizes, count }) {
  * one-line note on stderr. `notChecked` is only for a window too fast to time.
  * `samplingBudgetMs`, `minRounds` and `maxRounds` bound the sampling (CPU ms; defaults 400, 2, 40); a caller
  * that passes `maxRounds` also drops the 12-rounds floor on the budget, which is how the self-tests keep small.
- * Two seams exist for the self-tests only: `clock` (default: process CPU time), a function returning
+ * Two seams exist for the self-tests only: `clock` (default: `cpuClock`, the main thread's CPU time), a function returning
  * cumulative ms, and `disturb(which, index)`, called before each timed sample ('small' | 'large', the
  * index counting that size's samples), returning a stretch factor (1 = leave it alone) that is burnt
  * as a busy-wait inside the sample: simulated CPU theft aimed at one size.
@@ -184,8 +203,8 @@ async function measureGrowth(makeWork, opts) {
   let factor = 1;
   // The climb is gauged in CPU time, not wall time: a loaded machine stretches the wall clock, which
   // would stop the climb sooner and leave the quadratic term smaller next to the linear one.
-  const cpu0 = process.cpuUsage();
-  const spentMs = () => { const d = process.cpuUsage(cpu0); return (d.user + d.system) / 1000; };
+  const cpu0 = cpuClock();
+  const spentMs = () => cpuClock() - cpu0;
   let stoppedEarly = false;
   let budget = budgetMs;
   while (factor < maxEscalation) {
@@ -252,4 +271,4 @@ async function assertNotSuperlinear(assert, label, makeWork, opts) {
   return m;
 }
 
-module.exports = { assertNotSuperlinear, measureGrowth };
+module.exports = { assertNotSuperlinear, measureGrowth, cpuClock, CLOCK_KIND };

@@ -1,35 +1,178 @@
 /**
- * The Overview page layout (website/app/admin/OverviewDashboard.tsx).
- * Tokens only (tokens.css): no colour literal, no hue. The verdict and the
- * Next actions list are shared primitives and live in _ui/primitives.css.
+ * The Overview page layout (website/app/admin/OverviewDashboard.tsx) on the
+ * glossy kit. Tokens only (tokens.css): no colour literal. The verdict and
+ * the Next actions list are shared primitives (_ui/primitives.css); the
+ * shared glass parts are in ./glass-parts.css.
  */
 
 .gt-ov { display: grid; gap: 16px; margin-bottom: 24px; color: var(--gt-admin-ink-1); min-width: 0; }
 .gt-ov > * { min-width: 0; }
 .gt-ov .gt-page-h { margin-bottom: 0; }
+.gt-ov .gt-page-h p { font-size: 15px; line-height: 22px; }
 
+/* The verdict is the status sentence: 24 to 32 px, headline gradient. A
+   verdict that is a finding (read failed, not running) is amber text. */
+.gt-ov .gt-verdict-h { font-size: clamp(24px, 2.4vw, 32px); line-height: 1.2; letter-spacing: -0.025em; }
+.gt-ov .gt-verdict-h > span {
+  padding-bottom: 0.06em;
+  background: var(--gt-admin-g-text);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.gt-ov .gt-verdict[data-verdict="read-failed"] .gt-verdict-h > span,
+.gt-ov .gt-verdict[data-verdict="not-running"] .gt-verdict-h > span {
+  background: none;
+  -webkit-text-fill-color: currentcolor;
+  color: var(--gt-admin-found-ink);
+}
+.gt-ov .gt-verdict-h .gt-mk { width: 20px; height: 20px; }
+.gt-ov .gt-verdict-why { font-size: 15px; line-height: 22px; }
+
+/* Cards: Readiness and Next actions are glass with a header row, a hairline
+   under it and the definition footer under a hairline. */
 .gt-ov-actions,
 .gt-ov-ready {
-  background: var(--gt-admin-surface);
-  border: 1px solid var(--gt-admin-line);
-  border-radius: var(--gt-admin-radius-lg);
-  padding: 12px 16px 10px;
+  background: var(--gt-admin-glass);
+  border: 1px solid var(--gt-admin-panel-line);
+  border-radius: var(--gt-admin-radius-panel);
+  box-shadow: var(--gt-admin-glass-shadow);
+  -webkit-backdrop-filter: var(--gt-admin-blur);
+  backdrop-filter: var(--gt-admin-blur);
+  overflow: hidden;
 }
-.gt-ov-sec-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-bottom: 8px; }
-.gt-ov-sec-h h2 { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; }
+.gt-ov-sec-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 12px 16px 10px; margin: 0; }
+.gt-ov-sec-h h2 { margin: 0; font-size: 15.5px; line-height: 20px; font-weight: 600; }
 .gt-ov-hint { margin-left: auto; font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-2); }
-.gt-ov-def { margin: 8px 0 0; font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-2); }
+.gt-ov-def { margin: 0; padding: 9px 16px 11px; border-top: 1px solid var(--gt-admin-line); font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-2); }
+.gt-ov-actions .gt-nx { margin: 0 16px; }
+.gt-ov-actions .gt-nx-none { padding: 0 16px 12px; }
+.gt-ov-actions .gt-nx-more { padding: 6px 16px 10px; }
+.gt-ov-ready .gt-ov-sec-h { border-bottom: 1px solid var(--gt-admin-line-2); }
+.gt-ov-ready .gt-read-stamp { margin-left: auto; }
 
-.gt-ov-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
+/* Readiness is the figure plate: one row of figures on one glass surface. */
+.gt-ov-ready .gt-stat-strip { background: none; border: 0; border-radius: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.gt-ov-ready .gt-stat { background: none; padding: 14px 18px 16px; box-shadow: 1px 0 0 var(--gt-admin-line); }
+.gt-ov-ready .gt-stat-strip > .gt-stat:last-child { box-shadow: none; }
+.gt-ov-ready .gt-stat[data-state="cannot-tell"] { background: none; }
+.gt-ov-ready .gt-stat[data-state="failed"] { box-shadow: inset 2px 0 0 var(--gt-admin-found), 1px 0 0 var(--gt-admin-line); }
+.gt-ov-ready .gt-stat-l { font-size: 13px; }
+.gt-ov-ready .gt-stat-v { font-size: clamp(20px, 1.9vw, 26px); line-height: 1.2; letter-spacing: -0.02em; white-space: normal; overflow-wrap: anywhere; }
+.gt-ov-ready .gt-stat-v.gt-stat-v-state { font-size: 14px; letter-spacing: 0; }
+.gt-ov-ready .gt-stat-d { font-size: 12px; }
+.gt-ov-ready a.gt-stat:hover { background: var(--gt-admin-hover); }
 
-.gt-ov-figures { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 20px; margin-bottom: 10px; }
+.gt-ov-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); align-items: start; }
+
+.gt-ov-figures { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 28px; margin-bottom: 10px; }
 .gt-ov-fig { display: flex; flex-direction: column; color: var(--gt-admin-ink-1); text-decoration: none; }
 .gt-ov-fig:hover .gt-ov-big,
 .gt-ov-fig:hover .gt-ov-mid { text-decoration: underline; text-underline-offset: 3px; }
-.gt-ov-big { font-size: 24px; line-height: 32px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.gt-ov-mid { font-size: 20px; line-height: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.gt-ov-big { font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.gt-ov-mid { font-size: 24px; line-height: 32px; font-weight: 600; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .gt-ov-cap { font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-2); }
+
+/* Key/value rows inside the panels are ruled, not a loose list. */
+.gt-ov .gt-kv { gap: 0; }
+.gt-ov .gt-kv-row { padding: 8px 0; border-top: 1px solid var(--gt-admin-line); }
+.gt-ov .gt-kv-row:first-child { border-top: 0; }
 
 .gt-ov a:not(.gt-admin-btn):not(.gt-stat):not(.gt-ov-fig) { color: var(--gt-admin-ink-1); text-decoration: underline; text-underline-offset: 2px; }
 .gt-ov-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }
 .gt-ov-open { margin: 10px 0 0; }
+
+/* ---- the in-page section tabs (GlassTabs.tsx): glass pills, a lit current one */
+/* The wrap is the glass pill and clips the strip; the strip scrolls inside
+   it. An edge fade (navy over the glass) shows on each side that has more tabs. */
+.gt-tabs-wrap {
+  position: relative;
+  margin: 0 0 20px;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--gt-admin-panel-line);
+  border-radius: var(--gt-admin-radius-pill);
+  background: var(--gt-admin-glass);
+  box-shadow: var(--gt-admin-glass-shadow);
+  -webkit-backdrop-filter: var(--gt-admin-blur);
+  backdrop-filter: var(--gt-admin-blur);
+  overflow: hidden;
+}
+.gt-tabs-wrap::before,
+.gt-tabs-wrap::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 36px;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 150ms;
+}
+.gt-tabs-wrap::before { left: 0; background: linear-gradient(90deg, var(--gt-admin-navy-1), transparent); }
+.gt-tabs-wrap::after { right: 0; background: linear-gradient(270deg, var(--gt-admin-navy-1), transparent); }
+.gt-tabs-wrap[data-more-left]::before,
+.gt-tabs-wrap[data-more-right]::after { opacity: 1; }
+.gt-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  overflow-x: auto;
+  /* A tab scrolled into view by keyboard rests clear of the 36px edge fade, with its 2px outline
+     and 2px offset inside the strip: 36 + 4, plus 4 of air (tests/admin-tab-signals.test.js). */
+  scroll-padding-inline: 44px;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.gt-tabs::-webkit-scrollbar { display: none; }
+.gt-tab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: var(--gt-admin-radius-pill);
+  background: none;
+  color: var(--gt-admin-ink-2);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.gt-tab:hover { background: var(--gt-admin-hover); color: var(--gt-admin-ink-1); }
+/* The lit fill sits on a solid navy so white text keeps 4.5:1 over the glow
+   peak (measured 4.15:1 on the bare glass, 2026-11-17). */
+.gt-tab[aria-selected="true"] {
+  background: var(--gt-admin-lit-fill), var(--gt-admin-navy-2);
+  border-color: var(--gt-admin-lit-line);
+  box-shadow: var(--gt-admin-lit-shadow);
+  color: var(--gt-admin-white);
+}
+.gt-tab[data-strong="true"][aria-selected="true"],
+.gt-tab[data-strong="true"] { font-weight: 600; }
+.gt-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--gt-admin-line-2);
+  border-radius: var(--gt-admin-radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+/* A tab that reports a problem is a finding: amber, with its word for assistive tech. */
+.gt-tab-badge[data-finding] { border-color: var(--gt-admin-found-line); background: var(--gt-admin-found-fill); color: var(--gt-admin-found-ink); }
+.gt-tab-badge[data-finding][data-severity="warn"] { border-color: var(--gt-admin-warn); color: var(--gt-admin-warn); }
+.gt-tab-badge[data-bare="true"] { min-width: 8px; width: 8px; height: 8px; padding: 0; }
+.gt-tabpanel:focus-visible { outline-offset: 4px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .gt-tab, .gt-tabs-wrap::before, .gt-tabs-wrap::after { transition: none; }
+}

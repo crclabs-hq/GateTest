@@ -96,6 +96,7 @@ suite('scan queue on a real PostgreSQL', () => {
   const slotOf = async (jobId) => ((await slots()).find((s) => s.job_id === jobId) || {}).slot ?? null;
   const countRunning = async () => (await sql`SELECT COUNT(*)::int AS n FROM scan_queue WHERE status = 'running'`)[0].n;
   const ageJob = (id) => sql`UPDATE scan_queue SET started_at = NOW() - make_interval(mins => ${store.STUCK_RUNNING_MINUTES + 1}::int) WHERE id = ${id}`;
+  const makeDue = (id) => sql`UPDATE scan_queue SET next_run_at = NOW() WHERE id = ${id}`;
   const ageSlots = (secs) => sql`UPDATE scan_slots SET claimed_at = NOW() - make_interval(secs => ${secs}::int) WHERE job_id IS NOT NULL`;
   const ageSlotOf = (secs, jobId) => sql`UPDATE scan_slots SET claimed_at = NOW() - make_interval(secs => ${secs}::int) WHERE job_id = ${jobId}`;
   async function insertRow(eventId, status, attempts, { aged = false, future = false } = {}) {
@@ -144,6 +145,7 @@ suite('scan queue on a real PostgreSQL', () => {
         assert.equal(first.attempts, 1);
         await ageJob(first.id);
         assert.equal((await store.reclaimStuck(sql)).requeued, 1);
+        await makeDue(first.id); // reclaim now backs the row off; these tests are about the claim token
         const second = (await claim(2)).job;
         assert.equal(second.id, first.id);
         assert.equal(second.attempts, 2);
@@ -276,6 +278,65 @@ suite('scan queue on a real PostgreSQL', () => {
         assert.equal((await stateOf(id)).status, 'queued', id);
       }
       assert.equal((await rowOf(running)).status, 'running');
+    });
+
+    // Merjax names the request it replaces (`supersedes`, 2026-11-19, sent at arming time):
+    // then ONLY that row is dropped, and only inside the same tenant, PR and host.
+    describe('explicit supersedes (the host names the replaced event)', () => {
+      const H3 = '3'.repeat(40);
+      it('fires: B names A while A is still queued; A is not_checked superseded, B runs, and an unnamed head of the same PR is kept', async () => {
+        await reset(2, 0);
+        const a = await enq('A', { pullRequestNumber: 7, sha: H1, host: 'gluecron' });
+        // C names a request that is not queued: with a named target only that row may go, so A survives C.
+        assert.equal((await enq('C', { pullRequestNumber: 7, sha: H3, host: 'gluecron', supersedesEventId: 'not-queued' })).superseded, 0);
+        assert.equal((await stateOf('A')).status, 'queued', 'a named target narrows the sweep: the implicit rule would have dropped A here');
+        const b = await enq('B', { pullRequestNumber: 7, sha: H2, host: 'gluecron', supersedesEventId: 'A' });
+        assert.equal(b.superseded, 1);
+        assert.deepEqual(b.supersededIds, [a.id], 'the dropped row is reported by id');
+        assert.equal((await stateOf('A')).status, 'not_checked');
+        const rj = (await stateOf('A')).result_json;
+        assert.equal((typeof rj === 'string' ? JSON.parse(rj) : rj).reason, 'superseded', 'superseded, never passed');
+        assert.equal((await stateOf('C')).status, 'queued', 'the host named A only: C, another head of the same PR, is kept');
+        assert.equal((await stateOf('B')).status, 'queued');
+      });
+
+      it('quiet: A already running finishes as normal', async () => {
+        await reset(2, 0);
+        await enq('A', { pullRequestNumber: 7, sha: H1, host: 'gluecron' });
+        const running = (await claim(2)).job;
+        assert.equal(running.sha, H1);
+        const b = await enq('B', { pullRequestNumber: 7, sha: H2, host: 'gluecron', supersedesEventId: 'A' });
+        assert.equal(b.superseded, 0);
+        assert.equal((await rowOf(running.id)).status, 'running');
+        assert.deepEqual(await store.markDone(running.id, { v: 1 }, sql), { updated: true, stale: false }, 'its result still lands');
+      });
+
+      it('quiet: a supersedes naming another repository\'s event changes nothing (tenant scoping)', async () => {
+        await reset(2, 0);
+        await enq('A', { repository: 'victim/repo', pullRequestNumber: 7, sha: H1, host: 'gluecron' });
+        const b = await enq('B', { repository: 'o/r', pullRequestNumber: 7, sha: H2, host: 'gluecron', supersedesEventId: 'A' });
+        assert.equal(b.superseded, 0);
+        assert.equal((await stateOf('A')).status, 'queued');
+      });
+
+      it('quiet: another PR, another host, the same sha, or an unknown id named by supersedes is untouched', async () => {
+        await reset(2, 0);
+        await enq('pr8', { pullRequestNumber: 8, sha: H1, host: 'gluecron' });
+        await enq('gh', { pullRequestNumber: 7, sha: H1, host: 'github' });
+        await enq('same', { pullRequestNumber: 7, sha: H2, host: 'gluecron' });
+        for (const target of ['pr8', 'gh', 'same', 'no-such-event']) {
+          const out = await enq(`B-${target}`, { pullRequestNumber: 7, sha: H2, host: 'gluecron', supersedesEventId: target });
+          assert.equal(out.superseded, 0, target);
+        }
+        for (const id of ['pr8', 'gh', 'same']) assert.equal((await stateOf(id)).status, 'queued', id);
+      });
+
+      it('rejects a supersedesEventId that is not a usable id', async () => {
+        await reset(2, 0);
+        for (const bad of [7, '', 'x'.repeat(store.SUPERSEDES_MAX_LEN + 1)]) {
+          await assert.rejects(enq(`bad-${typeof bad}-${String(bad).length}`, { pullRequestNumber: 7, sha: H2, supersedesEventId: bad }), /supersedesEventId/);
+        }
+      });
     });
   });
 
@@ -412,6 +473,7 @@ suite('scan queue on a real PostgreSQL', () => {
     const out = await store.reclaimStuck(sql);
     assert.deepEqual([out.requeued, out.deadLettered.length], [1, 1]);
     assert.deepEqual(await heldJobs(), [], 'both slots were freed');
+    await makeDue(r1.id);
 
     const again = (await claim(2)).job;
     assert.equal(again.id, r1.id);
@@ -757,6 +819,66 @@ suite('scan queue on a real PostgreSQL', () => {
       assert.equal(out.retried, false);
       assert.equal(out.stale, true);
       assert.equal((await rowOf(job.id)).status, 'running');
+    });
+  });
+
+  // ---- restart survival (reclaim backoff, graceful release) -----------------
+
+  describe('restart survival', () => {
+    const waitSecs = async (id) => Number((await sql`SELECT EXTRACT(EPOCH FROM (next_run_at - NOW())) AS s FROM scan_queue WHERE id = ${id}`)[0].s);
+
+    it('reclaimStuck gives the row a place at the back, growing with attempts and capped', async () => {
+      await reset(2, 0);
+      const ids = [];
+      for (const attempts of [1, 2, 3, MAX - 1]) ids.push(await insertRow(`bo${attempts}`, 'running', attempts, { aged: true }));
+      await store.reclaimStuck(sql);
+      const waits = [];
+      for (const id of ids) waits.push(await waitSecs(id));
+      const near = (got, want) => assert.ok(Math.abs(got - want) < 20, `waited ${got}s, wanted about ${want}s`);
+      near(waits[0], 60);
+      near(waits[1], 120);
+      near(waits[2], 240);
+      near(waits[3], Math.min(60 * 2 ** (MAX - 2), store.RECLAIM_BACKOFF_MAX_SECONDS));
+    });
+
+    it('CONTROL - a reclaimed poison job is not claimed ahead of a job that is due', async () => {
+      await reset(2, 0);
+      const poison = await insertRow('poison', 'running', 2, { aged: true });
+      await sql`UPDATE scan_queue SET next_run_at = NOW() - interval '1 hour' WHERE id = ${poison}`;
+      const later = await insertRow('later', 'queued', 0);
+      await store.reclaimStuck(sql);
+      const first = await claim(2);
+      assert.equal(first.job.id, later, 'the due job runs first');
+      const second = await claim(2);
+      assert.equal(second.job, null, 'the reclaimed job waits out its backoff');
+    });
+
+    it('releaseForShutdown requeues due now without using an attempt, frees the slot, and says why', async () => {
+      await reset(2, 1);
+      const { job } = await claim(2);
+      assert.equal(job.attempts, 1);
+      assert.deepEqual(await heldJobs(), [job.id]);
+      const out = await store.releaseForShutdown(job.id, sql, { claim: store.claimOf(job) });
+      assert.deepEqual(out, { updated: true, stale: false });
+      const r = await rowOf(job.id);
+      assert.equal(r.status, 'queued');
+      assert.equal(r.attempts, 0, 'a deploy does not consume an attempt');
+      assert.equal(r.backoff, false, 'due now, not backed off');
+      assert.match(r.last_error, /interrupted by a deploy/);
+      assert.deepEqual(await heldJobs(), []);
+      const again = await claim(2);
+      assert.equal(again.job.id, job.id);
+      assert.equal(again.job.attempts, 1);
+    });
+
+    it('CONTROL - releaseForShutdown by a superseded claim touches nothing', async () => {
+      await reset(2, 1);
+      const { job } = await claim(2);
+      await sql`UPDATE scan_queue SET attempts = attempts + 1 WHERE id = ${job.id}`;
+      const out = await store.releaseForShutdown(job.id, sql, { claim: store.claimOf(job) });
+      assert.equal(out.stale, true);
+      assert.equal((await rowOf(job.id)).status, 'running');
+      assert.deepEqual(await heldJobs(), [job.id]);
     });
   });
 });

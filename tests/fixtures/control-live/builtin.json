@@ -1,0 +1,4 @@
+{
+  "owner": "built-in job (A06)",
+  "jobs": [{ "kind": "events_purge", "test": "tests/control-jobs.test.js" }]
+}

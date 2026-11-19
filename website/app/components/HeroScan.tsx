@@ -22,7 +22,7 @@ import { StateGlyph } from "./StateGlyph";
 
 const INPUT_ID = "hero-scan-input";
 const ERROR_ID = "hero-scan-error";
-const CHIP = "v2-btn !h-auto min-h-11 v2-mono !text-sm !font-medium";
+const CHIP = "v2-btn hm-chip v2-mono";
 
 type CopyState = "idle" | "copied" | "blocked";
 
@@ -31,7 +31,6 @@ export function HeroScan() {
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
-  const [copy, setCopy] = useState<CopyState>("idle");
 
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -45,76 +44,81 @@ export function HeroScan() {
     router.push(t.href);
   }
 
+  return (
+    <form id="scan" onSubmit={submit} noValidate className="hm-scanform scroll-mt-24" aria-label="Scan a repository or website">
+      <label htmlFor={INPUT_ID} className="sr-only">
+        Repository or website URL
+      </label>
+      <div className="hm-field">
+        <input
+          id={INPUT_ID}
+          name="target"
+          type="text"
+          inputMode="url"
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          value={value}
+          onChange={(e) => { setValue(e.target.value); setError(null); }}
+          placeholder="github.com/owner/repo or https://your-site"
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? ERROR_ID : undefined}
+          className="hm-field-input"
+        />
+        <button type="submit" className="v2-btn v2-btn-primary v2-btn-white hm-scan-go" aria-busy={opening || undefined}>
+          Scan
+        </button>
+      </div>
+
+      {error && (
+        <p id={ERROR_ID} role="alert" className="hm-scan-msg">
+          {error}
+        </p>
+      )}
+      <p role="status" className="hm-scan-msg hm-scan-status">
+        {opening && <StateGlyph state="queued" label="Opening the scan" />}
+      </p>
+
+      <div className="hm-chips">
+        <span>Public examples, no account:</span>
+        {HERO_EXAMPLES.map((example) => {
+          const t = heroTarget(example);
+          return t.kind === "invalid" ? null : (
+            <Link key={example} href={t.href} className={CHIP} onClick={() => setOpening(true)}>
+              {example}
+            </Link>
+          );
+        })}
+      </div>
+    </form>
+  );
+}
+
+/**
+ * The two other ways in, set under the hero picture: the GitHub App, and the
+ * npx line with a Copy button whose result is said out loud.
+ */
+export function HeroInstall() {
+  const [copy, setCopy] = useState<CopyState>("idle");
+
   async function copyCommand() {
     const ok = await copyToClipboard(CLI_QUICK_COMMAND);
     setCopy(ok ? "copied" : "blocked");
   }
 
   return (
-    <div>
-      <form id="scan" onSubmit={submit} noValidate className="max-w-3xl scroll-mt-24" aria-label="Scan a repository or website">
-        <label htmlFor={INPUT_ID} className="mb-1.5 block text-sm text-[var(--v2-muted)]">
-          Repository or website URL
-        </label>
-        <div className="flex flex-col gap-2 rounded-xl border border-[var(--v2-fg)] bg-[var(--v2-bg)] p-1.5 focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--v2-fg)] sm:flex-row">
-          <input
-            id={INPUT_ID}
-            name="target"
-            type="text"
-            inputMode="url"
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            value={value}
-            onChange={(e) => { setValue(e.target.value); setError(null); }}
-            placeholder="github.com/owner/repo or https://your-site"
-            aria-invalid={error ? true : undefined}
-            aria-describedby={error ? ERROR_ID : undefined}
-            className="min-h-11 min-w-0 flex-1 border-0 bg-transparent px-2.5 py-2 font-mono text-base text-[var(--v2-fg)] placeholder:text-[var(--v2-muted)] focus:outline-none"
-          />
-          <button type="submit" className="v2-btn v2-btn-primary v2-btn-white !h-auto min-h-11 justify-center" aria-busy={opening || undefined}>
-            Scan
-          </button>
-        </div>
-
-        {error && (
-          <p id={ERROR_ID} role="alert" className="mt-2 text-sm text-[var(--v2-fg)]">
-            {error}
-          </p>
-        )}
-        <p role="status" className="mt-2 min-h-5 text-sm text-[var(--v2-muted)]">
-          {opening && <StateGlyph state="queued" label="Opening the scan" />}
-        </p>
-
-        <div className="mt-1 flex flex-wrap items-center gap-2 text-sm">
-          <span className="text-[var(--v2-muted)]">Try a public example:</span>
-          {HERO_EXAMPLES.map((example) => {
-            const t = heroTarget(example);
-            return t.kind === "invalid" ? null : (
-              <Link key={example} href={t.href} className={CHIP} onClick={() => setOpening(true)}>
-                {example}
-              </Link>
-            );
-          })}
-          <span className="text-[var(--v2-muted)]">No account needed.</span>
-        </div>
-      </form>
-
-      <div className="mt-8 flex flex-wrap items-center gap-3">
-        <a href={appInstallUrl()} className="v2-btn !h-auto min-h-11">Install the GitHub App</a>
-        <span className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          <code className="v2-mono min-w-0 max-w-full break-all rounded-md border border-[var(--v2-line)] px-3 py-2 text-sm text-[var(--v2-fg)]">
-            {CLI_QUICK_COMMAND}
-          </code>
-          <button type="button" onClick={copyCommand} className="v2-btn !h-auto min-h-11" aria-label="Copy the npx command">
-            Copy
-          </button>
-          <span aria-live="polite" className="text-sm">
-            {copy === "copied" && <StateGlyph state="pass" label="Copied" />}
-            {copy === "blocked" && <StateGlyph state="failed" label="Copy blocked. Select the command instead." />}
-          </span>
+    <div className="hm-install">
+      <a href={appInstallUrl()} className="v2-btn hm-install-btn">Install the GitHub App</a>
+      <span className="hm-install-cmd">
+        <code className="v2-mono">{CLI_QUICK_COMMAND}</code>
+        <button type="button" onClick={copyCommand} className="v2-btn hm-install-btn" aria-label="Copy the npx command">
+          Copy
+        </button>
+        <span aria-live="polite" className="text-sm">
+          {copy === "copied" && <StateGlyph state="pass" label="Copied" />}
+          {copy === "blocked" && <StateGlyph state="failed" label="Copy blocked. Select the command instead." />}
         </span>
-      </div>
+      </span>
     </div>
   );
 }
