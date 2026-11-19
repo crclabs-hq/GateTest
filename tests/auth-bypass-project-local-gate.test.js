@@ -155,3 +155,67 @@ describe('authBypass: a protected GET is not counted with its unprotected siblin
     assert.doesNotMatch(text, /GET/);
   });
 });
+
+// Review regressions on the first cut: a gate counts only when its definition
+// REFUSES on the auth path and the handler's control flow USES the result, with
+// the gate as the handler's first effectful statement. Each shape below is
+// unprotected and must fire; its quiet twin is covered above.
+const VET_REFUSES = [
+  'export async function vetCaller(req: Request) {',
+  '  if (!req.headers.get("authorization")) return new Response(null, { status: 403 });',
+  '  return null;',
+  '}',
+].join('\n');
+const VET_THROWS = [
+  'export async function vetCaller(req: Request) {',
+  '  if (!req.headers.get("authorization")) throw new Response(null, { status: 401 });',
+  '}',
+].join('\n');
+const routeWith = (imp, lines) => [
+  imp,
+  'export async function POST(req: Request, { params }: any) {',
+  '  const { id } = await params;',
+  ...lines.map((l) => `  ${l}`),
+  '  return Response.json({ id });',
+  '}',
+].join('\n');
+const VET_IMPORT = 'import { vetCaller } from "@/lib/vet";';
+const fire = async (lib, lines, imp = VET_IMPORT) => unprotected(await findings({
+  'tsconfig.json': TSCONFIG, 'src/lib/vet.ts': lib, [ROUTE]: routeWith(imp, lines),
+}));
+
+describe('authBypass: a proven gate must refuse, and the handler must obey it', () => {
+  it('QUIET control: result tested and returned', async () => {
+    assert.equal((await fire(VET_REFUSES, ['const r = await vetCaller(req);', 'if (r) return r;', 'await db.insert(id);'])).length, 0);
+  });
+  it('QUIET control: `return vetCaller(req)`', async () => {
+    const f = unprotected(await findings({ 'tsconfig.json': TSCONFIG, 'src/lib/vet.ts': VET_REFUSES, [ROUTE]: [VET_IMPORT, 'export async function POST(req: Request) {', '  return vetCaller(req);', '}'].join('\n') }));
+    assert.equal(f.length, 0, dump(f));
+  });
+  it('QUIET control: a throwing helper awaited first', async () => {
+    assert.equal((await fire(VET_THROWS, ['await vetCaller(req);', 'await db.insert(id);'])).length, 0);
+  });
+  it('QUIET control: a gate name containing $ is matched', async () => {
+    const lib = VET_THROWS.replace('vetCaller', 'vet$Caller');
+    assert.equal((await fire(lib, ['await vet$Caller(req);', 'await db.insert(id);'], 'import { vet$Caller } from "@/lib/vet";')).length, 0);
+  });
+  it('FIRES 1: the helper result is ignored', async () => {
+    assert.equal((await fire(VET_REFUSES, ['await vetCaller(req);', 'await db.insert(id);'])).length, 1);
+    assert.equal((await fire(VET_REFUSES, ['const r = await vetCaller(req);', 'await db.insert(id);'])).length, 1);
+  });
+  it('FIRES 2: the only 403 is a log line', async () => {
+    const lib = 'export async function vetCaller(req: Request) {\n  const user = req.headers.get("x");\n  console.warn("403 for", user);\n  return null;\n}';
+    assert.equal((await fire(lib, ['const r = await vetCaller(req);', 'if (r) return r;', 'await db.insert(id);'])).length, 1);
+  });
+  it('FIRES 3: 403 / forbidden only in a string or an unused Response', async () => {
+    const lit = 'export async function vetCaller(req: Request) {\n  return { ok: false, reason: "forbidden 403" };\n}';
+    const unused = 'export async function vetCaller(req: Request) {\n  const r = new Response("forbidden", { status: 403 });\n  return null;\n}';
+    for (const lib of [lit, unused]) {
+      assert.equal((await fire(lib, ['const r = await vetCaller(req);', 'if (r) return r;', 'await db.insert(id);'])).length, 1);
+    }
+  });
+  it('FIRES 4: a side effect runs before the gate, inside the old 700-char window', async () => {
+    assert.equal((await fire(VET_REFUSES, ['await db.insert(id);', 'const r = await vetCaller(req);', 'if (r) return r;'])).length, 1);
+    assert.equal((await fire(VET_THROWS, ['await db.insert(id);', 'await vetCaller(req);'])).length, 1);
+  });
+});

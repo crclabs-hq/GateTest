@@ -612,7 +612,7 @@ function withoutInertGuards(text, guardKind = () => 'unresolved') {
     if (/\b(?:return|if|while)\b/.test(before) || (!m[1] && /\S/.test(before))) continue;
     const v = m[1];
     const tail = pre.slice(m.index + m[0].length);
-    const word = v ? new RegExp(`\\b${v}\\b`) : null;
+    const word = v ? new RegExp(`\\b${escapeRe(v)}\\b`) : null;
     let enforced = false;
     const ifs = /\bif\s*\(/g;
     let im;
@@ -793,7 +793,7 @@ const isSafeBuiltin = (chain, nextHeaders = []) => {
 /** Does a body throw or reject directly (or call a throwing next/navigation helper)? */
 function throwsDirectly(code, definingContent) {
   if (/\bthrow\b|\bPromise\.reject\s*\(/.test(code)) return true;
-  return navigationThrowers(definingContent).some((n) => new RegExp(`\\b${n}\\s*\\(`).test(code));
+  return navigationThrowers(definingContent).some((n) => new RegExp(`(?<![\\w$])${escapeRe(n)}\\s*\\(`).test(code));
 }
 
 /** An explicit failure return of a value: false / null / undefined / { ok: false } / a Response. */
@@ -878,7 +878,6 @@ function makeGuardClassifier(projectRoot, files) {
   // another project function, or refuses on authentication itself: it stops or
   // returns a verdict AND its body says 401/403/unauthorized/forbidden. A
   // helper that merely returns null for a missing row is not a gate.
-  const REFUSES_AUTH_RE = /\b(?:401|403|unauthori[sz]ed|forbidden|unauthenticated)\b/i;
   const provesGate = (file, content, name, depth = 0, seen = new Set()) => {
     if (depth > 3 || !/^[A-Za-z_$][\w$]*$/.test(name)) return false;
     const def = locate(file, content, name);
@@ -888,9 +887,10 @@ function makeGuardClassifier(projectRoot, files) {
     if (body === undefined || seen.has(key)) return false;
     seen.add(key);
     const code = maskOf(body);
-    if (AUTH_SIGNAL_RE.test(code)) return true;
+    // a recognised guard CALLED in the definition; a status literal or a header name merely mentioned is not a call
+    if (callsIn(code).some((c) => AUTH_SIGNAL_RE.test(c.chain.join('.')))) return true;
     const kind = classify(def.file, def.text, def.name, new Set());
-    if ((kind === 'stops' || kind === 'verdict') && REFUSES_AUTH_RE.test(stripComments(body))) return true;
+    if ((kind === 'stops' || kind === 'verdict') && refusesOnAuth(code)) return true;
     return callsIn(code).some((c) => c.chain.length === 1 && c.chain[0] !== def.name
       && provesGate(def.file, def.text, c.chain[0], depth + 1, seen));
   };
@@ -901,23 +901,113 @@ function makeGuardClassifier(projectRoot, files) {
   };
 }
 
+/** A literal text as a RegExp source (a gate name may contain `$`). */
+const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Does a MASKED body (strings and comments blanked) refuse on its auth path? A
+ * `throw`, or a `return` whose expression carries a 401 / 403 status or calls
+ * `unauthorized()` / `forbidden()`. A 403 in a log line, a string, or a
+ * Response that is built and never returned or thrown refuses nothing.
+ */
+function refusesOnAuth(code) {
+  if (/\bthrow\b|\bPromise\.reject\s*\(/.test(code)) return true;
+  const ret = /\breturn\b/g;
+  let m;
+  while ((m = ret.exec(code)) !== null) {
+    let depth = 0;
+    let end = code.length;
+    for (let i = m.index + m[0].length; i < code.length; i += 1) {
+      const ch = code[i];
+      if ('([{'.includes(ch)) depth += 1;
+      else if (')]}'.includes(ch)) { if ((depth -= 1) < 0) { end = i; break; } }
+      else if (depth === 0 && (ch === ';' || ch === '\n') && /\S/.test(code.slice(m.index + m[0].length, i))) { end = i; break; }
+    }
+    if (/\b40[13]\b|\b(?:unauthorized|forbidden)\s*\(/.test(code.slice(m.index, end))) return true;
+  }
+  return false;
+}
+
+/** Top-level statements of a masked body as [start, end) offsets. */
+function topStatements(code) {
+  const out = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < code.length; i += 1) {
+    const ch = code[i];
+    if ('([{'.includes(ch)) depth += 1;
+    else if (')]}'.includes(ch)) depth -= 1;
+    const closes = ch === '}' && depth === 0 && !/^\s*(?:else|catch|finally)\b/.test(code.slice(i + 1, i + 12));
+    if ((ch === ';' && depth === 0) || closes) {
+      if (/\S/.test(code.slice(start, i + 1))) out.push([start, i + 1]);
+      start = i + 1;
+    }
+  }
+  if (/\S/.test(code.slice(start))) out.push([start, code.length]);
+  return out;
+}
+
+const BENIGN_CALL_RE = /^(?:URL|URLSearchParams|parseInt|parseFloat|Date|JSON\.parse|Object\.\w+|Math\.\w+)$|\.(?:get|has|json|text|formData|trim|toLowerCase|split|startsWith|endsWith)$/;
+const callIsEffectful = (c) => !isSafeBuiltin(c.chain) && !BENIGN_CALL_RE.test(c.chain.join('.'));
+const exitsFlow = (t) => /\breturn\b|\bthrow\b/.test(t);
+
+/**
+ * A statement of the handler's opening that is a call to `name`, as
+ * { name, at, vars, bound, awaited, returned }, or null. The call must be the whole statement.
+ */
+function gateCallOf(code, [from, to]) {
+  const stmt = code.slice(from, to);
+  const m = /^\s*(?:(return)\s+|(?:const|let|var)\s+(\{[^}]*\}|\[[^\]]*\]|[A-Za-z_$][\w$]*)\s*=\s*)?(await\s+)?([A-Za-z_$][\w$]*)\s*\(/.exec(stmt);
+  if (!m) return null;
+  const open = from + m[0].length - 1;
+  const close = open + balancedArgs(code, open).length + 1;
+  if (code[close] !== ')' || /\S/.test(code.slice(close + 1, to).replace(/;/g, ''))) return null;
+  const vars = m[2] ? (m[2].match(/[A-Za-z_$][\w$]*/g) || []) : [];
+  return { name: m[4], at: from + m[0].lastIndexOf(m[4]), vars, bound: Boolean(m[2]), returned: Boolean(m[1]) };
+}
+
+/** After `const r = gate(..)`: the next statement must test r and leave the handler on failure. */
+function resultObeyed(code, stmts, i, vars) {
+  const next = stmts[i + 1];
+  if (!next || vars.length === 0) return false;
+  const t = code.slice(next[0], next[1]);
+  const im = /^\s*if\s*\(/.exec(t);
+  if (!im) return false;
+  const open = next[0] + im[0].length - 1;
+  const cond = balancedArgs(code, open);
+  if (!vars.some((v) => new RegExp(`(?<![\\w$.])${escapeRe(v)}(?![\\w$])`).test(cond))) return false;
+  const rest = code.slice(open + cond.length + 2, next[1]);
+  const elseAt = rest.search(/\belse\b/);
+  return exitsFlow(elseAt === -1 ? rest : rest.slice(0, elseAt)) || (elseAt !== -1 && exitsFlow(rest.slice(elseAt)));
+}
+
 // An in-repo gate whose NAME is not a guard name (`admitSiteWrite(req, id)`):
-// proven by its definition, so it is rewritten to a guard-shaped name and judged
-// by the same shape rules as a named guard. Only calls in the handler's opening
-// window count: a gate reached after side-effecting work gates nothing.
+// proven by its definition (it must REFUSE on its auth path), then rewritten to a
+// guard-shaped name and judged by the same shape rules as a named guard. The call
+// must be the handler's first effectful statement and its result must flow into
+// control: returned, tested before the handler goes on, or the helper throws.
 const PROVEN_GATE_PREFIX = 'requireAuth_GT_';
-const EARLY_WINDOW = 700;
 function withProvenGates(text, kindOf) {
   if (typeof kindOf.provesGate !== 'function') return text;
-  const head = text.slice(0, EARLY_WINDOW);
-  const names = new Set();
-  for (const c of callsIn(maskOf(head))) {
-    const n = c.chain[0];
-    if (c.chain.length === 1 && !AUTH_SIGNAL_RE.test(n) && kindOf.provesGate(n)) names.add(n);
+  const code = stripStringsAndComments(text);
+  const inner = /^\s*\{/.test(code) ? code.indexOf('{') + 1 : 0;
+  const stmts = topStatements(code.slice(inner)).map(([a, b]) => [a + inner, b + inner]);
+  for (let i = 0; i < stmts.length; i += 1) {
+    const g = gateCallOf(code, stmts[i]);
+    if (g && !AUTH_SIGNAL_RE.test(g.name) && kindOf.provesGate(g.name)) {
+      const obeyed = g.returned || kindOf(g.name) === 'stops' || (g.bound && resultObeyed(code, stmts, i, g.vars));
+      if (!obeyed) return text;
+      return text.slice(0, g.at) + PROVEN_GATE_PREFIX + text.slice(g.at);
+    }
+    const [from, to] = stmts[i];
+    const stmt = code.slice(from, to);
+    const head = /^\s*if\s*\(/.exec(stmt);
+    const scope = head ? balancedArgs(code, from + head[0].length - 1) + (exitsFlow(stmt) ? '' : stmt) : stmt;
+    if (!exitsFlow(stmt) || head) {
+      if (callsIn(scope).some(callIsEffectful)) return text;
+    }
   }
-  let out = text;
-  for (const n of names) out = out.replace(new RegExp(`(?<![\\w$.])${n}(?=\\s*\\()`, 'g'), PROVEN_GATE_PREFIX + n);
-  return out;
+  return text;
 }
 /** The classifier as the shape rules see it: a rewritten gate name is looked up by its real name. */
 function unwrapGateKind(kindOf) {
