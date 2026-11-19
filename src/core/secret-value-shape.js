@@ -101,6 +101,11 @@ const ENV_SLOT_NAME_RE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/;
 const INVALID_HOST_RE = /^(?:[a-z0-9-]+\.)*[a-z0-9-]+\.invalid$/i;
 // `&lt;password&gt;` / `&#60;password&#62;`: an HTML-escaped placeholder.
 const ESCAPED_PLACEHOLDER_RE = /^(?:&lt;|&#0*60;)[^&<>]{1,40}(?:&gt;|&#0*62;)$/i;
+// A credential slot that READS a value instead of holding one: `${dbpw}`,
+// `$DB_PW`, `{{ pw }}`, `%(pw)s`, printf `%s`/`%d`, `<password>`. A bare `process.env.X` inside a string is literal
+// text, not a reference (`${process.env.X}` is, via `${...}`). The whole
+// slot must be the reference; `S3cr3t${x}` still carries a literal.
+const CREDENTIAL_REFERENCE_RE = /^(?:\$\{[^}]+\}|\$[A-Za-z_]\w*|\{\{[^}]+\}\}|%[sd]|%\([^)]+\)s|<[^<>]+>)$/;
 const CONNECTION_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#\s]*)(?::([^@/?#\s]*))?@)?([^:/?#\s'"`]+)/i;
 
 // What the NAME of the assigned slot says about its value. The head noun of
@@ -279,7 +284,7 @@ function isBrandWordInTokenSlot(identifier, value) {
   // AUTH_TOKEN keeps firing: ten random letters are not told from a word by
   // their shape, so the slot has to say what the value is.
   const named = (i) => w[i] === 'user' && w[i + 1] === 'agent';
-  const identity = w.some((x, i) => x === 'ua' || x === 'useragent' || x === 'product' || x === 'brand'
+  const identity = w.some((x, i) => x === 'ua' || x === 'agent' || x === 'useragent' || x === 'product' || x === 'brand'
     || named(i) || ((x === 'app' || x === 'client') && w[i + 1] === 'name'));
   if (!identity) return false;
   if (!/^[A-Za-z]{4,11}$/.test(value) || WEAK_WORD_RE.test(value)) return false;
@@ -335,10 +340,23 @@ function connectionStringIsInert(url) {
   const m = CONNECTION_PARTS_RE.exec(url || '');
   if (!m) return false;
   if (INVALID_HOST_RE.test(m[3])) return true;
+  if (m[2] && CREDENTIAL_REFERENCE_RE.test(m[2])) return true;
   return Boolean(m[2]) && ESCAPED_PLACEHOLDER_RE.test(m[2]);
 }
 
+/**
+ * What any finding may say about a matched credential: first four characters
+ * and the length, never the value. The one helper behind secrets and
+ * security:secret previews.
+ */
+function secretShape(matchText) {
+  const quoted = /(["'`])((?:(?!\1).)+)\1\s*[;,)]?\s*$/.exec(matchText || '');
+  const value = quoted ? quoted[2] : String(matchText || '');
+  return value ? `${value.slice(0, 4)}\u2026 (${value.length} chars)` : 'value not captured';
+}
+
 module.exports = {
+  secretShape,
   FILENAME_VALUE_RE,
   CREDENTIAL_SHAPE_MIN_LENGTH,
   shannonEntropy,

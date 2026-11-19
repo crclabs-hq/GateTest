@@ -146,9 +146,20 @@ describe('a dated measurement stays labelled as one; one value for the test coun
     assert.match(tiles, /last measured/);
   });
   it('home and /developers render the same generated tests value', () => {
+    // The glossy home page (2026-11-17) takes the value through home-data.ts and
+    // shows the string as generated ("12,700+"); the old page stripped the digits
+    // out of it and re-rendered a count. Same generated value, one source.
     const home = fs.readFileSync(path.join(APP, 'page.tsx'), 'utf8');
-    assert.match(home, /siteStats\.tests\.displayPassing\.replace/);
+    const homeData = fs.readFileSync(path.join(APP, 'components', 'home', 'home-data.ts'), 'utf8');
+    const numbers = fs.readFileSync(path.join(APP, 'components', 'home', 'HomeNumbers.tsx'), 'utf8');
+    assert.match(homeData, /TESTS_PASSING = siteStats\.tests\.displayPassing;/);
+    assert.match(numbers, /TESTS_PASSING/, 'the numbers plate renders it');
     assert.match(tiles, /t\.displayPassing/);
-    assert.doesNotMatch(home, /siteStats\.tests\.passing\b/);
+    for (const [name, src] of Object.entries({ home, homeData, numbers })) {
+      assert.doesNotMatch(src, /siteStats\.tests\.passing\b/, `${name} must show the rounded-down value, never the raw count`);
+    }
+    // Control: the raw count is a different number from the one displayed.
+    const stats = JSON.parse(fs.readFileSync(path.join(APP, 'data', 'site-stats.json'), 'utf8'));
+    assert.notEqual(String(stats.tests.passing), stats.tests.displayPassing.replace(/\D/g, ''));
   });
 });

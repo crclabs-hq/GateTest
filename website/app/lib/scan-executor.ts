@@ -18,6 +18,7 @@ import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, is
 import { type RepoFile, TIERS } from "./scan-modules";
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange } from "./changed-lines";
+import { planDiffScope } from "./diff-scope";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("./repo-url") as {
@@ -345,7 +346,7 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; branchRef?: string; baseRef?: string; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; credential?: { token: string | null; source: string; error?: string } } = {}
+  opts: { ref?: string; branchRef?: string; baseRef?: string; diffScope?: { eligible: boolean; decidedBy?: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; credential?: { token: string | null; source: string; error?: string } } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
   // Scan the commit that was pushed, not whatever HEAD is by the time the
@@ -454,6 +455,7 @@ export async function runScan(
   // With no base (first push, force-push, unreadable base) the whole repo
   // is enforced and the verdict says so.
   let changedFiles: Map<string, ReturnType<typeof changedLines>> | null = null;
+  let deletedFiles: string[] = [];
   // The base load is a refinement: skipped when the head load already lost
   // files to the host (the host is struggling) or the deadline has passed, so
   // a hanging host cannot cost the head load AND a second one (a double run
@@ -476,6 +478,8 @@ export async function runScan(
         throw new Error(`${baseLoaded.readCoverage.unread} base files could not be read from the git host`);
       }
       const baseByPath = new Map(baseLoaded.fileContents.map((f) => [f.path, f.content]));
+      const headPaths = new Set(files);
+      deletedFiles = baseLoaded.paths.filter((p: string) => !headPaths.has(p));
       changedFiles = new Map();
       for (const f of fileContents) {
         const before = baseByPath.get(f.path);
@@ -493,6 +497,17 @@ export async function runScan(
     return { ...f, inChangedFile, inDiff: inChangedFile && lineInChange(lines, f.line) };
   };
 
+  // ADR-020: a free pull-request scan checks the change (its changed files and their one-hop
+  // neighbours) in the engine's diff mode; every other scan is a full scan. The plan names its
+  // fallback, and the result carries the reason, so a full scan is never silently a narrowed one.
+  const diffPlan = planDiffScope({
+    eligible: opts.diffScope?.eligible === true && !opts.modules && normalisedTier === "deterministic",
+    base: baseRef,
+    changed: changedFiles ? [...changedFiles.keys()] : null,
+    deleted: deletedFiles,
+    filesInRepo: files.length,
+    truncated: loaded.truncated === true || headUnread > 0,
+  });
   const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause, engineMeta } = await runEngineForTier({
     tier: normalisedTier,
     owner,
@@ -505,7 +520,12 @@ export async function runScan(
     trust: opts.trust,
     ...(opts.licensedModules ? { licensedModules: opts.licensedModules } : {}),
     ...(opts.modules ? { modules: opts.modules } : {}),
+    ...(diffPlan.scope === "diff" ? { diffScope: { base: diffPlan.base, changed: diffPlan.changed } } : {}),
   });
+  // An eligible row that ran in full says why, on the result (engineMeta is absent only on the in-memory fallback).
+  if (opts.diffScope?.eligible === true && diffPlan.scope === "full" && engineMeta) engineMeta.diffScopeFallback = diffPlan.reason;
+  // Which rule decided the row was eligible (pull-request, the real default branch, or the name list).
+  if (opts.diffScope?.eligible === true && opts.diffScope.decidedBy && engineMeta) engineMeta.diffScopeDecidedBy = opts.diffScope.decidedBy;
   const scopedFailure = scopedEngineFailure(opts.modules, engineMeta);
   if (scopedFailure) return { ...emptyResult(startTime, scopedFailure, auth.source), engineMeta };
   if (engineTier && engineUsed !== "cli") {

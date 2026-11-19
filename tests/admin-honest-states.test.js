@@ -312,11 +312,30 @@ describe('5. compliance-status reports not-checked instead of intact / zero', ()
   });
 
   it('the page renders "Not checked — <reason>" distinctly from intact / broken', () => {
-    const src = read(app('admin/compliance/page.tsx'));
-    assert.match(src, /Hash chain: Not checked — \{data\.audit\.chainNotCheckedReason\}/);
-    assert.match(src, /data\.audit\.countsNotCheckedReason \? \(\s*<NotChecked/);
-    assert.match(src, /data\.adminAuth\.notCheckedReason \? \(\s*<NotChecked/);
-    assert.match(src, /data\?\.notCheckedReason &&/);
+    // The page is split (admin screens A): page.tsx reads, ComplianceParts.tsx draws each card.
+    const page = read(app('admin/compliance/page.tsx'));
+    const src = read(app('admin/compliance/ComplianceParts.tsx'));
+    assert.match(src, /Hash chain: Not checked — \{chainNotCheckedReason\}/);
+    assert.match(src, /reason \? <Stat state="cannot-tell" label=\{label\} detail=\{reason\} \/>/);
+    assert.match(src, /const reason = data\.audit\.countsNotCheckedReason/);
+    assert.match(src, /const \{ notCheckedReason: reason \} = data\.adminAuth;[\s\S]*reason \? \(\s*<NotRead cols=\{2\}>Not checked — \{reason\}<\/NotRead>/);
+    assert.match(src, /reason \? <NotRead cols=\{2\}>Not checked — \{reason\}<\/NotRead>/);
+    assert.match(page, /data\?\.notCheckedReason &&/);
+    // Broken is the found square, intact is the blue circle, never one mark for both.
+    assert.match(src, /chainOk === false\) \{\s*line = <StatusLabel kind="blocker">/);
+    assert.match(src, /chainOk === true\) line = <StatusLabel kind="pass">/);
+  });
+
+  it('the controls table: manual is a neutral ring, never amber; only a to-do control is a finding', () => {
+    // Replaces the amber MANUAL badge (bg-amber-100 text-amber-800): manual is not a finding.
+    const src = read(app('admin/compliance/ComplianceParts.tsx'));
+    assert.match(src, /manual: \{ mark: "notrun", word: "Manual" \}/);
+    assert.match(src, /open: \{ mark: "blocker", word: "Open item" \}/);
+    assert.match(src, /in_place: \{ mark: "pass", word: "In place" \}/);
+    const code = src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+    assert.doesNotMatch(code, /amber|bg-red|text-red|bg-purple|bg-indigo|bg-blue-/);
+    // Control: the retired shape would have been caught
+    assert.match('<span className="bg-amber-100 text-amber-800">', /amber/);
   });
 });
 

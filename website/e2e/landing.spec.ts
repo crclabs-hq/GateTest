@@ -48,13 +48,23 @@ test.describe("Landing Page", () => {
     await expect(page.locator(scan.href.startsWith("#") ? scan.href : `main a[href="${scan.href}"]`).first()).toBeAttached();
   });
 
-  test("pricing section renders the one-time tiers from the tier table", async ({ page }) => {
-    const pricing = page.locator("#pricing");
-    await pricing.scrollIntoViewIfNeeded();
-    await expect(pricing).toBeVisible();
-    for (const tier of [TIERS.quick, TIERS.full]) {
-      await expect(pricing.getByText(tier.name, { exact: true }).first()).toBeVisible();
-      await expect(pricing.getByText(`$${tier.priceInCents / 100}`, { exact: true }).first()).toBeVisible();
+  // 2026-11-17 (glossy home page): this test asserted the pricing section and
+  // the Quick and Full prices while the e2e server runs with sales paused (the
+  // fail-closed default). That is the defect the sales pause exists to stop: a
+  // paused production must show nothing paid. The page's pricing strip now sits
+  // inside PaidOnly, so while paused it is absent. The open state is pinned
+  // where it can be: tests/home-page-data.test.js (the strip is wrapped in
+  // PaidOnly and takes every name and price from TIERS) and
+  // tests/sales-pause.test.js; a server started with GATETEST_SALES_PAUSED=0
+  // renders every tier from the table (screenshot in the PR).
+  test("while sales are paused the page offers nothing paid: no pricing section, no tier name, no dollar amount", async ({ page }) => {
+    // Control first: the page rendered, so an empty page cannot pass.
+    await expect(page.getByLabel("Repository or website URL")).toBeVisible();
+    await expect(page.locator("#pricing")).toHaveCount(0);
+    const text = await page.locator("main").innerText();
+    expect(text, "no price while sales are paused").not.toMatch(/\$\s?\d/);
+    for (const tier of [TIERS.quick, TIERS.full, TIERS.scan_fix, TIERS.nuclear]) {
+      expect(text, `${tier.name} is not offered while sales are paused`).not.toContain(tier.name);
     }
   });
 

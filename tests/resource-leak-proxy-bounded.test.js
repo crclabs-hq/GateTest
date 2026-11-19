@@ -239,17 +239,35 @@ describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
   const cpu = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
   const timed = (src) => { const t = cpu(); const r = scanProxyStream(src, 'src/a.ts'); return { ms: cpu() - t, r }; };
   const all = { ...REVIEW_AB, ...REVIEW_C };
+  // A raw CPU budget on a contended host measures the host (SMT siblings, frequency scaling, cache contention
+  // inflate CPU time 2-4x), so the 1 MB budget is calibrated: sixteen plain linear regex passes over 1 MB, timed in this
+  // process just before the measurement (best of 3), says how fast this host is right now. The budget is
+  // max(2000 ms, CALIBRATION_K x that). Idle, the slowest shape (ifElseChain) costs about 11x the reference (15 runs, max 11.4),
+  // K = 40 leaves ~3.5x margin, and a shape that goes quadratic costs hundreds of times more, so it still fails.
+  const CALIBRATION_K = 40;
+  const refText = 'abc def(ghi) {jkl};\n'.repeat(Math.ceil((1 << 20) / 20));
+  const reference = () => {
+    const once = () => { const t = cpu(); for (let k = 0; k < 16; k++) { const re = /[a-z]+\(/g; while (re.exec(refText)) { /* linear scan */ } } return cpu() - t; };
+    return Math.max(1, Math.min(once(), once(), once()));
+  };
   for (const [shape, mk] of Object.entries(all)) {
-    it(`${shape}: under 2 s of CPU at 1 MB, and linear when judged`, () => {
+    it(`${shape}: bounded CPU at 1 MB (calibrated), and linear when judged`, () => {
       const unit = Math.max(1, mk(2).length - mk(1).length);
       const n = Math.max(8, Math.round((1 << 20) / unit));
-      const big = timed(mk(n));
-      assert.ok(big.ms < 2000, `${shape}: ${Math.round(big.ms)} ms of CPU at ${n} (${mk(n).length} bytes)`);
+      const src = mk(n);
+      const ref = reference();
+      const big = timed(src);
+      const budget = Math.max(2000, CALIBRATION_K * ref);
+      assert.ok(big.ms < budget, `${shape}: ${Math.round(big.ms)} ms of CPU at ${n} (${src.length} bytes), budget ${Math.round(budget)} ms (reference ${ref.toFixed(1)} ms)`);
       if (big.r.notChecked) return;
       const small = mk(Math.max(1, Math.round(n / 8)));
       const best = Math.min(...[0, 1, 2].map(() => timed(small).ms));
       // A backstop beside the growth tests: 8x the input may cost at most 8^1.5 (22.6x) the time, with 5 ms of clock grain.
-      assert.ok(big.ms < 22.6 * best + 5, `${shape}: judged at 1 MB but ${Math.round(big.ms)} ms vs ${best.toFixed(1)} ms at 1/8`);
+      // Both sides are best of 3: comparing ONE large sample against the best of three small ones let a single GC pause
+      // or a preempted slice on a loaded runner fail linear code (CI run 2130: manyFetches 474 ms vs 20.6 ms). A real
+      // super-linear rule loses on every sample, so the minimum still fails it. The large side re-runs only when needed.
+      const bigBest = big.ms < 22.6 * best + 5 ? big.ms : Math.min(big.ms, timed(src).ms, timed(src).ms);
+      assert.ok(bigBest < 22.6 * best + 5, `${shape}: judged at 1 MB but ${Math.round(bigBest)} ms (best of 3) vs ${best.toFixed(1)} ms at 1/8`);
     });
   }
 });

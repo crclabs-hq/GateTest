@@ -20,6 +20,8 @@
 'use strict';
 
 const fs = require('fs');
+const path = require('path');
+const { resolveImport } = require('./import-graph');
 const { repoRelative } = require('./repo-path');
 
 const VERBS = 'get|post|put|patch|delete|all|head|options';
@@ -70,7 +72,7 @@ function exportedNames(code) {
   const dflt = new RegExp(`export\\s+default\\s+(${ID})\\b`, 'g');
   while ((m = dflt.exec(code)) !== null) out.add(m[1]);
   const lists = /(?:export\s*\{([^}]*)\}|(?:module\.)?exports\s*=\s*\{([^}]*)\})/g;
-  while ((m = lists.exec(code)) !== null) take(m[1] || m[2]);
+  while ((m = lists.exec(code)) !== null) take(m[1] || m[2] || '');
   const decl = new RegExp(`export\\s+(?:const|let|var)\\s+(${ID})\\b`, 'g');
   while ((m = decl.exec(code)) !== null) out.add(m[1]);
   return out;
@@ -224,6 +226,174 @@ function expandRoutes(routes, mounts) {
   return [...expanded];
 }
 
+// ─── cross-file mount resolution ──────────────────────────────────────────
+// A router file declares `router.get('/')`; the URL a client sees is the mount
+// prefix plus that path, and the prefix lives in ANOTHER file:
+//   Hono `app.route('/v1/x', router)`, Express `app.use('/v1/x', router)`,
+//   Fastify `app.register(plugin, { prefix })`, plus `.basePath()`.
+// Imports are followed with the import graph's `resolveImport` (relative
+// specifiers) and through re-exports (`export { default as r } from`,
+// `export * from`). The CALLER decides which files count (test files must not).
+const MOUNT_CALL = new RegExp(`\\.\\s*(?:route|use)\\s*\\(\\s*([^,()]+?)\\s*,\\s*(?:(${ID})\\s*[,)]|require\\(\\s*['"](\\.[^'"]+)['"]\\s*\\))`, 'g');
+const REGISTER_CALL = new RegExp(`\\.\\s*register\\s*\\(\\s*(?:(${ID})|require\\(\\s*['"](\\.[^'"]+)['"]\\s*\\))\\s*(?:,\\s*\\{([^}]*)\\})?`, 'g');
+const BASEPATH_CALL = /\.\s*basePath\s*\(\s*([^()]*?)\s*\)/g;
+const STRING_LITERAL = /^\s*(['"`])([^'"`$]*)\1\s*$/;
+
+const cleanPrefix = (prefix) => { const p = prefix.replace(/\/+$/, ''); return p && !p.startsWith('/') ? `/${p}` : p; };
+function joinUrl(prefix, route) { return (cleanPrefix(prefix) + (route === '/' ? '' : route)) || '/'; }
+
+// A prefix expression as a string: a literal, or a same-file `const NAME = 'literal'`; null = dynamic.
+function literalOf(expr, consts) {
+  const m = STRING_LITERAL.exec(expr);
+  if (m) return m[2];
+  return consts.has(expr.trim()) ? consts.get(expr.trim()) : null;
+}
+
+function clauseBindings(clause, plain) {
+  const out = []; // [local, importedName]
+  const braces = /\{([^}]*)\}/.exec(clause);
+  if (braces) {
+    for (const part of braces[1].split(',')) {
+      const [src, loc] = part.trim().split(/\s+as\s+|\s*:\s*/);
+      if (src) out.push([loc || src, src]);
+    }
+  }
+  const rest = clause.replace(/\{[^}]*\}/, '');
+  const ns = new RegExp(`\\*\\s*as\\s+(${ID})`).exec(rest);
+  const dflt = new RegExp(`^\\s*(${ID})\\s*,?\\s*$`).exec(rest);
+  if (ns) out.push([ns[1], '*']);
+  else if (dflt) out.push([dflt[1], plain]);
+  return out;
+}
+
+function importBindings(code, dir, fileSet) {
+  const map = new Map(); // local -> { file, name }
+  const add = (clause, spec, plain) => {
+    const file = resolveImport(dir, spec, fileSet);
+    if (file) for (const [local, name] of clauseBindings(clause, plain)) map.set(local, { file, name });
+  };
+  for (const m of code.matchAll(/\bimport\s+([^'"]+?)\s+from\s+['"](\.[^'"]+)['"]/g)) add(m[1], m[2], 'default');
+  for (const m of code.matchAll(/\b(?:const|let|var)\s+([^=;]+?)\s*=\s*require\(\s*['"](\.[^'"]+)['"]\s*\)(?:\s*\.\s*(\w+))?/g)) {
+    add(m[3] ? `{ ${m[3]} as ${m[1].trim()} }` : m[1], m[2], '*');
+  }
+  return map;
+}
+
+// file -> { named: Map exportedName -> { file, name }, stars: [file] }
+function reexportsIn(code, dir, fileSet) {
+  const out = { named: new Map(), stars: [] };
+  for (const m of code.matchAll(/\bexport\s*\{([^}]*)\}\s*from\s*['"](\.[^'"]+)['"]/g)) {
+    const file = resolveImport(dir, m[2], fileSet);
+    if (!file) continue;
+    for (const part of m[1].split(',')) {
+      const [src, exp] = part.trim().split(/\s+as\s+/);
+      if (src) out.named.set(exp || src, { file, name: src });
+    }
+  }
+  for (const m of code.matchAll(/\bexport\s*\*\s*from\s*['"](\.[^'"]+)['"]/g)) {
+    const file = resolveImport(dir, m[1], fileSet);
+    if (file) out.stars.push(file);
+  }
+  for (const m of code.matchAll(/\bmodule\.exports\s*=\s*require\(\s*['"](\.[^'"]+)['"]\s*\)/g)) {
+    const file = resolveImport(dir, m[1], fileSet);
+    if (file) { out.named.set('*', { file, name: '*' }); out.named.set('default', { file, name: '*' }); }
+  }
+  return out;
+}
+
+function followReexports(file, name, reexports, depth = 0) {
+  const r = reexports.get(file);
+  if (!r || depth > 6) return [file];
+  const hit = r.named.get(name);
+  if (hit) return followReexports(hit.file, hit.name, reexports, depth + 1);
+  if (r.stars.length > 0 && name !== 'default') return r.stars.flatMap((s) => followReexports(s, name, reexports, depth + 1));
+  return [file];
+}
+
+function constStrings(code) {
+  const map = new Map();
+  for (const m of code.matchAll(new RegExp(`\\b(?:const|let|var)\\s+(${ID})\\s*=\\s*(['"\`])([^'"\`$\\n]*)\\2\\s*[;\\n]`, 'g'))) map.set(m[1], m[3]);
+  return map;
+}
+
+function mountEdges(file, code, fileSet, reexports) {
+  const dir = path.dirname(file);
+  const imports = importBindings(code, dir, fileSet);
+  const consts = constStrings(code);
+  const edges = []; // { target, prefix } (prefix null = dynamic)
+  const targetsOf = (ident, spec) => {
+    if (spec) { const f = resolveImport(dir, spec, fileSet); return f ? followReexports(f, '*', reexports) : []; }
+    const b = imports.get(ident);
+    return b ? followReexports(b.file, b.name, reexports) : [];
+  };
+  const push = (targets, prefix) => { for (const t of targets) if (t !== file) edges.push({ target: t, prefix }); };
+  for (const m of code.matchAll(MOUNT_CALL)) push(targetsOf(m[2], m[3]), literalOf(m[1], consts));
+  for (const m of code.matchAll(REGISTER_CALL)) {
+    const opt = /\bprefix\s*:\s*([^,}]+)/.exec(m[3] || '');
+    push(targetsOf(m[1], m[2]), opt ? literalOf(opt[1], consts) : '');
+  }
+  return edges;
+}
+
+function basePathOf(code, consts) {
+  let base = '';
+  for (const m of code.matchAll(BASEPATH_CALL)) {
+    const lit = literalOf(m[1], consts);
+    if (lit === null) return null;
+    base += cleanPrefix(lit);
+  }
+  return base;
+}
+
+/**
+ * `analyseMounts(files, readFile)` -> `{ forFile(absPath) }`, `forFile` giving
+ * `{ mounted, prefixes, unresolved }`: `mounted:false` = nothing mounts the file
+ * (keep the raw path); `prefixes` = every URL prefix that IS known; `unresolved`
+ * = some mount (or an ancestor's) has a dynamic prefix, so more URLs exist that
+ * cannot be known.
+ */
+function analyseMounts(files, readFile) {
+  const fileSet = new Set(files);
+  const codes = new Map(files.map((f) => [f, stripComments(readFile(f) || '')]));
+  const reexports = new Map();
+  for (const [f, code] of codes) reexports.set(f, reexportsIn(code, path.dirname(f), fileSet));
+  const incoming = new Map(); // target -> [{ from, prefix }]
+  const base = new Map();
+  for (const [f, code] of codes) {
+    base.set(f, basePathOf(code, constStrings(code)));
+    for (const e of mountEdges(f, code, fileSet, reexports)) {
+      if (!incoming.has(e.target)) incoming.set(e.target, []);
+      incoming.get(e.target).push({ from: f, prefix: e.prefix });
+    }
+  }
+  const memo = new Map();
+  const resolve = (f, seen) => {
+    if (memo.has(f)) return memo.get(f);
+    const parents = incoming.get(f);
+    if (!parents || seen.has(f)) return { mounted: false, prefixes: [''], unresolved: false };
+    seen.add(f);
+    const out = { mounted: true, prefixes: [], unresolved: false };
+    for (const { from, prefix } of parents) {
+      const up = resolve(from, seen);
+      const own = base.get(from);
+      if (up.unresolved) out.unresolved = true;
+      if (prefix === null || own === null) { out.unresolved = true; continue; }
+      for (const q of up.prefixes) out.prefixes.push(cleanPrefix(q) + cleanPrefix(own || '') + cleanPrefix(prefix));
+    }
+    seen.delete(f);
+    memo.set(f, out);
+    return out;
+  };
+  return {
+    forFile(f) {
+      const r = resolve(f, new Set());
+      const own = base.get(f);
+      if (own === null) return { mounted: true, prefixes: [], unresolved: true };
+      return { mounted: r.mounted || own !== '', unresolved: r.unresolved, prefixes: [...new Set(r.prefixes)].map((p) => p + cleanPrefix(own || '')) };
+    },
+  };
+}
+
 /**
  * `complete` | `incomplete` | `unchecked`, with the reason in words. Only a
  * `complete` registry may turn "no route matches" into an error.
@@ -303,4 +473,4 @@ function pathMatches(urlPath, route) {
   return VARIANTS.get(route).some((v) => segmentsMatch(u, v));
 }
 
-module.exports = { discoverRoutes, expandRoutes, assessRegistry, pathMatches, fileSystemRoute };
+module.exports = { discoverRoutes, expandRoutes, assessRegistry, pathMatches, fileSystemRoute, analyseMounts, joinUrl };
