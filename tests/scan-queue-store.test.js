@@ -50,6 +50,7 @@ const {
   DEFAULT_HOST,
   MAX_ATTEMPTS,
   MERGE_GATE_REASON,
+  REREQUEST_REASON,
   PRIORITY_STARVE_MINUTES,
   STUCK_RUNNING_MINUTES,
   STUCK_MARGIN_MINUTES,
@@ -423,7 +424,7 @@ describe('claimNextJob', () => {
     await claimNextJob(sql);
     const call = sql.calls[0];
     assert.match(call.text, /AND attempts < cfg\.max_attempts/);
-    assert.deepStrictEqual(call.values, [2, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, PRIORITY_STARVE_MINUTES]);
+    assert.deepStrictEqual(call.values, [2, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES]);
   });
 
   it('returns null when the queue is empty', async () => {
@@ -457,7 +458,7 @@ describe('claimNextJob — one statement claims a job AND a free slot (GT-3.13)'
   it('binds the cap, the slot staleness threshold, MAX_ATTEMPTS and the merge-gate priority once, in cfg', async () => {
     const sql = makeFakeSql([[]]);
     await claimNextJob(sql, { concurrency: 7 });
-    assert.deepStrictEqual(sql.calls[0].values, [7, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, PRIORITY_STARVE_MINUTES]);
+    assert.deepStrictEqual(sql.calls[0].values, [7, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES]);
     const sql2 = makeFakeSql([[]]);
     await claimNextJob(sql2, { env: { GATETEST_SCAN_CONCURRENCY: '3' } });
     assert.strictEqual(sql2.calls[0].values[0], 3, 'the env var is the cap');
