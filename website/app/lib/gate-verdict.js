@@ -872,7 +872,9 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   const state = enforced && wouldFail ? 'failure' : 'success';
 
   const blockers = wouldFail ? blockingFindingsOf(scanResult, counts) : [];
-  const named = blockers.length > 0 ? `: ${blockerBrief(blockers[0])}${blockers.length > 1 ? ` +${blockers.length - 1} more` : ''}` : '';
+  const blockedModules = wouldFail && blockers.length === 0 ? failedModuleNames(scanResult) : [];
+  const blockerHeadline = wouldFail ? headlineOf(blockers, blockedModules) : '';
+  const named = blockerHeadline ? `: ${blockerHeadline}` : '';
   let reason;
   if (counts.source === 'none') reason = 'no findings';
   else if (!wouldFail && counts.blocking > 0) reason = `${counts.blocking} blocking finding(s), all pre-existing — not enforced on this change`;
@@ -893,7 +895,26 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   const diffScope = diffScopeOf(scanResult);
   if (diffScope) reason += ` · ${diffScope.sentence}`;
 
-  return { ...base, ...counts, blockers, state, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, reason };
+  return { ...base, ...counts, blockers, blockedModules, blockerHeadline, state, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, reason };
+}
+
+/**
+ * The one short naming of what made a verdict red, used by every status line
+ * (GitHub commit status, Merjax status, the gate_runs summary). Never empty
+ * for a failing verdict (KI 147: "1 blocking finding" naming nothing made
+ * authors ask a human): the first blocker (`rule file:line`, +N more); with no
+ * finding list, the module(s) that failed; with neither, says it is not named.
+ */
+function headlineOf(blockers, blockedModules) {
+  if (blockers.length > 0) return `${blockerBrief(blockers[0])}${blockers.length > 1 ? ` +${blockers.length - 1} more` : ''}`;
+  if (blockedModules.length > 0) return `module ${blockedModules[0]}${blockedModules.length > 1 ? ` +${blockedModules.length - 1} more` : ''} (no finding list; see the full report)`;
+  return 'not named (no finding list; see the full report)';
+}
+
+/** Names of the modules a scan reported as failed, for a red verdict that has no finding list. */
+function failedModuleNames(scanResult) {
+  const modules = scanResult && Array.isArray(scanResult.modules) ? scanResult.modules : [];
+  return modules.filter((m) => m && m.status === 'failed' && typeof m.name === 'string' && m.name).map((m) => m.name);
 }
 
 /** The one rendering of a blocker's location and name: `rule file:line`. */
