@@ -352,7 +352,7 @@ async function postGluecronPayload(payload, opts = {}) {
       return { sent: false, reason: "non-ok", status: res.status === 599 ? 0 : res.status, attempts };
     }
     // Success was only ever inferred from silence; one line per delivered verdict (never the URL, headers, secret or body).
-    console.log(`[gluecron-callback] delivered ${who} status=${res.status} ms=${Date.now() - startedAt}`);
+    console.warn(`[gluecron-callback] delivered ${who} status=${res.status} ms=${Date.now() - startedAt}`);
     return { sent: true, status: res.status, attempts };
   } catch (err) {
     console.error(`[gluecron-callback] POST failed: ${who} attempts=${attempts} error=${err && err.name ? err.name : "Error"}`);
