@@ -263,3 +263,58 @@ describe('authBypass: exact-shape proof (second review regressions)', () => {
     assert.equal((await fire(l, R)).length, 0);
   });
 });
+
+// Third review: the helper side is a syntactic whitelist too. A helper proves a
+// gate only by (b) `const s = [await] <recognised auth call>(..)` then
+// `if (<negation of s>) <refuse>`, (c) `if (!req.headers.get('authorization' |
+// 'cookie' | 'x-api-key')) <refuse>` (or that read bound first), or delegation.
+describe('authBypass: helper whitelist (third review regressions)', () => {
+  const NS = 'import { getSession, decodeToken } from "@/auth";\n';
+  const helper = (body) => `${NS}export async function vetCaller(req: Request) {\n  ${body}\n}`;
+  const R = ['const r = await vetCaller(req);', 'if (r instanceof Response) return r;', 'await db.insert(id);'];
+  const T = ['await vetCaller(req);', 'await db.insert(id);'];
+  const cases = [
+    ['n2 a cookie read compared to a literal', 'if (cookies().get("x") === "never") return new Response(null, { status: 403 }); return null;', R],
+    ['n3 authorization === undefined && false', 'if (req.headers.get("authorization") === undefined && false) throw new Error("x"); return null;', T],
+    ['n16 authorization && false', 'if (req.headers.get("authorization") && false) throw new Error("x"); return null;', T],
+    ['n19 !s && false', 'const s = await getSession(); if (!s && false) throw new Error("x"); return null;', T],
+    ['n5 throw when a session exists', 'const s = await getSession(); if (s) throw new Error("x"); return null;', T],
+    ['n5b 403 when a session exists', 'const s = await getSession(); if (s) return new Response(null, { status: 403 }); return null;', R],
+    ['n21 s && s.admin', 'const s = await getSession(); if (s && s.admin) throw new Error("x"); return null;', T],
+    ['n23 a call and an unrelated operand', 'if (getSession().x === 5 && req.method === "NONE") throw new Error("x"); return null;', T],
+    ['n7 decodeToken only parses', 'const t = decodeToken(req.headers.get("x")); if (!t) throw new Error("x"); return null;', T],
+    ['n7b decodeToken of anything', 'const t = decodeToken(foo); if (!t) throw new Error("x"); return null;', T],
+  ];
+  for (const [name, body, lines] of cases) {
+    it(`FIRES ${name}`, async () => {
+      assert.equal((await fire(helper(body), lines)).length, 1);
+    });
+  }
+  it('FIRES n12b: the handler parameter is named like the gate', async () => {
+    const f = unprotected(await findings({
+      'tsconfig.json': TSCONFIG, 'src/lib/vet.ts': VET_REFUSES,
+      [ROUTE]: [VET_IMPORT, 'export async function POST(req: Request, vetCaller: any) {', '  const r = await vetCaller(req);', '  if (r instanceof Response) return r;', '  await db.insert(1);', '  return Response.json({});', '}'].join('\n'),
+    }));
+    assert.equal(f.length, 1, dump(f));
+  });
+  it('FIRES n12: a local binding named like the gate', async () => {
+    const f = unprotected(await findings({
+      'tsconfig.json': TSCONFIG, 'src/lib/vet.ts': VET_REFUSES,
+      [ROUTE]: [VET_IMPORT, 'export async function POST(req: Request) {', '  const vetCaller = async (q: any) => null;', '  const r = await vetCaller(req);', '  if (r instanceof Response) return r;', '  await db.insert(1);', '  return Response.json({});', '}'].join('\n'),
+    }));
+    assert.equal(f.length, 1, dump(f));
+  });
+  it('QUIET controls: each whitelisted helper shape', async () => {
+    const ok = [
+      'const s = await getSession(); if (!s) throw new Error("401"); return null;',
+      'const s = await getSession(); if (!s || !s.user) { return new Response(null, { status: 401 }); } return null;',
+      'const s = await getServerSession(); if (s == null) return unauthorized(); return null;',
+      'if (!req.headers.get("authorization")) return new Response(null, { status: 401 }); return null;',
+      'const h = req.headers.get("cookie"); if (!h) throw new Response(null, { status: 401 }); return null;',
+      'const s = await requireOwner(req); if (!s?.id) return new Response(null, { status: 403 }); return null;',
+    ];
+    for (const body of ok) {
+      assert.equal((await fire(helper(body), R)).length, 0, body);
+    }
+  });
+});
