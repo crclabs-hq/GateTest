@@ -12,12 +12,12 @@ const SQL = () => [];
 const EVENT = '123e4567-e89b-12d3-a456-426614174000';
 const base = { id: 1, repository: 'ccantynz/gatetest', sha: 'a'.repeat(40), ref: 'main', host: 'gluecron', pull_request_number: null, attempts: 1 };
 
-async function tick(job) {
+async function tick(job, dead = []) {
   const done = [];
   const sent = [];
   const warns = [];
   const queueStore = {
-    reclaimStuck: async () => ({ requeued: 0, deadLettered: [] }),
+    reclaimStuck: async () => ({ requeued: 0, deadLettered: dead }),
     claimNextJob: async () => job,
     markDone: async (id, result) => { done.push({ id, result }); return { updated: true, stale: false }; },
     markFailed: async () => ({ updated: true }),
@@ -52,6 +52,22 @@ describe('estate sweep sends no host callback', () => {
     assert.strictEqual(r.sent.length, 1);
     assert.strictEqual(r.sent[0].eventId, EVENT);
     assert.strictEqual(r.warns.length, 0);
+  });
+
+  it('regression: dead-lettered sweep row and claimed host job share repo+sha; host callback goes out once', async () => {
+    const sweepRow = { ...base, id: 9, event_id: 'estate-sweep:gluecron:ccantynz/gatetest:2026-11-19', triggered_by: 'estate-sweep', metadata: { estateSweep: true }, last_error: 'worker lost' };
+    const r = await tick({ ...base, event_id: EVENT, triggered_by: 'push', metadata: { eventId: EVENT } }, [sweepRow]);
+    assert.strictEqual(r.sent.length, 1);
+    assert.strictEqual(r.sent[0].eventId, EVENT);
+    assert.strictEqual(r.warns.length, 1);
+  });
+
+  it('control: dead-lettered host row still gets its callback; claimed sweep job on same repo+sha is skipped', async () => {
+    const hostRow = { ...base, id: 8, event_id: EVENT, triggered_by: 'push', metadata: { eventId: EVENT }, last_error: 'worker lost' };
+    const r = await tick({ ...base, event_id: 'estate-sweep:x', triggered_by: 'estate-sweep', metadata: { estateSweep: true } }, [hostRow]);
+    assert.strictEqual(r.sent.length, 1);
+    assert.strictEqual(r.sent[0].eventId, EVENT);
+    assert.strictEqual(r.warns.length, 1);
   });
 
   it('isEstateSweepJob reads triggered_by or metadata (object or JSON string)', () => {

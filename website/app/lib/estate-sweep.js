@@ -119,39 +119,58 @@ const jobKey = (host, repository, sha) => `${host || 'gluecron'}|${repository}|$
 /**
  * Wrap the worker's queue store and callback sender so a sweep job's verdict stays in our own
  * scan_queue and is never posted to the git host (which did not request the scan and answers
- * 403 where GateTest is off). Jobs are noted when claimed or dead-lettered by reclaim; the
- * callback for a noted job is skipped with one warn line. Every other job is untouched.
+ * 403 where GateTest is off). The decision is per job, never per repo+sha: the sender is told
+ * which job it is serving by the order the worker runs them in. Dead-lettered rows are notified
+ * in order straight after reclaimStuck (a row advances only when its send did not throw, since
+ * the worker retries a throwing send for the same row); the claimed job is served next, alone.
+ * State lives in this call's closure only. Every non-sweep job is sent exactly as before.
  */
 function guardSweepCallbacks({ queueStore, sendCallback, warn = console.warn }) {
-  const sweep = new Set();
-  const note = (job) => {
-    if (isEstateSweepJob(job)) sweep.add(jobKey(job.host, job.repository, job.sha));
-    return job;
+  const st = { phase: 'idle', rows: [], idx: 0, job: null };
+  const skip = (args) => {
+    warn(`[scan-worker] host callback not sent: estate sweep (the host did not request this scan) repo=${args.repository} sha=${String(args.sha).slice(0, 9)}`);
+    return { delivery: 'not_configured', status: 0 };
   };
+  const claimed = (job) => { st.phase = job ? 'job' : 'idle'; st.job = job || null; st.rows = []; };
   const guarded = {
     ...queueStore,
     claimNextJob: async (...a) => {
-      const out = await queueStore.claimNextJob(...a);
-      note(out);
-      return out;
+      const job = await queueStore.claimNextJob(...a);
+      claimed(job);
+      return job;
     },
     reclaimStuck: async (...a) => {
       const out = await queueStore.reclaimStuck(...a);
-      if (out && Array.isArray(out.deadLettered)) out.deadLettered.forEach(note);
+      st.phase = 'dead';
+      st.idx = 0;
+      st.job = null;
+      st.rows = out && Array.isArray(out.deadLettered) ? out.deadLettered : [];
       return out;
     },
   };
   if (typeof queueStore.claimNextJobOutcome === 'function') {
     guarded.claimNextJobOutcome = async (...a) => {
       const out = await queueStore.claimNextJobOutcome(...a);
-      note(out && out.job);
+      claimed(out && out.job);
       return out;
     };
   }
+  const keyOf = (r) => jobKey(r.host, r.repository, r.sha);
   const send = async (args) => {
-    if (sweep.has(jobKey(args.host, args.repository, args.sha))) {
-      warn(`[scan-worker] host callback not sent: estate sweep (the host did not request this scan) repo=${args.repository} sha=${String(args.sha).slice(0, 9)}`);
-      return { delivery: 'not_configured', status: 0 };
+    const key = jobKey(args.host, args.repository, args.sha);
+    if (st.phase === 'job' && st.job && keyOf(st.job) === key) {
+      return isEstateSweepJob(st.job) ? skip(args) : sendCallback(args);
+    }
+    if (st.phase === 'dead') {
+      let at = st.idx;
+      while (at < st.rows.length && keyOf(st.rows[at]) !== key) at += 1;
+      if (at < st.rows.length) {
+        st.idx = at;
+        if (isEstateSweepJob(st.rows[at])) { st.idx += 1; return skip(args); }
+        const out = await sendCallback(args);
+        st.idx += 1;
+        return out;
+      }
     }
     return sendCallback(args);
   };
