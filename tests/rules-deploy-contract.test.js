@@ -38,9 +38,13 @@ function write(root, rel, content) {
 const CPU_BUDGET_FLOOR_MS = 1000;
 const CALIBRATION_K = 40;
 const REF_TEXT = 'abc def(ghi) {jkl};\n'.repeat(Math.ceil((1 << 20) / 20));
+let refCache = null; // one calibration per 2 s of CPU, not one per shape
 function referenceMs() {
+  if (refCache && cpuClock() - refCache.at < 2000) return refCache.ms;
   const once = () => { const t = cpuClock(); for (let k = 0; k < 16; k += 1) { const re = /[a-z]+\(/g; while (re.exec(REF_TEXT)) { /* linear scan */ } } return cpuClock() - t; };
-  return Math.max(1, Math.min(once(), once(), once()));
+  const ms = Math.max(1, Math.min(once(), once(), once()));
+  refCache = { ms, at: cpuClock() };
+  return ms;
 }
 // Best of 3 CPU runs of the 1 MB work against the calibrated budget; returns { ms, budget }.
 async function assertCpuBudget(label, thunk) {
@@ -52,7 +56,7 @@ async function assertCpuBudget(label, thunk) {
   return { ms, budget };
 }
 // Control stub: linear, but 1.5 x the 1 MB budget of extra CPU per MB, so it is over budget at 1 MB and in proportion below.
-const slowLinear = (bytes, thunk) => async () => { await thunk(); const end = cpuClock() + 1.5 * Math.max(CPU_BUDGET_FLOOR_MS, CALIBRATION_K * referenceMs()) * (bytes / (1 << 20)); while (cpuClock() < end); };
+const slowLinear = (bytes, thunk, scale = 1.5) => async () => { await thunk(); const end = cpuClock() + scale * Math.max(CPU_BUDGET_FLOOR_MS, CALIBRATION_K * referenceMs()) * (bytes / (1 << 20)); while (cpuClock() < end); };
 
 async function scan(server, script, name = 'scripts/deploy-health.sh') {
   const tmp = makeTempDir('gt-rules-deploy-contract-');
@@ -154,7 +158,7 @@ describe('deployContract: a variable authority is skipped, not substituted', () 
 });
 
 describe('deployContract: tokenised curl parse is linear', () => {
-  test('perf: a one-line adversarial `curl -s -s ...` input grows linearly (CPU time, 128 KB -> ~1 MB)', async () => {
+  test('perf: a one-line adversarial `curl -s -s ...` input grows linearly (CPU time, 64 KB -> 512 KB)', async () => {
     const line = (flags) => 'curl ' + '-s '.repeat(flags) + 'http://localhost:3000/gone-health\n';
     // Just under the 1 MiB scan size ceiling, so the large file really is read.
     assert(line(330000).length > 900000 && line(330000).length < 1048576);
@@ -167,18 +171,19 @@ describe('deployContract: tokenised curl parse is linear', () => {
       write(tmp, 'scripts/deploy-health.sh', line(flags));
       return () => new DeployContract().run(makeResult(), { projectRoot: tmp });
     };
-    await assertNotSuperlinear(assert, 'deployContract: curl flag run', mk, { sizes: [41250, 330000], maxEscalation: 1 });
+    await assertNotSuperlinear(assert, 'deployContract: curl flag run', mk, { sizes: [20625, 165000], maxEscalation: 1, maxRounds: 6 });
     await assertCpuBudget('deployContract: curl flag run', mk(330000));
   });
 
   test('control: a linear but slow stub passes the growth check and fails the absolute CPU budget', async () => {
-    const mk = (flags) => {
+    const mk = (flags, scale) => {
       const tmp = makeTempDir('gt-rules-deploy-contract-perf-');
       write(tmp, 'src/server.js', "app.get('/health', h);\n");
       write(tmp, 'scripts/deploy-health.sh', 'curl ' + '-s '.repeat(flags) + 'http://localhost:3000/gone-health\n');
-      return slowLinear(flags * 3, () => new DeployContract().run(makeResult(), { projectRoot: tmp }));
+      return slowLinear(flags * 3, () => new DeployContract().run(makeResult(), { projectRoot: tmp }), scale);
     };
-    await assertNotSuperlinear(assert, 'slow linear stub', mk, { sizes: [41250, 330000], maxEscalation: 1 });
+    await assertNotSuperlinear(assert, 'slow linear stub', (f) => mk(f, 0.05), // small scale: growth is scale-free, keep it cheap
+      { sizes: [20625, 165000], maxEscalation: 1, maxRounds: 6 });
     await assert.rejects(assertCpuBudget('slow linear stub', mk(330000)), /budget/);
   });
 

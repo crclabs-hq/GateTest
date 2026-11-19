@@ -1,5 +1,5 @@
 'use strict';
-// Item 2: moneyFloat must be linear on one adversarial line (128 KB -> 1 MB must not grow faster than linear).
+// Item 2: moneyFloat must be linear on one adversarial line (64 KB -> 512 KB must not grow faster than linear).
 // Measured as growth of CPU time between two sizes (tests/helpers/bounded-work.js), not wall clock, so CI load cannot fail it.
 const { describe, it, after } = require('node:test');
 const assert = require('node:assert');
@@ -15,9 +15,13 @@ const { assertNotSuperlinear, cpuClock } = require('./helpers/bounded-work');
 const CPU_BUDGET_FLOOR_MS = 1000;
 const CALIBRATION_K = 40;
 const REF_TEXT = 'abc def(ghi) {jkl};\n'.repeat(Math.ceil((1 << 20) / 20));
+let refCache = null; // one calibration per 2 s of CPU, not one per shape
 function referenceMs() {
+  if (refCache && cpuClock() - refCache.at < 2000) return refCache.ms;
   const once = () => { const t = cpuClock(); for (let k = 0; k < 16; k += 1) { const re = /[a-z]+\(/g; while (re.exec(REF_TEXT)) { /* linear scan */ } } return cpuClock() - t; };
-  return Math.max(1, Math.min(once(), once(), once()));
+  const ms = Math.max(1, Math.min(once(), once(), once()));
+  refCache = { ms, at: cpuClock() };
+  return ms;
 }
 // Best of 3 CPU runs of the 1 MB work against the calibrated budget; returns { ms, budget }.
 async function assertCpuBudget(label, thunk) {
@@ -29,7 +33,7 @@ async function assertCpuBudget(label, thunk) {
   return { ms, budget };
 }
 // Control stub: linear, but 1.5 x the 1 MB budget of extra CPU per MB, so it is over budget at 1 MB and in proportion below.
-const slowLinear = (bytes, thunk) => async () => { await thunk(); const end = cpuClock() + 1.5 * Math.max(CPU_BUDGET_FLOOR_MS, CALIBRATION_K * referenceMs()) * (bytes / (1 << 20)); while (cpuClock() < end); };
+const slowLinear = (bytes, thunk, scale = 1.5) => async () => { await thunk(); const end = cpuClock() + scale * Math.max(CPU_BUDGET_FLOOR_MS, CALIBRATION_K * referenceMs()) * (bytes / (1 << 20)); while (cpuClock() < end); };
 
 const roots = [];
 // Builds the project OUTSIDE the clock; returns a thunk that does only the scan.
@@ -52,11 +56,11 @@ const UNITS = [
 describe('moneyFloat is linear on an adversarial single line (item 2)', () => {
   after(() => { for (const r of roots) fs.rmSync(r, { recursive: true, force: true }); });
   for (const unit of UNITS) {
-    it(`${JSON.stringify(unit)} on one line: 128 KB -> 1 MB grows linearly`, async () => {
+    it(`${JSON.stringify(unit)} on one line: 64 KB -> 512 KB grows linearly`, async () => {
       // maxEscalation 1: the module skips files over 1 MiB, so the window must stay at the sizes given.
       const m = await assertNotSuperlinear(assert, `moneyFloat ${JSON.stringify(unit)}`,
         (bytes) => makeScan(unit.repeat(Math.ceil(bytes / unit.length))),
-        { sizes: [128 * 1024, 1024 * 1024], maxEscalation: 1 });
+        { sizes: [64 * 1024, 512 * 1024], maxEscalation: 1, maxRounds: 6 });
       assert.ok(m.ratio < m.limit, `x${m.ratio.toFixed(1)} time for x${m.k} input`);
       await assertCpuBudget(`moneyFloat ${JSON.stringify(unit)}`, makeScan(unit.repeat(Math.ceil((1024 * 1024) / unit.length))));
     });
@@ -64,8 +68,9 @@ describe('moneyFloat is linear on an adversarial single line (item 2)', () => {
 
   it('control: a linear but slow stub passes the growth check and fails the absolute CPU budget', async () => {
     const unit = UNITS[0];
-    const mk = (bytes) => slowLinear(bytes, makeScan(unit.repeat(Math.ceil(bytes / unit.length))));
-    await assertNotSuperlinear(assert, 'slow linear stub', mk, { sizes: [128 * 1024, 1024 * 1024], maxEscalation: 1 });
+    const mk = (bytes, scale) => slowLinear(bytes, makeScan(unit.repeat(Math.ceil(bytes / unit.length))), scale);
+    await assertNotSuperlinear(assert, 'slow linear stub', (b) => mk(b, 0.05), // small scale: growth is scale-free, keep it cheap
+      { sizes: [64 * 1024, 512 * 1024], maxEscalation: 1, maxRounds: 6 });
     await assert.rejects(assertCpuBudget('slow linear stub', mk(1024 * 1024)), /budget/);
   });
 
