@@ -13,9 +13,15 @@
  *   module:seg:seg     the first segment is the finding's module, the rest is the rule id
  *   seg:seg:seg        the whole line is the rule id as the report printed it
  *   *:seg:seg          the rule id, in any module
- * Either way every segment must match a whole segment of the finding's check name,
- * in order, starting at its first or second segment (the first is often the
- * module's own prefix). So `taint:sink:redirect` never silences `taint:sink:exec`.
+ * Either way every segment must equal a whole segment of the finding's check name,
+ * in order. Where the run may start is bounded, so a short line cannot land in the
+ * middle of an unrelated name:
+ *   - the whole line read as a rule id starts at the name's first segment, or at its
+ *     second only when the first is the finding's own module (`openapi-drift:…`);
+ *   - with a module in front (or `*`) the rest starts at the first or second segment,
+ *     exactly where the one-colon form `module:rule` has always looked.
+ * So `taint:sink:redirect` never silences `taint:sink:exec`, and never a name in
+ * another module that merely contains `sink:redirect` further along.
  */
 
 /** Same folding as ignore-file.js `_normToken`: `hardcoded-url`, `hardcoded_url` and `hardcodedUrl` are one token. */
@@ -56,7 +62,9 @@ function leads(keySegments, want) {
 function segmentedRuleMatches(rule, moduleToken, key) {
   const keySegments = String(key || '').split(':').map(normSegment);
   if (rule.anyModule) return leads(keySegments, rule.segments);
-  if (leads(keySegments, rule.segments)) return true;
+  // The line as the report printed the rule id: from the top of the name, or after the module's own prefix.
+  if (runAt(keySegments, rule.segments, 0)) return true;
+  if (moduleToken !== '' && keySegments[0] === moduleToken && runAt(keySegments, rule.segments, 1)) return true;
   return moduleToken !== '' && rule.segments[0] === moduleToken && leads(keySegments, rule.segments.slice(1));
 }
 
