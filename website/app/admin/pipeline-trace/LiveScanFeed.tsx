@@ -1,7 +1,9 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import { Mark, StatusLabel, type MarkKind } from "../_ui";
 import { reconnectDelayMs } from "./reconnect-backoff";
+import { TracePanel } from "./TracePanel";
 
 interface ScanEvent {
   id: string;
@@ -37,12 +39,27 @@ async function probeStream(): Promise<{ status: number; ok: boolean } | null> {
   }
 }
 
-const STATUS_COLOR: Record<string, string> = {
-  completed: "text-[var(--gt-admin-sky)]",
-  failed: "text-red-400",
-  running: "text-yellow-300",
-  pending: "text-gray-500",
+// A scan's status is a mark and its own word: completed is the passed orb, a
+// failed scan is a finding, a scan still moving is a hollow ring.
+const STATUS_MARK: Record<string, MarkKind> = {
+  completed: "pass",
+  failed: "failed",
+  running: "low",
+  pending: "low",
 };
+
+// The stream's own state, as a mark and a word (shape plus word, never hue
+// alone): live is the orb, a reconnect is a warning, a stopped feed is a
+// finding, a feed still opening has not said anything yet.
+const FEED_MARK: Record<FeedStatus["kind"], MarkKind> = {
+  connecting: "notrun",
+  live: "pass",
+  reconnecting: "medium",
+  disconnected: "failed",
+};
+
+// How close to the bottom still counts as "following the feed".
+const FOLLOW_PX = 48;
 
 function fmtTime(iso: string): string {
   return iso.slice(11, 19);
@@ -55,12 +72,13 @@ function fmtRepo(url: string | null): string {
 
 export function LiveScanFeed() {
   const [events, setEvents] = useState<ScanEvent[]>([]);
-  const [connected, setConnected] = useState(false);
   const [feedStatus, setFeedStatus] = useState<FeedStatus>({ kind: "connecting" });
   // A server-sent `event: error` (e.g. "Database not configured") is shown in
   // the feed, not only logged to the console.
   const [serverError, setServerError] = useState<string | null>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const logRef = useRef<HTMLDivElement>(null);
+  // True while the reader is at the bottom; scrolling up stops the feed pulling them back.
+  const following = useRef(true);
 
   useEffect(() => {
     let es: EventSource | null = null;
@@ -78,7 +96,6 @@ export function LiveScanFeed() {
     const onConnectionLost = async () => {
       es?.close();
       es = null;
-      setConnected(false);
       if (unmounted) return;
       const probe = await probeStream();
       if (unmounted) return;
@@ -102,7 +119,6 @@ export function LiveScanFeed() {
 
       source.onopen = () => {
         failures = 0;
-        setConnected(true);
         setFeedStatus({ kind: "live" });
       };
 
@@ -136,7 +152,6 @@ export function LiveScanFeed() {
       source.addEventListener("close", () => {
         source.close();
         es = null;
-        setConnected(false);
         failures = 0;
         scheduleReconnect(reconnectDelayMs(0), "server closed the stream (55s limit)");
       });
@@ -151,80 +166,78 @@ export function LiveScanFeed() {
     };
   }, []);
 
-  // Auto-scroll to bottom when new events arrive
+  // Follow new events inside the log only, never the page, and only while the
+  // reader is already at the bottom. No smooth scrolling: under
+  // prefers-reduced-motion that would be motion they asked not to get.
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    const el = logRef.current;
+    if (el && following.current) el.scrollTop = el.scrollHeight;
   }, [events]);
 
   const statusLabel =
     feedStatus.kind === "connecting" ? "connecting…"
-    : feedStatus.kind === "live" ? `live · ${events.length} events`
+    : feedStatus.kind === "live" ? "live"
     : feedStatus.kind === "reconnecting" ? `reconnecting in ${feedStatus.inSeconds}s — ${feedStatus.reason}`
     : `disconnected: ${feedStatus.reason}`;
 
-  return (
-    <section className="mt-8 rounded-xl border border-gray-700 bg-gray-900 overflow-hidden">
-      <header className="flex items-center justify-between px-4 py-2.5 border-b border-gray-700 bg-gray-800">
-        <div className="flex items-center gap-2">
-          <span
-            aria-hidden="true"
-            className={`w-2 h-2 rounded-full shrink-0 ${
-              connected ? "bg-[image:var(--gt-admin-orb)] animate-pulse" : "bg-gray-600"
-            }`}
-          />
-          <span className="text-xs font-bold text-gray-200 uppercase tracking-wider">
-            Live Engine Feed
-          </span>
-        </div>
-        <span
-          className={`text-2xs font-mono ${feedStatus.kind === "disconnected" ? "text-red-400" : "text-gray-500"}`}
-        >
-          {statusLabel}
-        </span>
-      </header>
+  const feed = FEED_MARK[feedStatus.kind];
 
+  return (
+    <TracePanel
+      title="Live engine feed"
+      stamp={
+        <span className="gt-feed-stamp">
+          {/* The one live region for the connection: announces a change of state, never each event. */}
+          <span role="status" aria-live="polite" aria-atomic="true">
+            <StatusLabel kind={feed}>{statusLabel}</StatusLabel>
+          </span>
+          <span className="gt-feed-count">{events.length} events</span>
+        </span>
+      }
+    >
       {serverError && (
-        <p role="alert" className="px-4 py-2 text-2xs font-mono text-red-300 bg-red-950/60 border-b border-red-900">
+        <p role="alert" className="gt-admin-callout">
           Server error: {serverError}
         </p>
       )}
 
       <div
+        ref={logRef}
         role="log"
         aria-live="polite"
         aria-label="Live scan execution events"
-        className="h-64 overflow-y-auto font-mono text-2xs leading-relaxed p-3 space-y-0.5"
+        tabIndex={0}
+        className="gt-feed-log"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          following.current = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_PX;
+        }}
       >
         {events.length === 0 ? (
-          <span className="text-gray-600 italic">
-            {feedStatus.kind === "disconnected"
-              ? `Stream disconnected: ${feedStatus.reason}`
-              : feedStatus.kind === "reconnecting"
-              ? `Not receiving events — ${feedStatus.reason}; retrying in ${feedStatus.inSeconds}s.`
-              : "Waiting for scan events…"}
-          </span>
+          <p className="gt-feed-empty">
+            <Mark kind={feed} />
+            <span>
+              {feedStatus.kind === "disconnected"
+                ? `Stream disconnected: ${feedStatus.reason}`
+                : feedStatus.kind === "reconnecting"
+                ? `Not receiving events — ${feedStatus.reason}; retrying in ${feedStatus.inSeconds}s.`
+                : "Waiting for scan events…"}
+            </span>
+          </p>
         ) : (
           events.map((ev, i) => (
-            <div
-              key={`${ev.id}-${i}`}
-              className="flex items-baseline gap-2 whitespace-nowrap overflow-hidden"
-            >
-              <span className="text-gray-600 shrink-0 w-14.5">{fmtTime(ev.created_at)}</span>
-              <span
-                className={`shrink-0 w-16 font-semibold ${STATUS_COLOR[ev.status] ?? "text-gray-300"}`}
-              >
-                {ev.status}
+            <div key={`${ev.id}-${i}`} className="gt-feed-row">
+              <span className="gt-feed-time">{fmtTime(ev.created_at)}</span>
+              <span>
+                <StatusLabel kind={STATUS_MARK[ev.status] ?? "low"}>{ev.status}</StatusLabel>
               </span>
-              <span className="text-purple-400 shrink-0 w-18 truncate">{ev.tier ?? "—"}</span>
-              <span className="text-gray-300 truncate min-w-0">{fmtRepo(ev.repo_url)}</span>
-              {ev.score != null && (
-                <span className="text-gray-600 shrink-0">{ev.score}</span>
-              )}
+              <span className="gt-feed-tier">{ev.tier ?? "—"}</span>
+              <span className="gt-feed-repo">{fmtRepo(ev.repo_url)}</span>
+              {ev.score != null && <span className="gt-feed-score">{ev.score}</span>}
             </div>
           ))
         )}
-        <div ref={bottomRef} />
       </div>
-    </section>
+    </TracePanel>
   );
 }

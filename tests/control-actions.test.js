@@ -38,6 +38,8 @@ describe('executeAction: session.revoke end to end', () => {
     assert.equal(w.db.audit[0].after_state.revoked, true);
     assert.equal(w.db.events.length, 1);
     assert.equal(w.db.events[0].kind, 'action.session.revoke');
+    assert.match(r.blastRadius, /signs eve \(viewer\) out of 1 console session/);
+    assert.equal(w.db.events[0].data.blastRadius, r.blastRadius, 'the blast radius is recorded with the event');
     assert.equal((await audit.verify(w.sql, {}, env)).data.checked, 1);
   });
 
@@ -130,9 +132,9 @@ describe('executeAction: session.revoke end to end', () => {
 describe('POST /api/control/actions/<name>: the route', () => {
   const call = (w, req, name = 'session.revoke') => route.POST(req, { params: Promise.resolve({ name }) });
 
-  it('unknown action is 404 before any session work', async () => {
+  it('an unknown action is never answered before the actor check (no 404 without a session)', async () => {
     const res = await call(null, makeReq({ method: 'POST' }), 'nope');
-    assert.equal(res.status, 404);
+    assert.notEqual(res.status, 404);
   });
 
   it('cross-origin and unauthenticated writes are refused before the executor runs', async () => {
@@ -141,5 +143,126 @@ describe('POST /api/control/actions/<name>: the route', () => {
     assert.equal(res.body.error, 'cross_origin');
     const anon = await call(null, makeReq({ method: 'POST', headers: SAME, body: { input: {} } }));
     assert.ok([401, 503].includes(anon.status));
+  });
+});
+
+describe('POST /api/control/actions/<name>: names cannot be enumerated', () => {
+  const real = loadControl('app/lib/control/authz.ts');
+  async function routeWith(sql) {
+    const wrapped = { ...real, requireActor: (req, o) => real.requireActor(req, o, { sql, now: T0 }) };
+    return loadControl('app/api/control/actions/[name]/route.ts', { 'app/lib/control/authz.ts': wrapped });
+  }
+  const post = (r, name, cookie) =>
+    r.POST(makeReq({ method: 'POST', headers: SAME, cookie, body: { input: {} } }), { params: Promise.resolve({ name }) });
+
+  it('unauthenticated: identical status and body for a real and a made-up name', async () => {
+    const r = await routeWith(makeFakeSql().sql);
+    const a = await post(r, 'session.revoke');
+    const b = await post(r, 'no.such.action');
+    assert.equal(a.status, 401);
+    assert.deepEqual([b.status, b.body], [a.status, a.body]);
+  });
+
+  it('cross-origin is still refused first, for either name', async () => {
+    const r = await routeWith(makeFakeSql().sql);
+    for (const n of ['session.revoke', 'no.such.action']) {
+      const res = await r.POST(makeReq({ method: 'POST', body: { input: {} } }), { params: Promise.resolve({ name: n }) });
+      assert.deepEqual([res.status, res.body.error], [403, 'cross_origin']);
+    }
+  });
+
+  it('authenticated viewer: 404 for a made-up name, 403 for an action above their role', async () => {
+    const w = makeFakeSql();
+    const s = await sessions.createSession(w.sql, { login: 'vic', role: 'viewer' }, bind);
+    const r = await routeWith(w.sql);
+    const miss = await post(r, 'no.such.action', s.data.token);
+    const high = await post(r, 'session.revoke', s.data.token);
+    assert.deepEqual([miss.status, miss.body.error], [404, 'unknown_action']);
+    assert.deepEqual([high.status, high.body.error], [403, 'forbidden']);
+  });
+});
+
+describe('executeAction: an effect that changes no rows is never a success (Doctrine #1)', () => {
+  /** The race: the row changes between load and commit (a worker claims the job, another operator revokes). */
+  const raceBeforeCommit = (w, mutate) => {
+    const real = w.sql.transaction;
+    w.sql.transaction = async (list) => { mutate(); return real(list); };
+  };
+
+  it('guarded UPDATE matches zero rows: 409 nothing_changed, no audit row, no event, nothing changed', async () => {
+    const w = await world();
+    raceBeforeCommit(w, () => { w.db.sessions.get(w.victim.id).revoked_at = 'by-someone-else'; });
+    const r = await run(w, 'operator', { sessionId: w.victim.id });
+    assert.deepEqual([r.ok, r.status, r.error], [false, 409, 'nothing_changed']);
+    assert.match(r.reason, /nothing was changed and nothing was recorded/);
+    assert.equal(w.db.audit.length, 0, 'no audit row for a change that did not happen');
+    assert.equal(w.db.events.length, 0, 'no event');
+    assert.equal(w.db.sessions.get(w.victim.id).revoked_at, 'by-someone-else', 'the other writer\'s state is untouched');
+  });
+
+  it('CONTROL: the same action with the row still matching succeeds with exactly one audit row', async () => {
+    const w = await world();
+    const r = await run(w, 'operator', { sessionId: w.victim.id });
+    assert.equal(r.ok, true);
+    assert.equal(w.db.audit.length, 1);
+    assert.equal(w.db.events.length, 1);
+    assert.ok(w.db.sessions.get(w.victim.id).revoked_at !== null);
+  });
+
+  it('a refusal is not retried as a chain race: one attempt, no audit read loop', async () => {
+    const w = await world();
+    let txs = 0;
+    const real = w.sql.transaction;
+    w.sql.transaction = async (l) => { txs += 1; w.db.sessions.get(w.victim.id).revoked_at = 'x'; return real(l); };
+    assert.equal((await run(w, 'operator', { sessionId: w.victim.id })).status, 409);
+    assert.equal(txs, 1);
+  });
+
+  it('an insert-style action (rowExpectation not-applicable, no expectRows) is unaffected', async () => {
+    const w = await world();
+    const { defineAction } = actions;
+    const ins = defineAction({
+      name: 'widgets.add', role: 'operator', stepUp: false, effects: [], rowExpectation: 'not-applicable',
+      validate: (i) => ({ ok: true, value: i }), load: async () => ({ state: 'ok', data: {} }),
+      blastRadius: () => 'adds 1 widget', describe: () => 'add widget',
+      apply: (sql) => ({ queries: [sql`INSERT INTO widgets (a) VALUES (${1})`], after: { added: true } }),
+    });
+    const r = await actions.executeAction('widgets.add', {}, actor('operator'), { sql: w.sql, now: T0, env, registry: [ins] });
+    assert.equal(r.ok, true);
+    assert.equal(w.db.audit.length, 1);
+  });
+
+  it('declaring "checked" but building no expectRows statement is refused before anything is sent', async () => {
+    const w = await world();
+    const liar = actions.defineAction({
+      name: 'widgets.lie', role: 'operator', stepUp: false, effects: [], rowExpectation: 'checked',
+      validate: (i) => ({ ok: true, value: i }), load: async () => ({ state: 'ok', data: {} }),
+      blastRadius: () => 'x', describe: () => 'x',
+      apply: (sql) => ({ queries: [sql`UPDATE widgets SET a = ${1}`], after: {} }),
+    });
+    const r = await actions.executeAction('widgets.lie', {}, actor('operator'), { sql: w.sql, now: T0, env, registry: [liar] });
+    assert.deepEqual([r.ok, r.status, r.error], [false, 500, 'invalid_action']);
+    assert.equal(w.db.audit.length, 0);
+  });
+
+  it('registryProblems flags a live action with no rowExpectation; a declared one and the real registry are clean', () => {
+    const { registryProblems } = loadControl('app/lib/control/actions/registry.ts');
+    const base = { name: 'a.b', role: 'operator', stepUp: false, effects: [], blastRadius: () => 'x' };
+    assert.match(registryProblems([base])[0], /rowExpectation is missing/);
+    assert.deepEqual(registryProblems([{ ...base, rowExpectation: 'checked' }]), []);
+    assert.deepEqual(registryProblems([{ ...base, status: 'declared' }]), []);
+    assert.deepEqual(registryProblems([actions.sessionRevoke]), []);
+  });
+
+  it('expectRows builds the in-transaction check: exact SQL shape, exactly-N variant, no own RETURNING', () => {
+    const { expectRows } = loadControl('app/lib/control/contracts.ts');
+    const seen = [];
+    const sql = { query: (t, v) => { const q = { t, v }; seen.push(q); return q; } };
+    expectRows(sql)`UPDATE a SET b = ${1} WHERE c = ${2};`;
+    assert.match(seen[0].t, /^WITH control_expect AS \(UPDATE a SET b = \$1 WHERE c = \$2 RETURNING 1\) SELECT CASE WHEN \(SELECT count\(\*\) FROM control_expect\) >= 1 THEN 1 ELSE/);
+    assert.deepEqual(seen[0].v, [1, 2]);
+    expectRows(sql, { exactly: 2 })`DELETE FROM a`;
+    assert.match(seen[1].t, /\) = 2 THEN 1 ELSE/);
+    assert.throws(() => expectRows(sql)`UPDATE a SET b = 1 RETURNING id`, /RETURNING/);
   });
 });

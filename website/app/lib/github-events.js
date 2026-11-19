@@ -43,6 +43,7 @@ const { resolveWebhookInstallation } = require('./installation-store');
 // payload's `repository.private`, a real boolean or "not checked".
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { visibilityOf, VISIBILITY } = require('../../../lib/public-pr-comment');
+const { defaultBranchName } = require('./diff-scope');
 
 const QUEUE_FULL_THRESHOLD = 500;
 const RETRY_AFTER_SECONDS = 30;
@@ -203,6 +204,8 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         ref,
         pullRequestNumber: null,
         baseSha: before,
+        // The signed payload's own default branch: diff scope never guesses it when it is stated (ADR-020).
+        defaultBranch: defaultBranchName(p.repository && p.repository.default_branch),
       },
     };
   }
@@ -251,11 +254,20 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         // Read off the signed payload here, once, and carried on the queue
         // row: the worker never asks a client, and never guesses (GT-D.7).
         visibility: visibilityOf(repo),
+        defaultBranch: defaultBranchName(repo && repo.default_branch),
       },
     };
   }
 
   return { kind: 'ignore', reason: `unhandled event=${eventType || '<none>'}` };
+}
+
+/** The queue row's metadata: the stated visibility and default branch, when the host stated them. */
+function enqueueMetadata(payload) {
+  const meta = {};
+  if (payload.visibility === VISIBILITY.PUBLIC || payload.visibility === VISIBILITY.PRIVATE) meta.repoVisibility = payload.visibility;
+  if (payload.defaultBranch) meta.defaultBranch = payload.defaultBranch;
+  return Object.keys(meta).length > 0 ? meta : null;
 }
 
 // ── Exported for tests ──────────────────────────────────────────────────────
@@ -404,9 +416,7 @@ async function processGitHubEvent({
       supersedes: true,
       // Only a visibility the host actually stated is recorded. Absent means
       // "not checked", which the worker treats as NOT public (fail closed).
-      ...(payload.visibility === VISIBILITY.PUBLIC || payload.visibility === VISIBILITY.PRIVATE
-        ? { metadata: { repoVisibility: payload.visibility } }
-        : {}),
+      ...(enqueueMetadata(payload) ? { metadata: enqueueMetadata(payload) } : {}),
       sql,
     });
   } catch (err) {

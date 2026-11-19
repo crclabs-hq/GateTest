@@ -3,135 +3,30 @@
 import { useMemo, useState } from "react";
 import { FindingWrong } from "./FindingWrong";
 import { FindingDismiss } from "./FindingDismiss";
+import { StateGlyph, type GlyphState } from "./StateGlyph";
+import { ReportTabs, type ReportTab } from "./report/ReportTabs";
+import { CheckTable } from "./report/CheckTable";
+import { buildFindings, MODULE_LABELS, type Finding, type ModuleResult } from "./findings-parse";
+import "./report/report.css";
+import "./report/report-rows.css";
 
-interface ModuleResult {
-  name: string;
-  status: "passed" | "failed" | "skipped" | "pending" | "running";
-  checks: number;
-  issues: number;
-  duration: number;
-  details?: string[];
-  skipped?: string;
-}
+export { buildFindings };
+export type { Finding };
 
-export interface Finding {
-  id: string;
-  module: string;
-  moduleLabel: string;
-  severity: "error" | "warning" | "info";
-  file: string | null;
-  line: number | null;
-  message: string;
-  raw: string;
-}
+type Severity = Finding["severity"];
 
-type SeverityFilter = "all" | "error" | "warning" | "info";
-
-const MODULE_LABELS: Record<string, string> = {
-  syntax: "Syntax",
-  lint: "Lint",
-  secrets: "Secrets",
-  codeQuality: "Code quality",
-  security: "Security",
-  accessibility: "Accessibility",
-  seo: "SEO",
-  links: "Links",
-  compatibility: "Compatibility",
-  dataIntegrity: "Data integrity",
-  documentation: "Documentation",
-  performance: "Performance",
-  aiReview: "AI review",
-  fakeFixDetector: "Fake-fix detector",
+/** The mark and word of one finding. The page's own heuristic reads "error"; the hosted result carries no `blocking` flag, so the word is "error", never "blocking". */
+const SEV: Record<Severity, { glyph: GlyphState; word: string }> = {
+  error: { glyph: "blocking", word: "error" },
+  warning: { glyph: "medium", word: "warning" },
+  info: { glyph: "low", word: "note" },
 };
 
-const WARNING_HINTS = /\b(warning|warn|should|consider|prefer|outdated|stale|deprecat|missing|unused|aging)\b/i;
-const INFO_HINTS = /\b(summary|ok|note|scanned|info|library-ok)\b/i;
-const ERROR_HINTS = /\b(error|fail|vulnerab|exploit|injection|unsafe|critical|leak|exposed|disabled|bypass|impossible|catastrophic|unbounded|never|race|toctou|secret|credential|password|api[_-]?key|token)\b/i;
-
-function classifySeverity(raw: string): Finding["severity"] {
-  const lower = raw.toLowerCase();
-  // Explicit prefix wins
-  if (/^(error|err|critical|high)\b[:]/i.test(raw)) return "error";
-  if (/^(warning|warn|medium)\b[:]/i.test(raw)) return "warning";
-  if (/^(info|note|low|summary)\b[:]/i.test(raw)) return "info";
-  if (ERROR_HINTS.test(lower)) return "error";
-  if (WARNING_HINTS.test(lower)) return "warning";
-  if (INFO_HINTS.test(lower)) return "info";
-  return "warning";
-}
-
-function parseFinding(
-  raw: string,
-  moduleName: string,
-  index: number
-): Finding {
-  // Strip leading severity/tag prefixes like "error:" or "[warning]"
-  let rest = raw.replace(/^(?:\[[^\]]+\]\s*|(?:error|warn(?:ing)?|info|note|summary)\s*:\s*)/i, "").trim();
-
-  let file: string | null = null;
-  let line: number | null = null;
-
-  // Match patterns like "path/to/file.ts:42" or "path/to/file.ts:42:7"
-  const fileLineMatch = rest.match(/^([A-Za-z0-9_./\-@+]+?\.[A-Za-z0-9]{1,8}):(\d+)(?::\d+)?(?:\s*[-—:]\s*|\s+)(.+)$/);
-  if (fileLineMatch) {
-    file = fileLineMatch[1];
-    line = Number(fileLineMatch[2]);
-    rest = fileLineMatch[3];
-  } else {
-    // Match "path/to/file.ts: message" (no line)
-    const fileOnly = rest.match(/^([A-Za-z0-9_./\-@+]+?\.[A-Za-z0-9]{1,8})\s*[:—-]\s*(.+)$/);
-    if (fileOnly) {
-      file = fileOnly[1];
-      rest = fileOnly[2];
-    }
-  }
-
-  return {
-    id: `${moduleName}-${index}`,
-    module: moduleName,
-    moduleLabel: MODULE_LABELS[moduleName] || moduleName,
-    severity: classifySeverity(raw),
-    file,
-    line,
-    message: rest.trim(),
-    raw,
-  };
-}
-
-export function buildFindings(modules: ModuleResult[]): Finding[] {
-  const out: Finding[] = [];
-  for (const m of modules) {
-    if (!m.details || m.details.length === 0) continue;
-    m.details.forEach((d, idx) => {
-      out.push(parseFinding(d, m.name, idx));
-    });
-  }
-  return out;
-}
-
-const SEV_BADGE: Record<Finding["severity"], string> = {
-  error: "bg-red-50 text-red-700 border-red-200",
-  warning: "bg-amber-50 text-amber-700 border-amber-200",
-  info: "bg-slate-50 text-slate-600 border-slate-200",
+const PANE_LEDE: Record<Severity, string> = {
+  error: "The findings that need fixing first. The location is exact where the scan could read one.",
+  warning: "Warnings inform. They are counted and shown, and they do not stop a merge on their own.",
+  info: "Low-priority notes. Worth a look, never a blocker.",
 };
-
-const SEV_DOT: Record<Finding["severity"], string> = {
-  error: "bg-red-500",
-  warning: "bg-amber-500",
-  info: "bg-slate-400",
-};
-
-const SEV_BAR: Record<Finding["severity"], string> = {
-  error: "border-l-red-500",
-  warning: "border-l-amber-500",
-  info: "border-l-slate-400",
-};
-
-function copyToClipboard(text: string): void {
-  if (typeof navigator !== "undefined" && navigator.clipboard) {
-    navigator.clipboard.writeText(text).catch(() => {}); // error-ok — clipboard write failure is non-fatal; user can copy manually
-  }
-}
 
 interface Props {
   modules: ModuleResult[];
@@ -144,319 +39,135 @@ interface Props {
   scanId?: string;
 }
 
+function copyToClipboard(text: string): void {
+  if (typeof navigator !== "undefined" && navigator.clipboard) {
+    navigator.clipboard.writeText(text).catch(() => {}); // error-ok — clipboard write failure is non-fatal; user can copy manually
+  }
+}
+
+function blobBase(repoUrl?: string): string | null {
+  const m = repoUrl?.match(/github\.com\/([^/]+\/[^/]+?)(?:\.git)?(?:\/|$)/);
+  return m ? `https://github.com/${m[1]}/blob/HEAD` : null;
+}
+
+function FindingRow({ f, base, showFix, onFix, scanId, tier }: { f: Finding; base: string | null; showFix: boolean; onFix?: (f: Finding) => void; scanId?: string; tier?: string }) {
+  const [copied, setCopied] = useState(false);
+  const fileLine = f.file ? (f.line ? `${f.file}:${f.line}` : f.file) : null;
+  const href = f.file && base ? `${base}/${f.file.replace(/^\/+/, "")}${f.line ? `#L${f.line}` : ""}` : null;
+  const sev = SEV[f.severity];
+  function copy() {
+    if (!fileLine) return;
+    copyToClipboard(fileLine);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1400);
+  }
+  return (
+    <li className="rp-row" data-finding-severity={f.severity}>
+      <StateGlyph state={sev.glyph} label={sev.word} className="rp-glyph" />
+      <div className="min-w-0">
+        <span className="rp-msg">{f.message}</span>
+        <div className="rp-meta">
+          {fileLine && (
+            <span className="rp-loc">
+              {href ? <a href={href} target="_blank" rel="noopener noreferrer">{fileLine}</a> : fileLine}{" "}
+              <button type="button" onClick={copy} className="rp-link" aria-label="Copy file and line" style={{ minHeight: 24, minWidth: 24 }}>
+                {copied ? "Copied" : "Copy"}
+              </button>
+            </span>
+          )}
+          <span className="rp-chip">{f.moduleLabel}</span>
+          <FindingDismiss rule={f.module} file={f.file} line={f.line} scanId={scanId} />
+          <FindingWrong rule={f.module} file={f.file} scanId={scanId} tier={tier} />
+        </div>
+      </div>
+      <div className="rp-acts">
+        {showFix && f.severity === "error" && (
+          <button type="button" onClick={() => onFix!(f)} className="btn-secondary rp-btn" style={{ minHeight: 28, padding: "0 12px", fontSize: 12.5 }} title="Upgrade to Scan + Fix to auto-fix this">
+            Fix this →
+          </button>
+        )}
+      </div>
+    </li>
+  );
+}
+
 export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, scanId }: Props) {
-  const showFixCta = (tier === "quick" || tier === "full") && !!onUpgradeToFix;
+  const showFix = (tier === "quick" || tier === "full") && !!onUpgradeToFix;
   const findings = useMemo(() => buildFindings(modules), [modules]);
-  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all");
-  const [moduleFilter, setModuleFilter] = useState<string>("all");
+  const [moduleFilter, setModuleFilter] = useState("all");
   const [query, setQuery] = useState("");
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const base = useMemo(() => blobBase(repoUrl), [repoUrl]);
+  const availableModules = useMemo(() => Array.from(new Set(findings.map((f) => f.module))), [findings]);
 
-  const counts = useMemo(() => {
-    const c = { error: 0, warning: 0, info: 0, total: findings.length };
-    for (const f of findings) c[f.severity]++;
-    return c;
-  }, [findings]);
-
-  const availableModules = useMemo(() => {
-    const s = new Set<string>();
-    for (const f of findings) s.add(f.module);
-    return Array.from(s);
-  }, [findings]);
-
-  const filtered = useMemo(() => {
+  const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return findings.filter((f) => {
-      if (severityFilter !== "all" && f.severity !== severityFilter) return false;
       if (moduleFilter !== "all" && f.module !== moduleFilter) return false;
-      if (q) {
-        const hay = `${f.file || ""} ${f.message} ${f.moduleLabel}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+      return !q || `${f.file || ""} ${f.message} ${f.moduleLabel}`.toLowerCase().includes(q);
     });
-  }, [findings, severityFilter, moduleFilter, query]);
-
-  const repoBase = useMemo(() => {
-    if (!repoUrl) return null;
-    const m = repoUrl.match(/github\.com\/([^/]+\/[^/]+?)(?:\.git)?(?:\/|$)/);
-    return m ? `https://github.com/${m[1]}/blob/HEAD` : null;
-  }, [repoUrl]);
-
-  function handleCopy(id: string, text: string) {
-    copyToClipboard(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1400);
-  }
+  }, [findings, moduleFilter, query]);
 
   if (findings.length === 0) {
     return (
-      <div className="rounded-2xl border border-green-200 bg-green-50/60 p-8 text-center celebrate">
-        <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-green-100 text-success text-xl font-bold mb-3">
-          ✓
-        </div>
-        <p className="font-bold text-foreground text-lg">All clear.</p>
-        <p className="text-sm text-muted mt-1">
-          No findings across {modules.length} module{modules.length === 1 ? "" : "s"}.
-        </p>
+      <div className="glass-card rp-card rp-empty" data-findings-clear>
+        <StateGlyph state="pass" label={<span><strong>All clear.</strong> No findings across {modules.length} module{modules.length === 1 ? "" : "s"}.</span>} />
       </div>
     );
   }
 
-  return (
-    <div className="rounded-2xl border border-border bg-white overflow-hidden">
-      {/* Header bar */}
-      <div className="px-5 py-4 border-b border-border bg-background-alt">
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <div>
-            <h3 className="font-bold text-foreground text-sm">Findings</h3>
-            <p className="text-xs text-muted mt-0.5">
-              {counts.total} total &middot; {filtered.length} shown
-            </p>
-          </div>
-          <div className="flex items-center gap-2 text-xs">
-            <SevPill
-              label="Errors"
-              count={counts.error}
-              active={severityFilter === "error"}
-              onClick={() => setSeverityFilter(severityFilter === "error" ? "all" : "error")}
-              tone="error"
-            />
-            <SevPill
-              label="Warnings"
-              count={counts.warning}
-              active={severityFilter === "warning"}
-              onClick={() => setSeverityFilter(severityFilter === "warning" ? "all" : "warning")}
-              tone="warning"
-            />
-            <SevPill
-              label="Info"
-              count={counts.info}
-              active={severityFilter === "info"}
-              onClick={() => setSeverityFilter(severityFilter === "info" ? "all" : "info")}
-              tone="info"
-            />
-          </div>
-        </div>
-
-        {/* Filters */}
-        <div className="mt-3 flex items-center gap-2 flex-wrap">
-          <div className="relative flex-1 min-w-45">
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search file or message"
-              aria-label="Search findings by file or message"
-              className="w-full px-3 py-2 pl-8 rounded-lg border border-border bg-surface-solid text-foreground text-sm placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent"
-            />
-            <svg
-              className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted"
-              viewBox="0 0 20 20"
-              fill="currentColor"
-              aria-hidden
-            >
-              <path
-                fillRule="evenodd"
-                d="M8 4a4 4 0 100 8 4 4 0 000-8zm-6 4a6 6 0 1110.89 3.476l4.817 4.817a1 1 0 01-1.414 1.414l-4.816-4.816A6 6 0 012 8z"
-                clipRule="evenodd"
-              />
-            </svg>
-          </div>
-          {availableModules.length > 1 && (
-            <select
-              value={moduleFilter}
-              onChange={(e) => setModuleFilter(e.target.value)}
-              className="px-3 py-2 rounded-lg border border-border bg-surface-solid text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent"
-            >
-              <option value="all">All modules</option>
-              {availableModules.map((m) => (
-                <option key={m} value={m}>
-                  {MODULE_LABELS[m] || m}
-                </option>
-              ))}
-            </select>
-          )}
-          {(severityFilter !== "all" || moduleFilter !== "all" || query) && (
-            <button
-              type="button"
-              onClick={() => {
-                setSeverityFilter("all");
-                setModuleFilter("all");
-                setQuery("");
-              }}
-              className="px-3 py-2 text-xs text-muted hover:text-foreground font-medium"
-            >
-              Clear
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* List */}
-      {filtered.length === 0 ? (
-        <div className="p-8 text-center text-sm text-muted">
-          No findings match the current filter.
-        </div>
-      ) : (
-        <ul className="divide-y divide-border">
-          {filtered.map((f) => {
-            const href =
-              f.file && repoBase
-                ? `${repoBase}/${f.file.replace(/^\/+/, "")}${f.line ? `#L${f.line}` : ""}`
-                : null;
-            const fileLine = f.file
-              ? f.line
-                ? `${f.file}:${f.line}`
-                : f.file
-              : null;
-            return (
-              <li
-                key={f.id}
-                className={`pl-4 pr-5 py-3 border-l-4 ${SEV_BAR[f.severity]} hover:bg-background-alt transition-colors group`}
-              >
-                <div className="flex items-start gap-3">
-                  <span
-                    className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${SEV_DOT[f.severity]}`}
-                    aria-hidden
-                  />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap mb-0.5">
-                      <span
-                        className={`text-2xs font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border ${SEV_BADGE[f.severity]}`}
-                      >
-                        {f.severity}
-                      </span>
-                      <span className="text-2xs font-medium text-muted uppercase tracking-wide">
-                        {f.moduleLabel}
-                      </span>
-                      {fileLine && (
-                        <span className="inline-flex items-center gap-1 text-xs font-mono text-foreground-secondary">
-                          {href ? (
-                            <a
-                              href={href}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="hover:text-accent hover:underline"
-                            >
-                              {fileLine}
-                            </a>
-                          ) : (
-                            fileLine
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(f.id, fileLine)}
-                            className="opacity-0 group-hover:opacity-100 transition-opacity text-muted hover:text-accent"
-                            aria-label="Copy file and line"
-                            title="Copy"
-                          >
-                            {copiedId === f.id ? (
-                              <svg
-                                className="w-3 h-3"
-                                viewBox="0 0 20 20"
-                                fill="currentColor"
-                                aria-hidden
-                              >
-                                <path
-                                  fillRule="evenodd"
-                                  d="M16.7 5.3a1 1 0 010 1.4l-8 8a1 1 0 01-1.4 0l-4-4a1 1 0 111.4-1.4L8 12.6l7.3-7.3a1 1 0 011.4 0z"
-                                  clipRule="evenodd"
-                                />
-                              </svg>
-                            ) : (
-                              <svg
-                                className="w-3 h-3"
-                                viewBox="0 0 20 20"
-                                fill="currentColor"
-                                aria-hidden
-                              >
-                                <path d="M7 3a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2V5a2 2 0 00-2-2H7zm0 2h8v10H7V5z" />
-                                <path d="M3 7v10a2 2 0 002 2h8v-2H5V7H3z" />
-                              </svg>
-                            )}
-                          </button>
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-sm text-foreground leading-snug break-words">
-                      {f.message}
-                    </p>
-                  </div>
-                  {showFixCta && f.severity === "error" && (
-                    <button
-                      type="button"
-                      onClick={() => onUpgradeToFix!(f)}
-                      className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity ml-2 text-2xs font-semibold text-accent hover:text-teal-700 px-2 py-0.5 rounded border border-accent/40 hover:border-accent hover:bg-accent/5 whitespace-nowrap"
-                      title="Upgrade to Scan + Fix to auto-fix this"
-                    >
-                      Fix this →
-                    </button>
-                  )}
-                  <FindingDismiss
-                    rule={f.module}
-                    file={f.file}
-                    line={f.line}
-                    scanId={scanId}
-                    className="shrink-0 ml-2 mt-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 focus:opacity-100 transition-opacity"
-                  />
-                  <FindingWrong
-                    rule={f.module}
-                    file={f.file}
-                    scanId={scanId}
-                    tier={tier}
-                    className="shrink-0 ml-2 mt-0.5 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
-                  />
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+  const filtering = moduleFilter !== "all" || query !== "";
+  const tools = (
+    <div className="rp-tools">
+      <label className="sr-only" htmlFor="findings-search">Search findings by file or message</label>
+      <input id="findings-search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search file or message" className="rp-field" style={{ flex: "1 1 14rem", width: "auto" }} />
+      {availableModules.length > 1 && (
+        <>
+          <label className="sr-only" htmlFor="findings-module">Filter by module</label>
+          <select id="findings-module" value={moduleFilter} onChange={(e) => setModuleFilter(e.target.value)} className="rp-field" style={{ flex: "0 1 14rem", width: "auto", fontFamily: "var(--font-sans)" }}>
+            <option value="all">All modules</option>
+            {availableModules.map((m) => <option key={m} value={m}>{MODULE_LABELS[m] || m}</option>)}
+          </select>
+        </>
       )}
+      {filtering && <button type="button" className="btn-secondary rp-btn" onClick={() => { setModuleFilter("all"); setQuery(""); }}>Clear</button>}
     </div>
   );
-}
 
-function SevPill({
-  label,
-  count,
-  active,
-  onClick,
-  tone,
-}: {
-  label: string;
-  count: number;
-  active: boolean;
-  onClick: () => void;
-  tone: "error" | "warning" | "info";
-}) {
-  const base =
-    tone === "error"
-      ? active
-        ? "bg-red-600 text-white border-red-600"
-        : "bg-white text-red-700 border-red-200 hover:border-red-400"
-      : tone === "warning"
-        ? active
-          ? "bg-amber-600 text-white border-amber-600"
-          : "bg-white text-amber-700 border-amber-200 hover:border-amber-400"
-        : active
-          ? "bg-slate-700 text-white border-slate-700"
-          : "bg-white text-slate-600 border-slate-200 hover:border-slate-400";
+  const bySeverity = (s: Severity) => shown.filter((f) => f.severity === s);
+  const total = (s: Severity) => findings.filter((f) => f.severity === s).length;
+  const panel = (s: Severity) => {
+    const rows = bySeverity(s);
+    return (
+      <>
+        <p className="rp-lede">{PANE_LEDE[s]}</p>
+        {tools}
+        {rows.length === 0 ? (
+          <p className="rp-empty">{filtering ? "No findings match the current filter." : `No ${SEV[s].word} findings.`}</p>
+        ) : (
+          <ul className="rp-list">
+            {rows.map((f) => <FindingRow key={f.id} f={f} base={base} showFix={showFix} onFix={onUpgradeToFix} scanId={scanId} tier={tier} />)}
+          </ul>
+        )}
+      </>
+    );
+  };
+
+  const tabs: ReportTab[] = [
+    { id: "errors", label: "Errors", count: total("error"), panel: panel("error") },
+    { id: "warnings", label: "Warnings", count: total("warning"), panel: panel("warning") },
+    { id: "notes", label: "Notes", count: total("info"), panel: panel("info") },
+    { id: "checks", label: "All checks", count: modules.length, panel: (
+      <>
+        <p className="rp-lede">Every check that ran, with what it covered and how long it took. A check that did not run is listed as not checked.</p>
+        <CheckTable rows={modules} />
+      </>
+    ) },
+  ];
+  const first = tabs.findIndex((t, i) => i < 3 && (t.count ?? 0) > 0);
 
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-xs font-semibold transition-colors ${base} ${count === 0 ? "opacity-50 cursor-default" : ""}`}
-      disabled={count === 0}
-      aria-pressed={active}
-    >
-      <span>{label}</span>
-      <span
-        className={`inline-flex items-center justify-center min-w-4.5 h-4.5 px-1 rounded-full text-2xs font-bold tabular-nums ${active ? "bg-white/20" : "bg-background-alt"}`}
-      >
-        {count}
-      </span>
-    </button>
+    <div className="glass-card rp-card" data-findings-panel>
+      <ReportTabs tabs={tabs} label="Result sections" initial={first < 0 ? 3 : first} />
+    </div>
   );
 }

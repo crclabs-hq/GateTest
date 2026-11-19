@@ -22,6 +22,8 @@ const TICK_ROUTE = path.join(ROOT, "website/app/api/watches/tick/route.ts");
 // AdminPanel.tsx was split (2026-07-07) — the CI watchdog panel now lives in
 // its own file under tabs/. Same assertions, new path.
 const ADMIN_PANEL = path.join(ROOT, "website/app/admin/tabs/WatchdogPanel.tsx");
+// The per-repo row (types and the row drawing) is its own file since the glossy restyle.
+const REPO_ROW = path.join(ROOT, "website/app/admin/tabs/WatchdogRepoRow.tsx");
 
 test("repos route: requests workflow runs filtered to default branch", () => {
   const src = fs.readFileSync(REPOS_ROUTE, "utf8");
@@ -63,7 +65,8 @@ test("repos route: response carries staleCount + freshness window", () => {
 });
 
 test("admin panel: RepoInfo type carries the new freshness fields", () => {
-  const src = fs.readFileSync(ADMIN_PANEL, "utf8");
+  const src = fs.readFileSync(REPO_ROW, "utf8");
+  assert.match(fs.readFileSync(ADMIN_PANEL, "utf8"), /import \{ WatchdogRepoRow, type RepoInfo, type RepoScanState \} from "\.\/WatchdogRepoRow"/);
   assert.match(src, /latestRunAgeDays:\s*number\s*\|\s*null/);
   assert.match(src, /pushedAgeDays:\s*number\s*\|\s*null/);
   assert.match(src, /ciStatus:\s*"passing"\s*\|\s*"failing"\s*\|\s*"pending"\s*\|\s*"none"\s*\|\s*"stale"/);
@@ -87,7 +90,7 @@ test("admin panel: per-repo scan confirms before scanning a stale repo", () => {
 });
 
 test("admin panel: run-meta line surfaces a human age label", () => {
-  const src = fs.readFileSync(ADMIN_PANEL, "utf8");
+  const src = fs.readFileSync(REPO_ROW, "utf8");
   // ageLabel is constructed from latestRunAgeDays and rendered next to the date.
   assert.match(src, /const ageLabel\s*=/);
   assert.ok(
@@ -96,10 +99,16 @@ test("admin panel: run-meta line surfaces a human age label", () => {
   );
 });
 
-test("admin panel: stale repos render a STALE badge + gray accent", () => {
-  const src = fs.readFileSync(ADMIN_PANEL, "utf8");
+test("admin panel: stale repos render a STALE badge with a neutral mark, never amber", () => {
+  // Replaces the gray left accent (border-l-gray-400): the row carries data-ci, the
+  // word STALE and the neutral ring mark. Only a failing row is a finding (data-state="fail").
+  const src = fs.readFileSync(REPO_ROW, "utf8");
   assert.match(src, /"STALE"/);
-  assert.match(src, /border-l-gray-400/);
+  assert.match(src, /stale: "low"/);
+  assert.match(src, /data-ci=\{repo\.ciStatus\}/);
+  assert.match(src, /data-state=\{repo\.ciStatus === "failing" \? "fail" : undefined\}/);
+  assert.match(src, /failing: "blocker"/);
+  assert.doesNotMatch(src, /(?:bg|text|border(?:-l)?)-(?:red|amber|orange|yellow|gray|slate)-\d/);
 });
 
 test("tick route: declares the INACTIVE_PUSH_DAYS window + helper", () => {
