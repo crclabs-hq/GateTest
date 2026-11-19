@@ -51,6 +51,8 @@ import { record as recordModuleStatsRows } from "@/app/lib/control/stores/module
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scanWorker = require("@/app/lib/scan-worker");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const { guardSweepCallbacks } = require("@/app/lib/estate-sweep") as { guardSweepCallbacks: (a: { queueStore: unknown; sendCallback: (args: CallbackArgs) => Promise<Delivery | void> }) => { queueStore: unknown; sendCallback: (args: CallbackArgs) => Promise<Delivery | void> } };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const queueStore = require("@/app/lib/scan-queue-store");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const continuousStore = require("@/app/lib/continuous-subscription-store");
@@ -247,11 +249,17 @@ export async function POST(req: NextRequest) {
     const eventsReport = { written: 0, dropped: 0, reason: null as string | null, tripped: false, skipped: 0, skippedReason: null as string | null };
     const migrateDeps = { ensureMigrated: async () => ({ state: consoleState.state, reason: (consoleState as { reason?: string }).reason, applied: [] }) };
 
+    // A nightly-sweep job is GateTest's own scan of the owner's repos: its verdict stays in
+    // scan_queue and no host callback is sent for it (the host never requested it).
+    const guarded = guardSweepCallbacks({
+      queueStore: consoleOk ? queueStore.withQueueEvents(queueStore, eventsReport) : queueStore,
+      sendCallback: (args: CallbackArgs) => dispatchCallback(args),
+    });
     const result = await scanWorker.runWorkerTick({
       sql,
-      queueStore: consoleOk ? queueStore.withQueueEvents(queueStore, eventsReport) : queueStore,
+      queueStore: guarded.queueStore,
       runScan,
-      sendCallback: (args: CallbackArgs) => dispatchCallback(args),
+      sendCallback: guarded.sendCallback,
       continuousStore,
       usageStore,
       recordModuleStats: (scanId: string, modules: unknown[]) =>

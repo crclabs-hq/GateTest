@@ -194,7 +194,16 @@ const VIEWS: View[] = [
     name: "pricing-lede",
     url: () => "/pricing",
     ready: async (page) => { await expect(page.getByRole("heading", { name: "GateTest pricing" })).toBeVisible(); },
-    openProof: async (page) => { await expect(page.getByText(/charged upfront at checkout/)).toBeVisible(); },
+    // Since 804731d5 (2026-11-13) /pricing is rendered on the server from the
+    // switch (lib/sales-state.ts), not from the browser's /api/sales-status
+    // read, and this e2e server runs with the switch at its default, paused.
+    // So a client answer of "open" must NOT reopen the lede: the page keeps
+    // saying paused and never says "charged upfront". (The server-open
+    // rendering is pinned by tests/scan-cta.test.js.)
+    openProof: async (page) => {
+      await expect(page.getByText(SALES_PAUSED_LINE).first()).toBeVisible();
+      await expect(page.getByText(/charged upfront/)).toHaveCount(0);
+    },
     note: false,
     selling: ["charged upfront"],
   },
@@ -307,7 +316,10 @@ async function gateRegionChecks(page: Page) {
       const r = a.getBoundingClientRect();
       if (r.width < 24 || r.height < 24) problems.push(`tap target ${a.innerText} ${Math.round(r.width)}x${Math.round(r.height)}`);
     }
-    return { count: notes.length, states: notes.map((n) => n.dataset.salesGate), problems };
+    // The footer's line is server-rendered from the switch on every page (804731d5);
+    // `pageStates` is the page's own gate notes, the ones the browser's answer drives.
+    const own = notes.filter((n) => !n.closest("footer"));
+    return { count: notes.length, states: notes.map((n) => n.dataset.salesGate), pageStates: own.map((n) => n.dataset.salesGate), problems };
   }, true); // one dark theme: the dark-ground rule holds under a light OS too (was: black only)
   expect(report.problems, report.problems.join("\n")).toEqual([]);
   return report;
@@ -397,7 +409,9 @@ for (const { theme, width } of COMBOS) {
           expect(hit, `${view.name} (${combo}) shows ${s.label} without a sales gate: "${hit?.[0]}"`).toBeNull();
         }
         expect(checkoutPosts, "an ungated page must not start a checkout").toEqual([]);
-        await expect(page.locator("[data-sales-gate]"), "no gate region on a page with no paid prompt").toHaveCount(0);
+        // The footer carries the server-rendered pause line on every page (804731d5,
+        // Footer.tsx); "no paid prompt" is about the page's own content.
+        await expect(page.locator("main [data-sales-gate]"), "no gate region on a page with no paid prompt").toHaveCount(0);
         await expectNoHorizontalScroll(page, `${view.name} ${combo}`);
         await saveScreen(page, testInfo, `${combo}-${view.name}-ungated`);
       });
@@ -415,7 +429,8 @@ for (const { theme, width } of COMBOS) {
         const text = await visibleText(page);
         for (const s of SELLING) expect(text.match(s.re), `${view.name} shows ${s.label} when it cannot tell`).toBeNull();
         const gate = await gateRegionChecks(page);
-        expect(gate.states.every((s) => s === "unknown")).toBe(true);
+        expect(gate.pageStates.length, "the page's own gate note is missing").toBeGreaterThan(0);
+        expect(gate.pageStates.every((s) => s === "unknown")).toBe(true);
         await expectNoHorizontalScroll(page, `${view.name} ${combo}`);
         await saveScreen(page, testInfo, `${combo}-${view.name}-unknown`);
       });
