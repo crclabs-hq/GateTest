@@ -263,8 +263,8 @@ function isTransientStatus(status) {
   return status === 429 || (typeof status === "number" && status >= 500);
 }
 
-/** Retry-After as milliseconds (delta-seconds or HTTP date), capped; null when absent/unusable. */
-function retryAfterMs(value, now = Date.now()) {
+/** Retry-After as milliseconds (delta-seconds or HTTP date), uncapped; null when absent/unusable. */
+function retryAfterRawMs(value, now = Date.now()) {
   if (value === null || value === undefined || value === "") return null;
   const text = String(value).trim();
   let ms;
@@ -274,7 +274,23 @@ function retryAfterMs(value, now = Date.now()) {
     if (Number.isNaN(at)) return null;
     ms = at - now;
   }
-  return Math.min(Math.max(ms, 0), RETRY_WAIT_CAP_MS);
+  return Math.max(ms, 0);
+}
+
+/** Retry-After as milliseconds, capped at RETRY_WAIT_CAP_MS; null when absent/unusable. */
+function retryAfterMs(value, now = Date.now()) {
+  const ms = retryAfterRawMs(value, now);
+  return ms === null ? null : Math.min(ms, RETRY_WAIT_CAP_MS);
+}
+
+/**
+ * A recorded delivery status worth re-sending: 429, 5xx, or 0 (a network error or missing
+ * config). 400/401/403/404/409 and other 4xx are the host's permanent refusal (Merjax: 409 means
+ * the eventId's sha is not that request) and are never re-sent (gatetest-8e, 2026-11-19).
+ */
+function isRetryableDelivery(status) {
+  const n = Number(status) || 0;
+  return n === 0 || isTransientStatus(n);
 }
 
 const realSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -299,8 +315,13 @@ async function retryTransient(fn, opts = {}) {
     }
     const transient = last.err || !last.res || isTransientStatus(last.res.status);
     if (!transient || attempt === MAX_ATTEMPTS) break;
-    const wait = last.res ? retryAfterMs(last.res.retryAfter) : null;
-    await sleep(wait === null ? Math.min(BACKOFF_MS * attempt, RETRY_WAIT_CAP_MS) : wait);
+    // A host that asks for longer than we may wait in place (Merjax: 503 + Retry-After: 60 on a
+    // database fault) gets no more attempts now: three tries in ~4 s would only be refused again,
+    // and waiting holds a worker lane. The verdict stays undelivered with a transient status,
+    // which the resend path retries later.
+    const raw = last.res ? retryAfterRawMs(last.res.retryAfter) : null;
+    if (raw !== null && raw > RETRY_WAIT_CAP_MS) break;
+    await sleep(raw === null ? Math.min(BACKOFF_MS * attempt, RETRY_WAIT_CAP_MS) : raw);
   }
   if (last.err && !last.res) throw last.err;
   return last.res;
@@ -413,6 +434,7 @@ async function resendRow(row, { sql, queueStore, env, fetchImpl, sleepImpl }) {
   if (!row || row.status !== "done" || !row.result_json || !cb || cb.state !== "undelivered") {
     return { resent: false, reason: "nothing-to-resend" };
   }
+  if (!isRetryableDelivery(cb.status)) return { resent: false, reason: "refused-permanently", status: Number(cb.status) };
   const resends = Number(cb.resends) || 0;
   if (resends >= MAX_RESENDS) return { resent: false, reason: "resend-cap" };
   const out = await sendGluecronCallback({
@@ -434,6 +456,8 @@ module.exports = {
   resolveCallbackTarget,
   retryTransient,
   retryAfterMs,
+  retryAfterRawMs,
+  isRetryableDelivery,
   resendUndeliveredVerdict,
   MAX_ATTEMPTS,
   MAX_RESENDS,

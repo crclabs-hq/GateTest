@@ -36,10 +36,19 @@ describe('in-call retry', () => {
     assert.strictEqual(out.sent, true); assert.strictEqual(out.attempts, 2);
     assert.deepStrictEqual(s.waits, [2000]);
   });
-  it('Retry-After is capped (seconds and HTTP date)', async () => {
-    const f = seq([429, '3600'], [503, new Date(Date.now() + 3600e3).toUTCString()], [200]); const s = sleeper();
+  it('a Retry-After longer than the in-place cap ends the attempts at once (seconds and HTTP date)', async () => {
+    for (const ra of ['60', new Date(Date.now() + 3600e3).toUTCString()]) {
+      const f = seq([503, ra], [200]); const s = sleeper();
+      const out = await send(f, s);
+      assert.strictEqual(out.sent, false); assert.strictEqual(out.status, 503, 'a transient status, so the resend path retries it later');
+      assert.strictEqual(f.calls.length, 1, 'no second try inside the window the host asked us to stay away');
+      assert.deepStrictEqual(s.waits, []);
+    }
+  });
+  it('control: a Retry-After within the cap is waited and retried', async () => {
+    const f = seq([503, '3'], [200]); const s = sleeper();
     assert.strictEqual((await send(f, s)).sent, true);
-    assert.deepStrictEqual(s.waits, [3000, 3000]);
+    assert.deepStrictEqual(s.waits, [3000]);
   });
   it('three 429s: not delivered, status reported, exactly 3 attempts', async () => {
     const f = seq([429]); const s = sleeper();
@@ -135,6 +144,22 @@ describe('duplicate event re-sends an undelivered verdict', () => {
       assert.strictEqual(f.calls.length, 0);
     }
   });
+  for (const code of [400, 401, 403, 404, 409, 422]) {
+    it(`a verdict the host refused with ${code} is never re-sent (a permanent refusal)`, async () => {
+      const q = fakeQueue(doneRow({ state: 'undelivered', status: code, resends: 0 })); const f = seq([200]);
+      const out = await push(q, f);
+      assert.strictEqual(f.calls.length, 0); assert.strictEqual(q.recorded.length, 0);
+      assert.strictEqual(out.body.duplicate, true);
+    });
+  }
+  for (const code of [0, 429, 500, 503]) {
+    it(`control: a verdict recorded with ${code} (transient or network) is re-sent`, async () => {
+      const q = fakeQueue(doneRow({ state: 'undelivered', status: code, resends: 0 })); const f = seq([200]);
+      await push(q, f);
+      assert.strictEqual(f.calls.length, 1);
+      assert.strictEqual(q.recorded[0][1].state, 'delivered');
+    });
+  }
   it('queue double without the new store functions: duplicate still answers', async () => {
     const q = { getQueueDepth: async () => 0, enqueueScan: async () => ({ duplicate: true }) };
     assert.deepStrictEqual((await push(q, seq([200]))).body, { duplicate: true, eventId: 'evt-1' });
