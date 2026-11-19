@@ -236,12 +236,20 @@ one, or an in-place restart) used to kill a scan mid-run and leave its row
 `running` until `reclaimStuck` found it ten minutes later. Both web units
 (`scripts/deploy/systemd/gatetest-web@.service` and
 `infra/systemd/gatetest-web.service`) now set `KillSignal=SIGTERM` and
-`TimeoutStopSec=30` (systemd's default is 90 s). On SIGTERM
-`website/app/lib/scan-shutdown.js` stops the worker claiming new jobs, waits
+`TimeoutStopSec=30` (systemd's default is 90 s), and state
+`KillMode=control-group` so SIGTERM reaches next-server itself, not only npm,
+and no next-server outlives a stop. A drop-in still overrides any of these, so
+`systemctl cat gatetest-web` on the box is the truth: on 2026-11-19 the live
+unit still waited 90 s, because the installed unit was older than these files.
+On SIGTERM `website/app/lib/scan-shutdown.js` stops the worker claiming new jobs, waits
 up to 10 s for scans about to finish, then hands every scan still running back
 to the queue (`releaseForShutdown`: queued, due now, slot freed, attempt not
 consumed) and exits; SIGKILL follows only if the process is still alive after
-30 s. A row whose worker died without that hand-back is still reclaimed by
+30 s. Its registry of running scans lives on `globalThis` (one per process):
+Next bundles `instrumentation.ts`, which installs the handler, apart from the
+route handlers, which call `track()`. Until 2026-11-19 each bundle had its own
+copy of the module, so the handler saw no scans, released nothing, never exited,
+and every restart orphaned the running scans until SIGKILL (PR 9270). A row whose worker died without that hand-back is still reclaimed by
 `reclaimStuck`, but it now goes to the back of the line: `next_run_at` is
 pushed out 60 s x 2^(attempts-1), capped at 480 s (1, 2, 4, 8 min), so a job
 that kills its worker cannot hold the head of the queue.
