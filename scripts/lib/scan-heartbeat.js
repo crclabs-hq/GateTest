@@ -44,10 +44,11 @@ function startHeartbeat(label, opts = {}) {
 if (require.main === module && process.argv[2] === '--sidecar') {
   const [label, ms, parent] = process.argv.slice(3);
   const startedAt = Date.now();
-  setInterval(() => {
-    try { process.kill(Number(parent), 0); } catch { process.exit(0); }
+  const timer = setInterval(() => {
+    try { process.kill(Number(parent), 0); } catch { clearInterval(timer); process.exit(0); }
     process.stderr.write(line(label, startedAt, Date.now()));
   }, Number(ms));
+  process.on('SIGTERM', () => { clearInterval(timer); process.exit(0); });
 }
 
 module.exports = { startHeartbeat, line, DEFAULT_INTERVAL_MS };
