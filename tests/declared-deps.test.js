@@ -9,13 +9,16 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { builtinModules } = require('node:module');
+const acorn = require('acorn');
 const { makeTempDir } = require('./helpers/tmp-dir');
 
 const ROOT = path.resolve(__dirname, '..');
 const pkg = require('../package.json');
 const DECLARED = new Set([...Object.keys(pkg.dependencies || {}), ...Object.keys(pkg.devDependencies || {})]);
 // Loaded inside try/catch and reported as "not checked" when absent: optional by design.
-const OPTIONAL = new Set(['playwright']);
+// The list has one home, package.json peerDependenciesMeta (Doctrine 4).
+const OPTIONAL = new Set(Object.entries(pkg.peerDependenciesMeta || {}).filter(([, v]) => v && v.optional).map(([k]) => k));
+const RUNTIME = new Set(Object.keys(pkg.dependencies || {}));
 const STMT = /^\s*(?:(?:const|let|var)\s[^=\n]*=\s*)?require\(\s*['"]([^'"]+)['"]\s*\)/;
 
 function bareName(spec) {
@@ -73,6 +76,90 @@ describe('declared-deps: tests/ and scripts/', () => {
       for (const f of listJs(path.join(ROOT, d))) {
         for (const n of undeclaredIn(f, DECLARED)) found.push(`${path.relative(ROOT, f)}: ${n}`);
       }
+    }
+    assert.deepEqual(found, []);
+  });
+});
+
+// The published package (package.json "files") installs only "dependencies".
+// A shipped file may load a package that is a dependency, or an optional peer
+// from inside a try block so its absence is reported, never thrown. Parsed
+// with acorn: a regex cannot tell a require from one quoted in a rule's text.
+function parseShipped(src) {
+  const opts = { ecmaVersion: 'latest', allowHashBang: true, allowReturnOutsideFunction: true };
+  try { return acorn.parse(src, { ...opts, sourceType: 'module' }); } catch { return acorn.parse(src, { ...opts, sourceType: 'script' }); }
+}
+
+function loadedSpec(n) {
+  if (n.type === 'CallExpression' && n.callee.type === 'Identifier' && n.callee.name === 'require') {
+    const a0 = n.arguments[0];
+    return a0 && a0.type === 'Literal' && typeof a0.value === 'string' ? a0.value : null;
+  }
+  const hasSource = ['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration', 'ImportExpression'].includes(n.type);
+  return hasSource && n.source && n.source.type === 'Literal' && typeof n.source.value === 'string' ? n.source.value : null;
+}
+
+// Every bare package a source text loads, with whether the load sits in a try block.
+function loadsIn(src) {
+  const out = [];
+  (function walk(n, guarded) {
+    if (!n || typeof n.type !== 'string') return;
+    const spec = loadedSpec(n);
+    const name = spec && bareName(spec);
+    if (name) out.push({ name, guarded });
+    for (const k of Object.keys(n)) {
+      const v = n[k];
+      const g = guarded || (n.type === 'TryStatement' && k === 'block');
+      if (Array.isArray(v)) v.forEach((c) => walk(c, g));
+      else if (v && typeof v === 'object') walk(v, g);
+    }
+  })(parseShipped(src), false);
+  return out;
+}
+
+function shippedProblems(src) {
+  const bad = [];
+  for (const { name, guarded } of loadsIn(src)) {
+    if (RUNTIME.has(name)) continue;
+    if (!OPTIONAL.has(name)) bad.push(`${name}: not in dependencies or optional peers`);
+    else if (!guarded) bad.push(`${name}: optional peer loaded outside a try block`);
+  }
+  return bad;
+}
+
+function shippedFiles() {
+  const out = [];
+  for (const entry of pkg.files) {
+    const p = path.join(ROOT, entry);
+    if (entry.endsWith('/')) { if (fs.existsSync(p)) listJs(p, out); } else if (/\.(c|m)?js$/.test(entry)) out.push(p);
+  }
+  return out;
+}
+
+describe('declared-deps: the published package', () => {
+  it('control: an undeclared package and an unguarded optional peer are flagged', () => {
+    assert.deepEqual(shippedProblems("const m = require('not-a-declared-pkg-xyz');"), ['not-a-declared-pkg-xyz: not in dependencies or optional peers']);
+    assert.deepEqual(shippedProblems("const pw = require('playwright');"), ['playwright: optional peer loaded outside a try block']);
+    assert.deepEqual(shippedProblems("import yaml from 'js-yaml';"), ['js-yaml: not in dependencies or optional peers']);
+  });
+  it('control: a dependency, a guarded optional peer and quoted text pass', () => {
+    const quiet = "const a = require('acorn');\nlet ts; try { ts = require('typescript'); } catch { ts = null; }\nconst msg = \"use require('left-pad') instead\";\n// require('left-pad')\n";
+    assert.deepEqual(shippedProblems(quiet), []);
+  });
+  it('playwright and typescript are optional peers, never installed for the customer', () => {
+    assert.deepEqual([...OPTIONAL].sort(), ['playwright', 'typescript']);
+    for (const n of OPTIONAL) {
+      // A floor, never a wildcard (our own dependencies:wildcard rule) and never an upper bound a customer's newer install would trip.
+      assert.match(pkg.peerDependencies[n], /^>=\d+\.\d+\.\d+$/);
+      assert.ok(!RUNTIME.has(n) && !(pkg.optionalDependencies || {})[n]);
+    }
+  });
+  it('every shipped file loads only dependencies or guarded optional peers', () => {
+    const files = shippedFiles();
+    assert.ok(files.length > 300, `expected the shipped tree, saw ${files.length} files`);
+    const found = [];
+    for (const f of files) {
+      for (const b of shippedProblems(fs.readFileSync(f, 'utf8'))) found.push(`${path.relative(ROOT, f)}: ${b}`);
     }
     assert.deepEqual(found, []);
   });
