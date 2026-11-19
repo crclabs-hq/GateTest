@@ -247,9 +247,14 @@ describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
   // K = 40 leaves ~3.5x margin, and a shape that goes quadratic costs hundreds of times more, so it still fails.
   const CALIBRATION_K = 40;
   const refText = 'abc def(ghi) {jkl};\n'.repeat(Math.ceil((1 << 20) / 20));
+  // One calibration serves every shape run within 2 s of CPU of it (37 shapes x 3 passes was ~5 s of the file's budget alone).
+  let cached = null;
   const reference = () => {
+    if (cached && cpu() - cached.at < 2000) return cached.ms;
     const once = () => { const t = cpu(); for (let k = 0; k < 16; k++) { const re = /[a-z]+\(/g; while (re.exec(refText)) { /* linear scan */ } } return cpu() - t; };
-    return Math.max(1, Math.min(once(), once(), once()));
+    const ms = Math.max(1, Math.min(once(), once(), once()));
+    cached = { ms, at: cpu() };
+    return ms;
   };
   for (const [shape, mk] of Object.entries(all)) {
     it(`${shape}: bounded CPU at 1 MB (calibrated), and linear when judged`, async () => {
@@ -263,11 +268,11 @@ describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
       if (big.r.notChecked) return;
       // The backstop is the shared growth check: 8x the input may cost at most 8^1.5 (22.6x) the time, measured as the
       // minimum over adaptive samples of the main thread's CPU time, with a confirm-before-failing phase.
-      const small = Math.max(1, Math.round(n / 8));
+      const small = Math.max(1, Math.round(n / 16)); // 64 KB to 512 KB: the same x8 window, half the cost; the 1 MB budget above is still measured at 1 MB
       await assertNotSuperlinear(assert, `${shape}: judged at 1 MB`, (m) => {
         const text = mk(m);
         return () => scanProxyStream(text, 'src/a.ts');
-      }, { sizes: [small, n], maxEscalation: 1 });
+      }, { sizes: [small, Math.max(small * 8, Math.round(n / 2))], maxEscalation: 1, runs: 3, minRounds: 1, maxRounds: 3, samplingBudgetMs: 50 });
     });
   }
 });
