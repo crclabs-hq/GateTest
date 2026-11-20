@@ -20,6 +20,18 @@ EnvironmentFile=-/var/lib/gatetest/unit-env/platform.env
 ExecStart=/usr/local/bin/npm run start -- -p 3000 -H 127.0.0.1
 Restart=on-failure
 RestartSec=2
+# Deploy restarts: SIGTERM first (the app hands running scans back to the queue,
+# website/app/lib/scan-shutdown.js: up to 10 s grace, then release), SIGKILL only
+# after 30 s. systemd's 90 s default let a scan run on until it was killed
+# mid-flight and left its row `running` for ten minutes.
+# control-group (systemd's default, stated so the intent is on record; a drop-in still
+# overrides it, so check `systemctl cat gatetest-web` on the box): SIGTERM
+# reaches next-server itself, not only npm, and at the timeout every process in the unit is
+# killed, so no next-server outlives a stop (the box logged "next-server remains running after
+# unit stopped" on every stop, 2026-11-19).
+KillMode=control-group
+KillSignal=SIGTERM
+TimeoutStopSec=30
 StandardOutput=journal
 StandardError=journal
 

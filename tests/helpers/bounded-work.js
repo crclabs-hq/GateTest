@@ -28,14 +28,30 @@
  * Time mode, and why it resists load (merge gate, 2026-11-14: six PRs failed
  * tests/bounded-work.test.js with the small size clean at 2.3 ms and the large
  * size's BEST of 4-8 samples at 71-128 ms, x31-x55 against a limit of x22.6):
- *   1. The clock is the process's CPU time (process.cpuUsage user + system),
- *      not the wall clock. CAVEAT: CPU time does not see WAITING: sleep, I/O wait
- *      and child processes cost wall time, not this process's CPU. A caller whose
- *      work waits (a timer, a socket, a spawn) must pass the wall clock,
- *      `clock: () => performance.now()`, and then owns the load tolerance that
- *      implies; none of the callers in this repo measures waiting. A busy neighbour stretches wall time by
- *      (runnable processes / cores) but takes nothing off the CPU time this
- *      process is charged, so most of the theft is never measured at all.
+ *   1. The clock is the CPU time of the thread that runs the work (the main
+ *      thread: process.threadCpuUsage user + system), not the wall clock and not
+ *      the whole process. A busy neighbour stretches wall time by (runnable
+ *      processes / cores) but takes nothing off the CPU time this thread is
+ *      charged, so most of the theft is never measured at all.
+ *      Why the thread and not the process (merge gate, 2026-11-17: ssrf-guard-clause
+ *      x26.7 and x29.1, forensic-stub-outcome x23.6, against a limit of x22.6, on
+ *      linear code): process CPU also counts V8's helper threads (parallel and
+ *      concurrent GC, background compilation). The small size has GC-free calls,
+ *      so its minimum carries no GC; every call of the large size allocates past
+ *      the young generation and pays a collection, much of it on helper threads
+ *      whose CPU grows when they are preempted mid-collection. Measured on one
+ *      long ssrf line: at 4000 units the fastest call spent 0 % off the main
+ *      thread, at 32000 units 40 % (53.2 ms process, 32.7 ms main thread), so
+ *      the process ratio was x13 at rest and reached x29 under load while the
+ *      main-thread ratio stays near the linear x8.
+ *      Where the runtime has no per-thread clock (no process.threadCpuUsage) the
+ *      process clock is the fallback; `CLOCK_KIND` says which one is in use.
+ *      CAVEAT: this clock does not see WAITING (sleep, I/O wait, child
+ *      processes) nor work handed to other threads (libuv's pool: async fs,
+ *      zlib, crypto). A caller whose cost is waiting or off-thread work must
+ *      pass the wall clock, `clock: () => performance.now()`, and then owns the
+ *      load tolerance that implies; none of the callers in this repo measures
+ *      waiting, and none times work whose cost is mostly off the main thread.
  *   2. The estimator is a MINIMUM over many samples, and the number of samples
  *      is adaptive, not fixed: the two sizes are sampled in alternating blocks
  *      until neither minimum has improved by more than 3 % for one round
@@ -54,7 +70,12 @@
  */
 
 const MIN_BATCH_MS = 5;
-const MAX_REPS = 4096;
+// A batch spans at least this many steps of the clock, so rounding to its tick moves one reading by a
+// quarter at most. A Linux runner's thread clock steps in scheduler ticks of a few ms; 4096 reps of a
+// 0.0006 ms work there were one 2.6 ms batch that read 0, "too fast to time" (merge gate run 2341).
+const TICKS_PER_BATCH = 4;
+const MAX_REPS = 1 << 22; // a ceiling on reps per batch, reached only by work far cheaper than a microsecond
+const CLOCK_PROBE_MS = 25; // real CPU the step probe may spin: over two 10 ms ticks (HZ=100); a virtual clock that moves only with the work never steps
 const DEFAULT_RUNS = 5;
 const TARGET_MS = 100; // climb until the large run takes this long (a gauge for the climb, never asserted)
 const MAX_ESCALATION = 64;
@@ -67,8 +88,12 @@ const SAMPLING_BUDGET_MS = 400; // CPU the first sampling phase may spend (or 6 
 const MISS_BUDGET_FACTOR = 2; // the confirm-before-failing phase may spend this many times that
 const MISS_STABLE_ROUNDS = 2;
 
-/** Cumulative CPU milliseconds of this process (user + system). Only differences are meaningful. */
-const cpuClock = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
+/** Which CPU clock `cpuClock` reads: 'thread' (the calling thread only) where the runtime has one, else 'process'. */
+const CLOCK_KIND = typeof process.threadCpuUsage === 'function' ? 'thread' : 'process';
+/** Cumulative CPU milliseconds (user + system) of the calling thread, or of the process as the fallback. Only differences are meaningful. */
+const cpuClock = CLOCK_KIND === 'thread'
+  ? () => { const u = process.threadCpuUsage(); return (u.user + u.system) / 1000; }
+  : () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
 
 async function batchMs(thunk, reps, clock, factor = 1) {
   const t0 = clock();
@@ -81,12 +106,44 @@ async function batchMs(thunk, reps, clock, factor = 1) {
   return clock() - t0;
 }
 
-/** Warm `thunk` up and pick the batch size that makes one timed batch long enough to read the clock. */
+/** The step `clock` advances by on its own, in ms: spin until it moves; 0 when it does not move within CLOCK_PROBE_MS. */
+function clockStepMs(clock) {
+  const t0 = clock();
+  const until = cpuClock() + CLOCK_PROBE_MS;
+  let t = t0;
+  while (t === t0 && cpuClock() < until) t = clock();
+  return t > t0 ? t - t0 : 0;
+}
+
+/**
+ * Warm `thunk` up and pick the batch size that makes one timed batch long enough to read the clock:
+ * MIN_BATCH_MS, or TICKS_PER_BATCH steps of a coarse clock, whichever is longer.
+ */
 async function calibrate(thunk, clock) {
   await thunk(); // warm-up: JIT, regex compilation, lazy requires
+  const targetMs = Math.max(MIN_BATCH_MS, TICKS_PER_BATCH * clockStepMs(clock));
   let reps = 1;
-  while (reps < MAX_REPS && (await batchMs(thunk, reps, clock)) < MIN_BATCH_MS) reps *= 4;
-  return reps;
+  while (reps < MAX_REPS && (await batchMs(thunk, reps, clock)) < targetMs) reps *= 4;
+  return { reps, targetMs };
+}
+
+/**
+ * One per-call sample of `thunk`, in CPU ms, or Infinity when none could be taken. Calibration runs on a cold
+ * thunk; the JIT then makes the same work several times cheaper, and a batch sized for the cold cost can span
+ * less than one clock tick and read 0 (merge-train preview for #9367, 2026-11-20: hasUseClientDirective "too fast
+ * to time at x64"; a 0 reading on the LARGE size would instead pass anything as "ratio 0"). A batch that reads under
+ * half the calibrated target is not a measurement (its tick rounding is a large share of it): grow the batch x4 and
+ * take it again, up to MAX_REPS. Growth is remembered in `state.reps`. At the cap a positive reading is still taken;
+ * a 0 never is, so work that stays unmeasurable even there ends as `notChecked`, never as a pass.
+ */
+async function sampleMs(thunk, state, clock, stretch) {
+  if (state.unmeasurable) return Infinity; // a batch of MAX_REPS already read 0: more of the same costs time and tells nothing
+  for (;;) {
+    const ms = await batchMs(thunk, state.reps, clock, stretch);
+    if (ms >= state.targetMs / 2 && ms > 0) return ms / state.reps;
+    if (state.reps >= MAX_REPS) { state.unmeasurable = ms <= 0; return ms > 0 ? ms / state.reps : Infinity; }
+    state.reps = Math.min(state.reps * 4, MAX_REPS);
+  }
 }
 
 /**
@@ -100,8 +157,8 @@ async function calibrate(thunk, clock) {
  * and may be called again on the same sampler: the minima only ever fall.
  */
 async function makeSampler(small, large, runs, clock, disturb, limits) {
-  const repsSmall = await calibrate(small, clock);
-  const repsLarge = await calibrate(large, clock);
+  const stateSmall = await calibrate(small, clock);
+  const stateLarge = await calibrate(large, clock);
   const perBlock = Math.max(2, Math.ceil(runs / 2)); // 3 samples a size a round at the default 5 runs: the happy path (2 rounds) costs what the old fixed 2 x 3 did
   const best = { small: Infinity, large: Infinity };
   let rounds = 0;
@@ -110,8 +167,8 @@ async function makeSampler(small, large, runs, clock, disturb, limits) {
   const stretchFor = (which) => { const n = seen[which]; seen[which] += 1; return disturb ? Number(disturb(which, n)) || 1 : 1; };
   const round = async () => {
     const t0 = clock();
-    for (let i = 0; i < perBlock; i += 1) best.small = Math.min(best.small, (await batchMs(small, repsSmall, clock, stretchFor('small'))) / repsSmall);
-    for (let i = 0; i < perBlock; i += 1) best.large = Math.min(best.large, (await batchMs(large, repsLarge, clock, stretchFor('large'))) / repsLarge);
+    for (let i = 0; i < perBlock; i += 1) best.small = Math.min(best.small, await sampleMs(small, stateSmall, clock, stretchFor('small')));
+    for (let i = 0; i < perBlock; i += 1) best.large = Math.min(best.large, await sampleMs(large, stateLarge, clock, stretchFor('large')));
     rounds += 1;
     roundCost = Math.max(roundCost, clock() - t0);
   };
@@ -131,13 +188,12 @@ async function makeSampler(small, large, runs, clock, disturb, limits) {
   return { best, refine, rounds: () => rounds };
 }
 
-/** CPU milliseconds one warm call of `thunk` takes (user + system); load on the machine barely moves it. */
+/** CPU milliseconds one warm call of `thunk` takes on `cpuClock`; load on the machine barely moves it. */
 async function cpuMs(thunk) {
   await thunk();
-  const c0 = process.cpuUsage();
+  const c0 = cpuClock();
   await thunk();
-  const d = process.cpuUsage(c0);
-  return (d.user + d.system) / 1000;
+  return cpuClock() - c0;
 }
 
 /**
@@ -171,7 +227,7 @@ async function measureSteps({ sizes, count }) {
  * one-line note on stderr. `notChecked` is only for a window too fast to time.
  * `samplingBudgetMs`, `minRounds` and `maxRounds` bound the sampling (CPU ms; defaults 400, 2, 40); a caller
  * that passes `maxRounds` also drops the 12-rounds floor on the budget, which is how the self-tests keep small.
- * Two seams exist for the self-tests only: `clock` (default: process CPU time), a function returning
+ * Two seams exist for the self-tests only: `clock` (default: `cpuClock`, the main thread's CPU time), a function returning
  * cumulative ms, and `disturb(which, index)`, called before each timed sample ('small' | 'large', the
  * index counting that size's samples), returning a stretch factor (1 = leave it alone) that is burnt
  * as a busy-wait inside the sample: simulated CPU theft aimed at one size.
@@ -184,15 +240,17 @@ async function measureGrowth(makeWork, opts) {
   let factor = 1;
   // The climb is gauged in CPU time, not wall time: a loaded machine stretches the wall clock, which
   // would stop the climb sooner and leave the quadratic term smaller next to the linear one.
-  const cpu0 = process.cpuUsage();
-  const spentMs = () => { const d = process.cpuUsage(cpu0); return (d.user + d.system) / 1000; };
+  const cpu0 = cpuClock();
+  const spentMs = () => cpuClock() - cpu0;
   let stoppedEarly = false;
   let budget = budgetMs;
   while (factor < maxEscalation) {
     const cost = await cpuMs(makeWork(large0 * factor));
     if (budget === undefined) budget = Math.max(BUDGET_FACTOR * cost, 40 * targetMs);
     if (cost >= targetMs) break;
-    if (spentMs() > budget) { stoppedEarly = true; break; }
+    // `>=`, not `>`: a first window cheaper than the CPU clock's resolution reads 0 ms spent, and
+    // `0 > 0` doubled a climb whose budget was 0 (CI run 2266, bounded-work.test.js CONTROL 5).
+    if (spentMs() >= budget) { stoppedEarly = true; break; }
     factor *= 2;
   }
   if (stoppedEarly) {
@@ -218,7 +276,7 @@ async function measureGrowth(makeWork, opts) {
   const tLarge = sampler.best.large;
   const ratio = tLarge / tSmall;
   // Not checked only when even the window reached could not be measured; the base window is always judged.
-  const notChecked = !(tSmall > 0 && Number.isFinite(ratio));
+  const notChecked = !(Number.isFinite(tSmall) && tSmall > 0 && Number.isFinite(tLarge) && tLarge > 0 && Number.isFinite(ratio));
   return { mode: 'time', tSmall, tLarge, k, limit, ratio, sizes: used, factor, stoppedEarly, notChecked, rounds: sampler.rounds(), superlinear: ratio >= limit };
 }
 
@@ -252,4 +310,4 @@ async function assertNotSuperlinear(assert, label, makeWork, opts) {
   return m;
 }
 
-module.exports = { assertNotSuperlinear, measureGrowth };
+module.exports = { assertNotSuperlinear, measureGrowth, cpuClock, CLOCK_KIND };

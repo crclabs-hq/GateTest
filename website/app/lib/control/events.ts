@@ -32,6 +32,28 @@ export async function appendEvent(sql: Sql, ev: NewEvent): Promise<ReadResult<tr
   }
 }
 
+/** How long an outbox row is kept. A stream client that was away longer resyncs from a read, not the outbox. */
+export const EVENT_RETENTION_DAYS = 7;
+const PURGE_BATCH = 5000;
+
+/**
+ * Delete events older than `days` (at most one batch per call, so the delete is bounded).
+ * Returns how many rows went; `not_checked` when the table cannot be written.
+ */
+export async function purgeOlderThan(
+  sql: (strings: TemplateStringsArray, ...values: unknown[]) => PromiseLike<Row[]>,
+  days: number = EVENT_RETENTION_DAYS,
+): Promise<ReadResult<number>> {
+  const d = Math.min(Math.max(Math.trunc(days) || EVENT_RETENTION_DAYS, 1), 365);
+  try {
+    const rows = await sql`DELETE FROM control_events WHERE id IN (
+      SELECT id FROM control_events WHERE at < NOW() - make_interval(days => ${d}::int) ORDER BY id LIMIT ${PURGE_BATCH}) RETURNING id`;
+    return ok(rows.length);
+  } catch (err) {
+    return notChecked(logFailure("events_not_purged", err));
+  }
+}
+
 function toEvent(r: Row): ControlEvent {
   return { id: Number(r.id), at: new Date(String(r.at)).toISOString(), kind: String(r.kind), actor: String(r.actor), host: r.host === "gluecron" || r.host === "github" ? r.host : null, data: r.data };
 }

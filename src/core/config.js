@@ -740,6 +740,9 @@ const DEFAULT_CONFIG = {
     // constructor for precedence). `wouldBlock` on the finding always shows
     // what a stricter policy would have decided.
     modelVerdictsBlock: false,
+    // ADR-021 Stage 1: rule standing gates blocking. `null` = not set: a
+    // hosted scan enforces, a CLI scan does not until Stage 2 (runner.js).
+    enforceStanding: null,
   },
 
   // Flaky-test ledger (launch board move 6, src/core/flaky-ledger.js). When
@@ -962,7 +965,7 @@ const KNOWN_ROOT_KEYS = new Set([
 
 class GateTestConfig {
   constructor(projectRoot) {
-    this.projectRoot = projectRoot || process.cwd();
+    this.projectRoot = path.resolve(projectRoot || process.cwd()); // absolute: one root, however it was written
     this.configPath = path.join(this.projectRoot, '.gatetest', 'config.json');
     this.config = this._loadConfig();
     this._applyArtifactEnvOverrides();

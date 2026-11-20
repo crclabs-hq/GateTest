@@ -25,6 +25,7 @@ const fs = require('fs');
 const path = require('path');
 
 const PKG_VERSION = require('../../package.json').version;
+const { provenanceLine: ruleStandingLine } = require('./rule-standing');
 
 /**
  * The canonical identity of every failing check in a run — order-independent
@@ -164,6 +165,9 @@ function buildProvenance(summary, opts = {}) {
       ignoreWarnings: Array.isArray(summary.ignoreWarnings) ? summary.ignoreWarnings : [],
     },
     policy: { configFile, ignoreFile },
+    // Which rule-standing ledger labelled the findings (ADR-021 Stage 0):
+    // 'shadow' means the label is informational and decides nothing.
+    ruleStanding: ruleStandingLine({ enforce: Boolean(summary.standing && summary.standing.enforced) }),
     findings: { count: fingerprints.length, sha256: sha256(fingerprints.join('\n')) },
   };
 }

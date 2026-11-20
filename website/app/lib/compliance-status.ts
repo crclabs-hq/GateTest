@@ -18,7 +18,7 @@ export interface ControlStatus {
   id: string;
   framework: "SOC2" | "HIPAA" | "BOTH";
   name: string;
-  status: "in_place" | "manual" | "todo";
+  status: "in_place" | "manual" | "open";
   evidence: string;
 }
 

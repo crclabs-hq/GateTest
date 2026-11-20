@@ -230,6 +230,66 @@ describe('a wedged worker is killed at deadline + grace', () => {
   });
 });
 
+describe('a killed worker names the module that held it', () => {
+  const STUCK = [
+    "const { parentPort } = require('worker_threads');",
+    "parentPort.postMessage({ type: 'ready' });",
+    "parentPort.postMessage({ type: 'progress', name: 'fastMod' });",
+    "parentPort.postMessage({ type: 'module', envelope: { name: 'fastMod', status: 'passed' } });",
+    "parentPort.postMessage({ type: 'progress', name: 'slowMod' });",
+    "setInterval(() => {}, 1000);",
+    '',
+  ].join('\n');
+
+  it('the deadline kill carries the in-flight module, the finished count and the slowest, and logs one line', async () => {
+    await withFakeWorker(STUCK, async () => {
+      const warned = [];
+      const realWarn = console.warn;
+      console.warn = (...a) => { warned.push(a.join(' ')); };
+      let caught;
+      try {
+        await runFullEngineOffThread({ ...base(), deadlineMs: Date.now() + 100, threadKillGraceMs: 400 }).catch((e) => { caught = e; });
+      } finally {
+        console.warn = realWarn;
+      }
+      assert.ok(caught, 'rejected');
+      assert.strictEqual(caught.inFlightModule.name, 'slowMod');
+      assert.strictEqual(typeof caught.inFlightModule.seconds, 'number');
+      assert.strictEqual(caught.completedModules, 1);
+      assert.strictEqual(caught.slowestModules[0].name, 'fastMod');
+      assert.match(caught.threadKilled, /deadline plus grace\); in flight: slowMod for \d+ s; 1 modules finished; slowest: fastMod/);
+      assert.ok(warned.some((l) => l.includes('in flight: slowMod')), 'one journal line names the module');
+    });
+  });
+
+  it('a worker that dies mid-module says which one', async () => {
+    const DIES = "const { parentPort } = require('worker_threads'); parentPort.postMessage({ type: 'ready' }); parentPort.postMessage({ type: 'progress', name: 'crashMod' }); setTimeout(() => process.exit(3), 50);\n";
+    await withFakeWorker(DIES, async () => {
+      await assert.rejects(runFullEngineOffThread(base()), (e) => e.inFlightModule && e.inFlightModule.name === 'crashMod' && /exited with code 3; in flight: crashMod/.test(e.threadKilled));
+    });
+  });
+
+  it('control: a wedged worker that never reported a module keeps the plain message and no module fields set', async () => {
+    const SILENT = "const { parentPort } = require('worker_threads'); parentPort.postMessage({ type: 'ready' }); setInterval(() => {}, 1000);\n";
+    await withFakeWorker(SILENT, async () => {
+      await assert.rejects(
+        runFullEngineOffThread({ ...base(), deadlineMs: Date.now() + 100, threadKillGraceMs: 300 }),
+        (e) => /\(deadline plus grace\)$/.test(e.threadKilled) && e.inFlightModule === null && e.completedModules === 0,
+      );
+    });
+  });
+
+  it('control: a normal run is unchanged and the result carries no progress fields', async () => {
+    const res = await runFullEngineOffThread({ ...base(), deadlineMs: Date.now() + 120000, threadKillGraceMs: 30000 });
+    assert.strictEqual(res.engineMeta.thread, 'worker');
+    for (const k of ['inFlightModule', 'completedModules', 'slowestModules']) {
+      assert.ok(!(k in res) && !(k in res.engineMeta), `${k} must not leak into a healthy result`);
+    }
+    const inline = await runFullEngine({ ...base(), onModuleStart: () => {} });
+    assert.deepStrictEqual(shape(res), shape(inline));
+  });
+});
+
 describe('the worker heap is limited', () => {
   const ALLOCATE = (mb) => `const { parentPort } = require('worker_threads');
 parentPort.postMessage({ type: 'ready' });
@@ -322,5 +382,38 @@ describe('the web process keeps its loop and its exit code', () => {
     const parent = makeTempDir('gt-offthread-clean-');
     await runFullEngineOffThread({ ...base(), workspaceParent: parent });
     assert.deepStrictEqual(fs.readdirSync(parent), []);
+  });
+});
+
+describe('the kill line is built from the real runner callback shape', () => {
+  const { TestResult } = require('../src/core/runner.js');
+
+  it('names the in-flight module and real durations when fed the runner TestResult events', () => {
+    const tracker = runner.makeProgressTracker();
+    const names = [];
+    const hook = runner.progressHook(
+      (env) => tracker.end(env.name, env.duration),
+      (name) => { names.push(name); tracker.start(name); },
+    );
+    const done = new TestResult('syntax');
+    done.start();
+    hook('module:start', done);
+    done.endTime = done.startTime + 42;
+    done.duration = 42;
+    hook('module:end', done);
+    const hung = new TestResult('hangingMod');
+    hung.start();
+    hook('module:start', hung);
+    assert.deepStrictEqual(names, ['syntax', 'hangingMod']);
+    const text = runner.progressSummary(tracker.snapshot());
+    assert.match(text, /in flight: hangingMod for \d+ s/);
+    assert.match(text, /slowest: syntax 42 ms/);
+    assert.ok(tracker.snapshot().slowestModules[0].ms > 0);
+  });
+
+  it('control: a start event with no usable name prints unknown, never an empty string', () => {
+    const tracker = runner.makeProgressTracker();
+    runner.progressHook(() => {}, (n) => tracker.start(n))('module:start', {});
+    assert.match(runner.progressSummary(tracker.snapshot()), /in flight: unknown for/);
   });
 });

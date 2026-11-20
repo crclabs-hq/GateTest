@@ -18,12 +18,19 @@
 // (Doctrine #1: three states, and "not checked" prints).
 const DEFAULT_SECURITY_FILE_SCAN_BUDGET_MS = 60_000;
 
+// Share of the runner's per-module timeout (config._moduleTimeoutMs) this module
+// may spend before it stops reading files and reports the rest as not checked
+// (the pattern of src/modules/cross-file-taint.js). The scan is synchronous, so
+// the runner's own timeout race cannot fire while it runs: only the module can
+// stop itself. Without a budget (direct calls, tests) it runs unmetered.
+const MODULE_BUDGET_SHARE = 0.75;
+
 const BaseModule = require('./base-module');
 const { honoured } = require('../core/inline-markers');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe, splitTopLevel } = require('../core/inner-html-safety');
-const { bindingIsInert, bindingSanitisedKind } = require('../core/inert-binding');
+const { bindingSanitisedKind, exprIsNumeric, holeIsInert } = require('../core/inert-binding');
 const { holeIsSanitised, sanitisedSpans, sqlStateBefore, slotAllows } = require('../core/sql-sanitizers');
 const { everyEvalIsFixedLiteral } = require('../core/static-literal');
 const fs = require('fs');
@@ -57,7 +64,7 @@ const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
-const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert } = require('../core/secret-value-shape');
+const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert, secretShape } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const http = require('http');
 const https = require('https');
@@ -160,7 +167,7 @@ function credentialIsFullyExpanded(matchedText) {
 const PLACEHOLDER_PASSWORD_RE = /^(?:password|passwd|passwort|pwd|pass|secret|changeme|change_me|example|placeholder|x{3,})$/i;
 const LOCAL_HOST_RE = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal|[a-z0-9_-]+)$/i;
 
-function connectionStringIsDevDefault(matchedText) {
+function connectionStringIsDevDefault(matchedText, line) {
   const schemeEnd = matchedText.indexOf('://');
   if (schemeEnd === -1) return false;
   const at = matchedText.indexOf('@', schemeEnd + 3);
@@ -173,7 +180,7 @@ function connectionStringIsDevDefault(matchedText) {
   if (!password) return false;
   if (PLACEHOLDER_PASSWORD_RE.test(password)) return true;
   // `.invalid` host / HTML-escaped `&lt;password&gt;`: src/core/secret-value-shape.js.
-  if (connectionStringIsInert(matchedText)) return true;
+  if (connectionStringIsInert(matchedText, line)) return true;
   const host = matchedText.slice(at + 1).split(/[/:?#]/)[0];
   return user === password && LOCAL_HOST_RE.test(host);
 }
@@ -296,7 +303,7 @@ const SQL_CONSTANT_SPLICE_RE = /^\s*(?:[A-Z][A-Z0-9_]+|\d+(?:\.\d+)?)\s*$/;
 const SQL_PLAIN_IDENT_RE = /^[A-Za-z_$][\w$]*$/;
 
 function sqlSpliceIsConstantOnly(line, match, inert = () => false, sanitisedBinding = () => null) {
-  const isInert = (s) => SQL_CONSTANT_SPLICE_RE.test(s) || (SQL_PLAIN_IDENT_RE.test(s.trim()) && inert(s.trim()));
+  const isInert = (s) => SQL_CONSTANT_SPLICE_RE.test(s) || inert(s.trim());
   // `const q = escapeLiteral(a)` is clear where its kind fits the quote slot.
   const boundOk = (id, state) => SQL_PLAIN_IDENT_RE.test(id.trim()) && slotAllows(sanitisedBinding(id.trim()), state);
   const text = match[0];
@@ -341,6 +348,13 @@ function sqlSpliceIsConstantOnly(line, match, inert = () => false, sanitisedBind
   return sawIdent;
 }
 
+// A callee's source for the numeric proof: a function of this file, else a relative import (one hop).
+function helperFor(lines, masked, resolveImport) {
+  const text = masked.join('\n');
+  return (name) => (new RegExp(`(?<![\\w$.])(?:function\\s+${name}\\s*\\(|(?:const|let|var)\\s+${name}\\s*(?::[^=;]+)?=)`).test(text)
+    ? { lines, masked, name } : resolveImport(name));
+}
+
 // Every SQL-looking splice on a line, concat form and template form, in
 // source order. A fresh global regex per call: the shared ones are stateless.
 function sqlMatchesOnLine(line) {
@@ -371,15 +385,111 @@ function weakHashAt(code, line, callRe, weakRe) {
   return null;
 }
 
+// Upper bound on the text the per-run caches hold (read and masked, each).
+const CACHE_CHARS = 64 * 1024 * 1024;
+
 class SecurityModule extends BaseModule {
   constructor() {
     super('security', 'Security Analysis');
   }
 
+  /** True once the runner's per-module budget (`_budgetAt`) is spent. */
+  _overModuleBudget() {
+    return this._budgetAt != null && Date.now() > this._budgetAt;
+  }
+
+  /**
+   * Per-run caches (Doctrine 14, measured 2026-11-20): the eleven file scans
+   * below each walked the tree, read every file and masked it again. Inside
+   * `run()` the walk, the bytes and the mask are each computed once per
+   * distinct input and shared; outside `run()` (a test calling one check
+   * directly) nothing is cached, so a file rewritten between calls is re-read.
+   * Bounded: past CACHE_CHARS of text a file is simply not cached, which is the
+   * old behaviour, never a different answer.
+   */
+  _openCaches() {
+    this._cache = { walks: new Map(), reads: new Map(), masks: new Map(), readChars: 0, maskChars: 0 };
+  }
+
+  _closeCaches() {
+    this._cache = null;
+  }
+
+  /** `fs.readFileSync(file, 'utf-8')`, once per file per run; throws exactly as fs does. */
+  _read(file) {
+    const c = this._cache;
+    if (!c) return fs.readFileSync(file, 'utf-8');
+    const hit = c.reads.get(file);
+    if (hit !== undefined) return hit;
+    const text = fs.readFileSync(file, 'utf-8');
+    if (c.readChars + text.length <= CACHE_CHARS) { c.reads.set(file, text); c.readChars += text.length; }
+    return text;
+  }
+
+  /** The walk is the same for the same (root, extensions, excludes) within one run; callers get their own array. */
+  _collectFiles(projectRoot, patterns, excludes = []) {
+    const c = this._cache;
+    if (!c) return super._collectFiles(projectRoot, patterns, excludes);
+    const key = `${projectRoot}\0${patterns.join(',')}\0${excludes.join(',')}`;
+    let files = c.walks.get(key);
+    if (!files) { files = super._collectFiles(projectRoot, patterns, excludes); c.walks.set(key, files); }
+    return files.slice();
+  }
+
+  /** Masked lines, once per (content, path) per run. The array is shared: callers only read it. */
+  _maskedLines(content, rel = '') {
+    const c = this._cache;
+    if (!c) return super._maskedLines(content, rel);
+    let byRel = c.masks.get(content);
+    const hit = byRel && byRel.get(rel);
+    if (hit) return hit;
+    const lines = super._maskedLines(content, rel);
+    if (c.maskChars + content.length <= CACHE_CHARS) {
+      if (!byRel) { byRel = new Map(); c.masks.set(content, byRel); }
+      byRel.set(rel, lines);
+      c.maskChars += content.length;
+    }
+    return lines;
+  }
+
+  /**
+   * The files of one scan, in order, stopping at the module budget. What it did
+   * not yield is counted in `_cutHere` (this scan) and `_notAnalysed` (the
+   * largest cut of any scan), which `run` reports as `security:not-checked`.
+   */
+  *_within(files) {
+    this._cutHere = 0;
+    for (let i = 0; i < files.length; i++) {
+      if (this._overModuleBudget()) {
+        this._cutHere = files.length - i;
+        this._notAnalysed = Math.max(this._notAnalysed || 0, this._cutHere);
+        return;
+      }
+      yield files[i];
+    }
+  }
+
   async run(result, config) {
     this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
+    const budgetMs = config && config._moduleTimeoutMs;
+    this._budgetAt = typeof budgetMs === 'number' && budgetMs > 0 ? Date.now() + budgetMs * MODULE_BUDGET_SHARE : null;
+    this._notAnalysed = 0;
+    this._cutHere = 0;
 
+    this._openCaches();
+    try {
+      this._runFileChecks(result, config, projectRoot, budgetMs);
+    } finally {
+      this._closeCaches();
+    }
+
+    // Live security headers validation
+    await this._checkSecurityHeaders(config, result);
+  }
+
+  /** Every check that reads the tree. Run with the per-run caches open. */
+  _runFileChecks(result, config, projectRoot, budgetMs) {
     // Dependency vulnerability scan
     this._checkDependencies(projectRoot, result, this._isHosted(config));
 
@@ -422,9 +532,22 @@ class SecurityModule extends BaseModule {
       ['unsafe markdown sanitiser', () => this._checkMarkedSanitize(projectRoot, result)],
     ];
     const skipped = [];
+    const budgetSkipped = [];
     for (const [label, fn] of fileScans) {
+      if (this._overModuleBudget()) { budgetSkipped.push(label); continue; }
       if (Date.now() > deadline) { skipped.push(label); continue; }
       fn();
+    }
+    if (this._notAnalysed > 0 || budgetSkipped.length > 0) {
+      result.addCheck('security:not-checked', true, {
+        severity: 'info',
+        notChecked: true,
+        message: `Security scan stopped at its time budget (${Math.round((budgetMs * MODULE_BUDGET_SHARE) / 1000)}s of the module's ${Math.round(budgetMs / 1000)}s): ` +
+          `${this._notAnalysed} file(s) not analysed by the scan that was cut` +
+          `${budgetSkipped.length ? `; not run at all: ${budgetSkipped.join(', ')}` : ''}. Findings cover only the rest.`,
+        notAnalysed: this._notAnalysed,
+        notRun: budgetSkipped,
+      });
     }
     if (skipped.length > 0) {
       result.addCheck('security:budget', true, {
@@ -456,9 +579,6 @@ class SecurityModule extends BaseModule {
 
     // Environment file security
     this._checkEnvFiles(projectRoot, result);
-
-    // Live security headers validation
-    await this._checkSecurityHeaders(config, result);
   }
 
   _checkDependencies(projectRoot, result, hosted = false) {
@@ -726,12 +846,12 @@ class SecurityModule extends BaseModule {
     // /* block comment */, which a naive grep counts as protection.
     const posture = { express: false, sessionMw: false, mutatingRoute: false, csrf: false, helmet: false };
 
-    for (const file of files) {
+    for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
       // Normalise to forward slashes for cross-platform regex match.
       const normalisedPath = relPath.replace(/\\/g, '/');
       if (SCANNER_PATH_RE.test(normalisedPath)) continue;
-      const content = fs.readFileSync(file, 'utf-8');
+      const content = this._read(file);
       const lines = content.split(/\r?\n/);
       // Strings, regex literals and comments blanked to spaces, offsets kept
       // (BaseModule._maskedLines — the one stripper). Every dangerous pattern
@@ -825,7 +945,7 @@ class SecurityModule extends BaseModule {
       }
     }
 
-    if (files.length > 0) {
+    if (files.length > 0 && this._cutHere === 0) {
       result.addCheck('security:source-scan', true, { message: `Scanned ${files.length} source files` });
     }
 
@@ -857,14 +977,15 @@ class SecurityModule extends BaseModule {
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/components\/howitworks|website\/app\/for|website\/app\/api\/admin\/auth|website\/app\/api\/scan|website\/app\/components\/LiveScanTerminal|tests|integrations\/infra)\//;
 
     let totalFindings = 0;
+    const importCache = new Map(); // one per run: a helper file is read once
 
-    for (const file of files) {
+    for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath)) continue;
 
       let content;
       try {
-        content = fs.readFileSync(file, 'utf-8');
+        content = this._read(file);
       } catch {
         continue;
       }
@@ -877,13 +998,14 @@ class SecurityModule extends BaseModule {
       // counter this replaced (2026-09-05) could not see either spanning
       // lines.
       const masked = this._maskedLines(content);
+      const resolveImport = makeImportResolver({ projectRoot, file, lines, cache: importCache });
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         // EVERY splice on the line is judged: a line holding two queries is
         // clean only when each one is (a constant-only first query used to
         // vouch for a request-input second one — review of #6803).
-        const inert = (id) => bindingIsInert(lines, masked, i, id);
+        const inert = (id) => holeIsInert(lines, masked, i, id) || exprIsNumeric(lines, masked, i, id, helperFor(lines, masked, resolveImport));
         const live = sqlMatchesOnLine(line).some((m) => !this._insideLiteral(masked, lines, i, m.index) && !sqlSpliceIsConstantOnly(line, m, inert, (id) => bindingSanitisedKind(lines, masked, i, id)));
         if (!live) continue;
 
@@ -908,7 +1030,9 @@ class SecurityModule extends BaseModule {
     }
 
     const reported = this._liveFindingCount(result, 'security:sql-injection:', totalFindings);
-    if (reported === 0) {
+    if (reported === 0 && this._cutHere > 0) {
+      // cut by the module budget: no clean summary for a scan that did not finish
+    } else if (reported === 0) {
       result.addCheck('security:sql-injection-scan', true, {
         message: `Scanned ${files.length} source files for SQL injection — none found`,
       });
@@ -1028,13 +1152,13 @@ class SecurityModule extends BaseModule {
   _checkDisclosure(projectRoot, result) {
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
     const configTexts = [];
-    for (const file of this._collectFiles(projectRoot, JS_SOURCE_EXTS)) {
+    for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
       const relPath = repoRelative(projectRoot, file);
       // Tests plant these shapes on purpose (a fake secret, a fixture error
       // message) — gluecron-src's own tests were the first two hits.
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || isTestPath(relPath)) continue;
       let content;
-      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      try { content = this._read(file); } catch { continue; }
       configTexts.push({ relPath, content });
     }
     // Repo-wide facts first (which error classes only carry the code's own
@@ -1068,11 +1192,11 @@ class SecurityModule extends BaseModule {
         file: f.relPath, line: f.line, severity: f.severity, message: f.message, suggestion: f.suggestion,
       });
     }
-    for (const file of this._collectFiles(projectRoot, ['.json'])) {
+    for (const file of this._within(this._collectFiles(projectRoot, ['.json']))) {
       if (path.basename(file) !== 'package.json') continue;
       const relPath = repoRelative(projectRoot, file);
       let text;
-      try { text = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      try { text = this._read(file); } catch { continue; }
       for (const f of peerMetaDrift(relPath, text)) {
         result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {
           file: relPath, line: f.line, severity: f.severity, message: f.message, suggestion: f.suggestion,
@@ -1102,12 +1226,12 @@ class SecurityModule extends BaseModule {
     const CREDENTIAL_STRONG_RE = /(?:password|passwd|passphrase|secret|credential|api[_-]?key)/i;
     const CREDENTIAL_WEAK_RE = /\b(?:pwd|pin|token|salt)\b/i;
 
-    for (const file of files) {
+    for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/'))) continue;
 
       let content;
-      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      try { content = this._read(file); } catch { continue; }
       const lines = content.split(/\r?\n/);
       const masked = this._maskedLines(content);
 
@@ -1153,11 +1277,11 @@ class SecurityModule extends BaseModule {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
     const sources = [];
-    for (const file of files) {
+    for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
       if (SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase())) continue;
       let content;
-      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      try { content = this._read(file); } catch { continue; }
       if (content.length > 2 * 1024 * 1024) continue;
       sources.push({ relPath, content });
     }
@@ -1192,11 +1316,11 @@ class SecurityModule extends BaseModule {
   _checkMarkedSanitize(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
-    for (const file of files) {
+    for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
       if (SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase())) continue;
       let content;
-      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      try { content = this._read(file); } catch { continue; }
       if (content.length > 2 * 1024 * 1024 || !/marked/.test(content)) continue;
       const lines = content.split(/\r?\n/);
       for (const f of findMarkedSanitize(content)) {
@@ -1247,12 +1371,12 @@ class SecurityModule extends BaseModule {
     const SINK_RE =
       new RegExp(String.raw`[\w$\].]\s*\[\s*${REQUEST_DATA_RE.source}[^\]]*\]\s*=(?!=)`);
 
-    for (const file of files) {
+    for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/'))) continue;
 
       let content;
-      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      try { content = this._read(file); } catch { continue; }
       const lines = content.split(/\r?\n/);
       // The sink is matched on the masked line (BaseModule._maskedLines): a
       // `target[req.body.key] =` quoted in a string, a template literal or a
@@ -1313,12 +1437,12 @@ class SecurityModule extends BaseModule {
     // sendFile/download take a path just as directly.
     const RES_SINK_RE = new RegExp(String.raw`\bres\s*\.\s*(?:sendFile|download)\s*\([^)]*${REQUEST_DATA_RE.source}`);
 
-    for (const file of files) {
+    for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/'))) continue;
 
       let content;
-      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      try { content = this._read(file); } catch { continue; }
       const lines = content.split(/\r?\n/);
       // Sinks are matched on the masked line (BaseModule._maskedLines): a
       // `fs.readFile(… + req.query.file)` quoted in a string, a template
@@ -1461,11 +1585,11 @@ class SecurityModule extends BaseModule {
   /** Shared walk for the two rules above: one finding per file, test and scanner paths skipped. */
   _requestSinkRule(projectRoot, result, finder, spec) {
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
-    for (const file of this._collectFiles(projectRoot, JS_SOURCE_EXTS)) {
+    for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || this._isTestPath(relPath)) continue;
       let content;
-      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      try { content = this._read(file); } catch { continue; }
       // Cheap text test first: masking is the expensive part, and most files
       // never mention the sink at all.
       if (!spec.prefilter.test(content)) continue;
@@ -1621,7 +1745,15 @@ class SecurityModule extends BaseModule {
 
     let totalFindings = 0;
 
-    for (const file of files) {
+    // Skip comment lines that document patterns rather than containing real secrets.
+    // (Avoid spelling out task-marker words here — the never-idle hook greps
+    // the codebase for them and would flag this regex as an unresolved task.)
+    // Built once per scan: it was rebuilt, with its token list, on every line.
+    const COMMENT_DOC_TOKENS = ['example', 'e.g.', 'sample', 'placeholder', 'dummy', 'fake', 'test', 'regex', 'pattern']
+      .concat([String.fromCharCode(84, 79, 68, 79), String.fromCharCode(78, 79, 84, 69)]); // task-markers expressed as char codes
+    const docRe = new RegExp(`^\\s*(//|#|/?\\*|--|;)\\s*(${COMMENT_DOC_TOKENS.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'i');
+
+    for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
       const isTestFile = typeof this._isTestPath === 'function' && this._isTestPath(relPath);
       const basename = path.basename(file);
@@ -1638,7 +1770,7 @@ class SecurityModule extends BaseModule {
 
       let content;
       try {
-        content = fs.readFileSync(file, 'utf-8');
+        content = this._read(file);
       } catch {
         continue;
       }
@@ -1653,12 +1785,6 @@ class SecurityModule extends BaseModule {
         const line = lines[i];
         const trimmed = line.trim();
 
-        // Skip comment lines that document patterns rather than containing real secrets.
-        // (Avoid spelling out task-marker words here — the never-idle hook greps
-        // the codebase for them and would flag this regex as an unresolved task.)
-        const COMMENT_DOC_TOKENS = ['example', 'e.g.', 'sample', 'placeholder', 'dummy', 'fake', 'test', 'regex', 'pattern']
-          .concat([String.fromCharCode(84, 79, 68, 79), String.fromCharCode(78, 79, 84, 69)]); // task-markers expressed as char codes
-        const docRe = new RegExp(`^\\s*(//|#|/?\\*|--|;)\\s*(${COMMENT_DOC_TOKENS.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'i');
         if (docRe.test(trimmed)) {
           continue;
         }
@@ -1710,7 +1836,7 @@ class SecurityModule extends BaseModule {
             // are the one place a mask can still satisfy the pattern, so the
             // password position is checked explicitly.
             if (credentialIsFullyExpanded(match[0])) continue;
-            if (connectionStringIsDevDefault(match[0])) continue;
+            if (connectionStringIsDevDefault(match[0], line)) continue;
             if (pattern.identifierKeyed && labelValue(match[0], { before: (line.slice(0, match.index).match(/[\w$]*$/) || [''])[0], readNames })) continue;
             // AWS documents `AKIAIOSFODNN7EXAMPLE` as THE key to write in
             // docs; it authenticates nothing anywhere. secrets.js already
@@ -1737,9 +1863,7 @@ class SecurityModule extends BaseModule {
             // Preview comes from the ORIGINAL line — the mask is
             // length-preserving, so the offsets carry over.
             const matchedText = line.slice(match.index, match.index + match[0].length);
-            const redacted = matchedText.length > 10
-              ? matchedText.slice(0, 6) + '***REDACTED***' + matchedText.slice(-2)
-              : '***REDACTED***';
+            const redacted = secretShape(matchedText);
 
             result.addCheck(`security:secret:${relPath}:${i + 1}`, false, {
               file: relPath,
@@ -1757,7 +1881,9 @@ class SecurityModule extends BaseModule {
     }
 
     const reported = this._liveFindingCount(result, 'security:secret:', totalFindings);
-    if (reported === 0) {
+    if (reported === 0 && this._cutHere > 0) {
+      // cut by the module budget: no clean summary for a scan that did not finish
+    } else if (reported === 0) {
       result.addCheck('security:secrets-scan', true, {
         message: `Scanned ${files.length} files for hardcoded secrets — none found`,
       });

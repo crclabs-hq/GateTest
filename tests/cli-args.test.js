@@ -347,7 +347,7 @@ test('bin/gatetest.js checks --project before anything can create it (scan flow 
   assert.ok(uses.length >= 2, `expected the scan flow AND \`gatetest fix\` to check the path, found ${uses.length}`);
   // The check must come before GateTestConfig / init / the reporters — the
   // first thing after the root is resolved.
-  const resolved = bin.indexOf('const projectRoot = args.project || process.cwd();');
+  const resolved = bin.indexOf('const projectRoot = path.resolve(args.project || process.cwd());');
   const checked = bin.indexOf('requireProjectDir(projectRoot);', resolved);
   const constructed = bin.indexOf('new GateTest(projectRoot', resolved);
   assert.ok(resolved > -1 && checked > resolved && checked < constructed,

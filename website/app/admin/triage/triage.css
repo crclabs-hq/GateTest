@@ -1,0 +1,53 @@
+/*
+ * /admin/triage: layout and the result view. Tokens only (tokens.css), no
+ * colour literal; the shared glass parts are ../overview/glass-parts.css.
+ * Amber appears only under a finding selector ([data-mark], .gt-fail).
+ */
+.gt-tr { display: grid; gap: 16px; max-width: 1360px; color: var(--gt-admin-ink-1); min-width: 0; align-content: start; }
+.gt-tr > * { min-width: 0; }
+.gt-tr .gt-page-h { margin-bottom: 0; }
+.gt-tr .gt-page-h p { font-size: 15px; line-height: 22px; max-width: 70ch; }
+.gt-tr-top { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+@media (max-width: 900px) {
+  .gt-tr-top { grid-template-columns: minmax(0, 1fr); }
+}
+
+.gt-tr-says { margin-top: 16px; }
+.gt-tr-headline { margin: 0 0 8px; font-size: 24px; line-height: 30px; letter-spacing: -0.02em; }
+.gt-tr-why { margin: 0 0 14px; font-size: 14px; line-height: 21px; color: var(--gt-admin-ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.gt-tr-next { padding: 12px 14px; border: 1px solid var(--gt-admin-lit-line); border-radius: var(--gt-admin-radius-inner); background: var(--gt-admin-sel); font-size: 14px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gt-tr-next-l { margin-bottom: 4px; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--gt-admin-ink-1); }
+.gt-tr-empty { margin: 16px 0 0; font-size: 14px; line-height: 20px; }
+
+.gt-tr-layer { text-transform: capitalize; }
+.gt-tr-counts { margin: 0 0 12px; font-size: 13px; color: var(--gt-admin-ink-2); }
+.gt-tr-counts b { color: var(--gt-admin-ink-1); font-weight: 600; font-variant-numeric: tabular-nums; }
+.gt-tr-err { margin: 0 0 12px; font-size: 13px; }
+.gt-tr-sec { margin-top: 12px; }
+.gt-tr-h { margin: 0 0 6px; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--gt-admin-ink-2); letter-spacing: 0; }
+.gt-tr-rows { list-style: none; margin: 0; padding: 0; }
+.gt-tr-row, .gt-tr-find { padding: 8px 0; border-top: 1px solid var(--gt-admin-line); font-size: 13px; line-height: 18px; }
+.gt-tr-rows > li:first-child { border-top: 0; }
+.gt-tr-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; }
+.gt-tr-row .gt-sev { min-width: 0; overflow-wrap: anywhere; }
+.gt-tr-n { color: var(--gt-admin-ink-2); font-size: 12px; white-space: nowrap; }
+.gt-tr-mod { font-size: 12px; }
+.gt-tr-sev { color: var(--gt-admin-ink-2); font-size: 12px; }
+.gt-tr-detail { margin: 2px 0 0 18px; color: var(--gt-admin-ink-1); overflow-wrap: anywhere; }
+.gt-tr-more { margin-top: 6px; }
+.gt-tr-md {
+  margin: 0;
+  max-height: 24rem;
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--gt-admin-line-2);
+  border-radius: var(--gt-admin-radius-inner);
+  background: var(--gt-admin-field);
+  box-shadow: var(--gt-admin-field-shadow);
+  color: var(--gt-admin-ink-1);
+  font: 400 12.5px/19px var(--gt-admin-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.gt-tr-fleet-tw { margin: 0 -16px; }
+.gt-tr-fleet .gt-a-tbl caption { padding: 0 16px 8px; }

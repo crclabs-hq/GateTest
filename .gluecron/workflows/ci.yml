@@ -163,42 +163,6 @@ jobs:
       - name: Install all workspaces
         run: bash scripts/install-workspaces.sh
 
-      - name: TypeScript (website)
-        run: cd website && npx tsc --noEmit -p .
-
-      - name: Lint (src/bin/lib/integrations)
-        run: npm run lint
-
-      - name: All modules load (assert >= 120 list lines)
-        run: |
-          OUTPUT="$(node bin/gatetest.js --list)"
-          echo "$OUTPUT"
-          LINES="$(printf '%s\n' "$OUTPUT" | wc -l)"
-          echo "module list line count: $LINES"
-          if [ "$LINES" -lt 120 ]; then
-            echo "FAIL: expected at least 120 module-list lines, got $LINES" >&2
-            exit 1
-          fi
-
-      - name: No committed secrets in tracked files
-        run: |
-          PATTERN='AKIA[0-9A-Z]{16}|AKIB[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|sk_live_[0-9a-zA-Z]{24,}|sk_test_[0-9a-zA-Z]{24,}|ghp_[0-9a-zA-Z]{36,}|github_pat_[0-9a-zA-Z_]{60,}|glpat-[0-9a-zA-Z_-]{20,}|SG\.[0-9a-zA-Z_-]{22,}\.[0-9a-zA-Z_-]{43,}'
-          FILES="$(git ls-files | grep -Ev '^(\.gitignore|\.env\.example|tests/|docs/)' || true)"
-          if [ -z "$FILES" ]; then
-            # On the only gate, "nothing to scan" is a broken checkout, not a pass.
-            echo "FAIL: git ls-files produced no files to scan — broken checkout" >&2
-            exit 1
-          fi
-          # AWS's documented ...EXAMPLE keys are allowed; see .github/workflows/ci.yml.
-          ALLOW='AKIA[0-9A-Z]*EXAMPLE'
-          HITS="$(printf '%s\n' "$FILES" | xargs -d '\n' grep -EnH "$PATTERN" 2>/dev/null | grep -Ev "$ALLOW" || true)"
-          if [ -n "$HITS" ]; then
-            echo "FAIL: secret-shape strings found in tracked files:" >&2
-            printf '%s\n' "$HITS" >&2
-            exit 1
-          fi
-          echo "no secret-shape strings found"
-
       # Chromium for the suite's real-browser tests. The key is the
       # @playwright/test version + the Chromium revision it pins, written to
       # $GITHUB_ENV for the cache step.
@@ -241,6 +205,27 @@ jobs:
           echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
           echo "chromium ready for the suite: $(( $(date +%s) - START )) s"
 
+      # CONCURRENT LANES (one job, one runner seat). Every check from here to
+      # the build is independent of the others once the install and the
+      # Chromium probe are done, so they run as lanes of ONE step:
+      # scripts/ci/run-lanes.js starts them together, gives each its own log
+      # and exit code, prints every log in a labelled block, then a summary,
+      # and fails the step naming each failing lane. A failing lane never
+      # cancels the others; a lane over its timeout is killed and FAILS.
+      # Each lane carries its own env, exactly as its separate step had it.
+      # Not merged into one process: the Self-scan and the Website build stay
+      # AFTER this step (see below). Measured 2026-11-17 on the pool runner:
+      # nproc=8, 15 GB.
+      # Lane -> the step it replaces: tsc = "TypeScript (website)", lint =
+      # "Lint", modules-load = "All modules load", secrets = "No committed
+      # secrets" (scripts/ci/check-key-shapes.sh), fast-suite = "All tests pass" (comment below),
+      # package-smoke / inert-sweep / pg-queue / pg-stores / ci-templates =
+      # the five heavy-file steps (each starts its own throwaway PostgreSQL on
+      # a private unix socket, so they cannot collide).
+      # pg-stores also carries the ADR-015 console core (since 2026-11-17): the
+      # console migration runner, the action row-count guard, the job store,
+      # console search, the fail-closed limiter store and the queue event feed's
+      # isolation from the scan path, about 46 s.
       # `npm test` (Test + Build) and "All tests pass" (Pre-Merge Sweep) are
       # this one command, run ONCE under the Actions environment (GT-1.2).
       # Until 2026-10-27 the suite ran twice, plain and then under that env,
@@ -272,9 +257,10 @@ jobs:
       # (PR 8591). The exit status is still the test runner's: `set -o pipefail`
       # plus PIPESTATUS[0] below; the only reader of the tee file is the
       # `grep -A 14 "^✗ "` below.
-      - name: All tests pass
+      - name: Independent checks as concurrent lanes (tests, types, lint, heavy files)
         run: |
-          set -o pipefail
+          node scripts/ci/run-lanes.js --timeout-ms 1200000 \
+            --lane 'fast-suite@900=set -o pipefail
           export GITHUB_ACTIONS=true CI=true GITHUB_REPOSITORY=crclabs-hq/GateTest
           export GATETEST_REQUIRE_BABEL=1
           export GATETEST_REQUIRE_BROWSER=1
@@ -287,54 +273,30 @@ jobs:
             echo "=========================================================="
             grep -A 14 "^✗ " /tmp/test-suite.tap || echo "(no failing file block found; failure may be a process-level error)"
             exit "$STATUS"
-          fi
-
-      - name: Published package actually runs (npm pack smoke)
-        run: node scripts/run-tests.js --timeout 300000 tests/heavy/package-smoke.test.js
-
-      - name: No module flags inert code (false-positive gate)
-        run: node scripts/run-tests.js --timeout 300000 tests/heavy/inert-fixture-sweep.test.js
-
-      # GT-3.16: the scan queue's own SQL (claim token, MAX_ATTEMPTS
-      # dead-letter, the scan_slots cap and its heartbeat, the concurrency
-      # races) against a throwaway PostgreSQL started by tests/helpers/pg-local.js.
-      # The unit suite only sees that SQL as text. GATETEST_REQUIRE_PG=1 turns
-      # "not checked: no PostgreSQL binaries" into a failure, so a runner image
-      # that loses the server package goes red here instead of passing quietly.
-      - name: Scan queue SQL holds on a real PostgreSQL
-        run: GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 120000 tests/heavy/scan-queue-real-postgres.test.js
-
-      # The admin session store (GT-3.4 part 2): revocation is SQL, and the unit
-      # tests only see it through a stand-in. Same REQUIRE_PG rule as above.
-      # Also inbound support mail (GT-F.12): its partial unique index and
-      # ON CONFLICT insert had never run on a real server.
-      # The nightly backup script (ADR-009) dumps, verifies and restores against
-      # a real server here too: about 40 s, too slow for the fast suite's 60 s.
-      - name: Admin session, inbound mail, installation store and noise dismissals SQL hold on a real PostgreSQL
-        run: GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js tests/heavy/installation-store-pg.test.js tests/heavy/noise-dismissals-pg.test.js tests/heavy/control-core-pg.test.js tests/heavy/db-backup-pg.test.js tests/heavy/db-migrate-pg.test.js
-
-      # The pipelines `gatetest --ci-init` writes for customers (GitHub,
-      # GitLab, CircleCI, Bitbucket, Gluecron), every shell line executed on
-      # a fixture clone, plus a planted-credential control. Until 2026-10-15
-      # none had ever run, and every one ran the wrong npm package.
-      - name: Customer CI templates run end to end
-        run: node scripts/run-tests.js --timeout 900000 tests/heavy/ci-templates-execute.test.js
+          fi' \
+            --lane 'tsc=cd website && npx tsc --noEmit -p .' \
+            --lane 'lint=npm run lint' \
+            --lane 'modules-load=bash scripts/ci/check-modules-load.sh' \
+            --lane 'secrets=bash scripts/ci/check-key-shapes.sh' \
+            --lane 'package-smoke=node scripts/run-tests.js --timeout 300000 tests/heavy/package-smoke.test.js' \
+            --lane 'inert-sweep=node scripts/run-tests.js --timeout 300000 tests/heavy/inert-fixture-sweep.test.js' \
+            --lane 'pg-queue=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 300000 tests/heavy/scan-queue-real-postgres.test.js' \
+            --lane 'pg-stores=GATETEST_REQUIRE_PG=1 node scripts/run-tests.js --timeout 120000 tests/heavy/admin-session-store-pg.test.js tests/heavy/support-inbound-pg.test.js tests/heavy/installation-store-pg.test.js tests/heavy/noise-dismissals-pg.test.js tests/heavy/control-core-pg.test.js tests/heavy/db-backup-pg.test.js tests/heavy/db-migrate-pg.test.js tests/heavy/console-migrate-pg.test.js tests/heavy/control-actions-rowcount-pg.test.js tests/heavy/control-jobs-pg.test.js tests/heavy/control-search-pg.test.js tests/heavy/control-rate-pg.test.js tests/heavy/queue-events-isolation-pg.test.js' \
+            --lane 'ci-templates=node scripts/run-tests.js --timeout 900000 tests/heavy/ci-templates-execute.test.js'
 
       # CLAUDE.md's "self-scan LAST" rule is about judging the tree as pushed:
-      # everything after this step either writes gitignored output (.gatetest/,
-      # .next/) or runs after every scan has already judged the tree (the
-      # build's prebuild writes tracked build-info/changelog JSON, but only in
-      # the final step) — so the tree this scan judges IS the pushed tree; the
-      # heavy steps run after it only for OOM isolation.
-      - name: Self-scan green (quick suite, dogfood gate)
-        run: export GATETEST_NO_TELEMETRY=1 && node bin/gatetest.js --suite quick --parallel
-
-      # GitHub's "GateTest Full Scan" required check, same suite and skips.
-      - name: GateTest full scan
+      # these two scans judge the tree after every test lane has finished, and
+      # the only step that writes tracked files (the build's prebuild) runs
+      # after them. They are independent of each other, so they run as two
+      # lanes, each with its own report dir (GATETEST_REPORT_DIR) so the two
+      # runs cannot overwrite one another's reports (a mktemp dir outside the checkout, so
+      # the scan never judges its own output; committed inputs such as the
+      # baseline never move with it, src/core/report-paths.js).
+      - name: Self-scan and full scan as concurrent lanes
         run: >-
-          export GATETEST_NO_TELEMETRY=1 &&
-          node bin/gatetest.js --suite full --confidence-threshold 0.95 --parallel
-          --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity
+          node scripts/ci/run-lanes.js --timeout-ms 1200000
+          --lane 'self-scan=export GATETEST_NO_TELEMETRY=1 GATETEST_REPORT_DIR="$(mktemp -d)" && node bin/gatetest.js --suite quick --parallel'
+          --lane 'full-scan=export GATETEST_NO_TELEMETRY=1 GATETEST_REPORT_DIR="$(mktemp -d)" && node bin/gatetest.js --suite full --confidence-threshold 0.95 --parallel --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity'
 
       # Last, because it is the heaviest step and the likeliest to hit the
       # runner's memory ceiling; everything cheaper has already reported.

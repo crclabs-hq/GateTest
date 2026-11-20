@@ -1,0 +1,31 @@
+{
+  "contract": "verdict-blocking-in-change.v1",
+  "field": "blockingInChange",
+  "additive": true,
+  "about": "Added to the Merjax verdict callback payload beside repository, sha, ref, status, summary, details, durationMs. No existing field changes. The field is omitted when total is 0 (a clean result, or one whose blockers are all outside the change). The findings are those with blocking === true and inDiff === true (the filter that reproduces the verdict counts), sorted by file then line, at most 25; truncated is true when total exceeds shown. No evidence and no file content is ever carried. message is whitespace-collapsed and at most 200 characters; line and ignoreLine may be null. ADR-025 stage 1: each listed finding also carries findingId (f1_ + 32 lowercase hex, minted by src/core/finding-label-id.js, stored in scan_finding_ids), and the payload carries findingIdsMinted (the count) beside blockingInChange when at least one is listed; the ids in this example are for a scan with no eventId (scoped by repository and sha).",
+  "example": {
+    "total": 2,
+    "shown": 2,
+    "truncated": false,
+    "findings": [
+      {
+        "module": "nPlusOne",
+        "rule": "n-plus-one:r1",
+        "file": "src/f01.ts",
+        "line": 101,
+        "message": "message 1 second line",
+        "ignoreLine": "nPlusOne:n-plus-one:r1@src/f01.ts",
+        "findingId": "f1_48605b9d8b3ab9949becb54a7ffb1a05"
+      },
+      {
+        "module": "nPlusOne",
+        "rule": "n-plus-one:r2",
+        "file": "src/f02.ts",
+        "line": 102,
+        "message": "message 2 second line",
+        "ignoreLine": "nPlusOne:n-plus-one:r2@src/f02.ts",
+        "findingId": "f1_7fd72488dbca13415559b1ecf7c156c4"
+      }
+    ]
+  }
+}

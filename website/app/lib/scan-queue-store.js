@@ -65,6 +65,34 @@ const STUCK_MARGIN_MINUTES = 6;
  * read "Gate held" for up to 24 h).
  */
 const STUCK_RUNNING_MINUTES = Math.ceil(HOSTED_SCAN_BUDGET_MS / 60_000) + STUCK_MARGIN_MINUTES;
+
+/**
+ * Claim priority (KI 162, 2026-11-19). A request the git host's MERGE GATE is waiting on
+ * (Merjax sends `reason: "merge_gate"` for an armed head), or one a person re-requested
+ * (`reason: "rerequest"`), is claimed before ordinary scans:
+ * a late verdict there throws away a green merge-train run on another platform. Starvation
+ * guard: an ordinary row that has been due for PRIORITY_STARVE_MINUTES joins the first class
+ * and competes by age, so no scan waits behind a stream of merge-gate requests for longer than
+ * that. Any other `reason` is stored but gets no priority. QUEUE_REASON_MAX_LEN is the one bound
+ * events-push.js validates against.
+ */
+const MERGE_GATE_REASON = 'merge_gate';
+// A person re-requested a scan of a head and is waiting on it (Merjax's emitter sends exactly
+// `push`, `merge_gate` and `rerequest`): the same first class as the merge gate (gatetest-8e).
+const REREQUEST_REASON = 'rerequest';
+const PRIORITY_STARVE_MINUTES = 60;
+const QUEUE_REASON_MAX_LEN = 32;
+/**
+ * A reclaimed row (its worker died mid-scan) goes to the BACK of the line:
+ * next_run_at = NOW() + RECLAIM_BACKOFF_BASE_SECONDS * 2^(attempts-1), capped
+ * at RECLAIM_BACKOFF_MAX_SECONDS (1, 2, 4, 8 min). The claim orders by
+ * next_run_at, so without this the reclaimed row was first again at once and a
+ * job that kills its worker (OOM) held the head of the queue for
+ * MAX_ATTEMPTS x STUCK_RUNNING_MINUTES.
+ */
+const RECLAIM_BACKOFF_BASE_SECONDS = 60;
+const RECLAIM_BACKOFF_MAX_SECONDS = 480;
+const SHUTDOWN_RELEASE_NOTE = 'interrupted by a deploy restart; requeued without using an attempt';
 const RETRY_BACKOFF_SECONDS = [30, 120, 300, 900, 1800]; // 30s, 2m, 5m, 15m, 30m
 
 /**
@@ -192,6 +220,8 @@ const KNOWN_HOSTS = Object.freeze(['gluecron', 'github', 'api']);
 const REPO_HOSTS = Object.freeze(['gluecron', 'github']);
 const DEFAULT_HOST = 'gluecron';
 const TRIGGERED_BY_MAX_LEN = 200;
+/** The longest host event id a `supersedes` may name (Merjax sends uuids; one home for the API and the store). */
+const SUPERSEDES_MAX_LEN = 200;
 
 /**
  * Validate a caller-supplied host against KNOWN_HOSTS.
@@ -202,6 +232,25 @@ const TRIGGERED_BY_MAX_LEN = 200;
  * @param {unknown} host
  * @returns {'gluecron'|'github'|'api'}
  */
+/** Hosts whose newer head replaces an older queued one (never `api`: those are paid one-off scans). */
+const SUPERSEDING_HOSTS = Object.freeze(['github', 'gluecron']);
+
+/**
+ * The same-head join (2026-11-20). Merjax sends a push event and, about a minute later, a
+ * merge_gate arming request for one repository + sha + base; both are ~6.5 min scans of one head,
+ * and two at once on a 2-CPU box pushed crossFileTaint past the engine deadline. Two queued host
+ * events are the SAME REQUEST when they agree on host, lower(repository), sha, ref, base_sha,
+ * triggered_by, the PR on github, and every metadata key but these per-request ones (`reason`
+ * included: push, merge_gate and rerequest differ only in who is waiting). Both must come from a
+ * host event: supersedable, or stating a `reason`. A request is never scanned while its twin runs
+ * (the claim skips it) and is answered with its twin's result when that finishes (markDone, the
+ * #9309 coalescing, one callback per group). One definition of the keys and hosts; the claim and
+ * markDone SQL below read them bound.
+ */
+const JOIN_IGNORED_METADATA_KEYS = Object.freeze(['eventId', 'supersedable', 'supersededBy', 'callback', 'readRetry', 'coalescedFrom', 'reason']);
+const JOIN_IGNORED_JSON = JSON.stringify(JOIN_IGNORED_METADATA_KEYS);
+const JOIN_HOSTS_JSON = JSON.stringify(SUPERSEDING_HOSTS);
+
 function normalizeHost(host) {
   if (host === undefined || host === null || host === '') return DEFAULT_HOST;
   if (typeof host === 'string' && KNOWN_HOSTS.includes(host)) return host;
@@ -249,6 +298,79 @@ async function ensureScanSlots(sql, opts = {}) {
 }
 
 /**
+ * The control event feed (ADR-015 2.4, A06). A queue transition emits a
+ * `control_events` row AFTER it has committed, as a separate best-effort
+ * statement, so a console table can never fail, delay or repeat a scan
+ * transition. The feed is for live invalidation in the console; it is NOT the
+ * source of truth (an operator reads state from `scan_queue`) and it may have
+ * gaps. An event that cannot be written inside EVENT_WAIT_MS is dropped and
+ * logged (`[scan-queue] event dropped`), never retried and never thrown. There
+ * is no process-local counter (no in-memory state across requests): the log
+ * line is the only trace of a gap. Events carry {id, attempts} only.
+ */
+const QUEUE_EVENT_KINDS = Object.freeze({
+  enqueued: 'queue.enqueued',
+  claimed: 'queue.claimed',
+  done: 'queue.done',
+  retry: 'queue.retry',
+  dead: 'queue.dead',
+  notChecked: 'queue.not_checked',
+  reclaimed: 'queue.reclaimed',
+});
+const EVENT_WAIT_MS = 1000;
+
+/**
+ * Breaker and connections. The first dropped or timed-out event in a request trips the
+ * request's `sink`; every later emit in that request is skipped at once and counted as
+ * dropped ("skipped after first drop"), so a HUNG insert (a lock, a slow database) costs one
+ * bound per request, never one per event (reclaimStuck can emit 20). The state is on the
+ * per-request sink only. One event is in flight at a time per request (each emit is awaited),
+ * so an abandoned INSERT holds at most one connection per request: under the Neon HTTP driver
+ * it holds none; under the local `pg` Pool (db-driver.js: max 10, statement_timeout 30 s) it
+ * holds one pooled connection until the statement ends or the 30 s timeout cancels it, and the
+ * breaker stops a request from abandoning a second one.
+ */
+async function emitQueueEvent(sql, kind, id, attempts, host, sink) {
+  if (sink && sink.tripped) {
+    sink.dropped += 1;
+    sink.skipped = (sink.skipped || 0) + 1;
+    sink.skippedReason = 'skipped after first drop';
+    return;
+  }
+  const drop = (reason) => {
+    if (!sink) return;
+    sink.dropped += 1;
+    sink.tripped = true;
+    if (!sink.reason) sink.reason = reason;
+  };
+  let timer = null;
+  try {
+    const safeHost = host === 'gluecron' || host === 'github' ? host : null;
+    const data = JSON.stringify({ id: id === undefined ? null : id, attempts: attempts === undefined ? null : attempts });
+    const write = Promise.resolve(sql`INSERT INTO control_events (kind, actor, host, data) VALUES (${kind}, 'system', ${safeHost}, ${data}::jsonb)`);
+    const gone = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), EVENT_WAIT_MS); });
+    const res = await Promise.race([write.then(() => 'written'), gone]);
+    if (res === 'written' && sink) sink.written += 1;
+    if (res === 'timeout') {
+      write.catch(() => {}); // error-ok — the write was abandoned on purpose; a late failure has no caller
+      drop('event write timed out');
+      console.warn(`[scan-queue] event dropped (${kind}, job ${id}): not written within ${EVENT_WAIT_MS} ms`);
+    }
+  } catch (err) { // error-ok — the feed is best effort and must never reach the scan transition
+    drop(err && err.message ? String(err.message).slice(0, 200) : 'event write failed');
+    console.warn(`[scan-queue] event dropped (${kind}, job ${id}):`, err && err.message ? err.message : err);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** Emit for a guarded write that landed; return the write's own outcome unchanged. */
+async function afterWrite(sql, opts, kind, id, attempts, outcome) {
+  if (opts && opts.emit === true && outcome && outcome.updated) await emitQueueEvent(sql, kind, id, attempts, undefined, opts.sink);
+  return outcome;
+}
+
+/**
  * Enqueue a scan job. INSERT ... ON CONFLICT (event_id) DO NOTHING — the
  * caller-supplied eventId is the idempotency key, so a retried POST from
  * Gluecron never double-queues.
@@ -269,9 +391,16 @@ async function ensureScanSlots(sql, opts = {}) {
  *                                          ('gluecron'); an unknown value THROWS
  * @param {string|null} [opts.triggeredBy]  who asked — e.g. "api_key:<id>"; stored verbatim
  *                                          (≤ 200 chars); omitted → null (unattributed)
+ * @param {boolean} [opts.supersedes]    true only from the PR/push webhooks: this row may replace an older
+ *                                          still-queued webhook head of the same PR/branch, and be replaced in turn.
+ *                                          Estate sweep, onboarding and api rows never pass it.
+ * @param {string|null} [opts.supersedesEventId]  the host named the earlier request this one replaces
+ *                                          (Merjax `supersedes`): only the row with that event_id is superseded,
+ *                                          and only when it is still queued, same repository and host, same PR or
+ *                                          branch, at a different sha. Needs `supersedes: true`.
  * @param {object|null} [opts.metadata]     producer payload, stored as JSONB; omitted → null
  * @param {Function} opts.sql
- * @returns {Promise<{duplicate: boolean, id: number|null}>}
+ * @returns {Promise<{duplicate: boolean, id: number|null, superseded: number, supersededIds: number[]}>}
  */
 async function enqueueScan({
   eventId,
@@ -283,6 +412,10 @@ async function enqueueScan({
   host = DEFAULT_HOST,
   triggeredBy = null,
   metadata = null,
+  supersedes = false,
+  supersedesEventId = null,
+  emit = false,
+  sink = undefined,
   sql,
 }) {
   if (!sql || typeof sql !== 'function') {
@@ -318,21 +451,84 @@ async function enqueueScan({
     }
     metadataJson = JSON.stringify(metadata);
   }
+  if (supersedes === true && SUPERSEDING_HOSTS.includes(safeHost)) metadataJson = JSON.stringify({ ...(metadata || {}), supersedable: true });
 
+  // NO host notice is sent for a superseded head, on purpose. Merjax's GateTest hook
+  // (src/routes/hooks.ts, gate-check-display.ts gateTestCallbackRead) accepts only
+  // passed/success, pending (blocks, held), error (blocks and auto re-requests: on a
+  // dead head that is a re-ask loop) and anything else stored as failed; there is no
+  // neutral value. Merjax already asked for the newer head, and re-requests this one
+  // with a new event_id if it goes live again. The event_id is never
+  // freed or renamed: a redelivery of a superseded event stays a duplicate, so it can
+  // never supersede the live head. If Merjax adds a `superseded` status, send it from here. On GitHub the
+  // enqueue-time `pending` is fire-and-forget and not tracked, so we cannot know one
+  // exists; a stale pending on a sha that is no longer the PR head is harmless.
+  // The supersede is recorded in our own row only (not_checked, reason superseded),
+  // which /scan/status shows. Never a PR comment.
+  // A newer head for the same PR (or, with no PR, the same branch) on a
+  // repository host replaces the older head still waiting: one statement, so the
+  // insert and the supersede land together or not at all. Running rows are never
+  // touched (status = 'queued' only), `api` rows are paid one-off scans and never
+  // superseded, and the same sha is a re-run, not a newer head.
+  const supersede = supersedes === true && SUPERSEDING_HOSTS.includes(safeHost);
+  if (supersedesEventId !== null && supersedesEventId !== undefined
+    && (typeof supersedesEventId !== 'string' || !supersedesEventId || supersedesEventId.length > SUPERSEDES_MAX_LEN)) {
+    throw new Error(`enqueueScan: supersedesEventId must be a non-empty string of at most ${SUPERSEDES_MAX_LEN} chars when supplied`);
+  }
+  const namedTarget = typeof supersedesEventId === 'string' ? supersedesEventId : null;
+  const supersededJson = JSON.stringify({ notChecked: true, reason: 'superseded', supersededBy: sha, findings: [] });
   const rows = await sql`
-    INSERT INTO scan_queue
-      (event_id, repository, sha, ref, pull_request_number, host, base_sha, status, attempts, next_run_at, triggered_by, metadata)
-    VALUES
-      (${eventId}, ${repository}, ${sha}, ${ref}, ${prNum}, ${safeHost}, ${safeBase}, 'queued', 0, NOW(), ${safeTriggeredBy}, ${metadataJson}::jsonb)
-    ON CONFLICT (event_id) DO NOTHING
-    RETURNING id
+    WITH ins AS (
+      INSERT INTO scan_queue
+        (event_id, repository, sha, ref, pull_request_number, host, base_sha, status, attempts, next_run_at, triggered_by, metadata)
+      VALUES
+        (${eventId}, ${repository}, ${sha}, ${ref}, ${prNum}, ${safeHost}, ${safeBase}, 'queued', 0, NOW(), ${safeTriggeredBy}, ${metadataJson}::jsonb)
+      ON CONFLICT (event_id) DO NOTHING
+      RETURNING id
+    ), sup AS (
+      UPDATE scan_queue q
+      SET status = 'not_checked',
+          result_json = ${supersededJson}::jsonb,
+          completed_at = NOW(),
+          last_error = NULL,
+          metadata = COALESCE(q.metadata, '{}'::jsonb) || jsonb_build_object('supersededBy', ${sha}::text)
+      WHERE ${supersede}::boolean
+        AND EXISTS (SELECT 1 FROM ins)
+        AND q.status = 'queued'
+        AND q.host = ${safeHost}
+        AND q.metadata->>'supersedable' = 'true'
+        AND lower(q.repository) = lower(${repository})
+        AND q.sha <> ${sha}
+        AND (${namedTarget}::text IS NULL OR q.event_id = ${namedTarget}::text)
+        AND ((${prNum}::int IS NOT NULL AND q.pull_request_number = ${prNum}::int)
+          OR (${prNum}::int IS NULL AND ${ref}::text IS NOT NULL
+              AND q.pull_request_number IS NULL AND q.ref = ${ref}::text))
+      RETURNING q.id
+    )
+    SELECT ins.id AS id,
+           (SELECT COUNT(*)::int FROM sup) AS superseded,
+           (SELECT COALESCE(json_agg(sup.id), '[]'::json) FROM sup) AS superseded_ids
+    FROM ins
   `;
 
   if (Array.isArray(rows) && rows.length > 0) {
-    return { duplicate: false, id: rows[0].id ?? null };
+    const supersededIds = parseIdList(rows[0].superseded_ids);
+    if (emit === true) {
+      await emitQueueEvent(sql, QUEUE_EVENT_KINDS.enqueued, rows[0].id ?? null, 0, safeHost, sink);
+      // A superseded head is a terminal transition too (not_checked): it reaches the feed like any other.
+      for (const sid of supersededIds) await emitQueueEvent(sql, QUEUE_EVENT_KINDS.notChecked, sid, undefined, safeHost, sink);
+    }
+    return { duplicate: false, id: rows[0].id ?? null, superseded: Number(rows[0].superseded) || 0, supersededIds };
   }
   // ON CONFLICT fired — no row returned, the event was already queued.
-  return { duplicate: true, id: null };
+  return { duplicate: true, id: null, superseded: 0, supersededIds: [] };
+}
+
+/** The superseded ids as a list of numbers, whether the driver hands json_agg back parsed or as text. */
+function parseIdList(v) {
+  let list = v;
+  if (typeof v === 'string') { try { list = JSON.parse(v); } catch { list = []; } } // error-ok — an unreadable list means no ids to report, never a failed enqueue
+  return Array.isArray(list) ? list.map(Number).filter((n) => Number.isFinite(n)) : [];
 }
 
 /**
@@ -389,6 +585,7 @@ async function claimNextJobOutcome(sql, opts = {}) {
     await ensureScanSlots(sql, { concurrency });
     outcome = interpretClaim(await runSlotClaim(sql, concurrency));
   }
+  if (outcome.job && opts.emit === true) await emitQueueEvent(sql, QUEUE_EVENT_KINDS.claimed, outcome.job.id, outcome.job.attempts, outcome.job.host, opts.sink);
   return { job: outcome.job, deferred: outcome.deferred, concurrency };
 }
 
@@ -413,7 +610,12 @@ function runSlotClaim(sql, concurrency) {
     WITH cfg AS (
       SELECT ${concurrency}::int AS n,
              ${SLOT_STALE_SECONDS}::int AS stale_s,
-             ${MAX_ATTEMPTS}::int AS max_attempts
+             ${MAX_ATTEMPTS}::int AS max_attempts,
+             ${MERGE_GATE_REASON}::text AS first_reason,
+             ${REREQUEST_REASON}::text AS second_reason,
+             ${PRIORITY_STARVE_MINUTES}::int AS starve_m,
+             ${JOIN_HOSTS_JSON}::jsonb AS join_hosts,
+             ${JOIN_IGNORED_JSON}::jsonb AS join_ignored
     ), slot AS (
       SELECT s.slot FROM scan_slots s, cfg
       WHERE s.slot <= cfg.n
@@ -431,7 +633,23 @@ function runSlotClaim(sql, concurrency) {
       WHERE EXISTS (SELECT 1 FROM slot)
         AND status = 'queued' AND next_run_at <= NOW()
         AND attempts < cfg.max_attempts
-      ORDER BY next_run_at ASC, id ASC
+        AND NOT EXISTS (
+          SELECT 1 FROM scan_queue r
+          WHERE r.status = 'running' AND r.id <> scan_queue.id
+            AND r.host = scan_queue.host
+            AND r.host IN (SELECT jsonb_array_elements_text(cfg.join_hosts))
+            AND lower(r.repository) = lower(scan_queue.repository) AND r.sha = scan_queue.sha
+            AND r.ref IS NOT DISTINCT FROM scan_queue.ref AND r.base_sha IS NOT DISTINCT FROM scan_queue.base_sha
+            AND r.triggered_by IS NOT DISTINCT FROM scan_queue.triggered_by
+            AND (r.host <> 'github' OR r.pull_request_number IS NOT DISTINCT FROM scan_queue.pull_request_number)
+            AND (r.metadata->>'supersedable' = 'true' OR r.metadata->>'reason' IS NOT NULL)
+            AND (scan_queue.metadata->>'supersedable' = 'true' OR scan_queue.metadata->>'reason' IS NOT NULL)
+            AND (COALESCE(r.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.join_ignored)))
+                = (COALESCE(scan_queue.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.join_ignored))))
+      ORDER BY CASE WHEN metadata->>'reason' IN (cfg.first_reason, cfg.second_reason)
+                      OR next_run_at <= NOW() - make_interval(mins => cfg.starve_m)
+                    THEN 0 ELSE 1 END,
+               next_run_at ASC, id ASC
       FOR UPDATE OF scan_queue SKIP LOCKED
       LIMIT 1
     ), claimed AS (
@@ -497,6 +715,49 @@ async function getScanByEventId(eventId, sql) {
   `;
   if (!Array.isArray(rows) || rows.length === 0) return null;
   return rows[0];
+}
+
+/**
+ * One row by primary key (same columns as getScanByEventId). The resend path follows a silent
+ * row's `metadata.callback.via` to the row whose callback answered its group (KI 163).
+ * @param {number} id
+ * @param {Function} sql
+ */
+async function getScanById(id, sql) {
+  if (!sql || typeof sql !== 'function') throw new Error('getScanById: sql tagged-template is required');
+  const n = Number(id);
+  if (!Number.isSafeInteger(n) || n <= 0) return null;
+  const rows = await sql`
+    SELECT id, event_id, repository, sha, ref, pull_request_number, host,
+           triggered_by, metadata, status, attempts, last_error, result_json,
+           created_at, started_at, completed_at
+    FROM scan_queue
+    WHERE id = ${n}
+    LIMIT 1
+  `;
+  return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+}
+
+/**
+ * Mark a row that got NO callback of its own as answered by another row's callback
+ * (`metadata.callback = { via: <chosen row id> }`). It carries no delivery state and no resend
+ * counter: both live on the chosen row only, so a group re-sends at most MAX_RESENDS times
+ * however many members are redelivered (KI 163).
+ * @param {number} id
+ * @param {number} viaId
+ * @param {Function} sql
+ */
+async function recordCallbackVia(id, viaId, sql) {
+  if (!sql || typeof sql !== 'function') throw new Error('recordCallbackVia: sql tagged-template is required');
+  if (id === null || id === undefined) throw new Error('recordCallbackVia: id is required');
+  const via = Number(viaId);
+  if (!Number.isSafeInteger(via) || via <= 0) throw new Error('recordCallbackVia: viaId must be a row id');
+  const json = JSON.stringify({ via, at: new Date().toISOString() });
+  await sql`
+    UPDATE scan_queue
+    SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('callback', ${json}::jsonb)
+    WHERE id = ${id}
+  `;
 }
 
 /**
@@ -659,9 +920,12 @@ function claimOf(job) {
  * @param {number} id
  * @param {object} resultJson
  * @param {Function} sql
- * @param {{claim?: {attempts:number}}} [opts]  the claimed row's token; with
- *   it the write only lands while the row is still `running` under that attempt
- * @returns {Promise<{updated:boolean, stale:boolean}>}
+ * @param {{claim?: {attempts:number}, coalesce?: boolean, host?: string}} [opts]  the claimed row's token; with
+ *   it the write only lands while the row is still `running` under that attempt. `coalesce` + a
+ *   webhook `host` also finishes every still-queued twin (same host, lower(repository), sha, ref,
+ *   base_sha, triggered_by, PR on github, and equal metadata apart from per-request keys; both rows
+ *   webhook-supersedable) with this result, in the same statement, and returns them as `twins`.
+ * @returns {Promise<{updated:boolean, stale:boolean, twins:object[]}>}
  */
 async function markDone(id, resultJson, sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
@@ -672,6 +936,28 @@ async function markDone(id, resultJson, sql, opts = {}) {
   }
   const attempts = claimAttempts(opts && opts.claim, 'markDone');
   const json = JSON.stringify(resultJson || {});
+  const coalesce = Boolean(opts && opts.coalesce) && SUPERSEDING_HOSTS.includes(opts.host);
+  if (!coalesce) {
+    const rows = await sql`
+      WITH moved AS (
+        UPDATE scan_queue
+        SET status = 'done',
+            result_json = ${json}::jsonb,
+            completed_at = NOW(),
+            last_error = NULL
+        WHERE (${attempts}::int IS NULL OR (status = 'running' AND attempts = ${attempts}::int))
+          AND id = ${id}
+        RETURNING id, attempts
+      ), released AS (
+        UPDATE scan_slots s
+        SET job_id = NULL, attempts = NULL, claimed_at = NULL
+        FROM moved
+        WHERE s.job_id = moved.id AND s.attempts = moved.attempts
+      )
+      SELECT id FROM moved
+    `;
+    return afterWrite(sql, opts, QUEUE_EVENT_KINDS.done, id, attempts, writeOutcome(rows, id, attempts, 'markDone'));
+  }
   const rows = await sql`
     WITH moved AS (
       UPDATE scan_queue
@@ -681,16 +967,49 @@ async function markDone(id, resultJson, sql, opts = {}) {
           last_error = NULL
       WHERE (${attempts}::int IS NULL OR (status = 'running' AND attempts = ${attempts}::int))
         AND id = ${id}
-      RETURNING id, attempts
+      RETURNING id, attempts, host, repository, sha, ref, base_sha, pull_request_number, triggered_by, metadata
     ), released AS (
       UPDATE scan_slots s
       SET job_id = NULL, attempts = NULL, claimed_at = NULL
       FROM moved
       WHERE s.job_id = moved.id AND s.attempts = moved.attempts
+    ), cand AS (
+      SELECT t.id, m.id AS from_id
+      FROM scan_queue t, moved m
+      WHERE ${coalesce}::boolean
+        AND t.status = 'queued' AND t.id <> m.id
+        AND t.host = m.host AND lower(t.repository) = lower(m.repository) AND t.sha = m.sha
+        AND t.ref IS NOT DISTINCT FROM m.ref AND t.base_sha IS NOT DISTINCT FROM m.base_sha
+        AND t.triggered_by IS NOT DISTINCT FROM m.triggered_by
+        AND (m.host <> 'github' OR t.pull_request_number IS NOT DISTINCT FROM m.pull_request_number)
+        AND (t.metadata->>'supersedable' = 'true' OR t.metadata->>'reason' IS NOT NULL)
+        AND (m.metadata->>'supersedable' = 'true' OR m.metadata->>'reason' IS NOT NULL)
+        AND (COALESCE(t.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(${JOIN_IGNORED_JSON}::jsonb)))
+            = (COALESCE(m.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(${JOIN_IGNORED_JSON}::jsonb)))
+      FOR UPDATE OF t SKIP LOCKED
+    ), twins AS (
+      UPDATE scan_queue t
+      SET status = 'done',
+          result_json = ${json}::jsonb,
+          completed_at = NOW(),
+          last_error = NULL,
+          metadata = COALESCE(t.metadata, '{}'::jsonb) || jsonb_build_object('coalescedFrom', cand.from_id)
+      FROM cand
+      WHERE t.id = cand.id AND t.status = 'queued'
+      RETURNING t.id, t.event_id, t.ref, t.base_sha, t.pull_request_number, t.metadata, t.host, t.repository, t.sha
     )
-    SELECT id FROM moved
+    SELECT id, NULL::text AS event_id, NULL::text AS ref, NULL::text AS base_sha, NULL::int AS pull_request_number, NULL::jsonb AS metadata, NULL::text AS host, NULL::text AS repository, NULL::text AS sha, 'self' AS kind FROM moved
+    UNION ALL
+    SELECT id, event_id, ref, base_sha, pull_request_number, metadata, host, repository, sha, 'twin' AS kind FROM twins
   `;
-  return writeOutcome(rows, id, attempts, 'markDone');
+  const list = Array.isArray(rows) ? rows : [];
+  const outcome = await afterWrite(sql, opts, QUEUE_EVENT_KINDS.done, id, attempts, writeOutcome(list.filter((r) => r.kind === 'self'), id, attempts, 'markDone'));
+  const twins = list.filter((r) => r.kind === 'twin');
+  // A twin answered here is a terminal transition like any other: it reaches the feed as done.
+  if (opts && opts.emit === true && outcome.updated) {
+    for (const t of twins) await emitQueueEvent(sql, QUEUE_EVENT_KINDS.done, t.id, undefined, t.host, opts.sink);
+  }
+  return { ...outcome, twins };
 }
 
 /**
@@ -748,7 +1067,7 @@ async function markFailed(id, error, willRetry, sql, opts = {}) {
       )
       SELECT id FROM moved
     `;
-    return writeOutcome(rows, id, claimed, 'markFailed');
+    return afterWrite(sql, opts, QUEUE_EVENT_KINDS.retry, id, claimed, writeOutcome(rows, id, claimed, 'markFailed'));
   }
   const rows = await sql`
     WITH moved AS (
@@ -767,7 +1086,7 @@ async function markFailed(id, error, willRetry, sql, opts = {}) {
     )
     SELECT id FROM moved
   `;
-  return writeOutcome(rows, id, claimed, 'markFailed');
+  return afterWrite(sql, opts, QUEUE_EVENT_KINDS.dead, id, claimed, writeOutcome(rows, id, claimed, 'markFailed'));
 }
 
 /**
@@ -815,6 +1134,45 @@ async function requeueForReadRetry(id, cause, sql, opts = {}) {
 }
 
 /**
+ * Hand a running job back because this process is shutting down (a deploy
+ * restart), not because the scan failed. Requeued due NOW, the slot freed, and
+ * the attempt it consumed given back (`attempts - 1`), so a deploy never
+ * counts towards MAX_ATTEMPTS. Guarded by the claim token like every write; a
+ * stale run releases nothing. The caller must stop the old run's writes (the
+ * process exits right after), because the next claim reuses the token.
+ *
+ * @param {number} id
+ * @param {Function} sql
+ * @param {{claim?: {attempts:number}}} [opts]  see markDone
+ * @returns {Promise<{updated:boolean, stale:boolean}>}
+ */
+async function releaseForShutdown(id, sql, opts = {}) {
+  if (!sql || typeof sql !== 'function') throw new Error('releaseForShutdown: sql tagged-template is required');
+  if (id === null || id === undefined) throw new Error('releaseForShutdown: id is required');
+  const claimed = claimAttempts(opts && opts.claim, 'releaseForShutdown');
+  const rows = await sql`
+    WITH moved AS (
+      UPDATE scan_queue
+      SET status = 'queued',
+          attempts = GREATEST(attempts - 1, 0),
+          next_run_at = NOW(),
+          last_error = ${SHUTDOWN_RELEASE_NOTE}
+      WHERE (${claimed}::int IS NULL OR attempts = ${claimed}::int)
+        AND status = 'running'
+        AND id = ${id}
+      RETURNING id, attempts + 1 AS claimed_attempts
+    ), released AS (
+      UPDATE scan_slots s
+      SET job_id = NULL, attempts = NULL, claimed_at = NULL
+      FROM moved
+      WHERE s.job_id = moved.id AND s.attempts = moved.claimed_attempts
+    )
+    SELECT id FROM moved
+  `;
+  return writeOutcome(rows, id, claimed, 'releaseForShutdown');
+}
+
+/**
  * Mark a job as executed but honestly unable to be checked — Doctrine #1's
  * third state (clean / found / not checked), the terminal state added for
  * KI #113 Phase 2. Used for `api`-host rows whose target needs a capability
@@ -858,7 +1216,7 @@ async function markNotChecked(id, reason, sql, opts = {}) {
     )
     SELECT id FROM moved
   `;
-  return writeOutcome(rows, id, attempts, 'markNotChecked');
+  return afterWrite(sql, opts, QUEUE_EVENT_KINDS.notChecked, id, attempts, writeOutcome(rows, id, attempts, 'markNotChecked'));
 }
 
 /**
@@ -937,7 +1295,7 @@ const ATTEMPTS_SPENT_SUFFIX = ` attempts were used (limit ${MAX_ATTEMPTS}) and n
  * @param {Function} sql
  * @returns {Promise<{requeued:number, deadLettered:Array<{id:number, event_id:string, repository:string, sha:string, ref:string|null, pull_request_number:number|null, host:string, base_sha:string|null, triggered_by:string|null, metadata:object|null, attempts:number, last_error:string}>}>}
  */
-async function reclaimStuck(sql) {
+async function reclaimStuck(sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('reclaimStuck: sql tagged-template is required');
   }
@@ -952,6 +1310,13 @@ async function reclaimStuck(sql) {
       UPDATE scan_queue q
       SET status = CASE WHEN q.attempts >= ${MAX_ATTEMPTS}::int THEN 'dead' ELSE 'queued' END,
           completed_at = CASE WHEN q.attempts >= ${MAX_ATTEMPTS}::int THEN NOW() ELSE q.completed_at END,
+          next_run_at = CASE
+            WHEN q.attempts < ${MAX_ATTEMPTS}::int
+              THEN NOW() + make_interval(secs => LEAST(
+                     ${RECLAIM_BACKOFF_BASE_SECONDS}::int * power(2, GREATEST(q.attempts - 1, 0)),
+                     ${RECLAIM_BACKOFF_MAX_SECONDS}::int))
+            ELSE q.next_run_at
+          END,
           last_error = CASE
             WHEN q.attempts < ${MAX_ATTEMPTS}::int
               THEN COALESCE(q.last_error, 'reclaimed from stuck running state')
@@ -974,6 +1339,10 @@ async function reclaimStuck(sql) {
   `;
   const moved = Array.isArray(rows) ? rows : [];
   const deadLettered = moved.filter((r) => r && r.status === 'dead');
+  const reclaimSink = opts.sink || { written: 0, dropped: 0, reason: null };
+  for (const r of opts.emit === true ? moved.slice(0, 20) : []) { // bounded: a sweep of many rows is one feed burst, not one request per row
+    await emitQueueEvent(sql, r.status === 'dead' ? QUEUE_EVENT_KINDS.dead : QUEUE_EVENT_KINDS.reclaimed, r.id, r.attempts, r.host, reclaimSink);
+  }
   return { requeued: moved.length - deadLettered.length, deadLettered };
 }
 
@@ -1199,6 +1568,28 @@ async function readRecentTerminal(sql) {
   return { checked: true, window_hours: hours, dead: row.dead, done: row.done, last_completed_at: stamp(row.last_completed_at), last_dead_at: stamp(row.last_dead_at) };
 }
 
+/**
+ * Queued rows that share (host, lower(repository), sha): the backlog the coalescing in markDone
+ * will answer without scanning. COUNTS ONLY (no repository, no sha), so it is safe on any admin
+ * surface. Not checked when the read fails.
+ */
+async function readDuplicateShaRows(sql) {
+  const rows = await sql`
+    SELECT COUNT(*)::int AS groups, COALESCE(SUM(n), 0)::int AS rows
+    FROM (
+      SELECT COUNT(*) AS n FROM scan_queue
+      WHERE status = 'queued'
+      GROUP BY host, lower(repository), sha
+      HAVING COUNT(*) > 1
+    ) d
+  `;
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row || typeof row.groups !== 'number') {
+    return { checked: false, reason: 'not checked: the duplicate-sha read returned no usable row' };
+  }
+  return { checked: true, groups: row.groups, rows: row.rows };
+}
+
 /** A recent read that did not answer. Never echoes a connection string. */
 function recentNotChecked(err) {
   const raw = String(err && err.message ? err.message : err).replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<url>').slice(0, 200);
@@ -1224,7 +1615,7 @@ async function getQueueStats(sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('getQueueStats: sql tagged-template is required');
   }
-  const [rows, slots, recent] = await Promise.all([
+  const [rows, slots, recent, duplicateShaRows] = await Promise.all([
     sql`
       SELECT status, COUNT(*)::int AS n,
              EXTRACT(EPOCH FROM (NOW() - MIN(created_at)))::int AS oldest_age_s
@@ -1233,16 +1624,46 @@ async function getQueueStats(sql, opts = {}) {
     `,
     readSlotUsage(sql, opts).catch(slotsNotChecked),
     readRecentTerminal(sql).catch(recentNotChecked),
+    readDuplicateShaRows(sql).catch(recentNotChecked),
   ]);
   const stats = { queued: 0, running: 0, done: 0, dead: 0, oldest_queued_age_s: null };
   for (const r of Array.isArray(rows) ? rows : []) {
     if (r.status in stats) stats[r.status] = r.n;
     if (r.status === 'queued') stats.oldest_queued_age_s = r.oldest_age_s;
   }
-  return { ...stats, slots, recent };
+  return { ...stats, slots, recent, duplicateShaRows };
+}
+
+/**
+ * The queue store with event emission switched on for every transition, for the
+ * worker tick to hand to runWorkerTick once the console schema is asserted. `sink`
+ * ({written, dropped, reason}, owned by the one request) collects what the feed did.
+ * Everything not wrapped is the store's own function.
+ */
+function withQueueEvents(base, sink) {
+  const on = (opts) => ({ ...(opts || {}), emit: true, sink });
+  return {
+    ...base,
+    claimNextJob: (sql, opts) => base.claimNextJob(sql, on(opts)),
+    claimNextJobOutcome: (sql, opts) => base.claimNextJobOutcome(sql, on(opts)),
+    markDone: (id, r, sql, opts) => base.markDone(id, r, sql, on(opts)),
+    markFailed: (id, e, retry, sql, opts) => base.markFailed(id, e, retry, sql, on(opts)),
+    markNotChecked: (id, why, sql, opts) => base.markNotChecked(id, why, sql, on(opts)),
+    deadLetter: (id, e, sql, opts) => base.markFailed(id, e, false, sql, on(opts)),
+    reclaimStuck: (sql, opts) => base.reclaimStuck(sql, on(opts)),
+  };
 }
 
 module.exports = {
+  MERGE_GATE_REASON,
+  REREQUEST_REASON,
+  PRIORITY_STARVE_MINUTES,
+  QUEUE_REASON_MAX_LEN,
+  SUPERSEDES_MAX_LEN,
+  JOIN_IGNORED_METADATA_KEYS,
+  withQueueEvents,
+  QUEUE_EVENT_KINDS,
+  emitQueueEvent,
   ensureScanQueueTable,
   ensureScanSlots,
   scanConcurrency,
@@ -1252,15 +1673,19 @@ module.exports = {
   claimOf,
   heartbeatSlot,
   getScanByEventId,
+  getScanById,
+  recordCallbackVia,
   recordCallbackDelivery,
   markDone,
   markFailed,
   requeueForReadRetry,
+  releaseForShutdown,
   markNotChecked,
   deadLetter,
   getQueueDepth,
   getQueueStats,
   readRecentTerminal,
+  readDuplicateShaRows,
   readSlotUsage,
   classifySlotUsage,
   describeSlotUsage,
@@ -1275,6 +1700,8 @@ module.exports = {
   REPO_HOSTS,
   DEFAULT_HOST,
   MAX_ATTEMPTS,
+  RECLAIM_BACKOFF_BASE_SECONDS,
+  RECLAIM_BACKOFF_MAX_SECONDS,
   SCAN_CONCURRENCY_DEFAULT,
   SCAN_CONCURRENCY_MAX,
   SLOT_HEARTBEAT_SECONDS,
