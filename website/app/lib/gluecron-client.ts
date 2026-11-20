@@ -1053,7 +1053,15 @@ interface RepoFilesResult {
   digestsComplete?: boolean;
   /** the retained text of one path of this read, including past `maxFiles`; undefined when it was not kept */
   contentOf?: (path: string) => string | undefined;
+  /**
+   * Listed paths (after `filter`) this read never read: `binary` and `oversize` where the archive reader recorded the
+   * reason, `unspecified` for a path with no text and no recorded reason on a snapshot whose reader dropped nothing for
+   * its own cap (so it was binary or over the per-file limit). Absent on the per-file "api" source (readCoverage covers it).
+   */
+  unreadFiles?: UnreadFiles;
 }
+
+export type UnreadFiles = { binary: number; oversize: number; unspecified: number };
 
 interface LoadRepoFilesOptions {
   /** cap on loaded text files (default 4000 — the engine, not the wire, is the limit now) */
@@ -1278,9 +1286,18 @@ export function resultFromSnapshot(
   const fileContents: Array<{ path: string; content: string }> = [];
   const digests = withDigests ? new Map<string, string>() : undefined;
   let loadable = 0;
+  const reasons = (snap as { skipped?: Map<string, string> }).skipped;
+  const unreadFiles: UnreadFiles = { binary: 0, oversize: 0, unspecified: 0 };
   for (const p of ordered) {
     const c = snap.contents.get(p);
-    if (c === undefined) continue;
+    if (c === undefined) {
+      const why = reasons ? reasons.get(p) : undefined;
+      if (why === "binary") unreadFiles.binary++;
+      else if (why === "oversize") unreadFiles.oversize++;
+      // A path the archive reader dropped for its own file/byte cap is disclosed by `truncated`, not here.
+      else if (!snap.truncated && !reasons) unreadFiles.unspecified++;
+      continue;
+    }
     // An empty file is digested (a file emptied by the change is a change) but not loaded, as before.
     if (digests) digests.set(p, crypto.createHash("sha256").update(c).digest("hex"));
     if (!c) continue;
@@ -1291,7 +1308,7 @@ export function resultFromSnapshot(
   const warning = truncated
     ? `Repository has more text files than the ${maxFiles}-file scan cap — analysed the first ${fileContents.length}; findings in the remainder are not reported.`
     : snap.warning;
-  const base: RepoFilesResult = { paths: snap.paths, fileContents, source, truncated, warning };
+  const base: RepoFilesResult = { paths: snap.paths, fileContents, source, truncated, warning, unreadFiles };
   if (!digests) return base;
   return { ...base, digests, digestsComplete: !snap.truncated, contentOf: (p) => snap.contents.get(p) };
 }
