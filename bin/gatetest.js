@@ -1274,13 +1274,18 @@ async function main() {
     const inventory = scanInventory(projectRoot, pathFilter);
     const suiteModules = gatetest.config.getSuite(etaMode.suite);
     const estimate = measuredEta(loadHistory(projectRoot), etaMode);
+    // A module whose file will not load does not run: it is not one of the "M modules" and is named instead.
+    const unloadable = gatetest.registry.unloadableAmong(suiteModules);
+    const unloadableNote = unloadable.length > 0
+      ? ` · NOT CHECKED: ${unloadable.map((n) => `${n} (${gatetest.registry.loadFailure(n)})`).join(', ')}`
+      : '';
     console.error(
       // One pre-scan line, two contracts: issue #630's
       // "Scanning N files in P packages across M modules" and move 4's
       // in-scope count + ETA. tests/cli-prescan-line + tests/time-to-verdict.
       `[GateTest] Scanning ${inventory.fileCount} files in ${inventory.packageCount} packages ` +
-      `across ${suiteModules.length} modules (${inventory.inScopeCount} in scope) ` +
-      `· suite ${etaMode.suite} · ${formatEta(estimate)}`
+      `across ${suiteModules.length - unloadable.length} modules (${inventory.inScopeCount} in scope) ` +
+      `· suite ${etaMode.suite} · ${formatEta(estimate)}${unloadableNote}`
     );
   }
 

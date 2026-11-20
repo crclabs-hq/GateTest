@@ -366,8 +366,8 @@ class SarifReporter {
           // so a viewer shows it beside the findings the other modules produced.
           toolExecutionNotifications: (summary.notCheckedModules || []).map((m) => ({
             level: 'error',
-            message: { text: `NOT CHECKED — the ${m.module} module crashed: ${m.error}` },
-            descriptor: { id: 'gatetest/module-crashed' },
+            message: { text: `NOT CHECKED — the ${m.module} module ${m.loadFailed === true ? 'did not run' : 'crashed'}: ${m.error}` },
+            descriptor: { id: m.loadFailed === true ? 'gatetest/module-not-loaded' : 'gatetest/module-crashed' },
             properties: { module: m.module },
           })),
         }],

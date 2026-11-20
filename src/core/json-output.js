@@ -31,6 +31,7 @@
 const path = require('path');
 const { repoRelative, toPosix } = require('./repo-path');
 const { hasFixer } = require('./fixable');
+const { moduleNotCheckedFacts } = require('./not-checked');
 
 const PKG_VERSION = require('../../package.json').version;
 const { REPORT_SCHEMA_VERSION, gateExitCode } = require('./report-schema');
@@ -113,9 +114,14 @@ function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChec
     ? ` — ${budget.deferredCount} of ${plural(budget.intended, 'module')} never started (budget ${budget.seconds}s)`
     : '';
   // A module that crashed is said in the headline beside the findings, never behind them.
-  const crashed = Array.isArray(notChecked) && notChecked.length > 0
-    ? ` — NOT CHECKED: ${notChecked.map((m) => m.module).join(', ')} crashed (findings from ${notChecked.length === 1 ? 'it are' : 'them are'} partial)`
-    : '';
+  const list = Array.isArray(notChecked) ? notChecked : [];
+  const loadFailed = list.filter((m) => m.loadFailed === true);
+  const crashedOnly = list.filter((m) => m.loadFailed !== true);
+  const crashed = (crashedOnly.length > 0
+    ? ` — NOT CHECKED: ${crashedOnly.map((m) => m.module).join(', ')} crashed (findings from ${crashedOnly.length === 1 ? 'it are' : 'them are'} partial)`
+    : '') + (loadFailed.length > 0
+    ? ` — NOT CHECKED: ${loadFailed.map((m) => m.module).join(', ')} could not load, so ${loadFailed.length === 1 ? 'it' : 'they'} did not run`
+    : '');
   return `${scope} ${gateStatus} — ${parts.join(', ')}${where} across ${plural(modules.total, 'module')}${secs}${empty}${cut}${crashed}`;
 }
 
@@ -141,7 +147,8 @@ function buildJsonOutput(summary, ctx) {
   // count in modules.failed); `crashed` / `notChecked` say it was not a finding, and every finding they
   // recorded before the throw is `partial`: the module never finished its files.
   const notChecked = Array.isArray(summary.notCheckedModules) ? summary.notCheckedModules : [];
-  const crashedNames = new Set(notChecked.map((m) => m.module));
+  const crashedByName = new Map(notChecked.map((m) => [m.module, m]));
+  const crashedNames = new Set(crashedByName.keys());
   for (const f of Array.isArray(summary.findings) ? summary.findings : []) {
     if (f.duplicateOf) { duplicatesCollapsed++; continue; }
     const c = checks.get(f.id) || {};
@@ -199,10 +206,9 @@ function buildJsonOutput(summary, ctx) {
       module: r.module,
       status: r.status,
       crashed: crashedNames.has(r.module),
-      notChecked: crashedNames.has(r.module),
       durationMs: typeof r.duration === 'number' ? r.duration : null,
-      // A module that did not check anything says why (src/core/not-checked.js).
-      ...(r.status === 'skipped' ? { notChecked: true, reason: r.error || null, kind: r.skipKind || null } : {}),
+      // A module that did not check anything says why: one reading for a skip and a crash (src/core/not-checked.js).
+      ...moduleNotCheckedFacts(r, crashedByName.get(r.module)),
     }))
     : [];
   const gateStatus = summary.gateStatus || 'BLOCKED';
@@ -239,6 +245,8 @@ function buildJsonOutput(summary, ctx) {
       passed: modules.passed || 0,
       failed: modules.failed || 0,
       skipped: modules.skipped || 0,
+      // Modules whose file would not load: NOT CHECKED, counted in none of the four above.
+      notLoaded: modules.notLoaded || 0,
       list: moduleTimings,
     },
     checks: summary.checks || null,

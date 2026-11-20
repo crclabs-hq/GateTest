@@ -293,7 +293,8 @@ class ConsoleReporter {
     // A module that CRASHED did not check anything: say so beside the verdict,
     // with the error. It blocks the gate; never a green tick for work that did not happen.
     for (const nc of summary.notCheckedModules || []) {
-      console.log(`  ${COLORS.bold}${COLORS.yellow}⚠ NOT CHECKED — ${nc.module} crashed: ${nc.error}${COLORS.reset}`);
+      const what = nc.loadFailed === true ? 'did not run' : 'crashed';
+      console.log(`  ${COLORS.bold}${COLORS.yellow}⚠ NOT CHECKED — ${nc.module} ${what}: ${nc.error}${COLORS.reset}`);
     }
     // Never let an empty scan read as a clean one: no source file under the
     // root means every module passed by default, and this is said beside

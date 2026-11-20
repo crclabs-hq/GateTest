@@ -62,4 +62,30 @@ function noChecksVerdict(checks) {
   return Array.isArray(checks) && checks.length === 0 ? { kind: 'not_checked', reason: NO_CHECKS_REASON } : null;
 }
 
-module.exports = { notCheckedVerdict, noChecksVerdict, NO_CHECKS_REASON };
+/**
+ * The not-checked facts of ONE module result, for every report that lists
+ * modules (`modules.list` in the JSON output). Two sources feed it and this is
+ * their one reading: a module that SKIPPED saying it could not look
+ * (`r.skipKind`, from `notCheckedVerdict`), and a module that crashed or whose
+ * file would not load (`crashedEntry`, one element of the runner's
+ * `notCheckedModules`). Both read `kind: 'not_checked'`-style, so a consumer
+ * never finds the same module NOT CHECKED in one array and absent in another.
+ *
+ * @param {object} r a module result (status, error, skipKind)
+ * @param {{module:string,error:string,loadFailed?:boolean}|undefined} crashedEntry
+ * @returns {{ notChecked: boolean, kind?: string|null, reason?: string|null, loadFailed?: boolean }}
+ */
+function moduleNotCheckedFacts(r, crashedEntry) {
+  if (crashedEntry) {
+    return {
+      notChecked: true,
+      kind: 'not_checked',
+      reason: crashedEntry.error || null,
+      ...(crashedEntry.loadFailed === true ? { loadFailed: true } : {}),
+    };
+  }
+  if (r && r.status === 'skipped') return { notChecked: true, reason: r.error || null, kind: r.skipKind || null };
+  return { notChecked: false };
+}
+
+module.exports = { notCheckedVerdict, noChecksVerdict, moduleNotCheckedFacts, NO_CHECKS_REASON };
