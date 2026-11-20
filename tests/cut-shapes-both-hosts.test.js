@@ -37,11 +37,9 @@ test('GitHub: 7381 -> failure, 7376 -> error', () => {
   assert.equal(toCommitState(row7376(), 'strict'), 'error');
 });
 
-test('Merjax: 7381 -> failed; 7376 says partial in the summary', () => {
+test('Merjax: 7381 -> failed, 7376 -> error', () => {
   assert.equal(payload(row7381()).status, 'failed');
-  // gluecron-callback.js keeps a cut-with-no-blocker at "passed" (the receiver's contract:
-  // passed | failed | error, "we never fail a push for our own time-out"), so on THIS tree the
-  // words carry it. Whether it should be "error" is open (see the commit message); not pinned.
+  assert.equal(payload(row7376()).status, 'error');
   assert.match(payload(row7376()).summary, /Partial: 30 of 82 modules ran.*not a pass/);
 });
 
