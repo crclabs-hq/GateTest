@@ -385,6 +385,97 @@ function weakHashAt(code, line, callRe, weakRe) {
   return null;
 }
 
+// ── weak digest used for a signature or integrity decision (KI 183) ─────────
+// The same weak-algorithm names the credential rule above reads
+// (md5 | sha1 | sha-1); `createHmac` is never matched: HMAC-SHA1 is sound as
+// a MAC (RFC 6238 TOTP specifies it). Context is the evidence: a weak digest
+// is reported only when its result reaches a signing or verification decision.
+const WEAK_ALG_SRC = 'md5|sha-?1';
+const INTEGRITY_NAME_TOKENS = new Set(['sign', 'signs', 'signed', 'signing', 'signature', 'signatures', 'verify', 'verifies', 'verified', 'verification', 'integrity', 'checksum', 'mac', 'hmac']);
+const NON_SECURITY_TOKENS = new Set(['etag', 'etags', 'cache', 'cached', 'fingerprint', 'dedupe', 'dedup', 'gravatar', 'avatar', 'oid']);
+const SECRET_IDENTS = new Set(['secret', 'secretkey', 'signingkey', 'signingsecret', 'sharedkey', 'privatekey', 'hmackey', 'apikey', 'authkey']);
+
+function identTokens(text) {
+  const tokens = new Set();
+  for (const id of text.match(/[A-Za-z_$][\w$]*/g) || []) {
+    tokens.add(id.replace(/[_$]/g, '').toLowerCase());
+    for (const t of id.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/)) if (t) tokens.add(t.toLowerCase());
+  }
+  return tokens;
+}
+function hasToken(tokens, set) { for (const t of tokens) if (set.has(t)) return true; return false; }
+
+// Same-file `const|let NAME = 'sha1'` bindings; a `let` only while never reassigned.
+function weakAliases(masked, lines) {
+  const out = new Map();
+  const code = masked.join('\n');
+  const re = /\b(const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?=['"`])/g;
+  for (let i = 0; i < masked.length; i++) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(masked[i])) !== null) {
+      const raw = new RegExp(`['"](${WEAK_ALG_SRC})['"]`, 'iy');
+      raw.lastIndex = m.index + m[0].length;
+      if (!raw.test(lines[i])) continue;
+      if (m[1] === 'let') {
+        const assigns = code.match(new RegExp(`(?<![\\w$.])${m[2].replace(/\$/g, '\\$')}\\s*(?:=(?![=>])|\\+=|\\+\\+|--)`, 'g')) || [];
+        if (assigns.length !== 1) continue;
+      }
+      out.set(m[2], true);
+    }
+  }
+  return out;
+}
+
+// Weak digest call sites on one line: createHash / subtle.digest with a literal or alias.
+function weakDigestAt(code, line, aliases) {
+  const shape = /(?:createHash|\.digest)\s*\(\s*(?:\{\s*name\s*:\s*)?(?=['"`]|[A-Za-z_$])/g;
+  let at;
+  while ((at = shape.exec(code)) !== null) {
+    const lit = new RegExp(`['"](${WEAK_ALG_SRC})['"]`, 'iy');
+    lit.lastIndex = at.index + at[0].length;
+    if (lit.test(line) && (/createHash/.test(at[0]) || /subtle\s*\.digest/.test(code.slice(Math.max(0, at.index - 12), at.index + 8)))) return at.index;
+    const id = /([A-Za-z_$][\w$]*)\s*[,)}]/y;
+    id.lastIndex = at.index + at[0].length;
+    const m = id.exec(code);
+    if (m && aliases.has(m[1]) && (/createHash/.test(at[0]) || /subtle\s*\.digest/.test(code.slice(Math.max(0, at.index - 12), at.index + 8)))) return at.index;
+  }
+  return -1;
+}
+
+// WebCrypto `hash: 'SHA-1'` / `{ name: 'SHA-1' }` in a sign / verify / importKey call; real HMAC stays quiet.
+function weakWebCryptoSignAt(masked, lines, i) {
+  const shape = /\b(?:hash|name)\s*:\s*(?:\{\s*name\s*:\s*)?(?=['"`])/g;
+  let at;
+  while ((at = shape.exec(masked[i])) !== null) {
+    const lit = new RegExp(`['"](SHA-?1)['"]`, 'iy');
+    lit.lastIndex = at.index + at[0].length;
+    if (!lit.test(lines[i])) continue;
+    const lo = Math.max(0, i - 4);
+    const maskWin = masked.slice(lo, i + 5).join('\n');
+    if (!/\.(?:sign|verify|importKey|generateKey)\s*\(/.test(maskWin)) continue;
+    if (/name\s*:\s*['"]HMAC['"]/i.test(lines.slice(lo, i + 5).join('\n'))) continue;
+    return at.index;
+  }
+  return -1;
+}
+
+// Does the digest on line i reach a signing / verification decision?
+function integrityEvidence(masked, lines, i) {
+  const win = masked.slice(Math.max(0, i - 2), i + 3).join('\n');
+  const toks = identTokens(win);
+  if (hasToken(toks, NON_SECURITY_TOKENS)) return null;
+  if (hasToken(identTokens(masked.slice(Math.max(0, i - 1), i + 2).join('\n')), INTEGRITY_NAME_TOKENS)) return 'named for signing or verification';
+  const upd = /\.update\s*\(([^)]*)\)/.exec(lines[i]);
+  if (upd && /\+|\$\{/.test(upd[1]) && [...identTokens(upd[1])].some((t) => SECRET_IDENTS.has(t))) return 'a secret is concatenated into the hashed input (a hand-rolled MAC)';
+  const sameLine = /\.digest\s*\([^)]*\)\s*(?:===|!==|==|!=)|(?:===|!==|==|!=)\s*[\w$.]*\.?createHash|timingSafeEqual\s*\(/.test(masked[i]);
+  const bound = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=[^=]*$/.exec((i > 0 && /^\s*\./.test(masked[i]) ? masked[i - 1] : '') + masked[i].slice(0, masked[i].search(/createHash|\.digest/)) );
+  const tail = masked.slice(i, i + 10).join('\n');
+  const compared = bound && new RegExp(`(?:\\b${bound[1]}\\s*(?:===|!==)|(?:===|!==)\\s*${bound[1]}\\b|timingSafeEqual\\s*\\([^)]*\\b${bound[1]}\\b)`).test(tail);
+  if (sameLine || compared) return 'its result is compared against a provided signature or expected hash';
+  return null;
+}
+
 // Upper bound on the text the per-run caches hold (read and masked, each).
 const CACHE_CHARS = 64 * 1024 * 1024;
 
@@ -509,8 +600,8 @@ class SecurityModule extends BaseModule {
       ['source patterns (injection/XSS)', () => this._checkSourcePatterns(projectRoot, result)],
       // SQL injection via string concatenation / template interpolation
       ['SQL injection', () => this._checkSqlInjectionPatterns(projectRoot, result)],
-      // MD5/SHA-1 used to hash a credential
-      ['weak password hashing', () => this._checkWeakPasswordHashing(projectRoot, result)],
+      // MD5/SHA-1 used to hash a credential, or for a signature / integrity decision (one budgeted step)
+      ['weak password hashing', () => { this._checkWeakPasswordHashing(projectRoot, result); this._checkWeakIntegrityHash(projectRoot, result); }],
       // Prototype pollution — user-controlled key in a bracket assignment
       ['prototype pollution', () => this._checkPrototypePollution(projectRoot, result)],
       // Path traversal — user-controlled path into a filesystem call
@@ -1258,6 +1349,50 @@ class SecurityModule extends BaseModule {
           severity: 'error',
           message: `${relPath}:${i + 1} CRITICAL: ${algo.toUpperCase()} used to hash a credential — fast hashes make offline brute-force cheap`,
           suggestion: 'Use a deliberately slow, salted KDF: bcrypt, scrypt, or argon2id. Switching to SHA-256 does NOT fix this — the problem is speed, not collision resistance.',
+        });
+        break; // one finding per file; the remedy is the same throughout
+      }
+    }
+  }
+
+  /**
+   * MD5 / SHA-1 whose result reaches a signing, verification or integrity
+   * decision (KI 183): compared to a provided signature, named for one, or a
+   * secret concatenated into the hashed input; the algorithm may sit in a
+   * same-file const, or be a WebCrypto SHA-1 sign / verify / digest. Cache
+   * keys, ETags, fingerprints, gravatar, and `createHmac` stay quiet. Warning
+   * severity: its precision is measured on its own id (Doctrine 16).
+   */
+  _checkWeakIntegrityHash(projectRoot, result) {
+    const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
+    const CREDENTIAL_RE = /(?:password|passwd|passphrase|secret|credential|api[_-]?key)|\b(?:pwd|pin|token|salt)\b/i;
+    for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
+      const relPath = repoRelative(projectRoot, file);
+      if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || isTestPath(relPath)) continue;
+      let content;
+      try { content = this._read(file); } catch { continue; }
+      if (!/md5|sha-?1/i.test(content)) continue;
+      const lines = content.split(/\r?\n/);
+      const masked = this._maskedLines(content);
+      const aliases = weakAliases(masked, lines);
+      for (let i = 0; i < lines.length; i++) {
+        if (this._isCommentLine(lines[i])) continue;
+        const code = masked[i] || '';
+        const col = weakWebCryptoSignAt(masked, lines, i);
+        let evidence = col >= 0 ? 'SHA-1 is the hash of a WebCrypto signature, verification or key' : null;
+        let at = col;
+        if (at < 0) {
+          at = weakDigestAt(code, lines[i], aliases);
+          if (at < 0) continue;
+          // The credential rule owns a hash of a password-like value.
+          if (CREDENTIAL_RE.test(lines.slice(Math.max(0, i - 2), i + 2).join('\n'))) continue;
+          evidence = integrityEvidence(masked, lines, i);
+        }
+        if (!evidence) continue;
+        result.addCheck(`security:weak-integrity-hash:${relPath}:${i + 1}`, false, {
+          file: relPath, line: i + 1, column: at, severity: 'warning',
+          message: `${relPath}:${i + 1} MD5 or SHA-1 used for a signature or integrity decision (${evidence}): both are collision-broken, so a forged input can share the digest`,
+          suggestion: 'Use SHA-256 or stronger for integrity, and createHmac with a key (or a real signature scheme) for authenticity. A cache key, ETag or dedupe fingerprint is fine and is not reported.',
         });
         break; // one finding per file; the remedy is the same throughout
       }
