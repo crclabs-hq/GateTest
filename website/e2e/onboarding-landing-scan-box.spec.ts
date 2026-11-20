@@ -90,7 +90,7 @@ function bannedHue(rgba: string): string | null {
   return null;
 }
 
-type Colour = { el: string; prop: string; value: string; rgba: string | null };
+type Colour = { el: string; prop: string; value: string; rgba: string | null; inFinding: boolean };
 
 /**
  * Every colour a visitor can see on the page, as computed by the browser and
@@ -126,12 +126,15 @@ async function computedColours(page: Page): Promise<Colour[]> {
     };
     // Computed values hold resolved functions (no var()), and none nests parens.
     const TOKEN = /(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^()]*\)|#[0-9a-f]{3,8}\b/gi;
-    const out: { el: string; prop: string; value: string; rgba: string | null }[] = [];
+    const out: { el: string; prop: string; value: string; rgba: string | null; inFinding: boolean }[] = [];
+    // DESIGN.md section 2: amber means a finding and nothing else. An element
+    // is a finding when it, or an ancestor, carries data-finding.
+    let inFinding = false;
     const describe = (el: Element, pseudo = "") =>
       `${el.tagName.toLowerCase()}${el.id ? "#" + el.id : ""}.${String(el.getAttribute("class") || "").split(/\s+/).slice(0, 3).join(".")}${pseudo}`;
     const push = (where: string, prop: string, value: string) => {
       if (!value || value === "none") return;
-      for (const token of value.match(TOKEN) || []) out.push({ el: where, prop, value: token, rgba: toRgba(token) });
+      for (const token of value.match(TOKEN) || []) out.push({ el: where, prop, value: token, rgba: toRgba(token), inFinding });
     };
     const walk = (where: string, cs: CSSStyleDeclaration, svg: boolean) => {
       push(where, "color", cs.color);
@@ -155,6 +158,7 @@ async function computedColours(page: Page): Promise<Colour[]> {
       const r = el.getBoundingClientRect();
       const cs = getComputedStyle(el);
       if (r.width === 0 || r.height === 0 || cs.visibility === "hidden" || cs.display === "none") continue;
+      inFinding = el.closest("[data-finding]") !== null;
       walk(describe(el), cs, el instanceof SVGElement);
       for (const pseudo of ["::before", "::after"]) {
         const ps = getComputedStyle(el, pseudo);
@@ -169,11 +173,22 @@ async function computedColours(page: Page): Promise<Colour[]> {
   });
 }
 
+/**
+ * Green is banned everywhere. Red, orange, amber and yellow are banned
+ * everywhere EXCEPT inside an element marked data-finding (DESIGN.md: amber
+ * means a finding and nothing else).
+ */
+function breaksTheLaw(c: Colour): boolean {
+  const hue = c.rgba ? bannedHue(c.rgba) : null;
+  if (!hue) return false;
+  return hue === "green" || !c.inFinding;
+}
+
 /** The colours on the page the design law bans, and any the canvas could not read. */
 async function warmOrGreen(page: Page) {
   const all = await computedColours(page);
   return {
-    banned: all.filter((c) => c.rgba && bannedHue(c.rgba)).map((c) => ({ ...c, hue: bannedHue(c.rgba!) })),
+    banned: all.filter(breaksTheLaw).map((c) => ({ ...c, hue: bannedHue(c.rgba!) })),
     unread: all.filter((c) => !c.rgba),
     count: all.length,
   };
@@ -223,7 +238,11 @@ for (const theme of THEMES) {
         const colours = await warmOrGreen(page);
         expect(colours.count, "the walk read colours at all").toBeGreaterThan(100);
         expect(colours.unread, "every colour converts to sRGB (none is skipped as unreadable)").toEqual([]);
-        expect(colours.banned, "no red, orange, amber, yellow or green").toEqual([]);
+        expect(colours.banned, "no green anywhere, and no red, orange, amber or yellow outside a data-finding element").toEqual([]);
+        // The page really does carry amber, and all of it is inside a finding (the other half of the control).
+        const amber = (await computedColours(page)).filter((c) => c.rgba && bannedHue(c.rgba) === "amber" || c.rgba && bannedHue(c.rgba) === "orange");
+        expect(amber.length, "the page draws findings in amber").toBeGreaterThan(0);
+        expect(amber.filter((c) => !c.inFinding), "every amber colour is inside a data-finding element").toEqual([]);
 
         fs.mkdirSync(SCREENS, { recursive: true });
         await page.screenshot({ path: path.join(SCREENS, `${theme.name}-${vp.name}.png`) });
@@ -322,6 +341,30 @@ test("the colour walk reads oklch, oklab, lab, color(), gradients, shadows, outl
     ["rect", "fill"],
   ]) expect(hit(id, prop), `${id} ${prop} is reported`).toBe(true);
   expect(banned.filter((c) => c.el.includes("#accent")), "teal accent, ink and grey are not").toEqual([]);
+});
+
+// The amber rule needs both halves of its control pair (Doctrine #3): a real
+// finding passes, a planted amber that is not a finding fails, and green fails
+// even inside a finding.
+test("amber is allowed inside data-finding and nowhere else; green is never allowed", async ({ page }) => {
+  await page.setContent(`<!doctype html><html><head><style>
+    div, span { display: block; width: 40px; height: 20px; margin: 4px; }
+  </style></head><body>
+    <div id="finding" data-finding><span id="finding-child" style="background-color: rgb(240, 138, 60)"></span></div>
+    <div id="finding-self" data-finding style="background-color: rgb(240, 138, 60)"></div>
+    <div id="not-finding" style="background-color: rgb(240, 138, 60)"></div>
+    <div id="not-finding-red" style="background-color: rgb(220, 38, 38)"></div>
+    <div id="green-in-finding" data-finding style="background-color: rgb(5, 150, 105)"></div>
+    <div id="blue" style="background-color: rgb(61, 116, 245)"></div>
+  </body></html>`);
+  const { banned } = await warmOrGreen(page);
+  const ids = new Set(banned.map((c) => c.el.match(/#([\w-]+)/)?.[1]));
+  expect(ids.has("finding-child"), "amber inside a finding passes").toBe(false);
+  expect(ids.has("finding-self"), "amber on the finding itself passes").toBe(false);
+  expect(ids.has("not-finding"), "a planted amber that is not a finding fails").toBe(true);
+  expect(ids.has("not-finding-red"), "red that is not a finding fails").toBe(true);
+  expect(ids.has("green-in-finding"), "green fails even inside a finding").toBe(true);
+  expect(ids.has("blue"), "the brand blue is never flagged").toBe(false);
 });
 
 test.describe("every href on /", () => {

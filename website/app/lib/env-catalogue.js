@@ -89,7 +89,7 @@ const OPTIONAL = [
   "MERJAX_OAUTH_CLIENT_SECRET", "MERJAX_OAUTH_BASE_URL",
   "SENTRY_AUTH_TOKEN", "DATADOG_API_KEY", "ROLLBAR_READ_TOKEN",
   "GATETEST_FIX_MODEL", "CONTINUOUS_AI_BUDGET_USD",
-  "GATETEST_DB_DRIVER", "GATETEST_DB_POOL_MAX", "GATETEST_DB_CONNECT_TIMEOUT_MS", "GATETEST_DB_IDLE_TIMEOUT_MS", "GATETEST_DB_STATEMENT_TIMEOUT_MS",
+  "GATETEST_HOSTED_PARALLEL", "GATETEST_DB_DRIVER", "GATETEST_DB_POOL_MAX", "GATETEST_DB_CONNECT_TIMEOUT_MS", "GATETEST_DB_IDLE_TIMEOUT_MS", "GATETEST_DB_STATEMENT_TIMEOUT_MS",
   "GATETEST_SCAN_CONCURRENCY",
   // Added 2026-09-30 by the catalogue drift test: credentials the web app
   // already reads that no list named, so the secrets panel could not show them.
@@ -165,6 +165,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_FIX_MODEL", why: "fix model override — unset uses the engine default" },
   { name: "CONTINUOUS_AI_BUDGET_USD", why: "Continuous tier monthly AI allowance — unset defaults to 10 USD" },
   { name: "GATETEST_DB_DRIVER", why: "force the database driver (neon or pg) instead of letting DATABASE_URL's host choose it (db-driver.js); unset = by host, a Neon host uses the Neon driver, any other postgres:// URL the pg pool" },
+  { name: "GATETEST_HOSTED_PARALLEL", why: "opt-in bounded parallel module execution in the hosted engine: a positive integer (max 32) is the concurrency; unset keeps modules serial (measured no speedup on one thread, 2026-11-20)" },
   { name: "GATETEST_DB_POOL_MAX", why: "pg pool size when DATABASE_URL is the box's own PostgreSQL — positive integer, default 10; ignored on Neon" },
   { name: "GATETEST_DB_CONNECT_TIMEOUT_MS", why: "pg pool: how long to wait for a connection before the query fails visibly — default 10000; ignored on Neon" },
   { name: "GATETEST_DB_IDLE_TIMEOUT_MS", why: "pg pool: how long an idle connection is kept — default 30000; ignored on Neon" },
@@ -272,7 +273,7 @@ const IGNORED = [
       'GATETEST_DEPLOY_HOOK', 'GATETEST_DESIGN_COMPLIANCE_URL', 'GATETEST_FORM_TESTING_URL', 'GATETEST_INTERACTIVE_URL',
       'GATETEST_MOBILE_URL', 'GATETEST_PERF_BUDGET_URL', 'GATETEST_PURGE_WEBHOOK', 'GATETEST_REPORTS_DIR',
       'GATETEST_RESTART_HOOK', 'GATETEST_SANDBOX_TASK', 'GATETEST_SANDBOX_WORKER', 'GATETEST_VISUAL_URL',
-      'GATETEST_MODEL_VERDICTS_BLOCK', 'GATETEST_NO_UPSELL', 'GATETEST_WEBHOOK_SECRET', 'GATETEST_API_KEY',
+      'GATETEST_MODEL_VERDICTS_BLOCK', 'GATETEST_ENFORCE_STANDING', 'GATETEST_NO_UPSELL', 'GATETEST_WEBHOOK_SECRET', 'GATETEST_API_KEY',
       'GATETEST_NO_QUARANTINE', 'GATETEST_OFFLINE', 'GATETEST_NO_TELEMETRY', 'GATETEST_TELEMETRY', 'GATETEST_TELEMETRY_URL',
       'GATETEST_TELEMETRY_ALLOW_HOST', 'GATETEST_REPORT_SIGNING_KEY', 'GATETEST_SURFACE'],
   },

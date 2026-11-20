@@ -113,6 +113,8 @@ describe('the route', () => {
       '@/app/lib/db-health': { readOldestTransactionAge: async () => ({ checked: true }) },
       '@/app/lib/migrate/status': { readSchemaStatus: async () => ({ status: 'current' }) },
       '@/app/lib/migrate/adapter': { fromSql: () => ({}) },
+      // ADR-015 section 8.4: the console migrations beside `schema` (read-only, never throws).
+      '@/app/lib/control/migrate': { readConsoleSchemaStatus: async () => ({ status: 'current', applied: 1, latest: '0001_control_audit.sql' }) },
       '@/app/lib/platform-health': require('../website/app/lib/platform-health.js'),
       '@/app/lib/health-deep': {
         getRequiredCheckResults: async () => { if (throws) throw new Error('cache layer down'); return required; },
@@ -127,7 +129,7 @@ describe('the route', () => {
     assert.equal(body.healthy, false);
     assert.deepEqual(body.healthReasons, ['deep_queue_not_ok', 'backups_failed']);
     assert.deepEqual(body.healthNotes, ['ai_unverified']);
-    for (const key of ['product', 'version', 'commit', 'builtAt', 'timestamp', 'siblings', 'lastTallrigDeploy', 'lastPullDeploy', 'backups', 'database', 'schema']) {
+    for (const key of ['product', 'version', 'commit', 'builtAt', 'timestamp', 'siblings', 'lastTallrigDeploy', 'lastPullDeploy', 'backups', 'database', 'schema', 'consoleSchema']) {
       assert.ok(key in body, `the response keeps ${key}`);
     }
     assert.equal(body.commit, 'a'.repeat(40));
@@ -207,5 +209,31 @@ describe('the DEPLOY path never reads `healthy` (an honest false must not fail a
     const wrapper = fs.readFileSync(path.join(ROOT, 'scripts/deploy/empire-smoke.sh'), 'utf8');
     assert.match(wrapper, /empire-smoke\.js/, 'the systemd wrapper runs that probe; it is a monitor, not a deploy step');
     assert.deepEqual(scanFor(['.gluecron/workflows/estate-probe.yml']), [], 'the estate-probe workflow only runs the probe');
+  });
+});
+
+describe('invariant: a false verdict always names its reason (Doctrine 1/6)', () => {
+  const states = ['ok', 'degraded', 'down', 'unknown', 'not-configured', 'weird', undefined];
+  const backupStates = ['ok', 'failed', 'stale', 'not_checked', 'degraded', 'weird', undefined];
+  const verdicts = [null, undefined, {}, { checks: null }, { checks: {} }];
+  const st = (s) => (s === undefined ? undefined : { status: s });
+  for (const db of states) for (const queue of states) for (const ai of states) {
+    verdicts.push({ checks: { db: st(db), queue: st(queue), ai: st(ai) } });
+  }
+  it('every combination the route can produce: healthy is false exactly when healthReasons is non-empty', () => {
+    let falses = 0;
+    for (const verdict of verdicts) for (const b of backupStates) {
+      const r = computePlatformHealth({ verdict, backups: st(b) || null });
+      assert.equal(r.healthy, r.healthReasons.length === 0, JSON.stringify({ verdict, b }));
+      if (!r.healthy) falses++;
+      for (const code of r.healthReasons) assert.ok(HEALTH_REASONS.includes(code), code);
+      for (const code of r.healthNotes) assert.ok(HEALTH_NOTES.includes(code), code);
+    }
+    assert.ok(falses > 100, 'positive control: the sweep did reach many false verdicts');
+  });
+  it('control pair: ai unknown alone is healthy with the note only; ai down alone is false with its reason', () => {
+    const run = (ai) => computePlatformHealth({ verdict: checks({ ai: { status: ai } }), backups: { status: 'ok' } });
+    assert.deepEqual(run('unknown'), { healthy: true, healthReasons: [], healthNotes: ['ai_unverified'] });
+    assert.deepEqual(run('down'), { healthy: false, healthReasons: ['deep_ai_not_ok'], healthNotes: [] });
   });
 });

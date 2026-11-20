@@ -38,8 +38,13 @@ if [ -z "$SECRET" ]; then
 fi
 
 # --fail-with-body would be nicer but is curl 7.76+; keep it portable.
-CODE="$(curl -s -o /tmp/gatetest-tick-body -w '%{http_code}' -m 120 \
-  -X POST -H "Authorization: Bearer $SECRET" "$BASE$ENDPOINT")"
+# The header goes to curl on stdin as a config line (-K -), never as an
+# argument: a process's arguments are readable by every local user through
+# `ps` and /proc/<pid>/cmdline, and a read-only `ps` on gatetest-1 on
+# 2026-11-15 showed the CRON_SECRET this way. Same pattern as pull-deploy.sh.
+CODE="$(printf 'header = "Authorization: Bearer %s"\n' "$SECRET" | \
+  curl -s -K - -o /tmp/gatetest-tick-body -w '%{http_code}' -m 120 \
+  -X POST "$BASE$ENDPOINT")"
 BODY="$(head -c 500 /tmp/gatetest-tick-body || true)"
 
 echo "tick $ENDPOINT -> HTTP $CODE $BODY"

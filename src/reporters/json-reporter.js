@@ -77,6 +77,8 @@ class JsonReporter {
         // checked"/"unknown"), and the exact replay command. Null on a
         // PASSED run and never fabricated.
         rootCause: summary.rootCause || null,
+        // ADR-021 Stage 1: what rule standing did to this run's findings.
+        standing: summary.standing || null,
         // Onboarding mode (move 15): `enforcing: false` is the one field a
         // consumer must check before trusting `gateStatus: PASSED` as "no
         // blocking findings" — under an active --report-only(-until) window

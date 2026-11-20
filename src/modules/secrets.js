@@ -85,7 +85,54 @@ const MASKED_VALUE_RE = /[\u2022*]{3,}/;
 const DB_URL_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#]*)(?::([^@/?#]*))?@)?(\[[^\]]+\]|[^:/?#]+)/i;
 const LOOPBACK_HOST_RE = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|::1)$/i;
 const PLACEHOLDER_HOST_RE = /^(?:host|hostname|server|db[-_]?host|your[-_]?host|my[-_]?host|(?:[a-z0-9-]+\.)*example\.(?:com|org|net))$/i;
-const PLACEHOLDER_CREDENTIAL_RE = /^(?:user|username|pass|password|passwd|pwd)$/i;
+const COMPOSE_SAME_DEFAULT_RE = /^[a-z][a-z0-9+.-]*:\/\/\$\{[A-Za-z_]\w*:?-([A-Za-z0-9_]+)\}:\$\{[A-Za-z_]\w*:?-\1\}@[a-z0-9_-]+(?::\d+)?(?:[/?#]|$)/i;
+const QUERY_PASSWORD_PARAM_RE = /(?:password|passwd|pwd|pass)$/i;
+
+function safeDecode(text) {
+  try { return decodeURIComponent(String(text).replace(/\+/g, ' ')); } catch { return String(text); }
+}
+
+/**
+ * True when the URL's query string carries a password parameter whose value
+ * is a real literal: not empty, not a reference, not wholly a stand-in. A
+ * `?password=...` credential is a credential whatever the userinfo says.
+ * Parameter names are URL-decoded first (`pass%77ord`) and any name ENDING in
+ * password / passwd / pwd / pass counts (`sslpassword`).
+ * @param {string} url
+ * @returns {boolean}
+ */
+function queryCarriesPassword(url) {
+  const q = String(url).split('?')[1];
+  if (!q) return false;
+  for (const pair of q.split(/[&;#]/)) {
+    const eq = pair.indexOf('=');
+    if (eq < 0 || !QUERY_PASSWORD_PARAM_RE.test(safeDecode(pair.slice(0, eq)))) continue;
+    const v = pair.slice(eq + 1);
+    if (/^%s$/.test(v) || isPlaceholderValue(safeDecode(v))) continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * A Database URL with its credential VALUES taken out (expansions resolved,
+ * the userinfo password and every password-named query value removed), so the
+ * generic "this match contains a stand-in word" gate judges the host and
+ * path only. The credential itself is judged whole by
+ * `_databaseUrlIsPlaceholder`: `changeme2024!` contains a stand-in word and
+ * is still a password.
+ * @param {string} url
+ * @returns {string}
+ */
+function urlWithoutCredentialValues(url) {
+  const [head, query = ''] = resolveExpansions(url).split('?');
+  const bare = head.replace(/(\/\/[^:@/\s]*):[^@/\s]*@/, '$1@');
+  const kept = query.split(/[&;#]/).filter((pair) => {
+    const eq = pair.indexOf('=');
+    return eq < 0 || !QUERY_PASSWORD_PARAM_RE.test(safeDecode(pair.slice(0, eq)));
+  });
+  return kept.length ? `${bare}?${kept.join('&')}` : bare;
+}
 
 /**
  * Is column `col` of `line` JSX DISPLAY TEXT — plain text rendered between a
@@ -298,7 +345,7 @@ const OAUTH_FIELD_RE = /\b(?:grant_type|token_type|response_type)\s*[:=]/i;
 // src/core/secret-value-shape.js (shared with security.js's security:secret).
 const {
   FILENAME_VALUE_RE, CREDENTIAL_SHAPE_MIN_LENGTH, isCredentialShaped, assignmentNamesSomething,
-  connectionStringIsInert, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, envNamesReadIn,
+  connectionStringIsInert, isPlaceholderValue, resolveExpansions, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, envNamesReadIn,
 } = require('../core/secret-value-shape');
 
 /**
@@ -460,7 +507,7 @@ function buildSecretPatterns() {
     // way a quote closes a string; without it `mongodb://localhost` in a
     // sentence of docs/HISTORY.md read as `localhost\`` — a host that no
     // loopback test could recognise (2026-09-13).
-    { regex: /(?:mongodb|postgres|mysql|redis):\/\/[^'"`\s]{10,}/gi, type: 'Database URL' },
+    { regex: /(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?):\/\/[^'"`\s]{10,}/gi, type: 'Database URL' },
     { regex: /AKIA[A-Z0-9]{16}/g, type: 'AWS Access Key ID' },
     { regex: /(?:sendgrid|mailgun|twilio).{0,20}['"][A-Za-z0-9.]{20,}/gi, type: 'Service API Key' },
   ];
@@ -483,6 +530,24 @@ function redactSecrets(text) {
     out = out.replace(new RegExp(p.regex.source, flags), `[REDACTED ${p.type}]`);
   }
   return out;
+}
+
+/**
+ * What a finding may say about a matched credential: never the value. The
+ * stored finding used to carry `evidence: null` (no pattern name, so the repo
+ * owner could not triage) and `details[].preview` held the raw source line,
+ * secret included. A reader now gets the pattern name, the first four
+ * characters and the length, and a preview with the match replaced. Built on
+ * `redactSecrets` (the one redactor over the one pattern table) so a second
+ * credential on the same line is removed too.
+ */
+function safePreview(line, matchText, type) {
+  let out = String(line);
+  if (matchText && out.includes(matchText)) out = out.split(matchText).join(`[REDACTED ${type}]`);
+  // No captured match (an env fallback): blank every quoted literal.
+  else out = out.replace(/(["'`])(?:(?!\1).){4,}\1/g, '$1[REDACTED]$1');
+  out = redactSecrets(out).trim();
+  return out.length > 80 ? `${out.substring(0, 80).trim()}...` : out;
 }
 
 class SecretsModule extends BaseModule {
@@ -578,9 +643,10 @@ class SecretsModule extends BaseModule {
    *
    * @param {string} url - the matched URL, e.g. `postgres://u:p@h:5432/db`
    * @param {boolean} [isJsxText] - is this match sitting in JSX display text?
+   * @param {string} [line] - the source line, for the regex-syntax password-slot rule
    * @returns {boolean}
    */
-  _databaseUrlIsPlaceholder(url, isJsxText = false) {
+  _databaseUrlIsPlaceholder(url, isJsxText = false, line = '') {
     // Redis ships with no auth by default, so `redis://host:port` carrying
     // no userinfo AT ALL (AlecRae docker-compose.yml:170/250 —
     // `REDIS_URL: redis://redis:6379`) just names the service to talk to,
@@ -589,11 +655,22 @@ class SecretsModule extends BaseModule {
     // to a NAMED host stays reported there (NodeGoat's `mongodb://mongo
     // :27017/nodegoat` recall floor). A real `redis://default:<password>@host`
     // still carries the `@` this test checks for and falls through to it.
-    if (/^redis:\/\//i.test(url) && !url.includes('@')) return true;
+    // The same holds for `rediss://` (TLS) and the broker schemes `amqp(s)://`.
+    if (/^(?:rediss?|amqps?):\/\//i.test(url) && !url.includes('@') && !queryCarriesPassword(url)) return true;
     // A host on the reserved `.invalid` TLD, or an HTML-escaped
     // `&lt;password&gt;` - one definition, src/core/secret-value-shape.js.
-    if (connectionStringIsInert(url)) return true;
-    const parts = url.match(DB_URL_PARTS_RE);
+    if (connectionStringIsInert(url, line)) return true;
+    // `scheme://role@/db?host=/run/...` is the socket form: a role with no
+    // password and no host. Nothing in it can authenticate over the network.
+    if (/^[a-z][a-z0-9+.-]*:\/\/[^:@/?#\s]*@\//i.test(url) && !queryCarriesPassword(url)) return true;
+    // Compose dev default: user and password share one `${X:-default}` default
+    // (our docker-compose.yml) and the host is a single-label service name, so
+    // the value is the role name on a network that never leaves the compose file.
+    if (COMPOSE_SAME_DEFAULT_RE.test(url)) return true;
+    // A real `?password=` parameter is a credential whatever the userinfo or
+    // host says (loopback included).
+    if (queryCarriesPassword(url)) return false;
+    const parts = resolveExpansions(url).match(DB_URL_PARTS_RE);
     if (!parts) return false;
     const [, user = '', password = '', host = ''] = parts;
     const loopback = LOOPBACK_HOST_RE.test(host);
@@ -608,8 +685,7 @@ class SecretsModule extends BaseModule {
     // happened to contain the literal substring "&lt;" elsewhere from being
     // waved through by this rule.
     const decodedPassword = isJsxText ? password.replace(/&lt;/gi, '<').replace(/&gt;/gi, '>') : password;
-    if (PLACEHOLDER_VALUE_RE.test(decodedPassword)) return true;
-    if (PLACEHOLDER_CREDENTIAL_RE.test(password)) return true;
+    if (isPlaceholderValue(decodedPassword)) return true;
     // `postgres:postgres@127.0.0.1` — the image default on the dev machine.
     return loopback && user.toLowerCase() === password.toLowerCase();
   }
@@ -1210,13 +1286,14 @@ class SecretsModule extends BaseModule {
               file: relPath,
               line: i + 1,
               message: 'A commented-out default secret/password fallback is still worth removing, even though the code beside it never runs',
-              details: [{ type: 'Fallback Secret', line: i + 1, preview: line.substring(0, 80).trim() + (line.length > 80 ? '...' : '') }],
+              details: [{ type: 'Fallback Secret', line: i + 1, preview: safePreview(line, null, 'Fallback Secret') }],
             });
           } else if (fallback) {
             found.push({
               type: 'Fallback Secret',
               line: i + 1,
-              preview: line.substring(0, 80).trim() + (line.length > 80 ? '...' : ''),
+              preview: safePreview(line, null, 'Fallback Secret'),
+              shape: 'literal fallback',
             });
           }
           // Neutralise the env READ and carry on into the generic patterns
@@ -1249,7 +1326,8 @@ class SecretsModule extends BaseModule {
             found.push({
               type: 'Password/Secret',
               line: i + 1,
-              preview: line.substring(0, 80).trim() + (line.length > 80 ? '...' : ''),
+              preview: safePreview(line, un[0], 'Password/Secret'),
+              shape: secretShape(un[2]),
               live: true,
             });
           }
@@ -1279,7 +1357,7 @@ class SecretsModule extends BaseModule {
               // contains the substring — including AWS's canonical
               // AKIAIOSFODNN7EXAMPLE — and a secrets module must fail
               // toward detection, never toward silence.
-              if (PLACEHOLDER_VALUE_RE.test(val)) continue;
+              if (PLACEHOLDER_VALUE_RE.test(pattern.type === 'Database URL' ? urlWithoutCredentialValues(m[0]) : val)) continue;
               // A masked display value — `secret: "whsec_••••••••"` — shows
               // bullets/asterisks standing in for the real bytes. See
               // MASKED_VALUE_RE.
@@ -1304,7 +1382,7 @@ class SecretsModule extends BaseModule {
               // been rewritten by the comparison/env-read neutralisers),
               // mirroring _inRegexLiteral just below.
               if (pattern.type === 'Database URL'
-                && this._databaseUrlIsPlaceholder(m[0], this._isJsxDisplayText(line, line.indexOf(m[0]), ext))) continue;
+                && this._databaseUrlIsPlaceholder(m[0], this._isJsxDisplayText(line, line.indexOf(m[0]), ext), line)) continue;
               // `DYNAMIC_TOKEN = 'DYNAMIC_TOKEN'`, `'jwtSecret' in options`.
               if (this._isSelfReferentialValue(scanLine, m)) continue;
               // Stripe `pk_live_…`, an Algolia DocSearch key in its block.
@@ -1333,7 +1411,8 @@ class SecretsModule extends BaseModule {
             found.push({
               type: pattern.type,
               line: i + 1,
-              preview: line.substring(0, 80).trim() + (line.length > 80 ? '...' : ''),
+              preview: safePreview(line, m ? m[0] : null, pattern.type),
+              shape: secretShape(m ? m[0] : ''),
               // Decides the tier in a test tree or prose; irrelevant in src/.
               live: this._couldBeLive(pattern, m ? m[0] : '', lines, i),
             });
@@ -1397,9 +1476,14 @@ class SecretsModule extends BaseModule {
         //   prose, could be live       error at confidence 1 (lifted out of the doc discount)
         //   prose, illustration        info
         const live = found.some((f) => f.live);
-        const details = found.map(({ live: _live, ...f }) => f);
+        const details = found.map(({ live: _live, shape: _shape, ...f }) => f);
+        // Pattern name, line, first four characters and length of each match,
+        // never a value: what the owner needs to triage (stored as `evidence`).
+        const evidence = found.slice(0, 5)
+          .map((f) => `${f.type} at line ${f.line}: ${f.shape}`)
+          .join('; ') + (found.length > 5 ? `; and ${found.length - 5} more` : '');
         let severity = 'error';
-        let message = `${found.length} potential secret(s) found`;
+        let message = `${found.length} potential secret(s) found (${[...new Set(found.map((f) => f.type))].slice(0, 4).join(', ')})`;
         let suggestion = 'Move secrets to environment variables and add file to .gitignore';
         if (isTest && !live) {
           severity = 'info';
@@ -1421,6 +1505,7 @@ class SecretsModule extends BaseModule {
           // keeps its own line in `details` (#842 DR-b).
           line: found[0].line,
           message,
+          evidence,
           details,
           // An explicit confidence wins over the signal-based score, so this
           // lifts a vendor-shaped credential back out of the doc discount.

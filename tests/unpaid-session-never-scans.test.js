@@ -24,7 +24,7 @@ after(() => { delete process.env.STRIPE_WEBHOOK_SECRET; delete process.env.STRIP
 
 const { loadTsRoute } = require('./helpers/load-ts-route');
 
-let scanCalls; let ran; let claimed; let afterJobs; let statements; let errors;
+let scanCalls; let ran; let claimed; let afterJobs; let statements; let errors; let otherLogs;
 let webhook;
 
 function load() {
@@ -45,6 +45,10 @@ function load() {
     '../../lib/server-spend-guard': { withPaidRun: async (_p, fn) => fn() },
     '../../lib/db': { getDb: () => sql },
     '@/app/lib/db': { getDb: () => sql },
+    // the events carry an id (the log line names it), so they pass the once-per-event ledger: a fresh claim each time
+    '@/app/lib/stripe-event-ledger': {
+      claimEvent: async () => 'claimed', finishEvent: async () => {}, recordLifecycle: async () => true, lifecycleOf: async () => null,
+    },
   });
 }
 
@@ -55,10 +59,12 @@ function signed(event) {
   return { text: async () => payload, headers: new Headers({ 'stripe-signature': `t=${t},v1=${v1}` }) };
 }
 const ev = (type, over = {}) => ({
+  id: 'evt_test_unpaid',
   type,
   data: { object: {
     id: 'cs_test_unpaid', mode: 'payment', payment_intent: 'pi_1', payment_status: 'paid',
     customer_email: 'buyer@example.com',
+    customer_details: { email: 'buyer@example.com', name: 'Pat Buyer', address: { line1: '1 Example Street', postal_code: '90210' } },
     metadata: { tier: 'scan_fix', repo_url: 'https://github.com/acme/widgets' },
     ...over,
   } },
@@ -70,15 +76,23 @@ const deliver = async (event) => {
 };
 
 beforeEach(() => {
-  scanCalls = []; ran = []; claimed = new Set(); afterJobs = []; statements = []; errors = [];
+  scanCalls = []; ran = []; claimed = new Set(); afterJobs = []; statements = []; errors = []; otherLogs = [];
   const realError = console.error;
   console.error = (...a) => { errors.push(a); };
   process.on('exit', () => { console.error = realError; });
+  // Every other console channel too: an e-mail sent to console.log is the same leak (review of 1e2915fd).
+  for (const k of ['log', 'warn', 'info', 'debug']) {
+    const real = console[k];
+    console[k] = (...a) => { otherLogs.push(a); };
+    process.on('exit', () => { console[k] = real; });
+  }
   webhook = load();
 });
 
 describe('webhook: a completed session that is not paid runs nothing', () => {
-  it('completed + unpaid: 200, no scan, no claim, no scan row, logged once with the session id', async () => {
+  // The log line carries the event's id and type only (logPii: a session id is a
+  // checkout credential), never the customer's e-mail, name or address.
+  it('completed + unpaid: 200, no scan, no claim, no scan row, logged once with the event id and type only', async () => {
     const res = await deliver(ev('checkout.session.completed', { payment_status: 'unpaid' }));
     assert.equal(res.status, 200);
     assert.equal(scanCalls.length, 0);
@@ -86,8 +100,9 @@ describe('webhook: a completed session that is not paid runs nothing', () => {
     assert.equal(statements.length, 0, 'no scan or customer row was written');
     const logs = errors.filter((e) => String(e[0]).includes('completed unpaid'));
     assert.equal(logs.length, 1);
-    assert.deepEqual(logs[0][1], { sessionId: 'cs_test_unpaid' });
-    assert.doesNotMatch(JSON.stringify(errors), /buyer@example\.com/);
+    assert.deepEqual(logs[0][1], { eventId: 'evt_test_unpaid', eventType: 'checkout.session.completed' });
+    const logged = JSON.stringify([errors, otherLogs]);
+    for (const leak of [/buyer@example\.com/, /Pat Buyer/, /1 Example Street/, /90210/, /cs_test_unpaid/]) assert.doesNotMatch(logged, leak);
   });
 
   it('control: completed + paid runs the scan, passing paid: true', async () => {

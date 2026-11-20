@@ -18,6 +18,13 @@
 // (Doctrine #1: three states, and "not checked" prints).
 const DEFAULT_SECURITY_FILE_SCAN_BUDGET_MS = 60_000;
 
+// Share of the runner's per-module timeout (config._moduleTimeoutMs) this module
+// may spend before it stops reading files and reports the rest as not checked
+// (the pattern of src/modules/cross-file-taint.js). The scan is synchronous, so
+// the runner's own timeout race cannot fire while it runs: only the module can
+// stop itself. Without a budget (direct calls, tests) it runs unmetered.
+const MODULE_BUDGET_SHARE = 0.75;
+
 const BaseModule = require('./base-module');
 const { honoured } = require('../core/inline-markers');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
@@ -57,7 +64,7 @@ const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
-const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert } = require('../core/secret-value-shape');
+const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert, secretShape } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const http = require('http');
 const https = require('https');
@@ -160,7 +167,7 @@ function credentialIsFullyExpanded(matchedText) {
 const PLACEHOLDER_PASSWORD_RE = /^(?:password|passwd|passwort|pwd|pass|secret|changeme|change_me|example|placeholder|x{3,})$/i;
 const LOCAL_HOST_RE = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal|[a-z0-9_-]+)$/i;
 
-function connectionStringIsDevDefault(matchedText) {
+function connectionStringIsDevDefault(matchedText, line) {
   const schemeEnd = matchedText.indexOf('://');
   if (schemeEnd === -1) return false;
   const at = matchedText.indexOf('@', schemeEnd + 3);
@@ -173,7 +180,7 @@ function connectionStringIsDevDefault(matchedText) {
   if (!password) return false;
   if (PLACEHOLDER_PASSWORD_RE.test(password)) return true;
   // `.invalid` host / HTML-escaped `&lt;password&gt;`: src/core/secret-value-shape.js.
-  if (connectionStringIsInert(matchedText)) return true;
+  if (connectionStringIsInert(matchedText, line)) return true;
   const host = matchedText.slice(at + 1).split(/[/:?#]/)[0];
   return user === password && LOCAL_HOST_RE.test(host);
 }
@@ -383,9 +390,35 @@ class SecurityModule extends BaseModule {
     super('security', 'Security Analysis');
   }
 
+  /** True once the runner's per-module budget (`_budgetAt`) is spent. */
+  _overModuleBudget() {
+    return this._budgetAt != null && Date.now() > this._budgetAt;
+  }
+
+  /**
+   * The files of one scan, in order, stopping at the module budget. What it did
+   * not yield is counted in `_cutHere` (this scan) and `_notAnalysed` (the
+   * largest cut of any scan), which `run` reports as `security:not-checked`.
+   */
+  *_within(files) {
+    this._cutHere = 0;
+    for (let i = 0; i < files.length; i++) {
+      if (this._overModuleBudget()) {
+        this._cutHere = files.length - i;
+        this._notAnalysed = Math.max(this._notAnalysed || 0, this._cutHere);
+        return;
+      }
+      yield files[i];
+    }
+  }
+
   async run(result, config) {
     this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
+    const budgetMs = config && config._moduleTimeoutMs;
+    this._budgetAt = typeof budgetMs === 'number' && budgetMs > 0 ? Date.now() + budgetMs * MODULE_BUDGET_SHARE : null;
+    this._notAnalysed = 0;
+    this._cutHere = 0;
 
     // Dependency vulnerability scan
     this._checkDependencies(projectRoot, result, this._isHosted(config));
@@ -429,9 +462,22 @@ class SecurityModule extends BaseModule {
       ['unsafe markdown sanitiser', () => this._checkMarkedSanitize(projectRoot, result)],
     ];
     const skipped = [];
+    const budgetSkipped = [];
     for (const [label, fn] of fileScans) {
+      if (this._overModuleBudget()) { budgetSkipped.push(label); continue; }
       if (Date.now() > deadline) { skipped.push(label); continue; }
       fn();
+    }
+    if (this._notAnalysed > 0 || budgetSkipped.length > 0) {
+      result.addCheck('security:not-checked', true, {
+        severity: 'info',
+        notChecked: true,
+        message: `Security scan stopped at its time budget (${Math.round((budgetMs * MODULE_BUDGET_SHARE) / 1000)}s of the module's ${Math.round(budgetMs / 1000)}s): ` +
+          `${this._notAnalysed} file(s) not analysed by the scan that was cut` +
+          `${budgetSkipped.length ? `; not run at all: ${budgetSkipped.join(', ')}` : ''}. Findings cover only the rest.`,
+        notAnalysed: this._notAnalysed,
+        notRun: budgetSkipped,
+      });
     }
     if (skipped.length > 0) {
       result.addCheck('security:budget', true, {
@@ -733,7 +779,7 @@ class SecurityModule extends BaseModule {
     // /* block comment */, which a naive grep counts as protection.
     const posture = { express: false, sessionMw: false, mutatingRoute: false, csrf: false, helmet: false };
 
-    for (const file of files) {
+    for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
       // Normalise to forward slashes for cross-platform regex match.
       const normalisedPath = relPath.replace(/\\/g, '/');
@@ -832,7 +878,7 @@ class SecurityModule extends BaseModule {
       }
     }
 
-    if (files.length > 0) {
+    if (files.length > 0 && this._cutHere === 0) {
       result.addCheck('security:source-scan', true, { message: `Scanned ${files.length} source files` });
     }
 
@@ -866,7 +912,7 @@ class SecurityModule extends BaseModule {
     let totalFindings = 0;
     const importCache = new Map(); // one per run: a helper file is read once
 
-    for (const file of files) {
+    for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath)) continue;
 
@@ -917,7 +963,9 @@ class SecurityModule extends BaseModule {
     }
 
     const reported = this._liveFindingCount(result, 'security:sql-injection:', totalFindings);
-    if (reported === 0) {
+    if (reported === 0 && this._cutHere > 0) {
+      // cut by the module budget: no clean summary for a scan that did not finish
+    } else if (reported === 0) {
       result.addCheck('security:sql-injection-scan', true, {
         message: `Scanned ${files.length} source files for SQL injection — none found`,
       });
@@ -1037,7 +1085,7 @@ class SecurityModule extends BaseModule {
   _checkDisclosure(projectRoot, result) {
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
     const configTexts = [];
-    for (const file of this._collectFiles(projectRoot, JS_SOURCE_EXTS)) {
+    for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
       const relPath = repoRelative(projectRoot, file);
       // Tests plant these shapes on purpose (a fake secret, a fixture error
       // message) — gluecron-src's own tests were the first two hits.
@@ -1077,7 +1125,7 @@ class SecurityModule extends BaseModule {
         file: f.relPath, line: f.line, severity: f.severity, message: f.message, suggestion: f.suggestion,
       });
     }
-    for (const file of this._collectFiles(projectRoot, ['.json'])) {
+    for (const file of this._within(this._collectFiles(projectRoot, ['.json']))) {
       if (path.basename(file) !== 'package.json') continue;
       const relPath = repoRelative(projectRoot, file);
       let text;
@@ -1111,7 +1159,7 @@ class SecurityModule extends BaseModule {
     const CREDENTIAL_STRONG_RE = /(?:password|passwd|passphrase|secret|credential|api[_-]?key)/i;
     const CREDENTIAL_WEAK_RE = /\b(?:pwd|pin|token|salt)\b/i;
 
-    for (const file of files) {
+    for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/'))) continue;
 
@@ -1162,7 +1210,7 @@ class SecurityModule extends BaseModule {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
     const sources = [];
-    for (const file of files) {
+    for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
       if (SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase())) continue;
       let content;
@@ -1201,7 +1249,7 @@ class SecurityModule extends BaseModule {
   _checkMarkedSanitize(projectRoot, result) {
     const files = this._collectFiles(projectRoot, JS_SOURCE_EXTS);
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
-    for (const file of files) {
+    for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
       if (SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase())) continue;
       let content;
@@ -1256,7 +1304,7 @@ class SecurityModule extends BaseModule {
     const SINK_RE =
       new RegExp(String.raw`[\w$\].]\s*\[\s*${REQUEST_DATA_RE.source}[^\]]*\]\s*=(?!=)`);
 
-    for (const file of files) {
+    for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/'))) continue;
 
@@ -1322,7 +1370,7 @@ class SecurityModule extends BaseModule {
     // sendFile/download take a path just as directly.
     const RES_SINK_RE = new RegExp(String.raw`\bres\s*\.\s*(?:sendFile|download)\s*\([^)]*${REQUEST_DATA_RE.source}`);
 
-    for (const file of files) {
+    for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/'))) continue;
 
@@ -1470,7 +1518,7 @@ class SecurityModule extends BaseModule {
   /** Shared walk for the two rules above: one finding per file, test and scanner paths skipped. */
   _requestSinkRule(projectRoot, result, finder, spec) {
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
-    for (const file of this._collectFiles(projectRoot, JS_SOURCE_EXTS)) {
+    for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || this._isTestPath(relPath)) continue;
       let content;
@@ -1630,7 +1678,7 @@ class SecurityModule extends BaseModule {
 
     let totalFindings = 0;
 
-    for (const file of files) {
+    for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
       const isTestFile = typeof this._isTestPath === 'function' && this._isTestPath(relPath);
       const basename = path.basename(file);
@@ -1719,7 +1767,7 @@ class SecurityModule extends BaseModule {
             // are the one place a mask can still satisfy the pattern, so the
             // password position is checked explicitly.
             if (credentialIsFullyExpanded(match[0])) continue;
-            if (connectionStringIsDevDefault(match[0])) continue;
+            if (connectionStringIsDevDefault(match[0], line)) continue;
             if (pattern.identifierKeyed && labelValue(match[0], { before: (line.slice(0, match.index).match(/[\w$]*$/) || [''])[0], readNames })) continue;
             // AWS documents `AKIAIOSFODNN7EXAMPLE` as THE key to write in
             // docs; it authenticates nothing anywhere. secrets.js already
@@ -1746,9 +1794,7 @@ class SecurityModule extends BaseModule {
             // Preview comes from the ORIGINAL line — the mask is
             // length-preserving, so the offsets carry over.
             const matchedText = line.slice(match.index, match.index + match[0].length);
-            const redacted = matchedText.length > 10
-              ? matchedText.slice(0, 6) + '***REDACTED***' + matchedText.slice(-2)
-              : '***REDACTED***';
+            const redacted = secretShape(matchedText);
 
             result.addCheck(`security:secret:${relPath}:${i + 1}`, false, {
               file: relPath,
@@ -1766,7 +1812,9 @@ class SecurityModule extends BaseModule {
     }
 
     const reported = this._liveFindingCount(result, 'security:secret:', totalFindings);
-    if (reported === 0) {
+    if (reported === 0 && this._cutHere > 0) {
+      // cut by the module budget: no clean summary for a scan that did not finish
+    } else if (reported === 0) {
       result.addCheck('security:secrets-scan', true, {
         message: `Scanned ${files.length} files for hardcoded secrets — none found`,
       });

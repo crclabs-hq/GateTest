@@ -12,7 +12,7 @@ const assert = require('node:assert');
 const { sqlInStatement, isSqlShaped } = require('../src/core/sql-in-code');
 
 // The module hands the extractor the MASKED statement (literal bodies blanked) and the RAW one.
-const mask = (raw) => raw.replace(/(['"`])((?:\\.|(?!\1).)*)\1/g, (m, q, body) => q + ' '.repeat(body.length) + q);
+const mask = (raw) => raw.replace(/(['"`])((?:\\[\s\S]|(?!\1)[^\\])*)\1/g, (m, q, body) => q + ' '.repeat(body.length) + q);
 const extract = (raw) => sqlInStatement(mask(raw), raw).map((x) => x.sql);
 
 describe('sql-in-code: callee and string must both look like SQL', () => {

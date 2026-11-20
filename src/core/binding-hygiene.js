@@ -14,9 +14,9 @@ const word = (n) => `(?<![\\w$.])${esc(n)}(?![\\w$])`;
  * A built-in (`Number`, `parseInt`, `Math`) is only the built-in when the file never says
  * more about the bare name than calling it (`name(`) or reading a member (`name.`).
  */
-function nameIsBound(masked, name) {
+function nameIsBound(masked, name, raw = masked) {
   const n = esc(name);
-  if (!builtinsTrusted(masked, name) || builtinWritten(masked, name)) return true;
+  if (!builtinsTrusted(masked, name, raw) || builtinWritten(masked, name)) return true;
   if (new RegExp(`\\b(?:function|class|const|let|var|import|catch)\\s*\\*?\\s*\\(?\\s*${n}\\b`).test(masked)) return true;
   return new RegExp(`${word(name)}(?!\\s*[(.])`).test(masked);
 }
@@ -48,7 +48,24 @@ function builtinWritten(masked, name) {
 // What may follow `<global>.member` for it to be a plain READ: a call, a closer, a comparison, a logical operator.
 const READ_AFTER = /^(?:\(|[),;}\]:?]|[=!]==?(?!>)|&&|\|\||\?\?|$)/;
 // Anything that can reach or rewrite the global object, or run text as code, without naming a built-in.
-const REACH = /(?<![\w$.])(?:eval|Proxy|with)\b(?!\s*:)|(?<![\w$.])Function\s*\(|\bnew\s+Function\b|(?<![\w$])Reflect\s*\.|\bObject\s*\.\s*(?:defineProperty|defineProperties|assign|setPrototypeOf)\b|\.\s*constructor\s*\(|\brun(?:InThisContext|InContext|InNewContext)\b/;
+const REACH = /(?<![\w$])(?:eval|Function)(?![\w$])|(?<![\w$.])(?:Proxy|with)\b(?!\s*:)|(?<![\w$])Reflect\s*\.|\bObject\s*\.\s*(?:defineProperty|defineProperties|assign|setPrototypeOf)\b|\brun(?:InThisContext|InContext|InNewContext)\b/;
+
+/**
+ * Text that becomes code or reaches the Function constructor without the word `eval` or `Function`
+ * standing in a call position: ANY `constructor` token (a class member definition `constructor(` at the
+ * start of a member is the one exception: it defines, never reads), a quoted key `['constructor']` /
+ * `["eval"]` / `["Function"]` (strings are blanked in `masked`, so `raw` is read for these), and a
+ * `setTimeout` / `setInterval` whose first argument is a string or template literal.
+ */
+function codeAsText(masked, raw) {
+  for (const m of masked.matchAll(/(?<![\w$])constructor(?![\w$])/g)) {
+    const before = masked.slice(0, m.index).trimEnd();
+    const definition = (before === '' || /[{};]$/.test(before)) && /^\s*\(/.test(masked.slice(m.index + 11));
+    if (!definition) return true;
+  }
+  return /\[\s*(['"`])\s*(?:eval|Function|constructor)\s*\1\s*\]/.test(raw)
+    || /(?<![\w$])(?:setTimeout|setInterval)\s*\(\s*['"`]/.test(masked);
+}
 
 /**
  * The inverted rule (round 3 of the review): `Number`, `parseInt`, `parseFloat` and `Math` are the real
@@ -63,8 +80,8 @@ const REACH = /(?<![\w$.])(?:eval|Proxy|with)\b(?!\s*:)|(?<![\w$.])Function\s*\(
  *    setPrototypeOf`, `.constructor(` or a vm `run...Context`.
  * Over-fires on unusual files, which is the safe side: the finding stands.
  */
-function builtinsTrusted(masked, name) {
-  if (REACH.test(masked)) return false;
+function builtinsTrusted(masked, name, raw = masked) {
+  if (REACH.test(masked) || codeAsText(masked, raw)) return false;
   for (const m of masked.matchAll(new RegExp(`(?<![\\w$.])(?:${GLOBALS})\\b`, 'g'))) {
     const rest = masked.slice(m.index + m[0].length);
     const member = /^\s*\.\s*[\w$]+/.exec(rest);

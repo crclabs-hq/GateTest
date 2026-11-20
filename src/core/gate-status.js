@@ -116,13 +116,18 @@ function cutFromNumbers(summary) {
  */
 function cutStatusOf(summary) {
   if (!summary) return null;
-  const status = summary.gateStatus;
-  if (status === 'PARTIAL' || status === 'NOT_CHECKED') return status;
-  return status === 'REPORT_ONLY' ? cutFromNumbers(summary) : null;
+  // Whatever verdict the engine reached (PASSED, BLOCKED, REPORT_ONLY), budget
+  // numbers that show deferred modules are a cut: a cut run is never a pass
+  // (2026-11-19: 311 of 514 merjax.com scans were sent to the host as passed).
+  // A caller that must keep a blocker visible reads BLOCKED itself first.
+  return cutFromNumbers(summary);
 }
 
 /** The verdict every surface renders: the budget cut if there is one, else the engine's. */
 function presentedGateStatus(summary) {
+  // A blocking finding in a module that ran is real and outranks the cut; the
+  // cut is still stated beside it (budgetVerdictSentence, modulesLine).
+  if (summary && summary.gateStatus === 'BLOCKED') return 'BLOCKED';
   return cutStatusOf(summary) || (summary && summary.gateStatus);
 }
 
@@ -169,7 +174,8 @@ function budgetVerdictSentence(summary) {
   if (status === 'NOT_CHECKED') {
     return `${GATE_SHAPES.NOT_CHECKED} Not checked: ${budget} ran out before any of ${plural(intended, 'module')} started — nothing was inspected, this is not a pass.`;
   }
-  return `${GATE_SHAPES.PARTIAL} Partial: ${ran} of ${plural(intended, 'module')} ran and none blocked; ${deferred} never started before ${budget} ran out — this is not a pass.`;
+  const blocked = summary.gateStatus === 'BLOCKED';
+  return `${GATE_SHAPES.PARTIAL} Partial: ${ran} of ${plural(intended, 'module')} ran${blocked ? ', and a finding in them blocks' : ' and none blocked'}; ${deferred} never started before ${budget} ran out — this is not a pass.`;
 }
 
 /**
@@ -177,6 +183,7 @@ function budgetVerdictSentence(summary) {
  * null for any other verdict. No pass colour: the shape carries the state.
  */
 function budgetBannerLines(summary) {
+  if (summary && summary.gateStatus === 'BLOCKED') return null;
   const status = cutStatusOf(summary);
   if (!status) return null;
   return [`GATE: ${GATE_SHAPES[status]} ${GATE_LABELS[status]}`, budgetVerdictSentence(summary)];

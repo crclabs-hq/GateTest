@@ -95,6 +95,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { taintReachesSqlText, blankSanitised, blankSanitiserCalls, sanitisedKind, sqlStateBefore, slotAllows } = require('../core/sql-sanitizers');
 const { PATH_SINKS, blankDigests, digestApi, digestOnlyFunctions } = require('../core/digest-sanitisers');
+const { analyseEscapers, functionKinds, blankCalls, sinkContext, kindFits } = require('../core/escape-sanitisers');
 const { bindingScopes, lineOffsets } = require('../core/binding-scopes');
 // Only a `const` can be path-safe: any other binding can be written again.
 const CONST_DECL_RE = /^\s*(?:export\s+)?const\s+[\w$]+\s*=/;
@@ -298,9 +299,71 @@ const PARAMETERISED_ORM_RE = /(?:require\s*\(\s*['"]|from\s+['"])(?:drizzle-orm|
 
 const MAX_FILE_SIZE = 2 * 1024 * 1024; // 2 MB
 
+// Share of the runner's per-module timeout (config._moduleTimeoutMs, the same
+// figure liveCrawler paces itself against) this module may spend before it
+// stops and reports the rest as not checked. This analysis is synchronous, so
+// the runner's own timeout race cannot fire while it runs: only the module can
+// stop itself. 0.75 leaves the report and the other modules their share.
+const BUDGET_SHARE = 0.75;
+// Per-file analysis (phase 1) stops earlier, at this share, so the files it did
+// read always get traced and reported (phase 2) before the cut-off.
+const ANALYSE_SHARE = 0.6;
+
+// `bindingScopes().sole(name, offset)` is a pure function of the name and the
+// callable scope around the offset, and every call rescans that whole scope
+// (five regexes over the text per call). Memoised per (name, scope): the Tallrig
+// repo (6310 files) spent ~70% of this module's 79 s in it.
+function memoScopes(scopes) {
+  const cache = new Map();
+  return {
+    idAt: (offset) => scopes.idAt(offset),
+    sole(name, offset) {
+      const id = offset < 0 ? -1 : scopes.idAt(offset);
+      const key = `${id}\u0000${name}`;
+      let hit = cache.get(key);
+      if (!hit) { hit = scopes.sole(name, offset); cache.set(key, hit); }
+      return hit;
+    },
+  };
+}
+
+// `digestOnlyFunctions` proves, for every function the file declares, that it has
+// one binding: a whole-text rescan per function (O(functions x file size)). A
+// function can be digest-only only when the file imports a crypto digest API:
+// with none, blankDigests changes nothing and the proof can never succeed, so
+// the scan is skipped (same result, measured: Tallrig 6310 files, 79 s to 12 s).
+function digestFunctionsFor(text, masked, joined) {
+  const api = digestApi(text, joined);
+  return api.bare.size === 0 && api.ns.size === 0 ? api : digestOnlyFunctions(masked, api);
+}
+
+// The wall-clock cut-off for this run, or null when the runner gave no budget
+// (direct calls, tests): then the module is unmetered, as before.
+function deadlineFor(config, share, now = Date.now()) {
+  const ms = config && config._moduleTimeoutMs;
+  return typeof ms === 'number' && ms > 0 ? now + ms * share : null;
+}
+
 // ---------------------------------------------------------------------------
 // Module
 // ---------------------------------------------------------------------------
+
+// Where a function that other files can import is defined, on one masked line:
+//   function f(a) {            export function f(a) {
+//   exports.f = function (a) { module.exports.f = async (a) => {   exports.f = a => a
+// Returns { name, paramsText, expressionBody } or null.
+const FUNC_DEF_RE = /^\s*(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(([^)]*)\)/;
+const EXPORT_FUNC_DEF_RE = /^\s*(?:module\.)?exports\.(\w+)\s*=\s*(?:async\s+)?function\b[^(]*\(([^)]*)\)/;
+const EXPORT_ARROW_DEF_RE = /^\s*(?:module\.)?exports\.(\w+)\s*=\s*(?:async\s*)?(?:\(([^)]*)\)|([A-Za-z_$][\w$]*))\s*=>(.*)$/;
+const EXPORT_ALIAS_RE = /^\s*(?:module\.)?exports\.(\w+)\s*=\s*([A-Za-z_$][\w$]*)\s*;?\s*$/;
+
+function matchFunctionDef(codeLine) {
+  const plain = FUNC_DEF_RE.exec(codeLine) || EXPORT_FUNC_DEF_RE.exec(codeLine);
+  if (plain) return { name: plain[1], paramsText: plain[2], expressionBody: false };
+  const arrow = EXPORT_ARROW_DEF_RE.exec(codeLine);
+  if (!arrow) return null;
+  return { name: arrow[1], paramsText: arrow[2] !== undefined ? arrow[2] : arrow[3], expressionBody: !arrow[4].includes('{') };
+}
 
 class CrossFileTaintModule extends BaseModule {
   constructor() {
@@ -316,8 +379,15 @@ class CrossFileTaintModule extends BaseModule {
 
   async run(result, config) {
     const projectRoot = (config && config.projectRoot) || process.cwd();
+    const startedAt = Date.now();
+    const analyseBy = deadlineFor(config, ANALYSE_SHARE, startedAt);
+    const traceBy = deadlineFor(config, BUDGET_SHARE, startedAt);
+    const pastAnalysis = () => analyseBy !== null && Date.now() >= analyseBy;
+    const spent = () => traceBy !== null && Date.now() >= traceBy;
 
     const files = this._collectFiles(projectRoot);
+    this._runFiles = new Set(files);
+    this._escapeMemo = new Map();
     if (files.length === 0) {
       result.addCheck('cross-file-taint:no-files', true, {
         severity: 'info',
@@ -331,10 +401,12 @@ class CrossFileTaintModule extends BaseModule {
     const importGraph = new Map(); // importer → Set<importee>
 
     for (const abs of files) {
+      if (pastAnalysis()) break;
       const data = this._analyseFile(abs, projectRoot, files);
       fileData.set(abs, data);
       importGraph.set(abs, data.importedFrom);
     }
+    const notAnalysed = files.length - fileData.size;
 
     // Phase 2a: report local taint → local sink (same-file, direct path).
     // ssrf.js covers HTTP sinks; this module covers ALL sinks (eval, exec,
@@ -342,8 +414,12 @@ class CrossFileTaintModule extends BaseModule {
     const findings = [];
     let totalSourcesFound = 0;
     let totalCrossHops = 0;
+    let phase2Seen = 0;
 
+    let phase2Cut = 0;
     for (const [abs, data] of fileData) {
+      if (spent()) { phase2Cut = fileData.size - phase2Seen; break; }
+      phase2Seen += 1;
       totalSourcesFound += data.localTaintedVars.size;
 
       const rel = repoRelative(projectRoot, abs);
@@ -351,7 +427,9 @@ class CrossFileTaintModule extends BaseModule {
 
       for (const hit of data.sinkHits) {
         if (SUPPRESS_TAINT_OK_RE.test(hit.rawLine)) continue;
-        if (this._hasSanitiser(hit.rawLine, hit.contextLines, hit.sink)) continue;
+        const esc = this._domEscapeVerdict(hit, data.localTaintedVars, abs, fileData);
+        if (esc.cleared) continue;
+        if (this._hasSanitiser(hit.rawLine, hit.contextLines, hit.sink, esc.ignoreEscapeName)) continue;
 
         // Find which tainted var triggered this sink hit
         const triggerVar = Array.from(data.localTaintedVars).find(
@@ -403,7 +481,8 @@ class CrossFileTaintModule extends BaseModule {
           // Does the sink line reference any of our tainted imports?
           for (const binding of taintedImports) {
             if (this._lineReferencesVar(hit.rawLine, binding)) {
-              if (!this._hasSanitiser(hit.rawLine, hit.contextLines, hit.sink)) {
+              const esc = this._domEscapeVerdict(hit, [binding], abs, fileData);
+              if (!esc.cleared && !this._hasSanitiser(hit.rawLine, hit.contextLines, hit.sink, esc.ignoreEscapeName)) {
                 const importeeRel = repoRelative(projectRoot, importee);
                 let severity = isTest ? 'warning' : 'error';
                 if (hit.sink === 'sql-query' && data.hasParameterisedOrm) {
@@ -517,9 +596,20 @@ class CrossFileTaintModule extends BaseModule {
       );
     }
 
+    const cut = notAnalysed + phase2Cut;
+    if (cut > 0) {
+      result.addCheck('cross-file-taint:not-checked', true, {
+        severity: 'info',
+        notChecked: true,
+        message: `Taint analysis stopped at its time budget (${Math.round((config._moduleTimeoutMs * BUDGET_SHARE) / 1000)}s of the module's ${Math.round(config._moduleTimeoutMs / 1000)}s): ${notAnalysed} of ${files.length} file(s) not analysed and ${phase2Cut} analysed file(s) not traced across files. Findings below cover only the rest.`,
+        notAnalysed,
+        notTraced: phase2Cut,
+      });
+    }
+
     result.addCheck('cross-file-taint:summary', true, {
       severity: 'info',
-      message: `${files.length} file(s) scanned, ${totalSourcesFound} taint source(s), ${seen.size} taint path(s) found (${totalCrossHops} cross-file)`,
+      message: `${files.length - notAnalysed} of ${files.length} file(s) scanned, ${totalSourcesFound} taint source(s), ${seen.size} taint path(s) found (${totalCrossHops} cross-file)`,
       fileCount: files.length,
       localSources: totalSourcesFound,
       crossFilePaths: seen.size,
@@ -587,8 +677,8 @@ class CrossFileTaintModule extends BaseModule {
     // Tainted names whose value is only a cryptographic DIGEST of the input
     // (src/core/digest-sanitisers.js): not tainted for the path sinks.
     const joined = masked.join('\n');
-    const digestFns = digestOnlyFunctions(masked, digestApi(text, joined));
-    const scopes = bindingScopes(joined);
+    const digestFns = digestFunctionsFor(text, masked, joined);
+    const scopes = memoScopes(bindingScopes(joined));
     const lineStart = lineOffsets(masked);
     // name -> id of the callable scope it was proved in: the sets here are
     // keyed by name for the whole file, a proof holds only in its own scope.
@@ -827,7 +917,7 @@ class CrossFileTaintModule extends BaseModule {
 
     data.localTaintedVars = tainted;
     data.lines = lines;
-    data.paramTaintFunctions = this._analyseFunctionParamTaint(lines, masked);
+    data.paramTaintFunctions = this._analyseFunctionParamTaint(lines, masked, digestFns);
     return data;
   }
 
@@ -839,13 +929,11 @@ class CrossFileTaintModule extends BaseModule {
   // a tainted argument into that parameter.
   // ---------------------------------------------------------------------------
 
-  _analyseFunctionParamTaint(lines, masked) {
+  _analyseFunctionParamTaint(lines, masked, digestFns) {
     const funcs = new Map();
     const joined = masked.join('\n');
-    const digestFns = digestOnlyFunctions(masked, digestApi(lines.join('\n'), joined));
-    const scopes = bindingScopes(joined);
+    const scopes = memoScopes(bindingScopes(joined));
     const lineStart = lineOffsets(masked);
-    const FUNC_DEF_RE = /^\s*(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(([^)]*)\)/;
 
     let activeFn = null;
     let depth = 0;
@@ -866,16 +954,16 @@ class CrossFileTaintModule extends BaseModule {
       const codeLine = masked[i] || '';
 
       if (!activeFn) {
-        const m = FUNC_DEF_RE.exec(codeLine);
+        const m = matchFunctionDef(codeLine);
         if (!m) continue;
-        const params = m[2]
+        const params = m.paramsText
           .split(',')
           .map((p) => p.trim().split(/[=:]/)[0].trim().replace(/^\.\.\./, ''))
           .filter((p) => /^[A-Za-z_$][\w$]*$/.test(p));
         if (params.length === 0) continue;
         const origin = new Map();
         params.forEach((p, idx) => origin.set(p, idx));
-        activeFn = { name: m[1], hits: [], origin, paramNames: params, pathSafe: new Map() };
+        activeFn = { name: m.name, hits: [], origin, paramNames: params, expressionBody: m.expressionBody, pathSafe: new Map() };
         depth = 0;
         everOpened = false;
       }
@@ -891,8 +979,8 @@ class CrossFileTaintModule extends BaseModule {
             activeFn.origin.set(assign[1], idx);
             // Only a digest of the parameter: safe in a path, nowhere else.
             const raw = Array.from(activeFn.origin.keys()).some((v) => this._lineReferencesVar(digestRhs, v) && activeFn.pathSafe.get(v) !== scopes.idAt(lineStart[i]));
-            const sc = scopes.sole(assign[1], lineStart[i]);
-            if (!raw && CONST_DECL_RE.test(codeLine) && sc.ok) activeFn.pathSafe.set(assign[1], sc.id);
+            const sc = !raw && CONST_DECL_RE.test(codeLine) ? scopes.sole(assign[1], lineStart[i]) : null;
+            if (sc && sc.ok) activeFn.pathSafe.set(assign[1], sc.id);
             break;
           }
         }
@@ -940,13 +1028,23 @@ class CrossFileTaintModule extends BaseModule {
         else if (ch === '}') { depth -= 1; }
       }
 
-      if (everOpened && depth <= 0) {
+      if ((everOpened && depth <= 0) || (activeFn.expressionBody && !everOpened)) {
         if (activeFn.hits.length > 0) funcs.set(activeFn.name, activeFn.hits);
         activeFn = null;
       }
     }
 
+    this._addExportAliases(funcs, masked);
     return funcs;
+  }
+
+  // `exports.run = runQuery` / `module.exports.run = runQuery`: the exported name
+  // carries the local function's parameter-sink hits under its own name.
+  _addExportAliases(funcs, masked) {
+    for (const line of masked) {
+      const alias = EXPORT_ALIAS_RE.exec(line || '');
+      if (alias && alias[1] !== alias[2] && funcs.has(alias[2]) && !funcs.has(alias[1])) funcs.set(alias[1], funcs.get(alias[2]));
+    }
   }
 
   // True when `argText` (raw call-site argument text) is tainted: either it
@@ -1154,7 +1252,62 @@ class CrossFileTaintModule extends BaseModule {
     return false;
   }
 
-  _hasSanitiser(rawLine, contextLines, sinkName) {
+  // Escapers by BODY (src/core/escape-sanitisers.js), resolved through this
+  // run's import graph (`_resolve` + each file's `lines`). Memoised per file.
+  _escapeInfo(abs, fileData) {
+    this._escapeMemo = this._escapeMemo || new Map();
+    if (!this._escapeMemo.has(abs)) {
+      const d = fileData.get(abs);
+      this._escapeMemo.set(abs, analyseEscapers(d ? d.lines.join('\n') : ''));
+    }
+    return this._escapeMemo.get(abs);
+  }
+
+  // { inRepo, kinds }: the contexts the callable `name`, as seen from file
+  // `abs`, escapes for. inRepo is false for a package import or an unknown name.
+  _escapeKinds(abs, name, fileData, seen = new Set()) {
+    const none = { inRepo: false, judged: false, kinds: new Set() };
+    const unjudged = { inRepo: true, judged: false, kinds: new Set() };
+    const key = `${abs}\u0000${name}`;
+    if (seen.has(key) || seen.size > 12) return unjudged;
+    seen.add(key);
+    const info = this._escapeInfo(abs, fileData);
+    const local = info.defs.get(name);
+    if (local) return { inRepo: true, judged: local.judged, kinds: functionKinds(local, (n) => this._escapeKinds(abs, n, fileData, seen).kinds) };
+    const imp = info.imports.get(name);
+    if (!imp) return info.sk.includes(name) && new RegExp(String.raw`(?:const|let|var|function)\s+${name.replace(/\$/g, '\\$')}\b`).test(info.sk) ? unjudged : none;
+    if (!imp.spec.startsWith('.') || !this._runFiles) return none;
+    const target = this._resolve(imp.spec, path.dirname(abs), this._runFiles);
+    if (!target) return none;
+    const exported = this._escapeInfo(target, fileData).exports.get(imp.name);
+    return exported ? this._escapeKinds(target, exported, fileData, seen) : unjudged;
+  }
+
+  // A DOM-inject hit is cleared when every reference to a tainted value on the
+  // sink line sits inside a call to a function that escapes for the sink's
+  // context. ignoreEscapeName: every `escape…(` call near the sink resolves
+  // inside the repo, so the name alone must not suppress (the body decides).
+  _domEscapeVerdict(hit, vars, abs, fileData) {
+    const verdict = { cleared: false, ignoreEscapeName: false };
+    if (hit.sink !== 'dom-inject') return verdict;
+    const kindsOf = (n) => this._escapeKinds(abs, n, fileData).kinds;
+    const named = [...String(hit.contextLines || '').matchAll(/(?<![\w$.])(escape[\w$]*)\s*\(/g)].map((m) => m[1]);
+    verdict.ignoreEscapeName = named.length > 0 && named.every((n) => { const k = this._escapeKinds(abs, n, fileData); return k.inRepo && k.judged; });
+    const above = String(hit.contextLines || '');
+    const head = above.endsWith(hit.rawLine) ? above.slice(0, above.length - hit.rawLine.length) : '';
+    const blanked = blankCalls(hit.rawLine, (name, before) => {
+      const text = head.slice(-1600) + before;
+      return kindFits(kindsOf(name), sinkContext(text, hit.rawLine), text);
+    });
+    const list = Array.from(vars);
+    // Every tainted operand is judged: a request source left on the line (a
+    // second operand next to the escaped one) keeps the hit.
+    const left = list.some((v) => this._lineReferencesVar(blanked, v)) || TAINT_SOURCE_RES.some((re) => re.test(blanked));
+    verdict.cleared = blanked !== hit.rawLine && list.length > 0 && !left;
+    return verdict;
+  }
+
+  _hasSanitiser(rawLine, contextLines, sinkName, ignoreEscapeName = false) {
     // Strip comments BEFORE matching — a `// uses sql\`...\` here` doc
     // comment shouldn't falsely suppress a real injection finding.
     // At a SQL sink the table's sanitising calls were already judged
@@ -1166,7 +1319,8 @@ class CrossFileTaintModule extends BaseModule {
       .split(/\r?\n/)
       .map((l) => this._stripComments(clean(l)))
       .join('\n');
-    const combined = ctxStripped + '\n' + stripped;
+    let combined = ctxStripped + '\n' + stripped;
+    if (ignoreEscapeName) combined = combined.replace(/(?<![\w$.])escape[\w$]*\s*\(/g, '0(');
     return SANITISE_RES.some((re) => re.test(combined));
   }
 

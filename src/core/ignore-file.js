@@ -13,9 +13,7 @@
  *   module:*  OR  module suppress an entire module
  *   *:rule               suppress a rule across all modules
  *   module:rule@glob     suppress only in files matching the glob
- *   module:a:b[@glob]    the FULL rule id a finding shows (`accessibility:a11y:invalid-role`);
- *                        whole segments, from the start of the rule id
- *   *:a:b                the full rule id across all modules
+ *   module:a:b  OR  a:b:c  a rule id that itself contains colons (ignore-rule-id.js)
  *   path/glob/**         suppress any finding whose file matches the glob
  *
  * A line that does not parse into a valid, non-empty pattern (`[[[`, `:::`,
@@ -32,9 +30,9 @@
 
 const fs = require('fs');
 const path = require('path');
-const { ruleIdentity } = require('./rule-identity');
 const { toPosix } = require('./repo-path');
 const { compileIgnoreGlob, MAX_PATTERN } = require('./glob-match');
+const { parseSegmentedRule, segmentedRuleMatches } = require('./ignore-rule-id');
 
 const IGNORE_FILENAME = '.gatetestignore';
 
@@ -43,9 +41,7 @@ const IGNORE_FILENAME = '.gatetestignore';
  * from the scanned repo: `a*a*a*a*b` stalled the regex engine). The matcher is
  * glob-match.js `compileIgnoreGlob`, bounded by pattern length x path length.
  */
-function _compileGlob(glob) {
-  return compileIgnoreGlob(glob);
-}
+const _compileGlob = (glob) => compileIgnoreGlob(glob);
 
 function _normPath(p) {
   return typeof p === 'string' ? toPosix(p) : '';
@@ -80,24 +76,21 @@ function _parseLine(line) {
   if (fileGlob === '') return { reason: 'empty file glob after "@"' };
 
   if (body.includes(':')) {
-    // module:rule form. The first colon ends the module; everything after it
-    // is the rule, which may be the FULL rule id a finding displays
-    // (`accessibility:a11y:invalid-role`, `moneyFloat:money-float:arithmetic`).
-    const colon = body.indexOf(':');
-    const module = _normToken(body.slice(0, colon).trim());
-    const ruleText = body.slice(colon + 1).trim();
-    if (module === '') return { reason: 'no module name before ":"' };
-    const segs = ruleText.split(':').map((x) => _normToken(x.trim()));
-    if (segs.length > 1 && segs.some((x) => x === '' || x === '*')) {
-      return { reason: 'a multi-part rule id ("module:a:b") must have no empty or "*" part' };
+    const parts = body.split(':');
+    if (parts.length > 2) {
+      // A rule id with colons of its own (`taint:sink:redirect`): ignore-rule-id.js.
+      const seg = parseSegmentedRule(body);
+      if (seg.reason) return { reason: seg.reason };
+      return { rule: { kind: 'moduleRule', module: null, rule: null, segmented: seg, fileRe: fileGlob ? _compileGlob(fileGlob) : null } };
     }
-    const rule = segs.length === 1 ? segs[0] : null;
+    const module = _normToken(parts[0].trim());
+    const rule = _normToken(parts[1].trim());
+    if (module === '') return { reason: 'no module name before ":"' };
     return {
       rule: {
         kind: 'moduleRule',
         module: module === '*' ? null : module,
         rule: rule === '*' || rule === '' ? null : rule,
-        ruleSegs: segs.length > 1 ? segs : null,
         fileRe: fileGlob ? _compileGlob(fileGlob) : null,
       },
     };
@@ -158,15 +151,6 @@ function parse(text, opts) {
 
 function _buildMatcher({ rules, warnings }) {
   const hits = new Set();
-  // Full rule id (`a11y:invalid-role`): the finding's own rule identity
-  // (rule-identity.js, file and line already stripped) must START with these
-  // segments, whole segments only, so `a11y:invalid` never matches
-  // `a11y:invalid-role`.
-  function fullIdMatches(segs, finding) {
-    const id = ruleIdentity({ name: String(finding.ruleKey || finding.name || ''), file: finding.file || finding.filePath })
-      .toLowerCase().split(':').map(_normToken);
-    return segs.length <= id.length && segs.every((x, i) => x === id[i]);
-  }
 
   function ruleKeyMatches(rule, finding) {
     // A finding's rule identity is its ruleKey (may be "module:rule") or name.
@@ -212,7 +196,8 @@ function _buildMatcher({ rules, warnings }) {
       }
       // moduleRule
       if (r.module && r.module !== mod) continue;
-      if (r.ruleSegs ? !fullIdMatches(r.ruleSegs, finding) : !ruleKeyMatches(r.rule, finding)) continue;
+      if (r.segmented && !segmentedRuleMatches(r.segmented, mod, finding.ruleKey || finding.name)) continue;
+      if (!r.segmented && !ruleKeyMatches(r.rule, finding)) continue;
       if (r.fileRe && !(file && r.fileRe.test(file))) continue;
       hits.add(r);
       kind = kind || 'moduleRule';
@@ -220,9 +205,7 @@ function _buildMatcher({ rules, warnings }) {
     return kind;
   }
 
-  function matches(finding) {
-    return matchKind(finding) !== null;
-  }
+  const matches = (finding) => matchKind(finding) !== null;
 
   /**
    * What the lines did in THIS run: `applied` rules matched at least one
