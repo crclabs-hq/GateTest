@@ -98,7 +98,13 @@ export async function GET() {
   // GT-S.18 (Doctrine 15): days behind the Node and Postgres patch floors. No network here:
   // the floors file is regenerated nightly; a missing or stale one reads not_checked.
   // readPatchBlock never throws (an unreadable server_version is postgres not_checked).
-  const patch = await patchSla.readPatchBlock({ sql: getDb() });
+  let patchSql = null;
+  try {
+    patchSql = getDb();
+  } catch {
+    // not checked — no database connection: postgres reads not_checked below, node is still judged.
+  }
+  const patch = await patchSla.readPatchBlock({ sql: patchSql });
   const backups = backupStatus.readBackupStatus();
   const { healthy, healthReasons, healthNotes } = platformHealth.computePlatformHealth({ verdict, backups });
 
