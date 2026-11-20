@@ -371,13 +371,62 @@ function sameFileFunctionBodies(content) {
   return bodies;
 }
 
+/** What kind of scope the `{` at `pos` opens: a function or class body, a catch block (with its parameter), or a plain block. */
+function braceKind(src, pos) {
+  const before = src.slice(0, pos).replace(/\s+$/, '');
+  if (before.endsWith('=>')) return { kind: 'fn' };
+  if (/\bclass\b[^{;()]*$/.test(before)) return { kind: 'fn' };
+  if (/\bcatch$/.test(before)) return { kind: 'catch', param: null };
+  if (!before.endsWith(')')) return { kind: 'block' };
+  let depth = 0;
+  let i = before.length - 1;
+  for (; i >= 0; i--) {
+    if (before[i] === ')') depth++;
+    else if (before[i] === '(' && --depth === 0) break;
+  }
+  const head = before.slice(0, Math.max(i, 0)).replace(/\s+$/, '');
+  if (/\bcatch$/.test(head)) {
+    const p = /^\(\s*([A-Za-z_$][\w$]*)\s*\)$/.exec(before.slice(i));
+    return { kind: 'catch', param: p ? p[1] : null };
+  }
+  if (/\b(?:if|for|while|switch|with)$/.test(head)) return { kind: 'block' };
+  return { kind: 'fn' };
+}
+
+/**
+ * Does the function body `src` (starting at its `{`) hold a `throw` at its OWN function scope that
+ * is not a bare rethrow of a caught error? A throw inside a nested function, arrow or class body
+ * stops nothing in the helper, and `catch (e) { throw e }` only passes an error along.
+ */
+function throwsAtOwnScope(src) {
+  const code = stripComments(src);
+  const stack = [];
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === '"' || ch === "'" || ch === '`') {
+      for (i++; i < code.length && code[i] !== ch; i++) if (code[i] === '\\') i++;
+    } else if (ch === '{') {
+      stack.push(i === 0 ? { kind: 'root' } : braceKind(code, i));
+    } else if (ch === '}') {
+      stack.pop();
+    } else if (ch === 't' && /^throw\b/.test(code.slice(i, i + 6)) && !/[\w$.]/.test(code[i - 1] || ' ')) {
+      if (stack.some((s) => s.kind === 'fn')) continue;
+      const catchFrame = [...stack].reverse().find((s) => s.kind === 'catch');
+      const operand = /^throw\s+([A-Za-z_$][\w$]*)\s*(?:;|\}|$)/.exec(code.slice(i));
+      if (catchFrame && operand && operand[1] === catchFrame.param) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * The call `m` (a `callee(req` match in `body`) forwards or enforces its result: it is not bound
  * to a variable, or the bound value is tested with an exit, or it is returned.
  */
 function resultActedOn(body, m, calleeBody = '') {
   // A helper whose failure path THROWS enforces by itself: the handler never reaches the next line.
-  if (/\bthrow\b/.test(calleeBody)) return true;
+  if (throwsAtOwnScope(calleeBody)) return true;
   const head = body.slice(0, m.index);
   const bound = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?$/.exec(head);
   if (!bound) return true;
