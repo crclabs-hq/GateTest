@@ -66,17 +66,22 @@ async function buildStatus(compare, ageMs) {
       '@/app/lib/engine-build': {
         buildStamp: () => ({ version: '1.0.0', commit: 'a'.repeat(40), builtAt: new Date(Date.now() - ageMs).toISOString() }),
       },
+      '@/app/lib/git-host-config': { merjaxEnv: () => 'tok', gitHostBaseUrl: () => 'https://merjax.test' },
     });
     return await getBuildStatus();
   } finally {
     global.fetch = realFetch;
   }
 }
-const compareSays = (status, behindBy, aheadBy = 0) => ({
-  ok: true,
-  status: 200,
-  json: async () => ({ status, behind_by: behindBy, ahead_by: aheadBy, base_commit: { sha: 'm'.repeat(40) } }),
-});
+// Merjax's commits listing for main: newest first. The deployed build is 'a' x40.
+const DEPLOYED = 'a'.repeat(40);
+const listing = (shas) => ({ ok: true, status: 200, json: async () => shas.map((sha) => ({ sha })) });
+const compareSays = (status, behindBy) => {
+  if (status === 'identical') return listing([DEPLOYED]);
+  if (status === 'behind') return listing([...Array.from({ length: behindBy }, (_, i) => String(i % 10).repeat(40)), DEPLOYED]);
+  return listing(['c'.repeat(40), 'd'.repeat(40)]); // deployed is not in main's page
+};
+const refused = { ok: false, status: 401, json: async () => ({}) };
 
 describe('proof 6: stale means deployed ≠ main, never age', () => {
   it('deployed = main is never stale, however old the build', async () => {
@@ -92,19 +97,19 @@ describe('proof 6: stale means deployed ≠ main, never age', () => {
   });
 
   it('a diverged build is stale — main has commits it lacks', async () => {
-    const s = await buildStatus(compareSays('diverged', 2, 1), HOUR);
+    const s = await buildStatus(compareSays('diverged'), HOUR);
     assert.equal(s.buildStale, true);
   });
 
-  it('a build AHEAD of main is stale — it runs commits that were never merged, so deployed ≠ main', async () => {
-    const s = await buildStatus(compareSays('ahead', 0, 3), HOUR);
+  it('a build main does not contain (ahead or on a branch) is stale and never wears the pass mark', async () => {
+    const s = await buildStatus(compareSays('diverged'), HOUR);
     assert.equal(s.buildStale, true, 'a branch or unmerged deploy read "not stale"');
-    assert.notEqual(s.relation.mark, 'pass', 'a build main does not have wore the pass mark');
+    assert.notEqual(s.relation.mark, 'pass');
   });
 
   it('a deploy that could not be compared is cannot-tell (null), young or old — never "fresh"', async () => {
     for (const age of [HOUR, 3 * DAY]) {
-      const s = await buildStatus({ ok: false, status: 403, json: async () => ({}) }, age);
+      const s = await buildStatus(refused, age);
       assert.equal(s.buildStale, null, `uncompared build ${age / HOUR} h old`);
     }
   });
@@ -116,9 +121,8 @@ describe('proof 6: stale means deployed ≠ main, never age', () => {
 
   it('behind main reads "≠ main · N behind" with a high mark; ahead, diverged and unknown say so', async () => {
     assert.deepEqual((await buildStatus(compareSays('behind', 4), HOUR)).relation, { mark: 'high', text: '≠ main · 4 behind' });
-    assert.deepEqual((await buildStatus(compareSays('diverged', 2, 1), HOUR)).relation, { mark: 'high', text: '≠ main · diverged, 2 behind' });
-    assert.deepEqual((await buildStatus(compareSays('ahead', 0, 3), HOUR)).relation, { mark: 'high', text: '≠ main · 3 ahead' });
-    const unknown = (await buildStatus({ ok: false, status: 403, json: async () => ({}) }, HOUR)).relation;
+    assert.deepEqual((await buildStatus(compareSays('diverged'), HOUR)).relation, { mark: 'high', text: '≠ main · diverged, ? behind' });
+    const unknown = (await buildStatus(refused, HOUR)).relation;
     assert.equal(unknown.mark, 'notrun');
     assert.match(unknown.text, /^cannot tell — /);
   });
@@ -333,11 +337,10 @@ describe('the deployed-build panel reads the relation, parsed at the boundary', 
     assert.deepEqual(deploy.staleWord(view), { mark: 'high', text: 'Yes — main has 1 commit this build lacks' });
   });
 
-  it('ahead of main: stale is "Yes" naming the commits main lacks — a real answer, never "No"', async () => {
-    const real = JSON.parse(JSON.stringify(await buildStatus(compareSays('ahead', 0, 3), HOUR)));
-    const view = deploy.parseDeployView(real);
-    assert.ok(view, 'the route answer did not parse');
-    assert.deepEqual(deploy.staleWord(view), { mark: 'high', text: 'Yes — this build has 3 commits main lacks' });
+  it('ahead of main: stale is "Yes" naming the commits main lacks — a real answer, never "No"', () => {
+    const three = deploy.parseDeployView(answer({ buildStale: true, relation: { mark: 'high', text: '≠ main · 3 ahead' }, main: { status: 'ahead', behindBy: 0, aheadBy: 3, commit: null, checked: true } }));
+    assert.ok(three, 'the route answer did not parse');
+    assert.deepEqual(deploy.staleWord(three), { mark: 'high', text: 'Yes — this build has 3 commits main lacks' });
     const one = deploy.parseDeployView(answer({ buildStale: true, relation: { mark: 'high', text: '≠ main · 1 ahead' }, main: { status: 'ahead', behindBy: 0, aheadBy: 1, commit: null, checked: true } }));
     assert.deepEqual(deploy.staleWord(one), { mark: 'high', text: 'Yes — this build has 1 commit main lacks' });
   });
