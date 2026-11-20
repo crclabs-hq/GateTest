@@ -257,6 +257,26 @@ function fallbackSentence(scanResult, moduleCount) {
 }
 
 /**
+ * Did this scan run less than the full engine over every intended module?
+ * `null` for a full-engine, complete scan; otherwise `{kind, sentence}`:
+ * `fallback` (the in-memory subset ran) or `cut` (time budget or a module that
+ * did not complete), with the one sentence a customer reads. A host that shows
+ * a green tick for success must not show it for these (Doctrine 6, KI 169).
+ * It does not change `computeGateVerdict`; callers decide what to post.
+ *
+ * @param {object} scanResult
+ * @param {object} [verdict]  the `computeGateVerdict` result, if already computed
+ * @returns {{kind:'fallback'|'cut', sentence:string}|null}
+ */
+function incompleteRun(scanResult, verdict) {
+  const fb = fallbackSentence(scanResult);
+  if (fb) return { kind: 'fallback', sentence: fb };
+  const cut = verdict && verdict.cut ? verdict.cut : budgetCutOf(scanResult);
+  if (!cut) return null;
+  return { kind: 'cut', sentence: partialSentence(scanResult) || 'Partial scan, not a pass.' };
+}
+
+/**
  * The cut in numbers — `{status, ran, intended, deferred, seconds, crashed,
  * byBudget}` — or null for a full run. A budget cut prefers
  * `engineMeta.budget` (runner summary.budget) and falls back to counting the
@@ -1050,4 +1070,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
