@@ -4,7 +4,7 @@
 **Plan item:** GT-F.223 (`docs/plans/build-plan.json`).
 **Why now:** Craig, 2026-11-20 (relayed by the Merjax lead): "we need gatetest to learn more and faster". Today a rule's precision moves only when a person judges a corpus finding, which is slow and bounded by 20 repos.
 **Builds on, and does not redesign:** ADR-021 (rule standing; section 2.1 reserves `TP_CONFIRMED` for a later stage and says a false-positive claim "nominates"), ADR-019 (the PR-level outcome feed), ADR-017 (the AND-gate for any model-proposed change), ADR-012 (estate repos count as one group), DOCTRINE section 16.
-**Numbering:** `ls docs/plans/ADR-02*` on `gluecron/main` (`bb7459999`, fetched 2026-11-20) ends at 021 (ADR-022 to 024 are named in memory as security priorities, not files on main); `git log --all -- 'docs/plans/ADR-025*'` and `git ls-tree` over every local and remote branch found no 025. Plan ids: the highest `GT-F.` on any branch is 222, the highest on main is 162; this ADR takes 223.
+**Numbering:** `ls docs/plans/ADR-02*` on `gluecron/main` (`bb7459999`, fetched 2026-11-20) ends at 021 (ADR-022 to 024 are named in memory as security priorities, not files on main); `git log --all -- 'docs/plans/ADR-025*'` and `git ls-tree` over every local and remote branch found no 025. Plan ids: the highest `GT-F.` on `gluecron/main` is 220 (the ids are not in file order, so a tail of the file understates it; measured with `grep -o` and a numeric sort, 2026-11-20); no other branch carries a higher one; this ADR takes 223, which is free across all branches.
 
 ## 0. Decision
 
@@ -106,6 +106,22 @@ The emitter secret is shared across every Merjax repo (ADR-019 D-OF3), so a sign
 | A host replays an old batch | the 300 s window plus `(findingId, evidence)` idempotency |
 | Hosts disagree (GitHub and Merjax both label one finding) | one label per `(findingId, evidence class)`; a finding with both `tp` and `fp` labels counts as `tp` (a fix beats a silence) and is flagged in the owner's view |
 
+### 2.5a Owner trust: both sides are hostile
+
+Owner identity is **not Sybil-resistant** here: Merjax accounts are cheap, so "10 distinct owners" can be one person with ten throwaway accounts, and a label's `tp` or `fp` can be forged by anyone who can merge a PR into a repo they control. Distinct-owner counts alone are therefore never sufficient. Every label, `tp` and `fp` alike, carries an **owner-trust weight** (computed at read time, the owner's trust class recorded in the batch's join, not in the label):
+
+| Trust class | Condition (host-reported, verified where we can) | Multiplier |
+|---|---|---|
+| `estate` | repo is in the first-party estate registry (ADR-012) | 1.0 (counted as one owner group) |
+| `paid` | owner has an active GateTest paid plan or Continuous subscription (our own billing record, not the host's claim) | 1.0 |
+| `verified-domain` | owner proved control of a domain (a verified e-mail domain on the platform) | 0.75 |
+| `aged` | account older than 90 days with at least 20 merged PRs before the label | 0.25 |
+| `unknown` | none of the above | **0**: stored and shown to the owner, never counted toward any aggregate |
+
+A label counts toward a **demotion nomination** or toward **counter-evidence against one** only through owners of class `estate`, `paid` or `verified-domain`; the "at least 10 distinct owners" and "confirmed fixes from at least 3 owners" thresholds count **trusted owners only** (multiplier of at least 0.75), and `aged` owners may add weight to the figure but never satisfy an owner threshold. The account-age and merged-PR facts are host-reported and unverified by us; that is why they earn only 0.25 and cannot satisfy a threshold. The trust class table lives in `label-evidence.js` beside the weights (one home); how Merjax reports an owner's age and domain verification is an open question for its side (section 9).
+
+Both directions get the same treatment because both are attackable: a forged `fp` flood tries to demote a rule; a forged `tp` (a touch on the flagged line costs nothing) tries to block a demotion through the counter-evidence rule. Therefore `tp` weights pass through the same owner-trust multiplier, the same K = 5 per repo per rule per 30 days, the same 10% per-owner share and the same 90% blanket guard (applied to a repo whose `tp` share exceeds 90% of its last 30 labels, a pattern a real rule does not produce), and `tp` counter-evidence needs 3 **trusted** owners, none of them the owner(s) whose `fp` claims it offsets.
+
 ### 2.6 Published per-rule precision
 
 The `/precision` page gains two columns beside ADR-021's standing and bound: **field precision** (value, Wilson interval, `n`, owners) and **coverage** (labelled share of minted findings). A rule under the volume floor prints `not checked`. Data comes from the generated JSON only (Doctrine 7); no number is typed. Only rule ids and integers are published: no file, line, repo, owner, host or evidence string.
@@ -166,6 +182,7 @@ If both stages ship: for one finding, the per-finding label supersedes the rule-
 
 - The nightly job proposes the ledger change as a PR (demote only, one step, the floors above) under the merge contract; `rule-standing.js` reads `label-precision.json` as ADR-021's telemetry input and does not gain a second definition of the bars. `/precision` shows field precision and coverage; the privacy page and the listing say what is received and that only rule ids and counts are published (Sync Rule, same commit).
 - **Retires:** the unfed telemetry-demotion cadence ADR-021 left unbuilt, and `data/rule-demotions.json` as a concept (already retired by ADR-021 stage 1; verified at build).
+- **Protected families stay human-queue-only in this stage too.** `fp` labels on `secrets`, `supply-chain` and `injection` rules never nominate or cause a standing change in stage 4, whatever their count or owner trust: they go to the class queue for a human, exactly as in stage 3. The nightly job skips those rules by the module-name list in `rule-standing.js`, and a test plants 100 trusted-owner `fp` labels on a `secrets` rule and asserts no proposed ledger change.
 - **Tests and control pair:** a nominated rule steps down exactly one standing and a `proven` rule with `tp` counter-evidence from 3 owners does not; no code path sets a standing up from a label; the page shows `not checked` for a rule under the floor.
 
 ### Stage 5: the GitHub twin and warnings (host parity)
@@ -207,6 +224,7 @@ No model calls, no new service, no new dependency. Storage: at the ADR-020 measu
 - Label volume per rule: no data exists; stage 3 measures it and sets the floors.
 - Whether Merjax can diff the scanned head against the merged head and keep ids through force-pushes (ADR-019 D-OF10 item 1 assumes the same; unverified on their side).
 - Whether a default-branch push scan exists for every merge (the cross-check depends on it).
+- How Merjax can report owner account age, merged-PR count and domain verification, and whether we can verify any of it ourselves; until then only `estate` and `paid` (our own records) are fully trusted.
 - Whether `blockingInChange` ids survive Merjax's own storage of the callback.
 - ADR-019's S1 status when stage 2 starts (the overlap rule in 3.5 depends on it).
 - How many of the nine unstable rule ids will still be unmapped when stage 3 starts (ADR-021's stable-id map).
