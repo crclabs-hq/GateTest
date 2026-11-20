@@ -5,22 +5,16 @@ const { GateTestRunner } = require('../src/core/runner');
 const { GateTestConfig } = require('../src/core/config');
 const { hostedParallelOptions } = require('../website/app/lib/cli-engine-runner');
 
-describe('hostedParallelOptions (hosted engine runs modules in parallel)', () => {
-  it('is on by default with concurrency min(4, cpus), at least 2', () => {
-    assert.deepStrictEqual(hostedParallelOptions({}, 2), { parallel: true, concurrency: 2 });
-    assert.deepStrictEqual(hostedParallelOptions({}, 16), { parallel: true, concurrency: 4 });
-    assert.deepStrictEqual(hostedParallelOptions({}, 1), { parallel: true, concurrency: 2 });
-  });
-  it('GATETEST_HOSTED_PARALLEL sets the concurrency', () => {
-    assert.deepStrictEqual(hostedParallelOptions({ GATETEST_HOSTED_PARALLEL: '3' }, 2), { parallel: true, concurrency: 3 });
-  });
-  it('GATETEST_HOSTED_PARALLEL=0|off|serial turns it off (control)', () => {
-    for (const v of ['0', 'off', 'false', 'serial']) {
-      assert.deepStrictEqual(hostedParallelOptions({ GATETEST_HOSTED_PARALLEL: v }, 4), { parallel: false });
+describe('hostedParallelOptions (opt-in, off by default)', () => {
+  it('is serial by default (control)', () => {
+    assert.deepStrictEqual(hostedParallelOptions({}), { parallel: false });
+    for (const v of ['', '0', 'off', 'lots']) {
+      assert.deepStrictEqual(hostedParallelOptions({ GATETEST_HOSTED_PARALLEL: v }), { parallel: false });
     }
   });
-  it('garbage falls back to the default, not to off', () => {
-    assert.deepStrictEqual(hostedParallelOptions({ GATETEST_HOSTED_PARALLEL: 'lots' }, 4), { parallel: true, concurrency: 4 });
+  it('GATETEST_HOSTED_PARALLEL=<n> opts in with that concurrency, capped at 32', () => {
+    assert.deepStrictEqual(hostedParallelOptions({ GATETEST_HOSTED_PARALLEL: '3' }), { parallel: true, concurrency: 3 });
+    assert.deepStrictEqual(hostedParallelOptions({ GATETEST_HOSTED_PARALLEL: '99' }), { parallel: true, concurrency: 32 });
   });
 });
 

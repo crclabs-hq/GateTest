@@ -411,24 +411,19 @@ function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo }) {
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
 /**
- * The hosted engine runs its modules through the runner's bounded parallel
- * pool (CLAUDE.md "Built means on"; measured 2026-11-20: serial modules took
- * 176-231 s of the 240 s budget and cut 9-20 modules per run). The box has 2
- * vCPU and 2 queue-drain lanes, so the default is min(4, cpus), at least 2
- * (module work is partly I/O, so two in flight per lane still overlaps).
- * `GATETEST_HOSTED_PARALLEL` overrides: a positive integer is the concurrency,
- * `0` / `off` / `false` / `serial` turns parallel off (the one switch back).
- * Anything unparseable falls back to the default, never to a surprise.
+ * Hosted parallel module execution is OFF by default. Measured 2026-11-20
+ * (quick suite, this repo, one worker thread): serial 64.5 s, concurrency 2
+ * 72.2 s, concurrency 4 70.0 s, finding set identical. Modules are CPU-bound
+ * synchronous work, so in-thread concurrency has nothing to overlap.
+ * `GATETEST_HOSTED_PARALLEL=<n>` (positive integer, max 32) opts in with that
+ * concurrency; unset, empty, `0`, `off` or anything unparseable stays serial.
  * @param {NodeJS.ProcessEnv} [env]
- * @param {number} [cpuCount]
  * @returns {{ parallel: true, concurrency: number } | { parallel: false }}
  */
-function hostedParallelOptions(env = process.env, cpuCount = (os.cpus() || []).length) {
-  const raw = String((env && env.GATETEST_HOSTED_PARALLEL) || '').trim().toLowerCase();
-  if (['0', 'off', 'false', 'serial', 'no'].includes(raw)) return { parallel: false };
+function hostedParallelOptions(env = process.env) {
+  const raw = String((env && env.GATETEST_HOSTED_PARALLEL) || '').trim();
   const n = /^\d+$/.test(raw) ? parseInt(raw, 10) : 0;
-  const fallback = Math.max(2, Math.min(4, cpuCount || 2));
-  return { parallel: true, concurrency: Math.min(32, n > 0 ? n : fallback) };
+  return n > 0 ? { parallel: true, concurrency: Math.min(32, n) } : { parallel: false };
 }
 
 async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, onModuleStart, trust, modules, licensedModules, coverage, diffScope }) {
@@ -500,7 +495,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // anything from this workspace (src/core/hosted-mode.js). Set here and
       // nowhere else, so CLI users are unaffected.
       hosted: true,
-      // Bounded parallel module execution; GATETEST_HOSTED_PARALLEL=0 turns it off.
+      // Opt-in bounded parallel modules (GATETEST_HOSTED_PARALLEL=<n>); off by default.
       ...hostedParallelOptions(),
       // GT-F.93: explicit option, else the worker's scope; undefined = trusted.
       ...(trust || scopedTrust() ? { trust: trust || scopedTrust() } : {}),
