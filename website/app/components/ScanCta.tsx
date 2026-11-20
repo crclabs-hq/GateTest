@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { readSalesState } from "@/app/lib/sales-state";
-import { SALES_PAUSED_LINE, SALES_UNKNOWN_LINE } from "@/app/lib/sales-pause";
+import { SALES_GLYPH, SALES_PAUSED_LINE, SALES_UNKNOWN_LINE } from "@/app/lib/sales-pause";
 import { tierPrice } from "@/app/lib/format-price";
 
 /**
@@ -23,8 +23,9 @@ export function SalesLine({ className = "" }: { className?: string }) {
   const state = readSalesState();
   if (state === "open") return null;
   return (
-    <p role="status" data-sales-gate={state} className={`text-sm leading-relaxed text-muted ${className}`}>
-      {state === "paused" ? SALES_PAUSED_LINE : SALES_UNKNOWN_LINE}
+    <p role="status" data-sales-gate={state} className={`flex items-start gap-2 text-sm leading-relaxed text-muted ${className}`}>
+      <span aria-hidden="true" className="shrink-0 font-mono">{state === "paused" ? SALES_GLYPH.paused : SALES_GLYPH.unknown}</span>
+      <span>{state === "paused" ? SALES_PAUSED_LINE : SALES_UNKNOWN_LINE}</span>
     </p>
   );
 }
