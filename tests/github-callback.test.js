@@ -1054,9 +1054,9 @@ describe('GT-3.1 — a budget-cut scan is described as partial on every GitHub t
     ...over,
   });
 
-  it('PARTIAL: the commit state stays success, the description says partial and not "passed"', () => {
+  it('PARTIAL: the commit state is error (never the green tick, KI 169), the description says partial and not "passed"', () => {
     const r = budgetResult('PARTIAL', 35, 42);
-    assert.strictEqual(toCommitState(r, 'strict'), 'success');
+    assert.strictEqual(toCommitState(r, 'strict'), 'error');
     const desc = buildDescription(r, 'strict');
     assert.strictEqual(desc, 'Partial — 35 of 42 modules ran, none blocking; 7 not checked (budget)');
     assert.doesNotMatch(desc, /All \d+ modules? passed/);

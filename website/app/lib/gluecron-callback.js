@@ -44,6 +44,7 @@
 
 const { computeGateVerdict, partialSentence, fallbackSentence, inChangeBlockersOf } = require("./gate-verdict");
 const { merjaxEnv } = require("./git-host-config");
+const { mintFindingIds, scanKeyOf } = require("../../../src/core/finding-label-id");
 
 const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -82,6 +83,50 @@ function coverageOfDiffScope(d) {
     filesNotChecked: d.filesNotChecked,
     repoWideChecks: d.repoWideChecks,
   };
+}
+
+/**
+ * ADR-025 stage 1: each listed finding carries the id a host echoes back when it labels it. Only the
+ * listed findings (at most BLOCKERS_LISTED_MAX) get one; `truncated` already says the rest were not listed.
+ */
+function withFindingIds(blocking, scope) {
+  if (blocking.findings.length === 0) return blocking;
+  const ids = mintFindingIds(scanKeyOf(scope), blocking.findings);
+  return { ...blocking, findings: blocking.findings.map((f, i) => ({ ...f, findingId: ids[i] })) };
+}
+
+/** Whether the scan honoured committed markers (only an explicit "trusted" counts). */
+function scanWasTrusted(scanResult) {
+  const t = scanResult && scanResult.summary && scanResult.summary.trust;
+  return Boolean(t) && t.mode === "trusted";
+}
+
+/**
+ * Store the ids a payload names, BEFORE the host sees them, so a label can never beat its row. On any
+ * failure the ids are withdrawn from the payload (a host cannot label an id we could not store) and the
+ * reason is logged: never a silent half-state. Returns the (possibly stripped) payload.
+ */
+async function storeFindingIds(payload, { eventId, scanResult, prNumber, storeImpl }) {
+  const listed = payload.blockingInChange ? payload.blockingInChange.findings : [];
+  if (listed.length === 0 || !listed[0].findingId) return payload;
+  try {
+    const store = storeImpl || require("./scan-finding-ids-store");
+    let sql = null;
+    if (!storeImpl) {
+      if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set");
+      sql = require("./db-driver").createSql(process.env.DATABASE_URL);
+    }
+    await store.recordFindingIds(sql, {
+      host: "gluecron", repository: payload.repository, sha: payload.sha, eventId: eventId || null, prNumber: prNumber ?? null,
+      trusted: scanWasTrusted(scanResult),
+      findings: listed.map((f) => ({ findingId: f.findingId, rule: f.rule, module: f.module, file: f.file, line: f.line })),
+    });
+    return payload;
+  } catch (err) {
+    console.error("[gluecron-callback] finding ids not stored, not sent:", err && err.message ? err.message : err);
+    const { findingIdsMinted, ...rest } = payload;
+    return { ...rest, blockingInChange: { ...payload.blockingInChange, findings: listed.map(({ findingId, ...f }) => f) } };
+  }
 }
 
 /**
@@ -165,7 +210,8 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
   if (verdict.diffScope && status !== "error" && status !== "pending") summary = `${summary} · ${verdict.diffScope.sentence}`;
 
   const echoedEventId = validEventId(eventId);
-  const blocking = inChangeBlockersOf(result);
+  const blocking = withFindingIds(inChangeBlockersOf(result), { eventId: echoedEventId, repository, sha });
+  const minted = blocking.findings.length;
   return {
     repository,
     sha,
@@ -185,6 +231,8 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     // Present only when there is at least one (a clean or out-of-change-only result keeps the
     // payload's key set unchanged, pinned by tests/callback-event-id.test.js).
     ...(blocking.total > 0 ? { blockingInChange: blocking } : {}),
+    // ADR-025: how many of those carry a findingId (the ones we stored); a finding past the cap gets none.
+    ...(minted > 0 ? { findingIdsMinted: minted } : {}),
     details: result,
     durationMs,
   };
@@ -204,6 +252,8 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
  * @param {boolean} [opts.readRetrying]
  * @param {string} [opts.eventId]
  * @param {typeof fetch} [opts.fetchImpl]  override for testing
+ * @param {number} [opts.prNumber]  the pull request the scan belongs to, stored with its finding ids when known
+ * @param {object} [opts.findingIdsStore]  override for testing: the store whose recordFindingIds is called
  * @param {{ GLUECRON_CALLBACK_URL?: string, GLUECRON_CALLBACK_SECRET?: string }} [opts.env]
  * @returns {Promise<{ sent: boolean, reason?: string, status?: number, attempts?: number }>}
  */
@@ -221,6 +271,7 @@ async function sendGluecronCallback(opts) {
     console.error("[gluecron-callback] payload build failed:", err);
     return { sent: false, reason: "payload-error" };
   }
+  payload = await storeFindingIds(payload, { eventId: payload.eventId, scanResult: opts.scanResult, prNumber: opts.prNumber, storeImpl: opts.findingIdsStore });
 
   return postGluecronPayload(payload, { target, fetchImpl: opts.fetchImpl, sleepImpl: opts.sleepImpl });
 }

@@ -121,7 +121,7 @@ function findFunctions(text) {
   }
 
   // Method shorthand in a class or object literal: `name(…) {`
-  const methodRe = new RegExp(`(^|[;{},\\n])([ \\t]*)((?:(?:async|static|get|set)\\s+)*\\*?\\s*)(${IDENT})\\s*\\(`, 'g');
+  const methodRe = new RegExp(`(^|[;{},\\n])(?![ \\t]*[\\r\\n])([ \\t]*)((?:(?:async|static|get|set)\\s+)*\\*?\\s*)(${IDENT})\\s*\\(`, 'g');
   while ((m = methodRe.exec(text)) !== null) {
     const name = m[4];
     if (KEYWORDS.has(name)) continue;
