@@ -11,6 +11,7 @@ const { repoRelative, toPosix } = require('./repo-path');
 const { historyGate } = require('./git-history');
 const { NO_MODULE_RAN } = require('./history-checks');
 const { countFixable } = require('./fixable');
+const { normalizeSeverity } = require('./config-keys');
 
 // AI Fix Engine — injected after all modules run, before the autoFix pass.
 // Adds autoFix closures to any check that has a file path + fix hint but
@@ -235,7 +236,9 @@ class TestResult {
     // `.gatetest.json` modules.<name>.severity — the owner's call on how hard
     // this module's findings land (error | warning | info). Until 2026-10-02
     // it was documented but never read: Tallrig set it and nothing changed.
-    this._severityOverride = ['error', 'warning', 'info'].includes(options.severityOverride) ? options.severityOverride : null;
+    // "warn" is an alias for "warning" (config-keys.js, the one definition); any
+    // other value is reported there as config:unknown-keys.
+    this._severityOverride = normalizeSeverity(options.severityOverride);
     this._projectRoot = options.projectRoot || null;
     // Per-module confidence penalty (0..1) learned from the flywheel: a module
     // that fires constantly AND gets dismissed repeatedly has its findings
