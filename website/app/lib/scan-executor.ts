@@ -153,6 +153,10 @@ export interface ScanResult {
   changedAllRead?: boolean | null;
   /** set only when changedAllRead is false: how many changed paths were not read (null = unknowable, the head read was cut at the wide cap) and up to 20 of them, sorted */
   changedUnread?: { count: number | null; paths: string[] };
+  /** true only on an engine-tier pull-request scan whose changed set could not be established (`changedAllRead` null): gate-verdict.js reads it as not judged, never a pass */
+  changedSetUnknown?: boolean;
+  /** listed files never read, split by the reader's reason (null when every listed file was read, or the read does not record it); said on every report surface by gate-verdict.js `unreadFilesOf` */
+  unreadFiles?: { binary: number; oversize: number; unspecified: number } | null;
   baseRef?: string | null;
 }
 
@@ -667,6 +671,7 @@ export async function runScan(
     coverageTruncated: loaded.truncated,
     coverageReason: loaded.archiveFallback ? loaded.archiveFallback.reason : null,
     readCoverage: loaded.readCoverage && loaded.readCoverage.unread > 0 ? loaded.readCoverage : null,
+    unreadFiles: loaded.unreadFiles && loaded.unreadFiles.binary + loaded.unreadFiles.oversize + loaded.unreadFiles.unspecified > 0 ? loaded.unreadFiles : null,
     engine: engineUsed,
     findings: findings ? findings.map(attribute) : findings,
     findingSummary,
@@ -675,6 +680,10 @@ export async function runScan(
     changedFiles: changedFiles ? changedFiles.size : null,
     changedAllRead,
     ...(changedUnread ? { changedUnread } : {}),
+    // A pull-request scan on an engine tier whose changed set is unknown AND whose head read was incomplete
+    // (cut at a cap, or files the host would not give) cannot say the change was judged (KI 182). A fully
+    // read head with no usable base is enforced whole-repo, so every file was judged: not this.
+    ...(engineTier && opts.diffScope?.decidedBy === "pull-request" && changedAllRead === null && (loaded.truncated === true || headUnread > 0) ? { changedSetUnknown: true } : {}),
     baseRef,
   };
 }

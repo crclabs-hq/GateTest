@@ -65,6 +65,7 @@ function tarballUrl(owner, repo, ref, token) {
 function parseTar(buf, { maxFileBytes, maxFiles }) {
   const entries = new Map();
   const allPaths = [];
+  const skipped = new Map(); // path -> "oversize" | "binary": listed, never read
   let truncated = false;
   let off = 0;
   let pendingLongName = null;
@@ -103,12 +104,13 @@ function parseTar(buf, { maxFileBytes, maxFiles }) {
     const rel = slash === -1 ? name : name.slice(slash + 1);
     if (!rel) continue;
     allPaths.push(rel);
-    if (size > maxFileBytes) continue;
-    if (looksBinary(data)) continue;
+    // The reason a listed file is never read (Doctrine 6): reported on every verdict by gate-verdict.js.
+    if (size > maxFileBytes) { skipped.set(rel, "oversize"); continue; }
+    if (looksBinary(data)) { skipped.set(rel, "binary"); continue; }
     if (entries.size >= maxFiles) { truncated = true; continue; }
     entries.set(rel, Buffer.from(data));
   }
-  return { entries, allPaths, truncated };
+  return { entries, allPaths, truncated, skipped };
 }
 
 /**
@@ -189,13 +191,13 @@ async function fetchPublicRepoSnapshot(owner, repo, ref = "HEAD", opts = {}) {
     } catch (err) {
       throw new Error(`public archive for ${owner}/${repo} could not be decompressed (${err && err.message ? err.message : "gunzip failed"})`);
     }
-    const { entries, allPaths, truncated } = parseTar(tar, { maxFileBytes, maxFiles });
+    const { entries, allPaths, truncated, skipped } = parseTar(tar, { maxFileBytes, maxFiles });
     const contents = new Map();
     for (const [p, b] of entries) contents.set(p, b.toString("utf8"));
     const warning = truncated
       ? `Repository has more than ${maxFiles} text files — snapshot kept the first ${maxFiles}; scans may miss findings in the remainder.`
       : null;
-    return { paths: allPaths, contents, truncated, warning, source: token ? "tarball-auth" : "tarball" };
+    return { paths: allPaths, contents, truncated, warning, skipped, source: token ? "tarball-auth" : "tarball" };
   } finally {
     clearTimeout(timer);
   }
@@ -322,13 +324,13 @@ async function fetchPublicGitlabSnapshot(projectPath, ref, opts = {}) {
     } catch (err) {
       throw new Error(`public archive for ${target} could not be decompressed (${err && err.message ? err.message : "gunzip failed"})`);
     }
-    const { entries, allPaths, truncated } = parseTar(tar, { maxFileBytes, maxFiles });
+    const { entries, allPaths, truncated, skipped } = parseTar(tar, { maxFileBytes, maxFiles });
     const contents = new Map();
     for (const [p, b] of entries) contents.set(p, b.toString("utf8"));
     const warning = truncated
       ? `Repository has more than ${maxFiles} text files — snapshot kept the first ${maxFiles}; scans may miss findings in the remainder.`
       : null;
-    return { paths: allPaths, contents, truncated, warning, source: "gitlab-tarball" };
+    return { paths: allPaths, contents, truncated, warning, skipped, source: "gitlab-tarball" };
   } finally {
     clearTimeout(timer);
   }

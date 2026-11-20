@@ -270,6 +270,13 @@ function fallbackSentence(scanResult, moduleCount) {
  * @returns {string|null}
  */
 function unreadChangedSentence(scanResult) {
+  // KI 182: a pull-request scan whose changed set is unknown (`changedAllRead === null` with the
+  // executor's `changedSetUnknown`) cannot say the change was judged: not a pass, same `error` as a
+  // known-unread changed file (the one state both hosts already accept). A push or full scan with
+  // `null` never sets the flag and is left as it was.
+  if (scanResult && scanResult.changedAllRead === null && scanResult.changedSetUnknown === true) {
+    return 'Not judged: the scan read only part of the repository, so which files changed in this PR could not be established and this is not a pass for the change.';
+  }
   if (!scanResult || scanResult.changedAllRead !== false) return null;
   const u = scanResult.changedUnread;
   const count = u && Number.isInteger(u.count) && u.count > 0 ? u.count : null;
@@ -282,6 +289,24 @@ function unreadChangedSentence(scanResult) {
   const list = named.length ? `: ${named.join(', ')}${more > 0 ? ` +${more} more` : ''}` : '';
   const what = count === 1 ? '1 file changed in this PR was' : `${count} files changed in this PR were`;
   return `Not judged: ${what} not read (the scan file cap)${list}. This is not a pass for the change.`;
+}
+
+/**
+ * Listed files no scan could read (binary, or over the per-file read limit), counted from the
+ * snapshot by the reader (`unreadFiles`, scan-executor.ts). Null when there are none: silence is
+ * honest only when every listed file was read (Doctrine 6, KI 182). The one sentence every
+ * surface shows (verdict reason, PR comment on both hosts, the Merjax summary); the JSON carries
+ * the counts as `unreadFiles` on the result.
+ * @returns {{binary:number, oversize:number, unspecified:number, total:number, sentence:string}|null}
+ */
+function unreadFilesOf(scanResult) {
+  const u = scanResult && scanResult.unreadFiles;
+  if (!u || typeof u !== 'object') return null;
+  const n = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
+  const binary = n(u.binary), oversize = n(u.oversize), unspecified = n(u.unspecified);
+  const total = binary + oversize + unspecified;
+  if (total === 0) return null;
+  return { binary, oversize, unspecified, total, sentence: `${total} file${total === 1 ? '' : 's'} not read (binary or over the per-file limit)` };
 }
 
 /** One line of display text for a repository path: control characters and Unicode line
@@ -966,6 +991,8 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   if (coverage) reason += ` · ${coverage.sentence}`;
   const diffScope = diffScopeOf(scanResult);
   if (diffScope) reason += ` · ${diffScope.sentence}`;
+  const unreadFiles = unreadFilesOf(scanResult);
+  if (unreadFiles) reason += ` · ${unreadFiles.sentence}`;
 
   // A changed file that was never read: a clean verdict becomes "could not judge"
   // (error, never the green tick). A real blocker keeps its failure; the words lead.
@@ -973,7 +1000,7 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   if (unread) reason = `${unread} · ${reason}`;
   const finalState = unread && state === 'success' ? 'error' : state;
 
-  return { ...base, ...counts, blockers, blockedModules, blockerHeadline, state: finalState, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, unreadChanged: Boolean(unread), reason };
+  return { ...base, ...counts, blockers, blockedModules, blockerHeadline, state: finalState, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, unreadChanged: Boolean(unread), unreadFiles, reason };
 }
 
 /**
@@ -1128,4 +1155,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, unreadChangedSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, unreadChangedSentence, unreadFilesOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
