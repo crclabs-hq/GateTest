@@ -196,6 +196,7 @@ function LiveScanCounter() {
   // Placeholder — reads from /api/scan/stats if it eventually exists.
   // For now this renders a static, defensible string and hides cleanly
   // if the endpoint isn't wired (we never claim a number we cannot prove).
+  // off-by-default: 2026-11-19 the counter has no stats endpoint behind it (class c); docs/ops/FEATURE-SWITCHES.md
   if (process.env.NEXT_PUBLIC_LIVE_COUNTER !== "1") return null;
   return (
     <div className="text-xs text-muted font-mono">
@@ -205,6 +206,7 @@ function LiveScanCounter() {
 }
 
 export default function TriagePage() {
+  // off-by-default: 2026-11-19 launch badges are a public claim that is true only after a launch happens (class d); docs/ops/FEATURE-SWITCHES.md
   const showLaunchBadges = process.env.NEXT_PUBLIC_LAUNCH_HN === "1";
 
   const jsonLd = {

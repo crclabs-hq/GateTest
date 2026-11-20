@@ -173,6 +173,7 @@ export default async function CountryPage({ params }: PageParams) {
     ],
   };
 
+  // off-by-default: 2026-11-19 launch badges are a public claim that is true only after a launch happens (class d); docs/ops/FEATURE-SWITCHES.md
   const showLaunchBadges = process.env.NEXT_PUBLIC_LAUNCH_HN === "1";
 
   return (

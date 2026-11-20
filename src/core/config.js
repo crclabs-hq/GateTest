@@ -148,6 +148,7 @@ const DEFAULT_CONFIG = {
       // interactive bar on a large tree.
       'security',
       'dependencies',
+      'cveFeed',
       'dockerfile',
       'ciSecurity',
       'shell',
@@ -207,6 +208,7 @@ const DEFAULT_CONFIG = {
       'dataIntegrity',
       'documentation',
       'dependencies',
+      'cveFeed',
       'sbom',
       'dockerfile',
       'ciSecurity',
@@ -313,6 +315,7 @@ const DEFAULT_CONFIG = {
       'dataIntegrity',
       'documentation',
       'dependencies',
+      'cveFeed',
       'dockerfile',
       'ciSecurity',
       'shell',
@@ -994,6 +997,7 @@ class GateTestConfig {
     if (process.env[ENV_REPORT_DIR]) {
       this.config.reporting.outputDir = process.env[ENV_REPORT_DIR];
     }
+    // opt-out-switch: 2026-11-19 a restriction, the feature stays ON unless set (class on); docs/ops/FEATURE-SWITCHES.md
     if (process.env[ENV_NO_ARTIFACTS] === '1') {
       this.config.reporting.noArtifacts = true;
     }

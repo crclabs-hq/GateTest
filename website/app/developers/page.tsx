@@ -8,7 +8,7 @@
 import Link from "next/link";
 import { ACTION_USES, distribution } from "@/app/lib/distribution";
 // Version + module count come from the generated stats, never typed here.
-// This demo line read "v1.59.0 — 124 modules" while the CLI printed v1.61.0.
+// This demo line read "v1.59.0 — N modules" while the CLI printed v1.61.0.
 import siteStats from "../data/site-stats.json";
 import { defaultStats } from "../components/site/StatTiles";
 import { Hero, Section, Card, Terminal } from "../components/v2";

@@ -26,6 +26,7 @@ const { HOSTED_SCAN_BUDGET_MS, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-
 const { egressCanary } = require('./scan-egress-canary');
 const { validateScanResult } = require('./scan-result-schema');
 
+// off-by-default: 2026-11-19 ADR-010 stage 2: the hosted scan runner and the box wiring are not built (class c, d); docs/ops/FEATURE-SWITCHES.md
 const FLAG = 'GATETEST_SCAN_WORKER';
 const MODES = Object.freeze(['inline', 'separate']);
 const ROLE_NAME = 'gatetest-scan';
@@ -132,6 +133,7 @@ function localTransport(childEntry) {
  * GATETEST_SCAN_WORKER_ALLOW_UNISOLATED=1 and is labelled NOT ISOLATED.
  */
 async function establishIsolation({ env = process.env, transport, limits = { ...DEFAULT_LIMITS, wallClockMs: 30_000 } } = {}) {
+  // off-by-default: 2026-11-19 development escape hatch (class b): customer code is refused without a proven egress wall
   const allowed = env.GATETEST_SCAN_WORKER_ALLOW_UNISOLATED === '1';
   let probe = { state: 'not_checked', detail: `${transport.kind} transport has no kernel egress wall` };
   if (transport.kind === 'socket') {

@@ -764,6 +764,7 @@ class GateTestRunner extends EventEmitter {
     // `GATETEST_MODEL_VERDICTS_BLOCK=1`.
     this._modelVerdictsBlock = options.modelVerdictsBlock === true
       || (config && typeof config.get === 'function' && config.get('gate.modelVerdictsBlock') === true)
+      // off-by-default: 2026-11-19 policy (class b): a model-judged finding has no measured precision standing (Doctrine 16), so it never blocks alone unless asked
       || process.env.GATETEST_MODEL_VERDICTS_BLOCK === '1';
     // ADR-021 Stage 1: rule standing gates blocking. Explicit option > config
     // `gate.enforceStanding` > hosted default on; GATETEST_ENFORCE_STANDING
