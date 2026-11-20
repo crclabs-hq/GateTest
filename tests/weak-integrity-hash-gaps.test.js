@@ -128,7 +128,7 @@ describe('review B1: the WebCrypto name check reads only the hash object', () =>
 
 describe('review: token and salt near a non-credential digest stay quiet', () => {
   it('a cache key built from a pagination token (sha1) is not a credential hash', async () => {
-    const src = "const crypto = require('crypto');\nfunction pageKey(url, token) {\n  return crypto.createHash('sha1').update(url + token).digest('hex');\n}\n";
+    const src = "const crypto = require('crypto');\nfunction pageKey(url, token) {\n  const key = crypto.createHash('sha1').update(url).digest('hex');\n  return { key, token };\n}\n";
     assert.deepStrictEqual(await findings(src), []);
   });
   it('a salted md5 file checksum for a download is not a credential hash', async () => {
@@ -170,4 +170,22 @@ describe('ruling: expected* operands, etag-like stay quiet and signature-like st
       assert.equal(r[0].severity, 'warning');
     }
   });
+});
+
+describe('ruling: token or salt as ANY operand inside the hashed argument warns', () => {
+  const pre = "const crypto = require('crypto');\n";
+  const cases = {
+    'update(url + token)': pre + 'function k(url, token) {\n  return crypto.createHash(\'sha1\').update(url + token).digest(\'hex\');\n}\n',
+    'update(salt + x)': pre + 'function k(salt, x) {\n  return crypto.createHash(\'md5\').update(salt + x).digest(\'hex\');\n}\n',
+    'md5(salt + data)': pre + "const md5 = (v) => crypto.createHash('md5').update(v).digest('hex');\nfunction k(salt, data) { return md5(salt + data); }\n",
+    "subtle.digest('SHA-1', token + msg)": "async function k(token, msg) { return crypto.subtle.digest('SHA-1', token + msg); }\n",
+  };
+  for (const [name, src] of Object.entries(cases)) {
+    it(name + ' is one weak-integrity-hash warning', async () => {
+      const all = await findings(src);
+      assert.equal(all.length, 1);
+      assert.ok(all[0].name.startsWith('security:weak-integrity-hash'));
+      assert.equal(all[0].severity, 'warning');
+    });
+  }
 });

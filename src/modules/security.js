@@ -528,8 +528,8 @@ const CREDENTIAL_WEAK_RE = /\b(?:pwd|pin)\b/i;
 // The original literal weak-hash shape, createHash('md5'|'sha1'): one definition for both rules.
 const CREATE_HASH_RE = /createHash\s*\(\s*['"`]/g;
 const WEAK_HASH_RE = /createHash\s*\(\s*['"`](md5|sha1|sha-1)['"`]/iy;
-// Is `token` or `salt` itself the whole data argument of a digest call:
-// `.update(token)`, `subtle.digest(alg, salt)`, `md5(token)` / `sha1(token)`?
+// Is `token` or `salt` any operand inside the hashed argument of a digest call:
+// `.update(url + token)`, `subtle.digest(alg, salt + x)`, `md5(token)`?
 const DIGEST_OPERAND_RES = [/\.update\s*\(([^()]*)\)/g, /subtle\s*\.digest\s*\([^,()]*,([^()]*)\)/g, /\b(?:md5|sha-?1)\s*\(([^()]*)\)/gi];
 function hashesTokenOrSalt(text) {
   for (const re of DIGEST_OPERAND_RES) {
@@ -537,8 +537,7 @@ function hashesTokenOrSalt(text) {
     let m;
     while ((m = re.exec(text)) !== null) {
       const arg = m[1].trim();
-      if (!/^[\w$.]+$/.test(arg)) continue;
-      const toks = identTokens(arg.split('.').pop());
+      const toks = identTokens(arg);
       if (toks.has('token') || toks.has('salt')) return true;
     }
   }
