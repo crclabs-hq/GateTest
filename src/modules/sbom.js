@@ -22,6 +22,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const BaseModule = require('./base-module');
+const { parseBunLock } = require('../core/lockfiles/bun-lock');
 const { repoRelative } = require('../core/repo-path');
 const { resolveMemoryRoot, artifactsDisabled } = require('../core/report-paths');
 
@@ -37,20 +38,25 @@ class SbomModule extends BaseModule {
 
     // ── npm / yarn / pnpm ────────────────────────────────────────────────────
     const pkgJsonPath = path.join(root, 'package.json');
-    const lockfiles = ['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml'];
+    const lockfiles = ['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb'];
     const foundLock = lockfiles.find(l => fs.existsSync(path.join(root, l)));
 
     if (fs.existsSync(pkgJsonPath)) {
       if (!foundLock) {
         const filed = this._absence(result, config, 'sbom:npm-lockfile', {
           severity: 'warning',
-          message: 'package.json found but no lockfile (package-lock.json / yarn.lock / pnpm-lock.yaml)',
+          message: 'package.json found but no lockfile (package-lock.json / yarn.lock / pnpm-lock.yaml / bun.lock / bun.lockb)',
           suggestion: 'Commit a lockfile for reproducible SBOMs and supply-chain security',
         }, 'lockfile', lockfiles);
         warnings.push(filed ? 'npm lockfile missing' : 'npm lockfile not read (in the repository, or the tree was partial)');
       } else {
         const npmComponents = this._parseNpm(root, pkgJsonPath, foundLock ? path.join(root, foundLock) : null);
         components.push(...npmComponents);
+        if (foundLock === 'bun.lock') {
+          const bun = this._bunLockRead(path.join(root, 'bun.lock'));
+          if (bun.ok) components.push(...this._bunComponents(bun, npmComponents));
+          else this._bunNotChecked(result, bun.reason, warnings);
+        }
         result.addCheck('sbom:npm', true, { message: `npm: ${npmComponents.length} packages inventoried` });
       }
     }
@@ -177,6 +183,11 @@ class SbomModule extends BaseModule {
       if (lockPath && fs.existsSync(lockPath)) {
         try {
           const lockName = path.basename(lockPath);
+          if (lockName === 'bun.lock') {
+            const bun = this._bunLockRead(lockPath);
+            // Root-level entries (path === name) are the versions the manifest resolves to.
+            if (bun.ok) for (const p of bun.packages) if (p.path === p.name) exactVersions[p.name] = p.version;
+          }
           if (lockName === 'package-lock.json') {
             const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
             const packages = lock.packages || lock.dependencies || {};
@@ -199,6 +210,38 @@ class SbomModule extends BaseModule {
       }
     } catch { /* error-ok — unreadable manifest — its components are not listed */ }
     return components;
+  }
+
+  _bunLockRead(lockPath) {
+    try { return parseBunLock(fs.readFileSync(lockPath, 'utf8')); } catch (err) { return { ok: false, reason: `bun.lock could not be read (${err.message})` }; }
+  }
+
+  /** Every resolved registry package in a bun.lock, workspace links excluded. */
+  _bunComponents(bun, skipIf = []) {
+    const have = new Set(skipIf.map(c => `${c.name}@${c.version}`));
+    const seen = new Set();
+    const out = [];
+    for (const p of bun.packages) {
+      const key = `${p.name}@${p.version}`;
+      if (p.version.startsWith('workspace:') || have.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ type: 'npm', name: p.name, version: p.version, purl: `pkg:npm/${p.name.replace('/', '%2F')}@${p.version}` });
+    }
+    return out;
+  }
+
+  _parseBunLockComponents(lockPath) {
+    const bun = this._bunLockRead(lockPath);
+    return bun.ok ? this._bunComponents(bun) : [];
+  }
+
+  _bunNotChecked(result, reason, warnings) {
+    result.addCheck('sbom:not-checked:bun.lock', false, {
+      severity: 'info',
+      notChecked: true,
+      message: `bun.lock NOT checked: ${reason}; its packages are not in the SBOM`,
+    });
+    warnings.push('bun.lock not read');
   }
 
   _parsePython(filePath) {
