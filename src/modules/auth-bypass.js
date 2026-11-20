@@ -254,7 +254,30 @@ function extractHandlerBody(content, matchIndex) {
       if (depth === 0 && start !== -1) return content.slice(start, i + 1);
     }
   }
-  return content.slice(matchIndex, matchIndex + 300);
+  return content.slice(matchIndex, nextRegistrationStart(content, matchIndex, matchIndex + 300));
+}
+
+// The 300-char fallback window stops where the NEXT route registration starts:
+// past it the text is a neighbour's middleware and body, and crediting it (or
+// blaming this route for it) swaps one route's verdict for another's (KI 180).
+// Clones of the module's own registration regexes (one definition) so the
+// shared lastIndex the route loops depend on is never touched.
+// A registration spelled inside a string or a comment is not one: a match counts
+// only where its first non-space character survives the mask (src/core/source-strip.js).
+function nextRegistrationStart(content, matchIndex, limit) {
+  const code = maskOf(content);
+  let end = limit;
+  for (const re of [EXPRESS_ROUTE_RE, NEXTJS_EXPORT_RE]) {
+    const next = new RegExp(re.source, re.flags);
+    next.lastIndex = matchIndex + 1;
+    let m;
+    while ((m = next.exec(content)) !== null && m.index < end) {
+      const lead = m.index + (m[0].length - m[0].trimStart().length);
+      if (code[lead] === content[lead]) { end = m.index; break; }
+      if (next.lastIndex === m.index) next.lastIndex++;
+    }
+  }
+  return end;
 }
 
 /**
@@ -1744,3 +1767,4 @@ class AuthBypassDetector extends BaseModule {
 
 module.exports = AuthBypassDetector;
 module.exports.SAFE_BUILTIN_CALLS = SAFE_BUILTIN_CALLS;
+module.exports.extractHandlerBody = extractHandlerBody;
