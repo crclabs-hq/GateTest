@@ -62,4 +62,14 @@ describe('authBypass: the fallback window stops at the next route registration',
   it('control: the unguarded route alone fires', async () => {
     assert.deepEqual(routes(await findings(H + UNGUARDED)), ['POST /api/admin/purge']);
   });
+
+  it('control: a registration spelled in a comment does not cut the window (stays quiet, as on main)', async () => {
+    const content = H + "app.post('/api/admin/a', // see app.get('/x', docs\n requireAdmin, other;\n";
+    assert.deepEqual(routes(await findings(content)), []);
+  });
+
+  it('control: a registration spelled in a string does not cut the window (stays quiet)', async () => {
+    const content = H + "app.post('/api/admin/a', log(\"app.get('/x', h)\"), requireAdmin, other;\n";
+    assert.deepEqual(routes(await findings(content)), []);
+  });
 });
