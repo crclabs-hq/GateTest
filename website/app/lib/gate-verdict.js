@@ -275,7 +275,7 @@ function unreadChangedSentence(scanResult) {
   // known-unread changed file (the one state both hosts already accept). A push or full scan with
   // `null` never sets the flag and is left as it was.
   if (scanResult && scanResult.changedAllRead === null && scanResult.changedSetUnknown === true) {
-    return 'Not judged: which files changed in this PR could not be fully established (no readable base, or the repository is over the scan read cap), so this is not a pass for the change.';
+    return 'Not judged: the scan read only part of the repository, so which files changed in this PR could not be established and this is not a pass for the change.';
   }
   if (!scanResult || scanResult.changedAllRead !== false) return null;
   const u = scanResult.changedUnread;

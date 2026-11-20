@@ -48,6 +48,7 @@ function tarEntry(name, data) {
 let withUnread = true;
 let archiveCap = 1000;
 let recordReasons = true;
+let baseThrows = false;
 function tarOf() {
   const files = [['r-x/package.json', Buffer.from('{"name":"s","version":"1.0.0"}\n')]];
   for (let i = 0; i < 8; i++) files.push([`r-x/src/f${i}.js`, Buffer.from(`module.exports = ${i};\n`)]);
@@ -78,7 +79,7 @@ before(() => {
     },
     './db': { getDb: () => { throw new Error('no database in this test'); } },
     './gluecron-client': {
-      loadRepoFiles: async (_o, _r, _ref, _t, opts) => client.resultFromSnapshot(snapshot(), 'archive', () => true, opts.prioritize, opts.maxFiles, opts.withDigests === true),
+      loadRepoFiles: async (_o, _r, ref, _t, opts) => (baseThrows && ref === BASE_SHA ? Promise.reject(new Error('base unreadable')) : client.resultFromSnapshot(snapshot(), 'archive', () => true, opts.prioritize, opts.maxFiles, opts.withDigests === true)),
       loadGitlabRepoFiles: async () => { throw new Error('not used'); },
       resolveRepoAuth: async () => ({ token: '', source: 'none' }),
       isRepoNotFound: () => false,
@@ -193,6 +194,35 @@ describe('a pull-request scan whose changed set is unknown is not a pass', () =>
       assert.strictEqual(push.changedAllRead, null);
       assert.equal(push.changedSetUnknown, undefined);
     } finally { archiveCap = 1000; }
+  });
+
+  const PR = { diffScope: { eligible: true, decidedBy: 'pull-request' } };
+  it('control (a): a fully read small repo whose base cannot be read is a success, not "not judged"', async () => {
+    withUnread = false; baseThrows = true;
+    try {
+      const res = await run({ baseRef: BASE_SHA, ...PR });
+      assert.strictEqual(res.changedAllRead, null);
+      assert.equal(res.changedSetUnknown, undefined);
+      assert.equal(computeGateVerdict(res, 'strict').state, 'success');
+    } finally { baseThrows = false; }
+  });
+
+  it('control (b): a fully read small repo with no base is a success', async () => {
+    withUnread = false;
+    const res = await run({ ...PR });
+    assert.strictEqual(res.changedAllRead, null);
+    assert.equal(res.changedSetUnknown, undefined);
+    assert.equal(computeGateVerdict(res, 'strict').state, 'success');
+  });
+
+  it('(c) head cut by the reader, base unreadable, no blocker: still error', async () => {
+    withUnread = false; archiveCap = 6; baseThrows = true;
+    try {
+      const res = await run({ baseRef: BASE_SHA, ...PR });
+      assert.strictEqual(res.changedAllRead, null);
+      assert.strictEqual(res.changedSetUnknown, true);
+      assert.equal(computeGateVerdict(res, 'strict').state, 'error');
+    } finally { archiveCap = 1000; baseThrows = false; }
   });
 
   it('executor: a PR scan with a complete changed set is a success', async () => {

@@ -680,9 +680,10 @@ export async function runScan(
     changedFiles: changedFiles ? changedFiles.size : null,
     changedAllRead,
     ...(changedUnread ? { changedUnread } : {}),
-    // A pull-request scan on an engine tier whose changed set is unknown (no base, an unreadable base, or a
-    // head cut at the wide cap with no digests) cannot say the change was judged (KI 182).
-    ...(engineTier && opts.diffScope?.decidedBy === "pull-request" && changedAllRead === null ? { changedSetUnknown: true } : {}),
+    // A pull-request scan on an engine tier whose changed set is unknown AND whose head read was incomplete
+    // (cut at a cap, or files the host would not give) cannot say the change was judged (KI 182). A fully
+    // read head with no usable base is enforced whole-repo, so every file was judged: not this.
+    ...(engineTier && opts.diffScope?.decidedBy === "pull-request" && changedAllRead === null && (loaded.truncated === true || headUnread > 0) ? { changedSetUnknown: true } : {}),
     baseRef,
   };
 }
