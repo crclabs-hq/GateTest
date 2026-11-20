@@ -392,7 +392,7 @@ function weakHashAt(code, line, callRe, weakRe) {
 // is reported only when its result reaches a signing or verification decision.
 const WEAK_ALG_SRC = 'md5|sha-?1';
 const INTEGRITY_NAME_TOKENS = new Set(['sign', 'signs', 'signed', 'signing', 'signature', 'signatures', 'verify', 'verifies', 'verified', 'verification', 'integrity', 'checksum', 'mac', 'hmac']);
-const NON_SECURITY_TOKENS = new Set(['etag', 'etags', 'cache', 'cached', 'fingerprint', 'dedupe', 'dedup', 'gravatar', 'avatar', 'oid']);
+const NON_SECURITY_TOKENS = new Set(['etag', 'etags', 'cache', 'cached', 'fingerprint', 'dedupe', 'dedup', 'gravatar', 'avatar', 'oid', 'changed', 'unchanged', 'haschanged', 'dirty', 'modified']);
 const SECRET_IDENTS = new Set(['secret', 'secretkey', 'signingkey', 'signingsecret', 'sharedkey', 'privatekey', 'hmackey', 'apikey', 'authkey']);
 
 function identTokens(text) {
@@ -443,21 +443,67 @@ function weakDigestAt(code, line, aliases) {
   return -1;
 }
 
-// WebCrypto `hash: 'SHA-1'` / `{ name: 'SHA-1' }` in a sign / verify / importKey call; real HMAC stays quiet.
+// The object literal that encloses (line i, column col), read from the masked
+// text: the innermost unclosed `{` going back and its matching `}`, at most
+// OBJECT_MAX_LINES lines in all. null when it is not found within the bound.
+const OBJECT_MAX_LINES = 12;
+function enclosingObject(masked, i, col) {
+  let depth = 0;
+  let start = null;
+  for (let l = i, c = col - 1; l >= Math.max(0, i - OBJECT_MAX_LINES + 1) && !start; l--, c = (masked[l] || '').length - 1) {
+    for (; c >= 0; c--) {
+      const ch = masked[l][c];
+      if (ch === '}') depth++;
+      else if (ch === '{') { if (depth === 0) { start = [l, c]; break; } depth--; }
+    }
+  }
+  if (!start) return null;
+  depth = 0;
+  for (let l = start[0]; l < Math.min(masked.length, start[0] + OBJECT_MAX_LINES); l++) {
+    for (let c = l === start[0] ? start[1] : 0; c < masked[l].length; c++) {
+      if (masked[l][c] === '{') depth++;
+      else if (masked[l][c] === '}' && --depth === 0) return { from: start[0], to: l };
+    }
+  }
+  return null;
+}
+
+const WEBCRYPTO_SIGNATURE_NAMES = /^(?:RSASSA-PKCS1-v1_5|RSA-PSS|ECDSA)$/i;
+
+// WebCrypto `hash: 'SHA-1'` inside the algorithm object of a signature scheme
+// (RSASSA-PKCS1-v1_5, RSA-PSS, ECDSA), read as ONE object whatever its layout
+// and key order; real HMAC and any unrelated object stay quiet.
 function weakWebCryptoSignAt(masked, lines, i) {
-  const shape = /\b(?:hash|name)\s*:\s*(?:\{\s*name\s*:\s*)?(?=['"`])/g;
+  const shape = /\bhash\s*:\s*(?:\{\s*name\s*:\s*)?(?=['"`])/g;
   let at;
   while ((at = shape.exec(masked[i])) !== null) {
-    const lit = new RegExp(`['"](SHA-?1)['"]`, 'iy');
+    const lit = /['"]SHA-?1['"]/iy;
     lit.lastIndex = at.index + at[0].length;
     if (!lit.test(lines[i])) continue;
-    const lo = Math.max(0, i - 4);
-    const maskWin = masked.slice(lo, i + 5).join('\n');
-    if (!/\.(?:sign|verify|importKey|generateKey)\s*\(/.test(maskWin)) continue;
-    if (/name\s*:\s*['"]HMAC['"]/i.test(lines.slice(lo, i + 5).join('\n'))) continue;
-    return at.index;
+    const obj = enclosingObject(masked, i, at.index);
+    if (!obj) continue;
+    const names = [];
+    const nameRe = /\bname\s*:\s*['"]([^'"]+)['"]/g;
+    for (let l = obj.from; l <= obj.to; l++) {
+      let m;
+      nameRe.lastIndex = 0;
+      while ((m = nameRe.exec(lines[l])) !== null) if (/\bname\s*:/.test(masked[l])) names.push(m[1]);
+    }
+    if (names.some((x) => /^HMAC$/i.test(x)) || !names.some((x) => WEBCRYPTO_SIGNATURE_NAMES.test(x))) continue;
+    const win = masked.slice(Math.max(0, obj.from - 4), obj.to + 5).join('\n');
+    if (/\.(?:sign|verify|importKey|generateKey)\s*\(/.test(win)) return at.index;
   }
   return -1;
+}
+
+// One definition of "a credential is being hashed" for both the credential
+// rule and the integrity rule: the credential rule owns such a line and the
+// integrity rule skips it, so each line is reported once, by one rule.
+const CREDENTIAL_STRONG_RE = /(?:password|passwd|passphrase|secret|credential|api[_-]?key)/i;
+const CREDENTIAL_WEAK_RE = /\b(?:pwd|pin|token|salt)\b/i;
+function credentialContext(lines, i) {
+  const windowText = lines.slice(Math.max(0, i - 2), i + 2).join('\n');
+  return CREDENTIAL_STRONG_RE.test(windowText) || CREDENTIAL_WEAK_RE.test(windowText);
 }
 
 // Does the digest on line i reach a signing / verification decision?
@@ -1314,8 +1360,6 @@ class SecurityModule extends BaseModule {
     // version of this rule). The ambiguous short words stay word-bounded,
     // because `pin` inside "spinner" and `token` inside "tokenizer" would
     // otherwise drag innocent hashes in.
-    const CREDENTIAL_STRONG_RE = /(?:password|passwd|passphrase|secret|credential|api[_-]?key)/i;
-    const CREDENTIAL_WEAK_RE = /\b(?:pwd|pin|token|salt)\b/i;
 
     for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
@@ -1325,11 +1369,18 @@ class SecurityModule extends BaseModule {
       try { content = this._read(file); } catch { continue; }
       const lines = content.split(/\r?\n/);
       const masked = this._maskedLines(content);
+      const aliases = /md5|sha-?1/i.test(content) ? weakAliases(masked, lines) : new Map();
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (this._isCommentLine(line)) continue;
-        const m = weakHashAt(masked[i] || '', line, CREATE_HASH_RE, WEAK_HASH_RE);
+        let m = weakHashAt(masked[i] || '', line, CREATE_HASH_RE, WEAK_HASH_RE);
+        // A const alias (`createHash(ALG)`) or WebCrypto `subtle.digest('SHA-1')`
+        // is the same weak digest; the algorithm is not on the literal shape.
+        if (!m && aliases.size + (/sha-?1/i.test(line) ? 1 : 0) > 0) {
+          const col = weakDigestAt(masked[i] || '', line, aliases);
+          if (col >= 0) m = { 1: 'md5 or sha-1', index: col };
+        }
         if (!m) continue;
 
         // The credential can be named on this line (`.update(password)`) or
@@ -1337,8 +1388,7 @@ class SecurityModule extends BaseModule {
         // (`function hashPassword(pw) {`). Keep the window tight so an
         // unrelated password mention elsewhere in the file cannot drag an
         // innocent cache-key hash into a finding.
-        const windowText = lines.slice(Math.max(0, i - 2), i + 2).join('\n');
-        if (!CREDENTIAL_STRONG_RE.test(windowText) && !CREDENTIAL_WEAK_RE.test(windowText)) continue;
+        if (!credentialContext(lines, i)) continue;
 
         const algo = m[1].toLowerCase();
         result.addCheck(`security:weak-password-hash:${relPath}:${i + 1}`, false, {
@@ -1365,7 +1415,6 @@ class SecurityModule extends BaseModule {
    */
   _checkWeakIntegrityHash(projectRoot, result) {
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
-    const CREDENTIAL_RE = /(?:password|passwd|passphrase|secret|credential|api[_-]?key)|\b(?:pwd|pin|token|salt)\b/i;
     for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || isTestPath(relPath)) continue;
@@ -1385,7 +1434,7 @@ class SecurityModule extends BaseModule {
           at = weakDigestAt(code, lines[i], aliases);
           if (at < 0) continue;
           // The credential rule owns a hash of a password-like value.
-          if (CREDENTIAL_RE.test(lines.slice(Math.max(0, i - 2), i + 2).join('\n'))) continue;
+          if (credentialContext(lines, i)) continue;
           evidence = integrityEvidence(masked, lines, i);
         }
         if (!evidence) continue;
