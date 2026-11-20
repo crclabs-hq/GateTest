@@ -129,12 +129,24 @@ function paramListsOf(text) {
  */
 function bindingScopes(text) {
   const ranges = callableRanges(text);
+  // Innermost callable around an offset: the containing range with the greatest start (the later one on a
+  // tie). Ranges sorted by (start, index) are walked back from the last start at or before the offset, and
+  // the walk stops once no earlier range reaches the offset (prefix maximum of the ends), so a file of
+  // thousands of sibling functions pays O(log n) per query, not one pass over every range.
+  const order = ranges.map((r, i) => i).sort((a, b) => ranges[a].start - ranges[b].start || a - b);
+  const reach = [];
+  order.forEach((ri, k) => { reach.push(k === 0 ? ranges[ri].end : Math.max(reach[k - 1], ranges[ri].end)); });
   const inner = (offset) => {
-    let best = -1;
-    ranges.forEach((r, i) => {
-      if (offset >= r.start && offset <= r.end && (best === -1 || r.start >= ranges[best].start)) best = i;
-    });
-    return best;
+    let lo = 0;
+    let hi = order.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (ranges[order[mid]].start <= offset) lo = mid + 1; else hi = mid;
+    }
+    for (let k = lo - 1; k >= 0 && reach[k] >= offset; k--) {
+      if (ranges[order[k]].end >= offset) return order[k];
+    }
+    return -1;
   };
   return {
     idAt: inner,
