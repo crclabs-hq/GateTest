@@ -34,6 +34,7 @@ const { AsyncResource } = require('async_hooks');
 // One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
 const { normaliseCoverage } = require('../../../src/core/tree-coverage.js');
+const { orderForHosted } = require('../../../src/core/hosted-priority.js');
 const { expandOneHop, repoWideModules, diffScopeSentence, diffScopeLimit } = require('../../../src/core/diff-scope.js');
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
@@ -565,6 +566,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         ? await engine.runModules(requested, { suite: null })
         : await engine.runSuite(suite, {
           skipModules: [...new Set([...HOSTED_UNSAFE_MODULES, ...(Array.isArray(skipModules) ? skipModules : [])])],
+          orderModules: orderForHosted,
         });
     } catch (err) {
       process.exitCode = previousExitCode;
