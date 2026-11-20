@@ -221,6 +221,7 @@ GateTest/
 | `STRIPE_SECRET_KEY` | Stripe API (sk_live_... or sk_test_...). No publishable key is read anywhere — checkout is Stripe-hosted (server-created session + redirect), so there is no Stripe.js on the client |
 | `NEXT_PUBLIC_BASE_URL` | **The one variable that decides the domain** (default `https://gatetest.io`). Every canonical, OG URL, sitemap entry, IndexNow submission, Stripe return, OAuth redirect, badge snippet and bot User-Agent derives from it. Inlined at BUILD time — changing it needs a rebuild, not a restart |
 | `GATETEST_PUBLIC_BASE_URL` | Server-side alias for the above; lower precedence. Set both to the same value |
+| `GATETEST_HOSTED_PARALLEL` | Hosted engine only, opt-in, default OFF (serial). A positive integer (max 32) runs the hosted scan's modules through the runner's bounded parallel pool with that concurrency. Measured 2026-11-20 on one worker thread: no speedup (serial 64.5 s, c2 72.2 s, c4 70.0 s), so it stays off until modules run on more than one thread. Code: `hostedParallelOptions` in `website/app/lib/cli-engine-runner.js` |
 | `GATETEST_BADGE_ORIGIN` | Origin for NEWLY generated badge/embed snippets only. Leave unset — tracks the base URL. Cannot migrate badges already pasted into customers' READMEs |
 | `GATETEST_SUPPORT_EMAIL` | Public support mailbox (default `support@gatetest.io` — mail moved to gatetest.io on 2026-09-11 once Resend verified the domain and MX delivered; the mailboxes that exist are `admin@`, `support@`, `billing@` — there is no `hello@`) |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing |

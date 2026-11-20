@@ -410,6 +410,22 @@ function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo }) {
  *   stops the scan (the engine's onProgress hook swallows it).
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
+/**
+ * Hosted parallel module execution is OFF by default. Measured 2026-11-20
+ * (quick suite, this repo, one worker thread): serial 64.5 s, concurrency 2
+ * 72.2 s, concurrency 4 70.0 s, finding set identical. Modules are CPU-bound
+ * synchronous work, so in-thread concurrency has nothing to overlap.
+ * `GATETEST_HOSTED_PARALLEL=<n>` (positive integer, max 32) opts in with that
+ * concurrency; unset, empty, `0`, `off` or anything unparseable stays serial.
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {{ parallel: true, concurrency: number } | { parallel: false }}
+ */
+function hostedParallelOptions(env = process.env) {
+  const raw = String((env && env.GATETEST_HOSTED_PARALLEL) || '').trim();
+  const n = /^\d+$/.test(raw) ? parseInt(raw, 10) : 0;
+  return n > 0 ? { parallel: true, concurrency: Math.min(32, n) } : { parallel: false };
+}
+
 async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, onModuleStart, trust, modules, licensedModules, coverage, diffScope }) {
   if (!Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
@@ -479,6 +495,8 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // anything from this workspace (src/core/hosted-mode.js). Set here and
       // nowhere else, so CLI users are unaffected.
       hosted: true,
+      // Opt-in bounded parallel modules (GATETEST_HOSTED_PARALLEL=<n>); off by default.
+      ...hostedParallelOptions(),
       // GT-F.93: explicit option, else the worker's scope; undefined = trusted.
       ...(trust || scopedTrust() ? { trust: trust || scopedTrust() } : {}),
       // ADR-011: the hosted entitlement, from the scan's tier (no network call).
@@ -903,6 +921,7 @@ function runFullEngineOffThread(opts) {
 
 module.exports = {
   runFullEngine,
+  hostedParallelOptions,
   runFullEngineOffThread,
   resolveEngineThreadScript,
   engineThreadCountsPerProcess,
