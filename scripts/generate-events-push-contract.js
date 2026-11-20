@@ -12,7 +12,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const SOURCE = 'website/app/lib/events-push.js';
@@ -111,9 +111,12 @@ function runProbe({ field, label, body }) {
   return out;
 }
 
+// The git blob object id, computed by git itself (no hand-rolled hash).
+// --no-filters hashes the raw file bytes; a missing git or a bad id throws.
 function blobSha(file) {
-  const buf = fs.readFileSync(path.join(ROOT, file));
-  return crypto.createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex');
+  const id = execFileSync('git', ['hash-object', '--no-filters', '--', file], { cwd: ROOT, encoding: 'utf8' }).trim();
+  if (!/^[0-9a-f]{40}$/.test(id)) throw new Error(`git hash-object returned an unusable id for ${file}`);
+  return id;
 }
 
 function generate() {
