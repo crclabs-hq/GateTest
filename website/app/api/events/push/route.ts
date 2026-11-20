@@ -47,6 +47,9 @@
  *   - Serverless rule compliance: no in-memory state, every handler
  *     is stateless, all persistence goes through scan-queue-store.
  *
+ * The validator's rules are published as a generated contract:
+ * docs/contracts/events-push-validator.v1.json (scripts/generate-events-push-contract.js).
+ *
  * See website/app/lib/events-push.js for the pure helpers that back
  * this route; tests live at tests/events-push.test.js.
  */
@@ -60,6 +63,25 @@ import { getDb } from "@/app/lib/db";
 const eventsPush = require("@/app/lib/events-push");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const queueStore = require("@/app/lib/scan-queue-store");
+
+/**
+ * One line per auth refusal, so a host's 401 is visible in our journal. Identifiers only: never the
+ * Authorization header, the signature, the secret or the raw body. The reason is the route's own view
+ * (events-push.js answers 401 for any bad credential), so it is "auth".
+ */
+function logRefusal(status: number, rawBody: string) {
+  let eventId = "-";
+  let repo = "-";
+  try {
+    const b = JSON.parse(rawBody);
+    const clean = (v: unknown, n: number) => (typeof v === "string" && v ? v.replace(/[^\x21-\x7e]/g, "").slice(0, n) || "-" : "-");
+    eventId = clean(b && b.eventId, 8);
+    repo = clean(b && b.repository, 100);
+  } catch {
+    // unparseable body: the dashes say so
+  }
+  console.warn(`[events-push] refused status=${status} reason=auth eventId=${eventId} repo=${repo}`);
+}
 
 export async function POST(req: NextRequest) {
   let rawBody: string;
@@ -102,6 +124,8 @@ export async function POST(req: NextRequest) {
     console.error("[api/events/push] EVENTS_PUSH_PROCESSING_FAILED:", err instanceof Error ? err.message : String(err));
     return NextResponse.json({ error: "processing_failed", code: "EVENTS_PUSH_PROCESSING_FAILED" }, { status: 500 });
   }
+
+  if (result.status === 401 || result.status === 403) logRefusal(result.status, rawBody);
 
   const res = NextResponse.json(result.body, { status: result.status });
   if (result.headers) {

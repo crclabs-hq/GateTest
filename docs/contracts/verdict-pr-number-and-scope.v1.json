@@ -1,0 +1,16 @@
+{
+  "contract": "verdict-pr-number-and-scope.v1",
+  "additive": true,
+  "about": "Added to the Merjax verdict callback payload. No existing field changes or is removed. (1) pullRequestNumber, top level: the pull request this scan judged as a positive integer, or null for a push. It is always present. The resend of a stored verdict carries the same number. Merjax attaches the gate row to the PR only when this resolves. (2) details.verdictScope is always \"change\": the top-level status is the verdict on this change. details.wholeRepo carries the whole-repository figures (gateStatus from details.engineMeta.gateStatus, blocking from details.findingSummary.blocking, each null when the scan carried none) so they cannot be read as the verdict. details.engineMeta (budget, diffScopeFallback, gateStatus) and details.findingSummary are unchanged.",
+  "example": {
+    "pullRequestNumber": 412,
+    "details": {
+      "verdictScope": "change",
+      "wholeRepo": {
+        "gateStatus": "BLOCKED",
+        "blocking": 108,
+        "note": "whole-repository figures, not the verdict on this change: the top-level status is the verdict"
+      }
+    }
+  }
+}

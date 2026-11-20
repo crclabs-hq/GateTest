@@ -11,7 +11,7 @@ name: AI CI Fixer
 
 on:
   workflow_run:
-    workflows: ["CI"]
+    workflows: ["GitHub mirror CI (frozen 2026-10-12; not the merge gate)"]
     types:
       - completed
 

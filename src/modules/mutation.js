@@ -17,7 +17,7 @@ const { repoRelative } = require('../core/repo-path');
 const { writableReportDir } = require('../core/report-paths');
 // Mutation operators extracted to a testable engine module so they can
 // be unit-tested independently of the test-runner orchestration.
-const { MUTATIONS, shouldSkipLine, classifyScore } = require('../core/mutation-engine');
+const { MUTATIONS, shouldSkipLine, classifyScore, applyMutation } = require('../core/mutation-engine');
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Never write to the user's tree (the Fifty, move 20).
@@ -226,13 +226,11 @@ class MutationModule extends BaseModule {
           // helper so the rule lives in one place (tested in isolation).
           if (shouldSkipLine(line)) continue;
 
-          mutation.pattern.lastIndex = 0;
-          if (!mutation.pattern.test(line)) continue;
-
-          // Apply mutation
-          mutation.pattern.lastIndex = 0;
-          const mutatedLine = line.replace(mutation.pattern, mutation.replace);
-          if (mutatedLine === line) continue;
+          // The engine's applyMutation is the one definition of where an
+          // operator may fire: it honours the string/comment mask and each
+          // mutation's `skipIf` (a generic's closing `>` is not a comparison).
+          const mutatedLine = applyMutation(line, mutation);
+          if (mutatedLine == null || mutatedLine === line) continue;
 
           const mutated = [...lines];
           mutated[i] = mutatedLine;

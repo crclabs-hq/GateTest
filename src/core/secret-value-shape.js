@@ -1,4 +1,5 @@
 'use strict';
+const { PLACEHOLDER_VALUE_RE } = require('./env-placeholder');
 /**
  * Does a credential-named assignment's VALUE name something, rather than
  * hold a credential? The one definition, shared by the two rules that ask:
@@ -102,10 +103,30 @@ const INVALID_HOST_RE = /^(?:[a-z0-9-]+\.)*[a-z0-9-]+\.invalid$/i;
 // `&lt;password&gt;` / `&#60;password&#62;`: an HTML-escaped placeholder.
 const ESCAPED_PLACEHOLDER_RE = /^(?:&lt;|&#0*60;)[^&<>]{1,40}(?:&gt;|&#0*62;)$/i;
 // A credential slot that READS a value instead of holding one: `${dbpw}`,
-// `$DB_PW`, `{{ pw }}`, `%(pw)s`, `<password>`. A bare `process.env.X` inside a string is literal
+// `$DB_PW`, `{{ pw }}`, `%(pw)s`, printf `%s`/`%d`, `<password>`. A bare `process.env.X` inside a string is literal
 // text, not a reference (`${process.env.X}` is, via `${...}`). The whole
 // slot must be the reference; `S3cr3t${x}` still carries a literal.
-const CREDENTIAL_REFERENCE_RE = /^(?:\$\{[^}]+\}|\$[A-Za-z_]\w*|\{\{[^}]+\}\}|%\([^)]+\)s|<[^<>]+>)$/;
+const CREDENTIAL_REFERENCE_RE = /^(?:\$\{[^}]+\}|\$[A-Za-z_]\w*|\{\{[^}]+\}\}|%[sd]|%\([^)]+\)s|<[^<>]+>)$/;
+// A password slot written in REGEX syntax, as in `sed 's#^redis://[^:]*:([^@]+)@.*#\1#p'`.
+// Two conditions, both required (a bracket around a real password is not
+// evidence): (1) every atom of the slot is a NEGATED class (`[^@]`) or an
+// escape class / dot (`\w \W \d \D \s \S .`), each followed by an unbounded
+// quantifier, optionally wrapped in ONE capture group; `[abc]`, `[a-z]{8}`,
+// literal text in a group and alternations do not qualify; (2) the same line
+// is a regex context (REGEX_CONTEXT_RE).
+const REGEX_ATOM = String.raw`(?:\[\^[^\]\s]+\]|\\[wWdDsS]|\.)(?:[+*?]|\{\d+,\d*\})`;
+const REGEX_SLOT = String.raw`(?:${REGEX_ATOM}+|\(${REGEX_ATOM}+\))`;
+// The whole userinfo, because the class `[^:]` holds a colon the generic
+// parts regex would split on: `(user-or-regex):(regex)@`.
+const REGEX_USERINFO_RE = new RegExp('^[a-z][a-z0-9+.-]*://(?:' + REGEX_SLOT + '|[\\w.-])*:' + REGEX_SLOT + '@', 'i');
+const REGEX_CONTEXT_RE = new RegExp([
+  String.raw`\b(?:sed|awk|grep|perl)\b`,
+  String.raw`['"]s[#/|,]`,
+  String.raw`(?:[=(,:!&|?]|\breturn)\s*/\^?[^/*\s]`,
+  String.raw`\bnew\s+RegExp\s*\(|\bRegExp\s*\(`,
+  String.raw`\bre\.(?:compile|match|search|sub|subn|findall|finditer|fullmatch|split)\s*\(`,
+  String.raw`=~`,
+].join('|'));
 const CONNECTION_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#\s]*)(?::([^@/?#\s]*))?@)?([^:/?#\s'"`]+)/i;
 
 // What the NAME of the assigned slot says about its value. The head noun of
@@ -329,15 +350,72 @@ function isRoleMapping(identifier, value) {
   return slotWords(identifier).includes(value);
 }
 
+const INERT_DEFAULT_RE = /^(?:user|username|pass|password|passwd|pwd)$/i;
+const PLACEHOLDER_PIECES_RE = new RegExp(PLACEHOLDER_VALUE_RE.source, 'gi');
+const PLACEHOLDER_FILLER_WORDS = new Set(['here', 'the', 'a', 'an', 'my', 'your', 'goes', 'value', 'for', 'to', 'me', 'this', 'with', 'in', 'of']);
+// Private stand-in for a resolved reference while expansions are folded innermost-first.
+const REF = '\uE000';
+const EXPANSION_RE = /^\$\{[A-Za-z_]\w*(:?[-=+?])([^}]*)\}$/;
+const INNERMOST_EXPANSION_RE = /\$\{[^${}]*\}/g;
+
+/**
+ * Is the WHOLE value a stand-in? `changeme`, `password`, `****`,
+ * `<your-key>`, `your_password_here`: yes. `changeme2024!` and `Hunter2_todo`
+ * merely CONTAIN a stand-in word, so they are a real credential and are
+ * not. The test removes every stand-in word and filler word; if anything
+ * is left, it is not a stand-in. Empty counts: nothing is committed.
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isPlaceholderValue(value) {
+  const v = String(value == null ? '' : value);
+  if (!v || v === REF || INERT_DEFAULT_RE.test(v) || CREDENTIAL_REFERENCE_RE.test(v)) return true;
+  let hit = false;
+  const rest = v.replace(PLACEHOLDER_PIECES_RE, () => { hit = true; return ' '; });
+  return hit && rest.split(/[\s_.:-]+/).every((w) => !w || PLACEHOLDER_FILLER_WORDS.has(w.toLowerCase()));
+}
+
+/**
+ * What a `${NAME...}` expansion stands for in a connection string. A bare
+ * reference, or one whose word (any of `:-` `-` `:=` `=` `:+` `+` `:?` `?`) is
+ * empty or wholly a stand-in, is `${X}` (a reference). Any other word IS
+ * the value the expansion can yield, so it is judged as the literal it is.
+ * @param {string} expansion e.g. `${P:-hunter2}`
+ * @returns {string}
+ */
+function expansionStandIn(expansion) {
+  const d = EXPANSION_RE.exec(expansion);
+  if (!d || isPlaceholderValue(d[2])) return REF;
+  return d[2];
+}
+
+/**
+ * Resolve every `${...}` expansion in a string, innermost first, so a nested
+ * default (`${P:-${Q:-RealPw99}}`) is judged by its innermost literal.
+ * @param {string} text
+ * @returns {string}
+ */
+function resolveExpansions(text) {
+  let out = String(text || '');
+  for (let i = 0; i < 16 && INNERMOST_EXPANSION_RE.test(out); i++) {
+    INNERMOST_EXPANSION_RE.lastIndex = 0;
+    out = out.replace(INNERMOST_EXPANSION_RE, expansionStandIn);
+  }
+  INNERMOST_EXPANSION_RE.lastIndex = 0;
+  return out.split(REF).join('${X}');
+}
+
 /**
  * A connection string whose credential cannot authenticate anywhere: the host
  * is on the reserved `.invalid` TLD, or the password is an HTML-escaped
  * `<placeholder>`.
  * @param {string} url
+ * @param {string} [line] the source line holding the url; a regex-syntax password slot is inert only on a regex-context line
  * @returns {boolean}
  */
-function connectionStringIsInert(url) {
-  const m = CONNECTION_PARTS_RE.exec(url || '');
+function connectionStringIsInert(url, line) {
+  if (line && REGEX_CONTEXT_RE.test(line) && REGEX_USERINFO_RE.test(url || '')) return true;
+  const m = CONNECTION_PARTS_RE.exec(resolveExpansions(url));
   if (!m) return false;
   if (INVALID_HOST_RE.test(m[3])) return true;
   if (m[2] && CREDENTIAL_REFERENCE_RE.test(m[2])) return true;
@@ -373,4 +451,6 @@ module.exports = {
   valueNamesSomething,
   assignmentNamesSomething,
   connectionStringIsInert,
+  isPlaceholderValue,
+  resolveExpansions,
 };

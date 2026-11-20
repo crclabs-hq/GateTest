@@ -127,13 +127,18 @@ describe('fleet-crawl.yml: the job always ends green, and cannot summon the AI C
     assert.doesNotMatch(yml, /contents: write|pull-requests: write/);
   });
 
-  it('is not the workflow ai-ci-fixer.yml listens to (control: it does listen to "CI")', () => {
+  it('is not the workflow ai-ci-fixer.yml listens to (control: it does listen to ci.yml by name)', () => {
     const fixer = read('.github/workflows/ai-ci-fixer.yml');
     const listensTo = fixer.match(/workflows: \[([^\]]*)\]/)[1];
     const name = yml.match(/^name: (.+)$/m)[1].trim();
-    assert.ok(/"CI"/.test(listensTo), 'positive control: the fixer is wired to the workflow named CI');
+    // ci.yml's name is read, not typed: it was "CI" until 2026-11-19, when a reviewer on the git
+    // host mistook the frozen GitHub mirror's workflow for the merge gate and it was renamed.
+    const ciName = read('.github/workflows/ci.yml').match(/^name: (.+)$/m)[1].trim();
+    assert.match(ciName, /not the merge gate/, 'the frozen GitHub workflow says in its name that it is not the merge gate');
+    assert.notEqual(ciName, read('.gluecron/workflows/ci.yml').match(/^name: (.+)$/m)[1].trim());
+    assert.ok(listensTo.includes(`"${ciName}"`), 'positive control: the fixer is wired to ci.yml by its exact name');
     assert.ok(!listensTo.includes(`"${name}"`), `the fixer must not listen to "${name}"`);
-    assert.notEqual(name, 'CI');
+    assert.notEqual(name, ciName);
     assert.doesNotMatch(yml, /workflow_run/);
     assert.doesNotMatch(read('.github/workflows/ai-ci-fixer-remote.yml'), new RegExp(name), 'the remote fixer does not name it either');
   });

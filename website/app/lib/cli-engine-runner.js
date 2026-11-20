@@ -34,6 +34,8 @@ const { AsyncResource } = require('async_hooks');
 // One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
 const { normaliseCoverage } = require('../../../src/core/tree-coverage.js');
+const { orderForHosted } = require('../../../src/core/hosted-priority.js');
+const { expandOneHop, repoWideModules, diffScopeSentence, diffScopeLimit } = require('../../../src/core/diff-scope.js');
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
 
@@ -338,6 +340,33 @@ function scopedModulesMeta(requested, rawResults, deferred) {
 }
 
 /**
+ * What a diff-scoped run checked and did not (ADR-020). `repoWideChecks.ranWholeTree` are the
+ * modules that cannot be narrowed by file: they read the whole tree and were held to the change
+ * afterwards. `notRun` are modules the engine deferred (budget) that are repo-wide.
+ */
+function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo }) {
+  const results = Array.isArray(summary.results) ? summary.results : [];
+  const ran = results.filter((r) => !r.skipped).map((r) => r.module || r.name).filter(Boolean);
+  const deferred = (Array.isArray(summary.deferred) ? summary.deferred : []).map((d) => (d && d.module) || d);
+  const cfg = engine && engine.config && engine.config.config;
+  const skipList = (cfg && cfg.incremental && cfg.incremental.skipList) || [];
+  const instanceOf = (name) => (engine && engine.registry ? engine.registry.get(name) : null);
+  const meta = {
+    scope: 'diff',
+    base,
+    filesChecked: scope.scanSet.length,
+    changedFiles: scope.changed.length,
+    neighbourFiles: scope.neighbours.length,
+    filesNotChecked: Math.max(0, filesInRepo - scope.scanSet.length),
+    repoWideChecks: {
+      ranWholeTree: repoWideModules(ran, instanceOf, skipList),
+      notRun: repoWideModules(deferred, instanceOf, skipList),
+    },
+  };
+  return { ...meta, sentence: diffScopeSentence(meta) };
+}
+
+/**
  * Run the full CLI engine against an in-memory file map. Returns the
  * website-shaped result envelope.
  *
@@ -365,6 +394,10 @@ function scopedModulesMeta(requested, rawResults, deferred) {
  *   or not truncated = a complete tree, findings unchanged. `treePaths` (the loader's `paths`, the
  *   whole tree) lets a rule tell "absent" from "in the repository, not handed over" (the loader drops
  *   lockfiles, bundles and source maps even on a complete read; `presentButUnread`).
+ * @param {{ base: string, changed: string[] }} [opts.diffScope]  run the engine's own diff mode (ADR-020):
+ *   the changed files plus their direct importers and importees (diff-scope.js `expandOneHop`) are the
+ *   scan set; repo-wide modules still run on the whole tree and are held to it. Absent = a full scan.
+ *   The result's `engineMeta.diffScope` says what was and was not checked.
  * @param {string[]} [opts.skipModules]            extra registry names to skip (e.g. the
  *   Anthropic-calling modules for a "deterministic" run) — merged with the
  *   always-skipped mutation/chaos pair, never replacing it
@@ -378,7 +411,23 @@ function scopedModulesMeta(requested, rawResults, deferred) {
  *   stops the scan (the engine's onProgress hook swallows it).
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
-async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, trust, modules, licensedModules, coverage }) {
+/**
+ * Hosted parallel module execution is OFF by default. Measured 2026-11-20
+ * (quick suite, this repo, one worker thread): serial 64.5 s, concurrency 2
+ * 72.2 s, concurrency 4 70.0 s, finding set identical. Modules are CPU-bound
+ * synchronous work, so in-thread concurrency has nothing to overlap.
+ * `GATETEST_HOSTED_PARALLEL=<n>` (positive integer, max 32) opts in with that
+ * concurrency; unset, empty, `0`, `off` or anything unparseable stays serial.
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {{ parallel: true, concurrency: number } | { parallel: false }}
+ */
+function hostedParallelOptions(env = process.env) {
+  const raw = String((env && env.GATETEST_HOSTED_PARALLEL) || '').trim();
+  const n = /^\d+$/.test(raw) ? parseInt(raw, 10) : 0;
+  return n > 0 ? { parallel: true, concurrency: Math.min(32, n) } : { parallel: false };
+}
+
+async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, onModuleStart, trust, modules, licensedModules, coverage, diffScope }) {
   if (!Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
   }
@@ -447,6 +496,8 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // anything from this workspace (src/core/hosted-mode.js). Set here and
       // nowhere else, so CLI users are unaffected.
       hosted: true,
+      // Opt-in bounded parallel modules (GATETEST_HOSTED_PARALLEL=<n>); off by default.
+      ...hostedParallelOptions(),
       // GT-F.93: explicit option, else the worker's scope; undefined = trusted.
       ...(trust || scopedTrust() ? { trust: trust || scopedTrust() } : {}),
       // ADR-011: the hosted entitlement, from the scan's tier (no network call).
@@ -472,7 +523,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // threshold un-time-boxed. It was an opt-in flag until every caller
       // rendered the cut; a new caller must render it too.
       ...(deadlineMs ? { budgetMs: Math.max(0, deadlineMs - Date.now()) } : {}),
-      ...(typeof onModuleEnd === 'function' ? { onProgress: progressHook(onModuleEnd) } : {}),
+      ...(typeof onModuleEnd === 'function' || typeof onModuleStart === 'function' ? { onProgress: progressHook(onModuleEnd, onModuleStart) } : {}),
     };
 
     // Save process.exitCode around the run — the CLI engine sets exitCode=1
@@ -481,8 +532,23 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     // the parent. We don't care about exitCode here; the summary already
     // carries gateStatus.
     const previousExitCode = process.exitCode;
+    // ADR-020: the engine's diff mode over the changed files and their one-hop neighbours.
+    let scope = null;
+    let oneHopTooLarge = false;
+    if (diffScope && Array.isArray(diffScope.changed) && diffScope.changed.length > 0) {
+      scope = expandOneHop(workspaceRoot, diffScope.changed);
+      // A one-hop set over the same limit as the change itself is not a narrow scan: run in full, say why.
+      if (scope.scanSet.length > diffScopeLimit(writeStats.filesWritten)) {
+        scope = null;
+        oneHopTooLarge = true;
+      } else {
+        opts.diffOnly = true;
+        opts.changedFiles = scope.scanSet;
+      }
+    }
 
     let summary;
+    let summaryEngine = null;
     try {
       // mutation/chaos never run on the website-only scan flow (Bible
       // commitment — GitHub Action only, since neither module has a real
@@ -495,10 +561,12 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // mutation) to keep the main gate fast; reused here to keep the
       // website's paid scans honest about what actually ran.
       const engine = new GateTest(workspaceRoot, opts).init();
+      summaryEngine = engine;
       summary = requested
         ? await engine.runModules(requested, { suite: null })
         : await engine.runSuite(suite, {
           skipModules: [...new Set([...HOSTED_UNSAFE_MODULES, ...(Array.isArray(skipModules) ? skipModules : [])])],
+          orderModules: orderForHosted,
         });
     } catch (err) {
       process.exitCode = previousExitCode;
@@ -514,6 +582,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     }
 
     const translated = translateSummary(summary);
+    const diffScopeMeta = scope ? diffScopeMetaOf({ scope, base: diffScope.base, summary, engine: summaryEngine, filesInRepo: writeStats.filesWritten }) : null;
     return {
       modules: translated.modules,
       totalIssues: translated.totalIssues,
@@ -532,6 +601,8 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // say why — until 2026-10-15 it was dropped here and only the Action
       // comment ever carried one. Null on a passed run.
       rootCause: hostedRootCause(summary.rootCause, workspaceRoot),
+      // ADR-021 Stage 1: what rule standing did (grace, warned, not checked), for the PR comment.
+      standing: summary.standing || null,
       duration: Date.now() - started,
       engine: 'cli',
       engineMeta: {
@@ -539,6 +610,9 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         filesSkipped: writeStats.filesSkipped,
         workspaceBytes: writeStats.bytesWritten,
         gateStatus: summary.gateStatus,
+        // ADR-020: non-null only for a diff-scoped run; every surface prints its sentence.
+        ...(diffScopeMeta ? { diffScope: diffScopeMeta } : {}),
+        ...(oneHopTooLarge ? { diffScopeFallback: 'one_hop_too_large' } : {}),
         // Non-null only for a run over a tree declared partial: absence checks were reported
         // as not checked, with the count (src/core/tree-coverage.js).
         coverage: summary.coverage || null,
@@ -574,12 +648,58 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
  * `module:end` carries the live TestResult; its toJSON() is the same shape
  * `summary.results` holds, so the streamed envelope and the final one match.
  */
-function progressHook(onModuleEnd) {
+function progressHook(onModuleEnd, onModuleStart) {
   return (event, payload) => {
-    if (event !== 'module:end' || !payload) return;
+    if (!payload) return;
+    if (event === 'module:start' && typeof onModuleStart === 'function') {
+      onModuleStart(String(payload.name || ''));
+      return;
+    }
+    if (event !== 'module:end' || typeof onModuleEnd !== 'function') return;
     const json = typeof payload.toJSON === 'function' ? payload.toJSON() : payload;
     onModuleEnd(translateResult(json));
   };
+}
+
+const SLOWEST_SHOWN = 3;
+
+/**
+ * Per-call record of which module is running and how long each finished one took, so a worker that
+ * is killed or dies can say WHICH module held it (Doctrine 1/6). Names and times only: never
+ * findings, file contents or paths. Local to one runFullEngineOffThread call; nothing is shared
+ * between scans.
+ */
+function makeProgressTracker(now = Date.now) {
+  let inFlight = null;
+  const finished = [];
+  return {
+    start(name) { inFlight = { name: String(name || ''), at: now() }; },
+    end(name) {
+      const at = inFlight && inFlight.name === name ? inFlight.at : now();
+      finished.push({ name: String(name || ''), ms: now() - at });
+      if (inFlight && inFlight.name === name) inFlight = null;
+    },
+    /** @returns {{inFlightModule: {name: string, seconds: number}|null, completedModules: number, slowestModules: {name: string, ms: number}[]}} */
+    snapshot() {
+      return {
+        inFlightModule: inFlight ? { name: inFlight.name, seconds: Math.round((now() - inFlight.at) / 1000) } : null,
+        completedModules: finished.length,
+        slowestModules: [...finished].sort((a, b) => b.ms - a.ms).slice(0, SLOWEST_SHOWN),
+      };
+    },
+  };
+}
+
+/** The short form folded into `err.threadKilled` and logged; '' when no module ever started. */
+function progressSummary(snap) {
+  if (!snap.inFlightModule && snap.completedModules === 0) return '';
+  const parts = [];
+  if (snap.inFlightModule) parts.push(`in flight: ${snap.inFlightModule.name} for ${snap.inFlightModule.seconds} s`);
+  parts.push(`${snap.completedModules} modules finished`);
+  if (snap.slowestModules.length) {
+    parts.push(`slowest: ${snap.slowestModules.map((m) => `${m.name} ${m.ms < 1000 ? `${m.ms} ms` : `${Math.round(m.ms / 1000)} s`}`).join(', ')}`);
+  }
+  return parts.join('; ');
 }
 
 /**
@@ -724,6 +844,18 @@ function runFullEngineOffThread(opts) {
     let ready = false;
     let settled = false;
     let killTimer = null;
+    const progress = makeProgressTracker();
+    // Adds the progress record to a kill/crash error and logs it once, so the journal names the slow module.
+    const annotate = (err) => {
+      const snap = progress.snapshot();
+      Object.assign(err, snap);
+      const text = progressSummary(snap);
+      if (text) {
+        err.threadKilled = `${err.threadKilled}; ${text}`;
+        console.warn(`[engine-thread] ${err.threadKilled}`);
+      }
+      return err;
+    };
     const settle = (fn) => {
       if (settled) return;
       settled = true;
@@ -737,7 +869,7 @@ function runFullEngineOffThread(opts) {
       threadCounts[counter] += 1;
       const err = new Error(`engine worker thread ended before finishing: ${why}`);
       err.threadKilled = why;
-      return err;
+      return annotate(err);
     };
     const lost = (why, oom) => settle(() => {
       if (!ready) { inline(why).then(resolve, reject); return; }
@@ -762,14 +894,16 @@ function runFullEngineOffThread(opts) {
         threadCounts.killedDeadline += 1;
         const err = new Error('engine worker exceeded its deadline: not checked');
         err.threadKilled = `no result ${Math.round(killAfterMs / 1000)} s after the scan started (deadline plus grace)`;
-        reject(err);
+        reject(annotate(err));
       });
     }, killAfterMs);
     killTimer.unref();
     worker.on('message', (msg) => {
       if (!msg || settled) return;
       if (msg.type === 'ready') { ready = true; return; }
+      if (msg.type === 'progress') { progress.start(msg.name); return; }
       if (msg.type === 'module') {
+        if (msg.envelope && typeof msg.envelope.name === 'string') progress.end(msg.envelope.name);
         if (notify) {
           try { notify(msg.envelope); } catch { /* error-ok: a failing progress hook never stops the scan (as in-process) */ }
         }
@@ -789,6 +923,7 @@ function runFullEngineOffThread(opts) {
 
 module.exports = {
   runFullEngine,
+  hostedParallelOptions,
   runFullEngineOffThread,
   resolveEngineThreadScript,
   engineThreadCountsPerProcess,

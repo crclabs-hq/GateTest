@@ -1,4 +1,5 @@
 import { PLATFORM_NAME, PLATFORM_SITE_URL } from "../lib/platform-config";
+import Image from "next/image";
 import Link from "next/link";
 import { PaidOnly, SalesLine } from "./ScanCta";
 import StackBar from "./StackBar";
@@ -18,9 +19,7 @@ export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
         <div className={`${stackBar ? "mt-12 " : ""}grid sm:grid-cols-2 ${distribution.actionPublic ? "lg:grid-cols-5" : "lg:grid-cols-4"} gap-10 mb-12`}>
           <div>
             <div className="flex items-center gap-2 mb-4">
-              <div className="w-6 h-6 rounded bg-brand flex items-center justify-center">
-                <span className="text-white font-semibold text-xs font-[var(--font-mono)]">G</span>
-              </div>
+              <Image src="/icon.svg" alt="" width={24} height={24} unoptimized />
               <span className="font-semibold">
                 Gate<span className="gradient-text">Test</span>
               </span>

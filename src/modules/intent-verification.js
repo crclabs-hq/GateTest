@@ -24,6 +24,7 @@
 const { gitSync } = require('../core/hosted-mode');
 const https = require('https');
 const BaseModule = require('./base-module');
+const { aiCallError, aiNotCheckedReason } = require('../core/ai-call-errors');
 // MODEL resolves through engine-models so GATETEST_CHEAP_MODEL reaches
 // this call site — it was a hardcoded literal, invisible to the override (KI #78).
 const { CHEAP_MODEL } = require('../core/engine-models');
@@ -59,7 +60,8 @@ function callAnthropic(apiKey, messages, systemPrompt) {
       res.on('end', () => {
         try {
           const parsed = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
-          if (parsed.error) return reject(new Error(parsed.error.message));
+          if (parsed.error) return reject(aiCallError(String(parsed.error.type || 'api_error'), res.statusCode));
+          if (parsed.stop_reason === 'refusal') return reject(aiCallError('refusal', res.statusCode));
           resolve(parsed?.content?.[0]?.text || '');
         } catch (e) { reject(e); }
       });
@@ -90,10 +92,8 @@ class IntentVerification extends BaseModule {
   async run(result, config) {
     const apiKey = process.env.ANTHROPIC_API_KEY;
     if (!apiKey) {
-      result.addCheck('intent-verification:no-key', true, {
-        severity: 'info',
-        message: 'Intent verification skipped — set ANTHROPIC_API_KEY to enable',
-      });
+      // No key means the review did not run: not checked, never a pass.
+      this._notChecked(result, 'Intent verification did not run: no ANTHROPIC_API_KEY is set (reason: no key)');
       return;
     }
 
@@ -106,20 +106,14 @@ class IntentVerification extends BaseModule {
     if (!diff) diff = safeGit(['diff', 'HEAD'], projectRoot, hosted);
 
     if (!diff || diff.trim().length < 50) {
-      result.addCheck('intent-verification:no-diff', true, {
-        severity: 'info',
-        message: 'No git diff found — intent verification skipped',
-      });
+      this._notChecked(result, 'Intent verification did not run: no git diff was found to compare with the commit message');
       return;
     }
 
     // Get commit message
     let commitMsg = safeGit(['log', '-n', '1', '--format=%B'], projectRoot, hosted).trim();
     if (!commitMsg || commitMsg.length < 5) {
-      result.addCheck('intent-verification:no-message', true, {
-        severity: 'info',
-        message: 'No commit message found — intent verification skipped',
-      });
+      this._notChecked(result, 'Intent verification did not run: no commit message was found to compare the diff with');
       return;
     }
 
@@ -196,10 +190,9 @@ Rules:
         });
       }
     } catch (err) {
-      result.addCheck('intent-verification:error', true, {
-        severity: 'info',
-        message: `Intent verification failed: ${err.message}`,
-      });
+      // A key typo, an outage, a timeout or a refusal ends the review without a
+      // verdict: not checked, with the error CLASS (never the key or the body).
+      this._notChecked(result, aiNotCheckedReason('Intent verification', err));
     }
   }
 }

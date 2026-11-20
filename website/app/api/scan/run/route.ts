@@ -40,7 +40,7 @@ const { withPaidRun } = require("@/app/lib/server-spend-guard") as {
 };
 // Wire contract reference: Gluecron.com/GATETEST_HOOK.md — each repo keeps its
 // own copy per the HTTP-only coupling rule.
-import { sendGluecronCallback } from "@/app/lib/gluecron-callback";
+import { sendGluecronCallback, validEventId } from "@/app/lib/gluecron-callback";
 import { extractIssuesFromModules } from "@/app/lib/issue-extractor";
 import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
 
@@ -309,6 +309,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     source?: string;
     sha?: string;
     ref?: string;
+    eventId?: string;
   };
   try {
     input = await req.json();
@@ -632,6 +633,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
         sha: sha || "",
         ref,
         scanResult: result,
+        ...(validEventId(input.eventId) ? { eventId: validEventId(input.eventId) as string } : {}),
       });
     } catch (err) { // error-ok — callback failure must not break the synchronous scan response
       console.error("[GateTest] Gluecron callback failed:", err);

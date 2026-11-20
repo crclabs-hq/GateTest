@@ -1,0 +1,129 @@
+/**
+ * The glossy parts the Overview, Health, Triage and Compliance screens share
+ * and the shared kit (_ui/primitives.css) does not yet have: a banner, a
+ * labelled text field, a ruled table, a pill, a card footer and the page
+ * footnote (DESIGN.md section 4 and section 8 "Shared admin parts").
+ *
+ * Tokens only (tokens.css): no colour literal, no hue. Amber appears only
+ * under a finding selector ([data-state="fail"], [data-mark], .found).
+ * Contrast placement (DESIGN.md section 7): every text here is --ink or
+ * --ink-2, the two the table passes on glass; --ink-3 is never set on a plate.
+ *
+ * These belong in primitives.css once the shell owner lifts them; until then
+ * this file is their one definition, imported by the four screens.
+ */
+
+/* ---- banner: a notice that a source was not read (16 px radius) ---------- */
+.gt-a-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 16px;
+  border: 1px solid var(--gt-admin-line-2);
+  border-radius: 16px;
+  background: var(--gt-admin-secondary-fill);
+  box-shadow: var(--gt-admin-secondary-shadow);
+  color: var(--gt-admin-ink-1);
+  font-size: 14px;
+  line-height: 20px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.gt-a-banner > .gt-mk { margin-top: 4px; }
+.gt-a-banner b { font-weight: 600; }
+.gt-a-banner[data-state="fail"] { border-color: var(--gt-admin-found-line); box-shadow: inset 2px 0 0 var(--gt-admin-found), var(--gt-admin-secondary-shadow); }
+
+/* ---- labelled text field ------------------------------------------------ */
+.gt-a-form { display: grid; gap: 14px; padding: 6px 16px 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.gt-a-form > .gt-a-acts { grid-column: 1 / -1; }
+.gt-a-fld { display: grid; gap: 6px; min-width: 0; align-content: start; }
+.gt-a-fld > span { font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-2); }
+.gt-a-fld > input { width: 100%; min-height: 42px; padding: 0 14px; border-style: solid; border-width: 1px; font: 400 14px/20px var(--gt-admin-mono); }
+.gt-a-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+@media (max-width: 900px) {
+  .gt-a-form { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---- ruled table inside a card ------------------------------------------ */
+.gt-a-tw { overflow-x: auto; }
+.gt-a-tbl { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 18px; color: var(--gt-admin-ink-1); }
+.gt-a-tbl caption { text-align: left; }
+.gt-a-tbl thead th {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--gt-admin-line);
+  color: var(--gt-admin-ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+.gt-a-tbl tbody > tr > * { padding: 10px 16px; border-bottom: 1px solid var(--gt-admin-line); vertical-align: top; text-align: left; font-weight: 400; }
+.gt-a-tbl tbody > tr:last-child > * { border-bottom: 0; }
+.gt-a-tbl tbody > tr > th { font-weight: 500; }
+.gt-a-m { font-family: var(--gt-admin-mono); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+.gt-a-tbl td.gt-a-nr { padding: 14px 16px; }
+
+/* A row that says what was not read, with the ring mark first. */
+.gt-a-none { display: flex; align-items: flex-start; gap: 10px; color: var(--gt-admin-ink-1); overflow-wrap: anywhere; }
+.gt-a-none > .gt-mk { margin-top: 3px; }
+
+/* ---- pill: a categorical value (mono 12.5 px) ---------------------------- */
+.gt-a-pills { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.gt-a-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--gt-admin-line-2);
+  border-radius: var(--gt-admin-radius-pill);
+  background: var(--gt-admin-panel);
+  box-shadow: var(--gt-admin-secondary-shadow);
+  color: var(--gt-admin-ink-1);
+  font: 400 12.5px/16px var(--gt-admin-mono);
+}
+/* The one that applies is lit: the same lit pill as the rail's current page. */
+.gt-a-pill[data-on="true"] {
+  background: var(--gt-admin-lit-fill);
+  border-color: var(--gt-admin-lit-line);
+  box-shadow: var(--gt-admin-lit-shadow);
+  color: var(--gt-admin-white);
+  font-weight: 500;
+}
+
+/* ---- card body, footer, page footnote ------------------------------------ */
+.gt-a-b { padding: 0 16px 16px; min-width: 0; }
+.gt-a-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 16px 14px; border-top: 1px solid var(--gt-admin-line); }
+.gt-a-hint { font-size: 12px; line-height: 16px; color: var(--gt-admin-ink-2); }
+.gt-a-note { margin: 4px 0 0; max-width: 90ch; font-size: 13px; line-height: 18px; color: var(--gt-admin-ink-2); }
+.gt-a-stack { display: grid; gap: 16px; align-content: start; min-width: 0; }
+.gt-a-grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); align-items: start; }
+.gt-a-grid > * { min-width: 0; }
+@media (max-width: 900px) {
+  .gt-a-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---- the figure row on one plate, in a card or on its own ---------------- */
+.gt-a-plate .gt-stat-strip { background: none; border: 0; border-radius: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.gt-a-plate .gt-stat { background: none; padding: 14px 18px 16px; box-shadow: 1px 0 0 var(--gt-admin-line); }
+.gt-a-plate .gt-stat-strip > .gt-stat:last-child { box-shadow: none; }
+.gt-a-plate .gt-stat[data-state="cannot-tell"] { background: none; }
+.gt-a-plate .gt-stat[data-state="failed"] { box-shadow: inset 2px 0 0 var(--gt-admin-found), 1px 0 0 var(--gt-admin-line); }
+.gt-a-plate .gt-stat-l { font-size: 13px; }
+.gt-a-plate .gt-stat-v { font-size: clamp(20px, 1.9vw, 26px); line-height: 1.2; letter-spacing: -0.02em; white-space: normal; overflow-wrap: anywhere; }
+.gt-a-plate .gt-stat-v.gt-mono { font-size: clamp(18px, 1.7vw, 24px); }
+.gt-a-plate .gt-stat-v.gt-stat-v-state { font-size: 14px; letter-spacing: 0; }
+.gt-a-plate .gt-stat-d { font-size: 12px; }
+
+/* A figure that is a finding is amber (DESIGN.md section 4 "Figures"). */
+.gt-a-plate [data-finding],
+.gt-ov-ready [data-finding] { color: var(--gt-admin-found-ink); }
+.gt-a-inner { padding: 12px 14px; border: 1px solid var(--gt-admin-line); border-radius: var(--gt-admin-radius-inner); background: var(--gt-admin-panel); min-width: 0; }
+.gt-a-code { margin: 0; padding: 8px 12px; overflow-x: auto; border: 1px solid var(--gt-admin-line-2); border-radius: var(--gt-admin-radius-inner); background: var(--gt-admin-field); box-shadow: var(--gt-admin-field-shadow); color: var(--gt-admin-ink-1); font: 400 12.5px/19px var(--gt-admin-mono); }
+.gt-a-gap { display: grid; gap: 12px; }
+
+/* A large figure takes normal figure spacing, not tabular (DESIGN.md section 3); columns of data stay tabular. */
+.gt-a-plate .gt-stat-v:not(.gt-mono),
+.gt-ov-ready .gt-stat-v:not(.gt-mono) { font-variant-numeric: normal; }
+/* A state word beside its mark never wraps under it. */
+.gt-a-tbl .gt-sev { white-space: nowrap; }

@@ -114,6 +114,7 @@ test('sql-in-code leading trivia: 1 MB of blanks and comments is linear', () => 
 });
 
 // ----------------------------------------------------------- accessibility
+// redos-ok: the OLD pattern is the 'before' side of the equivalence proof; it only ever runs on repo source files and short shapes
 const A11Y_OLD = /^(?:export\s+)?const\s+[\w$]+\s*=\s*`(?:\\[\s\S]|\$\{[^}]*\}|[^`\\])*`\s*;/gm;
 
 test('accessibility code-sample declarations: identical blanking on every corpus file and on shapes', () => {
@@ -155,6 +156,7 @@ test('accessibility code-sample declarations: 1 MB adversarial input is linear',
 });
 
 // -------------------------------------------------------- rule-based-fixer
+// redos-ok: the OLD pattern is the 'before' side of the equivalence proof; it only ever runs on short fixtures
 const FIX_OLD = /^(from\s+datetime\s+import\s+)([^,\n]+(?:,\s*[^,\n]+)*)(\s*)$/m;
 const fixer = (re) => (src) => src.replace(re, (match, prefix, names, suffix) => {
   if (/\btimezone\b/.test(names)) return match;
@@ -203,8 +205,10 @@ test('rule-based-fixer datetime import list: 1 MB adversarial lines are linear',
 });
 
 // ------------------------------------------------------ test-file regexes
+// redos-ok: the OLD pattern is the 'before' side of the equivalence proof; it only ever runs on repo test sources and a short probe
 const SKIP_OLD = /if\s*\(\s*(\/(?:\\.|\[(?:\\.|[^\]])*\]|[^/\\])+\/[a-z]*)\s*\.test\(\s*(?:line|trimmed|raw|l)\s*\)\s*\)\s*continue\s*;/g;
 const SKIP_NEW = /if\s*\(\s*(\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\/[a-z]*)\s*\.test\(\s*(?:line|trimmed|raw|l)\s*\)\s*\)\s*continue\s*;/g;
+// redos-ok: the OLD pattern is the 'before' side of the equivalence proof; it only ever runs on repo test sources and a short probe
 const I18N_OLD = /\b(?:__|_e|esc_html__|esc_html_e|esc_attr__|esc_attr_e)\(\s*'[^']*(?:\\'[^']*)*'\s*,\s*([^)]+?)\)/g;
 const I18N_NEW = /\b(?:__|_e|esc_html__|esc_html_e|esc_attr__|esc_attr_e)\(\s*'(?:[^'\\]|\\[\s\S])*'\s*,\s*([^)]+?)\)/g;
 

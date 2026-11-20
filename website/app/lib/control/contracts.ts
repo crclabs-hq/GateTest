@@ -9,7 +9,6 @@
  * one. Queries are lazy: build them, then hand them to `transaction`.
  */
 
-import crypto from "crypto";
 import { getDb } from "../db";
 
 /** The host an action or event concerns (ADR-008 section 1a). Code of record is Gluecron; GitHub is the distribution surface. */
@@ -83,10 +82,52 @@ export interface ControlEvent {
 
 export type Validated<I> = { ok: true; value: I } | { ok: false; reason: string };
 
+/**
+ * The closed list of effects an action can declare (ADR-015 section 6.1).
+ * Step-up is required exactly when an action declares at least one; a kill
+ * switch (it only stops GateTest's own spending or repository writes) and a
+ * deterministic, reversible action declare none. Adding an effect here is a
+ * policy change: the registry test and the ADR table move with it.
+ */
+export const EFFECTS = [
+  "destroys", "spends", "mints", "reveals-credential", "changes-access", "writes-repo", "changes-gate",
+] as const;
+export type Effect = (typeof EFFECTS)[number];
+
+/** The one rule: a grant is needed exactly when the effects list is not empty. */
+export function stepUpFollows(effects: ReadonlyArray<Effect>): boolean {
+  return effects.length > 0;
+}
+
+/**
+ * `implemented` is the handler's state. A `declared` action is registered with
+ * its role, effects and step-up so every surface can already list it, but its
+ * effect lands in a later package: the executor refuses it with a typed
+ * not_implemented, never a fake success (Doctrine #1).
+ */
+export type ActionStatus = "implemented" | "declared";
+
 export interface ActionSpec<I = unknown, B = unknown> {
   name: string;
+  /**
+   * What the action's effect statements promise about rows (Doctrine #1).
+   * "checked": at least one effect statement is built with expectRows, and the
+   * database rolls the whole batch back (audit row and event included) when it
+   * touches fewer rows than promised. "not-applicable": no statement can
+   * legitimately be a no-op (a plain insert). Required on every implemented
+   * action: registryProblems flags the omission, so a guarded UPDATE that
+   * silently matches nothing cannot be written by forgetting.
+   */
+  rowExpectation?: RowExpectation;
   role: Role;
+  /** Must equal stepUpFollows(effects); the registry test fails a disagreement. */
   stepUp: boolean;
+  /** What the action does to the world, from the closed EFFECTS list. Required: an empty list is a claim of "none". */
+  effects: ReadonlyArray<Effect>;
+  /** Omitted means implemented. */
+  status?: ActionStatus;
+  /** What will change, in words and numbers, shown before the click is accepted. Required on every action. */
+  blastRadius(input: I, before: B): string;
   /** The host this action concerns, or omitted when host-neutral. No action pushes code to GitHub. */
   host?: Host;
   validate(input: unknown): Validated<I>;
@@ -97,8 +138,49 @@ export interface ActionSpec<I = unknown, B = unknown> {
   describe(input: I, before: B): string;
 }
 
-export function sha256Hex(s: string): string {
-  return crypto.createHash("sha256").update(s).digest("hex");
+// The one definition lives in a plain file the deploy script can load (ADR-015 section 8.4).
+export { sha256Hex } from "./hash";
+
+export type RowExpectation = "checked" | "not-applicable";
+
+/** The marker the database raises when an expectation is not met; the executor maps it to nothing_changed. */
+export const ROWS_NOT_MET = "control_expected_rows_not_met";
+
+const EXPECTING = new WeakSet<object>();
+
+/** True when this effect statement was built by expectRows. */
+export function isRowExpecting(q: unknown): boolean {
+  return typeof q === "object" && q !== null && EXPECTING.has(q);
+}
+
+export type RowCount = { atLeast: number } | { exactly: number };
+
+/**
+ * A tagged template for an effect statement that must change rows. It wraps the
+ * UPDATE / INSERT / DELETE in a data-modifying CTE and follows it with a check
+ * that fails the statement (an invalid cast, so the batch aborts) when the row
+ * count is wrong. The check runs inside the same transaction as the effect, the
+ * audit row and the event: no second round trip, no race window. The driver
+ * reports rows only as arrays (no rowCount), so the check has to be SQL, not
+ * JavaScript after the commit. Usage: expectRows(sql)`UPDATE ... WHERE ...`.
+ * The cast's input is a subquery, never a constant, so the planner cannot fold
+ * it and raise at plan time when the count is right.
+ */
+export function expectRows(sql: Sql, want: RowCount = { atLeast: 1 }) {
+  return (strings: TemplateStringsArray, ...values: unknown[]): Query => {
+    const text = strings.reduce((t, s, i) => t + (i ? `$${i}` : "") + s, "").trim().replace(/;+$/, "");
+    if (/\breturning\b/i.test(text)) throw new Error("expectRows: the statement must not have its own RETURNING clause");
+    const n = "exactly" in want ? want.exactly : want.atLeast;
+    if (!Number.isInteger(n) || n < 0) throw new Error("expectRows: the row count must be a non-negative integer");
+    const op = "exactly" in want ? "=" : ">=";
+    const count = "(SELECT count(*) FROM control_expect)";
+    const q = sql.query(
+      `WITH control_expect AS (${text} RETURNING 1) SELECT CASE WHEN ${count} ${op} ${n} THEN 1 ELSE ('${ROWS_NOT_MET}:' || ${count}::text)::int END AS ok`,
+      values,
+    );
+    EXPECTING.add(q as object);
+    return q;
+  };
 }
 
 /** JSON with sorted keys: the same value always serialises to the same bytes (hashes depend on it). */
@@ -125,4 +207,40 @@ export function logFailure(code: string, err: unknown): string {
 
 export function errMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+export function defineAction<I, B>(spec: ActionSpec<I, B>): ActionSpec<unknown, unknown> {
+  return spec as unknown as ActionSpec<unknown, unknown>;
+}
+
+export interface Declaration {
+  name: string;
+  role: Role;
+  stepUp: boolean;
+  effects: ReadonlyArray<Effect>;
+  /** The blast radius sentence the real handler will compute; the package that implements the action replaces this entry. */
+  blast: string;
+}
+
+/**
+ * An action whose ruling is registered now and whose handler lands in a later
+ * package. It lists and renders its role, effects and step-up requirement
+ * today; running it answers a typed not_implemented (the executor checks
+ * `status` before it consumes a grant). It can never report success.
+ */
+export function declareAction(d: Declaration): ActionSpec<unknown, unknown> {
+  return defineAction<unknown, unknown>({
+    name: d.name,
+    role: d.role,
+    stepUp: d.stepUp,
+    effects: d.effects,
+    status: "declared",
+    blastRadius: () => d.blast,
+    validate: (input) => (isRecord(input) ? { ok: true, value: input } : { ok: false, reason: "input must be an object" }),
+    load: async () => notChecked(`${d.name} is declared but its handler has not landed`),
+    apply() {
+      throw new Error(`${d.name} is declared; its handler has not landed`);
+    },
+    describe: () => d.name,
+  });
 }

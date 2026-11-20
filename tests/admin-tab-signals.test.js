@@ -21,6 +21,7 @@ const path = require('path');
 const read = (p) => fs.readFileSync(path.join(__dirname, '..', 'website', 'app', p), 'utf8');
 
 const uiSrc = read('admin/ui.tsx');
+const tabsSrc = read('admin/overview/GlassTabs.tsx');
 const panelSrc = read('admin/AdminPanel.tsx');
 const platformsTabSrc = read('admin/tabs/PlatformsTab.tsx');
 const siblingsRouteSrc = read('api/admin/platform-siblings/route.ts');
@@ -32,15 +33,33 @@ describe('admin tabs — TabDef carries live problem state', () => {
     assert.match(uiSrc, /statusLabel\?:\s*string/);
   });
 
-  it('AdminTabs actually renders the badge for a tab with status', () => {
-    assert.match(uiSrc, /\{t\.status\s*&&\s*<TabStatusBadge/);
+  it('GlassTabs actually renders the badge for a tab with status', () => {
+    assert.match(tabsSrc, /<Badge tab=\{t\}/);
+    assert.match(tabsSrc, /if \(!tab\.status\) return null/);
+  });
+
+  it('the tab strip is a real tablist: arrows, Home, End, aria-controls, a labelled tabpanel', () => {
+    assert.match(tabsSrc, /role="tablist"/);
+    assert.match(tabsSrc, /role="tab"/);
+    for (const key of ['ArrowRight', 'ArrowLeft', 'Home', 'End']) assert.match(tabsSrc, new RegExp(`"${key}"`));
+    // aria-controls only on the SELECTED tab: only the selected panel is rendered (each tab fetches when it
+    // opens), and aria-controls must name an element that exists. Rendering every panel hidden would make
+    // every tab fetch at load.
+    assert.match(tabsSrc, /aria-controls=\{selected \? panelDomId\(t\.id\) : undefined\}/);
+    assert.doesNotMatch(tabsSrc, /aria-controls=\{panelDomId/);
+    assert.match(panelSrc, /<GlassTabPanel id=\{activeTab\}>/);
+    assert.match(tabsSrc, /data-more-left/);
+    assert.match(tabsSrc, /scrollIntoView/);
+    assert.match(tabsSrc, /role="tabpanel"/);
+    assert.match(tabsSrc, /aria-labelledby=\{tabDomId\(id\)\}/);
+    assert.match(tabsSrc, /tabIndex=\{selected \? 0 : -1\}/);
   });
 
   it('the badge is not colour-only — it carries a text alternative', () => {
     // WCAG 1.4.1: a red dot alone tells a colour-blind or screen-reader
     // operator nothing.
-    assert.match(uiSrc, /sr-only/, 'badge must expose screen-reader text');
-    assert.match(uiSrc, /title=\{label/, 'badge must expose a hover tooltip');
+    assert.match(tabsSrc, /gt-sr-only/, 'badge must expose screen-reader text');
+    assert.match(tabsSrc, /title=\{tab\.statusLabel/, 'badge must expose a hover tooltip');
   });
 });
 
@@ -56,10 +75,10 @@ describe('admin tabs — signals are wired to real endpoints', () => {
     assert.match(panelSrc, /status: "warn"/);
   });
 
-  it('the decorated list — not the static one — is passed to AdminTabs', () => {
-    assert.match(panelSrc, /<AdminTabs tabs=\{tabs\}/);
+  it('the decorated list — not the static one — is passed to GlassTabs', () => {
+    assert.match(panelSrc, /<GlassTabs tabs=\{tabs\}/);
     assert.ok(
-      !/<AdminTabs tabs=\{ADMIN_TABS\}/.test(panelSrc),
+      !/<GlassTabs tabs=\{ADMIN_TABS\}/.test(panelSrc),
       'passing ADMIN_TABS directly would render every badge dead',
     );
   });
@@ -104,6 +123,27 @@ describe('admin — the sibling health widget is no longer dead code', () => {
       !/["'`]https?:\/\/[^"'`\s]*vapron\.ai/.test(siblingsRouteSrc),
       'the sibling route must not hardcode a Vapron URL — import the registry',
     );
+  });
+});
+
+describe('admin — the tab strip leaves a keyboard-chosen tab clear of the edge fade', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'admin', 'overview', 'overview.css'), 'utf8');
+  const block = (sel) => {
+    const at = css.indexOf('\n' + sel + ' {');
+    return at < 0 ? '' : css.slice(at, css.indexOf('}', at));
+  };
+
+  it('scroll-padding-inline covers the fade width plus the 2px outline and 2px offset (the fade width is read, not assumed)', () => {
+    const fadeAt = css.indexOf('.gt-tabs-wrap::after {');
+    const fade = Number((css.slice(fadeAt, css.indexOf('}', fadeAt)).match(/width:\s*(\d+)px/) || [])[1]);
+    assert.ok(fade > 0, 'the fade width must be readable from the CSS');
+    const pad = Number((block('.gt-tabs').match(/scroll-padding-inline:\s*(\d+)px/) || [])[1]);
+    assert.ok(pad >= fade + 4, `scroll-padding-inline (${pad}px) must be at least the fade (${fade}px) + outline and offset (4px)`);
+  });
+
+  it('the strip has vertical room for the outline (padding at least 4px)', () => {
+    const padding = Number((block('.gt-tabs').match(/\n\s*padding:\s*(\d+)px/) || [])[1]);
+    assert.ok(padding >= 4, 'overflow-x:auto clips vertically too: padding must hold the 4px outline reach');
   });
 });
 
