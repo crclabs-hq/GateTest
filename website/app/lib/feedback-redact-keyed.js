@@ -81,7 +81,7 @@ const ROOTED_PATH_RE = /^(?:process\.env|req\.body|req\.query|req\.params|reques
 const LITERAL_VALUES = new Set(['true', 'false', 'none', 'null', 'nil', 'undefined', 'nan', 'include', 'omit', 'same-origin', 'string', 'number', 'boolean', 'any', 'unknown', 'object', 'void', 'never', 'str', 'int', 'bool', 'float', 'bytes']);
 // A value that stands for a value: dots, an ellipsis, <token>, a run of three or more x, ***, REDACTED.
 const PLACEHOLDER_RE = /^(?:\$\{[A-Za-z_]\w*\}|\$[A-Z_][A-Z0-9_]*|[{[(]|\.{2,}|…+|<(?:redacted|token|secret|password|key|value|string|api[_-]?key)>|[xX]{3,}|\*+|REDACTED|redacted|\[redacted(?:-card|-email)?\])$/;
-// `$TOKEN` and `${api_token}` name a variable; `${Qx7Kp9vW2m}` and `${sunshine}` are values in a placeholder's clothes.
+// `$TOKEN` and `${api_token}` name a variable; `${Qx7Kp9vW2m}` and `${sunshine}` are values dressed as a stand-in.
 function isPlaceholder(v) {
   const bare = v.replace(/^(?:Bearer|Basic|Token)\s+/i, '').replace(/^["'`]+|["'`,;)]+$/g, '');
   if (!PLACEHOLDER_RE.test(bare)) return false;
