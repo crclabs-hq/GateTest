@@ -56,4 +56,21 @@ describe('nPlusOne — unbounded or unknown iterables still block', () => {
   it('fires: unknown identifier in src', async () => {
     assert.deepStrictEqual(await sev(wrap('for (const u of users)')), ['error']);
   });
+  it('fires: nested loop, bounded inner under an unbounded outer', async () => {
+    assert.deepStrictEqual(await sev('export async function f(users) {\n  for (const u of users) {\n    for (const k of [1, 2, 3]) {\n      await db.query(`SELECT a FROM t WHERE id = $1`, [k]);\n    }\n  }\n}\n'), ['error']);
+  });
+  it('warns: nested loop, every iterable bounded', async () => {
+    assert.deepStrictEqual(await sev('export async function f() {\n  for (const u of [1, 2]) {\n    for (const k of [1, 2, 3]) {\n      await db.query(`SELECT a FROM t WHERE id = $1`, [k]);\n    }\n  }\n}\n'), ['warning']);
+  });
+  it('fires: pagination while(true) around a sliced page', async () => {
+    assert.deepStrictEqual(await sev('export async function f() {\n  while (true) {\n    const rows = await db.select().from(t).limit(100).offset(0);\n    for (const r of rows.slice(0, 100)) {\n      await db.query(`SELECT a FROM t WHERE id = $1`, [r.id]);\n    }\n  }\n}\n'), ['error', 'error']);
+  });
+  it('fires: object spread in Object.entries / Object.keys', async () => {
+    assert.deepStrictEqual(await sev(wrap('for (const [k] of Object.entries({ a: 1, ...all }))')), ['error']);
+    assert.deepStrictEqual(await sev(wrap('for (const k of Object.keys({ ...inp }))')), ['error']);
+  });
+  it('fires: limit not on the final expression', async () => {
+    assert.deepStrictEqual(await sev(wrap('for (const r of await db.select().from(t).limit(10).union(all))')), ['error']);
+    assert.deepStrictEqual(await sev(wrap('for (const r of await db.select().from(t).limit(10).then(rowsOf))')), ['error']);
+  });
 });

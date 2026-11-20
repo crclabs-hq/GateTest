@@ -192,14 +192,24 @@ function loopIterable(masked, loop) {
 }
 function iterableEvidence(masked, loop, rel) {
   const it = loopIterable(masked, loop);
+  // A loop with no iterable (while, for(;;), do) has no evidence of a bound.
   if (it == null) return 'unknown';
   if (REQUEST_SCALED_RE.test(it)) return 'unknown';
-  const lim = /\.(?:limit|take)\s*\(\s*(\d+)\s*\)|\.slice\s*\(\s*0\s*,\s*(\d+)\s*\)/.exec(it);
+  // A spread pulls in a collection of unknown size, array or object alike.
+  if (/\.\.\./.test(it)) return 'unknown';
+  // The limit must be on the FINAL expression, not somewhere in the chain.
+  const lim = /\.(?:limit|take)\s*\(\s*(\d+)\s*\)[\s)]*$|\.slice\s*\(\s*0\s*,\s*(\d+)\s*\)[\s)]*$/.exec(it);
   if (lim && Number(lim[1] || lim[2]) <= BOUND_MAX) return 'bounded';
-  if (/^\s*\(?\s*\[(?![^\]]*\.\.\.)/.test(it) && /\]\s*\)?\s*$/.test(it)) return 'bounded';
-  if (/\bObject\.(?:keys|values|entries)\s*\(\s*\{/.test(it)) return 'bounded';
+  if (/^\s*\(?\s*\[/.test(it) && /\]\s*\)?\s*$/.test(it)) return 'bounded';
+  if (/^\s*Object\.(?:keys|values|entries)\s*\(\s*\{[^]*\}\s*\)\s*$/.test(it)) return 'bounded';
   if (/^scripts\//.test(rel.replace(/\\/g, '/'))) return 'bounded';
   return 'unknown';
+}
+// Bounded only if EVERY enclosing loop is: one unknown or unbounded ancestor
+// (a pagination `while`, a loop over all users) keeps the verdict blocking.
+function allLoopsBounded(ranges, lineIdx, masked, rel) {
+  const loops = ranges.filter((r) => !r.barrier && r.start < lineIdx && lineIdx <= r.end);
+  return loops.length > 0 && loops.every((r) => iterableEvidence(masked, r, rel) === 'bounded');
 }
 
 class NPlusOneModule extends BaseModule {
@@ -334,7 +344,7 @@ class NPlusOneModule extends BaseModule {
       // prisma's 25 were `db.public.X.create(…)` in test setup. SCOPE
       // changes the severity, never the report — the finding still prints.
       const isHarness = this._isTestPath(rel) || HARNESS_DIR_RE.test(rel.replace(/\\/g, '/'));
-      const boundedSet = iterableEvidence(masked, loop, rel) === 'bounded';
+      const boundedSet = allLoopsBounded(loopRanges, i, masked, rel);
       const severity = isHarness || opaque || constantList || boundedSet ? 'warning' : 'error';
       const why = opaque
         ? `executes a pre-built statement per iteration (loop opens at line ${loop.headerStart + 1}) — a statement list being replayed is not an N+1, a per-row lookup is; the line cannot tell which, so verify`
