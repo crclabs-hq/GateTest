@@ -110,6 +110,7 @@ const intOrNull = (n) => (typeof n === "number" && Number.isFinite(n) ? n : null
  *  - scope 'diff': the engine ran in diff mode (engineMeta.diffScope); the diff fields are unchanged.
  *  - scope 'full': a whole-repo read. `fallbackReason` is present when the row was eligible for a
  *    diff scope and ran in full (engineMeta.diffScopeFallback).
+ *  - changedAllRead (scope 'full' only, when the scan knows it): every changed file was read.
  *  - attribution 'base': findings are judged against the base commit (result.changedFiles is a
  *    number); 'base_unreadable': a base was given but could not be read, so the whole repo is
  *    enforced (changedFiles null); 'none': no base was given.
@@ -144,6 +145,10 @@ function coverageOf(result) {
     ...(typeof reason === "string" && reason ? { fallbackReason: reason } : {}),
     filesChecked: checked,
     filesNotChecked: checked !== null && inRepo !== null ? Math.max(0, inRepo - checked) : null,
+    // A capped read says whether every file this change touched was read (scan-executor.ts
+    // `changedAllRead`). Merjax passes a capped full/base read only with `true`; null (the changed
+    // set could not be established) is omitted, which the host reads as not confirmed.
+    ...(typeof result.changedAllRead === "boolean" ? { changedAllRead: result.changedAllRead } : {}),
   };
 }
 

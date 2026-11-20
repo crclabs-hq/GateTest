@@ -48,6 +48,18 @@ describe('coverage scope and attribution (control pairs)', () => {
   });
 });
 
+describe('changedAllRead on a capped full read (Merjax #9330 passes a capped full/base read only with true)', () => {
+  const capped = (extra) => build({ status: 'complete', totalIssues: 0, modules: [{}], duration: 5, baseRef: 'b'.repeat(40), changedFiles: 3, filesAnalysed: 4000, filesInRepo: 8274, ...extra }).coverage;
+  it('true and false are carried as given', () => {
+    assert.strictEqual(capped({ changedAllRead: true }).changedAllRead, true);
+    assert.strictEqual(capped({ changedAllRead: false }).changedAllRead, false);
+  });
+  it('control: unknown (null or absent) is omitted, never sent as true', () => {
+    assert.ok(!('changedAllRead' in capped({ changedAllRead: null })));
+    assert.ok(!('changedAllRead' in capped({})));
+  });
+});
+
 describe('status for a partial read', () => {
   const partial = example('partial-to-error').scanResult;
   it('a final deadline-partial read is error, never pending', () => {

@@ -3,7 +3,7 @@
   "field": "coverage",
   "additive": true,
   "supersedes": "the diff-only `coverage` of ADR-020 (scope 'diff' is unchanged)",
-  "about": "Added to the Merjax verdict callback payload on EVERY callback that carries a finished scan result (omitted for an error result with nothing to cover). scope: 'diff' = the engine ran in diff mode; 'full' = a whole-repo read. attribution: 'base' = findings were judged against the base commit (blocking is enforced on lines this change touched); 'base_unreadable' = a base was given but could not be read, so the whole repo is enforced; 'none' = no base was given. base: the base sha, or null. fallbackReason: present only when the row was eligible for a diff scope and ran in full (file cap, one_hop_too_large, deletes/renames, no base commit, ...). filesChecked / filesNotChecked: numbers, or null when the scan result did not carry them. repoWideChecks: scope 'diff' only. pullRequestNumber is owned by docs/contracts/verdict-pr-number-and-scope.v1.json (a positive integer, or null for a push); it is listed in the examples only to show the two fields side by side. status: 'pending' is sent only for the interim callback while the worker's single re-read of deadline-unread files is queued; a final could-not-judge read (some or all files unread) is status 'error', with readPartial.",
+  "about": "Added to the Merjax verdict callback payload on EVERY callback that carries a finished scan result (omitted for an error result with nothing to cover). scope: 'diff' = the engine ran in diff mode; 'full' = a whole-repo read. attribution: 'base' = findings were judged against the base commit (blocking is enforced on lines this change touched); 'base_unreadable' = a base was given but could not be read, so the whole repo is enforced; 'none' = no base was given. base: the base sha, or null. fallbackReason: present only when the row was eligible for a diff scope and ran in full (file cap, one_hop_too_large, deletes/renames, no base commit, ...). filesChecked / filesNotChecked: numbers, or null when the scan result did not carry them. repoWideChecks: scope 'diff' only. pullRequestNumber is owned by docs/contracts/verdict-pr-number-and-scope.v1.json (a positive integer, or null for a push); it is listed in the examples only to show the two fields side by side. status: 'pending' is sent only for the interim callback while the worker's single re-read of deadline-unread files is queued; a final could-not-judge read (some or all files unread) is status 'error', with readPartial. changedAllRead: scope 'full' only, a boolean present when the scan established whether every file this change touched was read (true) or not (false); absent when that is unknown. A host passes a capped full/base read (filesNotChecked > 0) only with changedAllRead true.",
   "examples": [
     {
       "name": "diff",
@@ -30,6 +30,18 @@
         "status": "passed",
         "pullRequestNumber": null,
         "coverage": { "scope": "full", "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "attribution": "base", "fallbackReason": "one_hop_too_large", "filesChecked": 200, "filesNotChecked": 0 }
+      }
+    },
+    {
+      "name": "full+base capped, every changed file read",
+      "scanResult": {
+        "status": "complete", "totalIssues": 0, "modules": [{}], "duration": 5,
+        "baseRef": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "changedFiles": 3, "filesAnalysed": 4000, "filesInRepo": 8274, "changedAllRead": true
+      },
+      "expect": {
+        "status": "passed",
+        "pullRequestNumber": null,
+        "coverage": { "scope": "full", "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "attribution": "base", "filesChecked": 4000, "filesNotChecked": 4274, "changedAllRead": true }
       }
     },
     {
