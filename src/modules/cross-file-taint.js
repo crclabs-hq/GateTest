@@ -95,6 +95,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { taintReachesSqlText, blankSanitised, blankSanitiserCalls, sanitisedKind, sqlStateBefore, slotAllows } = require('../core/sql-sanitizers');
 const { PATH_SINKS, blankDigests, digestApi, digestOnlyFunctions } = require('../core/digest-sanitisers');
+const { analyseEscapers, functionKinds, blankCalls, sinkContext, URL_ATTR_RE } = require('../core/escape-sanitisers');
 const { bindingScopes, lineOffsets } = require('../core/binding-scopes');
 // Only a `const` can be path-safe: any other binding can be written again.
 const CONST_DECL_RE = /^\s*(?:export\s+)?const\s+[\w$]+\s*=/;
@@ -385,6 +386,8 @@ class CrossFileTaintModule extends BaseModule {
     const spent = () => traceBy !== null && Date.now() >= traceBy;
 
     const files = this._collectFiles(projectRoot);
+    this._runFiles = new Set(files);
+    this._escapeMemo = new Map();
     if (files.length === 0) {
       result.addCheck('cross-file-taint:no-files', true, {
         severity: 'info',
@@ -424,7 +427,9 @@ class CrossFileTaintModule extends BaseModule {
 
       for (const hit of data.sinkHits) {
         if (SUPPRESS_TAINT_OK_RE.test(hit.rawLine)) continue;
-        if (this._hasSanitiser(hit.rawLine, hit.contextLines, hit.sink)) continue;
+        const esc = this._domEscapeVerdict(hit, data.localTaintedVars, abs, fileData);
+        if (esc.cleared) continue;
+        if (this._hasSanitiser(hit.rawLine, hit.contextLines, hit.sink, esc.ignoreEscapeName)) continue;
 
         // Find which tainted var triggered this sink hit
         const triggerVar = Array.from(data.localTaintedVars).find(
@@ -476,7 +481,8 @@ class CrossFileTaintModule extends BaseModule {
           // Does the sink line reference any of our tainted imports?
           for (const binding of taintedImports) {
             if (this._lineReferencesVar(hit.rawLine, binding)) {
-              if (!this._hasSanitiser(hit.rawLine, hit.contextLines, hit.sink)) {
+              const esc = this._domEscapeVerdict(hit, [binding], abs, fileData);
+              if (!esc.cleared && !this._hasSanitiser(hit.rawLine, hit.contextLines, hit.sink, esc.ignoreEscapeName)) {
                 const importeeRel = repoRelative(projectRoot, importee);
                 let severity = isTest ? 'warning' : 'error';
                 if (hit.sink === 'sql-query' && data.hasParameterisedOrm) {
@@ -1246,7 +1252,54 @@ class CrossFileTaintModule extends BaseModule {
     return false;
   }
 
-  _hasSanitiser(rawLine, contextLines, sinkName) {
+  // Escapers by BODY (src/core/escape-sanitisers.js), resolved through this
+  // run's import graph (`_resolve` + each file's `lines`). Memoised per file.
+  _escapeInfo(abs, fileData) {
+    this._escapeMemo = this._escapeMemo || new Map();
+    if (!this._escapeMemo.has(abs)) {
+      const d = fileData.get(abs);
+      this._escapeMemo.set(abs, analyseEscapers(d ? d.lines.join('\n') : ''));
+    }
+    return this._escapeMemo.get(abs);
+  }
+
+  // { inRepo, kinds }: the contexts the callable `name`, as seen from file
+  // `abs`, escapes for. inRepo is false for a package import or an unknown name.
+  _escapeKinds(abs, name, fileData, seen = new Set()) {
+    const none = { inRepo: false, kinds: new Set() };
+    const key = `${abs}\u0000${name}`;
+    if (seen.has(key) || seen.size > 12) return { inRepo: true, kinds: new Set() };
+    seen.add(key);
+    const info = this._escapeInfo(abs, fileData);
+    const local = info.defs.get(name);
+    if (local) return { inRepo: true, kinds: functionKinds(local, (n) => this._escapeKinds(abs, n, fileData, seen).kinds) };
+    const imp = info.imports.get(name);
+    if (!imp) return info.sk.includes(name) && new RegExp(String.raw`(?:const|let|var|function)\s+${name.replace(/\$/g, '\\$')}\b`).test(info.sk) ? { inRepo: true, kinds: new Set() } : none;
+    if (!imp.spec.startsWith('.') || !this._runFiles) return none;
+    const target = this._resolve(imp.spec, path.dirname(abs), this._runFiles);
+    if (!target) return none;
+    const exported = this._escapeInfo(target, fileData).exports.get(imp.name);
+    return exported ? this._escapeKinds(target, exported, fileData, seen) : { inRepo: true, kinds: new Set() };
+  }
+
+  // A DOM-inject hit is cleared when every reference to a tainted value on the
+  // sink line sits inside a call to a function that escapes for the sink's
+  // context. ignoreEscapeName: every `escape…(` call near the sink resolves
+  // inside the repo, so the name alone must not suppress (the body decides).
+  _domEscapeVerdict(hit, vars, abs, fileData) {
+    const verdict = { cleared: false, ignoreEscapeName: false };
+    if (hit.sink !== 'dom-inject') return verdict;
+    const kindsOf = (n) => this._escapeKinds(abs, n, fileData).kinds;
+    const named = [...String(hit.contextLines || '').matchAll(/(?<![\w$.])(escape[\w$]*)\s*\(/g)].map((m) => m[1]);
+    verdict.ignoreEscapeName = named.length > 0 && named.every((n) => this._escapeKinds(abs, n, fileData).inRepo);
+    const kind = sinkContext(hit.contextLines, hit.rawLine);
+    const blanked = blankCalls(hit.rawLine, (name, before) => kindsOf(name).has(kind) && !(kind === 'html' && URL_ATTR_RE.test(before)));
+    const list = Array.from(vars);
+    verdict.cleared = blanked !== hit.rawLine && list.length > 0 && !list.some((v) => this._lineReferencesVar(blanked, v));
+    return verdict;
+  }
+
+  _hasSanitiser(rawLine, contextLines, sinkName, ignoreEscapeName = false) {
     // Strip comments BEFORE matching — a `// uses sql\`...\` here` doc
     // comment shouldn't falsely suppress a real injection finding.
     // At a SQL sink the table's sanitising calls were already judged
@@ -1258,7 +1311,8 @@ class CrossFileTaintModule extends BaseModule {
       .split(/\r?\n/)
       .map((l) => this._stripComments(clean(l)))
       .join('\n');
-    const combined = ctxStripped + '\n' + stripped;
+    let combined = ctxStripped + '\n' + stripped;
+    if (ignoreEscapeName) combined = combined.replace(/(?<![\w$.])escape[\w$]*\s*\(/g, '0(');
     return SANITISE_RES.some((re) => re.test(combined));
   }
 
