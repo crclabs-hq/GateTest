@@ -163,6 +163,45 @@ function isSetBasedStatement(lines, i) {
   return /\binArray\s*\(|=\s*ANY\s*\(|\bwhereIn\s*\(|\bIN\s*\(|\.values\s*\(\s*[\w$.]+(?:\.slice\([^)]*\))?\s*\)/i.test(text);
 }
 
+// What the loop's OWN iterable expression says about how many times it runs.
+// 'bounded' only on evidence in that expression: a literal array, a literal
+// object's keys, or a literal `.limit(N)` / `.slice(0, N)` / `.take(N)` with
+// N <= 100. 'unknown' keeps today's blocking verdict. Request-scaled sources
+// (`req.body`, `params`, `query`) are never bounded by where the file lives.
+const BOUND_MAX = 100;
+const REQUEST_SCALED_RE = /\b(?:req|request|ctx|c)\s*\.\s*(?:body|params|query|json|req)\b|\b(?:body|params|searchParams)\b/;
+function loopIterable(masked, loop) {
+  const header = masked.slice(loop.headerStart, loop.start + 1).join('\n');
+  const forOf = /\bfor\s*(?:await\s*)?\(\s*(?:const|let|var)\s+[^;]*?\s+(?:of|in)\s+/.exec(header);
+  if (forOf) {
+    let depth = 1;
+    let at = forOf.index + forOf[0].length;
+    const from = at;
+    for (; at < header.length && depth > 0; at += 1) {
+      if (header[at] === '(') depth += 1;
+      else if (header[at] === ')') depth -= 1;
+    }
+    return header.slice(from, at - 1);
+  }
+  const cb = /\.(?:map|forEach|filter|reduce|some|every|flatMap)\s*\(/.exec(header);
+  if (!cb) return null;
+  const before = header.slice(0, cb.index);
+  if (before.trim()) return before;
+  const prior = masked.slice(Math.max(0, loop.headerStart - 4), loop.headerStart).join('\n');
+  return prior.slice(prior.lastIndexOf(';') + 1);
+}
+function iterableEvidence(masked, loop, rel) {
+  const it = loopIterable(masked, loop);
+  if (it == null) return 'unknown';
+  if (REQUEST_SCALED_RE.test(it)) return 'unknown';
+  const lim = /\.(?:limit|take)\s*\(\s*(\d+)\s*\)|\.slice\s*\(\s*0\s*,\s*(\d+)\s*\)/.exec(it);
+  if (lim && Number(lim[1] || lim[2]) <= BOUND_MAX) return 'bounded';
+  if (/^\s*\(?\s*\[(?![^\]]*\.\.\.)/.test(it) && /\]\s*\)?\s*$/.test(it)) return 'bounded';
+  if (/\bObject\.(?:keys|values|entries)\s*\(\s*\{/.test(it)) return 'bounded';
+  if (/^scripts\//.test(rel.replace(/\\/g, '/'))) return 'bounded';
+  return 'unknown';
+}
+
 class NPlusOneModule extends BaseModule {
   constructor() {
     super(
@@ -295,7 +334,8 @@ class NPlusOneModule extends BaseModule {
       // prisma's 25 were `db.public.X.create(…)` in test setup. SCOPE
       // changes the severity, never the report — the finding still prints.
       const isHarness = this._isTestPath(rel) || HARNESS_DIR_RE.test(rel.replace(/\\/g, '/'));
-      const severity = isHarness || opaque || constantList ? 'warning' : 'error';
+      const boundedSet = iterableEvidence(masked, loop, rel) === 'bounded';
+      const severity = isHarness || opaque || constantList || boundedSet ? 'warning' : 'error';
       const why = opaque
         ? `executes a pre-built statement per iteration (loop opens at line ${loop.headerStart + 1}) — a statement list being replayed is not an N+1, a per-row lookup is; the line cannot tell which, so verify`
         : `database query inside a loop body (loop opens at line ${loop.headerStart + 1}) — every iteration hits the database, producing an N+1 pattern that is fast in staging and slow in prod`;
@@ -308,7 +348,8 @@ class NPlusOneModule extends BaseModule {
         ...(isHarness ? { harness: true } : {}),
         ...(opaque ? { opaque: true } : {}),
         ...(constantList ? { constantList: true } : {}),
-        message: `${rel}:${i + 1} ${why}${isHarness ? ' (test/benchmark harness — warning, not a verdict)' : ''}${constantList ? ' (the loop is over a constant list fixed in source, so the count does not grow with data — warning)' : ''}`,
+        ...(boundedSet ? { boundedSet: true } : {}),
+        message: `${rel}:${i + 1} ${why}${isHarness ? ' (test/benchmark harness — warning, not a verdict)' : ''}${constantList ? ' (the loop is over a constant list fixed in source, so the count does not grow with data — warning)' : ''}${boundedSet ? ' (the loop iterable is bounded in source: a literal collection, a literal limit of at most 100, or an offline script — warning)' : ''}`,
         suggestion: 'Batch: collect the IDs first and issue one query (e.g. `prisma.user.findMany({ where: { id: { in: ids } } })`), or wrap with `await Promise.all(list.map(async (x) => ...))` to run queries in parallel. For write-heavy loops, use a bulk insert / `createMany`.',
       });
     }
