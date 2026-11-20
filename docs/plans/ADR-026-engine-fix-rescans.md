@@ -17,7 +17,7 @@ Agreed terms (binding):
 3. **Bound.** At most one engine rescan per head per engine version. At most 2 starting per 5 minutes across the platform. Newest-pushed first.
 4. **Budget.** Its own. It never counts against the customer's per-person or per-repo re-request caps.
 5. **Callback.** The verdict callback body gains `source: "engine_fix"`, `engine_version` (our deployed sha) and `supersedes_event_id` (the event whose verdict it replaces). Merjax ignores unknown fields today, so GateTest ships first. Merjax stores them and shows "rescanned after a GateTest engine fix (<sha>)".
-6. **Discovery.** Merjax builds an endpoint listing open PR heads per repo (section 2.3). The GitHub twin lists open PRs through the App itself.
+6. **Discovery.** Merjax built an endpoint listing open PR heads per repo (section 2.3, Merjax PR 9421). The GitHub twin lists open PRs through the App itself.
 
 Doctrine consequences, stated as rules of the design:
 
@@ -48,31 +48,51 @@ The deployed commit is read from the one place that already reports it (`/api/pl
 
 ### 2.2 Eligibility, the ledger and the bound
 
-One table, `engine_rescan_ledger(host, repository, head_sha, engine_version, supersedes_event_id, state, enqueued_at)`, unique on `(host, repository, head_sha, engine_version)`. The unique key IS the bound: the insert happens before the queue row is created, and a conflict means "already rescanned for this version", so a crash, a retry or two sweeps cannot start a second rescan. States: `queued`, `posted`, `dropped_head_moved`, `dropped_closed`, `cut_again`, `failed`.
+One table, `engine_rescan_ledger(host, repository, head_sha, engine_version, supersedes_event_id, state, enqueued_at)`, unique on `(host, repository, head_sha, engine_version)`. The unique key IS the bound: the insert happens before the queue row is created, and a conflict means "already rescanned for this version", so a crash, a retry or two sweeps cannot start a second rescan. States: `queued`, `posted`, `dropped_head_moved`, `dropped_closed`, `skipped_disagree`, `cut_again`, `failed`.
 
-Eligible means all of: the host lists the PR as open; the listed head is the PR's current head; GateTest's newest verdict for that head is in {cut by budget, `diffScopeFallback` set, errored}; and the ledger has no row for `(head, current version)`. A verdict that completed (passed or failed) is never eligible: this is a repair of our own partial answers, not a re-judge, and "rescanning everything" is rejected (section 8).
+Eligible means all of: Merjax lists the PR as open (section 2.3); the listed `head_sha` is not null; the host row's `rescan_reason` is not null (`error`, `cut` or `diff_scope_fallback`, the first that applies in that order); a `supersedes_event_id` exists (rule below); and the ledger has no row for `(head, current version)`.
+
+**The supersedes pick rule.** `supersedes_event_id` is `gatetest.event_id` when present, else `gatetest_request.event_id`. If both are null, the head is not eligible (nothing to supersede, and Merjax would answer 409).
+
+**The host's word is a hint, GateTest's own row decides.** The host's `rescan_reason`, `scan_complete` and `diff_scope_fallback` are cross-checked against GateTest's own stored `scan_queue` row for that event id (cut, fallback and error are already stored there). If they disagree, or GateTest has no such row, that head is skipped and the disagreement is logged with state `skipped_disagree`; GateTest never rescans on the host's word alone. A verdict that completed (passed or failed) is never eligible: this is a repair of our own partial answers, not a re-judge, and "rescanning everything" is rejected (section 8).
 
 Order: newest-pushed first (the host supplies `headPushedAt`). Rate: at most 2 starting per 5 minutes platform-wide, enforced by counting `enqueued_at` in the ledger over a sliding 5-minute window (not in memory). The rescan rides the normal `scan_queue` at **low priority**, so a customer scan on the 2 lanes is never queued behind it.
 
-### 2.3 Discovery: the endpoint GateTest needs from Merjax (Merjax's to build)
+### 2.3 Discovery: the endpoint Merjax built (Merjax's code, PR 9421)
 
-`GET /api/gatetest/open-pr-heads?repository=<owner/name>[&cursor=...]`, authenticated with the credential GateTest already uses toward Merjax. Fixture: `docs/contracts/open-pr-heads.v1.json`. Per open PR it returns `prNumber`, `headSha`, `baseSha`, `headRef`, `headPushedAt`, and GateTest's newest event for that head as `{ eventId, verdictState, verdictAt }` where `verdictState` is one of `passed`, `failed`, `error`, `pending`, or null when no verdict has arrived. Cut and fallback are told apart from a plain error by the verdict's own fields, which the host already stores: GateTest does not ask Merjax to understand them, it asks for `eventId` and fetches its own stored verdict for that event. Required properties: only OPEN, non-draft-excluded-by-flag PRs; paged with a cursor; the response states `complete: true|false` so a truncated list is **not checked**, never read as "no more PRs".
+Merjax built it to the agreed terms. The contract of record is `docs/contracts/gatetest-open-pr-heads.md` in `ccantynz/merjax.com` at `f6f5d6a1ba0c628bf08df94ce71a7321b79326fd` (read 2026-11-20); the fixture `docs/contracts/open-pr-heads.v1.json` here mirrors it and this ADR does not restate more than it must.
 
-Until the endpoint exists, stage 1 has no discovery source and stays dark. It may run on a fixture in tests but never against production, and the sweep reports `not_checked: no discovery` instead of "0 eligible".
+`GET /api/hooks/gatetest/repos/:owner/:repo/open-pr-heads?per_page=1..50&before=<PR number>`.
+
+- **Auth.** The callback secret as `Authorization: Bearer` (preferred), or `X-GateTest-Token`. GateTest does not use the empty-body HMAC variant for GETs (an HMAC of an empty body is the same for every request and so proves nothing about this one). No new secret.
+- **Envelope.** `{ ok: true, repository, pull_requests[], next_cursor }`: open PRs only, number descending, `next_cursor` a number to pass back as `before`, or `null`.
+- **Complete or not checked.** `next_cursor: null` means the list is complete. There is no `complete` field. A request that fails (non-200, timeout, unparsable body) is **not checked** for that repository: the sweep reports `not_checked: <status>`, launches nothing from it, and never reads a failure as "no open PRs". A 404 means unknown repository or GateTest not switched on there, also not checked.
+- **Per PR** (snake_case): `number`, `head_ref`, `head_sha` (nullable), `base_ref`, `base_sha` (nullable), `head_pushed_at` (nullable), `draft`, `auto_merge_armed`.
+- **`gatetest`** (nullable), Merjax's newest stored verdict for `head_sha`: `event_id`, `status`, `scan_status`, `scan_complete`, `checks_ran`, `checks_intended`, `diff_scope_fallback`, `engine_fix`, `rescan_reason` (`error | cut | diff_scope_fallback | null`), `recorded_at`.
+- **`gatetest_request`** (nullable), Merjax's newest scan request for `head_sha`: `event_id`, `requested_at`, `trigger`, `attempt`, `base_sha`.
+- Order of work: `head_pushed_at` descending (a null sorts last), tie-broken by PR number descending.
+- Rate: each read counts against the callback's bucket (300 a minute per address); one page per repository per sweep step, at most 50 PRs per page, so a sweep over R repositories makes about R reads plus further pages, far under the bucket.
+
+Until the sweep has a working discovery read it stays dark and says `not_checked: no discovery`, never "0 eligible".
 
 ### 2.4 The rescan and the callback
 
-The rescan is an ordinary scan job for `(repository, head_sha, base_sha, ref)` whose metadata carries `source: "engine_fix"`, the engine version and `supersedes_event_id`. Before the job starts, and again immediately before the callback is sent, GateTest re-reads the head from the discovery endpoint; if the head moved or the PR is closed, the job is dropped with state `dropped_head_moved` or `dropped_closed` and nothing is posted. This is the "never overwrite a newer verdict for a newer head" rule, enforced twice because a scan takes about 250 s.
+The rescan is an ordinary scan job for `(repository, head_sha, base_sha, ref)` whose metadata carries `source: "engine_fix"`, the engine version, `supersedes_event_id` and the PR number. Before the job starts, and again immediately before the callback is sent, GateTest re-reads the repository's open heads; if the head moved or the PR is closed, the job is dropped with state `dropped_head_moved` or `dropped_closed` and nothing is posted. This is the "never overwrite a newer verdict for a newer head" rule, enforced twice because a scan takes about 250 s, and Merjax enforces it a third time (409 below).
 
-The callback body is today's body plus three fields, present only on an engine-fix rescan (a customer scan's key set is unchanged, pinned by `tests/callback-event-id.test.js`). The `eventId` of the rescan is a new event id; `supersedes_event_id` is the older one. Fixture: `docs/contracts/verdict-engine-fix.v1.json`.
+The callback is `POST /api/hooks/gatetest` as today (`docs/contracts/verdict-engine-fix.v1.json`), plus three fields present only on an engine-fix rescan; every other scan's key set is unchanged (pinned by `tests/callback-event-id.test.js`).
 
 | Field | Meaning |
 |---|---|
-| `source` | the literal `"engine_fix"` |
-| `engine_version` | the deployed commit sha that ran the rescan (40 hex), the same value as `/api/platform-status` `commit` |
-| `supersedes_event_id` | the event id (36-char uuid, as `validEventId`) whose verdict this one replaces |
+| `source` | the literal `"engine_fix"`; the only value Merjax recognises |
+| `engine_version` | the deployed commit sha that ran the rescan, 7 to 40 lowercase hex, the same value as `/api/platform-status` `commit` |
+| `supersedes_event_id` | a lowercase uuid: the superseded request's event id by the pick rule in section 2.2 |
 
-Field names are snake_case because they were agreed with the host in that spelling; existing keys are camelCase, and the mismatch is recorded here rather than silently corrected. Merjax ignores unknown fields today, so stage 1 may ship before Merjax stores them.
+- `eventId` is a **new** event id for the rescan, never the superseded one.
+- `pullRequestNumber` **is sent** and must equal the PR of the superseded request; Merjax refuses another PR.
+- **Pending.** The rescan goes through the same payload builder as any scan, so a pending callback precedes the final one exactly when the ordinary flow sends one today (a deadline-partial read with its re-read queued, `status: "pending"`); otherwise only the final is sent. Merjax accepts pending then final for one engine version, and refuses any engine-fix callback after a final one for that `(head, engine_version)`. This was checked against `website/app/lib/gluecron-callback.js` (`verdict.state === "pending"`).
+- **Merjax answers 409, writing nothing,** unless: `supersedes_event_id` is a request it sent for this repository at this `sha`; the PR is open; `sha` is still the head tip; no real ordinary verdict is newer than the superseded request's verdict; and no final rescan exists for `(head, engine_version)`. The history rules are the contract's "History rules" section, copied by reference. GateTest records the 409 on the ledger row (`dropped_head_moved`, `dropped_closed` or `refused`) and does not retry it.
+- **Retries and idempotency.** A byte-identical retry of an already delivered final engine-fix callback should answer 200; that is requested of Merjax and is not assumed. Our sender treats a 409 on a retry of something it already delivered as done, not as a failure.
+- **Naming.** Names are snake_case as agreed, while the other callback keys are camelCase; recorded here, not silently corrected.
 
 ### 2.5 Budget, flag and dark launch
 
@@ -99,7 +119,10 @@ Field names are snake_case because they were agreed with the host in that spelli
 | Not newer head | head moved before start: dropped, nothing posted | head unchanged: posted |
 | Own budget | a rescan with the customer's re-request counter at its cap still runs and leaves the counter unchanged | a customer re-request is still capped |
 | Cut again | a rescan cut again posts `error` and is not re-queued | a rescan that completes posts a real verdict |
-| Not checked | discovery `complete: false` reports `not_checked`, launches only what it saw | a complete list reports a count |
+| Not checked | a failed discovery read (or a 404) reports `not_checked`, launches nothing from it | `next_cursor: null` reports a count |
+| Host word | host says `cut`, our row says complete: skipped and logged | both agree: launched |
+| Supersedes pick | `gatetest` null falls back to `gatetest_request.event_id`; both null is not eligible | `gatetest.event_id` present is used |
+| Retry | 409 on a retry of a delivered final reads done | 409 on a first send is recorded `refused` |
 | Callback | the three fields present on an engine-fix rescan | a customer scan's key set is unchanged |
 
 The fixtures in `docs/contracts/` are the shapes those tests parse; a schema test is added with stage 1.
@@ -116,9 +139,11 @@ Basis: median wall 250 s per scan on 2 lanes. Worst case per deploy at the defau
 
 - Production scan figures in section 1 came from the Merjax lead and were not re-queried here.
 - The count of eligible heads per deploy is unknown until the stage 1 dry run.
-- Whether Merjax's endpoint can return GateTest's stored verdict state cheaply is Merjax's call; if not, GateTest falls back to its own `scan_queue` row by `event_id` (cut and fallback are already stored there).
-- Draft PRs: eligible by default is not decided; section 2.3 lets the host exclude them by flag and stage 2 settles it.
+- The Merjax contract was read at `f6f5d6a1` (PR 9421, not yet merged when read); if it changes before merge, the fixtures change with it. The code that implements it was not run here.
+- Idempotent 200 on a byte-identical retry is requested of Merjax, not confirmed.
+- Draft PRs: the route returns them with `draft: true`; whether they are eligible is decided in stage 2 (default proposed: skip drafts).
 - A force-push that restores an old head produces a new event; the ledger key is the sha, so it is treated as the same head. Acceptable, recorded.
+- A host `rescan_reason` that GateTest's own row does not confirm is skipped and logged (section 2.2); how often that happens is unknown until the dry run.
 
 ## 8. Alternatives rejected
 
