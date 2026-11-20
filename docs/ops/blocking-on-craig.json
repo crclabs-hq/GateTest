@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-20",
+  "updated": "2026-11-21",
   "items": [
     {
       "id": "stripe-live-delayed-payment-events",
@@ -1598,6 +1598,16 @@
       "where": "reply in the session",
       "priority": 3,
       "done": false
+    },
+    {
+      "id": "estate-uncapped-scan-capacity",
+      "title": "Capacity for uncapped full scans of our own platforms (Craig's 2026-11-21 full-power mandate)",
+      "since": "2026-11-21",
+      "unblocks": "GateTest scanning every platform uncapped itself (the ADR-027 backstop) and lifting the 4000-file / 240 s cap on hosted PR scans for our own platforms. Today the hosted box is 2 vCPU / 3 GB at load 2.5; an uncapped Tallrig scan took 515 s locally and 727 s with 1.9 GB peak in Tallrig's CI; Merjax's shared CI pool is saturated (63 queued at 22:00Z).",
+      "step": "Choose one: (a) order the ADR-013 runner box gatetest-ci-1 (docs/plans/ADR-013-own-ci-runner.md) and set its runner token; or (b) resize gatetest-1. The lead will price both in NZD/month in ADR-027 before you decide. Until then each platform's own CI runs its daily full scan (the interim), so nothing is unscanned while you decide.",
+      "done": false,
+      "where": "Vultr (GateTest's own account): order gatetest-ci-1 or resize gatetest-1",
+      "priority": 3
     }
   ]
 }
