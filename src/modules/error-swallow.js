@@ -295,10 +295,39 @@ function returnTailIsTypeOnly(rest) {
 }
 
 const SENTINEL_READ_LINES = 41;
-const CANCEL_CALL_RE = /([A-Za-z_$][\w$]*)\s*\??\.cancel\s*\(\s*\)\s*$/;
+const SENTINEL_CHECK_LINES = 81;
+// `reader.cancel()` and `reader.cancel(reason)`: the reason is why the stream
+// is being torn down (the failure is reported by the next statement).
+const CANCEL_CALL_RE = /([A-Za-z_$][\w$]*)\s*\??\.cancel\s*\(\s*(?:[\w$.]+)?\s*\)\s*$/;
 function isStreamCancel(before) {
   const m = CANCEL_CALL_RE.exec(before);
   return Boolean(m) && nameWords(m[1]).some((w) => STREAM_RECEIVER_WORDS.has(w));
+}
+
+// A body read whose result is discarded is a drain: `await res.arrayBuffer()
+// .catch(noop)` lets the response finish (the CDN fill path needs it); the
+// bytes were never wanted, so a failure to read them loses nothing. The call
+// must be the whole statement: an assigned or returned read is not a drain.
+const BODY_DRAIN_RE = /^\s*(?:await\s+)?[A-Za-z_$][\w$]*(?:\s*\??\.[A-Za-z_$][\w$]*)*\s*\??\.(?:arrayBuffer|text|json|blob)\s*\(\s*\)\s*$/;
+
+// How a binding's first reference tests it (on a masked line; `N` is the
+// escaped name). A test is a negation, a comparison with null/undefined, a
+// truthiness `if`, a `??`/`||`/`&&` operand, a ternary condition, `?.`, or
+// `typeof`: each is code that handles the sentinel being absent. A bare
+// argument (`render(data)`) or a member read (`data.items`) is not.
+function sentinelTestRe(n) {
+  const nul = '(?:null|undefined|void\\s+0)';
+  return new RegExp([
+    `!\\s*${n}(?![\\w$])`,
+    `(?<![\\w$.])${n}\\s*(?:===?|!==?)\\s*${nul}`,
+    `${nul}\\s*(?:===?|!==?)\\s*${n}(?![\\w$])`,
+    `\\bif\\s*\\(\\s*${n}\\s*\\)`,
+    `(?<![\\w$.])${n}\\s*(?:\\?\\?|\\|\\||&&)`,
+    `(?:\\?\\?|\\|\\||&&)\\s*${n}(?![\\w$])`,
+    `(?<![\\w$.])${n}\\s*\\?(?![.?])`,
+    `(?<![\\w$.])${n}\\s*\\?\\.`,
+    `\\btypeof\\s+${n}(?![\\w$])`,
+  ].join('|'));
 }
 
 // A fuzz driver generates inputs to break the code under test; it is a
@@ -494,7 +523,10 @@ class ErrorSwallowModule extends BaseModule {
         const guard = isHarness
           ? { guarded: false }
           : (sentinelGuard.guarded ? sentinelGuard : this._catchNoopGuard(masked, i, catchNoop, file, content));
-        issues += this._flag(result, `error-swallow:catch-noop:${rel}:${i + 1}`, this._catchNoopDetails({
+        // The function tests the sentinel itself (issue #25404): the absent
+        // value is handled where it is read, so there is nothing to report.
+        const tested = !isHarness && returnsSentinel && this._sentinelIsTested(masked, i, catchNoop);
+        if (!tested) issues += this._flag(result, `error-swallow:catch-noop:${rel}:${i + 1}`, this._catchNoopDetails({
           rel,
           line: i + 1,
           isHarness,
@@ -782,17 +814,12 @@ class ErrorSwallowModule extends BaseModule {
     // back to it so the assignment shape below sees the statement head.
     // A chain continued on its own line (`await getFlag(F)\n  .then(…)\n
     // .catch(() => false);`) belongs to the statement above it the same way.
-    const balance = (t) => (t.match(/\)/g) || []).length - (t.match(/\(/g) || []).length;
-    let head = before;
-    let probe = mline;
-    let open = balance(before);
-    for (let k = lineIdx - 1; k >= Math.max(0, lineIdx - 12); k -= 1) {
-      if (open <= 0 && !/^\s*[.)?:]/.test(probe)) break;
-      const prev = masked[k] || '';
-      open += balance(prev);
-      head = prev;
-      probe = prev;
-    }
+    const head = this._statementHead(masked, lineIdx, before);
+
+    // verdict map: `const ok = await Promise.all(xs.map((x) => x.run().catch(()
+    // => false)))` — the sentinel is one slot of a result the caller reads.
+    const mapped = this._mappedPromiseAll(masked, lineIdx, rest);
+    if (mapped) return mapped;
 
     // assignment: `const/let/var NAME = …` or `NAME = …` — scan the rest of
     // this statement plus the next dozen lines for a read of NAME, so the
@@ -850,6 +877,113 @@ class ErrorSwallowModule extends BaseModule {
     }
 
     return { guarded: false };
+  }
+
+  /**
+   * Is the promise `n` (an escaped name) an element of a `Promise.race` /
+   * `all` / `allSettled` / `any` call in the lines after the noop catch? The
+   * race observes its rejection: the noop only stops an unhandled-rejection
+   * report for the loser that settles after the winner. The element is read
+   * up to the call's closing bracket by balance, within forty lines.
+   */
+  _racedLater(masked, lineIdx, n) {
+    const tail = masked.slice(lineIdx + 1, lineIdx + 41).join('\n');
+    const call = /\bPromise\.(?:race|all|allSettled|any)\s*\(\s*\[/g;
+    const inElement = new RegExp(`(?<![\\w$.])${n}(?![\\w$])`);
+    let m;
+    while ((m = call.exec(tail))) {
+      let depth = 1;
+      let i = m.index + m[0].length;
+      for (; i < tail.length && depth > 0; i += 1) {
+        if (tail[i] === '[') depth += 1;
+        else if (tail[i] === ']') depth -= 1;
+      }
+      if (inElement.test(tail.slice(m.index + m[0].length, i))) return true;
+    }
+    return false;
+  }
+
+  /**
+   * The line holding a statement's head. A call that spans lines (`const x =
+   * await f(\n a,\n b\n).catch(...)`) keeps its assignment on the line where
+   * the call's parens open; a chain continued on its own line belongs to the
+   * statement above it the same way. Walks back at most twelve lines.
+   */
+  _statementHead(masked, lineIdx, before) {
+    const balance = (t) => (t.match(/\)/g) || []).length - (t.match(/\(/g) || []).length;
+    let head = before;
+    let probe = masked[lineIdx] || '';
+    let open = balance(before);
+    for (let k = lineIdx - 1; k >= Math.max(0, lineIdx - 12); k -= 1) {
+      if (open <= 0 && !/^\s*[.)?:]/.test(probe)) break;
+      const prev = masked[k] || '';
+      open += balance(prev);
+      head = prev;
+      probe = prev;
+    }
+    return head;
+  }
+
+  /**
+   * `const results = await Promise.all(\n xs.map((x) =>\n x.run().catch(() =>
+   * false),\n ),\n);` followed by a read of `results`: the sentinel is the
+   * element value of a result the caller consumes (a health verdict). The
+   * catch must end its statement as a `.map` callback's expression body, the
+   * `.map` must sit inside a `Promise.all(` within a few lines, and that call
+   * must be assigned to a name read in the next lines, or returned.
+   */
+  _mappedPromiseAll(masked, lineIdx, rest) {
+    if (!/^\)*\s*(?:,\s*)?$/.test(rest)) return null;
+    let mapLine = -1;
+    for (let k = lineIdx; k >= Math.max(0, lineIdx - 3); k -= 1) {
+      if (/\.map\s*\(/.test(masked[k] || '')) { mapLine = k; break; }
+    }
+    if (mapLine < 0) return null;
+    for (let k = mapLine; k >= Math.max(0, mapLine - 3); k -= 1) {
+      const text = masked[k] || '';
+      if (!/\bPromise\.(?:all|allSettled)\s*\(/.test(text)) continue;
+      if (/^\s*return\b/.test(text)) return { guarded: true, shape: 'consumed-sentinel', context: 'a returned `Promise.all` result', consumerLine: k + 1 };
+      const asg = text.match(SENTINEL_ASSIGN_RE);
+      const name = asg && (asg[1] || asg[2]);
+      if (!name || /[.]/.test(name)) return null;
+      const readRe = new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}(?![\\w$])(?!\\s*=(?![=>]))`);
+      for (let j = lineIdx + 1; j < Math.min(masked.length, lineIdx + SENTINEL_READ_LINES); j += 1) {
+        if (readRe.test(masked[j] || '')) return { guarded: true, shape: 'consumed-sentinel', context: name, consumerLine: j + 1 };
+      }
+      return null;
+    }
+    return null;
+  }
+
+  /**
+   * Does the function itself test the sentinel the catch returns? The binding
+   * (`const data = await res.json().catch(() => null)`) is read after the
+   * statement; if the FIRST reference is a test of it (`sentinelTestRe`:
+   * `!data`, `data === null`, `data ?? x`, `data ? a : b`, `data?.x`), the
+   * author handled the absent value and nothing was swallowed. The scan stays
+   * inside the declaring block (it stops when a brace closes it) and reads at
+   * most `SENTINEL_CHECK_LINES` lines. A first reference that is a bare
+   * argument or a member read (`render(data.items)`) is not a test; neither is
+   * a test in some other function.
+   */
+  _sentinelIsTested(masked, lineIdx, match) {
+    const mline = masked[lineIdx] || '';
+    const before = mline.slice(0, match.index);
+    const head = this._statementHead(masked, lineIdx, before);
+    const asg = head.match(SENTINEL_ASSIGN_RE);
+    const name = asg && asg[1];
+    if (!name) return false;
+    const n = name.replace(/\$/g, '\\$');
+    const ref = new RegExp(`(?<![\\w$.])${n}(?![\\w$])(?!\\s*=(?![=>]))`);
+    const test = sentinelTestRe(n);
+    let depth = 0;
+    for (let k = lineIdx + 1; k < Math.min(masked.length, lineIdx + SENTINEL_CHECK_LINES); k += 1) {
+      const text = masked[k] || '';
+      if (ref.test(text)) return test.test(text);
+      depth += (text.match(/\{/g) || []).length - (text.match(/\}/g) || []).length;
+      if (depth < 0) return false;
+    }
+    return false;
   }
 
   /** The `[` enclosing the text before the catch (up to 60 lines back): its line and the text before it, or null. */
@@ -927,6 +1061,7 @@ class ErrorSwallowModule extends BaseModule {
     }
 
     if (isStreamCancel(before)) return { guarded: true, shape: 'cleanup', context: 'a stream `.cancel()`' };
+    if (BODY_DRAIN_RE.test(before)) return { guarded: true, shape: 'body-drain' };
 
     // cleanup: `x.close().catch(...)` / `destroyPool(...).catch(...)`.
     const callee = this._calleeBefore(before);
@@ -942,7 +1077,7 @@ class ErrorSwallowModule extends BaseModule {
       const n = `(?<![\\w$.])${name.replace(/[.$]/g, '\\$&')}(?![\\w$])`;
       const elsewhere = masked.filter((_, k) => k !== lineIdx).join('\n');
       const observed = new RegExp(`\\b(?:await|return|yield)\\s+${n}|${n}\\s*!?\\s*\\??\\.then\\s*\\(`).test(elsewhere);
-      if (observed) return { guarded: true, shape: 'stored-reference', context: name };
+      if (observed || this._racedLater(masked, lineIdx, n)) return { guarded: true, shape: 'stored-reference', context: name };
     }
 
     // callee-never-rejects: `audit({ … }).catch(() => {})` where `audit` is
