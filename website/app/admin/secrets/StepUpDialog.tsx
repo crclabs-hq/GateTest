@@ -68,7 +68,7 @@ export function StepUpDialog({
       <form className="gs-dialog-body" onSubmit={onSubmit}>
         <h2 id={titleId}>Confirm it is you</h2>
         <p>
-          To {purpose}, confirm it is you: your admin password, or an authenticator or recovery code. A
+          To {purpose}, confirm it is you: your admin password, or an authenticator or recovery code.
           It stays fresh for 15 minutes.
         </p>
         {isPassword ? (

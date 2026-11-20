@@ -38,7 +38,7 @@ export function Header({ children }: { children?: ReactNode }) {
 
 export function LoadingScreen() {
   return (
-    <div className="gs-wrap">
+    <div className="gs-wrap gt-scr">
       <Header />
       <p className="gs-loading" role="status">
         Loading secrets…
@@ -50,7 +50,7 @@ export function LoadingScreen() {
 export function LoadErrorScreen({ status, code, onRetry }: { status: number; code: string; onRetry: () => void }) {
   const storeDown = code === "store_unavailable" || status === 503;
   return (
-    <div className="gs-wrap">
+    <div className="gs-wrap gt-scr">
       <Header />
       <div className="gs-empty" role="alert">
         <p className="gs-strong gs-ink-ink">{storeDown ? "Secrets store unavailable" : "Could not load secrets"}</p>
@@ -74,7 +74,11 @@ export function NoticeList({ notices }: { notices: Notice[] }) {
   return (
     <div className="gs-notices" role="status" aria-live="polite">
       {notices.map((n) => (
-        <p key={n.id} className={`gs-notice${n.tone === "attention" ? " attention" : n.tone === "neutral" ? " neutral" : ""}`}>
+        <p
+          key={n.id}
+          className={`gs-notice${n.tone === "attention" ? " attention" : n.tone === "neutral" ? " neutral" : ""}`}
+          data-state={n.tone === "attention" ? "failed" : undefined}
+        >
           {n.text}
         </p>
       ))}

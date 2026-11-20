@@ -1000,6 +1000,9 @@ class GateTestRunner extends EventEmitter {
       projectRoot: this._projectRoot,
     });
     for (const mod of this.modules.values()) mod._scanLimits = this._scanLimits;
+    // Files each module read through _collectFiles (normalised module -> Set of repo-relative paths); read by the ignore-file usage report.
+    this._filesRead = new Map();
+    for (const mod of this.modules.values()) mod._filesRead = this._filesRead;
 
     // Build an absolute-path Set of changed files once per run, then
     // stamp it onto each module so BaseModule._collectFiles can filter.
@@ -1741,6 +1744,13 @@ class GateTestRunner extends EventEmitter {
     //
     // Deduped per scan so one noisy file can't inflate the count — the signal
     // is "the user silenced this rule", once per run, regardless of hit count.
+    // What the ignore lines did this run (null when the file was not applied).
+    let ignoreUsage = null;
+    if (this._ignoreMatcher && typeof this._ignoreMatcher.usage === 'function' && _ignoreFile) {
+      const norm = _ignoreFile.normToken;
+      const known = new Set([...Object.keys(require('./registry').BUILT_IN_MODULES), ...this.results.map((r) => r.module)].map(norm));
+      ignoreUsage = this._ignoreMatcher.usage(known, new Set(this.results.map((r) => norm(r.module))), this._filesRead);
+    }
     const suppressedRules = [];
     {
       const seen = new Set();
@@ -2054,9 +2064,13 @@ class GateTestRunner extends EventEmitter {
       // strings or tell budget deferrals from suite ones: null when no
       // --budget was set, else the seconds, how many modules the run meant
       // to start, how many ran, and exactly which ones never started.
-      budget: this._budgetMs === null ? null : {
-        seconds: this._budgetMs / 1000,
-        intended: this._intendedModuleCount,
+      // Always present (2026-11-20): a run with no time budget says so with
+      // `seconds: null` and reports intended / ran like a cut one, so a
+      // complete run can state that it was complete (Doctrine 1/6). Presence
+      // is NOT a cut: every reader judges a cut by `deferredCount > 0`.
+      budget: {
+        seconds: this._budgetMs === null ? null : this._budgetMs / 1000,
+        intended: typeof this._intendedModuleCount === 'number' ? this._intendedModuleCount : this.results.length,
         ran: this.results.length,
         deferredCount: budgetDeferredCount,
         deferred: this._budgetDeferredModules.slice(),
@@ -2121,9 +2135,13 @@ class GateTestRunner extends EventEmitter {
       fileSizeLimit: this._scanLimits
         ? { bytes: Number.isFinite(this._scanLimits.maxFileBytes) ? this._scanLimits.maxFileBytes : null, source: this._scanLimits.source, warning: this._scanLimits.warning }
         : null,
-      ignoreWarnings: (this._ignoreMatcher && Array.isArray(this._ignoreMatcher.warnings))
-        ? this._ignoreMatcher.warnings
-        : [],
+      // `ignoreFile` is the same story as one object: how many lines, how many
+      // did something this run, and every line that did not (parse failure,
+      // unknown module, matched nothing). `ignoreWarnings` carries those lines
+      // to every reporter; null when the scan did not apply the file.
+      ignoreWarnings: ignoreUsage ? ignoreUsage.warnings : [],
+      ignoreNotJudged: ignoreUsage ? ignoreUsage.notJudged : [],
+      ignoreFile: ignoreUsage ? { path: '.gatetestignore', lines: ignoreUsage.lines, applied: ignoreUsage.applied, warnings: ignoreUsage.warnings, notJudged: ignoreUsage.notJudged } : null,
       overrides: acceptedRiskOverrides,
       flaky,
       flake,
