@@ -75,18 +75,49 @@ function paramLists(text) {
  * the name is bound or written. Safe means declarations === 1 && others === 0.
  */
 function countBindings(text, name) {
+  const re = bindingRes(name);
+  // Every pattern below, and every parameter list test, needs the name as a token.
+  if (!re.name.test(text)) return { declarations: 0, others: 0 };
+  const count = (r) => (text.match(r) || []).length;
+  const declarations = count(re.decl);
+  let others = count(re.destructure);
+  others += count(re.bracketWrite);
+  others += count(re.assign);
+  others += count(re.incdec);
+  others += count(re.forIn);
+  for (const list of paramListsOf(text)) if (re.name.test(list)) others += 1;
+  return { declarations, others };
+}
+
+// The seven RegExps for one name, built once (a file asks about the same name
+// in every scope), and the parameter lists of the text last asked about (a
+// text is asked about once per candidate name, and its lists do not change).
+// Both are bounded: one text, and at most BINDING_RES_CAP names.
+const BINDING_RES_CAP = 4096;
+const bindingResCache = new Map();
+function bindingRes(name) {
+  let hit = bindingResCache.get(name);
+  if (hit) return hit;
   const n = esc(name);
   const tok = `(?<![\\w$.])${n}(?![\\w$])`;
-  const count = (re) => (text.match(re) || []).length;
-  const declarations = count(new RegExp(`(?<![\\w$.])(?:function\\s*\\*?|class|const|let|var)\\s+${n}(?![\\w$])`, 'g'));
-  let others = count(new RegExp(`(?:const|let|var)\\s*[{\\[][^;]*?${tok}[^;]*?=`, 'g'));
-  others += count(new RegExp(`[\\[{][^;=]*?${tok}[^;=]*?[\\]}]\\s*=(?![=>])`, 'g'));
-  others += count(new RegExp(`(?<!(?:const|let|var)\\s+)${tok}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?![=>])`, 'g'));
-  others += count(new RegExp(`${tok}\\s*(?:\\+\\+|--)|(?:\\+\\+|--)\\s*${tok}`, 'g'));
-  others += count(new RegExp(`\\bfor\\s*\\(\\s*${tok}\\s+(?:of|in)\\b`, 'g'));
-  const nameRe = new RegExp(tok);
-  for (const list of paramLists(text)) if (nameRe.test(list)) others += 1;
-  return { declarations, others };
+  hit = {
+    decl: new RegExp(`(?<![\\w$.])(?:function\\s*\\*?|class|const|let|var)\\s+${n}(?![\\w$])`, 'g'),
+    destructure: new RegExp(`(?:const|let|var)\\s*[{\\[][^;]*?${tok}[^;]*?=`, 'g'),
+    bracketWrite: new RegExp(`[\\[{][^;=]*?${tok}[^;=]*?[\\]}]\\s*=(?![=>])`, 'g'),
+    assign: new RegExp(`(?<!(?:const|let|var)\\s+)${tok}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?![=>])`, 'g'),
+    incdec: new RegExp(`${tok}\\s*(?:\\+\\+|--)|(?:\\+\\+|--)\\s*${tok}`, 'g'),
+    forIn: new RegExp(`\\bfor\\s*\\(\\s*${tok}\\s+(?:of|in)\\b`, 'g'),
+    name: new RegExp(tok),
+  };
+  if (bindingResCache.size >= BINDING_RES_CAP) bindingResCache.clear();
+  bindingResCache.set(name, hit);
+  return hit;
+}
+let lastParamText = null;
+let lastParamLists = null;
+function paramListsOf(text) {
+  if (text !== lastParamText) { lastParamLists = paramLists(text); lastParamText = text; }
+  return lastParamLists;
 }
 
 /**
