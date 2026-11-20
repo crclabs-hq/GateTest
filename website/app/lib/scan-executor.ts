@@ -434,6 +434,7 @@ export async function runScan(
       deadlineMs,
       host,
       branchRef: opts.branchRef,
+      withDigests: engineTier && !!baseRef,
     });
     // A caller that supplied a credential (even the anonymous one) reads with NO server credential,
     // on any rung (gluecron-client.ts withoutServerCredential).
@@ -505,6 +506,7 @@ export async function runScan(
         prioritize: prioritizeManifest,
         deadlineMs,
         host,
+        withDigests: true,
       });
       // The base commit is read under the same rule as the head: a caller-supplied
       // credential means NO server credential on any rung.
@@ -514,25 +516,43 @@ export async function runScan(
       if (baseLoaded.readCoverage && baseLoaded.readCoverage.unread > 0) {
         throw new Error(`${baseLoaded.readCoverage.unread} base files could not be read from the git host`);
       }
-      // Keep base text only for paths that differ from the head (changedLines needs it for those and
-      // no others), then release the whole base read: peak retention is the changed files, not 6000.
-      const headByPath = new Map(fileContents.map((f) => [f.path, f.content]));
+      // The changed set. With a digest of every text file on both sides (the archive reads), a path is
+      // changed when its digests differ or it is new, whatever the repository's size: a file beyond the wide
+      // read is compared by digest and its text is fetched only when it changed. Without them (the per-file
+      // fallback) the sets can only be compared where both sides were read, and the answer is partial.
+      const headD = loaded.digests, baseD = baseLoaded.digests;
+      const byDigest = !!(headD && baseD && loaded.digestsComplete && baseLoaded.digestsComplete && loaded.contentOf && baseLoaded.contentOf);
+      const headContentOf = loaded.contentOf, baseContentOf = baseLoaded.contentOf;
       const baseByPath = new Map<string, string>();
       const sameAsHead = new Set<string>();
-      for (const f of baseLoaded.fileContents) {
-        if (headByPath.get(f.path) === f.content) sameAsHead.add(f.path);
-        else baseByPath.set(f.path, f.content);
+      let readable = fileContents;
+      if (byDigest && headD && baseD && headContentOf && baseContentOf) {
+        const have = new Set(fileContents.map((f) => f.path));
+        readable = [...fileContents];
+        for (const [p, d] of headD) {
+          if (baseD.get(p) === d) { sameAsHead.add(p); continue; }
+          const before = baseContentOf(p);
+          if (before !== undefined) baseByPath.set(p, before);
+          if (have.has(p)) continue;
+          const text = headContentOf(p);
+          if (text !== undefined) readable.push({ path: p, content: text });
+        }
+      } else {
+        const headByPath = new Map(fileContents.map((f) => [f.path, f.content]));
+        for (const f of baseLoaded.fileContents) {
+          if (headByPath.get(f.path) === f.content) sameAsHead.add(f.path);
+          else baseByPath.set(f.path, f.content);
+        }
       }
       const headPaths = new Set(files);
       deletedFiles = baseLoaded.paths.filter((p: string) => !headPaths.has(p));
       baseLoaded = null;
       const changedAll = new Map<string, ReturnType<typeof changedLines>>();
-      for (const f of fileContents) {
-        const before = baseByPath.get(f.path);
-        if (!sameAsHead.has(f.path)) changedAll.set(f.path, changedLines(before, f.content));
+      for (const f of readable) {
+        if (!sameAsHead.has(f.path)) changedAll.set(f.path, changedLines(baseByPath.get(f.path), f.content));
       }
       // The cap is applied now: manifests, then the changed paths, then the rest.
-      const capped = capChangedFirst(fileContents, new Set(changedAll.keys()), ENGINE_MAX_FILES);
+      const capped = capChangedFirst(readable, new Set(changedAll.keys()), ENGINE_MAX_FILES);
       fileContents = capped.kept;
       changedFiles = new Map();
       for (const f of fileContents) {
@@ -545,13 +565,19 @@ export async function runScan(
       // claim we cannot back, and on a repository over WIDE_MAX_FILES it fired on every PR (2026-11-20,
       // PR 9482's own gate). true: the whole tree fitted and every changed path was read. The real
       // answer for the null case needs the change's path list from the git host (KI 178).
+      // With digests on both sides the changed set is complete, so the count is exact and a cut head read
+      // no longer makes the answer unknown.
+      const setComplete = byDigest || !headCutAtWideCap;
       if (capped.changedBeyondCap > 0) changedAllRead = false;
-      else changedAllRead = headCutAtWideCap ? null : true;
-      changedUnread = changedAllRead === false ? { count: headCutAtWideCap ? null : capped.changedBeyondCap, paths: capped.unreadPaths.slice(0, 20) } : undefined;
+      else changedAllRead = setComplete ? true : null;
+      changedUnread = changedAllRead === false ? { count: setComplete ? capped.changedBeyondCap : null, paths: capped.unreadPaths.slice(0, 20) } : undefined;
       // The repository was capped whenever more files were read than the cap, changed ones or not.
       if (capped.changedBeyondCap > 0) {
         loaded.truncated = true;
         loaded.warning = `${capped.changedBeyondCap} changed file(s) are beyond the ${ENGINE_MAX_FILES}-file scan cap — not checked for this change.`;
+      } else if (byDigest && (headCount > ENGINE_MAX_FILES || loaded.truncated)) {
+        loaded.truncated = true;
+        loaded.warning = `Repository has more text files than the ${ENGINE_MAX_FILES}-file scan cap — analysed ${ENGINE_MAX_FILES}, with every file this change touched among them; findings in the remainder are not reported.`;
       } else if (headCount > ENGINE_MAX_FILES) {
         loaded.truncated = true;
         loaded.warning = loaded.warning || `Repository has more text files than the ${ENGINE_MAX_FILES}-file scan cap — analysed the first ${ENGINE_MAX_FILES}, with the files this change touched among them; findings in the remainder are not reported.`;

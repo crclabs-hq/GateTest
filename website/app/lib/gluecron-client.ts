@@ -1042,6 +1042,16 @@ interface RepoFilesResult {
   readCoverage?: ReadCoverage | null;
   /** why the host archive was not used (Gluecron-hosted loads that fell back to per-file reads); null when it was used or never tried. Reaches the verdict text (gate-verdict.js). */
   archiveFallback?: { reason: string; status: number | null; elapsedMs: number } | null;
+  /**
+   * With `withDigests` on an archive read: sha1 of EVERY filtered text file the archive carried, including
+   * those past `maxFiles` (whose contents this result does not hand over). Two reads' digests give the
+   * complete changed set of a change whatever the repository's size. Absent on the per-file "api" source.
+   */
+  digests?: Map<string, string>;
+  /** false when the archive reader itself dropped text files (its own cap): the digests are then a subset and prove nothing about the rest */
+  digestsComplete?: boolean;
+  /** the retained text of one path of this read, including past `maxFiles`; undefined when it was not kept */
+  contentOf?: (path: string) => string | undefined;
 }
 
 interface LoadRepoFilesOptions {
@@ -1055,6 +1065,8 @@ interface LoadRepoFilesOptions {
   prioritize?: (path: string) => boolean;
   /** wall-clock deadline (Date.now()-relative) — API blob reads stop when reached */
   deadlineMs?: number;
+  /** archive reads also return a content digest for every filtered text file, past `maxFiles` too (the change-set read, scan-executor.ts) */
+  withDigests?: boolean;
   /** the repository's host, stated by the caller (required; a call inside withoutServerCredential is also stated by that scope): "gluecron" = never any GitHub host, "github" = never the Gluecron host */
   host: "gluecron" | "github";
   /** the branch the queued commit came from (`refs/heads/<name>`): read when the sha itself is refused, only if it still is that head */
@@ -1253,27 +1265,32 @@ async function readFilesPass(
 }
 
 /** A snapshot (any archive) as the loader's result: filtered, ordered, capped at `maxFiles`. */
-function resultFromSnapshot(
+export function resultFromSnapshot(
   snap: Snapshot,
   source: RepoFilesResult["source"],
   filter: (p: string) => boolean,
   prioritize: LoadRepoFilesOptions["prioritize"],
   maxFiles: number,
+  withDigests = false,
 ): RepoFilesResult {
   const ordered = orderForLoad(snap.paths, filter, prioritize);
   const fileContents: Array<{ path: string; content: string }> = [];
+  const digests = withDigests ? new Map<string, string>() : undefined;
   let loadable = 0;
   for (const p of ordered) {
     const c = snap.contents.get(p);
     if (!c) continue;
     loadable++;
+    if (digests) digests.set(p, crypto.createHash("sha1").update(c).digest("hex"));
     if (fileContents.length < maxFiles) fileContents.push({ path: p, content: c });
   }
   const truncated = snap.truncated || loadable > fileContents.length;
   const warning = truncated
     ? `Repository has more text files than the ${maxFiles}-file scan cap — analysed the first ${fileContents.length}; findings in the remainder are not reported.`
     : snap.warning;
-  return { paths: snap.paths, fileContents, source, truncated, warning };
+  const base: RepoFilesResult = { paths: snap.paths, fileContents, source, truncated, warning };
+  if (!digests) return base;
+  return { ...base, digests, digestsComplete: !snap.truncated, contentOf: (p) => snap.contents.get(p) };
 }
 
 /**
@@ -1296,6 +1313,7 @@ export async function loadRepoFiles(
     filter = defaultRepoFileFilter,
     prioritize,
     deadlineMs,
+    withDigests = false,
   } = opts;
   const failures: string[] = [];
   let archiveFallback: RepoFilesResult["archiveFallback"] = null;
@@ -1314,7 +1332,7 @@ export async function loadRepoFiles(
       const snap = await repoSnapshot.fetchGluecronArchiveSnapshot(owner, repo, ref || "HEAD", {
         baseUrl: getBaseUrl(), token, retry: retryDeps(readDeps), maxFiles: Math.max(maxFiles * 3, maxFiles + 2000),
       });
-      return resultFromSnapshot(snap, "gluecron-archive", filter, prioritize, maxFiles);
+      return resultFromSnapshot(snap, "gluecron-archive", filter, prioritize, maxFiles, withDigests);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       failures.push(reason);
@@ -1359,7 +1377,7 @@ export async function loadRepoFiles(
       // maxFiles caps TEXT files kept by the archive reader; ask for headroom
       // so a filter that drops vendor dirs still leaves `maxFiles` to load.
       const snap = await archiveSnapshot(owner, repo, ref || "HEAD", attempt.tok, Math.max(maxFiles * 3, maxFiles + 2000));
-      return resultFromSnapshot(snap, attempt.source, filter, prioritize, maxFiles);
+      return resultFromSnapshot(snap, attempt.source, filter, prioritize, maxFiles, withDigests);
     } catch (err) {
       failures.push(err instanceof Error ? err.message : String(err));
       const status = archiveStatus(err);
