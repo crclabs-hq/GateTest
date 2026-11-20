@@ -52,6 +52,14 @@ covered_by_head_archive() {
   date="${name:0:10}"
   month="${name:0:7}"
   [[ "$date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
+  # Read HEAD's archive list first: a git failure must stop the run, never
+  # read as "no archive covers this night" (a missing archive/ dir is an
+  # empty list with exit 0, not a failure).
+  local list
+  if ! list="$(git ls-tree --name-only HEAD "${dir}/archive/")"; then
+    echo "trainer-dated-reports: could not list ${dir}/archive/ on HEAD; stopping" >&2
+    exit 1
+  fi
   while IFS= read -r a; do
     a="$(basename "$a" .tar.gz)"
     if [ "$a" = "$month" ]; then return 0; fi
@@ -59,18 +67,29 @@ covered_by_head_archive() {
       lo="${BASH_REMATCH[1]}"; hi="${BASH_REMATCH[2]}"
       if [[ ! "$date" < "$lo" && ! "$date" > "$hi" ]]; then return 0; fi
     fi
-  done < <(git ls-tree --name-only HEAD "${dir}/archive/" 2>/dev/null | grep '\.tar\.gz$' || true)
+  done <<< "$(printf '%s\n' "$list" | grep '\.tar\.gz$' || true)"
   return 1
 }
 
 # pinned_months <tests-dir> <dir>: every YYYY-MM holding a file under <dir>
 # that a dated trainer filename in a test names. A name no file carries (a
 # fixture in a temp repo) pins nothing: packing cannot break what is not there.
+# A missing tests dir or a failed read stops the run: with no pin list every
+# month would look unpinned, and a pinned report would be packed away.
 pinned_months() {
-  local n
+  local n names rc=0
+  if [ ! -d "$1" ]; then
+    echo "trainer-dated-reports: tests dir '$1' not found; cannot tell which months tests pin, nothing packed" >&2
+    exit 1
+  fi
+  names="$(grep -rhoE '[0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Za-z0-9-]+\.(md|json)' "$1")" || rc=$?
+  if [ "$rc" -gt 1 ]; then
+    echo "trainer-dated-reports: reading '$1' for pinned reports failed (grep exit ${rc}); nothing packed" >&2
+    exit 1
+  fi
   while IFS= read -r n; do
-    if [ -f "${2%/}/${n}" ]; then echo "${n:0:7}"; fi
-  done < <({ grep -rhoE '[0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Za-z0-9-]+\.(md|json)' "$1" 2>/dev/null || true; } | sort -u) | sort -u
+    if [ -n "$n" ] && [ -f "${2%/}/${n}" ]; then echo "${n:0:7}"; fi
+  done <<< "$(printf '%s\n' "$names" | sort -u)" | sort -u
 }
 
 # pack_month <dir> <month> <archive-dir>

@@ -146,6 +146,20 @@ describe('trainer-dated-reports.sh pack', () => {
     } finally { fs.rmSync(shim, { recursive: true, force: true }); }
   });
 
+  it('a missing tests dir stops the run: nothing is packed or deleted (no pin list is never "nothing pinned")', () => {
+    const r = run(dir, ['pack', 'docs/trainer/', 'no-such-tests-dir']);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /tests dir 'no-such-tests-dir' not found/);
+    for (const n of names) assert.ok(exists(dir, n), `${n} survives`);
+    assert.equal(exists(dir, 'docs/trainer/archive/2031-01.tar.gz'), false);
+  });
+
+  it('CONTROL: the same tree with the real tests dir packs (the missing-dir stop is the dir, not the tree)', () => {
+    const r = run(dir, ['pack', 'docs/trainer/', 'tests']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(exists(dir, 'docs/trainer/archive/2031-01.tar.gz'));
+  });
+
   it('never rewrites an archive that exists: loose files that match it are removed, the archive is untouched', () => {
     run(dir, ['pack', 'docs/trainer/', 'tests']);
     const before = sha(dir, 'docs/trainer/archive/2031-01.tar.gz');
