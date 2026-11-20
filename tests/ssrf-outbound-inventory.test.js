@@ -158,6 +158,7 @@ const EXEMPT_SITES = [
   ["website/app/api/checkout/route.ts", "https.request(", "options", VENDOR, 1],
   ["website/app/api/events/push/route.ts", "fetch(", "url", OWN, 1],
   ["website/app/api/github/admin-callback/route.ts", "https.request(", "options", VENDOR, 1],
+  ["website/app/lib/admin-build-status.ts", "fetch(", "url", OPERATOR, 1], // the git host base URL (MERJAX_BASE_URL) + a fixed repo path
   ["website/app/lib/health-deep.ts", "fetch(", "url", OPERATOR, 1],
   ["website/app/api/scan/ci-fix/route.ts", "fetch(", "`${GH_API}/repos/${GATETEST_REPO}/actions/workflows/${REMOTE", VENDOR, 1],
   ["website/app/api/scan/fix/route.ts", "https.request(", "options", VENDOR, 1],
