@@ -70,7 +70,12 @@
  */
 
 const MIN_BATCH_MS = 5;
-const MAX_REPS = 4096;
+// A batch spans at least this many steps of the clock, so rounding to its tick moves one reading by a
+// quarter at most. A Linux runner's thread clock steps in scheduler ticks of a few ms; 4096 reps of a
+// 0.0006 ms work there were one 2.6 ms batch that read 0, "too fast to time" (merge gate run 2341).
+const TICKS_PER_BATCH = 4;
+const MAX_REPS = 1 << 22; // a ceiling on reps per batch, reached only by work far cheaper than a microsecond
+const CLOCK_PROBE_MS = 25; // real CPU the step probe may spin: over two 10 ms ticks (HZ=100); a virtual clock that moves only with the work never steps
 const DEFAULT_RUNS = 5;
 const TARGET_MS = 100; // climb until the large run takes this long (a gauge for the climb, never asserted)
 const MAX_ESCALATION = 64;
@@ -101,11 +106,24 @@ async function batchMs(thunk, reps, clock, factor = 1) {
   return clock() - t0;
 }
 
-/** Warm `thunk` up and pick the batch size that makes one timed batch long enough to read the clock. */
+/** The step `clock` advances by on its own, in ms: spin until it moves; 0 when it does not move within CLOCK_PROBE_MS. */
+function clockStepMs(clock) {
+  const t0 = clock();
+  const until = cpuClock() + CLOCK_PROBE_MS;
+  let t = t0;
+  while (t === t0 && cpuClock() < until) t = clock();
+  return t > t0 ? t - t0 : 0;
+}
+
+/**
+ * Warm `thunk` up and pick the batch size that makes one timed batch long enough to read the clock:
+ * MIN_BATCH_MS, or TICKS_PER_BATCH steps of a coarse clock, whichever is longer.
+ */
 async function calibrate(thunk, clock) {
   await thunk(); // warm-up: JIT, regex compilation, lazy requires
+  const targetMs = Math.max(MIN_BATCH_MS, TICKS_PER_BATCH * clockStepMs(clock));
   let reps = 1;
-  while (reps < MAX_REPS && (await batchMs(thunk, reps, clock)) < MIN_BATCH_MS) reps *= 4;
+  while (reps < MAX_REPS && (await batchMs(thunk, reps, clock)) < targetMs) reps *= 4;
   return reps;
 }
 
