@@ -1,0 +1,22 @@
+{
+  "contract": "verdict-engine-fix.v1",
+  "fields": ["source", "engine_version", "supersedes_event_id"],
+  "additive": true,
+  "about": "Added to the Merjax verdict callback payload beside repository, sha, ref, status, summary, eventId, details, durationMs (ADR-026). No existing field changes. The three fields are present only on a verdict from an engine-fix rescan and are omitted from a customer-requested or push-triggered scan, so that scan's key set is unchanged. source is the literal engine_fix. engine_version is the deployed engine commit (40 lowercase hex), the same value as /api/platform-status commit. supersedes_event_id is the 36-character event id whose verdict this one replaces; eventId is the new scan's own event id and differs from it. The rescan is posted for the head it scanned and is dropped, never posted, when the pull request's head moved or the PR closed. A rescan that is cut again is still status error with the partial sentence, and is not retried for the same engine_version. Names are snake_case as agreed with the host on 2026-11-20; the other keys are camelCase.",
+  "example": {
+    "repository": "acme/widgets",
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "ref": "refs/heads/feature/checkout-retry",
+    "status": "passed",
+    "summary": "12 modules passed, 0 issues in the files read",
+    "eventId": "7d1c4e52-9b3a-4f6e-8a20-3e5b9c1d7f44",
+    "source": "engine_fix",
+    "engine_version": "7c7a331687e2f0b4d95a1c6e3b8f204d5a9c7e11",
+    "supersedes_event_id": "3f2b8c1e-0d4a-4b7e-9a51-6c2d8e4f1a07",
+    "details": {
+      "totalIssues": 0,
+      "modules": []
+    },
+    "durationMs": 241000
+  }
+}

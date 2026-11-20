@@ -1,0 +1,37 @@
+{
+  "contract": "open-pr-heads.v1",
+  "owner": "merjax",
+  "endpoint": "GET /api/gatetest/open-pr-heads?repository=<owner/name>&cursor=<opaque, optional>",
+  "about": "The response GateTest needs from Merjax to find the open pull request heads whose verdict may need an engine-fix rescan (ADR-026 section 2.3). Merjax builds it; this file is the shape GateTest will parse, not a statement that it exists. Only OPEN pull requests are listed. headPushedAt orders the work, newest first. gatetest is GateTest's newest event for that head, or null when none has arrived; verdictState is one of passed, failed, error, pending or null. complete is false when the list was cut (page limit or error) and nextCursor then names the next page: a response with complete false is read as not checked, never as no more pull requests. No file content, diff or finding text is carried.",
+  "example": {
+    "schemaVersion": 1,
+    "repository": "acme/widgets",
+    "complete": true,
+    "nextCursor": null,
+    "generatedAt": "2026-11-20T03:10:00Z",
+    "pullRequests": [
+      {
+        "prNumber": 42,
+        "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "baseSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "headRef": "refs/heads/feature/checkout-retry",
+        "draft": false,
+        "headPushedAt": "2026-11-20T02:51:12Z",
+        "gatetest": {
+          "eventId": "3f2b8c1e-0d4a-4b7e-9a51-6c2d8e4f1a07",
+          "verdictState": "error",
+          "verdictAt": "2026-11-20T02:56:40Z"
+        }
+      },
+      {
+        "prNumber": 41,
+        "headSha": "cccccccccccccccccccccccccccccccccccccccc",
+        "baseSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "headRef": "refs/heads/fix/null-guard",
+        "draft": false,
+        "headPushedAt": "2026-11-19T21:03:09Z",
+        "gatetest": null
+      }
+    ]
+  }
+}
