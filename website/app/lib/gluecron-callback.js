@@ -125,23 +125,25 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     summary = `${verdict.reason} — ${issuesWord}`;
   } else if (verdict.cut && totalIssues === 0) {
     // Cut short by the time budget or by a module that did not complete
-    // (GT-F.94): the receiver's contract has only
-    // passed | failed | error, and we never fail a push for our own
-    // time-out, so the status stays "passed" and the summary says it was
-    // not a full pass (the sentence is gate-status.js's, not restated here).
-    status = "passed";
+    // (GT-F.94). The receiver reads "error" as GateTest could not judge this
+    // commit: stored blocked, no repair, and the merge gate asks again. That is
+    // the honest answer for a scan that checked a subset, and it is not "failed"
+    // (we never fail a push for our own time-out). Never "passed" (Doctrine 6:
+    // a pass from a partial run never wears the green tick). The sentence is
+    // gate-status.js's, not restated here.
+    status = "error";
     summary = `${partialSentence(result)} 0 issues in the ${verdict.cut.ran} module${verdict.cut.ran === 1 ? "" : "s"} that ran`;
   } else if (verdict.cut) {
     // The same, with findings from the modules that ran (none blocking, or the
     // state would be "failure"): the sentence leads, the count follows.
-    status = "passed";
+    status = "error";
     summary = `${partialSentence(result)} ${issuesWord}, none blocking`;
-  } else if (fallbackSentence(result) && totalIssues === 0) {
-    // The in-memory fallback ran a subset of the modules: status stays
-    // "passed" (the receiver's contract, and no blocking finding) but the
-    // words say partial, never "N modules passed" (gate-verdict.js owns it).
-    status = "passed";
-    summary = fallbackSentence(result);
+  } else if (fallbackSentence(result)) {
+    // The in-memory fallback ran a subset of the modules: "error" (could not
+    // judge, merge blocked, asked again), never "passed". The words say partial,
+    // never "N modules passed" (gate-verdict.js owns the sentence).
+    status = "error";
+    summary = totalIssues === 0 ? fallbackSentence(result) : `${fallbackSentence(result)} ${issuesWord}, none blocking`;
   } else if (totalIssues > 0) {
     status = "passed";
     summary = `${issuesWord}, none blocking${verdict.attributed ? " in this change" : ""} (${verdict.reason})`;
@@ -154,7 +156,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
   // A scan that read only part of the repository says so on every branch that
   // carries a verdict (Doctrine 1): a clean pass on 3% of a repo is not a pass.
   // The failure and findings branches already carry it through verdict.reason.
-  if (verdict.coverage && (status === "passed" || status === "failed") && !summary.includes(verdict.coverage.sentence)) {
+  if (verdict.coverage && (status === "passed" || status === "failed" || (status === "error" && verdict.state !== "error")) && !summary.includes(verdict.coverage.sentence)) {
     summary = `${summary} — ${verdict.coverage.sentence}`;
   }
 

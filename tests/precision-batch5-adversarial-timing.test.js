@@ -24,6 +24,9 @@ const SIZE = 600 * 1024;
 const SIZES = [SIZE / 8, SIZE];
 // maxEscalation 4: the inputs are already ~MB strings, where allocator / GC noise of its own appears when the climb goes further.
 const grows = (label, makeWork, sizes = SIZES) => assertNotSuperlinear(assert, label, makeWork, { sizes, maxEscalation: 4 });
+// noLocalVarExport caches its answer on the repo object (repo._phpNoVarExport), so every timed call gets its own view;
+// one shared object made every rep after the first a cache hit, which a fast runner timed at 0 ms ("too fast to time").
+const freshRepo = (sources) => ({ texts: () => ({ sources, blind: false }) });
 
 describe('batch 5 analyses on ~600 KB adversarial input', () => {
   it('console-intent: a one-string console call of 600 KB of spaces (the deprecation test)', async () => {
@@ -146,9 +149,10 @@ describe('batch 5 analyses on ~600 KB adversarial input', () => {
     await grows('php var_export declaration scan', (size) => {
       let big = '';
       while (big.length < size) big += 'function /* x */ /**/ /**/ var_export /**/ /**/ /**/ nope; # var_export\n';
-      const repo = { texts: () => ({ sources: [{ rel: 'a.module', text: big.replace(/function/g, 'functio') }], blind: false }) };
+      const sources = [{ rel: 'a.module', text: big.replace(/function/g, 'functio') }];
       const line = "eval(var_export($v, true).';');";
-      return () => isVarExportRoundTrip(line, [line], 0, { index: 0 }, line, 'a.php', repo);
+      // A fresh repo view per call: the scan caches its answer on the repo object, so a shared one times a cache hit.
+      return () => isVarExportRoundTrip(line, [line], 0, { index: 0 }, line, 'a.php', freshRepo(sources));
     });
   });
 
@@ -157,9 +161,9 @@ describe('batch 5 analyses on ~600 KB adversarial input', () => {
     await grows('php whole-file comment strip', (size) => {
       let big = `function${' '.repeat(size / 4)}&${' '.repeat(size / 4)}var_expor\n`;
       while (big.length < size) big += "<<<EOT\n' # /* \" var_export <<<A\n";
-      const repo = { texts: () => ({ sources: [{ rel: 'a.php', text: big }], blind: false }) };
+      const sources = [{ rel: 'a.php', text: big }];
       const line = "eval(var_export($v, true).';');";
-      return () => isVarExportRoundTrip(line, [line], 0, { index: 0 }, line, 'a.php', repo);
+      return () => isVarExportRoundTrip(line, [line], 0, { index: 0 }, line, 'a.php', freshRepo(sources));
     });
   });
 });

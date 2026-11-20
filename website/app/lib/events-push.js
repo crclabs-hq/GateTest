@@ -224,8 +224,9 @@ function validatePushPayload(parsed) {
     supersedes = p.supersedes;
   }
 
-  // reason (optional): why the host asks. `merge_gate` (an armed head its merge gate waits on) is
-  // claimed first (scan-queue-store.js MERGE_GATE_REASON); any other well-formed value is kept on
+  // reason (optional): why the host asks. `merge_gate` (an armed head its merge gate waits on) and
+  // `rerequest` (a person waiting on a head) are claimed first (scan-queue-store.js
+  // MERGE_GATE_REASON, REREQUEST_REASON); any other well-formed value is kept on
   // the row but gets no priority. A malformed one is a 400, never silently dropped.
   let reason = null;
   if (p.reason !== null && p.reason !== undefined) {

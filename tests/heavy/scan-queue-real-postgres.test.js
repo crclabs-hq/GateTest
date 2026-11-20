@@ -496,6 +496,12 @@ suite('scan queue on a real PostgreSQL', () => {
       assert.deepEqual(await order(3), ['a', 'b', 'c']);
     });
 
+    it('fires: a rerequest (a person waiting on a head) is claimed with the merge-gate class, oldest first', async () => {
+      await reset(9, 0);
+      await put('old', null, 20); await put('gate', 'merge_gate', 2); await put('again', 'rerequest', 5);
+      assert.deepEqual(await order(3), ['again', 'gate', 'old']);
+    });
+
     it('control: another reason is stored but gets no priority', async () => {
       await reset(9, 0);
       await put('old', null, 20); await put('other', 'push', 1);
@@ -971,18 +977,26 @@ suite('scan queue on a real PostgreSQL', () => {
 
     it('a twin already running is untouched', async () => {
       await reset(3, 0);
-      await gl('fin'); await gl('run'); await gl('wait');
-      const a = await claim(3); const b = await claim(3);
-      assert.ok(a.job && b.job);
+      // A twin is never CLAIMED while its sibling scans (same-head join), so a running twin is
+      // planted directly: the finished scan must leave it alone and answer only the queued one.
+      await gl('fin'); await gl('wait');
+      const a = await claim(3);
+      const [{ id: runId }] = await sql`INSERT INTO scan_queue (event_id, repository, sha, host, status, attempts, metadata)
+        VALUES ('q-run', 'o/r', ${S1}, 'gluecron', 'running', 1, ${JSON.stringify({ eventId: uid('run'), supersedable: true })}::jsonb) RETURNING id`;
+      assert.ok(a.job);
       const out = await done(a, { status: 'complete' });
       assert.deepEqual(out.twins.map((t) => eventIdArgOf(t).eventId), [uid('wait')]);
-      assert.equal((await sql`SELECT status FROM scan_queue WHERE id = ${b.job.id}`)[0].status, 'running');
+      assert.equal((await sql`SELECT status FROM scan_queue WHERE id = ${runId}`)[0].status, 'running');
     });
 
     it('a race: two lanes finishing two twins at once answer the third twin exactly once', async () => {
       await reset(3, 0);
-      await gl('a'); await gl('b'); await gl('c');
-      const a = await claim(3); const b = await claim(3);
+      await gl('a'); await gl('c');
+      const a = await claim(3);
+      // The claim no longer starts a second twin (same-head join), so the second lane's row is planted running.
+      const [{ id: bId }] = await sql`INSERT INTO scan_queue (event_id, repository, sha, host, status, attempts, metadata)
+        VALUES ('q-b', 'o/r', ${S1}, 'gluecron', 'running', 1, ${JSON.stringify({ eventId: uid('b'), supersedable: true })}::jsonb) RETURNING id`;
+      const b = { job: { id: bId, attempts: 1, host: 'gluecron' } };
       const [x, y] = await Promise.all([done(a, { status: 'complete' }), done(b, { status: 'complete' })]);
       assert.equal(x.twins.length + y.twins.length, 1, 'the one queued twin is answered by exactly one lane');
     });
