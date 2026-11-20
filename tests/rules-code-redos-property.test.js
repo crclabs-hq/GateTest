@@ -111,6 +111,24 @@ function cpuMs(re, inputs) {
   return inputs.map((_, i) => (i < done.length ? done[i] : Infinity));
 }
 
+/**
+ * Per-input MINIMUM CPU ms over up to `repeats` fresh children, stopping at the first look that satisfies `holds`. One
+ * burst of load or a cold child can only inflate a reading (merge-train preview for #9367, 2026-11-20: n=16 read 24 ms
+ * where it costs 0.2 ms, so 24/104 failed an exponential pattern); extra looks can only lower a minimum toward the
+ * truth. A real exponential stays far over the bar at every look, and a linear pattern's minimum stays under its
+ * bound, so neither verdict becomes easier to reach by repeating, only less random.
+ */
+function cpuMsMin(re, inputs, holds, repeats = 5) {
+  let best = inputs.map(() => Infinity);
+  for (let i = 0; i < repeats; i += 1) {
+    const ms = cpuMs(re, inputs);
+    best = best.map((b, j) => Math.min(b, ms[j]));
+    if (holds(best)) break;
+  }
+  return best;
+}
+const isExponential = ([a, c]) => c >= 10 && (c === Infinity || c > a * 8);
+
 describe('redos verdicts equal the measured engine on random instantiations', () => {
   it('64 seeded instantiations: exponential ones blow up in the engine (CPU at n=16 and n=24), linear ones do not', () => {
     const rand = rng(20261114);
@@ -131,18 +149,32 @@ describe('redos verdicts equal the measured engine on random instantiations', ()
       const label = `${t.name} with ${X}: ${re}`;
       if (t.truth === 'exp') {
         const attack = (n) => `${run.repeat(n)}${/\$$/.test(t.name) ? String.fromCharCode(stop) : ''}`;
-        const [a, c] = cpuMs(re, [16, 24].map(attack));
-        assert.ok(c >= 10 && (c === Infinity || c > a * 8), `${label}: expected exponential, CPU ms ${a}/${c}`);
+        const [a, c] = cpuMsMin(re, [16, 24].map(attack), isExponential);
+        assert.ok(isExponential([a, c]), `${label}: expected exponential, CPU ms ${a}/${c}`);
         seen.exp += 1;
       } else {
         // XY: alternate X-member and Y so the match proceeds; the others: a long run
         const attack = (n) => (t.name === '(?:XY)+$' ? `${(run + String.fromCharCode(y)).repeat(n)}!` : `${run.repeat(n)}${String.fromCharCode(stop)}`);
-        const ms = cpuMs(re, [800, 3200].map(attack));
+        const ms = cpuMsMin(re, [800, 3200].map(attack), (m) => m[1] < 200);
         assert.ok(ms[1] < 200, `${label}: expected linear, CPU ms ${ms.join('/')}`);
         seen.linear += 1;
       }
       measured += 1;
     }
     assert.ok(seen.exp >= 10 && seen.linear >= 10, JSON.stringify(seen));
+  });
+});
+
+describe('the exponential / linear classifier itself (controls)', () => {
+  it('a known exponential pattern is classified exponential, a known linear one is not', () => {
+    const exp = cpuMsMin('(?:a|a)+b', [16, 24].map((n) => 'a'.repeat(n)), isExponential);
+    assert.ok(isExponential(exp), `(?:a|a)+b: CPU ms ${exp}`);
+    const lin = cpuMsMin('a+b', [16, 24].map((n) => 'a'.repeat(n)), isExponential, 2);
+    assert.ok(!isExponential(lin), `a+b: CPU ms ${lin}`);
+  });
+  it('one inflated reading on the small size does not turn exponential into "not exponential", nor linear into exponential', () => {
+    assert.strictEqual(isExponential([24, 104]), false, 'the failing reading as measured, taken alone');
+    assert.strictEqual(isExponential([Math.min(24, 0.2), Math.min(104, 44)]), true, 'its minimum with a clean look');
+    assert.strictEqual(isExponential([5, 5.5]), false, 'linear stays linear');
   });
 });

@@ -112,6 +112,8 @@ class GateTest {
     }
 
     let skippedByFlag = [];
+    // The hosted run passes its own ordering (src/core/hosted-priority.js); the CLI never does.
+    if (typeof opts.orderModules === 'function') modules = opts.orderModules(modules);
     if (opts.skipModules && opts.skipModules.length > 0) {
       const skip = new Set(opts.skipModules);
       skippedByFlag = modules.filter((m) => skip.has(m));

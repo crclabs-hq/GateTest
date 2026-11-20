@@ -61,6 +61,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { runFreshScan } = require('./lib/fresh-scan-report');
+const { startHeartbeat } = require('./lib/scan-heartbeat');
 
 const ROOT = path.resolve(__dirname, '..');
 const MANIFEST = path.join(ROOT, 'reliability-corpus', 'real-world.json');
@@ -438,11 +439,17 @@ function scan(dir, run = runFreshScan) {
   // its numbers.
   // cveFeed is skipped: the corpus measures rule precision on pinned bytes, and a live advisory feed answers
   // differently on each day an advisory is published (it has its own control tests, tests/cve-feed*.test.js).
-  const r = run([GATETEST, 'scan', '--suite', 'full', '--skip-module', 'cveFeed', '--project', dir], {
-    cwd: ROOT,
-    maxBuffer: 64 * 1024 * 1024,
-    timeout: 20 * 60 * 1000,
-  }, { label: 'realworld' });
+  const beat = startHeartbeat(path.basename(dir));
+  let r;
+  try {
+    r = run([GATETEST, 'scan', '--suite', 'full', '--skip-module', 'cveFeed', '--project', dir], {
+      cwd: ROOT,
+      maxBuffer: 64 * 1024 * 1024,
+      timeout: 20 * 60 * 1000,
+    }, { label: 'realworld' });
+  } finally {
+    beat.stop();
+  }
   if (r.crash) throw new Error(`NOT CHECKED: ${r.crash}`);
   const m = r.output.match(/^\s*Errors:\s*(\d+)\s*(?:blocking)?/m);
   if (!m) {

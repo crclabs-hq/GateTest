@@ -56,4 +56,7 @@ function salesPausedBody() {
   return { error: SALES_PAUSED_MESSAGE, code: 'sales_paused' };
 }
 
-module.exports = { salesPaused, salesPausedBody, SALES_PAUSED_MESSAGE, SALES_PAUSED_LINE, SALES_UNKNOWN_LINE, SALES_OPEN_LINE };
+/** The decorative mark beside a closed line: slashed circle (unavailable, paused), dashed ring (cannot tell). Shape plus word, never colour. */
+const SALES_GLYPH = { paused: '\u2298', unknown: '\u25CC' };
+
+module.exports = { SALES_GLYPH, salesPaused, salesPausedBody, SALES_PAUSED_MESSAGE, SALES_PAUSED_LINE, SALES_UNKNOWN_LINE, SALES_OPEN_LINE };

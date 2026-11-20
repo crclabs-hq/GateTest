@@ -257,6 +257,26 @@ function fallbackSentence(scanResult, moduleCount) {
 }
 
 /**
+ * Did this scan run less than the full engine over every intended module?
+ * `null` for a full-engine, complete scan; otherwise `{kind, sentence}`:
+ * `fallback` (the in-memory subset ran) or `cut` (time budget or a module that
+ * did not complete), with the one sentence a customer reads. A host that shows
+ * a green tick for success must not show it for these (Doctrine 6, KI 169).
+ * It does not change `computeGateVerdict`; callers decide what to post.
+ *
+ * @param {object} scanResult
+ * @param {object} [verdict]  the `computeGateVerdict` result, if already computed
+ * @returns {{kind:'fallback'|'cut', sentence:string}|null}
+ */
+function incompleteRun(scanResult, verdict) {
+  const fb = fallbackSentence(scanResult);
+  if (fb) return { kind: 'fallback', sentence: fb };
+  const cut = verdict && verdict.cut ? verdict.cut : budgetCutOf(scanResult);
+  if (!cut) return null;
+  return { kind: 'cut', sentence: partialSentence(scanResult) || 'Partial scan, not a pass.' };
+}
+
+/**
  * The cut in numbers — `{status, ran, intended, deferred, seconds, crashed,
  * byBudget}` — or null for a full run. A budget cut prefers
  * `engineMeta.budget` (runner summary.budget) and falls back to counting the
@@ -313,7 +333,9 @@ function partialSentence(scanResult) {
   if (cut.byRead) return readVerdictSentence(scanResult);
   const base = cut.byBudget
     ? budgetVerdictSentence({
-      gateStatus: cut.status,
+      // The engine's own verdict, not the cut's: a run that was cut AND has a blocking
+      // finding must say it blocked (budgetVerdictSentence reads gateStatus for that).
+      gateStatus: (scanResult.engineMeta && scanResult.engineMeta.gateStatus) || cut.status,
       budget: { seconds: cut.seconds === null ? undefined : cut.seconds, intended: cut.intended, ran: cut.ran, deferredCount: cut.deferred },
     })
     : crashVerdictSentence(cut);
@@ -868,6 +890,18 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   }
 
   const counts = countBlocking(scanResult);
+
+  // A diff-eligible scan (a pull request or branch head) that fell back to the whole repository AND
+  // could not attribute findings to the change has nothing to judge the change by: its blockers are
+  // the standing backlog. That is "not checked" (host: error), never "failed" on someone else's code
+  // (Doctrine 1/6, Forbidden #25). Attributed fallbacks (base readable) still fail on in-change blockers.
+  const fallbackReason = scanResult.engineMeta && typeof scanResult.engineMeta.diffScopeFallback === 'string' ? scanResult.engineMeta.diffScopeFallback : '';
+  if (fallbackReason && !counts.attributed && counts.blocking > 0) {
+    return {
+      ...base, ...counts, state: 'error', diffScopeFallback: fallbackReason,
+      reason: `Not checked: the diff scope fell back to the whole repository (${fallbackReason}) and findings could not be attributed to this change, so ${counts.blocking} blocking finding(s) cannot be judged as new — not a pass, not a block`,
+    };
+  }
   const wouldFail = counts.attributed ? counts.blockingInChange > 0 : counts.blocking > 0;
   const state = enforced && wouldFail ? 'failure' : 'success';
 
@@ -906,9 +940,50 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
  * finding list, the module(s) that failed; with neither, says it is not named.
  */
 function headlineOf(blockers, blockedModules) {
-  if (blockers.length > 0) return `${blockerBrief(blockers[0])}${blockers.length > 1 ? ` +${blockers.length - 1} more` : ''}`;
+  if (blockers.length > 0) return namedBlockers(blockers, { names: BLOCKERS_NAMED_MAX, more: 'full list in the scan report' });
   if (blockedModules.length > 0) return `module ${blockedModules[0]}${blockedModules.length > 1 ? ` +${blockedModules.length - 1} more` : ''} (no finding list; see the full report)`;
   return 'not named (no finding list; see the full report)';
+}
+
+/** How many blockers a verdict sentence names, and how many a list (comment, callback payload) carries. */
+const BLOCKERS_NAMED_MAX = 5;
+const BLOCKERS_LISTED_MAX = 25;
+
+/**
+ * `rule file:line, rule file:line +N more`: up to `names` blockers, fewer when `room`
+ * characters would be exceeded (a commit status is 140 long), never fewer than one.
+ * `more` is an optional note after the "+N more".
+ */
+function namedBlockers(blockers, { names = BLOCKERS_NAMED_MAX, room = Infinity, more = '' } = {}) {
+  const note = more ? ` (${more})` : '';
+  let shown = Math.min(names, blockers.length);
+  const render = (k) => `${blockers.slice(0, k).map(blockerBrief).join(', ')}${blockers.length > k ? ` +${blockers.length - k} more${note}` : ''}`;
+  while (shown > 1 && render(shown).length > room) shown -= 1;
+  return render(shown);
+}
+
+/**
+ * The blockers IN THIS CHANGE of a stored scan result, for the host to show and for the
+ * callback payload: `blocking === true && inDiff === true`, the filter that reproduces the
+ * verdict counts. Sorted by file then line, capped at BLOCKERS_LISTED_MAX with the cap
+ * stated (`truncated`, `total`), never silent. Carries no evidence and no file content.
+ * @returns {{total:number, shown:number, truncated:boolean, findings:{module:string, rule:string, file:string, line:number|null, message:string, ignoreLine:string|null}[]}}
+ */
+function inChangeBlockersOf(scanResult) {
+  const all = scanResult && Array.isArray(scanResult.findings) ? scanResult.findings : [];
+  const mine = all
+    .filter((f) => f && !f.duplicateOf && f.blocking === true && f.inDiff === true)
+    .map((f) => ({
+      module: String(f.module || ''),
+      rule: String(f.rule || f.module || 'unknown'),
+      file: typeof f.file === 'string' ? f.file : '',
+      line: Number.isInteger(f.line) ? f.line : null,
+      message: String(f.message || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+      ignoreLine: typeof f.ignoreLine === 'string' && f.ignoreLine ? f.ignoreLine.replace(/[\r\n]+/g, ' ').slice(0, 300) : null,
+    }))
+    .sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : (a.line ?? 0) - (b.line ?? 0)));
+  const findings = mine.slice(0, BLOCKERS_LISTED_MAX);
+  return { total: mine.length, shown: findings.length, truncated: mine.length > findings.length, findings };
 }
 
 /** Names of the modules a scan reported as failed, for a red verdict that has no finding list. */
@@ -1009,4 +1084,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };

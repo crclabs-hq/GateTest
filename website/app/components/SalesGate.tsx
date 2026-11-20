@@ -2,7 +2,7 @@
 
 import { createContext, useContext, type ReactNode } from "react";
 import { useSalesGate, type SalesGateState } from "./useSalesStatus";
-import { SALES_PAUSED_LINE, SALES_UNKNOWN_LINE } from "@/app/lib/sales-pause";
+import { SALES_GLYPH, SALES_PAUSED_LINE, SALES_UNKNOWN_LINE } from "@/app/lib/sales-pause";
 
 /** A gate that is known not to be selling: paused, or cannot tell. */
 type ClosedGate = Extract<SalesGateState, { state: "paused" } | { state: "unknown" }>;
@@ -27,7 +27,7 @@ export function SalesClosedNote({ className = "" }: { className?: string }) {
       data-sales-gate={gate.state}
       className={`flex items-start gap-2 text-sm leading-relaxed text-foreground ${className}`}
     >
-      <span aria-hidden="true" className="shrink-0 font-mono text-muted">{paused ? "⊘" : "◌"}</span>
+      <span aria-hidden="true" className="shrink-0 font-mono text-muted">{paused ? SALES_GLYPH.paused : SALES_GLYPH.unknown}</span>
       <span>{paused ? SALES_PAUSED_LINE : SALES_UNKNOWN_LINE}</span>
     </p>
   );
