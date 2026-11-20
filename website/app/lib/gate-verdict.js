@@ -260,7 +260,13 @@ function fallbackSentence(scanResult, moduleCount) {
  * A changed file the capped read did not load (`changedAllRead === false`, set by
  * scan-executor.ts) means the verdict says nothing about that file: not a pass
  * (Doctrine 6). `true` (every changed path read) and `null` (no base known) are
- * not this. The result carries no count or path list, so the sentence has none.
+ * not this. `changedUnread` (scan-executor.ts) carries the count and up to 20
+ * paths; `count: null` means the true number is unknowable (head cut at the wide
+ * cap), so the sentence says "at least one" and lists nothing. The cap's size is
+ * not written here: it lives in scan-executor.ts and differs by tier, so naming a
+ * number would go stale (Doctrine 7). Paths come from the customer's repository,
+ * so control characters and markdown punctuation are neutralised before they reach
+ * a PR comment or the host summary.
  * @returns {string|null}
  */
 function unreadChangedSentence(scanResult) {
@@ -270,12 +276,19 @@ function unreadChangedSentence(scanResult) {
   if (count === null) {
     return 'Not judged: at least one file changed in this PR was not read (the scan file cap), so this is not a pass for the change.';
   }
-  const paths = Array.isArray(u.paths) ? u.paths.filter((x) => typeof x === 'string' && x) : [];
+  const paths = Array.isArray(u.paths) ? u.paths.filter((x) => typeof x === 'string' && x).map(safePathText).filter(Boolean) : [];
   const named = paths.slice(0, 5);
   const more = count - named.length;
   const list = named.length ? `: ${named.join(', ')}${more > 0 ? ` +${more} more` : ''}` : '';
   const what = count === 1 ? '1 file changed in this PR was' : `${count} files changed in this PR were`;
-  return `Not judged: ${what} not read (the 4,000-file scan cap)${list}. This is not a pass for the change.`;
+  return `Not judged: ${what} not read (the scan file cap)${list}. This is not a pass for the change.`;
+}
+
+/** One line of display text for a repository path: control characters become spaces,
+ *  markdown punctuation is dropped, and the result is capped at 120 characters. */
+function safePathText(p) {
+  const flat = String(p).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/[`*_[\]<>|]/g, '').trim();
+  return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat;
 }
 
 /**

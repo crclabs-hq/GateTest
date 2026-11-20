@@ -79,7 +79,7 @@ const unreadText = (r) => incompleteRun(r, computeGateVerdict(r, 'strict')).sent
 
 test('unread count 3 with paths: names 3 and the paths, error on both hosts', () => {
   const r = cappedUnread(3, ['a.js', 'b.js', 'c.js']);
-  assert.equal(unreadText(r), 'Not judged: 3 files changed in this PR were not read (the 4,000-file scan cap): a.js, b.js, c.js. This is not a pass for the change.');
+  assert.equal(unreadText(r), 'Not judged: 3 files changed in this PR were not read (the scan file cap): a.js, b.js, c.js. This is not a pass for the change.');
   assert.equal(toCommitState(r, 'strict'), 'error');
   const p = payload(r);
   assert.equal(p.status, 'error');
@@ -113,4 +113,24 @@ test('control: changedAllRead true carries no unread sentence and passes unchang
   assert.equal(incompleteRun(r, computeGateVerdict(r, 'strict')), null);
   assert.equal(toCommitState(r, 'strict'), 'success');
   assert.equal(payload(r).status, 'passed');
+});
+
+// Paths are the customer's text: one line each, no markdown, bounded; a plain path is untouched.
+test('a path with a newline and markdown is flattened before it reaches the summary', () => {
+  const r = cappedUnread(2, ['evil\n## pwn/**x**.js', `${'d/'.repeat(80)}long.js`]);
+  const s = unreadText(r);
+  assert.doesNotMatch(s, /\n/);
+  assert.doesNotMatch(s, /\*\*|##\s*pwn\/\*/);
+  assert.match(s, /evil ## pwn\/x\.js/);
+  assert.match(s, /…/);
+  const p = payload(r);
+  assert.doesNotMatch(p.summary, /\n## pwn/);
+});
+
+test('control: an ordinary nested path is named exactly as written', () => {
+  assert.match(unreadText(cappedUnread(1, ['src/app/page-1.tsx'])), /: src\/app\/page-1\.tsx\./);
+});
+
+test('the sentence names no cap size (it lives in scan-executor.ts and differs by tier)', () => {
+  assert.doesNotMatch(unreadText(cappedUnread(3, ['a.js', 'b.js', 'c.js'])), /\d,?\d{3}-file/);
 });
