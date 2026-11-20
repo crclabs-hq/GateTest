@@ -163,7 +163,10 @@ function component(name, state, detail) {
 function safely(name, fn) {
   try {
     const out = fn();
-    if (isObject(out) && typeof out.state === 'string') return component(name, out.state, out.detail);
+    if (isObject(out) && typeof out.state === 'string') {
+      const c = component(name, out.state, out.detail);
+      return 'queue' in out ? { ...c, queue: out.queue } : c;
+    }
     return component(name, 'unknown', UNKNOWN_DETAIL);
   } catch {
     return component(name, 'unknown', UNKNOWN_DETAIL);
@@ -192,6 +195,33 @@ function mapWebsite(readings) {
  * that is not coming at the usual pace.
  */
 function mapHostedScans(rawQueue) {
+  const verdict = judgeHostedScans(rawQueue);
+  return { ...verdict, queue: hostedQueueCounts(rawQueue) };
+}
+
+/**
+ * The stable machine-readable twin of the prose, from the same reading:
+ * { queued, running, stuck, completed24h } or null when any of them cannot be
+ * read (never a fake 0). `stuck` is a lower bound: the reading carries only the
+ * oldest queued job's age, so it is 1 when that job has waited past the ceiling
+ * and 0 otherwise. `completed24h` is the recent window's completed count.
+ */
+function hostedQueueCounts(rawQueue) {
+  const queue = validQueue(rawQueue);
+  if (!queue) return null;
+  const recent = queue.recent;
+  if (!usable(recent) || recent.checked !== true || !isCount(recent.done) || !isCount(recent.dead)) return null;
+  const oldest = Number(queue.oldest_queued_age_s);
+  const stale = asCount(queue.queued) > 0 && Number.isFinite(oldest) && oldest > QUEUE_STALE_SECONDS;
+  return { queued: asCount(queue.queued), running: asCount(queue.running), stuck: stale ? 1 : 0, completed24h: recent.done };
+}
+
+/** The Hosted scans component always carries `queue` (null when it could not be built). */
+function withQueueField(c) {
+  return 'queue' in c ? c : { ...c, queue: null };
+}
+
+function judgeHostedScans(rawQueue) {
   const queue = validQueue(rawQueue);
   if (!queue) return { state: 'unknown', detail: UNKNOWN_DETAIL };
   const queued = asCount(queue.queued);
@@ -410,7 +440,7 @@ function summarisePublicStatus(readings) {
 
   const components = [
     safely('Website', () => mapWebsite({ build })),
-    safely('Hosted scans', () => mapHostedScans(queue)),
+    withQueueField(safely('Hosted scans', () => mapHostedScans(queue))),
     safely('Scan worker', () => mapScanWorker(worker, queue, now)),
     safely('GitHub App webhooks', () => mapWebhooks(webhooks, now)),
     safely('API', () => mapApi(readiness)),

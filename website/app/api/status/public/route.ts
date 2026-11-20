@@ -13,6 +13,14 @@
  * This route says nothing an operator would need and nothing a stranger
  * should not see: no env var names, no hostnames, no error text.
  *
+ * Stable contract, "Hosted scans" component: besides state and detail it carries
+ *   queue: { queued: number, running: number, stuck: number, completed24h: number } | null
+ * built from the same readings as the detail sentence. All four are
+ * non-negative integers. `stuck` is a lower bound (0, or 1 when the oldest
+ * queued job has waited past the ceiling). `queue` is null when any reading is
+ * unavailable (never zeros); `state` keeps its meaning either way. Names and
+ * types are stable; consumers must treat null as "not checked".
+ *
  * Never 500s: the collector guards every reading and the mapper never
  * throws; a failure at this level still answers with an all-unknown body.
  * Cached 30s (the collector's TTL) and marked cacheable for the same window.
