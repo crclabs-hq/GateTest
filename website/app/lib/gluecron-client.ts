@@ -1043,9 +1043,10 @@ interface RepoFilesResult {
   /** why the host archive was not used (Gluecron-hosted loads that fell back to per-file reads); null when it was used or never tried. Reaches the verdict text (gate-verdict.js). */
   archiveFallback?: { reason: string; status: number | null; elapsedMs: number } | null;
   /**
-   * With `withDigests` on an archive read: sha1 of EVERY filtered text file the archive carried, including
-   * those past `maxFiles` (whose contents this result does not hand over). Two reads' digests give the
-   * complete changed set of a change whatever the repository's size. Absent on the per-file "api" source.
+   * With `withDigests` on an archive read: sha1 of EVERY filtered text file the archive carried (empty ones
+   * included), past `maxFiles` too (whose contents this result does not hand over). Two reads' digests give the
+   * complete changed set of the readable files up to the archive reader's caps; binary files and files over
+   * the per-file byte cap carry no digest. Absent on the per-file "api" source.
    */
   digests?: Map<string, string>;
   /** false when the archive reader itself dropped text files (its own cap): the digests are then a subset and prove nothing about the rest */
@@ -1279,9 +1280,11 @@ export function resultFromSnapshot(
   let loadable = 0;
   for (const p of ordered) {
     const c = snap.contents.get(p);
+    if (c === undefined) continue;
+    // An empty file is digested (a file emptied by the change is a change) but not loaded, as before.
+    if (digests) digests.set(p, crypto.createHash("sha1").update(c).digest("hex"));
     if (!c) continue;
     loadable++;
-    if (digests) digests.set(p, crypto.createHash("sha1").update(c).digest("hex"));
     if (fileContents.length < maxFiles) fileContents.push({ path: p, content: c });
   }
   const truncated = snap.truncated || loadable > fileContents.length;

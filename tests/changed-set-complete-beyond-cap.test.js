@@ -53,10 +53,11 @@ function tarEntry(name, text) {
 let allDiffer = false;
 let identical = false; // head identical to base
 let archiveCap = 100000; // the archive reader's own file cap (snapshot maxFiles)
+let headChanged = null; // override the changed file's head text ('' = emptied, a >1 MB string = oversize)
 const tars = new Map();
 function treeTar(ref) {
   const isBase = ref === BASE_SHA || identical;
-  const key = `${isBase}|${allDiffer}`;
+  const key = `${isBase}|${allDiffer}|${isBase ? '' : headChanged === null ? 'n' : headChanged.length}`;
   if (tars.has(key)) return tars.get(key);
   const mark = allDiffer && isBase ? '// base\n' : '';
   const entries = [['r-x/package.json', '{"name":"cap","version":"1.0.0"}\n' + mark]];
@@ -65,7 +66,7 @@ function treeTar(ref) {
     const body = i >= WIDE - 10 ? UNCHANGED_SECRET : `module.exports = ${i};\n`;
     entries.push([`r-x/src/f${String(i).padStart(5, '0')}.js`, body + mark]);
   }
-  entries.push([`r-x/${CHANGED}`, isBase ? OLD : NEW]);
+  entries.push([`r-x/${CHANGED}`, isBase ? OLD : headChanged === null ? NEW : headChanged]);
   const buf = Buffer.concat([...entries.map(([n, t]) => tarEntry(n, t)), Buffer.alloc(1024, 0)]);
   tars.set(key, buf);
   return buf;
@@ -162,5 +163,24 @@ describe('the changed set is complete beyond the wide read', () => {
       const res = await run();
       assert.strictEqual(res.changedAllRead, null);
     } finally { archiveCap = 100000; }
+  });
+
+  it('(3) a file emptied by the change is a change: changedAllRead true and the empty file is handed to the engine', async () => {
+    headChanged = '';
+    try {
+      const res = await run();
+      assert.strictEqual(res.changedAllRead, true);
+      assert.ok(handed.some((f) => f.path === CHANGED && f.content === ''), 'the emptied file is read as changed');
+    } finally { headChanged = null; }
+  });
+
+  it('(4) a file that grew past the per-file read limit is changed and unread: changedAllRead false, count 1, never a pass', async () => {
+    headChanged = 'x'.repeat(1024 * 1024 + 1);
+    try {
+      const res = await run();
+      assert.strictEqual(res.changedAllRead, false);
+      assert.equal(res.changedUnread.count, 1);
+      assert.deepEqual(res.changedUnread.paths, [CHANGED]);
+    } finally { headChanged = null; }
   });
 });

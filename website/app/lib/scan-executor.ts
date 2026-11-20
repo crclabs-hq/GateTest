@@ -517,7 +517,7 @@ export async function runScan(
         throw new Error(`${baseLoaded.readCoverage.unread} base files could not be read from the git host`);
       }
       // The changed set. With a digest of every text file on both sides (the archive reads), a path is
-      // changed when its digests differ or it is new, whatever the repository's size: a file beyond the wide
+      // changed when its digests differ or it is new, up to the archive reader's caps: a file beyond the wide
       // read is compared by digest and its text is fetched only when it changed. Without them (the per-file
       // fallback) the sets can only be compared where both sides were read, and the answer is partial.
       const headD = loaded.digests, baseD = baseLoaded.digests;
@@ -526,6 +526,9 @@ export async function runScan(
       const baseByPath = new Map<string, string>();
       const sameAsHead = new Set<string>();
       let readable = fileContents;
+      // Changed paths no scan can read: a path on both sides with a digest on only one (it became, or
+      // stopped being, binary or over the per-file byte cap). Counted as changed and unread, never as read.
+      const unreadableChanged: string[] = [];
       if (byDigest && headD && baseD && headContentOf && baseContentOf) {
         const have = new Set(fileContents.map((f) => f.path));
         readable = [...fileContents];
@@ -536,7 +539,14 @@ export async function runScan(
           if (have.has(p)) continue;
           const text = headContentOf(p);
           if (text !== undefined) readable.push({ path: p, content: text });
+          else unreadableChanged.push(p);
         }
+        const headListed = new Set(files);
+        for (const p of baseD.keys()) if (!headD.has(p) && headListed.has(p)) unreadableChanged.push(p);
+        // The head snapshot is not needed past this point; drop its accessors so the engine run does not
+        // keep the whole archive alive (the base one goes with baseLoaded below).
+        loaded.contentOf = undefined;
+        loaded.digests = undefined;
       } else {
         const headByPath = new Map(fileContents.map((f) => [f.path, f.content]));
         for (const f of baseLoaded.fileContents) {
@@ -568,16 +578,21 @@ export async function runScan(
       // With digests on both sides the changed set is complete, so the count is exact and a cut head read
       // no longer makes the answer unknown.
       const setComplete = byDigest || !headCutAtWideCap;
-      if (capped.changedBeyondCap > 0) changedAllRead = false;
+      const unreadCount = capped.changedBeyondCap + unreadableChanged.length;
+      if (unreadCount > 0) changedAllRead = false;
       else changedAllRead = setComplete ? true : null;
-      changedUnread = changedAllRead === false ? { count: setComplete ? capped.changedBeyondCap : null, paths: capped.unreadPaths.slice(0, 20) } : undefined;
+      changedUnread = changedAllRead === false
+        ? { count: setComplete ? unreadCount : null, paths: [...unreadableChanged, ...capped.unreadPaths].slice(0, 20) }
+        : undefined;
       // The repository was capped whenever more files were read than the cap, changed ones or not.
-      if (capped.changedBeyondCap > 0) {
+      if (unreadableChanged.length > 0 && capped.changedBeyondCap === 0) {
+        loaded.warning = `${unreadableChanged.length} changed file(s) became or stopped being binary or larger than the per-file read limit — not checked for this change.`;
+      } else if (capped.changedBeyondCap > 0) {
         loaded.truncated = true;
-        loaded.warning = `${capped.changedBeyondCap} changed file(s) are beyond the ${ENGINE_MAX_FILES}-file scan cap — not checked for this change.`;
+        loaded.warning = `${unreadCount} changed file(s) were not read (${capped.changedBeyondCap} beyond the ${ENGINE_MAX_FILES}-file scan cap) — not checked for this change.`;
       } else if (byDigest && (headCount > ENGINE_MAX_FILES || loaded.truncated)) {
         loaded.truncated = true;
-        loaded.warning = `Repository has more text files than the ${ENGINE_MAX_FILES}-file scan cap — analysed ${ENGINE_MAX_FILES}, with every file this change touched among them; findings in the remainder are not reported.`;
+        loaded.warning = `Repository has more text files than the ${ENGINE_MAX_FILES}-file scan cap — analysed ${ENGINE_MAX_FILES}, with every text file this change touched among them (binary files and files over the per-file read limit are never read); findings in the remainder are not reported.`;
       } else if (headCount > ENGINE_MAX_FILES) {
         loaded.truncated = true;
         loaded.warning = loaded.warning || `Repository has more text files than the ${ENGINE_MAX_FILES}-file scan cap — analysed the first ${ENGINE_MAX_FILES}, with the files this change touched among them; findings in the remainder are not reported.`;
