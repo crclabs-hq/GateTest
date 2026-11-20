@@ -10,6 +10,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const CrossFileTaint = require('../src/modules/cross-file-taint.js');
+const { assertNotSuperlinear } = require('./helpers/bounded-work');
+const { blankCalls } = require('../src/core/escape-sanitisers');
 
 async function sinks(files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-taint-esc-'));
@@ -148,5 +150,32 @@ describe('crossFileTaint escapers by body: fires', () => {
   it('an escaped operand next to a raw request value on the same sink line', async () => {
     const out = await sinks({ 'src/lib/escape.ts': HTML_ESCAPER, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), '  el.innerHTML = "<p>" + escapeHtml(id) + req.query.other + "</p>";') });
     assert.deepStrictEqual(out, fires);
+  });
+  it('an & < > " escaper inside a SINGLE-quoted attribute (it does not escape the apostrophe)', async () => {
+    const t = await sinks({ 'src/lib/escape.ts': HTML_ESCAPER, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), "  el.innerHTML = `<a title='${escapeHtml(id)}'>x</a>`;") });
+    const c = await sinks({ 'src/lib/escape.ts': HTML_ESCAPER, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), `  el.innerHTML = "<a title='" + escapeHtml(id) + "'>x</a>";`) });
+    assert.deepStrictEqual([t, c], [fires, fires]);
+  });
+  it('an HTML escaper inside a style element (entities do not protect CSS)', async () => {
+    const out = await sinks({ 'src/lib/escape.ts': HTML_ESCAPER, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), '  el.innerHTML = `<style>.a{color:${escapeHtml(id)}}</style>`;') });
+    assert.deepStrictEqual(out, fires);
+  });
+  it('an unquoted attribute value', async () => {
+    const out = await sinks({ 'src/lib/escape.ts': HTML_ESCAPER, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), '  el.innerHTML = `<a title=${escapeHtml(id)}>x</a>`;') });
+    assert.deepStrictEqual(out, fires);
+  });
+});
+
+describe('crossFileTaint escapers by body: single-quote control and cost', () => {
+  it('an escaper that also escapes the apostrophe is sound in a single-quoted attribute', async () => {
+    const src = "export function escapeHtml(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;').replace(/'/g, '&#39;'); }\n";
+    const out = await sinks({ 'src/lib/escape.js': src, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), "  el.innerHTML = `<a title='${escapeHtml(id)}'>x</a>`;") });
+    assert.deepStrictEqual(out, []);
+  });
+  it('blankCalls is linear in the line (f(x) repeated, and unclosed calls)', async () => {
+    for (const unit of ['f(x) ', 'f(']) {
+      await assertNotSuperlinear(assert, `blankCalls ${unit}`, (n) => { const line = unit.repeat(n); return () => blankCalls(line, () => true); }, { sizes: [5000, 40000] });
+    }
+    assert.strictEqual(blankCalls('a(b) c(d)', () => true), '0000 0000');
   });
 });

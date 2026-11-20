@@ -1293,10 +1293,12 @@ class CrossFileTaintModule extends BaseModule {
     const kindsOf = (n) => this._escapeKinds(abs, n, fileData).kinds;
     const named = [...String(hit.contextLines || '').matchAll(/(?<![\w$.])(escape[\w$]*)\s*\(/g)].map((m) => m[1]);
     verdict.ignoreEscapeName = named.length > 0 && named.every((n) => { const k = this._escapeKinds(abs, n, fileData); return k.inRepo && k.judged; });
-    const kind = sinkContext(hit.contextLines, hit.rawLine);
     const above = String(hit.contextLines || '');
     const head = above.endsWith(hit.rawLine) ? above.slice(0, above.length - hit.rawLine.length) : '';
-    const blanked = blankCalls(hit.rawLine, (name, before) => kindFits(kindsOf(name), kind, head + before));
+    const blanked = blankCalls(hit.rawLine, (name, before) => {
+      const text = head.slice(-1600) + before;
+      return kindFits(kindsOf(name), sinkContext(text, hit.rawLine), text);
+    });
     const list = Array.from(vars);
     // Every tainted operand is judged: a request source left on the line (a
     // second operand next to the escaped one) keeps the hit.

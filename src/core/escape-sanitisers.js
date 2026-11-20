@@ -31,6 +31,7 @@ const CODES = { '<': 0x3c, '>': 0x3e, '&': 0x26, '"': 0x22 };
 const SCRIPT_CHARS = ['<', '>', '&'];
 const HTML_CHARS = ['&', '<', '>', '"'];
 const ENTITY = { '&': /^&(?:amp|#0*38|#x0*26);$/i, '<': /^&(?:lt|#0*60|#x0*3c);$/i, '>': /^&(?:gt|#0*62|#x0*3e);$/i, '"': /^&(?:quot|#0*34|#x0*22);$/i };
+const APOS = /^&(?:apos|#0*39|#x0*27);$/i;
 const scriptForm = (ch, v) => new RegExp(String.raw`^\\(?:u00${CODES[ch].toString(16)}|x${CODES[ch].toString(16)})$`, 'i').test(v);
 
 // `src` with comments blanked (code) and with string, template and regex
@@ -249,6 +250,7 @@ function bodyKinds(body, params, code, sk) {
   const entity = (ch) => has(ch, (v) => ENTITY[ch].test(v), ops);
   if (['&', '<', '>'].every(entity)) kinds.add('text');
   if (HTML_CHARS.every(entity)) kinds.add('html');
+  if (kinds.has('html') && has("'", (v) => APOS.test(v), ops)) kinds.add('sq');
   return { kinds, judged };
 }
 
@@ -319,20 +321,33 @@ function importsOf(code) {
   return out;
 }
 
-// `line` with every bare call `name(...)` for which `pick(name)` is true blanked.
+const BEFORE_WINDOW = 400;
+
+// `line` with every bare call `name(...)` for which `pick(name, before)` is true
+// blanked. ONE left-to-right pass: parens are paired once, the output is built
+// from segments, and `before` is a bounded window, so the work is linear in the
+// line (a line of 'f(x) ' x 40k took 4.3 s with the re-slicing version).
 function blankCalls(line, pick) {
-  let out = line;
+  const close = new Int32Array(line.length).fill(-1);
+  const stack = [];
+  for (let k = 0; k < line.length; k += 1) {
+    if (line[k] === '(') stack.push(k);
+    else if (line[k] === ')' && stack.length) close[stack.pop()] = k;
+  }
+  const parts = [];
+  let last = 0;
   const re = /(?<![\w$.])([\w$]+)\s*\(/g;
   let m;
-  while ((m = re.exec(out))) {
-    if (!pick(m[1], out.slice(0, m.index))) continue;
+  while ((m = re.exec(line))) {
     const open = m.index + m[0].length - 1;
-    const end = matchClose(out, open, '(', ')');
-    if (end === -1) continue;
-    out = out.slice(0, m.index) + '0'.repeat(end + 1 - m.index) + out.slice(end + 1);
-    re.lastIndex = m.index + 1;
+    const end = close[open];
+    if (end === -1 || !pick(m[1], line.slice(Math.max(0, m.index - BEFORE_WINDOW), m.index))) continue;
+    parts.push(line.slice(last, m.index), '0'.repeat(end + 1 - m.index));
+    last = end + 1;
+    re.lastIndex = last;
   }
-  return out;
+  parts.push(line.slice(last));
+  return parts.join('');
 }
 
 /**
@@ -344,7 +359,7 @@ function blankCalls(line, pick) {
 function functionKinds(def, kindsOf) {
   const kinds = new Set(def.kinds);
   if (!def.params.length || /\b(?:this|arguments)\b/.test(def.body)) return kinds;
-  for (const k of ['script', 'html', 'text']) {
+  for (const k of ['script', 'html', 'sq', 'text']) {
     const rest = blankCalls(def.body, (name) => kindsOf(name).has(k));
     const free = def.params.some((p) => new RegExp(String.raw`(?<![\w$.])${p.replace(/\$/g, '\\$')}(?![\w$])`).test(rest));
     if (!free && rest !== def.body) kinds.add(k);
@@ -362,24 +377,44 @@ function markupBefore(prefix) {
   return String(prefix || '').replace(/\$\{/g, '').replace(/(["'`])\s*\+\s*(?:[\w$.()[\]]+\s*\+\s*)*(["'`])/g, '').replace(/["'`]\s*\+\s*$/, '').replace(/=>/g, '');
 }
 
+// Quote style of the attribute value open at the end of the tag text `tag`
+// (from its `<`): `"`, `'`, or null (unquoted, or not in a value).
+function openQuote(tag) {
+  let q = null;
+  for (let k = 0; k < tag.length; k += 1) {
+    let c = tag[k];
+    if (c === '\\' && (tag[k + 1] === '"' || tag[k + 1] === "'")) { k += 1; c = tag[k]; }
+    if (q === null && (c === '"' || c === "'") && /=\s*\\?$/.test(tag.slice(Math.max(0, k - 4), k))) q = c;
+    else if (q !== null && c === q) q = null;
+  }
+  return q;
+}
+
 /**
  * May a call whose escaper proves `kinds` stand at the end of `prefix`, in
- * `ctx` (`script` inside a script element, else `html`)? Script text needs the
- * script escaper. Elsewhere: never in a URL or handler attribute; inside a tag
- * (an attribute value) the quote must be escaped too (`html`); in HTML text
- * `& < >` is enough (`text`).
+ * `ctx` (`script` inside a script element, `style` inside a style element,
+ * else `html`)? Script text needs the script escaper; CSS is never made safe by
+ * an entity escape. Elsewhere: never in a URL or handler attribute; inside a
+ * tag the value must be quoted and the escaper must escape THAT quote (`html`
+ * for ", `sq` for '); in HTML text `& < >` is enough (`text`).
  */
 function kindFits(kinds, ctx, prefix) {
+  if (ctx === 'style') return false;
   if (ctx === 'script') return kinds.has('script');
   const p = markupBefore(prefix);
   if (URL_ATTR_RE.test(p)) return false;
-  if (p.lastIndexOf('<') > p.lastIndexOf('>')) return kinds.has('html');
+  const lt = p.lastIndexOf('<');
+  if (lt > p.lastIndexOf('>')) {
+    const q = openQuote(p.slice(lt));
+    return q === '"' ? kinds.has('html') : q === "'" ? kinds.has('sq') : false;
+  }
   return kinds.has('html') || kinds.has('text');
 }
 
-/** The output context of a DOM-inject sink: `script` inside a script element, else `html`. */
+/** The output context of a DOM-inject sink: `script`, `style` or `html`. */
 function sinkContext(contextLines, sinkLine) {
   const text = String(contextLines || '');
+  if (text.lastIndexOf('<style') > text.lastIndexOf('</style')) return 'style';
   const inScript = text.lastIndexOf('<script') > text.lastIndexOf('</script') || /script\w*\s*\.\s*(?:innerHTML|text)\b/i.test(sinkLine);
   return inScript ? 'script' : 'html';
 }
