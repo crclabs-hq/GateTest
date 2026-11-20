@@ -1560,6 +1560,16 @@
       "done": false
     },
     {
+      "id": "pr-9279-protected-path-2026-11-20",
+      "title": "PR 9279 is green and waits for you because it touches integrations/ (a CLAUDE.md protected path)",
+      "since": "2026-11-20",
+      "unblocks": "Merging PR 9279 under the contract. Reported by lead session gatetest-4d: the PR is green; its diff touches integrations/, and the PROTECTED PLATFORMS rule says to get your authorization before touching that directory. Not merged on main as read 2026-11-20T00:11Z; the PR's contents were not re-read by the docs builder.",
+      "step": "Read PR 9279 on Merjax and say go or no-go on the integrations/ change.",
+      "where": "Merjax ccantynz/gatetest PR 9279",
+      "priority": 2,
+      "done": false
+    },
+    {
       "id": "decision-scan-box-size-2026-11-20",
       "title": "A bigger scan box: 8 vCPU / 16 GB (estimate only), against about 20 to 24 USD a month today",
       "since": "2026-11-20",
@@ -1567,6 +1577,16 @@
       "step": "After #9367 and #9338 are live the orchestrator re-measures queue depth and wait, and brings the numbers. If they do not close the gap you resize gatetest-1 in the Vultr control panel (price to be confirmed there before you click) or approve a second lane.",
       "where": "the gatetest-1 box (Vultr control panel)",
       "priority": 2,
+      "done": false
+    },
+    {
+      "id": "nyilo-notice-9308-undelivered-2026-11-20",
+      "title": "A note for the Nyilo session: the PR 9308 notice could not be delivered (session unreachable)",
+      "since": "2026-11-20",
+      "unblocks": "The Nyilo session learning that its report (KI 167, authBypass on project-local gates) was fixed by PR 9308 (merge 48cda1a23). Reported by lead session gatetest-4d: the session was unreachable. If you reach it, tell it; it needs nothing else from you.",
+      "step": "Pass the word to the Nyilo session when you next talk to it.",
+      "where": "the Nyilo session (ccantynz/nyilo.com)",
+      "priority": 3,
       "done": false
     },
     {
