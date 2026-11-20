@@ -23,6 +23,72 @@ const DEFAULT_MIN_SILENCED_RATE = 0.2; // the Fifty, move 08: "retire any rule a
 // scripts/generate-rule-demotions.js — never re-typed.
 const MIN_FINDINGS_FLOOR = 50;
 
+// Telemetry-poisoning guards (GT-S.16, ADR-015 section 3.2.3; Doctrine 16).
+// One home, imported by scripts/generate-rule-demotions.js, never re-typed.
+//  - An org's silences count at most MAX_SILENCES_PER_ORG toward one rule's
+//    rate, so one org (or one script) cannot move the rate by volume.
+//  - A rule is demotable only when at least MIN_DISTINCT_ORGS distinct orgs
+//    silenced it. D = 5 is the same population floor as MIN_SCANS: five
+//    independent teams are the least that is not an anecdote. K = 10 means
+//    five orgs at the cap give 50 counted silences, so the 50-finding floor
+//    and the 20% line stay reachable by a real population and by nobody else.
+//  - `fired` is not capped: inflating it only lowers the rate, the safe way.
+// `org` on a row is an opaque, already-anonymised org key. A row without one
+// is unattributed and counts toward nothing (fail closed).
+const MAX_SILENCES_PER_ORG = 10;
+const MIN_DISTINCT_ORGS = 5;
+
+/**
+ * Org-guarded per-rule aggregate. Same rule shape as aggregateRuleNoise plus
+ * `orgs` (distinct orgs that silenced it) and `rawSilenced` (uncapped).
+ * @returns {{ok:false, reason:string, unattributed:number}|{ok:true, scans:number, unattributed:number, rules:Array}}
+ */
+function aggregateRuleNoiseByOrg(rows, opts = {}) {
+  const cap = Number.isInteger(opts.maxPerOrg) ? opts.maxPerOrg : MAX_SILENCES_PER_ORG;
+  const minScans = Number.isInteger(opts.minScans) ? opts.minScans : MIN_SCANS;
+  const list = Array.isArray(rows) ? rows : [];
+  const attributed = list.filter((r) => r && typeof r.org === 'string' && r.org.length > 0);
+  const unattributed = list.length - attributed.length;
+  if (attributed.length === 0) {
+    return { ok: false, reason: 'org identity unavailable', unattributed };
+  }
+  const byRule = new Map();
+  let scans = 0;
+  for (const row of attributed) {
+    const rules = Array.isArray(row.rules) ? row.rules : [];
+    if (rules.length === 0) continue;
+    scans++;
+    for (const r of rules) {
+      if (!r || typeof r.id !== 'string') continue;
+      const fired = Math.max(0, Number(r.fired) || 0);
+      const silenced = Math.max(0, Number(r.silenced) || 0);
+      if (fired + silenced === 0) continue;
+      const e = byRule.get(r.id) || { id: r.id, module: r.id.split(':')[0], scans: 0, fired: 0, byOrg: new Map() };
+      e.scans++;
+      e.fired += fired;
+      e.byOrg.set(row.org, (e.byOrg.get(row.org) || 0) + silenced);
+      byRule.set(r.id, e);
+    }
+  }
+  const out = [...byRule.values()].map((e) => {
+    let silenced = 0;
+    let rawSilenced = 0;
+    let orgs = 0;
+    for (const n of e.byOrg.values()) {
+      rawSilenced += n;
+      silenced += Math.min(cap, n);
+      if (n > 0) orgs++;
+    }
+    const total = e.fired + silenced;
+    return {
+      id: e.id, module: e.module, scans: e.scans, fired: e.fired, silenced, rawSilenced, orgs,
+      silencedRate: total > 0 ? silenced / total : 0,
+      thin: e.scans < minScans,
+    };
+  });
+  return { ok: true, scans, unattributed, rules: out };
+}
+
 function aggregateRuleNoise(rows, opts = {}) {
   const minScans = Number.isInteger(opts.minScans) ? opts.minScans : MIN_SCANS;
   const byRule = new Map();
@@ -95,6 +161,9 @@ function noisePublication(agg, opts = {}) {
 
 module.exports = {
   aggregateRuleNoise,
+  aggregateRuleNoiseByOrg,
+  MAX_SILENCES_PER_ORG,
+  MIN_DISTINCT_ORGS,
   candidatesForRetirement,
   noisePublication,
   MIN_SCANS,
