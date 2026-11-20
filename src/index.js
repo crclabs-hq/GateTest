@@ -5,6 +5,7 @@
  * This is the main entry point for the GateTest library.
  */
 
+const path = require('path');
 const { GateTestConfig, unknownNameError, DEFAULT_CONFIG } = require('./core/config');
 const { GateTestRunner, TestResult, Severity } = require('./core/runner');
 const { ModuleRegistry, moduleLoadFailureError } = require('./core/registry');
@@ -41,7 +42,7 @@ const { resolveTrust, applyToConfig: applyTrustToConfig } = require('./core/trus
 
 class GateTest {
   constructor(projectRoot, options = {}) {
-    this.projectRoot = projectRoot || process.cwd();
+    this.projectRoot = path.resolve(projectRoot || process.cwd()); // absolute: one root, however it was written
     this.config = new GateTestConfig(this.projectRoot);
     // AUDIT-1 A: suites and `enabled` are read here, before any runner exists,
     // so an untrusted scan withholds committed softening config at the facade too.
@@ -112,6 +113,8 @@ class GateTest {
     }
 
     let skippedByFlag = [];
+    // The hosted run passes its own ordering (src/core/hosted-priority.js); the CLI never does.
+    if (typeof opts.orderModules === 'function') modules = opts.orderModules(modules);
     if (opts.skipModules && opts.skipModules.length > 0) {
       const skip = new Set(opts.skipModules);
       skippedByFlag = modules.filter((m) => skip.has(m));

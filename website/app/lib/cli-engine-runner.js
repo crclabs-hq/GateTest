@@ -34,6 +34,7 @@ const { AsyncResource } = require('async_hooks');
 // One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
 const { normaliseCoverage } = require('../../../src/core/tree-coverage.js');
+const { orderForHosted } = require('../../../src/core/hosted-priority.js');
 const { expandOneHop, repoWideModules, diffScopeSentence, diffScopeLimit } = require('../../../src/core/diff-scope.js');
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
@@ -410,6 +411,22 @@ function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo }) {
  *   stops the scan (the engine's onProgress hook swallows it).
  * @returns {Promise<{ modules: ModuleResultEnvelope[], totalIssues: number, duration: number, engine: 'cli' }>}
  */
+/**
+ * Hosted parallel module execution is OFF by default. Measured 2026-11-20
+ * (quick suite, this repo, one worker thread): serial 64.5 s, concurrency 2
+ * 72.2 s, concurrency 4 70.0 s, finding set identical. Modules are CPU-bound
+ * synchronous work, so in-thread concurrency has nothing to overlap.
+ * `GATETEST_HOSTED_PARALLEL=<n>` (positive integer, max 32) opts in with that
+ * concurrency; unset, empty, `0`, `off` or anything unparseable stays serial.
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {{ parallel: true, concurrency: number } | { parallel: false }}
+ */
+function hostedParallelOptions(env = process.env) {
+  const raw = String((env && env.GATETEST_HOSTED_PARALLEL) || '').trim();
+  const n = /^\d+$/.test(raw) ? parseInt(raw, 10) : 0;
+  return n > 0 ? { parallel: true, concurrency: Math.min(32, n) } : { parallel: false };
+}
+
 async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, onModuleStart, trust, modules, licensedModules, coverage, diffScope }) {
   if (!Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
@@ -479,6 +496,8 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // anything from this workspace (src/core/hosted-mode.js). Set here and
       // nowhere else, so CLI users are unaffected.
       hosted: true,
+      // Opt-in bounded parallel modules (GATETEST_HOSTED_PARALLEL=<n>); off by default.
+      ...hostedParallelOptions(),
       // GT-F.93: explicit option, else the worker's scope; undefined = trusted.
       ...(trust || scopedTrust() ? { trust: trust || scopedTrust() } : {}),
       // ADR-011: the hosted entitlement, from the scan's tier (no network call).
@@ -547,6 +566,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         ? await engine.runModules(requested, { suite: null })
         : await engine.runSuite(suite, {
           skipModules: [...new Set([...HOSTED_UNSAFE_MODULES, ...(Array.isArray(skipModules) ? skipModules : [])])],
+          orderModules: orderForHosted,
         });
     } catch (err) {
       process.exitCode = previousExitCode;
@@ -628,11 +648,17 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
  * `module:end` carries the live TestResult; its toJSON() is the same shape
  * `summary.results` holds, so the streamed envelope and the final one match.
  */
+function moduleNameOf(payload) {
+  const n = payload && (payload.module || payload.name);
+  return typeof n === 'string' && n ? n : 'unknown';
+}
+
 function progressHook(onModuleEnd, onModuleStart) {
   return (event, payload) => {
     if (!payload) return;
     if (event === 'module:start' && typeof onModuleStart === 'function') {
-      onModuleStart(String(payload.name || ''));
+      // The runner emits the live TestResult, whose module name is `.module` (it has no `.name`).
+      onModuleStart(moduleNameOf(payload));
       return;
     }
     if (event !== 'module:end' || typeof onModuleEnd !== 'function') return;
@@ -653,10 +679,12 @@ function makeProgressTracker(now = Date.now) {
   let inFlight = null;
   const finished = [];
   return {
-    start(name) { inFlight = { name: String(name || ''), at: now() }; },
-    end(name) {
+    start(name) { inFlight = { name: String(name || '') || 'unknown', at: now() }; },
+    /** `durationMs` is the engine's own measured duration (the envelope's); the clock is the fallback. */
+    end(name, durationMs) {
       const at = inFlight && inFlight.name === name ? inFlight.at : now();
-      finished.push({ name: String(name || ''), ms: now() - at });
+      const ms = typeof durationMs === 'number' && durationMs > 0 ? durationMs : now() - at;
+      finished.push({ name: String(name || '') || 'unknown', ms });
       if (inFlight && inFlight.name === name) inFlight = null;
     },
     /** @returns {{inFlightModule: {name: string, seconds: number}|null, completedModules: number, slowestModules: {name: string, ms: number}[]}} */
@@ -883,7 +911,7 @@ function runFullEngineOffThread(opts) {
       if (msg.type === 'ready') { ready = true; return; }
       if (msg.type === 'progress') { progress.start(msg.name); return; }
       if (msg.type === 'module') {
-        if (msg.envelope && typeof msg.envelope.name === 'string') progress.end(msg.envelope.name);
+        if (msg.envelope && typeof msg.envelope.name === 'string') progress.end(msg.envelope.name, msg.envelope.duration);
         if (notify) {
           try { notify(msg.envelope); } catch { /* error-ok: a failing progress hook never stops the scan (as in-process) */ }
         }
@@ -903,6 +931,7 @@ function runFullEngineOffThread(opts) {
 
 module.exports = {
   runFullEngine,
+  hostedParallelOptions,
   runFullEngineOffThread,
   resolveEngineThreadScript,
   engineThreadCountsPerProcess,
@@ -914,6 +943,9 @@ module.exports = {
   scopedModulesMeta,
   translateResult,
   // Exposed for tests
+  progressHook,
+  makeProgressTracker,
+  progressSummary,
   translateSummary,
   writeFilesToWorkspace,
   hasGitSegment,

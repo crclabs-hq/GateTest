@@ -419,6 +419,29 @@ test('platform-status requires healthy:true', async () => {
   assert.equal(res.status, 'fail');
 });
 
+// Issue #22082 and its repeats: the Empire red said only "healthy=false",
+// so each repair issue had to re-measure production to learn why. The
+// platform-status contract publishes `healthReasons`; a red names them.
+test('platform-status: a red names the healthReasons the platform published', async () => {
+  const res = await probePlatformStatus(
+    makeFetch({ 'https://x/': () => okJson({ healthy: false, healthReasons: ['deep_queue_not_ok', 'backups_stale'] }) }),
+    'https://x/'
+  );
+  assert.equal(res.status, 'fail');
+  assert.equal(res.detail, 'healthy=false (reasons: deep_queue_not_ok, backups_stale)');
+});
+
+test('platform-status: no usable healthReasons leaves the red detail unchanged', async () => {
+  for (const healthReasons of [undefined, [], 'deep_queue_not_ok', [42, null, ''], [{ name: 'x' }]]) {
+    const res = await probePlatformStatus(
+      makeFetch({ 'https://x/': () => okJson({ healthy: false, healthReasons }) }),
+      'https://x/'
+    );
+    assert.equal(res.status, 'fail');
+    assert.equal(res.detail, 'healthy=false', `healthReasons=${JSON.stringify(healthReasons)}`);
+  }
+});
+
 test('a deployment that cannot name its own commit warns (KI #79 class)', async () => {
   // Healthy, serving traffic, and nobody can tell what build it is.
   const res = await probePlatformStatus(

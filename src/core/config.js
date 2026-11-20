@@ -965,7 +965,7 @@ const KNOWN_ROOT_KEYS = new Set([
 
 class GateTestConfig {
   constructor(projectRoot) {
-    this.projectRoot = projectRoot || process.cwd();
+    this.projectRoot = path.resolve(projectRoot || process.cwd()); // absolute: one root, however it was written
     this.configPath = path.join(this.projectRoot, '.gatetest', 'config.json');
     this.config = this._loadConfig();
     this._applyArtifactEnvOverrides();

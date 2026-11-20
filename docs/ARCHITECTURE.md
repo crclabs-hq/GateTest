@@ -216,11 +216,14 @@ GateTest/
 
 **Where values live (ADR-007, 2026-10-31):** GateTest's own encrypted vault, edited at `/admin/secrets`, is the single source of truth for runtime secrets; it renders `platform.env`, the web unit's last `EnvironmentFile=`. Tallrig and Merjax (formerly Gluecron) hold none and nothing is pulled from them. Load order for the web unit: `.env.local` (bootstrap only) → legacy `tallrig.env` (migration shim, absent once `scripts/deploy/import-tallrig-env.js` has run) → `platform.env`. Runbook: `docs/ops/secrets-panel.md`; decision: `docs/plans/ADR-007-secrets-platform-separation.md`.
 
+**Migration numbers (2026-11-17):** versions in `website/migrations/schema/` follow landing order, not plan order. The next PR to land takes the next free number, and every PR that adds a migration re-checks its number against `main` right before it is armed. The runner (`website/app/lib/migrate/runner.js`, `listMigrations`, lines 72 and 78) refuses a duplicate version and a gap, so a clash fails the PR's CI on the head merged onto main and the merge-train batch, never silently. Do not reserve numbers in plans. `tests/db-migrate-runner.test.js` lists the real directory and asserts it is clean.
+
 | Variable | Purpose |
 |----------|---------|
 | `STRIPE_SECRET_KEY` | Stripe API (sk_live_... or sk_test_...). No publishable key is read anywhere — checkout is Stripe-hosted (server-created session + redirect), so there is no Stripe.js on the client |
 | `NEXT_PUBLIC_BASE_URL` | **The one variable that decides the domain** (default `https://gatetest.io`). Every canonical, OG URL, sitemap entry, IndexNow submission, Stripe return, OAuth redirect, badge snippet and bot User-Agent derives from it. Inlined at BUILD time — changing it needs a rebuild, not a restart |
 | `GATETEST_PUBLIC_BASE_URL` | Server-side alias for the above; lower precedence. Set both to the same value |
+| `GATETEST_HOSTED_PARALLEL` | Hosted engine only, opt-in, default OFF (serial). A positive integer (max 32) runs the hosted scan's modules through the runner's bounded parallel pool with that concurrency. Measured 2026-11-20 on one worker thread: no speedup (serial 64.5 s, c2 72.2 s, c4 70.0 s), so it stays off until modules run on more than one thread. Code: `hostedParallelOptions` in `website/app/lib/cli-engine-runner.js` |
 | `GATETEST_BADGE_ORIGIN` | Origin for NEWLY generated badge/embed snippets only. Leave unset — tracks the base URL. Cannot migrate badges already pasted into customers' READMEs |
 | `GATETEST_SUPPORT_EMAIL` | Public support mailbox (default `support@gatetest.io` — mail moved to gatetest.io on 2026-09-11 once Resend verified the domain and MX delivered; the mailboxes that exist are `admin@`, `support@`, `billing@` — there is no `hello@`) |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing |
