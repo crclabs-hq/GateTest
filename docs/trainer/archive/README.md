@@ -18,3 +18,23 @@ merge was refused. The reports are evidence and are kept unchanged. Only their
 place moved. The product fix, a complete changed set at any repository size,
 is a separate PR. Reports dated 2026-10-01 or later stay as files, because
 tests pin several of them.
+
+## Rotation (GT-F.232, Known Issue 181)
+
+The nightly publish keeps `docs/trainer/` from growing without bound:
+`scripts/ops/trainer-dated-reports.sh pack docs/trainer/ tests` runs after
+`carry` and `place`, before the commit, and moves each old whole calendar month
+into `archive/YYYY-MM.tar.gz`.
+
+- A month is packed only if it lies before the previous calendar month (the
+  last one to two months stay loose) and no file under `tests/` pins a dated
+  report in it (a dated trainer filename that names a file in the folder).
+- Each tarball is deterministic (`git archive` with a fixed mtime, `gzip -n`),
+  so a re-run on the same input gives identical bytes. Before any original is
+  `git rm`'d, the archive is extracted and every file compared with `cmp`; a
+  mismatch exits non-zero and deletes nothing.
+- An archive that exists is never rewritten, and the `2026-05-28-to-2026-09-30`
+  range archive is never touched. `carry` skips any night an archive on main
+  covers, so the rolling branch cannot bring an archived report back.
+
+Restore one month: `tar xzf docs/trainer/archive/2026-11.tar.gz`.
