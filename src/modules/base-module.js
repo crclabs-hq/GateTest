@@ -391,7 +391,15 @@ class BaseModule {
     // Size ceiling (src/core/scan-limits.js): a file over it is not read as
     // source and is reported as "not checked" — only files that were otherwise
     // in scope, so the notice never names a path the scan was not going to read.
-    return this._sizeLimits(projectRoot).filter(inScope, projectRoot);
+    const read = this._sizeLimits(projectRoot).filter(inScope, projectRoot);
+    // The run's one record of which files each module actually read (module -> Set): the
+    // .gatetestignore usage report says "dead" only for a line whose path was read.
+    if (this._filesRead instanceof Map) {
+      const key = require('../core/ignore-file').normToken(this.name);
+      if (!this._filesRead.has(key)) this._filesRead.set(key, new Set());
+      for (const f of read) this._filesRead.get(key).add(repoRelative(projectRoot, f));
+    }
+    return read;
   }
 
   /**
