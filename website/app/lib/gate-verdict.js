@@ -97,7 +97,7 @@ function storedCrashOf(scanResult) {
  */
 function crashedModulesOf(scanResult) {
   const modules = Array.isArray(scanResult && scanResult.modules) ? scanResult.modules : [];
-  const live = modules.filter((m) => m && m.crashed).map((m) => ({ name: String(m.name), reason: String(m.crashed) }));
+  const live = modules.filter((m) => m && m.crashed).map((m) => ({ name: String(m.name), reason: neutralReason(String(m.crashed)) }));
   if (live.length > 0) return live;
   const stored = storedCrashOf(scanResult);
   return stored ? stored.names.map((name) => ({ name, reason: 'did not complete' })) : [];
