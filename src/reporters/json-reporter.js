@@ -97,6 +97,8 @@ class JsonReporter {
         // Files the size ceiling kept out of the scan (always an array) and
         // the ceiling that applied — see src/core/scan-limits.js.
         notChecked: Array.isArray(summary.notChecked) ? summary.notChecked : [],
+        // Modules that could not look here ({ module, reason }); always an array.
+        skippedNotChecked: Array.isArray(summary.skippedNotChecked) ? summary.skippedNotChecked : [],
         fileSizeLimit: summary.fileSizeLimit || null,
       },
       results: summary.results,
