@@ -1564,10 +1564,10 @@
       "title": "PR 9279 is green and waits for you because it touches integrations/ (a CLAUDE.md protected path)",
       "since": "2026-11-20",
       "unblocks": "Merging PR 9279 under the contract. Reported by lead session gatetest-4d: the PR is green; its diff touches integrations/, and the PROTECTED PLATFORMS rule says to get your authorization before touching that directory. Not merged on main as read 2026-11-20T00:11Z; the PR's contents were not re-read by the docs builder.",
-      "step": "Read PR 9279 on Merjax and say go or no-go on the integrations/ change.",
+      "step": "Resolved 2026-11-20: PR 9279 merged on Merjax as 24e343971. Nothing further needed from the owner. (Was: read PR 9279 on Merjax and say go or no-go on the integrations/ change.)",
       "where": "Merjax ccantynz/gatetest PR 9279",
       "priority": 2,
-      "done": false
+      "done": true
     },
     {
       "id": "decision-scan-box-size-2026-11-20",
