@@ -282,8 +282,25 @@ const HANDLER_HEAD_RE =
   /\.\s*(?:get|post|put|patch|delete|all|use|route|on|head|options)\s*\(|^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b|^\s*(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*=>/;
 const GUARD_WALK_LIMIT = 80;
 
-const SQL_REASSIGN_RE = (v) => new RegExp(`(?<![\\w$.])${v}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)`);
-const SQL_DECL_RE = (v) => new RegExp(`\\b(?:const|let|var)\\s+${v}\\b`);
+// One RegExp per (shape, name) per run, never one per line: the sink loop asks
+// the same few names on every line of every file. Non-global entries are
+// stateless; a global one has its lastIndex reset by its caller. Opened and
+// closed by `run` (a finally), size-capped so a pathological run cannot grow it.
+const REGEX_CACHE_CAP = 4096;
+const regexCache = new Map();
+function cachedRegex(kind, name, build) {
+  const key = `${kind}\u0000${name}`;
+  let re = regexCache.get(key);
+  if (!re) {
+    if (regexCache.size >= REGEX_CACHE_CAP) regexCache.clear();
+    re = build();
+    regexCache.set(key, re);
+  }
+  return re;
+}
+
+const SQL_REASSIGN_RE = (v) => cachedRegex('sql-reassign', v, () => new RegExp(`(?<![\\w$.])${v}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)`));
+const SQL_DECL_RE = (v) => cachedRegex('sql-decl', v, () => new RegExp(`\\b(?:const|let|var)\\s+${v}\\b`));
 
 const SUPPRESS_TAINT_OK_RE = marker('taint-ok', /\/\/\s*taint-ok\b/);
 
@@ -333,6 +350,14 @@ function memoScopes(scopes) {
 // with none, blankDigests changes nothing and the proof can never succeed, so
 // the scan is skipped (same result, measured: Tallrig 6310 files, 79 s to 12 s).
 function digestFunctionsFor(text, masked, joined) {
+  // A crypto import names the module as a string, so a file with no "crypto" in
+  // it has nothing for digestApi to find in `bare` / `ns`, the only two sets
+  // blankDigests reads besides `fns`, which stays empty on this path as it did
+  // before. digestApi's path-import proof (a whole-text rescan per name) is for
+  // digestOnlyFunctions alone, which was never reached here.
+  if (!text.includes('crypto')) {
+    return { bare: new Set(), ns: new Set(), pathFns: new Set(), pathNs: new Set(), fns: new Set(), pure: new Set() };
+  }
   const api = digestApi(text, joined);
   return api.bare.size === 0 && api.ns.size === 0 ? api : digestOnlyFunctions(masked, api);
 }
@@ -378,6 +403,14 @@ class CrossFileTaintModule extends BaseModule {
   }
 
   async run(result, config) {
+    try {
+      return await this._run(result, config);
+    } finally {
+      regexCache.clear();
+    }
+  }
+
+  async _run(result, config) {
     const projectRoot = (config && config.projectRoot) || process.cwd();
     const startedAt = Date.now();
     const analyseBy = deadlineFor(config, ANALYSE_SHARE, startedAt);
@@ -402,7 +435,7 @@ class CrossFileTaintModule extends BaseModule {
 
     for (const abs of files) {
       if (pastAnalysis()) break;
-      const data = this._analyseFile(abs, projectRoot, files);
+      const data = this._analyseFile(abs, projectRoot, this._runFiles);
       fileData.set(abs, data);
       importGraph.set(abs, data.importedFrom);
     }
@@ -622,7 +655,7 @@ class CrossFileTaintModule extends BaseModule {
   // ---------------------------------------------------------------------------
 
   _analyseFile(abs, projectRoot, allFiles) {
-    const allFilesSet = new Set(allFiles);
+    const allFilesSet = allFiles instanceof Set ? allFiles : new Set(allFiles);
     const data = {
       localTaintedVars: new Set(),  // vars tainted in THIS file
       taintedExports: new Set(),    // exported names that carry taint
@@ -1124,7 +1157,8 @@ class CrossFileTaintModule extends BaseModule {
   _sqlSafeHere(raw, code, sink, name, kind) {
     if (!kind) return false;
     const from = Math.max(0, (sink.re.exec(code) || { index: 0 }).index);
-    const re = new RegExp(`(?<![\\w$.])${name}(?![\\w$])`, 'g');
+    const re = cachedRegex('token-g', name, () => new RegExp(`(?<![\\w$.])${name}(?![\\w$])`, 'g'));
+    re.lastIndex = 0;
     let m;
     while ((m = re.exec(code)) !== null) {
       if (!slotAllows(kind, sqlStateBefore(raw, m.index, from))) return false;
@@ -1139,8 +1173,7 @@ class CrossFileTaintModule extends BaseModule {
     // multi-line `return c.redirect(` in the file was reported as the
     // already-sanitised `redirect` reaching the sink). Doctrine §5: tokens,
     // not substrings.
-    const re = new RegExp(`(?<![\\w$.])${varName}(?![\\w$])`);
-    return re.test(line);
+    return cachedRegex('token', varName, () => new RegExp(`(?<![\\w$.])${varName}(?![\\w$])`)).test(line);
   }
 
   // GT-03 (#771): see REDIRECT_TEMPLATE_ARG_RE / REDIRECT_VERIFY_GUARD_RE.

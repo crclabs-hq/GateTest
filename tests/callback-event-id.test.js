@@ -33,7 +33,7 @@ describe('buildGluecronPayload eventId', () => {
 
   it('the payload is otherwise unchanged: a no-id fixture has exactly the 38f5a105 keys; an id adds only eventId', () => {
     const without = buildGluecronPayload(base);
-    assert.deepStrictEqual(Object.keys(without), ['repository', 'sha', 'ref', 'status', 'summary', 'details', 'durationMs']);
+    assert.deepStrictEqual(Object.keys(without), ['repository', 'sha', 'ref', 'status', 'summary', 'pullRequestNumber', 'details', 'durationMs']);
     const { eventId, ...rest } = buildGluecronPayload({ ...base, eventId: ID });
     assert.strictEqual(eventId, ID);
     assert.deepStrictEqual(rest, without);

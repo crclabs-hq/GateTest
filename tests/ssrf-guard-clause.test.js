@@ -123,15 +123,37 @@ describe('ssrf — scope controls (each fails under a named mutation)', () => {
 });
 
 describe('ssrf — cost grows linearly with line length', () => {
-  it('one long line of balanced braces', async () => {
-    const mod = new SSRFModule();
+  // Count mode, not a clock: measured unloaded and under 10 busy loops, _scanFile on this input is linear
+  // (x2.0-2.5 per doubling to 128k units), but a wall-clock ratio at 4000 -> 32000 (5 ms -> 40 ms) still
+  // read x25.7 on a loaded runner (CI #2035). The steps are the scope machinery's own work per file:
+  // events applied plus the scope-stack cells each lookup walks. Nothing can disturb a count.
+  const unit = 'function f(a){if(a){return {x:1}}}';
+  const countSteps = (Cls, makeSrc) => (n) => {
+    const mod = new Cls();
+    let steps = 0;
+    const apply = mod._applyEvents.bind(mod);
+    const fnScopes = mod._fnScopes.bind(mod);
+    mod._applyEvents = (stack, events, line) => { steps += events.length; return apply(stack, events, line); };
+    mod._fnScopes = (stack) => { steps += stack.length; return fnScopes(stack); };
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ssrf-perf-'));
     try {
-      const unit = 'function f(a){if(a){return {x:1}}}';
-      const fileFor = (n) => { const f = path.join(tmp, `m${n}.js`); fs.writeFileSync(f, unit.repeat(n)); return f; };
-      const result = { addCheck() {} };
-      await assertNotSuperlinear(assert, 'ssrf _scanFile one-line input', (n) => { const f = fileFor(n); return () => mod._scanFile(f, tmp, result); }, { sizes: [500, 4000] });
+      const file = path.join(tmp, 'm.js');
+      fs.writeFileSync(file, makeSrc(n));
+      mod._scanFile(file, tmp, { addCheck() {} });
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    return steps;
+  };
+  it('one long line of balanced braces', async () => {
+    await assertNotSuperlinear(assert, 'ssrf _scanFile one-line input', null, { sizes: [4000, 32000], count: countSteps(SSRFModule, (n) => unit.repeat(n)) });
+  });
+  it('CONTROL: the counter sees a scan that re-walks the scope stack per event (x8 input -> ~x64 steps)', async () => {
+    class Rewalk extends SSRFModule {
+      _applyEvents(stack, events, line) { for (const ev of events) { this._fnScopes(stack); super._applyEvents(stack, [ev], line); } }
+    }
+    await assert.rejects(
+      assertNotSuperlinear(assert, 'rewalk', null, { sizes: [500, 4000], count: countSteps(Rewalk, (n) => 'function f(a){'.repeat(n)) }),
+      /super-linear growth/,
+    );
   });
 });
 
