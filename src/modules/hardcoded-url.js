@@ -226,6 +226,15 @@ const PARAM_DEFAULT_RE = /\(\s*[A-Za-z_$][\w$]*(?:\s*:\s*[^=()]+)?\s*=\s*['"`]$/
 // port group only matches literal digits, so a template port leaves `host`
 // as the bare loopback name with `:${...}` (or `${...}` with no colon,
 // `localhost${suffix}`) immediately following in the RAW line.
+// `process.env.X ?? "` / `process.env.X || "` immediately before the literal.
+const ENV_NULLISH_DEFAULT_RE = /\bprocess\.env\.[A-Z_][A-Z0-9_]*\s*(?:\|\||\?\?)\s*['"`]$/;
+// `(process.env.X as string | undefined) ?? "` -> `process.env.X ?? "`: a TS
+// cast / non-null tail on the SAME env read does not change what it is.
+const TYPE_TAIL_RE = /(\bprocess\.env\.[A-Z_][A-Z0-9_]*)\s*(?:!|\s+(?:as|satisfies)\s+[^()?|]*(?:\|[^()?|]*)*)?\)?(\s*(?:\|\||\?\?)\s*['"`])$/;
+function stripTypeTail(before) {
+  const m = TYPE_TAIL_RE.exec(before);
+  return m ? `${before.slice(0, m.index)}${m[1]}${m[2]}` : before;
+}
 const DYNAMIC_PORT_RE = /^:?\$\{/;
 
 // Call/assignment shapes that actually DIAL or REDIRECT to the URL —
@@ -615,9 +624,12 @@ class HardcodedUrlModule extends BaseModule {
         // explicitly the "use env in prod, localhost in dev" pattern.
         // A public (browser-shipped) env name, or a client-bundle file, keeps it a leak.
         const shipsToBrowser = clientFile || PUBLIC_ENV_FALLBACK_RE.test(line.slice(Math.max(0, m.index - 120), m.index));
-        if (!shipsToBrowser && /\bprocess\.env\.[A-Z_][A-Z0-9_]*\s*(?:\|\||\?\?)\s*['"`]$/.test(before)) continue;
+        // Only a LOOPBACK default is exempt: an RFC1918 / internal-host literal
+        // behind `??` still points at somebody's network and keeps firing.
+        const loopbackHost = LOCALHOST_RE.test(host);
+        if (loopbackHost && !shipsToBrowser && ENV_NULLISH_DEFAULT_RE.test(stripTypeTail(code.slice(Math.max(0, m.index - 120), m.index)))) continue;
         const windowBefore = `${masked.slice(Math.max(0, i - 3), i).join('\n')}\n${code.slice(0, m.index)}`;
-        if (!shipsToBrowser && /(?:\|\||\?\?)\s*['"`]$/.test(windowBefore) && isConfigDerived(windowBefore, maskedAll)) continue;
+        if (loopbackHost && !shipsToBrowser && /(?:\|\||\?\?)\s*['"`]$/.test(windowBefore) && isConfigDerived(windowBefore, maskedAll)) continue;
         // A URL named inside a sentence (error text, prompt template) is prose.
         if (isProseMention(line, code, m.index)) continue;
         // `fetch("http://localhost/…", { unix: SOCKET })` never dials that host.
@@ -634,6 +646,11 @@ class HardcodedUrlModule extends BaseModule {
           // hardcoded fetch target — UNLESS it's passed straight to a
           // network/redirect call or a `location.*` assignment, which
           // fires regardless of the shape it sits in.
+          // A fetch / probe whose PORT is an interpolated variable
+          // (`http://127.0.0.1:${port}/health`) dials an on-box service the
+          // code just allocated; exempt on the expression's own `${` port,
+          // server-side files only (a browser bundle can't reach its box).
+          if (!clientFile && DYNAMIC_PORT_RE.test(line.slice(m.index + m[0].length))) continue;
           if (!isNetworkCallSite(before)) {
             const restOfLine = line.slice(m.index + m[0].length);
             if (
