@@ -5,7 +5,7 @@
 
 const { describe, it, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
-const { requireSchema, assertSchema, SchemaNotCheckedError, useAdapterForTests, RETRY_MS } = require('../website/app/lib/migrate/require-schema');
+const { requireSchema, assertSchema, publicSchemaReason, SchemaNotCheckedError, useAdapterForTests, RETRY_MS } = require('../website/app/lib/migrate/require-schema');
 
 function fake(handler) {
   const calls = [];
@@ -80,5 +80,20 @@ describe('assertSchema', () => {
     await assertSchema(1);
     useAdapterForTests(fake(() => [{ version: 0 }]));
     await assert.rejects(() => assertSchema(1), (e) => e instanceof SchemaNotCheckedError && e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message));
+  });
+});
+
+describe('publicSchemaReason: what a response body may say about a refusal', () => {
+  it('a version refusal keeps its fixed words', async () => {
+    useAdapterForTests(fake(() => [{ version: 3 }]));
+    const err = await assertSchema(5).then(() => null, (e) => e);
+    assert.equal(publicSchemaReason(err), 'schema at 3, needs 5');
+  });
+  it('control: an unreadable ledger never returns the driver text', async () => {
+    useAdapterForTests(fake(() => { throw new Error('connect ECONNREFUSED 10.0.0.5:5432'); }));
+    const err = await assertSchema(1).then(() => null, (e) => e);
+    assert.match(err.reason, /ECONNREFUSED/, 'the refusal itself carries the driver text');
+    assert.equal(publicSchemaReason(err), 'schema ledger unreadable');
+    assert.equal(publicSchemaReason(null), 'schema ledger unreadable');
   });
 });

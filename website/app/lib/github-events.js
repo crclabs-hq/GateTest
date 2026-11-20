@@ -413,6 +413,7 @@ async function processGitHubEvent({
       pullRequestNumber: payload.pullRequestNumber,
       baseSha: payload.baseSha || null,
       host: 'github',
+      supersedes: true,
       // Only a visibility the host actually stated is recorded. Absent means
       // "not checked", which the worker treats as NOT public (fail closed).
       ...(enqueueMetadata(payload) ? { metadata: enqueueMetadata(payload) } : {}),

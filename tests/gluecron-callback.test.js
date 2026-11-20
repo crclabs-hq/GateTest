@@ -278,16 +278,16 @@ describe('buildGluecronPayload — a budget-cut scan is never "N modules passed"
   });
   const sha = 'a'.repeat(40);
 
-  it('PARTIAL: status stays "passed" (the receiver has no neutral value; we never fail a push for our own time-out) but the summary says partial', () => {
+  it('PARTIAL: status is "error" (the receiver has no not-checked value; "error" is could-not-judge, and we never fail a push for our own time-out) and the summary says partial', () => {
     const p = buildGluecronPayload({ repository: 'o/r', sha, scanResult: cutResult('PARTIAL', 35, 42) });
-    assert.strictEqual(p.status, 'passed');
+    assert.strictEqual(p.status, 'error');
     assert.match(p.summary, /Partial: 35 of 42 modules ran and none blocked; 7 never started before the 240s budget ran out — this is not a pass\./);
     assert.doesNotMatch(p.summary, /modules? passed/);
   });
 
   it('NOT_CHECKED: the summary says nothing was inspected', () => {
     const p = buildGluecronPayload({ repository: 'o/r', sha, scanResult: cutResult('NOT_CHECKED', 0, 42) });
-    assert.strictEqual(p.status, 'passed');
+    assert.strictEqual(p.status, 'error');
     assert.match(p.summary, /Not checked: the 240s budget ran out before any of 42 modules started/);
     assert.doesNotMatch(p.summary, /0 modules passed/);
   });

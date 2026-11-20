@@ -101,6 +101,7 @@ const { isOperatorCliFile } = require('../core/operator-cli');
 const { isIllustrationPath } = require('../core/scan-scope');
 const { findLogInjection } = require('../core/log-injection');
 const { nameTokens } = require('../core/password-rules');
+const { splitTopLevel } = require('../core/source-strip');
 
 const JS_EXTS = new Set([
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
@@ -221,6 +222,69 @@ function chainReadsCredential(segs) {
   if (CREDENTIAL_TAIL_RE.test(tail)) return true;
   if (segs.length >= 2 && /^env$/i.test(segs[segs.length - 2]) && envNameIsCredential(tail)) return true;
   return REQUEST_ROOT_RE.test(segs[0]) && SENSITIVE_RE.test(tail);
+}
+
+// ---- Credentials passed as a value, a property or a shorthand ----
+//
+// `console.log('login', { email, password: pw })`, `logger.info('t', req.headers.authorization)`
+// and `console.log({ token })` write a credential into the log. A property
+// KEY that names a credential flags its VALUE unless the value cannot carry
+// the credential: a redaction literal, a mask/redact/hash helper applied to
+// it, or a boolean/length/typeof form (`hasPassword: !!pw`, `pw.length`).
+const CREDENTIAL_KEY_RE = /^(?:password|passwd|pwd|pass|secret|clientsecret|token|accesstoken|refreshtoken|idtoken|bearer|jwt|authorization|auth|apikey|xapikey|privatekey|cookie|setcookie|sessionid|session|cardnumber|cardnum|creditcard|cvv|cvc|ssn|pin)$/;
+const REDACTING_CALL_RE = /^(?:[\w$.]+\.)?(?:redact|mask|scrub|sanitize|sanitise|obfuscate|anonymi[sz]e|hash|hmac|sha\d*|digest|truncate|fingerprint)\w*\s*\(/i;
+const SAFE_VALUE_RES = [
+  /^(['"`])(?:(?!\1).)*\1$/,             // any string literal: `'[redacted]'`, `'***'`, `''`
+  /^(?:true|false|null|undefined|-?\d+(?:\.\d+)?)$/,
+  /^!{1,2}\s*\S/,                        // !!pw, !pw
+  /^(?:Boolean|typeof)\b/,
+  /\.length$/,
+  /^[\w$.?]+\s*(?:===?|!==?|[<>]=?)\s*\S/, // pw !== undefined, pw.length > 0
+  /^[\w$.?]+\s*\?\s*[\s\S]+:\s*[\s\S]+$/,  // pw ? 'set' : 'unset'
+];
+
+/** Normalise a property key for credential matching: `api-key`, `API_KEY`, `Set-Cookie` -> apikey, setcookie. */
+function keyForm(key) {
+  return key.replace(/^['"`]|['"`]$/g, '').replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+}
+
+function valueIsHarmless(value) {
+  const v = value.trim();
+  return v === '' || REDACTING_CALL_RE.test(v) || SAFE_VALUE_RES.some((re) => re.test(v));
+}
+
+/** Credential-bearing members of a `{ ... }` logger argument: [{ key, shorthand }]. */
+function credentialProps(objectText) {
+  const inner = objectText.trim().slice(1, -1);
+  const found = [];
+  for (const prop of splitTopLevel(inner, ',')) {
+    const text = prop.trim();
+    if (!text || text.startsWith('...')) continue;
+    const parts = splitTopLevel(text, ':');
+    const rawKey = parts[0].trim();
+    const shorthand = parts.length === 1;
+    if (!/^(?:[A-Za-z_$][\w$]*|(['"`])[^'"`]+\1)$/.test(rawKey)) continue;
+    if (!CREDENTIAL_KEY_RE.test(keyForm(rawKey))) continue;
+    if (!shorthand && valueIsHarmless(parts.slice(1).join(':'))) continue;
+    found.push({ key: rawKey.replace(/^['"`]|['"`]$/g, '') });
+  }
+  return found;
+}
+
+/** `req.headers['authorization']` / an API-key header read by name: the header name is the key. */
+const HEADER_INDEX_RE = /^(?:req|request)\.headers\s*\[\s*(['"`])([\w-]+)\1\s*\]$/;
+
+/** What a single logger argument leaks beyond a bare identifier: member chains, header reads, object members. */
+function credentialArgLeaks(arg) {
+  const text = arg.trim();
+  if (text.startsWith('{') && text.endsWith('}')) return credentialProps(text).map((p) => p.key);
+  const header = HEADER_INDEX_RE.exec(text);
+  if (header) return CREDENTIAL_KEY_RE.test(keyForm(header[2])) ? [`headers.${header[2]}`] : [];
+  if (/^[A-Za-z_$][\w$]*(?:\s*\??\.\s*[A-Za-z_$][\w$]*)+$/.test(text)) {
+    const segs = text.split(/\s*\??\.\s*/);
+    return chainReadsCredential(segs) ? [segs.join('.')] : [];
+  }
+  return [];
 }
 
 // JS logger call shapes (method name is captured to produce a good
@@ -371,8 +435,32 @@ class LogPiiModule extends BaseModule {
       if (!match) continue;
       const method = match[1];
       const callStart = match.index + match[0].length;
-      const args = this._extractArgs(line, callStart);
+      const singleLineArgs = this._extractArgs(line, callStart);
+      const args = singleLineArgs || this._extractArgsAcrossLines(lines, i, callStart);
       if (!args) continue;
+      // A call that runs past its line is read only for credential-bearing members (Rule 5): the
+      // older identifier/interpolation rules were never validated on multi-line calls and fired on
+      // bundled react-dom and playwright output.
+      const multiLine = !singleLineArgs;
+
+      // Rule 5: a credential passed as a member chain, a header read, or an
+      // object property / shorthand (`{ email, password: pw }`, `req.body.password`).
+      for (const arg of args) {
+        const leaked = credentialArgLeaks(arg);
+        if (leaked.length === 0) continue;
+        result.addCheck(`log-pii:sensitive-arg:${rel}:${i + 1}`, false, {
+          severity: errSev,
+          message: `Logger ${method}() logs credential-bearing value "${leaked[0]}" — plaintext credential / PII leak to log aggregation`,
+          file: rel,
+          line: i + 1,
+          method,
+          identifier: leaked[0],
+        });
+        issues += 1;
+        break;
+      }
+
+      if (multiLine) continue;
 
       // Rule 1: argument is a bare sensitive identifier
       for (const arg of args) {
@@ -609,6 +697,23 @@ class LogPiiModule extends BaseModule {
       j += 1;
     }
     // Unterminated — skip
+    return null;
+  }
+
+  /**
+   * The arguments of a call that runs past its line: the next few lines are
+   * joined (comments cut where the string-blanked line shows `//`), so a
+   * multi-line `console.log('login', {\n email,\n password: pw,\n})` reads whole.
+   */
+  _extractArgsAcrossLines(lines, i, callStart) {
+    let joined = lines[i].slice(0, callStart);
+    for (let k = i; k < Math.min(lines.length, i + 12); k += 1) {
+      const raw = k === i ? lines[k].slice(callStart) : lines[k];
+      const cut = this._blankStringContent(raw).indexOf('//');
+      joined += (cut === -1 ? raw : raw.slice(0, cut)) + '\n';
+      const args = this._extractArgs(joined, callStart);
+      if (args) return args;
+    }
     return null;
   }
 

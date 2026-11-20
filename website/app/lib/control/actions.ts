@@ -8,18 +8,21 @@
  *
  * The effect, the audit row and the outbox event are one non-interactive
  * transaction. If any of them fails the whole batch rolls back and the
- * operator sees the failure. A lost race for the chain position retries the
+ * operator sees the failure. An effect statement built with expectRows that
+ * touches fewer rows than it promised aborts the same batch (409
+ * nothing_changed): no effect, no audit row, no event, never a success. A lost race for the chain position retries the
  * whole attempt (re-read head, rebuild the effect) up to three times.
  */
 
 import {
-  isRecord, logFailure, sha256Hex, stableStringify,
-  type Actor, type ActionSpec, type AuditEntry, type Query, type Sql, type Validated,
+  defineAction, errMessage, isRowExpecting, logFailure, ROWS_NOT_MET, sha256Hex, stableStringify,
+  type Actor, type ActionSpec, type AuditEntry, type Query, type Sql,
 } from "./contracts";
+import { ACTIONS, findAction, registryProblems } from "./actions/registry";
+import { sessionRevoke } from "./actions/session";
 import { auditKey, insertQuery, readHead } from "./audit";
 import { eventQuery } from "./events";
 import { atLeast } from "./roles";
-import { revokeQuery } from "./session";
 import type { ConsumeStepUpGrant } from "./stepup/contract";
 
 export interface ExecDeps {
@@ -32,56 +35,27 @@ export interface ExecDeps {
 }
 
 export type ExecResult =
-  | { ok: true; action: string; after: unknown; description: string }
+  | { ok: true; action: string; after: unknown; description: string; blastRadius: string }
   | { ok: false; status: number; error: string; reason?: string };
 
 const MAX_ATTEMPTS = 3;
 const fail = (status: number, error: string, reason?: string): ExecResult => ({ ok: false, status, error, reason });
 
+/**
+ * A handler that throws is a typed refusal with a stable code, never driver or
+ * stack text. Nothing was written (the effect, audit row and event are one
+ * batch that was never sent). The audit store has no "refused" entry kind, so
+ * the attempt is logged for the operator, not chained.
+ */
+function handlerFailed(name: string, err: unknown): ExecResult {
+  logFailure("action_handler_threw", err);
+  return fail(500, "action_failed", `${name} failed before any change was made`);
+}
+
 const refuseStepUp: ConsumeStepUpGrant = async () => ({ ok: false, reason: "step-up verification is not wired" });
 
-export function defineAction<I, B>(spec: ActionSpec<I, B>): ActionSpec<unknown, unknown> {
-  return spec as unknown as ActionSpec<unknown, unknown>;
-}
-
-// ── the reference action: session.revoke ────────────────────────────────────
-
-const SESSION_ID = /^[0-9a-f]{64}$/;
-
-function validateRevoke(input: unknown): Validated<{ sessionId: string }> {
-  if (!isRecord(input) || typeof input.sessionId !== "string" || !SESSION_ID.test(input.sessionId)) {
-    return { ok: false, reason: "sessionId must be a 64-char hex session id" };
-  }
-  return { ok: true, value: { sessionId: input.sessionId } };
-}
-
-export const sessionRevoke = defineAction<{ sessionId: string }, { id: string; login: string; role: string }>({
-  name: "session.revoke",
-  role: "operator",
-  stepUp: true,
-  validate: validateRevoke,
-  async load(sql, input) {
-    try {
-      const rows = await sql`SELECT id, login, role, revoked_at FROM control_sessions WHERE id = ${input.sessionId}`;
-      const r = rows[0];
-      if (!r) return { state: "empty", reason: "no such session" };
-      if (r.revoked_at) return { state: "empty", reason: "session already revoked" };
-      return { state: "ok", data: { id: String(r.id), login: String(r.login), role: String(r.role) } };
-    } catch (err) {
-      return { state: "not_checked", reason: logFailure("sessions_unreadable", err) };
-    }
-  },
-  apply(sql, input, before) {
-    return { queries: [revokeQuery(sql, input.sessionId, new Date())], after: { ...before, revoked: true } };
-  },
-  describe: (input, before) => `revoke session of ${before.login} (${before.role})`,
-});
-
-export const ACTIONS: ReadonlyArray<ActionSpec<unknown, unknown>> = [sessionRevoke];
-
-export function findAction(name: string, registry = ACTIONS): ActionSpec<unknown, unknown> | undefined {
-  return registry.find((a) => a.name === name);
-}
+export { defineAction };
+export { ACTIONS, findAction, sessionRevoke };
 
 // ── the executor ────────────────────────────────────────────────────────────
 
@@ -90,8 +64,16 @@ interface Plan { spec: ActionSpec<unknown, unknown>; input: unknown; before: unk
 async function prepare(name: string, raw: unknown, actor: Actor, d: ExecDeps): Promise<Plan | ExecResult> {
   const spec = findAction(name, d.registry);
   if (!spec) return fail(404, "unknown_action");
+  const unsound = registryProblems([spec]);
+  if (unsound.length > 0) return fail(500, "invalid_action", unsound[0]);
   if (!atLeast(actor.role, spec.role)) return fail(403, "forbidden", `requires ${spec.role}`);
-  const v = spec.validate(raw);
+  if (spec.status === "declared") return fail(501, "not_implemented", `${spec.name} is declared; its handler has not landed`);
+  let v: ReturnType<typeof spec.validate>;
+  try {
+    v = spec.validate(raw);
+  } catch (err) {
+    return handlerFailed(spec.name, err);
+  }
   if (!v.ok) return fail(400, "invalid_input", v.reason);
   const inputSha = sha256Hex(stableStringify(v.value));
   if (spec.stepUp) {
@@ -99,7 +81,13 @@ async function prepare(name: string, raw: unknown, actor: Actor, d: ExecDeps): P
     const grant = await consume(actor.sessionId, spec.name, inputSha);
     if (!grant.ok) return fail(403, "step_up_required", grant.reason);
   }
-  const before = await spec.load(d.sql, v.value);
+  // The grant above is spent by this attempt: a handler that throws after it does not give it back.
+  let before: Awaited<ReturnType<typeof spec.load>>;
+  try {
+    before = await spec.load(d.sql, v.value);
+  } catch (err) {
+    return handlerFailed(spec.name, err);
+  }
   if (before.state === "not_checked") return fail(503, "not_checked", before.reason);
   if (before.state === "empty") return fail(404, "not_found", before.reason);
   return { spec, input: v.value, before: before.data, inputSha };
@@ -110,18 +98,36 @@ async function commit(p: Plan, actor: Actor, key: string, d: ExecDeps): Promise<
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     const head = await readHead(d.sql);
     if (head.state === "not_checked") return fail(503, "audit_unavailable", head.reason);
-    const { queries, after } = p.spec.apply(d.sql, p.input, p.before, actor);
-    const description = p.spec.describe(p.input, p.before);
+    let built: ReturnType<typeof p.spec.apply>;
+    let description: string;
+    let blastRadius: string;
+    try {
+      built = p.spec.apply(d.sql, p.input, p.before, actor);
+      description = p.spec.describe(p.input, p.before);
+      blastRadius = p.spec.blastRadius(p.input, p.before);
+    } catch (err) {
+      return handlerFailed(p.spec.name, err);
+    }
+    const { queries, after } = built;
+    if (p.spec.rowExpectation === "checked" && !queries.some(isRowExpecting)) {
+      logFailure("action_rows_unchecked", new Error(`${p.spec.name} declares rowExpectation "checked" but built no expectRows statement`));
+      return fail(500, "invalid_action", `${p.spec.name} declares its rows are checked but no effect statement is`);
+    }
     const entry: AuditEntry = {
       at, actor: actor.login, role: actor.role, ip: actor.ip, ua: actor.ua,
       action: p.spec.name, inputSha256: p.inputSha, before: p.before, after,
     };
     const audit: Query = insertQuery(d.sql, key, head.data ?? null, entry);
-    const event = eventQuery(d.sql, { kind: `action.${p.spec.name}`, actor: actor.login, host: p.spec.host, data: { description } });
+    const event = eventQuery(d.sql, { kind: `action.${p.spec.name}`, actor: actor.login, host: p.spec.host, data: { description, blastRadius } });
     try {
       await d.sql.transaction([...queries, audit, event]);
-      return { ok: true, action: p.spec.name, after, description };
+      return { ok: true, action: p.spec.name, after, description, blastRadius };
     } catch (err) {
+      // An unmet row expectation is a verdict, not a race: the whole batch rolled back, so a retry would only repeat it.
+      if (errMessage(err).includes(ROWS_NOT_MET)) {
+        logFailure("action_nothing_changed", err);
+        return fail(409, "nothing_changed", "the state changed before this action could apply, so nothing was changed and nothing was recorded; reload and check again");
+      }
       logFailure("audit_batch_failed", err);
     }
   }
@@ -129,6 +135,7 @@ async function commit(p: Plan, actor: Actor, key: string, d: ExecDeps): Promise<
 }
 
 export async function executeAction(name: string, raw: unknown, actor: Actor, d: ExecDeps): Promise<ExecResult> {
+  if (!actor || !actor.login || !actor.sessionId) return fail(401, "unauthorized", "no actor");
   const key = auditKey(d.env);
   if (!key) return fail(503, "not_checked", "CONTROL_AUDIT_KEY is not set: audited actions are refused");
   const plan = await prepare(name, raw, actor, d);

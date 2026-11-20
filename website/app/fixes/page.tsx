@@ -52,7 +52,7 @@ const EMPTY_STATS: Stats = { total_fixes: 0, total_errors_fixed: 0, total_warnin
 // never die on its own dependency (Forbidden #15; found by the 2026-09-10
 // render pass, where every width returned 500).
 async function fetchFixes(page = 1): Promise<{ fixes: Fix[]; pagination: Record<string, number> }> {
-  const base = process.env.NEXT_PUBLIC_BASE_URL ?? 'http://localhost:3000';
+  const base = siteUrl();
   try {
     const res = await fetch(`${base}/api/fixes?page=${page}`, { next: { revalidate: 60 } });
     if (!res.ok) return EMPTY_PAGE;
@@ -64,7 +64,7 @@ async function fetchFixes(page = 1): Promise<{ fixes: Fix[]; pagination: Record<
 }
 
 async function fetchStats(): Promise<Stats> {
-  const base = process.env.NEXT_PUBLIC_BASE_URL ?? 'http://localhost:3000';
+  const base = siteUrl();
   try {
     const res = await fetch(`${base}/api/fixes?stats=1`, { next: { revalidate: 60 } });
     if (!res.ok) return EMPTY_STATS;

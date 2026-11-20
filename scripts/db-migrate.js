@@ -8,6 +8,10 @@
  *   npm run db:migrate                    the same, from website/
  *
  *   node scripts/db-migrate.js --plan     read-only: print current / latest / pending
+ *   node scripts/db-migrate.js --console [--plan]
+ *                                         the same for the admin console's own files
+ *                                         (website/migrations/*.sql, ledger control_migrations,
+ *                                         ADR-015 section 8.4): plan, or apply what is pending
  *   node scripts/db-migrate.js --snapshot DIR --from N --to M [--keep 5]
  *                                         pg_dump -Fc into DIR, verified, newest 5 kept
  *
@@ -26,8 +30,10 @@ const path = require('node:path');
 const { runMigrations, planMigrations } = require('../website/app/lib/migrate/runner');
 const { fromUrl } = require('../website/app/lib/migrate/adapter');
 const { takeSnapshot } = require('../website/app/lib/migrate/snapshot');
+const consoleCore = require('../website/app/lib/control/migrate-core');
 
 const DEFAULT_DIR = path.join(__dirname, '..', 'website', 'migrations', 'schema');
+const CONSOLE_DIR = path.join(__dirname, '..', 'website', 'migrations');
 
 /** Run and return { code, lines } so a test can check the output without a process. */
 async function main(env = process.env, dir = DEFAULT_DIR, makeAdapter = fromUrl) {
@@ -61,6 +67,40 @@ async function plan(env = process.env, dir = DEFAULT_DIR, makeAdapter = fromUrl)
   return { code: 0, lines: [`db:migrate plan ${p.status.toUpperCase()}: current=${p.current} latest=${p.latest} pending=${p.pending.length}${p.pending.length ? ` (${p.pending.join(', ')})` : ''}`] };
 }
 
+/** The core's failure logger for a script: the code on stderr, no driver text beyond what the core prints. */
+const scriptLog = (code) => { process.stderr.write(`db:migrate console: ${code}\n`); return code; };
+
+/** --console --plan: the console ledger against this build's files, read-only. Same line shape as --plan. */
+async function consolePlan(env = process.env, dir = CONSOLE_DIR, makeAdapter = fromUrl, log = scriptLog) {
+  const url = env.DATABASE_URL;
+  if (!url) return { code: 2, lines: ['db:migrate console plan NOT CHECKED: DATABASE_URL is not set'] };
+  let p;
+  try {
+    p = await consoleCore.plan(makeAdapter(url, env), dir, log);
+  } catch (err) {
+    return { code: 1, lines: [`db:migrate console plan NOT CHECKED: ${err.message}`] };
+  }
+  if (p.status === 'not_checked') return { code: 1, lines: [`db:migrate console plan NOT CHECKED (${p.code}):`, ...p.notChecked.map((n) => `  - ${n}`)] };
+  const note = p.ledger === 'missing' ? ['  ledger control_migrations is missing: every file is pending'] : [];
+  return { code: 0, lines: [`db:migrate console plan ${p.status.toUpperCase()}: current=${p.current} latest=${p.latest} pending=${p.pending.length}${p.pending.length ? ` (${p.pending.join(', ')})` : ''}`, ...note] };
+}
+
+/** --console: apply what is pending. Exit 0 only when the console ledger is at the head. */
+async function consoleApply(env = process.env, dir = CONSOLE_DIR, makeAdapter = fromUrl, log = scriptLog) {
+  const url = env.DATABASE_URL;
+  if (!url) return { code: 2, lines: ['db:migrate console NOT CHECKED: DATABASE_URL is not set'] };
+  let r;
+  try {
+    r = await consoleCore.apply(makeAdapter(url, env), dir, log);
+  } catch (err) {
+    return { code: 1, lines: [`db:migrate console NOT CHECKED: ${err.message}`] };
+  }
+  const done = r.applied.length ? [`  applied before the stop: ${r.applied.join(', ')}`] : [];
+  if (r.status === 'not_checked') return { code: 1, lines: [`db:migrate console NOT CHECKED (${r.code}):`, ...r.notChecked.map((n) => `  - ${n}`), ...done] };
+  if (r.status === 'applied') return { code: 0, lines: [`db:migrate console APPLIED ${r.applied.length}: ${r.applied.join(', ')}`] };
+  return { code: 0, lines: ['db:migrate console CURRENT: nothing pending'] };
+}
+
 const SNAPSHOT_EXIT = { no_url: 2, pg_dump_missing: 3, dump_failed: 4, verify_failed: 5, version_unknown: 6, version_mismatch: 7 };
 
 /** --snapshot DIR --from N --to M: a verified pg_dump before the migrations apply. */
@@ -82,9 +122,11 @@ async function snapshot(argv, env = process.env, snap = takeSnapshot) {
 
 async function cli() {
   const argv = process.argv.slice(2);
+  const isConsole = argv.includes('--console');
   const { code, lines } = argv.includes('--snapshot') ? await snapshot(argv)
-    : argv.includes('--plan') ? await plan()
-      : await main();
+    : isConsole ? (argv.includes('--plan') ? await consolePlan() : await consoleApply())
+      : argv.includes('--plan') ? await plan()
+        : await main();
   process.stdout.write(`${lines.join('\n')}\n`);
   try {
     await require('../website/app/lib/db-driver').closePools();
@@ -94,4 +136,4 @@ async function cli() {
 
 if (require.main === module) cli();
 
-module.exports = { main, plan, snapshot, DEFAULT_DIR };
+module.exports = { main, plan, snapshot, consolePlan, consoleApply, DEFAULT_DIR, CONSOLE_DIR };

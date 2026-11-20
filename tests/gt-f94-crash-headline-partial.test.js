@@ -147,9 +147,9 @@ describe('GT-F.94 hosted scans: a crash is partial, never Passed', () => {
       assert.match(verdict.ungradedLine(crashOnly), /not a pass/);
     });
 
-    it('Gluecron: status stays "passed" (its contract) and the summary says partial', () => {
+    it('Gluecron: status is "error" (could not judge, never "passed") and the summary says partial', () => {
       const p = gluecron.buildGluecronPayload({ repository: 'alice/webapp', sha: SHA, scanResult: crashOnly });
-      assert.strictEqual(p.status, 'passed');
+      assert.strictEqual(p.status, 'error');
       assert.match(p.summary, /Partial: \d+ of \d+ modules completed; 1 did not complete/);
       assert.doesNotMatch(p.summary, /modules passed/);
       assert.match(p.summary, /none blocking/, 'the findings of the modules that ran are still counted');
@@ -208,7 +208,7 @@ describe('GT-F.94 hosted scans: a crash is partial, never Passed', () => {
     it('strict: red status naming the blocking finding, blocking headline, no crash line', async () => {
       const r = await post(blocked, 'strict');
       assert.strictEqual(r.status.state, 'failure');
-      assert.match(r.status.description, /^1 blocking finding in this change/);
+      assert.match(r.status.description, /^security:secret src\/a\.js:2 · 1 blocking finding in this change/);
       assert.match(r.headline, /1 blocking finding in this change/);
       assert.doesNotMatch(r.body, /Did not complete/);
       assert.strictEqual(verdict.computeGateVerdict(blocked, 'strict').cut, null);
@@ -219,7 +219,7 @@ describe('GT-F.94 hosted scans: a crash is partial, never Passed', () => {
     it('strict: failure status, blocking headline, and the "Did not complete" line', async () => {
       const r = await post(crashAndBlocked, 'strict');
       assert.strictEqual(r.status.state, 'failure');
-      assert.match(r.status.description, /^1 blocking finding in this change/);
+      assert.match(r.status.description, /^security:secret src\/a\.js:2 · 1 blocking finding in this change/);
       assert.match(r.headline, /1 blocking finding in this change/);
       assert.doesNotMatch(r.headline, /Partial|Passed/);
       assert.match(r.body, /Did not complete:\*\* `syntax`/);

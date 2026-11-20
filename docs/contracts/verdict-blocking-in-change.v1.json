@@ -1,0 +1,29 @@
+{
+  "contract": "verdict-blocking-in-change.v1",
+  "field": "blockingInChange",
+  "additive": true,
+  "about": "Added to the Merjax verdict callback payload beside repository, sha, ref, status, summary, details, durationMs. No existing field changes. The field is omitted when total is 0 (a clean result, or one whose blockers are all outside the change). The findings are those with blocking === true and inDiff === true (the filter that reproduces the verdict counts), sorted by file then line, at most 25; truncated is true when total exceeds shown. No evidence and no file content is ever carried. message is whitespace-collapsed and at most 200 characters; line and ignoreLine may be null.",
+  "example": {
+    "total": 2,
+    "shown": 2,
+    "truncated": false,
+    "findings": [
+      {
+        "module": "nPlusOne",
+        "rule": "n-plus-one:r1",
+        "file": "src/f01.ts",
+        "line": 101,
+        "message": "message 1 second line",
+        "ignoreLine": "nPlusOne:n-plus-one:r1@src/f01.ts"
+      },
+      {
+        "module": "nPlusOne",
+        "rule": "n-plus-one:r2",
+        "file": "src/f02.ts",
+        "line": 102,
+        "message": "message 2 second line",
+        "ignoreLine": "nPlusOne:n-plus-one:r2@src/f02.ts"
+      }
+    ]
+  }
+}

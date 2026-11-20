@@ -66,6 +66,7 @@
 
 const fs = require('fs');
 const { honoured } = require('../core/inline-markers');
+const { hasUseClientDirective } = require('../core/use-client-directive');
 const { literalKindAt } = require('../core/source-strip');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -346,7 +347,33 @@ function isConfigDerived(before, maskedContent) {
 //     in a file that reads the environment)
 // Read on the RAW text before the URL: the masked line blanks the key inside
 // the quotes. A bare `fetch("http://localhost:3000")` matches none of these.
-const ENV_BRACKET_FALLBACK_RE = /\b(?:process|Bun)\.env\s*(?:\?\.)?\s*\[\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\]\s*(?:\|\||\?\?)\s*['"`]$/;
+// Any environment object, however it is reached: `process.env["X"]`,
+// `deps.env["X"]` (an injected env), `env.X`, `ctx.env.X`, `Deno.env.get("X")`
+// (Python's `os.environ.get("X", "…")` is not a JS/TS file, so never scanned).
+const ENV_BRACKET_FALLBACK_RE = /\b(?:[A-Za-z_$][\w$]*\s*\??\.\s*)*env\s*(?:\?\.)?\s*(?:\[\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\]|\??\.\s*get\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)|\??\.\s*[A-Z][A-Z0-9_]*)\s*(?:\|\||\?\?)\s*['"`]$/;
+// An env value that is shipped to browsers, read on the same expression as the
+// fallback: its localhost default reaches every visitor, so it is a leak.
+const PUBLIC_ENV_FALLBACK_RE = /\b(?:NEXT_PUBLIC|NUXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC|GATSBY|PUBLIC)_[A-Z0-9_]*['"`]?\s*\]?\s*\)?\s*(?:\|\||\?\?)\s*['"`]$/;
+// The exemption is for code that is CLEARLY server-side; everything else keeps
+// the error (a browser-shipped localhost default reaches every visitor).
+// Server-side means: a .ts/.js/.mjs/.cjs file (never .tsx/.jsx), outside the
+// UI directories below (by segment, never substring), not `*.client.*`, not an
+// App Router page/layout, and without a 'use client' directive.
+// Known limit: indirection (`const e = process.env.X; e || "http://localhost"`)
+// was never recognised as an env read, here or before this rule; left as it was.
+const SERVER_EXT_RE = /\.(?:[cm]?js|ts)$/;
+const UI_DIR_SEGMENTS = new Set(['pages', 'components', 'public', 'ui', 'hooks', 'client', 'frontend', 'static']);
+const CLIENT_NAME_RE = /\.client\.[^/]+$|^(?:page|layout|template|loading|error|not-found)\.[^/]+$/;
+
+/** Is this file clearly server-side? Segments, never substrings. */
+function isServerSideFile(rel, content) {
+  const parts = rel.split('/');
+  const base = parts[parts.length - 1];
+  if (!SERVER_EXT_RE.test(base) || /\.d\.ts$/.test(base)) return false;
+  if (parts.slice(0, -1).some((p) => UI_DIR_SEGMENTS.has(p))) return false;
+  if (CLIENT_NAME_RE.test(base)) return false;
+  return !hasUseClientDirective(content);
+}
 const ENV_HELPER_CALL_RE = /\b([A-Za-z_$][\w$]*)\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*['"`]$/;
 const NAMED_DEFAULT_DECL_RE = /\b(?:const|let|var)\s+((?:[A-Z][A-Z0-9_]*_)?DEFAULT[A-Z0-9_]*)\s*(?::\s*string\s*)?=\s*['"`]$/;
 // Env helpers by name; any other function counts only if its own body reads
@@ -428,6 +455,7 @@ function constantIsEnvFallback(name, source) {
 }
 
 function isLoopbackEnvOverride(rawBefore, rawSource) {
+  if (PUBLIC_ENV_FALLBACK_RE.test(rawBefore)) return false;
   const source = stripComments(rawSource);
   if (ENV_BRACKET_FALLBACK_RE.test(rawBefore)) return true;
   const h = ENV_HELPER_CALL_RE.exec(rawBefore);
@@ -526,6 +554,7 @@ class HardcodedUrlModule extends BaseModule {
     const where = isTestFile
       ? 'in a test file — a fixture, not a leak'
       : 'in a dev-only tool (scripts/, bin/, cli/) — never shipped';
+    const clientFile = !isServerSideFile(rel, content);
     const lines = content.split(/\r?\n/);
     const masked = this._maskedLines(content);
     const maskedAll = masked.join('\n');
@@ -584,9 +613,11 @@ class HardcodedUrlModule extends BaseModule {
 
         // Env-fallback: `process.env.X || "http://localhost..."` is
         // explicitly the "use env in prod, localhost in dev" pattern.
-        if (/\bprocess\.env\.[A-Z_][A-Z0-9_]*\s*(?:\|\||\?\?)\s*['"`]$/.test(before)) continue;
+        // A public (browser-shipped) env name, or a client-bundle file, keeps it a leak.
+        const shipsToBrowser = clientFile || PUBLIC_ENV_FALLBACK_RE.test(line.slice(Math.max(0, m.index - 120), m.index));
+        if (!shipsToBrowser && /\bprocess\.env\.[A-Z_][A-Z0-9_]*\s*(?:\|\||\?\?)\s*['"`]$/.test(before)) continue;
         const windowBefore = `${masked.slice(Math.max(0, i - 3), i).join('\n')}\n${code.slice(0, m.index)}`;
-        if (/(?:\|\||\?\?)\s*['"`]$/.test(windowBefore) && isConfigDerived(windowBefore, maskedAll)) continue;
+        if (!shipsToBrowser && /(?:\|\||\?\?)\s*['"`]$/.test(windowBefore) && isConfigDerived(windowBefore, maskedAll)) continue;
         // A URL named inside a sentence (error text, prompt template) is prose.
         if (isProseMention(line, code, m.index)) continue;
         // `fetch("http://localhost/…", { unix: SOCKET })` never dials that host.
@@ -614,7 +645,7 @@ class HardcodedUrlModule extends BaseModule {
               continue;
             }
           }
-          const envOverride = !offRecord && isLoopbackEnvOverride(line.slice(Math.max(0, m.index - 120), m.index), content);
+          const envOverride = !offRecord && !clientFile && isLoopbackEnvOverride(line.slice(Math.max(0, m.index - 120), m.index), content);
           issues += this._flag(result, `hardcoded-url:localhost:${rel}:${i + 1}`, {
             severity: offRecord || envOverride ? 'info' : 'error',
             file: rel,
