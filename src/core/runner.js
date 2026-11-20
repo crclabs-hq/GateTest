@@ -999,6 +999,9 @@ class GateTestRunner extends EventEmitter {
       projectRoot: this._projectRoot,
     });
     for (const mod of this.modules.values()) mod._scanLimits = this._scanLimits;
+    // Files read by any module through _collectFiles (repo-relative); read by the ignore-file usage report.
+    this._filesRead = new Set();
+    for (const mod of this.modules.values()) mod._filesRead = this._filesRead;
 
     // Build an absolute-path Set of changed files once per run, then
     // stamp it onto each module so BaseModule._collectFiles can filter.
@@ -1745,7 +1748,7 @@ class GateTestRunner extends EventEmitter {
     if (this._ignoreMatcher && typeof this._ignoreMatcher.usage === 'function' && _ignoreFile) {
       const norm = _ignoreFile.normToken;
       const known = new Set([...Object.keys(require('./registry').BUILT_IN_MODULES), ...this.results.map((r) => r.module)].map(norm));
-      ignoreUsage = this._ignoreMatcher.usage(known, new Set(this.results.map((r) => norm(r.module))));
+      ignoreUsage = this._ignoreMatcher.usage(known, new Set(this.results.map((r) => norm(r.module))), this._filesRead);
     }
     const suppressedRules = [];
     {
@@ -2132,7 +2135,8 @@ class GateTestRunner extends EventEmitter {
       // unknown module, matched nothing). `ignoreWarnings` carries those lines
       // to every reporter; null when the scan did not apply the file.
       ignoreWarnings: ignoreUsage ? ignoreUsage.warnings : [],
-      ignoreFile: ignoreUsage ? { path: '.gatetestignore', lines: ignoreUsage.lines, applied: ignoreUsage.applied, warnings: ignoreUsage.warnings } : null,
+      ignoreNotJudged: ignoreUsage ? ignoreUsage.notJudged : [],
+      ignoreFile: ignoreUsage ? { path: '.gatetestignore', lines: ignoreUsage.lines, applied: ignoreUsage.applied, warnings: ignoreUsage.warnings, notJudged: ignoreUsage.notJudged } : null,
       overrides: acceptedRiskOverrides,
       flaky,
       flake,

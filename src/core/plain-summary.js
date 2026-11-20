@@ -18,7 +18,7 @@ const fs = require('fs');
 const { baselinePath } = require('./baseline');
 const { BASELINE_INIT, cliPrefix } = require('./cli-invocation');
 const { budgetVerdictSentence, emptyScanVerdictLine, presentedGateStatus, licensedNotRunSentence } = require('./gate-status');
-const { formatWarning: formatIgnoreWarning } = require('./ignore-file');
+const { formatWarning: formatIgnoreWarning, formatNotJudged } = require('./ignore-file');
 const { untrustedDisclosure, foreignMarkerNote } = require('./trust-context');
 const { describeNotChecked } = require('./scan-limits');
 
@@ -100,6 +100,9 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
   // and the user who wrote it believes otherwise.
   for (const w of summary.ignoreWarnings || []) {
     lines.push(`  ${c.y}Warning: ${formatIgnoreWarning(w)}${c.off}`);
+  }
+  for (const w of summary.ignoreNotJudged || []) {
+    lines.push(`  ${c.dim}Note: ${formatNotJudged(w)}${c.off}`);
   }
   // GT-F.93: an untrusted scan ignored the repository's own softening; say so.
   const notApplied = untrustedDisclosure(summary.trust) || foreignMarkerNote(summary.trust);

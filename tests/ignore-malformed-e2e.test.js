@@ -110,4 +110,16 @@ describe('malformed .gatetestignore end to end', () => {
     assert.equal(json.ignoreFile.warnings.length, 3);
     assert.equal(json.ignoreWarnings.length, 3);
   });
+
+  it('a path line is dead only when a file under it was read: unread path is not judged, read path with no finding is dead', () => {
+    fs.mkdirSync(path.join(root, 'src'));
+    fs.writeFileSync(path.join(root, 'src', 'clean.js'), 'module.exports = 1;\n');
+    fs.writeFileSync(path.join(root, '.gatetestignore'), 'codeQuality\nnothere/**\nsrc/**\n');
+    const { json } = scan(root);
+    assert.deepEqual(json.ignoreFile.warnings.map((w) => w.text), ['src/**']);
+    assert.deepEqual(json.ignoreFile.notJudged.map((w) => w.text), ['nothere/**']);
+    assert.match(json.ignoreFile.notJudged[0].reason, /not judged/);
+    assert.deepEqual(json.ignoreNotJudged.map((w) => w.text), ['nothere/**']);
+    assert.deepEqual(json.ignoreWarnings.map((w) => w.text), ['src/**']);
+  });
 });

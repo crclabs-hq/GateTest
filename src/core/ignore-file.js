@@ -208,22 +208,40 @@ function _buildMatcher({ rules, warnings }) {
   const matches = (finding) => matchKind(finding) !== null;
 
   /**
-   * What the lines did in THIS run: `applied` rules matched at least one
-   * finding; every other line gets a warning (Doctrine #1/#6: a dead line
-   * must not look like a live one). `knownModules` (normalised tokens) lets
-   * a misspelt module be named as such; `ranModules` limits the
-   * "matched nothing" verdict to modules that actually ran.
+   * What the lines did in THIS run, in three states (Doctrine #1/#6):
+   *   applied    matched at least one finding;
+   *   dead       could have matched and did not: its module ran AND its path
+   *              glob matches a file that was actually read (listed in
+   *              `warnings`);
+   *   not judged could not have matched this run: its module did not run, no
+   *              read file is under its glob, the read-file set is unknown, or
+   *              it names a rule with no module (no inventory says which
+   *              module emits it). Listed in `notJudged`, never called dead.
+   * `knownModules` (normalised tokens) lets a misspelt module be named as
+   * such; `ranModules` the modules that ran; `filesRead` the repo-relative
+   * paths a module read (a Set), or null when unknown.
    */
-  function usage(knownModules, ranModules) {
+  function usage(knownModules, ranModules, filesRead) {
     const extra = [];
+    const notJudged = [];
+    const anyRead = (re) => {
+      if (!(filesRead instanceof Set)) return false;
+      for (const f of filesRead) if (re.test(f)) return true;
+      return false;
+    };
     for (const r of rules) {
       if (!r.source) continue;
+      if (hits.has(r)) continue;
       const unknown = r.module && knownModules && !knownModules.has(r.module);
-      if (unknown) extra.push({ ...r.source, reason: `unknown module "${r.module}" — it suppresses nothing` });
-      // A line for a module that did not run this time is not dead, just unjudged.
-      else if (!hits.has(r) && (!r.module || !ranModules || ranModules.has(r.module))) extra.push({ ...r.source, reason: 'matched no finding in this run' });
+      if (unknown) { extra.push({ ...r.source, reason: `unknown module "${r.module}" — it suppresses nothing` }); continue; }
+      let why = null;
+      if (r.kind !== 'path' && !r.module) why = 'no module is named, so it cannot be told whether a module that emits the rule ran';
+      else if (r.module && (!ranModules || !ranModules.has(r.module))) why = `module "${r.module}" did not run`;
+      else if (r.fileRe && !anyRead(r.fileRe)) why = filesRead instanceof Set ? 'no file under its path was read in this run' : 'the files read in this run are not known';
+      if (why) notJudged.push({ ...r.source, reason: `not judged: ${why}` });
+      else extra.push({ ...r.source, reason: 'matched no finding in this run' });
     }
-    return { lines: rules.length + warnings.length, applied: hits.size, warnings: [...warnings, ...extra] };
+    return { lines: rules.length + warnings.length, applied: hits.size, warnings: [...warnings, ...extra], notJudged };
   }
 
   return { matches, matchKind, usage, rules, warnings, isEmpty: rules.length === 0 };
@@ -310,6 +328,11 @@ function suggestLine(finding) {
   return null;
 }
 
+/** The sentence for a line the run could not judge: said apart from a dead line. */
+function formatNotJudged(w) {
+  return `${w.file} line ${w.line} ${w.reason} — it may still be live: ${w.text}`;
+}
+
 /**
  * The one sentence every reporter prints for a line that did nothing.
  * @param {{file:string,line:number,text:string,reason:string}} w
@@ -322,4 +345,4 @@ function formatWarning(w) {
 // lives in foreign-markers.js and is re-exported here, the ignore line's home.
 const foreign = require('./foreign-markers');
 
-module.exports = { parse, load, suggestLine, normToken: _normToken, formatWarning, IGNORE_FILENAME, foreign };
+module.exports = { parse, load, suggestLine, normToken: _normToken, formatWarning, formatNotJudged, IGNORE_FILENAME, foreign };

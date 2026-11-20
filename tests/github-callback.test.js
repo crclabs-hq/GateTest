@@ -1026,6 +1026,14 @@ describe('buildMarkdownComment — says what it did not check', () => {
     assert.deepStrictEqual(notCheckedLines(base({ engineMeta: { ignoreWarnings: [] } }), base().modules), []);
   });
 
+  it('an ignore line the run could not judge is worded apart from a dead one (control pair)', () => {
+    const w = [{ file: '.gatetestignore', line: 1, text: 'vendor/**', reason: 'not judged: no file under its path was read in this run' }];
+    const body = notCheckedLines(base({ engineMeta: { ignoreNotJudged: w } }), base().modules).join('\n');
+    assert.match(body, /Ignore lines not judged:\*\* 1 line.*vendor\/\*\*.*not judged/);
+    assert.doesNotMatch(body, /did nothing/);
+    assert.deepStrictEqual(notCheckedLines(base({ engineMeta: { ignoreNotJudged: [] } }), base().modules), []);
+  });
+
   it('an engine fallback cannot wear the green tick', () => {
     const body = buildMarkdownComment('o/r', 'abc1234def', base({ engine: 'runTier' }), null, 'strict');
     assert.match(body, /## ◐ GateTest — Partial scan, not a pass — engine fallback/);

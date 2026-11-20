@@ -629,6 +629,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         // Ignore lines that did nothing (parse failure, unknown module, matched
         // no finding): the PR comment says so instead of leaving a dead line looking live.
         ignoreWarnings: Array.isArray(summary.ignoreWarnings) ? summary.ignoreWarnings : [],
+        ignoreNotJudged: Array.isArray(summary.ignoreNotJudged) ? summary.ignoreNotJudged : [],
         // A module-scoped run records what it was asked for and what ran, so a
         // named module that did not run reads "not checked", never a pass.
         ...(requested ? scopedModulesMeta(requested, summary.results, summary.deferred) : {}),
