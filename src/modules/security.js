@@ -1981,7 +1981,7 @@ class SecurityModule extends BaseModule {
             if (connectionStringIsDevDefault(match[0], line)) continue;
             if (pattern.identifierKeyed && labelValue(match[0], { before: (line.slice(0, match.index).match(/[\w$]*$/) || [''])[0], readNames })) continue;
             // A table mapping slots to the env-var names they live under.
-            if (pattern.identifierKeyed && isEnvNameTableEntry(lines, i)) continue;
+            if (pattern.identifierKeyed && isEnvNameTableEntry(lines, i, readNames)) continue;
             // AWS documents `AKIAIOSFODNN7EXAMPLE` as THE key to write in
             // docs; it authenticates nothing anywhere. secrets.js already
             // knew that (PUBLISHED_EXAMPLE_CREDENTIALS) — this rule reported

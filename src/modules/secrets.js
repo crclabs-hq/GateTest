@@ -1401,7 +1401,7 @@ class SecretsModule extends BaseModule {
               // a key.
               if (this._isLabelValue(m[0], scanLine, m)) continue;
               // A table mapping slots to the env-var names they live under.
-              if (isEnvNameTableEntry(lines, i)) continue;
+              if (isEnvNameTableEntry(lines, i, this._readNames)) continue;
               if (this._valueQuoteClosesString(scanLine, m)) continue;
               // A `.json` data file only: the value's quote is shell or prose
               // text inside a long JSON string (a ledger note naming a

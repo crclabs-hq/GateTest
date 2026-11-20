@@ -142,6 +142,22 @@ describe('bounded: a transcript over the size ceiling is not checked, and says s
   });
 });
 
+// Why a gitignored agent file stays out of scope: `.claude/settings.local.json`
+// and `.mcp.json` are where a developer's LOCAL tokens are meant to live, and the
+// repo's own .gitignore keeps them off the remote. The rule's job is the file
+// that is NOT ignored (it would be committed): that one is scanned as a credential
+// file, in pretty-printed and in compact single-line JSON alike.
+describe('an agent file that is not ignored is scanned, whatever its layout', () => {
+  it('fires on compact single-line JSON, quiet on the same line with a placeholder', async () => {
+    const one = project({ '.claude/settings.local.json': `{"env":{"GITHUB_TOKEN":"${LIVE}"},"permissions":{"allow":["Bash(ls)"]}}\n` });
+    assert.deepEqual((await findings(one, SecretsModule)).files, ['.claude/settings.local.json']);
+    const none = project({ '.claude/settings.local.json': '{"env":{"GITHUB_TOKEN":"your-token-here"},"permissions":{"allow":["Bash(ls)"]}}\n' });
+    assert.deepEqual((await findings(none, SecretsModule)).files, []);
+    const mcp = project({ '.mcp.json': `{"mcpServers":{"x":{"env":{"API_KEY":"${LIVE}"}}}}\n` });
+    assert.deepEqual((await findings(mcp, SecretsModule)).files, ['.mcp.json']);
+  });
+});
+
 describe('the repo .gitignore still decides what is committed', () => {
   it('a gitignored settings.local.json is out of scope; --include-ignored brings it back', async () => {
     const { setIncludeIgnored } = require('../src/core/gitignore');

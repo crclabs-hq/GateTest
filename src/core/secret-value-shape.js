@@ -271,6 +271,31 @@ function isMessageTableEntry(lines, i) {
   return n >= 3;
 }
 
+const NAME_ABBREVIATIONS = new Set([
+  'db', 'id', 'url', 'uri', 'api', 'jwt', 'sql', 'tls', 'ssl', 'sms', 'dsn', 'cdn', 'dns', 'ssh', 'tcp', 'udp', 'http', 'https', 'smtp',
+  'pwd', 'pw', 'rpc', 'sdk', 'cli', 'cpu', 'gpu', 'vps', 'hmac', 'aws', 'gcp', 'npm', 'csrf', 'oidc', 'saml', 'org', 'src', 'dst', 'ttl',
+  'mfa', 'totp', 'rsa', 'ssr', 'ci', 'cd', 'ml', 'ai', 'ws', 'fs', 'tz', 'ip', 'os', 'ui',
+]);
+
+/**
+ * Is `seg` a word a person wrote: a known abbreviation, or letters (one digit
+ * may close it: `S3`) with a vowel in at least one letter of five and no run
+ * of five consonants? `JARVIS`, `WATCH`, `STRIPE`, `bearer` pass;
+ * `QWRTPSDFGHJKLZXCVBNM`, `KQXZBVNMRT`, `kqzvwjxmrtbn` do not. Judges one
+ * segment; callers require every segment of a value to pass.
+ * @param {string} seg
+ * @returns {boolean}
+ */
+function isNameWord(seg) {
+  const w = String(seg).toLowerCase();
+  if (NAME_ABBREVIATIONS.has(w)) return true;
+  const m = /^([a-z]{1,12})[0-9]?$/.exec(w);
+  if (!m) return false;
+  const letters = m[1];
+  const vowels = (letters.match(/[aeiouy]/g) || []).length;
+  return vowels * 5 >= letters.length && vowels > 0 && !/[^aeiouy]{5}/.test(letters);
+}
+
 const BARE_CREDENTIAL_SLOT_RE = /^(?:password|passwd|pwd|pass|passphrase|secret|token|key|credential|credentials)$/i;
 const ENV_TABLE_ENTRY_RE = /^\s*(?:export\s+)?(?:(?:const|let|var|final|static|readonly)\s+)?['"]?([A-Za-z_$][\w$]*)['"]?\s*(?::\s*[\w.<>[\], |]+?)?\s*[:=]\s*(['"`])([A-Z]+[0-9]?(?:_[A-Z]+[0-9]?)+)\2\s*[,;]?\s*(?:\/\/.*|#.*)?$/;
 
@@ -287,20 +312,24 @@ const ENV_TABLE_ENTRY_RE = /^\s*(?:export\s+)?(?:(?:const|let|var|final|static|r
  *   export const VAPID_PRIVATE_SECRET = "VAPID_PRIVATE_KEY";
  *
  * Both the shape (letters, at most one digit closing a word: `S3_BUCKET`, never
- * `ZQ8VK2MR_T9LX4PNW`) and the slot (never a bare `password`) must hold. Judged by the run, never by one value: `const API_KEY = "SOME_REAL_LOOKING_KEY"`
+ * `ZQ8VK2MR_T9LX4PNW`, the words (pronounceable, never a consonant run) and the slot (never a bare `password`) must hold. Judged by the run, never by one value: `const API_KEY = "SOME_REAL_LOOKING_KEY"`
  * alone is still a credential-shaped literal in a key slot and fires.
  * @param {string[]} lines
  * @param {number} i
  * @returns {boolean}
  */
-function isEnvNameTableEntry(lines, i) {
+function isEnvNameTableEntry(lines, i, readNames) {
   const ok = (idx) => idx >= 0 && idx < lines.length && ENV_TABLE_ENTRY_RE.test(lines[idx] || '');
   if (!ok(i) || !(ok(i - 1) || ok(i + 1))) return false;
   // The row's own slot must not be a BARE credential word: `password: "PROD_DB_PASSWORD"`
   // is a password that happens to be upper-case. Compound slots (`bearer`,
   // `VAPID_PUBLIC_SECRET`) are names of what the value is stored under.
-  const slot = ENV_TABLE_ENTRY_RE.exec(lines[i])[1];
-  return !BARE_CREDENTIAL_SLOT_RE.test(slot);
+  const [, slot, , value] = ENV_TABLE_ENTRY_RE.exec(lines[i]);
+  if (BARE_CREDENTIAL_SLOT_RE.test(slot)) return false;
+  // "Looks like an env name" is not evidence the value IS one: every
+  // underscore-separated word must be a pronounceable word or a known
+  // abbreviation, or the file itself must read that exact name as an env var.
+  return Boolean(readNames && readNames.has(value)) || value.split('_').every(isNameWord);
 }
 
 /**
@@ -365,7 +394,7 @@ function quoteInsideProseString(line, openIdx) {
 /** Env-var names the file reads (`process.env.X`, `os.environ["X"]`, `getenv("X")`). */
 function envNamesReadIn(text) {
   const names = new Set();
-  const re = /(?:process\.env\.|process\.env\[\s*['"]|environ(?:\.get)?\s*[([]\s*['"]|getenv\(\s*['"]|Deno\.env\.get\(\s*['"]|\$\{?)([A-Z][A-Z0-9_]+)/g;
+  const re = /(?:process\.env\.|process\.env\[\s*['"]|environ(?:\.get)?\s*[([]\s*['"]|getenv\(\s*['"]|Deno\.env\.get\(\s*['"]|(?:Bun|import\.meta)\.env\.|\benv\(\s*['"]|\$\{?)([A-Z][A-Z0-9_]+)/g;
   let m;
   while ((m = re.exec(text || '')) !== null) names.add(m[1]);
   return names;
@@ -415,8 +444,10 @@ function isSelfDescribingPlaceholder(value) {
  */
 function isTestDataLabel(value) {
   // Every word at most 12 letters: a long lower-case run is random, not a word.
-  if (!/^[a-z]{1,12}(?:[-_][a-z]{1,12}){1,4}$/.test(value)) return false;
-  return value.split(/[-_]/).some((w) => TEST_DATA_WORDS.has(w));
+  if (value.length > 40 || !/^[a-z]{1,12}(?:[-_][a-z]{1,12}){1,4}$/.test(value)) return false;
+  const words = value.split(/[-_]/);
+  // A `test-` prefix on random letters is still a secret-shaped value: every word must be a real label word.
+  return words.some((w) => TEST_DATA_WORDS.has(w)) && words.every(isNameWord);
 }
 
 /**
@@ -643,6 +674,7 @@ module.exports = {
   isEnvNameTableEntry,
   isFormatTemplate,
   envNamesReadIn,
+  isNameWord,
   valueNamesSomething,
   assignmentNamesSomething,
   connectionStringIsInert,

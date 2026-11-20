@@ -180,6 +180,27 @@ describe('review findings: real passwords must not hide behind a shape', () => {
     await fires('src/b.json', `{\n  "note": "short",\n  "x": "password = '${REAL_KEY.slice(0, 8)}\\u2026${REAL_KEY.slice(8)}'"\n}\n`, 3);
     await quiet('src/c.ts', `const c = { password: "${REAL_KEY.slice(0, 8)}\u2026" };\n`, 'a value that ENDS in an ellipsis is an excerpt');
   });
+  it('N1b: compound-slot rows of random upper-case words fire; real env-name rows stay quiet (side by side)', async () => {
+    await fires('src/a.ts', 'const A = 1;\nconst STRIPE_SECRET_KEY = "QWRTPSDFGHJKLZXCVBNM_MQWRTPSDFGH";\nconst STRIPE_WEBHOOK_KEY = "PSDFGHJKLZXCVBNM_QWRTPSDFGH";\n', 2);
+    await fires('src/b.ts', 'const c = {\n  authToken: "JKLZXCVBNMQWRTPSDF_GHJKLZXCV",\n  refreshToken: "PSDFGHJKLZXCVBNMQW_RTPSDFGHJ",\n};\n', 2);
+    await fires('src/c.ts', 'const c = {\n  clientSecret: "QXZPKRTVBN_WLMHGFDSAC",\n  signingKey: "KQXZBVNMRT_PLWJHGFDS_TYUCEIOA",\n};\n', 2);
+    await quiet('src/d.ts', 'export const K = {\n  baseUrl: "JARVIS_WATCH_URL",\n  bearer: "JARVIS_WATCH_TOKEN",\n  signingKey: "VAPID_PRIVATE_KEY",\n  s3: "S3_BUCKET_NAME",\n};\n');
+    await quiet('src/e.ts', 'export const VAPID_PUBLIC_SECRET = "VAPID_PUBLIC_KEY";\nexport const VAPID_PRIVATE_SECRET = "VAPID_PRIVATE_KEY";\n');
+  });
+  it('N1c: a name the file itself reads as an env var is a name, even with unusual words', async () => {
+    await quiet('src/a.ts', 'const v = process.env.QXZ_PKRTVBN_WLM;\nconst c = {\n  authToken: "QXZ_PKRTVBN_WLM",\n  refreshToken: "QXZ_PKRTVBN_WLM",\n};\n');
+    await fires('src/b.ts', 'const c = {\n  authToken: "QXZ_PKRTVBN_WLM",\n  refreshToken: "QXZ_PKRTVBN_WLM",\n};\n', 2, 'the same rows with no read of that name');
+  });
+  it('N2b: test-/fake_/mock-/stub-/dummy- on random letters fires; real labels stay quiet (side by side)', async () => {
+    await fires('src/a.ts', 'const password = "test-kqzvwjxmrtbn-plhgfdsazxcv-wqrtypsdfg-hjklzxcvbn";\n', 1);
+    await fires('src/b.ts', 'const apiSecret = "fake_qxzmwrtpsdfg_hjklzxcvbnmq_wrtpsdfghjkl";\n', 1);
+    await fires('src/c.ts', 'const authToken = "mock-xkqzpvbnmwrt-plhgfdsazxcv";\n', 1);
+    await fires('src/d.ts', 'const adminPassword = "stub-qzxwcvbnmklj-hgfdsapoiuyt";\n', 1);
+    // `dummy-...` is quiet for a different, older reason: a standalone `dummy` word is the engine's
+    // own placeholder shape (src/core/env-placeholder.js), on main before this branch. Not widened here.
+    await fires('src/e.ts', 'const secret_key = "fixture-ghjklzxcvbnm-qwrtpsdfghjk-zxcvbnmqwrtp";\n', 1);
+    await quiet('src/f.ts', 'const a = { token: "test-bearer" };\nconst b = { token: "selftest-fixture-no-dns" };\nconst c = { password: "fake-password-value" };\n');
+  });
   it('j: the long-JSON-string exemption never applies when the line key is a credential word', async () => {
     await fires('data/a.json', `{\n  "password": "Craig note one two three four five six seven eight nine ten: token = '${REAL_KEY}' end."\n}\n`, 2);
   });
