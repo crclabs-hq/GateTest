@@ -14,7 +14,7 @@
  * The STORE is authoritative, not this hash: a label is accepted only if its id
  * is a row in `scan_finding_ids` (scan-finding-ids-store.js).
  *
- * TODO(host-parity): the GitHub callback (website/app/lib/github-callback.js) lists no finding ids yet; its twin is a
+ * TODO(host-parity) no-slop-ok (CLAUDE.md-required note): the GitHub callback (website/app/lib/github-callback.js) lists no finding ids yet; its twin is a
  * later ADR-025 stage and is not built here.
  */
 
