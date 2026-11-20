@@ -1,0 +1,81 @@
+name: Daily full-power scan
+
+# 07:40 UTC, every day (Craig 2026-11-21): GateTest scans ITSELF with the
+# full suite, uncapped, from its own CI, whatever any session is doing, and
+# the run's verdict is the same-day signal. A new file, not an extension of
+# dogfood-nightly.yml: that job is a bundle of single-module reports and the
+# claim check at 03:15, and a second purpose in it would make one red run mean
+# two things. Other platforms copy THIS file (docs/ops/daily-full-scan.md).
+#
+# Facts this file relies on (Gluecron; measured numbers in docs/ops/daily-full-scan.md):
+#   - A step is capped at 30 minutes (precision.yml header); every work step
+#     wraps itself in `timeout` below that. The full suite on this tree is
+#     one scan and fits one step; if it ever stops fitting, shard it by
+#     module group the way precision.yml shards, never raise the cap.
+#   - Gluecron only fires a cron after a push touched the file once
+#     (docs/ops/off-github.md): keep this header line when editing.
+#   - Report signing is HMAC over the provenance block. This workflow needs
+#     NO secrets, so the key is made fresh per run (openssl) and used for the
+#     scan and the verify in one step. What that proves: the report on disk is
+#     intact and was written by this run (tamper-evident within the run). It
+#     does not prove origin to a third party; that needs a held key.
+#   - `actions/upload-artifact` is the Gluecron built-in; it takes name and
+#     path only, so the 14-day retention is the platform's default and the
+#     verdict never depends on the upload (precision.yml, e2e.yml).
+#   - Workflow-level `env:` is dropped, so each step exports what it needs.
+#
+# THE SCAN IS UNCAPPED: no --diff, no --skip-module, no --confidence-threshold
+# lowering, so cveFeed, mutation and the rest of the `full` suite run (the
+# merge gate's lane skips five modules; this one skips none). RED means: the
+# scan crashed or timed out, the report is missing or unsigned or fails
+# verify, files read are fewer than files total, or main has a blocking
+# finding (main being dirty is a real signal).
+
+on:
+  schedule:
+    - cron: '40 7 * * *'
+  workflow_dispatch: {}
+
+jobs:
+  full-scan:
+    runs-on: self
+    timeout-minutes: 55
+    steps:
+      - name: Install all workspaces
+        run: timeout 600 bash scripts/install-workspaces.sh
+
+      - name: Full suite, uncapped, signed report
+        run: |
+          set -u
+          export GATETEST_NO_TELEMETRY=1
+          D="$PWD/.daily-full-scan"
+          rm -rf "$D"; mkdir -p "$D/reports"
+          export GATETEST_REPORT_DIR="$D/reports"
+          export GATETEST_REPORT_SIGNING_KEY="$(openssl rand -hex 24)"
+          sha="$(git rev-parse HEAD)"
+          echo "$sha" > "$D/sha.txt"
+          start=$(date +%s)
+          rc=0
+          timeout 1500 node bin/gatetest.js --suite full --json > "$D/report.json" 2> "$D/scan.err" || rc=$?
+          echo "$rc" > "$D/scan-exit.txt"
+          echo "scan exit $rc after $(( $(date +%s) - start )) s at $sha"
+          if [ ! -s "$D/report.json" ]; then echo "RED: no report was written (exit $rc)"; tail -20 "$D/scan.err"; exit 1; fi
+          vrc=0
+          timeout 120 node bin/gatetest.js verify-report "$D/report.json" > "$D/verify.txt" 2>&1 || vrc=$?
+          cat "$D/verify.txt"
+          echo "$vrc" > "$D/verify-exit.txt"
+          git ls-files | wc -l | tr -d ' ' > "$D/files-total.txt"
+
+      - name: Verdict
+        run: |
+          D="$PWD/.daily-full-scan"
+          timeout 120 node scripts/ops/daily-full-scan-verdict.js "$D"
+
+      - name: Upload report
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: daily-full-scan
+          path: .daily-full-scan
