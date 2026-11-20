@@ -34,6 +34,7 @@
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
+const { hasUseClientDirective } = require('../core/use-client-directive');
 const { workspacePackageMap } = require('../core/workspaces');
 const BaseModule = require('./base-module');
 
@@ -135,11 +136,10 @@ const CLIENT_SINK_RE = /\b(?:window|globalThis)\s*(?:\?\s*\.)?\s*\.\s*[\w$.]*\s*
 // Also the "exported from a client bundle path" #713 fire condition, matched
 // against the repo-relative path when the identifier's line carries `export`.
 const CLIENT_SHIPPED_PATH_RE = /(?:^|\/)(?:client|frontend|browser|public)(?:\/|$)/i;
-const USE_CLIENT_RE = /^\s*(?:\/\/[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*\s*['"]use client['"]/;
 const SELF_SHIPPING_PREFIX = /^(?:NEXT_PUBLIC_|VITE_|REACT_APP_|EXPO_PUBLIC_)/;
 
 function isClientShippedFile(rel, content) {
-  return CLIENT_SHIPPED_PATH_RE.test(rel.replace(/\\/g, '/')) || USE_CLIENT_RE.test(content);
+  return CLIENT_SHIPPED_PATH_RE.test(rel.replace(/\\/g, '/')) || hasUseClientDirective(content);
 }
 
 // How many lines of slack around an identifier's own line count toward

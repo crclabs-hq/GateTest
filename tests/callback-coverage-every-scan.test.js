@@ -1,5 +1,5 @@
 // Verdict coverage v2: `coverage` on every callback with a scan result, `error` (not `pending`)
-// for a final could-not-judge read, and pullRequestNumber when the job has one.
+// for a final could-not-judge read. (pullRequestNumber is owned by gluecron-callback-pr-number-scope.test.js.)
 // Shape pinned by docs/contracts/verdict-coverage.v2.json.
 
 const { describe, it } = require('node:test');
@@ -55,15 +55,5 @@ describe('status for a partial read', () => {
   });
   it('control: the interim callback while the re-read is queued stays pending', () => {
     assert.strictEqual(build(partial, { readRetrying: true }).status, 'pending');
-  });
-});
-
-describe('pullRequestNumber', () => {
-  const ok = { totalIssues: 0, modules: [{}], duration: 1 };
-  it('a job with PR 42 sends 42', () => assert.strictEqual(build(ok, { pullRequestNumber: 42 }).pullRequestNumber, 42));
-  it('none, null, zero, a string or a fraction omit the field', () => {
-    for (const n of [undefined, null, 0, -1, '42', 4.5]) {
-      assert.ok(!('pullRequestNumber' in build(ok, { pullRequestNumber: n })), String(n));
-    }
   });
 });

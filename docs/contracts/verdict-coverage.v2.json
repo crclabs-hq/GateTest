@@ -3,7 +3,7 @@
   "field": "coverage",
   "additive": true,
   "supersedes": "the diff-only `coverage` of ADR-020 (scope 'diff' is unchanged)",
-  "about": "Added to the Merjax verdict callback payload on EVERY callback that carries a finished scan result (omitted for an error result with nothing to cover). scope: 'diff' = the engine ran in diff mode; 'full' = a whole-repo read. attribution: 'base' = findings were judged against the base commit (blocking is enforced on lines this change touched); 'base_unreadable' = a base was given but could not be read, so the whole repo is enforced; 'none' = no base was given. base: the base sha, or null. fallbackReason: present only when the row was eligible for a diff scope and ran in full (file cap, one_hop_too_large, deletes/renames, no base commit, ...). filesChecked / filesNotChecked: numbers, or null when the scan result did not carry them. repoWideChecks: scope 'diff' only. The payload also carries pullRequestNumber (a positive integer) when the job has one, and omits it otherwise. status: 'pending' is sent only for the interim callback while the worker's single re-read of deadline-unread files is queued; a final could-not-judge read (some or all files unread) is status 'error', with readPartial.",
+  "about": "Added to the Merjax verdict callback payload on EVERY callback that carries a finished scan result (omitted for an error result with nothing to cover). scope: 'diff' = the engine ran in diff mode; 'full' = a whole-repo read. attribution: 'base' = findings were judged against the base commit (blocking is enforced on lines this change touched); 'base_unreadable' = a base was given but could not be read, so the whole repo is enforced; 'none' = no base was given. base: the base sha, or null. fallbackReason: present only when the row was eligible for a diff scope and ran in full (file cap, one_hop_too_large, deletes/renames, no base commit, ...). filesChecked / filesNotChecked: numbers, or null when the scan result did not carry them. repoWideChecks: scope 'diff' only. pullRequestNumber is owned by docs/contracts/verdict-pr-number-and-scope.v1.json (a positive integer, or null for a push); it is listed in the examples only to show the two fields side by side. status: 'pending' is sent only for the interim callback while the worker's single re-read of deadline-unread files is queued; a final could-not-judge read (some or all files unread) is status 'error', with readPartial.",
   "examples": [
     {
       "name": "diff",
@@ -28,6 +28,7 @@
       },
       "expect": {
         "status": "passed",
+        "pullRequestNumber": null,
         "coverage": { "scope": "full", "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "attribution": "base", "fallbackReason": "one_hop_too_large", "filesChecked": 200, "filesNotChecked": 0 }
       }
     },
@@ -39,6 +40,7 @@
       },
       "expect": {
         "status": "passed",
+        "pullRequestNumber": null,
         "coverage": { "scope": "full", "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", "attribution": "base_unreadable", "filesChecked": 200, "filesNotChecked": 0 }
       }
     },
@@ -51,6 +53,7 @@
       },
       "expect": {
         "status": "error",
+        "pullRequestNumber": null,
         "coverage": { "scope": "full", "base": null, "attribution": "none", "filesChecked": 150, "filesNotChecked": 50 }
       }
     }

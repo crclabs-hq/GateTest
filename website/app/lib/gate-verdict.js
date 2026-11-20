@@ -257,6 +257,40 @@ function fallbackSentence(scanResult, moduleCount) {
 }
 
 /**
+ * A changed file the capped read did not load (`changedAllRead === false`, set by
+ * scan-executor.ts) means the verdict says nothing about that file: not a pass
+ * (Doctrine 6). `true` (every changed path read) and `null` (no base known) are
+ * not this. The result carries no count or path list, so the sentence has none.
+ * @returns {string|null}
+ */
+function unreadChangedSentence(scanResult) {
+  if (!scanResult || scanResult.changedAllRead !== false) return null;
+  return 'Not judged: at least one file changed in this PR was not read (the scan file cap), so this is not a pass for the change.';
+}
+
+/**
+ * Did this scan run less than the full engine over every intended module?
+ * `null` for a full-engine, complete scan; otherwise `{kind, sentence}`:
+ * `fallback` (the in-memory subset ran) or `cut` (time budget or a module that
+ * did not complete), with the one sentence a customer reads. A host that shows
+ * a green tick for success must not show it for these (Doctrine 6, KI 169).
+ * It does not change `computeGateVerdict`; callers decide what to post.
+ *
+ * @param {object} scanResult
+ * @param {object} [verdict]  the `computeGateVerdict` result, if already computed
+ * @returns {{kind:'fallback'|'cut', sentence:string}|null}
+ */
+function incompleteRun(scanResult, verdict) {
+  const fb = fallbackSentence(scanResult);
+  if (fb) return { kind: 'fallback', sentence: fb };
+  const unread = unreadChangedSentence(scanResult);
+  if (unread) return { kind: 'unread-changed', sentence: unread };
+  const cut = verdict && verdict.cut ? verdict.cut : budgetCutOf(scanResult);
+  if (!cut) return null;
+  return { kind: 'cut', sentence: partialSentence(scanResult) || 'Partial scan, not a pass.' };
+}
+
+/**
  * The cut in numbers — `{status, ran, intended, deferred, seconds, crashed,
  * byBudget}` — or null for a full run. A budget cut prefers
  * `engineMeta.budget` (runner summary.budget) and falls back to counting the
@@ -313,7 +347,9 @@ function partialSentence(scanResult) {
   if (cut.byRead) return readVerdictSentence(scanResult);
   const base = cut.byBudget
     ? budgetVerdictSentence({
-      gateStatus: cut.status,
+      // The engine's own verdict, not the cut's: a run that was cut AND has a blocking
+      // finding must say it blocked (budgetVerdictSentence reads gateStatus for that).
+      gateStatus: (scanResult.engineMeta && scanResult.engineMeta.gateStatus) || cut.status,
       budget: { seconds: cut.seconds === null ? undefined : cut.seconds, intended: cut.intended, ran: cut.ran, deferredCount: cut.deferred },
     })
     : crashVerdictSentence(cut);
@@ -868,6 +904,18 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   }
 
   const counts = countBlocking(scanResult);
+
+  // A diff-eligible scan (a pull request or branch head) that fell back to the whole repository AND
+  // could not attribute findings to the change has nothing to judge the change by: its blockers are
+  // the standing backlog. That is "not checked" (host: error), never "failed" on someone else's code
+  // (Doctrine 1/6, Forbidden #25). Attributed fallbacks (base readable) still fail on in-change blockers.
+  const fallbackReason = scanResult.engineMeta && typeof scanResult.engineMeta.diffScopeFallback === 'string' ? scanResult.engineMeta.diffScopeFallback : '';
+  if (fallbackReason && !counts.attributed && counts.blocking > 0) {
+    return {
+      ...base, ...counts, state: 'error', diffScopeFallback: fallbackReason,
+      reason: `Not checked: the diff scope fell back to the whole repository (${fallbackReason}) and findings could not be attributed to this change, so ${counts.blocking} blocking finding(s) cannot be judged as new — not a pass, not a block`,
+    };
+  }
   const wouldFail = counts.attributed ? counts.blockingInChange > 0 : counts.blocking > 0;
   const state = enforced && wouldFail ? 'failure' : 'success';
 
@@ -895,7 +943,13 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   const diffScope = diffScopeOf(scanResult);
   if (diffScope) reason += ` · ${diffScope.sentence}`;
 
-  return { ...base, ...counts, blockers, blockedModules, blockerHeadline, state, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, reason };
+  // A changed file that was never read: a clean verdict becomes "could not judge"
+  // (error, never the green tick). A real blocker keeps its failure; the words lead.
+  const unread = unreadChangedSentence(scanResult);
+  if (unread) reason = `${unread} · ${reason}`;
+  const finalState = unread && state === 'success' ? 'error' : state;
+
+  return { ...base, ...counts, blockers, blockedModules, blockerHeadline, state: finalState, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, unreadChanged: Boolean(unread), reason };
 }
 
 /**
@@ -1050,4 +1104,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, unreadChangedSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };

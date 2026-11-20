@@ -266,6 +266,34 @@ const STREAM_RECEIVER_WORDS = new Set(['reader', 'stream', 'readable', 'body']);
 // `const x = …`, `const x: T = …`, `x = …`, `x ??= …`, `a.b = …`, and the same
 // after an `if (…)` / `else` on one line. Group 1 is the assigned target.
 const SENTINEL_ASSIGN_RE = /^\s*(?:(?:if|while)\s*\(.*\)\s*|else\s+)?(?:(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[^=;]+?)?|([A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*))\s*(?:\?\?|\|\||&&)?=(?![=>])/;
+/**
+ * Is what follows a returned `.catch(...)` call only the end of the statement,
+ * a `??`/`||` read, or a type-only tail (`!`, `as T`, `satisfies T`, `as const`,
+ * `unknown as T` chains, a trailing `// comment`)? Linear: each step is one
+ * unambiguous sticky match, no adjacent optional quantifiers. A runtime
+ * operator after a cast (`as T, x`, `&&`, `||`, `??`, `?`, `+`) is not a type
+ * and keeps the finding at error.
+ */
+const TYPE_TAIL_RE = /(?:as|satisfies)\s+[\w$.<>[\]|&\s]+/y;
+function returnTailIsTypeOnly(rest) {
+  const open = /^\)*\s*/.exec(rest)[0].length;
+  let t = rest.slice(open).replace(/\/\/.*$/, '').trimEnd();
+  if (t === '' || t[0] === ';' || t.startsWith('??') || t.startsWith('||')) return true;
+  if (t.length > 1000) return false; // no real type tail is this long; keeps every step bounded
+  // Generic arguments may hold commas (`Map<string, T>`); flatten them, a few levels only (bounded work).
+  for (let pass = 0; pass < 6 && t.includes('<'); pass += 1) t = t.replace(/<[^<>]*>/g, '');
+  let i = 0;
+  if (t[0] === '!') i = 1;
+  while (i < t.length && t[i] === ' ') i += 1;
+  TYPE_TAIL_RE.lastIndex = i;
+  const m = TYPE_TAIL_RE.exec(t);
+  if (!m) return i > 0 && (t.slice(i) === '' || t.slice(i)[0] === ';');
+  if (/\|\||&&/.test(m[0])) return false;
+  t = t.slice(i + m[0].length).trimStart();
+  if (t[0] === '!') t = t.slice(1).trimStart();
+  return t === '' || t === ';';
+}
+
 const SENTINEL_READ_LINES = 41;
 const CANCEL_CALL_RE = /([A-Za-z_$][\w$]*)\s*\??\.cancel\s*\(\s*\)\s*$/;
 function isStreamCancel(before) {
@@ -710,7 +738,7 @@ class ErrorSwallowModule extends BaseModule {
 
     // same-statement: `) ?? DEFAULT` / `) || fallback` right after the call
     // closes (any wrapping parens from `(await x.catch(...))` close first).
-    if (/^\s*\)*\s*(?:\?\?|\|\|)\s*(?:\S|$)/.test(rest)) {
+    if (/^\s*(?:\)\s*)*(?:\?\?|\|\|)\s*(?:\S|$)/.test(rest)) {
       return { guarded: true, shape: 'consumed-sentinel', context: 'the following `??`/`||`' };
     }
 
@@ -724,7 +752,9 @@ class ErrorSwallowModule extends BaseModule {
     if (/^\s*(?:\}\s*else\s+)?if\s*\(/.test(before) && depth >= 1) {
       return { guarded: true, shape: 'consumed-sentinel', context: 'the `if` condition' };
     }
-    if (/^\s*return\s/.test(before) && /^\)*\s*(?:;|\?\?|\|\||$)/.test(rest)) {
+    // A type-only tail (`as T`, `satisfies T`, `!`) does not change that the
+    // value is returned: `return (await r.json().catch(() => null)) as T | null;`.
+    if (/^\s*return\s/.test(before) && returnTailIsTypeOnly(rest)) {
       return { guarded: true, shape: 'consumed-sentinel', context: 'the `return` expression' };
     }
 
@@ -740,7 +770,7 @@ class ErrorSwallowModule extends BaseModule {
     // slot the caller reads, exactly like an assignment.
     // The array is found by bracket balance, not distance: an element can be
     // a 10-line query chain (Gluecron health-score.ts).
-    if (/^\)*\s*,?\s*$/.test(rest)) {
+    if (/^\)*\s*(?:,\s*)?$/.test(rest)) {
       const opener = this._enclosingArrayOpen(masked, lineIdx, before);
       if (opener && /\bPromise\.(?:all|allSettled)\s*\(\s*$/.test(opener.head)) {
         return { guarded: true, shape: 'consumed-sentinel', context: 'a `Promise.all` result', consumerLine: opener.line + 1 };
@@ -872,7 +902,7 @@ class ErrorSwallowModule extends BaseModule {
     const rest = mline.slice(match.index + match[0].length);
 
     // rethrow: statement ends here and the next code line throws.
-    if (/^\s*;?\s*$/.test(rest)) {
+    if (/^\s*(?:;\s*)?$/.test(rest)) {
       for (let k = lineIdx + 1; k < Math.min(masked.length, lineIdx + 4); k += 1) {
         const next = masked[k] || '';
         if (!next.trim()) continue;

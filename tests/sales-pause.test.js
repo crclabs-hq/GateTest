@@ -175,6 +175,26 @@ describe('one sales gate for every paid prompt', () => {
     }
   });
 
+  it('the /pricing lede says "charged upfront at checkout" only inside PaidOnly', () => {
+    // The e2e "pricing-lede · sales open" case cannot open sales from the
+    // browser since /pricing renders from the server switch (804731d5), so the
+    // open-state copy is pinned here: the sentence exists, and it sits inside
+    // <PaidOnly>, whose open/closed rendering tests/scan-cta.test.js covers.
+    // Scope: the rendered hero lede (the `lede={...}` prop). The page's
+    // metadata description is a separate surface and is not judged here.
+    const page = read('pricing/page.tsx');
+    const ledeProp = page.match(/lede=\{([\s\S]*?)\n\s*\}\n\s*\/>/);
+    assert.ok(ledeProp, 'pricing/page.tsx passes a lede to its hero');
+    const gated = ledeProp[1].match(/<PaidOnly>([\s\S]*?)<\/PaidOnly>/);
+    assert.ok(gated, 'the lede wraps a block in <PaidOnly>');
+    assert.match(gated[1], /charged upfront at checkout/, 'the open-state lede is inside the gate');
+    const outside = ledeProp[1].replace(/<PaidOnly>[\s\S]*?<\/PaidOnly>/g, '');
+    assert.doesNotMatch(outside, /charged upfront/i, 'no charging sentence in the lede outside the gate');
+    // control: the same probe flags the sentence when it is moved out of the gate
+    const leaked = 'plan. Everything is charged upfront at checkout. <PaidOnly>x</PaidOnly>';
+    assert.match(leaked.replace(/<PaidOnly>[\s\S]*?<\/PaidOnly>/g, ''), /charged upfront/i);
+  });
+
   it('the quickstart sells nothing at all, so it needs no gate (onboarding PR 8)', () => {
     // PR 8 (#997) removed the quickstart's last paid prompts (the "See
     // pricing" CTA and the upgrade-tiers sentence), so it left the gated
