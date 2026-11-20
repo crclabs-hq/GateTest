@@ -44,27 +44,41 @@ describe('gap 1: a multi-line WebCrypto signature object is read as one object',
 });
 
 describe('gap 2: one shared credential skip, each line reported once by one rule', () => {
-  it('an aliased sha1 password hash is reported once, by the credential rule', async () => {
+  it('an aliased sha1 password hash is reported once, by the integrity rule at warning', async () => {
     const src = "const crypto = require('crypto');\nconst ALG = 'sha1';\nfunction hashPassword(pw) { return crypto.createHash(ALG).update(pw).digest('hex'); }\n";
     const all = await findings(src);
     assert.equal(all.length, 1);
+    assert.ok(all[0].name.startsWith('security:weak-integrity-hash'));
+    assert.equal(all[0].severity, 'warning');
+  });
+  it('a literal createHash(sha1) of a password stays with the credential rule at error', async () => {
+    const all = await findings("const crypto = require('crypto');\nfunction hashPassword(password) { return crypto.createHash('sha1').update(password).digest('hex'); }\n");
+    assert.equal(all.length, 1);
     assert.ok(all[0].name.startsWith('security:weak-password-hash'));
+    assert.equal(all[0].severity, 'error');
   });
   it('subtle.digest(SHA-1) of a password is reported once; for an integrity check once, by the integrity rule', async () => {
     const pw = await findings("async function hashPassword(pw) { return crypto.subtle.digest('SHA-1', pw); }\n");
     assert.equal(pw.length, 1);
-    assert.ok(pw[0].name.startsWith('security:weak-password-hash'));
+    assert.ok(pw[0].name.startsWith('security:weak-integrity-hash'));
+    assert.equal(pw[0].severity, 'warning');
     const integ = await findings("async function integrityOf(buf) { return crypto.subtle.digest('SHA-1', buf); }\n");
     assert.equal(integ.length, 1);
     assert.ok(integ[0].name.startsWith('security:weak-integrity-hash'));
   });
   it('createHash(ALGO) over a secret in verifySignature is reported by exactly one rule', async () => {
     const src = "const crypto = require('crypto');\nconst ALGO = 'sha1';\nfunction verifySignature(secret, msg, sig) {\n  return crypto.createHash(ALGO).update(secret + msg).digest('hex') === sig;\n}\n";
-    assert.equal((await findings(src)).length, 1);
+    const all = await findings(src);
+    assert.equal(all.length, 1);
+    assert.ok(all[0].name.startsWith('security:weak-integrity-hash'));
+    assert.equal(all[0].severity, 'warning');
   });
   it('subtle.digest(SHA-1, secretKey + msg) is reported by exactly one rule', async () => {
     const src = "async function sign(secretKey, msg) { return crypto.subtle.digest('SHA-1', secretKey + msg); }\n";
-    assert.equal((await findings(src)).length, 1);
+    const all = await findings(src);
+    assert.equal(all.length, 1);
+    assert.ok(all[0].name.startsWith('security:weak-integrity-hash'));
+    assert.equal(all[0].severity, 'warning');
   });
   it('an aliased sha256 password hash stays quiet', async () => {
     const src = "const crypto = require('crypto');\nconst ALG = 'sha256';\nfunction hashPassword(pw) { return crypto.createHash(ALG).update(pw).digest('hex'); }\n";

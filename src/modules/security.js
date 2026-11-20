@@ -501,6 +501,9 @@ function weakWebCryptoSignAt(masked, lines, i) {
 // integrity rule skips it, so each line is reported once, by one rule.
 const CREDENTIAL_STRONG_RE = /(?:password|passwd|passphrase|secret|credential|api[_-]?key)/i;
 const CREDENTIAL_WEAK_RE = /\b(?:pwd|pin|token|salt)\b/i;
+// The original literal weak-hash shape, createHash('md5'|'sha1'): one definition for both rules.
+const CREATE_HASH_RE = /createHash\s*\(\s*['"`]/g;
+const WEAK_HASH_RE = /createHash\s*\(\s*['"`](md5|sha1|sha-1)['"`]/iy;
 function credentialContext(lines, i) {
   const windowText = lines.slice(Math.max(0, i - 2), i + 2).join('\n');
   return CREDENTIAL_STRONG_RE.test(windowText) || CREDENTIAL_WEAK_RE.test(windowText);
@@ -1349,8 +1352,6 @@ class SecurityModule extends BaseModule {
     // A weak, fast digest being constructed: the call shape is located on
     // the masked line, the algorithm name is string content read from the raw
     // line at that offset (sticky) — see weakHashAt.
-    const CREATE_HASH_RE = /createHash\s*\(\s*['"`]/g;
-    const WEAK_HASH_RE = /createHash\s*\(\s*['"`](md5|sha1|sha-1)['"`]/iy;
     // Credential-ish naming, in the hashed value or the assignment target.
     //
     // Two classes, and the distinction matters. The unambiguous words are
@@ -1382,6 +1383,12 @@ class SecurityModule extends BaseModule {
           if (col >= 0) m = { 1: 'md5 or sha-1', index: col };
         }
         if (!m) continue;
+        // Only the ORIGINAL literal shape (`createHash('md5'|'sha1')`) is an
+        // error here. The alias / subtle.digest shapes have no measured
+        // precision (0 corpus hits), so weak-integrity-hash reports them at
+        // warning; they are promoted to error only once telemetry or a judged
+        // sample proves precision >= 0.95 (Doctrine 16).
+        if (!weakHashAt(masked[i] || '', line, CREATE_HASH_RE, WEAK_HASH_RE)) continue;
 
         // The credential can be named on this line (`.update(password)`) or
         // on the enclosing function/assignment a couple of lines up
@@ -1433,9 +1440,14 @@ class SecurityModule extends BaseModule {
         if (at < 0) {
           at = weakDigestAt(code, lines[i], aliases);
           if (at < 0) continue;
-          // The credential rule owns a hash of a password-like value.
-          if (credentialContext(lines, i)) continue;
-          evidence = integrityEvidence(masked, lines, i);
+          // The credential rule (error) owns only the original literal
+          // createHash('md5'|'sha1') on a credential-like value; every other
+          // shape credentialContext recognises is reported here, at warning,
+          // until its precision is proven >= 0.95 (Doctrine 16).
+          const credential = credentialContext(lines, i);
+          if (credential && weakHashAt(code, lines[i], CREATE_HASH_RE, WEAK_HASH_RE)) continue;
+          evidence = integrityEvidence(masked, lines, i)
+            || (credential ? 'a credential-like value is hashed with it; this shape is not yet measured, so it is a warning' : null);
         }
         if (!evidence) continue;
         result.addCheck(`security:weak-integrity-hash:${relPath}:${i + 1}`, false, {
