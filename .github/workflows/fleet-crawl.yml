@@ -26,8 +26,8 @@ name: Fleet crawl
 # (needs a storage-state file that lives on box 161) and the head-to-head
 # number (head-to-head.yml, weekly).
 #
-# Named "Fleet crawl", not "CI": ai-ci-fixer.yml fires on completed runs of the
-# workflow named "CI" only, so this one cannot summon it.
+# Named "Fleet crawl": ai-ci-fixer.yml fires on completed runs of ci.yml's
+# workflow only (it lists that workflow's name), so this one cannot summon it.
 
 on:
   schedule:

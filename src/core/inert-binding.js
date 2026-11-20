@@ -233,10 +233,10 @@ function bindingSanitisedKind(rawLines, maskedLines, at, ident) {
  */
 const fileText = new WeakMap();
 function exprIsNumeric(rawLines, maskedLines, at, expr, helper = () => null, depth = 0) {
-  if (!fileText.has(maskedLines)) fileText.set(maskedLines, maskedLines.join('\n'));
+  if (!fileText.has(maskedLines)) fileText.set(maskedLines, [maskedLines.join('\n'), rawLines.join('\n')]);
   const env = {
     helper,
-    shadowed: (id) => nameIsBound(fileText.get(maskedLines), id),
+    shadowed: (id) => nameIsBound(fileText.get(maskedLines)[0], id, fileText.get(maskedLines)[1]),
     ident: (id) => {
       const d = depth < MAX_DEPTH && visibleConstInit(rawLines, maskedLines, at, id);
       return Boolean(d) && exprIsNumeric(rawLines, maskedLines, d.line, d.expr, helper, depth + 1);

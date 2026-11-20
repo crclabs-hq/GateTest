@@ -69,6 +69,7 @@ const {
   findingMark,
   modelJudgedTag,
   renderRootCauseLines,
+  renderStandingLines,
   upsertPrComment,
   githubCommentPort,
   gluecronCommentPort,
@@ -328,7 +329,7 @@ const GATE_STATUS_OF_OUTCOME = Object.freeze({
 
 function renderBody({
   grade, runUrl, overrides, deferred, budgetLimited, rootCause,
-  enforcing, reportOnlyUntil, wouldBlock, flaky, flake, gate, budgetSentence,
+  enforcing, reportOnlyUntil, wouldBlock, flaky, flake, gate, budgetSentence, standing,
 }) {
   const budgetNote = budgetLimited ? ' · budget-limited' : '';
   // Move 15 (onboarding mode): a report-only(-until) run must never wear
@@ -390,6 +391,7 @@ function renderBody({
 
   lines.push(...renderOverridesSection(overrides));
   lines.push(...renderFlakySection(flaky, flake));
+  lines.push(...renderStandingLines(standing));
 
   // Root cause on every red run (move 12): why this blocked, which commit
   // git blame resolves it to (or an honest "not checked"/"unknown"), and
@@ -475,6 +477,7 @@ function buildSummaryBody(report, { env, owner, repo }) {
     enforcing,
     reportOnlyUntil,
     wouldBlock,
+    standing: report?.summary?.standing || null,
     gate: gateOutcome(report),
   });
 }

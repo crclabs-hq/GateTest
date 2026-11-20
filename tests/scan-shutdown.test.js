@@ -66,10 +66,11 @@ describe('the tick while shutting down', () => {
 describe('the unit files and the hook', () => {
   const root = path.join(__dirname, '..');
   for (const f of ['infra/systemd/gatetest-web.service', 'scripts/deploy/systemd/gatetest-web@.service']) {
-    it(`${f} sends SIGTERM and allows a bounded stop`, () => {
+    it(`${f} sends SIGTERM to every process in the unit and allows a bounded stop`, () => {
       const t = fs.readFileSync(path.join(root, f), 'utf8');
       assert.match(t, /^KillSignal=SIGTERM$/m);
       assert.match(t, /^TimeoutStopSec=30$/m);
+      assert.match(t, /^KillMode=control-group$/m, 'next-server gets the SIGTERM and cannot outlive the stop');
     });
   }
   it('instrumentation.ts installs the handler for the node runtime', () => {

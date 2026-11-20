@@ -1,0 +1,152 @@
+{
+  "sender": "src/lib/gate.ts notifyGateTestOfPush (after a push, mode \"async\") and runGateTestScan (merge gate, mode \"blocking\")",
+  "target": "POST <GATETEST_URL> with Authorization: Bearer <GATETEST_API_KEY> when that key is set",
+  "base": "main as of this fixture",
+  "carriesEventType": true,
+  "carriesEmittedAt": true,
+  "notes": [
+    "The body carries eventType and emittedAt (PR #8632).",
+    "baseSha is never null and never zeros. On branch creation it is the branch's merge-base with the default branch; it is omitted when there is no common ancestor, for the default branch's own first push, or when no base is known.",
+    "eventId is deterministic: sha256 over repository, ref, sha, baseSha and mode (gateTestEventId), formatted as a uuid; the same push always sends the same eventId.",
+    "A re-request (GateTest could not judge the head, or a writer asked again: src/lib/gatetest-rerequest.ts) carries attempt (2, 3, …), which joins the eventId's identity, so GateTest's dedup takes it as a new scan. The first request carries no attempt and keeps its original eventId.",
+    "defaultBranch is the repository row's default branch (gateTestDefaultBranchField), on every request, so GateTest can tell a default-branch push from a feature branch without guessing from names (ADR-020 diff-scoped scans, 2026-11-18). Omitted when the row cannot be read; it is not part of the eventId.",
+    "pullRequestNumber names the PR when the sender knows it: the request at arming, at a push to an armed PR's head, and at the merge train seat once #9119 lands (2026-11-19, src/lib/gatetest-armed-request.ts). supersedes is the eventId of the newest blocking request for the same PR at a different head, so GateTest can drop that head's queued scan. Neither is part of the eventId; both are omitted when unknown."
+  ],
+  "normalised": [
+    {
+      "where": "body.emittedAt",
+      "what": "checked to be an ISO-8601 UTC instant with milliseconds, within the last minute, replaced by \"<iso-8601-utc>\""
+    }
+  ],
+  "events": [
+    {
+      "name": "push to an existing branch (async)",
+      "url": "https://gatetest.example/api/events/push",
+      "method": "POST",
+      "headers": {
+        "authorization": "Bearer gatetest-api-key-fixture",
+        "content-type": "application/json"
+      },
+      "body": {
+        "eventId": "a4b5f534-d060-2905-a17e-19e8f67904f8",
+        "eventType": "push.received",
+        "emittedAt": "<iso-8601-utc>",
+        "repository": "contractowner/fixture",
+        "ref": "refs/heads/main",
+        "sha": "af9970a100932e6186ce1a706f319a2ee77afea8",
+        "baseSha": "1111111111111111111111111111111111111111",
+        "defaultBranch": "main",
+        "source": "gluecron",
+        "mode": "async"
+      }
+    },
+    {
+      "name": "push creating a branch: baseSha omitted (async)",
+      "url": "https://gatetest.example/api/events/push",
+      "method": "POST",
+      "headers": {
+        "authorization": "Bearer gatetest-api-key-fixture",
+        "content-type": "application/json"
+      },
+      "body": {
+        "eventId": "6c5ba7a4-6707-6c0b-7d2e-018426fb5f40",
+        "eventType": "push.received",
+        "emittedAt": "<iso-8601-utc>",
+        "repository": "contractowner/fixture",
+        "ref": "refs/heads/new-branch",
+        "sha": "af9970a100932e6186ce1a706f319a2ee77afea8",
+        "defaultBranch": "main",
+        "source": "gluecron",
+        "mode": "async"
+      }
+    },
+    {
+      "name": "merge gate scan (blocking)",
+      "url": "https://gatetest.example/api/events/push",
+      "method": "POST",
+      "headers": {
+        "authorization": "Bearer gatetest-api-key-fixture",
+        "content-type": "application/json"
+      },
+      "body": {
+        "eventId": "74ed954f-d9a5-8965-c33f-c49e84d1fb82",
+        "eventType": "push.received",
+        "emittedAt": "<iso-8601-utc>",
+        "repository": "contractowner/fixture",
+        "ref": "refs/heads/feature",
+        "sha": "af9970a100932e6186ce1a706f319a2ee77afea8",
+        "baseSha": "1111111111111111111111111111111111111111",
+        "defaultBranch": "main",
+        "source": "gluecron",
+        "mode": "blocking"
+      }
+    },
+    {
+      "name": "re-request of the same head (blocking, attempt 2): a new eventId",
+      "url": "https://gatetest.example/api/events/push",
+      "method": "POST",
+      "headers": {
+        "authorization": "Bearer gatetest-api-key-fixture",
+        "content-type": "application/json"
+      },
+      "body": {
+        "eventId": "097f6f98-b2a5-bb39-0be1-5b8c2e9649fc",
+        "eventType": "push.received",
+        "emittedAt": "<iso-8601-utc>",
+        "repository": "contractowner/fixture",
+        "ref": "refs/heads/feature",
+        "sha": "af9970a100932e6186ce1a706f319a2ee77afea8",
+        "baseSha": "1111111111111111111111111111111111111111",
+        "defaultBranch": "main",
+        "source": "gluecron",
+        "mode": "blocking",
+        "attempt": 2
+      }
+    },
+    {
+      "name": "armed PR's head (blocking): pullRequestNumber",
+      "url": "https://gatetest.example/api/events/push",
+      "method": "POST",
+      "headers": {
+        "authorization": "Bearer gatetest-api-key-fixture",
+        "content-type": "application/json"
+      },
+      "body": {
+        "eventId": "43c6d099-408b-e9c9-1966-11d37d9c1213",
+        "eventType": "push.received",
+        "emittedAt": "<iso-8601-utc>",
+        "repository": "contractowner/fixture",
+        "ref": "refs/heads/armed",
+        "sha": "2222222222222222222222222222222222222222",
+        "baseSha": "1111111111111111111111111111111111111111",
+        "defaultBranch": "main",
+        "source": "gluecron",
+        "mode": "blocking",
+        "pullRequestNumber": 7
+      }
+    },
+    {
+      "name": "armed PR's new head (blocking): pullRequestNumber and supersedes, the replaced head's eventId",
+      "url": "https://gatetest.example/api/events/push",
+      "method": "POST",
+      "headers": {
+        "authorization": "Bearer gatetest-api-key-fixture",
+        "content-type": "application/json"
+      },
+      "body": {
+        "eventId": "70e92b52-8f43-1e85-1850-7774c771a158",
+        "eventType": "push.received",
+        "emittedAt": "<iso-8601-utc>",
+        "repository": "contractowner/fixture",
+        "ref": "refs/heads/armed",
+        "sha": "3333333333333333333333333333333333333333",
+        "baseSha": "1111111111111111111111111111111111111111",
+        "defaultBranch": "main",
+        "source": "gluecron",
+        "mode": "blocking",
+        "pullRequestNumber": 7,
+        "supersedes": "43c6d099-408b-e9c9-1966-11d37d9c1213"
+      }
+    }
+  ]
+}

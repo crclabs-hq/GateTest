@@ -1,5 +1,5 @@
 # GateTest self-scan suppressions — every entry documents WHY.
-# Format: module | module:rule | *:rule | module:rule@glob | path/**
+# Format: module | module:rule | *:rule | module:rule@glob | rule:id:with:colons | path/**
 
 # reliability-corpus/ is the INTENTIONAL known-bad code corpus the flywheel
 # trainers learn from. Findings in it are the corpus working as designed,

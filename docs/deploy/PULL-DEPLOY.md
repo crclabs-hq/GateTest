@@ -207,6 +207,8 @@ unit — see "Blue/green" below for that one-time migration.
 
 The app's other timers are not installed by this script: `gatetest-tick.timer`, `gatetest-watches.timer` and, since ADR-012 (2026-11-04), `gatetest-estate-sweep.timer`, which POSTs `/api/estate/sweep` with the `CRON_SECRET` bearer at 03:30 UTC (`OnCalendar`, `Persistent=true`, so a box that was down then sweeps on boot) and enqueues one scan per repo in `website/app/data/estate-repos.json`. They are listed and enabled in `scripts/deploy/systemd/README.md`, which also covers `gatetest-queue-drain.service` (GT-F.120): the long-lived driver that asks `/api/scan/worker/tick` again the moment a job was claimed, so a scan starts within seconds, not at the next 2-minute tick. It is installed by the same `cp` and started with `systemctl enable --now gatetest-queue-drain.service`; `gatetest-tick.timer` stays as the sweeper and backstop. Neither is touched by `install-pull-deploy.sh`; on `gatetest-1`, `scripts/new-box/bootstrap.sh` installs them and `verify-host.sh` checks them.
 
+**The tick scripts never put the secret in a process's arguments.** `scripts/deploy/tick.sh` (the 2-minute and 5-minute timers) hands the `CRON_SECRET` bearer header to `curl` on stdin as a config line (`curl -K -`), the same way `pull-deploy.sh` does for its deploy token, because a process's arguments are readable by every local user through `ps` and `/proc/<pid>/cmdline` (a read-only `ps` on `gatetest-1` on 2026-11-15 showed the secret that way). If you hand-run the tick, do not `curl -H "Authorization: Bearer ..."` on the command line; `tests/tick-secret-not-in-argv.test.js` pins the script.
+
 ## Blue/green — no more 502s on every deploy (issue #663)
 
 **The problem this replaces:** every deploy used to restart `gatetest-web` in
@@ -236,12 +238,20 @@ one, or an in-place restart) used to kill a scan mid-run and leave its row
 `running` until `reclaimStuck` found it ten minutes later. Both web units
 (`scripts/deploy/systemd/gatetest-web@.service` and
 `infra/systemd/gatetest-web.service`) now set `KillSignal=SIGTERM` and
-`TimeoutStopSec=30` (systemd's default is 90 s). On SIGTERM
-`website/app/lib/scan-shutdown.js` stops the worker claiming new jobs, waits
+`TimeoutStopSec=30` (systemd's default is 90 s), and state
+`KillMode=control-group` so SIGTERM reaches next-server itself, not only npm,
+and no next-server outlives a stop. A drop-in still overrides any of these, so
+`systemctl cat gatetest-web` on the box is the truth: on 2026-11-19 the live
+unit still waited 90 s, because the installed unit was older than these files.
+On SIGTERM `website/app/lib/scan-shutdown.js` stops the worker claiming new jobs, waits
 up to 10 s for scans about to finish, then hands every scan still running back
 to the queue (`releaseForShutdown`: queued, due now, slot freed, attempt not
 consumed) and exits; SIGKILL follows only if the process is still alive after
-30 s. A row whose worker died without that hand-back is still reclaimed by
+30 s. Its registry of running scans lives on `globalThis` (one per process):
+Next bundles `instrumentation.ts`, which installs the handler, apart from the
+route handlers, which call `track()`. Until 2026-11-19 each bundle had its own
+copy of the module, so the handler saw no scans, released nothing, never exited,
+and every restart orphaned the running scans until SIGKILL (PR 9270). A row whose worker died without that hand-back is still reclaimed by
 `reclaimStuck`, but it now goes to the back of the line: `next_run_at` is
 pushed out 60 s x 2^(attempts-1), capped at 480 s (1, 2, 4, 8 min), so a job
 that kills its worker cannot hold the head of the queue.
@@ -590,9 +600,9 @@ exit code, so each refusal has its own:
 | 16 | after the restart the public `/api/platform-status` does not report the deployed commit | the restart did not take, or no restart mechanism was found — `systemctl status gatetest-web*`. If the message names `.env.local` or `platform.env`, a non-blank `GIT_COMMIT` there overrides the commit the build stamped (`website/app/lib/engine-build.js`): remove it |
 | 18 | busy: another deploy holds the deploy lock (the timer's, or a human's) and did not release it within `DEPLOY_LOCK_WAIT` seconds. **Not a build failure**; nothing was touched | wait, or `cat /var/lock/gatetest-pull-deploy.lock.pid` for the holder (see "One lock for every deploy path") |
 | 17 | step `toolchain`: the box's Node is older than `website/package.json` `engines.node`, or the Node, the `package.json` or a present `engines.node` cannot be read; nothing was installed or built. (A *missing* `engines.node` is not 17: it warns and builds.) | `lastPullDeploy.deployNode` on `/api/platform-status` names the box's Node; install a Node at or above the floor (see "The build's Node floor") |
-| 19 | step `migrate`, NOT CHECKED: no `DATABASE_URL` (in `website/.env.local`, the `platform.env` vault file or the environment), or the read-only plan could not read the ledger (unreachable database, checksum drift, unreadable `website/migrations/schema/`). The build is NOT swapped and NOT restarted: the old build keeps serving | the line above the error says which; fix the URL / database, the next tick retries |
+| 19 | step `migrate`, NOT CHECKED: no `DATABASE_URL` (in `website/.env.local`, the `platform.env` vault file or the environment), or a read-only plan could not read its ledger (unreachable database, checksum drift, unreadable `website/migrations/schema/`; the same for the admin console's ledger `control_migrations` and an applied `website/migrations/*.sql` file that changed). The build is NOT swapped and NOT restarted: the old build keeps serving | the line above the error says which; fix the URL / database, the next tick retries |
 | 20 | step `migrate`, snapshot failed: `pg_dump` missing or older than a non-Neon server, the dump failed or timed out, or `pg_restore --list` of it listed nothing. Nothing was applied. (An older `pg_dump` against Neon is not exit 20: a point-in-time restore point is recorded) | install the `postgresql-client` matching the server; check disk in `/var/lib/gatetest/pre-migrate` |
-| 21 | step `migrate`, apply failed: `scripts/db-migrate.js` exited non-zero; the failing migration is named in the log and its transaction rolled back. Nothing swapped or restarted | fix the migration in a new PR (never edit an applied file); the snapshot is in `/var/lib/gatetest/pre-migrate`. For 19, 20 and 21 the one-shot override file clears a deploy a human has judged safe ("The operator override") |
+| 21 | step `migrate`, apply failed: `scripts/db-migrate.js` (or `--console`) exited non-zero; the failing migration is named in the log and its transaction rolled back. Nothing swapped or restarted | fix the migration in a new PR (never edit an applied file); the snapshot is in `/var/lib/gatetest/pre-migrate`. For 19, 20 and 21 the one-shot override file clears a deploy a human has judged safe ("The operator override") |
 | 128 | a git command failed | the journal names it |
 | 1 | the install or build failed (npm / next) | the step in the reason and `logTail` on `/api/admin/ops`; the journal |
 
@@ -742,7 +752,44 @@ same property as a failed build). The step name is `migrate`
    before relying on it.
 3. **Apply** (`node scripts/db-migrate.js`): one transaction per file under an
    advisory lock. Non-zero is exit **21**.
-4. No `DATABASE_URL`, or a plan that cannot read the ledger, is exit **19**
+4. **The admin console's migrations** (ADR-015 section 8.4, GT-F.214). The console
+   has its own files, `website/migrations/*.sql` (top level, not `schema/`), and its
+   own ledger, `control_migrations(name, sha256)`, which hashes each file's raw bytes.
+   Nothing used to apply them: the only caller was the console sign-in, and the
+   console stores answered "not checked" for ever. Now the same step does, in the
+   same order of safety:
+   - **Plan** (`node scripts/db-migrate.js --console --plan`, read-only), right after
+     the schema plan and before anything is applied. It prints `db:migrate console plan
+     <CURRENT|PENDING>: current=<last applied file or none> latest=<last file> pending=<n>`;
+     the deploy logs `[deploy] migrate(console): current at <file>` or `N pending (first
+     <file>; latest <file>)`. A missing ledger table is "every file pending" (it is
+     never created by the plan). A ledger that cannot be read, an applied file whose
+     hash changed (named in the log), or a plan with no current/latest/pending line is
+     exit **19**: nothing is applied, swapped or restarted.
+   - **One snapshot.** When either runner has files pending, the snapshot of step 2 is
+     taken once, before the first apply (`--from`/`--to` stay the schema versions, so
+     the dump's name does not change); a failure is exit **20** as above.
+   - **Apply** after the schema apply (`node scripts/db-migrate.js --console`). Each
+     file is one transaction: `lock_timeout` 10 s and `statement_timeout` 60 s are set
+     first (a competing deploy holds the lock for well under a second and every console
+     file is small `IF NOT EXISTS` work, so a longer wait means something is wrong and
+     the deploy stops instead of hanging), then `pg_advisory_xact_lock` (released by the
+     commit or the rollback, so an error cannot leave it held), the file's statements, and
+     its ledger row. A failure is exit **21**, names the file, rolls that file back and
+     leaves the old build serving and scanning. Console files already applied stay.
+   - Every console statement is idempotent, so the three first-deploy cases are safe:
+     ledger and tables present (only newer files apply); neither present (all apply, after
+     the snapshot); tables present with an empty or short ledger (the files re-run as
+     no-ops and their ledger rows are written). The override file's two words cover both
+     runners.
+   - Requests never migrate. The console sign-in, the stores and the ticks only ask the
+     read-only check (`consoleSchemaState`): ledger at this build's files or not. Behind,
+     the stores write nothing and say "not checked" with the reason, and the console
+     sign-in answers 503 "console schema not applied by the deploy: <reason>" until the
+     deploy has run. `/api/platform-status` shows `consoleSchema` beside `schema`:
+     `{status:"current",applied,latest}`, `{status:"behind",applied,latest,pending,firstPending}`
+     (behind on a live site is a finding) or `{status:"not_checked",reason}`.
+5. No `DATABASE_URL`, or a plan that cannot read the ledger, is exit **19**
    (NOT CHECKED), never a skip. (A commit that predates ADR-003 and has no
    `scripts/db-migrate.js` logs `migrate: NOT CHECKED` and goes on, so a rollback
    to an old commit is not blocked.)
@@ -752,7 +799,12 @@ The URL is read from the same files the web unit loads (`website/.env.local`, th
 only (`PG*` variables for `pg_dump`); it is never an argument, so it is not in
 `ps`, and the deploy log redacts it. Rollback note: migrations are additive (expand
 first), so the previous build runs against the new schema; a deploy that fails
-after the migrate (exit 16) needs no schema rollback.
+after the migrate (exit 16) needs no schema rollback. The console migrations are the
+same: new tables, indexes, one function and one trigger on a console table, nothing
+dropped or rewritten in a product table, so the previous build ignores them. Console
+files applied before a later step failed are not reversed; restoring the pre-migrate
+snapshot is a separate, deliberate act that replaces data and is the owner's (Boss
+Rule 5).
 
 **Restoring a pre-migrate dump** (owner-run, on the box; it replaces data):
 
@@ -837,6 +889,30 @@ sudo git -C /opt/gatetest show origin/main:scripts/deploy/deploy-on-box.sh | \
 ```
 
 When the timer is re-enabled, its next tick deploys `origin/main` again.
+
+**Rollback and the console ledger.** Serving an older build is safe: it ignores console
+tables it does not know. A rollback runs `origin/main`'s deploy script (`pull-deploy.sh`
+pipes `git show origin/main:scripts/deploy/deploy-on-box.sh` into bash) against the older
+checkout, so the script is always the newest one and the checkout's `scripts/db-migrate.js`
+may predate `--console`. The script therefore runs the console plan only when that file
+mentions `--console` (the file being deployed is the file that would run, so the check cannot
+disagree with it); otherwise it logs `migrate(console): NOT CHECKED - this commit's
+db-migrate.js predates --console` and goes on with the schema step, as it does for a commit
+with no `db-migrate.js` at all. The reverse (a new checkout deployed by an old script) can
+only happen before this change is on `main`: the old script then never touches the console
+ledger, which stays as it was. Nothing in a rollback reverses a console migration; to undo
+one, add a new migration (never edit an applied file: the deploy refuses it, exit 19, naming
+the file).
+
+**A console migration that times out fails every later deploy.** If a console file cannot
+get the advisory lock within 10 s, or one statement runs past 60 s, the apply exits 21 and
+the old build keeps serving. The next tick tries again and fails the same way until the
+cause is gone. The operator: look at the named file in the deploy log; check for a stuck
+session holding advisory lock 80008001 (`SELECT pid, state, query_start FROM pg_stat_activity
+a JOIN pg_locks l USING (pid) WHERE l.locktype = 'advisory' AND l.objid = 80008001`) and end
+it, or fix the migration in a new PR. Only if a human has judged the deploy safe, the
+one-shot override file (`skip-migrate`, with a reason) lets a deploy through without any
+migration.
 
 **Commits from before PR 7013 deploy too.** Their `website/package.json` has
 no `engines` field, so the `toolchain` step prints `[deploy] toolchain: no

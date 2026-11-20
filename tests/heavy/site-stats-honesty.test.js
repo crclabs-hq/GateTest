@@ -11,7 +11,8 @@
 //   3. modules.total matches the live `gatetest --list` output.
 //   4. The components that DISPLAY the stats consume the JSON (import it +
 //      reference the fields) instead of hardcoding the numbers:
-//      - the homepage hero and its numbers band, website/app/page.tsx.
+//      - the homepage, website/app/page.tsx, whose numbers plate is
+//        components/home/HomeNumbers.tsx reading components/home/home-data.ts.
 //        This replaced components/Hero.tsx when the v2 homepage was promoted
 //        (e2af2ab4, #719, removed `<Hero />` from page.tsx); the then-dead
 //        Hero.tsx was deleted in 7e9d4660 (2026-10-08), and this test kept
@@ -36,6 +37,9 @@ const { execFileSync } = require('child_process');
 const ROOT = path.join(__dirname, '../..');
 const STATS_PATH = path.join(ROOT, 'website', 'app', 'data', 'site-stats.json');
 const HOME_PATH = path.join(ROOT, 'website', 'app', 'page.tsx');
+const HOME_DIR = path.join(ROOT, 'website', 'app', 'components', 'home');
+const HOME_DATA_PATH = path.join(HOME_DIR, 'home-data.ts');
+const NUMBERS_PATH = path.join(HOME_DIR, 'HomeNumbers.tsx');
 const TILES_PATH = path.join(ROOT, 'website', 'app', 'components', 'site', 'StatTiles.tsx');
 
 // JSX text with every {expression} and tag removed: what is typed, not read.
@@ -49,12 +53,12 @@ function typedText(src) {
 // A count typed next to what it counts: "12,700+ tests", "122 modules", "5,600+".
 const TYPED_COUNT = /\b\d{1,3}(,\d{3})+\+?|\b\d+\+?\s+(tests?|modules|checks)\b/i;
 
-// The `value:` of each object in the homepage's <Numbers items={[ … ]} />.
+// The `big:` of each figure in the numbers plate's `figures` array (HomeNumbers.tsx).
 function numbersValues(src) {
-  const start = src.indexOf('<Numbers');
-  assert.ok(start !== -1, 'website/app/page.tsx renders the <Numbers> band');
-  const block = src.slice(start, src.indexOf('/>', src.indexOf(']}', start)));
-  return [...block.matchAll(/\{\s*value:\s*([^,]+),\s*label:\s*"([^"]*)"/g)].map((m) => ({ value: m[1].trim(), label: m[2] }));
+  const start = src.indexOf('const figures');
+  assert.ok(start !== -1, 'website/app/components/home/HomeNumbers.tsx lists its figures');
+  const block = src.slice(start, src.indexOf('];', start));
+  return [...block.matchAll(/\{ big: (`[^`]*`|[^,\n{}`]+),\s*text: ("[^"]*"|`[^`]*`)/g)].map((m) => ({ value: m[1].trim(), label: m[2].slice(1, -1) }));
 }
 
 describe('site-stats honesty lock', () => {
@@ -85,22 +89,32 @@ describe('site-stats honesty lock', () => {
     assert.strictEqual(stats.modules.total, liveCount, `site-stats says ${stats.modules.total} modules, --list shows ${liveCount} — regenerate with scripts/generate-site-stats.js`);
   });
 
-  it('the homepage hero (app/page.tsx, which replaced Hero.tsx) reads every stat from site-stats.json', () => {
+  it('the homepage (app/page.tsx -> components/home) reads every stat from site-stats.json', () => {
     const home = fs.readFileSync(HOME_PATH, 'utf8');
-    assert.match(home, /^\uFEFF?import siteStats from "\.\/data\/site-stats\.json";$/m, 'page.tsx must import the generated stats JSON');
-    assert.match(home, /const modules = siteStats\.modules\.total;/, 'the module count must be modules.total from the JSON');
-    const values = numbersValues(home);
-    assert.ok(values.length >= 4, `the numbers band lists its stats (found ${values.length})`);
+    assert.match(home, /<HomeNumbers\s*\/>/, 'page.tsx renders the numbers plate (HomeNumbers)');
+    // The real chain: page.tsx -> HomeNumbers.tsx -> home-data.ts -> site-stats.json.
+    const data = fs.readFileSync(HOME_DATA_PATH, 'utf8');
+    assert.match(data, /^import siteStats from "\.\.\/\.\.\/data\/site-stats\.json";$/m, 'home-data.ts must import the generated stats JSON');
+    assert.match(data, /export const QUICK_CHECKS = siteStats\.suites\.quick;/, 'the quick-suite count must be suites.quick from the JSON');
+    assert.match(data, /export const CHECKS = TOTAL_MODULES;/, 'the check count must be the one TOTAL_MODULES definition');
+    const nums = fs.readFileSync(NUMBERS_PATH, 'utf8');
+    assert.match(nums, /from "\.\/home-data"/, 'HomeNumbers imports its figures from home-data');
+    const values = numbersValues(nums);
+    assert.ok(values.length >= 4, `the numbers plate lists its stats (found ${values.length})`);
     for (const { value, label } of values) {
-      assert.doesNotMatch(value, /^["'`\d]/, `"${label}" must be read from a data file, not typed: value: ${value}`);
+      if (/^"[A-Za-z]/.test(value)) continue; // a word ("Offline"), not a number
+      assert.doesNotMatch(value, /^["'`]?\d/, `"${label}" must be read from a data file, not typed: value: ${value}`);
     }
     const tests = values.find((v) => /tests passing/.test(v.label));
-    assert.ok(tests, 'the band shows the tests-passing stat');
-    assert.match(tests.value, /^(siteStats\.tests\.(passing|displayPassing)|testsPassing)$/, `tests passing must render tests.passing or tests.displayPassing from the JSON, not ${tests.value}`);
-    if (tests.value === 'testsPassing') assert.match(home, /const testsPassing = Number\(siteStats\.tests\.displayPassing\.replace/, 'testsPassing is parsed from the generated displayPassing');
-    const mods = values.find((v) => /modules/.test(v.label));
-    assert.ok(mods && mods.value === 'modules', 'the band\'s module count is the modules.total read above');
-    assert.doesNotMatch(typedText(home), TYPED_COUNT, 'page.tsx must not type a test or module count — read it from site-stats.json');
+    assert.ok(tests, 'the plate shows the tests-passing stat');
+    assert.match(tests.value, /^TESTS_PASSING$/, `tests passing must render tests.displayPassing from the JSON via TESTS_PASSING, not ${tests.value}`);
+    if (tests.value === 'TESTS_PASSING') assert.match(data, /export const TESTS_PASSING = siteStats\.tests\.displayPassing;/, 'tests passing must be tests.displayPassing from the JSON');
+    const mods = values.find((v) => /checks in one engine/.test(v.label));
+    assert.ok(mods && mods.value === 'String(CHECKS)', 'the band\'s module count is the modules.total read above, via CHECKS');
+    assert.doesNotMatch(nums.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, ''), TYPED_COUNT, 'HomeNumbers.tsx must not type a test or module count in a string: read it from home-data');
+    for (const f of [HOME_PATH, ...fs.readdirSync(HOME_DIR).filter((n) => n.endsWith('.tsx')).map((n) => path.join(HOME_DIR, n))]) {
+      assert.doesNotMatch(typedText(fs.readFileSync(f, 'utf8')), TYPED_COUNT, `${path.relative(ROOT, f)} must not type a test or module count: read it from site-stats.json`);
+    }
   });
 
   it('StatTiles renders tests.displayPassing and modules.total from site-stats.json, never a typed count', () => {

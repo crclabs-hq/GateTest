@@ -208,9 +208,9 @@ describe('host callbacks never headline a fallback or a cut as Passed', () => {
     assert.doesNotMatch(headline(comment(r)), /Passed/);
     assert.match(headline(comment(r)), /Partial scan, not a pass — engine fallback, 2 findings, none blocking/);
   });
-  it('engine fallback: the Gluecron payload says partial, keeps the receiver status', () => {
+  it('engine fallback: the Gluecron payload says partial, and its status is "error", never "passed"', () => {
     const p = buildGluecronPayload({ repository: 'o/r', sha: 'abc', ref: 'refs/heads/main', scanResult: fallback() });
-    assert.equal(p.status, 'passed');
+    assert.equal(p.status, 'error');
     assert.match(p.summary, /^Partial scan, not a pass: the full engine was unavailable/);
     assert.doesNotMatch(p.summary, /modules? passed/);
   });
@@ -223,7 +223,9 @@ describe('host callbacks never headline a fallback or a cut as Passed', () => {
       assert.match(headline(comment(r)), /Partial scan, not a pass — 1 of 4 modules ran/);
       assert.doesNotMatch(comment(r), /All checks passed|Grade/);
       assert.match(buildDescription(r, 'strict'), /^Partial — 1 of 4 modules ran/);
-      assert.match(buildGluecronPayload({ repository: 'o/r', sha: 'abc', scanResult: r }).summary, /^◐ Partial: 1 of 4 modules ran/);
+      const g = buildGluecronPayload({ repository: 'o/r', sha: 'abc', scanResult: r });
+      assert.match(g.summary, /^◐ Partial: 1 of 4 modules ran/);
+      assert.equal(g.status, 'error', 'a cut run is never "passed" to the merge gate');
     }
   });
   it('controls: a full clean scan is still "All checks passed" / "N modules passed"', () => {

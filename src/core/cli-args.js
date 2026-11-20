@@ -122,6 +122,10 @@ const FLAG_SPEC = [
   // `gate.modelVerdictsBlock` in `.gatetest.json` and env
   // `GATETEST_MODEL_VERDICTS_BLOCK=1` for the other two ways to set it.
   { flags: ['--model-verdicts-block'], key: 'modelVerdictsBlock', type: 'boolean' },
+  // ADR-021 Stage 1: let a rule's measured standing decide whether it blocks
+  // (hosted scans do by default; `gate.enforceStanding`, env
+  // GATETEST_ENFORCE_STANDING=1|0). The CLI default flips at Stage 2.
+  { flags: ['--enforce-standing'], key: 'enforceStanding', type: 'boolean' },
   { flags: ['--feedback'], key: 'feedback', type: 'boolean' },
   { flags: ['--monitor-heal'], key: 'monitorHeal', type: 'boolean' },
   // `--json` is `--format json` spelled the way most CLIs spell it. Same key,

@@ -1,0 +1,25 @@
+/*
+ * The CI Watchdog list (WatchdogPanel.tsx, WatchdogRepoRow.tsx) on the glossy
+ * kit. Tokens only (tokens.css), no colour literal. Amber only under a
+ * finding selector: a failing row is data-state="fail".
+ */
+.gt-wd { display: grid; gap: 12px; color: var(--gt-admin-ink-1); min-width: 0; }
+.gt-wd > * { min-width: 0; }
+.gt-wd-bar { margin-top: 10px; }
+.gt-wd-stats { font-size: 13px; }
+.gt-wd-stats b { font-weight: 600; font-variant-numeric: tabular-nums; }
+button.gt-wd-filter { cursor: pointer; font-family: inherit; }
+button.gt-wd-filter:hover { background: var(--gt-admin-hover); }
+
+.gt-wd-row { padding: 12px 16px; }
+.gt-wd-row[data-state="fail"] { box-shadow: inset 2px 0 0 var(--gt-admin-found), var(--gt-admin-glass-shadow); }
+.gt-wd-in { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.gt-wd-main { flex: 1 1 280px; min-width: 0; }
+.gt-wd-name { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.gt-wd-repo { font-size: 14px; font-weight: 600; color: var(--gt-admin-ink-1); text-decoration: none; overflow-wrap: anywhere; }
+.gt-wd-repo:hover { text-decoration: underline; text-underline-offset: 2px; }
+.gt-wd-ci { font-size: 12px; }
+.gt-wd-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 2px; font-size: 12px; line-height: 18px; color: var(--gt-admin-ink-2); }
+.gt-wd-meta a { color: var(--gt-admin-ink-1); text-underline-offset: 2px; }
+.gt-wd-act { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: none; font-size: 13px; }
+.gt-wd-btn { min-height: 28px; font-size: 13px; }

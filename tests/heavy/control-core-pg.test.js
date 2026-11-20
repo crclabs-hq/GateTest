@@ -75,6 +75,17 @@ suite('mission control core on a real PostgreSQL', () => {
     assert.deepEqual([again.state, again.applied], ['ok', []]);
   });
 
+  it('the ledger holds the raw-bytes hash of each file, and the request-time check reads it as current (ADR-015 section 8.4)', async () => {
+    const fs = require('node:fs');
+    const { sha256Hex } = require('../../website/app/lib/control/hash');
+    const files = fs.readdirSync(dir).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
+    const rows = await pg.sql`SELECT name, sha256 FROM control_migrations ORDER BY name`;
+    assert.deepEqual(rows.map((r) => [r.name, r.sha256]), files.map((f) => [f, sha256Hex(fs.readFileSync(path.join(dir, f)))]));
+    migrate.resetConsoleSchemaCache();
+    assert.deepEqual(await migrate.consoleSchemaState(sql, { dir }), { state: 'ok' });
+    assert.deepEqual((await migrate.readConsoleSchemaStatus(() => sql, { dir, force: true })).status, 'current');
+  });
+
   it('control_audit refuses UPDATE and DELETE (control: INSERT works)', async () => {
     assert.equal((await audit.append(sql, entry(1), env)).state, 'ok');
     await assert.rejects(() => pg.sql`UPDATE control_audit SET actor = ${'mallory'}`, /append-only/);

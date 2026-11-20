@@ -233,7 +233,19 @@ function extractHandlerBody(content, matchIndex) {
   }
   let depth = 0;
   let start = -1;
-  for (let i = matchIndex; i < code.length; i++) {
+  // The body's `{` comes AFTER the parameter list: a destructured second
+  // argument (`{ params }: Ctx`) is a brace pair too, and balancing it made the
+  // "body" `{ params }` -- so a handler with an auth gate in its real body was
+  // reported unprotected (KI 167, the count defect).
+  let from = matchIndex;
+  if (isDeclaration) {
+    let pd = 0;
+    for (let i = open; i < code.length; i++) {
+      if (code[i] === '(') pd++;
+      else if (code[i] === ')' && --pd === 0) { from = i + 1; break; }
+    }
+  }
+  for (let i = from; i < code.length; i++) {
     if (code[i] === '{') {
       if (start === -1) start = i;
       depth++;
@@ -600,7 +612,7 @@ function withoutInertGuards(text, guardKind = () => 'unresolved') {
     if (/\b(?:return|if|while)\b/.test(before) || (!m[1] && /\S/.test(before))) continue;
     const v = m[1];
     const tail = pre.slice(m.index + m[0].length);
-    const word = v ? new RegExp(`\\b${v}\\b`) : null;
+    const word = v ? new RegExp(`\\b${escapeRe(v)}\\b`) : null;
     let enforced = false;
     const ifs = /\bif\s*\(/g;
     let im;
@@ -781,7 +793,7 @@ const isSafeBuiltin = (chain, nextHeaders = []) => {
 /** Does a body throw or reject directly (or call a throwing next/navigation helper)? */
 function throwsDirectly(code, definingContent) {
   if (/\bthrow\b|\bPromise\.reject\s*\(/.test(code)) return true;
-  return navigationThrowers(definingContent).some((n) => new RegExp(`\\b${n}\\s*\\(`).test(code));
+  return navigationThrowers(definingContent).some((n) => new RegExp(`(?<![\\w$])${escapeRe(n)}\\s*\\(`).test(code));
 }
 
 /** An explicit failure return of a value: false / null / undefined / { ok: false } / a Response. */
@@ -861,7 +873,283 @@ function makeGuardClassifier(projectRoot, files) {
     if (active.size === 0) memo.set(key, kind);
     return kind;
   };
-  return (file, content) => (name) => classify(file, content, name, new Set());
+  // A project-local function is a GATE only in two exact shapes. (1) Its masked
+  // definition opens with a VERIFIED auth read (an imported recognised auth
+  // call, awaited) and refuses on its negation (`refusesOnAuth`); a header-presence
+  // check is not verification. (2) It delegates: its first effectful statement is one of
+  // the handler-side shapes (`leadingGateCall`) calling a recognised guard or
+  // another proven gate. Anything else (a throw on a bad body, a 403 in a log
+  // line, an unreachable refusal) proves nothing.
+  const provesGate = (file, content, name, depth = 0, seen = new Set()) => {
+    if (depth > 3 || !/^[A-Za-z_$][\w$]*$/.test(name)) return false;
+    const def = locate(file, content, name);
+    if (!def) return false;
+    const body = bodiesOf(def.file, def.text).get(def.name);
+    const key = `${def.file}#${def.name}`;
+    if (body === undefined || seen.has(key)) return false;
+    seen.add(key);
+    const code = maskOf(body);
+    const params = paramListOf(def.text, def.name);
+    if (refusesOnAuth(code, params, { refusers: navigationRefusers(def.text), imported: importedLocals(def.text) })) return true;
+    const inner = (n) => classify(def.file, def.text, n, new Set());
+    return leadingGateCall(code, code.indexOf('{') + 1, params,
+      (n) => n !== def.name && (AUTH_SIGNAL_RE.test(n) || provesGate(def.file, def.text, n, depth + 1, seen)), inner) !== null;
+  };
+  return (file, content) => {
+    const kindOf = (name) => classify(file, content, name, new Set());
+    kindOf.provesGate = (name) => provesGate(file, content, name);
+    return kindOf;
+  };
+}
+
+/** A literal text as a RegExp source (a gate name may contain `$`). */
+const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Names that VERIFY a session. `decode*` / `parse*` only read a token and prove nothing.
+const VERIFYING_SESSION_RE = /^(?:getSession|getServerSession|auth|currentUser)$/;
+
+/** Local names under which a file imports next/navigation's `unauthorized` / `forbidden` (the only calls that refuse by themselves). */
+function navigationRefusers(content) {
+  let statements;
+  try { ({ statements } = readImports(content)); } catch { return []; }
+  const out = [];
+  for (const st of statements) {
+    if (st.form !== 'import' || st.typeOnly || !/^next\/navigation(?:\.js)?$/.test(st.spec)) continue;
+    for (const b of st.bindings) if (b.imported === 'unauthorized' || b.imported === 'forbidden') out.push(b.local);
+  }
+  return out;
+}
+
+/** Local names a file imports (type-only imports excluded). */
+function importedLocals(content) {
+  let statements;
+  try { ({ statements } = readImports(content)); } catch { return new Set(); }
+  const out = new Set();
+  for (const st of statements) {
+    if (st.typeOnly) continue;
+    for (const b of st.bindings) out.add(b.local);
+  }
+  return out;
+}
+
+/** Top-level `,`-separated parts of a masked argument list. */
+function topArgs(args) {
+  const parts = [];
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i < args.length; i += 1) {
+    if ('([{'.includes(args[i])) depth += 1;
+    else if (')]}'.includes(args[i])) depth -= 1;
+    else if (args[i] === ',' && depth === 0) { parts.push(args.slice(from, i)); from = i + 1; }
+  }
+  parts.push(args.slice(from));
+  return parts.map((x) => x.trim());
+}
+
+/** Is `init` an object literal with its own top-level `status: 401|403`? Nested objects do not count. */
+function initHasRefusalStatus(init) {
+  if (!init || init[0] !== '{') return false;
+  let depth = 0;
+  let flat = '';
+  for (const ch of init) {
+    if ('([{'.includes(ch)) { depth += 1; if (depth === 1) flat += ch; continue; }
+    if (')]}'.includes(ch)) { depth -= 1; if (depth === 0) flat += ch; continue; }
+    if (depth === 1) flat += ch;
+  }
+  return /[{,]\s*status\s*:\s*40[13]\s*(?=[,}])/.test(flat);
+}
+
+/**
+ * A returned refusal is a Response whose INIT argument (the second) is an object
+ * literal with `status: 401|403`, or `unauthorized()` / `forbidden()` imported
+ * from next/navigation: never a plain object, another call, or a status in the body.
+ */
+function returnsRefusal(t, refusers) {
+  const m = /^\s*return\s+(?:await\s+)?/.exec(t);
+  if (!m) return false;
+  const expr = t.slice(m[0].length).replace(/[\s;]+$/, '');
+  const named = /^([A-Za-z_$][\w$]*)\s*\(\s*\)$/.exec(expr);
+  if (named) return refusers.includes(named[1]);
+  const call = /^(?:new\s+(?:Next)?Response|(?:Next)?Response\.json)\s*\(/.exec(expr);
+  if (!call) return false;
+  const args = balancedArgs(expr, call[0].length - 1);
+  return call[0].length + args.length + 1 === expr.length && initHasRefusalStatus(topArgs(args)[1]);
+}
+
+const isRefusalStmt = (t, refusers) => /^\s*throw\b/.test(t)
+  || returnsRefusal(t, refusers)
+  || ((m) => Boolean(m) && refusers.includes(m[1]))(/^\s*([A-Za-z_$][\w$]*)\s*\(\s*\)\s*;?\s*$/.exec(t));
+
+const IDENTITY_PROP_RE = /^(?:user|id|userId|uid|sub|email|session)$/;
+
+/**
+ * `<NEG>`: an `||` of `!v`, `!v.prop` / `!v?.prop` chains, and `v == null` /
+ * `=== null` / `=== undefined`. Nothing else. A property term counts only beside
+ * a bare `!v` / `v == null` term, or when its LAST segment is identity-shaped:
+ * `!s.theme` alone is not a gate.
+ */
+function isNegation(cond, v) {
+  if (/[()&]|\?(?!\.)/.test(cond)) return false;
+  const x = escapeRe(v);
+  const bare = new RegExp(`^(?:!\\s*${x}|${x}\\s*(?:==|===)\\s*(?:null|undefined))$`);
+  const prop = new RegExp(`^!\\s*${x}((?:\\??\\.[A-Za-z_$][\\w$]*)+)$`);
+  const parts = cond.split('||').map((t) => t.trim());
+  const hasBare = parts.some((t) => bare.test(t));
+  return parts.every((t) => {
+    if (bare.test(t)) return true;
+    const m = prop.exec(t);
+    return Boolean(m) && (hasBare || IDENTITY_PROP_RE.test(m[1].split('.').pop()));
+  });
+}
+
+/** `if (<NEG of v>) <refuse>` where <refuse> is one statement or a block whose first statement is. */
+function negatedRefusal(code, stmt, v, refusers) {
+  if (!stmt) return false;
+  const [a, b] = stmt;
+  const im = /^\s*if\s*\(/.exec(code.slice(a, b));
+  if (!im) return false;
+  const open = a + im[0].length - 1;
+  const condLen = balancedArgs(code, open).length;
+  const cond = code.slice(open + 1, open + 1 + condLen);
+  if (!isNegation(cond, v)) return false;
+  let bs = open + condLen + 2;
+  while (bs < b && /\s/.test(code[bs])) bs += 1;
+  const first = code[bs] === '{'
+    ? topStatements(code.slice(bs + 1, Math.max(bs + 1, code.lastIndexOf('}', b))))[0]
+    : [0, b - bs];
+  if (!first) return false;
+  const base = code[bs] === '{' ? bs + 1 : bs;
+  return isRefusalStmt(code.slice(base + first[0], base + first[1]), refusers);
+}
+
+/**
+ * Does a MASKED helper body refuse on a verified auth read? One opening shape,
+ * after statements that do nothing: `const|let s = await A(..)` with A an
+ * imported, unshadowed recognised auth call, then `if (<NEG of s>) <refuse>`.
+ * A header-presence check (`req.headers.get('authorization')`) verifies nothing
+ * and is not a gate. An earlier `if`, `return` or effectful call disqualifies it.
+ */
+function refusesOnAuth(code, params, ctx) {
+  if (!/^\s*\{/.test(code)) return false;
+  const base = code.indexOf('{') + 1;
+  const stmts = topStatements(code.slice(base, code.lastIndexOf('}'))).map(([a, b]) => [a + base, b + base]);
+  for (let i = 0; i < stmts.length; i += 1) {
+    const t = code.slice(stmts[i][0], stmts[i][1]);
+    if (/^\s*(?:if\s*\(|return\b|throw\b)/.test(t)) return false;
+    const d = /^\s*(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(await\s+)/.exec(t);
+    if (d) {
+      const rhs = t.slice(d[0].length).replace(/;\s*$/, '');
+      const call = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/.exec(rhs);
+      const wholeCall = call && balancedArgs(rhs, call[0].length - 1).length + call[0].length + 1 === rhs.trim().length;
+      const head = wholeCall ? call[1].split('.')[0] : '';
+      if (wholeCall && ctx.imported.has(head) && !shadowed(head, params, code)
+        && (AUTH_SIGNAL_RE.test(call[1]) || VERIFYING_SESSION_RE.test(call[1]))) {
+        return negatedRefusal(code, stmts[i + 1], d[1], ctx.refusers);
+      }
+    }
+    if (callsIn(t).some(callIsEffectful)) return false;
+  }
+  return false;
+}
+
+/** Top-level statements of a masked body as [start, end) offsets. */
+function topStatements(code) {
+  const out = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < code.length; i += 1) {
+    const ch = code[i];
+    if ('([{'.includes(ch)) depth += 1;
+    else if (')]}'.includes(ch)) depth -= 1;
+    const closes = ch === '}' && depth === 0 && !/^\s*(?:else|catch|finally)\b/.test(code.slice(i + 1, i + 12));
+    if ((ch === ';' && depth === 0) || closes) {
+      if (/\S/.test(code.slice(start, i + 1))) out.push([start, i + 1]);
+      start = i + 1;
+    }
+  }
+  if (/\S/.test(code.slice(start))) out.push([start, code.length]);
+  return out;
+}
+
+const BENIGN_CALL_RE = /^(?:URL|URLSearchParams|parseInt|parseFloat|Date|JSON\.parse|Object\.\w+|Math\.\w+)$|\.(?:get|has|json|text|formData|trim|toLowerCase|split|startsWith|endsWith)$/;
+const callIsEffectful = (c) => !isSafeBuiltin(c.chain) && !BENIGN_CALL_RE.test(c.chain.join('.'));
+const PURE_ARG_RE = /^(?:[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*|-?\d+(?:\.\d+)?|(["'])\s*\1)$/;
+
+/** Gate arguments: the handler's own request first, then identifiers, member reads and literals; no call, no await. */
+function argsPure(args, param) {
+  const parts = args.split(',').map((x) => x.trim());
+  return parts[0] === param && parts.every((x) => PURE_ARG_RE.test(x));
+}
+
+/** The one statement allowed to follow `const r = await G(req)`: a positive test of r that returns r itself, with no else. */
+function resultReturned(code, stmts, i, v) {
+  const next = stmts[i + 1];
+  if (!next) return false;
+  const r = escapeRe(v);
+  const re = new RegExp(`^\\s*if\\s*\\(\\s*(?:${r}\\s+instanceof\\s+(?:Next)?Response|${r})\\s*\\)\\s*(?:return\\s+${r}\\s*;?|\\{\\s*return\\s+${r}\\s*;?\\s*\\})\\s*;?\\s*$`);
+  return re.test(code.slice(next[0], next[1])) && !/^\s*else\b/.test(code.slice(next[1]));
+}
+
+/** Parameter list text of the function `name` defined in `text` ('' when not found). */
+function paramListOf(text, name) {
+  const n = escapeRe(name);
+  const m = new RegExp(`function\\s*\\*?\\s*${n}\\s*\\(|(?:const|let|var)\\s+${n}\\s*=\\s*(?:async\\s*)?\\(`).exec(text);
+  return m ? paramListAt(text, m.index + m[0].length - 1) : '';
+}
+
+/** Is `name` rebound by a parameter, a declaration or a destructuring in this scope? A shadowed name is not the imported gate. */
+function shadowed(name, params, code) {
+  const n = escapeRe(name);
+  if (new RegExp(`(?<![\\w$.])${n}(?![\\w$])`).test(params)) return true;
+  return new RegExp(`\\b(?:const|let|var|function|class)\\s+${n}(?![\\w$])|\\b(?:const|let|var)\\s*[\\[{][^=;]*(?<![\\w$.])${n}(?![\\w$])|(?<![\\w$.])${n}\\s*=(?![=>])`).test(code);
+}
+
+/**
+ * The gate call that opens a body, or null. After the benign reads, the FIRST
+ * statement must be exactly one of: `return [await] G(req, ..)`;
+ * `const|let r = await G(req, ..)` followed by `if (r instanceof Response) return r;`
+ * or `if (r) return r;`; or a bare `await G(req, ..);` where G throws. Returns { name, at }.
+ */
+function leadingGateCall(code, from, params, isGate, kindOf) {
+  const param = firstParamName(params);
+  if (!param) return null;
+  const stmts = topStatements(code.slice(from)).map(([a, b]) => [a + from, b + from]);
+  for (let i = 0; i < stmts.length; i += 1) {
+    const [a, b] = stmts[i];
+    const t = code.slice(a, b);
+    const m = /^\s*(?:(return)\s+|(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*)?(await\s+)?([A-Za-z_$][\w$]*)\s*\(/.exec(t);
+    if (m && isGate(m[4])) {
+      if (shadowed(m[4], params, code)) return null;
+      const open = a + m[0].length - 1;
+      const args = balancedArgs(code, open);
+      const close = open + args.length + 1;
+      if (code[close] !== ')' || /\S/.test(code.slice(close + 1, b).replace(/;/g, '')) || !argsPure(args, param)) return null;
+      const hit = { name: m[4], at: a + m[0].lastIndexOf(m[4]) };
+      if (m[1]) return hit;
+      if (m[2]) return m[3] && resultReturned(code, stmts, i, m[2]) ? hit : null;
+      return m[3] && kindOf(m[4]) === 'stops' ? hit : null;
+    }
+    if (callsIn(t).some(callIsEffectful)) return null;
+  }
+  return null;
+}
+
+// An in-repo gate whose NAME is not a guard name (`admitSiteWrite(req, id)`):
+// proven by its definition, then rewritten to a guard-shaped name and judged by
+// the same shape rules as a named guard. Only the exact opening shapes of
+// `leadingGateCall` are rewritten; everything else stays unprotected.
+const PROVEN_GATE_PREFIX = 'requireAuth_GT_';
+function withProvenGates(text, kindOf, params) {
+  if (typeof kindOf.provesGate !== 'function') return text;
+  const code = stripStringsAndComments(text);
+  const from = /^\s*\{/.test(code) ? code.indexOf('{') + 1 : 0;
+  const g = leadingGateCall(code, from, params, (n) => !AUTH_SIGNAL_RE.test(n) && kindOf.provesGate(n), kindOf);
+  return g ? text.slice(0, g.at) + PROVEN_GATE_PREFIX + text.slice(g.at) : text;
+}
+/** The classifier as the shape rules see it: a rewritten gate name is looked up by its real name. */
+function unwrapGateKind(kindOf) {
+  const f = (name) => kindOf(name.startsWith(PROVEN_GATE_PREFIX) ? name.slice(PROVEN_GATE_PREFIX.length) : name);
+  return f;
 }
 
 let namedFnContent = null;
@@ -1318,7 +1606,8 @@ class AuthBypassDetector extends BaseModule {
         if (context.includes('// auth-public') || context.includes('// no-auth')) continue;
 
         const body = extractHandlerBody(content, matchIdx);
-        if (hasAuth(withoutInertGuards(stripComments(body), this._guardClassifier(file, content)))) continue;
+        const kindOf = this._guardClassifier(file, content);
+        if (hasAuth(withoutInertGuards(withProvenGates(stripComments(body), kindOf, paramListAt(content, matchIdx)), unwrapGateKind(kindOf)))) continue;
         if (hasPublicByDesignReason(context + '\n' + lineText + '\n' + commentsIn(body), method)) continue;
 
         // A method stub that only 405s is not an endpoint.
