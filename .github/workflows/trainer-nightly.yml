@@ -232,6 +232,11 @@ jobs:
             git add tests/auto-generated/
           fi
 
+          # Rotate old whole months into docs/trainer/archive/ (GT-F.232, KI 181):
+          # byte-exact, verified before any original is removed, never a month
+          # a test pins or the last two. A failure stops the publish here.
+          bash scripts/ops/trainer-dated-reports.sh pack docs/trainer/ tests
+
           git add docs/trainer/
           if git diff --cached --quiet; then
             echo "no changes — skipping PR"
