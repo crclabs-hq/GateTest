@@ -201,10 +201,10 @@ function mapHostedScans(rawQueue) {
 
 /**
  * The stable machine-readable twin of the prose, from the same reading:
- * { queued, running, stuck, completed24h } or null when any of them cannot be
- * read (never a fake 0). `stuck` is a lower bound: the reading carries only the
- * oldest queued job's age, so it is 1 when that job has waited past the ceiling
- * and 0 otherwise. `completed24h` is the recent window's completed count.
+ * { queued, running, anyStuck, completed24h } or null when any of them cannot
+ * be read (never a fake 0). `anyStuck` is a boolean, not a count: the reading
+ * carries only the oldest queued job's age, so it is true when that job has
+ * waited past the ceiling. `completed24h` is the recent window's completed count.
  */
 function hostedQueueCounts(rawQueue) {
   const queue = validQueue(rawQueue);
@@ -213,7 +213,7 @@ function hostedQueueCounts(rawQueue) {
   if (!usable(recent) || recent.checked !== true || !isCount(recent.done) || !isCount(recent.dead)) return null;
   const oldest = Number(queue.oldest_queued_age_s);
   const stale = asCount(queue.queued) > 0 && Number.isFinite(oldest) && oldest > QUEUE_STALE_SECONDS;
-  return { queued: asCount(queue.queued), running: asCount(queue.running), stuck: stale ? 1 : 0, completed24h: recent.done };
+  return { queued: asCount(queue.queued), running: asCount(queue.running), anyStuck: stale, completed24h: recent.done };
 }
 
 /** The Hosted scans component always carries `queue` (null when it could not be built). */

@@ -14,10 +14,10 @@
  * should not see: no env var names, no hostnames, no error text.
  *
  * Stable contract, "Hosted scans" component: besides state and detail it carries
- *   queue: { queued: number, running: number, stuck: number, completed24h: number } | null
- * built from the same readings as the detail sentence. All four are
- * non-negative integers. `stuck` is a lower bound (0, or 1 when the oldest
- * queued job has waited past the ceiling). `queue` is null when any reading is
+ *   queue: { queued: number, running: number, anyStuck: boolean, completed24h: number } | null
+ * built from the same readings as the detail sentence. The three counts are
+ * non-negative integers; `anyStuck` is true when the oldest queued job has
+ * waited past the ceiling (a flag, never a count). `queue` is null when any reading is
  * unavailable (never zeros); `state` keeps its meaning either way. Names and
  * types are stable; consumers must treat null as "not checked".
  *

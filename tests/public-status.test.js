@@ -128,10 +128,10 @@ describe('Hosted scans — queue posture', () => {
   it('queue field: counts from the readings, prose unchanged; missing readings → null, never zeros', () => {
     const input = { queued: 4, running: 2, dead: 0, oldest_queued_age_s: 10, recent: REC_OK };
     const c = byName(summarisePublicStatus(healthy({ queue: input })), 'Hosted scans');
-    assert.deepStrictEqual(c.queue, { queued: 4, running: 2, stuck: 0, completed24h: 7 });
+    assert.deepStrictEqual(c.queue, { queued: 4, running: 2, anyStuck: false, completed24h: 7 });
     assert.match(c.detail, /^4 queued, 2 running, none stuck; 7 scans completed in the last 24 h/);
     const stale = byName(summarisePublicStatus(healthy({ queue: { ...input, oldest_queued_age_s: QUEUE_STALE_SECONDS + 1 } })), 'Hosted scans');
-    assert.strictEqual(stale.queue.stuck, 1);
+    assert.strictEqual(stale.queue.anyStuck, true);
     for (const bad of [{ error: 'x' }, { queued: 'a', running: 1, dead: 0 }, { queued: 1, running: 1, dead: 0, oldest_queued_age_s: null }, { ...input, recent: { checked: false, reason: 'x' } }, null]) {
       const u = byName(summarisePublicStatus(healthy({ queue: bad })), 'Hosted scans');
       assert.strictEqual(u.queue, null);
