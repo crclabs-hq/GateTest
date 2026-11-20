@@ -1,9 +1,13 @@
 {
   "contract": "verdict-engine-fix.v1",
-  "fields": ["source", "engine_version", "supersedes_event_id"],
+  "fields": [
+    "source",
+    "engine_version",
+    "supersedes_event_id"
+  ],
   "additive": true,
-  "host_contract": "ccantynz/merjax.com docs/contracts/gatetest-open-pr-heads.md at 299bc995bb7389d3ffd939973fe99a2e8f39168a, sections 'The rescan's callback' and 'History rules' (copied by reference, not restated)",
-  "about": "Added to the Merjax verdict callback payload (ADR-026). No existing field changes. The three fields are present only on a verdict from an engine-fix rescan and are omitted from every other scan, so that scan's key set is unchanged. source is the literal engine_fix. engine_version is the deployed engine commit. Merjax accepts 7 to 40 lowercase hex and compares by exact string; GateTest always sends the full 40-hex sha, the same form as /api/platform-status commit, because a prefix would count as a different version. supersedes_event_id is a lowercase uuid: gatetest.event_id from the open-pr-heads response when present, else gatetest_request.event_id. eventId is a NEW event id for the rescan and differs from supersedes_event_id. pullRequestNumber IS sent and must equal the PR of the superseded request; Merjax refuses a different PR. Only the final verdict is sent, unless the ordinary flow itself sends a pending one (a deadline-partial read with a re-read queued sends status pending first, exactly as for any scan); Merjax accepts pending then final for one engine_version. Merjax answers 409, writing nothing, when: supersedes_event_id is not a request it sent for this repository at this sha; the PR is not open; sha is no longer the head tip; a real ordinary verdict is newer than the superseded request's verdict; or a final rescan already exists for (head, engine_version). A byte-identical retry (pending or final) answers 200 {ok, gateRunId, duplicate: true}, keyed on the SHA-256 of the raw body, so GateTest stores the exact bytes it sent and a retry re-sends those bytes, never a re-serialisation. A 409 on a retry is therefore a real failure, logged, never read as done. A rescan that is cut again is still status error and is not retried for the same engine_version.",
+  "host_contract": "ccantynz/merjax.com docs/contracts/gatetest-open-pr-heads.md at 13d330c2a6205d644b4248b657154871184e4c85, sections 'The rescan's callback' and 'History rules' (copied by reference, not restated)",
+  "about": "Added to the Merjax verdict callback payload (ADR-026). No existing field changes. The three fields are present only on a verdict from an engine-fix rescan and are omitted from every other scan, so that scan's key set is unchanged. source is the literal engine_fix. engine_version is the deployed engine commit. Merjax accepts 7 to 40 hex characters of either case, stored as sent, and compares lowercased with a prefix counting as the same version; GateTest still always sends the full 40-hex lowercase sha, the same form as /api/platform-status commit. supersedes_event_id is a lowercase uuid: gatetest.event_id from the open-pr-heads response when present, else gatetest_request.event_id. eventId is a NEW event id for the rescan and differs from supersedes_event_id. pullRequestNumber IS sent by GateTest (optional for Merjax, which defaults to the superseded request's PR) and must equal the PR of the superseded request; Merjax refuses a different PR. Only the final verdict is sent, unless the ordinary flow itself sends a pending one (a deadline-partial read with a re-read queued sends status pending first, exactly as for any scan); Merjax accepts pending then final for one engine_version. Merjax answers 409, writing nothing, when: supersedes_event_id is not a request it sent for this repository at this sha; the PR is not open; sha is no longer the head tip; a real ordinary verdict is newer than the superseded request's verdict; or a final rescan already exists for (head, engine_version). Merjax answers 503, writing nothing, when the lease for (head, engine_version) is contended or unreadable, a claim lapsed, or the wait passed 15 s; GateTest re-sends the stored bytes with bounded backoff (3 tries over about 2 minutes), never re-serialised and never marks the row failed for a 503. A byte-identical retry (pending or final) answers 200 {ok, gateRunId, duplicate: true}, keyed on the SHA-256 of the raw body, so GateTest stores the exact bytes it sent and a retry re-sends those bytes, never a re-serialisation. A 409 on a retry is therefore a real failure, logged, never read as done. A rescan that is cut again is still status error and is not retried for the same engine_version.",
   "example": {
     "repository": "acme/widgets",
     "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -20,5 +24,15 @@
       "modules": []
     },
     "durationMs": 241000
+  },
+  "errors": {
+    "409": {
+      "ok": false,
+      "error": "refused, nothing written (real failure, logged)"
+    },
+    "503": {
+      "ok": false,
+      "error": "retry the same stored bytes with bounded backoff (lease contended or unreadable, claim lapsed, or wait over 15 s); nothing written"
+    }
   }
 }
