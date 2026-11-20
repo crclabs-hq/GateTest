@@ -52,12 +52,40 @@ suite('control-plane limiters on a real PostgreSQL', () => {
   });
 
   it('two limiter instances share one count, concurrently: exactly 30 of 40 are admitted', async () => {
-    const a = make();
-    const b = make();
+    // The clock is pinned inside one window. The counter is a FIXED window, so
+    // 40 psql spawns that straddle a minute boundary split across two windows
+    // and all 40 are admitted (measured on merge-train run 2474: 40, not 30).
+    const T = 1_700_000_010_000; // 10 s into a minute, far from either edge
+    const a = makeControlRate({ getSql: () => pg.sql, now: () => T });
+    const b = makeControlRate({ getSql: () => pg.sql, now: () => T });
     const hits = [];
     for (let i = 0; i < 20; i += 1) hits.push(a('search', 'session:pg-shared'), b('search', 'session:pg-shared'));
     const admitted = (await Promise.all(hits)).filter((r) => r === null).length;
     assert.equal(admitted, 30);
+  });
+
+  it('control: a boundary-straddling burst IS split across two fixed windows (the documented 2x), so the pinned clock above is what makes 30 exact', async () => {
+    // Each instance also counts in memory (the floor), so one instance cannot cross; two can.
+    let t = 1_700_000_039_000; // 1 s before the window edge (a multiple of 60 000); time only moves forward
+    const a = makeControlRate({ getSql: () => pg.sql, now: () => t });
+    const b = makeControlRate({ getSql: () => pg.sql, now: () => t });
+    let admitted = 0;
+    for (let i = 0; i < 20; i += 1) if ((await a('search', 'session:pg-edge')) === null) admitted += 1;
+    t = 1_700_000_041_000; // next window
+    for (let i = 0; i < 20; i += 1) if ((await b('search', 'session:pg-edge')) === null) admitted += 1;
+    assert.equal(admitted, 40);
+  });
+
+  it('a store that fails mid-request refuses: a connection lost after the count ran is 503 not_checked, never admitted', async () => {
+    const T = 1_700_000_020_000;
+    const dying = async (strings, ...values) => {
+      await pg.sql(strings, ...values);
+      throw new Error('Connection terminated unexpectedly'); // the answer is lost after the count ran
+    };
+    const refused = await makeControlRate({ getSql: () => dying, now: () => T })('search', 'session:pg-drop');
+    assert.equal(refused.status, 503);
+    assert.equal(refused.body.state, 'not_checked');
+    assert.equal(await makeControlRate({ getSql: () => pg.sql, now: () => T })('search', 'session:pg-drop3'), null, 'control: normal path admits');
   });
 
   it('an unreadable store refuses: with the counter table gone, a call is 503 not_checked, never allowed', async () => {

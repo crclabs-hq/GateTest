@@ -118,17 +118,54 @@ describe('wpVersionLeak — detects a leaking site', () => {
   });
 });
 
+/** A port nothing listens on: bound by the OS, then released, so no other test's server can hold it. */
+function closedPort() {
+  return new Promise((resolve) => {
+    const srv = http.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+function notClean(r) {
+  assert.match(r.summary, /NOT CHECKED/, `unreachable host reported as: ${r.summary}`);
+  assert.ok(!/Good\./.test(r.summary), 'an unreachable site must never be described as clean');
+}
+
 describe('wpVersionLeak — an unreachable site is NOT a clean result', () => {
-  it('says NOT CHECKED rather than "Good"', async () => {
-    // Nothing is listening on this port. Before the fix this produced
-    // "no version leaks detected ... Good." — a clean bill of health from a
-    // scanner that never completed a request.
-    const r = await run('http://127.0.0.1:59997');
-    assert.match(r.summary, /NOT CHECKED/, `unreachable host reported as: ${r.summary}`);
-    assert.ok(
-      !/Good\./.test(r.summary),
-      'an unreachable site must never be described as clean',
-    );
+  it('says NOT CHECKED rather than "Good" (nothing listening)', async () => {
+    // Was a hard-coded port. It sits in the OS ephemeral range, so under load
+    // another test's server could own it, answer 404, and the module correctly
+    // said "Good" for a reachable site: an intermittent failure.
+    notClean(await run(`http://127.0.0.1:${await closedPort()}`));
+  });
+
+  it('says NOT CHECKED when the host accepts then resets every connection', async () => {
+    // Deterministic: a live listener that destroys each socket, so every probe errors.
+    const srv = http.createServer();
+    srv.on('connection', (sock) => sock.destroy());
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    try {
+      notClean(await run(`http://127.0.0.1:${srv.address().port}`));
+    } finally { srv.close(); }
+  });
+
+  it('control: a reachable host that 404s everything is a real "Good", not NOT CHECKED', async () => {
+    // Pins why the old fixed port flaked: reachable-but-empty is a legitimate clean result.
+    const srv = await listen((req, res) => { res.writeHead(404); res.end('nope'); });
+    try {
+      const r = await run(`http://127.0.0.1:${srv.address().port}`);
+      assert.match(r.summary, /no version leaks detected/);
+      assert.ok(!/NOT CHECKED/.test(r.summary), r.summary);
+    } finally { srv.close(); }
+  });
+
+  it('uses no fixed port for the unreachable target', () => {
+    const src = require('fs').readFileSync(__filename, 'utf8');
+    const fixed = new RegExp('run\\(.http://127\\.0\\.0\\.1:\\d');
+    assert.ok(!fixed.test(src), 'use closedPort(), not a literal port');
   });
 });
 
