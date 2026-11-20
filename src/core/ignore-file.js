@@ -218,16 +218,18 @@ function _buildMatcher({ rules, warnings }) {
    *              it names a rule with no module (no inventory says which
    *              module emits it). Listed in `notJudged`, never called dead.
    * `knownModules` (normalised tokens) lets a misspelt module be named as
-   * such; `ranModules` the modules that ran; `filesRead` the repo-relative
-   * paths a module read (a Set), or null when unknown.
+   * such; `ranModules` the modules that ran; `filesRead` a Map of module
+   * (normalised) to the Set of repo-relative paths that module read, or null
+   * when unknown.
    */
   function usage(knownModules, ranModules, filesRead) {
     const extra = [];
     const notJudged = [];
-    const anyRead = (re) => {
-      if (!(filesRead instanceof Set)) return false;
-      for (const f of filesRead) if (re.test(f)) return true;
-      return false;
+    // A module-scoped line is judged on what THAT module read; a module-less path line on the union.
+    const anyRead = (re, mod) => {
+      if (!(filesRead instanceof Map)) return false;
+      const sets = mod ? [filesRead.get(mod)] : [...filesRead.values()];
+      return sets.some((set) => set instanceof Set && [...set].some((f) => re.test(f)));
     };
     for (const r of rules) {
       if (!r.source) continue;
@@ -237,7 +239,7 @@ function _buildMatcher({ rules, warnings }) {
       let why = null;
       if (r.kind !== 'path' && !r.module) why = 'no module is named, so it cannot be told whether a module that emits the rule ran';
       else if (r.module && (!ranModules || !ranModules.has(r.module))) why = `module "${r.module}" did not run`;
-      else if (r.fileRe && !anyRead(r.fileRe)) why = filesRead instanceof Set ? 'no file under its path was read in this run' : 'the files read in this run are not known';
+      else if (r.fileRe && !anyRead(r.fileRe, r.module)) why = filesRead instanceof Map ? (r.module ? `module "${r.module}" read no file under its path in this run` : 'no file under its path was read in this run') : 'the files read in this run are not known';
       if (why) notJudged.push({ ...r.source, reason: `not judged: ${why}` });
       else extra.push({ ...r.source, reason: 'matched no finding in this run' });
     }

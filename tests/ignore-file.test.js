@@ -364,16 +364,18 @@ describe('ignore-file — full rule id form', () => {
 describe('ignore-file — usage() judges a line only when it could have matched (applied / dead / not judged)', () => {
   const all = new Set(['accessibility', 'seo']);
   const vendorFinding = { module: 'seo', ruleKey: 'seo:title:vendor/a.js:1', file: 'vendor/a.js' };
+  // every module read these files (the union case); per-module reads are built with new Map below
+  const R = (files) => new Map([['seo', new Set(files)], ['accessibility', new Set(files)]]);
   const texts = (list) => list.map((w) => w.text);
 
   it('a path line with no file under it read is not judged, never dead', () => {
-    const u = parse('vendor/**\n').usage(all, all, new Set(['src/a.js']));
+    const u = parse('vendor/**\n').usage(all, all, R(['src/a.js']));
     assert.deepEqual(texts(u.warnings), []);
     assert.deepEqual(texts(u.notJudged), ['vendor/**']);
     assert.match(u.notJudged[0].reason, /not judged.*no file under its path was read/);
   });
   it('a path line with a file under it read and no finding is dead', () => {
-    const u = parse('vendor/**\n').usage(all, all, new Set(['vendor/a.js']));
+    const u = parse('vendor/**\n').usage(all, all, R(['vendor/a.js']));
     assert.deepEqual(texts(u.warnings), ['vendor/**']);
     assert.match(u.warnings[0].reason, /matched no finding/);
     assert.deepEqual(u.notJudged, []);
@@ -386,26 +388,37 @@ describe('ignore-file — usage() judges a line only when it could have matched 
   it('a line that suppressed a finding is applied: neither dead nor not judged', () => {
     const m = parse('vendor/**\n');
     m.matchKind(vendorFinding);
-    const u = m.usage(all, all, new Set(['vendor/a.js']));
+    const u = m.usage(all, all, R(['vendor/a.js']));
     assert.equal(u.applied, 1);
     assert.deepEqual(u.warnings, []);
     assert.deepEqual(u.notJudged, []);
   });
   it('a *:rule line is not judged: no module is named, so no emitter is known to have run', () => {
-    const u = parse('*:some-rule\n').usage(all, all, new Set(['src/a.js']));
+    const u = parse('*:some-rule\n').usage(all, all, R(['src/a.js']));
     assert.deepEqual(u.warnings, []);
     assert.deepEqual(texts(u.notJudged), ['*:some-rule']);
   });
   it('a module-scoped line whose module did not run is not judged; with the module run it is dead', () => {
     const m = parse('seo:title\n');
-    const files = new Set(['src/a.js']);
+    const files = R(['src/a.js']);
     assert.deepEqual(texts(m.usage(all, new Set(['accessibility']), files).notJudged), ['seo:title']);
     assert.deepEqual(m.usage(all, new Set(['accessibility']), files).warnings, []);
     assert.deepEqual(texts(m.usage(all, all, files).warnings), ['seo:title']);
   });
   it('a module line scoped by @glob is not judged until a file under the glob was read', () => {
     const m = parse('seo:title@docs/**\n');
-    assert.deepEqual(texts(m.usage(all, all, new Set(['src/a.js'])).notJudged), ['seo:title@docs/**']);
-    assert.deepEqual(texts(m.usage(all, all, new Set(['docs/x.md'])).warnings), ['seo:title@docs/**']);
+    assert.deepEqual(texts(m.usage(all, all, R(['src/a.js'])).notJudged), ['seo:title@docs/**']);
+    assert.deepEqual(texts(m.usage(all, all, R(['docs/x.md'])).warnings), ['seo:title@docs/**']);
+  });
+  it('a module line is judged on what THAT module read, not what another module read (per-module control)', () => {
+    const m = parse('seo:title@vendor/**\n');
+    const aRead = new Map([['accessibility', new Set(['vendor/x'])], ['seo', new Set(['src/a.js'])]]);
+    const u = m.usage(all, all, aRead);
+    assert.deepEqual(u.warnings, []);
+    assert.deepEqual(texts(u.notJudged), ['seo:title@vendor/**']);
+    assert.match(u.notJudged[0].reason, /module "seo" read no file under its path/);
+    const bothRead = new Map([['accessibility', new Set(['vendor/x'])], ['seo', new Set(['vendor/x'])]]);
+    assert.deepEqual(texts(parse('seo:title@vendor/**\n').usage(all, all, bothRead).warnings), ['seo:title@vendor/**']);
+    assert.deepEqual(texts(parse('vendor/**\n').usage(all, all, aRead).warnings), ['vendor/**']);
   });
 });

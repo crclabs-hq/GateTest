@@ -999,8 +999,8 @@ class GateTestRunner extends EventEmitter {
       projectRoot: this._projectRoot,
     });
     for (const mod of this.modules.values()) mod._scanLimits = this._scanLimits;
-    // Files read by any module through _collectFiles (repo-relative); read by the ignore-file usage report.
-    this._filesRead = new Set();
+    // Files each module read through _collectFiles (normalised module -> Set of repo-relative paths); read by the ignore-file usage report.
+    this._filesRead = new Map();
     for (const mod of this.modules.values()) mod._filesRead = this._filesRead;
 
     // Build an absolute-path Set of changed files once per run, then
