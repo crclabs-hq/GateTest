@@ -12,6 +12,7 @@ const { repoRelative } = require('../core/repo-path');
 const { stabilizeToolOutput } = require('../core/volatile-text');
 const { WALK_EXCLUDE_SET } = require('../core/walk-excludes');
 const { stripJsonc, isJsoncPath } = require('../core/jsonc');
+const { checkConflictMarkers } = require('./syntax-conflict-markers');
 const { resolveOwnTypeScript, hostedNotCheckedReason } = require('../core/hosted-mode');
 
 // Issue #630 — a real `npx tsc --noEmit` per workspace package is O(packages),
@@ -217,6 +218,9 @@ class SyntaxModule extends BaseModule {
     for (const file of htmlFiles) {
       this._checkHtmlSyntax(file, result, projectRoot);
     }
+
+    // Unresolved merge-conflict markers in any tracked text file (issue 21430)
+    checkConflictMarkers(this, projectRoot, result);
 
     // Import resolution
     this._checkImportResolution(projectRoot, jsFiles, result);

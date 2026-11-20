@@ -310,3 +310,115 @@ describe('ignore-file — a malformed line suppresses nothing and says so', () =
     });
   });
 });
+
+// =============================================================================
+// Full rule id: `module:<rule id a finding shows>[@glob]`.
+// =============================================================================
+describe('ignore-file — full rule id form', () => {
+  const a11y = { module: 'accessibility', ruleKey: 'a11y:invalid-role:packages/ui/src/primitives/meter-bar.tsx:12', file: 'packages/ui/src/primitives/meter-bar.tsx' };
+  const money = { module: 'moneyFloat', ruleKey: 'money-float:arithmetic:apps/web/lib/admin/view-models.ts:9', file: 'apps/web/lib/admin/view-models.ts' };
+  const oapi = { module: 'openapiDrift', ruleKey: 'openapi-drift:undocumented-route:GET:/domain-check', file: 'apps/api/src/routes/domain-check.ts' };
+
+  it('the full id suppresses its finding, with and without a file scope', () => {
+    assert.equal(parse('accessibility:a11y:invalid-role').matches(a11y), true);
+    assert.equal(parse('accessibility:a11y:invalid-role@packages/ui/src/primitives/meter-bar.tsx').matches(a11y), true);
+    assert.equal(parse('moneyFloat:money-float:arithmetic@apps/web/lib/admin/view-models.ts').matches(money), true);
+    assert.equal(parse('openapiDrift:openapi-drift:undocumented-route@apps/api/src/routes/domain-check.ts').matches(oapi), true);
+    assert.equal(parse('*:a11y:invalid-role').matches(a11y), true);
+  });
+  it('control: a different module, rule, id prefix or file stays visible', () => {
+    assert.equal(parse('seo:a11y:invalid-role').matches(a11y), false);
+    assert.equal(parse('accessibility:a11y:invalid-rol').matches(a11y), false);
+    assert.equal(parse('accessibility:a11y:invalid').matches(a11y), false);
+    assert.equal(parse('accessibility:a11y:invalid-role').matches({ ...a11y, ruleKey: 'a11y:missing-alt:x.tsx:1' }), false);
+    assert.equal(parse('accessibility:a11y:invalid-role@other/**').matches(a11y), false);
+    assert.equal(parse('*:a11y:invalid-role').matches({ ...a11y, module: 'seo', ruleKey: 'seo:title' }), false);
+  });
+  it('control: the old forms are unchanged', () => {
+    assert.equal(parse('accessibility:invalid-role').matches(a11y), true);
+    assert.equal(parse('accessibility:invalid-role@packages/**').matches(a11y), true);
+    assert.equal(parse('accessibility').matches(a11y), true);
+    assert.equal(parse('*:invalid-role').matches(a11y), true);
+    assert.equal(parse('packages/ui/**').matches(a11y), true);
+    assert.equal(parse('accessibility:missing-alt').matches(a11y), false);
+  });
+  it('a multi-part id with an empty part is still a warning', () => {
+    const m = parse('accessibility:a11y::role');
+    assert.equal(m.rules.length, 0);
+    assert.equal(m.warnings.length, 1);
+  });
+  it('usage() names unknown modules and lines that matched nothing, and counts applied lines', () => {
+    const m = parse('accessibility:a11y:invalid-role\nnopeModule:x\nseo:title\n');
+    m.matchKind(a11y);
+    const u = m.usage(new Set(['accessibility', 'seo']), new Set(['accessibility', 'seo']));
+    assert.equal(u.applied, 1);
+    assert.equal(u.lines, 3);
+    assert.deepEqual(u.warnings.map((w) => w.text), ['nopeModule:x', 'seo:title']);
+    assert.match(u.warnings[0].reason, /unknown module/);
+    assert.match(u.warnings[1].reason, /matched no finding/);
+    // a module that did not run is not judged
+    assert.equal(m.usage(new Set(['accessibility', 'seo']), new Set(['accessibility'])).warnings.length, 1);
+  });
+});
+
+describe('ignore-file — usage() judges a line only when it could have matched (applied / dead / not judged)', () => {
+  const all = new Set(['accessibility', 'seo']);
+  const vendorFinding = { module: 'seo', ruleKey: 'seo:title:vendor/a.js:1', file: 'vendor/a.js' };
+  // every module read these files (the union case); per-module reads are built with new Map below
+  const R = (files) => new Map([['seo', new Set(files)], ['accessibility', new Set(files)]]);
+  const texts = (list) => list.map((w) => w.text);
+
+  it('a path line with no file under it read is not judged, never dead', () => {
+    const u = parse('vendor/**\n').usage(all, all, R(['src/a.js']));
+    assert.deepEqual(texts(u.warnings), []);
+    assert.deepEqual(texts(u.notJudged), ['vendor/**']);
+    assert.match(u.notJudged[0].reason, /not judged.*no file under its path was read/);
+  });
+  it('a path line with a file under it read and no finding is dead', () => {
+    const u = parse('vendor/**\n').usage(all, all, R(['vendor/a.js']));
+    assert.deepEqual(texts(u.warnings), ['vendor/**']);
+    assert.match(u.warnings[0].reason, /matched no finding/);
+    assert.deepEqual(u.notJudged, []);
+  });
+  it('a path line is not judged when the set of files read is unknown', () => {
+    const u = parse('vendor/**\n').usage(all, all, null);
+    assert.deepEqual(texts(u.notJudged), ['vendor/**']);
+    assert.deepEqual(u.warnings, []);
+  });
+  it('a line that suppressed a finding is applied: neither dead nor not judged', () => {
+    const m = parse('vendor/**\n');
+    m.matchKind(vendorFinding);
+    const u = m.usage(all, all, R(['vendor/a.js']));
+    assert.equal(u.applied, 1);
+    assert.deepEqual(u.warnings, []);
+    assert.deepEqual(u.notJudged, []);
+  });
+  it('a *:rule line is not judged: no module is named, so no emitter is known to have run', () => {
+    const u = parse('*:some-rule\n').usage(all, all, R(['src/a.js']));
+    assert.deepEqual(u.warnings, []);
+    assert.deepEqual(texts(u.notJudged), ['*:some-rule']);
+  });
+  it('a module-scoped line whose module did not run is not judged; with the module run it is dead', () => {
+    const m = parse('seo:title\n');
+    const files = R(['src/a.js']);
+    assert.deepEqual(texts(m.usage(all, new Set(['accessibility']), files).notJudged), ['seo:title']);
+    assert.deepEqual(m.usage(all, new Set(['accessibility']), files).warnings, []);
+    assert.deepEqual(texts(m.usage(all, all, files).warnings), ['seo:title']);
+  });
+  it('a module line scoped by @glob is not judged until a file under the glob was read', () => {
+    const m = parse('seo:title@docs/**\n');
+    assert.deepEqual(texts(m.usage(all, all, R(['src/a.js'])).notJudged), ['seo:title@docs/**']);
+    assert.deepEqual(texts(m.usage(all, all, R(['docs/x.md'])).warnings), ['seo:title@docs/**']);
+  });
+  it('a module line is judged on what THAT module read, not what another module read (per-module control)', () => {
+    const m = parse('seo:title@vendor/**\n');
+    const aRead = new Map([['accessibility', new Set(['vendor/x'])], ['seo', new Set(['src/a.js'])]]);
+    const u = m.usage(all, all, aRead);
+    assert.deepEqual(u.warnings, []);
+    assert.deepEqual(texts(u.notJudged), ['seo:title@vendor/**']);
+    assert.match(u.notJudged[0].reason, /module "seo" read no file under its path/);
+    const bothRead = new Map([['accessibility', new Set(['vendor/x'])], ['seo', new Set(['vendor/x'])]]);
+    assert.deepEqual(texts(parse('seo:title@vendor/**\n').usage(all, all, bothRead).warnings), ['seo:title@vendor/**']);
+    assert.deepEqual(texts(parse('vendor/**\n').usage(all, all, aRead).warnings), ['vendor/**']);
+  });
+});

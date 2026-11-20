@@ -375,6 +375,18 @@ function notCheckedLines(scanResult, modules) {
   if (crashed.length) {
     out.push(`> ${STATE_MARKS.cannotTell} **Did not complete:** ${crashed.map((m) => `\`${m.name}\` (${m.reason.replace(/\s+/g, ' ').slice(0, 120)})`).join(', ')}. The result is missing what ${crashed.length === 1 ? 'it' : 'they'} would have checked.`);
   }
+  // An ignore line that suppressed nothing: the author believes a finding is silenced and it is not.
+  const deadIgnore = scanResult.engineMeta && Array.isArray(scanResult.engineMeta.ignoreWarnings) ? scanResult.engineMeta.ignoreWarnings : [];
+  if (deadIgnore.length) {
+    const shown = deadIgnore.slice(0, 5).map((w) => `\`${String(w.text).replace(/`/g, "'").slice(0, 80)}\` (${String(w.reason).slice(0, 80)})`).join('; ');
+    out.push(`> **Ignore lines that did nothing:** ${deadIgnore.length} line${deadIgnore.length === 1 ? '' : 's'} in the ignore file suppressed nothing: ${shown}${deadIgnore.length > 5 ? '; and more' : ''}.`);
+  }
+  // A line the run could not judge is said apart from a dead one: it may still be live.
+  const unjudgedIgnore = scanResult.engineMeta && Array.isArray(scanResult.engineMeta.ignoreNotJudged) ? scanResult.engineMeta.ignoreNotJudged : [];
+  if (unjudgedIgnore.length) {
+    const shown = unjudgedIgnore.slice(0, 5).map((w) => `\`${String(w.text).replace(/`/g, "'").slice(0, 80)}\` (${String(w.reason).slice(0, 100)})`).join('; ');
+    out.push(`> **Ignore lines not judged:** ${unjudgedIgnore.length} line${unjudgedIgnore.length === 1 ? '' : 's'} could not be judged this run (the module did not run or no file under the path was read), so they are not reported as dead: ${shown}${unjudgedIgnore.length > 5 ? '; and more' : ''}.`);
+  }
   const skipped = modules.filter((m) => m && !m.crashed && (m.status === 'skipped' || m.status === 'deferred')).map((m) => m.name);
   const notRun = [
     ...deferred.map((d) => `\`${d && d.module ? d.module : d}\`${d && d.runsIn ? ` (runs in ${d.runsIn})` : ''}`),

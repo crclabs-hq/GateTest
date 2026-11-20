@@ -15,12 +15,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  SecretsApiError,
   applySecrets,
-  listSecrets,
   verifySecret,
   type ApplyResult,
-  type SecretsList,
   type SetResult,
   type DeleteResult,
 } from "./api";
@@ -46,7 +43,6 @@ import {
   StatusCards,
   type Notice,
 } from "./PanelHeader";
-import Link from "next/link";
 import { SecretsTable, secretRowId } from "./SecretsTable";
 import { SetSecretDialog } from "./SetSecretDialog";
 import { RevealDialog } from "./RevealDialog";
@@ -54,24 +50,10 @@ import { DeleteDialog } from "./DeleteDialog";
 import { StepUpDialog } from "./StepUpDialog";
 import { AuditDrawer } from "./AuditDrawer";
 import { DropKeysDialog } from "./DropKeysDialog";
+import "../integrations/screens.css";
+import { FocusNotice, fetchLoadState, type DialogState, type LoadState, type SecretFocus } from "./panel-parts";
 
-type DialogState =
-  | { kind: "set"; mode: "set" | "replace" | "add"; name: string }
-  | { kind: "reveal"; name: string }
-  | { kind: "delete"; name: string }
-  | { kind: "audit" }
-  | null;
-
-type LoadState =
-  | { phase: "loading" }
-  | { phase: "ready"; data: SecretsList }
-  | { phase: "error"; status: number; code: string };
-
-/** /admin/secrets/:id — the console id in the URL and the env name it resolves to. */
-export interface SecretFocus {
-  id: string;
-  name: string;
-}
+export type { SecretFocus };
 
 export default function SecretsPanel({ focus }: { focus?: SecretFocus } = {}) {
   const [load, setLoad] = useState<LoadState>({ phase: "loading" });
@@ -212,7 +194,7 @@ export default function SecretsPanel({ focus }: { focus?: SecretFocus } = {}) {
   const storeWhy = storeReady ? undefined : reasonLine(data.storeError);
 
   return (
-    <div className="gs-wrap">
+    <div className="gs-wrap gt-scr">
       <Header>
         <button type="button" className="gs-btn" onClick={() => setDialog({ kind: "audit" })}>
           Audit log
@@ -303,33 +285,4 @@ export default function SecretsPanel({ focus }: { focus?: SecretFocus } = {}) {
       ) : null}
     </div>
   );
-}
-
-/** Says which row the URL named — or, honestly, that the panel does not list it. */
-function FocusNotice({ focus, listed }: { focus: SecretFocus; listed: boolean }) {
-  return (
-    <p className="gs-sub" role="status" data-secret-focus={focus.id}>
-      {listed ? (
-        <>
-          Showing <span className="gs-fp">{focus.id}</span> — its row is marked below.{" "}
-        </>
-      ) : (
-        <>
-          No secret named <span className="gs-fp">{focus.id}</span> is declared or stored.{" "}
-        </>
-      )}
-      <Link href="/admin/secrets" className="gs-link">
-        All secrets
-      </Link>
-    </p>
-  );
-}
-
-async function fetchLoadState(): Promise<LoadState> {
-  try {
-    return { phase: "ready", data: await listSecrets() };
-  } catch (err) {
-    if (err instanceof SecretsApiError) return { phase: "error", status: err.status, code: err.code };
-    return { phase: "error", status: 0, code: "network" };
-  }
 }

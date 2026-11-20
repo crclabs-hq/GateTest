@@ -159,7 +159,7 @@ const slot = (map, hunk) => { if (!map.has(hunk)) map.set(hunk, new Map()); retu
 const pair = (out, kind, p, removed, added) => slot(out[kind], p.hunk).set(removed, added);
 
 /** Is `k` an unused ADDED assertion a removed one may be replaced by? */
-const free = (p, k, used, reserved) => p.sign[k] === '+' && !used.has(k) && !reserved.has(k) && isAssertion(p, k) && !K.NEUTERED_RE.test(p.code[k]);
+const free = (p, k, used, reserved) => p.sign[k] === '+' && !used.has(k) && !reserved.has(k) && isAssertion(p, k) && !K.NEUTERED_RE.test(p.code[k]) && (!p.stands || p.stands(k));
 
 /** A negation that proves almost nothing: `not.toBe(undefined)`, `not.toBeFalsy()`. */
 const negatedWeak = (c) => NEGATED_WEAK_RE.test(c.chain) || (NEGATED_VALUE_RE.test(c.chain) && /^(?:undefined|null)?$/.test(c.arg));
