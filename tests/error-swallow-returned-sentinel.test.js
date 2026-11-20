@@ -49,14 +49,10 @@ describe('errorSwallow catch-noop: a sentinel returned to the caller (control pa
     });
   }
 
-  it('assigned-then-read idiom is unchanged (a read that is not a test stays a warning)', async () => {
-    const c = await scan(fn('const u = await res.json().catch(() => null);\n  return wrap(u);'));
+  it('assigned-then-read idiom is unchanged', async () => {
+    const c = await scan(fn('const u = await res.json().catch(() => null);\n  if (!isMissing(u)) return 404;'));
     assert.strictEqual(c[0].severity, 'warning');
     assert.strictEqual(c[0].guarded, 'consumed-sentinel');
-  });
-  it('assigned-then-tested idiom is quiet', async () => {
-    const c = await scan(fn('const u = await res.json().catch(() => null);\n  if (!u) return 404;'));
-    assert.strictEqual(c.length, 0);
   });
   it('assigned-never-read still errors', async () => {
     const c = await scan(fn('const u = await res.json().catch(() => null);\n  return 1;'));

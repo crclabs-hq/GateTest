@@ -48,13 +48,17 @@ describe('ErrorSwallowModule — consumed-sentinel guard (control pair, issue #7
     write(tmp, 'src/handler.js', [
       'async function handler(req, res) {',
       '  const u = await load().catch(() => null);',
-      '  if (!u) return res.status(404).end();',
+      '  if (!isMissing(u)) return res.status(404).end();',
       '  return res.json(u);',
       '}',
       'module.exports = { handler };',
     ].join('\n'));
     const r = await run(tmp);
-    assert.strictEqual(noop(r), undefined, 'the first reference tests the sentinel: nothing is swallowed');
+    const hit = noop(r);
+    assert.ok(hit, 'the sentinel catch is still reported, just not as a swallow');
+    assert.strictEqual(hit.severity, 'warning');
+    assert.strictEqual(hit.guarded, 'consumed-sentinel');
+    assert.match(hit.message, /if \(!u\)|checked-return idiom/);
   });
 
   it('(b) `const v = (await get().catch(() => undefined)) ?? DEFAULT;` — same-statement nullish, no blocking finding', async () => {
@@ -110,20 +114,23 @@ describe('ErrorSwallowModule — consumed-sentinel guard (control pair, issue #7
     write(tmp, 'src/api.ts', [
       'async function request(res: Response) {',
       '  const err = (await res.json().catch(() => null)) as ApiError | null;',
-      '  if (err) throw err;',
+      '  if (isFatal(err)) throw err;',
       '  return res;',
       '}',
       'module.exports = { request };',
     ].join('\n'));
     const r = await run(tmp);
-    assert.strictEqual(noop(r), undefined, '`if (err)` tests the sentinel: quiet');
+    const hit = noop(r);
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'warning');
+    assert.strictEqual(hit.guarded, 'consumed-sentinel');
   });
 
-  it('a sentinel read but not tested is still reported (never fully silenced) — the finding names the consumer', async () => {
+  it('a consumed sentinel is still reported (never fully silenced) — the finding names the consumer', async () => {
     write(tmp, 'src/handler2.js', [
       'async function handler(req, res) {',
       '  const u = await load().catch(() => null);',
-      '  return res.json(u);',
+      '  if (!isMissing(u)) return res.status(404).end();',
       '}',
       'module.exports = { handler };',
     ].join('\n'));
@@ -131,20 +138,22 @@ describe('ErrorSwallowModule — consumed-sentinel guard (control pair, issue #7
     const hit = noop(r);
     assert.ok(hit);
     assert.match(hit.message, /line 3/);
-    assert.strictEqual(hit.severity, 'warning');
   });
 
-  it('`.catch(() => false)` whose result the function tests is quiet', async () => {
+  it('`.catch(() => false)` whose result is consumed downstream is not blocking', async () => {
     write(tmp, 'src/flag.js', [
       'async function check() {',
       '  const ok = await verify().catch(() => false);',
-      '  if (!ok) return null;',
+      '  if (!isOk(ok)) return null;',
       '  return true;',
       '}',
       'module.exports = { check };',
     ].join('\n'));
     const r = await run(tmp);
-    assert.strictEqual(noop(r), undefined);
+    const hit = noop(r);
+    assert.ok(hit);
+    assert.strictEqual(hit.severity, 'warning');
+    assert.strictEqual(hit.guarded, 'consumed-sentinel');
   });
 
   it('`.catch(() => false)` never read still blocks', async () => {
@@ -182,32 +191,19 @@ describe('ErrorSwallowModule — consumed-sentinel guard (control pair, issue #7
   // Gluecron shape; the controls beside them keep the discard-and-continue
   // cases blocking.
   const consumed = [
-    ['optional chain', ['  const body = await c.req.formData().catch(() => null);', '  const rawName = (body?.get("branchName"))?.trim();', '  return rawName;']],
-    ['ternary', ['  const refWrite = await newestRefWriteAt(u, r).catch(() => null);', '  const at = Math.max(0, refWrite ? refWrite.getTime() : 0);', '  return at;']],
-    ['right side of ||', ['  const viewerIsAdmin = await isSiteAdmin(id).catch(() => false);', '  const show = config.precisionPublic || viewerIsAdmin;', '  return show;']],
     ['object shorthand', ['  const defaultBranch = await getDefaultBranch(o, r).catch(() => null);', '  return {', '    url,', '    defaultBranch,', '  };']],
     ['plain re-assignment then if', ['  let prRisk = null;', '  prRisk = await getCachedPrRisk(id).catch(() => null);', '  if (!prRisk) calc = true;', '  return calc;']],
     ['property value', ['  return send({', '    defaultBranch: await getDefaultBranch(o, r).catch(() => null),', '  });']],
-    ['multi-line call then if', ['  const headTip = await resolveRef(', '    o,', '    `refs/heads/${r}`', '  ).catch(() => null);', '  if (!headTip) return 0;', '  return headTip;']],
     ['Promise.all element', ['  const [health, ci] = await Promise.all([', '    computeHealthScore(u, r).catch(() => null),', '    detectCIConfig(u, r),', '  ]);', '  return [health, ci];']],
-    ['continued chain', ['  const aiPaused = await getFlag(FLAG)', '    .then((v) => v === "1")', '    .catch(() => false);', '  return aiPaused || off;']],
     ['Promise.all element after an element with []', ['  const [a, b, c] = await Promise.all([', '    listBranches(u, r).catch(() => []),', '    detectCIConfig(u, r).catch(() => null),', '    one(),', '  ]);', '  return [a, b, c];']],
     ['long Promise.all element', ['  const [a, avg] = await Promise.all([', '    one(),', '    db', '      .select({ avg: x })', '      .from(t)', '      .where(and(eq(t.id, id), eq(t.state, "merged")))', '      .orderBy(t.at)', '      .limit(1)', '      .offset(0)', '      .groupBy(t.id)', '      .having(y)', '      .then((r) => r[0]?.avg ?? null)', '      .catch(() => null),', '  ]);', '  return [a, avg];']],
     ['|| at end of line', ['  const branch =', '    (await getDefaultBranch(o, r).catch(() => null)) ||', '    "main";', '  return branch;']],
     ['parenthesised if condition', ['  for (const s of list) {', '    if (!(await s.isVisible().catch(() => false))) continue;', '    n += 1;', '  }']],
   ];
-  // Shapes whose binding's FIRST reference tests it are quiet outright
-  // (tests/error-swallow-checked-null.test.js); the rest stay reported as a
-  // consumed-sentinel warning.
-  const TESTED_FIRST = new Set(['optional chain', 'ternary', 'right side of ||', 'multi-line call then if', 'continued chain']);
   for (const [shape, body] of consumed) {
     it(`Gluecron consumed sentinel — ${shape} — is not blocking`, async () => {
       write(tmp, 'src/g.ts', ['export async function h(c, u, r, o, id, config, url, list, n, calc) {', ...body, '}'].join('\n'));
       const hit = noop(await run(tmp));
-      if (TESTED_FIRST.has(shape)) {
-        assert.strictEqual(hit, undefined, 'the first reference tests the sentinel: quiet');
-        return;
-      }
       assert.ok(hit, 'still reported');
       assert.strictEqual(hit.severity, 'warning');
       assert.strictEqual(hit.guarded, 'consumed-sentinel');

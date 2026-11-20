@@ -163,3 +163,27 @@ describe('errorSwallow — observed-rejection shapes from the Tallrig triage', (
     assert.strictEqual(f.severity, 'error');
   });
 });
+
+// Gluecron shapes (2026-10-02) whose binding's first reference tests it: they
+// were pinned as consumed-sentinel warnings in error-swallow-consumed-sentinel
+// and are quiet now. The fixtures are unchanged.
+describe('errorSwallow — Gluecron shapes whose first read tests the sentinel are quiet', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-es-gluecron-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  const SHAPES = [
+    ['optional chain', ['  const body = await c.req.formData().catch(() => null);', '  const rawName = (body?.get("branchName"))?.trim();', '  return rawName;']],
+    ['ternary', ['  const refWrite = await newestRefWriteAt(u, r).catch(() => null);', '  const at = Math.max(0, refWrite ? refWrite.getTime() : 0);', '  return at;']],
+    ['right side of ||', ['  const viewerIsAdmin = await isSiteAdmin(id).catch(() => false);', '  const show = config.precisionPublic || viewerIsAdmin;', '  return show;']],
+    ['multi-line call then if', ['  const headTip = await resolveRef(', '    o,', '    `refs/heads/${r}`', '  ).catch(() => null);', '  if (!headTip) return 0;', '  return headTip;']],
+    ['continued chain', ['  const aiPaused = await getFlag(FLAG)', '    .then((v) => v === "1")', '    .catch(() => false);', '  return aiPaused || off;']],
+  ];
+  for (const [shape, body] of SHAPES) {
+    it(`quiet: ${shape}`, async () => {
+      fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'src/g.ts'), ['export async function h(c, u, r, o, id, config, url, list, n, calc) {', ...body, '}'].join('\n') + '\n');
+      assert.deepStrictEqual((await scan(tmp)).map((c) => c.name), []);
+    });
+  }
+});
