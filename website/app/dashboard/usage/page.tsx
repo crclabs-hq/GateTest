@@ -42,7 +42,7 @@ function fromParam(days: WindowDays): string {
  * when the session has lapsed. Never throws — a network failure is the
  * "unavailable" state, with the reason, not a blank page.
  */
-async function fetchUsage(days: WindowDays): Promise<LoadState | "signed-out"> {
+async function fetchUsage(days: WindowDays): Promise<LoadState | "signed-out" | "unverified"> {
   try {
     const res = await fetch(`/api/dashboard/usage?from=${encodeURIComponent(fromParam(days))}`, {
       headers: { Accept: "application/json" },
@@ -58,8 +58,9 @@ async function fetchUsage(days: WindowDays): Promise<LoadState | "signed-out"> {
       parseError = err instanceof Error ? err.message : String(err);
     }
     if (res.ok && body && body.summary) return { kind: "report", report: body as UsageReport };
-    // 403 is email_not_verified: the same sign-in prompt as a lapsed session, never a $0 meter.
-    if (res.status === 401 || (res.status === 403 && body?.code === "email_not_verified")) return "signed-out";
+    // 401 is a lapsed session. 403 email_not_verified is its own plain state: never a $0 meter.
+    if (res.status === 401) return "signed-out";
+    if (res.status === 403 && body?.code === "email_not_verified") return "unverified";
     return {
       kind: "unavailable",
       status: res.status,
@@ -80,19 +81,27 @@ async function fetchUsage(days: WindowDays): Promise<LoadState | "signed-out"> {
 export default function UsagePage() {
   const [customer, setCustomer] = useState<CustomerInfo | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [authFailed, setAuthFailed] = useState(false);
+  const [unverified, setUnverified] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [days, setDays] = useState<WindowDays>(30);
   const [reload, setReload] = useState(0);
   const [state, setState] = useState<LoadState>({ kind: "loading" });
 
+  // A hung or failed sign-in check is aborted and said, with a retry.
   useEffect(() => {
-    fetch("/api/auth/me")
-      .then((r) => (r.ok ? r.json() : null))
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 10_000);
+    fetch("/api/auth/me", { signal: ctl.signal })
+      .then((r) => (r.ok ? r.json() : r.status === 401 ? null : Promise.reject(new Error(String(r.status)))))
       .then((d) => {
         if (d?.login) setCustomer(d);
         setAuthChecked(true);
       })
-      .catch(() => setAuthChecked(true));
-  }, []);
+      .catch(() => { setAuthFailed(true); setAuthChecked(true); })
+      .finally(() => clearTimeout(timer));
+    return () => { clearTimeout(timer); ctl.abort(); };
+  }, [attempt]);
 
   // The loading state is set by the handlers that change `days` / `reload`
   // (and is the initial state), so the effect only subscribes to the result.
@@ -102,6 +111,7 @@ export default function UsagePage() {
     fetchUsage(days).then((next) => {
       if (cancelled) return;
       if (next === "signed-out") setCustomer(null);
+      else if (next === "unverified") setUnverified(true);
       else setState(next);
     });
     return () => {
@@ -117,6 +127,29 @@ export default function UsagePage() {
     );
   }
 
+  if (authFailed) {
+    return (
+      <div className="flex-1 flex items-center justify-center bg-background px-6 py-16 sm:py-24">
+        <div className="max-w-sm w-full text-center" role="alert">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-foreground mb-2">Could not check your sign-in</h1>
+          <p className="text-muted text-sm mb-6">GateTest did not answer in time. Try again.</p>
+          <button type="button" onClick={() => { setAuthFailed(false); setAuthChecked(false); setAttempt((n) => n + 1); }} className="btn-primary px-6 py-3 text-sm">Try again</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (customer && unverified) {
+    return (
+      <div className="flex-1 flex items-center justify-center bg-background px-6 py-16 sm:py-24">
+        <div className="max-w-sm w-full text-center" role="status">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-foreground mb-2">Verify your e-mail to see usage</h1>
+          <p className="text-muted text-sm">The address on this sign-in has not been verified by the provider, so GateTest does not match it to any usage. Sign in with a provider that verifies your e-mail.</p>
+        </div>
+      </div>
+    );
+  }
+
   if (!customer) {
     return (
       <div className="flex-1 flex items-center justify-center bg-background px-6 py-16 sm:py-24">
@@ -127,10 +160,9 @@ export default function UsagePage() {
           <p className="text-muted text-sm mb-8">
             Scans, fixes, AI tokens and estimated cost across every surface — BYOK and metered runs listed separately.
           </p>
-          {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- API route, needs a full navigation (OAuth redirect) */}
-          <a href="/api/auth/github" className="btn-cta w-full py-3.5 text-sm block text-center rounded-xl font-semibold">
-            Sign in with GitHub
-          </a>
+          <Link href="/login?next=%2Fdashboard%2Fusage" className="btn-cta w-full py-3.5 text-sm block text-center rounded-xl font-semibold">
+            Sign in
+          </Link>
           <div className="mt-6">
             <Link href="/dashboard" className="text-sm text-muted hover:text-foreground">
               &larr; Back to the dashboard
