@@ -68,3 +68,49 @@ test('changedAllRead false with a blocker in the change stays failed', () => {
   assert.equal(p.status, 'failed');
   assert.match(p.summary, /secrets:key/);
 });
+
+// KI 176 follow-up (GT-F.225): the sentence names how many files and which.
+function cappedUnread(count, paths) {
+  const r = capped(false);
+  r.changedUnread = { count, paths };
+  return r;
+}
+const unreadText = (r) => incompleteRun(r, computeGateVerdict(r, 'strict')).sentence;
+
+test('unread count 3 with paths: names 3 and the paths, error on both hosts', () => {
+  const r = cappedUnread(3, ['a.js', 'b.js', 'c.js']);
+  assert.equal(unreadText(r), 'Not judged: 3 files changed in this PR were not read (the 4,000-file scan cap): a.js, b.js, c.js. This is not a pass for the change.');
+  assert.equal(toCommitState(r, 'strict'), 'error');
+  const p = payload(r);
+  assert.equal(p.status, 'error');
+  assert.match(p.summary, /3 files changed in this PR were not read.*a\.js, b\.js, c\.js/);
+});
+
+test('unread count 8: five paths named plus +3 more', () => {
+  const paths = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((x) => `${x}.js`);
+  const s = unreadText(cappedUnread(8, paths));
+  assert.match(s, /8 files changed in this PR were not read/);
+  assert.match(s, /: a\.js, b\.js, c\.js, d\.js, e\.js \+3 more\./);
+  assert.doesNotMatch(s, /f\.js/);
+});
+
+test('count 1 reads in the singular', () => {
+  assert.match(unreadText(cappedUnread(1, ['a.js'])), /^Not judged: 1 file changed in this PR was not read .*: a\.js\./);
+});
+
+test('count null (head cut at the wide cap): "at least one" wording, no number', () => {
+  const r = cappedUnread(null, ['a.js']);
+  const s = unreadText(r);
+  assert.match(s, /at least one file changed in this PR was not read/);
+  assert.doesNotMatch(s, /\d/);
+  assert.equal(toCommitState(r, 'strict'), 'error');
+  assert.equal(payload(r).status, 'error');
+});
+
+test('control: changedAllRead true carries no unread sentence and passes unchanged', () => {
+  const r = capped(true);
+  r.changedUnread = { count: 3, paths: ['a.js'] }; // stale field must not matter
+  assert.equal(incompleteRun(r, computeGateVerdict(r, 'strict')), null);
+  assert.equal(toCommitState(r, 'strict'), 'success');
+  assert.equal(payload(r).status, 'passed');
+});

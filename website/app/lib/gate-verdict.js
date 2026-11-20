@@ -265,7 +265,17 @@ function fallbackSentence(scanResult, moduleCount) {
  */
 function unreadChangedSentence(scanResult) {
   if (!scanResult || scanResult.changedAllRead !== false) return null;
-  return 'Not judged: at least one file changed in this PR was not read (the scan file cap), so this is not a pass for the change.';
+  const u = scanResult.changedUnread;
+  const count = u && Number.isInteger(u.count) && u.count > 0 ? u.count : null;
+  if (count === null) {
+    return 'Not judged: at least one file changed in this PR was not read (the scan file cap), so this is not a pass for the change.';
+  }
+  const paths = Array.isArray(u.paths) ? u.paths.filter((x) => typeof x === 'string' && x) : [];
+  const named = paths.slice(0, 5);
+  const more = count - named.length;
+  const list = named.length ? `: ${named.join(', ')}${more > 0 ? ` +${more} more` : ''}` : '';
+  const what = count === 1 ? '1 file changed in this PR was' : `${count} files changed in this PR were`;
+  return `Not judged: ${what} not read (the 4,000-file scan cap)${list}. This is not a pass for the change.`;
 }
 
 /**

@@ -81,17 +81,18 @@ export function capChangedFirst(
   contents: Array<{ path: string; content: string }>,
   changed: ReadonlySet<string> | null,
   cap: number,
-): { kept: Array<{ path: string; content: string }>; changedBeyondCap: number } {
+): { kept: Array<{ path: string; content: string }>; changedBeyondCap: number; unreadPaths: string[] } {
   if (!changed || contents.length <= cap) {
-    return { kept: contents.slice(0, cap), changedBeyondCap: 0 };
+    return { kept: contents.slice(0, cap), changedBeyondCap: 0, unreadPaths: [] };
   }
   const groups: Array<Array<{ path: string; content: string }>> = [[], [], []];
   for (const f of contents) groups[prioritizeManifest(f.path) ? 0 : changed.has(f.path) ? 1 : 2].push(f);
   const kept = [...groups[0], ...groups[1], ...groups[2]].slice(0, cap);
   const keptPaths = new Set(kept.map((f) => f.path));
-  let changedBeyondCap = 0;
-  for (const p of changed) if (!keptPaths.has(p)) changedBeyondCap++;
-  return { kept, changedBeyondCap };
+  const unreadPaths: string[] = [];
+  for (const p of changed) if (!keptPaths.has(p)) unreadPaths.push(p);
+  unreadPaths.sort();
+  return { kept, changedBeyondCap: unreadPaths.length, unreadPaths };
 }
 
 interface ScanModuleResult {
@@ -150,6 +151,8 @@ export interface ScanResult {
   changedFiles?: number | null;
   /** true: a base was known and every changed path was loaded; false: a base was known and at least one changed path was not; null: no base (or no usable one) */
   changedAllRead?: boolean | null;
+  /** set only when changedAllRead is false: how many changed paths were not read (null = unknowable, the head read was cut at the wide cap) and up to 20 of them, sorted */
+  changedUnread?: { count: number | null; paths: string[] };
   baseRef?: string | null;
 }
 
@@ -486,6 +489,7 @@ export async function runScan(
   // is enforced and the verdict says so.
   let changedFiles: Map<string, ReturnType<typeof changedLines>> | null = null;
   let changedAllRead: boolean | null = null;
+  let changedUnread: { count: number | null; paths: string[] } | undefined;
   let deletedFiles: string[] = [];
   // The base load is a refinement: skipped when the head load already lost
   // files to the host (the host is struggling) or the deadline has passed, so
@@ -538,6 +542,7 @@ export async function runScan(
       // Two separate signals. changedAllRead: false only when a changed path did not fit, or the head
       // read was cut at the wide cap (the change set itself may be incomplete).
       changedAllRead = capped.changedBeyondCap === 0 && !headCutAtWideCap;
+      changedUnread = changedAllRead ? undefined : { count: headCutAtWideCap ? null : capped.changedBeyondCap, paths: capped.unreadPaths.slice(0, 20) };
       // The repository was capped whenever more files were read than the cap, changed ones or not.
       if (capped.changedBeyondCap > 0) {
         loaded.truncated = true;
@@ -550,6 +555,7 @@ export async function runScan(
       console.warn(`[scan-executor] ${owner}/${repo}: base ${baseRef.slice(0, 7)} unreadable, findings not attributed:`, err instanceof Error ? err.message : String(err));
       changedFiles = null;
       changedAllRead = null;
+      changedUnread = undefined;
     }
   }
   if (engineTier && fileContents.length > ENGINE_MAX_FILES) {
@@ -622,6 +628,7 @@ export async function runScan(
     engineMeta,
     changedFiles: changedFiles ? changedFiles.size : null,
     changedAllRead,
+    ...(changedUnread ? { changedUnread } : {}),
     baseRef,
   };
 }
