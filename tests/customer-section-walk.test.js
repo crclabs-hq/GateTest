@@ -50,7 +50,7 @@ describe('3. /account is a page, and account settings are reachable from the UI'
     assert.doesNotMatch(cfg, /source:\s*"\/account/);
   });
   it('the index checks the session itself and links both settings pages', () => {
-    assert.match(account, /verifyCustomerSession/);
+    assert.match(account, /sessionAccount/);
     assert.match(account, /redirect\("\/login\?next=%2Faccount"\)/);
     assert.match(account, /href: "\/account\/notifications"/);
     assert.match(account, /href: "\/account\/password"/);

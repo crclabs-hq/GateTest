@@ -1,8 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { CUSTOMER_COOKIE_NAME, verifyCustomerSession } from "@/app/lib/customer-session";
+import { sessionAccount } from "@/app/lib/verified-account";
 import { PASSWORD_AUTH_ENABLED } from "@/app/lib/auth-features";
 import { siteUrl } from "@/app/lib/site-url";
 
@@ -29,10 +28,9 @@ export const dynamic = "force-dynamic";
 interface Row { href: string; title: string; body: string }
 
 export default async function AccountIndexPage() {
-  const secret = process.env.SESSION_SECRET || "";
-  const cookieStore = await cookies();
-  const session = secret ? verifyCustomerSession(cookieStore.get(CUSTOMER_COOKIE_NAME)?.value, secret) : null;
-  if (!session) redirect("/login?next=%2Faccount");
+  const account = await sessionAccount();
+  if (account.state === "signed_out") redirect("/login?next=%2Faccount");
+  // An address the provider did not verify is not shown as this account's e-mail.
 
   const rows: Row[] = [
     { href: "/account/notifications", title: "Notification settings", body: "Choose whether GateTest e-mails you about new releases." },
@@ -49,8 +47,8 @@ export default async function AccountIndexPage() {
         <div className="mb-8">
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground">Account settings</h1>
           <p className="text-sm text-muted">
-            Signed in as <span className="font-mono font-medium">{session.u}</span>
-            {session.e ? <> · {session.e}</> : null}
+            Signed in as <span className="font-mono font-medium">{account.login ?? "your account"}</span>
+            {account.state === "verified" ? <> · {account.email}</> : <> · e-mail not verified</>}
           </p>
         </div>
         <ul className="grid sm:grid-cols-2 gap-4">
