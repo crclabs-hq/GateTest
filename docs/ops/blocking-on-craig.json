@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-19",
+  "updated": "2026-11-20",
   "items": [
     {
       "id": "stripe-live-delayed-payment-events",
@@ -1547,6 +1547,36 @@
       "step": "Mint a granular npm token: publish-only, scoped to the @gatetest packages, 90-day expiry. Enter it as NPM_TOKEN at the Merjax repo settings for ccantynz/gatetest (keyboard to the panel). Then dispatch \"Publish to npm\" on refs/tags/v1.64.0, or tell the lead to.",
       "where": "npmjs.com access tokens, then the Merjax repo secrets panel",
       "priority": 1,
+      "done": false
+    },
+    {
+      "id": "pr-9279-protected-path-2026-11-20",
+      "title": "PR 9279 is green and waits for you because it touches integrations/ (a CLAUDE.md protected path)",
+      "since": "2026-11-20",
+      "unblocks": "Merging PR 9279 under the contract. Reported by lead session gatetest-4d: the PR is green; its diff touches integrations/, and the PROTECTED PLATFORMS rule says to get your authorization before touching that directory. Not merged on main as read 2026-11-20T00:11Z; the PR's contents were not re-read by the docs builder.",
+      "step": "Read PR 9279 on Merjax and say go or no-go on the integrations/ change.",
+      "where": "Merjax ccantynz/gatetest PR 9279",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "bigger-box-headroom-2026-11-20",
+      "title": "Hosted scans on the 2-CPU box: whether to add CPU headroom (Boss Rule, it costs money)",
+      "since": "2026-11-20",
+      "unblocks": "Headroom for hosted scans. Reported by lead session gatetest-4d: it is headroom only now that #9331 (crossFileTaint stops on its module budget) is the cure for the 234 s budget cuts, so it is not urgent. Not measured by the docs builder.",
+      "step": "Decide whether to size up the scan box or to wait and re-measure the budget-cut rate after #9331 and #9342 are live.",
+      "where": "the GateTest scan box; the Vultr account",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "nyilo-notice-9308-undelivered-2026-11-20",
+      "title": "A note for the Nyilo session: the PR 9308 notice could not be delivered (session unreachable)",
+      "since": "2026-11-20",
+      "unblocks": "The Nyilo session learning that its report (KI 167, authBypass on project-local gates) was fixed by PR 9308 (merge 48cda1a23). Reported by lead session gatetest-4d: the session was unreachable. If you reach it, tell it; it needs nothing else from you.",
+      "step": "Pass the word to the Nyilo session when you next talk to it.",
+      "where": "the Nyilo session (ccantynz/nyilo.com)",
+      "priority": 3,
       "done": false
     }
   ]
