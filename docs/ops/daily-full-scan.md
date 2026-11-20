@@ -20,7 +20,13 @@ same day. GateTest goes first; the other platforms copy it.
   checked straight away with `gatetest verify-report`. The workflow needs **no
   secrets**: the signing key is made fresh per run, so the signature proves the
   file on disk is intact and came from this run, not who made it.
-- **Artifact:** `.daily-full-scan/` (the stdout report, the signed report, the HTML
+- **Output directory:** a sibling of the checkout (`.daily-full-scan-<checkout name>`),
+  never inside it: the scan reads every file in the tree, and a `report.json` inside it
+  is read half-written and reported as a syntax error (found by the end-to-end test).
+  A final step copies it to `.daily-full-scan/` once the scan has finished.
+- **Signed report:** `reports/gatetest-report-latest.json`. That file is what
+  `verify-report` checks. The stdout `report.json` has no provenance block and can never verify.
+- **Artifact:** `.daily-full-scan/` (the signed report, the stdout report, the HTML
   report, the SBOM, scan stderr, the verify output, the sha) uploaded as
   `daily-full-scan` by the Gluecron built-in `actions/upload-artifact`. That
   built-in takes `name` and `path` only, so the 14-day retention is the
@@ -49,6 +55,29 @@ fitting, shard it by module group the way `precision.yml` shards; never raise th
 cap. On that run the three blocking findings are real: `cveFeed` reports
 advisories on `linkify-it` and `markdown-it` in our own lockfiles, so the first
 dispatched run is expected to be RED for that reason.
+
+## Files and modules not read
+
+- **Engine-skipped and deferred modules are printed by name and do not turn the run
+  red.** The engine skips a module when it does not apply to the repository or needs
+  something the runner lacks (6 skipped and `mutation` deferred on the measured run).
+  They are named in the verdict as "not checked", never counted as passed. Making them
+  red would make every run red for a reason no commit can fix; the doctrine is to say
+  what was not checked, not to fail on it. A module that crashes is red.
+- **The 95% floor** is below the measured 99.3% (4937 read of 4974 tracked) so ordinary
+  churn never trips it, and far above what a truncated read looks like (a hosted
+  4000-file cap on this tree reads about 80%). It is a floor on a gap that is already
+  explained below, not a target.
+- **`git ls-files` counts a submodule as one entry** (a gitlink), and a submodule's
+  files are not walked. This repository has none; a platform that does will see its
+  files total understate the tree.
+- **The gap, itemised (measured 2026-11-21 with the scan's own walker, `scanInventory`):**
+  the scan walks the working tree minus `WALK_EXCLUDE_SET` (`src/core/walk-excludes.js`),
+  so tracked files under an excluded directory are not read. At that commit 38 tracked
+  files were not walked: 36 under `.claude/` (agent definitions, skills and settings, so
+  agent artifacts are a known blind spot of this run) and 2 under `vendor/`
+  (`vendor/thin-action/`, vendored code). None is binary or over the size limit
+  (`notChecked` is empty). The walker also counted 2 files that are not tracked (in the measuring worktree: its `.git` pointer file and a local state file), which is why the banner gap is 37, not 38.
 
 ## What red means
 

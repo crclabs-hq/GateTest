@@ -14,6 +14,9 @@ name: Daily full-power scan
 #     module group the way precision.yml shards, never raise the cap.
 #   - Gluecron only fires a cron after a push touched the file once
 #     (docs/ops/off-github.md): keep this header line when editing.
+#   - The signed report is reports/gatetest-report-latest.json (the scan's
+#     stdout JSON has no provenance block): that file is verified, and the
+#     whole directory is uploaded.
 #   - Report signing is HMAC over the provenance block. This workflow needs
 #     NO secrets, so the key is made fresh per run (openssl) and used for the
 #     scan and the verify in one step. What that proves: the report on disk is
@@ -22,6 +25,8 @@ name: Daily full-power scan
 #   - `actions/upload-artifact` is the Gluecron built-in; it takes name and
 #     path only, so the 14-day retention is the platform's default and the
 #     verdict never depends on the upload (precision.yml, e2e.yml).
+#   - The scan's own output directory is a sibling of the checkout, never inside
+#     it: the scan reads every file in the tree, including a half-written report.
 #   - Workflow-level `env:` is dropped, so each step exports what it needs.
 #
 # THE SCAN IS UNCAPPED: no --diff, no --skip-module, no --confidence-threshold
@@ -48,7 +53,7 @@ jobs:
         run: |
           set -u
           export GATETEST_NO_TELEMETRY=1
-          D="$PWD/.daily-full-scan"
+          D="${PWD%/*}/.daily-full-scan-${PWD##*/}"
           rm -rf "$D"; mkdir -p "$D/reports"
           export GATETEST_REPORT_DIR="$D/reports"
           export GATETEST_REPORT_SIGNING_KEY="$(openssl rand -hex 24)"
@@ -60,16 +65,31 @@ jobs:
           echo "$rc" > "$D/scan-exit.txt"
           echo "scan exit $rc after $(( $(date +%s) - start )) s at $sha"
           if [ ! -s "$D/report.json" ]; then echo "RED: no report was written (exit $rc)"; tail -20 "$D/scan.err"; exit 1; fi
+          # The signed report is the file the scan wrote into GATETEST_REPORT_DIR;
+          # report.json (stdout) carries no provenance block and cannot verify.
+          SIGNED="$D/reports/gatetest-report-latest.json"
+          if [ ! -s "$SIGNED" ]; then echo "RED: the signed report $SIGNED is missing"; exit 1; fi
           vrc=0
-          timeout 120 node bin/gatetest.js verify-report "$D/report.json" > "$D/verify.txt" 2>&1 || vrc=$?
+          timeout 120 node bin/gatetest.js verify-report "$SIGNED" > "$D/verify.txt" 2>&1 || vrc=$?
           cat "$D/verify.txt"
           echo "$vrc" > "$D/verify-exit.txt"
           git ls-files | wc -l | tr -d ' ' > "$D/files-total.txt"
 
       - name: Verdict
         run: |
-          D="$PWD/.daily-full-scan"
+          D="${PWD%/*}/.daily-full-scan-${PWD##*/}"
           timeout 120 node scripts/ops/daily-full-scan-verdict.js "$D"
+
+      # The scan walks the whole checkout, so its own output must live OUTSIDE
+      # it (found by the end-to-end test: a report.json inside the tree is read
+      # half-written and reported as a syntax error). This copy runs after the
+      # scan has finished.
+      - name: Collect evidence
+        if: always()
+        run: |
+          D="${PWD%/*}/.daily-full-scan-${PWD##*/}"
+          rm -rf .daily-full-scan
+          if [ -d "$D" ]; then timeout 60 cp -R "$D" .daily-full-scan; else echo "no evidence directory at $D"; fi
 
       - name: Upload report
         if: always()

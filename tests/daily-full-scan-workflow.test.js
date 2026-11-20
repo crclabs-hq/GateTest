@@ -69,6 +69,14 @@ describe('daily full-power scan workflow', () => {
     assert.equal(up.with.name, 'daily-full-scan');
   });
 
+  it('verifies the SIGNED report, never the stdout JSON (which has no provenance block)', () => {
+    const line = s.runs.map((x) => x.run).join('\n').split('\n').find((l) => /verify-report/.test(l) && !/^\s*#/.test(l));
+    assert.ok(line, 'no verify-report command line');
+    assert.match(line, /verify-report "\$SIGNED"/);
+    assert.doesNotMatch(line, /report\.json/);
+    assert.ok(s.runs.some((x) => /SIGNED="\$D\/reports\/gatetest-report-latest\.json"/.test(x.run)), 'SIGNED is not the report written under GATETEST_REPORT_DIR');
+  });
+
   it('never soft-fails the scan or the verdict', () => {
     for (const step of s.steps) {
       if (/upload-artifact/.test(step.uses || '')) continue;
@@ -127,6 +135,73 @@ describe('daily full-power scan verdict', () => {
       assert.ok(judge(f).red.some((r) => expect.test(r)), `${what} was not reported RED`);
     });
   }
+});
+
+describe('daily full-power scan, end to end on a fixture repo', () => {
+  const { execFileSync, spawnSync } = require('node:child_process');
+  const os = require('node:os');
+  const s = shape(WF);
+  const scanStep = s.scan.run;
+  const verdictStep = s.runs.find((x) => /daily-full-scan-verdict/.test(x.run)).run;
+  const KEY = 'k'.repeat(24);
+  const verifyLine = scanStep.split('\n').find((l) => /verify-report/.test(l) && !/^\s*#/.test(l));
+
+  // The workflow's own commands, with only the paths and the suite swapped:
+  // `--suite full` becomes `--suite quick` so a one-file repo scans in about a second.
+  const localise = (text) => text
+    .replace(/node bin\/gatetest\.js/g, `node ${path.join(ROOT, 'bin', 'gatetest.js')}`)
+    .replace(/node scripts\/ops\//g, `node ${path.join(ROOT, 'scripts', 'ops')}/`)
+    .replace(/--suite full/g, '--suite quick')
+    .replace(/\$\(openssl rand -hex 24\)/g, KEY);
+
+  function fixture() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'daily-scan-'));
+    const run = (...a) => execFileSync('git', a, { cwd: dir, stdio: 'pipe' });
+    run('init', '-q');
+    run('config', 'user.email', 't@example.invalid');
+    run('config', 'user.name', 't');
+    fs.writeFileSync(path.join(dir, 'ok.js'), "'use strict';\nmodule.exports = 1;\n");
+    run('add', '-A');
+    run('commit', '-q', '-m', 'fixture');
+    return dir;
+  }
+  const sh = (cwd, script) => spawnSync('bash', ['-c', script], { cwd, encoding: 'utf8', env: { ...process.env, GATETEST_NO_TELEMETRY: '1' }, timeout: 120000 });
+  const outDir = (dir) => path.join(path.dirname(dir), `.daily-full-scan-${path.basename(dir)}`);
+  const files = (d) => fs.readdirSync(d);
+
+  it('control: scan, verify and verdict on a clean fixture give verify 0 and VERDICT GREEN', () => {
+    const dir = fixture();
+    try {
+      const scan = sh(dir, localise(scanStep));
+      const D = outDir(dir);
+      assert.equal(fs.readFileSync(path.join(D, 'verify-exit.txt'), 'utf8').trim(), '0', `${scan.stdout}\n${scan.stderr}`);
+      assert.match(fs.readFileSync(path.join(D, 'verify.txt'), 'utf8'), /VERIFIED/);
+      const v = sh(dir, localise(verdictStep));
+      assert.equal(v.status, 0, v.stdout + v.stderr);
+      assert.match(v.stdout, /VERDICT: GREEN/);
+      assert.ok(files(path.join(D, 'reports')).includes('gatetest-report-latest.json'));
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(outDir(dir), { recursive: true, force: true }); }
+  });
+
+  it('tamper: a one-byte edit of the signed report fails verify (exit 1) and the verdict is RED', () => {
+    const dir = fixture();
+    try {
+      sh(dir, localise(scanStep));
+      const D = outDir(dir);
+      const signed = path.join(D, 'reports', 'gatetest-report-latest.json');
+      const text = fs.readFileSync(signed, 'utf8');
+      // One byte of the signed provenance: the recorded gate status.
+      assert.match(text, /"gateStatus":\s*"PASSED"/);
+      fs.writeFileSync(signed, text.replace(/("gateStatus":\s*"PASSE)D"/, '$1E"'));
+      // Same key the scan signed with (the test pins it), the workflow's own verify line.
+      sh(dir, localise(`D="\${PWD%/*}/.daily-full-scan-\${PWD##*/}"; SIGNED="$D/reports/gatetest-report-latest.json"; export GATETEST_REPORT_SIGNING_KEY=${KEY}; vrc=0; ${verifyLine}; echo "$vrc" > "$D/verify-exit.txt"; cat "$D/verify.txt"`));
+      assert.equal(fs.readFileSync(path.join(D, 'verify-exit.txt'), 'utf8').trim(), '1');
+      const v = sh(dir, localise(verdictStep));
+      assert.equal(v.status, 1);
+      assert.match(v.stdout, /RED: verify-report failed/);
+      assert.match(v.stdout, /VERDICT: RED/);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(outDir(dir), { recursive: true, force: true }); }
+  });
 });
 
 module.exports = { shape };
