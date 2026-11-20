@@ -126,6 +126,7 @@ function _parseEntries(entries) {
     const trimmed = text.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
     const parsed = _parseLine(trimmed);
+    if (parsed.rule) parsed.rule.source = { file, line, text: _clip(trimmed) };
     if (parsed.rule && _overCap(parsed.rule)) {
       warnings.push({ file, line, text: _clip(trimmed), reason: `pattern is longer than ${MAX_PATTERN.toLocaleString('en-US')} characters and was not applied` });
     } else if (parsed.rule) rules.push(parsed.rule);
@@ -149,6 +150,8 @@ function parse(text, opts) {
 }
 
 function _buildMatcher({ rules, warnings }) {
+  const hits = new Set();
+
   function ruleKeyMatches(rule, finding) {
     // A finding's rule identity is its ruleKey (may be "module:rule") or name.
     const key = String(finding.ruleKey || finding.name || '').toLowerCase();
@@ -183,9 +186,12 @@ function _buildMatcher({ rules, warnings }) {
     if (!finding) return null;
     const mod = _normToken(finding.module);
     const file = _normPath(finding.file || finding.filePath);
+    let kind = null;
+    // Every rule is tried (not first-hit) so `hits` can say which lines did
+    // something this run; the answer is still the first matching kind.
     for (const r of rules) {
       if (r.kind === 'path') {
-        if (file && r.fileRe.test(file)) return 'path';
+        if (file && r.fileRe.test(file)) { hits.add(r); kind = kind || 'path'; }
         continue;
       }
       // moduleRule
@@ -193,14 +199,54 @@ function _buildMatcher({ rules, warnings }) {
       if (r.segmented && !segmentedRuleMatches(r.segmented, mod, finding.ruleKey || finding.name)) continue;
       if (!r.segmented && !ruleKeyMatches(r.rule, finding)) continue;
       if (r.fileRe && !(file && r.fileRe.test(file))) continue;
-      return 'moduleRule';
+      hits.add(r);
+      kind = kind || 'moduleRule';
     }
-    return null;
+    return kind;
   }
 
   const matches = (finding) => matchKind(finding) !== null;
 
-  return { matches, matchKind, rules, warnings, isEmpty: rules.length === 0 };
+  /**
+   * What the lines did in THIS run, in three states (Doctrine #1/#6):
+   *   applied    matched at least one finding;
+   *   dead       could have matched and did not: its module ran AND its path
+   *              glob matches a file that was actually read (listed in
+   *              `warnings`);
+   *   not judged could not have matched this run: its module did not run, no
+   *              read file is under its glob, the read-file set is unknown, or
+   *              it names a rule with no module (no inventory says which
+   *              module emits it). Listed in `notJudged`, never called dead.
+   * `knownModules` (normalised tokens) lets a misspelt module be named as
+   * such; `ranModules` the modules that ran; `filesRead` a Map of module
+   * (normalised) to the Set of repo-relative paths that module read, or null
+   * when unknown.
+   */
+  function usage(knownModules, ranModules, filesRead) {
+    const extra = [];
+    const notJudged = [];
+    // A module-scoped line is judged on what THAT module read; a module-less path line on the union.
+    const anyRead = (re, mod) => {
+      if (!(filesRead instanceof Map)) return false;
+      const sets = mod ? [filesRead.get(mod)] : [...filesRead.values()];
+      return sets.some((set) => set instanceof Set && [...set].some((f) => re.test(f)));
+    };
+    for (const r of rules) {
+      if (!r.source) continue;
+      if (hits.has(r)) continue;
+      const unknown = r.module && knownModules && !knownModules.has(r.module);
+      if (unknown) { extra.push({ ...r.source, reason: `unknown module "${r.module}" — it suppresses nothing` }); continue; }
+      let why = null;
+      if (r.kind !== 'path' && !r.module) why = 'no module is named, so it cannot be told whether a module that emits the rule ran';
+      else if (r.module && (!ranModules || !ranModules.has(r.module))) why = `module "${r.module}" did not run`;
+      else if (r.fileRe && !anyRead(r.fileRe, r.module)) why = filesRead instanceof Map ? (r.module ? `module "${r.module}" read no file under its path in this run` : 'no file under its path was read in this run') : 'the files read in this run are not known';
+      if (why) notJudged.push({ ...r.source, reason: `not judged: ${why}` });
+      else extra.push({ ...r.source, reason: 'matched no finding in this run' });
+    }
+    return { lines: rules.length + warnings.length, applied: hits.size, warnings: [...warnings, ...extra], notJudged };
+  }
+
+  return { matches, matchKind, usage, rules, warnings, isEmpty: rules.length === 0 };
 }
 
 /**
@@ -284,6 +330,11 @@ function suggestLine(finding) {
   return null;
 }
 
+/** The sentence for a line the run could not judge: said apart from a dead line. */
+function formatNotJudged(w) {
+  return `${w.file} line ${w.line} ${w.reason} — it may still be live: ${w.text}`;
+}
+
 /**
  * The one sentence every reporter prints for a line that did nothing.
  * @param {{file:string,line:number,text:string,reason:string}} w
@@ -296,4 +347,4 @@ function formatWarning(w) {
 // lives in foreign-markers.js and is re-exported here, the ignore line's home.
 const foreign = require('./foreign-markers');
 
-module.exports = { parse, load, suggestLine, formatWarning, IGNORE_FILENAME, foreign };
+module.exports = { parse, load, suggestLine, normToken: _normToken, formatWarning, formatNotJudged, IGNORE_FILENAME, foreign };

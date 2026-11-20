@@ -625,12 +625,18 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         deferred: Array.isArray(summary.deferred) ? summary.deferred : [],
         // The budget cut as data (runner.js summary.budget: seconds, intended,
         // ran, deferredCount) — what gate-verdict.js builds the "partial, not
-        // a pass" sentence from. Null when no budget was set.
+        // a pass" sentence from. Always present on a real engine run: with no
+        // time budget `seconds` is null and deferredCount 0 (a complete run
+        // says so). A cut is `deferredCount > 0`, never mere presence.
         budget: summary.budget || null,
         // GT-F.93: whether the scan believed the repository's committed
         // softening and how much it applied or ignored, so the public comment
         // can show the exact count.
         trust: summary.trust || null,
+        // Ignore lines that did nothing (parse failure, unknown module, matched
+        // no finding): the PR comment says so instead of leaving a dead line looking live.
+        ignoreWarnings: Array.isArray(summary.ignoreWarnings) ? summary.ignoreWarnings : [],
+        ignoreNotJudged: Array.isArray(summary.ignoreNotJudged) ? summary.ignoreNotJudged : [],
         // A module-scoped run records what it was asked for and what ran, so a
         // named module that did not run reads "not checked", never a pass.
         ...(requested ? scopedModulesMeta(requested, summary.results, summary.deferred) : {}),

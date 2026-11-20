@@ -48,7 +48,6 @@ const DESIGN = hue.parseDesignTokens(read(ROOT, 'DESIGN.md'));
 // ONLY EVER LOWER THESE. A file reaching zero leaves the list; the list
 // reaching empty is first-wave PR #12's exit criterion.
 const RATCHET = Object.freeze({
-  'integrations/tallrig/page.tsx': 3,
   'tabs/KeysTab.tsx': 4,
   'tabs/NuclearFixSnippets.tsx': 3,
   'tabs/PlatformSiblings.tsx': 10,
@@ -541,7 +540,8 @@ describe('token contract (website/app/admin/tokens.css)', () => {
     assert.match(body(tokensCss, '.gt-admin-btn'), /background:\s*var\(--gt-admin-secondary-fill\)/, 'glass secondary');
     // Passed marks are the blue mark, not the accent alias (DESIGN.md: blue means passed).
     assert.match(secrets('_ui/primitives.css'), /\.gt-mk\[data-mark="pass"\] \{ color: var\(--gt-admin-blue-mark\); \}/);
-    assert.match(secrets('secrets/secrets.css'), /\.gs-mark\.dot\.accent \{ background: var\(--gt-admin-blue-mark\); \}/);
+    // The secrets panel's own passed mark is the glossy orb (DESIGN.md section 4), never a flat blue.
+    assert.match(body(secrets('secrets/secrets.css'), '.gs-mark.dot.accent'), /background:\s*var\(--gt-admin-orb\);\s*box-shadow:\s*var\(--gt-admin-orb-glow\)/);
     assert.match(body(tokensCss, '.gt-admin-btn'), /border-radius:\s*var\(--gt-admin-radius-pill\)/);
   });
 });

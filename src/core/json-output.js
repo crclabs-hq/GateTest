@@ -294,6 +294,9 @@ function buildJsonOutput(summary, ctx) {
     // Ignore lines that parsed to no valid pattern and suppress nothing
     // (`{file, line, text, reason}`). Always an array (Doctrine #1).
     ignoreWarnings: Array.isArray(summary.ignoreWarnings) ? summary.ignoreWarnings : [],
+    // The ignore file as one object: lines, how many applied, every line that did nothing.
+    ignoreNotJudged: Array.isArray(summary.ignoreNotJudged) ? summary.ignoreNotJudged : [],
+    ignoreFile: summary.ignoreFile || null,
     // GT-F.93: whether committed softening was believed, and how much was
     // applied or not applied. Same record as the on-disk report's `summary.trust`.
     trust: summary.trust || null,

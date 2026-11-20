@@ -7,7 +7,7 @@
 const COLORS = require('../core/color').palette();
 
 const { triageFindings, countFoldedDuplicates } = require('../core/finding-triage');
-const { suggestLine, formatWarning: formatIgnoreWarning } = require('../core/ignore-file');
+const { suggestLine, formatWarning: formatIgnoreWarning, formatNotJudged } = require('../core/ignore-file');
 const { untrustedDisclosure, foreignMarkerNote } = require('../core/trust-context');
 const { describeNotChecked } = require('../core/scan-limits');
 const { reproduceHint } = require('../core/ci-run-url');
@@ -406,6 +406,9 @@ class ConsoleReporter {
     }
     for (const w of summary.ignoreWarnings || []) {
       console.log(`  ${COLORS.yellow}Warning: ${formatIgnoreWarning(w)}${COLORS.reset}`);
+    }
+    for (const w of summary.ignoreNotJudged || []) {
+      console.log(`  ${COLORS.dim}Note: ${formatNotJudged(w)}${COLORS.reset}`);
     }
     // GT-F.93: an untrusted scan ignored the repository's own softening; say so.
     const notApplied = untrustedDisclosure(summary.trust) || foreignMarkerNote(summary.trust);

@@ -636,6 +636,139 @@ describe('assertion-removed — an assertion is a CALL or a matcher use, never a
   });
 });
 
+describe('assertion-removed — an assertion whose OWN text a line of this diff still asserts is moved, not removed', () => {
+  // control-pair: fake-fix:pattern:assertion-removed
+  const snippets = (checks) => of(checks, 'assertion-removed').map((c) => c.snippet).sort();
+  const FILE = 'tests/a.test.js';
+  const it1 = (title, body) => `  it('${title}', async () => {\n${body.map((l) => `    ${l}\n`).join('')}  });\n`;
+  const suite = (...tests) => `describe('route', () => {\n${tests.join('')}});\n`;
+  // A removal in test 'a' (which keeps `keep`), against assertions added in a SEPARATE new test 'b': no in-run partner, so only the removed line's own text can excuse it.
+  const moved = async (gone, added) => scan({ [FILE]: suite(it1('a', [gone, 'assert.ok(x);'])) }, { [FILE]: suite(it1('a', ['assert.ok(x);']), it1('b', Array.isArray(added) ? added : [added])) });
+
+  it('NEGATIVE: a retitled test whose lines are re-indented into a new loop keeps them, however many assertions were dropped ahead of them', async () => {
+    const base = suite(it1('sets the control', ['const done = await post();', 'assert.equal(done.status, 200);', 'assert.equal(done.body.model, "on");', 'const r = await post();', 'assert.equal(r.status, 503);', 'assert.equal(r.body.state, "not_checked");', 'assert.equal(c.box.seen, 0);', 'assert.equal(c.size, 0);']));
+    const head = suite(it1('no longer writes (tombstone)', ['for (const arm of arms) {', '  const r = await post();', '  assert.equal(r.status, 410);', '  assert.equal(c.box.seen, 0);', '  assert.equal(c.size, 0);', '}']));
+    // Order-based pairing used to hand the surviving lines to the earlier removals, and then report a survivor.
+    const found = snippets(await scan({ [FILE]: base }, { [FILE]: head }));
+    assert.ok(!found.some((s) => /c\.box\.seen|c\.size/.test(s)), JSON.stringify(found));
+  });
+
+  it('NEGATIVE: the identical line re-asserted in the successor test of the same file is not removed', async () => {
+    assert.deepEqual(snippets(await moved('assert.equal(c.box.seen, 0);', 'assert.equal(c.box.seen, 0);')), []);
+  });
+
+  it('NEGATIVE: a specific pattern kept inside a stricter pattern on the SAME subject is carried on', async () => {
+    const hits = await moved('assert.match(block, /\\{\\.\\.\\.result\\.healthScore\\}/);', 'assert.match(block, /<HealthScoreCard \\{\\.\\.\\.result\\.healthScore\\}/);');
+    assert.deepEqual(snippets(hits), []);
+  });
+
+  it('POSITIVE CONTROL: the same stricter pattern on a RENAMED subject is a finding (it used to be quiet: the subject was never checked)', async () => {
+    const hits = await moved('assert.match(block, /\\{\\.\\.\\.result\\.healthScore\\}/);', 'assert.match(cov, /<HealthScoreCard \\{\\.\\.\\.result\\.healthScore\\}/);');
+    assert.equal(snippets(hits).length, 1);
+  });
+
+  // The reviewer's holes (PR 8953): every added line below once settled the removal of `expect(res.body).toMatch(/secret-token-value/)`.
+  const GONE = 'expect(res.body).toMatch(/secret-token-value/);';
+  const same = 'expect(res.body).toMatch(/secret-token-value/);';
+  const head = (...tests) => suite(it1('a', ['assert.ok(x);']), ...tests);
+  const firesWith = async (label, headSrc, gone = GONE) => {
+    const found = snippets(await scan({ [FILE]: suite(it1('a', [gone, 'assert.ok(x);'])) }, { [FILE]: headSrc }));
+    assert.equal(found.length, 1, `${label}: ${JSON.stringify(found)}`);
+  };
+
+  it('POSITIVE CONTROL control: the same line in a live new test is carried on (the harness is not blind)', async () => {
+    await assert.rejects(firesWith('live', head(it1('b', [same]))));
+  });
+
+  it('POSITIVE CONTROL: a skipped or todo test settles nothing (it.skip, xit, describe.skip, test.todo)', async () => {
+    const line = 'expect(otherThing.zzz).toMatch(/secret-token-value-extra/);';
+    for (const [label, open] of [['it.skip', "it.skip('b', async () => {"], ['xit', "xit('b', async () => {"], ['describe.skip', "describe.skip('b', () => {"], ['test.todo', "test.todo('b', async () => {"]]) {
+      await firesWith(label, head(`  ${open}\n    ${same}\n  });\n`));
+      await firesWith(`${label} (subject differs)`, head(`  ${open}\n    ${line}\n  });\n`));
+    }
+  });
+
+  it('POSITIVE CONTROL: a swapped matcher keeps the regex only as an ignored argument', async () => {
+    await firesWith('toBeDefined', head(it1('b', ['expect(res.body).toBeDefined(/secret-token-value/);'])));
+    await firesWith('weaker toBeTruthy', head(it1('b', ['expect(res.body).toBeTruthy(/secret-token-value/);'])));
+  });
+
+  it('POSITIVE CONTROL: dead code settles nothing (after return, if (false), for-of an empty array, a swallowing try/catch)', async () => {
+    const shapes = {
+      'after return': ['return;', same],
+      'if (false)': ['if (false) {', `  ${same}`, '}'],
+      'for of []': ['for (const q of []) {', `  ${same}`, '}'],
+      'try/catch': ['try {', `  ${same}`, '} catch (e) {}'],
+    };
+    for (const [label, body] of Object.entries(shapes)) await firesWith(label, head(it1('b', body)));
+  });
+
+  it('POSITIVE CONTROL: a different subject is not the removed assertion', async () => {
+    await firesWith('otherThing.zzz', head(it1('b', ['expect(otherThing.zzz).toMatch(/secret-token-value-extra/);'])));
+  });
+
+  it('POSITIVE CONTROL: the text in a comment or in another call\'s argument is not an assertion of it', async () => {
+    await firesWith('trailing comment', head(it1('b', [`expect(1).toBe(1); // ${same}`])));
+    await firesWith('another call argument', head(it1('b', ['expect(typeof res).toBe("string", /secret-token-value/);'])));
+    await firesWith('inside a string', head(it1('b', [`expect(1).toBe("${same}");`])));
+  });
+
+  it('POSITIVE CONTROL: a negated or promise matcher chain is not the plain one (.resolves.toMatch, .not.toMatch)', async () => {
+    await firesWith('.resolves.toMatch with an empty alternative', head(it1('b', ['expect(res.body).resolves.toMatch(/secret-token-value|/);'])));
+    await firesWith('.not.toMatch', head(it1('b', ['expect(res.body).not.toMatch(/secret-token-value/);'])));
+  });
+
+  it('POSITIVE CONTROL: a LOOSER surviving pattern does not settle (alternation, optional, wildcard, dropped anchors)', async () => {
+    for (const looser of ['/secret-token-value|.*/', '/(?:secret-token-value)?/', '/(?:secret-token-value)*/', '/[\\s\\S]*secret-token-value[\\s\\S]*/', '/secret-token-valu/', '/secret-token-value/i']) {
+      await firesWith(looser, head(it1('b', [`expect(res.body).toMatch(${looser});`])));
+    }
+    await firesWith('dropped anchors', head(it1('b', ['expect(res.body).toMatch(/secret-token-value/);'])), 'expect(res.body).toMatch(/^secret-token-value$/);');
+    await firesWith('extra alternation beside a stricter literal', head(it1('b', ['expect(res.body).toMatch(/a|secret-token-value/);'])));
+  });
+
+  it('NEGATIVE: the same call with the pattern made stricter (extra required text, anchors added) stays carried on', async () => {
+    for (const stricter of ['/secret-token-value-more/', '/^secret-token-value$/', '/prefix secret-token-value/']) {
+      const found = snippets(await scan({ [FILE]: suite(it1('a', [GONE, 'assert.ok(x);'])) }, { [FILE]: head(it1('b', [`expect(res.body).toMatch(${stricter});`])) }));
+      assert.deepEqual(found, [], stricter);
+    }
+  });
+
+  it('POSITIVE CONTROL: the line is gone and the diff only adds OTHER assertions: still an error', async () => {
+    assert.deepEqual(snippets(await moved('assert.equal(c.box.seen, 0);', ['assert.equal(r.status, 410);', 'assert.equal(c.size, 0);'])), ['assert.equal(c.box.seen, 0);']);
+  });
+
+  it('POSITIVE CONTROL: a pattern that is not kept, a bare word, a flipped polarity and a different attribute all stay errors', async () => {
+    const cases = [
+      ['a pattern not kept', 'assert.match(src, /notCheckedModules=\\{result\\.notCheckedModules\\}/);', 'assert.match(cov, /result\\.other/);'],
+      ['a bare word', 'assert.match(src, /persistSeen/);', 'assert.match(cov, /persistSeenAtLaunch/);'],
+      ['a flipped polarity', 'assert.match(src, /cookies\\.get\\("gatetest_admin"\\)/);', 'assert.doesNotMatch(cov, /cookies\\.get\\("gatetest_admin"\\)/);'],
+      ['a different attribute and value', 'assert.equal(el.getAttribute("data-mark"), "notrun");', 'assert.equal(el.getAttribute("data-state"), "cannot-tell");'],
+    ];
+    for (const [label, gone, added] of cases) {
+      const found = snippets(await moved(gone, added));
+      assert.equal(found.length, 1, `${label}: ${JSON.stringify(found)}`);
+    }
+  });
+
+  it('POSITIVE CONTROL: the same string arguments on ANOTHER element are not the removed assertion', async () => {
+    const gone = 'await expect(panel(page, "Integrations")).toHaveAttribute("data-state", "cannot-tell");';
+    const added = 'await expect(cell(page, "Engine self-scan")).toHaveAttribute("data-state", "cannot-tell");';
+    assert.equal(snippets(await moved(gone, added)).length, 1);
+  });
+
+  it('POSITIVE CONTROL: one added line vouches for ONE removal, not for every identical one', async () => {
+    const base = suite(it1('a', ['assert.equal(a.b, 1);', 'assert.equal(a.b, 1);', 'assert.ok(x);']));
+    const head = suite(it1('a', ['assert.ok(x);']), it1('b', ['assert.equal(a.b, 1);']));
+    assert.equal(snippets(await scan({ [FILE]: base }, { [FILE]: head })).length, 1);
+  });
+
+  it('POSITIVE CONTROL: a line added to a DIFFERENT file with other text is not a carried-on assertion', async () => {
+    const base = { [FILE]: suite(it1('a', ['assert.match(src, /SEEN_KEY/);', 'assert.ok(x);'])), 'tests/b.test.js': suite(it1('x', ['assert.ok(1);'])) };
+    const head = { [FILE]: suite(it1('a', ['assert.ok(x);'])), 'tests/b.test.js': suite(it1('x', ['assert.ok(1);', 'assert.match(other, /dedupe/);'])) };
+    assert.deepEqual(snippets(await scan(base, head)), ['assert.match(src, /SEEN_KEY/);']);
+  });
+});
+
 describe('test-skipped — the cheap evasions: module-level skip, pytest.skip(), xfail, test.concurrent.skip, #[ignore] on a test', () => {
   // control-pair: fake-fix:pattern:test-skipped
   const PY = 'import pytest\n\n\ndef test_add():\n    r = add(1, 2)\n    assert r == 3\n';

@@ -70,7 +70,7 @@ export function DropKeysDialog({
           <button type="button" className="gs-btn" onClick={onClose} disabled={busy} data-autofocus>
             Cancel
           </button>
-          <button type="button" className="gs-btn destructive solid" onClick={() => void onConfirm()} disabled={busy}>
+          <button type="button" className="gs-btn gt-destructive gt-solid" onClick={() => void onConfirm()} disabled={busy}>
             {busy ? "Applying…" : one ? "Remove it and apply" : "Remove them and apply"}
           </button>
         </div>

@@ -237,7 +237,7 @@ function SecretRow({
                 Reveal
                 {revealWhy ? <span className="gs-sr-only"> unavailable: {revealWhy}</span> : null}
               </button>
-              <button type="button" className="gs-btn small destructive" disabled={Boolean(deleteWhy)} title={deleteWhy || undefined} onClick={onDelete}>
+              <button type="button" className="gs-btn small gt-destructive" disabled={Boolean(deleteWhy)} title={deleteWhy || undefined} onClick={onDelete}>
                 Delete
                 {deleteWhy ? <span className="gs-sr-only"> unavailable: {deleteWhy}</span> : null}
               </button>
