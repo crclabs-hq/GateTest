@@ -10,7 +10,7 @@ const { gitignoreCovers } = require('../core/gitignore-covers');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { WALK_EXCLUDES } = require('../core/walk-excludes');
+const { WALK_EXCLUDES, isSecretScanPath } = require('../core/walk-excludes');
 const { literalKindAt } = require('../core/source-strip');
 const { checkHistory } = require('../core/secret-history');
 
@@ -346,7 +346,7 @@ const OAUTH_FIELD_RE = /\b(?:grant_type|token_type|response_type)\s*[:=]/i;
 // src/core/secret-value-shape.js (shared with security.js's security:secret).
 const {
   FILENAME_VALUE_RE, CREDENTIAL_SHAPE_MIN_LENGTH, isCredentialShaped, assignmentNamesSomething,
-  connectionStringIsInert, isPlaceholderValue, resolveExpansions, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, envNamesReadIn,
+  connectionStringIsInert, isPlaceholderValue, resolveExpansions, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, isEnvNameTableEntry, envNamesReadIn, quoteInsideProseString, jsonKeyIsCredential,
 } = require('../core/secret-value-shape');
 
 /**
@@ -714,6 +714,23 @@ class SecretsModule extends BaseModule {
   }
 
   /**
+   * A connection string written as adjacent string literals joined by `+`
+   * (never through a variable: those pieces are unknown). The pattern stops at
+   * the first quote, so the match holds only the head; this joins the literal
+   * pieces and judges the whole URL by the same stand-in rules.
+   *
+   * @param {string} line - the raw source line
+   * @param {RegExpExecArray} m - the Database URL match
+   * @returns {boolean}
+   */
+  _spelledUrlIsPlaceholder(line, m) {
+    const joined = line.slice(m.index).replace(/(["'`])\s*\+\s*\1/g, '');
+    const url = joined.split(/['"`\s]/)[0];
+    if (url.length <= m[0].length || !url.includes('@')) return false;
+    return this._databaseUrlIsPlaceholder(url, false, line);
+  }
+
+  /**
    * True when the quoted value NAMES the thing it is assigned to instead of
    * holding a credential.
    *
@@ -809,6 +826,20 @@ class SecretsModule extends BaseModule {
       }
     }
     return delim === q[1];
+  }
+
+  /**
+   * True when the quote that opens an identifier-keyed match's value sits
+   * inside a longer sentence-length string of the other quote kind
+   * (src/core/secret-value-shape.js `quoteInsideProseString`).
+   *
+   * @param {string} scanLine
+   * @param {RegExpExecArray} m
+   * @returns {boolean}
+   */
+  _valueInsideProseString(scanLine, m) {
+    const q = m[0].match(/['"][^'"]*$/);
+    return Boolean(q) && quoteInsideProseString(scanLine, m.index + m[0].length - q[0].length);
   }
 
   /**
@@ -1354,6 +1385,9 @@ class SecretsModule extends BaseModule {
             // mirroring _inRegexLiteral just below.
             if (pattern.type === 'Database URL'
               && this._databaseUrlIsPlaceholder(m[0], this._isJsxDisplayText(line, line.indexOf(m[0]), ext), line)) continue;
+            // A URL spelled from adjacent string LITERALS (`"postgres://u:" + "pw-" + "x9" + "@h"`)
+            // is cut by the pattern at the first quote; judge the URL the pieces spell.
+            if (pattern.type === 'Database URL' && this._spelledUrlIsPlaceholder(line, m)) continue;
             // `DYNAMIC_TOKEN = 'DYNAMIC_TOKEN'`, `'jwtSecret' in options`.
             if (this._isSelfReferentialValue(scanLine, m)) continue;
             // Stripe `pk_live_…`, an Algolia DocSearch key in its block.
@@ -1366,7 +1400,14 @@ class SecretsModule extends BaseModule {
               // matches never reach here: an AKIA key in a comment is still
               // a key.
               if (this._isLabelValue(m[0], scanLine, m)) continue;
+              // A table mapping slots to the env-var names they live under.
+              if (isEnvNameTableEntry(lines, i)) continue;
               if (this._valueQuoteClosesString(scanLine, m)) continue;
+              // A `.json` data file only: the value's quote is shell or prose
+              // text inside a long JSON string (a ledger note naming a
+              // command). Agent files (settings, transcripts) never take it:
+              // a token pasted into an allow-rule is exactly what they hold.
+              if (ext === '.json' && !isSecretScanPath(relUnix) && !jsonKeyIsCredential(line) && this._valueInsideProseString(scanLine, m)) continue;
               if (this._isOAuthEnumValue(scanLine, m)) continue;
               if (DOCTEST_LINE_RE.test(line)) continue;
               if (masked && this._inDocContext(lines, masked, i, python)) continue;
@@ -1398,7 +1439,7 @@ class SecretsModule extends BaseModule {
     const projectRoot = config.projectRoot;
     const sourceExtensions = SOURCE_EXTENSIONS;
 
-    const files = this._collectFiles(projectRoot, sourceExtensions);
+    const files = this._collectFiles(projectRoot, sourceExtensions, [], { agentFiles: true });
     const securityOwns = this._linesSecurityReports(projectRoot, config);
     let totalSecrets = 0;
     // Key files this scan has already judged — reported as private key
