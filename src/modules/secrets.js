@@ -568,7 +568,7 @@ const SOURCE_EXTENSIONS = ['.js', '.ts', '.jsx', '.tsx', '.py', '.rb', '.go', '.
     // control, which is what turned a favourable comparison into a defect.
     //
     // The false positives docs invite (`your-api-key-here`, `sk_live_xxxx`,
-    // `<paste-key>`) are already handled by the placeholder allow-list this
+    // `<paste-key>`) are already handled by the stand-in allow-list this
     // module shares between both of its scan paths.
     '.md', '.mdx', '.txt', '.rst', '.adoc',
     ...KEY_FILE_EXTENSIONS];
@@ -1174,7 +1174,7 @@ class SecretsModule extends BaseModule {
 
   /**
    * The one per-file detector: every credential the pattern table, the
-   * placeholder and masking filters and the context rules find in `content`.
+   * stand-in and masking filters and the context rules find in `content`.
    * Called by `run` on the working tree and by the history pass (secrets:history)
    * on lines a past commit removed: one detector set, never two (Doctrine 4).
    *
@@ -1314,7 +1314,7 @@ class SecretsModule extends BaseModule {
           // value-based suppression below (placeholders included) for as
           // long as this module has shipped. Reset, exec, reset again.
           pattern.regex.lastIndex = 0;
-          // Skip known placeholder / sentinel values that are intentionally visible
+          // Skip known stand-in / sentinel values that are intentionally visible
           const m = pattern.regex.exec(scanLine);
           pattern.regex.lastIndex = 0;
           if (m) {
@@ -1323,7 +1323,7 @@ class SecretsModule extends BaseModule {
             // `your_api_key_here` / `your-github-token` shapes are covered,
             // not just the bare `your_key`.
             // `example` is bounded so it only suppresses a standalone
-            // placeholder word (`example_secret`, `"example"`). Left
+            // stand-in word (`example_secret`, `"example"`). Left
             // unbounded it swallows any high-entropy value that merely
             // contains the substring — including AWS's canonical
             // AKIAIOSFODNN7EXAMPLE — and a secrets module must fail
