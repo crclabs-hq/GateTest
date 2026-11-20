@@ -211,7 +211,7 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
   if (cov) {
     const lead = diffScope ? 'Diff-scoped · ' : '';
     const head = `${lead}${GATE_SHAPES.PARTIAL} Partial: ${cov.filesAnalysed !== null && cov.filesInRepo !== null ? `${cov.filesAnalysed} of ${cov.filesInRepo} files read` : 'part of the repository read'}${cov.changedRead ? `, ${cov.changedRead}` : ''}`;
-    const tail = `, rest not checked${suffix}`;
+    const tail = `${cov.changedRead ? ';' : ','} rest not checked${suffix}`;
     const room = 140 - head.length - tail.length - 4;
     const why = cov.reason && room > 12 ? ` (${cov.reason.replace(/\s+/g, ' ').slice(0, room)})` : '';
     return `${head}${why}${tail}`.slice(0, 140);
@@ -355,7 +355,7 @@ function notCheckedLines(scanResult, modules) {
     const covered = treeCoverageOf(scanResult);
     const why = covered.reason;
     const cause = why ? `the whole-repository archive was not used (${why.slice(0, 200)})` : 'the repository is over the per-scan file cap';
-    out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed — ${cause}, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read${covered.changedRead ? `; ${covered.changedRead}` : ''}.`);
+    out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed${covered.changedRead ? `, ${covered.changedRead}` : ''} — ${cause}, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read.`);
   }
   // Files no scan can read (binary, over the per-file limit): said whenever there are any (KI 182).
   const unreadFiles = unreadFilesOf(scanResult);

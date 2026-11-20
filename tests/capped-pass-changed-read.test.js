@@ -41,6 +41,18 @@ function surfaces(r) {
 }
 
 describe('capped pass names the changed-file read', () => {
+  it('wording: count first, then the clause, then the verdict scope', () => {
+    const s = surfaces(result({ ...CAP, changedAllRead: true }));
+    assert.match(s.merjax, /4000 of 8252 files read, including every text file this change touched — a verdict on those files; checks that a file, entry or route is missing were not made/);
+    assert.match(s.ghLine, /Partial: 4000 of 8252 files read, including every text file this change touched; rest not checked/);
+    assert.match(String(s.ghComment), /4000 of 8252 files analysed, including every text file this change touched — /);
+  });
+  it('GitHub status line fits 140 characters at a 5-digit/5-digit count', () => {
+    const big = { coverageTruncated: true, filesAnalysed: 10000, filesInRepo: 99999, changedAllRead: true, coverageReason: 'archive request answered 404 '.repeat(5) };
+    const line = buildDescription(result(big), 'pr');
+    assert.ok(line.length <= 140, `${line.length}: ${line}`);
+    assert.ok(line.includes('10000 of 99999 files read, including every text file this change touched'), line);
+  });
   it('capped + true: the clause is on every surface', () => {
     const s = surfaces(result({ ...CAP, changedAllRead: true }));
     assert.ok(s.reason.includes(CHANGED_READ_CLAUSE), s.reason);

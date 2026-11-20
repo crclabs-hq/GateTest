@@ -872,7 +872,7 @@ function telemetryGateStatus(scanResult) {
  * was capped. The engine then reported every "X is absent" check as NOT CHECKED
  * (src/core/tree-coverage.js), so this verdict is for the files read, not the repository.
  */
-const CHANGED_READ_CLAUSE = 'every text file this change touched was read';
+const CHANGED_READ_CLAUSE = 'including every text file this change touched';
 
 function treeCoverageOf(scanResult) {
   if (!scanResult || scanResult.coverageTruncated !== true) return null;
@@ -880,10 +880,10 @@ function treeCoverageOf(scanResult) {
   const changedRead = scanResult.changedAllRead === true ? CHANGED_READ_CLAUSE : null;
   const read = typeof scanResult.filesAnalysed === 'number' ? scanResult.filesAnalysed : null;
   const total = typeof scanResult.filesInRepo === 'number' ? scanResult.filesInRepo : null;
-  const counts = read !== null && total !== null ? `${read} of ${total} files read` : 'only part of the repository was read';
+  const counts = (read !== null && total !== null ? `${read} of ${total} files read` : 'only part of the repository was read') + (changedRead ? `, ${changedRead}` : '');
   const reason = typeof scanResult.coverageReason === 'string' && scanResult.coverageReason ? scanResult.coverageReason : null;
   const why = reason ? ` (the whole-repository archive was not used: ${reason.slice(0, 200)})` : '';
-  return { truncated: true, filesAnalysed: read, filesInRepo: total, reason, sentence: `${counts}${why} — a verdict on those files; checks that a file, entry or route is missing were not made${changedRead ? `, ${changedRead}` : ''}`, changedRead };
+  return { truncated: true, filesAnalysed: read, filesInRepo: total, reason, sentence: `${counts}${why} — a verdict on those files; checks that a file, entry or route is missing were not made`, changedRead };
 }
 
 /**
