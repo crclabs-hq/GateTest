@@ -872,14 +872,28 @@ function telemetryGateStatus(scanResult) {
  * was capped. The engine then reported every "X is absent" check as NOT CHECKED
  * (src/core/tree-coverage.js), so this verdict is for the files read, not the repository.
  */
+const CHANGED_READ_CLAUSE = 'including every text file this change touched';
+// A text file over the per-file limit on both sides has no digest, so it is in no changed set and
+// `changedAllRead` stays true: the full clause is only true when no listed file was left unread for size.
+const CHANGED_READ_CLAUSE_UNDER_LIMIT = 'including every changed text file under the per-file read limit';
+
+/** The one choice between the two clauses, from the reader's `unreadFiles` split (null when none). */
+function changedReadClauseFor(unreadFiles) {
+  const oversize = unreadFiles && Number.isInteger(unreadFiles.oversize) && unreadFiles.oversize > 0;
+  const unspecified = unreadFiles && Number.isInteger(unreadFiles.unspecified) && unreadFiles.unspecified > 0;
+  return oversize || unspecified ? CHANGED_READ_CLAUSE_UNDER_LIMIT : CHANGED_READ_CLAUSE;
+}
+
 function treeCoverageOf(scanResult) {
   if (!scanResult || scanResult.coverageTruncated !== true) return null;
+  // Only a proven `true` says it; false, null and undefined (no changed set) add nothing here.
+  const changedRead = scanResult.changedAllRead === true ? changedReadClauseFor(scanResult.unreadFiles) : null;
   const read = typeof scanResult.filesAnalysed === 'number' ? scanResult.filesAnalysed : null;
   const total = typeof scanResult.filesInRepo === 'number' ? scanResult.filesInRepo : null;
-  const counts = read !== null && total !== null ? `${read} of ${total} files read` : 'only part of the repository was read';
+  const counts = (read !== null && total !== null ? `${read} of ${total} files read` : 'only part of the repository was read') + (changedRead ? `, ${changedRead}` : '');
   const reason = typeof scanResult.coverageReason === 'string' && scanResult.coverageReason ? scanResult.coverageReason : null;
   const why = reason ? ` (the whole-repository archive was not used: ${reason.slice(0, 200)})` : '';
-  return { truncated: true, filesAnalysed: read, filesInRepo: total, reason, sentence: `${counts}${why} — a verdict on those files; checks that a file, entry or route is missing were not made` };
+  return { truncated: true, filesAnalysed: read, filesInRepo: total, reason, sentence: `${counts}${why} — a verdict on those files; checks that a file, entry or route is missing were not made`, changedRead };
 }
 
 /**
@@ -1155,4 +1169,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, unreadChangedSentence, unreadFilesOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, CHANGED_READ_CLAUSE, CHANGED_READ_CLAUSE_UNDER_LIMIT, changedReadClauseFor, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, unreadChangedSentence, unreadFilesOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
