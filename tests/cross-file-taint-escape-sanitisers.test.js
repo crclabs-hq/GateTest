@@ -65,6 +65,22 @@ describe('crossFileTaint escapers by body: quiet', () => {
     const out = await sinks({ 'src/lib/escape.js': src, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), '  el.innerHTML = `<b title="${escapeHtml(id)}">`;') });
     assert.deepStrictEqual(out, []);
   });
+  it('a multi-line replace chain (return s on its own line)', async () => {
+    const src = "export function escapeHtml(s) {\n  return s\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;')\n    .replace(/\"/g, '&quot;');\n}\n";
+    assert.deepStrictEqual(await sinks({ 'src/lib/escape.js': src, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), '  el.innerHTML = `<p title="${escapeHtml(id)}">`;') }), []);
+  });
+  it('a callback that looks up an inline object', async () => {
+    const src = "export const escapeHtml = (s) => s.replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\n";
+    assert.deepStrictEqual(await sinks({ 'src/lib/escape.js': src, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), '  el.innerHTML = "<p>" + escapeHtml(id) + "</p>";') }), []);
+  });
+  it('an & < > only escaper in HTML text context', async () => {
+    const src = "export function escapeHtml(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }\n";
+    assert.deepStrictEqual(await sinks({ 'src/lib/escape.js': src, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), "  el.innerHTML = '<p>' + escapeHtml(id) + '</p>';") }), []);
+  });
+  it('a body that cannot be judged (delegates to a library) keeps the name rule', async () => {
+    const src = "import he from 'he';\nexport function escapeHtml(s) { return he.encode(s); }\n";
+    assert.deepStrictEqual(await sinks({ 'src/lib/escape.js': src, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), '  el.innerHTML = "<p>" + escapeHtml(id) + "</p>";') }), []);
+  });
 });
 
 describe('crossFileTaint escapers by body: fires', () => {
@@ -110,6 +126,27 @@ describe('crossFileTaint escapers by body: fires', () => {
   it('a wrapper that also lets the raw parameter through', async () => {
     const wrapper = 'function detailScript(loopId) {\n  return `${jsonForScript(loopId)} ${loopId}`;\n}\n';
     const out = await sinks({ 'src/lib/json-for-script.ts': JSON_FOR_SCRIPT, 'src/routes/p.tsx': page(importFrom('jsonForScript', '../lib/json-for-script'), `${wrapper}  const el = (\n    <script\n      dangerouslySetInnerHTML={{ __html: detailScript(id) }}\n    />\n  );`) });
+    assert.deepStrictEqual(out, fires);
+  });
+  it('an & < > only escaper inside an attribute value', async () => {
+    const src = "export function escapeHtml(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }\n";
+    assert.deepStrictEqual(await sinks({ 'src/lib/escape.js': src, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), '  el.innerHTML = `<p title="${escapeHtml(id)}">`;') }), fires);
+  });
+  it('an href built by string concatenation', async () => {
+    const out = await sinks({ 'src/lib/escape.ts': HTML_ESCAPER, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), `  el.innerHTML = '<a href="' + escapeHtml(id) + '">x</a>';`) });
+    assert.deepStrictEqual(out, fires);
+  });
+  it('an inline event handler, template and concatenation forms', async () => {
+    const t = await sinks({ 'src/lib/escape.ts': HTML_ESCAPER, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), "  el.innerHTML = `<b onclick=\"go('${escapeHtml(id)}')\">x</b>`;") });
+    const c = await sinks({ 'src/lib/escape.ts': HTML_ESCAPER, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), `  el.innerHTML = "<b onclick=\\"go('" + escapeHtml(id) + "')\\">x</b>";`) });
+    assert.deepStrictEqual([t, c], [fires, fires]);
+  });
+  it('an escaper whose pair table is a let (mutable)', async () => {
+    const src = "let ESC = [['&', '&amp;'], ['<', '&lt;'], ['>', '&gt;'], ['\"', '&quot;']];\nexport function escapeHtml(s) {\n  let out = s;\n  for (const [from, to] of ESC) out = out.split(from).join(to);\n  return out;\n}\n";
+    assert.deepStrictEqual(await sinks({ 'src/lib/escape.js': src, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), '  el.innerHTML = "<p>" + escapeHtml(id) + "</p>";') }), fires);
+  });
+  it('an escaped operand next to a raw request value on the same sink line', async () => {
+    const out = await sinks({ 'src/lib/escape.ts': HTML_ESCAPER, 'src/routes/p.js': page(importFrom('escapeHtml', '../lib/escape'), '  el.innerHTML = "<p>" + escapeHtml(id) + req.query.other + "</p>";') });
     assert.deepStrictEqual(out, fires);
   });
 });

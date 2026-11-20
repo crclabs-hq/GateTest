@@ -95,7 +95,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { taintReachesSqlText, blankSanitised, blankSanitiserCalls, sanitisedKind, sqlStateBefore, slotAllows } = require('../core/sql-sanitizers');
 const { PATH_SINKS, blankDigests, digestApi, digestOnlyFunctions } = require('../core/digest-sanitisers');
-const { analyseEscapers, functionKinds, blankCalls, sinkContext, URL_ATTR_RE } = require('../core/escape-sanitisers');
+const { analyseEscapers, functionKinds, blankCalls, sinkContext, kindFits } = require('../core/escape-sanitisers');
 const { bindingScopes, lineOffsets } = require('../core/binding-scopes');
 // Only a `const` can be path-safe: any other binding can be written again.
 const CONST_DECL_RE = /^\s*(?:export\s+)?const\s+[\w$]+\s*=/;
@@ -1266,20 +1266,21 @@ class CrossFileTaintModule extends BaseModule {
   // { inRepo, kinds }: the contexts the callable `name`, as seen from file
   // `abs`, escapes for. inRepo is false for a package import or an unknown name.
   _escapeKinds(abs, name, fileData, seen = new Set()) {
-    const none = { inRepo: false, kinds: new Set() };
+    const none = { inRepo: false, judged: false, kinds: new Set() };
+    const unjudged = { inRepo: true, judged: false, kinds: new Set() };
     const key = `${abs}\u0000${name}`;
-    if (seen.has(key) || seen.size > 12) return { inRepo: true, kinds: new Set() };
+    if (seen.has(key) || seen.size > 12) return unjudged;
     seen.add(key);
     const info = this._escapeInfo(abs, fileData);
     const local = info.defs.get(name);
-    if (local) return { inRepo: true, kinds: functionKinds(local, (n) => this._escapeKinds(abs, n, fileData, seen).kinds) };
+    if (local) return { inRepo: true, judged: local.judged, kinds: functionKinds(local, (n) => this._escapeKinds(abs, n, fileData, seen).kinds) };
     const imp = info.imports.get(name);
-    if (!imp) return info.sk.includes(name) && new RegExp(String.raw`(?:const|let|var|function)\s+${name.replace(/\$/g, '\\$')}\b`).test(info.sk) ? { inRepo: true, kinds: new Set() } : none;
+    if (!imp) return info.sk.includes(name) && new RegExp(String.raw`(?:const|let|var|function)\s+${name.replace(/\$/g, '\\$')}\b`).test(info.sk) ? unjudged : none;
     if (!imp.spec.startsWith('.') || !this._runFiles) return none;
     const target = this._resolve(imp.spec, path.dirname(abs), this._runFiles);
     if (!target) return none;
     const exported = this._escapeInfo(target, fileData).exports.get(imp.name);
-    return exported ? this._escapeKinds(target, exported, fileData, seen) : { inRepo: true, kinds: new Set() };
+    return exported ? this._escapeKinds(target, exported, fileData, seen) : unjudged;
   }
 
   // A DOM-inject hit is cleared when every reference to a tainted value on the
@@ -1291,11 +1292,16 @@ class CrossFileTaintModule extends BaseModule {
     if (hit.sink !== 'dom-inject') return verdict;
     const kindsOf = (n) => this._escapeKinds(abs, n, fileData).kinds;
     const named = [...String(hit.contextLines || '').matchAll(/(?<![\w$.])(escape[\w$]*)\s*\(/g)].map((m) => m[1]);
-    verdict.ignoreEscapeName = named.length > 0 && named.every((n) => this._escapeKinds(abs, n, fileData).inRepo);
+    verdict.ignoreEscapeName = named.length > 0 && named.every((n) => { const k = this._escapeKinds(abs, n, fileData); return k.inRepo && k.judged; });
     const kind = sinkContext(hit.contextLines, hit.rawLine);
-    const blanked = blankCalls(hit.rawLine, (name, before) => kindsOf(name).has(kind) && !(kind === 'html' && URL_ATTR_RE.test(before)));
+    const above = String(hit.contextLines || '');
+    const head = above.endsWith(hit.rawLine) ? above.slice(0, above.length - hit.rawLine.length) : '';
+    const blanked = blankCalls(hit.rawLine, (name, before) => kindFits(kindsOf(name), kind, head + before));
     const list = Array.from(vars);
-    verdict.cleared = blanked !== hit.rawLine && list.length > 0 && !list.some((v) => this._lineReferencesVar(blanked, v));
+    // Every tainted operand is judged: a request source left on the line (a
+    // second operand next to the escaped one) keeps the hit.
+    const left = list.some((v) => this._lineReferencesVar(blanked, v)) || TAINT_SOURCE_RES.some((re) => re.test(blanked));
+    verdict.cleared = blanked !== hit.rawLine && list.length > 0 && !left;
     return verdict;
   }
 

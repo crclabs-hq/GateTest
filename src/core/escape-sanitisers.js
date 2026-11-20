@@ -109,18 +109,22 @@ function literal(tok) {
 
 const LIT = String.raw`(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|` + '`(?:\\\\.|[^`\\\\$])*`)';
 
-// Pairs `{ char: value }` of a const table literal declared in the file.
-function tablePairs(code, sk, name) {
-  const decl = new RegExp(String.raw`(?:const|let|var)\s+${name.replace(/\$/g, '\\$')}\b[^=;]*=\s*(?:new\s+Map\s*\(\s*)?([[{])`).exec(sk);
-  if (!decl) return null;
-  const open = decl.index + decl[0].length - 1;
-  const end = matchClose(sk, open, sk[open], sk[open] === '[' ? ']' : '}');
-  if (end === -1) return null;
-  const body = code.slice(open, end + 1);
+// Pairs `{ char: value }` in a table literal's text (array of pairs or object).
+function pairsOf(body) {
   const out = {};
   for (const m of body.matchAll(new RegExp(String.raw`\[\s*(${LIT})\s*,\s*(${LIT})\s*\]`, 'g'))) out[literal(m[1])] = literal(m[2]);
   for (const m of body.matchAll(new RegExp(String.raw`(?:^|[,{\s])(${LIT}|[\w$]+)\s*:\s*(${LIT})`, 'g'))) out[literal(m[1]) ?? m[1]] = literal(m[2]);
   return out;
+}
+
+// A CONST table literal declared in the file (a let/var table can be mutated
+// before the call, so it proves nothing).
+function tablePairs(code, sk, name) {
+  const decl = new RegExp(String.raw`\bconst\s+${name.replace(/\$/g, '\\$')}\b[^=;]*=\s*(?:new\s+Map\s*\(\s*)?([[{])`).exec(sk);
+  if (!decl) return null;
+  const open = decl.index + decl[0].length - 1;
+  const end = matchClose(sk, open, sk[open], sk[open] === '[' ? ']' : '}');
+  return end === -1 ? null : pairsOf(code.slice(open, end + 1));
 }
 
 const regexChars = (src) => {
@@ -131,53 +135,121 @@ const regexChars = (src) => {
   return [...cls[1].replace(/\\u([0-9a-f]{4})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\(.)/g, '$1')];
 };
 
-// Every global replacement in `body`: { map: {char: value}, at: offset }.
-function replacements(body, code, sk) {
-  const ops = [];
-  const add = (at, map) => ops.push({ at, map });
-  const reRepl = new RegExp(String.raw`\.\s*replace\s*\(\s*\/((?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\n])+)\/([a-z]*)\s*,\s*([\s\S]*?)\)(?=\s*(?:\.|[;,)}\n]|$))`, 'g');
-  for (const m of body.matchAll(reRepl)) {
-    if (!m[2].includes('g')) continue;
-    const chars = regexChars(m[1]);
-    if (!chars) continue;
-    const val = literal(m[3]);
-    if (val !== null && chars.length === 1) { add(m.index, { [chars[0]]: val }); continue; }
-    const lookup = /(?:=>|return)\s*([\w$]+)\s*\[|^\s*\(?\s*[\w$]+\s*\)?\s*=>\s*([\w$]+)\s*\[|function\s*\(\s*\w+\s*\)\s*\{\s*return\s+([\w$]+)\s*\[/.exec(m[3]);
-    const table = lookup && (lookup[1] || lookup[2] || lookup[3]);
-    const pairs = table && tablePairs(code, sk, table);
-    if (pairs) add(m.index, Object.fromEntries(chars.filter((ch) => ch in pairs).map((ch) => [ch, pairs[ch]])));
+// Top-level comma split of the argument text between `open` and `close` in `bsk`.
+function callArgs(body, bsk, open, close) {
+  const args = [];
+  let depth = 0;
+  let from = open + 1;
+  for (let k = open + 1; k < close; k += 1) {
+    const c = bsk[k];
+    if ('([{'.includes(c)) depth += 1;
+    else if (')]}'.includes(c)) depth -= 1;
+    else if (c === ',' && depth === 0) { args.push(body.slice(from, k)); from = k + 1; }
   }
-  for (const m of body.matchAll(new RegExp(String.raw`\.\s*replaceAll\s*\(\s*(${LIT})\s*,\s*(${LIT})\s*\)`, 'g'))) add(m.index, { [literal(m[1])]: literal(m[2]) });
-  for (const m of body.matchAll(new RegExp(String.raw`\.\s*split\s*\(\s*(${LIT})\s*\)\s*\.\s*join\s*\(\s*(${LIT})\s*\)`, 'g'))) add(m.index, { [literal(m[1])]: literal(m[2]) });
-  const loop = /for\s*\(\s*(?:const|let|var)\s*\[\s*([\w$]+)\s*,\s*([\w$]+)\s*\]\s*of\s*(?:Object\s*\.\s*entries\s*\(\s*)?([\w$]+)\s*\)?\s*\)/g;
-  for (const m of body.matchAll(loop)) {
-    const rest = body.slice(m.index + m[0].length);
-    const [f, t] = [m[1], m[2]];
-    const uses = new RegExp(String.raw`\.\s*split\s*\(\s*${f}\s*\)\s*\.\s*join\s*\(\s*${t}\s*\)|\.\s*replaceAll\s*\(\s*${f}\s*,\s*${t}\s*\)`).test(rest.slice(0, 200));
-    const pairs = uses && tablePairs(code, sk, m[3]);
-    if (pairs) add(m.index, pairs);
-  }
-  return ops;
+  args.push(body.slice(from, close));
+  return args;
 }
 
+const IDENT = /^\s*([\w$]+)\s*$/;
+
+// One `.replace(` / `.replaceAll(` / `.split(...).join(` call: { map } when it is
+// understood (an empty map when it replaces nothing useful, e.g. a non-global
+// string replace), null when its shape is not understood.
+function oneReplace(kind, a, joinArg, code, sk, loops) {
+  const first = a[0] || '';
+  const re = /^\s*\/((?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\n])+)\/([a-z]*)\s*$/s.exec(first);
+  const str = literal(first);
+  if (kind === 'split') {
+    const val = literal(joinArg);
+    if (str !== null && val !== null) return { map: { [str]: val } };
+    const f = IDENT.exec(first);
+    return f && loops.has(f[1]) ? { map: {}, loop: true } : null;
+  }
+  const second = a[1] || '';
+  if (re) {
+    const chars = regexChars(re[1]);
+    if (!chars) return null;
+    const global = re[2].includes('g');
+    const val = literal(second);
+    if (val !== null) return { map: global && chars.length === 1 ? { [chars[0]]: val } : {} };
+    const inline = /\}\s*\[\s*[\w$]+\s*\]/.test(second) && /\{/.test(second) ? pairsOf(second) : null;
+    const lookup = /(?:=>|return)\s*([\w$]+)\s*\[|function\s*\(\s*\w+\s*\)\s*\{\s*return\s+([\w$]+)\s*\[/.exec(second);
+    const name = lookup && (lookup[1] || lookup[2]);
+    const pairs = inline || (name && tablePairs(code, sk, name));
+    if (!pairs) return null;
+    return { map: global ? Object.fromEntries(chars.filter((ch) => ch in pairs).map((ch) => [ch, pairs[ch]])) : {} };
+  }
+  if (str !== null) {
+    const val = literal(second);
+    if (val === null) return null;
+    return { map: kind === 'replaceAll' ? { [str]: val } : {} };
+  }
+  const f = IDENT.exec(first);
+  const t = IDENT.exec(second);
+  return f && t && loops.has(f[1]) && loops.get(f[1]).t === t[1] ? { map: {}, loop: true } : null;
+}
+
+// Every replacement in `body`: { ops: [{ at, map }], judged }. judged is false
+// when any replace / replaceAll / split call has a shape not understood, or the
+// body calls something else (a helper that may be the real sanitiser).
+function replacements(body, code, sk) {
+  const bsk = scan(body).sk;
+  const ops = [];
+  const loops = new Map();
+  const loopRe = /for\s*\(\s*(?:const|let|var)\s*\[\s*([\w$]+)\s*,\s*([\w$]+)\s*\]\s*of\s*(?:Object\s*\.\s*entries\s*\(\s*)?([\w$]+)\s*\)?\s*\)/g;
+  for (const m of bsk.matchAll(loopRe)) {
+    const pairs = tablePairs(code, sk, m[3]);
+    // A let/var table is understood but proves nothing (it can be mutated).
+    if (!pairs && !new RegExp(String.raw`\b(?:let|var)\s+${m[3].replace(/\$/g, '\\$')}\b`).test(sk)) continue;
+    loops.set(m[1], { t: m[2] });
+    if (pairs) ops.push({ at: m.index, map: pairs });
+  }
+  let judged = true;
+  for (const m of bsk.matchAll(/\.\s*(replaceAll|replace|split)\s*\(/g)) {
+    const open = m.index + m[0].length - 1;
+    const close = matchClose(bsk, open, '(', ')');
+    if (close === -1) { judged = false; continue; }
+    let joinArg = null;
+    if (m[1] === 'split') {
+      const j = /^\s*\.\s*join\s*\(/.exec(bsk.slice(close + 1));
+      if (j) { const jo = close + j[0].length; const jc = matchClose(bsk, jo, '(', ')'); joinArg = jc === -1 ? null : body.slice(jo + 1, jc); }
+    }
+    const r = oneReplace(m[1], callArgs(body, bsk, open, close), joinArg, code, sk, loops);
+    if (!r) judged = false;
+    else if (!r.loop) ops.push({ at: m.index, map: r.map });
+  }
+  for (const m of bsk.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\s*\(/g)) if (!KNOWN_CALLS.has(m[1])) judged = false;
+  return { ops, judged };
+}
+
+const KNOWN_CALLS = new Set(['replace', 'replaceAll', 'split', 'join', 'String', 'stringify', 'toString', 'trim', 'trimStart', 'trimEnd', 'if', 'for', 'while', 'switch', 'return', 'function', 'typeof', 'catch', 'entries', 'Object']);
+
+// `return <param>` with nothing after it: the parameter handed back unchanged.
+// (`return s\n  .replace(...)` continues on the next line and is not bare.)
 const bareReturn = (body, params) => {
-  const re = /(?<![\w$.])return\s+([\s\S]*?)(?:;|\n|$)/g;
-  let any = false;
-  for (const m of body.matchAll(re)) { any = true; if (params.includes(m[1].trim())) return true; }
-  return !any && params.includes(body.trim());
+  const re = /(?<![\w$.])return\s+([\w$]+)\s*(?:;|(?=\})|$)/g;
+  for (const m of body.matchAll(re)) if (params.includes(m[1])) return true;
+  return false;
 };
 
-/** The contexts (`script`, `html`) a function body escapes its input for. */
+/**
+ * { kinds, judged }. kinds are the contexts the body escapes for: `script`,
+ * `html` (& < > "), `text` (& < > only: sound for HTML text, not attributes).
+ * judged is false when the body could not be read (unknown call or replace
+ * shape): the caller then keeps the old name rule rather than firing on it.
+ */
 function bodyKinds(body, params, code, sk) {
   const kinds = new Set();
-  if (!params.length || bareReturn(body, params)) return kinds;
-  const ops = replacements(body, code, sk);
+  const { ops, judged } = replacements(body, code, sk);
+  if (!params.length || bareReturn(body, params)) return { kinds, judged };
   const stringify = /JSON\s*\.\s*stringify\s*\(/.exec(body);
-  const after = (stringify ? ops.filter((o) => o.at > stringify.index) : []);
-  const has = (ch, ok, pool) => (pool || ops).some((o) => o.map[ch] !== undefined && ok(o.map[ch]));
+  const after = stringify ? ops.filter((o) => o.at > stringify.index) : [];
+  const has = (ch, ok, pool) => pool.some((o) => o.map[ch] !== undefined && ok(o.map[ch]));
   if (stringify && SCRIPT_CHARS.every((ch) => has(ch, (v) => scriptForm(ch, v), after))) kinds.add('script');
-  if (HTML_CHARS.every((ch) => has(ch, (v) => ENTITY[ch].test(v)))) kinds.add('html');
-  return kinds;
+  const entity = (ch) => has(ch, (v) => ENTITY[ch].test(v), ops);
+  if (['&', '<', '>'].every(entity)) kinds.add('text');
+  if (HTML_CHARS.every(entity)) kinds.add('html');
+  return { kinds, judged };
 }
 
 function paramList(text) {
@@ -193,7 +265,11 @@ function analyseEscapers(text) {
   const { code, sk } = scan(String(text || ''));
   const defs = new Map();
   const fnRe = /(?<![\w$.])function\s*\*?\s*([\w$]+)\s*\(/g;
-  const put = (name, params, body) => { if (params && !defs.has(name)) defs.set(name, { params, body, kinds: bodyKinds(body, params, code, sk) }); };
+  const put = (name, params, body) => {
+    if (!params || defs.has(name)) return;
+    const r = bodyKinds(body, params, code, sk);
+    defs.set(name, { params, body, kinds: r.kinds, judged: r.judged });
+  };
   for (const m of sk.matchAll(fnRe)) {
     const po = m.index + m[0].length - 1;
     const pc = matchClose(sk, po, '(', ')');
@@ -268,7 +344,7 @@ function blankCalls(line, pick) {
 function functionKinds(def, kindsOf) {
   const kinds = new Set(def.kinds);
   if (!def.params.length || /\b(?:this|arguments)\b/.test(def.body)) return kinds;
-  for (const k of ['script', 'html']) {
+  for (const k of ['script', 'html', 'text']) {
     const rest = blankCalls(def.body, (name) => kindsOf(name).has(k));
     const free = def.params.some((p) => new RegExp(String.raw`(?<![\w$.])${p.replace(/\$/g, '\\$')}(?![\w$])`).test(rest));
     if (!free && rest !== def.body) kinds.add(k);
@@ -276,8 +352,30 @@ function functionKinds(def, kindsOf) {
   return kinds;
 }
 
-// Where `url-like attribute = <call>` makes an entity escape unsound.
-const URL_ATTR_RE = /(?:href|src|action|formaction|srcdoc|style|data|poster|on[a-z]+)\s*=\s*\\?["'`]?[^"'`]*$/i;
+// An attribute whose value is a URL or script, where an entity escape is unsound
+// (`javascript:` survives it; a handler decodes entities before it runs).
+const URL_ATTR_RE = /(?:href|src|action|formaction|srcdoc|style|data|poster|on[a-z]+)\s*=\s*(?:(\\?["'])(?:(?!\1)[\s\S])*|[^\s"'`>]*)$/i;
+
+// The text before a call with JS string concatenation and template holes taken
+// out, so `'<a href="' + esc(` reads as `<a href="`.
+function markupBefore(prefix) {
+  return String(prefix || '').replace(/\$\{/g, '').replace(/(["'`])\s*\+\s*(?:[\w$.()[\]]+\s*\+\s*)*(["'`])/g, '').replace(/["'`]\s*\+\s*$/, '').replace(/=>/g, '');
+}
+
+/**
+ * May a call whose escaper proves `kinds` stand at the end of `prefix`, in
+ * `ctx` (`script` inside a script element, else `html`)? Script text needs the
+ * script escaper. Elsewhere: never in a URL or handler attribute; inside a tag
+ * (an attribute value) the quote must be escaped too (`html`); in HTML text
+ * `& < >` is enough (`text`).
+ */
+function kindFits(kinds, ctx, prefix) {
+  if (ctx === 'script') return kinds.has('script');
+  const p = markupBefore(prefix);
+  if (URL_ATTR_RE.test(p)) return false;
+  if (p.lastIndexOf('<') > p.lastIndexOf('>')) return kinds.has('html');
+  return kinds.has('html') || kinds.has('text');
+}
 
 /** The output context of a DOM-inject sink: `script` inside a script element, else `html`. */
 function sinkContext(contextLines, sinkLine) {
@@ -286,4 +384,4 @@ function sinkContext(contextLines, sinkLine) {
   return inScript ? 'script' : 'html';
 }
 
-module.exports = { analyseEscapers, functionKinds, blankCalls, sinkContext, URL_ATTR_RE };
+module.exports = { analyseEscapers, functionKinds, blankCalls, sinkContext, kindFits };
