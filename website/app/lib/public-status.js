@@ -201,19 +201,22 @@ function mapHostedScans(rawQueue) {
 
 /**
  * The stable machine-readable twin of the prose, from the same reading:
- * { queued, running, anyStuck, completed24h } or null when any of them cannot
- * be read (never a fake 0). `anyStuck` is a boolean, not a count: the reading
+ * { queued, running, anyStuck } or null when any of them cannot be read
+ * (never a fake 0 or false). `anyStuck` is a boolean, not a count: the reading
  * carries only the oldest queued job's age, so it is true when that job has
- * waited past the ceiling. `completed24h` is the recent window's completed count.
+ * waited past the ceiling, and the whole field is null when work is queued and
+ * that age is unknown. (A completed-volume count waits on Craig: public volume.)
  */
 function hostedQueueCounts(rawQueue) {
   const queue = validQueue(rawQueue);
   if (!queue) return null;
   const recent = queue.recent;
   if (!usable(recent) || recent.checked !== true || !isCount(recent.done) || !isCount(recent.dead)) return null;
-  const oldest = Number(queue.oldest_queued_age_s);
-  const stale = asCount(queue.queued) > 0 && Number.isFinite(oldest) && oldest > QUEUE_STALE_SECONDS;
-  return { queued: asCount(queue.queued), running: asCount(queue.running), anyStuck: stale, completed24h: recent.done };
+  const queued = asCount(queue.queued);
+  const oldest = queue.oldest_queued_age_s;
+  // With work queued, an unknown age means "stuck" is unknown: null, never a fake false.
+  if (queued > 0 && !(typeof oldest === 'number' && Number.isFinite(oldest))) return null;
+  return { queued, running: asCount(queue.running), anyStuck: queued > 0 && oldest > QUEUE_STALE_SECONDS };
 }
 
 /** The Hosted scans component always carries `queue` (null when it could not be built). */
