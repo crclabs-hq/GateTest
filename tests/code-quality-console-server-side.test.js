@@ -73,8 +73,8 @@ describe('console.log - server side is info', () => {
   it('a file importing node:fs outside any server path', async () => {
     assert.strictEqual(await one({ 'package.json': PRIVATE_APP, 'src/auth/gate.ts': `import fs from "node:fs";\n${LOG}` }, 'gate.ts'), 'info');
   });
-  it('a file under services/ with no import', async () => {
-    assert.strictEqual(await one({ 'package.json': PRIVATE_APP, 'services/chaser.ts': LOG }, 'chaser.ts'), 'info');
+  it('a file under services/ together with a server import', async () => {
+    assert.strictEqual(await one({ 'package.json': PRIVATE_APP, 'services/chaser.ts': `import { Pool } from 'pg';\n${LOG}` }, 'chaser.ts'), 'info');
   });
   it('a require of express', async () => {
     assert.strictEqual(await one({ 'package.json': PRIVATE_APP, 'src/routes/a.js': `const express = require('express');\n${LOG}` }, 'a.js'), 'info');
@@ -100,11 +100,24 @@ describe('console.log - still reported where it ships to a browser or is importe
   });
 });
 
+describe('console.log - shared or client shapes stay warning', () => {
+  const W = async (files, n) => assert.strictEqual(await one({ 'package.json': PRIVATE_APP, ...files }, n), 'warning');
+  it('apps/web/services/api.ts, a browser client with no server import', () => W({ 'apps/web/services/api.ts': LOG }, 'api.ts'));
+  it('services/ with only a path import', () => W({ 'services/a.ts': `import path from 'path';\n${LOG}` }, 'a.ts'));
+  it('a shared util importing only path / os / crypto / http', () => W({ 'src/utils.ts': `import path from 'path';\nimport os from "os";\nimport crypto from 'crypto';\nimport http from 'http';\n${LOG}` }, 'utils.ts'));
+  it('fs required inside a typeof window branch', () => W({ 'src/lib/io.js': `if (typeof window === 'undefined') { var fs = require("fs"); }\n${LOG}` }, 'io.js'));
+  it('typeof window beats a server path', () => W({ 'server/x.js': `import fs from 'node:fs';\nif (typeof window !== 'undefined') {}\n${LOG}` }, 'x.js'));
+  it('an electron renderer requiring fs', () => W({ 'src/renderer.js': `const { ipcRenderer } = require('electron');\nconst fs = require('fs');\n${LOG}` }, 'renderer.js'));
+  it('"use client" as the second statement, after an import', () => W({ 'app/p.tsx': `import fs from 'node:fs';\n"use client";\n${LOG}` }, 'p.tsx'));
+});
+
 describe('console.log - the client-directive probe is linear', () => {
   it('a file opening with hundreds of block comments is judged at once', () => {
     const t = Date.now();
     assert.strictEqual(CodeQualityModule.hasUseClient('/* a */ '.repeat(500) + 'x'), false);
     assert.strictEqual(CodeQualityModule.hasUseClient('// c\n"use client";'), true);
+    assert.strictEqual(CodeQualityModule.hasUseClient('import a from "b";\n"use client";\n'), true);
+    assert.strictEqual(CodeQualityModule.hasUseClient('const s = "use client";\n'), false);
     assert.ok(Date.now() - t < 1000, 'directive probe is not linear');
   });
 });

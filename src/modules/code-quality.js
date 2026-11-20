@@ -571,31 +571,22 @@ class CodeQualityModule extends BaseModule {
   }
 
   /**
-   * `"use client"` as the file's first statement: it ships to the browser.
-   * Scanned by hand past leading whitespace and comments, bounded to the
-   * head of the file; a regex over nested comment alternatives backtracks
-   * without limit on a file that opens with many comments.
+   * `"use client"` as a directive line in the head of the file: it ships to the
+   * browser. One flat multiline regex, bounded to 4000 chars (a nested
+   * comment-skipping regex backtracked without limit on zod).
    */
   static hasUseClient(content) {
-    const head = content.slice(0, 4000);
-    let i = 0;
-    while (i < head.length) {
-      const c = head[i];
-      if (c === ' ' || c === '\t' || c === '\r' || c === '\n' || c === '\uFEFF') { i++; continue; }
-      if (head.startsWith('//', i)) { const e = head.indexOf('\n', i); if (e < 0) return false; i = e + 1; continue; }
-      if (head.startsWith('/*', i)) { const e = head.indexOf('*/', i + 2); if (e < 0) return false; i = e + 2; continue; }
-      break;
-    }
-    return /^['"]use client['"]/.test(head.slice(i, i + 14));
+    // A line that is only the directive, anywhere in the head: a directive
+    // placed after an import is invalid, and is what the author meant.
+    return /^[ \t]*['"]use client['"][ \t]*;?[ \t]*$/m.test(content.slice(0, 4000));
   }
   /** An import or require of a module that only runs on a server or in a runtime: node built-ins, a web framework, a database client. */
-  static SERVER_IMPORT_RE = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](?:node:[\w/]+|(?:fs|fs\/promises|path|os|child_process|http|https|net|crypto|worker_threads)|hono(?:\/[\w-]+)*|express|fastify|koa|bun(?::\w+)?|pg|postgres|mysql2|mongodb|mongoose|@prisma\/client|drizzle-orm(?:\/[\w-]+)*|better-sqlite3|ioredis|@neondatabase\/serverless)['"]/;
+  static SERVER_IMPORT_RE = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](?:node:[\w/]+|(?:fs|fs\/promises)|hono(?:\/[\w-]+)*|express|fastify|koa|bun(?::\w+)?|pg|postgres|mysql2|mongodb|mongoose|@prisma\/client|drizzle-orm(?:\/[\w-]+)*|better-sqlite3|ioredis|@neondatabase\/serverless)['"]/;
 
   /**
    * Where does this file run, when its own evidence says? Client evidence
    * (`"use client"`, a `components/` or `client/` segment) beats server
-   * evidence; server evidence is a server path (`apps/api`, `server`,
-   * `services`) or an import only a server can make. No evidence: null, and
+   * evidence; server evidence is a server path (`apps/api`, `server`) or an import only a server can make. No evidence: null, and
    * today's severity stands.
    *
    * @returns {'client'|'server'|null}
@@ -604,7 +595,10 @@ class CodeQualityModule extends BaseModule {
     const segs = relFwd.toLowerCase().split('/');
     const dirs = segs.slice(0, -1);
     if (CodeQualityModule.hasUseClient(content) || dirs.includes('components') || dirs.includes('client')) return 'client';
-    if (dirs.includes('server') || dirs.includes('services') || dirs.some((d, i) => d === 'api' && dirs[i - 1] === 'apps')) return 'server';
+    // Code that can run in a browser or renderer (`typeof window`, electron)
+    // says nothing about where it runs: no evidence.
+    if (/\btypeof\s+(?:window|document)\b|['"]electron['"]/.test(content)) return null;
+    if (dirs.includes('server') || dirs.some((d, i) => d === 'api' && dirs[i - 1] === 'apps')) return 'server';
     return CodeQualityModule.SERVER_IMPORT_RE.test(content) ? 'server' : null;
   }
 
