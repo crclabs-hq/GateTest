@@ -107,11 +107,9 @@ describe('precision ratchet — planted controls (copies, never the real files)'
     const b = clone(ledger()); b.rules[0].standing = 'Proven';
     assert.match(R.compareStanding(b, ledger()).join(), /unknown standing "Proven" in the base ledger/);
   });
-  it('evasion 1: a hand-promoted rule with a bumped n is caught by the generator-equality test, which must still exist', () => {
+  it('evasion 1: a hand-promoted rule with a bumped n is caught by the generator-equality test, asserted directly here', () => {
     // The ledger equals its generator's output (tests/rule-standing.test.js, one definition: Doctrine 4).
     // A bumped n makes the ratchet pass (new evidence by count), so the sync test is what closes it.
-    const src = fs.readFileSync(path.join(ROOT, 'tests', 'rule-standing.test.js'), 'utf8');
-    assert.match(src, /readFileSync\(LEDGER, 'utf8'\), render\(generate\(\)\)/, 'the ledger-equals-generator assertion was removed or reshaped');
     const { generate, render } = require(path.join(ROOT, 'scripts', 'generate-rule-standing.js'));
     assert.equal(fs.readFileSync(path.join(ROOT, R.LEDGER), 'utf8'), render(generate()), 'run: node scripts/generate-rule-standing.js');
     // Control: the planted bump (promote + n+1) passes the ratchet comparison but not the equality.
