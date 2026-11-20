@@ -1581,12 +1581,12 @@
     },
     {
       "id": "decision-cut-scan-is-error-2026-11-20",
-      "title": "Decide whether an incomplete (cut) scan counts as an error on our own repos",
+      "title": "Confirm (no action needed): a cut or fallback scan with no blocker reads as error, never a pass",
       "since": "2026-11-20",
-      "unblocks": "What our own merge gate and hosted statuses say when the time budget stops a scan early. 587 hosted scans since 2026-11-15 were cut by the time budget yet reported as passes (merjax.com 311, tallrig 215, davenroe 53, gatetest 8); #9342 makes the verdict read budget.deferredCount, and the Merjax payload already sends error for a partial run (Known Issue 169 covers the GitHub twin). Doctrine 6 says a pass from a fallback never wears the green tick; the open question is whether a cut scan on OUR repos should fail the check (error) or stay pending until a complete rescan.",
-      "step": "Reply in the session: error (a cut scan fails the check on our own repos), or pending until a complete rescan. The lead implements the answer in gate-verdict.js so both hosts read one answer.",
+      "unblocks": "What our own merge gate and hosted statuses say when the time budget stops a scan early. 587 hosted scans since 2026-11-15 were cut by the time budget yet reported as passes (merjax.com 311, tallrig 215, davenroe 53, gatetest 8); #9342 makes the verdict read budget.deferredCount, and the Merjax payload already sends error for a partial run (Known Issue 169 covers the GitHub twin). Doctrine 6 says a pass from a fallback never wears the green tick; the question was whether a cut scan should fail the check (error) or stay pending until a complete rescan, and error is what is built.",
+      "step": "Implemented: a cut or fallback scan with no blocker is error on Merjax (#9327, live since 1049741e5) and on GitHub (#9329); a cut with a real blocker stays failed. Reply only if you want pending until a complete rescan instead.",
       "where": "reply in the session",
-      "priority": 2,
+      "priority": 3,
       "done": false
     }
   ]
