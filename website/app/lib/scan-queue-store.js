@@ -68,7 +68,8 @@ const STUCK_RUNNING_MINUTES = Math.ceil(HOSTED_SCAN_BUDGET_MS / 60_000) + STUCK_
 
 /**
  * Claim priority (KI 162, 2026-11-19). A request the git host's MERGE GATE is waiting on
- * (Merjax sends `reason: "merge_gate"` for an armed head) is claimed before ordinary scans:
+ * (Merjax sends `reason: "merge_gate"` for an armed head), or one a person re-requested
+ * (`reason: "rerequest"`), is claimed before ordinary scans:
  * a late verdict there throws away a green merge-train run on another platform. Starvation
  * guard: an ordinary row that has been due for PRIORITY_STARVE_MINUTES joins the first class
  * and competes by age, so no scan waits behind a stream of merge-gate requests for longer than
@@ -76,6 +77,9 @@ const STUCK_RUNNING_MINUTES = Math.ceil(HOSTED_SCAN_BUDGET_MS / 60_000) + STUCK_
  * events-push.js validates against.
  */
 const MERGE_GATE_REASON = 'merge_gate';
+// A person re-requested a scan of a head and is waiting on it (Merjax's emitter sends exactly
+// `push`, `merge_gate` and `rerequest`): the same first class as the merge gate (gatetest-8e).
+const REREQUEST_REASON = 'rerequest';
 const PRIORITY_STARVE_MINUTES = 60;
 const QUEUE_REASON_MAX_LEN = 32;
 /**
@@ -230,6 +234,22 @@ const SUPERSEDES_MAX_LEN = 200;
  */
 /** Hosts whose newer head replaces an older queued one (never `api`: those are paid one-off scans). */
 const SUPERSEDING_HOSTS = Object.freeze(['github', 'gluecron']);
+
+/**
+ * The same-head join (2026-11-20). Merjax sends a push event and, about a minute later, a
+ * merge_gate arming request for one repository + sha + base; both are ~6.5 min scans of one head,
+ * and two at once on a 2-CPU box pushed crossFileTaint past the engine deadline. Two queued host
+ * events are the SAME REQUEST when they agree on host, lower(repository), sha, ref, base_sha,
+ * triggered_by, the PR on github, and every metadata key but these per-request ones (`reason`
+ * included: push, merge_gate and rerequest differ only in who is waiting). Both must come from a
+ * host event: supersedable, or stating a `reason`. A request is never scanned while its twin runs
+ * (the claim skips it) and is answered with its twin's result when that finishes (markDone, the
+ * #9309 coalescing, one callback per group). One definition of the keys and hosts; the claim and
+ * markDone SQL below read them bound.
+ */
+const JOIN_IGNORED_METADATA_KEYS = Object.freeze(['eventId', 'supersedable', 'supersededBy', 'callback', 'readRetry', 'coalescedFrom', 'reason']);
+const JOIN_IGNORED_JSON = JSON.stringify(JOIN_IGNORED_METADATA_KEYS);
+const JOIN_HOSTS_JSON = JSON.stringify(SUPERSEDING_HOSTS);
 
 function normalizeHost(host) {
   if (host === undefined || host === null || host === '') return DEFAULT_HOST;
@@ -592,7 +612,10 @@ function runSlotClaim(sql, concurrency) {
              ${SLOT_STALE_SECONDS}::int AS stale_s,
              ${MAX_ATTEMPTS}::int AS max_attempts,
              ${MERGE_GATE_REASON}::text AS first_reason,
-             ${PRIORITY_STARVE_MINUTES}::int AS starve_m
+             ${REREQUEST_REASON}::text AS second_reason,
+             ${PRIORITY_STARVE_MINUTES}::int AS starve_m,
+             ${JOIN_HOSTS_JSON}::jsonb AS join_hosts,
+             ${JOIN_IGNORED_JSON}::jsonb AS join_ignored
     ), slot AS (
       SELECT s.slot FROM scan_slots s, cfg
       WHERE s.slot <= cfg.n
@@ -610,7 +633,20 @@ function runSlotClaim(sql, concurrency) {
       WHERE EXISTS (SELECT 1 FROM slot)
         AND status = 'queued' AND next_run_at <= NOW()
         AND attempts < cfg.max_attempts
-      ORDER BY CASE WHEN metadata->>'reason' = cfg.first_reason
+        AND NOT EXISTS (
+          SELECT 1 FROM scan_queue r
+          WHERE r.status = 'running' AND r.id <> scan_queue.id
+            AND r.host = scan_queue.host
+            AND r.host IN (SELECT jsonb_array_elements_text(cfg.join_hosts))
+            AND lower(r.repository) = lower(scan_queue.repository) AND r.sha = scan_queue.sha
+            AND r.ref IS NOT DISTINCT FROM scan_queue.ref AND r.base_sha IS NOT DISTINCT FROM scan_queue.base_sha
+            AND r.triggered_by IS NOT DISTINCT FROM scan_queue.triggered_by
+            AND (r.host <> 'github' OR r.pull_request_number IS NOT DISTINCT FROM scan_queue.pull_request_number)
+            AND (r.metadata->>'supersedable' = 'true' OR r.metadata->>'reason' IS NOT NULL)
+            AND (scan_queue.metadata->>'supersedable' = 'true' OR scan_queue.metadata->>'reason' IS NOT NULL)
+            AND (COALESCE(r.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.join_ignored)))
+                = (COALESCE(scan_queue.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.join_ignored))))
+      ORDER BY CASE WHEN metadata->>'reason' IN (cfg.first_reason, cfg.second_reason)
                       OR next_run_at <= NOW() - make_interval(mins => cfg.starve_m)
                     THEN 0 ELSE 1 END,
                next_run_at ASC, id ASC
@@ -946,9 +982,10 @@ async function markDone(id, resultJson, sql, opts = {}) {
         AND t.ref IS NOT DISTINCT FROM m.ref AND t.base_sha IS NOT DISTINCT FROM m.base_sha
         AND t.triggered_by IS NOT DISTINCT FROM m.triggered_by
         AND (m.host <> 'github' OR t.pull_request_number IS NOT DISTINCT FROM m.pull_request_number)
-        AND t.metadata->>'supersedable' = 'true' AND m.metadata->>'supersedable' = 'true'
-        AND (COALESCE(t.metadata, '{}'::jsonb) - 'eventId' - 'supersedable' - 'supersededBy' - 'callback' - 'readRetry' - 'coalescedFrom')
-            = (COALESCE(m.metadata, '{}'::jsonb) - 'eventId' - 'supersedable' - 'supersededBy' - 'callback' - 'readRetry' - 'coalescedFrom')
+        AND (t.metadata->>'supersedable' = 'true' OR t.metadata->>'reason' IS NOT NULL)
+        AND (m.metadata->>'supersedable' = 'true' OR m.metadata->>'reason' IS NOT NULL)
+        AND (COALESCE(t.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(${JOIN_IGNORED_JSON}::jsonb)))
+            = (COALESCE(m.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(${JOIN_IGNORED_JSON}::jsonb)))
       FOR UPDATE OF t SKIP LOCKED
     ), twins AS (
       UPDATE scan_queue t
@@ -1619,9 +1656,11 @@ function withQueueEvents(base, sink) {
 
 module.exports = {
   MERGE_GATE_REASON,
+  REREQUEST_REASON,
   PRIORITY_STARVE_MINUTES,
   QUEUE_REASON_MAX_LEN,
   SUPERSEDES_MAX_LEN,
+  JOIN_IGNORED_METADATA_KEYS,
   withQueueEvents,
   QUEUE_EVENT_KINDS,
   emitQueueEvent,
