@@ -42,3 +42,36 @@ describe('bounded-work: a work cheaper than one clock tick', () => {
     assert.strictEqual(m.superlinear, true, `ratio ${m.ratio.toFixed(1)} for x${m.k} input should be over x${m.limit.toFixed(1)}`);
   });
 });
+
+describe('bounded-work: a work that gets cheaper after calibration (the JIT warms up)', () => {
+  // A virtual clock, so the result does not depend on this machine: each call advances it by the work's cost, and
+  // it reads in 12 ms ticks. The work costs 1 us a call for its first 25000 calls (calibration ends inside that),
+  // then 100 ns: a batch sized on the cold cost spans under one tick afterwards, which the previous helper read as 0.
+  const virtual = (costMs) => {
+    let now = 0;
+    let calls = 0;
+    const makeWork = (size) => () => { calls += 1; now += costMs(size, calls); };
+    return { makeWork, clock: () => Math.floor(now / TICK_MS) * TICK_MS };
+  };
+  const linearWarming = (size, calls) => (size / 1000) * (calls < 25000 ? 0.001 : 0.0001);
+
+  it('is re-sized and timed, never read as 0 (a 0 on the large size would pass anything)', async () => {
+    const v = virtual(linearWarming);
+    const m = await measureGrowth(v.makeWork, { sizes: [1000, 8000], maxEscalation: 1, clock: v.clock });
+    assert.strictEqual(m.notChecked, false, `not checked: ${m.tSmall} / ${m.tLarge} ms`);
+    assert.ok(m.tSmall > 0 && m.tLarge > 0, `both windows read a cost: ${m.tSmall} / ${m.tLarge}`);
+    assert.strictEqual(m.superlinear, false, `ratio ${m.ratio.toFixed(2)} for linear work`);
+  });
+
+  it('CONTROL: work no batch can lift off a clock that never moves is NOT CHECKED, not a pass', async () => {
+    const m = await measureGrowth(() => () => 1, { sizes: [1000, 8000], maxEscalation: 1, clock: () => 0, maxRounds: 2 });
+    assert.strictEqual(m.notChecked, true);
+  });
+
+  it('CONTROL: quadratic work on the same warming, coarse clock is still caught', async () => {
+    const v = virtual((size, calls) => (size / 1000) ** 2 * (calls < 25000 ? 0.001 : 0.0001));
+    const m = await measureGrowth(v.makeWork, { sizes: [1000, 8000], maxEscalation: 1, clock: v.clock });
+    assert.strictEqual(m.notChecked, false);
+    assert.strictEqual(m.superlinear, true, `ratio ${m.ratio.toFixed(1)} should be over x${m.limit.toFixed(1)}`);
+  });
+});

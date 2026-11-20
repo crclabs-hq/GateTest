@@ -21,14 +21,40 @@ const zlib = require('zlib');
 // (django admin/js/theme.js is 1.7 KB); a script larger than this is doing
 // other work while it blocks the parser.
 const PRE_PAINT_GUARD_MAX_BYTES = 4096;
+
+// Share of the runner's per-module timeout (config._moduleTimeoutMs) this module
+// may spend before it stops reading files and reports the rest as not checked
+// (the pattern of src/modules/cross-file-taint.js). The scan is synchronous, so
+// the runner's own timeout race cannot fire while it runs: only the module can
+// stop itself. Without a budget (direct calls, tests) it runs unmetered.
+const MODULE_BUDGET_SHARE = 0.75;
 class PerformanceModule extends BaseModule {
   constructor() {
     super('performance', 'Performance & Web Vitals Analysis');
   }
 
+  _overModuleBudget() {
+    return this._budgetAt != null && Date.now() > this._budgetAt;
+  }
+
+  /** The files of one scan, in order, stopping at the module budget; the files
+   *  it did not yield are counted in `_notAnalysed` for `performance:not-checked`. */
+  *_within(files) {
+    for (let i = 0; i < files.length; i++) {
+      if (this._overModuleBudget()) {
+        this._notAnalysed += files.length - i;
+        return;
+      }
+      yield files[i];
+    }
+  }
+
   async run(result, config) {
     this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
+    const budgetMs = config && config._moduleTimeoutMs;
+    this._budgetAt = typeof budgetMs === 'number' && budgetMs > 0 ? Date.now() + budgetMs * MODULE_BUDGET_SHARE : null;
+    this._notAnalysed = 0;
     const thresholds = config.config.thresholds;
     const perfConfig = config.getModuleConfig('performance');
 
@@ -47,8 +73,20 @@ class PerformanceModule extends BaseModule {
     // Check for memory leak patterns
     this._checkMemoryLeakPatterns(projectRoot, result);
 
-    // Run Lighthouse if available
-    this._runLighthouse(projectRoot, thresholds, result);
+    // Run Lighthouse if available (a browser launch: not started past the budget)
+    const lighthouseSkipped = this._overModuleBudget();
+    if (!lighthouseSkipped) this._runLighthouse(projectRoot, thresholds, result);
+
+    if (this._notAnalysed > 0 || lighthouseSkipped) {
+      result.addCheck('performance:not-checked', true, {
+        severity: 'info',
+        notChecked: true,
+        message: `Performance scan stopped at its time budget (${Math.round((budgetMs * MODULE_BUDGET_SHARE) / 1000)}s of the module's ${Math.round(budgetMs / 1000)}s): ` +
+          `${this._notAnalysed} file(s) not analysed${lighthouseSkipped ? '; Lighthouse not run' : ''}. Findings cover only the rest.`,
+        notAnalysed: this._notAnalysed,
+        lighthouseSkipped,
+      });
+    }
   }
 
   _checkBundleSize(projectRoot, thresholds, perfConfig, result) {
@@ -119,7 +157,7 @@ class PerformanceModule extends BaseModule {
 
   _checkRenderBlocking(projectRoot, result) {
     const htmlFiles = this._collectFiles(projectRoot, ['.html']);
-    for (const file of htmlFiles) {
+    for (const file of this._within(htmlFiles)) {
       const relPath = repoRelative(projectRoot, file);
       const content = fs.readFileSync(file, 'utf-8');
 
@@ -204,7 +242,7 @@ class PerformanceModule extends BaseModule {
     const imageFiles = this._collectFiles(projectRoot, ['.png', '.jpg', '.jpeg', '.gif', '.bmp']);
     const largeImages = [];
 
-    for (const file of imageFiles) {
+    for (const file of this._within(imageFiles)) {
       // Only images that could be SERVED to a user matter for web
       // performance. Docs screenshots, README art, test fixtures and design
       // sources are not on the request path (flask/fastapi docs images were
@@ -245,7 +283,7 @@ class PerformanceModule extends BaseModule {
 
   _checkLazyLoading(projectRoot, result) {
     const htmlFiles = this._collectFiles(projectRoot, ['.html', '.jsx', '.tsx']);
-    for (const file of htmlFiles) {
+    for (const file of this._within(htmlFiles)) {
       const relPath = repoRelative(projectRoot, file);
       const content = fs.readFileSync(file, 'utf-8');
 
@@ -302,7 +340,7 @@ class PerformanceModule extends BaseModule {
     // and top-level files (/website/app/lib/multi-file-refactor.js).
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/lib\/multi-file-refactor(?:\.[a-z]+)?|website\/app\/for|tests|integrations\/infra)(?:\/|$)/;
     const isExternallyReferenced = this._externalReferenceIndex(projectRoot);
-    for (const file of jsFiles) {
+    for (const file of this._within(jsFiles)) {
       const relPath = repoRelative(projectRoot, file);
       const normalised = relPath.replace(/\\/g, '/');
       if (SCANNER_PATH_RE.test('/' + normalised)) continue;
