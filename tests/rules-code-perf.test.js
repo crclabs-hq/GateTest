@@ -36,7 +36,12 @@ async function assertCpuBudget(label, thunk, fixedBudget) {
 // `budget` is passed in, so the burn and the judge share one number (a re-calibration between them under load made the stub fit).
 const slowLinear = (bytes, thunk, scale = 1.5, budget = Math.max(CPU_BUDGET_FLOOR_MS, CALIBRATION_K * referenceMs())) => async () => { await thunk(); const end = cpuClock() + scale * budget * (bytes / (1 << 20)); while (cpuClock() < end); };
 
+// CPU milliseconds of one warm call (the helper's own cpuMs is not exported).
+async function cpuMs(thunk) { await thunk(); const c0 = cpuClock(); await thunk(); return cpuClock() - c0; }
+
 const roots = [];
+// Every project a case built is removed when the case ends (pass, fail or cancel), not at process exit.
+const cleanRoots = () => { for (const r of roots.splice(0)) fs.rmSync(r, { recursive: true, force: true }); };
 // Builds the project OUTSIDE the clock; returns a thunk that does only the scan.
 function makeScan(code) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-rcr-perf-'));
@@ -55,9 +60,10 @@ const UNITS = [
 ];
 
 describe('moneyFloat is linear on an adversarial single line (item 2)', () => {
-  after(() => { for (const r of roots) fs.rmSync(r, { recursive: true, force: true }); });
+  after(cleanRoots);
   for (const unit of UNITS) {
-    it(`${JSON.stringify(unit)} on one line: 64 KB -> 512 KB grows linearly`, async () => {
+    it(`${JSON.stringify(unit)} on one line: 64 KB -> 512 KB grows linearly`, async (t) => {
+      t.after(cleanRoots);
       // maxEscalation 1: the module skips files over 1 MiB, so the window must stay at the sizes given.
       const m = await assertNotSuperlinear(assert, `moneyFloat ${JSON.stringify(unit)}`,
         (bytes) => makeScan(unit.repeat(Math.ceil(bytes / unit.length))),
@@ -67,12 +73,18 @@ describe('moneyFloat is linear on an adversarial single line (item 2)', () => {
     });
   }
 
-  it('control: a linear but slow stub passes the growth check and fails the absolute CPU budget', async () => {
+  it('control: a linear but slow stub passes the growth check and fails the absolute CPU budget', async (t) => {
+    t.after(cleanRoots);
     const unit = UNITS[0];
-    const budget = Math.max(CPU_BUDGET_FLOOR_MS, CALIBRATION_K * referenceMs()); // one calibration for burn and judge
+    // The stub burns 1.5 x the budget per MB, so a budget calibrated to a loaded host (40 x its slow reference, tens of
+    // seconds of burn x 3 runs) made this one case the whole file's cost. Here the budget is twice the real 1 MB scan's own
+    // CPU (best of 2, one measurement for burn and judge): the plain scan fits it, the stub (scan + 1.5 x budget) cannot.
+    const real = makeScan(unit.repeat(Math.ceil((1024 * 1024) / unit.length)));
+    const budget = 2 * Math.min(await cpuMs(real), await cpuMs(real));
     const mk = (bytes, scale) => slowLinear(bytes, makeScan(unit.repeat(Math.ceil(bytes / unit.length))), scale, budget);
     await assertNotSuperlinear(assert, 'slow linear stub', (b) => mk(b, 0.05), // small scale: growth is scale-free, keep it cheap
       { sizes: [64 * 1024, 512 * 1024], maxEscalation: 1, maxRounds: 6 });
+    await assertCpuBudget('plain scan (control for the stub)', real, budget); // the budget is not simply unreachable
     await assert.rejects(assertCpuBudget('slow linear stub', mk(1024 * 1024), budget), /budget/);
   });
 
@@ -81,8 +93,9 @@ describe('moneyFloat is linear on an adversarial single line (item 2)', () => {
     fs.mkdirSync(path.join(root, 'src'));
     fs.writeFileSync(path.join(root, 'src/a.js'), 'const price: number = parseFloat(input);\nconst r = price * 1.15;\n');
     const names = [];
-    await new MoneyFloat().run({ addCheck: (n, p) => { if (p === false) names.push(n.split(':')[1]); } }, { projectRoot: root });
-    fs.rmSync(root, { recursive: true, force: true });
+    try {
+      await new MoneyFloat().run({ addCheck: (n, p) => { if (p === false) names.push(n.split(':')[1]); } }, { projectRoot: root });
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
     assert.ok(names.includes('js-parse-float'), names.join());
   });
 });
