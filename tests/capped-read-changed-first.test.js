@@ -36,9 +36,37 @@ function fakeLoad(extra = {}) {
   };
 }
 
+// What this file proves is the read order and the result fields, not engine behaviour. The engine
+// dispatch is stubbed: a real full-tier run over ~4,000 files cost ~37 s and starved the 60 s
+// per-file budget. The stub records what the executor handed the engine, and reports a finding only
+// for a secret line it was actually handed, so the end-to-end test still proves the changed file
+// reached the engine and was attributed.
+let handed = null;
+function stubDispatch() {
+  const real = loadTsTree('app/lib/scan-engine-dispatch.ts');
+  return {
+    CLI_ENGINE_TIERS: real.CLI_ENGINE_TIERS,
+    runEngineForTier: async (input) => {
+      handed = input.fileContents;
+      const hit = handed.find((f) => f.path === CHANGED && /AKIA/.test(f.content));
+      const findings = hit ? [{ module: 'secrets', severity: 'error', message: 'secret', file: CHANGED, line: 1 }] : [];
+      return {
+        modules: [{ name: 'secrets', status: findings.length ? 'failed' : 'passed', issues: findings.length }],
+        totalIssues: findings.length,
+        engineUsed: 'cli',
+        findings,
+        findingSummary: undefined,
+        rootCause: undefined,
+        engineMeta: {},
+      };
+    },
+  };
+}
+
 let mod;
 before(() => {
   mod = loadTsTree('app/lib/scan-executor.ts', {
+    './scan-engine-dispatch': stubDispatch(),
     './db': { getDb: () => { throw new Error('no database in this test'); } },
     './gluecron-client': {
       loadRepoFiles: fakeLoad(),
@@ -77,6 +105,8 @@ describe('capped read puts the changed paths first', () => {
   it('end to end: the changed last-sorting file is analysed in a capped read with a base', async () => {
     const res = await mod.runScan('https://github.com/acme/cap', 'full', { baseRef: BASE_SHA, trust: 'untrusted' });
     assert.equal(res.status, 'complete');
+    assert.ok(handed.some((f) => f.path === CHANGED && f.content === NEW), 'the engine was handed the changed last-sorting file');
+    assert.equal(handed.length, CAP, 'the read is capped');
     const hits = (res.findings || []).filter((f) => f.file === CHANGED);
     assert.ok(hits.length > 0, 'the secret on the changed file is found');
     assert.ok(hits.every((f) => f.inChangedFile === true));
@@ -88,6 +118,7 @@ describe('capped read puts the changed paths first', () => {
   it('control: with no base the capped read leaves the last file out, as today', async () => {
     const res = await mod.runScan('https://github.com/acme/cap', 'full', { trust: 'untrusted' });
     assert.equal(res.status, 'complete');
+    assert.ok(!handed.some((f) => f.path === CHANGED), 'the engine was not handed the last file');
     assert.equal((res.findings || []).filter((f) => f.file === CHANGED).length, 0);
     assert.ok(res.changedAllRead == null, 'no base: the field is null or absent');
   });
