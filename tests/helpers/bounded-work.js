@@ -124,7 +124,26 @@ async function calibrate(thunk, clock) {
   const targetMs = Math.max(MIN_BATCH_MS, TICKS_PER_BATCH * clockStepMs(clock));
   let reps = 1;
   while (reps < MAX_REPS && (await batchMs(thunk, reps, clock)) < targetMs) reps *= 4;
-  return reps;
+  return { reps, targetMs };
+}
+
+/**
+ * One per-call sample of `thunk`, in CPU ms, or Infinity when none could be taken. Calibration runs on a cold
+ * thunk; the JIT then makes the same work several times cheaper, and a batch sized for the cold cost can span
+ * less than one clock tick and read 0 (merge-train preview for #9367, 2026-11-20: hasUseClientDirective "too fast
+ * to time at x64"; a 0 reading on the LARGE size would instead pass anything as "ratio 0"). A batch that reads under
+ * half the calibrated target is not a measurement (its tick rounding is a large share of it): grow the batch x4 and
+ * take it again, up to MAX_REPS. Growth is remembered in `state.reps`. At the cap a positive reading is still taken;
+ * a 0 never is, so work that stays unmeasurable even there ends as `notChecked`, never as a pass.
+ */
+async function sampleMs(thunk, state, clock, stretch) {
+  if (state.unmeasurable) return Infinity; // a batch of MAX_REPS already read 0: more of the same costs time and tells nothing
+  for (;;) {
+    const ms = await batchMs(thunk, state.reps, clock, stretch);
+    if (ms >= state.targetMs / 2 && ms > 0) return ms / state.reps;
+    if (state.reps >= MAX_REPS) { state.unmeasurable = ms <= 0; return ms > 0 ? ms / state.reps : Infinity; }
+    state.reps = Math.min(state.reps * 4, MAX_REPS);
+  }
 }
 
 /**
@@ -138,8 +157,8 @@ async function calibrate(thunk, clock) {
  * and may be called again on the same sampler: the minima only ever fall.
  */
 async function makeSampler(small, large, runs, clock, disturb, limits) {
-  const repsSmall = await calibrate(small, clock);
-  const repsLarge = await calibrate(large, clock);
+  const stateSmall = await calibrate(small, clock);
+  const stateLarge = await calibrate(large, clock);
   const perBlock = Math.max(2, Math.ceil(runs / 2)); // 3 samples a size a round at the default 5 runs: the happy path (2 rounds) costs what the old fixed 2 x 3 did
   const best = { small: Infinity, large: Infinity };
   let rounds = 0;
@@ -148,8 +167,8 @@ async function makeSampler(small, large, runs, clock, disturb, limits) {
   const stretchFor = (which) => { const n = seen[which]; seen[which] += 1; return disturb ? Number(disturb(which, n)) || 1 : 1; };
   const round = async () => {
     const t0 = clock();
-    for (let i = 0; i < perBlock; i += 1) best.small = Math.min(best.small, (await batchMs(small, repsSmall, clock, stretchFor('small'))) / repsSmall);
-    for (let i = 0; i < perBlock; i += 1) best.large = Math.min(best.large, (await batchMs(large, repsLarge, clock, stretchFor('large'))) / repsLarge);
+    for (let i = 0; i < perBlock; i += 1) best.small = Math.min(best.small, await sampleMs(small, stateSmall, clock, stretchFor('small')));
+    for (let i = 0; i < perBlock; i += 1) best.large = Math.min(best.large, await sampleMs(large, stateLarge, clock, stretchFor('large')));
     rounds += 1;
     roundCost = Math.max(roundCost, clock() - t0);
   };
@@ -257,7 +276,7 @@ async function measureGrowth(makeWork, opts) {
   const tLarge = sampler.best.large;
   const ratio = tLarge / tSmall;
   // Not checked only when even the window reached could not be measured; the base window is always judged.
-  const notChecked = !(tSmall > 0 && Number.isFinite(ratio));
+  const notChecked = !(Number.isFinite(tSmall) && tSmall > 0 && Number.isFinite(tLarge) && tLarge > 0 && Number.isFinite(ratio));
   return { mode: 'time', tSmall, tLarge, k, limit, ratio, sizes: used, factor, stoppedEarly, notChecked, rounds: sampler.rounds(), superlinear: ratio >= limit };
 }
 
