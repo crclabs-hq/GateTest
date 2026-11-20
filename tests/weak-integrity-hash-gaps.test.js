@@ -132,7 +132,42 @@ describe('review: token and salt near a non-credential digest stay quiet', () =>
     assert.deepStrictEqual(await findings(src), []);
   });
   it('a salted md5 file checksum for a download is not a credential hash', async () => {
-    const src = "const crypto = require('crypto');\nfunction fileTag(buf, salt) {\n  return crypto.createHash('md5').update(buf).update(salt).digest('hex');\n}\n";
+    const src = "const crypto = require('crypto');\nfunction fileTag(buf, salt) {\n  return crypto.createHash('md5').update(buf).digest('hex') + salt;\n}\n";
     assert.deepStrictEqual(await findings(src), []);
+  });
+});
+
+describe('ruling: token or salt as the hashed operand is a warning; the password word keeps the error', () => {
+  it('createHash(sha1).update(token) is one weak-integrity-hash warning', async () => {
+    const all = await findings("const crypto = require('crypto');\nfunction h(token) {\n  return crypto.createHash('sha1').update(token).digest('hex');\n}\n");
+    assert.equal(all.length, 1);
+    assert.ok(all[0].name.startsWith('security:weak-integrity-hash'));
+    assert.equal(all[0].severity, 'warning');
+  });
+  it('a sha1(token) helper call is one weak-integrity-hash warning', async () => {
+    const all = await findings("const crypto = require('crypto');\nconst sha1 = (x) => crypto.createHash('sha1').update(x).digest('hex');\nfunction h(token) { return sha1(token); }\n");
+    assert.equal(all.length, 1);
+    assert.ok(all[0].name.startsWith('security:weak-integrity-hash'));
+    assert.equal(all[0].severity, 'warning');
+  });
+  it('md5(salt + password) stays an error from the credential rule', async () => {
+    const all = await findings("const crypto = require('crypto');\nconst md5 = (x) => crypto.createHash('md5').update(x).digest('hex');\nfunction hashPw(password, salt) { return md5(salt + password); }\n");
+    assert.equal(all.length, 1);
+    assert.ok(all[0].name.startsWith('security:weak-password-hash'));
+    assert.equal(all[0].severity, 'error');
+  });
+});
+
+describe('ruling: expected* operands, etag-like stay quiet and signature-like still fire', () => {
+  const body = (operand) => "const crypto = require('crypto');\nfunction hasChanged(body, " + operand + ") {\n  const d = crypto.createHash('md5').update(body).digest('hex');\n  return d === " + operand + ";\n}\n";
+  it('hasChanged(body, expectedEtag | expectedCacheKey | expectedFingerprint) is quiet', async () => {
+    for (const o of ['expectedEtag', 'expectedCacheKey', 'expectedFingerprint']) assert.deepStrictEqual(await findings(body(o)), [], o);
+  });
+  it('hasChanged(body, expectedSig | expectedMac | expectedHash) still fires once at warning', async () => {
+    for (const o of ['expectedSig', 'expectedMac', 'expectedHash']) {
+      const r = await integrity(body(o));
+      assert.equal(r.length, 1, o);
+      assert.equal(r[0].severity, 'warning');
+    }
   });
 });

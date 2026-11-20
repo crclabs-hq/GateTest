@@ -396,12 +396,15 @@ const NON_SECURITY_TOKENS = new Set(['etag', 'etags', 'cache', 'cached', 'finger
 // An operand that is a provided signature / MAC / expected hash: a compare
 // against one is an integrity decision whatever change-detection words are near.
 const SIGNATURE_OPERAND_TOKENS = new Set(['sig', 'sigs', 'signature', 'signatures', 'mac', 'hmac', 'expected', 'expectedhash', 'expectedmac', 'expectedsig', 'expectedsignature', 'providedsignature']);
+const BENIGN_OPERAND_TOKENS = new Set(['etag', 'etags', 'cache', 'cached', 'fingerprint', 'dedupe', 'dedup', 'gravatar', 'avatar', 'oid']);
 const COMPARE_OPERAND_RE = /([\w$.]+)(?=\s*(?:===|!==|==|!=))|(?:===|!==|==|!=)\s*([\w$.]+)|timingSafeEqual\s*\(([^)]*)\)/g;
 function comparesAgainstSignature(text) {
   let m;
   COMPARE_OPERAND_RE.lastIndex = 0;
   while ((m = COMPARE_OPERAND_RE.exec(text)) !== null) {
-    if (hasToken(identTokens(m[1] || m[2] || m[3] || ''), SIGNATURE_OPERAND_TOKENS)) return true;
+    const toks = identTokens(m[1] || m[2] || m[3] || '');
+    // expectedEtag / expectedCacheKey / expectedFingerprint are not signatures.
+    if (hasToken(toks, SIGNATURE_OPERAND_TOKENS) && !hasToken(toks, BENIGN_OPERAND_TOKENS)) return true;
   }
   return false;
 }
@@ -525,6 +528,22 @@ const CREDENTIAL_WEAK_RE = /\b(?:pwd|pin)\b/i;
 // The original literal weak-hash shape, createHash('md5'|'sha1'): one definition for both rules.
 const CREATE_HASH_RE = /createHash\s*\(\s*['"`]/g;
 const WEAK_HASH_RE = /createHash\s*\(\s*['"`](md5|sha1|sha-1)['"`]/iy;
+// Is `token` or `salt` itself the whole data argument of a digest call:
+// `.update(token)`, `subtle.digest(alg, salt)`, `md5(token)` / `sha1(token)`?
+const DIGEST_OPERAND_RES = [/\.update\s*\(([^()]*)\)/g, /subtle\s*\.digest\s*\([^,()]*,([^()]*)\)/g, /\b(?:md5|sha-?1)\s*\(([^()]*)\)/gi];
+function hashesTokenOrSalt(text) {
+  for (const re of DIGEST_OPERAND_RES) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const arg = m[1].trim();
+      if (!/^[\w$.]+$/.test(arg)) continue;
+      const toks = identTokens(arg.split('.').pop());
+      if (toks.has('token') || toks.has('salt')) return true;
+    }
+  }
+  return false;
+}
 function credentialContext(lines, i) {
   const windowText = lines.slice(Math.max(0, i - 2), i + 2).join('\n');
   return CREDENTIAL_STRONG_RE.test(windowText) || CREDENTIAL_WEAK_RE.test(windowText);
@@ -1469,8 +1488,11 @@ class SecurityModule extends BaseModule {
           // until its precision is proven >= 0.95 (Doctrine 16).
           const credential = credentialContext(lines, i);
           if (credential && weakHashAt(code, lines[i], CREATE_HASH_RE, WEAK_HASH_RE)) continue;
+          // `token` / `salt` are credential-like only as the hashed operand
+          // itself (ruling): a nearby identifier alone stays quiet.
+          const operand = hashesTokenOrSalt(masked.slice(Math.max(0, i - 2), i + 3).join('\n'));
           evidence = integrityEvidence(masked, lines, i)
-            || (credential ? 'a credential-like value is hashed with it; this shape is not yet measured, so it is a warning' : null);
+            || ((credential || operand) ?'a credential-like value is hashed with it; this shape is not yet measured, so it is a warning' : null);
         }
         if (!evidence) continue;
         result.addCheck(`security:weak-integrity-hash:${relPath}:${i + 1}`, false, {
