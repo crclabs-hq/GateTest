@@ -1618,6 +1618,16 @@
       "unblocks": "Runtime-scan dispatch for /web and /wp scans (website/app/lib/vapron-dispatch.js POSTs {base}/api/jobs/web-runtime-scan). Measured 2026-11-21: the box sets only the alias VAPRON_BASE_URL, host api.vapron.ai path /api/platform; TALLRIG_BASE_URL is unset. Tallrig PR #9679 (Craig 2026-11-21) makes vapron hosts 301 to tallrig.com, and a 301 turns that POST into a GET. The lead has asked Tallrig to answer 308 on api.vapron.ai/api/* meanwhile.",
       "step": "In /admin/secrets set TALLRIG_BASE_URL = https://api.tallrig.com/api/platform (it takes precedence over the VAPRON_BASE_URL alias, env-catalogue.js:229). It applies on the next deploy restart; no extra restart needed. Then the VAPRON_BASE_URL line can be removed from /opt/gatetest/website/.env.local.",
       "done": false
+    },
+    {
+      "id": "legal-subprocessor-vendor-names",
+      "title": "Legal pages: allow AI-vendor names in the sub-processor list, and confirm which providers that list names",
+      "since": "2026-11-21",
+      "priority": 2,
+      "where": "website/app/legal/_facts.js and the /legal/* pages (Boss Rule 9: public-facing legal text)",
+      "unblocks": "Two conflicts the 2026-11-21 public-site walk found. (1) The vendor-neutral rule (tests/public-copy-vendor-neutral.test.js) forbids naming an AI vendor in public copy, but a sub-processor list must name every processor by law. (2) The legal list the walker read differs from CLAUDE.md's (Neon, Vultr, Cloudflare, Resend, Sentry).",
+      "step": "Decide: (a) record a legal-pages exemption in the vendor-neutral test, scoped to the sub-processor table only, and (b) confirm the true current processor list. The lead then makes the legal page, _facts.js and CLAUDE.md agree in one PR.",
+      "done": false
     }
   ]
 }
