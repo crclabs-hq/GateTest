@@ -9,6 +9,8 @@ import * as tallrigPushEventStore from "@/app/lib/tallrig-push-event-store";
 import * as pullDeployStatus from "@/app/lib/pull-deploy-status";
 import * as engineBuild from "@/app/lib/engine-build";
 import * as backupStatus from "@/app/lib/backup-status";
+// The one definition of the patch clocks (engine and site share it; no website copy).
+import * as patchSla from "../../../../src/core/patch-sla";
 import * as dbHealth from "@/app/lib/db-health";
 import * as schemaStatus from "@/app/lib/migrate/status";
 import * as migrateAdapter from "@/app/lib/migrate/adapter";
@@ -93,6 +95,10 @@ export async function GET() {
   } catch {
     verdict = null;
   }
+  // GT-S.18 (Doctrine 15): days behind the Node and Postgres patch floors. No network here:
+  // the floors file is regenerated nightly; a missing or stale one reads not_checked.
+  // readPatchBlock never throws (an unreadable server_version is postgres not_checked).
+  const patch = await patchSla.readPatchBlock({ sql: getDb() });
   const backups = backupStatus.readBackupStatus();
   const { healthy, healthReasons, healthNotes } = platformHealth.computePlatformHealth({ verdict, backups });
 
@@ -112,6 +118,7 @@ export async function GET() {
       // ADR-009: ok / stale / failed / not_checked from the box's backup
       // health files; never throws (a missing file is not_checked).
       backups,
+      patch,
       database: { oldestTransaction },
       schema,
       consoleSchema,
