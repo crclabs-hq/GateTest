@@ -88,3 +88,57 @@ describe('authBypass: a same-file gate helper whose result is ignored (KI 175)',
     assert.equal(f.length, 0, dump(f));
   });
 });
+
+// A same-file helper whose failure path THROWS enforces by itself: a bound-but-unchecked
+// result from it is protection (review of 008ab25fa). A helper that RETURNS its failure
+// still needs the handler to act on the result.
+const THROWING = [
+  'async function guard(req: Request) {',
+  '  if (!req.headers.get("authorization")) throw new Response("no", { status: 401 });',
+  '  return { id: 1 };',
+  '}',
+].join('\n');
+const throwingFn = (call) => [
+  THROWING,
+  'export async function POST(req: Request) {',
+  ...call,
+  '  return Response.json({ ok: true });',
+  '}',
+].join('\n');
+const throwingArrow = (call) => [
+  THROWING,
+  'export const POST = async (req: Request) => {',
+  ...call,
+  '  return Response.json({ ok: true });',
+  '};',
+].join('\n');
+
+describe('authBypass: a same-file helper that throws on failure enforces by itself', () => {
+  const used = ['  const user = await guard(req);', '  await db.insert({ owner: user.id });'];
+  const unused = ['  const user = await guard(req);', '  await db.insert({ ok: true });'];
+  const unbound = ['  await guard(req);', '  await db.insert({ ok: true });'];
+  it('QUIET: throwing helper, result bound and used', async () => {
+    const f = await findings({ [ROUTE]: throwingFn(used) });
+    assert.equal(f.length, 0, dump(f));
+  });
+  it('QUIET: throwing helper, result bound and unused', async () => {
+    const f = await findings({ [ROUTE]: throwingFn(unused) });
+    assert.equal(f.length, 0, dump(f));
+  });
+  it('QUIET: throwing helper, arrow handler, bound and used', async () => {
+    const f = await findings({ [ROUTE]: throwingArrow(used) });
+    assert.equal(f.length, 0, dump(f));
+  });
+  it('QUIET: throwing helper, arrow handler, bound and unused', async () => {
+    const f = await findings({ [ROUTE]: throwingArrow(unused) });
+    assert.equal(f.length, 0, dump(f));
+  });
+  it('QUIET: throwing helper, unbound call', async () => {
+    const f = await findings({ [ROUTE]: throwingFn(unbound) });
+    assert.equal(f.length, 0, dump(f));
+  });
+  it('FIRES: a returning helper whose result is dropped (control)', async () => {
+    const f = await findings({ [ROUTE]: local([]) });
+    assert.equal(f.length, 1, dump(f));
+  });
+});

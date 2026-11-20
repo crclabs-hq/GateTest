@@ -375,7 +375,9 @@ function sameFileFunctionBodies(content) {
  * The call `m` (a `callee(req` match in `body`) forwards or enforces its result: it is not bound
  * to a variable, or the bound value is tested with an exit, or it is returned.
  */
-function resultActedOn(body, m) {
+function resultActedOn(body, m, calleeBody = '') {
+  // A helper whose failure path THROWS enforces by itself: the handler never reaches the next line.
+  if (/\bthrow\b/.test(calleeBody)) return true;
   const head = body.slice(0, m.index);
   const bound = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?$/.exec(head);
   if (!bound) return true;
@@ -411,7 +413,7 @@ function delegatedAuth(content, body, paramName, bodies, seen = new Set(), depth
     const { body: calleeBody, param: calleeParam } = bodies.get(callee);
     // A same-file helper whose result is bound and never acted on stops nothing (KI 175):
     // its auth vocabulary is not this handler's protection.
-    if (!resultActedOn(body, m)) continue;
+    if (!resultActedOn(body, m, calleeBody)) continue;
     if (hasAuth(calleeBody)) return true;
     if (delegatedAuth(content, calleeBody, calleeParam || paramName, bodies, seen, depth + 1)) return true;
   }
