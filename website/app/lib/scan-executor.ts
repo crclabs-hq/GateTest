@@ -539,10 +539,15 @@ export async function runScan(
         const c = changedAll.get(f.path);
         if (c !== undefined) changedFiles.set(f.path, c);
       }
-      // Two separate signals. changedAllRead: false only when a changed path did not fit, or the head
-      // read was cut at the wide cap (the change set itself may be incomplete).
-      changedAllRead = capped.changedBeyondCap === 0 && !headCutAtWideCap;
-      changedUnread = changedAllRead ? undefined : { count: headCutAtWideCap ? null : capped.changedBeyondCap, paths: capped.unreadPaths.slice(0, 20) };
+      // Three answers. false: a changed path we found did not fit the cap (known, and named).
+      // null: the head read was cut at the wide cap and nothing found was dropped, so whether a
+      // changed file sits beyond the wide read is unknowable from content alone; "not read" would be a
+      // claim we cannot back, and on a repository over WIDE_MAX_FILES it fired on every PR (2026-11-20,
+      // PR 9482's own gate). true: the whole tree fitted and every changed path was read. The real
+      // answer for the null case needs the change's path list from the git host (KI 178).
+      if (capped.changedBeyondCap > 0) changedAllRead = false;
+      else changedAllRead = headCutAtWideCap ? null : true;
+      changedUnread = changedAllRead === false ? { count: headCutAtWideCap ? null : capped.changedBeyondCap, paths: capped.unreadPaths.slice(0, 20) } : undefined;
       // The repository was capped whenever more files were read than the cap, changed ones or not.
       if (capped.changedBeyondCap > 0) {
         loaded.truncated = true;

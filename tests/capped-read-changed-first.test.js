@@ -150,6 +150,31 @@ describe('capped read puts the changed paths first', () => {
     } finally { allDiffer = false; }
   });
 
+  // 2026-11-20, PR 9482's own gate: this repository has 6,788 files, over the 6,000-file wide read. The
+  // head read is cut there, so a change outside it cannot be seen by content; "not read" was claimed on
+  // every PR and blocked them. Unknown is null (KI 178 gets the path list from the git host).
+  it('a tree over the wide read with nothing found dropped: changedAllRead is null, not false', async () => {
+    fileCount = 6800;
+    try {
+      const res = await mod.runScan('https://github.com/acme/cap', 'full', { baseRef: BASE_SHA, trust: 'untrusted' });
+      assert.equal(res.status, 'complete');
+      assert.strictEqual(res.changedAllRead, null, 'head cut at the wide read, nothing known dropped: unknown');
+      assert.equal(res.changedUnread, undefined);
+      assert.strictEqual(res.coverageTruncated, true, 'the partial read is still reported');
+    } finally { fileCount = 4100; }
+  });
+
+  it('control: over the wide read with changed files found and dropped, changedAllRead stays false', async () => {
+    fileCount = 6800;
+    allDiffer = true;
+    try {
+      const res = await mod.runScan('https://github.com/acme/cap', 'full', { baseRef: BASE_SHA, trust: 'untrusted' });
+      assert.strictEqual(res.changedAllRead, false, 'known dropped changed files are a real "not read"');
+      assert.strictEqual(res.changedUnread.count, null, 'the true total is unknowable past the wide read');
+      assert.ok(res.changedUnread.paths.length > 0);
+    } finally { fileCount = 4100; allDiffer = false; }
+  });
+
   it('control: a 3999-file repo is not capped (coverageTruncated false, changedAllRead true)', async () => {
     fileCount = 3996; // + package.json + the changed file + 0 = 3998 text files
     try {
