@@ -729,6 +729,24 @@ rm -rf website/.next-prev
 if [ -d website/.next ]; then mv website/.next website/.next-prev; fi
 mv website/.next-staging website/.next
 
+# Let the hosted scans that are running finish before the restart kills them (2026-11-20: every
+# deploy threw away the 1-2 scans in flight, 4-5 min of work each). deploy-drain.js sets the drain
+# flag (the tick then claims nothing new), waits until none is running, hard cap 300 s, and ALWAYS
+# returns: a probe that cannot count says NOT CHECKED and the restart goes ahead. The trap clears
+# the flag however this script ends; it is also cleared right after the restart, and a flag the
+# trap never got to run for expires by itself (scan-drain.js, 360 s). docs/deploy/PULL-DEPLOY.md.
+DRAIN_JS="scripts/deploy/deploy-drain.js"
+drain_clear() { if [ -f "$DRAIN_JS" ]; then node "$DRAIN_JS" clear >/dev/null 2>&1 || true; fi; }
+if [ -f "$DRAIN_JS" ] && [ "${GATETEST_DRAIN_ON_DEPLOY:-1}" != "0" ]; then
+  step drain
+  trap drain_clear EXIT
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 330 node "$DRAIN_JS" wait || echo "[deploy] drain: NOT CHECKED - the wait step failed or timed out; restarting now" >&2
+  else
+    node "$DRAIN_JS" wait || echo "[deploy] drain: NOT CHECKED - the wait step failed; restarting now" >&2
+  fi
+fi
+
 # Restart the service.
 step restart
 if [ -n "${GATETEST_RESTART_CMD:-}" ]; then
@@ -781,6 +799,8 @@ else
     echo "[deploy] WARNING: no restart mechanism found (set GATETEST_RESTART_CMD) — build is in place but the old process is still serving." >&2
   fi
 fi
+
+drain_clear
 
 # Post-deploy smoke: the endpoints that burned us when the box served a stale build.
 step health
