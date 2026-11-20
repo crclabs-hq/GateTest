@@ -147,9 +147,9 @@ describe('GT-F.94 hosted scans: a crash is partial, never Passed', () => {
       assert.match(verdict.ungradedLine(crashOnly), /not a pass/);
     });
 
-    it('Gluecron: status stays "passed" (its contract) and the summary says partial', () => {
+    it('Gluecron: status is "error" (could not judge, never "passed") and the summary says partial', () => {
       const p = gluecron.buildGluecronPayload({ repository: 'alice/webapp', sha: SHA, scanResult: crashOnly });
-      assert.strictEqual(p.status, 'passed');
+      assert.strictEqual(p.status, 'error');
       assert.match(p.summary, /Partial: \d+ of \d+ modules completed; 1 did not complete/);
       assert.doesNotMatch(p.summary, /modules passed/);
       assert.match(p.summary, /none blocking/, 'the findings of the modules that ran are still counted');
