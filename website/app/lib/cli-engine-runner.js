@@ -284,6 +284,9 @@ function translateResult(r) {
     details,
     bands: bandCountsOfResult(r),
     ...(r.skipped ? { skipped: r.skipped } : {}),
+    // A module that could not look here (runner skipKind 'not_checked', e.g. cveFeed with undetailed advisories): the
+    // reason rides the envelope so the hosted verdict names it beside a clean result (gate-verdict.js notCheckedModulesOf).
+    ...(r.skipKind === 'not_checked' && !crashed ? { notChecked: String(r.skipped || r.error || 'not checked').slice(0, 300) } : {}),
     ...(crashed ? { crashed, ...(r.skipped || status !== 'skipped' ? {} : { skipped: `did not complete: ${crashed}` }) } : {}),
   };
 }

@@ -54,6 +54,8 @@
 const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
+const { LICENSED_MODULE_IDS } = require('./licensed-entitlement');
+
 const ENFORCING_MODES = new Set(['strict', 'admin']);
 
 /**
@@ -99,6 +101,30 @@ function crashedModulesOf(scanResult) {
   if (live.length > 0) return live;
   const stored = storedCrashOf(scanResult);
   return stored ? stored.names.map((name) => ({ name, reason: 'did not complete' })) : [];
+}
+
+/**
+ * The modules that ran, found nothing and said so: they could not look here (`notChecked`, stamped by
+ * cli-engine-runner.js `translateResult` from the engine's skipKind 'not_checked'; cveFeed with advisories it could
+ * not detail). Not a crash (that is `crashedModulesOf`) and not a licensed module (its own sentence,
+ * licensed-entitlement.js). A clean result that carries one is never read as "everything checked" (Doctrine 1, 6).
+ *
+ * @param {object} scanResult
+ * @returns {Array<{name: string, reason: string}>}
+ */
+function notCheckedModulesOf(scanResult) {
+  const modules = Array.isArray(scanResult && scanResult.modules) ? scanResult.modules : [];
+  return modules
+    .filter((m) => m && m.notChecked && !m.crashed && !LICENSED_MODULE_IDS.includes(m.name))
+    .map((m) => ({ name: String(m.name), reason: String(m.notChecked).replace(/^NOT CHECKED:\s*/, '').replace(/\s+/g, ' ').slice(0, 160) }));
+}
+
+/** One sentence naming them, or null: "Not checked: `cveFeed` (reason) — not a full pass." */
+function notCheckedSentence(scanResult) {
+  const list = notCheckedModulesOf(scanResult);
+  if (list.length === 0) return null;
+  const shown = list.slice(0, 3).map((m) => `\`${m.name}\` (${m.reason})`).join(', ') + (list.length > 3 ? `, +${list.length - 3} more` : '');
+  return `Not checked: ${shown} — the rest ran; this is not a full pass`;
 }
 
 /**
@@ -993,6 +1019,8 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   if (diffScope) reason += ` · ${diffScope.sentence}`;
   const unreadFiles = unreadFilesOf(scanResult);
   if (unreadFiles) reason += ` · ${unreadFiles.sentence}`;
+  const notChecked = notCheckedSentence(scanResult);
+  if (notChecked) reason += ` · ${notChecked}`;
 
   // A changed file that was never read: a clean verdict becomes "could not judge"
   // (error, never the green tick). A real blocker keeps its failure; the words lead.
@@ -1155,4 +1183,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, unreadChangedSentence, unreadFilesOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, notCheckedModulesOf, notCheckedSentence, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, unreadChangedSentence, unreadFilesOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };

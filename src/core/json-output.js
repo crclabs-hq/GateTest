@@ -103,7 +103,7 @@ function plural(n, word) {
  * One line a status bar or output channel can show.
  * "quick scan BLOCKED — 2 errors, 3 warnings, 1 note across 12 modules (1.2s)"
  */
-function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChecked, nothingCheckedWhy, files, budget, notChecked }) {
+function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChecked, nothingCheckedWhy, files, budget, notChecked, skippedNotChecked }) {
   const parts = [plural(counts.errors, 'error'), plural(counts.warnings, 'warning'), plural(counts.notes, 'note')];
   const where = files && files.length ? ` in ${plural(files.length, 'file')}` : '';
   const secs = typeof duration === 'number' ? ` (${(duration / 1000).toFixed(1)}s)` : '';
@@ -116,7 +116,11 @@ function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChec
   const crashed = Array.isArray(notChecked) && notChecked.length > 0
     ? ` — NOT CHECKED: ${notChecked.map((m) => m.module).join(', ')} crashed (findings from ${notChecked.length === 1 ? 'it are' : 'them are'} partial)`
     : '';
-  return `${scope} ${gateStatus} — ${parts.join(', ')}${where} across ${plural(modules.total, 'module')}${secs}${empty}${cut}${crashed}`;
+  // A module that could not look here (skipKind not_checked) is named too, beside the crashed ones.
+  const skips = Array.isArray(skippedNotChecked) && skippedNotChecked.length > 0
+    ? ` — NOT CHECKED: ${skippedNotChecked.map((m) => m.module).join(', ')} could not look here (see each reason)`
+    : '';
+  return `${scope} ${gateStatus} — ${parts.join(', ')}${where} across ${plural(modules.total, 'module')}${secs}${empty}${cut}${crashed}${skips}`;
 }
 
 /**
@@ -232,7 +236,7 @@ function buildJsonOutput(summary, ctx) {
     rawGateStatus: summary.rawGateStatus || gateStatus,
     exitCode: ctx.exitCode,
     nothingChecked: summary.nothingChecked === true,
-    summary: summaryLine({ scope, gateStatus, counts, modules, duration: summary.duration, nothingChecked: summary.nothingChecked === true, nothingCheckedWhy: summary.nothingCheckedWhy || null, files, budget: summary.budget || null, notChecked }),
+    summary: summaryLine({ scope, gateStatus, counts, modules, duration: summary.duration, nothingChecked: summary.nothingChecked === true, nothingCheckedWhy: summary.nothingCheckedWhy || null, files, budget: summary.budget || null, notChecked, skippedNotChecked: Array.isArray(summary.skippedNotChecked) ? summary.skippedNotChecked : [] }),
     counts,
     modules: {
       total: modules.total || 0,

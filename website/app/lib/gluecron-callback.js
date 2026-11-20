@@ -42,7 +42,7 @@
  *   }
  */
 
-const { computeGateVerdict, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf } = require("./gate-verdict");
+const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf } = require("./gate-verdict");
 const { merjaxEnv } = require("./git-host-config");
 const { mintFindingIds, scanKeyOf } = require("../../../src/core/finding-label-id");
 
@@ -278,6 +278,11 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
   // ADR-020: a pass on a diff-scoped scan says what it covered, in the words every surface shares
   // (a "N modules passed" line alone would read as the whole repository).
   if (verdict.diffScope && status !== "error" && status !== "pending") summary = `${summary} · ${verdict.diffScope.sentence}`;
+
+  // A module that could not look here (cveFeed with undetailed advisories) is named on a pass, so a
+  // green status never reads as "everything checked" (Doctrine 1, 6). Failure/findings branches carry it in verdict.reason.
+  const notChecked = notCheckedSentence(result);
+  if (notChecked && status === "passed" && !summary.includes(notChecked)) summary = `${summary} · ${notChecked}`;
 
   const echoedEventId = validEventId(eventId);
   const blocking = withFindingIds(inChangeBlockersOf(result), { eventId: echoedEventId, repository, sha });
