@@ -694,6 +694,7 @@ class GateTestRunner extends EventEmitter {
     this.options = {
       stopOnFirstFailure: false,
       parallel: false,
+      concurrency: undefined, // parallel only: max modules in flight; undefined = all
       autoFix: false,           // --fix: automatically apply safe fixes
       diffOnly: false,          // --diff: only scan git-changed files
       changedFiles: null,       // list of changed files (populated by diff mode)
@@ -1116,20 +1117,29 @@ class GateTestRunner extends EventEmitter {
   }
 
   async _runParallel(moduleNames) {
-    // Modules launch back-to-back rather than via one synchronous
-    // `.map()`, so a budget check between dispatches can still catch
-    // modules that have not started yet. This does not change today's
-    // unlimited behaviour (no --budget): the check is a no-op and every
-    // module still launches immediately, same as `Promise.all` did.
-    const promises = [];
-    for (const name of moduleNames) {
-      if (this._budgetExhausted()) {
-        this._budgetDeferredModules.push(name);
-        continue;
+    // A bounded pool: at most `options.concurrency` modules in flight (all of
+    // them when unset, the historical behaviour). A module is dispatched only
+    // after the budget check, so a budget cut leaves exactly the modules that
+    // never started in `_budgetDeferredModules`, in suite order (the queue is
+    // drained in order, so the deferred set is a suffix of the list, never a
+    // scheduling accident). Results keep suite order whatever finishes first.
+    const limit = Number.isInteger(this.options.concurrency) && this.options.concurrency > 0
+      ? this.options.concurrency : moduleNames.length;
+    const slots = new Array(moduleNames.length);
+    let next = 0;
+    const lane = async () => {
+      while (next < moduleNames.length) {
+        const i = next++;
+        if (this._budgetExhausted()) {
+          this._budgetDeferredModules.push(moduleNames[i]);
+          continue;
+        }
+        slots[i] = await this._runModule(moduleNames[i]);
       }
-      promises.push(this._runModule(name));
-    }
-    this.results = await Promise.all(promises);
+    };
+    await Promise.all(Array.from({ length: Math.min(limit, moduleNames.length) }, lane));
+    this.results = slots.filter((r) => r !== undefined);
+    this._budgetDeferredModules.sort((x, y) => moduleNames.indexOf(x) - moduleNames.indexOf(y));
   }
 
   /** One licence resolution per run, shared by every licensed module (also under --parallel). */
