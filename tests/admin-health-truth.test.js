@@ -122,6 +122,12 @@ describe('proof 6: stale means deployed ≠ main, never age', () => {
   it('behind main reads "≠ main · N behind" with a high mark; ahead, diverged and unknown say so', async () => {
     assert.deepEqual((await buildStatus(compareSays('behind', 4), HOUR)).relation, { mark: 'high', text: '≠ main · 4 behind' });
     assert.deepEqual((await buildStatus(compareSays('diverged'), HOUR)).relation, { mark: 'high', text: '≠ main · diverged, ? behind' });
+    // 'ahead' cannot be read from a commits listing (it reads as diverged), but the line a main-ahead answer would print stays pinned.
+    const { deployRelation } = loadTs('app/lib/admin-build-status.ts', {
+      '@/app/lib/engine-build': { buildStamp: () => ({ commit: DEPLOYED, builtAt: null }) },
+      '@/app/lib/git-host-config': { merjaxEnv: () => 'tok', gitHostBaseUrl: () => 'https://merjax.test' },
+    });
+    assert.deepEqual(deployRelation({ status: 'ahead', behindBy: 0, aheadBy: 3, commit: null, checked: true }), { mark: 'high', text: '≠ main · 3 ahead' });
     const unknown = (await buildStatus(refused, HOUR)).relation;
     assert.equal(unknown.mark, 'notrun');
     assert.match(unknown.text, /^cannot tell — /);
