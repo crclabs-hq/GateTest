@@ -72,7 +72,7 @@ const SANCTIONED_TODO_TAGS = ['host-parity'];
  * marker, a colon alone, any other tag and a tag with no reason are not sanctioned.
  */
 function isSanctionedTodo(text, start, len) {
-  if (text.slice(start, start + len) !== 'TODO') return false;
+  if (text.slice(start, start + len) !== 'TODO') return false; // no-slop-ok: the rule's own marker word
   const rest = text.slice(start + len);
   const tag = SANCTIONED_TODO_TAGS.find((t) => rest.startsWith(`(${t})`));
   if (!tag) return false;
