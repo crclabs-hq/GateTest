@@ -157,7 +157,7 @@ const IDENT = /^\s*([\w$]+)\s*$/;
 // string replace), null when its shape is not understood.
 function oneReplace(kind, a, joinArg, code, sk, loops) {
   const first = a[0] || '';
-  const re = /^\s*\/((?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\n])+)\/([a-z]*)\s*$/s.exec(first);
+  const re = /^\s*\/((?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\n[])+)\/([a-z]*)\s*$/s.exec(first);
   const str = literal(first);
   if (kind === 'split') {
     const val = literal(joinArg);
