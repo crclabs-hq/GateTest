@@ -12,7 +12,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { WALK_EXCLUDES } = require('../core/walk-excludes');
 const { literalKindAt } = require('../core/source-strip');
-const { readRemovedLines } = require('../core/secret-history');
+const { checkHistory } = require('../core/secret-history');
 
 /**
  * Values that ANNOUNCE they are not credentials.
@@ -1544,7 +1544,7 @@ class SecretsModule extends BaseModule {
     this._checkGitignore(projectRoot, result, vouched);
 
     // GT-S.7: credentials that were committed and later deleted (not in `quick`).
-    this._checkHistory(projectRoot, result, config);
+    this._checkHistory(projectRoot, result, config, totalSecrets);
 
     if (totalSecrets === 0) {
       // `evidence`: a coverage figure, so a not-checked note from the history
@@ -1553,93 +1553,12 @@ class SecretsModule extends BaseModule {
     }
   }
 
-  /**
-   * `secrets:history` (GT-S.7): a bounded pass over the removed lines of recent
-   * commits. Warning severity: a new rule starts at warning (Doctrine 16).
-   * Off by default in the `quick` suite (it reads git); `modules.secrets.history`
-   * (`true`/`false`, or `{ maxCommits, maxBytes, timeoutMs }`) overrides.
-   */
-  _checkHistory(projectRoot, result, config) {
-    const opts = config && config._runnerOptions ? config._runnerOptions : {};
-    const modCfg = (config && config.modules && config.modules.secrets) || (config && config.secrets) || {};
-    const setting = modCfg.history;
-    if (setting === false || (opts.suite === 'quick' && setting === undefined)) return;
-    const limits = setting && typeof setting === 'object' ? setting : {};
-    const scan = readRemovedLines(projectRoot, {
-      hosted: opts.hosted === true,
-      maxCommits: limits.maxCommits,
-      maxBytes: limits.maxBytes,
-      timeoutMs: limits.timeoutMs,
-      wantPath: (rel) => SOURCE_EXTENSIONS.includes(path.extname(rel).toLowerCase())
-        && !FIXTURE_PATH_RE.test(rel) && !/(?:^|\/)src\/modules\//.test(rel),
+  /** `secrets:history` (GT-S.7): see src/core/secret-history.js `checkHistory`; the detector it calls is `_findInContent`. */
+  _checkHistory(projectRoot, result, config, treeSecrets = 0) {
+    checkHistory(this, projectRoot, result, config, treeSecrets, {
+      sourceExtensions: SOURCE_EXTENSIONS,
+      wantsPath: (rel) => !FIXTURE_PATH_RE.test(rel) && !/(?:^|\/)src\/modules\//.test(rel),
     });
-    if (scan.state === 'not_checked') {
-      result.addCheck('secrets:history', true, { severity: 'info', notChecked: true, message: `secrets:history NOT checked: ${scan.reason}` });
-      return;
-    }
-    const hits = this._historyHits(projectRoot, scan.files);
-    const MAX_REPORTED = 50;
-    // One finding per commit and file, like the tree scan's one per file.
-    const groups = new Map();
-    for (const h of hits) {
-      const key = `${h.sha}\0${h.path}`;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(h);
-    }
-    for (const g of [...groups.values()].slice(0, MAX_REPORTED)) {
-      const sha = g[0].sha.slice(0, 8);
-      const first = g[0];
-      result.addCheck(`secrets:history:${sha}:${first.path}`, false, {
-        severity: 'warning',
-        file: first.path,
-        line: first.line,
-        message: `${g.length} credential(s) (${[...new Set(g.map((h) => h.type))].slice(0, 4).join(', ')}) were committed and held by ${sha} (${first.path}:${first.line}), removed in ${first.removedIn.slice(0, 8)}, but they are still readable in git history. Deleting a key did not remove it: rotate the credential`,
-        evidence: g.slice(0, 5).map((h) => `${h.type} at line ${h.line} of ${h.path} in commit ${sha}: ${h.shape}`).join('; '),
-        details: g.map((h) => ({ type: h.type, line: h.line, preview: h.preview })),
-        suggestion: 'Rotate the credential now. Rewriting history only helps after it is rotated, because clones and caches keep the old value.',
-      });
-    }
-    const note = `secrets:history: ${scan.reason}${groups.size > MAX_REPORTED ? `; ${groups.size - MAX_REPORTED} more commit/file group(s) not listed` : ''}`;
-    // `partial` is the third state: what was read is judged, the rest is said.
-    result.addCheck('secrets:history', true, { severity: 'info', evidence: true, ...(scan.state === 'partial' ? { notChecked: true } : {}), message: scan.state === 'partial' ? `secrets:history PARTIAL, NOT fully checked: ${note}` : note });
-  }
-
-  /**
-   * Run the one detector over each commit's removed lines. A line whose exact
-   * text is still in the file today is the working-tree scan's finding, not a
-   * second one (a moved or re-indented key); the same removed line seen in
-   * several commits is reported once, at the newest.
-   */
-  _historyHits(projectRoot, files) {
-    const sink = { addCheck() {} };
-    const hits = [];
-    const seen = new Set();
-    const nowCache = new Map();
-    const currentLines = (rel) => {
-      if (!nowCache.has(rel)) {
-        let set = null;
-        try { set = new Set(fs.readFileSync(path.join(projectRoot, rel), 'utf-8').split(/\r?\n/).map((l) => l.trim())); } catch { set = null; } // error-ok: a deleted file has no current lines
-        nowCache.set(rel, set);
-      }
-      return nowCache.get(rel);
-    };
-    for (const f of files) {
-      const now = currentLines(f.path);
-      const kept = new Map([...f.lines].filter(([, text]) => text.trim() && !(now && now.has(text.trim())) && !seen.has(`${f.path}\0${text.trim()}`)));
-      if (kept.size === 0) continue;
-      const max = Math.max(...kept.keys());
-      const sparse = Array.from({ length: max }, (_, i) => kept.get(i + 1) || '').join('\n');
-      const { found } = this._findInContent(sparse, f.path, f.path, f.path, sink);
-      const isTest = this._isTestPath(f.path);
-      const isProse = /\.(?:md|mdx|markdown|txt|rst|adoc)$/i.test(f.path);
-      for (const d of found) {
-        if ((isTest || isProse) && !d.live) continue; // an illustration, not a leak (same tiers as the tree scan)
-        const text = kept.get(d.line);
-        if (text) seen.add(`${f.path}\0${text.trim()}`);
-        hits.push({ sha: f.sha, removedIn: f.removedIn, path: f.path, line: d.line, type: d.type, shape: d.shape, preview: d.preview });
-      }
-    }
-    return hits;
   }
 
   _checkEnvFiles(projectRoot, result) {

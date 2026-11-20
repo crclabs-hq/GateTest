@@ -10,8 +10,9 @@
  * detector set, Doctrine 4).
  *
  * Three states (Doctrine 1, 6), never a silent pass:
- *   - `not_checked`: no `.git`, git missing, hosted mode, or a shallow clone
- *     (the history it would read has been cut off);
+ *   - `not_checked`: no `.git`, git missing, or a shallow clone (the history it
+ *     would read has been cut off);
+ *   - `not_applicable`: hosted mode, whose archives never carry history;
  *   - `partial`: a budget ended the read before the commit bound ("N of M");
  *   - `ok`: every commit inside the bound was read.
  *
@@ -92,16 +93,16 @@ function parseRemovedLines(text, wantPath) {
  * @param {number} [opts.maxBytes]
  * @param {number} [opts.timeoutMs]
  * @param {(relUnix: string) => boolean} [opts.wantPath]
- * @returns {{ state: 'ok'|'partial'|'not_checked', reason: string, commitsRead: number, commitsTotal: number, files: Array<{ sha: string, path: string, lines: Map<number, string> }> }}
+ * @returns {{ state: 'ok'|'partial'|'not_checked'|'not_applicable', reason: string, commitsRead: number, commitsTotal: number, files: Array<{ sha: string, path: string, lines: Map<number, string> }> }}
  */
 function readRemovedLines(projectRoot, opts = {}) {
   const maxCommits = opts.maxCommits > 0 ? opts.maxCommits : DEFAULT_MAX_COMMITS;
   const maxBytes = opts.maxBytes > 0 ? opts.maxBytes : DEFAULT_MAX_BYTES;
   const timeoutMs = opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_TIMEOUT_MS;
   const wantPath = typeof opts.wantPath === 'function' ? opts.wantPath : () => true;
-  const none = (reason) => ({ state: 'not_checked', reason, commitsRead: 0, commitsTotal: 0, files: [] });
+  const none = (reason, state = 'not_checked') => ({ state, reason, commitsRead: 0, commitsTotal: 0, files: [] });
 
-  if (opts.hosted === true) return none('hosted scans read an archive, which carries no git history');
+  if (opts.hosted === true) return none('hosted scans read an archive; git history is not available', 'not_applicable');
   if (!fs.existsSync(path.join(projectRoot, '.git'))) return none('no .git directory here, so there is no history to read');
 
   let total;
@@ -132,11 +133,111 @@ function readRemovedLines(projectRoot, opts = {}) {
   const commitsRead = cut ? Math.max(0, parsed.commits.length - 1) : parsed.commits.length;
   const files = cut && parsed.commits.length ? parsed.files.filter((f) => f.removedIn !== parsed.commits[parsed.commits.length - 1]) : parsed.files;
   const bounded = bound < total;
-  const state = cut ? 'partial' : 'ok';
+  // A bound is a cut like a budget: history older than it was not read.
+  const state = cut || bounded ? 'partial' : 'ok';
   const reason = cut
-    ? `the read budget ended first: ${commitsRead} of ${bound} commits read`
-    : `${commitsRead} of ${total} commits read${bounded ? ` (bound ${maxCommits}; older history not read)` : ''}`;
+    ? `the read budget ended first: ${commitsRead} of ${total} commits read`
+    : bounded ? `${commitsRead} of ${total} commits read (bound ${maxCommits}; older history not read)` : `${commitsRead} of ${total} commits read`;
   return { state, reason, commitsRead, commitsTotal: total, bound, files };
 }
 
-module.exports = { readRemovedLines, parseRemovedLines, DEFAULT_MAX_COMMITS, DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_MS };
+
+/**
+ * `secrets:history` (GT-S.7): a bounded pass over the removed lines of recent
+ * commits. Warning severity: a new rule starts at warning (Doctrine 16).
+ * Off by default in the `quick` suite (it reads git); `modules.secrets.history`
+ * (`true`/`false`, or `{ maxCommits, maxBytes, timeoutMs }`) overrides.
+ */
+function checkHistory(mod, projectRoot, result, config, treeSecrets, deps) {
+  const opts = config && config._runnerOptions ? config._runnerOptions : {};
+  const modCfg = (config && typeof config.getModuleConfig === 'function' && config.getModuleConfig('secrets'))
+    || (config && config.modules && config.modules.secrets) || (config && config.secrets) || {};
+  const setting = modCfg.history;
+  if (setting === false || (opts.suite === 'quick' && setting === undefined)) return;
+  const limits = setting && typeof setting === 'object' ? setting : {};
+  const scan = readRemovedLines(projectRoot, {
+    hosted: opts.hosted === true,
+    maxCommits: limits.maxCommits,
+    maxBytes: limits.maxBytes,
+    timeoutMs: limits.timeoutMs,
+    wantPath: (rel) => deps.sourceExtensions.includes(path.extname(rel).toLowerCase()) && deps.wantsPath(rel),
+  });
+  if (scan.state === 'not_applicable') {
+    // Hosted archives never carry history: said every time, never a not-checked on every hosted scan.
+    result.addCheck('secrets:history', true, { severity: 'info', notApplicable: true, evidence: true, message: `secrets:history not applicable: ${scan.reason}` });
+    return;
+  }
+  // What the verdict reads: the tree was checked, history was not (or not all of it).
+  const partialNote = (hitCount) => `${treeSecrets === 0 && hitCount === 0 ? 'working tree checked, no secrets; ' : ''}history not read: ${scan.reason}`;
+  if (scan.state === 'not_checked') {
+    result.addCheck('secrets:history', true, { severity: 'info', notChecked: true, partial: true, message: partialNote(0) });
+    return;
+  }
+  const hits = historyHits(mod, projectRoot, scan.files);
+  const MAX_REPORTED = 50;
+  // One finding per commit and file, like the tree scan's one per file.
+  const groups = new Map();
+  for (const h of hits) {
+    const key = `${h.sha}\0${h.path}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(h);
+  }
+  for (const g of [...groups.values()].slice(0, MAX_REPORTED)) {
+    const sha = g[0].sha.slice(0, 8);
+    const first = g[0];
+    result.addCheck(`secrets:history:${sha}:${first.path}`, false, {
+      severity: 'warning',
+      file: first.path,
+      line: first.line,
+      message: `${g.length} credential(s) (${[...new Set(g.map((h) => h.type))].slice(0, 4).join(', ')}) were committed and held by ${sha} (${first.path}:${first.line}), removed in ${first.removedIn.slice(0, 8)}, but they are still readable in git history. Deleting a key did not remove it: rotate the credential`,
+      evidence: g.slice(0, 5).map((h) => `${h.type} at line ${h.line} of ${h.path} in commit ${sha}: ${h.shape}`).join('; '),
+      details: g.map((h) => ({ type: h.type, line: h.line, preview: h.preview })),
+      suggestion: 'Rotate the credential now. Rewriting history only helps after it is rotated, because clones and caches keep the old value.',
+    });
+  }
+  const note = `secrets:history: ${scan.reason}${groups.size > MAX_REPORTED ? `; ${groups.size - MAX_REPORTED} more commit/file group(s) not listed` : ''}`;
+  // `partial` is the third state: what was read is judged, the rest is said, and the module is not a clean pass.
+  result.addCheck('secrets:history', true, scan.state === 'partial'
+    ? { severity: 'info', notChecked: true, partial: true, message: `${partialNote(hits.length)}${groups.size > MAX_REPORTED ? `; ${groups.size - MAX_REPORTED} more commit/file group(s) not listed` : ''}` }
+    : { severity: 'info', evidence: true, message: note });
+}
+
+/**
+ * Run the one detector over each commit's removed lines. A line whose exact
+ * text is still in the file today is the working-tree scan's finding, not a
+ * second one (a moved or re-indented key); the same removed line seen in
+ * several commits is reported once, at the newest.
+ */
+function historyHits(mod, projectRoot, files) {
+  const sink = { addCheck() {} };
+  const hits = [];
+  const seen = new Set();
+  const nowCache = new Map();
+  const currentLines = (rel) => {
+    if (!nowCache.has(rel)) {
+      let set = null;
+      try { set = new Set(fs.readFileSync(path.join(projectRoot, rel), 'utf-8').split(/\r?\n/).map((l) => l.trim())); } catch { set = null; } // error-ok: a deleted file has no current lines
+      nowCache.set(rel, set);
+    }
+    return nowCache.get(rel);
+  };
+  for (const f of files) {
+    const now = currentLines(f.path);
+    const kept = new Map([...f.lines].filter(([, text]) => text.trim() && !(now && now.has(text.trim())) && !seen.has(`${f.path}\0${text.trim()}`)));
+    if (kept.size === 0) continue;
+    const max = Math.max(...kept.keys());
+    const sparse = Array.from({ length: max }, (_, i) => kept.get(i + 1) || '').join('\n');
+    const { found } = mod._findInContent(sparse, f.path, f.path, f.path, sink);
+    const isTest = mod._isTestPath(f.path);
+    const isProse = /\.(?:md|mdx|markdown|txt|rst|adoc)$/i.test(f.path);
+    for (const d of found) {
+      if ((isTest || isProse) && !d.live) continue; // an illustration, not a leak (same tiers as the tree scan)
+      const text = kept.get(d.line);
+      if (text) seen.add(`${f.path}\0${text.trim()}`);
+      hits.push({ sha: f.sha, removedIn: f.removedIn, path: f.path, line: d.line, type: d.type, shape: d.shape, preview: d.preview });
+    }
+  }
+  return hits;
+}
+
+module.exports = { checkHistory, readRemovedLines, parseRemovedLines, DEFAULT_MAX_COMMITS, DEFAULT_MAX_BYTES, DEFAULT_TIMEOUT_MS };
