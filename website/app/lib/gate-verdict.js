@@ -116,7 +116,26 @@ function notCheckedModulesOf(scanResult) {
   const modules = Array.isArray(scanResult && scanResult.modules) ? scanResult.modules : [];
   return modules
     .filter((m) => m && m.notChecked && !m.crashed && !LICENSED_MODULE_IDS.includes(m.name))
-    .map((m) => ({ name: String(m.name), reason: String(m.notChecked).replace(/^NOT CHECKED:\s*/, '').replace(/\s+/g, ' ').slice(0, 160) }));
+    .map((m) => ({ name: String(m.name), reason: neutralReason(String(m.notChecked)) }));
+}
+
+/** The longest a not-checked reason runs in a status line or comment before it is cut. */
+const NOT_CHECKED_REASON_MAX = 160;
+
+/**
+ * THE one place a module's not-checked reason becomes customer copy (PR comment, status, Merjax summary).
+ * A reason that names an AI vendor, a model or a key variable ("set ANTHROPIC_API_KEY") says only that the
+ * AI provider is not configured for this scan (public copy is vendor-neutral). A long reason is cut at a
+ * token boundary with an ellipsis, never mid-word ("lodash@4.17.20" is never "lodash@4.").
+ */
+function neutralReason(raw) {
+  const text = raw.replace(/^NOT CHECKED:\s*/, '').replace(/\s+/g, ' ').trim();
+  if (/\b(claude|anthropic|fable|sonnet|opus|haiku|openai|gpt-?\d)\b|\b[A-Z][A-Z0-9]*_API_KEY\b|\bAPI[ _]?key\b/i.test(text)) return 'AI review is not configured for this scan';
+  if (text.length <= NOT_CHECKED_REASON_MAX) return text;
+  const head = text.slice(0, NOT_CHECKED_REASON_MAX);
+  // Cut at the last space only when the next character would continue a token.
+  const cut = /\s/.test(text[NOT_CHECKED_REASON_MAX]) ? head : head.slice(0, Math.max(head.lastIndexOf(' '), 1));
+  return `${cut.replace(/[\s,;:(]+$/, '')} …`;
 }
 
 /** One sentence naming them, or null: "Not checked: `cveFeed` (reason) — not a full pass." */
@@ -1183,4 +1202,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, notCheckedModulesOf, notCheckedSentence, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, unreadChangedSentence, unreadFilesOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, notCheckedModulesOf, notCheckedSentence, neutralReason, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, unreadChangedSentence, unreadFilesOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };

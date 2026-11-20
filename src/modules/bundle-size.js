@@ -167,7 +167,7 @@ class BundleSize extends BaseModule {
     if (chunks.length === 0) {
       result.addCheck('bundle-size:no-build-output', true, {
         severity: 'info',
-        notChecked: true,
+        notApplicable: true,
         message: 'No build output found — run a build first to enable bundle size analysis',
       });
       return;
