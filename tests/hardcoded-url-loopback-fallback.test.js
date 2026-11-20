@@ -42,6 +42,10 @@ describe('hardcodedUrl: on-box loopback fallback and variable-port probe', () =>
     assert.deepStrictEqual(await findings('src/n2.ts', 'const r = process.env.X ?? "http://10.0.0.5/x";\n'), ['private-ip/error']);
     assert.deepStrictEqual(await findings('src/n3.ts', 'const r = process.env.X ?? "http://internal.corp/x";\n'), ['internal-tld/warning']);
   });
+  it('FIRES: a public (browser-shipped) env read with a cast or non-null tail', async () => {
+    assert.deepStrictEqual(await findings('src/lib/api.ts', 'const u = (process.env.NEXT_PUBLIC_X as string) ?? "http://localhost:3000";\n'), ['localhost/error']);
+    assert.deepStrictEqual(await findings('src/lib/api2.ts', 'const u = process.env.NEXT_PUBLIC_X! ?? "http://localhost:3000";\n'), ['localhost/error']);
+  });
   it('FIRES: client bundle keeps firing, env fallback or variable-port fetch', async () => {
     assert.deepStrictEqual(await findings('components/C.tsx', 'const r = process.env.X ?? "http://localhost:3000";\n'), ['localhost/error']);
     assert.deepStrictEqual(await findings('components/D.tsx', 'const r = fetch(`http://localhost:${port}/h`);\n'), ['localhost/error']);

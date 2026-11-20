@@ -464,7 +464,7 @@ function constantIsEnvFallback(name, source) {
 }
 
 function isLoopbackEnvOverride(rawBefore, rawSource) {
-  if (PUBLIC_ENV_FALLBACK_RE.test(rawBefore)) return false;
+  if (PUBLIC_ENV_FALLBACK_RE.test(rawBefore) || PUBLIC_ENV_FALLBACK_RE.test(stripTypeTail(rawBefore))) return false;
   const source = stripComments(rawSource);
   if (ENV_BRACKET_FALLBACK_RE.test(rawBefore)) return true;
   const h = ENV_HELPER_CALL_RE.exec(rawBefore);
@@ -623,7 +623,7 @@ class HardcodedUrlModule extends BaseModule {
         // Env-fallback: `process.env.X || "http://localhost..."` is
         // explicitly the "use env in prod, localhost in dev" pattern.
         // A public (browser-shipped) env name, or a client-bundle file, keeps it a leak.
-        const shipsToBrowser = clientFile || PUBLIC_ENV_FALLBACK_RE.test(line.slice(Math.max(0, m.index - 120), m.index));
+        const shipsToBrowser = clientFile || [line.slice(Math.max(0, m.index - 120), m.index), stripTypeTail(line.slice(Math.max(0, m.index - 120), m.index))].some((w) => PUBLIC_ENV_FALLBACK_RE.test(w));
         // Only a LOOPBACK default is exempt: an RFC1918 / internal-host literal
         // behind `??` still points at somebody's network and keeps firing.
         const loopbackHost = LOCALHOST_RE.test(host);
