@@ -89,6 +89,7 @@
 'use strict';
 
 const BaseModule = require('./base-module');
+const { findDelimiterInjection } = require('../core/delimiter-injection');
 const { marker } = require('../core/inline-markers');
 const fs = require('fs');
 const path = require('path');
@@ -507,6 +508,7 @@ class CrossFileTaintModule extends BaseModule {
 
       const rel = repoRelative(projectRoot, abs);
       const isTest = this._isTestPath(rel);
+      if (!isTest) this._reportDelimiterInjection(rel, data.lines, result);
 
       for (const hit of data.sinkHits) {
         if (SUPPRESS_TAINT_OK_RE.test(hit.rawLine)) continue;
@@ -698,6 +700,21 @@ class CrossFileTaintModule extends BaseModule {
       crossFilePaths: seen.size,
       crossFileHops: totalCrossHops,
     });
+  }
+
+  /**
+   * `injection:delimiter` (src/core/delimiter-injection.js holds the rule and its
+   * limits): a request value written unescaped into a line- or field-delimited
+   * sink. Doctrine 16: unmeasured, so WARNING and never blocking until judged
+   * corpus precision earns a higher standing. `// taint-ok` suppresses a reviewed line.
+   */
+  _reportDelimiterInjection(rel, lines, result) {
+    for (const f of findDelimiterInjection(lines.join('\n'))) {
+      if (SUPPRESS_TAINT_OK_RE.test(lines[f.line - 1] || '')) continue;
+      result.addCheck(`injection:delimiter:${rel}:${f.line}`, false, {
+        severity: 'warning', message: f.message, fix: f.fix, file: rel, line: f.line, sink: f.sink,
+      });
+    }
   }
 
   // ---------------------------------------------------------------------------
