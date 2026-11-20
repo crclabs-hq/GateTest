@@ -724,6 +724,7 @@ module.exports = {
   tarjanSCC,
   reachableCounts,
   resolveImport,
+  resolveImportTsEsm,
   isTopLevel,
   edgesForFile,
 };
