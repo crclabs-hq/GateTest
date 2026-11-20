@@ -888,6 +888,18 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   }
 
   const counts = countBlocking(scanResult);
+
+  // A diff-eligible scan (a pull request or branch head) that fell back to the whole repository AND
+  // could not attribute findings to the change has nothing to judge the change by: its blockers are
+  // the standing backlog. That is "not checked" (host: error), never "failed" on someone else's code
+  // (Doctrine 1/6, Forbidden #25). Attributed fallbacks (base readable) still fail on in-change blockers.
+  const fallbackReason = scanResult.engineMeta && typeof scanResult.engineMeta.diffScopeFallback === 'string' ? scanResult.engineMeta.diffScopeFallback : '';
+  if (fallbackReason && !counts.attributed && counts.blocking > 0) {
+    return {
+      ...base, ...counts, state: 'error', diffScopeFallback: fallbackReason,
+      reason: `Not checked: the diff scope fell back to the whole repository (${fallbackReason}) and findings could not be attributed to this change, so ${counts.blocking} blocking finding(s) cannot be judged as new — not a pass, not a block`,
+    };
+  }
   const wouldFail = counts.attributed ? counts.blockingInChange > 0 : counts.blocking > 0;
   const state = enforced && wouldFail ? 'failure' : 'success';
 
