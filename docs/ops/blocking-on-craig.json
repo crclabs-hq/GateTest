@@ -1608,6 +1608,16 @@
       "done": false,
       "where": "Vultr (GateTest's own account): order gatetest-ci-1 or resize gatetest-1",
       "priority": 3
+    },
+    {
+      "id": "gatetest-tallrig-base-url-repoint",
+      "title": "Set TALLRIG_BASE_URL in GateTest's vault before Tallrig makes api.vapron.ai redirect-only",
+      "since": "2026-11-21",
+      "priority": 2,
+      "where": "gatetest.io /admin/secrets (GateTest's own vault, ADR-007)",
+      "unblocks": "Runtime-scan dispatch for /web and /wp scans (website/app/lib/vapron-dispatch.js POSTs {base}/api/jobs/web-runtime-scan). Measured 2026-11-21: the box sets only the alias VAPRON_BASE_URL, host api.vapron.ai path /api/platform; TALLRIG_BASE_URL is unset. Tallrig PR #9679 (Craig 2026-11-21) makes vapron hosts 301 to tallrig.com, and a 301 turns that POST into a GET. The lead has asked Tallrig to answer 308 on api.vapron.ai/api/* meanwhile.",
+      "step": "In /admin/secrets set TALLRIG_BASE_URL = https://api.tallrig.com/api/platform (it takes precedence over the VAPRON_BASE_URL alias, env-catalogue.js:229). It applies on the next deploy restart; no extra restart needed. Then the VAPRON_BASE_URL line can be removed from /opt/gatetest/website/.env.local.",
+      "done": false
     }
   ]
 }
