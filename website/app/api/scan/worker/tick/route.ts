@@ -124,6 +124,7 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
       repository: args.repository,
       sha: args.sha,
       ref: args.ref ?? undefined,
+      pullRequestNumber: args.pullRequestNumber ?? null,
       scanResult,
       readRetrying: args.readRetrying === true,
       ...(args.eventId ? { eventId: args.eventId } : {}),
