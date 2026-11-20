@@ -385,6 +385,9 @@ function weakHashAt(code, line, callRe, weakRe) {
   return null;
 }
 
+// Upper bound on the text the per-run caches hold (read and masked, each).
+const CACHE_CHARS = 64 * 1024 * 1024;
+
 class SecurityModule extends BaseModule {
   constructor() {
     super('security', 'Security Analysis');
@@ -393,6 +396,60 @@ class SecurityModule extends BaseModule {
   /** True once the runner's per-module budget (`_budgetAt`) is spent. */
   _overModuleBudget() {
     return this._budgetAt != null && Date.now() > this._budgetAt;
+  }
+
+  /**
+   * Per-run caches (Doctrine 14, measured 2026-11-20): the eleven file scans
+   * below each walked the tree, read every file and masked it again. Inside
+   * `run()` the walk, the bytes and the mask are each computed once per
+   * distinct input and shared; outside `run()` (a test calling one check
+   * directly) nothing is cached, so a file rewritten between calls is re-read.
+   * Bounded: past CACHE_CHARS of text a file is simply not cached, which is the
+   * old behaviour, never a different answer.
+   */
+  _openCaches() {
+    this._cache = { walks: new Map(), reads: new Map(), masks: new Map(), readChars: 0, maskChars: 0 };
+  }
+
+  _closeCaches() {
+    this._cache = null;
+  }
+
+  /** `fs.readFileSync(file, 'utf-8')`, once per file per run; throws exactly as fs does. */
+  _read(file) {
+    const c = this._cache;
+    if (!c) return fs.readFileSync(file, 'utf-8');
+    const hit = c.reads.get(file);
+    if (hit !== undefined) return hit;
+    const text = fs.readFileSync(file, 'utf-8');
+    if (c.readChars + text.length <= CACHE_CHARS) { c.reads.set(file, text); c.readChars += text.length; }
+    return text;
+  }
+
+  /** The walk is the same for the same (root, extensions, excludes) within one run; callers get their own array. */
+  _collectFiles(projectRoot, patterns, excludes = []) {
+    const c = this._cache;
+    if (!c) return super._collectFiles(projectRoot, patterns, excludes);
+    const key = `${projectRoot}\0${patterns.join(',')}\0${excludes.join(',')}`;
+    let files = c.walks.get(key);
+    if (!files) { files = super._collectFiles(projectRoot, patterns, excludes); c.walks.set(key, files); }
+    return files.slice();
+  }
+
+  /** Masked lines, once per (content, path) per run. The array is shared: callers only read it. */
+  _maskedLines(content, rel = '') {
+    const c = this._cache;
+    if (!c) return super._maskedLines(content, rel);
+    let byRel = c.masks.get(content);
+    const hit = byRel && byRel.get(rel);
+    if (hit) return hit;
+    const lines = super._maskedLines(content, rel);
+    if (c.maskChars + content.length <= CACHE_CHARS) {
+      if (!byRel) { byRel = new Map(); c.masks.set(content, byRel); }
+      byRel.set(rel, lines);
+      c.maskChars += content.length;
+    }
+    return lines;
   }
 
   /**
@@ -420,6 +477,19 @@ class SecurityModule extends BaseModule {
     this._notAnalysed = 0;
     this._cutHere = 0;
 
+    this._openCaches();
+    try {
+      this._runFileChecks(result, config, projectRoot, budgetMs);
+    } finally {
+      this._closeCaches();
+    }
+
+    // Live security headers validation
+    await this._checkSecurityHeaders(config, result);
+  }
+
+  /** Every check that reads the tree. Run with the per-run caches open. */
+  _runFileChecks(result, config, projectRoot, budgetMs) {
     // Dependency vulnerability scan
     this._checkDependencies(projectRoot, result, this._isHosted(config));
 
@@ -509,9 +579,6 @@ class SecurityModule extends BaseModule {
 
     // Environment file security
     this._checkEnvFiles(projectRoot, result);
-
-    // Live security headers validation
-    await this._checkSecurityHeaders(config, result);
   }
 
   _checkDependencies(projectRoot, result, hosted = false) {
@@ -784,7 +851,7 @@ class SecurityModule extends BaseModule {
       // Normalise to forward slashes for cross-platform regex match.
       const normalisedPath = relPath.replace(/\\/g, '/');
       if (SCANNER_PATH_RE.test(normalisedPath)) continue;
-      const content = fs.readFileSync(file, 'utf-8');
+      const content = this._read(file);
       const lines = content.split(/\r?\n/);
       // Strings, regex literals and comments blanked to spaces, offsets kept
       // (BaseModule._maskedLines — the one stripper). Every dangerous pattern
@@ -918,7 +985,7 @@ class SecurityModule extends BaseModule {
 
       let content;
       try {
-        content = fs.readFileSync(file, 'utf-8');
+        content = this._read(file);
       } catch {
         continue;
       }
@@ -1091,7 +1158,7 @@ class SecurityModule extends BaseModule {
       // message) — gluecron-src's own tests were the first two hits.
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || isTestPath(relPath)) continue;
       let content;
-      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      try { content = this._read(file); } catch { continue; }
       configTexts.push({ relPath, content });
     }
     // Repo-wide facts first (which error classes only carry the code's own
@@ -1129,7 +1196,7 @@ class SecurityModule extends BaseModule {
       if (path.basename(file) !== 'package.json') continue;
       const relPath = repoRelative(projectRoot, file);
       let text;
-      try { text = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      try { text = this._read(file); } catch { continue; }
       for (const f of peerMetaDrift(relPath, text)) {
         result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {
           file: relPath, line: f.line, severity: f.severity, message: f.message, suggestion: f.suggestion,
@@ -1164,7 +1231,7 @@ class SecurityModule extends BaseModule {
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/'))) continue;
 
       let content;
-      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      try { content = this._read(file); } catch { continue; }
       const lines = content.split(/\r?\n/);
       const masked = this._maskedLines(content);
 
@@ -1214,7 +1281,7 @@ class SecurityModule extends BaseModule {
       const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
       if (SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase())) continue;
       let content;
-      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      try { content = this._read(file); } catch { continue; }
       if (content.length > 2 * 1024 * 1024) continue;
       sources.push({ relPath, content });
     }
@@ -1253,7 +1320,7 @@ class SecurityModule extends BaseModule {
       const relPath = repoRelative(projectRoot, file).replace(/\\/g, '/');
       if (SCANNER_PATH_RE.test(relPath) || isTestPath(relPath) || isIllustrationPath(relPath.toLowerCase())) continue;
       let content;
-      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      try { content = this._read(file); } catch { continue; }
       if (content.length > 2 * 1024 * 1024 || !/marked/.test(content)) continue;
       const lines = content.split(/\r?\n/);
       for (const f of findMarkedSanitize(content)) {
@@ -1309,7 +1376,7 @@ class SecurityModule extends BaseModule {
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/'))) continue;
 
       let content;
-      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      try { content = this._read(file); } catch { continue; }
       const lines = content.split(/\r?\n/);
       // The sink is matched on the masked line (BaseModule._maskedLines): a
       // `target[req.body.key] =` quoted in a string, a template literal or a
@@ -1375,7 +1442,7 @@ class SecurityModule extends BaseModule {
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/'))) continue;
 
       let content;
-      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      try { content = this._read(file); } catch { continue; }
       const lines = content.split(/\r?\n/);
       // Sinks are matched on the masked line (BaseModule._maskedLines): a
       // `fs.readFile(… + req.query.file)` quoted in a string, a template
@@ -1522,7 +1589,7 @@ class SecurityModule extends BaseModule {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || this._isTestPath(relPath)) continue;
       let content;
-      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      try { content = this._read(file); } catch { continue; }
       // Cheap text test first: masking is the expensive part, and most files
       // never mention the sink at all.
       if (!spec.prefilter.test(content)) continue;
@@ -1678,6 +1745,14 @@ class SecurityModule extends BaseModule {
 
     let totalFindings = 0;
 
+    // Skip comment lines that document patterns rather than containing real secrets.
+    // (Avoid spelling out task-marker words here — the never-idle hook greps
+    // the codebase for them and would flag this regex as an unresolved task.)
+    // Built once per scan: it was rebuilt, with its token list, on every line.
+    const COMMENT_DOC_TOKENS = ['example', 'e.g.', 'sample', 'placeholder', 'dummy', 'fake', 'test', 'regex', 'pattern']
+      .concat([String.fromCharCode(84, 79, 68, 79), String.fromCharCode(78, 79, 84, 69)]); // task-markers expressed as char codes
+    const docRe = new RegExp(`^\\s*(//|#|/?\\*|--|;)\\s*(${COMMENT_DOC_TOKENS.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'i');
+
     for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
       const isTestFile = typeof this._isTestPath === 'function' && this._isTestPath(relPath);
@@ -1695,7 +1770,7 @@ class SecurityModule extends BaseModule {
 
       let content;
       try {
-        content = fs.readFileSync(file, 'utf-8');
+        content = this._read(file);
       } catch {
         continue;
       }
@@ -1710,12 +1785,6 @@ class SecurityModule extends BaseModule {
         const line = lines[i];
         const trimmed = line.trim();
 
-        // Skip comment lines that document patterns rather than containing real secrets.
-        // (Avoid spelling out task-marker words here — the never-idle hook greps
-        // the codebase for them and would flag this regex as an unresolved task.)
-        const COMMENT_DOC_TOKENS = ['example', 'e.g.', 'sample', 'placeholder', 'dummy', 'fake', 'test', 'regex', 'pattern']
-          .concat([String.fromCharCode(84, 79, 68, 79), String.fromCharCode(78, 79, 84, 69)]); // task-markers expressed as char codes
-        const docRe = new RegExp(`^\\s*(//|#|/?\\*|--|;)\\s*(${COMMENT_DOC_TOKENS.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'i');
         if (docRe.test(trimmed)) {
           continue;
         }
