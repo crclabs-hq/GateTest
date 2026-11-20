@@ -81,17 +81,18 @@ export function capChangedFirst(
   contents: Array<{ path: string; content: string }>,
   changed: ReadonlySet<string> | null,
   cap: number,
-): { kept: Array<{ path: string; content: string }>; changedBeyondCap: number } {
+): { kept: Array<{ path: string; content: string }>; changedBeyondCap: number; unreadPaths: string[] } {
   if (!changed || contents.length <= cap) {
-    return { kept: contents.slice(0, cap), changedBeyondCap: 0 };
+    return { kept: contents.slice(0, cap), changedBeyondCap: 0, unreadPaths: [] };
   }
   const groups: Array<Array<{ path: string; content: string }>> = [[], [], []];
   for (const f of contents) groups[prioritizeManifest(f.path) ? 0 : changed.has(f.path) ? 1 : 2].push(f);
   const kept = [...groups[0], ...groups[1], ...groups[2]].slice(0, cap);
   const keptPaths = new Set(kept.map((f) => f.path));
-  let changedBeyondCap = 0;
-  for (const p of changed) if (!keptPaths.has(p)) changedBeyondCap++;
-  return { kept, changedBeyondCap };
+  const unreadPaths: string[] = [];
+  for (const p of changed) if (!keptPaths.has(p)) unreadPaths.push(p);
+  unreadPaths.sort();
+  return { kept, changedBeyondCap: unreadPaths.length, unreadPaths };
 }
 
 interface ScanModuleResult {
@@ -150,6 +151,8 @@ export interface ScanResult {
   changedFiles?: number | null;
   /** true: a base was known and every changed path was loaded; false: a base was known and at least one changed path was not; null: no base (or no usable one) */
   changedAllRead?: boolean | null;
+  /** set only when changedAllRead is false: how many changed paths were not read (null = unknowable, the head read was cut at the wide cap) and up to 20 of them, sorted */
+  changedUnread?: { count: number | null; paths: string[] };
   baseRef?: string | null;
 }
 
@@ -431,6 +434,7 @@ export async function runScan(
       deadlineMs,
       host,
       branchRef: opts.branchRef,
+      withDigests: engineTier && !!baseRef,
     });
     // A caller that supplied a credential (even the anonymous one) reads with NO server credential,
     // on any rung (gluecron-client.ts withoutServerCredential).
@@ -486,6 +490,7 @@ export async function runScan(
   // is enforced and the verdict says so.
   let changedFiles: Map<string, ReturnType<typeof changedLines>> | null = null;
   let changedAllRead: boolean | null = null;
+  let changedUnread: { count: number | null; paths: string[] } | undefined;
   let deletedFiles: string[] = [];
   // The base load is a refinement: skipped when the head load already lost
   // files to the host (the host is struggling) or the deadline has passed, so
@@ -501,6 +506,7 @@ export async function runScan(
         prioritize: prioritizeManifest,
         deadlineMs,
         host,
+        withDigests: true,
       });
       // The base commit is read under the same rule as the head: a caller-supplied
       // credential means NO server credential on any rung.
@@ -510,38 +516,83 @@ export async function runScan(
       if (baseLoaded.readCoverage && baseLoaded.readCoverage.unread > 0) {
         throw new Error(`${baseLoaded.readCoverage.unread} base files could not be read from the git host`);
       }
-      // Keep base text only for paths that differ from the head (changedLines needs it for those and
-      // no others), then release the whole base read: peak retention is the changed files, not 6000.
-      const headByPath = new Map(fileContents.map((f) => [f.path, f.content]));
+      // The changed set. With a digest of every text file on both sides (the archive reads), a path is
+      // changed when its digests differ or it is new, up to the archive reader's caps: a file beyond the wide
+      // read is compared by digest and its text is fetched only when it changed. Without them (the per-file
+      // fallback) the sets can only be compared where both sides were read, and the answer is partial.
+      const headD = loaded.digests, baseD = baseLoaded.digests;
+      const byDigest = !!(headD && baseD && loaded.digestsComplete && baseLoaded.digestsComplete && loaded.contentOf && baseLoaded.contentOf);
+      const headContentOf = loaded.contentOf, baseContentOf = baseLoaded.contentOf;
       const baseByPath = new Map<string, string>();
       const sameAsHead = new Set<string>();
-      for (const f of baseLoaded.fileContents) {
-        if (headByPath.get(f.path) === f.content) sameAsHead.add(f.path);
-        else baseByPath.set(f.path, f.content);
+      let readable = fileContents;
+      // Changed paths no scan can read: a path on both sides with a digest on only one (it became, or
+      // stopped being, binary or over the per-file byte cap). Counted as changed and unread, never as read.
+      const unreadableChanged: string[] = [];
+      if (byDigest && headD && baseD && headContentOf && baseContentOf) {
+        const have = new Set(fileContents.map((f) => f.path));
+        readable = [...fileContents];
+        for (const [p, d] of headD) {
+          if (baseD.get(p) === d) { sameAsHead.add(p); continue; }
+          const before = baseContentOf(p);
+          if (before !== undefined) baseByPath.set(p, before);
+          if (have.has(p)) continue;
+          const text = headContentOf(p);
+          if (text !== undefined) readable.push({ path: p, content: text });
+          else unreadableChanged.push(p);
+        }
+        const headListed = new Set(files);
+        for (const p of baseD.keys()) if (!headD.has(p) && headListed.has(p)) unreadableChanged.push(p);
+        // The head snapshot is not needed past this point; drop its accessors so the engine run does not
+        // keep the whole archive alive (the base one goes with baseLoaded below).
+        loaded.contentOf = undefined;
+        loaded.digests = undefined;
+      } else {
+        const headByPath = new Map(fileContents.map((f) => [f.path, f.content]));
+        for (const f of baseLoaded.fileContents) {
+          if (headByPath.get(f.path) === f.content) sameAsHead.add(f.path);
+          else baseByPath.set(f.path, f.content);
+        }
       }
       const headPaths = new Set(files);
       deletedFiles = baseLoaded.paths.filter((p: string) => !headPaths.has(p));
       baseLoaded = null;
       const changedAll = new Map<string, ReturnType<typeof changedLines>>();
-      for (const f of fileContents) {
-        const before = baseByPath.get(f.path);
-        if (!sameAsHead.has(f.path)) changedAll.set(f.path, changedLines(before, f.content));
+      for (const f of readable) {
+        if (!sameAsHead.has(f.path)) changedAll.set(f.path, changedLines(baseByPath.get(f.path), f.content));
       }
       // The cap is applied now: manifests, then the changed paths, then the rest.
-      const capped = capChangedFirst(fileContents, new Set(changedAll.keys()), ENGINE_MAX_FILES);
+      const capped = capChangedFirst(readable, new Set(changedAll.keys()), ENGINE_MAX_FILES);
       fileContents = capped.kept;
       changedFiles = new Map();
       for (const f of fileContents) {
         const c = changedAll.get(f.path);
         if (c !== undefined) changedFiles.set(f.path, c);
       }
-      // Two separate signals. changedAllRead: false only when a changed path did not fit, or the head
-      // read was cut at the wide cap (the change set itself may be incomplete).
-      changedAllRead = capped.changedBeyondCap === 0 && !headCutAtWideCap;
+      // Three answers. false: a changed path we found did not fit the cap (known, and named).
+      // null: the head read was cut at the wide cap and nothing found was dropped, so whether a
+      // changed file sits beyond the wide read is unknowable from content alone; "not read" would be a
+      // claim we cannot back, and on a repository over WIDE_MAX_FILES it fired on every PR (2026-11-20,
+      // PR 9482's own gate). true: the whole tree fitted and every changed path was read. The real
+      // answer for the null case needs the change's path list from the git host (KI 178).
+      // With digests on both sides the changed set is complete, so the count is exact and a cut head read
+      // no longer makes the answer unknown.
+      const setComplete = byDigest || !headCutAtWideCap;
+      const unreadCount = capped.changedBeyondCap + unreadableChanged.length;
+      if (unreadCount > 0) changedAllRead = false;
+      else changedAllRead = setComplete ? true : null;
+      changedUnread = changedAllRead === false
+        ? { count: setComplete ? unreadCount : null, paths: [...unreadableChanged, ...capped.unreadPaths].slice(0, 20) }
+        : undefined;
       // The repository was capped whenever more files were read than the cap, changed ones or not.
-      if (capped.changedBeyondCap > 0) {
+      if (unreadableChanged.length > 0 && capped.changedBeyondCap === 0) {
+        loaded.warning = `${unreadableChanged.length} changed file(s) became or stopped being binary or larger than the per-file read limit — not checked for this change.`;
+      } else if (capped.changedBeyondCap > 0) {
         loaded.truncated = true;
-        loaded.warning = `${capped.changedBeyondCap} changed file(s) are beyond the ${ENGINE_MAX_FILES}-file scan cap — not checked for this change.`;
+        loaded.warning = `${unreadCount} changed file(s) were not read (${capped.changedBeyondCap} beyond the ${ENGINE_MAX_FILES}-file scan cap) — not checked for this change.`;
+      } else if (byDigest && (headCount > ENGINE_MAX_FILES || loaded.truncated)) {
+        loaded.truncated = true;
+        loaded.warning = `Repository has more text files than the ${ENGINE_MAX_FILES}-file scan cap — analysed ${ENGINE_MAX_FILES}, with every text file this change touched among them (binary files and files over the per-file read limit are never read); findings in the remainder are not reported.`;
       } else if (headCount > ENGINE_MAX_FILES) {
         loaded.truncated = true;
         loaded.warning = loaded.warning || `Repository has more text files than the ${ENGINE_MAX_FILES}-file scan cap — analysed the first ${ENGINE_MAX_FILES}, with the files this change touched among them; findings in the remainder are not reported.`;
@@ -550,6 +601,7 @@ export async function runScan(
       console.warn(`[scan-executor] ${owner}/${repo}: base ${baseRef.slice(0, 7)} unreadable, findings not attributed:`, err instanceof Error ? err.message : String(err));
       changedFiles = null;
       changedAllRead = null;
+      changedUnread = undefined;
     }
   }
   if (engineTier && fileContents.length > ENGINE_MAX_FILES) {
@@ -622,6 +674,7 @@ export async function runScan(
     engineMeta,
     changedFiles: changedFiles ? changedFiles.size : null,
     changedAllRead,
+    ...(changedUnread ? { changedUnread } : {}),
     baseRef,
   };
 }

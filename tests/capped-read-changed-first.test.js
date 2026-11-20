@@ -102,6 +102,17 @@ describe('capped read puts the changed paths first', () => {
     assert.equal(changedBeyondCap, files.length - 1 - (CAP - 1));
   });
 
+  it('unreadPaths holds exactly the dropped changed paths, sorted', () => {
+    const files = repoFiles('head');
+    const changed = new Set(files.slice(1).map((f) => f.path));
+    const { kept, changedBeyondCap, unreadPaths } = mod.capChangedFirst(files, changed, CAP);
+    const keptSet = new Set(kept.map((f) => f.path));
+    assert.equal(unreadPaths.length, changedBeyondCap);
+    assert.ok(unreadPaths.every((p) => changed.has(p) && !keptSet.has(p)));
+    assert.deepEqual(unreadPaths, [...unreadPaths].sort());
+    assert.deepEqual(mod.capChangedFirst(files, new Set([CHANGED]), CAP).unreadPaths, []);
+  });
+
   it('end to end: the changed last-sorting file is analysed in a capped read with a base', async () => {
     const res = await mod.runScan('https://github.com/acme/cap', 'full', { baseRef: BASE_SHA, trust: 'untrusted' });
     assert.equal(res.status, 'complete');
@@ -121,6 +132,7 @@ describe('capped read puts the changed paths first', () => {
     assert.ok(!handed.some((f) => f.path === CHANGED), 'the engine was not handed the last file');
     assert.equal((res.findings || []).filter((f) => f.file === CHANGED).length, 0);
     assert.ok(res.changedAllRead == null, 'no base: the field is null or absent');
+    assert.equal(res.changedUnread, undefined);
   });
 
   it('more changed paths than the cap: changedAllRead is false and the scan says it was not checked', async () => {
@@ -128,7 +140,39 @@ describe('capped read puts the changed paths first', () => {
     try {
       const res = await mod.runScan('https://github.com/acme/cap', 'full', { baseRef: BASE_SHA, trust: 'untrusted' });
       assert.strictEqual(res.changedAllRead, false);
+      // 4,102 files incl. package.json; cap keeps 4,000 (manifest + 3,999 changed): overflow is the rest.
+      const overflow = 4102 - CAP;
+      assert.equal(res.changedUnread.count, overflow);
+      assert.equal(res.changedUnread.paths.length, 20);
+      assert.deepEqual(res.changedUnread.paths, [...res.changedUnread.paths].sort());
+      const handedPaths = new Set(handed.map((f) => f.path));
+      assert.ok(res.changedUnread.paths.every((p) => !handedPaths.has(p)), 'the named paths are the dropped ones');
     } finally { allDiffer = false; }
+  });
+
+  // 2026-11-20, PR 9482's own gate: this repository has 6,788 files, over the 6,000-file wide read. The
+  // head read is cut there, so a change outside it cannot be seen by content; "not read" was claimed on
+  // every PR and blocked them. Unknown is null (KI 178 gets the path list from the git host).
+  it('a tree over the wide read with nothing found dropped: changedAllRead is null, not false', async () => {
+    fileCount = 6800;
+    try {
+      const res = await mod.runScan('https://github.com/acme/cap', 'full', { baseRef: BASE_SHA, trust: 'untrusted' });
+      assert.equal(res.status, 'complete');
+      assert.strictEqual(res.changedAllRead, null, 'head cut at the wide read, nothing known dropped: unknown');
+      assert.equal(res.changedUnread, undefined);
+      assert.strictEqual(res.coverageTruncated, true, 'the partial read is still reported');
+    } finally { fileCount = 4100; }
+  });
+
+  it('control: over the wide read with changed files found and dropped, changedAllRead stays false', async () => {
+    fileCount = 6800;
+    allDiffer = true;
+    try {
+      const res = await mod.runScan('https://github.com/acme/cap', 'full', { baseRef: BASE_SHA, trust: 'untrusted' });
+      assert.strictEqual(res.changedAllRead, false, 'known dropped changed files are a real "not read"');
+      assert.strictEqual(res.changedUnread.count, null, 'the true total is unknowable past the wide read');
+      assert.ok(res.changedUnread.paths.length > 0);
+    } finally { fileCount = 4100; allDiffer = false; }
   });
 
   it('control: a 3999-file repo is not capped (coverageTruncated false, changedAllRead true)', async () => {
@@ -137,6 +181,7 @@ describe('capped read puts the changed paths first', () => {
       const res = await mod.runScan('https://github.com/acme/cap', 'full', { baseRef: BASE_SHA, trust: 'untrusted' });
       assert.strictEqual(res.coverageTruncated, false);
       assert.strictEqual(res.changedAllRead, true);
+      assert.equal(res.changedUnread, undefined);
     } finally { fileCount = 4100; }
   });
 });
