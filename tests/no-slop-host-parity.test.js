@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { makeTempDir } = require('./helpers/tmp-dir');
+const { assertNotSuperlinear } = require('./helpers/bounded-work');
 const NoSlopModule = require('../src/modules/no-slop');
 const { GateTestConfig } = require('../src/core/config');
 const { SANCTIONED_TODO_TAGS, isSanctionedTodo } = require('../src/modules/no-slop-lex');
@@ -55,6 +56,9 @@ const fires = [
   [`// ${T}(host-parity)`, 'tag with nothing after it'],
   [`// ${T}(host-parity):`, 'tag with only a colon'],
   [`/* ${T}(host-parity) */`, 'tag with only a comment close'],
+  [`// ${T}(host-parity)x`, 'no separator after the tag'],
+  [`/* ${T}(host-parity): */ doIt()`, 'the reason sits outside the comment'],
+  [`/* ${T}(host-parity): ***/`, 'no word character in the reason'],
   [`// ${T}(other): x`, 'another tag'],
   [`// ${T}(Host-Parity): x`, 'tag in another case'],
   ['// FIXME(host-parity): x', 'FIXME is not sanctioned'],
@@ -85,5 +89,11 @@ describe('noSlop host-parity - the one tag list', () => {
     const s = `${T}(host-parity): why`;
     assert.strictEqual(isSanctionedTodo(s, 0, 4), true);
     assert.strictEqual(isSanctionedTodo(`${T}(host-parity)`, 0, 4), false);
+  });
+  it('is linear on a long run of asterisks after the tag', async () => {
+    await assertNotSuperlinear(assert, 'isSanctionedTodo on a star run', (n) => {
+      const text = `${T}(host-parity): ${'*'.repeat(n)}x`;
+      return () => isSanctionedTodo(text, 0, 4);
+    }, { sizes: [50000, 200000] });
   });
 });

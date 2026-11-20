@@ -67,16 +67,22 @@ const SANCTIONED_TODO_TAGS = ['host-parity'];
 
 /**
  * Is the marker word at `start` (length `len`) in `text` a sanctioned tracked form
- * with a reason after it? Case-sensitive. A bare marker, a colon alone, any other
- * tag and a tag with nothing after it are not sanctioned.
+ * with a reason after it? Case-sensitive. A separator (a colon or whitespace) must
+ * follow the tag, then a reason with a word character inside the comment. A bare
+ * marker, a colon alone, any other tag and a tag with no reason are not sanctioned.
  */
 function isSanctionedTodo(text, start, len) {
   if (text.slice(start, start + len) !== 'TODO') return false;
   const rest = text.slice(start + len);
   const tag = SANCTIONED_TODO_TAGS.find((t) => rest.startsWith(`(${t})`));
   if (!tag) return false;
-  const reason = rest.slice(tag.length + 2).replace(/\*+\/\s*$/, '').replace(/^\s*:/, '').trim();
-  return reason.length > 0;
+  const after = rest.slice(tag.length + 2);
+  if (!(after[0] === ':' || /\s/.test(after[0] || ''))) return false; // a separator, not `(host-parity)x`
+  // The reason sits inside the comment: a block comment's text ends at its first
+  // closer, so what follows it is code. One indexOf, no backtracking.
+  const close = after.indexOf('*/');
+  const reason = close < 0 ? after : after.slice(0, close);
+  return /\w/.test(reason);
 }
 
 module.exports = { stringMap, lineStarts, lineOf, readText, SANCTIONED_TODO_TAGS, isSanctionedTodo };
