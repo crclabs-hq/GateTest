@@ -243,7 +243,7 @@ describe('fetchRuns - paging, failure and the token', () => {
 
 describe('parseArgs', () => {
   it('defaults, overrides, and a bad repo or flag is an error', () => {
-    assert.deepEqual(parseArgs([]), { days: 7, repo: 'ccantynz/gatetest', out: 'docs/ops/CI-NUMBERS.md', maxPages: 60, stdout: false, timings: null });
+    assert.deepEqual(parseArgs([]), { days: 7, repo: 'ccantynz/gatetest', out: 'docs/ops/CI-NUMBERS.md', maxPages: 1000, stdout: false, timings: null });
     assert.equal(parseArgs(['--days', '3', '--stdout']).days, 3);
     assert.throws(() => parseArgs(['--repo', 'nonsense']), /usage/);
     assert.throws(() => parseArgs(['--days', '0']), /usage/);
