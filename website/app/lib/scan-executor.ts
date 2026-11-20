@@ -596,7 +596,10 @@ export async function runScan(
         loaded.warning = `${unreadCount} changed file(s) were not read (${capped.changedBeyondCap} beyond the ${ENGINE_MAX_FILES}-file scan cap) — not checked for this change.`;
       } else if (byDigest && (headCount > ENGINE_MAX_FILES || loaded.truncated)) {
         loaded.truncated = true;
-        loaded.warning = `Repository has more text files than the ${ENGINE_MAX_FILES}-file scan cap — analysed ${ENGINE_MAX_FILES}, with every text file this change touched among them (binary files and files over the per-file read limit are never read); findings in the remainder are not reported.`;
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { changedReadClauseFor } = require("./gate-verdict") as { changedReadClauseFor: (u: unknown) => string };
+        const among = changedReadClauseFor(loaded.unreadFiles).replace(/^including /, "with ");
+        loaded.warning = `Repository has more text files than the ${ENGINE_MAX_FILES}-file scan cap — analysed ${ENGINE_MAX_FILES}, ${among} among them (binary files and files over the per-file read limit are never read); findings in the remainder are not reported.`;
       } else if (headCount > ENGINE_MAX_FILES) {
         loaded.truncated = true;
         loaded.warning = loaded.warning || `Repository has more text files than the ${ENGINE_MAX_FILES}-file scan cap — analysed the first ${ENGINE_MAX_FILES}, with the files this change touched among them; findings in the remainder are not reported.`;

@@ -13,7 +13,7 @@ const assert = require('node:assert');
 const path = require('path');
 
 const LIB = path.resolve(__dirname, '..', 'website', 'app', 'lib');
-const { computeGateVerdict, CHANGED_READ_CLAUSE } = require(path.join(LIB, 'gate-verdict.js'));
+const { computeGateVerdict, CHANGED_READ_CLAUSE, CHANGED_READ_CLAUSE_UNDER_LIMIT } = require(path.join(LIB, 'gate-verdict.js'));
 const { buildGluecronPayload } = require(path.join(LIB, 'gluecron-callback.js'));
 const { buildDescription, buildMarkdownComment } = require(path.join(LIB, 'github-callback.js'));
 
@@ -40,6 +40,34 @@ function surfaces(r) {
   };
 }
 
+describe('capped pass: the clause follows what was really read', () => {
+  const run = (unreadFiles) => surfaces(result({ ...CAP, changedAllRead: true, unreadFiles }));
+  const KEYS = ['reason', 'merjax', 'ghLine', 'ghComment'];
+  it('(a) an oversize text file in the tree: the qualified clause on every surface, never the full one', () => {
+    const s = run({ binary: 0, oversize: 1, unspecified: 0 });
+    for (const k of KEYS) {
+      assert.ok(String(s[k]).includes(CHANGED_READ_CLAUSE_UNDER_LIMIT), k);
+      assert.ok(!String(s[k]).includes(CHANGED_READ_CLAUSE), k);
+    }
+  });
+  it('(a2) unspecified unread files qualify it too', () => {
+    assert.ok(run({ binary: 0, oversize: 0, unspecified: 3 }).merjax.includes(CHANGED_READ_CLAUSE_UNDER_LIMIT));
+  });
+  it('(b) unreadFiles null: the full clause', () => {
+    const s = run(null);
+    for (const k of KEYS) assert.ok(String(s[k]).includes(CHANGED_READ_CLAUSE), k);
+  });
+  it('(c) binary files only: the full clause (binary is not text)', () => {
+    const s = run({ binary: 2, oversize: 0, unspecified: 0 });
+    for (const k of KEYS) assert.ok(String(s[k]).includes(CHANGED_READ_CLAUSE), k);
+  });
+  it('the scan-executor warning routes through the same helper', () => {
+    const src = require('fs').readFileSync(path.join(LIB, 'scan-executor.ts'), 'utf8');
+    assert.match(src, /changedReadClauseFor\(loaded\.unreadFiles\)/);
+    assert.doesNotMatch(src, /with every text file this change touched among them/);
+  });
+});
+
 describe('capped pass names the changed-file read', () => {
   it('wording: count first, then the clause, then the verdict scope', () => {
     const s = surfaces(result({ ...CAP, changedAllRead: true }));
@@ -48,10 +76,10 @@ describe('capped pass names the changed-file read', () => {
     assert.match(String(s.ghComment), /4000 of 8252 files analysed, including every text file this change touched — /);
   });
   it('GitHub status line fits 140 characters at a 5-digit/5-digit count', () => {
-    const big = { coverageTruncated: true, filesAnalysed: 10000, filesInRepo: 99999, changedAllRead: true, coverageReason: 'archive request answered 404 '.repeat(5) };
+    const big = { coverageTruncated: true, filesAnalysed: 10000, filesInRepo: 99999, changedAllRead: true, coverageReason: 'archive request answered 404 '.repeat(5), unreadFiles: { binary: 0, oversize: 1, unspecified: 0 } };
     const line = buildDescription(result(big), 'pr');
     assert.ok(line.length <= 140, `${line.length}: ${line}`);
-    assert.ok(line.includes('10000 of 99999 files read, including every text file this change touched'), line);
+    assert.ok(line.includes('10000 of 99999 files read, including every changed text file under the per-file read limit'), line);
   });
   it('capped + true: the clause is on every surface', () => {
     const s = surfaces(result({ ...CAP, changedAllRead: true }));
