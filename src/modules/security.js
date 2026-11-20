@@ -393,6 +393,18 @@ function weakHashAt(code, line, callRe, weakRe) {
 const WEAK_ALG_SRC = 'md5|sha-?1';
 const INTEGRITY_NAME_TOKENS = new Set(['sign', 'signs', 'signed', 'signing', 'signature', 'signatures', 'verify', 'verifies', 'verified', 'verification', 'integrity', 'checksum', 'mac', 'hmac']);
 const NON_SECURITY_TOKENS = new Set(['etag', 'etags', 'cache', 'cached', 'fingerprint', 'dedupe', 'dedup', 'gravatar', 'avatar', 'oid', 'changed', 'unchanged', 'haschanged', 'dirty', 'modified']);
+// An operand that is a provided signature / MAC / expected hash: a compare
+// against one is an integrity decision whatever change-detection words are near.
+const SIGNATURE_OPERAND_TOKENS = new Set(['sig', 'sigs', 'signature', 'signatures', 'mac', 'hmac', 'expected', 'expectedhash', 'expectedmac', 'expectedsig', 'expectedsignature', 'providedsignature']);
+const COMPARE_OPERAND_RE = /([\w$.]+)(?=\s*(?:===|!==|==|!=))|(?:===|!==|==|!=)\s*([\w$.]+)|timingSafeEqual\s*\(([^)]*)\)/g;
+function comparesAgainstSignature(text) {
+  let m;
+  COMPARE_OPERAND_RE.lastIndex = 0;
+  while ((m = COMPARE_OPERAND_RE.exec(text)) !== null) {
+    if (hasToken(identTokens(m[1] || m[2] || m[3] || ''), SIGNATURE_OPERAND_TOKENS)) return true;
+  }
+  return false;
+}
 const SECRET_IDENTS = new Set(['secret', 'secretkey', 'signingkey', 'signingsecret', 'sharedkey', 'privatekey', 'hmackey', 'apikey', 'authkey']);
 
 function identTokens(text) {
@@ -462,7 +474,7 @@ function enclosingObject(masked, i, col) {
   for (let l = start[0]; l < Math.min(masked.length, start[0] + OBJECT_MAX_LINES); l++) {
     for (let c = l === start[0] ? start[1] : 0; c < masked[l].length; c++) {
       if (masked[l][c] === '{') depth++;
-      else if (masked[l][c] === '}' && --depth === 0) return { from: start[0], to: l };
+      else if (masked[l][c] === '}' && --depth === 0) return { from: start[0], to: l, fromCol: start[1], toCol: c };
     }
   }
   return null;
@@ -482,12 +494,18 @@ function weakWebCryptoSignAt(masked, lines, i) {
     if (!lit.test(lines[i])) continue;
     const obj = enclosingObject(masked, i, at.index);
     if (!obj) continue;
+    // The name check reads the text of THIS object only, never a neighbour on
+    // the same line (`{name:'ECDSA'}, {name:'AES-GCM', hash:'SHA-1'}`).
     const names = [];
     const nameRe = /\bname\s*:\s*['"]([^'"]+)['"]/g;
     for (let l = obj.from; l <= obj.to; l++) {
+      const a = l === obj.from ? obj.fromCol : 0;
+      const b = l === obj.to ? obj.toCol + 1 : lines[l].length;
+      const raw = lines[l].slice(a, b);
+      const msk = (masked[l] || '').slice(a, b);
       let m;
       nameRe.lastIndex = 0;
-      while ((m = nameRe.exec(lines[l])) !== null) if (/\bname\s*:/.test(masked[l])) names.push(m[1]);
+      while ((m = nameRe.exec(raw)) !== null) if (/\bname\s*:/.test(msk)) names.push(m[1]);
     }
     if (names.some((x) => /^HMAC$/i.test(x)) || !names.some((x) => WEBCRYPTO_SIGNATURE_NAMES.test(x))) continue;
     const win = masked.slice(Math.max(0, obj.from - 4), obj.to + 5).join('\n');
@@ -500,7 +518,10 @@ function weakWebCryptoSignAt(masked, lines, i) {
 // rule and the integrity rule: the credential rule owns such a line and the
 // integrity rule skips it, so each line is reported once, by one rule.
 const CREDENTIAL_STRONG_RE = /(?:password|passwd|passphrase|secret|credential|api[_-]?key)/i;
-const CREDENTIAL_WEAK_RE = /\b(?:pwd|pin|token|salt)\b/i;
+// `token` and `salt` are not credential words on their own: a pagination token
+// in a cache key and a salted download checksum are not credential hashes
+// (review of f9344fb7b); a real one names a password, secret or key as well.
+const CREDENTIAL_WEAK_RE = /\b(?:pwd|pin)\b/i;
 // The original literal weak-hash shape, createHash('md5'|'sha1'): one definition for both rules.
 const CREATE_HASH_RE = /createHash\s*\(\s*['"`]/g;
 const WEAK_HASH_RE = /createHash\s*\(\s*['"`](md5|sha1|sha-1)['"`]/iy;
@@ -513,7 +534,9 @@ function credentialContext(lines, i) {
 function integrityEvidence(masked, lines, i) {
   const win = masked.slice(Math.max(0, i - 2), i + 3).join('\n');
   const toks = identTokens(win);
-  if (hasToken(toks, NON_SECURITY_TOKENS)) return null;
+  // A compare against a signature, MAC or expected hash outranks the
+  // change-detection words (`isModifiedSignature`, a stray `dirty` flag).
+  if (hasToken(toks, NON_SECURITY_TOKENS)) return comparesAgainstSignature(win) ? 'its result is compared against a provided signature or expected hash' : null;
   if (hasToken(identTokens(masked.slice(Math.max(0, i - 1), i + 2).join('\n')), INTEGRITY_NAME_TOKENS)) return 'named for signing or verification';
   const upd = /\.update\s*\(([^)]*)\)/.exec(lines[i]);
   if (upd && /\+|\$\{/.test(upd[1]) && [...identTokens(upd[1])].some((t) => SECRET_IDENTS.has(t))) return 'a secret is concatenated into the hashed input (a hand-rolled MAC)';

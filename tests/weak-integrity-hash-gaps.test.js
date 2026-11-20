@@ -96,3 +96,43 @@ describe('gap 3 (corrected): change detection is not security use', () => {
     assert.equal((await integrity(pos)).length, 1);
   });
 });
+
+describe('review B2: a compare against a signature outranks change-detection words', () => {
+  const md5Helper = "const crypto = require('crypto');\nconst md5 = (x) => crypto.createHash('md5').update(x).digest('hex');\n";
+  it('isModifiedSignature, a stray dirty flag and an isModified parameter still fire', async () => {
+    const a = md5Helper + 'function isModifiedSignature(body, signature) { const d = md5(body); return d === signature; }\n';
+    const b = "const crypto = require('crypto');\nfunction verifySignature(body, sig) {\n  const dirty = false;\n  const d = crypto.createHash('md5').update(body).digest('hex');\n  return d === sig;\n}\n";
+    const c = "const crypto = require('crypto');\nfunction check(body, signature, isModified) {\n  const d = crypto.createHash('md5').update(body).digest('hex');\n  return d === signature;\n}\n";
+    for (const src of [a, b, c]) {
+      const r = await integrity(src);
+      assert.equal(r.length, 1, src);
+      assert.equal(r[0].severity, 'warning');
+    }
+  });
+  it('hasChanged over two md5 digests stays quiet, both digest shapes', async () => {
+    const x = "const crypto = require('crypto');\nfunction hasChanged(a, b) { return crypto.createHash('md5').update(a).digest('hex') !== crypto.createHash('md5').update(b).digest('hex'); }\n";
+    const y = "const crypto = require('crypto');\nfunction hasChanged(a, b) {\n  const md5 = (v) => crypto.createHash('md5').update(v).digest('hex');\n  return md5(a) !== md5(b);\n}\n";
+    assert.deepStrictEqual(await findings(x), []);
+    assert.deepStrictEqual(await findings(y), []);
+  });
+});
+
+describe('review B1: the WebCrypto name check reads only the hash object', () => {
+  it('a neighbouring ECDSA object on the same line does not make an AES-GCM SHA-1 object fire; the same object with RSA-PSS does', async () => {
+    const quiet = "async function f(k, d) {\n  const o = [{ name: 'ECDSA', namedCurve: 'P-256' }, { name: 'AES-GCM', hash: 'SHA-1' }];\n  return crypto.subtle.sign(o[0], k, d);\n}\n";
+    const loud = quiet.replace('AES-GCM', 'RSA-PSS');
+    assert.deepStrictEqual(await integrity(quiet), []);
+    assert.equal((await integrity(loud)).length, 1);
+  });
+});
+
+describe('review: token and salt near a non-credential digest stay quiet', () => {
+  it('a cache key built from a pagination token (sha1) is not a credential hash', async () => {
+    const src = "const crypto = require('crypto');\nfunction pageKey(url, token) {\n  return crypto.createHash('sha1').update(url + token).digest('hex');\n}\n";
+    assert.deepStrictEqual(await findings(src), []);
+  });
+  it('a salted md5 file checksum for a download is not a credential hash', async () => {
+    const src = "const crypto = require('crypto');\nfunction fileTag(buf, salt) {\n  return crypto.createHash('md5').update(buf).update(salt).digest('hex');\n}\n";
+    assert.deepStrictEqual(await findings(src), []);
+  });
+});
