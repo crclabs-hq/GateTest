@@ -622,7 +622,9 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         deferred: Array.isArray(summary.deferred) ? summary.deferred : [],
         // The budget cut as data (runner.js summary.budget: seconds, intended,
         // ran, deferredCount) — what gate-verdict.js builds the "partial, not
-        // a pass" sentence from. Null when no budget was set.
+        // a pass" sentence from. Always present on a real engine run: with no
+        // time budget `seconds` is null and deferredCount 0 (a complete run
+        // says so). A cut is `deferredCount > 0`, never mere presence.
         budget: summary.budget || null,
         // GT-F.93: whether the scan believed the repository's committed
         // softening and how much it applied or ignored, so the public comment
