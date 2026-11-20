@@ -2054,9 +2054,13 @@ class GateTestRunner extends EventEmitter {
       // strings or tell budget deferrals from suite ones: null when no
       // --budget was set, else the seconds, how many modules the run meant
       // to start, how many ran, and exactly which ones never started.
-      budget: this._budgetMs === null ? null : {
-        seconds: this._budgetMs / 1000,
-        intended: this._intendedModuleCount,
+      // Always present (2026-11-20): a run with no time budget says so with
+      // `seconds: null` and reports intended / ran like a cut one, so a
+      // complete run can state that it was complete (Doctrine 1/6). Presence
+      // is NOT a cut: every reader judges a cut by `deferredCount > 0`.
+      budget: {
+        seconds: this._budgetMs === null ? null : this._budgetMs / 1000,
+        intended: typeof this._intendedModuleCount === 'number' ? this._intendedModuleCount : this.results.length,
         ran: this.results.length,
         deferredCount: budgetDeferredCount,
         deferred: this._budgetDeferredModules.slice(),
