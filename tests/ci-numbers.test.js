@@ -373,6 +373,24 @@ describe('fetchRuns - a workflow whose runs sit on a later page', () => {
     assert.doesNotMatch(note, /No run in the listing/);
   });
 
+  it('the default page cap reads past a listing of the measured length (issue #22344)', async () => {
+    // 2026-11-20: the live listing held ~11,000 runs (~110 pages of 100) and
+    // grows ~12 pages a week; the weekly digest's older run sat past page 60,
+    // so the old default cap stopped short and the run went red. 150 pages of
+    // a busy workflow, then the weekly one, then the end of the listing.
+    const busy = 150;
+    const fetchLong = async (u) => {
+      const n = +/&page=(\d+)/.exec(u)[1];
+      const rows = n <= busy ? [mk('A', recAt), mk('A', oldAt)] : n === busy + 1 ? [mk('W', oldAt)] : [];
+      return { ok: true, status: 200, json: async () => ({ workflow_runs: rows }) };
+    };
+    const r = await fetchRuns({ token: 'x', days: 7, now: NOWX, perPage: 2, knownWorkflows: ['A', 'W'], fetchImpl: fetchLong });
+    assert.equal(r.error, null);
+    assert.deepEqual(r.unreached, []);
+    assert.equal(r.pages, busy + 1);
+    assert.ok(parseArgs([]).maxPages >= 500, `default --max-pages ${parseArgs([]).maxPages} is below 500`);
+  });
+
   it('knownWorkflowNames reads the repo\'s own workflow names (the CI gate among them)', () => {
     assert.ok(knownWorkflowNames().includes(GATE_NAME));
     assert.deepEqual(knownWorkflowNames('/nonexistent-dir'), []);
