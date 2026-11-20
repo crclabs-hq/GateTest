@@ -284,10 +284,11 @@ function unreadChangedSentence(scanResult) {
   return `Not judged: ${what} not read (the scan file cap)${list}. This is not a pass for the change.`;
 }
 
-/** One line of display text for a repository path: control characters become spaces,
+/** One line of display text for a repository path: control characters and Unicode line
+ *  separators (U+0085, U+2028, U+2029) become spaces,
  *  markdown punctuation is dropped, and the result is capped at 120 characters. */
 function safePathText(p) {
-  const flat = String(p).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/[`*_[\]<>|]/g, '').trim();
+  const flat = String(p).replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g, ' ').replace(/[`*_[\]<>|]/g, '').trim();
   return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat;
 }
 

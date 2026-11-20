@@ -134,3 +134,9 @@ test('control: an ordinary nested path is named exactly as written', () => {
 test('the sentence names no cap size (it lives in scan-executor.ts and differs by tier)', () => {
   assert.doesNotMatch(unreadText(cappedUnread(3, ['a.js', 'b.js', 'c.js'])), /\d,?\d{3}-file/);
 });
+
+test('Unicode line separators (U+0085, U+2028, U+2029) are flattened too', () => {
+  const s = unreadText(cappedUnread(1, ['a\u2028b\u2029c\u0085d.js']));
+  assert.doesNotMatch(s, /[\u0085\u2028\u2029]/);
+  assert.match(s, /: a b c d\.js\./);
+});
