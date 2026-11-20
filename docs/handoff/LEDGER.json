@@ -1108,6 +1108,15 @@
       "ref": "Merjax ccantynz/gatetest PRs 9328 (328db47f3), 9431 (36351560e), 9455 (2748f051a), 9482 open; docs/HISTORY.md row 176; docs/ROADMAP.md row 178; build-plan GT-F.225 done, GT-F.226 in progress",
       "state": "Measured 2026-11-20 by the lead: gatetest.io /api/platform-status commit 059f65da8, healthReasons empty. #9328 reads a change's files first under the 4,000-file cap; #9431 makes a clean verdict error when a changed file found was not read. On PR 9482's own gate that rule fired on a 6,788-file tree because the head read stops at 6,000 (headCutAtWideCap), so every PR on a repository that large was blocked; PR 9482 makes that case changedAllRead null (the earlier partial-coverage verdict) and keeps false for a known dropped changed file, with a 6,800-file control pair. #9455 took capped-read-changed-first from 47 s to 0.5 s. tests/bounded-work-coarse-clock.test.js measured 15.4 s at load 10 and 35 s at load 46; a builder is bounding it.",
       "nextAction": "Land PR 9482 under the merge contract; then build GT-F.226 (the change's path list from the git host)."
+    },
+    {
+      "id": "record-session-2026-11-20-file-cap-deadlock",
+      "kind": "watch",
+      "owner": "the orchestrator (lead session gatetest-81; review by gatetest-ce)",
+      "title": "2026-11-20: every PR on ccantynz/gatetest and ccantynz/tallrig was 'not judged' (the 6000-file head read); #9514 live, #9515 is the product fix",
+      "ref": "Merjax ccantynz/gatetest PRs 9514 (merged 11:48Z), 9515 (open, carries 9482); docs/ROADMAP.md Known Issues 180, 181; merjax.com #9519 and #9483 outside reads (comments bf49d37d, fa13884c)",
+      "state": "Measured 2026-11-20 by the lead. The armed PRs here failed GateTest with 'Not judged: at least one file changed in this PR was not read (the scan file cap)' (#8496 and #9482 read 4000 of 6569 and 4000 of 6788 files). Cause: website/app/lib/scan-executor.ts reads at most WIDE_MAX_FILES = 6000 head text files, and a cut head made changedAllRead false (main) or null (#9482) on every PR. This repo had 6562 text files, 2268 of them trainer reports. #9514 packed the 1868 reports dated before 2026-10-01 into docs/trainer/archive/ (byte-identical, cmp-verified); GateTest passed on its head (4000 of 4927 read) and it merged at 11:48Z. /api/platform-status commit 0eeb4d6ff = Merjax main, healthy, healthReasons []. Tallrig (8272 files) is blocked the same way (tallrig-36: about 12 armed PRs); archiving cannot help there. #9515 digests every text file on both sides so the changed set is complete past the wide read; review PASS at 86ee4804c by gatetest-ce with one should-fix, done in 0a4423a47; head f8607df42 targets main and includes #9482.",
+      "nextAction": "Land #9515 under the merge contract once gatetest-ce re-reviews f8607df42 and CI is green; confirm it is live on /api/platform-status; then re-request GateTest (no branch updates) on the stuck armed PRs here (8496, 8523, 8610, 8924, 8953, 9011, 9141, 9237, 9249, 9273, 9307, 9336, 9361, 9379, 9418, 9434, 9447, 9486, 9503) within Merjax's 20-a-day cap; tell tallrig-36 to re-request on Tallrig; close #9482 as superseded."
     }
   ]
 }
