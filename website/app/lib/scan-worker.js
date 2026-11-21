@@ -30,6 +30,7 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shutdown = require('./scan-shutdown');
+const drain = require('./scan-drain');
 const { MAX_ATTEMPTS, isTerminalScanResult, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
@@ -383,7 +384,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
       if (isStale(await queueStore.markDone(job.id, scanResult, sql, { claim: claimOf(job) }))) {
         return staleTickResult(job, reclaimed);
       }
-      await recordCompletedScan({ sql, repoUrl: targetUrl, tier, scanResult, log: console });
+      // An API-submitted scan has no signed host payload behind it (the URL and metadata are the caller's), so
+      // it is never public: its visibility is not checked, and a public read never serves it.
+      await recordCompletedScan({ sql, repoUrl: targetUrl, tier, scanResult, visibility: VISIBILITY.NOT_CHECKED, log: console });
     } catch (err) { // error-ok — the scan already ran and its outcome is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markDone (api-git) failed:', err && err.message ? err.message : err);
     }
@@ -664,7 +667,7 @@ async function notifyReclaimDeadLetters({ rows, sendCallback }) {
  * @param {string}   [args.tier]                          defaults to 'deterministic' — the FULL engine with the
  *                                                          Anthropic-calling modules skipped. Until 2026-08-18 this
  *                                                          defaulted to 'quick' (4 in-memory modules on ≤50 files),
- *                                                          which made "124 modules on every push" false in production.
+ *                                                          which made "N modules on every push" false in production.
  * @param {Record<string,string|undefined>} [args.env]     injected for tests (default process.env) — read only to
  *                                                          decide whether an `api`-host bare-URL row's browser-runtime
  *                                                          pass is configured (KI #111/#113 Phase 2).
@@ -691,6 +694,10 @@ async function runWorkerTick({
 
   // Shutting down (SIGTERM): claim nothing new; running scans are handed back.
   if (shutdown.isStopping()) return { ok: true, idle: true, stopping: true, claimed: false };
+
+  // A deploy is waiting for the running scans to finish (scan-drain.js): claim nothing new.
+  // Fail-open - a missing, garbled or stale flag is not draining.
+  if (drain.isDraining({ env })) return { ok: true, idle: true, draining: true, claimed: false };
 
   // Reclaim first so an orphaned row can be re-picked immediately. Rows whose
   // worker was lost MAX_ATTEMPTS times come back dead-lettered instead of
@@ -942,7 +949,8 @@ async function claimAndRunNextJob({
       // One history row per finished scan (GT-F.107), only once this claim's
       // markDone landed: a throw above leaves the row to be reclaimed and
       // re-run, which must not leave two rows. Never throws.
-      await recordCompletedScan({ sql, repoUrl, tier: scanTier, scanResult, log: console });
+      // Visibility is what the signed webhook stated, off the queue row (jobRepoVisibility); a row without it is private.
+      await recordCompletedScan({ sql, repoUrl, tier: scanTier, scanResult, visibility: jobRepoVisibility(job), log: console });
     } catch (err) {
       console.error(
         '[scan-worker] markDone failed:',

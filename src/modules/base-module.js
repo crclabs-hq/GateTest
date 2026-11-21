@@ -324,13 +324,13 @@ class BaseModule {
    * config-level checker that reads `package.json`) can opt out by
    * setting `this._respectsIncremental = false` in their constructor.
    */
-  _collectFiles(projectRoot, patterns, excludes = []) {
+  _collectFiles(projectRoot, patterns, excludes = [], { agentFiles = false } = {}) {
     this._testRoot = projectRoot;
     const fs = require('fs');
     const path = require('path');
     const files = [];
 
-    const { WALK_EXCLUDES: defaultExcludes } = require('../core/walk-excludes');
+    const { WALK_EXCLUDES: defaultExcludes, SECRET_SCAN_INCLUDES } = require('../core/walk-excludes');
     const allExcludes = [...defaultExcludes, ...excludes];
 
     // Issue #767: a repo's .gitignore (root + nested) plus a built-in
@@ -340,9 +340,13 @@ class BaseModule {
     // (src/core/gitignore.js `includeIgnoredFiles()`) opts back in; the
     // hard excludes above are never affected by it.
     const { getScanIgnoreMatcher, includeIgnoredFiles } = require('../core/gitignore');
-    const ignoreMatcher = includeIgnoredFiles() ? null : getScanIgnoreMatcher(projectRoot);
+    const ignoreMatcher = includeIgnoredFiles() ? null : getScanIgnoreMatcher(projectRoot, { agentFiles });
 
-    const walk = (dir) => {
+    // `agentFiles` (the secret modules only, src/core/walk-excludes.js
+    // SECRET_SCAN_INCLUDES): read the agent directories the walk excludes, and
+    // their transcript and trace file types; worktree copies stay skipped.
+    const inc = agentFiles ? SECRET_SCAN_INCLUDES : null;
+    const walk = (dir, inAgentDir = false) => {
       let entries;
       try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -350,15 +354,17 @@ class BaseModule {
         return;
       }
       for (const entry of entries) {
-        if (allExcludes.includes(entry.name)) continue;
+        const agentDir = Boolean(inc) && entry.isDirectory() && inc.dirs.includes(entry.name);
+        if (allExcludes.includes(entry.name) && !agentDir) continue;
+        if (inAgentDir && entry.isDirectory() && inc && inc.skipUnder.includes(entry.name)) continue;
         const fullPath = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           if (ignoreMatcher && ignoreMatcher(repoRelative(projectRoot, fullPath), true)) continue;
-          walk(fullPath);
+          walk(fullPath, inAgentDir || agentDir);
         } else if (entry.isFile()) {
           if (ignoreMatcher && ignoreMatcher(repoRelative(projectRoot, fullPath), false)) continue;
           const ext = path.extname(entry.name).toLowerCase();
-          if (patterns.includes(ext) || patterns.includes('*')) {
+          if (patterns.includes(ext) || patterns.includes('*') || (inAgentDir && inc.extensions.includes(ext))) {
             files.push(fullPath);
           }
         }
@@ -391,7 +397,15 @@ class BaseModule {
     // Size ceiling (src/core/scan-limits.js): a file over it is not read as
     // source and is reported as "not checked" — only files that were otherwise
     // in scope, so the notice never names a path the scan was not going to read.
-    return this._sizeLimits(projectRoot).filter(inScope, projectRoot);
+    const read = this._sizeLimits(projectRoot).filter(inScope, projectRoot);
+    // The run's one record of which files each module actually read (module -> Set): the
+    // .gatetestignore usage report says "dead" only for a line whose path was read.
+    if (this._filesRead instanceof Map) {
+      const key = require('../core/ignore-file').normToken(this.name);
+      if (!this._filesRead.has(key)) this._filesRead.set(key, new Set());
+      for (const f of read) this._filesRead.get(key).add(repoRelative(projectRoot, f));
+    }
+    return read;
   }
 
   /**

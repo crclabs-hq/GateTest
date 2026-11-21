@@ -13,7 +13,7 @@
 # ============================================================================
 
 class Gatetest < Formula
-  desc "Unified quality gate for AI-generated code — 124 modules, one decision"
+  desc "Unified quality gate for AI-generated code — 125 modules, one decision"
   homepage "https://gatetest.io"
   url "https://registry.npmjs.org/gatetest/-/gatetest-1.0.0.tgz"
   sha256 "REPLACE_WITH_TARBALL_SHA256_AFTER_PUBLISH"

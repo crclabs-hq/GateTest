@@ -51,6 +51,7 @@ const { appendChained } = require('./pentest-audit-chain');
 
 // ─── Constants ────────────────────────────────────────────────────────────
 
+// off-by-default: 2026-11-19 same switch as isArmed() below (class d); docs/ops/FEATURE-SWITCHES.md
 const ARMED_ENV = 'GATETEST_PENTEST_ARMED';
 const KILL_ENV = 'GATETEST_PENTEST_KILL';
 const AUDIT_DIR_ENV = 'GATETEST_PENTEST_AUDIT_DIR';
@@ -99,6 +100,7 @@ class AuthorizationRefusedError extends Error {
 // ─── Helpers ──────────────────────────────────────────────────────────────
 
 function isArmed() {
+  // off-by-default: 2026-11-19 consented exploit proof needs the legal layer and a signing key, which are Craig's (class d); docs/ops/FEATURE-SWITCHES.md
   return process.env[ARMED_ENV] === '1';
 }
 

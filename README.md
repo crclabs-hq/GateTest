@@ -1,6 +1,6 @@
 # GateTest
 
-### One gate. 124 modules. Self-healing CI.
+### One gate. 125 modules. Self-healing CI.
 
 **AI-powered code quality. Pay per scan via Stripe.**
 
@@ -10,7 +10,7 @@
 [![GateTest](https://gatetest.io/badge/crclabs-hq/GateTest)](https://gatetest.io)
 [![npm](https://img.shields.io/npm/v/@gatetest/cli.svg)](https://www.npmjs.com/package/@gatetest/cli)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Modules](https://img.shields.io/badge/modules-124-purple.svg)](#what-it-replaces)
+[![Modules](https://img.shields.io/badge/modules-125-purple.svg)](#what-it-replaces)
 [![Tests](https://img.shields.io/badge/tests-6000%2B-brightgreen.svg)](#real-repo-proofs)
 [![Node](https://img.shields.io/badge/node-%E2%89%A520-339933.svg)](https://nodejs.org/)
 
@@ -18,7 +18,7 @@
 
 ## The 30-second pitch
 
-**GateTest is a single CLI that runs 124 static-analysis modules against any codebase, then uses an AI fix engine to repair the findings it can.** It replaces SonarQube, Snyk, ESLint, Cypress, Lighthouse, axe, pa11y, and twenty-plus other tools with one config, one gate decision, and one report.
+**GateTest is a single CLI that runs 125 static-analysis modules against any codebase, then uses an AI fix engine to repair the findings it can.** It replaces SonarQube, Snyk, ESLint, Cypress, Lighthouse, axe, pa11y, and twenty-plus other tools with one config, one gate decision, and one report.
 
 **It is different because the cost trends to zero.** Deterministic AST and rule-based layers run first — these are free and ship the fix in milliseconds. The AI layer only runs on patterns nothing else has seen. Every AI win is distilled into a reusable recipe, so the next time the same pattern appears anywhere in the network it is handled for free. The longer you run GateTest, the less of it is paid work.
 
@@ -58,7 +58,7 @@ The whole engine in your Problems panel, before you commit. Every finding lands 
 
 ```bash
 gatetest --suite quick        # the fast suite
-gatetest --suite full         # the 91-module engine suite
+gatetest --suite full         # the 92-module engine suite
 gatetest --diff               # only git-changed files
 gatetest --list               # every module
 gatetest --help               # every flag (reference below)
@@ -132,6 +132,8 @@ secrets:generic-api-key@tests/fixtures/**
 # Skip a path entirely:
 vendor/**
 ```
+
+Write a rule exactly as the report prints it: `taint:sink:dom-inject` or `crossFileTaint:taint:sink:dom-inject` (a rule id may hold colons of its own), with an optional `@glob` after it. A bare module line (`secrets`) is the only whole-module form: `secrets:secrets` names a check called `secrets`, not the module. A two-part line whose first word is no module (`taint:sink`) names exactly that rule id, never the longer ids that start with it. To silence one finding only, give the whole check name with its file and line, for example `crossFileTaint:taint:sink:dom-inject:src/routes/deploy.tsx:1290`: a neighbouring line, another rule in that file and the same rule in another file stay reported. A line that cannot be read, names a module that does not exist, or matched no finding in the run is never silent: it is printed in the console and listed in the JSON report under `ignoreFile.notApplied` with its line number and the reason it had no effect.
 
 Suppressed findings are excluded from the gate decision and every failure count, but stay visible in a `suppressedChecks` list — nothing is silently hidden. Two more controls:
 
@@ -690,7 +692,7 @@ Scan tiers are one-time payments via Stripe at checkout — no auto-renew. Conti
 | Tier              | Price   | What you get                                                                                                                                       |
 | ----------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Quick Scan**    | $29     | 4 modules — syntax, linting, secrets, code quality. Fastest path to a first signal. Scan-only — no auto-fix.                                       |
-| **Full Scan**     | $99     | Every module that applies to a repository — 91 of the 124 (live-site and WordPress modules need a deployed site; mutation + chaos run via the GitHub Action or a nightly instead — they need a CI runner to execute your test suite, and mutation re-runs it once per mutant). Every scan prints what it deferred and where that work runs. SARIF + JUnit reports via the CLI / GitHub Action. Scan-only — auto-fix ships at the Scan + Fix tier. |
+| **Full Scan**     | $99     | Every module that applies to a repository — 92 of the 125 (live-site and WordPress modules need a deployed site; mutation + chaos run via the GitHub Action or a nightly instead — they need a CI runner to execute your test suite, and mutation re-runs it once per mutant). Every scan prints what it deferred and where that work runs. SARIF + JUnit reports via the CLI / GitHub Action. Scan-only — auto-fix ships at the Scan + Fix tier. |
 | **Scan + Fix**    | $199    | Everything in Full, plus a second-AI pair-review critique on every fix and an architecture-shape design-observations report.                   |
 | **Forensic Scan** | $399    | Everything in Scan + Fix, plus real AI diagnosis on every finding, cross-finding attack-chain correlation, board-ready CISO report (findings mapped to OWASP Top 10 and CIS Controls v8, with a 30/60/90-day remediation plan), and a CTO-readable executive summary. Mutation testing and chaos / fuzz pass are also available via the GitHub Action (`mutation: true` / `chaos: true`) — they need a CI runner to execute your test suite and a headless browser, so they ship with the Action rather than the website-only scan. |
 | **Continuous**    | $49/mo  | Scan every push via the GitHub App. Unlimited deterministic push scans plus a monthly AI-review allowance. Fix PRs are a per-scan upsell.    |
@@ -711,7 +713,7 @@ GateTest is not magic. The things it does not yet do, said out loud:
 
 ## Architecture
 
-**Static engine.** 124 modules, every one extending `BaseModule`. Each module is a self-contained scanner that emits checks at three severity levels (error blocks the gate, warning reports, info is informational). The runner is `EventEmitter`-based, supports parallel execution, diff-mode (`--diff` scans only git-changed files and runs only the project's test files the import graph says they touch — the full set, with the reason printed, when a change cannot be mapped; `--all-tests` forces the full set), watch mode, and five output formats (Console, JSON, HTML, SARIF for the GitHub Security tab, JUnit XML for any CI). The gate has four small runtime dependencies (`acorn`, `pngjs`, `pixelmatch`, and the MCP SDK) — `node bin/gatetest.js --list` runs anywhere Node 20+ runs.
+**Static engine.** 125 modules, every one extending `BaseModule`. Each module is a self-contained scanner that emits checks at three severity levels (error blocks the gate, warning reports, info is informational). The runner is `EventEmitter`-based, supports parallel execution, diff-mode (`--diff` scans only git-changed files and runs only the project's test files the import graph says they touch — the full set, with the reason printed, when a change cannot be mapped; `--all-tests` forces the full set), watch mode, and five output formats (Console, JSON, HTML, SARIF for the GitHub Security tab, JUnit XML for any CI). The gate has four small runtime dependencies (`acorn`, `pngjs`, `pixelmatch`, and the MCP SDK) — `node bin/gatetest.js --list` runs anywhere Node 20+ runs.
 
 **Website and payments.** [gatetest.io](https://gatetest.io) is Next.js 16 with the App Router, Tailwind 4, and Stripe in per-scan upfront-charge mode. Scan tiers are one-time payments at checkout with no auto-renew and no hold-then-capture flow; Continuous, MCP and the No-Slop Gate are monthly subscriptions. All scan state is persisted in Stripe metadata so the request handlers stay stateless across requests — there is no shared in-memory state and no webhook is required for the critical user flow. The scan executes inside the request and reports back directly.
 

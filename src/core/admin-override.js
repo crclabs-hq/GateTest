@@ -36,6 +36,7 @@
  *     every report format.
  */
 
+// off-by-default: 2026-11-19 same switch as the check below (class b): admin softening of our own gate is opt-in per Forbidden #25
 const ENV_VAR = 'GATETEST_ADMIN';
 
 /**
@@ -48,6 +49,7 @@ const FIRST_PARTY_OWNER = 'crclabs-hq';
 
 /** True only when the current process environment opts in. Config never does. */
 function isRequested(env = process.env) {
+  // off-by-default: 2026-11-19 escape hatch (class b): admin softening of our own gate, opt-in per Forbidden #25; docs/ops/FEATURE-SWITCHES.md
   return env[ENV_VAR] === '1';
 }
 

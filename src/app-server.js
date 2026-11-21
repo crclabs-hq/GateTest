@@ -31,11 +31,12 @@ const { withRef } = require('./core/attribution');
 // of webhook-supplied owner/repo/branch text. Deliberately not importing
 // execSync, so reaching for it is a visible change rather than a one-liner.
 const { execFileSync } = require('child_process');
-const { gateExitCode } = require('./core/report-schema');
 // A budget-cut verdict (PARTIAL / NOT_CHECKED) exits 0 or 3 by contract, but
-// its commit status must never read "All clear" (gate-status.js): the same
-// sentence the console prints is the status description.
-const { budgetVerdictSentence, GATE_LABELS } = require('./core/gate-status');
+// its commit status must never read "All clear" (gate-status.js).
+const { GATE_LABELS } = require('./core/gate-status');
+// The ONE commit state and description for a finished scan (success only for a
+// full, judged, clean run; anything not judged is `error`, never a green tick).
+const { commitStatusOf, SCAN_FAILED_DESCRIPTION } = require('./core/commit-status');
 const { isolatedChildReport } = require('./core/report-paths');
 // The ONE GateTest PR comment (marker + find-and-update), shared with the
 // Action, the hosted App, the HostBridge and the Gluecron path. Until
@@ -201,26 +202,19 @@ async function handlePush(event, token) {
   console.log(`[GateTest] Push to ${owner}/${name}@${branch} (${sha.slice(0, 7)})`);
 
   // Set pending status
-  await githubApi('POST', `/repos/${owner}/${name}/statuses/${sha}`, token, {
-    state: 'pending',
-    context: 'GateTest',
-    description: 'Scanning...',
-  });
+  await postStatus(token, owner, name, sha, 'pending', 'Scanning...');
 
-  // Clone and scan
-  const result = await cloneAndScan(owner, name, branch, token);
+  // Clone and scan. A scan that throws is `error`, never left pending and never success.
+  let result;
+  try {
+    result = await cloneAndScan(owner, name, branch, token);
+  } catch (err) { // error-ok — reported to the host as an error status below, then re-thrown to the webhook logger
+    await postStatus(token, owner, name, sha, 'error', SCAN_FAILED_DESCRIPTION);
+    throw err;
+  }
 
-  // Set final status
-  await githubApi('POST', `/repos/${owner}/${name}/statuses/${sha}`, token, {
-    state: result.passed ? 'success' : 'failure',
-    context: 'GateTest',
-    description: statusDescription(result)
-      || (result.reportOnly
-        ? `Report only — ${result.issuesFound} issues found, gate not applied`
-        : result.passed
-          ? `All clear — ${result.checksPassed} checks passed`
-          : `${result.issuesFound} issues found (${result.checksPassed}/${result.checksTotal} passed)`),
-  });
+  // Set final status: the engine's verdict mapped by core/commit-status.js
+  await postStatus(token, owner, name, sha, result.commit.state, result.commit.description);
 
   console.log(`[GateTest] ${owner}/${name}: ${gateLabel(result)} — ${result.issuesFound} issues`);
 }
@@ -238,14 +232,16 @@ async function handlePullRequest(event, token) {
   console.log(`[GateTest] PR #${pr.number} on ${owner}/${name} (${branch})`);
 
   // Set pending status
-  await githubApi('POST', `/repos/${owner}/${name}/statuses/${sha}`, token, {
-    state: 'pending',
-    context: 'GateTest',
-    description: 'Scanning...',
-  });
+  await postStatus(token, owner, name, sha, 'pending', 'Scanning...');
 
-  // Clone and scan
-  const result = await cloneAndScan(owner, name, branch, token);
+  // Clone and scan. A scan that throws is `error`, never left pending and never success.
+  let result;
+  try {
+    result = await cloneAndScan(owner, name, branch, token);
+  } catch (err) { // error-ok — reported to the host as an error status below, then re-thrown to the webhook logger
+    await postStatus(token, owner, name, sha, 'error', SCAN_FAILED_DESCRIPTION);
+    throw err;
+  }
 
   // The ONE GateTest comment on this PR — updated in place on every push.
   const upsert = await upsertPrComment({
@@ -261,32 +257,18 @@ async function handlePullRequest(event, token) {
   if (upsert.ok) console.log(commentLine);
   else console.error(commentLine);
 
-  // Set final status
-  await githubApi('POST', `/repos/${owner}/${name}/statuses/${sha}`, token, {
-    state: result.passed ? 'success' : 'failure',
-    context: 'GateTest',
-    description: statusDescription(result)
-      || (result.passed
-        ? `All clear — ${result.checksPassed} checks passed`
-        : `${result.issuesFound} issues found`),
-  });
+  // Set final status: the engine's verdict mapped by core/commit-status.js
+  await postStatus(token, owner, name, sha, result.commit.state, result.commit.description);
 }
 
-/**
- * The commit-status description for a budget-cut run, or null when the gate
- * verdict was a full one. PARTIAL exits 0 (the modules that ran were clean),
- * so `state` stays `success`, but the words must say what did not run —
- * "All clear" would be a fake pass (move 4). One definition: the console's
- * own sentence from gate-status.js.
- */
-function statusDescription(result) {
-  if (!result.gateStatus) return null;
-  return budgetVerdictSentence({ gateStatus: result.gateStatus, budget: result.budget, modules: { total: result.modulesTotal } });
+/** One commit status on the `GateTest` context. */
+function postStatus(token, owner, name, sha, state, description) {
+  return githubApi('POST', `/repos/${owner}/${name}/statuses/${sha}`, token, { state, context: 'GateTest', description });
 }
 
 function gateLabel(result) {
   if (result.gateStatus && GATE_LABELS[result.gateStatus]) return GATE_LABELS[result.gateStatus];
-  return result.passed ? 'PASSED' : 'BLOCKED';
+  return result.commit.state === 'success' ? 'PASSED' : 'NOT A PASS';
 }
 
 async function cloneAndScan(owner, name, branch, token) {
@@ -339,15 +321,11 @@ async function cloneAndScan(owner, name, branch, token) {
       // (see console-reporter.js for the same fix on the CLI output).
       const infoFindings = report.summary.checks.infoFindings || 0;
       return {
-        // REPORT_ONLY (#842 DR-a) is not a failure — the customer asked for
-        // advisory mode — but the status text must not read as clean.
-        // NOT_CHECKED (nothing ran) is never a success status (gate-status.js).
-        passed: gateExitCode(report.gatetest.gateStatus) === 0,
+        // The host status (state + description) for this report: one mapping,
+        // core/commit-status.js. Never derived from the exit code, which is 0
+        // for PARTIAL and REPORT_ONLY.
+        commit: commitStatusOf(report),
         gateStatus: report.gatetest.gateStatus,
-        // The --budget record (json-reporter.js `summary.budget`), null when
-        // no budget was set; statusDescription() reads it for PARTIAL.
-        budget: report.summary.budget || null,
-        reportOnly: report.gatetest.gateStatus === 'REPORT_ONLY',
         issuesFound: report.summary.checks.failed - infoFindings,
         checksPassed: report.summary.checks.passed,
         checksTotal: report.summary.checks.total - infoFindings,
@@ -362,8 +340,8 @@ async function cloneAndScan(owner, name, branch, token) {
     // Fallback: parse console output
     const issueMatch = output.match(/Checks:\s+(\d+)\/(\d+)/);
     return {
-      // A console that printed "GATE: ◌ NOT CHECKED" is not a pass either.
-      passed: !/BLOCKED|NOT CHECKED/.test(output),
+      // No report: nothing was verified, so never a pass (commit-status.js).
+      commit: commitStatusOf(null, output),
       issuesFound: issueMatch ? (parseInt(issueMatch[2]) - parseInt(issueMatch[1])) : 0,
       checksPassed: issueMatch ? parseInt(issueMatch[1]) : 0,
       checksTotal: issueMatch ? parseInt(issueMatch[2]) : 0,
@@ -388,9 +366,11 @@ async function cloneAndScan(owner, name, branch, token) {
 function formatPrComment(result) {
   // Shape, never hue (design law): the check and cross emoji this
   // replaced paint in the font's own colours in every theme.
-  const status = result.passed
+  const status = result.commit.state === 'success'
     ? `### ${STATE_MARKS.passed} GateTest: PASSED`
-    : `### ${STATE_MARKS.failed} GateTest: BLOCKED`;
+    : result.commit.state === 'failure'
+      ? `### ${STATE_MARKS.failed} GateTest: BLOCKED`
+      : `### ${STATE_MARKS.cannotTell} GateTest: NOT A PASS\n\n${result.commit.description}`;
   const summary = `| Metric | Value |
 |--------|-------|
 | Pass Rate | ${result.checksTotal > 0 ? Math.round((result.checksPassed / result.checksTotal) * 100) : 0}% |
@@ -580,3 +560,5 @@ server.listen(PORT, () => {
 ╚══════════════════════════════════════════════════════════╝
   `);
 });
+
+module.exports = { server };

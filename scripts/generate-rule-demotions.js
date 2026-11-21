@@ -38,10 +38,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const {
-  aggregateRuleNoise,
+  aggregateRuleNoiseByOrg,
+  MIN_DISTINCT_ORGS,
   MIN_FINDINGS_FLOOR,
   DEFAULT_MIN_SILENCED_RATE,
 } = require('../website/app/lib/rule-noise');
+
+const { protectedFamilyFor } = require('../src/core/rule-standing');
 
 const ROOT = path.join(__dirname, '..');
 const OUT_PATH = path.join(ROOT, 'data', 'rule-demotions.json');
@@ -94,7 +97,12 @@ function buildDemotions(rows, { rate = DEFAULT_MIN_SILENCED_RATE, floor = MIN_FI
     return { demotions: {}, notEnoughData: [], status: 'not-enough-data', scans: 0 };
   }
 
-  const agg = aggregateRuleNoise(rows);
+  // GT-S.16: org-guarded. No org identity on any row means telemetry cannot
+  // demote anything: not checked, never a quiet pass (Doctrine 1).
+  const agg = aggregateRuleNoiseByOrg(rows);
+  if (!agg.ok) {
+    return { demotions: {}, notEnoughData: [], status: 'not-checked', reason: agg.reason, scans: 0 };
+  }
   const demotions = {};
   const notEnoughData = [];
   let sufficientDataSeen = false;
@@ -105,13 +113,25 @@ function buildDemotions(rows, { rate = DEFAULT_MIN_SILENCED_RATE, floor = MIN_FI
     if (hasFloor) sufficientDataSeen = true;
     if (r.silencedRate <= rate) continue; // a clean bill — nothing to report
 
-    if (hasFloor) {
+    if (hasFloor && r.orgs < MIN_DISTINCT_ORGS) {
+      notEnoughData.push({
+        id: r.id,
+        silencedRate: r.silencedRate,
+        sampleSize,
+        scans: r.scans,
+        reason: `silenced by ${r.orgs} distinct org(s), below the floor of ${MIN_DISTINCT_ORGS}`,
+      });
+    } else if (hasFloor) {
+      // `to` is always 'warning': telemetry never goes below it, so a
+      // protected family (secrets, supply-chain, injection) keeps its floor.
       demotions[r.id] = {
         from: 'error',
         to: 'warning',
         reason: `field silence data: ${Math.round(r.silencedRate * 100)}% of ${sampleSize} findings silenced across ${r.scans} scans`,
         silencedRate: r.silencedRate,
         sampleSize,
+        orgs: r.orgs,
+        ...(protectedFamilyFor({ rule: r.id }) ? { protectedFamily: protectedFamilyFor({ rule: r.id }) } : {}),
       };
     } else {
       notEnoughData.push({
@@ -142,6 +162,7 @@ function main() {
   const payload = {
     generatedAt: new Date().toISOString(),
     status: built.status,
+    ...(built.reason ? { reason: built.reason } : {}),
     rate: opts.rate,
     floor: opts.floor,
     scans: built.scans,

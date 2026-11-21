@@ -42,7 +42,7 @@
  *   }
  */
 
-const { computeGateVerdict, partialSentence, fallbackSentence, inChangeBlockersOf } = require("./gate-verdict");
+const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf } = require("./gate-verdict");
 const { merjaxEnv } = require("./git-host-config");
 const { mintFindingIds, scanKeyOf } = require("../../../src/core/finding-label-id");
 
@@ -101,14 +101,57 @@ function wholeRepoOf(result) {
   };
 }
 
-/** The callback's `coverage` field for a diff-scoped scan (shape pinned by the host's lead). */
-function coverageOfDiffScope(d) {
+const intOrNull = (n) => (typeof n === "number" && Number.isFinite(n) ? n : null);
+
+/**
+ * The callback's `coverage` field (contract docs/contracts/verdict-coverage.v2.json): what a
+ * verdict covered and how its findings were judged, on EVERY callback that carries a scan result.
+ * One definition; every fact comes from what the scan result already carries.
+ *  - scope 'diff': the engine ran in diff mode (engineMeta.diffScope); the diff fields are unchanged.
+ *  - scope 'full': a whole-repo read. `fallbackReason` is present when the row was eligible for a
+ *    diff scope and ran in full (engineMeta.diffScopeFallback).
+ *  - changedAllRead (scope 'full' only, when the scan knows it): every changed file was read.
+ *  - attribution 'base': findings are judged against the base commit (result.changedFiles is a
+ *    number); 'base_unreadable': a base was given but could not be read, so the whole repo is
+ *    enforced (changedFiles null); 'none': no base was given.
+ * Null for a result that is not a finished scan (an error result has nothing to cover).
+ * @param {object} result  the scan result
+ * @returns {object|null}
+ */
+function coverageOf(result) {
+  if (!result || typeof result !== "object" || result.error) return null;
+  if (result.status && result.status !== "complete") return null;
+  const baseRef = typeof result.baseRef === "string" && result.baseRef ? result.baseRef : null;
+  let attribution = "none";
+  if (baseRef) attribution = typeof result.changedFiles === "number" ? "base" : "base_unreadable";
+  const d = diffScopeOf(result);
+  if (d) {
+    return {
+      scope: "diff",
+      base: d.base,
+      attribution,
+      filesChecked: d.filesChecked,
+      filesNotChecked: d.filesNotChecked,
+      repoWideChecks: d.repoWideChecks,
+      // A bounded neighbour scope (ADR-020) is still scope 'diff': a host that reads `scope` must
+      // not see a new value. The bound is stated in ADDITIONAL keys a parser may ignore.
+      ...(d.kind === "bounded-neighbours" ? { diffScope: "bounded-neighbours", neighboursChecked: d.neighboursChecked, neighboursTotal: d.neighboursTotal, scopeNote: `${d.neighboursChecked} of ${d.neighboursTotal} one-hop neighbours checked (nearest by import distance)` } : {}),
+    };
+  }
+  const checked = intOrNull(result.filesAnalysed);
+  const inRepo = intOrNull(result.filesInRepo);
+  const reason = result.engineMeta && result.engineMeta.diffScopeFallback;
   return {
-    scope: 'diff',
-    base: d.base,
-    filesChecked: d.filesChecked,
-    filesNotChecked: d.filesNotChecked,
-    repoWideChecks: d.repoWideChecks,
+    scope: "full",
+    base: baseRef,
+    attribution,
+    ...(typeof reason === "string" && reason ? { fallbackReason: reason } : {}),
+    filesChecked: checked,
+    filesNotChecked: checked !== null && inRepo !== null ? Math.max(0, inRepo - checked) : null,
+    // A capped read says whether every file this change touched was read (scan-executor.ts
+    // `changedAllRead`). Merjax passes a capped full/base read only with `true`; null (the changed
+    // set could not be established) is omitted, which the host reads as not confirmed.
+    ...(typeof result.changedAllRead === "boolean" ? { changedAllRead: result.changedAllRead } : {}),
   };
 }
 
@@ -236,13 +279,23 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     summary = `${summary} — ${verdict.coverage.sentence}`;
   }
 
+  // Files no scan can read (binary, over the per-file limit) are said on every verdict that carries
+  // a summary built here; the error and failure branches already carry it in verdict.reason (KI 182).
+  if (verdict.unreadFiles && !summary.includes(verdict.unreadFiles.sentence)) summary = `${summary} — ${verdict.unreadFiles.sentence}`;
+
   // ADR-020: a pass on a diff-scoped scan says what it covered, in the words every surface shares
   // (a "N modules passed" line alone would read as the whole repository).
   if (verdict.diffScope && status !== "error" && status !== "pending") summary = `${summary} · ${verdict.diffScope.sentence}`;
 
+  // A module that could not look here (cveFeed with undetailed advisories) is named on a pass, so a
+  // green status never reads as "everything checked" (Doctrine 1, 6). Failure/findings branches carry it in verdict.reason.
+  const notChecked = notCheckedSentence(result);
+  if (notChecked && status === "passed" && !summary.includes(notChecked)) summary = `${summary} · ${notChecked}`;
+
   const echoedEventId = validEventId(eventId);
   const blocking = withFindingIds(inChangeBlockersOf(result), { eventId: echoedEventId, repository, sha });
   const minted = blocking.findings.length;
+  const coverage = coverageOf(scanResult);
   return {
     repository,
     sha,
@@ -256,7 +309,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     ...(verdict.readPartial ? { readPartial: verdict.readPartial } : {}),
     // ADR-020: a diff-scoped scan says so here, in its own field. It is never `readPartial`
     // (the host turns any readPartial into a could-not-judge verdict, which blocks the merge).
-    ...(verdict.diffScope ? { coverage: coverageOfDiffScope(verdict.diffScope) } : {}),
+    ...(coverage ? { coverage } : {}),
     // The findings that block THIS change, named (additive): the totals in `summary` and
     // `details` are whole-repo, this is the list the author has to fix. Capped, the cap stated.
     // Present only when there is at least one (a clean or out-of-change-only result keeps the
@@ -538,6 +591,7 @@ module.exports = {
   validPullRequestNumber,
   eventIdArgOf,
   buildGluecronPayload,
+  coverageOf,
   sendGluecronCallback,
   postGluecronPayload,
   resolveCallbackTarget,

@@ -47,6 +47,7 @@ const SALES_OPEN_LINE = 'Paid plans are on sale.';
 
 /** @param {Record<string, string | undefined>} [env] */
 function salesPaused(env = process.env) {
+  // off-by-default: 2026-11-19 paid checkout is closed until exactly 0: prices and Stripe are Craig's (class d)
   return String(env.GATETEST_SALES_PAUSED == null ? '' : env.GATETEST_SALES_PAUSED).trim() !== '0';
 }
 

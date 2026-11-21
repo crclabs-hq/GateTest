@@ -1,5 +1,16 @@
 # Pull-based deploy — the box deploys itself
 
+> **Box 161 is retired (measured 2026-11-21).** It was destroyed; production is
+> `gatetest-1`, which restarts the single `gatetest-web` unit **in place**
+> (`PULL_DEPLOY_INPLACE=1` in `infra/systemd/gatetest-pull-deploy.service.d-10-own-box.conf`),
+> fronted by Caddy, with the app on loopback. Every section below that
+> describes Traefik, `coolify-proxy`, `switch-proxy.sh`, the `gatetest-web@`
+> template, `10.0.1.1` or "Box 161" is the retired layout, kept until the code
+> it describes is removed (`switch-proxy.sh`, the blue/green branch of
+> `blue-green-restart.sh` and the template are never reached on `gatetest-1`).
+> The `gatetest-empire-smoke` box timer was removed: the estate probe runs from
+> `.gluecron/workflows/estate-probe.yml`.
+
 > **Why this exists:** Box 161 closed public SSH (port 22) on 2026-09-16 as
 > part of estate hardening ("CI keys never get a shell"). Before that,
 > `.github/workflows/deploy-box.yml` SSHed a GitHub-hosted runner onto the box
@@ -205,7 +216,7 @@ estate-managed and out of scope for a repo-shipped script. It does **not**
 start a `gatetest-web@<port>` instance or touch the existing `gatetest-web`
 unit — see "Blue/green" below for that one-time migration.
 
-The app's other timers are not installed by this script: `gatetest-tick.timer`, `gatetest-watches.timer` and, since ADR-012 (2026-11-04), `gatetest-estate-sweep.timer`, which POSTs `/api/estate/sweep` with the `CRON_SECRET` bearer at 03:30 UTC (`OnCalendar`, `Persistent=true`, so a box that was down then sweeps on boot) and enqueues one scan per repo in `website/app/data/estate-repos.json`. They are listed and enabled in `scripts/deploy/systemd/README.md`, which also covers `gatetest-queue-drain.service` (GT-F.120): the long-lived driver that asks `/api/scan/worker/tick` again the moment a job was claimed, so a scan starts within seconds, not at the next 2-minute tick. It is installed by the same `cp` and started with `systemctl enable --now gatetest-queue-drain.service`; `gatetest-tick.timer` stays as the sweeper and backstop. Neither is touched by `install-pull-deploy.sh`; on `gatetest-1`, `scripts/new-box/bootstrap.sh` installs them and `verify-host.sh` checks them.
+The app's other timers are not installed by this script: `gatetest-tick.timer`, `gatetest-watches.timer`, `scripts/deploy/systemd/gatetest-digest.timer` (POSTs `/api/digest` with the `CRON_SECRET` bearer; one digest per repository per ISO week) and, since ADR-012 (2026-11-04), `gatetest-estate-sweep.timer`, which POSTs `/api/estate/sweep` with the `CRON_SECRET` bearer at 03:30 UTC (`OnCalendar`, `Persistent=true`, so a box that was down then sweeps on boot) and enqueues one scan per repo in `website/app/data/estate-repos.json`. They are listed and enabled in `scripts/deploy/systemd/README.md`, which also covers `gatetest-queue-drain.service` (GT-F.120): the long-lived driver that asks `/api/scan/worker/tick` again the moment a job was claimed, so a scan starts within seconds, not at the next 2-minute tick. It is installed by the same `cp` and started with `systemctl enable --now gatetest-queue-drain.service`; `gatetest-tick.timer` stays as the sweeper and backstop. Neither is touched by `install-pull-deploy.sh`; on `gatetest-1`, `scripts/new-box/bootstrap.sh` installs them and `verify-host.sh` checks them.
 
 **The tick scripts never put the secret in a process's arguments.** `scripts/deploy/tick.sh` (the 2-minute and 5-minute timers) hands the `CRON_SECRET` bearer header to `curl` on stdin as a config line (`curl -K -`), the same way `pull-deploy.sh` does for its deploy token, because a process's arguments are readable by every local user through `ps` and `/proc/<pid>/cmdline` (a read-only `ps` on `gatetest-1` on 2026-11-15 showed the secret that way). If you hand-run the tick, do not `curl -H "Authorization: Bearer ..."` on the command line; `tests/tick-secret-not-in-argv.test.js` pins the script.
 
@@ -394,6 +405,39 @@ add one line to `gatetest-pull-deploy.service`'s `[Service]` block —
 `pull-deploy.sh` reads that and keeps restarting the single `gatetest-web`
 unit in place exactly as it always has (brief 502s, no health check, no
 switch step) until the box is ready to migrate.
+
+## The drain step: a deploy waits for running scans (2026-11-20)
+
+Hosted scans run inside the web process (a tick request, 240 s budget, 4-5 min in practice), so a
+`systemctl restart gatetest-web` used to throw away the one or two scans in flight. Measured on
+`gatetest-1`, 2026-11-20: restarts at 20:23, 20:59, 21:14, 21:34 and 21:55Z, both queue-drain lanes
+`ECONNRESET` in the same second each time.
+
+`deploy-on-box.sh` now runs `step drain` between the swap and `step restart`:
+
+1. `node scripts/deploy/deploy-drain.js wait` writes the drain flag `/var/lib/gatetest/draining`
+   (epoch seconds; `GATETEST_DRAIN_FILE` overrides). While it exists `runWorkerTick` claims nothing
+   new (`draining: true`, `claimed: false`; the drain lanes idle). The flag is a file, not process
+   memory.
+2. It polls `GET /api/scan/worker/running` (CRON_SECRET bearer, from the box) every 5 s until the
+   count is 0, **hard cap 300 s**. At the cap it logs `CAP: ...` and the restart goes ahead; the
+   scans still running are handed back by the SIGTERM release (below).
+3. Fail-open and loud: a missing secret, an unwritable flag, an unreadable count (the route is
+   absent on the first deploy that introduces it) prints `NOT CHECKED` and restarts at once. The
+   whole step runs under `timeout 330` and can never fail the deploy.
+4. The flag is cleared right after the restart, and by an `EXIT` trap if the deploy dies first. A
+   flag nobody cleared is ignored once older than 360 s (`website/app/lib/scan-drain.js`), so a
+   leftover can never stop the queue for longer than that. `GATETEST_DRAIN_ON_DEPLOY=0` skips the step.
+
+**A scan the restart still kills** (cap reached, or SIGKILL): `scan-shutdown.js` hands every running
+scan back on SIGTERM (10 s grace) through `releaseForShutdown`: status `queued`, the attempt given
+back (a deploy never counts towards `MAX_ATTEMPTS`), `next_run_at` left as it was so the row keeps
+its place and the first tick after boot claims it before newer rows. Only the claim token's own
+attempt can release, so a process whose scan already finished releases nothing and the row is never
+run twice. If even that fails (process SIGKILLed after the 30 s `TimeoutStopSec`), `reclaimStuck`
+recovers it after `STUCK_RUNNING_MINUTES` (the 240 s scan budget plus 6 min = 10 min) and requeues it
+behind a 1-minute backoff (`RECLAIM_BACKOFF_BASE_SECONDS`); its slot frees after 90 s
+(`SLOT_STALE_SECONDS`). Tests: `tests/deploy-drain.test.js`, `tests/scan-queue-deploy-recovery.test.js`.
 
 ## Build in staging, then swap — no more 500s during the build (2026-10-04)
 

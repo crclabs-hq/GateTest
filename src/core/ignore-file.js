@@ -56,6 +56,44 @@ function _normToken(s) {
 }
 
 /**
+ * A check name without its file and line, as normalised segments: the same cut as
+ * finding-registry.js `ruleKeyOf` (stop at the first later segment that looks like a path or a number).
+ */
+function _identitySegments(key) {
+  const out = [];
+  for (const seg of String(key || '').split(':')) {
+    if (out.length && (/[\\/]/.test(seg) || /^\d+$/.test(seg) || /\.[a-z0-9]{1,5}$/i.test(seg))) break;
+    out.push(_normToken(seg));
+  }
+  return out;
+}
+
+function _sameSegments(a, b) {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+let _modTokens = null;
+/** The registered module names, folded like every other token. Lazy: the registry is not loaded until a line needs it. */
+function _knownModuleTokens() {
+  if (!_modTokens) {
+    try { _modTokens = new Set(Object.keys(require('./registry').BUILT_IN_MODULES).map(_normToken)); } catch { _modTokens = new Set(); }
+  }
+  return _modTokens;
+}
+
+/**
+ * Where the `@glob` scope starts: the first `@` that is not the first character of a
+ * colon-separated segment. A rule key can carry a scoped package name
+ * (`supply-chain:typosquat:@types/node`), and that `@` belongs to the key.
+ */
+function _scopeAt(line) {
+  for (let i = 1; i < line.length; i++) {
+    if (line[i] === '@' && line[i - 1] !== ':') return i;
+  }
+  return -1;
+}
+
+/**
  * Turn ONE ignore line into a rule, or say why it is not one.
  *
  * Doctrine #1: a line that does not parse into a valid, non-empty pattern must
@@ -71,7 +109,7 @@ function _parseLine(line) {
   // separator (nothing would be scoped), so it falls through to the body.
   let body = line;
   let fileGlob = null;
-  const at = line.indexOf('@');
+  const at = _scopeAt(line);
   if (at > 0) { body = line.slice(0, at).trim(); fileGlob = line.slice(at + 1).trim(); }
   if (fileGlob === '') return { reason: 'empty file glob after "@"' };
 
@@ -86,6 +124,12 @@ function _parseLine(line) {
     const module = _normToken(parts[0].trim());
     const rule = _normToken(parts[1].trim());
     if (module === '') return { reason: 'no module name before ":"' };
+    // `yaml:tabs` where `yaml` is no module is a rule id as the report printed it, not a
+    // module named wrongly: read it as one (the usage report says if it then matched nothing).
+    if (module !== '*' && rule !== '' && rule !== '*' && !_knownModuleTokens().has(module)) {
+      const seg = parseSegmentedRule(body);
+      if (!seg.reason) return { rule: { kind: 'moduleRule', module: null, segmented: seg, asRuleId: true, headModule: module, rule, fileRe: fileGlob ? _compileGlob(fileGlob) : null } };
+    }
     return {
       rule: {
         kind: 'moduleRule',
@@ -126,6 +170,7 @@ function _parseEntries(entries) {
     const trimmed = text.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
     const parsed = _parseLine(trimmed);
+    if (parsed.rule) parsed.rule.source = { file, line, text: _clip(trimmed) };
     if (parsed.rule && _overCap(parsed.rule)) {
       warnings.push({ file, line, text: _clip(trimmed), reason: `pattern is longer than ${MAX_PATTERN.toLocaleString('en-US')} characters and was not applied` });
     } else if (parsed.rule) rules.push(parsed.rule);
@@ -149,7 +194,9 @@ function parse(text, opts) {
 }
 
 function _buildMatcher({ rules, warnings }) {
-  function ruleKeyMatches(rule, finding) {
+  const hits = new Set();
+
+  function ruleKeyMatches(rule, finding, mod) {
     // A finding's rule identity is its ruleKey (may be "module:rule") or name.
     const key = String(finding.ruleKey || finding.name || '').toLowerCase();
     if (!rule) return true;
@@ -162,6 +209,11 @@ function _buildMatcher({ rules, warnings }) {
       _normToken(key.includes(':') ? key.slice(key.indexOf(':') + 1) : key),
     ]);
     if (segments.length >= 2) candidates.add(_normToken(segments[1]));
+    // A check named without a module prefix (`syntax-scan`) is printed as that one word:
+    // it matches a check whose WHOLE id is that word, never the head of a longer id.
+    const id = _identitySegments(key);
+    // A check named for its module (`secrets` + a file) is the module's own, not a rule: only a bare name counts.
+    if (id.length === 1 && (id[0] !== mod || !key.includes(':'))) candidates.add(id[0]);
     return candidates.has(rule);
   }
 
@@ -183,24 +235,79 @@ function _buildMatcher({ rules, warnings }) {
     if (!finding) return null;
     const mod = _normToken(finding.module);
     const file = _normPath(finding.file || finding.filePath);
+    let kind = null;
+    // Every rule is tried (not first-hit) so `hits` can say which lines did
+    // something this run; the answer is still the first matching kind.
     for (const r of rules) {
       if (r.kind === 'path') {
-        if (file && r.fileRe.test(file)) return 'path';
+        if (file && r.fileRe.test(file)) { hits.add(r); kind = kind || 'path'; }
         continue;
       }
       // moduleRule
       if (r.module && r.module !== mod) continue;
-      if (r.segmented && !segmentedRuleMatches(r.segmented, mod, finding.ruleKey || finding.name)) continue;
-      if (!r.segmented && !ruleKeyMatches(r.rule, finding)) continue;
+      if (r.asRuleId) {
+        // `head:rest`, head no registered module. Read as `module:rule` when the head is the finding's own
+        // module (a module the registry does not list); otherwise it names one whole rule id, never the
+        // start of a longer one.
+        const ok = r.headModule === mod
+          ? ruleKeyMatches(r.rule, finding, mod)
+          : _sameSegments(r.segmented.segments, _identitySegments(finding.ruleKey || finding.name));
+        if (!ok) continue;
+      } else if (r.segmented && !segmentedRuleMatches(r.segmented, mod, finding.ruleKey || finding.name)) continue;
+      if (!r.segmented && !ruleKeyMatches(r.rule, finding, mod)) continue;
       if (r.fileRe && !(file && r.fileRe.test(file))) continue;
-      return 'moduleRule';
+      hits.add(r);
+      kind = kind || 'moduleRule';
     }
-    return null;
+    return kind;
   }
 
   const matches = (finding) => matchKind(finding) !== null;
 
-  return { matches, matchKind, rules, warnings, isEmpty: rules.length === 0 };
+  /**
+   * What the lines did in THIS run, in three states (Doctrine #1/#6):
+   *   applied    matched at least one finding;
+   *   dead       could have matched and did not: its module ran AND its path
+   *              glob matches a file that was actually read (listed in
+   *              `warnings`);
+   *   not judged could not have matched this run: its module did not run, no
+   *              read file is under its glob, the read-file set is unknown, or
+   *              it names a rule with no module (no inventory says which
+   *              module emits it). Listed in `notJudged`, never called dead.
+   * `knownModules` (normalised tokens) lets a misspelt module be named as
+   * such; `ranModules` the modules that ran; `filesRead` a Map of module
+   * (normalised) to the Set of repo-relative paths that module read, or null
+   * when unknown.
+   */
+  function usage(knownModules, ranModules, filesRead) {
+    const extra = [];
+    const notJudged = [];
+    // A module-scoped line is judged on what THAT module read; a module-less path line on the union.
+    const anyRead = (re, mod) => {
+      if (!(filesRead instanceof Map)) return false;
+      const sets = mod ? [filesRead.get(mod)] : [...filesRead.values()];
+      return sets.some((set) => set instanceof Set && [...set].some((f) => re.test(f)));
+    };
+    for (const r of rules) {
+      if (!r.source) continue;
+      if (hits.has(r)) continue;
+      const unknown = r.module && knownModules && !knownModules.has(r.module);
+      if (unknown) { extra.push({ ...r.source, reason: `unknown module "${r.module}" — it suppresses nothing` }); continue; }
+      if (r.asRuleId) { extra.push({ ...r.source, reason: `unknown module "${r.segmented.segments[0]}" — read as a rule id it matched no finding in this run, so it suppresses nothing` }); continue; }
+      let why = null;
+      if (r.kind !== 'path' && !r.module) why = 'no module is named, so it cannot be told whether a module that emits the rule ran';
+      else if (r.module && (!ranModules || !ranModules.has(r.module))) why = `module "${r.module}" did not run`;
+      else if (r.fileRe && !anyRead(r.fileRe, r.module)) why = filesRead instanceof Map ? (r.module ? `module "${r.module}" read no file under its path in this run` : 'no file under its path was read in this run') : 'the files read in this run are not known';
+      if (why) notJudged.push({ ...r.source, reason: `not judged: ${why}` });
+      else extra.push({ ...r.source, reason: 'matched no finding in this run' });
+    }
+    const all = [...warnings, ...extra];
+    // The same lines, named for what a reader needs: line number, reason, and that they had no effect.
+    const notApplied = all.map((w) => ({ file: w.file, line: w.line, text: w.text, reason: w.reason, effect: 'none' }));
+    return { lines: rules.length + warnings.length, applied: hits.size, warnings: all, notApplied, notJudged };
+  }
+
+  return { matches, matchKind, usage, rules, warnings, isEmpty: rules.length === 0 };
 }
 
 /**
@@ -284,6 +391,11 @@ function suggestLine(finding) {
   return null;
 }
 
+/** The sentence for a line the run could not judge: said apart from a dead line. */
+function formatNotJudged(w) {
+  return `${w.file} line ${w.line} ${w.reason} — it may still be live: ${w.text}`;
+}
+
 /**
  * The one sentence every reporter prints for a line that did nothing.
  * @param {{file:string,line:number,text:string,reason:string}} w
@@ -296,4 +408,4 @@ function formatWarning(w) {
 // lives in foreign-markers.js and is re-exported here, the ignore line's home.
 const foreign = require('./foreign-markers');
 
-module.exports = { parse, load, suggestLine, formatWarning, IGNORE_FILENAME, foreign };
+module.exports = { parse, load, suggestLine, normToken: _normToken, formatWarning, formatNotJudged, IGNORE_FILENAME, foreign };

@@ -43,6 +43,7 @@ const { SERVER_ACCOUNT_KEY, checkServerSpend, recordServerSpend } = require('../
 const { summarizeUsage, startOfUtcDay } = require('../usage-ledger');
 const { priceFor, CHARS_PER_TOKEN, MODEL_PRICING } = require('../../../../src/core/budget-tracker');
 
+// off-by-default: 2026-11-19 unset means the support agent makes no model call: AI spend on our key is Craig's (class d)
 const SUPPORT_DAILY_AI_BUDGET_ENV = 'GATETEST_SUPPORT_DAILY_AI_BUDGET_USD';
 const MAX_CALLS_PER_CONVERSATION_ENV = 'GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_CONVERSATION';
 const MAX_CALLS_PER_IP_ENV = 'GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_IP_PER_DAY';

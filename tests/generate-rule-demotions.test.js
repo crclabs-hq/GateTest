@@ -16,7 +16,9 @@ const { spawnSync } = require('node:child_process');
 const { buildDemotions, readSnapshotRows, parseArgs, OUT_PATH } = require('../scripts/generate-rule-demotions.js');
 const { MIN_SCANS, MIN_FINDINGS_FLOOR, DEFAULT_MIN_SILENCED_RATE } = require('../website/app/lib/rule-noise');
 
-const row = (rules) => ({ ts: '2026-09-05T00:00:00Z', rules });
+// GT-S.16: every row is its own org, so these pre-guard tests still model a real population.
+let orgSeq = 0;
+const row = (rules) => ({ ts: '2026-09-05T00:00:00Z', org: `org-${++orgSeq}`, rules });
 
 test('empty/missing rows: empty demotion list, status not-enough-data (the shipped default — no ledger yet)', () => {
   const built = buildDemotions(null);

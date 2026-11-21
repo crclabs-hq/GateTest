@@ -49,7 +49,7 @@ const EXACT_PLACEHOLDERS = new Set([
  * swallowed; a secrets module must fail toward detection, never silence.
  * Three dots or more, never one or two: a JWT is `header.payload.signature`.
  */
-const PLACEHOLDER_VALUE_RE = /(?:change[_-]?me|placeholder|your[_-]?(?:\w+[_-])?(?:secret|key|password|token)|replace[_-]?me|(?<![a-z0-9])(?:example|dummy)(?![a-z0-9])|default[_-]?(?:secret|key|password|token)|xxx+|insert[_-]?here|todo|<[a-z0-9_. -]{2,30}>|\.{3,}|…)/i;
+const PLACEHOLDER_VALUE_RE = /(?:change[_-]?me|placeholder|your[_-]?(?:\w+[_-])?(?:secret|key|password|token)|replace[_-]?me|(?<![a-z0-9])(?:example|dummy)(?![a-z0-9])|default[_-]?(?:secret|key|password|token)|xxx+|insert[_-]?here|todo|<[a-z0-9_. -]{2,30}>|\.{3,}|(?:…|\\u2026)(?=[^A-Za-z0-9]*$))/i;
 
 /**
  * Substrings that only ever appear in documentation examples. Kept narrow on

@@ -25,7 +25,7 @@ const HOSTED_PRIORITY = Object.freeze(Object.fromEntries([
   ...tiers(TIER_DEFECT, `syntax secrets security crossFileTaint ssrf authBypass errorSwallow
     redos raceCondition resourceLeak undefinedRef logPii tlsSecurity cookieSecurity homoglyph
     moneyFloat datetimeBug asyncIteration nPlusOne promptSafety fakeFixDetector forensicStub
-    noSlop codeQuality bashSafety ciSecurity dockerfile dependencies secretRotation
+    noSlop codeQuality bashSafety ciSecurity dockerfile dependencies cveFeed secretRotation
     aiHallucination retryHygiene shell sqlMigrations lint unitTests integrationTests e2e mutation chaos`),
   ...tiers(TIER_INVENTORY, `systemd monorepoConstraints serviceConsistency zodSchemaPresence
     webhookPayload trpcContract envIntegrity rollbackHonesty nativeBundlerGuard deployContract

@@ -38,7 +38,7 @@ StandardError=journal
 
 # No NoNewPrivileges= / ProtectHome= / other systemd sandboxing here: no
 # existing scheduled unit in this repo (gatetest-tick.service,
-# gatetest-watches.service, gatetest-empire-smoke.service) uses one, and
+# gatetest-watches.service) uses one, and
 # inventing an untested profile risks silently breaking `npm install` /
 # `next build` the same way `ProtectHome=true` blocks a home-directory Bun or
 # nvm binary (src/modules/systemd.js check #3 — protect-home-conflict). Add

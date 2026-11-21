@@ -17,11 +17,24 @@ const { credentialMayFollowRedirect, CANONICAL_GIT_HOSTS } = require(path.join(L
 
 const TOKEN = 'glc_' + 'b2'.repeat(32);
 const FROM = 'https://gluecron.com/o/r/archive/HEAD.tar.gz';
-let saved;
-beforeEach(() => { saved = process.env.GLUECRON_BASE_URL; delete process.env.GLUECRON_BASE_URL; });
-afterEach(() => { if (saved === undefined) delete process.env.GLUECRON_BASE_URL; else process.env.GLUECRON_BASE_URL = saved; });
+// merjaxEnv reads MERJAX_BASE_URL before GLUECRON_BASE_URL, so a runner that
+// exports either one would otherwise move the configured host under the suite.
+const HOST_VARS = ['MERJAX_BASE_URL', 'GLUECRON_BASE_URL'];
+let saved = {};
+beforeEach(() => {
+  saved = {};
+  for (const name of HOST_VARS) { saved[name] = process.env[name]; delete process.env[name]; }
+});
+afterEach(() => {
+  for (const name of HOST_VARS) {
+    if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name];
+  }
+});
 
 describe('credentialMayFollowRedirect', () => {
+  it('the runner\'s git-host base URL does not reach the suite', () => {
+    for (const name of HOST_VARS) assert.strictEqual(process.env[name], undefined, name);
+  });
   it('declares one rename: gluecron.com to merjax.com', () => {
     assert.deepStrictEqual({ ...CANONICAL_GIT_HOSTS }, { 'gluecron.com': 'merjax.com' });
   });

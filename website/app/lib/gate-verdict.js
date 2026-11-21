@@ -54,6 +54,8 @@
 const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
+const { LICENSED_MODULE_IDS } = require('./licensed-entitlement');
+
 const ENFORCING_MODES = new Set(['strict', 'admin']);
 
 /**
@@ -95,10 +97,53 @@ function storedCrashOf(scanResult) {
  */
 function crashedModulesOf(scanResult) {
   const modules = Array.isArray(scanResult && scanResult.modules) ? scanResult.modules : [];
-  const live = modules.filter((m) => m && m.crashed).map((m) => ({ name: String(m.name), reason: String(m.crashed) }));
+  const live = modules.filter((m) => m && m.crashed).map((m) => ({ name: String(m.name), reason: neutralReason(String(m.crashed)) }));
   if (live.length > 0) return live;
   const stored = storedCrashOf(scanResult);
   return stored ? stored.names.map((name) => ({ name, reason: 'did not complete' })) : [];
+}
+
+/**
+ * The modules that ran, found nothing and said so: they could not look here (`notChecked`, stamped by
+ * cli-engine-runner.js `translateResult` from the engine's skipKind 'not_checked'; cveFeed with advisories it could
+ * not detail). Not a crash (that is `crashedModulesOf`) and not a licensed module (its own sentence,
+ * licensed-entitlement.js). A clean result that carries one is never read as "everything checked" (Doctrine 1, 6).
+ *
+ * @param {object} scanResult
+ * @returns {Array<{name: string, reason: string}>}
+ */
+function notCheckedModulesOf(scanResult) {
+  const modules = Array.isArray(scanResult && scanResult.modules) ? scanResult.modules : [];
+  return modules
+    .filter((m) => m && m.notChecked && !m.crashed && !LICENSED_MODULE_IDS.includes(m.name))
+    .map((m) => ({ name: String(m.name), reason: neutralReason(String(m.notChecked)) }));
+}
+
+/** The longest a not-checked reason runs in a status line or comment before it is cut. */
+const NOT_CHECKED_REASON_MAX = 160;
+
+/**
+ * THE one place a module's not-checked reason becomes customer copy (PR comment, status, Merjax summary).
+ * A reason that names an AI vendor, a model or a key variable ("set ANTHROPIC_API_KEY") says only that the
+ * AI provider is not configured for this scan (public copy is vendor-neutral). A long reason is cut at a
+ * token boundary with an ellipsis, never mid-word ("lodash@4.17.20" is never "lodash@4.").
+ */
+function neutralReason(raw) {
+  const text = raw.replace(/^NOT CHECKED:\s*/, '').replace(/\s+/g, ' ').trim();
+  if (/\b(claude|anthropic|fable|sonnet|opus|haiku|openai|gpt-?\d)\b|\b[A-Z][A-Z0-9]*_API_KEY\b|\bAPI[ _]?key\b/i.test(text)) return 'AI review is not configured for this scan';
+  if (text.length <= NOT_CHECKED_REASON_MAX) return text;
+  const head = text.slice(0, NOT_CHECKED_REASON_MAX);
+  // Cut at the last space only when the next character would continue a token.
+  const cut = /\s/.test(text[NOT_CHECKED_REASON_MAX]) ? head : head.slice(0, Math.max(head.lastIndexOf(' '), 1));
+  return `${cut.replace(/[\s,;:(]+$/, '')} …`;
+}
+
+/** One sentence naming them, or null: "Not checked: `cveFeed` (reason) — not a full pass." */
+function notCheckedSentence(scanResult) {
+  const list = notCheckedModulesOf(scanResult);
+  if (list.length === 0) return null;
+  const shown = list.slice(0, 3).map((m) => `\`${m.name}\` (${m.reason})`).join(', ') + (list.length > 3 ? `, +${list.length - 3} more` : '');
+  return `Not checked: ${shown} — the rest ran; this is not a full pass`;
 }
 
 /**
@@ -260,12 +305,61 @@ function fallbackSentence(scanResult, moduleCount) {
  * A changed file the capped read did not load (`changedAllRead === false`, set by
  * scan-executor.ts) means the verdict says nothing about that file: not a pass
  * (Doctrine 6). `true` (every changed path read) and `null` (no base known) are
- * not this. The result carries no count or path list, so the sentence has none.
+ * not this. `changedUnread` (scan-executor.ts) carries the count and up to 20
+ * paths; `count: null` means the true number is unknowable (head cut at the wide
+ * cap), so the sentence says "at least one" and lists nothing. The cap's size is
+ * not written here: it lives in scan-executor.ts and differs by tier, so naming a
+ * number would go stale (Doctrine 7). Paths come from the customer's repository,
+ * so control characters and markdown punctuation are neutralised before they reach
+ * a PR comment or the host summary.
  * @returns {string|null}
  */
 function unreadChangedSentence(scanResult) {
+  // KI 182: a pull-request scan whose changed set is unknown (`changedAllRead === null` with the
+  // executor's `changedSetUnknown`) cannot say the change was judged: not a pass, same `error` as a
+  // known-unread changed file (the one state both hosts already accept). A push or full scan with
+  // `null` never sets the flag and is left as it was.
+  if (scanResult && scanResult.changedAllRead === null && scanResult.changedSetUnknown === true) {
+    return 'Not judged: the scan read only part of the repository, so which files changed in this PR could not be established and this is not a pass for the change.';
+  }
   if (!scanResult || scanResult.changedAllRead !== false) return null;
-  return 'Not judged: at least one file changed in this PR was not read (the scan file cap), so this is not a pass for the change.';
+  const u = scanResult.changedUnread;
+  const count = u && Number.isInteger(u.count) && u.count > 0 ? u.count : null;
+  if (count === null) {
+    return 'Not judged: at least one file changed in this PR was not read (the scan file cap), so this is not a pass for the change.';
+  }
+  const paths = Array.isArray(u.paths) ? u.paths.filter((x) => typeof x === 'string' && x).map(safePathText).filter(Boolean) : [];
+  const named = paths.slice(0, 5);
+  const more = count - named.length;
+  const list = named.length ? `: ${named.join(', ')}${more > 0 ? ` +${more} more` : ''}` : '';
+  const what = count === 1 ? '1 file changed in this PR was' : `${count} files changed in this PR were`;
+  return `Not judged: ${what} not read (the scan file cap)${list}. This is not a pass for the change.`;
+}
+
+/**
+ * Listed files no scan could read (binary, or over the per-file read limit), counted from the
+ * snapshot by the reader (`unreadFiles`, scan-executor.ts). Null when there are none: silence is
+ * honest only when every listed file was read (Doctrine 6, KI 182). The one sentence every
+ * surface shows (verdict reason, PR comment on both hosts, the Merjax summary); the JSON carries
+ * the counts as `unreadFiles` on the result.
+ * @returns {{binary:number, oversize:number, unspecified:number, total:number, sentence:string}|null}
+ */
+function unreadFilesOf(scanResult) {
+  const u = scanResult && scanResult.unreadFiles;
+  if (!u || typeof u !== 'object') return null;
+  const n = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
+  const binary = n(u.binary), oversize = n(u.oversize), unspecified = n(u.unspecified);
+  const total = binary + oversize + unspecified;
+  if (total === 0) return null;
+  return { binary, oversize, unspecified, total, sentence: `${total} file${total === 1 ? '' : 's'} not read (binary or over the per-file limit)` };
+}
+
+/** One line of display text for a repository path: control characters and Unicode line
+ *  separators (U+0085, U+2028, U+2029) become spaces,
+ *  markdown punctuation is dropped, and the result is capped at 120 characters. */
+function safePathText(p) {
+  const flat = String(p).replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g, ' ').replace(/[`*_[\]<>|]/g, '').trim();
+  return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat;
 }
 
 /**
@@ -288,6 +382,25 @@ function incompleteRun(scanResult, verdict) {
   const cut = verdict && verdict.cut ? verdict.cut : budgetCutOf(scanResult);
   if (!cut) return null;
   return { kind: 'cut', sentence: partialSentence(scanResult) || 'Partial scan, not a pass.' };
+}
+
+/**
+ * The ONE definition of the commit state a host shows for a verdict (GitHub
+ * commit status, Merjax commit status). `verdict.state` says whether a blocker
+ * was found; this says whether the commit may wear the green tick. A run that
+ * did not fully run (engine fallback, budget cut, crashed module, unread
+ * changed file) with nothing blocking is `error` (could not judge), never
+ * `success`: Doctrine 1/6, KI 169. `failure` and `pending` pass through, so a
+ * blocker keeps its red and the read-retry its interim state. The Merjax
+ * verdict payload maps the same cases to `error` (gluecron-callback.js).
+ *
+ * @param {object} scanResult
+ * @param {object} verdict  the `computeGateVerdict` result for this scan
+ * @returns {'success'|'failure'|'error'|'pending'}
+ */
+function commitStateOf(scanResult, verdict) {
+  if (verdict.state === 'success' && incompleteRun(scanResult, verdict)) return 'error';
+  return verdict.state;
 }
 
 /**
@@ -823,14 +936,28 @@ function telemetryGateStatus(scanResult) {
  * was capped. The engine then reported every "X is absent" check as NOT CHECKED
  * (src/core/tree-coverage.js), so this verdict is for the files read, not the repository.
  */
+const CHANGED_READ_CLAUSE = 'including every text file this change touched';
+// A text file over the per-file limit on both sides has no digest, so it is in no changed set and
+// `changedAllRead` stays true: the full clause is only true when no listed file was left unread for size.
+const CHANGED_READ_CLAUSE_UNDER_LIMIT = 'including every changed text file under the per-file read limit';
+
+/** The one choice between the two clauses, from the reader's `unreadFiles` split (null when none). */
+function changedReadClauseFor(unreadFiles) {
+  const oversize = unreadFiles && Number.isInteger(unreadFiles.oversize) && unreadFiles.oversize > 0;
+  const unspecified = unreadFiles && Number.isInteger(unreadFiles.unspecified) && unreadFiles.unspecified > 0;
+  return oversize || unspecified ? CHANGED_READ_CLAUSE_UNDER_LIMIT : CHANGED_READ_CLAUSE;
+}
+
 function treeCoverageOf(scanResult) {
   if (!scanResult || scanResult.coverageTruncated !== true) return null;
+  // Only a proven `true` says it; false, null and undefined (no changed set) add nothing here.
+  const changedRead = scanResult.changedAllRead === true ? changedReadClauseFor(scanResult.unreadFiles) : null;
   const read = typeof scanResult.filesAnalysed === 'number' ? scanResult.filesAnalysed : null;
   const total = typeof scanResult.filesInRepo === 'number' ? scanResult.filesInRepo : null;
-  const counts = read !== null && total !== null ? `${read} of ${total} files read` : 'only part of the repository was read';
+  const counts = (read !== null && total !== null ? `${read} of ${total} files read` : 'only part of the repository was read') + (changedRead ? `, ${changedRead}` : '');
   const reason = typeof scanResult.coverageReason === 'string' && scanResult.coverageReason ? scanResult.coverageReason : null;
   const why = reason ? ` (the whole-repository archive was not used: ${reason.slice(0, 200)})` : '';
-  return { truncated: true, filesAnalysed: read, filesInRepo: total, reason, sentence: `${counts}${why} — a verdict on those files; checks that a file, entry or route is missing were not made` };
+  return { truncated: true, filesAnalysed: read, filesInRepo: total, reason, sentence: `${counts}${why} — a verdict on those files; checks that a file, entry or route is missing were not made`, changedRead };
 }
 
 /**
@@ -942,6 +1069,10 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   if (coverage) reason += ` · ${coverage.sentence}`;
   const diffScope = diffScopeOf(scanResult);
   if (diffScope) reason += ` · ${diffScope.sentence}`;
+  const unreadFiles = unreadFilesOf(scanResult);
+  if (unreadFiles) reason += ` · ${unreadFiles.sentence}`;
+  const notChecked = notCheckedSentence(scanResult);
+  if (notChecked) reason += ` · ${notChecked}`;
 
   // A changed file that was never read: a clean verdict becomes "could not judge"
   // (error, never the green tick). A real blocker keeps its failure; the words lead.
@@ -949,7 +1080,7 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   if (unread) reason = `${unread} · ${reason}`;
   const finalState = unread && state === 'success' ? 'error' : state;
 
-  return { ...base, ...counts, blockers, blockedModules, blockerHeadline, state: finalState, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, unreadChanged: Boolean(unread), reason };
+  return { ...base, ...counts, blockers, blockedModules, blockerHeadline, state: finalState, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, unreadChanged: Boolean(unread), unreadFiles, reason };
 }
 
 /**
@@ -1104,4 +1235,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, unreadChangedSentence, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, CHANGED_READ_CLAUSE, CHANGED_READ_CLAUSE_UNDER_LIMIT, changedReadClauseFor, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, commitStateOf, unreadChangedSentence, unreadFilesOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql, notCheckedModulesOf, notCheckedSentence, neutralReason };
