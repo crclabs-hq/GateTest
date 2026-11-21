@@ -43,7 +43,7 @@ export function ResultSummary({ scanResult, cut, notRunAll, clean, totalIssues, 
           : `${scanResult?.totalIssues} issue${(scanResult?.totalIssues || 0) > 1 ? "s" : ""} need attention.`}
       </p>
       <p className="text-sm text-muted mt-1">
-        {scanResult?.completedModules} modules scanned in {formatDuration(scanResult?.duration)}
+        {scanResult?.completedModules} module{scanResult?.completedModules === 1 ? "" : "s"} scanned in {formatDuration(scanResult?.duration)}
       </p>
     </div>
 
