@@ -111,6 +111,8 @@ const FAIL_CLOSED = {
   "control-search": "console search reads five tables per call and the console is the operator surface; an unreadable counter store must refuse, not admit unmetered reads (ADR-015 A29)",
   "control-action": "every console write path funnels through this route; an unreadable counter store must refuse rather than admit unmetered writes (ADR-015 A29)",
   "control-signin": "the console sign-in bridge mints an admin session; an unreadable counter store must refuse rather than admit unmetered attempts (ADR-015 A29)",
+  "checkout-verify-client": "every request can spend a call on OUR Stripe key (session lookup); an unreadable counter store must refuse rather than admit unmetered lookups; the page shows its honest not-checked state on the 503",
+  "checkout-verify-global": "the route-wide ceiling that protects our Stripe API quota; same reason, same 503",
 };
 
 let scanned;

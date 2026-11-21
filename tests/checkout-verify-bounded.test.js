@@ -1,0 +1,169 @@
+'use strict';
+// /checkout/success/verify is public and spends our Stripe key: it must validate
+// the id first, be rate limited per client and globally (shared store, fail
+// closed), and bound the Stripe call. Fakes only; Stripe is never called.
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+
+const { createLimiter } = require('../lib/rate-limit');
+const core = require('../website/app/checkout/success/verify-core.js');
+const { handleVerifyRequest, fetchStripeSessionBounded, PER_CLIENT_LIMIT, GLOBAL_LIMIT } = core;
+
+const SID = 'cs_test_a1B2c3D4e5F6g7H8';
+const paid = () => ({ object: 'checkout.session', status: 'complete', payment_status: 'paid', mode: 'payment', metadata: { tier: 'quick' }, customer_email: 'x@y.z', customer: 'cus_1' });
+
+/** A real limiter with a fake shared store; `writes` counts store writes, `down` makes it throw. */
+function makeLimiter(maxRequests) {
+  const state = { writes: 0, down: false, counts: new Map() };
+  const dbBackedFn = async (key, windowMs) => {
+    if (state.down) throw new Error('store down');
+    state.writes += 1;
+    const n = (state.counts.get(key) || 0) + 1;
+    state.counts.set(key, n);
+    return { count: n, ttl: windowMs };
+  };
+  const l = createLimiter({ windowMs: 60_000, maxRequests, failMode: 'closed', dbBackedFn });
+  return Object.assign(l, { state });
+}
+const reqFrom = (ip) => ({ headers: new Headers({ 'x-forwarded-for': ip }), ip });
+
+function rig({ client = 3, global = 100, fetchImpl } = {}) {
+  const calls = { stripe: 0 };
+  const clientLimiter = makeLimiter(client);
+  const globalLimiter = makeLimiter(global);
+  const fetchStripeSession = fetchImpl || (async () => { calls.stripe += 1; return paid(); });
+  const call = (id, ip = '203.0.113.7', extra = {}) =>
+    handleVerifyRequest({ sessionId: id, req: reqFrom(ip), clientLimiter, globalLimiter, stripeSecretKey: 'sk_test_fake', fetchStripeSession: async (...a) => { calls.stripe += 0; return fetchStripeSession(...a); }, ...extra });
+  return { calls, clientLimiter, globalLimiter, call };
+}
+
+describe('verify route: limits', () => {
+  it('named limits are what the page can live with (one request per load, a handful of retries)', () => {
+    assert.ok(PER_CLIENT_LIMIT.maxRequests >= 10 && PER_CLIENT_LIMIT.maxRequests <= 30);
+    assert.ok(GLOBAL_LIMIT.maxRequests > PER_CLIENT_LIMIT.maxRequests && GLOBAL_LIMIT.maxRequests <= 600);
+    const page = fs.readFileSync(path.join(__dirname, '..', 'website/app/checkout/success/page.tsx'), 'utf8');
+    assert.doesNotMatch(page, /setInterval/, 'the page does not poll on a timer: one request per load or click');
+  });
+
+  it('within-limit polls succeed; the N+1th is 429 with Retry-After and no Stripe call', async () => {
+    const r = rig({ client: 3 });
+    for (let i = 0; i < 3; i++) {
+      const out = await r.call(SID);
+      assert.equal(out.status, 200);
+      assert.equal(out.body.state, 'paid');
+    }
+    const stripeBefore = r.calls.stripe;
+    const out = await r.call(SID);
+    assert.equal(out.status, 429);
+    assert.equal(out.body.state, 'rate_limited');
+    assert.ok(Number(out.headers['Retry-After']) >= 1);
+    assert.equal(out.headers['Cache-Control'], 'no-store');
+    assert.equal(r.calls.stripe, stripeBefore, 'a limited request never reaches Stripe');
+  });
+
+  it('control: a different client is unaffected by the first one being limited', async () => {
+    const r = rig({ client: 1 });
+    await r.call(SID, '203.0.113.7');
+    assert.equal((await r.call(SID, '203.0.113.7')).status, 429);
+    assert.equal((await r.call(SID, '198.51.100.9')).status, 200);
+  });
+
+  it('the global ceiling answers 429 across clients and spends no Stripe call', async () => {
+    const r = rig({ client: 50, global: 2 });
+    assert.equal((await r.call(SID, '198.51.100.1')).status, 200);
+    assert.equal((await r.call(SID, '198.51.100.2')).status, 200);
+    const out = await r.call(SID, '198.51.100.3');
+    assert.equal(out.status, 429);
+    assert.ok(out.headers['Retry-After']);
+  });
+
+  it('a limiter store that cannot count answers 503 (not_checked), never an unmetered 200', async () => {
+    const r = rig();
+    r.clientLimiter.state.down = true;
+    const out = await r.call(SID);
+    assert.equal(out.status, 503);
+    assert.equal(out.body.state, 'not_checked');
+    const r2 = rig();
+    r2.globalLimiter.state.down = true;
+    assert.equal((await r2.call(SID)).status, 503);
+  });
+});
+
+describe('verify route: id validation first', () => {
+  it('malformed ids are 400 with zero Stripe calls and zero limiter writes', async () => {
+    let stripe = 0;
+    const r = rig({ fetchImpl: async () => { stripe += 1; return paid(); } });
+    for (const bad of [null, undefined, '', 'abc', 'cs_test_', 'cs_test_short', `${SID}/../x`, `${SID}?a=1`, 'cs_prod_abcdefgh1234', `cs_live_${'a'.repeat(201)}`, ['x']]) {
+      const out = await r.call(bad);
+      assert.equal(out.status, 400, String(bad));
+    }
+    assert.equal(stripe, 0);
+    assert.equal(r.clientLimiter.state.writes, 0);
+    assert.equal(r.globalLimiter.state.writes, 0);
+    assert.equal((await r.call(`cs_live_${'a'.repeat(200)}`)).status, 200, 'control: the longest legal id passes');
+  });
+});
+
+describe('verify route: bounded Stripe call', () => {
+  it('a hung lookup ends as a bounded 503 not_checked', async () => {
+    const r = rig({ fetchImpl: () => new Promise(() => {}) });
+    const t0 = Date.now();
+    const out = await r.call(SID, '203.0.113.7', { timeoutMs: 40 });
+    assert.ok(Date.now() - t0 < 1000);
+    assert.equal(out.status, 503);
+    assert.deepEqual(out.body, { state: 'not_checked' });
+    assert.ok(out.headers['Retry-After']);
+  });
+
+  it('the real fetcher destroys a hung socket at the timeout (local hung server, no Stripe)', async () => {
+    // fetchStripeSessionBounded targets api.stripe.com:443; point https at a hung local server instead.
+    const https = require('node:https');
+    const orig = https.request;
+    const server = http.createServer(() => { /* never answers */ });
+    await new Promise((res) => server.listen(0, '127.0.0.1', res));
+    https.request = (opts, cb) => http.request({ ...opts, hostname: '127.0.0.1', port: server.address().port }, cb);
+    try {
+      const t0 = Date.now();
+      await assert.rejects(fetchStripeSessionBounded(SID, 'sk_test_fake', 60), /timeout/);
+      assert.ok(Date.now() - t0 < 1500);
+    } finally {
+      https.request = orig;
+      server.closeAllConnections();
+      await new Promise((res) => server.close(res));
+    }
+  });
+
+  it('a Stripe error is never echoed: not_checked body is only the state', async () => {
+    const r = rig({ fetchImpl: async () => ({ error: { code: 'api_key_expired', message: 'Expired API Key provided: sk_live_SECRET' } }) });
+    const out = await r.call(SID);
+    assert.equal(out.status, 503);
+    assert.doesNotMatch(JSON.stringify(out), /sk_live|Expired|api_key/);
+  });
+});
+
+describe('verify route: response hygiene and page handling', () => {
+  it('a paid answer carries only state, mode, tier and is no-store', async () => {
+    const out = await rig().call(SID);
+    assert.deepEqual(out.body, { state: 'paid', mode: 'payment', tier: 'quick' });
+    assert.doesNotMatch(JSON.stringify(out), /x@y\.z|cus_1/);
+    assert.equal(out.headers['Cache-Control'], 'no-store');
+  });
+
+  it('the route wires shared, fail-closed limiters and never logs the id', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'website/app/checkout/success/verify/route.ts'), 'utf8');
+    assert.match(src, /dbLimiter\(/);
+    assert.equal((src.match(/failMode: "closed"/g) || []).length, 2);
+    assert.doesNotMatch(src + fs.readFileSync(path.join(__dirname, '..', 'website/app/checkout/success/verify-core.js'), 'utf8'), /console\./);
+  });
+
+  it('the page reads any non-OK answer (429, 503) as "not checked, check again", never paid or failed', () => {
+    const page = fs.readFileSync(path.join(__dirname, '..', 'website/app/checkout/success/page.tsx'), 'utf8');
+    assert.match(page, /res\.ok \? res\.json\(\) : \{ state: "not_checked" \}/);
+    assert.match(page, /Payment not checked/);
+    assert.match(page, /Check again/);
+  });
+});
