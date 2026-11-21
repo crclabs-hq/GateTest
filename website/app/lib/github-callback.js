@@ -24,6 +24,7 @@
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
 const { isLicensedFinding, licensedNotCheckedLines } = require('./licensed-entitlement');
 const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
+const { isTierExclusionDeferral } = require('./tier-exclusions');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
@@ -801,7 +802,13 @@ function publicCoverageComplete(scanResult) {
   // scan reads a one-commit snapshot (cli-engine-runner.js seedGitRepo), so
   // prSize, prQuality and fakeFixDetector can never run there. That is the
   // standing state of every hosted scan, named by kind, not by module list.
-  return deferred.every((d) => (d && d.kind === NEEDS_HISTORY) || standing.has(d && d.module ? d.module : d));
+  // The tier's own exclusion (the free tier skips the AI modules): by design only
+  // when the module is in THAT tier's list (tier-exclusions.js, the list the
+  // dispatcher built the skip from) and the engine says it was skipped. The tier
+  // rides on engineMeta.tier; a result that does not say is not excused.
+  const tier = typeof meta.tier === 'string' ? meta.tier : null;
+  return deferred.every((d) => (d && d.kind === NEEDS_HISTORY) || standing.has(d && d.module ? d.module : d)
+    || (tier !== null && isTierExclusionDeferral(tier, d)));
 }
 
 /**
@@ -817,7 +824,7 @@ function publicCoverageComplete(scanResult) {
 function publicCommentBasis(scanResult, mode) {
   if (!scanResult || scanResult.error) return null;
   const verdict = computeGateVerdict(scanResult, mode);
-  if (verdict.state === 'error' || verdict.partial || isEngineFallback(scanResult)) return null;
+  if (verdict.state === 'error' || verdict.partial || verdict.unreadChanged || isEngineFallback(scanResult)) return null;
   if (scanResult.coverageTruncated === true) return null;
   const registry = Array.isArray(scanResult.findings)
     && scanResult.findingSummary && typeof scanResult.findingSummary === 'object';
