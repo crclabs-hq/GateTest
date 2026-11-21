@@ -1,4 +1,4 @@
--- 0007 telemetry_rule_class_ids: collapse stored rule ids to CLASS ids.
+-- 0008 telemetry_rule_class_ids: collapse stored rule ids to CLASS ids.
 -- A rule id such as dependencies:wildcard:bundler:solid_queue embeds a dependency name from the
 -- scanned repository; it was uploaded by scan telemetry and published at /noise. From this
 -- migration on only class ids are stored (website/app/lib/scan-telemetry-sanitize.js refuses the
@@ -58,7 +58,7 @@ BEGIN
     AND EXISTS (SELECT 1 FROM jsonb_array_elements(sf.rules) e
                 WHERE pg_temp.gt_class_rule_id(e->>'id') IS DISTINCT FROM (e->>'id'));
   GET DIAGNOSTICS n = ROW_COUNT;
-  RAISE NOTICE '0007 telemetry_rule_class_ids: % scan_findings row(s) rewritten to class rule ids', n;
+  RAISE NOTICE '0008 telemetry_rule_class_ids: % scan_findings row(s) rewritten to class rule ids', n;
 END
 $do$
 --#

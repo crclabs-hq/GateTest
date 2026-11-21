@@ -134,11 +134,11 @@ describe('server side: only class ids are stored; small samples are not publishe
   });
 
   it('the migration is three blocks, idempotent by construction, and logs its count', () => {
-    const sql = fs.readFileSync(path.join(__dirname, '..', 'website', 'migrations', 'schema', '0007_telemetry_rule_class_ids.sql'), 'utf8');
+    const sql = fs.readFileSync(path.join(__dirname, '..', 'website', 'migrations', 'schema', '0008_telemetry_rule_class_ids.sql'), 'utf8');
     const { blocks, noTransaction } = parseBlocks(sql);
     assert.equal(noTransaction, false);
     assert.equal(blocks.length, 3);
-    assert.match(sql, /RAISE NOTICE '0007 telemetry_rule_class_ids: %/);
+    assert.match(sql, /RAISE NOTICE '0008 telemetry_rule_class_ids: %/);
     assert.match(sql, /vocab \? seg/, 'an enum value must be one our source spells');
     assert.match(sql, /NOT \(node \? 'm'\)/, 'an unknown root is dropped');
     assert.match(sql, /IS DISTINCT FROM \(e->>'id'\)/, 'only rows with a non-class id are rewritten');
