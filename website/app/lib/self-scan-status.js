@@ -359,6 +359,32 @@ async function getLatestStatusDurable({ store, sql, nowMs }) {
   };
 }
 
+/**
+ * When the self-scan was last published and for which commit, against the commit
+ * this build serves. Three states (Doctrine 1): ok = the latest published scan is
+ * of the deployed commit; stale = published, but of another commit; not_checked =
+ * nothing real to compare (no publish yet, the answer is the build-time fallback or
+ * a memory copy, or the deployed commit is unknown). Never throws.
+ */
+function describePublication({ latest, deployedCommit }) {
+  const dep = typeof deployedCommit === 'string' ? deployedCommit.trim().toLowerCase() : '';
+  const base = { deployedCommit: dep || null, publishedCommit: null, scannedAt: null, ageMinutes: null };
+  if (!latest || latest.source !== 'database' || !latest.commitSha) {
+    const why = latest && latest.source === 'memory' ? 'the durable store is unreadable'
+      : 'no self-scan has been published since the repository moved (the site shows the build-time fallback)';
+    return { status: 'not_checked', reason: `not checked: ${why}`, ...base };
+  }
+  const pub = String(latest.commitSha).toLowerCase();
+  const out = { ...base, publishedCommit: pub, scannedAt: latest.scannedAt, ageMinutes: latest.ageMinutes, gateStatus: latest.gateStatus };
+  if (dep.length < 7 || !/^[0-9a-f]+$/.test(dep)) {
+    return { ...out, status: 'not_checked', reason: 'not checked: the deployed commit is unknown' };
+  }
+  const same = pub.startsWith(dep) || dep.startsWith(pub);
+  return same
+    ? { ...out, status: 'ok', reason: 'the latest published self-scan is of the deployed commit' }
+    : { ...out, status: 'stale', reason: 'the latest published self-scan is of a different commit than the deployed one' };
+}
+
 async function getHistoryDurable({ store, sql }) {
   let res;
   try { res = await store.history(sql, HISTORY_LIMIT); } catch { res = { persistence: { state: 'not_checked', reason: 'store threw' }, runs: [] }; }
@@ -468,6 +494,7 @@ module.exports = {
   processPublishStatusDurable,
   getLatestStatusDurable,
   getHistoryDurable,
+  describePublication,
   deriveBadgeState,
   _resetForTests,
 };
