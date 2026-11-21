@@ -1662,6 +1662,9 @@ class GateTestRunner extends EventEmitter {
     // Modules that threw: named NOT CHECKED beside the verdict. They close the gate like any failed module.
     const notCheckedModules = failed.filter(r => r.crashed === true).map(r => ({ module: r.module, error: String(r.error) }));
     const skipped = this.results.filter(r => r.status === 'skipped');
+    // Modules that could not look here (not_checked, not "nothing of this kind"): named beside the verdict so a
+    // clean run that skipped one is never read as "everything passed" (Doctrine 1 and 6).
+    const skippedNotChecked = skipped.filter(r => r.skipKind === 'not_checked').map(r => ({ module: r.module, reason: String(r.error) }));
 
     const totalChecks = this.results.reduce((sum, r) => sum + r.checks.length, 0);
     const passedChecks = this.results.reduce((sum, r) => sum + r.passedChecks.length, 0);
@@ -2208,6 +2211,7 @@ class GateTestRunner extends EventEmitter {
         crashed: r.crashed === true,
       })),
       notCheckedModules,
+      skippedNotChecked,
     };
   }
 }

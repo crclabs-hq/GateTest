@@ -33,6 +33,7 @@ const { Worker } = require('worker_threads');
 const { AsyncResource } = require('async_hooks');
 // One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
+const { toPosix } = require('../../../src/core/repo-path.js');
 const { normaliseCoverage } = require('../../../src/core/tree-coverage.js');
 const { orderForHosted } = require('../../../src/core/hosted-priority.js');
 const { expandOneHop, repoWideModules, diffScopeSentence, diffScopeLimit } = require('../../../src/core/diff-scope.js');
@@ -65,6 +66,7 @@ const DEFAULT_SUITE = 'full';
 const HOSTED_UNSAFE_MODULES = ['mutation', 'chaos', 'unitTests', 'integrationTests', 'e2e', 'lint'];
 const DEFAULT_TIME_BUDGET_MS = 240_000;
 const DETAIL_CAP_PER_MODULE = 200;
+const MESSAGE_CAP = 300;
 
 // Per-scan workspace size cap. Most repos fit comfortably; massive monorepos
 // fall back to the in-memory subset runner.
@@ -210,6 +212,51 @@ function count(v) {
 }
 
 /**
+ * Engine text made safe to store in a jsonb row: a lone surrogate (a half of an emoji, from a cut or from the
+ * source) is replaced with U+FFFD, because Postgres jsonb rejects the escape and one finding's text would fail
+ * the whole result row. Well-formed text is returned unchanged.
+ */
+function wellFormed(text) {
+  const s = String(text);
+  return s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+}
+
+/**
+ * Cut engine text to at most `max` UTF-16 units without splitting a surrogate pair (the one definition for every
+ * stored cut in translateResult). Text within the cap is returned as it is (after wellFormed); a cut one ends
+ * in `…` inside the cap when `mark` is true.
+ */
+function capText(text, max, mark = false) {
+  const s = wellFormed(text);
+  if (s.length <= max) return s;
+  let end = mark ? max - 1 : max;
+  const c = s.charCodeAt(end - 1);
+  if (c >= 0xD800 && c <= 0xDBFF) end -= 1; // the cut would leave a high half alone
+  return s.slice(0, end) + (mark ? '\u2026' : '');
+}
+
+/**
+ * One failed engine check as `{ rule, severity, message, file, line }`. `file`/`line` are what the module
+ * attached to the check (`c.file`, or `c.details.file` for the older nested shape); null when it attached
+ * none (never guessed from the check name). The path is `/`-joined (repo-path.js, the one definition).
+ */
+function structuredFindingOf(c) {
+  const nested = c.details && typeof c.details === 'object' && !Array.isArray(c.details) ? c.details : {};
+  const rawFile = c.file || c.filePath || nested.file;
+  const rawLine = Number(c.line || nested.line);
+  const message = String(c.message || nested.message || c.name || '(no message)');
+  return {
+    rule: capText(c.name || '', 200, true),
+    severity: ['error', 'warning', 'info'].includes(String(c.severity).toLowerCase()) ? String(c.severity).toLowerCase() : 'info',
+    // 300 characters: a sentence for the fixer and the page (real messages measured: p90 148, max 223 of 63).
+    // A stored row holds up to 200 findings per module, so an unbounded message would be unbounded row size.
+    message: capText(message, MESSAGE_CAP, true),
+    file: typeof rawFile === 'string' && rawFile ? wellFormed(toPosix(rawFile)) : null,
+    line: Number.isInteger(rawLine) && rawLine > 0 ? rawLine : null,
+  };
+}
+
+/**
  * One engine module result (`TestResult.toJSON()`) → one website envelope.
  *
  * The engine names its clean and info counts `passedChecks` and
@@ -244,7 +291,7 @@ function translateResult(r) {
   // stamped: its findings are in the result and the engine gate is BLOCKED on
   // them, so it already reads as failed.
   const crashed = r.status === 'failed' && errors === 0
-    ? String(r.error || 'module did not complete').slice(0, 200)
+    ? capText(r.error || 'module did not complete', 200)
     : null;
 
   let status;
@@ -265,7 +312,7 @@ function translateResult(r) {
         ? ` (${c.details.file}${c.details.line ? `:${c.details.line}` : ''})`
         : '';
       const msg = (c.details && c.details.message) || c.name || '(no message)';
-      return `[${sev}] ${msg}${where}`;
+      return wellFormed(`[${sev}] ${msg}${where}`);
     });
     if (failedChecks.length > DETAIL_CAP_PER_MODULE) {
       lines.push(
@@ -275,6 +322,12 @@ function translateResult(r) {
     details = lines;
   }
 
+  // The same failed checks as structured records, beside `details` (which stays as it was: stored rows and
+  // other readers depend on it). `details` flattens a finding to `[sev] <check name>` and drops the engine's
+  // message and its file/line, so a reader that must know WHERE a finding is (the paid fix run) cannot get it
+  // from there; it reads this instead. Same cap as `details`; a finding the engine gave no file for carries null.
+  const findings = failedChecks.slice(0, DETAIL_CAP_PER_MODULE).map(structuredFindingOf);
+
   return {
     name: r.module || r.name || 'unknown',
     status,
@@ -282,8 +335,12 @@ function translateResult(r) {
     issues,
     duration: r.duration || 0,
     details,
+    ...(findings.length > 0 ? { findings } : {}),
     bands: bandCountsOfResult(r),
     ...(r.skipped ? { skipped: r.skipped } : {}),
+    // A module that could not look here (runner skipKind 'not_checked', e.g. cveFeed with undetailed advisories): the
+    // reason rides the envelope so the hosted verdict names it beside a clean result (gate-verdict.js notCheckedModulesOf).
+    ...(r.skipKind === 'not_checked' && !crashed ? { notChecked: capText(r.skipped || r.error || 'not checked', 300) } : {}),
     ...(crashed ? { crashed, ...(r.skipped || status !== 'skipped' ? {} : { skipped: `did not complete: ${crashed}` }) } : {}),
   };
 }
@@ -948,6 +1005,7 @@ module.exports = {
   validateModuleList,
   scopedModulesMeta,
   translateResult,
+  capText,
   // Exposed for tests
   progressHook,
   makeProgressTracker,
