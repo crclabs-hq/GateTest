@@ -263,7 +263,10 @@ const IGNORED = [
       'GATETEST_TELEMETRY_DIR',
       // Node's own extra-CA variable, read (never set) by src/core/tls-intercept.js
       // to tell a local intercepting proxy's certificate from the site's.
-      'NODE_EXTRA_CA_CERTS'],
+      'NODE_EXTRA_CA_CERTS',
+      // Set only by the e2e run's own server (website/e2e/fixtures/e2e-env.ts); read by
+      // website/app/admin/primitives/visible.js so the fixture page is served there and 404s in production.
+      'GATETEST_E2E_FAKE_UPSTREAMS'],
   },
   {
     reason: "read by the scan engine (src/) from the CUSTOMER's environment when they run the CLI — not configuration of this website",
@@ -293,7 +296,9 @@ const IGNORED = [
       'NEXT_PUBLIC_LAUNCH_HN', 'NEXT_PUBLIC_LIVE_COUNTER', 'NEXT_PUBLIC_PLATFORM_API_URL', 'NEXT_PUBLIC_PLATFORM_ENTITY',
       'NEXT_PUBLIC_PLATFORM_ID', 'NEXT_PUBLIC_PLATFORM_NAME', 'NEXT_PUBLIC_PLATFORM_URL',
       'PLATFORM_SERVICE_PREFIX', 'PLATFORM_CANONICAL_HOST', 'TALLRIG_MAIL_URL', 'TALLRIG_STATUS_URL',
-      'GATETEST_RELEASE_NOTIFY_ENABLED', 'GATETEST_WEB_SCAN_BUDGET_MS'],
+      'GATETEST_RELEASE_NOTIFY_ENABLED', 'GATETEST_WEB_SCAN_BUDGET_MS',
+      // Where the deploy drain flag lives (scan-drain.js); only tests and the deploy script move it.
+      'GATETEST_DRAIN_FILE'],
   },
   {
     reason: "the secrets panel's own path overrides (where it writes the unit env file / reads the app env file) — never a secret",

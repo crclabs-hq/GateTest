@@ -59,11 +59,8 @@ export default function ForIndex() {
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {COUNTRIES.map((c) => (
             <Link key={c.slug} href={`/for/${c.slug}`} className="card block p-5">
-              <div className="flex items-start justify-between gap-2 mb-3">
+              <div className="mb-3">
                 <span className="font-mono text-accent text-xs">{c.flag}</span>
-                <span className="text-xs text-muted text-right">
-                  {c.popularHosts.slice(0, 1).join(", ")}
-                </span>
               </div>
               <h3 className="font-display text-foreground font-semibold text-lg mb-1">{c.name}</h3>
               <p className="text-accent text-xs font-mono mb-3">{c.primaryRegulation}</p>
