@@ -1543,10 +1543,40 @@
       "id": "ci-runner-adr-013-stage-1-approved-2026-11-19",
       "title": "Own CI runner (ADR-013 stage 1, GT-F.149): approved by the lead, needs Craig's hands for the box, the DNS record and the runner token",
       "since": "2026-11-19",
-      "unblocks": "GateTest PRs stop waiting in the shared Merjax queue (44 runs queued for 12 slots at 07:30Z on 2026-11-19; the 19:00Z designs deadline on 2026-11-18 was missed in it). Lead decision 2026-11-19 (Craig: lead decides): ADR-013 stage 1 is approved on a 4 vCPU / 16 GB high-performance instance, about $96 a month. Re-measured 2026-11-20: still not ordered; the shared pool still decides merge latency (the gatetest-ci-1 box, its DNS record and its runner token all need Craig's hands).",
+      "unblocks": "GateTest PRs stop waiting in the shared Merjax queue (44 runs queued for 12 slots at 07:30Z on 2026-11-19; the 19:00Z designs deadline on 2026-11-18 was missed in it). Lead decision 2026-11-19 (Craig: lead decides): ADR-013 stage 1 is approved on a 4 vCPU / 16 GB high-performance instance, about $96 a month. Re-measured 2026-11-20: still not ordered; the shared pool still decides merge latency (the gatetest-ci-1 box, its DNS record and its runner token all need Craig's hands). Re-measured 2026-11-21T02:15Z: Craig paused burst runners at 02:05Z ('pause for now until we have 200k agency engineered system'), so the estate shares 3 always-on runners / 6 slots; Merjax quoted a new run at about 938 min; GateTest had 27 runs queued and about 25 reviewed PRs armed and waiting. Every merge now waits on this or on burst returning.",
       "step": "Order the box (vhp 4c/16GB) on GateTest's own provider account, add its DNS record, and type the runner registration token into the box (keyboard to the box, never through chat). The lead then runs the bootstrap in docs/plans/ADR-013-own-ci-runner.md.",
       "where": "GateTest's host provider account, the DNS panel, and the box console",
       "priority": 1,
+      "done": false
+    },
+    {
+      "id": "precision-figures-publisher-2026-11-21",
+      "title": "Give the precision figures on the site a publisher (they are 20 to 46 days old)",
+      "since": "2026-11-21",
+      "unblocks": "The public precision, head-to-head and language-recall figures say when they were measured (#9790), but nothing refreshes them: the nightly corpus run has no write path back to the site data. Measured by gatetest-ce 2026-11-21.",
+      "step": "Approve a bot write path (a scoped token that may push one data file on a bot branch, merged under the merge contract), or keep the figures dated by hand.",
+      "where": "reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "scan-fix-auto-start-2026-11-21",
+      "title": "Decide whether Scan + Fix / Forensic start the fix only on a click",
+      "since": "2026-11-21",
+      "unblocks": "Today (on main) the scan page starts the paid fix as soon as its own scan finishes, which spends the tier's AI budget with no confirmation. Reported by gatetest-ce 2026-11-21.",
+      "step": "Reply: keep auto-start, or require a click (the lead then queues the change).",
+      "where": "reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "public-wording-2026-11-21",
+      "title": "Approve new public wording on the status, changelog, support and enterprise pages",
+      "since": "2026-11-21",
+      "unblocks": "#9789 status 'Paused / Paid scans are paused'; changelog 'Security hardening (N changes)' and whether past weaknesses are ever itemised; /support 'a person will reply'; #9769 /enterprise 'Available today' block; compare-page positioning (Boss Rule 8). Listed by gatetest-ce 2026-11-21.",
+      "step": "Reply yes, or give the wording you want, per line.",
+      "where": "reply in the session",
+      "priority": 2,
       "done": false
     },
     {
