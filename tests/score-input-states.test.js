@@ -230,8 +230,7 @@ describe('page: unavailable is not indexed, links keep the repository and the ho
     assert.match(page, /const fetchScore = cache\(/);
     assert.match(page, /\.unavailable\) return \{ robots: \{ index: false/);
   });
-  it('both calls to action go to the free scan page with the full URL on the right host (the home page reads no repo)', () => {
-    assert.match(page, /\/playground\?repo=\$\{encodeURIComponent\(`https:\/\/\$\{host === "merjax\.com"/);
+  it('the old ?repo=owner/repo and #pricing links are gone; the playground does read ?repo=', () => {
     assert.ok(!/SITE_URL\}\?repo=|SITE_URL\}#pricing/.test(page));
     assert.ok(/new URLSearchParams\(window\.location\.search\)\.get\("repo"\)/.test(read('website/app/playground/page.tsx')));
   });
@@ -246,5 +245,47 @@ describe('agrees with the other repo-URL parser (repo-url.js) wherever both read
       if (!r || input.length > 200) continue; // not an address the other parser reads, or a length-limit case
       assert.deepStrictEqual([r.host === 'github' ? 'github.com' : 'merjax.com', r.owner, r.repo], [host, owner, repo], input);
     }
+  });
+});
+
+describe('result-page buttons: GitHub scans, Merjax goes where something works', () => {
+  const door = '/connect/gluecron';
+  it('the door path is the one the site defines', () => {
+    assert.match(read('website/app/lib/gluecron-door.ts'), /GLUECRON_DOOR_PATH = "\/connect\/gluecron"/);
+    assert.ok(fs.existsSync(path.join(ROOT, 'website/app/connect/gluecron/page.tsx')));
+  });
+  it('host -> href and label', () => {
+    const gh = P.scanTarget('github.com', 'o', 'r', door, 'https://x.test');
+    assert.strictEqual(gh.href, 'https://x.test/playground?repo=' + encodeURIComponent('https://github.com/o/r'));
+    assert.deepStrictEqual([gh.improveLabel, gh.scanLabel], ['Improve this score →', 'Scan this repo →']);
+    for (const h of ['merjax.com', 'gluecron.com']) {
+      const m = P.scanTarget(h, 'o', 'r', door, 'https://x.test');
+      assert.strictEqual(m.href, 'https://x.test' + door);
+      assert.ok(!/scan/i.test(m.scanLabel + m.improveLabel), 'no label promises a scan that does not start');
+      assert.ok(!m.href.includes('/playground'));
+    }
+  });
+  it('no Merjax href points at /playground while that page refuses Merjax (control: it does today)', () => {
+    const pg = read('website/app/playground/page.tsx');
+    const refusesMerjax = /\/github\\\.com\\\//.test(pg) && !/merjax|gluecron/i.test(pg.slice(pg.indexOf('const runScan'), pg.indexOf('const runScan') + 600));
+    if (refusesMerjax) assert.ok(!P.scanTarget('merjax.com', 'o', 'r', door).href.includes('/playground'));
+    assert.ok(refusesMerjax, 'control: if the playground starts accepting Merjax, relink the Merjax buttons to it and delete this guard');
+  });
+  it('the page passes the shared door constant, not a typed path', () => {
+    assert.match(read('website/app/score/[owner]/[repo]/page.tsx'), /scanTarget\(host, owner, repo, GLUECRON_DOOR_PATH, SITE_URL\)/);
+  });
+});
+
+describe('an unsupported host with a good name reaches its own state', () => {
+  const page = read('website/app/score/[owner]/[repo]/page.tsx');
+  it('name validity falls back to GitHub limits when the host is unknown, and the state order picks unsupported-host', () => {
+    assert.match(page, /const nameOk = validName\(owner, repo, host \|\| "github\.com"\)/);
+    assert.match(page, /!nameOk \? "invalid" : !host \? "unsupported-host"/);
+    // Mirror the decision with the real functions: good name + gitlab.com -> unsupported; bad name -> invalid.
+    const decide = (o, r, hostParam) => { const host = hostParam === undefined ? 'github.com' : P.supportedHost(hostParam); return !P.validName(o, r, host || 'github.com') ? 'invalid' : !host ? 'unsupported-host' : 'ok'; };
+    assert.strictEqual(decide('o', 'r', 'gitlab.com'), 'unsupported-host');
+    assert.strictEqual(decide('o', 'r', undefined), 'ok');
+    assert.strictEqual(decide('o', 'r', 'merjax.com'), 'ok');
+    assert.strictEqual(decide('a', 'b&c', 'gitlab.com'), 'invalid');
   });
 });

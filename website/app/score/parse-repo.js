@@ -158,7 +158,25 @@ const REASON_TEXT = {
   bad_name: 'A name here can use letters, digits, dots, hyphens and underscores only, and must not be too long or end in a dot, for example owner/name.',
 };
 
+/**
+ * Where a result page's buttons go. A GitHub repository starts the free scan
+ * (/playground?repo=<URL>, which auto-runs and, today, accepts github.com only:
+ * playground/page.tsx runScan). A Merjax repository must NOT go there (it would
+ * land on "Use a public github.com repository URL"): it goes to the Merjax door
+ * (`doorPath`, lib/gluecron-door.ts GLUECRON_DOOR_PATH), whose page says what
+ * works today, and the button says that is where it leads.
+ * @returns {{ href: string, improveLabel: string, scanLabel: string }}
+ */
+function scanTarget(host, owner, repo, doorPath, base = '') {
+  if (supportedHost(host) === 'merjax.com') {
+    return { href: `${base}${doorPath}`, improveLabel: 'GateTest on Merjax \u2192', scanLabel: 'GateTest on Merjax \u2192' };
+  }
+  const url = `https://github.com/${owner}/${repo}`;
+  return { href: `${base}/playground?repo=${encodeURIComponent(url)}`, improveLabel: 'Improve this score \u2192', scanLabel: 'Scan this repo \u2192' };
+}
+
 module.exports = {
+  scanTarget,
   parseRepo, classifyRepoInput, supportedHost, validName, acceptableName, limitsFor, REASON_TEXT,
   SUPPORTED_HOSTS, MAX_INPUT_LENGTH, FIELD_MAX_LENGTH, MAX_OWNER_LENGTH, MAX_REPO_LENGTH,
 };

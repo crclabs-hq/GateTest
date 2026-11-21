@@ -9,9 +9,11 @@ import Link from "next/link";
 import { cache } from "react";
 import type { Metadata } from "next";
 import { SITE_URL, siteUrl } from "@/app/lib/site-url";
+import { GLUECRON_DOOR_PATH } from "@/app/lib/gluecron-door";
 import PageHero from "../../../components/site/PageHero";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { validName, supportedHost } = require("../../parse-repo") as {
+const { validName, supportedHost, scanTarget } = require("../../parse-repo") as {
+  scanTarget: (host: string | null, owner: string, repo: string, doorPath: string, base?: string) => { href: string; improveLabel: string; scanLabel: string };
   validName: (owner: string, repo: string, host?: string) => boolean;
   supportedHost: (host: string) => string | null;
 };
@@ -116,15 +118,16 @@ export default async function ScorePage({
   const { host: hostParam } = await searchParams;
   const hostRaw = Array.isArray(hostParam) ? hostParam[0] : hostParam;
   const host = hostRaw === undefined ? "github.com" : supportedHost(hostRaw);
-  const nameOk = !!host && validName(owner, repo, host);
+  // The name is judged by its host's limits (GitHub's when the host is unknown), so an unsupported host
+  // with a good name reaches its own state and not "not a repository address".
+  const nameOk = validName(owner, repo, host || "github.com");
   // Nothing is looked up for a name or host the lookup cannot answer for.
   const data: ScoreData = nameOk && host
     ? await fetchScore(owner, repo, host === "github.com" ? undefined : host)
     : { owner, repo, score: null, grade: null, label: null, color: null };
   const state = !nameOk ? "invalid" : !host ? "unsupported-host" : data.unavailable ? "unavailable" : data.score !== null ? "result" : "no-scan";
-  // The free scan page reads ?repo=<full URL> (playground/page.tsx, the home hero's hand-off) on
-  // either host; the home page reads no `repo` at all, so the old ?repo=owner/repo link lost it.
-  const scanHref = `${SITE_URL}/playground?repo=${encodeURIComponent(`https://${host === "merjax.com" ? "merjax.com" : "github.com"}/${owner}/${repo}`)}`;
+  // GitHub: the free scan. Merjax: the Merjax door, not the playground (see scanTarget).
+  const cta = scanTarget(host, owner, repo, GLUECRON_DOOR_PATH, SITE_URL);
   const hostLabel = host === "merjax.com" ? "Merjax" : "GitHub";
 
   const hasScore = data.score !== null;
@@ -186,10 +189,10 @@ export default async function ScorePage({
                 </div>
                 <div className="flex flex-wrap gap-3 justify-center sm:justify-start items-center">
                   <a
-                    href={scanHref}
-                    className="btn-cta px-4 py-2 text-sm"
+                    href={cta.href}
+                    className="btn-cta inline-flex min-h-11 items-center px-4 py-2 text-sm"
                   >
-                    Improve this score →
+                    {cta.improveLabel}
                   </a>
                   {data.lastScan && (
                     <span className="px-2 py-2 text-muted text-sm">
@@ -251,10 +254,10 @@ export default async function ScorePage({
               {owner}/{repo} hasn&apos;t been scanned yet. Run a GateTest scan to get a public score.
             </p>
             <a
-              href={scanHref}
+              href={cta.href}
               className="btn-cta inline-block px-8 py-3"
             >
-              Scan this repo →
+              {cta.scanLabel}
             </a>
           </div>
         )}
