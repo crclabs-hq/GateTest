@@ -106,7 +106,8 @@ const continuousCompleted = (sub) => ({
 });
 const continuousRow = async (sub) => (await pg.sql`SELECT status FROM continuous_subscriptions WHERE stripe_subscription_id = ${sub}`)[0];
 const lifecycle = (type, sub, status, created) => ({ id: nextId(), type, created, data: { object: { id: sub, status } } });
-const storedKey = async (sub) => (await pg.sql`SELECT api_key, status FROM mcp_subscriptions WHERE stripe_subscription_id = ${sub}`)[0];
+const { hashCredential } = require('../website/app/lib/credential-hash');
+const storedKey = async (sub) => (await pg.sql`SELECT api_key, api_key_hash, api_key_prefix, key_emailed_at, status FROM mcp_subscriptions WHERE stripe_subscription_id = ${sub}`)[0];
 
 describe('replay window (real route)', () => {
   it('a fresh signed event is accepted; a stale, a future and a tampered one are 401 and run nothing', async (t) => {
@@ -144,11 +145,14 @@ describe('idempotent events and the e-mailed key (real route)', () => {
     assert.equal(again.body.duplicate, true);
     assert.equal(sent.length, 1, 'no second e-mail');
     const row = await storedKey('sub_dup');
-    assert.equal(sent[0].apiKey, row.api_key);
+    assert.equal(hashCredential(sent[0].apiKey), row.api_key_hash, 'the e-mailed key hashes to the stored hash');
+    assert.equal(row.api_key, null, 'the raw key is not stored');
+    assert.equal(sent[0].apiKey.startsWith(row.api_key_prefix), true);
+    assert.ok(row.key_emailed_at, 'delivery is recorded');
     assert.equal((await pg.sql`SELECT count(*)::int AS n FROM mcp_subscriptions WHERE stripe_subscription_id = ${'sub_dup'}`)[0].n, 1);
   });
 
-  it('e-mail fails -> 500; the retry re-sends the SAME stored key (never a dead one), then the event is done', async (t) => {
+  it('e-mail fails -> 500; the retry replaces the undelivered key and sends the one now stored (never a dead one), then the event is done', async (t) => {
     if (skipNoPg(t)) return;
     const ev = mcpCompleted('sub_retry');
     mailOk = false;
@@ -158,8 +162,11 @@ describe('idempotent events and the e-mailed key (real route)', () => {
     const retry = await webhook.POST(request(ev));
     assert.equal(retry.status, 200);
     assert.equal(sent.length, 1);
-    assert.equal(sent[0].apiKey, first.api_key, 'the key stored on attempt 1 is the key delivered on attempt 2');
-    assert.equal((await storedKey('sub_retry')).api_key, first.api_key, 'not rotated');
+    assert.equal(first.key_emailed_at, null, 'control: attempt 1 delivered nothing');
+    const second = await storedKey('sub_retry');
+    assert.equal(hashCredential(sent[0].apiKey), second.api_key_hash, 'the key delivered on attempt 2 is the key stored now');
+    assert.ok(second.key_emailed_at);
+    assert.equal(second.api_key, null);
     const [led] = await pg.sql`SELECT status, attempts FROM stripe_events WHERE event_id = ${ev.id}`;
     assert.equal(led.status, 'done');
     assert.equal(led.attempts, 2);
@@ -177,10 +184,12 @@ describe('idempotent events and the e-mailed key (real route)', () => {
   it('a different event id for the same subscription never rotates the delivered key', async (t) => {
     if (skipNoPg(t)) return;
     await webhook.POST(request(mcpCompleted('sub_two')));
-    const key = (await storedKey('sub_two')).api_key;
-    await webhook.POST(request(mcpCompleted('sub_two')));
-    assert.equal((await storedKey('sub_two')).api_key, key);
-    assert.ok(sent.every((m) => m.apiKey === key), 'every e-mail carries the stored key');
+    const hash = (await storedKey('sub_two')).api_key_hash;
+    const again = await webhook.POST(request(mcpCompleted('sub_two')));
+    assert.equal(again.body.note, 'already_delivered');
+    assert.equal((await storedKey('sub_two')).api_key_hash, hash, 'a delivered key is never replaced by a replay');
+    assert.equal(sent.length, 1, 'and it cannot be re-sent: only its hash is held');
+    assert.equal(hashCredential(sent[0].apiKey), hash);
   });
 });
 

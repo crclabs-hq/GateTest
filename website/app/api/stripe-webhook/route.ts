@@ -357,11 +357,11 @@ async function processEvent(event: StripeEvent) {
         return NextResponse.json({ received: true, note: "missing_subscription_id" });
       }
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { generateApiKey, upsertMcpSubscription, setMcpSubscriptionStatus } = require("@/app/lib/mcp-subscription-store");
+      const { generateApiKey, upsertMcpSubscription, setMcpSubscriptionStatus, markKeyEmailed } = require("@/app/lib/mcp-subscription-store");
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { getDb: getMcpDb } = require("@/app/lib/db");
       const apiKey = generateApiKey();
-      let storedKey = "";
+      let delivered = false;
       try {
         const row = await upsertMcpSubscription(getMcpDb(), {
           stripeSubscriptionId: subscriptionId,
@@ -374,10 +374,14 @@ async function processEvent(event: StripeEvent) {
         if (await supersededAfterWrite(row, subscriptionId, completedAt, setMcpSubscriptionStatus)) {
           return NextResponse.json({ received: true, note: "superseded_by_cancellation" });
         }
-        // The key to deliver is the STORED one: on a retry the row already exists and keeps
-        // its original key, so the freshly generated one above is discarded.
-        storedKey = row && typeof row.api_key === "string" ? row.api_key : "";
-        if (!storedKey) throw new Error("upsert returned no api_key");
+        // Only the key's hash is stored. A row whose key has already been e-mailed keeps it (a replay
+        // never rotates a delivered key, and cannot re-send one it no longer holds); before delivery
+        // the new key replaced the undelivered one, so `apiKey` is the one to send.
+        if (!row) throw new Error("upsert returned no row");
+        delivered = Boolean(row.keyEmailedAt);
+        if (!delivered && !row.keyIsCurrent) {
+          return NextResponse.json({ received: true, subscription: true, tier: "mcp", note: "superseded" });
+        }
       } catch (err) {
         console.error("[GateTest] MCP subscription record write failed", {
           subPrefix: subscriptionId.slice(0, 12) + "...",
@@ -386,17 +390,20 @@ async function processEvent(event: StripeEvent) {
         // Do NOT ack — Stripe must retry so the customer gets their entitlement.
         return NextResponse.json({ error: "persist_failed" }, { status: 500 });
       }
-      // The key exists only in our DB and this email — delivery IS the
+      // The key exists only in this email (the database holds its hash) — delivery IS the
       // entitlement. If the email can't be sent (RESEND_API_KEY missing,
-      // Resend down), do NOT ack: Stripe retries, the upsert above preserves
-      // the same key on conflict, and the retry re-sends it. Silent failure
+      // Resend down), do NOT ack: Stripe retries, and the retry's upsert replaces the
+      // undelivered key with a new one that is sent. Silent failure
       // here means a customer paying $29/mo for nothing (Bible Forbidden #16).
+      if (delivered) {
+        return NextResponse.json({ received: true, subscription: true, tier: "mcp", note: "already_delivered" });
+      }
       if (subCustomerEmail) {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { sendApiKeyEmail } = require("@/app/lib/digest-mailer");
         const emailResult: { ok: boolean; error?: string } = await sendApiKeyEmail({
           to: subCustomerEmail,
-          apiKey: storedKey,
+          apiKey,
         });
         if (!emailResult.ok) {
           console.error("[mcp-key-email] delivery failed — not acking so Stripe retries:", {
@@ -405,9 +412,17 @@ async function processEvent(event: StripeEvent) {
           });
           return NextResponse.json({ error: "key_email_failed" }, { status: 500 });
         }
+        try {
+          await markKeyEmailed(getMcpDb(), subscriptionId);
+        } catch (err) {
+          console.error("[mcp-key-email] could not record key delivery", {
+            subPrefix: subscriptionId.slice(0, 12) + "...",
+            error: err instanceof Error ? err.message : "unknown",
+          });
+        }
       } else {
         // No email on the session — nothing to retry into existence. Ack, but
-        // loudly: support must deliver this key by hand (support@gatetest.io).
+        // loudly: only a hash is stored, so support issues a new key from the admin panel (rotate).
         console.error("[mcp-key-email] session has no customer email — key needs manual delivery", {
           subPrefix: subscriptionId.slice(0, 12) + "...",
         });
