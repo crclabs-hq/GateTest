@@ -18,7 +18,7 @@ export function PaymentNotChecked({ onRetry, sessionId }: { onRetry: () => void;
           <StateGlyph state="notChecked" label={PAYMENT_NOT_CHECKED_TITLE} />
         </h2>
         <p className="text-sm leading-relaxed text-muted mb-6">{PAYMENT_NOT_CHECKED_BODY}</p>
-        <div className="flex flex-wrap gap-3">
+        <div className="flex flex-wrap justify-center gap-3">
           <button
             type="button"
             onClick={onRetry}
