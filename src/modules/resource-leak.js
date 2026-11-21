@@ -519,7 +519,7 @@ class ResourceLeakModule extends BaseModule {
   // Is this file a program entry point, by evidence IN the file or the package
   // that names it: a shebang, `require.main === module`, `import.meta.main`
   // (all read on masked lines, so a string or comment naming them is data), or
-  // a `package.json` `main` / `bin` / `scripts` value that points at this file.
+  // a `package.json` `bin` / `scripts` value that points at this file.
   // A timer at the top level of an entry file, or in the function its main
   // block calls, is the program's purpose. A path or directory name proves
   // nothing and is never consulted.
@@ -549,7 +549,10 @@ class ResourceLeakModule extends BaseModule {
     try { pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf-8')); } catch { return targets; }
     if (!pkg || typeof pkg !== 'object') return targets;
     const add = (v) => { if (typeof v === 'string' && v) targets.push(path.resolve(dir, v)); };
-    add(pkg.main);
+    // `main` is deliberately NOT read: it is a library's import entry, where a
+    // module-scope timer is the import-time leak this rule exists to catch.
+    // Accepted trade-off: a file with an `if (require.main === module)`
+    // self-test block or a shebang that a server also imports reports info.
     if (typeof pkg.bin === 'string') add(pkg.bin);
     else if (pkg.bin && typeof pkg.bin === 'object') Object.values(pkg.bin).forEach(add);
     if (pkg.scripts && typeof pkg.scripts === 'object') {

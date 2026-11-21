@@ -1,8 +1,8 @@
 // Control pairs for `resource-leak:setinterval` scope. The real defect is a
 // timer started at import time in a module that is not a program entry point
 // (the importing process never exits). A timer in an entry file (shebang,
-// `require.main === module`, `import.meta.main`, a package.json main/bin/
-// scripts target) is the program's purpose. Evidence-based, never a path name.
+// `require.main === module`, `import.meta.main`, a package.json bin/
+// scripts target (never `main`: that is a library's import entry)) is the program's purpose. Evidence-based, never a path name.
 const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -75,9 +75,18 @@ describe('setinterval scope: entry points (Tallrig daemon shape) are QUIET', () 
     const r = await leak({ 'svc/package.json': '{"scripts":{"start":"bun run src/loop.ts"}}', 'svc/src/loop.ts': SWEEP });
     assert.deepStrictEqual(loud(r), []);
   });
-  it('QUIET: package.json bin / main target', async () => {
+  it('QUIET: package.json bin target', async () => {
     assert.deepStrictEqual(loud(await leak({ 'package.json': '{"bin":{"d":"./cli.js"}}', 'cli.js': SWEEP })), []);
-    assert.deepStrictEqual(loud(await leak({ 'package.json': '{"main":"./index.js"}', 'index.js': SWEEP })), []);
+  });
+  it('QUIET: a main file that is ALSO a bin target is an entry by the bin evidence', async () => {
+    assert.deepStrictEqual(loud(await leak({ 'package.json': '{"main":"./index.js","bin":"./index.js"}', 'index.js': SWEEP })), []);
+  });
+  it('FIRES: package.json `main` alone is a library import entry, not a program entry', async () => {
+    const r = await leak({ 'package.json': '{"main":"./index.js"}', 'index.js': SWEEP });
+    assert.strictEqual(loud(r).length, 1);
+  });
+  it('accepted trade-off: a shebang / require.main self-test file that a server also imports reports info, by design', async () => {
+    assert.deepStrictEqual(loud(await leak({ 'package.json': '{"main":"./index.js"}', 'index.js': SWEEP_H + 'if (require.main === module) { selfTest(); }\n' })), []);
   });
 });
 
