@@ -4,7 +4,13 @@
  * Lists every parent path a visitor can reach by trimming a URL that has no
  * page, route or redirect of its own (the parent-path 404). Walks
  * website/app (or the dir given), skips route groups (x), dynamic segments
- * [x], private _x folders and api/**. A gap is an ancestor segment path that
+ * private _x and @x folders, intercepting routes (.)x (..)x (...)x (not URL
+ * segments) and api/**. Route groups (x) are transparent. Dynamic segments
+ * ([x], [...x]) are kept as segments and count as children, so a parent whose
+ * only child is dynamic (/score -> /score/[owner]/[repo]) is a gap, and so is
+ * a dynamic directory with no page of its own (/score/[owner]): a visitor
+ * trimming the URL hits the same dead end. An optional catch-all [[...x]]
+ * serves its parent, so it adds no segment. A gap is an ancestor segment path that
  * has at least one descendant PAGE (page.tsx/jsx/js/ts) and no page.* or
  * route.* of its own, and no source in next.config redirects.
  * Usage: node scripts/ops/list-parent-path-gaps.js [appDir] [--json]
@@ -25,10 +31,11 @@ function walk(dir, segs, out) {
   for (const e of entries) {
     if (!e.isDirectory()) continue;
     const n = e.name;
-    if (n.startsWith('_') || n.startsWith('[') || n.startsWith('@')) continue;
+    if (n.startsWith('_') || n.startsWith('@') || /^\(\.{1,3}\)/.test(n)) continue;
     if (segs.length === 0 && n === 'api') continue;
     const group = /^\(.*\)$/.test(n);
-    walk(path.join(dir, n), group ? segs : segs.concat(n), out);
+    const transparent = group || /^\[\[\.\.\..*\]\]$/.test(n);
+    walk(path.join(dir, n), transparent ? segs : segs.concat(n), out);
   }
 }
 
@@ -37,7 +44,10 @@ function configRedirectSources(appDir) {
   let text = '';
   try { text = fs.readFileSync(cfg, 'utf8'); } catch { return new Set(); }
   const set = new Set();
-  for (const m of text.matchAll(/source:\s*["'`](\/[^"'`:*]*)["'`]/g)) set.add(m[1].replace(/\/$/, '') || '/');
+  for (const m of text.matchAll(/source:\s*["'`](\/[^"'`*]*)["'`]/g)) {
+    // A :param segment is the same URL space as a [param] directory.
+    set.add(m[1].replace(/\/$/, '').replace(/\/:([A-Za-z0-9_]+)/g, '/[$1]') || '/');
+  }
   return set;
 }
 

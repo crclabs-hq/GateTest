@@ -23,10 +23,11 @@ const ALLOWED = {
   '/admin/integrations': 'admin-gated, owned by the admin session',
 };
 
-// /legal gets its index page in PR #9769 (fix/public-index-nav). Until that
-// lands on main it is a known gap owned there; once it has a page it is simply
-// not a gap, so this entry is harmless and may be deleted.
-const FIXED_ELSEWHERE = new Set(['/legal']);
+// Gaps whose fix is in another open PR (#9769, branch fix/public-index-nav,
+// adds the /legal and /score index pages). They are tolerated here and NEVER
+// fail as stale, so main stays green whichever PR merges first; a stale entry
+// only prints a note. Delete this set once #9769 is on main (added 2026-11-21).
+const FIXED_ELSEWHERE = new Set(['/legal', '/score']);
 
 function scratch(files) {
   const root = makeTempDir('parent-paths-');
@@ -50,19 +51,43 @@ describe('parent-path coverage', () => {
     for (const p of Object.keys(ALLOWED)) assert.ok(live.has(p), `${p} is no longer a gap: remove it from ALLOWED`);
   });
 
+  it('cross-PR entries: a stale one is only a printed note, never a failure', () => {
+    const live = new Set(findGaps(APP).map((g) => g.path));
+    for (const p of FIXED_ELSEWHERE) {
+      if (!live.has(p)) console.log(`note: ${p} is no longer a gap; delete it from FIXED_ELSEWHERE`);
+    }
+  });
+
   it('control: a scratch tree with a gap is reported', () => {
     const gaps = findGaps(scratch(['sec/a/page.tsx', 'sec/b/page.tsx']));
     assert.deepEqual(gaps.map((g) => g.path), ['/sec']);
   });
 
-  it('control: the same tree with an index passes; groups, dynamic, private and api are skipped', () => {
-    const app = scratch(['sec/page.tsx', 'sec/a/page.tsx', '(g)/x/page.tsx', '[id]/y/page.tsx', '_p/z/page.tsx', 'api/q/route.ts']);
+  it('control: the same tree with an index passes; groups are transparent; private and api are skipped', () => {
+    const app = scratch(['sec/page.tsx', 'sec/a/page.tsx', '(g)/x/page.tsx', '_p/z/page.tsx', 'api/q/route.ts']);
     assert.deepEqual(findGaps(app), []);
+  });
+
+  it('control: a dynamic-only child makes its parent a gap, and a bare dynamic directory too', () => {
+    const gaps = findGaps(scratch(['s/[o]/[r]/page.tsx'])).map((g) => g.path);
+    assert.deepEqual(gaps, ['/s', '/s/[o]']);
+  });
+
+  it('control: an optional catch-all serves its parent; a required one does not', () => {
+    assert.deepEqual(findGaps(scratch(['d/[[...x]]/page.tsx'])), []);
+    assert.deepEqual(findGaps(scratch(['d/[...x]/page.tsx'])).map((g) => g.path), ['/d']);
+  });
+
+  it('control: intercepting-route folders are not URL segments; groups are transparent', () => {
+    assert.deepEqual(findGaps(scratch(['i/page.tsx', 'i/(.)photo/page.tsx', 'i/(..)a/b/page.tsx', 'i/(...)c/page.tsx'])), []);
+    assert.deepEqual(findGaps(scratch(['(g)/s/[o]/page.tsx'])).map((g) => g.path), ['/s']);
+    assert.deepEqual(findGaps(scratch(['(g)/s/page.tsx', '(g)/s/[o]/page.tsx'])), []);
   });
 
   it('control: /connect and /github (the 2026-11-21 gaps) resolve via config redirects', () => {
     const cfg = fs.readFileSync(path.join(__dirname, '..', 'website', 'next.config.ts'), 'utf8');
     assert.match(cfg, /source: "\/github", destination: "\/github\/setup"/);
     assert.match(cfg, /source: "\/connect", destination: "\/connect\/gluecron"/);
+    assert.match(cfg, /source: "\/score\/:owner", destination: "\/score"/);
   });
 });
