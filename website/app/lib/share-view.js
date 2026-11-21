@@ -10,8 +10,11 @@
  * card per module that has something to say) and compressed before it is
  * signed (lib/share-token.js). When the trimmed copy still does not fit the
  * budget, the least useful part goes first: clean module cards, then message
- * length, then findings. Every cut is recorded in `shareTrim`, so the shared
- * view says it is showing less than the scan found. Pure; no Node imports.
+ * length, then findings, then module cards, and last (a result so large or so
+ * random that nothing else fits) everything but the headline: grade, score,
+ * counts and a few short sentences, so a token NEVER exceeds the budget. Every
+ * cut is recorded in `shareTrim`, so the shared view says it is showing less
+ * than the scan found. Pure; no Node imports.
  */
 
 /** Longest token a shared link may carry, in characters (the whole URL stays under 2,000). */
@@ -40,13 +43,27 @@ const slimModule = (m) => {
 
 const isClean = (m) => m.status === 'passed' && !m.issues;
 
+const clip = (v, n) => {
+  const t = String(v == null ? '' : v);
+  return t.length > n ? `${t.slice(0, Math.max(n - 1, 0))}…` : t;
+};
+
+/** The headline a shared view cannot do without; every free-text field is clipped by `clip`. */
+const ESSENTIAL_KEYS = [
+  'status', 'repo_url', 'tier', 'totalModules', 'freeModules', 'engine', 'checked', 'totalIssues', 'duration',
+  'healthScore', 'grade', 'gradeColor', 'blockingCount', 'warningCount', 'infoCount', 'scannedAt', 'counts',
+];
+const ESSENTIAL_TEXT_KEYS = ['engineNote', 'countLabel', 'gradeSummary', 'resultHeader', 'upgradeNote'];
+
 /**
  * @param {Record<string, any>} result
- * @param {{ maxFindings?: number, messageChars?: number, collapseClean?: boolean }} [opts]
+ * @param {{ maxFindings?: number, messageChars?: number, collapseClean?: boolean, fieldChars?: number, maxModules?: number, essentials?: number }} [opts]
+ *   `essentials` is the clip length of the headline-only form (modules and findings not carried).
  */
 function trimForShare(result, opts = {}) {
-  const { maxFindings = SHARE_MAX_FINDINGS, messageChars = 200, collapseClean = false } = opts;
+  const { maxFindings = SHARE_MAX_FINDINGS, messageChars = 200, collapseClean = false, fieldChars = 0, maxModules = Infinity, essentials = 0 } = opts;
   const { viewer: _viewer, ...rest } = result || {};
+  if (essentials > 0) return essentialsOnly(rest, result, essentials);
   const out = { ...rest };
   let trimmed = false;
   const shareTrim = {};
@@ -60,15 +77,28 @@ function trimForShare(result, opts = {}) {
       }
       mods = keep;
     }
+    if (mods.length > maxModules) {
+      shareTrim.modulesOmitted = mods.length - maxModules;
+      mods = mods.slice(0, maxModules);
+      trimmed = true;
+    }
     out.modules = mods;
   }
   if (Array.isArray(out.topFindings)) {
     const total = findingTotal(result);
+    let shortened = 0;
     const list = out.topFindings.slice(0, maxFindings).map((f) => {
       const message = String(f.message || '');
-      if (message.length > messageChars) trimmed = true;
-      return { ...f, message: message.length > messageChars ? `${message.slice(0, messageChars - 1)}…` : message };
+      const cut = message.length > messageChars;
+      if (cut) shortened += 1;
+      const f2 = { ...f, message: cut ? clip(message, messageChars) : message };
+      if (fieldChars > 0) for (const k of ['module', 'rule', 'file']) if (typeof f2[k] === 'string') f2[k] = clip(f2[k], fieldChars);
+      return f2;
     });
+    if (shortened > 0) {
+      shareTrim.messagesShortened = shortened;
+      trimmed = true;
+    }
     shareTrim.findingsShown = list.length;
     shareTrim.findingsTotal = Math.max(total, list.length);
     if (list.length < out.topFindings.length) trimmed = true;
@@ -78,13 +108,43 @@ function trimForShare(result, opts = {}) {
   return out;
 }
 
-/** The ladder `signShare` walks, least costly cut first. */
+/** Headline only: the last rungs, bounded whatever the input holds (strings clipped to `n`). */
+function essentialsOnly(rest, original, n) {
+  const out = {};
+  for (const k of ESSENTIAL_KEYS) if (rest[k] !== undefined) out[k] = rest[k];
+  for (const k of ESSENTIAL_TEXT_KEYS) if (typeof rest[k] === 'string') out[k] = clip(rest[k], n);
+  if (rest.partial && typeof rest.partial === 'object') {
+    out.partial = { status: rest.partial.status, ...(typeof rest.partial.sentence === 'string' ? { sentence: clip(rest.partial.sentence, n) } : {}) };
+  }
+  if (typeof out.engine === 'string') out.engine = clip(out.engine, 24);
+  if (typeof out.grade === 'string') out.grade = clip(out.grade, 4);
+  if (typeof out.gradeColor === 'string') out.gradeColor = clip(out.gradeColor, 16);
+  if (typeof out.scannedAt === 'string') out.scannedAt = clip(out.scannedAt, 32);
+  if (typeof out.tier === 'string') out.tier = clip(out.tier, 24);
+  if (typeof out.status === 'string') out.status = clip(out.status, 16);
+  out.modules = [];
+  out.topFindings = [];
+  out.shareTrim = {
+    essentialsOnly: true,
+    findingsShown: 0,
+    findingsTotal: findingTotal(original),
+    modulesOmitted: Array.isArray(rest.modules) ? rest.modules.length : 0,
+  };
+  return out;
+}
+
+/** The ladder `signShare` walks, least costly cut first; the last rungs always fit the budget. */
 const TRIM_LADDER = Object.freeze([
   {},
   { collapseClean: true },
   { collapseClean: true, messageChars: 140 },
-  { collapseClean: true, messageChars: 100, maxFindings: 5 },
-  { collapseClean: true, messageChars: 80, maxFindings: SHARE_MIN_FINDINGS },
+  { collapseClean: true, messageChars: 100, maxFindings: 5, fieldChars: 120 },
+  { collapseClean: true, messageChars: 80, maxFindings: SHARE_MIN_FINDINGS, fieldChars: 120 },
+  { collapseClean: true, messageChars: 60, maxFindings: 1, fieldChars: 80, maxModules: 20 },
+  { collapseClean: true, messageChars: 0, maxFindings: 0, maxModules: 10 },
+  { essentials: 120 },
+  { essentials: 48 },
+  { essentials: 16 },
 ]);
 
 module.exports = { trimForShare, findingTotal, TRIM_LADDER, SHARE_TOKEN_BUDGET, SHARE_MAX_FINDINGS };

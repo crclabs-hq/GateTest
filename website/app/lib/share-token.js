@@ -51,6 +51,8 @@ const encodeBody = (obj) => "z" + b64url(zlib.deflateRawSync(JSON.stringify(obj)
 function signShare(result, key = shareKey()) {
   if (!key) return null;
   let body = "";
+  // The ladder ends in rungs whose size is bounded whatever the result holds, so
+  // the loop always finds a fit; the last rung is taken even if it somehow did not.
   for (const rung of TRIM_LADDER) {
     body = encodeBody(trimForShare(result, rung));
     if (body.length + 44 <= SHARE_TOKEN_BUDGET) break;

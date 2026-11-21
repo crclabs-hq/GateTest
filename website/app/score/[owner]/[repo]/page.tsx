@@ -9,7 +9,7 @@
 import Link from "next/link";
 import { SITE_URL } from "@/app/lib/site-url";
 import { publicScoreFor, noPublicScore } from "@/app/lib/public-score";
-import { canonicalScanHost, SCAN_HOSTS } from "@/app/lib/scan-history-store";
+import { canonicalScanHost, repoUrlFor, SCAN_HOSTS } from "@/app/lib/scan-history-store";
 import PageHero from "../../../components/site/PageHero";
 export const dynamic = "force-dynamic";
 
@@ -89,6 +89,10 @@ export default async function ScorePage({
   const data = await fetchScore(owner, repo, host);
 
   const hasScore = data.score !== null;
+  // The free scan reads public github.com repositories only, so the link is built for the page's own
+  // host (never a github.com URL for a repository on another host) and is left out where it cannot read it.
+  const pageHost = canonicalScanHost(host || "github.com");
+  const freeScanUrl = pageHost === "github.com" ? repoUrlFor(pageHost, `${owner}/${repo}`) : null;
   const tierLabel: Record<string, string> = {
     quick: "Quick Scan ($29)",
     full: "Full Scan ($99)",
@@ -194,12 +198,16 @@ export default async function ScorePage({
               There is no public score for {owner}/{repo}. Scores are shown only for public repositories that GateTest has scanned; a private repository&apos;s results are never shown here.
             </p>
             {/* The free scan, started for this repository: nothing here is for sale, so no pricing link. */}
-            <Link
-              href={`/playground?repo=${encodeURIComponent(`https://github.com/${owner}/${repo}`)}`}
-              className="btn-cta inline-block px-8 py-3"
-            >
-              Scan this repo free →
-            </Link>
+            {freeScanUrl ? (
+              <Link
+                href={`/playground?repo=${encodeURIComponent(freeScanUrl)}`}
+                className="btn-cta inline-block px-8 py-3"
+              >
+                Scan this repo free →
+              </Link>
+            ) : (
+              <p className="text-sm text-muted">The free scan reads public GitHub repositories only, so it cannot scan this one.</p>
+            )}
           </div>
         )}
         <p className="mt-8 text-center text-sm text-muted">

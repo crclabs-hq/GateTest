@@ -734,7 +734,11 @@ export default function PlaygroundPage() {
               </label>
               <input
                 id="playground-repo-url"
-                type="url"
+                type="text"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 value={url}
                 onChange={(e) => { setUrl(e.target.value); setError(null); }}
                 aria-invalid={error?.code === "bad-url" || undefined}
