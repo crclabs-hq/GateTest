@@ -78,7 +78,7 @@ GateTest holds its runtime secrets in its own encrypted vault, edited at
 (`docs/ops/secrets-panel.md`). Tallrig and Gluecron never hold them. The
 former Tallrig pull (`gatetest-env-pull.*`) is retired.
 
-`gatetest-web@.service` still lists `tallrig.env` as an optional
+`infra/systemd/gatetest-web.service` still lists `tallrig.env` as an optional
 `EnvironmentFile=-` line, before `platform.env`. It is a migration shim only:
 `scripts/deploy/import-tallrig-env.js` (called once by `deploy-on-box.sh`,
 marker `.tallrig-env-imported`) copies any names in that file into the vault,

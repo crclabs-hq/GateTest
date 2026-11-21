@@ -5,6 +5,14 @@ Completed build plans, shipped specs, version changelogs, and resolved Known Iss
 > Split out of CLAUDE.md (the Bible) 2026-07-07 to keep every session's context lean.
 > The Bible holds rules + current truth; this file holds the detail. Nothing was deleted.
 
+## 2026-11-21 — Box 161 deploy path: second retirement step (the chained leftovers)
+
+**Removed:** `scripts/deploy/switch-proxy.sh`, `scripts/deploy/systemd/gatetest-web@.service`, the blue/green branch of `blue-green-restart.sh` (the file keeps its name and is now `systemctl restart gatetest-web`, used by `secrets-apply.sh`), the template copy in `install-pull-deploy.sh`, the template install and the `rm` of it in `install-secrets.sh` / `bootstrap.sh`, and `pull-deploy.sh`'s blue/green mode (it always deploys in place now). `install-secrets.sh` reads the vault owner from `infra/systemd/gatetest-web.service`.
+
+**Re-derived, not dropped:** the medic's secrets-apply bound (`website/app/lib/medic/cases.js`) is the pull-deploy lock wait (1800 s) plus the web unit's `TimeoutStopSec` (30 s), 1830 s, both read from the repo by `tests/helpers/deploy-apply-waits.js`; the inventory still fails on any new curl, sleep, flock or blocking command in `secrets-apply.sh` or the restart script. The bind-host truth in `scripts/ops/doc-truth.js` reads `infra/systemd/gatetest-web.service` (`-H 127.0.0.1`); `CLAUDE.md` now states `binds 127.0.0.1:3000`. The `10.0.1.1:3000` defaults in `tick.sh`, `queue-drain.js` and `deploy-drain.js` are `127.0.0.1:3000`; the drop-ins stay. The test file `tests/blue-green-restart.test.js` became `tests/restart-in-place.test.js`.
+
+**Left as dated records:** `docs/deploy/JARVIS-WEB-DEPLOY.md` and `docs/deploy/DOMAIN-FAILOVER-IO.md` (2026-07 box-161 deploy and outage runbooks), the entries above, and the plan, handoff and audit documents (one exception: `docs/plans/build-plan.json` GT-3.1 named the deleted template as a path, which `tests/build-plan.test.js` requires to exist, so that one citation now names `infra/systemd/gatetest-web.service`).
+
 ## 2026-11-21 — Box 161 deploy path: first retirement step
 
 Box 161 was destroyed (Craig 2026-11-02); `gatetest-1` serves. Measured read-only on `gatetest-1` 2026-11-21: 18 `gatetest*` units loaded (web, tick, watches, estate-sweep, queue-drain, pull-deploy and its on-failure unit, secrets-apply, db-backup, db-verify, nftables), no `gatetest-web@` template and no `gatetest-empire-smoke`; `gatetest-pull-deploy` runs with `PULL_DEPLOY_INPLACE=1`.
