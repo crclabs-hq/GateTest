@@ -48,12 +48,25 @@ export interface UnparseableIssue {
 export interface ExtractionResult {
   fixable: FixableIssue[];
   unparseable: UnparseableIssue[];
+  /** Info-severity findings: notes, not defects. Neither fixable nor "manual review"; counted so nothing vanishes. */
+  informational: number;
+}
+
+/** What the engine serialiser (cli-engine-runner.js `structuredFindingOf`) carries beside `details`. */
+export interface StructuredFinding {
+  rule?: string;
+  severity?: string;
+  message?: string;
+  file?: string | null;
+  line?: number | null;
 }
 
 export interface ModuleLike {
   name: string;
   status?: string;
   details?: string[];
+  /** Present on rows stored after the serialiser began carrying it; older rows fall back to `details`. */
+  findings?: StructuredFinding[];
 }
 
 /**
@@ -203,6 +216,38 @@ function matchLeadingFile(
   return null;
 }
 
+/** `[error] <check name>`: the line shape the engine serialiser (cli-engine-runner.js) has stored for every hosted row. */
+const BRACKETED = /^\[(error|warning|info)\]\s+([\s\S]*)$/i;
+
+/** A repository-relative path a fix may be applied to: no absolute path, drive, `..` segment or control character. */
+export function isRepoRelativePath(file: string): boolean {
+  if (!file || file.length > 400) return false;
+  if (/[\u0000-\u001f]/.test(file)) return false;
+  if (file.startsWith("/") || /^[A-Za-z]:/.test(file)) return false;
+  return !file.split("/").includes("..");
+}
+
+/**
+ * Old stored rows: `[sev] module:rule:file[:line][:more]`, where the module prefix and the rule hold
+ * no file. The file is the first `:`-segment (after the module) that looks like a path with an extension or a
+ * known extensionless name AND is followed by the end, or by a line number. Anything else (a rule that names a
+ * symbol, a check with no file) is NOT located: never guessed, it stays manual review.
+ */
+function parseBracketedName(name: string, moduleName: string): FixableIssue | null {
+  const segs = name.split(":");
+  for (let i = 1; i < segs.length; i++) {
+    const cand = segs[i].replace(/\\/g, "/").trim();
+    const shaped = /^[\w./@+\- ]+$/.test(cand) && (/\.[A-Za-z0-9]{1,8}$/.test(cand) || isKnownExtensionlessFilename(cand.split("/").pop() || ""));
+    if (!shaped || !isRepoRelativePath(cand)) continue;
+    const next = segs[i + 1];
+    if (next !== undefined && !/^\d+$/.test(next)) continue;
+    const rule = segs.slice(0, i).join(":");
+    const line = next !== undefined ? Number(next) : undefined;
+    return { file: cand, issue: rule, module: moduleName, ...(line ? { line } : {}) };
+  }
+  return null;
+}
+
 /**
  * Extract a single fixable issue from a raw detail string. Returns `null`
  * when the detail can't be parsed — caller is responsible for surfacing
@@ -212,6 +257,10 @@ export function parseDetail(
   detail: string,
   moduleName: string
 ): FixableIssue | null {
+  const bracketed = BRACKETED.exec(detail.trim());
+  // The bracketed shape is parsed by its own rule and nothing else: the looser heuristics below would read a
+  // module label such as `dockerfile:` as a file name.
+  if (bracketed) return parseBracketedName(bracketed[2], moduleName);
   const stripped = stripSeverityPrefix(detail).trim();
   const head = matchLeadingFile(stripped);
   if (head) {
@@ -255,14 +304,39 @@ export function extractIssuesFromModules(
   const { failedOnly = true } = options;
   const fixable: FixableIssue[] = [];
   const unparseable: UnparseableIssue[] = [];
+  let informational = 0;
+  const seen = new Set<string>();
 
   const targets = failedOnly
     ? modules.filter((m) => m.status === "failed")
     : modules;
 
   for (const m of targets) {
-    const details = m.details || [];
-    for (const d of details) {
+    if (Array.isArray(m.findings)) {
+      // Structured: the engine's own file, line and message. Exact, so no parsing and no guessing.
+      for (const f of m.findings) {
+        const message = typeof f?.message === "string" ? f.message : "";
+        const sev = String(f?.severity || "").toLowerCase();
+        if (sev === "info") {
+          informational++;
+        } else if (typeof f?.file === "string" && isRepoRelativePath(f.file) && message) {
+          const line = Number.isInteger(f.line) && (f.line as number) > 0 ? (f.line as number) : undefined;
+          const key = `${m.name}\u0000${f.file}\u0000${line ?? ""}\u0000${message}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          fixable.push({ file: f.file, issue: message, module: m.name, ...(line ? { line } : {}) });
+        } else {
+          unparseable.push({ detail: `[${sev || "error"}] ${message || f?.rule || "(no message)"}`, module: m.name });
+        }
+      }
+      continue;
+    }
+    for (const d of m.details || []) {
+      const bracketed = BRACKETED.exec(String(d).trim());
+      if (bracketed && bracketed[1].toLowerCase() === "info") {
+        informational++;
+        continue;
+      }
       const parsed = parseDetail(d, m.name);
       if (parsed && parsed.file) {
         fixable.push(parsed);
@@ -272,5 +346,5 @@ export function extractIssuesFromModules(
     }
   }
 
-  return { fixable, unparseable };
+  return { fixable, unparseable, informational };
 }

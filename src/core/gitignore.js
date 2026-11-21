@@ -31,7 +31,7 @@ const { safeReadFile } = require('./safe-fs');
 // machine-wide .gitignore. Customer can never override (no point: scanning
 // .git/HEAD generates noise nobody wants).
 // One definition of what a walk skips (src/core/walk-excludes.js).
-const { WALK_EXCLUDE_SET: HARD_SKIP_DIRS } = require('./walk-excludes');
+const { WALK_EXCLUDE_SET: HARD_SKIP_DIRS, SECRET_SCAN_INCLUDES } = require('./walk-excludes');
 
 /**
  * Compile one gitignore line into a regex matcher.
@@ -138,7 +138,7 @@ function escapeRegex(s) {
  * @param {string} root — repo root (absolute)
  * @returns {(relativePath: string, isDir?: boolean) => boolean}
  */
-function buildIgnoreMatcher(root) {
+function buildIgnoreMatcher(root, { admitHardSkip = [] } = {}) {
   // Discover all .gitignore files within the tree (cheap — bounded walk)
   const ignoreFiles = collectGitignoreFiles(root);
   const compiled = [];
@@ -157,7 +157,7 @@ function buildIgnoreMatcher(root) {
     // Hard skips win — a customer can't .gitignore-negate node_modules back in
     const segs = relativePath.split('/');
     for (const seg of segs) {
-      if (HARD_SKIP_DIRS.has(seg)) return true;
+      if (HARD_SKIP_DIRS.has(seg) && !admitHardSkip.includes(seg)) return true;
     }
     // Dotfiles at any depth — gitignore-style we already auto-skip dot-dirs
     // in the walker, but a stray dotfile (e.g. `.envrc`) we leave to the
@@ -288,17 +288,20 @@ const _scanMatcherCache = new Map();
  * @param {string} root — repo root (absolute)
  * @returns {(relativePath: string, isDir?: boolean) => boolean}
  */
-function getScanIgnoreMatcher(root) {
-  const cached = _scanMatcherCache.get(root);
+function getScanIgnoreMatcher(root, { agentFiles = false } = {}) {
+  // The secret modules read the agent directories the hard skip names
+  // (SECRET_SCAN_INCLUDES); the repo's own .gitignore still applies to them.
+  const key = agentFiles ? `${root}\0agent` : root;
+  const cached = _scanMatcherCache.get(key);
   if (cached) return cached;
-  const gitignoreMatches = buildIgnoreMatcher(root);
+  const gitignoreMatches = buildIgnoreMatcher(root, { admitHardSkip: agentFiles ? SECRET_SCAN_INCLUDES.dirs : [] });
   const matcher = function isIgnoredForScan(relativePath, isDir = false) {
     if (!isDir && isEnvContractFile(relativePath)) return false;
     if (gitignoreMatches(relativePath, isDir)) return true;
     const segs = String(relativePath).replace(/\\/g, '/').split('/');
     return segs.some(isBuildOutputSegment);
   };
-  _scanMatcherCache.set(root, matcher);
+  _scanMatcherCache.set(key, matcher);
   return matcher;
 }
 

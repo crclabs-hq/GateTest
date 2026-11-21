@@ -2,24 +2,21 @@
  * GET /api/stats/public
  *
  * Returns live aggregate stats for the social proof layer on the homepage.
- * Queries the Neon scans table. Result is cached at the edge for 1 hour so
- * the homepage doesn't hammer the DB on every render.
+ * PUBLIC repositories only (Craig 2026-11-21: nothing about a private repository is served publicly): the
+ * counts come from scan_history, over repositories whose newest scan was recorded public from the host's own
+ * signed data. The paid-scans table records no visibility, so nothing is read from it here: the average score
+ * and the ungraded count, which only that table can give, are reported as not checked, never as a number that
+ * mixes private repositories in. Cached for a few minutes so a repository that turns private stops counting.
  *
  * Falls back gracefully when DATABASE_URL is not set (e.g. preview deploys).
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
-// A saved free scan (lib/scan-claim.js) is never an account scan: it moves no
-// badge and no public count. One definition of its tier, passed as a value.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { FREE_TIER } = require("@/app/lib/scan-claim") as { FREE_TIER: string };
-// The public average is over scans that may wear a score. A scan the time
-// budget cut, or one that checked nothing, stored a number before GT-F.15 and
-// would inflate it: the one SQL twin of the withhold rule (gate-verdict.js)
-// keeps those rows out, and the count left out is said (GT-F.90).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const { storedScoreReadableSql } = require("@/app/lib/gate-verdict") as { storedScoreReadableSql: (alias?: string) => string };
+const { getPublicScanStats } = require("@/app/lib/scan-history-store") as {
+  getPublicScanStats: (sql: unknown) => Promise<{ scans: number; repos: number; ready: boolean }>;
+};
 
 // Weekly installs, first scans and funnel steps per channel (GT-D.1). The
 // reader answers `checked` with numbers or `not_checked` with a reason: it
@@ -40,7 +37,7 @@ import { dbLimiter } from "@/app/lib/db-rate-limit";
 const _statsLimiter = dbLimiter({ namespace: "stats-public", preset: "publicApi", failMode: "open" });
 
 /** One sentence for what scans_completed / scans_total / repos_scanned count. */
-const COUNTS_BASIS = "Scans run for an account (the scans table), never a saved free scan. App pull-request and push scans are not counted here.";
+const COUNTS_BASIS = "Scans of public repositories recorded in scan history (visibility from the git host's own signed data); a private or unknown-visibility repository is never counted. App pull-request and push scans are not counted here.";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 3600; // 1-hour ISR cache
@@ -62,24 +59,13 @@ export async function GET(req: NextRequest) {
   try {
     const sql = getDb();
 
-    const [countRow, reposRow, scoreRow] = await Promise.all([
-      sql`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE status = 'completed')::int AS completed FROM scans WHERE tier <> ${FREE_TIER}`,
-      sql`SELECT COUNT(DISTINCT repo_url)::int AS repos FROM scans WHERE status = 'completed' AND tier <> ${FREE_TIER}`,
-      sql`SELECT (AVG(score) FILTER (WHERE ${sql.unsafe(storedScoreReadableSql())}))::numeric(5,1) AS avg_score,
-                 COUNT(*) FILTER (WHERE NOT ${sql.unsafe(storedScoreReadableSql())})::int AS ungraded
-          FROM scans WHERE status = 'completed' AND tier <> ${FREE_TIER}`,
-    ]) as unknown as [
-      Array<{ total: number; completed: number }>,
-      Array<{ repos: number }>,
-      Array<{ avg_score: string | null; ungraded: number | null }>,
-    ];
-
-    const total = countRow[0]?.total ?? 0;
-    const completed = countRow[0]?.completed ?? 0;
-    const repos = reposRow[0]?.repos ?? 0;
-    const avgScore = scoreRow[0]?.avg_score ? Number(scoreRow[0].avg_score) : null;
-    // Completed scans left out of avg_score because they carry no readable score.
-    const ungraded = scoreRow[0]?.ungraded ?? 0;
+    const stats = await getPublicScanStats(sql);
+    // Before the visibility migration has run every row is private: nothing is public to count yet.
+    const completed = stats.scans;
+    const total = stats.scans;
+    const repos = stats.repos;
+    const avgScore: number | null = null;
+    const ungraded: number | null = null;
 
     return NextResponse.json(
       {
@@ -88,20 +74,19 @@ export async function GET(req: NextRequest) {
         repos_scanned: repos,
         avg_score: avgScore,
         scans_ungraded: ungraded,
-        // What these numbers count (walk 2026-11-22: 0 here while /status showed
-        // 885 queued scans in a day): rows of the `scans` table only, i.e. scans
-        // run for an account, never a saved free scan. Pull-request and push scans
-        // through the App live in scan_queue, which holds no repository
-        // visibility, so they are in neither number rather than published
-        // without proof that the repository is public.
+        // What these numbers count: scan_history rows of repositories recorded public from the host's own
+        // signed data (main's privacy rule). App pull-request and push scans live in scan_queue, which holds
+        // no repository visibility, so they are in neither number.
         counts_basis: COUNTS_BASIS,
         stats_state: "checked",
+        avg_score_state: "not_checked",
+        avg_score_reason: "scores of public repositories are not aggregated: the paid-scans table records no visibility",
         ...adoptionFields,
         generated_at: new Date().toISOString(),
       },
       {
         headers: {
-          "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=7200",
+          "Cache-Control": "public, max-age=60, s-maxage=300",
         },
       }
     );

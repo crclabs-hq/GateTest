@@ -2,11 +2,14 @@
  * GateTest Score — public quality score page.
  * /score/:owner/:repo
  *
- * Shows the public GateTest score for any scanned repository.
+ * Shows the GateTest score for a scanned PUBLIC repository. A private repository, or one whose visibility
+ * was never stated, shows exactly what an unscanned one shows.
  * Embeddable badge available at /api/score?owner=X&repo=Y&format=badge
  */
 import Link from "next/link";
 import { SITE_URL } from "@/app/lib/site-url";
+import { publicScoreFor, noPublicScore } from "@/app/lib/public-score";
+import { canonicalScanHost, SCAN_HOSTS } from "@/app/lib/scan-history-store";
 import PageHero from "../../../components/site/PageHero";
 export const dynamic = "force-dynamic";
 
@@ -33,13 +36,16 @@ interface ScoreData {
 }
 
 async function fetchScore(owner: string, repo: string, host?: string): Promise<ScoreData> {
-  // SITE_URL rather than a raw env read: the resolver strips a trailing slash,
-  // which a hand-typed env var usually has, and which turns this into a
-  // double-slash fetch.
-  const base = SITE_URL;
+  // Read straight from the store, never through our own public URL: the visibility gate lives in
+  // publicScoreFor, and no secret travels anywhere. A host this page does not know reads as no score.
+  const h = host || "github.com";
+  if (!(SCAN_HOSTS as string[]).includes(canonicalScanHost(h))) {
+    return noPublicScore(owner, repo) as ScoreData;
+  }
   try {
-    const res = await fetch(`${base}/api/score?owner=${owner}&repo=${repo}${host ? `&host=${encodeURIComponent(host)}` : ""}`, { cache: "no-store" });
-    return res.json();
+    // The same name cleaning the API route applies.
+    const clean = (v: string) => v.replace(/[^a-zA-Z0-9_.-]/g, "");
+    return (await publicScoreFor(clean(owner), clean(repo), h)) as ScoreData;
   } catch {
     return { owner, repo, score: null, grade: null, label: null, color: null, message: "Could not load score" };
   }
@@ -93,7 +99,7 @@ export default async function ScorePage({
   return (
     <main>
       <PageHero
-        eyebrow="Public quality score"
+        eyebrow="Public repository score"
         align="center"
         title={
           <>
@@ -185,7 +191,7 @@ export default async function ScorePage({
             <div className="font-display text-6xl font-semibold text-muted/30 mb-4" aria-hidden="true">?</div>
             <h2 className="font-display text-2xl font-bold text-foreground mb-2">No scans found</h2>
             <p className="text-foreground-secondary mb-8">
-              {owner}/{repo} hasn&apos;t been scanned yet. Run a GateTest scan to get a public score.
+              There is no public score for {owner}/{repo}. Scores are shown only for public repositories that GateTest has scanned; a private repository&apos;s results are never shown here.
             </p>
             {/* The free scan, started for this repository: nothing here is for sale, so no pricing link. */}
             <Link
