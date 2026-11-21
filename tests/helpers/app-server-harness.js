@@ -57,7 +57,8 @@ function fakeExec(file, args, opts) {
     if (scenario.cloneThrows) throw new Error('clone failed');
     return '';
   }
-  const dir = args[args.indexOf('--report-dir') + 1];
+  // The CLI child gets --report-dir; the hosted-mode child gets GATETEST_REPORT_DIR in its env.
+  const dir = args.includes('--report-dir') ? args[args.indexOf('--report-dir') + 1] : opts.env.GATETEST_REPORT_DIR;
   if (scenario.report) fs.writeFileSync(path.join(dir, LATEST_JSON_REPORT), JSON.stringify(scenario.report));
   return scenario.output || '';
 }
@@ -72,6 +73,8 @@ function fakeRequest(options, cb) {
       const parsed = body ? JSON.parse(body) : null;
       calls.push({ method: options.method, path: options.path, body: parsed });
       let status = 200; let data = {};
+      // `statusFailures: n` fails the first n FINAL status posts with HTTP 502 (transient host trouble).
+      if (/\/statuses\//.test(options.path) && parsed && parsed.state !== 'pending' && scenario && scenario.statusFailures > 0) { scenario.statusFailures -= 1; status = 502; }
       if (/access_tokens$/.test(options.path)) { status = 201; data = { token: TOKEN }; }
       else if (/\/comments/.test(options.path)) data = options.method === 'GET' ? [] : { id: 1 };
       const res = { statusCode: status, on(ev, fn) { if (ev === 'data') fn(Buffer.from(JSON.stringify(data))); if (ev === 'end') setImmediate(fn); return res; } };
@@ -127,4 +130,24 @@ const finalStatus = (r) => r.statuses.filter((s) => s.state !== 'pending').pop()
 /** Let code under test call the real git / engine (a test of a helper that is not behind the webhook). */
 function useRealChildren() { load(); scenario = { real: true }; }
 
-module.exports = { useRealChildren, report, run, finalStatus, load, execCalls, TOKEN, calls };
+/** A bare repo `<base>/o/r.git` holding `files` (path -> text, or {text, mode}) on branches main and feat; returns the file:// base. */
+function bareRepo(files) {
+  const { makeTempDir } = require('./tmp-dir');
+  const root = makeTempDir('gt-appsrv-');
+  const work = path.join(root, 'work');
+  fs.mkdirSync(work);
+  const git = (cwd, ...a) => realExec('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd, stdio: 'pipe' });
+  git(work, 'init', '-q', '-b', 'main');
+  for (const [name, body] of Object.entries(files)) {
+    const file = path.join(work, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, typeof body === 'string' ? body : body.text);
+    if (body && body.mode) fs.chmodSync(file, body.mode);
+  }
+  git(work, 'add', '-A'); git(work, 'commit', '-q', '-m', 'x'); git(work, 'branch', 'feat');
+  fs.mkdirSync(path.join(root, 'o'));
+  git(root, 'clone', '-q', '--bare', work, path.join(root, 'o', 'r.git'));
+  return `file://${root}`;
+}
+
+module.exports = { bareRepo, useRealChildren, report, run, finalStatus, load, execCalls, TOKEN, calls };
