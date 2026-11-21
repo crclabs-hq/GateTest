@@ -263,6 +263,91 @@ function isTrivialShell(body, raw = body) {
 }
 
 const DEVNULL_SWALLOW_RE =/2>\/dev\/null\s*\|\|\s*true\b/;
+const DEVNULL_SWALLOW_RE_G = new RegExp(DEVNULL_SWALLOW_RE.source, 'g');
+
+/**
+ * `2>/dev/null || true` INSIDE a command substitution whose value is consumed
+ * (Tallrig 2026-11-21: `verdict.sh "$(sed -n 's/^rc=//p' "$out/run.env"
+ * 2>/dev/null || true)"`). There `|| true` cannot change the outer command's
+ * control flow: the empty value is the signal the consumer handles, and the
+ * same read without `|| true` already passes. Quiet only when BOTH hold:
+ *   1. the substitution is an argument, an assignment value or a test operand
+ *      -- not a command of its own (`$(cmd || true)` alone runs its output);
+ *   2. every command inside it is read-only (SUBSTITUTION_READ_ONLY): a
+ *      mutating command's failure hidden in a substitution is still hidden
+ *      (`$(rm -rf d 2>/dev/null || true)`, `$(systemctl reset-failed u ...)`).
+ * A substitution spanning lines, an unresolvable head (`$cmd`) and a redirect
+ * to a file all keep firing.
+ */
+const SUBSTITUTION_READ_ONLY = new Set([
+  'cat', 'grep', 'egrep', 'fgrep', 'rg', 'head', 'tail', 'cut', 'tr', 'wc', 'sort', 'uniq',
+  'ls', 'df', 'free', 'uptime', 'stat', 'readlink', 'basename', 'dirname', 'jq', 'echo',
+  'printf', 'test', '[', 'pwd', 'id', 'whoami', 'uname', 'nproc', 'which', 'dig', 'ss', 'sed', 'find',
+  'systemctl show', 'systemctl status', 'systemctl is-active', 'systemctl is-enabled', 'systemctl is-failed',
+  'git rev-parse', 'git describe', 'git log', 'git status', 'git diff', 'git show', 'git ls-remote',
+  'docker ps', 'docker inspect', 'docker images',
+]);
+const STATEMENT_START_RE = /(?:^|[;&|({!]|(?:^|[\s;&|(])(?:then|do|else|elif|if|while|until))\s*$/;
+
+function substitutionSpans(masked) {
+  const spans = [];
+  const stack = [];
+  let backtick = -1;
+  for (let i = 0; i < masked.length; i += 1) {
+    const ch = masked[i];
+    if (ch === '$' && masked[i + 1] === '(') {
+      if (masked[i + 2] === '(') { stack.push(null, null); i += 2; } else { stack.push(i); i += 1; }
+    } else if (ch === '(') {
+      stack.push(null);
+    } else if (ch === ')') {
+      const start = stack.pop();
+      if (typeof start === 'number') spans.push({ start, inner: start + 2, end: i });
+    } else if (ch === '`') {
+      if (backtick < 0) backtick = i; else { spans.push({ start: backtick, inner: backtick + 1, end: i }); backtick = -1; }
+    }
+  }
+  return spans;
+}
+
+function commandIsReadOnly(seg) {
+  // Only /dev/null and fd duplication are harmless output redirects; `> file` writes.
+  if (/>/.test(seg.replace(/\d*>\s*\/dev\/null|\d*>&\d/g, ' '))) return false;
+  const words = seg.replace(/(^|\s)\d*(?:>>?|<)&?\S*/g, ' ').trim()
+    .replace(/^(?:[A-Za-z_]\w*=\S*\s+)+/, '').split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const head = words[0];
+  if (!SUBSTITUTION_READ_ONLY.has(head) && !SUBSTITUTION_READ_ONLY.has(`${head} ${words[1] || ''}`)) return false;
+  const rest = words.slice(1).join(' ');
+  if (head === 'find') return !/(?:^|\s)-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b/.test(rest);
+  if (head === 'sed') return !/(?:^|\s)-[A-Za-z]*i|--in-place|(?:^|\s)-[A-Za-z]*s\b/.test(rest);
+  if (head === 'sort') return !/(?:^|\s)-[A-Za-z]*o|--output/.test(rest);
+  return true;
+}
+
+/** True when this one swallow at `idx` sits in a consumed substitution of read-only commands. */
+function swallowIsConsumedRead(masked, raw, idx, spans, continued) {
+  let enclosing = null;
+  for (const sp of spans) {
+    if (sp.inner <= idx && idx < sp.end && (!enclosing || sp.start > enclosing.start)) enclosing = sp;
+  }
+  if (!enclosing) return false;
+  let before = masked.slice(0, enclosing.start).replace(/["\s]+$/, '');
+  if (before === '' ? !continued : STATEMENT_START_RE.test(before)) return false;
+  const inner = masked.slice(enclosing.inner, enclosing.end);
+  const rawInner = raw.slice(enclosing.inner, enclosing.end);
+  if (/(?:^|[\s;{}'"])[wWe]\s+\S|\/[a-zA-Z0-9]*[we]\b/.test(rawInner) && /\bsed\b/.test(inner)) return false;
+  const body = inner.replace(DEVNULL_SWALLOW_RE_G, ' ');
+  return body.split(/&&|\|\||;|\||\n|\$\(|\(|\)|`/).every(commandIsReadOnly);
+}
+
+/** Does the line carry a devnull swallow that is NOT a consumed read-only substitution? */
+function devnullSwallowSurvives(masked, raw, continued) {
+  const spans = substitutionSpans(masked);
+  for (const m of masked.matchAll(DEVNULL_SWALLOW_RE_G)) {
+    if (!swallowIsConsumedRead(masked, raw, m.index, spans, continued)) return true;
+  }
+  return false;
+}
 
 const RULES = [
   {
@@ -482,6 +567,7 @@ class BashSafetyModule extends BaseModule {
         // same line under pipe-true too doubled every such finding.
         if (rule.code === 'pipe-true' && DEVNULL_SWALLOW_RE.test(codeLine)) continue;
         if ((rule.code === 'pipe-true' || rule.code === 'devnull-swallow') && SHELL_OPTION_PROBE_RE.test(codeLine)) continue;
+        if (rule.code === 'devnull-swallow' && !devnullSwallowSurvives(codeLine, rawLine, idx > 0 && /\\\s*$/.test(lines[idx - 1]))) continue;
         if (rule.code === 'set-e-disabled' && this._errexitHandled(lines, idx, mode)) continue;
 
         // `message` + rel path + line are what the finding registry, the

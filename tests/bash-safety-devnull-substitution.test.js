@@ -1,0 +1,81 @@
+'use strict';
+
+// bash-safety:devnull-swallow inside a command substitution (Tallrig, 2026-11-21):
+//   verdict.sh "$(sed -n 's/^rc=//p' "$out/run.env" 2>/dev/null || true)" ...
+// `|| true` inside `$(...)` cannot change the OUTER command's control flow: the
+// empty value is the signal the consumer handles. Quiet only when (a) the
+// substitution's value is consumed (argument, assignment, test operand) and
+// (b) every command inside it is read-only. A statement-level swallow, a
+// substitution run for side effects, and a mutating inner command still fire.
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const BashSafetyModule = require('../src/modules/bash-safety');
+
+async function fires(file, body) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-bash-subst-'));
+  try {
+    const full = path.join(root, file);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, body);
+    const checks = [];
+    await new BashSafetyModule().run({ checks, addCheck(name, passed, meta) { checks.push({ name, passed, ...(meta || {}) }); } }, { projectRoot: root });
+    return checks.some((c) => !c.passed && /devnull-swallow/.test(c.name));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+const sh = (line) => fires('ci/run.sh', `#!/usr/bin/env bash\nset -euo pipefail\n${line}\n`);
+const yml = (line) => fires('.gluecron/workflows/ci.yml', `name: x\njobs:\n  a:\n    steps:\n      - name: verdict\n        run: |\n          ${line}\n`);
+
+const QUIET = [
+  `verdict.sh "$(sed -n 's/^rc=//p' "$out/run.env" 2>/dev/null || true)" "$x"`,
+  `rc="$(sed -n 's/^rc=//p' "$out/run.env" 2>/dev/null || true)"`,
+  `rc=$(cat "$out/rc" 2>/dev/null || true)`,
+  'rc=`cat "$out/rc" 2>/dev/null || true`',
+  `[ -z "$(git rev-parse HEAD 2>/dev/null || true)" ] && echo none`,
+  `deploy.sh --sha "$(git rev-parse HEAD 2>/dev/null || true)"`,
+  `n="$(cat f 2>/dev/null | wc -l || true)"`,
+  `deploy.sh "$(echo "$(cat f 2>/dev/null || true)")"`,
+  `x="$(systemctl is-active caddy 2>/dev/null || true)"`,
+];
+const FIRES = [
+  `cmd 2>/dev/null || true`,
+  `systemctl reset-failed "$unit" 2>/dev/null || true`,
+  `x="$(rm -rf "$d" 2>/dev/null || true)"`,
+  `x="$(systemctl reset-failed "$u" 2>/dev/null || true)"`,
+  `x="$(git push origin main 2>/dev/null || true)"`,
+  `"$(deploy_prod 2>/dev/null || true)"`,
+  `$(cat f 2>/dev/null || true)`,
+  `$(cat f 2>/dev/null || true) && echo done`,
+  `x="$(cat f > out.txt 2>/dev/null || true)"`,
+  `x="$(sed -i 's/a/b/' f 2>/dev/null || true)"`,
+  `x="$(find . -delete 2>/dev/null || true)"`,
+  `x="$(echo $(rm -rf d) 2>/dev/null || true)"`,
+  `x="$($cmd 2>/dev/null || true)"`,
+  `x="$(cat f 2>/dev/null || true)"; rm -rf "$d" 2>/dev/null || true`,
+  `verdict.sh "$(cat f 2>/dev/null || true)" ; migrate 2>/dev/null || true`,
+];
+
+describe('bash-safety:devnull-swallow — inside a consumed read-only substitution', () => {
+  for (const line of QUIET) {
+    it(`quiet (sh): ${line}`, async () => { assert.equal(await sh(line), false); });
+  }
+  it('quiet (workflow run block): the exact Tallrig line', async () => {
+    assert.equal(await yml(QUIET[0]), false);
+  });
+  for (const line of FIRES) {
+    it(`fires (sh): ${line}`, async () => { assert.equal(await sh(line), true); });
+  }
+  it('fires (workflow run block): statement-level and mutating-substitution shapes', async () => {
+    assert.equal(await yml(FIRES[0]), true);
+    assert.equal(await yml(FIRES[3]), true);
+  });
+  it('fires: a substitution opened on one line and swallowed on the next is not judged quiet', async () => {
+    assert.equal(await fires('ci/m.sh', '#!/usr/bin/env bash\nset -e\nx="$(cat a\n  cat f 2>/dev/null || true)"\n'), true);
+  });
+});
