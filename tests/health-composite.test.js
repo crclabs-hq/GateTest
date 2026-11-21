@@ -29,7 +29,7 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 const {
   CHECK_NAMES, REQUIRED_CHECKS, OPTIONAL_CHECKS, STATUSES, HEALTH_TTL_SECONDS, UNKNOWN_DETAIL,
-  runCheck, runChecks, composeHealth, httpStatusOf,
+  runCheck, runChecks, composeHealth, httpStatusOf, judgeAi,
 } = require('../website/app/lib/health-composite.js');
 
 const green = () => ({
@@ -394,5 +394,80 @@ describe('health-composite: wiring', () => {
     assert.match(docs, /not-configured/);
     assert.match(docs, /`ok` is `true` only when `status` is `ok`/);
     assert.match(docs, /\| `degraded` \| `false` \| 200 \|/);
+    assert.match(docs, /\| `not-checked` \| `false` \| 200 \|/);
+  });
+});
+
+describe('health-composite: the ai check (four states) and the not-checked rule', () => {
+  const NOW = Date.parse('2026-11-22T12:00:00Z');
+  const hoursAgo = (h) => new Date(NOW - h * 3_600_000).toISOString();
+
+  it('1. key missing -> down, whatever else is known', () => {
+    assert.strictEqual(judgeAi({ keyConfigured: false, provider: 'alive', lastCallAt: hoursAgo(1), now: NOW }).status, 'down');
+  });
+  it('2. provider accepted the key -> ok, with no recent call needed (an idle site is healthy)', () => {
+    const r = judgeAi({ keyConfigured: true, provider: 'alive', lastCallAt: null, now: NOW });
+    assert.strictEqual(r.status, 'ok');
+  });
+  it('3. provider rejected the key -> down with a plain reason, even if a call succeeded yesterday', () => {
+    const r = judgeAi({ keyConfigured: true, provider: 'dead', lastCallAt: hoursAgo(2), now: NOW });
+    assert.strictEqual(r.status, 'down');
+    assert.match(r.reason, /rejected the key/);
+  });
+  it('4. key present, provider cannot be asked, nothing recent -> not-checked (never ok, never down)', () => {
+    for (const lastCallAt of [null, hoursAgo(48), 'garbage']) {
+      assert.strictEqual(judgeAi({ keyConfigured: true, provider: 'cannot-tell', lastCallAt, now: NOW }).status, 'not-checked', String(lastCallAt));
+    }
+  });
+  it('control: provider cannot be asked but a call succeeded 3 h ago -> ok', () => {
+    assert.strictEqual(judgeAi({ keyConfigured: true, provider: 'cannot-tell', lastCallAt: hoursAgo(3), now: NOW }).status, 'ok');
+  });
+  it('garbage input never throws and is not ok', () => {
+    assert.strictEqual(judgeAi(null).status, 'down');
+  });
+
+  it('composite: a required not-checked is status not-checked, ok:false, HTTP 200, listed in notChecked and never in failing', () => {
+    const results = green();
+    results.ai = { status: 'not-checked', latencyMs: 9, reason: 'key configured; nothing to judge' };
+    const v = composeHealth(results);
+    assert.strictEqual(v.status, 'not-checked');
+    assert.strictEqual(v.ok, false);
+    assert.strictEqual(httpStatusOf(v), 200);
+    assert.deepStrictEqual(v.failing, []);
+    assert.deepStrictEqual(v.notChecked, ['ai']);
+    assert.strictEqual(v.checks.ai.status, 'not-checked');
+  });
+  it('control: not-checked never hides a real failure (degraded and down outrank it)', () => {
+    const d = green(); d.ai = { status: 'not-checked' }; d.queue = { status: 'degraded', reason: 'x' };
+    assert.strictEqual(composeHealth(d).status, 'degraded');
+    const x = green(); x.ai = { status: 'not-checked' }; x.db = { status: 'down', reason: 'x' };
+    const vx = composeHealth(x);
+    assert.strictEqual(vx.status, 'down');
+    assert.strictEqual(httpStatusOf(vx), 503);
+    assert.deepStrictEqual(vx.notChecked, ['ai']);
+  });
+  it('control: an all-ok verdict has an empty notChecked, and the unknown status still degrades', () => {
+    assert.deepStrictEqual(composeHealth(green()).notChecked, []);
+    const u = green(); u.ai = { status: 'unknown' };
+    assert.strictEqual(composeHealth(u).status, 'degraded');
+  });
+  it('the health probe cannot spend: the provider question is the free liveness probe, cached, single-flight', () => {
+    const src = read('website/app/lib/health-deep.ts');
+    assert.match(src, /probeLiveness\("ANTHROPIC_API_KEY"/);
+    assert.match(src, /AI_PROVIDER_TTL_SECONDS = 900/);
+    assert.match(src, /aiProviderInFlight/);
+    assert.ok(!/\/v1\/messages/.test(src), 'no billed model call in the health path');
+  });
+});
+
+describe('health-composite: consumers of the not-checked verdict', () => {
+  const { MEDIC_CASES } = require('../website/app/lib/medic/cases.js');
+  const readiness = MEDIC_CASES.find((c) => c.id === 'platform:readiness');
+  const run = (body) => readiness.probe({ fetchJson: async () => body });
+  it('medic: not-checked is not_checked (no page for an idle site), ok is pass, degraded and down are fail', async () => {
+    assert.strictEqual((await run({ status: 'not-checked', notChecked: ['ai'] })).status, 'not_checked');
+    assert.strictEqual((await run({ status: 'ok' })).status, 'pass');
+    assert.strictEqual((await run({ status: 'degraded', failing: ['queue'] })).status, 'fail');
+    assert.strictEqual((await run({ status: 'down', failing: ['db'] })).status, 'fail');
   });
 });

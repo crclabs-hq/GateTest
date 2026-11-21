@@ -105,6 +105,13 @@ async function probeReadiness(deps) {
     return verdict('not_checked', 'deep health answered an unrecognised shape', { body: null });
   }
   if (body.status === 'ok') return verdict('pass', 'all required checks ok');
+  // not-checked: nothing failing, but a check could not be judged. Not a red
+  // (it would page for an idle site) and not a pass: the third state.
+  if (body.status === 'not-checked') {
+    return verdict('not_checked', 'readiness not checked for: ' + (Array.isArray(body.notChecked) ? body.notChecked.join(', ') : 'unknown'), {
+      notChecked: Array.isArray(body.notChecked) ? body.notChecked : [],
+    });
+  }
   return verdict('fail', `readiness ${body.status}`, {
     failing: Array.isArray(body.failing) ? body.failing : [],
   });

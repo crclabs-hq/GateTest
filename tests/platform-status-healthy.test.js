@@ -30,6 +30,9 @@ describe('the ai check: a quiet day is unverified, not unhealthy', () => {
   it('ai unknown (no call in the window): still healthy, with the informational note and no reason', () => {
     assert.deepEqual(run('unknown'), { healthy: true, healthReasons: [], healthNotes: ['ai_unverified'] });
   });
+  it('ai not-checked (the deep verdict third state): same as unknown, healthy with the note', () => {
+    assert.deepEqual(run('not-checked'), { healthy: true, healthReasons: [], healthNotes: ['ai_unverified'] });
+  });
   it('ai ok: healthy, no notes', () => {
     assert.deepEqual(run('ok'), { healthy: true, healthReasons: [], healthNotes: [] });
   });

@@ -42,7 +42,7 @@ The sweep is carried by the watchdog tick (`/api/watches/tick`, box cron
 
 | Case | Red means |
 |---|---|
-| `platform:readiness` | `/api/health/deep` is down/degraded (its own failing list is the evidence) |
+| `platform:readiness` | `/api/health/deep` is down/degraded (its own failing list is the evidence); a `not-checked` verdict (an idle site whose AI provider could not be asked) is `not_checked`, not red |
 | `queue:drain` | the oldest queued scan has waited > 15 min |
 | `worker:liveness` | queued work exists but nothing claimed a row recently (silent-cron class) |
 | `medic:heartbeat` | the previous sweep is > 90 min old — the tick stopped carrying the medic |
