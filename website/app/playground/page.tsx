@@ -18,6 +18,7 @@ import { useFreeSuiteModules } from "./free-suite-context";
 import { ScanProgress, type ProgressViewModel } from "./_components/ScanProgress";
 import { ScanErrorPanel, type ScanErrorViewModel } from "./_components/ScanErrorPanel";
 import { ShareLinkButton } from "./_components/ShareLinkButton";
+import { VerdictNotices, GradeRing, cutOf, notEngine } from "./_components/ResultVerdict";
 import { UpgradeCard } from "./_components/UpgradeCard";
 import { SharedTrimNote, findingsShownLine, type ShareTrimNote } from "./_components/ResultNotes";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -226,9 +227,6 @@ const MODULE_LABELS: Record<string, string> = {
   codeQuality: "Code quality analysis",
 };
 
-/** Grey when there is no grade to show — never a colour that reads as a pass. */
-const NO_GRADE_COLOR = "#6b7280";
-
 function severityOf(raw: string | undefined): Severity {
   return raw === "error" || raw === "critical" || raw === "warning" || raw === "info" ? raw : "warning";
 }
@@ -299,41 +297,6 @@ function scannedAgo(iso: string): string {
 }
 
 // ── Sub-components ────────────────────────────────────────────────────────────
-
-function GradeRing({ grade, score, color: gradeColor, animating }: { grade: string; score: number | null; color?: string; animating: boolean }) {
-  const color = gradeColor || NO_GRADE_COLOR;
-  const pct   = animating || typeof score !== "number" ? 0 : Math.max(4, score);
-  const r     = 54;
-  const circ  = 2 * Math.PI * r;
-  const dash  = (pct / 100) * circ;
-
-  return (
-    <div className="flex flex-col items-center gap-2">
-      <div className="relative w-36 h-36">
-        <svg width="144" height="144" viewBox="0 0 144 144" className="rotate-[-90deg]">
-          <circle cx="72" cy="72" r={r} fill="none" stroke="var(--border)" strokeWidth="12" />
-          <circle
-            cx="72" cy="72" r={r}
-            fill="none"
-            stroke={color}
-            strokeWidth="12"
-            strokeDasharray={`${circ}`}
-            strokeDashoffset={circ - dash}
-            strokeLinecap="round"
-            style={{ transition: "stroke-dashoffset 1.2s cubic-bezier(0.22,1,0.36,1)" }}
-          />
-        </svg>
-        <div className="absolute inset-0 flex flex-col items-center justify-center">
-          <span className="font-display text-5xl font-semibold" style={{ color, lineHeight: 1 }}>{grade}</span>
-          <span className="text-sm font-semibold text-foreground-secondary mt-1">
-            {typeof score !== "number" ? "not checked" : `${score}/100`}
-          </span>
-        </div>
-      </div>
-      <p className="text-xs text-muted font-mono uppercase tracking-widest">Health Score</p>
-    </div>
-  );
-}
 
 // Real-time streaming means arrival order IS the real timing now — no
 // artificial setTimeout stagger needed, just a fade-in on mount so each
@@ -731,10 +694,10 @@ export default function PlaygroundPage() {
   // Doctrine #6 — a result the engine did not judge (`engine` present and
   // not "cli") renders as cannot-tell. A share link from before the field
   // existed carries no `engine` and renders as it always did.
-  const resultNotEngine = Boolean(result && result.engine && result.engine !== "cli");
+  const resultNotEngine = result ? notEngine(result.engine) : false;
   // A run the time budget cut short is never a pass and has no grade (GT-3.12).
   // A result with no `partial` (a share link signed before this) is not claimed cut.
-  const resultCut = result && result.partial && (result.partial.status === "PARTIAL" || result.partial.status === "NOT_CHECKED") ? result.partial : null;
+  const resultCut = result ? cutOf(result.partial) : null;
 
   const progressNow = scanProgress.progressView(progress);
   // "Showing the top 8 of 68 findings": said whenever the list is shorter than the count.
@@ -899,38 +862,15 @@ export default function PlaygroundPage() {
                 {/* Result, then save (05-synthesis.md §1): keep this scan in an account. */}
                 <SaveScan scanId={result.scanId} shareToken={result.shareToken} />
 
-                {/* Who judged this run (Doctrine #6). A run the engine did not
-                    judge — the runTier fallback — is a cannot-tell state: no
-                    grade, and the reason, never the engine's verdict worn by
-                    another scanner. The server withholds the grade too; this
-                    also covers a share link signed before it did. */}
-                {resultNotEngine && (
-                  <div role="status" data-engine-verdict="not-engine" className="rounded-xl border border-border section-alt px-4 py-3 space-y-1">
-                    <p className="text-sm font-bold text-foreground">
-                      <StateGlyph state="notChecked" label="Cannot tell — not the engine" />
-                    </p>
-                    <p className="text-xs text-muted">
-                      {result.engineNote ?? "A fallback scanner ran this scan, not the engine, so no grade is given. Its findings are listed below; they are not the engine's verdict."}
-                    </p>
-                  </div>
-                )}
-
-                {/* The time budget cut this run: the engine's one sentence, no grade (GT-3.12). */}
-                {resultCut && (
-                  <div role="status" data-engine-verdict="cut" className="rounded-xl border border-border section-alt px-4 py-3 space-y-1">
-                    <p className="text-sm font-bold text-foreground">
-                      <StateGlyph state="notChecked" label={resultCut.status === "NOT_CHECKED" ? "Not checked — not a pass" : "Partial scan — not a pass"} />
-                    </p>
-                    {resultCut.sentence && <p className="text-xs text-muted">{resultCut.sentence}</p>}
-                  </div>
-                )}
+                <VerdictNotices notEngine={resultNotEngine} engineNote={result.engineNote} cut={resultCut} />
 
                 {/* Health score + module grid */}
                 <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-8 items-start">
                   <GradeRing
-                    grade={resultNotEngine ? "—" : result.grade}
-                    score={resultNotEngine ? null : result.healthScore}
-                    color={resultNotEngine ? NO_GRADE_COLOR : result.gradeColor}
+                    grade={result.grade}
+                    score={result.healthScore}
+                    color={result.gradeColor}
+                    notEngine={resultNotEngine}
                     animating={gradeAnimating}
                   />
 
