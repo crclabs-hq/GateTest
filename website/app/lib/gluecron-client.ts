@@ -1287,13 +1287,20 @@ export function resultFromSnapshot(
   const digests = withDigests ? new Map<string, string>() : undefined;
   let loadable = 0;
   const reasons = (snap as { skipped?: Map<string, string> }).skipped;
+  const oversizeDigests = (snap as { oversizeDigests?: Map<string, string> }).oversizeDigests;
   const unreadFiles: UnreadFiles = { binary: 0, oversize: 0, unspecified: 0 };
   for (const p of ordered) {
     const c = snap.contents.get(p);
     if (c === undefined) {
       const why = reasons ? reasons.get(p) : undefined;
       if (why === "binary") unreadFiles.binary++;
-      else if (why === "oversize") unreadFiles.oversize++;
+      else if (why === "oversize") {
+        unreadFiles.oversize++;
+        // Digested but never loaded: a changed file over the per-file limit is changed AND unread
+        // (the executor reads a digest with no content as `unreadableChanged`), never absent.
+        const od = oversizeDigests && oversizeDigests.get(p);
+        if (digests && od) digests.set(p, od);
+      }
       // A path the archive reader dropped for its own file/byte cap is disclosed by `truncated`, not here.
       else if (!snap.truncated && !reasons) unreadFiles.unspecified++;
       continue;

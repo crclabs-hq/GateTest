@@ -17,6 +17,8 @@
  * segment or a NUL is neither listed nor kept.
  */
 
+const crypto = require("crypto");
+
 const BLOCK = 512;
 const MAX_META_BYTES = 64 * 1024; // a long-name / PAX record over this is ignored (its path is lost; the entry keeps its header name)
 
@@ -52,6 +54,11 @@ class TarStreamParser {
     this.maxRetainedBytes = maxRetainedBytes;
     this.contents = new Map();
     this.paths = [];
+    // Listed but never read, with the reason (as parseTar's `skipped`): "oversize" | "binary".
+    this.skipped = new Map();
+    // sha256 of each oversize file, hashed as it streams past (never buffered), so an edit to a file
+    // over the per-file limit is a changed-and-unread path rather than an invisible one.
+    this.oversizeDigests = new Map();
     this.truncated = false;
     this.truncatedBy = null; // "files" | "bytes"
     this.retainedBytes = 0;
@@ -118,7 +125,11 @@ class TarStreamParser {
     const rel = slash === -1 ? name : name.slice(slash + 1);
     if (!rel || !isSafeRelativePath(rel)) return skip;
     this.paths.push(rel);
-    if (size > this.maxFileBytes || !this.mayKeep(size)) return skip;
+    if (size > this.maxFileBytes) {
+      this.skipped.set(rel, "oversize");
+      return { ...skip, kind: "hash", name: rel, hash: crypto.createHash("sha256") };
+    }
+    if (!this.mayKeep(size)) return skip;
     return { ...skip, kind: "file", name: rel };
   }
 
@@ -138,7 +149,8 @@ class TarStreamParser {
     const cur = this.cur;
     const n = Math.min(cur.remaining, buf.length);
     if (n > 0) {
-      if (cur.kind !== "skip") cur.chunks.push(Buffer.from(buf.subarray(0, n)));
+      if (cur.kind === "hash") cur.hash.update(buf.subarray(0, n));
+      else if (cur.kind !== "skip") cur.chunks.push(Buffer.from(buf.subarray(0, n)));
       cur.remaining -= n;
       buf = buf.subarray(n);
     }
@@ -155,9 +167,10 @@ class TarStreamParser {
     const cur = this.cur;
     this.cur = null;
     if (cur.kind === "skip") return;
+    if (cur.kind === "hash") { this.oversizeDigests.set(cur.name, cur.hash.digest("hex")); return; }
     const data = Buffer.concat(cur.chunks);
     if (cur.kind === "file") {
-      if (looksBinary(data)) return;
+      if (looksBinary(data)) { this.skipped.set(cur.name, "binary"); return; }
       this.contents.set(cur.name, data.toString("utf8"));
       this.retainedBytes += data.length;
       return;

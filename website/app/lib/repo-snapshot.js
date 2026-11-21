@@ -66,6 +66,11 @@ function parseTar(buf, { maxFileBytes, maxFiles }) {
   const entries = new Map();
   const allPaths = [];
   const skipped = new Map(); // path -> "oversize" | "binary": listed, never read
+  // sha256 of each oversize file, hashed from the archive bytes already in memory (never loaded as text).
+  // Without it an edit to a file over the per-file limit has no digest on either side and the change
+  // detector cannot see it (measured 2026-11-21: Tallrig PR 9604 changed docs/STATUS.md, 2.98 MB, and
+  // the scan recorded 3 changed files of 4). Oversize only: a changed image is not a "not judged" PR.
+  const oversizeDigests = new Map();
   let truncated = false;
   let off = 0;
   let pendingLongName = null;
@@ -105,12 +110,16 @@ function parseTar(buf, { maxFileBytes, maxFiles }) {
     if (!rel) continue;
     allPaths.push(rel);
     // The reason a listed file is never read (Doctrine 6): reported on every verdict by gate-verdict.js.
-    if (size > maxFileBytes) { skipped.set(rel, "oversize"); continue; }
+    if (size > maxFileBytes) {
+      skipped.set(rel, "oversize");
+      oversizeDigests.set(rel, require("crypto").createHash("sha256").update(data).digest("hex"));
+      continue;
+    }
     if (looksBinary(data)) { skipped.set(rel, "binary"); continue; }
     if (entries.size >= maxFiles) { truncated = true; continue; }
     entries.set(rel, Buffer.from(data));
   }
-  return { entries, allPaths, truncated, skipped };
+  return { entries, allPaths, truncated, skipped, oversizeDigests };
 }
 
 /**
@@ -191,13 +200,13 @@ async function fetchPublicRepoSnapshot(owner, repo, ref = "HEAD", opts = {}) {
     } catch (err) {
       throw new Error(`public archive for ${owner}/${repo} could not be decompressed (${err && err.message ? err.message : "gunzip failed"})`);
     }
-    const { entries, allPaths, truncated, skipped } = parseTar(tar, { maxFileBytes, maxFiles });
+    const { entries, allPaths, truncated, skipped, oversizeDigests } = parseTar(tar, { maxFileBytes, maxFiles });
     const contents = new Map();
     for (const [p, b] of entries) contents.set(p, b.toString("utf8"));
     const warning = truncated
       ? `Repository has more than ${maxFiles} text files — snapshot kept the first ${maxFiles}; scans may miss findings in the remainder.`
       : null;
-    return { paths: allPaths, contents, truncated, warning, skipped, source: token ? "tarball-auth" : "tarball" };
+    return { paths: allPaths, contents, truncated, warning, skipped, oversizeDigests, source: token ? "tarball-auth" : "tarball" };
   } finally {
     clearTimeout(timer);
   }
@@ -324,13 +333,13 @@ async function fetchPublicGitlabSnapshot(projectPath, ref, opts = {}) {
     } catch (err) {
       throw new Error(`public archive for ${target} could not be decompressed (${err && err.message ? err.message : "gunzip failed"})`);
     }
-    const { entries, allPaths, truncated, skipped } = parseTar(tar, { maxFileBytes, maxFiles });
+    const { entries, allPaths, truncated, skipped, oversizeDigests } = parseTar(tar, { maxFileBytes, maxFiles });
     const contents = new Map();
     for (const [p, b] of entries) contents.set(p, b.toString("utf8"));
     const warning = truncated
       ? `Repository has more than ${maxFiles} text files — snapshot kept the first ${maxFiles}; scans may miss findings in the remainder.`
       : null;
-    return { paths: allPaths, contents, truncated, warning, skipped, source: "gitlab-tarball" };
+    return { paths: allPaths, contents, truncated, warning, skipped, oversizeDigests, source: "gitlab-tarball" };
   } finally {
     clearTimeout(timer);
   }
@@ -483,7 +492,7 @@ async function fetchGluecronArchiveSnapshot(owner, repo, ref, opts = {}) {
     const parser = new TarStreamParser({ maxFileBytes, maxFiles, maxRetainedBytes });
     await streamArchive(got.response, parser, maxDownloadBytes, label, ac);
     const warning = archiveWarning(parser, maxFiles, maxRetainedBytes);
-    return { paths: parser.paths, contents: parser.contents, truncated: parser.truncated, warning, source: "gluecron-archive" };
+    return { paths: parser.paths, contents: parser.contents, truncated: parser.truncated, warning, skipped: parser.skipped, oversizeDigests: parser.oversizeDigests, source: "gluecron-archive" };
   } finally {
     clearTimeout(timer);
   }
