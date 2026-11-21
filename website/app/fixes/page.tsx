@@ -11,18 +11,26 @@ import PageHero from '../components/site/PageHero';
 import Section from '../components/site/Section';
 import StatTiles from '../components/site/StatTiles';
 import { siteUrl } from "@/app/lib/site-url";
-import { contentMetadata } from "../lib/seo/schema";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { salesPaused } = require("../lib/sales-pause") as { salesPaused: () => boolean };
 
 // Nothing can feed this registry today (a fix pull request is delivered only
 // by a paid Scan + Fix or Forensic scan, and paid scans are not on sale), so it
-// is reachable but not indexed. Reversible: drop `noindex` once entries exist.
-export const metadata: Metadata = contentMetadata({
+// is reachable but not indexed. Reversible: drop `robots` once entries exist.
+// og:url is set explicitly so a shared link names this page, not the site root.
+export const metadata: Metadata = withDefaultOgImage({
+  robots: { index: false, follow: true },
+  alternates: { canonical: siteUrl("/fixes") },
   title: 'Fixed by GateTest — Public Fix Registry',
   description: 'Fix pull requests delivered by GateTest, shown anonymously. Empty until paid scans open.',
-  path: '/fixes',
-  noindex: true,
+  openGraph: {
+    title: 'Fixed by GateTest — Public Fix Registry',
+    description: 'Fix pull requests delivered by GateTest, shown anonymously. Empty until paid scans open.',
+    url: siteUrl("/fixes"),
+    siteName: 'GateTest',
+    type: 'website',
+  },
 });
 
 // Always dynamically rendered — live data, no static prerender

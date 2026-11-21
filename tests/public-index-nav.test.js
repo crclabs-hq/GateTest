@@ -69,9 +69,10 @@ describe('/support uses the standard shell', () => {
 });
 
 describe('/fixes, /triage, /pipeline-trace say what they are', () => {
-  it('/fixes: noindex through the shared helper; an unreadable registry is not "no fixes"; no price while sales are paused', () => {
+  it('/fixes: noindex, with its own og:url; an unreadable registry is not "no fixes"; no price while sales are paused', () => {
     const src = read('website/app/fixes/page.tsx');
-    assert.match(src, /noindex: true/);
+    assert.match(src, /robots: \{ index: false/);
+    assert.match(src, /openGraph: \{[\s\S]*url: siteUrl\("\/fixes"\)/);
     assert.match(src, /data-state=\{failed \? "not-checked" : "empty"\}/);
     assert.match(src, /FAILED_PAGE/);
     assert.ok(!/\$199|\$399/.test(src));
@@ -105,7 +106,7 @@ describe('/enterprise states what the code supports', () => {
 });
 
 describe('og:url comes from one helper for the pages this change owns', () => {
-  for (const f of ['support', 'fixes', 'legal', 'score', 'status', 'changelog', 'precision', 'enterprise']) {
+  for (const f of ['support', 'legal', 'score', 'status', 'changelog', 'precision', 'enterprise']) {
     it(`${f} uses contentMetadata`, () => assert.match(read(`website/app/${f}/page.tsx`), /contentMetadata\(/));
   }
 });
