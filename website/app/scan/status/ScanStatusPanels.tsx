@@ -7,7 +7,7 @@ import { tierScopeLine } from "@/app/lib/scan-outcome";
 import NewScanLink from "@/app/components/NewScanLink";
 import { IconLock } from "@/app/components/v2/Icons";
 import { notCheckedNotices } from "@/app/lib/scan-not-checked";
-import { formatAge, formatDuration, hasPaidSession, headlineOf, isDelayed, NOT_RUN_LISTED, repoSlugOf, type FixResult, type ModuleResult, type ScanPhase } from "./scan-state";
+import { formatAge, formatDuration, hasPaidSession, headlineOf, isDelayed, NOT_RUN_LISTED, notRunReason, ranCount, repoSlugOf, type FixResult, type ModuleResult, type ScanPhase } from "./scan-state";
 
 /** The link names no scan, or one that does not exist. Nothing ran, nothing was paid for. */
 export function ScanNotFound() {
@@ -118,7 +118,8 @@ export function ModuleRows({ modules, labels }: { modules: ModuleResult[]; label
       {modules.map((row) => {
         // A module stamped `crashed` threw or timed out: it did not run to completion, whatever status it carries.
         const crashed = (row as { crashed?: unknown }).crashed;
-        const mod = crashed ? { ...row, status: "skipped" as const, skipped: row.skipped || `did not complete: ${String(crashed)}` } : row;
+        const gaveResult = !crashed && (row.status === "passed" || row.status === "failed" || row.status === "skipped");
+        const mod = gaveResult ? row : { ...row, status: "skipped" as const, skipped: notRunReason({ ...row, crashed }) };
         const tone = ROW_TONE[mod.status] ?? ROW_TONE.skipped;
         const label = labels[mod.name] || mod.name;
         const measured = mod.checks > 0 || mod.duration > 0;
@@ -172,7 +173,7 @@ interface HeaderProps {
   /** scan-state isClean: the one definition of a run that may say "All Clear". */
   clean: boolean;
   // The finished scan, as far as the header reads it.
-  scanResult: { totalIssues?: number; coverage?: Parameters<typeof notCheckedNotices>[0]; ciFix?: { sentence: string } | null } | null;
+  scanResult: { totalIssues?: number; modules?: unknown; coverage?: Parameters<typeof notCheckedNotices>[0]; ciFix?: { sentence: string } | null } | null;
 }
 
 /** The header: state chip, headline, repository, and the not-checked notices. */
@@ -199,7 +200,7 @@ export function ScanHeader({ cut, isComplete, isExpired, isFailed, delayed, load
       </div>
 
       <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight mb-3 text-foreground">
-        {isComplete ? headlineOf({ totalIssues: scanResult?.totalIssues || 0, clean, cut }) :
+        {isComplete ? headlineOf({ totalIssues: scanResult?.totalIssues, clean, cut, ran: ranCount((scanResult as { modules?: { name: string }[] } | null)?.modules ?? [], notRunAll) }) :
           isExpired ? "This checkout did not finish" :
           isFailed ? `The scan of ${repoSlugOf(repo) || "this repository"} did not complete` :
           lookupError ? "We could not load this scan" :

@@ -161,7 +161,8 @@ export interface HydratedScan<M> {
   modules: M[];
   totalModules: number;
   completedModules: number;
-  totalIssues: number;
+  /** Raw: undefined when the server sent no number (never coerced to 0, so "no count" cannot read as "no issues"). */
+  totalIssues: number | undefined;
   totalFixed: number;
   duration: number;
   repoUrl?: string;
@@ -181,7 +182,7 @@ export function toScanResult<M>(data: Record<string, unknown>, status: HydratedS
     modules: Array.isArray(data.modules) ? (data.modules as M[]) : [],
     totalModules: num(data.totalModules),
     completedModules: num(data.completedModules),
-    totalIssues: num(data.totalIssues),
+    totalIssues: typeof data.totalIssues === "number" && Number.isFinite(data.totalIssues) ? data.totalIssues : undefined,
     totalFixed: num(data.totalFixed),
     duration: num(data.duration),
     repoUrl: typeof data.repoUrl === "string" ? data.repoUrl : undefined,
@@ -219,32 +220,79 @@ interface RunFacts {
  */
 export function notRunNames(r: RunFacts | null | undefined): string[] {
   const out: string[] = [];
-  for (const m of r?.modules ?? []) if (m && (m.status === "skipped" || m.crashed)) out.push(String(m.name));
+  // A row is run only when its status is exactly passed or failed; skipped, crashed, pending, running, error, timeout
+  // or any status this page does not know did not give a result.
+  for (const m of r?.modules ?? []) if (m && (m.crashed || (m.status !== "passed" && m.status !== "failed"))) out.push(String(m.name));
   for (const d of r?.engineMeta?.deferred ?? []) if (d && d.module) out.push(String(d.module));
   for (const n of r?.engineMeta?.crashed?.names ?? []) out.push(String(n));
   for (const n of r?.partial?.crashed ?? []) out.push(String(n));
   return Array.from(new Set(out));
 }
 
+/** The engine verdicts that are not a clean pass (`gate-verdict.js`: PARTIAL / NOT_CHECKED; BLOCKED and REPORT_ONLY from the CLI). */
+const CLEAN_GATE_STATUS = new Set(["PASSED"]);
+
 /**
- * "Clean" is the only state that may wear "All Clear" or "passed all checks": no issues, every module ran,
- * the time budget did not cut the run, and the engine did not say partial or not checked. Anything else with zero
- * issues is "No issues in what ran. Not a pass."
+ * "Clean" is a positive definition, the only state that may wear "All Clear" or "passed all checks": the issue count
+ * is the number 0 (a missing count is not zero), at least one module was reported and EVERY module's status is
+ * exactly `passed`, nothing is in `notRun`, the time budget did not cut the run, the engine did not say partial or
+ * not checked (a stored row from before that field existed has none: that is clean), and the engine verdict, when
+ * there is one, is PASSED. Anything else with zero issues is "No issues in what ran. Not a pass."
  */
-export function isClean(a: { totalIssues: number; notRun: ReadonlyArray<string>; cut: string | null; checked?: unknown }): boolean {
-  return a.totalIssues === 0 && a.notRun.length === 0 && !a.cut && a.checked !== "partial" && a.checked !== "not_checked";
+export function isClean(a: {
+  totalIssues: unknown;
+  modules: ReadonlyArray<{ status: string }> | null | undefined;
+  notRun: ReadonlyArray<string>;
+  cut: string | null;
+  checked?: unknown;
+  gateStatus?: unknown;
+}): boolean {
+  const rows = a.modules ?? [];
+  return (
+    a.totalIssues === 0 &&
+    rows.length > 0 &&
+    rows.every((m) => m && m.status === "passed") &&
+    a.notRun.length === 0 &&
+    !a.cut &&
+    (a.checked === undefined || a.checked === null || a.checked === "full") &&
+    (a.gateStatus === undefined || a.gateStatus === null || CLEAN_GATE_STATUS.has(String(a.gateStatus)))
+  );
 }
 
-/** The sentence for a zero-issue run that did not run everything: never a suite size, never a pass. */
+/** The sentence for a run with no findings that is not a pass: never a suite size, never a pass. */
+export function notAPassLine(a: { totalIssues: unknown; modules: ReadonlyArray<{ name: string }>; notRun: ReadonlyArray<string> }): string {
+  if (typeof a.totalIssues !== "number") return "The scan did not report an issue count. Not a pass.";
+  if (a.modules.length === 0) return "The scan reported no modules, so nothing was checked. Not a pass.";
+  const ran = ranCount(a.modules, a.notRun);
+  if (a.notRun.length > 0) return notAPassSentence(ran, a.notRun.length);
+  return "No issues were reported, but the result did not confirm that every module passed. Not a pass.";
+}
+
+/** The sentence for a zero-issue run that did not run everything. */
 export function notAPassSentence(modules: number, notRun: number): string {
   return `No issues in the ${modules} module${modules === 1 ? "" : "s"} that ran; ${notRun} did not run. Not a pass.`;
 }
 
 /** The headline of a finished scan. */
-export function headlineOf(a: { totalIssues: number; clean: boolean; cut: { status: string } | null }): string {
+export function headlineOf(a: { totalIssues: unknown; clean: boolean; cut: { status: string } | null; ran?: number }): string {
+  if (typeof a.totalIssues !== "number") return "Result Incomplete";
   if (a.totalIssues > 0) return `${a.totalIssues} Issue${a.totalIssues > 1 ? "s" : ""} Found${a.cut ? " (partial scan)" : ""}`;
   if (a.cut) return a.cut.status === "NOT_CHECKED" ? "Not Checked" : "Partial Scan";
-  return a.clean ? "All Clear" : "No Issues in What Ran";
+  if (a.clean) return "All Clear";
+  return a.ran === 0 ? "Nothing Was Checked" : "No Issues in What Ran";
+}
+
+/**
+ * Why a row that did not run says it did not: the `crashed` stamp is a string reason or just `true` (never print a
+ * boolean), else the row's own first detail line, else nothing. Any other status is named as it is.
+ */
+export function notRunReason(row: { status: string; crashed?: unknown; details?: ReadonlyArray<string> | null; skipped?: string }): string {
+  if (row.crashed) {
+    const why = typeof row.crashed === "string" && row.crashed.trim() ? row.crashed.trim() : (row.details && typeof row.details[0] === "string" ? row.details[0].trim() : "");
+    return why ? `did not complete: ${why}` : "did not complete";
+  }
+  if (row.skipped) return row.skipped;
+  return row.status === "skipped" ? "" : `no result (status: ${String(row.status)})`;
 }
 
 /** "owner/name" of a repository URL, for a headline that says which scan this is. */

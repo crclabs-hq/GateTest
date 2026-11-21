@@ -1,6 +1,6 @@
 "use client";
 
-import { cutFallbackSentence, fixScopeSentence, formatDuration, notAPassSentence, ranCount } from "./scan-state";
+import { cutFallbackSentence, fixScopeSentence, formatDuration, notAPassLine } from "./scan-state";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- the page hands these panels its own state values unchanged */
 
@@ -34,12 +34,12 @@ export function ResultSummary({ scanResult, cut, notRunAll, clean, totalIssues, 
         : "bg-[var(--surface-solid)] border-border border-l-4 border-l-accent"
     }`}>
       <p className="font-bold text-foreground">
-        {(scanResult?.totalIssues || 0) === 0
+        {typeof scanResult?.totalIssues === "number" && scanResult.totalIssues === 0 && clean
+          ? "Your code passed all checks."
+          : (scanResult?.totalIssues || 0) === 0
           ? (cut
             ? (cut.sentence || cutFallbackSentence(scanResult?.partial?.crashed))
-            : !clean
-              ? notAPassSentence(ranCount(scanResult?.modules ?? [], notRunAll), notRunAll.length)
-              : "Your code passed all checks.")
+            : notAPassLine({ totalIssues: scanResult?.totalIssues, modules: scanResult?.modules ?? [], notRun: notRunAll }))
           : `${scanResult?.totalIssues} issue${(scanResult?.totalIssues || 0) > 1 ? "s" : ""} need attention.`}
       </p>
       <p className="text-sm text-muted mt-1">

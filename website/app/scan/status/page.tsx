@@ -21,8 +21,7 @@ import {
   formatDuration,
   isDelayed,
   lookupFailureKind,
-  notAPassSentence,
-  ranCount,
+  notAPassLine,
   MODULE_LABELS,
   type FixResult,
   type ModuleResult,
@@ -326,7 +325,7 @@ export default function ScanStatus() {
   const notRun = cut ? (scanResult?.engineMeta?.deferred ?? []).map((d) => d.module) : [];
   // Every module that did not run, and the ONE definition of "clean" every surface below reads.
   const notRunAll = isComplete ? notRunNames(scanResult) : [];
-  const clean = isComplete && isClean({ totalIssues: scanResult?.totalIssues || 0, notRun: notRunAll, cut: cut ? cut.status : null, checked: scanResult?.checked });
+  const clean = isComplete && isClean({ totalIssues: scanResult?.totalIssues, modules: scanResult?.modules, notRun: notRunAll, cut: cut ? cut.status : null, checked: scanResult?.checked, gateStatus: scanResult?.engineMeta?.gateStatus });
   const isExpired = scanResult?.status === "expired";
   const loading = !hydrated || (!scanResult && !noScan && !lookupError && !busy);
   const fixableCount = scanResult ? extractIssuesFromModules(scanResult.modules).fixable.length : 0;
@@ -485,7 +484,7 @@ export default function ScanStatus() {
               <div className="p-5 rounded-xl border border-border bg-[var(--surface-solid)] text-center">
                 <p className="text-sm text-muted mb-4">
                   {!clean
-                    ? notAPassSentence(ranCount(scanResult?.modules ?? [], notRunAll), notRunAll.length)
+                    ? notAPassLine({ totalIssues: scanResult?.totalIssues, modules: scanResult?.modules ?? [], notRun: notRunAll })
                     : params.tier === "quick" ? "Passed the Quick Scan." : `Clean across the ${FULL_SCAN_MODULES}-module repository suite.`}
                   {clean && params.tier === "quick" && (
                     <SalesGate closed={null}>

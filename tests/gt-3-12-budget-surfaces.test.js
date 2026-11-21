@@ -379,7 +379,7 @@ describe('GT-3.12 — consumers of /api/scan/run never read a cut run as passed'
   it('the scan page, admin Repo Scan tab, watchdog, fleet and watch tick read the cut (source pins; the logic they call is tested above)', () => {
     const page = read('website/app/scan/status/page.tsx') + read('website/app/scan/status/ScanStatusPanels.tsx'); // the page and the panels it renders
     assert.match(page, /const cut = isComplete \? cutOfResponse\(scanResult\) : null;/);
-    assert.match(page, /headlineOf\(\{ totalIssues: scanResult\?\.totalIssues \|\| 0, clean, cut \}\)/, 'no "All Clear" on a cut run'); // the headline is scan-state headlineOf over isClean (tests/scan-status-honest-states.test.js holds its truth table)
+    assert.match(page, /headlineOf\(\{ totalIssues: scanResult\?\.totalIssues, clean, cut, ran:/, 'no "All Clear" on a cut run'); // the headline is scan-state headlineOf over isClean (tests/scan-status-honest-states.test.js holds its truth table)
     assert.match(read('website/app/scan/status/scan-state.ts'), /if \(a\.cut\) return a\.cut\.status === "NOT_CHECKED" \? "Not Checked" : "Partial Scan";/, 'no "All Clear" on a cut run');
     assert.match(page, /\(scanResult\?\.totalIssues \|\| 0\) === 0 && !cut/, 'no green "passed all checks" card or "Clean across" upsell on a cut run');
     assert.match(page, /\{cut && \(\s+<div role="status"[^>]*>\s+<p className="font-semibold">\{cut\.status === "NOT_CHECKED" \? "Not checked" : "Partial scan"\} — not a pass<\/p>\s+\{cut\.sentence && <p className="mt-1">\{cut\.sentence\}<\/p>\}/, 'the engine sentence is printed under the headline');
