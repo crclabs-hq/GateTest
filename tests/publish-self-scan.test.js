@@ -17,12 +17,14 @@ const ROOT = path.resolve(__dirname, '..');
 const SCRIPT = path.join(ROOT, 'scripts', 'publish-self-scan.js');
 const status = require('../website/app/lib/self-scan-status');
 const SHA = 'a'.repeat(40);
+const { decide } = require('../scripts/self-scan-if-stale');
+const { main: runIfStale } = require('../scripts/self-scan-if-stale');
 const TOKEN = 'test-token-value-do-not-print';
 
 function reportDir(gate = 'PASSED') {
   const dir = makeTempDir('gt-pub-ss-');
   fs.writeFileSync(path.join(dir, 'gatetest-report-latest.json'), JSON.stringify({
-    gatetest: { gateStatus: gate, timestamp: '2026-11-22T10:00:00.000Z' },
+    gatetest: { gateStatus: gate, timestamp: new Date().toISOString() },
     summary: { modules: { passed: 20, total: 21 }, checks: { errors: 0, warnings: 3 } },
   }));
   return dir;
@@ -121,10 +123,13 @@ test('the commit comes from git when no env names one', async () => {
   } finally { s.server.close(); }
 });
 
-test('describePublication: ok / stale / not_checked', () => {
-  const latest = { source: 'database', commitSha: SHA, scannedAt: 'x', ageMinutes: 3, gateStatus: 'PASSED' };
-  assert.strictEqual(status.describePublication({ latest, deployedCommit: SHA }).status, 'ok');
-  assert.strictEqual(status.describePublication({ latest, deployedCommit: SHA.slice(0, 12) }).status, 'ok');
+test('describePublication: current / stale / not_checked, naming the commit', () => {
+  const latest = { source: 'database', commitSha: SHA, scannedAt: 'x', ageMinutes: 3, gateStatus: 'BLOCKED' };
+  const cur = status.describePublication({ latest, deployedCommit: SHA });
+  assert.strictEqual(cur.status, 'current');
+  assert.strictEqual(cur.commit, SHA);
+  assert.strictEqual(cur.gateStatus, 'BLOCKED', 'a blocked gate is reported beside "current", never implied away');
+  assert.strictEqual(status.describePublication({ latest, deployedCommit: SHA.slice(0, 12) }).status, 'current');
   assert.strictEqual(status.describePublication({ latest, deployedCommit: 'b'.repeat(40) }).status, 'stale');
   assert.strictEqual(status.describePublication({ latest, deployedCommit: 'unknown' }).status, 'not_checked');
   assert.strictEqual(status.describePublication({ latest: { source: 'database', status: 'no-data' }, deployedCommit: SHA }).status, 'not_checked');
@@ -138,16 +143,100 @@ test('platform-status carries selfScan', () => {
   assert.match(src, /^\s+selfScan,$/m);
 });
 
-test('the deploy step: valid bash, shellcheck-clean when available, non-fatal, listed in STEPS after health', () => {
-  const sh = path.join(ROOT, 'scripts/deploy/deploy-on-box.sh');
-  assert.strictEqual(spawnSync('bash', ['-n', sh]).status, 0);
-  const sc = spawnSync('shellcheck', ['-S', 'error', sh], { encoding: 'utf8' });
-  if (!sc.error) assert.strictEqual(sc.status, 0, sc.stdout);
-  const src = fs.readFileSync(sh, 'utf8');
-  assert.match(src, /^self_scan_publish \|\| echo/m);
-  assert.match(src, /SELF_SCAN_COMMIT_SHA="\$AFTER"/);
-  assert.doesNotMatch(src, /--token|GATETEST_INTERNAL_TOKEN=\S+ .*node bin/);
+test('target guard: https on another host and plain http off loopback are REFUSED before anything is sent', async () => {
+  for (const url of ['https://evil.example', 'http://gatetest.example.com', 'http://10.0.1.1:3000', 'ftp://127.0.0.1']) {
+    const r = await run(['--report-dir', reportDir()], { GATETEST_INTERNAL_TOKEN: TOKEN, SELF_SCAN_STATUS_URL: url, SELF_SCAN_COMMIT_SHA: SHA });
+    assert.strictEqual(r.code, 1, url);
+    assert.match(r.err, /REFUSED/, url);
+  }
+  const { checkTarget } = require('../scripts/publish-self-scan');
+  const { siteHost } = require('../src/core/site-url');
+  assert.ok(checkTarget(`https://${siteHost()}`).ok, 'control: the site\'s own https origin is allowed');
+  assert.ok(checkTarget('http://127.0.0.1:3000').ok, 'control: loopback http is allowed');
+  assert.ok(!checkTarget(`http://${siteHost()}`).ok, 'the site host over plain http is refused');
+});
+
+test('a publish that hangs is aborted (timeout wired into the request)', () => {
+  assert.match(fs.readFileSync(SCRIPT, 'utf8'), /AbortSignal\.timeout\(15000\)/);
+});
+
+test('replay: an older scan cannot replace a newer one; stale and future scannedAt are refused', () => {
+  status._resetForTests();
+  const env = { GATETEST_INTERNAL_TOKEN: TOKEN };
+  const now = Date.parse('2026-11-22T12:00:00Z');
+  const send = (scannedAt, extra = {}) => {
+    const body = JSON.stringify({ gateStatus: 'PASSED', errorCount: 0, warningCount: 0, modulesPassedCount: 5, modulesTotalCount: 5, scannedAt, commitSha: SHA, ...extra });
+    return status.processPublishStatus({ rawBody: body, signatureHeader: status.signBody(body, TOKEN), env, nowMs: now });
+  };
+  assert.strictEqual(send('2026-11-22T11:00:00Z').status, 200);
+  assert.strictEqual(send('2026-11-22T10:00:00Z').status, 409, 'older than the stored scan');
+  assert.strictEqual(send('2026-11-22T11:00:00Z').status, 200, 'control: a re-send of the same scan is accepted');
+  assert.strictEqual(send('2026-11-22T11:30:00Z').status, 200, 'control: a newer scan is accepted');
+  assert.strictEqual(status.getLatestStatus(now).scannedAt, '2026-11-22T11:30:00Z');
+  assert.strictEqual(send('2026-11-21T11:00:00Z').status, 400, 'more than 24 h old');
+  assert.strictEqual(send('2026-11-22T12:10:00Z').status, 400, 'more than 5 min in the future');
+  assert.strictEqual(send('2026-11-22T12:04:00Z').status, 200, 'control: 4 min of clock skew is tolerated');
+  status._resetForTests();
+});
+
+test('replay: the durable path compares against the stored scan on a cold instance', async () => {
+  status._resetForTests();
+  const now = Date.now();
+  const iso = (ms) => new Date(ms).toISOString();
+  const store = {
+    latest: async () => ({ persistence: { state: 'ok' }, run: { scannedAt: iso(now - 60000) } }),
+    record: async () => ({ state: 'ok' }),
+  };
+  const send = (scannedAt) => {
+    const body = JSON.stringify({ gateStatus: 'PASSED', errorCount: 0, warningCount: 0, modulesPassedCount: 5, modulesTotalCount: 5, scannedAt, commitSha: SHA });
+    return status.processPublishStatusDurable({ rawBody: body, signatureHeader: status.signBody(body, TOKEN), env: { GATETEST_INTERNAL_TOKEN: TOKEN }, store, sql: {} });
+  };
+  assert.strictEqual((await send(iso(now - 120000))).status, 409);
+  assert.strictEqual((await send(iso(now - 30000))).status, 200, 'control');
+  status._resetForTests();
+});
+
+test('self-scan-if-stale decides: current / busy / wrong checkout / unreadable skip; stale runs', async () => {
+  const st = (o) => async () => ({ ok: true, json: async () => o });
+  const base = { base: 'http://x', loadavg: () => [0.2], headCommit: () => SHA };
+  const d = (o, over = {}) => decide({ ...base, fetchImpl: st(o), ...over });
+  assert.strictEqual((await d({ commit: SHA, selfScan: { status: 'current' } })).action, 'skip');
+  assert.strictEqual((await d({ commit: SHA, selfScan: { status: 'stale' } })).action, 'run');
+  assert.strictEqual((await d({ commit: SHA, selfScan: { status: 'not_checked' } })).action, 'run');
+  assert.match((await d({ commit: SHA, selfScan: { status: 'stale' } }, { loadavg: () => [2.0] })).reason, /busy/);
+  assert.match((await d({ commit: SHA, selfScan: {} }, { headCommit: () => 'b'.repeat(40) })).reason, /not the served commit/);
+  assert.match((await d({ commit: 'unknown' })).reason, /NOT CHECKED/);
+  const down = await decide({ ...base, fetchImpl: async () => { throw new Error('ECONNREFUSED'); } });
+  assert.strictEqual(down.action, 'skip');
+  assert.match(down.reason, /NOT CHECKED/);
+});
+
+test('self-scan-if-stale main: a run with no report fails; a skip exits 0 without scanning', async () => {
+  const fetchImpl = async () => ({ ok: true, json: async () => ({ commit: SHA, selfScan: { status: 'stale' } }) });
+  let scanned = 0;
+  const code = await runIfStale({ fetchImpl, loadavg: () => [0], headCommit: () => SHA, runScan: () => { scanned++; return 'exit 0'; }, publish: async () => 0 });
+  assert.strictEqual(scanned, 1);
+  assert.strictEqual(code, 1, 'no report in the scan dir -> failed, not silently green');
+  let ran = 0;
+  const skip = await runIfStale({ fetchImpl: async () => ({ ok: true, json: async () => ({ commit: SHA, selfScan: { status: 'current' } }) }), loadavg: () => [0], headCommit: () => SHA, runScan: () => { ran++; return 'x'; } });
+  assert.strictEqual(skip, 0);
+  assert.strictEqual(ran, 0);
+});
+
+test('the unit files: loads the vault, carries the limits, hardened, timer self-heals, and the deploy script is untouched by it', () => {
+  const svc = fs.readFileSync(path.join(ROOT, 'scripts/deploy/systemd/gatetest-self-scan.service'), 'utf8');
+  for (const l of ['EnvironmentFile=-/var/lib/gatetest/unit-env/platform.env', 'MemoryMax=1G', 'CPUWeight=20', 'IOWeight=20', 'Nice=15', 'TimeoutStartSec=420', 'Type=oneshot']) {
+    assert.ok(svc.includes(l), `service lacks ${l}`);
+  }
+  assert.match(svc, /^InaccessiblePaths=-\/var\/lib\/gatetest\/unit-env$/m, 'PID 1 loads the file; the process itself cannot open the vault directory');
+  const timer = fs.readFileSync(path.join(ROOT, 'scripts/deploy/systemd/gatetest-self-scan.timer'), 'utf8');
+  assert.match(timer, /^OnUnitActiveSec=15min$/m);
+  const hard = fs.readFileSync(path.join(ROOT, 'infra/systemd/gatetest-self-scan.service.d-20-harden.conf'), 'utf8');
+  assert.match(hard, /^User=gatetest$/m);
+  assert.match(hard, /^IPAddressAllow=127\.0\.0\.0\/8$/m);
+  const boot = fs.readFileSync(path.join(ROOT, 'scripts/new-box/bootstrap.sh'), 'utf8');
+  assert.match(boot, /for u in tick watches estate-sweep self-scan; do/);
+  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'scripts/deploy/deploy-on-box.sh'), 'utf8'), /self-scan/);
   const { STEPS } = require('../scripts/deploy/deploy-log-tail');
-  assert.strictEqual(STEPS[STEPS.length - 1], 'self-scan');
-  assert.strictEqual(STEPS[STEPS.length - 2], 'health');
+  assert.ok(!STEPS.includes('self-scan'));
 });

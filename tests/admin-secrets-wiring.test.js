@@ -236,6 +236,11 @@ describe('systemd: credentials only via EnvironmentFile, and the store file is t
       for (const l of refs) {
         const allowed = (u === 'gatetest-web@.service' && /^EnvironmentFile=-/.test(l))
           || (u === 'gatetest-secrets-apply.path' && /^PathChanged=/.test(l))
+          // The self-scan unit loads the vault render as an EnvironmentFile (systemd's PID 1 reads
+          // it, the unit's own process cannot open the directory: it is also InaccessiblePaths
+          // below) because it must sign a publish with GATETEST_INTERNAL_TOKEN, which lives in
+          // the vault (ADR-007) and which the deploy unit, hiding the vault, cannot read.
+          || (u === 'gatetest-self-scan.service' && /^EnvironmentFile=-/.test(l))
           || /^InaccessiblePaths=-\/var\/lib\/gatetest\/unit-env$/.test(l);
         assert.ok(allowed, `${u}: ${l}`);
       }

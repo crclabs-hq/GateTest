@@ -841,41 +841,4 @@ while :; do
   sleep "$HEALTH_INTERVAL_S"
 done
 echo "[deploy] health: $HEALTH_URL reports $AFTER"
-
-# The self-scan publish (Craig: built means on). The commit the box now serves scans
-# itself (quick suite, the merge gate's own self-scan lane) and the result is POSTed,
-# HMAC-signed, to /api/internal/self-scan-status, which feeds the site's "we scan
-# ourselves" figure. It runs HERE, not in CI: the box has the tree and the token
-# (ADR-007: no CI secret, no shared-runner minutes). NEVER FATAL: every outcome below
-# ends in exit 0, so a missing token, a crashed scan or a refused POST cannot fail a
-# deploy that already passed its health check; each prints one line to this log.
-# Measured 2026-11-22 on a 2024 Mac: 52 s wall, 585 MB peak; here it runs under nice,
-# a 1 GB / low-weight transient scope when systemd-run is usable, and a 300 s timeout.
-step self-scan
-self_scan_publish() {
-  local token dir rc
-  token="$(env_value website/.env.local GATETEST_INTERNAL_TOKEN)"
-  [ -n "$token" ] || token="$(env_value "${GATETEST_UNIT_ENV_FILE:-/var/lib/gatetest/unit-env/platform.env}" GATETEST_INTERNAL_TOKEN)"
-  [ -n "$token" ] || token="${GATETEST_INTERNAL_TOKEN:-}"
-  if [ -z "$token" ]; then
-    echo "[deploy] self-scan: NOT CHECKED - GATETEST_INTERNAL_TOKEN is in neither website/.env.local, the platform.env vault file nor the environment; nothing was published"
-    return 0
-  fi
-  dir="$(mktemp -d)" || { echo "[deploy] self-scan: NOT CHECKED - no temp directory; nothing was published"; return 0; }
-  local runner=(nice -n 15 timeout 300)
-  if command -v systemd-run >/dev/null 2>&1 && systemd-run --scope --quiet true >/dev/null 2>&1; then
-    runner=(systemd-run --scope --quiet -p MemoryMax=1G -p CPUWeight=20 nice -n 15 timeout 300)
-  fi
-  rc=0
-  GATETEST_NO_TELEMETRY=1 GATETEST_REPORT_DIR="$dir" "${runner[@]}" node bin/gatetest.js --suite quick --parallel >"$dir/scan.log" 2>&1 || rc=$?
-  # A blocked gate exits non-zero and is still published (BLOCKED is the honest answer);
-  # a crash or a timeout leaves no report and the publisher says NOT CHECKED.
-  echo "[deploy] self-scan: scan exited $rc"
-  SELF_SCAN_COMMIT_SHA="$AFTER" GATETEST_INTERNAL_TOKEN="$token" \
-    SELF_SCAN_STATUS_URL="${SELF_SCAN_STATUS_URL:-https://${PUBLIC_HOST}}" \
-    node scripts/publish-self-scan.js --report-dir "$dir" 2>&1 || echo "[deploy] self-scan: publish FAILED (not fatal; the next deploy tries again)"
-  rm -rf "$dir"
-  return 0
-}
-self_scan_publish || echo "[deploy] self-scan: NOT CHECKED - the step itself failed (not fatal)"
 echo "[deploy] done — verify /api/status shows ready:true"

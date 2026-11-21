@@ -67,7 +67,6 @@ const STEPS = Object.freeze([
   'drain',
   'restart',
   'health',
-  'self-scan',
 ]);
 
 /** Lines of the failing step kept, longest kept line, and the whole tail's cap. */

@@ -115,6 +115,7 @@ describe('the route', () => {
       '@/app/lib/migrate/adapter': { fromSql: () => ({}) },
       // ADR-015 section 8.4: the console migrations beside `schema` (read-only, never throws).
       '@/app/lib/control/migrate': { readConsoleSchemaStatus: async () => ({ status: 'current', applied: 1, latest: '0001_control_audit.sql' }) },
+      '@/app/lib/control/stores/self-scan': { latest: async () => ({ persistence: { state: 'ok' }, run: null }) },
       '@/app/lib/platform-health': require('../website/app/lib/platform-health.js'),
       '@/app/lib/health-deep': {
         getRequiredCheckResults: async () => { if (throws) throw new Error('cache layer down'); return required; },

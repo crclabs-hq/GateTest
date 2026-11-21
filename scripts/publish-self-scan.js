@@ -3,10 +3,11 @@
  * publish-self-scan.js — best-effort publish of the latest self-scan
  * report to gatetest.io for the live trust badge.
  *
- * Runs ON THE PRODUCTION BOX as the `self-scan` step of
- * `scripts/deploy/deploy-on-box.sh`, after the health check: the commit the
- * box is serving scans itself and publishes the result (token never leaves the
- * box). The stalled `.github/workflows/ci.yml` still calls it with the
+ * Runs ON THE PRODUCTION BOX from `scripts/self-scan-if-stale.js`, which
+ * `gatetest-self-scan.service` (a timer-driven oneshot with the vault's
+ * platform.env) runs when the served commit has no published scan: the commit
+ * production is serving scans itself and publishes the result to loopback
+ * (the token never leaves the box). The stalled `.github/workflows/ci.yml` still calls it with the
  * GitHub-shaped environment.
  *
  * Reads `gatetest-report-latest.json` from `--report-dir <dir>` or
@@ -15,12 +16,15 @@
  * `${SELF_SCAN_STATUS_URL || siteUrl()}/api/internal/self-scan-status`.
  * Commit: `SELF_SCAN_COMMIT_SHA`, else `GITHUB_SHA`, else `git rev-parse HEAD`.
  *
+ * The target must be https on the site's own host or http on loopback
+ * (`checkTarget`); anything else is REFUSED (exit 1) before a byte is sent.
  * Three outcomes, each printed once on stderr, the token never:
  *   PUBLISHED    exit 0, the endpoint answered 2xx
  *   NOT CHECKED  exit 0, nothing was sent (no token, no report, no commit)
- *   FAILED       exit 1, a request was made and refused or never arrived
- * The caller decides what exit 1 costs: the deploy step treats it as
- * non-fatal and prints it; the legacy CI call ignored it.
+ *   FAILED       exit 1, a request was made and refused or never arrived,
+ *                or the target was REFUSED
+ * The caller decides what exit 1 costs: the systemd unit shows it as a failed
+ * run in the journal; the legacy CI call ignores it (`|| true`).
  */
 
 'use strict';
@@ -29,7 +33,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
-const { siteUrl } = require('../src/core/site-url');
+const { siteUrl, siteHost } = require('../src/core/site-url');
 
 function envOr(name, fallback) {
   const v = process.env[name];
@@ -100,8 +104,26 @@ async function postPayload(url, body, signature) {
       'x-internal-signature': signature,
     },
     body,
+    // A hung endpoint must not hold the caller (the box unit has a start timeout).
+    signal: AbortSignal.timeout(15000),
   });
   return { status: res.status, text: await res.text().catch(() => '') };
+}
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+/**
+ * Where a signed publish may go: https on the site's own host (siteHost(), the one
+ * definition), or plain http on loopback for the box-local case, which is what the
+ * deploy unit uses (the web unit binds 127.0.0.1:3000, so the signature never goes
+ * out through the front door). Anything else is refused before a byte is sent.
+ */
+function checkTarget(baseUrl) {
+  let u;
+  try { u = new URL(baseUrl); } catch { return { ok: false, error: 'target is not a URL' }; }
+  if (u.protocol === 'https:' && u.host === siteHost()) return { ok: true };
+  if (u.protocol === 'http:' && LOOPBACK_HOSTS.has(u.hostname)) return { ok: true };
+  return { ok: false, error: `target ${u.protocol}//${u.host} is neither https on ${siteHost()} nor http on loopback` };
 }
 
 const NOT_CHECKED = '[publish-self-scan] NOT CHECKED - ';
@@ -111,6 +133,11 @@ async function main(argv) {
   const baseUrl = envOr('SELF_SCAN_STATUS_URL', siteUrl()).replace(/\/+$/, '');
   const endpoint = `${baseUrl}/api/internal/self-scan-status`;
   const secret = envOr('GATETEST_INTERNAL_TOKEN', '');
+  const target = checkTarget(baseUrl);
+  if (!target.ok) {
+    process.stderr.write(`[publish-self-scan] REFUSED - ${target.error}; nothing was sent\n`);
+    return 1;
+  }
 
   if (!secret) {
     process.stderr.write(`${NOT_CHECKED}GATETEST_INTERNAL_TOKEN is not set; nothing was published\n`);
@@ -154,4 +181,4 @@ if (require.main === module) {
   );
 }
 
-module.exports = { main, deriveBadgePayload, resolveCommitSha };
+module.exports = { main, deriveBadgePayload, resolveCommitSha, checkTarget };

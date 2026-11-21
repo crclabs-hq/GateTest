@@ -30,8 +30,8 @@ name: CI — merge gate
 #     have no equivalent here.
 # Left out, as on GitHub: the non-blocking Heavy Tests job, the TODO count
 # and the self-scan badge publish (all advisory). The badge publish now runs on
-# the production box as the `self-scan` step of scripts/deploy/deploy-on-box.sh,
-# after the health check (docs/ops/off-github.md), so it needs no CI secret.
+# the production box as gatetest-self-scan.service (docs/ops/off-github.md), so it
+# needs no CI secret.
 #
 # How the runner works (Gluecron src/lib/workflow-runner.ts and
 # docs/ops/RUNNER-POOL.md): each `run` is `bash -c` on a shared runner
