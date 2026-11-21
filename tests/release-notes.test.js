@@ -138,7 +138,13 @@ describe('the page', () => {
   it('renders derived notes with status, hardening and the not-itemised sentence; no raw titles', () => {
     assert.match(src, /buildReleaseNotes\(changelog, released, decisions\)/);
     assert.ok(!/none describes a change that did not ship/.test(src));
-    assert.match(src, /whitespace-nowrap/);
+    // The heading row wraps BETWEEN its unbreakable items (title, date, badge): a nowrap row overflowed 320px by 51px.
+    const heading = /<h2 id=\{id\} className="([^"]+)">([\s\S]*?)<\/h2>/.exec(src);
+    assert.ok(heading, 'ReleaseHeading h2');
+    assert.match(heading[1], /\bflex\b/);
+    assert.match(heading[1], /\bflex-wrap\b/);
+    assert.ok(!/whitespace-nowrap/.test(heading[1]), 'the row itself must not be nowrap');
+    assert.strictEqual((heading[2].match(/whitespace-nowrap/g) || []).length, 3, 'title, date and badge are each unbreakable');
     assert.match(src, /published version last checked/);
     assert.match(src, /<details/);
     assert.match(src, /Security hardening \(/);

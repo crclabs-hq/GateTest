@@ -111,10 +111,11 @@ const STATUS_NOTE: Record<Release["status"], string> = {
 function ReleaseHeading({ r, id }: { r: Release; id?: string }) {
   const note = STATUS_NOTE[r.status];
   return (
-    <h2 id={id} className="font-display text-2xl font-semibold text-foreground">
+    <h2 id={id} className="font-display text-2xl font-semibold text-foreground flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      {/* Each item is unbreakable; the ROW wraps between them, so nothing overflows at 320. */}
       <span className="whitespace-nowrap">{releaseTitle(r)}</span>
-      <span className="ml-3 text-sm font-normal text-muted tabular-nums whitespace-nowrap">{longDate(r.date)}</span>
-      {note && <span className="ml-3 text-sm font-normal text-warning">{note}</span>}
+      <span className="text-sm font-normal text-muted tabular-nums whitespace-nowrap">{longDate(r.date)}</span>
+      {note && <span className="text-sm font-normal text-warning whitespace-nowrap">{note}</span>}
     </h2>
   );
 }
