@@ -16,6 +16,10 @@ const SECRET = 'harness-secret';
 const SHA = 'a'.repeat(40);
 const calls = [];
 let scenario = null;
+const realExec = childProcess.execFileSync;
+/** Every child process the handler started: {file, args, env}. */
+const execCalls = [];
+const TOKEN = 'ghs_HARNESSTOKEN0123456789';
 
 /** A JSON report as bin/gatetest.js writes it (json-reporter.js), overridable per row. */
 function report(o = {}) {
@@ -37,9 +41,19 @@ function report(o = {}) {
   };
 }
 
-function fakeExec(file, args) {
+function fakeExec(file, args, opts) {
   if (!scenario) throw new Error('no scenario');
+  execCalls.push({ file, args: args.slice(), env: opts && opts.env ? { ...opts.env } : null });
+  // `real: true` runs the REAL git clone and the REAL engine child (the repository comes from a local bare repo).
+  if (scenario.real) return realExec(file, args, opts);
   if (file === 'git') {
+    if (scenario.cloneLeaks) {
+      // What the real execFileSync error carries: the whole argv in message, cmd, spawnargs and the streams.
+      const url = `https://x-access-token:${TOKEN}@github.com/o/r.git`;
+      const e = new Error(`Command failed: git clone ${url}\nfatal: unable to access '${url}'`);
+      Object.assign(e, { cmd: `git clone ${url}`, spawnargs: ['clone', url], stderr: Buffer.from(url), stdout: Buffer.from('') });
+      throw e;
+    }
     if (scenario.cloneThrows) throw new Error('clone failed');
     return '';
   }
@@ -58,7 +72,7 @@ function fakeRequest(options, cb) {
       const parsed = body ? JSON.parse(body) : null;
       calls.push({ method: options.method, path: options.path, body: parsed });
       let status = 200; let data = {};
-      if (/access_tokens$/.test(options.path)) { status = 201; data = { token: 'tok' }; }
+      if (/access_tokens$/.test(options.path)) { status = 201; data = { token: TOKEN }; }
       else if (/\/comments/.test(options.path)) data = options.method === 'GET' ? [] : { id: 1 };
       const res = { statusCode: status, on(ev, fn) { if (ev === 'data') fn(Buffer.from(JSON.stringify(data))); if (ev === 'end') setImmediate(fn); return res; } };
       setImmediate(() => cb(res));
@@ -98,7 +112,7 @@ const statuses = () => calls.filter((c) => /\/statuses\//.test(c.path)).map((c) 
 /** Deliver one event under `sc` and answer the statuses posted (interim + final). */
 async function run(sc, event = 'push', waitMs = 4000) {
   const { port } = load();
-  scenario = sc; calls.length = 0;
+  scenario = sc; calls.length = 0; execCalls.length = 0;
   const payload = event === 'push'
     ? { installation: { id: 1 }, repository: { name: 'r', owner: { login: 'o' } }, after: SHA, ref: 'refs/heads/main' }
     : { action: 'opened', installation: { id: 1 }, repository: { name: 'r', owner: { login: 'o' } }, pull_request: { number: 7, head: { sha: SHA, ref: 'feat' } } };
@@ -110,4 +124,7 @@ async function run(sc, event = 'push', waitMs = 4000) {
 
 const finalStatus = (r) => r.statuses.filter((s) => s.state !== 'pending').pop() || null;
 
-module.exports = { report, run, finalStatus, load };
+/** Let code under test call the real git / engine (a test of a helper that is not behind the webhook). */
+function useRealChildren() { load(); scenario = { real: true }; }
+
+module.exports = { useRealChildren, report, run, finalStatus, load, execCalls, TOKEN, calls };

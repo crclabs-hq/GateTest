@@ -251,6 +251,8 @@ GateTest/
 | `GATETEST_APP_ID` | GitHub App ID for the dual-host GitHub Marketplace distribution flow — backs the JWT (RS256) auth described above. |
 | `GATETEST_PRIVATE_KEY` | GitHub App private key (`.pem`) — pairs with `GATETEST_APP_ID` for JWT signing. |
 | `GATETEST_WEBHOOK_SECRET` | GitHub App webhook payload signature verification. |
+| `GATETEST_APP_TRUST` / `GATETEST_APP_TRUSTED_REPOS` | Standalone App server (`npm run app`), operator-only: every scan runs `GATETEST_TRUST=untrusted` unless `GATETEST_APP_TRUST=trusted` (all repos) or the repo is listed (`owner/name,...`) in `GATETEST_APP_TRUSTED_REPOS`. Never derived from the scanned tree or the webhook. |
+| `GATETEST_APP_GIT_BASE` | Standalone App server clone host (default `https://github.com`); a test seam for local bare repos. |
 | `GATETEST_REPORT_SIGNING_KEY` | Optional (≥16 chars). When set, every JSON report's `provenance` block (engine, runtime, modules ran/skipped/deferred, suppression state, SHA-256 of the canonical findings) is HMAC-SHA256 signed; `gatetest verify-report <file>` checks the signature and that the findings still match the digest. Unset → the report says `signature.unsigned` explicitly. Engine-side, not website-only: set it wherever reports are produced for an auditor. |
 | `GATETEST_GITHUB_TOKEN` | Fallback GitHub token used where the App installation token isn't available. |
 | `GIT_HOST` | `HostBridge` selector — `github` or `gluecron`, see the STRATEGIC DIRECTION section of CLAUDE.md. |
