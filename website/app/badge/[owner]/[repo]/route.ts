@@ -47,6 +47,8 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { isPublicRepo } = require("@/app/lib/scan-history-store.js") as { isPublicRepo: (sql: unknown, owner: string, repo: string) => Promise<boolean> };
 import { scoreToGrade, renderBadge, relativeTimeShort } from "@/app/lib/badge-svg";
 import { siteUrl } from "@/app/lib/site-url";
 import { flakeSegment } from "@/app/lib/flake-badge";
@@ -108,6 +110,12 @@ export async function GET(
 
   try {
     const sql = getDb();
+    // Public repositories only (Craig 2026-11-21). `scans` records no visibility, so the repository's latest
+    // scan_history row (host-stated visibility) decides; private, unknown and unscanned all take the one
+    // "needs account scan" badge below, so the badge cannot tell a reader a private scan exists.
+    if (!(await isPublicRepo(sql, owner, repo))) {
+      return new NextResponse(needsAccountScanBadge(owner, repo), { headers });
+    }
     const rows = await sql`
       SELECT score, results, completed_at
       FROM scans

@@ -2,7 +2,8 @@
  * GateTest Score — public quality score page.
  * /score/:owner/:repo
  *
- * Shows the public GateTest score for any scanned repository.
+ * Shows the GateTest score for a scanned PUBLIC repository. A private repository, or one whose visibility
+ * was never stated, shows exactly what an unscanned one shows.
  * Embeddable badge available at /api/score?owner=X&repo=Y&format=badge
  */
 import Link from "next/link";
@@ -38,8 +39,16 @@ async function fetchScore(owner: string, repo: string, host?: string): Promise<S
   // double-slash fetch.
   const base = SITE_URL;
   try {
-    const res = await fetch(`${base}/api/score?owner=${owner}&repo=${repo}${host ? `&host=${encodeURIComponent(host)}` : ""}`, { cache: "no-store" });
-    return res.json();
+    // Server-side from the box: every page view shares one address, so it says so (the route's rate limit
+    // skips this header only; the public-visibility gate does not).
+    const internal: Record<string, string> = process.env.CRON_SECRET ? { "x-gatetest-internal": process.env.CRON_SECRET } : {};
+    const res = await fetch(`${base}/api/score?owner=${owner}&repo=${repo}${host ? `&host=${encodeURIComponent(host)}` : ""}`, { cache: "no-store", headers: internal });
+    const body = (await res.json()) as ScoreData & { error?: string };
+    // A refusal (rate limit, bad host) has no score field: read as "could not load", never as a score.
+    if (!res.ok || body.score === undefined) {
+      return { owner, repo, score: null, grade: null, label: null, color: null, message: "Could not load score" };
+    }
+    return body;
   } catch {
     return { owner, repo, score: null, grade: null, label: null, color: null, message: "Could not load score" };
   }
@@ -93,7 +102,7 @@ export default async function ScorePage({
   return (
     <main>
       <PageHero
-        eyebrow="Public quality score"
+        eyebrow="Public repository score"
         align="center"
         title={
           <>
@@ -185,7 +194,7 @@ export default async function ScorePage({
             <div className="font-display text-6xl font-semibold text-muted/30 mb-4" aria-hidden="true">?</div>
             <h2 className="font-display text-2xl font-bold text-foreground mb-2">No scans found</h2>
             <p className="text-foreground-secondary mb-8">
-              {owner}/{repo} hasn&apos;t been scanned yet. Run a GateTest scan to get a public score.
+              There is no public score for {owner}/{repo}. Scores are shown only for public repositories that GateTest has scanned; a private repository&apos;s results are never shown here.
             </p>
             <a
               href={`${SITE_URL}#pricing`}

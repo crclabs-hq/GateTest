@@ -2,7 +2,8 @@
  * GateTest Score API
  *
  * GET /api/score?owner=acme&repo=payments-api
- * Returns the public GateTest score for a repo based on scan history.
+ * Returns the public GateTest score for a PUBLIC repo based on scan history. A private repo, a repo whose
+ * visibility was never stated, and a repo never scanned all answer identically ("No scans found").
  *
  * Score: 0-100 derived from the latest row in `scan_history`:
  *   - Issues found by the scan (−5 each, up to −50)
@@ -19,10 +20,29 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import { createHash, timingSafeEqual } from "crypto";
 import { createSql } from "@/app/lib/db-driver.js";
 import { badgeUrl } from "@/app/lib/site-url";
 import { withRef } from "@/app/lib/attribution";
+import { dbLimiter } from "@/app/lib/db-rate-limit";
 import { getLatestScanForRepo, countModuleStatuses, canonicalScanHost, SCAN_HOSTS } from "@/app/lib/scan-history-store";
+
+// Public and unauthenticated: a per-IP limit stops a loop over repo names (existence is not told either way, see GET).
+// Spelled the same in app/score/[owner]/[repo]/page.tsx (tests/private-repos-private.test.js pins both).
+const INTERNAL_HEADER = "x-gatetest-internal";
+const _scoreLimiter = dbLimiter({ namespace: "score-public", preset: "publicApi", failMode: "open" });
+
+// The /score page reads this route server-side from the box itself, where every page view would share one
+// address and so one bucket. It says so with the cron secret; that skips the LIMIT only, never the visibility
+// gate. Unset secret or any other value: no bypass.
+function isInternalCaller(req: NextRequest): boolean {
+  const expected = process.env.CRON_SECRET || "";
+  const sent = req.headers.get(INTERNAL_HEADER) || "";
+  if (!expected || !sent) return false;
+  const a = createHash("sha256").update(sent).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
+}
 
 function computeScore(scan: {
   issues: number;
@@ -157,6 +177,10 @@ async function getLatestScan(owner: string, repo: string, host: string) {
 }
 
 export async function GET(req: NextRequest) {
+  const rl = isInternalCaller(req) ? { allowed: true } as { allowed: boolean; body?: Record<string, unknown>; status?: number; headers?: Record<string, string> } : await _scoreLimiter.guard(req);
+  if (!rl.allowed) {
+    return NextResponse.json(rl.body ?? { error: "Too many requests" }, { status: rl.status ?? 429, headers: rl.headers });
+  }
   const { searchParams } = new URL(req.url);
   const owner = (searchParams.get("owner") || "").replace(/[^a-zA-Z0-9_.-]/g, "");
   const repo = (searchParams.get("repo") || "").replace(/[^a-zA-Z0-9_.-]/g, "");
@@ -172,6 +196,9 @@ export async function GET(req: NextRequest) {
   }
 
   const scan = await getLatestScan(owner, repo, host);
+  // ^ Public scans only (Craig 2026-11-21: nothing about a private repository is served publicly). A private or
+  // unknown-visibility repository takes this same branch as one never scanned: identical status, body and badge,
+  // so neither the score nor the fact of a scan can be read off the response.
 
   if (!scan) {
     if (format === "badge") {

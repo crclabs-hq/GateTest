@@ -8,7 +8,7 @@ const { hostDomainOf, repoUrlFor, SCAN_HOSTS, normaliseModuleStatus, countModule
 const ledger = require('./helpers/schema-ledger');
 
 // The table is created by the migration runner (ADR-003): the store only asks the ledger.
-beforeEach(() => ledger.at(1));
+beforeEach(() => ledger.at(14));
 afterEach(() => ledger.reset());
 
 // Fake sql that holds rows keyed by repo_hash and matches the repo_hash value.
@@ -38,8 +38,8 @@ describe('GT-F.110 status normaliser', () => {
 
 describe('GT-F.110 host-explicit score lookup', () => {
   const when = '2026-10-29T00:00:00Z';
-  const gl = { repo_hash: hashRepoUrl('https://gluecron.com/acme/api'), tier: 'quick', scannedAt: when };
-  const gh = { repo_hash: hashRepoUrl('https://github.com/acme/api'), tier: 'full', scannedAt: '2026-10-01T00:00:00Z' };
+  const gl = { repo_hash: hashRepoUrl('https://gluecron.com/acme/api'), tier: 'quick', scannedAt: when, visibility: 'public' };
+  const gh = { repo_hash: hashRepoUrl('https://github.com/acme/api'), tier: 'full', scannedAt: '2026-10-01T00:00:00Z', visibility: 'public' };
   it('no host means github only: a newer same-name gluecron row is NOT returned (spoof control)', async () => {
     assert.strictEqual((await getLatestScanForRepo(fakeSql([gl, gh]), 'acme', 'api')).host, 'github.com');
     assert.strictEqual(await getLatestScanForRepo(fakeSql([gl]), 'acme', 'api'), null);
@@ -72,7 +72,7 @@ describe('GT-F.110 writer/reader round trip per host', () => {
   for (const jobHost of ['github', 'gluecron']) {
     it(`the writer's URL for a ${jobHost} job is found by the reader for that host only`, async () => {
       const domain = hostDomainOf(jobHost);
-      const row = { repo_hash: hashRepoUrl(repoUrlFor(domain, 'acme/api')), tier: 'quick', scannedAt: '2026-10-29T00:00:00Z' };
+      const row = { repo_hash: hashRepoUrl(repoUrlFor(domain, 'acme/api')), tier: 'quick', scannedAt: '2026-10-29T00:00:00Z', visibility: 'public' };
       const hit = await getLatestScanForRepo(fakeSql([row]), 'acme', 'api', domain);
       assert.strictEqual(hit.host, domain);
       const other = SCAN_HOSTS.find((h) => h !== domain);

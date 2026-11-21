@@ -26,6 +26,17 @@ const { assertSchema } = require('./migrate/require-schema');
 
 const REPO_HASH_SALT = 'gatetest:scan_history:v1';
 
+/** Migration 0014 added scan_history.visibility; every read and write of it needs the ledger at this version. */
+const VISIBILITY_SCHEMA_VERSION = 14;
+
+/**
+ * The visibility a row is stored with. ONLY the literal 'public' (the host's own signed statement,
+ * carried on the queue row) is public; 'private', 'not checked', absent or anything else is private.
+ */
+function storedVisibility(v) {
+  return v === 'public' ? 'public' : 'private';
+}
+
 /**
  * Deterministically hash a repo URL for storage. Same URL → same hash on
  * every call so history lookups work without ever putting the URL in a
@@ -59,7 +70,7 @@ async function ensureScanHistoryTable(sql) {
   if (typeof sql !== 'function') {
     throw new Error('ensureScanHistoryTable: sql is required');
   }
-  await assertSchema(1);
+  await assertSchema(VISIBILITY_SCHEMA_VERSION);
 }
 
 /**
@@ -73,6 +84,7 @@ async function ensureScanHistoryTable(sql) {
  * @param {number} opts.totalModules
  * @param {number} [opts.durationMs]
  * @param {Array}  [opts.modules] - array of { name, status, issues } — stored as module_summary
+ * @param {string} [opts.visibility] - 'public' only when the host stated it; anything else is stored private
  * @returns {Promise<{id: number|null}>}
  */
 async function saveScanResult(opts) {
@@ -84,6 +96,7 @@ async function saveScanResult(opts) {
     totalModules,
     durationMs = null,
     modules = [],
+    visibility,
   } = opts;
 
   if (typeof sql !== 'function') throw new Error('saveScanResult: sql is required');
@@ -109,14 +122,15 @@ async function saveScanResult(opts) {
   await ensureScanHistoryTable(sql);
 
   const rows = await sql`
-    INSERT INTO scan_history (repo_hash, tier, total_issues, total_modules, duration_ms, module_summary)
+    INSERT INTO scan_history (repo_hash, tier, total_issues, total_modules, duration_ms, module_summary, visibility)
     VALUES (
       ${repoHash},
       ${tier},
       ${totalIssues},
       ${totalModules},
       ${durationMs},
-      ${JSON.stringify(moduleSummary)}::jsonb
+      ${JSON.stringify(moduleSummary)}::jsonb,
+      ${storedVisibility(visibility)}
     )
     RETURNING id
   `;
@@ -134,7 +148,7 @@ async function saveScanResult(opts) {
  * swallowed. A scan with no module list is not recorded (a row with no
  * summary could not be told from a full scan by the digest).
  */
-async function recordCompletedScan({ sql, repoUrl, tier, scanResult, log = console }) {
+async function recordCompletedScan({ sql, repoUrl, tier, scanResult, visibility, log = console }) {
   try {
     if (!scanResult || !Array.isArray(scanResult.modules) || scanResult.modules.length === 0) {
       log.warn('[scan-history] not recorded: scan result carries no module list');
@@ -148,6 +162,7 @@ async function recordCompletedScan({ sql, repoUrl, tier, scanResult, log = conso
       totalModules: Number(scanResult.totalModules) || scanResult.modules.length,
       durationMs: Number.isFinite(Number(scanResult.duration)) ? Math.round(Number(scanResult.duration)) : null,
       modules: scanResult.modules,
+      visibility,
     });
     return { recorded: true, id };
   } catch (err) { // error-ok: history is a read model; the scan already finished and is reported regardless
@@ -242,9 +257,13 @@ function repoUrlFor(host, ownerRepo) {
 }
 
 /**
- * Latest scan row for owner/repo on ONE named host (default github.com, the
- * public score page's meaning). Never falls back to another host. The row
- * carries `host`. Returns null for none; throws on a host outside SCAN_HOSTS.
+ * Latest PUBLIC scan row for owner/repo on ONE named host (default github.com). This is the one read behind
+ * every public surface (the score page, its JSON, the badge): it answers only when the repository's most
+ * recent scan was recorded `public` from the host's own signed data. A private or unknown-visibility
+ * latest scan is null, the same answer as a repository never scanned, so existence does not leak. The
+ * newest row decides (not the newest public one): a repository that went private stops being served.
+ * The filter is in the SQL and again on the row. Never falls back to another host. The row carries
+ * `host`. Throws on a host outside SCAN_HOSTS.
  *
  * @param {Function} sql
  * @param {string} owner
@@ -259,19 +278,39 @@ async function getLatestScanForRepo(sql, owner, repo, hostIn = 'github.com') {
   await ensureScanHistoryTable(sql);
   const repoHash = hashRepoUrl(repoUrlFor(host, `${owner}/${repo}`));
   const rows = await sql`
-    SELECT repo_hash, tier, total_issues, total_modules, module_summary,
-           scanned_at AS "scannedAt"
-    FROM scan_history
-    WHERE repo_hash = ${repoHash}
-    ORDER BY scanned_at DESC
-    LIMIT 1
+    SELECT repo_hash, tier, total_issues, total_modules, module_summary, visibility, "scannedAt"
+    FROM (
+      SELECT repo_hash, tier, total_issues, total_modules, module_summary, visibility,
+             scanned_at AS "scannedAt"
+      FROM scan_history
+      WHERE repo_hash = ${repoHash}
+      ORDER BY scanned_at DESC
+      LIMIT 1
+    ) latest
+    WHERE visibility = 'public'
   `;
   if (!rows || rows.length === 0) return null;
+  if (rows[0].visibility !== 'public') return null;
   return { ...rows[0], host };
+}
+
+/**
+ * True only when owner/repo's most recent scan was recorded public (the same read as getLatestScanForRepo).
+ * The gate every public per-repo surface that reads another table (the badges read `scans`, which records no
+ * visibility of its own) must pass first. Unknown, private, unscanned and any read error are all false.
+ */
+async function isPublicRepo(sql, owner, repo, host = 'github.com') {
+  try {
+    return (await getLatestScanForRepo(sql, owner, repo, host)) !== null;
+  } catch { // error-ok: a read that cannot tell is not public (fail closed)
+    return false;
+  }
 }
 
 module.exports = {
   REPO_HASH_SALT,
+  VISIBILITY_SCHEMA_VERSION,
+  storedVisibility,
   hashRepoUrl,
   ensureScanHistoryTable,
   saveScanResult,
@@ -284,4 +323,5 @@ module.exports = {
   canonicalScanHost,
   repoUrlFor,
   getLatestScanForRepo,
+  isPublicRepo,
 };
