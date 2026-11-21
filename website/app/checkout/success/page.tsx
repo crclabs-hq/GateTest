@@ -27,7 +27,7 @@ import Link from "next/link";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { StateGlyph } from "@/app/components/StateGlyph";
 
-type Verdict = { state: string; mode?: string; tier?: string };
+type Verdict = { state: string; mode?: string; tier?: string; retryAfter?: number };
 
 type State =
   | { kind: "verifying" }
@@ -36,7 +36,8 @@ type State =
   | { kind: "not_found" }
   | { kind: "unpaid" }
   | { kind: "expired" }
-  | { kind: "not_checked" };
+  | { kind: "not_checked" }
+  | { kind: "wait"; seconds: number };
 
 const VERIFY_TIMEOUT_MS = 15_000;
 const HANDOFF_TIMEOUT_MS = 15_000;
@@ -47,6 +48,7 @@ function stateFor(v: Verdict): State {
   if (v.state === "unpaid") return { kind: "unpaid" };
   if (v.state === "expired") return { kind: "expired" };
   if (v.state === "not_found") return { kind: "not_found" };
+  if (v.state === "rate_limited") return { kind: "wait", seconds: Math.min(60, Math.max(1, Math.ceil(Number(v.retryAfter) || 5))) };
   return { kind: "not_checked" };
 }
 
@@ -58,7 +60,18 @@ function Frame({ children }: { children: React.ReactNode }) {
   );
 }
 
-function Notice({ title, children, retry, sessionId }: { title: string; children: React.ReactNode; retry?: () => void; sessionId?: string | null }) {
+/** "Check again", disabled until `seconds` have passed. One timeout, no ticking, no polling. */
+function RetryButton({ retry, seconds }: { retry: () => void; seconds?: number }) {
+  const [locked, setLocked] = useState(Boolean(seconds));
+  useEffect(() => {
+    if (!seconds) return;
+    const t = setTimeout(() => setLocked(false), seconds * 1000);
+    return () => clearTimeout(t);
+  }, [seconds]);
+  return <button type="button" onClick={retry} disabled={locked} className="v2-btn v2-btn-primary disabled:opacity-50 disabled:cursor-not-allowed">Check again</button>;
+}
+
+function Notice({ title, children, retry, sessionId, waitSeconds }: { title: string; children: React.ReactNode; retry?: () => void; sessionId?: string | null; waitSeconds?: number }) {
   return (
     <Frame>
       <h1 className="text-base font-semibold text-foreground mb-3 flex justify-center" role="status">
@@ -66,7 +79,7 @@ function Notice({ title, children, retry, sessionId }: { title: string; children
       </h1>
       <div className="text-[var(--v2-muted)] mb-6">{children}</div>
       <div className="flex flex-wrap gap-3 justify-center">
-        {retry && <button type="button" onClick={retry} className="v2-btn v2-btn-primary">Check again</button>}
+        {retry && <RetryButton retry={retry} seconds={waitSeconds} />}
         <a href={`mailto:${SUPPORT_EMAIL}?subject=Checkout%20link${sessionId ? `%20${encodeURIComponent(sessionId)}` : ""}`} className="v2-btn">Email support</a>
         <Link href="/" className="v2-btn">Back to GateTest</Link>
       </div>
@@ -89,7 +102,11 @@ export default function CheckoutSuccess() {
     const ctl = new AbortController();
     const abort = setTimeout(() => ctl.abort(), VERIFY_TIMEOUT_MS);
     fetch(`/checkout/success/verify?session_id=${encodeURIComponent(id)}`, { signal: ctl.signal, cache: "no-store" })
-      .then((res) => (res.ok ? res.json() : { state: "not_checked" }))
+      .then((res): Promise<Verdict> | Verdict => {
+        if (res.status === 400) return { state: "not_found" }; // a malformed id: the link is wrong, not the check
+        if (res.status === 429) return res.json().catch(() => ({ state: "rate_limited" })); // wait, then ask again
+        return res.ok ? res.json() : { state: "not_checked" };
+      })
       .then((v: Verdict) => setState(stateFor(v)))
       .catch(() => setState({ kind: "not_checked" }))
       .finally(() => clearTimeout(abort));
@@ -168,6 +185,12 @@ export default function CheckoutSuccess() {
     return (
       <Notice title="Payment not checked" sessionId={sessionId} retry={retry}>
         <p>We could not reach Stripe to confirm this payment, so we are not telling you either way. Check again in a moment. If it keeps failing, write to us with your receipt and we will confirm it by hand.</p>
+      </Notice>
+    );
+  if (state.kind === "wait")
+    return (
+      <Notice title="Payment not checked yet" sessionId={sessionId} retry={retry} waitSeconds={state.seconds}>
+        <p>We have had a lot of checks from your connection, so we paused this one. Check again in {state.seconds} second{state.seconds === 1 ? "" : "s"}; the button unlocks then. Nothing has been charged or started by waiting.</p>
       </Notice>
     );
   if (state.kind === "handoff")

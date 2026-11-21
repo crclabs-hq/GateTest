@@ -54,8 +54,18 @@ async function resolveFullReportAccess({ isAdmin, sessionId, stripeSecretKey, fe
   }
 }
 
-/** Real Stripe Checkout Session lookup. Injected as a default so tests can substitute a fake. */
-function defaultFetchStripeSession(sessionId, stripeSecretKey) {
+const STRIPE_LOOKUP_TIMEOUT_MS = 5000;
+const STRIPE_MAX_BODY_BYTES = 256 * 1024;
+
+/**
+ * Real Stripe Checkout Session lookup, the ONE definition (the post-checkout
+ * verify route imports it too). Injected as a default so tests can substitute a
+ * fake. Bounded: a socket timeout DESTROYS the request, the body is size-capped,
+ * there is one attempt and no retries. Failure rejects with a generic Error
+ * ('timeout' | 'response too large' | the transport code); Stripe's own error
+ * text is never thrown, only returned as the parsed body the caller reads.
+ */
+function defaultFetchStripeSession(sessionId, stripeSecretKey, timeoutMs = STRIPE_LOOKUP_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     const req = https.request(
       {
@@ -64,10 +74,16 @@ function defaultFetchStripeSession(sessionId, stripeSecretKey) {
         path: `/v1/checkout/sessions/${encodeURIComponent(sessionId)}`,
         method: 'GET',
         headers: { Authorization: `Bearer ${stripeSecretKey}` },
+        timeout: timeoutMs,
       },
       (res) => {
         const chunks = [];
-        res.on('data', (c) => chunks.push(c));
+        let size = 0;
+        res.on('data', (c) => {
+          size += c.length;
+          if (size > STRIPE_MAX_BODY_BYTES) { req.destroy(new Error('response too large')); return; }
+          chunks.push(c);
+        });
         res.on('end', () => {
           try {
             resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8')));
@@ -75,11 +91,13 @@ function defaultFetchStripeSession(sessionId, stripeSecretKey) {
             resolve({});
           }
         });
+        res.on('error', reject);
       }
     );
+    req.on('timeout', () => req.destroy(new Error('timeout')));
     req.on('error', reject);
     req.end();
   });
 }
 
-module.exports = { resolveFullReportAccess, defaultFetchStripeSession };
+module.exports = { resolveFullReportAccess, defaultFetchStripeSession, STRIPE_LOOKUP_TIMEOUT_MS };

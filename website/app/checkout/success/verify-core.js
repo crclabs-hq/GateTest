@@ -15,15 +15,14 @@
  * not be made: no key, timeout, a Stripe error). not_checked is never a pass.
  */
 
-const https = require('node:https');
+const { defaultFetchStripeSession, STRIPE_LOOKUP_TIMEOUT_MS } = require('../../lib/full-report-auth-core');
 
 // Stripe's documented session id: cs_test_ / cs_live_ then alphanumerics. 8-200
 // chars bounds the length; nothing else (slashes, dots, query) can reach the URL.
 const SESSION_ID = /^cs_(test|live)_[A-Za-z0-9]{8,200}$/;
 // The page waits 15 s for this route; the lookup gets 5 s so the page always
 // hears our "could not verify" 503 before its own abort. One attempt, no retries.
-const LOOKUP_TIMEOUT_MS = 5000;
-const MAX_BODY_BYTES = 256 * 1024;
+const LOOKUP_TIMEOUT_MS = STRIPE_LOOKUP_TIMEOUT_MS;
 
 // Per-client limit across ids (stops id enumeration): the page makes one request
 // per load plus one per "Check again" click, so a customer needs a handful a
@@ -34,42 +33,6 @@ const PER_CLIENT_LIMIT = { windowMs: 60_000, maxRequests: 20 };
 const GLOBAL_LIMIT = { windowMs: 60_000, maxRequests: 300 };
 const GLOBAL_KEY = 'checkout-verify-global';
 const NO_STORE = { 'Cache-Control': 'no-store' };
-
-/**
- * One bounded GET of a Checkout Session. A socket timeout destroys the request
- * (a Promise.race alone would leave it open); the body is size-capped; any
- * transport failure rejects and the caller says "not checked".
- */
-function fetchStripeSessionBounded(sessionId, stripeSecretKey, timeoutMs = LOOKUP_TIMEOUT_MS) {
-  return new Promise((resolve, reject) => {
-    const req = https.request(
-      {
-        hostname: 'api.stripe.com',
-        port: 443,
-        path: `/v1/checkout/sessions/${encodeURIComponent(sessionId)}`,
-        method: 'GET',
-        headers: { Authorization: `Bearer ${stripeSecretKey}` },
-        timeout: timeoutMs,
-      },
-      (res) => {
-        const chunks = [];
-        let size = 0;
-        res.on('data', (c) => {
-          size += c.length;
-          if (size > MAX_BODY_BYTES) { req.destroy(new Error('response too large')); return; }
-          chunks.push(c);
-        });
-        res.on('end', () => {
-          try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8'))); } catch { resolve({}); }
-        });
-        res.on('error', reject);
-      }
-    );
-    req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', reject);
-    req.end();
-  });
-}
 const KNOWN_TIERS = new Set(['quick', 'full', 'scan_fix', 'nuclear', 'continuous', 'mcp', 'no_slop_gate']);
 
 function withTimeout(promise, ms) {
@@ -82,12 +45,12 @@ function withTimeout(promise, ms) {
  * @param {{sessionId: unknown, stripeSecretKey: string, fetchStripeSession?: Function, timeoutMs?: number}} opts
  * @returns {Promise<{state: string, mode?: string, tier?: string}>}
  */
-async function verifyCheckoutSession({ sessionId, stripeSecretKey, fetchStripeSession = fetchStripeSessionBounded, timeoutMs = LOOKUP_TIMEOUT_MS }) {
+async function verifyCheckoutSession({ sessionId, stripeSecretKey, fetchStripeSession = defaultFetchStripeSession, timeoutMs = LOOKUP_TIMEOUT_MS }) {
   if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) return { state: 'not_found' };
   if (!stripeSecretKey) return { state: 'not_checked' };
   let session;
   try {
-    session = await withTimeout(Promise.resolve(fetchStripeSession(sessionId, stripeSecretKey)), timeoutMs);
+    session = await withTimeout(Promise.resolve(fetchStripeSession(sessionId, stripeSecretKey, timeoutMs)), timeoutMs + 250);
   } catch {
     return { state: 'not_checked' };
   }
@@ -143,6 +106,6 @@ async function handleVerifyRequest({ sessionId, req, clientLimiter, globalLimite
 }
 
 module.exports = {
-  verifyCheckoutSession, handleVerifyRequest, fetchStripeSessionBounded,
+  verifyCheckoutSession, handleVerifyRequest,
   SESSION_ID, LOOKUP_TIMEOUT_MS, PER_CLIENT_LIMIT, GLOBAL_LIMIT,
 };

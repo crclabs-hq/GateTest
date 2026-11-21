@@ -11,7 +11,8 @@ const http = require('node:http');
 
 const { createLimiter } = require('../lib/rate-limit');
 const core = require('../website/app/checkout/success/verify-core.js');
-const { handleVerifyRequest, fetchStripeSessionBounded, PER_CLIENT_LIMIT, GLOBAL_LIMIT } = core;
+const { handleVerifyRequest, PER_CLIENT_LIMIT, GLOBAL_LIMIT } = core;
+const { defaultFetchStripeSession } = require('../website/app/lib/full-report-auth-core.js');
 
 const SID = 'cs_test_a1B2c3D4e5F6g7H8';
 const paid = () => ({ object: 'checkout.session', status: 'complete', payment_status: 'paid', mode: 'payment', metadata: { tier: 'quick' }, customer_email: 'x@y.z', customer: 'cus_1' });
@@ -119,8 +120,8 @@ describe('verify route: bounded Stripe call', () => {
     assert.ok(out.headers['Retry-After']);
   });
 
-  it('the real fetcher destroys a hung socket at the timeout (local hung server, no Stripe)', async () => {
-    // fetchStripeSessionBounded targets api.stripe.com:443; point https at a hung local server instead.
+  it('the shared lookup (one definition) destroys a hung socket at the timeout (local hung server, no Stripe)', async () => {
+    // defaultFetchStripeSession targets api.stripe.com:443; point https at a hung local server instead.
     const https = require('node:https');
     const orig = https.request;
     const server = http.createServer(() => { /* never answers */ });
@@ -128,8 +129,29 @@ describe('verify route: bounded Stripe call', () => {
     https.request = (opts, cb) => http.request({ ...opts, hostname: '127.0.0.1', port: server.address().port }, cb);
     try {
       const t0 = Date.now();
-      await assert.rejects(fetchStripeSessionBounded(SID, 'sk_test_fake', 60), /timeout/);
+      await assert.rejects(defaultFetchStripeSession(SID, 'sk_test_fake', 60), /timeout/);
       assert.ok(Date.now() - t0 < 1500);
+    } finally {
+      https.request = orig;
+      server.closeAllConnections();
+      await new Promise((res) => server.close(res));
+    }
+  });
+
+  it('the verify route imports the shared lookup and keeps no second one', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'website/app/checkout/success/verify-core.js'), 'utf8');
+    assert.match(src, /require\('\.\.\/\.\.\/lib\/full-report-auth-core'\)/);
+    assert.doesNotMatch(src, /https\.request|fetchStripeSessionBounded/);
+  });
+
+  it('the shared lookup rejects an oversized body with a generic error (local server, no Stripe)', async () => {
+    const https = require('node:https');
+    const orig = https.request;
+    const server = http.createServer((q, res) => { res.write('x'.repeat(300 * 1024)); res.end('y'.repeat(10)); });
+    await new Promise((res) => server.listen(0, '127.0.0.1', res));
+    https.request = (opts, cb) => http.request({ ...opts, hostname: '127.0.0.1', port: server.address().port }, cb);
+    try {
+      await assert.rejects(defaultFetchStripeSession(SID, 'sk_test_fake', 2000), /too large|socket hang up|aborted/);
     } finally {
       https.request = orig;
       server.closeAllConnections();
@@ -165,5 +187,16 @@ describe('verify route: response hygiene and page handling', () => {
     assert.match(page, /res\.ok \? res\.json\(\) : \{ state: "not_checked" \}/);
     assert.match(page, /Payment not checked/);
     assert.match(page, /Check again/);
+  });
+});
+
+describe('page: verify status handling', () => {
+  const page = fs.readFileSync(path.join(__dirname, '..', 'website/app/checkout/success/page.tsx'), 'utf8');
+  it('400 reads as not_found, 429 as a timed wait, everything else non-OK as not_checked; no polling timer', () => {
+    assert.match(page, /res\.status === 400\) return \{ state: "not_found" \}/);
+    assert.match(page, /res\.status === 429/);
+    assert.match(page, /res\.ok \? res\.json\(\) : \{ state: "not_checked" \}/);
+    assert.match(page, /state\.kind === "wait"/);
+    assert.doesNotMatch(page, /setInterval/);
   });
 });
