@@ -1144,6 +1144,8 @@ interface LoadRepoFilesOptions {
   deadlineMs?: number;
   /** archive reads also return a content digest for every filtered text file, past `maxFiles` too (the change-set read, scan-executor.ts) */
   withDigests?: boolean;
+  /** Merjax archive only: read just these paths (a targeted re-read of changed files the first read's retention budget dropped); the result's fileContents holds them and nothing else */
+  onlyPaths?: ReadonlySet<string>;
   /** the repository's host, stated by the caller (required; a call inside withoutServerCredential is also stated by that scope): "gluecron" = never any GitHub host, "github" = never the Gluecron host */
   host: "gluecron" | "github";
   /** the branch the queued commit came from (`refs/heads/<name>`): read when the sha itself is refused, only if it still is that head */
@@ -1353,6 +1355,9 @@ export function resultFromSnapshot(
   const ordered = orderForLoad(snap.paths, filter, prioritize);
   const fileContents: Array<{ path: string; content: string }> = [];
   const digests = withDigests ? new Map<string, string>() : undefined;
+  // A streaming reader digests every text file whether or not it kept the text: its digests are complete even
+  // when its retention budget (file count, retained bytes) dropped files, so a budget never hides a change.
+  const streamed = (snap as { digests?: Map<string, string> }).digests;
   let loadable = 0;
   const reasons = (snap as { skipped?: Map<string, string> }).skipped;
   const oversizeDigests = (snap as { oversizeDigests?: Map<string, string> }).oversizeDigests;
@@ -1380,7 +1385,7 @@ export function resultFromSnapshot(
       continue;
     }
     // An empty file is digested (a file emptied by the change is a change) but not loaded, as before.
-    if (digests) digests.set(p, crypto.createHash("sha256").update(c).digest("hex"));
+    if (digests && !streamed) digests.set(p, crypto.createHash("sha256").update(c).digest("hex"));
     if (!c) continue;
     loadable++;
     if (fileContents.length < maxFiles) fileContents.push({ path: p, content: c });
@@ -1391,7 +1396,8 @@ export function resultFromSnapshot(
     : snap.warning;
   const base: RepoFilesResult = { paths: snap.paths, fileContents, source, truncated, warning, unreadFiles };
   if (!digests) return base;
-  return { ...base, digests, digestsComplete: !snap.truncated, contentOf: (p) => snap.contents.get(p), oversizeSizes: sizes };
+  if (streamed) for (const p of ordered) { const d = streamed.get(p); if (d !== undefined) digests.set(p, d); }
+  return { ...base, digests, digestsComplete: streamed ? true : !snap.truncated, contentOf: (p) => snap.contents.get(p), oversizeSizes: sizes };
 }
 
 /**
@@ -1432,6 +1438,7 @@ export async function loadRepoFiles(
     try {
       const snap = await repoSnapshot.fetchGluecronArchiveSnapshot(owner, repo, ref || "HEAD", {
         baseUrl: getBaseUrl(), token, retry: retryDeps(readDeps), maxFiles: Math.max(maxFiles * 3, maxFiles + 2000),
+        ...(opts.onlyPaths ? { onlyPaths: opts.onlyPaths } : {}),
       });
       return resultFromSnapshot(snap, "gluecron-archive", filter, prioritize, maxFiles, withDigests);
     } catch (err) {

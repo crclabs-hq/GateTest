@@ -17,7 +17,7 @@
  * segment or a NUL is neither listed nor kept.
  */
 
-const crypto = require("crypto");
+const crypto = require("node:crypto");
 
 const BLOCK = 512;
 const MAX_META_BYTES = 64 * 1024; // a long-name / PAX record over this is ignored (its path is lost; the entry keeps its header name)
@@ -48,7 +48,15 @@ function isSafeRelativePath(rel) {
 }
 
 class TarStreamParser {
-  constructor({ maxFileBytes, maxFiles, maxRetainedBytes }) {
+  /**
+   * `onlyPaths` (a Set): a targeted re-read. Only those paths are kept, with no retention budget (each is still
+   * bounded by `maxFileBytes`); every other file streams past unread.
+   * Every non-binary file within `maxFileBytes` is DIGESTED whether or not its text is kept (`digests`), so the
+   * retention budget (`maxFiles`, `maxRetainedBytes`) bounds memory and never the answer to "which files differ".
+   */
+  constructor({ maxFileBytes, maxFiles, maxRetainedBytes, onlyPaths = null }) {
+    this.onlyPaths = onlyPaths;
+    this.digests = new Map();
     this.maxFileBytes = maxFileBytes;
     this.maxFiles = maxFiles;
     this.maxRetainedBytes = maxRetainedBytes;
@@ -130,8 +138,9 @@ class TarStreamParser {
       this.skipped.set(rel, "oversize");
       return { ...skip, kind: "hash", name: rel, size, hash: crypto.createHash("sha256"), probe: Buffer.alloc(0) };
     }
-    if (!this.mayKeep(size)) return skip;
-    return { ...skip, kind: "file", name: rel };
+    if (this.onlyPaths) return this.onlyPaths.has(rel) ? { ...skip, kind: "file", name: rel, keep: true } : skip;
+    // Streamed and digested either way; kept only while the budget allows (mayKeep records the truncation).
+    return { ...skip, kind: "file", name: rel, keep: this.mayKeep(size) };
   }
 
   /** Whether another text file of up to `size` bytes may be retained. */
@@ -181,7 +190,10 @@ class TarStreamParser {
     const data = Buffer.concat(cur.chunks);
     if (cur.kind === "file") {
       if (looksBinary(data)) { this.skipped.set(cur.name, "binary"); return; }
-      this.contents.set(cur.name, data.toString("utf8"));
+      const text = data.toString("utf8");
+      this.digests.set(cur.name, crypto.createHash("sha256").update(text).digest("hex"));
+      if (!cur.keep) return;
+      this.contents.set(cur.name, text);
       this.retainedBytes += data.length;
       return;
     }

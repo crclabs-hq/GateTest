@@ -468,14 +468,14 @@ function archiveWarning(p, maxFiles, maxRetainedBytes) {
  * (screenshots, vendored binaries) is read without buffering the archive.
  *
  * @param {string} owner @param {string} repo @param {string} ref commit sha or branch
- * @param {{baseUrl:string, token?:string, fetchImpl?:Function, retry?:object, maxDownloadBytes?:number, maxBytes?:number, maxRetainedBytes?:number, maxFileBytes?:number, maxFiles?:number}} opts
- *   `maxDownloadBytes` (alias `maxBytes`) bounds the compressed transfer and throws; `maxRetainedBytes`
+ * @param {{baseUrl:string, token?:string, fetchImpl?:Function, retry?:object, maxDownloadBytes?:number, maxBytes?:number, maxRetainedBytes?:number, maxFileBytes?:number, maxFiles?:number, onlyPaths?:Set<string>}} opts
+ *   `onlyPaths` re-reads just those paths (no retention budget). `maxDownloadBytes` (alias `maxBytes`) bounds the compressed transfer and throws; `maxRetainedBytes`
  *   bounds kept text and only truncates. `retry` is host-read's readWithRetry deps (deadlineMs absolute, sleep, now, onThrottle, policy).
  * @returns {Promise<{ paths: string[], contents: Map<string,string>, truncated: boolean, warning: string|null, source: 'gluecron-archive' }>}
  * @throws Error with `.httpStatus` when the host refused (404, or 429/503 after the retries).
  */
 async function fetchGluecronArchiveSnapshot(owner, repo, ref, opts = {}) {
-  const { baseUrl, token = "", fetchImpl = globalThis.fetch, retry = {}, maxBytes, maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxFiles = DEFAULT_MAX_FILES, maxRetainedBytes = DEFAULT_MAX_RETAINED_BYTES } = opts;
+  const { baseUrl, token = "", fetchImpl = globalThis.fetch, retry = {}, maxBytes, maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxFiles = DEFAULT_MAX_FILES, maxRetainedBytes = DEFAULT_MAX_RETAINED_BYTES, onlyPaths = null } = opts;
   const maxDownloadBytes = opts.maxDownloadBytes || maxBytes || DEFAULT_MAX_DOWNLOAD_BYTES;
   if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`invalid repository name ${owner}/${repo}`);
   if (!baseUrl) throw new Error("fetchGluecronArchiveSnapshot: a base URL is required");
@@ -492,10 +492,11 @@ async function fetchGluecronArchiveSnapshot(owner, repo, ref, opts = {}) {
       const status = typeof got.status === "number" ? got.status : undefined;
       throw httpError(`${label} ${got.kind === "absent" ? "not found (404) — the host has no such repository or ref, or no archive route" : `unavailable (${got.error || "no answer"}) after ${got.attempts} attempt(s)`}`, status);
     }
-    const parser = new TarStreamParser({ maxFileBytes, maxFiles, maxRetainedBytes });
+    const parser = new TarStreamParser({ maxFileBytes, maxFiles, maxRetainedBytes, onlyPaths });
     await streamArchive(got.response, parser, maxDownloadBytes, label, ac);
     const warning = archiveWarning(parser, maxFiles, maxRetainedBytes);
-    return { paths: parser.paths, contents: parser.contents, truncated: parser.truncated, warning, skipped: parser.skipped, oversizeDigests: parser.oversizeDigests, oversizeSizes: parser.oversizeSizes, source: "gluecron-archive" };
+    // `digests`: sha256 of every text file the archive carried, kept or not (tar-stream-parse.js).
+    return { paths: parser.paths, contents: parser.contents, digests: parser.digests, truncated: parser.truncated, warning, skipped: parser.skipped, oversizeDigests: parser.oversizeDigests, oversizeSizes: parser.oversizeSizes, source: "gluecron-archive" };
   } finally {
     clearTimeout(timer);
   }
