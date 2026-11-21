@@ -159,7 +159,14 @@ function scanUrlUserinfo(ctx, out, expired) {
     const a = run(ctx, at + 3, USER, 1, LONG_RUN);
     if (a < 0 || text[a] !== ':') continue;
     const b = run(ctx, a + 1, PASS, 3, LONG_RUN);
-    if (b < 0 || text[b] !== '@') continue;
+    if (b < 0) continue;
+    if (b - (a + 1) >= LONG_RUN && text[b] !== '@') {
+      // The password run hit its cap: fail closed (a 4 KB "password" after user: is treated as a credential).
+      out.push({ id: 'url-userinfo', match: text.slice(s, b), body: text.slice(a + 1, b), url: true });
+      from = b;
+      continue;
+    }
+    if (text[b] !== '@') continue;
     const c = run(ctx, b + 1, HOST, 1, 200);
     if (c < 0) continue;
     out.push({ id: 'url-userinfo', match: text.slice(s, c), body: text.slice(a + 1, b), url: true });
