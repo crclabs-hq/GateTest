@@ -14,11 +14,15 @@ const https = require('https');
 const { decidePaidSession } = require('./paid-session');
 
 /**
- * Decide whether a scan request may receive the full (unpaywalled) report.
- * NEVER derives true from anything the caller merely asserts — `isAdmin`
- * must come from a verified admin check, and `sessionId` is only trusted
- * once `fetchStripeSession` confirms Stripe itself says payment_status
- * is "paid".
+ * Decide whether a scan request may receive the full (unpaywalled) report, in
+ * THREE states (doctrine 1): granted, denied (a definite answer: no payment, the
+ * wrong binding, no such session, a malformed id) and not_checked (the lookup could
+ * not be made or understood: no key, timeout, 5xx, 429, network error, truncated or
+ * empty reply). not_checked never grants; callers show it as "could not confirm",
+ * never as "you have not paid".
+ * NEVER derives granted from anything the caller merely asserts: `isAdmin` must
+ * come from a verified admin check, and `sessionId` is only trusted once
+ * `fetchStripeSession` confirms Stripe itself says payment_status is "paid".
  *
  * @param {object} opts
  * @param {boolean} opts.isAdmin
@@ -27,31 +31,46 @@ const { decidePaidSession } = require('./paid-session');
  * @param {(sessionId: string, stripeSecretKey: string) => Promise<{payment_status?: string, metadata?: Record<string,string>}>} opts.fetchStripeSession
  * @param {'full_report_web'|'full_report_wp'|undefined} opts.capability  which report the request is for
  * @param {string|undefined} opts.url  the site the request scans
- * @returns {Promise<boolean>}
+ * @returns {Promise<{access: 'granted'|'denied'|'not_checked', reason: string}>}
  */
-async function resolveFullReportAccess({ isAdmin, sessionId, stripeSecretKey, fetchStripeSession, capability, url }) {
-  if (isAdmin) return true;
+async function resolveFullReportAccessState({ isAdmin, sessionId, stripeSecretKey, fetchStripeSession, capability, url }) {
+  if (isAdmin) return { access: 'granted', reason: 'admin' };
+  if (!sessionId || typeof sessionId !== 'string') return { access: 'denied', reason: 'no_session' };
+  // Stripe ids are word characters; anything else can never name a session.
+  if (!/^\w{1,200}$/.test(sessionId)) return { access: 'denied', reason: 'malformed_session' };
+  if (!stripeSecretKey) return { access: 'not_checked', reason: 'not_configured' };
 
-  if (!sessionId || typeof sessionId !== 'string' || !stripeSecretKey) {
-    return false;
-  }
-
+  let session;
   try {
-    const session = await fetchStripeSession(sessionId, stripeSecretKey);
-    if (!session) return false;
-    // Paid is not enough: the session must be for THIS report (the website tier for the
-    // web scanner, the WordPress tier for the wp scanner) and for THIS site (paid-session.js).
-    const meta = session.metadata && typeof session.metadata === 'object' ? session.metadata : {};
-    return decidePaidSession({
-      capability,
-      session: { paid: session.payment_status === 'paid', tier: meta.tier, targetUrl: meta.target_url },
-      target: { url },
-    }).ok;
+    session = await fetchStripeSession(sessionId, stripeSecretKey);
   } catch (err) {
-    // Fail closed — an unverifiable payment claim is treated as no payment.
     console.error('[GateTest] full-report-auth: Stripe session lookup failed:', err);
-    return false;
+    return { access: 'not_checked', reason: 'lookup_failed' };
   }
+  if (!session || typeof session !== 'object') return { access: 'not_checked', reason: 'bad_response' };
+  if (session.error && typeof session.error === 'object') {
+    // Only Stripe saying the session does not exist is a definite "no"; any other error
+    // (rate limit, api error, bad key) is a check that did not happen.
+    return session.error.code === 'resource_missing'
+      ? { access: 'denied', reason: 'not_found' }
+      : { access: 'not_checked', reason: 'stripe_error' };
+  }
+  // A truncated or empty reply parses to {}: no payment_status is an unreadable answer, not "unpaid".
+  if (typeof session.payment_status !== 'string') return { access: 'not_checked', reason: 'bad_response' };
+  // Paid is not enough: the session must be for THIS report (the website tier for the
+  // web scanner, the WordPress tier for the wp scanner) and for THIS site (paid-session.js).
+  const meta = session.metadata && typeof session.metadata === 'object' ? session.metadata : {};
+  const d = decidePaidSession({
+    capability,
+    session: { paid: session.payment_status === 'paid', tier: meta.tier, targetUrl: meta.target_url },
+    target: { url },
+  });
+  return d.ok ? { access: 'granted', reason: 'paid' } : { access: 'denied', reason: d.reason || 'denied' };
+}
+
+/** Boolean form, fail CLOSED: only 'granted' is true; not_checked is false and never unlocks. */
+async function resolveFullReportAccess(opts) {
+  return (await resolveFullReportAccessState(opts)).access === 'granted';
 }
 
 // One OVERALL deadline from request start (a server that trickles bytes never trips
@@ -114,4 +133,4 @@ function defaultFetchStripeSession(sessionId, stripeSecretKey, timeoutMs = STRIP
   });
 }
 
-module.exports = { resolveFullReportAccess, defaultFetchStripeSession, STRIPE_LOOKUP_TIMEOUT_MS };
+module.exports = { resolveFullReportAccess, resolveFullReportAccessState, defaultFetchStripeSession, STRIPE_LOOKUP_TIMEOUT_MS };

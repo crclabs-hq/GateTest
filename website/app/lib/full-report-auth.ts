@@ -21,7 +21,7 @@
  *       server-side and only trust `payment_status === "paid"` from
  *       Stripe's own response, never anything the client asserts.
  * Anything else — no sessionId, an unpaid/expired session, a Stripe API
- * error, STRIPE_SECRET_KEY unset — resolves to `false`. Fail closed, not
+ * error, STRIPE_SECRET_KEY unset — resolves to denied or not_checked, never granted. Fail closed, not
  * open, same posture as admin-auth.ts.
  *
  * The actual yes/no decision lives in full-report-auth-core.js (plain JS,
@@ -32,7 +32,9 @@
 import type { NextRequest } from "next/server";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { resolveFullReportAccess: resolveCore, defaultFetchStripeSession } = require("@/app/lib/full-report-auth-core.js");
+const { resolveFullReportAccessState: resolveCore, defaultFetchStripeSession } = require("@/app/lib/full-report-auth-core.js");
+
+export type FullReportAccess = { access: "granted" | "denied" | "not_checked"; reason: string };
 
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
 
@@ -53,13 +55,15 @@ function reportCapability(req: NextRequest): "full_report_web" | "full_report_wp
 }
 
 /**
- * Resolve whether THIS request is allowed to receive the full report.
- * Never derives `true` from anything the client asserts about itself.
+ * Resolve whether THIS request is allowed to receive the full report, in three
+ * states: granted, denied (a definite no) and not_checked (the payment lookup
+ * could not be made: show "could not confirm", never the unpaid view or an upsell).
+ * Never derives `granted` from anything the client asserts about itself.
  */
-export async function resolveFullReportAccess(
+export async function resolveFullReportAccessState(
   req: NextRequest,
   body: FullReportRequestBody
-): Promise<boolean> {
+): Promise<FullReportAccess> {
   return resolveCore({
     isAdmin: await isAdminRequestSameOriginAsync(req),
     sessionId: body.sessionId,
@@ -68,4 +72,12 @@ export async function resolveFullReportAccess(
     capability: reportCapability(req),
     url: body.url,
   });
+}
+
+/** Boolean form, fails CLOSED: only a verified grant is true; not_checked is false and unlocks nothing. */
+export async function resolveFullReportAccess(
+  req: NextRequest,
+  body: FullReportRequestBody
+): Promise<boolean> {
+  return (await resolveFullReportAccessState(req, body)).access === "granted";
 }
