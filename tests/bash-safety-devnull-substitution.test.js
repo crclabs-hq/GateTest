@@ -42,6 +42,15 @@ const QUIET = [
   `n="$(cat f 2>/dev/null | wc -l || true)"`,
   `deploy.sh "$(echo "$(cat f 2>/dev/null || true)")"`,
   `x="$(systemctl is-active caddy 2>/dev/null || true)"`,
+  `x="$(sed -n 's/^rc=//p' f 2>/dev/null || true)"`,
+  `x="$(sed -n '3p' f 2>/dev/null || true)"`,
+  `x="$(sed -n '1,3p' f 2>/dev/null || true)"`,
+  `x="$(sed -n '/x/p' f 2>/dev/null || true)"`,
+  `x="$(sed -E 's/a+/b/g' f 2>/dev/null || true)"`,
+  `x="$(uniq f 2>/dev/null || true)"`,
+  `x="$(git log -1 --format=%H 2>/dev/null || true)"`,
+  `x="$(git diff --stat 2>/dev/null || true)"`,
+  `x="$(cat f 2>&1 2>/dev/null || true)"`,
 ];
 const FIRES = [
   `cmd 2>/dev/null || true`,
@@ -59,8 +68,31 @@ const FIRES = [
   `x="$($cmd 2>/dev/null || true)"`,
   `x="$(cat f 2>/dev/null || true)"; rm -rf "$d" 2>/dev/null || true`,
   `verdict.sh "$(cat f 2>/dev/null || true)" ; migrate 2>/dev/null || true`,
+  `x=$(cat f & rm x 2>/dev/null || true)`,
+  `x="$(cat f &> out 2>/dev/null || true)"`,
+  `x="$(sed -n '1,3w out' f 2>/dev/null || true)"`,
+  `x="$(sed -n '/x/!w out' f 2>/dev/null || true)"`,
+  `x="$(sed -n '1e rm x' f 2>/dev/null || true)"`,
+  `x="$(sed -n '$!e rm x' f 2>/dev/null || true)"`,
+  `x="$(sed -f script.sed f 2>/dev/null || true)"`,
+  `x="$(sed -s -n 'p' f 2>/dev/null || true)"`,
+  `x="$(sed -n 's/a/b/w out' f 2>/dev/null || true)"`,
+  `x="$(sed -n 's/a/b/e' f 2>/dev/null || true)"`,
+  `x="$(uniq in out 2>/dev/null || true)"`,
+  `x="$(git log --output=file 2>/dev/null || true)"`,
+  `x="$(git log --output file 2>/dev/null || true)"`,
+  `x="$(git diff --output=file 2>/dev/null || true)"`,
+  `x="$(ss -K dst 1.2.3.4 2>/dev/null || true)"`,
+  `x="$(cat <<EOF 2>/dev/null || true)"`,
+  `x="$(sort -o out in 2>/dev/null || true)"`,
+  `x="$(sort in --output=out 2>/dev/null || true)"`,
+  `x="$(rg --pre ./run.sh x 2>/dev/null || true)"`,
+  `x="$(find . -exec rm {} + 2>/dev/null || true)"`,
 ];
 
+// Accepted residual: an empty value flowing into a destructive consumer
+// (`rm -rf "$DIR/$(cat name 2>/dev/null || true)"`) is a different defect that
+// this rule does not judge.
 describe('bash-safety:devnull-swallow — inside a consumed read-only substitution', () => {
   for (const line of QUIET) {
     it(`quiet (sh): ${line}`, async () => { assert.equal(await sh(line), false); });

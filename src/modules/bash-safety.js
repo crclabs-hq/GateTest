@@ -269,11 +269,16 @@ const DEVNULL_SWALLOW_RE_G = new RegExp(DEVNULL_SWALLOW_RE.source, 'g');
  * `2>/dev/null || true` INSIDE a command substitution whose value is consumed
  * (Tallrig 2026-11-21: `verdict.sh "$(sed -n 's/^rc=//p' "$out/run.env"
  * 2>/dev/null || true)"`). There `|| true` cannot change the outer command's
- * control flow: the empty value is the signal the consumer handles, and the
- * same read without `|| true` already passes. Quiet only when BOTH hold:
+ * control flow: the empty value is the signal the consumer handles. (Without
+ * `|| true` a bare `x=$(cmd)` would abort under `set -e`; we accept that the
+ * author chose to tolerate the failure, because the read has no effect.)
+ * ACCEPTED RESIDUAL: an empty value flowing into a destructive consumer
+ * (`rm -rf "$DIR/$(cat name 2>/dev/null || true)"`) is a different defect that
+ * this rule does not judge. Quiet only when BOTH hold:
  *   1. the substitution is an argument, an assignment value or a test operand
  *      -- not a command of its own (`$(cmd || true)` alone runs its output);
- *   2. every command inside it is read-only (SUBSTITUTION_READ_ONLY): a
+ *   2. every command inside it is read-only, in a form recognised positively
+ *      (SUBSTITUTION_READ_ONLY plus the per-command checks below): a
  *      mutating command's failure hidden in a substitution is still hidden
  *      (`$(rm -rf d 2>/dev/null || true)`, `$(systemctl reset-failed u ...)`).
  * A substitution spanning lines, an unresolvable head (`$cmd`) and a redirect
@@ -282,11 +287,18 @@ const DEVNULL_SWALLOW_RE_G = new RegExp(DEVNULL_SWALLOW_RE.source, 'g');
 const SUBSTITUTION_READ_ONLY = new Set([
   'cat', 'grep', 'egrep', 'fgrep', 'rg', 'head', 'tail', 'cut', 'tr', 'wc', 'sort', 'uniq',
   'ls', 'df', 'free', 'uptime', 'stat', 'readlink', 'basename', 'dirname', 'jq', 'echo',
-  'printf', 'test', '[', 'pwd', 'id', 'whoami', 'uname', 'nproc', 'which', 'dig', 'ss', 'sed', 'find',
+  'printf', 'test', '[', 'pwd', 'id', 'whoami', 'uname', 'nproc', 'which', 'dig', 'sed', 'find',
   'systemctl show', 'systemctl status', 'systemctl is-active', 'systemctl is-enabled', 'systemctl is-failed',
   'git rev-parse', 'git describe', 'git log', 'git status', 'git diff', 'git show', 'git ls-remote',
   'docker ps', 'docker inspect', 'docker images',
 ]);
+// Flags that make an otherwise read-only command write or run something:
+// sort -o/--output, rg --pre, find -delete/-exec.., git --output, uniq IN OUT,
+// sed outside its proven shapes (below). `ss` is not listed (-K kills sockets).
+const SED_SCRIPT_RE = [
+  /^s([^\w\\\s])(?:(?!\1)[^\\]|\\.)*\1(?:(?!\1)[^\\]|\\.)*\1[gpI0-9]*$/, // s/a/b/ with flags from gpI0-9 only
+  /^\/(?:[^/\\]|\\.)*\/p$/, /^\d+p$/, /^\d+,\d+p$/, /^\$p$/,
+];
 const STATEMENT_START_RE = /(?:^|[;&|({!]|(?:^|[\s;&|(])(?:then|do|else|elif|if|while|until))\s*$/;
 
 function substitutionSpans(masked) {
@@ -309,19 +321,36 @@ function substitutionSpans(masked) {
   return spans;
 }
 
-function commandIsReadOnly(seg) {
+function sedIsReadOnly(rawSeg) {
+  const m = /^\s*sed((?:\s+-[nEr]+)*)\s+(['"])(.*)\2((?:\s+(?:"[^"]*"|'[^']*'|[^\s'"-][^\s'"]*|-))*)\s*$/.exec(rawSeg);
+  return !!m && SED_SCRIPT_RE.some((re) => re.test(m[3]));
+}
+
+function commandIsReadOnly(seg, rawSeg) {
   // Only /dev/null and fd duplication are harmless output redirects; `> file` writes.
-  if (/>/.test(seg.replace(/\d*>\s*\/dev\/null|\d*>&\d/g, ' '))) return false;
-  const words = seg.replace(/(^|\s)\d*(?:>>?|<)&?\S*/g, ' ').trim()
+  if (/>|<</.test(seg.replace(/\d*>\s*\/dev\/null/g, ' '))) return false;
+  const words = seg.replace(/(^|\s)\d*<\S*/g, ' ').trim()
     .replace(/^(?:[A-Za-z_]\w*=\S*\s+)+/, '').split(/\s+/).filter(Boolean);
   if (!words.length) return true;
   const head = words[0];
   if (!SUBSTITUTION_READ_ONLY.has(head) && !SUBSTITUTION_READ_ONLY.has(`${head} ${words[1] || ''}`)) return false;
-  const rest = words.slice(1).join(' ');
-  if (head === 'find') return !/(?:^|\s)-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b/.test(rest);
-  if (head === 'sed') return !/(?:^|\s)-[A-Za-z]*i|--in-place|(?:^|\s)-[A-Za-z]*s\b/.test(rest);
-  if (head === 'sort') return !/(?:^|\s)-[A-Za-z]*o|--output/.test(rest);
+  const rest = words.slice(1);
+  const joined = rest.join(' ');
+  if (head === 'find') return !/(?:^|\s)-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b/.test(joined);
+  if (head === 'sed') return sedIsReadOnly(rawSeg);
+  if (head === 'sort') return !/(?:^|\s)-[A-Za-z]*o|--output|--compress-program/.test(joined);
+  if (head === 'uniq') return rest.filter((w) => !w.startsWith('-')).length <= 1;
+  if (head === 'rg') return !/--pre\b/.test(joined);
+  if (head === 'git') return !/--output\b|(?:^|\s)-O/.test(joined);
   return true;
+}
+
+/** Commands of a substitution body as [masked, raw] pairs; `&` splits, `&&` `&>` `>&` do not. */
+function substitutionCommands(body, rawBody) {
+  const norm = body.replace(/\d*>&\d*-?|&>>?|&&|\|\||[;|\n`()]|\$\(|&/g, (t) => (t === '&' ? '\0' : /^(?:&>|&>>)$/.test(t) ? t : t.replace(/./g, '\0')).padEnd(t.length, ' '));
+  const out = [];
+  for (const m of norm.matchAll(/[^\0]+/g)) out.push([body.slice(m.index, m.index + m[0].length), rawBody.slice(m.index, m.index + m[0].length)]);
+  return out;
 }
 
 /** True when this one swallow at `idx` sits in a consumed substitution of read-only commands. */
@@ -335,9 +364,9 @@ function swallowIsConsumedRead(masked, raw, idx, spans, continued) {
   if (before === '' ? !continued : STATEMENT_START_RE.test(before)) return false;
   const inner = masked.slice(enclosing.inner, enclosing.end);
   const rawInner = raw.slice(enclosing.inner, enclosing.end);
-  if (/(?:^|[\s;{}'"])[wWe]\s+\S|\/[a-zA-Z0-9]*[we]\b/.test(rawInner) && /\bsed\b/.test(inner)) return false;
-  const body = inner.replace(DEVNULL_SWALLOW_RE_G, ' ');
-  return body.split(/&&|\|\||;|\||\n|\$\(|\(|\)|`/).every(commandIsReadOnly);
+  // Blank the swallow itself, keeping offsets so each command can be read raw too.
+  const body = inner.replace(DEVNULL_SWALLOW_RE_G, (t) => ' '.repeat(t.length));
+  return substitutionCommands(body, rawInner).every(([m, r]) => commandIsReadOnly(m, r));
 }
 
 /** Does the line carry a devnull swallow that is NOT a consumed read-only substitution? */
@@ -423,7 +452,10 @@ function guardedCommandHead(masked) {
 }
 
 function isTolerantSwallow(rawLine) {
-  const head = guardedCommandHead(stripShellLiterals(rawLine));
+  const masked = stripShellLiterals(rawLine);
+  // `git diff --output=f` writes a file and `rg --pre cmd` runs one: a failure there is not the tolerated "no match".
+  if (/(?:^|\s)--(?:output|pre)\b/.test(masked)) return false;
+  const head = guardedCommandHead(masked);
   return head !== null && TOLERANT_EXIT.has(head);
 }
 
