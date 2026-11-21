@@ -21,7 +21,7 @@ import { changedLines, lineInChange } from "./changed-lines";
 import { planDiffScope } from "./diff-scope";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { isTerminalScanError } = require("./scan-queue-store") as { isTerminalScanError: (message: string) => boolean };
+const { isPermanentUntypedFailure } = require("./scan-queue-store") as { isPermanentUntypedFailure: (message: string) => boolean };
 // The closed vocabulary for a read failure that has no curated typed message (scan-error.js: the one
 // definition the playground stream route uses) and the closed log record (not-checked-reason.js).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -164,6 +164,10 @@ export interface ScanResult {
   errorCode?: string;
   /** true when the raw cause is one that fails identically on every attempt (the queue's terminal rule, applied before the text was closed) */
   errorPermanent?: boolean;
+  /** set when the failure is OURS and an operator must act (e.g. our own git-host credential refused): the scan retries, the signal is logged */
+  operatorSignal?: string;
+  /** the typed git-host read failure kind behind `error` (host_error, unreachable, ...): the retry rule reads this, not the text */
+  errorKind?: string;
   /** set when the target could honestly not be checked (Doctrine #1's third
    *  state) rather than failed/retried — e.g. a gitlab.com project that is
    *  private, missing, or otherwise inaccessible without a credential we
@@ -258,14 +262,23 @@ function scopedEngineFailure(requested: string[] | undefined, engineMeta?: Recor
  * A failure with no curated typed message: the result carries a closed code and its sentence, never the
  * raw cause (a host name, an env variable, a path, a stack). The raw cause goes to the log as a closed record.
  */
-function failureResult(startTime: number, prefix: string, raw: unknown, authSource?: string | null, forceCode?: string): ScanResult {
+function failureResult(startTime: number, prefix: string, raw: unknown, authSource?: string | null, target?: { owner: string; repo: string }): ScanResult {
   const text = raw instanceof Error ? raw.message : String(raw ?? "");
-  const code = forceCode ?? scanErrors.classifyRepoReadFailure(text);
+  const code = scanErrors.classifyRepoReadFailure(text);
   logRecord({ where: "scan-executor", code, err: raw instanceof Error ? raw : undefined, text });
   const result = emptyResult(startTime, `${prefix}${scanErrors.scanErrorView(code).sentence}`, authSource);
   result.errorCode = code;
   // The permanent-versus-transient decision is made on the raw cause, here, before the text is replaced.
-  if (isTerminalScanError(text)) result.errorPermanent = true;
+  // The cause is judged WITHOUT the repository's own name: a repo called svc-404 or repo-401 must not turn a transient
+  // 500 permanent. A refused credential on an untyped read is ours: retried, and raised to the operator.
+  const cause = target
+    ? [`${target.owner}/${target.repo}`, target.repo, target.owner].reduce((t, name) => (name ? t.replace(new RegExp(`(?<![A-Za-z0-9])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9])`, "g"), " ") : t), text)
+    : text;
+  if (isPermanentUntypedFailure(cause)) result.errorPermanent = true;
+  if (/\b401\b|bad credentials/i.test(cause)) {
+    result.operatorSignal = "host-credential";
+    console.error("[operator] the git host refused GateTest's own credential (HTTP 401): scans of this host fail and retry until it is fixed");
+  }
   return result;
 }
 
@@ -479,7 +492,7 @@ export async function runScan(
     // ("No Merjax token configured (MERJAX_API_TOKEN ...)") name our configuration and become the closed sentence.
     const curated = typeof auth.error === "string" && /^(repository not found on Gluecron \(check the owner and name\)|Gluecron rejected GateTest's credential \(HTTP \d{3}\))/.test(auth.error);
     if (curated) return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error}`, auth.source);
-    return failureResult(startTime, `Cannot access repository ${owner}/${repo}: `, auth.error || "Gluecron could not be read", auth.source);
+    return failureResult(startTime, `Cannot access repository ${owner}/${repo}: `, auth.error || "Gluecron could not be read", auth.source, { owner, repo });
   }
   // A missing token is not fatal for a PUBLIC repo — loadRepoFiles reads the
   // anonymous archive. Private repos surface the real read failure below.
@@ -512,6 +525,7 @@ export async function runScan(
     if (isGitHostReadError(err)) {
       if (err.detail) logRecord({ where: "scan-executor", code: `git-host-${err.kind}`.replace(/_/g, "-"), text: err.detail });
       const result = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${err.message} (not checked: no findings were produced about this repository)`, auth.source);
+      result.errorKind = err.kind; // the queue decides retry by the typed kind, never by the text (which names the repository)
       if (err.kind !== "host_error" && err.kind !== "unreachable") {
         result.notChecked = true;
         result.notCheckedReason = `git-host:${err.kind}`;
@@ -522,7 +536,7 @@ export async function runScan(
     if (isRepoNotFound(err)) {
       return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${err.message}`, auth.source);
     }
-    return failureResult(startTime, `Cannot access repository ${owner}/${repo}: `, `${err instanceof Error ? err.message : "tree read failed"}${auth.error ? ` ${auth.error}` : ""}`, auth.source);
+    return failureResult(startTime, `Cannot access repository ${owner}/${repo}: `, `${err instanceof Error ? err.message : "tree read failed"}${auth.error ? ` ${auth.error}` : ""}`, auth.source, { owner, repo });
   }
   const { paths: files } = loaded;
   let fileContents = loaded.fileContents;

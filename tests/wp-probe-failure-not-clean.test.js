@@ -57,6 +57,8 @@ const HARDENED_HTML = '<html><head><title>site</title></head><body>hello</body><
 /** A WordPress-ish site that leaks everything these modules look for. */
 function exposedHandler(req, res) {
   const url = req.url.split('?')[0];
+  // An address that cannot exist is a 404 (the control probe): a site that answered 200 to EVERYTHING cannot be judged by path status.
+  if (/gt-baseline-/.test(url)) return send(res, 404, 'nf', 'text/plain');
   if (url === '/' ) return send(res, 200, EXPOSED_HTML, 'text/html');
   if (url === '/wp-json/wp/v2/users') {
     return send(res, 200, JSON.stringify([{ slug: 'admin', name: 'admin' }]), 'application/json');

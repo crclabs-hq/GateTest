@@ -22,7 +22,7 @@
 const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { readBoundedText } = require('../core/bounded-body');
-const { blockedReason, addNotChecked } = require('./wp-probe-judge');
+const { blockedReason, addNotChecked, addWpEvidence } = require('./wp-probe-judge');
 
 const VERSION_LEAK_VECTORS = [
   {
@@ -144,6 +144,7 @@ class WpVersionLeakModule extends BaseModule {
         if (m) {
           leakCount += 1;
           if (!detectedVersion) detectedVersion = m[1];
+          addWpEvidence(result, `version-leak:${vector.path}`);
           result.addCheck(`wp-version-leak:found:${vector.path}`, false, {
             severity: vector.severity,
             message: `${url} leaks WordPress ${m[1]}. ${vector.reason}`,

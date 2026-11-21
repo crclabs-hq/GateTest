@@ -31,7 +31,7 @@ const BaseModule = require('./base-module');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { readBoundedText } = require('../core/bounded-body');
 const crypto = require('crypto');
-const { blockedReason, addNotChecked } = require('./wp-probe-judge');
+const { blockedReason, addNotChecked, addWpEvidence } = require('./wp-probe-judge');
 
 /** Is `body` (for /author/<slug>/) the same page as the control, once each page's own slug is removed? */
 function sameModuloSlug(body, slug, baseline) {
@@ -156,6 +156,8 @@ class WpUserEnumerateModule extends BaseModule {
     let users = null;
     try { users = JSON.parse(res.body); } catch { /* error-ok — not JSON (a catch-all HTML page lands here) */ }
     if (!Array.isArray(users) || users.length === 0) return;
+    // WordPress's own users shape (slug AND a link): a bare JSON array is not proof.
+    if (users.some((u) => u && typeof u.slug === 'string' && typeof u.link === 'string')) addWpEvidence(st.result, 'users-api');
     const slugs = users.map((u) => (u && (u.slug || u.name))).filter((s) => typeof s === 'string').slice(0, 10);
     st.result.addCheck('wp-user-enum:rest-api', false, {
       severity: 'error',

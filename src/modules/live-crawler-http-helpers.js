@@ -41,7 +41,13 @@ function egressOptions(guard, parsedUrl) {
   return { lookup: guard.lookup };
 }
 
-function fetchPageOnce(url, timeout, extraHeaders, _originHost, guard) {
+/** A same-origin redirect chain longer than this, or one that revisits a URL, is a loop: reported, not followed. */
+const MAX_REDIRECT_HOPS = 10;
+
+function fetchPageOnce(url, timeout, extraHeaders, _originHost, guard, chain) {
+  // The chain this entry has walked: a visited set and a hop count, threaded through the recursive follows.
+  // A site that redirects every path (even its login page) to itself would otherwise recurse until the heap is gone.
+  const walked = chain || { hops: 0, seen: new Set([url]) };
   return new Promise((resolve, reject) => {
     const parsedUrl = new URL(url);
     // The origin THIS crawl entry started at — threaded through recursive
@@ -78,6 +84,16 @@ function fetchPageOnce(url, timeout, extraHeaders, _originHost, guard) {
           return;
         }
 
+        if (redirectOrigin === originHost && (walked.seen.has(redirectUrl) || walked.hops >= MAX_REDIRECT_HOPS)) {
+          resolve({
+            url, finalUrl: url, status: res.statusCode, statusText: res.statusMessage,
+            contentType: res.headers['content-type'] || '', headers: res.headers, body: '',
+            redirected: false, redirectLoop: true, responseMs: Date.now() - startedAt,
+          });
+          res.resume();
+          return;
+        }
+
         if (redirectOrigin !== originHost) {
           // Off-site hop (#634): the site being crawled answered with a
           // perfectly ordinary redirect — 2xx/3xx from the target's OWN
@@ -107,7 +123,7 @@ function fetchPageOnce(url, timeout, extraHeaders, _originHost, guard) {
         // silently followed (#812: /docs answered 307 with a 16 KB one).
         collectBody(res, REDIRECT_BODY_CAP).then((hopBody) => {
           const hopIsErrorPage = REDIRECT_ERROR_PAGE_MARKER.test(hopBody);
-          return fetchPageOnce(redirectUrl, timeout, redirectHeaders, originHost, guard).then(redirectResult => {
+          return fetchPageOnce(redirectUrl, timeout, redirectHeaders, originHost, guard, { hops: walked.hops + 1, seen: new Set(walked.seen).add(redirectUrl) }).then(redirectResult => {
             resolve({
               ...redirectResult,
               redirected: true,

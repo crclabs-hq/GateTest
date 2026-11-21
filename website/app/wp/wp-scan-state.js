@@ -26,7 +26,9 @@
 const { translateFinding } = require('../lib/scan-finding-translate');
 const { clusterAndRankUrlFindings } = require('../lib/url-finding-clusterer');
 const { computeHealthScore, deriveModuleCoverage } = require('../lib/health-score');
-const { redactModuleReason, SENTENCES } = require('../lib/not-checked-reason');
+const { redactModuleReason, SENTENCES, classifyReason } = require('../lib/not-checked-reason');
+// The ONE definition of the evidence marker (the modules write it, this reads it).
+const { WP_EVIDENCE_PREFIX } = require('../../../src/modules/wp-probe-judge');
 const { salesPaused, SALES_PAUSED_LINE } = require('../lib/sales-pause');
 
 const PREVIEW_LIMIT = 3;
@@ -60,23 +62,16 @@ function looksLikeWordPress(livePage) {
 }
 
 /**
- * Positive evidence of WordPress from the scan itself, for a hardened site whose home page carries none of the
- * usual fingerprints (generator removed, paths rewritten): a WordPress-specific module produced a finding, or
- * a probe shows the site answering as WordPress (xmlrpc.php refusing a GET with 405, wp-login.php present).
- * Any one of these means the site IS WordPress, so "this does not look like a WordPress site" is never printed
- * beside WordPress results.
+ * Positive evidence of WordPress from the scan itself, for a hardened site whose home page carries none of the usual
+ * fingerprints (generator removed, paths rewritten): a module verified WordPress from CONTENT (a real login form,
+ * the xmlrpc.php fingerprint text, the readme's WordPress heading, WordPress's own users API shape) and recorded a
+ * `wp-evidence:` check (src/modules/wp-probe-judge.js `addWpEvidence`, the one definition). Never a bare status and
+ * never a failed check: a site that answers 200 to every path must not turn "everything answered" into "WordPress".
  */
 function scanHasWordPressEvidence(summary) {
-  const wpModules = new Set([...WP_ONLY_MODULES, 'wpExposedFiles']);
   for (const r of (summary && summary.results) || []) {
-    if (!r || !wpModules.has(r.module || r.name) || !Array.isArray(r.checks)) continue;
-    for (const c of r.checks) {
-      if (!c || c.notChecked === true) continue;
-      if (c.passed === false) return true;
-      const m = String(c.message || '');
-      if (/xmlrpc\.php appears to be disabled or blocked \(GET=405/.test(m)) return true;
-      if (/login=(?:200|301|302|401|403)\b/.test(m)) return true;
-    }
+    if (!r || !Array.isArray(r.checks)) continue;
+    if (r.checks.some((c) => c && typeof c.name === 'string' && c.name.startsWith(WP_EVIDENCE_PREFIX))) return true;
   }
   return false;
 }
@@ -90,6 +85,13 @@ function deriveWpCoverage(summary, { siteIsWordPress } = {}) {
     if (!named.has(module)) { named.add(module); notChecked.push({ module, reason: redactModuleReason(reason, module) }); }
   };
   if (siteIsWordPress === false && !scanHasWordPressEvidence(summary)) {
+    // Why the site could not be told apart, when a WordPress-family module already learned it: it refuses every request,
+    // redirects every address, or answers 200 to every address. That reason is the honest one for every WordPress-only
+    // check; "this does not look like a WordPress site" is only for a site that answered normally and showed no WordPress.
+    const ACCESS = new Set(['catch_all', 'redirect_all', 'site_refused']);
+    const wpFamily = new Set([...WP_ONLY_MODULES, 'wpExposedFiles']);
+    const access = notChecked.find((n) => wpFamily.has(n.module) && ACCESS.has(classifyReason(n.reason).code));
+    const why = access ? access.reason : SENTENCES.not_wordpress({});
     for (const r of results) {
       const name = r && (r.module || r.name);
       if (WP_ONLY_MODULES.includes(name)) {
@@ -97,7 +99,7 @@ function deriveWpCoverage(summary, { siteIsWordPress } = {}) {
         const at = notChecked.findIndex((n) => n.module === name);
         if (at >= 0) notChecked.splice(at, 1);
         named.delete(name);
-        add(name, SENTENCES.not_wordpress({}));
+        add(name, why);
       }
     }
   }
@@ -154,8 +156,12 @@ function buildWpPaywall({ preview, remainingCount, paused }) {
  */
 function buildWpScanResult({ summary, fullReport, authenticatedScan = false, paused = salesPaused(), siteIsWordPress }) {
   const allFindings = [];
+  // A site judged not WordPress shows no WordPress finding: a result the scan cannot stand behind is not shown, and the
+  // verdict and counts below follow what remains.
+  const notWordPress = siteIsWordPress === false && !scanHasWordPressEvidence(summary);
   for (const r of (summary && summary.results) || []) {
     if (!Array.isArray(r.checks)) continue;
+    if (notWordPress && WP_ONLY_MODULES.includes(r.module || r.name)) continue;
     for (const c of r.checks) {
       if (c.passed === true) continue;
       const t = translateFinding(c);

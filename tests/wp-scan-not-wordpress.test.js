@@ -62,7 +62,8 @@ function server(kind) {
   return new Promise((ok) => s.listen(0, '127.0.0.1', () => ok(s)));
 }
 const servers = [];
-after(() => { for (const s of servers) s.close(); });
+const savedExit = process.exitCode;
+after(() => { for (const s of servers) s.close(); process.exitCode = savedExit; });
 
 async function scanOf(kind) {
   const s = await server(kind); servers.push(s);
@@ -88,9 +89,12 @@ describe('hardened WordPress vs plain site, real modules, home page with no Word
     assert.deepEqual(r.notChecked.filter((n) => n.reason === NOT_WP).map((n) => n.module).sort(), [...WP_ONLY_MODULES].sort());
     assert.ok(!r.findings.some((f) => /^wp/.test(f.module)));
   });
-  it('the sentence is never beside a WordPress finding (unit): any failed WP-module check is evidence', () => {
-    const summary = { results: [{ module: 'wpUserEnumerate', checks: [{ name: 'wp-user-enum:rest-api', passed: false, message: 'x' }] }, pass('wpVersionLeak')] };
-    const r = buildWpScanResult({ summary, fullReport: true, siteIsWordPress: false });
+  it('a failed WordPress-module check is NOT evidence (a catch-all site fails them all): only a content-verified wp-evidence check is', () => {
+    const failedOnly = { results: [{ module: 'wpUserEnumerate', checks: [{ name: 'wp-user-enum:rest-api', passed: false, message: 'x' }] }, pass('wpVersionLeak')] };
+    assert.equal(scanHasWordPressEvidence(failedOnly), false);
+    const withEvidence = { results: [{ module: 'wpAdminProtection', checks: [{ name: 'wp-evidence:login-form', passed: true, message: 'x' }] }] };
+    assert.equal(scanHasWordPressEvidence(withEvidence), true);
+    const r = buildWpScanResult({ summary: withEvidence, fullReport: true, siteIsWordPress: false });
     assert.ok(!r.notChecked.some((n) => n.reason === NOT_WP));
   });
 });

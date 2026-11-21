@@ -21,7 +21,7 @@
 
 const CODES = Object.freeze([
   'no_reason', 'browser_missing', 'not_applicable_to_website', 'not_run_hosted', 'time_budget',
-  'not_html', 'spa_shell', 'not_wordpress', 'no_plugins', 'no_php_version', 'no_theme', 'dns_not_found', 'tls_failed', 'timed_out', 'site_refused', 'http_error', 'page_not_fetched', 'internal',
+  'not_html', 'spa_shell', 'not_wordpress', 'catch_all', 'redirect_all', 'no_plugins', 'no_php_version', 'no_theme', 'dns_not_found', 'tls_failed', 'timed_out', 'site_refused', 'http_error', 'page_not_fetched', 'internal',
 ]);
 
 /** Closed set of customer sentences. Every function takes only validated facts. */
@@ -35,6 +35,8 @@ const SENTENCES = Object.freeze({
   no_plugins: () => 'No plugin files were visible on this site, so there was nothing to check.',
   no_php_version: () => 'The site does not reveal its PHP version, so no support verdict is given.',
   no_theme: () => 'No theme was detected on this site, so there was nothing to check.',
+  catch_all: () => 'This site answers every address the same way, so this check cannot tell whether the page it looks for exists.',
+  redirect_all: () => 'This site redirects every address, so this check could not look at the pages it needs.',
   not_run_hosted: () => 'This check needs a tool that hosted scans do not run. It runs with the free command-line scan.',
   time_budget: (f) => (f.seconds ? `The scan ran out of time (${f.seconds} s) before this check ran.` : 'The scan ran out of time before this check ran.'),
   dns_not_found: () => 'The site\'s address could not be found, so this check could not read it.',
@@ -72,7 +74,7 @@ function secondsFact(text) {
 // site's fault; it is internal.
 const OUR_SIDE = /(?:\d{1,3}\.){3}\d{1,3}|:\/\/[^\s/@]+:[^\s/@]*@|\.internal\b|\.local\b|\blocalhost\b|\b[A-Z][A-Z0-9]*_[A-Z0-9_]*(?:URL|KEY|TOKEN|SECRET|PASSWORD)\b|tallrig|gatetest-\d|merjax|gluecron|vapron/;
 
-const FIRST_PARTY = new Set(['browser_missing', 'not_run_hosted', 'not_applicable_to_website', 'time_budget', 'not_html', 'spa_shell', 'no_plugins', 'no_php_version', 'no_theme']);
+const FIRST_PARTY = new Set(['browser_missing', 'not_run_hosted', 'not_applicable_to_website', 'time_budget', 'not_html', 'spa_shell', 'catch_all', 'redirect_all', 'no_plugins', 'no_php_version', 'no_theme']);
 
 // Order matters: the most specific, least ambiguous causes first.
 const RULES = [
@@ -81,6 +83,8 @@ const RULES = [
   ['not_applicable_to_website', /reads source code|reads a project|source files|no source files|file scanner|not a live url|nothing to read|resolves link targets against files/i],
   ['not_html', /JSON API host|HTML checks do not apply|does not look like an HTML page|API \/ GraphQL endpoint/i],
   ['spa_shell', /client-rendered SPA shell/i],
+  ['catch_all', /answers every address the same way/i],
+  ['redirect_all', /every path answers with a redirect/i],
   ['no_plugins', /No plugin assets detected/i],
   ['no_php_version', /PHP version could not be read/i],
   ['no_theme', /detect active theme/i],
@@ -88,7 +92,7 @@ const RULES = [
   ['dns_not_found', /ENOTFOUND|EAI_AGAIN|getaddrinfo|dns lookup/i],
   ['tls_failed', /certificate|CERT_|UNABLE_TO_VERIFY|self[- ]signed|\bSSL\b|tls handshake|DEPTH_ZERO/i],
   ['timed_out', /timed? ?out|timeout|ETIMEDOUT|ESOCKETTIMEDOUT|did not answer/i],
-  ['site_refused', /ECONNREFUSED|ECONNRESET|socket hang up|forbidden|refused|blocked|\b(?:401|403|429)\b/i],
+  ['site_refused', /ECONNREFUSED|ECONNRESET|socket hang up|forbidden|refused|blocked|\b(?:401|403|405|429)\b/i],
   ['page_not_fetched', /page .{0,24}(?:could not|was not|not) (?:be )?(?:fetched|read|loaded)|no page was fetched|could not be fetched|no live page was fetched|returned no HTML body|did not load any page/i],
 ];
 
@@ -101,6 +105,9 @@ const RULES = [
 function classifyReason(raw) {
   const text = typeof raw === 'string' ? raw.trim() : '';
   if (!text) return { code: 'no_reason' };
+  // Already a closed sentence: its own code (redaction is idempotent, and a caller may classify what was already redacted).
+  const closed = CLOSED_BY_CODE.find(([, re]) => re.test(text));
+  if (closed) return { code: closed[0] };
   for (const [code, re] of RULES) {
     if (!re.test(text)) continue;
     // Only causes with no customer-supplied fact may name our side (a browser path, a hosted-mode phrase).
@@ -121,12 +128,13 @@ function classifyReason(raw) {
  * A reason that is already one of them is a redacted reason: passing it through again (the card redacts
  * again on display) must give the same sentence, never the generic one.
  */
-const CLOSED_PATTERNS = Object.values(SENTENCES).map((fn) => {
+const CLOSED_BY_CODE = Object.entries(SENTENCES).map(([code, fn]) => {
   const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // Sentinels stand in for the validated facts, so any status or seconds value matches, and nothing else does.
   const withFacts = esc(fn({ status: 777, seconds: 888 })).replace('777', '[45]\\d\\d').replace('888', '\\d{1,4}');
-  return new RegExp(`^(?:${esc(fn({}))}|${withFacts})$`);
+  return [code, new RegExp(`^(?:${esc(fn({}))}|${withFacts})$`)];
 });
+const CLOSED_PATTERNS = CLOSED_BY_CODE.map(([, re]) => re);
 
 function isClosedSentence(text) {
   return typeof text === 'string' && CLOSED_PATTERNS.some((re) => re.test(text.trim()));

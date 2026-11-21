@@ -22,14 +22,15 @@ function load(treeError) {
     },
   });
 }
-const run = async (raw) => {
-  const orig = console.warn; console.warn = () => {};
-  try { return await load(new Error(raw)).runScan('https://github.com/acme/app', 'quick', { credential: { token: '', source: 'anonymous' } }); } finally { console.warn = orig; }
+const run = async (raw, repoUrl = 'https://github.com/acme/app') => {
+  const ow = console.warn; const oe = console.error; console.warn = () => {}; console.error = (...a) => { run.errors.push(a.join(' ')); };
+  try { return await load(new Error(raw)).runScan(repoUrl, 'quick', { credential: { token: '', source: 'anonymous' } }); } finally { console.warn = ow; console.error = oe; }
 };
+run.errors = [];
 
 describe('untyped read failures: permanent ones are terminal at once, transient ones retry', () => {
   const PERMANENT = [
-    'public archive for acme/app not found (404)', 'Bad credentials', 'HTTP 401 Unauthorized', 'empty repository',
+    'public archive for acme/app not found (404)', 'empty repository',
     'repository is archived', 'has been archived', 'invalid repository', 'unknown revision or path', 'no commit found for HEAD',
     'repository access blocked', 'repository disabled', 'repository unavailable for legal reasons',
   ];
@@ -67,5 +68,43 @@ describe('the queue rule, every code and the legacy text path', () => {
   it('legacy text (a result with no code): 404 / not found / bad credentials terminal, throttling and network not', () => {
     for (const m of ['Cannot access o/r (public archive not found (404))', 'Bad credentials', 'empty repository']) assert.equal(queue.isTerminalScanResult({}, m), true, m);
     for (const m of ['read ECONNRESET', 'rate limit', '503']) assert.equal(queue.isTerminalScanResult({}, m), false, m);
+  });
+});
+
+describe('a repository NAMED like a status code or a phrase does not change the verdict (the name is repository-controlled)', () => {
+  for (const name of ['svc-404', 'repo-401', 'not-found', 'empty-repository', 'bad-credentials']) {
+    it(`${name}: a transient 500 stays retryable`, async () => {
+      const res = await run(`The git host answered HTTP 500 while reading acme/${name}`, `https://github.com/acme/${name}`);
+      assert.notEqual(res.errorPermanent, true);
+      assert.equal(queue.isTerminalScanResult(res, res.error), false);
+    });
+  }
+  it('CONTROL: the same name with a real permanent cause is still permanent', async () => {
+    const res = await run('public archive for acme/svc-404 not found (404)', 'https://github.com/acme/svc-404');
+    assert.equal(res.errorPermanent, true);
+  });
+  it('a typed outage (host_error / unreachable) is retryable whatever the repository is called', () => {
+    for (const kind of ['host_error', 'unreachable']) {
+      assert.equal(queue.isTerminalScanResult({ errorKind: kind, error: 'The git host answered HTTP 500 while reading acme/svc-404' }, 'The git host answered HTTP 500 while reading acme/svc-404'), false, kind);
+    }
+  });
+});
+
+describe('our own git-host credential refused (401 / Bad credentials): ours, retried, and raised to the operator', () => {
+  for (const raw of ['Bad credentials', 'HTTP 401 Unauthorized', 'The git host answered 401']) {
+    it(`${JSON.stringify(raw)} -> retryable + operator signal`, async () => {
+      run.errors.length = 0;
+      const res = await run(raw);
+      assert.notEqual(res.errorPermanent, true);
+      assert.equal(queue.isTerminalScanResult(res, res.error), false);
+      assert.equal(res.operatorSignal, 'host-credential');
+      assert.ok(run.errors.some((l) => /^\[operator\]/.test(l)), 'the operator line is logged');
+    });
+  }
+  it('CONTROL: a customer-side permanent failure raises no operator signal', async () => {
+    run.errors.length = 0;
+    const res = await run('empty repository');
+    assert.equal(res.operatorSignal, undefined);
+    assert.equal(run.errors.length, 0);
   });
 });

@@ -29,6 +29,7 @@ describe('WpAdminProtection', () => {
 
   it('flags as ERROR when /wp-login.php is reachable with no WAF + no 2FA', async () => {
     const fetchFn = async (url) => {
+      if (url.includes('gt-baseline-')) return { status: 404, headers: {}, body: '' }; // control probe: an address that cannot exist
       if (url.endsWith('/wp-login.php')) {
         return {
           status: 200,
@@ -50,6 +51,7 @@ describe('WpAdminProtection', () => {
 
   it('does NOT flag login-unhardened when Cloudflare WAF is detected', async () => {
     const fetchFn = async (url) => {
+      if (url.includes('gt-baseline-')) return { status: 404, headers: {}, body: '' }; // control probe: an address that cannot exist
       if (url.endsWith('/wp-login.php')) {
         return {
           status: 200,
@@ -67,6 +69,7 @@ describe('WpAdminProtection', () => {
 
   it('flags warning when WAF present but 2FA missing', async () => {
     const fetchFn = async (url) => {
+      if (url.includes('gt-baseline-')) return { status: 404, headers: {}, body: '' }; // control probe: an address that cannot exist
       if (url.endsWith('/wp-login.php')) {
         return {
           status: 200,
@@ -84,6 +87,7 @@ describe('WpAdminProtection', () => {
 
   it('detects 2FA marker and does NOT flag no-2fa', async () => {
     const fetchFn = async (url) => {
+      if (url.includes('gt-baseline-')) return { status: 404, headers: {}, body: '' }; // control probe: an address that cannot exist
       if (url.endsWith('/wp-login.php')) {
         return {
           status: 200,
@@ -102,6 +106,7 @@ describe('WpAdminProtection', () => {
 
   it('flags cookie not-HttpOnly when login cookie lacks the flag', async () => {
     const fetchFn = async (url) => {
+      if (url.includes('gt-baseline-')) return { status: 404, headers: {}, body: '' }; // control probe: an address that cannot exist
       if (url.endsWith('/wp-login.php')) {
         return {
           status: 200,
@@ -119,6 +124,7 @@ describe('WpAdminProtection', () => {
 
   it('reports login-blocked when /wp-login.php returns 403 (WAF / .htaccess)', async () => {
     const fetchFn = async (url) => {
+      if (url.includes('gt-baseline-')) return { status: 404, headers: {}, body: '' }; // control probe: an address that cannot exist
       if (url.endsWith('/wp-login.php')) return { status: 403, headers: {}, body: '' };
       return { status: 404, headers: {}, body: '' };
     };
