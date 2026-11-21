@@ -318,7 +318,8 @@ function extractGitHubEvent(eventType, delivery, parsed) {
 function observedAtOf(seconds, iso) {
   const ms = typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 ? seconds * 1000
     : (typeof iso === 'string' ? Date.parse(iso) : NaN);
-  return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null;
+  // A value past the Date range (8.64e15 ms, so seconds of 1e13 or more) makes toISOString throw: unknown, not a 500.
+  return Number.isFinite(ms) && ms > 0 && !Number.isNaN(new Date(ms).getTime()) ? new Date(ms).toISOString() : null;
 }
 
 /** The queue row's metadata: the stated visibility and default branch, when the host stated them. */
