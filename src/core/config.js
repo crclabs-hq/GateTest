@@ -420,7 +420,6 @@ const DEFAULT_CONFIG = {
     // accessibility, seo, links, performance) plus the new WP-specific
     // modules that only make sense when scanning a real WP site.
     wp: [
-      'memory',
       'wpExposedFiles',
       'wpVersionLeak',
       'wpXmlrpcExposed',
@@ -503,7 +502,6 @@ const DEFAULT_CONFIG = {
     // hydration mismatches, and broken assets — the failures static
     // probing alone can't see.
     web: [
-      'memory',
       'webHeaders',
       'tlsSecurity',
       'cookieSecurity',
