@@ -278,23 +278,54 @@ const DEVNULL_SWALLOW_RE_G = new RegExp(DEVNULL_SWALLOW_RE.source, 'g');
  *   1. the substitution is an argument, an assignment value or a test operand
  *      -- not a command of its own (`$(cmd || true)` alone runs its output);
  *   2. every command inside it is read-only, in a form recognised positively
- *      (SUBSTITUTION_READ_ONLY plus the per-command checks below): a
+ *      (SAFE_OPTIONS below: command, subcommand and option allow-lists): a
  *      mutating command's failure hidden in a substitution is still hidden
  *      (`$(rm -rf d 2>/dev/null || true)`, `$(systemctl reset-failed u ...)`).
  * A substitution spanning lines, an unresolvable head (`$cmd`) and a redirect
  * to a file all keep firing.
  */
-const SUBSTITUTION_READ_ONLY = new Set([
-  'cat', 'grep', 'egrep', 'fgrep', 'rg', 'head', 'tail', 'cut', 'tr', 'wc', 'sort', 'uniq',
-  'ls', 'df', 'free', 'uptime', 'stat', 'readlink', 'basename', 'dirname', 'jq', 'echo',
-  'printf', 'test', '[', 'pwd', 'id', 'whoami', 'uname', 'nproc', 'which', 'dig', 'sed', 'find',
-  'systemctl show', 'systemctl status', 'systemctl is-active', 'systemctl is-enabled', 'systemctl is-failed',
-  'git rev-parse', 'git describe', 'git log', 'git status', 'git diff', 'git show', 'git ls-remote',
-  'docker ps', 'docker inspect', 'docker images',
-]);
-// Flags that make an otherwise read-only command write or run something:
-// sort -o/--output, rg --pre, find -delete/-exec.., git --output, uniq IN OUT,
-// sed outside its proven shapes (below). `ss` is not listed (-K kills sockets).
+// Read-only means "only in forms we positively recognise". Each listed command
+// has an explicit allow-list of options (short letters, whole long options, or
+// `--name=` prefixes). ANY other option -- an unknown `-x`, a `--long`, a GNU
+// abbreviation (`sort --out=f`), a `--opt=value` not listed -- makes the swallow
+// fire. Positional arguments stay allowed: these commands only read them
+// (uniq's second operand is its output file, so uniq takes at most one).
+// The lists come from the real Tallrig lines plus plainly inert flags.
+const opt = (short = '', long = [], extra = []) => ({ short, long, extra });
+const NUM = /^-\d+$/;
+const GREP_COUNT = /^-(?:m\d+|[ABC]\d+)$/; // `grep -m1`, `-A3`: a count, never a path
+const SAFE_OPTIONS = {
+  cat: opt('nA'), grep: opt('iEFqnvwxcoslHherRPazm', [], [GREP_COUNT]), egrep: opt('iqnvwxcoslHhe', [], [GREP_COUNT]), fgrep: opt('iqnvwxcoslHhe', [], [GREP_COUNT]),
+  rg: opt('iFqnvwxcl'), head: opt('', [], [NUM, /^-[nc]\d+$/, /^-[nc]$/]), tail: opt('', [], [NUM, /^-[nc]\d+$/, /^-[nc]$/]),
+  cut: opt('s', [], [/^-[dfcb]\S*$/]), tr: opt('dscC'), wc: opt('lwcmL'),
+  sort: opt('nruVfh', ['--numeric-sort', '--reverse', '--unique'], [/^-[kt]\S*$/]), uniq: opt('cdiu'),
+  ls: opt('lah1dtr'), df: opt('hkP'), free: opt('hmk'), uptime: opt(), stat: opt('cfL'), readlink: opt('f'),
+  basename: opt('a'), dirname: opt(), jq: opt('rcensRS', ['--raw-output', '--compact-output', '--exit-status', '--arg', '--argjson', '--slurp', '--null-input']),
+  echo: opt('neE'), printf: opt(), pwd: opt('PL'), id: opt('ugGnrp'), whoami: opt(), uname: opt('asnrmpv'),
+  nproc: opt(), which: opt('a'), dig: opt('46xtqp'),
+  test: opt('zndfesrwxLhpSbcugkOGNt', [], [/^-(?:nt|ot|ef|eq|ne|lt|le|gt|ge)$/]),
+  '[': opt('zndfesrwxLhpSbcugkOGNt', [], [/^-(?:nt|ot|ef|eq|ne|lt|le|gt|ge)$/]),
+  find: opt('', [], [/^-(?:name|iname|type|maxdepth|mindepth|mtime|mmin|size|path|print|print0|prune|empty|newer|a|o|not)$/]),
+  'systemctl show': opt('pq', ['--value', '--no-pager', '--quiet', '--property=']),
+  'systemctl status': opt('q', ['--no-pager', '--quiet']),
+  'systemctl is-active': opt('q', ['--quiet']), 'systemctl is-enabled': opt('q', ['--quiet']), 'systemctl is-failed': opt('q', ['--quiet']),
+  'git rev-parse': opt('q', ['--is-inside-work-tree', '--show-toplevel', '--short', '--short=', '--abbrev-ref', '--verify', '--git-dir', '--quiet']),
+  'git describe': opt('', ['--tags', '--always', '--abbrev=']),
+  'git log': opt('', ['--oneline', '--format='], [NUM]),
+  'git status': opt('sb', ['--porcelain', '--short', '--branch']),
+  'git diff': opt('', ['--stat', '--name-only', '--name-status', '--quiet', '--exit-code', '--shortstat', '--numstat', '--cached', '--staged']),
+  'git show': opt('s', ['--stat', '--format=', '--name-only', '--no-patch']),
+  'git ls-remote': opt('q', ['--heads', '--tags', '--exit-code']),
+  'docker ps': opt('aq', ['--format', '--filter', '--filter=', '--format=', '--no-trunc']),
+  'docker inspect': opt('f', ['--format', '--format=', '--type=']),
+  'docker images': opt('aq', ['--format', '--format=', '--filter', '--filter=', '--no-trunc']),
+};
+function optionIsSafe(spec, tok) {
+  if (tok === '-' || tok === '--') return true;
+  if (tok.startsWith('--')) return spec.long.some((l) => (l.endsWith('=') ? tok.startsWith(l) : tok === l));
+  if (spec.extra.some((re) => re.test(tok))) return true;
+  return /^-[A-Za-z]+$/.test(tok) && [...tok.slice(1)].every((c) => spec.short.includes(c));
+}
 const SED_SCRIPT_RE = [
   /^s([^\w\\\s])(?:(?!\1)[^\\]|\\.)*\1(?:(?!\1)[^\\]|\\.)*\1[gpI0-9]*$/, // s/a/b/ with flags from gpI0-9 only
   /^\/(?:[^/\\]|\\.)*\/p$/, /^\d+p$/, /^\d+,\d+p$/, /^\$p$/,
@@ -326,22 +357,32 @@ function sedIsReadOnly(rawSeg) {
   return !!m && SED_SCRIPT_RE.some((re) => re.test(m[3]));
 }
 
+/** false when this command is a listed one carrying an option outside its allow-list; true otherwise. */
+function listedOptionsSafe(rawSeg) {
+  const words = rawSeg.replace(/\d*>\s*\/dev\/null/g, ' ').replace(/(^|\s)\d*<\S*/g, ' ').trim()
+    .replace(/^(?:[A-Za-z_]\w*=\S*\s+)+/, '').split(/\s+/).filter(Boolean);
+  if (!words.length || words[0] === 'sed') return true;
+  const key = SAFE_OPTIONS[words[0]] ? words[0] : `${words[0]} ${words[1] || ''}`;
+  const spec = SAFE_OPTIONS[key];
+  if (!spec) return true;
+  return words.slice(key.includes(' ') ? 2 : 1).map((w) => w.replace(/^["']+/, '')).filter((w) => /^-/.test(w)).every((o) => optionIsSafe(spec, o));
+}
+
 function commandIsReadOnly(seg, rawSeg) {
   // Only /dev/null and fd duplication are harmless output redirects; `> file` writes.
   if (/>|<</.test(seg.replace(/\d*>\s*\/dev\/null/g, ' '))) return false;
-  const words = seg.replace(/(^|\s)\d*<\S*/g, ' ').trim()
-    .replace(/^(?:[A-Za-z_]\w*=\S*\s+)+/, '').split(/\s+/).filter(Boolean);
+  const clean = (t) => t.replace(/\d*>\s*\/dev\/null/g, ' ').replace(/(^|\s)\d*<\S*/g, ' ').trim()
+    .replace(/^(?:[A-Za-z_]\w*=\S*\s+)+/, '');
+  // Options are read from the RAW words: a quoted `"--output=f"` is still an option.
+  const words = clean(rawSeg).split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const head = words[0];
-  if (!SUBSTITUTION_READ_ONLY.has(head) && !SUBSTITUTION_READ_ONLY.has(`${head} ${words[1] || ''}`)) return false;
-  const rest = words.slice(1);
-  const joined = rest.join(' ');
-  if (head === 'find') return !/(?:^|\s)-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b/.test(joined);
-  if (head === 'sed') return sedIsReadOnly(rawSeg);
-  if (head === 'sort') return !/(?:^|\s)-[A-Za-z]*o|--output|--compress-program/.test(joined);
-  if (head === 'uniq') return rest.filter((w) => !w.startsWith('-')).length <= 1;
-  if (head === 'rg') return !/--pre\b/.test(joined);
-  if (head === 'git') return !/--output\b|(?:^|\s)-O/.test(joined);
+  if (words[0] === 'sed') return sedIsReadOnly(rawSeg);
+  const key = SAFE_OPTIONS[words[0]] ? words[0] : `${words[0]} ${words[1] || ''}`;
+  const spec = SAFE_OPTIONS[key];
+  if (!spec) return false;
+  const rest = words.slice(key.includes(' ') ? 2 : 1);
+  if (!listedOptionsSafe(rawSeg)) return false;
+  if (key === 'uniq') return rest.filter((w) => !/^["']?-/.test(w)).length <= 1;
   return true;
 }
 
@@ -366,7 +407,21 @@ function swallowIsConsumedRead(masked, raw, idx, spans, continued) {
   const rawInner = raw.slice(enclosing.inner, enclosing.end);
   // Blank the swallow itself, keeping offsets so each command can be read raw too.
   const body = inner.replace(DEVNULL_SWALLOW_RE_G, (t) => ' '.repeat(t.length));
-  return substitutionCommands(body, rawInner).every(([m, r]) => commandIsReadOnly(m, r));
+  const rawBody = rawInner.replace(DEVNULL_SWALLOW_RE_G, (t) => ' '.repeat(t.length));
+  return substitutionCommands(body, rawBody).every(([m, r]) => commandIsReadOnly(m, r));
+}
+
+/** A swallow inside a substitution whose listed command carries an option outside its allow-list. */
+function substitutionOptionsUnsafe(masked, raw) {
+  const spans = substitutionSpans(masked);
+  for (const m of masked.matchAll(DEVNULL_SWALLOW_RE_G)) {
+    let enclosing = null;
+    for (const sp of spans) if (sp.inner <= m.index && m.index < sp.end && (!enclosing || sp.start > enclosing.start)) enclosing = sp;
+    if (!enclosing) continue;
+    const blank = (t) => t.slice(enclosing.inner, enclosing.end).replace(DEVNULL_SWALLOW_RE_G, (x) => ' '.repeat(x.length));
+    if (!substitutionCommands(blank(masked), blank(raw)).every(([, r]) => listedOptionsSafe(r))) return true;
+  }
+  return false;
 }
 
 /** Does the line carry a devnull swallow that is NOT a consumed read-only substitution? */
@@ -593,7 +648,8 @@ class BashSafetyModule extends BaseModule {
 
       for (const rule of RULES) {
         if (!rule.pattern.test(codeLine)) continue;
-        if (rule.swallowGuard && (isTolerantSwallow(rawLine) || isTolerantSwallow(this._continuedCommand(lines, idx)))) continue;
+        const optionsUnsafe = rule.code === 'devnull-swallow' && substitutionOptionsUnsafe(codeLine, rawLine);
+        if (rule.swallowGuard && !optionsUnsafe && (isTolerantSwallow(rawLine) || isTolerantSwallow(this._continuedCommand(lines, idx)))) continue;
         if (rule.swallowGuard && isOptionalEnvSeed(this._continuedCommand(lines, idx))) continue;
         // `2>/dev/null || true` is reported once, as devnull-swallow — the
         // same line under pipe-true too doubled every such finding.

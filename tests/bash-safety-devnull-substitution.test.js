@@ -51,6 +51,8 @@ const QUIET = [
   `x="$(git log -1 --format=%H 2>/dev/null || true)"`,
   `x="$(git diff --stat 2>/dev/null || true)"`,
   `x="$(cat f 2>&1 2>/dev/null || true)"`,
+  `reason="$(grep -m1 'ERROR:' deploy.log 2>/dev/null || true)"`,
+  `p=$(jq -nc --arg s "$1" '{t: $s}' 2>/dev/null || true)`,
 ];
 const FIRES = [
   `cmd 2>/dev/null || true`,
@@ -88,7 +90,23 @@ const FIRES = [
   `x="$(sort in --output=out 2>/dev/null || true)"`,
   `x="$(rg --pre ./run.sh x 2>/dev/null || true)"`,
   `x="$(find . -exec rm {} + 2>/dev/null || true)"`,
+  `x="$(sort --out=f g 2>/dev/null || true)"`,
+  `x="$(sort --o=f g 2>/dev/null || true)"`,
+  `x="$(sort --comp=sh g 2>/dev/null || true)"`,
+  `x="$(git ls-remote --upload-pack=cmd origin 2>/dev/null || true)"`,
+  `x="$(rg --hostname-bin x y 2>/dev/null || true)"`,
+  `x="$(git log --ext-diff 2>/dev/null || true)"`,
+  `x="$(git show --textconv HEAD 2>/dev/null || true)"`,
+  `x="$(sort "--output=f" g 2>/dev/null || true)"`,
+  `x="$(sed --zz-unknown -n '3p' f 2>/dev/null || true)"`,
 ];
+// Generic control per allow-listed command: an invented option is never safe.
+const COMMANDS = ['cat f', 'grep x f', 'egrep x f', 'fgrep x f', 'rg x f', 'head f', 'tail f', 'cut f', 'tr a b', 'wc f',
+  'sort f', 'uniq f', 'ls d', 'df d', 'free', 'uptime', 'stat f', 'readlink f', 'basename f', 'dirname f', 'jq . f',
+  'echo hi', 'printf hi', 'test -f f', 'pwd', 'id u', 'whoami', 'uname', 'nproc', 'which x', 'dig x', 'find .',
+  'systemctl show u', 'systemctl status u', 'systemctl is-active u', 'systemctl is-enabled u', 'systemctl is-failed u',
+  'git rev-parse HEAD', 'git describe', 'git log', 'git status', 'git diff', 'git show', 'git ls-remote origin',
+  'docker ps', 'docker inspect c', 'docker images'];
 
 // Accepted residual: an empty value flowing into a destructive consumer
 // (`rm -rf "$DIR/$(cat name 2>/dev/null || true)"`) is a different defect that
@@ -107,6 +125,14 @@ describe('bash-safety:devnull-swallow — inside a consumed read-only substituti
     assert.equal(await yml(FIRES[0]), true);
     assert.equal(await yml(FIRES[3]), true);
   });
+  for (const cmd of COMMANDS) {
+    const [head, ...tail] = cmd.split(' ');
+    const sub = head === 'git' || head === 'systemctl' || head === 'docker' ? `${head} ${tail[0]} --zz-unknown ${tail.slice(1).join(' ')}` : `${head} --zz-unknown ${tail.join(' ')}`;
+    it(`quiet without, fires with an invented option: ${cmd}`, async () => {
+      assert.equal(await sh(`x="$(${cmd} 2>/dev/null || true)"`), false);
+      assert.equal(await sh(`x="$(${sub.trim()} 2>/dev/null || true)"`), true);
+    });
+  }
   it('fires: a substitution opened on one line and swallowed on the next is not judged quiet', async () => {
     assert.equal(await fires('ci/m.sh', '#!/usr/bin/env bash\nset -e\nx="$(cat a\n  cat f 2>/dev/null || true)"\n'), true);
   });
