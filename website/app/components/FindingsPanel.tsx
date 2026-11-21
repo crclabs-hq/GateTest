@@ -37,6 +37,8 @@ interface Props {
   onUpgradeToFix?: (finding: Finding) => void;
   /** Hosted scan id — rides on the per-finding "Wrong?" report */
   scanId?: string;
+  /** Modules the scan did not run, when the page knows more than the rows say (a budget cut). */
+  notChecked?: string[];
 }
 
 function copyToClipboard(text: string): void {
@@ -91,7 +93,7 @@ function FindingRow({ f, base, showFix, onFix, scanId, tier }: { f: Finding; bas
   );
 }
 
-export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, scanId }: Props) {
+export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, scanId, notChecked = [] }: Props) {
   const showFix = (tier === "quick" || tier === "full") && !!onUpgradeToFix;
   const findings = useMemo(() => buildFindings(modules), [modules]);
   const [moduleFilter, setModuleFilter] = useState("all");
@@ -108,9 +110,20 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
   }, [findings, moduleFilter, query]);
 
   if (findings.length === 0) {
+    // "All clear" only for a scan that ran everything it was meant to: a module that did not run
+    // is named, and the line says it is not a pass (doctrine 1 and 6).
+    const skipped = Array.from(new Set([...modules.filter((m) => m.status === "skipped").map((m) => m.name), ...notChecked]));
+    const ran = modules.filter((m) => m.status !== "skipped").length;
     return (
       <div className="glass-card rp-card rp-empty" data-findings-clear>
-        <StateGlyph state="pass" label={<span><strong>All clear.</strong> No findings across {modules.length} module{modules.length === 1 ? "" : "s"}.</span>} />
+        {skipped.length > 0 ? (
+          <StateGlyph
+            state="notChecked"
+            label={<span><strong>No findings in the {ran} module{ran === 1 ? "" : "s"} that ran. Not a pass.</strong> Not checked: {skipped.join(", ")}.</span>}
+          />
+        ) : (
+          <StateGlyph state="pass" label={<span><strong>All clear.</strong> No findings across {modules.length} module{modules.length === 1 ? "" : "s"}.</span>} />
+        )}
       </div>
     );
   }

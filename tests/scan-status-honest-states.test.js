@@ -18,6 +18,8 @@ const http = require('node:http');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { loadTsRoute, ROOT, WEB } = require('./helpers/load-ts-route');
+const { loadRoute } = require('./helpers/route-harness');
+const { loadRecordingClient, setHostEnv, fastClient } = require('./helpers/recording-host-client');
 
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const state = loadTsRoute('app/scan/status/scan-state.ts');
@@ -393,5 +395,67 @@ describe('class strings: no two utilities joined without a space', () => {
       });
     }
     assert.deepEqual(bad, []);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// What /scan/preview really accepts (route.ts:130-144): the parser reads github.com AND merjax.com / gluecron.com
+// (repo-url.js:14-21), then the route refuses every Merjax-hosted URL with 403 before any fetch, because the free scan
+// reads anonymously and Merjax reads nothing without a credential. The page copy says exactly that.
+describe('/scan/preview: the copy matches the route', () => {
+  async function post(repoUrl) {
+    const restore = setHostEnv({ pat: false });
+    try {
+      const { client, log } = loadRecordingClient({ glcAnswer: () => 200 });
+      const { POST } = loadRoute('website/app/api/scan/preview/route.ts', {
+        '@/app/lib/gluecron-client': fastClient(client),
+        '@/app/lib/scan-engine-dispatch': { hostedModulesForTier: () => [], runEngineForTier: async () => ({ engineUsed: 'cli', modules: [], findings: [] }) },
+        '@/app/lib/free-suite-limit': { createFreeSuiteGuard: () => async () => ({ allowed: true }), freeSuiteLimitWords: () => '', FREE_SUITE_RATE_LIMIT_MS: 0 },
+      });
+      const res = await POST({ json: async () => ({ repoUrl }) });
+      return { status: res.status, body: await res.json(), log };
+    } finally { restore(); }
+  }
+
+  it('a public Merjax repo is refused with the sign-in notice and no host is contacted', async () => {
+    for (const url of ['https://merjax.com/acme/public-repo', 'https://gluecron.com/acme/public-repo']) {
+      const r = await post(url);
+      assert.equal(r.status, 403, url);
+      assert.match(r.body.error, /needs sign-in to read/);
+      assert.deepEqual([r.log.gluecron.length, r.log.github.length], [0, 0]);
+    }
+  });
+
+  it('CONTROL: a public GitHub repo is read and answered', async () => {
+    const r = await post('https://github.com/acme/app');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.ok, true);
+  });
+
+  it('the page says public GitHub repos only, and where a Merjax or private repo goes', () => {
+    assert.match(read('website/app/scan/preview/page.tsx'), /Public GitHub repos only\. A private repo, or one on Merjax/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+describe('the same flow\'s shared components say the true thing', () => {
+  it('FindingsPanel: "All clear" only when nothing was skipped; a partial scan names what was not checked', () => {
+    const src = read('website/app/components/FindingsPanel.tsx');
+    const empty = src.slice(src.indexOf('if (findings.length === 0) {'), src.indexOf('const filtering ='));
+    assert.match(empty, /modules\.filter\(\(m\) => m\.status === "skipped"\)/, 'rows the engine skipped are not passes');
+    assert.match(empty, /\.\.\.notChecked/, 'modules the page knows were cut are named too');
+    assert.match(empty, /Not a pass\./);
+    assert.match(empty, /state="notChecked"/);
+    // CONTROL: the clean branch still exists for a scan that ran everything.
+    assert.match(empty, /state="pass"[^]*All clear\./);
+    assert.match(read('website/app/scan/status/page.tsx'), /notChecked=\{notRun\}/, 'the page passes the budget-cut module names');
+  });
+
+  it('ScanFeedback: no white fill under near-white text', () => {
+    const src = read('website/app/components/ScanFeedback.tsx');
+    assert.doesNotMatch(src, /\bbg-white\b/);
+    assert.match(src, /bg-\[var\(--surface-solid\)\]/);
+    // CONTROL: the old strings are what the detector looks for.
+    assert.match('rounded-xl border border-border bg-white px-4 py-3', /\bbg-white\b/);
   });
 });

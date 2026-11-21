@@ -390,6 +390,7 @@ export default function ScanStatus() {
                 tier={params.tier}
                 onUpgradeToFix={salesOpen ? (_f: Finding) => handleUpgradeToFix("scan_fix") : undefined}
                 scanId={params.id || undefined}
+                notChecked={notRun}
               />
             )}
 
