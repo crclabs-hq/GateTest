@@ -71,11 +71,11 @@ const GUESSED_URLS: Array<{ source: string; destination: string; permanent: bool
   { source: "/contact", destination: "/support", permanent: false },
   { source: "/terms", destination: "/legal/terms", permanent: true },
   { source: "/privacy", destination: "/legal/privacy", permanent: true },
-  // /account never existed; the weekly-digest email's unsubscribe link
-  // (website/app/lib/weekly-digest.js) points at /account/notifications and
-  // already-sent mails carry it. Subscriptions are managed on /billing.
-  { source: "/account", destination: "/dashboard", permanent: false },
-  { source: "/account/notifications", destination: "/billing", permanent: false },
+  // /account and /account/notifications are real pages now (app/account/**).
+  // They were redirected to /dashboard and /billing while they did not exist,
+  // and a config redirect runs BEFORE the filesystem route, so the redirects
+  // outlived the pages and hid them: a signed-in customer asking for
+  // notification settings was shown "Manage your subscription".
 ];
 
 // Sign-in with GitHub IS sign-up (#810), so the URLs a prospect types to
