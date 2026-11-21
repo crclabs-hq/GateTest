@@ -6,11 +6,15 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { makeTempDir } = require('./helpers/tmp-dir');
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
 const ResourceLeakModule = require('../src/modules/resource-leak');
 
 const A = 'resource-leak:proxy-buffers-upstream-body';
 const B = 'resource-leak:fetch-timeout-covers-stream';
+// The growth checks climb the window up to x64 and sample until stable; at the sizes given each shape already
+// runs seconds of the pre-fix quadratic work, so a short climb and a bounded sample count keep the file inside
+// the fast suite's 60 s budget on a loaded box while still failing a super-linear scan (ratio vs limit is in the commit).
+const GROWTH = { maxEscalation: 2, maxRounds: 6 };
 
 async function scan(files) {
   const root = makeTempDir('gt-proxy-stream-');
@@ -20,7 +24,9 @@ async function scan(files) {
     fs.writeFileSync(full, text);
   }
   const checks = [];
-  await new ResourceLeakModule().run({ addCheck(n, passed, d = {}) { checks.push({ name: n, passed, ...d }); } }, { projectRoot: root });
+  try {
+    await new ResourceLeakModule().run({ addCheck(n, passed, d = {}) { checks.push({ name: n, passed, ...d }); } }, { projectRoot: root });
+  } finally { removeTempDir(root); }
   return checks;
 }
 async function ids(src, file = 'src/proxy.ts') {
@@ -360,7 +366,7 @@ describe('proxy-stream rules: work is linear in the function', () => {
       const src = 'async function h(u) {\n  const r = await fetch(u);\n  const t = await r.text();\n  const big = {'
         + Array.from({ length: n }, (_, i) => ` k${i}: ${i}`).join(',') + ' };\n  return new Response(t, { status: r.status });\n}\n';
       return () => scanProxyStream(src, 'src/a.ts');
-    }, { sizes: [1000, 8000] });
+    }, { sizes: [1000, 8000], ...GROWTH });
   });
 });
 
@@ -381,7 +387,7 @@ describe('proxy-stream rules: per-response lookups do not re-walk the function',
       await assertNotSuperlinear(assert, `proxy stream: ${shape}`, (n) => {
         const src = body(n, each);
         return () => scanProxyStream(src, 'src/a.ts');
-      }, { sizes: [250, 2000] });
+      }, { sizes: [250, 2000], ...GROWTH });
     });
   }
   it('CONTROL: 4000 responses in one function are judged (not "not checked") and every finding is kept', () => {
@@ -413,7 +419,7 @@ describe('proxy-stream rules: guards, clears and nesting are bounded', () => {
       await assertNotSuperlinear(assert, `proxy stream: ${shape}`, (n) => {
         const src = mk(n);
         return () => scanProxyStream(src, 'src/a.ts');
-      }, { sizes: [250, 2000] });
+      }, { sizes: [250, 2000], ...GROWTH });
     });
   }
   it('CONTROL: 8000 and 130000 guarded reads are judged and quiet; 4000 clears on the error path are judged and fire', () => {
@@ -473,7 +479,7 @@ describe('proxy-stream rules: guard chains, buffered values, $ identifiers and n
       await assertNotSuperlinear(assert, `proxy stream: ${shape}`, (n) => {
         const src = mk(n);
         return () => scanProxyStream(src, 'src/a.ts');
-      }, { sizes: SIZES[shape] });
+      }, { sizes: SIZES[shape], ...GROWTH });
     });
   }
   it('CONTROL: each shape at the size the review measured is judged, with the findings it had', () => {
