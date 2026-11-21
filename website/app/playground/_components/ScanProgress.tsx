@@ -12,7 +12,9 @@ import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
  * The list is a sibling referenced by `aria-describedby`, never a child: a
  * progressbar's children are presentational, so names inside it would never
  * be announced. No timer and no percentage: the bar is one segment per
- * module, filled when that module finished. Segments are SVG shapes in the
+ * module, filled when that module finished. Nothing here is a live region:
+ * announcing every module as it lands is noise to a screen reader, and the
+ * result announces completion once (page.tsx, "Scan complete"). Segments are SVG shapes in the
  * ink colour, so both themes draw the same structure.
  *
  * The numbers come from lib/scan-progress.js (`progressView`), the one
@@ -34,6 +36,16 @@ export interface ProgressViewModel {
 }
 
 const SEGMENT_GAP = 4;
+
+/**
+ * The count in words. "N of M" only while M is a total the stream gave and the
+ * run is short of it; with no known total the model's `max` is just the number
+ * finished, and "7 of 7" would claim a total nobody announced, so it reads
+ * "7 modules done" (also what a finished run honestly says).
+ */
+export function progressCountText(now: number, max: number): string {
+  return now < max ? `${now} of ${max} modules done` : `${now} ${now === 1 ? "module" : "modules"} done`;
+}
 
 function Segments({ now, max }: { now: number; max: number }) {
   const n = Math.max(max, 1);
@@ -61,10 +73,11 @@ function Segments({ now, max }: { now: number; max: number }) {
 export function ScanProgress({ view, labels = {} }: { view: ProgressViewModel; labels?: Record<string, string> }) {
   const listId = useId();
   const headingId = useId();
+  const countText = progressCountText(view.now, view.max);
   return (
     <section aria-labelledby={headingId} className="card p-5 space-y-3" data-scan-progress="">
       <h2 id={headingId} className="text-base font-semibold text-foreground">
-        Scanning. {view.text}.
+        Scanning. {countText}.
       </h2>
       <div
         role="progressbar"
@@ -72,7 +85,7 @@ export function ScanProgress({ view, labels = {} }: { view: ProgressViewModel; l
         aria-valuemin={0}
         aria-valuemax={view.max}
         aria-valuenow={view.now}
-        aria-valuetext={view.text}
+        aria-valuetext={countText}
         aria-describedby={listId}
       >
         <Segments now={view.now} max={view.max} />
@@ -93,7 +106,6 @@ export function ScanProgress({ view, labels = {} }: { view: ProgressViewModel; l
           {view.notInSuite} modules are not in the free suite. They are listed on the result and never counted as progress.
         </p>
       )}
-      <p className="sr-only" aria-live="polite">{view.text}</p>
     </section>
   );
 }
