@@ -135,8 +135,8 @@ describe('/api/dashboard/usage — identity is the verified session, the logic i
 describe('/dashboard/usage page + <UsageMeter>', () => {
   it('is a signed-in page: same auth check and sign-in card as /dashboard, then fetches the dashboard usage route', () => {
     assert.ok(page.startsWith('"use client";'));
-    assert.ok(page.includes('fetch("/api/auth/me")'));
-    assert.ok(page.includes('href="/api/auth/github"'));
+    assert.ok(page.includes('fetch("/api/auth/me", { signal: ctl.signal })'));
+    assert.ok(page.includes('href="/login?next=%2Fdashboard%2Fusage"'), 'the one sign-in page, not a GitHub-only card');
     assert.match(page, /fetch\(`\/api\/dashboard\/usage\?from=/);
     assert.ok(page.includes('cache: "no-store"'));
     assert.ok(layout.includes('title: "Usage — GateTest"'));
@@ -144,7 +144,9 @@ describe('/dashboard/usage page + <UsageMeter>', () => {
   });
 
   it('the dashboard links to it (discoverable) and the page links back', () => {
-    assert.ok(dashboard.includes('href="/dashboard/usage"'));
+    // The sub-navigation every dashboard page shares (dashboard/layout.tsx) lists it.
+    assert.ok(read('website/app/dashboard/DashboardNav.tsx').includes('href: "/dashboard/usage"'));
+    assert.ok(read('website/app/dashboard/layout.tsx').includes('<DashboardNav />'));
     assert.ok(page.includes('href="/dashboard"'));
   });
 
