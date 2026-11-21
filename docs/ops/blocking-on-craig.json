@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-20",
+  "updated": "2026-11-21",
   "items": [
     {
       "id": "stripe-live-delayed-payment-events",
@@ -1597,6 +1597,36 @@
       "step": "Implemented: a cut or fallback scan with no blocker is error on Merjax (#9327, live since 1049741e5) and on GitHub (#9329); a cut with a real blocker stays failed. Reply only if you want pending until a complete rescan instead.",
       "where": "reply in the session",
       "priority": 3,
+      "done": false
+    },
+    {
+      "id": "tallrig-gatetest-project-retire",
+      "title": "Retire the Tallrig-hosted \"gatetest\" project (gatetest.tallrig.app, answering 503), which builds from a private GitHub repository",
+      "since": "2026-11-21",
+      "priority": 2,
+      "where": "Tallrig dashboard, project \"gatetest\" (relayed by tallrig-36 2026-11-21)",
+      "unblocks": "Craig 2026-11-21 (relayed by tallrig-36): \"we should not be using github only merjax\". GateTest serves from its own box gatetest-1 (ADR-009) and builds from Merjax ccantynz/gatetest main. A second deployment building GateTest from the frozen GitHub mirror could process the shared queue with stale code (CLAUDE.md quality bar §12).",
+      "step": "Retire the Tallrig project (the lead's recommendation), rather than repointing it at Merjax.",
+      "done": false
+    },
+    {
+      "id": "protected-platforms-gatetest-source",
+      "title": "PROTECTED PLATFORMS: point `gatetest_source` at Merjax instead of github.com/ccantynz-alt/gatetest",
+      "since": "2026-11-21",
+      "priority": 3,
+      "where": "CLAUDE.md PROTECTED PLATFORMS section; the Tallrig and Merjax repos' .gatetest.json and gatetest-gate.yml",
+      "unblocks": "The section names github.com/ccantynz-alt/gatetest (frozen at 9b42cb60 since 2026-10-12) as the source both protected repos pull. Under the rules, touching the section needs Craig's go. tallrig-36 is moving Tallrig's own references to https://merjax.com/ccantynz/gatetest.",
+      "step": "Say go to update the section (and integrations/ docs if they name it) to https://merjax.com/ccantynz/gatetest.",
+      "done": false
+    },
+    {
+      "id": "privacy-telemetry-rule-class-wording",
+      "title": "Privacy page: telemetry sends rule CLASS identifiers, never a dependency, file, host or variable name",
+      "since": "2026-11-21",
+      "priority": 2,
+      "where": "website/app/legal/privacy/privacy-content.ts line 41 (Boss Rule 9)",
+      "unblocks": "The telemetry fix (branch fix/telemetry-rule-id-privacy) stops rule ids that embedded customer dependency names (e.g. `dependencies:wildcard:bundler:<package>`) from leaving the machine or appearing on /noise. The proposed wording makes the privacy page match.",
+      "step": "Approve replacing \"module names, rule identifiers, integer counts\" with \"module names, rule class identifiers (the name of the rule, such as `dependencies:wildcard:bundler`, never a dependency, file, host or variable name from your repository), integer counts\".",
       "done": false
     }
   ]
