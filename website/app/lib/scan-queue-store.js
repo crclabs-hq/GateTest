@@ -81,6 +81,13 @@ const MERGE_GATE_REASON = 'merge_gate';
 // `push`, `merge_gate` and `rerequest`): the same first class as the merge gate (gatetest-8e).
 const REREQUEST_REASON = 'rerequest';
 const PRIORITY_STARVE_MINUTES = 60;
+/**
+ * Fairness (2026-11-21): one (host, owner) may hold at most ceil(N / OWNER_CAP_DIVISOR) running scans while
+ * another owner has a claimable row (work-conserving: with nobody else waiting it uses every slot), and
+ * equal-priority rows go to the owner with the fewest running first, then by age. Soft under two truly
+ * simultaneous claims (each statement reads one snapshot); the drain's two lanes can overshoot by one.
+ */
+const OWNER_CAP_DIVISOR = 2;
 const QUEUE_REASON_MAX_LEN = 32;
 /**
  * A reclaimed row (its worker died mid-scan) goes to the BACK of the line:
@@ -250,6 +257,19 @@ const SUPERSEDING_HOSTS = Object.freeze(['github', 'gluecron']);
 const JOIN_IGNORED_METADATA_KEYS = Object.freeze(['eventId', 'supersedable', 'supersededBy', 'callback', 'readRetry', 'coalescedFrom', 'reason']);
 const JOIN_IGNORED_JSON = JSON.stringify(JOIN_IGNORED_METADATA_KEYS);
 const JOIN_HOSTS_JSON = JSON.stringify(SUPERSEDING_HOSTS);
+/**
+ * The push-covered-by-PR relation (GitHub only, 2026-11-21). A push to a branch and the pull_request event
+ * for the same head arrive as two events for one sha and ref; the push has no PR number and a different
+ * base (the push's `before`, not the PR's base), so they are NOT the same request and neither answers the
+ * other symmetrically. The PR-bearing row is the superset (it posts the sticky comment and the commit
+ * status for the sha), so it covers a PR-less push row of the same repository + sha + ref: the claim
+ * never starts the push row while a PR row for that head is queued or running, and the PR row's result
+ * finishes it in markDone. The reverse (a PR row answered from a push scan) is never done: that would
+ * attribute findings against the wrong base. The stated repo visibility is the one metadata key that
+ * differs for a reason (only the pull_request payload carries it), so it joins the ignored keys here.
+ */
+const COVER_IGNORED_METADATA_KEYS = Object.freeze([...JOIN_IGNORED_METADATA_KEYS, 'repoVisibility']);
+const COVER_IGNORED_JSON = JSON.stringify(COVER_IGNORED_METADATA_KEYS);
 
 function normalizeHost(host) {
   if (host === undefined || host === null || host === '') return DEFAULT_HOST;
@@ -605,6 +625,11 @@ function interpretClaim(rows) {
   return { job, deferred: null, slots: 0 };
 }
 
+/** The most running scans one owner may hold while another owner is waiting: ceil(N / OWNER_CAP_DIVISOR). */
+function ownerCapFor(concurrency) {
+  return Math.max(1, Math.ceil(concurrency / OWNER_CAP_DIVISOR));
+}
+
 function runSlotClaim(sql, concurrency) {
   return sql`
     WITH cfg AS (
@@ -614,8 +639,10 @@ function runSlotClaim(sql, concurrency) {
              ${MERGE_GATE_REASON}::text AS first_reason,
              ${REREQUEST_REASON}::text AS second_reason,
              ${PRIORITY_STARVE_MINUTES}::int AS starve_m,
+             ${ownerCapFor(concurrency)}::int AS owner_cap,
              ${JOIN_HOSTS_JSON}::jsonb AS join_hosts,
-             ${JOIN_IGNORED_JSON}::jsonb AS join_ignored
+             ${JOIN_IGNORED_JSON}::jsonb AS join_ignored,
+             ${COVER_IGNORED_JSON}::jsonb AS cover_ignored
     ), slot AS (
       SELECT s.slot FROM scan_slots s, cfg
       WHERE s.slot <= cfg.n
@@ -628,8 +655,19 @@ function runSlotClaim(sql, concurrency) {
       ORDER BY s.slot
       FOR UPDATE OF s SKIP LOCKED
       LIMIT 1
-    ), next AS (
-      SELECT id FROM scan_queue, cfg
+    ), busy AS (
+      SELECT host, lower(split_part(repository, '/', 1)) AS owner, COUNT(*)::int AS n
+      FROM scan_queue WHERE status = 'running' GROUP BY 1, 2
+    ), cand AS (
+      SELECT scan_queue.id,
+             scan_queue.host AS c_host,
+             lower(split_part(scan_queue.repository, '/', 1)) AS c_owner,
+             CASE WHEN scan_queue.metadata->>'reason' IN (cfg.first_reason, cfg.second_reason)
+                       OR scan_queue.next_run_at <= NOW() - make_interval(mins => cfg.starve_m)
+                  THEN 0 ELSE 1 END AS bucket,
+             COALESCE(b.n, 0) AS owner_running
+      FROM scan_queue CROSS JOIN cfg
+      LEFT JOIN busy b ON b.host = scan_queue.host AND b.owner = lower(split_part(scan_queue.repository, '/', 1))
       WHERE EXISTS (SELECT 1 FROM slot)
         AND status = 'queued' AND next_run_at <= NOW()
         AND attempts < cfg.max_attempts
@@ -646,11 +684,31 @@ function runSlotClaim(sql, concurrency) {
             AND (scan_queue.metadata->>'supersedable' = 'true' OR scan_queue.metadata->>'reason' IS NOT NULL)
             AND (COALESCE(r.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.join_ignored)))
                 = (COALESCE(scan_queue.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.join_ignored))))
-      ORDER BY CASE WHEN metadata->>'reason' IN (cfg.first_reason, cfg.second_reason)
-                      OR next_run_at <= NOW() - make_interval(mins => cfg.starve_m)
-                    THEN 0 ELSE 1 END,
-               next_run_at ASC, id ASC
-      FOR UPDATE OF scan_queue SKIP LOCKED
+        AND NOT EXISTS (
+          SELECT 1 FROM scan_queue p
+          WHERE scan_queue.host = 'github' AND scan_queue.pull_request_number IS NULL
+            AND scan_queue.metadata->>'supersedable' = 'true'
+            AND scan_queue.ref IS DISTINCT FROM ('refs/heads/' || (scan_queue.metadata->>'defaultBranch'))
+            AND p.id <> scan_queue.id AND p.host = 'github' AND p.status IN ('queued', 'running')
+            AND p.pull_request_number IS NOT NULL AND p.attempts < cfg.max_attempts
+            AND lower(p.repository) = lower(scan_queue.repository) AND p.sha = scan_queue.sha
+            AND p.ref IS NOT DISTINCT FROM scan_queue.ref
+            AND p.triggered_by IS NOT DISTINCT FROM scan_queue.triggered_by
+            AND p.metadata->>'supersedable' = 'true'
+            AND (COALESCE(p.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.cover_ignored)))
+                = (COALESCE(scan_queue.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.cover_ignored))))
+    ), owners AS (
+      SELECT c_host, c_owner, MIN(owner_running) AS owner_running FROM cand GROUP BY c_host, c_owner
+    ), next AS (
+      SELECT q.id FROM scan_queue q
+      JOIN cand ON cand.id = q.id, cfg
+      WHERE q.status = 'queued'
+        AND (cand.owner_running < cfg.owner_cap
+             OR NOT EXISTS (SELECT 1 FROM owners o
+                            WHERE o.owner_running < cfg.owner_cap
+                              AND (o.c_host, o.c_owner) IS DISTINCT FROM (cand.c_host, cand.c_owner)))
+      ORDER BY cand.bucket, cand.owner_running, q.next_run_at ASC, q.id ASC
+      FOR UPDATE OF q SKIP LOCKED
       LIMIT 1
     ), claimed AS (
       UPDATE scan_queue q
@@ -979,13 +1037,19 @@ async function markDone(id, resultJson, sql, opts = {}) {
       WHERE ${coalesce}::boolean
         AND t.status = 'queued' AND t.id <> m.id
         AND t.host = m.host AND lower(t.repository) = lower(m.repository) AND t.sha = m.sha
-        AND t.ref IS NOT DISTINCT FROM m.ref AND t.base_sha IS NOT DISTINCT FROM m.base_sha
+        AND t.ref IS NOT DISTINCT FROM m.ref
         AND t.triggered_by IS NOT DISTINCT FROM m.triggered_by
-        AND (m.host <> 'github' OR t.pull_request_number IS NOT DISTINCT FROM m.pull_request_number)
         AND (t.metadata->>'supersedable' = 'true' OR t.metadata->>'reason' IS NOT NULL)
         AND (m.metadata->>'supersedable' = 'true' OR m.metadata->>'reason' IS NOT NULL)
-        AND (COALESCE(t.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(${JOIN_IGNORED_JSON}::jsonb)))
-            = (COALESCE(m.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(${JOIN_IGNORED_JSON}::jsonb)))
+        AND ((t.base_sha IS NOT DISTINCT FROM m.base_sha
+              AND (m.host <> 'github' OR t.pull_request_number IS NOT DISTINCT FROM m.pull_request_number)
+              AND (COALESCE(t.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(${JOIN_IGNORED_JSON}::jsonb)))
+                  = (COALESCE(m.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(${JOIN_IGNORED_JSON}::jsonb))))
+          OR (m.host = 'github' AND m.pull_request_number IS NOT NULL AND t.pull_request_number IS NULL
+              AND t.metadata->>'supersedable' = 'true'
+              AND t.ref IS DISTINCT FROM ('refs/heads/' || (t.metadata->>'defaultBranch'))
+              AND (COALESCE(t.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(${COVER_IGNORED_JSON}::jsonb)))
+                  = (COALESCE(m.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(${COVER_IGNORED_JSON}::jsonb)))))
       FOR UPDATE OF t SKIP LOCKED
     ), twins AS (
       UPDATE scan_queue t
@@ -1591,6 +1655,43 @@ async function readDuplicateShaRows(sql) {
   return { checked: true, groups: row.groups, rows: row.rows };
 }
 
+/** How many repositories the per-repository breakdown lists. */
+const REPO_BREAKDOWN_LIMIT = 10;
+
+/**
+ * The repositories holding the queue: top REPO_BREAKDOWN_LIMIT (host, repository) by queued count, with
+ * their running count and the age of their oldest queued row. Counts and ages only (no sha, no event
+ * id); it names repositories, so it belongs on the admin surface, never a public one. Not checked when
+ * the read fails.
+ */
+async function readRepoBreakdown(sql) {
+  const rows = await sql`
+    SELECT host, MIN(repository) AS repository,
+           COUNT(*) FILTER (WHERE status = 'queued')::int AS queued,
+           COUNT(*) FILTER (WHERE status = 'running')::int AS running,
+           EXTRACT(EPOCH FROM (NOW() - MIN(created_at) FILTER (WHERE status = 'queued')))::int AS oldest_queued_age_s
+    FROM scan_queue
+    WHERE status IN ('queued', 'running')
+    GROUP BY host, lower(repository)
+    ORDER BY queued DESC, running DESC, host, lower(repository)
+    LIMIT ${REPO_BREAKDOWN_LIMIT}
+  `;
+  const list = Array.isArray(rows) ? rows : [];
+  if (list.some((r) => !r || typeof r.repository !== 'string' || typeof r.host !== 'string')) {
+    return { checked: false, reason: 'not checked: the per-repository read returned rows it could not parse' };
+  }
+  return {
+    checked: true,
+    repos: list.map((r) => ({
+      host: r.host,
+      repository: r.repository,
+      queued: Number(r.queued) || 0,
+      running: Number(r.running) || 0,
+      oldest_queued_age_s: r.oldest_queued_age_s === null || r.oldest_queued_age_s === undefined ? null : Number(r.oldest_queued_age_s),
+    })),
+  };
+}
+
 /** A recent read that did not answer. Never echoes a connection string. */
 function recentNotChecked(err) {
   const raw = String(err && err.message ? err.message : err).replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<url>').slice(0, 200);
@@ -1616,7 +1717,7 @@ async function getQueueStats(sql, opts = {}) {
   if (!sql || typeof sql !== 'function') {
     throw new Error('getQueueStats: sql tagged-template is required');
   }
-  const [rows, slots, recent, duplicateShaRows] = await Promise.all([
+  const [rows, slots, recent, duplicateShaRows, repoBreakdown] = await Promise.all([
     sql`
       SELECT status, COUNT(*)::int AS n,
              EXTRACT(EPOCH FROM (NOW() - MIN(created_at)))::int AS oldest_age_s
@@ -1626,13 +1727,14 @@ async function getQueueStats(sql, opts = {}) {
     readSlotUsage(sql, opts).catch(slotsNotChecked),
     readRecentTerminal(sql).catch(recentNotChecked),
     readDuplicateShaRows(sql).catch(recentNotChecked),
+    readRepoBreakdown(sql).catch(recentNotChecked),
   ]);
   const stats = { queued: 0, running: 0, done: 0, dead: 0, oldest_queued_age_s: null };
   for (const r of Array.isArray(rows) ? rows : []) {
     if (r.status in stats) stats[r.status] = r.n;
     if (r.status === 'queued') stats.oldest_queued_age_s = r.oldest_age_s;
   }
-  return { ...stats, slots, recent, duplicateShaRows };
+  return { ...stats, slots, recent, duplicateShaRows, repoBreakdown };
 }
 
 /**
@@ -1676,6 +1778,8 @@ module.exports = {
   MERGE_GATE_REASON,
   REREQUEST_REASON,
   PRIORITY_STARVE_MINUTES,
+  ownerCapFor,
+  COVER_IGNORED_METADATA_KEYS,
   QUEUE_REASON_MAX_LEN,
   SUPERSEDES_MAX_LEN,
   JOIN_IGNORED_METADATA_KEYS,

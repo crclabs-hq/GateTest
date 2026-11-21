@@ -53,6 +53,8 @@ const {
   REREQUEST_REASON,
   JOIN_IGNORED_METADATA_KEYS,
   PRIORITY_STARVE_MINUTES,
+  ownerCapFor,
+  COVER_IGNORED_METADATA_KEYS,
   STUCK_RUNNING_MINUTES,
   STUCK_MARGIN_MINUTES,
   HOSTED_SCAN_BUDGET_MS,
@@ -414,7 +416,7 @@ describe('claimNextJob', () => {
     assert.deepStrictEqual(job, claimed);
 
     const call = sql.calls[0];
-    assert.match(call.text, /FOR UPDATE OF scan_queue SKIP LOCKED/i);
+    assert.match(call.text, /FOR UPDATE OF q SKIP LOCKED/i);
     assert.match(call.text, /UPDATE scan_queue/i);
     assert.match(call.text, /status = 'running'/);
     assert.match(call.text, /attempts = q\.attempts \+ 1/);
@@ -425,7 +427,7 @@ describe('claimNextJob', () => {
     await claimNextJob(sql);
     const call = sql.calls[0];
     assert.match(call.text, /AND attempts < cfg\.max_attempts/);
-    assert.deepStrictEqual(call.values, [2, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES, JSON.stringify(['github', 'gluecron']), JSON.stringify(JOIN_IGNORED_METADATA_KEYS)]);
+    assert.deepStrictEqual(call.values, [2, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES, ownerCapFor(2), JSON.stringify(['github', 'gluecron']), JSON.stringify(JOIN_IGNORED_METADATA_KEYS), JSON.stringify(COVER_IGNORED_METADATA_KEYS)]);
   });
 
   it('returns null when the queue is empty', async () => {
@@ -450,8 +452,8 @@ describe('claimNextJob — one statement claims a job AND a free slot (GT-3.13)'
     assert.match(text, /slot AS \(\s*SELECT s\.slot FROM scan_slots s, cfg\s+WHERE s\.slot <= cfg\.n/);
     assert.match(text, /ORDER BY s\.slot\s+FOR UPDATE OF s SKIP LOCKED\s+LIMIT 1/);
     // 2. the job is only claimed when a slot was locked
-    assert.match(text, /next AS \(\s*SELECT id FROM scan_queue, cfg\s+WHERE EXISTS \(SELECT 1 FROM slot\)/);
-    assert.match(text, /FOR UPDATE OF scan_queue SKIP LOCKED/);
+    assert.match(text, /cand AS \(\s*SELECT scan_queue\.id,[\s\S]*FROM scan_queue CROSS JOIN cfg[\s\S]*WHERE EXISTS \(SELECT 1 FROM slot\)/);
+    assert.match(text, /next AS \(\s*SELECT q\.id FROM scan_queue q\s+JOIN cand[\s\S]*ORDER BY cand\.bucket, cand\.owner_running, q\.next_run_at ASC, q\.id ASC\s+FOR UPDATE OF q SKIP LOCKED/);
     // 3. the slot is pointed at the claimed job and attempt, in the same statement
     assert.match(text, /UPDATE scan_slots s\s+SET job_id = claimed\.id, attempts = claimed\.attempts, claimed_at = NOW\(\)\s+FROM slot, claimed/);
   });
@@ -459,7 +461,9 @@ describe('claimNextJob — one statement claims a job AND a free slot (GT-3.13)'
   it('binds the cap, the slot staleness threshold, MAX_ATTEMPTS and the merge-gate priority once, in cfg', async () => {
     const sql = makeFakeSql([[]]);
     await claimNextJob(sql, { concurrency: 7 });
-    assert.deepStrictEqual(sql.calls[0].values, [7, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES, JSON.stringify(['github', 'gluecron']), JSON.stringify(JOIN_IGNORED_METADATA_KEYS)]);
+    assert.deepStrictEqual(sql.calls[0].values, [7, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES, ownerCapFor(7), JSON.stringify(['github', 'gluecron']), JSON.stringify(JOIN_IGNORED_METADATA_KEYS), JSON.stringify(COVER_IGNORED_METADATA_KEYS)]);
+    assert.strictEqual(ownerCapFor(7), 4, 'ceil(N/2)');
+    assert.strictEqual(ownerCapFor(1), 1, 'a single slot is never capped to zero');
     const sql2 = makeFakeSql([[]]);
     await claimNextJob(sql2, { env: { GATETEST_SCAN_CONCURRENCY: '3' } });
     assert.strictEqual(sql2.calls[0].values[0], 3, 'the env var is the cap');
@@ -471,7 +475,7 @@ describe('claimNextJob — one statement claims a job AND a free slot (GT-3.13)'
     const { text } = sql.calls[0];
     assert.match(text, /s\.job_id IS NULL\s+OR s\.claimed_at < NOW\(\) - make_interval\(secs => cfg\.stale_s\)/);
     // The staleness test must not read another table's (possibly stale) snapshot.
-    const slotCte = text.slice(text.indexOf('slot AS ('), text.indexOf('next AS ('));
+    const slotCte = text.slice(text.indexOf('slot AS ('), text.indexOf('busy AS ('));
     assert.doesNotMatch(slotCte, /FROM scan_queue/, 'no cross-table read in the free-slot test');
     assert.doesNotMatch(text, /stuck_min/, 'the 10-minute job-reclaim threshold no longer decides slot capacity');
     assert.ok(SLOT_STALE_SECONDS >= 3 * SLOT_HEARTBEAT_SECONDS, 'stale = at least three missed beats');
@@ -1045,7 +1049,8 @@ describe('getQueueStats', () => {
       { status: 'done', n: 40, oldest_age_s: 90000 },
       { status: 'dead', n: 2, oldest_age_s: 500 },
     ];
-    const { slots, recent, duplicateShaRows, ...counts } = await getQueueStats(sql);
+    const { slots, recent, duplicateShaRows, repoBreakdown, ...counts } = await getQueueStats(sql);
+    assert.strictEqual(repoBreakdown.checked, false, 'rows the breakdown cannot parse are not checked, never an empty list');
     assert.strictEqual(duplicateShaRows.checked, false, 'an unreadable duplicate read is not checked, never zeros');
     assert.strictEqual(recent.checked, false, 'a recent read that came back unreadable is not checked, never zeros (AUDIT-4)');
     assert.deepStrictEqual(counts, { queued: 3, running: 1, done: 40, dead: 2, oldest_queued_age_s: 120 });
@@ -1056,7 +1061,8 @@ describe('getQueueStats', () => {
   });
 
   it('empty queue → zeros and null age', async () => {
-    const { slots, recent, duplicateShaRows, ...counts } = await getQueueStats(async () => []);
+    const { slots, recent, duplicateShaRows, repoBreakdown, ...counts } = await getQueueStats(async () => []);
+    assert.deepStrictEqual(repoBreakdown, { checked: true, repos: [] });
     assert.strictEqual(duplicateShaRows.checked, false);
     assert.strictEqual(recent.checked, false, 'no row from the recent read is not "nothing happened"');
     assert.deepStrictEqual(counts, { queued: 0, running: 0, done: 0, dead: 0, oldest_queued_age_s: null });
