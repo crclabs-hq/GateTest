@@ -6,9 +6,34 @@
  * Embeddable badge available at /api/score?owner=X&repo=Y&format=badge
  */
 import Link from "next/link";
-import { SITE_URL } from "@/app/lib/site-url";
+import type { Metadata } from "next";
+import { SITE_URL, siteUrl } from "@/app/lib/site-url";
 import PageHero from "../../../components/site/PageHero";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { validName, supportedHost } = require("../../parse-repo") as {
+  validName: (owner: string, repo: string) => boolean;
+  supportedHost: (host: string) => string | null;
+};
 export const dynamic = "force-dynamic";
+
+// The layout's metadata cannot see the query string, so it names the GitHub
+// page. This one (the page's wins) points a Merjax repository at its own
+// address, and keeps an address the lookup cannot answer for out of the index.
+export async function generateMetadata({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ owner: string; repo: string }>;
+  searchParams: Promise<{ host?: string | string[] }>;
+}): Promise<Metadata> {
+  const { owner, repo } = await params;
+  const { host: h } = await searchParams;
+  const raw = Array.isArray(h) ? h[0] : h;
+  const host = raw === undefined ? "github.com" : supportedHost(raw);
+  if (!validName(owner, repo) || !host) return { robots: { index: false, follow: false } };
+  const slug = `${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  return { alternates: { canonical: siteUrl(`/score/${slug}${host === "merjax.com" ? "?host=merjax.com" : ""}`) } };
+}
 
 interface ScoreData {
   owner: string;
@@ -30,6 +55,8 @@ interface ScoreData {
   badge?: string;
   readme?: string;
   message?: string;
+  /** The lookup could not run (timeout, 429, 5xx, unreadable body): never a score and never "no scans". */
+  unavailable?: boolean;
 }
 
 async function fetchScore(owner: string, repo: string, host?: string): Promise<ScoreData> {
@@ -37,11 +64,14 @@ async function fetchScore(owner: string, repo: string, host?: string): Promise<S
   // which a hand-typed env var usually has, and which turns this into a
   // double-slash fetch.
   const base = SITE_URL;
+  const down: ScoreData = { owner, repo, score: null, grade: null, label: null, color: null, unavailable: true };
   try {
-    const res = await fetch(`${base}/api/score?owner=${owner}&repo=${repo}${host ? `&host=${encodeURIComponent(host)}` : ""}`, { cache: "no-store" });
-    return res.json();
+    // owner, repo and host were validated by the caller (letters, digits, `_`, `.`, `-`; a known host).
+    const res = await fetch(`${base}/api/score?owner=${owner}&repo=${repo}${host ? `&host=${encodeURIComponent(host)}` : ""}`, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return down;
+    return await res.json();
   } catch {
-    return { owner, repo, score: null, grade: null, label: null, color: null, message: "Could not load score" };
+    return down;
   }
 }
 
@@ -76,11 +106,19 @@ export default async function ScorePage({
   searchParams,
 }: {
   params: Promise<{ owner: string; repo: string }>;
-  searchParams: Promise<{ host?: string }>;
+  searchParams: Promise<{ host?: string | string[] }>;
 }) {
   const { owner, repo } = await params;
-  const { host } = await searchParams;
-  const data = await fetchScore(owner, repo, host);
+  const { host: hostParam } = await searchParams;
+  const hostRaw = Array.isArray(hostParam) ? hostParam[0] : hostParam;
+  const host = hostRaw === undefined ? "github.com" : supportedHost(hostRaw);
+  const nameOk = validName(owner, repo);
+  // Nothing is looked up for a name or host the lookup cannot answer for.
+  const data: ScoreData = nameOk && host
+    ? await fetchScore(owner, repo, host === "github.com" ? undefined : host)
+    : { owner, repo, score: null, grade: null, label: null, color: null };
+  const state = !nameOk ? "invalid" : !host ? "unsupported-host" : data.unavailable ? "unavailable" : data.score !== null ? "result" : "no-scan";
+  const hostLabel = host === "merjax.com" ? "Merjax" : "GitHub";
 
   const hasScore = data.score !== null;
   const tierLabel: Record<string, string> = {
@@ -96,17 +134,35 @@ export default async function ScorePage({
         eyebrow="Public quality score"
         align="center"
         title={
-          <>
+          <span className="[overflow-wrap:anywhere]">
             <span className="text-muted">{owner}</span>
             <span className="text-muted/50 mx-2">/</span>
             <span>{repo}</span>
-          </>
+          </span>
         }
-        lede="GateTest quality score · computed from the latest scan on record"
+        lede={nameOk && host ? `GateTest quality score on ${hostLabel} · computed from the latest scan on record` : "GateTest quality score"}
       />
 
-      <div className="max-w-5xl mx-auto px-6 py-16">
-        {hasScore ? (
+      <div className="max-w-5xl mx-auto px-6 py-16" data-state={state}>
+        {state === "invalid" || state === "unsupported-host" ? (
+          <div className="card text-center py-16 px-6">
+            <h2 className="font-display text-2xl font-bold text-foreground mb-2">{state === "invalid" ? "That is not a repository address" : "That host is not supported"}</h2>
+            <p className="text-foreground-secondary mb-8">
+              {state === "invalid"
+                ? "A repository name can use letters, digits, dots, hyphens and underscores only. Use owner/name, for example expressjs/express."
+                : "Scores are only available for repositories on GitHub and Merjax."}
+            </p>
+            <Link href="/score" className="btn-cta inline-flex min-h-11 items-center px-8 py-3">Look up another repository</Link>
+          </div>
+        ) : state === "unavailable" ? (
+          <div className="card text-center py-16 px-6" role="status">
+            <h2 className="font-display text-2xl font-bold text-foreground mb-2">Could not check just now</h2>
+            <p className="text-foreground-secondary mb-8 [overflow-wrap:anywhere]">
+              We could not look up a score for {owner}/{repo} right now. This says nothing about the repository; try again in a minute.
+            </p>
+            <Link href={host === "merjax.com" ? `/score/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}?host=merjax.com` : `/score/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`} className="btn-cta inline-flex min-h-11 items-center px-8 py-3">Try again</Link>
+          </div>
+        ) : hasScore ? (
           <>
             {/* Score card */}
             <div className="card flex flex-col sm:flex-row items-center gap-10 p-8 mb-8">
@@ -184,7 +240,7 @@ export default async function ScorePage({
           <div className="card text-center py-16 px-6">
             <div className="font-display text-6xl font-semibold text-muted/30 mb-4" aria-hidden="true">?</div>
             <h2 className="font-display text-2xl font-bold text-foreground mb-2">No scans found</h2>
-            <p className="text-foreground-secondary mb-8">
+            <p className="text-foreground-secondary mb-8 [overflow-wrap:anywhere]">
               {owner}/{repo} hasn&apos;t been scanned yet. Run a GateTest scan to get a public score.
             </p>
             <a

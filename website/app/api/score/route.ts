@@ -22,6 +22,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createSql } from "@/app/lib/db-driver.js";
 import { badgeUrl } from "@/app/lib/site-url";
 import { withRef } from "@/app/lib/attribution";
+import { validName, MAX_OWNER_LENGTH, MAX_REPO_LENGTH } from "@/app/score/parse-repo.js";
 import { getLatestScanForRepo, countModuleStatuses, canonicalScanHost, SCAN_HOSTS } from "@/app/lib/scan-history-store";
 
 function computeScore(scan: {
@@ -124,7 +125,8 @@ function buildBadgeSvg(owner: string, repo: string, score: number, grade: string
  */
 async function getLatestScan(owner: string, repo: string, host: string) {
   const dbUrl = process.env.DATABASE_URL;
-  if (!dbUrl) return null;
+  // Not configured, or the lookup threw: "could not check", never "no scan".
+  if (!dbUrl) return UNAVAILABLE;
 
   try {
     const sql = createSql(dbUrl);
@@ -152,18 +154,31 @@ async function getLatestScan(owner: string, repo: string, host: string) {
       scannedAt: r.scannedAt,
     };
   } catch {
-    return null;
+    return UNAVAILABLE;
   }
+}
+
+const UNAVAILABLE = Symbol("score lookup unavailable");
+
+/** The grey "?" badge: no scan on record (200) or the lookup could not run (503). */
+function greyBadge(owner: string, repo: string, status: number, cache: string) {
+  return new NextResponse(buildBadgeSvg(owner, repo, 0, "?", "#6b7280"), { status, headers: { "Content-Type": "image/svg+xml", "Cache-Control": cache } });
 }
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
-  const owner = (searchParams.get("owner") || "").replace(/[^a-zA-Z0-9_.-]/g, "");
-  const repo = (searchParams.get("repo") || "").replace(/[^a-zA-Z0-9_.-]/g, "");
+  const owner = searchParams.get("owner") || "";
+  const repo = searchParams.get("repo") || "";
   const format = searchParams.get("format") || "json";
 
   if (!owner || !repo) {
     return NextResponse.json({ error: "owner and repo are required" }, { status: 400 });
+  }
+  // Rejected, not "cleaned": stripping characters used to turn `a/b` into
+  // `ab` and answer for a different repository. 400 before any lookup, and
+  // before the badge (whose width grows with the name) is built.
+  if (!validName(owner, repo)) {
+    return NextResponse.json({ error: `owner and repo may use letters, digits, dots, hyphens and underscores only (owner up to ${MAX_OWNER_LENGTH} characters, repo up to ${MAX_REPO_LENGTH})` }, { status: 400 });
   }
 
   const host = searchParams.get("host") || "github.com";
@@ -173,10 +188,17 @@ export async function GET(req: NextRequest) {
 
   const scan = await getLatestScan(owner, repo, host);
 
+  if (scan === UNAVAILABLE) {
+    // A lookup that could not run is not "no scan" and never a grade.
+    if (format === "badge") {
+      return greyBadge(owner, repo, 503, "no-store");
+    }
+    return NextResponse.json({ error: "score lookup unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } });
+  }
+
   if (!scan) {
     if (format === "badge") {
-      const svg = buildBadgeSvg(owner, repo, 0, "?", "#6b7280");
-      return new NextResponse(svg, { headers: { "Content-Type": "image/svg+xml", "Cache-Control": "no-cache" } });
+      return greyBadge(owner, repo, 200, "no-cache");
     }
     return NextResponse.json({ owner, repo, score: null, grade: null, message: "No scans found for this repo" });
   }
@@ -195,6 +217,10 @@ export async function GET(req: NextRequest) {
     });
   }
 
+  // A repository on the other host must not wear a badge or link that reads github.com.
+  const onMerjax = canonicalScanHost(host) !== SCAN_HOSTS[0];
+  const hostQ = onMerjax ? "&host=merjax.com" : "";
+  const pageHostQ = onMerjax ? "?host=merjax.com" : "";
   return NextResponse.json({
     owner,
     repo,
@@ -208,7 +234,7 @@ export async function GET(req: NextRequest) {
       ageDays,
       issues: scan.issues,
     },
-    badge: badgeUrl(`/api/score?owner=${owner}&repo=${repo}&format=badge`),
-    readme: `[![GateTest Score](${badgeUrl(`/api/score?owner=${owner}&repo=${repo}&format=badge`)})](${withRef(badgeUrl(`/score/${owner}/${repo}`), "badge")})`,
+    badge: badgeUrl(`/api/score?owner=${owner}&repo=${repo}&format=badge${hostQ}`),
+    readme: `[![GateTest Score](${badgeUrl(`/api/score?owner=${owner}&repo=${repo}&format=badge${hostQ}`)})](${withRef(badgeUrl(`/score/${owner}/${repo}${pageHostQ}`), "badge")})`,
   });
 }
