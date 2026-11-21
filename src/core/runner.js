@@ -2151,7 +2151,7 @@ class GateTestRunner extends EventEmitter {
       // to every reporter; null when the scan did not apply the file.
       ignoreWarnings: ignoreUsage ? ignoreUsage.warnings : [],
       ignoreNotJudged: ignoreUsage ? ignoreUsage.notJudged : [],
-      ignoreFile: ignoreUsage ? { path: '.gatetestignore', lines: ignoreUsage.lines, applied: ignoreUsage.applied, warnings: ignoreUsage.warnings, notJudged: ignoreUsage.notJudged } : null,
+      ignoreFile: ignoreUsage ? { path: '.gatetestignore', lines: ignoreUsage.lines, applied: ignoreUsage.applied, warnings: ignoreUsage.warnings, notApplied: ignoreUsage.notApplied, notJudged: ignoreUsage.notJudged } : null,
       overrides: acceptedRiskOverrides,
       flaky,
       flake,

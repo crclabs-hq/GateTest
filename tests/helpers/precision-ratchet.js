@@ -60,14 +60,33 @@ function compareConstants(base, head) {
   return out;
 }
 
+/**
+ * A ledger's rules, or the reason it cannot be read. Fail closed: a missing or
+ * non-array `rules` key, a row without a ruleId, or a standing string outside
+ * RANK is a problem, never an empty list and never a skipped row.
+ */
+function ledgerRules(ledger, label) {
+  if (!ledger || typeof ledger !== 'object' || !Array.isArray(ledger.rules)) {
+    return { rules: [], problems: [`${label} ledger: \`rules\` is missing or not an array (not comparable)`] };
+  }
+  const problems = [];
+  for (const r of ledger.rules) {
+    if (!r || typeof r.ruleId !== 'string') problems.push(`${label} ledger: a rule row has no ruleId`);
+    else if (!Object.prototype.hasOwnProperty.call(RANK, r.standing)) problems.push(`${r.ruleId}: unknown standing ${JSON.stringify(r.standing)} in the ${label} ledger`);
+  }
+  return { rules: ledger.rules, problems };
+}
+
 function compareStanding(base, head) {
-  const out = [];
-  const baseBy = new Map((base.rules || []).map((r) => [r.ruleId, r]));
-  for (const h of head.rules || []) {
+  const b0 = ledgerRules(base, 'base');
+  const h0 = ledgerRules(head, 'head');
+  const out = [...b0.problems, ...h0.problems];
+  if (out.length) return out;
+  const baseBy = new Map(b0.rules.map((r) => [r.ruleId, r]));
+  for (const h of h0.rules) {
     const b = baseBy.get(h.ruleId);
-    const hRank = RANK[h.standing];
     const bRank = b ? RANK[b.standing] : RANK.unproven;
-    if (hRank === undefined || bRank === undefined || hRank <= bRank) continue;
+    if (RANK[h.standing] <= bRank) continue;
     const bN = b ? b.n || 0 : 0;
     if (!((h.n || 0) > bN)) out.push(`${h.ruleId}: standing ${b ? b.standing : 'new'} -> ${h.standing} with no new judged evidence (n ${bN} -> ${h.n || 0})`);
   }

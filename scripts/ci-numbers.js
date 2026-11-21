@@ -24,7 +24,7 @@
 //
 // Usage:
 //   MERJAX_TOKEN=... node scripts/ci-numbers.js [--days 7] [--repo owner/name]
-//       [--out docs/ops/CI-NUMBERS.md] [--max-pages 60] [--timings durations.json] [--stdout]
+//       [--out docs/ops/CI-NUMBERS.md] [--max-pages 1000] [--timings durations.json] [--stdout]
 // Behind an HTTPS proxy on Node 22, add NODE_USE_ENV_PROXY=1. The token is only
 // ever sent as the Authorization header; it is never printed or written.
 //
@@ -40,6 +40,11 @@ const GATE_NAME = 'CI — merge gate';
 const DEFAULT_REPO = 'ccantynz/gatetest';
 const { DEFAULT_GIT_HOST_URL: DEFAULT_BASE, merjaxEnv } = require('../src/core/git-host-config');
 const DEFAULT_OUT = 'docs/ops/CI-NUMBERS.md';
+// The listing is ordered per workflow, not by time, so a rarely-run workflow
+// (the weekly digest) is reached only near its end. Measured 2026-11-20: ~11,000
+// runs (~110 pages of 100), growing ~12 pages a week; 60 stopped short (issue
+// #22344). 1000 pages leaves years of headroom; the cap still reports NOT CHECKED.
+const DEFAULT_MAX_PAGES = 1000;
 const DAY_MS = 86400000;
 const FINISHED = new Set(['success', 'failure']);
 
@@ -326,7 +331,7 @@ function knownWorkflowNames(dir = path.join(__dirname, '..', '.gluecron', 'workf
  * a failure comes back as `error` with whatever pages were read.
  * @returns {Promise<{ runs: object[], pages: number, error: string|null, exhausted: boolean, unreached: string[] }>}
  */
-async function fetchRuns({ repo = DEFAULT_REPO, token, knownWorkflows, days = 7, now = Date.now(), perPage = 100, maxPages = 60, base = DEFAULT_BASE, fetchImpl = globalThis.fetch }) {
+async function fetchRuns({ repo = DEFAULT_REPO, token, knownWorkflows, days = 7, now = Date.now(), perPage = 100, maxPages = DEFAULT_MAX_PAGES, base = DEFAULT_BASE, fetchImpl = globalThis.fetch }) {
   if (!token) return { runs: [], pages: 0, error: 'MERJAX_TOKEN (or GLUECRON_TOKEN) is not set, so the runs API was not asked', exhausted: false, unreached: [...(knownWorkflows || [])] };
   if (typeof fetchImpl !== 'function') return { runs: [], pages: 0, error: 'this Node has no fetch', exhausted: false, unreached: [...(knownWorkflows || [])] };
   // Paging may stop early only against a known set of workflows: with none, a
@@ -368,7 +373,7 @@ function workflowNotes(fetched, known, days, now) {
 }
 
 function parseArgs(argv) {
-  const o = { days: 7, repo: DEFAULT_REPO, out: DEFAULT_OUT, maxPages: 60, stdout: false, timings: null };
+  const o = { days: 7, repo: DEFAULT_REPO, out: DEFAULT_OUT, maxPages: DEFAULT_MAX_PAGES, stdout: false, timings: null };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--days') o.days = Number(argv[++i]);
