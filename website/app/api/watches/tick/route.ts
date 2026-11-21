@@ -1,5 +1,5 @@
 /**
- * Watchdog Tick — runs every N minutes via Vercel Cron.
+ * Watchdog Tick — fired every 5 minutes by gatetest-watches.timer on the box.
  *
  * GET /api/watches/tick
  *
@@ -633,8 +633,14 @@ export async function GET(req: NextRequest) {
     const mailTransport = require("@/app/lib/mail-transport") as Record<string, unknown> & {
       deliver: unknown;
     };
-    const medicRun = await tickCalls.runWithBudget(() => runMedicSweep({
+    const { guardedFetch } = require("@/app/lib/guarded-fetch") as { guardedFetch: unknown };
+    const medicRun = await tickCalls.runWithBudget((signal: AbortSignal) => runMedicSweep({
       sql,
+      signal,
+      // The whole-site probes call the app's own loopback address only
+      // (lib/medic/site-probes.js refuses anything else), never the public name.
+      siteBase: `http://127.0.0.1:${process.env.PORT || "3000"}`,
+      guardedFetch,
       env: process.env,
       now: new Date(),
       mailTransport,
@@ -653,8 +659,14 @@ export async function GET(req: NextRequest) {
         webBase: gluecronWebBase(),
       },
       fetchJson: async (path: string) => {
-        const res = await fetch(`${baseUrl}${path}`, { cache: "no-store" });
-        return res.json();
+        // Bounded, and by the budget's signal too. A verdict route answers 503 WITH its
+        // verdict (deep health, degraded), so a non-2xx JSON object is returned as the
+        // answer; anything else (an HTML error page, a bare 502) throws and the case
+        // reports it, never reads it as a verdict.
+        const res = await fetch(`${baseUrl}${path}`, { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
+        const answer: unknown = await res.json();
+        if (!res.ok && (answer === null || typeof answer !== "object")) throw new Error(`HTTP ${res.status}`);
+        return answer;
       },
     }), { label: "medic sweep", capMs: tickCalls.MEDIC_CAP_MS, deadline: tickDeadline });
     // Out of tick time: the sweep is reported not run (it self-gates to ~30 min,

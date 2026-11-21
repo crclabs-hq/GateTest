@@ -1,4 +1,4 @@
-# The GateTest medic — platform self-test board + bounded repairs
+# The GateTest medic — the whole-site board + bounded repairs
 
 > Craig, 2026-10-04: "gatetest needs its own medic but please follow
 > tallrig is doing … so we are not reinventing the wheel." Same day:
@@ -38,11 +38,40 @@ The sweep is carried by the watchdog tick (`/api/watches/tick`, box cron
    `medic_actions`. With autopilot off the board still updates and every
    would-be action is recorded `skipped` — observing never stops.
 
+## The whole site (ADR-028 Stage 1a)
+
+The board is generated from `website/app/data/site-inventory.json`, the
+map of every page, API route and systemd unit, written by
+`node scripts/ops/generate-site-inventory.js` from the tree and the
+hand-written classes in `scripts/ops/site-inventory-overrides.json`
+(`--check` is what `tests/site-inventory.test.js` runs). Each entry has one
+probe class, and classification is default-deny: a route with no class fails
+the test.
+
+| Class | What the medic does |
+|---|---|
+| `page` | GET on the app's own loopback address; the expected status (public 200, gated 200 or a redirect or 401/403) and a rendered-document marker, so an error boundary is not a pass |
+| `read` | GET a safe, unauthenticated read; expected status and, where named, a JSON key |
+| `mount` | an uncredentialed request that must be REFUSED (401, 403, 405 or 400): proves the route is deployed and guarded. Every non-GET route, the two tick routes and every admin-guarded GET. Never sends a credential |
+| `declared` | listed, never requested, with the reason: a GET that changes state or starts a flow (the ticks' work, OAuth sign-in and callbacks, the badge, checkout) or one not yet proven free of side effects. Reported as `not_checked: declared` |
+| `unit` | systemd units and timers: `not_checked: no box reader` until the box executor (ADR-028 Stage 3) writes status |
+
+Every tick runs one slice of the requested entries (a sixth of them, so the
+whole inventory is covered about every 30 minutes), claimed with one atomic
+write on a `medic_controls` row (`site-cursor`), at most 4 s of the tick's
+6 s medic budget, 8 at a time, loopback only through `guardedFetch`. Each
+verdict is a `medic_board` row keyed `site:<entry id>`. The slice is skipped,
+and `/api/medic/status` `site.lastSlice` says why, while the oldest queued
+scan is older than the queue-stuck limit, deep health reports `db` not ok, or
+the previous slice's median probe time was over 1 s. The coverage
+(`site` on `/api/medic/status`) reads: per kind, total, ok, failing, not
+checked, and the not-checked reasons.
+
 ## The cases
 
 | Case | Red means |
 |---|---|
-| `platform:readiness` | `/api/health/deep` is down/degraded (its own failing list is the evidence) |
+| `platform:readiness` | a required deep-health check (db, queue, ai) is not ok, judged by `computePlatformHealth`, the function behind `healthy` on `/api/platform-status` (its failing list is the evidence). An `ai: unknown` reading (no AI call in the window) is `not_checked`, never red and never green; it was red on every quiet day until ADR-028 Stage 1a |
 | `queue:drain` | the oldest queued scan has waited > 15 min |
 | `worker:liveness` | queued work exists but nothing claimed a row recently (silent-cron class) |
 | `medic:heartbeat` | the previous sweep is > 90 min old — the tick stopped carrying the medic |
@@ -372,6 +401,10 @@ control.
   touch (the Tallrig 2026-09-09 lesson, adopted as doctrine here). No
   merges either: each rung proposes a draft PR and stops. No workflow
   dispatch, re-run or cancel: the fixer reads runs, it never starts one.
+- **The medic writes only to `medic/…` branches.** `propose.js` refuses any
+  other branch name and any write whose target is the default branch; the
+  token's scope is not the control (`tests/medic-branch-guard.test.js`).
+  Site probes are GETs to the app's own loopback address, never a write.
 - **No repairs that already exist elsewhere**: the queue self-reclaims
   (`reclaimStuck`), customer watches self-heal (`heal_history`). A medic
   action for those would be a second definition of one repair.
