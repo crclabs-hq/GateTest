@@ -103,6 +103,18 @@ suite('claim fairness across owners (real PostgreSQL)', () => {
     assert.equal((await claimN(2)).job.event_id, other, 'priority orders rows inside the allowance; it never lifts an owner past its cap');
   });
 
+  it('DESIGNED - the cap outranks priority, bounded by one scan: a capped owner\'s merge_gate row is the next claim once its own running scan finishes', async () => {
+    await reset(2);
+    await add('a/r', 30);
+    const first = await claimN(2);
+    assert.equal(first.job.repository, 'a/r');
+    const gateRow = await add('a/r', 2, 'merge_gate');
+    const other = await add('b/r', 1);
+    assert.equal((await claimN(2)).job.event_id, other, 'a is at its cap, so b\'s ordinary row goes ahead of a\'s merge_gate row');
+    await store.markDone(first.job.id, { status: 'complete' }, sql, { claim: store.claimOf(first.job) });
+    assert.equal((await claimN(2)).job.event_id, gateRow, 'one scan later the merge_gate row is next: the wait is bounded by a single scan');
+  });
+
   it('getQueueStats lists the top repositories by queued count with running and oldest age (counts only)', async () => {
     await reset(2);
     for (let i = 0; i < 3; i += 1) await add('Big/R', 30 + i);
@@ -110,7 +122,7 @@ suite('claim fairness across owners (real PostgreSQL)', () => {
     await add('small/r', 5);
     await add('mid/r', 20); await add('mid/r', 21);
     await claimN(2); // runs the oldest: big/r
-    const stats = await store.getQueueStats(sql, { concurrency: 2 });
+    const stats = await store.getQueueStats(sql, { concurrency: 2, repoBreakdown: true });
     const b = stats.repoBreakdown;
     assert.equal(b.checked, true);
     assert.deepEqual(b.repos.map((r) => [r.repository.toLowerCase(), r.queued, r.running]), [['big/r', 3, 1], ['mid/r', 2, 0], ['small/r', 1, 0]],
@@ -122,6 +134,6 @@ suite('claim fairness across owners (real PostgreSQL)', () => {
   it('CONTROL - the breakdown never lists more than ten repositories', async () => {
     await reset(2);
     for (let i = 0; i < 14; i += 1) await add(`o${i}/r`, 5);
-    assert.equal((await store.getQueueStats(sql, { concurrency: 2 })).repoBreakdown.repos.length, 10);
+    assert.equal((await store.getQueueStats(sql, { concurrency: 2, repoBreakdown: true })).repoBreakdown.repos.length, 10);
   });
 });

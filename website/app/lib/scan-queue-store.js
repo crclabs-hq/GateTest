@@ -126,6 +126,8 @@ const RETRY_BACKOFF_SECONDS = [30, 120, 300, 900, 1800]; // 30s, 2m, 5m, 15m, 30
 const SCAN_CONCURRENCY_DEFAULT = 2;
 /** Upper bound — a typo like 2000 must not seed two thousand rows or lift the cap. */
 const SCAN_CONCURRENCY_MAX = 32;
+/** The claim orders the best this-many rows once and locks within them: more than any claimers can hold, so one is always free. */
+const CLAIM_WINDOW = SCAN_CONCURRENCY_MAX + 1;
 /**
  * Slot heartbeat. The worker that holds a slot refreshes its `claimed_at`
  * every SLOT_HEARTBEAT_SECONDS while the scan runs (heartbeatSlot, keyed on
@@ -630,6 +632,12 @@ function ownerCapFor(concurrency) {
   return Math.max(1, Math.ceil(concurrency / OWNER_CAP_DIVISOR));
 }
 
+/*
+ * The cover key in runSlotClaim (pr_rows and cand), written out in both places because a tagged template
+ * binds every interpolation as a value: lower(repository) | sha | ref | triggered_by | metadata without the
+ * COVER_IGNORED keys. The claim hashes it (an IN over the small PR set), so the cover test costs O(rows),
+ * never a per-row scan.
+ */
 function runSlotClaim(sql, concurrency) {
   return sql`
     WITH cfg AS (
@@ -658,14 +666,22 @@ function runSlotClaim(sql, concurrency) {
     ), busy AS (
       SELECT host, lower(split_part(repository, '/', 1)) AS owner, COUNT(*)::int AS n
       FROM scan_queue WHERE status = 'running' GROUP BY 1, 2
+    ), pr_rows AS MATERIALIZED (
+      -- the PR-bearing GitHub rows still in play: the small set a PR-less push of the same head is judged against
+      SELECT (lower(p.repository) || '|' || p.sha || '|' || COALESCE(p.ref, '') || '|' || COALESCE(p.triggered_by, '') || '|' || (COALESCE(p.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.cover_ignored)))::text) AS k
+      FROM scan_queue p, cfg
+      WHERE p.host = 'github' AND p.status IN ('queued', 'running') AND p.pull_request_number IS NOT NULL
+        AND p.attempts < cfg.max_attempts AND p.metadata->>'supersedable' = 'true'
     ), cand AS (
       SELECT scan_queue.id,
-             scan_queue.host AS c_host,
-             lower(split_part(scan_queue.repository, '/', 1)) AS c_owner,
+             scan_queue.next_run_at AS c_next,
              CASE WHEN scan_queue.metadata->>'reason' IN (cfg.first_reason, cfg.second_reason)
                        OR scan_queue.next_run_at <= NOW() - make_interval(mins => cfg.starve_m)
                   THEN 0 ELSE 1 END AS bucket,
-             COALESCE(b.n, 0) AS owner_running
+             COALESCE(b.n, 0) AS owner_running,
+             -- ONCE per claim, in the same pass: is any claimable row's owner under the cap? (a per-row subquery
+             -- re-scanned the candidate set per capped row: 2,000 queued = 382 ms, 50,000 = 30 s)
+             bool_or(COALESCE(b.n, 0) < cfg.owner_cap) OVER () AS any_free
       FROM scan_queue CROSS JOIN cfg
       LEFT JOIN busy b ON b.host = scan_queue.host AND b.owner = lower(split_part(scan_queue.repository, '/', 1))
       WHERE EXISTS (SELECT 1 FROM slot)
@@ -684,30 +700,22 @@ function runSlotClaim(sql, concurrency) {
             AND (scan_queue.metadata->>'supersedable' = 'true' OR scan_queue.metadata->>'reason' IS NOT NULL)
             AND (COALESCE(r.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.join_ignored)))
                 = (COALESCE(scan_queue.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.join_ignored))))
-        AND NOT EXISTS (
-          SELECT 1 FROM scan_queue p
-          WHERE scan_queue.host = 'github' AND scan_queue.pull_request_number IS NULL
-            AND scan_queue.metadata->>'supersedable' = 'true'
-            AND scan_queue.ref IS DISTINCT FROM ('refs/heads/' || (scan_queue.metadata->>'defaultBranch'))
-            AND p.id <> scan_queue.id AND p.host = 'github' AND p.status IN ('queued', 'running')
-            AND p.pull_request_number IS NOT NULL AND p.attempts < cfg.max_attempts
-            AND lower(p.repository) = lower(scan_queue.repository) AND p.sha = scan_queue.sha
-            AND p.ref IS NOT DISTINCT FROM scan_queue.ref
-            AND p.triggered_by IS NOT DISTINCT FROM scan_queue.triggered_by
-            AND p.metadata->>'supersedable' = 'true'
-            AND (COALESCE(p.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.cover_ignored)))
-                = (COALESCE(scan_queue.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.cover_ignored))))
-    ), owners AS (
-      SELECT c_host, c_owner, MIN(owner_running) AS owner_running FROM cand GROUP BY c_host, c_owner
+        AND NOT (scan_queue.host = 'github' AND scan_queue.pull_request_number IS NULL
+                 AND scan_queue.metadata->>'supersedable' = 'true'
+                 AND scan_queue.ref IS DISTINCT FROM ('refs/heads/' || (scan_queue.metadata->>'defaultBranch'))
+                 AND (lower(scan_queue.repository) || '|' || scan_queue.sha || '|' || COALESCE(scan_queue.ref, '') || '|' || COALESCE(scan_queue.triggered_by, '') || '|' || (COALESCE(scan_queue.metadata, '{}'::jsonb) - ARRAY(SELECT jsonb_array_elements_text(cfg.cover_ignored)))::text) IN (SELECT pr.k FROM pr_rows pr))
+    ), win AS (
+      -- the best CLAIM_WINDOW rows, ordered once (top-N, never a full sort); the lock below walks this window
+      SELECT cand.id, cand.bucket, cand.owner_running, cand.c_next
+      FROM cand, cfg
+      WHERE cand.owner_running < cfg.owner_cap OR NOT cand.any_free
+      ORDER BY cand.bucket, cand.owner_running, cand.c_next, cand.id
+      LIMIT ${CLAIM_WINDOW}::int
     ), next AS (
       SELECT q.id FROM scan_queue q
-      JOIN cand ON cand.id = q.id, cfg
+      JOIN win ON win.id = q.id
       WHERE q.status = 'queued'
-        AND (cand.owner_running < cfg.owner_cap
-             OR NOT EXISTS (SELECT 1 FROM owners o
-                            WHERE o.owner_running < cfg.owner_cap
-                              AND (o.c_host, o.c_owner) IS DISTINCT FROM (cand.c_host, cand.c_owner)))
-      ORDER BY cand.bucket, cand.owner_running, q.next_run_at ASC, q.id ASC
+      ORDER BY win.bucket, win.owner_running, q.next_run_at ASC, q.id ASC
       FOR UPDATE OF q SKIP LOCKED
       LIMIT 1
     ), claimed AS (
@@ -1727,7 +1735,7 @@ async function getQueueStats(sql, opts = {}) {
     readSlotUsage(sql, opts).catch(slotsNotChecked),
     readRecentTerminal(sql).catch(recentNotChecked),
     readDuplicateShaRows(sql).catch(recentNotChecked),
-    readRepoBreakdown(sql).catch(recentNotChecked),
+    opts.repoBreakdown === true ? readRepoBreakdown(sql).catch(recentNotChecked) : { checked: false, reason: 'not requested: pass { repoBreakdown: true } (the admin reader does; /api/status polls stay cheap)' },
   ]);
   const stats = { queued: 0, running: 0, done: 0, dead: 0, oldest_queued_age_s: null };
   for (const r of Array.isArray(rows) ? rows : []) {
@@ -1779,6 +1787,7 @@ module.exports = {
   REREQUEST_REASON,
   PRIORITY_STARVE_MINUTES,
   ownerCapFor,
+  CLAIM_WINDOW,
   COVER_IGNORED_METADATA_KEYS,
   QUEUE_REASON_MAX_LEN,
   SUPERSEDES_MAX_LEN,

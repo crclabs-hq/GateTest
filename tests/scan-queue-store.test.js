@@ -54,6 +54,7 @@ const {
   JOIN_IGNORED_METADATA_KEYS,
   PRIORITY_STARVE_MINUTES,
   ownerCapFor,
+  CLAIM_WINDOW,
   COVER_IGNORED_METADATA_KEYS,
   STUCK_RUNNING_MINUTES,
   STUCK_MARGIN_MINUTES,
@@ -427,7 +428,7 @@ describe('claimNextJob', () => {
     await claimNextJob(sql);
     const call = sql.calls[0];
     assert.match(call.text, /AND attempts < cfg\.max_attempts/);
-    assert.deepStrictEqual(call.values, [2, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES, ownerCapFor(2), JSON.stringify(['github', 'gluecron']), JSON.stringify(JOIN_IGNORED_METADATA_KEYS), JSON.stringify(COVER_IGNORED_METADATA_KEYS)]);
+    assert.deepStrictEqual(call.values, [2, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES, ownerCapFor(2), JSON.stringify(['github', 'gluecron']), JSON.stringify(JOIN_IGNORED_METADATA_KEYS), JSON.stringify(COVER_IGNORED_METADATA_KEYS), CLAIM_WINDOW]);
   });
 
   it('returns null when the queue is empty', async () => {
@@ -453,7 +454,8 @@ describe('claimNextJob — one statement claims a job AND a free slot (GT-3.13)'
     assert.match(text, /ORDER BY s\.slot\s+FOR UPDATE OF s SKIP LOCKED\s+LIMIT 1/);
     // 2. the job is only claimed when a slot was locked
     assert.match(text, /cand AS \(\s*SELECT scan_queue\.id,[\s\S]*FROM scan_queue CROSS JOIN cfg[\s\S]*WHERE EXISTS \(SELECT 1 FROM slot\)/);
-    assert.match(text, /next AS \(\s*SELECT q\.id FROM scan_queue q\s+JOIN cand[\s\S]*ORDER BY cand\.bucket, cand\.owner_running, q\.next_run_at ASC, q\.id ASC\s+FOR UPDATE OF q SKIP LOCKED/);
+    assert.match(text, /win AS \([\s\S]*ORDER BY cand\.bucket, cand\.owner_running, cand\.c_next, cand\.id\s+LIMIT/);
+    assert.match(text, /next AS \(\s*SELECT q\.id FROM scan_queue q\s+JOIN win[\s\S]*ORDER BY win\.bucket, win\.owner_running, q\.next_run_at ASC, q\.id ASC\s+FOR UPDATE OF q SKIP LOCKED/);
     // 3. the slot is pointed at the claimed job and attempt, in the same statement
     assert.match(text, /UPDATE scan_slots s\s+SET job_id = claimed\.id, attempts = claimed\.attempts, claimed_at = NOW\(\)\s+FROM slot, claimed/);
   });
@@ -461,7 +463,7 @@ describe('claimNextJob — one statement claims a job AND a free slot (GT-3.13)'
   it('binds the cap, the slot staleness threshold, MAX_ATTEMPTS and the merge-gate priority once, in cfg', async () => {
     const sql = makeFakeSql([[]]);
     await claimNextJob(sql, { concurrency: 7 });
-    assert.deepStrictEqual(sql.calls[0].values, [7, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES, ownerCapFor(7), JSON.stringify(['github', 'gluecron']), JSON.stringify(JOIN_IGNORED_METADATA_KEYS), JSON.stringify(COVER_IGNORED_METADATA_KEYS)]);
+    assert.deepStrictEqual(sql.calls[0].values, [7, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES, ownerCapFor(7), JSON.stringify(['github', 'gluecron']), JSON.stringify(JOIN_IGNORED_METADATA_KEYS), JSON.stringify(COVER_IGNORED_METADATA_KEYS), CLAIM_WINDOW]);
     assert.strictEqual(ownerCapFor(7), 4, 'ceil(N/2)');
     assert.strictEqual(ownerCapFor(1), 1, 'a single slot is never capped to zero');
     const sql2 = makeFakeSql([[]]);
@@ -1062,7 +1064,10 @@ describe('getQueueStats', () => {
 
   it('empty queue → zeros and null age', async () => {
     const { slots, recent, duplicateShaRows, repoBreakdown, ...counts } = await getQueueStats(async () => []);
-    assert.deepStrictEqual(repoBreakdown, { checked: true, repos: [] });
+    assert.strictEqual(repoBreakdown.checked, false, 'the per-repository read is opt-in: /api/status polls stay cheap');
+    assert.match(repoBreakdown.reason, /not requested/);
+    const asked = await getQueueStats(async () => [], { repoBreakdown: true });
+    assert.deepStrictEqual(asked.repoBreakdown, { checked: true, repos: [] });
     assert.strictEqual(duplicateShaRows.checked, false);
     assert.strictEqual(recent.checked, false, 'no row from the recent read is not "nothing happened"');
     assert.deepStrictEqual(counts, { queued: 0, running: 0, done: 0, dead: 0, oldest_queued_age_s: null });
