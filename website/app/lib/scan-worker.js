@@ -384,7 +384,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
       if (isStale(await queueStore.markDone(job.id, scanResult, sql, { claim: claimOf(job) }))) {
         return staleTickResult(job, reclaimed);
       }
-      await recordCompletedScan({ sql, repoUrl: targetUrl, tier, scanResult, log: console });
+      // An API-submitted scan has no signed host payload behind it (the URL and metadata are the caller's), so
+      // it is never public: its visibility is not checked, and a public read never serves it.
+      await recordCompletedScan({ sql, repoUrl: targetUrl, tier, scanResult, visibility: VISIBILITY.NOT_CHECKED, log: console });
     } catch (err) { // error-ok — the scan already ran and its outcome is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markDone (api-git) failed:', err && err.message ? err.message : err);
     }
@@ -947,7 +949,8 @@ async function claimAndRunNextJob({
       // One history row per finished scan (GT-F.107), only once this claim's
       // markDone landed: a throw above leaves the row to be reclaimed and
       // re-run, which must not leave two rows. Never throws.
-      await recordCompletedScan({ sql, repoUrl, tier: scanTier, scanResult, log: console });
+      // Visibility is what the signed webhook stated, off the queue row (jobRepoVisibility); a row without it is private.
+      await recordCompletedScan({ sql, repoUrl, tier: scanTier, scanResult, visibility: jobRepoVisibility(job), log: console });
     } catch (err) {
       console.error(
         '[scan-worker] markDone failed:',

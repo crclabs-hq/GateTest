@@ -22,9 +22,20 @@
 
 const crypto = require('crypto');
 
-const { assertSchema } = require('./migrate/require-schema');
+const { assertSchema, requireSchema } = require('./migrate/require-schema');
 
 const REPO_HASH_SALT = 'gatetest:scan_history:v1';
+
+/** Migration 0008 added scan_history.visibility; every read and write of it needs the ledger at this version. */
+const VISIBILITY_SCHEMA_VERSION = 8;
+
+/**
+ * The visibility a row is stored with. ONLY the literal 'public' (the host's own signed statement,
+ * carried on the queue row) is public; 'private', 'not checked', absent or anything else is private.
+ */
+function storedVisibility(v) {
+  return v === 'public' ? 'public' : 'private';
+}
 
 /**
  * Deterministically hash a repo URL for storage. Same URL → same hash on
@@ -32,10 +43,22 @@ const REPO_HASH_SALT = 'gatetest:scan_history:v1';
  * query log.
  */
 function hashRepoUrl(repoUrl) {
+  return crypto
+    .createHash('sha256')
+    .update(`${REPO_HASH_SALT}|${normaliseRepoUrl(repoUrl)}`)
+    .digest('hex');
+}
+
+/**
+ * The ONE repo identity: the normalised form a repository URL is hashed, and any exact match against another
+ * table's URL column is made, under. The same URL in any spelling (scheme, case, .git, trailing slash, query)
+ * gives the same string; a suffix of another repository's URL does not.
+ */
+function normaliseRepoUrl(repoUrl) {
   if (!repoUrl || typeof repoUrl !== 'string') {
     throw new Error('hashRepoUrl: repoUrl is required and must be a string');
   }
-  const normalised = repoUrl
+  return repoUrl
     .toLowerCase()
     .replace(/^https?:\/\//, '')
     .replace(/^git@/, '')
@@ -43,10 +66,15 @@ function hashRepoUrl(repoUrl) {
     .replace(/\.git$/, '')
     .replace(/\/$/, '')
     .replace(/\?.*$/, '');
-  return crypto
-    .createHash('sha256')
-    .update(`${REPO_HASH_SALT}|${normalised}`)
-    .digest('hex');
+}
+
+/**
+ * Whether the database has scan_history.visibility (migration 0008). Until it has, a read treats every row as
+ * private and a write omits the column, so a deploy that serves before it migrates loses no scan and leaks none.
+ * @returns {Promise<boolean>}
+ */
+async function visibilityColumnReady() {
+  return (await requireSchema(VISIBILITY_SCHEMA_VERSION)).ok === true;
 }
 
 /**
@@ -73,6 +101,7 @@ async function ensureScanHistoryTable(sql) {
  * @param {number} opts.totalModules
  * @param {number} [opts.durationMs]
  * @param {Array}  [opts.modules] - array of { name, status, issues } — stored as module_summary
+ * @param {string} [opts.visibility] - 'public' only when the host stated it; anything else is stored private
  * @returns {Promise<{id: number|null}>}
  */
 async function saveScanResult(opts) {
@@ -84,6 +113,7 @@ async function saveScanResult(opts) {
     totalModules,
     durationMs = null,
     modules = [],
+    visibility,
   } = opts;
 
   if (typeof sql !== 'function') throw new Error('saveScanResult: sql is required');
@@ -108,16 +138,16 @@ async function saveScanResult(opts) {
 
   await ensureScanHistoryTable(sql);
 
-  const rows = await sql`
+  const json = JSON.stringify(moduleSummary);
+  const rows = (await visibilityColumnReady())
+    ? await sql`
+    INSERT INTO scan_history (repo_hash, tier, total_issues, total_modules, duration_ms, module_summary, visibility)
+    VALUES (${repoHash}, ${tier}, ${totalIssues}, ${totalModules}, ${durationMs}, ${json}::jsonb, ${storedVisibility(visibility)})
+    RETURNING id
+  `
+    : await sql`
     INSERT INTO scan_history (repo_hash, tier, total_issues, total_modules, duration_ms, module_summary)
-    VALUES (
-      ${repoHash},
-      ${tier},
-      ${totalIssues},
-      ${totalModules},
-      ${durationMs},
-      ${JSON.stringify(moduleSummary)}::jsonb
-    )
+    VALUES (${repoHash}, ${tier}, ${totalIssues}, ${totalModules}, ${durationMs}, ${json}::jsonb)
     RETURNING id
   `;
   const id = rows && rows[0] ? rows[0].id : null;
@@ -134,7 +164,7 @@ async function saveScanResult(opts) {
  * swallowed. A scan with no module list is not recorded (a row with no
  * summary could not be told from a full scan by the digest).
  */
-async function recordCompletedScan({ sql, repoUrl, tier, scanResult, log = console }) {
+async function recordCompletedScan({ sql, repoUrl, tier, scanResult, visibility, log = console }) {
   try {
     if (!scanResult || !Array.isArray(scanResult.modules) || scanResult.modules.length === 0) {
       log.warn('[scan-history] not recorded: scan result carries no module list');
@@ -148,6 +178,7 @@ async function recordCompletedScan({ sql, repoUrl, tier, scanResult, log = conso
       totalModules: Number(scanResult.totalModules) || scanResult.modules.length,
       durationMs: Number.isFinite(Number(scanResult.duration)) ? Math.round(Number(scanResult.duration)) : null,
       modules: scanResult.modules,
+      visibility,
     });
     return { recorded: true, id };
   } catch (err) { // error-ok: history is a read model; the scan already finished and is reported regardless
@@ -242,9 +273,13 @@ function repoUrlFor(host, ownerRepo) {
 }
 
 /**
- * Latest scan row for owner/repo on ONE named host (default github.com, the
- * public score page's meaning). Never falls back to another host. The row
- * carries `host`. Returns null for none; throws on a host outside SCAN_HOSTS.
+ * Latest PUBLIC scan row for owner/repo on ONE named host (default github.com). This is the one read behind
+ * every public surface (the score page, its JSON, the badge): it answers only when the repository's most
+ * recent scan was recorded `public` from the host's own signed data. A private or unknown-visibility
+ * latest scan is null, the same answer as a repository never scanned, so existence does not leak. The
+ * newest row decides (not the newest public one): a repository that went private stops being served.
+ * The filter is in the SQL and again on the row. Never falls back to another host. The row carries
+ * `host`. Throws on a host outside SCAN_HOSTS.
  *
  * @param {Function} sql
  * @param {string} owner
@@ -257,22 +292,78 @@ async function getLatestScanForRepo(sql, owner, repo, hostIn = 'github.com') {
   if (!owner || !repo) throw new Error('getLatestScanForRepo: owner and repo are required');
   if (!SCAN_HOSTS.includes(host)) throw new Error(`getLatestScanForRepo: unknown host ${host}`);
   await ensureScanHistoryTable(sql);
+  if (!(await visibilityColumnReady())) return null; // column not migrated yet: every row is private
   const repoHash = hashRepoUrl(repoUrlFor(host, `${owner}/${repo}`));
   const rows = await sql`
-    SELECT repo_hash, tier, total_issues, total_modules, module_summary,
-           scanned_at AS "scannedAt"
-    FROM scan_history
-    WHERE repo_hash = ${repoHash}
-    ORDER BY scanned_at DESC
-    LIMIT 1
+    SELECT repo_hash, tier, total_issues, total_modules, module_summary, visibility, "scannedAt"
+    FROM (
+      SELECT repo_hash, tier, total_issues, total_modules, module_summary, visibility,
+             scanned_at AS "scannedAt"
+      FROM scan_history
+      WHERE repo_hash = ${repoHash}
+      ORDER BY scanned_at DESC
+      LIMIT 1
+    ) latest
+    WHERE visibility = 'public'
   `;
   if (!rows || rows.length === 0) return null;
+  if (rows[0].visibility !== 'public') return null;
   return { ...rows[0], host };
 }
 
+/**
+ * True only when owner/repo's most recent scan was recorded public (the same read as getLatestScanForRepo).
+ * The gate every public per-repo surface that reads another table (the badges read `scans`, which records no
+ * visibility of its own) must pass first. Unknown, private, unscanned and any read error are all false.
+ */
+async function isPublicRepo(sql, owner, repo, host = 'github.com') {
+  try {
+    return (await getLatestScanForRepo(sql, owner, repo, host)) !== null;
+  } catch { // error-ok: a read that cannot tell is not public (fail closed)
+    return false;
+  }
+}
+
+/**
+ * True when `repoUrl` (a `scans.repo_url` value) is exactly owner/repo on `host` under the one repo identity
+ * (normaliseRepoUrl). A suffix match is not a match: `https://github.com/xowner/name` is not `owner/name`.
+ * Any value that cannot be normalised is not a match.
+ */
+function repoUrlIsRepo(repoUrl, owner, repo, host = 'github.com') {
+  try {
+    return normaliseRepoUrl(repoUrl) === normaliseRepoUrl(repoUrlFor(canonicalScanHost(host), `${owner}/${repo}`));
+  } catch { // error-ok: an unreadable URL is not this repository (fail closed)
+    return false;
+  }
+}
+
+/** Latest-public stats over repositories whose newest scan is public: scans recorded and repositories. */
+async function getPublicScanStats(sql) {
+  await ensureScanHistoryTable(sql);
+  if (!(await visibilityColumnReady())) return { scans: 0, repos: 0, ready: false };
+  const rows = await sql`
+    SELECT COUNT(*)::int AS scans, COUNT(DISTINCT h.repo_hash)::int AS repos
+    FROM scan_history h
+    JOIN (
+      SELECT DISTINCT ON (repo_hash) repo_hash, visibility
+      FROM scan_history
+      ORDER BY repo_hash, scanned_at DESC
+    ) latest ON latest.repo_hash = h.repo_hash
+    WHERE latest.visibility = 'public'
+  `;
+  const r = rows && rows[0] ? rows[0] : {};
+  return { scans: Number(r.scans) || 0, repos: Number(r.repos) || 0, ready: true };
+}
+
 module.exports = {
+  repoUrlIsRepo,
+  getPublicScanStats,
   REPO_HASH_SALT,
+  VISIBILITY_SCHEMA_VERSION,
+  storedVisibility,
   hashRepoUrl,
+  normaliseRepoUrl,
+  visibilityColumnReady,
   ensureScanHistoryTable,
   saveScanResult,
   recordCompletedScan,
@@ -284,4 +375,5 @@ module.exports = {
   canonicalScanHost,
   repoUrlFor,
   getLatestScanForRepo,
+  isPublicRepo,
 };

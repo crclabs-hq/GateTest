@@ -97,9 +97,9 @@ describe('/badge/:owner/:repo — honest copy when there is no account scan on r
     assert.match(src, /siteUrl\('\/playground'\)/);
   });
 
-  it('the no-scan badge helper is used for every "nothing to show" path (missing params, empty result, DB error)', () => {
+  it('the no-scan badge helper is used for every "nothing to show" path (missing params, non-public repository, empty result, DB error)', () => {
     const calls = src.match(/needsAccountScanBadge\(/g) || [];
-    assert.strictEqual(calls.length, 4, `expected the definition plus 3 call sites, got ${calls.length} occurrences`);
+    assert.strictEqual(calls.length, 5, `expected the definition plus 4 call sites, got ${calls.length} occurrences`);
   });
 });
 

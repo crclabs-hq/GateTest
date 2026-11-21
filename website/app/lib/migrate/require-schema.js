@@ -67,16 +67,18 @@ async function requireSchema(minVersion, opts = {}) {
     const key = opts.adapter || (defaultOverride ? defaultOverride : DEFAULT_KEY);
     const seen = state.get(key) || {};
     if (seen.version !== undefined && seen.version >= minVersion) return { ok: true };
-    if (seen.failure && now - seen.failedAt < RETRY_MS) return seen.failure;
+    // A remembered failure answers only a question at least as strict as the one that failed: a store asking
+    // for an older version (the table itself) is not refused because another store's newer column is missing.
+    if (seen.failure && now - seen.failedAt < RETRY_MS && minVersion >= seen.failedMin) return seen.failure;
     const read = await readVersion(adapterFor(opts));
     if (read.error === undefined && read.version >= minVersion) {
-      state.set(key, { version: read.version });
+      state.set(key, { ...seen, version: read.version });
       return { ok: true };
     }
     const failure = notChecked(read.error === undefined
       ? `schema at ${read.version}, needs ${minVersion}`
       : `ledger unreadable: ${read.error}`);
-    state.set(key, { failure, failedAt: now });
+    state.set(key, { ...seen, ...(read.error === undefined ? { version: read.version } : {}), failure, failedAt: now, failedMin: minVersion });
     return failure;
   } catch (err) {
     return notChecked(`ledger unreadable: ${err && err.message ? err.message : String(err)}`);
