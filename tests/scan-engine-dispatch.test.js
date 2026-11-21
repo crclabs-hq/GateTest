@@ -21,7 +21,8 @@ describe('scan-engine-dispatch — the one place engine choice lives', () => {
   const src = read('website/app/lib/scan-engine-dispatch.ts');
 
   it('AI_ENGINE_MODULES lists exactly the scan modules that call Anthropic (derived from src/)', () => {
-    const m = /(?:export\s+)?const AI_ENGINE_MODULES[^=]*=\s*\[([\s\S]*?)\];/.exec(src);
+    // The list's one home is tier-exclusions.js (also read by the free public comment).
+    const m = /const AI_ENGINE_MODULES[^=]*=\s*Object\.freeze\(\[([\s\S]*?)\]\)/.exec(read('website/app/lib/tier-exclusions.js'));
     assert.ok(m, 'AI_ENGINE_MODULES array missing');
     const listed = [...m[1].matchAll(/["']([A-Za-z0-9_]+)["']/g)].map((x) => x[1]).sort();
     assert.deepStrictEqual(listed, AI_MODULE_NAMES,
@@ -35,7 +36,8 @@ describe('scan-engine-dispatch — the one place engine choice lives', () => {
     // with 0 blocking findings — the first thing a prospect saw contradicted
     // the /precision page. See tests/preview-engine.test.js for the control pair.
     assert.match(src, /CLI_ENGINE_TIERS[^=]*=\s*new Set\(\["quick", "deterministic", "full", "scan_fix", "nuclear"\]\)/);
-    assert.match(src, /skipModulesForTier[\s\S]*tier === "deterministic" \? \[\.\.\.AI_ENGINE_MODULES\] : \[\]/);
+    assert.match(src, /skipModulesForTier[\s\S]*return tierExcludedModules\(tier\);/);
+    assert.match(read('website/app/lib/tier-exclusions.js'), /tier === 'deterministic' \? \[\.\.\.AI_ENGINE_MODULES\] : \[\]/);
     assert.match(src, /tier === "nuclear"\) return "nuclear";\s*if \(tier === "quick"\) return "quick";\s*return "full";/);
   });
 });
