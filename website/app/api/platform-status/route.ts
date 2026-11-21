@@ -11,6 +11,24 @@ import * as engineBuild from "@/app/lib/engine-build";
 import * as backupStatus from "@/app/lib/backup-status";
 // The one definition of the patch clocks (engine and site share it; no website copy).
 import * as patchSla from "../../../../src/core/patch-sla";
+import * as pathMod from "path";
+import { resolveEngineEntry } from "@/app/lib/engine-entry-resolver";
+
+/**
+ * The browser the website scan's live checks launch (one definition with `gatetest --doctor`,
+ * src/core/browser-readiness.js). Loaded at runtime from the engine tree, not bundled: the module
+ * looks Playwright up by name at runtime, which a bundler cannot follow (it read not_checked bundled).
+ */
+function readBrowserBlock(): { state: string } {
+  try {
+    const file = pathMod.join(pathMod.dirname(resolveEngineEntry()), "core", "browser-readiness.js");
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require(/* turbopackIgnore: true */ file) as { readBrowserBlock: () => { state: string } };
+    return mod.readBrowserBlock();
+  } catch {
+    return { state: "not_checked" }; // error-ok — the engine tree is not readable here: three-state, never ok
+  }
+}
 import * as dbHealth from "@/app/lib/db-health";
 import * as schemaStatus from "@/app/lib/migrate/status";
 import * as migrateAdapter from "@/app/lib/migrate/adapter";
@@ -106,7 +124,8 @@ export async function GET() {
   }
   const patch = await patchSla.readPatchBlock({ sql: patchSql });
   const backups = backupStatus.readBackupStatus();
-  const { healthy, healthReasons, healthNotes } = platformHealth.computePlatformHealth({ verdict, backups });
+  const browser = readBrowserBlock();
+  const { healthy, healthReasons, healthNotes } = platformHealth.computePlatformHealth({ verdict, backups, browser });
 
   return NextResponse.json(
     {
@@ -124,6 +143,8 @@ export async function GET() {
       // ADR-009: ok / stale / failed / not_checked from the box's backup
       // health files; never throws (a missing file is not_checked).
       backups,
+      // ok / missing / not_checked: whether the headless browser the live checks need is on this box.
+      browser,
       patch,
       database: { oldestTransaction },
       schema,

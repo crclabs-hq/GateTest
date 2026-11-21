@@ -34,7 +34,7 @@ const HEALTH_REASONS = Object.freeze([
 ]);
 
 /** Informational only: explain nothing false, so they live apart from healthReasons. */
-const HEALTH_NOTES = Object.freeze(['ai_unverified']);
+const HEALTH_NOTES = Object.freeze(['ai_unverified', 'browser_missing']);
 
 const BACKUP_REASON = Object.freeze({
   not_checked: 'backups_not_checked',
@@ -44,11 +44,11 @@ const BACKUP_REASON = Object.freeze({
 });
 
 /**
- * @param {{ verdict?: { checks?: Record<string, { status?: string }> } | null, backups?: { status?: string } | null }} input
+ * @param {{ verdict?: { checks?: Record<string, { status?: string }> } | null, backups?: { status?: string } | null, browser?: { state?: string } | null }} input
  * @returns {{ healthy: boolean, healthReasons: string[], healthNotes: string[] }}
  */
 function computePlatformHealth(input) {
-  const { verdict, backups } = input || {};
+  const { verdict, backups, browser } = input || {};
   const reasons = [];
   const notes = [];
   const checks = verdict && typeof verdict === 'object' && verdict.checks && typeof verdict.checks === 'object' ? verdict.checks : null;
@@ -66,6 +66,8 @@ function computePlatformHealth(input) {
   }
   const status = backups && typeof backups === 'object' ? backups.status : undefined;
   if (status !== 'ok') reasons.push(BACKUP_REASON[status] || 'backups_unreadable');
+  // The browser the website scan's live checks launch: a note (the site is up without it), never silent.
+  if (browser && browser.state === 'missing') notes.push('browser_missing');
   return { healthy: reasons.length === 0, healthReasons: reasons, healthNotes: notes };
 }
 

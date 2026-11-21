@@ -52,7 +52,7 @@ describe('the ai check: a quiet day is unverified, not unhealthy', () => {
     assert.deepEqual(r, { healthy: false, healthReasons: ['backups_not_checked'], healthNotes: ['ai_unverified'] });
   });
   it('notes are a fixed list and never appear as reasons', () => {
-    assert.deepEqual(HEALTH_NOTES, ['ai_unverified']);
+    assert.deepEqual(HEALTH_NOTES, ['ai_unverified', 'browser_missing']);
     assert.ok(!HEALTH_REASONS.includes('ai_unverified'));
   });
 });

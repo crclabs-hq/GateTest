@@ -114,6 +114,12 @@ harden_all 22/tcp 80/tcp 443/tcp
 step "app: packages (apt)"
 apt-get install -y -q git postgresql postgresql-client curl gnupg debian-keyring debian-archive-keyring \
   apt-transport-https jq xz-utils build-essential python3 polkitd nftables
+# The shared libraries the website scan's headless browser loads (the browser itself is fetched
+# per deploy, as the service user, by scripts/ops/ensure-browser.sh; the same list is printed by
+# `ensure-browser.sh deps`). Without them every browser check reports NOT CHECKED.
+apt-get install -y -q libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libdrm2 \
+  libgbm1 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 \
+  libxkbcommon0 libxrandr2 fonts-liberation
 # A dbus daemon that was already running does not know polkitd's bus policy until
 # it is reloaded; without this polkitd cannot own its name and every restart the
 # deploy asks for is refused.
