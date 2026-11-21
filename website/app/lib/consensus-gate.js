@@ -12,6 +12,9 @@
 
 'use strict';
 
+const { hasKnownPrice, priceFor, estimateTokens } = require('./budget-tracker');
+const { checkServerSpend, describeNotChecked } = require('./server-spend-guard');
+
 /**
  * @param {Object} opts
  * @param {boolean} opts.consensusRequested — input.consensus === true
@@ -34,4 +37,42 @@ function resolveConsensusGate({ consensusRequested, tierIsNuclear, openAiConfigu
   return { useConsensus: false, reason: 'OPENAI_API_KEY not configured on this deployment' };
 }
 
-module.exports = { resolveConsensusGate };
+/**
+ * The budget side of the second-provider leg (Usage Doctrine Meter 3, rule 9).
+ * That leg spends OUR key even on a BYOK request (BYOK covers the primary
+ * provider only), so it runs only when all of these hold, and otherwise answers
+ * "not checked" with the reason, never silently skipped and never a pass:
+ *   1. the model has a price row (unpriced = unknown cost = not run);
+ *   2. a per-request tracker is in context (no tracker = no cap = not run);
+ *   3. the worst case of this call still fits that tracker's cap;
+ *   4. an automatic caller (the only runs the daily ceiling governs, see
+ *      server-spend-guard.js) is under the daily ceiling.
+ * record() books what the provider reported on the tracker; the route then
+ * writes it to the usage ledger (bookExternalSpend).
+ *
+ * @param {{ tracker: object|null, automatic?: boolean, checkSpend?: Function }} ctx
+ */
+function buildConsensusMeter({ tracker, automatic = false, checkSpend = checkServerSpend }) {
+  return {
+    async preflight({ model, systemPrompt, userPrompt, maxTokens }) {
+      if (!hasKnownPrice(model)) return { run: false, reason: 'not checked: second model has no price' };
+      if (!tracker || typeof tracker.canAffordExternal !== 'function') {
+        return { run: false, reason: 'not checked: no budget in context' };
+      }
+      const rate = priceFor(model);
+      const worstCase = (estimateTokens(String(systemPrompt) + String(userPrompt)) / 1e6) * rate.input
+        + (Number(maxTokens) / 1e6) * rate.output;
+      if (!tracker.canAffordExternal(worstCase)) return { run: false, reason: 'not checked: budget' };
+      if (automatic) {
+        const check = await checkSpend();
+        if (!check.allowed) return { run: false, reason: describeNotChecked(check).message };
+      }
+      return { run: true, reason: null };
+    },
+    record({ model, promptTokens, completionTokens, estimated }) {
+      tracker.recordExternal({ provider: 'openai', model, inputTokens: promptTokens, outputTokens: completionTokens, estimated });
+    },
+  };
+}
+
+module.exports = { resolveConsensusGate, buildConsensusMeter };

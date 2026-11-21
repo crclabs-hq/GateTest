@@ -65,6 +65,11 @@ const MODEL_PRICING = {
   'claude-opus-5-5':   { input: 4, output: 20 },
   'claude-haiku-5-5':  { input: 0.1, output: 0.5 },
   'claude-haiku-4-5':  { input: 1, output: 5 },
+  // The Forensic consensus leg's second provider (lib/openai-client.ts, called
+  // only from lib/multi-agent-consensus.ts). List price gpt-4o $2.50 in / $10 out
+  // per MTok, OpenAI public pricing page as recorded 2026-11-22 (re-verify before
+  // relying on it). Without this row the leg is "not checked", never run free.
+  'gpt-4o':            { input: 2.5, output: 10 },
 };
 
 // Most expensive known rate — the fail-safe for unrecognised model ids.
@@ -80,6 +85,11 @@ function priceFor(model) {
     return { input: INPUT_USD_PER_MTOK, output: OUTPUT_USD_PER_MTOK };
   }
   return MAX_KNOWN_PRICING;
+}
+
+/** True when the id has its own row (false: priceFor() would return the worst-case rate). */
+function hasKnownPrice(model) {
+  return Boolean(MODEL_PRICING[model]);
 }
 
 // Default per-scan ceilings. Sized for Opus pricing — the same token
@@ -110,6 +120,15 @@ class BudgetTracker {
     this.outputTokens = 0;
     this.spentUsd = 0; // accumulated per-call at each call's own model rate
     this.callCount = 0;
+    // Calls to a second provider on OUR key (the Forensic consensus leg),
+    // booked beside the primary figures, never inside them, so the primary
+    // totals and the customer's BYOK flag keep their meaning. They count toward
+    // the same caps. A BYOK run has no USD ceiling on the primary key, so the
+    // second provider's leg is bounded by externalCapUsd (the tier cap) instead.
+    this.external = [];
+    this.externalUsd = 0;
+    this.externalTokens = 0;
+    this.externalCapUsd = Infinity;
     this.aborted = false;
     this.abortReason = null;
     this.startedAt = Date.now();
@@ -144,15 +163,46 @@ class BudgetTracker {
     this._checkCaps();
   }
 
+  /**
+   * Book one call to a second provider. `estimated` marks token counts that
+   * came from characters because the provider reported no usage. The model must
+   * have a price row (callers check hasKnownPrice first); an unpriced id throws
+   * rather than being booked at a guess.
+   */
+  recordExternal({ provider, model, inputTokens, outputTokens, estimated = false }) {
+    if (!hasKnownPrice(model)) throw new Error(`no price for model ${model}`);
+    const rate = priceFor(model);
+    const inTok = Math.max(0, Math.round(Number(inputTokens) || 0));
+    const outTok = Math.max(0, Math.round(Number(outputTokens) || 0));
+    const usd = (inTok / 1_000_000) * rate.input + (outTok / 1_000_000) * rate.output;
+    this.callCount += 1;
+    this.externalUsd += usd;
+    this.externalTokens += inTok + outTok;
+    this.external.push({ provider, model, inputTokens: inTok, outputTokens: outTok, usd, estimated: Boolean(estimated) });
+    this._checkCaps();
+  }
+
+  /**
+   * Whether a second-provider call that could cost up to `worstCaseUsd` still
+   * fits. Billed against the same per-request USD cap as the primary leg; on
+   * BYOK (no primary ceiling) against externalCapUsd, which only that leg uses.
+   */
+  canAffordExternal(worstCaseUsd) {
+    if (this.aborted) return false;
+    const need = Number(worstCaseUsd) || 0;
+    if (this.byok) return this.externalUsd + need <= this.externalCapUsd;
+    return this.spentUsd + this.externalUsd + need <= this.maxUsd;
+  }
+
   _checkCaps() {
     if (this.aborted) return;
-    const total = this.inputTokens + this.outputTokens;
+    const total = this.inputTokens + this.outputTokens + this.externalTokens;
     if (total > this.maxTokens) {
       this.aborted = true;
       this.abortReason = `token cap exceeded (${total}/${this.maxTokens})`;
       return;
     }
-    const usd = this.estimatedUsd();
+    const usd = this.estimatedUsd() + this.externalUsd;
     if (usd > this.maxUsd) {
       this.aborted = true;
       this.abortReason = `usd cap exceeded ($${usd.toFixed(2)}/$${this.maxUsd})`;
@@ -193,6 +243,9 @@ class BudgetTracker {
       aborted: this.aborted,
       abortReason: this.abortReason,
       durationMs: Date.now() - this.startedAt,
+      // Present only when a second provider was called, so a run without one
+      // snapshots exactly as before.
+      ...(this.external.length > 0 ? { externalUsd: Number(this.externalUsd.toFixed(6)), external: this.external.map((e) => ({ ...e })) } : {}),
     };
   }
 }
@@ -285,7 +338,7 @@ function capsForTier(tier) {
 function createTrackerForTier(tier, opts = {}) {
   const caps = capsForTier(tier);
   const byok = Boolean(opts.byok);
-  return new BudgetTracker({
+  const tracker = new BudgetTracker({
     ...opts,
     // BYOK: the customer's own Anthropic key pays, so no USD ceiling. The
     // tier token cap stays as the runaway guard, and record() still
@@ -295,6 +348,8 @@ function createTrackerForTier(tier, opts = {}) {
     label: opts.label || `${caps.tier}-${byok ? 'byok' : 'scan'}`,
     byok,
   });
+  tracker.externalCapUsd = opts.maxUsd || caps.maxUsd;
+  return tracker;
 }
 
 module.exports = {
@@ -310,6 +365,7 @@ module.exports = {
   OUTPUT_USD_PER_MTOK,
   MODEL_PRICING,
   priceFor,
+  hasKnownPrice,
   DEFAULT_MAX_TOKENS,
   DEFAULT_MAX_USD,
   CHARS_PER_TOKEN,

@@ -42,6 +42,11 @@ const MODEL_PRICING = Object.freeze({
   'claude-opus-5-5':   { input: 4, output: 20 },
   'claude-haiku-5-5':  { input: 0.1, output: 0.5 },
   'claude-haiku-4-5':  { input: 1, output: 5 },
+  // The Forensic consensus leg's second provider (lib/openai-client.ts, called
+  // only from lib/multi-agent-consensus.ts). List price gpt-4o $2.50 in / $10 out
+  // per MTok, OpenAI public pricing page as recorded 2026-11-22 (re-verify before
+  // relying on it). Without this row the leg is "not checked", never run free.
+  'gpt-4o':            { input: 2.5, output: 10 },
 });
 
 // Most expensive known rate — the fail-safe for unrecognised model ids. An

@@ -7,8 +7,12 @@
  * diverge, surface the diff so the reviewer (or a third agent) decides.
  *
  * Honesty: this is opt-in and Nuclear-only because it ~2x the per-fix
- * Anthropic+OpenAI spend. Margin still holds at $399 (cap ~$30 from
- * budget-tracker; second-agent OpenAI spend bounded by `maxTokens`).
+ * Anthropic+OpenAI spend. The second leg runs on OUR key, so it is metered
+ * (Usage Doctrine Meter 3, rule 9): it runs only through a `meter` that
+ * refuses it when the model has no price row, the per-request budget cannot
+ * cover it, or the daily ceiling says stop; what it spends is booked on the
+ * same per-request tracker and the usage ledger. A refused leg is reported as
+ * "not checked", never silently absent and never a pass.
  *
  * Single chokepoint for parsing — `parseFixBlock()` strictly extracts a
  * single ```diff or ```language code block. Anything else counts as
@@ -38,6 +42,22 @@ export interface ConsensusResult {
   openai: AgentResult;
   mergedFix: string | null;
   differences: string[];
+  /** Why the second model did not run ("not checked: ..."), else null. */
+  openaiNotChecked: string | null;
+}
+
+/** What one second-provider call spent. `estimated` = counted from characters. */
+interface ConsensusUsage {
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  estimated: boolean;
+}
+
+/** The budget side of the second leg (lib/consensus-gate.js buildConsensusMeter). */
+export interface ConsensusMeter {
+  preflight(call: { model: string; systemPrompt: string; userPrompt: string; maxTokens: number }): Promise<{ run: boolean; reason: string | null }>;
+  record(usage: ConsensusUsage): void;
 }
 
 interface ConsensusInput {
@@ -50,7 +70,12 @@ interface ConsensusInput {
   /** Inject for tests. Defaults to the real openAiCall. */
   openaiCall?: typeof openAiCall;
   openaiModel?: string;
+  /** Required for the second leg to run: without a meter it is not checked. */
+  meter?: ConsensusMeter;
 }
+
+// Same ratio as budget-tracker.js (over-counts on purpose).
+const CHARS_PER_TOKEN = 3;
 
 const DEFAULT_OPENAI_MODEL = "gpt-4o";
 
@@ -131,6 +156,7 @@ function classifyAgreement(
 
 export async function runConsensus(input: ConsensusInput): Promise<ConsensusResult> {
   const openaiCallFn = input.openaiCall ?? openAiCall;
+  let openaiNotChecked: string | null = null;
   const openaiModel = input.openaiModel ?? DEFAULT_OPENAI_MODEL;
 
   // If the caller didn't pass a claudeCall AND OpenAI is unconfigured,
@@ -177,17 +203,20 @@ export async function runConsensus(input: ConsensusInput): Promise<ConsensusResu
       });
 
   const openaiPromise: Promise<AgentResult> = (async () => {
+    const skipped = (error: string): AgentResult => ({
+      agent: "openai", ok: false, fix: null, rawText: "", rationale: null, error, tokensIn: 0, tokensOut: 0,
+    });
     if (!isOpenAiConfigured() && input.openaiCall === undefined) {
-      return {
-        agent: "openai",
-        ok: false,
-        fix: null,
-        rawText: "",
-        rationale: null,
-        error: "OPENAI_API_KEY not configured",
-        tokensIn: 0,
-        tokensOut: 0,
-      };
+      return skipped("OPENAI_API_KEY not configured");
+    }
+    // Fail closed: the leg spends our key, so it never runs without a meter.
+    if (!input.meter) return skipped("not checked: no budget meter");
+    const gate = await input.meter.preflight({
+      model: openaiModel, systemPrompt: input.systemPrompt, userPrompt: input.userPrompt, maxTokens: input.maxTokens,
+    });
+    if (!gate.run) {
+      openaiNotChecked = gate.reason || "not checked: budget";
+      return skipped(openaiNotChecked);
     }
     const r = await openaiCallFn({
       model: openaiModel,
@@ -195,6 +224,20 @@ export async function runConsensus(input: ConsensusInput): Promise<ConsensusResu
       userPrompt: input.userPrompt,
       maxTokens: input.maxTokens,
     });
+    let tokensIn = r.usage.promptTokens;
+    let tokensOut = r.usage.completionTokens;
+    let estimated = false;
+    if (r.ok && tokensIn === 0 && tokensOut === 0) {
+      // A successful reply that reports no usage still cost money: count it
+      // from characters, and say so.
+      tokensIn = Math.ceil((input.systemPrompt.length + input.userPrompt.length) / CHARS_PER_TOKEN);
+      tokensOut = Math.ceil(r.text.length / CHARS_PER_TOKEN);
+      estimated = true;
+    }
+    // Book whatever the provider reported (errors and timeouts report none).
+    if (tokensIn > 0 || tokensOut > 0) {
+      input.meter.record({ model: openaiModel, promptTokens: tokensIn, completionTokens: tokensOut, estimated });
+    }
     const { fix, rationale } = parseFixBlock(r.text);
     return {
       agent: "openai",
@@ -203,8 +246,8 @@ export async function runConsensus(input: ConsensusInput): Promise<ConsensusResu
       rawText: r.text,
       rationale,
       error: r.rawError,
-      tokensIn: r.usage.promptTokens,
-      tokensOut: r.usage.completionTokens,
+      tokensIn,
+      tokensOut,
     };
   })();
 
@@ -225,7 +268,7 @@ export async function runConsensus(input: ConsensusInput): Promise<ConsensusResu
   if (agreement === "full" || agreement === "partial") mergedFix = claude.fix;
   else if (agreement === "single_agent") mergedFix = claude.fix ?? openai.fix;
 
-  return { agreement, confidence, claude, openai, mergedFix, differences };
+  return { agreement, confidence, claude, openai, mergedFix, differences, openaiNotChecked };
 }
 
 export function renderConsensusReport(result: ConsensusResult): string {

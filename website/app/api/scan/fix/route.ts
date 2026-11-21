@@ -39,9 +39,10 @@ const { modelForTier, CHEAP_MODEL, needsRefusalFallback, resolveModelChoice, all
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require("@/app/lib/anthropic-config") as { apiUrl: (r?: string) => string; apiVersion: () => string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { isAutomaticFixCaller, bookFixSpend, withPaidRun } = require("@/app/lib/server-spend-guard") as {
+const { isAutomaticFixCaller, bookFixSpend, bookExternalSpend, withPaidRun } = require("@/app/lib/server-spend-guard") as {
   isAutomaticFixCaller: (req: { isAdmin: boolean; headers?: Headers }) => boolean;
   withPaidRun: <T>(paid: boolean, fn: () => Promise<T>) => Promise<T>;
+  bookExternalSpend: (opts: { run: object; automatic: boolean; snap: Record<string, unknown>; customerEvent: Record<string, unknown> }) => Promise<{ booked: number }>;
   bookFixSpend: (opts: { run: object; automatic: boolean; snap: { callCount?: number; inputTokens?: number; outputTokens?: number; byok?: boolean }; model: string }) => Promise<{ recorded: boolean; reason?: string }>;
 };
 import { CUSTOMER_COOKIE_NAME, getOAuthConfig } from "@/app/lib/customer-session";
@@ -97,10 +98,11 @@ import { runTier } from "@/app/lib/scan-modules";
 // opt-in cross-check between Claude and GPT-4o. Wired into the whole-file
 // fix path 2026-07-20 (was built + tested but never connected — KI #47).
 import { runConsensus, renderConsensusReport } from "@/app/lib/multi-agent-consensus";
-import type { ConsensusResult } from "@/app/lib/multi-agent-consensus";
+import type { ConsensusResult, ConsensusMeter } from "@/app/lib/multi-agent-consensus";
 import { isOpenAiConfigured } from "@/app/lib/openai-client";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { resolveConsensusGate } = require("@/app/lib/consensus-gate") as {
+const { resolveConsensusGate, buildConsensusMeter } = require("@/app/lib/consensus-gate") as {
+  buildConsensusMeter: (ctx: { tracker: unknown; automatic: boolean }) => ConsensusMeter;
   resolveConsensusGate: (opts: { consensusRequested: boolean; tierIsNuclear: boolean; openAiConfigured: boolean }) => { useConsensus: boolean; reason: string | null };
 };
 
@@ -934,18 +936,20 @@ async function askClaude(fileContent: string, filePath: string, issues: string[]
  * can surface renderConsensusReport() in the API response.
  *
  * Anthropic-side spend is tracked automatically by anthropicCallWithRetry
- * (same tracker as every other Claude call this route makes). OpenAI-side
- * spend is NOT wired into that Anthropic-specific tracker — it's bounded
- * by the maxTokens cap on the call itself, matching the original design's
- * own stated safety boundary ("OpenAI cost per call bounded by maxTokens
- * passed in by caller").
+ * (same tracker as every other Claude call this route makes). The second
+ * provider's leg runs on OUR key even on a BYOK request, so it goes through a
+ * meter (consensus-gate.js buildConsensusMeter): refused ("not checked") when
+ * its model is unpriced, the per-request cap cannot cover it, or the daily
+ * ceiling says stop; otherwise booked on the same tracker and, via
+ * bookExternalSpend, on the usage ledger.
  */
 async function askClaudeConsensus(
   fileContent: string,
   filePath: string,
   issues: string[],
   conventionsHeader: string,
-  onReport: (result: ConsensusResult) => void
+  onReport: (result: ConsensusResult) => void,
+  automatic: boolean
 ): Promise<string> {
   const systemPrompt = `You are an expert code fixer for GateTest, an AI-powered QA platform with ${TOTAL_MODULES} scanning modules.`;
   const userPrompt = fixScreen.buildWholeFilePrompt({
@@ -979,6 +983,7 @@ async function askClaudeConsensus(
     userPrompt,
     maxTokens: 8192,
     claudeCall,
+    meter: buildConsensusMeter({ tracker: getCurrentTracker(), automatic }),
   });
 
   // The report is shown to the customer and carries diff lines of both fixes:
@@ -1528,6 +1533,16 @@ export async function POST(req: NextRequest) {
   }
 
   const { host, owner, repo } = parsedRepo;
+  // What bookExternalSpend needs for the consensus leg's ledger rows; read at call time because ledgerEmail is resolved later.
+  const externalBooking = () => ({
+    run: _budgetTracker,
+    automatic: automaticCaller,
+    snap: _budgetTracker.snapshot(),
+    customerEvent: {
+      accountKey: resolveAccountKey({ email: ledgerEmail, stripeCustomerId: ledgerStripeCustomerId, checkoutSessionId: input.sessionId || mcpSubscriptionId, fallback: isAdmin ? "admin" : null }),
+      surface: "hosted-fix", repo: `${owner}/${repo}`, suite: tierForCap, tier: tierForCap,
+    },
+  });
 
   // The session was bound to what the URL PARSER says (host/owner/name), the same
   // parse used here. A URL where the two disagree is refused.
@@ -1752,7 +1767,7 @@ export async function POST(req: NextRequest) {
   // Multi-Agent Consensus reports — one entry per file that ran through
   // askClaudeConsensus (only when useConsensus is true). Surfaced in the
   // API response under `consensus.reports`.
-  const consensusReports: Array<{ file: string; agreement: string; confidence: string; report: string }> = [];
+  const consensusReports: Array<{ file: string; agreement: string; confidence: string; report: string; notChecked: string | null }> = [];
 
   // Contextual Grounding — build ONCE before the per-file loop from whatever
   // file contents the caller already passed in (no extra network call). An
@@ -2124,7 +2139,7 @@ export async function POST(req: NextRequest) {
           ? (currentIssues: string[]) =>
               askClaudeConsensus(originalContent, filePath, currentIssues, conventionsHeader, (r) => {
                 lastConsensusResult = r;
-              })
+              }, automaticCaller)
           : (currentIssues: string[]) => askClaude(originalContent, filePath, currentIssues, conventionsHeader),
         validateFix,
         verifyFixQuality,
@@ -2141,6 +2156,7 @@ export async function POST(req: NextRequest) {
           agreement: r.agreement,
           confidence: r.confidence,
           report: renderConsensusReport(r),
+          notChecked: r.openaiNotChecked,
         });
       }
 
@@ -2265,6 +2281,8 @@ export async function POST(req: NextRequest) {
   // says why: a paid customer fix keeps its per-customer row and is not added
   // to the daily total). Never refuses a request for our budget.
   await bookFixSpend({ run: _budgetTracker, automatic: automaticCaller, snap: _budgetTracker.snapshot(), model: (_budgetTracker as Record<string, unknown>).fixModel as string });
+  // The consensus leg's second provider (our key even on BYOK) is booked apart from the primary figures above.
+  await bookExternalSpend(externalBooking());
 
   if (hitInvocationLimit) {
     errors.push(
@@ -3073,6 +3091,7 @@ export async function POST(req: NextRequest) {
         console.warn("[GateTest] usage ledger write failed (scan/fix 402, continuing):", ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr));
       }
       await bookFixSpend({ run: _budgetTracker, automatic: automaticCaller, snap: snap as { callCount?: number; inputTokens?: number; outputTokens?: number; byok?: boolean }, model: (_budgetTracker as Record<string, unknown>).fixModel as string });
+      await bookExternalSpend(externalBooking());
       // Friendly nothing-shipped copy (Inclusive tone spec) — fixes[] and
       // capResult are out of scope in this outer guard, so the summary is
       // built from the tracker snapshot alone (filesFixed 0 → 402 wording).
