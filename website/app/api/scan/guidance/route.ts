@@ -184,6 +184,12 @@ const PATTERNS: Array<{
   },
 ];
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { buildGuidancePrompt, screenGeneratedArtifact } = require("@/app/lib/fix-path-screening") as {
+  buildGuidancePrompt: (i: { module: string; detail: string }) => string;
+  screenGeneratedArtifact: (original: string, generated: string) => { ok: boolean };
+};
+
 async function askClaudeGuidance(issue: IssueInput, onUsage?: (u: { inputTokens: number; outputTokens: number }) => void): Promise<Guidance> {
   if (!ANTHROPIC_API_KEY) {
     return {
@@ -195,24 +201,7 @@ async function askClaudeGuidance(issue: IssueInput, onUsage?: (u: { inputTokens:
     };
   }
 
-  const prompt = `You are a senior engineer explaining a code quality issue to a junior developer who needs to fix it themselves.
-
-MODULE: ${issue.module}
-ISSUE: ${issue.detail}
-
-Respond in JSON format only:
-{
-  "title": "Short action-oriented title (e.g. 'Fix X', 'Add Y')",
-  "why": "One-sentence explanation of why this matters",
-  "steps": ["Specific step 1", "Specific step 2", "..."],
-  "commands": ["exact command 1", "exact command 2"]
-}
-
-Rules:
-- Be direct and actionable. No fluff.
-- Steps must be concrete — not "consider fixing X" but "change X to Y in file Z".
-- Include commands only if they're well-known and safe to run.
-- 3-5 steps max.`;
+  const prompt = buildGuidancePrompt(issue);
 
   const body = JSON.stringify({
     model: CHEAP_MODEL,
@@ -244,6 +233,9 @@ Rules:
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (!jsonMatch) throw new Error("No JSON in response");
     const parsed = JSON.parse(jsonMatch[0]);
+    // The reply is shown to a user: a credential shape or an echo of our
+    // instructions withholds it (fallback below), never reaches the page.
+    if (!screenGeneratedArtifact(issue.detail, jsonMatch[0]).ok) throw new Error("guidance withheld");
 
     return {
       module: issue.module,

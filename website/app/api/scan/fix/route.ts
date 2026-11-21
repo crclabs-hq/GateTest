@@ -337,6 +337,19 @@ const { validateFixesSyntax, summariseSyntaxGate } = require("@/app/lib/cross-fi
   };
   summariseSyntaxGate: (result: { accepted: unknown[]; rejected: unknown[] }) => string;
 };
+// Fix-path screening: untrusted wrapper for every prompt, leak screen for every
+// generated artifact before it is committed (one home: lib/fix-path-screening.js).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const fixScreen = require("@/app/lib/fix-path-screening") as {
+  withPreamble: (prompt: string) => string;
+  wrapRepoText: (label: string, text: string) => string;
+  buildWholeFilePrompt: (o: { conventionsHeader: string; filePath: string; issues: string[]; code: string; totalModules: number; variant: "single" | "consensus" }) => string;
+  buildCreatePrompt: (o: { filePath: string; context: string[] }) => string;
+  screenGeneratedArtifact: (original: string, generated: string) => { ok: boolean; kind: string; reason: string | null; ids: string[] };
+  redactForDisplay: (text: string) => string;
+  describeScreenForLog: (file: string, screen: { kind: string; ids: string[] }) => string;
+};
+
 // Day-2 — Surgical-diff fix mode. Sends Claude only the issue ± N lines of
 // context, gets back a replacement block, splices into the original. Bytes
 // outside the splice are byte-identical because we never sent them.
@@ -879,35 +892,9 @@ async function askClaude(fileContent: string, filePath: string, issues: string[]
     return issue;
   }));
 
-  const prompt = `${conventionsHeader}You are an expert code fixer for GateTest, an AI-powered QA platform with ${TOTAL_MODULES} scanning modules.
-
-Fix ALL of the following issues in this file. Every fix must pass GateTest's re-scan.
-
-FILE: ${filePath}
-ISSUES TO FIX:
-${enrichedIssues.map((i, idx) => `${idx + 1}. ${i}`).join("\n")}
-
-CURRENT CODE:
-\`\`\`
-${fileContent}
-\`\`\`
-
-CRITICAL RULES — violations will cause re-scan failure:
-- Return ONLY the complete fixed file content. No explanations. No markdown code fences.
-- Fix the ROOT CAUSE, not the symptom. Never patch over an issue.
-- NEVER introduce these patterns (GateTest scans for them):
-  * console.log / console.debug / console.info in library code
-  * debugger statements
-  * TODO / FIXME / HACK / XXX comments
-  * eval() or Function() calls
-  * Hardcoded secrets, API keys, tokens, passwords
-  * var declarations (use const/let)
-  * Empty catch blocks
-  * Unused imports or variables
-- Preserve every non-issue line exactly — do not rewrite or reformat unrelated code.
-- Never remove functionality to "fix" a warning.
-- If a fix would require context you don't have, output the UNCHANGED original file verbatim.
-- The fixed code will be automatically re-scanned. If it fails, the fix is rejected.`;
+  const prompt = fixScreen.buildWholeFilePrompt({
+    conventionsHeader, filePath, issues: enrichedIssues, code: fileContent, totalModules: TOTAL_MODULES, variant: "single",
+  });
 
   const fixModel = activeFixModel();
   const body = JSON.stringify({
@@ -960,23 +947,9 @@ async function askClaudeConsensus(
   onReport: (result: ConsensusResult) => void
 ): Promise<string> {
   const systemPrompt = `You are an expert code fixer for GateTest, an AI-powered QA platform with ${TOTAL_MODULES} scanning modules.`;
-  const userPrompt = `${conventionsHeader}Fix ALL of the following issues in this file. Every fix must pass GateTest's re-scan.
-
-FILE: ${filePath}
-ISSUES TO FIX:
-${issues.map((i, idx) => `${idx + 1}. ${i}`).join("\n")}
-
-CURRENT CODE:
-\`\`\`
-${fileContent}
-\`\`\`
-
-CRITICAL RULES — violations will cause re-scan failure:
-- Fix the ROOT CAUSE, not the symptom. Never patch over an issue.
-- Preserve every non-issue line exactly — do not rewrite or reformat unrelated code.
-- Never remove functionality to "fix" a warning.
-- If a fix would require context you don't have, output the UNCHANGED original file verbatim.
-- Return your answer as EXACTLY ONE fenced code block containing the complete fixed file content — nothing outside the fence, no explanation.`;
+  const userPrompt = fixScreen.buildWholeFilePrompt({
+    conventionsHeader, filePath, issues, code: fileContent, totalModules: TOTAL_MODULES, variant: "consensus",
+  });
 
   const fixModel = activeFixModel();
   const claudeCall = async () => {
@@ -1007,7 +980,9 @@ CRITICAL RULES — violations will cause re-scan failure:
     claudeCall,
   });
 
-  onReport(result);
+  // The report is shown to the customer and carries diff lines of both fixes:
+  // redact credential shapes before it leaves this function.
+  onReport({ ...result, differences: result.differences.map((d) => fixScreen.redactForDisplay(d)) });
 
   return result.mergedFix ?? fileContent;
 }
@@ -1016,6 +991,18 @@ CRITICAL RULES — violations will cause re-scan failure:
  * Validate Claude's fix output before we commit it.
  * Catches truncation (max_tokens hit), refusals, and obvious garbage.
  */
+/**
+ * Leak screen shared by every place a generated artifact is accepted. A
+ * credential-shaped string that was not already in `original` drops the fix;
+ * a pre-existing one left untouched does not. The log line carries ids only.
+ */
+function screenFixOutput(original: string, generated: string, file: string): { ok: boolean; reason?: string } {
+  const screen = fixScreen.screenGeneratedArtifact(original, generated);
+  if (screen.ok) return { ok: true };
+  console.warn(`[scan/fix] ${fixScreen.describeScreenForLog(file, screen)}`);
+  return { ok: false, reason: screen.reason || "not applied" };
+}
+
 function validateFix(original: string, fixed: string): { ok: boolean; reason?: string } {
   if (!fixed || fixed.trim().length === 0) {
     return { ok: false, reason: "empty output" };
@@ -1031,7 +1018,7 @@ function validateFix(original: string, fixed: string): { ok: boolean; reason?: s
   if (refusalMarkers.some((m) => firstLine.startsWith(m))) {
     return { ok: false, reason: "model refused" };
   }
-  return { ok: true };
+  return screenFixOutput(original, fixed, "");
 }
 
 /**
@@ -1107,12 +1094,12 @@ const MAX_FILE_BYTES = 400 * 1024;
  * returns the raw text. Same model + retry behaviour as the main
  * fix path.
  */
-async function askClaudeForTest(prompt: string): Promise<string> {
+async function askClaudeForTest(prompt: string, opts?: { screen?: boolean }): Promise<string> {
   const fixModel = activeFixModel();
   const body = JSON.stringify({
     model: fixModel,
     max_tokens: 4096,
-    messages: [{ role: "user", content: prompt }],
+    messages: [{ role: "user", content: fixScreen.withPreamble(prompt) }],
     ...fixModelExtras(fixModel),
   });
   const res = await anthropicCallWithRetry(body);
@@ -1121,24 +1108,19 @@ async function askClaudeForTest(prompt: string): Promise<string> {
     throw new Error(`AI provider error ${res.status}: ${errSnippet}`);
   }
   const content = res.data.content as Array<{ type: string; text: string }>;
-  return content?.[0]?.text || "";
+  const text = content?.[0]?.text || "";
+  // Generated tests, reviews and annotations have no original to compare with:
+  // any new credential shape withholds the text. Surgical fixes screen against
+  // their own window (they pass screen:false) because the window may already
+  // hold the secret being fixed.
+  if (opts?.screen === false) return text;
+  const screened = screenFixOutput("", text, "");
+  if (!screened.ok) throw new Error(screened.reason);
+  return text;
 }
 
 async function askClaudeCreate(filePath: string, context: string[]): Promise<string> {
-  const prompt = `You are an expert developer. Generate the COMPLETE contents of a new file.
-
-FILE TO CREATE: ${filePath}
-CONTEXT / REASON:
-${context.map((c, i) => `${i + 1}. ${c}`).join("\n")}
-
-Rules:
-- Return ONLY the file content. No explanations. No markdown code fences.
-- Generate a production-ready file, not a stub.
-- For .gitignore: include standard Node, env, and secret exclusions.
-- For README.md: include project purpose, installation, usage sections.
-- For .env.example: include common env vars with descriptions.
-- For tsconfig.json: use modern strict settings.
-- Follow whatever format the file extension implies.`;
+  const prompt = fixScreen.buildCreatePrompt({ filePath, context });
 
   const fixModel = activeFixModel();
   const body = JSON.stringify({
@@ -1158,6 +1140,8 @@ Rules:
   const content = res.data.content as Array<{ type: string; text: string }>;
   let newFile = content?.[0]?.text || "";
   newFile = newFile.replace(/^```[\w]*\n?/, "").replace(/\n?```$/, "");
+  const screened = screenFixOutput("", newFile, filePath);
+  if (!screened.ok) throw new Error(screened.reason);
   return newFile;
 }
 
@@ -2015,6 +1999,7 @@ export async function POST(req: NextRequest) {
         for (const issue of sortedIssues) {
           const ctx = surgicalFix.extractIssueContext(workingContent, issue.line!, 20);
           let issueOk = false;
+          let screenedReason: string | null = null;
           for (let attempt = 1; attempt <= DEFAULT_MAX_ATTEMPTS; attempt++) {
             const startedAtAttempt = Date.now();
             try {
@@ -2027,8 +2012,8 @@ export async function POST(req: NextRequest) {
               });
               // Prepend grounding header so Claude respects project conventions
               // even when it only sees a ±20-line slice of the file.
-              const prompt = conventionsHeader + rawSurgicalPrompt;
-              const claudeText = await askClaudeForTest(prompt);
+              const prompt = (conventionsHeader ? fixScreen.wrapRepoText("repo-conventions", conventionsHeader) + "\n" : "") + rawSurgicalPrompt;
+              const claudeText = await askClaudeForTest(prompt, { screen: false });
               const replacement = surgicalFix.parseReplacementBlock(claudeText);
               const newContent = surgicalFix.spliceReplacement(
                 workingContent,
@@ -2044,6 +2029,21 @@ export async function POST(req: NextRequest) {
                 endLine: ctx.endLine,
                 lineEnding: ctx.lineEnding,
               });
+              const screened = v.ok ? screenFixOutput(workingContent, newContent, filePath) : { ok: true };
+              if (!screened.ok) {
+                // A screened-out fix is not retried with the same prompt.
+                surgicalAttempts.push({
+                  attemptNumber: surgicalAttempts.length + 1,
+                  startedAt: startedAtAttempt,
+                  durationMs: Date.now() - startedAtAttempt,
+                  outcome: "validation-fail",
+                  validationReason: screened.reason || "not applied",
+                  qualityIssues: [],
+                  claudeError: null,
+                });
+                screenedReason = screened.reason || "not applied";
+                break;
+              }
               if (!v.ok) {
                 surgicalAttempts.push({
                   attemptNumber: surgicalAttempts.length + 1,
@@ -2082,7 +2082,9 @@ export async function POST(req: NextRequest) {
           }
           if (!issueOk) {
             surgicalOk = false;
-            surgicalFinalReason = `surgical fix failed at line ${issue.line} after ${DEFAULT_MAX_ATTEMPTS} attempts`;
+            surgicalFinalReason = screenedReason
+              ? `surgical fix at line ${issue.line} ${screenedReason}`
+              : `surgical fix failed at line ${issue.line} after ${DEFAULT_MAX_ATTEMPTS} attempts`;
             break;
           }
         }
