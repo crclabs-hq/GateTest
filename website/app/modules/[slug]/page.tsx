@@ -271,7 +271,7 @@ export default async function ModulePage({ params }: PageParams) {
             <h2 className={`${h2} mb-3`}>Scan your repo for {pretty.toLowerCase()}</h2>
             <p className="text-[var(--v2-muted)] mb-6">Free preview of the headline findings.<PaidOnly> Pay per scan, not per seat — one-time scans never auto-renew.</PaidOnly></p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
-              <ScanCta href="/#pricing" className="v2-btn v2-btn-primary" label="Run a scan" />
+              <ScanCta href="/pricing" className="v2-btn v2-btn-primary" label="Run a scan" />
               <Link href="/modules" className="v2-btn">
                 See all {totalModules} modules
               </Link>

@@ -39,7 +39,7 @@ describe('the vocabulary', () => {
 
   it('the audit\'s own sentences are the ones shown', () => {
     assert.match(lib.scanErrorView('private-or-missing').sentence, /private repos need the GitHub App, or run it locally\.$/);
-    assert.match(lib.scanErrorView('host-credential').sentence, /^Our git-host read failed, not your repository/);
+    assert.match(lib.scanErrorView('host-credential').sentence, /^We could not read this repository just now/);
     assert.match(lib.scanErrorView('timeout').sentence, /nothing was scored\.$/);
   });
 
@@ -59,19 +59,23 @@ describe('the vocabulary', () => {
   });
 });
 
-describe('rate-limit gives a retry time, or says none was given', () => {
-  it('positive: an ISO retryAt renders as HH:MM UTC', () => {
-    assert.match(lib.scanErrorView('rate-limit', { retryAt: '2026-10-15T10:00:00Z' }).sentence, /retry after 10:00 UTC\.$/);
+describe('rate-limit says when to try again, or that no time was given', () => {
+  const now = Date.UTC(2026, 9, 15, 9, 30, 0);
+  it('positive: a retryAt renders as a wait in seconds or minutes, a clock time past 90 minutes', () => {
+    assert.match(lib.scanErrorView('rate-limit', { retryAt: '2026-10-15T09:30:10Z', now }).sentence, /try again in 10 seconds\.$/);
+    assert.match(lib.scanErrorView('rate-limit', { retryAt: '2026-10-15T09:31:00Z', now }).sentence, /try again in 60 seconds\.$/);
+    assert.match(lib.scanErrorView('rate-limit', { retryAt: '2026-10-15T10:00:00Z', now }).sentence, /try again in 30 minutes\.$/);
+    assert.match(lib.scanErrorView('rate-limit', { retryAt: '2026-10-15T14:00:00Z', now }).sentence, /try again after 14:00 UTC\.$/);
+    assert.match(lib.scanErrorView('rate-limit', { retryAt: '2026-10-15T09:00:00Z', now }).sentence, /try again now\.$/);
   });
-  it('control: no retryAt, or one that does not parse, never invents a time', () => {
+  it('control: no retryAt, or one that does not parse, never invents a number', () => {
     for (const r of [undefined, '', 'soon', 42]) {
-      assert.match(lib.scanErrorView('rate-limit', { retryAt: r }).sentence, /the host gave no retry time\.$/);
+      assert.match(lib.scanErrorView('rate-limit', { retryAt: r }).sentence, /try again in a few minutes\.$/);
     }
   });
-  it('HTTP 429 with Retry-After converts seconds to a time', () => {
-    const now = Date.UTC(2026, 9, 15, 9, 30, 0);
-    assert.match(lib.scanErrorFromHttp(429, { retryAfter: '1800', now }).sentence, /retry after 10:00 UTC/);
-    assert.match(lib.scanErrorFromHttp(429, { retryAfter: null, now }).sentence, /no retry time/);
+  it('HTTP 429 with Retry-After converts seconds to a wait', () => {
+    assert.match(lib.scanErrorFromHttp(429, { retryAfter: '1800', now }).sentence, /try again in 30 minutes/);
+    assert.match(lib.scanErrorFromHttp(429, { retryAfter: null, now }).sentence, /a few minutes/);
   });
 });
 
@@ -87,6 +91,11 @@ describe('reading an event: only the code is trusted, never the text', () => {
       assert.equal(v.code, 'scan-failed', JSON.stringify(d));
       assert.doesNotMatch(v.sentence, /[{}<]/);
     }
+  });
+  it('HTTP 403 and 404 are a private or missing repository, 413 is too large', () => {
+    assert.equal(lib.scanErrorFromHttp(403).code, 'private-or-missing');
+    assert.equal(lib.scanErrorFromHttp(404).code, 'repo-not-found');
+    assert.equal(lib.scanErrorFromHttp(413).code, 'too-large');
   });
   it('HTTP statuses map: 400 bad-url, 504 timeout, anything else scan-failed', () => {
     assert.equal(lib.scanErrorFromHttp(400).code, 'bad-url');
@@ -156,7 +165,26 @@ describe('the route and the page use it', () => {
     assert.doesNotMatch(page, /setError\(msg\)|setError\(body\.error/);
     const panel = read('website/app/playground/_components/ScanErrorPanel.tsx');
     assert.match(panel, /role="alert"/);
-    assert.match(panel, /code: \{view\.code\}/);
+    assert.doesNotMatch(panel, /code: \{view\.code\}/, 'the internal code is never printed to the visitor');
+    assert.match(panel, /data-scan-error=\{view\.code\}/);
     assert.match(panel, /CommandBlock command=\{CLI_QUICK_COMMAND\}/);
+  });
+});
+
+describe('no failure state shows a raw code, number or upstream text', () => {
+  const lib2 = lib;
+  it('every sentence is free of HTTP numbers, error identifiers and host internals', () => {
+    for (const c of Object.keys(lib2.SCAN_ERRORS)) {
+      const { sentence } = lib2.scanErrorView(c);
+      assert.doesNotMatch(sentence, /\b[45]\d\d\b|ECONN|ENOTFOUND|ETIMEDOUT|AbortError|credential|git-host|\bHTTP\b|undefined|\[object/i, `${c}: ${sentence}`);
+    }
+  });
+  it('each failure the free scan can meet has its own code and a next step', () => {
+    for (const c of ['bad-url', 'private-or-missing', 'repo-not-found', 'rate-limit', 'host-unreachable', 'timeout', 'too-large']) {
+      assert.ok(lib2.isScanErrorCode(c), c);
+    }
+    assert.equal(lib2.classifyRepoReadFailure('fetch failed: ECONNREFUSED 140.82.0.1:443'), 'host-unreachable');
+    assert.equal(lib2.classifyRepoReadFailure('repository has too many files for this read'), 'too-large');
+    assert.equal(lib2.classifyRepoReadFailure('something unforeseen'), 'host-credential', 'control: unknown stays our-side, never blamed on the repository');
   });
 });

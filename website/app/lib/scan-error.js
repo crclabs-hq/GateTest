@@ -18,6 +18,8 @@
  * No sentence claims that someone was paged or notified: nobody is.
  */
 
+const { SHARE_RETENTION } = require('./share-retention');
+
 /** @typedef {'pass'|'blocking'|'high'|'medium'|'low'|'notChecked'|'failed'|'queued'|'unavailable'|'running'} Glyph */
 
 /**
@@ -31,7 +33,7 @@
 /** @type {Readonly<Record<string, ScanErrorSpec>>} */
 const SCAN_ERRORS = Object.freeze({
   'bad-url': {
-    sentence: 'Use a public github.com repository URL, like https://github.com/owner/repo.',
+    sentence: 'That is not a public GitHub repository address; use the form https://github.com/owner/repo.',
     glyph: 'notChecked', retry: false, local: false,
   },
   'private-or-missing': {
@@ -43,15 +45,23 @@ const SCAN_ERRORS = Object.freeze({
     glyph: 'notChecked', retry: false, local: true,
   },
   'host-credential': {
-    sentence: 'Our git-host read failed, not your repository, so nothing was scored.',
+    sentence: 'We could not read this repository just now, and the fault is on our side, so nothing was scored.',
     glyph: 'failed', retry: true, local: true,
   },
+  'host-unreachable': {
+    sentence: 'GitHub could not be reached just now, so nothing was scored.',
+    glyph: 'failed', retry: true, local: true,
+  },
+  'too-large': {
+    sentence: 'This repository is too large for the free scan, so nothing was scored; the local command reads all of it.',
+    glyph: 'notChecked', retry: false, local: true,
+  },
   'rate-limit': {
-    sentence: 'The git host\'s read limit is used up, so nothing was scored; {retry}.',
+    sentence: 'GitHub is limiting how fast we can read repositories, so nothing was scored; {retry}.',
     glyph: 'notChecked', retry: true, local: true,
   },
   timeout: {
-    sentence: 'The scan ran out of time, so nothing was scored.',
+    sentence: 'The scan ran out of time before it finished, so nothing was scored.',
     glyph: 'failed', retry: true, local: true,
   },
   'no-source': {
@@ -59,19 +69,23 @@ const SCAN_ERRORS = Object.freeze({
     glyph: 'notChecked', retry: false, local: true,
   },
   'stream-ended': {
-    sentence: 'The scan stopped before a result arrived, so nothing was scored.',
+    sentence: 'The scan stopped before it finished, so nothing was scored.',
     glyph: 'failed', retry: true, local: true,
   },
   network: {
-    sentence: 'The connection to GateTest dropped, so nothing was scored.',
+    sentence: 'Your connection to GateTest dropped, so nothing was scored.',
     glyph: 'failed', retry: true, local: true,
   },
   'scan-failed': {
-    sentence: 'The scan failed before a result, so nothing was scored.',
+    sentence: 'The scan could not finish, so nothing was scored.',
     glyph: 'failed', retry: true, local: true,
   },
+  'share-expired': {
+    sentence: `This shared result has expired, links stop opening after ${SHARE_RETENTION}; run a new scan above.`,
+    glyph: 'notChecked', retry: false, local: false,
+  },
   'share-invalid': {
-    sentence: 'This shared link has expired or is not valid; run a new scan above.',
+    sentence: 'This link is not a result GateTest issued, so it is not shown; run a new scan above.',
     glyph: 'notChecked', retry: false, local: false,
   },
   'share-unverified': {
@@ -88,24 +102,30 @@ function isScanErrorCode(code) {
 }
 
 /**
- * "retry after 10:00 UTC" from an ISO time, or the honest "the host gave no
- * retry time" when none was given or it does not parse. Never a guess.
- * @param {unknown} retryAt
+ * When to try again, in the visitor's words: "try again in 30 seconds", "try
+ * again in 5 minutes", a clock time past 90 minutes, "try again now" once the
+ * time has passed. No time given (or one that does not parse) is the honest
+ * "try again in a few minutes", never a guessed number.
+ * @param {unknown} retryAt ISO time
+ * @param {number} [now]
  */
-function retryPhrase(retryAt) {
+function retryPhrase(retryAt, now = Date.now()) {
   const t = typeof retryAt === 'string' ? Date.parse(retryAt) : NaN;
-  if (!Number.isFinite(t)) return 'the host gave no retry time';
+  if (!Number.isFinite(t)) return 'try again in a few minutes';
+  const secs = Math.ceil((t - now) / 1000);
+  if (secs <= 0) return 'try again now';
+  if (secs <= 90) return `try again in ${secs} second${secs === 1 ? '' : 's'}`;
+  const mins = Math.ceil(secs / 60);
+  if (mins <= 90) return `try again in ${mins} minutes`;
   const d = new Date(t);
-  const hh = String(d.getUTCHours()).padStart(2, '0');
-  const mm = String(d.getUTCMinutes()).padStart(2, '0');
-  return `retry after ${hh}:${mm} UTC`;
+  return `try again after ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} UTC`;
 }
 
 /**
  * What the visitor sees for an error: its code (known, or `scan-failed`),
  * the sentence, the glyph and the two next-step switches.
  * @param {unknown} code
- * @param {{ retryAt?: unknown }} [opts]
+ * @param {{ retryAt?: unknown, now?: number }} [opts]
  * @returns {{ code: string, sentence: string, glyph: Glyph, retry: boolean, local: boolean }}
  */
 function scanErrorView(code, opts = {}) {
@@ -113,7 +133,7 @@ function scanErrorView(code, opts = {}) {
   const spec = SCAN_ERRORS[known];
   return {
     code: known,
-    sentence: spec.sentence.replace('{retry}', retryPhrase(opts.retryAt)),
+    sentence: spec.sentence.replace('{retry}', retryPhrase(opts.retryAt, opts.now)),
     glyph: spec.glyph,
     retry: spec.retry,
     local: spec.local,
@@ -140,6 +160,9 @@ function scanErrorFromEvent(data) {
  */
 function scanErrorFromHttp(status, opts = {}) {
   if (status === 400) return scanErrorView('bad-url');
+  if (status === 403) return scanErrorView('private-or-missing');
+  if (status === 404) return scanErrorView('repo-not-found');
+  if (status === 413) return scanErrorView('too-large');
   if (status === 504 || status === 408) return scanErrorView('timeout');
   if (status === 429) {
     // Retry-After in seconds; a missing header is "no retry time", never "now".
@@ -147,7 +170,7 @@ function scanErrorFromHttp(status, opts = {}) {
     const secs = /^\d+$/.test(raw) ? Number(raw) : NaN;
     const now = typeof opts.now === 'number' ? opts.now : Date.now();
     const retryAt = Number.isFinite(secs) && secs >= 0 ? new Date(now + secs * 1000).toISOString() : undefined;
-    return scanErrorView('rate-limit', { retryAt });
+    return scanErrorView('rate-limit', { retryAt, now });
   }
   return scanErrorView(FALLBACK_CODE);
 }
@@ -173,8 +196,10 @@ function classifyRepoReadFailure(message) {
   if (/public archive for \S+ not found \(404\)|repository is private|requires a credential to view|does not exist or is private|could not find the repository \(404\)/i.test(m)) {
     return 'private-or-missing';
   }
+  if (/too large|too many files|exceeds? the (?:file|size) (?:cap|limit)/i.test(m)) return 'too-large';
   if (/rate.?limit(?:ed)? .*anonymous|anonymous[^;]*rate.?limit|\(429\)|HTTP 429/i.test(m)) return 'rate-limit';
   if (/timed? ?out|ETIMEDOUT|AbortError|\baborted\b/i.test(m)) return 'timeout';
+  if (/ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|fetch failed|socket hang up|\bunreachable\b/i.test(m)) return 'host-unreachable';
   return 'host-credential';
 }
 

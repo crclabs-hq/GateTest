@@ -187,12 +187,13 @@ export default async function ScorePage({
             <p className="text-foreground-secondary mb-8">
               {owner}/{repo} hasn&apos;t been scanned yet. Run a GateTest scan to get a public score.
             </p>
-            <a
-              href={`${SITE_URL}#pricing`}
+            {/* The free scan, started for this repository: nothing here is for sale, so no pricing link. */}
+            <Link
+              href={`/playground?repo=${encodeURIComponent(`https://github.com/${owner}/${repo}`)}`}
               className="btn-cta inline-block px-8 py-3"
             >
-              Scan this repo →
-            </a>
+              Scan this repo free →
+            </Link>
           </div>
         )}
         <p className="mt-8 text-center text-sm text-muted">

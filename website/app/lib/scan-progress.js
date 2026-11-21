@@ -1,4 +1,5 @@
 'use strict';
+const { plural, bandCount } = require('./plural');
 /**
  * Free-scan progress — the ONE definition of "how far along is this scan"
  * for the /playground stream (docs/onboarding-audit/05-synthesis.md §3
@@ -73,8 +74,6 @@ function reduceProgress(state, event, data) {
   return state;
 }
 
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
 /**
  * "1 blocking · 3 warning" from the engine's per-band counts, worst band
  * first, in the severity map's words; null when the counts are absent or
@@ -90,7 +89,7 @@ function bandedOutcome(bands) {
     const n = count(bands[band]);
     if (n === 0) continue;
     worst = worst || band;
-    parts.push(`${n} ${bandInfo(band).word}`);
+    parts.push(bandCount(n, band));
   }
   return worst ? { glyph: /** @type {RowGlyph} */ (bandInfo(worst).glyphState), word: parts.join(' · ') } : null;
 }
@@ -137,7 +136,7 @@ function progressView(state) {
   return {
     now,
     max,
-    text: `${now} of ${max} modules done`,
+    text: `${now} of ${plural(max, 'module')} done`,
     rows,
     notInSuite: state.notInSuite,
   };
