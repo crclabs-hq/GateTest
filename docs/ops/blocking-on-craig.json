@@ -1784,6 +1784,39 @@
       "after": [
         "github-app-public"
       ]
+    },
+    {
+      "id": "legal-binding-terms-2026-11-22",
+      "title": "Read the binding terms in the legal policy set (PR 9939) before it is armed",
+      "since": "2026-11-22",
+      "unblocks": "PR 9939 is open, reviewed and deliberately NOT armed (lead, 2026-11-22): it states terms that bind GateTest, so it waits for your read. Until then the current legal pages stay.",
+      "step": "Read and approve or change: SLA credit (1 day per 24 h of major outage, capped 30 days); liability cap floor US$100; 90-day vulnerability disclosure window; accessibility target WCAG 2.1 AA; the New Zealand Consumer Guarantees Act wording. Reply yes or send edits; the lead arms PR 9939.",
+      "where": "Reply in the session (PR 9939 on Merjax)",
+      "priority": 1,
+      "done": false,
+      "after": [
+        "legal-company-facts-2026-11-22"
+      ]
+    },
+    {
+      "id": "adr-029-owner-decisions-2026-11-22",
+      "title": "ADR-029 owner decisions pending: Quick Scan sold as 4 runs 3; paid repositories over the file cap; per-tier lists of modules that do not run hosted",
+      "since": "2026-11-22",
+      "unblocks": "ADR-029 (the amber state, KI 204) is in review and cannot be accepted until these are decided; they touch pricing and copy (Boss Rules 3 and 8). Overlaps quick-scan-module-count-2026-11-22.",
+      "step": "Decide: (1) Quick Scan: sell 3 modules, make lint run hosted, or swap in a fourth hosted module; (2) a paid repository over the hosted file cap: refuse, scan the changed files only and say so, or offer a free re-scan; (3) which modules each tier lists as \"does not run hosted\". Reply in the session; the lead records them in ADR-029.",
+      "where": "Reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "mcp-keys-old-column-followup-2026-11-22",
+      "title": "Hosted MCP keys: after the hashing fix deploys, existing keys stay in the old column until a follow-up clears it",
+      "since": "2026-11-22",
+      "unblocks": "Until the follow-up runs, a database read still exposes every key issued before the fix (KI 202, GT-F.264). Reported by the lead 2026-11-22.",
+      "step": "Nothing yet. After the hashing fix deploys, the lead brings the follow-up (hash the existing rows, empty the old column) for your go because it changes stored customer credentials; customers whose keys cannot be migrated would be asked to reissue.",
+      "where": "Reply in the session once the fix has deployed",
+      "priority": 2,
+      "done": false
     }
   ]
 }
