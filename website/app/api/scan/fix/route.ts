@@ -619,7 +619,7 @@ const DEFAULT_MAX_ATTEMPTS = Number(process.env.GATETEST_FIX_MAX_ATTEMPTS) || 3;
 const { loadStoredScan, planPaidFix, withWorklistNotes } = require("@/app/lib/paid-fix-worklist") as {
   loadStoredScan: (sql: unknown, sessionId: string) => Promise<unknown>;
   planPaidFix: (loaded: unknown, targetKey: string, selection: { findingIds?: unknown; issues?: unknown }) =>
-    | { ok: true; worklist: object[]; refused: object[]; legacy: boolean }
+    | { ok: true; worklist: object[]; refused: object[]; legacy: boolean; baseline: Record<string, string[]> }
     | { ok: false; status: number; headers?: Record<string, string>; body: object };
   withWorklistNotes: (res: Response, plan: { refused: object[]; legacy: boolean }) => Promise<Response>;
 };
@@ -1343,6 +1343,12 @@ export async function POST(req: NextRequest) {
     }
     worklistPlan = planned;
     rawIssues = planned.worklist as IssueInput[];
+    // Nothing else the client sent about findings or files is read for a paid session: the baseline is the
+    // stored scan's, the file contents come from the server's own repository fetch (the hydrator), and
+    // every later read of input.issues sees the stored worklist.
+    input.issues = rawIssues;
+    input.originalFindingsByModule = planned.baseline;
+    input.originalFileContents = undefined;
     ledgerEmail = paymentCheck.customerEmail;
     ledgerStripeCustomerId = paymentCheck.stripeCustomerId;
     if (paymentCheck.paidTier && paymentCheck.paidTier !== input.tier) {

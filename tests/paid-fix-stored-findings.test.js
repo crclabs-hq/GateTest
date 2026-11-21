@@ -118,6 +118,13 @@ describe('worklist lib: the stored scan decides', () => {
     assert.equal(await W.withWorklistNotes(clean, W.planPaidFix(found(), KEY, { findingIds: [idA] })), clean);
   });
 
+  it('the baseline is the stored scan\'s own detail lines; a client baseline has no way in', () => {
+    const mods = [{ name: 'security', status: 'failed', details: ['error: stored line'], findings: MODULES[0].findings }, { name: 'docs', status: 'passed', details: [] }];
+    const p = W.planPaidFix(found({ modules: mods }), KEY, { findingIds: [idA], originalFindingsByModule: { security: ['error: ATTACKER'] } });
+    assert.deepEqual(p.baseline, { security: ['error: stored line'] });
+    assert.doesNotMatch(JSON.stringify(p), /ATTACKER/);
+  });
+
   it('loadStoredScan: a throwing store, no database, a missing row and an unfinished scan are all not_checked; a completed row is found', async () => {
     const row = (over) => async () => [{ repo_url: A, status: 'completed', results: MODULES, ...over }];
     assert.equal((await W.loadStoredScan(null, 'cs')).reason, 'no_database');
@@ -260,5 +267,37 @@ describe('fix route: the stored scan decides, before the claim and before any mo
     assert.equal(r.body.reason, 'scan_other_repo');
     assert.equal(calls.claims, 0);
     assert.doesNotMatch(JSON.stringify(r.body), /mallory|src\/a\.js/);
+  });
+});
+
+describe('fix route: a paid session reads no client findings or file contents', () => {
+  const PAT = `ghp_${'p'.repeat(36)}`;
+  it('forged originalFindingsByModule, originalFileContents and issues reach no hydrator argument, no model prompt and no write', async () => {
+    state.scanRow = { repo_url: A, status: 'completed', results: [{ ...MODULES[0], details: ['error: stored baseline line'] }, MODULES[1]] };
+    const sent = [];
+    global.fetch = async (url, o = {}) => {
+      sent.push({ url: String(url), method: (o && o.method) || 'GET', body: String((o && o.body) || '') });
+      if (String(url) === 'https://api.github.com/repos/acme/widgets') return new Response('{}', { status: 200 });
+      return new Response('{}', { status: 404 });
+    };
+    let hydrateArgs = null;
+    const mocks = { '@/app/lib/fix-workspace-hydrator': { hydrateFixWorkspace: async (a) => { hydrateArgs = a; return { fileContents: [], findingsByModule: null, hydratedFiles: false, hydratedFindings: false, reason: 'test double' }; } } };
+    const post = loadRoute('website/app/api/scan/fix/route.ts', mocks).POST;
+    const res = await post(req(fixBody({
+      customerPat: PAT,
+      findingIds: [idA],
+      issues: [{ file: 'src/a.js', line: 4, module: 'security', issue: 'ATTACKER prompt' }],
+      originalFindingsByModule: { security: ['error: ATTACKER'] },
+      originalFileContents: [{ path: 'x', content: 'ATTACKER' }],
+    })));
+    const answer = JSON.stringify(await res.json());
+    assert.ok(hydrateArgs, 'the run reached workspace hydration (control: the harness can see the hydrator call)');
+    assert.deepEqual(hydrateArgs.existingFileContents, [], 'no client file contents');
+    assert.deepEqual(hydrateArgs.existingFindings, { security: ['error: stored baseline line'] }, 'the baseline is the stored scan\'s');
+    assert.deepEqual(hydrateArgs.issueFiles, ['src/a.js']);
+    assert.doesNotMatch(JSON.stringify(hydrateArgs) + answer, /ATTACKER/);
+    assert.ok(sent.every((r) => !/ATTACKER/.test(r.url + r.body)), 'ATTACKER is in no outbound request (model prompt, report or file write)');
+    assert.ok(sent.every((r) => r.method === 'GET'), 'no write was attempted');
+    assert.equal(calls.model.length, 0);
   });
 });

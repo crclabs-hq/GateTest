@@ -92,6 +92,11 @@ interface FixResult {
   errors?: string[];
   failedFiles?: Array<{ file: string; issues: string[]; reason: string }>;
   budget?: BudgetSummary;
+  /** "not_checked" (503): the stored scan could not be read; nothing ran and nothing was charged. */
+  state?: string;
+  /** Selected findings that are not in the scan this purchase paid for (named, never silently dropped). */
+  refusedFindings?: Array<{ id?: string; file?: string; line?: number; module?: string }>;
+  legacyIssueList?: { ignoredClientText: boolean; message: string };
   /** HTTP status of the fix response — 402 = budget reached, nothing shipped (a free re-run, not a failure). */
   httpStatus?: number;
 }
@@ -305,15 +310,8 @@ export default function ScanStatus() {
           // No issue text: the server fixes the findings of the scan this purchase paid for (stored).
           tier: params.tier || "full",
           sessionId: params.id,
-          // Phase 1.2b — baseline findings from THIS scan, so the
-          // cross-fix scanner gate diffs against what the customer
-          // actually paid to have found (server hydrates the workspace
-          // itself; sending file contents from the browser is wasteful).
-          originalFindingsByModule: Object.fromEntries(
-            scanResult.modules
-              .filter((m) => (m.details || []).length > 0)
-              .map((m) => [m.name, m.details as string[]])
-          ),
+          // The scanner gate's baseline and the file contents come from the stored scan and the server's own
+          // repository read: nothing about findings or files is sent from the browser.
           // Optional one-shot PAT — server uses it ONLY for this request,
           // never stores. When empty, server falls back to the GitHub
           // App installation (if present) or the configured env token.
@@ -945,6 +943,22 @@ export default function ScanStatus() {
                         </button>
                       </>
 
+                    )}
+                    {fixResult.state === "not_checked" && (
+                      <p className="mt-2 text-xs text-amber-800">We could not read your scan just now. Nothing was run and you were not charged. Wait a moment, then choose Try again.</p>
+                    )}
+                    {fixResult.refusedFindings && fixResult.refusedFindings.length > 0 && (
+                      <div className="mt-3 text-xs text-slate-700">
+                        <p className="font-medium">{fixResult.refusedFindings.length} selected item{fixResult.refusedFindings.length > 1 ? "s were" : " was"} not part of the scan you paid for, so {fixResult.refusedFindings.length > 1 ? "they were" : "it was"} skipped:</p>
+                        <ul className="mt-1 space-y-0.5 pl-3 list-disc break-words">
+                          {fixResult.refusedFindings.slice(0, 10).map((r, i) => (
+                            <li key={i}>{r.id ? r.id : `${r.file || "(no file)"}${r.line ? `:${r.line}` : ""}${r.module ? ` (${r.module})` : ""}`}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {fixResult.legacyIssueList && (
+                      <p className="mt-2 text-xs text-slate-600">{fixResult.legacyIssueList.message}</p>
                     )}
                   </div>
                 )}

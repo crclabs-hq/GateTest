@@ -133,7 +133,22 @@ function planPaidFix(loaded, targetKey, selection) {
   if (!loaded.repoKey || loaded.repoKey !== targetKey) {
     return { ok: false, status: 403, body: { status: 'refused', reason: 'scan_other_repo', error: 'The stored scan for this purchase is not for this repository, so nothing was run.' } };
   }
-  return decideWorklist(storedWorklist(loaded.modules), selection);
+  const decided = decideWorklist(storedWorklist(loaded.modules), selection);
+  return decided.ok ? { ...decided, baseline: baselineByModule(loaded.modules) } : decided;
+}
+
+/**
+ * The scanner gate's baseline (module -> the finding strings the scan stored), from the stored scan:
+ * a paid session never supplies it. Modules with no stored detail are omitted.
+ */
+function baselineByModule(modules) {
+  const out = {};
+  for (const m of Array.isArray(modules) ? modules : []) {
+    if (!m || typeof m.name !== 'string' || !Array.isArray(m.details)) continue;
+    const lines = m.details.filter((d) => typeof d === 'string');
+    if (lines.length > 0) out[m.name] = lines;
+  }
+  return out;
 }
 
 /** The fields added to the route's answer; empty when the request was clean. */
@@ -157,4 +172,4 @@ async function withWorklistNotes(res, plan) {
   } catch { return res; } // error-ok: the answer is still delivered, only the notes are dropped
 }
 
-module.exports = { findingIdOf, withFindingIds, storedWorklist, loadStoredScan, decideWorklist, planPaidFix, notesFor, withWorklistNotes, LEGACY_NOTE, MAX_SELECTION };
+module.exports = { baselineByModule, findingIdOf, withFindingIds, storedWorklist, loadStoredScan, decideWorklist, planPaidFix, notesFor, withWorklistNotes, LEGACY_NOTE, MAX_SELECTION };
