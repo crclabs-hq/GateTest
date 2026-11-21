@@ -339,7 +339,6 @@ const { validateFixesSyntax, summariseSyntaxGate } = require("@/app/lib/cross-fi
 };
 // Fix-path screening: untrusted wrapper for every prompt, leak screen for every
 // generated artifact before it is committed (one home: lib/fix-path-screening.js).
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const fixScreen = require("@/app/lib/fix-path-screening") as {
   withPreamble: (prompt: string) => string;
   wrapRepoText: (label: string, text: string) => string;
@@ -347,6 +346,7 @@ const fixScreen = require("@/app/lib/fix-path-screening") as {
   buildCreatePrompt: (o: { filePath: string; context: string[] }) => string;
   screenGeneratedArtifact: (original: string, generated: string) => { ok: boolean; kind: string; reason: string | null; ids: string[] };
   redactForDisplay: (text: string) => string;
+  screenError: (reason?: string) => Error;
   describeScreenForLog: (file: string, screen: { kind: string; ids: string[] }) => string;
 };
 
@@ -1115,7 +1115,7 @@ async function askClaudeForTest(prompt: string, opts?: { screen?: boolean }): Pr
   // hold the secret being fixed.
   if (opts?.screen === false) return text;
   const screened = screenFixOutput("", text, "");
-  if (!screened.ok) throw new Error(screened.reason);
+  if (!screened.ok) throw fixScreen.screenError(screened.reason || undefined);
   return text;
 }
 
@@ -1141,7 +1141,7 @@ async function askClaudeCreate(filePath: string, context: string[]): Promise<str
   let newFile = content?.[0]?.text || "";
   newFile = newFile.replace(/^```[\w]*\n?/, "").replace(/\n?```$/, "");
   const screened = screenFixOutput("", newFile, filePath);
-  if (!screened.ok) throw new Error(screened.reason);
+  if (!screened.ok) throw fixScreen.screenError(screened.reason || undefined);
   return newFile;
 }
 

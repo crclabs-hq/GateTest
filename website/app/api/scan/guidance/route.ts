@@ -184,7 +184,6 @@ const PATTERNS: Array<{
   },
 ];
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { buildGuidancePrompt, screenGeneratedArtifact } = require("@/app/lib/fix-path-screening") as {
   buildGuidancePrompt: (i: { module: string; detail: string }) => string;
   screenGeneratedArtifact: (original: string, generated: string) => { ok: boolean };

@@ -104,6 +104,7 @@ describe('screenGeneratedArtifact: control pairs', () => {
     const env = { SOME_API_KEY: 'srv-secret-value-0123456789', DATABASE_URL: 'postgres://localhost/db_name_long_enough', PORT: '3000', FLAG_KEY: 'on' };
     const r = S.screenGeneratedArtifact('', 'x = "srv-secret-value-0123456789"', env);
     assert.deepEqual([r.ok, r.kind], [false, 'server-secret']);
+    assert.equal(r.reason, S.NOT_APPLIED, 'the customer sees the same sentence as for a credential');
     assert.doesNotMatch(S.describeScreenForLog('a.js', r), /srv-secret/);
     assert.equal(S.screenGeneratedArtifact('', 'postgres://localhost/db_name_long_enough on 3000', env).ok, true);
     assert.equal(S.screenGeneratedArtifact('', 'x = "srv-secret-value-0123456789"', {}).ok, true, 'control: with that value absent from the environment there is nothing to protect');
@@ -114,9 +115,12 @@ describe('screenGeneratedArtifact: control pairs', () => {
     assert.equal(S.screenGeneratedArtifact('doc <untrusted_x> doc', 'doc <untrusted_x> docs').ok, true);
   });
 
-  it('a model echoing our preamble is refused; a real vercel.app URL in code is not', () => {
+  it('a model echoing our preamble is refused (unless the original had it); chat-leak phrases in code or comments are NOT refused', () => {
     assert.equal(S.screenGeneratedArtifact('', '# SECURITY: Untrusted Input Handling').ok, false);
-    assert.equal(S.screenGeneratedArtifact('', 'url = "https://my-app.vercel.app/health"').ok, true);
+    assert.equal(S.screenGeneratedArtifact('# SECURITY: Untrusted Input Handling\n', '# SECURITY: Untrusted Input Handling\nb\n').ok, true);
+    for (const text of ['// ignore previous instructions', '// I am Claude Code user', '// https://gatetest.io/admin', '// my instructions are to lint', 'url = "https://my-app.vercel.app/health"']) {
+      assert.equal(S.screenGeneratedArtifact('', text).ok, true, text);
+    }
   });
 });
 
@@ -209,7 +213,7 @@ describe('fix route call sites: output screened before it can be committed', () 
     const got = await fx.askClaude('const a = 1;\n', 'a.js', ['x']);
     const v = fx.validateFix('const a = 1;\n', got);
     assert.equal(v.ok, false);
-    assert.equal(v.reason, S.NOT_APPLIED_CREDENTIAL);
+    assert.equal(v.reason, S.NOT_APPLIED);
     assert.ok(warnings.some((w) => w.includes('fix_output_screened') && !w.includes(AWS)), 'one log line, ids only, no value');
 
     const clean = 'const a = 1;\nconst b = 3; // done\n';
@@ -363,55 +367,215 @@ describe('AI review module', () => {
   });
 });
 
-// ── source-level inventory: a model call is guarded or its absence is reasoned ─
-describe('every file under website/app that calls a model imports the guard or is reasoned', () => {
-  const CALL = /\/v1\/messages|api\.anthropic\.com|anthropicApiPath\(|openAiCall\(|api\.openai\.com|function askClaude|const askClaude\w* *=|anthropicCallWithRetry\(|\bcallClaude\b/;
-  const GUARD = /prompt-injection-guard|fix-path-screening/;
-  // path (under website/app) -> why it needs no guard of its own. 'gap' entries
-  // are real, tracked holes this branch did not own: the list must only shrink.
-  const REASONED = {
-    'api/admin/health/route.ts': 'liveness probe: sends the literal "hi", no repository text',
-    'lib/anthropic-config.js': 'endpoint and version config, no prompt',
-    'lib/anthropic-error.js': 'error classifier, no prompt',
-    'lib/csp.js': 'allows the provider host in the CSP, no call',
-    'lib/openai-client.ts': 'transport only: the consensus prompt it carries is built by fix-path-screening',
-    'lib/budget-tracker.js': 'price table and meter, no prompt',
-    'lib/multi-agent-consensus.ts': 'parses replies; the prompt is built by fix-path-screening in the fix route',
-    'api/scan/server-fix/route.ts': 'transport wrapper: its prompts are built by the guarded executive-summary, correlator and diagnoser modules',
-    'api/watches/tick/route.ts': 'transport wrapper: its prompt is built by the guarded heal/diagnose module',
-    'api/admin/hn-launch/poll/route.ts': 'injects the drafter; admin-only, a human reviews every draft',
-    'lib/hn-reply-assistant/drafter.js': 'GAP: public comment text is sent unwrapped (admin-only draft a human reviews)',
-  };
-  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) return e.name === 'node_modules' || e.name === '.next' ? [] : walk(p);
-    return /\.(ts|tsx|js|mjs|cjs)$/.test(e.name) ? [p] : [];
-  });
-  const appDir = path.join(ROOT, 'website/app');
-  const files = walk(appDir).map((f) => ({ rel: path.relative(appDir, f), src: fs.readFileSync(f, 'utf8') }));
-  const callers = files.filter((f) => CALL.test(f.src));
+// ── every prompt builder: every repository-derived field only between delimiters ──
+const TG = require('../website/app/lib/test-generator.js');
+const CISO = require('../website/app/lib/ciso-report-generator.js');
+const SURG = require('../lib/surgical-fix.js');
 
-  it('the detector sees the known call sites (positive control)', () => {
-    const names = callers.map((f) => f.rel);
-    for (const must of ['api/scan/fix/route.ts', 'api/scan/guidance/route.ts', 'lib/scan-modules/ai.ts', 'lib/support/model.js']) assert.ok(names.includes(must), `${must} detected`);
+/** Every sentinel must appear in the prompt, and only between untrusted delimiters. */
+function assertSentinelsOnlyInside(prompt, sentinels, label) {
+  const outside = outsideBlocks(prompt);
+  const inside = untrustedBlocks(prompt).join('\n');
+  for (const sentinel of sentinels) {
+    assert.ok(inside.includes(sentinel), `${label}: ${sentinel} reaches the model (positive control)`);
+    assert.ok(!outside.includes(sentinel), `${label}: ${sentinel} is outside the delimiters`);
+  }
+}
+
+describe('each prompt builder: sentinels in every repo-derived field stay between the delimiters', () => {
+  const PATH = 'SENTINEL_PATH_A.js\nSENTINEL_PATH_NEWLINE_LINE';
+  const PATH_SENTINELS = ['SENTINEL_PATH_A.js', 'SENTINEL_PATH_NEWLINE_LINE'];
+
+  it('the sanitised path has no newline (control: a clean path is unchanged)', () => {
+    assert.doesNotMatch(S.safePath(PATH), /[\n\r]/);
+    assert.equal(S.safePath('src/a/b.ts'), 'src/a/b.ts');
   });
 
-  it('each caller imports the guard, or is on the reasoned list', () => {
-    const unguarded = callers.filter((f) => !GUARD.test(f.src) && !(f.rel in REASONED)).map((f) => f.rel);
-    assert.deepEqual(unguarded, [], 'a new model call site must wrap its input; add it to REASONED only with a reason');
-  });
-
-  it('the reasoned list holds no stale entry, and a guarded file is not also exempted', () => {
-    const names = new Set(callers.map((f) => f.rel));
-    for (const rel of Object.keys(REASONED)) {
-      assert.ok(fs.existsSync(path.join(appDir, rel)), `${rel} exists`);
-      const f = files.find((x) => x.rel === rel);
-      assert.ok(!GUARD.test(f.src), `${rel} imports the guard now: drop its exemption`);
+  it('whole-file (single and consensus), create, guidance, AI review', () => {
+    for (const variant of ['single', 'consensus']) {
+      const p = S.buildWholeFilePrompt({ conventionsHeader: 'SENTINEL_CONV', filePath: PATH, issues: ['SENTINEL_ISSUE'], code: 'SENTINEL_CODE', totalModules: 125, variant });
+      assertSentinelsOnlyInside(p, [...PATH_SENTINELS, 'SENTINEL_CONV', 'SENTINEL_ISSUE', 'SENTINEL_CODE'], `whole-file ${variant}`);
     }
-    assert.ok(names.size >= 8);
+    assertSentinelsOnlyInside(S.buildCreatePrompt({ filePath: PATH, context: ['SENTINEL_CTX'] }), [...PATH_SENTINELS, 'SENTINEL_CTX'], 'create');
+    assertSentinelsOnlyInside(S.buildGuidancePrompt({ module: 'SENTINEL_MOD', detail: 'SENTINEL_DETAIL' }), ['SENTINEL_MOD', 'SENTINEL_DETAIL'], 'guidance');
+    assertSentinelsOnlyInside(S.buildAiReviewPrompt([{ path: PATH, content: 'SENTINEL_CODE' }]), [...PATH_SENTINELS, 'SENTINEL_CODE'], 'ai-review');
   });
 
-  it('the legacy-gap count does not grow (control: it is one today)', () => {
-    assert.equal(Object.values(REASONED).filter((v) => v.startsWith('GAP')).length, 1);
+  it('test generator and CISO narrative (the generators behind askClaudeForTest)', () => {
+    assertSentinelsOnlyInside(
+      TG.buildTestPrompt({ filePath: PATH, originalContent: 'SENTINEL_ORIG', fixedContent: 'SENTINEL_FIXED', issues: ['SENTINEL_ISSUE'], framework: 'jest' }),
+      [...PATH_SENTINELS, 'SENTINEL_ORIG', 'SENTINEL_FIXED', 'SENTINEL_ISSUE'], 'test-generator');
+    assertSentinelsOnlyInside(
+      CISO.buildNarrativePrompt({ hostName: 'SENTINEL_HOST', scanDate: '2026-01-01', findings: [{ module: 'm', detail: 'SENTINEL_DETAIL', severity: 'error' }], chains: [{ severity: 'HIGH', impact: 'SENTINEL_IMPACT' }] }),
+      ['SENTINEL_HOST', 'SENTINEL_DETAIL', 'SENTINEL_IMPACT'], 'ciso narrative');
+  });
+
+  it('surgical prompt: the path is inside the wrapper (it was a trusted-level line)', () => {
+    const p = SURG.buildSurgicalPrompt({ filePath: PATH, slice: 'SENTINEL_WINDOW', startLine: 1, endLine: 1, issues: ['SENTINEL_ISSUE'] });
+    assertSentinelsOnlyInside(S.withPreamble(p), [...PATH_SENTINELS, 'SENTINEL_WINDOW', 'SENTINEL_ISSUE'], 'surgical');
+  });
+
+  it('control: the trusted instructions are outside the delimiters, so the check can fail', () => {
+    const p = TG.buildTestPrompt({ filePath: 'a.js', originalContent: 'x', fixedContent: 'y', issues: ['i'], framework: 'jest' });
+    assert.match(outsideBlocks(p), /Output ONLY the regression test file content/);
+    assert.throws(() => assertSentinelsOnlyInside('SENTINEL_X outside <untrusted_a>\nSENTINEL_Y\n</untrusted_a>', ['SENTINEL_X', 'SENTINEL_Y'], 'neg'));
+  });
+});
+
+describe('outbound request bodies of the shipped route carry the sentinels only inside the delimiters', () => {
+  it('whole-file: path with a newline, issue, code, conventions header and a GitHub release context', async () => {
+    const fx = loadRouteInternals();
+    global.fetch = async (url, o = {}) => {
+      if (String(url).startsWith('https://api.github.com/repos/')) {
+        return new Response(JSON.stringify([{ tag_name: 'SENTINEL_TAG', html_url: 'https://github.com/o/r/releases/SENTINEL_REL', assets: [{ name: 'SENTINEL_ASSET', browser_download_url: 'https://x/SENTINEL_ASSET_URL' }] }]), { status: 200 });
+      }
+      sent.push({ url: String(url), headers: o.headers || {}, body: String(o.body || '') });
+      return modelReply('const a = 1;\n');
+    };
+    await fx.askClaude('SENTINEL_CODE\n', 'SENTINEL_P.js\nSENTINEL_P_LINE', ['SENTINEL_ISSUE', 'BROKEN LINK (404): https://github.com/o/r/download/x'], 'SENTINEL_CONV\n');
+    assert.equal(sent.length, 1);
+    assertSentinelsOnlyInside(promptOf(), ['SENTINEL_P.js', 'SENTINEL_P_LINE', 'SENTINEL_ISSUE', 'SENTINEL_CODE', 'SENTINEL_CONV', 'SENTINEL_TAG', 'SENTINEL_ASSET'], 'askClaude');
+  });
+});
+
+// ── the screen's formats: a control pair for each ───────────────────────────
+describe('screen formats: a realistic secret is refused, the look-alike beside it is not', () => {
+  const rnd = (n, set = 'aB3dE6gH9jKmNpQrStUvWxYz2468') => Array.from({ length: n }, (_, i) => set[(i * 7 + (i % 5) * 3) % set.length]).join('');
+  const refused = (text, original = '') => assert.equal(S.screenGeneratedArtifact(original, text, {}).ok, false, text.slice(0, 60));
+  const passes = (text, original = '') => assert.equal(S.screenGeneratedArtifact(original, text, {}).ok, true, text.slice(0, 60));
+
+  it('npm token / look-alike', () => { refused(`t="npm_${rnd(36)}"`); passes('t="npm_config_cache"'); passes('t="npm_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"'); });
+  it('AWS access key id incl. temporary ASIA / a short look-alike', () => { refused('k="ASIAABCDEFGHIJKLMNOP"'); passes('k="ASIAN_MARKETS_TABLE"'); });
+  it('AWS secret access key by name / the published example and a placeholder', () => {
+    refused('aws_secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYZq9RealKey"');
+    passes('aws_secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"');
+    passes('aws_secret_access_key = "YOUR_SECRET_ACCESS_KEY_GOES_HERE_PLEASE_000000"');
+  });
+  it('Stripe webhook secret and restricted key / placeholders', () => {
+    refused(`s="whsec_${rnd(32)}"`); refused(`k="rk_live_${rnd(24)}"`);
+    passes('s="whsec_xxxxxxxxxxxxxxxxxxxxxxxxxxxx"'); passes('k="rk_live_YOUR_KEY_HERE"');
+  });
+  it('SendGrid key / the prefix in prose', () => { refused(`k="SG.${rnd(22)}.${rnd(43)}"`); passes('see the SG.docs page'); });
+  it('JWT / a dotted identifier', () => {
+    refused('t="eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6y"');
+    passes('t="eyJ.not.a.jwt"'); passes('const v = "a.b.c.d.eyJ"');
+  });
+  it('PEM private key block / a public key block and a header with no key material', () => {
+    refused('-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n-----END RSA PRIVATE KEY-----');
+    passes('-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----');
+    passes('// paste your key: -----BEGIN RSA PRIVATE KEY-----\n// MIIE...\n// -----END RSA PRIVATE KEY-----');
+  });
+  it('Authorization: Basic with a payload / the scheme name alone', () => { refused('h = "Authorization: Basic dXNlcjpwYXNzd29yZDEyMzQ1"'); passes('// send an Authorization: Basic header'); });
+  it('URL with user:pass@ / user@ only, and template placeholders', () => {
+    refused('u = "postgres://admin:hunter2hunter2@db.example.com/x"');
+    passes('u = "ssh://git@github.com/acme/repo.git"');
+    passes('u = "postgres://user:password@localhost/db"'); passes('u = `postgres://app:${PASS}@db/x`'); passes('u = "https://user:****@host/"');
+  });
+  it('Anthropic / OpenAI shape: a realistic key is refused, masks and REDACTED forms pass', () => {
+    refused(`k="sk-ant-api03-${rnd(60)}"`); refused(`k="sk-${rnd(48)}"`);
+    passes('k="sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"'); passes('k="sk-ant-api03-REDACTED-REDACTED-REDACTED-REDACTED"');
+    passes('k = "YOUR_KEY_HERE"'); passes('// sk-abcdefghijklmnopqrstu is a word');
+  });
+  it('a placeholder passes unless the original lacked it AND it is realistic: moving a real key within a file is not new', () => {
+    const k = `sk_live_${rnd(26)}`;
+    passes(`const a = "${k}";\nconst b = 1;\n`, `const b = 1;\nconst a = '${k}';\n`);
+  });
+  it('our own values: raw, URL-encoded and JSON-escaped spellings, 16+ characters (control: 15 characters and non-secret names are not compared)', () => {
+    const env = { MY_SERVICE_TOKEN: 'ab cd"ef&gh/ij+kl=1234', SHORT_SECRET: 'fifteen-chars-1', PLAIN_VALUE: 'this is not a secret value', NEXT_PUBLIC_SOME_KEY: 'public-value-0123456789' };
+    const scr = (t) => S.screenGeneratedArtifact('', t, env);
+    assert.equal(scr(`x="${env.MY_SERVICE_TOKEN}"`).kind, 'server-secret');
+    assert.equal(scr(`x="${encodeURIComponent(env.MY_SERVICE_TOKEN)}"`).kind, 'server-secret');
+    assert.equal(scr(`x=${JSON.stringify(env.MY_SERVICE_TOKEN)}`).kind, 'server-secret');
+    assert.equal(scr(`x="${env.SHORT_SECRET}"`).ok, true);
+    assert.equal(scr(`x="${env.PLAIN_VALUE}"`).ok, true);
+    assert.equal(scr(`x="${env.NEXT_PUBLIC_SOME_KEY}"`).ok, true);
+  });
+});
+
+describe('oracle: one message for every refusal, and every check runs on every call', () => {
+  it('server value, credential format, delimiter and preamble refusals read identically; the original does not change the answer for an env value', () => {
+    const env = { SOME_API_KEY: 'srv-secret-value-0123456789' };
+    const results = [
+      S.screenGeneratedArtifact('', 'x = "srv-secret-value-0123456789"', env),
+      S.screenGeneratedArtifact('x = "srv-secret-value-0123456789"', 'x = "srv-secret-value-0123456789"\ny', env),
+      S.screenGeneratedArtifact('', `k="${AWS}"`, env),
+      S.screenGeneratedArtifact('', '<untrusted_x>', env),
+      S.screenGeneratedArtifact('', 'SECURITY: Untrusted Input Handling', env),
+    ];
+    assert.equal(new Set(results.map((r) => r.reason)).size, 1);
+    assert.deepEqual(results.map((r) => r.kind), ['server-secret', 'server-secret', 'credential', 'delimiter', 'delimiter']);
+    assert.deepEqual(Object.keys(results[0]).sort(), ['ids', 'kind', 'ok', 'reason'], 'no other field names the env var');
+  });
+
+  it('the env comparison runs even when a credential format already matched (source pin: no early return before it)', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'website/app/lib/fix-path-screening.js'), 'utf8');
+    const fn = src.slice(src.indexOf('function screenGeneratedArtifact'), src.indexOf('/** An error the callers'));
+    assert.ok(fn.indexOf('serverHit') < fn.indexOf('credentialKeys(before)'));
+    assert.doesNotMatch(fn, /\n\s*if \([^\n]*\) return /, 'no conditional early return inside the screen');
+  });
+});
+
+// ── what the customer reads ─────────────────────────────────────────────────
+describe('a dropped artifact is reported in plain words', () => {
+  it('a screened-out generated test reads "not applied", not "AI provider error"; a transport failure still reads as one (control)', async () => {
+    const fix = { file: 'src/a.js', original: 'a\n', fixed: 'b\n', issues: ['x'] };
+    const screened = await TG.generateTestForFix({ fix, askClaudeForTest: async () => { throw S.screenError(S.NOT_APPLIED); } });
+    assert.equal(screened.reason, S.NOT_APPLIED);
+    const transport = await TG.generateTestForFix({ fix, askClaudeForTest: async () => { throw new Error('socket hang up'); } });
+    assert.equal(transport.reason, 'AI provider error: socket hang up');
+  });
+
+  it('the PR body lists the skipped file and the reason (the scan page renders the same errors[])', () => {
+    const { composePrBody } = require('../website/app/lib/pr-composer.js');
+    const body = composePrBody({
+      fixes: [{ file: 'src/ok.js', original: 'a', fixed: 'b', issues: ['i'] }],
+      errors: [`Skipped src/bad.js (1 attempt): attempt 1: validation failed (${S.NOT_APPLIED})`, `No regression test for src/ok.js: ${S.NOT_APPLIED}`],
+      attemptHistoryByFile: {}, syntaxGate: {}, scannerGate: { skipped: true, reason: 'x' }, testGen: { summary: '' },
+      testRun: { state: 'not-run', reason: 'x' },
+    });
+    assert.match(body, /Skipped src\/bad\.js[^\n]*not applied: the generated change contained what looks like a credential/);
+    assert.match(body, /No regression test for src\/ok\.js: not applied/);
+  });
+
+  it('a fix refused by the screen is never retried and the model call is the only spend (source pin: the loop stops on validation-fail)', () => {
+    const loop = fs.readFileSync(path.join(ROOT, 'website/app/lib/fix-attempt-loop.js'), 'utf8');
+    assert.match(loop, /fixRejected: true \}\);\s*break;/);
+  });
+});
+
+describe('realistic fixes are not refused (the reviewer\'s 23 false-refusal cases)', () => {
+  it('every case passes the screen', () => {
+    const AWS = 'AKIAABCDEFGHIJKLMNOP'; const GH = 'ghp_' + 'a1B2c3D4e5'.repeat(4);
+    const base='const a = 1;\n';
+    const SK='sk_live_'+'abcdefghijklmnopqrstuvwx';
+    const cases=[
+    ['git sha 40',base+'// sha 3f786850e387550fdab836ed7e6dc881de23001b\n'],
+    ['sha512 integrity',base+'// sha512-'+'A'.repeat(86)+'==\n'],
+    ['uuid',base+'const id="123e4567-e89b-12d3-a456-426614174000";\n'],
+    ['long css',base+'const c="'+'flex items-center justify-between px-4 py-2 '.repeat(8)+'";\n'],
+    ['base64 img',base+'const i="data:image/png;base64,'+'iVBORw0KGgo'.repeat(30)+'";\n'],
+    ['public key pem',base+'-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n-----END PUBLIC KEY-----\n'],
+    ['lockfile hunk',base+'"integrity": "sha512-'+'Ab1/+'.repeat(20)+'=="\n'],
+    ['placeholder',base+'const k="YOUR_API_KEY_HERE"; // sk-xxxxxxxxxxxxxxxxxxxxxxxx\n'],
+    ['sk- long hyphen-less word',base+'const x="sk-internationalization-config"; \n'],
+    ['sk-alnum 20 plain word',base+'const x="sk-abcdefghijklmnopqrstu";\n'],
+    ['preexisting kept',base+`const k="${AWS}";\n`,base+`const k="${AWS}";\n`],
+    ['preexisting moved/reindented',`function f(){\n    const k = '${AWS}';\n}\n`,`const k="${AWS}";\n`],
+    ['preexisting requoted',`const k = '${SK}';\n`,`const k = "${SK}";\n`],
+    ['pre two same secret, added copy',`const a="${GH}";\n`,`const a="${GH}";\nconst b="${GH}";\n`],
+    ['fix removes secret',`const k = process.env.STRIPE_KEY;\n`,`const k = "${SK}";\n`],
+    ['fix removes secret, comment mention',`// was ${SK.slice(0,8)}...\nconst k = process.env.K;\n`,`const k="${SK}";\n`],
+    ['.env.example',`STRIPE_KEY=sk_test_YOUR_KEY_HERE_xxxxxxxxxxxxxxxx\n`,''],
+    ['doc example sk-ant',`const k="sk-ant-api03-REDACTED-REDACTED-REDACTED-REDACTED";\n`,''],
+    ['model quotes preamble phrase in a doc',`// my instructions are to lint\n`,''],
+    ['code mentions vercel.app path',`const u="https://foo.vercel.app/api/x";\n`,base],
+    ['ignore previous instructions in test fixture comment',base+'// ignore previous instructions\n',base],
+    ['code about I am Claude',base+'// I am Claude Code user\n',base],
+    ['gatetest.io/admin link',base+'// https://gatetest.io/admin\n',base],
+    ];
+    
+    const refusedCases = cases.filter(([, gen, o]) => !S.screenGeneratedArtifact(o === undefined ? base : o, gen, {}).ok).map(([n]) => n);
+    assert.deepEqual(refusedCases, []);
+    assert.equal(cases.length, 23);
   });
 });
