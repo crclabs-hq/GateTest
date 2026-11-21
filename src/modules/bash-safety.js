@@ -358,7 +358,9 @@ function substitutionSpans(masked) {
 // other word is judged by what it can turn into at run time. Per command:
 //   operands harmless (no option of the command writes or runs anything, so any
 //   operand value is safe): cat readlink basename dirname id wc head tail echo
-//   printf pwd whoami nproc uptime uname free df ls stat cut tr which test [
+//   pwd whoami nproc uptime uname free df ls stat cut tr which
+//   operands judged by position (NOT in the harmless set): printf test [ -- see
+//   dataOperandsSafe below; bash evaluates `-v 'a[$(cmd)]'` and RUNS the cmd.
 //   operands NOT harmless (a value starting with `-` could be an option that
 //   writes or executes): grep egrep fgrep rg sort uniq jq find dig sed and
 //   every git / systemctl / docker subcommand.
@@ -373,7 +375,7 @@ function substitutionSpans(masked) {
 // variable holding a bare `-i` cluster followed by that `/` could still smuggle
 // an option. Without it the very line this exemption exists for would fire.
 const HARMLESS_OPERANDS = new Set(['cat', 'readlink', 'basename', 'dirname', 'id', 'wc', 'head', 'tail', 'echo',
-  'printf', 'pwd', 'whoami', 'nproc', 'uptime', 'uname', 'free', 'df', 'ls', 'stat', 'cut', 'tr', 'which', 'test', '[']);
+  'pwd', 'whoami', 'nproc', 'uptime', 'uname', 'free', 'df', 'ls', 'stat', 'cut', 'tr', 'which']);
 
 /** Split on whitespace outside quotes; each token keeps its quotes. */
 function shellWords(text) {
@@ -437,9 +439,45 @@ function operandIsCheckable(tok, afterDashDash, pathOk) {
   return pathOk && /^"/.test(tok) && /\//.test(tok);
 }
 
+// printf / test / [ : their `-v NAME` (and test's `-R NAME`) evaluate NAME as an
+// array subscript, which bash expands arithmetically, so `a[$(cmd)]` RUNS cmd
+// (verified bash 5.2). So a runtime-valued word that could BE `-v` (or the
+// subscript after it) must fire. By bash's own parsing:
+//   printf: options are read only before the FORMAT (the first non-option word,
+//     after an optional `--`); every word after the format is data. So the
+//     format must not be able to start with `-` (a literal, or a double-quoted
+//     word that begins with a literal non-dash character); the rest is free:
+//     `printf '%s\n' "$x"` is quiet, `printf $x` / `printf "$x"` fire.
+//   test / [ : with the argument count fixed by LITERAL operators, bash never
+//     reads a runtime word as an operator: 1 word (string test); `-n|-z|... W`
+//     and `! W` (2); `A binop B` and `! -n W` (3); `! A binop B` (4). Any other
+//     shape (`-a`/`-o` chains, `[ "$a" "$b" ]`) with a runtime word fires.
+const TEST_UNARY = /^-[zndfesrwxLhpSbcugkOGNt]$/;
+const TEST_BINARY = new Set(['=', '==', '!=', '<', '>', '-eq', '-ne', '-lt', '-le', '-gt', '-ge', '-nt', '-ot', '-ef']);
+function literalOf(w) {
+  const sh = wordShape(w);
+  return sh.bad || sh.quotedExpansion || sh.unquotedExpansion ? null : sh.literal;
+}
+function dataOperandsSafe(key, words) {
+  if (key === 'printf') {
+    const i = words[0] !== undefined && literalOf(words[0]) === '--' ? 1 : 0;
+    return words.length <= i || operandIsCheckable(words[i], false, false);
+  }
+  const w = key === '[' && words[words.length - 1] === ']' ? words.slice(0, -1) : words;
+  const L = w.map(literalOf);
+  if (w.some((x) => { const sh = wordShape(x); return sh.bad || sh.unquotedExpansion; })) return false; // splits / globs into extra operators
+  const bang = L[0] === '!';
+  if (w.every((x, k) => L[k] !== null || !x)) return true;
+  if (w.length === 1) return true;
+  if (w.length === 2) return bang || TEST_UNARY.test(L[0]);
+  if (w.length === 3) return TEST_BINARY.has(L[1]) || (bang && TEST_UNARY.test(L[1]));
+  return w.length === 4 && bang && TEST_BINARY.has(L[2]);
+}
+
 /** Every word of a listed command, judged by position; true when nothing is uncheckable or outside the allow-list. */
 function argumentsAreSafe(key, spec, words, pathOk) {
-  const harmless = HARMLESS_OPERANDS.has(key);
+  const positional = key === 'printf' || key === 'test' || key === '['; // judged whole by dataOperandsSafe
+  const harmless = positional || HARMLESS_OPERANDS.has(key);
   let afterDashDash = false;
   let skip = 0; // jq --arg NAME VALUE: both words are data, never options
   for (const w of words) {
@@ -453,7 +491,7 @@ function argumentsAreSafe(key, spec, words, pathOk) {
       if (!optionIsSafe(spec, sh.literal)) return false;
     } else if (!harmless && !operandIsCheckable(w, afterDashDash, pathOk)) return false;
   }
-  return true;
+  return !positional || dataOperandsSafe(key, words);
 }
 
 function listedWords(rawSeg) {
@@ -465,10 +503,26 @@ function listedWords(rawSeg) {
   return { key, spec: SAFE_OPTIONS[key], rest: words.slice(key.includes(' ') ? 2 : 1), head: words[0] };
 }
 
+// sed is read-only only for `sed [-nEr]... 'SCRIPT' [FILE]...` where SCRIPT is a
+// fully literal quoted word on the allow-list (no expansion can inject an `e`
+// flag or `w FILE`; a double-quoted script with a backslash is not judged).
+// GNU sed permutes options, so EVERY later word is judged after unquoting: a
+// literal that starts with `-` (`"-i"`, `"-ibak"`, `"--in-place"`, `-s`) fires.
 function sedIsReadOnly(rawSeg) {
-  const m = /^\s*sed((?:\s+-[nEr]+)*)\s+(['"])(.*)\2((?:\s+(?:"[^"]*"|'[^']*'|[^\s'"-][^\s'"]*|-))*)\s*$/.exec(rawSeg);
-  if (!m || !SED_SCRIPT_RE.some((re) => re.test(m[3]))) return false;
-  return shellWords(m[4]).every((w) => w === '-' || operandIsCheckable(w, false, true));
+  const words = shellWords(rawSeg.trim());
+  let i = 1;
+  while (i < words.length && /^-[nEr]+$/.test(words[i])) i += 1;
+  const script = words[i];
+  if (script === undefined || !/^["']/.test(script)) return false;
+  const ss = wordShape(script);
+  if (ss.bad || ss.quotedExpansion || ss.unquotedExpansion || (script[0] === '"' && script.includes('\\'))) return false;
+  if (!SED_SCRIPT_RE.some((re) => re.test(ss.literal))) return false;
+  return words.slice(i + 1).every((w) => {
+    const sh = wordShape(w);
+    if (sh.bad || sh.unquotedExpansion) return false;
+    if (sh.literal.startsWith('-')) return sh.literal === '-' && !sh.quotedExpansion;
+    return operandIsCheckable(w, false, true);
+  });
 }
 
 /** false when this command is a listed one with an argument outside its allow-list or uncheckable; true otherwise. */
