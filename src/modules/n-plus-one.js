@@ -348,7 +348,7 @@ class NPlusOneModule extends BaseModule {
       const boundedSet = allLoopsBounded(loopRanges, i, masked, rel);
       // `// n-plus-one-ok: <reason>` on the line or a comment line above vouches for this
       // line only; a bare marker suppresses nothing and is itself a warning.
-      const ok = reasonedMarkerAt('n-plus-one-ok', lines, i);
+      const ok = reasonedMarkerAt('n-plus-one-ok', lines, i, masked);
       if (ok.state === 'reasoned') continue;
       if (ok.state === 'bare') {
         issues += this._flag(result, `n-plus-one:ok-no-reason:${rel}:${ok.line}`, {

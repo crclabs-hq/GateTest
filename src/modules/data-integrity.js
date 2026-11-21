@@ -617,7 +617,7 @@ class DataIntegrityModule extends BaseModule {
       for (const hit of findSqlConcatInjection(content.split(/\r?\n/), masked)) {
         if (!hits.has(hit.line)) hits.set(hit.line, { message: `${relPath}:${hit.line} Possible SQL injection — request data concatenated into a SQL string` });
       }
-      this._reportSqlHits(result, relPath, content.split(/\r?\n/), hits);
+      this._reportSqlHits(result, relPath, content.split(/\r?\n/), masked, hits);
     }
   }
 
@@ -626,10 +626,10 @@ class DataIntegrityModule extends BaseModule {
    * line, or on a comment line directly above, suppresses that line only; a bare `sql-ok`
    * suppresses nothing and is itself a warning (`data:sql-ok-no-reason`).
    */
-  _reportSqlHits(result, relPath, lines, hits) {
+  _reportSqlHits(result, relPath, lines, masked, hits) {
     const warned = new Set();
     for (const lineNo of [...hits.keys()].sort((x, y) => x - y)) {
-      const m = reasonedMarkerAt('sql-ok', lines, lineNo - 1);
+      const m = reasonedMarkerAt('sql-ok', lines, lineNo - 1, masked);
       if (m.state === 'reasoned') continue;
       if (m.state === 'bare' && !warned.has(m.line)) {
         warned.add(m.line);

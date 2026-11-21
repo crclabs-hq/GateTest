@@ -16,6 +16,7 @@
  */
 
 const { markerScope } = require('./trust-context');
+const { literalKindAt } = require('./source-strip');
 
 /** Every module-level marker name. One home; the tripwire test reads it. Foreign markers live in foreign-markers.js. */
 const INLINE_MARKERS = Object.freeze([
@@ -46,25 +47,41 @@ function honoured(name, present) {
  * A marker that must carry a reason: `// sql-ok: <reason>`. It applies to its own line, or to the line directly
  * below it when it sits on a line of its own (a trailing marker on other code never vouches for the next line).
  * A bare `// sql-ok` suppresses nothing; the caller reports it. Reasoned markers pass through `honoured`.
- * @param {string} name   a name from INLINE_MARKERS
- * @param {string[]} lines the file's raw lines
- * @param {number} idx    0-based index of the finding's line
+ * The marker counts only inside a real comment: `//` or `/*` whose position the one stripper
+ * (source-strip `literalKindAt`) calls a comment, never a string, template or regex that merely contains the text.
+ * @param {string} name     a name from INLINE_MARKERS
+ * @param {string[]} lines  the file's raw lines
+ * @param {number} idx      0-based index of the finding's line
+ * @param {string[]} masked the same file through `maskSource`, line for line
  * @returns {{state: 'none'|'bare'|'reasoned', line: number}} `line` is the 1-based line of the marker
  */
-function reasonedMarkerAt(name, lines, idx) {
-  const re = new RegExp(`(?://|/\\*|#)\\s*${name}(?![\\w-])(?:\\s*:\\s*([^\\s*][^\\n]*))?\\s*(?:\\*/)?\\s*(?:$|\\S)`);
+function reasonedMarkerAt(name, lines, idx, masked) {
+  const after = new RegExp(`\\s*${name}(?![\\w-])(?:\\s*:\\s*([^\\s*][^\\n]*))?\\s*(?:\\*/)?\\s*(?:$|\\S)`, 'y');
   let bare = { state: 'none', line: 0 };
   for (const at of [idx, idx - 1]) {
     const text = lines[at];
     if (typeof text !== 'string') continue;
-    if (at !== idx && !/^\s*(?:\/\/|\/\*|#)/.test(text)) continue;
-    const m = re.exec(text);
+    const m = commentMarker(text, at, lines, masked, after, at !== idx);
     if (!m) continue;
     if (m[1]) {
       if (honoured(name, true)) return { state: 'reasoned', line: at + 1 };
     } else if (bare.state === 'none') bare = { state: 'bare', line: at + 1 };
   }
   return bare;
+}
+
+/** The marker's match inside a real comment on line `at`, or null. `ownLine`: the comment must open the line. */
+function commentMarker(text, at, lines, masked, after, ownLine) {
+  const open = /\/\/|\/\*/g;
+  let t;
+  while ((t = open.exec(text)) !== null) {
+    if (ownLine && text.slice(0, t.index).trim() !== '') return null;
+    if (literalKindAt(lines, masked, at, t.index) !== 'comment') continue;
+    after.lastIndex = t.index + 2;
+    const m = after.exec(text);
+    if (m) return m;
+  }
+  return null;
 }
 
 /**

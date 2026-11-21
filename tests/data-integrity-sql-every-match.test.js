@@ -14,7 +14,7 @@ function makeResult() {
   };
 }
 
-// KI 184: data:sql-injection reported only the first match per file, so a second and third injectable
+// KI 192: data:sql-injection reported only the first match per file, so a second and third injectable
 // query were never reported once the first was fixed or suppressed. Every line is its own finding, and
 // `// sql-ok: <reason>` (same line, or a comment line directly above) suppresses exactly that line.
 describe('data-integrity sql-injection: every match, one finding per line', () => {
@@ -93,6 +93,26 @@ describe('data-integrity sql-injection: every match, one finding per line', () =
     src.splice(1, 0, '  const k = 1; // sql-ok: constant');
     const found = await scan(src.join('\n'));
     assert.deepStrictEqual(found.map((f) => f.line), [3, 4, 5]);
+  });
+
+  const Q = 'await db.query(`SELECT * FROM users WHERE id = ${req.query.id}`);';
+  const one = (line) => ['async function a(db, req) {', `  ${line}`, '}', 'module.exports = { a };'].join('\n');
+
+  it('FIRES: marker text inside a string on the same line is not a comment', async () => {
+    assert.deepStrictEqual((await scan(one(`const m = "// sql-ok: x"; ${Q}`))).map((f) => f.line), [2]);
+  });
+
+  it('FIRES: marker text inside the query template itself is not a comment', async () => {
+    const found = await scan(one('await db.query(`SELECT * FROM u WHERE id = ${req.query.id} // sql-ok: x`);'));
+    assert.deepStrictEqual(found.map((f) => f.line), [2]);
+  });
+
+  it('FIRES: `sql-ok` inside a URL string is not a comment', async () => {
+    assert.deepStrictEqual((await scan(one(`const u = "http://sql-ok: x"; ${Q}`))).map((f) => f.line), [2]);
+  });
+
+  it('QUIET: a block comment marker with a reason is accepted', async () => {
+    assert.deepStrictEqual(await scan(one(`${Q} /* sql-ok: id validated upstream */`)), []);
   });
 
   it('FIRES: a bare `sql-ok` does not suppress, and is reported as a warning', async () => {
