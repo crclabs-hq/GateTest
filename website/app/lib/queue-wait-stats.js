@@ -24,7 +24,8 @@
  * with attempts = 1). A retried row (attempts > 1) is left out and counted, because its started_at
  * is the last attempt's and would include earlier run time and backoff.
  * The rule, exactly as coded (judgeQueueWait), over the last 7 days with at least MIN_JOBS first-attempt scans:
- *   resize      - the day's p95 wait was over NOTICEABLE_UP_TO_S on BAD_DAYS_TO_RESIZE or more UTC days
+ *   resize      - the day's p95 wait was over NOTICEABLE_UP_TO_S (600 is not over, 601 is) on BAD_DAYS_TO_RESIZE or more UTC days;
+ *                 a UTC day with fewer than MIN_DAY_JOBS first-attempt scans is not counted (one slow scan on a quiet day proves nothing)
  *   noticeable  - otherwise, the 7-day p95 is at least QUIET_BELOW_S, or any UTC day was over NOTICEABLE_UP_TO_S
  *   quiet       - otherwise
  *   not checked - fewer than MIN_JOBS, or the read failed
@@ -34,6 +35,7 @@ const QUEUE_WAIT_THRESHOLDS = Object.freeze({
   NOTICEABLE_UP_TO_S: 600,
   BAD_DAYS_TO_RESIZE: 3,
   MIN_JOBS: 20,
+  MIN_DAY_JOBS: 5,
 });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -74,6 +76,7 @@ async function queryRows(sql, now) {
   const since24 = new Date(now.getTime() - DAY_MS);
   const since7 = new Date(now.getTime() - 7 * DAY_MS);
   const slow = QUEUE_WAIT_THRESHOLDS.NOTICEABLE_UP_TO_S;
+  const minDay = QUEUE_WAIT_THRESHOLDS.MIN_DAY_JOBS;
   const rows = await sql`
     WITH r AS (
       SELECT created_at, started_at, attempts,
@@ -95,7 +98,8 @@ async function queryRows(sql, now) {
       (SELECT PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY wait_s) FROM w WHERE created_at >= ${since24}) AS p95_24h,
       (SELECT COUNT(*) FROM (
          SELECT PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY wait_s) AS p
-         FROM w GROUP BY DATE_TRUNC('day', created_at AT TIME ZONE 'UTC')) d WHERE d.p > ${slow})::int AS days_over,
+         FROM w GROUP BY DATE_TRUNC('day', created_at AT TIME ZONE 'UTC')
+         HAVING COUNT(*) >= ${minDay}) d WHERE d.p > ${slow})::int AS days_over,
       (SELECT COUNT(*) FROM scan_queue WHERE status = 'queued' AND attempts = 0 AND next_run_at <= ${now}) AS queued_now,
       (SELECT COUNT(*) FROM scan_queue WHERE status = 'queued' AND (attempts > 0 OR next_run_at > ${now})) AS backoff_now,
       (SELECT EXTRACT(EPOCH FROM (${now}::timestamptz - MIN(created_at))) FROM scan_queue

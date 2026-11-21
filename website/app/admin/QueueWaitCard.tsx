@@ -73,7 +73,8 @@ export function QueueWaitCard({ data }: { data: QueueWaitData | undefined }) {
       )}
       <p className="gt-admin-ops-reason">
         First attempt only: a retried scan is left out{data.retriedExcluded7d ? ` (${data.retriedExcluded7d} in 7 days)` : ""}. Resize when the day&apos;s p95
-        wait is over 10 min on 3 of the last 7 UTC days; noticeable from a 2 min p95; nothing is said under 20 scans.
+        wait is over 10 min on 3 of the last 7 UTC days (a day with under 5 scans is not counted). Noticeable when the 7-day p95 is 2 min
+        or more, or any single day is over 10 min. Nothing is said under 20 scans.
       </p>
       {capped && !capped.checked && <p className="gt-admin-ops-reason">{capped.reason}</p>}
     </div>

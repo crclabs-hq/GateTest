@@ -58,6 +58,10 @@ describe('readQueueWait', () => {
     const t = sql.calls[0].text;
     assert.match(t, /DATE_TRUNC\('day', created_at AT TIME ZONE 'UTC'\)/);
     assert.match(t, /attempts = 1/);
+    assert.match(t, /d\.p > \?/, 'strictly over: a day at exactly 600 s is not slow, 601 is');
+    assert.match(t, /HAVING COUNT\(\*\) >= \?/, 'a quiet day does not count');
+    assert.ok(sql.calls[0].v.includes(T.NOTICEABLE_UP_TO_S) && sql.calls[0].v.includes(T.MIN_DAY_JOBS), 'both bound from the one constant');
+    assert.equal(T.MIN_DAY_JOBS, 5);
     assert.match(t, /next_run_at <= \?/);
     assert.equal((t.match(/FROM scan_queue/g) || []).length, 4, 'one windowed pass plus the three queued-now reads');
   });
