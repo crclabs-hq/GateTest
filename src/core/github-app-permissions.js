@@ -159,9 +159,11 @@ const PATH_SCOPES = [
   // as its comments, so this names no scope the App does not already declare.
   { re: /\/issues(\/[^/]+)?$/, key: 'issues' },
   { re: /\/pulls(\/|\?|$)/, key: 'pull_requests' },
+  // `compare/{sha}...{branch}` is Contents:read: the scan executor asks it whether a merged-in parent is on the
+  // default branch (gluecron-client.ts fetchCommitOnBranch), a status only, never a file.
   // `git/ref` (singular, the read form) as well as `git/refs` — the bridge
   // uses both, and matching only the plural let a real call site through.
-  { re: /\/git\/(refs?|commits|trees|blobs)|\/tarball|\/zipball|\/contents\/|\/commits(\/|\?|$)|\/branches(\/|\?|$)/, key: 'contents' },
+  { re: /\/git\/(refs?|commits|trees|blobs)|\/tarball|\/zipball|\/contents\/|\/commits(\/|\?|$)|\/branches(\/|\?|$)|\/compare\//, key: 'contents' },
   { re: /^\/repos\/[^/]+\/[^/]+$/, key: 'metadata' },
 ];
 

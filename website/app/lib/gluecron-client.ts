@@ -938,6 +938,59 @@ export async function fetchCommitParents(
   }
 }
 
+/** Merjax: how far down the target branch's history a commit is looked for (pages of 100). */
+const GLUECRON_ANCESTRY_PAGE = 100;
+const GLUECRON_ANCESTRY_PAGES = 5;
+
+/**
+ * Is `sha` ON the target branch: the branch's tip, or an ancestor of it? Only a PROVEN yes may narrow a
+ * scan (diff-scope.js baseForMergeHead), so the answer is `{ onTarget: true }` only when the host showed
+ * it, `{ onTarget: false }` when the host showed it is not, and `{ reason }` for everything else.
+ * Never throws.
+ *  - GitHub: `GET /compare/{sha}...{branch}`; `identical` or `ahead` means the branch contains the commit.
+ *  - Merjax has no compare or merge-base route (read 2026-11-21): the branch tip is read, and the commit
+ *    is looked for in its first 500 commits (`/commits?ref=<tip>&limit&offset`). Found is proof; not found
+ *    is `{ reason }` (a deeper ancestor is unproven, so it is never narrowed): `onTarget: false` is not
+ *    claimed on Merjax.
+ */
+export async function fetchCommitOnBranch(
+  owner: string,
+  repo: string,
+  sha: string,
+  branch: string,
+  token: string,
+  host: "github" | "gluecron",
+): Promise<{ onTarget: boolean } | { reason: string }> {
+  try {
+    if (host === "github") {
+      const headers: Record<string, string> = { "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json", ...githubAuth(token) };
+      const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare/${encodeURIComponent(sha)}...${encodeURIComponent(branch)}?per_page=1`;
+      const res = await fetchWithTimeout(url, { headers });
+      if (!res.ok) return { reason: describeHttpFailure("GitHub", res.status) };
+      const status = ((await res.json()) as { status?: unknown }).status;
+      if (status === "identical" || status === "ahead") return { onTarget: true };
+      if (status === "behind" || status === "diverged") return { onTarget: false };
+      return { reason: "GitHub compare returned no usable status" };
+    }
+    const tip = await readBranchHeadCommit(owner, repo, branch);
+    if (!("sha" in tip)) return { reason: tip.reason };
+    const want = sha.toLowerCase();
+    if (tip.sha === want) return { onTarget: true };
+    const base = `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?ref=${encodeURIComponent(tip.sha)}&limit=${GLUECRON_ANCESTRY_PAGE}`;
+    for (let page = 0; page < GLUECRON_ANCESTRY_PAGES; page++) {
+      const res = await gluecronApi("GET", `${base}&offset=${page * GLUECRON_ANCESTRY_PAGE}`);
+      if (res.status < 200 || res.status >= 300) return { reason: describeHttpFailure("Gluecron", res.status) };
+      if (!Array.isArray(res.data)) return { reason: "Gluecron commits listing was not a list" };
+      const list = res.data as Array<{ sha?: unknown }>;
+      if (list.some((c) => typeof c.sha === "string" && c.sha.toLowerCase() === want)) return { onTarget: true };
+      if (list.length < GLUECRON_ANCESTRY_PAGE) break;
+    }
+    return { reason: `commit ${want.slice(0, 7)} not found in the first ${GLUECRON_ANCESTRY_PAGE * GLUECRON_ANCESTRY_PAGES} commits of ${branch}` };
+  } catch (err) { // error-ok: a failed ancestry read is reported as `reason`, never thrown
+    return { reason: describeThrown(host === "github" ? "GitHub" : "Gluecron", err) };
+  }
+}
+
 export async function fetchTree(
   owner: string,
   repo: string,

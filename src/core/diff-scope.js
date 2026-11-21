@@ -114,26 +114,61 @@ function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, tru
 }
 
 /**
+ * Where a scan's `baseSha` came from. Only the first may ever be rebased (baseForMergeHead); the others
+ * are named so the executor and the tests say what they mean. An absent or unrecognised value is
+ * `unknown`, which is never rebased.
+ */
+const BASE_SOURCES = Object.freeze({ PUSH_BEFORE: 'push-before', PR_BASE: 'pr-base', MERGE_BASE: 'merge-base', UNKNOWN: 'unknown' });
+
+/** @param {unknown} v @returns {string} one of BASE_SOURCES, `unknown` for anything else */
+function baseSourceName(v) {
+  return Object.values(BASE_SOURCES).includes(/** @type {string} */ (v)) ? /** @type {string} */ (v) : BASE_SOURCES.UNKNOWN;
+}
+
+/**
+ * The parent a merge head merged IN, when the base is the OTHER parent and the base is known to be the
+ * branch's previous tip: the CANDIDATE for baseForMergeHead, still unproven. Null in every other case
+ * (no base, not a push-before base, not exactly two parents, the base is not one of them).
+ *
+ * @param {{ base: string|null, baseSource?: string|null, parents: string[]|null }} input
+ * @returns {string|null} the other parent's sha, lower-cased
+ */
+function mergedInParent({ base, baseSource, parents }) {
+  if (!base || baseSource !== BASE_SOURCES.PUSH_BEFORE) return null;
+  if (!Array.isArray(parents) || parents.length !== 2) return null;
+  const lower = parents.map((p) => String(p).toLowerCase());
+  const b = String(base).toLowerCase();
+  if (!lower.includes(b)) return null;
+  const other = lower.find((p) => p !== b);
+  return other || null;
+}
+
+/**
  * The base a pull-request scan compares its head against, when the head is a MERGE commit.
  *
- * A push's `baseSha` is the branch's previous tip (post-receive's oldSha; GitHub `push.before`). When the
- * new head merges the target branch into the PR branch, the head's tree holds every file the target
- * branch moved, so `previous tip -> head` is the target branch's work plus the PR's: hundreds of files,
- * over the diff-scope limit, a whole-tree scan (Merjax PR 9810 head abf0d11b49: 67 of 83 modules, 5,600+
- * issues). The PR's own change is the head against the side that was merged IN: when the base is one of
- * the head's parents and the head has another, that other parent is the base. Any other base (a PR's
- * target tip from a `pull_request` event, a merge-base, an ordinary one-parent head) is returned as is.
+ * Narrowing the scope must be PROVEN correct; whenever anything is unknown the base is returned as is
+ * (a wider diff, or the whole tree: slower, never a false green). A push's `baseSha` is the branch's
+ * previous tip (post-receive's oldSha; GitHub `push.before`). When the new head merges the target branch
+ * into the PR branch, the head's tree holds every file the target branch moved, so `previous tip ->
+ * head` is the target branch's work plus the PR's: hundreds of files, over the diff-scope limit, a
+ * whole-tree scan (Merjax PR 9810 head abf0d11b49: 67 of 83 modules, 5,600+ issues). The PR's own
+ * change is the head against the side merged IN. Two guards, both required:
  *
- * @param {{ base: string|null, parents: string[]|null }} input  parents = the head commit's parent shas
+ *   1. the base is the push's previous tip (`baseSource === 'push-before'`), never a PR base sha or a
+ *      merge-base: for M = merge(prTip, mainTip) both of those ARE mainTip, and swapping it for prTip
+ *      would diff main's new work and leave the PR's own files unread (the false green);
+ *   2. the merged-in parent is PROVEN to be on the target branch (`otherParentOnTarget === true`, from
+ *      the host: it is the target tip or an ancestor of it). A topic branch merged into the PR is not
+ *      on the target, and its changes still need reading.
+ *
+ * @param {{ base: string|null, baseSource?: string|null, parents: string[]|null, otherParentOnTarget?: boolean|null }} input
  * @returns {{ base: string|null, mergedIn: string|null, replaced: string|null }}
  */
-function baseForMergeHead({ base, parents }) {
+function baseForMergeHead({ base, baseSource, parents, otherParentOnTarget }) {
   const none = { base, mergedIn: null, replaced: null };
-  if (!base || !Array.isArray(parents) || parents.length < 2) return none;
-  const lower = parents.map((p) => String(p).toLowerCase());
-  if (!lower.includes(String(base).toLowerCase())) return none;
-  const other = lower.find((p) => p !== String(base).toLowerCase());
-  return other ? { base: other, mergedIn: other, replaced: String(base).toLowerCase() } : none;
+  const other = mergedInParent({ base, baseSource, parents });
+  if (!other || otherParentOnTarget !== true) return none;
+  return { base: other, mergedIn: other, replaced: String(base).toLowerCase() };
 }
 
 /**
@@ -196,4 +231,4 @@ function diffScopeSentence(d) {
   return `diff-scoped: ${n} changed file${n === 1 ? '' : 's'}${near} checked; ${wide}; the other ${d.filesNotChecked} file${d.filesNotChecked === 1 ? ' was' : 's were'} outside this scan`;
 }
 
-module.exports = { DEFAULT_BRANCH_NAMES, defaultBranchName, diffScopeRowDecision, diffScopeLimit, isDiffScopeRow, DIFF_SCOPE_ENV, MAX_CHANGED_FILES, MAX_CHANGED_FRACTION, diffScopeEnabled, planDiffScope, baseForMergeHead, expandOneHop, repoWideModules, diffScopeSentence };
+module.exports = { DEFAULT_BRANCH_NAMES, defaultBranchName, diffScopeRowDecision, diffScopeLimit, isDiffScopeRow, DIFF_SCOPE_ENV, MAX_CHANGED_FILES, MAX_CHANGED_FRACTION, diffScopeEnabled, planDiffScope, baseForMergeHead, mergedInParent, BASE_SOURCES, baseSourceName, expandOneHop, repoWideModules, diffScopeSentence };

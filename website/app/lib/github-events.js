@@ -43,7 +43,7 @@ const { resolveWebhookInstallation } = require('./installation-store');
 // payload's `repository.private`, a real boolean or "not checked".
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { visibilityOf, VISIBILITY } = require('../../../lib/public-pr-comment');
-const { defaultBranchName } = require('./diff-scope');
+const { defaultBranchName, BASE_SOURCES } = require('./diff-scope');
 
 const QUEUE_FULL_THRESHOLD = 500;
 const RETRY_AFTER_SECONDS = 30;
@@ -204,6 +204,8 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         ref,
         pullRequestNumber: null,
         baseSha: before,
+        // push.before is the branch's previous tip: the only base a merge head may be rebased from.
+        baseSource: before ? BASE_SOURCES.PUSH_BEFORE : BASE_SOURCES.UNKNOWN,
         // The signed payload's own default branch: diff scope never guesses it when it is stated (ADR-020).
         defaultBranch: defaultBranchName(p.repository && p.repository.default_branch),
       },
@@ -251,6 +253,8 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         ref,
         pullRequestNumber: number,
         baseSha,
+        // The PR's base sha is the target's tip: never rebased (it is a parent of a merge-of-main head).
+        baseSource: baseSha ? BASE_SOURCES.PR_BASE : BASE_SOURCES.UNKNOWN,
         // Read off the signed payload here, once, and carried on the queue
         // row: the worker never asks a client, and never guesses (GT-D.7).
         visibility: visibilityOf(repo),
@@ -267,6 +271,7 @@ function enqueueMetadata(payload) {
   const meta = {};
   if (payload.visibility === VISIBILITY.PUBLIC || payload.visibility === VISIBILITY.PRIVATE) meta.repoVisibility = payload.visibility;
   if (payload.defaultBranch) meta.defaultBranch = payload.defaultBranch;
+  if (payload.baseSource && payload.baseSource !== BASE_SOURCES.UNKNOWN) meta.baseSource = payload.baseSource;
   return Object.keys(meta).length > 0 ? meta : null;
 }
 

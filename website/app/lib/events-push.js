@@ -41,11 +41,11 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const crypto = require('crypto');
-const { defaultBranchName } = require('./diff-scope');
+const { defaultBranchName, BASE_SOURCES, baseSourceName } = require('./diff-scope');
 const { merjaxEnv } = require('./git-host-config');
 const { resendUndeliveredVerdict, validEventId } = require('./gluecron-callback');
 const { findPullRequestForHead, isRerequest } = require('./scan-pr-lookup');
-const { SUPERSEDES_MAX_LEN, QUEUE_REASON_MAX_LEN } = require('./scan-queue-store');
+const { SUPERSEDES_MAX_LEN, QUEUE_REASON_MAX_LEN, MERGE_GATE_REASON } = require('./scan-queue-store');
 
 // Backpressure threshold. Above this queue depth we 429.
 const QUEUE_FULL_THRESHOLD = 500;
@@ -102,9 +102,10 @@ function verifyBearer(headerValue, secret) {
  * as Gluecron's own scheme (gluecron-com-78, PR #5624): the version tag,
  * repository, ref, sha, baseSha-or-empty, mode — joined with a newline.
  */
-/** The queue row's metadata: the sender's own eventId, the default branch and the reason it stated, when valid. */
-function queueMetadata(sentEventId, defaultBranch, reason) {
+/** The queue row's metadata: the sender's own eventId, the default branch, the reason and the base's source it stated, when valid. */
+function queueMetadata(sentEventId, defaultBranch, reason, baseSource) {
   const meta = {};
+  if (baseSource && baseSource !== BASE_SOURCES.UNKNOWN) meta.baseSource = baseSource;
   if (validEventId(sentEventId)) meta.eventId = sentEventId;
   if (defaultBranch) meta.defaultBranch = defaultBranch;
   if (reason) meta.reason = reason;
@@ -149,6 +150,7 @@ function normaliseLegacyPayload(parsed) {
     legacyShape: true,
     ...(parsed.defaultBranch !== undefined ? { defaultBranch: parsed.defaultBranch } : {}),
     ...(parsed.reason !== undefined ? { reason: parsed.reason } : {}),
+    ...(parsed.baseSource !== undefined ? { baseSource: parsed.baseSource } : {}),
     ...(parsed.supersedes !== undefined ? { supersedes: parsed.supersedes } : {}),
   };
 }
@@ -237,6 +239,14 @@ function validatePushPayload(parsed) {
     reason = p.reason.toLowerCase();
   }
 
+  // baseSource (optional): what `baseSha` IS. Only `push-before` (the branch's previous tip: post-receive's
+  // oldSha) lets the scan narrow a merge-of-the-target-branch head to the PR's own files; a merge-base or
+  // a PR base would swap the base for the PR's own tip and leave the PR's files unread. A merge-gate
+  // request's base is the merge-base whatever the sender says; absent or unrecognised is `unknown`, which
+  // is never narrowed (a wider scan costs time, a narrower wrong one is a false green).
+  let baseSource = baseSha ? baseSourceName(p.baseSource) : BASE_SOURCES.UNKNOWN;
+  if (reason === MERGE_GATE_REASON && baseSha) baseSource = BASE_SOURCES.MERGE_BASE;
+
   return {
     ok: true,
     payload: {
@@ -252,6 +262,7 @@ function validatePushPayload(parsed) {
       // Merjax's `defaultBranch` (every request body): kept only when it is a plausible branch name.
       defaultBranch: defaultBranchName(p.defaultBranch),
       reason,
+      baseSource,
     },
   };
 }
@@ -355,7 +366,7 @@ async function processPushEvent({
       supersedesEventId: payload.supersedes,
       // The id the sender itself put in the body, kept so the status callback can
       // echo it. Never the derived idempotency key: that is ours, not the host's.
-      ...(queueMetadata(sentEventId, payload.defaultBranch, payload.reason) ? { metadata: queueMetadata(sentEventId, payload.defaultBranch, payload.reason) } : {}),
+      ...(queueMetadata(sentEventId, payload.defaultBranch, payload.reason, payload.baseSource) ? { metadata: queueMetadata(sentEventId, payload.defaultBranch, payload.reason, payload.baseSource) } : {}),
       sql,
     });
   } catch (err) {
