@@ -8,7 +8,11 @@ const WebhookPayloadValidator = require('../src/modules/webhook-payload');
 const MoneyFloatModule = require('../src/modules/money-float');
 const SecurityModule = require('../src/modules/security');
 const PerformanceModule = require('../src/modules/performance');
-const { execIdentBefore } = require('../src/core/ident-before');
+const RaceConditionModule = require('../src/modules/race-condition');
+const RetryHygieneModule = require('../src/modules/retry-hygiene');
+const { execIdentBefore, leftmostMatches } = require('../src/core/ident-before');
+const { execSelfAssign, execUpdateInPlace } = require('../src/core/dotted-chain');
+const { findPasswordDefects } = require('../src/core/password-rules');
 
 // Four rule regexes read `[\w$]+` (or `\w*`) from every position of a long identifier: `.use(` in webhook-payload, `.toFixed(` in
 // money-float, `\w*csrf\w*` in security and `addEventListener(` in performance. 64 KB of `$token$`, `a$b` or plain letters took
@@ -21,7 +25,11 @@ const SHAPES = {
   'a $token$ run': (n) => '$token$'.repeat(Math.ceil(n / 7)).slice(0, n),
   'an a$b run': (n) => 'a$b'.repeat(Math.ceil(n / 3)).slice(0, n),
   'a plain-letter run': (n) => 'a'.repeat(n),
+  'an a.b.c. chain': (n) => 'a.b.c.'.repeat(Math.ceil(n / 6)).slice(0, n),
 };
+// Two more families: the password rules' `name = (a, b) => {` / `name: /re/` starts read `[\\w$]+` from every position of a long
+// identifier (the `$token$` and `a$b` shapes; 64 KB took 1.8 s and 4.5 s, 256 KB over a minute), and the race-condition lost-update and
+// retry-hygiene call-name regexes re-read a dotted chain from each of its identifiers (the `a.b.c.` shape; 4.4 s and 1.7 s at 64 KB).
 const BIG = 900 * 1024;
 const SMALL = BIG / 4;
 
@@ -47,6 +55,17 @@ const DRIVERS = {
     const mod = new SecurityModule(); mod._checkDependencies = () => {};
     await mod.run(r, cfg(root)); removeTempDir(root); return r;
   },
+  securityPasswords: async (files) => DRIVERS.security(files),
+  raceCondition: async (files) => {
+    const root = makeTempDir('gt-longline-race-'); const r = mkResult();
+    for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
+    await new RaceConditionModule().run(r, cfg(root)); removeTempDir(root); return r;
+  },
+  retryHygiene: async (files) => {
+    const root = makeTempDir('gt-longline-retry-'); const r = mkResult();
+    for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
+    await new RetryHygieneModule().run(r, cfg(root)); removeTempDir(root); return r;
+  },
   performance: async (files) => {
     const root = makeTempDir('gt-longline-perf-'); const r = mkResult();
     for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
@@ -60,18 +79,28 @@ const PREFIX = {
   webhookPayload: () => '',
   moneyFloat: () => 'const total = price.toFixed(2);\n',
   security: () => '',
+  // The password rules only run on a file that names a password.
+  securityPasswords: () => 'const password = 1;\n',
+  raceCondition: () => 'row.count = row.count + 1;\nawait row.save();\n',
+  retryHygiene: () => '',
   performance: () => 'function mount(c) {\n  window.addEventListener("keydown", onKey);\n  window.addEventListener("scroll", onScroll);\n  document.addEventListener("click", onClick);\n}\n',
 };
-const FILE = { webhookPayload: 'src/a.js', moneyFloat: 'src/a.js', security: 'src/a.js', performance: 'app/Feed.js' };
+// The retry rule reads the long line only inside a loop's attempt, so it is written there (`client.send(x)` keeps the loop a retry).
+const BODY = { retryHygiene: (long) => `while (true) {\n  try {\n    const x = ${long};\n    client.send(x);\n    break;\n  } catch (e) {\n    log(e);\n  }\n}\n` };
+const FILE = { webhookPayload: 'src/a.js', moneyFloat: 'src/a.js', security: 'src/a.js', securityPasswords: 'src/a.js', raceCondition: 'src/a.js', retryHygiene: 'src/a.js', performance: 'app/Feed.js' };
 const RAN = {
   webhookPayload: (r) => r.checks.some((c) => c.name.startsWith('webhook-payload:')),
   moneyFloat: (r) => r.checks.some((c) => c.name === 'money-float:summary' && c.fileCount === 1),
   security: (r) => r.checks.some((c) => c.name === 'security:source-scan'),
+  securityPasswords: (r) => r.checks.some((c) => c.name === 'security:source-scan'),
+  raceCondition: (r) => r.checks.some((c) => c.name === 'race-condition:summary' && /1 file\(s\)/.test(c.message)) && r.checks.some((c) => !c.passed && c.name.startsWith('race-condition:lost-update:')),
+  retryHygiene: (r) => r.checks.some((c) => c.name === 'retry-hygiene:summary' && /1 file\(s\)/.test(c.message)) && r.checks.some((c) => !c.passed && c.name.startsWith('retry-hygiene:no-delay-loop:')),
   performance: (r) => r.checks.some((c) => !c.passed && c.name.startsWith('perf:event-cleanup:')),
 };
 
 async function timed(name, shape, size) {
-  const files = { [FILE[name]]: `${PREFIX[name]()}const x = ${SHAPES[shape](size)};\n` };
+  const long = SHAPES[shape](size);
+  const files = { [FILE[name]]: BODY[name] ? BODY[name](long) : `${PREFIX[name]()}const x = ${long};\n` };
   const t0 = process.hrtime.bigint();
   const r = await DRIVERS[name](files);
   return { ms: Number(process.hrtime.bigint() - t0) / 1e6, r };
@@ -167,5 +196,66 @@ describe('the anchored regexes still fire on their real line and stay quiet besi
     assert.strictEqual(count('function mount(c) {\n  window.addEventListener("keydown", onKey);\n  $el.a.addEventListener("click", f);\n}\n'), 2);
     assert.strictEqual(count('function mount(c) {\n  window.addEventListener("keydown", onKey, { signal: c.signal });\n}\n'), 0);
     assert.strictEqual(count('window.addEventListener("load", boot);\n'), 0);
+  });
+});
+
+describe('the dotted-chain and identifier-run readers fire on the real line and stay quiet beside it', () => {
+  const names = (r) => r.checks.filter((c) => !c.passed).map((c) => c.name);
+  const OLD_SELF = /(?<![\w$])\$*([A-Za-z_][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.([A-Za-z_$][\w$]*)\s*=\s*\1\.\2\s*[-+*]/;
+  const OLD_UPDATE = /(?<![\w$])\$*([A-Za-z_][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.[A-Za-z_$][\w$]*\s*(?:[-+*]=|\+\+|--)/;
+  const same = (re, fn, line) => {
+    const a = re.exec(line); const b = fn(line);
+    assert.deepStrictEqual(b && [b.index, ...b], a && [a.index, ...a], line);
+  };
+
+  it('race-condition: `a.b.n = a.b.n + 1` and `a.b.n++` fire, including from an inner start; another object or a plain read is quiet', async () => {
+    const run = (src) => DRIVERS.raceCondition({ 'src/a.js': src }).then(names);
+    assert.strictEqual((await run('row.count = row.count + 1;\nawait row.save();\n')).length, 1);
+    assert.strictEqual((await run('$row.count++;\nrow.save();\n')).length, 1, '`$` receiver');
+    assert.strictEqual((await run('a.b.c = b.c + 1;\nb.save();\n')).length, 1, 'fires from the inner start `b`');
+    assert.strictEqual((await run('row.count++;\nrow.save();\n')).length, 1, 'in-place update');
+    assert.deepStrictEqual(await run('row.count = other.count + 1;\nrow.save();\n'), [], 'a different object is no lost update');
+    assert.deepStrictEqual(await run('row.count = row.count;\nrow.save();\n'), [], 'no arithmetic');
+    assert.deepStrictEqual(await run('row.count = row.counter + 1;\nrow.save();\n'), [], 'a longer name is another property');
+  });
+
+  it('dotted-chain readers match the regexes they replace, index and groups', () => {
+    const lines = ['a.b.c = a.b.c + 1', 'a.b.c = b.c + 1', 'a.b.c = c + 1', 'a.b = a.b', '$a.$b.c = $a.$b.c * 2', 'x1.y = x1.y - 3', 'a.b.c++', 'a . b -= 1', 'a.1b += 1', 'a.b.', '.a.b++', '$$a.b++',
+      'a$.b++', 'a.b.c = a.bc + 1', 'a.b.c = a.b.c.d + 1', 'a.b == a.b + 1', 'a.b = a.b ++', 'x.y.z = y.z + 1; y.z.w = z.w + 1', 'é.a.b++', 'a.b.c.d.e = d.e + 1', '1.a.b++', 'a..b++', 'a.b\\t+= 1'];
+    for (const line of lines) { same(OLD_SELF, execSelfAssign, line); same(OLD_UPDATE, execUpdateInPlace, line); }
+  });
+
+  it('retry-hygiene: a loop that calls something is a retry loop; one that only reads a dotted value is not', async () => {
+    const loop = (attempt) => `while (true) {\n  try {\n    ${attempt}\n    break;\n  } catch (e) {\n    log(e);\n  }\n}\n`;
+    const run = (attempt) => DRIVERS.retryHygiene({ 'src/a.js': loop(attempt) }).then(names);
+    assert.strictEqual((await run('client.send(x);')).length, 1);
+    assert.strictEqual((await run('$client.a.b (x);')).length, 1, '`$` receiver, space before the paren');
+    assert.strictEqual((await run('const n = a.b.c;')).length, 0, 'a dotted read names no call');
+    assert.strictEqual((await run('const n = $1.2;')).length, 0, 'no identifier starts the token');
+    assert.strictEqual((await run('const n = JSON.parse(s);')).length, 0, 'a pure call is a bad item, not a retry');
+  });
+
+  it('password rules: a comparator definition and a short-bound regex fire; a hashed compare and a long bound are quiet', () => {
+    const rules = (src) => findPasswordDefects(src).map((d) => d.rule);
+    assert.deepStrictEqual(rules('function comparePassword(input, stored) {\n  return input === stored;\n}\n'), ['plaintext-password-compare']);
+    assert.deepStrictEqual(rules('const verifyPassword = (input, stored) => input === stored;\n'), ['plaintext-password-compare']);
+    assert.deepStrictEqual(rules('$verifyPassword = (input, stored) => { return input === stored; };\n'), ['plaintext-password-compare']);
+    assert.deepStrictEqual(rules('const o = { checkPassword: function (input, stored) { return input === stored; } };\n'), ['plaintext-password-compare']);
+    assert.deepStrictEqual(rules('function comparePassword(input, stored) {\n  return bcrypt.compareSync(input, stored);\n}\n'), []);
+    assert.deepStrictEqual(rules('function compareName(input, stored) {\n  return input === stored;\n}\n// password\n'), []);
+    assert.deepStrictEqual(rules('const passwordRe = /^[a-z]{4}$/;\nif (passwordRe.test(password)) ok();\n'), ['weak-password-policy']);
+    assert.deepStrictEqual(rules('const o = { passwordRe: /^[a-z]{4}$/ };\nif (passwordRe.test(password)) ok();\n'), ['weak-password-policy']);
+    assert.deepStrictEqual(rules('const passwordRe = /^[a-z]{8,}$/;\nif (passwordRe.test(password)) ok();\n'), []);
+    assert.deepStrictEqual(rules('const nameRe = /^[a-z]{4}$/;\nif (nameRe.test(password)) ok();\n'), []);
+  });
+
+  it('leftmostMatches reads an alternation of identifier-run arms as one regex does', () => {
+    const arms = (text) => [(from) => { const r = /\bfunction\s+(\w+)\(\)/g; r.lastIndex = from; return r.exec(text); }, (from) => execIdentBefore(text, /\s*=\s*1/, from)];
+    const old = /\bfunction\s+(\w+)\(\)|\b([\w$]+)\s*=\s*1/g;
+    for (const text of ['function f() a = 1 b$c = 1 function g()', '$x = 1 $x = 1', 'function a() = 1', 'q=1q=1 z = 1']) {
+      const want = [...text.matchAll(old)].map((m) => [m.index, m[0]]);
+      const got = [...leftmostMatches(arms(text))].map(([, m]) => [m.index, m[0]]);
+      assert.deepStrictEqual(got, want, text);
+    }
   });
 });

@@ -74,6 +74,7 @@
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
+const { execSelfAssign, execUpdateInPlace } = require('../core/dotted-chain');
 const { literalKindAt, maskSource } = require('../core/source-strip');
 
 const SOURCE_EXTS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
@@ -206,11 +207,8 @@ function commentFreeWindow(lines, masked, start, count) {
   return out.join('\n');
 }
 
-// `a.b.n = a.b.n + 1` / `a.b.n += 1` / `a.b.n++`: the object that is later saved.
-const LOST_UPDATE_RES = [
-  /(?<![\w$])\$*([A-Za-z_][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.([A-Za-z_$][\w$]*)\s*=\s*\1\.\2\s*[-+*]/,
-  /(?<![\w$])\$*([A-Za-z_][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.[A-Za-z_$][\w$]*\s*(?:[-+*]=|\+\+|--)/,
-];
+// `a.b.n = a.b.n + 1` / `a.b.n += 1` / `a.b.n++`: the object that is later saved. Read one chain at a time (../core/dotted-chain.js).
+const LOST_UPDATE_FINDERS = [execSelfAssign, execUpdateInPlace];
 
 // `const acct = await prisma.account.findUnique(...)` -- a row read into a variable, to be written back with a
 // value computed from it (`data: { balance: acct.balance + 10 }`).
@@ -427,7 +425,7 @@ class RaceConditionModule extends BaseModule {
   /** `row.count = row.count + 1; await row.save()` -- the in-memory read-modify-write (lost update). */
   _lostUpdate(lines, masked, i, rel, result) {
     const code = masked[i];
-    const m = LOST_UPDATE_RES.map((re) => re.exec(code)).find(Boolean);
+    const m = LOST_UPDATE_FINDERS.map((find) => find(code)).find(Boolean);
     if (!m) return 0;
     const row = m[1];
     const saveRe = new RegExp(`\\b${row.replace(/[.$]/g, (c) => `\\${c}`)}\\.(?:save|update)\\s*\\(`);

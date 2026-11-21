@@ -371,8 +371,23 @@ const TARGETED_CONTINUE_RE = /\bif\s*\([^\n]*?(?:\bcode\b|\bstatus\b|\berrno\b|\
 
 // Calls that only transform the value in hand: failing them is a bad ITEM, retrying them changes nothing.
 const PURE_CALL_RE = /\b(?:JSON\.parse|parse[A-Z]\w*|Number|String|Boolean|BigInt|decodeURIComponent|decodeURI|atob|Buffer\.from|new\s+URL|Date\.parse)\s*\(/g;
+// `(?<![\w$])\$*[A-Za-z_][\w$.]*\s*\(` as a regex starts at every identifier of a dotted chain and re-reads the chain from each (64 KB of
+// `a.b.c.` took four seconds). Every start in a `[\w$.]` token shares the token's end, so the token is read once: a call is named when
+// the token is followed by `(` and some identifier in it begins with a letter or `_` (after its `$`s).
+const CALL_TOKEN_RE = /[\w$.]+/g;
+const OPEN_PAREN_RE = /\s*\(/y;
+const IDENT_START_RE = /(?<![\w$])\$*[A-Za-z_]/;
+function namesACall(text) {
+  CALL_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = CALL_TOKEN_RE.exec(text)) !== null) {
+    OPEN_PAREN_RE.lastIndex = CALL_TOKEN_RE.lastIndex;
+    if (OPEN_PAREN_RE.test(text) && IDENT_START_RE.test(m[0])) return true;
+  }
+  return false;
+}
 function reattemptsAnOperation(attempt) {
-  return /\bawait\b/.test(attempt) || /(?<![\w$])\$*[A-Za-z_][\w$.]*\s*\(/.test(attempt.replace(PURE_CALL_RE, ' '));
+  return /\bawait\b/.test(attempt) || namesACall(attempt.replace(PURE_CALL_RE, ' '));
 }
 
 /** Does the loop re-attempt the SAME operation after it fails? */

@@ -51,6 +51,8 @@ function run(re, s) {
 const matches = (re, s) => run(re, s).out;
 
 // [file, needle that identifies the literal (the lookbehind fix, plus its neighbours), hit, miss, unanchored?]
+// The dotted-chain regexes (retry-hygiene `[\\w$.]*` call name, race-condition lost update) are no longer regexes: they read each chain
+// once (src/core/dotted-chain.js) and are pinned, with their control pairs, in tests/module-long-line-linear.test.js.
 const CASES = [
   ['src/core/request-sink-rules.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*=(?!=)\\s*([\'"`]', 'const q = "SELECT * FROM x WHERE id=" + id', 'const q = "hello " + id'],
   ['src/core/request-sink-rules.js', '(?<=\\w)(?=\\s))(?!(?<=\\s)\\s)(?:const|let|var)?', 'let w = a + b;', 'if (a == b) {'],
@@ -68,15 +70,12 @@ const CASES = [
   ['src/modules/resource-leak.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*:\\s*(?:async\\s+)?(?:function', 'tick: () => 1', 'tick: 1'],
   ['src/modules/retry-hygiene.js', '(?<![\\w$])\\$*[A-Za-z_][\\w$]*\\s*(?:\\+\\+|--)', 'i++ < max) break', 'i++ < max) log'],
   ['src/modules/retry-hygiene.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*(<=|<)', 'i < max', 'i > max'],
-  ['src/modules/retry-hygiene.js', '(?<![\\w$])\\$*[A-Za-z_][\\w$.]*\\s*\\(', 'foo.bar(', '1 + 2'],
   ['src/modules/retry-hygiene.js', '(?<![\\w$])(?:(?:const|let|var)\\s+)?([A-Za-z_$]', 'const x = 5', 'x == 5'],
   ['src/modules/money-float.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*(\\+=|-=', 'total += x', 'total = x', false, 302],
   ['src/modules/money-float.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*:\\s*(?:sql', 'total: count()', 'total: sum()'],
   ['src/modules/money-float.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*\\([^()]{0,400}\\)\\s*\\{', 'handler(a, b) {', 'handler(a, b);'],
   ['src/modules/money-float.js', '(?<![\\w$])(?:this|[A-Za-z_$][\\w$]*)\\.(', 'this.price = parseFloat(x)', 'this.price = 1'],
   ['src/modules/race-condition.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\.(?:findOne', 'repo.findOne(', 'repo.find('],
-  ['src/modules/race-condition.js', '\\.([A-Za-z_$][\\w$]*)\\s*=\\s*\\1\\.\\2', 'a.b = a.b + 1', 'a.b = c.b + 1'],
-  ['src/modules/race-condition.js', '(?:[-+*]=|\\+\\+|--)', 'a.count++', 'a.count'],
   ['src/modules/duplicate-code.js', '=>|(?<![\\w$])[A-Za-z_$][\\w$]*\\s*\\(', 'foo(', 'plain words here', true],
 ];
 
