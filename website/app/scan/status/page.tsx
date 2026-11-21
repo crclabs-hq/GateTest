@@ -302,7 +302,7 @@ export default function ScanStatus() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           repoUrl: params.repo,
-          issues,
+          // No issue text: the server fixes the findings of the scan this purchase paid for (stored).
           tier: params.tier || "full",
           sessionId: params.id,
           // Phase 1.2b — baseline findings from THIS scan, so the

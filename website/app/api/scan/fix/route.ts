@@ -615,6 +615,16 @@ const DEFAULT_MAX_ATTEMPTS = Number(process.env.GATETEST_FIX_MAX_ATTEMPTS) || 3;
 // Vercel Pro allows up to 300s. Fix runs 44 issues across ~10 files, each file
 // needs a Claude call + GitHub read + commit. 300s gives headroom for retries
 // without pushing browser into connection-reset territory.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { loadStoredScan, planPaidFix, withWorklistNotes } = require("@/app/lib/paid-fix-worklist") as {
+  loadStoredScan: (sql: unknown, sessionId: string) => Promise<unknown>;
+  planPaidFix: (loaded: unknown, targetKey: string, selection: { findingIds?: unknown; issues?: unknown }) =>
+    | { ok: true; worklist: object[]; refused: object[]; legacy: boolean }
+    | { ok: false; status: number; headers?: Record<string, string>; body: object };
+  withWorklistNotes: (res: Response, plan: { refused: object[]; legacy: boolean }) => Promise<Response>;
+};
+/** The database for the stored-scan read; null (read as not checked) when there is none. */
+function storedScanSql(): unknown { try { return process.env.DATABASE_URL ? getDb() : null; } catch { return null; } } // error-ok: no database is "not checked"
 export const maxDuration = 300;
 export const runtime = "nodejs";
 
@@ -1217,6 +1227,9 @@ export async function POST(req: NextRequest) {
   let input: {
     repoUrl?: string;
     issues?: IssueInput[];
+    // A selection from the stored scan the customer paid for (paid-fix-worklist.js): ids as listed by
+    // /api/scan/status. Paid-session callers never supply the issue text the server trusts.
+    findingIds?: string[];
     runtimeEvents?: RuntimeEventInput[];
     originalFileContents?: OriginalFileInput[];
     originalFindingsByModule?: Record<string, string[]>;
@@ -1265,9 +1278,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
   }
 
-  const { repoUrl, issues: rawIssues } = input;
+  const { repoUrl } = input;
+  let rawIssues: IssueInput[] | undefined = Array.isArray(input.issues) ? input.issues : undefined;
 
-  if (!repoUrl || !rawIssues || rawIssues.length === 0) {
+  // A paid-session caller names no issue text: the worklist comes from its stored scan (below).
+  if (!repoUrl || (!input.sessionId && (!rawIssues || rawIssues.length === 0))) {
     return NextResponse.json({ error: "Missing repoUrl or issues" }, { status: 400 });
   }
 
@@ -1286,6 +1301,7 @@ export async function POST(req: NextRequest) {
   // runs the Full-tier fix (never a higher tier than the subscription sells).
   let mcpSubscriptionId: string | null = null;
   let paidBinding: { tier: string; targetKey: string; target?: { host: string; owner: string; name: string } } | null = null;
+  let worklistPlan: { refused: object[]; legacy: boolean } | null = null;
   const mcpEntitlement = isAdmin ? { state: "none" as const } : await verifyMcpFixEntitlement({
     headers: req.headers,
     sql: process.env.DATABASE_URL ? getDb() : null,
@@ -1318,6 +1334,15 @@ export async function POST(req: NextRequest) {
     const bound = bindPaidSession("fix", paymentCheck.facts, repoUrl);
     if (!bound.ok) return bound.response;
     paidBinding = bound;
+    // The worklist is the paid scan's own stored findings (paid-fix-worklist.js): refused before the
+    // claim and before any spend when the stored scan is unreadable, another repository's, or unmatched.
+    const planned = planPaidFix(await loadStoredScan(storedScanSql(), input.sessionId as string), bound.targetKey,
+      { findingIds: input.findingIds, issues: rawIssues });
+    if (!planned.ok) {
+      return NextResponse.json(planned.body, { status: planned.status, headers: planned.headers });
+    }
+    worklistPlan = planned;
+    rawIssues = planned.worklist as IssueInput[];
     ledgerEmail = paymentCheck.customerEmail;
     ledgerStripeCustomerId = paymentCheck.stripeCustomerId;
     if (paymentCheck.paidTier && paymentCheck.paidTier !== input.tier) {
@@ -1327,6 +1352,11 @@ export async function POST(req: NextRequest) {
       input.tier = paymentCheck.paidTier;
     }
   }
+
+  if (!rawIssues || rawIssues.length === 0) {
+    return NextResponse.json({ error: "Missing repoUrl or issues" }, { status: 400 });
+  }
+  const issuesIn: IssueInput[] = rawIssues;
 
   if (Array.isArray(input.originalFileContents) && input.originalFileContents.length > 500) {
     return NextResponse.json(
@@ -1378,7 +1408,7 @@ export async function POST(req: NextRequest) {
   // Callers may also pass pre-flagged `issue.live` directly; both paths
   // merge. Best-effort: correlation failure never blocks the fix flow.
   let liveCorrelation: { liveCount: number; findings: Array<Record<string, unknown>> } | null = null;
-  let issuesForClustering: IssueInput[] = rawIssues;
+  let issuesForClustering: IssueInput[] = issuesIn;
   if (Array.isArray(input.runtimeEvents) && input.runtimeEvents.length > 0) {
     try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -1389,7 +1419,7 @@ export async function POST(req: NextRequest) {
         }) => { findings: Array<{ file: string; line: number; detail: string; live: boolean }>; liveCount: number };
       };
       const corr = correlateFindingsWithRuntime({
-        findings: rawIssues.map((i) => ({
+        findings: issuesIn.map((i) => ({
           file: i.file,
           line: i.line || 0,
           severity: "error",
@@ -1402,7 +1432,7 @@ export async function POST(req: NextRequest) {
           .filter((f) => f.live)
           .map((f) => `${f.file}::${f.line || 0}::${f.detail}`),
       );
-      issuesForClustering = rawIssues.map((i) => ({
+      issuesForClustering = issuesIn.map((i) => ({
         ...i,
         live: i.live === true || liveKeys.has(`${i.file}::${i.line || 0}::${i.issue}`),
       }));
@@ -2213,7 +2243,7 @@ export async function POST(req: NextRequest) {
       repo: `${owner}/${repo}`,
       suite: tierForCap,
       tier: tierForCap,
-      modulesRun: new Set(rawIssues.map((i) => i.module).filter(Boolean)).size,
+      modulesRun: new Set(issuesIn.map((i) => i.module).filter(Boolean)).size,
       findingsTotal: clusterResult.totalIssuesIn,
       findingsBlocking: issues.length,
       aiCalls: trackerSnap.callCount,
@@ -2544,7 +2574,7 @@ export async function POST(req: NextRequest) {
             }
           }
         } else {
-          for (const iss of rawIssues || []) {
+          for (const iss of issuesIn) {
             cisoFindings.push({ module: iss.module, detail: iss.issue, severity: "error" });
           }
         }
@@ -3062,6 +3092,7 @@ export async function POST(req: NextRequest) {
     const settled = await fixRunOutcome(paidResponse);
     await settlePaidRun(claimKey, settled.outcome, settled.ref);
   }
-  return paidResponse;
+  // Items refused from the stored scan, and the old-client notice, ride on the answer (named, never silent).
+  return worklistPlan ? ((await withWorklistNotes(paidResponse, worklistPlan)) as NextResponse) : paidResponse;
 }
 
