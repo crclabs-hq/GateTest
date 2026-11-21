@@ -583,3 +583,13 @@ describe('chip and headline say different things', () => {
     }
   });
 });
+
+describe('a crashed module row is drawn as not checked', () => {
+  it('ModuleRows renders a row stamped crashed as NOT CHECKED with the reason, never as a failure with "0 issues"', () => {
+    const html = text(React.createElement(panels.ModuleRows, { modules: [MOD('secrets', 'failed', { crashed: 'timed out', checks: 0, duration: 0 }), MOD('lint')], labels: {} }));
+    assert.match(html, /secrets did not complete: timed out NOT CHECKED/);
+    assert.doesNotMatch(html, /0 issue/);
+    // CONTROL: a real failure with findings still shows its issues.
+    assert.match(text(React.createElement(panels.ModuleRows, { modules: [MOD('lint', 'failed', { issues: 2, details: ['a.js:1 x'] })], labels: {} })), /2 issues/);
+  });
+});

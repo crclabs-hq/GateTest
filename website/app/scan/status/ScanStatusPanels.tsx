@@ -115,7 +115,10 @@ const ROW_TONE: Record<string, { card: string; icon: string; glyph: string }> = 
 export function ModuleRows({ modules, labels }: { modules: ModuleResult[]; labels: Record<string, string> }) {
   return (
     <div className="space-y-2 mb-8">
-      {modules.map((mod) => {
+      {modules.map((row) => {
+        // A module stamped `crashed` threw or timed out: it did not run to completion, whatever status it carries.
+        const crashed = (row as { crashed?: unknown }).crashed;
+        const mod = crashed ? { ...row, status: "skipped" as const, skipped: row.skipped || `did not complete: ${String(crashed)}` } : row;
         const tone = ROW_TONE[mod.status] ?? ROW_TONE.skipped;
         const label = labels[mod.name] || mod.name;
         const measured = mod.checks > 0 || mod.duration > 0;
