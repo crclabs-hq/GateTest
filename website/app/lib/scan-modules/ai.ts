@@ -12,6 +12,8 @@ const { priceFor } = require("../budget-tracker");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { CHEAP_MODEL } = require("../engine-models") as { CHEAP_MODEL: string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const { wrapUntrusted, ANTI_INJECTION_PREAMBLE } = require("../prompt-injection-guard") as { wrapUntrusted: (label: string, content: string) => string; ANTI_INJECTION_PREAMBLE: string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { endpoint: anthropicEndpoint, apiPath: anthropicApiPath, apiVersion: anthropicVersion } = require("../anthropic-config") as { endpoint: () => { hostname: string; port: number }; apiPath: (r?: string) => string; apiVersion: () => string };
 
 // This module spends GateTest's own key on a customer's hosted scan, so it
@@ -70,8 +72,9 @@ function selectFiles(fc: RepoFile[]): RepoFile[] {
 }
 
 function buildPrompt(files: RepoFile[]): string {
-  const blocks = files.map((f) => `====== FILE: ${f.path} ======\n${f.content}`).join("\n\n");
-  return `${blocks}\n\nReturn findings as a JSON array. Each finding: { file: string, severity: 'critical'|'high'|'medium'|'low', issue: string, line?: number }. Return [] if no real bugs. Output ONLY the JSON array, nothing else.`;
+  // Repository paths and contents are customer-controlled: wrapped, never bare.
+  const blocks = files.map((f) => `====== FILE ======\n${wrapUntrusted("file-path", f.path)}\n${wrapUntrusted("file-content", f.content)}`).join("\n\n");
+  return `${ANTI_INJECTION_PREAMBLE}\n${blocks}\n\nReturn findings as a JSON array. Each finding: { file: string, severity: 'critical'|'high'|'medium'|'low', issue: string, line?: number }. Return [] if no real bugs. Output ONLY the JSON array, nothing else.`;
 }
 
 interface ApiResult {
