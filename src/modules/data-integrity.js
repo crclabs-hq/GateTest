@@ -6,7 +6,7 @@
  */
 
 const BaseModule = require('./base-module');
-const { honoured, marker } = require('../core/inline-markers');
+const { honoured, marker, reasonedMarkerAt } = require('../core/inline-markers');
 const { hasMutatingHandler } = require('../core/route-grammar');
 const { findSqlConcatInjection } = require('../core/request-sink-rules');
 const { scanMigrationDirs, listMigrationFiles } = require('../core/migration-dirs');
@@ -597,7 +597,10 @@ class DataIntegrityModule extends BaseModule {
       // on the raw content, not the masked one.
       sqlConcatPattern.lastIndex = 0;
       let sqlMatch;
-      let reported = false;
+      // Every match, one finding per line (a second and third injectable query in the
+      // same file were never reported while the first was; KI 184). A line that
+      // matches both forms is one finding: the map is keyed by line.
+      const hits = new Map();
       while ((sqlMatch = sqlConcatPattern.exec(content)) !== null) {
         const before = content.slice(0, sqlMatch.index);
         const lineNo = before.split(/\r?\n/).length;
@@ -609,37 +612,45 @@ class DataIntegrityModule extends BaseModule {
 
         if (this._isCommentLine(lineText)) continue;
         if ((masked[lineNo - 1] || '')[col] !== lineText[col]) continue;
-
-        result.addCheck(`data:sql-injection:${relPath}:${lineNo}`, false, {
-          file: relPath,
-          line: lineNo,
-          column: col,
-          severity: 'error',
-          message: `${relPath}:${lineNo} Possible SQL injection — string interpolation inside a SQL query call`,
-          suggestion: 'Use parameterized queries or prepared statements',
-        });
-        reported = true;
-        break; // one finding per file is enough; the fix is the same everywhere
+        if (!hits.has(lineNo)) hits.set(lineNo, { column: col, message: `${relPath}:${lineNo} Possible SQL injection — string interpolation inside a SQL query call` });
       }
-      if (!reported) this._reportSqlConcat(result, relPath, content, masked);
+      for (const hit of findSqlConcatInjection(content.split(/\r?\n/), masked)) {
+        if (!hits.has(hit.line)) hits.set(hit.line, { message: `${relPath}:${hit.line} Possible SQL injection — request data concatenated into a SQL string` });
+      }
+      this._reportSqlHits(result, relPath, content.split(/\r?\n/), hits);
     }
   }
 
   /**
-   * The `"SELECT … " + req.query.id` form: concatenation with request data
-   * (src/core/request-sink-rules.js). A literal query with a parameter list
-   * stays quiet. One finding per file, like the template-literal form.
+   * One `data:sql-injection` finding per hit line, in line order. `// sql-ok: <reason>` on the
+   * line, or on a comment line directly above, suppresses that line only; a bare `sql-ok`
+   * suppresses nothing and is itself a warning (`data:sql-ok-no-reason`).
    */
-  _reportSqlConcat(result, relPath, content, masked) {
-    const hit = findSqlConcatInjection(content.split(/\r?\n/), masked)[0];
-    if (!hit) return;
-    result.addCheck(`data:sql-injection:${relPath}:${hit.line}`, false, {
-      file: relPath,
-      line: hit.line,
-      severity: 'error',
-      message: `${relPath}:${hit.line} Possible SQL injection — request data concatenated into a SQL string`,
-      suggestion: 'Use parameterized queries or prepared statements',
-    });
+  _reportSqlHits(result, relPath, lines, hits) {
+    const warned = new Set();
+    for (const lineNo of [...hits.keys()].sort((x, y) => x - y)) {
+      const m = reasonedMarkerAt('sql-ok', lines, lineNo - 1);
+      if (m.state === 'reasoned') continue;
+      if (m.state === 'bare' && !warned.has(m.line)) {
+        warned.add(m.line);
+        result.addCheck(`data:sql-ok-no-reason:${relPath}:${m.line}`, false, {
+          file: relPath,
+          line: m.line,
+          severity: 'warning',
+          message: `${relPath}:${m.line} \`sql-ok\` needs a reason (\`// sql-ok: <why this query is safe>\`); a bare marker suppresses nothing`,
+          suggestion: 'Write the reason after a colon, or parameterise the query',
+        });
+      }
+      const { message, column } = hits.get(lineNo);
+      result.addCheck(`data:sql-injection:${relPath}:${lineNo}`, false, {
+        file: relPath,
+        line: lineNo,
+        ...(column === undefined ? {} : { column }),
+        severity: 'error',
+        message,
+        suggestion: 'Use parameterized queries or prepared statements',
+      });
+    }
   }
 
   _checkIdempotency(projectRoot, result, migrationDirs) {

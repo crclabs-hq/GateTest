@@ -23,7 +23,7 @@ const INLINE_MARKERS = Object.freeze([
   'web-headers-ok', 'gatetest-pattern-ok', 'gatetest-self-pattern', 'idor-ok', 'hallucination-ok', 'trpc-ok', 'zod-ok', 'monorepo-ok',
   'undefined-ref-ok', 'taint-ok', 'tls-ok', 'cookie-ok', 'cron-ok', 'datetime-ok', 'money-float-ok', 'redos-ok', 'flag-ok',
   'async-iteration-ok', 'claude-ok', 'forensic-ok', 'pii-ok', 'data-ok', 'delivery-ok', 'import-cycle-ok', 'error-detail-ok',
-  'bun-timeout-ok', 'gatetest:swallow-ok', 'retired-ok', 'pr-size-ok',
+  'bun-timeout-ok', 'gatetest:swallow-ok', 'retired-ok', 'pr-size-ok', 'sql-ok', 'n-plus-one-ok',
 ]);
 
 /**
@@ -40,6 +40,31 @@ function honoured(name, present) {
   const byModule = bucket[s.module] || (bucket[s.module] = {});
   byModule[name] = (byModule[name] || 0) + 1;
   return !s.untrusted;
+}
+
+/**
+ * A marker that must carry a reason: `// sql-ok: <reason>`. It applies to its own line, or to the line directly
+ * below it when it sits on a line of its own (a trailing marker on other code never vouches for the next line).
+ * A bare `// sql-ok` suppresses nothing; the caller reports it. Reasoned markers pass through `honoured`.
+ * @param {string} name   a name from INLINE_MARKERS
+ * @param {string[]} lines the file's raw lines
+ * @param {number} idx    0-based index of the finding's line
+ * @returns {{state: 'none'|'bare'|'reasoned', line: number}} `line` is the 1-based line of the marker
+ */
+function reasonedMarkerAt(name, lines, idx) {
+  const re = new RegExp(`(?://|/\\*|#)\\s*${name}(?![\\w-])(?:\\s*:\\s*([^\\s*][^\\n]*))?\\s*(?:\\*/)?\\s*(?:$|\\S)`);
+  let bare = { state: 'none', line: 0 };
+  for (const at of [idx, idx - 1]) {
+    const text = lines[at];
+    if (typeof text !== 'string') continue;
+    if (at !== idx && !/^\s*(?:\/\/|\/\*|#)/.test(text)) continue;
+    const m = re.exec(text);
+    if (!m) continue;
+    if (m[1]) {
+      if (honoured(name, true)) return { state: 'reasoned', line: at + 1 };
+    } else if (bare.state === 'none') bare = { state: 'bare', line: at + 1 };
+  }
+  return bare;
 }
 
 /**
@@ -90,4 +115,4 @@ function runTally(ledger, results) {
   return t;
 }
 
-module.exports = { INLINE_MARKERS, honoursMarkers, honoured, marker, newLedger, tally, runTally };
+module.exports = { INLINE_MARKERS, honoursMarkers, honoured, marker, reasonedMarkerAt, newLedger, tally, runTally };
