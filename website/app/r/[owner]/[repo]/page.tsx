@@ -118,9 +118,13 @@ export default async function GradePage({ params }: { params: Params }) {
             Every module in this scan produced a result.
           </p>
         ) : (
-          <ul className="mt-3 divide-y rounded-xl border" style={{ borderColor: "var(--border)" }}>
+          <ul className="mt-3 overflow-hidden rounded-xl border" style={{ borderColor: "var(--border)" }}>
             {m.notChecked.map((n, i) => (
-              <li key={`${n.name}-${i}`} className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:gap-4">
+              <li
+                key={`${n.name}-${i}`}
+                className="flex flex-col gap-1 border-t px-4 py-3 first:border-t-0 sm:flex-row sm:gap-4"
+                style={{ borderColor: "var(--border)" }}
+              >
                 <span className="font-mono text-sm break-all sm:w-56 sm:shrink-0">{n.name}</span>
                 <span style={{ color: "var(--foreground-secondary)" }}>{n.reason}</span>
               </li>

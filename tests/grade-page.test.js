@@ -11,7 +11,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { resolveGradePage, gradePagesEnabled, modelFromRow, GRADE_HOST } = require('../website/app/lib/grade-page');
+const store = require('../website/app/lib/scan-history-store');
+const ledger = require('./helpers/schema-ledger');
+const { beforeEach, afterEach } = require('node:test');
 
+beforeEach(() => ledger.at(store.VISIBILITY_SCHEMA_VERSION));
+afterEach(() => ledger.reset());
+
+const NO_ROW = Symbol('never scanned');
 const ON = { GATETEST_GRADE_PAGES_ENABLED: '1' };
 const MODS = [
   { name: 'syntax', status: 'passed' },
@@ -25,23 +32,36 @@ function row(over = {}) {
     repository: 'acme/widget',
     sha: 'abcdef1234567',
     completed_at: '2026-10-30T10:00:00Z',
-    metadata: { repoVisibility: 'public' },
     result_json: { modules: MODS, findings: [FINDING], summary: { trust: { mode: 'untrusted' } } },
     ...over,
   };
 }
 
-function fakeSql(rows) {
+/**
+ * The database double: scan_history answers the way the store's SQL says (newest row for the hash, kept only
+ * when the text carries `visibility = 'public'`); scan_queue answers `rows`. `visibility` is what the
+ * repository's newest scan_history row was recorded with (NO_ROW: never scanned).
+ */
+function fakeSql(rows, visibility = 'public') {
   const calls = [];
-  const sql = (strings, ...vals) => { calls.push({ text: strings.join('?'), vals }); return Promise.resolve(rows); };
-  return { sql, calls };
+  const sql = (strings, ...vals) => {
+    const text = strings.join('?');
+    calls.push({ text, vals });
+    if (text.includes('FROM scan_history')) {
+      const hashed = vals[0] === store.hashRepoUrl(store.repoUrlFor('github.com', 'acme/widget'));
+      const row = hashed && visibility !== NO_ROW ? [{ visibility, tier: 'full', total_issues: 1, total_modules: 3, module_summary: [], scannedAt: 'x' }] : [];
+      return Promise.resolve(text.includes("visibility = 'public'") ? row.filter((r) => r.visibility === 'public') : row);
+    }
+    return Promise.resolve(rows);
+  };
+  return { sql, calls, queue: () => calls.filter((c) => c.text.includes('FROM scan_queue')) };
 }
 
-async function run(rows, env = ON, slug = ['acme', 'widget']) {
-  const f = fakeSql(rows);
+async function run(rows, env = ON, slug = ['acme', 'widget'], visibility = 'public') {
+  const f = fakeSql(rows, visibility);
   let getSqlCalls = 0;
   const out = await resolveGradePage({ owner: slug[0], repo: slug[1], env, getSql: () => { getSqlCalls++; return f.sql; } });
-  return { out, calls: f.calls, getSqlCalls };
+  return { out, calls: f.calls, queue: f.queue(), getSqlCalls };
 }
 
 describe('GT-D.8 flag', () => {
@@ -60,7 +80,7 @@ describe('GT-D.8 flag', () => {
   it('on (control): the same row renders', async () => {
     const r = await run([row()]);
     assert.equal(r.out.kind, 'page');
-    assert.equal(r.calls.length, 1);
+    assert.equal(r.queue.length, 1);
   });
   it('bad slug is not_found with no DB access', async () => {
     const r = await run([row()], ON, ['acme', '../etc']);
@@ -69,40 +89,54 @@ describe('GT-D.8 flag', () => {
   });
   it('query is parameterised', async () => {
     const r = await run([row()]);
-    assert.ok(r.calls[0].vals.includes('acme/widget'));
-    assert.ok(!r.calls[0].text.includes('acme/widget'));
+    assert.ok(r.queue[0].vals.includes('acme/widget'));
+    assert.ok(!r.queue[0].text.includes('acme/widget'));
   });
 });
 
-describe('GT-D.8 privacy gate', () => {
-  for (const [label, metadata] of [
-    ['private', { repoVisibility: 'private' }],
-    ['not checked', { repoVisibility: 'not checked' }],
-    ['absent', {}],
-    ['null metadata', null],
-  ]) {
-    it(`${label} repo is not_found`, async () => {
-      assert.equal((await run([row({ metadata })])).out.kind, 'not_found');
+describe('GT-D.8 privacy gate (one definition: scan-history-store isPublicRepo)', () => {
+  const NEVER = () => run([row()], ON, ['acme', 'widget'], NO_ROW);
+  for (const [label, visibility] of [['private', 'private'], ['unknown-visibility (not checked)', 'not checked'], ['null visibility', null]]) {
+    it(`${label} repo answers exactly what a never-scanned repo answers`, async () => {
+      const r = await run([row()], ON, ['acme', 'widget'], visibility);
+      const never = await NEVER();
+      assert.deepEqual(r.out, { kind: 'not_found' });
+      assert.deepEqual(r.out, never.out);
+      // same work, so the same timing class: one visibility read, never a scan-detail read
+      assert.equal(r.calls.length, never.calls.length);
+      assert.equal(r.queue.length, 0);
+      assert.equal(never.queue.length, 0);
     });
   }
-  it('visibility is judged on the latest scan, not used to pick it', async () => {
+  it('control: a public repo is shown (and does read the scan detail)', async () => {
     const r = await run([row()]);
-    assert.ok(!r.calls[0].vals.includes('public'));
-    assert.doesNotMatch(r.calls[0].text, /repoVisibility/);
-    assert.match(r.calls[0].text, /ORDER BY completed_at DESC/);
+    assert.equal(r.out.kind, 'page');
+    assert.equal(r.queue.length, 1);
   });
-  it('a repo whose latest scan is private is not_found (control: latest public renders)', async () => {
-    assert.equal((await run([row({ metadata: { repoVisibility: 'private' } })])).out.kind, 'not_found');
+  it('a schema behind migration 0008 is private for everyone (control: current schema shows public)', async () => {
+    ledger.at(store.VISIBILITY_SCHEMA_VERSION - 1);
+    assert.equal((await run([row()])).out.kind, 'not_found');
+    ledger.at(store.VISIBILITY_SCHEMA_VERSION);
     assert.equal((await run([row()])).out.kind, 'page');
+  });
+  it('the page holds no visibility rule of its own', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'website/app/lib/grade-page.js'), 'utf8');
+    assert.match(src, /isPublicRepo/);
+    assert.doesNotMatch(src, /repoVisibility|VISIBILITY\.|'public'|"public"/);
+  });
+  it('the scan-detail read does not use visibility to pick the row', async () => {
+    const r = await run([row()]);
+    assert.ok(!r.queue[0].vals.includes('public'));
+    assert.match(r.queue[0].text, /ORDER BY completed_at DESC/);
   });
   it('reads GitHub rows only, so a same-named repo on another host is never shown', async () => {
     const r = await run([row()]);
     assert.equal(GRADE_HOST, 'github');
-    assert.match(r.calls[0].text, /host = \?/);
-    assert.ok(r.calls[0].vals.includes('github'));
-    assert.ok(!r.calls[0].vals.includes('gluecron'));
+    assert.match(r.queue[0].text, /host = \?/);
+    assert.ok(r.queue[0].vals.includes('github'));
+    assert.ok(!r.queue[0].vals.includes('gluecron'));
   });
-  it('no stored scan is not_found', async () => {
+  it('public but no stored scan detail is not_found', async () => {
     assert.equal((await run([])).out.kind, 'not_found');
   });
   it('a DB error is not_found, not a 500', async () => {

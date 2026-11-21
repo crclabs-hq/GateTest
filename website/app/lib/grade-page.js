@@ -8,17 +8,19 @@
  *
  *   flag off                -> not_found, and `getSql` is never called (no DB read)
  *   bad owner/repo shape    -> not_found, no DB read
- *   no stored scan          -> not_found
- *   stored visibility not "public" (private, absent, unknown) -> not_found
+ *   not public              -> not_found
  *   public + stored scan    -> a model: grade (or "not checked") + the not-checked list
  *
- * Reads only the latest finished scan_queue row for the repository on GitHub
- * (GRADE_HOST): the slug carries no host, and only GitHub's signed webhook stores
- * a visibility, so a same-named repository on another host is never read. The
- * visibility is judged on that latest row, not used to pick it: a repository
- * that went private after a public scan is not_found. Nothing is
- * graded that nobody scanned. The model carries counts and module names only:
- * never a finding message, a file path or any code.
+ * "Public" is decided by ONE function, isPublicRepo in scan-history-store (the same
+ * read behind /score, /api/score and the badges): the repository's newest scan was
+ * recorded public from the host's own signed data. Private, unknown visibility and
+ * never scanned are all false, take the same path (one visibility read, no scan
+ * detail read) and answer the same not_found, so the page is no existence oracle.
+ * This file holds no visibility rule of its own. Only after that gate does it read
+ * the latest finished scan_queue row for the repository on GitHub (GRADE_HOST: the
+ * slug carries no host, so a same-named repository on another host is never read).
+ * The model carries counts and module names only: never a finding message, a file
+ * path or any code.
  *
  * Trust (GT-F.105): the grade is shown only when the stored result's own
  * `summary.trust` record says the scan ran untrusted (src/core/trust-context.js
@@ -29,13 +31,16 @@
 const { computeScanGrade } = require('./scan-grade');
 const { moduleWasChecked } = require('./free-suite');
 const { partialSummaryOf } = require('./gate-verdict');
-const { VISIBILITY } = require('../../../lib/public-pr-comment');
+const { isPublicRepo, SCAN_HOSTS } = require('./scan-history-store');
 const { TRUST } = require('../../../src/core/trust-context');
 const { countBands } = require('../../../src/core/severity-map');
 
-// The only host whose events store `repoVisibility` (lib/github-events.js).
+// Only GitHub scans are read: the slug names no host.
 const GRADE_HOST = 'github';
+// The host domain the visibility store records GRADE_HOST's scans under.
+const GRADE_HOST_DOMAIN = SCAN_HOSTS[0];
 
+// off-by-default: 2026-11-22 GT-D.8 first slice is for Craig's review; see docs/ops/FEATURE-SWITCHES.md (class c)
 const FLAG = 'GATETEST_GRADE_PAGES_ENABLED';
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
 const MAX_NOT_CHECKED = 50;
@@ -77,13 +82,11 @@ function trustGap(trust) {
 }
 
 /**
- * @param {{repository:string, sha?:string, completed_at?:any, result_json?:any, metadata?:any}} row
- * @returns {object|null} the model, or null when the row may not be shown
+ * @param {{repository:string, sha?:string, completed_at?:any, result_json?:any}} row
+ * @returns {object|null} the model (the caller has already passed the visibility gate)
  */
 function modelFromRow(row) {
-  const meta = parseJson(row && row.metadata);
-  // Public only when the signed webhook said so and it was stored. Unknown is not public.
-  if (!meta || meta.repoVisibility !== VISIBILITY.PUBLIC) return null;
+  if (!row) return null;
   const result = parseJson(row.result_json) || {};
   const modules = Array.isArray(result.modules) ? result.modules : [];
   const trust = result.summary && result.summary.trust;
@@ -129,9 +132,11 @@ async function resolveGradePage({ owner, repo, env, getSql }) {
   let rows;
   try {
     const sql = getSql();
+    // The one visibility definition, before any scan detail is read.
+    if (!(await isPublicRepo(sql, owner, repo, GRADE_HOST_DOMAIN))) return { kind: 'not_found' };
     const slug = `${owner}/${repo}`;
     rows = await sql`
-      SELECT repository, sha, host, completed_at, result_json, metadata
+      SELECT repository, sha, host, completed_at, result_json
       FROM scan_queue
       WHERE lower(repository) = lower(${slug})
         AND host = ${GRADE_HOST}
