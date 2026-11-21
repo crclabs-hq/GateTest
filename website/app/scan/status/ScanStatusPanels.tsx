@@ -7,7 +7,7 @@ import { tierScopeLine } from "@/app/lib/scan-outcome";
 import NewScanLink from "@/app/components/NewScanLink";
 import { IconLock } from "@/app/components/v2/Icons";
 import { notCheckedNotices } from "@/app/lib/scan-not-checked";
-import { formatAge, formatDuration, hasPaidSession, headlineOf, isDelayed, NOT_RUN_LISTED, notCheckedWord, notRunReason, ranCount, repoSlugOf, type FixResult, type ModuleResult, type ScanPhase } from "./scan-state";
+import { formatAge, formatDuration, hasPaidSession, headlineOf, isDelayed, NOT_RUN_LISTED, notRunReason, recordedBeforeStop, ranCount, repoSlugOf, type FixResult, type ModuleResult, type ScanPhase } from "./scan-state";
 
 /** The link names no scan, or one that does not exist. Nothing ran, nothing was paid for. */
 export function ScanNotFound() {
@@ -119,7 +119,7 @@ export function ModuleRows({ modules, labels }: { modules: ModuleResult[]; label
         // A module stamped `crashed` threw or timed out: it did not run to completion, whatever status it carries.
         const crashed = (row as { crashed?: unknown }).crashed;
         const gaveResult = !crashed && (row.status === "passed" || row.status === "failed" || row.status === "skipped");
-        const mod = gaveResult ? row : { ...row, status: "skipped" as const, skipped: notRunReason({ ...row, crashed }) };
+        const mod = gaveResult ? row : { ...row, status: "skipped" as const, skipped: notRunReason({ ...row, crashed }) + recordedBeforeStop(row) };
         const tone = ROW_TONE[mod.status] ?? ROW_TONE.skipped;
         const label = labels[mod.name] || mod.name;
         const measured = mod.checks > 0 || mod.duration > 0;
@@ -148,7 +148,7 @@ export function ModuleRows({ modules, labels }: { modules: ModuleResult[]; label
               {mod.status === "failed" && (
                 <span className="font-semibold text-foreground">{mod.issues} issue{mod.issues === 1 ? "" : "s"}</span>
               )}
-              {mod.status === "skipped" && <span className="font-semibold text-muted">{notCheckedWord(row)}</span>}
+              {mod.status === "skipped" && <span className="font-semibold text-muted">NOT CHECKED</span>}
             </div>
           </div>
         );

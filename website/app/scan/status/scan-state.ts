@@ -309,8 +309,8 @@ export function ranCount(modules: ReadonlyArray<{ name: string }>, notRun: Reado
   return modules.filter((m) => !notRun.includes(m.name)).length;
 }
 
-/** "NOT CHECKED", plus how many findings a module that did not complete had recorded before it stopped (they are listed, and counted). */
-export function notCheckedWord(row: { issues?: number }): string {
+/** How many findings a module that did not complete had recorded before it stopped (they are listed and counted), as a suffix for its reason. */
+export function recordedBeforeStop(row: { issues?: number }): string {
   const n = typeof row.issues === "number" && row.issues > 0 ? row.issues : 0;
-  return n > 0 ? `${n} finding${n === 1 ? "" : "s"} before it stopped · NOT CHECKED` : "NOT CHECKED";
+  return n > 0 ? ` · ${n} finding${n === 1 ? "" : "s"} recorded before it stopped` : "";
 }
