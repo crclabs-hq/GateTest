@@ -57,31 +57,117 @@ const health = require(path.join(LIB, 'health-score.js'));
 const events = require(path.join(LIB, 'scan-stream-events.js'));
 const gradeCov = require(path.join(LIB, 'site-grade-coverage.js'));
 const { ownTitle, translateFinding } = require(path.join(LIB, 'scan-finding-translate.js'));
-const modules = require(path.join(LIB, 'web-scan-modules.js'));
 
 const nc = (message) => ({ name: 'x:not-checked', passed: true, notChecked: true, message });
 const browserModules = ['runtimeErrors', 'consoleErrors', 'formTesting', 'interactiveElements', 'mobileRendering', 'performanceBudget', 'visualRegression', 'designSystemCompliance'];
 
-describe('a raw internal reason never reaches a customer (defect 1a)', () => {
+// The reviewer's 30 fuzz strings (rv-webscan/fuzz.js, 2026-11-22), verbatim.
+const FUZZ = [
+"ENOENT: no such file or directory, open '/var/lib/gatetest/x.json'",
+"spawn /opt/gatetest/node_modules/.bin/chrome ENOENT",
+"getaddrinfo ENOTFOUND db.internal.gatetest.local",
+"getaddrinfo ENOTFOUND example-nonexistent.com",
+"connect ECONNREFUSED 10.0.1.1:3000",
+"connect ECONNREFUSED 127.0.0.1:5432",
+"unable to verify the first certificate",
+"self signed certificate in certificate chain",
+"Timed out after 30000ms waiting for page",
+"Navigation timeout of 30000 ms exceeded",
+"Your site returned 403 to our scanner",
+"Site returned HTTP 403 for https://example.com/var/lib/page",
+"Error: Cannot find module 'foo'\n    at Function.Module._resolveFilename (node:internal/modules/cjs/loader:1039:15)",
+"Authorization: Bearer sk_live_abcdefghijklmnop1234567890",
+"token ghp_abcdefghijklmnopqrstuvwxyz0123456789 rejected",
+"DATABASE_URL is not set",
+"ANTHROPIC_API_KEY missing",
+"postgres://user:pass@db.tallrig.internal:5432/gt refused",
+"gatetest-1 box ssh failed",
+"fetch failed: connect ETIMEDOUT 169.254.169.254:80",
+"Error: EACCES: permission denied, mkdir '/home/gatetest/.cache'",
+"C:\\Users\\bob\\x failed",
+"DNS lookup failed for www.example.com",
+"The page https://example.com/var/lib/foo returned 404",
+"socket hang up",
+"Protocol error (Page.navigate): Target closed",
+"read ECONNRESET",
+"Request failed with status code 500 at https://api.tallrig.com/v1/x",
+"unexpected token < in JSON at position 0",
+"Failed to launch: GT_RUNTIME_URL=http://10.77.0.5 unreachable",
+"SESSION_SECRET not configured",
+"module requires Lighthouse CLI installed (lighthouse)",
+"Cannot read properties of undefined (reading 'x')",
+];
+
+// Every sentence the redactor may ever produce, as anchored patterns (the closed set).
+const CLOSED_SET = [
+  /^not checked$/,
+  /^These checks need a browser and were not run on this scan\.$/,
+  /^This check reads a project's source code and does not apply to a website scan\.$/,
+  /^This check needs a tool that hosted scans do not run\. It runs with the free command-line scan\.$/,
+  /^The scan ran out of time( \(\d{1,4} s\))? before this check ran\.$/,
+  /^The site's address could not be found, so this check could not read it\.$/,
+  /^A secure connection to the site could not be established, so this check could not read it\.$/,
+  /^The site did not answer (within \d{1,4} s|in time), so this check could not finish\.$/,
+  /^The site refused the request \(HTTP [45]\d\d\); it may be blocking scanners\.$/,
+  /^The site refused or dropped the connection, so this check could not read it\.$/,
+  /^A request during this check failed with HTTP [45]\d\d\.$/,
+  /^The page could not be fetched, so this check had nothing to read\.$/,
+  /^This check could not run on this scan\.$/,
+];
+const inClosedSet = (t) => CLOSED_SET.some((re) => re.test(t));
+
+describe('a reason shown to a customer is one of a closed set of sentences (defect 1a, allow-list)', () => {
   it('POSITIVE CONTROL: the production string really contains a path, the tool name and the command', () => {
     assert.match(RAW_BROWSER, /\/var\/lib\/gatetest/);
     assert.match(RAW_BROWSER, /playwright/i);
     assert.match(RAW_BROWSER, /npx/);
   });
 
-  it('the browser case becomes one plain sentence', () => {
+  it('every one of the 30 fuzz strings yields a closed-set sentence carrying none of its tokens', () => {
+    assert.ok(FUZZ.length >= 30);
+    for (const c of FUZZ) {
+      const out = reason.customerSafeReason(c);
+      assert.ok(inClosedSet(out), `${JSON.stringify(c)} => ${out}`);
+      // No token of the input (a path, host, address, scheme, env name, secret) appears in the output.
+      for (const tok of c.split(/[\s,'"()<>:=;]+/).filter((t) => /[/@.]|_|\d{2,}|[A-Z]{4,}/.test(t) && t.length > 3 && t !== 'HTTP')) {
+        assert.ok(!out.includes(tok), `${JSON.stringify(tok)} leaked into ${out}`);
+      }
+    }
+  });
+
+  it('CONTROL: what the customer needs stays specific (their site refused, DNS, TLS, timeout)', () => {
+    assert.match(reason.customerSafeReason('Your site returned 403 to our scanner'), /refused the request \(HTTP 403\)/);
+    assert.match(reason.customerSafeReason('Site returned HTTP 403 for https://example.com/var/lib/page'), /HTTP 403/, 'a /var/ path in the CUSTOMER URL is not over-redacted');
+    assert.match(reason.customerSafeReason('getaddrinfo ENOTFOUND example-nonexistent.com'), /address could not be found/);
+    assert.match(reason.customerSafeReason('unable to verify the first certificate'), /secure connection .* could not be established/);
+    assert.match(reason.customerSafeReason('Navigation timeout of 30000 ms exceeded'), /within 30 s/);
+    assert.match(reason.customerSafeReason('budget exhausted after 50 s'), /out of time \(50 s\)/);
+    assert.doesNotMatch(reason.customerSafeReason('This page uses a chrome-less browser layout'), /need a browser/, 'the word "browser" alone is not a missing browser');
+  });
+
+  it('redaction is idempotent: a sentence that is already redacted passes through unchanged (the card redacts again on display)', () => {
+    for (const c of FUZZ.concat([RAW_BROWSER, RAW_HOSTED])) {
+      const once = reason.customerSafeReason(c);
+      assert.equal(reason.customerSafeReason(once), once, once);
+    }
+    assert.equal(reason.customerSafeReason('The site refused the request (HTTP 404); it may be blocking scanners.'), 'The site refused the request (HTTP 404); it may be blocking scanners.');
+    assert.equal(reason.customerSafeReason('Totally new free text from somewhere'), reason.GENERIC, 'CONTROL: free text is never passed through');
+  });
+
+  it('OUR side is never blamed on the customer: an internal host, address or credential URL is generic, not "the site refused"', () => {
+    for (const c of ['connect ECONNREFUSED 10.0.1.1:3000', 'getaddrinfo ENOTFOUND db.internal.gatetest.local', 'postgres://user:pass@db.tallrig.internal:5432/gt refused']) {
+      assert.equal(reason.customerSafeReason(c), reason.GENERIC, c);
+    }
+  });
+
+  it('the browser case becomes one plain sentence; the hosted wording is about a tool, not "the scanned repository"', () => {
     assert.equal(reason.customerSafeReason(RAW_BROWSER), reason.BROWSER_NOT_RUN);
-    assert.doesNotMatch(reason.BROWSER_NOT_RUN, FORBIDDEN);
-  });
-
-  it('the hosted "scanned repository" wording becomes website wording', () => {
     const out = reason.customerSafeReason(RAW_HOSTED);
-    assert.equal(out, reason.NEEDS_SOURCE);
-    assert.doesNotMatch(out, /repository|CLI|Action/);
+    assert.doesNotMatch(out, /repository|source files/);
+    assert.match(out, /hosted scans do not run/);
   });
 
-  it('any other leaky reason is generic; the raw text goes to the server log only', () => {
-    assert.equal(reason.customerSafeReason('failed at /opt/gatetest/website/x.js: ECONNRESET'), reason.GENERIC);
+  it('the log gets the raw text once, scrubbed; a plain reason is logged too (the sentence replaces it either way)', () => {
     const logged = [];
     const orig = console.warn; console.warn = (...a) => logged.push(a.join(' '));
     try { reason.redactModuleReason(RAW_BROWSER, 'runtimeErrors'); } finally { console.warn = orig; }
@@ -90,21 +176,19 @@ describe('a raw internal reason never reaches a customer (defect 1a)', () => {
     assert.match(logged[0], /ms-playwright/);
   });
 
-  it('CONTROL: a plain, safe reason passes through unchanged and is not logged', () => {
-    const logged = [];
-    const orig = console.warn; console.warn = (...a) => logged.push(a.join(' '));
-    try { assert.equal(reason.redactModuleReason('no page was fetched to read', 'seo'), 'no page was fetched to read'); } finally { console.warn = orig; }
-    assert.deepEqual(logged, []);
-  });
-
   it('every producer of a not-checked reason redacts: coverage, free check names, the stream event', () => {
     const results = browserModules.map((module) => ({ module, checks: [nc(RAW_BROWSER)], duration: 5 }));
     const cov = health.deriveModuleCoverage(results);
     assert.equal(cov.notChecked.length, browserModules.length);
-    for (const n of cov.notChecked) assert.doesNotMatch(n.reason, FORBIDDEN);
-    const names = health.deriveFreeCheckNames(results, browserModules);
-    for (const n of names) assert.doesNotMatch(n.reason, FORBIDDEN);
-    for (const r of results) assert.doesNotMatch(events.buildModuleEndEvent(r).reason, FORBIDDEN);
+    for (const n of cov.notChecked) assert.ok(inClosedSet(n.reason), n.reason);
+    for (const n of health.deriveFreeCheckNames(results, browserModules)) assert.ok(inClosedSet(n.reason), n.reason);
+    for (const r of results) assert.ok(inClosedSet(events.buildModuleEndEvent(r).reason));
+  });
+
+  it('a module whose subject the grade measures itself is flagged for the ticker, not shown as "not checked"', () => {
+    const r = { module: 'tlsSecurity', checks: [nc('this module reads source code for TLS bypass')], duration: 1 };
+    assert.equal(events.buildModuleEndEvent(r, { coveredByGrade: ['tlsSecurity', 'performance'] }).coveredByGrade, true);
+    assert.equal(events.buildModuleEndEvent(r).coveredByGrade, undefined, 'CONTROL: without the option nothing changes');
   });
 });
 
@@ -176,19 +260,22 @@ describe('the finding carries its own title (defect 6)', () => {
   });
 });
 
-describe('only website modules show on a website scan (defect 5)', () => {
-  it('memory is dropped; real modules stay', () => {
-    assert.equal(modules.isApplicableToUrlScan('memory'), false);
-    assert.equal(modules.isApplicableToUrlScan('webHeaders'), true);
-    assert.deepEqual(modules.applicableResults([{ module: 'memory' }, { module: 'seo' }, { name: 'memory' }]).map((r) => r.module), ['seo']);
+describe('only website modules are in the website suites (defect 5, counts agree)', () => {
+  const { DEFAULT_CONFIG } = require(path.join(ROOT, 'src', 'core', 'config.js'));
+  const stats = require(path.join(APP, 'data', 'site-stats.json'));
+  it('memory is a repository module (it reads .gatetest/ in a project root) and is not in suites.web or suites.wp', () => {
+    assert.ok(!DEFAULT_CONFIG.suites.web.includes('memory'));
+    assert.ok(!DEFAULT_CONFIG.suites.wp.includes('memory'));
+    assert.ok(DEFAULT_CONFIG.suites.quick.includes('memory') || DEFAULT_CONFIG.suites.full.includes('memory'), 'CONTROL: it still runs where a project exists');
   });
-  it('both web routes apply it to events and results', () => {
+  it('the generated counts equal the suites, so "N-module live-site suite" equals the modules a scan reports', () => {
+    assert.equal(stats.suites.web, DEFAULT_CONFIG.suites.web.length);
+    assert.equal(stats.suites.wp, DEFAULT_CONFIG.suites.wp.length);
+  });
+  it('no scan-route shim hides modules any more (the suite is the one list)', () => {
     for (const f of ['route.ts', 'stream/route.ts']) {
-      const src = fs.readFileSync(path.join(APP, 'api', 'web', 'scan', f), 'utf8');
-      assert.match(src, /applicableResults/, f);
+      assert.doesNotMatch(fs.readFileSync(path.join(APP, 'api', 'web', 'scan', f), 'utf8'), /applicableResults|isApplicableToUrlScan/, f);
     }
-    const stream = fs.readFileSync(path.join(APP, 'api', 'web', 'scan', 'stream', 'route.ts'), 'utf8');
-    assert.match(stream, /isApplicableToUrlScan/);
   });
 });
 

@@ -23,6 +23,7 @@
  * the same source-text-contract pattern for the same reason.
  */
 
+const { SENTENCES: REASON } = require('../website/app/lib/not-checked-reason');
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -57,7 +58,7 @@ describe('buildModuleEndEvent — the one shared module:end serialisation', () =
     assert.deepEqual(webRouteEvent, {
       module: 'webHeaders',
       status: 'not-checked',
-      reason: 'no live page was fetched for this scan',
+      reason: REASON.page_not_fetched({}),
       duration: 4,
     });
   });
@@ -94,7 +95,7 @@ describe('buildModuleEndEvent — the one shared module:end serialisation', () =
       }),
     });
     assert.equal(event.status, 'not-checked');
-    assert.equal(event.reason, 'no live page was fetched for this scan');
+    assert.equal(event.reason, REASON.page_not_fetched({}));
   });
 
   it('falls back to a generic reason when the not-checked check carries no message', () => {
@@ -116,7 +117,7 @@ describe('/api/web/scan/stream and /api/wp/scan/stream — both import the ONE s
       const idx = src.indexOf('if (event === "module:end")');
       assert.ok(idx > -1, 'module:end handler not found');
       const body = src.slice(idx, idx + 700);
-      assert.match(body, /send\(event,\s*buildModuleEndEvent\(payload\)\)/);
+      assert.match(body, /send\(event,\s*buildModuleEndEvent\(payload(?:, \{[^)]*\})?\)\)/);
       // The old per-route copy is gone — no route re-implements the
       // notChecked scan or the toJSON() unwrap itself.
       assert.ok(!/notCheckedCheck/.test(body), `${rel} must not carry its own not-checked detection copy`);

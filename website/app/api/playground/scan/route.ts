@@ -33,6 +33,8 @@ import { resolveBaseBranchSha, withoutServerCredential } from "@/app/lib/gluecro
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
 import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { safeErrorMessage } = require("@/app/lib/not-checked-reason") as { safeErrorMessage: (err: unknown, where: string) => string };
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
@@ -174,12 +176,10 @@ export async function POST(req: NextRequest) {
   const { host, owner, repo: repoName } = parsedRepo;
   const head = owner && repoName
     ? await withoutServerCredential(host, "", () => resolveBaseBranchSha(owner, repoName, "", ""))
-        .catch((err) => ({
-          sha: null as string | null,
-          defaultBranch: "",
-          source: "none" as const,
-          reason: err instanceof Error ? `sha resolution crashed (${err.message})` : "sha resolution crashed",
-        }))
+        .catch((err) => {
+          safeErrorMessage(err, "playground-sha"); // the raw error goes to the log; the response says only that it crashed
+          return { sha: null as string | null, defaultBranch: "", source: "none" as const, reason: "sha resolution crashed" };
+        })
     : { sha: null as string | null, defaultBranch: "", source: "none" as const, reason: "repo_url could not be parsed" };
   const scannedAt = new Date().toISOString();
   // N2 — one definition of the coverage fraction (Doctrine #4), and the

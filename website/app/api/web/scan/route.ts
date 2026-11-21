@@ -103,9 +103,9 @@ const { sanitizeAuth } = require("@/app/lib/web-scan-auth") as {
 };
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { applicableResults, isApplicableToUrlScan } = require("@/app/lib/web-scan-modules") as {
-  isApplicableToUrlScan: (moduleName: string) => boolean;
-  applicableResults: <T extends { module?: string; name?: string }>(results: T[] | undefined) => T[];
+const { safeErrorMessage, customerSafeReason } = require("@/app/lib/not-checked-reason") as {
+  safeErrorMessage: (err: unknown, where: string) => string;
+  customerSafeReason: (raw: unknown) => string;
 };
 
 const _webScanLimiter = dbLimiter({ namespace: "web-scan", preset: "webScan", failMode: "open" });
@@ -403,22 +403,20 @@ export async function POST(req: NextRequest) {
     // existed) and the suite ran without a targetUrl. See config.js set().
     applyLiveScanConfig(gt, { targetUrl, livePage, sanitizedAuth });
     if (typeof gt.config.set === "function") gt.config.set("modules.liveCrawler.pageTimeout", perPageMs);
-    suiteModules = (typeof gt.config.getSuite === "function" ? gt.config.getSuite("web") : []).filter(isApplicableToUrlScan);
+    suiteModules = typeof gt.config.getSuite === "function" ? gt.config.getSuite("web") : [];
     const outcome = await deadline.raceOr<{ done: boolean; summary: typeof summary | null }>(
       (gt.init().runSuite("web") as Promise<typeof summary>).then((done) => ({ done: true, summary: done })),
       { done: false, summary: null },
     );
     suiteDone = outcome.done;
     summary = outcome.summary ?? { results: finishedResults };
-    // `memory` is a repository module with nothing to say about a URL: not a row, not a count.
-    summary.results = applicableResults(summary.results);
   } catch (err) {
     deadline.dispose();
     process.exitCode = previousExitCode;
     try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* error-ok — temp workspace cleanup; a leftover dir cannot change the scan result */ }
-    const msg = err instanceof Error ? err.message : "Unexpected scan failure";
+    // The raw error (paths, hostnames, tokens) goes to the log; the customer gets the one sentence.
     return NextResponse.json(
-      { error: `Scan failed: ${msg}. Please try again or contact support.` },
+      { error: safeErrorMessage(err, "web-scan") },
       { status: 500 }
     );
   } finally {
@@ -546,7 +544,7 @@ export async function POST(req: NextRequest) {
   // only the fix guidance (findings[].body) stays behind the paywall below.
   const moduleChecks = deriveFreeCheckNames(summary.results || [], LIVE_URL_MODULES);
   for (const u of unfinished) {
-    if (LIVE_URL_MODULES.includes(u.module)) moduleChecks.push({ module: u.module, status: "not-checked", reason: u.reason, checks: [] });
+    if (LIVE_URL_MODULES.includes(u.module)) moduleChecks.push({ module: u.module, status: "not-checked", reason: customerSafeReason(u.reason), checks: [] });
   }
 
   const PREVIEW_LIMIT = 3;

@@ -11,6 +11,7 @@ const path = require('node:path');
 const LIB = path.join(__dirname, '..', 'website', 'app', 'lib');
 const share = require(path.join(LIB, 'web-scan-share.js'));
 const { signShare } = require(path.join(LIB, 'share-token.js'));
+const { loadTsRoute } = require('./helpers/load-ts-route');
 
 const RESULT = {
   scanId: 'scn_1', targetUrl: 'https://example.com', scannedAt: new Date().toISOString(),
@@ -79,5 +80,41 @@ describe('signed web share link', () => {
     assert.match(url, /^https:\/\/gatetest\.example\/web\?s=[A-Za-z0-9_.-]+&ref=share$/);
     assert.ok(url.length <= share.MAX_REPORT_URL_LENGTH, `${url.length}`);
     assert.equal(share.decodeShareData(url.split('?s=')[1].split('&')[0], 'web').findings.length, 60);
+  });
+});
+
+describe('the two share verifiers are bound to their own surface, both ways', () => {
+  const mocks = (limiter) => ({
+    'next/server': { NextResponse: { json: (body, init) => ({ status: (init && init.status) || 200, body }) } },
+    '@/app/lib/db-rate-limit': { dbLimiter: () => limiter || ({ guard: async () => ({ allowed: true }) }) },
+  });
+  const post = (obj, extraHeaders = {}) => ({
+    headers: { get: (k) => extraHeaders[String(k).toLowerCase()] || null },
+    text: async () => JSON.stringify(obj),
+  });
+
+  it('POST /api/web/share: a web token verifies; a playground token and a /wp token for /web do not', async () => {
+    const POST = loadTsRoute('app/api/web/share/route.ts', mocks()).POST;
+    const web = share.encodeShareData(RESULT, 'web');
+    assert.equal((await POST(post({ t: web, surface: 'web' }))).status, 200);
+    assert.equal((await POST(post({ t: signShare(RESULT), surface: 'web' }))).status, 400, 'a playground token is not a web result');
+    assert.equal((await POST(post({ t: share.encodeShareData(RESULT, 'wp'), surface: 'web' }))).status, 400);
+    assert.equal((await POST(post({ t: 'forged.token', surface: 'web' }))).status, 400);
+  });
+
+  it('POST /api/playground/share: a /web token is refused, a playground token still verifies (CONTROL)', async () => {
+    const POST = loadTsRoute('app/api/playground/share/route.ts', mocks()).POST;
+    const jsonReq = (t) => ({ json: async () => ({ t }) });
+    assert.equal((await POST(jsonReq(share.encodeShareData(RESULT, 'web')))).status, 400);
+    assert.equal((await POST(jsonReq(signShare(RESULT)))).status, 200);
+  });
+
+  it('POST /api/web/share: an oversized body is refused (413) before it is read, and the shared limiter is consulted', async () => {
+    const POST = loadTsRoute('app/api/web/share/route.ts', mocks()).POST;
+    assert.equal((await POST(post({ t: 'x' }, { 'content-length': String(10 * 1024 * 1024) }))).status, 413);
+    assert.equal((await POST(post({ t: 'x'.repeat(70 * 1024) }))).status, 413);
+    const limited = mocks({ guard: async () => ({ allowed: false, status: 429, body: { error: 'slow down' }, headers: {} }) });
+    const POST2 = loadTsRoute('app/api/web/share/route.ts', limited).POST;
+    assert.equal((await POST2(post({ t: share.encodeShareData(RESULT, 'web') }))).status, 429);
   });
 });

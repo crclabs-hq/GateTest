@@ -308,7 +308,7 @@ describe('gradeScan: a module that failed to run is not checked (Doctrine #1)', 
   it('a crashed webHeaders module: headers not checked, grade withheld (not an A on a page with no headers)', async () => {
     const g = await gradeWith({ webHeaders: crashed('webHeaders') });
     assert.equal(g.categories.headers.checked, false);
-    assert.match(g.categories.headers.reason, /security headers check failed to run \(Error: Module timed out/);
+    assert.match(g.categories.headers.reason, /security headers check failed to run \(The site did not answer within 30 s/);
     assert.equal(g.grade, null);
     assert.match(g.withheldReason, /Security headers must be checked/);
   });

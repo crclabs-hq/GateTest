@@ -38,6 +38,9 @@ const { sanitizeAuth } = require("@/app/lib/web-scan-auth") as {
   sanitizeAuth: (auth: unknown) => { headers?: Record<string, string>; cookie?: string } | { error: string } | null;
 };
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { safeErrorMessage } = require("@/app/lib/not-checked-reason") as { safeErrorMessage: (err: unknown, where: string) => string };
+
 const _wpScanLimiter = dbLimiter({ namespace: "wp-scan", preset: "webScan", failMode: "open" });
 
 export const dynamic = "force-dynamic";
@@ -195,9 +198,8 @@ export async function POST(req: NextRequest) {
     process.exitCode = previousExitCode;
     // Best-effort cleanup
     try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* error-ok — temp workspace cleanup; a leftover dir cannot change the scan result */ }
-    const msg = err instanceof Error ? err.message : "Unexpected scan failure";
     return NextResponse.json(
-      { error: `Scan failed: ${msg}. Please try again or contact support.` },
+      { error: safeErrorMessage(err, "wp-scan") },
       { status: 500 }
     );
   } finally {

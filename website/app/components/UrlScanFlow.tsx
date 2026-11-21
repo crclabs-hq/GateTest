@@ -237,12 +237,12 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
         // module was actually checked. A not-checked module gets its own
         // ticker state (never "done") and carries its own reason — never
         // the runtime-dispatch reason from a different part of the report.
-        const d = data as { module: string; status?: "checked" | "not-checked"; errors?: number; warnings?: number; duration?: number; reason?: string };
+        const d = data as { module: string; status?: "checked" | "not-checked"; errors?: number; warnings?: number; duration?: number; reason?: string; coveredByGrade?: boolean };
         setLiveModules((prev) => {
           const i = prev.findIndex((m) => m.name === d.module);
           const updated: ModuleProgress =
             d.status === "not-checked"
-              ? { name: d.module, state: "not-checked", reason: d.reason, duration: d.duration }
+              ? { name: d.module, state: "not-checked", reason: d.reason, duration: d.duration, coveredByGrade: d.coveredByGrade }
               : { name: d.module, state: "done", errors: d.errors, warnings: d.warnings, duration: d.duration };
           if (i >= 0) {
             const copy = [...prev];
@@ -435,7 +435,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
       {phase === "idle" && (
         <>
           <p className="text-center text-sm text-muted mt-6">
-            Free preview — top 3 issues plus your Health Score. No signup, no install.
+            {suite === "web" ? "Free preview — top 3 issues plus your website grade." : "Free preview — top 3 issues plus your Health Score."} No signup, no install.
           </p>
           {recommendation && <RecommendationCard rec={recommendation} />}
         </>

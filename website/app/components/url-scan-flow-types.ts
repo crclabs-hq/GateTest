@@ -192,6 +192,8 @@ export interface ModuleProgress {
   /** Only present when state is "not-checked" — the module's own reason,
    *  never web-runtime-gate.js's runtime-dispatch reason (item 2). */
   reason?: string;
+  /** The website grade measures this module's subject itself, so the ticker does not say "not checked". */
+  coveredByGrade?: boolean;
 }
 
 export const MODULE_TICKER: Record<"web" | "wp", string[]> = {

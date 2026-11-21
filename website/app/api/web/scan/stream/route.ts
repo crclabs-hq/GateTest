@@ -34,9 +34,9 @@ import { resolveFullReportAccess } from "@/app/lib/full-report-auth";
 import { gateRuntimeScan } from "@/app/lib/web-runtime-gate";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { buildModuleEndEvent } = require("@/app/lib/scan-stream-events") as {
-  buildModuleEndEvent: (payload: unknown) =>
+  buildModuleEndEvent: (payload: unknown, opts?: { coveredByGrade?: string[] }) =>
     | { module: string; status: "checked"; errors?: number; warnings?: number; info?: number; duration?: number }
-    | { module: string; status: "not-checked"; reason: string; duration?: number };
+    | { module: string; status: "not-checked"; reason: string; duration?: number; coveredByGrade?: boolean };
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
@@ -54,9 +54,12 @@ const { probeTls } = require("@/app/lib/site-grade-probe") as {
   probeTls: (targetUrl: string, opts?: { timeoutMs?: number }) => Promise<{ status: string; reason?: string }>;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { applicableResults, isApplicableToUrlScan } = require("@/app/lib/web-scan-modules") as {
-  isApplicableToUrlScan: (moduleName: string) => boolean;
-  applicableResults: <T extends { module?: string; name?: string }>(results: T[] | undefined) => T[];
+const { GRADE_PROBE_MODULES } = require("@/app/lib/site-grade-coverage") as { GRADE_PROBE_MODULES: Record<string, string> };
+const COVERED_BY_GRADE = Object.keys(GRADE_PROBE_MODULES);
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { safeErrorMessage, customerSafeReason } = require("@/app/lib/not-checked-reason") as {
+  safeErrorMessage: (err: unknown, where: string) => string;
+  customerSafeReason: (raw: unknown) => string;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { withShareLink } = require("@/app/lib/web-scan-share") as {
@@ -243,26 +246,22 @@ export async function POST(req: NextRequest) {
             // process locally below.
             if (event === "module:start" || event === "module:skip") {
               const p = payload as { module?: string; name?: string; skipped?: string };
-              if (!isApplicableToUrlScan(p.module || p.name || "")) return;
               send(event, { module: p.module || p.name || "unknown", skipped: p.skipped });
               return;
             }
             if (event === "module:end") {
-              const named = payload as { module?: string; name?: string };
-              if (!isApplicableToUrlScan(named.module || named.name || "")) return;
               // Issue #648 items 1-2, extracted for issue #699 into the ONE
               // shared definition (Doctrine #4) both stream routes build
               // this event from — see scan-stream-events.js for the full
               // explanation of why `.toJSON()` and each check's own
               // `notChecked` flag matter here.
-              send(event, buildModuleEndEvent(payload));
+              send(event, buildModuleEndEvent(payload, { coveredByGrade: COVERED_BY_GRADE }));
             }
           },
         });
         gt.init();
         applyLiveScanConfig(gt, { targetUrl, livePage, sanitizedAuth });
         const summary = (await gt.init().runSuite("web")) as RawSummary;
-        summary.results = applicableResults(summary.results as Array<{ module?: string; name?: string }>) as typeof summary.results;
 
         const allFindings: WebFinding[] = [];
         for (const r of summary.results || []) {
@@ -368,7 +367,7 @@ export async function POST(req: NextRequest) {
         // The same signed `?s=` link the JSON route returns (web-scan-share.js).
         send("complete", withShareLink(completed, siteUrl(), "web"));
       } catch (err) {
-        send("error", { error: err instanceof Error ? err.message : "Unexpected scan failure" });
+        send("error", { error: safeErrorMessage(err, "web-scan-stream") });
       } finally {
         process.exitCode = previousExitCode;
         try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* error-ok — temp workspace cleanup; a leftover dir cannot change the scan result */ }

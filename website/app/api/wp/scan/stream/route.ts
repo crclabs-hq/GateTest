@@ -49,6 +49,8 @@ const { withShareLink } = require("@/app/lib/web-scan-share") as {
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { siteUrl } = require("@/app/lib/site-url") as { siteUrl: (path?: string) => string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { safeErrorMessage } = require("@/app/lib/not-checked-reason") as { safeErrorMessage: (err: unknown, where: string) => string };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 
 // GT-F.43: the per-request session auth validator, ONE definition imported by
@@ -237,7 +239,7 @@ export async function POST(req: NextRequest) {
         };
         send("complete", withShareLink(completed, siteUrl(), "wp"));
       } catch (err) {
-        send("error", { error: err instanceof Error ? err.message : "Unexpected scan failure" });
+        send("error", { error: safeErrorMessage(err, "wp-scan-stream") });
       } finally {
         process.exitCode = previousExitCode;
         try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* error-ok — temp workspace cleanup; a leftover dir cannot change the scan result */ }

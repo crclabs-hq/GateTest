@@ -13,6 +13,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { SENTENCES: REASON } = require('../website/app/lib/not-checked-reason');
 const { buildWpScanResult } = require('../website/app/wp/wp-scan-state');
 
 const ran = (module, checks = [{ name: `${module}:ok`, passed: true, severity: 'info' }]) =>
@@ -53,8 +54,8 @@ describe('WP scan verdict: the four states', () => {
     assert.equal(r.verdict, 'not_checked');
     assert.equal(r.checkedModules, 0);
     assert.deepEqual(r.notChecked, [
-      { module: 'wpVersion', reason: 'the site blocked the scanner' },
-      { module: 'wpAdmin', reason: 'the site did not answer' },
+      { module: 'wpVersion', reason: REASON.site_refused({}) },
+      { module: 'wpAdmin', reason: REASON.timed_out({}) },
     ]);
     assert.match(r.healthScore.summary, /could not scan/i);
     assert.deepEqual(r.notCheckedModules, ['wpVersion', 'wpAdmin'], 'the shared result card reads the web-scan field names');
@@ -63,7 +64,7 @@ describe('WP scan verdict: the four states', () => {
   it('mixed is partial, not clean, with and without findings', () => {
     const quiet = build([ran('wpVersion'), notChecked('wpAdmin', 'login page timed out')]);
     assert.equal(quiet.verdict, 'partial');
-    assert.deepEqual(quiet.notChecked, [{ module: 'wpAdmin', reason: 'login page timed out' }]);
+    assert.deepEqual(quiet.notChecked, [{ module: 'wpAdmin', reason: REASON.timed_out({}) }]);
     assert.match(quiet.healthScore.summary, /could not check 1 thing\b/i);
 
     const loud = build([finding('wpXmlrpc'), notChecked('wpAdmin', 'login page timed out')]);

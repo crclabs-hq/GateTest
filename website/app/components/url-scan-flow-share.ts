@@ -10,8 +10,8 @@ export type ShareRestore =
   | { ok: true; result: ScanResult }
   | { ok: false; notice: string };
 
-const NOTICE_INVALID = "That link is not a result GateTest signed, so it is not shown. Run a new scan below.";
-const NOTICE_EXPIRED = `That shared result has expired (a link keeps its result for ${SHARE_RETENTION}). Run a new scan below.`;
+const NOTICE_INVALID = "That link is not a result GateTest signed, so it is not shown. Run a new scan.";
+const NOTICE_EXPIRED = `That shared result has expired (a link keeps its result for ${SHARE_RETENTION}). Run a new scan.`;
 
 /** Pushes the signed link into the address bar. Null when this result carries none (no signing key, or a restored result). */
 export function pushPermalink(result: ScanResult): string | null {
@@ -40,6 +40,6 @@ export async function restoreShared(token: string, surface: "web" | "wp"): Promi
     }
     return { ok: false, notice: res.status === 410 ? NOTICE_EXPIRED : NOTICE_INVALID };
   } catch {
-    return { ok: false, notice: "We could not check that link right now. Run a new scan below." }; // error-ok — shown to the visitor
+    return { ok: false, notice: "We could not check that link right now. Run a new scan." }; // error-ok — shown to the visitor
   }
 }

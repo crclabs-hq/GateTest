@@ -70,7 +70,7 @@ export function LiveModuleTicker({ modules, elapsedSec }: { modules: ModuleProgr
               {skipped && <span className="text-xs text-muted italic">skipped</span>}
               {notChecked && (
                 <span className="text-xs text-muted italic" title={m.reason}>
-                  not checked
+                  {m.coveredByGrade ? "in the grade" : "not checked"}
                 </span>
               )}
               {done && typeof m.duration === "number" && m.duration > 100 && (

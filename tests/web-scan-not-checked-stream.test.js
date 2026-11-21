@@ -31,6 +31,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 
+const { SENTENCES: REASON } = require('../website/app/lib/not-checked-reason');
 const { deriveFreeCheckNames, LIVE_URL_MODULES, computeHealthScore, deriveModuleCoverage } = require('../website/app/lib/health-score.js');
 
 function read(rel) {
@@ -73,7 +74,7 @@ describe('web-scan/stream route — module:end says not-checked, not clean (item
     assert.match(src, /require\("@\/app\/lib\/scan-stream-events"\)/);
     const idx = src.indexOf('if (event === "module:end")');
     assert.ok(idx > -1, 'module:end handler not found');
-    assert.match(src.slice(idx, idx + 700), /send\(event,\s*buildModuleEndEvent\(payload\)\)/);
+    assert.match(src.slice(idx, idx + 700), /send\(event,\s*buildModuleEndEvent\(payload(?:, \{[^)]*\})?\)\)/);
   });
 });
 
@@ -104,7 +105,7 @@ describe('deriveFreeCheckNames — free-safe check-name breakdown (item 4 ground
     const out = deriveFreeCheckNames(results, ['webHeaders']);
     assert.equal(out.length, 1);
     assert.equal(out[0].status, 'not-checked');
-    assert.equal(out[0].reason, 'no live page was fetched for this scan');
+    assert.equal(out[0].reason, REASON.page_not_fetched({}));
     assert.deepEqual(out[0].checks, []);
   });
 
@@ -151,7 +152,7 @@ describe('issue #658 item 1 — not-checked reason survives past the live stream
     assert.deepEqual(r.coverage.notCheckedModules, ['links']); // back-compat: unchanged shape
     assert.equal(r.coverage.notChecked.length, 1);
     assert.equal(r.coverage.notChecked[0].module, 'links');
-    assert.equal(r.coverage.notChecked[0].reason, 'no live page was fetched for this scan');
+    assert.equal(r.coverage.notChecked[0].reason, REASON.page_not_fetched({}));
   });
 
   for (const rel of ['website/app/api/web/scan/route.ts', 'website/app/api/web/scan/stream/route.ts']) {

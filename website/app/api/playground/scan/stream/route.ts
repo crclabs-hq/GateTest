@@ -75,6 +75,8 @@ import { resolveFreeScanViewer, type FreeScanViewer } from "@/app/lib/free-scan-
 import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
 import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const { safeErrorMessage } = require("@/app/lib/not-checked-reason") as { safeErrorMessage: (err: unknown, where: string) => string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
   parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
 };
@@ -268,12 +270,10 @@ export async function POST(req: NextRequest) {
         // it costs no extra wall-clock; a failure leaves the sha null and the
         // header says "commit not resolved" rather than inventing one.
         const headPromise = withoutServerCredential(host, token, () => resolveBaseBranchSha(owner, repo, "", token)).catch(
-          (err) => ({
-            sha: null as string | null,
-            defaultBranch: "",
-            source: "none" as const,
-            reason: err instanceof Error ? `sha resolution crashed (${err.message})` : "sha resolution crashed",
-          })
+          (err) => {
+            safeErrorMessage(err, "playground-sha"); // the raw error goes to the log; the response says only that it crashed
+            return { sha: null as string | null, defaultBranch: "", source: "none" as const, reason: "sha resolution crashed" };
+          }
         );
 
         // One archive read for tree + contents (credentialed → anonymous →
