@@ -215,7 +215,7 @@ async function sweepCases(d) {
  */
 async function runMedicSweep(deps) {
   const now = deps.now || new Date();
-  const d = { ...deps, now };
+  const d = { ...deps, now, sweepStartedMs: (deps.clock || Date.now)() };
   let summary;
   try {
     summary = await sweepCases(d);

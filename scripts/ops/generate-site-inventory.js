@@ -61,8 +61,10 @@ function pageEntry(file, ov) {
   if (declared) return { ...base, probe: 'declared', reason: declared };
   const sample = ov.pages.samples[p];
   if (isDynamic(p) && !sample) return { ...base, probe: 'declared', reason: 'dynamic segment with no sample' };
-  const pinned = ov.pages.expect[p];
-  if (pinned) return { ...base, probe: 'page', request: sample ? sample.path : p, expect: pinned.status };
+  const flagged = ov.pages.flagged[p];
+  if (flagged) {
+    return { ...base, probe: 'page', request: p, expect: GATED_PAGE_STATUS, gate: { env: flagged.env, source: flagged.source }, expectGateOff: flagged.offStatus };
+  }
   const gated = ov.pages.gatedPrefixes.some((g) => p === g || p.startsWith(`${g}/`));
   return { ...base, probe: 'page', request: sample ? sample.path : p, expect: gated ? GATED_PAGE_STATUS : PUBLIC_PAGE_STATUS };
 }
@@ -113,7 +115,7 @@ function render(entries) {
 /** Overrides naming a path the tree no longer has. */
 function staleOverrides(entries, ov) {
   const ids = new Set(entries.map((e) => e.path));
-  const names = [...Object.keys(ov.routes), ...Object.keys(ov.pages.declared), ...Object.keys(ov.pages.samples), ...Object.keys(ov.pages.expect)];
+  const names = [...Object.keys(ov.routes), ...Object.keys(ov.pages.declared), ...Object.keys(ov.pages.samples), ...Object.keys(ov.pages.flagged)];
   return names.filter((n) => !ids.has(n)).map((n) => `override names ${n}, which is not in the tree`);
 }
 

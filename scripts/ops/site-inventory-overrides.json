@@ -37,19 +37,25 @@
     "source": "website/app/use-cases/use-cases-catalog.ts"
    }
   },
-  "declared": {},
-  "expect": {
+  "declared": {
+   "/fixes": "server-renders a fetch to the public host, so a probe would leave the box; not requested until the page reads its own API in process"
+  },
+  "flagged": {
    "/admin/overview": {
-    "status": [
+    "env": "GATETEST_CONSOLE",
+    "source": "website/app/admin/(console)/_ui/flag.ts",
+    "offStatus": [
      404
     ],
-    "why": "the console answers 404 to an unauthenticated caller, by design"
+    "why": "consoleEnabled() is false unless GATETEST_CONSOLE is 1, and the console layout then answers 404; with the flag on, the gated redirect is expected"
    },
    "/admin/system": {
-    "status": [
+    "env": "GATETEST_CONSOLE",
+    "source": "website/app/admin/(console)/_ui/flag.ts",
+    "offStatus": [
      404
     ],
-    "why": "the console answers 404 to an unauthenticated caller, by design"
+    "why": "consoleEnabled() is false unless GATETEST_CONSOLE is 1, and the console layout then answers 404; with the flag on, the gated redirect is expected"
    }
   }
  },

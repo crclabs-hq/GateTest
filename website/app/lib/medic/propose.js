@@ -43,6 +43,16 @@ const MEDIC_BRANCH_PREFIX = 'medic/';
 const PROTECTED_BRANCHES = Object.freeze(['main', 'master']);
 
 /**
+ * Names git itself refuses (git-check-ref-format): a component starting with
+ * `.` or ending `.lock`, an empty component (`//`), a trailing `/` or `.`, and
+ * any of `~ ^ : ? * [ \\` or `@{`. Refused here so a bad name fails before a host call.
+ */
+function isGitInvalidRef(name) {
+  if (/[~^:?*[\\]/.test(name) || name.includes('@{') || name.endsWith('/') || name.endsWith('.')) return true;
+  return name.split('/').some((c) => c === '' || c.startsWith('.') || c.endsWith('.lock'));
+}
+
+/**
  * The medic writes only to `medic/...` branches (ADR-028 section 4, Stage 1a;
  * CLAUDE.md 6a). The git-host token's scope is not the control: the token is
  * the owner's, any write scope includes `main`, and `main` is not branch-
@@ -56,6 +66,7 @@ function checkMedicBranch(branch, defaultBranch) {
   const refuse = (why) => ({ ok: false, reason: `branch ${JSON.stringify(name)} refused: ${why}` });
   if (!name.startsWith(MEDIC_BRANCH_PREFIX) || name.length === MEDIC_BRANCH_PREFIX.length) return refuse(`the medic writes only to ${MEDIC_BRANCH_PREFIX}... branches`);
   if (name.includes('..') || /[\s\u0000-\u001f\u007f]/.test(name)) return refuse('contains .., whitespace or a control character');
+  if (isGitInvalidRef(name)) return refuse('not a name git accepts for a branch');
   if (PROTECTED_BRANCHES.includes(name) || (defaultBranch && name === defaultBranch)) return refuse('it is the default branch');
   return { ok: true };
 }

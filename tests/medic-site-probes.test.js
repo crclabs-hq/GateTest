@@ -45,7 +45,7 @@ function fakeSite({ answer, tickMs = 0, clock } = {}) {
     }
     if (request === '/api/health/deep') return { response: { status: 200, text: async () => JSON.stringify(deepHealth()) }, url, hops: 0 };
     const e = BY_REQUEST.get(request);
-    const status = !e ? 404 : e.probe === 'mount' ? e.expect[0] : e.expect[0];
+    const status = !e ? 404 : (e.gate ? e.expectGateOff : e.expect)[0];
     const body = !e ? '' : e.probe === 'page' ? '<html><body>ok</body></html>' : e.jsonKey ? JSON.stringify({ [e.jsonKey]: 1 }) : '{}';
     return { response: { status, text: async () => body }, url, hops: 0 };
   }
@@ -53,7 +53,7 @@ function fakeSite({ answer, tickMs = 0, clock } = {}) {
 }
 
 function depsFor(sql, site, extra = {}) {
-  return { sql, now: NOW, siteBase: BASE, guardedFetch: site.guardedFetch, ...extra };
+  return { sql, now: NOW, siteBase: BASE, guardedFetch: site.guardedFetch, allowNonProduction: true, ...extra };
 }
 
 describe('probe verdicts (control pairs)', () => {
@@ -290,7 +290,7 @@ describe('the sweep carries one slice every tick', () => {
   it('a sweep that is not due still runs its slice, and the summary reports it', async () => {
     const sql = withQueue(makeMockSql());
     const site = fakeSite();
-    const deps = healthyDeps(sql, { siteBase: BASE, guardedFetch: site.guardedFetch });
+    const deps = healthyDeps(sql, { siteBase: BASE, guardedFetch: site.guardedFetch, allowNonProduction: true });
     const first = await runMedicSweep(deps);
     assert.equal(first.ran, true);
     assert.equal(first.siteProbes.ran, true);
@@ -315,5 +315,128 @@ describe('the sweep carries one slice every tick', () => {
     const results = await Promise.all([runMedicSweep(deps), runMedicSweep(deps)]);
     assert.equal(results.filter((r) => r.ran).length, 1);
     assert.equal(sql.state.runs.length, 1);
+  });
+});
+
+/** A site where /api/health/deep answers and every other request hangs until its timeout (virtual time, concurrency-aware). */
+function hangingSite(clock, { slow = () => false } = {}) {
+  const calls = [];
+  async function guardedFetch(url) {
+    const request = url.slice(BASE.length);
+    calls.push(request);
+    if (request === '/api/health/deep') return { response: { status: 200, text: async () => JSON.stringify(deepHealth()) }, url, hops: 0 };
+    const startedAt = clock.t;
+    await new Promise((r) => setImmediate(r));
+    if (slow(request)) {
+      clock.t = Math.max(clock.t, startedAt + probes.PROBE_TIMEOUT_MS);
+      throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+    }
+    clock.t = Math.max(clock.t, startedAt + 5);
+    const e = BY_REQUEST.get(request);
+    const body = e && e.probe === 'page' ? '<html><body>ok</body></html>' : e && e.jsonKey ? JSON.stringify({ [e.jsonKey]: 1 }) : '{}';
+    return { response: { status: e ? (e.gate ? e.expectGateOff : e.expect)[0] : 404, text: async () => body }, url, hops: 0 };
+  }
+  return { guardedFetch, calls };
+}
+
+describe('timeouts count against the next slice (the back-off blind spot)', () => {
+  it('deep health answers and every page hangs: slice one runs, slice two makes ONE request and backs off', async () => {
+    const clock = { t: 10_000_000 };
+    const site = hangingSite(clock, { slow: () => true });
+    const sql = withQueue(makeMockSql());
+    const first = await probes.runSiteSlice(depsFor(sql, site, { clock: () => clock.t }));
+    assert.equal(first.ran, true);
+    assert.equal(first.timedOut, first.probed);
+    assert.ok(first.medianMs >= probes.PROBE_TIMEOUT_MS, 'a timeout is counted as the timeout, not as nothing');
+    clock.t += 100_000;
+    site.calls.length = 0;
+    const second = await probes.runSiteSlice(depsFor(sql, site, { clock: () => clock.t }));
+    assert.equal(second.ran, false);
+    assert.match(second.reason, /^backing off, /);
+    assert.deepEqual(site.calls, ['/api/health/deep']);
+  });
+
+  it('the share rule alone backs off: half the previous slice timing out, with a fast median', async () => {
+    const sql = withQueue(makeMockSql());
+    sql.state.controls.set(store.CONTROL_SITE_CURSOR, '0:0:50:0.5');
+    const r = await probes.runSiteSlice(depsFor(sql, fakeSite()));
+    assert.equal(r.ran, false);
+    assert.match(r.reason, /50% of the previous slice timed out/);
+    sql.state.controls.set(store.CONTROL_SITE_CURSOR, '0:0:50:0.4');
+    assert.equal((await probes.runSiteSlice(depsFor(sql, fakeSite()))).ran, true);
+  });
+
+  it('control: one slow probe among fast ones does not back the next slice off', async () => {
+    const clock = { t: 20_000_000 };
+    const site = hangingSite(clock, { slow: (req) => req === LIST[3].request });
+    const sql = withQueue(makeMockSql());
+    const first = await probes.runSiteSlice(depsFor(sql, site, { clock: () => clock.t }));
+    assert.equal(first.ran, true);
+    assert.equal(first.timedOut, 1);
+    clock.t += 100_000;
+    assert.equal((await probes.runSiteSlice(depsFor(sql, site, { clock: () => clock.t }))).ran, true);
+  });
+
+  it('the cap arithmetic holds: with every probe hanging, the slice ends inside MEDIC_CAP_MS minus the write margin', async () => {
+    const { MEDIC_CAP_MS } = require('../website/app/lib/watch-tick-calls');
+    for (const spentByCases of [0, 1500, 3000, 4500]) {
+      const clock = { t: 30_000_000 + spentByCases };
+      const site = hangingSite(clock, { slow: () => true });
+      const sweepStartedMs = clock.t - spentByCases;
+      const r = await probes.runSiteSlice(depsFor(withQueue(makeMockSql()), site, { clock: () => clock.t, sweepStartedMs }));
+      const end = clock.t - sweepStartedMs;
+      assert.ok(end <= MEDIC_CAP_MS - probes.WRITE_MARGIN_MS, `cases ${spentByCases} ms: slice ended at ${end} ms of ${MEDIC_CAP_MS}`);
+      if (spentByCases >= MEDIC_CAP_MS - probes.WRITE_MARGIN_MS - probes.PROBE_TIMEOUT_MS) {
+        assert.equal(r.ran, false);
+        assert.match(r.reason, /no tick time left/);
+      }
+    }
+    assert.ok(probes.PROBE_TIMEOUT_MS + probes.WRITE_MARGIN_MS < MEDIC_CAP_MS);
+  });
+});
+
+describe('the sweep refuses outside production (a dev tick route has no credential check)', () => {
+  it('NODE_ENV test or development: not checked, zero requests; production probes', async () => {
+    for (const nodeEnv of ['test', 'development', undefined, '']) {
+      const site = fakeSite();
+      const r = await probes.runSiteSlice({ ...depsFor(withQueue(makeMockSql()), site), allowNonProduction: false, nodeEnv });
+      assert.equal(r.ran, false, String(nodeEnv));
+      assert.match(r.reason, /^not production/);
+      assert.deepEqual(site.calls, []);
+    }
+    const site = fakeSite();
+    const ok = await probes.runSiteSlice({ ...depsFor(withQueue(makeMockSql()), site), allowNonProduction: false, nodeEnv: 'production' });
+    assert.equal(ok.ran, true);
+    assert.ok(site.calls.length > 0);
+  });
+
+  it('control: the explicit test-only option lets a non-production run probe', async () => {
+    const site = fakeSite();
+    const r = await probes.runSiteSlice({ ...depsFor(withQueue(makeMockSql()), site), nodeEnv: 'test' });
+    assert.equal(r.ran, true);
+  });
+});
+
+describe('a page behind the console flag follows the flag', () => {
+  const entry = INV.entries.find((e) => e.id === 'page:/admin/overview');
+  const answer = (status) => async () => ({ status, text: '<html></html>', ms: 3 });
+  it('flag off: 404 is expected and a redirect is a fail; flag on: the redirect is expected and a 404 is a fail', async () => {
+    assert.equal((await probes.probeEntry(entry, answer(404), undefined, {})).status, 'pass');
+    assert.equal((await probes.probeEntry(entry, answer(302), undefined, {})).status, 'fail');
+    assert.equal((await probes.probeEntry(entry, answer(302), undefined, { GATETEST_CONSOLE: '1' })).status, 'pass');
+    assert.equal((await probes.probeEntry(entry, answer(404), undefined, { GATETEST_CONSOLE: '1' })).status, 'fail');
+    assert.equal((await probes.probeEntry(entry, answer(404), undefined, { GATETEST_CONSOLE: 'true' })).status, 'pass', 'only exactly "1" turns it on, like the page');
+  });
+
+  it('the flag is read the way the page reads it: the cited source still tests env.<NAME> === "1"', () => {
+    const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', entry.gate.source), 'utf8');
+    assert.ok(src.includes(`env.${entry.gate.env} === "1"`));
+  });
+
+  it('/fixes is declared, not requested: its render fetches the public host', () => {
+    const fixes = INV.entries.find((e) => e.id === 'page:/fixes');
+    assert.equal(fixes.probe, 'declared');
+    assert.match(fixes.reason, /public host/);
+    assert.ok(!LIST.some((e) => e.id === 'page:/fixes'));
   });
 });

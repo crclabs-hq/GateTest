@@ -47,7 +47,8 @@ describe('the medic branch guard counts host calls', () => {
     assert.deepEqual(calls.map((c) => c.name), ['createBranch', 'fetchFileSha', 'upsertFile', 'openPullRequest']);
   });
 
-  for (const branch of ['main', 'master', 'fix/x', 'medic/../main', 'medic/a b', 'medic/a\nb', 'medic/', 'medic', '', undefined, null, 'Medic/x']) {
+  for (const branch of ['main', 'master', 'fix/x', 'medic/../main', 'medic/a b', 'medic/a\nb', 'medic/', 'medic', '', undefined, null, 'Medic/x',
+    'medic/x.lock', 'medic/@{x}', 'medic/x~1', 'medic/a^b', 'medic/a:b', 'medic/a?', 'medic/a*', 'medic/a[b', 'medic/a\\b', 'medic//x', 'medic/x/', 'medic/x.', 'medic/.hid', 'medic/ok.lock/x']) {
     it(`refuses ${JSON.stringify(branch)} and makes no host call at all`, async () => {
       const { host, calls } = recordingHost();
       const r = await propose(host, branch);
@@ -63,6 +64,10 @@ describe('the medic branch guard counts host calls', () => {
     assert.equal(r.ok, false);
     assert.match(r.reason, /default branch/);
     assert.deepEqual(calls, []);
+  });
+
+  it('control: names git accepts, dots and digits included, are not refused by the ref rules', () => {
+    for (const ok of ['medic/surgeon/12-x', 'medic/fixer/3-a.b', 'medic/a-b_c/1.2']) assert.equal(checkMedicBranch(ok, 'main').ok, true, ok);
   });
 
   it('the pure check agrees', () => {

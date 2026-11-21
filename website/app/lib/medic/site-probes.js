@@ -22,10 +22,26 @@ const store = require('./store');
 const inventory = require('./inventory');
 const { QUEUE_STUCK_MINUTES } = require('./cases');
 
+const { MEDIC_CAP_MS } = require('../watch-tick-calls');
+
 const SLICES_PER_CYCLE = 6;
 const CONCURRENCY = 8;
 const PROBE_TIMEOUT_MS = 2500;
 const SLICE_BUDGET_MS = 4000;
+/** Kept free of the cap for the verdict write and the cursor release. */
+const WRITE_MARGIN_MS = 500;
+/**
+ * The worst case, stated: a slice's last request may START at `deadline` and
+ * runs at most PROBE_TIMEOUT_MS, where
+ *   deadline = min(start + SLICE_BUDGET_MS, sweepStart + MEDIC_CAP_MS - WRITE_MARGIN_MS - PROBE_TIMEOUT_MS)
+ * (the deep-health check runs before the pool and takes at most PROBE_TIMEOUT_MS,
+ * and the deadline is computed AFTER it). So the slice ends by
+ * sweepStart + MEDIC_CAP_MS - WRITE_MARGIN_MS whatever the cases sweep cost
+ * and however many probes hang. tests/medic-site-probes.test.js asserts it.
+ * A slice with no time left says so and probes nothing.
+ */
+/** A previous slice where at least this share of probes timed out backs the next one off. */
+const BACKOFF_TIMEOUT_SHARE = 0.5;
 /** A claim not released inside this long is taken as abandoned. */
 const CLAIM_HOLD_MS = 15_000;
 const BACKOFF_MEDIAN_MS = 1000;
@@ -99,7 +115,14 @@ function judgeMount(entry, res) {
 
 const JUDGES = { page: judgePage, read: judgeRead, mount: judgeMount };
 
-async function probeEntry(entry, request, signal) {
+/** An entry behind a feature flag expects its flag-off answer while the flag (read from env) is not exactly "1". */
+function forEnv(entry, env) {
+  if (entry.gate && (env || {})[entry.gate.env] !== '1') return { ...entry, expect: entry.expectGateOff };
+  return entry;
+}
+
+async function probeEntry(rawEntry, request, signal, env) {
+  const entry = forEnv(rawEntry, env);
   const judge = JUDGES[entry.probe];
   if (!judge) return verdict('not_checked', `class ${entry.probe} is never requested`);
   const res = await request(entry.request, { signal });
@@ -110,14 +133,14 @@ async function probeEntry(entry, request, signal) {
 }
 
 /** Walk `entries` with a worker pool; stop pulling at the deadline or an abort. Returns results in dispatch order. */
-async function runPool(entries, request, { concurrency = CONCURRENCY, deadlineMs, signal, clock = Date.now }) {
+async function runPool(entries, request, { concurrency = CONCURRENCY, deadlineMs, signal, clock = Date.now, env }) {
   const results = [];
   let next = 0;
   async function worker() {
     while (next < entries.length && clock() < deadlineMs && !(signal && signal.aborted)) {
       const i = next;
       next += 1;
-      results[i] = { entry: entries[i], verdict: await probeEntry(entries[i], request, signal) };
+      results[i] = { entry: entries[i], verdict: await probeEntry(entries[i], request, signal, env) };
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, entries.length) }, worker));
@@ -130,11 +153,20 @@ function median(nums) {
   return s[Math.floor(s.length / 2)];
 }
 
-/** `cursor:until:medianMs`; anything unreadable starts the rotation over. */
+const numOrNull = (x) => (x === '' || x === undefined || !Number.isFinite(Number(x)) ? null : Number(x));
+
+/** `cursor:until:medianMs:timeoutShare`; anything unreadable starts the rotation over. */
 function parseCursor(value) {
-  const [c, u, m] = String(value || '').split(':').map((x) => Number(x));
-  return { cursor: Number.isInteger(c) && c >= 0 ? c : 0, until: Number.isFinite(u) ? u : 0, medianMs: Number.isFinite(m) ? m : null };
+  const [c, u, m, t] = String(value || '').split(':');
+  const cursor = Number(c);
+  return { cursor: Number.isInteger(cursor) && cursor >= 0 ? cursor : 0, until: numOrNull(u) || 0, medianMs: numOrNull(m), timeoutShare: numOrNull(t) };
 }
+
+const cursorValue = (cursor, until, medianMs, share) => `${cursor}:${until}:${medianMs === null ? '' : medianMs}:${share === null ? '' : share}`;
+
+/** A probe that timed out or was aborted took at least the timeout: it counts as that, never as nothing. */
+const isTimeout = (v) => v.status === 'not_checked' && /^(no answer within|aborted)/.test(v.reason);
+const probeMs = (v) => (isTimeout(v) ? PROBE_TIMEOUT_MS : v.evidence && v.evidence.ms);
 
 async function queueBackoff(sql) {
   try {
@@ -151,7 +183,7 @@ async function queueBackoff(sql) {
 }
 
 /** Why NOT to probe this tick, or null. ADR section 2.1 "Back-off under load". */
-async function backoffReason(deps, request, previousMedianMs) {
+async function backoffReason(deps, request, previous) {
   const queue = await queueBackoff(deps.sql);
   if (queue) return queue;
   const deep = await request('/api/health/deep', { signal: deps.signal });
@@ -159,7 +191,10 @@ async function backoffReason(deps, request, previousMedianMs) {
   let db = null;
   try { db = JSON.parse(deep.text).checks.db.status; } catch { db = null; }
   if (db !== 'ok') return `deep health reports db ${db || 'unreadable'}`;
-  if (previousMedianMs !== null && previousMedianMs > BACKOFF_MEDIAN_MS) return `previous slice median was ${previousMedianMs} ms`;
+  if (previous.medianMs !== null && previous.medianMs > BACKOFF_MEDIAN_MS) return `previous slice median was ${previous.medianMs} ms`;
+  if (previous.timeoutShare !== null && previous.timeoutShare >= BACKOFF_TIMEOUT_SHARE) {
+    return `${Math.round(previous.timeoutShare * 100)}% of the previous slice timed out`;
+  }
   return null;
 }
 
@@ -167,7 +202,7 @@ async function claimSlice(sql, clock) {
   const current = await store.readControl(sql, store.CONTROL_SITE_CURSOR);
   const state = parseCursor(current);
   if (state.until > clock()) return { claimed: false, reason: 'slice held by another run' };
-  const next = `${state.cursor}:${clock() + CLAIM_HOLD_MS}:${state.medianMs === null ? '' : state.medianMs}`;
+  const next = cursorValue(state.cursor, clock() + CLAIM_HOLD_MS, state.medianMs, state.timeoutShare);
   const won = await store.casControl(sql, store.CONTROL_SITE_CURSOR, current, next);
   return won ? { claimed: true, ...state } : { claimed: false, reason: 'slice claimed by another run' };
 }
@@ -182,42 +217,72 @@ async function skip(deps, state, reason) {
   return { ran: false, state, reason };
 }
 
+const notChecked = (reason) => ({ ran: false, state: 'not_checked', reason });
+
+/** Why the whole site sweep must not run at all, or null. Needs no database. */
+function refusalReason(deps, list) {
+  if (!deps.siteBase || !deps.guardedFetch) return 'no site probe client wired in';
+  // authorizedTick / admin/learning/cron authorize with no credential outside
+  // production, so a mount probe in a dev process would EXECUTE them.
+  const nodeEnv = deps.nodeEnv === undefined ? process.env.NODE_ENV : deps.nodeEnv;
+  if (nodeEnv !== 'production' && deps.allowNonProduction !== true) return 'not production: the mount probes could run a tick that has a dev bypass';
+  if (!isLoopbackBase(deps.siteBase)) return 'probe target is not loopback';
+  if (list.length === 0) return 'inventory has nothing to probe';
+  return null;
+}
+
+/** The pool's stop-launching time; see the worst-case note at the top. */
+function poolDeadline(deps, started, sweepStart) {
+  const capMs = deps.capMs || MEDIC_CAP_MS;
+  const byCap = sweepStart + capMs - WRITE_MARGIN_MS - PROBE_TIMEOUT_MS;
+  return Math.min(started + (deps.siteBudgetMs || SLICE_BUDGET_MS), byCap);
+}
+
+async function probeSlice(deps, claim, list, request, clock) {
+  const started = clock();
+  const sweepStart = Number.isFinite(deps.sweepStartedMs) ? deps.sweepStartedMs : started;
+  const deadlineMs = poolDeadline(deps, started, sweepStart);
+  if (deadlineMs <= started) return null;
+  const size = Math.ceil(list.length / SLICES_PER_CYCLE);
+  const done = await runPool(sliceOf(list, claim.cursor % list.length, size), request, { deadlineMs, signal: deps.signal, clock, env: deps.env });
+  await store.recordSiteVerdicts(deps.sql, done.map((d) => ({ caseId: `${inventory.SITE_ROW_PREFIX}${d.entry.id}`, ...d.verdict })), deps.now);
+  const med = median(done.map((d) => probeMs(d.verdict)).filter((x) => Number.isFinite(x)));
+  const share = done.length === 0 ? null : done.filter((d) => isTimeout(d.verdict)).length / done.length;
+  await store.writeControl(deps.sql, store.CONTROL_SITE_CURSOR, cursorValue((claim.cursor + done.length) % list.length, 0, med, share));
+  const count = (st) => done.filter((d) => d.verdict.status === st).length;
+  return { ran: true, planned: size, probed: done.length, ok: count('pass'), failing: count('fail'), notChecked: count('not_checked'), timedOut: done.filter((d) => isTimeout(d.verdict)).length, ms: clock() - started, medianMs: med };
+}
+
 /** One slice. Never throws: any failure is a not_checked with its reason. */
 async function runSiteSlice(deps) {
   const clock = deps.clock || Date.now;
   try {
-    const inv = deps.inventory || inventory.loadInventory();
-    const list = inventory.probeable(inv);
-    if (!deps.siteBase || !deps.guardedFetch) return { ran: false, state: 'not_checked', reason: 'no site probe client wired in' };
-    if (!isLoopbackBase(deps.siteBase)) return { ran: false, state: 'not_checked', reason: 'probe target is not loopback' };
-    if (list.length === 0) return { ran: false, state: 'not_checked', reason: 'inventory has nothing to probe' };
+    const list = inventory.probeable(deps.inventory || inventory.loadInventory());
+    const refused = refusalReason(deps, list);
+    if (refused) return notChecked(refused);
     const claim = await claimSlice(deps.sql, clock);
-    if (!claim.claimed) return { ran: false, state: 'not_checked', reason: claim.reason };
+    if (!claim.claimed) return notChecked(claim.reason);
 
     const request = makeRequester({ base: deps.siteBase, guardedFetch: deps.guardedFetch, clock });
-    const backoff = await backoffReason(deps, request, claim.medianMs);
+    const backoff = await backoffReason(deps, request, claim);
+    const release = (c, m, t) => store.writeControl(deps.sql, store.CONTROL_SITE_CURSOR, cursorValue(c, 0, m, t));
     if (backoff) {
-      await store.writeControl(deps.sql, store.CONTROL_SITE_CURSOR, `${claim.cursor}:0:${claim.medianMs === null ? '' : claim.medianMs}`);
+      await release(claim.cursor, claim.medianMs, claim.timeoutShare);
       return skip(deps, 'not_checked', `backing off, ${backoff}`);
     }
-    const started = clock();
-    const size = Math.ceil(list.length / SLICES_PER_CYCLE);
-    const done = await runPool(sliceOf(list, claim.cursor % list.length, size), request, {
-      deadlineMs: started + (deps.siteBudgetMs || SLICE_BUDGET_MS), signal: deps.signal, clock,
-    });
-    await store.recordSiteVerdicts(deps.sql, done.map((d) => ({ caseId: `${inventory.SITE_ROW_PREFIX}${d.entry.id}`, ...d.verdict })), deps.now);
-    const med = median(done.map((d) => d.verdict.evidence && d.verdict.evidence.ms).filter((x) => Number.isFinite(x)));
-    await store.writeControl(deps.sql, store.CONTROL_SITE_CURSOR, `${(claim.cursor + done.length) % list.length}:0:${med === null ? '' : med}`);
-    const count = (s) => done.filter((d) => d.verdict.status === s).length;
-    const summary = { ran: true, planned: size, probed: done.length, ok: count('pass'), failing: count('fail'), notChecked: count('not_checked'), ms: clock() - started, medianMs: med };
+    const summary = await probeSlice(deps, claim, list, request, clock);
+    if (!summary) {
+      await release(claim.cursor, claim.medianMs, claim.timeoutShare);
+      return skip(deps, 'not_checked', 'no tick time left for site probes');
+    }
     await store.writeControl(deps.sql, store.CONTROL_SITE_LAST, JSON.stringify({ at: deps.now.toISOString(), ...summary }));
     return summary;
   } catch (err) {
-    return { ran: false, state: 'not_checked', reason: `site slice errored: ${err instanceof Error ? err.message : String(err)}` };
+    return notChecked(`site slice errored: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
 module.exports = {
-  SLICES_PER_CYCLE, CONCURRENCY, PROBE_TIMEOUT_MS, SLICE_BUDGET_MS, CLAIM_HOLD_MS, BACKOFF_MEDIAN_MS, HEADERS,
+  SLICES_PER_CYCLE, CONCURRENCY, PROBE_TIMEOUT_MS, SLICE_BUDGET_MS, WRITE_MARGIN_MS, CLAIM_HOLD_MS, BACKOFF_MEDIAN_MS, BACKOFF_TIMEOUT_SHARE, HEADERS,
   isLoopbackBase, makeRequester, probeEntry, runPool, backoffReason, parseCursor, runSiteSlice, judgePage, judgeRead, judgeMount,
 };
