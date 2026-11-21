@@ -104,7 +104,7 @@ const REDIRECT_ONLY_ROUTES: Array<{ source: string; destination: string; permane
   // page and its post-install landing, so the entry point is the install page;
   // /connect holds one page, the Merjax door, which links the doors that work.
   { source: "/github", destination: "/github/setup", permanent: false },
-  { source: "/connect", destination: "/connect/gluecron", permanent: false },
+  { source: "/connect", destination: "/connect/merjax", permanent: false },
   // /score/<owner> (a repo URL trimmed once) has no page; the score index is
   // where a visitor picks a repository (page lands with PR #9769).
   { source: "/score/:owner", destination: "/score", permanent: false },

@@ -199,6 +199,9 @@ describe('8 vendor-neutral: where the old guard could not see', () => {
       'playground/_components/ScanProgress.tsx': /publicModuleName\(row\.name\)/,
       'playground/page.tsx': /publicModuleName\(mod\.name\)/,
       'noise/page.tsx': /publicRuleId\(r\.id\)/,
+      // live results carry engine ids too
+      'scan/status/page.tsx': /MODULE_LABELS\[mod\.name\] \|\| publicModuleName\(mod\.name\)/,
+      'components/LiveScanTerminal.tsx': /publicModuleName\(mod\.name as string\)/,
     };
     for (const [rel, re] of Object.entries(render)) assert.match(read(rel), re, rel);
   });
@@ -316,5 +319,39 @@ describe('14 home "Not checked" agrees with its sentence', () => {
     assert.match(src, /so none is not checked/);
     assert.match(src, /lists it as deferred, never as a pass/);
     assert.doesNotMatch(src, /leaves the \{NOT_CHECKED\.module\} check out; the report names it/);
+  });
+});
+
+describe('C status API row names what is not configured, by function', () => {
+  const { summarisePublicStatus } = require('../website/app/lib/public-status.js');
+  const catalogue = require('../website/app/lib/env-catalogue.js');
+  const src = read('lib/public-status.js');
+  it('every important setting has a plain function (control: an unmapped one reads "another integration")', () => {
+    const m = src.match(/const FUNCTION_OF = Object\.freeze\(\{([\s\S]*?)\}\);/)[1];
+    const missing = catalogue.IMPORTANT.map((v) => catalogue.catalogueId(v.name)).filter((n) => !new RegExp(`\\b${n}:`).test(m));
+    assert.deepEqual(missing, []);
+  });
+  it('no function label is a variable name or a vendor, and "optional" is gone', () => {
+    const m = src.match(/const FUNCTION_OF = Object\.freeze\(\{([\s\S]*?)\}\);/)[1];
+    const labels = [...m.matchAll(/: '([^']+)'/g)].map((x) => x[1]);
+    assert.ok(labels.length > 10);
+    for (const l of labels) { assert.doesNotMatch(l, FORBIDDEN); assert.doesNotMatch(l, /[A-Z]_[A-Z]/); }
+    assert.doesNotMatch(src, /optional integration/);
+  });
+});
+
+describe('B no public page presents the account-scan count as "scans run"', () => {
+  it('nothing under website/app outside the API reads scans_completed', () => {
+    const hits = [];
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(path.join(APP, dir), { withFileTypes: true })) {
+        const rel = path.join(dir, e.name);
+        if (e.isDirectory()) { if (!/^(api|admin)$/.test(rel.split(path.sep)[0])) walk(rel); continue; }
+        if (/\.(tsx?|js)$/.test(e.name) && /scans_completed/.test(read(rel))) hits.push(rel);
+      }
+    };
+    walk('');
+    assert.deepEqual(hits, []);
+    assert.match(read('api/stats/public/route.ts'), /counts_basis: COUNTS_BASIS/);
   });
 });

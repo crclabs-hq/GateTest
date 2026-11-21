@@ -87,7 +87,7 @@ describe('parent-path coverage', () => {
   it('control: /connect and /github (the 2026-11-21 gaps) resolve via config redirects', () => {
     const cfg = fs.readFileSync(path.join(__dirname, '..', 'website', 'next.config.ts'), 'utf8');
     assert.match(cfg, /source: "\/github", destination: "\/github\/setup"/);
-    assert.match(cfg, /source: "\/connect", destination: "\/connect\/gluecron"/);
+    assert.match(cfg, /source: "\/connect", destination: "\/connect\/merjax"/);
     assert.match(cfg, /source: "\/score\/:owner", destination: "\/score"/);
   });
 });

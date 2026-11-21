@@ -31,7 +31,7 @@
 //   - Code identifiers (`claudeCompliance` is a module id and renaming it
 //     changes finding ids; `askClaude`, `anthropicApiUrl`, …) and file names
 //     (`CLAUDE.md`, `.claude/`). These are stripped as tokens, not prose.
-//   - Legal documents (privacy, DPA, terms, trust) name the sub-processors.
+//   - Legal documents (privacy, DPA, terms) name the sub-processors; /trust renders the list from legal/_facts and keeps prose neutral.
 //     That is a disclosure obligation, so those files are out of this guard.
 //
 // Anything else — "powered by Claude", "Sonnet 5 everywhere else", "Fable on
@@ -121,7 +121,7 @@ const EXCLUDE = [
   /^website\/app\/api\//,            // route internals (identifiers, upstream calls); customer-facing messages are covered by the tests below
   /^website\/app\/admin\//,          // admin-only UI behind auth
   /^website\/app\/legal\//,          // sub-processor disclosures must name vendors
-  /^website\/app\/trust\//,          // same — trust centre lists the sub-processors
+  // /trust is scanned (2026-11-22): its prose is neutral; only the sub-processor lookup key is allowed (FILE_ALLOW)
   /^website\/app\/data\/changelog\.json$/, // commit titles — history, out of scope
   /\.(png|jpg|jpeg|ico|svg|woff2?|lock)$/,
 ];
@@ -174,6 +174,7 @@ const FILE_ALLOW = {
   'src/core/direct-repair.js': ["'claude'"],
   // The doctor's live key probe sends a request value; it is never printed.
   'src/core/doctor.js': ["'claude-sonnet-5'"],
+  'website/app/trust/trust-content-2.ts': ['vendor("Anthropic")'],
 };
 
 function allowFor(rel) {

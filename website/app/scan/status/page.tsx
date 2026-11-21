@@ -2,6 +2,7 @@
 
 import { notCheckedNotices } from "@/app/lib/scan-not-checked";
 import { cutOfResponse } from "@/app/lib/scan-outcome";
+import { publicModuleName } from "@/app/lib/module-label";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import FindingsPanel, { type Finding } from "@/app/components/FindingsPanel";
@@ -545,7 +546,7 @@ export default function ScanStatus() {
         {/* Module list — clean cards, not terminal */}
         <div className="space-y-2 mb-8">
           {displayModules.map((mod) => {
-            const label = MODULE_LABELS[mod.name] || mod.name;
+            const label = MODULE_LABELS[mod.name] || publicModuleName(mod.name);
             return (
               <div key={mod.name}
                 className={`flex items-center gap-3 p-3 rounded-xl border transition-all ${
