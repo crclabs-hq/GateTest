@@ -353,8 +353,9 @@ function braceIsFunction(head) {
   return h.endsWith(')') && !CONTROL_HEAD_RE.test(h.slice(h.lastIndexOf(';') + 1));
 }
 
-// The head text of the function enclosing line `lineIdx` (empty at top level).
-function enclosingFunctionHead(masked, lineIdx, before) {
+// The function enclosing line `lineIdx` (null at top level): the text of its
+// head, the head's own line text before the brace, and that line's index.
+function enclosingFunction(masked, lineIdx, before) {
   let depth = 0;
   for (let k = lineIdx; k >= Math.max(0, lineIdx - 400); k -= 1) {
     const text = k === lineIdx ? before : (masked[k] || '');
@@ -366,11 +367,34 @@ function enclosingFunctionHead(masked, lineIdx, before) {
         const head = own.trim() === '' || own.trim()[0] === ')'
           ? `${masked.slice(Math.max(0, k - 4), k).join('\n')}\n${own}`
           : own;
-        if (braceIsFunction(own.trim() === '' ? head : own)) return head;
+        if (braceIsFunction(own.trim() === '' ? head : own)) return { head, line: k, own };
       }
     }
   }
-  return '';
+  return null;
+}
+
+// A function handed to `app|router|server.<verb>(path, ...)` is a request
+// handler whatever its parameters are called.
+const ROUTE_REGISTER_RE = /\b(?:app|router|server)\s*\.\s*(?:get|post|put|patch|delete|all|use)\s*\([^;]*$/;
+// `(a, b)` ending a function head: the second parameter's name.
+const TWO_PARAM_RE = /\(\s*[\w$]+\s*(?::[^,)]+)?,\s*([\w$]+)\s*(?::[^,)]+)?(?:,[^)]*)?\)\s*(?::[^{]+)?(?:=>\s*)?$/;
+
+// Is the enclosing function a request handler? By its head (req/res-style
+// names, a verb-named export), by being registered on a router, or by shape:
+// two parameters, the second used as a response (`.status(`, `.json(`,
+// `.send(`, `.end(`) in the body read so far.
+function isRequestHandler(masked, lineIdx, before) {
+  const fn = enclosingFunction(masked, lineIdx, before);
+  if (!fn) return false;
+  if (HANDLER_HEAD_RE.test(fn.head)) return true;
+  const lead = `${masked.slice(Math.max(0, fn.line - 3), fn.line).join('\n')}\n${fn.own}`;
+  if (ROUTE_REGISTER_RE.test(lead)) return true;
+  const two = TWO_PARAM_RE.exec(fn.own.trimEnd());
+  if (!two) return false;
+  const name = two[1].replace(/\$/g, '\\$');
+  const body = masked.slice(fn.line, lineIdx + SENTINEL_CHECK_LINES).join('\n');
+  return new RegExp(`(?<![\\w$.])${name}\\s*\\.\\s*(?:status|json|send|end)\\s*\\(`).test(body);
 }
 
 // Index of the first reference to `name` in `tail` that is in the declaring
@@ -1107,7 +1131,7 @@ class ErrorSwallowModule extends BaseModule {
     const tail = masked.slice(lineIdx + 1, lineIdx + SENTINEL_CHECK_LINES).join('\n');
     const at = firstScopedReference(tail, name);
     if (at < 0) return false;
-    const isHandler = HANDLER_HEAD_RE.test(enclosingFunctionHead(masked, lineIdx, before));
+    const isHandler = isRequestHandler(masked, lineIdx, before);
     return firstReferenceHandles(tail, at, name, isHandler);
   }
 

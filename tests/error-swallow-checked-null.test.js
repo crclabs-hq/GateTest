@@ -216,3 +216,76 @@ describe('errorSwallow — observed-rejection shapes from the Tallrig triage', (
     assert.strictEqual(f.severity, 'error');
   });
 });
+
+// Handler detection is structural, not a naming convention: a function
+// registered on a router, or one whose second parameter is used as a response,
+// is a request handler however its parameters are spelled, so its bare
+// `return;` on the failed test is a silent 200 and stays reported.
+describe('errorSwallow — a request handler is recognised by shape, not by parameter names', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-es-shape-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  const put = (rel, lines) => {
+    fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, rel), lines.join('\n') + '\n');
+  };
+
+  it('(rq, rs) handler whose body answers with rs.status(...) and bare-returns on the failed test is a warning', async () => {
+    put('src/h.js', [
+      'async function h(rq, rs) {',
+      '  const x = await load().catch(() => null);',
+      '  if (!x) { return; }',
+      '  rs.status(200).json(x);',
+      '}',
+    ]);
+    const found = await scan(tmp);
+    assert.strictEqual(found.length, 1);
+    assert.strictEqual(found[0].severity, 'warning');
+  });
+
+  it('a callback passed to app.get(path, ...) is a handler whatever its parameters are called', async () => {
+    put('src/r.js', [
+      "app.get('/a', async (rq, rs) => {",
+      '  const x = await load().catch(() => null);',
+      '  if (!x) { return; }',
+      '  rs.sendStatus(204);',
+      '});',
+    ]);
+    const found = await scan(tmp);
+    assert.strictEqual(found.length, 1);
+    assert.strictEqual(found[0].severity, 'warning');
+  });
+
+  it('a multi-line router.post(path, async (a, b) => {...}) registration is a handler too', async () => {
+    put('src/m.js', [
+      "router.post('/a',",
+      '  async (a, b) => {',
+      '    const x = await load().catch(() => null);',
+      '    if (!x) { return; }',
+      '    b.end();',
+      '  });',
+    ]);
+    const found = await scan(tmp);
+    assert.strictEqual(found.length, 1);
+    assert.strictEqual(found[0].severity, 'warning');
+  });
+
+  it('control: a plain two-parameter function that returns early and never answers a response stays quiet', async () => {
+    put('src/p.js', [
+      'async function pick(rq, rs) {',
+      '  const x = await load().catch(() => null);',
+      '  if (!x) { return; }',
+      '  return merge(rq, rs, x);',
+      '}',
+      '',
+      'function wire(app) { app.get("/z", pick); }',
+      'async function other(a, b) {',
+      '  const y = await load().catch(() => null);',
+      '  if (!y) { return; }',
+      '  return a + b;',
+      '}',
+    ]);
+    assert.deepStrictEqual(await scan(tmp), []);
+  });
+});
