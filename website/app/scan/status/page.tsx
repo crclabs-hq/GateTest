@@ -30,7 +30,6 @@ import {
   isClean,
   notRunNames,
   toScanResult,
-  withoutCrashDetails,
   type ScanPhase,
 } from "./scan-state";
 import NewScanLink from "@/app/components/NewScanLink";
@@ -202,7 +201,7 @@ export default function ScanStatus() {
 
   async function runFix() {
     if (!scanResult || !params.repo) return;
-    const { fixable: issues } = extractIssuesFromModules(withoutCrashDetails(scanResult.modules));
+    const { fixable: issues } = extractIssuesFromModules(scanResult.modules);
     if (issues.length === 0) {
       setFixError("No auto-fixable issues — these need manual review (config / infrastructure / architectural).");
       return;
@@ -272,7 +271,7 @@ export default function ScanStatus() {
     if (fixTriggered.current || !ranHere.current) return;
     if (scanResult?.status !== "complete") return;
     if ((scanResult.totalIssues || 0) === 0) return;
-    if (extractIssuesFromModules(withoutCrashDetails(scanResult.modules)).fixable.length === 0) return;
+    if (extractIssuesFromModules(scanResult.modules).fixable.length === 0) return;
     if (params.tier !== "scan_fix" && params.tier !== "nuclear") return;
     fixTriggered.current = true;
     runFix();
@@ -329,10 +328,8 @@ export default function ScanStatus() {
   const clean = isComplete && isClean({ totalIssues: scanResult?.totalIssues, modules: scanResult?.modules, notRun: notRunAll, cut: cut ? cut.status : null, checked: scanResult?.checked, gateStatus: scanResult?.engineMeta?.gateStatus });
   const isExpired = scanResult?.status === "expired";
   const loading = !hydrated || (!scanResult && !noScan && !lookupError && !busy);
-  // A crashed module's message is why it did not run, not a finding: it stays on its row and out of the findings.
-  const findingModules = withoutCrashDetails(scanResult?.modules ?? []);
-  const fixableCount = scanResult ? extractIssuesFromModules(findingModules).fixable.length : 0;
-  const unparseable = scanResult ? extractIssuesFromModules(findingModules).unparseable : [];
+  const fixableCount = scanResult ? extractIssuesFromModules(scanResult.modules).fixable.length : 0;
+  const unparseable = scanResult ? extractIssuesFromModules(scanResult.modules).unparseable : [];
   const fixTier = params.tier === "scan_fix" || params.tier === "nuclear";
   const totalIssues = scanResult?.totalIssues || 0;
   const waitPhase = wait ? wait.phase : "starting";
@@ -391,7 +388,7 @@ export default function ScanStatus() {
             {/* Beautiful findings panel — severity, file:line, filter, search */}
             {scanResult && scanResult.modules.length > 0 && (
               <FindingsPanel
-                modules={findingModules}
+                modules={scanResult.modules}
                 repoUrl={params.repo}
                 tier={params.tier}
                 onUpgradeToFix={salesOpen ? (_f: Finding) => handleUpgradeToFix("scan_fix") : undefined}

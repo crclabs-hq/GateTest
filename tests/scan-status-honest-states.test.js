@@ -627,22 +627,21 @@ describe('clean is positive: the lines for each not-a-pass shape, and the crashe
     assert.equal(state.toScanResult({ status: 'complete', modules: FULL, totalIssues: 0 }, 'complete').totalIssues, 0);
   });
 
-  it('notRunReason never prints a boolean: a string reason, else the row\'s own detail, else just "did not complete"', () => {
-    assert.equal(state.notRunReason({ status: 'failed', crashed: 'out of memory' }), 'did not complete: out of memory');
-    assert.equal(state.notRunReason({ status: 'failed', crashed: true, details: ['security crashed: out of memory'] }), 'did not complete: security crashed: out of memory');
+  it('notRunReason never prints a boolean and never a detail line: the stamp when it is a string, else "did not complete"', () => {
+    assert.equal(state.notRunReason({ status: 'failed', crashed: 'Error: out of memory' }), 'did not complete: Error: out of memory');
     assert.equal(state.notRunReason({ status: 'failed', crashed: true }), 'did not complete');
-    assert.equal(state.notRunReason({ status: 'failed', crashed: true, details: [] }), 'did not complete');
+    assert.equal(state.notRunReason({ status: 'failed', crashed: true, details: ['src/a.js:3: hardcoded API key'] }), 'did not complete', 'a detail line is a real finding, not the reason');
     assert.doesNotMatch(state.notRunReason({ status: 'failed', crashed: true }), /true/);
     assert.equal(state.notRunReason({ status: 'weird' }), 'no result (status: weird)');
   });
 
   const rowText = (row) => text(React.createElement(panels.ModuleRows, { modules: [row], labels: { security: 'Security scan' } }));
-  it('rendered: crashed true with details, crashed string, crashed true with no details', () => {
-    const a = rowText(MOD('security', 'failed', { crashed: true, details: ['security crashed: out of memory'], checks: 0, duration: 0 }));
-    assert.match(a, /Security scan did not complete: security crashed: out of memory NOT CHECKED/);
-    assert.doesNotMatch(a, /\btrue\b/);
+  it('rendered: crashed string, crashed true with a real finding in details, crashed true with none', () => {
     const b = rowText(MOD('security', 'failed', { crashed: 'timed out', checks: 0, duration: 0 }));
     assert.match(b, /Security scan did not complete: timed out NOT CHECKED/);
+    const a = rowText(MOD('security', 'failed', { crashed: true, details: ['src/config.js:12: hardcoded API key'], checks: 0, duration: 0 }));
+    assert.match(a, /Security scan did not complete NOT CHECKED/);
+    assert.doesNotMatch(a, /\btrue\b|hardcoded/, 'neither a boolean nor a finding is the reason');
     const c = rowText(MOD('security', 'failed', { crashed: true, checks: 0, duration: 0 }));
     assert.match(c, /Security scan did not complete NOT CHECKED/);
     assert.doesNotMatch(c, /\btrue\b|: NOT/);
@@ -656,17 +655,97 @@ describe('clean is positive: the lines for each not-a-pass shape, and the crashe
   });
 });
 
-describe('a crashed module\'s message is not a finding', () => {
-  it('withoutCrashDetails drops the details of a crashed row only', () => {
-    const rows = [{ name: 'a', status: 'failed', crashed: true, details: ['a crashed: out of memory'] }, { name: 'b', status: 'failed', details: ['src/x.js:1 real finding'] }];
-    const out = state.withoutCrashDetails(rows);
-    assert.deepEqual(out[0].details, []);
-    assert.deepEqual(out[1].details, ['src/x.js:1 real finding']);
-    assert.equal(out[0].crashed, true, 'the stamp stays: the row is still not run');
+// ---------------------------------------------------------------------------------------------
+// The REAL shape of a crashed module's row: a scratch module run through the real runner (src/core/runner.js
+// `_runModule`: result.fail(err) + crashed = true) and the real serialiser (cli-engine-runner.js translateResult).
+// Measured: the stamp `crashed` is the error text as a STRING, set only when the module recorded no error check; the
+// text is in `crashed` (and `skipped` when nothing ran) and NEVER in `details` or `issues`; whatever the module recorded
+// before it threw stays as real findings. A module that throws after an error check is not stamped.
+const { GateTestRunner } = require('../src/core/runner');
+const { GateTestConfig } = require('../src/core/config');
+const { translateSummary } = require('../website/app/lib/cli-engine-runner.js');
+const { extractIssuesFromModules } = loadComponent('app/lib/issue-extractor.ts');
+
+async function realCrashFixture() {
+  const runner = new GateTestRunner(new GateTestConfig(ROOT));
+  runner.register('warnThenThrow', { run: async (result) => {
+    result.addCheck('hardcoded-key', false, { severity: 'warning', file: 'src/a.js', line: 3, message: 'hardcoded API key' });
+    result.addCheck('weak-hash', false, { severity: 'warning', file: 'src/b.js', line: 9, message: 'md5 used' });
+    throw new Error('boom: out of memory');
+  } });
+  runner.register('errorThenThrow', { run: async (result) => { result.addCheck('sqli', false, { severity: 'error', file: 'src/c.js', line: 1, message: 'sql injection' }); throw new Error('late boom'); } });
+  runner.register('crashOnly', { run: async () => { throw new Error('Cannot read properties of undefined'); } });
+  runner.register('fine', { run: async (result) => { result.addCheck('ok', true, {}); } });
+  const summary = await runner.run(['warnThenThrow', 'errorThenThrow', 'crashOnly', 'fine']);
+  return translateSummary(summary);
+}
+
+describe('a crashed row as the real runner and serialiser produce it', () => {
+  it('the crash text is only in the stamp (and skipped), never a detail, never an issue; real findings stay', async () => {
+    const { modules, totalIssues } = await realCrashFixture();
+    const by = Object.fromEntries(modules.map((m) => [m.name, m]));
+    assert.equal(by.warnThenThrow.crashed, 'Error: boom: out of memory', 'a string stamp');
+    assert.equal(by.warnThenThrow.issues, 2, 'the two findings it recorded are issues; the crash is not');
+    assert.equal(by.warnThenThrow.details.length, 2);
+    assert.ok(!by.warnThenThrow.details.some((d) => /boom|out of memory/.test(d)), 'the crash text is not in details');
+    assert.equal(by.crashOnly.issues, 0);
+    assert.equal(by.crashOnly.details, undefined);
+    assert.equal(by.crashOnly.crashed, 'Error: Cannot read properties of undefined');
+    assert.match(by.crashOnly.skipped, /^did not complete: Error: Cannot read/);
+    assert.equal(by.errorThenThrow.crashed, undefined, 'an error check before the throw: not stamped (the engine gate is already BLOCKED on it)');
+    assert.equal(totalIssues, 3);
   });
-  it('the page feeds the finding lists through it, and the fix run too', () => {
-    const page = read('website/app/scan/status/page.tsx');
-    assert.equal((page.match(/withoutCrashDetails\(/g) || []).length >= 3, true);
-    assert.doesNotMatch(page, /extractIssuesFromModules\(scanResult\.modules\)/);
+
+  it('page: findings, count, list and fix set agree; the crash is the row\'s reason only', async () => {
+    const { modules, totalIssues } = await realCrashFixture();
+    const cut = { status: 'PARTIAL', sentence: '2 modules did not complete.' };
+    const run = { modules, partial: { crashed: ['warnThenThrow', 'crashOnly'] } };
+    const notRunAll = state.notRunNames(run);
+    assert.deepEqual(notRunAll.sort(), ['crashOnly', 'warnThenThrow']);
+    const clean = state.isClean({ totalIssues, modules, notRun: notRunAll, cut: cut.status, checked: 'partial' });
+    assert.equal(clean, false);
+    const scanResult = { totalIssues, completedModules: 2, duration: 1000, modules, checked: 'partial', partial: run.partial };
+    const header = text(React.createElement(panels.ScanHeader, { cut, isComplete: true, isExpired: false, isFailed: false, delayed: false, loading: false, lookupError: null, queued: false, repo: 'https://github.com/a/b', notRun: [], notRunAll, clean, scanResult }));
+    assert.match(header, /3 Issues Found \(partial scan\)/);
+    const rows = text(React.createElement(panels.ModuleRows, { modules, labels: {} }));
+    assert.match(rows, /warnThenThrow did not complete: Error: boom: out of memory NOT CHECKED/);
+    assert.match(rows, /crashOnly did not complete: Error: Cannot read properties of undefined NOT CHECKED/);
+    const findings = text(React.createElement(FindingsPanel, { modules, notChecked: notRunAll, incomplete: false }));
+    assert.match(findings, /Errors\s*1/);
+    assert.match(findings, /Warnings\s*2/);
+    const panes = findings.slice(0, findings.indexOf('Every check that ran'));
+    assert.doesNotMatch(panes, /boom|Cannot read properties/, 'the crash text is not a finding');
+    const table = findings.slice(findings.indexOf('Every check that ran'));
+    assert.match(table, /warnThenThrow did not complete: Error: boom: out of memory not checked/, 'a crashed row is not "passed" in the All checks table');
+    assert.doesNotMatch(table, /warnThenThrow passed/);
+    // The fix run is built from the FAILED rows' details (extractIssuesFromModules, failedOnly): the one error-level row; a
+    // warning-only row is listed but not sent. Both lists come from the same rows, unfiltered, and no crash text is in them.
+    const { fixable, unparseable } = extractIssuesFromModules(modules);
+    assert.equal(fixable.length + unparseable.length, 1, 'the failed row\'s one finding is sent or listed for manual review');
+    assert.ok(![...fixable, ...unparseable].some((i) => /boom|Cannot read properties/.test(JSON.stringify(i))), 'the crash text is never sent to the fix route');
+  });
+
+  it('a crash-only run: zero issues, no fix offer, not a pass', async () => {
+    const { modules } = await realCrashFixture();
+    const only = modules.filter((m) => m.name === 'crashOnly' || m.name === 'fine');
+    const notRun = state.notRunNames({ modules: only });
+    assert.deepEqual(notRun, ['crashOnly']);
+    assert.equal(state.isClean({ totalIssues: 0, modules: only, notRun, cut: null, checked: 'partial' }), false);
+    assert.match(state.notAPassLine({ totalIssues: 0, modules: only, notRun }), /No issues in the 1 module that ran; 1 did not run\. Not a pass\./);
+    assert.equal(extractIssuesFromModules(only).fixable.length, 0);
+  });
+
+  it('CONTROL: details are never filtered: a finding whose text equals another row\'s crash text stays, and non-crashed rows are untouched', () => {
+    const rows = [
+      { name: 'a', status: 'passed', checks: 1, issues: 1, duration: 1, crashed: 'Error: x', details: ['[warning] src/q.js:1 Error: other'] },
+      { name: 'b', status: 'failed', checks: 1, issues: 1, duration: 1, details: ['[error] src/z.js:2 Error: x'] },
+    ];
+    const before = JSON.stringify(rows);
+    const { fixable, unparseable } = extractIssuesFromModules(rows);
+    assert.equal(JSON.stringify(rows), before, 'nothing mutated');
+    assert.equal(fixable.length + unparseable.length, 1, 'only the failed row is sent (failedOnly); its text equal to the other row\'s crash text is kept');
+    assert.match(JSON.stringify([...fixable, ...unparseable]), /Error: x/);
+    assert.doesNotMatch(read('website/app/scan/status/page.tsx'), /withoutCrashDetails/);
+    assert.doesNotMatch(read('website/app/scan/status/scan-state.ts'), /withoutCrashDetails/);
   });
 });

@@ -167,6 +167,11 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
     );
   };
 
+  // A module stamped `crashed` did not complete, whatever status it carries: the table says not checked, with the reason.
+  const checkRows = modules.map((m) => {
+    const c = (m as { crashed?: unknown }).crashed;
+    return c ? { ...m, status: "skipped" as const, skipped: typeof c === "string" && c.trim() ? `did not complete: ${c.trim()}` : "did not complete" } : m;
+  });
   const tabs: ReportTab[] = [
     { id: "errors", label: "Errors", count: total("error"), panel: panel("error") },
     { id: "warnings", label: "Warnings", count: total("warning"), panel: panel("warning") },
@@ -174,7 +179,7 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
     { id: "checks", label: "All checks", count: modules.length, panel: (
       <>
         <p className="rp-lede">Every check that ran, with what it covered and how long it took. A check that did not run is listed as not checked.</p>
-        <CheckTable rows={modules} />
+        <CheckTable rows={checkRows} />
       </>
     ) },
   ];

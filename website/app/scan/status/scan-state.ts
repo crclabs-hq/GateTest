@@ -283,14 +283,13 @@ export function headlineOf(a: { totalIssues: unknown; clean: boolean; cut: { sta
 }
 
 /**
- * Why a row that did not run says it did not: the `crashed` stamp is a string reason or just `true` (never print a
- * boolean), else the row's own first detail line, else nothing. Any other status is named as it is.
+ * Why a row that did not run says it did not. The engine stamps `crashed` with the error text
+ * (cli-engine-runner.js translateResult: `String(r.error)`, only when the module recorded no error check) and keeps that text
+ * out of `details` and out of `issues`: so the reason is the stamp when it is a string, just "did not complete" when it is
+ * not (never a boolean, never a detail line: those are real findings). Any other status is named as it is.
  */
-export function notRunReason(row: { status: string; crashed?: unknown; details?: ReadonlyArray<string> | null; skipped?: string }): string {
-  if (row.crashed) {
-    const why = typeof row.crashed === "string" && row.crashed.trim() ? row.crashed.trim() : (row.details && typeof row.details[0] === "string" ? row.details[0].trim() : "");
-    return why ? `did not complete: ${why}` : "did not complete";
-  }
+export function notRunReason(row: { status: string; crashed?: unknown; skipped?: string }): string {
+  if (row.crashed) return typeof row.crashed === "string" && row.crashed.trim() ? `did not complete: ${row.crashed.trim()}` : "did not complete";
   if (row.skipped) return row.skipped;
   return row.status === "skipped" ? "" : `no result (status: ${String(row.status)})`;
 }
@@ -308,9 +307,4 @@ export function repoSlugOf(repoUrl: string): string {
 /** How many of the rows ran to completion. */
 export function ranCount(modules: ReadonlyArray<{ name: string }>, notRun: ReadonlyArray<string>): number {
   return modules.filter((m) => !notRun.includes(m.name)).length;
-}
-
-/** A crashed module's message says why it did not run; it is not a finding, so it leaves the finding lists. */
-export function withoutCrashDetails<M extends { details?: string[] }>(modules: ReadonlyArray<M>): M[] {
-  return modules.map((m) => ((m as { crashed?: unknown }).crashed ? { ...m, details: [] } : m));
 }
