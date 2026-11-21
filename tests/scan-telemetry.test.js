@@ -333,9 +333,9 @@ describe('scan-telemetry-sanitize — per-rule counts', () => {
   const base = { source: 'cli', suite: 'quick', gateStatus: 'BLOCKED', durationMs: 1, totalErrors: 1, totalWarnings: 0, modules: [] };
 
   it('accepts identifier-shaped rule ids with integer counts', () => {
-    const r = sanitizeRecord({ ...base, rules: [{ id: 'secrets:aws-key', fired: 2, silenced: 1 }, { id: 'hardcoded-url:localhost', fired: '3', silenced: -1 }] });
+    const r = sanitizeRecord({ ...base, rules: [{ id: 'security:eval-usage', fired: 2, silenced: 1 }, { id: 'hardcoded-url:localhost', fired: '3', silenced: -1 }] });
     assert.equal(r.ok, true);
-    assert.deepEqual(r.record.rules, [{ id: 'secrets:aws-key', fired: 2, silenced: 1 }, { id: 'hardcoded-url:localhost', fired: 0, silenced: 0 }]);
+    assert.deepEqual(r.record.rules, [{ id: 'security:eval-usage', fired: 2, silenced: 1 }, { id: 'hardcoded-url:localhost', fired: 0, silenced: 0 }]);
   });
 
   it('REJECTS a rule id that looks like a path or prose, and a rule carrying a forbidden key', () => {

@@ -117,6 +117,9 @@ function aggregateRuleNoise(rows, opts = {}) {
     // Repos-as-scans that silenced it, over scans it appeared in.
     silencedScanRate: e.scans > 0 ? e.scansSilenced / e.scans : 0,
     thin: e.scans < minScans,
+    // Too few findings for the rate to be a rate (MIN_FINDINGS_FLOOR). The /noise
+    // page publishes a rate only when neither `thin` nor `belowFloor`.
+    belowFloor: e.fired + e.silenced < MIN_FINDINGS_FLOOR,
   }));
   rules.sort((a, b) => {
     if (a.thin !== b.thin) return a.thin ? 1 : -1;
@@ -124,7 +127,7 @@ function aggregateRuleNoise(rows, opts = {}) {
     if (b.silenced !== a.silenced) return b.silenced - a.silenced;
     return a.id < b.id ? -1 : 1;
   });
-  return { scans, rules, minScans };
+  return { scans, rules, minScans, minFindings: MIN_FINDINGS_FLOOR };
 }
 
 /** Rules over the retirement line (move 08), ranked and not thin. */

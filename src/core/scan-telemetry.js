@@ -9,8 +9,9 @@
  *
  * CONTRACTS (identical privacy bar to flywheel-playback-engine.js):
  *   - NEVER throws. A failure here must never block or slow a scan.
- *   - No PII, ever: no file paths, no code, no repo name, no finding text.
- *     Only our own module names (which are public) + integer counts.
+ *   - No PII, ever: no file paths, no code, no repo name, no finding text,
+ *     no dependency, host or variable name from the scanned tree. Only our own
+ *     module names and rule CLASS ids (rule-class-id.js) + integer counts.
  *   - Opt-out honored: GATETEST_NO_TELEMETRY=1 (env) or .gatetest.json
  *     { "telemetry": false } silences ALL writes and the persistent-memory
  *     update in one place, so every entry point inherits the same guard.
@@ -32,18 +33,22 @@ const MAX_MODULES_PER_RECORD = 200; // sanity cap — the engine has 120
 const MAX_RULES_PER_RECORD = 400;
 const MAX_RULE_LEN = 120;
 const { ruleIdentity } = require('./rule-identity');
+const { classRuleId } = require('./rule-class-id');
 const { GATE_STATUSES } = require('./report-schema');
 
 /**
- * A rule id is a code identifier (`secrets:aws-key`), never a path or text.
- * ruleIdentity strips the embedded file:line; anything that still carries a
+ * What a scan uploads for a finding: the rule's CLASS id (rule-class-id.js),
+ * never the full identity. `dependencies:wildcard:bundler:solid_queue` embeds a
+ * dependency name; the upload carries `dependencies:wildcard:bundler`. The
+ * local report and .gatetestignore keep the full id; only this record narrows.
+ * ruleIdentity strips the embedded file:line; an id that still carries a
  * separator or a space is dropped rather than shipped.
  */
 function _ruleId(check) {
   const id = ruleIdentity(check);
   if (!id || id.length > MAX_RULE_LEN) return null;
   if (/[\s/\\]/.test(id)) return null;
-  return id;
+  return classRuleId(id);
 }
 
 /**

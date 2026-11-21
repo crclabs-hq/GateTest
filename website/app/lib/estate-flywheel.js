@@ -15,7 +15,7 @@
  * teach the flywheel but never move the published /noise figures.
  */
 const { ruleIdentity } = require('../../../src/core/rule-identity');
-const { sanitizeRecord } = require('./scan-telemetry-sanitize');
+const { classRuleId, isClassRuleId } = require('../../../src/core/rule-class-id');
 const { findEstateRepo } = require('./estate-repos');
 
 const ESTATE_SOURCE = 'estate';
@@ -27,9 +27,9 @@ function rulesOf(base, findings) {
     if (!f || typeof f.id !== 'string') continue;
     const mod = typeof f.module === 'string' ? f.module : '';
     const name = mod && f.id.startsWith(`${mod}:`) ? f.id.slice(mod.length + 1) : f.id;
-    const id = ruleIdentity({ name, file: f.file || '' });
-    // One definition of "an identifier": the sanitizer's own verdict on this single rule.
-    if (!id || !sanitizeRecord({ ...base, rules: [{ id, fired: 1, silenced: 0 }] }).ok) continue;
+    // The class id, never the full identity (rule-class-id.js): the same one definition the sanitizer enforces.
+    const id = classRuleId(ruleIdentity({ name, file: f.file || '' }));
+    if (!id || !isClassRuleId(id)) continue;
     const entry = byRule.get(id) || { id, fired: 0, silenced: 0 };
     entry.fired += 1;
     byRule.set(id, entry);

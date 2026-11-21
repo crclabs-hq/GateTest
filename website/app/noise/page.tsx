@@ -27,8 +27,8 @@ const label = "text-xs font-mono uppercase tracking-widest mb-4";
 export default async function NoisePage() {
   const read = await readRuleNoiseRows({ days: 90 });
   const agg = read.ok ? aggregateRuleNoise(read.rows) : null;
-  const ranked = agg ? agg.rules.filter((r) => !r.thin) : [];
-  const thin = agg ? agg.rules.filter((r) => r.thin) : [];
+  const ranked = agg ? agg.rules.filter((r) => !r.thin && !r.belowFloor) : [];
+  const thin = agg ? agg.rules.filter((r) => r.thin || r.belowFloor) : [];
 
   return (
     <main>
@@ -46,7 +46,8 @@ export default async function NoisePage() {
           <>
             Every scan that opts into telemetry sends the rule ids that fired and the ones the team had
             silenced in <code className="font-mono text-foreground text-sm">.gatetestignore</code> —
-            integers per rule id, never code, paths or repository names. A silenced rule is a rule someone
+            integers per rule class (the rule&rsquo;s name, such as <code className="font-mono text-foreground text-sm">dependencies:wildcard:bundler</code>,
+            without any dependency, file or host name from the scanned repository), never code, paths or repository names. A silenced rule is a rule someone
             judged not worth acting on in their codebase. That is the closest thing to a false-positive rate
             a scanner can publish without reading customers&rsquo; code, so it is published, rule by rule,
             worst first.
@@ -110,7 +111,7 @@ export default async function NoisePage() {
                     {ranked.length === 0 && (
                       <tr>
                         <td colSpan={6} className="text-[var(--v2-muted)]">
-                          No rule has reached {agg.minScans} scans yet; {thin.length} rule(s) are below the line.
+                          No rule has reached {agg.minScans} scans and {agg.minFindings} findings yet; {thin.length} rule(s) are below the line.
                         </td>
                       </tr>
                     )}
@@ -121,8 +122,8 @@ export default async function NoisePage() {
             {thin.length > 0 && (
               <section className="mt-8 text-sm text-muted max-w-[66ch] leading-relaxed">
                 <p>
-                  {thin.length} rule(s) seen in fewer than {agg.minScans} scans are not ranked — three
-                  repositories are not a population.
+                  {thin.length} rule(s) seen in fewer than {agg.minScans} scans, or with fewer than {agg.minFindings} findings,
+                  are not ranked — a rate needs at least {agg.minFindings} findings and {agg.minScans} scans.
                 </p>
               </section>
             )}

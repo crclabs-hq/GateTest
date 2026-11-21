@@ -13,6 +13,8 @@
 // The verdicts an engine may report — the engine's one enum, imported (a
 // private copy here dropped PARTIAL / NOT_CHECKED to BLOCKED, 2026-10-15).
 const { GATE_STATUSES } = require('../../../src/core/report-schema');
+// The one definition of a rule CLASS id (engine: src/core/rule-class-id.js).
+const { isClassRuleId } = require('../../../src/core/rule-class-id');
 
 const MAX_MODULE_LEN = 100;
 const MAX_SOURCE_LEN = 20;
@@ -76,7 +78,7 @@ function hasForbiddenKey(obj) {
 
 /**
  * Validate + sanitize one incoming record.
- * @returns {{ok: true, record: object} | {ok: false, reason: string}}
+ * @returns {{ok: true, record: object, rulesRefused: number} | {ok: false, reason: string}}
  */
 function sanitizeRecord(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -106,11 +108,17 @@ function sanitizeRecord(raw) {
   const rulesRaw = Array.isArray(raw.rules) ? raw.rules : [];
   if (rulesRaw.length > MAX_RULES_PER_RECORD) return { ok: false, reason: 'too-many-rules' };
   const rules = [];
+  let rulesRefused = 0;
   for (const r of rulesRaw) {
     if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
     if (hasForbiddenKey(r)) return { ok: false, reason: 'forbidden-key-in-rule' };
     const id = typeof r.id === 'string' && r.id.length <= MAX_RULE_LEN && RULE_ID_RE.test(r.id) ? r.id : null;
     if (!id) return { ok: false, reason: 'rule-id-not-an-identifier' };
+    // Defence in depth: only a CLASS id is stored. A full id such as
+    // `dependencies:wildcard:bundler:solid_queue` embeds the scanned repo's
+    // dependency name; it is refused (not stored, not collapsed), the rest of
+    // the record is kept, and the count is reported.
+    if (!isClassRuleId(id)) { rulesRefused++; continue; }
     rules.push({ id, fired: nonNegInt(r.fired), silenced: nonNegInt(r.silenced) });
   }
   // Optional usage counts: carried only when the client sent a real number, so
@@ -137,6 +145,7 @@ function sanitizeRecord(raw) {
       modules,
       rules,
     },
+    rulesRefused,
   };
 }
 

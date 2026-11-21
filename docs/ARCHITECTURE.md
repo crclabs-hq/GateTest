@@ -290,6 +290,15 @@ extensions — a $399 Forensic scan of a 2,000-file repo analysed ~2.5% of it.
 
 ---
 
+## SCAN TELEMETRY: WHAT IS SENT (2026-11-21)
+
+One record per scan (`src/core/scan-telemetry.js`, ingest `POST /api/telemetry/scan`): module names, integer counts, gate status, duration, the source and surface, a random per-scan id, and per-rule `{ id, fired, silenced }`. Never code, paths, finding text, repository names, or anything read from the scanned tree.
+
+- **Rule ids are CLASS ids.** A finding's identity can embed the scanned repository (`dependencies:wildcard:bundler:solid_queue` names a dependency). The upload carries the class (`dependencies:wildcard:bundler`). The one definition is `src/core/rule-class-id.js` over `src/core/rule-class-table.json`, generated from every id constructor in `src/` by `scripts/generate-rule-class-table.js`: a literal segment is rule vocabulary and is kept; a `${...}` segment is customer-derived and is dropped unless its head is listed in `ENUM_HEADS` as a value from one of our own rule tables. Fail closed: an unknown segment, and everything after it, is dropped. The local report, the JSON report and `.gatetestignore` keep the full id.
+- **The server refuses anything else.** `website/app/lib/scan-telemetry-sanitize.js` stores only ids for which `isClassRuleId` holds (the same function); the rest of the record is kept and `rulesRefused` counts the ids dropped. Migration `0007_telemetry_rule_class_ids.sql` collapsed the rows stored before this (idempotent; logs the count of rows rewritten).
+- **/noise publishes a rate only over a real sample:** a rule needs `MIN_SCANS` scans and `MIN_FINDINGS_FLOOR` findings (`website/app/lib/rule-noise.js`, one home); below either it is listed as not ranked, and the page states both numbers.
+- `tests/rule-class-id.test.js` regenerates the table, instantiates every constructor with a customer-looking value in each dynamic segment and fails if one survives. A new constructor is safe by default; a new enum value needs a conscious `ENUM_HEADS` entry.
+
 ## USAGE LEDGER (2026-09-16 — the customer's usage meter; the Fifty, move 51)
 
 Until 2026-09-16 a customer could see nothing about their own usage: no ledger,

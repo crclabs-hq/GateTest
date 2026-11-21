@@ -22,7 +22,7 @@ test('silenced rate is silenced over everything the rule produced; scan rate is 
   const agg = aggregateRuleNoise(rows, { minScans: 1 });
   assert.equal(agg.scans, 3);
   const ax = agg.rules.find((r) => r.id === 'a:x');
-  assert.deepEqual({ ...ax }, { id: 'a:x', module: 'a', scans: 3, scansSilenced: 2, fired: 7, silenced: 3, silencedRate: 0.3, silencedScanRate: 2 / 3, thin: false });
+  assert.deepEqual({ ...ax }, { id: 'a:x', module: 'a', scans: 3, scansSilenced: 2, fired: 7, silenced: 3, silencedRate: 0.3, silencedScanRate: 2 / 3, thin: false, belowFloor: true });
   assert.equal(agg.rules.find((r) => r.id === 'b:y').silencedRate, 0);
 });
 
