@@ -1,48 +1,21 @@
 "use client";
 
-import { cutFallbackSentence } from "./scan-state";
+import { cutFallbackSentence, fixScopeSentence, formatDuration, skippedModuleNames } from "./scan-state";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- the page hands these panels its own state values unchanged */
 
-/** The progress bar: shown once the client knows there is a scan. */
-export function ProgressBar({ loading, scanResult, animIndex, animModules, displayProgress, scanning, isComplete, isFailed, elapsed, formatTime }: any) {
+/** The stat tiles: a finished scan's real numbers. */
+export function StatsGrid({ scanResult, totalIssues, formatTime }: any) {
   return (
-    <>
-    {/* Progress — never rendered before the client knows there is a scan */}
-    {!loading && (
-    <div className="mb-8">
-      <div className="flex justify-between items-center text-sm mb-2">
-        <span className="text-muted">{scanResult ? `${scanResult.completedModules} modules` : `Module ${animIndex + 1} of ${animModules.length}`}</span>
-        <span className="font-bold text-accent">{displayProgress}%</span>
-        <span className="text-muted font-mono">{formatTime(elapsed)}</span>
-      </div>
-      <div className="w-full h-2 bg-[var(--border)] rounded-full overflow-hidden">
-        <div className={`h-full rounded-full transition-all duration-700 ${scanning ? "progress-glow" : ""}`}
-          style={{
-            width: `${displayProgress}%`,
-            background: isComplete
-              ? (scanResult?.totalIssues || 0) === 0 ? "#059669" : "#059669"
-              : isFailed ? "#059669" : "#059669",
-          }} />
-      </div>
-    </div>
-    )}
-    </>
-  );
-}
-
-/** The four stat tiles. */
-export function StatsGrid({ scanResult, animIndex, elapsed, formatTime }: any) {
-  return (
-    <div className="grid grid-cols-4 gap-3 mb-8">
+    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-8">
       {[
-        { value: scanResult?.completedModules || animIndex, label: "Modules", color: "text-accent" },
-        { value: scanResult?.totalIssues || 0, label: "Issues", color: (scanResult?.totalIssues || 0) > 0 ? "text-accent" : "text-foreground" },
-        { value: scanResult?.totalFixed || 0, label: "Fixed", color: "text-success" },
-        { value: formatTime(elapsed), label: "Time", color: "text-foreground" },
+        { value: scanResult.completedModules, label: "Modules run" },
+        { value: totalIssues, label: "Issues" },
+        { value: skippedModuleNames(scanResult.modules).length, label: "Not checked" },
+        { value: formatTime(scanResult.duration), label: "Scan time" },
       ].map((stat) => (
         <div key={stat.label} className="text-center p-4 rounded-xl card">
-          <div className={`text-2xl font-bold ${stat.color}`}>{stat.value}</div>
+          <div className="text-2xl font-bold text-foreground">{stat.value}</div>
           <div className="text-xs text-muted mt-1">{stat.label}</div>
         </div>
       ))}
@@ -51,50 +24,41 @@ export function StatsGrid({ scanResult, animIndex, elapsed, formatTime }: any) {
 }
 
 /** The result summary card and the one-click fix hero for a completed scan. */
-export function ResultSummary({ scanResult, cut, params, fixResult, fixing, runFix }: any) {
+export function ResultSummary({ scanResult, cut, skipped, totalIssues, fixTier, fixableCount, fixResult, fixing, runFix }: any) {
   return (
     <>
     {/* Result summary */}
     <div className={`p-5 rounded-xl border ${
-      (scanResult?.totalIssues || 0) === 0 && !cut
-        ? "bg-green-50 border-green-200"
-        : "bg-amber-50 border-amber-200"
+      (scanResult?.totalIssues || 0) === 0 && !cut && skipped.length === 0
+        ? "bg-success/10 border-success/30"
+        : "bg-[var(--surface-solid)] border-border border-l-4 border-l-accent"
     }`}>
       <p className="font-bold text-foreground">
         {(scanResult?.totalIssues || 0) === 0
           ? (cut
             ? (cut.sentence || cutFallbackSentence(scanResult?.partial?.crashed))
-            : "Your code passed all checks.")
+            : skipped.length > 0
+              ? `No issues in the ${scanResult?.completedModules} module${scanResult?.completedModules === 1 ? "" : "s"} that ran; ${skipped.length} did not run.`
+              : "Your code passed all checks.")
           : `${scanResult?.totalIssues} issue${(scanResult?.totalIssues || 0) > 1 ? "s" : ""} need attention.`}
       </p>
       <p className="text-sm text-muted mt-1">
-        {scanResult?.completedModules} modules scanned in {scanResult?.duration}ms
+        {scanResult?.completedModules} modules scanned in {formatDuration(scanResult?.duration)}
       </p>
     </div>
 
     {/* ── ONE-CLICK FIX HERO — surfaces immediately when issues found on fix tier ── */}
-    {(scanResult?.totalIssues || 0) > 0
-      && (params.tier === "scan_fix" || params.tier === "nuclear")
-      && !fixResult && !fixing && (
-      <div
-        className="rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center gap-4"
-        style={{
-          background: "linear-gradient(135deg, rgba(5,150,105,0.12), rgba(8,145,178,0.12))",
-          border: "1px solid rgba(5,150,105,0.35)",
-        }}
-      >
+    {totalIssues > 0 && fixTier && fixableCount > 0 && !fixResult && !fixing && (
+      <div className="rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center gap-4 border border-accent/40 bg-accent/10">
         <div className="flex-1 space-y-1">
-          <p className="font-bold text-foreground text-base">
-            Fix all {scanResult?.totalIssues} issue{(scanResult?.totalIssues || 0) !== 1 ? "s" : ""} automatically
-          </p>
+          <p className="font-bold text-foreground text-base">{fixScopeSentence(totalIssues, fixableCount)}</p>
           <p className="text-sm text-muted">
             The fix engine reads each finding, writes the patch, re-validates it, adds a regression test, and opens a pull request. Included in your tier.
           </p>
         </div>
         <button
           onClick={runFix}
-          className="shrink-0 px-7 py-3.5 rounded-xl text-sm font-bold text-white shadow-lg transition-all hover:scale-[1.03] active:scale-[0.98]"
-          style={{ background: "linear-gradient(135deg, #059669, #0891b2)" }}
+          className="shrink-0 px-7 py-3.5 rounded-xl text-sm font-bold text-white bg-brand shadow-lg transition-all hover:scale-[1.03] active:scale-[0.98]"
         >
           Open Fix PR →
         </button>

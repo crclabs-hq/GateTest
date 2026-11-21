@@ -10,6 +10,7 @@ import {
   tierScopeLine,
   type ScanOutcomeKind,
 } from "@/app/lib/scan-outcome";
+import { requestErrorMessage, timeoutSignal, TIMEOUT_MS } from "@/app/scan/status/fetch-timeout";
 
 interface LogEntry {
   time: number;
@@ -59,6 +60,8 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ repoUrl, tier, ...(sessionId ? { sessionId } : {}) }),
+      // The route allows 300 s; past that the page says so instead of waiting for ever.
+      signal: timeoutSignal(TIMEOUT_MS.longRun),
     })
       .then(async (res) => {
         const body = await readJsonBody(res);
@@ -82,7 +85,7 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
         onComplete(scanResultForCaller(body, result));
       })
       .catch((err) => {
-        const msg = err instanceof Error ? err.message : "the scan request failed";
+        const msg = requestErrorMessage(err, "The scan request");
         addLog({ type: "error", message: `\nGATE: FAILED — ${msg}` });
         setOutcome("failed");
         setRunning(false);

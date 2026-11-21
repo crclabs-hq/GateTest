@@ -119,9 +119,6 @@ const SHRINKING_ALLOWLIST = {
   //     idiom appears on a few scan-progress widgets). Each will drop to 0
   //     (or leave this list) the session that page family is restyled. ---
   'components/howitworks/ArchitectureDiagram.tsx': 16, // hand-rolled SVG diagram on /how-it-works
-  'scan/status/page.tsx': 1,
-  'scan/status/ScanResultPanels.tsx': 9,
-  'scan/status/ScanStatusPanels.tsx': 1,
   'playground/page.tsx': 1, // 7 until onboarding PR 12: severity is drawn by StateGlyph now, not by rgba accents
   'preview/_components/LiveRun.tsx': 2,
   'for/typescript/page.tsx': 1,

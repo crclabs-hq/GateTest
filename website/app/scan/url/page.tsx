@@ -6,7 +6,11 @@ import Link from "next/link";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import type { WebFinding, WebScanResult } from "../../lib/website-scanner";
-import { TOTAL_MODULES } from "@/app/lib/module-count";
+import { FULL_SCAN_MODULES, TOTAL_MODULES } from "@/app/lib/module-count";
+import { tierPrice } from "@/app/lib/format-price";
+import { SalesGate } from "@/app/components/SalesGate";
+import NewScanLink from "@/app/components/NewScanLink";
+import { requestErrorMessage, timeoutSignal, TIMEOUT_MS } from "../status/fetch-timeout";
 
 const SEVERITY_CONFIG = {
   critical: {
@@ -132,12 +136,18 @@ function urlProblem(value: string): string | null {
   }
 }
 
+/** A response time in milliseconds a person can read ("850ms", "1.2s"). */
+function formatMs(ms: number): string {
+  return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
 function UrlScanInner() {
   const searchParams = useSearchParams();
   const [url, setUrl] = useState(() => searchParams.get("q") || "");
   const [scanning, setScanning] = useState(false);
   const [result, setResult] = useState<WebScanResult | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [lastTarget, setLastTarget] = useState("");
   const [urlError, setUrlError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const didAutoScan = useRef(false);
@@ -146,20 +156,24 @@ function UrlScanInner() {
     setScanning(true);
     setResult(null);
     setApiError(null);
+    setLastTarget(targetUrl);
     try {
       const res = await fetch("/api/scan/url", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: targetUrl }),
+        signal: timeoutSignal(TIMEOUT_MS.urlScan),
       });
-      const data = (await res.json()) as WebScanResult & { error?: string };
-      if (!res.ok || data.error) {
-        setApiError(data.error || "Scan failed. Please try again.");
+      const data = (await res.json().catch(() => null)) as (WebScanResult & { error?: string }) | null;
+      if (!data) {
+        setApiError(`The scan service answered HTTP ${res.status} with a reply this page could not read. Try again.`);
+      } else if (!res.ok || data.error) {
+        setApiError(data.error || `The scan failed (HTTP ${res.status}). Try again.`);
       } else {
         setResult(data);
       }
-    } catch {
-      setApiError("Network error. Please check your connection and try again.");
+    } catch (err) {
+      setApiError(requestErrorMessage(err, "The scan"));
     } finally {
       setScanning(false);
     }
@@ -229,6 +243,12 @@ function UrlScanInner() {
                 className="mt-3 text-sm text-danger text-center"
               >
                 {urlError ?? apiError}
+                {apiError && !urlError && lastTarget && (
+                  <>
+                    {" "}
+                    <button type="button" onClick={() => runScan(lastTarget)} className="underline">Try again</button>
+                  </>
+                )}
               </p>
             )}
           </form>
@@ -246,7 +266,7 @@ function UrlScanInner() {
               </svg>
               <span className="text-sm">Fetching your site and running checks…</span>
             </div>
-            <p className="text-xs text-muted">Usually takes 3–8 seconds</p>
+            <p className="text-xs text-muted">This check stops waiting after {TIMEOUT_MS.urlScan / 1000} seconds and says so.</p>
           </div>
         )}
 
@@ -281,7 +301,7 @@ function UrlScanInner() {
                   )}
                 </div>
                 <div className="mt-2 text-xs text-muted flex flex-wrap justify-center sm:justify-start items-center gap-3">
-                  <span>{result.responseMs}ms response · HTTP {result.statusCode}{result.finalUrl !== result.url ? " · followed redirect" : ""}</span>
+                  <span>{formatMs(result.responseMs)} response · HTTP {result.statusCode}{result.finalUrl !== result.url ? " · followed redirect" : ""}</span>
                   {result.platform && (
                     <span className="px-2 py-0.5 rounded-full section-alt border border-border text-muted text-2xs font-medium">
                       {result.platform.name}
@@ -296,7 +316,7 @@ function UrlScanInner() {
                 not the 125-module engine, and the hosted scan is right
                 there for anyone who wants the real thing. */}
             <p className="text-xs text-muted text-center sm:text-left">
-              10 quick checks on the fetched page, not the full engine.{" "}
+              Quick checks on the fetched page, not the full engine.{" "}
               <Link href="/web" className="underline hover:no-underline">
                 Run the hosted web scan
               </Link>{" "}
@@ -318,8 +338,8 @@ function UrlScanInner() {
             )}
             {result.summary.critical === 0 && result.summary.warnings === 0 && (
               <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-4 py-3 text-sm text-emerald-800 leading-relaxed">
-                <strong>Excellent!</strong> Your site is well-configured. No critical or
-                warning-level issues found.
+                <strong>No critical or warning-level issues</strong> in these quick checks of the fetched
+                page. That is not a full audit: it does not cover pages we did not fetch or anything behind a login.
               </div>
             )}
 
@@ -433,17 +453,17 @@ function UrlScanInner() {
                 This was a surface-level website check.
               </p>
               <p className="text-muted text-sm mb-4">
-                If you have a GitHub repo, GateTest can scan {TOTAL_MODULES} modules — security
-                vulnerabilities, supply-chain risks, dependency issues, and more.
-                On Scan + Fix ($199) and Forensic Scan ($399) we also open a fix PR automatically.
+                If you have a git repository, GateTest&apos;s engine ({TOTAL_MODULES} modules) checks security
+                vulnerabilities, supply-chain risks, dependency issues, and more. The free preview runs on any public GitHub repo.
+                <SalesGate closed={null}>
+                  {" "}The paid Full Scan runs the {FULL_SCAN_MODULES}-module repository suite; on Scan + Fix ({tierPrice("scan_fix")}) and
+                  Forensic Scan ({tierPrice("nuclear")}) we also open a fix PR for the findings it can fix.
+                </SalesGate>
               </p>
               <div className="flex flex-col sm:flex-row gap-3 justify-center">
-                <Link
-                  href="/#pricing"
-                  className="btn-cta px-6 py-2.5 text-sm font-semibold rounded-xl text-center"
-                >
+                <NewScanLink className="btn-cta px-6 py-2.5 text-sm font-semibold rounded-xl text-center">
                   Scan My GitHub Repo →
-                </Link>
+                </NewScanLink>
                 <button
                   onClick={() => { setResult(null); setUrl(""); setTimeout(() => inputRef.current?.focus(), 50); }}
                   className="btn-secondary px-6 py-2.5 text-sm font-semibold rounded-xl"
@@ -455,20 +475,11 @@ function UrlScanInner() {
           </div>
         )}
 
-        {/* Empty state hints */}
+        {/* Empty state: what the check covers, as plain text (nothing here is clickable) */}
         {!scanning && !result && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-            {[
-              { label: "Security headers" },
-              { label: "Page speed" },
-              { label: "Mobile-friendly" },
-              { label: "SEO essentials" },
-            ].map((item) => (
-              <div key={item.label} className="card px-3 py-4">
-                <div className="text-xs text-muted">{item.label}</div>
-              </div>
-            ))}
-          </div>
+          <p className="text-center text-xs text-muted">
+            Checks: security headers, page speed, mobile-friendliness, SEO essentials.
+          </p>
         )}
       </Section>
     </main>

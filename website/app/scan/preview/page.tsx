@@ -7,6 +7,7 @@ import { PreviewResults } from "./PreviewResults";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
+import { requestErrorMessage, timeoutSignal, TIMEOUT_MS } from "../status/fetch-timeout";
 
 interface PreviewResult {
   ok: boolean;
@@ -31,9 +32,7 @@ const EXAMPLE_REPOS = [
 
 // The modules the hosted quick suite runs come from the engine via
 // GET /api/scan/preview (generated over typed — the list must not rot when a
-// module moves suite). These three are only the placeholder shown until that
-// fetch resolves; every one of them is in the engine's quick suite.
-const PLACEHOLDER_QUICK_MODULES = ["syntax", "secrets", "codeQuality"];
+// module moves suite). Until that read answers, no list and no count is shown.
 
 const GITHUB_ICON = "M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z";
 
@@ -42,8 +41,13 @@ async function fetchPreview(repoUrl: string): Promise<PreviewResult> {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ repoUrl }),
+    // The route stops reading at 12 s; past this the page says nothing came back.
+    signal: timeoutSignal(TIMEOUT_MS.preview),
   });
-  return res.json() as Promise<PreviewResult>;
+  const body = (await res.json().catch(() => null)) as PreviewResult | null;
+  // An unreadable body (a gateway's HTML page) is a failed preview with its HTTP status,
+  // never a raw parser message and never an empty success.
+  return body ?? { ok: false, error: `The preview service answered HTTP ${res.status} with a reply this page could not read.`, hint: "Try again in a moment." };
 }
 
 function PreviewPageContent() {
@@ -52,24 +56,22 @@ function PreviewPageContent() {
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<PreviewResult | null>(null);
   const [error, setError] = useState("");
-  const [activeModule, setActiveModule] = useState(-1);
-  const [doneModules, setDoneModules] = useState<string[]>([]);
-  const [quickModules, setQuickModules] = useState<string[]>(PLACEHOLDER_QUICK_MODULES);
+  const [quickModules, setQuickModules] = useState<string[] | null>(null);
   const autoStarted = useRef(false);
 
   // Ask the endpoint which modules it runs, so the progress panel and the
   // copy describe the engine that will actually judge the repo.
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/scan/preview")
+    fetch("/api/scan/preview", { signal: timeoutSignal(TIMEOUT_MS.preview) })
       .then((r) => r.json())
       .then((d: { modulesRun?: string[] }) => {
         if (!cancelled && Array.isArray(d.modulesRun) && d.modulesRun.length > 0) setQuickModules(d.modulesRun);
       })
       .catch(() => {
-        // The list is cosmetic (the scan itself does not depend on it): a
-        // failed fetch keeps the placeholder modules on screen, explicitly.
-        if (!cancelled) setQuickModules(PLACEHOLDER_QUICK_MODULES);
+        // The list is cosmetic (the scan itself does not depend on it): when it cannot
+        // be read the panel says so and shows no list, never a made-up one.
+        if (!cancelled) setQuickModules(null);
       });
     return () => { cancelled = true; };
   }, []);
@@ -80,33 +82,17 @@ function PreviewPageContent() {
     setLoading(true);
     setResult(null);
     setError("");
-    setActiveModule(0);
-    setDoneModules([]);
-
-    // Walk the list across roughly the scan's 12 s budget, whatever its length.
-    let idx = 0;
-    const stepMs = Math.max(250, Math.floor(10_000 / Math.max(1, quickModules.length)));
-    const tick = setInterval(() => {
-      if (idx < quickModules.length - 1) {
-        setDoneModules((d) => [...d, quickModules[idx]]);
-        idx++;
-        setActiveModule(idx);
-      }
-    }, stepMs);
 
     try {
       const data = await fetchPreview(trimmed);
       if (!data.ok) {
-        setError(data.hint || data.error || "Preview scan failed");
+        setError([data.error, data.hint].filter(Boolean).join(" — ") || "Preview scan failed");
       } else {
         setResult(data);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Network error — please try again");
+      setError(requestErrorMessage(err, "The preview"));
     } finally {
-      clearInterval(tick);
-      setDoneModules([...quickModules]);
-      setActiveModule(-1);
       setLoading(false);
     }
   }
@@ -161,8 +147,8 @@ function PreviewPageContent() {
                 </button>
               </div>
               <p className="mt-2 text-xs text-muted">
-                Public repos only. Private repos require the{" "}
-                <Link href="/github/setup" className="text-accent hover:underline">GitHub App</Link>.
+                Public GitHub repos only. A private repo, or one on Merjax, is scanned through the{" "}
+                <Link href="/github/setup" className="text-accent hover:underline">GateTest integration installed on it</Link>, or the CLI.
               </p>
             </form>
 
@@ -207,32 +193,15 @@ function PreviewPageContent() {
                 gatetest preview · free suite · {repoUrl.replace("https://github.com/", "")}
               </span>
             </div>
-            <div className="p-5 font-mono text-sm space-y-2">
-              {quickModules.map((mod, i) => {
-                const done = doneModules.includes(mod);
-                const active = i === activeModule;
-                return (
-                  <div key={mod} className={`flex items-center gap-3 transition-opacity ${i > activeModule && !done ? "opacity-30" : "opacity-100"}`}>
-                    <span className={`shrink-0 ${done ? "text-emerald-400" : active ? "text-accent-light" : "text-panel-muted"}`}>
-                      {done ? "✓" : active ? "▶" : "·"}
-                    </span>
-                    <span className={`${done ? "text-emerald-400" : active ? "text-accent-light" : "text-panel-muted"}`}>
-                      {mod}
-                    </span>
-                    {active && (
-                      <span className="text-panel-muted text-xs">
-                        scanning
-                        <span className="inline-flex gap-0.5 ml-1">
-                          <span className="animate-bounce" style={{ animationDelay: "0ms" }}>.</span>
-                          <span className="animate-bounce" style={{ animationDelay: "150ms" }}>.</span>
-                          <span className="animate-bounce" style={{ animationDelay: "300ms" }}>.</span>
-                        </span>
-                      </span>
-                    )}
-                    {done && <span className="text-panel-muted text-xs">done</span>}
-                  </div>
-                );
-              })}
+            <div role="status" aria-busy="true" className="p-5 font-mono text-sm space-y-3">
+              <div className="h-1 w-full rounded-full bg-panel-border overflow-hidden" aria-hidden>
+                <div className="h-full w-full bg-accent-light/50 animate-pulse" />
+              </div>
+              <p className="text-panel-foreground">
+                {quickModules ? `Running ${quickModules.length} module${quickModules.length === 1 ? "" : "s"} on this repository.` : "Running the free suite on this repository."}
+              </p>
+              {quickModules ? <p className="text-xs text-panel-muted">{quickModules.join(", ")}</p> : <p className="text-xs text-panel-muted">The module list could not be read.</p>}
+              <p className="text-xs text-panel-muted">The engine reports every module together when it finishes, so there is no per-module progress to show.</p>
             </div>
           </div>
         )}
@@ -242,6 +211,7 @@ function PreviewPageContent() {
           <div className="rounded-xl bg-warning/5 border border-warning/30 p-5 mb-8">
             <p className="text-sm font-semibold text-warning mb-1">Scan failed</p>
             <p className="text-sm text-foreground-secondary">{error}</p>
+            <button type="button" onClick={() => runScan(repoUrl)} className="mt-3 btn-secondary px-4 py-2 text-sm">Try again</button>
           </div>
         )}
 

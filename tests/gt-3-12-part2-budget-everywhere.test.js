@@ -555,7 +555,7 @@ describe('GT-3.12 part 2 — the paid scan DB branch of /api/scan/status (real h
 
   it('CONTROL: a pending row is not cut, and a failed row is not read as one', async () => {
     const pending = await get({ ...rowFor(PAID_CUT), status: 'pending', results: null, score: null });
-    assert.equal(pending.status, 'scanning');
+    assert.equal(pending.status, 'queued'); // a pending row is queued (not "scanning": nothing says a worker has it)
     assert.equal(pending.partial, undefined);
     const failed = await get({ ...rowFor(PAID_CUT), status: 'failed' });
     assert.equal(failed.status, 'failed');

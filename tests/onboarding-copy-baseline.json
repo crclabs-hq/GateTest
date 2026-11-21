@@ -44,24 +44,13 @@
     "duration": 1
   },
   "website/app/scan/preview/page.tsx": {
-    "colour": 7
-  },
-  "website/app/scan/status/FixAuthPanel.tsx": {
     "colour": 5
   },
-  "website/app/scan/status/ScanResultPanels.tsx": {
-    "colour": 4
-  },
-  "website/app/scan/status/ScanStatusPanels.tsx": {
-    "colour": 43
-  },
   "website/app/scan/status/page.tsx": {
-    "colour": 6,
     "duration": 1
   },
   "website/app/scan/url/page.tsx": {
-    "colour": 43,
-    "duration": 1
+    "colour": 43
   },
   "website/app/web/page.tsx": {
     "colour": 3

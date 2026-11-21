@@ -1,0 +1,397 @@
+'use strict';
+
+/**
+ * The scan result pages say only what the server reported (2026-11-21 walkthrough, D02 D04 D17 D32 and the
+ * doctrine-6 states). Each rule has its control: the shape that must be refused beside the one that must stand.
+ *
+ *  - GET /api/scan/status: a missing id is 400, an unknown id is 404, an unfinished scan is queued or running with
+ *    the age it has waited and NO module rows; a finished scan returns its stored rows (the reload keeps its findings).
+ *  - The page: a link that names a session is looked up first (no POST), polled while queued, started only when no
+ *    scan has begun; it has no timer-driven progress and no module list before the engine reports one.
+ *  - Class strings never join two utilities without a space (`bg-[var(--x)]text-sm` dropped the background).
+ */
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const { loadTsRoute, ROOT, WEB } = require('./helpers/load-ts-route');
+
+const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+const state = loadTsRoute('app/scan/status/scan-state.ts');
+const timeout = loadTsRoute('app/scan/status/fetch-timeout.ts');
+
+// ---------------------------------------------------------------------------------------------
+describe('scan-state: what the page may say', () => {
+  it('phaseOf accepts only the states the API reports', () => {
+    for (const p of ['complete', 'failed', 'expired', 'queued', 'running', 'not_started', 'awaiting_payment']) assert.equal(state.phaseOf(p), p);
+    // CONTROL: the old invented states are not states.
+    for (const p of ['pending', 'scanning', '', undefined, 42]) assert.equal(state.phaseOf(p), null);
+  });
+
+  it('queued becomes delayed at the threshold, running and young queued never do', () => {
+    assert.equal(state.isDelayed('queued', state.DELAYED_AFTER_SECONDS), true);
+    assert.equal(state.isDelayed('queued', state.DELAYED_AFTER_SECONDS - 1), false);
+    assert.equal(state.isDelayed('running', 9999), false);
+    assert.equal(state.isDelayed('queued', null), false, 'an unknown age is never called delayed');
+  });
+
+  it('durations are read as seconds and minutes, never raw milliseconds', () => {
+    assert.equal(state.formatDuration(850), '850ms');
+    assert.equal(state.formatDuration(12_340), '12.3s');
+    assert.equal(state.formatDuration(125_000), '2m 05s');
+    assert.equal(state.formatDuration(undefined), 'unknown');
+    assert.equal(state.formatDuration(-1), 'unknown');
+  });
+
+  it('the fix line states the fixable count and what is left, never "fix all N" when some are not fixable', () => {
+    assert.equal(state.fixScopeSentence(5, 5), 'Fix 5 issues automatically');
+    assert.equal(state.fixScopeSentence(1, 1), 'Fix 1 issue automatically');
+    assert.equal(state.fixScopeSentence(5, 2), 'Fix 2 of 5 issues automatically (3 need manual review)');
+    assert.match(state.fixScopeSentence(4, 0), /None of these findings can be fixed automatically/);
+  });
+
+  it('the lookup HTTP answer says no scan (400/404) or a broken lookup (anything else)', () => {
+    assert.equal(state.lookupFailureKind(400), 'no_scan');
+    assert.equal(state.lookupFailureKind(404), 'no_scan');
+    assert.equal(state.lookupFailureKind(503), 'lookup_failed');
+    assert.equal(state.lookupFailureKind(500), 'lookup_failed');
+  });
+
+  it('"payment is safe" needs a paid session: a checkout session id is paid, a bare or empty id is not', () => {
+    assert.equal(state.hasPaidSession('cs_test_abc'), true);
+    assert.equal(state.hasPaidSession(''), false);
+    assert.equal(state.hasPaidSession('8f3a-queue-id'), false);
+  });
+
+  it('fix-flow copy follows the host: github.com is GitHub, merjax.com is not', () => {
+    assert.equal(state.isGithubRepo('https://github.com/acme/app'), true);
+    assert.equal(state.isGithubRepo('https://merjax.com/acme/app'), false);
+    assert.equal(state.isGithubRepo('not a url'), false);
+  });
+
+  it('a modules that did not run are listed by name (never counted as passes)', () => {
+    assert.deepEqual(state.skippedModuleNames([{ name: 'a', status: 'passed' }, { name: 'b', status: 'skipped' }, { name: 'c', status: 'failed' }]), ['b']);
+    assert.deepEqual(state.skippedModuleNames([{ name: 'a', status: 'passed' }]), []);
+  });
+
+  it('D02: a stored finished scan keeps every module row and finding count after a reload', () => {
+    const stored = {
+      status: 'complete', totalModules: 2, completedModules: 2, totalIssues: 3, duration: 4200, repoUrl: 'https://github.com/acme/app', tier: 'full',
+      modules: [{ name: 'secrets', status: 'failed', issues: 3, details: ['src/a.js:1 key', 'src/b.js:2 key', 'src/c.js:3 key'] }, { name: 'lint', status: 'passed', issues: 0 }],
+    };
+    const r = state.toScanResult(stored, 'complete');
+    assert.equal(r.modules.length, 2);
+    assert.equal(r.totalIssues, 3);
+    assert.deepEqual(r.modules[0].details, stored.modules[0].details);
+    assert.equal(r.repoUrl, 'https://github.com/acme/app');
+    // CONTROL: the replay /api/scan/run returns for a finished purchase has no rows; read as a result it would be the bug.
+    const replay = state.toScanResult({ status: 'complete', modules: [], totalIssues: 3, cached: true }, 'complete');
+    assert.equal(replay.modules.length, 0, 'this is the shape the page must never settle on after a reload');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+describe('fetch-timeout: a hung request ends with a visible, real message', () => {
+  it('a server that never answers is aborted with a TimeoutError', async () => {
+    const server = http.createServer(() => { /* never answers */ });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address();
+    try {
+      await assert.rejects(fetch(`http://127.0.0.1:${port}/`, { signal: timeout.timeoutSignal(80) }), (err) => timeout.isTimeout(err));
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it('CONTROL: a server that answers in time is not aborted', async () => {
+    const server = http.createServer((_q, res) => res.end('ok'));
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address();
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/`, { signal: timeout.timeoutSignal(5000) });
+      assert.equal(await res.text(), 'ok');
+    } finally {
+      server.close();
+    }
+  });
+
+  it('the message names what failed and why, with no raw parser text', () => {
+    const t = new Error('x'); t.name = 'TimeoutError';
+    assert.match(timeout.requestErrorMessage(t, 'The status lookup'), /status lookup did not finish: the server did not answer in time/i);
+    assert.match(timeout.requestErrorMessage(new Error('socket hang up'), 'The scan'), /socket hang up/);
+    assert.equal(timeout.isTimeout(new Error('boom')), false);
+  });
+
+  it('every long-running fetch on the scan pages carries a timeout signal', () => {
+    for (const [file, calls] of [
+      ['website/app/scan/status/page.tsx', ['/api/scan/status?id=', '/api/scan/fix', '/api/checkout']],
+      ['website/app/components/LiveScanTerminal.tsx', ['/api/scan/run']],
+      ['website/app/scan/url/page.tsx', ['/api/scan/url']],
+      ['website/app/scan/preview/page.tsx', ['/api/scan/preview']],
+    ]) {
+      const src = read(file);
+      for (const url of calls) {
+        const at = src.indexOf(`fetch(${url.endsWith('=') ? '`' : '"'}${url}`);
+        assert.ok(at >= 0, `${file} calls ${url}`);
+        assert.match(src.slice(at, at + 700), /signal: timeoutSignal\(TIMEOUT_MS\.\w+\)/, `${file}: ${url} has no timeout`);
+      }
+    }
+  });
+
+  it('the status id is URL-encoded in the lookup', () => {
+    assert.match(read('website/app/scan/status/page.tsx'), /api\/scan\/status\?id=\$\{encodeURIComponent\(params\.id\)\}/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+function statusRoute({ rows = [], dbThrows = false, stripeKey = '', stripe = {} } = {}) {
+  const prior = process.env.STRIPE_SECRET_KEY;
+  process.env.STRIPE_SECRET_KEY = stripeKey;
+  try {
+    const mod = loadTsRoute('app/api/scan/status/route.ts', {
+      'next/server': { NextResponse: { json: (body, init) => ({ body, status: (init && init.status) || 200 }) }, NextRequest: class {} },
+      '../../../lib/db': { getDb: () => { if (dbThrows) throw new Error('db down'); return async () => rows; } },
+      '@/app/lib/ci-fix-notice': { loadCiFixNotice: async () => null },
+      https: {
+        request(opts, cb) {
+          const req = { on() { return req; }, setTimeout() {}, destroy() {}, end() { const res = new EventEmitter(); cb(res); res.emit('data', Buffer.from(JSON.stringify(stripe[opts.path] || {}))); res.emit('end'); } };
+          return req;
+        },
+      },
+    });
+    return (id) => mod.GET({ nextUrl: { searchParams: { get: (k) => (k === 'id' ? id : null) } } });
+  } finally {
+    if (prior === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = prior;
+  }
+}
+
+describe('GET /api/scan/status: the scan\'s real state', () => {
+  it('D32: no id is HTTP 400 with a JSON message; an id that names no scan is HTTP 404', async () => {
+    const none = await statusRoute()(null);
+    assert.equal(none.status, 400);
+    assert.equal(none.body.code, 'MISSING_ID');
+    assert.match(none.body.error, /scan id is required/i);
+    const unknown = await statusRoute({ stripeKey: 'sk_test_x', stripe: { '/v1/checkout/sessions/cs_nope': { error: { message: 'No such session' } } } })('cs_nope');
+    assert.equal(unknown.status, 404);
+    assert.equal(unknown.body.code, 'UNKNOWN_SCAN');
+    // CONTROL: a real, finished scan is 200 (the refusal above is not a blanket error).
+    const done = await statusRoute({ rows: [{ id: 'a', repo_url: 'https://github.com/a/b', tier: 'quick', status: 'completed', score: 90, summary: '', duration_ms: 10, results: [{ name: 'syntax', status: 'passed', issues: 0 }] }] })('cs_ok');
+    assert.equal(done.status, 200);
+  });
+
+  it('a lookup that itself broke is HTTP 503, never "pending" or "unknown scan"', async () => {
+    const r = await statusRoute({ dbThrows: true })('cs_x');
+    assert.equal(r.status, 503);
+    assert.equal(r.body.code, 'STATUS_LOOKUP_FAILED');
+  });
+
+  it('D04: a pending scan row is queued with its age and no module rows or percentage', async () => {
+    const created = new Date(Date.now() - 200_000).toISOString();
+    const r = await statusRoute({ rows: [{ id: 'a', repo_url: 'https://github.com/a/b', tier: 'full', status: 'pending', created_at: created }] })('cs_q');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.status, 'queued');
+    assert.ok(r.body.ageSeconds >= 199 && r.body.ageSeconds < 260, `age ${r.body.ageSeconds}`);
+    assert.deepEqual(r.body.modules, [], 'no invented module rows');
+    assert.equal(r.body.progress, 0, 'no invented percentage');
+    assert.equal(r.body.estimated, undefined);
+    // CONTROL: a running row says running.
+    const run = await statusRoute({ rows: [{ id: 'a', repo_url: 'x', tier: 'full', status: 'running', created_at: created }] })('cs_r');
+    assert.equal(run.body.status, 'running');
+  });
+
+  it('D02: a finished scan returns its stored module rows and findings', async () => {
+    const results = [{ name: 'secrets', status: 'failed', checks: 4, issues: 2, duration: 30, details: ['a.js:1 key', 'b.js:2 key'] }, { name: 'lint', status: 'passed', checks: 9, issues: 0, duration: 10 }];
+    const r = await statusRoute({ rows: [{ id: 'a', repo_url: 'https://github.com/a/b', tier: 'full', status: 'completed', score: 80, summary: '', duration_ms: 99, results }] })('cs_done');
+    assert.equal(r.body.status, 'complete');
+    assert.equal(r.body.modules.length, 2);
+    assert.equal(r.body.totalIssues, 2);
+    assert.deepEqual(r.body.modules[0].details, ['a.js:1 key', 'b.js:2 key']);
+  });
+
+  it('a paid session with no stored scan is not_started; an unpaid one is awaiting_payment', async () => {
+    const pending = await statusRoute({ stripeKey: 'sk_test_x', stripe: { '/v1/checkout/sessions/cs_p': { metadata: { tier: 'full', repo_url: 'https://github.com/a/b' }, payment_intent: 'pi_1' }, '/v1/payment_intents/pi_1': { status: 'succeeded', metadata: {} } } })('cs_p');
+    assert.equal(pending.body.status, 'not_started');
+    assert.equal(pending.body.repoUrl, 'https://github.com/a/b');
+    const unpaid = await statusRoute({ stripeKey: 'sk_test_x', stripe: { '/v1/checkout/sessions/cs_u': { metadata: { tier: 'full' } } } })('cs_u');
+    assert.equal(unpaid.body.status, 'awaiting_payment');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+describe('the status page tells no invented story', () => {
+  const page = read('website/app/scan/status/page.tsx');
+  const panels = read('website/app/scan/status/ScanStatusPanels.tsx');
+  const terminal = read('website/app/components/LiveScanTerminal.tsx');
+  const all = page + panels; // the page and the panels it renders (header, end states, fix result live in the panels)
+
+  it('D02: the page itself never POSTs a run; a session link is looked up first and a reload starts nothing', () => {
+    assert.doesNotMatch(page, /fetch\("\/api\/scan\/run"/, 'the only run POST is the terminal\'s, mounted only for not_started or a re-run');
+    assert.match(page, /startRun && !scanResult && params\.repo/);
+    const link = loadTsRoute('app/scan/status/scan-link.ts');
+    assert.equal(link.decideScanLink({ id: 'cs_test_1', repo: 'https://github.com/a/b', tier: 'full' }, true), 'lookup');
+    assert.equal(link.decideScanLink({ id: '', repo: 'https://github.com/a/b', tier: 'quick' }, true), 'start');
+    assert.match(page, /toScanResult<ModuleResult>\(data as Record<string, unknown>, phase\)/, 'the stored rows are what a finished scan shows');
+  });
+
+  it('D02: a revisit never auto-starts a fix; only a run this page made may', () => {
+    assert.match(page, /if \(fixTriggered\.current \|\| !ranHere\.current\) return;/);
+    assert.match(page, /ranHere\.current = true; onRunComplete\(raw\)/);
+  });
+
+  it('D02: the run route\'s cached replay (no rows) is read back from the stored scan, not shown as a result', () => {
+    assert.match(page, /data\.cached === true && \(!data\.modules \|\| data\.modules\.length === 0\) && params\.id/);
+  });
+
+  it('D04: no timer ticks modules green, no percentage is computed from time', () => {
+    assert.doesNotMatch(page, /animIndex|animModules|setAnimModules|REGISTRY_MODULES/);
+    assert.doesNotMatch(page, /Math\.min\([^)]*95\)/);
+    assert.doesNotMatch(page, /displayProgress/);
+    assert.doesNotMatch(terminal, /Math\.min\([^)]*95\)/);
+  });
+
+  it('D04: while waiting, the panel shows no module rows and no percentage, only what the server said', () => {
+    const wait = panels.slice(panels.indexOf('export function WaitPanel'), panels.indexOf('const ROW_TONE'));
+    assert.doesNotMatch(wait, /%|ModuleRows|\.map\(/);
+    assert.match(wait, /no per-module progress to show/);
+  });
+
+  it('D04: the preview page lists no modules as done and walks nothing on a timer', () => {
+    const preview = read('website/app/scan/preview/page.tsx');
+    assert.doesNotMatch(preview, /doneModules|activeModule|setInterval/);
+    assert.doesNotMatch(preview, /PLACEHOLDER_QUICK_MODULES/);
+  });
+
+  it('doctrine 6: queued and delayed are states, and partial / not-checked modules are named', () => {
+    assert.match(panels, /Still waiting for a worker/);
+    assert.match(panels, /Delayed in the queue/);
+    assert.match(panels, /data-phase=\{delayed \? "delayed" : phase\}/);
+    assert.match(all, /data-skipped-modules/);
+    assert.match(panels, /NOT CHECKED/);
+    assert.doesNotMatch(panels, /SKIPPED/);
+  });
+
+  it('D17: a failed scan is not drawn green: the bar is gone and the failure panel is state-coloured', () => {
+    assert.doesNotMatch(all, /#059669/);
+    assert.doesNotMatch(all, /bg-amber-50|bg-green-50|text-amber-|text-green-/);
+    assert.match(all, /isFailed \? "bg-foreground"/, 'the failed dot is not a pass colour');
+    assert.match(all, /p-5 rounded-xl bg-\[var\(--surface-solid\)\] border-border border-l-4 border-l-accent mb-4/, 'the failure panel is drawn by shape and weight');
+    assert.doesNotMatch(all, /(?:bg|border|text)-(?:danger|warning)/, 'the onboarding copy guard: severity is shape, not a colour utility');
+  });
+
+  it('D13: "payment is safe" appears only for a paid session', () => {
+    assert.match(all, /hasPaidSession\(id\)\s*\?\s*"Your payment is safe/);
+    assert.match(all, /: "Nothing was charged for this scan\./);
+  });
+
+  it('D09: fix-flow copy does not claim a token the sign-in never asks for', () => {
+    const fixAuth = read('website/app/scan/status/FixAuthPanel.tsx');
+    assert.doesNotMatch(fixAuth + page, /OAuth token|No PAT needed|token scoped to your repos/);
+    assert.match(fixAuth, /does not give GateTest write access/);
+    assert.match(fixAuth, /GateTest GitHub App/);
+    // CONTROL: the code behind the copy: sign-in asks for profile and e-mail only.
+    assert.match(read('website/app/api/auth/github/route.ts'), /scope: "read:user user:email"/);
+  });
+
+  it('D24: the fix line states the fixable count; durations are formatted', () => {
+    assert.match(page, /fixScopeSentence\(totalIssues, fixableCount\)/);
+    assert.doesNotMatch(page, /Fix all \{/);
+    assert.doesNotMatch(page, /scanned in \{scanResult\?\.duration\}ms/);
+  });
+
+  it('D06: no dead /#pricing anchor on the scan pages: every start-a-scan link goes through NewScanLink', () => {
+    for (const f of ['website/app/scan/status/page.tsx', 'website/app/scan/status/ScanStatusPanels.tsx', 'website/app/scan/url/page.tsx']) {
+      assert.doesNotMatch(read(f), /href="\/#pricing"/, f);
+    }
+    // One definition (components/NewScanLink.tsx); the scan pages import it, none keeps a copy.
+    assert.equal(fs.existsSync(path.join(ROOT, 'website/app/scan/status/NewScanLink.tsx')), false);
+    for (const f of ['website/app/scan/status/page.tsx', 'website/app/scan/status/ScanStatusPanels.tsx', 'website/app/scan/url/page.tsx']) {
+      assert.match(read(f), /import NewScanLink from "@\/app\/components\/NewScanLink";/, f);
+    }
+    assert.match(read('website/app/components/NewScanLink.tsx'), /gate\.state === "open" \? "\/#pricing" : "\/playground"/);
+  });
+
+  it('D11/D14: priced upsells sit behind the sales gate, prices and counts come from their homes, and no unmeasured label stays', () => {
+    const cards = read('website/app/scan/status/UpgradeCards.tsx');
+    const url = read('website/app/scan/url/page.tsx');
+    for (const [name, src] of [['UpgradeCards', cards], ['status page', page], ['url page', url]]) {
+      assert.doesNotMatch(src, /\$\d{2,3}\b/, `${name} types a price`);
+      assert.doesNotMatch(src, /Most popular|Recommended for you/, `${name} keeps a label with no data behind it`);
+    }
+    assert.match(cards, /<SalesGate closed=\{null\}>/);
+    assert.match(cards, /tierPrice\("scan_fix"\)/);
+    assert.match(url, /<SalesGate closed=\{null\}>[\s\S]*?tierPrice\("scan_fix"\)/);
+    assert.doesNotMatch(url, /GateTest can scan \{TOTAL_MODULES\} modules/);
+    assert.doesNotMatch(page, /!salesPaused/, 'the old check showed the offer while the status was still loading');
+    assert.match(page, /useSalesGate\(\)\.state === "open"/);
+  });
+
+  it('D24: "Excellent!" is gone from /scan/url', () => {
+    assert.doesNotMatch(read('website/app/scan/url/page.tsx'), /Excellent!/);
+  });
+
+  it('D30: /scan/url has no label-only chips that look clickable', () => {
+    const url = read('website/app/scan/url/page.tsx');
+    assert.doesNotMatch(url, /Security headers" \}|label: "Page speed"/);
+    assert.match(url, /Checks: security headers, page speed/);
+  });
+
+  it('the upgrade failure is visible, not silent', () => {
+    assert.match(page, /setUpgradeError\(requestErrorMessage\(err, "Starting checkout"\)\)/);
+  });
+
+  it('/scan/preview copy says what the endpoint accepts: public GitHub repos; a Merjax repo is refused without sign-in', () => {
+    const preview = read('website/app/scan/preview/page.tsx');
+    assert.match(preview, /Public GitHub repos only\. A private repo, or one on Merjax/);
+    // CONTROL: the code behind the copy.
+    const route = read('website/app/api/scan/preview/route.ts');
+    assert.match(route, /if \(host === "gluecron"\) \{[\s\S]{0,200}needsSignInNotice[\s\S]{0,80}403/);
+  });
+
+  it('the preview shows the real error text, not a raw parser message', () => {
+    const preview = read('website/app/scan/preview/page.tsx');
+    assert.match(preview, /res\.json\(\)\.catch\(\(\) => null\)/);
+    assert.doesNotMatch(preview, /err instanceof Error \? err\.message/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// A class string must never join two utilities without a space: `bg-[var(--surface-solid)]text-sm` is one
+// unknown class, so the background silently disappears (five cards on the result page, 2026-11-21).
+const JOINED = /\[(?:var\(|#|\d)[^\]\s"'`]*\](?:text-|bg-|border-|px-|py-|p-|m-|rounded|font-|hover:|focus:|disabled:|shadow|opacity-|ring-|flex|grid|gap-|w-|h-)/;
+
+function sourceFiles(dir, out = []) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.name === 'node_modules' || e.name === '.next') continue;
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) sourceFiles(p, out);
+    else if (/\.(tsx|jsx)$/.test(e.name)) out.push(p);
+  }
+  return out;
+}
+
+describe('class strings: no two utilities joined without a space', () => {
+  it('CONTROL: the detector fires on the real defect and stays quiet on the right shape', () => {
+    assert.match('rounded-lg border border-border bg-[var(--surface-solid)]text-sm font-mono', JOINED);
+    assert.match('bg-[var(--surface-solid)]hover:border-accent/40', JOINED);
+    assert.doesNotMatch('rounded-lg border bg-[var(--surface-solid)] text-sm font-mono', JOINED);
+    assert.doesNotMatch('grid-cols-[1fr_2fr] gap-4', JOINED);
+  });
+
+  it('no string literal anywhere in website/app joins utilities across an arbitrary-value bracket', () => {
+    const bad = [];
+    for (const file of sourceFiles(path.join(WEB, 'app'))) {
+      const lines = fs.readFileSync(file, 'utf8').split('\n');
+      lines.forEach((line, i) => {
+        for (const m of line.matchAll(/"([^"\n]*)"|`([^`\n]*)`/g)) {
+          const s = m[1] ?? m[2] ?? '';
+          if (JOINED.test(s)) bad.push(`${path.relative(ROOT, file)}:${i + 1}: ${s.slice(0, 80)}`);
+        }
+      });
+    }
+    assert.deepEqual(bad, []);
+  });
+});

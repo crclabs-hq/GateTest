@@ -67,6 +67,133 @@ export const MODULE_LABELS: Record<string, string> = {
 /** How many module names the partial-scan notice lists before "and N more". */
 export const NOT_RUN_LISTED = 12;
 
+// ---- what the page may say, decided from what the status API returned (zero imports: tests load this file) ----
+
+/** The states GET /api/scan/status reports in its `status` field. */
+export type ScanPhase =
+  | "complete"
+  | "failed"
+  | "expired"
+  | "queued"
+  | "running"
+  | "not_started"
+  | "awaiting_payment";
+
+const PHASES: ReadonlySet<string> = new Set(["complete", "failed", "expired", "queued", "running", "not_started", "awaiting_payment"]);
+
+/** A queued scan that has waited this long is called delayed: the worker has not picked it up. */
+export const DELAYED_AFTER_SECONDS = 120;
+
+export function phaseOf(status: unknown): ScanPhase | null {
+  return typeof status === "string" && PHASES.has(status) ? (status as ScanPhase) : null;
+}
+
+/** True while the server is still working on (or has not yet started) the scan. */
+export function isWaiting(phase: ScanPhase | null): boolean {
+  return phase === "queued" || phase === "running";
+}
+
+export function isDelayed(phase: ScanPhase | null, ageSeconds: unknown): boolean {
+  return phase === "queued" && typeof ageSeconds === "number" && ageSeconds >= DELAYED_AFTER_SECONDS;
+}
+
+/** "850ms", "12.3s", "2m 05s": a duration in milliseconds a person can read. */
+export function formatDuration(ms: unknown): string {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "unknown";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const total = Math.round(ms / 1000);
+  return `${Math.floor(total / 60)}m ${String(total % 60).padStart(2, "0")}s`;
+}
+
+/** "3 minutes", "45 seconds": how long a queued scan has waited. */
+export function formatAge(seconds: unknown): string {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return "";
+  if (seconds < 90) return `${Math.round(seconds)} seconds`;
+  return `${Math.round(seconds / 60)} minutes`;
+}
+
+/** How the status lookup's HTTP answer reads: no such scan, or a lookup that itself broke. */
+export function lookupFailureKind(httpStatus: number): "no_scan" | "lookup_failed" {
+  return httpStatus === 400 || httpStatus === 404 ? "no_scan" : "lookup_failed";
+}
+
+/**
+ * The line above the fix button: how many findings the fix engine can take and
+ * how many it cannot, never "fix all N" when some are not fixable.
+ */
+export function fixScopeSentence(totalIssues: number, fixable: number): string {
+  if (fixable <= 0) return "None of these findings can be fixed automatically. They need manual review.";
+  if (fixable >= totalIssues) return `Fix ${fixable} issue${fixable === 1 ? "" : "s"} automatically`;
+  const rest = totalIssues - fixable;
+  return `Fix ${fixable} of ${totalIssues} issues automatically (${rest} need${rest === 1 ? "s" : ""} manual review)`;
+}
+
+/** The host a repo URL names, for host-specific copy; "" when it is not a URL. */
+export function repoHost(repoUrl: string): string {
+  try {
+    return new URL(repoUrl).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+export function isGithubRepo(repoUrl: string): boolean {
+  return repoHost(repoUrl) === "github.com";
+}
+
+/** A paid scan is one with a checkout session behind it (a Stripe checkout session id). */
+export function hasPaidSession(sessionId: string): boolean {
+  return /^cs_/.test(sessionId);
+}
+
+/** How often the page asks again while a scan is queued or running. */
+export const POLL_MS = 5000;
+
+/** The modules the engine reported as not run (skipped): never counted as passes. */
+export function skippedModuleNames(modules: ReadonlyArray<{ name: string; status: string }>): string[] {
+  return modules.filter((m) => m.status === "skipped").map((m) => m.name);
+}
+
+/** What a stored scan (GET /api/scan/status) is read as: only fields the server sent, nothing invented. */
+export interface HydratedScan<M> {
+  status: "complete" | "failed" | "expired";
+  modules: M[];
+  totalModules: number;
+  completedModules: number;
+  totalIssues: number;
+  totalFixed: number;
+  duration: number;
+  repoUrl?: string;
+  tier?: string;
+  error?: string;
+  partial: unknown;
+  checked: unknown;
+  ciFix: unknown;
+  engineMeta: unknown;
+}
+
+/** The finished scan the page shows after a reload: the stored rows, so every finding is still there. */
+export function toScanResult<M>(data: Record<string, unknown>, status: HydratedScan<M>["status"]): HydratedScan<M> {
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  return {
+    status,
+    modules: Array.isArray(data.modules) ? (data.modules as M[]) : [],
+    totalModules: num(data.totalModules),
+    completedModules: num(data.completedModules),
+    totalIssues: num(data.totalIssues),
+    totalFixed: num(data.totalFixed),
+    duration: num(data.duration),
+    repoUrl: typeof data.repoUrl === "string" ? data.repoUrl : undefined,
+    tier: typeof data.tier === "string" ? data.tier : undefined,
+    error: typeof data.error === "string" ? data.error : undefined,
+    partial: data.partial ?? null,
+    checked: data.checked,
+    ciFix: data.ciFix ?? null,
+    engineMeta: data.engineMeta ?? null,
+  };
+}
+
 /** The notice when a cut response sent no sentence: names the module(s) that did not complete, else the time budget (GT-F.94: a crash is never blamed on the budget). */
 export function cutFallbackSentence(crashed: string[] | undefined): string {
   if (crashed && crashed.length > 0) {
