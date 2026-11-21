@@ -907,6 +907,37 @@ async function readBranchHeadCommit(
   return { sha: first.sha.toLowerCase() };
 }
 
+/**
+ * The parent shas of one commit, from the host that holds it (Gluecron: the commits listing's
+ * `parentShas`; GitHub: GET /commits/:sha `parents`). Read-only. Never throws: `{ reason }` names why
+ * the parents are not known, so the caller can say "not checked" instead of guessing a single parent.
+ */
+export async function fetchCommitParents(
+  owner: string,
+  repo: string,
+  sha: string,
+  token: string,
+  host: "github" | "gluecron",
+): Promise<{ parents: string[] } | { reason: string }> {
+  try {
+    if (host === "gluecron") {
+      const res = await gluecronApi("GET", `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?ref=${encodeURIComponent(sha)}&limit=1`);
+      if (res.status < 200 || res.status >= 300) return { reason: describeHttpFailure("Gluecron", res.status) };
+      const first = Array.isArray(res.data) ? (res.data[0] as { sha?: unknown; parentShas?: unknown } | undefined) : undefined;
+      if (!first || String(first.sha).toLowerCase() !== sha.toLowerCase() || !Array.isArray(first.parentShas)) return { reason: "Gluecron commits listing did not return this commit's parents" };
+      return { parents: first.parentShas.filter((p): p is string => typeof p === "string" && /^[0-9a-f]{40}$/i.test(p)) };
+    }
+    const headers: Record<string, string> = { "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json", ...githubAuth(token) };
+    const res = await fetchWithTimeout(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(sha)}`, { headers });
+    if (!res.ok) return { reason: describeHttpFailure("GitHub", res.status) };
+    const data = (await res.json()) as { parents?: Array<{ sha?: unknown }> };
+    if (!Array.isArray(data.parents)) return { reason: "GitHub returned the commit with no parents field" };
+    return { parents: data.parents.map((p) => p.sha).filter((p): p is string => typeof p === "string" && /^[0-9a-f]{40}$/i.test(p)) };
+  } catch (err) { // error-ok: a failed parent read is reported as `reason`, never thrown
+    return { reason: describeThrown(host === "github" ? "GitHub" : "Gluecron", err) };
+  }
+}
+
 export async function fetchTree(
   owner: string,
   repo: string,

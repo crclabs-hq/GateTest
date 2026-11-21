@@ -91,10 +91,11 @@ function diffScopeEnabled(env = process.env) {
  * @param {string[]} [input.deleted]     repo-relative paths present at base and absent at head
  * @param {number} input.filesInRepo
  * @param {boolean} [input.truncated]    the head read was capped
+ * @param {boolean} [input.parentsUnknown] the head's parents could not be read (names itself in an over-limit fallback)
  * @param {object} [input.env]
  * @returns {{scope:'diff', base:string, changed:string[]} | {scope:'full', reason:string}}
  */
-function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, truncated = false, env = process.env }) {
+function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, truncated = false, parentsUnknown = false, env = process.env }) {
   if (!diffScopeEnabled(env)) return { scope: 'full', reason: `switched off (${DIFF_SCOPE_ENV}=0)` };
   if (!eligible) return { scope: 'full', reason: 'this scan is not a free pull-request or branch scan' };
   if (!base) return { scope: 'full', reason: 'no base commit' };
@@ -103,8 +104,36 @@ function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, tru
   if (changed.length === 0) return { scope: 'full', reason: 'no changed files found' };
   if (deleted.length > 0) return { scope: 'full', reason: 'the change deletes or renames files' };
   const limit = diffScopeLimit(filesInRepo);
-  if (changed.length > limit) return { scope: 'full', reason: `${changed.length} changed files is over the diff-scope limit of ${limit}` };
+  if (changed.length > limit) {
+    // An over-limit change is the signature of a merge of the target branch into the PR branch whose
+    // parents were not read: say so, so the full scan is not mistaken for a big PR.
+    const why = parentsUnknown ? ` (the head commit's parents could not be read, so a merge of the target branch into this branch could not be ruled out)` : '';
+    return { scope: 'full', reason: `${changed.length} changed files is over the diff-scope limit of ${limit}${why}` };
+  }
   return { scope: 'diff', base, changed: [...changed] };
+}
+
+/**
+ * The base a pull-request scan compares its head against, when the head is a MERGE commit.
+ *
+ * A push's `baseSha` is the branch's previous tip (post-receive's oldSha; GitHub `push.before`). When the
+ * new head merges the target branch into the PR branch, the head's tree holds every file the target
+ * branch moved, so `previous tip -> head` is the target branch's work plus the PR's: hundreds of files,
+ * over the diff-scope limit, a whole-tree scan (Merjax PR 9810 head abf0d11b49: 67 of 83 modules, 5,600+
+ * issues). The PR's own change is the head against the side that was merged IN: when the base is one of
+ * the head's parents and the head has another, that other parent is the base. Any other base (a PR's
+ * target tip from a `pull_request` event, a merge-base, an ordinary one-parent head) is returned as is.
+ *
+ * @param {{ base: string|null, parents: string[]|null }} input  parents = the head commit's parent shas
+ * @returns {{ base: string|null, mergedIn: string|null, replaced: string|null }}
+ */
+function baseForMergeHead({ base, parents }) {
+  const none = { base, mergedIn: null, replaced: null };
+  if (!base || !Array.isArray(parents) || parents.length < 2) return none;
+  const lower = parents.map((p) => String(p).toLowerCase());
+  if (!lower.includes(String(base).toLowerCase())) return none;
+  const other = lower.find((p) => p !== String(base).toLowerCase());
+  return other ? { base: other, mergedIn: other, replaced: String(base).toLowerCase() } : none;
 }
 
 /**
@@ -167,4 +196,4 @@ function diffScopeSentence(d) {
   return `diff-scoped: ${n} changed file${n === 1 ? '' : 's'}${near} checked; ${wide}; the other ${d.filesNotChecked} file${d.filesNotChecked === 1 ? ' was' : 's were'} outside this scan`;
 }
 
-module.exports = { DEFAULT_BRANCH_NAMES, defaultBranchName, diffScopeRowDecision, diffScopeLimit, isDiffScopeRow, DIFF_SCOPE_ENV, MAX_CHANGED_FILES, MAX_CHANGED_FRACTION, diffScopeEnabled, planDiffScope, expandOneHop, repoWideModules, diffScopeSentence };
+module.exports = { DEFAULT_BRANCH_NAMES, defaultBranchName, diffScopeRowDecision, diffScopeLimit, isDiffScopeRow, DIFF_SCOPE_ENV, MAX_CHANGED_FILES, MAX_CHANGED_FRACTION, diffScopeEnabled, planDiffScope, baseForMergeHead, expandOneHop, repoWideModules, diffScopeSentence };

@@ -54,6 +54,7 @@ before(() => {
       loadGitlabRepoFiles: async () => { throw new Error('not used'); },
       resolveRepoAuth: async () => ({ token: 'test-token', source: 'test' }),
       isRepoNotFound: () => false,
+      fetchCommitParents: async () => ({ parents: ['c'.repeat(40)] }), // an ordinary one-parent head
     },
   }));
 });

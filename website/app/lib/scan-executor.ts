@@ -14,11 +14,11 @@
 
 import https from "https";
 import { getDb } from "./db";
-import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential } from "./gluecron-client";
+import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential, fetchCommitParents } from "./gluecron-client";
 import { type RepoFile, TIERS } from "./scan-modules";
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange } from "./changed-lines";
-import { planDiffScope } from "./diff-scope";
+import { planDiffScope, baseForMergeHead } from "./diff-scope";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
 import { readBlob } from "./gluecron-client";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -432,7 +432,7 @@ export async function runScan(
   // Scan the commit that was pushed, not whatever HEAD is by the time the
   // worker gets to the job — a status posted on SHA X must describe SHA X.
   const ref = opts.ref && /^[A-Za-z0-9._\/-]+$/.test(opts.ref) ? opts.ref : "HEAD";
-  const baseRef = opts.baseRef && /^[0-9a-f]{40}$/i.test(opts.baseRef) && opts.baseRef !== ref ? opts.baseRef : null;
+  let baseRef = opts.baseRef && /^[0-9a-f]{40}$/i.test(opts.baseRef) && opts.baseRef !== ref ? opts.baseRef : null;
 
   // gitlab.com is checked BEFORE the github/gluecron regexes below: those
   // only capture two path segments (owner/repo) and would silently
@@ -470,6 +470,16 @@ export async function runScan(
   const normalisedTier = KNOWN_TIERS.has(tier) ? tier : "quick";
   const engineTier = CLI_ENGINE_TIERS.has(normalisedTier);
   const deadlineMs = startTime + ENGINE_TIME_BUDGET_MS;
+
+  // A head that merges the target branch into the PR branch is compared against the side merged IN,
+  // not the branch's previous tip (diff-scope.js baseForMergeHead). Only a diff-eligible scan asks.
+  let parentsUnknown = false;
+  if (baseRef && /^[0-9a-f]{40}$/i.test(ref) && opts.diffScope?.eligible === true && engineTier && !opts.modules && !opts.credential) {
+    const read = await fetchCommitParents(owner, repo, ref, token, host);
+    if ("parents" in read) baseRef = baseForMergeHead({ base: baseRef, parents: read.parents }).base;
+    else parentsUnknown = true;
+  }
+
 
   // Whole repo in one archive read (credentialed → anonymous → per-blob API).
   // The 50-file sample this used to take meant a paid Full scan of a
@@ -725,6 +735,7 @@ export async function runScan(
     deleted: deletedFiles,
     filesInRepo: files.length,
     truncated: loaded.truncated === true || headUnread > 0,
+    parentsUnknown,
   });
   const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause, engineMeta } = await runEngineForTier({
     tier: normalisedTier,
