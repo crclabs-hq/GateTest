@@ -201,6 +201,7 @@ const EYEBROW =
   "inline-flex items-center gap-2 px-3 py-1 rounded-full border border-border bg-[var(--surface-solid)] text-2xs text-muted font-mono uppercase tracking-widest mb-4";
 
 function LiveScanCounter() {
+  // off-by-default: 2026-11-19 the counter has no stats endpoint behind it (class c); docs/ops/FEATURE-SWITCHES.md
   if (process.env.NEXT_PUBLIC_LIVE_COUNTER !== "1") return null;
   return (
     <div className="text-xs text-muted font-mono">
@@ -210,6 +211,7 @@ function LiveScanCounter() {
 }
 
 export default function PipelineTracePage() {
+  // off-by-default: 2026-11-19 launch badges are a public claim that is true only after a launch happens (class d); docs/ops/FEATURE-SWITCHES.md
   const showLaunchBadges = process.env.NEXT_PUBLIC_LAUNCH_HN === "1";
 
   const jsonLd = {

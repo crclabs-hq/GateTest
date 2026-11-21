@@ -89,12 +89,14 @@
 'use strict';
 
 const BaseModule = require('./base-module');
+const { findDelimiterInjection } = require('../core/delimiter-injection');
 const { marker } = require('../core/inline-markers');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { taintReachesSqlText, blankSanitised, blankSanitiserCalls, sanitisedKind, sqlStateBefore, slotAllows } = require('../core/sql-sanitizers');
 const { PATH_SINKS, blankDigests, digestApi, digestOnlyFunctions } = require('../core/digest-sanitisers');
+const { analyseEscapers, functionKinds, blankCalls, sinkContext, kindFits } = require('../core/escape-sanitisers');
 const { bindingScopes, lineOffsets } = require('../core/binding-scopes');
 // Only a `const` can be path-safe: any other binding can be written again.
 const CONST_DECL_RE = /^\s*(?:export\s+)?const\s+[\w$]+\s*=/;
@@ -281,8 +283,25 @@ const HANDLER_HEAD_RE =
   /\.\s*(?:get|post|put|patch|delete|all|use|route|on|head|options)\s*\(|^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b|^\s*(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*=\s*(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*=>/;
 const GUARD_WALK_LIMIT = 80;
 
-const SQL_REASSIGN_RE = (v) => new RegExp(`(?<![\\w$.])${v}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)`);
-const SQL_DECL_RE = (v) => new RegExp(`\\b(?:const|let|var)\\s+${v}\\b`);
+// One RegExp per (shape, name) per run, never one per line: the sink loop asks
+// the same few names on every line of every file. Non-global entries are
+// stateless; a global one has its lastIndex reset by its caller. Opened and
+// closed by `run` (a finally), size-capped so a pathological run cannot grow it.
+const REGEX_CACHE_CAP = 4096;
+const regexCache = new Map();
+function cachedRegex(kind, name, build) {
+  const key = `${kind}\u0000${name}`;
+  let re = regexCache.get(key);
+  if (!re) {
+    if (regexCache.size >= REGEX_CACHE_CAP) regexCache.clear();
+    re = build();
+    regexCache.set(key, re);
+  }
+  return re;
+}
+
+const SQL_REASSIGN_RE = (v) => cachedRegex('sql-reassign', v, () => new RegExp(`(?<![\\w$.])${v}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)`));
+const SQL_DECL_RE = (v) => cachedRegex('sql-decl', v, () => new RegExp(`\\b(?:const|let|var)\\s+${v}\\b`));
 
 const SUPPRESS_TAINT_OK_RE = marker('taint-ok', /\/\/\s*taint-ok\b/);
 
@@ -332,6 +351,14 @@ function memoScopes(scopes) {
 // with none, blankDigests changes nothing and the proof can never succeed, so
 // the scan is skipped (same result, measured: Tallrig 6310 files, 79 s to 12 s).
 function digestFunctionsFor(text, masked, joined) {
+  // A crypto import names the module as a string, so a file with no "crypto" in
+  // it has nothing for digestApi to find in `bare` / `ns`, the only two sets
+  // blankDigests reads besides `fns`, which stays empty on this path as it did
+  // before. digestApi's path-import proof (a whole-text rescan per name) is for
+  // digestOnlyFunctions alone, which was never reached here.
+  if (!text.includes('crypto')) {
+    return { bare: new Set(), ns: new Set(), pathFns: new Set(), pathNs: new Set(), fns: new Set(), pure: new Set() };
+  }
   const api = digestApi(text, joined);
   return api.bare.size === 0 && api.ns.size === 0 ? api : digestOnlyFunctions(masked, api);
 }
@@ -346,6 +373,56 @@ function deadlineFor(config, share, now = Date.now()) {
 // ---------------------------------------------------------------------------
 // Module
 // ---------------------------------------------------------------------------
+
+// A value read only inside the `if (…)` head that guards a sink call decides
+// WHETHER the call runs, not what it receives:
+//   if (!rate.allowed) return c.redirect(`${WEB_URL}/login?error=signup_rate_limited`);
+// (sazvy.com apps/api/src/routes/auth.ts:538, 2026-11-19: reported as `rate`
+// reaching the redirect). The head's contents are blanked for the reference
+// test, offsets kept. Everything from the head's closing paren on stays live,
+// so `if (next) return c.redirect(next)` and `c.redirect(rate.next)` still
+// reference their value. Only a line that IS an if statement whose head is
+// followed by nothing but `{`, return/await/void and the call's receiver
+// qualifies: a ternary, `a && sink(a)` or a sink inside the head does not.
+// Two shapes keep the whole line (review of 1aee2d84a, each a real open
+// redirect the first version hid):
+//   - an assignment in the head, `if ((t = next)) res.redirect(t)`: the head
+//     is where the value is handed to the name the call uses;
+//   - a call that does not close on the line, `if (input) return res.redirect(`
+//     with the target on the next line: its arguments are not on this line to
+//     be judged, so the line keeps the evidence it had.
+// Not applied to sql-query (the query text is judged by its own rules) or
+// dom-inject (an assignment, not a call).
+const GUARD_HEAD_RE = /^\s*(?:\}\s*)?(?:else\s+)?if\s*\(/;
+const GUARD_TO_CALL_RE = /^\s*\{?\s*(?:(?:return|await|void)\s+)*[\w$.]*$/;
+const GUARD_EXEMPT_SINKS = new Set(['sql-query', 'dom-inject']);
+// A bare `=` (also `+=`, `??=`): not `==`, `===`, `!=`, `<=`, `>=` or `=>`.
+const ASSIGNMENT_RE = /(?<![=!<>])=(?![=>])/;
+
+// Index of the paren closing the one at `open`, or -1 when it is not on the line.
+function closingParen(line, open) {
+  let depth = 0;
+  for (let k = open; k < line.length; k += 1) {
+    if (line[k] === '(') depth += 1;
+    else if (line[k] === ')') { depth -= 1; if (depth === 0) return k; }
+  }
+  return -1;
+}
+
+function blankGuardHead(maskedLine, sink) {
+  if (GUARD_EXEMPT_SINKS.has(sink.name)) return maskedLine;
+  const head = GUARD_HEAD_RE.exec(maskedLine);
+  if (!head) return maskedLine;
+  const open = head[0].length - 1;
+  const close = closingParen(maskedLine, open);
+  if (close === -1) return maskedLine;
+  if (ASSIGNMENT_RE.test(maskedLine.slice(open + 1, close))) return maskedLine;
+  const call = sink.re.exec(maskedLine);
+  if (!call || call.index <= close || !call[0].endsWith('(')) return maskedLine;
+  if (!GUARD_TO_CALL_RE.test(maskedLine.slice(close + 1, call.index))) return maskedLine;
+  if (closingParen(maskedLine, call.index + call[0].length - 1) === -1) return maskedLine;
+  return maskedLine.slice(0, open + 1) + ' '.repeat(close - open - 1) + maskedLine.slice(close);
+}
 
 // Where a function that other files can import is defined, on one masked line:
 //   function f(a) {            export function f(a) {
@@ -377,6 +454,14 @@ class CrossFileTaintModule extends BaseModule {
   }
 
   async run(result, config) {
+    try {
+      return await this._run(result, config);
+    } finally {
+      regexCache.clear();
+    }
+  }
+
+  async _run(result, config) {
     const projectRoot = (config && config.projectRoot) || process.cwd();
     const startedAt = Date.now();
     const analyseBy = deadlineFor(config, ANALYSE_SHARE, startedAt);
@@ -385,6 +470,8 @@ class CrossFileTaintModule extends BaseModule {
     const spent = () => traceBy !== null && Date.now() >= traceBy;
 
     const files = this._collectFiles(projectRoot);
+    this._runFiles = new Set(files);
+    this._escapeMemo = new Map();
     if (files.length === 0) {
       result.addCheck('cross-file-taint:no-files', true, {
         severity: 'info',
@@ -399,7 +486,7 @@ class CrossFileTaintModule extends BaseModule {
 
     for (const abs of files) {
       if (pastAnalysis()) break;
-      const data = this._analyseFile(abs, projectRoot, files);
+      const data = this._analyseFile(abs, projectRoot, this._runFiles);
       fileData.set(abs, data);
       importGraph.set(abs, data.importedFrom);
     }
@@ -421,14 +508,17 @@ class CrossFileTaintModule extends BaseModule {
 
       const rel = repoRelative(projectRoot, abs);
       const isTest = this._isTestPath(rel);
+      if (!isTest) this._reportDelimiterInjection(rel, data.lines, result);
 
       for (const hit of data.sinkHits) {
         if (SUPPRESS_TAINT_OK_RE.test(hit.rawLine)) continue;
-        if (this._hasSanitiser(hit.rawLine, hit.contextLines, hit.sink)) continue;
+        const esc = this._domEscapeVerdict(hit, data.localTaintedVars, abs, fileData);
+        if (esc.cleared) continue;
+        if (this._hasSanitiser(hit.rawLine, hit.contextLines, hit.sink, esc.ignoreEscapeName)) continue;
 
         // Find which tainted var triggered this sink hit
         const triggerVar = Array.from(data.localTaintedVars).find(
-          (v) => this._lineReferencesVar(hit.rawLine, v),
+          (v) => this._lineReferencesVar(hit.refLine || hit.rawLine, v),
         );
         // An allowlist membership check that leaves the handler first:
         // `if (!branches.includes(branchName)) return …` (gluecron-src
@@ -475,8 +565,9 @@ class CrossFileTaintModule extends BaseModule {
 
           // Does the sink line reference any of our tainted imports?
           for (const binding of taintedImports) {
-            if (this._lineReferencesVar(hit.rawLine, binding)) {
-              if (!this._hasSanitiser(hit.rawLine, hit.contextLines, hit.sink)) {
+            if (this._lineReferencesVar(hit.refLine || hit.rawLine, binding)) {
+              const esc = this._domEscapeVerdict(hit, [binding], abs, fileData);
+              if (!esc.cleared && !this._hasSanitiser(hit.rawLine, hit.contextLines, hit.sink, esc.ignoreEscapeName)) {
                 const importeeRel = repoRelative(projectRoot, importee);
                 let severity = isTest ? 'warning' : 'error';
                 if (hit.sink === 'sql-query' && data.hasParameterisedOrm) {
@@ -611,12 +702,27 @@ class CrossFileTaintModule extends BaseModule {
     });
   }
 
+  /**
+   * `injection:delimiter` (src/core/delimiter-injection.js holds the rule and its
+   * limits): a request value written unescaped into a line- or field-delimited
+   * sink. Doctrine 16: unmeasured, so WARNING and never blocking until judged
+   * corpus precision earns a higher standing. `// taint-ok` suppresses a reviewed line.
+   */
+  _reportDelimiterInjection(rel, lines, result) {
+    for (const f of findDelimiterInjection(lines.join('\n'))) {
+      if (SUPPRESS_TAINT_OK_RE.test(lines[f.line - 1] || '')) continue;
+      result.addCheck(`injection:delimiter:${rel}:${f.line}`, false, {
+        severity: 'warning', message: f.message, fix: f.fix, file: rel, line: f.line, sink: f.sink,
+      });
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Per-file analysis
   // ---------------------------------------------------------------------------
 
   _analyseFile(abs, projectRoot, allFiles) {
-    const allFilesSet = new Set(allFiles);
+    const allFilesSet = allFiles instanceof Set ? allFiles : new Set(allFiles);
     const data = {
       localTaintedVars: new Set(),  // vars tainted in THIS file
       taintedExports: new Set(),    // exported names that carry taint
@@ -875,8 +981,9 @@ class CrossFileTaintModule extends BaseModule {
         // query string, or whose target was verified by a negated guard
         // earlier in the same handler, is not an open redirect.
         let paramOnlyRedirect = false;
+        const useLine = blankGuardHead(sinkSafeLine, sink);
         if (sink.name === 'redirect') {
-          const allRefs = Array.from(tainted).filter((v) => this._lineReferencesVar(sinkSafeLine, v));
+          const allRefs = Array.from(tainted).filter((v) => this._lineReferencesVar(useLine, v));
           const refs = allRefs.filter((v) => !redirectSafe.has(v));
           if (allRefs.length > 0 && refs.length === 0) continue;
           if (refs.length > 0 && this._redirectCannotBeOpen(raw, masked, i, refs)) continue;
@@ -890,7 +997,7 @@ class CrossFileTaintModule extends BaseModule {
         }
         // Is a tainted var present on this line?
         const isPath = PATH_SINKS.has(sink.name);
-        const refLine = isPath ? blankDigests(sinkSafeLine, digestFns) : sinkSafeLine;
+        const refLine = isPath ? blankDigests(useLine, digestFns) : useLine;
         for (const v of tainted) {
           if (isSql && this._sqlSafeHere(raw, sinkSafeLine, sink, v, sqlSafe.get(v))) continue;
           if (isPath && safeHere(v)) continue;
@@ -902,6 +1009,8 @@ class CrossFileTaintModule extends BaseModule {
               sink: sink.name,
               contextLines,
               paramOnly: paramOnlyRedirect,
+              // Set only when a guard head was blanked: the line to name the value from.
+              refLine: useLine === sinkSafeLine ? null : useLine,
             });
             break; // one hit per line per sink type is enough
           }
@@ -1118,7 +1227,8 @@ class CrossFileTaintModule extends BaseModule {
   _sqlSafeHere(raw, code, sink, name, kind) {
     if (!kind) return false;
     const from = Math.max(0, (sink.re.exec(code) || { index: 0 }).index);
-    const re = new RegExp(`(?<![\\w$.])${name}(?![\\w$])`, 'g');
+    const re = cachedRegex('token-g', name, () => new RegExp(`(?<![\\w$.])${name}(?![\\w$])`, 'g'));
+    re.lastIndex = 0;
     let m;
     while ((m = re.exec(code)) !== null) {
       if (!slotAllows(kind, sqlStateBefore(raw, m.index, from))) return false;
@@ -1133,8 +1243,7 @@ class CrossFileTaintModule extends BaseModule {
     // multi-line `return c.redirect(` in the file was reported as the
     // already-sanitised `redirect` reaching the sink). Doctrine §5: tokens,
     // not substrings.
-    const re = new RegExp(`(?<![\\w$.])${varName}(?![\\w$])`);
-    return re.test(line);
+    return cachedRegex('token', varName, () => new RegExp(`(?<![\\w$.])${varName}(?![\\w$])`)).test(line);
   }
 
   // GT-03 (#771): see REDIRECT_TEMPLATE_ARG_RE / REDIRECT_VERIFY_GUARD_RE.
@@ -1246,7 +1355,62 @@ class CrossFileTaintModule extends BaseModule {
     return false;
   }
 
-  _hasSanitiser(rawLine, contextLines, sinkName) {
+  // Escapers by BODY (src/core/escape-sanitisers.js), resolved through this
+  // run's import graph (`_resolve` + each file's `lines`). Memoised per file.
+  _escapeInfo(abs, fileData) {
+    this._escapeMemo = this._escapeMemo || new Map();
+    if (!this._escapeMemo.has(abs)) {
+      const d = fileData.get(abs);
+      this._escapeMemo.set(abs, analyseEscapers(d ? d.lines.join('\n') : ''));
+    }
+    return this._escapeMemo.get(abs);
+  }
+
+  // { inRepo, kinds }: the contexts the callable `name`, as seen from file
+  // `abs`, escapes for. inRepo is false for a package import or an unknown name.
+  _escapeKinds(abs, name, fileData, seen = new Set()) {
+    const none = { inRepo: false, judged: false, kinds: new Set() };
+    const unjudged = { inRepo: true, judged: false, kinds: new Set() };
+    const key = `${abs}\u0000${name}`;
+    if (seen.has(key) || seen.size > 12) return unjudged;
+    seen.add(key);
+    const info = this._escapeInfo(abs, fileData);
+    const local = info.defs.get(name);
+    if (local) return { inRepo: true, judged: local.judged, kinds: functionKinds(local, (n) => this._escapeKinds(abs, n, fileData, seen).kinds) };
+    const imp = info.imports.get(name);
+    if (!imp) return info.sk.includes(name) && new RegExp(String.raw`(?:const|let|var|function)\s+${name.replace(/\$/g, '\\$')}\b`).test(info.sk) ? unjudged : none;
+    if (!imp.spec.startsWith('.') || !this._runFiles) return none;
+    const target = this._resolve(imp.spec, path.dirname(abs), this._runFiles);
+    if (!target) return none;
+    const exported = this._escapeInfo(target, fileData).exports.get(imp.name);
+    return exported ? this._escapeKinds(target, exported, fileData, seen) : unjudged;
+  }
+
+  // A DOM-inject hit is cleared when every reference to a tainted value on the
+  // sink line sits inside a call to a function that escapes for the sink's
+  // context. ignoreEscapeName: every `escape…(` call near the sink resolves
+  // inside the repo, so the name alone must not suppress (the body decides).
+  _domEscapeVerdict(hit, vars, abs, fileData) {
+    const verdict = { cleared: false, ignoreEscapeName: false };
+    if (hit.sink !== 'dom-inject') return verdict;
+    const kindsOf = (n) => this._escapeKinds(abs, n, fileData).kinds;
+    const named = [...String(hit.contextLines || '').matchAll(/(?<![\w$.])(escape[\w$]*)\s*\(/g)].map((m) => m[1]);
+    verdict.ignoreEscapeName = named.length > 0 && named.every((n) => { const k = this._escapeKinds(abs, n, fileData); return k.inRepo && k.judged; });
+    const above = String(hit.contextLines || '');
+    const head = above.endsWith(hit.rawLine) ? above.slice(0, above.length - hit.rawLine.length) : '';
+    const blanked = blankCalls(hit.rawLine, (name, before) => {
+      const text = head.slice(-1600) + before;
+      return kindFits(kindsOf(name), sinkContext(text, hit.rawLine), text);
+    });
+    const list = Array.from(vars);
+    // Every tainted operand is judged: a request source left on the line (a
+    // second operand next to the escaped one) keeps the hit.
+    const left = list.some((v) => this._lineReferencesVar(blanked, v)) || TAINT_SOURCE_RES.some((re) => re.test(blanked));
+    verdict.cleared = blanked !== hit.rawLine && list.length > 0 && !left;
+    return verdict;
+  }
+
+  _hasSanitiser(rawLine, contextLines, sinkName, ignoreEscapeName = false) {
     // Strip comments BEFORE matching — a `// uses sql\`...\` here` doc
     // comment shouldn't falsely suppress a real injection finding.
     // At a SQL sink the table's sanitising calls were already judged
@@ -1258,7 +1422,8 @@ class CrossFileTaintModule extends BaseModule {
       .split(/\r?\n/)
       .map((l) => this._stripComments(clean(l)))
       .join('\n');
-    const combined = ctxStripped + '\n' + stripped;
+    let combined = ctxStripped + '\n' + stripped;
+    if (ignoreEscapeName) combined = combined.replace(/(?<![\w$.])escape[\w$]*\s*\(/g, '0(');
     return SANITISE_RES.some((re) => re.test(combined));
   }
 

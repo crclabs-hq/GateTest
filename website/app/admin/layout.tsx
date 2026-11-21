@@ -68,6 +68,8 @@ const SCOPE_CLASS = `gt-admin-scope ${schibsted.variable} ${geistMono.variable} 
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   const cookieStore = await cookies();
   const adminLogin = await getAdminLoginFromCookiesAsync(cookieStore);
+  // off-by-default: 2026-11-19 Mission Control is Stage 0 (class c); same switch as consoleEnabled() in (console)/_ui/flag.ts
+  const consoleOwnsRoutes = process.env.GATETEST_CONSOLE === "1";
 
   // The scope wraps both branches so the signed-out login screen gets the
   // same type and the same dark palette as the console.
@@ -76,7 +78,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       {/* One mark sprite per page; every <Mark> is a <use> of it (_ui/Mark.tsx). */}
       <MarkSprite />
       {adminLogin ? (
-        <AdminShell adminLogin={adminLogin} consoleOwnsRoutes={process.env.GATETEST_CONSOLE === "1"}>
+        <AdminShell adminLogin={adminLogin} consoleOwnsRoutes={consoleOwnsRoutes}>
           {children}
         </AdminShell>
       ) : (

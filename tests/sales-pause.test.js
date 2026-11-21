@@ -166,7 +166,7 @@ describe('one sales gate for every paid prompt', () => {
       'scan/preview/PreviewResults.tsx',     // /scan/preview upsells
       'github/setup/page.tsx',
       'github/installed/page.tsx',
-      'dashboard/page.tsx',
+      'components/NewScanLink.tsx',          // dashboard / intelligence / checkout-cancel CTA
       'checkout/page.tsx',
       'pricing/page.tsx',                    // the "charged upfront" lede
     ];
@@ -233,10 +233,14 @@ describe('one sales gate for every paid prompt', () => {
   });
 
   it('the dashboard never links a CTA to the price table except through the gate', () => {
-    const src = read('dashboard/page.tsx');
-    const hrefs = src.match(/href=["'{`][^"'}`]*#pricing/g) || [];
-    assert.deepEqual(hrefs, [], 'a literal /#pricing href bypasses the gate');
-    assert.match(src, /gate\.state === "open" \? "\/#pricing" : "\/playground"/);
+    for (const rel of ['dashboard/page.tsx', 'dashboard/intelligence/page.tsx', 'checkout/cancel/page.tsx']) {
+      const src = read(rel);
+      const hrefs = src.match(/href=["'{`][^"'}`]*#pricing/g) || [];
+      assert.deepEqual(hrefs, [], `a literal /#pricing href in ${rel} bypasses the gate`);
+      assert.match(src, /NewScanLink/, `${rel} goes through the gated link`);
+    }
+    const gated = read('components/NewScanLink.tsx');
+    assert.match(gated, /gate\.state === "open" \? "\/#pricing" : "\/playground"/);
   });
 
   it('/checkout shows no price and makes no POST until the gate is open', () => {

@@ -61,6 +61,7 @@ const CONTROL_MODEL = 'model';
 const HISTORY_LIMIT = 16;
 const MAX_STORED_MESSAGE_CHARS = 4000;
 const CONVERSATION_ID_RE = /^sc_[A-Za-z0-9_-]{22}$/;
+// off-by-default: 2026-11-19 unset keeps every conversation: the retention window is a privacy decision, and no deletion job runs yet (class c, d)
 const RETENTION_ENV = 'GATETEST_SUPPORT_RETENTION_DAYS';
 
 function dayOf(now) {

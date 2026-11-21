@@ -104,7 +104,7 @@ const EVERY_CHECK = [
   'tests/heavy/queue-events-isolation-pg.test.js',
   'tests/heavy/ci-templates-execute.test.js',
   '--suite quick --parallel',
-  '--suite full --confidence-threshold 0.95 --parallel --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity',
+  '--suite full --confidence-threshold 0.95 --parallel --skip-module mutation --skip-module e2e --skip-module unitTests --skip-module dataIntegrity --skip-module cveFeed',
   'npm run build',
 ];
 

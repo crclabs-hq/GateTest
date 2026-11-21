@@ -351,7 +351,15 @@ async function probePlatformStatus(fetchFn, url, { requireCommit = false, causes
   const usesOverall = typeof payload.healthy !== 'boolean' && typeof payload.overall === 'string';
   const healthy = usesOverall ? payload.overall === 'ok' : payload.healthy;
   if (healthy !== true) {
-    const detail = usesOverall ? `overall=${payload.overall}` : `healthy=${payload.healthy}`;
+    // A red names its reason when the platform published one (GateTest's
+    // website/app/api/platform-status/route.ts `healthReasons`; a platform
+    // without the field is unchanged). A bare "healthy=false" sent
+    // every repair issue (#22082 and its repeats) back to re-measure production.
+    const reasons = Array.isArray(payload.healthReasons)
+      ? payload.healthReasons.filter((r) => typeof r === 'string' && r.length > 0)
+      : [];
+    const base = usesOverall ? `overall=${payload.overall}` : `healthy=${payload.healthy}`;
+    const detail = reasons.length > 0 ? `${base} (reasons: ${reasons.join(', ')})` : base;
     if (causesUrl) {
       const unverified = await onlyUnverifiedCauses(fetchFn, causesUrl);
       if (unverified) {

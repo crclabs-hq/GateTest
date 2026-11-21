@@ -57,11 +57,13 @@ function openScriptStore() {
 
 /** APPLY=1 or --apply writes; everything else is a dry run. */
 function isApply(argv = process.argv, env = process.env) {
+  // off-by-default: 2026-11-19 ops scripts default to a dry run (class b); writing needs the explicit word
   return env.APPLY === '1' || argv.includes('--apply');
 }
 
 /** OVERWRITE=1 or --overwrite replaces stored values that differ (import only). */
 function isOverwrite(argv = process.argv, env = process.env) {
+  // off-by-default: 2026-11-19 ops scripts never overwrite a stored secret unless asked (class b)
   return env.OVERWRITE === '1' || argv.includes('--overwrite');
 }
 

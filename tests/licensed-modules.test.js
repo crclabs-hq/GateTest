@@ -33,7 +33,7 @@ describe('registry', () => {
     const cfg = new GateTestConfig(process.cwd());
     assert.ok(!cfg.getSuite('standard').includes('noSlop'));
     for (const s of ['full', 'nuclear', 'no-slop']) assert.ok(cfg.getSuite(s).includes('noSlop'), s);
-    assert.strictEqual(cfg.getSuite('standard').length, 48);
+    assert.strictEqual(cfg.getSuite('standard').length, 49);
   });
 });
 

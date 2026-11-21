@@ -1,0 +1,85 @@
+{
+  "contract": "finding-labels.v1",
+  "schema": "finding-labels.v1.schema.json",
+  "valid": [
+    {
+      "name": "fix touched the flagged line (tp)",
+      "batch": {
+        "schemaVersion": 1, "host": "gluecron", "repository": "acme/widgets", "prNumber": 42,
+        "mergeSha": "cccccccccccccccccccccccccccccccccccccccc", "emittedAt": "2026-11-20T10:00:00Z",
+        "labels": [
+          { "findingId": "f1_0123456789abcdef0123456789abcdef", "rule": "secrets:hardcoded-key", "file": "src/a.js", "line": 42,
+            "label": "tp", "evidence": "fix-touched-line", "reason": "line-changed" }
+        ]
+      }
+    },
+    {
+      "name": "fix touched a nearby line (weaker tp)",
+      "batch": {
+        "schemaVersion": 1, "host": "gluecron", "repository": "acme/widgets",
+        "mergeSha": "cccccccccccccccccccccccccccccccccccccccc", "emittedAt": "2026-11-20T10:00:00Z",
+        "labels": [
+          { "findingId": "f1_0123456789abcdef0123456789abcdef", "label": "tp", "evidence": "fix-touched-nearby(3)" }
+        ]
+      }
+    },
+    {
+      "name": "gatetestignore entry (fp) and an inline marker (fp)",
+      "batch": {
+        "schemaVersion": 1, "host": "gluecron", "repository": "acme/widgets", "prNumber": 7,
+        "mergeSha": "cccccccccccccccccccccccccccccccccccccccc", "emittedAt": "2026-11-20T10:00:00.250Z",
+        "labels": [
+          { "findingId": "f1_0123456789abcdef0123456789abcdef", "label": "fp", "evidence": "gatetestignore", "reason": "ignore-added" },
+          { "findingId": "f1_fedcba9876543210fedcba9876543210", "label": "fp", "evidence": "inline-marker:secrets-ok" },
+          { "findingId": "f1_fedcba9876543210fedcba9876543211", "label": "fp", "evidence": "error-ok" }
+        ]
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "free-text reason is refused, not stored and not truncated",
+      "expectedError": "pattern $.labels[0].reason",
+      "batch": {
+        "schemaVersion": 1, "host": "gluecron", "repository": "acme/widgets",
+        "mergeSha": "cccccccccccccccccccccccccccccccccccccccc", "emittedAt": "2026-11-20T10:00:00Z",
+        "labels": [
+          { "findingId": "f1_0123456789abcdef0123456789abcdef", "label": "fp", "evidence": "gatetestignore", "reason": "Alice said this is a test key in prod.js" }
+        ]
+      }
+    },
+    {
+      "name": "a tp cannot be proved by an ignore entry",
+      "expectedError": "pairing $.labels[0]",
+      "batch": {
+        "schemaVersion": 1, "host": "gluecron", "repository": "acme/widgets",
+        "mergeSha": "cccccccccccccccccccccccccccccccccccccccc", "emittedAt": "2026-11-20T10:00:00Z",
+        "labels": [
+          { "findingId": "f1_0123456789abcdef0123456789abcdef", "label": "tp", "evidence": "gatetestignore" }
+        ]
+      }
+    },
+    {
+      "name": "an unknown marker name is refused",
+      "expectedError": "marker $.labels[0].evidence",
+      "batch": {
+        "schemaVersion": 1, "host": "gluecron", "repository": "acme/widgets",
+        "mergeSha": "cccccccccccccccccccccccccccccccccccccccc", "emittedAt": "2026-11-20T10:00:00Z",
+        "labels": [
+          { "findingId": "f1_0123456789abcdef0123456789abcdef", "label": "fp", "evidence": "inline-marker:not-a-marker" }
+        ]
+      }
+    },
+    {
+      "name": "an id that is not the opaque f1_ shape is refused",
+      "expectedError": "pattern $.labels[0].findingId",
+      "batch": {
+        "schemaVersion": 1, "host": "gluecron", "repository": "acme/widgets",
+        "mergeSha": "cccccccccccccccccccccccccccccccccccccccc", "emittedAt": "2026-11-20T10:00:00Z",
+        "labels": [
+          { "findingId": "secrets:hardcoded-key:src/a.js:42", "label": "tp", "evidence": "fix-touched-line" }
+        ]
+      }
+    }
+  ]
+}

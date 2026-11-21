@@ -19,6 +19,7 @@ const path = require('path');
 
 const CrossFileTaint = require('../src/modules/cross-file-taint.js');
 const { assertNotSuperlinear } = require('./helpers/bounded-work');
+const { bindingScopes } = require('../src/core/binding-scopes.js');
 
 const FLOW = "const express = require('express');\nconst app = express();\napp.get('/x', (req, res) => {\n  const q = req.query.q;\n  eval(q);\n  res.send('ok');\n});\n";
 const roots = [];
@@ -104,5 +105,21 @@ describe('crossFileTaint: growth in functions per file', () => {
       const root = project({ 'big.js': fns(n) });
       return () => run(root);
     }, { sizes: [100, 800] });
+  });
+});
+
+describe('bindingScopes.idAt: innermost callable, indexed lookup', () => {
+  // The lookup was a pass over every range per query (quadratic on a file of thousands of functions);
+  // it is now a sorted search. Control pair: nested, sibling and top-level offsets all answer as before.
+  const src = 'const top = 1;\nfunction outer(a) {\n  const x = 1;\n  function inner(b) { return b; }\n  return x;\n}\nconst gap = 2;\nconst arrow = (c) => c;\n';
+  it('nested, sibling and top-level offsets resolve to the innermost callable, or -1', () => {
+    const s = bindingScopes(src);
+    const at = (needle) => s.idAt(src.indexOf(needle));
+    assert.strictEqual(at('const top'), -1, 'top level before any function');
+    assert.strictEqual(at('const gap'), -1, 'top level between functions');
+    const outerId = at('const x');
+    const innerId = at('return b');
+    assert.ok(outerId >= 0 && innerId >= 0 && innerId !== outerId, 'inner function is its own scope');
+    assert.strictEqual(at('return x'), outerId, 'back in the outer function after the inner one');
   });
 });

@@ -20,7 +20,7 @@ const FULL_ANIMATION_MODULES = [
   "memory", "syntax", "lint", "secrets", "codeQuality", "unitTests",
   "integrationTests", "e2e", "visual", "accessibility", "performance",
   "security", "seo", "links", "compatibility", "dataIntegrity",
-  "documentation", "dependencies", "sbom", "dockerfile", "ciSecurity",
+  "documentation", "dependencies", "cveFeed", "sbom", "dockerfile", "ciSecurity",
   "shell", "sqlMigrations", "terraform", "kubernetes", "promptSafety",
   "deadCode", "secretRotation", "webHeaders", "estate", "typescriptStrictness",
   "undefinedRef", "flakyTests", "errorSwallow", "forensicStub", "noSlop", "nPlusOne", "retryHygiene",

@@ -46,6 +46,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /** Ships OFF by default — anything but the exact string '1' is disabled. */
 function releaseNotifyEnabled(env = process.env) {
+  // off-by-default: 2026-11-19 customer e-mail: the Merjax publish workflow never calls the notify route and needs a token Craig holds (class c, d); docs/ops/FEATURE-SWITCHES.md
   return env.GATETEST_RELEASE_NOTIFY_ENABLED === '1';
 }
 

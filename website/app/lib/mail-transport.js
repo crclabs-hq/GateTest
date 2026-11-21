@@ -51,6 +51,7 @@ function platformKey(env = process.env) {
 let warnedAlias = false;
 /** Which provider a send will use: 'resend' | 'tallrig' | 'none'. */
 function mailProvider(env = process.env) {
+  // off-by-default: 2026-11-19 the Tallrig mail transport is flipped by Craig after scripts/ops/mail-test.js proves it on the box (class d)
   const explicit = String(env.MAIL_PROVIDER || '').trim().toLowerCase();
   if (explicit === PLATFORM_PROVIDER || explicit === 'resend') return explicit;
   if (Object.prototype.hasOwnProperty.call(DEPRECATED_PROVIDER_ALIASES, explicit)) {

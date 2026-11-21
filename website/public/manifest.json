@@ -1,7 +1,7 @@
 {
   "name": "GateTest",
   "short_name": "GateTest",
-  "description": "AI-powered QA platform. 124 modules scan your entire codebase.",
+  "description": "AI-powered QA platform. 125 modules scan your entire codebase.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#040b22",

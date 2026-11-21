@@ -123,6 +123,7 @@ export const MODULE_CATEGORIES: ModuleCategory[] = [
     blurb: "Catches the supply-chain takeovers, container exploits, and CI/CD foot-guns.",
     modules: [
       { name: "dependencies", description: "Supply-chain hygiene across npm, pip, Pipenv, Poetry, go.mod, Cargo, Bundler, Composer, Maven, Gradle.", example: "left-pad in package.json pinned to 'latest' — supply-chain risk" },
+      { name: "cveFeed", description: "Live advisory lookup for every pinned dependency in your lockfiles, malicious-package reports included. Sends package names and versions only, never your code; offline runs say not checked.", example: "next@14.2.20 in package-lock.json is affected by CVE-2025-29927 (authorization bypass), fixed in 14.2.25" },
       { name: "dockerfile", description: "Root user, :latest tags, curl|sh, apt hygiene, secrets-in-layers, cache bloat.", example: "USER not set — container runs as root" },
       { name: "ciSecurity", description: "GitHub Actions hardening — action pinning, pwn-request, shell injection, secrets-in-logs, permissions.", example: "actions/checkout@v4 unpinned to SHA — supply-chain risk" },
       { name: "ciParamValidator", description: "Validates GitHub Actions with: inputs against action schemas.", example: "actions/upload-artifact: invalid input 'retention' (typo of 'retention-days')" },

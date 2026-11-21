@@ -142,7 +142,6 @@ const EXEMPT_SITES = [
   ["src/modules/agentic.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
   ["src/modules/ai-review.js", "https.request(", "options", VENDOR, 1],
   ["src/modules/architecture-drift.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
-  ["src/modules/cve-feed.js", "fetch(", "url", 'OSV batch endpoint constant (OSV_BATCH_URL)', 1],
   ["src/modules/fake-fix-detector.js", "https.request(", "options", VENDOR, 1],
   ["src/modules/intent-verification.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
   ["src/modules/regression-predictor.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],

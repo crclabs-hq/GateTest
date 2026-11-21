@@ -1,6 +1,6 @@
 # GateTest Module Reference
 
-The full competitive tool-replacement table — which of the 121 modules replaces which market tool.
+The full competitive tool-replacement table — which of the 125 modules replaces which market tool.
 
 > Split out of CLAUDE.md (the Bible) 2026-07-07 to keep every session's context lean.
 > The Bible holds rules + current truth; this file holds the detail. Nothing was deleted.
@@ -94,6 +94,18 @@ Owned elsewhere, not re-detected: `throw new Error("not implemented")`, lorem ip
 **Suite `no-slop`** (13 modules: noSlop, forensicStub, errorSwallow, claudeCompliance, typescriptStrictness, codeQuality, secrets, hardcodedUrl, envVars, deadCode, duplicateCode, dependencies, fakeFixDetector): `gatetest --suite no-slop --diff` is the pre-merge banned-pattern gate. Add it to a pre-push hook or CI step as an option; the `integrations/` templates are unchanged.
 
 **The CI step** (Craig 2026-11-04, mandatory for every platform that runs CI): `gatetest --module noSlop --since <base>` exits 1 on a `noSlop:banned-line` error. GateTest's own merge gate runs it as `node bin/gatetest.js --module noSlop --since origin/main` (`.gluecron/workflows/ci.yml`, right after the merge-base step). Any customer pipeline adds the same one line; `--suite no-slop --diff` runs the 13-module view locally. The rules are in `docs/NO-SLOP-RULES.md`.
+
+### Module 125: cveFeed (2026-11-15; `standard`, `full`, `nuclear`; not `quick`, Craig's call under Boss Rule 3)
+
+Built 2026-06 and left unregistered by Known Issues #32 and #110 (the network-call policy). Craig's rule of 2026-11-15, everything built is turned on unless testing shows real harm, registered it. It looks every pinned dependency in the lockfiles up against OSV.dev (`POST /v1/querybatch`, then `GET /v1/vulns/<id>` for the detail the batch answer leaves out): npm (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`), PyPI (pinned `requirements.txt`), Go (`go.sum`), crates.io (`Cargo.lock`) and RubyGems (`Gemfile.lock`). Packagist and Maven are NOT read: the module has no parser for `composer.lock` or `pom.xml` yet.
+
+| Check | Check name | Fires | Stays quiet |
+|---|---|---|---|
+| Known-malicious package | `cve-feed:malicious:<ecosystem>:<name>` (error) | an advisory whose id starts `MAL-` for a locked name@version | the same package at a version with no advisory |
+| Vulnerable dependency | `cve-feed:<ecosystem>:<name>:<advisory id>` | error for CRITICAL and HIGH (CVSS v3 score, scored from the vector OSV sends, else the database's own rating), warning for MEDIUM, LOW and UNKNOWN | a version with no advisory; the summary line is evidence of having looked. The fix named is the one for the release line installed |
+| Not checked | `cve-feed:offline`, `cve-feed:api-unavailable`, `cve-feed:not-checked:{dependency-cap,partial,advisory-detail}` | `--offline` / `GATETEST_OFFLINE=1`; OSV.dev unreachable or refusing; more than 3000 pinned dependencies; a failed batch; advisories whose detail was not fetched (200 per scan) | a complete, answered lookup |
+
+What leaves the machine: ecosystem, package name and version, and advisory ids, over HTTPS to `api.osv.dev` through `src/core/guarded-fetch.js`. Never code, paths, file names or the repository (`tests/cve-feed-registered.test.js` captures the request body). A scan with no lockfile is not applicable. `--offline` turns the lookup off. Tests: `tests/cve-feed.test.js`, `tests/cve-feed-registered.test.js`, `tests/dependencies-supply-chain.test.js`.
 
 ### Absence checks on a partial tree (2026-11-15; every module that concludes "X is missing", module count unchanged at 124)
 

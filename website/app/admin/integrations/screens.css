@@ -1,0 +1,140 @@
+/*
+ * Presentation shared by the Integrations, Ops app, Launch and Secrets
+ * screens (DESIGN.md, glossy finish 2026-11-16). Tokens only: there is no
+ * colour literal here (tokens.css is the one home). Amber appears only under
+ * a finding selector; passed is the blue orb; not checked is the hollow ring.
+ *
+ *   .gt-scr          the screen root: lowers the corner sheen on its plates
+ *   .gt-ruled        a ruled table inside a plate (rows ruled, never boxed)
+ *   .gt-pill         a categorical value in Geist Mono 12.5 px
+ *   .gt-note         a banner: glass at low strength, a mark first
+ *   .gt-code-plate   the one-time pairing code
+ *   .gt-destructive  the destructive-action modifier (shape + word, no red)
+ */
+
+/* DESIGN.md section 7: small secondary text must not sit under the sheen, so
+   the plates of these screens carry the sheen at about a third of its strength
+   and it fades out earlier. The text keeps its colour. */
+.gt-scr {
+  --gt-scr-glass:
+    linear-gradient(118deg, color-mix(in srgb, var(--gt-admin-white) 6%, transparent) 0, transparent 20%),
+    var(--gt-admin-glass-fill);
+  color: var(--gt-admin-ink-1);
+}
+.gt-scr :is(.gt-panel, .gt-stat-strip, .gt-code-plate, .gt-plate) {
+  background: var(--gt-scr-glass);
+}
+.gt-plate {
+  background: var(--gt-scr-glass);
+  border: 1px solid var(--gt-admin-panel-line);
+  border-radius: var(--gt-admin-radius-panel);
+  box-shadow: var(--gt-admin-glass-shadow);
+  -webkit-backdrop-filter: var(--gt-admin-blur);
+  backdrop-filter: var(--gt-admin-blur);
+  min-width: 0;
+}
+.gt-scr .gt-page-h { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; }
+.gt-scr .gt-page-h p { max-width: 46rem; color: var(--gt-admin-ink-2); font-size: 14px; line-height: 20px; }
+.gt-scr .gt-panel-h { border-bottom: 1px solid var(--gt-admin-line); padding-bottom: 10px; }
+.gt-scr .gt-panel-b { padding: 0 16px 16px; }
+.gt-scr .gt-panel-b > .gt-ruled-wrap { margin: 0 -16px -16px; }
+.gt-scr.gt-stack { display: flex; flex-direction: column; gap: 14px; }
+.gt-link {
+  color: var(--gt-admin-sky);
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.gt-link:focus-visible,
+.gt-ruled-wrap:focus-visible { outline: 2px solid var(--gt-admin-sky); outline-offset: 2px; }
+
+/* ---- ruled table ---------------------------------------------------------- */
+.gt-ruled-wrap { overflow-x: auto; }
+.gt-ruled { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 18px; }
+.gt-ruled th,
+.gt-ruled td { text-align: left; vertical-align: middle; height: 42px; padding: 0 18px; border-bottom: 1px solid var(--gt-admin-line); white-space: nowrap; }
+.gt-ruled thead th { height: 38px; font-size: 12px; font-weight: 600; color: var(--gt-admin-ink-2); border-bottom-color: var(--gt-admin-line-2); }
+.gt-ruled td { color: var(--gt-admin-ink-1); }
+.gt-ruled tbody tr:last-child > td { border-bottom: 0; }
+.gt-ruled tbody tr:hover { background: var(--gt-admin-hover); }
+.gt-ruled .gt-m { font-family: var(--gt-admin-mono); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.gt-ruled .gt-dim { color: var(--gt-admin-ink-2); }
+.gt-ruled td.gt-nr { white-space: normal; height: auto; padding: 14px 18px; color: var(--gt-admin-ink-2); }
+.gt-ruled td.gt-nr > span { display: inline-flex; align-items: baseline; gap: 10px; }
+.gt-ruled td.gt-nr .gt-mk { transform: translateY(2px); }
+
+.gt-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: var(--gt-admin-radius-pill);
+  border: 1px solid var(--gt-admin-line-2);
+  background: var(--gt-admin-panel);
+  font: 500 12.5px/18px var(--gt-admin-mono);
+  color: var(--gt-admin-ink-1);
+}
+/* A finding: the amber square beside the word, never the colour alone. */
+.gt-pill[data-finding] { border-color: var(--gt-admin-found-line); background: var(--gt-admin-found-fill); color: var(--gt-admin-found-ink); font-weight: 600; }
+
+/* ---- banners -------------------------------------------------------------- */
+.gt-note {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: var(--gt-admin-radius-inner);
+  border: 1px solid var(--gt-admin-line-2);
+  background: var(--gt-scr-glass, var(--gt-admin-panel));
+  box-shadow: inset 0 1px 0 var(--gt-admin-panel-top);
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--gt-admin-ink-1);
+}
+.gt-note .gt-mk { transform: translateY(2px); }
+.gt-note[data-state="cannot-tell"] { border-style: dashed; color: var(--gt-admin-ink-2); }
+.gt-note[data-state="failed"] { border-color: var(--gt-admin-found-line); background: var(--gt-admin-found-fill); }
+
+/* ---- the one-time pairing code -------------------------------------------- */
+.gt-code-plate {
+  background: var(--gt-scr-glass);
+  border: 1px solid var(--gt-admin-panel-line);
+  border-radius: var(--gt-admin-radius-panel);
+  box-shadow: var(--gt-admin-glass-shadow);
+  padding: 16px 20px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 20px;
+}
+.gt-code-plate .gt-code { font: 600 28px/36px var(--gt-admin-mono); letter-spacing: 0.15em; color: var(--gt-admin-ink-1); }
+.gt-code-plate p { margin: 0; font-size: 13px; color: var(--gt-admin-ink-2); }
+
+/* ---- destructive: shape + word, no hue --------------------------------------
+   DESIGN.md has no red and says nothing about a destructive control, so it is
+   told by SHAPE and WORD: a rounded rectangle (radius-inner) where every other
+   button is a pill, a 2 px ink outline, and the verb spelled out on it
+   (Delete, Revoke, Remove them and apply). The confirming step is the typed
+   name or the step-up prompt, never the click alone. */
+.gt-destructive:is(.gs-btn, .gt-admin-btn) {
+  border-radius: var(--gt-admin-radius-inner);
+  border: 2px solid var(--gt-admin-ink-1);
+  font-weight: 600;
+}
+.gt-destructive.gt-solid:is(.gs-btn, .gt-admin-btn) {
+  background: linear-gradient(180deg, var(--gt-admin-white), color-mix(in srgb, var(--gt-admin-sky) 60%, var(--gt-admin-white)));
+  color: var(--gt-admin-navy-2);
+  box-shadow: inset 0 1px 0 var(--gt-admin-white);
+}
+.gt-destructive:is(.gs-btn, .gt-admin-btn):disabled { border-color: var(--gt-admin-line-2); }
+
+/* ---- phones: a ruled table becomes a stack of labelled rows ----------------- */
+@media (max-width: 720px) {
+  .gt-ruled[data-stack] thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .gt-ruled[data-stack], .gt-ruled[data-stack] tbody, .gt-ruled[data-stack] tr, .gt-ruled[data-stack] td { display: block; width: 100%; }
+  .gt-ruled[data-stack] tbody tr { padding: 8px 0; border-bottom: 1px solid var(--gt-admin-line-2); }
+  .gt-ruled[data-stack] tbody tr:last-child { border-bottom: 0; }
+  .gt-ruled[data-stack] td { height: auto; min-height: 28px; padding: 3px 18px; border-bottom: 0; white-space: normal; overflow-wrap: anywhere; }
+  .gt-ruled[data-stack] td[data-label]::before { content: attr(data-label); display: block; font-size: 12px; font-weight: 600; color: var(--gt-admin-ink-2); }
+}
