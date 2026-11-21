@@ -69,6 +69,24 @@ describe('the pages never print a cadence the data has not earned', () => {
   });
 });
 
+describe('no claim of a schedule that does not run on the git host', () => {
+  const forbidden = /scheduled every Monday|weekly run|runs weekly|regenerated nightly|nightly full-suite self-scan/i;
+  for (const f of ['website/app/precision/page.tsx', 'website/app/precision/LanguageRecall.tsx', 'website/app/lib/head-to-head.js',
+    'website/app/components/home/HomeCorpus.tsx', 'website/app/components/home/HomeNumbers.tsx', 'website/app/components/HomeModuleBreakdown.tsx']) {
+    it(`${f} claims no weekly or nightly refresh`, () => assert.ok(!forbidden.test(read(f)), f));
+  }
+  it('control: a .gluecron workflow for the head-to-head table does not exist (so no schedule may be claimed)', () => {
+    const wf = fs.readdirSync(path.join(ROOT, '.gluecron', 'workflows')).join('\n');
+    assert.ok(!/head-to-head/i.test(wf));
+  });
+  it('the head-to-head staleness sentence is said once and names the real position', () => {
+    const { stalenessSentence } = require('../website/app/lib/head-to-head.js');
+    const s = stalenessSentence({ generatedAt: '2026-10-05T00:00:00Z' }, new Date('2026-11-20T00:00:00Z'));
+    assert.match(s, /^That is 46 days ago/);
+    assert.ok(!/Last measured/.test(s));
+  });
+});
+
 describe('head-to-head cells are compact', () => {
   const reason = 'needs a running server and a scanner token';
   it('"not measured — reason" prints "not measured" once with the reason as a footnote', () => {

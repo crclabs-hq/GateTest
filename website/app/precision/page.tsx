@@ -95,7 +95,7 @@ const generated = new Date(precision.generatedAt);
 const h2hMeasured = headToHead.repos.length;
 const h2hCorpus = headToHead.corpusSize;
 // null when the table is current; a plain-language sentence once it is
-// older than STALE_AFTER_DAYS, so a stalled weekly run never reads as a
+// older than STALE_AFTER_DAYS, so an unrun table never reads as a
 // fresh measurement (Doctrine #6).
 const h2hStale = stalenessSentence(headToHead);
 const h2hFresh = freshness(headToHead.generatedAt, MAX_AGE_DAYS.headToHead, { engineVersion: headToHead.engineVersion });

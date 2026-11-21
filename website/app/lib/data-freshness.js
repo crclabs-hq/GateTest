@@ -15,7 +15,7 @@
 /** Days a figure may age before its page stops calling it current. One home, per data file. */
 const MAX_AGE_DAYS = Object.freeze({
   precision: 3, // refreshed by the nightly corpus; three days tolerates a weekend
-  headToHead: 14, // weekly, plus slack for a missed Monday (head-to-head.js STALE_AFTER_DAYS)
+  headToHead: 14, // no schedule on the git host; matches head-to-head.js STALE_AFTER_DAYS
   languageRecall: 30, // no schedule; a month is the longest it may read as current
 });
 

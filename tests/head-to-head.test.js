@@ -541,7 +541,8 @@ describe('stalenessSentence', () => {
     const sentence = stalenessSentence(doc, late);
     assert.ok(sentence, 'a 15-day-old document must get a sentence');
     assert.match(sentence, /15 days ago/);
-    assert.match(sentence, /weekly run/);
+    assert.match(sentence, /no schedule on the git host/);
+    assert.doesNotMatch(sentence, /weekly|every Monday/i, 'the only schedule is on the frozen mirror');
   });
 
   it('negative control: a document within STALE_AFTER_DAYS gets no sentence', () => {

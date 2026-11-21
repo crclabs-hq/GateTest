@@ -28,11 +28,11 @@ const TOOL_TIMEOUT_MS = 10 * 60 * 1000;
 const SOURCE = 'scripts/head-to-head.js';
 
 /**
- * The workflow runs weekly (.github/workflows/head-to-head.yml, Monday
- * 05:00 UTC). Twice that cadence, plus slack for a missed Monday, is the
- * line between "the schedule hasn't landed yet" and "something is broken":
- * past this the page must say so in plain language rather than let a stale
- * table read as freshly measured (Doctrine #6).
+ * The only schedule is .github/workflows/head-to-head.yml (weekly, Monday
+ * 05:00 UTC) on the frozen GitHub mirror; .gluecron/workflows has none, so on
+ * the git host the table is re-measured when someone runs the script. Past
+ * this many days the page must say so in plain language rather than let a
+ * stale table read as freshly measured (Doctrine #6).
  */
 const STALE_AFTER_DAYS = 14;
 
@@ -136,7 +136,7 @@ function daysSinceGenerated(doc, now = new Date()) {
 function stalenessSentence(doc, now = new Date()) {
   const days = daysSinceGenerated(doc, now);
   if (days === null || days <= STALE_AFTER_DAYS) return null;
-  return `Last measured ${days} days ago; the weekly run is scheduled every Monday; this table shows the last result that was published, which can be older than the last run.`;
+  return `That is ${days} days ago, and no schedule on the git host re-runs this table today: it is re-measured when the script is run.`;
 }
 
 // ---------------------------------------------------------------------------
