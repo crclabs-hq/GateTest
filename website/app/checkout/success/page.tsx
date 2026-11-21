@@ -27,7 +27,7 @@ import Link from "next/link";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { StateGlyph } from "@/app/components/StateGlyph";
 
-type Verdict = { state: string; mode?: string; tier?: string; retryAfter?: number };
+type Verdict = { state: string; mode?: string; tier?: string; retryAfter?: number; scope?: string };
 
 type State =
   | { kind: "verifying" }
@@ -37,7 +37,7 @@ type State =
   | { kind: "unpaid" }
   | { kind: "expired" }
   | { kind: "not_checked" }
-  | { kind: "wait"; seconds: number };
+  | { kind: "wait"; seconds: number; scope: "client" | "global" };
 
 const VERIFY_TIMEOUT_MS = 15_000;
 const HANDOFF_TIMEOUT_MS = 15_000;
@@ -48,7 +48,7 @@ function stateFor(v: Verdict): State {
   if (v.state === "unpaid") return { kind: "unpaid" };
   if (v.state === "expired") return { kind: "expired" };
   if (v.state === "not_found") return { kind: "not_found" };
-  if (v.state === "rate_limited") return { kind: "wait", seconds: Math.min(60, Math.max(1, Math.ceil(Number(v.retryAfter) || 5))) };
+  if (v.state === "rate_limited") return { kind: "wait", seconds: Math.min(60, Math.max(1, Math.ceil(Number(v.retryAfter) || 5))), scope: v.scope === "global" ? "global" : "client" };
   return { kind: "not_checked" };
 }
 
@@ -184,13 +184,13 @@ export default function CheckoutSuccess() {
   if (state.kind === "not_checked")
     return (
       <Notice title="Payment not checked" sessionId={sessionId} retry={retry}>
-        <p>We could not reach Stripe to confirm this payment, so we are not telling you either way. Check again in a moment. If it keeps failing, write to us with your receipt and we will confirm it by hand.</p>
+        <p>We could not confirm this payment just now, so we are not telling you either way. Check again in a moment. If it keeps failing, write to us with your receipt and we will confirm it by hand.</p>
       </Notice>
     );
   if (state.kind === "wait")
     return (
       <Notice title="Payment not checked yet" sessionId={sessionId} retry={retry} waitSeconds={state.seconds}>
-        <p>We have had a lot of checks from your connection, so we paused this one. Check again in {state.seconds} second{state.seconds === 1 ? "" : "s"}; the button unlocks then. Nothing has been charged or started by waiting.</p>
+        <p>{state.scope === "global" ? "We are checking a lot of payments right now." : "We have had a lot of checks from your connection."} Check again in {state.seconds} second{state.seconds === 1 ? "" : "s"}; the button unlocks then. Waiting does not affect your payment. If you need it confirmed sooner, write to us with your receipt.</p>
       </Notice>
     );
   if (state.kind === "handoff")

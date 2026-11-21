@@ -35,6 +35,8 @@ const GLOBAL_KEY = 'checkout-verify-global';
 const NO_STORE = { 'Cache-Control': 'no-store' };
 const KNOWN_TIERS = new Set(['quick', 'full', 'scan_fix', 'nuclear', 'continuous', 'mcp', 'no_slop_gate']);
 
+// Backstop only: the shared lookup bounds itself (overall deadline destroys the socket);
+// this covers an injected fetcher that does not, so the route always answers.
 function withTimeout(promise, ms) {
   let timer;
   const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), ms); });
@@ -70,10 +72,11 @@ async function verifyCheckoutSession({ sessionId, stripeSecretKey, fetchStripeSe
 
 const retryAfterOf = (r) => String(Math.max(1, Math.ceil((r.resetMs || 1000) / 1000)));
 
-function limited(check) {
+function limited(check, scope) {
   if (check.failedClosed) return { status: 503, body: { state: 'not_checked' }, headers: { ...NO_STORE, 'Retry-After': '5' } };
   const retryAfter = retryAfterOf(check);
-  return { status: 429, body: { state: 'rate_limited', retryAfter: Number(retryAfter) }, headers: { ...NO_STORE, 'Retry-After': retryAfter } };
+  // scope says which limit fired ("client" | "global") so the page can tell the truth; no counts.
+  return { status: 429, body: { state: 'rate_limited', scope, retryAfter: Number(retryAfter) }, headers: { ...NO_STORE, 'Retry-After': retryAfter } };
 }
 
 /**
@@ -95,10 +98,10 @@ async function handleVerifyRequest({ sessionId, req, clientLimiter, globalLimite
     const retryAfter = client.headers && client.headers['Retry-After'];
     return client.status === 503
       ? limited({ failedClosed: true })
-      : limited({ resetMs: Number(retryAfter) * 1000 });
+      : limited({ resetMs: Number(retryAfter) * 1000 }, 'client');
   }
   const global = await globalLimiter.limiter.check(GLOBAL_KEY);
-  if (!global.allowed) return limited(global);
+  if (!global.allowed) return limited(global, 'global');
   const result = await verifyCheckoutSession({ sessionId, stripeSecretKey, fetchStripeSession, timeoutMs });
   // not_checked is "could not verify just now": a 503 so nothing treats it as an answer.
   if (result.state === 'not_checked') return { status: 503, body: { state: 'not_checked' }, headers: { ...NO_STORE, 'Retry-After': '5' } };

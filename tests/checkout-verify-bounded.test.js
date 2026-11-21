@@ -61,6 +61,7 @@ describe('verify route: limits', () => {
     const out = await r.call(SID);
     assert.equal(out.status, 429);
     assert.equal(out.body.state, 'rate_limited');
+    assert.equal(out.body.scope, 'client');
     assert.ok(Number(out.headers['Retry-After']) >= 1);
     assert.equal(out.headers['Cache-Control'], 'no-store');
     assert.equal(r.calls.stripe, stripeBefore, 'a limited request never reaches Stripe');
@@ -79,6 +80,7 @@ describe('verify route: limits', () => {
     assert.equal((await r.call(SID, '198.51.100.2')).status, 200);
     const out = await r.call(SID, '198.51.100.3');
     assert.equal(out.status, 429);
+    assert.equal(out.body.scope, 'global');
     assert.ok(out.headers['Retry-After']);
   });
 
@@ -120,22 +122,74 @@ describe('verify route: bounded Stripe call', () => {
     assert.ok(out.headers['Retry-After']);
   });
 
-  it('the shared lookup (one definition) destroys a hung socket at the timeout (local hung server, no Stripe)', async () => {
-    // defaultFetchStripeSession targets api.stripe.com:443; point https at a hung local server instead.
+  /** Run `fn` with https.request pointed at a local server built by `handler`; reports the sockets the server saw close. */
+  async function withLocal(handler, fn) {
     const https = require('node:https');
     const orig = https.request;
-    const server = http.createServer(() => { /* never answers */ });
+    const sockets = [];
+    const server = http.createServer(handler);
+    server.on('connection', (sock) => { const rec = { closed: false }; sock.on('close', () => { rec.closed = true; }); sockets.push(rec); });
     await new Promise((res) => server.listen(0, '127.0.0.1', res));
     https.request = (opts, cb) => http.request({ ...opts, hostname: '127.0.0.1', port: server.address().port }, cb);
     try {
-      const t0 = Date.now();
-      await assert.rejects(defaultFetchStripeSession(SID, 'sk_test_fake', 60), /timeout/);
-      assert.ok(Date.now() - t0 < 1500);
+      await fn(sockets);
     } finally {
       https.request = orig;
       server.closeAllConnections();
       await new Promise((res) => server.close(res));
     }
+  }
+  const settleMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  const timeoutHandles = () => process.getActiveResourcesInfo().filter((n) => n === 'Timeout').length;
+
+  const STALLS = {
+    'accepts and never answers': () => { /* nothing */ },
+    'headers, then the body stalls': (q, res) => { res.writeHead(200); res.flushHeaders(); },
+    'one byte per second (idle timeout never trips)': (q, res) => {
+      res.writeHead(200);
+      const t = setInterval(() => res.write('x'), 100);
+      res.on('close', () => clearInterval(t));
+    },
+  };
+  for (const [name, handler] of Object.entries(STALLS)) {
+    it(`the shared lookup is bounded by its own deadline and destroys the socket: ${name}`, async () => {
+      await withLocal(handler, async (sockets) => {
+        const t0 = Date.now();
+        await assert.rejects(defaultFetchStripeSession(SID, 'sk_test_fake', 300), /timeout/);
+        assert.ok(Date.now() - t0 < 1500, 'rejected at the deadline');
+        await settleMs(100);
+        assert.equal(sockets.length, 1);
+        assert.equal(sockets[0].closed, true, 'the server saw the socket closed');
+      });
+    });
+  }
+
+  it('both callers are bounded by the function itself (no outer race): verify state and report access', async () => {
+    const { resolveFullReportAccess } = require('../website/app/lib/full-report-auth-core.js');
+    const origErr = console.error;
+    console.error = () => {};
+    try {
+      await withLocal(STALLS['one byte per second (idle timeout never trips)'], async (sockets) => {
+        const t0 = Date.now();
+        const v = await core.verifyCheckoutSession({ sessionId: SID, stripeSecretKey: 'sk_test_fake', timeoutMs: 300, fetchStripeSession: (id, k, ms) => defaultFetchStripeSession(id, k, ms) });
+        assert.equal(v.state, 'not_checked');
+        const ok = await resolveFullReportAccess({ isAdmin: false, sessionId: 'cs_test_hung', stripeSecretKey: 'sk_test_x', fetchStripeSession: (id, k) => defaultFetchStripeSession(id, k, 300) });
+        assert.equal(ok, false);
+        assert.ok(Date.now() - t0 < 2500);
+        await settleMs(100);
+        assert.ok(sockets.length === 2 && sockets.every((s) => s.closed), 'both sockets destroyed');
+      });
+    } finally { console.error = origErr; }
+  });
+
+  it('control: a normal fast response resolves and leaves no timer pending', async () => {
+    await withLocal((q, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(paid())); }, async () => {
+      const before = timeoutHandles();
+      const out = await defaultFetchStripeSession(SID, 'sk_test_fake', 60_000);
+      assert.equal(out.object, 'checkout.session');
+      await settleMs(20);
+      assert.ok(timeoutHandles() <= before, 'the 60 s deadline timer was cleared');
+    });
   });
 
   it('the verify route imports the shared lookup and keeps no second one', () => {
@@ -197,6 +251,10 @@ describe('page: verify status handling', () => {
     assert.match(page, /res\.status === 429/);
     assert.match(page, /res\.ok \? res\.json\(\) : \{ state: "not_checked" \}/);
     assert.match(page, /state\.kind === "wait"/);
+    assert.match(page, /scope === "global" \? "We are checking a lot of payments right now\."/);
+    assert.match(page, /Waiting does not affect your payment/);
+    assert.doesNotMatch(page, /Nothing has been charged or started by waiting|could not reach Stripe/);
+    assert.match(page, /We could not confirm this payment just now/);
     assert.doesNotMatch(page, /setInterval/);
   });
 });
