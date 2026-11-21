@@ -459,3 +459,12 @@ describe('the same flow\'s shared components say the true thing', () => {
     assert.match('rounded-xl border border-border bg-white px-4 py-3', /\bbg-white\b/);
   });
 });
+
+describe('/scan/url: no dark text on a dark card', () => {
+  it('severity words and notices use the foreground token, not -700/-800 tones that vanish on the navy ground (D03)', () => {
+    const src = read('website/app/scan/url/page.tsx');
+    assert.doesNotMatch(src, /text-(?:red|amber|emerald|sky|orange)-[78]00/);
+    // CONTROL: the old strings are what the detector looks for.
+    assert.match('text-red-800 leading-relaxed', /text-(?:red|amber|emerald|sky|orange)-[78]00/);
+  });
+});

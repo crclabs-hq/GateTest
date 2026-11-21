@@ -18,32 +18,32 @@ const SEVERITY_CONFIG = {
     dot: "bg-red-500",
     bg: "bg-red-500/5",
     border: "border-red-500/20",
-    text: "text-red-700",
-    badge: "bg-red-500/10 text-red-700",
+    text: "text-foreground",
+    badge: "bg-red-500/10 text-foreground",
   },
   warning: {
     label: "Warning",
     dot: "bg-amber-500",
     bg: "bg-amber-500/5",
     border: "border-amber-500/20",
-    text: "text-amber-700",
-    badge: "bg-amber-500/10 text-amber-700",
+    text: "text-foreground",
+    badge: "bg-amber-500/10 text-foreground",
   },
   info: {
     label: "Info",
     dot: "bg-sky-500",
     bg: "bg-sky-500/5",
     border: "border-sky-500/20",
-    text: "text-sky-700",
-    badge: "bg-sky-500/10 text-sky-700",
+    text: "text-foreground",
+    badge: "bg-sky-500/10 text-foreground",
   },
   pass: {
     label: "Pass",
     dot: "bg-emerald-500",
     bg: "bg-emerald-500/5",
     border: "border-emerald-500/20",
-    text: "text-emerald-700",
-    badge: "bg-emerald-500/10 text-emerald-700",
+    text: "text-foreground",
+    badge: "bg-emerald-500/10 text-foreground",
   },
 };
 
@@ -282,19 +282,19 @@ function UrlScanInner() {
                 </div>
                 <div className="flex flex-wrap justify-center sm:justify-start gap-3 text-sm">
                   {result.summary.critical > 0 && (
-                    <span className="text-red-700 font-medium inline-flex items-center gap-1.5">
+                    <span className="text-foreground font-medium inline-flex items-center gap-1.5">
                       <span className="inline-block h-2.5 w-2.5 rounded-full bg-red-500" aria-hidden />
                       {result.summary.critical} critical
                     </span>
                   )}
                   {result.summary.warnings > 0 && (
-                    <span className="text-amber-700 font-medium inline-flex items-center gap-1.5">
+                    <span className="text-foreground font-medium inline-flex items-center gap-1.5">
                       <span className="inline-block h-2.5 w-2.5 rounded-full bg-amber-500" aria-hidden />
                       {result.summary.warnings} warnings
                     </span>
                   )}
                   {result.summary.passed > 0 && (
-                    <span className="text-emerald-700 font-medium inline-flex items-center gap-1.5">
+                    <span className="text-foreground font-medium inline-flex items-center gap-1.5">
                       <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" aria-hidden />
                       {result.summary.passed} passed
                     </span>
@@ -325,19 +325,19 @@ function UrlScanInner() {
 
             {/* Score legend */}
             {result.summary.critical > 0 && (
-              <div className="rounded-xl border border-red-500/20 bg-red-500/5 px-4 py-3 text-sm text-red-800 leading-relaxed">
+              <div className="rounded-xl border border-red-500/20 bg-red-500/5 px-4 py-3 text-sm text-foreground leading-relaxed">
                 <strong>Your site has critical issues</strong> that could expose visitors to risk or
                 harm your search ranking. Fix the red items first.
               </div>
             )}
             {result.summary.critical === 0 && result.summary.warnings > 0 && (
-              <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 px-4 py-3 text-sm text-amber-800 leading-relaxed">
+              <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 px-4 py-3 text-sm text-foreground leading-relaxed">
                 <strong>Looking mostly good!</strong> There are a few things worth improving
                 to protect your visitors and improve your Google ranking.
               </div>
             )}
             {result.summary.critical === 0 && result.summary.warnings === 0 && (
-              <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-4 py-3 text-sm text-emerald-800 leading-relaxed">
+              <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-4 py-3 text-sm text-foreground leading-relaxed">
                 <strong>No critical or warning-level issues</strong> in these quick checks of the fetched
                 page. That is not a full audit: it does not cover pages we did not fetch or anything behind a login.
               </div>
@@ -403,7 +403,7 @@ function UrlScanInner() {
                 {result.platform.fixFiles.map((f, i) => (
                   <div key={i} className="mb-4">
                     <div className="flex items-center justify-between mb-2">
-                      <code className="text-xs text-emerald-700 font-mono">{f.filename}</code>
+                      <code className="text-xs text-foreground font-mono">{f.filename}</code>
                       <button
                         onClick={() => {
                           const blob = new Blob([f.content], { type: "text/plain" });
@@ -413,7 +413,7 @@ function UrlScanInner() {
                           a.click();
                           URL.revokeObjectURL(a.href);
                         }}
-                        className="text-xs px-3 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 hover:bg-emerald-500/20 transition-colors font-medium"
+                        className="text-xs px-3 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-foreground hover:bg-emerald-500/20 transition-colors font-medium"
                       >
                         ↓ Download
                       </button>
@@ -439,7 +439,7 @@ function UrlScanInner() {
                 <ol className="space-y-2">
                   {result.platform.manualSteps.map((step, i) => (
                     <li key={i} className="flex gap-3 text-sm text-foreground-secondary leading-relaxed">
-                      <span className="shrink-0 w-5 h-5 rounded-full bg-sky-500/10 text-sky-700 text-2xs font-bold flex items-center justify-center mt-0.5">{i + 1}</span>
+                      <span className="shrink-0 w-5 h-5 rounded-full bg-sky-500/10 text-foreground text-2xs font-bold flex items-center justify-center mt-0.5">{i + 1}</span>
                       <span>{step}</span>
                     </li>
                   ))}
