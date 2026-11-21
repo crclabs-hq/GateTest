@@ -2,8 +2,11 @@
  * POST /api/digest — trigger weekly digest delivery on-demand.
  *
  * Admin-only (GATETEST_ADMIN_PASSWORD). Used by:
- *   - .github/workflows/digest-weekly.yml  (weekly cron via curl)
- *   - Admin panel manual trigger
+ *   - gatetest-digest.timer (Mondays 08:00 UTC, Authorization: Bearer $CRON_SECRET)
+ *   - Admin panel manual trigger (admin password)
+ *
+ * The full run sends at most one digest per repository per ISO week (digest_sends),
+ * so a second fire the same week answers alreadySent and mails nobody.
  *
  * Body (optional JSON):
  *   { repo_url?: string }   — when set, send digest only for that repo
@@ -22,7 +25,13 @@ export const maxDuration = 120;
 
 const ADMIN_PASSWORD = process.env.GATETEST_ADMIN_PASSWORD || "";
 
+const scanWorker = require("@/app/lib/scan-worker") as { isAuthorisedTick: (a: { cronHeader: string | null; isAdmin: boolean; env: NodeJS.ProcessEnv }) => boolean };
+
 function isAuthorized(req: NextRequest): boolean {
+  // The box's timer: the same CRON_SECRET bearer every tick uses.
+  const auth = req.headers.get("authorization") || "";
+  const bearer = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  if (bearer && scanWorker.isAuthorisedTick({ cronHeader: bearer, isAdmin: false, env: process.env })) return true;
   if (!ADMIN_PASSWORD) return false;
   // Support both Bearer token and Basic auth (for curl convenience)
   const authHeader = req.headers.get("authorization") || "";

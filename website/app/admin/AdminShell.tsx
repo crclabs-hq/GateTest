@@ -23,10 +23,10 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/admin/support", label: "Support" },
   { href: "/admin/learning", label: "Learning" },
   { href: "/admin/pipeline-trace", label: "Pipeline trace" },
-  { href: "/admin/integrations/tallrig", label: "Integrations" },
+  { href: "/admin/integrations/tallrig", label: "Tallrig events" },
   { href: "/admin/secrets", label: "Secrets" },
   { href: "/admin/devices", label: "Ops app" },
-  { href: "/admin/hn-launch", label: "Launch" },
+  { href: "/admin/hn-launch", label: "HN launch" },
 ];
 
 function isCurrent(pathname: string | null, href: string): boolean {

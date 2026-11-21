@@ -295,6 +295,10 @@ class ConsoleReporter {
     for (const nc of summary.notCheckedModules || []) {
       console.log(`  ${COLORS.bold}${COLORS.yellow}⚠ NOT CHECKED — ${nc.module} crashed: ${nc.error}${COLORS.reset}`);
     }
+    // A module that could not look here is named beside the verdict, so a green gate never reads as "all checked".
+    for (const nc of summary.skippedNotChecked || []) {
+      console.log(`  ${COLORS.bold}${COLORS.yellow}⚠ NOT CHECKED — ${nc.module}: ${String(nc.reason).replace(/^NOT CHECKED: /, '')}${COLORS.reset}`);
+    }
     // Never let an empty scan read as a clean one: no source file under the
     // root means every module passed by default, and this is said beside
     // the verdict, not buried in a module line (src/core/scan-scope.js).
