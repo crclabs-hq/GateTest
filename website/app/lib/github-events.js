@@ -251,6 +251,7 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         // The signed push payload states `repository.private` too; without it a push scan (the newest row)
         // would hide a public repository's score behind an unstated-visibility row.
         visibility: visibilityOf(p.repository),
+        visibilityObservedAt: observedAtOf(p.repository && p.repository.pushed_at, null),
       },
     };
   }
@@ -299,6 +300,7 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         // Read off the signed payload here, once, and carried on the queue
         // row: the worker never asks a client, and never guesses (GT-D.7).
         visibility: visibilityOf(repo),
+        visibilityObservedAt: observedAtOf(null, pr.updated_at),
         defaultBranch: defaultBranchName(repo && repo.default_branch),
       },
     };
@@ -307,11 +309,24 @@ function extractGitHubEvent(eventType, delivery, parsed) {
   return { kind: 'ignore', reason: `unhandled event=${eventType || '<none>'}` };
 }
 
+/**
+ * When the host observed the repository's visibility, as the signed payload dates it: a push's own
+ * `repository.pushed_at` (unix seconds), a pull request's own `updated_at`. Used by the worker only when it is
+ * EARLIER than the enqueue time (delivery latency makes the enqueue time later than the observation). null when
+ * the payload carries no valid one: the enqueue time alone then stands.
+ */
+function observedAtOf(seconds, iso) {
+  const ms = typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 ? seconds * 1000
+    : (typeof iso === 'string' ? Date.parse(iso) : NaN);
+  return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null;
+}
+
 /** The queue row's metadata: the stated visibility and default branch, when the host stated them. */
 function enqueueMetadata(payload) {
   const meta = {};
   if (payload.visibility === VISIBILITY.PUBLIC || payload.visibility === VISIBILITY.PRIVATE) meta.repoVisibility = payload.visibility;
   if (payload.defaultBranch) meta.defaultBranch = payload.defaultBranch;
+  if (meta.repoVisibility && payload.visibilityObservedAt) meta.repoVisibilityObservedAt = payload.visibilityObservedAt;
   return Object.keys(meta).length > 0 ? meta : null;
 }
 

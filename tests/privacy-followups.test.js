@@ -226,13 +226,60 @@ describe('1b. a scan that finishes after the mark must not re-open the repositor
     assert.equal(await served(sql, 'acme/old'), false);
   });
 
-  it('end to end through the writer: saveScanResult stores the job\'s created_at, and the worker passes it', async () => {
+  it('a job shaped like the real claim return (columns read from the claim SQL) carries created_at, and the stored row serves', async () => {
+    const queue = require(path.join(WEB, 'app/lib/scan-queue-store.js'));
+    const worker = require(path.join(WEB, 'app/lib/scan-worker.js'));
+    const enqueued = T(-90);
+    let claimText = '';
+    const claimSql = async (strings) => {
+      claimText = strings.join('?');
+      const list = claimText.match(/SELECT 'claimed' AS outcome,([\s\S]*?)FROM claimed c/)[1];
+      const cols = list.split(',').map((c) => c.trim()).filter(Boolean).map((c) => (c.match(/ AS (\w+)$/) || c.match(/^c\.(\w+)$/) || [])[1]).filter(Boolean);
+      const row = { outcome: 'claimed' };
+      for (const c of cols) row[c] = c === 'created_at' ? enqueued : c === 'metadata' ? { repoVisibility: 'public' } : c === 'id' ? 1 : c === 'attempts' ? 1 : 'x';
+      return [row];
+    };
+    const job = await queue.claimNextJob(claimSql, { concurrency: 1 });
+    assert.ok(job, 'claimNextJob returned a job');
+    assert.match(claimText, /q\.metadata, q\.created_at/);
+    assert.equal(job.created_at, enqueued);
+    assert.equal(worker.jobRepoVisibility(job), 'public');
+    const observed = worker.jobVisibilityObservedAt(job);
+    assert.equal(observed, enqueued);
     const seen = [];
-    const sql = async (strings, ...values) => { seen.push(values); return [{ id: 1 }]; };
-    const created = T(-30);
-    await store.saveScanResult({ sql, repoUrl: 'https://github.com/acme/r', tier: 'full', totalIssues: 1, totalModules: 1, visibility: 'public', visibilityObservedAt: created });
-    assert.deepEqual(seen[0].slice(-2), ['public', created]);
-    assert.match(fs.readFileSync(path.join(WEB, 'app/lib/scan-worker.js'), 'utf8'), /visibility: jobRepoVisibility\(job\), visibilityObservedAt: job\.created_at/);
+    const writeSql = async (strings, ...values) => { seen.push(values); return [{ id: 1 }]; };
+    await store.saveScanResult({ sql: writeSql, repoUrl: 'https://github.com/acme/q', tier: 'quick', totalIssues: 0, totalModules: 1, visibility: worker.jobRepoVisibility(job), visibilityObservedAt: observed });
+    assert.deepEqual(seen[0].slice(-2), ['public', enqueued]);
+    assert.equal(await served(world([row('acme/q', 'public', T(0), enqueued)]), 'acme/q'), true);
+  });
+
+  it('a job whose created_at is missing stores private (fail closed), so the omission can never read as public', () => {
+    const worker = require(path.join(WEB, 'app/lib/scan-worker.js'));
+    const job = { metadata: { repoVisibility: 'public' } };
+    assert.equal(worker.jobVisibilityObservedAt(job), null);
+    assert.equal(store.storedVisibilityAt(worker.jobRepoVisibility(job), worker.jobVisibilityObservedAt(job)).visibility, 'private');
+  });
+
+  it('the signed payload\'s own time is used when EARLIER than the enqueue time, never when later', () => {
+    const worker = require(path.join(WEB, 'app/lib/scan-worker.js'));
+    const created = T(0);
+    const meta = (t) => ({ created_at: created, metadata: { repoVisibility: 'public', repoVisibilityObservedAt: t } });
+    assert.equal(worker.jobVisibilityObservedAt(meta(T(-30))), T(-30));
+    assert.equal(worker.jobVisibilityObservedAt(meta(T(30))), created);
+    assert.equal(worker.jobVisibilityObservedAt(meta('junk')), created);
+    const push = events.extractGitHubEvent('push', 'd', { after: 'a'.repeat(40), ref: 'refs/heads/m', repository: { full_name: 'a/b', private: false, pushed_at: 1700000000 } });
+    assert.equal(push.payload.visibilityObservedAt, new Date(1700000000000).toISOString());
+    const pr = events.extractGitHubEvent('pull_request', 'd', { action: 'opened', repository: { full_name: 'a/b', private: false }, pull_request: { number: 1, updated_at: '2026-11-22T00:00:00Z', head: { sha: 'a'.repeat(40), ref: 'x' } } });
+    assert.equal(pr.payload.visibilityObservedAt, '2026-11-22T00:00:00.000Z');
+    assert.equal(events.extractGitHubEvent('push', 'd', { after: 'a'.repeat(40), ref: 'r', repository: { full_name: 'a/b', private: false } }).payload.visibilityObservedAt, null);
+  });
+
+  it('one definition of the read clause: the three public reads carry byte-identical visibility and mark conditions', () => {
+    const src = fs.readFileSync(path.join(WEB, 'app/lib/scan-history-store.js'), 'utf8');
+    const clauses = src.match(/NOT EXISTS \(SELECT 1 FROM repo_visibility_marks m WHERE m\.repo_hash = latest\.repo_hash AND m\.marked_at >= latest\.observed_at\)/g) || [];
+    assert.equal(clauses.length, 3);
+    assert.equal((src.match(/COALESCE\(visibility_observed_at, scanned_at\) AS observed_at/g) || []).length, 3);
+    assert.equal((src.match(/marked_at >= /g) || []).length, 3, 'no read compares a mark to anything but latest.observed_at');
   });
 
   it('the SQL compares marks to the observed time, not the scan time', async () => {
