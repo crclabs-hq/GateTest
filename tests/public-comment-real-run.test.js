@@ -23,8 +23,9 @@ const { tierExcludedModules, AI_ENGINE_MODULES } = require(path.join(ROOT, 'webs
 
 const BASE = 'b'.repeat(40);
 const HEAD = 'c'.repeat(40);
-const OLD_SECRET = 'const old = "AKIAJ3Q7XK2NPR5TWVBD";\n';
-const NEW_SECRET = 'const fresh = "AKIAXQ4M8ZP2LRT6NYWC";\n';
+// Deliberate scanner-fixture values, not credentials (the host's documented marker on each line).
+const OLD_SECRET = 'const old = "AKIAJ3Q7XK2NPR5TWVBD";\n'; // gluecron:allow-secret
+const NEW_SECRET = 'const fresh = "AKIAXQ4M8ZP2LRT6NYWC";\n'; // gluecron:allow-secret
 
 function repoFiles(ref, mode) {
   const files = [
