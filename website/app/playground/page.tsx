@@ -8,8 +8,9 @@ import { landingRef, refHeaders } from "@/app/lib/adoption-client";
 import { Hero, Section } from "../components/v2";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { FREE_SCAN_MODULES, QUICK_TIER_MODULES, CLI_QUICK_SUITE_MODULES } from "@/app/lib/public-facts";
+import { heroTarget } from "@/app/lib/hero-target";
 import { badgeMarkdown } from "@/app/lib/badge-embed";
-import { publicModuleName } from "@/app/lib/module-label";
+import { publicModuleName, moduleLabel } from "@/app/lib/module-label";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 import { useSalesGate } from "@/app/components/useSalesStatus";
 import SaveScan, { SavedWithoutResult, savedShareToken } from "@/app/components/SaveScan";
@@ -227,6 +228,9 @@ const MODULE_LABELS: Record<string, string> = {
   codeQuality: "Code quality analysis",
 };
 
+/** A module as the result names it: the four sentence labels above, else the site's one display label (lib/module-label.js), never the raw id. */
+const resultModuleName = (name: string): string => MODULE_LABELS[name] || moduleLabel(name);
+
 function severityOf(raw: string | undefined): Severity {
   return raw === "error" || raw === "critical" || raw === "warning" || raw === "info" ? raw : "warning";
 }
@@ -324,7 +328,7 @@ function ModuleCard({ mod }: { mod: ModuleResult }) {
       }}
     >
       <div className="flex items-center justify-between gap-2 mb-1">
-        <span className="text-sm font-semibold text-foreground">{MODULE_LABELS[mod.name] || publicModuleName(mod.name)}</span>
+        <span className="text-sm font-semibold text-foreground">{resultModuleName(mod.name)}</span>
         <StateGlyph state={glyph} label={label} className="text-xs" />
       </div>
       <p className="text-xs text-muted font-mono">{(mod.duration / 1000).toFixed(2)}s engine time · {plural(mod.checks, "check")}</p>
@@ -548,8 +552,10 @@ export default function PlaygroundPage() {
 
   const runScan = useCallback(async (repoUrl: string) => {
     if (scanning) return;
-    const cleanUrl = repoUrl.trim().replace(/\.git$/, "");
-    if (!cleanUrl || !/github\.com\/[^/]+\/[^/?#\s]+/.test(cleanUrl)) {
+    // The home hero's one rule (lib/hero-target.js): "owner/repo" and "github.com/owner/repo" both mean the GitHub repository.
+    const target = heroTarget(repoUrl);
+    const cleanUrl = target.kind === "repo" ? target.target : "";
+    if (!cleanUrl) {
       setError(scanError.scanErrorView("bad-url"));
       return;
     }
@@ -608,7 +614,7 @@ export default function PlaygroundPage() {
         } else if (event === "module:end") {
           const d = data as ModuleResult;
           const summary = moduleBandSummary(d);
-          const name = MODULE_LABELS[d.name] || publicModuleName(d.name);
+          const name = resultModuleName(d.name);
           if (!moduleWasChecked(d)) addLine("info", `${name} — not checked`);
           else if (summary.worst === null) addLine("pass", `${name} — ${plural(d.checks, "check")} passed`);
           else addLine(summary.worst === "blocking" ? "fail" : "info", `${name} — ${summary.text}`);
@@ -977,7 +983,7 @@ export default function PlaygroundPage() {
                             <div className="flex-1 min-w-0 space-y-1">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <StateGlyph state={band.glyphState} label={band.word} className="text-xs font-mono" />
-                                <span className="text-xs font-bold text-muted font-mono">{f.rule && f.rule !== f.module ? `${publicModuleName(f.module)} · ${f.rule}` : publicModuleName(f.module)}</span>
+                                <span className="text-xs font-bold text-muted font-mono">{f.rule && f.rule !== f.module ? `${resultModuleName(f.module)} · ${f.rule}` : resultModuleName(f.module)}</span>
                               </div>
                               <p className="text-sm text-foreground-secondary break-all">{f.message}</p>
                               {f.file && (
@@ -1032,7 +1038,7 @@ export default function PlaygroundPage() {
                 icon: "modules",
                 title: freeSuiteModules ? `${freeSuiteModules.length} modules, real results` : "Real modules, real results",
                 body: freeSuiteModules
-                  ? `${freeSuiteModules.map((m) => MODULE_LABELS[m] || publicModuleName(m)).join(", ")} — the checks that catch the most critical issues.`
+                  ? `${freeSuiteModules.map((m) => resultModuleName(m)).join(", ")} — the checks that catch the most critical issues.`
                   : `The ${FREE_SUITE_LABEL}'s modules, listed by the engine itself — the checks that catch the most critical issues.`,
               },
               {

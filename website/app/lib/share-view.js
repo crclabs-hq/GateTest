@@ -52,8 +52,31 @@ const clip = (v, n) => {
 const ESSENTIAL_KEYS = [
   'status', 'repo_url', 'tier', 'totalModules', 'freeModules', 'engine', 'checked', 'totalIssues', 'duration',
   'healthScore', 'grade', 'gradeColor', 'blockingCount', 'warningCount', 'infoCount', 'scannedAt', 'counts',
+  // The header's id and commit, and the "Save this scan" claim's inputs (lib/scan-claim.js): short, so every rung keeps them.
+  'scanId', 'commitSha', 'branch',
 ];
-const ESSENTIAL_TEXT_KEYS = ['engineNote', 'countLabel', 'gradeSummary', 'resultHeader', 'upgradeNote'];
+/** The numbers of `coverage` the header and the claim read; its free text never rides the headline-only form. */
+const COVERAGE_NUMBER_KEYS = ['filesAnalysed', 'filesInRepo', 'engineMs', 'fetchMs', 'wallMs', 'scanned', 'total'];
+/** Module names the "Save this scan" claim records (lib/scan-claim.js `modulesRun`: 16 names of 64 characters at most). */
+const CLAIM_MODULES = 16;
+const CLAIM_MODULE_CHARS = 64;
+
+/**
+ * The names the claim reads, taken from the UNTRIMMED result, so a trimmed module list
+ * (clean cards collapsed, cards dropped) never changes what a saved scan records.
+ * @param {Record<string, any>} result
+ * @param {number} [count]
+ * @param {number} [chars]
+ */
+function claimModules(result, count = CLAIM_MODULES, chars = CLAIM_MODULE_CHARS) {
+  // Already carried (a result trimmed once and trimmed again): keep what the first trim took from the full list.
+  const list = Array.isArray(result && result.claimModules)
+    ? result.claimModules.map((name) => ({ name }))
+    : (Array.isArray(result && result.modules) ? result.modules : []);
+  return list.map((m) => (m && typeof m.name === 'string' ? m.name.slice(0, CLAIM_MODULE_CHARS) : null)).filter(Boolean)
+    .slice(0, CLAIM_MODULES).slice(0, count).map((n) => n.slice(0, chars));
+}
+const ESSENTIAL_TEXT_KEYS = ['engineNote', 'countLabel', 'gradeSummary', 'resultHeader', 'scopeLabel', 'upgradeNote'];
 
 /**
  * @param {Record<string, any>} result
@@ -65,6 +88,7 @@ function trimForShare(result, opts = {}) {
   const { viewer: _viewer, ...rest } = result || {};
   if (essentials > 0) return essentialsOnly(rest, result, essentials);
   const out = { ...rest };
+  if (Array.isArray(out.modules)) out.claimModules = claimModules(result);
   let trimmed = false;
   const shareTrim = {};
   if (Array.isArray(out.modules)) {
@@ -112,7 +136,8 @@ function trimForShare(result, opts = {}) {
 function essentialsOnly(rest, original, n) {
   const out = {};
   for (const k of ESSENTIAL_KEYS) if (rest[k] !== undefined) out[k] = rest[k];
-  for (const k of ESSENTIAL_TEXT_KEYS) if (typeof rest[k] === 'string') out[k] = clip(rest[k], n);
+  // gradeSummary is the claim's summary (300 characters); only the last two rungs shorten it.
+  for (const k of ESSENTIAL_TEXT_KEYS) if (typeof rest[k] === 'string') out[k] = clip(rest[k], k === 'gradeSummary' && n >= 120 ? 300 : n);
   if (rest.partial && typeof rest.partial === 'object') {
     out.partial = { status: rest.partial.status, ...(typeof rest.partial.sentence === 'string' ? { sentence: clip(rest.partial.sentence, n) } : {}) };
   }
@@ -122,6 +147,15 @@ function essentialsOnly(rest, original, n) {
   if (typeof out.scannedAt === 'string') out.scannedAt = clip(out.scannedAt, 32);
   if (typeof out.tier === 'string') out.tier = clip(out.tier, 24);
   if (typeof out.status === 'string') out.status = clip(out.status, 16);
+  const cov = rest.coverage && typeof rest.coverage === 'object' ? rest.coverage : null;
+  if (cov) {
+    out.coverage = {};
+    for (const k of COVERAGE_NUMBER_KEYS) if (Number.isFinite(cov[k])) out.coverage[k] = cov[k];
+    if (typeof cov.partial === 'boolean') out.coverage.partial = cov.partial;
+  }
+  for (const k of ['scanId', 'commitSha', 'branch']) if (typeof out[k] === 'string') out[k] = clip(out[k], 64);
+  // The claim's names shrink only on the last two rungs, where the budget forces it.
+  out.claimModules = n >= 120 ? claimModules(original) : n >= 48 ? claimModules(original, 8, 32) : claimModules(original, 4, 16);
   out.modules = [];
   out.topFindings = [];
   out.shareTrim = {

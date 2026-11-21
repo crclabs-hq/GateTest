@@ -122,3 +122,31 @@ describe('the repository field and the score-page link', () => {
     assert.equal(canonicalScanHost('merjax.com'), 'gluecron.com');
   });
 });
+
+describe('review round 2: shorthand, module names, command wrapping', () => {
+  it('the repo field takes owner/repo through the home hero\'s one rule', () => {
+    const page = read('website/app/playground/page.tsx');
+    assert.match(page, /import \{ heroTarget \} from "@\/app\/lib\/hero-target";/);
+    assert.match(page, /const target = heroTarget\(repoUrl\);/);
+    const { heroTarget } = require('../website/app/lib/hero-target');
+    assert.equal(heroTarget('acme/app').target, 'https://github.com/acme/app');
+    assert.equal(heroTarget('github.com/acme/app').target, 'https://github.com/acme/app');
+    assert.equal(heroTarget('https://github.com/acme/app.git').target, 'https://github.com/acme/app');
+    // CONTROL: a non-repository still gets our validation sentence, not a scan.
+    assert.equal(heroTarget('hello').kind, 'invalid');
+    assert.equal(heroTarget('https://example.com').kind, 'site');
+  });
+  it('result module names use the site\'s one display label, not the raw id', () => {
+    const page = read('website/app/playground/page.tsx');
+    assert.match(page, /const resultModuleName = \(name: string\): string => MODULE_LABELS\[name\] \|\| moduleLabel\(name\);/);
+    assert.match(page, /\{resultModuleName\(mod\.name\)\}/);
+    const { moduleLabel } = require('../website/app/lib/module-label');
+    assert.equal(moduleLabel('codeQuality'), 'Code Quality');
+    assert.equal(moduleLabel('claudeCompliance'), 'AI Output Compliance');
+  });
+  it('a command never breaks (not mid-word, not at a hyphen): the box scrolls instead', () => {
+    const src = read('website/app/components/site/CommandBlock.tsx');
+    assert.doesNotMatch(src, /break-all|break-words|whitespace-pre-wrap|overflow-wrap/);
+    assert.match(src, /overflow-x-auto whitespace-pre font/);
+  });
+});
