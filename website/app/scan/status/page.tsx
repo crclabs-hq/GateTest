@@ -945,7 +945,7 @@ export default function ScanStatus() {
 
                     )}
                     {fixResult.state === "not_checked" && (
-                      <p className="mt-2 text-xs text-amber-800">We could not read your scan just now. Nothing was run and you were not charged. Wait a moment, then choose Try again.</p>
+                      <p className="mt-2 text-xs text-foreground">We could not read your scan just now. Nothing was run and you were not charged. Wait a moment, then choose Try again.</p>
                     )}
                     {fixResult.refusedFindings && fixResult.refusedFindings.length > 0 && (
                       <div className="mt-3 text-xs text-slate-700">
