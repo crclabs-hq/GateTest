@@ -28,7 +28,7 @@ const { hashRepoUrl, repoUrlFor, VISIBILITY_SCHEMA_VERSION } = store;
 const NOW = Date.now();
 const iso = (offsetMs) => new Date(NOW + offsetMs).toISOString();
 const hashOf = (ownerRepo, host = 'github.com') => hashRepoUrl(repoUrlFor(host, ownerRepo));
-const row = (ownerRepo, visibility, scannedAt = iso(-3600e3)) => ({
+const row = (ownerRepo, visibility, scannedAt = iso(-3600e3), observed_at = null) => ({ observed_at,
   repo_hash: hashOf(ownerRepo), tier: 'full', total_issues: 4, total_modules: 10,
   module_summary: [{ name: 'a', status: 'passed' }, { name: 'b', status: 'failed' }], scannedAt, scanned_at: scannedAt, visibility,
 });
@@ -48,7 +48,7 @@ function world(history = []) {
       const newest = history.filter((r) => r.repo_hash === values[0]).sort((a, b) => (a.scannedAt < b.scannedAt ? 1 : -1)).slice(0, 1);
       return newest
         .filter((r) => r.visibility === 'public')
-        .filter((r) => !text.includes('repo_visibility_marks') || !marks.some((m) => m.repo_hash === r.repo_hash && m.marked_at >= r.scannedAt));
+        .filter((r) => !text.includes('repo_visibility_marks') || !marks.some((m) => m.repo_hash === r.repo_hash && m.marked_at >= (r.observed_at || r.scannedAt)));
     }
     return [];
   };
@@ -177,8 +177,68 @@ describe('1. a signed repository event stops the public read at once', () => {
   it('migration 0009 is additive, and the host-parity gap for Merjax is written down', () => {
     const m = fs.readFileSync(path.join(WEB, 'migrations/schema/0009_repo_visibility_marks.sql'), 'utf8');
     assert.match(m, /CREATE TABLE IF NOT EXISTS repo_visibility_marks/);
-    assert.doesNotMatch(m.replace(/^--.*$/gm, ''), /DROP|DELETE|TRUNCATE|ALTER/i);
+    assert.doesNotMatch(m.replace(/^--.*$/gm, ''), /DROP|DELETE|TRUNCATE/i);
+    assert.match(m, /ALTER TABLE scan_history ADD COLUMN IF NOT EXISTS visibility_observed_at TIMESTAMPTZ/);
     assert.match(fs.readFileSync(path.join(WEB, 'app/lib/github-events.js'), 'utf8'), /TODO\(host-parity\)[\s\S]{0,400}push\.received/);
+  });
+});
+
+
+describe('1b. a scan that finishes after the mark must not re-open the repository', () => {
+  const T = (s) => new Date(NOW + s * 1000).toISOString();
+  const mark = (sql, ownerRepo, at) => sql.marks.push({ repo_hash: hashOf(ownerRepo), reason: 'privatized', marked_at: at });
+
+  it('the writer stores the enqueue time the host stated visibility at, and public without one is stored private', () => {
+    const t = T(-60);
+    assert.deepEqual(store.storedVisibilityAt('public', t), { visibility: 'public', observedAt: t });
+    assert.deepEqual(store.storedVisibilityAt('public', new Date(t)), { visibility: 'public', observedAt: t });
+    for (const bad of [undefined, null, 'not a date', NaN]) assert.equal(store.storedVisibilityAt('public', bad).visibility, 'private', String(bad));
+    assert.equal(store.storedVisibilityAt('private', t).visibility, 'private');
+    assert.equal(store.storedVisibilityAt('not checked', t).visibility, 'private');
+  });
+
+  it('red case: enqueued at T0 (public), privatized at T1, the scan finishes at T2 and inserts a public row: not served', async () => {
+    const sql = world([row('acme/race', 'public', T(120), T(0))]); // scanned_at T2, observed (enqueue) T0
+    mark(sql, 'acme/race', T(60)); // mark T1, between them
+    assert.equal(await served(sql, 'acme/race'), false);
+    assert.deepEqual(await scoreLib(sql).publicScoreFor('acme', 'race', 'github.com'), scoreLib(sql).noPublicScore('acme', 'race'));
+    // the same row with no mark between is served (control)
+    assert.equal(await served(world([row('acme/race', 'public', T(120), T(0))]), 'acme/race'), true);
+  });
+
+  it('control: a mark BEFORE the enqueue of a later signed-public scan serves it', async () => {
+    const sql = world([row('acme/again', 'public', T(120), T(60))]);
+    mark(sql, 'acme/again', T(0));
+    assert.equal(await served(sql, 'acme/again'), true);
+  });
+
+  it('a same-instant tie fails closed', async () => {
+    const sql = world([row('acme/tie', 'public', T(120), T(60))]);
+    mark(sql, 'acme/tie', T(60));
+    assert.equal(await served(sql, 'acme/tie'), false);
+  });
+
+  it('a row from before 0009 (no observed time) is judged by its scan time, as before', async () => {
+    const sql = world([row('acme/old', 'public', T(0))]);
+    mark(sql, 'acme/old', T(-30));
+    assert.equal(await served(sql, 'acme/old'), true);
+    mark(sql, 'acme/old', T(0));
+    assert.equal(await served(sql, 'acme/old'), false);
+  });
+
+  it('end to end through the writer: saveScanResult stores the job\'s created_at, and the worker passes it', async () => {
+    const seen = [];
+    const sql = async (strings, ...values) => { seen.push(values); return [{ id: 1 }]; };
+    const created = T(-30);
+    await store.saveScanResult({ sql, repoUrl: 'https://github.com/acme/r', tier: 'full', totalIssues: 1, totalModules: 1, visibility: 'public', visibilityObservedAt: created });
+    assert.deepEqual(seen[0].slice(-2), ['public', created]);
+    assert.match(fs.readFileSync(path.join(WEB, 'app/lib/scan-worker.js'), 'utf8'), /visibility: jobRepoVisibility\(job\), visibilityObservedAt: job\.created_at/);
+  });
+
+  it('the SQL compares marks to the observed time, not the scan time', async () => {
+    const sql = world([row('acme/open', 'public', T(0), T(-5))]);
+    await served(sql, 'acme/open');
+    assert.ok(sql.queries.some((q) => /m\.marked_at >= latest\.observed_at/.test(q) && /COALESCE\(visibility_observed_at, scanned_at\)/.test(q)));
   });
 });
 

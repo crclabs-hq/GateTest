@@ -950,7 +950,7 @@ async function claimAndRunNextJob({
       // markDone landed: a throw above leaves the row to be reclaimed and
       // re-run, which must not leave two rows. Never throws.
       // Visibility is what the signed webhook stated, off the queue row (jobRepoVisibility); a row without it is private.
-      await recordCompletedScan({ sql, repoUrl, tier: scanTier, scanResult, visibility: jobRepoVisibility(job), log: console });
+      await recordCompletedScan({ sql, repoUrl, tier: scanTier, scanResult, visibility: jobRepoVisibility(job), visibilityObservedAt: job.created_at, log: console });
     } catch (err) {
       console.error(
         '[scan-worker] markDone failed:',

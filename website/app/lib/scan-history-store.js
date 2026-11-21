@@ -42,6 +42,18 @@ function storedVisibility(v) {
 }
 
 /**
+ * What a row is stored with: the visibility and the time the host stated it. The read compares marks to that time
+ * (not to the insert time), so it is race-free: a mark landing at any moment after the statement blocks the row,
+ * with no check-then-insert window. A public statement with no usable time is stored private (fail closed).
+ */
+function storedVisibilityAt(visibility, observedAt) {
+  const t = observedAt instanceof Date ? observedAt : new Date(observedAt);
+  const known = observedAt !== undefined && observedAt !== null && !Number.isNaN(t.getTime());
+  const vis = storedVisibility(visibility) === 'public' && known ? 'public' : 'private';
+  return { visibility: vis, observedAt: known ? t.toISOString() : null };
+}
+
+/**
  * Deterministically hash a repo URL for storage. Same URL → same hash on
  * every call so history lookups work without ever putting the URL in a
  * query log.
@@ -106,6 +118,9 @@ async function ensureScanHistoryTable(sql) {
  * @param {number} [opts.durationMs]
  * @param {Array}  [opts.modules] - array of { name, status, issues } — stored as module_summary
  * @param {string} [opts.visibility] - 'public' only when the host stated it; anything else is stored private
+ * @param {string|Date} [opts.visibilityObservedAt] - when that statement was made (the job's enqueue time). Public
+ *   needs it: a repository marked at or after it is not public, however late the scan finishes (a scan that outlives a
+ *   privatize event must not re-open the repository). Public without a usable time is stored private.
  * @returns {Promise<{id: number|null}>}
  */
 async function saveScanResult(opts) {
@@ -118,6 +133,7 @@ async function saveScanResult(opts) {
     durationMs = null,
     modules = [],
     visibility,
+    visibilityObservedAt,
   } = opts;
 
   if (typeof sql !== 'function') throw new Error('saveScanResult: sql is required');
@@ -143,10 +159,11 @@ async function saveScanResult(opts) {
   await ensureScanHistoryTable(sql);
 
   const json = JSON.stringify(moduleSummary);
+  const stored = storedVisibilityAt(visibility, visibilityObservedAt);
   const rows = (await visibilityColumnReady())
     ? await sql`
-    INSERT INTO scan_history (repo_hash, tier, total_issues, total_modules, duration_ms, module_summary, visibility)
-    VALUES (${repoHash}, ${tier}, ${totalIssues}, ${totalModules}, ${durationMs}, ${json}::jsonb, ${storedVisibility(visibility)})
+    INSERT INTO scan_history (repo_hash, tier, total_issues, total_modules, duration_ms, module_summary, visibility, visibility_observed_at)
+    VALUES (${repoHash}, ${tier}, ${totalIssues}, ${totalModules}, ${durationMs}, ${json}::jsonb, ${stored.visibility}, ${stored.observedAt})
     RETURNING id
   `
     : await sql`
@@ -168,7 +185,7 @@ async function saveScanResult(opts) {
  * swallowed. A scan with no module list is not recorded (a row with no
  * summary could not be told from a full scan by the digest).
  */
-async function recordCompletedScan({ sql, repoUrl, tier, scanResult, visibility, log = console }) {
+async function recordCompletedScan({ sql, repoUrl, tier, scanResult, visibility, visibilityObservedAt, log = console }) {
   try {
     if (!scanResult || !Array.isArray(scanResult.modules) || scanResult.modules.length === 0) {
       log.warn('[scan-history] not recorded: scan result carries no module list');
@@ -183,6 +200,7 @@ async function recordCompletedScan({ sql, repoUrl, tier, scanResult, visibility,
       durationMs: Number.isFinite(Number(scanResult.duration)) ? Math.round(Number(scanResult.duration)) : null,
       modules: scanResult.modules,
       visibility,
+      visibilityObservedAt,
     });
     return { recorded: true, id };
   } catch (err) { // error-ok: history is a read model; the scan already finished and is reported regardless
@@ -302,14 +320,14 @@ async function getLatestScanForRepo(sql, owner, repo, hostIn = 'github.com') {
     SELECT repo_hash, tier, total_issues, total_modules, module_summary, visibility, "scannedAt"
     FROM (
       SELECT repo_hash, tier, total_issues, total_modules, module_summary, visibility,
-             scanned_at AS "scannedAt"
+             scanned_at AS "scannedAt", COALESCE(visibility_observed_at, scanned_at) AS observed_at
       FROM scan_history
       WHERE repo_hash = ${repoHash}
       ORDER BY scanned_at DESC
       LIMIT 1
     ) latest
     WHERE visibility = 'public'
-      AND NOT EXISTS (SELECT 1 FROM repo_visibility_marks m WHERE m.repo_hash = latest.repo_hash AND m.marked_at >= latest."scannedAt")
+      AND NOT EXISTS (SELECT 1 FROM repo_visibility_marks m WHERE m.repo_hash = latest.repo_hash AND m.marked_at >= latest.observed_at)
   `;
   if (!rows || rows.length === 0) return null;
   if (rows[0].visibility !== 'public') return null;
@@ -350,12 +368,12 @@ async function getPublicScanStats(sql) {
     SELECT COUNT(*)::int AS scans, COUNT(DISTINCT h.repo_hash)::int AS repos
     FROM scan_history h
     JOIN (
-      SELECT DISTINCT ON (repo_hash) repo_hash, visibility, scanned_at
+      SELECT DISTINCT ON (repo_hash) repo_hash, visibility, COALESCE(visibility_observed_at, scanned_at) AS observed_at
       FROM scan_history
       ORDER BY repo_hash, scanned_at DESC
     ) latest ON latest.repo_hash = h.repo_hash
     WHERE latest.visibility = 'public'
-      AND NOT EXISTS (SELECT 1 FROM repo_visibility_marks m WHERE m.repo_hash = latest.repo_hash AND m.marked_at >= latest.scanned_at)
+      AND NOT EXISTS (SELECT 1 FROM repo_visibility_marks m WHERE m.repo_hash = latest.repo_hash AND m.marked_at >= latest.observed_at)
   `;
   const r = rows && rows[0] ? rows[0] : {};
   return { scans: Number(r.scans) || 0, repos: Number(r.repos) || 0, ready: true };
@@ -402,13 +420,13 @@ async function publicRepoNames(sql, names, host = 'github.com') {
   if (byHash.size === 0) return new Set();
   const rows = await sql`
     SELECT repo_hash FROM (
-      SELECT DISTINCT ON (repo_hash) repo_hash, visibility, scanned_at
+      SELECT DISTINCT ON (repo_hash) repo_hash, visibility, COALESCE(visibility_observed_at, scanned_at) AS observed_at
       FROM scan_history
       WHERE repo_hash = ANY(${[...byHash.keys()]})
       ORDER BY repo_hash, scanned_at DESC
     ) latest
     WHERE latest.visibility = 'public'
-      AND NOT EXISTS (SELECT 1 FROM repo_visibility_marks m WHERE m.repo_hash = latest.repo_hash AND m.marked_at >= latest.scanned_at)
+      AND NOT EXISTS (SELECT 1 FROM repo_visibility_marks m WHERE m.repo_hash = latest.repo_hash AND m.marked_at >= latest.observed_at)
   `;
   const open = new Set();
   for (const r of rows || []) if (byHash.has(r.repo_hash)) open.add(byHash.get(r.repo_hash));
@@ -423,6 +441,7 @@ module.exports = {
   REPO_HASH_SALT,
   VISIBILITY_SCHEMA_VERSION,
   storedVisibility,
+  storedVisibilityAt,
   hashRepoUrl,
   normaliseRepoUrl,
   visibilityColumnReady,

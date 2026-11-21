@@ -140,7 +140,7 @@ function fixesDb(fixes, history = [], marks = []) {
       for (const r of [...history].sort((x, y) => (x.scanned_at < y.scanned_at ? 1 : -1))) if (wanted.has(r.repo_hash) && !newest.has(r.repo_hash)) newest.set(r.repo_hash, r);
       return [...newest.values()]
         .filter((r) => r.visibility === 'public')
-        .filter((r) => !text.includes('repo_visibility_marks') || !marks.some((m) => m.repo_hash === r.repo_hash && m.marked_at >= r.scanned_at))
+        .filter((r) => !text.includes('repo_visibility_marks') || !marks.some((m) => m.repo_hash === r.repo_hash && m.marked_at >= (r.observed_at || r.scanned_at)))
         .map((r) => ({ repo_hash: r.repo_hash }));
     }
     const mine = fixes.filter((f) => values[0].includes(f.repo_name));
@@ -162,13 +162,35 @@ const marksOn = (ownerRepo, marked_at) => ({ repo_hash: store.hashRepoUrl(store.
 describe('listFixes — public repositories only', () => {
   beforeEach(() => ledger.at(store.VISIBILITY_SCHEMA_VERSION));
 
+  test('returns fixes + pagination on page 1', async () => {
+    const sql = fixesDb([fixRow('a/b')], [hist('a/b', 'public')]);
+    const result = await listFixes({ sql, page: 1 });
+    assert.equal(result.pagination.page, 1);
+    assert.equal(result.pagination.total, 1);
+    assert.equal(result.pagination.totalPages, 1);
+    assert.equal(result.fixes.length, 1);
+  });
+
   test('control: a public repository\'s fix is listed with tier, counts and modules, and nothing that names it', async () => {
     const sql = fixesDb([fixRow('acme/open')], [hist('acme/open', 'public')]);
     const result = await listFixes({ sql, page: 1 });
     assert.equal(result.fixes.length, 1);
     assert.equal(result.pagination.total, 1);
+    assert.equal(result.pagination.page, 1);
+    assert.equal(result.pagination.totalPages, 1);
     assert.deepEqual(Object.keys(result.fixes[0]).sort(), ['created_at', 'errors_fixed', 'id', 'modules_fired', 'tier', 'warnings_fixed']);
     assert.doesNotMatch(JSON.stringify(result), /acme|open|pull|free text/);
+  });
+
+  test('computes totalPages correctly', async () => {
+    const many = Array.from({ length: 175 }, () => fixRow('a/b'));
+    const result = await listFixes({ sql: fixesDb(many, [hist('a/b', 'public')]) });
+    assert.equal(result.pagination.totalPages, Math.ceil(175 / PAGE_SIZE));
+  });
+
+  test('defaults to page 1 when not specified', async () => {
+    const result = await listFixes({ sql: fixesDb([], []) });
+    assert.equal(result.pagination.page, 1);
   });
 
   test('a private repository, an unknown one, one never scanned and one marked since its scan are not listed', async () => {
@@ -222,7 +244,23 @@ describe('getFixStats', () => {
   test('control: aggregates over public repositories', async () => {
     const sql = fixesDb([fixRow('a/one'), fixRow('a/one'), fixRow('b/two')], [hist('a/one', 'public'), hist('b/two', 'public')]);
     const stats = await getFixStats({ sql });
+    assert.equal(stats.total_fixes, 3);
+    assert.equal(stats.unique_repos, 2);
     assert.deepEqual([stats.total_fixes, stats.total_errors_fixed, stats.total_warnings_fixed, stats.unique_repos], [3, 6, 9, 2]);
+  });
+
+  test('returns aggregate counts', async () => {
+    const names = Array.from({ length: 15 }, (_, i) => `org/r${i}`);
+    const fixes = Array.from({ length: 42 }, (_, i) => fixRow(names[i % 15]));
+    const stats = await getFixStats({ sql: fixesDb(fixes, names.map((n) => hist(n, 'public'))) });
+    assert.equal(stats.total_fixes, 42);
+    assert.equal(stats.unique_repos, 15);
+  });
+
+  test('returns zero-object when table is empty', async () => {
+    const stats = await getFixStats({ sql: fixesDb([fixRow('a/priv')], [hist('a/priv', 'private')]) });
+    assert.equal(stats.total_fixes ?? 0, 0);
+    assert.equal(stats.unique_repos, 0);
   });
 
   test('throws if sql is not a function', async () => {
