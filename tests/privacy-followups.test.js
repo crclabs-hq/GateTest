@@ -274,6 +274,17 @@ describe('1b. a scan that finishes after the mark must not re-open the repositor
     assert.equal(events.extractGitHubEvent('push', 'd', { after: 'a'.repeat(40), ref: 'r', repository: { full_name: 'a/b', private: false } }).payload.visibilityObservedAt, null);
   });
 
+  it('an absurd pushed_at is unknown (the route answers normally), a real one beside it still counts', () => {
+    const push = (pushed_at) => events.extractGitHubEvent('push', 'd', { after: 'a'.repeat(40), ref: 'refs/heads/m', repository: { full_name: 'a/b', private: false, pushed_at } });
+    for (const absurd of [1e13, 1e16, 8.64e15, Number.MAX_VALUE]) {
+      let r;
+      assert.doesNotThrow(() => { r = push(absurd); }, `pushed_at ${absurd}`);
+      assert.equal(r.kind, 'enqueue');
+      assert.equal(r.payload.visibilityObservedAt, null);
+    }
+    assert.equal(push(1700000000).payload.visibilityObservedAt, new Date(1700000000000).toISOString()); // control
+  });
+
   it('one definition of the read clause: the three public reads carry byte-identical visibility and mark conditions', () => {
     const src = fs.readFileSync(path.join(WEB, 'app/lib/scan-history-store.js'), 'utf8');
     const clauses = src.match(/NOT EXISTS \(SELECT 1 FROM repo_visibility_marks m WHERE m\.repo_hash = latest\.repo_hash AND m\.marked_at >= latest\.observed_at\)/g) || [];
