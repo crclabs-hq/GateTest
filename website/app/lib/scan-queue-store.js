@@ -71,9 +71,11 @@ const STUCK_RUNNING_MINUTES = Math.ceil(HOSTED_SCAN_BUDGET_MS / 60_000) + STUCK_
  * (Merjax sends `reason: "merge_gate"` for an armed head), or one a person re-requested
  * (`reason: "rerequest"`), is claimed before ordinary scans:
  * a late verdict there throws away a green merge-train run on another platform. Starvation
- * guard: an ordinary row that has been due for PRIORITY_STARVE_MINUTES joins the first class
- * and competes by age, so no scan waits behind a stream of merge-gate requests for longer than
- * that. Any other `reason` is stored but gets no priority. QUEUE_REASON_MAX_LEN is the one bound
+ * guard: an ordinary row that has been due for PRIORITY_STARVE_MINUTES is "starved" and forms a
+ * SECOND class, claimed after the merge-gate class and before fresh ordinary rows, each oldest first.
+ * (It once joined the first class: a backlog of hours-old pushes then outranked a fresh armed head.)
+ * So that the first class cannot starve the second for ever, one claim in every FAIRNESS_EVERY goes
+ * to the oldest starved row when there is one. Any other `reason` is stored but gets no priority. QUEUE_REASON_MAX_LEN is the one bound
  * events-push.js validates against.
  */
 const MERGE_GATE_REASON = 'merge_gate';
@@ -81,6 +83,14 @@ const MERGE_GATE_REASON = 'merge_gate';
 // `push`, `merge_gate` and `rerequest`): the same first class as the merge gate (gatetest-8e).
 const REREQUEST_REASON = 'rerequest';
 const PRIORITY_STARVE_MINUTES = 60;
+/**
+ * Fairness bound: when the last FAIRNESS_EVERY - 1 claims (the newest started_at rows, read from the table, so
+ * no counter lives in a process) were all merge-gate / re-request rows, the next claim goes to the oldest
+ * starved ordinary row if any. Four: the drain runs two lanes, each holding a row for a scan (~6.5 min), so one
+ * claim in four gives a starved row a quarter of the capacity under a constant merge-gate stream, while
+ * merge-gate keeps three quarters. Two lanes claiming in one snapshot may both take a starved row: harmless.
+ */
+const FAIRNESS_EVERY = 4;
 /**
  * Fairness (2026-11-21): one (host, owner) may hold at most ceil(N / OWNER_CAP_DIVISOR) running scans while
  * another owner has a claimable row (work-conserving: with nobody else waiting it uses every slot), and
@@ -672,12 +682,23 @@ function runSlotClaim(sql, concurrency) {
       FROM scan_queue p, cfg
       WHERE p.host = 'github' AND p.status IN ('queued', 'running') AND p.pull_request_number IS NOT NULL
         AND p.attempts < cfg.max_attempts AND p.metadata->>'supersedable' = 'true'
+    ), recent AS (
+      -- the newest claims, from the table: were they all priority-class rows?
+      SELECT COALESCE(q.metadata->>'reason' IN (cfg.first_reason, cfg.second_reason), false) AS prio
+      FROM scan_queue q, cfg
+      WHERE q.started_at IS NOT NULL
+      ORDER BY q.started_at DESC
+      LIMIT ${FAIRNESS_EVERY - 1}::int
+    ), fair AS (
+      SELECT (COUNT(*) = ${FAIRNESS_EVERY - 1}::int AND COALESCE(bool_and(prio), false)) AS turn FROM recent
     ), cand AS (
       SELECT scan_queue.id,
              scan_queue.next_run_at AS c_next,
-             CASE WHEN scan_queue.metadata->>'reason' IN (cfg.first_reason, cfg.second_reason)
-                       OR scan_queue.next_run_at <= NOW() - make_interval(mins => cfg.starve_m)
-                  THEN 0 ELSE 1 END AS bucket,
+             -- -1 starved row on a fairness turn, 0 merge_gate / rerequest, 1 starved, 2 ordinary
+             CASE WHEN scan_queue.metadata->>'reason' IN (cfg.first_reason, cfg.second_reason) THEN 0
+                  WHEN scan_queue.next_run_at <= NOW() - make_interval(mins => cfg.starve_m)
+                  THEN (CASE WHEN (SELECT turn FROM fair) THEN -1 ELSE 1 END)
+                  ELSE 2 END AS bucket,
              COALESCE(b.n, 0) AS owner_running,
              -- ONCE per claim, in the same pass: is any claimable row's owner under the cap? (a per-row subquery
              -- re-scanned the candidate set per capped row: 2,000 queued = 382 ms, 50,000 = 30 s)
@@ -1786,6 +1807,7 @@ module.exports = {
   MERGE_GATE_REASON,
   REREQUEST_REASON,
   PRIORITY_STARVE_MINUTES,
+  FAIRNESS_EVERY,
   ownerCapFor,
   CLAIM_WINDOW,
   COVER_IGNORED_METADATA_KEYS,

@@ -53,6 +53,7 @@ const {
   REREQUEST_REASON,
   JOIN_IGNORED_METADATA_KEYS,
   PRIORITY_STARVE_MINUTES,
+  FAIRNESS_EVERY,
   ownerCapFor,
   CLAIM_WINDOW,
   COVER_IGNORED_METADATA_KEYS,
@@ -428,7 +429,7 @@ describe('claimNextJob', () => {
     await claimNextJob(sql);
     const call = sql.calls[0];
     assert.match(call.text, /AND attempts < cfg\.max_attempts/);
-    assert.deepStrictEqual(call.values, [2, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES, ownerCapFor(2), JSON.stringify(['github', 'gluecron']), JSON.stringify(JOIN_IGNORED_METADATA_KEYS), JSON.stringify(COVER_IGNORED_METADATA_KEYS), CLAIM_WINDOW]);
+    assert.deepStrictEqual(call.values, [2, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES, ownerCapFor(2), JSON.stringify(['github', 'gluecron']), JSON.stringify(JOIN_IGNORED_METADATA_KEYS), JSON.stringify(COVER_IGNORED_METADATA_KEYS), FAIRNESS_EVERY - 1, FAIRNESS_EVERY - 1, CLAIM_WINDOW]);
   });
 
   it('returns null when the queue is empty', async () => {
@@ -463,7 +464,7 @@ describe('claimNextJob — one statement claims a job AND a free slot (GT-3.13)'
   it('binds the cap, the slot staleness threshold, MAX_ATTEMPTS and the merge-gate priority once, in cfg', async () => {
     const sql = makeFakeSql([[]]);
     await claimNextJob(sql, { concurrency: 7 });
-    assert.deepStrictEqual(sql.calls[0].values, [7, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES, ownerCapFor(7), JSON.stringify(['github', 'gluecron']), JSON.stringify(JOIN_IGNORED_METADATA_KEYS), JSON.stringify(COVER_IGNORED_METADATA_KEYS), CLAIM_WINDOW]);
+    assert.deepStrictEqual(sql.calls[0].values, [7, SLOT_STALE_SECONDS, MAX_ATTEMPTS, MERGE_GATE_REASON, REREQUEST_REASON, PRIORITY_STARVE_MINUTES, ownerCapFor(7), JSON.stringify(['github', 'gluecron']), JSON.stringify(JOIN_IGNORED_METADATA_KEYS), JSON.stringify(COVER_IGNORED_METADATA_KEYS), FAIRNESS_EVERY - 1, FAIRNESS_EVERY - 1, CLAIM_WINDOW]);
     assert.strictEqual(ownerCapFor(7), 4, 'ceil(N/2)');
     assert.strictEqual(ownerCapFor(1), 1, 'a single slot is never capped to zero');
     const sql2 = makeFakeSql([[]]);
