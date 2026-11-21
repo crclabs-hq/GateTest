@@ -326,6 +326,7 @@ function optionIsSafe(spec, tok) {
   if (spec.extra.some((re) => re.test(tok))) return true;
   return /^-[A-Za-z]+$/.test(tok) && [...tok.slice(1)].every((c) => spec.short.includes(c));
 }
+
 const SED_SCRIPT_RE = [
   /^s([^\w\\\s])(?:(?!\1)[^\\]|\\.)*\1(?:(?!\1)[^\\]|\\.)*\1[gpI0-9]*$/, // s/a/b/ with flags from gpI0-9 only
   /^\/(?:[^/\\]|\\.)*\/p$/, /^\d+p$/, /^\d+,\d+p$/, /^\$p$/,
@@ -352,37 +353,139 @@ function substitutionSpans(masked) {
   return spans;
 }
 
-function sedIsReadOnly(rawSeg) {
-  const m = /^\s*sed((?:\s+-[nEr]+)*)\s+(['"])(.*)\2((?:\s+(?:"[^"]*"|'[^']*'|[^\s'"-][^\s'"]*|-))*)\s*$/.exec(rawSeg);
-  return !!m && SED_SCRIPT_RE.some((re) => re.test(m[3]));
+
+// ARGUMENT POSITIONS. A literal `-x` is judged by the allow-list above; every
+// other word is judged by what it can turn into at run time. Per command:
+//   operands harmless (no option of the command writes or runs anything, so any
+//   operand value is safe): cat readlink basename dirname id wc head tail echo
+//   printf pwd whoami nproc uptime uname free df ls stat cut tr which test [
+//   operands NOT harmless (a value starting with `-` could be an option that
+//   writes or executes): grep egrep fgrep rg sort uniq jq find dig sed and
+//   every git / systemctl / docker subcommand.
+// For the second group a word is checkable only when it is a literal, or a
+// double-quoted word that is ONE operand and either follows `--` or starts with
+// a literal character that is not `-` and not `$` (`"./$f"`, `@"$ns"`).
+// Uncheckable, so firing: an unquoted expansion (`$x`, `${x}`, `$@`), ANSI-C
+// quoting, a backslash, brace expansion, a glob, a backtick or `$(...)`, and a
+// multi-word `"$@"` / `"${a[@]}"`. Recall beats quiet: when unsure, fire.
+// Accepted, named residual: a sed FILE operand `"$out/run.env"` (the reported
+// shape) is allowed when it is one double-quoted word that contains a `/`; a
+// variable holding a bare `-i` cluster followed by that `/` could still smuggle
+// an option. Without it the very line this exemption exists for would fire.
+const HARMLESS_OPERANDS = new Set(['cat', 'readlink', 'basename', 'dirname', 'id', 'wc', 'head', 'tail', 'echo',
+  'printf', 'pwd', 'whoami', 'nproc', 'uptime', 'uname', 'free', 'df', 'ls', 'stat', 'cut', 'tr', 'which', 'test', '[']);
+
+/** Split on whitespace outside quotes; each token keeps its quotes. */
+function shellWords(text) {
+  const out = [];
+  let cur = '';
+  let q = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (q) {
+      cur += ch;
+      if (ch === '\\' && q === '"' && i + 1 < text.length) { i += 1; cur += text[i]; } else if (ch === q) q = '';
+    } else if (/\s/.test(ch)) {
+      if (cur) out.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+      if (ch === '\\' && i + 1 < text.length) { i += 1; cur += text[i]; } else if (ch === '"' || ch === "'") q = ch;
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
 }
 
-/** false when this command is a listed one carrying an option outside its allow-list; true otherwise. */
-function listedOptionsSafe(rawSeg) {
-  const words = rawSeg.replace(/\d*>\s*\/dev\/null/g, ' ').replace(/(^|\s)\d*<\S*/g, ' ').trim()
-    .replace(/^(?:[A-Za-z_]\w*=\S*\s+)+/, '').split(/\s+/).filter(Boolean);
-  if (!words.length || words[0] === 'sed') return true;
+/** What a word can become: { literal } when fully literal, else flags. */
+function wordShape(tok) {
+  const shape = { literal: '', bad: false, unquotedExpansion: false, quotedExpansion: false, firstExpansion: false, dq: false };
+  let q = '';
+  let first = true;
+  for (let i = 0; i < tok.length; i += 1) {
+    const ch = tok[i];
+    if (q === "'") { if (ch === "'") q = ''; else { shape.literal += ch; first = false; } continue; }
+    if (ch === '\\' && q === '') { shape.bad = true; i += 1; continue; }
+    if (ch === '`') { shape.bad = true; continue; }
+    if (ch === '$') {
+      const nx = tok[i + 1];
+      if (nx === "'" || nx === '"' || nx === '(') { shape.bad = true; continue; }
+      if (q === '"') {
+        shape.quotedExpansion = true;
+        if (first) shape.firstExpansion = true;
+        if (nx === '@' || /^\{[^}]*\[@\]/.test(tok.slice(i + 1))) shape.bad = true;
+      } else shape.unquotedExpansion = true;
+      first = false;
+      continue;
+    }
+    if (q === '' && ch === "'") { q = "'"; continue; }
+    if (ch === '"') { q = q === '"' ? '' : '"'; shape.dq = true; continue; }
+    if (q === '' && /[*?[{]/.test(ch)) shape.bad = true;
+    shape.literal += ch;
+    first = false;
+  }
+  return shape;
+}
+
+/** Is this word acceptable at an operand position of a command whose operands are not harmless? */
+function operandIsCheckable(tok, afterDashDash, pathOk) {
+  const sh = wordShape(tok);
+  if (sh.bad || sh.unquotedExpansion) return false;
+  if (!sh.quotedExpansion) return true; // a fully literal word: any dash was judged as an option already
+  if (afterDashDash) return true;
+  if (!sh.firstExpansion && !sh.literal.startsWith('-')) return true;
+  return pathOk && /^"/.test(tok) && /\//.test(tok);
+}
+
+/** Every word of a listed command, judged by position; true when nothing is uncheckable or outside the allow-list. */
+function argumentsAreSafe(key, spec, words, pathOk) {
+  const harmless = HARMLESS_OPERANDS.has(key);
+  let afterDashDash = false;
+  let skip = 0; // jq --arg NAME VALUE: both words are data, never options
+  for (const w of words) {
+    if (skip > 0) { skip -= 1; if (wordShape(w).bad) return false; continue; }
+    if (key === 'jq' && (w === '--arg' || w === '--argjson')) skip = 2;
+    const sh = wordShape(w);
+    const literalDash = !sh.bad && !sh.quotedExpansion && !sh.unquotedExpansion && sh.literal.startsWith('-');
+    if (!afterDashDash && (literalDash || (!sh.bad && /^["']?-/.test(w)))) {
+      if (sh.quotedExpansion || sh.unquotedExpansion || sh.bad) return false;
+      if (w.replace(/^["']+|["']+$/g, '') === '--' && !key.startsWith('find')) afterDashDash = true;
+      if (!optionIsSafe(spec, sh.literal)) return false;
+    } else if (!harmless && !operandIsCheckable(w, afterDashDash, pathOk)) return false;
+  }
+  return true;
+}
+
+function listedWords(rawSeg) {
+  const text = rawSeg.replace(/\d*>\s*\/dev\/null/g, ' ').replace(/(^|\s)\d*<\S*/g, ' ').trim()
+    .replace(/^(?:[A-Za-z_]\w*=\S*\s+)+/, '');
+  const words = shellWords(text);
+  if (!words.length) return null;
   const key = SAFE_OPTIONS[words[0]] ? words[0] : `${words[0]} ${words[1] || ''}`;
-  const spec = SAFE_OPTIONS[key];
-  if (!spec) return true;
-  return words.slice(key.includes(' ') ? 2 : 1).map((w) => w.replace(/^["']+/, '')).filter((w) => /^-/.test(w)).every((o) => optionIsSafe(spec, o));
+  return { key, spec: SAFE_OPTIONS[key], rest: words.slice(key.includes(' ') ? 2 : 1), head: words[0] };
+}
+
+function sedIsReadOnly(rawSeg) {
+  const m = /^\s*sed((?:\s+-[nEr]+)*)\s+(['"])(.*)\2((?:\s+(?:"[^"]*"|'[^']*'|[^\s'"-][^\s'"]*|-))*)\s*$/.exec(rawSeg);
+  if (!m || !SED_SCRIPT_RE.some((re) => re.test(m[3]))) return false;
+  return shellWords(m[4]).every((w) => w === '-' || operandIsCheckable(w, false, true));
+}
+
+/** false when this command is a listed one with an argument outside its allow-list or uncheckable; true otherwise. */
+function listedOptionsSafe(rawSeg) {
+  const lw = listedWords(rawSeg);
+  if (!lw || lw.head === 'sed' || !lw.spec) return true;
+  return argumentsAreSafe(lw.key, lw.spec, lw.rest, false);
 }
 
 function commandIsReadOnly(seg, rawSeg) {
   // Only /dev/null and fd duplication are harmless output redirects; `> file` writes.
   if (/>|<</.test(seg.replace(/\d*>\s*\/dev\/null/g, ' '))) return false;
-  const clean = (t) => t.replace(/\d*>\s*\/dev\/null/g, ' ').replace(/(^|\s)\d*<\S*/g, ' ').trim()
-    .replace(/^(?:[A-Za-z_]\w*=\S*\s+)+/, '');
-  // Options are read from the RAW words: a quoted `"--output=f"` is still an option.
-  const words = clean(rawSeg).split(/\s+/).filter(Boolean);
-  if (!words.length) return true;
-  if (words[0] === 'sed') return sedIsReadOnly(rawSeg);
-  const key = SAFE_OPTIONS[words[0]] ? words[0] : `${words[0]} ${words[1] || ''}`;
-  const spec = SAFE_OPTIONS[key];
-  if (!spec) return false;
-  const rest = words.slice(key.includes(' ') ? 2 : 1);
-  if (!listedOptionsSafe(rawSeg)) return false;
-  if (key === 'uniq') return rest.filter((w) => !/^["']?-/.test(w)).length <= 1;
+  const lw = listedWords(rawSeg);
+  if (!lw) return true;
+  if (lw.head === 'sed') return sedIsReadOnly(rawSeg);
+  if (!lw.spec || !argumentsAreSafe(lw.key, lw.spec, lw.rest, false)) return false;
+  if (lw.key === 'uniq') return lw.rest.filter((w) => !/^["']?-/.test(w)).length <= 1;
   return true;
 }
 

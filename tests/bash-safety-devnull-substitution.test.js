@@ -53,6 +53,17 @@ const QUIET = [
   `x="$(cat f 2>&1 2>/dev/null || true)"`,
   `reason="$(grep -m1 'ERROR:' deploy.log 2>/dev/null || true)"`,
   `p=$(jq -nc --arg s "$1" '{t: $s}' 2>/dev/null || true)`,
+  // argument positions: harmless-operand commands take any operand
+  `x="$(cat $opts f 2>/dev/null || true)"`,
+  `x="$(head $n f 2>/dev/null || true)"`,
+  `x="$(tail \${n} f 2>/dev/null || true)"`,
+  `x="$(cat "$@" 2>/dev/null || true)"`,
+  `x="$(readlink "$d/current" 2>/dev/null || true)"`,
+  // non-harmless commands: a literal prefix, or an explicit --, makes one quoted operand checkable
+  `x="$(sort "./$f" 2>/dev/null || true)"`,
+  `x="$(sort -- "$f" 2>/dev/null || true)"`,
+  `x="$(dig @"$NS" example.org A +short 2>/dev/null || true)"`,
+  `x="$(grep -m1 'ERR' "./$log" 2>/dev/null || true)"`,
 ];
 const FIRES = [
   `cmd 2>/dev/null || true`,
@@ -98,6 +109,28 @@ const FIRES = [
   `x="$(git log --ext-diff 2>/dev/null || true)"`,
   `x="$(git show --textconv HEAD 2>/dev/null || true)"`,
   `x="$(sort "--output=f" g 2>/dev/null || true)"`,
+  // uncheckable words at an argument position (they can word-split or expand into options)
+  `x="$(sort $opts f 2>/dev/null || true)"`,
+  `x="$(sort "$@" f 2>/dev/null || true)"`,
+  'x="$(sort ${FLAGS[@]} f 2>/dev/null || true)"',
+  `x="$(sort $'-o' out f 2>/dev/null || true)"`,
+  `x="$(sort \\-o out f 2>/dev/null || true)"`,
+  `x="$(find . $a 2>/dev/null || true)"`,
+  `x="$(find . -name x $a rm 2>/dev/null || true)"`,
+  `x="$(git log $a 2>/dev/null || true)"`,
+  `x="$(grep $a x f 2>/dev/null || true)"`,
+  `x="$(jq $a . 2>/dev/null || true)"`,
+  `x="$(sort "$f" 2>/dev/null || true)"`,
+  `x="$(sort "$DIR/name" 2>/dev/null || true)"`,
+  `x="$(sort "\${arr[@]}" 2>/dev/null || true)"`,
+  `x="$(sort *.txt 2>/dev/null || true)"`,
+  `x="$(sort a{1,2} 2>/dev/null || true)"`,
+  'x="$(sort `echo -o` out 2>/dev/null || true)"',
+  `x="$(systemctl is-active "$name" 2>/dev/null || true)"`,
+  `x="$(git rev-parse "$sha" 2>/dev/null || true)"`,
+  `x="$(systemctl show "$unit" "\${args[@]}" -p LoadState 2>/dev/null || true)"`,
+  `x="$(sed -n 's/a/b/p' "$f" 2>/dev/null || true)"`,
+  `x="$(sed -n 's/a/b/p' $f 2>/dev/null || true)"`,
   `x="$(sed --zz-unknown -n '3p' f 2>/dev/null || true)"`,
 ];
 // Generic control per allow-listed command: an invented option is never safe.
