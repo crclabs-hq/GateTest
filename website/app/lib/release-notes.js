@@ -4,33 +4,51 @@
  * Release notes for the public /changelog page, derived from the generated
  * merge log (website/app/data/changelog.json, written by
  * scripts/generate-changelog.js). Nothing here is typed: a note exists only
- * because a real merge exists, and a merge that cannot be said in customer
- * words is OMITTED (counted, never rewritten into something it was not).
+ * because a real merge exists, and the page publishes by an ALLOW-LIST: a
+ * merge appears only when a positive rule below says it is customer-facing.
+ * Everything else is not itemised (counted, never rewritten into something it
+ * was not, never hand-written).
  *
- * The merge log is the team's record: titles carry sibling-repository
- * references, local paths, environment-variable names and Known Issue numbers.
- * This module is the one public filter between that log and a customer:
- *   1. an entry must have touched the product (engine, website, integrations,
- *      corpus), not only tests, docs or tooling;
- *   2. the title is stripped of bracket tags, conventional-commit prefixes and
- *      trailing PR / Known Issue parentheticals;
- *   3. what is left must pass INTERNAL_REFERENCE checks, or the entry is dropped.
- * tests/release-notes.test.js lints the OUTPUT over the real data, so a new
- * internal shape that slips through fails the build, not a customer's eyes.
+ * The positive rules (a merge must pass exactly one, then the lint):
+ *   R1  conventional `feat` / `fix` / `perf` AND a scope in CUSTOMER_SCOPES
+ *       (the customer surfaces: MCP, CLI, scans, hosted scan results, checkout
+ *       pages, website pages).
+ *   R2  the title leads with an engine module name (changelog.json
+ *       `moduleNames`, from the registry) and carries no conventional type:
+ *       a scanner rule or probe the customer gets.
+ *   R3  the title leads with a named group of scanner rules (SCANNER_LEADS).
+ * Never published, whatever they say: tooling, tests, hooks, queue and deploy
+ * internals, refactors, reverts, release housekeeping, and `fix(<module>)`
+ * precision tweaks (a past false alarm is not news).
+ *
+ * Security hardening is NOT itemised. A merge under R1 or outside every rule
+ * whose title is about our own credential, session, payment, webhook, key,
+ * password or rate-limit handling describes a past weakness; until the owner
+ * rules on retrospective detail it collapses to one line per version,
+ * "Security hardening (N changes)". R2/R3 are exempt: a new detection rule about
+ * secrets is something the scanner offers, not a hole in our service.
+ *
+ * tests/release-notes.test.js pins each rule with a control pair and lints the
+ * OUTPUT over the real data.
  */
 
 const { namesAnAiVendor, usesRetiredPhrase } = require('./public-copy-filter');
+const { moduleLabel } = require('./module-label');
 
 const PRODUCT_AREAS = ['engine', 'website', 'integrations', 'corpus'];
 const MAX_NOTE_LENGTH = 240;
-
 const SECTION_ORDER = ['new', 'improved', 'fixed'];
 const SECTION_LABEL = { new: 'New', improved: 'Improved', fixed: 'Fixed' };
 
-/** Conventional-commit types that are never customer-facing. */
-const INTERNAL_TYPES = new Set(['test', 'tests', 'docs', 'chore', 'ci', 'build', 'style', 'release', 'revert', 'merge']);
-/** Scopes that name internal machinery, whatever the type. */
-const INTERNAL_SCOPES = /^(?:box|deploy|e2e|heavy|handoff|board|medic|lint|website-lint|trainer|stats|test[\w -]*|ci[\w -]*)$/i;
+/** R1: the customer surfaces a conventional feat/fix may name. One home; the test imports it. */
+const CUSTOMER_SCOPES = new Set(['mcp', 'cli', 'scan', 'scan-status', 'hosted', 'checkout', 'website']);
+const CUSTOMER_TYPES = new Set(['feat', 'fix', 'perf']);
+
+/** R3: leads that name a group of scanner rules a customer receives. */
+const SCANNER_LEADS = /^(?:security rules|webhook and retry rules|deploy rules|language rules|wordpress (?:modules|probes)|live and browser modules)$/i;
+
+/** Titles about our own service's credentials, sessions, payments and patches (collapsed, not itemised). */
+const HARDENING = /\b(?:auth\w*|sessions?|payments?|webhooks?|credentials?|tokens?|passwords?|keys?|rate-limit\w*|replay|ssrf|injection|csrf|ghsa-[\w-]+|cve-\d+-\d+)\b/i;
 
 /** Shapes that mark a title as written for the team. One home; the lint test imports it. */
 const INTERNAL_REFERENCES = [
@@ -47,9 +65,9 @@ const INTERNAL_REFERENCES = [
   [/\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/, 'environment variable'],
   [/\b[0-9a-f]{7,40}\b/, 'commit hash'],
   [/\b(?:handoff|orchestrator|medic|worktree|lease|stacked on|nightly red|red main|merge gate|repair|LEAD-)/i, 'internal process word'],
-  [/\badmin\b|\bworkflows?\b|\bnpm@|\bqueue-drain\b|\bgunzip\b|\bsystemd\b|\bwall clock\b|\bbackups?\b|\bflywheel\b/i, 'internal tooling word'],
+  [/\badmin\b|\bworkflows?\b|\bnpm@|\bqueue-drain\b|\bgunzip\b|\bsystemd\b|\bwall clock\b|\bbackups?\b|\bflywheel\b|\bhooks?\b|\bqueues?\b|\bhung\b|\bworker thread\b|\bengine boot\b/i, 'internal tooling word'],
   [/`/, 'code snippet'],
-  [/\bstage \d|\bCI run\b|\bE2E\b|^test fix|\bour own\b|\ballow-list\b|\bskills\b|\bbatch \d/i, 'internal project wording'],
+  [/\bstage \d|\bCI run\b|\bE2E\b|^test fix|\bour own\b|\ballow-list\b|\bskills\b|\bbatch \d|\bscreenshots?\b|\bdefects?\b/i, 'internal project wording'],
   [/\w_\w/, 'identifier with an underscore'],
 ];
 
@@ -58,50 +76,89 @@ function internalReason(text) {
   return null;
 }
 
-const ACRONYMS = { mcp: 'MCP', api: 'API', ci: 'CI', pr: 'PR', sql: 'SQL', ssrf: 'SSRF', wp: 'WordPress' };
-function capitalScope(scope) {
-  const low = scope.toLowerCase();
-  return ACRONYMS[low] || scope.replace(/^./, (c) => c.toUpperCase());
-}
-
-/** Strip bracket tags and trailing PR / KI parentheticals. */
+/** Strip bracket tags and trailing PR / KI / rule-id parentheticals. */
 function stripNoise(title) {
   let t = String(title || '').trim();
   t = t.replace(/^(?:\[[^\]]*\]\s*)+/, '');
   for (let i = 0; i < 4; i++) {
     const before = t;
     t = t.replace(/\s*\((?:[^()]*(?:#\d+|\bKI\b|\bPR\b|stacked on|repair)[^()]*)\)\s*$/i, '').trim();
+    t = t.replace(/\s*\([a-z]+(?:-[a-z]+)+\)\s*$/, '').trim(); // a trailing kebab-case rule id
     if (t === before) break;
   }
   return t;
 }
 
+const ACRONYMS = { mcp: 'MCP', api: 'API', cli: 'CLI', ci: 'CI', sql: 'SQL', ssrf: 'SSRF', wp: 'WordPress' };
+function capitalScope(scope) {
+  const low = scope.toLowerCase();
+  return ACRONYMS[low] || scope.replace(/^./, (c) => c.toUpperCase());
+}
+
 /**
- * One customer-facing note from a merge title, or null with the reason it was
- * omitted. Pure.
- * @returns {{ section: 'new'|'improved'|'fixed', text: string } | { omitted: string }}
+ * Classify one merge title. Pure.
+ * @param {string} rawTitle
+ * @param {{ moduleNames?: string[] }} [ctx]
+ * @returns {{ section: 'new'|'improved'|'fixed', text: string, rule: 'R1'|'R2'|'R3' }
+ *   | { hardening: true } | { omitted: string }}
  */
-function noteFromTitle(rawTitle) {
-  let t = stripNoise(rawTitle);
-  if (/^revert\b/i.test(t)) return { omitted: 'revert' };
+function classify(rawTitle, ctx = {}) {
+  const stripped = stripNoise(rawTitle);
+  if (!stripped) return { omitted: 'empty' };
+  if (/^revert\b/i.test(stripped)) return { omitted: 'revert' };
+  const moduleNames = new Set((ctx.moduleNames || []).map((n) => n.toLowerCase()));
+  const conv = /^(\w+)(?:\(([^)]*)\))?!?:\s+(.+)$/.exec(stripped);
+  const lead = /^([^:]{1,60}):\s+(.+)$/.exec(stripped);
+
+  let rule = null;
   let section = 'improved';
-  const m = /^(\w+)(?:\(([^)]*)\))?!?:\s+(.+)$/.exec(t);
-  if (m) {
-    const type = m[1].toLowerCase();
-    if (INTERNAL_TYPES.has(type)) return { omitted: `internal type ${type}` };
-    if (m[2] && INTERNAL_SCOPES.test(m[2].trim())) return { omitted: `internal scope ${m[2]}` };
-    if (type === 'feat') section = 'new';
-    else if (type === 'fix') section = 'fixed';
-    t = m[2] ? `${capitalScope(m[2].trim())}: ${m[3]}` : m[3];
-  } else if (/^fix\b/i.test(t)) {
-    section = 'fixed';
+  let text = stripped;
+  if (conv && CUSTOMER_TYPES.has(conv[1].toLowerCase())) {
+    const scope = (conv[2] || '').trim().toLowerCase();
+    if (scope && moduleNames.has(scope.replace(/[^a-z0-9]/g, ''))) return { omitted: 'precision fix to a module' };
+    if (scope && CUSTOMER_SCOPES.has(scope)) {
+      rule = 'R1';
+      section = conv[1].toLowerCase() === 'feat' ? 'new' : conv[1].toLowerCase() === 'fix' ? 'fixed' : 'improved';
+      text = `${capitalScope(scope)}: ${conv[3]}`;
+    }
+  } else if (conv && /^(test|tests|docs|chore|ci|build|style|release|revert|merge)$/i.test(conv[1])) {
+    return { omitted: `internal type ${conv[1]}` };
+  } else if (lead && !conv) {
+    return decideLead(lead, moduleNames);
+  } else if (lead) {
+    return decideLead([stripped, `${conv[1]}${conv[2] ? `(${conv[2]})` : ''}`, conv[3]], moduleNames);
   }
-  t = stripNoise(t).replace(/^./, (c) => c.toUpperCase()).replace(/\.$/, '');
+
+  if (rule === null) {
+    // Not a customer-facing merge by any positive rule. Our own security fixes are counted, not itemised.
+    if (HARDENING.test(stripped) && !internalReason(stripped.replace(HARDENING, '')) ) return { hardening: true };
+    return { omitted: 'no positive rule' };
+  }
+  return finish(rule, section, text, HARDENING.test(text));
+}
+
+function decideLead(lead, moduleNames) {
+  const name = lead[1].trim();
+  const rest = lead[2];
+  const key = name.replace(/[^a-z0-9]/gi, '').toLowerCase();
+  if (moduleNames.has(key) && /^[a-z]+(?:[A-Z][a-z0-9]*)*$/.test(name)) {
+    return finish('R2', 'improved', `${moduleLabel(name)}: ${rest}`, false);
+  }
+  if (SCANNER_LEADS.test(name)) {
+    return finish('R3', 'improved', `${name.replace(/^./, (c) => c.toUpperCase())}: ${rest}`, false);
+  }
+  if (HARDENING.test(`${name} ${rest}`) && !internalReason(`${name} ${rest}`.replace(HARDENING, ''))) return { hardening: true };
+  return { omitted: 'no positive rule' };
+}
+
+function finish(rule, section, rawText, hardening) {
+  let t = stripNoise(rawText).replace(/\.$/, '');
   if (!t || t.length > MAX_NOTE_LENGTH) return { omitted: 'empty or too long' };
   if (namesAnAiVendor(t) || usesRetiredPhrase(t)) return { omitted: 'vendor or retired phrase' };
   const reason = internalReason(t);
   if (reason) return { omitted: reason };
-  return { section, text: t };
+  if (hardening) return { hardening: true };
+  return { section, text: t, rule };
 }
 
 function touchesProduct(entry) {
@@ -109,30 +166,53 @@ function touchesProduct(entry) {
   return areas.some((a) => PRODUCT_AREAS.includes(a));
 }
 
+function versionParts(v) {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(v || ''));
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/**
+ * Is `version` released, by the npm reading in released.json?
+ * 'released' | 'prepared' (newer than the published version) | 'unknown'
+ * (no usable reading: never guessed as released).
+ */
+function releaseStatus(version, released) {
+  const have = versionParts(released && released.version);
+  const want = versionParts(version);
+  if (!have || !want) return 'unknown';
+  for (let i = 0; i < 3; i++) {
+    if (want[i] !== have[i]) return want[i] < have[i] ? 'released' : 'prepared';
+  }
+  return 'released';
+}
+
 /**
  * Group merges into releases. An entry carrying `version` is the commit that
  * bumped it, so it and every older entry down to the next bump belong to that
- * version; entries newer than the newest bump are "since" the current release.
- * The oldest group is flagged `partial`: the merge log is cut at its limit.
- * @param {{ entries?: any[], currentVersion?: string|null }} changelog
+ * version; entries newer than the newest bump are "Unreleased". The oldest group
+ * is flagged `partial`: the merge log is cut at its limit.
+ * @param {{ entries?: any[], currentVersion?: string|null, moduleNames?: string[] }} changelog
+ * @param {{ version?: string, checkedAt?: string }|null} [released] released.json
  */
-function buildReleaseNotes(changelog) {
+function buildReleaseNotes(changelog, released = null) {
   const entries = changelog && Array.isArray(changelog.entries) ? changelog.entries : [];
+  const ctx = { moduleNames: changelog && Array.isArray(changelog.moduleNames) ? changelog.moduleNames : [] };
   const groups = [];
-  let cur = { version: null, date: entries[0] ? entries[0].date : null, since: (changelog && changelog.currentVersion) || null, notes: [] };
-  let omitted = 0;
+  let cur = { version: null, date: entries[0] ? entries[0].date : null, notes: [], hardening: 0 };
+  let notItemised = 0;
   const seen = new Set();
   for (const e of entries) {
     if (e.version) {
       groups.push(cur);
-      cur = { version: e.version, date: e.date, since: null, notes: [] };
+      cur = { version: e.version, date: e.date, notes: [], hardening: 0 };
     }
-    const note = touchesProduct(e) ? noteFromTitle(e.title) : { omitted: 'no product change' };
-    if ('omitted' in note) { omitted += 1; continue; }
-    const key = `${note.section}|${note.text.toLowerCase()}`;
+    const c = touchesProduct(e) ? classify(e.title, ctx) : { omitted: 'no product change' };
+    if (c.hardening) { cur.hardening += 1; continue; }
+    if ('omitted' in c) { notItemised += 1; continue; }
+    const key = `${c.section}|${c.text.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    cur.notes.push(note);
+    cur.notes.push(c);
   }
   groups.push(cur);
   const releases = groups.map((g, i) => {
@@ -140,11 +220,24 @@ function buildReleaseNotes(changelog) {
       .map((id) => ({ id, label: SECTION_LABEL[id], items: g.notes.filter((n) => n.section === id).map((n) => n.text) }))
       .filter((s) => s.items.length > 0);
     return {
-      version: g.version, since: g.since, date: g.date, sections,
+      version: g.version,
+      status: g.version ? releaseStatus(g.version, released) : 'unreleased',
+      date: g.date,
+      sections,
+      hardening: g.hardening,
       partial: i === groups.length - 1 && g.version !== null,
     };
-  }).filter((r) => r.sections.length > 0);
-  return { releases, omitted, total: entries.length };
+  }).filter((r) => r.sections.length > 0 || r.hardening > 0);
+  return {
+    releases,
+    notItemised,
+    total: entries.length,
+    releasedVersion: versionParts(released && released.version) ? released.version : null,
+    releasedCheckedAt: released && typeof released.checkedAt === 'string' ? released.checkedAt : null,
+  };
 }
 
-module.exports = { buildReleaseNotes, noteFromTitle, internalReason, INTERNAL_REFERENCES, SECTION_LABEL };
+module.exports = {
+  buildReleaseNotes, classify, internalReason, releaseStatus,
+  INTERNAL_REFERENCES, CUSTOMER_SCOPES, CUSTOMER_TYPES, SCANNER_LEADS, HARDENING, SECTION_LABEL,
+};

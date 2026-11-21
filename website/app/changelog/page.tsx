@@ -2,13 +2,14 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { contentMetadata, breadcrumbSchema, jsonLd } from "../lib/seo/schema";
 import changelog from "../data/changelog.json";
+import released from "../data/released.json";
 import { Hero, Section } from "../components/v2";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { buildReleaseNotes } = require("../lib/release-notes") as {
-  buildReleaseNotes: (data: unknown) => ReleaseNotes;
+  buildReleaseNotes: (data: unknown, released?: unknown) => ReleaseNotes;
 };
 
 // The release notes are DERIVED, never typed. website/app/data/changelog.json
@@ -28,10 +29,23 @@ export const metadata: Metadata = contentMetadata({
 });
 
 type Section = { id: string; label: string; items: string[] };
-type Release = { version: string | null; since: string | null; date: string | null; sections: Section[]; partial: boolean };
-type ReleaseNotes = { releases: Release[]; omitted: number; total: number };
+type Release = {
+  version: string | null;
+  status: "released" | "prepared" | "unknown" | "unreleased";
+  date: string | null;
+  sections: Section[];
+  hardening: number;
+  partial: boolean;
+};
+type ReleaseNotes = {
+  releases: Release[];
+  notItemised: number;
+  total: number;
+  releasedVersion: string | null;
+  releasedCheckedAt: string | null;
+};
 
-const notes = buildReleaseNotes(changelog);
+const notes = buildReleaseNotes(changelog, released);
 const generated = new Date(changelog.generatedAt);
 const OPEN_ITEMS = 8; // items shown per section before "show more"
 const OPEN_RELEASES = 1; // releases expanded by default
@@ -68,6 +82,9 @@ function ReleaseBody({ r }: { r: Release }) {
   return (
     <>
       {r.sections.map((s) => <SectionList key={s.id} s={s} />)}
+      {r.hardening > 0 && (
+        <p className="mt-5 text-base text-foreground-secondary">Security hardening ({r.hardening} {r.hardening === 1 ? "change" : "changes"})</p>
+      )}
       {r.partial && (
         <p className="mt-4 text-xs text-muted">History for this release is shown from the oldest change this page reads, so it may be incomplete.</p>
       )}
@@ -76,7 +93,27 @@ function ReleaseBody({ r }: { r: Release }) {
 }
 
 function releaseTitle(r: Release): string {
-  return r.version ? `Version ${r.version}` : r.since ? `Since version ${r.since}` : "Latest changes";
+  return r.version ? `Version ${r.version}` : "Unreleased";
+}
+
+// What the data proves about each version: released, prepared (newer than the
+// published package), or not checked. A version is never assumed released.
+const STATUS_NOTE: Record<Release["status"], string> = {
+  released: "",
+  prepared: "Prepared, not yet released",
+  unknown: "Release status not checked",
+  unreleased: "Merged since the last version bump",
+};
+
+function ReleaseHeading({ r, id }: { r: Release; id?: string }) {
+  const note = STATUS_NOTE[r.status];
+  return (
+    <h2 id={id} className="font-display text-2xl font-semibold text-foreground">
+      {releaseTitle(r)}
+      <span className="ml-3 text-sm font-normal text-muted tabular-nums">{longDate(r.date)}</span>
+      {note && <span className="ml-3 text-sm font-normal text-warning">{note}</span>}
+    </h2>
+  );
 }
 
 export default function ChangelogPage() {
@@ -102,8 +139,7 @@ export default function ChangelogPage() {
               <>
                 Customer-facing changes, grouped by version into New, Improved and Fixed. The notes are derived
                 from the merge history of the main branch by a script, so none describes a change that did not ship.
-                A merge that cannot be described without internal detail is left out; the complete history is in
-                the source repository.
+                Only changes a customer can see are itemised; changes to our own security handling are counted, not described.
               </>
             }
             actions={<Link href="/precision" className="v2-btn">Precision benchmark &rarr;</Link>}
@@ -115,7 +151,11 @@ export default function ChangelogPage() {
         <p className="text-sm text-foreground-secondary">
           Current engine version <span className="font-mono text-foreground">v{changelog.currentVersion}</span>
           {" · "}
-          {notes.omitted} of {notes.total} merges are internal-only and not listed
+          {notes.releasedVersion
+            ? <>published on npm: <span className="font-mono text-foreground">v{notes.releasedVersion}</span>{notes.releasedCheckedAt ? ` (checked ${notes.releasedCheckedAt.slice(0, 10)})` : ""}</>
+            : "published version not checked"}
+          {" · "}
+          {notes.notItemised} of {notes.total} changes are not itemised here; the full history is in the repository
           {" · "}
           read {generated.toISOString().slice(0, 10)}
           {distribution.actionPublic && (
@@ -136,10 +176,7 @@ export default function ChangelogPage() {
         <div className="mt-10 space-y-12">
           {open.map((r) => (
             <article key={`${r.version}-${r.date}`} aria-labelledby={`rel-${r.version ?? "latest"}`}>
-              <h2 id={`rel-${r.version ?? "latest"}`} className="font-display text-2xl font-semibold text-foreground">
-                {releaseTitle(r)}
-                <span className="ml-3 text-sm font-normal text-muted tabular-nums">{longDate(r.date)}</span>
-              </h2>
+              <ReleaseHeading r={r} id={`rel-${r.version ?? "latest"}`} />
               <ReleaseBody r={r} />
             </article>
           ))}
@@ -151,10 +188,7 @@ export default function ChangelogPage() {
               <div className="mt-8 space-y-12">
                 {collapsed.map((r) => (
                   <article key={`${r.version}-${r.date}`}>
-                    <h2 className="font-display text-2xl font-semibold text-foreground">
-                      {releaseTitle(r)}
-                      <span className="ml-3 text-sm font-normal text-muted tabular-nums">{longDate(r.date)}</span>
-                    </h2>
+                    <ReleaseHeading r={r} />
                     <ReleaseBody r={r} />
                   </article>
                 ))}
