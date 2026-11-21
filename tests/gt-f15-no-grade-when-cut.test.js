@@ -284,7 +284,7 @@ describe('the two badge routes never render a letter for a cut scan', () => {
   const badgeSvg = () => loadTsRoute('app/lib/badge-svg.ts');
   // Both queries a badge sends (the public-visibility gate on scan_history, then `scans`) get these rows;
   // the repository counts as public so the stored-score behaviour under test is what is exercised.
-  const dbWith = (rows) => ({ getDb: () => async () => rows.map((r) => ({ visibility: 'public', ...r })) });
+  const dbWith = (rows) => ({ getDb: () => async () => rows.map((r) => ({ visibility: 'public', repo_url: 'https://github.com/o/r', ...r })) });
 
   function ownerRepoGet(rows) {
     const route = loadTsRoute('app/badge/[owner]/[repo]/route.ts', {

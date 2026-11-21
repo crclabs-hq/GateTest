@@ -8,6 +8,8 @@
  */
 import Link from "next/link";
 import { SITE_URL } from "@/app/lib/site-url";
+import { publicScoreFor, noPublicScore } from "@/app/lib/public-score";
+import { canonicalScanHost, SCAN_HOSTS } from "@/app/lib/scan-history-store";
 import PageHero from "../../../components/site/PageHero";
 export const dynamic = "force-dynamic";
 
@@ -34,21 +36,16 @@ interface ScoreData {
 }
 
 async function fetchScore(owner: string, repo: string, host?: string): Promise<ScoreData> {
-  // SITE_URL rather than a raw env read: the resolver strips a trailing slash,
-  // which a hand-typed env var usually has, and which turns this into a
-  // double-slash fetch.
-  const base = SITE_URL;
+  // Read straight from the store, never through our own public URL: the visibility gate lives in
+  // publicScoreFor, and no secret travels anywhere. A host this page does not know reads as no score.
+  const h = host || "github.com";
+  if (!(SCAN_HOSTS as string[]).includes(canonicalScanHost(h))) {
+    return noPublicScore(owner, repo) as ScoreData;
+  }
   try {
-    // Server-side from the box: every page view shares one address, so it says so (the route's rate limit
-    // skips this header only; the public-visibility gate does not).
-    const internal: Record<string, string> = process.env.CRON_SECRET ? { "x-gatetest-internal": process.env.CRON_SECRET } : {};
-    const res = await fetch(`${base}/api/score?owner=${owner}&repo=${repo}${host ? `&host=${encodeURIComponent(host)}` : ""}`, { cache: "no-store", headers: internal });
-    const body = (await res.json()) as ScoreData & { error?: string };
-    // A refusal (rate limit, bad host) has no score field: read as "could not load", never as a score.
-    if (!res.ok || body.score === undefined) {
-      return { owner, repo, score: null, grade: null, label: null, color: null, message: "Could not load score" };
-    }
-    return body;
+    // The same name cleaning the API route applies.
+    const clean = (v: string) => v.replace(/[^a-zA-Z0-9_.-]/g, "");
+    return (await publicScoreFor(clean(owner), clean(repo), h)) as ScoreData;
   } catch {
     return { owner, repo, score: null, grade: null, label: null, color: null, message: "Could not load score" };
   }

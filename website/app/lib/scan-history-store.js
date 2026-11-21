@@ -22,7 +22,7 @@
 
 const crypto = require('crypto');
 
-const { assertSchema } = require('./migrate/require-schema');
+const { assertSchema, requireSchema } = require('./migrate/require-schema');
 
 const REPO_HASH_SALT = 'gatetest:scan_history:v1';
 
@@ -43,10 +43,22 @@ function storedVisibility(v) {
  * query log.
  */
 function hashRepoUrl(repoUrl) {
+  return crypto
+    .createHash('sha256')
+    .update(`${REPO_HASH_SALT}|${normaliseRepoUrl(repoUrl)}`)
+    .digest('hex');
+}
+
+/**
+ * The ONE repo identity: the normalised form a repository URL is hashed, and any exact match against another
+ * table's URL column is made, under. The same URL in any spelling (scheme, case, .git, trailing slash, query)
+ * gives the same string; a suffix of another repository's URL does not.
+ */
+function normaliseRepoUrl(repoUrl) {
   if (!repoUrl || typeof repoUrl !== 'string') {
     throw new Error('hashRepoUrl: repoUrl is required and must be a string');
   }
-  const normalised = repoUrl
+  return repoUrl
     .toLowerCase()
     .replace(/^https?:\/\//, '')
     .replace(/^git@/, '')
@@ -54,10 +66,15 @@ function hashRepoUrl(repoUrl) {
     .replace(/\.git$/, '')
     .replace(/\/$/, '')
     .replace(/\?.*$/, '');
-  return crypto
-    .createHash('sha256')
-    .update(`${REPO_HASH_SALT}|${normalised}`)
-    .digest('hex');
+}
+
+/**
+ * Whether the database has scan_history.visibility (migration 0007). Until it has, a read treats every row as
+ * private and a write omits the column, so a deploy that serves before it migrates loses no scan and leaks none.
+ * @returns {Promise<boolean>}
+ */
+async function visibilityColumnReady() {
+  return (await requireSchema(VISIBILITY_SCHEMA_VERSION)).ok === true;
 }
 
 /**
@@ -70,7 +87,7 @@ async function ensureScanHistoryTable(sql) {
   if (typeof sql !== 'function') {
     throw new Error('ensureScanHistoryTable: sql is required');
   }
-  await assertSchema(VISIBILITY_SCHEMA_VERSION);
+  await assertSchema(1);
 }
 
 /**
@@ -121,17 +138,16 @@ async function saveScanResult(opts) {
 
   await ensureScanHistoryTable(sql);
 
-  const rows = await sql`
+  const json = JSON.stringify(moduleSummary);
+  const rows = (await visibilityColumnReady())
+    ? await sql`
     INSERT INTO scan_history (repo_hash, tier, total_issues, total_modules, duration_ms, module_summary, visibility)
-    VALUES (
-      ${repoHash},
-      ${tier},
-      ${totalIssues},
-      ${totalModules},
-      ${durationMs},
-      ${JSON.stringify(moduleSummary)}::jsonb,
-      ${storedVisibility(visibility)}
-    )
+    VALUES (${repoHash}, ${tier}, ${totalIssues}, ${totalModules}, ${durationMs}, ${json}::jsonb, ${storedVisibility(visibility)})
+    RETURNING id
+  `
+    : await sql`
+    INSERT INTO scan_history (repo_hash, tier, total_issues, total_modules, duration_ms, module_summary)
+    VALUES (${repoHash}, ${tier}, ${totalIssues}, ${totalModules}, ${durationMs}, ${json}::jsonb)
     RETURNING id
   `;
   const id = rows && rows[0] ? rows[0].id : null;
@@ -276,6 +292,7 @@ async function getLatestScanForRepo(sql, owner, repo, hostIn = 'github.com') {
   if (!owner || !repo) throw new Error('getLatestScanForRepo: owner and repo are required');
   if (!SCAN_HOSTS.includes(host)) throw new Error(`getLatestScanForRepo: unknown host ${host}`);
   await ensureScanHistoryTable(sql);
+  if (!(await visibilityColumnReady())) return null; // column not migrated yet: every row is private
   const repoHash = hashRepoUrl(repoUrlFor(host, `${owner}/${repo}`));
   const rows = await sql`
     SELECT repo_hash, tier, total_issues, total_modules, module_summary, visibility, "scannedAt"
@@ -307,11 +324,46 @@ async function isPublicRepo(sql, owner, repo, host = 'github.com') {
   }
 }
 
+/**
+ * True when `repoUrl` (a `scans.repo_url` value) is exactly owner/repo on `host` under the one repo identity
+ * (normaliseRepoUrl). A suffix match is not a match: `https://github.com/xowner/name` is not `owner/name`.
+ * Any value that cannot be normalised is not a match.
+ */
+function repoUrlIsRepo(repoUrl, owner, repo, host = 'github.com') {
+  try {
+    return normaliseRepoUrl(repoUrl) === normaliseRepoUrl(repoUrlFor(canonicalScanHost(host), `${owner}/${repo}`));
+  } catch { // error-ok: an unreadable URL is not this repository (fail closed)
+    return false;
+  }
+}
+
+/** Latest-public stats over repositories whose newest scan is public: scans recorded and repositories. */
+async function getPublicScanStats(sql) {
+  await ensureScanHistoryTable(sql);
+  if (!(await visibilityColumnReady())) return { scans: 0, repos: 0, ready: false };
+  const rows = await sql`
+    SELECT COUNT(*)::int AS scans, COUNT(DISTINCT h.repo_hash)::int AS repos
+    FROM scan_history h
+    JOIN (
+      SELECT DISTINCT ON (repo_hash) repo_hash, visibility
+      FROM scan_history
+      ORDER BY repo_hash, scanned_at DESC
+    ) latest ON latest.repo_hash = h.repo_hash
+    WHERE latest.visibility = 'public'
+  `;
+  const r = rows && rows[0] ? rows[0] : {};
+  return { scans: Number(r.scans) || 0, repos: Number(r.repos) || 0, ready: true };
+}
+
 module.exports = {
+  repoUrlIsRepo,
+  getPublicScanStats,
   REPO_HASH_SALT,
   VISIBILITY_SCHEMA_VERSION,
   storedVisibility,
   hashRepoUrl,
+  normaliseRepoUrl,
+  visibilityColumnReady,
   ensureScanHistoryTable,
   saveScanResult,
   recordCompletedScan,

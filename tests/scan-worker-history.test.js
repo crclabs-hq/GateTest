@@ -101,7 +101,7 @@ describe('the worker writes scan_history once per finished scan (GT-F.107)', () 
       assert.deepEqual({ ok: out.ok, ran: out.ran }, { ok: true, ran: 7 });
     } finally { console.warn = orig; }
     assert.equal(sql.inserts.length, 0);
-    assert.ok(warns.some((w) => /not checked: history row not written \(schema not checked: schema at 0, needs 7\)/.test(w)), warns.join('|'));
+    assert.ok(warns.some((w) => /not checked: history row not written \(schema not checked: schema at 0, needs 1\)/.test(w)), warns.join('|'));
     const r = await recordCompletedScan({ sql, repoUrl: 'https://x.test/o/r', tier: 't', scanResult: fullResult(), log: { warn() {} } });
     assert.equal(r.recorded, false);
   });

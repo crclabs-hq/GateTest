@@ -46,6 +46,14 @@ function fakeDb(history, scans = []) {
   const sql = async (strings, ...values) => {
     const text = strings.join('?');
     queries.push(text);
+    if (text.includes('DISTINCT ON (repo_hash)')) {
+      // The public-stats statement: repositories whose NEWEST row is public, and every scan of theirs.
+      const newest = new Map();
+      for (const r of [...history].sort((x, y) => (x.scannedAt < y.scannedAt ? 1 : -1))) if (!newest.has(r.repo_hash)) newest.set(r.repo_hash, r);
+      const open = new Set([...newest.values()].filter((r) => (text.includes("latest.visibility = 'public'") ? r.visibility === 'public' : true)).map((r) => r.repo_hash));
+      const mine = history.filter((r) => open.has(r.repo_hash));
+      return [{ scans: mine.length, repos: open.size }];
+    }
     if (text.includes('FROM scan_history')) {
       const mine = history.filter((r) => r.repo_hash === values[0]).sort((a, b) => (a.scannedAt < b.scannedAt ? 1 : -1));
       const latest = mine.slice(0, 1);
@@ -66,10 +74,14 @@ const nextServer = { NextResponse: class NextResponse {
 const req = (url, headers = {}) => ({ url, headers: new Headers(headers), nextUrl: new URL(url) });
 const snap = (r) => JSON.stringify({ status: r.status, body: r.body, headers: r.headers });
 
+function publicScoreLib(sql) {
+  return loadTsRoute('app/lib/public-score.ts', { '@/app/lib/db-driver.js': { createSql: () => sql } });
+}
+
 function scoreRoute(sql, limiter = async () => ({ allowed: true })) {
   return loadTsRoute('app/api/score/route.ts', {
     'next/server': nextServer,
-    '@/app/lib/db-driver.js': { createSql: () => sql },
+    '@/app/lib/public-score': publicScoreLib(sql),
     '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: limiter }) },
   });
 }
@@ -148,32 +160,46 @@ describe('GET /api/score serves public repositories only', () => {
     assert.ok(sql.queries.some((q) => q.includes('FROM scan_history') && q.includes("visibility = 'public'")));
   });
 
-  it('is rate limited: a refused request carries the limiter status and no score', async () => {
-    const denied = async () => ({ allowed: false, status: 429, body: { error: 'Too many requests' } });
+  const denied = async () => ({ allowed: false, status: 429, body: { error: 'Too many requests' } });
+
+  it('the JSON is rate limited: a refused request carries the limiter status and no score', async () => {
     const r = await scoreRoute(fakeDb([historyRow('acme/open', 'public')]), denied).GET(req(`${U}open`));
     assert.equal(r.status, 429);
     assert.doesNotMatch(r.body, /score|grade/);
   });
 
-  it('the server-side page fetch skips the limit only with the cron secret, and never the visibility gate', async () => {
-    process.env.CRON_SECRET = 'cron-secret-xyz';
-    const denied = async () => ({ allowed: false, status: 429, body: { error: 'Too many requests' } });
-    const sql = fakeDb([historyRow('acme/open', 'public'), historyRow('acme/secret', 'private')]);
-    const { GET } = scoreRoute(sql, denied);
-    assert.equal((await GET(req(`${U}open`, { 'x-gatetest-internal': 'cron-secret-xyz' }))).status, 200);
-    assert.equal((await GET(req(`${U}open`, { 'x-gatetest-internal': 'wrong' }))).status, 429);
-    assert.equal((await GET(req(`${U}open`))).status, 429);
-    const priv = await GET(req(`${U}secret`, { 'x-gatetest-internal': 'cron-secret-xyz' }));
-    assert.equal(JSON.parse(priv.body).score, null);
-    delete process.env.CRON_SECRET;
-    assert.equal((await GET(req(`${U}open`, { 'x-gatetest-internal': '' }))).status, 429);
+  it('the badge is exempt from the limit (README images come through shared proxy IPs) and a limited-looking client still gets the neutral image for a private repo', async () => {
+    const none = await scoreRoute(fakeDb([]), denied).GET(req(`${U}secret&format=badge`));
+    const priv = await scoreRoute(fakeDb([historyRow('acme/secret', 'private')]), denied).GET(req(`${U}secret&format=badge`));
+    assert.equal(none.status, 200);
+    assert.equal(snap(priv), snap(none));
+    const pub = await scoreRoute(fakeDb([historyRow('acme/open', 'public')]), denied).GET(req(`${U}open&format=badge`));
+    assert.equal(pub.status, 200);
+    assert.match(pub.body, /GateTest [A-F] \(/);
   });
 
-  it('the page and the route spell the internal header the same', () => {
-    const page = fs.readFileSync(path.join(WEB, 'app/score/[owner]/[repo]/page.tsx'), 'utf8');
+  it('public responses are cached for a minute at most, so a repository that turns private stops showing', async () => {
+    const badge = await scoreRoute(fakeDb([historyRow('acme/open', 'public')])).GET(req(`${U}open&format=badge`));
+    const neutral = await scoreRoute(fakeDb([])).GET(req(`${U}open&format=badge`));
+    for (const r of [badge, neutral]) assert.match(r.headers['Cache-Control'], /max-age=60, s-maxage=60/);
+    const src = [
+      'app/badge/[owner]/[repo]/route.ts', 'app/api/badge/[repo]/route.ts', 'app/api/score/route.ts',
+    ].map((f) => fs.readFileSync(path.join(WEB, f), 'utf8')).join('\n');
+    assert.doesNotMatch(src, /max-age=(300|3600)/);
+  });
+
+  it('there is no secret bypass: no header check in the route, no fetch and no CRON_SECRET in the page', () => {
     const route = fs.readFileSync(path.join(WEB, 'app/api/score/route.ts'), 'utf8');
-    assert.match(page, /"x-gatetest-internal"/);
-    assert.match(route, /INTERNAL_HEADER = "x-gatetest-internal"/);
+    const page = fs.readFileSync(path.join(WEB, 'app/score/[owner]/[repo]/page.tsx'), 'utf8');
+    assert.doesNotMatch(route, /CRON_SECRET|x-gatetest-internal|timingSafeEqual/);
+    assert.doesNotMatch(page, /CRON_SECRET|x-gatetest-internal|fetch\(/);
+    assert.match(page, /publicScoreFor/);
+  });
+
+  it('the page reads the same public-only path as the API: a private repo is the unscanned body', async () => {
+    const lib = publicScoreLib(fakeDb([historyRow('acme/secret', 'private'), historyRow('acme/open', 'public')]));
+    assert.deepEqual(await lib.publicScoreFor('acme', 'secret', 'github.com'), lib.noPublicScore('acme', 'secret'));
+    assert.equal(typeof (await lib.publicScoreFor('acme', 'open', 'github.com')).score, 'number');
   });
 });
 
@@ -187,7 +213,7 @@ describe('the score page gives a private repository the unscanned copy', () => {
 });
 
 describe('badges read `scans` only for a public repository', () => {
-  const scansRow = [{ score: 91, results: [{ issues: 2 }], completed_at: SCANNED }];
+  const scansRow = [{ repo_url: 'https://github.com/acme/open', score: 91, results: [{ issues: 2 }], completed_at: SCANNED }];
   const badgeMocks = (sql) => ({
     'next/server': nextServer,
     '@/app/lib/db': { getDb: () => sql },
@@ -231,6 +257,105 @@ describe('badges read `scans` only for a public repository', () => {
   });
 });
 
+describe('badges match the exact repository, not a suffix of another', () => {
+  const mk = (rows, hist) => {
+    const mocks = {
+      'next/server': nextServer,
+      '@/app/lib/db': { getDb: () => fakeDb(hist, rows) },
+      '@/app/lib/badge-svg': { scoreToGrade: (n) => ({ letter: n >= 90 ? 'A' : 'B', color: '#fff', bgColor: '#000' }), renderBadge: (...a) => JSON.stringify(a), relativeTimeShort: () => 'now' },
+      '@/app/lib/site-url': { siteUrl: (p = '') => `https://t.test${p}` },
+      '@/app/lib/flake-badge': { flakeSegment: () => ({ text: 'x', measured: false }) },
+      '../../../lib/db': { getDb: () => fakeDb(hist, rows) },
+      '../../../lib/badge-svg': { scoreToGrade: () => ({ letter: 'A', color: '#fff', bgColor: '#000' }), renderBadge: (...a) => JSON.stringify(a) },
+    };
+    return {
+      path: loadTsRoute('app/badge/[owner]/[repo]/route.ts', mocks).GET,
+      query: loadTsRoute('app/api/badge/[repo]/route.ts', mocks).GET,
+    };
+  };
+  const row = (repo_url, score) => ({ repo_url, score, results: [{ issues: 1 }], completed_at: SCANNED });
+  const ctx = { params: Promise.resolve({ owner: 'owner', repo: 'name' }) };
+  const hist = [historyRow('owner/name', 'public'), historyRow('xowner/name', 'private')];
+
+  it('control: the public repository\'s own scan row is read', async () => {
+    const { path: p, query } = mk([row('https://github.com/owner/name', 95)], hist);
+    assert.match((await p(req('http://t.test/badge/owner/name'), ctx)).body, /"A"/);
+    assert.match((await query(req('http://t.test/api/badge?repo=owner/name'))).body, /A \(95\)|"A"/);
+  });
+  it('a private xowner/name scan (url ends in owner/name) never supplies the public owner/name grade', async () => {
+    const { path: p, query } = mk([row('https://github.com/xowner/name', 99)], hist);
+    const unscanned = mk([], hist);
+    const a = await p(req('http://t.test/badge/owner/name'), ctx);
+    assert.equal(a.body, (await unscanned.path(req('http://t.test/badge/owner/name'), ctx)).body);
+    assert.doesNotMatch(a.body, /"A"/);
+    const b = await query(req('http://t.test/api/badge?repo=owner/name'));
+    assert.equal(b.body, (await unscanned.query(req('http://t.test/api/badge?repo=owner/name'))).body);
+    assert.match(b.body, /not scanned/);
+  });
+  it('spellings of the same URL (.git, trailing slash, case) are still that repository', () => {
+    const { repoUrlIsRepo } = store;
+    for (const u of ['https://github.com/Owner/Name.git', 'http://github.com/owner/name/', 'git@github.com:owner/name.git']) assert.equal(repoUrlIsRepo(u, 'owner', 'name'), true, u);
+    for (const u of ['https://github.com/xowner/name', 'https://github.com/owner/name-extra', 'https://gitlab.com/owner/name', null, 42]) assert.equal(repoUrlIsRepo(u, 'owner', 'name'), false, String(u));
+  });
+});
+
+describe('/api/stats/public counts public repositories only', () => {
+  const statsRoute = (sql) => loadTsRoute('app/api/stats/public/route.ts', {
+    'next/server': nextServer,
+    '@/app/lib/db': { getDb: () => sql },
+    '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
+    '@/app/lib/adoption-events': { weeklyAdoption: async () => ({ state: 'not_checked', reason: 't' }) },
+  });
+  it('control: public repositories and their scans are counted', async () => {
+    const r = await statsRoute(fakeDb([historyRow('a/one', 'public'), historyRow('a/one', 'public', { scannedAt: new Date(NOW - 5e6).toISOString() }), historyRow('b/two', 'public')])).GET(req('http://t/api/stats/public'));
+    const body = JSON.parse(r.body);
+    assert.equal(body.repos_scanned, 2);
+    assert.equal(body.scans_completed, 3);
+  });
+  it('private, unknown and went-private repositories add nothing to any figure; no score aggregate mixes them in', async () => {
+    const hist = [historyRow('a/open', 'public'), historyRow('p/priv', 'private'), historyRow('u/old', undefined),
+      historyRow('f/flip', 'public', { scannedAt: new Date(NOW - 9e6).toISOString() }), historyRow('f/flip', 'private')];
+    const body = JSON.parse((await statsRoute(fakeDb(hist)).GET(req('http://t/api/stats/public'))).body);
+    assert.deepEqual([body.repos_scanned, body.scans_completed, body.scans_total], [1, 1, 1]);
+    assert.equal(body.avg_score, null);
+    assert.equal(body.avg_score_state, 'not_checked');
+  });
+  it('the SQL filters on the newest row being public, and reads no scans table', async () => {
+    const sql = fakeDb([historyRow('a/open', 'public')]);
+    await statsRoute(sql).GET(req('http://t/api/stats/public'));
+    assert.ok(sql.queries.some((q) => q.includes("latest.visibility = 'public'")));
+    assert.ok(!sql.queries.some((q) => /FROM scans\b/.test(q)));
+  });
+});
+
+describe('a push scan carries the signed payload visibility', () => {
+  const { extractGitHubEvent } = require(path.join(WEB, 'app/lib/github-events.js'));
+  const push = (repository) => extractGitHubEvent('push', 'd1', { after: 'a'.repeat(40), before: 'b'.repeat(40), ref: 'refs/heads/main', repository: { full_name: 'acme/r', ...repository } });
+  it('private:false is public, private:true is private, absent or odd is not checked (so private)', () => {
+    assert.equal(push({ private: false }).payload.visibility, 'public');
+    assert.equal(push({ private: true }).payload.visibility, 'private');
+    for (const odd of [{}, { private: 'false' }, { private: null }, { private: 0 }]) assert.equal(push(odd).payload.visibility, 'not checked', JSON.stringify(odd));
+  });
+});
+
+describe('before migration 0007 has run nothing is lost and nothing leaks', () => {
+  it('a read treats every row as private (no query, no throw), and the stats say zero', async () => {
+    ledger.at(VISIBILITY_SCHEMA_VERSION - 1);
+    const sql = fakeDb([historyRow('acme/open', 'public')]);
+    assert.equal(await store.getLatestScanForRepo(sql, 'acme', 'open'), null);
+    assert.deepEqual(await store.getPublicScanStats(sql), { scans: 0, repos: 0, ready: false });
+    assert.equal(sql.queries.length, 0);
+  });
+  it('a write still succeeds, without the missing column', async () => {
+    ledger.at(VISIBILITY_SCHEMA_VERSION - 1);
+    const seen = [];
+    const sql = async (strings, ...values) => { seen.push({ text: strings.join('?'), values }); return [{ id: 7 }]; };
+    const out = await store.saveScanResult({ sql, repoUrl: 'https://github.com/acme/r', tier: 'full', totalIssues: 1, totalModules: 1, visibility: 'public' });
+    assert.equal(out.id, 7);
+    assert.doesNotMatch(seen[0].text, /visibility/);
+  });
+});
+
 describe('what is stored: only the host-stated literal "public" is public', () => {
   it('storedVisibility treats everything but the string public as private', () => {
     assert.equal(storedVisibility('public'), 'public');
@@ -248,8 +373,8 @@ describe('what is stored: only the host-stated literal "public" is public', () =
     assert.deepEqual(seen.map((c) => c.values[c.values.length - 1]), ['public', 'private', 'private']);
   });
 
-  it('with the ledger behind 0007 nothing is read or written (schema not checked, never a guess)', async () => {
-    ledger.at(VISIBILITY_SCHEMA_VERSION - 1);
+  it('with the ledger unreadable a read is not served (schema not checked, never a guess)', async () => {
+    ledger.at(0);
     await assert.rejects(store.getLatestScanForRepo(async () => [], 'a', 'b'), /schema not checked/);
     assert.equal(await store.isPublicRepo(async () => [], 'a', 'b'), false);
   });

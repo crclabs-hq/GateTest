@@ -55,7 +55,9 @@ describe('GT-F.110 host-explicit score lookup', () => {
 });
 
 describe('GT-F.110 route uses the shared helpers', () => {
-  const src = fs.readFileSync(path.resolve(__dirname, '..', 'website', 'app', 'api', 'score', 'route.ts'), 'utf8');
+  const route = fs.readFileSync(path.resolve(__dirname, '..', 'website', 'app', 'api', 'score', 'route.ts'), 'utf8');
+  const lib = fs.readFileSync(path.resolve(__dirname, '..', 'website', 'app', 'lib', 'public-score.ts'), 'utf8');
+  const src = route + '\n' + lib;
   it('imports them and holds no private status or host copy', () => {
     assert.match(src, /countModuleStatuses/);
     assert.match(src, /getLatestScanForRepo/);
@@ -64,7 +66,7 @@ describe('GT-F.110 route uses the shared helpers', () => {
   });
   it('an unknown host is refused with 400 by checking SCAN_HOSTS', () => {
     assert.match(src, /SCAN_HOSTS/);
-    assert.match(src, /status: 400 \}\);\s*\}\s*\n\s*const scan/);
+    assert.match(route, /status: 400 \}\);\s*\}\s*\n\s*\/\/ Public scans only[^\n]*\n\s*const body = await publicScoreFor/);
   });
 });
 

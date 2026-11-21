@@ -126,7 +126,7 @@ describe('the two badge routes read the stored row, not just its number', () => 
   const badgeSvg = () => loadTsRoute('app/lib/badge-svg.ts');
   // Both queries a badge sends (the public-visibility gate on scan_history, then `scans`) get these rows;
   // the repository counts as public so the stored-score behaviour under test is what is exercised.
-  const dbWith = (rows) => ({ getDb: () => async () => rows.map((r) => ({ visibility: 'public', ...r })) });
+  const dbWith = (rows) => ({ getDb: () => async () => rows.map((r) => ({ visibility: 'public', repo_url: 'https://github.com/o/r', ...r })) });
   const at = () => new Date().toISOString();
 
   function ownerRepoGet(rows) {
@@ -188,7 +188,7 @@ describe('the two badge routes read the stored row, not just its number', () => 
     assert.match((await apiBadgeGet([])).body, /not scanned/);
   });
   it('/api/badge/:repo reads `results` (the judgment needs the modules, not only the score)', () => {
-    assert.match(readRepo('website/app/api/badge/[repo]/route.ts'), /SELECT score, results FROM scans/);
+    assert.match(readRepo('website/app/api/badge/[repo]/route.ts'), /SELECT repo_url, score, results FROM scans/);
   });
 });
 
