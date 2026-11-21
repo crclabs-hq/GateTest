@@ -185,7 +185,7 @@ describe('a retention budget never hides a changed file', () => {
       const res = await run();
       assert.strictEqual(res.changedAllRead, false);
       assert.equal(res.changedUnread.count, 1);
-      assert.deepEqual(res.changedUnread.paths, [CHANGED]);
+      assert.deepEqual(res.changedUnread.paths.map((x) => x.path), [CHANGED]);
     } finally { failReread = false; }
   });
 });

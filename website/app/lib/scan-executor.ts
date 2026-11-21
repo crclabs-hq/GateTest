@@ -41,9 +41,12 @@ const { decidePaidSession } = require("./paid-session") as {
 // The verdict and budget numbers a paid scan stores as payment-intent metadata
 // (GT-3.12), from the one definition in gate-verdict.js.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { gateMetadataParams, completedModulesOf } = require("./gate-verdict") as {
+const { gateMetadataParams, completedModulesOf, UNREAD_REASON_UNREADABLE, UNREAD_REASON_BEYOND_CAP, UNREAD_CHANGED_LISTED_MAX } = require("./gate-verdict") as {
   gateMetadataParams: (engineMeta: unknown, modules?: unknown[]) => Record<string, string>;
   completedModulesOf: (r: unknown, total: number) => number;
+  UNREAD_REASON_UNREADABLE: string;
+  UNREAD_REASON_BEYOND_CAP: string;
+  UNREAD_CHANGED_LISTED_MAX: number;
 };
 
 /** Safe set of tier names — anything outside this set falls back to "quick". */
@@ -176,7 +179,7 @@ export interface ScanResult {
   /** true: a base was known and every changed path was loaded; false: a base was known and at least one changed path was not; null: no base (or no usable one) */
   changedAllRead?: boolean | null;
   /** set only when changedAllRead is false: how many changed paths were not read (null = unknowable, the head read was cut at the wide cap) and up to 20 of them, sorted */
-  changedUnread?: { count: number | null; paths: string[] };
+  changedUnread?: { count: number | null; paths: Array<{ path: string; reason: string }> };
   /** true only on an engine-tier pull-request scan whose changed set could not be established (`changedAllRead` null): gate-verdict.js reads it as not judged, never a pass */
   changedSetUnknown?: boolean;
   /** listed files never read, split by the reader's reason (null when every listed file was read, or the read does not record it); said on every report surface by gate-verdict.js `unreadFilesOf` */
@@ -518,7 +521,7 @@ export async function runScan(
   // is enforced and the verdict says so.
   let changedFiles: Map<string, ReturnType<typeof changedLines>> | null = null;
   let changedAllRead: boolean | null = null;
-  let changedUnread: { count: number | null; paths: string[] } | undefined;
+  let changedUnread: { count: number | null; paths: Array<{ path: string; reason: string }> } | undefined;
   let deletedFiles: string[] = [];
   // The base load is a refinement: skipped when the head load already lost
   // files to the host (the host is struggling) or the deadline has passed, so
@@ -632,7 +635,10 @@ export async function runScan(
       if (unreadCount > 0) changedAllRead = false;
       else changedAllRead = setComplete ? true : null;
       changedUnread = changedAllRead === false
-        ? { count: setComplete ? unreadCount : null, paths: [...unreadableChanged, ...capped.unreadPaths].slice(0, 20) }
+        ? { count: setComplete ? unreadCount : null, paths: [
+            ...unreadableChanged.map((path) => ({ path, reason: UNREAD_REASON_UNREADABLE })),
+            ...capped.unreadPaths.map((path) => ({ path, reason: UNREAD_REASON_BEYOND_CAP })),
+          ].slice(0, UNREAD_CHANGED_LISTED_MAX) }
         : undefined;
       // The repository was capped whenever more files were read than the cap, changed ones or not.
       if (unreadableChanged.length > 0 && capped.changedBeyondCap === 0) {

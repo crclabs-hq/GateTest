@@ -42,7 +42,7 @@
  *   }
  */
 
-const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf } = require("./gate-verdict");
+const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf, unreadChangedFilesOf } = require("./gate-verdict");
 const { merjaxEnv } = require("./git-host-config");
 const { mintFindingIds, scanKeyOf } = require("../../../src/core/finding-label-id");
 
@@ -293,6 +293,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
   const blocking = withFindingIds(inChangeBlockersOf(result), { eventId: echoedEventId, repository, sha });
   const minted = blocking.findings.length;
   const coverage = coverageOf(scanResult);
+  const unreadChanged = unreadChangedFilesOf(scanResult);
   return {
     repository,
     sha,
@@ -301,6 +302,9 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     summary,
     // Merjax's own event id, echoed unchanged; absent for a scan no Merjax event started.
     ...(echoedEventId ? { eventId: echoedEventId } : {}),
+    // The changed files this scan could not read, named (additive; present only when `changedAllRead` is false
+    // with a known count): `paths` is capped, `truncated` when `count` is larger. Same host, same repo's own paths.
+    ...(unreadChanged ? { changedUnread: { count: unreadChanged.count, paths: unreadChanged.paths.map((x) => ({ path: x.path, reason: x.reason })), truncated: unreadChanged.truncated } } : {}),
     // Structured read-partial facts, present only for a read-partial scan: the
     // host matches on this, not on the summary text.
     ...(verdict.readPartial ? { readPartial: verdict.readPartial } : {}),
