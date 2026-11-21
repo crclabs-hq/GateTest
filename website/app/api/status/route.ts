@@ -64,6 +64,7 @@ const catalogue = require("@/app/lib/env-catalogue") as {
   isSet: (name: string, env: Record<string, string | undefined>) => boolean;
   ready: (env: Record<string, string | undefined>) => { ready: boolean; missing: Array<{ name: string; why: string }> };
   catalogueId: (name: string) => string;
+  functionOf: (name: string) => string | null;
 };
 
 // Vars whose absence BREAKS a core user flow (scan / auth / payment).
@@ -136,7 +137,7 @@ export async function GET(req: NextRequest) {
   // One definition of Ready (env-catalogue.js ready()), shared with /admin/health.
   const verdict = catalogue.ready(process.env as Record<string, string | undefined>);
   const missing = verdict.missing.map((v) => ({ name: publicName(v.name), why: v.why }));
-  const importantMissing = IMPORTANT.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why }));
+  const importantMissing = IMPORTANT.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why, function: catalogue.functionOf(v.name) }));
   const optionalMissing = OPTIONAL.filter((n) => !isSet(n)).map(publicName);
 
   // PRESENT-BUT-FAKE. `isSet` only asks "length > 0", which is how
@@ -223,10 +224,10 @@ export async function GET(req: NextRequest) {
       rate_limiter: limiterPosture({ env: process.env, storeReachable }),
       // The headline: what to fix, by name, no values.
       missing_required: missing.map((v) => ({ name: v.name, why: v.why })),
-      missing_important: importantMissing.map((v) => ({ name: v.name, why: v.why })),
+      missing_important: importantMissing.map((v) => ({ name: v.name, why: v.why, function: v.function })),
       // Set, but not real. Never echoes the value — only the name and why it
       // cannot be genuine.
-      invalid_placeholders: placeholders.map((p: { name: string; reason: string }) => ({ ...p, name: publicName(p.name) })),
+      invalid_placeholders: placeholders.map((p: { name: string; reason: string }) => ({ ...p, name: publicName(p.name), function: catalogue.functionOf(p.name) })),
       missing_optional: optionalMissing,
       stripe: { mode: stripeMode, warning: stripeWarning },
       // Brand each platform variable resolves from (tallrig / legacy),

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { CLI_QUICK_COMMAND, INSTALL_SCRIPT_CMD, distribution } from "@/app/lib/distribution";
 import Link from "next/link";
+import { publicModuleName } from "@/app/lib/module-label";
 import { badgeImageUrl, badgeMarkdown as badgeEmbedMarkdown } from "@/app/lib/badge-embed";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
@@ -158,7 +159,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
                   {m.status === "passed" ? "[PASS]" : m.status === "failed" ? "[FAIL]" : "[ -- ]"}
                 </span>
                 <span className={`${m.status === "passed" ? "text-emerald-300/80" : m.status === "failed" ? "text-red-300/80" : "text-panel-muted"}`}>
-                  {m.module}
+                  {publicModuleName(m.module)}
                 </span>
                 {m.issues > 0 && (
                   <span className="ml-auto text-red-400 font-bold">{m.issues} issue{m.issues !== 1 ? "s" : ""}</span>

@@ -259,7 +259,7 @@ describe('API — configuration readiness', () => {
   });
 
   it('only important vars missing or placeholders present → degraded, naming each by plain function (never a variable name or vendor)', () => {
-    const r = healthy({ readiness: { ready: true, missing_required: [], missing_important: [{ name: 'TALLRIG_API_TOKEN' }, { name: 'CRON_SECRET' }], invalid_placeholders: [{ name: 'GATETEST_PRIVATE_KEY', reason: 'documentation example' }] } });
+    const r = healthy({ readiness: { ready: true, missing_required: [], missing_important: [{ name: 'TALLRIG_API_TOKEN', function: 'live-site scan worker' }, { name: 'CRON_SECRET', function: 'scheduled jobs' }], invalid_placeholders: [{ name: 'GATETEST_PRIVATE_KEY', reason: 'documentation example', function: 'GitHub App' }] } });
     const c = byName(summarisePublicStatus(r), 'API');
     assert.strictEqual(c.state, 'degraded');
     assert.strictEqual(c.detail, 'Responding; 3 integrations are not configured: live-site scan worker, scheduled jobs, GitHub App.');

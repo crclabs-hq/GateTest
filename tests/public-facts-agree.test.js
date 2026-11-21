@@ -199,6 +199,7 @@ describe('8 vendor-neutral: where the old guard could not see', () => {
       'playground/_components/ScanProgress.tsx': /publicModuleName\(row\.name\)/,
       'playground/page.tsx': /publicModuleName\(mod\.name\)/,
       'noise/page.tsx': /publicRuleId\(r\.id\)/,
+      'scan/preview/PreviewResults.tsx': /publicModuleName\(m\.module\)/,
       // live results carry engine ids too
       'scan/status/page.tsx': /MODULE_LABELS\[mod\.name\] \|\| publicModuleName\(mod\.name\)/,
       'components/LiveScanTerminal.tsx': /publicModuleName\(mod\.name as string\)/,
@@ -326,17 +327,23 @@ describe('C status API row names what is not configured, by function', () => {
   const { summarisePublicStatus } = require('../website/app/lib/public-status.js');
   const catalogue = require('../website/app/lib/env-catalogue.js');
   const src = read('lib/public-status.js');
-  it('every important setting has a plain function (control: an unmapped one reads "another integration")', () => {
-    const m = src.match(/const FUNCTION_OF = Object\.freeze\(\{([\s\S]*?)\}\);/)[1];
-    const missing = catalogue.IMPORTANT.map((v) => catalogue.catalogueId(v.name)).filter((n) => !new RegExp(`\\b${n}:`).test(m));
-    assert.deepEqual(missing, []);
+  it('every important setting carries a plain function in the env catalogue (the one definition); no second map exists', () => {
+    assert.deepEqual(catalogue.IMPORTANT.filter((v) => !v.function).map((v) => v.name), []);
+    assert.doesNotMatch(src, /FUNCTION_OF/);
+    assert.equal(catalogue.functionOf('CRON_SECRET'), 'scheduled jobs');
+    assert.equal(catalogue.functionOf('NOT_A_SETTING'), null);
   });
   it('no function label is a variable name or a vendor, and "optional" is gone', () => {
-    const m = src.match(/const FUNCTION_OF = Object\.freeze\(\{([\s\S]*?)\}\);/)[1];
-    const labels = [...m.matchAll(/: '([^']+)'/g)].map((x) => x[1]);
+    const labels = catalogue.IMPORTANT.map((v) => v.function);
     assert.ok(labels.length > 10);
     for (const l of labels) { assert.doesNotMatch(l, FORBIDDEN); assert.doesNotMatch(l, /[A-Z]_[A-Z]/); }
     assert.doesNotMatch(src, /optional integration/);
+  });
+  it('control: an entry with no function reads "another integration"', () => {
+    const r = { ready: true, missing_required: [], missing_important: [{ name: 'X_Y' }], invalid_placeholders: [] };
+    const base = { readiness: r, build: { version: '1', commit: 'a' }, queue: {}, webhooks: { configured: true, lastDeliveryAt: new Date().toISOString() }, payments: { mode: 'live', webhookConfigured: true, production: true, salesPaused: true }, mcp: { ok: true } };
+    const row = summarisePublicStatus(base).components.find((c) => c.name === 'API');
+    assert.match(row.detail, /another integration/);
   });
 });
 

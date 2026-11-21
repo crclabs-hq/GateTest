@@ -339,28 +339,6 @@ function mapWebhooks(webhooks, now) {
  * complete (/api/status). A missing required setting means scans, sign-in or
  * checkout fail; that is "down" for the API even while pages still render.
  */
-/**
- * The plain function each important setting serves, so the API row says WHAT
- * is not configured without ever printing a variable name or a vendor. Keyed
- * by the readiness body's names (env-catalogue.js IMPORTANT, after catalogueId);
- * tests/public-facts-agree.test.js fails when a catalogue entry has no function here.
- */
-const FUNCTION_OF = Object.freeze({
-  STRIPE_WEBHOOK_SECRET: 'payment webhooks',
-  GITHUB_CLIENT_ID: 'sign-in with GitHub', GITHUB_CLIENT_SECRET: 'sign-in with GitHub',
-  GOOGLE_CLIENT_ID: 'sign-in with Google', GOOGLE_CLIENT_SECRET: 'sign-in with Google',
-  GATETEST_ADMIN_PASSWORD: 'operator sign-in',
-  CRON_SECRET: 'scheduled jobs',
-  RESEND_API_KEY: 'e-mail delivery',
-  TALLRIG_BASE_URL: 'live-site scan worker', TALLRIG_API_TOKEN: 'live-site scan worker', TALLRIG_DISPATCH_SECRET: 'live-site scan worker',
-  TALLRIG_PUSH_SECRET: 'deploy notifications',
-  GATETEST_RECIPE_STORE_TOKEN: 'fix-recipe learning',
-  MERJAX_EMITTER_SECRET: 'Merjax push events', MERJAX_BASE_URL: 'Merjax repository reads', MERJAX_API_TOKEN: 'Merjax repository reads',
-  MERJAX_OAUTH_CLIENT_ID: 'sign-in with Merjax',
-  GATETEST_APP_ID: 'GitHub App', GATETEST_PRIVATE_KEY: 'GitHub App',
-  GATETEST_SECRETS_MASTER_KEY: 'secrets store',
-});
-
 function mapApi(readiness) {
   if (!usable(readiness)) return { state: 'unknown', detail: UNKNOWN_DETAIL };
   const missingRequired = Array.isArray(readiness.missing_required) ? readiness.missing_required.length : null;
@@ -371,8 +349,9 @@ function mapApi(readiness) {
     return { state: 'down', detail: 'Core configuration is incomplete — scans, sign-in or checkout may fail.' };
   }
   if (missingImportant > 0 || placeholders > 0) {
-    const names = [...(readiness.missing_important || []), ...(readiness.invalid_placeholders || [])].map((e) => (e && e.name) || '');
-    const functions = [...new Set(names.map((n) => FUNCTION_OF[n] || 'another integration'))];
+    // The plain function comes from the env catalogue (the one definition), through /api/status; never a name.
+    const entries = [...(readiness.missing_important || []), ...(readiness.invalid_placeholders || [])];
+    const functions = [...new Set(entries.map((e) => (e && e.function) || 'another integration'))];
     const n = functions.length;
     return { state: 'degraded', detail: `Responding; ${n} integration${n === 1 ? ' is' : 's are'} not configured: ${functions.join(', ')}.` };
   }

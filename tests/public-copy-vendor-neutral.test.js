@@ -371,12 +371,12 @@ describe('customer-facing API messages are vendor-neutral', () => {
     // Required-missing comes from env-catalogue ready() (admin PR #6: one definition of Ready, shared with /admin/health).
     assert.ok(src.includes('const verdict = catalogue.ready(process.env as Record<string, string | undefined>);'));
     assert.ok(src.includes('const missing = verdict.missing.map((v) => ({ name: publicName(v.name), why: v.why }));'));
-    assert.ok(src.includes('const importantMissing = IMPORTANT.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why }));'));
+    assert.ok(src.includes('const importantMissing = IMPORTANT.filter((v) => !isSet(v.name)).map((v) => ({ name: publicName(v.name), why: v.why, function: catalogue.functionOf(v.name) }));'));
     assert.ok(src.includes('const optionalMissing = OPTIONAL.filter((n) => !isSet(n)).map(publicName);'));
     // The entry itself survives (readiness probe + marketplace preflight still fail on it) — only the name is neutral.
     assert.match(src, /missing_required: missing\.map\(\(v\) => \(\{ name: v\.name, why: v\.why \}\)\)/);
     // invalid_placeholders carries names too: it goes through the same namer.
-    assert.match(src, /invalid_placeholders: placeholders\.map\(\(p: \{ name: string; reason: string \}\) => \(\{ \.\.\.p, name: publicName\(p\.name\) \}\)\)/);
+    assert.match(src, /invalid_placeholders: placeholders\.map\(\(p: \{ name: string; reason: string \}\) => \(\{ \.\.\.p, name: publicName\(p\.name\), function: catalogue\.functionOf\(p\.name\) \}\)\)/);
   });
 
   it('every vendor-named catalogue variable has a vendor-neutral console id that /admin/secrets/<id> resolves', () => {

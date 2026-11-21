@@ -963,7 +963,7 @@ export default function PlaygroundPage() {
                             <div className="flex-1 min-w-0 space-y-1">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <StateGlyph state={band.glyphState} label={band.word} className="text-xs font-mono" />
-                                <span className="text-xs font-bold text-muted font-mono">{f.rule && f.rule !== f.module ? `${f.module} · ${f.rule}` : f.module}</span>
+                                <span className="text-xs font-bold text-muted font-mono">{f.rule && f.rule !== f.module ? `${publicModuleName(f.module)} · ${f.rule}` : publicModuleName(f.module)}</span>
                               </div>
                               <p className="text-sm text-foreground-secondary break-all">{f.message}</p>
                               {f.file && (
