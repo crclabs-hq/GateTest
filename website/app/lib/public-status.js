@@ -281,6 +281,14 @@ function mapScanWorker(worker, queue, now) {
     // An unusable or unparseable heartbeat fails closed: down, never healthy.
     const last = usable(worker) ? parseTime(worker.lastActivityAt) : null;
     const sinceMs = last === null ? NaN : now - last;
+    // The collector publishes the heartbeat rounded down to the hour (a private scan must not move a public
+    // time), so the ceiling is judged from its own flag; an exact time (older readings, tests) still counts.
+    if (usable(worker) && worker.activeWithinCeiling === true) {
+      return {
+        state: 'degraded',
+        detail: `Backlog: ${queued} waiting, oldest ${Math.floor(oldest / 60)} min; the worker is draining (activity within the last ${Math.floor(QUEUE_STALE_SECONDS / 60)} minutes).`,
+      };
+    }
     if (Number.isFinite(sinceMs) && sinceMs >= 0 && sinceMs <= QUEUE_STALE_SECONDS * 1000) {
       return {
         state: 'degraded',

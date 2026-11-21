@@ -27,6 +27,9 @@
  *   - pull_request (opened|synchronize|reopened): enqueue for
  *     `repository.full_name` @ `pull_request.head.sha` on
  *     `pull_request.head.ref`, with PR number recorded
+ *   - repository (privatized|publicized|deleted|renamed|transferred): write a "not public" mark for the
+ *     repository's old and current names so every public read stops at once (privacy follow-up); publicized is
+ *     "unknown until the next signed scan", never public. Other repository actions: 204
  *   - ping: 200 OK (no enqueue — GitHub sends on hook registration)
  *   - anything else: 204 No Content (acknowledge + drop)
  *
@@ -74,6 +77,43 @@ async function reportCiFixOutcome(res) {
   }
 }
 
+// TODO(host-parity): Merjax's Signal Bus (/api/events/push, events-push.js) sends `push.received` only: no
+// visibility field and no repository-visibility-change event exists, so a Merjax repository that goes private keeps
+// whatever its last scan row says (every Merjax row is stored private today, so nothing of one is served). When
+// Merjax states visibility, write the same repo_visibility_marks row from its event (scan-history-store.js
+// markRepoNotPublic takes a host).
+/** The repository actions that change who may read a repository's score, and the reason each records. */
+const VISIBILITY_ACTIONS = {
+  privatized: 'privatized',
+  publicized: 'publicized-unknown',
+  deleted: 'deleted',
+  renamed: 'renamed',
+  transferred: 'transferred',
+};
+
+const NAME_RE = /^[A-Za-z0-9_.-]+$/;
+
+/** Every name the repository was served under that a visibility-changing action leaves behind (old and current). */
+function repositoryNames(p, fullName) {
+  const names = new Set([fullName]);
+  const [owner, name] = fullName.split('/');
+  const changes = p.changes && typeof p.changes === 'object' ? p.changes : {};
+  const oldName = changes.repository && changes.repository.name && changes.repository.name.from;
+  if (typeof oldName === 'string' && NAME_RE.test(oldName)) names.add(`${owner}/${oldName}`);
+  const from = changes.owner && changes.owner.from;
+  const oldOwner = from && ((from.user && from.user.login) || (from.organization && from.organization.login));
+  if (typeof oldOwner === 'string' && NAME_RE.test(oldOwner)) names.add(`${oldOwner}/${name}`);
+  return [...names];
+}
+
+/** `repository` event: a visibility-changing action is `{ kind: 'visibility' }`; every other action is ignored. */
+function extractRepositoryEvent(p, fullName) {
+  const action = typeof p.action === 'string' ? p.action : '';
+  const reason = VISIBILITY_ACTIONS[action];
+  if (!reason) return { kind: 'ignore', reason: `repository action=${action || '<none>'}` };
+  return { kind: 'visibility', payload: { names: repositoryNames(p, fullName), reason } };
+}
+
 /**
  * Translate a GitHub webhook payload into the canonical scan-queue shape.
  * Returns one of:
@@ -105,6 +145,8 @@ function extractGitHubEvent(eventType, delivery, parsed) {
   if (!fullName || !/^[^/]+\/[^/]+$/.test(fullName)) {
     return { kind: 'error', reason: 'repository.full_name is required' };
   }
+
+  if (eventType === 'repository') return extractRepositoryEvent(p, fullName);
 
   if (eventType === 'issue_comment') {
     // Suppression in place (advancement #13): a repo insider replies
@@ -358,6 +400,23 @@ async function processGitHubEvent({
       status: 200,
       body: { suppressed: outcome.ok, ...(outcome.already ? { already: true } : {}), ...(outcome.reason ? { reason: outcome.reason } : {}) },
     };
+  }
+
+  // A repository changed hands or visibility: stop serving it publicly now. The mark must be durable before we
+  // answer 200; a failed write is a 500 so GitHub shows the delivery failed and it can be redelivered.
+  if (extracted.kind === 'visibility') {
+    // eslint-disable-next-line global-require
+    const { markRepoNotPublic } = require('./scan-history-store');
+    try {
+      for (const repository of extracted.payload.names) {
+        await markRepoNotPublic(sql, { host: 'github.com', repository, reason: extracted.payload.reason });
+      }
+    } catch (err) {
+      const msg = err && err.message ? err.message : 'visibility mark failed';
+      console.error('[github-webhook] visibility mark failed:', msg);
+      return { status: 500, body: { error: msg } };
+    }
+    return { status: 200, body: { marked: extracted.payload.names.length, reason: extracted.payload.reason } };
   }
 
   // workflow_run failure — kick the CI-fix route (fire-and-forget, never blocks).

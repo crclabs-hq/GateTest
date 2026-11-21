@@ -391,7 +391,7 @@ describe('what is stored: only the host-stated literal "public" is public', () =
     assert.match(sqlText, /ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'private'/);
     assert.match(sqlText, /CHECK \(visibility IN \('public', 'private'\)\)/);
     assert.doesNotMatch(sqlText, /DROP|DELETE|TRUNCATE/i);
-    assert.equal(VISIBILITY_SCHEMA_VERSION, 8);
+    assert.equal(VISIBILITY_SCHEMA_VERSION, 9);
     assert.ok(fs.existsSync(path.join(ROOT, 'website/migrations/schema/0008_scan_history_visibility.sql')));
   });
 });

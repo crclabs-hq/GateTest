@@ -26,8 +26,12 @@ const { assertSchema, requireSchema } = require('./migrate/require-schema');
 
 const REPO_HASH_SALT = 'gatetest:scan_history:v1';
 
-/** Migration 0008 added scan_history.visibility; every read and write of it needs the ledger at this version. */
-const VISIBILITY_SCHEMA_VERSION = 8;
+/**
+ * Migration 0008 added scan_history.visibility; 0009 added repo_visibility_marks (a repository the host said went
+ * private, public-to-unknown, deleted, renamed or transferred). Every read and write of either needs the ledger here.
+ */
+const VISIBILITY_SCHEMA_VERSION = 9;
+
 
 /**
  * The visibility a row is stored with. ONLY the literal 'public' (the host's own signed statement,
@@ -305,6 +309,7 @@ async function getLatestScanForRepo(sql, owner, repo, hostIn = 'github.com') {
       LIMIT 1
     ) latest
     WHERE visibility = 'public'
+      AND NOT EXISTS (SELECT 1 FROM repo_visibility_marks m WHERE m.repo_hash = latest.repo_hash AND m.marked_at >= latest."scannedAt")
   `;
   if (!rows || rows.length === 0) return null;
   if (rows[0].visibility !== 'public') return null;
@@ -345,17 +350,74 @@ async function getPublicScanStats(sql) {
     SELECT COUNT(*)::int AS scans, COUNT(DISTINCT h.repo_hash)::int AS repos
     FROM scan_history h
     JOIN (
-      SELECT DISTINCT ON (repo_hash) repo_hash, visibility
+      SELECT DISTINCT ON (repo_hash) repo_hash, visibility, scanned_at
       FROM scan_history
       ORDER BY repo_hash, scanned_at DESC
     ) latest ON latest.repo_hash = h.repo_hash
     WHERE latest.visibility = 'public'
+      AND NOT EXISTS (SELECT 1 FROM repo_visibility_marks m WHERE m.repo_hash = latest.repo_hash AND m.marked_at >= latest.scanned_at)
   `;
   const r = rows && rows[0] ? rows[0] : {};
   return { scans: Number(r.scans) || 0, repos: Number(r.repos) || 0, ready: true };
 }
 
+/**
+ * Record that the host said owner/repo is no longer (or no longer known to be) public: privatized, publicized
+ * (unknown until the next signed scan, never public), deleted, renamed away from this name or transferred away.
+ * Every public read stops serving the repository at once; a later signed public scan serves it again.
+ * Throws when the ledger is behind or the write fails: the caller must not report a mark that was not written.
+ *
+ * @param {Function} sql
+ * @param {{ host?: string, repository: string, reason: string }} mark  `repository` is 'owner/repo'
+ */
+async function markRepoNotPublic(sql, { host = 'github.com', repository, reason }) {
+  if (typeof sql !== 'function') throw new Error('markRepoNotPublic: sql is required');
+  if (typeof repository !== 'string' || !/^[^/]+\/[^/]+$/.test(repository)) throw new Error('markRepoNotPublic: repository must be owner/repo');
+  await assertSchema(VISIBILITY_SCHEMA_VERSION);
+  const repoHash = hashRepoUrl(repoUrlFor(canonicalScanHost(host), repository));
+  await sql`
+    INSERT INTO repo_visibility_marks (repo_hash, reason, marked_at)
+    VALUES (${repoHash}, ${String(reason || 'unspecified').slice(0, 40)}, NOW())
+    ON CONFLICT (repo_hash) DO UPDATE SET reason = EXCLUDED.reason, marked_at = NOW()
+  `;
+}
+
+/**
+ * Of the given github.com 'owner/repo' names, those whose newest scan is public and unmarked: the bulk form of
+ * getLatestScanForRepo's read (same two clauses), for a public listing that must not count a private repository.
+ * Unknown, private, unscanned and a ledger that is behind are all absent. Never throws on a bad name.
+ *
+ * @param {Function} sql
+ * @param {string[]} names
+ * @returns {Promise<Set<string>>}
+ */
+async function publicRepoNames(sql, names, host = 'github.com') {
+  if (!Array.isArray(names) || names.length === 0) return new Set();
+  await ensureScanHistoryTable(sql);
+  if (!(await visibilityColumnReady())) return new Set();
+  const byHash = new Map();
+  for (const n of names) {
+    try { byHash.set(hashRepoUrl(repoUrlFor(canonicalScanHost(host), n)), n); } catch { /* error-ok: an unreadable name is not public */ }
+  }
+  if (byHash.size === 0) return new Set();
+  const rows = await sql`
+    SELECT repo_hash FROM (
+      SELECT DISTINCT ON (repo_hash) repo_hash, visibility, scanned_at
+      FROM scan_history
+      WHERE repo_hash = ANY(${[...byHash.keys()]})
+      ORDER BY repo_hash, scanned_at DESC
+    ) latest
+    WHERE latest.visibility = 'public'
+      AND NOT EXISTS (SELECT 1 FROM repo_visibility_marks m WHERE m.repo_hash = latest.repo_hash AND m.marked_at >= latest.scanned_at)
+  `;
+  const open = new Set();
+  for (const r of rows || []) if (byHash.has(r.repo_hash)) open.add(byHash.get(r.repo_hash));
+  return open;
+}
+
 module.exports = {
+  markRepoNotPublic,
+  publicRepoNames,
   repoUrlIsRepo,
   getPublicScanStats,
   REPO_HASH_SALT,
