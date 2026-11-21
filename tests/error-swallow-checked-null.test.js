@@ -22,12 +22,13 @@ async function scan(root) {
 }
 
 // Nyilo triage (issue #25404): 59 of 64 reported errorSwallow findings were
-// `await res.json().catch(() => null)` whose null IS tested and drives an
-// error state. The mechanism: the binding's FIRST reference after the catch is
-// a test of it, inside the same function. Each quiet shape has a control beside
-// it that must keep firing: the binding never tested, tested only in another
-// function, or used unguarded before any test.
-describe('errorSwallow — a sentinel the same function tests is quiet (issue #25404)', () => {
+// `await res.json().catch(() => null)` whose null drives an error state. The
+// stance is "downgrade; quiet only when the test visibly handles the failure":
+// the binding's FIRST reference, in the same function scope, is `if (!x)` /
+// `if (x == null)` and that branch throws, returns an error response, calls a
+// logger or reporter, or returns from a function that is not a request
+// handler. Every other shape stays a WARNING (the checked-return idiom).
+describe('errorSwallow — a sentinel whose first test visibly handles the absence is quiet (issue #25404)', () => {
   let tmp;
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-es-checked-')); });
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
@@ -39,29 +40,63 @@ describe('errorSwallow — a sentinel the same function tests is quiet (issue #2
   };
 
   const QUIET = {
-    'if (!data) set error and return': ['async function f(res) {', '  const data = await res.json().catch(() => null);', '  if (!data) { setError("bad"); return; }', '  use(data);', '}'],
+    'if (!data) throw': ['async function f(res) {', '  const data = await res.json().catch(() => null);', '  if (!data) throw new Error("bad");', '  use(data);', '}'],
     'if (data === null) throw': ['async function f(res) {', '  const data = await res.json().catch(() => null);', '  if (data === null) throw new Error("bad");', '  use(data);', '}'],
-    '.catch(() => undefined) then if (!x)': ['async function f(res) {', '  const x = await res.json().catch(() => undefined);', '  if (!x) { setError("bad"); return; }', '}'],
-    '?? fallback then a check': ['async function f(res) {', '  const data = (await res.json().catch(() => null)) ?? {};', '  if (!data.ok) throw new Error("x");', '}'],
-    '|| fallback then a check': ['async function f(res) {', '  const data = (await res.json().catch(() => null)) || {};', '  if (!data.ok) throw new Error("x");', '}'],
-    'res.ok || !data guard': ['async function f(res) {', '  const data = await res.json().catch(() => null);', '  if (!res.ok || !data) {', '    setError(data?.message ?? "bad");', '    return;', '  }', '}'],
-    'null-aware first read data?.error': ['async function f(res) {', '  const data: Foo | null = await res.json().catch(() => null);', '  if (!res.ok) { setError(data?.error || "x"); return; }', '}'],
-    'ternary on the binding': ['async function f(res) {', '  const data = await res.json().catch(() => null);', '  setState(data ? "ok" : "err");', '}'],
-    'multi-line chain': ['async function f(res) {', '  const data = await res', '    .json()', '    .catch(() => null);', '  if (data == null) return setError("x");', '}'],
+    '.catch(() => undefined) then if (x == undefined) throw': ['async function f(res) {', '  const x = await res.json().catch(() => undefined);', '  if (x == undefined) { throw new Error("bad"); }', '}'],
+    'handler returns res.status(404)': ['async function h(req, res) {', '  const u = await load().catch(() => null);', '  if (!u) return res.status(404).end();', '  res.json(u);', '}'],
+    'route returns Response.json with an error status': ['export async function POST(request) {', '  const body = await request.json().catch(() => null);', '  if (!body) {', '    return Response.json({ message: "bad" }, { status: 400 });', '  }', '  return ok(body);', '}'],
+    'returns an { error } value': ['async function f(res) {', '  const data = await res.json().catch(() => null);', '  if (!data) return { error: "bad body" };', '  return data;', '}'],
+    'branch calls a logger': ['async function f(res) {', '  const data = await res.json().catch(() => null);', '  if (!data) {', '    logError("bad body");', '    setError("x");', '  }', '}'],
+    'branch calls console.error': ['async function f(res) {', '  const data = await res.json().catch(() => null);', '  if (data === undefined) console.error("bad");', '}'],
+    'branch calls captureException': ['async function f(res) {', '  const data = await res.json().catch(() => null);', '  if (!data) { captureException(new Error("x")); }', '}'],
+    'non-handler returns from the function': ['async function f(source) {', '  const data = await source.json().catch(() => null);', '  if (!data) { setError("bad"); return; }', '  use(data);', '}'],
+    'multi-line chain (non-handler return)': ['async function f(source) {', '  const data = await source', '    .json()', '    .catch(() => null);', '  if (data == null) return setError("x");', '}'],
+  };
+
+  // Not quiet: reported as the consumed-sentinel warning, never an error and never dropped.
+  const WARNED = {
+    'empty branch': ['async function f(res) {', '  const data = await res.json().catch(() => null);', '  if (!data) {}', '  use(data);', '}'],
+    'handler `if (!user) return;` is a silent 200': ['async function h(req, res) {', '  const user = await load().catch(() => null);', '  if (!user) return;', '  res.json(user);', '}'],
+    'return rows || []': ['async function f(db) {', '  const rows = await db.all().catch(() => null);', '  return rows || [];', '}'],
+    'return ok || true': ['async function f(check) {', '  const ok = await check().catch(() => false);', '  return ok || true;', '}'],
+    'x && x.go()': ['async function f(res) {', '  const x = await res.json().catch(() => null);', '  x && x.go();', '}'],
+    'optional chain': ['async function f(res) {', '  const data = await res.json().catch(() => null);', '  if (!res.ok) { setError(data?.error || "x"); return; }', '}'],
+    'ternary': ['async function f(res) {', '  const data = await res.json().catch(() => null);', '  setState(data ? "ok" : "err");', '}'],
+    'typeof': ['async function f(res) {', '  const data = await res.json().catch(() => null);', '  if (typeof data === "object") use(data);', '}'],
+    '?? fallback': ['async function f(res) {', '  const data = (await res.json().catch(() => null)) ?? {};', '  if (!data.ok) throw new Error("x");', '}'],
+    'use(x) before the test': ['async function f(res) {', '  const x = await res.json().catch(() => null);', '  use(x);', '  if (!x) {}', '}'],
+    'test inside a nested closure': ['async function f(res, items) {', '  const x = await res.json().catch(() => null);', '  items.forEach(() => { if (!x) {} });', '}'],
+    'test of a shadowing inner binding': ['async function f(res) {', '  const x = await res.json().catch(() => null);', '  { const x = 1; if (!x) {} }', '}'],
+    'the test only in another function': ['async function a(res) {', '  const data = await res.json().catch(() => null);', '  done();', '}', 'function b(data) {', '  if (!data) throw new Error("x");', '}'],
   };
 
   for (const ext of ['ts', 'tsx', 'jsx']) {
     for (const [label, lines] of Object.entries(QUIET)) {
       it(`quiet (.${ext}): ${label}`, async () => {
         write(`src/a.${ext}`, lines);
+        assert.deepStrictEqual((await scan(tmp)).map((c) => c.name), [], 'a handled absence reports nothing');
+      });
+    }
+    for (const [label, lines] of Object.entries(WARNED)) {
+      it(`warning, not quiet (.${ext}): ${label}`, async () => {
+        write(`src/a.${ext}`, lines);
         const found = await scan(tmp);
-        assert.deepStrictEqual(found.map((c) => c.name), [], 'a tested sentinel reports nothing');
+        assert.strictEqual(found.length, 1, 'reported');
+        assert.strictEqual(found[0].severity, 'warning');
+        assert.strictEqual(found[0].guarded, 'consumed-sentinel');
       });
     }
   }
 
   it('control: sentinel never used still blocks', async () => {
     write('src/a.ts', ['async function f(res) {', '  const data = await res.json().catch(() => null);', '  done();', '}']);
+    const found = await scan(tmp);
+    assert.strictEqual(found.length, 1);
+    assert.strictEqual(found[0].severity, 'error');
+  });
+
+  it('control: destructuring the sentinel is still an error', async () => {
+    write('src/a.ts', ['async function f(res) {', '  const { a } = await res.json().catch(() => null);', '  if (!a) throw new Error("x");', '}']);
     const found = await scan(tmp);
     assert.strictEqual(found.length, 1);
     assert.strictEqual(found[0].severity, 'error');
@@ -83,27 +118,45 @@ describe('errorSwallow — a sentinel the same function tests is quiet (issue #2
 
   it('control: null passed straight into a sink with no guard still reports', async () => {
     write('src/a.ts', ['async function f(res) {', '  const data = await res.json().catch(() => null);', '  render(data.items);', '}']);
-    const found = await scan(tmp);
-    assert.strictEqual(found.length, 1, 'an unguarded read is not a test of the value');
-  });
-
-  it('control: a use before the test keeps the finding (the test is not the first reference)', async () => {
-    write('src/a.ts', ['async function f(res) {', '  const data = await res.json().catch(() => null);', '  render(data.items);', '  if (!data) return;', '}']);
     assert.strictEqual((await scan(tmp)).length, 1);
   });
+});
 
-  it('control: a test in ANOTHER function does not count', async () => {
-    write('src/a.ts', [
-      'async function a(res) {',
-      '  const data = await res.json().catch(() => null);',
-      '  done();',
-      '}',
-      'function b(data) {',
-      '  if (!data) return;',
-      '}',
-    ]);
-    // Not quiet: the older read guard still reports it (as a warning).
-    assert.strictEqual((await scan(tmp)).length, 1);
+// A 100 KB adversarial line must not cost seconds: `.cancel(` is read with
+// indexOf and trims, never a regex that backtracks over the caller's text.
+describe('errorSwallow — the stream-cancel read is linear', () => {
+  const { performance } = require('node:perf_hooks');
+  const BIG = 100 * 1024;
+  const LINES = {
+    'whitespace run after a.cancel(': (n) => `a.cancel(${' '.repeat(n)}x`,
+    'whitespace run then a bad char': (n) => `a.cancel(${' '.repeat(n)}!)`,
+    'identifier run then .cancel(x': (n) => `${'a'.repeat(n)}.cancel(x`,
+    'whitespace before the dot': (n) => `a${' '.repeat(n)}.cancel(x`,
+    'question marks': (n) => `a${'?'.repeat(n)}.cancel(`,
+  };
+  for (const [label, make] of Object.entries(LINES)) {
+    it(`under 500 ms: ${label}`, async () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-es-linear-'));
+      try {
+        fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
+        fs.writeFileSync(path.join(tmp, 'src/a.ts'), `async function f(a, x) {\n  ${make(BIG)}).catch(() => {});\n}\n`);
+        const t0 = performance.now();
+        await scan(tmp);
+        assert.ok(performance.now() - t0 < 500, `took ${Math.round(performance.now() - t0)} ms`);
+      } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    });
+  }
+  it('control: a real stream cancel with a reason is still teardown', () => {
+    // Positive control for the timing probes: the linear reader still answers.
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-es-linear-'));
+    try {
+      fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'src/a.ts'), 'async function f(reader, e) {\n  reader?.cancel( e ).catch(() => undefined);\n  done();\n}\n');
+      return scan(tmp).then((found) => {
+        assert.strictEqual(found[0].severity, 'warning');
+        assert.strictEqual(found[0].guarded, 'cleanup');
+      });
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   });
 });
 
@@ -162,28 +215,4 @@ describe('errorSwallow — observed-rejection shapes from the Tallrig triage', (
     const f = await severityOf(['async function f(checks) {', '  const results = await Promise.all(', '    checks.map((c) =>', '      c.run().catch(() => false),', '    ),', '  );', '  return 1;', '}']);
     assert.strictEqual(f.severity, 'error');
   });
-});
-
-// Gluecron shapes (2026-10-02) whose binding's first reference tests it: they
-// were pinned as consumed-sentinel warnings in error-swallow-consumed-sentinel
-// and are quiet now. The fixtures are unchanged.
-describe('errorSwallow — Gluecron shapes whose first read tests the sentinel are quiet', () => {
-  let tmp;
-  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-es-gluecron-')); });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
-
-  const SHAPES = [
-    ['optional chain', ['  const body = await c.req.formData().catch(() => null);', '  const rawName = (body?.get("branchName"))?.trim();', '  return rawName;']],
-    ['ternary', ['  const refWrite = await newestRefWriteAt(u, r).catch(() => null);', '  const at = Math.max(0, refWrite ? refWrite.getTime() : 0);', '  return at;']],
-    ['right side of ||', ['  const viewerIsAdmin = await isSiteAdmin(id).catch(() => false);', '  const show = config.precisionPublic || viewerIsAdmin;', '  return show;']],
-    ['multi-line call then if', ['  const headTip = await resolveRef(', '    o,', '    `refs/heads/${r}`', '  ).catch(() => null);', '  if (!headTip) return 0;', '  return headTip;']],
-    ['continued chain', ['  const aiPaused = await getFlag(FLAG)', '    .then((v) => v === "1")', '    .catch(() => false);', '  return aiPaused || off;']],
-  ];
-  for (const [shape, body] of SHAPES) {
-    it(`quiet: ${shape}`, async () => {
-      fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
-      fs.writeFileSync(path.join(tmp, 'src/g.ts'), ['export async function h(c, u, r, o, id, config, url, list, n, calc) {', ...body, '}'].join('\n') + '\n');
-      assert.deepStrictEqual((await scan(tmp)).map((c) => c.name), []);
-    });
-  }
 });

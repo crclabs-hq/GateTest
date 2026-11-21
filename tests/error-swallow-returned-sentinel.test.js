@@ -50,7 +50,7 @@ describe('errorSwallow catch-noop: a sentinel returned to the caller (control pa
   }
 
   it('assigned-then-read idiom is unchanged', async () => {
-    const c = await scan(fn('const u = await res.json().catch(() => null);\n  if (!isMissing(u)) return 404;'));
+    const c = await scan(fn('const u = await res.json().catch(() => null);\n  if (!u) return 404;'));
     assert.strictEqual(c[0].severity, 'warning');
     assert.strictEqual(c[0].guarded, 'consumed-sentinel');
   });

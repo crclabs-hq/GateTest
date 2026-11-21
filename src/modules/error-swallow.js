@@ -90,6 +90,14 @@
  *            chain, `return`, or call argument within the next few lines
  *            (issue #769 — `const u = await load().catch(() => null); if
  *            (!u) return 404;` is the checked-return idiom, not a swallow).
+ *            Downgrade, never suppress: such a catch is QUIET only when the
+ *            binding's first reference, in the same function scope, is `if
+ *            (!x)` / `if (x == null)` and that branch visibly handles the
+ *            failure (throws, returns an error response, calls a logger or
+ *            reporter, or returns from a function that is not a request
+ *            handler). An empty branch, a handler's bare `return;`, `?.`,
+ *            `||`, `&&`, `??`, a ternary, `typeof`, a closure's test or a
+ *            shadowed name stay this warning.
  *            (rule: `error-swallow:catch-noop:<rel>:<line>`)
  *   warning: `process.on('uncaughtException', ...)` /
  *            `'unhandledRejection'` handler that doesn't re-throw or
@@ -297,11 +305,27 @@ function returnTailIsTypeOnly(rest) {
 const SENTINEL_READ_LINES = 41;
 const SENTINEL_CHECK_LINES = 81;
 // `reader.cancel()` and `reader.cancel(reason)`: the reason is why the stream
-// is being torn down (the failure is reported by the next statement).
-const CANCEL_CALL_RE = /([A-Za-z_$][\w$]*)\s*\??\.cancel\s*\(\s*(?:[\w$.]+)?\s*\)\s*$/;
+// is being torn down (the failure is reported by the next statement). Linear:
+// no regex backtracks over the caller's whitespace or identifier run (a 100 KB
+// line must not cost seconds), so the call is read with indexOf and trims.
+function cancelReceiver(before) {
+  const s = before.trimEnd();
+  if (s[s.length - 1] !== ')') return null;
+  const open = s.lastIndexOf('(');
+  if (open < 0 || !/^[\w$.]*$/.test(s.slice(open + 1, -1).trim())) return null;
+  let head = s.slice(0, open).trimEnd();
+  if (!head.endsWith('.cancel')) return null;
+  head = head.slice(0, -'.cancel'.length);
+  if (head.endsWith('?')) head = head.slice(0, -1);
+  head = head.trimEnd();
+  let start = head.length;
+  while (start > 0 && head.length - start < 100 && /[\w$]/.test(head[start - 1])) start -= 1;
+  const name = head.slice(start).replace(/^\d+/, '');
+  return name || null;
+}
 function isStreamCancel(before) {
-  const m = CANCEL_CALL_RE.exec(before);
-  return Boolean(m) && nameWords(m[1]).some((w) => STREAM_RECEIVER_WORDS.has(w));
+  const name = cancelReceiver(before);
+  return name !== null && nameWords(name).some((w) => STREAM_RECEIVER_WORDS.has(w));
 }
 
 // A body read whose result is discarded is a drain: `await res.arrayBuffer()
@@ -310,24 +334,129 @@ function isStreamCancel(before) {
 // must be the whole statement: an assigned or returned read is not a drain.
 const BODY_DRAIN_RE = /^\s*(?:await\s+)?[A-Za-z_$][\w$]*(?:\s*\??\.[A-Za-z_$][\w$]*)*\s*\??\.(?:arrayBuffer|text|json|blob)\s*\(\s*\)\s*$/;
 
-// How a binding's first reference tests it (on a masked line; `N` is the
-// escaped name). A test is a negation, a comparison with null/undefined, a
-// truthiness `if`, a `??`/`||`/`&&` operand, a ternary condition, `?.`, or
-// `typeof`: each is code that handles the sentinel being absent. A bare
-// argument (`render(data)`) or a member read (`data.items`) is not.
-function sentinelTestRe(n) {
-  const nul = '(?:null|undefined|void\\s+0)';
-  return new RegExp([
-    `!\\s*${n}(?![\\w$])`,
-    `(?<![\\w$.])${n}\\s*(?:===?|!==?)\\s*${nul}`,
-    `${nul}\\s*(?:===?|!==?)\\s*${n}(?![\\w$])`,
-    `\\bif\\s*\\(\\s*${n}\\s*\\)`,
-    `(?<![\\w$.])${n}\\s*(?:\\?\\?|\\|\\||&&)`,
-    `(?:\\?\\?|\\|\\||&&)\\s*${n}(?![\\w$])`,
-    `(?<![\\w$.])${n}\\s*\\?(?![.?])`,
-    `(?<![\\w$.])${n}\\s*\\?\\.`,
-    `\\btypeof\\s+${n}(?![\\w$])`,
-  ].join('|'));
+// The one test that counts as handling an absent sentinel: `if (!x)` or
+// `if (x == null)` / `=== null` / `=== undefined` / `== undefined`, with the
+// branch visibly doing something about it. Everything else (`?.`, `||`, `&&`,
+// `??`, a ternary, `typeof`, an empty branch, a bare argument) keeps the
+// "checked-return idiom" warning: downgrade, never suppress, unless the test
+// visibly handles the failure.
+const NULL_WORD = '(?:null|undefined|void\\s+0)';
+const ERROR_RESPONSE_RE = /\bstatus\s*\(\s*[45]\d\d\b|\bsendStatus\s*\(\s*[45]\d\d\b|\bstatus(?:Code)?\s*[:=]\s*[45]\d\d\b|\breturn\s+(?:await\s+)?\{[^}]*\berror\b/;
+const REPORT_CALL_RE = /\bconsole\s*\.\s*(?:error|warn)\s*\(|\blogger\s*\.\s*\w+\s*\(|(?<![\w$.])(?:log|log[A-Z]\w*|report\w*|captureException|captureMessage)\s*\(|\.\s*(?:captureException|captureMessage|report\w*|error|warn)\s*\(/;
+const HANDLER_HEAD_RE = /\b(?:req|res|request|response|reply|ctx|context)\b|\(\s*c\s*[,):]|\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/;
+const CONTROL_HEAD_RE = /^\s*(?:\}\s*)?(?:else\s+)?(?:if|for|while|switch|catch|with|try|do|else)\b/;
+
+function braceIsFunction(head) {
+  const h = head.trim();
+  if (h === '') return false;
+  if (/=>\s*$/.test(h) || /\bfunction\b/.test(h)) return true;
+  return h.endsWith(')') && !CONTROL_HEAD_RE.test(h.slice(h.lastIndexOf(';') + 1));
+}
+
+// The head text of the function enclosing line `lineIdx` (empty at top level).
+function enclosingFunctionHead(masked, lineIdx, before) {
+  let depth = 0;
+  for (let k = lineIdx; k >= Math.max(0, lineIdx - 400); k -= 1) {
+    const text = k === lineIdx ? before : (masked[k] || '');
+    for (let c = text.length - 1; c >= 0; c -= 1) {
+      if (text[c] === '}') depth += 1;
+      else if (text[c] === '{') {
+        if (depth > 0) { depth -= 1; continue; }
+        const own = text.slice(0, c);
+        const head = own.trim() === '' || own.trim()[0] === ')'
+          ? `${masked.slice(Math.max(0, k - 4), k).join('\n')}\n${own}`
+          : own;
+        if (braceIsFunction(own.trim() === '' ? head : own)) return head;
+      }
+    }
+  }
+  return '';
+}
+
+// Index of the first reference to `name` in `tail` that is in the declaring
+// function scope: not inside a nested closure, not a shadowing inner binding,
+// not an assignment target. -1 when the declaring block closes first or the
+// first reference is inside a closure (a test there is not this function's).
+function firstScopedReference(tail, name) {
+  const stack = [];
+  let segStart = 0;
+  let pendingShadow = false;
+  for (let i = 0; i < tail.length; i += 1) {
+    const ch = tail[i];
+    if (ch === '{') {
+      stack.push({ fn: braceIsFunction(tail.slice(segStart, i)), shadow: pendingShadow });
+      pendingShadow = false;
+      segStart = i + 1;
+    } else if (ch === '}') {
+      if (stack.length === 0) return -1;
+      stack.pop();
+      segStart = i + 1;
+    } else if (ch === ';') {
+      segStart = i + 1;
+      pendingShadow = false;
+    } else if (/[A-Za-z_$]/.test(ch) && !/[\w$.]/.test(tail[i - 1] || '')) {
+      let j = i + 1;
+      while (j < tail.length && /[\w$]/.test(tail[j])) j += 1;
+      if (tail.slice(i, j) === name) {
+        const verdict = referenceKind(tail, i, j, stack);
+        if (verdict === 'skip-header') { pendingShadow = true; continue; }
+        if (verdict !== 'skip') return verdict === 'closure' ? -1 : i;
+      }
+      i = j - 1;
+    }
+  }
+  return -1;
+}
+
+function referenceKind(tail, i, j, stack) {
+  if (/\b(?:const|let|var)\s+$/.test(tail.slice(Math.max(0, i - 12), i))) {
+    if (stack.length === 0) return 'skip-header';
+    stack[stack.length - 1].shadow = true;
+    return 'skip';
+  }
+  if (/^\s*=(?![=>])/.test(tail.slice(j, j + 8))) return 'skip';
+  if (stack.some((f) => f.shadow)) return 'skip';
+  return stack.some((f) => f.fn) ? 'closure' : 'scope';
+}
+
+// The branch body that follows a condition ending at `from` in `tail`.
+function branchBody(tail, from) {
+  let i = from;
+  while (i < tail.length && /\s/.test(tail[i])) i += 1;
+  if (tail[i] === '{') {
+    let depth = 0;
+    for (let j = i; j < tail.length; j += 1) {
+      if (tail[j] === '{') depth += 1;
+      else if (tail[j] === '}' && (depth -= 1) === 0) return tail.slice(i + 1, j);
+    }
+    return null;
+  }
+  const end = tail.indexOf(';', i);
+  return tail.slice(i, end < 0 ? Math.min(tail.length, i + 300) : end + 1);
+}
+
+// Does the branch visibly handle the absence? A throw, an error response, a
+// report call, or (outside a request handler) a return from the function.
+function branchHandles(body, isHandler) {
+  if (body === null || body.trim() === '') return false;
+  if (/\bthrow\b/.test(body) || ERROR_RESPONSE_RE.test(body) || REPORT_CALL_RE.test(body)) return true;
+  return !isHandler && /\breturn\b/.test(body);
+}
+
+// `at` is the index of the first reference in `tail`. Returns true only for the
+// two accepted test shapes whose branch handles the failure.
+function firstReferenceHandles(tail, at, name, isHandler) {
+  const lead = tail.slice(Math.max(0, at - 40), at);
+  const after = tail.slice(at + name.length, at + name.length + 40);
+  let close = -1;
+  if (/\bif\s*\(\s*!\s*$/.test(lead)) {
+    const m = /^\s*\)/.exec(after);
+    if (m) close = at + name.length + m[0].length;
+  } else if (/\bif\s*\(\s*$/.test(lead)) {
+    const m = new RegExp(`^\\s*(?:===?)\\s*${NULL_WORD}\\s*\\)`).exec(after);
+    if (m) close = at + name.length + m[0].length;
+  }
+  return close >= 0 && branchHandles(branchBody(tail, close), isHandler);
 }
 
 // A fuzz driver generates inputs to break the code under test; it is a
@@ -956,34 +1085,30 @@ class ErrorSwallowModule extends BaseModule {
   }
 
   /**
-   * Does the function itself test the sentinel the catch returns? The binding
-   * (`const data = await res.json().catch(() => null)`) is read after the
-   * statement; if the FIRST reference is a test of it (`sentinelTestRe`:
-   * `!data`, `data === null`, `data ?? x`, `data ? a : b`, `data?.x`), the
-   * author handled the absent value and nothing was swallowed. The scan stays
-   * inside the declaring block (it stops when a brace closes it) and reads at
-   * most `SENTINEL_CHECK_LINES` lines. A first reference that is a bare
-   * argument or a member read (`render(data.items)`) is not a test; neither is
-   * a test in some other function.
+   * Does the function itself HANDLE the sentinel the catch returns? The
+   * binding (`const data = await res.json().catch(() => null)`) is read after
+   * the statement. Quiet only when its FIRST reference, in the same function
+   * scope, is `if (!data)` / `if (data == null)` (`=== null`, `=== undefined`)
+   * and that branch visibly handles the absence: it throws, returns an error
+   * response (`return res.status(404)…`, `{ status: 500 }`, `{ error }`),
+   * calls a logger or reporter, or returns from a function that is not a
+   * request handler (a bare `return;` in a handler is a silent 200). Every
+   * other shape (an empty branch, `?.`, `||`, `&&`, `??`, a ternary, `typeof`,
+   * a bare argument) stays reported as the checked-return idiom warning:
+   * downgrade, never suppress. A reference inside a nested closure is not the
+   * test, and a shadowing inner binding is not a reference. The scan stops
+   * when the declaring block closes and reads at most `SENTINEL_CHECK_LINES`.
    */
   _sentinelIsTested(masked, lineIdx, match) {
-    const mline = masked[lineIdx] || '';
-    const before = mline.slice(0, match.index);
-    const head = this._statementHead(masked, lineIdx, before);
-    const asg = head.match(SENTINEL_ASSIGN_RE);
+    const before = (masked[lineIdx] || '').slice(0, match.index);
+    const asg = this._statementHead(masked, lineIdx, before).match(SENTINEL_ASSIGN_RE);
     const name = asg && asg[1];
     if (!name) return false;
-    const n = name.replace(/\$/g, '\\$');
-    const ref = new RegExp(`(?<![\\w$.])${n}(?![\\w$])(?!\\s*=(?![=>]))`);
-    const test = sentinelTestRe(n);
-    let depth = 0;
-    for (let k = lineIdx + 1; k < Math.min(masked.length, lineIdx + SENTINEL_CHECK_LINES); k += 1) {
-      const text = masked[k] || '';
-      if (ref.test(text)) return test.test(text);
-      depth += (text.match(/\{/g) || []).length - (text.match(/\}/g) || []).length;
-      if (depth < 0) return false;
-    }
-    return false;
+    const tail = masked.slice(lineIdx + 1, lineIdx + SENTINEL_CHECK_LINES).join('\n');
+    const at = firstScopedReference(tail, name);
+    if (at < 0) return false;
+    const isHandler = HANDLER_HEAD_RE.test(enclosingFunctionHead(masked, lineIdx, before));
+    return firstReferenceHandles(tail, at, name, isHandler);
   }
 
   /** The `[` enclosing the text before the catch (up to 60 lines back): its line and the text before it, or null. */
@@ -1162,10 +1287,16 @@ class ErrorSwallowModule extends BaseModule {
     }
     if (p <= 0) return null;
     const head = t.slice(0, p);
-    const m = head.match(/([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*$/);
-    if (!m) return null;
-    if (bareOnly && /\.\s*$/.test(head.slice(0, m.index))) return null;
-    return m[1];
+    // Read backwards, not with a regex: a long identifier or whitespace run
+    // made the unanchored `([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*$` quadratic.
+    let end = head.trimEnd().length;
+    if (head.slice(0, end).endsWith('?.')) end = head.slice(0, end - 2).trimEnd().length;
+    let start = end;
+    while (start > 0 && /[\w$]/.test(head[start - 1])) start -= 1;
+    while (start < end && /\d/.test(head[start])) start += 1;
+    if (start === end) return null;
+    if (bareOnly && /\.\s*$/.test(head.slice(0, start))) return null;
+    return head.slice(start, end);
   }
 
   _catchNoopDetails({ rel, line, isHarness, guard, commentOnly, what, suggestion }) {
