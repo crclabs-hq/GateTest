@@ -115,6 +115,34 @@ function measureSuites() {
   return out;
 }
 
+/**
+ * What the HOSTED engine really runs per tier, read from the code that runs it
+ * (website/app/lib/scan-engine-dispatch.ts engineSuiteForTier + skipModulesForTier,
+ * cli-engine-runner.js HOSTED_UNSAFE_MODULES, checkout-tiers.ts the quick allow-list).
+ * `free` is the free scan and the $29 Quick tier (one tier key): the quick suite
+ * narrowed to the tier's sold modules, minus what the host refuses to execute.
+ * Null when the website sources cannot be loaded; the previous block is carried.
+ */
+function measureHosted() {
+  try {
+    const { HOSTED_UNSAFE_MODULES } = require('../website/app/lib/cli-engine-runner.js');
+    const { TIERS } = require('../website/app/lib/checkout-tiers.ts');
+    const { DEFAULT_CONFIG } = require('../src/core/config');
+    const unsafe = new Set(HOSTED_UNSAFE_MODULES);
+    const sold = new Set(String(TIERS.quick.modules).split(',').map((s) => s.trim()));
+    const run = (list) => list.filter((m) => !unsafe.has(m)).length;
+    return {
+      free: run(DEFAULT_CONFIG.suites.quick.filter((m) => sold.has(m))),
+      quickTierSold: sold.size,
+      full: run(DEFAULT_CONFIG.suites.full),
+      nuclear: run(DEFAULT_CONFIG.suites.nuclear),
+      note: 'scan_fix runs the same suite as full (engineSuiteForTier); free = the quick tier key.',
+    };
+  } catch {
+    return null;
+  }
+}
+
 function measureMcpTools() {
   const src = fs.readFileSync(path.join(ROOT, 'bin', 'gatetest-mcp.mjs'), 'utf8');
   const start = src.indexOf('const TOOLS');
@@ -125,7 +153,7 @@ function measureMcpTools() {
   return { count: names.size, names: [...names].sort() };
 }
 
-function buildSiteStats({ tap, moduleCount, flywheel, previous = {}, green, scanned, now, suites, mcpTools }) {
+function buildSiteStats({ tap, moduleCount, flywheel, previous = {}, green, scanned, now, suites, mcpTools, hosted }) {
   const prevModules = previous.modules || {};
   const resolvedScanned = Number.isFinite(scanned) ? scanned : (Number.isFinite(prevModules.scanned) ? prevModules.scanned : moduleCount);
   const resolvedGreen = Number.isFinite(green) ? green : (Number.isFinite(prevModules.green) ? prevModules.green : moduleCount);
@@ -157,6 +185,8 @@ function buildSiteStats({ tap, moduleCount, flywheel, previous = {}, green, scan
     },
     // Engine suite sizes (module names per suite in src/core/config.js).
     suites: suites || measureSuites(),
+    // What the hosted engine runs per tier (free scan, Full and Scan + Fix, Forensic).
+    hosted: hosted || measureHosted() || previous.hosted || null,
     // Distinct tools registered by bin/gatetest-mcp.mjs.
     mcpTools: mcpTools || measureMcpTools(),
     flywheel: flywheelStats(flywheel, previous.flywheel),
@@ -288,7 +318,7 @@ function main() {
   return 0;
 }
 
-module.exports = { parseTapSummary, roundDownTo, formatPlus, buildSiteStats };
+module.exports = { parseTapSummary, roundDownTo, formatPlus, buildSiteStats, measureHosted };
 
 if (require.main === module) {
   try {
