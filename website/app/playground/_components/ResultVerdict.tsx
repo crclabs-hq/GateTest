@@ -20,7 +20,7 @@ export function cutOf(partial: CutPartial): { status: "PARTIAL" | "NOT_CHECKED";
 }
 
 /** Doctrine #6: `engine` present and not "cli" means a fallback scanner ran. */
-export function notEngine(engine: string | undefined): boolean {
+export function notEngine(engine: string | null | undefined): boolean {
   return Boolean(engine && engine !== "cli");
 }
 
