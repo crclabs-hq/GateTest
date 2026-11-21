@@ -25,6 +25,16 @@ Migration 0012, not written yet:
 
 Check first that no old build still serves (`/api/platform-status` commit), or the trigger's job is undone.
 
+## Recovery
+
+If a key e-mail fails during the deploy window, an admin rotates that subscription's key: `GET /api/admin/mcp-keys` lists
+subscriptions masked (prefix, status, e-mail, delivered or not), and `POST /api/admin/mcp-keys` with `{ "subscriptionId": "..." }`
+(admin session, same-origin, step-up) issues a new key, invalidates the old one in the same statement and e-mails the new key to the
+subscription's own address. If the mail provider refuses it (HTTP 502), or the subscription has no e-mail, the response carries the
+new key once as `plaintext_key` so support can deliver it by hand; it is never shown again. A subscription that is not active is
+rotated too, but nothing is delivered and the new key stays unusable until it is active. Each rotation is written to the admin audit
+trail without the key value.
+
 ## Backups
 
 Dumps taken before step 2 hold the plaintext. Local retention is the newest `GATETEST_BACKUP_KEEP` dumps, default 14

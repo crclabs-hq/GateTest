@@ -32,7 +32,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { startLocalPg } = require('../helpers/pg-local');
-const { DDL_ALLOW_LIST, CONVERTED_STORES, statementsOf, schemaNames } = require('../helpers/ddl-extract');
+const { DDL_ALLOW_LIST, CONVERTED_STORES, statementsOf, schemaNames, splitDumpStatements } = require('../helpers/ddl-extract');
 const { runMigrations, parseBlocks, listMigrations } = require('../../website/app/lib/migrate/runner');
 const { fromUrl } = require('../../website/app/lib/migrate/adapter');
 const { closePools } = require('../../website/app/lib/db-driver');
@@ -67,7 +67,7 @@ function dumpOf(db, drop = []) {
   // `drop` names objects left out of the comparison: a statement that mentions one (as a whole
   // name, so `dissent_id_seq` and `idx_dissent_created` go with `dissent`) is removed.
   const named = drop.map((n) => new RegExp(`(^|[^a-z0-9])${n}($|[^a-z0-9])`, 'i'));
-  return lines.join('\n').split(/;\n/).map((s) => s.trim()).filter(Boolean).filter((s) => !named.some((re) => re.test(s))).sort();
+  return splitDumpStatements(lines.join('\n')).filter((s) => !named.some((re) => re.test(s))).sort();
 }
 
 /** Apply the stores' own statements, retrying across passes until none fail (foreign keys). */
@@ -115,6 +115,7 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     assert.deepEqual(r.applied, allNames);
     assert.equal(allNames[0], '0001_baseline');
     assert.ok(laterNames.tables.includes('paid_session_claims'), 'migration 0003 is part of this proof');
+    assert.ok(laterNames.functions.includes('mcp_subscriptions_fill_key_hash') && laterNames.triggers.includes('mcp_subscriptions_fill_key_hash'), 'migration 0011 function and trigger are collected');
     const rows = await a.query("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'", []);
     const have = new Set(rows.map((x) => x.table_name));
     assert.deepEqual(baselineNames.tables.filter((t) => !have.has(t)), []);
@@ -152,7 +153,7 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     const convertedIndexes = baselineNames.indexes.filter((i) => !storeIndexes.includes(i));
     assert.ok(convertedTables.length > 0 && convertedTables.length < baselineNames.tables.length, `${convertedTables.length} converted tables`);
     // Tables a later migration owns have no store DDL to compare with: their proof is their own heavy test.
-    const omit = [...convertedTables, ...convertedIndexes, ...laterNames.tables, ...laterNames.indexes];
+    const omit = [...convertedTables, ...convertedIndexes, ...laterNames.tables, ...laterNames.indexes, ...laterNames.functions, ...laterNames.triggers];
     const fromBaseline = dumpOf('mig_a', omit);
     const fromStores = dumpOf('mig_stores', omit);
     // Derived floor: every table still compared yields at least one statement (its CREATE), so the
@@ -171,6 +172,18 @@ suite('migration runner and baseline on a real PostgreSQL', () => {
     // and the exclusion does not hide a drift in a table that is still compared
     assert.notDeepEqual(dumpOf('mig_drift', ['notify_signups']), dumpOf('mig_a', ['notify_signups']));
     assert.deepEqual(dumpOf('mig_a', ['notify_signups']).filter((s) => /notify_signups/.test(s)), [], 'the omission removes what it names');
+  });
+
+  it('(d) control: a function that differs between two builds is noticed; omitting its name is the only way past', { skip: hasDump ? false : 'not checked: pg_dump not found' }, async () => {
+    const fn = (body) => `CREATE FUNCTION ctl_fn() RETURNS int AS $x$ BEGIN ${body}; END $x$ LANGUAGE plpgsql`;
+    const one = await freshDb('mig_fn_one');
+    const two = await freshDb('mig_fn_two');
+    await one.query(fn('RETURN 1'), []);
+    await two.query(fn('RETURN 2'), []);
+    assert.notDeepEqual(dumpOf('mig_fn_one'), dumpOf('mig_fn_two'), 'a differing function body is a difference');
+    assert.notDeepEqual(dumpOf('mig_fn_one', ['some_other_fn']), dumpOf('mig_fn_two', ['some_other_fn']), 'omitting an unrelated name hides nothing');
+    assert.deepEqual(dumpOf('mig_fn_one', ['ctl_fn']), dumpOf('mig_fn_two', ['ctl_fn']), 'omitting the function by name removes it');
+    assert.ok(dumpOf('mig_fn_one').some((s) => /ctl_fn/.test(s) && /RETURN 1/.test(s)), 'the body stays inside one statement');
   });
 
   it('(e) an edited applied file is refused by name', async () => {
