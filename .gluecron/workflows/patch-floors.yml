@@ -1,0 +1,41 @@
+name: Patch floors
+
+# GT-S.18 (ADR-015 section 4): regenerates data/patch-floors.json, the newest Node release
+# of the production line and the newest Postgres minor of the production major, from the
+# public version indexes (scripts/generate-patch-floors.js). Opens nothing and commits
+# nothing: no existing workflow here commits back to main, so committing the file is the
+# manual step in docs/ops/patch-sla.md. This run's job is the visible three-state answer:
+# a fetch or parse failure writes nothing, prints "not checked" and FAILS the run, so a
+# dead source never looks like a pass (Doctrine 1).
+#
+# NO SCHEDULE YET, on purpose: tests/estate-probe-workflow.test.js caps all scheduled runs
+# at 60 a day (GT-0.1, the shared pool's diet) and the day is already at 59.1, so a nightly
+# cron here reads 60.1 and fails that test. Adding `schedule: - cron: '17 3 * * *'` needs the
+# owner's call on that ceiling (or a box timer, docs/ops/patch-sla.md). Until then this runs
+# on dispatch.
+#
+# NON-BLOCKING: not the merge gate. References no secrets.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch: {}
+
+concurrency:
+  group: patch-floors
+  cancel-in-progress: false
+
+jobs:
+  floors:
+    runs-on: self
+    timeout-minutes: 10
+    steps:
+      - name: Regenerate patch floors (fails on not checked)
+        run: |
+          timeout 120 node scripts/generate-patch-floors.js --out .gatetest-patch-floors.json
+          cat .gatetest-patch-floors.json
+
+      - name: Report the patch block this floor produces
+        run: |
+          GATETEST_PATCH_FLOORS=.gatetest-patch-floors.json node -e "const p=require('./src/core/patch-sla'); const b=p.computePatchBlock({postgresVersion:null}); console.log(JSON.stringify(b,null,2))"
