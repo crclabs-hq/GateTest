@@ -347,6 +347,7 @@ const fixScreen = require("@/app/lib/fix-path-screening") as {
   screenGeneratedArtifact: (original: string, generated: string) => { ok: boolean; kind: string; reason: string | null; ids: string[] };
   redactForDisplay: (text: string) => string;
   screenError: (reason?: string) => Error;
+  NOT_APPLIED: string;
   describeScreenForLog: (file: string, screen: { kind: string; ids: string[] }) => string;
 };
 
@@ -2289,14 +2290,21 @@ export async function POST(req: NextRequest) {
 
   if (fixes.length === 0) {
     const apiDegraded = failedFiles.length > 0 && failedFiles.length === fileEntries.length;
+    // Fixes the model produced and the output check withheld are not "no fixes
+    // could be generated": say what happened, N of M, with the one reason.
+    const withheldByCheck = errors.filter((e) => e.includes(fixScreen.NOT_APPLIED)).length;
+    const onlyWithheld = !apiDegraded && skippedForBudget === 0 && withheldByCheck > 0;
     return NextResponse.json({
-      status: apiDegraded ? "api_unavailable" : "no_fixes",
+      status: apiDegraded ? "api_unavailable" : onlyWithheld ? "withheld_by_output_check" : "no_fixes",
       message: apiDegraded
         ? `The AI provider is temporarily degraded — every file failed with a network/TLS error. All ${failedFiles.length} files are queued for retry. Click "Retry Failed" in 1-2 minutes; if the problem persists, the provider is likely having an incident.`
         : skippedForBudget > 0
         ? `All ${skippedForBudget} files skipped — function time budget exhausted before the fix engine could finish. Try again — the second run will typically complete since results cache and retries kick in faster.`
+        : onlyWithheld
+        ? `Fixes were generated for ${withheldByCheck} of ${fileEntries.length} files and withheld by the output check; nothing was committed. ${fixScreen.NOT_APPLIED}.`
         : "No fixes could be generated",
       errors,
+      withheldByOutputCheck: withheldByCheck,
       skippedForBudget,
       skippedForAiBudget,
       failedFiles,

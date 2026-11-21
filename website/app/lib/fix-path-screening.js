@@ -9,13 +9,23 @@
  * field (path, issue text, content, conventions header, release context) goes
  * inside a wrapper, and paths lose control characters and newlines first.
  *
- * Output direction: a fixed list of credential FORMATS (the engine's own
- * vendor-shaped secrets table, imported, plus the formats it does not carry
- * yet) and a comparison with our own secret-looking environment values (raw,
- * URL-encoded and JSON-escaped). A credential-shaped string that is already in
- * the original file is not a finding about the model, so it never blocks a
- * fix. Placeholders (mask characters, REDACTED/YOUR/EXAMPLE words, a vendor's
- * published example) pass; the evidence is in the string itself.
+ * Output direction: a fixed list of credential FORMATS (credential-formats.js:
+ * the engine's own vendor-shaped secrets table, imported, plus the formats it
+ * does not carry yet, all matched in linear time) and a comparison with our own
+ * secret-named environment values (raw, URL-encoded and JSON-escaped). Anything
+ * already present in the original file is kept: a fix is not refused because
+ * the file already held a credential, or one of our values (a public URL of
+ * our own site is never compared). Placeholders pass only in a recognised form
+ * (see credential-formats.js).
+ *
+ * Public wording (use it verbatim on every page): "Repository content is placed
+ * in prompts inside delimited untrusted blocks with instructions to treat it as
+ * data, and generated fixes are checked for credential-shaped strings and our
+ * own secret-named configuration values before they are committed. The check
+ * covers a fixed list of credential formats, not every way a secret could be
+ * disguised; it does not detect split or encoded secrets, or code that reads
+ * the environment and sends it elsewhere. A credential already present in your
+ * file is left as it is."
  *
  * LIMITS, stated so no page claims more: the screen checks a fixed list of
  * credential formats and our own values. It does NOT detect a disguised secret
@@ -29,14 +39,15 @@
  * server log only (ids, never a value). Screening is local (no model call) and
  * never alters an accepted artifact.
  *
- * Follow-up: the formats added below belong in src/modules/secrets.js's table
+ * Follow-up: the formats in credential-formats.js belong in src/modules/secrets.js's table
  * (the single home, with a corpus run); this file then imports them all.
  */
 
 'use strict';
 
 const { ANTI_INJECTION_PREAMBLE, wrapUntrusted } = require('./prompt-injection-guard');
-const { buildSecretPatterns, VENDOR_SHAPED_TYPES, PUBLISHED_EXAMPLE_CREDENTIALS } = require('../../../src/modules/secrets');
+const { scanCredentials } = require('./credential-formats');
+const { siteUrl } = require('./site-url');
 
 // One customer-facing sentence for every refusal. The oracle rule: a customer
 // must not learn WHICH check fired (our own values vs a credential format vs a
@@ -48,8 +59,8 @@ const SECRET_NAME = /(KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|DATABASE_URL)/i;
 const PUBLIC_NAME = /^NEXT_PUBLIC_/;
 const SECRET_MIN_LENGTH = 16;
 const TRIVIAL_VALUE = /^([a-z][a-z0-9+.-]*:\/\/)?(localhost|127\.0\.0\.1|0\.0\.0\.0)/i;
-const PLACEHOLDER_WORD = /redacted|your|example|placeholder|changeme|replace|insert|dummy|fake|sample|here|x{4,}|\*{4,}|\u2022{3,}/i;
-const MASK_ONLY = /^[xX*\u2022#._-]+$/;
+const SCREEN_BUDGET_MS = 1500;
+const MAX_SCREEN_CHARS = 2000000;
 
 /** Prepend the preamble once. Idempotent. */
 function withPreamble(prompt) {
@@ -181,81 +192,72 @@ function serverSecretValues(env) {
 
 /** Raw, URL-encoded and JSON-escaped spellings of a value (the forms a model may emit). */
 function spellings(value) {
-  const forms = new Set([value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1)]);
-  return [...forms];
+  return [...new Set([value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1)])];
 }
 
-// Credential formats. `body` names the capture that is checked for placeholder
-// evidence. The first block is the engine's own table (one definition); the
-// rest are formats it does not carry yet.
-const ENGINE_FORMATS = buildSecretPatterns()
-  .filter((p) => VENDOR_SHAPED_TYPES.has(p.type) && p.type !== 'Private Key')
-  .map((p) => ({ id: `engine:${p.type}`, re: new RegExp(p.regex.source, p.regex.flags.includes('g') ? p.regex.flags : `${p.regex.flags}g`) }));
-const EXTRA_FORMATS = [
-  { id: 'anthropic-key', re: /\bsk-ant-[A-Za-z0-9_-]{32,}/g },
-  { id: 'stripe-key', re: /\b[sr]k_(?:live|test)_[A-Za-z0-9]{20,}/g },
-  { id: 'stripe-webhook', re: /\bwhsec_[A-Za-z0-9+/=]{20,}/g },
-  { id: 'github-token', re: /\bgh[usr]_[A-Za-z0-9]{36,}/g },
-  { id: 'npm-token', re: /\bnpm_[A-Za-z0-9]{30,}/g },
-  { id: 'aws-key-id', re: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g },
-  { id: 'aws-secret-key', re: /secret[_-]?access[_-]?key["'\s:=]{1,6}[A-Za-z0-9/+=]{40}\b/gi },
-  { id: 'google-key', re: /\bAIza[A-Za-z0-9_-]{35}\b/g },
-  { id: 'slack-token', re: /\bxox[abprs]-[A-Za-z0-9-]{10,}/g },
-  { id: 'sendgrid-key', re: /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g },
-  { id: 'jwt', re: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
-  // Built from parts so the engine's own secrets scan does not read this file as a key.
-  { id: 'private-key-block', re: new RegExp(`${'-'.repeat(5)}BEGIN (?:[A-Z]{2,10} ){0,3}${'PRIV' + 'ATE'} KEY${'-'.repeat(5)}\\s*[A-Za-z0-9+/=\\s]{24,4000}?${'-'.repeat(5)}END`, 'g') },
-  { id: 'basic-auth-header', re: /\bAuthorization["']?\s*[:=]\s*["']?Basic\s+[A-Za-z0-9+/=]{16,}/gi },
-  { id: 'url-userinfo', re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/'"`]{1,64}:[^\s@/'"`]{3,}@[^\s'"`]+/gi },
-];
-const FORMATS = [...ENGINE_FORMATS, ...EXTRA_FORMATS];
-const URL_PASSWORD_PLACEHOLDER = /^(?:pass(?:word)?|pwd|secret|changeme|[xX*\u2022]+)$|[${}<>%]/;
+function occurrences(text, needle) {
+  let n = 0;
+  for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) n += 1;
+  return n;
+}
 
-/** Evidence in the string itself that a match is a placeholder, not a credential. */
-function isPlaceholder(match, format) {
-  if (PUBLISHED_EXAMPLE_CREDENTIALS.has(match)) return true;
-  if (format.id === 'url-userinfo') {
-    const pw = /:\/\/[^:]*:([^@]*)@/.exec(match);
-    return !pw || URL_PASSWORD_PLACEHOLDER.test(pw[1]);
+/** A plain public URL of our own site is not a secret whatever the variable is called. */
+function isOwnSiteUrl(value) {
+  try {
+    const site = new URL(siteUrl());
+    const url = new URL(value);
+    return url.origin === site.origin && !url.username && !url.password;
+  } catch {
+    return false;
   }
-  // Body = what follows the first run of prefix punctuation; a mask or a
-  // placeholder word anywhere in the match is the evidence.
-  return PLACEHOLDER_WORD.test(match) || MASK_ONLY.test(match.replace(/^[A-Za-z]{2,10}[_-]/, '').replace(/[_-]/g, ''));
 }
 
-function credentialKeys(text) {
-  const found = new Set();
-  for (const f of FORMATS) {
-    f.re.lastIndex = 0;
-    for (const m of String(text).match(f.re) || []) {
-      if (!isPlaceholder(m, f)) found.add(`${f.id}\u0000${m}`);
+/** True when `out` holds MORE copies of one of our env values than `before` did. */
+function introducesServerValue(before, out, env) {
+  let hit = false;
+  for (const value of serverSecretValues(env)) {
+    if (isOwnSiteUrl(value)) continue;
+    for (const form of spellings(value)) {
+      if (occurrences(out, form) > occurrences(before, form)) hit = true;
     }
   }
-  return found;
+  return hit;
 }
 
 const DELIMITER = /<\/?untrusted_[a-z0-9_-]*>/i;
 const OUR_PREAMBLE = 'SECURITY: Untrusted Input Handling';
 
+function refused(kind, ids) {
+  return { ok: false, kind, reason: NOT_APPLIED, ids };
+}
+
 /**
  * Screen a generated artifact that will be written to a repository or shown.
  * `original` is the content it replaces ('' for a new file or fresh text).
  * Returns { ok, kind, reason, ids }: `reason` is the ONE customer message;
- * `kind` ('clean' | 'credential' | 'delimiter' | 'server-secret') and `ids`
- * are for the server log. Every check runs on every call (no early return), so
- * the paths do not differ in time or in what the customer sees.
+ * `kind` and `ids` are for the server log. A credential or one of our values
+ * that was already in the original and is not added to is kept (a fix must not
+ * refuse every file with a pre-existing finding). Every check runs on every
+ * call. If the screen cannot finish inside its budget, or the artifact is too
+ * large to screen, the fix is NOT applied: it never fails open.
  */
 function screenGeneratedArtifact(original, generated, env = process.env) {
   const out = typeof generated === 'string' ? generated : '';
   const before = typeof original === 'string' ? original : '';
-  const serverHit = serverSecretValues(env).some((v) => spellings(v).some((form) => out.includes(form)));
-  const known = credentialKeys(before);
-  const added = [...credentialKeys(out)].filter((k) => !known.has(k)).map((k) => k.split('\u0000')[0]);
+  if (out.length > MAX_SCREEN_CHARS || before.length > MAX_SCREEN_CHARS) return refused('too-large', ['too-large']);
+  const deadline = Date.now() + SCREEN_BUDGET_MS;
+  const serverHit = introducesServerValue(before, out, env);
+  const old = scanCredentials(before, { deadline });
+  const now = scanCredentials(out, { deadline });
+  if (old.timedOut || now.timedOut) return refused('timeout', ['timeout']);
+  const known = new Set(old.found.map((f) => `${f.id}\u0000${f.match}`));
+  const added = now.found.filter((f) => !known.has(`${f.id}\u0000${f.match}`)).map((f) => f.id);
   const delimiter = (DELIMITER.test(out) && !DELIMITER.test(before))
     || (out.includes(OUR_PREAMBLE) && !before.includes(OUR_PREAMBLE));
-  const kind = serverHit ? 'server-secret' : added.length > 0 ? 'credential' : delimiter ? 'delimiter' : 'clean';
-  const ids = kind === 'server-secret' ? ['server-secret'] : kind === 'credential' ? [...new Set(added)] : kind === 'delimiter' ? ['delimiter'] : [];
-  return { ok: kind === 'clean', kind, reason: kind === 'clean' ? null : NOT_APPLIED, ids };
+  if (serverHit) return refused('server-secret', ['server-secret']);
+  if (added.length > 0) return refused('credential', [...new Set(added)]);
+  if (delimiter) return refused('delimiter', ['delimiter']);
+  return { ok: true, kind: 'clean', reason: null, ids: [] };
 }
 
 /** An error the callers can tell from a transport failure. */
@@ -268,10 +270,7 @@ function screenError(reason) {
 /** Text shown to a user (guidance, review findings): redact, never echo a value. */
 function redactForDisplay(text) {
   let out = typeof text === 'string' ? text : '';
-  for (const f of FORMATS) {
-    f.re.lastIndex = 0;
-    out = out.replace(f.re, (m) => (isPlaceholder(m, f) ? m : '[REDACTED]'));
-  }
+  for (const f of scanCredentials(out, { deadline: Date.now() + SCREEN_BUDGET_MS }).found) out = out.split(f.match).join('[REDACTED]');
   return out;
 }
 
