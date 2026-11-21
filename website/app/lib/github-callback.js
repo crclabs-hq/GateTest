@@ -27,7 +27,7 @@ const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
-const { computeGateVerdict, incompleteRun, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
+const { computeGateVerdict, incompleteRun, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -220,6 +220,12 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
     const found = totalIssues === 0 ? 'clean' : `${totalIssues} issue${totalIssues === 1 ? '' : 's'}`;
     return `Diff-scoped: ${diffScope.changedFiles} changed file${diffScope.changedFiles === 1 ? '' : 's'} ${found} · ${diffScope.repoWideChecks.ranWholeTree.length} repo-wide checks ran${suffix}`.slice(0, 140);
   }
+  // A module that could not look here (cveFeed with undetailed advisories) is a green status with an asterisk,
+  // never "All N modules passed" (Doctrine 1, 6): the count of not-checked ones is in the 140 characters.
+  const notChecked = notCheckedModulesOf(scanResult);
+  if (notChecked.length > 0 && totalIssues === 0) {
+    return `${GATE_SHAPES.PARTIAL} ${moduleCount - notChecked.length} of ${moduleCount} modules passed, ${notChecked.length} not checked (${notChecked.map((m) => m.name).join(', ')}) — 0 issues found${suffix}`.slice(0, 140);
+  }
   if (totalIssues === 0) {
     return `All ${moduleCount} module${moduleCount === 1 ? '' : 's'} passed — 0 issues found${suffix}`.slice(0, 140);
   }
@@ -242,7 +248,8 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
   if (v.enforced && v.blocking > 0) {
     return `${totalIssues} issue${totalIssues === 1 ? '' : 's'} found — ${v.blocking} blocking, all pre-existing, not enforced on this change`.slice(0, 140);
   }
-  return `${totalIssues} issue${totalIssues === 1 ? '' : 's'} found across ${moduleCount} module${moduleCount === 1 ? '' : 's'}${suffix}`.slice(0, 140);
+  const nc = notChecked.length > 0 ? `, ${notChecked.length} not checked` : '';
+  return `${totalIssues} issue${totalIssues === 1 ? '' : 's'} found across ${moduleCount} module${moduleCount === 1 ? '' : 's'}${nc}${suffix}`.slice(0, 140);
 }
 
 /**
@@ -376,6 +383,8 @@ function notCheckedLines(scanResult, modules) {
   if (crashed.length) {
     out.push(`> ${STATE_MARKS.cannotTell} **Did not complete:** ${crashed.map((m) => `\`${m.name}\` (${m.reason.replace(/\s+/g, ' ').slice(0, 120)})`).join(', ')}. The result is missing what ${crashed.length === 1 ? 'it' : 'they'} would have checked.`);
   }
+  // A module that could not look here (translateResult stamps `notChecked`; its status can stay passed) is named with its reason.
+  const couldNotLook = notCheckedModulesOf(scanResult);
   // An ignore line that suppressed nothing: the author believes a finding is silenced and it is not.
   const deadIgnore = scanResult.engineMeta && Array.isArray(scanResult.engineMeta.ignoreWarnings) ? scanResult.engineMeta.ignoreWarnings : [];
   if (deadIgnore.length) {
@@ -388,8 +397,9 @@ function notCheckedLines(scanResult, modules) {
     const shown = unjudgedIgnore.slice(0, 5).map((w) => `\`${String(w.text).replace(/`/g, "'").slice(0, 80)}\` (${String(w.reason).slice(0, 100)})`).join('; ');
     out.push(`> **Ignore lines not judged:** ${unjudgedIgnore.length} line${unjudgedIgnore.length === 1 ? '' : 's'} could not be judged this run (the module did not run or no file under the path was read), so they are not reported as dead: ${shown}${unjudgedIgnore.length > 5 ? '; and more' : ''}.`);
   }
-  const skipped = modules.filter((m) => m && !m.crashed && (m.status === 'skipped' || m.status === 'deferred')).map((m) => m.name);
+  const skipped = modules.filter((m) => m && !m.crashed && (m.status === 'skipped' || m.status === 'deferred') && !couldNotLook.some((c) => c.name === m.name)).map((m) => m.name);
   const notRun = [
+    ...couldNotLook.map((m) => `\`${m.name}\` (${m.reason})`),
     ...deferred.map((d) => `\`${d && d.module ? d.module : d}\`${d && d.runsIn ? ` (runs in ${d.runsIn})` : ''}`),
     ...skipped.filter((n) => !deferred.some((d) => (d && d.module) === n)).map((n) => `\`${n}\``),
   ];

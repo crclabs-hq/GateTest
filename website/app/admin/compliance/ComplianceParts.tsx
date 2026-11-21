@@ -54,7 +54,7 @@ const CONTROL_MARK: Record<ControlStatus["status"], { mark: MarkKind; word: stri
 export function ControlsTable({ data }: { data: Snapshot }) {
   return (
     <Card title="Controls inventory" stamp={<>snapshot {new Date(data.generatedAt).toUTCString()}</>} className="gt-cp-controls">
-      <div className="gt-a-tw">
+      <div className="gt-a-tw" tabIndex={0} role="region" aria-label="Controls inventory table, scrolls sideways">
         <table className="gt-a-tbl">
           <thead>
             <tr>

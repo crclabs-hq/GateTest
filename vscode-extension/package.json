@@ -254,7 +254,7 @@
     "@types/vscode": "^1.85.0",
     "@types/node": "^20.0.0",
     "typescript": "^5.0.0",
-    "@vscode/vsce": "^2.0.0"
+    "@vscode/vsce": "^3.9.0"
   },
   "dependencies": {
     "@gatetest/cli": "^1.61.0"
