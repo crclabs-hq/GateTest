@@ -395,6 +395,39 @@ add one line to `gatetest-pull-deploy.service`'s `[Service]` block —
 unit in place exactly as it always has (brief 502s, no health check, no
 switch step) until the box is ready to migrate.
 
+## The drain step: a deploy waits for running scans (2026-11-20)
+
+Hosted scans run inside the web process (a tick request, 240 s budget, 4-5 min in practice), so a
+`systemctl restart gatetest-web` used to throw away the one or two scans in flight. Measured on
+`gatetest-1`, 2026-11-20: restarts at 20:23, 20:59, 21:14, 21:34 and 21:55Z, both queue-drain lanes
+`ECONNRESET` in the same second each time.
+
+`deploy-on-box.sh` now runs `step drain` between the swap and `step restart`:
+
+1. `node scripts/deploy/deploy-drain.js wait` writes the drain flag `/var/lib/gatetest/draining`
+   (epoch seconds; `GATETEST_DRAIN_FILE` overrides). While it exists `runWorkerTick` claims nothing
+   new (`draining: true`, `claimed: false`; the drain lanes idle). The flag is a file, not process
+   memory.
+2. It polls `GET /api/scan/worker/running` (CRON_SECRET bearer, from the box) every 5 s until the
+   count is 0, **hard cap 300 s**. At the cap it logs `CAP: ...` and the restart goes ahead; the
+   scans still running are handed back by the SIGTERM release (below).
+3. Fail-open and loud: a missing secret, an unwritable flag, an unreadable count (the route is
+   absent on the first deploy that introduces it) prints `NOT CHECKED` and restarts at once. The
+   whole step runs under `timeout 330` and can never fail the deploy.
+4. The flag is cleared right after the restart, and by an `EXIT` trap if the deploy dies first. A
+   flag nobody cleared is ignored once older than 360 s (`website/app/lib/scan-drain.js`), so a
+   leftover can never stop the queue for longer than that. `GATETEST_DRAIN_ON_DEPLOY=0` skips the step.
+
+**A scan the restart still kills** (cap reached, or SIGKILL): `scan-shutdown.js` hands every running
+scan back on SIGTERM (10 s grace) through `releaseForShutdown`: status `queued`, the attempt given
+back (a deploy never counts towards `MAX_ATTEMPTS`), `next_run_at` left as it was so the row keeps
+its place and the first tick after boot claims it before newer rows. Only the claim token's own
+attempt can release, so a process whose scan already finished releases nothing and the row is never
+run twice. If even that fails (process SIGKILLed after the 30 s `TimeoutStopSec`), `reclaimStuck`
+recovers it after `STUCK_RUNNING_MINUTES` (the 240 s scan budget plus 6 min = 10 min) and requeues it
+behind a 1-minute backoff (`RECLAIM_BACKOFF_BASE_SECONDS`); its slot frees after 90 s
+(`SLOT_STALE_SECONDS`). Tests: `tests/deploy-drain.test.js`, `tests/scan-queue-deploy-recovery.test.js`.
+
 ## Build in staging, then swap — no more 500s during the build (2026-10-04)
 
 Blue/green closes the *restart* window. It does not close the *build*
