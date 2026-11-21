@@ -729,3 +729,78 @@ describe('delimiter forgery variants cannot close the block', () => {
     }
   });
 });
+
+// ── property-style cost test: the same generator over every function that reads customer text ──
+describe('cost on customer text: doubling ratio over the union of every character class used', () => {
+  const guard = require('../website/app/lib/prompt-injection-guard.js');
+  // whitespace incl. U+FEFF/U+00A0/U+2028/9, the zero-width set, brackets (ASCII, fullwidth, entity), letters of the
+  // forgery word and the leak patterns, separators and the characters credential formats use.
+  const UNION = [' ', '\t', '\n', '\r', ' ', ' ', ' ', '　', '﻿', '​', '‌', '‍', '‎', '⁠',
+    '<', '>', '/', '＜', '＞', '／', '&', ';', 'l', 't', 'g', 'u', 'n', 'r', 's', 'e', 'd', '_', '-', '.', ':', '@', 'a', 'A', '0', '=', '+', '"'];
+  const CLOSE_STARTS = ['<', '</'];
+  const SMALL = 200 * 1024;
+  const fillTo = (unit, n) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+  const mix = (n, seed) => { let x = seed; const out = []; for (let i = 0; i < n; i += 1) { x = (x * 1103515245 + 12345) & 0x7fffffff; out.push(UNION[x % UNION.length]); } return out.join(''); };
+  // Shapes are built lazily, one at a time, at the requested size.
+  const shapes = {};
+  for (const start of CLOSE_STARTS) for (const c of UNION) shapes[`${JSON.stringify(start)}+${JSON.stringify(c)}`] = (n) => start + c.repeat(n);
+  for (const c of UNION.filter((_, i) => i % 4 === 0)) shapes[`rep "</untrusted${JSON.stringify(c).slice(1, -1)}"`] = (n) => fillTo(`</untrusted${c}`, n);
+  for (let seed = 1; seed <= 3; seed += 1) shapes[`mix${seed}`] = (n) => mix(n, seed);
+  const best = (fn, input) => { let b = Infinity; for (let i = 0; i < 3 && b > 5; i += 1) { const t = process.hrtime.bigint(); fn(input); b = Math.min(b, Number(process.hrtime.bigint() - t) / 1e6); } return b; };
+  const surgical = (t) => SURG.buildSurgicalPrompt({ filePath: t, slice: 'x', startLine: 1, endLine: 1, issues: ['i'] });
+  const functions = {
+    wrapUntrusted: (t) => guard.wrapUntrusted('file-content', t),
+    scanOutputForLeaks: (t) => guard.scanOutputForLeaks(t),
+    safePath: (t) => S.safePath(t),
+    surgicalPathTwin: surgical,
+    screenGeneratedArtifact: (t) => S.screenGeneratedArtifact(t.slice(0, 1000), t, {}),
+  };
+
+  for (const [name, fn] of Object.entries(functions)) {
+    it(`${name}: no input shape is slower than 250 ms at 400 KB, and doubling the size less than triples the time`, () => {
+      const bad = [];
+      for (const [key, make] of Object.entries(shapes)) {
+        const t400 = best(fn, make(400 * 1024));
+        if (t400 > 250) { bad.push(`${key}: ${t400.toFixed(0)} ms`); continue; }
+        if (t400 > 20) {
+          const ratio = t400 / Math.max(best(fn, make(SMALL)), 1);
+          if (ratio >= 3) bad.push(`${key}: ratio ${ratio.toFixed(1)} (${t400.toFixed(0)} ms)`);
+        }
+      }
+      assert.deepEqual(bad, []);
+    });
+  }
+
+  it('control: the quadratic reproducer from the review is caught by the same harness', () => {
+    const quadratic = (t) => t.replace(/<\s*\/\s*[​-‏﻿]*x/g, '');
+    const slow = best(quadratic, '</' + '﻿'.repeat(40000));
+    const fast = best(quadratic, '</' + '﻿'.repeat(20000));
+    assert.ok(slow > 20 && slow / Math.max(fast, 1) >= 3, `slow ${slow} fast ${fast}`);
+  });
+});
+
+describe('recall and exemptions fixed after review', () => {
+  const rnd = (n) => Array.from({ length: n }, (_, i) => 'aB3dE6gH9jKmNpQrStUvWxYz2468'[(i * 7 + (i % 5) * 3) % 28]).join('');
+  it('a long user or password in a URL is still caught (control: a placeholder of the same length is not)', () => {
+    assert.equal(S.screenGeneratedArtifact('', `u = "postgres://${'a'.repeat(100)}:${rnd(300)}@h/x"`, {}).ok, false);
+    assert.equal(S.screenGeneratedArtifact('', `u = "postgres://${'a'.repeat(100)}:${'x'.repeat(300)}@h/x"`, {}).ok, true);
+  });
+  it('an 8192-bit key block (about 7.8 KB) is caught (control: a public key block is not)', () => {
+    const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC'.repeat(250).match(/.{1,64}/g).join('\n');
+    assert.equal(S.screenGeneratedArtifact('', `-----BEGIN RSA ${'PRIVATE'} KEY-----\n${body}\n-----END RSA ${'PRIVATE'} KEY-----`, {}).ok, false);
+    assert.equal(S.screenGeneratedArtifact('', `-----BEGIN PUBLIC KEY-----\n${body}\n-----END PUBLIC KEY-----`, {}).ok, true);
+  });
+  it('own-site exemption: a plain own URL is skipped; with a query token or a credential-shaped path segment it is compared', () => {
+    const { siteUrl } = require('../website/app/lib/site-url.js');
+    const env = { A_KEY_URL: `${siteUrl()}/x?token=${rnd(32)}`, B_KEY_URL: `${siteUrl()}/keys/${rnd(40)}`, C_KEY_URL: `${siteUrl()}/.well-known/key.pub` };
+    assert.equal(S.screenGeneratedArtifact('', `u = "${env.A_KEY_URL}"`, env).ok, false);
+    assert.equal(S.screenGeneratedArtifact('', `u = "${env.B_KEY_URL}"`, env).ok, false);
+    assert.equal(S.screenGeneratedArtifact('', `u = "${env.C_KEY_URL}"`, env).ok, true);
+    assert.equal(S.screenGeneratedArtifact(`u = "${env.A_KEY_URL}"`, `u = "${env.A_KEY_URL}"\nx`, env).ok, true, 'kept');
+  });
+  it('an all-mask key is a placeholder for the imported engine patterns too (control: a random body is refused)', () => {
+    assert.equal(S.screenGeneratedArtifact('', 'k="sk_live_xxxxxxxxxxxxxxxxxxxxxxxx"', {}).ok, true);
+    assert.equal(S.screenGeneratedArtifact('', `k="sk_live_${rnd(26)}"`, {}).ok, false);
+    assert.equal(S.screenGeneratedArtifact('', `k="ghp_${'ab_cd_ef_gh_ij_kl_mn_op_qr_st_uv_wx_yz'}"`, {}).ok, false, 'a body that strips to nothing is not a placeholder');
+  });
+});

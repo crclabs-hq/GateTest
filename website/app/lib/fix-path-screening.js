@@ -201,12 +201,17 @@ function occurrences(text, needle) {
   return n;
 }
 
-/** A plain public URL of our own site is not a secret whatever the variable is called. */
+/**
+ * A plain public URL of our own site is not a secret whatever the variable is
+ * called: own origin, no userinfo, no query, no fragment, and no path segment
+ * shaped like a credential (a long unbroken token). Anything else is compared.
+ */
 function isOwnSiteUrl(value) {
   try {
     const site = new URL(siteUrl());
     const url = new URL(value);
-    return url.origin === site.origin && !url.username && !url.password;
+    if (url.origin !== site.origin || url.username || url.password || url.search || url.hash) return false;
+    return url.pathname.split('/').every((seg) => !/^[A-Za-z0-9_-]{24,}$/.test(seg));
   } catch {
     return false;
   }

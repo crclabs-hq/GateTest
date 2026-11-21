@@ -111,11 +111,62 @@ function sanitiseLabel(label) {
   return label.replace(/[^a-z0-9_-]/gi, '').slice(0, 40) || 'data';
 }
 
-const ZW = '[\\u200b-\\u200f\\u2060\\ufeff]*';
-const CLOSE_TAG_FORGERY = new RegExp(
-  `(?:<|\\uff1c|&lt;)${ZW}\\s*(?:/|\\uff0f)\\s*${ZW}${'untrusted'.split('').join(ZW)}${ZW}[a-z0-9_-]*[^>\\uff1e]{0,200}(?:>|\\uff1e|&gt;)`,
-  'gi',
-);
+// Close-tag forgery detection is a hand-written LINEAR scanner, not a regex:
+// the content is customer-controlled and a backtracking pattern over adjacent
+// overlapping classes (whitespace and zero-width characters overlap at U+FEFF)
+// is quadratic. Every skip and scan below is bounded, so each candidate costs a
+// constant and candidates are single characters of the input.
+const FORGERY_WORD = 'untrusted';
+const MAX_SKIP = 64;
+const MAX_TAG_TAIL = 264;
+
+function isZeroWidth(c) {
+  return (c >= 0x200b && c <= 0x200f) || c === 0x2060 || c === 0xfeff;
+}
+
+function isSpace(c) {
+  return c === 0x20 || (c >= 0x9 && c <= 0xd) || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a)
+    || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+}
+
+function skipRun(text, i, withSpace) {
+  const lim = Math.min(text.length, i + MAX_SKIP);
+  let p = i;
+  while (p < lim) {
+    const c = text.charCodeAt(p);
+    if (!(isZeroWidth(c) || (withSpace && isSpace(c)))) break;
+    p += 1;
+  }
+  return p;
+}
+
+function openerLength(text, i) {
+  const c = text.charCodeAt(i);
+  if (c === 0x3c || c === 0xff1c) return 1;
+  if (c === 0x26 && text.slice(i, i + 4).toLowerCase() === '&lt;') return 4;
+  return 0;
+}
+
+/** End index (exclusive) of a forged close tag starting at i, or -1. */
+function forgeryEnd(text, i) {
+  const open = openerLength(text, i);
+  if (open === 0) return -1;
+  let p = skipRun(text, i + open, true);
+  const slash = text.charCodeAt(p);
+  if (slash !== 0x2f && slash !== 0xff0f) return -1;
+  p = skipRun(text, p + 1, true);
+  for (const letter of FORGERY_WORD) {
+    if (p >= text.length || text[p].toLowerCase() !== letter) return -1;
+    p = skipRun(text, p + 1, false);
+  }
+  const lim = Math.min(text.length, p + MAX_TAG_TAIL);
+  for (let q = p; q < lim; q += 1) {
+    const c = text.charCodeAt(q);
+    if (c === 0x3e || c === 0xff1e) return q + 1;
+    if (c === 0x26 && text.slice(q, q + 4).toLowerCase() === '&gt;') return q + 4;
+  }
+  return -1;
+}
 
 /**
  * Replace inner delimiters that might break out of the wrapping tag.
@@ -130,7 +181,22 @@ function neutraliseInnerDelimiters(content) {
   // Replace any close-tag attempt — case-insensitive, any inner-label, with
   // attributes, zero-width characters inside the tag name, fullwidth brackets
   // and HTML-entity brackets (a model reads all of these as a tag).
-  return content.replace(CLOSE_TAG_FORGERY, '[REDACTED_DELIMITER]');
+  const parts = [];
+  let last = 0;
+  let i = 0;
+  while (i < content.length) {
+    const end = forgeryEnd(content, i);
+    if (end > i) {
+      parts.push(content.slice(last, i), '[REDACTED_DELIMITER]');
+      last = end;
+      i = end;
+    } else {
+      i += 1;
+    }
+  }
+  if (last === 0) return content;
+  parts.push(content.slice(last));
+  return parts.join('');
 }
 
 /**

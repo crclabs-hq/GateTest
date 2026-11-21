@@ -45,7 +45,8 @@ const UPPER_ONLY = inSet(chars(UPPER));
 const SCHEME = inSet(chars(`${LOWER}${UPPER}${DIGIT}+.-`));
 
 const RUN_CAP = 255;
-const WINDOW = 4100;
+const WINDOW = 16384; // an 8192-bit private key is about 7.8 KB of base64
+const LONG_RUN = 4096; // user/password runs: O(1) through the class table
 const WB = 'WB'; // end boundary: the next character is not a word character
 
 // anchors: literals the format starts with. seq: literal strings and
@@ -155,9 +156,9 @@ function scanUrlUserinfo(ctx, out, expired) {
     let s = at;
     while (s > 0 && at - s < 20 && SCHEME(text.charCodeAt(s - 1))) s -= 1;
     if (s === at || !/[A-Za-z]/.test(text[s])) continue;
-    const a = run(ctx, at + 3, USER, 1, 64);
+    const a = run(ctx, at + 3, USER, 1, LONG_RUN);
     if (a < 0 || text[a] !== ':') continue;
-    const b = run(ctx, a + 1, PASS, 3, 128);
+    const b = run(ctx, a + 1, PASS, 3, LONG_RUN);
     if (b < 0 || text[b] !== '@') continue;
     const c = run(ctx, b + 1, HOST, 1, 200);
     if (c < 0) continue;
@@ -213,7 +214,7 @@ const URL_PASSWORD_FORMS = [/^\$\{[^}]{1,64}\}$/, /^\$[A-Za-z_]\w{0,63}$/, /^<[^
 function isPlaceholderBody(body) {
   if (PUBLISHED_EXAMPLE_CREDENTIALS.has(body)) return true;
   const segs = body.split(/[_\-.]+/).filter(Boolean);
-  if (segs.length === 0) return true;
+  if (segs.length === 0) return body.length > 0;
   return segs.every((s) => MASK_ONLY.test(s) || PLACEHOLDER_WORDS.has(s.toLowerCase()) || /^api\d{2}$/i.test(s) || /^0+$/.test(s));
 }
 
@@ -240,7 +241,7 @@ function scanCredentials(text, { deadline = Infinity } = {}) {
   for (const f of ENGINE) {
     if (!finished || expired()) { finished = false; break; }
     f.re.lastIndex = 0;
-    for (const m of src.match(f.re) || []) hits.push({ id: f.id, match: m, body: m.replace(/^[A-Za-z]{2,10}[_-]/, '') });
+    for (const m of src.match(f.re) || []) hits.push({ id: f.id, match: m, body: m.replace(/^(?:[A-Za-z]{2,10}[_-]){1,3}/, '') });
   }
   return { found: hits.filter((h) => !isPlaceholder(h)).map((h) => ({ id: h.id, match: h.match })), timedOut: !finished };
 }
