@@ -321,7 +321,7 @@ function findHardcodedJwtSecret(lines, masked) {
 
 const SQL_START_RE = /^['"`]\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH)\b/i;
 const SQL_CALL_RE = /\b(?:query|execute|raw)\s*\(/;
-const SQL_ASSIGN_RE = /\b([A-Za-z_$][\w$]*)\s*=(?!=)\s*(['"`]\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH)\b[^;]*)/i;
+const SQL_ASSIGN_RE = /(?<![\w$])\$*([A-Za-z_][\w$]*)\s*=(?!=)\s*(['"`]\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH)\b[^;]*)/i;
 const SQL_ESCAPED_RE = /\.\s*escape(?:Id|Literal|Identifier)?\s*\(|(?<![\w$.])escape(?:Id|Literal|Identifier)?\s*\(/;
 const SQL_FLOW_LINES = 15;
 // A same-file helper whose body coerces to a number or escapes is a real wrapper; its NAME proves nothing.
@@ -410,4 +410,4 @@ function findSqlConcatInjection(lines, masked) {
   return hits;
 }
 
-module.exports = { findReflectedXss, findHardcodedJwtSecret, findSqlConcatInjection, REQUEST_DATA_RE };
+module.exports = { findReflectedXss, findHardcodedJwtSecret, findSqlConcatInjection, REQUEST_DATA_RE, SQL_ASSIGN_RE };
