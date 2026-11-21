@@ -232,9 +232,18 @@ const SELF_SCAN_ENV_NAMES = ['GATETEST_INTERNAL_TOKEN'];
 /** Write unit-env/self-scan.env holding only the self-scan unit's credential. Never throws. */
 function renderSelfScanEnv(entries, d) {
   const mine = (entries || []).filter((e) => SELF_SCAN_ENV_NAMES.includes(e.name));
-  if (!mine.length) return null; // not stored: nothing to deliver, the unit reports NOT CHECKED
+  const file = nodePath.join(nodePath.dirname(d.unitEnvFile), SELF_SCAN_ENV_FILE);
+  if (!mine.length) {
+    // The token is no longer in the vault: a deleted credential must not stay on disk.
+    try {
+      (d.fs || nodeFs).unlinkSync(file);
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') return { applied: false, reason: 'remove_failed' };
+    }
+    return null;
+  }
   const r = materialize({
-    entries: mine, path: nodePath.join(nodePath.dirname(d.unitEnvFile), SELF_SCAN_ENV_FILE),
+    entries: mine, path: file,
     fs: d.fs, now: d.now, allowRemoving: SELF_SCAN_ENV_NAMES,
   });
   return r.applied ? { applied: true } : { applied: false, reason: r.reason || 'not_applied' };

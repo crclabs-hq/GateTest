@@ -28,6 +28,17 @@ const { execFileSync, spawnSync } = require('child_process');
 const ROOT = path.resolve(__dirname, '..');
 const MAX_LOAD_1M = 1.5;
 
+// One budget, derived: the unit's TimeoutStartSec (scripts/deploy/systemd/gatetest-self-scan.service,
+// asserted equal by tests/publish-self-scan.test.js) minus a margin is split into the status read,
+// the scan and the publish, so the parts can never add up to more than the unit allows.
+const BUDGET_S = (() => {
+  const unitS = 420;
+  const statusS = 10;
+  const publishS = 30; // the publisher's own request aborts at 15 s
+  const marginS = 60; // git, load average, startup, cleanup
+  return { unitS, statusS, publishS, marginS, scanS: unitS - marginS - statusS - publishS };
+})();
+
 function say(msg) { process.stdout.write(`[self-scan] ${msg}\n`); }
 
 // The unit loads one credential. Children get an explicit environment, never the parent's,
@@ -58,7 +69,7 @@ function takeTokenAndScrub(env) {
 }
 
 async function readPlatformStatus(base, fetchImpl) {
-  const res = await fetchImpl(`${base}/api/platform-status`, { signal: AbortSignal.timeout(10000) });
+  const res = await fetchImpl(`${base}/api/platform-status`, { signal: AbortSignal.timeout(BUDGET_S.statusS * 1000) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -99,14 +110,14 @@ function gitHead() {
 
 function runScan(dir, spawnImpl = spawnSync, src = process.env) {
   const r = spawnImpl(process.execPath, ['bin/gatetest.js', '--suite', 'quick', '--parallel'], {
-    cwd: ROOT, stdio: ['ignore', 'ignore', 'ignore'], timeout: 360000, env: scanEnv(src, dir),
+    cwd: ROOT, stdio: ['ignore', 'ignore', 'ignore'], timeout: BUDGET_S.scanS * 1000, env: scanEnv(src, dir),
   });
   return r.status === null ? 'killed or timed out' : `exit ${r.status}`;
 }
 
 function runPublish(dir, env, spawnImpl = spawnSync) {
   const r = spawnImpl(process.execPath, ['scripts/publish-self-scan.js', '--report-dir', dir], {
-    cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit'], timeout: 60000, env,
+    cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit'], timeout: BUDGET_S.publishS * 1000, env,
   });
   return r.status === null ? 1 : r.status;
 }
@@ -140,4 +151,4 @@ if (require.main === module) {
   main().then((c) => process.exit(c), (err) => { say(`failed: ${err.message}`); process.exit(1); });
 }
 
-module.exports = { main, decide, MAX_LOAD_1M, scanEnv, publishEnv, takeTokenAndScrub, runScan, runPublish };
+module.exports = { BUDGET_S, main, decide, MAX_LOAD_1M, scanEnv, publishEnv, takeTokenAndScrub, runScan, runPublish };

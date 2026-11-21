@@ -23,6 +23,7 @@ Nice=15
 CPUWeight=20
 IOWeight=20
 MemoryMax=1G
+# Keep in step with BUDGET_S.unitS in scripts/self-scan-if-stale.js (a test asserts the budgets fit).
 TimeoutStartSec=420
 StandardOutput=journal
 StandardError=journal

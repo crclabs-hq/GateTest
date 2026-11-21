@@ -108,8 +108,8 @@ export async function GET() {
   }
   const patch = await patchSla.readPatchBlock({ sql: patchSql });
   const backups = backupStatus.readBackupStatus();
-  // When the self-scan was last published, and for which commit (ok / stale / not_checked).
-  // Published by the deploy's own `self-scan` step; never throws.
+  // When the self-scan was last published, and for which commit (current / stale / not_checked).
+  // Published by gatetest-self-scan.service (scripts/self-scan-if-stale.js), not by the deploy; never throws.
   let selfScan;
   try {
     const latest = await selfScanStatus.getLatestStatusDurable({ store: selfScanStore, sql: patchSql });
@@ -117,7 +117,7 @@ export async function GET() {
   } catch {
     selfScan = { status: "not_checked", reason: "not checked: the self-scan read failed" };
   }
-  const { healthy, healthReasons, healthNotes } = platformHealth.computePlatformHealth({ verdict, backups });
+  const { healthy, healthReasons, healthNotes } = platformHealth.computePlatformHealth({ verdict, backups, selfScan, builtAt });
 
   return NextResponse.json(
     {

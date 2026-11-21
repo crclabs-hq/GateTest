@@ -307,3 +307,59 @@ test('the vault apply writes self-scan.env with only the token, 0600, and platfo
   assert.strictEqual(none.applied, true);
   assert.ok(!fs.existsSync(path.join(dir2, 'self-scan.env')), 'control: no token stored, nothing written');
 });
+
+test('the script\'s own budgets (status + scan + publish + margin) fit inside the unit\'s TimeoutStartSec', () => {
+  const { BUDGET_S } = require('../scripts/self-scan-if-stale');
+  const unit = fs.readFileSync(path.join(ROOT, 'scripts/deploy/systemd/gatetest-self-scan.service'), 'utf8');
+  const limit = Number(/^TimeoutStartSec=(\d+)$/m.exec(unit)[1]);
+  assert.strictEqual(BUDGET_S.unitS, limit);
+  const sum = BUDGET_S.statusS + BUDGET_S.scanS + BUDGET_S.publishS;
+  assert.ok(sum < limit, `${sum} s of budgets must be under ${limit} s`);
+  assert.ok(limit - sum >= 30, 'with at least 30 s of margin');
+  assert.ok(BUDGET_S.publishS > 15, 'the publisher\'s own 15 s abort fires before its child budget');
+});
+
+test('deleting the token from the vault removes self-scan.env on the next apply; a failed removal is reported', async () => {
+  const dir = makeTempDir('gt-vault-');
+  const panel = require('../website/app/lib/secrets/panel');
+  const tok = { name: 'GATETEST_INTERNAL_TOKEN', value: 'tok-abc' };
+  const other = { name: 'STRIPE_SECRET_KEY', value: 'sk-x' };
+  let entries = [tok, other];
+  const store = { readAll: async () => entries, audit: async () => {}, listAudit: async () => [{ action: 'delete', outcome: 'ok', name: 'GATETEST_INTERNAL_TOKEN', at: '9999' }] };
+  const d = { store, unitEnvFile: path.join(dir, 'platform.env'), ctx: { actor: 'a', ip: 'i' } };
+  await panel.applyNow(d);
+  assert.ok(fs.existsSync(path.join(dir, 'self-scan.env')));
+  entries = [other];
+  const out = await panel.applyNow(d);
+  assert.strictEqual(out.applied, true, JSON.stringify(out));
+  assert.ok(!fs.existsSync(path.join(dir, 'self-scan.env')), 'the old token must not stay on disk');
+  assert.strictEqual(out.selfScanEnv, undefined);
+  // failure surfaces: a path that cannot be unlinked
+  const bad = { ...d, fs: { ...fs, unlinkSync: (f) => { if (String(f).endsWith('self-scan.env')) { const e = new Error('x'); e.code = 'EPERM'; throw e; } return fs.unlinkSync(f); } } };
+  entries = [tok, other];
+  await panel.applyNow(d);
+  entries = [other];
+  const failed = await panel.applyNow(bad);
+  assert.strictEqual(failed.selfScanEnv, 'remove_failed');
+});
+
+test('health notes: self-scan stale or not_checked for over 24 h is a note, never a red', () => {
+  const { computePlatformHealth, HEALTH_NOTES } = require('../website/app/lib/platform-health.js');
+  const ok = { status: 'ok' };
+  const base = { verdict: { checks: { db: ok, queue: ok, ai: ok } }, backups: ok, nowMs: Date.parse('2026-11-22T12:00:00Z') };
+  const day = 24 * 60;
+  const run = (selfScan, builtAt) => computePlatformHealth({ ...base, selfScan, builtAt });
+  assert.deepStrictEqual(run({ status: 'stale', ageMinutes: day + 1 }), { healthy: true, healthReasons: [], healthNotes: ['self_scan_stale'] });
+  assert.deepStrictEqual(run({ status: 'stale', ageMinutes: day - 1 }).healthNotes, [], 'control: stale for under a day is quiet');
+  assert.deepStrictEqual(run({ status: 'not_checked' }, '2026-11-20T00:00:00Z').healthNotes, ['self_scan_not_checked']);
+  assert.deepStrictEqual(run({ status: 'not_checked' }, '2026-11-22T11:00:00Z').healthNotes, [], 'control: a fresh build is not yet overdue');
+  assert.deepStrictEqual(run({ status: 'current' }, '2026-11-01T00:00:00Z').healthNotes, [], 'control: current is quiet');
+  assert.deepStrictEqual(run(undefined).healthNotes, []);
+  for (const n of ['self_scan_stale', 'self_scan_not_checked']) assert.ok(HEALTH_NOTES.includes(n));
+});
+
+test('platform-status passes the self-scan judgment and the build time into the health rule', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'website/app/api/platform-status/route.ts'), 'utf8');
+  assert.match(src, /computePlatformHealth\(\{ verdict, backups, selfScan, builtAt \}\)/);
+  assert.doesNotMatch(src, /deploy's own `self-scan` step/);
+});
