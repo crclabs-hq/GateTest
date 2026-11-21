@@ -405,7 +405,9 @@ function overallOf(components) {
   if (states.includes('degraded')) return 'partial';
   // "Website" is green because this code ran — that alone is not evidence
   // the product works. With every MEASURED component unknown, say unknown.
-  const measured = components.filter((c) => c.name !== 'Website').map((c) => c.state);
+  // A paused row is a switch, not a probe: it must not count as a measurement,
+  // or one paused row beside five unverified ones would read as healthy.
+  const measured = components.filter((c) => c.name !== 'Website' && c.state !== 'paused').map((c) => c.state);
   if (measured.length === 0 || measured.every((s) => s === 'unknown')) return 'unknown';
   return 'operational';
 }

@@ -76,3 +76,20 @@ describe('the page does not claim a refresh cadence the cache does not keep', ()
     assert.match(page, /paused:\s*\{/);
   });
 });
+
+describe('a paused row is not a measurement', () => {
+  const dead = { error: true };
+  const onlyPayments = { now: NOW, build: dead, readiness: dead, queue: dead, worker: dead, webhooks: dead, mcp: dead,
+    payments: { mode: 'test', webhookConfigured: true, production: true, salesPaused: true } };
+  it('every probe unverified + payments paused: not checked, never green', () => {
+    const s = summarisePublicStatus(onlyPayments);
+    assert.strictEqual(s.overall, 'unknown');
+    assert.strictEqual(s.headline, 'Status could not be verified just now.');
+  });
+  it('control: one real operational measurement + paused stays operational', () => {
+    const s = summarisePublicStatus({ ...onlyPayments, mcp: { reachable: true, status: 405 } });
+    assert.strictEqual(s.overall, 'operational');
+    assert.match(s.headline, /All systems operational/);
+    assert.match(s.headline, /Paid scans are paused/);
+  });
+});
