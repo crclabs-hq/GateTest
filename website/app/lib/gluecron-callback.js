@@ -133,6 +133,9 @@ function coverageOf(result) {
       filesChecked: d.filesChecked,
       filesNotChecked: d.filesNotChecked,
       repoWideChecks: d.repoWideChecks,
+      // A bounded neighbour scope (ADR-020) is still scope 'diff': a host that reads `scope` must
+      // not see a new value. The bound is stated in ADDITIONAL keys a parser may ignore.
+      ...(d.kind === "bounded-neighbours" ? { diffScope: "bounded-neighbours", neighboursChecked: d.neighboursChecked, neighboursTotal: d.neighboursTotal, scopeNote: `${d.neighboursChecked} of ${d.neighboursTotal} one-hop neighbours checked (nearest by import distance)` } : {}),
     };
   }
   const checked = intOrNull(result.filesAnalysed);

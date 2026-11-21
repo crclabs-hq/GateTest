@@ -360,6 +360,7 @@ function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo }) {
     filesChecked: scope.scanSet.length,
     changedFiles: scope.changed.length,
     neighbourFiles: scope.neighbours.length,
+    ...(scope.bounded ? { kind: 'bounded-neighbours', bounded: true, neighboursChecked: scope.neighbours.length, neighboursTotal: scope.neighboursTotal } : {}),
     filesNotChecked: Math.max(0, filesInRepo - scope.scanSet.length),
     repoWideChecks: {
       ranWholeTree: repoWideModules(ran, instanceOf, skipList),
@@ -537,17 +538,16 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     const previousExitCode = process.exitCode;
     // ADR-020: the engine's diff mode over the changed files and their one-hop neighbours.
     let scope = null;
-    let oneHopTooLarge = false;
     if (diffScope && Array.isArray(diffScope.changed) && diffScope.changed.length > 0) {
-      scope = expandOneHop(workspaceRoot, diffScope.changed);
-      // A one-hop set over the same limit as the change itself is not a narrow scan: run in full, say why.
-      if (scope.scanSet.length > diffScopeLimit(writeStats.filesWritten)) {
-        scope = null;
-        oneHopTooLarge = true;
-      } else {
-        opts.diffOnly = true;
-        opts.changedFiles = scope.scanSet;
-      }
+      // A one-hop set over the limit is BOUNDED (every changed file plus the nearest neighbours, up to
+      // the limit), not abandoned for a whole-repository run that nothing could attribute. A bounded
+      // scope is DECLARED (diffScopeMetaOf: `kind: 'bounded-neighbours'`, "M of N one-hop neighbours
+      // checked") and is a defined scan scope like the one-hop set itself, not a partial scan: modules
+      // all ran over a stated file set, so it posts the normal status. The partial-never-success rule
+      // (#9773) stays for scans where modules did not complete.
+      scope = expandOneHop(workspaceRoot, diffScope.changed, { limit: diffScopeLimit(writeStats.filesWritten) });
+      opts.diffOnly = true;
+      opts.changedFiles = scope.scanSet;
     }
 
     let summary;
@@ -615,7 +615,6 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         gateStatus: summary.gateStatus,
         // ADR-020: non-null only for a diff-scoped run; every surface prints its sentence.
         ...(diffScopeMeta ? { diffScope: diffScopeMeta } : {}),
-        ...(oneHopTooLarge ? { diffScopeFallback: 'one_hop_too_large' } : {}),
         // Non-null only for a run over a tree declared partial: absence checks were reported
         // as not checked, with the count (src/core/tree-coverage.js).
         coverage: summary.coverage || null,
