@@ -1,4 +1,5 @@
 'use strict';
+const { execIdentBefore } = require('./ident-before');
 
 /**
  * Access-scope rules — built against Tallrig's bug corpus (docs/cross-test
@@ -190,12 +191,21 @@ function clientIdentityHeader(relPath, masked) {
 // loopback (an internal proxy with no auth of its own) answers on whatever
 // network the host is on. Plain `app.listen(port)` is not judged: binding
 // all interfaces is the normal container shape for a public app.
-const SERVE_OPEN_RE = /\b(?:Bun\s*\.\s*serve|[\w$]+\s*\.\s*serve|serve)\s*\(\s*\{|\bexport\s+default\s+\{/;
+// `\b(?:Bun\s*\.\s*serve|[\w$]+\s*\.\s*serve|serve)\s*\(\s*\{|\bexport\s+default\s+\{`, leftmost match, with the receiver read once
+// (./ident-before.js): `Bun.serve` is one case of `<ident>.serve`, so three alternatives remain.
+const SERVE_RECEIVER_TAIL = /\s*\.\s*serve\s*\(\s*\{/;
+const SERVE_BARE_RE = /\bserve\s*\(\s*\{|\bexport\s+default\s+\{/;
+function matchServeOpen(line) {
+  const a = execIdentBefore(line, SERVE_RECEIVER_TAIL);
+  const b = SERVE_BARE_RE.exec(line);
+  if (a && b) return a.index <= b.index ? a : b;
+  return a || b;
+}
 
 function wildcardBind(relPath, masked) {
   const findings = [];
   masked.forEach((line, i) => {
-    const m = SERVE_OPEN_RE.exec(line);
+    const m = matchServeOpen(line);
     if (!m) return;
     let depth = 0;
     const body = [];

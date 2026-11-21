@@ -8,6 +8,7 @@ const WebhookPayloadValidator = require('../src/modules/webhook-payload');
 const MoneyFloatModule = require('../src/modules/money-float');
 const SecurityModule = require('../src/modules/security');
 const PerformanceModule = require('../src/modules/performance');
+const { execIdentBefore } = require('../src/core/ident-before');
 
 // Four rule regexes read `[\w$]+` (or `\w*`) from every position of a long identifier: `.use(` in webhook-payload, `.toFixed(` in
 // money-float, `\w*csrf\w*` in security and `addEventListener(` in performance. 64 KB of `$token$`, `a$b` or plain letters took
@@ -81,15 +82,9 @@ const best = async (name, shape, size, n) => {
   return out;
 };
 
-// security.js still runs other `\b[\w$]+` rules from src/core/disclosure-rules.js and access-scope-rules.js on a `$` run (64 KB: 2.7 s and
-// 6.5 s, measured); those files are outside this change, so end to end the security module is held to the plain-letter run (its csrf
-// rule took 51 s on 64 KB of it) and the shipped csrf regex itself is held to all three shapes below.
-const SKIP = { security: new Set(['a $token$ run', 'an a$b run']) };
-
 describe('engine modules read a 900 KB single-line file in linear time', () => {
   for (const name of Object.keys(DRIVERS)) {
     for (const shape of Object.keys(SHAPES)) {
-      if (SKIP[name] && SKIP[name].has(shape)) continue;
       it(`${name}: ${shape}`, async () => {
         const small = await best(name, shape, SMALL, 2);
         const big = await best(name, shape, BIG, 2);
@@ -150,6 +145,21 @@ describe('the anchored regexes still fire on their real line and stay quiet besi
     assert.ok(await run('enableCsrf(false);') > 0, 'call with false');
     assert.strictEqual(await run('if (config.csrfPrevention === false) { pick(); }'), 0);
     assert.strictEqual(await run('const t = req.csrfToken();'), 0);
+  });
+
+  it('security: a loopback-less `Bun.serve({` is a wildcard bind; a `hostname` beside it is quiet', async () => {
+    const run = async (src) => (await DRIVERS.security({ 'src/a.js': src })).checks.filter((c) => !c.passed && c.name.startsWith('security:wildcard-bind:')).length;
+    assert.strictEqual(await run("Bun.serve({ port: 3000, fetch(req) { return new Response('x'); } });\n"), 1);
+    assert.strictEqual(await run("Bun.serve({ port: 3000, hostname: '127.0.0.1', fetch(req) { return new Response('x'); } });\n"), 0);
+  });
+
+  it('execIdentBefore reads `\\b([\\w$]+)<tail>` as the regex did', () => {
+    const tail = /\s*\.\s*listen\s*\(/;
+    const old = /\b([\w$]+)\s*\.\s*listen\s*\(/;
+    for (const line of ['app.listen(3000)', '$app.listen(3000)', 'a$b . listen (1)', 'x.y.listen(1)', 'listen(3000)', 'foo().listen(1)', '$.listen(1)', 'é1.listen(1)']) {
+      const a = old.exec(line); const b = execIdentBefore(line, tail);
+      assert.deepStrictEqual(b && [b.index, b[0], b[1]], a && [a.index, a[0], a[1]], line);
+    }
   });
 
   it('performance: a leaky listener counts; `{ signal }` and a bounded registration stay quiet', () => {
