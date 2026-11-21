@@ -76,7 +76,7 @@ const { SHARE_RETENTION } = require("@/app/lib/share-retention") as { SHARE_RETE
 const scanError = require("@/app/lib/scan-error") as {
   scanErrorView: (code: string, opts?: { retryAt?: string }) => ScanErrorViewModel;
   scanErrorFromEvent: (data: unknown) => ScanErrorViewModel;
-  scanErrorFromHttp: (status: number, opts?: { retryAfter?: string | null }) => ScanErrorViewModel;
+  scanErrorFromHttp: (status: number, opts?: { retryAfter?: string | null; code?: unknown; windowSeconds?: unknown }) => ScanErrorViewModel;
 };
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -587,7 +587,11 @@ export default function PlaygroundPage() {
         signal: abortRef.current.signal,
       });
       // The answer's own text is never shown: its status picks the code.
-      if (!res.ok) throw new ScanFailure(scanError.scanErrorFromHttp(res.status, { retryAfter: res.headers.get("retry-after") }));
+      if (!res.ok) {
+        // Only the closed `code` and the window of a 429 are read; the body's text is never shown.
+        const refusal = res.status === 429 ? await res.json().catch(() => null) as { code?: unknown; windowSeconds?: unknown } | null : null;
+        throw new ScanFailure(scanError.scanErrorFromHttp(res.status, { retryAfter: res.headers.get("retry-after"), code: refusal?.code, windowSeconds: refusal?.windowSeconds }));
+      }
 
       let completed: ScanResult | null = null;
       await consumeSseStream(res, (event, data) => {

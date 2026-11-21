@@ -73,9 +73,35 @@ describe('rate-limit says when to try again, or that no time was given', () => {
       assert.match(lib.scanErrorView('rate-limit', { retryAt: r }).sentence, /try again in a few minutes\.$/);
     }
   });
-  it('HTTP 429 with Retry-After converts seconds to a wait', () => {
-    assert.match(lib.scanErrorFromHttp(429, { retryAfter: '1800', now }).sentence, /try again in 30 minutes/);
-    assert.match(lib.scanErrorFromHttp(429, { retryAfter: null, now }).sentence, /a few minutes/);
+  it('HTTP 429 from the host (code rate-limit) with Retry-After converts seconds to a wait', () => {
+    assert.match(lib.scanErrorFromHttp(429, { code: 'rate-limit', retryAfter: '1800', now }).sentence, /try again in 30 minutes/);
+    assert.match(lib.scanErrorFromHttp(429, { code: 'rate-limit', retryAfter: null, now }).sentence, /a few minutes/);
+  });
+  it('OUR per-visitor limiter (code visitor-limit) says so, with the window and the wait, and never blames the git host', () => {
+    const v = lib.scanErrorFromHttp(429, { code: 'visitor-limit', windowSeconds: 10, retryAfter: '7', now });
+    assert.equal(v.code, 'visitor-limit');
+    assert.equal(v.sentence, 'You can run one free scan every 10 seconds; try again in 7 seconds.');
+    assert.doesNotMatch(v.sentence, /git host|GitHub/);
+    // No usable window is not guessed.
+    assert.match(lib.scanErrorFromHttp(429, { code: 'visitor-limit', windowSeconds: 'x', retryAfter: '7', now }).sentence, /every few seconds; try again in 7 seconds\./);
+  });
+  it('CONTROL: the host\'s limit never claims the per-visitor window, and says "the git host" (host-neutral)', () => {
+    const h = lib.scanErrorFromHttp(429, { code: 'rate-limit', retryAfter: '30', now });
+    assert.equal(h.code, 'rate-limit');
+    assert.match(h.sentence, /^The git host is limiting how fast we can read repositories/);
+    assert.doesNotMatch(h.sentence, /GitHub|one free scan/);
+  });
+  it('a 429 carrying neither code (a proxy\'s) names no cause: scan-failed', () => {
+    assert.equal(lib.scanErrorFromHttp(429, { retryAfter: '5', now }).code, 'scan-failed');
+    assert.equal(lib.scanErrorFromHttp(429, { code: 'made-up', now }).code, 'scan-failed');
+  });
+  it('the playground routes answer 429 with the closed visitor-limit code and the window', () => {
+    for (const f of ['website/app/api/playground/scan/route.ts', 'website/app/api/playground/scan/stream/route.ts']) {
+      assert.match(require('fs').readFileSync(require('path').join(__dirname, '..', f), 'utf8'), /visitorLimitBody\(\)/, f);
+    }
+    const body = require('fs').readFileSync(require('path').join(__dirname, '..', 'website/app/api/playground/limit-body.ts'), 'utf8');
+    assert.match(body, /code: "visitor-limit"/);
+    assert.match(body, /windowSeconds: Math\.round\(FREE_SUITE_RATE_LIMIT_MS \/ 1000\)/);
   });
 });
 

@@ -56,8 +56,15 @@ const SCAN_ERRORS = Object.freeze({
     sentence: 'This repository is too large for the free scan, so nothing was scored; the local command reads all of it.',
     glyph: 'notChecked', retry: false, local: true,
   },
+  // Two different causes, two codes: the git host limiting OUR reads, and OUR
+  // per-visitor limiter (free-suite-limit.ts) answering HTTP 429. The first
+  // sentence used to be said for both, which was false for the second.
   'rate-limit': {
-    sentence: 'GitHub is limiting how fast we can read repositories, so nothing was scored; {retry}.',
+    sentence: 'The git host is limiting how fast we can read repositories, so nothing was scored; {retry}.',
+    glyph: 'notChecked', retry: true, local: true,
+  },
+  'visitor-limit': {
+    sentence: 'You can run one free scan every {window}; {retry}.',
     glyph: 'notChecked', retry: true, local: true,
   },
   timeout: {
@@ -122,10 +129,21 @@ function retryPhrase(retryAt, now = Date.now()) {
 }
 
 /**
+ * The per-visitor window in words ("10 seconds"); no usable number is the
+ * honest "few seconds", never a guessed one.
+ * @param {unknown} seconds
+ */
+function windowPhrase(seconds) {
+  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 1
+    ? `${Math.round(seconds)} second${Math.round(seconds) === 1 ? '' : 's'}`
+    : 'few seconds';
+}
+
+/**
  * What the visitor sees for an error: its code (known, or `scan-failed`),
  * the sentence, the glyph and the two next-step switches.
  * @param {unknown} code
- * @param {{ retryAt?: unknown, now?: number }} [opts]
+ * @param {{ retryAt?: unknown, now?: number, windowSeconds?: unknown }} [opts]
  * @returns {{ code: string, sentence: string, glyph: Glyph, retry: boolean, local: boolean }}
  */
 function scanErrorView(code, opts = {}) {
@@ -133,7 +151,9 @@ function scanErrorView(code, opts = {}) {
   const spec = SCAN_ERRORS[known];
   return {
     code: known,
-    sentence: spec.sentence.replace('{retry}', retryPhrase(opts.retryAt, opts.now)),
+    sentence: spec.sentence
+      .replace('{window}', windowPhrase(opts.windowSeconds))
+      .replace('{retry}', retryPhrase(opts.retryAt, opts.now)),
     glyph: spec.glyph,
     retry: spec.retry,
     local: spec.local,
@@ -148,15 +168,18 @@ function scanErrorView(code, opts = {}) {
  */
 function scanErrorFromEvent(data) {
   const obj = data && typeof data === 'object' ? /** @type {Record<string, unknown>} */ (data) : {};
-  return scanErrorView(obj.code, { retryAt: obj.retryAt });
+  return scanErrorView(obj.code, { retryAt: obj.retryAt, windowSeconds: obj.windowSeconds });
 }
 
 /**
  * A non-200 answer to the stream request, before any event: the route's own
  * 400 is a bad URL, 429 a rate limit (with Retry-After when sent), 504 a
- * timeout at the proxy; anything else is `scan-failed`.
+ * timeout at the proxy; anything else is `scan-failed`. A 429 is told apart by
+ * the closed `code` in its body (`visitor-limit`: our per-IP limiter;
+ * `rate-limit`: the host's); a 429 with neither code (a proxy's) is
+ * `scan-failed`, because naming a cause nobody confirmed is the false sentence.
  * @param {number} status
- * @param {{ retryAfter?: string | null, now?: number }} [opts]
+ * @param {{ retryAfter?: string | null, now?: number, code?: unknown, windowSeconds?: unknown }} [opts]
  */
 function scanErrorFromHttp(status, opts = {}) {
   if (status === 400) return scanErrorView('bad-url');
@@ -170,7 +193,8 @@ function scanErrorFromHttp(status, opts = {}) {
     const secs = /^\d+$/.test(raw) ? Number(raw) : NaN;
     const now = typeof opts.now === 'number' ? opts.now : Date.now();
     const retryAt = Number.isFinite(secs) && secs >= 0 ? new Date(now + secs * 1000).toISOString() : undefined;
-    return scanErrorView('rate-limit', { retryAt, now });
+    if (opts.code !== 'visitor-limit' && opts.code !== 'rate-limit') return scanErrorView(FALLBACK_CODE);
+    return scanErrorView(opts.code, { retryAt, now, windowSeconds: opts.windowSeconds });
   }
   return scanErrorView(FALLBACK_CODE);
 }

@@ -32,7 +32,8 @@ import { trackFunnel } from "@/app/lib/adoption-track";
 import { resolveBaseBranchSha, withoutServerCredential } from "@/app/lib/gluecron-client";
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
-import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
+import { createFreeSuiteGuard } from "@/app/lib/free-suite-limit";
+import { visitorLimitBody } from "../limit-body";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
@@ -113,7 +114,7 @@ export async function POST(req: NextRequest) {
   const limit = await freeSuiteGuard(req);
   if (!limit.allowed) {
     return NextResponse.json(
-      { error: `Too many free scans — wait and try again (${freeSuiteLimitWords()}).` },
+      visitorLimitBody(),
       { status: 429, headers: limit.headers }
     );
   }

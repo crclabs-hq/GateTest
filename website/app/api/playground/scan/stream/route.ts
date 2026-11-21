@@ -73,7 +73,8 @@ import { loadRepoFiles, resolveBaseBranchSha, withoutServerCredential, type Read
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { resolveFreeScanViewer, type FreeScanViewer } from "@/app/lib/free-scan-viewer";
 import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
-import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
+import { createFreeSuiteGuard } from "@/app/lib/free-suite-limit";
+import { visitorLimitBody } from "../../limit-body";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
   parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
@@ -179,7 +180,7 @@ export async function POST(req: NextRequest) {
   const limit = await freeSuiteGuard(req);
   if (!limit.allowed) {
     return new Response(
-      JSON.stringify({ error: `Too many free scans — wait and try again (${freeSuiteLimitWords()}).` }),
+      JSON.stringify(visitorLimitBody()),
       { status: 429, headers: { "Content-Type": "application/json", ...(limit.headers || {}) } }
     );
   }
