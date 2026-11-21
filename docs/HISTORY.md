@@ -15,6 +15,10 @@ Box 161 was destroyed (Craig 2026-11-02); `gatetest-1` serves. Measured read-onl
 
 **Still in the tree, unreached on `gatetest-1`, not removed here:** `switch-proxy.sh`, `gatetest-web@.service`, the blue/green branch of `blue-green-restart.sh` and `install-pull-deploy.sh`'s template copy. They are chained to `website/app/lib/medic/cases.js` (wait budgets read from those scripts by `tests/helpers/deploy-apply-waits.js`) and `scripts/ops/doc-truth.js` (bind-host truth read from the template), both outside this change's scope. Removal is the follow-up, together with moving the `10.0.1.1` script defaults to loopback.
 
+## 2026-11-21 — Private repositories are private (KI 194, GT-F.252)
+
+Craig, 2026-11-21: "private repos are private that means scores also everything on a private repo needs to be private". Measured: every completed hosted scan was saved to `scan_history` with no visibility and read back without auth by `/api/score`, the `/score/:owner/:repo` page and both badge routes, with no rate limit on `/api/score`. Fix (branch `fix/private-repos-private`): migration 0014 adds `scan_history.visibility` (default `private`; every existing row is private); the worker records the signed webhook's `repository.private` and nothing from a client; the one public read (`getLatestScanForRepo`) filters on `visibility = 'public'` in SQL and on the newest row, so a repository that went private stops being served; a private, unknown or unscanned repository gets the same response, byte for byte; both badges require the repository's latest scan to be public before they read `scans`; `/api/score` takes the site's per-IP limiter (the server-side `/score` page skips it with the cron secret). Evidence: `tests/private-repos-private.test.js` (14 of 20 cases fail on the old code). Open edges: KI 194.
+
 ## 2026-11-17 — v1.64.0 prepared (@gatetest/cli 1.64.0, @gatetest/mcp-server 1.3.1)
 
 Craig approved a release on 2026-11-17. Not on npm until the tag `v1.64.0` is pushed after merge (`.gluecron/workflows/publish.yml`).

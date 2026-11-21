@@ -1584,10 +1584,10 @@
       "title": "Decide: stop serving private repositories' scores publicly (users' data, Boss Rule 9)",
       "since": "2026-11-21",
       "unblocks": "Every completed hosted scan, private repos included, is saved to scan_history with no private flag (website/app/lib/scan-worker.js:386 and :945 call saveScanResult), and getLatestScanForRepo (website/app/lib/scan-history-store.js:254) serves it without auth, so /score/<owner>/<repo> and /api/score show a private repository's score to anyone who knows its name; /api/score has no rate limit, so names can be enumerated. Pre-existing; found 2026-11-21 by the review of gatetest-ce's /score branch; nothing changed yet.",
-      "step": "Reply yes to the recommendation: serve a score publicly only when the scan was recorded public (the signed webhook's repository.private === false; unknown counts as private) and rate-limit /api/score. This changes what the badge in a private repository's README shows (it would read 'private' or need a signed badge URL), which is why it is your call.",
+      "step": "DECIDED, Craig 2026-11-21, verbatim: \"private repos are private that means scores also everything on a private repo needs to be private\". Built on fix/private-repos-private (KI 194, plan item GT-F.252). Original recommendation: reply yes to the recommendation: serve a score publicly only when the scan was recorded public (the signed webhook's repository.private === false; unknown counts as private) and rate-limit /api/score. This changes what the badge in a private repository's README shows (it would read 'private' or need a signed badge URL), which is why it is your call.",
       "where": "reply in the session",
       "priority": 1,
-      "done": false
+      "done": true
     },
     {
       "id": "delete-branches-with-private-name-2026-11-21",
