@@ -119,3 +119,37 @@ test('translateResult carries structured findings beside an unchanged details; a
   const clean = translateResult({ module: 'syntax', status: 'passed', errors: 0, warnings: 0, passedChecks: 3, checks: [] });
   assert.equal('findings' in clean, false, 'a clean row has no findings field');
 });
+
+test('isRepoRelativePath refuses what a fix must never write to, and still passes ordinary names', () => {
+  for (const bad of ['a\\b.js', '~/x.js', 'http://x/y.js', ' a.js', 'a.js ', 'a.js:', 'a/../b.js', '/a.js', 'C:/a.js']) {
+    assert.equal(isRepoRelativePath(bad), false, JSON.stringify(bad));
+  }
+  for (const ok of ['src/a.js', './lead.js', 'dir with space/f g.js', 'lib/unicode-日本.js', 'a.b.c/d.e.f.ts', 'lib/a:b.js', '(group)/page.tsx', '.github/workflows/ci.yml']) {
+    assert.equal(isRepoRelativePath(ok), true, ok);
+  }
+});
+
+test('a non-finite or over-range line becomes "no line"; a normal one is kept', () => {
+  const row = (line) => extract([{ name: 'm', status: 'failed', findings: [{ severity: 'error', message: 'x', file: 'a.js', line }] }]).fixable[0];
+  for (const bad of [1e21, Infinity, NaN, 0, -3, 1.5, '4']) assert.equal(row(bad).line, undefined, String(bad));
+  assert.equal(row(7).line, 7);
+});
+
+test('unicode names parse in string rows; a colon inside a path is not guessed from a name', () => {
+  assert.deepEqual(parseDetail('[error] quality:eval() usage detected:lib/unicode-日本.js:1', 'q').file, 'lib/unicode-日本.js');
+  assert.equal(parseDetail('lib/unicode-日本.js:1: msg', 'q').line, 1);
+  assert.equal(parseDetail('[error] quality:eval() usage detected:lib/a:b.js:1', 'q'), null, 'ambiguous: manual review');
+  const s = extract([{ name: 'm', status: 'failed', findings: [{ severity: 'error', message: 'x', file: 'lib/a:b.js', line: 1 }] }]);
+  assert.equal(s.fixable[0].file, 'lib/a:b.js', 'the structured field is exact, colon and all');
+});
+
+test('a stored finding message is bounded', () => {
+  const row = translateResult({ module: 'm', status: 'failed', errors: 1, warnings: 0, passedChecks: 0, checks: [{ name: 'n', passed: false, severity: 'error', file: 'a.js', line: 1, message: 'x'.repeat(5000) }] });
+  assert.equal(row.findings[0].message.length, 300);
+});
+
+test('the /api/scan/run extractor call passes findings through', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'api', 'scan', 'run', 'route.ts'), 'utf8');
+  const call = src.slice(src.indexOf('extractIssuesFromModules(\n'), src.indexOf('{ failedOnly: false }'));
+  assert.match(call, /findings: m\.findings/);
+});

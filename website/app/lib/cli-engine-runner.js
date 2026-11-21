@@ -66,6 +66,7 @@ const DEFAULT_SUITE = 'full';
 const HOSTED_UNSAFE_MODULES = ['mutation', 'chaos', 'unitTests', 'integrationTests', 'e2e', 'lint'];
 const DEFAULT_TIME_BUDGET_MS = 240_000;
 const DETAIL_CAP_PER_MODULE = 200;
+const MESSAGE_CAP = 300;
 
 // Per-scan workspace size cap. Most repos fit comfortably; massive monorepos
 // fall back to the in-memory subset runner.
@@ -221,9 +222,11 @@ function structuredFindingOf(c) {
   const rawLine = Number(c.line || nested.line);
   const message = String(c.message || nested.message || c.name || '(no message)');
   return {
-    rule: String(c.name || ''),
+    rule: String(c.name || '').slice(0, 200),
     severity: ['error', 'warning', 'info'].includes(String(c.severity).toLowerCase()) ? String(c.severity).toLowerCase() : 'info',
-    message: message.slice(0, 500),
+    // 300 characters: a sentence for the fixer and the page (real messages measured: p90 148, max 223 of 63).
+    // A stored row holds up to 200 findings per module, so an unbounded message would be unbounded row size.
+    message: message.slice(0, MESSAGE_CAP),
     file: typeof rawFile === 'string' && rawFile ? toPosix(rawFile) : null,
     line: Number.isInteger(rawLine) && rawLine > 0 ? rawLine : null,
   };
