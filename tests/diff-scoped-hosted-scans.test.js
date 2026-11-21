@@ -39,18 +39,18 @@ function tree(ref, { deleteUnrelated = false } = {}) {
     { path: 'src/unrelated.js', content: LOG },
     { path: 'src/execb.js', content: execer('runB') }, // the same taint, in files the change never touched
     { path: 'src/handler2.js', content: handler('runB', 'execb.js') },
-    ...Array.from({ length: 24 }, (_, i) => ({ path: `src/filler/f${i}.js`, content: `export const f${i} = ${i};\n` })), // room under the one-hop limit
+    ...Array.from({ length: 9 }, (_, i) => ({ path: `src/filler/f${i}.js`, content: `export const f${i} = ${i};\n` })), // room under the one-hop limit (16 files: limit 4, the one-hop set is 2)
   ].filter((f) => !(head && deleteUnrelated && f.path === 'src/unrelated.js'));
   return { paths: fileContents.map((f) => f.path), fileContents, truncated: false };
 }
 
 let runScan;
-let deleting = false;
 before(() => {
   ({ runScan } = loadTsTree('app/lib/scan-executor.ts', {
     './db': { getDb: () => { throw new Error('no database in this test'); } },
     './gluecron-client': {
-      loadRepoFiles: async (_o, _r, ref) => tree(ref, { deleteUnrelated: deleting }),
+      // The repo named `del` is the one whose head deletes a file, so that case needs no shared flag and can run beside the others.
+      loadRepoFiles: async (_o, r, ref) => tree(ref, { deleteUnrelated: r === 'del' }),
       loadGitlabRepoFiles: async () => { throw new Error('not used'); },
       resolveRepoAuth: async () => ({ token: 'test-token', source: 'test' }),
       isRepoNotFound: () => false,
@@ -137,28 +137,35 @@ describe('runScan on a free PR row (real engine)', () => {
 });
 
 describe('what stays a full scan', () => {
-  it('a paid tier on a PR row (Full, Scan+Fix, Forensic share the path) is never diff-scoped', async () => {
-    for (const tier of ['full', 'scan_fix', 'nuclear']) {
-      const res = await runScan('https://github.com/acme/d', tier, PR);
+  // The scans are independent and their wall time is process start-up, so the ones that need no
+  // process-wide switch run together; the off-switch case sets an env var and runs alone, after them.
+  const TIERS = ['full', 'scan_fix', 'nuclear'];
+  let tierRes; let noBase; let deletes;
+  before(async () => {
+    [tierRes, noBase, deletes] = await Promise.all([
+      Promise.all(TIERS.map((tier) => runScan('https://github.com/acme/d', tier, PR))),
+      runScan('https://github.com/acme/d', 'deterministic', { diffScope: { eligible: true } }),
+      runScan('https://github.com/acme/del', 'deterministic', PR),
+    ]);
+  });
+
+  it('a paid tier on a PR row (Full, Scan+Fix, Forensic share the path) is never diff-scoped', () => {
+    for (const [i, tier] of TIERS.entries()) {
+      const res = tierRes[i];
       assert.equal(res.engineMeta && res.engineMeta.diffScope, undefined, tier);
       assert.ok(files(res).has('src/unrelated.js'), `${tier} reports the whole repo`);
     }
   });
 
-  it('no base sha falls back to a full scan and says why', async () => {
-    const res = await runScan('https://github.com/acme/d', 'deterministic', { diffScope: { eligible: true } });
-    assert.equal(res.engineMeta.diffScope, undefined);
-    assert.equal(res.engineMeta.diffScopeFallback, 'no base commit');
-    assert.ok(files(res).has('src/unrelated.js'));
+  it('no base sha falls back to a full scan and says why', () => {
+    assert.equal(noBase.engineMeta.diffScope, undefined);
+    assert.equal(noBase.engineMeta.diffScopeFallback, 'no base commit');
+    assert.ok(files(noBase).has('src/unrelated.js'));
   });
 
-  it('a change that deletes a file falls back to full', async () => {
-    deleting = true;
-    try {
-      const res = await runScan('https://github.com/acme/d', 'deterministic', PR);
-      assert.equal(res.engineMeta.diffScope, undefined);
-      assert.match(res.engineMeta.diffScopeFallback, /deletes or renames/);
-    } finally { deleting = false; }
+  it('a change that deletes a file falls back to full', () => {
+    assert.equal(deletes.engineMeta.diffScope, undefined);
+    assert.match(deletes.engineMeta.diffScopeFallback, /deletes or renames/);
   });
 
   it('the off switch restores the full scan', async () => {
