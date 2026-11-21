@@ -249,7 +249,7 @@ function structuredFindingOf(c) {
     rule: capText(c.name || '', 200, true),
     severity: ['error', 'warning', 'info'].includes(String(c.severity).toLowerCase()) ? String(c.severity).toLowerCase() : 'info',
     // 300 characters: a sentence for the fixer and the page (real messages measured: p90 148, max 223 of 63).
-    // A stored row holds up to 200 findings per module, so an unbounded message would be unbounded row size.
+    // A stored row holds up to DETAIL_CAP_PER_MODULE findings per module, so an unbounded message would be unbounded row size.
     message: capText(message, MESSAGE_CAP, true),
     file: typeof rawFile === 'string' && rawFile ? wellFormed(toPosix(rawFile)) : null,
     line: Number.isInteger(rawLine) && rawLine > 0 ? rawLine : null,
