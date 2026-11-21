@@ -89,6 +89,11 @@ describe('round trip: every printed rule key parses back to itself', () => {
   it('module:key, bare key and *:key each name that key, and nothing warns', () => {
     for (const { mod, name } of keys) {
       const f = finding(mod, name, 'src/x/y.js');
+      // A check named for its module is silenced by the bare module line, the only whole-module form.
+      if (name === mod || !name.includes(':') && name.replace(/[^a-z0-9]/gi, '').toLowerCase() === mod.toLowerCase()) {
+        assert.equal(parse(mod).matches(f), true, mod);
+        continue;
+      }
       const lines = [`${mod}:${name}`, `*:${name}`, `${mod}:${name}@src/x/y.js`];
       if (name.includes(':')) lines.push(name); // a bare one-word line names a module
       for (const line of lines) {
@@ -134,5 +139,31 @@ describe('SARIF carries the ignore lines that did nothing', () => {
     assert.equal(n[0].level, 'warning');
     assert.match(n[0].message.text, /line 4/);
     assert.equal(build([]).runs[0].invocations[0].toolExecutionNotifications.length, 0);
+  });
+});
+
+describe('shortcuts never widen a line beyond the id it names', () => {
+  const f = (module, name) => finding(module, name, 'src/a.js');
+  it('secrets:secrets does not silence the module; the bare module line still does', () => {
+    assert.equal(parse('secrets:secrets').matches(f('secrets', 'secrets:generic')), false);
+    assert.equal(parse('secrets:secrets').matches(f('secrets', 'secrets:aws-key')), false);
+    assert.equal(parse('secrets').matches(f('secrets', 'secrets:generic')), true);
+    // a check literally named for its module is the one thing the line names
+    assert.equal(parse('syntax:syntax').matches({ module: 'syntax', name: 'syntax', ruleKey: 'syntax', file: 'a.js' }), true);
+    assert.equal(parse('syntax:syntax').matches(f('syntax', 'syntax:yaml-tabs')), false);
+  });
+  it('a one-word name matches only a check whose whole id is that word', () => {
+    const exec = f('crossFileTaint', 'taint:sink:exec');
+    assert.equal(parse('crossFileTaint:taint').matches(exec), false);
+    assert.equal(parse('*:taint').matches(exec), false);
+    assert.equal(parse('syntax:syntax-scan').matches({ module: 'syntax', name: 'syntax-scan:a.js:1', ruleKey: 'syntax-scan:a.js:1', file: 'a.js' }), true);
+    assert.equal(parse('*:syntax-scan').matches({ module: 'syntax', name: 'syntax-scan', ruleKey: 'syntax-scan', file: 'a.js' }), true);
+  });
+  it('a two-part line with a non-module head names one whole id, never a prefix', () => {
+    const dom = f('crossFileTaint', 'taint:sink:dom-inject');
+    assert.equal(parse('taint:sink').matches(dom), false);
+    assert.equal(parse('taint:sink:dom-inject').matches(dom), true);
+    assert.equal(parse('yaml:tabs').matches(f('syntax', 'yaml:tabs')), true);
+    assert.equal(parse('yaml:tabs').matches(f('syntax', 'yaml:tabs-extra')), false);
   });
 });

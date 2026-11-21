@@ -55,6 +55,23 @@ function _normToken(s) {
   return String(s || '').toLowerCase().replace(/[^a-z0-9*]/g, '');
 }
 
+/**
+ * A check name without its file and line, as normalised segments: the same cut as
+ * finding-registry.js `ruleKeyOf` (stop at the first later segment that looks like a path or a number).
+ */
+function _identitySegments(key) {
+  const out = [];
+  for (const seg of String(key || '').split(':')) {
+    if (out.length && (/[\\/]/.test(seg) || /^\d+$/.test(seg) || /\.[a-z0-9]{1,5}$/i.test(seg))) break;
+    out.push(_normToken(seg));
+  }
+  return out;
+}
+
+function _sameSegments(a, b) {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
 let _modTokens = null;
 /** The registered module names, folded like every other token. Lazy: the registry is not loaded until a line needs it. */
 function _knownModuleTokens() {
@@ -111,7 +128,7 @@ function _parseLine(line) {
     // module named wrongly: read it as one (the usage report says if it then matched nothing).
     if (module !== '*' && rule !== '' && rule !== '*' && !_knownModuleTokens().has(module)) {
       const seg = parseSegmentedRule(body);
-      if (!seg.reason) return { rule: { kind: 'moduleRule', module: null, rule: null, segmented: seg, asRuleId: true, fileRe: fileGlob ? _compileGlob(fileGlob) : null } };
+      if (!seg.reason) return { rule: { kind: 'moduleRule', module: null, segmented: seg, asRuleId: true, headModule: module, rule, fileRe: fileGlob ? _compileGlob(fileGlob) : null } };
     }
     return {
       rule: {
@@ -183,7 +200,6 @@ function _buildMatcher({ rules, warnings }) {
     // A finding's rule identity is its ruleKey (may be "module:rule") or name.
     const key = String(finding.ruleKey || finding.name || '').toLowerCase();
     if (!rule) return true;
-    if (rule === mod) return true; // `syntax:syntax`: the module's own name, as a check named for its module prints
     // Match the tail after a colon or the whole key. Check names often carry
     // trailing file:line segments (`hardcoded-url:localhost:src/x.ts:12`), so
     // also try the segment right after the module prefix.
@@ -193,8 +209,11 @@ function _buildMatcher({ rules, warnings }) {
       _normToken(key.includes(':') ? key.slice(key.indexOf(':') + 1) : key),
     ]);
     if (segments.length >= 2) candidates.add(_normToken(segments[1]));
-    // A check named without a module prefix (`syntax-scan`) is printed as that one word.
-    if (_normToken(segments[0]) !== mod) candidates.add(_normToken(segments[0]));
+    // A check named without a module prefix (`syntax-scan`) is printed as that one word:
+    // it matches a check whose WHOLE id is that word, never the head of a longer id.
+    const id = _identitySegments(key);
+    // A check named for its module (`secrets` + a file) is the module's own, not a rule: only a bare name counts.
+    if (id.length === 1 && (id[0] !== mod || !key.includes(':'))) candidates.add(id[0]);
     return candidates.has(rule);
   }
 
@@ -226,7 +245,15 @@ function _buildMatcher({ rules, warnings }) {
       }
       // moduleRule
       if (r.module && r.module !== mod) continue;
-      if (r.segmented && !segmentedRuleMatches(r.segmented, mod, finding.ruleKey || finding.name)) continue;
+      if (r.asRuleId) {
+        // `head:rest`, head no registered module. Read as `module:rule` when the head is the finding's own
+        // module (a module the registry does not list); otherwise it names one whole rule id, never the
+        // start of a longer one.
+        const ok = r.headModule === mod
+          ? ruleKeyMatches(r.rule, finding, mod)
+          : _sameSegments(r.segmented.segments, _identitySegments(finding.ruleKey || finding.name));
+        if (!ok) continue;
+      } else if (r.segmented && !segmentedRuleMatches(r.segmented, mod, finding.ruleKey || finding.name)) continue;
       if (!r.segmented && !ruleKeyMatches(r.rule, finding, mod)) continue;
       if (r.fileRe && !(file && r.fileRe.test(file))) continue;
       hits.add(r);
