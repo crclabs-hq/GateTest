@@ -120,6 +120,14 @@ function malformed(report) {
   if (s.budget !== null && s.budget !== undefined && (!isObj(s.budget) || !isCount(s.budget.deferredCount))) return 'budget is malformed';
   const judged = report.gatetest.gateStatus === 'PASSED' || report.gatetest.gateStatus === 'REPORT_ONLY';
   if (judged && s.modules.total === 0) return 'no modules ran';
+  if (judged && c.total === 0) return 'no checks ran';
+  // Every module is passed, skipped (with a stated reason) or failed: a gap is a report that does not add up.
+  if (judged && s.nothingChecked !== true && s.modules.passed + (isCount(s.modules.skipped) ? s.modules.skipped : 0) < s.modules.total) return 'modules unaccounted for';
+  if (report.gatetest.gateStatus === 'PASSED') {
+    if (c.blockingErrors !== undefined && (!isCount(c.blockingErrors) || c.blockingErrors > 0)) return 'blocking errors behind a pass';
+    if (report.failures.length > 0 && !report.failures.every((f) => f.crashed === true)) return 'failed modules behind a pass';
+    if (c.passed + c.failed !== c.total) return 'check counts disagree';
+  }
   if (judged && report.failures.some((f) => f.crashed === true)) return 'a module crashed but the verdict is a pass';
   return null;
 }

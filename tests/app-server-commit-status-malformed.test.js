@@ -33,6 +33,11 @@ const BAD = [
   ['older report lacking the fields', { gatetest: { gateStatus: 'PASSED' }, summary: { checks: { passed: 5, failed: 0, total: 5 }, modules: { passed: 1, total: 1 } } }],
   ['failures not a list', mut((r) => { r.failures = 'none'; })],
   ['unknown verdict label', R({ gateStatus: 'GREAT' })],
+  ['PASSED with blocking errors counted', mut((r) => { r.summary.checks.blockingErrors = 2; })],
+  ['PASSED with a non-crash failed module', R({ failures: [{ module: 'security', error: 'x', failedChecks: [], crashed: false }] })],
+  ['PASSED with modules unaccounted for', mut((r) => { r.summary.modules = { passed: 4, total: 10, skipped: 1 }; })],
+  ['PASSED with zero checks', mut((r) => { r.summary.checks = { passed: 0, failed: 0, total: 0 }; })],
+  ['PASSED where passed + failed does not add up', mut((r) => { r.summary.checks.total = 99; })],
   ['REPORT_ONLY with the same untyped fields', mut((r) => { r.summary.checks.failed = '3'; }, { gateStatus: 'REPORT_ONLY' })],
 ];
 
@@ -54,6 +59,11 @@ for (const event of ['push', 'pull_request']) {
     });
   }
 }
+
+test('control: real-shaped PASSED with warnings and skipped modules stays green', () => {
+  const r = mut((x) => { x.summary.checks = { passed: 72, failed: 4, total: 76, infoFindings: 1, blockingErrors: 0 }; x.summary.modules = { passed: 44, failed: 0, skipped: 2, total: 46 }; });
+  assert.equal(commitStatusOf(r).state, 'success');
+});
 
 test('commitStatusOf is total: a malformed report never throws and never reads as a pass', () => {
   for (const [, report] of BAD) {
