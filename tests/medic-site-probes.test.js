@@ -241,14 +241,6 @@ describe('back-off under load (control pair)', () => {
       assert.equal(site.calls.length, 1);
     }
   });
-
-  it('a previous slice with a median over 1 s backs the next one off', async () => {
-    const sql = withQueue(makeMockSql());
-    sql.state.controls.set(store.CONTROL_SITE_CURSOR, '0:0:1500');
-    const r = await probes.runSiteSlice(depsFor(sql, fakeSite()));
-    assert.equal(r.ran, false);
-    assert.match(r.reason, /previous slice median was 1500 ms/);
-  });
 });
 
 describe('no in-memory state: the claim and the rows are the database', () => {
@@ -340,32 +332,6 @@ function hangingSite(clock, { slow = () => false } = {}) {
 }
 
 describe('timeouts count against the next slice (the back-off blind spot)', () => {
-  it('deep health answers and every page hangs: slice one runs, slice two makes ONE request and backs off', async () => {
-    const clock = { t: 10_000_000 };
-    const site = hangingSite(clock, { slow: () => true });
-    const sql = withQueue(makeMockSql());
-    const first = await probes.runSiteSlice(depsFor(sql, site, { clock: () => clock.t }));
-    assert.equal(first.ran, true);
-    assert.equal(first.timedOut, first.probed);
-    assert.ok(first.medianMs >= probes.PROBE_TIMEOUT_MS, 'a timeout is counted as the timeout, not as nothing');
-    clock.t += 100_000;
-    site.calls.length = 0;
-    const second = await probes.runSiteSlice(depsFor(sql, site, { clock: () => clock.t }));
-    assert.equal(second.ran, false);
-    assert.match(second.reason, /^backing off, /);
-    assert.deepEqual(site.calls, ['/api/health/deep']);
-  });
-
-  it('the share rule alone backs off: half the previous slice timing out, with a fast median', async () => {
-    const sql = withQueue(makeMockSql());
-    sql.state.controls.set(store.CONTROL_SITE_CURSOR, '0:0:50:0.5');
-    const r = await probes.runSiteSlice(depsFor(sql, fakeSite()));
-    assert.equal(r.ran, false);
-    assert.match(r.reason, /50% of the previous slice timed out/);
-    sql.state.controls.set(store.CONTROL_SITE_CURSOR, '0:0:50:0.4');
-    assert.equal((await probes.runSiteSlice(depsFor(sql, fakeSite()))).ran, true);
-  });
-
   it('control: one slow probe among fast ones does not back the next slice off', async () => {
     const clock = { t: 20_000_000 };
     const site = hangingSite(clock, { slow: (req) => req === LIST[3].request });
@@ -438,5 +404,171 @@ describe('a page behind the console flag follows the flag', () => {
     assert.equal(fixes.probe, 'declared');
     assert.match(fixes.reason, /public host/);
     assert.ok(!LIST.some((e) => e.id === 'page:/fixes'));
+  });
+});
+
+/** Ticks 5 minutes apart on a virtual clock; returns what the tick did and which requests it made. */
+function ticker(site, sql, clock, extra = {}) {
+  return async () => {
+    clock.t += 300_000;
+    site.calls.length = 0;
+    const r = await probes.runSiteSlice(depsFor(sql, site, { clock: () => clock.t, ...extra }));
+    return { r, requests: [...site.calls], row: sql.state.controls.get(store.CONTROL_SITE_CURSOR) };
+  };
+}
+const nonDeep = (requests) => requests.filter((q) => q !== '/api/health/deep');
+const FULL = Math.ceil(LIST.length / probes.SLICES_PER_CYCLE);
+
+describe('a back-off from the box\'s own measurement expires through a canary', () => {
+  it('trace: all-timeout slice, canary only, pages recover, canary clears, then a full slice', async () => {
+    const clock = { t: 40_000_000 };
+    let hang = true;
+    const site = hangingSite(clock, { slow: () => hang });
+    const sql = withQueue(makeMockSql());
+    const tick = ticker(site, sql, clock);
+    const trace = [];
+    const t1 = await tick();
+    trace.push(`1 full slice: probed ${t1.r.probed}, ${t1.r.timedOut} timed out, row ${t1.row}`);
+    assert.ok(t1.r.probed > probes.CANARY_PROBES && t1.r.timedOut === t1.r.probed);
+    const t2 = await tick();
+    trace.push(`2 canary (pages still hanging): probed ${t2.r.probed}, requests ${t2.requests.length}, row ${t2.row}`);
+    assert.equal(t2.r.canary, true);
+    assert.ok(nonDeep(t2.requests).length <= probes.CANARY_PROBES);
+    hang = false;
+    const t3 = await tick();   // skip tick after the first failed canary (spacing 1)
+    trace.push(`3 ${t3.r.ran ? 'ran' : t3.r.reason}, requests ${t3.requests.length}, row ${t3.row}`);
+    assert.equal(t3.r.ran, false);
+    assert.match(t3.r.reason, /next canary in 1 tick$/);
+    assert.deepEqual(t3.requests, []);
+    const t4 = await tick();
+    trace.push(`4 canary (pages healthy): probed ${t4.r.probed}, row ${t4.row}`);
+    assert.equal(t4.r.canary, true);
+    assert.ok(nonDeep(t4.requests).length <= probes.CANARY_PROBES);
+    assert.equal(t4.r.nextCanaryInTicks, null);
+    const t5 = await tick();
+    trace.push(`5 full slice: probed ${t5.r.probed}, canary ${t5.r.canary}, row ${t5.row}`);
+    assert.equal(t5.r.canary, false);
+    assert.equal(t5.r.probed, FULL);
+    assert.match(t5.row, /^\d+:0:\d*:0?:0:0$/);
+    console.log(trace.join('\n'));
+  });
+
+  it('pages that stay hung: canaries at 1, 2, 4 then 6 tick spacing, never more than the canary count, never a full slice', async () => {
+    const clock = { t: 50_000_000 };
+    const site = hangingSite(clock, { slow: () => true });
+    const sql = withQueue(makeMockSql());
+    const tick = ticker(site, sql, clock);
+    await tick(); // the full slice that measured the stall
+    const canaryTicks = [];
+    for (let i = 2; i <= 40; i += 1) {
+      const t = await tick();
+      assert.ok(nonDeep(t.requests).length <= probes.CANARY_PROBES, `tick ${i} made ${nonDeep(t.requests).length} page requests`);
+      if (t.r.ran) { assert.equal(t.r.canary, true); canaryTicks.push(i); } else assert.deepEqual(t.requests, [], `skip tick ${i} makes no request`);
+    }
+    const gaps = canaryTicks.slice(1).map((v, i) => v - canaryTicks[i]);
+    assert.deepEqual(canaryTicks.slice(0, 1), [2]);
+    assert.deepEqual(gaps.slice(0, 4), [2, 3, 5, 7]);
+    assert.ok(gaps.slice(3).every((g) => g === 7), 'the spacing tops out at one canary per 6 skipped ticks');
+    const last = (await tick()).r;
+    assert.ok(last.ran === false || last.canary === true);
+  });
+
+  it('recovery still works after ten back-offs', async () => {
+    const clock = { t: 60_000_000 };
+    let hang = true;
+    const site = hangingSite(clock, { slow: () => hang });
+    const sql = withQueue(makeMockSql());
+    const tick = ticker(site, sql, clock);
+    for (let i = 0; i < 60; i += 1) await tick();
+    assert.ok(parseInt(sql.state.controls.get(store.CONTROL_SITE_CURSOR).split(':')[4], 10) >= 10);
+    hang = false;
+    let full = null;
+    for (let i = 0; i < 12 && !full; i += 1) {
+      const t = await tick();
+      if (t.r.ran && !t.r.canary) full = t.r;
+    }
+    assert.ok(full, 'a full slice runs again within one spacing interval of recovery');
+    assert.equal(full.probed, FULL);
+  });
+
+  it('a cursor row in the old four-field shape reads with strikes 0 and recovers, never sticks', async () => {
+    const parsed = probes.parseCursor('16:0:2500:1');
+    assert.deepEqual([parsed.cursor, parsed.strikes, parsed.skip, parsed.medianMs, parsed.timeoutShare], [16, 0, 0, 2500, 1]);
+    assert.deepEqual(probes.parseCursor('7:0:100'), { cursor: 7, until: 0, medianMs: 100, timeoutShare: null, strikes: 0, skip: 0 });
+    assert.equal(probes.parseCursor('garbage').cursor, 0);
+    const clock = { t: 70_000_000 };
+    const site = hangingSite(clock, { slow: () => false });
+    const sql = withQueue(makeMockSql());
+    sql.state.controls.set(store.CONTROL_SITE_CURSOR, '16:0:2500:1');
+    const tick = ticker(site, sql, clock);
+    const t1 = await tick();
+    assert.equal(t1.r.canary, true);
+    const t2 = await tick();
+    assert.equal(t2.r.canary, false);
+    assert.equal(t2.r.probed, FULL);
+  });
+
+  it('the canary stays inside the 5.5 s bound even when every canary probe hangs', async () => {
+    const { MEDIC_CAP_MS } = require('../website/app/lib/watch-tick-calls');
+    const clock = { t: 80_000_000 };
+    const site = hangingSite(clock, { slow: () => true });
+    const sql = withQueue(makeMockSql());
+    sql.state.controls.set(store.CONTROL_SITE_CURSOR, '0:0:2500:1:0:0');
+    clock.t += 300_000;
+    const sweepStartedMs = clock.t;
+    const r = await probes.runSiteSlice(depsFor(sql, site, { clock: () => clock.t, sweepStartedMs }));
+    assert.equal(r.canary, true);
+    assert.ok(clock.t - sweepStartedMs <= MEDIC_CAP_MS - probes.WRITE_MARGIN_MS);
+  });
+
+  it('two racing ticks run one canary', async () => {
+    const clock = { t: 90_000_000 };
+    const site = hangingSite(clock, { slow: () => false });
+    const sql = withQueue(makeMockSql());
+    sql.state.controls.set(store.CONTROL_SITE_CURSOR, '0:0:2500:1:0:0');
+    const results = await Promise.all([0, 1].map(() => probes.runSiteSlice(depsFor(sql, site, { clock: () => clock.t }))));
+    assert.equal(results.filter((x) => x.ran).length, 1);
+    assert.equal(results.find((x) => x.ran).canary, true);
+  });
+
+  it('the board says what is happening and when it will try again', async () => {
+    const clock = { t: 95_000_000 };
+    const site = hangingSite(clock, { slow: () => true });
+    const sql = withQueue(makeMockSql());
+    const tick = ticker(site, sql, clock);
+    await tick(); await tick();
+    const t = await tick();
+    assert.match(t.r.reason, /^backing off, previous slice median was 2500 ms; next canary in 1 tick$/);
+    assert.match(JSON.parse(sql.state.controls.get(store.CONTROL_SITE_LAST)).reason, /next canary in 1 tick/);
+  });
+});
+
+describe('the live-signal back-offs clear the tick after the signal clears and write no stale measurement', () => {
+  it('queue: a stuck row backs off, then the very next tick runs a full slice; the row keeps its numbers', async () => {
+    const sql = withQueue(makeMockSql(), { queued: 3, oldestSeconds: 20 * 60 });
+    const site = fakeSite();
+    const before = '0:0:200:0:0:0';
+    sql.state.controls.set(store.CONTROL_SITE_CURSOR, before);
+    const stuck = await probes.runSiteSlice(depsFor(sql, site));
+    assert.equal(stuck.ran, false);
+    assert.equal(sql.state.controls.get(store.CONTROL_SITE_CURSOR), before);
+    const healthy = withQueue(makeMockSql(), { queued: 0 });
+    healthy.state.controls.set(store.CONTROL_SITE_CURSOR, sql.state.controls.get(store.CONTROL_SITE_CURSOR));
+    const next = await probes.runSiteSlice(depsFor(healthy, site));
+    assert.equal(next.ran, true);
+    assert.equal(next.canary, false);
+  });
+
+  it('deep health: db down backs off and leaves the row alone; db ok the next tick runs', async () => {
+    const sql = withQueue(makeMockSql());
+    let down = true;
+    const site = fakeSite({ answer: (req) => (req === '/api/health/deep' && down ? { status: 503, body: JSON.stringify(deepHealth({ db: 'down' })) } : null) });
+    const first = await probes.runSiteSlice(depsFor(sql, site));
+    assert.match(first.reason, /^backing off, deep health reports db down/);
+    assert.match(sql.state.controls.get(store.CONTROL_SITE_CURSOR), /^0:0:::0:0$/);
+    down = false;
+    const second = await probes.runSiteSlice(depsFor(sql, site));
+    assert.equal(second.ran, true);
+    assert.equal(second.canary, false);
   });
 });

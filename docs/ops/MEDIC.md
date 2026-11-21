@@ -58,14 +58,38 @@ the test.
 
 Every tick runs one slice of the requested entries (a sixth of them, so the
 whole inventory is covered about every 30 minutes), claimed with one atomic
-write on a `medic_controls` row (`site-cursor`), at most 4 s of the tick's
-6 s medic budget, 8 at a time, loopback only through `guardedFetch`. Each
-verdict is a `medic_board` row keyed `site:<entry id>`. The slice is skipped,
-and `/api/medic/status` `site.lastSlice` says why, while the oldest queued
-scan is older than the queue-stuck limit, deep health reports `db` not ok, or
-the previous slice's median probe time was over 1 s. The coverage
-(`site` on `/api/medic/status`) reads: per kind, total, ok, failing, not
-checked, and the not-checked reasons.
+write on a `medic_controls` row (`site-cursor`, `cursor:until:median:share:strikes:skip`),
+8 at a time, loopback only through `guardedFetch`. Each verdict is a
+`medic_board` row keyed `site:<entry id>`. `/api/medic/status` `site` reads:
+per kind, total, ok, failing, not checked, the not-checked reasons, and the
+last slice.
+
+- **Time bound.** A slice stops launching probes at
+  `min(start + 4 s, sweepStart + 6 s cap - 500 ms - 2.5 s)` (after the deep-health
+  check), so it ends 500 ms inside the tick's medic cap whatever the cases cost
+  and however many probes hang (the arithmetic is in `site-probes.js`, asserted
+  in `tests/medic-site-probes.test.js`). With no time left it probes nothing and says so.
+- **Only in production.** The sweep is `not_checked: not production` unless
+  `NODE_ENV` is `production`: a dev process authorizes the tick routes without
+  a credential, so a mount probe there would run them.
+- **Back-off.** A slice is skipped, and `site.lastSlice` says why, while the
+  oldest queued scan is older than the queue-stuck limit or deep health reports
+  `db` not ok. Those two are re-read every tick and clear the tick after the
+  signal clears. A third reason is the box's own last measurement: the previous
+  slice's median probe time over 1 s (a timed-out probe counts as its timeout)
+  or at least half of its probes timing out. That measurement does not stick:
+  after it, the next eligible tick runs a **canary** (3 probes, one at a time,
+  inside the same time bound) and the canary's result replaces the stored
+  measurement. Healthy, and the next tick is a full slice; still slow, and the
+  next canary waits 1, 2, 4 and then 6 ticks (about 30 minutes), so a
+  permanently slow box costs at most 3 cheap requests per interval. Skipped
+  ticks make no request. The board text reads
+  `backing off, <reason>; next canary in N ticks`. A back-off records no probes
+  and leaves the stored measurement as it found it.
+- **Console pages.** `/admin/overview` and `/admin/system` expect 404 while
+  `GATETEST_CONSOLE` is not exactly `1` and the gated redirect once it is.
+- **Not requested.** `/fixes` is declared: its render fetches the public host,
+  so a probe would leave the box until the page reads its own API in process.
 
 ## The cases
 

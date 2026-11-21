@@ -15,7 +15,7 @@
  *   - Three states, each with its reason: pass, fail, not_checked.
  *   - No in-memory state between requests: the cursor and the slice claim
  *     are a medic_controls row, compare-and-set.
- *   - The medic never adds load to a struggling box: `backoffReason`.
+ *   - The medic never adds load to a struggling box: `decide` (live signals every tick, the stored measurement expiring through a canary).
  */
 
 const store = require('./store');
@@ -40,6 +40,18 @@ const WRITE_MARGIN_MS = 500;
  * and however many probes hang. tests/medic-site-probes.test.js asserts it.
  * A slice with no time left says so and probes nothing.
  */
+/**
+ * A back-off from the box's OWN last measurement (median or timeout share) must
+ * expire and re-measure, or one stall disables site monitoring until someone
+ * edits the row. After such a back-off the next eligible tick runs a CANARY:
+ * CANARY_PROBES probes, one at a time, from the cursor, inside the same time
+ * bound. Its result REPLACES the stored measurement: healthy, and the next tick
+ * is a full slice; still slow, and the next canary waits CANARY_SPACING_TICKS
+ * [strikes - 1] ticks (1, 2, 4, then 6, about 30 minutes), so a permanently
+ * slow box costs at most CANARY_PROBES cheap requests per interval.
+ */
+const CANARY_PROBES = 3;
+const CANARY_SPACING_TICKS = Object.freeze([1, 2, 4, 6]);
 /** A previous slice where at least this share of probes timed out backs the next one off. */
 const BACKOFF_TIMEOUT_SHARE = 0.5;
 /** A claim not released inside this long is taken as abandoned. */
@@ -154,15 +166,32 @@ function median(nums) {
 }
 
 const numOrNull = (x) => (x === '' || x === undefined || !Number.isFinite(Number(x)) ? null : Number(x));
+const intOr0 = (x) => (Number.isInteger(Number(x)) && Number(x) > 0 ? Number(x) : 0);
 
-/** `cursor:until:medianMs:timeoutShare`; anything unreadable starts the rotation over. */
+/**
+ * `cursor:until:medianMs:timeoutShare:strikes:skip`. A row in the older shape
+ * (fewer fields) reads with strikes 0 and skip 0; anything unreadable starts
+ * the rotation over.
+ */
 function parseCursor(value) {
-  const [c, u, m, t] = String(value || '').split(':');
+  const [c, u, m, t, k, w] = String(value || '').split(':');
   const cursor = Number(c);
-  return { cursor: Number.isInteger(cursor) && cursor >= 0 ? cursor : 0, until: numOrNull(u) || 0, medianMs: numOrNull(m), timeoutShare: numOrNull(t) };
+  return {
+    cursor: Number.isInteger(cursor) && cursor >= 0 ? cursor : 0, until: numOrNull(u) || 0,
+    medianMs: numOrNull(m), timeoutShare: numOrNull(t), strikes: intOr0(k), skip: intOr0(w),
+  };
 }
 
-const cursorValue = (cursor, until, medianMs, share) => `${cursor}:${until}:${medianMs === null ? '' : medianMs}:${share === null ? '' : share}`;
+const orEmpty = (x) => (x === null || x === undefined ? '' : x);
+const cursorValue = (st) => `${st.cursor}:${st.until || 0}:${orEmpty(st.medianMs)}:${orEmpty(st.timeoutShare)}:${st.strikes || 0}:${st.skip || 0}`;
+
+/** The box's own last measurement says it is struggling. */
+const storedBad = (st) => (st.medianMs !== null && st.medianMs > BACKOFF_MEDIAN_MS)
+  || (st.timeoutShare !== null && st.timeoutShare >= BACKOFF_TIMEOUT_SHARE);
+
+const describeStored = (st) => (st.medianMs !== null && st.medianMs > BACKOFF_MEDIAN_MS
+  ? `previous slice median was ${st.medianMs} ms`
+  : `${Math.round(st.timeoutShare * 100)}% of the previous slice timed out`);
 
 /** A probe that timed out or was aborted took at least the timeout: it counts as that, never as nothing. */
 const isTimeout = (v) => v.status === 'not_checked' && /^(no answer within|aborted)/.test(v.reason);
@@ -182,27 +211,20 @@ async function queueBackoff(sql) {
   }
 }
 
-/** Why NOT to probe this tick, or null. ADR section 2.1 "Back-off under load". */
-async function backoffReason(deps, request, previous) {
-  const queue = await queueBackoff(deps.sql);
-  if (queue) return queue;
+/** A live signal read over HTTP every tick, or null. */
+async function deepBackoff(deps, request) {
   const deep = await request('/api/health/deep', { signal: deps.signal });
   if (deep.timedOut || deep.error) return 'deep health did not answer';
   let db = null;
   try { db = JSON.parse(deep.text).checks.db.status; } catch { db = null; }
-  if (db !== 'ok') return `deep health reports db ${db || 'unreadable'}`;
-  if (previous.medianMs !== null && previous.medianMs > BACKOFF_MEDIAN_MS) return `previous slice median was ${previous.medianMs} ms`;
-  if (previous.timeoutShare !== null && previous.timeoutShare >= BACKOFF_TIMEOUT_SHARE) {
-    return `${Math.round(previous.timeoutShare * 100)}% of the previous slice timed out`;
-  }
-  return null;
+  return db === 'ok' ? null : `deep health reports db ${db || 'unreadable'}`;
 }
 
 async function claimSlice(sql, clock) {
   const current = await store.readControl(sql, store.CONTROL_SITE_CURSOR);
   const state = parseCursor(current);
   if (state.until > clock()) return { claimed: false, reason: 'slice held by another run' };
-  const next = cursorValue(state.cursor, clock() + CLAIM_HOLD_MS, state.medianMs, state.timeoutShare);
+  const next = cursorValue({ ...state, until: clock() + CLAIM_HOLD_MS });
   const won = await store.casControl(sql, store.CONTROL_SITE_CURSOR, current, next);
   return won ? { claimed: true, ...state } : { claimed: false, reason: 'slice claimed by another run' };
 }
@@ -238,19 +260,47 @@ function poolDeadline(deps, started, sweepStart) {
   return Math.min(started + (deps.siteBudgetMs || SLICE_BUDGET_MS), byCap);
 }
 
-async function probeSlice(deps, claim, list, request, clock) {
+async function probeSlice(deps, claim, list, request, clock, { size, concurrency }) {
   const started = clock();
   const sweepStart = Number.isFinite(deps.sweepStartedMs) ? deps.sweepStartedMs : started;
   const deadlineMs = poolDeadline(deps, started, sweepStart);
   if (deadlineMs <= started) return null;
-  const size = Math.ceil(list.length / SLICES_PER_CYCLE);
-  const done = await runPool(sliceOf(list, claim.cursor % list.length, size), request, { deadlineMs, signal: deps.signal, clock, env: deps.env });
+  const done = await runPool(sliceOf(list, claim.cursor % list.length, size), request, { concurrency, deadlineMs, signal: deps.signal, clock, env: deps.env });
   await store.recordSiteVerdicts(deps.sql, done.map((d) => ({ caseId: `${inventory.SITE_ROW_PREFIX}${d.entry.id}`, ...d.verdict })), deps.now);
-  const med = median(done.map((d) => probeMs(d.verdict)).filter((x) => Number.isFinite(x)));
-  const share = done.length === 0 ? null : done.filter((d) => isTimeout(d.verdict)).length / done.length;
-  await store.writeControl(deps.sql, store.CONTROL_SITE_CURSOR, cursorValue((claim.cursor + done.length) % list.length, 0, med, share));
+  const timedOut = done.filter((d) => isTimeout(d.verdict)).length;
   const count = (st) => done.filter((d) => d.verdict.status === st).length;
-  return { ran: true, planned: size, probed: done.length, ok: count('pass'), failing: count('fail'), notChecked: count('not_checked'), timedOut: done.filter((d) => isTimeout(d.verdict)).length, ms: clock() - started, medianMs: med };
+  return {
+    probed: done.length, med: median(done.map((d) => probeMs(d.verdict)).filter((x) => Number.isFinite(x))),
+    share: done.length === 0 ? null : timedOut / done.length,
+    summary: { ran: true, planned: size, probed: done.length, ok: count('pass'), failing: count('fail'), notChecked: count('not_checked'), timedOut, ms: clock() - started },
+  };
+}
+
+/**
+ * The next stored state after a slice. A slice that probed nothing keeps the old
+ * measurement; a canary that is still slow schedules the next canary further out.
+ */
+function nextState(claim, r, listLength, canary) {
+  if (r.probed === 0) return { ...claim, until: 0 };
+  const st = { cursor: (claim.cursor + r.probed) % listLength, until: 0, medianMs: r.med, timeoutShare: r.share, strikes: 0, skip: 0 };
+  if (canary && storedBad(st)) {
+    st.strikes = claim.strikes + 1;
+    st.skip = CANARY_SPACING_TICKS[Math.min(st.strikes - 1, CANARY_SPACING_TICKS.length - 1)];
+  }
+  return st;
+}
+
+/** Every stored-signal decision, in one place. Returns { stop: reason } or { canary: boolean }. */
+async function decide(deps, claim, request) {
+  const queue = await queueBackoff(deps.sql);
+  if (queue) return { stop: `backing off, ${queue}` };
+  const bad = storedBad(claim);
+  if (bad && claim.skip > 0) {
+    return { stop: `backing off, ${describeStored(claim)}; next canary in ${claim.skip} tick${claim.skip === 1 ? '' : 's'}`, spend: { skip: claim.skip - 1 } };
+  }
+  const deep = await deepBackoff(deps, request);
+  if (deep) return { stop: `backing off, ${deep}` };
+  return { canary: bad };
 }
 
 /** One slice. Never throws: any failure is a not_checked with its reason. */
@@ -264,17 +314,22 @@ async function runSiteSlice(deps) {
     if (!claim.claimed) return notChecked(claim.reason);
 
     const request = makeRequester({ base: deps.siteBase, guardedFetch: deps.guardedFetch, clock });
-    const backoff = await backoffReason(deps, request, claim);
-    const release = (c, m, t) => store.writeControl(deps.sql, store.CONTROL_SITE_CURSOR, cursorValue(c, 0, m, t));
-    if (backoff) {
-      await release(claim.cursor, claim.medianMs, claim.timeoutShare);
-      return skip(deps, 'not_checked', `backing off, ${backoff}`);
+    const save = (st) => store.writeControl(deps.sql, store.CONTROL_SITE_CURSOR, cursorValue(st));
+    const verdict = await decide(deps, claim, request);
+    // A back-off records no probes, so it leaves the stored measurement exactly as it found it.
+    if (verdict.stop) {
+      await save({ ...claim, until: 0, ...(verdict.spend || {}) });
+      return skip(deps, 'not_checked', verdict.stop);
     }
-    const summary = await probeSlice(deps, claim, list, request, clock);
-    if (!summary) {
-      await release(claim.cursor, claim.medianMs, claim.timeoutShare);
+    const size = verdict.canary ? CANARY_PROBES : Math.ceil(list.length / SLICES_PER_CYCLE);
+    const r = await probeSlice(deps, claim, list, request, clock, { size, concurrency: verdict.canary ? 1 : CONCURRENCY });
+    if (!r) {
+      await save({ ...claim, until: 0 });
       return skip(deps, 'not_checked', 'no tick time left for site probes');
     }
+    const next = nextState(claim, r, list.length, verdict.canary);
+    await save(next);
+    const summary = { ...r.summary, medianMs: r.med, canary: verdict.canary, strikes: next.strikes, nextCanaryInTicks: storedBad(next) ? next.skip : null };
     await store.writeControl(deps.sql, store.CONTROL_SITE_LAST, JSON.stringify({ at: deps.now.toISOString(), ...summary }));
     return summary;
   } catch (err) {
@@ -283,6 +338,6 @@ async function runSiteSlice(deps) {
 }
 
 module.exports = {
-  SLICES_PER_CYCLE, CONCURRENCY, PROBE_TIMEOUT_MS, SLICE_BUDGET_MS, WRITE_MARGIN_MS, CLAIM_HOLD_MS, BACKOFF_MEDIAN_MS, BACKOFF_TIMEOUT_SHARE, HEADERS,
-  isLoopbackBase, makeRequester, probeEntry, runPool, backoffReason, parseCursor, runSiteSlice, judgePage, judgeRead, judgeMount,
+  SLICES_PER_CYCLE, CONCURRENCY, PROBE_TIMEOUT_MS, SLICE_BUDGET_MS, WRITE_MARGIN_MS, CLAIM_HOLD_MS, BACKOFF_MEDIAN_MS, BACKOFF_TIMEOUT_SHARE, CANARY_PROBES, CANARY_SPACING_TICKS, cursorValue, HEADERS,
+  isLoopbackBase, makeRequester, probeEntry, runPool, deepBackoff, parseCursor, runSiteSlice, judgePage, judgeRead, judgeMount,
 };

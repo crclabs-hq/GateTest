@@ -87,6 +87,17 @@ describe('the medic branch guard counts host calls', () => {
   });
 });
 
+describe('the branch generators never emit a trailing dash', () => {
+  const { slugFor } = require('../website/app/lib/medic/surgeon');
+  it('an empty or hostile error type and file still give a non-empty slug the guard accepts', () => {
+    for (const row of [{}, { errorType: '', filePath: '' }, { errorType: '!!!', filePath: '///' }, { errorType: 'é', filePath: 'a/b/' }, { errorType: 'x'.repeat(200), filePath: 'f.js' }]) {
+      const slug = slugFor(row);
+      assert.ok(slug.length > 0 && !slug.endsWith('-') && !slug.startsWith('-'), JSON.stringify(slug));
+      assert.equal(checkMedicBranch(`medic/surgeon/12-${slug}`, 'main').ok, true);
+    }
+  });
+});
+
 describe('only propose.js reaches the host client write surface', () => {
   const DIRS = ['website/app/lib/medic', 'website/app/lib/heal'];
   const files = DIRS.flatMap((d) => fs.readdirSync(path.join(ROOT, d)).filter((f) => f.endsWith('.js')).map((f) => `${d}/${f}`));
