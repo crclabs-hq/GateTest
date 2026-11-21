@@ -63,6 +63,16 @@ describe('arena state: bug PRs and zero fix PRs', () => {
   });
 });
 
+describe('plurals', () => {
+  it('one bug and many bugs read correctly', () => {
+    assert.equal(A.plural(1, 'seeded bug'), '1 seeded bug');
+    assert.equal(A.plural(40, 'seeded bug'), '40 seeded bugs');
+    assert.match(A.fixerIdleNotice(1), /this seeded bug is waiting/);
+    assert.ok(!/these 1 /.test(A.fixerIdleNotice(1)));
+    assert.match(A.fixerIdleNotice(2), /these 2 seeded bugs are waiting/);
+  });
+});
+
 describe('arena state: the genuine states stay designed', () => {
   it('a fix PR that merged -> fixes-attempted, rate measured, fixed counted', () => {
     const prs = [...bugs(4, 2), pr(200, 'fix(ai-ci-fixer): p0', 1, { state: 'closed', merged_at: new Date(T0 + 2 * H).toISOString() })];

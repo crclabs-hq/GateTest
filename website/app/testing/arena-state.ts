@@ -111,9 +111,15 @@ export function classifyArena(prs: PullRequest[]) {
   return { cycles, stats, state, cadenceMs: observedCadenceMs(cycles) };
 }
 
+/** The one plural helper for this page's counted nouns. */
+export function plural(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
+
 /** The one sentence for the idle state: plain, no internal names. */
 export function fixerIdleNotice(total: number): string {
-  return `The automated fixer is not running at the moment; these ${total} seeded bugs are waiting. Not checked: fix rate.`;
+  const subject = total === 1 ? "this seeded bug is" : `these ${total} seeded bugs are`;
+  return `The automated fixer is not running at the moment; ${subject} waiting. Not checked: fix rate.`;
 }
 
 /** Known cause for zero merged fixes when fix PRs exist; null when the data does not say. */

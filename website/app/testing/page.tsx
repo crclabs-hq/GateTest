@@ -201,14 +201,14 @@ function StatTile({
           ? "text-danger"
           : "text-foreground";
   return (
-    <div className="card p-5 text-center">
+    <div className="card p-4 sm:p-5 text-center min-w-0">
       <div className="text-xs uppercase tracking-wider text-muted font-semibold">
         {label}
       </div>
-      <div className={`font-display text-3xl font-bold mt-2 tabular-nums ${valueColor}`}>
+      <div className={`font-display ${value.length > 6 ? "text-lg min-[400px]:text-xl sm:text-2xl" : "text-2xl sm:text-3xl"} font-bold mt-2 tabular-nums break-words ${valueColor}`}>
         {value}
       </div>
-      <div className="text-xs text-muted mt-1">{sub}</div>
+      <div className="text-xs text-muted mt-1 break-words">{sub}</div>
     </div>
   );
 }
