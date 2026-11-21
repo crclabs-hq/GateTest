@@ -6,11 +6,13 @@
 // browser.
 
 import Link from "next/link";
-import { ACTION_USES, distribution } from "@/app/lib/distribution";
+import { ACTION_USES, CLI_QUICK_COMMAND, distribution } from "@/app/lib/distribution";
 // Version + module count come from the generated stats, never typed here.
 // This demo line read "v1.59.0 — N modules" while the CLI printed v1.61.0.
 import siteStats from "../data/site-stats.json";
 import { REPO_SCAN_TIER_COUNT, SUBSCRIPTION_TIER_COUNT } from "@/app/lib/public-facts";
+import { proof, SCAN_SECONDS, MEASURED_ON, TARGET_SHORT } from "../components/home/home-data";
+import { CLI_QUICK_SUITE_MODULES } from "@/app/lib/public-facts";
 import { defaultStats } from "../components/site/StatTiles";
 import { Hero, Section, Card, Terminal } from "../components/v2";
 import CopyButton from "../components/CopyButton";
@@ -69,23 +71,22 @@ const CATCHES = [
   { title: "Cron expression bugs", desc: "Invalid field ranges, impossible dates (Feb 30), typo aliases (@weely). The silent-failure class nobody checks.", tag: "cronExpression" },
 ];
 
-const TERMINAL_LINES = [
-  { t: "cmd",  text: "$ gatetest scan --suite quick --diff" },
-  { t: "info", text: `  GateTest v${siteStats.version} — ${siteStats.modules.total} modules loaded` },
-  { t: "info", text: "  Scanning 14 changed files vs main..." },
-  { t: "pass", text: "  [PASS] syntax" },
-  { t: "pass", text: "  [PASS] lint" },
-  { t: "fail", text: "  [FAIL] secrets        — 2 issues" },
-  { t: "fail", text: "  [FAIL] asyncIteration — 1 issue" },
+// The hero terminal is a RECORDED run, not an illustration: the quick suite on
+// OWASP NodeGoat at a pinned commit, written by scripts/generate-home-proof.js
+// into data/home-proof.json with its engine version and date. Anyone can repeat
+// it (REPRODUCE_LINES on the home page). It was invented output stamped with an
+// unreleased version until 2026-11-21.
+const SHOWN = proof.findings;
+const TERMINAL_LINES: { t: string; text: string }[] = [
+  { t: "cmd",  text: `$ ${CLI_QUICK_COMMAND} --offline` },
+  { t: "info", text: `  GateTest v${proof.engineVersion} — ${proof.scan.checks} checks, ${proof.scan.files} files (${TARGET_SHORT} @ ${proof.target.commit})` },
   { t: "sep",  text: "" },
-  { t: "err",  text: "  ERR  secrets › src/billing/stripe.ts:47" },
-  { t: "dim",  text: "       STRIPE_SECRET_KEY older than 90 days — rotate now" },
-  { t: "err",  text: "  ERR  secrets › .github/workflows/deploy.yml:12" },
-  { t: "dim",  text: "       Unpinned action + write GITHUB_TOKEN + shell injection" },
-  { t: "warn", text: "  WARN asyncIteration › src/jobs/process.ts:83" },
-  { t: "dim",  text: "       forEach(async ...) — errors swallowed, events out of order" },
+  ...SHOWN.flatMap((f) => [
+    { t: "err", text: `  ERR  ${f.module} › ${f.file}:${f.line}` },
+    { t: "dim", text: `       ${f.title.replace(/`/g, "")}` },
+  ]),
   { t: "sep",  text: "" },
-  { t: "sum",  text: "  3 issues · 2 errors · 1 warning · 8.3s" },
+  { t: "sum",  text: `  ${proof.scan.passed} passed · ${proof.scan.found} with findings · ${proof.scan.notChecked} not checked · ${proof.scan.blockingLine} · ${SCAN_SECONDS} s` },
 ];
 
 // Severity is carried by the word ([PASS], [FAIL], ERR, WARN) and by weight,
@@ -105,7 +106,13 @@ const CMD_ROW = "rounded-[var(--v2-radius-sm)] bg-[var(--v2-bg-alt)] text-[var(-
 
 export default function DevelopersPage() {
   const modules = siteStats.modules.total;
-  const stats = defaultStats();
+  // The default tiles carry a green-module count last measured long ago and a
+  // typed speed. This page shows the recorded run's own figures instead.
+  const stats = [
+    ...defaultStats().slice(0, 2),
+    { value: String(CLI_QUICK_SUITE_MODULES), label: "modules in the CLI quick suite" },
+    { value: `${SCAN_SECONDS} s`, label: `quick suite on ${proof.scan.files} files`, note: `median of ${proof.scan.durationRuns} runs · recorded ${MEASURED_ON}` },
+  ];
   return (
     <main>
       <Section wrap={false}>
@@ -113,7 +120,7 @@ export default function DevelopersPage() {
           <Hero
             kicker={`${modules} modules · ${REPO_SCAN_TIER_COUNT} scan tiers · ${SUBSCRIPTION_TIER_COUNT} subscriptions`}
             title={<>The QA gate your CI is missing.</>}
-            lede="GateTest catches the bug patterns that slip through code review — race conditions, money stored in floats, secrets past rotation, async-iteration footguns, CI supply-chain vectors. One gate. Real findings. Auto-fix PR on every failure."
+            lede="GateTest catches the bug patterns that slip through code review — race conditions, money stored in floats, secrets past rotation, async-iteration footguns, CI supply-chain vectors. One gate. Real findings. Auto-fix PRs on the fix tiers."
             actions={
               <>
                 <Link href="/scan/preview" className="v2-btn v2-btn-primary">Free preview scan</Link>
@@ -122,13 +129,17 @@ export default function DevelopersPage() {
             }
           >
             <div className="mt-10 max-w-2xl">
-              <Terminal label="gatetest scan --suite quick --diff" status={<span style={{ color: "var(--v2-fg)", fontWeight: 600 }}>2 issues</span>}>
+              <Terminal label="recorded run" status={<span style={{ color: "var(--v2-fg)", fontWeight: 600 }}>{proof.scan.blocking} blocking</span>}>
                 {TERMINAL_LINES.map((l, i) =>
                   l.t === "sep" ? <div key={i} className="h-2" /> : (
-                    <div key={i} style={T_STYLE[l.t]}>{l.text}</div>
+                    <div key={i} style={{ ...T_STYLE[l.t], whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{l.text}</div>
                   )
                 )}
               </Terminal>
+              <p className="mt-3 v2-kicker">
+                A recorded run, not a mock-up: the quick suite on {TARGET_SHORT} at {proof.target.commit}, GateTest v{proof.engineVersion},
+                recorded {MEASURED_ON}; {SHOWN.length} of its findings shown. Repeat it with the commands on the home page.
+              </p>
             </div>
           </Hero>
         </div>

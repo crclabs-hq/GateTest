@@ -6,6 +6,7 @@
 
 import Link from "next/link";
 import { UrlScanFlow } from "@/app/components/UrlScanFlow";
+import FocusScanButton from "@/app/components/FocusScanButton";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
@@ -141,16 +142,15 @@ export default function WordPressLanding() {
       <Section alt narrow>
         <div className="text-center">
           <h2 className="font-display text-3xl font-bold text-foreground mb-6">Ready when you are.</h2>
-          <Link href="#top" className="btn-cta inline-block px-8 py-4 text-lg font-semibold rounded-xl">
+          <FocusScanButton className="btn-cta inline-block px-8 py-4 text-lg font-semibold rounded-xl">
             Scan my WordPress site
-          </Link>
+          </FocusScanButton>
           <p className="text-xs text-muted mt-6">
             Built on the <Link href="/" className="text-accent hover:underline">GateTest</Link> engine
             — the same {TOTAL_MODULES}-module QA gate developers use on their codebases.
           </p>
           <p className="text-sm text-muted mt-4">
-            Prefer to run it from wp-admin? A free plugin is in the works — it is not downloadable yet.
-            Until it ships, this page runs the same scan against your public URL: no account, nothing to install.
+            This page scans your public URL: no account, nothing to install or download.
           </p>
         </div>
       </Section>
@@ -166,12 +166,12 @@ const PAINKILLERS = [
   },
   {
     title: "WordPress version exposure",
-    pain: "Attackers match your WordPress version against known CVEs. Hiding the version cuts targeted attacks dramatically.",
+    pain: "Attackers match your WordPress version against known CVEs. An exposed version tells them which ones to try.",
     what: "readme.html, meta generator tag, RSS feed <generator>, license.txt, CSS/JS ver= query strings.",
   },
   {
     title: "XML-RPC weapon turret",
-    pain: "99% of sites don't use xmlrpc.php — but if it's enabled, attackers use it as a DDoS reflector against other sites, or to brute-force your password 1000x faster.",
+    pain: "If your site doesn't need xmlrpc.php and it is enabled, attackers can use it as a DDoS reflector against other sites, or to try many passwords in a single request.",
     what: "Whether /xmlrpc.php is reachable, whether pingback.ping is enabled (the DDoS hook).",
   },
   {
@@ -186,12 +186,12 @@ const PAINKILLERS = [
   },
   {
     title: "Accessibility / ADA compliance",
-    pain: "WCAG complaints can become $5K-$100K legal exposure. Every month brings new ADA-compliance lawsuits against e-commerce sites.",
+    pain: "Accessibility failures can lead to complaints and legal claims against site owners.",
     what: "Missing alt text, contrast ratios, keyboard navigability, heading hierarchy, ARIA landmarks.",
   },
   {
     title: "Performance / page weight",
-    pain: "Google ranks slow sites lower. A page that loads in 5 seconds instead of 2 measurably loses traffic and ad revenue.",
+    pain: "Google ranks slow sites lower. Slow pages frustrate visitors, and page speed is one of the signals search engines use.",
     what: "Render-blocking scripts in <head>, oversized and non-lazy images, legacy image formats, and heavy script/CSS bundles — read from your live HTML.",
   },
   {

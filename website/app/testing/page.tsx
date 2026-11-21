@@ -154,9 +154,9 @@ export const metadata = {
   // Not a working feature yet: reachable, not indexed (reversible).
   robots: { index: false, follow: true },
   alternates: { canonical: siteUrl("/testing") },
-  title: "Testing — live arena | GateTest",
+  title: "Testing — arena record | GateTest",
   description:
-    "Every 2 hours, GateTest's arena repo gets a bug injected. The ai-ci-fixer opens the PR with the fix. Every cycle is public. This page is the receipts.",
+    "GateTest injects known bugs into a public arena repository and records whether the fixer opened a fix PR. This page reads that repository's pull requests as they stand, with the date of the latest cycle.",
 };
 
 export default async function TestingPage() {
@@ -210,12 +210,12 @@ function renderArena(prs: PullRequest[], staleNotice: string | null) {
   return (
     <main>
       <PageHero
-        eyebrow="Live arena"
+        eyebrow="Arena record"
         align="center"
-        title="Watch the auto-fix loop, live."
+        title="The auto-fix arena record."
         lede={
           <>
-            Every 2 hours, a bug is injected into{" "}
+            GateTest injects a known bug into{" "}
             <a
               href={`https://github.com/${ARENA_REPO}`}
               className="text-accent hover:underline font-mono"
@@ -224,8 +224,9 @@ function renderArena(prs: PullRequest[], staleNotice: string | null) {
             >
               {ARENA_REPO}
             </a>
-            . The ai-ci-fixer opens the PR with the fix. Nothing here is
-            curated — this is the live data feed.
+            , a public repository on GitHub, and records whether the fixer opened a fix PR.
+            This page reads that repository&apos;s pull requests as they stand; nothing is curated.
+            Latest injected bug on record: {formatRelative(cycles[0].injectedAt)}.
           </>
         }
       />

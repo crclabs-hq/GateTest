@@ -36,6 +36,14 @@ export interface CweEntry {
   rank: number;
 }
 
+/**
+ * The edition of MITRE's list this catalogue is. Every page that shows a rank
+ * says this edition, because a rank only means something inside one list. A
+ * newer edition needs sourcing from MITRE (https://cwe.mitre.org/top25/), not
+ * recalling from memory: the ranks and ids below stay the 2023 list.
+ */
+export const CWE_EDITION = "2023";
+
 export const CWE_TOP_25: CweEntry[] = [
   {
     rank: 1, id: 787, name: "Out-of-bounds Write",
