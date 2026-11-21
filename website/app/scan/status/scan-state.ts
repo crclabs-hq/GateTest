@@ -309,3 +309,8 @@ export function repoSlugOf(repoUrl: string): string {
 export function ranCount(modules: ReadonlyArray<{ name: string }>, notRun: ReadonlyArray<string>): number {
   return modules.filter((m) => !notRun.includes(m.name)).length;
 }
+
+/** A crashed module's message says why it did not run; it is not a finding, so it leaves the finding lists. */
+export function withoutCrashDetails<M extends { details?: string[] }>(modules: ReadonlyArray<M>): M[] {
+  return modules.map((m) => ((m as { crashed?: unknown }).crashed ? { ...m, details: [] } : m));
+}

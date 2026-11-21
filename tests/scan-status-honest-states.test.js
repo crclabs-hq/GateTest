@@ -655,3 +655,18 @@ describe('clean is positive: the lines for each not-a-pass shape, and the crashe
     assert.match(rowText(MOD('security', 'failed', { issues: 3, details: ['a.js:1 x'] })), /3 issues/);
   });
 });
+
+describe('a crashed module\'s message is not a finding', () => {
+  it('withoutCrashDetails drops the details of a crashed row only', () => {
+    const rows = [{ name: 'a', status: 'failed', crashed: true, details: ['a crashed: out of memory'] }, { name: 'b', status: 'failed', details: ['src/x.js:1 real finding'] }];
+    const out = state.withoutCrashDetails(rows);
+    assert.deepEqual(out[0].details, []);
+    assert.deepEqual(out[1].details, ['src/x.js:1 real finding']);
+    assert.equal(out[0].crashed, true, 'the stamp stays: the row is still not run');
+  });
+  it('the page feeds the finding lists through it, and the fix run too', () => {
+    const page = read('website/app/scan/status/page.tsx');
+    assert.equal((page.match(/withoutCrashDetails\(/g) || []).length >= 3, true);
+    assert.doesNotMatch(page, /extractIssuesFromModules\(scanResult\.modules\)/);
+  });
+});
