@@ -652,6 +652,12 @@ describe('BundleSize', () => {
     const result = makeResult('bundleSize');
     await m.run(result, { projectRoot: tmp });
     assert.strictEqual(result.errorChecks.length, 0);
+    // No build output is "not applicable" (nothing of this kind here), never "not checked": the hosted
+    // verdict names not-checked modules, and nearly every hosted repo has no build output.
+    const c = result.checks.find((k) => k.name === 'bundle-size:no-build-output');
+    assert.ok(c, 'positive control: the no-build-output branch ran');
+    assert.strictEqual(c.notApplicable, true);
+    assert.notStrictEqual(c.notChecked, true);
   });
 
   it('flags oversized chunk', async () => {

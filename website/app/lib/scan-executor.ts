@@ -77,6 +77,30 @@ const WIDE_MAX_FILES = ENGINE_MAX_FILES + 2000;
  * loaded order), and keep the first `cap`. `changedBeyondCap` counts changed paths that did not fit.
  * One definition of the capped-read priority; with no changed set the order is the loader's own.
  */
+/**
+ * Changed paths (digest differs, or new) whose text a read did not keep, per side: the head text of a changed
+ * path, and the base text of a changed path that existed before. `limit` bounds the head set (the scan cannot
+ * read more than its cap anyway); the base set follows the head set. Deterministic: the head digest map's order.
+ */
+export function missingChangedText(
+  headD: ReadonlyMap<string, string>,
+  baseD: ReadonlyMap<string, string>,
+  headContentOf: (p: string) => string | undefined,
+  baseContentOf: (p: string) => string | undefined,
+  loadedHead: ReadonlyArray<{ path: string }>,
+  limit: number,
+): { head: Set<string>; base: Set<string> } {
+  const have = new Set(loadedHead.map((f) => f.path));
+  const head = new Set<string>();
+  const base = new Set<string>();
+  for (const [p, d] of headD) {
+    if (baseD.get(p) === d || head.size >= limit) continue;
+    if (!have.has(p) && headContentOf(p) === undefined) head.add(p);
+    if (baseD.has(p) && baseContentOf(p) === undefined) base.add(p);
+  }
+  return { head, base };
+}
+
 export function capChangedFirst(
   contents: Array<{ path: string; content: string }>,
   changed: ReadonlySet<string> | null,
@@ -526,7 +550,29 @@ export async function runScan(
       // fallback) the sets can only be compared where both sides were read, and the answer is partial.
       const headD = loaded.digests, baseD = baseLoaded.digests;
       const byDigest = !!(headD && baseD && loaded.digestsComplete && baseLoaded.digestsComplete && loaded.contentOf && baseLoaded.contentOf);
-      const headContentOf = loaded.contentOf, baseContentOf = baseLoaded.contentOf;
+      let headContentOf = loaded.contentOf, baseContentOf = baseLoaded.contentOf;
+      // The archive reader's retention budget (file count, retained bytes) can drop the text of a file whose
+      // digest it still holds. A changed path with no text on a side is fetched by a targeted re-read of
+      // just those paths, so a large repository's late-sorting changed file is read, not "not read".
+      if (byDigest && headD && baseD && headContentOf && baseContentOf && Date.now() < deadlineMs) {
+        const want = missingChangedText(headD, baseD, headContentOf, baseContentOf, fileContents, ENGINE_MAX_FILES);
+        if (want.head.size > 0 || want.base.size > 0) {
+          const reread = async (r: string, paths: ReadonlySet<string>) => {
+            if (paths.size === 0) return new Map<string, string>();
+            const run = () => loadRepoFiles(owner, repo, r, token, { maxFiles: paths.size, deadlineMs, host, branchRef: opts.branchRef, onlyPaths: paths, withDigests: true });
+            const got = await (opts.credential ? withoutServerCredential(host, token, run) : run());
+            return new Map(got.fileContents.map((f) => [f.path, f.content] as [string, string]));
+          };
+          try {
+            const [h, b] = await Promise.all([reread(ref, want.head), reread(baseRef, want.base)]);
+            const hc = headContentOf, bc = baseContentOf;
+            headContentOf = (p: string) => hc(p) ?? h.get(p);
+            baseContentOf = (p: string) => bc(p) ?? b.get(p);
+          } catch (err) { // error-ok — a failed re-read leaves those paths unread, which is reported, never a pass
+            console.warn(`[scan-executor] ${owner}/${repo}: changed-file re-read failed:`, err instanceof Error ? err.message : String(err));
+          }
+        }
+      }
       const baseByPath = new Map<string, string>();
       const sameAsHead = new Set<string>();
       let readable = fileContents;

@@ -6,7 +6,7 @@
   z-index: 60;
   display: grid;
   grid-template-columns: var(--mc-nav-w) minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr) var(--mc-bar-h);
+  grid-template-rows: minmax(0, 1fr) auto;
   background: var(--mc-bg);
   color: var(--mc-ink-1);
   color-scheme: var(--mc-color-scheme);
@@ -30,6 +30,8 @@
 .mc-main { grid-row: 1; grid-column: 2; overflow: auto; padding: var(--mc-s-5); min-width: 0; }
 .mc-topbar { display: flex; align-items: center; justify-content: space-between; gap: var(--mc-s-3); flex-wrap: wrap; margin-bottom: var(--mc-s-4); min-height: 36px; }
 .mc-h1 { margin: 0 0 var(--mc-s-1); font-size: var(--mc-fs-xl); font-weight: 600; }
+/* The legacy admin's gradient-fill h1 rule reaches this subtree; without this reset the title is near-invisible on the light theme. */
+.mc-root .mc-h1.mc-h1 { font-size: var(--mc-fs-xl); line-height: 1.2; letter-spacing: normal; color: var(--mc-ink-1); background: none; -webkit-text-fill-color: currentColor; }
 .mc-sub { margin: 0 0 var(--mc-s-5); color: var(--mc-ink-2); font-size: var(--mc-fs-sm); max-width: 70ch; }
 .mc-link-btn { background: none; border: 1px solid var(--mc-line-strong); color: var(--mc-ink-1); border-radius: var(--mc-r-1); min-height: 32px; padding: 0 var(--mc-s-3); cursor: pointer; font: inherit; font-size: var(--mc-fs-sm); }
 .mc-link-btn:hover { background: var(--mc-surface-2); }
@@ -95,13 +97,13 @@
 .mc-help { display: grid; grid-template-columns: auto 1fr; gap: var(--mc-s-2) var(--mc-s-4); align-items: center; margin: var(--mc-s-3) 0 0; }
 
 /* Status bar: fixed, same height always. */
-.mc-status { grid-row: 2; grid-column: 1 / -1; display: flex; align-items: center; gap: var(--mc-s-5); padding: 0 var(--mc-s-4); border-top: 1px solid var(--mc-line); background: var(--mc-surface); font-size: var(--mc-fs-xs); color: var(--mc-ink-2); overflow-x: auto; white-space: nowrap; }
+.mc-status { grid-row: 2; grid-column: 1 / -1; display: flex; align-items: center; gap: var(--mc-s-5); padding: 0 var(--mc-s-4); border-top: 1px solid var(--mc-line); background: var(--mc-surface); font-size: var(--mc-fs-xs); color: var(--mc-ink-2); flex-wrap: wrap; gap: var(--mc-s-1) var(--mc-s-5); min-height: var(--mc-bar-h); padding-block: var(--mc-s-1); max-height: 30vh; overflow-y: auto; }
 .mc-status b { color: var(--mc-ink-1); font-weight: 600; }
 
 .mc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 @media (max-width: 760px) {
-  .mc-root { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) var(--mc-bar-h); }
+  .mc-root { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
   .mc-nav { grid-row: 1; flex-direction: row; flex-wrap: wrap; align-items: center; border-right: 0; border-bottom: 1px solid var(--mc-line); padding: var(--mc-s-2); }
   .mc-brand, .mc-nav-foot { display: none; }
   .mc-nav a { min-height: 44px; border-left: 0; border-bottom: 2px solid transparent; }

@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useEffect, useCallback, type ReactNode } from "react";
+import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import FindingsPanel from "@/app/components/FindingsPanel";
 import SiblingProducts from "@/app/components/SiblingProducts";
-import { useSalesGate } from "@/app/components/useSalesStatus";
+import NewScanLink from "@/app/components/NewScanLink";
+import { TIERS } from "@/app/lib/checkout-tiers";
 import { SupportConversation } from "@/app/components/support/SupportConversation";
 import { useSupportMode } from "@/app/components/support/useSupportChat";
 
@@ -56,38 +57,48 @@ interface DashboardData {
   note?: string;
 }
 
-/**
- * The dashboard's "new scan" call to action. While sales are open it goes to
- * the price table, as before; paused, loading or unreadable, it goes to the
- * free scan instead, so the dashboard never points a customer at a plan that
- * is not on sale (docs/onboarding-audit/05-synthesis.md, PR 5).
- */
-function NewScanLink({ className, children }: { className: string; children: ReactNode }) {
-  const gate = useSalesGate();
-  const href = gate.state === "open" ? "/#pricing" : "/playground";
-  return <Link href={href} className={className}>{children}</Link>;
+/** The customer-facing name of a stored tier ("nuclear" is shown as Forensic). */
+function tierLabel(tier: string): string {
+  return TIERS[tier]?.name ?? (tier ? tier.charAt(0).toUpperCase() + tier.slice(1) : "Scan");
 }
+
+/** owner/repo for display, whichever git host the URL names. */
+function repoLabel(url: string): string {
+  return url.replace(/^https?:\/\/(www\.)?(github|merjax|gluecron)\.com\//i, "");
+}
+
+const STATUS_LABEL: Record<string, string> = { completed: "Completed", failed: "Failed", pending: "Pending", running: "Running", queued: "Queued" };
+const statusLabel = (status: string): string => STATUS_LABEL[status] ?? (status ? status.charAt(0).toUpperCase() + status.slice(1) : "Unknown");
+
+const ME_TIMEOUT_MS = 10_000;
+
+type AuthState = "loading" | "signed_in" | "signed_out" | "unreachable";
+type ScansState = "loading" | "ready" | "error" | "unverified";
 
 export default function Dashboard() {
   const [customer, setCustomer] = useState<CustomerInfo | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [auth, setAuth] = useState<AuthState>("loading");
+  const [scansState, setScansState] = useState<ScansState>("loading");
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [data, setData] = useState<DashboardData | null>(null);
   const [expandedScan, setExpandedScan] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const supportMode = useSupportMode();
 
-  // Check auth status on mount
+  // Check auth status on mount (and on retry). A hung request is aborted and
+  // says so, with a retry, instead of an endless spinner.
   useEffect(() => {
-    fetch("/api/auth/me")
-      .then((r) => (r.ok ? r.json() : null))
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), ME_TIMEOUT_MS);
+    fetch("/api/auth/me", { signal: ctl.signal })
+      .then((r) => (r.ok ? r.json() : r.status === 401 ? null : Promise.reject(new Error(String(r.status)))))
       .then((d) => {
-        if (d?.login) {
-          setCustomer(d);
-        }
-        setLoading(false);
+        if (d?.login) { setCustomer(d); setAuth("signed_in"); } else setAuth("signed_out");
       })
-      .catch(() => setLoading(false));
-  }, []);
+      .catch(() => setAuth("unreachable"))
+      .finally(() => clearTimeout(timer));
+    return () => { clearTimeout(timer); ctl.abort(); };
+  }, [attempt]);
 
   const loadScans = useCallback(async () => {
     if (!customer) return;
@@ -98,17 +109,23 @@ export default function Dashboard() {
         body: JSON.stringify({ email: customer.email }),
       });
       if (res.ok) {
-        const json = await res.json();
-        setData(json);
-      } else if (res.status === 403) {
-        // email_not_verified: this session's address is not verified, so it is not
-        // an account with scans. Show the sign-in card (existing copy), never an
-        // empty "No scans yet".
+        setData(await res.json());
+        setScansState("ready");
+      } else if (res.status === 401) {
         setCustomer(null);
         setData(null);
+        setAuth("signed_out");
+      } else if (res.status === 403) {
+        // email_not_verified: the address is not verified, so it is not an
+        // account with scans. Say that; never an empty "No scans yet".
+        setData(null);
+        setScansState("unverified");
+      } else {
+        setScansState("error");
       }
     } catch {
-      // error-ok — a failed refresh keeps the previous data on screen; this page has no error surface
+      // A failed read is an error with a retry, never "No scans yet".
+      setScansState("error");
     }
   }, [customer]);
 
@@ -131,9 +148,10 @@ export default function Dashboard() {
     }
     setCustomer(null);
     setData(null);
+    setAuth("signed_out");
   }
 
-  if (loading) {
+  if (auth === "loading") {
     return (
       <div className="flex-1 flex items-center justify-center bg-background py-24">
         <div className="w-8 h-8 border-2 border-accent border-t-transparent rounded-full animate-spin" />
@@ -141,22 +159,30 @@ export default function Dashboard() {
     );
   }
 
-  // Not logged in — show sign-in
+  if (auth === "unreachable") {
+    return (
+      <div className="flex-1 flex items-center justify-center bg-background px-6 py-16 sm:py-24">
+        <div className="max-w-sm w-full text-center" role="alert">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-foreground mb-2">Could not check your sign-in</h1>
+          <p className="text-muted text-sm mb-6">GateTest did not answer in time. Your scans are safe; try again.</p>
+          <button type="button" onClick={() => { setAuth("loading"); setAttempt((n) => n + 1); }} className="btn-primary px-6 py-3 text-sm">Try again</button>
+        </div>
+      </div>
+    );
+  }
+
+  // Not logged in — the one sign-in page offers every provider
   if (!customer) {
     return (
       <div className="flex-1 flex items-center justify-center bg-background px-6 py-16 sm:py-24">
         <div className="max-w-sm w-full text-center">
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground mb-2">Sign in to GateTest</h1>
           <p className="text-muted text-sm mb-8">
-            View your scan history, detailed results, and manage your repos.
+            View your scan history and detailed results.
           </p>
-          {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- an API route that redirects to GitHub: a full navigation, never a client-side page change */}
-          <a
-            href="/api/auth/github"
-            className="btn-cta w-full py-3.5 text-sm block text-center rounded-xl font-semibold"
-          >
-            Sign in with GitHub
-          </a>
+          <Link href="/login?next=%2Fdashboard" className="btn-cta w-full py-3.5 text-sm block text-center rounded-xl font-semibold">
+            Sign in
+          </Link>
           <div className="mt-6">
             <Link href="/" className="text-sm text-muted hover:text-foreground">
               &larr; Back to GateTest
@@ -188,9 +214,6 @@ export default function Dashboard() {
                 Admin
               </Link>
             )}
-            <Link href="/dashboard/usage" className="text-sm text-muted hover:text-foreground">
-              Usage
-            </Link>
             <NewScanLink className="btn-primary px-5 py-2.5 text-sm">New Scan</NewScanLink>
             <button
               onClick={logout}
@@ -208,7 +231,7 @@ export default function Dashboard() {
 
         {/* Stats. "Total Spent" is a receipt, shown only when something was
             spent: a "$0" tile on a free account reads as a price tag. */}
-        {scans.length > 0 && (
+        {scansState === "ready" && scans.length > 0 && (
           <div className={`grid grid-cols-2 ${totalSpent > 0 ? "sm:grid-cols-4" : "sm:grid-cols-3"} gap-4 mb-8`}>
             <div className="card p-4 text-center">
               <p className="text-2xl font-bold">{scans.length}</p>
@@ -235,13 +258,37 @@ export default function Dashboard() {
           </div>
         )}
 
-        {/* Empty state */}
-        {scans.length === 0 && (
+        {scansState === "loading" && (
+          <div role="status" className="card p-12 text-center text-sm text-muted">Loading your scans&hellip;</div>
+        )}
+
+        {scansState === "error" && (
+          <div role="alert" className="card p-8 text-center">
+            <p className="text-lg font-bold mb-2">Could not load your scans</p>
+            <p className="text-muted text-sm mb-6">Your scans are not lost; the list did not load. Try again.</p>
+            <button type="button" onClick={() => { setScansState("loading"); void loadScans(); }} className="btn-primary px-6 py-3 text-sm">Try again</button>
+          </div>
+        )}
+
+        {scansState === "unverified" && (
+          <div role="status" className="card p-8 text-center">
+            <p className="text-lg font-bold mb-2">Verify your e-mail to see your scans</p>
+            <p className="text-muted text-sm">
+              The address on this sign-in has not been verified by the provider, so GateTest does not match it to any scan history. Sign in with a provider that verifies your e-mail.
+            </p>
+          </div>
+        )}
+
+        {/* Empty state: only once the list has really loaded */}
+        {scansState === "ready" && scans.length === 0 && (
           <div className="space-y-6">
             <div className="card p-12 text-center">
               <p className="text-lg font-bold mb-2">No scans yet</p>
-              <p className="text-muted text-sm mb-6">
-                Run your first scan to see results here.
+              <p className="text-muted text-sm mb-2">
+                Scans you start from this site appear here.
+              </p>
+              <p className="text-muted text-xs mb-6">
+                Scans the GitHub or Merjax integration runs on your pushes and pull requests are reported on the commit and the pull request themselves, not in this list.
               </p>
               <NewScanLink className="btn-primary px-6 py-3 text-sm inline-block">
                 Scan Your First Repo
@@ -252,7 +299,7 @@ export default function Dashboard() {
         )}
 
         {/* Scan list */}
-        {scans.length > 0 && (
+        {scansState === "ready" && scans.length > 0 && (
           <div className="space-y-3">
             <h2 className="text-lg font-bold">Your Scans</h2>
             {scans.map((scan) => {
@@ -274,22 +321,22 @@ export default function Dashboard() {
                   >
                     <div className="flex items-center justify-between mb-2">
                       <span className="font-mono text-sm font-medium truncate max-w-3/5">
-                        {scan.repo_url.replace("https://github.com/", "")}
+                        {repoLabel(scan.repo_url)}
                       </span>
                       <span
                         className={`text-xs font-bold px-2.5 py-1 rounded-full ${
                           scan.status === "completed"
-                            ? "bg-green-50 text-success"
+                            ? "bg-success/15 text-success"
                             : scan.status === "failed"
-                              ? "bg-red-50 text-danger"
-                              : "bg-yellow-50 text-warning"
+                              ? "bg-danger/15 text-danger"
+                              : "bg-warning/15 text-warning"
                         }`}
                       >
-                        {scan.status}
+                        {statusLabel(scan.status)}
                       </span>
                     </div>
                     <div className="flex items-center gap-4 text-xs text-muted">
-                      <span>{scan.tier} scan</span>
+                      <span>{tierLabel(scan.tier)}</span>
                       {scan.score != null && <span>Score: {scan.score}</span>}
                       {scan.grade_withheld && <span>Not graded: {scan.grade_withheld_text}</span>}
                       {scan.duration_ms && (
@@ -331,19 +378,19 @@ export default function Dashboard() {
                                   key={name}
                                   className={`flex items-center gap-2 p-2.5 rounded-lg border text-xs ${
                                     status === "passed"
-                                      ? "border-green-100 bg-[var(--surface-solid)]"
+                                      ? "border-border bg-[var(--surface-solid)]"
                                       : status === "failed"
-                                        ? "border-red-200 bg-red-50/40"
+                                        ? "border-danger/40 bg-danger/10"
                                         : "border-border bg-[var(--surface-solid)]"
                                   }`}
                                 >
                                   <span
                                     className={`w-5 h-5 rounded-md flex items-center justify-center font-bold text-2xs ${
                                       status === "passed"
-                                        ? "bg-green-100 text-green-700"
+                                        ? "bg-success/15 text-success"
                                         : status === "failed"
-                                          ? "bg-red-100 text-red-700"
-                                          : "bg-slate-100 text-slate-500"
+                                          ? "bg-danger/15 text-danger"
+                                          : "bg-[var(--surface)] text-muted"
                                     }`}
                                   >
                                     {status === "passed"
@@ -356,7 +403,7 @@ export default function Dashboard() {
                                     {name}
                                   </span>
                                   {issues > 0 && (
-                                    <span className="text-red-600 font-semibold">
+                                    <span className="text-danger font-semibold">
                                       {issues}
                                     </span>
                                   )}

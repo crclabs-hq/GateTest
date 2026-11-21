@@ -2,6 +2,7 @@
 import { SITE_URL, siteUrl } from "@/app/lib/site-url";
 import { appInstallUrl } from "@/app/lib/github-app-permissions";
 import { FULL_SUITE_MODULES } from "@/app/mcp/tools-data";
+import { FREE_SCAN_MODULES } from "@/app/lib/public-facts";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 
@@ -29,7 +30,7 @@ const curlDirect = `curl -X POST ${SITE_URL}/api/v1/scan \\
       { "path": "src/auth.ts", "content": "const secret = ..." }
     ],
     "tier": "full",
-    "project": "zoobicon"
+    "project": "owner/repo"
   }'`;
 
 const curlFullIdem = `curl -X POST ${SITE_URL}/api/v1/scan \\
@@ -188,15 +189,15 @@ export default function ApiDocs() {
                   <td className="v2-mono text-xs">project</td>
                   <td className="text-xs">string</td>
                   <td className="text-xs">no</td>
-                  <td className="text-xs text-[var(--v2-muted)]">Label for direct uploads (e.g. &quot;zoobicon&quot;)</td>
+                  <td className="text-xs text-[var(--v2-muted)]">Label for direct uploads (e.g. &quot;owner/repo&quot;)</td>
                 </tr>
                 <tr>
                   <td className="v2-mono text-xs">tier</td>
                   <td className="text-xs">string</td>
                   <td className="text-xs">no</td>
                   <td className="text-xs text-[var(--v2-muted)]">
-                    <code className="font-mono">quick</code> (default, 4 modules) or{" "}
-                    <code className="font-mono">full</code> (the in-memory engine&apos;s full tier, ~23 modules — the deep {FULL_SUITE_MODULES}-module CLI-engine suite runs on paid website scans and the CLI/Action). Key must be
+                    <code className="font-mono">quick</code> (default, the {FREE_SCAN_MODULES}-module free scan) or{" "}
+                    <code className="font-mono">full</code> (the {FULL_SUITE_MODULES}-module repository suite). Both run on the hosted engine, which does not execute your test suite, mutation or chaos passes (those run in your CI). Key must be
                     entitled.
                   </td>
                 </tr>
