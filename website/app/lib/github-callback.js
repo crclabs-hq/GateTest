@@ -27,7 +27,7 @@ const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
-const { computeGateVerdict, incompleteRun, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
+const { computeGateVerdict, incompleteRun, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, baseUnreadOf, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -360,6 +360,8 @@ function notCheckedLines(scanResult, modules) {
   // Files no scan can read (binary, over the per-file limit): said whenever there are any (KI 182).
   const unreadFiles = unreadFilesOf(scanResult);
   if (unreadFiles) out.push(`> **Not read:** ${unreadFiles.sentence}.`);
+  const baseUnread = baseUnreadOf(scanResult);
+  if (baseUnread) out.push(`> **Attribution:** ${baseUnread.sentence}.`);
   // ADR-020: a diff-scoped scan says what its scope was, on every comment that lists what was not checked.
   const diffScope = diffScopeOf(scanResult);
   if (diffScope) out.push(`> **Scope:** ${diffScope.sentence}.`);

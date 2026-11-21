@@ -52,7 +52,7 @@ before(() => {
       loadGitlabRepoFiles: async () => { throw new Error('not used'); },
       resolveRepoAuth: async () => ({ token: '', source: 'none' }),
       isRepoNotFound: () => false,
-      readBlob: async (_o, _r, path, ref) => { blobCalls.push({ path, side: ref === BASE ? 'base' : 'head' }); return blobImpl(path, ref); },
+      readBlob: async (_o, _r, path, ref, _t, deps) => { blobCalls.push({ path, side: ref === BASE ? 'base' : 'head', maxBytes: deps && deps.maxBytes }); return blobImpl(path, ref); },
     },
   });
 });
@@ -137,6 +137,62 @@ describe('a changed oversize text file is read, bounded', () => {
     const r = await run();
     assert.equal(blobCalls.length, 0);
     assert.deepEqual(r.unreadFiles, { binary: 1, oversize: 0, unspecified: 0 });
+  });
+});
+
+describe('a base that could not be read is said, never silent', () => {
+  const setup = () => {
+    baseFiles = { 'package.json': pkg, 'docs/STATUS.md': md(3 * MB, 'old'), 'docs/OTHER.md': md(2 * MB, 'old') };
+    headFiles = { 'package.json': pkg, 'docs/STATUS.md': md(3 * MB, 'new'), 'docs/OTHER.md': md(2 * MB, 'new') };
+  };
+  it('a base over the response cap: the file is still read, judged as wholly changed, and the verdict says so', async () => {
+    setup();
+    blobImpl = async (path, ref) => (ref === BASE && path === 'docs/STATUS.md'
+      ? { state: 'unreadable', content: '', status: 413 }
+      : (await served()(path, ref)));
+    const r = await run();
+    assert.equal(r.changedAllRead, true);
+    assert.deepEqual(r.baseUnread, { count: 1, paths: ['docs/STATUS.md'] });
+    assert.match(sentence(r), /1 file's base could not be read; the whole file was judged as changed/);
+    assert.ok(seenFiles.includes('docs/STATUS.md'));
+  });
+  it('a failed base fetch is the same, counted per file', async () => {
+    setup();
+    blobImpl = async (path, ref) => (ref === BASE ? { state: 'unreadable', content: '', status: 502 } : served()(path, ref));
+    const r = await run();
+    assert.equal(r.baseUnread.count, 2);
+    assert.match(sentence(r), /2 files' base could not be read/);
+  });
+  it('control: every base read fine says nothing', async () => {
+    setup();
+    blobImpl = served();
+    const r = await run();
+    assert.equal(r.baseUnread, undefined);
+    assert.doesNotMatch(sentence(r), /base could not be read/);
+  });
+  it('control: a NEW oversize file (no base) is not a base failure', async () => {
+    baseFiles = { 'package.json': pkg };
+    headFiles = { 'package.json': pkg, 'docs/NEW.md': md(2 * MB, 'new') };
+    blobImpl = served();
+    const r = await run();
+    assert.equal(r.baseUnread, undefined);
+    assert.equal(r.changedAllRead, true);
+  });
+  it('a head body past the response cap is oversize-changed-over-cap', async () => {
+    setup();
+    blobImpl = async (path, ref) => (ref !== BASE && path === 'docs/STATUS.md' ? { state: 'unreadable', content: '', status: 413 } : served()(path, ref));
+    const r = await run();
+    assert.equal(r.changedAllRead, false);
+    assert.deepEqual(r.changedUnread.byReason, { 'oversize-changed-over-cap': 1 });
+  });
+  it('the executor passes the response cap to every read', async () => {
+    setup();
+    const real = O.OVERSIZE_READ_MAX_RESPONSE_BYTES;
+    assert.ok(real > 8 * MB * 4 / 3 && real < 12 * MB, 'about 8 MB x 4/3 plus the envelope');
+    blobImpl = served();
+    await run();
+    assert.ok(blobCalls.length > 0);
+    for (const c of blobCalls) assert.equal(c.maxBytes, real, `${c.side} read of ${c.path} carries the cap`);
   });
 });
 

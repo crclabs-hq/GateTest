@@ -310,6 +310,19 @@ function unreadFilesOf(scanResult) {
   return { binary, oversize, unspecified, total, sentence: `${total} file${total === 1 ? '' : 's'} not read (binary or over the per-file limit)` };
 }
 
+/**
+ * Oversize changed files that were read but whose base version could not be (over the cap, or the fetch
+ * failed): the whole file was judged as changed, so findings on lines the change did not touch may be
+ * counted as new. Said wherever unread files are (Doctrine 6). Null when there are none.
+ * @returns {{count:number, sentence:string}|null}
+ */
+function baseUnreadOf(scanResult) {
+  const b = scanResult && scanResult.baseUnread;
+  const count = b && Number.isInteger(b.count) && b.count > 0 ? b.count : 0;
+  if (count === 0) return null;
+  return { count, sentence: `${count} file${count === 1 ? "'s" : "s'"} base could not be read; the whole file was judged as changed` };
+}
+
 /** One line of display text for a repository path: control characters and Unicode line
  *  separators (U+0085, U+2028, U+2029) become spaces,
  *  markdown punctuation is dropped, and the result is capped at 120 characters. */
@@ -1008,6 +1021,8 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   if (diffScope) reason += ` · ${diffScope.sentence}`;
   const unreadFiles = unreadFilesOf(scanResult);
   if (unreadFiles) reason += ` · ${unreadFiles.sentence}`;
+  const baseUnread = baseUnreadOf(scanResult);
+  if (baseUnread) reason += ` · ${baseUnread.sentence}`;
 
   // A changed file that was never read: a clean verdict becomes "could not judge"
   // (error, never the green tick). A real blocker keeps its failure; the words lead.
@@ -1015,7 +1030,7 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   if (unread) reason = `${unread} · ${reason}`;
   const finalState = unread && state === 'success' ? 'error' : state;
 
-  return { ...base, ...counts, blockers, blockedModules, blockerHeadline, state: finalState, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, unreadChanged: Boolean(unread), unreadFiles, reason };
+  return { ...base, ...counts, blockers, blockedModules, blockerHeadline, state: finalState, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, unreadChanged: Boolean(unread), unreadFiles, baseUnread, reason };
 }
 
 /**
@@ -1170,4 +1185,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, CHANGED_READ_CLAUSE, CHANGED_READ_CLAUSE_UNDER_LIMIT, changedReadClauseFor, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, unreadChangedSentence, unreadFilesOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, CHANGED_READ_CLAUSE, CHANGED_READ_CLAUSE_UNDER_LIMIT, changedReadClauseFor, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, unreadChangedSentence, unreadFilesOf, baseUnreadOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql };

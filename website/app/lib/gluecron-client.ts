@@ -102,6 +102,36 @@ export interface ReadDeps {
   now?: () => number;
   policy?: Partial<{ maxAttempts: number; baseDelayMs: number; maxWaitMs: number; concurrency: number; minIntervalMs: number }>;
   pacer?: { acquire: () => Promise<void>; holdFor: (ms: number) => void };
+  /**
+   * Opt-in response byte cap for a single-file read (the bounded changed-file read, oversize-read.js).
+   * A body whose content-length is over it, or that streams past it, is cut off at the cap and answered as
+   * `unreadable` with status 413 (never buffered, never retried). Absent: no cap, as before.
+   */
+  maxBytes?: number;
+}
+
+/** The status a capped read answers with when the body is past the cap (not retried: 413 is not retryable). */
+export const RESPONSE_TOO_LARGE = 413;
+
+/**
+ * Read a fetch Response body as text, stopping at `maxBytes`: null when the declared length or the streamed
+ * bytes pass it (the rest of the body is cancelled, never held).
+ */
+async function readCappedText(res: Response, maxBytes: number): Promise<string | null> {
+  const declared = Number(res.headers.get("content-length") || 0);
+  if (declared > maxBytes) { try { await res.body?.cancel(); } catch { /* error-ok — the body is abandoned */ } return null; }
+  if (!res.body) { const t = await res.text(); return Buffer.byteLength(t) > maxBytes ? null : t; }
+  const reader = res.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) { try { await reader.cancel(); } catch { /* error-ok — the body is abandoned */ } return null; }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 /**
@@ -318,7 +348,8 @@ interface GluecronApiResponse {
 export function httpsJsonRequest(
   baseUrl: string,
   options: https.RequestOptions,
-  body?: string
+  body?: string,
+  limits: { maxBytes?: number } = {},
 ): Promise<GluecronApiResponse> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(options.path || "/", baseUrl);
@@ -331,8 +362,26 @@ export function httpsJsonRequest(
     };
     const req = handler.request(reqOpts, (res) => {
       const chunks: Buffer[] = [];
-      res.on("data", (c) => chunks.push(c));
+      const cap = limits.maxBytes;
+      // Opt-in cap: refuse on the declared length, and count the bytes as they arrive, so a host that
+      // claims little and streams a lot is cut off at the cap and never buffered. Answered 413 (terminal).
+      const tooLarge = () => {
+        res.destroy();
+        req.destroy();
+        resolve({ status: RESPONSE_TOO_LARGE, data: {}, headers: res.headers });
+      };
+      if (cap !== undefined && Number(res.headers["content-length"] || 0) > cap) { tooLarge(); return; }
+      let seen = 0;
+      let cut = false;
+      res.on("data", (c) => {
+        if (cut) return;
+        seen += c.length;
+        if (cap !== undefined && seen > cap) { cut = true; chunks.length = 0; tooLarge(); return; }
+        chunks.push(c);
+      });
+      res.on("error", () => { /* error-ok — a destroyed response after the cap; the request already settled */ });
       res.on("end", () => {
+        if (cut) return;
         const raw = Buffer.concat(chunks).toString();
         try {
           resolve({ status: res.statusCode || 0, data: JSON.parse(raw), headers: res.headers });
@@ -362,7 +411,8 @@ export function httpsJsonRequest(
 export async function gluecronApi(
   method: string,
   path: string,
-  body?: Record<string, unknown>
+  body?: Record<string, unknown>,
+  limits?: { maxBytes?: number },
 ): Promise<GluecronApiResponse> {
   const scope = readScope.getStore();
   if (scope?.host === "github") throw new Error("the git host was not consulted: a github repository is read without the server credential");
@@ -380,7 +430,7 @@ export async function gluecronApi(
     headers["Content-Type"] = "application/json";
     headers["Content-Length"] = String(Buffer.byteLength(payload));
   }
-  return httpsJsonRequest(baseUrl, { path, method, headers }, payload);
+  return httpsJsonRequest(baseUrl, { path, method, headers }, payload, limits);
 }
 
 // ── Auth resolution ────────────────────────────────────
@@ -895,10 +945,17 @@ type BlobAttempt = { content: string } | { failure: { status: number | string | 
 /** One credentialed GitHub contents read: content, or the refusal (null = a 404, nothing refused). */
 async function readBlobFromGitHub(owner: string, repo: string, filePath: string, ref: string, token: string, deps: ReadDeps): Promise<BlobAttempt> {
   const gh = await hostRead.readWithRetry(
-    () => paced(deps, () => fetchWithTimeout(
-      `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}?ref=${ref}`,
-      { headers: { ...githubAuth(token), "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } },
-    )),
+    () => paced(deps, async () => {
+      const res = await fetchWithTimeout(
+        `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}?ref=${ref}`,
+        { headers: { ...githubAuth(token), "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } },
+      );
+      if (deps.maxBytes === undefined || !res.ok) return res;
+      // Capped read: the body is read under the cap, then served to the same .json() below.
+      const text = await readCappedText(res, deps.maxBytes);
+      if (text === null) return { status: RESPONSE_TOO_LARGE, headers: res.headers, json: async () => null } as unknown as Response;
+      return { status: res.status, ok: true, headers: res.headers, json: async () => JSON.parse(text) } as unknown as Response;
+    }),
     retryDeps(deps),
   );
   if (gh.kind === "ok") {
@@ -924,6 +981,8 @@ async function readBlobFromGluecron(owner: string, repo: string, filePath: strin
         .split("/")
         .map(encodeURIComponent)
         .join("/")}${qs}`,
+      undefined,
+      deps.maxBytes !== undefined ? { maxBytes: deps.maxBytes } : undefined,
     )),
     retryDeps(deps),
   );
@@ -943,7 +1002,7 @@ async function paced<T>(deps: ReadDeps, go: () => Promise<T>): Promise<T> {
 }
 
 /** The anonymous public rungs (archive, then raw.githubusercontent.com): GitHub-hosted reads only. */
-async function readBlobAnonymous(owner: string, repo: string, filePath: string, ref: string, isGitHub: boolean, unresolved: () => BlobRead): Promise<BlobRead> {
+async function readBlobAnonymous(owner: string, repo: string, filePath: string, ref: string, isGitHub: boolean, unresolved: () => BlobRead, deps: ReadDeps = {}): Promise<BlobRead> {
   // Every credentialed path failed - serve the blob from the anonymous public
   // archive (memoised per repo, so this is a Map lookup after the first call).
   try {
@@ -962,7 +1021,11 @@ async function readBlobAnonymous(owner: string, repo: string, filePath: string, 
         `https://raw.githubusercontent.com/${owner}/${repo}/${ref || "HEAD"}/${filePath.split("/").map(encodeURIComponent).join("/")}`,
         { headers: { "User-Agent": "GateTest" } },
       );
-      if (raw.ok) return { state: "ok", content: await raw.text(), status: 200 };
+      if (raw.ok) {
+        if (deps.maxBytes === undefined) return { state: "ok", content: await raw.text(), status: 200 };
+        const t = await readCappedText(raw, deps.maxBytes);
+        return t === null ? { state: "unreadable", content: "", status: RESPONSE_TOO_LARGE } : { state: "ok", content: t, status: 200 };
+      }
       if (raw.status === 404) return unresolved();
       return { state: "unreadable", content: "", status: raw.status };
     } catch {
@@ -987,6 +1050,8 @@ export async function readBlob(
     const a = await readBlobFromGitHub(owner, repo, filePath, ref, token, deps);
     if ("content" in a) return { state: "ok", content: a.content, status: 200 };
     failure = a.failure;
+    // A body past the response cap is terminal: no other rung is asked (the anonymous one downloads a whole archive).
+    if (failure && failure.status === RESPONSE_TOO_LARGE) return { state: "unreadable", content: "", status: RESPONSE_TOO_LARGE };
   }
   // Gluecron is PAT-only (resolveRepoAuth never selects it without a token),
   // so an unauthenticated round-trip per blob would be 60 wasted requests per
@@ -995,13 +1060,14 @@ export async function readBlob(
     const a = await readBlobFromGluecron(owner, repo, filePath, ref, deps);
     if ("content" in a) return { state: "ok", content: a.content, status: 200 };
     failure = failure || a.failure;
+    if (failure && failure.status === RESPONSE_TOO_LARGE) return { state: "unreadable", content: "", status: RESPONSE_TOO_LARGE };
   }
   const unresolved = (): BlobRead => (failure
     ? { state: "unreadable", content: "", status: failure.status }
     : { state: "absent", content: "", status: 404 });
   // A Gluecron-hosted repo never asks a GitHub host (see fetchTreeWithMetadata).
   if (gluecronHosted) return unresolved();
-  return readBlobAnonymous(owner, repo, filePath, ref, isGitHub, unresolved);
+  return readBlobAnonymous(owner, repo, filePath, ref, isGitHub, unresolved, deps);
 }
 
 /**
