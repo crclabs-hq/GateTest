@@ -3,11 +3,13 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { consumeSseStream } from "@/app/components/url-scan-flow-sse";
-import { SITE_URL, badgeUrl } from "@/app/lib/site-url";
 import { withRef } from "@/app/lib/attribution";
 import { landingRef, refHeaders } from "@/app/lib/adoption-client";
 import { Hero, Section } from "../components/v2";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { FREE_SCAN_MODULES, QUICK_TIER_MODULES, CLI_QUICK_SUITE_MODULES } from "@/app/lib/public-facts";
+import { badgeMarkdown } from "@/app/lib/badge-embed";
+import { publicModuleName } from "@/app/lib/module-label";
 import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 import { useSalesGate } from "@/app/components/useSalesStatus";
@@ -340,7 +342,7 @@ function ModuleCard({ mod }: { mod: ModuleResult }) {
       }}
     >
       <div className="flex items-center justify-between gap-2 mb-1">
-        <span className="text-sm font-semibold text-foreground">{MODULE_LABELS[mod.name] || mod.name}</span>
+        <span className="text-sm font-semibold text-foreground">{MODULE_LABELS[mod.name] || publicModuleName(mod.name)}</span>
         <StateGlyph state={glyph} label={label} className="text-xs" />
       </div>
       <p className="text-xs text-muted font-mono">{(mod.duration / 1000).toFixed(2)}s engine time · {mod.checks} checks</p>
@@ -363,7 +365,7 @@ function LockedModuleChip({ mod, delay }: { mod: LockedModule; delay: number }) 
   }, [delay]);
   return (
     <div
-      title={`${mod.name}: not in the free suite`}
+      title={`${publicModuleName(mod.name)}: not in the free suite`}
       className="rounded-lg border border-border section-alt px-2.5 py-1.5 flex items-center gap-1.5 transition-all duration-300"
       style={{ opacity: visible ? 1 : 0, transform: visible ? "scale(1)" : "scale(0.9)" }}
     >
@@ -371,7 +373,7 @@ function LockedModuleChip({ mod, delay }: { mod: LockedModule; delay: number }) 
         <rect x="5" y="11" width="14" height="9" rx="1.5" />
         <path d="M8 11V8a4 4 0 0 1 8 0v3" />
       </svg>
-      <span className="text-2xs text-muted font-mono truncate">{mod.name}</span>
+      <span className="text-2xs text-muted font-mono truncate">{publicModuleName(mod.name)}</span>
     </div>
   );
 }
@@ -589,7 +591,7 @@ export default function PlaygroundPage() {
         } else if (event === "module:end") {
           const d = data as ModuleResult;
           const summary = moduleBandSummary(d);
-          const name = MODULE_LABELS[d.name] || d.name;
+          const name = MODULE_LABELS[d.name] || publicModuleName(d.name);
           if (!moduleWasChecked(d)) addLine("info", `${name} — not checked`);
           else if (summary.worst === null) addLine("pass", `${name} — ${d.checks} checks passed`);
           else addLine(summary.worst === "blocking" ? "fail" : "info", `${name} — ${summary.text}`);
@@ -829,7 +831,7 @@ export default function PlaygroundPage() {
                   </p>
                   {/* True per lib/share-token.js: the signed link verifies for SHARE_RETENTION. */}
                   {result.shareToken && (
-                    <p className="text-xs text-muted">This link keeps the result for {SHARE_RETENTION}. Save it to keep it.</p>
+                    <p className="text-xs text-muted">This link opens the result for {SHARE_RETENTION}; we do not store it. Save it to keep it.</p>
                   )}
                 </div>
 
@@ -1065,9 +1067,10 @@ export default function PlaygroundPage() {
                     )}
                   </p>
                   <div className="rounded-xl bg-panel text-panel-foreground border border-panel-border p-3 font-mono text-xs overflow-x-auto">
-                    {`[![GateTest${result.coverage?.partial ? " (partial coverage)" : ""}](${badgeUrl(`/badge/${
-                      result.repo_url.replace("https://github.com/", "")
-                    }`)})](${withRef(SITE_URL, "badge")})`}
+                    {badgeMarkdown(
+                      result.repo_url.replace("https://github.com/", ""),
+                      `GateTest${result.coverage?.partial ? " (partial coverage)" : ""}`,
+                    )}
                   </div>
                 </div>
 
@@ -1088,18 +1091,18 @@ export default function PlaygroundPage() {
                 icon: "modules",
                 title: freeSuiteModules ? `${freeSuiteModules.length} modules, real results` : "Real modules, real results",
                 body: freeSuiteModules
-                  ? `${freeSuiteModules.map((m) => MODULE_LABELS[m] || m).join(", ")} — the checks that catch the most critical issues.`
+                  ? `${freeSuiteModules.map((m) => MODULE_LABELS[m] || publicModuleName(m)).join(", ")} — the checks that catch the most critical issues.`
                   : `The ${FREE_SUITE_LABEL}'s modules, listed by the engine itself — the checks that catch the most critical issues.`,
               },
               {
                 icon: "target",
                 title: "Real checks, real findings",
-                body: `This isn't a canned demo — it runs the same checks a paid Quick Scan does against your actual code. Paid Full, Scan + Fix and Forensic scans run the ${FULL_SCAN_MODULES}-module repository suite (of the ${TOTAL_MODULES}-module engine) on top.`,
+                body: `This isn't a canned demo. It runs on the same hosted engine path as a paid Quick Scan: ${FREE_SCAN_MODULES} modules here (the Quick Scan is sold as ${QUICK_TIER_MODULES}; the difference runs only in the CLI). The CLI's quick suite is ${CLI_QUICK_SUITE_MODULES} modules on your machine. Paid Full, Scan + Fix and Forensic scans run the ${FULL_SCAN_MODULES}-module repository suite (of the ${TOTAL_MODULES}-module engine).`,
               },
               {
                 icon: "clock",
-                title: `Kept for ${SHARE_RETENTION}`,
-                body: `A result's link keeps it for ${SHARE_RETENTION}. Save it to your dashboard to keep it.`,
+                title: `Link works for ${SHARE_RETENTION}`,
+                body: `We do not store the scan on our side: a result's link carries it, signed, and stops opening after ${SHARE_RETENTION}. Save it to your dashboard to keep it.`,
               },
             ] satisfies Array<{ icon: "modules" | "target" | "clock"; title: string; body: string }>).map((card) => (
               <div key={card.title} className="card p-5 space-y-2">

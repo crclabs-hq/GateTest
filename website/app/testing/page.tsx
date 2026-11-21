@@ -28,6 +28,7 @@ import {
   type PullRequest,
 } from "./arena-fetch";
 import { selectProofTone } from "../lib/testing-proof-tone";
+import { observedCadence, type ObservedCadence } from "./cadence";
 import { siteUrl } from "@/app/lib/site-url";
 
 export const revalidate = 60;
@@ -102,6 +103,16 @@ function formatDuration(ms: number | null): string {
   return `${Math.round(ms / 3_600_000)} hr`;
 }
 
+/** The measured cadence, in words. Never a schedule we cannot read. */
+function cadenceSentence(c: ObservedCadence): string {
+  if (c.latestAgeMs === null) return "";
+  const latest = `The latest cycle started ${formatRelative(new Date(Date.now() - c.latestAgeMs).toISOString())}.`;
+  if (c.medianGapMs === null) return latest;
+  const usual = `Over the last ${c.gaps + 1} cycles, new ones started about every ${formatDuration(c.medianGapMs)}.`;
+  const stopped = c.stalled ? " That is much longer than the usual gap: the loop looks stopped." : "";
+  return `${usual} ${latest}${stopped}`;
+}
+
 function formatRelative(iso: string): string {
   const diffMs = Date.now() - new Date(iso).getTime();
   if (diffMs < 0) return "just now";
@@ -156,7 +167,7 @@ export const metadata = {
   alternates: { canonical: siteUrl("/testing") },
   title: "Testing — live arena | GateTest",
   description:
-    "Every 2 hours, GateTest's arena repo gets a bug injected. The ai-ci-fixer opens the PR with the fix. Every cycle is public. This page is the receipts.",
+    "GateTest's arena repo gets bugs injected and the ai-ci-fixer opens the PR with the fix. Every cycle is public, and the cadence shown is measured from the cycles, not promised. This page is the receipts.",
 };
 
 export default async function TestingPage() {
@@ -186,6 +197,7 @@ export default async function TestingPage() {
 function renderArena(prs: PullRequest[], staleNotice: string | null) {
   const cycles = buildCycles(prs);
   const stats = aggregate(cycles);
+  const cadence = observedCadence(cycles.map((c) => c.injectedAt));
 
   if (cycles.length === 0) {
     return <WarmingUpState repo={ARENA_REPO} />;
@@ -215,7 +227,7 @@ function renderArena(prs: PullRequest[], staleNotice: string | null) {
         title="Watch the auto-fix loop, live."
         lede={
           <>
-            Every 2 hours, a bug is injected into{" "}
+            A bug is injected into{" "}
             <a
               href={`https://github.com/${ARENA_REPO}`}
               className="text-accent hover:underline font-mono"
@@ -224,8 +236,8 @@ function renderArena(prs: PullRequest[], staleNotice: string | null) {
             >
               {ARENA_REPO}
             </a>
-            . The ai-ci-fixer opens the PR with the fix. Nothing here is
-            curated — this is the live data feed.
+            , and the ai-ci-fixer opens the PR with the fix. Nothing here is
+            curated — this is the live data feed. {cadenceSentence(cadence)}
           </>
         }
       />
@@ -399,8 +411,8 @@ function WarmingUpState({ repo }: { repo: string }) {
           <>
             The arena repo{" "}
             <code className="text-accent font-mono">{repo}</code> exists, but no cycles
-            have run yet. The injector cron runs every 2 hours at :17 past —
-            the first cycle should appear shortly.
+            have run yet. No cycle is recorded, so nothing is claimed about
+            when one will start.
           </>
         }
         actions={

@@ -122,8 +122,8 @@ test("Save this scan, sign in, land back on the same result; the dashboard holds
 
   // Gluecron: listed, unavailable, with its reason; not a link, not focusable.
   const glue = page.locator("[data-state='unavailable']").filter({ hasText: "Gluecron" });
-  await expect(glue).toContainText("Gluecron: not available");
-  await expect(glue).toContainText("Gluecron sign-in is not switched on yet.");
+  await expect(glue).toContainText("Merjax: not available");
+  await expect(glue).toContainText("Merjax sign-in is not switched on yet.");
   await expect(glue.locator("a, button, [tabindex]")).toHaveCount(0);
   const focusLandsOnGluecron = await glue.evaluate((row) => {
     const focusable = Array.from(document.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, [tabindex]"));
@@ -216,7 +216,7 @@ test("Create an account says the same one sentence, never 'no separate sign-up',
   await expect(page.getByText(/no separate sign-up/i)).toHaveCount(0);
   await expect(page.getByRole("link", { name: /Sign in with GitHub instead/ })).toBeVisible();
   const glue = page.locator("[data-state='unavailable']").filter({ hasText: "Gluecron" });
-  await expect(glue).toContainText("Gluecron sign-in is not switched on yet.");
+  await expect(glue).toContainText("Merjax sign-in is not switched on yet.");
   await expect(glue.locator("a, button, [tabindex]")).toHaveCount(0);
   const card = loginCard(page);
   await expectNoBannedHues(card, "register card");

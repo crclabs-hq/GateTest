@@ -9,7 +9,7 @@
  * would not have got it.
  */
 import { TIERS } from "@/app/lib/checkout-tiers";
-import { suitesForModule } from "@/app/lib/module-suites";
+import { suitesForModule, entitlementForModule } from "@/app/lib/module-suites";
 import { HOSTED_UNSAFE_MODULES } from "@/app/legal/_facts";
 
 type Availability = {
@@ -22,6 +22,8 @@ type Availability = {
   cli: string;
   /** schema.org Offer, or null when nothing purchasable runs it. */
   offer: { price: string; description: string } | null;
+  /** Licensed module (ADR-011): the entitlement it needs. Without it the module reports not checked. */
+  entitlement?: string | null;
 };
 
 const usd = (t: keyof typeof TIERS) => `$${TIERS[t].priceInCents / 100}`;
@@ -48,6 +50,10 @@ const BROWSER_MODULES = [
 ];
 
 export function availabilityFor(name: string, pretty: string, totalModules: number): Availability {
+  return { ...baseAvailability(name, pretty, totalModules), entitlement: entitlementForModule(name) };
+}
+
+function baseAvailability(name: string, pretty: string, totalModules: number): Availability {
   const suites = suitesForModule(name);
   const repoCli = `gatetest --module ${name}`;
   const fullOffer = { price: String(TIERS.full.priceInCents / 100), description: `Full Scan — every applicable module of ${totalModules}, including ${pretty}` };

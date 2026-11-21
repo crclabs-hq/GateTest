@@ -22,7 +22,7 @@
  * primary button.
  */
 const OAUTH_PROVIDERS = [
-  { id: 'gluecron', label: 'Sign in with Gluecron', initiate: '/api/auth/gluecron' },
+  { id: 'gluecron', label: 'Sign in with Merjax', initiate: '/api/auth/gluecron' },
   { id: 'github', label: 'Sign in with GitHub', initiate: '/api/auth/github' },
   { id: 'google', label: 'Continue with Google', initiate: '/api/auth/google' },
   { id: 'gitlab', label: 'Sign in with GitLab', initiate: '/api/auth/gitlab' },
@@ -44,7 +44,7 @@ const HIDDEN = new Set(['gitlab']);
  * variable, because the page is read by customers, not operators.
  */
 const UNAVAILABLE = [
-  { id: 'gluecron', label: 'Gluecron', note: 'Gluecron sign-in is not switched on yet.' },
+  { id: 'gluecron', label: 'Merjax', note: 'Merjax sign-in is not switched on yet.' },
 ];
 
 function withNext(initiate, next) {
@@ -99,11 +99,11 @@ const ERROR_COPY = {
   gitlab_token_failed: 'GitLab did not return an access token. Start again.',
   gitlab_user_failed: 'GitLab did not return your profile. Start again.',
   gitlab_not_configured: 'GitLab sign-in is not configured on this deployment.',
-  gluecron_invalid_state: 'The Gluecron sign-in request expired or did not match this browser. Start again.',
-  gluecron_token_failed: 'Gluecron did not return an access token. Start again.',
-  gluecron_user_failed: 'Gluecron did not return your profile. Start again.',
-  gluecron_email_unverified: 'Gluecron has not verified the email address on that account yet. Verify it on Gluecron, then start again.',
-  gluecron_not_configured: 'Gluecron sign-in is not configured on this deployment.',
+  gluecron_invalid_state: 'The Merjax sign-in request expired or did not match this browser. Start again.',
+  gluecron_token_failed: 'Merjax did not return an access token. Start again.',
+  gluecron_user_failed: 'Merjax did not return your profile. Start again.',
+  gluecron_email_unverified: 'Merjax has not verified the email address on that account yet. Verify it on Merjax, then start again.',
+  gluecron_not_configured: 'Merjax sign-in is not configured on this deployment.',
 };
 
 const GENERIC_ERROR = 'Sign-in did not complete. Start again.';

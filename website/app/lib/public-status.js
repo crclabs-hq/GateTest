@@ -1,5 +1,6 @@
 'use strict';
 const { judgeRecentQueue } = require('./queue-recency');
+const { SALES_PAUSED_LEAD } = require('./sales-pause');
 /**
  * Public status summary — the PURE mapper behind /status and
  * GET /api/status/public (Fifty move 22, Craig 2026-09-16: "best customer
@@ -417,7 +418,7 @@ function headlineOf(overall, components) {
   const paused = components.some((c) => c.state === 'paused');
   const suffix = (unknown > 0 && overall !== 'unknown'
     ? ` ${unknown} component${unknown === 1 ? '' : 's'} could not be verified.`
-    : '') + (paused && overall !== 'unknown' ? ' Paid scans are paused.' : '');
+    : '') + (paused && overall !== 'unknown' ? ` ${SALES_PAUSED_LEAD}.` : '');
   switch (overall) {
     case 'operational': return `All systems operational.${suffix}`;
     case 'partial': return `Partial degradation — some features are slower or limited.${suffix}`;
