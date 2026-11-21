@@ -25,11 +25,25 @@
  */
 
 const MAX_INPUT_LENGTH = 300;
-const MAX_OWNER_LENGTH = 39;
-const MAX_REPO_LENGTH = 100;
+const FIELD_MAX_LENGTH = MAX_INPUT_LENGTH + 1; // the input's maxLength: one over, so an over-long paste is seen as too long and never silently cut to a valid-looking string
+
+/**
+ * Name length limits by host. github.com: owner 39, repo 100 (GitHub's own).
+ * merjax.com: NOT a measured host limit. Only org slugs are measured (39,
+ * merjax src/lib/orgs.ts isValidSlug); user and repo name limits were not found,
+ * so 255 is a bound that exists only to stop abuse, and /api/score must not
+ * refuse a name its badge URL ever answered for.
+ */
+const LIMITS = { 'github.com': { owner: 39, repo: 100 }, 'merjax.com': { owner: 255, repo: 255 } };
+const MAX_OWNER_LENGTH = LIMITS['github.com'].owner;
+const MAX_REPO_LENGTH = LIMITS['github.com'].repo;
 
 /** Accepted hostnames -> the host the score API is asked for. */
-const SUPPORTED_HOSTS = { 'github.com': 'github.com', 'merjax.com': 'merjax.com', 'gluecron.com': 'merjax.com' };
+const SUPPORTED_HOSTS = {
+  'github.com': 'github.com', 'www.github.com': 'github.com',
+  'merjax.com': 'merjax.com', 'www.merjax.com': 'merjax.com',
+  'gluecron.com': 'merjax.com', 'www.gluecron.com': 'merjax.com',
+};
 
 const PART = /^[A-Za-z0-9_.-]+$/;
 // Control characters, DEL/C1, zero-width, bidi overrides and isolates, BOM.
@@ -44,11 +58,21 @@ function supportedHost(host) {
   return Object.prototype.hasOwnProperty.call(SUPPORTED_HOSTS, h) ? SUPPORTED_HOSTS[h] : null;
 }
 
-function validName(owner, repo) {
+function limitsFor(host) {
+  return LIMITS[supportedHost(host) || 'github.com'];
+}
+
+/** Charset and the host's length limits: what the score lookup can be asked about. */
+function acceptableName(owner, repo, host) {
+  const l = limitsFor(host);
   return typeof owner === 'string' && typeof repo === 'string'
-    && PART.test(owner) && PART.test(repo)
-    && owner.length <= MAX_OWNER_LENGTH && repo.length <= MAX_REPO_LENGTH
-    && !/^\.+$/.test(owner) && !/^\.+$/.test(repo);
+    && PART.test(owner) && PART.test(repo) && owner.length <= l.owner && repo.length <= l.repo;
+}
+
+/** acceptableName plus what no real repository is called: dots only, a trailing dot. */
+function validName(owner, repo, host) {
+  return acceptableName(owner, repo, host)
+    && !/^\.+$/.test(owner) && !/^\.+$/.test(repo) && !owner.endsWith('.') && !repo.endsWith('.');
 }
 
 const fail = (reason) => ({ ok: false, reason });
@@ -83,7 +107,7 @@ function shape(s) {
   // "github.com/owner/repo" without a scheme: a first segment that looks like
   // a hostname (GitHub owners cannot contain a dot) with an owner and repo after it.
   if (segs.length >= 3 && segs[0].includes('.')) return { hostname: segs[0].toLowerCase(), segs: segs.slice(1) };
-  if (segs.length === 1 && segs[0].includes('.') && supportedHost(segs[0])) return fail('no_repo');
+  if (segs.length <= 2 && segs[0] && segs[0].includes('.') && supportedHost(segs[0])) return fail('no_repo');
   return { hostname: 'github.com', segs, bare: true };
 }
 
@@ -107,7 +131,7 @@ function classifyRepoInput(input) {
   if (segs.length < 2 || RESERVED_OWNERS.has(String(segs[0]).toLowerCase())) return fail('no_repo');
   const owner = segs[0];
   const repo = segs[1].replace(/\.git$/i, '');
-  if (!validName(owner, repo)) return fail('bad_name');
+  if (!validName(owner, repo, host)) return fail('bad_name');
   if (segs.length > 2 && !REPO_SUBPAGES.has(segs[2].toLowerCase())) return fail('extra_path');
   const path = `/score/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   return { ok: true, host, owner, repo, path, href: host === 'github.com' ? path : `${path}?host=${host}` };
@@ -131,10 +155,10 @@ const REASON_TEXT = {
   unsupported_host: 'Scores are only available for repositories on GitHub and Merjax, and that link is on another host. Try https://github.com/owner/name or https://merjax.com/owner/name.',
   no_repo: 'That names an owner but no repository. Add the repository name, for example owner/name.',
   extra_path: 'That link points somewhere other than a repository. Use the repository\'s own address, for example https://github.com/owner/name.',
-  bad_name: `A name here can use letters, digits, dots, hyphens and underscores only (owner up to ${MAX_OWNER_LENGTH} characters, repository up to ${MAX_REPO_LENGTH}), for example owner/name.`,
+  bad_name: 'A name here can use letters, digits, dots, hyphens and underscores only, and must not be too long or end in a dot, for example owner/name.',
 };
 
 module.exports = {
-  parseRepo, classifyRepoInput, supportedHost, validName, REASON_TEXT,
-  SUPPORTED_HOSTS, MAX_INPUT_LENGTH, MAX_OWNER_LENGTH, MAX_REPO_LENGTH,
+  parseRepo, classifyRepoInput, supportedHost, validName, acceptableName, limitsFor, REASON_TEXT,
+  SUPPORTED_HOSTS, MAX_INPUT_LENGTH, FIELD_MAX_LENGTH, MAX_OWNER_LENGTH, MAX_REPO_LENGTH,
 };

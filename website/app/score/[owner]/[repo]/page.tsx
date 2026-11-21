@@ -6,12 +6,13 @@
  * Embeddable badge available at /api/score?owner=X&repo=Y&format=badge
  */
 import Link from "next/link";
+import { cache } from "react";
 import type { Metadata } from "next";
 import { SITE_URL, siteUrl } from "@/app/lib/site-url";
 import PageHero from "../../../components/site/PageHero";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { validName, supportedHost } = require("../../parse-repo") as {
-  validName: (owner: string, repo: string) => boolean;
+  validName: (owner: string, repo: string, host?: string) => boolean;
   supportedHost: (host: string) => string | null;
 };
 export const dynamic = "force-dynamic";
@@ -30,7 +31,9 @@ export async function generateMetadata({
   const { host: h } = await searchParams;
   const raw = Array.isArray(h) ? h[0] : h;
   const host = raw === undefined ? "github.com" : supportedHost(raw);
-  if (!validName(owner, repo) || !host) return { robots: { index: false, follow: false } };
+  if (!host || !validName(owner, repo, host)) return { robots: { index: false, follow: false } };
+  // A lookup that could not run says nothing about the repository: keep that page out of the index.
+  if ((await fetchScore(owner, repo, host === "github.com" ? undefined : host)).unavailable) return { robots: { index: false, follow: false } };
   const slug = `${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   return { alternates: { canonical: siteUrl(`/score/${slug}${host === "merjax.com" ? "?host=merjax.com" : ""}`) } };
 }
@@ -59,7 +62,8 @@ interface ScoreData {
   unavailable?: boolean;
 }
 
-async function fetchScore(owner: string, repo: string, host?: string): Promise<ScoreData> {
+// One lookup per request, shared by the page and its metadata.
+const fetchScore = cache(async (owner: string, repo: string, host?: string): Promise<ScoreData> => {
   // SITE_URL rather than a raw env read: the resolver strips a trailing slash,
   // which a hand-typed env var usually has, and which turns this into a
   // double-slash fetch.
@@ -73,7 +77,7 @@ async function fetchScore(owner: string, repo: string, host?: string): Promise<S
   } catch {
     return down;
   }
-}
+});
 
 function GradeRing({ score, grade, color }: { score: number; grade: string; color: string }) {
   const r = 52;
@@ -112,12 +116,15 @@ export default async function ScorePage({
   const { host: hostParam } = await searchParams;
   const hostRaw = Array.isArray(hostParam) ? hostParam[0] : hostParam;
   const host = hostRaw === undefined ? "github.com" : supportedHost(hostRaw);
-  const nameOk = validName(owner, repo);
+  const nameOk = !!host && validName(owner, repo, host);
   // Nothing is looked up for a name or host the lookup cannot answer for.
   const data: ScoreData = nameOk && host
     ? await fetchScore(owner, repo, host === "github.com" ? undefined : host)
     : { owner, repo, score: null, grade: null, label: null, color: null };
   const state = !nameOk ? "invalid" : !host ? "unsupported-host" : data.unavailable ? "unavailable" : data.score !== null ? "result" : "no-scan";
+  // The free scan page reads ?repo=<full URL> (playground/page.tsx, the home hero's hand-off) on
+  // either host; the home page reads no `repo` at all, so the old ?repo=owner/repo link lost it.
+  const scanHref = `${SITE_URL}/playground?repo=${encodeURIComponent(`https://${host === "merjax.com" ? "merjax.com" : "github.com"}/${owner}/${repo}`)}`;
   const hostLabel = host === "merjax.com" ? "Merjax" : "GitHub";
 
   const hasScore = data.score !== null;
@@ -179,7 +186,7 @@ export default async function ScorePage({
                 </div>
                 <div className="flex flex-wrap gap-3 justify-center sm:justify-start items-center">
                   <a
-                    href={`${SITE_URL}?repo=${encodeURIComponent(`${owner}/${repo}`)}`}
+                    href={scanHref}
                     className="btn-cta px-4 py-2 text-sm"
                   >
                     Improve this score →
@@ -244,7 +251,7 @@ export default async function ScorePage({
               {owner}/{repo} hasn&apos;t been scanned yet. Run a GateTest scan to get a public score.
             </p>
             <a
-              href={`${SITE_URL}#pricing`}
+              href={scanHref}
               className="btn-cta inline-block px-8 py-3"
             >
               Scan this repo →
@@ -252,7 +259,7 @@ export default async function ScorePage({
           </div>
         )}
         <p className="mt-8 text-center text-sm text-muted">
-          <Link href="/" className="hover:text-foreground transition-colors">&larr; Back to GateTest</Link>
+          <Link href="/" className="inline-flex min-h-11 items-center hover:text-foreground transition-colors">&larr; Back to GateTest</Link>
         </p>
       </div>
     </main>

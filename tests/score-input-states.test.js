@@ -31,6 +31,8 @@ const ACCEPT = [
   ['https://merjax.com/ccantynz/gatetest/pull/3', 'merjax.com', 'ccantynz', 'gatetest'],
   ['https://MERJAX.com/ccantynz/gatetest', 'merjax.com', 'ccantynz', 'gatetest'],
   ['https://gluecron.com/a/b', 'merjax.com', 'a', 'b'],
+  ['https://www.github.com/a/b', 'github.com', 'a', 'b'],
+  ['https://merjax.com/' + 'o'.repeat(60) + '/' + 'r'.repeat(101), 'merjax.com', 'o'.repeat(60), 'r'.repeat(101)],
 ];
 const REJECT = [
   ['', 'empty'], ['   ', 'empty'],
@@ -52,6 +54,7 @@ const REJECT = [
   ['../x', 'bad_name'], ['a/..', 'bad_name'], ['a/b<script>', 'bad_name'],
   ['a'.repeat(40) + '/b', 'bad_name'], ['a/' + 'b'.repeat(101), 'bad_name'],
   ['x'.repeat(P.MAX_INPUT_LENGTH + 1), 'too_long'],
+  ['https://github.com/o/r.', 'bad_name'], ['github.com/o', 'no_repo'], ['https://merjax.com/' + 'a'.repeat(256) + '/b', 'bad_name'],
 ];
 
 describe('shared parser: accepted forms resolve to host + owner + repo', () => {
@@ -116,7 +119,7 @@ describe('/api/score route: 400 before any work', () => {
   function load(opts = {}) {
     const store = require('../website/app/lib/scan-history-store.js');
     const seen = { sql: 0, lookups: 0 };
-    class Resp { constructor(body, init) { this.body = body; this.status = (init && init.status) || 200; } static json(b, init) { return new Resp(JSON.stringify(b), init); } }
+    class Resp { constructor(body, init) { this.body = body; this.status = (init && init.status) || 200; this.headers = (init && init.headers) || {}; } static json(b, init) { return new Resp(JSON.stringify(b), init); } }
     const mod = loadTsRoute('app/api/score/route.ts', {
       'next/server': { NextResponse: Resp, NextRequest: class {} },
       '@/app/lib/db-driver.js': { createSql: () => { seen.sql += 1; return () => []; } },
@@ -134,19 +137,21 @@ describe('/api/score route: 400 before any work', () => {
 
   const BAD = [
     ['owner=a%2Fb&repo=c', 'slash in owner (used to be stripped to "ab")'],
-    ['owner=a&repo=b%20c', 'space'], ['owner=..&repo=x', 'dots only'],
+    ['owner=a&repo=b%20c', 'space'],
     [`owner=${'a'.repeat(40)}&repo=b`, 'owner over 39'], [`owner=a&repo=${'b'.repeat(101)}`, 'repo over 100'],
     ['owner=a%E2%80%AE&repo=b', 'bidi'], ['owner=127.0.0.1%3A80%2F&repo=b', 'host-ish owner'],
     ['owner=a&repo=b&host=gitlab.com', 'unsupported host'], ['owner=a&repo=b&host=localhost', 'internal host'],
     ['owner=a&repo=b&host=GitHub.com', 'host is exact, not folded'],
+    [`owner=${'a'.repeat(256)}&repo=b&host=merjax.com`, 'Merjax abuse bound 255'],
   ];
   for (const [qs, why] of BAD) {
     it(`400, no database, no fetch: ${why}`, async () => {
       const { GET, seen } = load();
-      for (const extra of ['', '&format=badge']) {
-        const r = await call(GET, qs + extra);
-        assert.strictEqual(r.status, 400);
-      }
+      assert.strictEqual((await call(GET, qs)).status, 400);
+      const b = await call(GET, qs + '&format=badge');
+      assert.strictEqual(b.status, 200, 'a badge refusal is still an image');
+      assert.strictEqual(b.headers['Content-Type'], 'image/svg+xml');
+      assert.strictEqual(b.headers['X-Score-Status'], 'invalid');
       assert.deepStrictEqual(seen, { sql: 0, lookups: 0 });
     });
   }
@@ -160,7 +165,10 @@ describe('/api/score route: 400 before any work', () => {
   });
   it('a lookup that throws, or no database, is 503, never "no scans" and never a grade', async () => {
     const { GET } = load({ throws: true });
-    for (const f of ['', '&format=badge']) assert.strictEqual((await call(GET, `owner=a&repo=b${f}`)).status, 503);
+    assert.strictEqual((await call(GET, 'owner=a&repo=b')).status, 503);
+    const ub = await call(GET, 'owner=a&repo=b&format=badge');
+    assert.deepStrictEqual([ub.status, ub.headers['Content-Type'], ub.headers['X-Score-Status']], [200, 'image/svg+xml', 'unavailable']);
+    assert.ok(!/GateTest [A-F] |\/100/.test(ub.body), 'never a grade or a score');
     delete process.env.DATABASE_URL;
     assert.strictEqual((await call(load().GET, 'owner=a&repo=b')).status, 503);
     process.env.DATABASE_URL = 'postgres://x';
@@ -186,20 +194,23 @@ describe('form and page: every state is designed and true', () => {
   const form = read('website/app/score/ScoreForm.tsx');
   const page = read('website/app/score/[owner]/[repo]/page.tsx');
   it('the field is capped, keeps the text, is described by the hint and the error, and Enter submits (a form)', () => {
-    assert.match(form, /maxLength=\{repoInput\.MAX_INPUT_LENGTH\}/);
     assert.match(form, /<form onSubmit=\{submit\}/);
     assert.match(form, /aria-describedby=\{reason \? "score-repo-error score-repo-hint"/);
     assert.match(form, /role="alert"/);
     assert.ok(!/setValue\(""\)/.test(form), 'an error never clears the field');
     assert.match(form, /disabled=\{pending\}/);
   });
-  it('an over-long paste is refused with the reason, not cut', () => assert.match(form, /onPaste=\{paste\}[\s\S]*fail\("too_long"\)|fail\("too_long"\)[\s\S]*onPaste=\{paste\}/));
+  it('the field allows one character over the cap, so an over-long paste reads as too long and is never cut to a valid-looking string', () => {
+    assert.match(form, /maxLength=\{repoInput\.FIELD_MAX_LENGTH\}/);
+    assert.strictEqual(P.FIELD_MAX_LENGTH, P.MAX_INPUT_LENGTH + 1);
+    assert.strictEqual(classify('a/b'.padEnd(P.FIELD_MAX_LENGTH, 'x')).reason, 'too_long');
+  });
   it('the form sends the host through href, and the form classifies before routing', () => {
     assert.match(form, /router\.push\(r\.href\)/);
     assert.match(form, /classifyRepoInput\(value\)/);
   });
   it('the result page validates name and host before it fetches, bounds the fetch, and tells down from none', () => {
-    assert.ok(page.indexOf('validName(owner, repo)') < page.indexOf('await fetchScore('));
+    assert.ok(page.indexOf('validName(owner, repo, host)') < page.indexOf('await fetchScore(owner, repo, host === "github.com"'));
     assert.match(page, /nameOk && host/);
     assert.match(page, /AbortSignal\.timeout\(/);
     assert.match(page, /if \(!res\.ok\) return down/);
@@ -210,5 +221,30 @@ describe('form and page: every state is designed and true', () => {
   it('the unavailable text never carries a grade or a zero', () => {
     const s = page.slice(page.indexOf('state === "unavailable"'), page.indexOf(') : hasScore'));
     assert.ok(!/score\}|0\/100|grade/.test(s));
+  });
+});
+
+describe('page: unavailable is not indexed, links keep the repository and the host', () => {
+  const page = read('website/app/score/[owner]/[repo]/page.tsx');
+  it('the lookup-down page is noindex, from the same cached lookup the page uses', () => {
+    assert.match(page, /const fetchScore = cache\(/);
+    assert.match(page, /\.unavailable\) return \{ robots: \{ index: false/);
+  });
+  it('both calls to action go to the free scan page with the full URL on the right host (the home page reads no repo)', () => {
+    assert.match(page, /\/playground\?repo=\$\{encodeURIComponent\(`https:\/\/\$\{host === "merjax\.com"/);
+    assert.ok(!/SITE_URL\}\?repo=|SITE_URL\}#pricing/.test(page));
+    assert.ok(/new URLSearchParams\(window\.location\.search\)\.get\("repo"\)/.test(read('website/app/playground/page.tsx')));
+  });
+  it('the back link meets the tap-target rule', () => assert.match(page, /inline-flex min-h-11 items-center[^"]*"[^>]*>&larr; Back to GateTest/));
+});
+
+describe('agrees with the other repo-URL parser (repo-url.js) wherever both read an address', () => {
+  const { parseHostedRepoUrl } = require('../website/app/lib/repo-url.js');
+  it('same host, owner and repo for every full-URL form accepted above', () => {
+    for (const [input, host, owner, repo] of ACCEPT) {
+      const r = parseHostedRepoUrl(input.trim());
+      if (!r || input.length > 200) continue; // not an address the other parser reads, or a length-limit case
+      assert.deepStrictEqual([r.host === 'github' ? 'github.com' : 'merjax.com', r.owner, r.repo], [host, owner, repo], input);
+    }
   });
 });

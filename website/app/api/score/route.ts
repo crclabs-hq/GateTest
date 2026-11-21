@@ -22,7 +22,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createSql } from "@/app/lib/db-driver.js";
 import { badgeUrl } from "@/app/lib/site-url";
 import { withRef } from "@/app/lib/attribution";
-import { validName, MAX_OWNER_LENGTH, MAX_REPO_LENGTH } from "@/app/score/parse-repo.js";
+import { acceptableName } from "@/app/score/parse-repo.js";
 import { getLatestScanForRepo, countModuleStatuses, canonicalScanHost, SCAN_HOSTS } from "@/app/lib/scan-history-store";
 
 function computeScore(scan: {
@@ -69,8 +69,11 @@ function scoreGrade(score: number): { grade: string; label: string; color: strin
 }
 
 function buildBadgeSvg(owner: string, repo: string, score: number, grade: string, color: string): string {
-  const label = `${owner}/${repo}`;
-  const value = `GateTest ${grade} (${score}/100)`;
+  return badgeSvg(`${owner}/${repo}`, `GateTest ${grade} (${score}/100)`, color);
+}
+
+/** label and value are validated names or fixed words, never raw input: they go into SVG text unescaped. */
+function badgeSvg(label: string, value: string, color: string): string {
   const labelW = label.length * 6 + 10;
   const valueW = value.length * 6.5 + 10;
   const totalW = labelW + valueW;
@@ -160,9 +163,26 @@ async function getLatestScan(owner: string, repo: string, host: string) {
 
 const UNAVAILABLE = Symbol("score lookup unavailable");
 
-/** The grey "?" badge: no scan on record (200) or the lookup could not run (503). */
-function greyBadge(owner: string, repo: string, status: number, cache: string) {
-  return new NextResponse(buildBadgeSvg(owner, repo, 0, "?", "#6b7280"), { status, headers: { "Content-Type": "image/svg+xml", "Cache-Control": cache } });
+/**
+ * The grey badge: no scan on record, an address the lookup refuses, or a lookup
+ * that could not run. Always an image with status 200, never a grade:
+ *   - A README <img> points here and its URL can never be edited. Image proxies
+ *     (GitHub's camo among them) only pass 2xx image responses, so a 400/503 would
+ *     show a broken image where a grey "?" says what is true. The JSON format keeps
+ *     400 and 503; a badge says the same thing in `X-Score-Status` for machines.
+ *   - Cache: no scan (the base's own "no-cache"); invalid is deterministic but
+ *     short (5 min) so a corrected rule or a typo fix shows soon; unavailable is
+ *     public for 60 s so an outage is retried within a minute without every
+ *     README view reaching the database.
+ */
+function greyBadge(label: string, value: string, status: "no-scan" | "invalid" | "unavailable") {
+  const cache = status === "no-scan" ? "no-cache" : status === "invalid" ? "public, max-age=300" : "public, max-age=60";
+  return new NextResponse(badgeSvg(label, value, "#6b7280"), { headers: { "Content-Type": "image/svg+xml", "Cache-Control": cache, "X-Score-Status": status } });
+}
+
+function refuse(format: string, error: string, status: number, status2: "invalid" | "unavailable" = "invalid") {
+  if (format === "badge") return greyBadge("GateTest", status2, status2);
+  return NextResponse.json({ error }, { status, headers: status2 === "unavailable" ? { "Cache-Control": "no-store" } : undefined });
 }
 
 export async function GET(req: NextRequest) {
@@ -172,33 +192,32 @@ export async function GET(req: NextRequest) {
   const format = searchParams.get("format") || "json";
 
   if (!owner || !repo) {
-    return NextResponse.json({ error: "owner and repo are required" }, { status: 400 });
-  }
-  // Rejected, not "cleaned": stripping characters used to turn `a/b` into
-  // `ab` and answer for a different repository. 400 before any lookup, and
-  // before the badge (whose width grows with the name) is built.
-  if (!validName(owner, repo)) {
-    return NextResponse.json({ error: `owner and repo may use letters, digits, dots, hyphens and underscores only (owner up to ${MAX_OWNER_LENGTH} characters, repo up to ${MAX_REPO_LENGTH})` }, { status: 400 });
+    return refuse(format, "owner and repo are required", 400);
   }
 
   const host = searchParams.get("host") || "github.com";
   if (!(SCAN_HOSTS as string[]).includes(canonicalScanHost(host))) {
-    return NextResponse.json({ error: `host must be one of: github.com, merjax.com (gluecron.com is the same host)` }, { status: 400 });
+    return refuse(format, "host must be one of: github.com, merjax.com (gluecron.com is the same host)", 400);
+  }
+  // Rejected, not "cleaned": stripping characters used to turn `a/b` into `ab`
+  // and answer for a different repository (those characters are the only thing
+  // refused: every name the lookup ever answered for still is). Length bounds are
+  // the host's (parse-repo.js `limitsFor`; Merjax's are an abuse bound, not measured).
+  // Before any lookup, and before the badge (whose width grows with the name) is built.
+  if (!acceptableName(owner, repo, host)) {
+    return refuse(format, "owner and repo may use letters, digits, dots, hyphens and underscores only, and must be within the host's length limits", 400);
   }
 
   const scan = await getLatestScan(owner, repo, host);
 
   if (scan === UNAVAILABLE) {
     // A lookup that could not run is not "no scan" and never a grade.
-    if (format === "badge") {
-      return greyBadge(owner, repo, 503, "no-store");
-    }
-    return NextResponse.json({ error: "score lookup unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } });
+    return refuse(format, "score lookup unavailable", 503, "unavailable");
   }
 
   if (!scan) {
     if (format === "badge") {
-      return greyBadge(owner, repo, 200, "no-cache");
+      return greyBadge(`${owner}/${repo}`, "GateTest ? (0/100)", "no-scan");
     }
     return NextResponse.json({ owner, repo, score: null, grade: null, message: "No scans found for this repo" });
   }

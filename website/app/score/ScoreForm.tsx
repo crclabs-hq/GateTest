@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 const repoInput = require("./parse-repo") as {
   classifyRepoInput: (s: string) => { ok: true; href: string } | { ok: false; reason: string };
   REASON_TEXT: Record<string, string>;
-  MAX_INPUT_LENGTH: number;
+  FIELD_MAX_LENGTH: number;
 };
 
 /**
@@ -35,15 +35,6 @@ export default function ScoreForm() {
     startTransition(() => router.push(r.href));
   }
 
-  function paste(e: React.ClipboardEvent<HTMLInputElement>) {
-    // maxLength would cut an over-long paste silently, and the cut text might
-    // still parse as a different repository. Keep the field, say why.
-    if (e.clipboardData.getData("text").length > repoInput.MAX_INPUT_LENGTH) {
-      e.preventDefault();
-      fail("too_long");
-    }
-  }
-
   const state = reason === "unsupported_host" ? "unsupported-host" : reason ? "invalid" : pending ? "loading" : value ? "typing" : "empty";
   return (
     <form onSubmit={submit} className="max-w-xl" noValidate data-state={state} aria-busy={pending || undefined}>
@@ -58,11 +49,10 @@ export default function ScoreForm() {
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}
-          maxLength={repoInput.MAX_INPUT_LENGTH}
+          maxLength={repoInput.FIELD_MAX_LENGTH}
           placeholder="owner/name or https://…"
           value={value}
           onChange={(e) => { setValue(e.target.value); if (reason) setReason(""); }}
-          onPaste={paste}
           aria-invalid={reason ? true : undefined}
           aria-describedby={reason ? "score-repo-error score-repo-hint" : "score-repo-hint"}
           className="min-h-11 w-full min-w-0 rounded-lg border border-border bg-[var(--surface-solid)] px-4 text-base text-foreground"
