@@ -33,6 +33,7 @@ const { Worker } = require('worker_threads');
 const { AsyncResource } = require('async_hooks');
 // One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
+const { toPosix } = require('../../../src/core/repo-path.js');
 const { normaliseCoverage } = require('../../../src/core/tree-coverage.js');
 const { orderForHosted } = require('../../../src/core/hosted-priority.js');
 const { expandOneHop, repoWideModules, diffScopeSentence, diffScopeLimit } = require('../../../src/core/diff-scope.js');
@@ -210,6 +211,25 @@ function count(v) {
 }
 
 /**
+ * One failed engine check as `{ rule, severity, message, file, line }`. `file`/`line` are what the module
+ * attached to the check (`c.file`, or `c.details.file` for the older nested shape); null when it attached
+ * none (never guessed from the check name). The path is `/`-joined (repo-path.js, the one definition).
+ */
+function structuredFindingOf(c) {
+  const nested = c.details && typeof c.details === 'object' && !Array.isArray(c.details) ? c.details : {};
+  const rawFile = c.file || c.filePath || nested.file;
+  const rawLine = Number(c.line || nested.line);
+  const message = String(c.message || nested.message || c.name || '(no message)');
+  return {
+    rule: String(c.name || ''),
+    severity: ['error', 'warning', 'info'].includes(String(c.severity).toLowerCase()) ? String(c.severity).toLowerCase() : 'info',
+    message: message.slice(0, 500),
+    file: typeof rawFile === 'string' && rawFile ? toPosix(rawFile) : null,
+    line: Number.isInteger(rawLine) && rawLine > 0 ? rawLine : null,
+  };
+}
+
+/**
  * One engine module result (`TestResult.toJSON()`) → one website envelope.
  *
  * The engine names its clean and info counts `passedChecks` and
@@ -275,6 +295,12 @@ function translateResult(r) {
     details = lines;
   }
 
+  // The same failed checks as structured records, beside `details` (which stays as it was: stored rows and
+  // other readers depend on it). `details` flattens a finding to `[sev] <check name>` and drops the engine's
+  // message and its file/line, so a reader that must know WHERE a finding is (the paid fix run) cannot get it
+  // from there; it reads this instead. Same cap as `details`; a finding the engine gave no file for carries null.
+  const findings = failedChecks.slice(0, DETAIL_CAP_PER_MODULE).map(structuredFindingOf);
+
   return {
     name: r.module || r.name || 'unknown',
     status,
@@ -282,6 +308,7 @@ function translateResult(r) {
     issues,
     duration: r.duration || 0,
     details,
+    ...(findings.length > 0 ? { findings } : {}),
     bands: bandCountsOfResult(r),
     ...(r.skipped ? { skipped: r.skipped } : {}),
     // A module that could not look here (runner skipKind 'not_checked', e.g. cveFeed with undetailed advisories): the
