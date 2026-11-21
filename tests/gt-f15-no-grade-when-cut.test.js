@@ -11,7 +11,12 @@
  * grade would also pass if the code withheld every grade.
  */
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const ledger = require('./helpers/schema-ledger');
+
+// The badge's visibility gate asks the migration ledger for 0007 (scan_history.visibility).
+beforeEach(() => ledger.at(7));
+afterEach(() => ledger.reset());
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -277,7 +282,9 @@ describe('the two badge routes never render a letter for a cut scan', () => {
   class FakeResponse { constructor(body, init) { this.body = body; this.init = init; } }
   const nextServer = { NextResponse: FakeResponse, NextRequest: class {} };
   const badgeSvg = () => loadTsRoute('app/lib/badge-svg.ts');
-  const dbWith = (rows) => ({ getDb: () => async () => rows });
+  // Both queries a badge sends (the public-visibility gate on scan_history, then `scans`) get these rows;
+  // the repository counts as public so the stored-score behaviour under test is what is exercised.
+  const dbWith = (rows) => ({ getDb: () => async () => rows.map((r) => ({ visibility: 'public', ...r })) });
 
   function ownerRepoGet(rows) {
     const route = loadTsRoute('app/badge/[owner]/[repo]/route.ts', {

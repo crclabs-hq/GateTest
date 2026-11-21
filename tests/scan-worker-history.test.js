@@ -10,7 +10,7 @@ const { BUDGET_SKIP_REASON } = require('../website/app/lib/gate-verdict');
 const ledger = require('./helpers/schema-ledger');
 
 // The table is created by the migration runner (ADR-003): the store only asks the ledger.
-beforeEach(() => ledger.at(14));
+beforeEach(() => ledger.at(7));
 afterEach(() => ledger.reset());
 
 /** Fake sql capturing every statement; INSERT rows are kept for inspection. */
@@ -101,7 +101,7 @@ describe('the worker writes scan_history once per finished scan (GT-F.107)', () 
       assert.deepEqual({ ok: out.ok, ran: out.ran }, { ok: true, ran: 7 });
     } finally { console.warn = orig; }
     assert.equal(sql.inserts.length, 0);
-    assert.ok(warns.some((w) => /not checked: history row not written \(schema not checked: schema at 0, needs 14\)/.test(w)), warns.join('|'));
+    assert.ok(warns.some((w) => /not checked: history row not written \(schema not checked: schema at 0, needs 7\)/.test(w)), warns.join('|'));
     const r = await recordCompletedScan({ sql, repoUrl: 'https://x.test/o/r', tier: 't', scanResult: fullResult(), log: { warn() {} } });
     assert.equal(r.recorded, false);
   });

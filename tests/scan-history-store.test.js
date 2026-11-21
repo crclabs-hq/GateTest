@@ -29,7 +29,7 @@ const {
 const ledger = require('./helpers/schema-ledger');
 
 // The table and indexes are created by the migration runner (ADR-003): the store only asks the ledger.
-beforeEach(() => ledger.at(14));
+beforeEach(() => ledger.at(7));
 afterEach(() => ledger.reset());
 
 // ---------------------------------------------------------------------------
@@ -111,7 +111,7 @@ describe('ensureScanHistoryTable', () => {
   it('schema behind or unreadable: throws schema_not_checked, issues no query, and the source has no CREATE TABLE', async () => {
     const sql = makeFakeSql([[{ id: 1 }]]);
     ledger.at(0);
-    await assert.rejects(() => ensureScanHistoryTable(sql), (e) => e.code === 'schema_not_checked' && /schema at 0, needs 1/.test(e.message));
+    await assert.rejects(() => ensureScanHistoryTable(sql), (e) => e.code === 'schema_not_checked' && /schema at 0, needs 7/.test(e.message));
     await assert.rejects(() => saveScanResult({ sql, repoUrl: 'https://github.com/o/r', tier: 'full', totalIssues: 1, totalModules: 1 }), (e) => e.code === 'schema_not_checked');
     await assert.rejects(() => getRepoHistory(sql, 'https://github.com/o/r'), (e) => e.code === 'schema_not_checked');
     ledger.unreadable();

@@ -26,8 +26,8 @@ const { assertSchema } = require('./migrate/require-schema');
 
 const REPO_HASH_SALT = 'gatetest:scan_history:v1';
 
-/** Migration 0014 added scan_history.visibility; every read and write of it needs the ledger at this version. */
-const VISIBILITY_SCHEMA_VERSION = 14;
+/** Migration 0007 added scan_history.visibility; every read and write of it needs the ledger at this version. */
+const VISIBILITY_SCHEMA_VERSION = 7;
 
 /**
  * The visibility a row is stored with. ONLY the literal 'public' (the host's own signed statement,

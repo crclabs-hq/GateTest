@@ -8,7 +8,7 @@ const { BUDGET_SKIP_REASON } = require('../website/app/lib/gate-verdict');
 const ledger = require('./helpers/schema-ledger');
 
 // The table is created by the migration runner (ADR-003): the store only asks the ledger.
-beforeEach(() => ledger.at(14));
+beforeEach(() => ledger.at(7));
 afterEach(() => ledger.reset());
 
 const hoursAgo = (h) => new Date(Date.now() - h * 3600_000).toISOString();
