@@ -1,0 +1,68 @@
+'use strict';
+
+// A visitor who trims a URL ("/github/setup" -> "/github") must not hit a 404.
+// scripts/ops/list-parent-path-gaps.js walks website/app and names every
+// ancestor path that has descendant pages but no page, route or config
+// redirect of its own. This test fails on any gap outside ALLOWED, and proves
+// the lister itself with a scratch tree (control pair).
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { findGaps } = require('../scripts/ops/list-parent-path-gaps.js');
+const { makeTempDir } = require('./helpers/tmp-dir');
+
+const APP = path.join(__dirname, '..', 'website', 'app');
+
+// Parents deliberately without a page. Each needs a reason.
+const ALLOWED = {
+  // Owner's area (website/app/admin/**, another session); admin is sign-in
+  // gated and a trimmed /admin/integrations is not a public path.
+  '/admin/integrations': 'admin-gated, owned by the admin session',
+};
+
+// /legal gets its index page in PR #9769 (fix/public-index-nav). Until that
+// lands on main it is a known gap owned there; once it has a page it is simply
+// not a gap, so this entry is harmless and may be deleted.
+const FIXED_ELSEWHERE = new Set(['/legal']);
+
+function scratch(files) {
+  const root = makeTempDir('parent-paths-');
+  const app = path.join(root, 'app');
+  for (const f of files) {
+    const p = path.join(app, f);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, 'export default function P(){return null}\n');
+  }
+  return app;
+}
+
+describe('parent-path coverage', () => {
+  it('the real site has no parent-path 404 outside the allow-list', () => {
+    const gaps = findGaps(APP).filter((g) => !(g.path in ALLOWED) && !FIXED_ELSEWHERE.has(g.path));
+    assert.deepEqual(gaps, [], `parent paths with no page or redirect: ${gaps.map((g) => g.path).join(', ')}`);
+  });
+
+  it('every allow-list entry is still a real gap (no stale entries)', () => {
+    const live = new Set(findGaps(APP).map((g) => g.path));
+    for (const p of Object.keys(ALLOWED)) assert.ok(live.has(p), `${p} is no longer a gap: remove it from ALLOWED`);
+  });
+
+  it('control: a scratch tree with a gap is reported', () => {
+    const gaps = findGaps(scratch(['sec/a/page.tsx', 'sec/b/page.tsx']));
+    assert.deepEqual(gaps.map((g) => g.path), ['/sec']);
+  });
+
+  it('control: the same tree with an index passes; groups, dynamic, private and api are skipped', () => {
+    const app = scratch(['sec/page.tsx', 'sec/a/page.tsx', '(g)/x/page.tsx', '[id]/y/page.tsx', '_p/z/page.tsx', 'api/q/route.ts']);
+    assert.deepEqual(findGaps(app), []);
+  });
+
+  it('control: /connect and /github (the 2026-11-21 gaps) resolve via config redirects', () => {
+    const cfg = fs.readFileSync(path.join(__dirname, '..', 'website', 'next.config.ts'), 'utf8');
+    assert.match(cfg, /source: "\/github", destination: "\/github\/setup"/);
+    assert.match(cfg, /source: "\/connect", destination: "\/connect\/gluecron"/);
+  });
+});
