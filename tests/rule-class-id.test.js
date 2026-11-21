@@ -46,12 +46,32 @@ describe('classRuleId: control pairs', () => {
   });
 
   it('is idempotent and never returns an id it would change', () => {
-    for (const id of ['dependencies:wildcard:pip:requests', 'compat:css:grid', 'a11y:img-alt', 'x']) {
+    for (const id of ['dependencies:wildcard:pip:requests', 'compat:css:grid', 'a11y:img-alt', 'secrets']) {
       const c = classRuleId(id);
       assert.equal(classRuleId(c), c);
       assert.ok(isClassRuleId(c));
     }
     assert.equal(isClassRuleId('dependencies:wildcard:bundler:solid_queue'), false);
+  });
+
+  it('fail-closed: an unknown root drops the whole id, an unknown segment is stripped, at every position', () => {
+    assert.equal(classRuleId('acme-secret-pkg:x'), null);
+    assert.equal(classRuleId('some-new-module:acme-secret-pkg'), null);
+    assert.equal(classRuleId('dependencies:acme-secret-pkg'), 'dependencies');
+    assert.equal(classRuleId('security:acme-secret-pkg'), 'security');
+    assert.equal(classRuleId('toString:x'), null, 'a prototype name is not a root');
+    // controls: real ids stay whole
+    assert.equal(classRuleId('taint:sink:eval'), 'taint:sink:eval');
+    assert.equal(classRuleId('fake-fix:pattern:test-skipped'), 'fake-fix:pattern:test-skipped');
+    assert.equal(classRuleId('security:docker-root'), 'security:docker-root');
+  });
+
+  it('a customer-named viewport or scenario id never reaches an id', () => {
+    assert.equal(classRuleId('explorer:acme-ipad:discover:x'), 'explorer');
+    assert.equal(classRuleId('ai-guardrails:bypassed:acme-probe'), 'ai-guardrails:bypassed');
+    for (const head of gen.ENUM_HEADS) {
+      assert.ok(!/viewport|scenario|\br\.id\b/.test(head), `${head} takes its value from the scanned repo's config`);
+    }
   });
 
   it('ids carrying whitespace or a path are not classed at all', () => {
@@ -78,8 +98,20 @@ describe('server side: only class ids are stored; small samples are not publishe
     ] });
     assert.equal(r.ok, true);
     assert.equal(r.rulesRefused, 1);
+    assert.equal(r.rulesDropped, 0);
     assert.deepEqual(r.record.rules, [{ id: 'dependencies:wildcard:bundler', fired: 1, silenced: 0 }]);
     assert.ok(!JSON.stringify(r.record).includes('solid_queue'));
+  });
+
+  it('the server drops an id whose root is no module, counted in rulesDropped, using the engine function', () => {
+    const r = sanitizeRecord({ ...base, rules: [
+      { id: 'acme-secret-pkg:x', fired: 1, silenced: 0 },
+      { id: 'security:acme-secret-pkg', fired: 1, silenced: 0 },
+      { id: 'taint:sink:eval', fired: 1, silenced: 0 },
+    ] });
+    assert.equal(r.rulesDropped, 1);
+    assert.equal(r.rulesRefused, 1);
+    assert.deepEqual(r.record.rules.map((x) => x.id), ['taint:sink:eval']);
   });
 
   it('the hosted estate record carries class ids too', () => {
@@ -107,6 +139,8 @@ describe('server side: only class ids are stored; small samples are not publishe
     assert.equal(noTransaction, false);
     assert.equal(blocks.length, 3);
     assert.match(sql, /RAISE NOTICE '0007 telemetry_rule_class_ids: %/);
+    assert.match(sql, /vocab \? seg/, 'an enum value must be one our source spells');
+    assert.match(sql, /NOT \(node \? 'm'\)/, 'an unknown root is dropped');
     assert.match(sql, /IS DISTINCT FROM \(e->>'id'\)/, 'only rows with a non-class id are rewritten');
   });
 });
@@ -141,8 +175,8 @@ describe('every id constructor in src/', () => {
   });
 
   it('a listed enum segment survives (positive control)', () => {
-    assert.equal(classRuleId('security:some-rule-code:src:3'), 'security:some-rule-code');
-    assert.equal(classRuleId('cookie-sec:httponly-missing'), 'cookie-sec:httponly-missing');
+    assert.equal(classRuleId('security:docker-root:src:3'), 'security:docker-root');
+    assert.equal(classRuleId('ai-guardrails:bypassed:p1'), 'ai-guardrails:bypassed');
   });
 
   it('a new customer-derived constructor is dropped until someone lists it', () => {

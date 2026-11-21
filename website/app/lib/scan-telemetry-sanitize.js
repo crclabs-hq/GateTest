@@ -14,7 +14,7 @@
 // private copy here dropped PARTIAL / NOT_CHECKED to BLOCKED, 2026-10-15).
 const { GATE_STATUSES } = require('../../../src/core/report-schema');
 // The one definition of a rule CLASS id (engine: src/core/rule-class-id.js).
-const { isClassRuleId } = require('../../../src/core/rule-class-id');
+const { classRuleId } = require('../../../src/core/rule-class-id');
 
 const MAX_MODULE_LEN = 100;
 const MAX_SOURCE_LEN = 20;
@@ -78,7 +78,7 @@ function hasForbiddenKey(obj) {
 
 /**
  * Validate + sanitize one incoming record.
- * @returns {{ok: true, record: object, rulesRefused: number} | {ok: false, reason: string}}
+ * @returns {{ok: true, record: object, rulesRefused: number, rulesDropped: number} | {ok: false, reason: string}}
  */
 function sanitizeRecord(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -109,6 +109,7 @@ function sanitizeRecord(raw) {
   if (rulesRaw.length > MAX_RULES_PER_RECORD) return { ok: false, reason: 'too-many-rules' };
   const rules = [];
   let rulesRefused = 0;
+  let rulesDropped = 0;
   for (const r of rulesRaw) {
     if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
     if (hasForbiddenKey(r)) return { ok: false, reason: 'forbidden-key-in-rule' };
@@ -118,7 +119,11 @@ function sanitizeRecord(raw) {
     // `dependencies:wildcard:bundler:solid_queue` embeds the scanned repo's
     // dependency name; it is refused (not stored, not collapsed), the rest of
     // the record is kept, and the count is reported.
-    if (!isClassRuleId(id)) { rulesRefused++; continue; }
+    // Same function and table as the engine. An id whose root is no module's id
+    // prefix is dropped whole (rulesDropped); one with an unknown segment is refused.
+    const cls = classRuleId(id);
+    if (cls === null) { rulesDropped++; continue; }
+    if (cls !== id) { rulesRefused++; continue; }
     rules.push({ id, fired: nonNegInt(r.fired), silenced: nonNegInt(r.silenced) });
   }
   // Optional usage counts: carried only when the client sent a real number, so
@@ -146,6 +151,7 @@ function sanitizeRecord(raw) {
       rules,
     },
     rulesRefused,
+    rulesDropped,
   };
 }
 

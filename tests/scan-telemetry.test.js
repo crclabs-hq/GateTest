@@ -295,8 +295,8 @@ describe('scan-telemetry — per-rule counts', () => {
       module: 'hardcodedUrl', status: 'failed', errors: 2, warnings: 1, softErrors: 0, checks: [
         { name: 'hardcoded-url:localhost:src/cfg.js:1', file: 'src/cfg.js', line: 1, passed: false, severity: 'error' },
         { name: 'hardcoded-url:localhost:src/other.js:9', file: 'src/other.js', line: 9, passed: false, severity: 'error' },
-        { name: 'hardcoded-url:ip:src/net.js:3', file: 'src/net.js', line: 3, passed: false, severity: 'warning', suppressed: true, suppressReason: 'ignore-file' },
-        { name: 'hardcoded-url:ip:src/net2.js:4', file: 'src/net2.js', line: 4, passed: false, severity: 'warning', suppressed: true, suppressReason: 'baseline' },
+        { name: 'hardcoded-url:private-ip:src/net.js:3', file: 'src/net.js', line: 3, passed: false, severity: 'warning', suppressed: true, suppressReason: 'ignore-file' },
+        { name: 'hardcoded-url:private-ip:src/net2.js:4', file: 'src/net2.js', line: 4, passed: false, severity: 'warning', suppressed: true, suppressReason: 'baseline' },
         { name: 'hardcoded-url:ok', passed: true },
         { name: 'weird rule with a space:src/x.js:2', file: 'src/x.js', line: 2, passed: false },
         { name: 'unmatched:src\\win\\path.js:7', file: 'src/win/path.js', line: 7, passed: false },
@@ -307,14 +307,14 @@ describe('scan-telemetry — per-rule counts', () => {
   it('counts fired and silenced per rule id, with the file:line stripped', () => {
     const rec = scanTelemetry._buildRecord(withRules(), { source: 'cli' });
     assert.deepEqual(rec.rules, [
-      { id: 'hardcoded-url:ip', fired: 0, silenced: 1 },
       { id: 'hardcoded-url:localhost', fired: 2, silenced: 0 },
+      { id: 'hardcoded-url:private-ip', fired: 0, silenced: 1 },
     ]);
   });
 
   it('a baselined finding is "real, fix later", not a dismissal — never counted as silenced', () => {
     const rec = scanTelemetry._buildRecord(withRules(), { source: 'cli' });
-    assert.equal(rec.rules.find((r) => r.id === 'hardcoded-url:ip').silenced, 1, 'only the ignore-file suppression');
+    assert.equal(rec.rules.find((r) => r.id === 'hardcoded-url:private-ip').silenced, 1, 'only the ignore-file suppression');
   });
 
   it('an id that still carries a path separator or whitespace is dropped, not shipped', () => {
@@ -333,9 +333,9 @@ describe('scan-telemetry-sanitize — per-rule counts', () => {
   const base = { source: 'cli', suite: 'quick', gateStatus: 'BLOCKED', durationMs: 1, totalErrors: 1, totalWarnings: 0, modules: [] };
 
   it('accepts identifier-shaped rule ids with integer counts', () => {
-    const r = sanitizeRecord({ ...base, rules: [{ id: 'security:eval-usage', fired: 2, silenced: 1 }, { id: 'hardcoded-url:localhost', fired: '3', silenced: -1 }] });
+    const r = sanitizeRecord({ ...base, rules: [{ id: 'security:docker-root', fired: 2, silenced: 1 }, { id: 'hardcoded-url:localhost', fired: '3', silenced: -1 }] });
     assert.equal(r.ok, true);
-    assert.deepEqual(r.record.rules, [{ id: 'security:eval-usage', fired: 2, silenced: 1 }, { id: 'hardcoded-url:localhost', fired: 0, silenced: 0 }]);
+    assert.deepEqual(r.record.rules, [{ id: 'security:docker-root', fired: 2, silenced: 1 }, { id: 'hardcoded-url:localhost', fired: 0, silenced: 0 }]);
   });
 
   it('REJECTS a rule id that looks like a path or prose, and a rule carrying a forbidden key', () => {

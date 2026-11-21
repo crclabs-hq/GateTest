@@ -31,11 +31,13 @@ const SRC = path.join(ROOT, 'src');
 const TABLE_PATH = path.join(SRC, 'core', 'rule-class-table.json');
 
 // Heads whose dynamic segment is a value from one of OUR rule tables (a rule
-// code, a verdict, a viewport name), never read from the scanned tree.
+// code, a verdict), never read from the scanned tree or its config. Each was
+// traced to a fixed table in our code (listed in the PR that last changed this).
+// NOT here, because the scanned repo's own config names the value: the explorer
+// viewport name (.gatetest.json explorerConfig.viewports) and the ai-guardrails
+// scenario id (modules.aiGuardrails.scenarios).
 const ENUM_HEADS = Object.freeze([
   'ai-guardrails:${r.verdict}',
-  'ai-guardrails:${r.verdict}:${r.id}',
-  'ai-guardrails:probe-error:${r.id}',
   'bash-safety:${rule.code}',
   'compat:css:${feature}',
   'compat:css:vendor-only:${feature}',
@@ -47,8 +49,6 @@ const ENUM_HEADS = Object.freeze([
   'estate:${o.verdict}',
   'estate:${t.rule}',
   'fake-fix:pattern:${id}',
-  'explorer:${viewport.name}',
-  'explorer:${viewport.name}:${type}',
   'forensicStub:${h.rule}',
   'noSlop:${h.rule}',
   'redos:${legacy}',
@@ -66,6 +66,7 @@ const ENUM_HEADS = Object.freeze([
 
 const STATIC_OK = /^[A-Za-z0-9_.@*-]*$/;
 const ROOT_OK = /^[A-Za-z][A-Za-z0-9-]{1,39}$/;
+const TOKEN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 
 function walk(dir, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -181,18 +182,59 @@ function constructorsOf(text) {
   return found;
 }
 
-/** Every distinct constructor under src/, as its segment list, sorted. */
+/**
+ * Every distinct constructor under src/, as its segment list, sorted. A
+ * constructor found under src/modules/ marks its root as a module's id prefix.
+ */
 function extractConstructors(srcDir = SRC) {
   const seen = new Map();
+  // Files whose id literals are emitted checks: the modules, the per-language rule
+  // tables, and the two core files that name rules the registry keys on.
+  const emitters = ['modules', 'core/language-rules'].map((d) => path.join(srcDir, d) + path.sep);
+  const emitterFiles = ['core/confidence.js', 'core/rule-identity.js'].map((f) => path.join(srcDir, f));
+  // Rule tables a module reads its enum values from live in src/core/*rules*.js.
+  const ruleTables = walk(path.join(srcDir, 'core')).filter((f) => /rules?[^/]*\.js$/.test(f) && !f.includes(`${path.sep}language-rules${path.sep}`));
+  const fileVocab = new Map();
+  const rootFiles = new Map();
   for (const f of walk(srcDir)) {
-    for (const segs of constructorsOf(fs.readFileSync(f, 'utf8'))) seen.set(segs.join(':'), segs);
+    const text = fs.readFileSync(f, 'utf8');
+    const inModules = emitters.some((d) => f.startsWith(d)) || emitterFiles.includes(f);
+    fileVocab.set(f, vocabOf(text));
+    for (const segs of constructorsOf(text)) {
+      const key = segs.join(':');
+      const prior = seen.get(key);
+      const entry = prior || segs;
+      if (inModules || (prior && prior.fromModule)) entry.fromModule = true;
+      seen.set(key, entry);
+      if (!rootFiles.has(segs[0])) rootFiles.set(segs[0], new Set());
+      rootFiles.get(segs[0]).add(f);
+    }
   }
-  return [...seen.values()].sort((a, b) => (a.join(':') < b.join(':') ? -1 : 1));
+  const list = [...seen.values()].sort((a, b) => (a.join(':') < b.join(':') ? -1 : 1));
+  // An enum value is accepted only if it is a token OUR source spells: a string
+  // literal in a file that emits the root, or in a core rule table. A value the
+  // scanned repo supplies is not in our source.
+  list.vocab = new Map();
+  for (const [root, files] of rootFiles) {
+    const v = new Set();
+    for (const f of [...files, ...ruleTables]) for (const t of fileVocab.get(f) || []) v.add(t);
+    list.vocab.set(root, [...v].sort());
+  }
+  return list;
+}
+
+/** The kebab-case rule tokens a source file spells in string literals. */
+function vocabOf(text) {
+  const out = new Set();
+  for (const body of literalsOf(text)) {
+    for (const part of body.split(':')) if (TOKEN.test(part)) out.add(part);
+  }
+  return out;
 }
 
 function node() { return {}; }
 
-/** The table: { c: {literal: node}, w: node, x: true } per node. */
+/** The table: { c: {literal: node}, w: enum child, x: customer child, m: root is a module id prefix } per node. */
 function buildTable(constructors, enumHeads = ENUM_HEADS) {
   const enums = new Set(enumHeads);
   const root = node();
@@ -202,6 +244,7 @@ function buildTable(constructors, enumHeads = ENUM_HEADS) {
     let cur = root;
     cur.c = cur.c || {};
     cur = cur.c[segs[0]] = cur.c[segs[0]] || node();
+    if (segs.fromModule) cur.m = 1;
     for (let i = 1; i < segs.length; i++) {
       const seg = segs[i];
       if (!isDynamic(seg)) {
@@ -218,6 +261,10 @@ function buildTable(constructors, enumHeads = ENUM_HEADS) {
         break;
       }
     }
+  }
+  const vocab = constructors.vocab || new Map();
+  for (const [name, rootNode] of Object.entries(root.c)) {
+    if (JSON.stringify(rootNode).includes('"w"') && vocab.has(name)) rootNode.v = vocab.get(name);
   }
   const walkNodes = (n, trail) => {
     if (n.w && n.x) conflicts.push(trail.join(':'));
