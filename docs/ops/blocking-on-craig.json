@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-20",
+  "updated": "2026-11-21",
   "items": [
     {
       "id": "stripe-live-delayed-payment-events",
@@ -429,13 +429,13 @@
     },
     {
       "id": "blue-green-install",
-      "title": "Install the blue/green deploy on box 161 (script merged in #667, fallback in #685)",
+      "title": "Install the blue/green deploy on box 161 (script merged in #667, fallback in #685) — OBSOLETE: box 161 is destroyed and the blue/green code was removed (fix/retire-box-161-leftovers, 2026-11-21)",
       "since": "2026-09-22",
       "unblocks": "Zero-downtime deploys: every merge currently answers 502 for a few seconds while the unit restarts in place. Until installed, pull-deploy.sh falls back to in-place with a warning (#685).",
       "step": "Run the \"Blue/green\" block in docs/deploy/PULL-DEPLOY.md: git pull, install-pull-deploy.sh, daemon-reload, start gatetest-web@3000, confirm platform-status on 10.0.1.1:3000, stop and disable the old unit, write 3000 to /var/lib/gatetest/pull-deploy-active-port, grep the Traefik dynamic file for the 300[01] upstream line.",
       "where": "box 161 as root",
       "priority": 1,
-      "done": false
+      "done": true
     },
     {
       "id": "mp-webhook-secret",
