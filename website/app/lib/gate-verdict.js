@@ -365,7 +365,7 @@ function unreadEntriesOf(u) {
 function unreadReasonText(reason) {
   const mib = DEFAULT_MAX_FILE_BYTES / (1024 * 1024);
   if (reason === UNREAD_REASON_BEYOND_CAP) return { why: 'beyond the file cap', action: 'reduce how many files this change touches, or re-run' };
-  return { why: `binary, or over the per-file read limit (${mib} MiB)`, action: `split the file or keep it under ${mib} MiB` };
+  return { why: `binary, or over the per-file read limit (${mib} MiB)`, action: `text files over ${mib} MiB are not read (keep it under, or split it); binary files are never read` };
 }
 
 /**
@@ -395,8 +395,8 @@ function unreadChangedFilesOf(scanResult) {
  *  and Unicode line separators become spaces, a backtick becomes an apostrophe (it would close the span),
  *  and a long path is cut. Inside a span a mention, link, tag or pipe is literal. */
 function pathCodeSpan(p) {
-  const flat = String(p).replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g, ' ').replace(/`/g, "'").trim();
-  return `\`${flat.length > 120 ? `${flat.slice(0, 119)}…` : flat}\``;
+  const flat = String(p).replace(PATH_INVISIBLE, ' ').replace(/`/g, "'").trim();
+  return `\`${cutCodePoints(flat, 120)}\``;
 }
 
 /**
@@ -410,19 +410,34 @@ function unreadChangedStatusText(scanResult) {
   if (!f || f.paths.length === 0) return null;
   const head = `${GATE_SHAPES.PARTIAL} Not judged: ${f.count} changed file${f.count === 1 ? '' : 's'} not read`;
   const tail = ' · not a pass';
+  const names = f.paths.map((x) => String(x.path).replace(PATH_INVISIBLE, ' ').replace(/[`*_[\]<>|]/g, '').trim()).filter(Boolean);
+  // The tail is reserved first: it is the part that says this is not a pass, so no name may push it out.
+  const room = 140 - head.length - tail.length;
   let listed = '';
   let shown = 0;
-  for (const x of f.paths) {
-    const name = safePathText(x.path);
+  for (const name of names) {
     const left = f.count - shown - 1;
-    const piece = `${shown === 0 ? ': ' : ', '}${name}`;
     const more = left > 0 ? ` +${left} more` : '';
-    if (shown > 0 && (head + listed + piece + more + tail).length > 140) break;
-    listed += piece;
-    shown++;
+    const sep = shown === 0 ? ': ' : ', ';
+    const avail = room - listed.length - sep.length - more.length;
+    if (shown === 0) {
+      let fitted = middleCut(name, avail);
+      // The limit is in UTF-16 units: shorten until it fits (an astral character is two).
+      while (fitted && fitted.length > avail) fitted = middleCut(name, Array.from(fitted).length - 1);
+      if (!fitted) break;
+      listed = `${sep}${fitted}`;
+      shown++;
+      if (fitted !== name) break;
+    } else {
+      if (name.length > avail) break;
+      listed += `${sep}${name}`;
+      shown++;
+    }
   }
   const rest = f.count - shown;
-  return `${head}${listed}${rest > 0 ? ` +${rest} more` : ''}${tail}`.slice(0, 140);
+  const tailMore = shown > 0 && rest > 0 ? ` +${rest} more` : '';
+  if (shown > 0 && `${listed}${tailMore}`.length > room) listed = '', shown = 0;
+  return `${head}${listed}${shown > 0 ? tailMore : ''}${tail}`;
 }
 
 /**
@@ -461,8 +476,28 @@ function unreadFilesOf(scanResult) {
  *  separators (U+0085, U+2028, U+2029) become spaces,
  *  markdown punctuation is dropped, and the result is capped at 120 characters. */
 function safePathText(p) {
-  const flat = String(p).replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g, ' ').replace(/[`*_[\]<>|]/g, '').trim();
-  return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat;
+  const flat = String(p).replace(PATH_INVISIBLE, ' ').replace(/[`*_[\]<>|]/g, '').trim();
+  return cutCodePoints(flat, 120);
+}
+
+// Control characters, line separators, and the bidi and zero-width characters a path could use to spoof
+// how it reads (`a<RLO>exe.js`): all become a space.
+const PATH_INVISIBLE = /[\u0000-\u001f\u007f\u0085\u2028\u2029\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]+/g;
+
+/** `s` cut to at most `max` code points (never inside a surrogate pair), with an ellipsis when cut. */
+function cutCodePoints(s, max) {
+  const cps = Array.from(s);
+  return cps.length > max ? `${cps.slice(0, max - 1).join('')}…` : s;
+}
+
+/** Middle-truncate to `max` code points, keeping the end (the basename) whole where it can. */
+function middleCut(s, max) {
+  const cps = Array.from(s);
+  if (cps.length <= max) return s;
+  if (max < 4) return '';
+  const tail = Math.min(cps.length, Math.max(1, Math.floor((max - 1) / 2)));
+  const head = max - 1 - tail;
+  return `${cps.slice(0, head).join('')}…${cps.slice(cps.length - tail).join('')}`;
 }
 
 /**
