@@ -121,7 +121,7 @@ const SHRINKING_ALLOWLIST = {
   //     (or leave this list) the session that page family is restyled. ---
   'components/howitworks/ArchitectureDiagram.tsx': 16, // hand-rolled SVG diagram on /how-it-works
   'scan/status/page.tsx': 11,
-  'playground/page.tsx': 1, // 7 until onboarding PR 12: severity is drawn by StateGlyph now, not by rgba accents
+  'playground/_components/ResultVerdict.tsx': 1, // the grey no-grade ring colour moved here with the grade ring (7 literals in page.tsx until onboarding PR 12: severity is drawn by StateGlyph now, not by rgba accents)
   'preview/_components/LiveRun.tsx': 2,
   'for/typescript/page.tsx': 1,
   'layout.tsx': 1,
