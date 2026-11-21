@@ -47,16 +47,22 @@ async function resolveFullReportAccessState({ isAdmin, sessionId, stripeSecretKe
     console.error('[GateTest] full-report-auth: Stripe session lookup failed:', err);
     return { access: 'not_checked', reason: 'lookup_failed' };
   }
-  if (!session || typeof session !== 'object') return { access: 'not_checked', reason: 'bad_response' };
+  if (!session || typeof session !== 'object') {
+    logNotChecked('bad_response', null);
+    return { access: 'not_checked', reason: 'bad_response' };
+  }
   if (session.error && typeof session.error === 'object') {
     // Only Stripe saying the session does not exist is a definite "no"; any other error
     // (rate limit, api error, bad key) is a check that did not happen.
-    return session.error.code === 'resource_missing'
-      ? { access: 'denied', reason: 'not_found' }
-      : { access: 'not_checked', reason: 'stripe_error' };
+    if (session.error.code === 'resource_missing') return { access: 'denied', reason: 'not_found' };
+    logNotChecked('stripe_error', session);
+    return { access: 'not_checked', reason: 'stripe_error' };
   }
   // A truncated or empty reply parses to {}: no payment_status is an unreadable answer, not "unpaid".
-  if (typeof session.payment_status !== 'string') return { access: 'not_checked', reason: 'bad_response' };
+  if (typeof session.payment_status !== 'string') {
+    logNotChecked('bad_response', session);
+    return { access: 'not_checked', reason: 'bad_response' };
+  }
   // Paid is not enough: the session must be for THIS report (the website tier for the
   // web scanner, the WordPress tier for the wp scanner) and for THIS site (paid-session.js).
   const meta = session.metadata && typeof session.metadata === 'object' ? session.metadata : {};
@@ -66,6 +72,15 @@ async function resolveFullReportAccessState({ isAdmin, sessionId, stripeSecretKe
     target: { url },
   });
   return d.ok ? { access: 'granted', reason: 'paid' } : { access: 'denied', reason: d.reason || 'denied' };
+}
+
+/** One operator line for an unreadable provider reply: fixed words, the HTTP status and the
+ *  provider's error type/code only (each cut to 40 safe characters); never the key, the id, the URL or the body. */
+function logNotChecked(reason, session) {
+  const safe = (v) => (typeof v === 'string' ? v.replace(/[^\w.-]/g, '').slice(0, 40) : '') || 'none';
+  const e = session && typeof session === 'object' && session.error && typeof session.error === 'object' ? session.error : {};
+  const status = session && typeof session.httpStatus === 'number' ? session.httpStatus : 'unknown';
+  console.error(`[GateTest] full-report-auth: payment lookup not checked reason=${reason} http=${status} type=${safe(e.type)} code=${safe(e.code)}`);
 }
 
 /** Boolean form, fail CLOSED: only 'granted' is true; not_checked is false and never unlocks. */
@@ -110,6 +125,9 @@ function defaultFetchStripeSession(sessionId, stripeSecretKey, timeoutMs = STRIP
       (res) => {
         const chunks = [];
         let size = 0;
+        const httpStatus = res.statusCode;
+        // The status rides on the parsed body, non-enumerable, so callers can log it and nothing serialises it.
+        const withStatus = (o) => { if (o && typeof o === 'object') Object.defineProperty(o, 'httpStatus', { value: httpStatus, enumerable: false }); return o; };
         res.on('data', (c) => {
           size += c.length;
           if (size > STRIPE_MAX_BODY_BYTES) { finish(reject, new Error('response too large')); req.destroy(); return; }
@@ -117,9 +135,9 @@ function defaultFetchStripeSession(sessionId, stripeSecretKey, timeoutMs = STRIP
         });
         res.on('end', () => {
           try {
-            finish(resolve, JSON.parse(Buffer.concat(chunks).toString('utf-8')));
+            finish(resolve, withStatus(JSON.parse(Buffer.concat(chunks).toString('utf-8'))));
           } catch {
-            finish(resolve, {});
+            finish(resolve, withStatus({}));
           }
         });
         res.on('error', (e) => finish(reject, e));

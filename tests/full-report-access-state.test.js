@@ -182,3 +182,46 @@ test('one sentence everywhere: the checkout page says the same first two sentenc
   assert.doesNotMatch(copy.PAYMENT_NOT_CHECKED_BODY, /stripe|claude|anthropic|you have not paid/i);
   assert.match(copy.PAYMENT_NOT_CHECKED_BODY, /does not affect your payment/);
 });
+
+test('an unreadable provider reply logs exactly one fixed line (status, type, code); a definite denied logs nothing', async () => {
+  const origReq = https.request;
+  const origErr = console.error;
+  const KEY = 'sk_test_SENTINELKEY123';
+  const SID = 'cs_test_SESSIONSENTINEL9';
+  const BODY = 'RAWBODYTEXT-secret-detail';
+  const lines = [];
+  console.error = (...a) => lines.push(a.map(String).join(' '));
+  const cases = [
+    [401, { error: { type: 'invalid_request_error', code: 'api_key_expired', message: BODY } }, /http=401 type=invalid_request_error code=api_key_expired/],
+    [403, { error: { type: 'invalid_request_error', code: 'forbidden', message: BODY } }, /http=403 /],
+    [429, { error: { type: 'rate_limit_error', message: BODY } }, /http=429 type=rate_limit_error code=none/],
+    [500, BODY, /http=500 /],
+    [200, '{"payment_status":"pa' + BODY, /http=200 /],
+  ];
+  try {
+    for (const [status, payload, expect] of cases) {
+      lines.length = 0;
+      const server = http.createServer((q, res) => {
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(typeof payload === 'string' ? payload : JSON.stringify(payload));
+      });
+      await new Promise((r) => server.listen(0, '127.0.0.1', r));
+      https.request = (opts, cb) => http.request({ ...opts, hostname: '127.0.0.1', port: server.address().port }, cb);
+      const r = await core.resolveFullReportAccessState({
+        isAdmin: false, sessionId: SID, stripeSecretKey: KEY, capability: 'full_report_web', url: 'https://example.com',
+        fetchStripeSession: (id, k) => core.defaultFetchStripeSession(id, k, 2000),
+      });
+      await new Promise((r2) => server.close(r2));
+      assert.equal(r.access, 'not_checked', String(status));
+      assert.equal(lines.length, 1, `one line for ${status}`);
+      assert.match(lines[0], /^\[GateTest\] full-report-auth: payment lookup not checked reason=/);
+      assert.match(lines[0], expect);
+      for (const secret of [KEY, SID, BODY, 'example.com']) assert.ok(!lines[0].includes(secret), `${status} line leaks ${secret}`);
+    }
+    for (const session of [{ payment_status: 'unpaid', metadata: PAID.metadata }, { error: { code: 'resource_missing' } }, PAID]) {
+      lines.length = 0;
+      await core.resolveFullReportAccessState({ isAdmin: false, sessionId: SID, stripeSecretKey: KEY, capability: 'full_report_web', url: 'https://example.com', fetchStripeSession: async () => session });
+      assert.equal(lines.length, 0, 'a definite answer logs nothing');
+    }
+  } finally { console.error = origErr; https.request = origReq; }
+});
