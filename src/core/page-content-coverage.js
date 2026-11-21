@@ -26,6 +26,17 @@ const MAX_IFRAMES = 3;
 const IFRAME_FETCH_TIMEOUT_MS = 5000;
 const IFRAME_BODY_CAP = 1024 * 1024;
 
+/**
+ * Why an iframe fetch failed, from a closed set. The guard's own `reason` can carry the address a
+ * name resolved to; a hosted scan must not repeat it. Protocol and redirect refusals say so, any other
+ * refusal is "blocked", and anything that is not a guard refusal is "error".
+ */
+function closedFetchReason(err) {
+  const r = err && typeof err.reason === 'string' ? err.reason : '';
+  if (r === 'unsupported-protocol' || r === 'too-many-redirects') return r;
+  return r ? 'blocked' : 'error';
+}
+
 function notInspected(kind, reason) {
   return { inspected: false, kind, reason };
 }
@@ -102,7 +113,7 @@ async function fetchIframeHtml(src, pageUrl, opts) {
     }
     return await readCapped(got.response, abs.pathname);
   } catch (err) {
-    return notInspected('iframe-unreachable', `iframe ${abs.pathname} could not be fetched (${err && err.reason ? err.reason : 'error'})`);
+    return notInspected('iframe-unreachable', `iframe ${abs.pathname} could not be fetched (${closedFetchReason(err)})`);
   } finally {
     clearTimeout(timer);
   }

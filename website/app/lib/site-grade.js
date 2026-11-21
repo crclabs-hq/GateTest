@@ -306,7 +306,7 @@ function a11yEvidence({ results, livePage }) {
   // An SPA shell, an image or an API endpoint ends in a different summary line; only a page the module audited in full counts.
   const summary = mod.checks.find((c) => c && c.name === 'a11y:live-summary');
   if (!String(summary.message || '').startsWith('Live accessibility check:')) {
-    return { checked: false, reason: summary.message || 'the page could not be audited for accessibility' };
+    return { checked: false, reason: summary.message ? customerSafeReason(summary.message) : 'the page could not be audited for accessibility' };
   }
   return { checked: true, findings: groupFailed(mod.checks) };
 }

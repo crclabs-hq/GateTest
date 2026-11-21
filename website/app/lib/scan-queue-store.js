@@ -1375,6 +1375,11 @@ function isTerminalScanResult(scanResult, message) {
   const reason = scanResult && typeof scanResult.notCheckedReason === 'string' ? scanResult.notCheckedReason : '';
   const m = /^git-host:([a-z_]+)$/.exec(reason);
   if (m) return TERMINAL_READ_KINDS.has(m[1]);
+  // An untyped failure carries a closed scan-error.js code (scan-executor.ts failureResult): a repository
+  // that is not there or not readable fails identically every time; anything else (a crash, a timeout,
+  // a rate limit, a host fault) can clear. The text rule below stays for results that carry no code.
+  const code = scanResult && typeof scanResult.errorCode === 'string' ? scanResult.errorCode : '';
+  if (code) return code === 'repo-not-found' || code === 'private-or-missing';
   return isTerminalScanError(message);
 }
 

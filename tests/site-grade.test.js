@@ -248,7 +248,7 @@ describe('gradeScan: what each category reads out of a real URL scan', () => {
     const shell = '<!doctype html><html lang="en"><head><title>App</title></head><body><div id="root"></div><script src="/app.js"></script></body></html>';
     const g = await scan(page(HARDENED, shell));
     assert.equal(g.categories.a11y.checked, false);
-    assert.match(g.categories.a11y.reason, /SPA shell/);
+    assert.match(g.categories.a11y.reason, /built in the browser/);
     assert.notEqual(g.grade, 'A', 'an unmeasured category can never ride to an A');
     assert.equal(g.grade, 'B');
   });

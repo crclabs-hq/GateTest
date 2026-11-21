@@ -50,9 +50,15 @@ function isVerificationFailure(err) {
   return VERIFICATION_CODES.has(code) || VERIFICATION_CODE_PREFIXES.test(code);
 }
 
+// Node's own TLS / DNS / socket codes: the only error text this reason may carry. Anything else (a message,
+// an address, a hostname an error string embeds) is "unknown error" (not-checked-reason.js, allow-list rule).
+const KNOWN_ERROR_CODES = /^(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ESOCKETTIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE|ERR_TLS_[A-Z_]+|ERR_SSL_[A-Z_]+|CERT_[A-Z_]+|UNABLE_TO_[A-Z_]+|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|HOSTNAME_MISMATCH)$/;
+
 function describeError(err) {
-  const code = err && (err.code || err.message);
-  return `the TLS handshake did not complete (${String(code || 'unknown error').slice(0, 80)})`;
+  // Our own SSRF guard refuses with exactly this fixed token as the message; every other message is dropped.
+  const guardRefusal = err && err.message === 'resolves-to-private-address' ? err.message : null;
+  const code = err && typeof err.code === 'string' && KNOWN_ERROR_CODES.test(err.code) ? err.code : guardRefusal || 'unknown error';
+  return `the TLS handshake did not complete (${code})`;
 }
 
 /**

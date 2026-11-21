@@ -20,6 +20,18 @@ import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSum
 import { changedLines, lineInChange } from "./changed-lines";
 import { planDiffScope } from "./diff-scope";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
+// The closed vocabulary for a read failure that has no curated typed message (scan-error.js: the one
+// definition the playground stream route uses) and the closed log record (not-checked-reason.js).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const scanErrors = require("./scan-error") as {
+  classifyRepoReadFailure: (message: string) => string;
+  scanErrorView: (code: string) => { code: string; sentence: string };
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { logRecord } = require("./not-checked-reason") as {
+  logRecord: (r: { where: string; code: string; err?: unknown; text?: string }) => void;
+};
+
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("./repo-url") as {
   parseHostedRepoUrl: (raw: unknown) => { host: "github" | "gluecron"; owner: string; repo: string } | null;
@@ -146,6 +158,8 @@ export interface ScanResult {
   duration: number;
   authSource?: string | null;
   error?: string;
+  /** the closed scan-error.js code behind `error` when it came from an untyped failure; the raw cause is in the log only */
+  errorCode?: string;
   /** set when the target could honestly not be checked (Doctrine #1's third
    *  state) rather than failed/retried — e.g. a gitlab.com project that is
    *  private, missing, or otherwise inaccessible without a credential we
@@ -234,6 +248,19 @@ function stripeApi(
 function scopedEngineFailure(requested: string[] | undefined, engineMeta?: Record<string, unknown>): string | null {
   if (!requested || !engineMeta || !engineMeta.error) return null;
   return `module-scoped scan could not run (${String(engineMeta.error)}); not checked: ${requested.join(", ")}`;
+}
+
+/**
+ * A failure with no curated typed message: the result carries a closed code and its sentence, never the
+ * raw cause (a host name, an env variable, a path, a stack). The raw cause goes to the log as a closed record.
+ */
+function failureResult(startTime: number, prefix: string, raw: unknown, authSource?: string | null, forceCode?: string): ScanResult {
+  const text = raw instanceof Error ? raw.message : String(raw ?? "");
+  const code = forceCode ?? scanErrors.classifyRepoReadFailure(text);
+  logRecord({ where: "scan-executor", code, err: raw instanceof Error ? raw : undefined, text });
+  const result = emptyResult(startTime, `${prefix}${scanErrors.scanErrorView(code).sentence}`, authSource);
+  result.errorCode = code;
+  return result;
 }
 
 function emptyResult(startTime: number, error: string, authSource?: string | null): ScanResult {
@@ -442,7 +469,11 @@ export async function runScan(
   // reaches the server's own token; the worker and the other callers keep resolveRepoAuth.
   const auth = opts.credential ?? await resolveRepoAuth(owner, repo, { host });
   if (!opts.credential && host === "gluecron" && !auth.token) {
-    return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Gluecron could not be read"}`, auth.source);
+    // Two of the host-ping outcomes are curated sentences about the customer's own repository; the rest
+    // ("No Merjax token configured (MERJAX_API_TOKEN ...)") name our configuration and become the closed sentence.
+    const curated = typeof auth.error === "string" && /^(repository not found on Gluecron \(check the owner and name\)|Gluecron rejected GateTest's credential \(HTTP \d{3}\))/.test(auth.error);
+    if (curated) return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error}`, auth.source);
+    return failureResult(startTime, `Cannot access repository ${owner}/${repo}: `, auth.error || "Gluecron could not be read", auth.source);
   }
   // A missing token is not fatal for a PUBLIC repo — loadRepoFiles reads the
   // anonymous archive. Private repos surface the real read failure below.
@@ -484,11 +515,7 @@ export async function runScan(
     if (isRepoNotFound(err)) {
       return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${err.message}`, auth.source);
     }
-    return emptyResult(
-      startTime,
-      `Cannot access repository ${owner}/${repo} (${err instanceof Error ? err.message : "tree read failed"})${auth.error ? ` — ${auth.error}` : ""}`,
-      auth.source
-    );
+    return failureResult(startTime, `Cannot access repository ${owner}/${repo}: `, `${err instanceof Error ? err.message : "tree read failed"}${auth.error ? ` ${auth.error}` : ""}`, auth.source);
   }
   const { paths: files } = loaded;
   let fileContents = loaded.fileContents;
@@ -798,6 +825,9 @@ export async function runScanJob(params: {
     // the App is installed there) and never the server token.
     result = await runScan(repoUrl, tier, { credential: { token: "", source: "anonymous" } });
   } catch (err) {
+    // The raw message (a path, a host, a credential URL, a stack line) is logged as a closed record; the result says only that it crashed.
+    const crashCode = /timed? ?out|AbortError|\baborted\b/i.test((err as Error)?.message ?? "") ? "timeout" : "scan-failed";
+    logRecord({ where: "scan-executor", code: crashCode, err });
     result = {
       status: "failed",
       modules: [],
@@ -806,7 +836,8 @@ export async function runScanJob(params: {
       totalIssues: 0,
       totalFixed: 0,
       duration: 0,
-      error: `Scan crashed: ${(err as Error).message}`,
+      error: `Scan crashed: ${scanErrors.scanErrorView(crashCode).sentence}`,
+      errorCode: crashCode,
     };
   }
 

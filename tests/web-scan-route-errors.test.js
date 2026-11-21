@@ -67,7 +67,7 @@ describe('a thrown engine error: one generic sentence to the customer, the raw e
       assert.doesNotMatch(res.body.error, FORBIDDEN);
       assert.ok(!/Scan failed:/.test(res.body.error), 'the raw message is not spliced in');
       assert.equal(res.body.error, reason.safeErrorMessage(new Error('x'), 'control'));
-      assert.ok(lines.some((l) => /Cannot find module/.test(l)), 'the raw error is in the server log');
+      assert.ok(lines.some((l) => /cannot find module/i.test(l)), 'a closed record of the error is in the server log');
     });
   }
 
@@ -81,16 +81,43 @@ describe('a thrown engine error: one generic sentence to the customer, the raw e
       assert.doesNotMatch(data.error, FORBIDDEN);
       assert.equal(data.error, reason.safeErrorMessage(new Error('x'), 'control'));
       assert.doesNotMatch(text, FORBIDDEN, 'nothing else in the stream carries it');
-      assert.ok(lines.some((l) => /Cannot find module/.test(l)));
+      assert.ok(lines.some((l) => /cannot find module/i.test(l)));
     });
   }
 
-  it('the log line is scrubbed: no credential URL, bearer token or env value is written', () => {
+  it('the log line is a closed record: no secret, host, path or address of the input is recoverable (reviewer list + earlier fuzz)', () => {
+    const SECRETS = [
+      'api_key=AbCdEf1234567890xyz', 'token=ghp_abcdefghijklmnopqrstuvwxyz0123456789', 'secret=hunter2hunter2', 'password: correcthorsebattery',
+      'Authorization: Basic dXNlcjpwYXNzd29yZDEyMw==', 'X-Api-Key: 9f8e7d6c5b4a39281706', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.SflKxwRJSMeKKF2QT4fwpM',
+      'github_pat_11ABCDEFG0abcdefghijkl_mnopqrstuvwxyz', 'npm_abcdefghijklmnopqrstuvwxyz0123456789', 'AKIAIOSFODNN7EXAMPLE', 'whsec_abcdefghijklmnop1234567890',
+      'https://x.example.com/cb?access_token=zzzTOPSECRETzzz', 'cli --token abcdef1234567890', 'Bearer sk_live_abcdefghijklmnop1234567890',
+      'postgres://user:pass@db.tallrig.internal:5432/gt', 'connect ECONNREFUSED 10.0.1.1:3000', "ENOENT: no such file or directory, open '/var/lib/gatetest/secrets.env'",
+      'DATABASE_URL=postgres://a:b@c/d', 'GT_RUNTIME_URL=http://10.77.0.5', 'getaddrinfo ENOTFOUND db.internal.gatetest.local',
+    ];
+    for (const raw of SECRETS) {
+      for (const fn of [
+        () => reason.safeErrorMessage(Object.assign(new Error(raw), { code: 'ECONNREFUSED' }), 'control'),
+        () => reason.redactModuleReason(raw, 'someModule'),
+      ]) {
+        const logged = [];
+        const orig = console.warn; console.warn = (...a) => logged.push(a.join(' '));
+        try { fn(); } finally { console.warn = orig; }
+        assert.equal(logged.length, 1, raw);
+        const line = logged[0];
+        for (const tok of raw.match(/[A-Za-z0-9_]{6,}/g) || []) {
+          const lower = tok.toLowerCase();
+          if (reason.reduceForLog(tok) === lower || reason.reduceForLog(tok) === tok || reason.CODES.includes(lower)) continue; // a fixed-vocabulary word or a code name is not a secret
+          assert.ok(!line.includes(tok), `${JSON.stringify(tok)} recoverable from: ${line}`);
+        }
+        assert.ok(!/\d+\.\d+\.\d+/.test(line), `an address survives in: ${line}`);
+      }
+    }
+  });
+
+  it('the record keeps what an operator needs: route, module, the code, the error name and errno', () => {
     const logged = [];
     const orig = console.warn; console.warn = (...a) => logged.push(a.join(' '));
-    try { reason.safeErrorMessage(new Error(LEAK + ' DATABASE_URL=postgres://a:b@c/d'), 'control'); } finally { console.warn = orig; }
-    assert.equal(logged.length, 1);
-    assert.doesNotMatch(logged[0], /u:pw@|sk_live_abcdefghijklmnop|a:b@c/);
-    assert.match(logged[0], /redacted/);
+    try { reason.safeErrorMessage(Object.assign(new TypeError('connect ECONNREFUSED 10.0.1.1:3000'), { code: 'ECONNREFUSED' }), 'web-scan'); } finally { console.warn = orig; }
+    assert.match(logged[0], /^\[web-scan\] module=· code=internal name=TypeError errno=ECONNREFUSED msg=connect ECONNREFUSED · 3000$/);
   });
 });

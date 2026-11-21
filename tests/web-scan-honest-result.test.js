@@ -113,6 +113,12 @@ const CLOSED_SET = [
   /^A request during this check failed with HTTP [45]\d\d\.$/,
   /^The page could not be fetched, so this check had nothing to read\.$/,
   /^This check could not run on this scan\.$/,
+  /^This address answers with data, not a web page, so this check does not apply\.$/,
+  /^This page is built in the browser, so there was no server-rendered content for this check to audit\.$/,
+  /^This does not look like a WordPress site, so the WordPress-specific checks were not run\.$/,
+  /^No plugin files were visible on this site, so there was nothing to check\.$/,
+  /^The site does not reveal its PHP version, so no support verdict is given\.$/,
+  /^No theme was detected on this site, so there was nothing to check\.$/,
 ];
 const inClosedSet = (t) => CLOSED_SET.some((re) => re.test(t));
 
@@ -167,13 +173,13 @@ describe('a reason shown to a customer is one of a closed set of sentences (defe
     assert.match(out, /hosted scans do not run/);
   });
 
-  it('the log gets the raw text once, scrubbed; a plain reason is logged too (the sentence replaces it either way)', () => {
+  it('the log gets one closed record (code, module, reduced message), never a copy of the raw text', () => {
     const logged = [];
     const orig = console.warn; console.warn = (...a) => logged.push(a.join(' '));
     try { reason.redactModuleReason(RAW_BROWSER, 'runtimeErrors'); } finally { console.warn = orig; }
     assert.equal(logged.length, 1);
-    assert.match(logged[0], /runtimeErrors/);
-    assert.match(logged[0], /ms-playwright/);
+    assert.match(logged[0], /module=runtimeErrors code=browser_missing/);
+    assert.doesNotMatch(logged[0], /ms-playwright|gatetest\/\.cache|\/var\//, 'the log line is a closed record, not a filtered copy');
   });
 
   it('every producer of a not-checked reason redacts: coverage, free check names, the stream event', () => {

@@ -21,7 +21,7 @@
 
 const CODES = Object.freeze([
   'no_reason', 'browser_missing', 'not_applicable_to_website', 'not_run_hosted', 'time_budget',
-  'not_html', 'dns_not_found', 'tls_failed', 'timed_out', 'site_refused', 'http_error', 'page_not_fetched', 'internal',
+  'not_html', 'spa_shell', 'not_wordpress', 'no_plugins', 'no_php_version', 'no_theme', 'dns_not_found', 'tls_failed', 'timed_out', 'site_refused', 'http_error', 'page_not_fetched', 'internal',
 ]);
 
 /** Closed set of customer sentences. Every function takes only validated facts. */
@@ -30,6 +30,11 @@ const SENTENCES = Object.freeze({
   browser_missing: () => 'These checks need a browser and were not run on this scan.',
   not_applicable_to_website: () => 'This check reads a project\'s source code and does not apply to a website scan.',
   not_html: () => 'This address answers with data, not a web page, so this check does not apply.',
+  spa_shell: () => 'This page is built in the browser, so there was no server-rendered content for this check to audit.',
+  not_wordpress: () => 'This does not look like a WordPress site, so the WordPress-specific checks were not run.',
+  no_plugins: () => 'No plugin files were visible on this site, so there was nothing to check.',
+  no_php_version: () => 'The site does not reveal its PHP version, so no support verdict is given.',
+  no_theme: () => 'No theme was detected on this site, so there was nothing to check.',
   not_run_hosted: () => 'This check needs a tool that hosted scans do not run. It runs with the free command-line scan.',
   time_budget: (f) => (f.seconds ? `The scan ran out of time (${f.seconds} s) before this check ran.` : 'The scan ran out of time before this check ran.'),
   dns_not_found: () => 'The site\'s address could not be found, so this check could not read it.',
@@ -67,14 +72,18 @@ function secondsFact(text) {
 // site's fault; it is internal.
 const OUR_SIDE = /(?:\d{1,3}\.){3}\d{1,3}|:\/\/[^\s/@]+:[^\s/@]*@|\.internal\b|\.local\b|\blocalhost\b|\b[A-Z][A-Z0-9]*_[A-Z0-9_]*(?:URL|KEY|TOKEN|SECRET|PASSWORD)\b|tallrig|gatetest-\d|merjax|gluecron|vapron/;
 
-const FIRST_PARTY = new Set(['browser_missing', 'not_run_hosted', 'not_applicable_to_website', 'time_budget', 'not_html']);
+const FIRST_PARTY = new Set(['browser_missing', 'not_run_hosted', 'not_applicable_to_website', 'time_budget', 'not_html', 'spa_shell', 'no_plugins', 'no_php_version', 'no_theme']);
 
 // Order matters: the most specific, least ambiguous causes first.
 const RULES = [
   ['browser_missing', /executable doesn't exist|browser launch failed|browsertype\.launch|chromium binaries|playwright not available|playwright install|no browser installed|runtime checks \(real-browser/i],
   ['not_run_hosted', /hosted scans never execute/i],
   ['not_applicable_to_website', /reads source code|reads a project|source files|no source files|file scanner|not a live url|nothing to read|resolves link targets against files/i],
-  ['not_html', /JSON API host|HTML checks do not apply/i],
+  ['not_html', /JSON API host|HTML checks do not apply|does not look like an HTML page|API \/ GraphQL endpoint/i],
+  ['spa_shell', /client-rendered SPA shell/i],
+  ['no_plugins', /No plugin assets detected/i],
+  ['no_php_version', /PHP version could not be read/i],
+  ['no_theme', /detect active theme/i],
   ['time_budget', /budget exhausted/i],
   ['dns_not_found', /ENOTFOUND|EAI_AGAIN|getaddrinfo|dns lookup/i],
   ['tls_failed', /certificate|CERT_|UNABLE_TO_VERIFY|self[- ]signed|\bSSL\b|tls handshake|DEPTH_ZERO/i],
@@ -130,37 +139,71 @@ function customerSafeReason(raw) {
   return SENTENCES[c.code](c);
 }
 
-/** Secret-scrub then bound a raw reason before it is logged (the log is not a safe place for a token either). */
-function scrubForLog(text) {
-  return String(text)
-    .replace(/[a-z][a-z0-9+.-]*:\/\/[^\s/@]+:[^\s/@]+@/gi, '[redacted-credentials]@')
-    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
-    .replace(/\b(?:sk|pk|rk|ghp|gho|ghs|glc|gtmcp|xox[abps])[-_][A-Za-z0-9_-]{8,}/g, '[redacted-token]')
-    .replace(/\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|URL))\s*=\s*\S+/g, '$1=[redacted]')
-    .slice(0, 400);
+// ── the log record: a CLOSED record, never a filtered copy of the raw text ─────────────────────────
+// A denylist of secret shapes always lags (api_key=, JWTs, github_pat_, npm_, AKIA, whsec_, ?access_token=, ...).
+// So nothing from the raw text is copied except words from a fixed vocabulary and small numbers; every other
+// word becomes a dot. What an operator needs (the code, the error's name and errno code, the shape of the
+// message) survives; whatever a secret, host, path or address was is not recoverable from the log line.
+
+const LOG_VOCAB = new Set(`a an and at by can cannot could did does doesn exist exceeded expired failed failure fetch find for from
+get got has have hang in install installed invalid is it launch launched load loaded missing module no not of on open out
+page property protocol read reading refused reset response request returned scan site socket status target the then timed
+timeout to token undefined unexpected unable verify wait waiting was were with error type null object function json
+position connect connection certificate chain first self signed lookup address browser executable binaries chromium
+permission denied directory file such budget exhausted after check module`.split(/\s+/));
+const LOG_ERRNO = new Set(['ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ESOCKETTIMEDOUT', 'EAI_AGAIN', 'EACCES', 'ENOENT', 'EPIPE', 'EHOSTUNREACH', 'ENETUNREACH', 'EPERM', 'EMFILE', 'ERR_SOCKET_TIMEOUT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'CERT_HAS_EXPIRED']);
+
+/** Keep only fixed-vocabulary words and numbers under 6 digits; everything else is `\u00b7`. */
+function reduceForLog(text) {
+  const src = String(text).slice(0, 600);
+  const out = [];
+  for (const m of src.matchAll(/[A-Za-z0-9_]+/g)) {
+    const w = m[0];
+    // A number inside a dotted sequence is part of an address or version, not a small number.
+    const dotted = src[m.index - 1] === '.' || src[m.index + w.length] === '.';
+    const lower = w.toLowerCase();
+    const keep = LOG_VOCAB.has(lower) ? lower : /^\d{1,5}$/.test(w) && !dotted ? w : LOG_ERRNO.has(w) ? w : '\u00b7';
+    if (keep !== '\u00b7' || out[out.length - 1] !== '\u00b7') out.push(keep);
+  }
+  return out.join(' ').slice(0, 300);
+}
+
+const label = (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(v) ? v : '\u00b7');
+
+/**
+ * One closed log line: where, which module, the reason code, the error's own `name` and errno `code`
+ * (both only when they look like names), and the reduced message.
+ * @param {{where: string, module?: string, code: string, err?: unknown, text?: string}} r
+ */
+function logRecord({ where, module: mod, code, err, text }) {
+  const e = err && typeof err === 'object' ? err : {};
+  const name = label(e.name);
+  const errno = typeof e.code === 'string' && LOG_ERRNO.has(e.code) ? e.code : '\u00b7';
+  const msg = reduceForLog(text !== undefined ? text : e.message !== undefined ? e.message : err);
+  console.warn(`[${label(where)}] module=${label(mod)} code=${label(code)} name=${name} errno=${errno} msg=${msg}`);
 }
 
 /**
- * Server side: the customer sentence, with the raw reason (scrubbed) in the log only.
+ * Server side: the customer sentence, with the raw reason reduced to a closed record in the log only.
  * @param {unknown} raw
  * @param {string} [moduleName]
  */
 function redactModuleReason(raw, moduleName) {
-  const sentence = customerSafeReason(raw);
+  if (isClosedSentence(raw)) return raw.trim(); // already redacted: nothing raw to log
+  const c = classifyReason(raw);
   const text = typeof raw === 'string' ? raw.trim() : '';
-  if (text) console.warn(`[not-checked] ${String(moduleName || 'module').slice(0, 60)}: ${scrubForLog(text)}`);
-  return sentence;
+  if (text) logRecord({ where: 'not-checked', module: moduleName, code: c.code, text });
+  return SENTENCES[c.code](c);
 }
 
 /**
- * Anything an error can say, for a response or event: the generic sentence, with the
- * error (scrubbed) logged. For the catch blocks of the scan routes.
+ * Anything an error can say, for a response or event: the generic sentence, with a closed record in the log.
  * @param {unknown} err
  * @param {string} where  a fixed label, e.g. 'web-scan'
  */
 function safeErrorMessage(err, where) {
-  const text = err instanceof Error ? err.message : String(err);
-  console.warn(`[${String(where).slice(0, 40)}] failed: ${scrubForLog(text)}`);
+  const msg = err instanceof Error ? err.message : String(err);
+  logRecord({ where, code: classifyReason(msg).code, err: err instanceof Error ? err : { message: msg } });
   return 'The scan could not be completed. Please try again; if it keeps happening, email support@gatetest.io.';
 }
 
@@ -182,4 +225,4 @@ function groupNotChecked(entries) {
   return order.map((reason) => ({ reason, modules: byReason.get(reason) }));
 }
 
-module.exports = { CODES, SENTENCES, isClosedSentence, GENERIC, BROWSER_NOT_RUN, classifyReason, customerSafeReason, redactModuleReason, safeErrorMessage, scrubForLog, groupNotChecked };
+module.exports = { CODES, SENTENCES, isClosedSentence, GENERIC, BROWSER_NOT_RUN, classifyReason, customerSafeReason, redactModuleReason, safeErrorMessage, logRecord, reduceForLog, groupNotChecked };
