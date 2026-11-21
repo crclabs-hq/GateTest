@@ -96,8 +96,9 @@ suite('claim tiers survive a backlog (real PostgreSQL)', () => {
     await reset();
     for (let i = 0; i < 6; i += 1) await add(200 + i);
     await add(0, 'merge_gate');
-    const jobs = (await Promise.all([claim(), claim(), claim(), claim(), claim()])).filter(Boolean);
-    assert.equal(new Set(jobs.map((j) => j.id)).size, jobs.length);
-    assert.ok(jobs.length >= 1);
+    const claims = 5; const rows = 7;
+    const jobs = (await Promise.all(Array.from({ length: claims }, () => claim()))).filter(Boolean);
+    assert.equal(new Set(jobs.map((j) => j.id)).size, jobs.length, 'every claim returned a distinct row');
+    assert.equal(jobs.length, Math.min(claims, rows), 'every claim got a row');
   });
 });
