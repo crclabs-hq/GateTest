@@ -223,8 +223,9 @@ export async function POST(req: NextRequest) {
         // ONE three-state builder shared with /api/wp/scan (wp-scan-state.js):
         // findings, notChecked (module, reason), verdict and the paywall state.
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { buildWpScanResult } = require("@/app/wp/wp-scan-state") as {
-          buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean }) => Record<string, unknown>;
+        const { buildWpScanResult, looksLikeWordPress } = require("@/app/wp/wp-scan-state") as {
+          buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean; siteIsWordPress?: boolean | null }) => Record<string, unknown>;
+    looksLikeWordPress: (livePage: unknown) => boolean | null;
         };
 
         const completed = {
@@ -232,7 +233,7 @@ export async function POST(req: NextRequest) {
           targetUrl,
           scannedAt: new Date().toISOString(),
           duration: Date.now() - startTime,
-          ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth) }),
+          ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth), siteIsWordPress: looksLikeWordPress(livePage) }),
           // ONE decision with /api/web/scan: dispatch only when fully configured,
           // otherwise an explicit reason code — never a silent default (KI #111).
           runtime: await gateRuntimeScan({ scanId, targetUrl, suite: "wp", ...(sanitizedAuth ? { auth: sanitizedAuth } : {}) }),

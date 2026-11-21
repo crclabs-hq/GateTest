@@ -26,7 +26,7 @@
 const { translateFinding } = require('../lib/scan-finding-translate');
 const { clusterAndRankUrlFindings } = require('../lib/url-finding-clusterer');
 const { computeHealthScore, deriveModuleCoverage } = require('../lib/health-score');
-const { redactModuleReason } = require('../lib/not-checked-reason');
+const { redactModuleReason, SENTENCES } = require('../lib/not-checked-reason');
 const { salesPaused, SALES_PAUSED_LINE } = require('../lib/sales-pause');
 
 const PREVIEW_LIMIT = 3;
@@ -36,7 +36,30 @@ const CHECKOUT_PATH = '/checkout?tier=wp_health';
  * @param {{results?: Array<object>, notCheckedModules?: Array<{module: string, error?: string}>}} summary
  * @returns {{totalModules: number, checkedModules: number, notChecked: Array<{module: string, reason: string}>}}
  */
-function deriveWpCoverage(summary) {
+/**
+ * The modules that only mean something on a WordPress site (the probe for wp-content paths, xmlrpc, the
+ * login page, plugin and theme fingerprints...). wpExposedFiles stays out: backups and dumps are worth
+ * finding on any site. On a site that is not WordPress these say so, plainly, instead of reporting a pass.
+ */
+const WP_ONLY_MODULES = Object.freeze([
+  'wpVersionLeak', 'wpXmlrpcExposed', 'wpPluginCveCheck', 'wpMalwarePatterns', 'wpUserEnumerate',
+  'wpAdminProtection', 'wpPhpVersionEol', 'wpThemeAbandonment', 'wpBackupValidation',
+]);
+
+/**
+ * Does the fetched home page carry WordPress's own fingerprints? true / false, or null when there is no page
+ * to judge (then nothing is changed: the modules speak for themselves).
+ * @param {{html?: string, headers?: {get?: Function}}|null|undefined} livePage
+ */
+function looksLikeWordPress(livePage) {
+  if (!livePage || typeof livePage.html !== 'string') return null;
+  const html = livePage.html;
+  if (/wp-content\/|wp-includes\/|\/wp-json\/|name=["']generator["'][^>]*WordPress|<link[^>]+rel=["']https:\/\/api\.w\.org\//i.test(html)) return true;
+  const link = livePage.headers && typeof livePage.headers.get === 'function' ? String(livePage.headers.get('link') || '') : '';
+  return /api\.w\.org/i.test(link);
+}
+
+function deriveWpCoverage(summary, { siteIsWordPress } = {}) {
   const results = Array.isArray(summary && summary.results) ? summary.results : [];
   const coverage = deriveModuleCoverage(results);
   const notChecked = coverage.notChecked.slice();
@@ -44,6 +67,18 @@ function deriveWpCoverage(summary) {
   const add = (module, reason) => {
     if (!named.has(module)) { named.add(module); notChecked.push({ module, reason: redactModuleReason(reason, module) }); }
   };
+  if (siteIsWordPress === false) {
+    for (const r of results) {
+      const name = r && (r.module || r.name);
+      if (WP_ONLY_MODULES.includes(name)) {
+        // The module's own message (a "clean" pass, or "no plugins") is replaced: it was not looking at WordPress.
+        const at = notChecked.findIndex((n) => n.module === name);
+        if (at >= 0) notChecked.splice(at, 1);
+        named.delete(name);
+        add(name, SENTENCES.not_wordpress({}));
+      }
+    }
+  }
   for (const c of Array.isArray(summary && summary.notCheckedModules) ? summary.notCheckedModules : []) {
     if (c && c.module) add(c.module, c.error ? `the check failed to finish: ${c.error}` : 'the check failed to finish');
   }
@@ -95,7 +130,7 @@ function buildWpPaywall({ preview, remainingCount, paused }) {
  *
  * @param {{summary: object, fullReport: boolean, authenticatedScan?: boolean, paused?: boolean}} args
  */
-function buildWpScanResult({ summary, fullReport, authenticatedScan = false, paused = salesPaused() }) {
+function buildWpScanResult({ summary, fullReport, authenticatedScan = false, paused = salesPaused(), siteIsWordPress }) {
   const allFindings = [];
   for (const r of (summary && summary.results) || []) {
     if (!Array.isArray(r.checks)) continue;
@@ -107,7 +142,7 @@ function buildWpScanResult({ summary, fullReport, authenticatedScan = false, pau
   }
   const clusterResult = clusterAndRankUrlFindings(allFindings);
   const score = computeHealthScore(clusterResult.clusters);
-  const coverage = deriveWpCoverage(summary);
+  const coverage = deriveWpCoverage(summary, { siteIsWordPress });
   const verdict = wpVerdict({
     checkedModules: coverage.checkedModules,
     notChecked: coverage.notChecked,
@@ -146,4 +181,4 @@ function buildWpScanResult({ summary, fullReport, authenticatedScan = false, pau
   };
 }
 
-module.exports = { buildWpScanResult, buildWpPaywall, deriveWpCoverage, wpVerdict, verdictSentence, PREVIEW_LIMIT };
+module.exports = { looksLikeWordPress, WP_ONLY_MODULES, buildWpScanResult, buildWpPaywall, deriveWpCoverage, wpVerdict, verdictSentence, PREVIEW_LIMIT };
