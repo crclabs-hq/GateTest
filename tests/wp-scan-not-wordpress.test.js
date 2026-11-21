@@ -41,3 +41,56 @@ describe('buildWpScanResult over a site that is not WordPress', () => {
     }
   });
 });
+
+// ── a hardened WordPress site (generator removed, paths rewritten) vs a plain site, through the real modules ──
+const http = require('node:http');
+const { after } = require('node:test');
+const { makeTempDir } = require('./helpers/tmp-dir');
+const { GateTest } = require('../src/index');
+const { scanHasWordPressEvidence } = require('../website/app/wp/wp-scan-state');
+
+function server(kind) {
+  const wpish = kind === 'hardened';
+  const s = http.createServer((q, r) => {
+    const u = q.url.split('?')[0];
+    if (wpish && u === '/xmlrpc.php') { r.writeHead(405, { 'content-type': 'text/plain' }); return r.end('XML-RPC server accepts POST requests only.'); }
+    if (wpish && u === '/wp-login.php') { r.writeHead(200, { 'content-type': 'text/html' }); return r.end('<html><body><form id="loginform"></form></body></html>'); }
+    if (wpish && u === '/readme.html') { r.writeHead(200, { 'content-type': 'text/html' }); return r.end('<h1>WordPress</h1> Version 6.4.2'); }
+    if (u === '/') { r.writeHead(200, { 'content-type': 'text/html' }); return r.end('<html><head><title>Site</title></head><body><h1>Hello</h1></body></html>'); }
+    r.writeHead(404); r.end('nf');
+  });
+  return new Promise((ok) => s.listen(0, '127.0.0.1', () => ok(s)));
+}
+const servers = [];
+after(() => { for (const s of servers) s.close(); });
+
+async function scanOf(kind) {
+  const s = await server(kind); servers.push(s);
+  const url = `http://127.0.0.1:${s.address().port}`;
+  const gt = new GateTest(makeTempDir('gt-wp-ev-'), { silent: true, hosted: false, trust: 'untrusted' });
+  gt.init(); gt.config.set('targetUrl', url); gt.config.set('wpUrl', url);
+  return gt.runModules([...WP_ONLY_MODULES, 'wpExposedFiles']);
+}
+
+describe('hardened WordPress vs plain site, real modules, home page with no WordPress fingerprint', () => {
+  it('HARDENED: positive evidence in the scan, so it is WordPress: no "not WordPress" sentence, and the findings stand', async () => {
+    const summary = await scanOf('hardened');
+    assert.equal(scanHasWordPressEvidence(summary), true);
+    const r = buildWpScanResult({ summary, fullReport: true, siteIsWordPress: false });
+    assert.ok(!r.notChecked.some((n) => n.reason === NOT_WP), JSON.stringify(r.notChecked));
+    assert.ok(r.findings.some((f) => /^wp/.test(f.module)), 'a WordPress finding is reported');
+    assert.ok(r.checkedModules >= 5);
+  });
+  it('PLAIN: no evidence at all, so every WordPress-only check says so, and no WordPress finding is shown', async () => {
+    const summary = await scanOf('plain');
+    assert.equal(scanHasWordPressEvidence(summary), false);
+    const r = buildWpScanResult({ summary, fullReport: true, siteIsWordPress: false });
+    assert.deepEqual(r.notChecked.filter((n) => n.reason === NOT_WP).map((n) => n.module).sort(), [...WP_ONLY_MODULES].sort());
+    assert.ok(!r.findings.some((f) => /^wp/.test(f.module)));
+  });
+  it('the sentence is never beside a WordPress finding (unit): any failed WP-module check is evidence', () => {
+    const summary = { results: [{ module: 'wpUserEnumerate', checks: [{ name: 'wp-user-enum:rest-api', passed: false, message: 'x' }] }, pass('wpVersionLeak')] };
+    const r = buildWpScanResult({ summary, fullReport: true, siteIsWordPress: false });
+    assert.ok(!r.notChecked.some((n) => n.reason === NOT_WP));
+  });
+});

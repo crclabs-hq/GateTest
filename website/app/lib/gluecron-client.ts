@@ -248,6 +248,8 @@ export class GitHostReadError extends Error {
   readonly httpStatus: number;
   readonly refKind: RefKind;
   readonly target: string;
+  /** the raw cause behind the sentence, for the server log only: never shown to a customer */
+  readonly detail: string;
   /** the repository was not read: report "not checked", never a finding or a pass */
   readonly notChecked = true;
   constructor(kind: GitHostReadKind, owner: string, repo: string, ref: string, httpStatus: number, detail = "") {
@@ -260,8 +262,10 @@ export class GitHostReadError extends Error {
         ? `${t} is not readable with the access this scan has: it is private or access was not granted. Sign in as the repository's owner, or install the GateTest App on it`
         : `GateTest has no git-host credential configured, so it could not read ${t}: this is our configuration, not your repository`;
     }
-    else if (kind === "host_error") msg = `The git host answered ${httpStatus ? `HTTP ${httpStatus}` : "an unusable response"}${detail ? ` (${detail})` : ""} while reading ${t}: a problem on the host, not a problem with your repository`;
-    else if (kind === "unreachable") msg = `The git host could not be reached while reading ${t} (${detail || "network error"}): not a problem with your repository`;
+    // `detail` is a raw network or upstream message (an address, a hostname): it stays on the error object for the
+    // log record and is never part of the message a customer reads. Only our own fixed phrases are kept: "timed out", "(after N attempts)" and "(no tree in the response)".
+    else if (kind === "host_error") msg = `The git host answered ${httpStatus ? `HTTP ${httpStatus}` : "an unusable response"}${/^(?:after \d{1,2} attempts?|no tree in the response)$/.test(detail) ? ` (${detail})` : ""} while reading ${t}: a problem on the host, not a problem with your repository`;
+    else if (kind === "unreachable") msg = `The git host could not be reached while reading ${t} (${detail === "timed out" ? "timed out" : "network error"}): not a problem with your repository`;
     else if (kind === "tree_refused") msg = `The repository ${t} is readable but the tree at ${refLabel(ref)} was refused or not found (HTTP ${httpStatus})`;
     else msg = `commit ${ref} is no longer the head of ${detail}: it was not scanned (GateTest never scans a different commit than the one queued)`;
     super(msg);
@@ -270,6 +274,7 @@ export class GitHostReadError extends Error {
     this.httpStatus = httpStatus;
     this.refKind = refKindOf(ref);
     this.target = t;
+    this.detail = detail;
   }
 }
 

@@ -59,6 +59,28 @@ function looksLikeWordPress(livePage) {
   return /api\.w\.org/i.test(link);
 }
 
+/**
+ * Positive evidence of WordPress from the scan itself, for a hardened site whose home page carries none of the
+ * usual fingerprints (generator removed, paths rewritten): a WordPress-specific module produced a finding, or
+ * a probe shows the site answering as WordPress (xmlrpc.php refusing a GET with 405, wp-login.php present).
+ * Any one of these means the site IS WordPress, so "this does not look like a WordPress site" is never printed
+ * beside WordPress results.
+ */
+function scanHasWordPressEvidence(summary) {
+  const wpModules = new Set([...WP_ONLY_MODULES, 'wpExposedFiles']);
+  for (const r of (summary && summary.results) || []) {
+    if (!r || !wpModules.has(r.module || r.name) || !Array.isArray(r.checks)) continue;
+    for (const c of r.checks) {
+      if (!c || c.notChecked === true) continue;
+      if (c.passed === false) return true;
+      const m = String(c.message || '');
+      if (/xmlrpc\.php appears to be disabled or blocked \(GET=405/.test(m)) return true;
+      if (/login=(?:200|301|302|401|403)\b/.test(m)) return true;
+    }
+  }
+  return false;
+}
+
 function deriveWpCoverage(summary, { siteIsWordPress } = {}) {
   const results = Array.isArray(summary && summary.results) ? summary.results : [];
   const coverage = deriveModuleCoverage(results);
@@ -67,7 +89,7 @@ function deriveWpCoverage(summary, { siteIsWordPress } = {}) {
   const add = (module, reason) => {
     if (!named.has(module)) { named.add(module); notChecked.push({ module, reason: redactModuleReason(reason, module) }); }
   };
-  if (siteIsWordPress === false) {
+  if (siteIsWordPress === false && !scanHasWordPressEvidence(summary)) {
     for (const r of results) {
       const name = r && (r.module || r.name);
       if (WP_ONLY_MODULES.includes(name)) {
@@ -181,4 +203,4 @@ function buildWpScanResult({ summary, fullReport, authenticatedScan = false, pau
   };
 }
 
-module.exports = { looksLikeWordPress, WP_ONLY_MODULES, buildWpScanResult, buildWpPaywall, deriveWpCoverage, wpVerdict, verdictSentence, PREVIEW_LIMIT };
+module.exports = { scanHasWordPressEvidence, looksLikeWordPress, WP_ONLY_MODULES, buildWpScanResult, buildWpPaywall, deriveWpCoverage, wpVerdict, verdictSentence, PREVIEW_LIMIT };

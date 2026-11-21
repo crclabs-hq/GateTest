@@ -1378,8 +1378,11 @@ function isTerminalScanResult(scanResult, message) {
   // An untyped failure carries a closed scan-error.js code (scan-executor.ts failureResult): a repository
   // that is not there or not readable fails identically every time; anything else (a crash, a timeout,
   // a rate limit, a host fault) can clear. The text rule below stays for results that carry no code.
+  // `errorPermanent` is the executor's own verdict on the RAW cause (a 404, bad credentials, an empty, archived or
+  // invalid repository) taken before the text was replaced by the closed sentence: those would fail identically
+  // on every attempt and must not burn five retries.
   const code = scanResult && typeof scanResult.errorCode === 'string' ? scanResult.errorCode : '';
-  if (code) return code === 'repo-not-found' || code === 'private-or-missing';
+  if (code) return scanResult.errorPermanent === true || code === 'repo-not-found' || code === 'private-or-missing';
   return isTerminalScanError(message);
 }
 

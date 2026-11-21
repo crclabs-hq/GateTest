@@ -20,6 +20,8 @@ import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSum
 import { changedLines, lineInChange } from "./changed-lines";
 import { planDiffScope } from "./diff-scope";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { isTerminalScanError } = require("./scan-queue-store") as { isTerminalScanError: (message: string) => boolean };
 // The closed vocabulary for a read failure that has no curated typed message (scan-error.js: the one
 // definition the playground stream route uses) and the closed log record (not-checked-reason.js).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -160,6 +162,8 @@ export interface ScanResult {
   error?: string;
   /** the closed scan-error.js code behind `error` when it came from an untyped failure; the raw cause is in the log only */
   errorCode?: string;
+  /** true when the raw cause is one that fails identically on every attempt (the queue's terminal rule, applied before the text was closed) */
+  errorPermanent?: boolean;
   /** set when the target could honestly not be checked (Doctrine #1's third
    *  state) rather than failed/retried — e.g. a gitlab.com project that is
    *  private, missing, or otherwise inaccessible without a credential we
@@ -260,6 +264,8 @@ function failureResult(startTime: number, prefix: string, raw: unknown, authSour
   logRecord({ where: "scan-executor", code, err: raw instanceof Error ? raw : undefined, text });
   const result = emptyResult(startTime, `${prefix}${scanErrors.scanErrorView(code).sentence}`, authSource);
   result.errorCode = code;
+  // The permanent-versus-transient decision is made on the raw cause, here, before the text is replaced.
+  if (isTerminalScanError(text)) result.errorPermanent = true;
   return result;
 }
 
@@ -504,6 +510,7 @@ export async function runScan(
     // host faults are not retried as "notChecked" (the worker retries 5xx and
     // timeouts itself), so only the ones that cannot fix themselves carry the flag.
     if (isGitHostReadError(err)) {
+      if (err.detail) logRecord({ where: "scan-executor", code: `git-host-${err.kind}`.replace(/_/g, "-"), text: err.detail });
       const result = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${err.message} (not checked: no findings were produced about this repository)`, auth.source);
       if (err.kind !== "host_error" && err.kind !== "unreachable") {
         result.notChecked = true;

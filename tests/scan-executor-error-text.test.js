@@ -84,6 +84,29 @@ describe('scan-executor: no raw cause in result.error', () => {
   });
 });
 
+describe('typed git-host read failures: the curated sentence stays, the raw network detail never reaches the result', () => {
+  const { GitHostReadError } = loadTsTree('app/lib/gluecron-client.ts', { './db': { getDb: () => { throw new Error('no database'); } } });
+  const ADDR = /10\.0\.1\.1|db\.internal|upstream/;
+  for (const [kind, status, detail, expect] of [
+    ['unreachable', 0, 'connect ECONNREFUSED 10.0.1.1:443 db.internal', /could not be reached while reading acme\/app \(network error\)/],
+    ['host_error', 502, 'HTTP 502 (upstream 10.0.1.1 down)', /answered HTTP 502 while reading acme\/app/],
+  ]) {
+    it(`${kind}: no address or hostname in result.error; the detail is in the closed log record`, async () => {
+      const err = new GitHostReadError(kind, 'acme', 'app', 'HEAD', status, detail);
+      const { runScan } = load({ treeError: err });
+      const { value: res, lines } = await withLog(() => runScan('https://github.com/acme/app', 'quick', { credential: { token: '', source: 'anonymous' } }));
+      assert.match(res.error, expect);
+      assert.doesNotMatch(res.error, ADDR);
+      assert.equal(err.detail, detail, 'the raw detail is kept on the error object, for the log');
+      assert.ok(lines.length >= 1);
+      for (const l of lines) assert.doesNotMatch(l, /10\.0\.1\.1|db\.internal/, 'and the log line is the reduced record');
+    });
+  }
+  it('CONTROL: a timeout keeps its fixed word', () => {
+    assert.match(new GitHostReadError('unreachable', 'o', 'r', 'HEAD', 0, 'timed out').message, /\(timed out\)/);
+  });
+});
+
 describe('consumers of result.error: the retry rule reads the code, the text rule is the fallback', () => {
   it('a missing or private repository is terminal by its code; a crash or host fault is retryable', () => {
     for (const code of ['repo-not-found', 'private-or-missing']) assert.equal(queue.isTerminalScanResult({ errorCode: code }, 'x'), true, code);
