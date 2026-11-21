@@ -21,7 +21,7 @@ Box 161 was destroyed (Craig 2026-11-02); `gatetest-1` serves. Measured read-onl
 
 **Fixed:** the deploy drain (`deploy-drain.js`, #9716) defaults to `http://10.0.1.1:3000`, an address that exists nowhere on `gatetest-1`, so the drain would report NOT CHECKED and the restart would not wait. The pull-deploy drop-in now sets `GATETEST_TICK_BASE=http://127.0.0.1:3000`; `tests/new-box-bootstrap.test.js` pins it. The box picks the drop-in up on the next bootstrap or drop-in install.
 
-**Still in the tree, unreached on `gatetest-1`, not removed here:** `switch-proxy.sh`, `gatetest-web@.service`, the blue/green branch of `blue-green-restart.sh` and `install-pull-deploy.sh`'s template copy. They are chained to `website/app/lib/medic/cases.js` (wait budgets read from those scripts by `tests/helpers/deploy-apply-waits.js`) and `scripts/ops/doc-truth.js` (bind-host truth read from the template), both outside this change's scope. Removal is the follow-up, together with moving the `10.0.1.1` script defaults to loopback.
+**Since removed:** `switch-proxy.sh`, `gatetest-web@.service`, the blue/green branch of `blue-green-restart.sh` and `install-pull-deploy.sh`'s template copy were removed in the second retirement step (the entry above), together with the `10.0.1.1` script defaults, which now read loopback.
 
 ## 2026-11-17 — v1.64.0 prepared (@gatetest/cli 1.64.0, @gatetest/mcp-server 1.3.1)
 
