@@ -112,7 +112,7 @@ function ReleaseHeading({ r, id }: { r: Release; id?: string }) {
   const note = STATUS_NOTE[r.status];
   return (
     <h2 id={id} className="font-display text-2xl font-semibold text-foreground">
-      {releaseTitle(r)}
+      <span className="whitespace-nowrap">{releaseTitle(r)}</span>
       <span className="ml-3 text-sm font-normal text-muted tabular-nums whitespace-nowrap">{longDate(r.date)}</span>
       {note && <span className="ml-3 text-sm font-normal text-warning">{note}</span>}
     </h2>
