@@ -11,7 +11,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const { freshness, cadenceWord, MAX_AGE_DAYS } = require('../website/app/lib/data-freshness.js');
-const { compactCell, footnotes } = require('../website/app/lib/precision-cells.js');
+const { compactCell, footnotes, summariseReason } = require('../website/app/lib/precision-cells.js');
 
 const ROOT = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -83,6 +83,24 @@ describe('head-to-head cells are compact', () => {
     const n = footnotes([{ cells: [cell] }, { cells: [cell, { text: 'not run — other', kind: 'not-run' }] }]);
     assert.deepStrictEqual(n.notes, [reason, 'other']);
     assert.strictEqual(n.numberOf(reason), 1);
+  });
+  it('a raw tool log never reaches the page: the cause is named, paths and progress lines are dropped', () => {
+    const oom = 'codeql database analyze failed (exit 99): [98/105] Loaded /home/runner/work/_temp/codeql-home/x.qlx.\n[1/105 eval 23.3s] Query failed (Java heap space)';
+    assert.strictEqual(summariseReason(oom), 'the analysis ran out of memory on the CI runner');
+    assert.strictEqual(summariseReason('create failed: No space left on device'), 'the CI runner ran out of disk space');
+    const pathy = summariseReason('database create failed (exit 2): Initializing database at /tmp/gt-h2h-2ce061/nest.codeql-db.\nmore');
+    assert.ok(!/\/tmp\/|gt-h2h/.test(pathy) && !/\n/.test(pathy), pathy);
+    assert.ok(summariseReason('x'.repeat(500)).length <= 160);
+  });
+  it('control: a short plain reason is kept as written', () => {
+    assert.strictEqual(summariseReason('codeql database analyze timed out after 650.7 s'), 'codeql database analyze timed out after 650.7 s');
+  });
+  it('every reason from the published head-to-head data prints clean', () => {
+    const { buildTable } = require('../website/app/lib/head-to-head.js');
+    const t = buildTable(JSON.parse(read('website/app/data/head-to-head.json')));
+    const n = footnotes(t.rows).notes;
+    assert.ok(n.length > 0);
+    for (const x of n) assert.ok(!/\n|\/tmp\/|\/home\/runner/.test(x) && x.length <= 160, x);
   });
   it('the page stacks rows below 640px and no longer forces a 240-unit table', () => {
     const src = read('website/app/precision/page.tsx');

@@ -118,7 +118,7 @@ function CellText({ cell }: { cell: { text: string; kind: string; detail?: strin
   const c = compactCell(cell);
   return (
     <>
-      <span className="v2-mono">{c.text}</span>
+      <span className="v2-mono whitespace-normal">{c.text}</span>
       {c.reason ? <sup className="ml-0.5 text-2xs" aria-label={`note ${h2hNotes.numberOf(c.reason)}`}>{h2hNotes.numberOf(c.reason)}</sup> : null}
       {cell.detail ? <span className="ml-2 text-2xs text-[var(--v2-muted)]">{cell.detail}</span> : null}
     </>
@@ -170,7 +170,7 @@ export default function PrecisionPage() {
         <section>
           <h2 className={label}>Precision — clean code must pass</h2>
           <div className="overflow-x-auto">
-            <table className="v2-table min-w-160">
+            <table className="v2-table v2-table-stack">
               <thead>
                 <tr>
                   <th>Repository</th>
@@ -183,15 +183,15 @@ export default function PrecisionPage() {
               <tbody>
                 {precisionRows.map((r) => (
                   <tr key={r.name}>
-                    <td className="font-medium">{r.name}</td>
-                    <td className="v2-mono text-[var(--v2-muted)]">
+                    <td data-label="Repository" className="font-medium">{r.name}</td>
+                    <td data-label="Commit" className="v2-mono text-[var(--v2-muted)]">
                       <a href={commitUrl(r)} className="hover:text-[var(--v2-accent)] transition-colors" rel="noopener">
                         {r.sha.slice(0, 8)}
                       </a>
                     </td>
-                    <td className={`${numCell} ${r.blocking === 0 ? "text-[var(--v2-ok)]" : "text-[var(--v2-fg)]"}`}>{r.blocking}</td>
-                    <td className={`${numCell} text-[var(--v2-muted)]`}>{r.ceiling}</td>
-                    <td className="max-w-[38ch]">{r.why}</td>
+                    <td data-label="Blocking" className={`${numCell} ${r.blocking === 0 ? "text-[var(--v2-ok)]" : "text-[var(--v2-fg)]"}`}>{r.blocking}</td>
+                    <td data-label="Ceiling" className={`${numCell} text-[var(--v2-muted)]`}>{r.ceiling}</td>
+                    <td data-label="Why it is in the corpus" className="max-w-[38ch]">{r.why}</td>
                   </tr>
                 ))}
               </tbody>
@@ -206,7 +206,7 @@ export default function PrecisionPage() {
             application is held to a <em>floor</em>: if it ever stops failing, the gate goes red.
           </p>
           <div className="overflow-x-auto">
-            <table className="v2-table min-w-130">
+            <table className="v2-table v2-table-stack">
               <thead>
                 <tr>
                   <th>Repository</th>
@@ -218,14 +218,14 @@ export default function PrecisionPage() {
               <tbody>
                 {recallRows.map((r) => (
                   <tr key={r.name}>
-                    <td className="font-medium">{r.name}</td>
-                    <td className="v2-mono text-[var(--v2-muted)]">
+                    <td data-label="Repository" className="font-medium">{r.name}</td>
+                    <td data-label="Commit" className="v2-mono text-[var(--v2-muted)]">
                       <a href={commitUrl(r)} className="hover:text-[var(--v2-accent)] transition-colors" rel="noopener">
                         {r.sha.slice(0, 8)}
                       </a>
                     </td>
-                    <td className={`${numCell} text-[var(--v2-bad)]`}>{r.blocking}</td>
-                    <td className={`${numCell} text-[var(--v2-muted)]`}>{r.floor}</td>
+                    <td data-label="Blocking" className={`${numCell} text-[var(--v2-bad)]`}>{r.blocking}</td>
+                    <td data-label="Floor" className={`${numCell} text-[var(--v2-muted)]`}>{r.floor}</td>
                   </tr>
                 ))}
               </tbody>
@@ -321,9 +321,9 @@ export default function PrecisionPage() {
                 </p>
                 <dl className="mt-2 space-y-1.5">
                   {r.cells.map((cell, i) => (
-                    <div key={h2h.columns[i].key} className="flex flex-wrap justify-between gap-x-3 text-sm">
+                    <div key={h2h.columns[i].key} className="flex flex-col gap-0.5 text-sm">
                       <dt className="text-[var(--v2-muted)]">{h2h.columns[i].label}</dt>
-                      <dd className={cellClass[cell.kind] ?? "text-[var(--v2-fg)]"}><CellText cell={cell} /></dd>
+                      <dd className={`min-w-0 whitespace-normal [overflow-wrap:anywhere] ${cellClass[cell.kind] ?? "text-[var(--v2-fg)]"}`}><CellText cell={cell} /></dd>
                     </div>
                   ))}
                 </dl>
@@ -356,7 +356,7 @@ export default function PrecisionPage() {
           {calibration ? (
             <>
               <div className="overflow-x-auto">
-                <table className="v2-table min-w-130">
+                <table className="v2-table v2-table-stack">
                   <thead>
                     <tr>
                       <th>Block at confidence ≥</th>
