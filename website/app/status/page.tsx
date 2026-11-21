@@ -148,7 +148,7 @@ export default async function StatusPage() {
             <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${overall.dot}`} aria-hidden="true" />
             {status.headline}
           </p>
-          <p className="text-xs font-mono text-foreground-secondary tabular-nums">
+          <p className="text-xs font-mono text-foreground-secondary tabular-nums sm:shrink-0 sm:text-right">
             checked {formatAgo(checkedAgo)} ago · reload for the latest
           </p>
         </div>
