@@ -95,3 +95,32 @@ for (const event of ['push', 'pull_request']) {
     assert.doesNotMatch(lines.join('\n'), /x-access-token|ghs_HARNESS/);
   });
 }
+
+// Doctrine 6 on the status itself: a push has no comment, so an untrusted run that did not run lint and the
+// repository's tests says so in the one place it can (derived from the report's deferred list, never hard-coded).
+const dfr = (...mods) => mods.map((module) => ({ module, reason: 'hosted: not run', runsIn: 'your own CI' }));
+for (const event of ['push', 'pull_request']) {
+  test(`${event}: a clean run that did not run lint and tests says so within the limit`, async () => {
+    const r = await h.run({ report: R({ deferred: dfr('lint', 'unitTests', 'integrationTests') }) }, event);
+    const fin = h.finalStatus(r);
+    assert.equal(fin.state, 'success');
+    assert.equal(fin.description, 'All clear — 40 checks passed · lint and tests not run on this server');
+    assert.ok(fin.description.length <= DESCRIPTION_MAX);
+  });
+  test(`${event}: a long list says how many, and a failing run keeps its finding count`, async () => {
+    const six = await h.run({ report: R({ deferred: dfr('lint', 'unitTests', 'integrationTests', 'e2e', 'mutation', 'chaos') }) }, event);
+    assert.equal(h.finalStatus(six).description, 'All clear — 40 checks passed · 6 checks not run on this server');
+    const bad = await h.run({ report: R({ gateStatus: 'BLOCKED', failed: 12, failures: [realFail, crash], deferred: dfr('lint', 'unitTests', 'integrationTests', 'e2e', 'mutation', 'chaos') }) }, event);
+    const fin = h.finalStatus(bad);
+    assert.equal(fin.state, 'failure');
+    assert.match(fin.description, /^12 issues found/);
+    assert.ok(fin.description.length <= DESCRIPTION_MAX, `${fin.description.length}: ${fin.description}`);
+    assert.match(fin.description, /not run/);
+  });
+  test(`${event}: nothing deferred, or an error state, is unchanged (control)`, async () => {
+    assert.equal(h.finalStatus(await h.run({ report: R() }, event)).description, 'All clear — 40 checks passed');
+    const err = h.finalStatus(await h.run({ report: R({ gateStatus: 'PARTIAL', budget: budget(6, 4), deferred: dfr('lint') }) }, event));
+    assert.equal(err.state, 'error');
+    assert.doesNotMatch(err.description, /not run on this server/);
+  });
+}

@@ -290,6 +290,11 @@ const HOSTED_UNSAFE_MODULES = Object.freeze(['mutation', 'chaos', 'unitTests', '
 
 const HOSTED_ENV_KEEP = /^(PATH|LANG|LANGUAGE|TZ|LC_[A-Z_]+)$/;
 
+/** PATH without empty or relative entries ('', '.', 'bin', './x'): those resolve against the scanned tree's working directory. */
+function absolutePathOnly(value) {
+  return value.split(path.delimiter).filter((d) => d !== '' && path.isAbsolute(d)).join(path.delimiter);
+}
+
 /**
  * The ALLOW-LIST environment of a child that touches a repository we do not
  * control: PATH, the locale, a private HOME and TMPDIR, and the explicit
@@ -306,6 +311,7 @@ function hostedScanEnv(base, o) {
   for (const [k, v] of Object.entries(src)) {
     if (v !== undefined && (HOSTED_ENV_KEEP.test(k) || (o.passthrough || []).includes(k))) env[k] = v;
   }
+  if (typeof env.PATH === 'string') env.PATH = absolutePathOnly(env.PATH);
   env.HOME = o.home;
   env.USERPROFILE = o.home;
   env.XDG_CONFIG_HOME = o.home;

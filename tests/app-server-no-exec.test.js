@@ -81,7 +81,7 @@ test('the child env: sentinel secrets reach a trusted scan (control) and never a
 
     await scan(files, false);
     assert.equal(fs.existsSync(marker), false, 'nothing from the tree executed');
-    const allowed = /^(PATH|LANG|LANGUAGE|TZ|LC_[A-Z_]+|HOME|USERPROFILE|XDG_CONFIG_HOME|TMPDIR|GATETEST_REPORT_DIR|GATETEST_NO_ARTIFACTS|GATETEST_TRUST|GATETEST_NO_TELEMETRY|GIT_TERMINAL_PROMPT|GIT_CONFIG_NOSYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d|GIT_CONFIG_VALUE_\d|GIT_ALLOW_PROTOCOL|HTTPS?_PROXY|NO_PROXY|https?_proxy|no_proxy|SSL_CERT_FILE|SSL_CERT_DIR)$/;
+    const allowed = /^(PATH|LANG|LANGUAGE|TZ|LC_[A-Z_]+|HOME|USERPROFILE|XDG_CONFIG_HOME|TMPDIR|GATETEST_REPORT_DIR|GATETEST_NO_ARTIFACTS|GATETEST_TRUST|GATETEST_NO_TELEMETRY|GIT_TERMINAL_PROMPT|GIT_CONFIG_NOSYSTEM|GIT_CONFIG_GLOBAL|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d|GIT_CONFIG_VALUE_\d|GIT_ALLOW_PROTOCOL|HTTPS?_PROXY|NO_PROXY|https?_proxy|no_proxy|SSL_CERT_FILE|SSL_CERT_DIR)$/;
     const calls = h.execCalls.filter((c) => c.env);
     assert.ok(calls.some((c) => c.file !== 'git') && calls.some((c) => c.file === 'git'), 'both the clone and the engine child were recorded');
     for (const c of calls) {
@@ -101,24 +101,66 @@ test('the untrusted scan runs hosted-mode: the refused modules are listed as not
   const fin = h.finalStatus(r);
   const comment = r.calls.find((c) => /\/issues\/7\/comments$/.test(c.path) && c.method === 'POST').body.body;
   assert.equal(fin.state, 'success', fin.description);
-  assert.match(fin.description, /^All clear/);
+  assert.match(fin.description, /^All clear — \d+ checks passed · lint and tests not run on this server$/);
+  assert.ok(fin.description.length <= 140);
   assert.match(comment, /GateTest: PASSED/);
   for (const m of ['lint', 'unitTests', 'integrationTests']) assert.match(comment, new RegExp(`Not checked on this server: [^\\n]*\`${m}\``));
   assert.match(comment, /never executes code from the scanned tree/);
   process.stdout.write(`# clean untrusted: ${fin.state} | ${fin.description}\n# ${comment.split('\n').filter((l) => /Not checked/.test(l)).join(' ')}\n`);
+  const push = await h.run({ real: true }, 'push', SCAN_MS);
+  assert.match(h.finalStatus(push).description, /^All clear — \d+ checks passed · lint and tests not run on this server$/, 'a push has no comment: the status says it');
+  process.stdout.write(`# clean untrusted push: ${h.finalStatus(push).state} | ${h.finalStatus(push).description}\n`);
+  process.env.GATETEST_APP_GIT_BASE = h.bareRepo({ ...BASE, 'package.json': pkg({}) });
+  const bad = await h.run({ real: true }, 'pull_request', SCAN_MS);
+  assert.equal(h.finalStatus(bad).state, 'failure');
+  assert.match(h.finalStatus(bad).description, /issues? found.*not run on this server$/);
+  process.stdout.write(`# failing untrusted PR: ${h.finalStatus(bad).state} | ${h.finalStatus(bad).description}\n`);
+  process.env.GATETEST_APP_GIT_BASE = h.bareRepo({ 'index.js': 'module.exports = function add(a, b) { return a + b; };\n', 'package.json': pkg({}) });
   const tr = (() => { process.env.GATETEST_APP_TRUSTED_REPOS = 'o/r'; return h.run({ real: true }, 'pull_request', SCAN_MS); })();
   const rt = await tr;
   const ft = h.finalStatus(rt);
   const ct = rt.calls.find((c) => /\/issues\/7\/comments$/.test(c.path) && c.method === 'POST').body.body;
+  assert.doesNotMatch(ft.description, /not run on this server/, 'trusted wording is unchanged');
   assert.doesNotMatch(ct, /Not checked on this server/, 'a trusted run executes those modules, so nothing is claimed unrun');
   process.stdout.write(`# clean trusted: ${ft.state} | ${ft.description}\n`);
   assert.deepEqual([...HOSTED_UNSAFE_MODULES].sort(), ['chaos', 'e2e', 'integrationTests', 'lint', 'mutation', 'unitTests']);
 });
 
-test('the refused-module list is the hosted worker\'s: one definition, pinned equal to website/app/lib/cli-engine-runner.js', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../website/app/lib/cli-engine-runner.js'), 'utf8');
-  const m = /const HOSTED_UNSAFE_MODULES = \[([^\]]*)\]/.exec(src);
-  assert.ok(m, 'the hosted list is still a literal array');
-  const hosted = m[1].split(',').map((x) => x.trim().replace(/['"]/g, '')).filter(Boolean).sort();
-  assert.deepEqual([...HOSTED_UNSAFE_MODULES].sort(), hosted);
+test('the refused-module list is the hosted worker\'s: one definition, compared as parsed values (the website keeps a second copy: a one-definition follow-up)', () => {
+  const hosted = require('../website/app/lib/cli-engine-runner.js').HOSTED_UNSAFE_MODULES;
+  assert.deepEqual([...HOSTED_UNSAFE_MODULES].sort(), [...hosted].sort());
+});
+
+test('the scan child has no system or global git config', async () => {
+  process.env.GATETEST_APP_GIT_BASE = h.bareRepo({ 'index.js': 'module.exports = 1;\n' });
+  delete process.env.GATETEST_APP_TRUSTED_REPOS;
+  await h.run({ real: true }, 'push', SCAN_MS);
+  const child = h.execCalls.find((c) => c.file !== 'git');
+  assert.equal(child.env.GIT_CONFIG_NOSYSTEM, '1');
+  assert.equal(child.env.GIT_CONFIG_GLOBAL, require('node:os').devNull);
+});
+
+test('PATH: relative and empty entries are stripped, so a git shim in the scanned tree is never run', async () => {
+  const dir = makeTempDir('gt-appnoexec-path-');
+  const marker = path.join(dir, 'ran.txt');
+  const shim = { text: `#!/bin/sh\necho ran > ${JSON.stringify(marker)}\nexec /usr/bin/git "$@"\n`, mode: 0o755 };
+  const { scanEnv } = require('../src/app-server');
+  const dirty = `:.:bin:./x:${process.env.PATH}`;
+  const env = scanEnv('o', 'r', {}, { PATH: dirty }, dir);
+  assert.ok(env.PATH.split(path.delimiter).every((d) => path.isAbsolute(d)), env.PATH);
+  // Positive control: the unsanitised PATH really would pick the shim up from the tree (direct spawn, server untouched).
+  const tree = makeTempDir('gt-appnoexec-tree-');
+  fs.writeFileSync(path.join(tree, 'git'), shim.text, { mode: 0o755 });
+  require('node:child_process').spawnSync('git', ['--version'], { cwd: tree, env: { PATH: dirty }, stdio: 'ignore' });
+  assert.equal(fs.existsSync(marker), true, 'control: a PATH with "." runs the tree\'s git');
+  fs.rmSync(marker);
+  const savedPath = process.env.PATH;
+  try {
+    process.env.GATETEST_APP_GIT_BASE = h.bareRepo({ ...BASE, git: shim, 'package.json': pkg({}) });
+    delete process.env.GATETEST_APP_TRUSTED_REPOS;
+    process.env.PATH = dirty;
+    const r = await h.run({ real: true }, 'push', SCAN_MS);
+    assert.ok(h.finalStatus(r));
+  } finally { process.env.PATH = savedPath; }
+  assert.equal(fs.existsSync(marker), false, 'the shim in the scanned tree never ran');
 });

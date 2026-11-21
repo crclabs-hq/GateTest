@@ -36,6 +36,10 @@
  *   never in argv, a log line or the clone's .git/config.
  *   GATETEST_APP_TRUST=trusted                 operator opt-in, every repository
  *   GATETEST_APP_TRUSTED_REPOS=owner/a,owner/b operator opt-in, listed repositories
+ *   A TRUSTED scan runs the repository's own tests, lint and custom modules on this
+ *   server, with this server's environment minus the four App secrets (the private
+ *   key, webhook secret, App id and GATETEST_ADMIN). List only repositories whose
+ *   every contributor you would trust with everything else in that environment.
  *   Server-side only: nothing in the webhook payload or the tree can raise trust.
  *   A trusted repository's committed config applies (reportOnlyUntil gives
  *   "Report only", exactly as the CLI does). The mode is printed at start-up.
@@ -101,7 +105,9 @@ function scanEnv(owner, name, extra = {}, env = process.env, scratch = os.tmpdir
     return out;
   }
   const keep = env.GATETEST_NO_TELEMETRY ? { GATETEST_NO_TELEMETRY: env.GATETEST_NO_TELEMETRY } : {};
-  return hostedScanEnv(env, { home: path.join(scratch, 'home'), tmp: path.join(scratch, 'tmp'), extra: { ...keep, ...extra, [TRUST_ENV]: TRUST.UNTRUSTED } });
+  // No /etc/gitconfig and no global git config for module git calls (GIT_CONFIG_GLOBAL needs git >= 2.32; HOME is private and empty either way).
+  const git = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: os.devNull };
+  return hostedScanEnv(env, { home: path.join(scratch, 'home'), tmp: path.join(scratch, 'tmp'), extra: { ...keep, ...git, ...extra, [TRUST_ENV]: TRUST.UNTRUSTED } });
 }
 
 function trustModeLine(env = process.env) {
@@ -454,7 +460,7 @@ async function cloneAndScan(owner, name, branch, token) {
         // The host status (state + description) for this report: one mapping,
         // core/commit-status.js. Never derived from the exit code, which is 0
         // for PARTIAL and REPORT_ONLY.
-        commit: commitStatusOf(report),
+        commit: withNotRun(commitStatusOf(report), notRunNames(sum.deferred)),
         gateStatus: report.gatetest && report.gatetest.gateStatus,
         issuesFound: count(checks.failed) - infoFindings,
         checksPassed: count(checks.passed),
@@ -503,10 +509,31 @@ function trustNoteOf(trust, owner, name) {
 }
 
 /** The modules this server refused to run (deferred in the report), as one sentence; null when none. */
+function notRunNames(deferred) {
+  return (Array.isArray(deferred) ? deferred : []).filter((d) => d && HOSTED_UNSAFE_MODULES.includes(String(d.module))).map((d) => String(d.module));
+}
+
+const NOT_RUN_LABEL = { lint: 'lint', unitTests: 'tests', integrationTests: 'tests', e2e: 'tests', mutation: 'mutation', chaos: 'chaos' };
+
+/**
+ * Doctrine 6 on the commit status, the only place a push event can say it: a clean or blocked untrusted run
+ * names what this server did not run. Wording from the actual list ("lint and tests", or "N checks" when long).
+ * The count and the verdict are never dropped for it; an error state already says "not a pass".
+ */
+function withNotRun(commit, names) {
+  if (!names || names.length === 0 || (commit.state !== 'success' && commit.state !== 'failure')) return commit;
+  const labels = [...new Set(names.map((n) => NOT_RUN_LABEL[n] || n))];
+  const phrase = labels.length <= 3 ? labels.join(labels.length === 3 ? ', ' : ' and ').replace(/, ([^,]*)$/, ' and $1') : `${names.length} checks`;
+  for (const tail of [` · ${phrase} not run on this server`, ` · ${names.length} checks not run on this server`, ` · ${names.length} not run here`]) {
+    if ((commit.description + tail).length <= 140) return { ...commit, description: commit.description + tail };
+  }
+  return commit;
+}
+
 function notRunOf(deferred) {
-  const list = (Array.isArray(deferred) ? deferred : []).filter((d) => d && HOSTED_UNSAFE_MODULES.includes(String(d.module)));
+  const list = notRunNames(deferred);
   if (list.length === 0) return null;
-  const names = list.map((d) => `\`${String(d.module)}\``).join(', ');
+  const names = list.map((m) => `\`${m}\``).join(', ');
   return `Not checked on this server: ${names} — they run the repository's own tests, lint or tooling, and this server never executes code from the scanned tree. Run them in your own CI.`;
 }
 
