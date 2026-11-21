@@ -5,6 +5,16 @@ Completed build plans, shipped specs, version changelogs, and resolved Known Iss
 > Split out of CLAUDE.md (the Bible) 2026-07-07 to keep every session's context lean.
 > The Bible holds rules + current truth; this file holds the detail. Nothing was deleted.
 
+## 2026-11-21 — Box 161 deploy path: first retirement step
+
+Box 161 was destroyed (Craig 2026-11-02); `gatetest-1` serves. Measured read-only on `gatetest-1` 2026-11-21: 18 `gatetest*` units loaded (web, tick, watches, estate-sweep, queue-drain, pull-deploy and its on-failure unit, secrets-apply, db-backup, db-verify, nftables), no `gatetest-web@` template and no `gatetest-empire-smoke`; `gatetest-pull-deploy` runs with `PULL_DEPLOY_INPLACE=1`.
+
+**Removed:** `scripts/deploy/empire-smoke.sh` and the `gatetest-empire-smoke` service and timer (never installed on `gatetest-1`; the probe `integrations/smoke/empire-smoke.js` and its test stay, run by the estate-probe workflow).
+
+**Fixed:** the deploy drain (`deploy-drain.js`, #9716) defaults to `http://10.0.1.1:3000`, an address that exists nowhere on `gatetest-1`, so the drain would report NOT CHECKED and the restart would not wait. The pull-deploy drop-in now sets `GATETEST_TICK_BASE=http://127.0.0.1:3000`; `tests/new-box-bootstrap.test.js` pins it. The box picks the drop-in up on the next bootstrap or drop-in install.
+
+**Still in the tree, unreached on `gatetest-1`, not removed here:** `switch-proxy.sh`, `gatetest-web@.service`, the blue/green branch of `blue-green-restart.sh` and `install-pull-deploy.sh`'s template copy. They are chained to `website/app/lib/medic/cases.js` (wait budgets read from those scripts by `tests/helpers/deploy-apply-waits.js`) and `scripts/ops/doc-truth.js` (bind-host truth read from the template), both outside this change's scope. Removal is the follow-up, together with moving the `10.0.1.1` script defaults to loopback.
+
 ## 2026-11-17 — v1.64.0 prepared (@gatetest/cli 1.64.0, @gatetest/mcp-server 1.3.1)
 
 Craig approved a release on 2026-11-17. Not on npm until the tag `v1.64.0` is pushed after merge (`.gluecron/workflows/publish.yml`).
