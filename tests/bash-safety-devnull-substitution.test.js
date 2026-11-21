@@ -33,8 +33,8 @@ const sh = (line) => fires('ci/run.sh', `#!/usr/bin/env bash\nset -euo pipefail\
 const yml = (line) => fires('.gluecron/workflows/ci.yml', `name: x\njobs:\n  a:\n    steps:\n      - name: verdict\n        run: |\n          ${line}\n`);
 
 const QUIET = [
-  `verdict.sh "$(sed -n 's/^rc=//p' "$out/run.env" 2>/dev/null || true)" "$x"`,
-  `rc="$(sed -n 's/^rc=//p' "$out/run.env" 2>/dev/null || true)"`,
+  `verdict.sh "$(sed -n 's/^rc=//p' -- "$out/run.env" 2>/dev/null || true)" "$x"`,
+  `rc="$(sed -n 's/^rc=//p' "./$out/run.env" 2>/dev/null || true)"`,
   `rc=$(cat "$out/rc" 2>/dev/null || true)`,
   'rc=`cat "$out/rc" 2>/dev/null || true`',
   `[ -z "$(git rev-parse HEAD 2>/dev/null || true)" ] && echo none`,
@@ -78,6 +78,10 @@ const QUIET = [
   // sed: a fully literal script and plain file operands
   `x="$(sed -n "s/a/b/p" f 2>/dev/null || true)"`,
   `x="$(sed -n 's/a/b/p' f g 2>/dev/null || true)"`,
+  `x="$(sed -n 's/a/b/p' "./$f" 2>/dev/null || true)"`,
+  `x="$(sed -n 's/a/b/p' "/tmp/$f" 2>/dev/null || true)"`,
+  `x="$(sed -n 's/a/b/p' -- "$out/run.env" 2>/dev/null || true)"`,
+  `x="$(sed -n 's/a/b/p' /etc/x 2>/dev/null || true)"`,
   `x="$(sed -n 's/a/b/p' - 2>/dev/null || true)"`,
 ];
 const FIRES = [
@@ -178,6 +182,13 @@ const FIRES = [
   `x="$(sed -n 's/a/b/p' "$f" 2>/dev/null || true)"`,
   `x="$(sed -n 's/a/b/p' $f 2>/dev/null || true)"`,
   `x="$(sed --zz-unknown -n '3p' f 2>/dev/null || true)"`,
+  // sed: a file operand that STARTS with an expansion could be `-i/tmp/x*` or `-f...` at run time (exec-verified, GNU sed)
+  `x="$(sed -n 's/a/b/p' "$out/run.env" 2>/dev/null || true)"`,
+  `x="$(sed -n 's/a/b/p' f "$out/run.env" 2>/dev/null || true)"`,
+  `x="$(sed -n 's/a/b/p' "$a/$b" 2>/dev/null || true)"`,
+  `x="$(sed -n 's/a/b/p' "\${out}/run.env" 2>/dev/null || true)"`,
+  `x="$(sed -n 's/a/b/p' "$out/" 2>/dev/null || true)"`,
+  `verdict.sh "$(sed -n 's/^rc=//p' "$out/run.env" 2>/dev/null || true)" "$x"`,
 ];
 // Generic control per allow-listed command: an invented option is never safe.
 const COMMANDS = ['cat f', 'grep x f', 'egrep x f', 'fgrep x f', 'rg x f', 'head f', 'tail f', 'cut f', 'tr a b', 'wc f',
@@ -194,7 +205,7 @@ describe('bash-safety:devnull-swallow — inside a consumed read-only substituti
   for (const line of QUIET) {
     it(`quiet (sh): ${line}`, async () => { assert.equal(await sh(line), false); });
   }
-  it('quiet (workflow run block): the exact Tallrig line', async () => {
+  it('quiet (workflow run block): the Tallrig line with `--` before the operand', async () => {
     assert.equal(await yml(QUIET[0]), false);
   });
   for (const line of FIRES) {

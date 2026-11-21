@@ -370,10 +370,9 @@ function substitutionSpans(masked) {
 // Uncheckable, so firing: an unquoted expansion (`$x`, `${x}`, `$@`), ANSI-C
 // quoting, a backslash, brace expansion, a glob, a backtick or `$(...)`, and a
 // multi-word `"$@"` / `"${a[@]}"`. Recall beats quiet: when unsure, fire.
-// Accepted, named residual: a sed FILE operand `"$out/run.env"` (the reported
-// shape) is allowed when it is one double-quoted word that contains a `/`; a
-// variable holding a bare `-i` cluster followed by that `/` could still smuggle
-// an option. Without it the very line this exemption exists for would fire.
+// sed FILE operands follow the same rule: `"$out/run.env"` fires (a value of
+// `-i/tmp/x*` makes it an in-place edit, exec-verified with GNU sed), while
+// `"./$f"`, `"/tmp/$f"` and anything after a literal `--` stay quiet.
 const HARMLESS_OPERANDS = new Set(['cat', 'readlink', 'basename', 'dirname', 'id', 'wc', 'head', 'tail', 'echo',
   'pwd', 'whoami', 'nproc', 'uptime', 'uname', 'free', 'df', 'ls', 'stat', 'cut', 'tr', 'which']);
 
@@ -517,11 +516,14 @@ function sedIsReadOnly(rawSeg) {
   const ss = wordShape(script);
   if (ss.bad || ss.quotedExpansion || ss.unquotedExpansion || (script[0] === '"' && script.includes('\\'))) return false;
   if (!SED_SCRIPT_RE.some((re) => re.test(ss.literal))) return false;
+  let afterDashDash = false;
   return words.slice(i + 1).every((w) => {
+    if (!afterDashDash && w === '--') { afterDashDash = true; return true; } // GNU sed honours a literal `--` (exec-verified, ubuntu:24.04)
     const sh = wordShape(w);
     if (sh.bad || sh.unquotedExpansion) return false;
+    if (afterDashDash) return true; // every word after `--` is a file operand
     if (sh.literal.startsWith('-')) return sh.literal === '-' && !sh.quotedExpansion;
-    return operandIsCheckable(w, false, true);
+    return operandIsCheckable(w, false, false); // a word that begins with an expansion could BE `-i...` / `-f...`
   });
 }
 
