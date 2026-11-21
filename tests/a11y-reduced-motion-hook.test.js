@@ -39,6 +39,8 @@ const LOOP = `
 `;
 const withHook = (imp, body) => `${imp}\nexport function Loop() {\n${body}\n${LOOP}\n}\n`;
 
+const { cpuClock } = require('./helpers/bounded-work');
+
 describe('a11y:reduced-motion-js — a reduced-motion hook is the guard only when used as one', () => {
   it('quiet: framer-motion useReducedMotion, value tested', () => {
     assert.equal(fired(withHook(`import { useReducedMotion } from 'framer-motion';`,
@@ -48,11 +50,11 @@ describe('a11y:reduced-motion-js — a reduced-motion hook is the guard only whe
     assert.equal(fired(withHook(`import { useReducedMotion as useRM } from "motion/react";`,
       `const r = useRM(); const speed = r ? 0 : 1; use(speed);`)), false);
   });
-  it('quiet: react-spring and usePrefersReducedMotion (chakra)', () => {
+  it('quiet: react-spring and mantine (exports confirmed from the packages)', () => {
     assert.equal(fired(withHook(`import { useReducedMotion } from '@react-spring/web';`,
       `const r = useReducedMotion(); if (!r) start();`)), false);
-    assert.equal(fired(withHook(`import { usePrefersReducedMotion } from '@chakra-ui/react';`,
-      `const r = usePrefersReducedMotion(); if (!r) start();`)), false);
+    assert.equal(fired(withHook(`import { useReducedMotion } from '@mantine/hooks';`,
+      `const r = useReducedMotion(); if (!r) start();`)), false);
   });
   it('quiet: call result consumed inline, and a namespace import', () => {
     assert.equal(fired(withHook(`import { useReducedMotion } from 'framer-motion';`, `if (useReducedMotion()) return null;`)), false);
@@ -93,5 +95,44 @@ describe('a11y:reduced-motion-js — a reduced-motion hook is the guard only whe
   it('control: the literal media query (variable or inline) still exempts', () => {
     assert.equal(fired(`const m = window.matchMedia('(prefers-reduced-motion: reduce)'); if (!m.matches) { ${LOOP} }`), false);
     assert.equal(fired(`if (!matchMedia("(prefers-reduced-motion: reduce)").matches) { ${LOOP} }`), false);
+  });
+
+  it('named control (the reported shape): framer-motion hook, early return before the rAF loop, and a ternary', () => {
+    const early = `import { useReducedMotion } from 'framer-motion';
+      export function Spark() {
+        const reduce = useReducedMotion();
+        useEffect(() => {
+          if (reduce) { setValue(target); return; }
+          const tick = () => { step(); requestAnimationFrame(tick); };
+          requestAnimationFrame(tick);
+        }, [reduce]);
+        return <span>{reduce ? target : value}</span>;
+      }`;
+    assert.equal(fired(early), false);
+  });
+  it('fires: <MotionConfig reducedMotion="user"> in another file does not guard a hand-written rAF loop', () => {
+    assert.equal(fired(LOOP, { 'src/App.tsx': `import { MotionConfig } from 'framer-motion';\nexport const App = () => <MotionConfig reducedMotion="user"><Loop /></MotionConfig>;` }), true);
+  });
+  it('fires: the bare motion package root (the hook lives in motion/react) and a chakra hook import', () => {
+    assert.equal(fired(withHook(`import { useReducedMotion } from 'motion';`, `const r = useReducedMotion(); if (r) return null;`)), true);
+    assert.equal(fired(withHook(`import { usePrefersReducedMotion } from '@chakra-ui/react';`, `const r = usePrefersReducedMotion(); if (r) return null;`)), true);
+  });
+  it('fires: an import written inside JSX text, a repo hook that only logs the query string', () => {
+    assert.equal(fired(`export const Doc = () => <pre>import {'{'} useReducedMotion {'}'} from 'framer-motion'; const r = useReducedMotion(); if (r) {}</pre>;\n${LOOP}`), true);
+    const imp = `import { useReducedMotion } from '../hooks/useReducedMotion';`;
+    const body = `const r = useReducedMotion(); if (r) return null;`;
+    assert.equal(fired(withHook(imp, body), { 'src/hooks/useReducedMotion.ts': `export function useReducedMotion() { console.log('prefers-reduced-motion'); return false; }` }), true);
+  });
+  it('quiet: a repo hook that reads the query through useMediaQuery(', () => {
+    const imp = `import { useReducedMotion } from '../hooks/useReducedMotion';`;
+    assert.equal(fired(withHook(imp, `const r = useReducedMotion(); if (r) return null;`),
+      { 'src/hooks/useReducedMotion.ts': `export const useReducedMotion = () => useMediaQuery('(prefers-reduced-motion: reduce)');` }), false);
+  });
+  it('a hostile file is judged in linear time: 16000 bare import lines and a 1 MB file (CPU clock)', () => {
+    const t0 = cpuClock();
+    fired('import x\n'.repeat(16000) + LOOP);
+    fired(('const a = 1; // pad\n'.repeat(50000)) + 'import x\n'.repeat(5000) + LOOP);
+    const ms = cpuClock() - t0;
+    assert.ok(ms < 3000, `took ${ms} ms of CPU`);
   });
 });

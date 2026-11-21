@@ -56,22 +56,51 @@ const CODE_SAMPLE_DECL_RE = /^(?:export\s+)?const\s+[\w$]+\s*=\s*`(?:\\[\s\S]|\$
 
 // A reduced-motion HOOK is the guard only with evidence it is used as one
 // (Tallrig 2026-11-21: framer-motion's useReducedMotion() guarding a rAF loop).
-// (a) it is imported from a package that reads the media query, or from a repo
-// file whose definition calls something with a prefers-reduced-motion query;
+// (a) Provenance, one of:
+//     - a package that exports the hook and reads the media query (each export
+//       checked against the published package, 2026-11-21): framer-motion and
+//       motion/react (`export * from 'framer-motion'`), @mantine/hooks
+//       (useMediaQuery('(prefers-reduced-motion: reduce)')), and
+//       @react-spring/core, re-exported by @react-spring/web and react-spring
+//       (`export * from`). A known-package import needs no file on disk, so a
+//       missing {file, projectRoot} does not matter for it;
+//     - a repo file (relative, `@/` or `~/`) whose definition passes a
+//       prefers-reduced-motion string to matchMedia( or useMediaQuery(. This
+//       needs {file, projectRoot}; without them it fails closed and the rule
+//       fires.
 // (b) its value is consumed: tested/used after `const x = hook()`, or the call
-// sits inside an expression. An import alone, a discarded call, a comment, a
-// string, or a same-file function that only carries the name does not count.
+//     sits inside an expression. An import alone, a discarded call, a comment,
+//     a string, JSX text, or a same-file function that only carries the name
+//     does not count. All matching is on masked code, one bounded window per
+//     `import` token, so it stays linear.
+// Not evidence: <MotionConfig reducedMotion="user"> elsewhere governs
+// framer-motion components, never a hand-written requestAnimationFrame loop.
 const REDUCED_MOTION_HOOKS = new Set(['useReducedMotion', 'usePrefersReducedMotion']);
 const REDUCED_MOTION_PACKAGES = new Set([
-  'framer-motion', 'motion', 'motion/react', 'react-spring', '@react-spring/web', '@react-spring/core',
-  '@mantine/hooks', '@chakra-ui/react',
+  'framer-motion', 'motion/react', 'react-spring', '@react-spring/web', '@react-spring/core', '@mantine/hooks',
 ]);
-const MEDIA_QUERY_CALL_RE = /[\w$]\s*\(\s*(['"`])[^'"`]*prefers-reduced-motion/g;
+const MEDIA_QUERY_CALL_RE = /(?<![\w$])(?:matchMedia|useMediaQuery)\s*\(\s*(['"`])[^'"`]*prefers-reduced-motion/g;
 const SOURCE_EXTS = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx', '/index.js'];
 
 function liveMatches(raw, masked, re) {
   // A match counts only where the masked text kept its first token (not in a comment).
   return [...raw.matchAll(re)].filter((m) => masked.slice(m.index, m.index + 3) === raw.slice(m.index, m.index + 3));
+}
+
+/** Static imports found on masked code: [{ clause, spec }], spec read from raw at the same offsets. */
+function staticImports(raw, masked) {
+  const out = [];
+  const clauseRe = /import\s+(?!type\b)([^;'"]{1,600}?)\s+from\s*(['"])/y;
+  for (const tok of masked.matchAll(/(?<![\w$.])import\b/g)) {
+    clauseRe.lastIndex = tok.index;
+    const m = clauseRe.exec(masked);
+    if (!m) continue;
+    const open = tok.index + m[0].length - 1;
+    const close = masked.indexOf(m[2], open + 1);
+    if (close < 0 || close - open > 200) continue;
+    out.push({ clause: m[1], spec: raw.slice(open + 1, close) });
+  }
+  return out;
 }
 
 function repoHookReadsMediaQuery(spec, ctx) {
@@ -92,16 +121,16 @@ function repoHookReadsMediaQuery(spec, ctx) {
 function reducedMotionBindings(raw, masked, ctx) {
   const locals = [];
   const namespaces = [];
-  for (const m of liveMatches(raw, masked, /import\s+(?!type\b)([^;'"]*?)\s+from\s*(['"])([^'"]+)\2/g)) {
-    const known = REDUCED_MOTION_PACKAGES.has(m[3]);
-    if (!known && !repoHookReadsMediaQuery(m[3], ctx)) continue;
-    for (const sp of (/\{([^}]*)\}/.exec(m[1]) || ['', ''])[1].split(',')) {
+  for (const imp of staticImports(raw, masked)) {
+    const known = REDUCED_MOTION_PACKAGES.has(imp.spec);
+    if (!known && !repoHookReadsMediaQuery(imp.spec, ctx)) continue;
+    for (const sp of ((/\{([^}]*)\}/.exec(imp.clause) || ['', ''])[1]).split(',')) {
       const parts = /^\s*(\w+)(?:\s+as\s+(\w+))?\s*$/.exec(sp);
       if (parts && REDUCED_MOTION_HOOKS.has(parts[1])) locals.push(parts[2] || parts[1]);
     }
-    const def = /^\s*(\w+)\s*(?:,|$)/.exec(m[1]);
+    const def = /^\s*(\w+)\s*(?:,|$)/.exec(imp.clause);
     if (!known && def && REDUCED_MOTION_HOOKS.has(def[1])) locals.push(def[1]);
-    const ns = /\*\s+as\s+(\w+)/.exec(m[1]);
+    const ns = /\*\s+as\s+(\w+)/.exec(imp.clause);
     if (known && ns) namespaces.push(ns[1]);
   }
   return { locals, namespaces };
