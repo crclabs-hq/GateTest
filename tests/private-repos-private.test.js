@@ -8,7 +8,7 @@
  * any repository's score, grade and issue count to anyone, with no rate limit.
  *
  * Control pair for every public read: a PUBLIC scan is served; a private scan, an unknown-visibility row (every
- * row from before migration 0007 is one) and a repository never scanned are NOT, and the last three answer
+ * row from before migration 0008 is one) and a repository never scanned are NOT, and the last three answer
  * byte-identically so existence does not leak. Handler level: the real GET of each route, with the database
  * doubled by a tiny interpreter of the one query shape the store sends.
  */
@@ -120,7 +120,7 @@ describe('GET /api/score serves public repositories only', () => {
     assert.doesNotMatch(priv.body, /issues|scannedAt|tier|grade":"[A-F]/);
   });
 
-  it('an unknown-visibility row (no column value, as every pre-0007 row reads) is not readable', async () => {
+  it('an unknown-visibility row (no column value, as every pre-0008 row reads) is not readable', async () => {
     const { GET } = scoreRoute(fakeDb([historyRow('acme/old', undefined), historyRow('acme/odd', 'not checked'), historyRow('acme/nul', null)]));
     for (const name of ['old', 'odd', 'nul']) {
       const unscanned = snap(await scoreRoute(fakeDb([])).GET(req(`${U}${name}`)));
@@ -338,7 +338,7 @@ describe('a push scan carries the signed payload visibility', () => {
   });
 });
 
-describe('before migration 0007 has run nothing is lost and nothing leaks', () => {
+describe('before migration 0008 has run nothing is lost and nothing leaks', () => {
   it('a read treats every row as private (no query, no throw), and the stats say zero', async () => {
     ledger.at(VISIBILITY_SCHEMA_VERSION - 1);
     const sql = fakeDb([historyRow('acme/open', 'public')]);
@@ -386,12 +386,12 @@ describe('what is stored: only the host-stated literal "public" is public', () =
     assert.equal((w.match(/recordCompletedScan\(/g) || []).length, 2, 'a new caller must state its visibility');
   });
 
-  it('migration 0007 adds the column private by default, additively', () => {
-    const sqlText = fs.readFileSync(path.join(WEB, 'migrations/schema/0007_scan_history_visibility.sql'), 'utf8');
+  it('migration 0008 adds the column private by default, additively', () => {
+    const sqlText = fs.readFileSync(path.join(WEB, 'migrations/schema/0008_scan_history_visibility.sql'), 'utf8');
     assert.match(sqlText, /ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'private'/);
     assert.match(sqlText, /CHECK \(visibility IN \('public', 'private'\)\)/);
     assert.doesNotMatch(sqlText, /DROP|DELETE|TRUNCATE/i);
-    assert.equal(VISIBILITY_SCHEMA_VERSION, 7);
-    assert.ok(fs.existsSync(path.join(ROOT, 'website/migrations/schema/0007_scan_history_visibility.sql')));
+    assert.equal(VISIBILITY_SCHEMA_VERSION, 8);
+    assert.ok(fs.existsSync(path.join(ROOT, 'website/migrations/schema/0008_scan_history_visibility.sql')));
   });
 });

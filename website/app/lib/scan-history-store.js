@@ -26,8 +26,8 @@ const { assertSchema, requireSchema } = require('./migrate/require-schema');
 
 const REPO_HASH_SALT = 'gatetest:scan_history:v1';
 
-/** Migration 0007 added scan_history.visibility; every read and write of it needs the ledger at this version. */
-const VISIBILITY_SCHEMA_VERSION = 7;
+/** Migration 0008 added scan_history.visibility; every read and write of it needs the ledger at this version. */
+const VISIBILITY_SCHEMA_VERSION = 8;
 
 /**
  * The visibility a row is stored with. ONLY the literal 'public' (the host's own signed statement,
@@ -69,7 +69,7 @@ function normaliseRepoUrl(repoUrl) {
 }
 
 /**
- * Whether the database has scan_history.visibility (migration 0007). Until it has, a read treats every row as
+ * Whether the database has scan_history.visibility (migration 0008). Until it has, a read treats every row as
  * private and a write omits the column, so a deploy that serves before it migrates loses no scan and leaks none.
  * @returns {Promise<boolean>}
  */

@@ -8,7 +8,7 @@ const { hostDomainOf, repoUrlFor, SCAN_HOSTS, normaliseModuleStatus, countModule
 const ledger = require('./helpers/schema-ledger');
 
 // The table is created by the migration runner (ADR-003): the store only asks the ledger.
-beforeEach(() => ledger.at(7));
+beforeEach(() => ledger.at(8));
 afterEach(() => ledger.reset());
 
 // Fake sql that holds rows keyed by repo_hash and matches the repo_hash value.
