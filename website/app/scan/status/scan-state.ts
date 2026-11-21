@@ -66,3 +66,11 @@ export const MODULE_LABELS: Record<string, string> = {
 
 /** How many module names the partial-scan notice lists before "and N more". */
 export const NOT_RUN_LISTED = 12;
+
+/** The notice when a cut response sent no sentence: names the module(s) that did not complete, else the time budget (GT-F.94: a crash is never blamed on the budget). */
+export function cutFallbackSentence(crashed: string[] | undefined): string {
+  if (crashed && crashed.length > 0) {
+    return `${crashed.slice(0, 3).join(", ")}${crashed.length > 3 ? `, and ${crashed.length - 3} more` : ""} did not complete — this is not a pass.`;
+  }
+  return "The scan was cut short by its time budget — this is not a pass.";
+}

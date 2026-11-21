@@ -18,6 +18,7 @@ import { type FixResult, type ModuleResult } from "./scan-state";
 import { ModuleRows, FixResultPanel, ScanNotFound, ScanHeader, EndStatePanels } from "./ScanStatusPanels";
 import { FixAuthPanel } from "./FixAuthPanel";
 import { UpgradeCards } from "./UpgradeCards";
+import { ProgressBar, ResultSummary, StatsGrid } from "./ScanResultPanels";
 
 interface FixableIssue {
   file: string;
@@ -51,13 +52,6 @@ interface ScanResult {
 
 
 
-/** The notice when a cut response sent no sentence: names the module(s) that did not complete, else the time budget (GT-F.94: a crash is never blamed on the budget). */
-function cutFallbackSentence(crashed: string[] | undefined): string {
-  if (crashed && crashed.length > 0) {
-    return `${crashed.slice(0, 3).join(", ")}${crashed.length > 3 ? `, and ${crashed.length - 3} more` : ""} did not complete — this is not a pass.`;
-  }
-  return "The scan was cut short by its time budget — this is not a pass.";
-}
 
 export default function ScanStatus() {
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
@@ -331,25 +325,7 @@ export default function ScanStatus() {
       <div className={`${isComplete && (scanResult?.totalIssues || 0) > 0 ? "max-w-4xl" : "max-w-3xl"} mx-auto transition-all duration-300`}>
         <ScanHeader cut={cut} isComplete={isComplete} isExpired={isExpired} isFailed={isFailed} loading={loading} scanResult={scanResult} params={params} notRun={notRun} />
 
-        {/* Progress — never rendered before the client knows there is a scan */}
-        {!loading && (
-        <div className="mb-8">
-          <div className="flex justify-between items-center text-sm mb-2">
-            <span className="text-muted">{scanResult ? `${scanResult.completedModules} modules` : `Module ${animIndex + 1} of ${animModules.length}`}</span>
-            <span className="font-bold text-accent">{displayProgress}%</span>
-            <span className="text-muted font-mono">{formatTime(elapsed)}</span>
-          </div>
-          <div className="w-full h-2 bg-[var(--border)] rounded-full overflow-hidden">
-            <div className={`h-full rounded-full transition-all duration-700 ${scanning ? "progress-glow" : ""}`}
-              style={{
-                width: `${displayProgress}%`,
-                background: isComplete
-                  ? (scanResult?.totalIssues || 0) === 0 ? "#059669" : "#059669"
-                  : isFailed ? "#059669" : "#059669",
-              }} />
-          </div>
-        </div>
-        )}
+        <ProgressBar loading={loading} scanResult={scanResult} animIndex={animIndex} animModules={animModules} displayProgress={displayProgress} scanning={scanning} isComplete={isComplete} isFailed={isFailed} elapsed={elapsed} formatTime={formatTime} />
 
         {/* Live terminal — visible during scan */}
         {scanning && params.repo && (
@@ -400,70 +376,12 @@ export default function ScanStatus() {
         {/* Module list — clean cards, not terminal */}
         <ModuleRows displayModules={displayModules} />
 
-        {/* Stats */}
-        <div className="grid grid-cols-4 gap-3 mb-8">
-          {[
-            { value: scanResult?.completedModules || animIndex, label: "Modules", color: "text-accent" },
-            { value: scanResult?.totalIssues || 0, label: "Issues", color: (scanResult?.totalIssues || 0) > 0 ? "text-accent" : "text-foreground" },
-            { value: scanResult?.totalFixed || 0, label: "Fixed", color: "text-success" },
-            { value: formatTime(elapsed), label: "Time", color: "text-foreground" },
-          ].map((stat) => (
-            <div key={stat.label} className="text-center p-4 rounded-xl card">
-              <div className={`text-2xl font-bold ${stat.color}`}>{stat.value}</div>
-              <div className="text-xs text-muted mt-1">{stat.label}</div>
-            </div>
-          ))}
-        </div>
+        <StatsGrid scanResult={scanResult} animIndex={animIndex} elapsed={elapsed} formatTime={formatTime} />
 
         {/* Completion section */}
         {isComplete && (
           <div className="space-y-4">
-            {/* Result summary */}
-            <div className={`p-5 rounded-xl border ${
-              (scanResult?.totalIssues || 0) === 0 && !cut
-                ? "bg-green-50 border-green-200"
-                : "bg-amber-50 border-amber-200"
-            }`}>
-              <p className="font-bold text-foreground">
-                {(scanResult?.totalIssues || 0) === 0
-                  ? (cut
-                    ? (cut.sentence || cutFallbackSentence(scanResult?.partial?.crashed))
-                    : "Your code passed all checks.")
-                  : `${scanResult?.totalIssues} issue${(scanResult?.totalIssues || 0) > 1 ? "s" : ""} need attention.`}
-              </p>
-              <p className="text-sm text-muted mt-1">
-                {scanResult?.completedModules} modules scanned in {scanResult?.duration}ms
-              </p>
-            </div>
-
-            {/* ── ONE-CLICK FIX HERO — surfaces immediately when issues found on fix tier ── */}
-            {(scanResult?.totalIssues || 0) > 0
-              && (params.tier === "scan_fix" || params.tier === "nuclear")
-              && !fixResult && !fixing && (
-              <div
-                className="rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center gap-4"
-                style={{
-                  background: "linear-gradient(135deg, rgba(5,150,105,0.12), rgba(8,145,178,0.12))",
-                  border: "1px solid rgba(5,150,105,0.35)",
-                }}
-              >
-                <div className="flex-1 space-y-1">
-                  <p className="font-bold text-foreground text-base">
-                    Fix all {scanResult?.totalIssues} issue{(scanResult?.totalIssues || 0) !== 1 ? "s" : ""} automatically
-                  </p>
-                  <p className="text-sm text-muted">
-                    The fix engine reads each finding, writes the patch, re-validates it, adds a regression test, and opens a pull request. Included in your tier.
-                  </p>
-                </div>
-                <button
-                  onClick={runFix}
-                  className="shrink-0 px-7 py-3.5 rounded-xl text-sm font-bold text-white shadow-lg transition-all hover:scale-[1.03] active:scale-[0.98]"
-                  style={{ background: "linear-gradient(135deg, #059669, #0891b2)" }}
-                >
-                  Open Fix PR →
-                </button>
-              </div>
-            )}
+            <ResultSummary scanResult={scanResult} cut={cut} params={params} fixResult={fixResult} fixing={fixing} runFix={runFix} />
 
             {/* Forensic modules (forensicStub, errorSwallow) get their own table */}
             {scanResult && scanResult.modules.some((m) => isForensicModule(m.name)) && (

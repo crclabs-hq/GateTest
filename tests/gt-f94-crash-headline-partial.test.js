@@ -427,10 +427,12 @@ describe('GT-F.94 a stored crash row names the module, not the time budget', () 
     assert.strictEqual(verdict.storedVerdictOf({ status: 'failed', score: null, results: [crashedMod('x')] }).partial, null);
   });
   it('the scan page names the crashed module(s) and blames the budget only when nothing crashed', () => {
-    const page = fs.readFileSync(path.join(ROOT, 'website', 'app', 'scan', 'status', 'page.tsx'), 'utf8');
+    const dir = path.join(ROOT, 'website', 'app', 'scan', 'status');
+    const page = fs.readFileSync(path.join(dir, 'page.tsx'), 'utf8') + fs.readFileSync(path.join(dir, 'ScanResultPanels.tsx'), 'utf8'); // the page and the panels it renders
+    const state = fs.readFileSync(path.join(dir, 'scan-state.ts'), 'utf8');
     assert.match(page, /cut\.sentence \|\| cutFallbackSentence\(scanResult\?\.partial\?\.crashed\)/);
     assert.doesNotMatch(page, /cut\.sentence \|\| "The scan was cut short by its time budget/, 'the budget wording is no longer the unconditional fallback');
-    const fn = page.slice(page.indexOf('function cutFallbackSentence'), page.indexOf('interface BudgetSummary'));
+    const fn = state.slice(state.indexOf('function cutFallbackSentence'));
     assert.match(fn, /crashed\.slice\(0, 3\)/);
     assert.match(fn, /did not complete/);
     assert.match(fn, /time budget/, 'control: the budget wording stays for a budget cut');
