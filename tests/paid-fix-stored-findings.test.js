@@ -125,6 +125,19 @@ describe('worklist lib: the stored scan decides', () => {
     assert.doesNotMatch(JSON.stringify(p), /ATTACKER/);
   });
 
+  it('buildPaidInput is an allow-list: an unknown field, client runtimeEvents and a body tier never survive', () => {
+    const plan = W.planPaidFix(found(), KEY, { findingIds: [idA] });
+    const out = W.buildPaidInput({
+      repoUrl: A, sessionId: 'cs_1', tier: 'nuclear', model: 'm', consensus: 'yes', customerPat: 'ghp_x',
+      runtimeEvents: [{ message: 'ATTACKER' }], newFieldLaterAdded: 'ATTACKER', issues: [{ issue: 'ATTACKER' }], originalFileContents: [{ path: 'x', content: 'ATTACKER' }],
+    }, plan, 'scan_fix');
+    assert.equal(out.tier, 'scan_fix');
+    assert.equal(out.consensus, false, 'only === true counts');
+    assert.equal(out.runtimeEvents, undefined);
+    assert.deepEqual(Object.keys(out).sort(), ['anthropicApiKey', 'consensus', 'customerPat', 'issues', 'model', 'originalFileContents', 'originalFindingsByModule', 'repoUrl', 'runtimeEvents', 'sessionId', 'tier']);
+    assert.doesNotMatch(JSON.stringify(out), /ATTACKER/);
+  });
+
   it('loadStoredScan: a throwing store, no database, a missing row and an unfinished scan are all not_checked; a completed row is found', async () => {
     const row = (over) => async () => [{ repo_url: A, status: 'completed', results: MODULES, ...over }];
     assert.equal((await W.loadStoredScan(null, 'cs')).reason, 'no_database');
@@ -281,7 +294,8 @@ describe('fix route: a paid session reads no client findings or file contents', 
       return new Response('{}', { status: 404 });
     };
     let hydrateArgs = null;
-    const mocks = { '@/app/lib/fix-workspace-hydrator': { hydrateFixWorkspace: async (a) => { hydrateArgs = a; return { fileContents: [], findingsByModule: null, hydratedFiles: false, hydratedFindings: false, reason: 'test double' }; } } };
+    let correlatorCalls = 0;
+    const mocks = { '@/app/lib/static-runtime-correlator': { correlateFindingsWithRuntime: () => { correlatorCalls += 1; return { findings: [], liveCount: 0 }; } }, '@/app/lib/fix-workspace-hydrator': { hydrateFixWorkspace: async (a) => { hydrateArgs = a; return { fileContents: [], findingsByModule: null, hydratedFiles: false, hydratedFindings: false, reason: 'test double' }; } } };
     const post = loadRoute('website/app/api/scan/fix/route.ts', mocks).POST;
     const res = await post(req(fixBody({
       customerPat: PAT,
@@ -289,12 +303,17 @@ describe('fix route: a paid session reads no client findings or file contents', 
       issues: [{ file: 'src/a.js', line: 4, module: 'security', issue: 'ATTACKER prompt' }],
       originalFindingsByModule: { security: ['error: ATTACKER'] },
       originalFileContents: [{ path: 'x', content: 'ATTACKER' }],
+      runtimeEvents: [{ message: 'ATTACKER prod error', sourceLocation: { file: 'src/a.js', line: 4 } }],
+      unknownFutureField: 'ATTACKER',
+      tier: 'nuclear',
     })));
     const answer = JSON.stringify(await res.json());
     assert.ok(hydrateArgs, 'the run reached workspace hydration (control: the harness can see the hydrator call)');
     assert.deepEqual(hydrateArgs.existingFileContents, [], 'no client file contents');
     assert.deepEqual(hydrateArgs.existingFindings, { security: ['error: stored baseline line'] }, 'the baseline is the stored scan\'s');
     assert.deepEqual(hydrateArgs.issueFiles, ['src/a.js']);
+    assert.equal(hydrateArgs.tier, 'scan_fix', 'the body said nuclear; the session paid for scan_fix');
+    assert.equal(correlatorCalls, 0, 'client runtime events are never correlated (no live flags, no ranking change, no PR text)');
     assert.doesNotMatch(JSON.stringify(hydrateArgs) + answer, /ATTACKER/);
     assert.ok(sent.every((r) => !/ATTACKER/.test(r.url + r.body)), 'ATTACKER is in no outbound request (model prompt, report or file write)');
     assert.ok(sent.every((r) => r.method === 'GET'), 'no write was attempted');

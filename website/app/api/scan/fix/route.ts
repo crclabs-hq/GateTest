@@ -616,7 +616,8 @@ const DEFAULT_MAX_ATTEMPTS = Number(process.env.GATETEST_FIX_MAX_ATTEMPTS) || 3;
 // needs a Claude call + GitHub read + commit. 300s gives headroom for retries
 // without pushing browser into connection-reset territory.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { loadStoredScan, planPaidFix, withWorklistNotes } = require("@/app/lib/paid-fix-worklist") as {
+const { loadStoredScan, planPaidFix, withWorklistNotes, buildPaidInput } = require("@/app/lib/paid-fix-worklist") as {
+  buildPaidInput: (body: unknown, plan: object, paidTier: string) => object;
   loadStoredScan: (sql: unknown, sessionId: string) => Promise<unknown>;
   planPaidFix: (loaded: unknown, targetKey: string, selection: { findingIds?: unknown; issues?: unknown }) =>
     | { ok: true; worklist: object[]; refused: object[]; legacy: boolean; baseline: Record<string, string[]> }
@@ -1342,21 +1343,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(planned.body, { status: planned.status, headers: planned.headers });
     }
     worklistPlan = planned;
-    rawIssues = planned.worklist as IssueInput[];
-    // Nothing else the client sent about findings or files is read for a paid session: the baseline is the
-    // stored scan's, the file contents come from the server's own repository fetch (the hydrator), and
-    // every later read of input.issues sees the stored worklist.
-    input.issues = rawIssues;
-    input.originalFindingsByModule = planned.baseline;
-    input.originalFileContents = undefined;
+    // From here the request is a fresh object built from an allow-list (paid-fix-worklist.js buildPaidInput):
+    // the stored worklist and baseline, the PAID tier (never the body's), no client file contents and no client
+    // runtime events. A field the client adds that the list does not name is never read.
+    if (input.tier !== bound.tier) {
+      console.warn(`[GateTest] scan/fix tier mismatch on session ${(input.sessionId || "").slice(0, 12)}... — requested ${input.tier || "<none>"}, paid ${bound.tier}. Using paid tier.`);
+    }
+    input = buildPaidInput(input, planned, bound.tier) as typeof input;
+    rawIssues = input.issues;
     ledgerEmail = paymentCheck.customerEmail;
     ledgerStripeCustomerId = paymentCheck.stripeCustomerId;
-    if (paymentCheck.paidTier && paymentCheck.paidTier !== input.tier) {
-      console.warn(
-        `[GateTest] scan/fix tier mismatch on session ${(input.sessionId || "").slice(0, 12)}... — requested ${input.tier || "<none>"}, paid ${paymentCheck.paidTier}. Using paid tier.`
-      );
-      input.tier = paymentCheck.paidTier;
-    }
   }
 
   if (!rawIssues || rawIssues.length === 0) {

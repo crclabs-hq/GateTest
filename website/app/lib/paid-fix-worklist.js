@@ -151,6 +151,33 @@ function baselineByModule(modules) {
   return out;
 }
 
+/**
+ * The request a paid session runs as: a FRESH object built from an explicit allow-list, so a body field
+ * added to the route later (or sent by a client) cannot reach the hydrator, a prompt or the PR by default.
+ *   server-derived  issues (stored worklist), originalFindingsByModule (stored baseline), tier (the paid binding),
+ *                   originalFileContents / runtimeEvents (always absent: the server reads the repository itself,
+ *                   and no server-side runtime-event source is bound to a customer)
+ *   identifiers     repoUrl (bound to the session by decidePaidSession), sessionId (verified paid)
+ *   credentials     customerPat, anthropicApiKey (one request, never stored; shape-checked by the route)
+ *   validated       model (resolveModelChoice allow-list), consensus (=== true only)
+ */
+function buildPaidInput(body, plan, paidTier) {
+  const b = body && typeof body === 'object' ? body : {};
+  return {
+    repoUrl: b.repoUrl,
+    sessionId: b.sessionId,
+    tier: paidTier,
+    issues: plan.worklist,
+    originalFindingsByModule: plan.baseline,
+    originalFileContents: undefined,
+    runtimeEvents: undefined,
+    customerPat: b.customerPat,
+    anthropicApiKey: b.anthropicApiKey,
+    model: b.model,
+    consensus: b.consensus === true,
+  };
+}
+
 /** The fields added to the route's answer; empty when the request was clean. */
 function notesFor(plan) {
   const notes = {};
@@ -172,4 +199,4 @@ async function withWorklistNotes(res, plan) {
   } catch { return res; } // error-ok: the answer is still delivered, only the notes are dropped
 }
 
-module.exports = { baselineByModule, findingIdOf, withFindingIds, storedWorklist, loadStoredScan, decideWorklist, planPaidFix, notesFor, withWorklistNotes, LEGACY_NOTE, MAX_SELECTION };
+module.exports = { buildPaidInput, baselineByModule, findingIdOf, withFindingIds, storedWorklist, loadStoredScan, decideWorklist, planPaidFix, notesFor, withWorklistNotes, LEGACY_NOTE, MAX_SELECTION };
