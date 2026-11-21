@@ -17,7 +17,7 @@
  */
 
 const { deliver, mailConfigured } = require('./mail-transport');
-const { SITE_URL } = require('./site-url');
+const { SITE_URL, SUPPORT_EMAIL } = require('./site-url');
 // Read from the generated stats, never typed (the MCP server is the source).
 const MCP_TOOL_COUNT = require('../data/site-stats.json').mcpTools.count;
 
@@ -314,8 +314,8 @@ async function sendApiKeyEmail(opts) {
 
     <p style="color:#71717a;font-size:12px;margin:0 0 16px;">
       Keep this key secret — it grants full access to your MCP subscription.
-      To regenerate, cancel and resubscribe or contact
-      <a href="mailto:support@gatetest.io" style="color:#22c55e;">support@gatetest.io</a>.
+      This key replaces any earlier key we sent for this subscription.
+      If you lose it, ask <a href="mailto:${SUPPORT_EMAIL}" style="color:#22c55e;">${SUPPORT_EMAIL}</a> and we will replace it with a new one.
     </p>
 
     <a href="${SITE_URL}/mcp" style="display:inline-block;background:#22c55e;color:#09090b;font-weight:700;font-size:14px;text-decoration:none;padding:12px 24px;border-radius:8px;">
@@ -344,7 +344,8 @@ async function sendApiKeyEmail(opts) {
     `This unlocks all ${MCP_TOOL_COUNT} MCP tools: full-suite repository scans, AI fixes,`,
     'live-page screenshots, production errors, test runs, and fix verification.',
     '',
-    'Keep this key secret. To regenerate contact support@gatetest.io.',
+    'Keep this key secret. This key replaces any earlier key we sent for this subscription.',
+    `If you lose it, ask ${SUPPORT_EMAIL} and we will replace it with a new one.`,
     '',
     '-- GateTest | gatetest.io',
   ].join('\n');

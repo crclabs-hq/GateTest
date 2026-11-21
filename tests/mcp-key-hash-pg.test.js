@@ -81,6 +81,35 @@ describe('migration 0011 over existing plaintext rows', () => {
   });
 });
 
+describe('the deploy window: the build still serving inserts the old shape after 0011', () => {
+  it('an old-shape row (api_key only) is hashed by the trigger and verifies under the new lookup', async (t) => {
+    if (skip(t)) return;
+    const k = store.generateApiKey();
+    await pg.sql`INSERT INTO mcp_subscriptions (stripe_subscription_id, api_key, status, customer_email) VALUES ('sub_window', ${k}, 'active', 'w@acme.example')`;
+    assert.equal((await store.findByApiKey(pg.sql, k)).customerEmail, 'w@acme.example', 'the key the old build e-mailed works');
+    const [row] = await pg.sql`SELECT api_key_hash, api_key_prefix, key_emailed_at FROM mcp_subscriptions WHERE stripe_subscription_id = 'sub_window'`;
+    assert.equal(row.api_key_hash, hashCredential(k));
+    assert.equal(row.api_key_prefix, k.slice(0, 10));
+    assert.ok(row.key_emailed_at, 'the old build e-mails synchronously on insert: counted delivered');
+  });
+  it('a webhook retry on that row never rotates the delivered key', async (t) => {
+    if (skip(t)) return;
+    const k = store.generateApiKey();
+    await pg.sql`INSERT INTO mcp_subscriptions (stripe_subscription_id, api_key, status) VALUES ('sub_window2', ${k}, 'active')`;
+    const replay = await store.upsertMcpSubscription(pg.sql, { stripeSubscriptionId: 'sub_window2', apiKey: store.generateApiKey() });
+    assert.equal(replay.keyIsCurrent, false);
+    assert.ok(await store.findByApiKey(pg.sql, k), 'the delivered key still works');
+  });
+  it('control: a new-build insert that supplies its hash is untouched (no raw key, not marked delivered)', async (t) => {
+    if (skip(t)) return;
+    const k = store.generateApiKey();
+    await store.upsertMcpSubscription(pg.sql, { stripeSubscriptionId: 'sub_window3', apiKey: k });
+    const [row] = await pg.sql`SELECT api_key, key_emailed_at FROM mcp_subscriptions WHERE stripe_subscription_id = 'sub_window3'`;
+    assert.equal(row.api_key, null);
+    assert.equal(row.key_emailed_at, null);
+  });
+});
+
 describe('a key issued after the change', () => {
   it('verifies, and the raw key is in no column', async (t) => {
     if (skip(t)) return;

@@ -412,13 +412,19 @@ async function processEvent(event: StripeEvent) {
           });
           return NextResponse.json({ error: "key_email_failed" }, { status: 500 });
         }
-        try {
-          await markKeyEmailed(getMcpDb(), subscriptionId);
-        } catch (err) {
-          console.error("[mcp-key-email] could not record key delivery", {
-            subPrefix: subscriptionId.slice(0, 12) + "...",
-            error: err instanceof Error ? err.message : "unknown",
-          });
+        // The mail is out: record it, retrying a failed write (3 tries) so a replay cannot
+        // replace a key the customer already holds.
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            await markKeyEmailed(getMcpDb(), subscriptionId);
+            break;
+          } catch (err) {
+            console.error("[mcp-key-email] could not record key delivery", {
+              subPrefix: subscriptionId.slice(0, 12) + "...",
+              attempt,
+              error: err instanceof Error ? err.message : "unknown",
+            });
+          }
         }
       } else {
         // No email on the session — nothing to retry into existence. Ack, but

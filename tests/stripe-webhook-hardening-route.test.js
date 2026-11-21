@@ -28,7 +28,9 @@ let realWarn;
 // One-shot hook run right after the first statement whose text matches `match` returns, so a
 // test can put another delivery exactly between two of the route's own statements.
 let hook = null;
+let failMarks = 0; // the next N key_emailed_at writes throw (the mark-after-send window)
 function hookedSql(strings, ...values) {
+  if (failMarks > 0 && /SET key_emailed_at = NOW/.test(strings.join('?'))) { failMarks--; return Promise.reject(new Error('db blip')); }
   const run = pg.sql(strings, ...values);
   const h = hook;
   if (!h || !h.match.test(strings.join('?'))) return run;
@@ -72,6 +74,7 @@ after(() => {
 });
 beforeEach(() => {
   hook = null;
+  failMarks = 0;
   sent.length = 0;
   mailOk = true;
   warnings = [];
@@ -150,6 +153,18 @@ describe('idempotent events and the e-mailed key (real route)', () => {
     assert.equal(sent[0].apiKey.startsWith(row.api_key_prefix), true);
     assert.ok(row.key_emailed_at, 'delivery is recorded');
     assert.equal((await pg.sql`SELECT count(*)::int AS n FROM mcp_subscriptions WHERE stripe_subscription_id = ${'sub_dup'}`)[0].n, 1);
+  });
+
+  it('the key was mailed but the first delivery marks fail: the mark is retried (3 tries), so a replay does not rotate the key', async (t) => {
+    if (skipNoPg(t)) return;
+    failMarks = 2;
+    const ev = mcpCompleted('sub_mark_retry');
+    assert.equal((await webhook.POST(request(ev))).status, 200);
+    assert.equal(failMarks, 0, 'both injected failures were hit');
+    assert.ok((await storedKey('sub_mark_retry')).key_emailed_at, 'the third try recorded delivery');
+    await webhook.POST(request(mcpCompleted('sub_mark_retry')));
+    assert.equal(sent.length, 1, 'no second e-mail, no rotation');
+    assert.equal(hashCredential(sent[0].apiKey), (await storedKey('sub_mark_retry')).api_key_hash);
   });
 
   it('e-mail fails -> 500; the retry replaces the undelivered key and sends the one now stored (never a dead one), then the event is done', async (t) => {
