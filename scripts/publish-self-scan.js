@@ -106,6 +106,8 @@ async function postPayload(url, body, signature) {
     body,
     // A hung endpoint must not hold the caller (the box unit has a start timeout).
     signal: AbortSignal.timeout(15000),
+    // A redirect would re-send the signed body to wherever it points: it is an error.
+    redirect: 'error',
   });
   return { status: res.status, text: await res.text().catch(() => '') };
 }

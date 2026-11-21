@@ -5,9 +5,11 @@ Wants=gatetest-web.service
 
 [Service]
 Type=oneshot
-# The vault render holds GATETEST_INTERNAL_TOKEN (ADR-007); systemd itself (PID 1) reads it
-# before the unit's mount namespace exists. The leading "-" skips a missing file.
-EnvironmentFile=-/var/lib/gatetest/unit-env/platform.env
+# self-scan.env is a one-line render of the vault holding ONLY GATETEST_INTERNAL_TOKEN
+# (website/app/lib/secrets/panel.js, written on every vault apply, same 0600 atomic write as
+# platform.env, which stays web-only). systemd's PID 1 reads it before the unit's mount
+# namespace exists. The leading "-" skips a missing file (the step then reports NOT CHECKED).
+EnvironmentFile=-/var/lib/gatetest/unit-env/self-scan.env
 WorkingDirectory=/opt/gatetest
 # PID 1 has already read the file above; the unit's own process cannot open the vault directory.
 InaccessiblePaths=-/var/lib/gatetest/unit-env

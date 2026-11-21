@@ -206,7 +206,7 @@ test('self-scan-if-stale decides: current / busy / wrong checkout / unreadable s
   assert.match((await d({ commit: SHA, selfScan: { status: 'stale' } }, { loadavg: () => [2.0] })).reason, /busy/);
   assert.match((await d({ commit: SHA, selfScan: {} }, { headCommit: () => 'b'.repeat(40) })).reason, /not the served commit/);
   assert.match((await d({ commit: 'unknown' })).reason, /NOT CHECKED/);
-  const down = await decide({ ...base, fetchImpl: async () => { throw new Error('ECONNREFUSED'); } });
+  const down = await decide({ ...base, fetchImpl: async () => { throw Object.assign(new Error('ECONNREFUSED'), { code: 'ECONNREFUSED' }); } });
   assert.strictEqual(down.action, 'skip');
   assert.match(down.reason, /NOT CHECKED/);
 });
@@ -214,20 +214,21 @@ test('self-scan-if-stale decides: current / busy / wrong checkout / unreadable s
 test('self-scan-if-stale main: a run with no report fails; a skip exits 0 without scanning', async () => {
   const fetchImpl = async () => ({ ok: true, json: async () => ({ commit: SHA, selfScan: { status: 'stale' } }) });
   let scanned = 0;
-  const code = await runIfStale({ fetchImpl, loadavg: () => [0], headCommit: () => SHA, runScan: () => { scanned++; return 'exit 0'; }, publish: async () => 0 });
+  const code = await runIfStale({ fetchImpl, loadavg: () => [0], headCommit: () => SHA, runScan: () => { scanned++; return 'exit 0'; }, publish: () => 0, env: {} });
   assert.strictEqual(scanned, 1);
   assert.strictEqual(code, 1, 'no report in the scan dir -> failed, not silently green');
   let ran = 0;
-  const skip = await runIfStale({ fetchImpl: async () => ({ ok: true, json: async () => ({ commit: SHA, selfScan: { status: 'current' } }) }), loadavg: () => [0], headCommit: () => SHA, runScan: () => { ran++; return 'x'; } });
+  const skip = await runIfStale({ fetchImpl: async () => ({ ok: true, json: async () => ({ commit: SHA, selfScan: { status: 'current' } }) }), loadavg: () => [0], headCommit: () => SHA, runScan: () => { ran++; return 'x'; }, env: {} });
   assert.strictEqual(skip, 0);
   assert.strictEqual(ran, 0);
 });
 
 test('the unit files: loads the vault, carries the limits, hardened, timer self-heals, and the deploy script is untouched by it', () => {
   const svc = fs.readFileSync(path.join(ROOT, 'scripts/deploy/systemd/gatetest-self-scan.service'), 'utf8');
-  for (const l of ['EnvironmentFile=-/var/lib/gatetest/unit-env/platform.env', 'MemoryMax=1G', 'CPUWeight=20', 'IOWeight=20', 'Nice=15', 'TimeoutStartSec=420', 'Type=oneshot']) {
+  for (const l of ['EnvironmentFile=-/var/lib/gatetest/unit-env/self-scan.env', 'MemoryMax=1G', 'CPUWeight=20', 'IOWeight=20', 'Nice=15', 'TimeoutStartSec=420', 'Type=oneshot']) {
     assert.ok(svc.includes(l), `service lacks ${l}`);
   }
+  assert.doesNotMatch(svc.replace(/^\s*#.*$/gm, ''), /platform\.env/, 'platform.env stays web-only');
   assert.match(svc, /^InaccessiblePaths=-\/var\/lib\/gatetest\/unit-env$/m, 'PID 1 loads the file; the process itself cannot open the vault directory');
   const timer = fs.readFileSync(path.join(ROOT, 'scripts/deploy/systemd/gatetest-self-scan.timer'), 'utf8');
   assert.match(timer, /^OnUnitActiveSec=15min$/m);
@@ -239,4 +240,70 @@ test('the unit files: loads the vault, carries the limits, hardened, timer self-
   assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'scripts/deploy/deploy-on-box.sh'), 'utf8'), /self-scan/);
   const { STEPS } = require('../scripts/deploy/deploy-log-tail');
   assert.ok(!STEPS.includes('self-scan'));
+});
+
+test('a redirect from the target is an error and nothing is re-sent', async () => {
+  const hits = [];
+  const target = http.createServer((req, res) => { hits.push(req.url); res.statusCode = 200; res.end('{}'); });
+  await new Promise((r) => target.listen(0, '127.0.0.1', r));
+  const redirector = http.createServer((req, res) => {
+    res.statusCode = 307; res.setHeader('location', `http://127.0.0.1:${target.address().port}/elsewhere`); res.end();
+  });
+  await new Promise((r) => redirector.listen(0, '127.0.0.1', r));
+  try {
+    const r = await run(['--report-dir', reportDir()], { GATETEST_INTERNAL_TOKEN: TOKEN, SELF_SCAN_STATUS_URL: `http://127.0.0.1:${redirector.address().port}`, SELF_SCAN_COMMIT_SHA: SHA });
+    assert.strictEqual(r.code, 1);
+    assert.match(r.err, /FAILED/);
+    assert.strictEqual(hits.length, 0, 'the signed body must not follow the redirect');
+  } finally { redirector.close(); target.close(); }
+});
+
+test('children get an explicit environment: no vault secret reaches the scan or the publisher, and the parent is scrubbed', async () => {
+  const parent = {
+    PATH: '/usr/bin', HOME: '/h', TMPDIR: '/t', LANG: 'C', GATETEST_INTERNAL_TOKEN: TOKEN,
+    STRIPE_SECRET_KEY: 'sk_fake', DATABASE_URL: 'postgres://fake', ANTHROPIC_API_KEY: 'ak_fake', NODE_OPTIONS: '--x',
+  };
+  const calls = [];
+  const spawn = (cmd, args, opts) => { calls.push({ args, env: opts.env });
+    if (args[0] === 'bin/gatetest.js') fs.writeFileSync(path.join(opts.env.GATETEST_REPORT_DIR, 'gatetest-report-latest.json'), '{}');
+    return { status: 0 }; };
+  const fetchImpl = async () => ({ ok: true, json: async () => ({ commit: SHA, selfScan: { status: 'stale' } }) });
+  const code = await runIfStale({ env: parent, spawn, fetchImpl, loadavg: () => [0], headCommit: () => SHA });
+  assert.strictEqual(code, 0);
+  assert.strictEqual(calls.length, 2);
+  const [scan, pub] = calls;
+  assert.deepStrictEqual(Object.keys(scan.env).sort(), ['GATETEST_NO_TELEMETRY', 'GATETEST_REPORT_DIR', 'HOME', 'LANG', 'PATH', 'TMPDIR']);
+  assert.deepStrictEqual(Object.keys(pub.env).sort(), ['GATETEST_INTERNAL_TOKEN', 'HOME', 'LANG', 'PATH', 'SELF_SCAN_COMMIT_SHA', 'SELF_SCAN_STATUS_URL', 'TMPDIR']);
+  assert.strictEqual(pub.env.GATETEST_INTERNAL_TOKEN, TOKEN);
+  for (const c of calls) for (const k of ['STRIPE_SECRET_KEY', 'DATABASE_URL', 'ANTHROPIC_API_KEY', 'NODE_OPTIONS']) assert.ok(!(k in c.env), `${k} leaked`);
+  assert.ok(!JSON.stringify(calls.map((c) => c.args)).includes(TOKEN), 'the token is never an argument');
+  assert.deepStrictEqual(Object.keys(parent).sort(), ['HOME', 'LANG', 'PATH', 'SELF_SCAN_STATUS_URL'].filter((k) => k in parent).concat(['HOME', 'LANG', 'PATH', 'TMPDIR']).filter((v, i, a) => a.indexOf(v) === i).sort(), 'the parent keeps only the base names');
+});
+
+test('status unreadable: refused connection is a quiet skip; an answering-but-broken endpoint is a failed run', async () => {
+  const base = { base: 'http://x', loadavg: () => [0], headCommit: () => SHA };
+  const refused = Object.assign(new Error('fetch failed'), { cause: Object.assign(new Error('x'), { code: 'ECONNREFUSED' }) });
+  assert.strictEqual((await decide({ ...base, fetchImpl: async () => { throw refused; } })).action, 'skip');
+  assert.strictEqual((await decide({ ...base, fetchImpl: async () => ({ ok: false, status: 500 }) })).action, 'fail');
+  assert.strictEqual((await decide({ ...base, fetchImpl: async () => { throw new Error('timeout'); } })).action, 'fail');
+  const code = await runIfStale({ env: {}, fetchImpl: async () => ({ ok: false, status: 500 }), loadavg: () => [0], headCommit: () => SHA });
+  assert.strictEqual(code, 1);
+});
+
+test('the vault apply writes self-scan.env with only the token, 0600, and platform.env is unchanged', async () => {
+  const dir = makeTempDir('gt-vault-');
+  const panel = require('../website/app/lib/secrets/panel');
+  const entries = [{ name: 'GATETEST_INTERNAL_TOKEN', value: 'tok-abc' }, { name: 'STRIPE_SECRET_KEY', value: 'sk-x' }];
+  const store = { readAll: async () => entries, audit: async () => {}, listAudit: async () => [] };
+  const out = await panel.applyNow({ store, unitEnvFile: path.join(dir, 'platform.env'), ctx: { actor: 'a', ip: 'i' } });
+  assert.strictEqual(out.applied, true, JSON.stringify(out));
+  const one = fs.readFileSync(path.join(dir, 'self-scan.env'), 'utf8');
+  assert.match(one, /GATETEST_INTERNAL_TOKEN=/);
+  assert.doesNotMatch(one, /STRIPE|sk-x/);
+  assert.strictEqual(fs.statSync(path.join(dir, 'self-scan.env')).mode & 0o777, 0o600);
+  assert.match(fs.readFileSync(path.join(dir, 'platform.env'), 'utf8'), /STRIPE_SECRET_KEY=/);
+  const dir2 = makeTempDir('gt-vault-');
+  const none = await panel.applyNow({ store: { ...store, readAll: async () => [entries[1]] }, unitEnvFile: path.join(dir2, 'platform.env'), ctx: { actor: 'a', ip: 'i' } });
+  assert.strictEqual(none.applied, true);
+  assert.ok(!fs.existsSync(path.join(dir2, 'self-scan.env')), 'control: no token stored, nothing written');
 });

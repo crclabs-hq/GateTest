@@ -9,6 +9,7 @@
  */
 
 const nodeFs = require('node:fs');
+const nodePath = require('node:path');
 const catalogue = require('../env-catalogue');
 const { inspectEnvValue } = require('../env-placeholder');
 const { isReserved } = require('./reserved');
@@ -225,6 +226,20 @@ async function deletedSinceRender(store, unitEnvFile, fs) {
   }
 }
 
+const SELF_SCAN_ENV_FILE = 'self-scan.env';
+const SELF_SCAN_ENV_NAMES = ['GATETEST_INTERNAL_TOKEN'];
+
+/** Write unit-env/self-scan.env holding only the self-scan unit's credential. Never throws. */
+function renderSelfScanEnv(entries, d) {
+  const mine = (entries || []).filter((e) => SELF_SCAN_ENV_NAMES.includes(e.name));
+  if (!mine.length) return null; // not stored: nothing to deliver, the unit reports NOT CHECKED
+  const r = materialize({
+    entries: mine, path: nodePath.join(nodePath.dirname(d.unitEnvFile), SELF_SCAN_ENV_FILE),
+    fs: d.fs, now: d.now, allowRemoving: SELF_SCAN_ENV_NAMES,
+  });
+  return r.applied ? { applied: true } : { applied: false, reason: r.reason || 'not_applied' };
+}
+
 /**
  * Re-render every stored secret and write the unit env file. Never throws.
  * @param {{ store, unitEnvFile:string, fs?:object, allowRemoving?:string[], now?:number, ctx:{actor,ip} }} d
@@ -243,6 +258,9 @@ async function applyNow(d) {
     const allowRemoving = [...(d.allowRemoving || []), ...(await deletedSinceRender(d.store, d.unitEnvFile, d.fs || nodeFs))];
     result = materialize({ entries, path: d.unitEnvFile, fs: d.fs, now: d.now, allowRemoving });
   }
+  // The self-scan unit loads ONLY this one-line file, never platform.env: a helper unit gets
+  // the single credential it signs with and nothing else (same permissions, same atomic write).
+  const selfScanEnv = result.applied ? renderSelfScanEnv(entries, d) : null;
   try {
     await d.store.audit({
       actor: d.ctx.actor, action: 'apply', ip: d.ctx.ip, outcome: result.applied ? 'ok' : 'not_applied',
@@ -255,6 +273,7 @@ async function applyNow(d) {
   }
   const out = { applied: result.applied, path: result.path, count: result.count };
   if (result.auditWritten === false) out.auditWritten = false;
+  if (selfScanEnv && selfScanEnv.reason) out.selfScanEnv = selfScanEnv.reason;
   if (result.reason) out.reason = result.reason;
   if (result.reason === 'not_checked') out.state = 'not_checked';
   if (result.dropped) out.dropped = result.dropped;

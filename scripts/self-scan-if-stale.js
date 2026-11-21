@@ -12,9 +12,10 @@
  *
  * It decides, prints ONE reason line, and exits:
  *   skipped (exit 0)  already current / the box is busy / the checkout is not
- *                     the served commit / platform-status is unreadable
+ *                     the served commit / the web unit refuses connections
  *   ran     (exit 0)  scanned and PUBLISHED, or NOT CHECKED (no token)
- *   failed  (exit 1)  the scan left no report, or the publish FAILED
+ *   failed  (exit 1)  the scan left no report, the publish FAILED, or platform-status
+ *                     is unreadable while the web unit answers (so the journal shows it)
  * A skipped run is retried by the next timer tick, so one miss self-heals.
  */
 'use strict';
@@ -29,6 +30,33 @@ const MAX_LOAD_1M = 1.5;
 
 function say(msg) { process.stdout.write(`[self-scan] ${msg}\n`); }
 
+// The unit loads one credential. Children get an explicit environment, never the parent's,
+// so nothing that ever lands in this unit's environment reaches the scan or the publisher.
+const BASE_ENV = ['PATH', 'HOME', 'TMPDIR', 'LANG'];
+const TOKEN = 'GATETEST_INTERNAL_TOKEN';
+
+function pick(src, names) {
+  const out = {};
+  for (const n of names) if (typeof src[n] === 'string') out[n] = src[n];
+  return out;
+}
+
+function scanEnv(src, dir) {
+  return { ...pick(src, BASE_ENV), GATETEST_NO_TELEMETRY: '1', GATETEST_REPORT_DIR: dir };
+}
+
+function publishEnv(src, token, base, commit) {
+  return { ...pick(src, BASE_ENV), [TOKEN]: token, SELF_SCAN_STATUS_URL: base, SELF_SCAN_COMMIT_SHA: commit };
+}
+
+/** Take the token, then drop everything else from this process's own environment. */
+function takeTokenAndScrub(env) {
+  const token = typeof env[TOKEN] === 'string' ? env[TOKEN] : '';
+  const keep = new Set([...BASE_ENV, 'SELF_SCAN_STATUS_URL']);
+  for (const k of Object.keys(env)) if (!keep.has(k)) delete env[k];
+  return token;
+}
+
 async function readPlatformStatus(base, fetchImpl) {
   const res = await fetchImpl(`${base}/api/platform-status`, { signal: AbortSignal.timeout(10000) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -36,12 +64,19 @@ async function readPlatformStatus(base, fetchImpl) {
 }
 
 /**
- * @returns {Promise<{action: 'skip'|'run', reason: string, commit?: string}>}
+ * @returns {Promise<{action: 'skip'|'run'|'fail', reason: string, commit?: string}>}
  */
 async function decide({ base, fetchImpl, loadavg, headCommit }) {
   let st;
   try { st = await readPlatformStatus(base, fetchImpl); } catch (err) {
-    return { action: 'skip', reason: `NOT CHECKED - platform-status unreadable (${err.message}); the next tick retries` };
+    // Connection refused: the web unit is not listening (mid-restart or down), which its own
+    // unit and the deploy report; skip quietly. Anything else (HTTP error, timeout, bad JSON)
+    // means the web unit is up and the status endpoint is broken: that is a failed run, so a
+    // unit that can never read status does not look fine forever.
+    const refused = [err, err && err.cause].some((e) => e && e.code === 'ECONNREFUSED');
+    return refused
+      ? { action: 'skip', reason: 'NOT CHECKED - the web unit is not accepting connections; the next tick retries' }
+      : { action: 'fail', reason: `platform-status is unreadable while the web unit answers (${err.message})` };
   }
   const served = String(st && st.commit || '').toLowerCase();
   if (!/^[0-9a-f]{7,40}$/.test(served)) return { action: 'skip', reason: 'NOT CHECKED - the served commit is unknown' };
@@ -62,32 +97,38 @@ function gitHead() {
   } catch { return ''; }
 }
 
-function runScan(dir) {
-  const r = spawnSync(process.execPath, ['bin/gatetest.js', '--suite', 'quick', '--parallel'], {
-    cwd: ROOT, stdio: ['ignore', 'ignore', 'ignore'], timeout: 360000,
-    env: { ...process.env, GATETEST_NO_TELEMETRY: '1', GATETEST_REPORT_DIR: dir },
+function runScan(dir, spawnImpl = spawnSync, src = process.env) {
+  const r = spawnImpl(process.execPath, ['bin/gatetest.js', '--suite', 'quick', '--parallel'], {
+    cwd: ROOT, stdio: ['ignore', 'ignore', 'ignore'], timeout: 360000, env: scanEnv(src, dir),
   });
   return r.status === null ? 'killed or timed out' : `exit ${r.status}`;
 }
 
+function runPublish(dir, env, spawnImpl = spawnSync) {
+  const r = spawnImpl(process.execPath, ['scripts/publish-self-scan.js', '--report-dir', dir], {
+    cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit'], timeout: 60000, env,
+  });
+  return r.status === null ? 1 : r.status;
+}
+
 async function main(deps = {}) {
-  const base = (process.env.SELF_SCAN_STATUS_URL || 'http://127.0.0.1:3000').replace(/\/+$/, '');
+  const env = deps.env || process.env;
+  const token = takeTokenAndScrub(env);
+  const base = (env.SELF_SCAN_STATUS_URL || 'http://127.0.0.1:3000').replace(/\/+$/, '');
   const d = await decide({
     base, fetchImpl: deps.fetchImpl || fetch, loadavg: deps.loadavg || os.loadavg, headCommit: deps.headCommit || gitHead,
   });
   if (d.action === 'skip') { say(`skipped: ${d.reason}`); return 0; }
+  if (d.action === 'fail') { say(`failed: ${d.reason}`); return 1; }
   say(`running: ${d.reason}`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-self-scan-'));
   try {
-    say(`quick scan ${(deps.runScan || runScan)(dir)}`);
+    say(`quick scan ${(deps.runScan || ((x) => runScan(x, deps.spawn, env)))(dir)}`);
     if (!fs.existsSync(path.join(dir, 'gatetest-report-latest.json'))) {
       say('failed: the scan left no report; nothing was published');
       return 1;
     }
-    process.env.SELF_SCAN_COMMIT_SHA = d.commit;
-    process.env.SELF_SCAN_STATUS_URL = base;
-    const { main: publish } = require('./publish-self-scan');
-    const code = await (deps.publish || publish)(['--report-dir', dir]);
+    const code = (deps.publish || ((x) => runPublish(x, publishEnv(env, token, base, d.commit), deps.spawn)))(dir);
     if (code !== 0) say('publish FAILED (the journal shows this run as failed; the next tick retries)');
     return code;
   } finally {
@@ -99,4 +140,4 @@ if (require.main === module) {
   main().then((c) => process.exit(c), (err) => { say(`failed: ${err.message}`); process.exit(1); });
 }
 
-module.exports = { main, decide, MAX_LOAD_1M };
+module.exports = { main, decide, MAX_LOAD_1M, scanEnv, publishEnv, takeTokenAndScrub, runScan, runPublish };

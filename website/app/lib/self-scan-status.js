@@ -450,7 +450,7 @@ function _resetForTests() {
  *   ariaLabel: string,
  * }}
  */
-function deriveBadgeState(data, fetchError) {
+function deriveBadgeState(data, fetchError, publication) {
   const isAwaiting =
     Boolean(fetchError) ||
     !data ||
@@ -480,16 +480,31 @@ function deriveBadgeState(data, fetchError) {
   }
 
   const d = /** @type {Record<string, unknown>} */ (data);
-  const variant = d.gateStatus === 'PASSED' ? 'passed' : 'blocked';
-  const labelText = variant === 'passed' ? 'GREEN' : 'BLOCKED';
+  let variant = d.gateStatus === 'PASSED' ? 'passed' : 'blocked';
+  let labelText = variant === 'passed' ? 'GREEN' : 'BLOCKED';
+  // Currency (describePublication): a green tick says "the commit running now passed". A pass of
+  // an older commit, or one whose currency cannot be judged, is shown neutral and says so.
+  // `publication` omitted keeps the old two-state behaviour for callers that do not know the commit.
+  const pubStatus = publication && typeof publication === 'object' ? publication.status : null;
+  const neutralNote = pubStatus === 'stale' ? 'the live commit has not been scanned yet'
+    : pubStatus === 'not_checked' ? 'whether this is the live commit is not checked' : null;
+  if (variant === 'passed' && neutralNote) {
+    variant = pubStatus === 'stale' ? 'stale' : 'unverified';
+    labelText = 'PASSED';
+  }
 
   const minutes = Number(d.ageMinutes);
   const ageText = _formatAge(Number.isFinite(minutes) ? minutes : 0);
   const sha = typeof d.commitSha === 'string' ? d.commitSha : '';
 
-  const metricLine =
+  let metricLine =
     `${d.modulesPassedCount}/${d.modulesTotalCount} modules (${SELF_SCAN_SUITE_LABEL}) · ` +
     `${d.errorCount} errors · ${d.warningCount} warnings · ${ageText}`;
+  if (variant === 'stale' || variant === 'unverified') {
+    metricLine = `passed on ${sha.slice(0, 7)}, ${ageText}; ${neutralNote}`;
+  } else if (variant === 'blocked' && pubStatus === 'stale') {
+    metricLine += ` · of an older commit than the live one`;
+  }
 
   return {
     variant,
