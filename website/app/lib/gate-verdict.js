@@ -51,6 +51,7 @@
 
 // ONE definition of the budget-cut sentence and the state names: the engine's
 // own gate-status.js (the console banner and the CLI summary use the same).
+const { unreadCauseText } = require('./oversize-read');
 const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
@@ -288,7 +289,7 @@ function unreadChangedSentence(scanResult) {
   const more = count - named.length;
   const list = named.length ? `: ${named.join(', ')}${more > 0 ? ` +${more} more` : ''}` : '';
   const what = count === 1 ? '1 file changed in this PR was' : `${count} files changed in this PR were`;
-  return `Not judged: ${what} not read (the scan file cap)${list}. This is not a pass for the change.`;
+  return `Not judged: ${what} not read (${unreadCauseText(u.byReason)})${list}. This is not a pass for the change.`;
 }
 
 /**

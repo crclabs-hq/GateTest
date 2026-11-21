@@ -35,6 +35,7 @@ const { AsyncResource } = require('async_hooks');
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
 const { normaliseCoverage } = require('../../../src/core/tree-coverage.js');
 const { orderForHosted } = require('../../../src/core/hosted-priority.js');
+const { OVERSIZE_READ_MAX_FILE_BYTES } = require('./oversize-read.js');
 const { expandOneHop, repoWideModules, diffScopeSentence, diffScopeLimit } = require('../../../src/core/diff-scope.js');
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
@@ -496,6 +497,9 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // anything from this workspace (src/core/hosted-mode.js). Set here and
       // nowhere else, so CLI users are unaffected.
       hosted: true,
+      // The reader never loads a file over its 1 MiB cap, except the changed text files the executor
+      // fetched one by one (oversize-read.js); the engine's own 1 MiB ceiling would refuse exactly those.
+      maxFileSizeOverride: OVERSIZE_READ_MAX_FILE_BYTES,
       // Opt-in bounded parallel modules (GATETEST_HOSTED_PARALLEL=<n>); off by default.
       ...hostedParallelOptions(),
       // GT-F.93: explicit option, else the worker's scope; undefined = trusted.

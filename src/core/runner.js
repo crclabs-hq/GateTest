@@ -996,7 +996,11 @@ class GateTestRunner extends EventEmitter {
     // BaseModule._collectFiles applies it and the summary reports what it
     // refused (src/core/scan-limits.js; .gatetest.json `maxFileSize`).
     this._scanLimits = new ScanLimits({
-      maxFileSize: this.config && typeof this.config.get === 'function' ? this.config.get('maxFileSize') : undefined,
+      // `options.maxFileSizeOverride` is the embedding host's own ceiling (the hosted runner, which hands the
+      // engine the changed text files it read past the 1 MiB default, oversize-read.js); never a repository's.
+      maxFileSize: this.options.maxFileSizeOverride !== undefined
+        ? this.options.maxFileSizeOverride
+        : (this.config && typeof this.config.get === 'function' ? this.config.get('maxFileSize') : undefined),
       projectRoot: this._projectRoot,
     });
     for (const mod of this.modules.values()) mod._scanLimits = this._scanLimits;

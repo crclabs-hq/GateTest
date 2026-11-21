@@ -1051,6 +1051,8 @@ interface RepoFilesResult {
   digests?: Map<string, string>;
   /** false when the archive reader itself dropped text files (its own cap): the digests are then a subset and prove nothing about the rest */
   digestsComplete?: boolean;
+  /** bytes of each oversize text file that carries a digest but no content (the executor's bounded changed-file read plans from it) */
+  oversizeSizes?: Map<string, number>;
   /** the retained text of one path of this read, including past `maxFiles`; undefined when it was not kept */
   contentOf?: (path: string) => string | undefined;
   /**
@@ -1288,6 +1290,8 @@ export function resultFromSnapshot(
   let loadable = 0;
   const reasons = (snap as { skipped?: Map<string, string> }).skipped;
   const oversizeDigests = (snap as { oversizeDigests?: Map<string, string> }).oversizeDigests;
+  const oversizeSizes = (snap as { oversizeSizes?: Map<string, number> }).oversizeSizes;
+  const sizes = new Map<string, number>();
   const unreadFiles: UnreadFiles = { binary: 0, oversize: 0, unspecified: 0 };
   for (const p of ordered) {
     const c = snap.contents.get(p);
@@ -1299,7 +1303,11 @@ export function resultFromSnapshot(
         // Digested but never loaded: a changed file over the per-file limit is changed AND unread
         // (the executor reads a digest with no content as `unreadableChanged`), never absent.
         const od = oversizeDigests && oversizeDigests.get(p);
-        if (digests && od) digests.set(p, od);
+        if (digests && od) {
+          digests.set(p, od);
+          const sz = oversizeSizes && oversizeSizes.get(p);
+          if (typeof sz === "number") sizes.set(p, sz);
+        }
       }
       // A path the archive reader dropped for its own file/byte cap is disclosed by `truncated`, not here.
       else if (!snap.truncated && !reasons) unreadFiles.unspecified++;
@@ -1317,7 +1325,7 @@ export function resultFromSnapshot(
     : snap.warning;
   const base: RepoFilesResult = { paths: snap.paths, fileContents, source, truncated, warning, unreadFiles };
   if (!digests) return base;
-  return { ...base, digests, digestsComplete: !snap.truncated, contentOf: (p) => snap.contents.get(p) };
+  return { ...base, digests, digestsComplete: !snap.truncated, contentOf: (p) => snap.contents.get(p), oversizeSizes: sizes };
 }
 
 /**
