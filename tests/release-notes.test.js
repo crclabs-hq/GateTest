@@ -9,13 +9,14 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { buildReleaseNotes, classify, internalReason, releaseStatus, CUSTOMER_SCOPES } = require('../website/app/lib/release-notes.js');
+const { buildReleaseNotes, classify, internalReason, releaseStatus, CUSTOMER_SCOPES, RELEASED_MAX_AGE_DAYS } = require('../website/app/lib/release-notes.js');
 const { namesAnAiVendor } = require('../website/app/lib/public-copy-filter.js');
 const changelog = require('../website/app/data/changelog.json');
 const released = require('../website/app/data/released.json');
+const decisions = require('../website/app/data/changelog-approved.json');
 
 const ctx = { moduleNames: changelog.moduleNames };
-const published = buildReleaseNotes(changelog, released);
+const published = buildReleaseNotes(changelog, released, decisions);
 const texts = published.releases.flatMap((r) => r.sections.flatMap((s) => s.items));
 const omitted = (t) => 'omitted' in classify(t, ctx);
 const itemised = (t) => 'text' in classify(t, ctx);
@@ -101,9 +102,9 @@ describe('positive rules — control pairs', () => {
   });
   it('test, docs and tooling-only merges never become notes', () => {
     const out = buildReleaseNotes({ currentVersion: '1.0.0', moduleNames: [], entries: [
-      { title: 'fix(mcp): real fix', date: '2026-01-02', areas: { tests: 3 }, version: null },
-      { title: 'fix(mcp): shipped fix', date: '2026-01-01', areas: { engine: 1 }, version: null },
-    ] });
+      { sha: 'b1', title: 'fix(mcp): real fix', date: '2026-01-02', areas: { tests: 3 }, version: null },
+      { sha: 'b2', title: 'fix(mcp): shipped fix', date: '2026-01-01', areas: { engine: 1 }, version: null },
+    ] }, null, { approved: [{ id: 'b2', text: 'MCP: shipped fix' }] });
     assert.deepStrictEqual(out.releases[0].sections[0].items, ['MCP: shipped fix']);
     assert.strictEqual(out.notItemised, 1);
   });
@@ -125,9 +126,9 @@ describe('release status comes from the npm reading', () => {
   });
   it('an unreleased group (merged after the last bump) is labelled as such', () => {
     const out = buildReleaseNotes({ moduleNames: [], entries: [
-      { title: 'fix(mcp): newest', date: '2026-02-02', areas: { engine: 1 }, version: null },
-      { title: 'fix(mcp): bumped', date: '2026-02-01', areas: { engine: 1 }, version: '2.0.0' },
-    ] }, { version: '1.9.0' });
+      { sha: 'a1', title: 'fix(mcp): newest', date: '2026-02-02', areas: { engine: 1 }, version: null },
+      { sha: 'a2', title: 'fix(mcp): bumped', date: '2026-02-01', areas: { engine: 1 }, version: '2.0.0' },
+    ] }, { version: '1.9.0' }, { approved: [{ id: 'a1', text: 'MCP: newest' }, { id: 'a2', text: 'MCP: bumped' }] });
     assert.deepStrictEqual(out.releases.map((r) => [r.version, r.status]), [[null, 'unreleased'], ['2.0.0', 'prepared']]);
   });
 });
@@ -135,7 +136,10 @@ describe('release status comes from the npm reading', () => {
 describe('the page', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'website/app/changelog/page.tsx'), 'utf8');
   it('renders derived notes with status, hardening and the not-itemised sentence; no raw titles', () => {
-    assert.match(src, /buildReleaseNotes\(changelog, released\)/);
+    assert.match(src, /buildReleaseNotes\(changelog, released, decisions\)/);
+    assert.ok(!/none describes a change that did not ship/.test(src));
+    assert.match(src, /whitespace-nowrap/);
+    assert.match(src, /published version last checked/);
     assert.match(src, /<details/);
     assert.match(src, /Security hardening \(/);
     assert.match(src, /not itemised here; the full history is in the repository/);
@@ -143,3 +147,106 @@ describe('the page', () => {
     assert.ok(!/e\.title/.test(src));
   });
 });
+
+describe('every itemised line is individually approved', () => {
+  const real = (changelog.entries || []);
+  it('a selected line that is neither approved nor rejected is a missing decision (read it, then decide)', () => {
+    assert.deepStrictEqual(published.undecided.map((u) => `${u.id.slice(0, 9)} ${u.text}`), [],
+      'read it, then add it to approved or rejected in website/app/data/changelog-approved.json');
+  });
+  it('control: the same entry with no decision is not published, and is reported as undecided', () => {
+    const one = { sha: 'c1', title: 'fix(mcp): a new change', date: '2026-03-01', areas: { engine: 1 }, version: null };
+    const none = buildReleaseNotes({ moduleNames: [], entries: [one] }, null, { approved: [], rejected: [] });
+    assert.deepStrictEqual(none.releases, []);
+    assert.deepStrictEqual(none.undecided, [{ id: 'c1', text: 'MCP: a new change' }]);
+    assert.strictEqual(none.notItemised, 1);
+    const yes = buildReleaseNotes({ moduleNames: [], entries: [one] }, null, { approved: [{ id: 'c1', text: 'MCP: a new change' }] });
+    assert.deepStrictEqual(yes.releases[0].sections[0].items, ['MCP: a new change']);
+    assert.deepStrictEqual(yes.undecided, []);
+  });
+  it('approval is bound to the exact text and the merge: an edited title or another sha does not inherit it', () => {
+    const one = { sha: 'c1', title: 'fix(mcp): a new change, edited', date: '2026-03-01', areas: { engine: 1 }, version: null };
+    const out = buildReleaseNotes({ moduleNames: [], entries: [one] }, null, { approved: [{ id: 'c1', text: 'MCP: a new change' }, { id: 'zz', text: 'MCP: a new change, edited' }] });
+    assert.deepStrictEqual(out.releases, []);
+  });
+  it('rejected lines stay off the page and are not undecided', () => {
+    const one = { sha: 'd1', title: 'fix(mcp): odd one', date: '2026-03-01', areas: { engine: 1 }, version: null };
+    const out = buildReleaseNotes({ moduleNames: [], entries: [one] }, null, { rejected: [{ id: 'd1', text: 'MCP: odd one', reason: 'x' }] });
+    assert.deepStrictEqual([out.releases, out.undecided], [[], []]);
+  });
+  it('no decisions file means nothing is itemised (fail closed)', () => {
+    assert.deepStrictEqual(buildReleaseNotes(changelog, released, null).releases.filter((r) => r.sections.length), []);
+  });
+  it('the decisions file is sorted, every approved line maps to a real merge, and every rejected one has a reason', () => {
+    const key = (d) => `${d.id}|${d.text}`;
+    for (const list of [decisions.approved, decisions.rejected]) assert.deepStrictEqual(list.map(key), list.map(key).slice().sort());
+    const shas = new Set(real.map((e) => e.sha));
+    for (const d of [...decisions.approved, ...decisions.rejected]) assert.ok(shas.has(d.id), `${d.id} is not in changelog.json`);
+    for (const d of decisions.rejected) assert.ok(d.reason && d.reason.length > 10);
+  });
+  it('the published list is exactly the approved list (snapshot: a change is visible in review)', () => {
+    const shown = published.releases.flatMap((r) => r.sections.flatMap((s) => s.items)).sort();
+    assert.deepStrictEqual(shown, decisions.approved.map((d) => d.text).sort());
+    assert.deepStrictEqual(shown, EXPECTED_PUBLISHED.slice().sort());
+  });
+  it('the rejected "Security rules" clause never publishes', () => {
+    assert.ok(!texts.some((t) => /regex engine/.test(t)));
+    assert.strictEqual(decisions.rejected.length, 1);
+  });
+});
+
+describe('hostile titles (our own weaknesses) are never itemised, with or without a decision', () => {
+  const hostile = [
+    'secrets: webhook signing key was readable',
+    'fix(website): stored XSS in the scan page',
+    'fix(scan): another tenant could read results',
+    'fix(cli): a path traversal in --init',
+    'Security rules: unauthenticated users could bypass the check',
+    'feat(mcp): spoofed requests are rejected',
+    'fix(scan): results exposed to other accounts',
+    'WordPress probes: a hijacked session could escalate privileges',
+  ];
+  for (const t of hostile) {
+    it(`${t}`, () => {
+      assert.strictEqual(classify(t, ctx).hardening, true);
+      const e = { sha: 'h1', title: t, date: '2026-03-01', areas: { engine: 1 }, version: null };
+      const out = buildReleaseNotes({ moduleNames: changelog.moduleNames, entries: [e] }, null, { approved: [] });
+      assert.deepStrictEqual(out.releases.map((r) => r.sections.length), [0]);
+      assert.strictEqual(out.releases[0].hardening, 1);
+    });
+  }
+  it('controls: detection rules about the same subjects, with no past weakness, are still selected', () => {
+    assert.ok('text' in classify('Security rules: a hard-coded credential in an environment file is a finding', ctx));
+    assert.ok('text' in classify('Security rules: stored XSS through an unescaped template is a finding', ctx) || classify('Security rules: stored XSS through an unescaped template is a finding', ctx).hardening);
+  });
+});
+
+describe('the npm reading carries its age', () => {
+  it('older than the threshold is stale and says how old; within it is not', () => {
+    assert.strictEqual(RELEASED_MAX_AGE_DAYS, 14);
+    const base = { entries: [], moduleNames: [] };
+    const at = (d) => Date.parse(`2026-11-21T00:00:00Z`) + d * 86_400_000;
+    const r = { version: '1.63.0', checkedAt: '2026-11-21T00:00:00Z' };
+    assert.strictEqual(buildReleaseNotes(base, r, null, at(14)).releasedStale, false);
+    const old = buildReleaseNotes(base, r, null, at(15));
+    assert.strictEqual(old.releasedStale, true);
+    assert.strictEqual(old.releasedAgeDays, 15);
+    assert.strictEqual(buildReleaseNotes(base, null, null, at(0)).releasedStale, true);
+  });
+});
+
+const EXPECTED_PUBLISHED = [
+  'CI Security: cache and artifact poisoning, OIDC in untrusted context, known-compromised actions, any-repo OIDC trust',
+  'Flaky Tests: a test that collects evidence from a stub and never reads it',
+  'Forensic Stub: a stop or delete command whose result is discarded, and a success claim made before a deferred effect has run',
+  'Hosted: an "X is absent" check on a partial tree says NOT CHECKED when the tree lists X (cap, excluded lockfile, refused read)',
+  'Language rules: strings and comments masked for PHP, Ruby, C#, Kotlin, Swift; PHP output rule follows the value; info rules reported',
+  'Live and browser modules: no URL, no browser or a refused scanner is not checked; a site that is down stays a finding',
+  'MCP: a requested licensed module that did not run is never a PASSED',
+  'Scan: a read-partial scan because the git host timed out is retried once and reported as pending, not as a terminal error',
+  'Scan-status: a paid redirect no longer lands on "No scan found"',
+  'Web Headers: a single-value response header set twice is a finding',
+  'Webhook and retry rules: verification must gate the handler; retry storms caught, stream loops and collision retries left alone',
+  'WordPress modules: unverified vulnerability data removed, PHP support derived from dates, unknown means not checked',
+  'WordPress probes: exposure judged by content against a soft-404 baseline; blocked, redirected or absent means not checked',
+];

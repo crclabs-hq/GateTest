@@ -28,6 +28,13 @@
  * "Security hardening (N changes)". R2/R3 are exempt: a new detection rule about
  * secrets is something the scanner offers, not a hole in our service.
  *
+ * LAYER ZERO, the one the promise rests on: a selected line is published only if
+ * it is in website/app/data/changelog-approved.json (keyed by the merge sha plus
+ * the exact text) after a human or reviewer read it. A selected line that is not
+ * approved is counted as not itemised and tests/release-notes.test.js fails until
+ * it is added to `approved` or to `rejected` with a reason, so an unread line can
+ * never reach the page. The keyword layers above are a second net, not the gate.
+ *
  * tests/release-notes.test.js pins each rule with a control pair and lints the
  * OUTPUT over the real data.
  */
@@ -37,6 +44,8 @@ const { moduleLabel } = require('./module-label');
 
 const PRODUCT_AREAS = ['engine', 'website', 'integrations', 'corpus'];
 const MAX_NOTE_LENGTH = 240;
+/** The npm reading in released.json is taken by hand (scripts/record-released-version.js): older than this, the page says so. */
+const RELEASED_MAX_AGE_DAYS = 14;
 const SECTION_ORDER = ['new', 'improved', 'fixed'];
 const SECTION_LABEL = { new: 'New', improved: 'Improved', fixed: 'Fixed' };
 
@@ -48,7 +57,9 @@ const CUSTOMER_TYPES = new Set(['feat', 'fix', 'perf']);
 const SCANNER_LEADS = /^(?:security rules|webhook and retry rules|deploy rules|language rules|wordpress (?:modules|probes)|live and browser modules)$/i;
 
 /** Titles about our own service's credentials, sessions, payments and patches (collapsed, not itemised). */
-const HARDENING = /\b(?:auth\w*|sessions?|payments?|webhooks?|credentials?|tokens?|passwords?|keys?|rate-limit\w*|replay|ssrf|injection|csrf|ghsa-[\w-]+|cve-\d+-\d+)\b/i;
+const HARDENING = /\b(?:auth\w*|sessions?|payments?|webhooks?|credentials?|tokens?|passwords?|keys?|rate-limit\w*|replay|ssrf|injection|csrf|xss|tenants?|traversal|bypass\w*|leak\w*|exposed|exposure|readable|disclos\w*|escalat\w*|takeover|unauthenticated|unauthori[sz]ed|spoof\w*|forg(?:e|ed|ery)|hijack\w*|ghsa-[\w-]+|cve-\d+-\d+)\b/i;
+/** A scanner-rule title is about OUR service (a past weakness) when it also says something used to be wrong. */
+const PAST_WEAKNESS = /\b(?:could|was|were|had|used to|no longer|fixed|patched|stopped|did not)\b/i;
 
 /** Shapes that mark a title as written for the team. One home; the lint test imports it. */
 const INTERNAL_REFERENCES = [
@@ -141,11 +152,12 @@ function decideLead(lead, moduleNames) {
   const name = lead[1].trim();
   const rest = lead[2];
   const key = name.replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const aboutUs = HARDENING.test(`${name} ${rest}`) && PAST_WEAKNESS.test(rest);
   if (moduleNames.has(key) && /^[a-z]+(?:[A-Z][a-z0-9]*)*$/.test(name)) {
-    return finish('R2', 'improved', `${moduleLabel(name)}: ${rest}`, false);
+    return finish('R2', 'improved', `${moduleLabel(name)}: ${rest}`, aboutUs);
   }
   if (SCANNER_LEADS.test(name)) {
-    return finish('R3', 'improved', `${name.replace(/^./, (c) => c.toUpperCase())}: ${rest}`, false);
+    return finish('R3', 'improved', `${name.replace(/^./, (c) => c.toUpperCase())}: ${rest}`, aboutUs);
   }
   if (HARDENING.test(`${name} ${rest}`) && !internalReason(`${name} ${rest}`.replace(HARDENING, ''))) return { hardening: true };
   return { omitted: 'no positive rule' };
@@ -159,6 +171,20 @@ function finish(rule, section, rawText, hardening) {
   if (reason) return { omitted: reason };
   if (hardening) return { hardening: true };
   return { section, text: t, rule };
+}
+
+/** 'approved' | 'rejected' | 'undecided' for one selected line (key: merge sha + exact text). */
+function decisionFor(decisions, id, text) {
+  const has = (list) => Array.isArray(list) && list.some((d) => d && d.id === id && d.text === text);
+  if (decisions && has(decisions.rejected)) return 'rejected';
+  if (decisions && has(decisions.approved)) return 'approved';
+  return 'undecided';
+}
+
+/** Days since the npm reading was taken; null when there is none. */
+function readingAgeDays(released, now) {
+  const t = released && typeof released.checkedAt === 'string' ? Date.parse(released.checkedAt) : NaN;
+  return Number.isNaN(t) ? null : Math.max(0, Math.floor((now - t) / 86_400_000));
 }
 
 function touchesProduct(entry) {
@@ -193,13 +219,17 @@ function releaseStatus(version, released) {
  * is flagged `partial`: the merge log is cut at its limit.
  * @param {{ entries?: any[], currentVersion?: string|null, moduleNames?: string[] }} changelog
  * @param {{ version?: string, checkedAt?: string }|null} [released] released.json
+ * @param {{ approved?: Array<{id:string,text:string}>, rejected?: Array<{id:string,text:string,reason:string}> }|null} [decisions]
+ *   changelog-approved.json: without it NOTHING is itemised (fail closed).
+ * @param {number} [now] epoch ms, for the age of the npm reading
  */
-function buildReleaseNotes(changelog, released = null) {
+function buildReleaseNotes(changelog, released = null, decisions = null, now = Date.now()) {
   const entries = changelog && Array.isArray(changelog.entries) ? changelog.entries : [];
   const ctx = { moduleNames: changelog && Array.isArray(changelog.moduleNames) ? changelog.moduleNames : [] };
   const groups = [];
   let cur = { version: null, date: entries[0] ? entries[0].date : null, notes: [], hardening: 0 };
   let notItemised = 0;
+  const undecided = [];
   const seen = new Set();
   for (const e of entries) {
     if (e.version) {
@@ -209,6 +239,12 @@ function buildReleaseNotes(changelog, released = null) {
     const c = touchesProduct(e) ? classify(e.title, ctx) : { omitted: 'no product change' };
     if (c.hardening) { cur.hardening += 1; continue; }
     if ('omitted' in c) { notItemised += 1; continue; }
+    const decided = decisionFor(decisions, e.sha, c.text);
+    if (decided !== 'approved') {
+      notItemised += 1;
+      if (decided === 'undecided') undecided.push({ id: e.sha, text: c.text });
+      continue;
+    }
     const key = `${c.section}|${c.text.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -234,10 +270,13 @@ function buildReleaseNotes(changelog, released = null) {
     total: entries.length,
     releasedVersion: versionParts(released && released.version) ? released.version : null,
     releasedCheckedAt: released && typeof released.checkedAt === 'string' ? released.checkedAt : null,
+    releasedAgeDays: readingAgeDays(released, now),
+    releasedStale: (() => { const a = readingAgeDays(released, now); return a === null || a > RELEASED_MAX_AGE_DAYS; })(),
+    undecided,
   };
 }
 
 module.exports = {
-  buildReleaseNotes, classify, internalReason, releaseStatus,
+  buildReleaseNotes, classify, internalReason, releaseStatus, decisionFor, RELEASED_MAX_AGE_DAYS, PAST_WEAKNESS,
   INTERNAL_REFERENCES, CUSTOMER_SCOPES, CUSTOMER_TYPES, SCANNER_LEADS, HARDENING, SECTION_LABEL,
 };

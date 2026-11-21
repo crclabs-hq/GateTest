@@ -3,13 +3,14 @@ import Link from "next/link";
 import { contentMetadata, breadcrumbSchema, jsonLd } from "../lib/seo/schema";
 import changelog from "../data/changelog.json";
 import released from "../data/released.json";
+import decisions from "../data/changelog-approved.json";
 import { Hero, Section } from "../components/v2";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { buildReleaseNotes } = require("../lib/release-notes") as {
-  buildReleaseNotes: (data: unknown, released?: unknown) => ReleaseNotes;
+  buildReleaseNotes: (data: unknown, released?: unknown, decisions?: unknown) => ReleaseNotes;
 };
 
 // The release notes are DERIVED, never typed. website/app/data/changelog.json
@@ -43,9 +44,11 @@ type ReleaseNotes = {
   total: number;
   releasedVersion: string | null;
   releasedCheckedAt: string | null;
+  releasedAgeDays: number | null;
+  releasedStale: boolean;
 };
 
-const notes = buildReleaseNotes(changelog, released);
+const notes = buildReleaseNotes(changelog, released, decisions);
 const generated = new Date(changelog.generatedAt);
 const OPEN_ITEMS = 8; // items shown per section before "show more"
 const OPEN_RELEASES = 1; // releases expanded by default
@@ -110,7 +113,7 @@ function ReleaseHeading({ r, id }: { r: Release; id?: string }) {
   return (
     <h2 id={id} className="font-display text-2xl font-semibold text-foreground">
       {releaseTitle(r)}
-      <span className="ml-3 text-sm font-normal text-muted tabular-nums">{longDate(r.date)}</span>
+      <span className="ml-3 text-sm font-normal text-muted tabular-nums whitespace-nowrap">{longDate(r.date)}</span>
       {note && <span className="ml-3 text-sm font-normal text-warning">{note}</span>}
     </h2>
   );
@@ -137,9 +140,10 @@ export default function ChangelogPage() {
             title="What changed in each release"
             lede={
               <>
-                Customer-facing changes, grouped by version into New, Improved and Fixed. The notes are derived
-                from the merge history of the main branch by a script, so none describes a change that did not ship.
-                Only changes a customer can see are itemised; changes to our own security handling are counted, not described.
+                Customer-facing changes, grouped by version into New, Improved and Fixed. Each note comes from a
+                change merged to the main branch and was read before it was listed. A version marked
+                &ldquo;Prepared&rdquo; is merged and not yet published to npm. Changes to our own security
+                handling are counted, not described.
               </>
             }
             actions={<Link href="/precision" className="v2-btn">Precision benchmark &rarr;</Link>}
@@ -152,7 +156,7 @@ export default function ChangelogPage() {
           Current engine version <span className="font-mono text-foreground">v{changelog.currentVersion}</span>
           {" · "}
           {notes.releasedVersion
-            ? <>published on npm: <span className="font-mono text-foreground">v{notes.releasedVersion}</span>{notes.releasedCheckedAt ? ` (checked ${notes.releasedCheckedAt.slice(0, 10)})` : ""}</>
+            ? <>published on npm: <span className="font-mono text-foreground">v{notes.releasedVersion}</span>{notes.releasedCheckedAt ? ` (checked ${notes.releasedCheckedAt.slice(0, 10)})` : ""}{notes.releasedStale && notes.releasedAgeDays !== null ? `; published version last checked ${notes.releasedAgeDays} days ago` : ""}</>
             : "published version not checked"}
           {" · "}
           {notes.notItemised} of {notes.total} changes are not itemised here; the full history is in the repository
