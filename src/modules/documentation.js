@@ -8,6 +8,7 @@ const BaseModule = require('./base-module');
 const { findRepoRoot } = require('../core/repo-root');
 const { hasRouteHandler } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS, JS_SOURCE_EXTS_NO_JSX } = require('../core/source-extensions');
+const { checkExactlyOnce } = require('./documentation-exactly-once');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -51,6 +52,7 @@ class DocumentationModule extends BaseModule {
     this._checkApiDocs(projectRoot, result);
     this._checkJsDocCoverage(projectRoot, result);
     this._checkDeadLinks(projectRoot, result);
+    checkExactlyOnce(this, projectRoot, result, config);
   }
 
   _checkReadme(projectRoot, result) {

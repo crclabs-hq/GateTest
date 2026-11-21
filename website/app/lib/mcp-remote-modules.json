@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-11-13",
+  "generatedAt": "2026-11-15",
   "source": "scripts/generate-mcp-remote-modules.js — generated from src/core/registry.js, do not hand-edit",
-  "count": 124,
+  "count": 125,
   "modules": [
     {
       "name": "syntax",
@@ -178,6 +178,10 @@
     {
       "name": "dependencies",
       "description": "Dependencies — supply-chain hygiene across package.json, requirements.txt, go.mod, Cargo.toml, Gemfile, composer.json, pom.xml, build.gradle"
+    },
+    {
+      "name": "cveFeed",
+      "description": "CVE Real-Time Feed — OSV.dev live vulnerability check for all pinned dependencies"
     },
     {
       "name": "sbom",

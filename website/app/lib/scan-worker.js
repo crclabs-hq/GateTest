@@ -30,6 +30,7 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shutdown = require('./scan-shutdown');
+const drain = require('./scan-drain');
 const { MAX_ATTEMPTS, isTerminalScanResult, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
@@ -664,7 +665,7 @@ async function notifyReclaimDeadLetters({ rows, sendCallback }) {
  * @param {string}   [args.tier]                          defaults to 'deterministic' — the FULL engine with the
  *                                                          Anthropic-calling modules skipped. Until 2026-08-18 this
  *                                                          defaulted to 'quick' (4 in-memory modules on ≤50 files),
- *                                                          which made "124 modules on every push" false in production.
+ *                                                          which made "N modules on every push" false in production.
  * @param {Record<string,string|undefined>} [args.env]     injected for tests (default process.env) — read only to
  *                                                          decide whether an `api`-host bare-URL row's browser-runtime
  *                                                          pass is configured (KI #111/#113 Phase 2).
@@ -691,6 +692,10 @@ async function runWorkerTick({
 
   // Shutting down (SIGTERM): claim nothing new; running scans are handed back.
   if (shutdown.isStopping()) return { ok: true, idle: true, stopping: true, claimed: false };
+
+  // A deploy is waiting for the running scans to finish (scan-drain.js): claim nothing new.
+  // Fail-open - a missing, garbled or stale flag is not draining.
+  if (drain.isDraining({ env })) return { ok: true, idle: true, draining: true, claimed: false };
 
   // Reclaim first so an orphaned row can be re-picked immediately. Rows whose
   // worker was lost MAX_ATTEMPTS times come back dead-lettered instead of

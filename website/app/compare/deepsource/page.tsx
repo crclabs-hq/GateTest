@@ -3,6 +3,7 @@ import Link from "next/link";
 import ComparisonReviewed from "@/app/components/ComparisonReviewed";
 import PageHero from "../../components/site/PageHero";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
@@ -40,7 +41,7 @@ const faqItems = [
   },
   {
     q: "DeepSource has a free tier. Does GateTest?",
-    a: `GateTest charges per scan: $29 quick scan (4 modules), $99 full scan (${TOTAL_MODULES} modules). The CLI runs quick and full scans locally for free, and the website offers a free preview scan. The key difference: GateTest's $99 scan includes AI code review, performance analysis, accessibility, visual regression, and 60+ other modules that require multi-tool subscriptions to replicate with DeepSource + extras.`,
+    a: `GateTest charges per scan: $29 Quick Scan (${QUICK_TIER_MODULES} modules), $99 Full Scan (${FULL_SCAN_MODULES} modules). The CLI runs quick and full scans locally for free, and the website offers a free preview scan. The key difference: GateTest's $99 scan includes AI code review, performance analysis, accessibility, visual regression, and 60+ other modules that require multi-tool subscriptions to replicate with DeepSource + extras.`,
   },
   {
     q: "Does GateTest's AI fix code like DeepSource's Autofix?",
@@ -48,7 +49,7 @@ const faqItems = [
   },
   {
     q: "How do scan speeds compare?",
-    a: `GateTest quick scans (4 modules) complete in seconds. Full scans (the ${FULL_SCAN_MODULES}-module repository suite) typically complete in a few minutes, depending on repo size. DeepSource runs asynchronously in the background and varies widely by repo size. GateTest gives you synchronous results within the CI timeout window — no waiting for background workers.`,
+    a: `GateTest Quick Scans (${QUICK_TIER_MODULES} modules) complete in seconds. Full scans (the ${FULL_SCAN_MODULES}-module repository suite) typically complete in a few minutes, depending on repo size. DeepSource runs asynchronously in the background and varies widely by repo size. GateTest gives you synchronous results within the CI timeout window — no waiting for background workers.`,
   },
   {
     q: "Does GateTest cover the same languages as DeepSource?",

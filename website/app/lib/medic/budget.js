@@ -42,6 +42,7 @@ const { aiRungEnabled, CONTROL_SURGEON, CONTROL_FIXER } = require('./store');
 const { SERVER_ACCOUNT_KEY, checkServerSpend } = require('../server-spend-guard');
 const { summarizeUsage, startOfUtcDay } = require('../usage-ledger');
 
+// off-by-default: 2026-11-19 unset disables the surgeon and fixer rungs: AI spend on our key is Craig's (class d)
 const MEDIC_DAILY_AI_BUDGET_ENV = 'GATETEST_MEDIC_DAILY_AI_BUDGET_USD';
 const SURGEON_MAX_PER_SWEEP_ENV = 'GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP';
 const SURGEON_REPO_ENV = 'GATETEST_MEDIC_SURGEON_REPO';

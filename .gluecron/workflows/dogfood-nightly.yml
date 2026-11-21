@@ -42,7 +42,7 @@ jobs:
         run: |
           export GATETEST_NO_TELEMETRY=1
           mkdir -p .dogfood
-          for m in dependencies secrets secretRotation typescriptStrictness logPii; do
+          for m in dependencies cveFeed secrets secretRotation typescriptStrictness logPii; do
             rc=0
             node bin/gatetest.js --module "$m" > ".dogfood/$m.json" 2>&1 || rc=$?
             n=$(node -e 'try { const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(String((r.checks || []).length)); } catch { process.stdout.write("unreadable"); }' ".dogfood/$m.json")

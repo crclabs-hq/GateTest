@@ -202,6 +202,7 @@ function resolveSeededRead(projectRoot, ...segments) {
  * @param {{ get(key: string): any } | undefined} [config]
  */
 function artifactsDisabled(config) {
+  // opt-out-switch: 2026-11-19 a restriction, the feature stays ON unless set (class on); docs/ops/FEATURE-SWITCHES.md
   if (process.env[ENV_NO_ARTIFACTS] === '1') return true;
   return Boolean(config && typeof config.get === 'function' && config.get('reporting.noArtifacts'));
 }

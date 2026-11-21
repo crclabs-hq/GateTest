@@ -57,3 +57,6 @@ CLAUDE.local.md
 /.mcp.json
 /mcp.json
 *.transcript.jsonl
+
+# Machine-local tool state (gh device id, caches). Never committed: PR 9249 added .local/state/gh/device-id by accident.
+/.local/

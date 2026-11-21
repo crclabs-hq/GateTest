@@ -1,6 +1,6 @@
 # GateTest — the code quality gate that lives in your Problems panel
 
-**124 analysis modules. One verdict. Every finding on the line that caused it, before you commit.**
+**125 analysis modules. One verdict. Every finding on the line that caused it, before you commit.**
 
 GateTest is the engine behind gatetest.io, running entirely inside your editor. No account, no upload, no binary to install. Open a folder, run a scan, and the Problems panel fills with what a senior reviewer would have caught, ranked by what matters, each with the fix.
 

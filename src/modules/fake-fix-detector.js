@@ -758,7 +758,7 @@ class FakeFixDetectorModule extends BaseModule {
       // the symptom-patch shapes as string fixtures (`"it.skip('"`); the
       // quick self-scan blocked the MOVE 8 commit on its own control pair
       // (2026-10-16, test-skip-added at tests/fix-proof.test.js:91).
-      || /(?:^|\/)tests\/(?:fake-fix-detector|fake-fix-test-integrity|claude-compliance|ai-hallucination|guarded-catch|error-swallow|fix-proof)\.test\.js$/.test(file);
+      || /(?:^|\/)tests\/(?:fake-fix-detector|fake-fix-test-integrity|fake-fix-assertion-moved-proof|claude-compliance|ai-hallucination|guarded-catch|error-swallow|fix-proof)\.test\.js$/.test(file);
   }
 
   /**
@@ -801,12 +801,31 @@ class FakeFixDetectorModule extends BaseModule {
     }
   }
 
+  /**
+   * A changed file as the change leaves it, for the one question the diff cannot answer (is this added line inside a live test?).
+   * The last commit of a range is `HEAD`; an uncommitted diff is the working file. null when it cannot be read (an injected diff
+   * has no checkout): the rules then judge from the hunk alone and prove nothing the hunk does not show.
+   */
+  _headText(file) {
+    if (!this._treeRoot || !this._diffSource || this._diffSource.kind === 'injected') return null;
+    try {
+      if (this._diffSource.kind === 'range') {
+        const { stdout, exitCode } = this._execFile('git', ['show', `HEAD:${file}`], { cwd: this._treeRoot });
+        return exitCode === 0 ? stdout : null;
+      }
+      return require('fs').readFileSync(require('path').join(this._treeRoot, file), 'utf8');
+    } catch {
+      return null;
+    }
+  }
+
   _judgeTestIntegrity(hunks) {
     const judged = hunks.filter((h) => !this._isDemoFile(h.file));
     const ctx = {
       isTestPath: (f) => this._isTestPath(f),
       isSourceFile: (f) => this._isSourceFile(f),
       treeHas: (literal) => this._treeHas(literal),
+      readHead: (file) => this._headText(file),
       legacyCovers: (kind, diffLine) => kind === 'skip'
         && PATTERN_RULES.some((r) => TEST_DISABLING_RULES.has(r.id) && r.pattern.test(diffLine)),
     };

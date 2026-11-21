@@ -539,7 +539,7 @@ class CodeQualityModule extends BaseModule {
    *   file whose job is the console gets info even on a library path
    * @returns {string|undefined}
    */
-  _severityForForbidden(patternSource, relFwd, rawLine, projectRoot, fileRole = null, deliberate = null) {
+  _severityForForbidden(patternSource, relFwd, rawLine, projectRoot, fileRole = null, deliberate = null, runtime = null) {
     if (!patternSource.includes('console')) return undefined;
     // Non-library path -> INFO, not warning.
     //
@@ -562,9 +562,44 @@ class CodeQualityModule extends BaseModule {
     // a build config or a logger implementation writing to the console is
     // the file doing its job. See `_fileRole`.
     if (fileRole) return 'info';
+    // A server's log IS its console (the systemd journal): server-side code
+    // that nothing imports from outside is not polluting anyone's console.
+    if (runtime === 'server' && !this._publishesPackage(projectRoot, relFwd)) return 'info';
     if (this._isDeliberateLogging(rawLine, deliberate)) return 'warning';
     if (!this._publishesPackage(projectRoot, relFwd)) return 'warning';
     return undefined;
+  }
+
+  /**
+   * `"use client"` as a directive line in the head of the file: it ships to the
+   * browser. One flat multiline regex, bounded to 4000 chars (a nested
+   * comment-skipping regex backtracked without limit on zod).
+   */
+  static hasUseClient(content) {
+    // A line that is only the directive, anywhere in the head: a directive
+    // placed after an import is invalid, and is what the author meant.
+    return /^[ \t]*['"]use client['"][ \t]*;?[ \t]*$/m.test(content.slice(0, 4000));
+  }
+  /** An import or require of a module that only runs on a server or in a runtime: node built-ins, a web framework, a database client. */
+  static SERVER_IMPORT_RE = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](?:node:[\w/]+|(?:fs|fs\/promises)|hono(?:\/[\w-]+)*|express|fastify|koa|bun(?::\w+)?|pg|postgres|mysql2|mongodb|mongoose|@prisma\/client|drizzle-orm(?:\/[\w-]+)*|better-sqlite3|ioredis|@neondatabase\/serverless)['"]/;
+
+  /**
+   * Where does this file run, when its own evidence says? Client evidence
+   * (`"use client"`, a `components/` or `client/` segment) beats server
+   * evidence; server evidence is a server path (`apps/api`, `server`) or an import only a server can make. No evidence: null, and
+   * today's severity stands.
+   *
+   * @returns {'client'|'server'|null}
+   */
+  _runtimeOf(relFwd, content) {
+    const segs = relFwd.toLowerCase().split('/');
+    const dirs = segs.slice(0, -1);
+    if (CodeQualityModule.hasUseClient(content) || dirs.includes('components') || dirs.includes('client')) return 'client';
+    // Code that can run in a browser or renderer (`typeof window`, electron)
+    // says nothing about where it runs: no evidence.
+    if (/\btypeof\s+(?:window|document)\b|['"]electron['"]/.test(content)) return null;
+    if (dirs.includes('server') || dirs.some((d, i) => d === 'api' && dirs[i - 1] === 'apps')) return 'server';
+    return CodeQualityModule.SERVER_IMPORT_RE.test(content) ? 'server' : null;
   }
 
   /**
@@ -585,6 +620,7 @@ class CodeQualityModule extends BaseModule {
     const patterns = moduleConfig.forbiddenPatterns || [];
     const relFwd = relPath.replace(/\\/g, '/');
     const fileRole = this._fileRole(relFwd, neutralisedLines);
+    const runtime = this._runtimeOf(relFwd, content);
     // Another project's build copied into the repo (src/core/vendored.js):
     // its findings are reported as warnings that say whose code it is.
     const bundle = projectRoot ? vendoredBundle(projectRoot, relFwd, content) : null;
@@ -620,7 +656,7 @@ class CodeQualityModule extends BaseModule {
             why = at ? deliberateConsoleReason(lines, neutralisedLines, i, at.index, { repo: this._repoView(projectRoot), file: absPath, out: intent }) : null;
             return why;
           };
-          const severity = this._severityForForbidden(pattern.source, relFwd, line, projectRoot, fileRole, deliberate);
+          const severity = this._severityForForbidden(pattern.source, relFwd, line, projectRoot, fileRole, deliberate, runtime);
           const stated = `${message} at line ${i + 1}`;
           result.addCheck(`quality:${message}:${relPath}:${i + 1}`, false, asVendoredFinding({
             file: relPath,

@@ -119,12 +119,12 @@ function clockStepMs(clock) {
  * Warm `thunk` up and pick the batch size that makes one timed batch long enough to read the clock:
  * MIN_BATCH_MS, or TICKS_PER_BATCH steps of a coarse clock, whichever is longer.
  */
-async function calibrate(thunk, clock) {
+async function calibrate(thunk, clock, maxReps = MAX_REPS) {
   await thunk(); // warm-up: JIT, regex compilation, lazy requires
   const targetMs = Math.max(MIN_BATCH_MS, TICKS_PER_BATCH * clockStepMs(clock));
   let reps = 1;
-  while (reps < MAX_REPS && (await batchMs(thunk, reps, clock)) < targetMs) reps *= 4;
-  return { reps, targetMs };
+  while (reps < maxReps && (await batchMs(thunk, reps, clock)) < targetMs) reps *= 4;
+  return { reps, targetMs, maxReps };
 }
 
 /**
@@ -141,8 +141,8 @@ async function sampleMs(thunk, state, clock, stretch) {
   for (;;) {
     const ms = await batchMs(thunk, state.reps, clock, stretch);
     if (ms >= state.targetMs / 2 && ms > 0) return ms / state.reps;
-    if (state.reps >= MAX_REPS) { state.unmeasurable = ms <= 0; return ms > 0 ? ms / state.reps : Infinity; }
-    state.reps = Math.min(state.reps * 4, MAX_REPS);
+    if (state.reps >= state.maxReps) { state.unmeasurable = ms <= 0; return ms > 0 ? ms / state.reps : Infinity; }
+    state.reps = Math.min(state.reps * 4, state.maxReps);
   }
 }
 
@@ -157,8 +157,8 @@ async function sampleMs(thunk, state, clock, stretch) {
  * and may be called again on the same sampler: the minima only ever fall.
  */
 async function makeSampler(small, large, runs, clock, disturb, limits) {
-  const stateSmall = await calibrate(small, clock);
-  const stateLarge = await calibrate(large, clock);
+  const stateSmall = await calibrate(small, clock, limits.maxReps);
+  const stateLarge = await calibrate(large, clock, limits.maxReps);
   const perBlock = Math.max(2, Math.ceil(runs / 2)); // 3 samples a size a round at the default 5 runs: the happy path (2 rounds) costs what the old fixed 2 x 3 did
   const best = { small: Infinity, large: Infinity };
   let rounds = 0;
@@ -227,6 +227,7 @@ async function measureSteps({ sizes, count }) {
  * one-line note on stderr. `notChecked` is only for a window too fast to time.
  * `samplingBudgetMs`, `minRounds` and `maxRounds` bound the sampling (CPU ms; defaults 400, 2, 40); a caller
  * that passes `maxRounds` also drops the 12-rounds floor on the budget, which is how the self-tests keep small.
+ * `maxReps` caps the reps in one timed batch (default MAX_REPS); a self-test of a clock that never moves passes a small one so it does not spin millions of calls.
  * Two seams exist for the self-tests only: `clock` (default: `cpuClock`, the main thread's CPU time), a function returning
  * cumulative ms, and `disturb(which, index)`, called before each timed sample ('small' | 'large', the
  * index counting that size's samples), returning a stretch factor (1 = leave it alone) that is burnt
@@ -257,7 +258,7 @@ async function measureGrowth(makeWork, opts) {
     process.stderr.write(`bounded-work: climb stopped early at x${factor} of the given sizes (CPU budget ${budget.toFixed(0)} ms spent); judged that window\n`);
   }
   const used = [small0 * factor, large0 * factor];
-  const sampler = await makeSampler(makeWork(used[0]), makeWork(used[1]), runs, clock, disturb, { minRounds: opts.minRounds || MIN_ROUNDS, maxRounds: opts.maxRounds || MAX_ROUNDS, floorRounds: opts.maxRounds ? 0 : 6 });
+  const sampler = await makeSampler(makeWork(used[0]), makeWork(used[1]), runs, clock, disturb, { maxReps: opts.maxReps || MAX_REPS, minRounds: opts.minRounds || MIN_ROUNDS, maxRounds: opts.maxRounds || MAX_ROUNDS, floorRounds: opts.maxRounds ? 0 : 6 });
   const sampling = opts.samplingBudgetMs === undefined ? SAMPLING_BUDGET_MS : opts.samplingBudgetMs;
   await sampler.refine(sampling, STABLE_ROUNDS);
   const limit = k ** 1.5;

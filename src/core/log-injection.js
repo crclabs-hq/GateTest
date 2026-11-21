@@ -89,16 +89,13 @@ function carriesRaw(arg, name) {
 }
 
 /**
- * Every console call in `raw` that logs a request value unencoded.
- * @param {string} raw
- * @returns {Array<{line: number, name: string, part: string, message: string, fix: string}>}
+ * The request-derived names in `masked`: destructured from, or assigned out of,
+ * `req.body|query|params|headers|cookies`, each with its enclosing function.
+ * The one source definition for log-injection and delimiter-injection (Doctrine 4).
+ * @returns {Array<{name: string, at: number, fn: object, part: string}>}
  */
-function findLogInjection(raw) {
-  const text = String(raw);
-  if (!/\bconsole\b/.test(text) || !new RegExp(`\\b${REQ}\\.${PART}\\b`).test(text)) return [];
-  const masked = maskSource(text);
-  const fns = findFunctions(masked);
-  const sources = []; // { name, at, fn }
+function requestSources(masked, fns) {
+  const sources = [];
   let m;
   DESTRUCTURE_RE.lastIndex = 0;
   while ((m = DESTRUCTURE_RE.exec(masked)) !== null) {
@@ -116,6 +113,29 @@ function findLogInjection(raw) {
     const fn = enclosingFn(fns, m.index);
     if (fn) sources.push({ name: m[1], at: m.index + m[0].length, fn, part: m[2] });
   }
+  return sources;
+}
+
+/** Was source `s` re-bound or validated in `between` (the text from the source to the sink)? */
+function neutralisedBetween(between, name) {
+  const n = esc(name);
+  return new RegExp(`(?:^|[^.\\w$])${n}\\s*=(?!=)`).test(between) // re-bound
+    || new RegExp(`\\.\\s*test\\s*\\(\\s*${n}\\s*\\)`).test(between) // validated
+    || new RegExp(`${VALIDATOR_CALL}\\s*\\(\\s*${n}\\s*[,)]`).test(between); // validated by a call
+}
+
+/**
+ * Every console call in `raw` that logs a request value unencoded.
+ * @param {string} raw
+ * @returns {Array<{line: number, name: string, part: string, message: string, fix: string}>}
+ */
+function findLogInjection(raw) {
+  const text = String(raw);
+  if (!/\bconsole\b/.test(text) || !new RegExp(`\\b${REQ}\\.${PART}\\b`).test(text)) return [];
+  const masked = maskSource(text);
+  const fns = findFunctions(masked);
+  const sources = requestSources(masked, fns);
+  let m;
 
   const out = [];
   const seen = new Set();
@@ -134,11 +154,7 @@ function findLogInjection(raw) {
     for (const s of sources) {
       if (hit) break;
       if (m.index < s.at || m.index > s.fn.bodyEnd) continue;
-      const between = masked.slice(s.at, m.index);
-      const n = esc(s.name);
-      if (new RegExp(`(?:^|[^.\\w$])${n}\\s*=(?!=)`).test(between)) continue; // re-bound
-      if (new RegExp(`\\.\\s*test\\s*\\(\\s*${n}\\s*\\)`).test(between)) continue; // validated
-      if (new RegExp(`${VALIDATOR_CALL}\\s*\\(\\s*${n}\\s*[,)]`).test(between)) continue; // validated by a call
+      if (neutralisedBetween(masked.slice(s.at, m.index), s.name)) continue;
       if (args.some((a) => carriesRaw(a, s.name))) { hit = `\`${s.name}\``; part = s.part; }
     }
     if (!hit) continue;
@@ -154,4 +170,4 @@ function findLogInjection(raw) {
   return out;
 }
 
-module.exports = { findLogInjection, carriesRaw };
+module.exports = { findLogInjection, carriesRaw, requestSources, neutralisedBetween, argsAt, DIRECT_RE };

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { meSeen } from "./support/ownerWatch";
 
@@ -17,7 +17,9 @@ import { meSeen } from "./support/ownerWatch";
  * account's support copy in every other open tab — no second request.
  *
  * Three answers, each rendered honestly:
- * - signed in: a monogram linking to /dashboard, named for the account;
+ * - signed in: a monogram that opens the account menu (dashboard, usage,
+ *   account settings), named for the account; on the phone drawer, the
+ *   dashboard row plus an account-settings row;
  * - signed out: the Sign in link;
  * - cannot tell (network or server error): the Sign in link as well, since
  *   /login sends a visitor who turns out to be signed in straight on to the
@@ -57,6 +59,56 @@ function initial(login: string): string {
   return ch ? ch.toUpperCase() : "?";
 }
 
+/** The signed-in account's pages, one list for the bar menu and the drawer. */
+export const ACCOUNT_MENU: ReadonlyArray<{ href: string; label: string }> = [
+  { href: "/dashboard", label: "Dashboard" },
+  { href: "/dashboard/usage", label: "Usage" },
+  { href: "/account", label: "Account settings" },
+];
+
+/**
+ * The desktop monogram as a disclosure menu: a button (never a dead click)
+ * that lists ACCOUNT_MENU. Escape and a click outside close it.
+ */
+function AccountMenu({ login, name, mark }: { login: string; name: string; mark: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    const onDown = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("mousedown", onDown);
+    return () => { window.removeEventListener("keydown", onKey); window.removeEventListener("mousedown", onDown); };
+  }, [open]);
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        className="inline-flex items-center justify-center min-h-6 min-w-6 rounded-full"
+        aria-label={name}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={login}
+        data-account="signed-in"
+        onClick={() => setOpen((o) => !o)}
+      >
+        {mark}
+      </button>
+      {open && (
+        <div role="menu" aria-label="Account" className="site-sheet absolute right-0 top-full mt-2 w-56 p-2 z-50">
+          <p className="px-3 py-2 text-xs text-muted truncate">Signed in as {login}</p>
+          {ACCOUNT_MENU.map((i) => (
+            <Link key={i.href} href={i.href} role="menuitem" onClick={() => setOpen(false)} className="flex items-center min-h-6 px-3 py-2 rounded-lg text-sm text-foreground hover:bg-[var(--surface)]">
+              {i.label}
+            </Link>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * `bar`: the desktop header (24 px minimum target). `drawer`: the phone menu
  * (44 px rows). `signInHref`/`signInLabel` come from NAV_ACTIONS.signIn.
@@ -81,21 +133,24 @@ export function AccountLink({
   }
 
   if (account.state === "signed_in") {
-    const name = `Signed in as ${account.login}. Open your dashboard`;
+    const name = `Signed in as ${account.login}. Open the account menu`;
     const mark = (
       <span className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-border bg-[var(--background-alt)] text-sm font-semibold text-foreground" aria-hidden="true">
         {initial(account.login)}
       </span>
     );
     return variant === "bar" ? (
-      <Link href="/dashboard" className="inline-flex items-center justify-center min-h-6 min-w-6 rounded-full" aria-label={name} title={account.login} data-account="signed-in" onClick={onNavigate}>
-        {mark}
-      </Link>
+      <AccountMenu login={account.login} name={name} mark={mark} />
     ) : (
-      <Link href="/dashboard" className="flex items-center gap-3 min-h-11 px-3 py-3 font-medium text-foreground" aria-label={name} data-account="signed-in" onClick={onNavigate}>
-        {mark}
-        <span>{account.login}</span>
-      </Link>
+      <>
+        <Link href="/dashboard" className="flex items-center gap-3 min-h-11 px-3 py-3 font-medium text-foreground" aria-label={`Signed in as ${account.login}. Open your dashboard`} data-account="signed-in" onClick={onNavigate}>
+          {mark}
+          <span>{account.login}</span>
+        </Link>
+        <Link href="/account" className="flex items-center min-h-11 px-3 py-3 font-medium text-foreground" onClick={onNavigate}>
+          Account settings
+        </Link>
+      </>
     );
   }
 
