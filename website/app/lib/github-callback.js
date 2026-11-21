@@ -1154,6 +1154,7 @@ async function sendGithubCallback(opts) {
   const skipped = commentResult.action === 'skipped';
   return {
     statusSent: statusResult.ok,
+    ...(Number.isInteger(statusResult.status) ? { statusCode: statusResult.status } : {}),
     commentSent: commentResult.ok && !skipped,
     ...(statusResult.reason ? { statusReason: statusResult.reason } : {}),
     ...(commentResult.reason ? { commentReason: commentResult.reason } : {}),
@@ -1170,13 +1171,14 @@ async function sendGithubCallback(opts) {
  * host parity with the Merjax sender). The commit status is the verdict; a
  * missing token is not_configured, anything else the status did not reach is
  * undelivered. Never throws.
- * @param {{statusSent?:boolean, reason?:string}|null|undefined} result
+ * @param {{statusSent?:boolean, statusCode?:number, reason?:string}|null|undefined} result
  * @returns {{delivery:'delivered'|'undelivered'|'not_configured', status:number}}
  */
 function githubDeliveryOf(result) {
-  if (result && result.statusSent === true) return { delivery: 'delivered', status: 0 };
+  const status = result && Number.isInteger(result.statusCode) ? result.statusCode : 0;
+  if (result && result.statusSent === true) return { delivery: 'delivered', status };
   if (result && result.reason === 'no-token') return { delivery: 'not_configured', status: 0 };
-  return { delivery: 'undelivered', status: 0 };
+  return { delivery: 'undelivered', status };
 }
 
 module.exports = {

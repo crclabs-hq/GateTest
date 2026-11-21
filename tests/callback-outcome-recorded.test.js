@@ -106,3 +106,40 @@ describe('GitHub host parity helper', () => {
     assert.strictEqual(githubDeliveryOf(undefined).delivery, 'undelivered');
   });
 });
+
+describe('GitHub dispatch records its outcome end to end (KI 196)', () => {
+  const fs = require('fs');
+  const gh = require(path.join(lib, 'github-callback.js'));
+  const ghJob = { ...job, id: 8001, host: 'github', repository: 'o/r' };
+  const fakeFetch = (statusCode) => async (url) => ({
+    status: String(url).includes('/statuses/') ? statusCode : 200, ok: true, json: async () => ({}), text: async () => '',
+  });
+  async function ghTick(statusCode) {
+    const recorded = [];
+    const qs = {
+      ensureScanQueueTable: async () => {}, reclaimStuck: async () => ({ requeued: 0, deadLettered: [] }),
+      claimNextJob: async () => ghJob, markDone: async () => ({}), markFailed: async () => ({}),
+      recordCallbackDelivery: async (id, d) => { recorded.push([id, d]); },
+    };
+    // The same composition route.ts dispatchCallback performs for host 'github'.
+    const sendCallback = async (a) => gh.githubDeliveryOf(await gh.sendGithubCallback({
+      repository: a.repository, sha: a.sha, scanResult: a.scanResult, token: 't', fetchImpl: fakeFetch(statusCode), env: {},
+    }));
+    await runWorkerTick({ sql: () => [], queueStore: qs, runScan: async () => RESULT, sendCallback });
+    return recorded;
+  }
+  it('commit status 201 records delivered with its status', async () => {
+    const r = await ghTick(201);
+    assert.strictEqual(r[0][1].outcome, 'delivered');
+    assert.strictEqual(r[0][1].status, 201);
+  });
+  it('commit status 403 records failed with its status', async () => {
+    const r = await ghTick(403);
+    assert.strictEqual(r[0][1].outcome, 'failed');
+    assert.strictEqual(r[0][1].status, 403);
+  });
+  it('route.ts returns the helper result for GitHub hosts', () => {
+    const src = fs.readFileSync(path.resolve(__dirname, '..', 'website', 'app', 'api', 'scan', 'worker', 'tick', 'route.ts'), 'utf8');
+    assert.match(src, /return githubDeliveryOf\(await sendGithubCallback\(/);
+  });
+});
