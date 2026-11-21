@@ -6,6 +6,7 @@ import { I } from "../preview/_lib/icons";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { breadcrumbSchema, contentMetadata, jsonLd } from "../lib/seo/schema";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 
 /**
  * /enterprise — the contact-based Enterprise plan, as its own route.
@@ -81,8 +82,29 @@ const COVERS = [
   "Invoicing on your terms",
 ];
 
-const CONTACT =
-  "mailto:support@gatetest.io?subject=GateTest%20Enterprise";
+const CONTACT = `mailto:${SUPPORT_EMAIL}?subject=GateTest%20Enterprise`;
+
+/**
+ * What the engine does today for a locked-down environment. Each entry was
+ * checked against the code on 2026-11-21: `--offline` (bin/gatetest.js help,
+ * src/core/offline.js), GATETEST_REPORT_SIGNING_KEY and `verify-report`
+ * (src/core/report-provenance.js, bin/gatetest.js), `--compliance` (help text).
+ * Nothing here is a roadmap item; do not add one.
+ */
+const TODAY = [
+  {
+    t: "Runs with no network",
+    d: "gatetest --offline (or GATETEST_OFFLINE=1) sends nothing off the machine: no telemetry upload, no AI calls, no live API ping. Fix and auto-PR are refused with a message, not skipped silently. A check that needs the network says it was not checked. The mode is recorded in the summary and in the signed report.",
+  },
+  {
+    t: "Reports signed with a key only you hold",
+    d: "Set GATETEST_REPORT_SIGNING_KEY (at least 16 characters) and every JSON report carries an HMAC-SHA256 signature over its provenance and findings digest. gatetest verify-report <file> checks both, and a report made without the key says it is unsigned.",
+  },
+  {
+    t: "Compliance evidence pack",
+    d: "gatetest --compliance writes the findings filed under OWASP Top 10 2021 and CIS Controls v8, control by control, with the raw results and the signed provenance.",
+  },
+];
 
 export default function EnterprisePage() {
   return (
@@ -179,8 +201,30 @@ export default function EnterprisePage() {
           </p>
         </Section>
 
+        {/* === What runs today === */}
+        <Section
+          alt
+          eyebrow="Available today"
+          title="For a network you do not trust, and auditors who do not take our word"
+          lede="These run from the command line on your own machine or runner. Options and install steps are in the developer documentation."
+        >
+          <div className="grid gap-4 md:grid-cols-3">
+            {TODAY.map((x) => (
+              <div key={x.t} className="card p-5">
+                <h3 className="text-sm font-semibold text-foreground">{x.t}</h3>
+                <p className="mt-2 text-sm text-muted leading-relaxed">{x.d}</p>
+              </div>
+            ))}
+          </div>
+          <p className="mt-6 text-sm text-muted">
+            <Link href="/developers" className="text-accent hover:underline">Developer documentation</Link>
+            {" · "}
+            <Link href="/trust" className="text-accent hover:underline">Trust &amp; Security</Link>
+          </p>
+        </Section>
+
         {/* === Evaluating? === */}
-        <Section alt>
+        <Section>
           <div className="mx-auto max-w-4xl text-center">
             <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground mb-3">
               Evaluating GateTest for a team?
