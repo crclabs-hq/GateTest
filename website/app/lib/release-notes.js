@@ -39,7 +39,7 @@ const INTERNAL_REFERENCES = [
   [/\bKI\s*#?\d+/i, 'Known Issue number'],
   [/\bGT-[\w.]+/i, 'plan item id'],
   [/\bADR-?\d+/i, 'design-record id'],
-  [/\b(?:sazvy|tallrig|vapron|zoobicon|alecrae|crontech|gluecron|coolify|traefik|vultr|neon)\b/i, 'sibling repository or infrastructure name'],
+  [/\b(?:sazvy|tallrig|vapron|zoobicon|alecrae|crontech|gluecron|coolify|traefik|vultr|neon)\b/i, 'sibling repository or infrastructure name'], // retired-ok: the filter must name the retired and sibling names it removes from public copy
   [/\bgatetest-\d+\b|\bbox\s*\d+\b/i, 'host name'],
   [/\b(?:src|bin|tests?|docs|scripts|website|app|lib|api|integrations|infra|reliability-corpus)\/[\w./-]*/i, 'file path'],
   [/(?:^|[\s(`])\.(?:local|claude|gluecron|merjax|github|gatetest)\b/i, 'dot-directory'],

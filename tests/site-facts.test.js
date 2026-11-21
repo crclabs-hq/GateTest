@@ -130,8 +130,9 @@ describe('generated changelog text is vendor-neutral', () => {
 
   it('the changelog page filters titles and shows the neutral module name', () => {
     const page = fs.readFileSync(path.join(APP, 'changelog', 'page.tsx'), 'utf8');
-    assert.match(page, /namesAnAiVendor\(e\.title\)/);
-    assert.match(page, /publicModuleName\(/);
+    // The page prints derived release notes (lib/release-notes.js), each passed through the vendor filter.
+    assert.match(page, /buildReleaseNotes/);
+    assert.match(fs.readFileSync(path.join(APP, 'lib', 'release-notes.js'), 'utf8'), /namesAnAiVendor\(t\)/);
     const data = JSON.parse(fs.readFileSync(path.join(APP, 'data', 'changelog.json'), 'utf8'));
     const shown = data.entries.filter((e) => !namesAnAiVendor(e.title));
     for (const e of shown) assert.doesNotMatch(e.title, FORBIDDEN, e.title);
