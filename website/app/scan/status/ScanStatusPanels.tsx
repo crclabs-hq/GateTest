@@ -7,7 +7,7 @@ import { tierScopeLine } from "@/app/lib/scan-outcome";
 import NewScanLink from "@/app/components/NewScanLink";
 import { IconLock } from "@/app/components/v2/Icons";
 import { notCheckedNotices } from "@/app/lib/scan-not-checked";
-import { formatAge, formatDuration, hasPaidSession, headlineOf, isDelayed, NOT_RUN_LISTED, notRunReason, ranCount, repoSlugOf, type FixResult, type ModuleResult, type ScanPhase } from "./scan-state";
+import { formatAge, formatDuration, hasPaidSession, headlineOf, isDelayed, NOT_RUN_LISTED, notCheckedWord, notRunReason, ranCount, repoSlugOf, type FixResult, type ModuleResult, type ScanPhase } from "./scan-state";
 
 /** The link names no scan, or one that does not exist. Nothing ran, nothing was paid for. */
 export function ScanNotFound() {
@@ -148,7 +148,7 @@ export function ModuleRows({ modules, labels }: { modules: ModuleResult[]; label
               {mod.status === "failed" && (
                 <span className="font-semibold text-foreground">{mod.issues} issue{mod.issues === 1 ? "" : "s"}</span>
               )}
-              {mod.status === "skipped" && <span className="font-semibold text-muted">NOT CHECKED</span>}
+              {mod.status === "skipped" && <span className="font-semibold text-muted">{notCheckedWord(row)}</span>}
             </div>
           </div>
         );

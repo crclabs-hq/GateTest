@@ -308,3 +308,9 @@ export function repoSlugOf(repoUrl: string): string {
 export function ranCount(modules: ReadonlyArray<{ name: string }>, notRun: ReadonlyArray<string>): number {
   return modules.filter((m) => !notRun.includes(m.name)).length;
 }
+
+/** "NOT CHECKED", plus how many findings a module that did not complete had recorded before it stopped (they are listed, and counted). */
+export function notCheckedWord(row: { issues?: number }): string {
+  const n = typeof row.issues === "number" && row.issues > 0 ? row.issues : 0;
+  return n > 0 ? `${n} finding${n === 1 ? "" : "s"} before it stopped · NOT CHECKED` : "NOT CHECKED";
+}

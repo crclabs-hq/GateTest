@@ -276,7 +276,7 @@ describe('the status page tells no invented story', () => {
     assert.match(panels, /Taking longer than usual/);
     assert.match(panels, /data-phase=\{delayed \? "delayed" : phase\}/);
     assert.match(all, /data-skipped-modules/);
-    assert.match(panels, /NOT CHECKED/);
+    assert.match(read('website/app/scan/status/scan-state.ts'), /NOT CHECKED/);
     assert.doesNotMatch(panels, /SKIPPED/);
   });
 
@@ -708,7 +708,7 @@ describe('a crashed row as the real runner and serialiser produce it', () => {
     const header = text(React.createElement(panels.ScanHeader, { cut, isComplete: true, isExpired: false, isFailed: false, delayed: false, loading: false, lookupError: null, queued: false, repo: 'https://github.com/a/b', notRun: [], notRunAll, clean, scanResult }));
     assert.match(header, /3 Issues Found \(partial scan\)/);
     const rows = text(React.createElement(panels.ModuleRows, { modules, labels: {} }));
-    assert.match(rows, /warnThenThrow did not complete: Error: boom: out of memory NOT CHECKED/);
+    assert.match(rows, /warnThenThrow did not complete: Error: boom: out of memory 2 findings before it stopped · NOT CHECKED/);
     assert.match(rows, /crashOnly did not complete: Error: Cannot read properties of undefined NOT CHECKED/);
     const findings = text(React.createElement(FindingsPanel, { modules, notChecked: notRunAll, incomplete: false }));
     assert.match(findings, /Errors\s*1/);
