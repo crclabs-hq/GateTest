@@ -18,6 +18,7 @@ const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const { isOperatorCliFile } = require('../core/operator-cli');
 const { findWebStorageSecretWrites } = require('../core/web-storage-secrets');
 const { findRelayAcceptAsDelivered } = require('../core/relay-delivery-claims');
+const { findUnqualifiedSubqueryColumns } = require('../core/drizzle-outer-column');
 
 /** `pgTable(` / `sqliteTable(` / `mysqlTable(` (also `pgTableCreator` results are
  *  not matched: only the literal builders). */
@@ -98,6 +99,7 @@ class DataIntegrityModule extends BaseModule {
     this._checkModels(projectRoot, result);
     this._checkPiiHandling(projectRoot, result);
     this._checkRelayDelivery(projectRoot, result);
+    this._checkDrizzleOuterColumn(projectRoot, result);
     this._checkDataValidation(projectRoot, result);
     this._checkSqlInjection(projectRoot, result);
     this._checkIdempotency(projectRoot, result, migrationDirs);
@@ -504,6 +506,41 @@ class DataIntegrityModule extends BaseModule {
     }
     if (fired === 0 && unlinked.length === 0) {
       result.addCheck('data:relay-delivered', true, { severity: 'info', message: 'No relay accept recorded as delivered' });
+    }
+  }
+
+  /**
+   * A Drizzle sql`` fragment used as a select / returning field renders its
+   * columns unqualified, so an outer column inside a correlated subquery binds
+   * to the subquery's own table when that table has a column of the same name.
+   * Logic and the measured rendering: src/core/drizzle-outer-column.js.
+   */
+  _checkDrizzleOuterColumn(projectRoot, result) {
+    const sources = [];
+    for (const file of this._collectFiles(projectRoot, JS_SOURCE_EXTS_NO_JSX)) {
+      let content;
+      try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
+      const rel = repoRelative(projectRoot, file);
+      if (!this._isTestPath(rel) && DRIZZLE_IMPORT_RE.test(content)) sources.push({ path: rel, content });
+    }
+    const found = findUnqualifiedSubqueryColumns(sources);
+    for (const e of found.errors) {
+      result.addCheck(`data:drizzle-unqualified-subquery-column:${e.file}:${e.line}`, false, {
+        file: e.file,
+        line: e.line,
+        severity: 'error',
+        message: `\`\${${e.written}}\` renders as bare \`"${e.col}"\` inside a subquery of a \`.${e.method}()\` field (used at ${e.usedAt}), so it binds to \`${e.captured.join('` / `')}\`, not \`${e.outerTable}.${e.col}\``,
+        suggestion: `Qualify the outer column in the SQL text (\`${e.outerTable}.${e.col}\`) or move the predicate into .where(), where Drizzle keeps the table name`,
+      });
+    }
+    for (const u of found.unresolved) {
+      result.addCheck(`data:drizzle-unqualified-subquery-not-checked:${u.file}:${u.line}`, false, {
+        file: u.file,
+        line: u.line,
+        severity: 'warning',
+        message: `NOT CHECKED: \`\${${u.written}}\` renders unqualified inside a subquery of a \`.${u.method}()\` field (used at ${u.usedAt}) and the subquery reads \`${u.unresolved}\`, whose columns could not be resolved from a Drizzle schema in this repo`,
+        suggestion: `If \`${u.unresolved}\` has a column named \`${u.col}\` the reference binds to it; qualify it as \`${u.outerTable}.${u.col}\` in the SQL text`,
+      });
     }
   }
 
