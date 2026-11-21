@@ -62,6 +62,7 @@
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
+const { reasonedMarkerAt } = require('../core/inline-markers');
 const { HARNESS_DIR_RE } = require('../core/scan-scope');
 
 // Excludes beyond BaseModule._collectFiles' defaults (KI #104).
@@ -345,6 +346,19 @@ class NPlusOneModule extends BaseModule {
       // changes the severity, never the report — the finding still prints.
       const isHarness = this._isTestPath(rel) || HARNESS_DIR_RE.test(rel.replace(/\\/g, '/'));
       const boundedSet = allLoopsBounded(loopRanges, i, masked, rel);
+      // `// n-plus-one-ok: <reason>` on the line or a comment line above vouches for this
+      // line only; a bare marker suppresses nothing and is itself a warning.
+      const ok = reasonedMarkerAt('n-plus-one-ok', lines, i, masked);
+      if (ok.state === 'reasoned') continue;
+      if (ok.state === 'bare') {
+        issues += this._flag(result, `n-plus-one:ok-no-reason:${rel}:${ok.line}`, {
+          severity: 'warning',
+          file: rel,
+          line: ok.line,
+          message: `${rel}:${ok.line} \`n-plus-one-ok\` needs a reason (\`// n-plus-one-ok: <why this loop is bounded>\`); a bare marker suppresses nothing`,
+          suggestion: 'Write the reason after a colon, or batch the query',
+        });
+      }
       const severity = isHarness || opaque || constantList || boundedSet ? 'warning' : 'error';
       const why = opaque
         ? `executes a pre-built statement per iteration (loop opens at line ${loop.headerStart + 1}) — a statement list being replayed is not an N+1, a per-row lookup is; the line cannot tell which, so verify`

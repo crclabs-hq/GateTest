@@ -27,7 +27,7 @@ const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
-const { computeGateVerdict, incompleteRun, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
+const { computeGateVerdict, commitStateOf, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -124,11 +124,8 @@ function resolveGitHubToken(env) {
  */
 function toCommitState(scanResult, mode = 'advisory', opts = {}) {
   const verdict = computeGateVerdict(scanResult, mode, opts);
-  // A partial scan (engine fallback, budget cut, crashed module) with nothing
-  // blocking is "could not fully run", never the green tick (KI 169, Doctrine 6).
-  // A blocking finding stays "failure"; the words stay in the description.
-  if (verdict.state === 'success' && incompleteRun(scanResult, verdict)) return 'error';
-  return verdict.state;
+  // The one definition of the commit state is gate-verdict.js's (KI 169, Doctrine 6).
+  return commitStateOf(scanResult, verdict);
 }
 
 /**

@@ -41,8 +41,8 @@ export default function CompliancePage() {
   return (
     <main className="gt-admin-page gt-cp">
       <header className="gt-page-h">
-        <h1>Always-audit-ready</h1>
-        <p>SOC2 and HIPAA controls inventory, hash-chained audit log activity, and admin lockout state. Read-only.</p>
+        <h1>Controls inventory</h1>
+        <p>An internal inventory of the controls this platform implements, hash-chained audit log activity, and admin lockout state. Read-only. It is not a certification or an audit attestation.</p>
       </header>
 
       {error && (

@@ -1,5 +1,16 @@
 # Pull-based deploy — the box deploys itself
 
+> **Box 161 is retired (measured 2026-11-21).** It was destroyed; production is
+> `gatetest-1`, which restarts the single `gatetest-web` unit **in place**
+> (`PULL_DEPLOY_INPLACE=1` in `infra/systemd/gatetest-pull-deploy.service.d-10-own-box.conf`),
+> fronted by Caddy, with the app on loopback. Every section below that
+> describes Traefik, `coolify-proxy`, `switch-proxy.sh`, the `gatetest-web@`
+> template, `10.0.1.1` or "Box 161" is the retired layout, kept until the code
+> it describes is removed (`switch-proxy.sh`, the blue/green branch of
+> `blue-green-restart.sh` and the template are never reached on `gatetest-1`).
+> The `gatetest-empire-smoke` box timer was removed: the estate probe runs from
+> `.gluecron/workflows/estate-probe.yml`.
+
 > **Why this exists:** Box 161 closed public SSH (port 22) on 2026-09-16 as
 > part of estate hardening ("CI keys never get a shell"). Before that,
 > `.github/workflows/deploy-box.yml` SSHed a GitHub-hosted runner onto the box
@@ -205,7 +216,7 @@ estate-managed and out of scope for a repo-shipped script. It does **not**
 start a `gatetest-web@<port>` instance or touch the existing `gatetest-web`
 unit — see "Blue/green" below for that one-time migration.
 
-The app's other timers are not installed by this script: `gatetest-tick.timer`, `gatetest-watches.timer` and, since ADR-012 (2026-11-04), `gatetest-estate-sweep.timer`, which POSTs `/api/estate/sweep` with the `CRON_SECRET` bearer at 03:30 UTC (`OnCalendar`, `Persistent=true`, so a box that was down then sweeps on boot) and enqueues one scan per repo in `website/app/data/estate-repos.json`. They are listed and enabled in `scripts/deploy/systemd/README.md`, which also covers `gatetest-queue-drain.service` (GT-F.120): the long-lived driver that asks `/api/scan/worker/tick` again the moment a job was claimed, so a scan starts within seconds, not at the next 2-minute tick. It is installed by the same `cp` and started with `systemctl enable --now gatetest-queue-drain.service`; `gatetest-tick.timer` stays as the sweeper and backstop. Neither is touched by `install-pull-deploy.sh`; on `gatetest-1`, `scripts/new-box/bootstrap.sh` installs them and `verify-host.sh` checks them.
+The app's other timers are not installed by this script: `gatetest-tick.timer`, `gatetest-watches.timer`, `scripts/deploy/systemd/gatetest-digest.timer` (POSTs `/api/digest` with the `CRON_SECRET` bearer; one digest per repository per ISO week) and, since ADR-012 (2026-11-04), `gatetest-estate-sweep.timer`, which POSTs `/api/estate/sweep` with the `CRON_SECRET` bearer at 03:30 UTC (`OnCalendar`, `Persistent=true`, so a box that was down then sweeps on boot) and enqueues one scan per repo in `website/app/data/estate-repos.json`. They are listed and enabled in `scripts/deploy/systemd/README.md`, which also covers `gatetest-queue-drain.service` (GT-F.120): the long-lived driver that asks `/api/scan/worker/tick` again the moment a job was claimed, so a scan starts within seconds, not at the next 2-minute tick. It is installed by the same `cp` and started with `systemctl enable --now gatetest-queue-drain.service`; `gatetest-tick.timer` stays as the sweeper and backstop. Neither is touched by `install-pull-deploy.sh`; on `gatetest-1`, `scripts/new-box/bootstrap.sh` installs them and `verify-host.sh` checks them.
 
 **The tick scripts never put the secret in a process's arguments.** `scripts/deploy/tick.sh` (the 2-minute and 5-minute timers) hands the `CRON_SECRET` bearer header to `curl` on stdin as a config line (`curl -K -`), the same way `pull-deploy.sh` does for its deploy token, because a process's arguments are readable by every local user through `ps` and `/proc/<pid>/cmdline` (a read-only `ps` on `gatetest-1` on 2026-11-15 showed the secret that way). If you hand-run the tick, do not `curl -H "Authorization: Bearer ..."` on the command line; `tests/tick-secret-not-in-argv.test.js` pins the script.
 

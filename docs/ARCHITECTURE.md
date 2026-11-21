@@ -305,7 +305,24 @@ the repository binding and **before the single-use claim and any model call**:
 6. for one release still accepts an old client's `issues` list: the text is ignored, each item is matched by (module, file, line)
    to the stored finding, which is what is fixed, and the answer carries `legacyIssueList`.
 
+7. reads **nothing else about findings or files from the client**: `issues`, `originalFindingsByModule` and
+   `originalFileContents` are replaced (worklist, the stored scan's own detail lines, and none, so the hydrator reads the
+   repository itself). Admin and hosted-MCP callers keep supplying their own.
+
 `tests/paid-fix-stored-findings.test.js` pins it, with the model's network edge stubbed and asserted untouched on every refusal.
+
+**Diff scope and the bounded-neighbour scope (ADR-020).** A pull-request scan checks the changed files plus
+their one-hop neighbours (`src/core/diff-scope.js` `expandOneHop`). When that set is over the limit
+(`diffScopeLimit`, `min(150, 25% of files)`) it is no longer abandoned for a whole-repository run, which
+nothing could attribute to the change: every changed file stays and the nearest neighbours fill the rest
+(ranked by how many changed files each is tied to, then path, so the same input gives the same set). The
+scope is declared, never hidden: `engineMeta.diffScope` carries `kind: 'bounded-neighbours'`,
+`neighboursChecked` and `neighboursTotal`, and its sentence reads "M of N one-hop neighbours checked
+(nearest by import distance)" on the PR comment, the commit status text and the Merjax callback. A bounded
+scope is a defined scan scope, the same kind of thing as the one-hop set, not a partial scan: every module
+ran over a stated file set, so it posts the normal verdict (`failed` for a blocker in a changed file,
+`passed` otherwise). The "partial never posts success" rule (#9773) stays for scans where modules did not
+complete; `error` stays for a changed set that is truly unknown.
 
 ---
 
