@@ -990,7 +990,7 @@ class SecurityModule extends BaseModule {
       // false` — apollo-server ApolloServer.ts:354, the branch that CHOOSES
       // the header list — as a CRITICAL disablement (corpus, 2026-09-29).
       {
-        regex: /\bdisable\s*\(\s*['"]csrf['"]\s*\)|\w*csrf\w*\s*(?::=?|=(?!=))\s*false\b|\w*csrf\w*\s*\(\s*false\s*\)|\bcsrf\w*\s*\(\s*\)\s*\.\s*disable\s*\(|\bcsrf\s*\(\s*(?:[\w.]*::disable|\w+\s*->\s*\w+\s*\.\s*disable\s*\(\s*\))\s*\)|\bcsrf_exempt\b|\bcsrf\w*\s*:\s*\{\s*enabled\s*:\s*false\b/gi,
+        regex: /\bdisable\s*\(\s*['"]csrf['"]\s*\)|(?<!\w)(?=\w*csrf)\w+(?!\w)\s*(?::=?|=(?!=))\s*false\b|(?<!\w)(?=\w*csrf)\w+(?!\w)\s*\(\s*false\s*\)|\bcsrf\w*\s*\(\s*\)\s*\.\s*disable\s*\(|\bcsrf\s*\(\s*(?:[\w.]*::disable|\w+\s*->\s*\w+\s*\.\s*disable\s*\(\s*\))\s*\)|\bcsrf_exempt\b|\bcsrf\w*\s*:\s*\{\s*enabled\s*:\s*false\b/gi,
         name: 'CSRF protection disabled',
         severity: 'critical',
         readsStrings: true,

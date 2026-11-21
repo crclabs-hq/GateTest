@@ -273,7 +273,27 @@ const PY_ASSIGN_FLOAT_RE =
   /\b(?:self\.)?([A-Za-z_][\w]*)\s*(?::\s*[\w[\]., ]+)?\s*=\s*float\s*\(/;
 
 // `.toFixed(N)`. We capture N so we can check precision.
-const TOFIXED_RE = /([A-Za-z_$][\w$]*)\.toFixed\s*\(\s*(\d+)\s*\)/;
+// Anchored on the literal `.toFixed(N)` and the receiver read backwards: the unanchored `([A-Za-z_$][\w$]*)\.toFixed` restarted at
+// every position of a long identifier (64 KB took 34 s). Returns the first match as the regex did: [full, receiver, digits] + index
+// (the receiver's first identifier-start character, so `1abc.toFixed(2)` still reads `abc`).
+const TOFIXED_CALL_RE = /\.toFixed\s*\(\s*(\d+)\s*\)/g;
+const TOFIXED_IDENT_CH = /[\w$]/;
+const TOFIXED_START_CH = /[A-Za-z_$]/;
+function matchToFixed(code) {
+  const re = new RegExp(TOFIXED_CALL_RE.source, 'g');
+  let m;
+  while ((m = re.exec(code)) !== null) {
+    let s = m.index;
+    while (s > 0 && TOFIXED_IDENT_CH.test(code[s - 1])) s--;
+    let p = s;
+    while (p < m.index && !TOFIXED_START_CH.test(code[p])) p++;
+    if (p >= m.index) continue;
+    const out = [code.slice(p, re.lastIndex), code.slice(p, m.index), m[1]];
+    out.index = p;
+    return out;
+  }
+  return null;
+}
 
 // Compound assignment directly on a money-named identifier — e.g.
 // `total += item.price * item.qty`. The accumulator itself never goes
@@ -831,7 +851,7 @@ class MoneyFloatModule extends BaseModule {
   // Rule 3: .toFixed(N) with N < 2 on a money-named receiver
   // Skip display-only contexts: inside template literals, JSX, or string concat.
   _toFixedRule(code, at, result) {
-    const m3 = TOFIXED_RE.exec(code);
+    const m3 = matchToFixed(code);
     if (!m3) return 0;
     const receiver = m3[1];
     const precision = parseInt(m3[2], 10);
