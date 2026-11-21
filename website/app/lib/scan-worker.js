@@ -146,6 +146,19 @@ function jobRepoVisibility(job) {
 }
 
 /**
+ * When the host stated that visibility: the queue row's enqueue time (created_at), or the signed payload's own
+ * observation time when that is EARLIER (delivery latency). The public read compares visibility marks to it.
+ * null when neither is usable, and a public row without one is stored private.
+ */
+function jobVisibilityObservedAt(job) {
+  const meta = parseJobMetadata(job);
+  const times = [job && job.created_at, meta && typeof meta === 'object' ? meta.repoVisibilityObservedAt : null]
+    .map((t) => (t === undefined || t === null ? NaN : new Date(t).getTime()))
+    .filter((t) => Number.isFinite(t));
+  return times.length > 0 ? new Date(Math.min(...times)).toISOString() : null;
+}
+
+/**
  * Run a job's scan, and for a public repository also keep what the repository's
  * committed softening hid (GT-F.93). The scan itself is the owner's: trusted,
  * so the commit status and verdict are exactly what the repository's own
@@ -384,7 +397,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
       if (isStale(await queueStore.markDone(job.id, scanResult, sql, { claim: claimOf(job) }))) {
         return staleTickResult(job, reclaimed);
       }
-      await recordCompletedScan({ sql, repoUrl: targetUrl, tier, scanResult, log: console });
+      // An API-submitted scan has no signed host payload behind it (the URL and metadata are the caller's), so
+      // it is never public: its visibility is not checked, and a public read never serves it.
+      await recordCompletedScan({ sql, repoUrl: targetUrl, tier, scanResult, visibility: VISIBILITY.NOT_CHECKED, log: console });
     } catch (err) { // error-ok — the scan already ran and its outcome is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markDone (api-git) failed:', err && err.message ? err.message : err);
     }
@@ -947,7 +962,8 @@ async function claimAndRunNextJob({
       // One history row per finished scan (GT-F.107), only once this claim's
       // markDone landed: a throw above leaves the row to be reclaimed and
       // re-run, which must not leave two rows. Never throws.
-      await recordCompletedScan({ sql, repoUrl, tier: scanTier, scanResult, log: console });
+      // Visibility is what the signed webhook stated, off the queue row (jobRepoVisibility); a row without it is private.
+      await recordCompletedScan({ sql, repoUrl, tier: scanTier, scanResult, visibility: jobRepoVisibility(job), visibilityObservedAt: jobVisibilityObservedAt(job), log: console });
     } catch (err) {
       console.error(
         '[scan-worker] markDone failed:',
@@ -1123,4 +1139,6 @@ module.exports = {
   callWithRetry,
   MAX_DIFF_FILES,
   isGitRepoUrl,
+  jobRepoVisibility,
+  jobVisibilityObservedAt,
 };

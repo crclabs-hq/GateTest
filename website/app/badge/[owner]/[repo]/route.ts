@@ -47,6 +47,11 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { isPublicRepo, repoUrlIsRepo } = require("@/app/lib/scan-history-store.js") as {
+  isPublicRepo: (sql: unknown, owner: string, repo: string) => Promise<boolean>;
+  repoUrlIsRepo: (repoUrl: unknown, owner: string, repo: string) => boolean;
+};
 import { scoreToGrade, renderBadge, relativeTimeShort } from "@/app/lib/badge-svg";
 import { siteUrl } from "@/app/lib/site-url";
 import { flakeSegment } from "@/app/lib/flake-badge";
@@ -99,7 +104,7 @@ export async function GET(
 
   const headers = {
     "Content-Type": "image/svg+xml",
-    "Cache-Control": "public, max-age=300, s-maxage=300",
+    "Cache-Control": "public, max-age=60, s-maxage=60",
   };
 
   if (!owner || !repo) {
@@ -108,15 +113,30 @@ export async function GET(
 
   try {
     const sql = getDb();
-    const rows = await sql`
-      SELECT score, results, completed_at
+    // TODO(host-parity): these badges serve github.com repositories only, so a public Merjax repository gets no
+    // badge. The gate (isPublicRepo) already takes a host, but a Merjax push scan records no visibility (the Signal
+    // Bus sends push.received only, with no repository-visibility field, and no visibility-change event), so every
+    // Merjax row is stored private and the gate would never open. Add Merjax here once the host states visibility.
+    // Public repositories only (Craig 2026-11-21). `scans` records no visibility, so the repository's latest
+    // scan_history row (host-stated visibility) decides; private, unknown and unscanned all take the one
+    // "needs account scan" badge below, so the badge cannot tell a reader a private scan exists.
+    const named = /^[A-Za-z0-9_.-]+$/.test(owner) && /^[A-Za-z0-9_.-]+$/.test(repo);
+    if (!named || !(await isPublicRepo(sql, owner, repo))) {
+      return new NextResponse(needsAccountScanBadge(owner, repo), { headers });
+    }
+    // Candidates by a loose pre-filter, then the EXACT repository under the one repo identity: the gate above
+    // judged github.com/owner/repo, so the scan read is that repository and no other (a private `xowner/name`
+    // ends in `owner/name` and must never supply its grade).
+    const candidates = await sql`
+      SELECT repo_url, score, results, completed_at
       FROM scans
-      WHERE repo_url ILIKE ${"%" + owner + "/" + repo}
+      WHERE repo_url ILIKE ${"%" + owner + "/" + repo + "%"}
         AND status = 'completed'
         AND tier <> ${FREE_TIER}
       ORDER BY completed_at DESC NULLS LAST, created_at DESC
-      LIMIT 1
+      LIMIT 50
     `;
+    const rows = (candidates as Array<{ repo_url: unknown; score: number | null; results: Array<{ issues?: number }> | null; completed_at: string | null }>).filter((r) => repoUrlIsRepo(r.repo_url, owner, repo)).slice(0, 1);
 
     if (rows.length === 0) {
       return new NextResponse(needsAccountScanBadge(owner, repo), { headers });

@@ -68,7 +68,7 @@ describe('client-ip — the spoofed leftmost entry does not move the key (defaul
 
   it('the default is one hop, and an unset/blank env means the default', () => {
     assert.equal(DEFAULT_TRUSTED_PROXY_HOPS, 1);
-    assert.deepEqual(resolveTrustConfig({}), { mode: 'hops', hops: 1, problems: [] });
+    assert.deepEqual(resolveTrustConfig({}), { mode: 'hops', hops: 1, problems: [], declared: false });
     assert.equal(resolveTrustConfig({ [TRUSTED_PROXY_HOPS_ENV]: '  ' }).hops, 1);
     assert.equal(clientIp(req('9.9.9.9, 8.8.8.8')), '8.8.8.8', 'no options → process.env (the suite does not set the vars)');
   });
