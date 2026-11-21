@@ -38,6 +38,28 @@ const REASON_STORE_UNAVAILABLE = 'heal store unavailable';
  */
 const MEDIC_HOST = 'gluecron';
 
+/** Every branch the medic writes to starts with this. */
+const MEDIC_BRANCH_PREFIX = 'medic/';
+const PROTECTED_BRANCHES = Object.freeze(['main', 'master']);
+
+/**
+ * The medic writes only to `medic/...` branches (ADR-028 section 4, Stage 1a;
+ * CLAUDE.md 6a). The git-host token's scope is not the control: the token is
+ * the owner's, any write scope includes `main`, and `main` is not branch-
+ * protected. Refuses a name outside `medic/`, one with `..`, whitespace or a
+ * control character, `main`/`master`, and the resolved default branch. Pure:
+ * makes no host call.
+ * @returns {{ ok: true } | { ok: false, reason: string }}
+ */
+function checkMedicBranch(branch, defaultBranch) {
+  const name = typeof branch === 'string' ? branch : '';
+  const refuse = (why) => ({ ok: false, reason: `branch ${JSON.stringify(name)} refused: ${why}` });
+  if (!name.startsWith(MEDIC_BRANCH_PREFIX) || name.length === MEDIC_BRANCH_PREFIX.length) return refuse(`the medic writes only to ${MEDIC_BRANCH_PREFIX}... branches`);
+  if (name.includes('..') || /[\s\u0000-\u001f\u007f]/.test(name)) return refuse('contains .., whitespace or a control character');
+  if (PROTECTED_BRANCHES.includes(name) || (defaultBranch && name === defaultBranch)) return refuse('it is the default branch');
+  return { ok: true };
+}
+
 /** The sentence every medic draft PR body ends with. */
 function draftPrSentence(rung) {
   return `Opened as a draft by the GateTest medic ${rung} rung. It merges only through the normal gate and an independent review; the medic never merges.`;
@@ -122,6 +144,11 @@ async function bookDiagnosis(deps, { route, diag, booking }) {
  * @returns {Promise<{ ok: true, url: string, branch: string } | { ok: false, reason: string }>}
  */
 async function proposeDraftPr(host, repoCfg, { repoPath, content, patch, branch, title, commitMessage, body }) {
+  // Checked before the first host call, and again before each later write, so
+  // no edit to this function can reach the host with a branch it did not check.
+  const guard = () => checkMedicBranch(branch, host.defaultBranch);
+  const refused = guard();
+  if (!refused.ok) return refused;
   const applied = applyUnifiedDiff(content, patch, { path: repoPath });
   if (!applied.ok) return { ok: false, reason: `patch did not apply: ${applied.reason}` };
 
@@ -129,12 +156,16 @@ async function proposeDraftPr(host, repoCfg, { repoPath, content, patch, branch,
   const created = await client.createBranch(repoCfg.owner, repoCfg.repo, branch, host.baseSha, token);
   if (!httpOk(created, [200, 201])) return { ok: false, reason: `branch create refused: HTTP ${created && created.status}` };
 
+  const beforeCommit = guard();
+  if (!beforeCommit.ok) return beforeCommit;
   const existingSha = await client.fetchFileSha(repoCfg.owner, repoCfg.repo, repoPath, branch, token);
   const committed = await client.upsertFile(
     repoCfg.owner, repoCfg.repo, repoPath, applied.content, commitMessage, branch, existingSha || null, token,
   );
   if (!httpOk(committed, [200, 201])) return { ok: false, reason: `file commit refused: HTTP ${committed && committed.status}` };
 
+  const beforePr = guard();
+  if (!beforePr.ok) return beforePr;
   const pr = await client.openPullRequest(
     repoCfg.owner, repoCfg.repo, title, body, branch, host.defaultBranch, token,
     { draft: true },
@@ -162,6 +193,8 @@ async function recordStoreFailure(deps, ctx, row, err) {
 
 module.exports = {
   MEDIC_HOST,
+  MEDIC_BRANCH_PREFIX,
+  checkMedicBranch,
   SLUG_MAX_LENGTH,
   REASON_STORE_UNAVAILABLE,
   draftPrSentence,
