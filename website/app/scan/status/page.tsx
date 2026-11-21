@@ -21,12 +21,15 @@ import {
   formatDuration,
   isDelayed,
   lookupFailureKind,
+  notAPassSentence,
+  ranCount,
   MODULE_LABELS,
   type FixResult,
   type ModuleResult,
   phaseOf,
   POLL_MS,
-  skippedModuleNames,
+  isClean,
+  notRunNames,
   toScanResult,
   type ScanPhase,
 } from "./scan-state";
@@ -321,8 +324,9 @@ export default function ScanStatus() {
   // it says what ran and what did not, and never reads as passed, whatever the count.
   const cut = isComplete ? cutOfResponse(scanResult) : null;
   const notRun = cut ? (scanResult?.engineMeta?.deferred ?? []).map((d) => d.module) : [];
-  // Modules the engine reported as not run, apart from a budget cut (which names its own).
-  const skipped = isComplete && !cut ? skippedModuleNames(scanResult?.modules ?? []) : [];
+  // Every module that did not run, and the ONE definition of "clean" every surface below reads.
+  const notRunAll = isComplete ? notRunNames(scanResult) : [];
+  const clean = isComplete && isClean({ totalIssues: scanResult?.totalIssues || 0, notRun: notRunAll, cut: cut ? cut.status : null, checked: scanResult?.checked });
   const isExpired = scanResult?.status === "expired";
   const loading = !hydrated || (!scanResult && !noScan && !lookupError && !busy);
   const fixableCount = scanResult ? extractIssuesFromModules(scanResult.modules).fixable.length : 0;
@@ -336,7 +340,7 @@ export default function ScanStatus() {
   return (
     <main className="flex-1 bg-background px-6 py-12 sm:py-16">
       <div className={`${isComplete && totalIssues > 0 ? "max-w-4xl" : "max-w-3xl"} mx-auto transition-all duration-300`}>
-        <ScanHeader cut={cut} isComplete={isComplete} isExpired={isExpired} isFailed={isFailed} delayed={delayed} loading={loading} lookupError={lookupError} queued={wait?.phase === "queued"} repo={params.repo} notRun={notRun} skipped={skipped} scanResult={scanResult} />
+        <ScanHeader cut={cut} isComplete={isComplete} isExpired={isExpired} isFailed={isFailed} delayed={delayed} loading={loading} lookupError={lookupError} queued={wait?.phase === "queued"} repo={params.repo} notRun={notRun} notRunAll={notRunAll} clean={clean} scanResult={scanResult} />
 
         {lookupError && !scanResult && (
           <LookupFailed message={lookupError} onRetry={() => { setLookupError(null); setPollTick((t) => t + 1); }} />
@@ -366,12 +370,12 @@ export default function ScanStatus() {
         {/* Module list — only rows the engine really reported */}
         {scanResult && scanResult.modules.length > 0 && <ModuleRows modules={scanResult.modules} labels={MODULE_LABELS} />}
 
-        {scanResult && scanResult.modules.length > 0 && <StatsGrid scanResult={scanResult} totalIssues={totalIssues} formatTime={formatTime} />}
+        {scanResult && scanResult.modules.length > 0 && <StatsGrid scanResult={scanResult} totalIssues={totalIssues} notRunAll={notRunAll} formatTime={formatTime} />}
 
         {/* Completion section */}
         {isComplete && (
           <div className="space-y-4">
-            <ResultSummary scanResult={scanResult} cut={cut} skipped={skipped} totalIssues={totalIssues} fixTier={fixTier} fixableCount={fixableCount} fixResult={fixResult} fixing={fixing} runFix={runFix} />
+            <ResultSummary scanResult={scanResult} cut={cut} notRunAll={notRunAll} clean={clean} totalIssues={totalIssues} fixTier={fixTier} fixableCount={fixableCount} fixResult={fixResult} fixing={fixing} runFix={runFix} />
 
             {/* Forensic modules (forensicStub, errorSwallow) get their own table */}
             {scanResult && scanResult.modules.some((m) => isForensicModule(m.name)) && (
@@ -390,7 +394,8 @@ export default function ScanStatus() {
                 tier={params.tier}
                 onUpgradeToFix={salesOpen ? (_f: Finding) => handleUpgradeToFix("scan_fix") : undefined}
                 scanId={params.id || undefined}
-                notChecked={notRun}
+                notChecked={notRunAll}
+                incomplete={totalIssues === 0 && !clean}
               />
             )}
 
@@ -479,8 +484,10 @@ export default function ScanStatus() {
             {(scanResult?.totalIssues || 0) === 0 && !cut && (
               <div className="p-5 rounded-xl border border-border bg-[var(--surface-solid)] text-center">
                 <p className="text-sm text-muted mb-4">
-                  {params.tier === "quick" ? "Passed the Quick Scan." : `Clean across the ${FULL_SCAN_MODULES}-module repository suite.`}
-                  {params.tier === "quick" && (
+                  {!clean
+                    ? notAPassSentence(ranCount(scanResult?.modules ?? [], notRunAll), notRunAll.length)
+                    : params.tier === "quick" ? "Passed the Quick Scan." : `Clean across the ${FULL_SCAN_MODULES}-module repository suite.`}
+                  {clean && params.tier === "quick" && (
                     <SalesGate closed={null}>
                       {" "}Want to go deeper with the {FULL_SCAN_MODULES}-module Full Scan?
                     </SalesGate>

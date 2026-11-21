@@ -201,3 +201,63 @@ export function cutFallbackSentence(crashed: string[] | undefined): string {
   }
   return "The scan was cut short by its time budget — this is not a pass.";
 }
+
+// ---- one definition of "clean" ----------------------------------------------------------------
+
+interface RunFacts {
+  modules?: ReadonlyArray<{ name: string; status: string; crashed?: unknown }> | null;
+  engineMeta?: { deferred?: ReadonlyArray<{ module: string }> | null; crashed?: { names?: ReadonlyArray<string> | null } | null } | null;
+  partial?: { crashed?: ReadonlyArray<string> | null } | null;
+}
+
+/**
+ * Every module that did not run to completion, by name: rows the engine skipped, rows stamped `crashed`
+ * (a module that threw or timed out, GT-F.94: the stamp is on the stored row, a replayed scan keeps it as
+ * `engineMeta.crashed.names`), the modules the time budget never started (`engineMeta.deferred`) and the names
+ * the verdict lists (`partial.crashed`). The one list every surface reads, so none of them can call a run that
+ * skipped something clean.
+ */
+export function notRunNames(r: RunFacts | null | undefined): string[] {
+  const out: string[] = [];
+  for (const m of r?.modules ?? []) if (m && (m.status === "skipped" || m.crashed)) out.push(String(m.name));
+  for (const d of r?.engineMeta?.deferred ?? []) if (d && d.module) out.push(String(d.module));
+  for (const n of r?.engineMeta?.crashed?.names ?? []) out.push(String(n));
+  for (const n of r?.partial?.crashed ?? []) out.push(String(n));
+  return Array.from(new Set(out));
+}
+
+/**
+ * "Clean" is the only state that may wear "All Clear" or "passed all checks": no issues, every module ran,
+ * the time budget did not cut the run, and the engine did not say partial or not checked. Anything else with zero
+ * issues is "No issues in what ran. Not a pass."
+ */
+export function isClean(a: { totalIssues: number; notRun: ReadonlyArray<string>; cut: string | null; checked?: unknown }): boolean {
+  return a.totalIssues === 0 && a.notRun.length === 0 && !a.cut && a.checked !== "partial" && a.checked !== "not_checked";
+}
+
+/** The sentence for a zero-issue run that did not run everything: never a suite size, never a pass. */
+export function notAPassSentence(modules: number, notRun: number): string {
+  return `No issues in the ${modules} module${modules === 1 ? "" : "s"} that ran; ${notRun} did not run. Not a pass.`;
+}
+
+/** The headline of a finished scan. */
+export function headlineOf(a: { totalIssues: number; clean: boolean; cut: { status: string } | null }): string {
+  if (a.totalIssues > 0) return `${a.totalIssues} Issue${a.totalIssues > 1 ? "s" : ""} Found${a.cut ? " (partial scan)" : ""}`;
+  if (a.cut) return a.cut.status === "NOT_CHECKED" ? "Not Checked" : "Partial Scan";
+  return a.clean ? "All Clear" : "No Issues in What Ran";
+}
+
+/** "owner/name" of a repository URL, for a headline that says which scan this is. */
+export function repoSlugOf(repoUrl: string): string {
+  try {
+    const parts = new URL(repoUrl).pathname.split("/").filter(Boolean);
+    return parts.length >= 2 ? `${parts[0]}/${parts[1].replace(/\.git$/, "")}` : repoUrl;
+  } catch {
+    return repoUrl;
+  }
+}
+
+/** How many of the rows ran to completion. */
+export function ranCount(modules: ReadonlyArray<{ name: string }>, notRun: ReadonlyArray<string>): number {
+  return modules.filter((m) => !notRun.includes(m.name)).length;
+}

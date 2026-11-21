@@ -7,7 +7,7 @@ import { tierScopeLine } from "@/app/lib/scan-outcome";
 import NewScanLink from "@/app/components/NewScanLink";
 import { IconLock } from "@/app/components/v2/Icons";
 import { notCheckedNotices } from "@/app/lib/scan-not-checked";
-import { formatAge, formatDuration, hasPaidSession, isDelayed, NOT_RUN_LISTED, type FixResult, type ModuleResult, type ScanPhase } from "./scan-state";
+import { formatAge, formatDuration, hasPaidSession, headlineOf, isDelayed, NOT_RUN_LISTED, repoSlugOf, type FixResult, type ModuleResult, type ScanPhase } from "./scan-state";
 
 /** The link names no scan, or one that does not exist. Nothing ran, nothing was paid for. */
 export function ScanNotFound() {
@@ -164,13 +164,16 @@ interface HeaderProps {
   queued: boolean;
   repo: string;
   notRun: string[];
-  skipped: string[];
+  /** Every module that did not run to completion (scan-state notRunNames). */
+  notRunAll: string[];
+  /** scan-state isClean: the one definition of a run that may say "All Clear". */
+  clean: boolean;
   // The finished scan, as far as the header reads it.
   scanResult: { totalIssues?: number; coverage?: Parameters<typeof notCheckedNotices>[0]; ciFix?: { sentence: string } | null } | null;
 }
 
 /** The header: state chip, headline, repository, and the not-checked notices. */
-export function ScanHeader({ cut, isComplete, isExpired, isFailed, delayed, loading, lookupError, queued, repo, notRun, skipped, scanResult }: HeaderProps) {
+export function ScanHeader({ cut, isComplete, isExpired, isFailed, delayed, loading, lookupError, queued, repo, notRun, notRunAll, clean, scanResult }: HeaderProps) {
   return (
     <div className="text-center mb-8">
       <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium mb-5 bg-[var(--surface-solid)] border border-border text-foreground">
@@ -183,7 +186,7 @@ export function ScanHeader({ cut, isComplete, isExpired, isFailed, delayed, load
           delayed ? "bg-accent animate-pulse" : "bg-accent animate-pulse"
         }`} aria-hidden />
         {cut ? (cut.status === "NOT_CHECKED" ? "Not checked" : "Partial scan") :
-         isComplete ? "Scan Complete" :
+         isComplete ? ((scanResult?.totalIssues || 0) > 0 || clean ? "Scan Complete" : "Not fully checked") :
          isExpired ? "Session Expired" :
          isFailed ? "Scan Failed" :
          lookupError ? "Could not load" :
@@ -193,16 +196,13 @@ export function ScanHeader({ cut, isComplete, isExpired, isFailed, delayed, load
       </div>
 
       <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight mb-3 text-foreground">
-        {isComplete ? (
-          (scanResult?.totalIssues || 0) === 0
-            ? (cut ? (cut.status === "NOT_CHECKED" ? "Not Checked" : "Partial Scan") : "All Clear")
-            : `${scanResult?.totalIssues} Issue${(scanResult?.totalIssues || 0) > 1 ? "s" : ""} Found${cut ? " (partial scan)" : ""}`
-        ) : isExpired ? "Session Expired" :
-           isFailed ? "Scan Failed" :
-           lookupError ? "We could not load this scan" :
-           delayed ? "Delayed in the queue" :
-           queued ? "Queued" :
-           loading ? "Loading your scan" : "Scanning..."}
+        {isComplete ? headlineOf({ totalIssues: scanResult?.totalIssues || 0, clean, cut }) :
+          isExpired ? "This checkout did not finish" :
+          isFailed ? `The scan of ${repoSlugOf(repo) || "this repository"} did not complete` :
+          lookupError ? "We could not load this scan" :
+          delayed ? "Taking longer than usual" :
+          queued ? "Your scan is in line" :
+          loading ? "Fetching your scan" : `Scanning ${repoSlugOf(repo) || "your repository"}`}
       </h1>
 
       {repo && (
@@ -227,12 +227,12 @@ export function ScanHeader({ cut, isComplete, isExpired, isFailed, delayed, load
           </p>
         </div>
       )}
-      {skipped.length > 0 && (
+      {isComplete && !cut && notRunAll.length > 0 && (
         <div role="status" data-skipped-modules className="mt-4 rounded-xl border border-border bg-[var(--surface-solid)] p-3 text-left text-sm text-foreground">
           <p className="font-semibold">Not every module ran</p>
           <p className="mt-1">
-            {skipped.length} module{skipped.length === 1 ? "" : "s"} did not run, so the result below says nothing about {skipped.length === 1 ? "it" : "them"}:{" "}
-            {skipped.slice(0, NOT_RUN_LISTED).join(", ")}{skipped.length > NOT_RUN_LISTED ? ` and ${skipped.length - NOT_RUN_LISTED} more` : ""}.
+            {notRunAll.length} module{notRunAll.length === 1 ? "" : "s"} did not run, so the result below says nothing about {notRunAll.length === 1 ? "it" : "them"}:{" "}
+            {notRunAll.slice(0, NOT_RUN_LISTED).join(", ")}{notRunAll.length > NOT_RUN_LISTED ? ` and ${notRunAll.length - NOT_RUN_LISTED} more` : ""}.
           </p>
         </div>
       )}

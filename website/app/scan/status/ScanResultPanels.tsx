@@ -1,17 +1,17 @@
 "use client";
 
-import { cutFallbackSentence, fixScopeSentence, formatDuration, skippedModuleNames } from "./scan-state";
+import { cutFallbackSentence, fixScopeSentence, formatDuration, notAPassSentence, ranCount } from "./scan-state";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- the page hands these panels its own state values unchanged */
 
 /** The stat tiles: a finished scan's real numbers. */
-export function StatsGrid({ scanResult, totalIssues, formatTime }: any) {
+export function StatsGrid({ scanResult, totalIssues, notRunAll, formatTime }: any) {
   return (
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-8">
       {[
         { value: scanResult.completedModules, label: "Modules run" },
         { value: totalIssues, label: "Issues" },
-        { value: skippedModuleNames(scanResult.modules).length, label: "Not checked" },
+        { value: notRunAll.length, label: "Not checked" },
         { value: formatTime(scanResult.duration), label: "Scan time" },
       ].map((stat) => (
         <div key={stat.label} className="text-center p-4 rounded-xl card">
@@ -24,12 +24,12 @@ export function StatsGrid({ scanResult, totalIssues, formatTime }: any) {
 }
 
 /** The result summary card and the one-click fix hero for a completed scan. */
-export function ResultSummary({ scanResult, cut, skipped, totalIssues, fixTier, fixableCount, fixResult, fixing, runFix }: any) {
+export function ResultSummary({ scanResult, cut, notRunAll, clean, totalIssues, fixTier, fixableCount, fixResult, fixing, runFix }: any) {
   return (
     <>
     {/* Result summary */}
     <div className={`p-5 rounded-xl border ${
-      (scanResult?.totalIssues || 0) === 0 && !cut && skipped.length === 0
+      (scanResult?.totalIssues || 0) === 0 && !cut && clean
         ? "bg-success/10 border-success/30"
         : "bg-[var(--surface-solid)] border-border border-l-4 border-l-accent"
     }`}>
@@ -37,8 +37,8 @@ export function ResultSummary({ scanResult, cut, skipped, totalIssues, fixTier, 
         {(scanResult?.totalIssues || 0) === 0
           ? (cut
             ? (cut.sentence || cutFallbackSentence(scanResult?.partial?.crashed))
-            : skipped.length > 0
-              ? `No issues in the ${scanResult?.completedModules} module${scanResult?.completedModules === 1 ? "" : "s"} that ran; ${skipped.length} did not run.`
+            : !clean
+              ? notAPassSentence(ranCount(scanResult?.modules ?? [], notRunAll), notRunAll.length)
               : "Your code passed all checks.")
           : `${scanResult?.totalIssues} issue${(scanResult?.totalIssues || 0) > 1 ? "s" : ""} need attention.`}
       </p>

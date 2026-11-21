@@ -39,6 +39,8 @@ interface Props {
   scanId?: string;
   /** Modules the scan did not run, when the page knows more than the rows say (a budget cut). */
   notChecked?: string[];
+  /** The scan was cut, partial or not checked: an empty list is not "All clear" even when no module is named. */
+  incomplete?: boolean;
 }
 
 function copyToClipboard(text: string): void {
@@ -93,7 +95,7 @@ function FindingRow({ f, base, showFix, onFix, scanId, tier }: { f: Finding; bas
   );
 }
 
-export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, scanId, notChecked = [] }: Props) {
+export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, scanId, notChecked = [], incomplete = false }: Props) {
   const showFix = (tier === "quick" || tier === "full") && !!onUpgradeToFix;
   const findings = useMemo(() => buildFindings(modules), [modules]);
   const [moduleFilter, setModuleFilter] = useState("all");
@@ -112,14 +114,14 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
   if (findings.length === 0) {
     // "All clear" only for a scan that ran everything it was meant to: a module that did not run
     // is named, and the line says it is not a pass (doctrine 1 and 6).
-    const skipped = Array.from(new Set([...modules.filter((m) => m.status === "skipped").map((m) => m.name), ...notChecked]));
-    const ran = modules.filter((m) => m.status !== "skipped").length;
+    const skipped = Array.from(new Set([...modules.filter((m) => m.status === "skipped" || (m as { crashed?: unknown }).crashed).map((m) => m.name), ...notChecked]));
+    const ran = modules.filter((m) => !skipped.includes(m.name)).length;
     return (
       <div className="glass-card rp-card rp-empty" data-findings-clear>
-        {skipped.length > 0 ? (
+        {skipped.length > 0 || incomplete ? (
           <StateGlyph
             state="notChecked"
-            label={<span><strong>No findings in the {ran} module{ran === 1 ? "" : "s"} that ran. Not a pass.</strong> Not checked: {skipped.join(", ")}.</span>}
+            label={<span><strong>No findings in the {ran} module{ran === 1 ? "" : "s"} that ran. Not a pass.</strong>{skipped.length > 0 ? ` Not checked: ${skipped.join(", ")}.` : " The scan was not completed."}</span>}
           />
         ) : (
           <StateGlyph state="pass" label={<span><strong>All clear.</strong> No findings across {modules.length} module{modules.length === 1 ? "" : "s"}.</span>} />

@@ -19,11 +19,15 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { loadTsRoute, ROOT, WEB } = require('./helpers/load-ts-route');
 const { loadRoute } = require('./helpers/route-harness');
+const { loadComponent, render, React } = require('./helpers/render-tsx');
 const { loadRecordingClient, setHostEnv, fastClient } = require('./helpers/recording-host-client');
 
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const state = loadTsRoute('app/scan/status/scan-state.ts');
 const timeout = loadTsRoute('app/scan/status/fetch-timeout.ts');
+const panels = loadComponent('app/scan/status/ScanStatusPanels.tsx');
+const resultPanels = loadComponent('app/scan/status/ScanResultPanels.tsx');
+const FindingsPanel = loadComponent('app/components/FindingsPanel.tsx').default;
 
 // ---------------------------------------------------------------------------------------------
 describe('scan-state: what the page may say', () => {
@@ -114,7 +118,7 @@ describe('fetch-timeout: a hung request ends with a visible, real message', () =
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     const { port } = server.address();
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/`, { signal: timeout.timeoutSignal(5000) });
+      const res = await fetch(`http://127.0.0.1:${port}/`, { signal: timeout.timeoutSignal(30000) });
       assert.equal(await res.text(), 'ok');
     } finally {
       server.close();
@@ -269,7 +273,7 @@ describe('the status page tells no invented story', () => {
 
   it('doctrine 6: queued and delayed are states, and partial / not-checked modules are named', () => {
     assert.match(panels, /Still waiting for a worker/);
-    assert.match(panels, /Delayed in the queue/);
+    assert.match(panels, /Taking longer than usual/);
     assert.match(panels, /data-phase=\{delayed \? "delayed" : phase\}/);
     assert.match(all, /data-skipped-modules/);
     assert.match(panels, /NOT CHECKED/);
@@ -442,13 +446,13 @@ describe('the same flow\'s shared components say the true thing', () => {
   it('FindingsPanel: "All clear" only when nothing was skipped; a partial scan names what was not checked', () => {
     const src = read('website/app/components/FindingsPanel.tsx');
     const empty = src.slice(src.indexOf('if (findings.length === 0) {'), src.indexOf('const filtering ='));
-    assert.match(empty, /modules\.filter\(\(m\) => m\.status === "skipped"\)/, 'rows the engine skipped are not passes');
+    assert.match(empty, /m\.status === "skipped" \|\| \(m as \{ crashed\?: unknown \}\)\.crashed/, 'rows the engine skipped or stamped crashed are not passes');
     assert.match(empty, /\.\.\.notChecked/, 'modules the page knows were cut are named too');
     assert.match(empty, /Not a pass\./);
     assert.match(empty, /state="notChecked"/);
     // CONTROL: the clean branch still exists for a scan that ran everything.
     assert.match(empty, /state="pass"[^]*All clear\./);
-    assert.match(read('website/app/scan/status/page.tsx'), /notChecked=\{notRun\}/, 'the page passes the budget-cut module names');
+    assert.match(read('website/app/scan/status/page.tsx'), /notChecked=\{notRunAll\}/, 'the page passes every module that did not run');
   });
 
   it('ScanFeedback: no white fill under near-white text', () => {
@@ -466,5 +470,116 @@ describe('/scan/url: no dark text on a dark card', () => {
     assert.doesNotMatch(src, /text-(?:red|amber|emerald|sky|orange)-[78]00/);
     // CONTROL: the old strings are what the detector looks for.
     assert.match('text-red-800 leading-relaxed', /text-(?:red|amber|emerald|sky|orange)-[78]00/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// ONE definition of "clean": scan-state isClean / notRunNames. Header, chip, summary card, closing card and the
+// findings panel all read it, so a run that did not run everything never says "All Clear" anywhere.
+const text = (el) => render(el).replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'").replace(/\s+/g, ' ');
+const MOD = (name, status = 'passed', extra = {}) => ({ name, status, checks: 1, issues: 0, duration: 1, ...extra });
+const FULL = [MOD('a'), MOD('b'), MOD('c'), MOD('d')];
+
+const CASES = {
+  clean:          { modules: FULL, totalIssues: 0, checked: 'full', cut: null, clean: true, notRun: [] },
+  zeroSkipped:    { modules: [MOD('a'), MOD('b'), MOD('c', 'skipped'), MOD('d', 'skipped')], totalIssues: 0, checked: 'full', cut: null, clean: false, notRun: ['c', 'd'] },
+  zeroCut:        { modules: [MOD('a'), MOD('b'), MOD('c', 'skipped'), MOD('d', 'skipped')], totalIssues: 0, checked: 'partial', cut: { status: 'PARTIAL', sentence: '2 of 4 modules ran.' }, engineMeta: { deferred: [{ module: 'c' }, { module: 'd' }] }, clean: false, notRun: ['c', 'd'] },
+  zeroNotChecked: { modules: FULL, totalIssues: 0, checked: 'not_checked', cut: { status: 'NOT_CHECKED', sentence: 'Nothing was checked.' }, clean: false, notRun: [] },
+  zeroCrashed:    { modules: [MOD('a'), MOD('b', 'failed', { crashed: 'timed out' }), MOD('c'), MOD('d')], totalIssues: 0, checked: 'partial', cut: { status: 'PARTIAL', sentence: '1 of 4 modules did not complete.' }, partial: { crashed: ['b'] }, clean: false, notRun: ['b'] },
+  crashedStored:  { modules: FULL, totalIssues: 0, checked: 'partial', cut: { status: 'PARTIAL', sentence: 'x' }, engineMeta: { crashed: { count: 1, total: 4, names: ['d'] } }, clean: false, notRun: ['d'] },
+  findings:       { modules: [MOD('a', 'failed', { issues: 2, details: ['src/x.js:1 bad'] }), MOD('b')], totalIssues: 2, checked: 'full', cut: null, clean: false, notRun: [] },
+};
+
+describe('clean: one definition (truth table)', () => {
+  for (const [name, c] of Object.entries(CASES)) {
+    it(`${name}: notRunNames and isClean`, () => {
+      const run = { modules: c.modules, engineMeta: c.engineMeta, partial: c.partial };
+      assert.deepEqual(state.notRunNames(run).sort(), c.notRun, 'the modules that did not run');
+      assert.equal(state.isClean({ totalIssues: c.totalIssues, notRun: state.notRunNames(run), cut: c.cut ? c.cut.status : null, checked: c.checked }), c.clean);
+    });
+  }
+
+  it('the headline says All Clear only for clean, and names the not-a-pass state otherwise', () => {
+    const h = (name) => state.headlineOf({ totalIssues: CASES[name].totalIssues, clean: CASES[name].clean, cut: CASES[name].cut });
+    assert.equal(h('clean'), 'All Clear');
+    assert.equal(h('zeroSkipped'), 'No Issues in What Ran');
+    assert.equal(h('zeroCut'), 'Partial Scan');
+    assert.equal(h('zeroNotChecked'), 'Not Checked');
+    assert.equal(h('zeroCrashed'), 'Partial Scan');
+    assert.equal(h('findings'), '2 Issues Found');
+  });
+
+  it('the not-a-pass sentence never prints a suite size', () => {
+    assert.equal(state.notAPassSentence(4, 2), 'No issues in the 4 modules that ran; 2 did not run. Not a pass.');
+    assert.doesNotMatch(state.notAPassSentence(1, 1), /-module/);
+  });
+});
+
+describe('rendered text: "All Clear" / "Clean across" / "passed all checks" never appears when something did not run', () => {
+  const PASS = /All Clear|All clear|Clean across|passed all checks|Passed the Quick Scan/;
+  function surfaces(c) {
+    const run = { modules: c.modules, engineMeta: c.engineMeta, partial: c.partial };
+    const notRunAll = state.notRunNames(run);
+    const clean = state.isClean({ totalIssues: c.totalIssues, notRun: notRunAll, cut: c.cut ? c.cut.status : null, checked: c.checked });
+    const scanResult = { totalIssues: c.totalIssues, completedModules: c.modules.length - notRunAll.length, duration: 1000, modules: c.modules, checked: c.checked, partial: c.partial || null, engineMeta: c.engineMeta || null };
+    const header = text(React.createElement(panels.ScanHeader, { cut: c.cut, isComplete: true, isExpired: false, isFailed: false, delayed: false, loading: false, lookupError: null, queued: false, repo: 'https://github.com/a/b', notRun: [], notRunAll, clean, scanResult }));
+    const summary = text(React.createElement(resultPanels.ResultSummary, { scanResult, cut: c.cut, notRunAll, clean, totalIssues: c.totalIssues, fixTier: false, fixableCount: 0, fixResult: null, fixing: false, runFix() {} }));
+    const findings = c.totalIssues === 0 ? text(React.createElement(FindingsPanel, { modules: c.modules, notChecked: notRunAll, incomplete: c.totalIssues === 0 && !clean })) : '';
+    return { header, summary, findings, all: `${header} | ${summary} | ${findings}` };
+  }
+
+  it('CONTROL: a clean run says All Clear on the header, the summary and the findings panel', () => {
+    const s = surfaces(CASES.clean);
+    assert.match(s.header, /All Clear/);
+    assert.match(s.summary, /passed all checks/);
+    assert.match(s.findings, /All clear/);
+  });
+
+  for (const name of ['zeroSkipped', 'zeroCut', 'zeroNotChecked', 'zeroCrashed', 'crashedStored']) {
+    it(`${name}: no surface reads as a pass`, () => {
+      const s = surfaces(CASES[name]);
+      assert.doesNotMatch(s.all, PASS, s.all);
+    });
+  }
+
+  it('zero issues with skipped modules says what did not run, on the summary and the findings panel', () => {
+    const s = surfaces(CASES.zeroSkipped);
+    assert.match(s.summary, /No issues in the 2 modules that ran; 2 did not run\. Not a pass\./);
+    assert.match(s.findings, /Not a pass/);
+    assert.match(s.findings, /Not checked: c, d/);
+    assert.match(s.header, /Not fully checked/);
+    assert.match(s.header, /No Issues in What Ran/);
+  });
+
+  it('a crashed module (a stamp on its stored row) is not run: the panel names it under the "Not checked" banner', () => {
+    const s = surfaces(CASES.zeroCrashed);
+    assert.match(s.findings, /Not checked: b/);
+    assert.doesNotMatch(s.findings, /All clear/);
+  });
+
+  it('not checked with no module named still is not "All clear"', () => {
+    const s = surfaces(CASES.zeroNotChecked);
+    assert.match(s.findings, /The scan was not completed/);
+  });
+
+  it('the closing card on the page uses the same definition', () => {
+    const page = read('website/app/scan/status/page.tsx');
+    assert.match(page, /!clean\s*\?\s*notAPassSentence\(ranCount\(/);
+    assert.match(page, /\{clean && params\.tier === "quick" && \(/);
+    assert.match(page, /const clean = isComplete && isClean\(/);
+    assert.doesNotMatch(page, /skippedModuleNames|const skipped\b/, 'no second notion of skipped');
+  });
+});
+
+describe('chip and headline say different things', () => {
+  it('queued, scanning, failed and expired headlines add information the chip does not carry', () => {
+    const base = { cut: null, isComplete: false, isExpired: false, isFailed: false, delayed: false, loading: false, lookupError: null, queued: false, repo: 'https://github.com/acme/app', notRun: [], notRunAll: [], clean: false, scanResult: null };
+    const states = { queued: { queued: true }, scanning: {}, failed: { isFailed: true }, expired: { isExpired: true }, delayed: { queued: true, delayed: true } };
+    for (const [name, over] of Object.entries(states)) {
+      const html = render(React.createElement(panels.ScanHeader, { ...base, ...over }));
+      const chip = (html.match(/rounded-full text-sm font-medium[^>]*>(?:<span[^>]*><\/span>)?([^<]*)</) || [])[1].trim();
+      const h1 = (html.match(/<h1[^>]*>([^<]*)</) || [])[1].trim();
+      assert.notEqual(chip.toLowerCase(), h1.toLowerCase(), `${name}: chip "${chip}" and headline "${h1}" repeat`);
+    }
   });
 });
