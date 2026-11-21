@@ -1,5 +1,16 @@
 # Pull-based deploy — the box deploys itself
 
+> **Box 161 is retired (measured 2026-11-21).** It was destroyed; production is
+> `gatetest-1`, which restarts the single `gatetest-web` unit **in place**
+> (`PULL_DEPLOY_INPLACE=1` in `infra/systemd/gatetest-pull-deploy.service.d-10-own-box.conf`),
+> fronted by Caddy, with the app on loopback. Every section below that
+> describes Traefik, `coolify-proxy`, `switch-proxy.sh`, the `gatetest-web@`
+> template, `10.0.1.1` or "Box 161" is the retired layout, kept until the code
+> it describes is removed (`switch-proxy.sh`, the blue/green branch of
+> `blue-green-restart.sh` and the template are never reached on `gatetest-1`).
+> The `gatetest-empire-smoke` box timer was removed: the estate probe runs from
+> `.gluecron/workflows/estate-probe.yml`.
+
 > **Why this exists:** Box 161 closed public SSH (port 22) on 2026-09-16 as
 > part of estate hardening ("CI keys never get a shell"). Before that,
 > `.github/workflows/deploy-box.yml` SSHed a GitHub-hosted runner onto the box
