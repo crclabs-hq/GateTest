@@ -24,6 +24,20 @@ export function notEngine(engine: string | null | undefined): boolean {
   return Boolean(engine && engine !== "cli");
 }
 
+/**
+ * "N of M modules ran. The rest are not in the free suite." A cut run drops it:
+ * for a run the time budget cut, "the rest are not in the suite" would be false
+ * (some in-suite modules never started), and the cut notice says what happened.
+ */
+export function ModulesRanNote({ ran, total, cut, suiteLabel }: { ran: number; total?: number; cut: ReturnType<typeof cutOf>; suiteLabel: string }) {
+  if (!total || cut) return null;
+  return (
+    <p className="text-xs text-muted">
+      {ran} of {total} modules ran. The rest are not in the {suiteLabel}.
+    </p>
+  );
+}
+
 export function VerdictNotices({ notEngine: fromFallback, engineNote, cut }: { notEngine: boolean; engineNote?: string | null; cut: ReturnType<typeof cutOf> }) {
   return (
     <>

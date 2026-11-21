@@ -86,6 +86,13 @@ describe('playground result: cut runs and fallback runs carry no grade', () => {
     assert.match(out, />—</);
   });
 
+  it('a cut run drops the "rest are not in the free suite" line; a full run keeps it', () => {
+    const el = (cut) => React.createElement(V.ModulesRanNote, { ran: 4, total: 125, cut: V.cutOf(cut), suiteLabel: 'free suite' });
+    assert.equal(render(el({ status: 'PARTIAL', sentence: 's' })), '');
+    assert.equal(render(el(null)).replace(/<!-- -->/g, ''), '<p class="text-xs text-muted">4 of 125 modules ran. The rest are not in the free suite.</p>');
+    assert.equal(render(React.createElement(V.ModulesRanNote, { ran: 4, total: undefined, cut: null, suiteLabel: 'x' })), '');
+  });
+
   it('CONTROL: a full engine run shows a grade with its score and neither notice', () => {
     const verdict = computeScanGrade({ modules: MODULES, counts: COUNTS, engineUsed: 'cli', cut: null });
     const out = draw(verdict);

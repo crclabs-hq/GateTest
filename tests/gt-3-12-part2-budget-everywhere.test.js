@@ -228,8 +228,10 @@ describe('GT-3.12 part 2 — the playground (stream and non-streaming)', () => {
     // The component keeps the cut statuses and the sentence line.
     assert.match(comp, /partial\.status === "PARTIAL" \|\| partial\.status === "NOT_CHECKED"/);
     assert.match(comp, /\{cut\.sentence && <p className="text-xs text-muted">\{cut\.sentence\}<\/p>\}/);
-    // The "N of M modules ran. The rest are not in the free suite" line that would be false for a cut run is gone from the page.
-    assert.doesNotMatch(page, /modules ran\. The rest are not in/);
+    // The "N of M modules ran. The rest are not in the free suite" line is the component's, dropped for a cut run (rendered in the verdict test).
+    assert.match(page, /<ModulesRanNote ran=\{result\.freeModules \?\? result\.modules\.length\} total=\{result\.totalModules\} cut=\{resultCut\} suiteLabel=\{FREE_SUITE_LABEL\} \/>/);
+    // CONTROL: the line a full run shows is still there.
+    assert.match(comp, /modules ran\. The rest are not in the \{suiteLabel\}\./);
     assert.match(page, /if \(completed\.partial\?\.sentence\) addLine\("info", completed\.partial\.sentence\);/);
   });
 });

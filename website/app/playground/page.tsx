@@ -18,7 +18,7 @@ import { useFreeSuiteModules } from "./free-suite-context";
 import { ScanProgress, type ProgressViewModel } from "./_components/ScanProgress";
 import { ScanErrorPanel, type ScanErrorViewModel } from "./_components/ScanErrorPanel";
 import { ShareLinkButton } from "./_components/ShareLinkButton";
-import { VerdictNotices, GradeRing, cutOf, notEngine } from "./_components/ResultVerdict";
+import { VerdictNotices, ModulesRanNote, GradeRing, cutOf, notEngine } from "./_components/ResultVerdict";
 import { UpgradeCard } from "./_components/UpgradeCard";
 import { SharedTrimNote, findingsShownLine, type ShareTrimNote } from "./_components/ResultNotes";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -916,6 +916,8 @@ export default function PlaygroundPage() {
                     )}
 
                     <SharedTrimNote trim={result.shareTrim} />
+
+                    <ModulesRanNote ran={result.freeModules ?? result.modules.length} total={result.totalModules} cut={resultCut} suiteLabel={FREE_SUITE_LABEL} />
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-module-grid>
                       {result.modules.map((mod) => (
