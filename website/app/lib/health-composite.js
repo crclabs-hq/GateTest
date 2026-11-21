@@ -58,7 +58,7 @@ const OPTIONAL_CHECKS = Object.freeze(['mail', 'runtime']);
 const SELF_TEST_CHECKS = Object.freeze([
   { id: 'env', label: 'Required configuration' },
   { id: 'db', label: 'Database' },
-  { id: 'git-host', label: 'Git host (Gluecron)' },
+  { id: 'git-host', label: 'Git host (Merjax)' },
   { id: 'payments', label: 'Payments (Stripe)' },
   { id: 'ai', label: 'AI provider' },
   { id: 'modules', label: 'Hosted scan modules' },

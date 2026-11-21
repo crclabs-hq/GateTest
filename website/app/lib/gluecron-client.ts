@@ -439,9 +439,9 @@ async function resolveGluecronJobAuth(owner: string, repo: string, deps: ReadDep
     retryDeps(deps),
   );
   if (ping.kind === "ok") return { token: glcToken, source: "gluecron" };
-  if (ping.kind === "absent") return { token: null, source: "none", error: `repository not found on Gluecron (check the owner and name): ${owner}/${repo}` };
+  if (ping.kind === "absent") return { token: null, source: "none", error: `repository not found on Merjax (check the owner and name): ${owner}/${repo}` };
   if (ping.status === 401 || ping.status === 403) {
-    return { token: null, source: "none", error: `Gluecron rejected GateTest's credential (HTTP ${ping.status}) for ${owner}/${repo}` };
+    return { token: null, source: "none", error: `Merjax rejected GateTest's credential (HTTP ${ping.status}) for ${owner}/${repo}` };
   }
   return { token: glcToken, source: "gluecron" };
 }
@@ -656,7 +656,7 @@ async function readGluecronTree(
   ref: string,
   deps: ReadDeps,
 ): Promise<{ payload: (GluecronTreeResponse & { truncated?: boolean }) | null; failure: string | null; outcome: HostOutcome | null }> {
-  if (!getToken()) return { payload: null, failure: "no Gluecron token configured", outcome: { kind: "no_credential", status: 0, detail: "" } };
+  if (!getToken()) return { payload: null, failure: "no Merjax token configured", outcome: { kind: "no_credential", status: 0, detail: "" } };
   try {
     const read = await hostRead.readWithRetry(
       () => gluecronApi(
@@ -844,15 +844,15 @@ async function readBranchHeadCommit(
     `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?ref=${encodeURIComponent(branch)}&limit=1`,
   );
   if (res.status < 200 || res.status >= 300) {
-    return { status: res.status, reason: `Gluecron commits listing returned HTTP ${res.status}` };
+    return { status: res.status, reason: `Merjax commits listing returned HTTP ${res.status}` };
   }
   const list = res.data as unknown;
   const first = Array.isArray(list) ? (list[0] as { sha?: unknown } | undefined) : undefined;
   if (!first || typeof first.sha !== "string") {
-    return { status: res.status, reason: `Gluecron commits listing returned no commit (HTTP ${res.status})` };
+    return { status: res.status, reason: `Merjax commits listing returned no commit (HTTP ${res.status})` };
   }
   if (!/^[0-9a-f]{40}$/i.test(first.sha)) {
-    return { status: res.status, reason: `Gluecron commits listing returned a value that is not a commit sha (HTTP ${res.status})` };
+    return { status: res.status, reason: `Merjax commits listing returned a value that is not a commit sha (HTTP ${res.status})` };
   }
   return { sha: first.sha.toLowerCase() };
 }
@@ -1678,7 +1678,7 @@ export async function resolveBaseBranchSha(
       `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
     );
     if (repoRes.status < 200 || repoRes.status >= 300) {
-      attempts.push(describeHttpFailure("Gluecron", repoRes.status));
+      attempts.push(describeHttpFailure("Merjax", repoRes.status));
     } else {
       const defaultBranch =
         branch ||
@@ -1691,7 +1691,7 @@ export async function resolveBaseBranchSha(
       attempts.push(head.reason);
     }
   } catch (err) {
-    attempts.push(describeThrown("Gluecron", err));
+    attempts.push(describeThrown("Merjax", err));
   }
 
   // Last-ditch GitHub attempt even without a recognised token shape — many
@@ -1712,7 +1712,7 @@ export async function resolveBaseBranchSha(
   // A Gluecron-credentialed call is about a repository on that host: its own
   // failed step (with the status) is the reason, not the anonymous GitHub
   // last-ditch 404 that follows it.
-  const hostReason = !isGitHubToken(token) ? attempts.find((a) => a.startsWith("Gluecron")) : undefined;
+  const hostReason = !isGitHubToken(token) ? attempts.find((a) => a.startsWith("Merjax")) : undefined;
 
   return {
     sha: null,

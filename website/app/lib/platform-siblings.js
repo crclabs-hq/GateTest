@@ -85,7 +85,7 @@ const SIBLING_REGISTRY = [
   },
   {
     id: 'gluecron',
-    name: 'Gluecron',
+    name: 'Merjax',
     envVar: 'MERJAX_STATUS_URL',
     /** MERJAX_STATUS_URL first, the legacy name still honoured. */
     envVars: ['MERJAX_STATUS_URL', 'GLUECRON_STATUS_URL'],

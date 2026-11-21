@@ -236,14 +236,9 @@ describe('wiring', () => {
     assert.ok(route.indexOf('require(modName)') > route.indexOf('async function connectSsh'), 'ssh2 loads inside connectSsh');
   });
 
-  it('the tab asks the route (dryRun) and only runs SSH heal when told the hostname is ours', () => {
-    assert.match(tab, /body: JSON\.stringify\(\{ hostname, dryRun: true \}\)/);
-    assert.match(tab, /if \(healGate\.kind === "available" && issueFindings\.length > 0\)/);
-    assert.match(tab, /target_mismatch/);
-    assert.match(tab, /target_not_configured/);
-    assert.match(tab, /Fix Everything generates config snippets only/);
+  it('the tab no longer calls the route (SSH heal retired from the UI)', () => {
+    assert.doesNotMatch(tab, /api\/heal\/ssh/);
     assert.doesNotMatch(tab, /Server Healed/);
-    assert.doesNotMatch(tab, /host: ip\b/, 'the tab no longer sends the scanned IP as a target');
   });
 
   it('GATETEST_SSH_HOSTNAMES is documented where operators look', () => {

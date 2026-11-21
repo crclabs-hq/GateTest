@@ -294,8 +294,8 @@ describe('/login providers — a button iff the provider is configured', () => {
     const list = providers.signInProviders({ available: { github: true, google: true, gitlab: true } });
     const glue = list.find((e) => e.id === 'gluecron');
     assert.equal(glue.href, undefined);
-    assert.equal(glue.label, 'Gluecron');
-    assert.equal(glue.note, 'Gluecron sign-in is not switched on yet.');
+    assert.equal(glue.label, 'Merjax');
+    assert.equal(glue.note, 'Merjax sign-in is not switched on yet.');
     assert.doesNotMatch(providersSrc, /process\.env/, 'the list is pure; the page passes the getters in');
     assert.doesNotMatch(providersSrc, /GLUECRON_OAUTH/, 'no env leak in customer copy');
     assert.doesNotMatch(read('app/login/page.tsx'), /GLUECRON_OAUTH/);
@@ -305,7 +305,7 @@ describe('/login providers — a button iff the provider is configured', () => {
     const list = withEnv({ ...BASE, GLUECRON_OAUTH_CLIENT_ID: 'glc', GITHUB_CLIENT_ID: 'id', GITHUB_CLIENT_SECRET: 's' },
       () => providers.signInProviders({ available: available(), next: '/dashboard/usage' }));
     assert.deepEqual(linksOf(list), ['gluecron', 'github']);
-    assert.equal(list[0].label, 'Sign in with Gluecron');
+    assert.equal(list[0].label, 'Sign in with Merjax');
     assert.equal(list[0].href, '/api/auth/gluecron?next=%2Fdashboard%2Fusage');
     assert.deepEqual(soonOf(list), ['password'], 'the coming-soon line is gone once the button is real');
   });
@@ -362,8 +362,8 @@ describe('/login providers — a button iff the provider is configured', () => {
     }
     assert.match(providers.errorMessage('google_token_failed'), /^Google /);
     assert.match(providers.errorMessage('gitlab_user_failed'), /^GitLab /);
-    assert.match(providers.errorMessage('gluecron_user_failed'), /^Gluecron did not return your profile/);
-    assert.match(providers.errorMessage('gluecron_email_unverified'), /^Gluecron /);
+    assert.match(providers.errorMessage('gluecron_user_failed'), /^Merjax did not return your profile/);
+    assert.match(providers.errorMessage('gluecron_email_unverified'), /^Merjax /);
     assert.equal(providers.errorMessage('nonsense'), providers.GENERIC_ERROR);
     assert.equal(providers.errorMessage(undefined), null);
   });

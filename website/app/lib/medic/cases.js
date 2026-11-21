@@ -499,7 +499,7 @@ async function probeMainRed(deps) {
   }
   if (!auth || !auth.token) return verdict('not_checked', `no git host auth: ${(auth && auth.error) || 'unknown'}`);
   if (auth.source !== 'gluecron') {
-    return verdict('not_checked', `git host auth resolved to ${auth.source}; the merge gate runs on Gluecron`);
+    return verdict('not_checked', `git host auth resolved to ${auth.source}; the merge gate runs on Merjax`);
   }
 
   let res;
