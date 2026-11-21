@@ -1165,7 +1165,22 @@ async function sendGithubCallback(opts) {
   };
 }
 
+/**
+ * The worker's three-state delivery for a sendGithubCallback result (KI 196
+ * host parity with the Merjax sender). The commit status is the verdict; a
+ * missing token is not_configured, anything else the status did not reach is
+ * undelivered. Never throws.
+ * @param {{statusSent?:boolean, reason?:string}|null|undefined} result
+ * @returns {{delivery:'delivered'|'undelivered'|'not_configured', status:number}}
+ */
+function githubDeliveryOf(result) {
+  if (result && result.statusSent === true) return { delivery: 'delivered', status: 0 };
+  if (result && result.reason === 'no-token') return { delivery: 'not_configured', status: 0 };
+  return { delivery: 'undelivered', status: 0 };
+}
+
 module.exports = {
+  githubDeliveryOf,
   resolveGitHubToken,
   toCommitState,
   buildDescription,
