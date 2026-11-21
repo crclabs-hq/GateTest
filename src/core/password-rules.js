@@ -309,7 +309,7 @@ function calledWithStoredField(masked, fnName) {
   const re = new RegExp(`\\b${n}\\s*\\(([^()]*)\\)`, 'g');
   let m;
   while ((m = re.exec(masked)) !== null) {
-    if (new RegExp(`\\b(?!req\\b|request\\b|body\\b|form\\b|params\\b|query\\b)[A-Za-z_$][\\w$]*\\.(?:${PASSWORD_NAME})\\b`, 'i').test(m[1])) return true;
+    if (new RegExp(`(?<![\\w$])\\$*(?!req\\b|request\\b|body\\b|form\\b|params\\b|query\\b)[A-Za-z_][\\w$]*\\.(?:${PASSWORD_NAME})\\b`, 'i').test(m[1])) return true;
   }
   return false;
 }
@@ -359,7 +359,7 @@ function findPlaintextCompare(raw, masked) {
     push(start + eq.index, `\`${name}\` compares the stored password to the submitted one with \`===\` — the password is kept as typed (no hash to compare against) and the comparison leaks by timing (CWE-256, CWE-208)`);
   }
   // 2. `<record>.password === password` — a stored field against the raw input.
-  const FIELD_RE = new RegExp(`\\b([A-Za-z_$][\\w$]*)\\.(?:${PASSWORD_NAME})\\s*[!=]==?\\s*(${PASSWORD_NAME})\\b(?!\\s*[.(\\[])|\\b(${PASSWORD_NAME})\\s*[!=]==?\\s*([A-Za-z_$][\\w$]*)\\.(?:${PASSWORD_NAME})\\b`, 'gi');
+  const FIELD_RE = new RegExp(`(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\.(?:${PASSWORD_NAME})\\s*[!=]==?\\s*(${PASSWORD_NAME})\\b(?!\\s*[.(\\[])|\\b(${PASSWORD_NAME})\\s*[!=]==?\\s*([A-Za-z_$][\\w$]*)\\.(?:${PASSWORD_NAME})\\b`, 'gi');
   while ((m = FIELD_RE.exec(masked)) !== null) {
     const record = m[1] || m[4];
     if (/^(?:req|request|body|ctx|params|query|form|input|data|args|options|opts|this)$/i.test(record)) continue;

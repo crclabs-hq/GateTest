@@ -133,7 +133,7 @@ const DB_FIND_RES = [
   // Sequelize / Mongoose / TypeORM: Model.findOne / findByPk / findOneBy
   /\b([A-Z][\w$]*)\.(?:findOne|findOneBy|findByPk|findFirst|findUnique)\s*\(/,
   // Repo.findOneBy
-  /\b([A-Za-z_$][\w$]*)\.(?:findOne|findOneBy)\s*\(/,
+  /(?<![\w$])\$*([A-Za-z_][\w$]*)\.(?:findOne|findOneBy)\s*\(/,
 ];
 
 // DB mutate patterns on the SAME model.
@@ -208,8 +208,8 @@ function commentFreeWindow(lines, masked, start, count) {
 
 // `a.b.n = a.b.n + 1` / `a.b.n += 1` / `a.b.n++`: the object that is later saved.
 const LOST_UPDATE_RES = [
-  /\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.([A-Za-z_$][\w$]*)\s*=\s*\1\.\2\s*[-+*]/,
-  /\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.[A-Za-z_$][\w$]*\s*(?:[-+*]=|\+\+|--)/,
+  /(?<![\w$])\$*([A-Za-z_][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.([A-Za-z_$][\w$]*)\s*=\s*\1\.\2\s*[-+*]/,
+  /(?<![\w$])\$*([A-Za-z_][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.[A-Za-z_$][\w$]*\s*(?:[-+*]=|\+\+|--)/,
 ];
 
 // `const acct = await prisma.account.findUnique(...)` -- a row read into a variable, to be written back with a

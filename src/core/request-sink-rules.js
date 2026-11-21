@@ -331,7 +331,7 @@ const SQL_NEUTRALISER_BODY_RE = /\b(?:Number|parseInt|parseFloat|BigInt)\s*\(|\b
 function concatenatedTaint(lines, masked, sinkIdx, aliases) {
   const names = [];
   for (let j = Math.max(0, sinkIdx - MAX_BACK); j < sinkIdx; j++) {
-    const m = /\b(?:const|let|var)?\s*([A-Za-z_$][\w$]*)\s*\+?=(?![=>])\s*([^;]*?)\s*;?\s*$/.exec(masked[j] || '');
+    const m = /(?:(?<![\w$])|(?<=\w)(?=\s))(?!(?<=\s)\s)(?:const|let|var)?\s*([A-Za-z_$][\w$]*)\s*\+?=(?![=>])\s*([^;]*?)\s*;?\s*$/.exec(masked[j] || '');
     if (!m || !/\+|\$\{/.test(m[2])) continue;
     const raw = (lines[j] || '').slice(m.index + m[0].match(/^[^=]*=(?![=>])\s*/)[0].length).replace(/;\s*$/, '');
     const segs = segmentsOf(raw);

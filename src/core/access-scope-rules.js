@@ -30,7 +30,7 @@ const WINDOW = 40;
 
 // A helper handed the WHOLE collection: `matchZone(await db.listZones(), name)`,
 // or the collection searched in place: `(await db.listZones()).find(...)`.
-const LIST_ALL_ARG_RE = /\b[A-Za-z_$][\w$]*\s*\(\s*await\s+[\w$.]+\.(?:list|getAll|findAll|all)[A-Z]?\w*\(\s*\)\s*,/;
+const LIST_ALL_ARG_RE = /(?<![\w$])\$*[A-Za-z_][\w$]*\s*\(\s*await\s+[\w$.]+\.(?:list|getAll|findAll|all)[A-Z]?\w*\(\s*\)\s*,/;
 const LIST_ALL_FIND_RE = /\(\s*await\s+[\w$.]+\.(?:list|getAll|findAll|all)[A-Z]?\w*\(\s*\)\s*\)\s*\.(?:find|filter)\s*\(/;
 // Evidence the function scopes the match to the caller.
 const SCOPE_RE = /\b(?:allow\w*|Allow\w*|permit\w*|Permit\w*|owner\w*|Owner\w*|tenant\w*|Tenant\w*|userId|orgId|accountId|workspaceId|projectId|scope\w*|Scope\w*|authori[sz]\w*|Authori[sz]\w*|canAccess|requireOwned|assertOwn\w*)\b|\.has\s*\(/;

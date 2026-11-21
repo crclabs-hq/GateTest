@@ -266,7 +266,7 @@ function matchAssignFloat(code) {
 // Class / object property form: `this.price = parseFloat(...)` /
 // `obj.total = Number(...)`.
 const JS_PROP_FLOAT_RE =
-  /\b(?:this|[A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\s*=\s*(parseFloat|Number)\s*\(/;
+  /(?<![\w$])(?:this|[A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\s*=\s*(parseFloat|Number)\s*\(/;
 
 // Python: `price = float(x)` / `self.total = float(x)`.
 const PY_ASSIGN_FLOAT_RE =
@@ -279,7 +279,7 @@ const TOFIXED_RE = /([A-Za-z_$][\w$]*)\.toFixed\s*\(\s*(\d+)\s*\)/;
 // `total += item.price * item.qty`. The accumulator itself never goes
 // through parseFloat/Number, but every `+=` on a JS number IS float
 // arithmetic, so this is the same bug class as the explicit-cast rule.
-const JS_COMPOUND_ASSIGN_RE = /\b([A-Za-z_$][\w$]*)\s*(\+=|-=|\*=|\/=)/;
+const JS_COMPOUND_ASSIGN_RE = /(?<![\w$])\$*([A-Za-z_][\w$]*)\s*(\+=|-=|\*=|\/=)/;
 
 // Multiplication / division directly on a money-named identifier or
 // money-named property access (`price * (...)`, `item.price * item.qty`).
@@ -430,7 +430,7 @@ const NON_MONEY_DOMAIN_RE = /\b(?:capacity|replicas?|cpu|utili[sz]ation|autoscal
 // these keys is a row count, not an amount (Gluecron symbols.tsx:536,
 // repair-flywheel.ts:193, health-score.ts:75).
 const SQL_COUNT_KEY_RE =
-  /\b([A-Za-z_$][\w$]*)\s*:\s*(?:sql\s*(?:<[^>]*>)?\s*`[^`]*?(?:\bcount\s*\(|::\s*int\b)[^`]*`|count\s*\(\s*\))/g;
+  /(?<![\w$])\$*([A-Za-z_][\w$]*)\s*:\s*(?:sql\s*(?:<[^>]*>)?\s*`[^`]*?(?:\bcount\s*\(|::\s*int\b)[^`]*`|count\s*\(\s*\))/g;
 // The aliased form: `sum(x)::int AS total` / `::bigint as "total"` in a SQL
 // string. The cast says the column is an integer; the alias is the key a row
 // is read back under.
@@ -565,7 +565,7 @@ function maskJsxTextNodes(line) {
 // exempt for the lines inside its body.
 const CONVERSION_FN_NAME_RE = /toCents|fromCents|toMicros|fromMicros|toMinorUnits|fromMinorUnits/i;
 const CONVERSION_FN_OPEN_RE =
-  /\bfunction\s*\*?\s+([A-Za-z_$][\w$]*)\s*\(|\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b|\([^)]{0,400}\)\s*=>|[A-Za-z_$][\w$]*\s*=>)|\b([A-Za-z_$][\w$]*)\s*\([^()]{0,400}\)\s*\{/;
+  /\bfunction\s*\*?\s+([A-Za-z_$][\w$]*)\s*\(|\b(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b|\([^)]{0,400}\)\s*=>|[A-Za-z_$][\w$]*\s*=>)|(?<![\w$])\$*([A-Za-z_][\w$]*)\s*\([^()]{0,400}\)\s*\{/;
 // ^ the parameter lists are bounded ({0,400}): an unbounded `[^)]*` scanned to
 // the end of the line from every `(` (quadratic on a long line).
 
