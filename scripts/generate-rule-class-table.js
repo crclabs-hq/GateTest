@@ -183,6 +183,37 @@ function constructorsOf(text) {
 }
 
 /**
+ * Ids built from constants of OUR OWN code rather than written out as a literal:
+ *   - `<language>:<pattern>` and `<language>:summary` (universal-checker.js builds
+ *     `${spec.name}:${p.name}:${file}:${line}` from LANGUAGE_SPECS: the language
+ *     names and pattern names are our specs, never read from the scanned tree);
+ *   - `<module>:not-checked` (base-module.js `_notChecked` builds
+ *     `${this.name}:not-checked`; module names are the registry's keys).
+ * Importing the specs and the registry keeps one definition of each list.
+ */
+function ownConstants() {
+  const out = [];
+  const { LANGUAGE_SPECS } = require('../src/core/universal-checker');
+  for (const [lang, spec] of Object.entries(LANGUAGE_SPECS)) {
+    if (!ROOT_OK.test(lang)) continue;
+    out.push([lang, 'summary']);
+    for (const p of spec.patterns || []) if (p && TOKEN.test(p.name)) out.push([lang, p.name]);
+  }
+  const { BUILT_IN_MODULES } = require('../src/core/registry');
+  for (const name of Object.keys(BUILT_IN_MODULES)) if (ROOT_OK.test(name)) out.push([name, 'not-checked']);
+  return out;
+}
+
+/** `addCheck('api-routes-no-cache', ...)`: a one-segment id is a root with no children. */
+function singleSegmentIds(text) {
+  const out = new Set();
+  const re = /\.addCheck\(\s*(['"])([A-Za-z][A-Za-z0-9-]{1,39})\1\s*,/g;
+  let m;
+  while ((m = re.exec(text))) out.add(m[2]);
+  return [...out];
+}
+
+/**
  * Every distinct constructor under src/, as its segment list, sorted. A
  * constructor found under src/modules/ marks its root as a module's id prefix.
  */
@@ -200,7 +231,9 @@ function extractConstructors(srcDir = SRC) {
     const text = fs.readFileSync(f, 'utf8');
     const inModules = emitters.some((d) => f.startsWith(d)) || emitterFiles.includes(f);
     fileVocab.set(f, vocabOf(text));
-    for (const segs of constructorsOf(text)) {
+    const found = constructorsOf(text);
+    if (inModules) for (const name of singleSegmentIds(text)) found.push(Object.assign([name], { fromModule: true }));
+    for (const segs of found) {
       const key = segs.join(':');
       const prior = seen.get(key);
       const entry = prior || segs;
@@ -209,6 +242,12 @@ function extractConstructors(srcDir = SRC) {
       if (!rootFiles.has(segs[0])) rootFiles.set(segs[0], new Set());
       rootFiles.get(segs[0]).add(f);
     }
+  }
+  for (const segs of ownConstants()) {
+    const key = segs.join(':');
+    const entry = seen.get(key) || segs;
+    entry.fromModule = true;
+    seen.set(key, entry);
   }
   const list = [...seen.values()].sort((a, b) => (a.join(':') < b.join(':') ? -1 : 1));
   // An enum value is accepted only if it is a token OUR source spells: a string
