@@ -1,5 +1,7 @@
 'use strict';
 
+const { redactModuleReason } = require('./not-checked-reason');
+
 /**
  * Health-score aggregator.
  *
@@ -126,7 +128,7 @@ function deriveModuleCoverage(results) {
     if (nc) {
       notChecked.push({
         module: r.module || r.name || '(unknown)',
-        reason: nc.message || 'not checked',
+        reason: redactModuleReason(nc.message, r.module || r.name),
       });
     }
   }
@@ -184,7 +186,7 @@ function deriveFreeCheckNames(results, liveModules) {
       out.push({
         module: moduleName,
         status: 'not-checked',
-        reason: notCheckedCheck.message || 'not checked',
+        reason: redactModuleReason(notCheckedCheck.message, moduleName),
         duration: r.duration,
         checks: [],
       });

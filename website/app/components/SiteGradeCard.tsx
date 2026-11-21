@@ -46,7 +46,7 @@ function CategoryTile({ id, category, top }: { id: GradeCategoryKey; category: S
             {category.grade}
           </span>
         ) : (
-          <span className="text-xs font-medium rounded-full px-2.5 py-1 bg-slate-100 text-slate-700 ring-1 ring-inset ring-slate-200">
+          <span className="text-xs font-medium rounded-full px-2.5 py-1 bg-white/10 text-foreground-secondary ring-1 ring-inset ring-white/15">
             Not checked
           </span>
         )}
@@ -78,7 +78,7 @@ export function SiteGradeCard({ siteGrade: raw, targetUrl, scannedAt, getShareUr
 
 function MalformedGrade() {
   return (
-    <section aria-labelledby="site-grade-heading" className="rounded-3xl border border-border bg-slate-50 p-6 ring-1 ring-slate-200">
+    <section aria-labelledby="site-grade-heading" className="rounded-3xl border border-border bg-white/10 p-6 ring-1 ring-white/15">
       <h2 id="site-grade-heading" className="text-xl font-bold text-foreground">Website grade</h2>
       <p className="text-sm text-muted mt-1">Not graded: this result carried no valid grade.</p>
     </section>
@@ -104,7 +104,7 @@ function ValidSiteGradeCard({ siteGrade, targetUrl, scannedAt, getShareUrl }: Om
   return (
     <section
       aria-labelledby="site-grade-heading"
-      className={`rounded-3xl border border-border p-6 sm:p-8 ring-1 ${colors ? `${colors.bg} ${colors.ring}` : "bg-slate-50 ring-slate-200"}`}
+      className={`rounded-3xl border border-border p-6 sm:p-8 ring-1 ${colors ? `${colors.bg} ${colors.ring}` : "bg-white/10 ring-white/15"}`}
     >
       <div className="flex flex-col sm:flex-row sm:items-center gap-6">
         <div className="flex items-center gap-4 shrink-0">
@@ -116,7 +116,7 @@ function ValidSiteGradeCard({ siteGrade, targetUrl, scannedAt, getShareUrl }: Om
               {siteGrade.grade}
             </span>
           ) : (
-            <span className="inline-flex items-center justify-center w-20 h-20 rounded-2xl text-3xl font-bold bg-slate-200 text-slate-700" aria-label="Not graded">
+            <span className="inline-flex items-center justify-center w-20 h-20 rounded-2xl text-3xl font-bold bg-white/10 text-foreground-secondary" aria-label="Not graded">
               ?
             </span>
           )}

@@ -39,6 +39,7 @@ if (!fs.existsSync(TS_COMPILER_PATH)) {
 const ts = require(TS_COMPILER_PATH);
 
 const budget = require('../website/app/lib/web-scan-budget');
+process.env.GATETEST_SHARE_SIGNING_KEY = process.env.GATETEST_SHARE_SIGNING_KEY || 'test-share-key';
 const share = require('../website/app/lib/web-scan-share');
 const reasons = require('../website/app/lib/web-runtime-reasons');
 
@@ -210,7 +211,7 @@ describe('POST /api/web/scan — wall-clock budget (issue #768 item 1)', () => {
     for (const [label, get] of [['slow', () => slow], ['fast', () => fast]]) {
       it(`${label}: present, absolute, and it restores this exact result`, () => {
         const { body } = get().res;
-        assert.match(body.reportUrl, /^https?:\/\/[^/]+\/web\?s=[A-Za-z0-9_-]+&ref=share$/);
+        assert.match(body.reportUrl, /^https?:\/\/[^/]+\/web\?s=[A-Za-z0-9_.-]+&ref=share$/);
         const restored = share.decodeShareData(body.reportUrl.split('?s=')[1].split('&')[0]);
         assert.ok(restored, 'the link must decode (and not be expired)');
         assert.equal(restored.scanId, body.scanId);
@@ -308,7 +309,7 @@ describe('web-scan-share.js — reportUrl', () => {
     const url = share.buildReportUrl({ scanId: 'scn_1', findings: [] }, 'https://gatetest.example');
     assert.match(url, /^https:\/\/gatetest\.example\/web\?s=/);
     assert.equal(share.decodeShareData(url.split('?s=')[1].split('&')[0]).scanId, 'scn_1');
-    const old = share.encodeShareData({ scanId: 'scn_old' });
+    const old = share.encodeShareData({ scanId: 'scn_old', scannedAt: new Date().toISOString() });
     const realNow = Date.now;
     Date.now = () => realNow() + share.SHARE_EXPIRY_MS + 1000;
     try { assert.equal(share.decodeShareData(old), null); } finally { Date.now = realNow; }

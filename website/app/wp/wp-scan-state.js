@@ -26,6 +26,7 @@
 const { translateFinding } = require('../lib/scan-finding-translate');
 const { clusterAndRankUrlFindings } = require('../lib/url-finding-clusterer');
 const { computeHealthScore, deriveModuleCoverage } = require('../lib/health-score');
+const { redactModuleReason } = require('../lib/not-checked-reason');
 const { salesPaused, SALES_PAUSED_LINE } = require('../lib/sales-pause');
 
 const PREVIEW_LIMIT = 3;
@@ -41,7 +42,7 @@ function deriveWpCoverage(summary) {
   const notChecked = coverage.notChecked.slice();
   const named = new Set(notChecked.map((n) => n.module));
   const add = (module, reason) => {
-    if (!named.has(module)) { named.add(module); notChecked.push({ module, reason }); }
+    if (!named.has(module)) { named.add(module); notChecked.push({ module, reason: redactModuleReason(reason, module) }); }
   };
   for (const c of Array.isArray(summary && summary.notCheckedModules) ? summary.notCheckedModules : []) {
     if (c && c.module) add(c.module, c.error ? `the check failed to finish: ${c.error}` : 'the check failed to finish');

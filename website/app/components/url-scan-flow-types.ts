@@ -137,11 +137,8 @@ export interface ScanResult {
    *  changed" rather than implying the customer's site did. Optional so an
    *  older cached/shared result (pre-fix) still renders. */
   build?: string;
-  /** Present only on a result restored from a `?s=` permalink (item 3) —
-   *  the client-side share encoding's own embedded timestamp, read by
-   *  `decodeShareData()` to expire a link after 48h. Never sent by the
-   *  server. */
-  sharedAt?: number;
+  /** Present on a result restored from a signed `?s=` link: the surface it was minted for. */
+  shareSurface?: string;
   paywall: {
     remainingCount: number;
     fullReportPriceUsd: number;
@@ -226,29 +223,29 @@ export const MODULE_TICKER: Record<"web" | "wp", string[]> = {
 };
 
 export const GRADE_COLORS: Record<"A" | "B" | "C" | "D" | "F", { bar: string; text: string; bg: string; ring: string }> = {
-  A: { bar: "bg-emerald-500", text: "text-emerald-600", bg: "bg-emerald-50", ring: "ring-emerald-300" },
-  B: { bar: "bg-lime-500", text: "text-lime-700", bg: "bg-lime-50", ring: "ring-lime-300" },
-  C: { bar: "bg-amber-500", text: "text-amber-700", bg: "bg-amber-50", ring: "ring-amber-300" },
-  D: { bar: "bg-orange-500", text: "text-orange-700", bg: "bg-orange-50", ring: "ring-orange-300" },
-  F: { bar: "bg-rose-500", text: "text-rose-700", bg: "bg-rose-50", ring: "ring-rose-300" },
+  A: { bar: "bg-emerald-500", text: "text-emerald-300", bg: "bg-emerald-500/10", ring: "ring-emerald-400/30" },
+  B: { bar: "bg-lime-500", text: "text-lime-300", bg: "bg-lime-500/10", ring: "ring-lime-400/30" },
+  C: { bar: "bg-amber-500", text: "text-amber-300", bg: "bg-amber-500/10", ring: "ring-amber-400/30" },
+  D: { bar: "bg-orange-500", text: "text-orange-300", bg: "bg-orange-500/10", ring: "ring-orange-400/30" },
+  F: { bar: "bg-rose-500", text: "text-rose-300", bg: "bg-rose-500/10", ring: "ring-rose-400/30" },
 };
 
 export const SEVERITY_STYLES: Record<Severity, { badge: string; text: string; dot: string; label: string }> = {
   error: {
-    badge: "bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200",
-    text: "text-rose-700",
+    badge: "bg-rose-500/10 text-rose-300 ring-1 ring-inset ring-rose-400/30",
+    text: "text-rose-300",
     dot: "bg-rose-500",
     label: "Error",
   },
   warning: {
-    badge: "bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200",
-    text: "text-amber-700",
+    badge: "bg-amber-500/10 text-amber-300 ring-1 ring-inset ring-amber-400/30",
+    text: "text-amber-300",
     dot: "bg-amber-500",
     label: "Warning",
   },
   info: {
-    badge: "bg-slate-50 text-slate-600 ring-1 ring-inset ring-slate-200",
-    text: "text-slate-600",
+    badge: "bg-white/10 text-foreground-secondary ring-1 ring-inset ring-white/15",
+    text: "text-foreground-secondary",
     dot: "bg-slate-400",
     label: "Info",
   },

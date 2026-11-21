@@ -43,6 +43,12 @@ const { buildModuleEndEvent } = require("@/app/lib/scan-stream-events") as {
 const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
   resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
 };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { withShareLink } = require("@/app/lib/web-scan-share") as {
+  withShareLink: (result: Record<string, unknown>, origin: string, surface?: string) => Record<string, unknown>;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { siteUrl } = require("@/app/lib/site-url") as { siteUrl: (path?: string) => string };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 
 // GT-F.43: the per-request session auth validator, ONE definition imported by
@@ -219,7 +225,7 @@ export async function POST(req: NextRequest) {
           buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean }) => Record<string, unknown>;
         };
 
-        send("complete", {
+        const completed = {
           scanId,
           targetUrl,
           scannedAt: new Date().toISOString(),
@@ -228,7 +234,8 @@ export async function POST(req: NextRequest) {
           // ONE decision with /api/web/scan: dispatch only when fully configured,
           // otherwise an explicit reason code — never a silent default (KI #111).
           runtime: await gateRuntimeScan({ scanId, targetUrl, suite: "wp", ...(sanitizedAuth ? { auth: sanitizedAuth } : {}) }),
-        });
+        };
+        send("complete", withShareLink(completed, siteUrl(), "wp"));
       } catch (err) {
         send("error", { error: err instanceof Error ? err.message : "Unexpected scan failure" });
       } finally {

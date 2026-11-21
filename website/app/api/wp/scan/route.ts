@@ -214,12 +214,19 @@ export async function POST(req: NextRequest) {
     buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean }) => Record<string, unknown>;
   };
 
-  return NextResponse.json({
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { withShareLink } = require("@/app/lib/web-scan-share") as {
+    withShareLink: (result: Record<string, unknown>, origin: string, surface?: string) => Record<string, unknown>;
+  };
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { siteUrl } = require("@/app/lib/site-url") as { siteUrl: (path?: string) => string };
+  const scanned = Object.freeze({
     targetUrl,
     scannedAt: new Date().toISOString(),
     duration: Date.now() - startTime,
     ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth) }),
   });
+  return NextResponse.json(withShareLink(scanned, siteUrl(), "wp"));
 }
 
 export async function GET() {

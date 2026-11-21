@@ -13,6 +13,8 @@ import {
 } from "./url-scan-flow-types";
 import { FindingWrong } from "./FindingWrong";
 import { SalesClosedNote, SalesGate } from "./SalesGate";
+import { NotCheckedList } from "./url-scan-flow-coverage";
+import { FreePreviewEnds } from "./url-scan-flow-paused";
 
 function IconMark() {
   return (
@@ -94,7 +96,7 @@ export function HealthScoreCard({ score, grade, summary, notCheckedModules, notC
             </div>
           </div>
 
-          <div className="w-full h-3 rounded-full bg-white/60 overflow-hidden shadow-inner">
+          <div className="w-full h-3 rounded-full bg-white/10 overflow-hidden shadow-inner">
             <div
               className={`h-full ${colors.bar} transition-all duration-1000 ease-out`}
               style={{ width: `${score}%` }}
@@ -104,22 +106,13 @@ export function HealthScoreCard({ score, grade, summary, notCheckedModules, notC
 
           <p className="text-sm text-muted mt-3">{summary}</p>
           {notCheckedModules && notCheckedModules.length > 0 && (
-            <p className="text-xs text-muted mt-2">
-              {notCheckedModules.length} of {totalModules ?? notCheckedModules.length} modules not checked:{" "}
-              {notCheckedReasons && notCheckedReasons.length > 0
-                // Issue #658 item 1: show WHY each module was not checked —
-                // the same reason the live stream showed — not just its name.
-                ? notCheckedReasons.map((n, i) => (
-                    <span key={n.module}>
-                      {i > 0 && ", "}
-                      <span className="font-medium text-foreground">{n.module}</span> ({n.reason})
-                    </span>
-                  ))
-                : notCheckedModules.join(", ")}
-            </p>
+            <NotCheckedList
+              entries={notCheckedReasons && notCheckedReasons.length > 0 ? notCheckedReasons : notCheckedModules.map((module) => ({ module }))}
+              total={totalModules ?? notCheckedModules.length}
+            />
           )}
           {scoreChangeNote && (
-            <p className="text-xs text-amber-800 bg-amber-50 ring-1 ring-inset ring-amber-200 rounded-lg px-3 py-2 mt-3">
+            <p className="text-xs text-amber-300 bg-amber-500/10 ring-1 ring-inset ring-amber-400/30 rounded-lg px-3 py-2 mt-3">
               {scoreChangeNote}
             </p>
           )}
@@ -141,13 +134,13 @@ export function HealthScoreCard({ score, grade, summary, notCheckedModules, notC
 
 export function StatCard({ label, value, accent }: { label: string; value: number | string; accent: "rose" | "amber" | "slate" | "teal" }) {
   const accentMap = {
-    rose: "text-rose-600",
-    amber: "text-amber-600",
-    slate: "text-slate-600",
+    rose: "text-rose-300",
+    amber: "text-amber-300",
+    slate: "text-foreground-secondary",
     teal: "text-accent",
   };
   return (
-    <div className="rounded-2xl border border-border bg-white p-5">
+    <div className="rounded-2xl border border-border bg-[var(--surface-solid)] p-5">
       <p className="text-xs font-medium uppercase tracking-wider text-muted">{label}</p>
       <p className={`text-3xl font-bold tabular-nums mt-1 ${accentMap[accent]}`}>{value}</p>
     </div>
@@ -161,7 +154,7 @@ export function FindingRow({ finding, index, scanId, tier }: { finding: Finding;
   const ruleId = finding.ruleKey.includes(":") ? finding.ruleKey : `${finding.module}:${finding.ruleKey}`;
   return (
     <details
-      className="group rounded-2xl border border-border bg-white overflow-hidden transition-shadow hover:shadow-sm"
+      className="group rounded-2xl border border-border bg-[var(--surface-solid)] overflow-hidden transition-shadow hover:shadow-sm"
       style={{ animationDelay: `${index * 60}ms` }}
     >
       <summary className="list-none cursor-pointer p-5 flex items-start gap-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40">
@@ -172,7 +165,7 @@ export function FindingRow({ finding, index, scanId, tier }: { finding: Finding;
               {sev.label}
             </span>
             {finding.highSignal && (
-              <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-orange-50 text-orange-700 ring-1 ring-inset ring-orange-200">
+              <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-orange-500/10 text-orange-300 ring-1 ring-inset ring-orange-400/30">
                 High signal
               </span>
             )}
@@ -183,7 +176,7 @@ export function FindingRow({ finding, index, scanId, tier }: { finding: Finding;
             )}
             {(finding.verdictSource === "model" || finding.verdictSource === "mixed") && (
               <span
-                className="text-xs font-medium px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-200"
+                className="text-xs font-medium px-2 py-0.5 rounded-md bg-white/10 text-foreground-secondary ring-1 ring-inset ring-white/15"
                 title="This finding's verdict came from a model reviewing the code, not a deterministic rule."
               >
                 Model-judged
@@ -281,7 +274,7 @@ export function RecommendationCard({ rec }: { rec: Recommendation }) {
 export function ModuleChecksCard({ moduleChecks }: { moduleChecks?: ModuleCheckSummary[] }) {
   if (!moduleChecks || moduleChecks.length === 0) return null;
   return (
-    <div className="rounded-2xl border border-border bg-white p-6">
+    <div className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6">
       <h3 className="font-semibold text-foreground mb-1">What we checked</h3>
       <p className="text-xs text-muted mb-4">
         Check names and pass/fail status are always free. Fix guidance for each finding is below, in the findings list.
@@ -306,8 +299,8 @@ export function ModuleChecksCard({ moduleChecks }: { moduleChecks?: ModuleCheckS
                     key={c.name}
                     className={`text-xs font-mono px-2 py-0.5 rounded-md ring-1 ring-inset ${
                       c.passed
-                        ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-                        : "bg-rose-50 text-rose-700 ring-rose-200"
+                        ? "bg-emerald-500/10 text-emerald-300 ring-emerald-400/30"
+                        : "bg-rose-500/10 text-rose-300 ring-rose-400/30"
                     }`}
                   >
                     {c.passed ? "✓" : "✗"} {c.name}
@@ -329,14 +322,12 @@ export function ModuleChecksCard({ moduleChecks }: { moduleChecks?: ModuleCheckS
  * about the scan — but offers nothing to buy.
  */
 export function PaywallCard({ paywall, targetUrl }: { paywall: NonNullable<ScanResult["paywall"]>; targetUrl: string }) {
-  const hidden = `${paywall.remainingCount} more issue${paywall.remainingCount === 1 ? "" : "s"} not shown in the free preview`;
   return (
     <SalesGate
       closed={
-        <section aria-label="Free preview ends here" className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6 sm:p-8">
-          <h3 className="text-xl font-semibold text-foreground mb-3">{hidden}</h3>
+        <FreePreviewEnds remaining={paywall.remainingCount} targetUrl={targetUrl}>
           <SalesClosedNote />
-        </section>
+        </FreePreviewEnds>
       }
     >
       <PaywallOffer paywall={paywall} targetUrl={targetUrl} />

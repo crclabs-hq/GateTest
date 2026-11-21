@@ -1,5 +1,7 @@
 'use strict';
 
+const { redactModuleReason } = require('./not-checked-reason');
+
 /**
  * One shared definition (Doctrine #4) of how a streaming scan route turns
  * the engine's `module:end` onProgress payload into the SSE event it sends
@@ -42,7 +44,7 @@ function buildModuleEndEvent(payload) {
       // decision (whether the real-browser runtime pass was dispatched to
       // the platform worker), not why THIS module never looked at anything
       // on this scan.
-      reason: notCheckedCheck.message || 'not checked',
+      reason: redactModuleReason(notCheckedCheck.message, moduleName),
       duration: p.duration,
     };
   }

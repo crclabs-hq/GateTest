@@ -53,7 +53,8 @@ describe('web-scan/stream route — module:end says not-checked, not clean (item
   });
 
   it('a module whose checks carry notChecked emits status "not-checked", never "checked"', () => {
-    assert.match(helperSrc, /notCheckedCheck\.message \|\| 'not checked'/);
+    // The module's own message reaches the customer only through the one redactor (not-checked-reason.js).
+    assert.match(helperSrc, /redactModuleReason\(notCheckedCheck\.message/);
     assert.match(helperSrc, /status: 'not-checked'/);
     assert.match(helperSrc, /status: 'checked'/);
   });

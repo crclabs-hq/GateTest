@@ -11,6 +11,7 @@ import { TOTAL_MODULES } from "@/app/lib/module-count";
 import siteStats from "../data/site-stats.json";
 import { Hero, Section, Card } from "../components/v2";
 import { siteUrl } from "@/app/lib/site-url";
+import { FocusScanLink } from "@/app/components/FocusScanLink";
 import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 
 export const metadata = {
@@ -132,7 +133,7 @@ export default function WebLanding() {
       <Section tight>
         <div className="text-center">
           <h2 className="v2-h2 mb-6">Ready when you are.</h2>
-          <Link href="#top" className="v2-btn v2-btn-primary">Scan my site</Link>
+          <FocusScanLink className="v2-btn v2-btn-primary">Scan my site</FocusScanLink>
           <p className="text-xs text-[var(--v2-muted)] mt-6">
             Same engine as the developer <Link href="/" className="text-[var(--v2-accent)] hover:underline">GateTest</Link> CLI —
             this scan runs its {siteStats.suites.web}-module live-site suite (header, TLS, cookie, accessibility,

@@ -53,6 +53,17 @@ const { gradeScan } = require("@/app/lib/site-grade") as {
 const { probeTls } = require("@/app/lib/site-grade-probe") as {
   probeTls: (targetUrl: string, opts?: { timeoutMs?: number }) => Promise<{ status: string; reason?: string }>;
 };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { applicableResults, isApplicableToUrlScan } = require("@/app/lib/web-scan-modules") as {
+  isApplicableToUrlScan: (moduleName: string) => boolean;
+  applicableResults: <T extends { module?: string; name?: string }>(results: T[] | undefined) => T[];
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { withShareLink } = require("@/app/lib/web-scan-share") as {
+  withShareLink: (result: Record<string, unknown>, origin: string, surface?: string) => Record<string, unknown>;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { siteUrl } = require("@/app/lib/site-url") as { siteUrl: (path?: string) => string };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 
 // GT-F.43: the per-request session auth validator, ONE definition imported by
@@ -232,10 +243,13 @@ export async function POST(req: NextRequest) {
             // process locally below.
             if (event === "module:start" || event === "module:skip") {
               const p = payload as { module?: string; name?: string; skipped?: string };
+              if (!isApplicableToUrlScan(p.module || p.name || "")) return;
               send(event, { module: p.module || p.name || "unknown", skipped: p.skipped });
               return;
             }
             if (event === "module:end") {
+              const named = payload as { module?: string; name?: string };
+              if (!isApplicableToUrlScan(named.module || named.name || "")) return;
               // Issue #648 items 1-2, extracted for issue #699 into the ONE
               // shared definition (Doctrine #4) both stream routes build
               // this event from — see scan-stream-events.js for the full
@@ -248,6 +262,7 @@ export async function POST(req: NextRequest) {
         gt.init();
         applyLiveScanConfig(gt, { targetUrl, livePage, sanitizedAuth });
         const summary = (await gt.init().runSuite("web")) as RawSummary;
+        summary.results = applicableResults(summary.results as Array<{ module?: string; name?: string }>) as typeof summary.results;
 
         const allFindings: WebFinding[] = [];
         for (const r of summary.results || []) {
@@ -304,7 +319,7 @@ export async function POST(req: NextRequest) {
           verdictSource: c.verdictSource,
         }));
 
-        send("complete", {
+        const completed = {
           scanId,
           targetUrl,
           scannedAt: new Date().toISOString(),
@@ -349,7 +364,9 @@ export async function POST(req: NextRequest) {
             fullReportPriceUsd: 29, fullReportCadence: "one-shot",
             ctaUrl: "/checkout?tier=web_scan",
           } : null,
-        });
+        };
+        // The same signed `?s=` link the JSON route returns (web-scan-share.js).
+        send("complete", withShareLink(completed, siteUrl(), "web"));
       } catch (err) {
         send("error", { error: err instanceof Error ? err.message : "Unexpected scan failure" });
       } finally {

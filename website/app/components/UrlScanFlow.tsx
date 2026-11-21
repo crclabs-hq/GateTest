@@ -34,10 +34,13 @@ import type {
 } from "./url-scan-flow-types";
 import { SiteGradeCard } from "./SiteGradeCard";
 import { HealthScoreCard, StatCard, FindingRow, RecommendationCard, PaywallCard, ModuleChecksCard } from "./url-scan-flow-cards";
-import { SALES_PAUSED_LINE } from "@/app/lib/sales-pause";
 import { resultCardPlan } from "@/app/wp/result-card-plan";
 import { explainScoreChange } from "@/app/lib/health-score";
-import { encodeShareData, decodeShareData } from "@/app/lib/web-scan-share";
+import { SALES_PAUSED_LINE } from "@/app/lib/sales-pause";
+import { FreePreviewEnds } from "./url-scan-flow-paused";
+import { pushPermalink, restoreShared } from "./url-scan-flow-share";
+import { GradeCoverage, NotCheckedList } from "./url-scan-flow-coverage";
+import siteStats from "../data/site-stats.json";
 import { LiveModuleTicker, ProgressTicker, RuntimePending, RuntimeUnavailable } from "./url-scan-flow-progress";
 import { CopyForAgentButton } from "./url-scan-flow-export";
 import { ScanFeedback } from "./ScanFeedback";
@@ -45,26 +48,11 @@ import { consumeSseStream } from "./url-scan-flow-sse";
 import { sseErrorReason } from "./sse-error-reason";
 
 // Issue #648 item 3 — permalink + restore for /web (and /wp, which shares
-// this component) results. The `?s=` encoding (whole result, base64url, an
-// embedded `sharedAt`, 48h expiry) is defined ONCE in
-// website/app/lib/web-scan-share.js, which POST /api/web/scan also imports
-// to build its `reportUrl` (issue #768 item 2) — the link a customer copies
-// from this page and the one the API returns are the same mechanism. No
-// server-side store: there is no `scanId`-keyed persistence to restore from.
-
-/** Pushes the current result into the address bar as `?s=...` so reload
- *  and copy-link both restore it. Returns the URL, or null when the
- *  browser refuses the history write (a long encoded result) — a refusal
- *  must not take the on-screen result down with it. */
-function pushPermalink(result: ScanResult): string | null {
-  try {
-    const url = `${window.location.origin}${window.location.pathname}?s=${encodeShareData(result)}`;
-    window.history.replaceState({}, "", url);
-    return url;
-  } catch {
-    return null; // error-ok — see above
-  }
-}
+// this component) results. The `?s=` link is the server-SIGNED result
+// (website/app/lib/web-scan-share.js over the playground's signer); a result
+// is restored only after POST /api/web/share has verified it. Before
+// 2026-11-22 the link was unsigned base64 and rendered as typed. See
+// url-scan-flow-share.ts for the client half.
 
 // Issue #658 item 2 — "why did the score move" needs SOMETHING to compare
 // against. There's no server-side scanId-keyed history for /web scans (same
@@ -110,6 +98,8 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
   const [url, setUrl] = useState(initialUrl);
   const [result, setResult] = useState<ScanResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A shared link that did not verify: a plain notice, never a result.
+  const [shareNotice, setShareNotice] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [liveModules, setLiveModules] = useState<ModuleProgress[]>([]);
   const [recommendation, setRecommendation] = useState<Recommendation | null>(null);
@@ -171,13 +161,18 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
     const sp = new URLSearchParams(window.location.search);
     const shared = sp.get("s");
     if (shared) {
-      const restored = decodeShareData(shared);
-      if (restored) {
-        setUrl(restored.targetUrl || "");
-        setResult(restored);
-        setPhase("results");
-        return;
-      }
+      // Never rendered from the link itself: only a server-verified result is shown.
+      void restoreShared(shared, suite).then((r) => {
+        if (r.ok) {
+          setUrl(r.result.targetUrl || "");
+          setResult(r.result);
+          setPhase("results");
+        } else {
+          setShareNotice(r.notice);
+          try { window.history.replaceState({}, "", window.location.pathname); } catch { /* error-ok — an unwritable history entry is not worth failing over */ }
+        }
+      });
+      return;
     }
     // `?url=` alone is the home hero's hand-off (lib/hero-target.js): the
     // visitor already pressed Scan there, so the scan starts here too.
@@ -401,6 +396,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
   // What the feedback row records as the tier: the free preview or the paid full report.
   const feedbackTier = result?.preview ? "preview" : "full-report";
   // What the shared result card may show: score/grade by verdict, paywall by the server state (result-card-plan.js).
+  const canShare = Boolean(result?.reportUrl) || (typeof window !== "undefined" && new URLSearchParams(window.location.search).has("s"));
   const cardPlan = resultCardPlan(result as unknown as Parameters<typeof resultCardPlan>[0]);
 
   return (
@@ -432,6 +428,10 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
         </button>
       </form>
 
+      {shareNotice && phase === "idle" && (
+        <p role="status" className="mt-4 text-center text-sm text-foreground">{shareNotice}</p>
+      )}
+
       {phase === "idle" && (
         <>
           <p className="text-center text-sm text-muted mt-6">
@@ -453,9 +453,9 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
 
       {phase === "error" && (
         <div className="mt-10 max-w-2xl mx-auto">
-          <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 ring-1 ring-rose-100" role="alert">
-            <h2 className="font-semibold text-rose-900 mb-1">We couldn&apos;t scan that URL</h2>
-            <p className="text-sm text-rose-900/80">{error}</p>
+          <div className="rounded-2xl border border-rose-400/30 bg-rose-500/10 p-6 ring-1 ring-rose-400/30" role="alert">
+            <h2 className="font-semibold text-rose-200 mb-1">We couldn&apos;t scan that URL</h2>
+            <p className="text-sm text-rose-200">{error}</p>
             <button
               onClick={reset}
               className="mt-4 px-4 py-2 rounded-lg bg-rose-600 text-white font-medium hover:bg-rose-700 transition-colors"
@@ -475,12 +475,12 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
               {brandLabel && <span className="ml-2 text-muted">• {brandLabel}</span>}
             </p>
             <div className="flex items-center gap-4">
-              <button
+              {canShare && <button
                 onClick={copyPermalink}
                 className="text-accent hover:text-accent-hover font-medium transition-colors focus:outline-none focus-visible:underline"
               >
                 {linkCopied ? "Link copied!" : "Copy link to this result"}
-              </button>
+              </button>}
               <button
                 onClick={reset}
                 className="text-accent hover:text-accent-hover font-medium transition-colors focus:outline-none focus-visible:underline"
@@ -500,19 +500,15 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
             />
           )}
 
-          {cardPlan.score === "hidden" ? (
+          {result.siteGrade ? (
+            // ONE grade: the website grade above. The Health Score is not drawn beside it
+            // (two letters for one scan disagreed); what did not run is listed once, NOT CHECKED.
+            <GradeCoverage notCheckedReasons={result.notCheckedReasons} siteGrade={result.siteGrade} totalModules={result.totalModules} />
+          ) : cardPlan.score === "hidden" ? (
             // Nothing could be checked: no number and no grade (a 100 / A here is a false pass).
             <section aria-label="Scan coverage" role="status" className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6">
               <p className="text-base font-semibold text-foreground">{result.healthScore?.summary}</p>
-              <p className="text-xs text-muted mt-2">
-                {result.notCheckedModules?.length ?? 0} of {result.totalModules ?? result.notCheckedModules?.length ?? 0} modules not checked:{" "}
-                {(result.notCheckedReasons ?? []).map((n, i) => (
-                  <span key={n.module}>
-                    {i > 0 && ", "}
-                    <span className="font-medium text-foreground">{n.module}</span> ({n.reason})
-                  </span>
-                ))}
-              </p>
+              <NotCheckedList entries={result.notCheckedReasons ?? []} total={result.totalModules} />
             </section>
           ) : (
             <>
@@ -579,9 +575,9 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
               </div>
             </div>
           ) : (
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center">
-              <p className="text-emerald-900 font-semibold">No issues in the modules we ran 🎉</p>
-              <p className="text-sm text-emerald-900/80 mt-1">
+            <div className="rounded-2xl border border-emerald-400/30 bg-emerald-500/10 p-6 text-center">
+              <p className="text-emerald-200 font-semibold">No issues in the modules we ran 🎉</p>
+              <p className="text-sm text-emerald-200 mt-1">
                 Consider running a deeper suite to check more dimensions.
               </p>
             </div>
@@ -595,13 +591,10 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
             <PaywallCard paywall={result.paywall} targetUrl={result.targetUrl} />
           )}
           {cardPlan.paywall === "closed" && result.paywall && (
-            // The server said paused (or sent no checkout URL): the paused line, never a buy link.
-            <section aria-label="Free preview ends here" className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6 sm:p-8">
-              <h3 className="text-xl font-semibold text-foreground mb-3">
-                {result.paywall.remainingCount} more issue{result.paywall.remainingCount === 1 ? "" : "s"} not shown in the free preview
-              </h3>
-              <p role="status" className="text-sm leading-relaxed text-foreground">{SALES_PAUSED_LINE}</p>
-            </section>
+            // The server said paused (or sent no checkout URL): never a buy link; say what can be done now.
+            <FreePreviewEnds remaining={result.paywall.remainingCount} targetUrl={result.targetUrl}>
+              <p role="status">{SALES_PAUSED_LINE}</p>
+            </FreePreviewEnds>
           )}
 
           <div className="text-center pt-4">
@@ -610,7 +603,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
               <Link href="/" className="text-accent hover:underline font-medium">
                 GateTest
               </Link>{" "}
-              engine — 90+ live checks; the real-browser runtime pass is rolling out and is reported separately when it runs.
+              engine — {suite === "web" ? siteStats.suites.web : siteStats.suites.wp}-module live-site suite; the real-browser pass is reported separately and says so when it did not run.
             </p>
           </div>
         </div>

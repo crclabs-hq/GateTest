@@ -66,8 +66,8 @@ const {
   partialNote: (budgetMs: number, streamUrl: string) => string;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { buildReportUrl } = require("@/app/lib/web-scan-share") as {
-  buildReportUrl: (result: Record<string, unknown>, origin: string) => string;
+const { withShareLink } = require("@/app/lib/web-scan-share") as {
+  withShareLink: (result: Record<string, unknown>, origin: string, surface?: string) => Record<string, unknown>;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { RUNTIME_REASONS, DISPATCH_FAILED_PREFIX, runtimeNotRunExplanation, markRuntimeNotChecked } = require("@/app/lib/web-runtime-reasons") as {
@@ -100,6 +100,12 @@ const { probeTls } = require("@/app/lib/site-grade-probe") as {
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { sanitizeAuth } = require("@/app/lib/web-scan-auth") as {
   sanitizeAuth: (auth: unknown) => { headers?: Record<string, string>; cookie?: string } | { error: string } | null;
+};
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { applicableResults, isApplicableToUrlScan } = require("@/app/lib/web-scan-modules") as {
+  isApplicableToUrlScan: (moduleName: string) => boolean;
+  applicableResults: <T extends { module?: string; name?: string }>(results: T[] | undefined) => T[];
 };
 
 const _webScanLimiter = dbLimiter({ namespace: "web-scan", preset: "webScan", failMode: "open" });
@@ -397,13 +403,15 @@ export async function POST(req: NextRequest) {
     // existed) and the suite ran without a targetUrl. See config.js set().
     applyLiveScanConfig(gt, { targetUrl, livePage, sanitizedAuth });
     if (typeof gt.config.set === "function") gt.config.set("modules.liveCrawler.pageTimeout", perPageMs);
-    suiteModules = typeof gt.config.getSuite === "function" ? gt.config.getSuite("web") : [];
+    suiteModules = (typeof gt.config.getSuite === "function" ? gt.config.getSuite("web") : []).filter(isApplicableToUrlScan);
     const outcome = await deadline.raceOr<{ done: boolean; summary: typeof summary | null }>(
       (gt.init().runSuite("web") as Promise<typeof summary>).then((done) => ({ done: true, summary: done })),
       { done: false, summary: null },
     );
     suiteDone = outcome.done;
     summary = outcome.summary ?? { results: finishedResults };
+    // `memory` is a repository module with nothing to say about a URL: not a row, not a count.
+    summary.results = applicableResults(summary.results);
   } catch (err) {
     deadline.dispose();
     process.exitCode = previousExitCode;
@@ -635,7 +643,7 @@ export async function POST(req: NextRequest) {
   // Issue #768 item 2: the shareable link IS this result, encoded (the one
   // `?s=` mechanism /web restores from) — built last so it encodes everything
   // above, never itself.
-  return NextResponse.json({ ...result, reportUrl: buildReportUrl(result, siteUrl()) });
+  return NextResponse.json(withShareLink(result, siteUrl(), "web"));
 }
 
 export async function GET() {
