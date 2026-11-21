@@ -136,7 +136,7 @@ function daysSinceGenerated(doc, now = new Date()) {
 function stalenessSentence(doc, now = new Date()) {
   const days = daysSinceGenerated(doc, now);
   if (days === null || days <= STALE_AFTER_DAYS) return null;
-  return `Last measured ${days} days ago; the weekly run is scheduled every Monday and this page updates automatically once it lands.`;
+  return `Last measured ${days} days ago; the weekly run is scheduled every Monday; this table shows the last result that was published, which can be older than the last run.`;
 }
 
 // ---------------------------------------------------------------------------

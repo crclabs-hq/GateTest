@@ -582,7 +582,7 @@ describe('/precision — the head-to-head section reads the file through the sha
   it('has the section and its honest framing', () => {
     assert.match(src, /Head to head/);
     assert.match(src, /not comparable one-to-one/);
-    assert.match(src, /cell\.text/, 'cells render the builder text — that is what cannot be blank');
+    assert.match(src, /compactCell\(cell\)/, 'cells render the builder text through compactCell (which keeps it whole when there is no reason to split) — that is what cannot be blank');
   });
 
   it('types no measured count into the JSX', () => {
