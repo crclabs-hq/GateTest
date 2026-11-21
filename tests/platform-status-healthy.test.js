@@ -205,7 +205,8 @@ describe('the DEPLOY path never reads `healthy` (an honest false must not fail a
 
   it('MONITORS read `healthy` by design: the estate smoke probe (integrations/, read-only here) does, so an honest false turns IT red, never a deploy', () => {
     assert.deepEqual(scanFor(MONITORS), MONITORS, 'the scan must see the smoke probe read healthy (positive control for the deploy-path scan above)');
-    assert.ok(!fs.existsSync(path.join(ROOT, 'scripts/deploy/empire-smoke.sh')), 'the box-161 systemd wrapper is retired; the probe runs from the estate-probe workflow');
+    const workflow = fs.readFileSync(path.join(ROOT, '.gluecron/workflows/estate-probe.yml'), 'utf8');
+    assert.match(workflow, /integrations\/smoke\/empire-smoke\.js/, 'the estate-probe workflow runs that probe (the box-161 systemd wrapper is retired); it is a monitor, not a deploy step');
     assert.deepEqual(scanFor(['.gluecron/workflows/estate-probe.yml']), [], 'the estate-probe workflow only runs the probe');
   });
 });
