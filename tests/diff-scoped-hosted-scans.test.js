@@ -405,15 +405,19 @@ describe('the real default branch decides when the event states it; the name lis
   });
 });
 
-describe('a one-hop set over the limit is a full scan, with a named reason', () => {
+describe('a one-hop set over the limit is bounded to the nearest neighbours and declared (was: a whole-repo fallback, one_hop_too_large, before the bounded-neighbour scope)', () => {
   const pkg = { path: 'package.json', content: '{"name":"t","version":"1.0.0"}\n' };
-  it('one_hop_too_large: 1 changed file, 4 importers, 8 files, limit 2', async () => {
+  it('bounded-neighbours replaces the one_hop_too_large fallback: 1 changed file, 4 importers, 8 files, limit 2 gives 1 of 4', async () => {
     const lib = { path: 'src/lib.js', content: 'export const x = 1;\n' };
     const users = ['u1', 'u2', 'u3', 'u4'].map((n) => ({ path: `src/${n}.js`, content: `import { x } from './lib.js';\nexport const ${n} = x;\n` }));
     const fileContents = [pkg, lib, ...users, { path: 'src/z1.js', content: 'export const z1 = 1;\n' }, { path: 'src/z2.js', content: 'export const z2 = 1;\n' }];
     const res = await runFullEngine({ suite: 'quick', fileContents, deadlineMs: Date.now() + 60000, diffScope: { base: BASE_SHA, changed: ['src/lib.js'] } });
-    assert.equal(res.engineMeta.diffScopeFallback, 'one_hop_too_large');
-    assert.equal(res.engineMeta.diffScope, undefined);
+    assert.equal(res.engineMeta.diffScopeFallback, undefined);
+    assert.equal(res.engineMeta.diffScope.scope, 'diff');
+    assert.equal(res.engineMeta.diffScope.kind, 'bounded-neighbours');
+    assert.equal(res.engineMeta.diffScope.neighboursChecked, 1);
+    assert.equal(res.engineMeta.diffScope.neighboursTotal, 4);
+    assert.match(res.engineMeta.diffScope.sentence, /1 of 4 one-hop neighbours checked \(nearest by import distance\)/);
   });
   it('control: the same change in a roomy repository stays diff-scoped', async () => {
     const lib = { path: 'src/lib.js', content: 'export const x = 1;\n' };
