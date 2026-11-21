@@ -202,12 +202,21 @@ function slotAllows(kind, state) {
   return false;
 }
 
+// A span needs one of three callee names, and a name is code: its characters
+// survive the mask unchanged, so they are in the raw text too. Every name in
+// SANITISER_CALLS contains "scape" or "quote"; the format family contains
+// "ormat"; `sql.identifier/literal` contains "sql". A line with none of them
+// has no span, and most lines have none (the mask and the paren table below
+// cost a whole pass over each one).
+const SPAN_CANDIDATE_RE = /scape|quote|ormat|sql/;
+
 /**
  * Spans `[start, end)` of every sanitising call in `text`, outermost first,
  * each with its `quoting` kind ('ident' | 'literal' | 'mixed').
  */
 function sanitisedSpans(text) {
   const raw = String(text);
+  if (!SPAN_CANDIDATE_RE.test(raw)) return [];
   const masked = stripStringsAndComments(raw);
   const spans = [];
   const closes = closeTable(masked);

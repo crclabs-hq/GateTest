@@ -686,7 +686,7 @@ async function main() {
     }
     const projectRoot = (() => {
       const pidx = rawArgs.indexOf('--project');
-      return pidx !== -1 ? rawArgs[pidx + 1] : process.cwd();
+      return path.resolve(pidx !== -1 && rawArgs[pidx + 1] ? rawArgs[pidx + 1] : process.cwd());
     })();
     requireProjectDir(projectRoot);
     const code = await runFixApply(rawArgs.slice(1), projectRoot);
@@ -763,7 +763,9 @@ async function main() {
     process.exit(0);
   }
 
-  const projectRoot = args.project || process.cwd();
+  // Absolute from here on: imports and mounts are resolved to absolute paths, so a relative
+  // root made the same repository scan differently (tests/project-root-relative.test.js).
+  const projectRoot = path.resolve(args.project || process.cwd());
   // A --project that does not exist is a usage error, not an empty repo.
   // Checked before anything below can create it: GateTestConfig, the
   // reporters and `--init` all mkdir under the root on demand.
@@ -1886,7 +1888,6 @@ function initProject(projectRoot) {
     fs.writeFileSync(configPath, JSON.stringify({
       thresholds: {},
       modules: {},
-      reporting: { formats: ['json', 'html', 'console'] },
     }, null, 2) + '\n');
   }
 

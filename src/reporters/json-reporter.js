@@ -90,6 +90,8 @@ class JsonReporter {
         flake: summary.flake || null,
         // Ignore lines that suppress nothing (always an array) — see runner.js.
         ignoreWarnings: Array.isArray(summary.ignoreWarnings) ? summary.ignoreWarnings : [],
+        ignoreNotJudged: Array.isArray(summary.ignoreNotJudged) ? summary.ignoreNotJudged : [],
+        ignoreFile: summary.ignoreFile || null,
         // GT-F.93: whether the repository's committed softening was believed
         // (`mode`), how much was applied or not applied (`counts`, `total`)
         // and the sentence to print (`disclosure`). Never omitted.
@@ -97,6 +99,8 @@ class JsonReporter {
         // Files the size ceiling kept out of the scan (always an array) and
         // the ceiling that applied — see src/core/scan-limits.js.
         notChecked: Array.isArray(summary.notChecked) ? summary.notChecked : [],
+        // Modules that could not look here ({ module, reason }); always an array.
+        skippedNotChecked: Array.isArray(summary.skippedNotChecked) ? summary.skippedNotChecked : [],
         fileSizeLimit: summary.fileSizeLimit || null,
       },
       results: summary.results,

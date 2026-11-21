@@ -42,7 +42,7 @@
  *   }
  */
 
-const { computeGateVerdict, partialSentence, fallbackSentence, inChangeBlockersOf } = require("./gate-verdict");
+const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf } = require("./gate-verdict");
 const { merjaxEnv } = require("./git-host-config");
 const { mintFindingIds, scanKeyOf } = require("../../../src/core/finding-label-id");
 
@@ -74,14 +74,81 @@ function eventIdArgOf(job) {
   return id ? { eventId: id } : {};
 }
 
-/** The callback's `coverage` field for a diff-scoped scan (shape pinned by the host's lead). */
-function coverageOfDiffScope(d) {
+/**
+ * The one definition of the PR number Merjax attaches a gate row with: a positive safe
+ * integer, else null (a push, or a value that is not a number: never repaired or invented).
+ * Numeric strings from a driver are accepted; anything else is null.
+ * @param {unknown} v
+ * @returns {number|null}
+ */
+function validPullRequestNumber(v) {
+  const n = typeof v === "string" && /^[0-9]+$/.test(v) ? Number(v) : v;
+  return typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * The whole-repo figures of a result, explicitly scoped so a reader cannot take them for the
+ * verdict (a Merjax lead read engineMeta.gateStatus BLOCKED beside a top-level "error" and
+ * concluded the PR was blocked). Additive: `engineMeta` and `findingSummary` are untouched.
+ */
+function wholeRepoOf(result) {
+  const meta = result.engineMeta && typeof result.engineMeta === "object" ? result.engineMeta : {};
+  const fs = result.findingSummary && typeof result.findingSummary === "object" ? result.findingSummary : {};
   return {
-    scope: 'diff',
-    base: d.base,
-    filesChecked: d.filesChecked,
-    filesNotChecked: d.filesNotChecked,
-    repoWideChecks: d.repoWideChecks,
+    gateStatus: typeof meta.gateStatus === "string" ? meta.gateStatus : null,
+    blocking: typeof fs.blocking === "number" ? fs.blocking : null,
+    note: "whole-repository figures, not the verdict on this change: the top-level status is the verdict",
+  };
+}
+
+const intOrNull = (n) => (typeof n === "number" && Number.isFinite(n) ? n : null);
+
+/**
+ * The callback's `coverage` field (contract docs/contracts/verdict-coverage.v2.json): what a
+ * verdict covered and how its findings were judged, on EVERY callback that carries a scan result.
+ * One definition; every fact comes from what the scan result already carries.
+ *  - scope 'diff': the engine ran in diff mode (engineMeta.diffScope); the diff fields are unchanged.
+ *  - scope 'full': a whole-repo read. `fallbackReason` is present when the row was eligible for a
+ *    diff scope and ran in full (engineMeta.diffScopeFallback).
+ *  - changedAllRead (scope 'full' only, when the scan knows it): every changed file was read.
+ *  - attribution 'base': findings are judged against the base commit (result.changedFiles is a
+ *    number); 'base_unreadable': a base was given but could not be read, so the whole repo is
+ *    enforced (changedFiles null); 'none': no base was given.
+ * Null for a result that is not a finished scan (an error result has nothing to cover).
+ * @param {object} result  the scan result
+ * @returns {object|null}
+ */
+function coverageOf(result) {
+  if (!result || typeof result !== "object" || result.error) return null;
+  if (result.status && result.status !== "complete") return null;
+  const baseRef = typeof result.baseRef === "string" && result.baseRef ? result.baseRef : null;
+  let attribution = "none";
+  if (baseRef) attribution = typeof result.changedFiles === "number" ? "base" : "base_unreadable";
+  const d = diffScopeOf(result);
+  if (d) {
+    return {
+      scope: "diff",
+      base: d.base,
+      attribution,
+      filesChecked: d.filesChecked,
+      filesNotChecked: d.filesNotChecked,
+      repoWideChecks: d.repoWideChecks,
+    };
+  }
+  const checked = intOrNull(result.filesAnalysed);
+  const inRepo = intOrNull(result.filesInRepo);
+  const reason = result.engineMeta && result.engineMeta.diffScopeFallback;
+  return {
+    scope: "full",
+    base: baseRef,
+    attribution,
+    ...(typeof reason === "string" && reason ? { fallbackReason: reason } : {}),
+    filesChecked: checked,
+    filesNotChecked: checked !== null && inRepo !== null ? Math.max(0, inRepo - checked) : null,
+    // A capped read says whether every file this change touched was read (scan-executor.ts
+    // `changedAllRead`). Merjax passes a capped full/base read only with `true`; null (the changed
+    // set could not be established) is omitted, which the host reads as not confirmed.
+    ...(typeof result.changedAllRead === "boolean" ? { changedAllRead: result.changedAllRead } : {}),
   };
 }
 
@@ -139,9 +206,10 @@ async function storeFindingIds(payload, { eventId, scanResult, prNumber, storeIm
  * @param {object} opts.scanResult     the scan result object (passed as details)
  * @param {boolean} [opts.readRetrying] the worker re-queued the job once for its deadline-partial read: status "pending"
  * @param {string} [opts.eventId]      the eventId Merjax sent with the event this scan was queued from; echoed when valid, omitted otherwise
+ * @param {number|null} [opts.pullRequestNumber] the PR this scan judged; sent as `pullRequestNumber` (null for a push)
  * @returns {{repository:string, sha:string, ref:string, status:"passed"|"failed"|"error"|"pending", summary:string, readPartial?:object, details:object, durationMs:number}}
  */
-function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, eventId }) {
+function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, eventId, pullRequestNumber }) {
   const result = scanResult || {};
   const totalIssues = typeof result.totalIssues === "number" ? result.totalIssues : 0;
   const durationMs = typeof result.duration === "number" ? result.duration : 0;
@@ -183,6 +251,9 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     // state would be "failure"): the sentence leads, the count follows.
     status = "error";
     summary = `${partialSentence(result)} ${issuesWord}, none blocking`;
+    // Blockers the change did not introduce are named as such, so a whole-repo BLOCKED in
+    // `details` is never taken for this verdict (the sentence is gate-verdict.js's own).
+    if (/all pre-existing/.test(verdict.reason || "")) summary += ` (${verdict.reason})`;
   } else if (fallbackSentence(result)) {
     // The in-memory fallback ran a subset of the modules: "error" (could not
     // judge, merge blocked, asked again), never "passed". The words say partial,
@@ -205,13 +276,23 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     summary = `${summary} — ${verdict.coverage.sentence}`;
   }
 
+  // Files no scan can read (binary, over the per-file limit) are said on every verdict that carries
+  // a summary built here; the error and failure branches already carry it in verdict.reason (KI 182).
+  if (verdict.unreadFiles && !summary.includes(verdict.unreadFiles.sentence)) summary = `${summary} — ${verdict.unreadFiles.sentence}`;
+
   // ADR-020: a pass on a diff-scoped scan says what it covered, in the words every surface shares
   // (a "N modules passed" line alone would read as the whole repository).
   if (verdict.diffScope && status !== "error" && status !== "pending") summary = `${summary} · ${verdict.diffScope.sentence}`;
 
+  // A module that could not look here (cveFeed with undetailed advisories) is named on a pass, so a
+  // green status never reads as "everything checked" (Doctrine 1, 6). Failure/findings branches carry it in verdict.reason.
+  const notChecked = notCheckedSentence(result);
+  if (notChecked && status === "passed" && !summary.includes(notChecked)) summary = `${summary} · ${notChecked}`;
+
   const echoedEventId = validEventId(eventId);
   const blocking = withFindingIds(inChangeBlockersOf(result), { eventId: echoedEventId, repository, sha });
   const minted = blocking.findings.length;
+  const coverage = coverageOf(scanResult);
   return {
     repository,
     sha,
@@ -225,7 +306,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     ...(verdict.readPartial ? { readPartial: verdict.readPartial } : {}),
     // ADR-020: a diff-scoped scan says so here, in its own field. It is never `readPartial`
     // (the host turns any readPartial into a could-not-judge verdict, which blocks the merge).
-    ...(verdict.diffScope ? { coverage: coverageOfDiffScope(verdict.diffScope) } : {}),
+    ...(coverage ? { coverage } : {}),
     // The findings that block THIS change, named (additive): the totals in `summary` and
     // `details` are whole-repo, this is the list the author has to fix. Capped, the cap stated.
     // Present only when there is at least one (a clean or out-of-change-only result keeps the
@@ -233,7 +314,8 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     ...(blocking.total > 0 ? { blockingInChange: blocking } : {}),
     // ADR-025: how many of those carry a findingId (the ones we stored); a finding past the cap gets none.
     ...(minted > 0 ? { findingIdsMinted: minted } : {}),
-    details: result,
+    pullRequestNumber: validPullRequestNumber(pullRequestNumber),
+    details: { ...result, verdictScope: "change", wholeRepo: wholeRepoOf(result) },
     durationMs,
   };
 }
@@ -251,6 +333,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
  * @param {object} opts.scanResult
  * @param {boolean} [opts.readRetrying]
  * @param {string} [opts.eventId]
+ * @param {number|null} [opts.pullRequestNumber]
  * @param {typeof fetch} [opts.fetchImpl]  override for testing
  * @param {number} [opts.prNumber]  the pull request the scan belongs to, stored with its finding ids when known
  * @param {object} [opts.findingIdsStore]  override for testing: the store whose recordFindingIds is called
@@ -492,7 +575,7 @@ async function resendRow(row, { sql, queueStore, env, fetchImpl, sleepImpl }) {
   if (resends >= MAX_RESENDS) return { resent: false, reason: "resend-cap" };
   const out = await sendGluecronCallback({
     repository: row.repository, sha: row.sha, ref: row.ref || undefined,
-    scanResult: row.result_json, ...eventIdArgOf(row), env: env || process.env, fetchImpl, sleepImpl,
+    scanResult: row.result_json, pullRequestNumber: row.pull_request_number, ...eventIdArgOf(row), env: env || process.env, fetchImpl, sleepImpl,
   });
   await queueStore.recordCallbackDelivery(row.id, {
     state: out.sent ? "delivered" : "undelivered", status: out.status || 0, resends: resends + 1,
@@ -502,8 +585,10 @@ async function resendRow(row, { sql, queueStore, env, fetchImpl, sleepImpl }) {
 
 module.exports = {
   validEventId,
+  validPullRequestNumber,
   eventIdArgOf,
   buildGluecronPayload,
+  coverageOf,
   sendGluecronCallback,
   postGluecronPayload,
   resolveCallbackTarget,

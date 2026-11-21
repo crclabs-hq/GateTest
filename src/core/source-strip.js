@@ -37,7 +37,9 @@ const FLAG_RE = /[gimsuy]/;
 // the masked line one character longer than its raw line on CRLF files
 // (found by the race-condition migration, 2026-09-05).
 const NL_RE = /[^\n\r]/g;
-const mask = (s) => s.replace(NL_RE, ' ');
+// A span with no line break (nearly every string and comment) is one run of
+// spaces; only a multi-line span needs the per-character replace. Same output.
+const mask = (s) => (s.indexOf('\n') < 0 && s.indexOf('\r') < 0 ? ' '.repeat(s.length) : s.replace(NL_RE, ' '));
 
 function stripStringsAndComments(src) {
   const n = src.length;

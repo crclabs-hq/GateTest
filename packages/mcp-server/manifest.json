@@ -3,8 +3,8 @@
   "name": "gatetest",
   "display_name": "GateTest MCP server",
   "version": "1.1.3",
-  "description": "GateTest for coding agents: scan the code, look at the live page, read production errors, verify the fix. 124-module scan engine, all inside your AI assistant.",
-  "long_description": "GateTest is a 124-module code-quality and security gate delivered as an MCP server. It gives your AI assistant tools to screenshot live pages, pull real production errors with file:line, and verify that a fix passed by re-scanning and running your tests. Free tools work with no key: scan any live URL, scan any public GitHub repo, list the 124 modules, get a README badge. A $29/mo subscription unlocks the full scan, AI auto-fix, screenshots, production-error triage, and the verify loop.",
+  "description": "GateTest for coding agents: scan the code, look at the live page, read production errors, verify the fix. 125-module scan engine, all inside your AI assistant.",
+  "long_description": "GateTest is a 125-module code-quality and security gate delivered as an MCP server. It gives your AI assistant tools to screenshot live pages, pull real production errors with file:line, and verify that a fix passed by re-scanning and running your tests. Free tools work with no key: scan any live URL, scan any public GitHub repo, list the 125 modules, get a README badge. A $29/mo subscription unlocks the full scan, AI auto-fix, screenshots, production-error triage, and the verify loop.",
   "author": {
     "name": "GateTest",
     "url": "https://gatetest.io"

@@ -13,6 +13,7 @@ import Section from "../../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly, SalesLine } from "@/app/components/ScanCta";
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
 import { tierPrice } from "@/app/lib/format-price";
 import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
@@ -173,6 +174,7 @@ export default async function CountryPage({ params }: PageParams) {
     ],
   };
 
+  // off-by-default: 2026-11-19 launch badges are a public claim that is true only after a launch happens (class d); docs/ops/FEATURE-SWITCHES.md
   const showLaunchBadges = process.env.NEXT_PUBLIC_LAUNCH_HN === "1";
 
   return (
@@ -201,7 +203,7 @@ export default async function CountryPage({ params }: PageParams) {
       <PageHero
         eyebrow={
           <>
-            <span className="font-mono">{data.flag}</span>
+            <span className="font-mono">{data.flag}</span>{" "}
             <span>Country-specific compliance</span>
           </>
         }
@@ -329,7 +331,7 @@ export default async function CountryPage({ params }: PageParams) {
       </Section>
 
       {/* Use cases */}
-      <Section alt title={<>Who hires GateTest in {data.name}</>}>
+      <Section alt title={<>Who this is for in {data.name}</>}>
         <div className="space-y-3">
           {data.useCases.map((uc) => (
             <div key={uc} className="card p-4 flex items-start gap-3">
@@ -345,7 +347,7 @@ export default async function CountryPage({ params }: PageParams) {
         <SalesLine className="mb-4" />
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {[
-            { tier: "Quick", price: tierPrice("quick"), modules: "4 modules" },
+            { tier: "Quick", price: tierPrice("quick"), modules: `${QUICK_TIER_MODULES} modules` },
             { tier: "Full", price: tierPrice("full"), modules: `${FULL_SCAN_MODULES} of ${MODULE_COUNT} modules — scan only` },
             { tier: "Scan + Fix", price: tierPrice("scan_fix"), modules: "+ AI auto-fix PR + pair review" },
             { tier: "Forensic", price: tierPrice("nuclear"), modules: "+ per-finding diagnosis + CISO report" },

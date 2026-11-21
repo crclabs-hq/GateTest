@@ -58,6 +58,7 @@ async function supervisorMain() {
   }
   const bad = lib.envViolations(env);
   if (bad.length) return refuse(`the environment holds names this process must not have: ${bad.join(', ')}`);
+  // off-by-default: 2026-11-19 the hosted scan runner module is built in ADR-010 stage 2, so the separate scan plane refuses to start (class c, d)
   if (!env.GATETEST_SCAN_RUNNER) return refuse('not checked: GATETEST_SCAN_RUNNER names no scan runner module (the hosted runner is built in ADR-010 stage 2)');
   if (!env.GATETEST_SCAN_DB_URL) return refuse('GATETEST_SCAN_DB_URL is not set (a unix-socket URL, no password)');
   const transport = env.GATETEST_SCAN_JOB_SOCKET ? lib.socketTransport(env.GATETEST_SCAN_JOB_SOCKET) : lib.localTransport(__filename);

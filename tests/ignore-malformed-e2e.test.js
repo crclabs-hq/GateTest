@@ -95,4 +95,31 @@ describe('malformed .gatetestignore end to end', () => {
     assert.equal(json.ignoreWarnings.length, 1);
     assert.equal(json.ignoreWarnings[0].line, 1);
   });
+
+  it('ignoreFile in the JSON report counts lines, applied lines, and names unknown-module and matched-nothing lines', () => {
+    fs.writeFileSync(path.join(root, '.gatetestignore'), 'codeQuality\ncodeQualty\ncodeQuality:no-such-rule\n[[[\n');
+    const { json } = scan(root);
+    assert.equal(json.gateStatus, 'PASSED');
+    assert.equal(json.ignoreFile.path, '.gatetestignore');
+    assert.equal(json.ignoreFile.lines, 4);
+    assert.equal(json.ignoreFile.applied, 1);
+    const why = Object.fromEntries(json.ignoreFile.warnings.map((w) => [w.text, w.reason]));
+    assert.match(why.codeQualty, /unknown module/);
+    assert.match(why['codeQuality:no-such-rule'], /matched no finding/);
+    assert.ok(why['[[[']);
+    assert.equal(json.ignoreFile.warnings.length, 3);
+    assert.equal(json.ignoreWarnings.length, 3);
+  });
+
+  it('a path line is dead only when a file under it was read: unread path is not judged, read path with no finding is dead', () => {
+    fs.mkdirSync(path.join(root, 'src'));
+    fs.writeFileSync(path.join(root, 'src', 'clean.js'), 'module.exports = 1;\n');
+    fs.writeFileSync(path.join(root, '.gatetestignore'), 'codeQuality\nnothere/**\nsrc/**\n');
+    const { json } = scan(root);
+    assert.deepEqual(json.ignoreFile.warnings.map((w) => w.text), ['src/**']);
+    assert.deepEqual(json.ignoreFile.notJudged.map((w) => w.text), ['nothere/**']);
+    assert.match(json.ignoreFile.notJudged[0].reason, /not judged/);
+    assert.deepEqual(json.ignoreNotJudged.map((w) => w.text), ['nothere/**']);
+    assert.deepEqual(json.ignoreWarnings.map((w) => w.text), ['src/**']);
+  });
 });

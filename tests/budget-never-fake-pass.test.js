@@ -240,9 +240,11 @@ describe('CLI end to end — the audited command on the audited repo', () => {
     assert.ok(controlDoc.issues.some((i) => i.blocking && /eval/.test(i.message)), 'the eval() is the blocking finding'); // gluecron:allow-static-scan — assert message string
   });
 
-  test('no budget set → `budget` is null in the JSON, never omitted', () => {
+  test('no budget set → `budget` is present with seconds null and nothing deferred (a complete run says so)', () => {
     assert.ok(controlDoc, 'the control run produced a document');
-    assert.equal(controlDoc.budget, null);
+    assert.equal(controlDoc.budget.seconds, null);
+    assert.equal(controlDoc.budget.deferredCount, 0);
+    assert.equal(controlDoc.budget.ran, controlDoc.budget.intended);
   });
 
   test('--budget 0, human output: no pass wording anywhere, exit 3 (red on old code: exit 0 + "GATE: PASSED")', () => {

@@ -30,8 +30,10 @@ const ROOT = path.resolve(__dirname, '..');
 const GATETEST = path.join(ROOT, 'scripts', 'lib', 'first-party-cli.js');
 // Modules that need a CI runner or mutate the tree are not part of a
 // determinism claim about the scanner itself (same skip list as the dogfood
-// self-scan).
-const SKIP = ['mutation', 'e2e', 'unitTests'];
+// self-scan). cveFeed reads a live advisory feed: it answers differently on the day
+// an advisory is published and says not checked when the feed is unreachable, so it is
+// not a claim about the scanner (it has its own control tests, tests/cve-feed*.test.js).
+const SKIP = ['mutation', 'e2e', 'unitTests', 'cveFeed'];
 
 function parseArgs(argv) {
   const opts = { project: ROOT, suite: 'full', runs: 2 };

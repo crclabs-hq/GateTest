@@ -78,7 +78,7 @@ export function DeleteDialog({
           <button type="button" className="gs-btn" onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button type="submit" className="gs-btn destructive solid" disabled={!ok || busy}>
+          <button type="submit" className="gs-btn gt-destructive gt-solid" disabled={!ok || busy}>
             {busy ? "Deleting…" : "Delete"}
           </button>
         </div>

@@ -45,6 +45,7 @@ function warnOnceFor(file, msg) {
 // ---------------------------------------------------------------------------
 
 function selectionFromEnv(envVar) {
+  // off-by-default: 2026-11-19 measured harm (class e): the one pending rule rewrites customer code with a GateTest-internal identifier
   const raw = (envVar || process.env.GATETEST_LOAD_AUTO_RULES || '').trim();
   if (!raw) return { enabled: false, allowAll: false, names: new Set() };
   if (raw === '0' || raw.toLowerCase() === 'false' || raw.toLowerCase() === 'off') {
