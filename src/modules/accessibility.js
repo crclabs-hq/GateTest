@@ -7,7 +7,7 @@ const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { isNonUserFacingPage, isEmailTemplatePath, isSpaShell, isImageRenderer, isScriptCarrier } = require('../core/scan-scope');
+const { isNonUserFacingPage, isEmailTemplate, isSpaShell, isImageRenderer, isScriptCarrier } = require('../core/scan-scope');
 const { maskSource } = require('../core/source-strip');
 const { lineLocator } = require('../core/line-at');
 const { isApiEndpointPath } = require('../core/api-path');
@@ -158,6 +158,90 @@ function hasReducedMotionHookGuard(content, relPath, ctx) {
   return false;
 }
 
+// --- <html> opening-tag attribute reader (a11y:html-lang) -------------------
+// A template hole is text the engine fills in: `{{ … }}` / `{% … %}`
+// (Django, Jinja, Handlebars), `<% … %>` (ERB / EJS), `<? … ?>` (PHP), `${…}`
+// and, where a value or attribute starts, a JSX `{…}`.
+const HOLE_CLOSERS = { '{{': '}}', '{%': '%}', '<%': '%>', '<?': '?>' };
+
+function braceEnd(s, i) {
+  let depth = 0;
+  for (let j = i; j < s.length; j++) {
+    const c = s[j];
+    if (c === '"' || c === "'" || c === '`') {
+      const q = c;
+      for (j++; j < s.length && s[j] !== q; j++) if (s[j] === '\\') j++;
+    } else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return j + 1;
+  }
+  return s.length;
+}
+
+/** End index of the template hole starting at `i`, or -1 when none starts there. */
+function holeEnd(s, i, jsxBrace) {
+  const two = s.slice(i, i + 2);
+  if (HOLE_CLOSERS[two]) {
+    const e = s.indexOf(HOLE_CLOSERS[two], i + 2);
+    return e === -1 ? s.length : e + 2;
+  }
+  if (two === '${' || (jsxBrace && s[i] === '{')) return braceEnd(s, i + (two === '${' ? 1 : 0));
+  return -1;
+}
+
+function readHtmlAttrValue(s, i) {
+  let v = '';
+  const q = s[i] === '"' || s[i] === "'" ? s[i] : '';
+  if (q) i++;
+  else {
+    const h = holeEnd(s, i, true);
+    if (h !== -1) return { value: s.slice(i, h), end: h, hole: true };
+  }
+  while (i < s.length && (q ? s[i] !== q : !/[\s>]/.test(s[i]))) {
+    const h = holeEnd(s, i, false);
+    const e = h === -1 ? i + 1 : h;
+    v += s.slice(i, e);
+    i = e;
+  }
+  return { value: v, end: q ? i + 1 : i };
+}
+
+/**
+ * Does the `<html …>` tag opening at `start` of `s` carry a real
+ * `lang` / `xml:lang` attribute (or a `language_attributes()` hole that
+ * prints it)? Attributes are tokens: quoted values and holes are skipped whole.
+ */
+function htmlTagLang(s, start) {
+  let i = start + /^<[\w$]+/.exec(s.slice(start))[0].length;
+  while (i < s.length && s[i] !== '>') {
+    if (/[\s/]/.test(s[i])) { i++; continue; }
+    const h = holeEnd(s, i, true);
+    if (h !== -1) {
+      if (/language_attributes/.test(s.slice(i, h))) return true;
+      i = h;
+      continue;
+    }
+    let name = '';
+    while (i < s.length && !/[\s=>/]/.test(s[i]) && holeEnd(s, i, false) === -1) name += s[i++];
+    if (!name) { i++; continue; }
+    while (/\s/.test(s[i] || '')) i++;
+    if (s[i] !== '=') continue;
+    i++;
+    while (/\s/.test(s[i] || '')) i++;
+    const { value, end, hole } = readHtmlAttrValue(s, i);
+    i = end;
+    if (/^(?:xml:)?lang$/i.test(name) && (hole || /^(?:[A-Za-z0-9]|\{\{|\{%|<%|<\?|\$\{)/.test(value.trim()))) return true;
+  }
+  return false;
+}
+
+/** Local name `Html` is imported under from next/document, or '' (not imported). */
+function nextDocumentHtmlName(content) {
+  const imp = /import\s*(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*['"]next\/document['"]/.exec(content);
+  if (!imp) return '';
+  const spec = /(?:^|,)\s*Html(?:\s+as\s+([\w$]+))?\s*(?=,|$)/.exec(imp[1]);
+  return spec ? (spec[1] || 'Html') : '';
+}
+
 class AccessibilityModule extends BaseModule {
   constructor() {
     super('accessibility', 'Accessibility (WCAG 2.2, AA + AAA-aligned) Audit');
@@ -226,7 +310,7 @@ class AccessibilityModule extends BaseModule {
         // whole file, and the match offset is turned into a line here.
         const at = lineLocator(content);
         // An e-mail template is not read through a browser: no `<html lang>` to audit.
-        if (!isEmailTemplatePath(normalised)) this._checkLanguageAttribute(relPath, content, result, at);
+        if (!isEmailTemplate(normalised, content)) this._checkLanguageAttribute(relPath, content, result, at);
         if (isSpaShell(content)) continue;
 
         this._checkImages(relPath, content, result, at);
@@ -811,38 +895,32 @@ class AccessibilityModule extends BaseModule {
     // `<Html>` (exact case) in a JSX file is a COMPONENT, not the element:
     // react-email's `Html` defaults lang="en" (94 of 100 holdout findings were
     // `<Html>` in e-mail templates), and a local wrapper may supply it. Only
-    // Next's `Html` from next/document (no default) is the element in disguise.
-    const nextHtml = /from\s*['"]next\/document['"]/.test(content);
+    // Next's `Html` from next/document (no default; it may be aliased,
+    // `{ Html as Doc }`) is the element in disguise.
     const jsx = /\.(?:tsx|jsx|mdx)$/i.test(relPath);
+    const nextAlias = nextDocumentHtmlName(content);
     const tags = [];
     const tagRe = /<html(?=[\s>/])/gi;
     let m;
     while ((m = tagRe.exec(masked))) {
-      if (jsx && content.slice(m.index, m.index + 5) === '<Html' && !nextHtml) continue;
+      if (jsx && content.slice(m.index, m.index + 5) === '<Html' && nextAlias !== 'Html') continue;
       tags.push(m.index);
     }
+    if (nextAlias && nextAlias !== 'Html') {
+      const aliasRe = new RegExp(`<${nextAlias}(?=[\\s>/])`, 'g');
+      while ((m = aliasRe.exec(masked))) tags.push(m.index);
+    }
     if (!tags.length) return;
+    tags.sort((x, y) => x - y);
 
-    // The lang value (and any `{expression}` form of it) lives inside a
-    // quoted string or a JSX hole, which the mask just blanked — read each
-    // real opening tag back from the RAW source at the masked match's own
-    // offset (source-strip.js is offset-preserving). A file that renders more
-    // than one root (an `if (disabled) return <html>…` stub beside the real
-    // layout) is answered by any of them carrying lang: umami's layout.tsx.
-    const hasLangIn = (at0) => {
-      const end = content.indexOf('>', at0);
-      const rawTag = content.slice(at0, end === -1 ? content.length : end + 1);
-      // The value is a word (quoted or bare: `lang=en`, which the live
-      // example.com serves), a JSX `{expression}`, or a server-side template
-      // expression the engine fills in — `{{ … }}` (Django, Jinja,
-      // Handlebars), `{% … %}`, `<%= … %>` (ERB / EJS), `<?= … ?>` (PHP),
-      // `${…}`; WordPress prints the whole attribute with
-      // `<?php language_attributes(); ?>`. `lang` is a whole attribute name:
-      // `data-lang=` is not it; `xml:lang=` is.
-      return /(?<![\w-])lang\s*=\s*(?:["']?(?:[A-Za-z0-9]|\{\{|\{%|<%|<\?|\$\{)|\{)/i.test(rawTag)
-        || /language_attributes/.test(rawTag);
-    };
-    if (tags.some(hasLangIn)) return;
+    // The tag is read back from the RAW source at the masked match's own
+    // offset (source-strip.js is offset-preserving) and tokenised into real
+    // attributes (htmlTagLang): `lang=` inside another attribute's value
+    // (`class="lang=en"`) or a `>` inside a value is not the tag's language.
+    // A file that renders more than one root (an `if (disabled) return
+    // <html>…` stub beside the real layout) is answered by any of them
+    // carrying lang: umami's layout.tsx.
+    if (tags.some((at0) => htmlTagLang(content, at0))) return;
     result.addCheck(`a11y:html-lang:${relPath}`, false, {
       file: relPath,
       ...(at ? at(tags[0]) : {}),

@@ -97,20 +97,32 @@ function isNonUserFacingPage(relPath) {
   return isIllustrationPath(norm) || HARNESS_DIR_RE.test(norm);
 }
 
-// E-mail template directories (`templates/emails/`, `services/email/`,
-// `components/emails/`, `mailers/`). A message is rendered into the
-// recipient's mail client, which owns the language of what it shows: there is
-// no browser and no screen reader reading `<html lang>` off it. Segment-
-// anchored like every path rule here (Doctrine 5).
-const EMAIL_TEMPLATE_DIR_RE = /(^|\/)(?:e-?mails?|mailers?|mail[-_]?templates?|e-?mail[-_]?templates?)\//i;
+// E-mail templates. A message is rendered into the recipient's mail client,
+// which owns the language of what it shows: there is no browser and no screen
+// reader reading `<html lang>` off it. A directory NAME is not evidence (a real
+// page lives at `app/(marketing)/email/page.tsx`, `site/email/index.html`,
+// `mailer/index.html`), so a file is an e-mail only when it sits under an
+// e-mail-style directory AND its own content says so (Doctrine 5: segments).
+const EMAIL_TEMPLATE_DIR_RE = /(^|\/)(?:e-?mails?|mails?|mailers?|(?:e-?)?mail[-_]?templates?)\//i;
+const EMAIL_LIBRARY_RE = /from\s*['"](?:@react-email\/[\w-]+|react-email|jsx-email|@jsx-email\/[\w-]+|mjml(?:-[\w-]+)?|@maizzle\/[\w-]+)['"]/;
+// Outlook conditional comments, `mso-*` CSS and the VML namespace appear only
+// in HTML written for mail clients.
+const EMAIL_CLIENT_RE = /<!--\[if[^\]]*\bmso\b|\bmso-table-[lr]space\b|xmlns:v\s*=\s*["']urn:schemas-microsoft-com:vml/i;
 
 /**
- * True when `relPath` sits in an e-mail template directory.
+ * True when `relPath` is an e-mail template: under an e-mail-style directory
+ * and carrying one signal of its own (a mail component library import, mail-
+ * client markup, or a table layout with no script and no stylesheet link).
+ *
  * @param {string} relPath
+ * @param {string} content - the file's text
  */
-function isEmailTemplatePath(relPath) {
-  if (!relPath) return false;
-  return EMAIL_TEMPLATE_DIR_RE.test(String(relPath).replace(/\\/g, '/'));
+function isEmailTemplate(relPath, content) {
+  if (!relPath || !EMAIL_TEMPLATE_DIR_RE.test(String(relPath).replace(/\\/g, '/'))) return false;
+  const text = String(content || '');
+  if (EMAIL_LIBRARY_RE.test(text) || EMAIL_CLIENT_RE.test(text)) return true;
+  const tables = (text.match(/<table[^>]*\b(?:cellpadding|cellspacing|role\s*=\s*["']presentation)/gi) || []).length;
+  return tables >= 2 && !/<script[\s>]/i.test(text) && !/<link[^>]+rel\s*=\s*["']?stylesheet/i.test(text);
 }
 
 /**
@@ -305,7 +317,7 @@ function scanInventory(projectRoot, pathFilter = null) {
 module.exports = {
   isIllustrationPath,
   isNonUserFacingPage,
-  isEmailTemplatePath,
+  isEmailTemplate,
   EMAIL_TEMPLATE_DIR_RE,
   isSpaShell,
   isScriptCarrier,

@@ -40,6 +40,13 @@ describe('a11y:html-lang — legal forms stay quiet', () => {
     it(`NEGATIVE: ${label}`, () => assert.deepStrictEqual(fires('index.html', page(tag)), []));
   }
 
+  it('NEGATIVE: a ">" inside another attribute value does not end the tag early', () => {
+    assert.deepStrictEqual(fires('a.html', page('<html data-x="a>b" lang="en">')), []);
+  });
+  it('NEGATIVE: aliased Html from next/document with lang', () => {
+    const src = "import { Html as Doc, Head } from 'next/document';\nexport default function D(){ return (<Doc lang=\"en\"><Head /><body /></Doc>); }";
+    assert.deepStrictEqual(fires('pages/_document.tsx', src), []);
+  });
   it('NEGATIVE: JSX expression <html lang={locale}>', () => {
     const src = 'export default function L(){ return (<html lang={locale}><head /><body /></html>); }';
     assert.deepStrictEqual(fires('app/layout.tsx', src), []);
@@ -80,6 +87,24 @@ describe('a11y:html-lang — real documents without a language still fire', () =
   ]) {
     it(`POSITIVE: ${label}`, () => assert.strictEqual(fires('public/terms.html', page(tag)).length, 1));
   }
+  for (const [label, tag] of [
+    ['lang= inside class="lang=en"', '<html class="lang=en">'],
+    ['lang= inside class="x lang=en"', '<html class="x lang=en">'],
+    ['lang= inside a data attribute', '<html data-x="lang=en">'],
+    ['whitespace-only lang', '<html lang=" ">'],
+    ['lang= with no value', '<html lang=>'],
+    ['a ">" in another attribute, no lang', '<html data-x="a>b">'],
+  ]) {
+    it(`POSITIVE: ${label}`, () => assert.strictEqual(fires('a.html', page(tag)).length, 1));
+  }
+  it('POSITIVE: aliased Html from next/document with no lang', () => {
+    const src = "import { Html as Doc, Head } from 'next/document';\nexport default function D(){ return (<Doc><Head /><body /></Doc>); }";
+    assert.strictEqual(fires('pages/_document.tsx', src).length, 1);
+  });
+  it('POSITIVE: default Document import beside { Html }', () => {
+    const src = "import Document, { Html, Head } from 'next/document';\nexport default class D extends Document { render(){ return (<Html><Head /><body /></Html>); } }";
+    assert.strictEqual(fires('pages/_document.tsx', src).length, 1);
+  });
   it('POSITIVE: lang only on <body> does not count', () => {
     assert.strictEqual(fires('index.html', page('<html>').replace('<body>', '<body lang="en">')).length, 1);
   });
@@ -92,7 +117,7 @@ describe('a11y:html-lang — real documents without a language still fire', () =
   });
 });
 
-describe('a11y:html-lang — e-mail templates are out of scope in a project run', () => {
+describe('a11y:html-lang — e-mail templates need the file\'s own evidence', () => {
   async function run(files) {
     const root = makeTempDir('html-lang-');
     for (const [rel, body] of Object.entries(files)) {
@@ -102,16 +127,38 @@ describe('a11y:html-lang — e-mail templates are out of scope in a project run'
     const names = [];
     const result = { addCheck(n, p) { if (!p) names.push(n); }, addError() {}, addWarning() {}, addInfo() {}, addNotChecked() {}, addSkip() {} };
     await new AccessibilityModule().run(result, { projectRoot: root });
-    return names.filter((n) => n.startsWith('a11y:html-lang:'));
+    return names.filter((n) => n.startsWith('a11y:html-lang:')).sort();
   }
   const doc = page('<html>');
-  it('NEGATIVE: services/email/templates/default.html and templates/emails/base.html are quiet', async () => {
-    assert.deepStrictEqual(await run({ 'services/email/templates/default.html': doc, 'templates/emails/base.html': doc }), []);
+  const mso = page('<html>', '<head><title>t</title>\n<!--[if mso]><xml></xml><![endif]--></head>');
+  const tables = page('<html>').replace('<body>', '<body><table cellpadding="0" cellspacing="0"><tr><td><table role="presentation"><tr><td>x</td></tr></table></td></tr></table>');
+  const reactEmail = "import { Body, Head } from '@react-email/components';\nexport default () => (<html><Head /><Body /></html>);";
+  const f = (name) => `a11y:html-lang:${name}`;
+
+  it('NEGATIVE: an e-mail dir plus MSO conditionals, a table layout, or a mail library import is quiet', async () => {
+    assert.deepStrictEqual(await run({
+      'services/email/templates/default.html': mso,
+      'templates/emails/base.html': tables,
+      'mail/welcome.html': mso,
+      'emails/welcome.tsx': reactEmail,
+    }), []);
   });
-  it('POSITIVE: the same document at public/terms.html fires', async () => {
-    assert.deepStrictEqual(await run({ 'public/terms.html': doc }), ['a11y:html-lang:public/terms.html']);
+  it('POSITIVE: ordinary pages under e-mail-named directories still fire', async () => {
+    assert.deepStrictEqual(await run({
+      'app/(marketing)/email/page.tsx': 'export default () => (<html><head /><body /></html>);',
+      'site/email/index.html': doc,
+      'mailer/index.html': doc,
+      'emails/welcome.html': doc,
+      'mail/x.html': doc,
+    }), ['app/(marketing)/email/page.tsx', 'emails/welcome.html', 'mail/x.html', 'mailer/index.html', 'site/email/index.html'].map(f).sort());
+  });
+  it('POSITIVE: an e-mail-looking file outside an e-mail directory fires', async () => {
+    assert.deepStrictEqual(await run({ 'public/terms.html': mso }), [f('public/terms.html')]);
+  });
+  it('POSITIVE: a table layout WITH a script or stylesheet link is a page, not a mail', async () => {
+    assert.deepStrictEqual(await run({ 'site/email/a.html': tables.replace('</body>', '<script src="a.js"></script></body>') }), [f('site/email/a.html')]);
   });
   it('POSITIVE: a directory that merely contains "email" in a longer name is not an e-mail dir', async () => {
-    assert.deepStrictEqual(await run({ 'emailing-docs/page.html': doc }), ['a11y:html-lang:emailing-docs/page.html']);
+    assert.deepStrictEqual(await run({ 'emailing-docs/page.html': mso }), [f('emailing-docs/page.html')]);
   });
 });
