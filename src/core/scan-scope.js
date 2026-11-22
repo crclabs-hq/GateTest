@@ -177,6 +177,156 @@ function isEmailTemplate(relPath, content) {
   return tables >= 2 && !/<script[\s>]/i.test(text) && !/<link[^>]{1,500}rel\s{0,10}=\s{0,10}["']?stylesheet/i.test(text);
 }
 
+// ---------------------------------------------------------------------------
+// Linear markup scanners. `<!--[\s\S]*?-->`, `<[^>]+>` and
+// `<(script|...)\b[\s\S]*?<\/\1>` restart a scan to END OF INPUT at every
+// opener that has no closer: `<!--[if ` repeated 100k times inside one document
+// took 73-88 s, `<table` x40k 5-6 s (measured, 1 MiB files). Each scanner below
+// finds an opener, then its closer with one indexOf / one sticky regex, and a
+// kind with no closer left is finished for good (no later opener can have a
+// closer either), so the whole input is read a constant number of times.
+//
+// UNTERMINATED input: a comment / tag / element with no closer is NOT a match
+// and stays in the text, exactly as the regexes it replaces left it. Terminated
+// input yields the identical result (tests/html-scan-linear.test.js).
+// ---------------------------------------------------------------------------
+
+/** A `open` ... `close` span (both literal, no nesting): `<!-- -->`, `{% %}`. */
+function delimitedKind(open, close) {
+  return (text, pos) => {
+    const start = text.indexOf(open, pos);
+    if (start === -1) return null;
+    const end = text.indexOf(close, start + open.length);
+    return end === -1 ? null : { start, end: end + close.length };
+  };
+}
+
+/** `<tag ...>`: `<` then one or more non-`>` characters then `>` (`<[^>]+>`). */
+function tagKind(text, pos) {
+  let start = pos;
+  for (;;) {
+    start = text.indexOf('<', start);
+    if (start === -1) return null;
+    const end = text.indexOf('>', start + 1);
+    if (end === -1) return null;
+    if (end > start + 1) return { start, end: end + 1 };
+    start += 1; // `<>` is not a tag; the next `<` may be
+  }
+}
+
+/** A JSX comment: `{`, optional whitespace, a slash-star comment, optional whitespace, `}`. */
+function jsxCommentKind(text, pos) {
+  let from = pos;
+  let closeAt = -2;
+  for (;;) {
+    const start = text.indexOf('{', from);
+    if (start === -1) return null;
+    from = start + 1;
+    let j = from;
+    while (j < text.length && /\s/.test(text[j])) j++;
+    if (text[j] !== '/' || text[j + 1] !== '*') continue;
+    if (closeAt < j + 2) {
+      closeAt = text.indexOf('*/', j + 2);
+      if (closeAt === -1) return null;
+    }
+    let k = closeAt + 2;
+    while (k < text.length && /\s/.test(text[k])) k++;
+    if (text[k] === '}') return { start, end: k + 1 };
+  }
+}
+
+/** `<name ...> ... </name>` for any of `names` (case-insensitive), lazily to the first closer. */
+function elementKind(names, boundary = true) {
+  const openRe = new RegExp(`<(${names.join('|')})${boundary ? '\\b' : ''}`, 'gi');
+  const closeRes = {};
+  const cached = {};
+  const dead = {};
+  for (const n of names) closeRes[n] = new RegExp(`<\\/${n}\\s*>`, 'gi');
+  return (text, pos) => {
+    openRe.lastIndex = pos;
+    for (let m = openRe.exec(text); m; m = openRe.exec(text)) {
+      const name = m[1].toLowerCase();
+      if (dead[name]) continue;
+      const from = m.index + m[0].length;
+      let c = cached[name];
+      if (!c || c.index < from) {
+        closeRes[name].lastIndex = from;
+        const cm = closeRes[name].exec(text);
+        if (!cm) { dead[name] = true; continue; }
+        c = cached[name] = { index: cm.index, end: cm.index + cm[0].length };
+      }
+      return { start: m.index, end: c.end };
+    }
+    return null;
+  };
+}
+
+/**
+ * Replace every leftmost match among `kinds` (finders returning `{start, end}`
+ * or null) with `fn(matchedText)`, in one forward pass: the same result as one
+ * global alternation regex of the same spans, without its restart-per-opener
+ * cost. `fn` defaults to deleting the match.
+ */
+function replaceSpans(text, kinds, fn) {
+  const s = String(text == null ? '' : text);
+  const found = kinds.map(() => undefined);
+  let pos = 0;
+  let copied = 0;
+  let out = '';
+  for (;;) {
+    let best = null;
+    for (let k = 0; k < kinds.length; k++) {
+      if (found[k] === null) continue;
+      if (found[k] === undefined || found[k].start < pos) found[k] = kinds[k](s, pos);
+      if (found[k] && (!best || found[k].start < best.start)) best = found[k];
+    }
+    if (!best) break;
+    out += s.slice(copied, best.start) + (fn ? fn(s.slice(best.start, best.end)) : '');
+    copied = pos = best.end;
+  }
+  return copied === 0 ? s : out + s.slice(copied);
+}
+
+const COMMENT_KIND = delimitedKind('<!--', '-->');
+
+/** Terminated `<!-- ... -->` comments, each replaced by `fill(comment)` (default: removed). */
+function stripHtmlComments(text, fill) {
+  return replaceSpans(text, [COMMENT_KIND], fill);
+}
+
+/** `<...>` tags, each replaced by `fill(tag)` (default: removed). */
+function stripTags(text, fill) {
+  return replaceSpans(text, [tagKind], fill);
+}
+
+/** Terminated `<name>...</name>` elements for the given lower-case tag names. */
+function stripElements(text, names, fill, boundary) {
+  return replaceSpans(text, [elementKind(names, boundary !== false)], fill);
+}
+
+/** HTML comments and JSX comments, leftmost first. */
+function replaceMarkupComments(text, fill) {
+  return replaceSpans(text, [COMMENT_KIND, jsxCommentKind], fill);
+}
+
+/** Template tags `{% %}`, `{# #}`, `<% %>`. */
+function stripTemplateTags(text) {
+  return replaceSpans(text, [delimitedKind('{%', '%}'), delimitedKind('{#', '#}'), delimitedKind('<%', '%>')]);
+}
+
+/** Inner text of the first `<body ...>...</body>`, or null (never a regex restart per `<body`). */
+function bodyInner(html) {
+  const s = String(html || '');
+  const open = /<body/i.exec(s);
+  if (!open) return null;
+  const gt = s.indexOf('>', open.index + 5);
+  if (gt === -1) return null;
+  const close = /<\/body>/gi;
+  close.lastIndex = gt + 1;
+  const cm = close.exec(s);
+  return cm ? s.slice(gt + 1, cm.index) : null;
+}
+
 /**
  * A single-page-app SHELL: a full HTML document whose body is only the mount
  * point the framework renders into (`<app-root>`, `<div id="root">`,
@@ -188,14 +338,11 @@ function isEmailTemplate(relPath, content) {
  */
 function isSpaShell(content) {
   const html = String(content || '');
-  const m = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-  if (!m) return false;
-  const body = m[1]
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, '')
-    .replace(/<!--[\s\S]*?-->/g, '');
+  const inner = bodyInner(html);
+  if (inner === null) return false;
+  const body = stripHtmlComments(stripElements(stripElements(inner, ['script'], undefined, false), ['noscript'], undefined, false));
   const hasMount = /<app-root\b|<(?:div|main)[^>]*\bid=["'](?:root|app|__next|__nuxt|svelte|q-app)["']/i.test(body);
-  const text = body.replace(/<[^>]+>/g, '').replace(/\s+/g, '');
+  const text = stripTags(body).replace(/\s+/g, '');
   return hasMount && text.length < 40;
 }
 
@@ -223,14 +370,11 @@ function isSpaShell(content) {
 function isScriptCarrier(content) {
   const html = String(content || '');
   if (!/<html[\s>]/i.test(html) || !/<head[\s>]/i.test(html)) return false;
-  const m = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-  if (!m) return false;
-  const body = m[1]
-    .replace(/<(script|noscript|template|style)\b[\s\S]*?<\/\1\s*>/gi, '')
-    .replace(/<!--[\s\S]*?-->/g, '');
+  const inner = bodyInner(html);
+  if (inner === null) return false;
+  const body = stripHtmlComments(stripElements(inner, ['script', 'noscript', 'template', 'style']));
   if (/\{\{|\{%-?\s*(?:block|include|extends|embed|macro|call)\b|<%[-=]/.test(body)) return false;
-  const rest = body
-    .replace(/\{%[\s\S]*?%\}|\{#[\s\S]*?#\}|<%[\s\S]*?%>/g, '');
+  const rest = stripTemplateTags(body);
   return !/<[a-zA-Z]/.test(rest) && rest.trim() === '';
 }
 
@@ -373,6 +517,12 @@ module.exports = {
   importedHtmlName,
   EMAIL_TEMPLATE_DIR_RE,
   isSpaShell,
+  stripHtmlComments,
+  stripTags,
+  stripElements,
+  replaceMarkupComments,
+  stripTemplateTags,
+  bodyInner,
   isScriptCarrier,
   isImageRenderer,
   hasSourceFiles,
