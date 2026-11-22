@@ -21,9 +21,8 @@ const _noiseRemote = require('../core/noise-remote');
 
 /** The raw reason a check could not run (src/core/diagnostic.js), shown on the user's own machine. */
 function diagnosticLine(check) {
-  return check && typeof check.diagnostic === 'string' && check.diagnostic
-    ? `${COLORS.dim}reason: ${printableDiagnostic(check.diagnostic)}${COLORS.reset}`
-    : '';
+  const text = check && typeof check.diagnostic === 'string' ? printableDiagnostic(check.diagnostic) : '';
+  return text ? `${COLORS.dim}reason: ${text}${COLORS.reset}` : '';
 }
 
 class ConsoleReporter {
@@ -95,7 +94,7 @@ class ConsoleReporter {
       console.log(`  ${mark} ${COLORS.bold}${where}${COLORS.reset}`);
       const msg = c.message || c.name;
       if (msg) console.log(`      ${msg}`);
-      if (c.diagnostic) console.log(`      ${diagnosticLine(c)}`);
+      { const d = diagnosticLine(c); if (d) console.log(`      ${d}`); }
       if (c.suggestion) console.log(`      ${COLORS.dim}→ ${c.suggestion}${COLORS.reset}`);
       // The exact line that silences THIS finding, verified against the
       // matcher (move 25). Friction on a false positive is what turns a
@@ -217,7 +216,7 @@ class ConsoleReporter {
           if (check.message) {
             console.log(`      ${COLORS.dim}${check.message}${COLORS.reset}`);
           }
-          if (check.diagnostic) console.log(`      ${diagnosticLine(check)}`);
+          { const d = diagnosticLine(check); if (d) console.log(`      ${d}`); }
         }
       }
     } else {
@@ -242,7 +241,7 @@ class ConsoleReporter {
         if (check.file) {
           console.log(`      ${COLORS.dim}file: ${check.file}:${check.line || ''}${COLORS.reset}`);
         }
-        if (check.diagnostic) console.log(`      ${diagnosticLine(check)}`);
+        { const d = diagnosticLine(check); if (d) console.log(`      ${d}`); }
         if (check.suggestion) {
           console.log(`      ${COLORS.yellow}fix: ${check.suggestion}${COLORS.reset}`);
         }
@@ -255,7 +254,7 @@ class ConsoleReporter {
           if (check.message) {
             console.log(`      ${COLORS.dim}${check.message}${COLORS.reset}`);
           }
-          if (check.diagnostic) console.log(`      ${diagnosticLine(check)}`);
+          { const d = diagnosticLine(check); if (d) console.log(`      ${d}`); }
         }
       }
     }

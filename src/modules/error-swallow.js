@@ -137,7 +137,7 @@ const { HARNESS_DIR_RE } = require('../core/scan-scope');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const { classifyEmptyCatch, enclosingContext, enclosingBlocks, isTeardownName, nameWords, tryBlockBefore } = require('../core/guarded-catch');
 const { createNeverRejects } = require('../core/never-rejects');
-const { compensationScopeFindings } = require('../core/compensation-scope');
+const { compensationScopeFindings, SCOPE_BUDGET_CODE } = require('../core/compensation-scope');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -860,8 +860,8 @@ class ErrorSwallowModule extends BaseModule {
       // A throw (or a file over the work cap) is this FILE not checked for compensation, never a crash of the whole module.
       this._flag(this._result, `error-swallow:compensation-unchecked:${rel}:1`, {
         severity: 'info', file: rel, line: 1,
-        // compensation-scope.js throws a RangeError whose text is its own budget sentence (line cap, step cap): authored, so it stays
-        ...failureDetails(err instanceof RangeError ? `NOT CHECKED for compensation scope: ${err.message}` : 'NOT CHECKED for compensation scope.', err),
+        // compensation-scope.js marks its own budget errors (line cap, step cap) with SCOPE_BUDGET_CODE: their text is authored, so it stays
+        ...failureDetails(err && err.code === SCOPE_BUDGET_CODE ? `NOT CHECKED for compensation scope: ${err.message}` : 'NOT CHECKED for compensation scope.', err),
         suggestion: 'The other error-swallow rules ran on this file; only the compensation analysis was skipped.',
       });
       return 0;
