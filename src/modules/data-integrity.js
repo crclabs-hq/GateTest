@@ -17,6 +17,7 @@ const { repoRelative } = require('../core/repo-path');
 const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const { isOperatorCliFile } = require('../core/operator-cli');
 const { findWebStorageSecretWrites } = require('../core/web-storage-secrets');
+const { withoutRowIds } = require('../core/record-id-names');
 const { findRelayAcceptAsDelivered } = require('../core/relay-delivery-claims');
 
 /** `pgTable(` / `sqliteTable(` / `mysqlTable(` (also `pgTableCreator` results are
@@ -331,12 +332,14 @@ class DataIntegrityModule extends BaseModule {
         // localStorage.setItem(k, JSON.stringify({token})), an error string, a
         // query param. Those all still fire, because only the `body:`/`body =`
         // position is exempt.
+        // A credential row's own id (`tokenId: auth.tokenId`) is not the credential:
+        // src/core/record-id-names.js judges the name by segments and the value too.
         // The credential word must sit INSIDE the call's own balanced
         // parentheses. The greedy `.*` in the regex above spans past the
         // closing paren, so `JSON.stringify(instance) ... is not a plain
         // token` matched on prose after the call (Gluecron box-env.ts:79).
         // Every `JSON.stringify(` on the line is judged on its own argument.
-        exempt: (line) => !stringifyCallsOnLine(line).some((c) => SENSITIVE_WORD_RE.test(c.args) && !/\bbody\s*[:=]\s*$/.test(line.slice(0, c.index))),
+        exempt: (line) => !stringifyCallsOnLine(line).some((c) => SENSITIVE_WORD_RE.test(withoutRowIds(c.args)) && !/\bbody\s*[:=]\s*$/.test(line.slice(0, c.index))),
       },
       // Credentials in web storage are judged by src/core/web-storage-secrets.js (key and value read
       // together; constant keys, wrappers and sessionStorage included) in _checkWebStorage below.
