@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { cpuClock } = require('./helpers/bounded-work');
 
 const MoneyFloatModule = require('../src/modules/money-float');
 
@@ -16,6 +17,18 @@ async function fired(src) {
     const checks = [];
     await new MoneyFloatModule().run({ addCheck(n, p) { checks.push({ n, p }); } }, { projectRoot: root });
     return checks.filter((c) => c.p === false).map((c) => c.n.replace(/:\d+$/, '').replace('src/a.ts', 'a'));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+// CPU milliseconds of the module run alone (thread CPU time, tests/helpers/bounded-work.js): the scratch repo is written before the clock
+// starts, and a loaded machine or shared CI runner stretches wall time (took 1137 ms and 615 ms on a loaded runner) but not CPU time.
+async function cpuMsOf(src) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-mf-hours-'));
+  try {
+    fs.mkdirSync(path.join(root, 'src'));
+    fs.writeFileSync(path.join(root, 'src/a.ts'), src);
+    const t0 = cpuClock();
+    await new MoneyFloatModule().run({ addCheck() {} }, { projectRoot: root });
+    return cpuClock() - t0;
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 const ARITH = ['money-float:arithmetic:a'];
@@ -197,21 +210,18 @@ describe('money-float: hour and count quantities named cost/margin', () => {
   it('PERF: one megabyte of assignment lines is scanned in linear time (under 500 ms)', async () => {
     let src = H + 'let cost = hours;\n';
     for (let i = 0; src.length < 1000000; i += 1) src += `const w${i} = x${i} + y; cost = hours + a${i};\n`;
-    const t = Date.now();
-    await fired(src + 'margin -= cost;\n');
-    assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
+    const ms = await cpuMsOf(src + 'margin -= cost;\n');
+    assert.ok(ms < 500, `took ${ms.toFixed(0)} ms of CPU`);
   });
   it('PERF: one megabyte of long cast and wrapped-target lines stays linear', async () => {
     const big = Array.from({ length: 45 }, (_, i) => `a${i}: number`).join(', ');
     let src = H + 'let cost = hours;\n';
     for (let i = 0; src.length < 1000000; i += 1) src += `(cost as { ${big} }) = q${i}; ((((cost)))) ;\n`;
-    const t = Date.now();
-    await fired(src + 'margin -= cost;\n');
-    assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
+    const ms = await cpuMsOf(src + 'margin -= cost;\n');
+    assert.ok(ms < 500, `took ${ms.toFixed(0)} ms of CPU`);
   });
   it('PERF: a 200000-link assignment chain on one line is bounded', async () => {
-    const t = Date.now();
-    await fired(HC + 'a' + '= a'.repeat(200000) + ' = hours;\nmargin -= cost;\n');
-    assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
+    const ms = await cpuMsOf(HC + 'a' + '= a'.repeat(200000) + ' = hours;\nmargin -= cost;\n');
+    assert.ok(ms < 500, `took ${ms.toFixed(0)} ms of CPU`);
   });
 });
