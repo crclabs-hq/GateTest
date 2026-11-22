@@ -568,6 +568,23 @@ const PARAM_CHECK_FN_RE = /\b\w*(?:verify|compare|equal|match|valid|check|lookup
 const READ_ONLY_REASON_RE = /\b(?:public read(?:-only)?|static assets?|usernames? are public)\b/i;
 const ANY_METHOD_REASON_RE = /\b(?:health[- ]?check|webhook signature (?:is )?verified)\b/i;
 
+// `// gatetest: public-by-design: <reason>`: the repo's own statement, on the handler, that it is open
+// on purpose. The reason is REQUIRED: at least three words and 15 characters, and not a stand-in.
+const PUBLIC_ANNOTATION_RE = /\bgatetest:\s*public-by-design\s*:\s*(\S[^\n]*)/i;
+const REASON_STAND_IN_RE = /^(?:todo|tbd|n\/a|na|none|no reason|because|reason|public|ok|fixme|xxx|\.+|-+)$/i;
+
+/** Does any comment line carry the annotation with a stated reason? A bare marker never counts. */
+function hasAnnotatedPublicRoute(commentText) {
+  for (const line of commentText.split(/\r?\n/)) {
+    const m = PUBLIC_ANNOTATION_RE.exec(line);
+    if (!m) continue;
+    const reason = m[1].replace(/\*\/\s*$/, '').trim();
+    const words = reason.split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w));
+    if (reason.length >= 15 && words.length >= 3 && !REASON_STAND_IN_RE.test(reason)) return true;
+  }
+  return false;
+}
+
 function isControlRoute(route) { return CONTROL_ROUTE_RE.test(route); }
 
 /** Every comment in `text` (line and block), joined. */
@@ -583,6 +600,7 @@ function commentsIn(text) {
  * grepped and reviewed; free text cannot.
  */
 function hasPublicByDesignReason(commentText, method = 'GET') {
+  if (hasAnnotatedPublicRoute(commentText)) return true;
   const re = /public[- ]by[- ]design/i;
   const mutating = MUTATING.has(String(method).toUpperCase());
   for (const line of commentText.split(/\r?\n/)) {
@@ -643,6 +661,76 @@ function gatesWithReject(text, condTest, valueTest) {
     if (REJECT_RE.test(consequentAt(src, open + cond.length + 2))) return true;
   }
   return false;
+}
+
+// The request's own Authorization header: `req.headers.authorization`, `headers['authorization']`,
+// `headers.get('authorization')`.
+const PRESENTED_CREDENTIAL_RE = /\bheaders\s*(?:\??\.\s*authorization\b|\[\s*['"`]authorization['"`]\s*\]|\??\.\s*get\s*\(\s*['"`]authorization['"`]\s*\))/i;
+// A callee that names verifying, not parsing or logging (`tallrigAuth`, `checkBearer`, `verifyKey`).
+const VERIFYING_CALLEE_RE = /auth|verif|check|valid|compar|equal|match|bearer|token|secret|signature|credential/i;
+const DENIAL_BODY_RE = /\b4\d\d\b|\bunauthori[sz]ed\b|\bforbidden\b|\bnew\s+\w*Error\b|\bnext\s*\(\s*(?:new\b|err\w*|error\w*)/i;
+
+/** `!v`, `!v.ok`, `v === false|null|undefined`, `v.ok === false`, `v.ok !== true`: the verdict FAILED. */
+function isFailedVerdict(cond, v) {
+  const x = `${escapeRe(v)}(?:\\??\\.[A-Za-z_$][\\w$]*)*`;
+  const norm = cond.replace(/\s+/g, ' ').trim();
+  return new RegExp(`^(?:!\\s*${x}|${x}\\s*(?:===?)\\s*(?:false|null|undefined)|${x}\\s*!==\\s*true)$`).test(norm);
+}
+
+/** The statement after a verdict is `if (<failed verdict>) <return|throw a refusal>`, with no else. */
+function refusesFailedVerdict(code, stmt, v) {
+  if (!stmt) return false;
+  const [a, b] = stmt;
+  const im = /^\s*if\s*\(/.exec(code.slice(a, b));
+  if (!im) return false;
+  const open = a + im[0].length - 1;
+  const condLen = balancedArgs(code, open).length;
+  if (!isFailedVerdict(code.slice(open + 1, open + 1 + condLen), v)) return false;
+  if (/^\s*else\b/.test(code.slice(b, b + 12))) return false;
+  const body = code.slice(open + condLen + 2, b).trim().replace(/^\{\s*|\s*\}$/g, '');
+  const first = topStatements(body)[0];
+  const stmtText = first ? body.slice(first[0], first[1]) : '';
+  return /^\s*(?:return|throw)\b/.test(stmtText) && DENIAL_BODY_RE.test(stmtText) && !/\bnext\s*\(\s*\)/.test(stmtText);
+}
+
+/**
+ * A middleware body that VERIFIES the request's Authorization header (#23574, rebuilt after the #9923
+ * review): after statements that only read (no `if`, `return`, `throw`, `try` and no effectful call),
+ * `const v = [await] fn(<header>, <something else>)`, where `fn` is named for verifying (not
+ * `parseHeader`, `logIt`) and the other argument is not the header again, then the NEXT statement is
+ * `if (<v failed>) return|throw <a 4xx / error>` with no else. A verdict computed and ignored, a
+ * rejection on SUCCESS, an early `return next()`, and a denial inside `try` / `catch` are not matched.
+ */
+function headerVerifyingGuard(def) {
+  const code = maskOf(def);
+  if (!/^\s*\{/.test(code)) return false;
+  const base = code.indexOf('{') + 1;
+  const stmts = topStatements(code.slice(base, code.lastIndexOf('}'))).map(([a, b]) => [a + base, b + base]);
+  for (let i = 0; i < stmts.length; i += 1) {
+    const t = code.slice(stmts[i][0], stmts[i][1]);
+    const d = /^\s*(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\(/.exec(t);
+    if (d && VERIFYING_CALLEE_RE.test(d[2].split('.').pop())) {
+      const open = stmts[i][0] + d[0].length - 1;
+      const argText = balancedArgs(code, open);
+      const tail = code.slice(open + argText.length + 2, stmts[i][1]).replace(/;/g, '');
+      const raw = topArgs(balancedArgs(def, open));
+      const hdr = raw.findIndex((x) => PRESENTED_CREDENTIAL_RE.test(x));
+      const other = raw.filter((x, k) => k !== hdr && x.replace(/\s+/g, '') !== '' && x.replace(/\s+/g, '') !== raw[hdr].replace(/\s+/g, ''));
+      if (!/\S/.test(tail) && hdr !== -1 && other.length > 0) return refusesFailedVerdict(code, stmts[i + 1], d[1]);
+    }
+    if (/^\s*(?:if\b|return\b|throw\b|try\b|switch\b|for\b|while\b)/.test(t) || callsIn(t).some(callIsEffectful)) return false;
+  }
+  return false;
+}
+
+/** Same-file middleware passed BY NAME before the handler (every argument but the path and the last) that verifies the header, or is a declared gate. */
+function middlewareProtects(content, callExpr, declared) {
+  const masked = stripStringsAndComments(callExpr);
+  const open = masked.indexOf('(');
+  const all = open === -1 ? [] : topArgs(balancedArgs(masked, open));
+  const args = all.slice(1, -1).map((a) => a.replace(/\s+as\s+[\s\S]*$/, '').trim()).filter((a) => /^[A-Za-z_$][\w$]*$/.test(a));
+  const fns = namedFunctionBodies(content);
+  return args.some((a) => declared.has(a) || (fns.has(a) && headerVerifyingGuard(fns.get(a))));
 }
 
 /** A credential compared/verified with the failure path rejecting. */
@@ -1000,7 +1088,7 @@ function makeGuardClassifier(projectRoot, files) {
     if (refusesOnAuth(code, params, { refusers: navigationRefusers(def.text), imported: importedLocals(def.text) })) return true;
     const inner = (n) => classify(def.file, def.text, n, new Set());
     return leadingGateCall(code, code.indexOf('{') + 1, params,
-      (n) => n !== def.name && (AUTH_SIGNAL_RE.test(n) || provesGate(def.file, def.text, n, depth + 1, seen)), inner) !== null;
+      (n) => n !== def.name && (AUTH_SIGNAL_RE.test(n) || provesGate(def.file, def.text, n, depth + 1, seen)), inner, { inDefinition: true }) !== null;
   };
   return (file, content) => {
     const kindOf = (name) => classify(file, content, name, new Set());
@@ -1211,13 +1299,36 @@ function shadowed(name, params, code) {
   return new RegExp(`\\b(?:const|let|var|function|class)\\s+${n}(?![\\w$])|\\b(?:const|let|var)\\s*[\\[{][^=;]*(?<![\\w$.])${n}(?![\\w$])|(?<![\\w$.])${n}\\s*=(?![=>])`).test(code);
 }
 
+/** A returned or thrown rejection: `throw`, a Response with a 4xx status, or a call whose first argument is a literal 4xx status (`refuse(403, ..)`). */
+function isRejectionStmt(t) {
+  if (/^\s*throw\b/.test(t)) return true;
+  const m = /^\s*return\s+(?:await\s+)?(?:new\s+)?([\s\S]*?);?\s*$/.exec(t);
+  return Boolean(m) && (/^[A-Za-z_$][\w$.]*\s*\(\s*4\d\d\s*[,)]/.test(m[1]) || /\bstatus\s*:\s*4\d\d\b/.test(m[1]));
+}
+
+/**
+ * A bare `if (<cond>) <rejection>` (no else) ahead of a gate's own auth read, as in
+ * `if (!sameOriginWrite(req)) return siteAnswer(403, ..)`. It can only turn a caller away, never
+ * admit one, so it does not disqualify the gate that follows. Its body must reject: a plain
+ * success value returned early (`if (isPublic) return { ok: true }`) is a bypass and does not match.
+ */
+function isRejectingPrecondition(t) {
+  const im = /^\s*if\s*\(/.exec(t);
+  if (!im) return false;
+  const condLen = balancedArgs(t, im[0].length - 1).length;
+  const rest = t.slice(im[0].length + condLen + 1).trim();
+  if (/\belse\b/.test(rest)) return false;
+  const body = rest.startsWith('{') ? rest.replace(/^\{\s*|\s*\}$/g, '') : rest;
+  return topStatements(body).length === 1 && isRejectionStmt(body);
+}
+
 /**
  * The gate call that opens a body, or null. After the benign reads, the FIRST
  * statement must be exactly one of: `return [await] G(req, ..)`;
  * `const|let r = await G(req, ..)` followed by `if (r instanceof Response) return r;`
  * or `if (r) return r;`; or a bare `await G(req, ..);` where G throws. Returns { name, at }.
  */
-function leadingGateCall(code, from, params, isGate, kindOf) {
+function leadingGateCall(code, from, params, isGate, kindOf, opts = {}) {
   const param = firstParamName(params);
   if (!param) return null;
   const stmts = topStatements(code.slice(from)).map(([a, b]) => [a + from, b + from]);
@@ -1233,9 +1344,23 @@ function leadingGateCall(code, from, params, isGate, kindOf) {
       if (code[close] !== ')' || /\S/.test(code.slice(close + 1, b).replace(/;/g, '')) || !argsPure(args, param)) return null;
       const hit = { name: m[4], at: a + m[0].lastIndexOf(m[4]) };
       if (m[1]) return hit;
-      if (m[2]) return m[3] && resultReturned(code, stmts, i, m[2]) ? hit : null;
-      return m[3] && kindOf(m[4]) === 'stops' ? hit : null;
+      // A gate DEFINITION may call a sync verdict gate (`const o = requireOwner(req); if (o instanceof Response) return o;`)
+      if (m[2]) return (m[3] || opts.inDefinition) && resultReturned(code, stmts, i, m[2]) ? hit : null;
+      return m[3] && !opts.inTry && kindOf(m[4]) === 'stops' ? hit : null;
     }
+    // `try { const g = await gate(req); if (g instanceof Response) return g; ... } catch`: the gate leads the try body.
+    // A THROWING gate is not accepted inside it (the catch may swallow the denial); a returned verdict is.
+    if (/^\s*try\s*\{/.test(t)) {
+      const open = a + t.indexOf('{');
+      let depth = 0;
+      let close = -1;
+      for (let k = open; k < b && close === -1; k += 1) {
+        if (code[k] === '{') depth += 1;
+        else if (code[k] === '}' && (depth -= 1) === 0) close = k;
+      }
+      return close === -1 ? null : leadingGateCall(code.slice(0, close), open + 1, params, isGate, kindOf, { ...opts, inTry: true });
+    }
+    if (opts.inDefinition && isRejectingPrecondition(t)) continue;
     if (callsIn(t).some(callIsEffectful)) return null;
   }
   return null;
@@ -1246,17 +1371,95 @@ function leadingGateCall(code, from, params, isGate, kindOf) {
 // the same shape rules as a named guard. Only the exact opening shapes of
 // `leadingGateCall` are rewritten; everything else stays unprotected.
 const PROVEN_GATE_PREFIX = 'requireAuth_GT_';
-function withProvenGates(text, kindOf, params) {
+function withProvenGates(text, kindOf, params, declared = new Set()) {
   if (typeof kindOf.provesGate !== 'function') return text;
   const code = stripStringsAndComments(text);
   const from = /^\s*\{/.test(code) ? code.indexOf('{') + 1 : 0;
-  const g = leadingGateCall(code, from, params, (n) => !AUTH_SIGNAL_RE.test(n) && kindOf.provesGate(n), kindOf);
+  const g = leadingGateCall(code, from, params, (n) => !AUTH_SIGNAL_RE.test(n) && kindOf.provesGate(n), kindOf)
+    || (declared.size > 0 ? leadingDeclaredGate(code, from, params, declared, kindOf) : null);
   return g ? text.slice(0, g.at) + PROVEN_GATE_PREFIX + text.slice(g.at) : text;
+}
+
+/** The result test that follows `const v = G(..)` for a DECLARED gate: `v instanceof Response`, `!v`, `!v.ok`, `v === null|false`, or `v` itself, then a return or throw, no else. */
+function declaredVerdictGates(code, stmts, i, v) {
+  const next = stmts[i + 1];
+  if (!next) return false;
+  const t = code.slice(next[0], next[1]);
+  const im = /^\s*if\s*\(/.exec(t);
+  if (!im) return false;
+  const open = next[0] + im[0].length - 1;
+  const condLen = balancedArgs(code, open).length;
+  const cond = code.slice(open + 1, open + 1 + condLen).replace(/\s+/g, ' ').trim();
+  const x = escapeRe(v);
+  const positive = new RegExp(`^(?:${x}|${x}\\s+instanceof\\s+(?:Next)?Response)$`).test(cond);
+  if (!positive && !isFailedVerdict(cond, v)) return false;
+  if (/^\s*else\b/.test(code.slice(next[1], next[1] + 12))) return false;
+  const body = code.slice(open + condLen + 2, next[1]).trim().replace(/^\{\s*|\s*\}$/g, '');
+  const first = topStatements(body)[0];
+  const head = first ? body.slice(first[0], first[1]) : '';
+  return /^\s*(?:return|throw)\b/.test(head) && !/\bnext\s*\(\s*\)/.test(head);
+}
+
+/**
+ * A gate the repo DECLARES (`modules.authBypass.gates`): it counts only as the first effectful
+ * statement of the handler, called with the request (or a value read from it) among its arguments,
+ * and only when its result gates the response: `return G(req, ..)`; `const r = [await] G(..)` followed
+ * by `if (r) return r` / `if (r instanceof Response) return r` / `if (!r) return ..` / `if (!r.ok) return ..`;
+ * or a bare `await G(req)` that the repo proves throws. A name in the list that is merely called
+ * later, inside a branch, in a try, or whose result is ignored protects nothing.
+ */
+function leadingDeclaredGate(code, from, params, declared, kindOf) {
+  const param = firstParamName(params);
+  if (!param) return null;
+  const stmts = topStatements(code.slice(from)).map(([a, b]) => [a + from, b + from]);
+  for (let i = 0; i < stmts.length; i += 1) {
+    const [a, b] = stmts[i];
+    const t = code.slice(a, b);
+    const m = /^\s*(?:(return)\s+|(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*)?(await\s+)?([A-Za-z_$][\w$]*)\s*\(/.exec(t);
+    if (m && declared.has(m[4])) {
+      if (shadowed(m[4], params, code)) return null;
+      const open = a + m[0].length - 1;
+      const args = balancedArgs(code, open);
+      const close = open + args.length + 1;
+      if (code[close] !== ')' || /\S/.test(code.slice(close + 1, b).replace(/;/g, ''))) return null;
+      if (!new RegExp(`(?<![\\w$.])${escapeRe(param)}(?![\\w$])`).test(args)) return null;
+      const hit = { name: m[4], at: a + m[0].lastIndexOf(m[4]) };
+      if (m[1]) return hit;
+      if (m[2]) return declaredVerdictGates(code, stmts, i, m[2]) ? hit : null;
+      return m[3] && kindOf(m[4]) === 'stops' ? hit : null;
+    }
+    if (callsIn(t).some(callIsEffectful)) return null;
+  }
+  return null;
 }
 /** The classifier as the shape rules see it: a rewritten gate name is looked up by its real name. */
 function unwrapGateKind(kindOf) {
   const f = (name) => kindOf(name.startsWith(PROVEN_GATE_PREFIX) ? name.slice(PROVEN_GATE_PREFIX.length) : name);
   return f;
+}
+
+/**
+ * Offset of a function declaration's body brace after its parameter list. A return type annotation
+ * may itself hold braces (`: Promise<{ keys: string[] } | Response> {`, `: { a: 1 } | Response {`),
+ * so the body brace is the first `{` at bracket depth 0 that follows a type's end (an identifier,
+ * `>`, `]`, `)` or `}`), not one that follows `:`, `|`, `&`, `<`, `,` or `=>`.
+ */
+function bodyBraceAfterParams(code, from) {
+  let i = from;
+  while (/\s/.test(code[i] || '')) i += 1;
+  if (code[i] !== ':') return code.indexOf('{', from);
+  let depth = 0;
+  let prev = ':';
+  for (i += 1; i < code.length; i += 1) {
+    const ch = code[i];
+    if (/\s/.test(ch)) continue;
+    if (ch === '{' && depth === 0 && /[\w$>\])}]/.test(prev)) return i;
+    if ('<([{'.includes(ch)) depth += 1;
+    else if ('>)]}'.includes(ch) && !(ch === '>' && prev === '=')) depth -= 1;
+    else if (ch === ';' && depth === 0) return -1;
+    prev = ch;
+  }
+  return -1;
 }
 
 let namedFnContent = null;
@@ -1275,7 +1478,7 @@ function namedFunctionBodies(content) {
     // A function declaration ends its match at `(`: skip the parameter list, so
     // `opts: { role: string }` is not read as the body.
     const afterParams = m[1] ? from + balancedArgs(code, from - 1).length + 1 : from - 1;
-    const open = code.indexOf('{', afterParams);
+    const open = m[1] ? bodyBraceAfterParams(code, afterParams) : code.indexOf('{', afterParams);
     const stop = code.indexOf(';', from);
     if (open === -1 || (stop !== -1 && stop < open && m[2])) {
       out.set(name, content.slice(m.index, m.index + 300));
@@ -1379,6 +1582,7 @@ function loopbackBoundFor(content, receiver) {
 class AuthBypassDetector extends BaseModule {
   constructor() {
     super('authBypass', 'Auth Bypass Detector — routes missing authentication');
+    this._declaredGates = new Set();
   }
 
   async run(result, config) {
@@ -1409,6 +1613,7 @@ class AuthBypassDetector extends BaseModule {
 
     this._checkSessionFixationAndAdminGates(projectRoot, files, result);
     this._guardClassifier = makeGuardClassifier(projectRoot, files);
+    this._declaredGates = this._readDeclaredGates(config, result);
 
     for (const file of files) {
       // Forward slashes always — findings must not differ by host OS.
@@ -1528,6 +1733,25 @@ class AuthBypassDetector extends BaseModule {
    * calls a helper of this repo that does, is not reported. Suppress a reviewed line
    * with `// auth-public` / `// no-auth`.
    */
+  /**
+   * `modules.authBypass.gates` in `.gatetest.json`: the names of this repo's own gate functions.
+   * Only plain identifiers are accepted; anything else is reported (not silently dropped).
+   */
+  _readDeclaredGates(config, result) {
+    const cfg = typeof config.getModuleConfig === 'function' ? config.getModuleConfig('authBypass') : null;
+    const raw = cfg && cfg.gates !== undefined ? cfg.gates : [];
+    const names = new Set();
+    for (const g of Array.isArray(raw) ? raw : [raw]) {
+      if (typeof g === 'string' && /^[A-Za-z_$][\w$]*$/.test(g)) { names.add(g); continue; }
+      result.addCheck('auth-bypass:config:invalid-gate', false, {
+        severity: 'warning',
+        message: `modules.authBypass.gates entry ${JSON.stringify(g)} is not a function name: it declares no gate and was not applied`,
+        fix: 'List plain function names, e.g. "gates": ["requireAdminOperator"].',
+      });
+    }
+    return names;
+  }
+
   _checkSessionFixationAndAdminGates(projectRoot, files, result) {
     const app = [];
     for (const file of files) {
@@ -1714,7 +1938,7 @@ class AuthBypassDetector extends BaseModule {
 
         const body = extractHandlerBody(content, matchIdx);
         const kindOf = this._guardClassifier(file, content);
-        if (hasAuth(withoutInertGuards(withProvenGates(stripComments(body), kindOf, paramListAt(content, matchIdx)), unwrapGateKind(kindOf)))) continue;
+        if (hasAuth(withoutInertGuards(withProvenGates(stripComments(body), kindOf, paramListAt(content, matchIdx), this._declaredGates), unwrapGateKind(kindOf)))) continue;
         if (hasPublicByDesignReason(context + '\n' + lineText + '\n' + commentsIn(body), method)) continue;
 
         // A method stub that only 405s is not an endpoint.
@@ -1807,6 +2031,8 @@ class AuthBypassDetector extends BaseModule {
         // The check may live in a same-file function passed by name.
         const named = namedHandlerBodies(content, body);
         const all = body + '\n' + named;
+        // Middleware passed by name ahead of the handler that verifies the Authorization header, or a declared gate.
+        if (middlewareProtects(content, body, this._declaredGates)) continue;
         // A loopback guard counts only when its result gates the handler: an
         // `if (!guard(..)) return`, or middleware passed in the route's
         // arguments. A referenced, aliased or ignored guard is nothing.
