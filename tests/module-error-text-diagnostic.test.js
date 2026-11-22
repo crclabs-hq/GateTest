@@ -152,6 +152,7 @@ const ALLOWED_LINES = [
   ['src/modules/live-crawler-browser-engine.js', 'jsErrors.push', 'the customer page\'s own pageerror event'],
   ['src/modules/visual-regression.js', '(${viewport.name}): ${err.message}`);', 'in the err.refused branch the message is accessBlock\'s own authored refusal sentence, not an exception'],
   ['src/modules/live-crawler-report.js', 'message: e.message || null', 'e is a crawl-error record whose message is already an authored sentence (its raw text is e.diagnostic)'],
+  ['src/modules/error-swallow.js', 'err instanceof RangeError', 'a RangeError from compensation-scope.js is its own authored budget sentence (line cap, step cap); anything else is the diagnostic'],
   ['src/modules/estate-helpers.js', 'done({ error: { code', 'a probe\'s own socket error object, carried as evidence of the host probed; follow-up'],
 ];
 
