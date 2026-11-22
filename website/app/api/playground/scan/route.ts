@@ -99,8 +99,8 @@ const scanGrade = require("@/app/lib/scan-grade") as {
   coverageQualifier: (coverage: { scanned: number; total: number; partial: boolean } | null | undefined) => string;
 };
 
-function problem(status: number, error: string) {
-  return NextResponse.json({ error }, { status });
+function problem(status: number, error: string, code: string) {
+  return NextResponse.json({ error, code }, { status });
 }
 
 export async function POST(req: NextRequest) {
@@ -115,7 +115,12 @@ export async function POST(req: NextRequest) {
   const limit = await freeSuiteGuard(req);
   if (!limit.allowed) {
     return NextResponse.json(
-      { error: `Too many free scans — wait and try again (${freeSuiteLimitWords()}).` },
+      {
+        error: `Too many free scans — wait and try again (${freeSuiteLimitWords()}).`,
+        code: "free_scan_limited",
+        // A number, never free text: the MCP tools render "try again in about N seconds" from it.
+        ...(typeof limit.body?.retryAfter === "number" ? { retryAfter: limit.body.retryAfter } : {}),
+      },
       { status: 429, headers: limit.headers }
     );
   }
@@ -124,24 +129,24 @@ export async function POST(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
-    return problem(400, "Invalid JSON body");
+    return problem(400, "Invalid JSON body", "invalid_request");
   }
-  if (!isPlainObject(body)) return problem(400, "Invalid JSON body");
+  if (!isPlainObject(body)) return problem(400, "Invalid JSON body", "invalid_request");
 
   const repoUrl = (body.repo_url || "").trim().replace(/\.git$/, "");
 
   if (!repoUrl) {
-    return problem(400, "repo_url is required");
+    return problem(400, "repo_url is required", "repo_url_invalid");
   }
   // The parsed hostname decides the platform (repo-url.js); this surface reads
   // public GitHub repositories only. runScan parses the same URL strictly.
   const parsedRepo = parseHostedRepoUrl(repoUrl);
   if (parsedRepo && parsedRepo.host === "gluecron") {
     const notice = needsSignInNotice(parsedRepo.owner, parsedRepo.repo);
-    return NextResponse.json({ error: notice.error, hint: notice.hint }, { status: 403 });
+    return NextResponse.json({ error: notice.error, hint: notice.hint, code: "private_repo_sign_in" }, { status: 403 });
   }
   if (!parsedRepo || parsedRepo.host !== "github") {
-    return problem(400, "repo_url must be a public github.com URL — e.g. https://github.com/owner/repo");
+    return problem(400, "repo_url must be a public github.com URL — e.g. https://github.com/owner/repo", "repo_url_invalid");
   }
 
   const scanId = `scn_${crypto.randomBytes(9).toString("hex")}`;

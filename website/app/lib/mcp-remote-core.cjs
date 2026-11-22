@@ -15,14 +15,17 @@
 'use strict';
 
 const MODULES = require('./mcp-remote-modules.json');
-const { loggedFailure, customerApiError, redactForLog } = require('./api-error');
+const { loggedFailure, customerHostedFailure, isKnownApiErrorCode, redactForLog } = require('./api-error');
 const { customerModules, customerFindings } = require('./customer-scan-payload');
-const { customerFixError, customerReason } = require('./not-checked-copy');
+const { customerFixError, customerReason, customerFailure } = require('./not-checked-copy');
 
-/** The text of a failed hosted call: the body's `code` gives an authored sentence, otherwise `HTTP <status>`; `error` is logged, never returned. */
+/** The text of a failed hosted call: the registry sentence for the body's `code` (api-error.js), else a generic sentence for the status class; `error` is logged, never returned. */
 function hostedFailure(where, status, data) {
   if (data && typeof data.error === 'string') console.error(`[mcp-remote] ${where}:`, redactForLog(data.error)); // eslint-disable-line no-console
-  return customerApiError(data, `HTTP ${Number.isInteger(status) ? status : 0}`);
+  // A 200 whose body names a failure: the route's own failure sentence when it is one of the authored ones, else the standalone sentence.
+  const hasCode = data && typeof data === 'object' && isKnownApiErrorCode(data.code);
+  if (status >= 200 && status < 300 && !hasCode && data && typeof data.error === 'string') return customerFailure(data.error);
+  return customerHostedFailure(status, data);
 }
 
 /**

@@ -42,6 +42,7 @@
 'use strict';
 
 const fs = require('fs');
+const { failureDetails } = require('../core/diagnostic');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const https = require('https');
@@ -224,7 +225,7 @@ class VisualRegressionModule extends BaseModule {
     try {
       browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
-      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
+      this._notChecked(result, 'Browser launch failed — environment likely lacks chromium binaries.', err);
       return;
     }
 
@@ -356,12 +357,13 @@ class VisualRegressionModule extends BaseModule {
     } catch (err) {
       if (err && err.refused) {
         // Refused by bot protection: nothing was compared, and it says nothing about the page.
+        // a refusal's text is the engine's own sentence (accessBlock), not an exception's
         this._notChecked(result, `Could not capture screenshot for ${route} (${viewport.name}): ${err.message}`);
         return;
       }
       result.addCheck(checkName, false, {
         severity: 'warning',
-        message: `Could not capture screenshot for ${route} (${viewport.name}): ${err.message || err}`,
+        ...failureDetails(`Could not capture screenshot for ${route} (${viewport.name}).`, err),
       });
       return;
     }
@@ -378,7 +380,7 @@ class VisualRegressionModule extends BaseModule {
     } catch (err) {
       result.addCheck(checkName, false, {
         severity: 'warning',
-        message: `Could not diff screenshot for ${route} (${viewport.name}): ${err.message || err}`,
+        ...failureDetails(`Could not compare the screenshot for ${route} (${viewport.name}).`, err),
       });
       return;
     }

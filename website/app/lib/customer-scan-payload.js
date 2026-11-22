@@ -1,20 +1,13 @@
 'use strict';
 
 /**
- * THE serializer every customer-facing scan/module payload passes through (Doctrine #4). A module record leaves
- * the box only as this function builds it:
- *   - a CLOSED list of structured keys (name, status, counts, bands, severity, the redaction markers);
- *   - `details` lines, `skipped`, `crashed` and `notChecked` mapped through the authored mappers
- *     (not-checked-copy.js): an authored sentence or a finding in the customer's own code passes, anything else is
- *     the "could not complete" sentence;
- *   - `findings` rebuilt key by key (rule, severity, message, repo-relative file, line);
- *   - a `diagnostic` key (raw producer text) is dropped to the operator log; every other key (error, reason, message, hint, cost and token counters, anything added later) is DROPPED.
- * The raw text goes to the operator log through redactForLog. Stored rows pass through it on read, so a row written
- * before this existed is covered too.
- *
- * Pure apart from the log line; no requires beyond the two sibling modules (sync-lib ships them with it).
+ * THE serializer every customer-facing scan/module payload passes through (Doctrine #4): a CLOSED list of structured keys;
+ * `details`, `skipped`, `crashed` and `notChecked` mapped through the authored mappers (not-checked-copy.js); `findings`
+ * rebuilt key by key (rule, severity, message, repo-relative file, line); every other key (error, reason, message, hint,
+ * `diagnostic`, anything added later) dropped, its raw text going to the operator log through redactForLog. Stored rows pass
+ * through it on read. Pure apart from the log line.
  */
-const { customerDetail, customerReason, stripWorkRoot, leaksInternals, isFindingFilePath, RULE_ID } = require('./not-checked-copy');
+const { customerDetail, customerReason, stripWorkRoot, leaksInternals, customerRuleId, isFindingFilePath } = require('./not-checked-copy');
 const { redactForLog } = require('./api-error');
 
 const STATUSES = new Set(['passed', 'failed', 'skipped', 'pending', 'running', 'deferred', 'warning', 'complete']);
@@ -60,7 +53,7 @@ function findingOf(f, workspaceRoot) {
   const rawMessage = typeof f.message === 'string' ? stripWorkRoot(f.message, workspaceRoot).slice(0, MAX_MESSAGE) : '';
   const message = rawMessage && !leaksInternals(rawMessage) ? rawMessage : 'This finding\'s text could not be shown.';
   const out = {
-    rule: typeof f.rule === 'string' && RULE_ID.test(f.rule) ? f.rule : undefined,
+    rule: typeof f.rule === 'string' ? customerRuleId(stripWorkRoot(f.rule, workspaceRoot), f.module) : undefined,
     severity: SEVERITIES.has(f.severity) ? f.severity : 'info',
     message,
     file,

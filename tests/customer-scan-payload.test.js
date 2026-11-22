@@ -207,7 +207,7 @@ test('a detail line passes unchanged unless it names one of OUR two box prefixes
   assert.equal(copy.customerDetail(`${ROOT}/src/a.js: bad`, ROOT), 'src/a.js: bad', 'the first repo directory is kept');
   assert.equal(copy.customerDetail(`/private${ROOT}/src/a.js: bad`, ROOT), 'src/a.js: bad', 'the /private realpath twin');
   assert.equal(copy.customerDetail(`${ROOT}/gatetest-scan-Ab12Cd/x.js: bad`, ROOT), 'gatetest-scan-Ab12Cd/x.js: bad', 'a customer top directory named like the workspace is kept');
-  assert.equal(copy.customerDetail(`src/a.js: bad in ${ROOT}`, ROOT), 'src/a.js: bad in ', 'a bare root with no slash is removed');
+  assert.equal(copy.customerDetail(`src/a.js: bad in ${ROOT}`, ROOT), 'src/a.js: bad in .', 'a bare root with no slash names the repository root');
   assert.equal(copy.customerDetail(`${ROOT}/src/a.js: bad`), `${ROOT}/src/a.js: bad`, 'no root passed: a finding is left as written');
   assert.equal(copy.relativiseWorkPaths('/tmp/gatetest-scan-Ab12Cd/src/a.js'), 'src/a.js', 'the name pattern applies only to non-finding text and only without a root');
 });

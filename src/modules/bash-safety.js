@@ -6,6 +6,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const { marker } = require('../core/inline-markers');
 const { stripShellLiterals } = require('../core/source-strip');
 const { collectShellScripts } = require('../core/shell-files');
@@ -757,7 +758,7 @@ class BashSafetyModule extends BaseModule {
         severity: 'info',
         notChecked: true,
         file: rel,
-        message: `apostrophe-in-param-expansion not checked for ${rel}: ${err && err.message ? err.message : String(err)}`,
+        ...failureDetails(`apostrophe-in-param-expansion not checked for ${rel}.`, err),
       });
       return;
     }

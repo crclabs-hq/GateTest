@@ -53,7 +53,7 @@
 // own gate-status.js (the console banner and the CLI summary use the same).
 const { unreadCauseText } = require('./oversize-read');
 const { moduleLabel } = require('./module-label');
-const { customerReason, customerCoverageReason } = require('./not-checked-copy');
+const { customerReason, customerCoverageReason, customerRuleId } = require('./not-checked-copy');
 const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
@@ -1145,7 +1145,7 @@ function inChangeBlockersOf(scanResult) {
     .filter((f) => f && !f.duplicateOf && f.blocking === true && f.inDiff === true)
     .map((f) => ({
       module: String(f.module || ''),
-      rule: String(f.rule || f.module || 'unknown'),
+      rule: customerRuleId(f.rule, f.module) || 'unknown',
       file: typeof f.file === 'string' ? f.file : '',
       line: Number.isInteger(f.line) ? f.line : null,
       message: String(f.message || '').replace(/\s+/g, ' ').trim().slice(0, 200),
@@ -1180,7 +1180,7 @@ function blockingFindingsOf(scanResult, counts) {
   if (counts.source === 'registry') {
     return scanResult.findings
       .filter((f) => f && !f.duplicateOf && f.blocking === true && (!counts.attributed || f.inDiff))
-      .map((f) => ({ src: f, rule: String(f.rule || f.module || 'unknown'), where: f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '', message: String(f.message || '') }));
+      .map((f) => ({ src: f, rule: customerRuleId(f.rule, f.module) || 'unknown', where: f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '', message: String(f.message || '') }));
   }
   if (counts.source !== 'legacy') return [];
   const out = [];

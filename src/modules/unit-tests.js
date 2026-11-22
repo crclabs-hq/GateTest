@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const { looksLikeMissingToolchain, isPassingTestLine, looksLikeToolchainBuildFailure, firstToolchainErrorLine } = require('../core/toolchain-signals');
 const { repoRelative } = require('../core/repo-path');
+const { diagnosticText } = require('../core/diagnostic');
 const { planTestRun } = require('../core/test-impact');
 const { customerSuiteEnv } = require('../core/suite-env');
 const flakyLedger = require('../core/flaky-ledger');
@@ -263,7 +264,7 @@ class UnitTestsModule extends BaseModule {
       const rec = flakyLedger.recordRun(projectRoot, parsed, { cfg, now: this._flakyNow(), commit: this._commitOverride, hosted: this.hosted === true });
       return { state: 'recorded', reason: null, cfg, parsed, verdicts: rec.verdicts, ambiguous: rec.ambiguous, flake: rec.flake };
     } catch (err) {
-      return { state: 'error', reason: `the ledger could not be updated (${String(err && err.message).slice(0, 80)})`, cfg };
+      return { state: 'error', reason: 'the ledger could not be updated', diagnostic: diagnosticText(err), cfg };
     }
   }
 
@@ -349,6 +350,7 @@ class UnitTestsModule extends BaseModule {
     }
     let flake;
     let message;
+    let diagnostic;
     if (ledger.state === 'recorded') {
       flake = { ...ledger.flake, state: 'recorded', reason: null };
       const f = ledger.flake;
@@ -357,11 +359,13 @@ class UnitTestsModule extends BaseModule {
         : 'Flake rate not measured — the run reported no tests';
     } else {
       flake = { measured: false, rate: null, flakyTests: 0, quarantined: 0, expired: 0, tests: 0, runs: 0, state: ledger.state, reason: ledger.reason };
+      diagnostic = ledger.diagnostic;
       message = `Flake rate not measured — ${ledger.reason}`;
     }
     result.addCheck('unit-tests:flake-ledger', true, {
       severity: 'info',
       message,
+      ...(diagnostic ? { diagnostic } : {}),
       flake,
       flaky: entries,
     });

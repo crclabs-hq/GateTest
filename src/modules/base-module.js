@@ -7,6 +7,7 @@
 const { TEST_PATH_RE, isTestPath, harnessRootDirs } = require('../core/test-paths');
 const { maskSource } = require('../core/source-strip');
 const { repoRelative } = require('../core/repo-path');
+const { failureDetails } = require('../core/diagnostic');
 const { isGateTestOutputFile, configuredReportDirRel } = require('../core/report-paths');
 // Hosted mode (GT-3.7): the one definition of "never execute anything from the scanned repo".
 const { isHosted, assertHostedExec, isAllowedHostedExec, hostedGitEnv } = require('../core/hosted-mode');
@@ -116,13 +117,14 @@ class BaseModule {
    * @param {TestResult} result
    * @param {string} reason — plain-English, e.g. "this module reads source
    *   files, not a live URL"
+   * @param {*} [err] — the caught error, if any: its raw text goes in the check's `diagnostic`,
+   *   never in `reason` (src/core/diagnostic.js)
    */
-  _notChecked(result, reason) {
-    result.addCheck(`${this.name}:not-checked`, false, {
+  _notChecked(result, reason, err) {
+    result.addCheck(`${this.name}:not-checked`, false, failureDetails(reason, err, {
       severity: 'info',
       notChecked: true,
-      message: reason,
-    });
+    }));
   }
 
   /**
