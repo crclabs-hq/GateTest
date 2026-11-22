@@ -213,7 +213,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_SSH_PASSWORD", why: "self-heal SSH password fallback" },
   { name: "GATETEST_SSH_HOSTNAMES", why: "comma list of the public hostnames GATETEST_SSH_HOST serves — self-heal runs only for a scan of one of these; unset means it never runs (so scanning someone else's domain cannot run playbooks on our box)" },
   { name: "GATETEST_SECRETS_MASTER_KEY_NEXT", why: "only during a master-key rotation: new writes use it, reads accept both (docs/ops/secrets-panel.md)" },
-  { name: "GATETEST_TRUSTED_PROXY_HOPS", why: "how many proxies WE run in front of the app (lib/client-ip.js) — the client IP for every rate limit and the admin lockout is that many entries from the RIGHT of the forwarded-for chain; unset means 1 (coolify Traefik alone, Cloudflare DNS-only). Accepted 1-16; 0 or anything else is refused (warning) and 1 is used. Set 2 only if a second proxy of ours (a gateway in front of Traefik, or Cloudflare proxying) appends too" },
+  { name: "GATETEST_TRUSTED_PROXY_HOPS", why: "how many proxies WE run in front of the app (lib/client-ip.js) — the client IP for every rate limit and the admin lockout is that many entries from the RIGHT of the forwarded-for chain; unset means 1 (the box's front door, Caddy, alone; Cloudflare DNS-only). Accepted 1-16; 0 or anything else is refused (warning) and 1 is used. Set 2 only if a second proxy of ours (a gateway in front of Caddy, or Cloudflare proxying) appends too" },
   { name: "GATETEST_TRUSTED_PROXY_CIDRS", why: "alternative to the hop count: comma list of our proxies' addresses/CIDRs (e.g. a CDN's published ranges); the forwarded-for chain is walked from the right past them. When set it replaces GATETEST_TRUSTED_PROXY_HOPS; unset uses the hop count" },
 ];
 const OPTIONAL_WHY = Object.freeze(Object.fromEntries(OPTIONAL_WHY_LIST.map((v) => [v.name, v.why])));
@@ -263,7 +263,10 @@ const IGNORED = [
       'GATETEST_TELEMETRY_DIR',
       // Node's own extra-CA variable, read (never set) by src/core/tls-intercept.js
       // to tell a local intercepting proxy's certificate from the site's.
-      'NODE_EXTRA_CA_CERTS'],
+      'NODE_EXTRA_CA_CERTS',
+      // Set only by the e2e run's own server (website/e2e/fixtures/e2e-env.ts); read by
+      // website/app/admin/primitives/visible.js so the fixture page is served there and 404s in production.
+      'GATETEST_E2E_FAKE_UPSTREAMS'],
   },
   {
     reason: "read by the scan engine (src/) from the CUSTOMER's environment when they run the CLI — not configuration of this website",
@@ -293,7 +296,9 @@ const IGNORED = [
       'NEXT_PUBLIC_LAUNCH_HN', 'NEXT_PUBLIC_LIVE_COUNTER', 'NEXT_PUBLIC_PLATFORM_API_URL', 'NEXT_PUBLIC_PLATFORM_ENTITY',
       'NEXT_PUBLIC_PLATFORM_ID', 'NEXT_PUBLIC_PLATFORM_NAME', 'NEXT_PUBLIC_PLATFORM_URL',
       'PLATFORM_SERVICE_PREFIX', 'PLATFORM_CANONICAL_HOST', 'TALLRIG_MAIL_URL', 'TALLRIG_STATUS_URL',
-      'GATETEST_RELEASE_NOTIFY_ENABLED', 'GATETEST_WEB_SCAN_BUDGET_MS'],
+      'GATETEST_RELEASE_NOTIFY_ENABLED', 'GATETEST_WEB_SCAN_BUDGET_MS',
+      // Where the deploy drain flag lives (scan-drain.js); only tests and the deploy script move it.
+      'GATETEST_DRAIN_FILE'],
   },
   {
     reason: "the secrets panel's own path overrides (where it writes the unit env file / reads the app env file) — never a secret",

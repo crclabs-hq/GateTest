@@ -109,7 +109,7 @@ describe('Gluecron-hosted job: no GitHub host is ever contacted', () => {
         assert.strictEqual(global.__GT_SNAPSHOT_CALLS__, 0, 'no GitHub archive attempt');
         assert.ok(t.calls.every((u) => u.startsWith('git.example.test')), t.calls.join(' '));
         if (ping === 404) assert.match(end, /repository not found on Merjax/);
-        else if (ping === 401) assert.match(end, /Merjax rejected GateTest's credential \(HTTP 401\)/);
+        else if (ping === 401) { assert.match(end, /its own access to the git host was refused.*on our side/); assert.strictEqual(auth.serverCredentialRejected, true, 'typed as OUR token refused (retryable)'); }
         else assert.notEqual(end, 'LOADED', 'a refused host ends unreadable, never a scan of other content');
         if (ping === 429) assert.match(end, /HTTP 429/);
       });

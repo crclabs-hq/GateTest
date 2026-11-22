@@ -2,7 +2,7 @@
 /**
  * What the /login page offers — ONE definition (Doctrine #4).
  *
- * Owner directive 2026-09-29: sign-in offers a Gluecron account, Google, and
+ * Owner directive 2026-09-29: sign-in offers a Merjax account (code ids keep the compatibility name gluecron), Google, and
  * username + password, and every provider the deployment can actually serve
  * is a button. The page decides server-side from the OAuth config getters in
  * customer-session.ts (no client fetch of /api/auth/providers), passes the
@@ -17,7 +17,7 @@
 
 /**
  * Sign-in routes that take `?next=` (a same-origin path, validated by
- * safeNext() on the way in and again in the callback). Gluecron first: it is
+ * safeNext() on the way in and again in the callback). Merjax first: it is
  * the host we steer customers to, so when it is configured it takes the
  * primary button.
  */
@@ -39,7 +39,7 @@ const HIDDEN = new Set(['gitlab']);
 /**
  * Entries shown as unavailable, with the reason, when they cannot be offered:
  * a row that cannot be clicked or focused, never a link that leads nowhere.
- * Gluecron's flow is built (app/api/auth/gluecron); it becomes a button once
+ * Merjax's flow is built (app/api/auth/gluecron); it becomes a button once
  * the deployment holds the OAuth client id. The reason never names the
  * variable, because the page is read by customers, not operators.
  */
@@ -83,7 +83,7 @@ function signInProviders({ available = {}, next = null, passwordAuth = false } =
 /**
  * Codes the OAuth callbacks redirect to /login?error=<code> with, and the
  * sentence the page shows for each. GitHub's are the original four (#819);
- * Google, GitLab and Gluecron carry a prefix so the copy can name the
+ * Google, GitLab and Merjax (code prefix `gluecron_`, the route's compatibility name) carry a prefix so the copy can name the
  * provider that failed. Anything else falls back to a generic line.
  */
 const ERROR_COPY = {

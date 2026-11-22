@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import DashboardNav from "./DashboardNav";
 
 export const metadata: Metadata = {
   title: "My Scans — GateTest",
@@ -10,5 +11,10 @@ export default function DashboardLayout({
 }: {
   children: React.ReactNode;
 }) {
-  return children;
+  return (
+    <div className="flex-1 flex flex-col bg-background">
+      <DashboardNav />
+      {children}
+    </div>
+  );
 }

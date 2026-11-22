@@ -1,6 +1,6 @@
 ﻿import Link from "next/link";
-import { TOTAL_MODULES } from "@/app/lib/module-count";
-import { TIERS } from "@/app/lib/checkout-tiers";
+import { FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { FREE_SCAN_MODULES } from "@/app/lib/public-facts";
 import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
 
 /**
@@ -14,12 +14,11 @@ import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
  * window. Rendered on both / and /pricing so it is visible before AND
  * without running a scan.
  *
- * Every number here is imported, not typed: TOTAL_MODULES (the catalogue
- * behind the Sync Rule tests) and TIERS.quick (the same object Stripe
- * checkout reads), so this section cannot drift from what the product
- * actually does.
+ * Every number here is imported, not typed: FREE_SCAN_MODULES (what the
+ * hosted free scan really runs, generated into site-stats.json) and
+ * FULL_SCAN_MODULES (the Full suite), so this section cannot drift from what
+ * the product actually does.
  */
-const FREE_MODULE_COUNT = TIERS.quick.modules.split(",").length;
 
 export default function AfterFree() {
   return (
@@ -42,7 +41,7 @@ export default function AfterFree() {
           <div className="rounded-2xl border border-border bg-surface-solid p-6">
             <h3 className="font-bold text-foreground mb-2">Free, no limit on retries</h3>
             <p className="text-sm text-muted leading-relaxed">
-              The {FREE_MODULE_COUNT}-module quick scan on a URL or a public repo needs no card
+              The {FREE_SCAN_MODULES}-module free scan on a URL or a public repo needs no card
               and no account, and you can run it again any time. The CLI and the local MCP server
               are free permanently — every tool runs on your own machine and your own API key, not
               ours.
@@ -51,8 +50,8 @@ export default function AfterFree() {
           <div className="rounded-2xl border border-border bg-surface-solid p-6">
             <h3 className="font-bold text-foreground mb-2">What a paid run adds</h3>
             <p className="text-sm text-muted leading-relaxed">
-              A Full Scan runs the rest of the {TOTAL_MODULES}-module engine instead of the free
-              {" "}{FREE_MODULE_COUNT}. Scan&nbsp;+&nbsp;Fix and Forensic add an auto-fix pull
+              A Full Scan runs the {FULL_SCAN_MODULES}-module repository suite instead of the free
+              {" "}{FREE_SCAN_MODULES}. Scan&nbsp;+&nbsp;Fix and Forensic add an auto-fix pull
               request with a regression test, a second-model review, and (Forensic only) per-finding
               AI diagnosis and a board-ready report. Charged per run, no seats, no subscription
               required.
