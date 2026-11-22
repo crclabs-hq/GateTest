@@ -156,3 +156,111 @@ describe('nPlusOne holdout — the genuine N+1 shapes keep blocking (fire contro
     assert.deepStrictEqual(await sev(fn("  for (const r of rows) {\n    const u = await db('users').where({ id: r.userId }).first();\n  }")), ['error']);
   });
 });
+
+describe('nPlusOne holdout — unknown means per-item (second review)', () => {
+  // Each pair: the paging loop whose item comes from a source the module has no name for (must fire), and
+  // the same loop fed only by the fetched batch / a literal / a loop-invariant (must stay quiet).
+  const paged = (pre, fetchWhere, tail) => fn(`${pre}  let skip = 0;\n  while (true) {\n    ${tail[0]}\n    const b = await prisma.t.findMany({ where: ${fetchWhere}, take: 20, skip });\n    if (b.length < 20) break;\n    skip += 20;\n  }`);
+  it('FIRES: the item comes from a helper, an iterator, dequeue, slice()[0], a destructuring, or a multi-hop alias', async () => {
+    const sources = [
+      'const u = await nextUser();',
+      'const u = it.next().value;',
+      'const u = q.dequeue();',
+      'const u = rows.slice(n, n + 1)[0];',
+      'const { value: u } = await gen.next();',
+      'const a = it.next().value; const b = a; const c = b; const u = c;',
+      'const {\n      id: uid,\n      name\n    } = it.next().value; const u = { id: uid };',
+    ];
+    for (const src of sources) {
+      assert.deepStrictEqual(await sev(paged('', '{ userId: u.id }', [src])), ['error'], src);
+    }
+  });
+  it('quiet twins: the same fetch reading a literal, a loop-invariant, or nothing per-item', async () => {
+    assert.deepStrictEqual(await sev(paged('', '{ userId: 7 }', [''])), []);
+    assert.deepStrictEqual(await sev(paged('', '{ userId: tenantId }', [''])), []);
+    assert.deepStrictEqual(await sev(paged('', '{ userId: Math.max(tenantId, 1) }', [''])), []);
+  });
+  it('FIRES: the cursor is reset (`skip = 0`) or taken from the per-item value; quiet: from the fetched batch', async () => {
+    assert.deepStrictEqual(await sev(fn('  let skip = 0;\n  while (true) {\n    const u = nextUser();\n    if (!u) return;\n    await prisma.order.findMany({ where: { userId: u.id }, take: 20, skip });\n    skip = 0;\n  }')), ['error']);
+    assert.deepStrictEqual(await sev(fn('  let cursor = null;\n  while (true) {\n    const item = it.next().value;\n    if (!item) break;\n    await prisma.t.findMany({ where: { userId: item.id }, take: 10, cursor: { id: cursor } });\n    cursor = item.id;\n  }')), ['error']);
+    assert.deepStrictEqual(await sev(fn('  let cursor = null;\n  while (true) {\n    const batch = await prisma.t.findMany({ take: 10, cursor: { id: cursor } });\n    if (!batch.length) break;\n    cursor = batch.at(-1).id;\n  }')), []);
+  });
+  it('FIRES: the page size is not a literal above 1 (`one`, `TAKE = 1`, an imported name, take: 2 per item); quiet: literal / const above 1', async () => {
+    const loop = (size, pre = '') => `${pre}export async function f(it) {\n  let skip = 0;\n  let x;\n  while ((x = it.next().value)) {\n    await prisma.t.findMany({ where: { id: x.id }, take: ${size}, skip });\n    skip += 1;\n  }\n}\n`;
+    for (const [size, pre] of [['one', 'const one = 1;\n'], ['TAKE', 'const TAKE = 1;\n'], ['PAGE', "import { PAGE } from './c';\n"], ['2', '']]) {
+      assert.deepStrictEqual(await sev(loop(size, pre)), ['error'], size);
+    }
+    const free = (size, pre) => `${pre}export async function f() {\n  let skip = 0;\n  while (true) {\n    const b = await prisma.t.findMany({ take: ${size}, skip });\n    if (!b.length) break;\n    skip += 100;\n  }\n}\n`;
+    assert.deepStrictEqual(await sev(free('100', '')), []);
+    assert.deepStrictEqual(await sev(free('PAGE_SIZE', 'const PAGE_SIZE = 250;\n')), []);
+    assert.deepStrictEqual(await sev(free('PAGE_SIZE', "import { PAGE_SIZE } from './c';\n")), ['error']);
+    assert.deepStrictEqual(await sev(free('one', 'const one = 1;\n')), ['error']);
+  });
+  it('FIRES: the loop ends on some OTHER `.length`; quiet: on this query\'s own result', async () => {
+    assert.deepStrictEqual(await sev(fn('  while (true) {\n    const b = await prisma.t.findMany({ take: 50 });\n    if (other.length === 0) break;\n  }')), ['error']);
+    assert.deepStrictEqual(await sev(fn('  while (true) {\n    const b = await prisma.t.findMany({ take: 50 });\n    if (b.length === 0) break;\n  }')), []);
+  });
+  it('FIRES: poll / parent walk whose query reads a per-item value taken from an iterator, with the same shape quiet beside it', async () => {
+    assert.deepStrictEqual(await sev(fn('  let r;\n  while ((r = it.next().value)) {\n    await prisma.user.findUnique({ where: { id: r.id } });\n    await sleep(100);\n  }')), ['error']);
+    assert.deepStrictEqual(await sev(fn('  for (;;) {\n    const { value, done } = await gen.next();\n    if (done) break;\n    await prisma.user.findUnique({ where: { id: value.id } });\n    await delay(10);\n  }')), ['error']);
+    assert.deepStrictEqual(await sev(fn('  let parent;\n  let r;\n  while ((r = it.next().value)) {\n    parent = r.parentId;\n    await prisma.node.findUnique({ where: { id: parent } });\n  }')), ['error']);
+    assert.deepStrictEqual(await sev(fn('  while (true) {\n    await prisma.job.findMany({ where: { open: true } });\n    await sleep(100);\n  }')), ['warning']);
+  });
+  it('FIRES: any framework handler in the file makes it not offline (fastify, hono, koa, elysia, nitro, remix, lambda, sockets, createServer, listen); quiet: the same file without one', async () => {
+    const body = (handler) => `${handler}\nexport async function seed(users) {\n  for (const u of users) {\n    await prisma.order.findMany({ where: { userId: u.id } });\n  }\n}\n`;
+    const handlers = [
+      "fastify.get('/users', async () => 1);",
+      "app.post('/x', (c) => c.json(1));",
+      "router.use('/y', mw);",
+      "server.route('/z', h);",
+      'export default defineEventHandler(async () => 1);',
+      'export const loader = async () => 1;',
+      'exports.handler = async () => 1;',
+      "io.on('connection', (s) => 1);",
+      'const s = http.createServer(app);',
+      'app.listen(3000);',
+    ];
+    for (const h of handlers) assert.deepStrictEqual(await sev(body(h), 'Scripts/server.ts'), ['error'], h);
+    assert.deepStrictEqual(await sev(body(''), 'prisma/seed.ts'), ['warning']);
+  });
+});
+
+describe('nPlusOne holdout — speed (Doctrine 14): per-loop analysis is computed once', () => {
+  const timed = async (code) => {
+    const t = Date.now();
+    await run(code);
+    return Date.now() - t;
+  };
+  const q = 'await prisma.user.findUnique({ where: { id: x.id } });\n';
+  it('160 loops, each with 90 chained assignments and 90 queries (about 1 MB) in under 1 s', async () => {
+    let code = 'export async function f(rows){\n';
+    for (let l = 0; l < 160; l += 1) {
+      code += 'for (const x of rows) {\nlet a0 = x.id;\n';
+      for (let i = 1; i <= 90; i += 1) code += `let a${i} = a${i - 1};\n`;
+      for (let i = 0; i < 90; i += 1) code += `await prisma.user.findUnique({ where: { id: a${i} } });\n`;
+      code += '}\n';
+    }
+    assert.ok(await timed(`${code}}\n`) < 1000);
+  });
+  it('the same weight in while loops with iterators, deep nesting, one loop with 400 queries, 300 loops', async () => {
+    let w = 'export async function f(it){\n';
+    for (let l = 0; l < 160; l += 1) {
+      w += `let r${l};\nwhile ((r${l} = it.next().value)) {\nlet a0 = r${l}.id;\n`;
+      for (let i = 1; i <= 90; i += 1) w += `a0 = a${i - 1 > 0 ? i - 1 : 0} ;\nlet a${i} = a0;\n`;
+      for (let i = 0; i < 90; i += 1) w += `await prisma.user.findUnique({ where: { id: a${i} } });\n`;
+      w += '}\n';
+    }
+    assert.ok(await timed(`${w}}\n`) < 1500);
+    let nest = 'export async function f(y){\n';
+    for (let i = 0; i < 120; i += 1) nest += `for (const x${i} of y) {\n`;
+    nest += q.replace('x.id', 'x1.id');
+    for (let i = 0; i < 120; i += 1) nest += '}\n';
+    assert.ok(await timed(`${nest}}\n`) < 1000);
+    let many = 'export async function f(){\nlet i = 0;\nwhile (true) {\n';
+    for (let i = 0; i < 400; i += 1) many += q.replace('x.id', `x${i}.id`);
+    assert.ok(await timed(`${many}}\n}\n`) < 1000);
+    let loops = 'export async function f(){\n';
+    for (let i = 0; i < 300; i += 1) loops += `while (it${i}.next()) {\nconst v${i} = it${i}.next().value;\n${q}}\n`;
+    assert.ok(await timed(`${loops}}\n`) < 1000);
+  });
+});

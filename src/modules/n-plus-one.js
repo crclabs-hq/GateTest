@@ -233,7 +233,24 @@ const OFFLINE_STEM_RE = /^(?:seeds?|seeders?|migrate|[\w.-]*[-_.](?:seed|seeds|m
 const DB_TOOLING_SEGMENT_RE = /^(?:prisma|db|database|databases|drizzle|knex|sequelize|typeorm|mongo|mongoose|sql)$/i;
 const REQUEST_SEGMENT_RE = /^(?:api|apis|app|pages|routes?|router|controllers?|handlers?|server|servers|actions|endpoints?|trpc|graphql|functions|lambda|views|middleware)$/i;
 const WORKSPACE_ROOT_RE = /^(?:apps|packages|services|libs|modules|projects)$/i;
-const HTTP_HANDLER_RE = /\bexport\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|handler)\b|\bexport\s+(?:const|let)\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|handler)\b|\bexport\s+default\s+(?:async\s+)?(?:function\b[^(]*)?\(\s*(?:req|request|_req)\b|\b(?:NextRequest|NextApiRequest|NextApiResponse)\b|\b(?:router|app|server)\s*\.\s*(?:get|post|put|patch|delete|use|all)\s*\(|\bmodule\.exports\s*=\s*(?:async\s*)?\(\s*req\b/;
+const HTTP_HANDLER_RE = new RegExp([
+  // Next / Remix / Nitro / Lambda entry points
+  String.raw`\bexport\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|handler|loader|action)\b`,
+  String.raw`\bexport\s+(?:const|let)\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|handler|loader|action)\b`,
+  String.raw`\bexport\s+default\s+(?:async\s+)?(?:function\b[^(]*)?\(\s*(?:req|request|_req|event|ctx|c)\b`,
+  String.raw`\bexport\s+default\s+(?:defineEventHandler|eventHandler|defineHandler)\b`,
+  String.raw`\b(?:defineEventHandler|eventHandler)\s*\(`,
+  String.raw`\b(?:NextRequest|NextApiRequest|NextApiResponse)\b`,
+  String.raw`\b(?:module\.)?exports\.handler\b`,
+  String.raw`\bmodule\.exports\s*=\s*(?:async\s*)?\(\s*req\b`,
+  // express / fastify / hono / koa / elysia route calls: any receiver, a string path first
+  String.raw`\.\s*(?:get|post|put|patch|delete|all|route|use)\s*\(\s*['"\`/]`,
+  String.raw`\b(?:router|app|server|fastify|api)\s*\.\s*(?:get|post|put|patch|delete|use|all|route)\s*\(`,
+  // sockets and servers
+  String.raw`\bio\s*\.\s*on\s*\(\s*['"\`]connection['"\`]`,
+  String.raw`\bcreateServer\s*\(`,
+  String.raw`\.\s*listen\s*\(`,
+].join('|'));
 function conventionalPrefix(prefix) {
   if (prefix.length === 0) return true;
   if (prefix.some((seg) => REQUEST_SEGMENT_RE.test(seg))) return false;
@@ -273,63 +290,211 @@ function callText(masked, lines, line, open) {
   return out;
 }
 
-// ---- Per-item values ----------------------------------------------------------------------
-// A query is per-item when it READS a value that came from an element of a collection inside
-// the loop: the loop variable, `rows[i]`, `queue.shift()/pop()`, or anything derived from them.
-const INDEXED_RE = /[\w$)\]]\s*\[(?=\s*[^\]\s])(?!\s*\d+\s*\])(?![^\]]*\.length\s*-\s*1\s*\])/;
-const TAKES_ELEMENT_RE = new RegExp(`\\.(?:shift|pop|splice)\\s*\\(|\\.at\\s*\\((?!\\s*-1\\s*\\))|${INDEXED_RE.source}`);
-function bindingNames(lhs) { return lhs.match(/[A-Za-z_$][\w$]*/g) || []; }
-function perItemVars(masked, loop, seeds) {
-  const tainted = new Set(seeds);
-  const body = masked.slice(loop.headerStart, loop.end + 1);
-  for (let pass = 0; pass < 3; pass += 1) {
-    for (let k = 0; k < body.length; k += 1) {
-      const m = /^\s*(?:(?:const|let|var)\s+)?(\{[^}]*\}|\[[^\]]*\]|[A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=(?![=>])\s*(.*)$/.exec(body[k]);
-      if (!m) continue;
-      const rhs = `${m[2]}\n${body[k + 1] || ''}\n${body[k + 2] || ''}`.split(';')[0];
-      if (TAKES_ELEMENT_RE.test(rhs) || [...tainted].some((v) => wordRe(v).test(rhs))) bindingNames(m[1]).forEach((n) => tainted.add(n));
+// ---- Per-item values: UNKNOWN MEANS PER-ITEM ---------------------------------------------------
+// Inside a candidate loop (`while`, `do`, `for (;;)`), a value is SAFE only when it is positively one of:
+// a literal; a variable the loop never assigns (loop-invariant); a variable the loop assigns only from safe
+// values (the page-advance variable `skip += 50`, a cursor taken from the fetched batch, the batch itself
+// and whatever is derived from it). ANY other value assigned in the loop body or its condition is per-item:
+// a helper call result (`await nextUser()`), `it.next().value`, `q.dequeue()`, `rows.slice(n, n + 1)[0]`,
+// `rows[i]`, a destructuring of any of them. The fixed point is computed ONCE per loop (one scan of its
+// assignments, a Set, bounded sweeps) and every query in the loop reuses it; past the caps nothing is
+// proven and the finding stays an error.
+const LOOP_REGION_MAX_LINES = 400;
+const LOOP_ASSIGN_MAX = 400;
+const LOOP_SWEEP_MAX = 12;
+const EXPR_KEYWORDS = new Set(['await', 'new', 'typeof', 'void', 'in', 'of', 'instanceof', 'true', 'false', 'null', 'undefined', 'NaN', 'Infinity', 'this', 'async', 'function', 'return', 'as']);
+const PURE_FREE_CALLS = new Set(['Math', 'Number', 'String', 'Boolean', 'parseInt', 'parseFloat', 'BigInt', 'Date', 'Array', 'Object', 'JSON',
+  'eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'and', 'or', 'not', 'inArray', 'notInArray', 'like', 'ilike', 'between', 'isNull', 'isNotNull', 'sql', 'desc', 'asc']);
+const PURE_METHODS = new Set(['map', 'filter', 'flatMap', 'some', 'every', 'join', 'includes', 'concat', 'toISOString', 'getTime', 'toString',
+  'trim', 'toLowerCase', 'toUpperCase', 'floor', 'ceil', 'round', 'abs', 'min', 'max', 'keys', 'values', 'sql', 'raw', 'isArray', 'from']);
+
+// Source text with comments and string contents removed; a template literal keeps only its `${…}` expressions.
+function codeOnly(src) {
+  let out = '';
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (ch === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i += 1; out += '\n'; continue; }
+    if (ch === '/' && src[i + 1] === '*') { const e = src.indexOf('*/', i + 2); i = e < 0 ? src.length : e + 1; out += ' '; continue; }
+    if (ch === '\'' || ch === '"') {
+      for (i += 1; i < src.length && src[i] !== ch && src[i] !== '\n'; i += 1) if (src[i] === '\\') i += 1;
+      out += ' 0 ';
+      continue;
     }
-  }
-  return tainted;
-}
-function readsPerItem(callSrc, tainted) {
-  return INDEXED_RE.test(callSrc) || [...tainted].some((v) => wordRe(v).test(callSrc));
-}
-// Identifiers the loop assigns, per assignment line (`x = …`, `x += …`, `x++`).
-function assignsTo(masked, loop, name) {
-  const re = new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}\\s*(?:\\+\\+|--|[-+*/%]?=(?![=>]))`);
-  return masked.slice(loop.start, loop.end + 1).some((l) => re.test(l));
-}
-// Variables that receive an awaited query result in the loop body, and variables assigned from them.
-function batchVars(masked, loop) {
-  const out = new Set();
-  const body = masked.slice(loop.start, loop.end + 1);
-  for (const l of body) {
-    const m = /^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=\s*await\b/.exec(l);
-    if (m) out.add(m[1]);
-  }
-  for (let pass = 0; pass < 3; pass += 1) {
-    for (const l of body) {
-      const m = /^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=(?![=>])\s*(.*)$/.exec(l);
-      if (m && [...out].some((v) => wordRe(v).test(m[2]))) out.add(m[1]);
-      // `for (const child of children) … frontier.push(child.id)`: the loop variable of a loop over a batch.
-      const each = /\bfor\s*\(\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s+of\s+([A-Za-z_$][\w$]*)\s*\)/.exec(l);
-      if (each && out.has(each[2])) out.add(each[1]);
-      const push = /^\s*([A-Za-z_$][\w$]*)\s*\.\s*(?:push|add)\s*\((.*)\)/.exec(l);
-      if (push && [...out].some((v) => wordRe(v).test(push[2]))) out.add(push[1]);
+    if (ch === '`') {
+      out += ' 0 ';
+      for (i += 1; i < src.length && src[i] !== '`'; i += 1) {
+        if (src[i] === '\\') { i += 1; continue; }
+        if (src[i] === '$' && src[i + 1] === '{') {
+          let depth = 1;
+          const from = i + 2;
+          for (i += 2; i < src.length && depth > 0; i += 1) { if (src[i] === '{') depth += 1; else if (src[i] === '}') depth -= 1; }
+          out += ` ( ${codeOnly(src.slice(from, i - 1))} ) `;
+          i -= 1;
+        }
+      }
+      continue;
     }
+    out += ch;
   }
   return out;
 }
+const TOKEN_RE = /[A-Za-z_$][\w$]*|\d[\w.]*|\.\.\.|\?\.|=>|\S/g;
+
+// True when EVERY value the expression reads is safe: no unsafe variable, no call to an unknown function
+// or method, no index other than a literal or `x[x.length - 1]`.
+function exprIsSafe(rawExpr, unsafe, self) {
+  const text = codeOnly(rawExpr);
+  const local = new Set();
+  for (const m of text.matchAll(/\(([^()]*)\)\s*=>|([A-Za-z_$][\w$]*)\s*=>|\bfunction\s*[\w$]*\s*\(([^()]*)\)/g)) {
+    for (const n of (m[1] || m[2] || m[3] || '').match(/[A-Za-z_$][\w$]*/g) || []) local.add(n);
+  }
+  const toks = text.match(TOKEN_RE) || [];
+  for (let k = 0; k < toks.length; k += 1) {
+    const v = toks[k];
+    const prev = toks[k - 1];
+    const next = toks[k + 1];
+    if (/^[A-Za-z_$]/.test(v)) {
+      if (prev === '.' || prev === '?.') {
+        if (next === '(' && !PURE_METHODS.has(v) && !(v === 'at' && toks[k + 2] === '-' && toks[k + 3] === '1')) return false;
+      } else if (EXPR_KEYWORDS.has(v)) continue;
+      else if (next === ':' && (prev === '{' || prev === ',')) continue;
+      else if (next === '(' && !local.has(v)) { if (!PURE_FREE_CALLS.has(v)) return false; }
+      else if (unsafe.has(v) && v !== self && !local.has(v)) return false;
+    } else if (v === '[' && prev !== undefined && (/^[\w$]/.test(prev) || prev === ')' || prev === ']') && !EXPR_KEYWORDS.has(prev)) {
+      let depth = 1;
+      let j = k + 1;
+      for (; j < toks.length && depth > 0; j += 1) { if (toks[j] === '[') depth += 1; else if (toks[j] === ']') depth -= 1; }
+      const inner = toks.slice(k + 1, j - 1);
+      const literal = inner.length === 1 && /^\d/.test(inner[0]);
+      const last = inner.length >= 4 && inner[inner.length - 1] === '1' && inner[inner.length - 2] === '-' && inner[inner.length - 3] === 'length' && inner[inner.length - 4] === '.';
+      if (!literal && !last) return false;
+      if (last && inner.slice(0, -4).some((t) => unsafe.has(t) && t !== self)) return false;
+      k = j - 1;
+    }
+  }
+  return true;
+}
+
+// Names bound by an assignment target: `x`, `{ id: uid, name }`, `[a, b]` (a key before `:` is not a binding).
+function bindingNames(lhs) {
+  const t = lhs.trim();
+  if (!/^[{[]/.test(t)) return [t];
+  return [...t.matchAll(/([A-Za-z_$][\w$]*)(\s*:)?/g)].filter((m) => !m[2]).map((m) => m[1]);
+}
+const ASSIGN_RE = /(?<![\w$.])(?:(?:const|let|var)\s+)?(\{[^{}]*\}|\[[^[\]]*\]|[A-Za-z_$][\w$]*)\s*(?::\s*[\w$.<>[\]| ]+?\s*)?(\+=|-=|\*=|\/=|%=|\*\*=|\?\?=|\|\|=|&&=|=)(?![=>])|(?<![\w$.])([A-Za-z_$][\w$]*)\s*(\+\+|--)|(?:\+\+|--)\s*([A-Za-z_$][\w$]*)/g;
+const FOR_VAR_RE = /\bfor\s*(?:await\s*)?\(\s*(?:const|let|var)\s+(\{[^{}]*\}|\[[^[\]]*\]|[A-Za-z_$][\w$]*)\s+(of|in)\s+/g;
+const PUSH_RE = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\.\s*(?:push|add|unshift)\s*\(/g;
+
+// The expression an assignment writes: from `from` to a `;`, an unmatched `)`/`}`/`]`, or a line end at depth 0.
+function rhsEnd(text, from) {
+  let depth = 0;
+  for (let j = from; j < text.length; j += 1) {
+    const ch = text[j];
+    if ('([{'.includes(ch)) depth += 1;
+    else if (')]}'.includes(ch)) { depth -= 1; if (depth < 0) return j; }
+    else if (ch === ';' && depth === 0) return j;
+    else if (ch === ',' && depth === 0) return j;
+    else if (ch === '\n' && depth === 0) {
+      const before = text.slice(from, j).trimEnd();
+      const after = text.slice(j + 1).trimStart();
+      if (!/[=+\-*/&|?:,(]$/.test(before) && !/^[.?:+\-*/&|,)]/.test(after)) return j;
+    }
+  }
+  return text.length;
+}
+
+// Per loop, once: the unsafe-name set and the batch-derived set.
+function analyseLoop(masked, lines, loop) {
+  const a = { capped: false, unsafe: new Set(), batch: new Set(), assigns: new Map(), resultOf: new Map() };
+  if (loop.end - loop.headerStart > LOOP_REGION_MAX_LINES) { a.capped = true; return a; }
+  const m = masked.slice(loop.headerStart, loop.end + 1).join('\n');
+  const r = lines.slice(loop.headerStart, loop.end + 1).join('\n');
+  const list = [];
+  const add = (names, op, from, to) => { for (const n of names) list.push({ n, op, rhs: r.slice(from, to), rhsM: m.slice(from, to) }); };
+  for (const x of m.matchAll(ASSIGN_RE)) {
+    if (list.length > LOOP_ASSIGN_MAX) { a.capped = true; return a; }
+    if (x[2]) add(bindingNames(x[1]), x[2], x.index + x[0].length, rhsEnd(m, x.index + x[0].length));
+    else add([x[3] || x[5]], '++', 0, 0);
+  }
+  for (const x of m.matchAll(FOR_VAR_RE)) {
+    const from = x.index + x[0].length;
+    add(bindingNames(x[1]), x[2] === 'of' ? 'of' : 'in', from, rhsEnd(m, from));
+  }
+  for (const x of m.matchAll(PUSH_RE)) {
+    const from = x.index + x[0].length;
+    add([x[1]], 'push', from, rhsEnd(m, from));
+  }
+  if (list.length > LOOP_ASSIGN_MAX) { a.capped = true; return a; }
+  for (const e of list) (a.assigns.get(e.n) || a.assigns.set(e.n, []).get(e.n)).push(e);
+  const rootOf = (t) => (/^\s*(?:await\s+)?\(?\s*([A-Za-z_$][\w$]*)/.exec(t) || [])[1];
+  const queryArgs = (e) => {
+    if (!/^\s*\(?\s*await\b/.test(e.rhsM)) return null;
+    for (const re of QUERY_METHOD_RES) {
+      if (typeof re === 'function') continue;
+      const hit = re.exec(e.rhsM);
+      if (!hit) continue;
+      const at = hit.index + hit[0].length - 1;
+      if (e.rhsM[at] !== '(') return '';
+      let depth = 0;
+      for (let j = at; j < e.rhsM.length; j += 1) {
+        if (e.rhsM[j] === '(') depth += 1; else if (e.rhsM[j] === ')') { depth -= 1; if (depth === 0) return e.rhs.slice(at, j + 1); }
+      }
+      return e.rhs.slice(at);
+    }
+    return null;
+  };
+  const safeValue = (e) => {
+    if (e.op === 'in') return false;
+    if (e.op === '++') return true;
+    if (e.op === 'of') return a.batch.has(rootOf(e.rhsM)) && exprIsSafe(e.rhs, a.unsafe, e.n);
+    const args = queryArgs(e);
+    return exprIsSafe(args == null ? e.rhs : args, a.unsafe, e.n);
+  };
+  // Optimistic batch guess: every awaited-query result and what is derived from one; then settle.
+  const deriveBatch = (seed, excluded) => {
+    const out = new Set(seed);
+    for (let sweep = 0, changed = true; changed && sweep <= LOOP_SWEEP_MAX; sweep += 1) {
+      changed = false;
+      for (const [name, es] of a.assigns) {
+        if (out.has(name) || excluded.has(name)) continue;
+        if (es.some((e) => e.op !== '++' && e.op !== 'in' && (queryArgs(e) != null || out.has(rootOf(e.rhsM))))) { out.add(name); changed = true; }
+      }
+    }
+    return out;
+  };
+  a.batch = deriveBatch([], a.unsafe);
+  for (let outer = 0; outer < 4; outer += 1) {
+    a.unsafe = new Set();
+    for (let sweep = 0, changed = true; changed; sweep += 1) {
+      if (sweep > LOOP_SWEEP_MAX) { a.capped = true; a.unsafe = new Set(a.assigns.keys()); a.batch = new Set(); return a; }
+      changed = false;
+      for (const [name, es] of a.assigns) {
+        if (a.unsafe.has(name) || es.every(safeValue)) continue;
+        a.unsafe.add(name);
+        changed = true;
+      }
+    }
+    const settled = deriveBatch([], a.unsafe);
+    const same = settled.size === a.batch.size && [...settled].every((n) => a.batch.has(n));
+    a.batch = settled;
+    if (same) break;
+  }
+  return a;
+}
+function argsAreSafe(a, rawCall) {
+  return !a.capped && exprIsSafe(rawCall, a.unsafe, null);
+}
 
 // ---- Paging loops --------------------------------------------------------------------------
-// A loop with no collection to walk (`while`, `do`, `for (;;)`) is a PAGING loop only by structure:
-//   (1) the page fetch does not read a per-item value, and its page size is not one;
-//   (2) the loop ADVANCES what the fetch reads (`skip`/`offset`/`cursor`/`OFFSET`/`gt:` names a variable
-//       the loop assigns), or ENDS on the fetched batch (`R.length` tested next to a `break`/`return`/
-//       `hasMore`, or `R` in the loop condition, for the result `R` of the fetch).
-// `take: 1` alone proves nothing. A set-based write (`id: { in: batch }`) counts only
-// when it names a batch fetched in THIS loop (or a variable derived from one) and reads no per-item value.
+// A loop with no collection to walk is a PAGING loop only when ALL of these hold for the query:
+//   (1) every value it reads is safe (above), and it is not nested in a per-row loop;
+//   (2) its page size is a numeric literal above 1, or a loop-invariant identifier whose initialiser in
+//       the file is a numeric literal above 1 (`take: one`, `TAKE = 1`, an unknown name prove nothing);
+//   (3) the loop ADVANCES what the query reads in `skip`/`offset`/`cursor`/`OFFSET`/`gt:`: by arithmetic on
+//       itself (`skip += N`, `page++`, `offset = offset + n`) or from the fetched batch
+//       (`cursor = batch[batch.length - 1].id`, `batch.at(-1)`), never `skip = 0` or a per-item `cursor = item.id`;
+//   OR the loop ENDS on THIS query's result (`R.length` tested beside a break/return/hasMore, or R in the
+//       loop condition).
 const CURSOR_EXPR_RES = [
   /\b(?:skip|offset|cursor|after|gt|gte)\s*:\s*([^,}\n]+)/g,
   /\b(?:skip|offset|cursor)\s*(?=[,}])/g,
@@ -337,19 +502,38 @@ const CURSOR_EXPR_RES = [
   /\bOFFSET\s+\$?\{?([\w$.]+)/g,
 ];
 const PAGE_MARK_RE = /\b(?:take|skip|cursor|limit|offset)\b|\.(?:limit|take|skip|offset)\s*\(|\bLIMIT\b|\bOFFSET\b/;
-function pageSizeIsOne(call) {
-  return /\b(?:take|limit)\s*:\s*1\b(?!\d)|\.(?:limit|take)\s*\(\s*1\s*\)|\bLIMIT\s+1\b/i.test(call);
+function pageSizeExprs(call) {
+  const out = [];
+  for (const m of call.matchAll(/\b(?:take|limit)\s*:\s*([^,}]+)/g)) out.push(m[1]);
+  for (const m of call.matchAll(/\.(?:limit|take)\s*\(([^)]*)\)/g)) out.push(m[1]);
+  for (const m of call.matchAll(/\bLIMIT\s+(?:\$\{\s*([^}]+?)\s*\}|(\d+))/g)) out.push(m[1] || m[2]);
+  return out;
 }
-function advances(call, masked, loop) {
+function literalAbove1(expr, a, src) {
+  const t = expr.trim();
+  if (/^\d+$/.test(t)) return Number(t) > 1;
+  const min = /^Math\.min\s*\(\s*([^,]+?)\s*(?:,|$)/.exec(t);
+  if (min) return literalAbove1(min[1], a, src);
+  if (!/^[A-Za-z_$][\w$]*$/.test(t) || a.assigns.has(t)) return false;
+  const init = new RegExp(`\\b(?:const|let|var)\\s+${t.replace(/\$/g, '\\$')}\\s*(?::[^=]+)?=\\s*(\\d[\\d_]*)\\s*[;,\\n]`).exec(src);
+  return Boolean(init) && Number(init[1].replace(/_/g, '')) > 1;
+}
+function advances(call, a) {
   for (const re of CURSOR_EXPR_RES) {
     for (const m of call.matchAll(re)) {
       const names = (m[1] === undefined ? m[0] : m[1]).match(/[A-Za-z_$][\w$]*/g) || [];
-      if (names.some((n) => assignsTo(masked, loop, n))) return true;
+      for (const n of names) {
+        const es = a.assigns.get(n);
+        if (!es || a.unsafe.has(n)) continue;
+        const selfRe = new RegExp(`(?<![\\w$.])${n.replace(/\$/g, '\\$')}\\s*[-+*]`);
+        const fromBatch = (e) => a.batch.has((/^\s*(?:await\s+)?\(?\s*([A-Za-z_$][\w$]*)/.exec(e.rhsM) || [])[1]);
+        if (es.some((e) => ['+=', '-=', '++'].includes(e.op) || (e.op === '=' && (selfRe.test(e.rhsM) || fromBatch(e))))) return true;
+      }
     }
   }
   return false;
 }
-function endsOnBatch(callSrc, resultVar, masked, lines, loop) {
+function endsOnBatch(resultVar, masked, loop) {
   if (!resultVar) return false;
   const body = masked.slice(loop.start, loop.end + 1).join('\n');
   const v = resultVar.replace(/\$/g, '\\$');
@@ -368,6 +552,8 @@ function setBasedBatchArg(call) {
   for (const m of call.matchAll(/\b(?:inArray|whereIn)\s*\(\s*[^,()]+,\s*([A-Za-z_$][\w$]*)/g)) out.push(m[1]);
   return out;
 }
+// Poll loops and parent walks must not TAKE an element per pass.
+const TAKES_ELEMENT_RE = /\.(?:shift|pop|splice|dequeue|next)\s*\(|\.at\s*\((?!\s*-1\s*\))|[\w$)\]]\s*\[(?=\s*[^\]\s])(?!\s*\d+\s*\])(?![^\]]*\.length\s*-\s*1\s*\])/;
 
 // Identifiers a loop binds per iteration: `for (const [a, b] of …)`,
 // `.map(async (x, i) =>`, `.forEach(x =>`, `function (x)`.
@@ -456,6 +642,7 @@ class NPlusOneModule extends BaseModule {
     const lines = content.split(/\r?\n/);
     const masked = this._maskedLines(content);
     let issues = 0;
+    const loopInfos = new Map();
 
     // Build a depth-map: for each character index, how many braces
     // deep inside a loop we are. This lets us ask "is line N inside a
@@ -529,28 +716,20 @@ class NPlusOneModule extends BaseModule {
         || (setBased && /\bfor\s*\(\s*(?:const|let|var)\s+[\w$]+\s+of\s+[\w$.]*(?:chunks|batches|slices|pages)\s*\)/i.test(header))
         || (setBased && /\b(?:while|do)\b/.test(header) && /\blimit\b/i.test(statementText(lines, i)))
         || /\bfor\s*\(\s*(?:const|let|var)\s+[\w$]+\s+of\s+(?:await\s+)?(?:[\w$.]+\.)?(?:chunk|chunks|chunked|batches|inChunks|chunkArray)\s*\(/.test(header);
-      // Ancestors: loops around this one. A retry, a poll, a parent walk or a paging loop is a constant or
-      // a per-pass cost ONLY when nothing around it multiplies it: inside a per-row loop it is N times that.
-      const ancestors = loopRanges.filter((r) => !r.barrier && r !== loop && r.headerStart <= loop.headerStart && r.end >= loop.end);
-      const aloneInLoops = ancestors.every((r) => iterableEvidence(masked, r, rel) === 'bounded');
-      const iterable = loopIterable(masked, loop);
+      // Per-loop facts, computed once and reused by every query in the loop (Doctrine 14).
+      const info = this._loopInfo(loopInfos, loop, loopRanges, masked, lines, rel);
+      const { aloneInLoops, iterable, analysis } = info;
       const ownCall = masked[i][end - 1] === '(' ? callText(masked, lines, i, end - 1) : this._templateText(lines, i);
-      const tainted = perItemVars(masked, loop, loopVars(masked.slice(loop.headerStart, loop.start + 1).join('\n')));
-      const perItem = readsPerItem(ownCall, tainted);
-      const retry = (() => {
-        const m = /\bfor\s*\(\s*let\s+([\w$]+)\s*=\s*\d+\s*;\s*\1\s*<=?\s*(?:\d{1,2}|[\w$.]*(?:RETR|ATTEMPT|TRIES)\w*)\s*(;|&&)/i.exec(header)
-          || /\bwhile\s*\(\s*([\w$]+)\s*<=?\s*[A-Z_$.]*(?:RETR|ATTEMPT|TRIES)\w*\s*(\)|&&)/i.exec(header);
-        // `i < MAX_RETRIES && rows[i]` is indexed by the data, not a retry count.
-        return Boolean(m) && !(m[2] === '&&' && /\[|\.length/.test(header.slice(m.index + m[0].length).split(/[;)]/)[0]));
-      })();
-      const bounded = retry && aloneInLoops;
-      // A paging loop, proven by structure (see `advances` / `endsOnBatch`): the loop IS the batching.
+      const perItem = !argsAreSafe(analysis, ownCall);
+      const bounded = info.retry && aloneInLoops;
+      // A paging loop, proven by structure (see the block above `advances`): the loop IS the batching.
       let paged = false;
       if (iterable == null && aloneInLoops && !perItem) {
-        const pageFetch = PAGE_MARK_RE.test(ownCall) && !pageSizeIsOne(ownCall)
-          && (advances(ownCall, masked, loop) || endsOnBatch(ownCall, resultVarOf(masked, i), masked, lines, loop));
-        const batches = batchVars(masked, loop);
-        const setOfBatch = setBasedBatchArg(ownCall).some((n) => batches.has(n) && !tainted.has(n));
+        const sizes = pageSizeExprs(ownCall);
+        const sizeProven = sizes.length > 0 && sizes.every((e) => literalAbove1(e, analysis, content));
+        const pageFetch = PAGE_MARK_RE.test(ownCall) && sizeProven
+          && (advances(ownCall, analysis) || endsOnBatch(resultVarOf(masked, i), masked, loop));
+        const setOfBatch = setBasedBatchArg(ownCall).some((n) => analysis.batch.has(n));
         paged = pageFetch || setOfBatch;
       }
       if (chunked || bounded || paged) {
@@ -592,13 +771,9 @@ class NPlusOneModule extends BaseModule {
       // data. Row write: an update/upsert whose values come from the row. Poll: a timer-paced loop whose query
       // reads no per-item value and which takes no element per pass.
       const offline = isOfflinePath(rel, content) && !REQUEST_SCALED_RE.test(iterable || '');
-      const chases = [...masked.slice(loop.start, loop.end + 1).join('\n')
-        .matchAll(/(?<![\w$.])([\w$]+(?:\??\.[\w$]+)*)\s*=\s*[\w$.?!]*\bparent\w*/g)];
-      const parentWalk = iterable == null && aloneInLoops && chases.some((m) => wordRe(m[1]).test(ownCall));
-      const rowWrite = /\.(?:update|upsert|updateOne)\($/.test(matched) && writesRowData(ownCall, loopVars(masked.slice(loop.headerStart, loop.start + 1).join('\n')));
-      const loopBody = masked.slice(loop.start, loop.end + 1).join('\n');
-      const poll = iterable == null && aloneInLoops && !perItem && !TAKES_ELEMENT_RE.test(loopBody)
-        && /\bawait\s+(?:delay|sleep|wait|setTimeout)\w*\s*\(|\bnew\s+Promise\s*\([^)]*setTimeout/.test(loopBody);
+      const parentWalk = iterable == null && aloneInLoops && !perItem && info.chases.some((m) => wordRe(m[1]).test(ownCall));
+      const rowWrite = /\.(?:update|upsert|updateOne)\($/.test(matched) && writesRowData(ownCall, info.vars);
+      const poll = iterable == null && aloneInLoops && !perItem && !info.takesElement && info.timed;
       const shape = offline ? 'offline' : parentWalk ? 'parentWalk' : poll ? 'poll' : rowWrite ? 'rowWrite' : null;
       const severity = isHarness || opaque || constantList || boundedSet || shape ? 'warning' : 'error';
       const why = opaque
@@ -795,6 +970,32 @@ class NPlusOneModule extends BaseModule {
       ticks += (lines[k].match(/`/g) || []).length;
     }
     return out.join('\n');
+  }
+
+  // Facts about one loop that every query inside it shares; computed on the first query and cached.
+  _loopInfo(cache, loop, ranges, masked, lines, rel) {
+    const hit = cache.get(loop);
+    if (hit) return hit;
+    // Ancestors: loops around this one. A retry, a poll, a parent walk or a paging loop is a constant or a
+    // per-pass cost ONLY when nothing around it multiplies it: inside a per-row loop it is N times that.
+    const ancestors = ranges.filter((r) => !r.barrier && r !== loop && r.headerStart <= loop.headerStart && r.end >= loop.end);
+    const header = masked.slice(Math.max(0, loop.headerStart - 1), loop.start + 1).join('\n');
+    const body = masked.slice(loop.start, loop.end + 1).join('\n');
+    const m = /\bfor\s*\(\s*let\s+([\w$]+)\s*=\s*\d+\s*;\s*\1\s*<=?\s*(?:\d{1,2}|[\w$.]*(?:RETR|ATTEMPT|TRIES)\w*)\s*(;|&&)/i.exec(header)
+      || /\bwhile\s*\(\s*([\w$]+)\s*<=?\s*[A-Z_$.]*(?:RETR|ATTEMPT|TRIES)\w*\s*(\)|&&)/i.exec(header);
+    const info = {
+      aloneInLoops: ancestors.every((r) => iterableEvidence(masked, r, rel) === 'bounded'),
+      iterable: loopIterable(masked, loop),
+      // `i < MAX_RETRIES && rows[i]` is indexed by the data, not a retry count.
+      retry: Boolean(m) && !(m[2] === '&&' && /\[|\.length/.test(header.slice(m.index + m[0].length).split(/[;)]/)[0])),
+      vars: loopVars(masked.slice(loop.headerStart, loop.start + 1).join('\n')),
+      chases: [...body.matchAll(/(?<![\w$.])([\w$]+(?:\??\.[\w$]+)*)\s*=\s*[\w$.?!]*\bparent\w*/g)],
+      takesElement: TAKES_ELEMENT_RE.test(body),
+      timed: /\bawait\s+(?:delay|sleep|wait|setTimeout)\w*\s*\(|\bnew\s+Promise\s*\([^)]*setTimeout/.test(body),
+      analysis: analyseLoop(masked, lines, loop),
+    };
+    cache.set(loop, info);
+    return info;
   }
 
   _flag(result, name, details) {
