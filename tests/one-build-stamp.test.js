@@ -106,7 +106,7 @@ function writeFakeEngine() {
 
 function loadWebScanStream() {
   return loadTsRoute('app/api/web/scan/stream/route.ts', {
-    '@/app/lib/full-report-auth': { resolveFullReportAccess: async () => false },
+    '@/app/lib/full-report-auth': { resolveFullReportAccess: async () => false, checkFullReportAccessState: async () => ({ access: 'denied', reason: 'no_session' }) },
     '@/app/lib/web-runtime-gate': { gateRuntimeScan: async () => ({ status: 'unavailable', reason: 'not-configured' }) },
     '@/app/lib/ssrf-guard': { resolveAndValidateUrl: async (u) => ({ ok: true, url: new URL(u) }) },
     '@/app/lib/engine-entry-resolver.js': { resolveEngineEntry: () => engineFile },

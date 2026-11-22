@@ -34,7 +34,9 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { resolveFullReportAccess } from "@/app/lib/full-report-auth";
+import { checkFullReportAccessState } from "@/app/lib/full-report-auth";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { paymentNotCheckedBody, PAYMENT_NOT_CHECKED_HEADERS } = require("@/app/lib/payment-not-checked.js");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
   resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
@@ -201,7 +203,13 @@ export async function POST(req: NextRequest) {
   // `fullReport = Boolean(body.fullReport)` + admin-only-upgrades logic —
   // that let any anonymous caller send {fullReport:true} and get the paid
   // report for free.
-  fullReport = await resolveFullReportAccess(req, body);
+  const access = await checkFullReportAccessState(req, body);
+  // A payment lookup that could not be made is NOT "unpaid": answer 503 (never the
+  // preview, never 402/403), with nothing paid in the body, and let the client retry.
+  if (access.access === "not_checked") {
+    return NextResponse.json(paymentNotCheckedBody(), { status: 503, headers: PAYMENT_NOT_CHECKED_HEADERS });
+  }
+  fullReport = access.access === "granted";
 
   const sanitizedAuth = sanitizeAuth(body.auth);
   if (sanitizedAuth && "error" in sanitizedAuth) {

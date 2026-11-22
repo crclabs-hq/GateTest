@@ -74,7 +74,7 @@ after(() => { /* makeTempDir removes engine dir at exit */ });
 
 const jsonMocks = () => ({
   'next/server': { NextResponse: { json: (body, init) => ({ status: (init && init.status) || 200, body }) } },
-  '@/app/lib/full-report-auth': { resolveFullReportAccess: async () => false },
+  '@/app/lib/full-report-auth': { resolveFullReportAccess: async () => false, checkFullReportAccessState: async () => ({ access: 'denied', reason: 'no_session' }) },
   '@/app/lib/ssrf-guard': { resolveAndValidateUrl: async (u) => ({ ok: true, url: new URL(/^https?:/.test(u) ? u : `https://${u}`) }) },
   '@/app/lib/engine-build': { engineBuild: () => 'test-build' },
   '@/app/lib/engine-entry-resolver.js': { resolveEngineEntry: () => engineFile },
