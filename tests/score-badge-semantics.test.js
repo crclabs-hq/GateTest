@@ -32,7 +32,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
-const ROUTE = path.join(__dirname, '..', 'website', 'app', 'api', 'score', 'route.ts');
+const ROUTE = path.join(__dirname, '..', 'website', 'app', 'lib', 'public-score.ts');
 const src = fs.readFileSync(ROUTE, 'utf8');
 
 /**

@@ -93,7 +93,7 @@ async function main(argv, env = process.env) {
   if (argv[0] !== 'wait') { process.stderr.write('usage: deploy-drain.js wait|clear\n'); return 2; }
   const appDir = env.GATETEST_APP_DIR || '/opt/gatetest';
   const secret = readSecret(path.join(appDir, 'website', '.env.local'));
-  const baseUrl = env.GATETEST_TICK_BASE || 'http://10.0.1.1:3000';
+  const baseUrl = env.GATETEST_TICK_BASE || 'http://127.0.0.1:3000';
   if (!secret) { log('NOT CHECKED - CRON_SECRET not found; restarting without waiting'); return 0; }
   try { setFlag(file, Date.now()); } catch (err) { // error-ok - no flag, so no wait: reported
     log(`NOT CHECKED - cannot write ${file} (${err.message}); restarting without waiting`);

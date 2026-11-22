@@ -282,6 +282,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
   // Files no scan can read (binary, over the per-file limit) are said on every verdict that carries
   // a summary built here; the error and failure branches already carry it in verdict.reason (KI 182).
   if (verdict.unreadFiles && !summary.includes(verdict.unreadFiles.sentence)) summary = `${summary} — ${verdict.unreadFiles.sentence}`;
+  if (verdict.baseUnread && !summary.includes(verdict.baseUnread.sentence)) summary = `${summary} — ${verdict.baseUnread.sentence}`;
 
   // ADR-020: a pass on a diff-scoped scan says what it covered, in the words every surface shares
   // (a "N modules passed" line alone would read as the whole repository).

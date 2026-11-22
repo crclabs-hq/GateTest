@@ -429,13 +429,13 @@
     },
     {
       "id": "blue-green-install",
-      "title": "Install the blue/green deploy on box 161 (script merged in #667, fallback in #685)",
+      "title": "Install the blue/green deploy on box 161 (script merged in #667, fallback in #685) — OBSOLETE: box 161 is destroyed and the blue/green code was removed (fix/retire-box-161-leftovers, 2026-11-21)",
       "since": "2026-09-22",
       "unblocks": "Zero-downtime deploys: every merge currently answers 502 for a few seconds while the unit restarts in place. Until installed, pull-deploy.sh falls back to in-place with a warning (#685).",
       "step": "Run the \"Blue/green\" block in docs/deploy/PULL-DEPLOY.md: git pull, install-pull-deploy.sh, daemon-reload, start gatetest-web@3000, confirm platform-status on 10.0.1.1:3000, stop and disable the old unit, write 3000 to /var/lib/gatetest/pull-deploy-active-port, grep the Traefik dynamic file for the 300[01] upstream line.",
       "where": "box 161 as root",
       "priority": 1,
-      "done": false
+      "done": true
     },
     {
       "id": "mp-webhook-secret",
@@ -1576,6 +1576,26 @@
       "unblocks": "#9789 status 'Paused / Paid scans are paused'; changelog 'Security hardening (N changes)' and whether past weaknesses are ever itemised; /support 'a person will reply'; #9769 /enterprise 'Available today' block; compare-page positioning (Boss Rule 8). Listed by gatetest-ce 2026-11-21.",
       "step": "Reply yes, or give the wording you want, per line.",
       "where": "reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "private-repo-scores-public-2026-11-21",
+      "title": "Decide: stop serving private repositories' scores publicly (users' data, Boss Rule 9)",
+      "since": "2026-11-21",
+      "unblocks": "Every completed hosted scan, private repos included, is saved to scan_history with no private flag (website/app/lib/scan-worker.js:386 and :945 call saveScanResult), and getLatestScanForRepo (website/app/lib/scan-history-store.js:254) serves it without auth, so /score/<owner>/<repo> and /api/score show a private repository's score to anyone who knows its name; /api/score has no rate limit, so names can be enumerated. Pre-existing; found 2026-11-21 by the review of gatetest-ce's /score branch; nothing changed yet.",
+      "step": "DECIDED, Craig 2026-11-21, verbatim: \"private repos are private that means scores also everything on a private repo needs to be private\". Built on fix/private-repos-private (KI 194, plan item GT-F.252). Original recommendation: reply yes to the recommendation: serve a score publicly only when the scan was recorded public (the signed webhook's repository.private === false; unknown counts as private) and rate-limit /api/score. This changes what the badge in a private repository's README shows (it would read 'private' or need a signed badge URL), which is why it is your call.",
+      "where": "reply in the session",
+      "priority": 1,
+      "done": true
+    },
+    {
+      "id": "delete-branches-with-private-name-2026-11-21",
+      "title": "Delete two Merjax branches that still carry a Tallrig environment-variable name in history",
+      "since": "2026-11-21",
+      "unblocks": "#9720 was replaced by #9800 (squashed, armed) because a commit carried one of Tallrig's environment-variable names (a name, not a value) inside a rule id. The old branches feat/tallrig-judged-verdicts and fix/verdict-ids-no-private-names on ccantynz/gatetest still hold it; gatetest-ce's delete was refused by the permission check. Reported by gatetest-ce 2026-11-21.",
+      "step": "Reply yes and the lead deletes both branches, or delete them in the Merjax UI.",
+      "where": "reply in the session, or Merjax branches page",
       "priority": 2,
       "done": false
     },
