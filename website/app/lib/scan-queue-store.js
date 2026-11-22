@@ -760,13 +760,42 @@ async function recordCallbackVia(id, viaId, sql) {
   `;
 }
 
+/** The outcomes a scan row's `metadata.callback` can carry. ONE definition (Doctrine #4). */
+const CALLBACK_OUTCOMES = Object.freeze(['delivered', 'failed', 'not_sent', 'not_checked']);
+// `state` is the legacy key the duplicate-event re-send reads (`undelivered` means re-sendable).
+const LEGACY_STATE = Object.freeze({ delivered: 'delivered', failed: 'undelivered', not_sent: 'not_sent', not_checked: 'not_checked' });
+const LEGACY_OUTCOME = Object.freeze({ delivered: 'delivered', not_sent: 'not_sent', not_checked: 'not_checked' });
+
 /**
- * Record whether the verdict callback reached the git host, in the row's
- * metadata (`metadata.callback`): no new column, no migration. The duplicate
- * push path reads it to re-send a verdict the host never received.
+ * The one bounded record of a callback attempt: { outcome, state, status, resends, at, ms?, reason? }.
+ * Never carries a token, a URL or a response body: only a number, a timestamp and a short token.
+ */
+function buildCallbackRecord(delivery) {
+  const d = delivery && typeof delivery === 'object' ? delivery : {};
+  const raw = d.outcome || d.state;
+  const outcome = CALLBACK_OUTCOMES.includes(raw) ? raw : (LEGACY_OUTCOME[raw] || 'failed');
+  const record = {
+    outcome,
+    state: LEGACY_STATE[outcome],
+    status: Number(d.status) || 0,
+    resends: Number(d.resends) || 0,
+    at: new Date().toISOString(),
+  };
+  const ms = Number(d.ms);
+  if (Number.isFinite(ms) && ms >= 0) record.ms = Math.round(ms);
+  if (typeof d.reason === 'string' && /^[a-z0-9_-]{1,40}$/.test(d.reason)) record.reason = d.reason;
+  return record;
+}
+
+/**
+ * Record what happened to the verdict callback in the row's metadata
+ * (`metadata.callback`): no new column, no migration. Written for every attempt,
+ * delivered or not, so "the host says it never got a verdict" is answerable from
+ * the row (KI 196). The duplicate push path reads `state` to re-send a verdict
+ * the host never received; only `undelivered` is re-sendable.
  *
  * @param {number} id
- * @param {{state:'delivered'|'undelivered', status?:number, resends?:number}} delivery
+ * @param {{outcome?:'delivered'|'failed'|'not_sent'|'not_checked', state?:string, status?:number, ms?:number, reason?:string, resends?:number}} delivery
  * @param {Function} sql
  */
 async function recordCallbackDelivery(id, delivery, sql) {
@@ -774,13 +803,7 @@ async function recordCallbackDelivery(id, delivery, sql) {
     throw new Error('recordCallbackDelivery: sql tagged-template is required');
   }
   if (id === null || id === undefined) throw new Error('recordCallbackDelivery: id is required');
-  const state = delivery && delivery.state === 'delivered' ? 'delivered' : 'undelivered';
-  const json = JSON.stringify({
-    state,
-    status: Number(delivery && delivery.status) || 0,
-    resends: Number(delivery && delivery.resends) || 0,
-    at: new Date().toISOString(),
-  });
+  const json = JSON.stringify(buildCallbackRecord(delivery));
   await sql`
     UPDATE scan_queue
     SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('callback', ${json}::jsonb)
@@ -1694,6 +1717,8 @@ module.exports = {
   getScanById,
   recordCallbackVia,
   recordCallbackDelivery,
+  buildCallbackRecord,
+  CALLBACK_OUTCOMES,
   markDone,
   markFailed,
   requeueForReadRetry,
