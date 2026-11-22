@@ -97,6 +97,22 @@ function isNonUserFacingPage(relPath) {
   return isIllustrationPath(norm) || HARNESS_DIR_RE.test(norm);
 }
 
+// E-mail template directories (`templates/emails/`, `services/email/`,
+// `components/emails/`, `mailers/`). A message is rendered into the
+// recipient's mail client, which owns the language of what it shows: there is
+// no browser and no screen reader reading `<html lang>` off it. Segment-
+// anchored like every path rule here (Doctrine 5).
+const EMAIL_TEMPLATE_DIR_RE = /(^|\/)(?:e-?mails?|mailers?|mail[-_]?templates?|e-?mail[-_]?templates?)\//i;
+
+/**
+ * True when `relPath` sits in an e-mail template directory.
+ * @param {string} relPath
+ */
+function isEmailTemplatePath(relPath) {
+  if (!relPath) return false;
+  return EMAIL_TEMPLATE_DIR_RE.test(String(relPath).replace(/\\/g, '/'));
+}
+
 /**
  * A single-page-app SHELL: a full HTML document whose body is only the mount
  * point the framework renders into (`<app-root>`, `<div id="root">`,
@@ -289,6 +305,8 @@ function scanInventory(projectRoot, pathFilter = null) {
 module.exports = {
   isIllustrationPath,
   isNonUserFacingPage,
+  isEmailTemplatePath,
+  EMAIL_TEMPLATE_DIR_RE,
   isSpaShell,
   isScriptCarrier,
   isImageRenderer,

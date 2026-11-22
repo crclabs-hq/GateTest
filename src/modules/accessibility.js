@@ -7,7 +7,7 @@ const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { isNonUserFacingPage, isSpaShell, isImageRenderer, isScriptCarrier } = require('../core/scan-scope');
+const { isNonUserFacingPage, isEmailTemplatePath, isSpaShell, isImageRenderer, isScriptCarrier } = require('../core/scan-scope');
 const { maskSource } = require('../core/source-strip');
 const { lineLocator } = require('../core/line-at');
 const { isApiEndpointPath } = require('../core/api-path');
@@ -225,7 +225,8 @@ class AccessibilityModule extends BaseModule {
         // element it names (#842 DR-b): the checks match by regex over the
         // whole file, and the match offset is turned into a line here.
         const at = lineLocator(content);
-        this._checkLanguageAttribute(relPath, content, result, at);
+        // An e-mail template is not read through a browser: no `<html lang>` to audit.
+        if (!isEmailTemplatePath(normalised)) this._checkLanguageAttribute(relPath, content, result, at);
         if (isSpaShell(content)) continue;
 
         this._checkImages(relPath, content, result, at);
@@ -804,31 +805,50 @@ class AccessibilityModule extends BaseModule {
     // reading "stamps `data-theme` on <html>... first thing in <head>" fired
     // this on ThemeToggle.tsx, a component that never renders <html>.
     const masked = maskSource(content, relPath);
-    const htmlTagMatch = /<html[\s>]/i.exec(masked);
-    if (!htmlTagMatch || !/<head[\s>]/i.test(masked)) return;
+    if (!/<head[\s>]/i.test(masked)) return;
+
+    // Every opening `<html` tag in the file is a candidate document root.
+    // `<Html>` (exact case) in a JSX file is a COMPONENT, not the element:
+    // react-email's `Html` defaults lang="en" (94 of 100 holdout findings were
+    // `<Html>` in e-mail templates), and a local wrapper may supply it. Only
+    // Next's `Html` from next/document (no default) is the element in disguise.
+    const nextHtml = /from\s*['"]next\/document['"]/.test(content);
+    const jsx = /\.(?:tsx|jsx|mdx)$/i.test(relPath);
+    const tags = [];
+    const tagRe = /<html(?=[\s>/])/gi;
+    let m;
+    while ((m = tagRe.exec(masked))) {
+      if (jsx && content.slice(m.index, m.index + 5) === '<Html' && !nextHtml) continue;
+      tags.push(m.index);
+    }
+    if (!tags.length) return;
 
     // The lang value (and any `{expression}` form of it) lives inside a
-    // quoted string or a JSX hole, which the mask just blanked — read the
-    // real opening tag's attributes back from the RAW source at the masked
-    // match's own offset (source-strip.js is offset-preserving) instead of
-    // re-scanning `content` from scratch, so a second, unrelated "<html"
-    // elsewhere in the file can't supply the answer.
-    const tagEndsAt = content.indexOf('>', htmlTagMatch.index);
-    const rawTag = content.slice(htmlTagMatch.index, tagEndsAt === -1 ? content.length : tagEndsAt + 1);
-    // The value is a word, a JSX `{expression}`, or a server-side template
-    // expression the engine fills in — `{{ … }}` (Django, Jinja, Handlebars),
-    // `{% … %}`, `<%= … %>` (ERB / EJS), `<?= … ?>` (PHP), `${…}` — django's
-    // admin/base.html is `<html lang="{{ LANGUAGE_CODE|default:"en-us" }}">`.
-    // `lang` is a whole attribute name: `data-lang=` is not it.
-    const hasLang = /(?<![\w-])lang\s*=\s*["'](?:\w|\{\{|\{%|<%|<\?|\$\{)/i.test(rawTag) || /(?<![\w-])lang\s*=\s*\{/.test(rawTag);
-    if (!hasLang) {
-      result.addCheck(`a11y:html-lang:${relPath}`, false, {
-        file: relPath,
-        ...(at ? at(htmlTagMatch.index) : {}),
-        message: 'Missing lang attribute on <html> element',
-        suggestion: 'Add lang="en" (or appropriate language) to <html>',
-      });
-    }
+    // quoted string or a JSX hole, which the mask just blanked — read each
+    // real opening tag back from the RAW source at the masked match's own
+    // offset (source-strip.js is offset-preserving). A file that renders more
+    // than one root (an `if (disabled) return <html>…` stub beside the real
+    // layout) is answered by any of them carrying lang: umami's layout.tsx.
+    const hasLangIn = (at0) => {
+      const end = content.indexOf('>', at0);
+      const rawTag = content.slice(at0, end === -1 ? content.length : end + 1);
+      // The value is a word (quoted or bare: `lang=en`, which the live
+      // example.com serves), a JSX `{expression}`, or a server-side template
+      // expression the engine fills in — `{{ … }}` (Django, Jinja,
+      // Handlebars), `{% … %}`, `<%= … %>` (ERB / EJS), `<?= … ?>` (PHP),
+      // `${…}`; WordPress prints the whole attribute with
+      // `<?php language_attributes(); ?>`. `lang` is a whole attribute name:
+      // `data-lang=` is not it; `xml:lang=` is.
+      return /(?<![\w-])lang\s*=\s*(?:["']?(?:[A-Za-z0-9]|\{\{|\{%|<%|<\?|\$\{)|\{)/i.test(rawTag)
+        || /language_attributes/.test(rawTag);
+    };
+    if (tags.some(hasLangIn)) return;
+    result.addCheck(`a11y:html-lang:${relPath}`, false, {
+      file: relPath,
+      ...(at ? at(tags[0]) : {}),
+      message: 'Missing lang attribute on <html> element',
+      suggestion: 'Add lang="en" (or appropriate language) to <html>',
+    });
   }
 
   _checkLandmarks(relPath, content, result) {
