@@ -80,14 +80,22 @@
  *   error:   `process.env.X` read in source but `X` is absent from
  *            every declared env source (deploy will boot a broken app).
  *            (rule: `env-vars:missing-from-example:<KEY>`)
- *            Only an UNGUARDED read is an error. Quiet (at most a warning):
- *            a fallback (`|| d`, `?? d`, `parseInt(X, 10) || d`, `.get(K, d)`),
- *            a test of the same key (`if (X)`, `X &&`, `!X`, a binding tested
- *            later), an `A || X` alternative chain, a Python block under
- *            `if "X" in os.environ:`, an assignment, a platform variable, and a
- *            `runtimeEnv: { X: process.env.X }` entry (the validated schema
- *            decides: a REQUIRED schema entry is one finding at the schema line,
- *            an optional or defaulted one makes bare reads documentation debt).
+ *            Only an UNGUARDED read is an error, judged read by read (a key
+ *            read with a fallback in one place and bare in another is still an
+ *            error at the bare read). Quiet (at most a warning): a fallback on
+ *            the read (`|| d`, `?? d`, `parseInt(X, 10) || d`, `.get(K, d)`), a
+ *            read that is itself the test (`!X`, `X === "1"`, an operand of an
+ *            `if` condition), a binding tested before it is used, an assignment,
+ *            a platform variable by its exact documented name, a Python block
+ *            under `if "X" in os.environ:`, and a read a test of the SAME key
+ *            DOMINATES: the read is inside the block (or the same statement) the
+ *            test controls, or the test's block exits (return / throw /
+ *            process.exit / continue / break) and the read follows it in the
+ *            same function. Proximity is not a guard. A `runtimeEnv: { X:
+ *            process.env.X }` entry inside a `createEnv({...})` call defers to a
+ *            schema in the same file that names the key: a REQUIRED schema entry
+ *            is one finding at the schema line, an optional or defaulted one is
+ *            quiet; a key the schema does not name is an ordinary read.
  *
  *   info:    a default port (`process.env.X ?? 6432`, `*_PORT=` in an env
  *            example, a compose `${X:-6432}`, a local URL default) that
@@ -140,16 +148,46 @@ const CI_WORKFLOW_RE = /\.ya?ml$/i;
 // that CI sets at runtime; they don't need `.env.example` entries.
 const DEV_CONFIG_BASENAME_RE = /^(?:playwright|vitest|jest|cypress|webpack|vite|rollup|next|tailwind|postcss|babel|eslint|prettier)\.config\.(?:js|mjs|cjs|ts|mts|cts)$/i;
 
+// Variables a hosting platform documents as set BY THE PLATFORM itself, one
+// exact name each (a prefix would also match the keys the customer sets:
+// `RENDER_API_KEY`, `FLY_API_TOKEN`, `RAILWAY_TOKEN`, `CF_PAGES_API_TOKEN`,
+// `NEXT_PUBLIC_VERCEL_ANALYTICS_ID` stay reads that must be declared). A name
+// not on the platform's own list is left out: a false alarm beats a false quiet.
+//   Vercel     https://vercel.com/docs/projects/environment-variables/system-environment-variables
+//   Render     https://render.com/docs/environment-variables
+//   Fly.io     https://fly.io/docs/machines/runtime-environment/
+//   Railway    https://docs.railway.com/reference/variables
+//   CF Pages   https://developers.cloudflare.com/pages/configuration/build-configuration/
+const VERCEL_SYSTEM_ENV = [
+  'VERCEL', 'VERCEL_ENV', 'VERCEL_TARGET_ENV', 'VERCEL_URL', 'VERCEL_BRANCH_URL',
+  'VERCEL_PROJECT_PRODUCTION_URL', 'VERCEL_REGION', 'VERCEL_DEPLOYMENT_ID',
+  'VERCEL_GIT_PROVIDER', 'VERCEL_GIT_REPO_SLUG', 'VERCEL_GIT_REPO_OWNER',
+  'VERCEL_GIT_REPO_ID', 'VERCEL_GIT_COMMIT_REF', 'VERCEL_GIT_COMMIT_SHA',
+  'VERCEL_GIT_COMMIT_MESSAGE', 'VERCEL_GIT_COMMIT_AUTHOR_LOGIN',
+  'VERCEL_GIT_COMMIT_AUTHOR_NAME', 'VERCEL_GIT_PREVIOUS_SHA', 'VERCEL_GIT_PULL_REQUEST_ID',
+];
+const PLATFORM_ENV_NAMES = Object.freeze([
+  ...VERCEL_SYSTEM_ENV,
+  // "Automatically expose System Environment Variables": the same names, NEXT_PUBLIC_-prefixed.
+  ...VERCEL_SYSTEM_ENV.map((n) => `NEXT_PUBLIC_${n}`),
+  'RENDER', 'RENDER_EXTERNAL_URL', 'RENDER_EXTERNAL_HOSTNAME', 'RENDER_GIT_COMMIT',
+  'RENDER_GIT_BRANCH', 'RENDER_GIT_REPO_SLUG', 'RENDER_SERVICE_ID', 'RENDER_SERVICE_NAME',
+  'RENDER_SERVICE_TYPE', 'RENDER_INSTANCE_ID', 'RENDER_DISCOVERY_SERVICE', 'IS_PULL_REQUEST',
+  'FLY_APP_NAME', 'FLY_REGION', 'FLY_ALLOC_ID', 'FLY_MACHINE_ID', 'FLY_PUBLIC_IP',
+  'FLY_IMAGE_REF', 'FLY_PRIVATE_IP', 'FLY_PROCESS_GROUP', 'FLY_VM_MEMORY_MB', 'PRIMARY_REGION',
+  'RAILWAY_ENVIRONMENT', 'RAILWAY_ENVIRONMENT_NAME', 'RAILWAY_PUBLIC_DOMAIN',
+  'RAILWAY_PRIVATE_DOMAIN', 'RAILWAY_STATIC_URL', 'RAILWAY_PROJECT_ID', 'RAILWAY_PROJECT_NAME',
+  'RAILWAY_SERVICE_ID', 'RAILWAY_SERVICE_NAME', 'RAILWAY_REPLICA_ID', 'RAILWAY_DEPLOYMENT_ID',
+  'RAILWAY_GIT_COMMIT_SHA', 'RAILWAY_GIT_BRANCH',
+  'CF_PAGES', 'CF_PAGES_URL', 'CF_PAGES_BRANCH', 'CF_PAGES_COMMIT_SHA',
+]);
+
 // Keys that are _always_ considered declared — they come from the
 // runtime/platform, not from the app.
 const RUNTIME_ENV_ALLOWLIST = new Set([
   'NODE_ENV', 'PORT', 'HOST', 'HOME', 'PATH', 'USER', 'PWD', 'LANG',
-  'TZ', 'TMPDIR', 'TEMP', 'TMP', 'CI', 'VERCEL', 'VERCEL_ENV',
-  'VERCEL_URL', 'VERCEL_REGION', 'VERCEL_GIT_COMMIT_SHA',
-  'VERCEL_GIT_COMMIT_REF', 'VERCEL_GIT_COMMIT_MESSAGE',
-  'VERCEL_GIT_COMMIT_AUTHOR_LOGIN', 'VERCEL_GIT_REPO_SLUG',
-  'VERCEL_GIT_REPO_OWNER', 'NEXT_RUNTIME', 'NEXT_PHASE',
-  'RENDER', 'HEROKU', 'NETLIFY', 'AWS_LAMBDA_FUNCTION_NAME',
+  'TZ', 'TMPDIR', 'TEMP', 'TMP', 'CI', 'NEXT_RUNTIME', 'NEXT_PHASE',
+  'HEROKU', 'NETLIFY', 'AWS_LAMBDA_FUNCTION_NAME',
   'AWS_REGION', 'AWS_DEFAULT_REGION', 'AWS_EXECUTION_ENV',
   'GITLAB_CI', 'CI_COMMIT_SHA', 'CI_PIPELINE_ID',
   'DEBUG', '__NEXT_PRIVATE_ORIGIN',
@@ -197,13 +235,7 @@ const RUNTIME_ENV_ALLOWLIST = new Set([
 const RUNTIME_ENV_PREFIX_ALLOWLIST = [
   'GITHUB_',   // GitHub Actions default env (GITHUB_RUN_ID, _EVENT_NAME, _EVENT_PATH, _WORKSPACE, _SERVER_URL, _HEAD_REF, etc.)
   'RUNNER_',   // GitHub Actions runner env (RUNNER_OS, RUNNER_TEMP, RUNNER_TOOL_CACHE, RUNNER_ARCH, RUNNER_DEBUG, RUNNER_ENVIRONMENT, RUNNER_NAME)
-  'VERCEL_',   // Vercel build/runtime env beyond the exhaustive list above — same platform, same rationale.
   'NPM_CONFIG_', // npm sets a wide family of NPM_CONFIG_* vars for lifecycle scripts (registry, userconfig, cache, etc.)
-  'NEXT_PUBLIC_VERCEL_', // Vercel "expose System Environment Variables" to the browser bundle (NEXT_PUBLIC_VERCEL_URL, _ENV, _GIT_COMMIT_SHA ...); the platform sets them, never the app.
-  'RAILWAY_',  // Railway deployment env (RAILWAY_ENVIRONMENT, RAILWAY_PUBLIC_DOMAIN, RAILWAY_GIT_COMMIT_SHA ...)
-  'RENDER_',   // Render service env (RENDER_EXTERNAL_URL, RENDER_GIT_COMMIT, RENDER_SERVICE_NAME ...)
-  'FLY_',      // Fly.io machine env (FLY_APP_NAME, FLY_REGION, FLY_ALLOC_ID ...)
-  'CF_PAGES',  // Cloudflare Pages build env (CF_PAGES, CF_PAGES_BRANCH, CF_PAGES_COMMIT_SHA, CF_PAGES_URL)
 ];
 
 // An env manifest entry: a name key holding an UPPER_SNAKE value (`name:
@@ -255,8 +287,9 @@ function harvestManifestKeys(text) {
   return keys.length >= MANIFEST_MIN_ENTRIES ? { keys, prefixes } : null;
 }
 
+const PLATFORM_ENV = new Set(PLATFORM_ENV_NAMES);
 function isRuntimeAllowed(key) {
-  if (RUNTIME_ENV_ALLOWLIST.has(key)) return true;
+  if (RUNTIME_ENV_ALLOWLIST.has(key) || PLATFORM_ENV.has(key)) return true;
   for (const prefix of RUNTIME_ENV_PREFIX_ALLOWLIST) {
     if (key.startsWith(prefix)) return true;
   }
@@ -318,22 +351,41 @@ const GO_ENV_REF_RE = /\bos\.(?:Getenv|LookupEnv)\(\s*"([A-Z][A-Z0-9_]+)"/g;
 // so every run of `)` split two ways per character (exponential on a failing tail).
 const GUARD_OPERATOR_AFTER_CLOSERS_RE = /^\s*(?:[)\]]+\s*)?(?:\|\||\?\?|\?\.|\?\s|\|\|=)/;
 
+// --- Reads judged by what is around them, in one pass per file ------------
+// Every lookup below is bounded: a window of characters around the read, or an
+// index built ONCE per file (bracket pairs, blocks, identifier mentions, the
+// schema). Nothing re-reads the file's head or tail per read, so a one-line
+// minified bundle with 40,000 reads costs the same per read as a small file.
+const BEFORE_WINDOW = 240;
+const TAIL_WINDOW = 120;
+const MAX_ANCESTORS = 64;
+const MAX_GUARD_BLOCK = 4000;
+const STMT_LOOKBACK = 600;
+const WINDOW_AFTER = 10;
+const WINDOW_LINES = 5;
+const WINDOW_TEXT = 2000;
+const UNKNOWN_BLOCK = -2;
+
+const before = (s, at, n = BEFORE_WINDOW) => s.slice(Math.max(0, at - n), at);
+
 // Raw line on purpose: Python and Go lines are never masked, and the
-// `.get(K, d)` shape reads the quoted key itself.
-function isGuardedRead(raw, end) {
+// `.get(K, d)` shape reads the quoted key itself. Python and Go shapes are
+// tied to THIS read (`start` is the offset of `os.`), never to the line.
+function isGuardedRead(raw, start, end) {
   const tail = raw.slice(end, end + 60);
-  return GUARD_OPERATOR_AFTER_CLOSERS_RE.test(tail)
-    || /^\s*,\s*[^)]+\)/.test(tail) && /(?:\.get|getenv)\s*\(\s*['"]?[A-Z_]+['"]?\s*$/.test(raw.slice(0, end))
-    || /\b(?:os\.environ\.get|os\.getenv|getenv)\s*\(\s*['"][A-Z0-9_]+['"]\s*,/.test(raw)
-    || /^\s*\)*\s*or\b/.test(tail) && /\bos\.(?:environ\.get|getenv)\(/.test(raw);
+  if (GUARD_OPERATOR_AFTER_CLOSERS_RE.test(tail)) return true;
+  const own = raw.slice(start, end + 80);
+  if (/^(?:os\.environ\.get|os\.getenv|getenv)\s*\(\s*['"][A-Z0-9_]+['"]\s*,/.test(own)) return true;
+  if (/^os\.(?:environ\.get|getenv)\(/.test(own) && /^\s*\)*\s*or\s+(?!None\b)\S/.test(tail)) return true;
+  return /^\s*,\s*[^)]+\)/.test(tail) && /(?:\.get|getenv)\s*\(\s*['"]?[A-Z_]+['"]?\s*$/.test(before(raw, end, 80));
 }
 
 // An assignment TO the key: `= v`, `||= v`, `??= v`, `+= v` (never `==`, `===`
 // or `=>`), or `delete process.env.X`. Python's `os.environ["X"] = v` leaves
 // the closing bracket in the tail.
 function isEnvWrite(raw, start, end) {
-  return /^\s*\]?\s*(?:\*\*|\?\?|\|\||&&|<<|>>>?|[-+*/%|&^])?=(?![=>])/.test(raw.slice(end))
-    || /\bdelete\s+$/.test(raw.slice(0, start));
+  return /^\s*\]?\s*(?:\*\*|\?\?|\|\||&&|<<|>>>?|[-+*/%|&^])?=(?![=>])/.test(raw.slice(end, end + TAIL_WINDOW))
+    || /\bdelete\s+$/.test(before(raw, start, 20));
 }
 
 // JS reads whose absent value only selects a branch: compared (`=== "1"`,
@@ -341,138 +393,643 @@ function isEnvWrite(raw, start, end) {
 // condition of an `if`/`while`, or the left of `&&`. (2026-10-03: 30 of the
 // 36 blocking misses on Gluecron were `process.env.FLAG === "1"` toggles.)
 function isPresenceCheck(raw, start, end) {
-  const before = raw.slice(0, start);
-  const tail = raw.slice(end);
+  const lead = before(raw, start, 40);
+  const tail = raw.slice(end, end + TAIL_WINDOW);
   return /^\s*\)*\s*(?:[!=]==?|&&)/.test(tail)
-    || /(?:!|\bBoolean\(\s*)\s*$/.test(before)
-    || (/\b(?:if|while)\s*\(\s*$/.test(before) && /^\s*\)/.test(tail));
+    || /(?:!|\bBoolean\(\s*)\s*$/.test(lead)
+    || (/\b(?:if|while)\s*\(\s*$/.test(lead) && /^\s*\)/.test(tail));
 }
-
-// `const raw = process.env.X;` (optionally through Number/parseInt/String)
-// whose binding the next five lines test — `!raw`, `raw ||`, `raw ?? d`,
-// `Number.isFinite(raw)`, `raw > 0` — before anything else can use it.
-const BOUND_READ_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?=\s*(?:(?:Number|parseInt|parseFloat|String)\(\s*)?$/;
-function boundThenChecked(raw, start, end, masked, i) {
-  const bm = BOUND_READ_RE.exec(raw.slice(0, start));
-  if (!bm || !/^\s*\)?\s*(?:;|$)/.test(raw.slice(end))) return false;
-  const n = bm[1].replace(/\$/g, '\\$');
-  const test = new RegExp(`!\\s*${n}\\b|\\b${n}\\s*(?:\\?\\?|\\|\\||&&|\\?(?![.?])|[!=]==?|[<>]=?)|\\b(?:isFinite|isNaN|isInteger)\\(\\s*${n}\\b|\\bBoolean\\([^()]*(?<![\\w$.])${n}\\b|\\b(?:if|while)\\s*\\(\\s*${n}\\s*\\)`);
-  // Joined, so a test split across lines (`const m = s\n  ? a : b`) counts.
-  if (test.test(masked.slice(i + 1, i + 6).join('\n'))) return true;
-  // Further down (ten lines for a local binding, the whole file for a
-  // module-level one) the binding's FIRST mention must itself be the test:
-  // `send(token); ...; if (!token)` used it before testing it.
-  const moduleLevel = !/^\s/.test(raw);
-  const text = masked.slice(i + 1, moduleLevel ? masked.length : i + 1 + WINDOW_AFTER).join('\n');
-  const first = new RegExp(`(?<![\\w$.])${n}\\b`).exec(text);
-  const hit = test.exec(text);
-  return Boolean(first && hit && hit.index <= first.index && hit.index + hit[0].length > first.index);
-}
-
-// --- Guards decided from the read's own expression and its few lines ------
-// (2026-11-22: 79 of 103 blocking misses on twenty unseen repos were reads that
-// were guarded: a fallback on a wrapped call, a test of the key a few lines
-// above, an `A || B` alternative chain, a Python `"X" in os.environ` block, a
-// `runtimeEnv` map entry feeding a validated schema.)
 
 // `Number(X, ..)`-style coercer around the read, extra arguments allowed, then
 // a fallback operator: `parseInt(process.env.X, 10) || 200`.
 const COERCER_BEFORE_RE = /\b(?:Number|parseInt|parseFloat|String|Boolean|BigInt)\(\s*$/;
 const COERCER_TAIL_RE = /^\s*(?:,\s*[^()]*)?\)\s*(?:\|\||\?\?|\?(?![.?]))/;
-// The read is the last alternative of `A || process.env.X` / `A ?? env.X`
-// (A itself an env read): either name may carry the value.
-const ALTERNATE_BEFORE_RE = /(?:\bprocess\.env(?:\.\w+|\[[^\]\n]*\])|(?<![\w$.])env\.\w+)\s*(?:\|\||\?\?)[(\s]*$/;
-// Next line opens with an operator that makes the read a condition or gives it a fallback.
-const CONTINUATION_OPERATOR_RE = /^\s*(?:\|\||\?\?|&&|\?(?![.?]))/;
-const WINDOW_BEFORE = 6;
-const WINDOW_AFTER = 10;
-
-function jsKeyRef(key) {
-  return `(?:\\bprocess\\.env|(?<![\\w$.])env)\\s*\\.${key}\\b`;
-}
-
-// The code tests the SAME key in the six lines above (or earlier on this
-// line), or this read sits inside an `if (` / `while (` condition: an absent
-// value takes the branch the code wrote for it.
-function testedNearby(masked, i, key, start) {
-  const ref = jsKeyRef(key);
-  const before = masked.slice(Math.max(0, i - WINDOW_BEFORE), i).concat([(masked[i] || '').slice(0, start)]).join('\n');
-  if (/\b(?:if|while)\s*\([^;{}]*$/.test(before)) return true;
-  return new RegExp(`!\\s*${ref}|${ref}\\s*(?:&&|\\|\\||\\?\\?|\\?(?![.?])|[!=]==?)|\\b(?:if|while)\\s*\\([^;{}]*${ref}`).test(before);
-}
-
-function continuedWithOperator(raw, end, masked, i) {
-  if (!/^\s*\)*\s*(?:\/\/.*)?$/.test(raw.slice(end))) return false;
+// Next line opens with an operator that gives THIS read a fallback: `X\n  || d`,
+// `X\n  ?? d`, or (read standing alone as the operand) `X\n  ? a : b`. `&&` is
+// not one: `X\n  && other` still reads X bare.
+function continuedWithOperator(masked, i, end) {
+  const tail = (masked[i] || '').slice(end, end + TAIL_WINDOW);
+  if (!/^[\s)]*$/.test(tail)) return false;
   for (let j = i + 1; j < Math.min(masked.length, i + 3); j += 1) {
-    if (!(masked[j] || '').trim()) continue;
-    return CONTINUATION_OPERATOR_RE.test(masked[j]);
+    const next = (masked[j] || '').slice(0, TAIL_WINDOW);
+    if (!next.trim()) continue;
+    if (/^\s*\?(?![.?])/.test(next)) return /^\s*$/.test(tail);
+    return /^\s*(?:\|\||\?\?)/.test(next);
   }
   return false;
 }
 
-// JS reads the expression itself shows are guarded or only branch on the key.
-function guardedByExpression(raw, start, end, masked, i, key) {
-  const before = raw.slice(0, start);
-  const tail = raw.slice(end);
-  return (COERCER_BEFORE_RE.test(before) && COERCER_TAIL_RE.test(tail))
-    || ALTERNATE_BEFORE_RE.test(before)
-    || (/^\s*$/.test(before) && i > 0 && ALTERNATE_BEFORE_RE.test(`${masked[i - 1] || ''} `))
-    || continuedWithOperator(raw, end, masked, i)
-    || testedNearby(masked, i, key, start);
+// JS reads the expression itself shows are guarded: a coercer with a fallback
+// or a next-line fallback operator. Decided from the read's own expression only.
+// (An `A || X` chain does not make X guarded: X can still be the unset one.)
+function guardedByExpression(raw, start, end, masked, i) {
+  return (COERCER_BEFORE_RE.test(before(raw, start)) && COERCER_TAIL_RE.test(raw.slice(end, end + TAIL_WINDOW)))
+    || continuedWithOperator(masked, i, end);
+}
+
+// --- one file's lazily built indexes ---------------------------------------
+// The file's masked text with bracketed keys put back (`process.env['KEY']`
+// reads KEY, same offsets), the line starts, the identifier mentions and the
+// brace/paren structure. Each is built once, on first need.
+const BRACKET_KEY_RE = /(?:\bprocess\.env|(?<![\w$.])env)\[\s*(['"`])( +)\1\s*\]/g;
+
+function makeFileCtx(masked, lines) {
+  const ctx = { masked, lines };
+  ctx.consistent = masked.length === lines.length && masked.every((m, k) => m.length === lines[k].length);
+  let text = null;
+  let rawText = null;
+  let lineStart = null;
+  let mentions = null;
+  let scope = null;
+  ctx.lineStart = () => {
+    if (lineStart === null) {
+      lineStart = new Array(masked.length);
+      let off = 0;
+      for (let k = 0; k < masked.length; k += 1) { lineStart[k] = off; off += masked[k].length + 1; }
+    }
+    return lineStart;
+  };
+  ctx.lineOf = (pos) => {
+    const ls = ctx.lineStart();
+    let lo = 0;
+    let hi = ls.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (ls[mid] <= pos) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+  };
+  ctx.raw = () => { if (rawText === null) rawText = lines.join('\n'); return rawText; };
+  ctx.text = () => {
+    if (text !== null) return text;
+    const parts = [];
+    const ls = ctx.lineStart();
+    let last = 0;
+    const joined = masked.join('\n');
+    for (let k = 0; k < masked.length; k += 1) {
+      if (!masked[k].includes('[')) continue;
+      BRACKET_KEY_RE.lastIndex = 0;
+      let m;
+      while ((m = BRACKET_KEY_RE.exec(masked[k])) !== null) {
+        const at = m.index + m[0].indexOf(m[1]) + 1;
+        const key = lines[k].slice(at, at + m[2].length);
+        if (!/^[A-Z][A-Z0-9_]+$/.test(key)) continue;
+        parts.push(joined.slice(last, ls[k] + at), key);
+        last = ls[k] + at + m[2].length;
+      }
+    }
+    parts.push(joined.slice(last));
+    text = parts.join('');
+    return text;
+  };
+  ctx.mentions = () => {
+    if (mentions !== null) return mentions;
+    mentions = new Map();
+    const re = /(?<![\w$.])[A-Za-z_$][\w$]*/g;
+    const t = ctx.text();
+    let m;
+    while ((m = re.exec(t)) !== null) {
+      const list = mentions.get(m[0]);
+      if (list) list.push(m.index); else mentions.set(m[0], [m.index]);
+    }
+    return mentions;
+  };
+  ctx.scope = (envRefsIn) => {
+    if (scope === null) scope = buildScope(ctx.text(), envRefsIn);
+    return scope;
+  };
+  return ctx;
+}
+
+// `const raw = process.env.X;` (optionally through Number/parseInt/String)
+// whose binding the code tests — `!raw`, `raw ||`, `raw ?? d`,
+// `Number.isFinite(raw)`, `raw > 0` — before anything else can use it.
+const BOUND_READ_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?=\s*(?:(?:Number|parseInt|parseFloat|String)\(\s*)?$/;
+// Is the identifier at `q` (length `len`) used as a TEST in `t`: `!x`, `x ?? d`,
+// `x || d`, `x ? a : b`, `x === y`, `x > 0`, `isFinite(x)`, `if (x)`. `wide`
+// adds `x && y` and `Boolean(a || x)`, for the binding's first later mention.
+function testedAt(t, q, len, wide) {
+  const lead = before(t, q, 200);
+  const tail = t.slice(q + len, q + len + 60);
+  return /!\s*$/.test(lead)
+    || /^\s*(?:\?\?|\|\||\?(?![.?])|[!=]==?|[<>]=?)/.test(tail)
+    || (wide && /^\s*&&/.test(tail))
+    || /\b(?:isFinite|isNaN|isInteger)\(\s*$/.test(lead)
+    || (wide && /\bBoolean\([^()]*$/.test(lead))
+    || (/\b(?:if|while)\s*\(\s*$/.test(lead) && /^\s*\)/.test(tail));
+}
+
+function boundThenChecked(raw, start, end, ctx, i) {
+  const bm = BOUND_READ_RE.exec(before(raw, start));
+  if (!bm || !/^\s*(?:\)\s*)?(?:;|$)/.test(raw.slice(end, end + 40))) return false;
+  const name = bm[1];
+  // The next five lines (main's rule): any test of the binding counts.
+  const nearText = ctx.masked.slice(i + 1, i + 1 + WINDOW_LINES).join('\n').slice(0, WINDOW_TEXT);
+  for (let q = nearText.indexOf(name); q !== -1; q = nearText.indexOf(name, q + 1)) {
+    if (/[\w$]/.test(nearText[q - 1] || ' ') || /[\w$]/.test(nearText[q + name.length] || ' ')) continue;
+    if (testedAt(nearText, q, name.length, false)) return true;
+  }
+  // Further down (ten lines for a local binding, the whole file for a
+  // module-level one) the binding's FIRST later mention must itself be a test:
+  // `send(token); ...; if (!token)` used it before testing it.
+  const list = ctx.mentions().get(name);
+  if (!list) return false;
+  const ls = ctx.lineStart();
+  const from = ls[i + 1] === undefined ? Infinity : ls[i + 1];
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid] < from) lo = mid + 1; else hi = mid; }
+  if (lo >= list.length) return false;
+  const q = list[lo];
+  if (/^\s/.test(raw) && ctx.lineOf(q) > i + WINDOW_AFTER) return false;
+  return testedAt(ctx.text(), q, name.length, true);
+}
+
+// --- Brackets, blocks, functions: built once per file ----------------------
+const BRACKET_TOKEN_RE = /[{}()]/g;
+
+function classifyOpenBrace(text, p, parenOpenOf) {
+  let q = p - 1;
+  let walked = 0;
+  while (q >= 0 && walked < 200 && /\s/.test(text[q])) { q -= 1; walked += 1; }
+  if (q < 0 || walked >= 200) return { kind: 'block' };
+  if (text[q] === '>' && text[q - 1] === '=') return { kind: 'func' };
+  let closeParen = -1;
+  if (text[q] === ')') closeParen = q;
+  else if (text[q] === 'e' && text.slice(q - 3, q + 1) === 'else' && !/[\w$.]/.test(text[q - 4] || ' ')) return { kind: 'else', at: q - 3 };
+  else {
+    // A TypeScript return type: `function f(): Promise<void> {`.
+    const headStart = Math.max(0, q - 160);
+    const m = /\)\s*:\s*[^;{}()]*$/.exec(text.slice(headStart, q + 1));
+    if (m) closeParen = headStart + m.index;
+  }
+  if (closeParen < 0) return { kind: 'block' };
+  const open = parenOpenOf.get(closeParen);
+  if (open === undefined) return { kind: 'block' };
+  const w = /([A-Za-z_$][\w$]*)\s*$/.exec(text.slice(Math.max(0, open - 40), open));
+  const kw = w ? w[1] : '';
+  if (kw === 'if' || kw === 'while') return { kind: kw };
+  if (kw === 'for' || kw === 'switch' || kw === 'catch' || kw === 'with') return { kind: 'block' };
+  return { kind: 'func' };
+}
+
+function buildScope(text, envRefsIn) {
+  const s = {
+    text, envRefsIn, openPos: [], closeAt: [], parent: [], kind: [], elseAt: [], funcOf: [],
+    atOpen: new Map(), paren: new Map(), parenOpenOf: new Map(), blockOfClose: new Map(),
+    condCache: new Map(), thenGuard: new Map(), exitGuard: new Map(),
+  };
+  const bstack = [];
+  const pstack = [];
+  BRACKET_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = BRACKET_TOKEN_RE.exec(text)) !== null) {
+    const p = m.index;
+    const c = m[0];
+    if (c === '{') {
+      const idx = s.openPos.length;
+      const par = bstack.length ? bstack[bstack.length - 1] : -1;
+      const k = classifyOpenBrace(text, p, s.parenOpenOf);
+      s.openPos.push(p);
+      s.closeAt.push(-1);
+      s.parent.push(par);
+      s.kind.push(k.kind);
+      s.elseAt.push(k.at === undefined ? -1 : k.at);
+      s.funcOf.push(k.kind === 'func' ? idx : (par >= 0 ? s.funcOf[par] : -1));
+      s.atOpen.set(p, idx);
+      bstack.push(idx);
+    } else if (c === '}') {
+      const idx = bstack.pop();
+      if (idx !== undefined) { s.closeAt[idx] = p; s.blockOfClose.set(p, idx); }
+    } else if (c === '(') {
+      pstack.push(p);
+    } else {
+      const o = pstack.pop();
+      if (o !== undefined) { s.paren.set(o, p); s.parenOpenOf.set(p, o); }
+    }
+  }
+  analyzeControls(s);
+  return s;
+}
+
+// The innermost block containing `pos`, -1 at the top level, UNKNOWN_BLOCK when
+// the nesting is too deep to walk (then nothing is judged guarded).
+function blockAt(s, pos) {
+  let lo = 0;
+  let hi = s.openPos.length - 1;
+  let idx = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (s.openPos[mid] < pos) { idx = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  let steps = 0;
+  while (idx >= 0 && s.closeAt[idx] !== -1 && s.closeAt[idx] < pos) {
+    idx = s.parent[idx];
+    steps += 1;
+    if (steps > MAX_ANCESTORS) return UNKNOWN_BLOCK;
+  }
+  return idx;
+}
+
+// Env keys a condition names, with their sign: `!X`, `X === undefined`,
+// `X == null` and `X === ''` are negative; everything else (`X`, `!!X`,
+// `X === "1"`) is positive.
+function condInfo(s, open, close) {
+  if (s.condCache.has(open)) return s.condCache.get(open);
+  const info = { pos: new Set(), neg: new Set(), hasAnd: false, hasOr: false };
+  s.condCache.set(open, info);
+  if (close - open > 2000) return info;
+  const code = s.text.slice(open + 1, close);
+  info.hasAnd = code.includes('&&');
+  info.hasOr = /\|\||\?\?/.test(code);
+  for (const r of s.envRefsIn(code, code)) {
+    const negative = /(?<!!)!\s*$/.test(before(code, r.start, 8))
+      || /^\s*===?\s*(?:undefined|null|(['"`])\1)/.test(code.slice(r.end, r.end + 30));
+    (negative ? info.neg : info.pos).add(r.key);
+  }
+  return info;
+}
+
+const EXIT_RE = /(?<![\w$.])(?:return|throw|continue|break)\b|(?<![\w$.])process\s*\.\s*exit\s*\(/;
+const EXIT_START_RE = /^(?:return|throw|continue|break)\b|^process\s*\.\s*exit\s*\(/;
+
+// Does the block's own top level (nested blocks skipped) leave the scope?
+function blockExits(s, b) {
+  const open = s.openPos[b];
+  const end = s.closeAt[b];
+  if (end === -1 || end - open > MAX_GUARD_BLOCK) return false;
+  let p = open + 1;
+  while (p < end) {
+    const nb = s.text.indexOf('{', p);
+    const segEnd = nb === -1 || nb > end ? end : nb;
+    if (EXIT_RE.test(s.text.slice(p, segEnd))) return true;
+    if (segEnd === end) break;
+    const inner = s.atOpen.get(nb);
+    const innerEnd = inner === undefined ? -1 : s.closeAt[inner];
+    if (innerEnd === -1) break;
+    p = innerEnd + 1;
+  }
+  return false;
+}
+
+// End of the single statement starting at `j` (`;` at depth 0, a line break at
+// depth 0, or the closing brace of the enclosing block).
+function statementEnd(text, j) {
+  let depth = 0;
+  const hi = Math.min(text.length, j + 400);
+  for (let k = j; k < hi; k += 1) {
+    const c = text.charCodeAt(k);
+    if (c === 40 || c === 91 || c === 123) depth += 1;
+    else if (c === 41 || c === 93) depth -= 1;
+    else if (c === 125) { if (depth === 0) return k; depth -= 1; } else if (depth <= 0 && (c === 59 || c === 10)) return k + 1;
+  }
+  return -1;
+}
+
+function addGuard(map, block, key, value) {
+  let m = map.get(block);
+  if (!m) { m = new Map(); map.set(block, m); }
+  if (!m.has(key) || value < m.get(key)) m.set(key, value);
+}
+
+// Reads every `if` / `while` header once and records what each one guards:
+//   thenGuard  block -> keys a positive test makes present inside it;
+//   exitGuard  block -> key -> where a negative test whose body LEAVES the
+//              scope ends, so a read after it in the same function is present.
+// An `else` block inherits the negative keys of the `if` it follows.
+function analyzeControls(s) {
+  const { text } = s;
+  const ifNeg = new Map();
+  const re = /\b(if|while)\s*\(/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const open = m.index + m[0].length - 1;
+    const close = s.paren.get(open);
+    if (close === undefined) continue;
+    const info = condInfo(s, open, close);
+    if (info.pos.size === 0 && info.neg.size === 0) continue;
+    let j = close + 1;
+    while (j < text.length && j < close + 200 && /\s/.test(text[j])) j += 1;
+    const negKeys = info.hasAnd ? new Set() : info.neg;
+    let body = -1;
+    let bodyEnd = -1;
+    let exits = false;
+    if (text[j] === '{') {
+      body = s.atOpen.get(j);
+      if (body === undefined) continue;
+      bodyEnd = s.closeAt[body];
+      if (!info.hasOr) for (const k of info.pos) addGuard(s.thenGuard, body, k, 0);
+      if (bodyEnd !== -1 && negKeys.size) ifNeg.set(bodyEnd, negKeys);
+      exits = m[1] === 'if' && negKeys.size > 0 && blockExits(s, body);
+    } else {
+      bodyEnd = statementEnd(text, j);
+      exits = m[1] === 'if' && negKeys.size > 0 && EXIT_START_RE.test(text.slice(j, j + 40));
+    }
+    if (!exits || bodyEnd === -1 || /\belse\s*$/.test(before(text, m.index, 12))) continue;
+    const gb = blockAt(s, m.index);
+    if (gb === UNKNOWN_BLOCK) continue;
+    for (const k of negKeys) addGuard(s.exitGuard, gb, k, bodyEnd);
+  }
+  for (let b = 0; b < s.kind.length; b += 1) {
+    if (s.kind[b] !== 'else') continue;
+    let q = s.elseAt[b] - 1;
+    while (q >= 0 && /\s/.test(text[q])) q -= 1;
+    const keys = text[q] === '}' ? ifNeg.get(q) : undefined;
+    if (keys) for (const k of keys) addGuard(s.thenGuard, b, k, 0);
+  }
+}
+
+const keyPatternCache = new Map();
+function keyPatterns(key) {
+  let k = keyPatternCache.get(key);
+  if (k) return k;
+  const ref = `(?:\\bprocess\\s*\\.\\s*env|(?<![\\w$.])env)(?:\\s*\\.\\s*${key}\\b|\\s*\\[\\s*['"\`]${key}['"\`]\\s*\\])`;
+  k = {
+    and: new RegExp(`${ref}\\s*&&`, 'g'),
+    negOr: new RegExp(`!\\s*${ref}\\s*\\|\\|`, 'g'),
+    q: new RegExp(`${ref}\\s*\\?(?![.?])`, 'g'),
+  };
+  if (keyPatternCache.size > 4000) keyPatternCache.clear();
+  keyPatternCache.set(key, k);
+  return k;
+}
+
+// `{` that opens an object literal (an argument, a property value, a returned or
+// assigned object), not a block: it does not end the statement.
+function isObjectBrace(text, at) {
+  let q = at - 1;
+  while (q >= 0 && at - q < 50 && /\s/.test(text[q])) q -= 1;
+  return q >= 0 && (/[(,:=?[&|!]/.test(text[q]) || /(?<![\w$.])return$/.test(text.slice(Math.max(0, q - 6), q + 1)));
+}
+
+// A `:` at the top level of `rest` ends a ternary's true branch.
+function hasTopLevelColon(rest) {
+  let depth = 0;
+  for (let k = 0; k < rest.length; k += 1) {
+    const c = rest[k];
+    if (c === '(' || c === '[' || c === '{') depth += 1;
+    else if (c === ')' || c === ']' || c === '}') depth -= 1;
+    else if (c === ':' && depth === 0) return true;
+  }
+  return false;
+}
+
+// Is the read a SIBLING of what came before (a top-level `,`, or the group the
+// test sat in already closed)? `f(X && a, X)`: the test covers only its own
+// argument; `X ? f({ a, b: X }) : d`: the read is nested inside the covered part.
+function separatedFrom(rest) {
+  let depth = 0;
+  for (let k = 0; k < rest.length; k += 1) {
+    const c = rest[k];
+    if (c === '(' || c === '[' || c === '{') depth += 1;
+    else if (c === ')' || c === ']' || c === '}') { depth -= 1; if (depth < 0) return true; } else if (c === ',' && depth === 0) return true;
+  }
+  return false;
+}
+
+// A test of the key earlier in the SAME statement dominates the read:
+// `X && use(X)`, `X ? use(X) : d`, `!X || use(X)`, `if (X) use(X);`.
+function statementGuard(s, p, key) {
+  const { text } = s;
+  let b = p - 1;
+  const lo = Math.max(0, p - STMT_LOOKBACK);
+  for (; b >= lo; b -= 1) {
+    const c = text.charCodeAt(b);
+    if (c === 123) { if (!isObjectBrace(text, b)) break; } else if (c === 59 || c === 125) break;
+  }
+  const base = b + 1;
+  const prefix = text.slice(base, p);
+  // The key must appear in the statement before the read, or nothing tests it.
+  if (!prefix.includes(key)) return false;
+  const kp = keyPatterns(key);
+  for (const re of [kp.and, kp.negOr, kp.q]) {
+    re.lastIndex = 0;
+    let t;
+    while ((t = re.exec(prefix)) !== null) {
+      const rest = prefix.slice(t.index + t[0].length);
+      if (!separatedFrom(rest) && (re !== kp.q || !hasTopLevelColon(rest))) return true;
+    }
+  }
+  const re = /\b(?:if|while)\s*\(/g;
+  let m;
+  while ((m = re.exec(prefix)) !== null) {
+    const open = base + m.index + m[0].length - 1;
+    const close = s.paren.get(open);
+    if (close === undefined || close >= p) continue;
+    const info = condInfo(s, open, close);
+    if (!info.hasOr && info.pos.has(key) && !/\belse\b/.test(text.slice(close, p)) && !separatedFrom(text.slice(close + 1, p))) return true;
+  }
+  return false;
+}
+
+// The read IS a test: a direct operand of an `if` / `while` condition, however
+// the condition is broken across lines (`if (\n  a &&\n  X\n)`): its neighbours
+// are the condition's open paren or `&&` / `||` / `??` / `!`, and the condition's
+// close paren or `&&` / `||` / `??`. A read passed to a call inside the condition
+// (`if (check(X))`) is not an operand.
+function conditionOperand(s, p, endP) {
+  const { text } = s;
+  const lo = Math.max(0, p - STMT_LOOKBACK);
+  const win = text.slice(lo, p);
+  const re = /\b(?:if|while)\s*\(/g;
+  let found = null;
+  let m;
+  while ((m = re.exec(win)) !== null) {
+    const open = lo + m.index + m[0].length - 1;
+    const close = s.paren.get(open);
+    if (close !== undefined && close >= endP) found = { open, close };
+  }
+  if (!found) return false;
+  let depth = 0;
+  for (let k = found.open + 1; k < p; k += 1) {
+    const c = text.charCodeAt(k);
+    if (c === 40) depth += 1; else if (c === 41) depth -= 1;
+  }
+  if (depth !== 0) return false;
+  const lead = text.slice(Math.max(found.open + 1, p - 12), p).trimEnd();
+  if (lead !== '' && !/(?:&&|\|\||\?\?|!)$/.test(lead)) return false;
+  let k = endP;
+  while (k < found.close && /\s/.test(text[k])) k += 1;
+  return k === found.close || /^(?:&&|\|\||\?\?)/.test(text.slice(k, k + 2));
+}
+
+// Does a test of `key` DOMINATE the read at `p`? Yes when (a) the read is inside
+// the block the test controls, or the same statement the test opens, or (b) the
+// test's block exits (return / throw / process.exit / continue / break) and the
+// read follows it in the same function scope. Proximity alone is not a guard.
+function dominated(s, p, key, endP) {
+  if (statementGuard(s, p, key) || conditionOperand(s, p, endP)) return true;
+  let cur = blockAt(s, p);
+  if (cur === UNKNOWN_BLOCK) return false;
+  let crossed = false;
+  for (let steps = 0; steps <= MAX_ANCESTORS; steps += 1) {
+    const then = s.thenGuard.get(cur);
+    if (then && then.has(key)) return true;
+    if (!crossed) {
+      const exit = s.exitGuard.get(cur);
+      const at = exit && exit.get(key);
+      if (at !== undefined && at <= p) return true;
+    }
+    if (cur === -1) return false;
+    if (s.kind[cur] === 'func') crossed = true;
+    cur = s.parent[cur];
+  }
+  return false;
+}
+
+// --- A validated env schema (t3-env style) ----------------------------------
+// `createEnv({ server: { X: z.string() }, client: {…}, shared: {…}, runtimeEnv:
+// { X: process.env.X } })`. The `runtimeEnv` map only hands values to the
+// schema, so an entry is deferred to it ONLY when a schema in the same file
+// names the key, and only for reads inside that object's own braces. Required
+// entries (no optional / default / nullish / catch) are reported once, at the
+// schema entry; optional or defaulted ones are quiet. Server and client
+// disagreeing: the stricter (required) wins. A read the schema does not name
+// is an ordinary read.
+const SCHEMA_VALUE_RE = /^\s*(?:z|v|zod|Joi|yup)\s*\.\s*\w+/;
+const SCHEMA_OPTIONAL_RE = /\.\s*(?:optional|default|nullish|catch|prefault)\s*\(|\boptional\s*\(|\bz\s*\.\s*undefined\b|\.\s*or\s*\(\s*z\s*\.\s*undefined/;
+
+function parseSchemaBlock(ctx, s, open, close, entries) {
+  const text = s.text;
+  const raw = ctx.raw();
+  const re = /[()[\]{},]/g;
+  re.lastIndex = open + 1;
+  let depth = 0;
+  let from = open + 1;
+  const take = (a, b) => {
+    const seg = text.slice(a, b);
+    const mm = /^\s*(?:([A-Z][A-Z0-9_]*)|(["'`])( +)\2)\s*:/.exec(seg);
+    if (!mm) return;
+    const keyAt = mm[1] ? a + mm[0].indexOf(mm[1]) : a + mm[0].indexOf(mm[2]) + 1;
+    const key = mm[1] || raw.slice(keyAt, keyAt + mm[3].length);
+    if (!ENV_KEY_RE.test(key)) return;
+    const value = seg.slice(mm[0].length);
+    if (!SCHEMA_VALUE_RE.test(value) || /process\.env/.test(value)) return;
+    const required = !SCHEMA_OPTIONAL_RE.test(value);
+    const had = entries.get(key);
+    if (!had || (required && !had.required)) entries.set(key, { required, line: ctx.lineOf(keyAt) + 1 });
+  };
+  let m;
+  while ((m = re.exec(text)) !== null && m.index < close) {
+    const c = m[0];
+    if (c === '(' || c === '[' || c === '{') depth += 1;
+    else if (c === ')' || c === ']' || c === '}') depth -= 1;
+    else if (depth === 0) { take(from, m.index); from = m.index + 1; }
+  }
+  take(from, close);
+}
+
+function buildSchema(ctx, s) {
+  const text = s.text;
+  const entries = new Map();
+  const spans = [];
+  const call = /\bcreate[A-Za-z0-9_$]*Env[A-Za-z0-9_$]*\s*\(/g;
+  let m;
+  while ((m = call.exec(text)) !== null) {
+    const open = m.index + m[0].length - 1;
+    if (s.paren.get(open) === undefined) continue;
+    let j = open + 1;
+    while (j < open + 200 && /\s/.test(text[j] || '')) j += 1;
+    const opts = text[j] === '{' ? s.atOpen.get(j) : undefined;
+    if (opts === undefined || s.closeAt[opts] === -1) continue;
+    const child = /\b(server|client|shared|runtimeEnv|experimental__runtimeEnv)\s*:\s*\{/g;
+    const inner = text.slice(j + 1, s.closeAt[opts]);
+    let c;
+    while ((c = child.exec(inner)) !== null) {
+      const bracePos = j + 1 + c.index + c[0].length - 1;
+      const blk = s.atOpen.get(bracePos);
+      if (blk === undefined || s.parent[blk] !== opts || s.closeAt[blk] === -1) continue;
+      if (/runtimeEnv$/.test(c[1])) spans.push({ open: bracePos, close: s.closeAt[blk] });
+      else parseSchemaBlock(ctx, s, bracePos, s.closeAt[blk], entries);
+    }
+  }
+  return { entries, spans };
+}
+
+// The structural pass over one JS file's reads: a read inside a `runtimeEnv`
+// object the file's schema names is deferred to that schema; every other read
+// still unguarded is guarded only when a test of its key dominates it.
+function judgeStructure(ctx, reads, record, rel, envRefsIn) {
+  const hasRuntimeEnv = ctx.masked.some((l) => l.includes('runtimeEnv'));
+  if (!hasRuntimeEnv && reads.every((r) => r.ref.guarded)) return;
+  const s = ctx.scope(envRefsIn);
+  const starts = ctx.lineStart();
+  const schema = hasRuntimeEnv ? buildSchema(ctx, s) : null;
+  const reported = new Set();
+  for (const r of reads) {
+    const p = starts[r.i] + r.start;
+    const entry = schema && schema.spans.some((sp) => p > sp.open && p < sp.close) ? schema.entries.get(r.key) : undefined;
+    if (entry) {
+      r.ref.guarded = true;
+      r.ref.form = 'runtime-env';
+      if (reported.has(r.key)) continue;
+      reported.add(r.key);
+      if (entry.required) record(r.key, { file: rel, line: entry.line, guarded: false, lang: 'js', form: 'schema-required' });
+      else record(r.key, { file: rel, line: r.i + 1, guarded: true, lang: 'js', form: 'schema-optional' });
+    } else if (!r.ref.guarded && dominated(s, p, r.key, starts[r.i] + r.end)) {
+      r.ref.guarded = true;
+    }
+  }
+}
+
+// --- Python: the block a read sits in, from one indentation pass -----------
+function pyIndent(line) { return line.length - line.replace(/^[ \t]+/, '').length; }
+
+function pyParents(lines) {
+  const parentOf = new Int32Array(lines.length).fill(-1);
+  const stack = [];
+  const indents = [];
+  for (let j = 0; j < lines.length; j += 1) {
+    const t = lines[j].trim();
+    if (!t || t.startsWith('#')) continue;
+    const ind = pyIndent(lines[j]);
+    indents[j] = ind;
+    while (stack.length && indents[stack[stack.length - 1]] >= ind) stack.pop();
+    parentOf[j] = stack.length ? stack[stack.length - 1] : -1;
+    stack.push(j);
+  }
+  return parentOf;
+}
+
+const pyPatternCache = new Map();
+function pyPatterns(key) {
+  let p = pyPatternCache.get(key);
+  if (p) return p;
+  const anyIn = new RegExp(`["']${key}["']\\s+in\\s+os\\.environ\\b`);
+  p = {
+    anyIn,
+    inTest: new RegExp(`^(?:(?:if|elif|while|or|and)\\b\\s*\\(?\\s*|\\(\\s*)?${anyIn.source}`),
+    getTest: new RegExp(`^(?:if|elif|while)\\b[^\\n]*(?:os\\.environ\\.get|os\\.getenv)\\(\\s*["']${key}["']`),
+  };
+  if (pyPatternCache.size > 4000) pyPatternCache.clear();
+  pyPatternCache.set(key, p);
+  return p;
 }
 
 // Python: the read sits inside a block whose header (an `if` / `elif` / `while`,
 // or a line of a multi-line condition) tests the same key, or the same line
 // tests it (`os.environ["X"] if "X" in os.environ else d`, `.get("X") or d`).
-function pyIndent(line) { return line.length - line.replace(/^[ \t]+/, '').length; }
-function pyGuardedByBlock(lines, i, key) {
-  const anyIn = new RegExp(`["']${key}["']\\s+in\\s+os\\.environ\\b`);
-  if (anyIn.test(lines[i])) return true;
-  const inTest = new RegExp(`^(?:(?:if|elif|while|or|and)\\b\\s*\\(?\\s*|\\(\\s*)?${anyIn.source}`);
-  const getTest = new RegExp(`^(?:if|elif|while)\\b[^\\n]*(?:os\\.environ\\.get|os\\.getenv)\\(\\s*["']${key}["']`);
+function pyGuardedByBlock(lines, parentOf, i, key, start, end) {
+  const near = lines[i].slice(Math.max(0, start - 100), end + 100);
+  if (/\bin\s+os\.environ\b/.test(near) && pyPatterns(key).anyIn.test(near)) return true;
+  if (lines[i].length > TAIL_WINDOW * 16) return false;
   // The header's own read (`if os.environ.get("X"):`) is the test, not a use.
-  if (getTest.test(lines[i].trim())) return true;
-  let limit = pyIndent(lines[i]);
-  for (let j = i - 1; j >= 0 && limit > 0; j -= 1) {
+  if (/^\s*(?:if|elif|while)\b/.test(lines[i]) && pyPatterns(key).getTest.test(lines[i].trim())) return true;
+  let j = parentOf[i];
+  for (let steps = 0; j >= 0 && steps <= MAX_ANCESTORS; steps += 1, j = parentOf[j]) {
     const t = lines[j].trim();
-    if (!t || t.startsWith('#')) continue;
-    const ind = pyIndent(lines[j]);
-    if (ind >= limit) continue;
-    limit = ind;
+    if (!t.includes(key) && !t.startsWith(')')) continue;
+    const { anyIn, inTest, getTest } = pyPatterns(key);
     if (inTest.test(t) || getTest.test(t)) return true;
     if (t.startsWith(')')) {
       // Closing line of a multi-line condition: read the whole header.
-      for (let k = j - 1; k >= 0; k -= 1) {
+      for (let k = j - 1; k >= Math.max(0, j - 40); k -= 1) {
         if (anyIn.test(lines[k])) return true;
         if (/^\s*(?:if|elif|while)\b/.test(lines[k])) break;
       }
     }
   }
   return false;
-}
-
-// `runtimeEnv: { X: process.env.X }` (t3-env / @t3-oss/env-*): the map only
-// hands values to a schema that validates them, so an entry is not a read that
-// boots broken; the SCHEMA entry decides. A required one (zod / valibot / Joi
-// shape with no optional, default, nullish or catch) is reported once, at the
-// schema line (`requiredSchemaLine` > 0); an optional or defaulted one (-1) says
-// the key may be unset, so a bare read of it elsewhere is documentation debt; an
-// unfound schema (0) is a use and nothing more.
-const RUNTIME_ENV_BLOCK_RE = /\b(?:experimental__)?runtimeEnv\s*:\s*\{/;
-const SCHEMA_VALUE_RE = /^\s*(?:z|v|zod|Joi|yup)\s*\.\s*\w+/;
-const SCHEMA_OPTIONAL_RE = /\.\s*(?:optional|default|nullish|catch|prefault)\s*\(|\boptional\s*\(|\bz\s*\.\s*undefined\b|\.\s*or\s*\(\s*z\s*\.\s*undefined/;
-function requiredSchemaLine(masked, key) {
-  const head = new RegExp(`^(\\s*)["']?${key}["']?\\s*:(?!\\s*process\\.env\\b)`);
-  for (let j = 0; j < masked.length; j += 1) {
-    const m = head.exec(masked[j]);
-    if (!m) continue;
-    const next = new RegExp(`^\\s{0,${m[1].length}}(?:[A-Za-z_$][\\w$]*\\s*:|[}\\]])`);
-    let text = masked[j].slice(m[0].length);
-    for (let k = j + 1; k < Math.min(masked.length, j + 12) && !next.test(masked[k]); k += 1) text += `\n${masked[k]}`;
-    if (!SCHEMA_VALUE_RE.test(text) || /process\.env/.test(text)) continue;
-    return SCHEMA_OPTIONAL_RE.test(text) ? -1 : j + 1;
-  }
-  return 0;
 }
 
 class EnvVarsModule extends BaseModule {
@@ -850,9 +1407,11 @@ class EnvVarsModule extends BaseModule {
     // two keys went "unused" the day reads inside strings stopped counting,
     // 2026-09-05). Recorded as guarded: an absent value cannot break boot.
     let envDepth = 0;
-    // Brace depth inside a `runtimeEnv: {` map (see RUNTIME_ENV_BLOCK_RE).
-    let runtimeDepth = 0;
-    const schemaChecked = new Set();
+    // JS reads whose guard needs the file's structure (blocks, schema); judged
+    // once, after the line loop, from indexes built once per file.
+    const reads = [];
+    const ctx = isJs ? makeFileCtx(masked, lines) : null;
+    let pyParentOf = null;
 
     for (let i = 0; i < lines.length; i += 1) {
       const raw = lines[i];
@@ -900,29 +1459,7 @@ class EnvVarsModule extends BaseModule {
         }
       }
 
-      let runtimeFrom = runtimeDepth > 0 ? 0 : Infinity;
-      if (isJs && runtimeDepth === 0) {
-        const open = RUNTIME_ENV_BLOCK_RE.exec(code);
-        if (open) { runtimeDepth = 1; runtimeFrom = open.index + open[0].length; }
-      }
-      if (runtimeFrom !== Infinity) {
-        for (const ch of code.slice(runtimeFrom)) {
-          if (ch === '{') runtimeDepth += 1;
-          else if (ch === '}' && (runtimeDepth -= 1) === 0) break;
-        }
-      }
-
       for (const { key, start, end, alias } of this._envRefsOn(code, raw, lang, aliasOk)) {
-        if (start >= runtimeFrom) {
-          record(key, { file: rel, line: i + 1, guarded: true, lang, form: 'runtime-env' });
-          if (!schemaChecked.has(key)) {
-            schemaChecked.add(key);
-            const at = requiredSchemaLine(masked, key);
-            if (at > 0) record(key, { file: rel, line: at, guarded: false, lang, form: 'schema-required' });
-            else if (at < 0) record(key, { file: rel, line: i + 1, guarded: true, lang, form: 'schema-optional' });
-          }
-          continue;
-        }
         // JSX text naming a key (`<code>process.env.INPUT</code>` on a docs
         // page) is prose, not a read; the stripper only masks strings.
         if (isJsx && /^\s*<\//.test(raw.slice(end))) continue;
@@ -940,12 +1477,22 @@ class EnvVarsModule extends BaseModule {
           record(key, { file: rel, line: i + 1, guarded: true, lang, form: 'write' });
           continue;
         }
-        const guarded = alias || isGuardedRead(raw, end)
-          || (isJs && (isPresenceCheck(raw, start, end) || boundThenChecked(raw, start, end, masked, i)
-            || guardedByExpression(raw, start, end, masked, i, key)))
-          || (lang === 'py' && pyGuardedByBlock(lines, i, key));
-        record(key, { file: rel, line: i + 1, guarded, lang });
+        const ref = { file: rel, line: i + 1, guarded: false, lang };
+        record(key, ref);
+        if (lang === 'py') {
+          pyParentOf = pyParentOf || pyParents(lines);
+          ref.guarded = isGuardedRead(raw, start, end) || pyGuardedByBlock(lines, pyParentOf, i, key, start, end);
+        } else if (!isJs) {
+          ref.guarded = isGuardedRead(raw, start, end);
+        } else {
+          ref.guarded = alias || isGuardedRead(raw, start, end) || isPresenceCheck(raw, start, end)
+            || boundThenChecked(raw, start, end, ctx, i) || guardedByExpression(raw, start, end, masked, i);
+          reads.push({ ref, key, i, start, end });
+        }
       }
+    }
+    if (reads.length > 0 && ctx.consistent) {
+      judgeStructure(ctx, reads, record, rel, (a, b) => this._envRefsOn(a, b, 'js', true));
     }
   }
 

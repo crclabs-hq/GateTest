@@ -53,7 +53,7 @@ describe('envVars guarded reads: JavaScript, quiet', () => {
     ].join('\n');
     assert.deepStrictEqual(await js(src), []);
   });
-  it('a negated test above, the read below within the window (papermark logStore)', async () => {
+  it('a negated test whose block returns, the read below in the same function (papermark logStore)', async () => {
     const src = 'function f() {\n  if (!process.env.STORE_URL_E) {\n    return;\n  }\n  return fetch(process.env.STORE_URL_E);\n}\n';
     assert.deepStrictEqual(await js(src), []);
   });
@@ -61,9 +61,9 @@ describe('envVars guarded reads: JavaScript, quiet', () => {
     const src = 'const client = process.env.UNSEND_KEY_F\n  ? new Client(process.env.UNSEND_KEY_F)\n  : null;\n';
     assert.deepStrictEqual(await js(src), []);
   });
-  it('A || B alternative chain, same line and across lines (rallly sentry, ai-chatbot constants)', async () => {
+  it('the FIRST name of an A || B chain has a fallback; the last one does not (rallly sentry, ai-chatbot constants)', async () => {
     const src = 'const dsn = process.env.SENTRY_DSN_G || process.env.NEXT_PUBLIC_SENTRY_DSN_G;\nexport const t = Boolean(\n  process.env.PLAYWRIGHT_URL_G ||\n    process.env.CI_PLAYWRIGHT_G\n);\n';
-    assert.deepStrictEqual(await js(src), []);
+    assert.deepStrictEqual(await js(src), ['CI_PLAYWRIGHT_G', 'NEXT_PUBLIC_SENTRY_DSN_G']);
   });
   it('a module-level binding tested far below (rallly login-email-form.tsx)', async () => {
     const pad = Array.from({ length: 30 }, (_, k) => `const filler${k} = ${k};`).join('\n');
@@ -83,7 +83,7 @@ describe('envVars guarded reads: JavaScript, quiet', () => {
     const src = `const KEY = process.env.USED_FIRST_I3;\nsend(KEY);\n${pad}\nif (!KEY) { warn(); }\n`;
     assert.deepStrictEqual(await js(src), ['USED_FIRST_I3']);
   });
-  it('platform-provided: NEXT_PUBLIC_VERCEL_URL, RAILWAY_*, RENDER_*, CI (medusa next-sitemap.js)', async () => {
+  it('platform-provided: NEXT_PUBLIC_VERCEL_URL, RAILWAY_PUBLIC_DOMAIN, RENDER_EXTERNAL_URL, CI (medusa next-sitemap.js)', async () => {
     const src = 'module.exports = { siteUrl: process.env.NEXT_PUBLIC_VERCEL_URL, a: process.env.RAILWAY_PUBLIC_DOMAIN, b: process.env.RENDER_EXTERNAL_URL, c: process.env.CI };\n';
     assert.deepStrictEqual(await js(src), []);
   });
@@ -106,8 +106,8 @@ describe('envVars guarded reads: JavaScript, fires', () => {
     const pad = Array.from({ length: 9 }, (_, k) => `step${k}();`).join('\n');
     assert.deepStrictEqual(await js(`if (process.env.FAR_KEY_M) { a(); }\n${pad}\ncall(process.env.FAR_KEY_M);\n`), ['FAR_KEY_M']);
   });
-  it('the first alternative of a chain is guarded, a lone read beside it is not', async () => {
-    assert.deepStrictEqual(await js('const a = process.env.ALT_A_N || process.env.ALT_B_N;\nconst b = process.env.SOLO_N;\nuse(b);\n'), ['SOLO_N']);
+  it('the first alternative of a chain is guarded, the last and a lone read beside it are not', async () => {
+    assert.deepStrictEqual(await js('const a = process.env.ALT_A_N || process.env.ALT_B_N;\nconst b = process.env.SOLO_N;\nuse(b);\n'), ['ALT_B_N', 'SOLO_N']);
   });
   it('a local binding never tested stays unguarded', async () => {
     assert.deepStrictEqual(await js('function f() {\n  const k = process.env.LOCAL_KEY_O;\n  return sign(k);\n}\n'), ['LOCAL_KEY_O']);
