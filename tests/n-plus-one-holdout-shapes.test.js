@@ -440,3 +440,33 @@ describe('nPlusOne holdout — speed of the new mechanisms (each about 1 MB)', (
     assert.ok(await timed(`${nest}}\n`) < 1000);
   });
 });
+
+describe('nPlusOne holdout — file-wide: a name the loop reads is invariant only if NOTHING in the file changes it', () => {
+  it('FIRES: a closure (arrow or function declaration) defined OUTSIDE the loop and called inside it assigns the value read', async () => {
+    const arrow = 'export async function f(users) {\n  let cur;\n  let kk = 0, skip = 0;\n  const next = () => { cur = users[kk++]; };\n  while (kk < users.length) {\n    next();\n    await prisma.t.findMany({ where: { id: cur.id }, take: 50, skip });\n    skip += 50;\n  }\n}\n';
+    assert.deepStrictEqual(await sev(arrow), ERR);
+    assert.deepStrictEqual(await sev(arrow.replace('const next = () => { cur = users[kk++]; };', 'function next() { cur = users[kk++]; }')), ERR);
+  });
+  it('FIRES: a `let` reassigned after the loop; a const object mutated in a helper above it; a page size reassigned anywhere', async () => {
+    assert.deepStrictEqual(await sev('export async function f(opts) {\n  let uid = opts.a;\n  let skip = 0;\n  while (true) {\n    const rows = await prisma.t.findMany({ where: { id: uid }, take: 50, skip });\n    skip += 50;\n    if (!rows.length) break;\n  }\n  uid = 5;\n}\n'), ERR);
+    assert.deepStrictEqual(await sev('const state = { cur: null };\nfunction advance(u) { state.cur = u; }\nexport async function f(users) {\n  let skip = 0;\n  while (true) {\n    advance(users[0]);\n    const rows = await prisma.t.findMany({ where: { id: state.cur.id }, take: 50, skip });\n    skip += 50;\n    if (!rows.length) break;\n  }\n}\n'), ERR);
+    assert.deepStrictEqual(await sev('export async function f(small) {\n  let size = 50;\n  if (small) size = 1;\n  let skip = 0;\n  while (true) {\n    const rows = await prisma.t.findMany({ where: { a: 1 }, take: size, skip });\n    skip += size;\n    if (!rows.length) break;\n  }\n}\n'), ERR);
+  });
+  it('quiet twins: `skip` advanced only inside the loop, a batch size never reassigned, a parameter (even one another function reassigns), a const never written', async () => {
+    const q = async (code) => assert.deepStrictEqual(await sev(code), [], code);
+    await q('export async function f() {\n  let skip = 0;\n  while (true) {\n    const rows = await prisma.t.findMany({ where: { a: 1 }, take: 50, skip });\n    skip += 50;\n    if (!rows.length) break;\n  }\n}\n');
+    await q('export async function f() {\n  let size = 50;\n  let skip = 0;\n  while (true) {\n    const rows = await prisma.t.findMany({ where: { a: 1 }, take: size, skip });\n    skip += size;\n    if (!rows.length) break;\n  }\n}\n');
+    await q('function g(userId) { userId = 3; return userId; }\nexport async function f(userId) {\n  let skip = 0;\n  while (true) {\n    const rows = await prisma.t.findMany({ where: { userId }, take: 50, skip });\n    skip += 50;\n    if (!rows.length) break;\n  }\n}\n');
+    await q('class A {\n  async f(userId) {\n    let skip = 0;\n    while (true) {\n      const rows = await prisma.t.findMany({ where: { userId }, take: 50, skip });\n      skip += 50;\n      if (!rows.length) break;\n    }\n  }\n}\n');
+    await q('const CFG = { a: 1 };\nexport async function f() {\n  let skip = 0;\n  while (true) {\n    const rows = await prisma.t.findMany({ where: { a: CFG.a }, take: 50, skip });\n    skip += 50;\n    if (!rows.length) break;\n  }\n}\n');
+  });
+  it('speed: the index is built once per file (2000 loops, and a 1 MB file of declarations), under 1 s', async () => {
+    const timed = async (code) => { const t = Date.now(); await run(code); return Date.now() - t; };
+    let loops = 'let skip = 0;\nexport async function f(){\n';
+    for (let i = 0; i < 2000; i += 1) loops += `{ let skip${i} = 0; while (true) {\nconst rows = await prisma.t.findMany({ take: 50, skip: skip${i} }); skip${i} += 50; if (!rows.length) break; } }\n`;
+    assert.ok(await timed(`${loops}}\n`) < 1000);
+    let decls = '';
+    for (let i = 0; i < 20000; i += 1) decls += `let m${i}a = 0, m${i}b = [1, 2], m${i}c = { a: 1 };\n`;
+    assert.ok(await timed(`${decls}export async function f(){ let skip = 0; while (true) { const r = await prisma.t.findMany({ where: { id: m1a }, take: 50, skip }); skip += 50; if (!r.length) break; } }\n`) < 1000);
+  });
+});
