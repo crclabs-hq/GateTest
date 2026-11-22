@@ -8,9 +8,7 @@ import {
   type ModuleCheckSummary,
   type Recommendation,
   type ScanResult,
-  GRADE_COLORS,
-  NO_GRADE_COLORS,
-  PARTIAL_COLORS,
+  gradeBandClasses,
   SEVERITY_STYLES,
 } from "./url-scan-flow-types";
 import { completenessForCard, partialPhrase } from "../lib/health-score";
@@ -49,7 +47,7 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
   const completeness = completenessForCard({ completeness: serverCompleteness, notCheckedModules, totalModules });
   const noGrade = completeness.state === "none";
   const partial = completeness.state === "partial";
-  const colors = noGrade ? NO_GRADE_COLORS : partial && grade !== "D" && grade !== "F" ? PARTIAL_COLORS : GRADE_COLORS[grade];
+  const colors = gradeBandClasses(grade, completeness.state);
   const [displayScore, setDisplayScore] = useState(0);
 
   useEffect(() => {

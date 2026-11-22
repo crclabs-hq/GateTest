@@ -92,17 +92,16 @@ const COLOR_RE_TEST = new RegExp(COLOR_RE.source);
 const SHRINKING_ALLOWLIST = {
   // --- Not page/theme code: bytes sent to a third party, not rendered by
   //     our own themed layout, so a CSS variable would not even apply. ---
-  'lib/digest-mailer.js': 85, // outbound HTML email — mail clients ignore CSS custom properties
+  'lib/digest-mailer.js': 81, // outbound HTML email — mail clients ignore CSS custom properties
   'lib/no-slop-gate-mailer.js': 9, // outbound HTML email (the No-Slop Gate key): one palette object, mail clients ignore CSS custom properties
   'lib/badge-svg.ts': 30, // README badge SVG bytes — the badge's own fixed palette
   'lib/release-notifier.js': 15, // outbound HTML email
   'lib/ciso-report-generator.js': 11, // generated PDF/HTML report bytes, not a themed page
   'lib/auth-unavailable.ts': 8, // static HTML error page served with no Next runtime (auth misconfigured) — can't read a CSS var it never loads
-  'lib/scan-grade.js': 6, // colour-by-grade values returned as JSON/SVG fill data, not JSX
+  'lib/scan-grade.js': 7, // colour-by-grade values returned as JSON/SVG fill data, not JSX
   'how-it-works/opengraph-image.tsx': 15, // OG image PNG generation (Next ImageResponse) — its own fixed canvas, not a themed page
   'opengraph-image.tsx': 8, // same — the site-wide OG image generator
   'api/score/route.ts': 7, // badge SVG bytes served to third parties
-  'lib/public-score.ts': 5, // the grade colours returned as JSON and drawn into the badge
   'api/badge/route.ts': 8, // SVG badge bytes served to READMEs; was 11 until the verdict colours went (badge-cannot-be-forged)
   'api/badge/[repo]/route.ts': 11,
   'badge/[owner]/[repo]/route.ts': 4,
