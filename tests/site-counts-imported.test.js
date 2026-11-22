@@ -27,7 +27,7 @@ const TYPED = new RegExp(String.raw`(?<![\w$.{])(${NUM})(?:-| )(?:module|modules
 
 function walk(dir, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (['node_modules', '.next', 'legal', 'api', 'admin'].includes(e.name)) continue;
+    if (['node_modules', '.next'].includes(e.name)) continue;
     const p = path.join(dir, e.name);
     if (e.isDirectory()) walk(p, out);
     else if (/\.(tsx?|jsx?)$/.test(e.name)) out.push(p);
@@ -72,43 +72,116 @@ describe('typed module counts', () => {
 });
 
 // ── Structural: engine suite vs hosted tier ───────────────────────────────
-// The engine's `full` / `nuclear` suite size (FULL_SCAN_MODULES, suites.full,
-// suites.nuclear) is NOT what a hosted paid tier runs (HOSTED_*, hosted.*).
-// Any use of the engine figure must sit in a file that describes the engine, and
-// no line may pair it with a hosted tier name, a price or the word "tier".
-const ENGINE_REF = /(?<![A-Z_])FULL_SCAN_MODULES\b|\bsuites\.(?:full|nuclear)\b|\bsuites\[['"](?:full|nuclear)['"]\]/;
+// The engine's `full` / `nuclear` suite size is NOT what a hosted paid tier runs
+// (HOSTED_*, hosted.*). Engine-count identifiers are RESOLVED, not listed: parse
+// every source file under website/app with the TypeScript compiler, seed with
+// every `<anything>.suites.full|nuclear` member access (under any local name,
+// including through a local alias of `.suites`), then follow initialisers,
+// re-exports and import aliases to a fixed point. A use of any collected name
+// outside an engine-describing file fails, and so does an engine use on a line
+// that names a hosted tier or a price.
+const ts = require(path.join(ROOT, 'website', 'node_modules', 'typescript', 'lib', 'typescript.js'));
 const TIER_WORD = /\b(?:Full Scan|Full tier|Scan\s*(?:\+|&nbsp;\+&nbsp;)\s*Fix|Forensic|tier|\$99|\$199|\$399)\b/i;
-/** Files that describe the engine itself (CLI / Action / MCP / the definition), where the engine figure is the right one. */
+/** Files that describe the engine itself. Each must still contain an engine use (checked), so the list stays minimal. */
 const ENGINE_FILES = new Set([
-  'website/app/lib/module-count.ts', // the definitions
   'website/app/mcp/tools-data.ts', // the MCP server runs the engine on your machine
   'website/app/components/HomeModuleBreakdown.tsx', // labelled "the engine's full suite"
 ]);
+const SUITE_KEYS = new Set(['full', 'nuclear']);
+
+function parse(f) {
+  return ts.createSourceFile(f, fs.readFileSync(f, 'utf8'), ts.ScriptTarget.ES2022, true, /\.tsx$/.test(f) ? ts.ScriptKind.TSX : /\.jsx?$/.test(f) ? ts.ScriptKind.JS : ts.ScriptKind.TS);
+}
+const strip = (n) => { while (n && (ts.isAsExpression(n) || ts.isParenthesizedExpression(n) || ts.isNonNullExpression(n) || (ts.isTypeAssertionExpression && ts.isTypeAssertionExpression(n)))) n = n.expression; return n; };
+const keyOf = (n) => (ts.isPropertyAccessExpression(n) ? n.name.text : ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression) ? n.argumentExpression.text : null);
+/** Does this expression read the engine suites object, e.g. `x.suites` or a local bound to it? */
+function isSuitesObject(e, suitesNames) {
+  e = strip(e);
+  if (!e) return false;
+  if (ts.isIdentifier(e)) return suitesNames.has(e.text);
+  return keyOf(e) === 'suites';
+}
+function isEngineExpr(e, ctx) {
+  e = strip(e);
+  if (!e) return false;
+  if (ts.isIdentifier(e)) return ctx.names.has(e.text);
+  const k = keyOf(e);
+  return k !== null && SUITE_KEYS.has(k) && isSuitesObject(e.expression, ctx.suitesNames);
+}
+
+/** Collect engine-count names to a fixed point across every file. Returns { names, uses } with uses = [{rel, line}] outside definitions. */
+function resolveEngineUses(files) {
+  const ctx = { names: new Set(), suitesNames: new Set() };
+  const asts = files.map((f) => [f, parse(f)]);
+  let changed = true;
+  const add = (set, n) => { if (!set.has(n)) { set.add(n); changed = true; } };
+  while (changed) {
+    changed = false;
+    for (const [, sf] of asts) {
+      (function visit(n) {
+        if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) {
+          if (isSuitesObject(n.initializer, ctx.suitesNames)) add(ctx.suitesNames, n.name.text);
+          else if (isEngineExpr(n.initializer, ctx)) add(ctx.names, n.name.text);
+        }
+        if (ts.isImportSpecifier(n) && n.propertyName && ctx.names.has(n.propertyName.text)) add(ctx.names, n.name.text);
+        if (ts.isExportSpecifier(n) && n.propertyName && ctx.names.has(n.propertyName.text)) add(ctx.names, n.name.text);
+        ts.forEachChild(n, visit);
+      })(sf);
+    }
+  }
+  const uses = [];
+  for (const [f, sf] of asts) {
+    const rel = path.relative(ROOT, f);
+    const lineOf = (n) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+    (function visit(n) {
+      const decl = n.parent && ts.isVariableDeclaration(n.parent) && n.parent.name === n;
+      const spec = n.parent && (ts.isImportSpecifier(n.parent) || ts.isExportSpecifier(n.parent));
+      if (ts.isIdentifier(n) && ctx.names.has(n.text) && !decl && !spec) uses.push({ rel, line: lineOf(n), text: n.text });
+      else if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && isEngineExpr(n, ctx) && !(n.parent && ts.isVariableDeclaration(n.parent) && n.parent.initializer === n)
+        && !(n.parent && ts.isAsExpression(n.parent))) uses.push({ rel, line: lineOf(n), text: n.getText(sf) });
+      ts.forEachChild(n, visit);
+    })(sf);
+  }
+  return { names: ctx.names, uses, lines: new Map(asts.map(([f, sf]) => [path.relative(ROOT, f), sf.text.split('\n')])) };
+}
 
 describe('engine suite count is never presented as a hosted tier count', () => {
-  it('control: the matchers see the shapes they must catch and ignore the hosted constants', () => {
-    assert.match('${FULL_SCAN_MODULES}-module', ENGINE_REF);
-    assert.match('siteStats.suites.nuclear', ENGINE_REF);
-    assert.doesNotMatch('${HOSTED_FULL_SCAN_MODULES}-module', ENGINE_REF);
-    assert.doesNotMatch('siteStats.hosted.full', ENGINE_REF);
-    assert.match('Full Scan runs ${X}', TIER_WORD);
+  const files = walk(APP);
+  const R = resolveEngineUses(files);
+
+  it('control: the resolver follows aliases, re-exports and import aliases to a fixed point', () => {
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'engine-resolve-'));
+    try {
+      const a = path.join(dir, 'a.ts');
+      const b = path.join(dir, 'b.tsx');
+      fs.writeFileSync(a, 'import s from "./x.json";\nconst S = s.suites as Record<string, number>;\nconst F = S.full;\nexport const ALIAS = F;\nexport { ALIAS as OUT };\n');
+      fs.writeFileSync(b, 'import { OUT as Z } from "./a";\nexport const v = <p>{Z}-module and {(s as any).suites.nuclear}</p>;\n');
+      const T = resolveEngineUses([a, b]);
+      for (const n of ['F', 'ALIAS', 'OUT', 'Z']) assert.ok(T.names.has(n), `${n} resolved`);
+      assert.equal(T.uses.filter((u) => u.rel.endsWith('b.tsx')).length, 2, 'the alias use and the direct member access are both found');
+      assert.ok(![...T.names].some((n) => n === 'HOSTED_FULL_SCAN_MODULES'), 'control: a hosted constant is never collected');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it('every engine-count reference is in an engine-describing file and never on a hosted-tier line', () => {
+  it('control: the real tree resolves the engine constants (so a green result is not "found nothing")', () => {
+    for (const n of ['FULL_SCAN_MODULES', 'FULL_SUITE_MODULES']) assert.ok(R.names.has(n), `${n} is collected`);
+    assert.ok(!R.names.has('HOSTED_FULL_SCAN_MODULES'));
+  });
+
+  it('every engine-count use is in an engine-describing file and never on a hosted-tier line', () => {
     const hits = [];
-    for (const f of walk(APP)) {
-      const rel = path.relative(ROOT, f);
-      fs.readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
-        if (!ENGINE_REF.test(line) || /^\s*(\/\/|\*|\/\*|\{\/\*)/.test(line)) return;
-        if (!ENGINE_FILES.has(rel)) hits.push(`${rel}:${i + 1}: engine count outside an engine file: ${line.trim().slice(0, 90)}`);
-        else if (TIER_WORD.test(line)) hits.push(`${rel}:${i + 1}: engine count beside a tier word: ${line.trim().slice(0, 90)}`);
-      });
+    for (const u of R.uses) {
+      const line = R.lines.get(u.rel)[u.line - 1] || '';
+      if (!ENGINE_FILES.has(u.rel)) hits.push(`${u.rel}:${u.line}: engine count (${u.text}) outside an engine file: ${line.trim().slice(0, 90)}`);
+      else if (TIER_WORD.test(line)) hits.push(`${u.rel}:${u.line}: engine count beside a tier word: ${line.trim().slice(0, 90)}`);
     }
-    // lib/*.js outside walk's reach is covered because walk() takes every .js under app.
     assert.deepEqual(hits, [], 'a hosted tier uses HOSTED_FULL_SCAN_MODULES / HOSTED_FORENSIC_SCAN_MODULES (lib/module-count.ts)');
   });
-});
 
+  it('the allowlist is minimal: every entry still has an engine use', () => {
+    for (const f of ENGINE_FILES) assert.ok(R.uses.some((u) => u.rel === f), `${f} is allowlisted but uses no engine count; remove it`);
+  });
+});
 
 describe('structured data states nothing untrue', () => {
   it('the module FAQPage JSON-LD does not present the typed example as a finding', () => {
