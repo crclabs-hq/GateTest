@@ -176,7 +176,9 @@ async function dispatchRuntimeScan(opts) {
   try {
     payload = buildDispatchPayload(opts);
   } catch (err) {
-    return { ok: false, reason: loggedFailure('vapron-dispatch', err, 'payload-invalid') };
+    // buildDispatchPayload's own validation messages are authored ("... is required"); anything else is logged and replaced.
+    const authored = err && /^buildDispatchPayload: \w+ is required$/.test(err.message) ? err.message : 'payload-invalid';
+    return { ok: false, reason: loggedFailure('vapron-dispatch', err, authored) };
   }
 
   const body = JSON.stringify(payload);
