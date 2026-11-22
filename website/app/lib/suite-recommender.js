@@ -1,7 +1,9 @@
 ﻿'use strict';
 
 // Generated: the hosted Full / Scan + Fix scans run the engine's `full` suite.
-const FULL_SCAN_MODULES = require('../data/site-stats.json').suites.full;
+// What the hosted Full / Scan + Fix tier runs (not the engine suite): site-stats.json `hosted`.
+const QUICK_TIER_SOLD = require('../data/site-stats.json').hosted.quickTierSold;
+const HOSTED_FULL_SCAN_MODULES = require('../data/site-stats.json').hosted.full;
 
 /**
  * Suite + tier recommender.
@@ -34,9 +36,9 @@ const SUITE_DESCRIPTIONS = {
 };
 
 const TIER_DESCRIPTIONS = {
-  quick:    { label: 'Quick',     priceUsd: 29,  description: 'Top issues from a 4-module scan + health score (scan-only, no auto-fix)' },
-  full:     { label: 'Full',      priceUsd: 99,  description: `The ${FULL_SCAN_MODULES}-module repository suite + AI code review + every clustered issue + health score (scan-only, no auto-fix)` },
-  scan_fix: { label: 'Scan + Fix', priceUsd: 199, description: `The ${FULL_SCAN_MODULES}-module repository suite + AI auto-fix PR + regression tests + pair-review` },
+  quick:    { label: 'Quick',     priceUsd: 29,  description: `Top issues from a ${QUICK_TIER_SOLD}-module scan + health score (scan-only, no auto-fix)` },
+  full:     { label: 'Full',      priceUsd: 99,  description: `The ${HOSTED_FULL_SCAN_MODULES}-module repository suite + AI code review + every clustered issue + health score (scan-only, no auto-fix)` },
+  scan_fix: { label: 'Scan + Fix', priceUsd: 199, description: `The ${HOSTED_FULL_SCAN_MODULES}-module repository suite + AI auto-fix PR + regression tests + pair-review` },
   nuclear:  { label: 'Nuclear',   priceUsd: 399, description: 'Scan + Fix + Claude diagnosis per finding + attack-chain correlation + executive summary + CISO board-ready report (mutation + chaos available via the GitHub Action)' },
 };
 
