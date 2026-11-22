@@ -16,7 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { makeTempDir } = require('./helpers/tmp-dir');
-const { matchClose } = require('../src/modules/forensic-stub-scan');
+const { matchClose, hasRouteHint, emptyFnNames } = require('../src/modules/forensic-stub-scan');
 
 /** The pre-fix matchClose, verbatim: the oracle. */
 function oldMatchClose(m, open) {
@@ -121,16 +121,71 @@ const SHAPES = {
   '`${(': (n) => fill('`${(', n),
   'alternating ( { then closed': (n) => { const h = Math.floor(n / 4); return '({'.repeat(h) + '})'.repeat(h); },
   'complete small functions': (n) => fill('function f(){} ', n),
+  'onClick={ unclosed': (n) => fill('<b onClick={', n),
+  'const f: T = (a) => {} repeated': (n) => fill('const f = (a) => {}; ', n),
+  'onClick={x} then function f( (no close paren)': (n) => 'onClick={x}; ' + fill('function f(', n),
+  'onClick={x} then const x: (no =)': (n) => 'onClick={x}; ' + fill('const x: ', n),
 };
+
+const OLD_ROUTE_RE = /\bexport\b[^\n]*\b(?:GET|POST|PUT|PATCH|DELETE)\b|\.\s*(?:get|post|put|patch|delete)\s*\(/;
+function oldEmptyFnNames(masked) {
+  const names = new Set();
+  const decl = /(?:const|let|var)\s+([\w$]+)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^()]*\)|[\w$]+)\s*=>\s*\{\s*\}|function\s+([\w$]+)\s*\([^)]*\)\s*\{\s*\}/g;
+  let d;
+  while ((d = decl.exec(masked)) !== null) names.add(d[1] || d[2]);
+  return names;
+}
+const sameSet = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
+
+describe('hasRouteHint and emptyFnNames identity with the old expressions', () => {
+  const HAND2 = [
+    '', 'export const GET = 1', 'export async function POST() {}', 'xexport GET', 'export\nGET', 'export GETx', 'export x\nexport GET', 'export export GET',
+    'app.get("/")', 'a . post (', 'router\n.delete\n(', 'export default function handler() {}', 'exports GET', 'export const x = {GET: 1}',
+    'const f = () => {}', 'let g = async (a, b) => {  }', 'var h = x => {}', 'const a: T = () => {}', 'const a: = () => {}', 'const a:T=()=>{}',
+    'function f() {}', 'function f(a, b) { }', 'function f(a {}) {}', 'function f( ) {} function g() {}', 'xconst a = () => {}', 'const async = async => {}',
+    'const f = async x => {}', 'const f = asyncx => {}', 'const f = async (x) => {}', 'const f = ((x)) => {}', 'const f = (a(b)) => {}', 'const f: (a: number) => void = () => {}',
+    'const f = () => { return }', 'function function f() {}', 'const const f = () => {}', 'const f = () =>\n{\n}', 'function f()\r\n{}', 'const f = (',
+  ];
+  it('hand list', () => {
+    for (const h of HAND2) {
+      assert.strictEqual(hasRouteHint(h), OLD_ROUTE_RE.test(h), JSON.stringify(h));
+      assert.ok(sameSet(emptyFnNames(h), oldEmptyFnNames(h)), JSON.stringify(h));
+      const big = h + '\n' + h.repeat(3);
+      assert.strictEqual(hasRouteHint(big), OLD_ROUTE_RE.test(big));
+      assert.ok(sameSet(emptyFnNames(big), oldEmptyFnNames(big)));
+    }
+  });
+  it('30,000 seeded random texts each, zero differences', () => {
+    const ALPHA = ['export', ' ', ' ', '\n', 'GET', 'POST', 'get', 'post', '.', '(', ')', '{', '}', '=>', '=', ':', 'const', 'let', 'var', 'function', 'async', 'f', 'g', 'x', ',', ';', '$', '\r'];
+    const FRAGS = ['const f = ', 'let g', ' = ', ': T', ': ', '(a, b)', '()', ' => ', '{}', '{ }', '{ x }', 'async ', 'async', 'x', 'function ', 'function h', '(', ')', ';', '\n', ' ', 'var v = ', '=> {}', 'export const GET = ', '.get(', 'export '];
+    let seed = 777;
+    const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+    let routeBad = 0;
+    let fnBad = 0;
+    let fnHits = 0;
+    let routeHits = 0;
+    for (let n = 0; n < 30000; n += 1) {
+      const len = 1 + Math.floor(rnd() * 30);
+      let t = '';
+      const pool = n % 2 ? ALPHA : FRAGS;
+      for (let k = 0; k < (n % 2 ? len : 1 + Math.floor(rnd() * 8)); k += 1) t += pool[Math.floor(rnd() * pool.length)];
+      if (hasRouteHint(t) !== OLD_ROUTE_RE.test(t)) routeBad += 1;
+      if (OLD_ROUTE_RE.test(t)) routeHits += 1;
+      const a = emptyFnNames(t);
+      const b = oldEmptyFnNames(t);
+      if (!sameSet(a, b)) fnBad += 1;
+      if (b.size) fnHits += 1;
+    }
+    assert.strictEqual(routeBad, 0);
+    assert.strictEqual(fnBad, 0);
+    assert.ok(routeHits > 300 && fnHits > 15, `controls must fire: ${routeHits} route, ${fnHits} fn`);
+  });
+});
 
 describe('whole modules are linear on one hostile line', () => {
   for (const [name, make] of Object.entries(SHAPES)) {
     for (const mod of MODS) {
-      // forensic-stub.js `_hits` pre-gate regex `\bexport\b[^\n]*\b(?:GET|POST|...)\b` is quadratic on a
-      // line of repeated `export` (about 25 s at 1 MB). It is not matchClose and lives in a file this change
-      // may not touch; it runs as a todo so the gap stays visible, never silently passing.
-      const skip = mod === 'forensic-stub' && name.startsWith('export') ? 'forensic-stub.js pre-gate regex is quadratic on repeated `export` (NOT CHECKED here, see comment)' : false;
-      it(`${mod}: 1,000,000-byte line of ${name} under 1.5 s CPU`, { skip }, () => {
+      it(`${mod}: 1,000,000-byte line of ${name} under 1.5 s CPU`, () => {
         const ms = cpuMs(make(1000000), mod);
         assert.notStrictEqual(ms, null, 'timed out or crashed: NOT CHECKED');
         assert.ok(ms < 1500, `${ms} ms`);
@@ -138,11 +193,14 @@ describe('whole modules are linear on one hostile line', () => {
     }
   }
 
-  it('ratio: 8n costs under 20x n on the shape that was quadratic', () => {
-    const n = 40000;
-    const small = cpuMs(SHAPES['export function f('](n), 'no-slop');
-    const big = cpuMs(SHAPES['export function f('](n * 8), 'no-slop');
-    assert.ok(small !== null && big !== null);
-    assert.ok(big / Math.max(small, 50) < 20, `${small} ms -> ${big} ms`);
-  });
+  const RATIO_CASES = [['no-slop', 'export function f('], ['forensic-stub', 'export function f('], ['forensic-stub', 'onClick={x} then function f( (no close paren)'], ['forensic-stub', 'onClick={x} then const x: (no =)']];
+  for (const [mod, shape] of RATIO_CASES) {
+    it(`ratio: ${mod} on ${shape}: 8n costs under 20x n`, () => {
+      const n = 40000;
+      const small = cpuMs(SHAPES[shape](n), mod);
+      const big = cpuMs(SHAPES[shape](n * 8), mod);
+      assert.ok(small !== null && big !== null);
+      assert.ok(big / Math.max(small, 50) < 20, `${small} ms -> ${big} ms`);
+    });
+  }
 });

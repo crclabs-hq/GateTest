@@ -377,11 +377,97 @@ function scanHollowRoute(content, masked, relPosix) {
   return out;
 }
 
+const ROUTE_VERB_RE = /\b(?:GET|POST|PUT|PATCH|DELETE)\b/;
+const ROUTE_CALL_RE = /\.\s*(?:get|post|put|patch|delete)\s*\(/;
+
+/**
+ * Whether masked text looks like it holds a route handler. Identical to testing
+ * `/\bexport\b[^\n]*\b(?:GET|POST|PUT|PATCH|DELETE)\b|\.\s*(?:get|…)\s*\(/`, which
+ * is quadratic on a long line of `export` tokens: the first `export` on a line
+ * is the only one that matters (a later one leaves a subset of the line), so
+ * each line is tested once.
+ */
+function hasRouteHint(masked) {
+  if (ROUTE_CALL_RE.test(masked)) return true;
+  const exportRe = /\bexport\b/g;
+  let h;
+  while ((h = exportRe.exec(masked)) !== null) {
+    const end = h.index + h[0].length;
+    let eol = masked.indexOf('\n', end);
+    if (eol < 0) eol = masked.length;
+    // from `end - 1` so `\b` before a verb sees the same character as in the whole text
+    if (ROUTE_VERB_RE.test(masked.slice(end - 1, eol))) return true;
+    exportRe.lastIndex = eol;
+  }
+  return false;
+}
+
+/** Table of the next index at or after i whose char satisfies `is`, or -1 (one pass). */
+function nextIndexTable(m, is) {
+  const t = new Int32Array(m.length + 1).fill(-1);
+  for (let i = m.length - 1; i >= 0; i -= 1) t[i] = is(m.charCodeAt(i)) ? i : t[i + 1];
+  return t;
+}
+
+const EMPTY_FN_START_RE = /(?:const|let|var)\s|function\s/g;
+const DECL_HEAD_RE = /(?:const|let|var)\s+([\w$]+)\s*/y;
+const FN_HEAD_RE = /function\s+([\w$]+)\s*\(/y;
+const EMPTY_BODY_RE = /\s*\{\s*\}/y;
+const ARROW_EMPTY_RE = /\s*=>\s*\{\s*\}/y;
+const IDENT_RE = /[\w$]+/y;
+const SPACE_RE = /\s*/y;
+
+function skipSpace(m, i) { SPACE_RE.lastIndex = i; SPACE_RE.exec(m); return SPACE_RE.lastIndex; }
+function stickyEnd(re, m, i) { re.lastIndex = i; return re.test(m) ? re.lastIndex : -1; }
+
+/**
+ * Names of locally declared empty functions. Same matches as scanning with
+ * `(?:const|let|var)\s+(NAME)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^()]*\)|[\w$]+)\s*=>\s*\{\s*\}`
+ * or `function\s+(NAME)\s*\([^)]*\)\s*\{\s*\}`, whose `[^=]+`, `[^()]*` and `[^)]*`
+ * run to the next `=`, paren or `)` from every candidate start (quadratic on a long
+ * line); here each is a table lookup. Every step of those expressions is deterministic
+ * (a greedy run is followed by a character it cannot match), so none backtracks.
+ */
 function emptyFnNames(masked) {
   const names = new Set();
-  const decl = /(?:const|let|var)\s+([\w$]+)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^()]*\)|[\w$]+)\s*=>\s*\{\s*\}|function\s+([\w$]+)\s*\([^)]*\)\s*\{\s*\}/g;
-  let d;
-  while ((d = decl.exec(masked)) !== null) names.add(d[1] || d[2]);
+  const t = {};
+  const eqAt = (i) => (t.eq || (t.eq = nextIndexTable(masked, (c) => c === 61)))[i];
+  const parenAt = (i) => (t.paren || (t.paren = nextIndexTable(masked, (c) => c === 40 || c === 41)))[i];
+  const closeAt = (i) => (t.close || (t.close = nextIndexTable(masked, (c) => c === 41)))[i];
+  const atomEnd = (i) => {
+    if (masked[i] === '(') { const c = parenAt(i + 1); return c >= 0 && masked[c] === ')' ? c + 1 : -1; }
+    IDENT_RE.lastIndex = i;
+    return IDENT_RE.test(masked) ? IDENT_RE.lastIndex : -1;
+  };
+  const arrowEnd = (i) => { const a = atomEnd(i); return a < 0 ? -1 : stickyEnd(ARROW_EMPTY_RE, masked, a); };
+  const declEnd = (p) => {
+    DECL_HEAD_RE.lastIndex = p;
+    const d = DECL_HEAD_RE.exec(masked);
+    if (!d) return null;
+    const r = DECL_HEAD_RE.lastIndex;
+    let eq = r;
+    if (masked[r] === ':') { eq = masked[r + 1] === '=' ? -1 : eqAt(r + 1); } else if (masked[r] !== '=') eq = -1;
+    if (eq < 0) return null;
+    const v = skipSpace(masked, eq + 1);
+    let end = -1;
+    if (masked.startsWith('async', v)) end = arrowEnd(skipSpace(masked, v + 5));
+    if (end < 0) end = arrowEnd(v);
+    return end < 0 ? null : { name: d[1], end };
+  };
+  const fnEnd = (p) => {
+    FN_HEAD_RE.lastIndex = p;
+    const d = FN_HEAD_RE.exec(masked);
+    if (!d) return null;
+    const c = closeAt(FN_HEAD_RE.lastIndex);
+    const end = c < 0 ? -1 : stickyEnd(EMPTY_BODY_RE, masked, c + 1);
+    return end < 0 ? null : { name: d[1], end };
+  };
+  EMPTY_FN_START_RE.lastIndex = 0;
+  let c;
+  while ((c = EMPTY_FN_START_RE.exec(masked)) !== null) {
+    const hit = masked.startsWith('function', c.index) ? fnEnd(c.index) : declEnd(c.index);
+    if (hit) { names.add(hit.name); EMPTY_FN_START_RE.lastIndex = hit.end; } else EMPTY_FN_START_RE.lastIndex = c.index + 1;
+  }
   return names;
 }
 
@@ -500,4 +586,6 @@ module.exports = {
   scanPackageScripts,
   fakeWordIn,
   matchClose,
+  hasRouteHint,
+  emptyFnNames,
 };
