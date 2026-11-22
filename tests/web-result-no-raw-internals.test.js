@@ -217,11 +217,10 @@ test('budget skip and the vendor/variable-naming AI skip print neutral authored 
   assert.doesNotMatch(ai, /anthropic|api_key|claude/i);
   assert.equal(copy.customerReason('AI review daily budget reached for GATETEST_DAILY_API_BUDGET_USD'), 'AI review was not available on this scan');
 });
-test('module detail lines: crash text is mapped, a finding detail passes (control pair)', () => {
-  assert.equal(copy.customerDetail('Module error: connect ECONNREFUSED 127.0.0.1:5432'), 'could not complete on this scan');
-  for (const raw of ['module error: x /tmp/a', 'Module failed: ENOENT /var/x', '/etc/passwd:3 bad', 'src/a.js:3 see /var/log/x', 'boom']) assert.equal(copy.customerDetail(raw), 'could not complete on this scan', raw);
-  assert.equal(copy.customerDetail('Module "x" is listed in the tier but has no runner'), 'could not complete on this scan');
+test('module detail lines: our crash wording is mapped, a finding detail passes (control pair)', () => {
+  for (const raw of ['Module error: connect ECONNREFUSED 127.0.0.1:5432', 'module error: x /tmp/a', 'Module failed: ENOENT /var/x', "scandir '/var/lib/gatetest/scan-work/abc'", '', '   ']) assert.equal(copy.customerDetail(raw), 'could not complete on this scan', raw);
   assert.equal(copy.customerDetail('src/app.js:12 console.log left in code'), 'src/app.js:12 console.log left in code');
+  assert.equal(copy.customerDetail('src/app.js:12 reads process.env.DATABASE_URL'), 'src/app.js:12 reads process.env.DATABASE_URL');
 });
 test('fix errors keep the customer\'s own file path and never the raw reason', () => {
   assert.equal(copy.customerFixError('Could not generate src/a.js: connect ECONNREFUSED 10.0.0.5:443'), 'Could not generate src/a.js: could not complete on this scan');

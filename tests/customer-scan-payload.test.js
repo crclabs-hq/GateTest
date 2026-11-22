@@ -153,17 +153,19 @@ const HOSTILE = [
 ];
 const LEAK = /\/var\/|\/opt\/|\/etc\/|\/srv\/|~\/|[A-Z]:[\\/]|node_modules|\.\.\/|ECONN|ENOENT|ENOTFOUND|\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b|GITHUB_TOKEN|MERJAX_API|GLUECRON_API|DATABASE_URL|hunter2|abc123|dXNlcjpwYXNz|MIIabc|abcdef0123456789|playwright|npx |npm install|sk_live|ghp_|whsec_|sk-ant|<script|onerror|\u001b|password authentication|relation "|SELECT |getaddrinfo|at Object|TypeError|localhost|user:pass|@everyone/i;
 
+// Detail lines and finding messages are NOT in this sweep: they are product content about the customer's code and pass by
+// provenance (see the detail-line tests below), so an env-var name, an address or a path in one is the customer's own.
 test('forty hostile inputs through every mapper: nothing raw comes out', () => {
   assert.ok(HOSTILE.length >= 40);
   const mappers = {
     customerReason: (x) => copy.customerReason(x), customerReasonFailed: (x) => copy.customerReason(x, 'm', 'failed'),
     customerScanSummary: (x) => copy.customerScanSummary(x), customerFailure: (x) => copy.customerFailure(x),
-    customerDetail: (x) => copy.customerDetail(x), customerFixError: (x) => copy.customerFixError(`Skipped src/a.js: ${x}`, { markdown: true }),
+    customerFixError: (x) => copy.customerFixError(`Skipped src/a.js: ${x}`, { markdown: true }),
     customerFixErrorWhole: (x) => copy.customerFixError(x), customerRootCause: (x) => copy.customerRootCause({ why: x, class: 'k' }).why,
     customerScanError: (x) => copy.customerScanError(x), customerCoverageReason: (x) => copy.customerCoverageReason(x),
     customerApiError: (x) => require('../website/app/lib/api-error').customerApiError({ error: x }, 'fallback sentence'),
     moduleSkipped: (x) => customerModule({ name: 'm', skipped: x }).skipped, moduleCrashed: (x) => customerModule({ name: 'm', crashed: x }).crashed,
-    moduleNotChecked: (x) => customerModule({ name: 'm', notChecked: x }).notChecked, moduleDetails: (x) => customerModule({ name: 'm', details: [x] }).details[0],
+    moduleNotChecked: (x) => customerModule({ name: 'm', notChecked: x }).notChecked,
     notCheckedList: (x) => copy.customerNotCheckedList([{ module: 'm', reason: x }])[0].reason,
   };
   const { value: bad } = quiet(() => {
@@ -179,33 +181,45 @@ test('forty hostile inputs through every mapper: nothing raw comes out', () => {
 
 // ── sixth review: detail-line leak test, work-dir relativising, authored hints, throwing getters, wp, status fallback, MCP ──
 const WORK = '/var/lib/gatetest/scan-work/abc123';
-const DETAIL_LEAKS = [
-  `[error] ENOENT: no such file or directory, open '${WORK}/src/a.js'`, 'src/a.js: connect ECONNREFUSED 10.0.0.5:5432', '[error] Error: boom at run (/opt/x.js:9:3)',
-  '[warning] GITHUB_TOKEN is not set', '[error] request to https://api.anthropic.com/v1/messages failed', '[error] TypeError: Cannot read properties of undefined',
-  '[info] connect to db.internal:5432 refused', '[error] java.lang.NullPointerException', 'src/a.js: failed at node_modules/x/y.js:3:9 (/srv/app/x.js:1:1)',
-  '[error] see /etc/passwd for details', '[error] could not open ~/.ssh/id_rsa', '[error] C:\\Users\\bob\\x.js failed', '[error] at Object.<anonymous> (file.js:10:5)',
-  '[error] NEXT_PUBLIC_API_URL leaked', '[error] EACCES: permission denied', '[warning] ETIMEDOUT',
+const INTERNAL_DETAILS = [
+  `[error] ENOENT: no such file or directory, open '/var/lib/gatetest/unit-env/platform.env'`, '[error] boom\n    at run (/opt/gatetest/website/x.js:9:3)',
+  '[error] node:internal/modules/cjs/loader failed', 'src/a.js: see /opt/gatetest/website/app/x.ts', 'Module error: connect ECONNREFUSED 127.0.0.1:5432', 'Module failed: x',
 ];
-test('a detail line leaves only if it is a finding sentence with none of the leak shapes', () => {
-  const { value } = quiet(() => DETAIL_LEAKS.map((d) => copy.customerDetail(d)));
-  for (const [i, v] of value.entries()) assert.equal(v, 'could not complete on this scan', DETAIL_LEAKS[i]);
-  for (const ok of ['[error] Hardcoded API key in source (src/config.js:12)', '[warning] Missing CSP header', 'src/a.js:3: console.log left in code', 'package.json: invalid JSON — cannot inspect dependencies']) assert.equal(copy.customerDetail(ok), ok, ok);
-  assert.equal(copy.customerDetail(`[error] Hardcoded key in ${WORK}/src/b.js:3`), '[error] Hardcoded key in src/b.js:3', 'a work-dir prefix comes off; the finding stays');
+const REAL_SENTENCES = [
+  '[error] Hardcoded API key in source (src/config.js:12)', '[warning] Missing CSP header', 'src/a.js:3: console.log left in code', 'package.json: invalid JSON — cannot inspect dependencies',
+  '[error] process.env.DATABASE_URL is read but not documented (src/db.js:4)', '[warning] Hardcoded localhost URL http://localhost:3000/api (src/client.js:8)',
+  '[error] SQL injection: user input concatenated into a query at src/inject.js:3', '[error] GITHUB_TOKEN is exposed to pull_request workflows (.github/workflows/ci.yml:9)',
+  '[warning] Dockerfile writes to /var/lib/apt without cleanup (Dockerfile:5)', '[error] connect ECONNREFUSED 127.0.0.1:5432 is hard-coded in src/pool.js:2', '[error] TypeError: x is not a function is thrown in src/a.js:7 unguarded',
+  '[warning] Default route binds 0.0.0.0:8080 (src/server.js:11)', '[error] CVE-2021-3749: axios <0.21.2 is vulnerable to ReDoS (package.json:14)',
+  '[warning] Absolute path /usr/local/bin/node assumed in scripts/run.sh:2', '[info] Deploy readiness: 🚀 missing health endpoint',
+];
+test('a detail line passes unchanged unless it carries one of OUR internals signatures (provenance, not content)', () => {
+  const { value } = quiet(() => INTERNAL_DETAILS.map((d) => copy.customerDetail(d)));
+  for (const [i, v] of value.entries()) assert.equal(v, 'could not complete on this scan', INTERNAL_DETAILS[i]);
+  for (const ok of REAL_SENTENCES) assert.equal(copy.customerDetail(ok), ok, ok);
+  assert.equal(copy.customerDetail('[error] Hardcoded key in /tmp/gatetest-scan-Ab12Cd/src/b.js:3'), '[error] Hardcoded key in src/b.js:3', 'exactly the workspace root comes off');
+  assert.equal(copy.customerDetail('src/scan-work/x/y.js: bad', '/tmp/gatetest-scan-Ab12Cd'), 'src/scan-work/x/y.js: bad', 'a customer directory named scan-work is not touched');
+  assert.equal(copy.customerDetail('/tmp/gatetest-scan-Ab12Cd/src/a.js: bad', '/tmp/gatetest-scan-Ab12Cd'), 'src/a.js: bad', 'the first repo directory is kept');
+  assert.equal(copy.customerDetail('/private/tmp/gatetest-scan-Ab12Cd/src/a.js: bad', '/tmp/gatetest-scan-Ab12Cd'), 'src/a.js: bad', 'the /private realpath twin');
+  assert.equal(copy.customerDetail('clone failed: https://x-access-token:abc123@git.example/o/r.git'), 'clone failed: https://[redacted]@git.example/o/r.git', 'a token URL is masked, not blanked');
 });
-test('a finding\'s message and file are relativised, and a leaking message is withheld; an upgradeHint must be on the authored list', () => {
+test('a finding message passes unchanged except the workspace prefix; a finding with our internals is withheld; a `diagnostic` key is dropped', () => {
   const { value } = quiet(() => customerModule({
-    name: 'security', status: 'failed', checks: 1, issues: 2, upgradeHint: 'Set GITHUB_TOKEN and retry',
+    name: 'security', status: 'failed', checks: 1, issues: 3, upgradeHint: 'Set GITHUB_TOKEN and retry', diagnostic: 'raw ECONNREFUSED 10.0.0.5',
     findings: [
-      { rule: 'r', severity: 'error', message: `Reads ${WORK}/src/c.js unsafely`, file: `${WORK}/src/c.js`, line: 4 },
-      { rule: 'r', severity: 'error', message: 'connect ECONNREFUSED 10.0.0.5:5432', file: 'a.js', line: 1 },
+      { rule: 'r', severity: 'error', message: 'Reads /tmp/gatetest-scan-Ab12Cd/src/c.js unsafely; GITHUB_TOKEN at 127.0.0.1', file: '/tmp/gatetest-scan-Ab12Cd/src/c.js', line: 4, diagnostic: 'raw boom' },
+      { rule: 'r', severity: 'error', message: 'failed\n    at x (/opt/gatetest/a.js:1:2)', file: 'a.js', line: 1 },
     ],
   }));
   assert.equal(value.findings[0].file, 'src/c.js');
-  assert.equal(value.findings[0].message, 'Reads src/c.js unsafely');
+  assert.equal(value.findings[0].message, 'Reads src/c.js unsafely; GITHUB_TOKEN at 127.0.0.1');
   assert.equal(value.findings[1].message, "This finding's text could not be shown.");
   assert.equal(value.upgradeHint, undefined);
+  assert.ok(!('diagnostic' in value) && !('diagnostic' in value.findings[0]), 'diagnostic is dropped');
+  assert.doesNotMatch(JSON.stringify(value), /raw boom|ECONNREFUSED/);
   assert.equal(customerModule({ name: 'x', upgradeHint: "Upgrade to Full Scan to see and fix this module's findings." }).upgradeHint, "Upgrade to Full Scan to see and fix this module's findings.");
-  assert.equal(copy.relativiseWorkPaths(`${WORK}/src/a.js and ${WORK}/lib/b.js`), 'src/a.js and lib/b.js');
+  assert.equal(copy.relativiseWorkPaths('/tmp/gatetest-scan-Ab12Cd/src/a.js and /tmp/gatetest-scan-Ab12Cd/lib/b.js'), 'src/a.js and lib/b.js');
+  assert.equal(customerModules([{ name: 'm', findings: [{ message: 'at /srv/ws/src/a.js', file: '/srv/ws/src/a.js' }] }], { workspaceRoot: '/srv/ws' })[0].findings[0].file, 'src/a.js', 'the real root passed explicitly');
 });
 test('a throwing getter on one module does not take the response down', () => {
   const bad = { status: 'passed' }; Object.defineProperty(bad, 'name', { get() { throw new Error('boom /var/x'); } });
@@ -246,11 +260,46 @@ test('the hosted MCP endpoint: engine down and a throwing tool answer authored t
   assert.match(text, /unreachable/);
   assert.match(text, /scan_url failed: the tool did not complete/);
   const src = fs.readFileSync(path.join(__dirname, '../website/app/lib/mcp-remote-core.cjs'), 'utf8');
-  assert.match(src, /customerModules\(last\.data\.modules\)/);
+  assert.match(src, /closedBody\(last\.data\)/);
 });
 test('redactForLog: bare gtmcp_ and npm_ tokens and a password with a space (assembled at run time)', () => {
   const gt = J('gtmcp', '_', 'abcdef0123456789abcdef'); const npm = J('npm', '_', 'abcdefghijklmnopqrstuvwxyz0123');
   const out = redactForLog(`key ${gt} and ${npm} and ${J('post', 'gres')}://user:my pass word@db.internal/x`);
   for (const secret of [gt, npm, 'my pass word']) assert.ok(!out.includes(secret), `${secret.slice(0, 8)} leaked`);
   assert.match(out, /db\.internal/);
+});
+
+// ── seventh review: real finding sentences from the engine (axios, healthchecks, gotify-server, the fixture) pass verbatim ──
+test('real finding sentences that name env vars, localhost, addresses, CVEs and absolute paths pass through unchanged', () => {
+  const real = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'real-finding-sentences.json'), 'utf8'));
+  assert.ok(real.length >= 18);
+  const out = customerModules(real.map((r) => ({ name: r.module, status: 'failed', checks: 1, issues: 1, details: [`[warning] ${r.message}`], findings: [{ rule: 'x', severity: 'warning', message: r.message, file: 'a.js', line: 1 }] })));
+  real.forEach((r, i) => {
+    assert.equal(out[i].findings[0].message, r.message.slice(0, 400), r.message);
+    assert.equal(out[i].details[0], `[warning] ${r.message}`, r.message);
+  });
+});
+test('a diagnostic key on a module or a finding is dropped to the operator log, never serialized', () => {
+  const { value, lines } = quiet(() => customerModule({ name: 'agentic', diagnostic: 'ENOENT /var/x', findings: [{ message: 'ok', diagnostic: 'raw provider text' }] }));
+  assert.ok(!JSON.stringify(value).includes('ENOENT') && !JSON.stringify(value).includes('raw provider'));
+  assert.ok(lines.some((l) => /ENOENT/.test(l)), 'the raw text went to the log');
+});
+
+test('hosted MCP: a failed hosted call prints a code sentence or HTTP status, never the body\'s error; get_report and fix_issue print a closed body', async () => {
+  const { createMcpCore } = require('../website/app/lib/mcp-remote-core.cjs');
+  const RAW = 'connect ECONNREFUSED 10.0.0.5:5432 /var/lib/gatetest/x';
+  const body = (status, data) => async (url) => (String(url).includes('/api/mcp/validate') ? { ok: true, status: 200, json: async () => ({ valid: true }) } : { ok: status === 200, status, text: async () => JSON.stringify(data) });
+  const call = async (name, args, fetchImpl) => {
+    const core = createMcpCore({ apiBase: 'https://gt.example', fetchImpl });
+    const orig = console.error; console.error = () => {};
+    try { return JSON.stringify(await core.handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, { headers: { authorization: 'Bearer ' + J('gtmcp', '_', 'a'.repeat(64)) } })); } finally { console.error = orig; }
+  };
+  for (const t of ['scan_url', 'scan_repo']) {
+    const out = await call(t, { url: 'https://example.com', repoUrl: 'https://github.com/o/r' }, body(500, { error: RAW }));
+    assert.doesNotMatch(out, /ECONNREFUSED|10\.0\.0\.5|\/var\/lib/); assert.match(out, /HTTP 500/);
+  }
+  const coded = await call('scan_url', { url: 'https://example.com' }, body(503, { error: RAW, code: 'server_error' }));
+  assert.doesNotMatch(coded, /ECONNREFUSED/);
+  const fix = await call('fix_issue', { repoUrl: 'https://github.com/o/r', file: 'a.js', issue: 'x' }, body(200, { prUrl: 'https://github.com/o/r/pull/1', debug: RAW, trace: 'at x (/opt/gatetest/a.js:1:2)' }));
+  assert.match(fix, /pull\/1/); assert.doesNotMatch(fix, /ECONNREFUSED|opt\/gatetest|debug|trace/);
 });

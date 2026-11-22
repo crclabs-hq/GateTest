@@ -41,6 +41,7 @@ const { expandOneHop, repoWideModules, diffScopeSentence, diffScopeLimit } = req
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
 const { loggedFailure } = require('./api-error');
+const { relativiseWorkPaths } = require('./not-checked-copy');
 
 /**
  * @typedef {{ path: string; content: string }} RepoFile
@@ -144,6 +145,22 @@ function writeFilesToWorkspace(workspaceRoot, fileContents) {
  * @param {string} workspaceRoot
  * @returns {{why: string, since: object, sinceText: string, replay: string}|null}
  */
+/**
+ * Take the scan workspace root (`<tmpdir>/gatetest-scan-XXXXXX/`) off every string in the engine's result: an absolute
+ * path under it is the customer's own repo-relative path with our prefix on. The REAL root is passed here (the one
+ * mkdtemp returned), so exactly that prefix goes and nothing past it.
+ * @param {unknown} value
+ * @param {string} workspaceRoot
+ */
+function relativiseResult(value, workspaceRoot, depth = 0) {
+  if (typeof value === 'string') return relativiseWorkPaths(value, workspaceRoot);
+  if (depth > 6 || !value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((v) => relativiseResult(v, workspaceRoot, depth + 1));
+  const out = {};
+  for (const [k, v] of Object.entries(value)) out[k] = relativiseResult(v, workspaceRoot, depth + 1);
+  return out;
+}
+
 function hostedRootCause(rootCause, workspaceRoot) {
   if (!rootCause || typeof rootCause !== 'object' || !rootCause.why) return null;
   const notChecked = 'not checked — a hosted scan reads a snapshot of the files, not the repository history';
@@ -646,7 +663,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     const translated = translateSummary(summary);
     const diffScopeMeta = scope ? diffScopeMetaOf({ scope, base: diffScope.base, summary, engine: summaryEngine, filesInRepo: writeStats.filesWritten }) : null;
     return {
-      modules: translated.modules,
+      modules: relativiseResult(translated.modules, workspaceRoot),
       totalIssues: translated.totalIssues,
       // Ranked, cross-module-deduped findings from src/core/finding-registry
       // (severity/confidence/file/line intact — the flat `details` strings
@@ -655,7 +672,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // hid ride along, flagged, so the executor attributes them to the change
       // (`inDiff`); the worker splits them back out (trust-context splitCarried).
       findings: [
-        ...(Array.isArray(summary.findings) ? summary.findings.slice(0, 500) : []),
+        ...(Array.isArray(summary.findings) ? relativiseResult(summary.findings.slice(0, 500), workspaceRoot) : []),
         ...(carriesSuppressed() ? carryAsFindings(summary.trust) : []),
       ],
       findingSummary: summary.findingSummary || null,

@@ -53,9 +53,9 @@ describe('WP scan verdict: the four states', () => {
     assert.equal(r.verdict, 'not_checked');
     assert.equal(r.checkedModules, 0);
     assert.deepEqual(r.notChecked, [
-      { module: 'wpVersion', reason: 'not available on this scan' },
-      { module: 'wpAdmin', reason: 'not available on this scan' },
-    ], 'the reasons leave as the authored class sentences (wp-scan-state maps at the one place the list is built)');
+      { module: 'wpVersion', reason: 'the site blocked the scanner' },
+      { module: 'wpAdmin', reason: 'the site did not answer' },
+    ], 'our own specific reasons are on the authored list and survive the mapper');
     assert.match(r.healthScore.summary, /could not scan/i);
     assert.deepEqual(r.notCheckedModules, ['wpVersion', 'wpAdmin'], 'the shared result card reads the web-scan field names');
   });

@@ -125,10 +125,15 @@ function inResponseCall(p) {
   return false;
 }
 
+const isResponseItself = (q) => (ts.isCallExpression(q) && /(^|\.)(json|send|emit|end)$/.test(q.expression.getText())) || (ts.isNewExpression(q) && /Response$/.test(q.expression.getText()));
+
 function sinkOf(node, isBuilder, isApi, watched, isRouteLib, label) {
   // A read inside a console/log call is a server log line, never a sink.
   for (let p = node.parent; p; p = p.parent) { if (isConsole(p)) return null; if (ts.isStatement(p)) break; }
-  for (let p = node.parent; p; p = p.parent) {
+  let child = node;
+  let crossedCall = false; // a function call between the read and the response is the author's own mapping of it
+  for (let p = node.parent; p; child = p, p = p.parent) {
+    if (p !== node.parent && (ts.isCallExpression(child) || ts.isNewExpression(child)) && !(ts.isCallExpression(child) && /^(String|JSON\.stringify)$/.test(child.expression.getText()))) crossedCall = true;
     if (isRouterCall(p)) return null;
     if (isConsole(p)) return null;
     if (ts.isThrowStatement(p)) return null;
@@ -138,6 +143,10 @@ function sinkOf(node, isBuilder, isApi, watched, isRouteLib, label) {
     // whether it is a caught exception, a provider's error or an internal call's `.error`.
     // Any property of a response body is a sink (not a key list): `info: err.message` leaks as well as `error:` does.
     if (isApi && (ts.isPropertyAssignment(p) || ts.isSpreadAssignment(p)) && inResponseCall(p)) return 'api-body';
+    // `new Response(err.message)`, `NextResponse.json(err)`: the read is itself an argument of a response.
+    if (isApi && (ts.isCallExpression(p) || ts.isNewExpression(p)) && (p.arguments || []).some((a) => a === child) && isResponseItself(p) && (!crossedCall || /^[\w$]+\([\w$]+\)$/.test(label || ''))) return 'api-body';
+    // `return fail(err)` in a route file hands the helper's result to the caller of the handler.
+    if (isApi && ts.isReturnStatement(p) && /^[\w$]+\([\w$]+\)$/.test(label || '') && !/^(String|JSON\.stringify)\(/.test(label)) return 'api-body';
     // Object.assign(body, err) copies the whole exception into a body.
     if (isApi && ts.isCallExpression(p) && /^Object\.assign$/.test(p.expression.getText())) return 'api-body';
     // A route library's returned object reaches a response: any property of it is a sink.
@@ -196,7 +205,24 @@ function hitsIn(file, text) {
   const catchVars = new Map(); // catch block pos -> name
   const collectCatch = (n) => { if (ts.isCatchClause(n) && n.variableDeclaration && ts.isIdentifier(n.variableDeclaration.name)) catchVars.set(n.block, n.variableDeclaration.name.text); ts.forEachChild(n, collectCatch); };
   collectCatch(src);
-  const isCaught = (id) => { for (let p = id.parent; p; p = p.parent) if (ts.isBlock(p) && catchVars.get(p) === id.text) return true; return false; };
+  const isCaughtDirect = (id) => { for (let p = id.parent; p; p = p.parent) if (ts.isBlock(p) && catchVars.get(p) === id.text) return true; return false; };
+  // `const e = err;` inside a catch block: the alias is the caught exception too.
+  const caughtAlias = new Set();
+  const collectCaughtAlias = (n) => { if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && ts.isIdentifier(n.initializer) && isCaughtDirect(n.initializer)) caughtAlias.add(n.name.text); ts.forEachChild(n, collectCaughtAlias); };
+  collectCaughtAlias(src);
+  const isCaught = (id) => isCaughtDirect(id) || (caughtAlias.has(id.text) && !ts.isVariableDeclaration(id.parent));
+  // Names this file imports (a helper in ANOTHER file); a function defined here is read by this same walk.
+  const imported = new Set();
+  const collectImports = (n) => {
+    if (ts.isImportDeclaration(n) && n.importClause) {
+      if (n.importClause.name) imported.add(n.importClause.name.text);
+      const nb = n.importClause.namedBindings;
+      if (nb && ts.isNamedImports(nb)) for (const e of nb.elements) imported.add(e.name.text);
+    }
+    if (ts.isVariableDeclaration(n) && n.initializer && /require\(/.test(n.initializer.getText()) && ts.isObjectBindingPattern(n.name)) for (const e of n.name.elements) if (ts.isIdentifier(e.name)) imported.add(e.name.text);
+    ts.forEachChild(n, collectImports);
+  };
+  collectImports(src);
   const helperFns = new Set();
   const collectHelpers = (n) => {
     const fn = ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && (ts.isArrowFunction(n.initializer) || ts.isFunctionExpression(n.initializer)) ? n.initializer : ts.isFunctionDeclaration(n) && n.name ? n : null;
@@ -245,6 +271,11 @@ function hitsIn(file, text) {
     }
     // `err.name`, `err.cause`, `err.code` read off a caught value, under any key.
     if (!label && ts.isPropertyAccessExpression(n) && ts.isIdentifier(n.expression) && isCaught(n.expression) && /^(name|cause|code)$/.test(n.name.text)) { watched = 'error'; label = n.getText(); }
+    // `err.toString()`, and the whole exception handed to a response: `NextResponse.json(err)`, `new Response(err)`.
+    if (!label && ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'toString' && ts.isIdentifier(n.expression.expression) && isCaught(n.expression.expression)) { watched = 'error'; label = `${n.expression.expression.text}.toString()`; }
+    if (!label && ts.isIdentifier(n) && isCaught(n) && (ts.isCallExpression(n.parent) || ts.isNewExpression(n.parent)) && (n.parent.arguments || []).includes(n) && inResponseCall(n)) { watched = 'error'; label = `${n.parent.expression.getText()}(${n.text})`; }
+    // A helper handed the caught exception whose result is returned or put in a response (`return fail(err)`): the helper may live in another file.
+    if (!label && isApi && ts.isIdentifier(n) && isCaught(n) && ts.isCallExpression(n.parent) && n.parent.arguments.includes(n) && ts.isIdentifier(n.parent.expression) && imported.has(n.parent.expression.text) && !ROUTERS.has(n.parent.expression.text) && !/^(String|Boolean|Number|log|warn|captureException)$/.test(n.parent.expression.text) && (inResponseCall(n.parent) || ts.isReturnStatement(n.parent.parent))) { watched = 'error'; label = `${n.parent.expression.text}(${n.text})`; }
     if (!label && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && helperFns.has(n.expression.text)) { watched = 'error'; label = `${n.expression.text}()`; }
     if (label && !conditionOnly(n)) {
       const sink = sinkOf(n, isBuilder, isApi, watched, isRouteLib, label);
@@ -280,6 +311,15 @@ test('a route-library or builder entry names the export (fn): no blanket per-fil
   assert.deepEqual(blanket.map(allowedKey), []);
   for (const f of ['app/lib/scan-worker.js', 'app/lib/multi-agent-consensus.ts', 'app/lib/static-runtime-correlator.js', 'app/lib/vapron-dispatch.js']) {
     assert.deepEqual(ALLOWED.filter((a) => a.file === f && a.fn === undefined).map(allowedKey), [], `${f} must not be allowed as a whole file`);
+  }
+});
+test('every route-library entry names the auth check that guards its route (verified at file:line) or says it is internal', () => {
+  for (const a of ALLOWED.filter((e) => e.fn !== undefined)) {
+    if (a.internal === true) { assert.ok(a.auth === undefined, `${allowedKey(a)}: internal entries carry no auth`); continue; }
+    assert.ok(typeof a.auth === 'string' && /^[\w./-]+:\d+$/.test(a.auth) && typeof a.guard === 'string', `${allowedKey(a)} in ${a.fn} needs auth: 'file:line' and guard`);
+    const [file, line] = [a.auth.replace(/:\d+$/, ''), Number(a.auth.split(':').pop())];
+    const text = fs.readFileSync(path.join(WEB, file), 'utf8').split('\n')[line - 1] || '';
+    assert.match(text, new RegExp(`\\b${a.guard}\\s*\\(`), `${a.auth} is not a call to ${a.guard}: ${text.trim().slice(0, 80)}`);
   }
 });
 test('positive control: the walker flags property access, element access and destructuring', () => {
@@ -337,6 +377,22 @@ test('mutation controls, the four forms the second walker missed: spread, Object
   assert.ok(flagged("'use strict'; async function claim() { try { f(); } catch (e) { return { ok: false, error: e.message }; } }", deep) >= 1, 'a library two imports deep returning { error: e.message }');
   assert.ok(ROUTE_LIBS.has('app/lib/scan-worker.js') || ROUTE_LIBS.has('app/lib/multi-agent-consensus.ts'), 'the named two-deep libraries are in the walked set');
   assert.equal(flagged("'use strict'; async function claim() { try { f(); } catch (e) { return { ok: false, error: loggedFailure('x', e, 'claim failed') }; } }", deep), 0, 'routed passes (control)');
+});
+test('mutation controls, seventh review: Response bodies, toString, whole-exception args, a caught alias, a helper in another file', () => {
+  const API = path.join(WEB, 'app/api/x/route.ts');
+  const n = (code) => hitsIn(API, code).length;
+  assert.ok(n('export async function G() { try { f(); } catch (err) { return new Response(err.message); } }') >= 1, 'new Response(err.message)');
+  assert.ok(n('export async function G() { try { f(); } catch (err) { return new NextResponse(err.message, { status: 500 }); } }') >= 1, 'new NextResponse(err.message, …)');
+  assert.ok(n('export async function G() { try { f(); } catch (err) { return new Response(String(err)); } }') >= 1, 'new Response(String(err))');
+  assert.ok(n('export async function G() { try { f(); } catch (err) { return NextResponse.json({ why: err.toString() }); } }') >= 1, 'err.toString()');
+  assert.ok(n('export async function G() { try { f(); } catch (err) { return NextResponse.json(err); } }') >= 1, 'NextResponse.json(err)');
+  assert.ok(n('export async function G() { try { f(); } catch (err) { const e = err; return NextResponse.json({ ...e }); } }') >= 1, 'an alias: const e = err; {...e}');
+  assert.ok(n('import { fail } from "@/app/lib/fail"; export async function G() { try { f(); } catch (err) { return NextResponse.json(fail(err)); } }') >= 1, 'a helper fail(err) from another file');
+  assert.ok(n('import { fail } from "@/app/lib/fail"; export async function G() { try { f(); } catch (err) { return fail(err); } }') >= 1, 'return fail(err)');
+  // controls: routed forms stay quiet
+  assert.equal(n('export async function G() { try { f(); } catch (err) { return NextResponse.json(publicError(err, "x")); } }'), 0, 'publicError(err)');
+  assert.equal(n('export async function G() { try { f(); } catch (err) { console.error(err); return new Response("This scan could not complete."); } }'), 0, 'an authored sentence');
+  assert.equal(n('export async function G() { try { f(); } catch (err) { const m = loggedFailure("x", err, "failed"); return new Response(m); } }'), 0, 'loggedFailure result');
 });
 test('route libraries are in scope: usage-ledger.js and cli-engine-runner.js are named controls', () => {
   assert.ok(ROUTE_LIBS.has('app/lib/usage-ledger.js'), 'usage-ledger.js is reached by /api/v1/usage');

@@ -15,8 +15,27 @@
 'use strict';
 
 const MODULES = require('./mcp-remote-modules.json');
-const { loggedFailure } = require('./api-error');
+const { loggedFailure, customerApiError, redactForLog } = require('./api-error');
 const { customerModules } = require('./customer-scan-payload');
+
+/** The text of a failed hosted call: the body's `code` gives an authored sentence, otherwise `HTTP <status>`; `error` is logged, never returned. */
+function hostedFailure(where, status, data) {
+  if (data && typeof data.error === 'string') console.error(`[mcp-remote] ${where}:`, redactForLog(data.error)); // eslint-disable-line no-console
+  return customerApiError(data, `HTTP ${Number.isInteger(status) ? status : 0}`);
+}
+
+/** A hosted result body reduced to its closed key list: numbers, booleans and short plain strings, never free text. */
+const SCALAR_KEYS = ['url', 'repoUrl', 'grade', 'healthScore', 'totalIssues', 'totalFindings', 'errorCount', 'warningCount', 'duration', 'tier', 'prUrl', 'pullRequestUrl'];
+function closedBody(data) {
+  const out = {};
+  if (!data || typeof data !== 'object') return out;
+  for (const k of SCALAR_KEYS) {
+    const v = data[k];
+    if (typeof v === 'number' || typeof v === 'boolean' || (typeof v === 'string' && v.length <= 300 && !/[\n\r]/.test(v))) out[k] = v;
+  }
+  if (Array.isArray(data.modules)) out.modules = customerModules(data.modules);
+  return out;
+}
 
 const PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = { name: 'gatetest', version: '1.1.3' };
@@ -331,7 +350,7 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
       const { url } = args || {};
       if (!url || typeof url !== 'string') return toolText('Error: url is required and must be a string', true);
       const { status, data } = await postJson('/api/web/scan', { url });
-      if (status !== 200 || data.error) return toolText(`scan_url failed: ${data.error || `HTTP ${status}`}`, true);
+      if (status !== 200 || data.error) return toolText(`scan_url failed: ${hostedFailure('scan_url', status, data)}`, true);
       lastScanBySession.set(ctx.sessionId, { source: 'scan_url', url, data });
       const header =
         `## GateTest scan — ${url}\n\n` +
@@ -348,7 +367,7 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
       const { repoUrl } = args || {};
       if (!repoUrl || typeof repoUrl !== 'string') return toolText('Error: repoUrl is required and must be a string', true);
       const { status, data } = await postJson('/api/playground/scan', { repo_url: repoUrl });
-      if (status !== 200 || data.error) return toolText(`scan_repo failed: ${data.error || `HTTP ${status}`}`, true);
+      if (status !== 200 || data.error) return toolText(`scan_repo failed: ${hostedFailure('scan_repo', status, data)}`, true);
       lastScanBySession.set(ctx.sessionId, { source: 'scan_repo', repoUrl, data });
       const header =
         `## GateTest scan — ${repoUrl}\n\n` +
@@ -365,7 +384,7 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
       return toolText(
         `## Full report — ${last.source} (${last.url || last.repoUrl})\n\n` +
         // A module record in a hosted result goes through the one serializer (a crashed module's text is mapped).
-        '```json\n' + JSON.stringify(last.data && Array.isArray(last.data.modules) ? { ...last.data, modules: customerModules(last.data.modules) } : last.data, null, 2) + '\n```',
+        '```json\n' + JSON.stringify(closedBody(last.data), null, 2) + '\n```',
       );
     },
 
@@ -374,7 +393,7 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
       if (!mod || !detail) return toolText('Error: module and detail are both required', true);
       const { status, data } = await postJson('/api/scan/guidance', { issues: [{ module: mod, detail }] });
       if (status !== 200 || !Array.isArray(data.guidance) || data.guidance.length === 0) {
-        return toolText(`explain_finding failed: ${data.error || `HTTP ${status}`}`, true);
+        return toolText(`explain_finding failed: ${hostedFailure('explain_finding', status, data)}`, true);
       }
       const g = data.guidance[0];
       const lines = [
@@ -407,13 +426,13 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
       // (mcp-fix-entitlement.js). Without it every paid call was a 402.
       const { status, data } = await postJson('/api/scan/fix', body, 300_000, { Authorization: `Bearer ${ctx && ctx.key}` });
       if (status !== 200 || data.error) {
-        return toolText(`fix_issue failed: ${data.error || `HTTP ${status}`}${status === 401 || status === 403 ? ' — check the githubToken has repo scope' : ''}`, true);
+        return toolText(`fix_issue failed: ${hostedFailure('fix_issue', status, data)}${status === 401 || status === 403 ? ' — check the githubToken has repo scope' : ''}`, true);
       }
       const pr = data.prUrl || data.pullRequestUrl || (data.pr && data.pr.url);
       return toolText(
         `## Fix ${pr ? 'shipped' : 'attempted'} — ${file}\n\n` +
         (pr ? `**Pull request:** ${pr}\n\n` : '') +
-        '```json\n' + JSON.stringify(data, null, 2) + '\n```',
+        '```json\n' + JSON.stringify(closedBody(data), null, 2) + '\n```',
       );
     },
   };
