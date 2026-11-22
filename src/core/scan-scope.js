@@ -218,6 +218,7 @@ function tagKind(text, pos) {
 function jsxCommentKind(text, pos) {
   let from = pos;
   let closeAt = -2;
+  let afterClose = -1; // end of the whitespace run after closeAt: read once, not per opener
   for (;;) {
     const start = text.indexOf('{', from);
     if (start === -1) return null;
@@ -229,19 +230,21 @@ function jsxCommentKind(text, pos) {
       closeAt = text.indexOf('*/', j + 2);
       if (closeAt === -1) return null;
     }
-    let k = closeAt + 2;
-    while (k < text.length && /\s/.test(text[k])) k++;
-    if (text[k] === '}') return { start, end: k + 1 };
+    if (afterClose === -1 || afterClose < closeAt + 2) {
+      afterClose = closeAt + 2;
+      while (afterClose < text.length && /\s/.test(text[afterClose])) afterClose++;
+    }
+    if (text[afterClose] === '}') return { start, end: afterClose + 1 };
   }
 }
 
 /** `<name ...> ... </name>` for any of `names` (case-insensitive), lazily to the first closer. */
-function elementKind(names, boundary = true) {
+function elementKind(names, boundary = true, exactCloser = false) {
   const openRe = new RegExp(`<(${names.join('|')})${boundary ? '\\b' : ''}`, 'gi');
   const closeRes = {};
   const cached = {};
   const dead = {};
-  for (const n of names) closeRes[n] = new RegExp(`<\\/${n}\\s*>`, 'gi');
+  for (const n of names) closeRes[n] = new RegExp(exactCloser ? `<\\/${n}>` : `<\\/${n}\\s*>`, 'gi');
   return (text, pos) => {
     openRe.lastIndex = pos;
     for (let m = openRe.exec(text); m; m = openRe.exec(text)) {
@@ -299,9 +302,13 @@ function stripTags(text, fill) {
   return replaceSpans(text, [tagKind], fill);
 }
 
-/** Terminated `<name>...</name>` elements for the given lower-case tag names. */
-function stripElements(text, names, fill, boundary) {
-  return replaceSpans(text, [elementKind(names, boundary !== false)], fill);
+/**
+ * Terminated `<name>...</name>` elements for the given lower-case tag names.
+ * `boundary` (default true) requires a word boundary after the name; `exactCloser`
+ * (default false) accepts only `</name>`, never `</name >` (whitespace before `>`).
+ */
+function stripElements(text, names, fill, boundary, exactCloser) {
+  return replaceSpans(text, [elementKind(names, boundary !== false, exactCloser === true)], fill);
 }
 
 /** HTML comments and JSX comments, leftmost first. */
@@ -340,7 +347,7 @@ function isSpaShell(content) {
   const html = String(content || '');
   const inner = bodyInner(html);
   if (inner === null) return false;
-  const body = stripHtmlComments(stripElements(stripElements(inner, ['script'], undefined, false), ['noscript'], undefined, false));
+  const body = stripHtmlComments(stripElements(stripElements(inner, ['script'], undefined, false, true), ['noscript'], undefined, false, true));
   const hasMount = /<app-root\b|<(?:div|main)[^>]*\bid=["'](?:root|app|__next|__nuxt|svelte|q-app)["']/i.test(body);
   const text = stripTags(body).replace(/\s+/g, '');
   return hasMount && text.length < 40;
