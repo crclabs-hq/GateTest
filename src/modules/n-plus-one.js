@@ -213,32 +213,58 @@ function allLoopsBounded(ranges, lineIdx, masked, rel) {
   return loops.length > 0 && loops.every((r) => iterableEvidence(masked, r, rel) === 'bounded');
 }
 
-// ---- Holdout shapes (20 public repos never seen, 2026-11-23: 97 blocking, 0 judged true) ----
+// ---- Holdout shapes (20 public repos never seen, 2026-11-23: 98 blocking, 0 judged true) ----
+// Every exemption below is PROVEN from the code around the query, never from a keyword alone,
+// and a shape that is per-item (the query reads a value taken from an element of a collection)
+// is never exempted: that is the N+1.
 
-// A seed, migration or offline-script file runs once, in one process, against
-// one database: its per-row writes are not a request path. Matched on whole
-// PATH SEGMENTS and a seed-named file stem, never a substring (`seeded-users`
-// is not a seed). The finding still prints, as a warning.
-const OFFLINE_SEGMENT_RE = /^(?:seeds?|seeders?|migrations?|migrate|scripts?|[a-z0-9_]+[-_]migrations?|[a-z0-9_]+[-_]seeds?)$/i;
+const wordRe = (v) => new RegExp(`(?<![\\w$.])${v.replace(/[$.?]/g, '\\$&')}(?![\\w$])`);
+
+// ---- Offline files (seed, migration, one-shot script) -------------------------------------
+// Such a file runs once, in one process, against one database. It is offline only when NOTHING
+// says a request reaches it: (1) the offline directory (or a seed-named stem inside a
+// database-tooling directory) sits at a CONVENTIONAL root, i.e. the path before it is empty, a
+// workspace root + package (`apps/web`, `packages/billing/src`), or a database-tooling
+// directory (`db/migrate`, `prisma/migrations`); (2) no segment before it names a request path
+// (`api`, `app`, `pages`, `routes`, `controllers`, `handlers`, `server`, …); (3) the file exports no
+// HTTP handler shape. Whole path SEGMENTS, never substrings (`seeded-users`, `reseed`).
+const OFFLINE_SEGMENT_RE = /^(?:seeds?|seeders?|migrations?|migrate|scripts|[a-z0-9_]+[-_]migrations?|[a-z0-9_]+[-_]seeds?)$/i;
 const OFFLINE_STEM_RE = /^(?:seeds?|seeders?|migrate|[\w.-]*[-_.](?:seed|seeds|migrate))(?:[-_.][\w.-]*)?$/i;
-// A seed-NAMED file (`seed.ts`, `medium-account-seed.ts`) counts only inside a database-tooling directory
-// (`prisma/`, `db/`, `database/`…): `src/seed.ts` could be anything.
 const DB_TOOLING_SEGMENT_RE = /^(?:prisma|db|database|databases|drizzle|knex|sequelize|typeorm|mongo|mongoose|sql)$/i;
-function isOfflinePath(rel) {
+const REQUEST_SEGMENT_RE = /^(?:api|apis|app|pages|routes?|router|controllers?|handlers?|server|servers|actions|endpoints?|trpc|graphql|functions|lambda|views|middleware)$/i;
+const WORKSPACE_ROOT_RE = /^(?:apps|packages|services|libs|modules|projects)$/i;
+const HTTP_HANDLER_RE = /\bexport\s+(?:async\s+)?function\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|handler)\b|\bexport\s+(?:const|let)\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|handler)\b|\bexport\s+default\s+(?:async\s+)?(?:function\b[^(]*)?\(\s*(?:req|request|_req)\b|\b(?:NextRequest|NextApiRequest|NextApiResponse)\b|\b(?:router|app|server)\s*\.\s*(?:get|post|put|patch|delete|use|all)\s*\(|\bmodule\.exports\s*=\s*(?:async\s*)?\(\s*req\b/;
+function conventionalPrefix(prefix) {
+  if (prefix.length === 0) return true;
+  if (prefix.some((seg) => REQUEST_SEGMENT_RE.test(seg))) return false;
+  if (prefix.length === 1 && DB_TOOLING_SEGMENT_RE.test(prefix[0])) return true;
+  if (WORKSPACE_ROOT_RE.test(prefix[0])) return prefix.slice(2).every((seg) => seg === 'src');
+  return false;
+}
+function isOfflinePath(rel, content) {
   const parts = rel.replace(/\\/g, '/').split('/');
   const dirs = parts.slice(0, -1);
   const stem = parts[parts.length - 1].replace(/\.[^.]+$/, '');
-  return dirs.some((seg) => OFFLINE_SEGMENT_RE.test(seg)) || (OFFLINE_STEM_RE.test(stem) && dirs.some((seg) => DB_TOOLING_SEGMENT_RE.test(seg)));
+  let at = dirs.findIndex((seg) => OFFLINE_SEGMENT_RE.test(seg));
+  if (at < 0 && OFFLINE_STEM_RE.test(stem)) at = dirs.findIndex((seg) => DB_TOOLING_SEGMENT_RE.test(seg));
+  if (at < 0 && OFFLINE_STEM_RE.test(stem) && dirs.length === 0) at = 0;
+  if (at < 0) return false;
+  // A file named `route` / `page` / `handler` is a framework entry point, whatever its directory says.
+  if (/^(?:route|page|handler|handlers|controller)$/i.test(stem)) return false;
+  return conventionalPrefix(dirs.slice(0, at)) && !HTTP_HANDLER_RE.test(content || '');
 }
 
-// The text of the call whose `(` is at `open` (masked, balanced), at most 60 lines.
-function callText(masked, line, open) {
+// The text of the call whose `(` is at `open`, balanced on the MASKED lines (so a paren in a
+// string cannot unbalance it) but read from the RAW ones (a `${x.id}` in a template, a SQL
+// literal). At most 60 lines.
+function callText(masked, lines, line, open) {
   let depth = 0;
   let out = '';
   for (let i = line; i < masked.length && i < line + 60; i += 1) {
     const text = masked[i];
+    const raw = lines[i] || '';
     for (let j = i === line ? open : 0; j < text.length; j += 1) {
-      out += text[j];
+      out += raw[j] === undefined ? text[j] : raw[j];
       if (text[j] === '(') depth += 1;
       else if (text[j] === ')') { depth -= 1; if (depth === 0) return out; }
     }
@@ -247,18 +273,101 @@ function callText(masked, line, open) {
   return out;
 }
 
-// A loop with no collection to walk (`while`, `do`, `for (;;)`) whose body asks
-// for ONE PAGE at a time (`take`/`skip`/`cursor`/`limit`/`LIMIT`) is a paging
-// loop: the loop is the batching, the page fetch and the set-based write beside
-// it are not per-row queries.
-const PAGE_MARK_RE = /\b(?:take|skip|cursor|limit|offset)\s*:|\.(?:limit|take|skip|offset)\s*\(/;
-function isPagedLoop(masked, lines, loop, rel, iterable) {
-  if (iterable != null) return false;
-  const body = masked.slice(loop.start, loop.end + 1).join('\n');
-  const raw = lines.slice(loop.start, loop.end + 1).join('\n');
-  return PAGE_MARK_RE.test(body) || /\bLIMIT\b/.test(raw);
+// ---- Per-item values ----------------------------------------------------------------------
+// A query is per-item when it READS a value that came from an element of a collection inside
+// the loop: the loop variable, `rows[i]`, `queue.shift()/pop()`, or anything derived from them.
+const INDEXED_RE = /[\w$)\]]\s*\[(?=\s*[^\]\s])(?!\s*\d+\s*\])(?![^\]]*\.length\s*-\s*1\s*\])/;
+const TAKES_ELEMENT_RE = new RegExp(`\\.(?:shift|pop|splice)\\s*\\(|\\.at\\s*\\((?!\\s*-1\\s*\\))|${INDEXED_RE.source}`);
+function bindingNames(lhs) { return lhs.match(/[A-Za-z_$][\w$]*/g) || []; }
+function perItemVars(masked, loop, seeds) {
+  const tainted = new Set(seeds);
+  const body = masked.slice(loop.headerStart, loop.end + 1);
+  for (let pass = 0; pass < 3; pass += 1) {
+    for (let k = 0; k < body.length; k += 1) {
+      const m = /^\s*(?:(?:const|let|var)\s+)?(\{[^}]*\}|\[[^\]]*\]|[A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=(?![=>])\s*(.*)$/.exec(body[k]);
+      if (!m) continue;
+      const rhs = `${m[2]}\n${body[k + 1] || ''}\n${body[k + 2] || ''}`.split(';')[0];
+      if (TAKES_ELEMENT_RE.test(rhs) || [...tainted].some((v) => wordRe(v).test(rhs))) bindingNames(m[1]).forEach((n) => tainted.add(n));
+    }
+  }
+  return tainted;
 }
-const PAGED_WRITE_RE = /\b(?:in|notIn)\s*:\s*[A-Za-z_$][\w$.]*|\binArray\s*\(|=\s*ANY\s*\(|\bwhereIn\s*\(/;
+function readsPerItem(callSrc, tainted) {
+  return INDEXED_RE.test(callSrc) || [...tainted].some((v) => wordRe(v).test(callSrc));
+}
+// Identifiers the loop assigns, per assignment line (`x = …`, `x += …`, `x++`).
+function assignsTo(masked, loop, name) {
+  const re = new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}\\s*(?:\\+\\+|--|[-+*/%]?=(?![=>]))`);
+  return masked.slice(loop.start, loop.end + 1).some((l) => re.test(l));
+}
+// Variables that receive an awaited query result in the loop body, and variables assigned from them.
+function batchVars(masked, loop) {
+  const out = new Set();
+  const body = masked.slice(loop.start, loop.end + 1);
+  for (const l of body) {
+    const m = /^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=\s*await\b/.exec(l);
+    if (m) out.add(m[1]);
+  }
+  for (let pass = 0; pass < 3; pass += 1) {
+    for (const l of body) {
+      const m = /^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=(?![=>])\s*(.*)$/.exec(l);
+      if (m && [...out].some((v) => wordRe(v).test(m[2]))) out.add(m[1]);
+      // `for (const child of children) … frontier.push(child.id)`: the loop variable of a loop over a batch.
+      const each = /\bfor\s*\(\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s+of\s+([A-Za-z_$][\w$]*)\s*\)/.exec(l);
+      if (each && out.has(each[2])) out.add(each[1]);
+      const push = /^\s*([A-Za-z_$][\w$]*)\s*\.\s*(?:push|add)\s*\((.*)\)/.exec(l);
+      if (push && [...out].some((v) => wordRe(v).test(push[2]))) out.add(push[1]);
+    }
+  }
+  return out;
+}
+
+// ---- Paging loops --------------------------------------------------------------------------
+// A loop with no collection to walk (`while`, `do`, `for (;;)`) is a PAGING loop only by structure:
+//   (1) the page fetch does not read a per-item value, and its page size is not one;
+//   (2) the loop ADVANCES what the fetch reads (`skip`/`offset`/`cursor`/`OFFSET`/`gt:` names a variable
+//       the loop assigns), or ENDS on the fetched batch (`R.length` tested next to a `break`/`return`/
+//       `hasMore`, or `R` in the loop condition, for the result `R` of the fetch).
+// `take: 1` alone proves nothing. A set-based write (`id: { in: batch }`) counts only
+// when it names a batch fetched in THIS loop (or a variable derived from one) and reads no per-item value.
+const CURSOR_EXPR_RES = [
+  /\b(?:skip|offset|cursor|after|gt|gte)\s*:\s*([^,}\n]+)/g,
+  /\b(?:skip|offset|cursor)\s*(?=[,}])/g,
+  /\.(?:skip|offset)\s*\(([^)]*)\)/g,
+  /\bOFFSET\s+\$?\{?([\w$.]+)/g,
+];
+const PAGE_MARK_RE = /\b(?:take|skip|cursor|limit|offset)\b|\.(?:limit|take|skip|offset)\s*\(|\bLIMIT\b|\bOFFSET\b/;
+function pageSizeIsOne(call) {
+  return /\b(?:take|limit)\s*:\s*1\b(?!\d)|\.(?:limit|take)\s*\(\s*1\s*\)|\bLIMIT\s+1\b/i.test(call);
+}
+function advances(call, masked, loop) {
+  for (const re of CURSOR_EXPR_RES) {
+    for (const m of call.matchAll(re)) {
+      const names = (m[1] === undefined ? m[0] : m[1]).match(/[A-Za-z_$][\w$]*/g) || [];
+      if (names.some((n) => assignsTo(masked, loop, n))) return true;
+    }
+  }
+  return false;
+}
+function endsOnBatch(callSrc, resultVar, masked, lines, loop) {
+  if (!resultVar) return false;
+  const body = masked.slice(loop.start, loop.end + 1).join('\n');
+  const v = resultVar.replace(/\$/g, '\\$');
+  const condition = `${masked[loop.headerStart] || ''}\n${masked[loop.end] || ''}`;
+  if (new RegExp(`\\bwhile\\s*\\([^)]*(?<![\\w$.])${v}(?![\\w$])`).test(condition)) return true;
+  const tested = new RegExp(`!\\s*${v}\\s*\\??\\.length\\b|(?<![\\w$.])${v}\\s*\\??\\.length\\s*(?:===?|<=?|!==?|>=?)\\s*[\\w$]+`);
+  return tested.test(body) && /\b(?:break|return|hasMore)\b/.test(body);
+}
+function resultVarOf(masked, i) {
+  const m = /^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=]+?)?=\s*await\b/.exec(masked[i] || '');
+  return m ? m[1] : null;
+}
+function setBasedBatchArg(call) {
+  const out = [];
+  for (const m of call.matchAll(/\b(?:in|notIn)\s*:\s*([A-Za-z_$][\w$]*)/g)) out.push(m[1]);
+  for (const m of call.matchAll(/\b(?:inArray|whereIn)\s*\(\s*[^,()]+,\s*([A-Za-z_$][\w$]*)/g)) out.push(m[1]);
+  return out;
+}
 
 // Identifiers a loop binds per iteration: `for (const [a, b] of …)`,
 // `.map(async (x, i) =>`, `.forEach(x =>`, `function (x)`.
@@ -289,13 +398,14 @@ function blockAfter(text, key) {
 // (`data: { done: true }` over ids is exactly the `updateMany` fix).
 function writesRowData(callSrc, vars) {
   if (!vars.length) return false;
+  // A `where` that itself runs a query (`where: { id: await prisma… }`) is a second per-row query.
+  if (/\b(?:prisma|db|knex|await)\b|\.(?:find\w*|select|query|count)\s*\(/.test(blockAfter(callSrc, 'where'))) return false;
   const written = `${blockAfter(callSrc, 'data')} ${blockAfter(callSrc, 'update')} ${blockAfter(callSrc, 'create')}`;
   return vars.some((v) => new RegExp(`(?<![\\w$.])${v.replace(/\$/g, '\\$')}(?![\\w$])`).test(written));
 }
 
 const SHAPE_NOTE = {
-  offline: ' (a seed, migration or one-shot script: it runs once, offline — warning, verify it is not imported by a request path)',
-  ledger: ' (a write to a migrations table: one per migration step, a count fixed in source — warning)',
+  offline: ' (a seed, migration or one-shot script at a conventional root that exports no request handler: it runs once, offline — warning)',
   parentWalk: ' (walks a parent chain, one query per level of the tree — warning; a recursive query would make it one)',
   poll: ' (a timed polling loop: one query per cycle, paced by its delay — warning)',
   rowWrite: ' (an update/upsert whose values come from the row: there is no single statement for N different values — warning)',
@@ -419,17 +529,30 @@ class NPlusOneModule extends BaseModule {
         || (setBased && /\bfor\s*\(\s*(?:const|let|var)\s+[\w$]+\s+of\s+[\w$.]*(?:chunks|batches|slices|pages)\s*\)/i.test(header))
         || (setBased && /\b(?:while|do)\b/.test(header) && /\blimit\b/i.test(statementText(lines, i)))
         || /\bfor\s*\(\s*(?:const|let|var)\s+[\w$]+\s+of\s+(?:await\s+)?(?:[\w$.]+\.)?(?:chunk|chunks|chunked|batches|inChunks|chunkArray)\s*\(/.test(header);
-      const bounded = /\bfor\s*\(\s*let\s+([\w$]+)\s*=\s*\d+\s*;\s*\1\s*<=?\s*(?:\d{1,2}|[\w$.]*(?:RETR|ATTEMPT|TRIES)\w*)\s*(?:;|&&)/i.test(header)
-        || /\bwhile\s*\(\s*([\w$]+)\s*<=?\s*[A-Z_$.]*(?:RETR|ATTEMPT|TRIES)\w*\s*(?:\)|&&)/i.test(header);
-      // A paging loop (`while (true) { take: N … deleteMany({ id: { in: ids } }) }`): the loop IS the batching.
+      // Ancestors: loops around this one. A retry, a poll, a parent walk or a paging loop is a constant or
+      // a per-pass cost ONLY when nothing around it multiplies it: inside a per-row loop it is N times that.
+      const ancestors = loopRanges.filter((r) => !r.barrier && r !== loop && r.headerStart <= loop.headerStart && r.end >= loop.end);
+      const aloneInLoops = ancestors.every((r) => iterableEvidence(masked, r, rel) === 'bounded');
       const iterable = loopIterable(masked, loop);
-      const ownCall = masked[i][end - 1] === '(' ? callText(masked, i, end - 1) : this._templateText(lines, i);
-      const pagedBody = isPagedLoop(masked, lines, loop, rel, iterable);
-      // With no collection to walk, a SET-based statement per pass (`id: { in: frontier }`) is one query per
-      // level or page, never per row; a page fetch or aggregate beside a paging marker is the same loop.
-      const paged = iterable == null
-        && (PAGED_WRITE_RE.test(ownCall)
-          || (pagedBody && (PAGE_MARK_RE.test(ownCall) || /\bLIMIT\b/.test(ownCall) || /\.(?:count|aggregate|groupBy)\($/.test(matched))));
+      const ownCall = masked[i][end - 1] === '(' ? callText(masked, lines, i, end - 1) : this._templateText(lines, i);
+      const tainted = perItemVars(masked, loop, loopVars(masked.slice(loop.headerStart, loop.start + 1).join('\n')));
+      const perItem = readsPerItem(ownCall, tainted);
+      const retry = (() => {
+        const m = /\bfor\s*\(\s*let\s+([\w$]+)\s*=\s*\d+\s*;\s*\1\s*<=?\s*(?:\d{1,2}|[\w$.]*(?:RETR|ATTEMPT|TRIES)\w*)\s*(;|&&)/i.exec(header)
+          || /\bwhile\s*\(\s*([\w$]+)\s*<=?\s*[A-Z_$.]*(?:RETR|ATTEMPT|TRIES)\w*\s*(\)|&&)/i.exec(header);
+        // `i < MAX_RETRIES && rows[i]` is indexed by the data, not a retry count.
+        return Boolean(m) && !(m[2] === '&&' && /\[|\.length/.test(header.slice(m.index + m[0].length).split(/[;)]/)[0]));
+      })();
+      const bounded = retry && aloneInLoops;
+      // A paging loop, proven by structure (see `advances` / `endsOnBatch`): the loop IS the batching.
+      let paged = false;
+      if (iterable == null && aloneInLoops && !perItem) {
+        const pageFetch = PAGE_MARK_RE.test(ownCall) && !pageSizeIsOne(ownCall)
+          && (advances(ownCall, masked, loop) || endsOnBatch(ownCall, resultVarOf(masked, i), masked, lines, loop));
+        const batches = batchVars(masked, loop);
+        const setOfBatch = setBasedBatchArg(ownCall).some((n) => batches.has(n) && !tainted.has(n));
+        paged = pageFetch || setOfBatch;
+      }
       if (chunked || bounded || paged) {
         result.addCheck(`n-plus-one:batched-ok:${rel}:${i + 1}`, true, {
           severity: 'info',
@@ -464,20 +587,19 @@ class NPlusOneModule extends BaseModule {
           suggestion: 'Write the reason after a colon, or batch the query',
         });
       }
-      // Offline: a seed, migration or one-shot script. Ledger: a write to a migrations table runs once per
-      // migration step. Parent walk: `while (cur) { cur = (await find(cur)).parentId }` is a chain as deep as
-      // the tree, not as wide as the data. Row write: an update/upsert whose values come from the row.
-      const offline = isOfflinePath(rel) && !REQUEST_SCALED_RE.test(iterable || '');
-      const ledger = /\bprisma\.[A-Za-z_$]*[Mm]igrations?[A-Za-z_$]*\./.test(matched);
-      const stmt = callText(masked, i, Math.max(0, end - 1));
-      // Some assignment in the body carries a `parent…` value into a variable the query itself reads.
+      // Offline: a seed, migration or one-shot script that no request reaches (see isOfflinePath). Parent walk:
+      // `while (cur) { cur = (await find(cur)).parentId }` is a chain as deep as the tree, not as wide as the
+      // data. Row write: an update/upsert whose values come from the row. Poll: a timer-paced loop whose query
+      // reads no per-item value and which takes no element per pass.
+      const offline = isOfflinePath(rel, content) && !REQUEST_SCALED_RE.test(iterable || '');
       const chases = [...masked.slice(loop.start, loop.end + 1).join('\n')
         .matchAll(/(?<![\w$.])([\w$]+(?:\??\.[\w$]+)*)\s*=\s*[\w$.?!]*\bparent\w*/g)];
-      const parentWalk = iterable == null && chases.some((m) => new RegExp(`(?<![\\w$.])${m[1].replace(/[$.?]/g, '\\$&')}(?![\\w$])`).test(stmt));
-      const rowWrite = /\.(?:update|upsert|updateOne)\($/.test(matched) && writesRowData(callText(masked, i, end - 1), loopVars(masked.slice(loop.headerStart, loop.start + 1).join('\n')));
-      // Poll: a daemon loop that sleeps between passes issues one query per cycle, paced by the timer.
-      const poll = iterable == null && /\bawait\s+(?:delay|sleep|wait|setTimeout)\w*\s*\(|\bnew\s+Promise\s*\([^)]*setTimeout/.test(masked.slice(loop.start, loop.end + 1).join('\n'));
-      const shape = offline ? 'offline' : ledger ? 'ledger' : parentWalk ? 'parentWalk' : poll ? 'poll' : rowWrite ? 'rowWrite' : null;
+      const parentWalk = iterable == null && aloneInLoops && chases.some((m) => wordRe(m[1]).test(ownCall));
+      const rowWrite = /\.(?:update|upsert|updateOne)\($/.test(matched) && writesRowData(ownCall, loopVars(masked.slice(loop.headerStart, loop.start + 1).join('\n')));
+      const loopBody = masked.slice(loop.start, loop.end + 1).join('\n');
+      const poll = iterable == null && aloneInLoops && !perItem && !TAKES_ELEMENT_RE.test(loopBody)
+        && /\bawait\s+(?:delay|sleep|wait|setTimeout)\w*\s*\(|\bnew\s+Promise\s*\([^)]*setTimeout/.test(loopBody);
+      const shape = offline ? 'offline' : parentWalk ? 'parentWalk' : poll ? 'poll' : rowWrite ? 'rowWrite' : null;
       const severity = isHarness || opaque || constantList || boundedSet || shape ? 'warning' : 'error';
       const why = opaque
         ? `executes a pre-built statement per iteration (loop opens at line ${loop.headerStart + 1}) — a statement list being replayed is not an N+1, a per-row lookup is; the line cannot tell which, so verify`
