@@ -254,8 +254,8 @@ describe('agrees with the other repo-URL parser (repo-url.js) wherever both read
 describe('result-page buttons: GitHub scans, Merjax goes where something works', () => {
   const door = '/connect/gluecron';
   it('the door path is the one the site defines', () => {
-    assert.match(read('website/app/lib/gluecron-door.ts'), /GLUECRON_DOOR_PATH = "\/connect\/gluecron"/);
-    assert.ok(fs.existsSync(path.join(ROOT, 'website/app/connect/gluecron/page.tsx')));
+    assert.match(read('website/app/lib/gluecron-door.ts'), /GLUECRON_DOOR_PATH = "\/connect\/merjax"/);
+    assert.ok(fs.existsSync(path.join(ROOT, 'website/app/connect/merjax/page.tsx')));
   });
   it('host -> href and label', () => {
     const gh = P.scanTarget('github.com', 'o', 'r', door, 'https://x.test');
