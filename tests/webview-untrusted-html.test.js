@@ -156,6 +156,34 @@ describe('imports before the WebView import do not hide it', () => {
   });
 });
 
+describe('recall: casts, satisfies and generic tags (review of a8fbd689)', () => {
+  const nav = (decl) => `${IMPORT}${decl}\nexport const V = ({ html }) => <WebView source={{ html }} originWhitelist={["*"]} onShouldStartLoadWithRequest={onNav} />;\n`;
+  it('R2 sees through `satisfies` and `as` on the handler; the gated twins stay quiet', () => {
+    assert.deepStrictEqual(ids(nav('const onNav = ((r) => { Linking.openURL(r.url); return true; }) satisfies Handler;')), [R2]);
+    assert.deepStrictEqual(ids(nav('const onNav = ((r) => { Linking.openURL(r.url); return true; }) as Handler;')), [R2]);
+    assert.deepStrictEqual(ids(nav('const onNav = ((r) => { if (r.navigationType === "click") Linking.openURL(r.url); return false; }) satisfies Handler;')), []);
+    assert.deepStrictEqual(ids(nav('const onNav = ((r) => r.navigationType === "click") as Handler;')), []);
+  });
+  it('both rules see a generic tag <WebView<Props> ...>', () => {
+    const body = `${IMPORT}export const V = ({ html }) => <WebView<Props> source={{ html }} originWhitelist={["about:blank"]} ${H} />;\n`;
+    assert.deepStrictEqual(ids(body), [R1, R2].sort());
+    const quiet = `${IMPORT}export const V = ({ html }) => <WebView<Props> source={{ html }} originWhitelist={["*"]} onShouldStartLoadWithRequest={(r) => r.navigationType === "click"} />;\n`;
+    assert.deepStrictEqual(ids(quiet), []);
+  });
+});
+
+describe('quiet in non-source and fixture paths', () => {
+  const body = view(`source={{ html }} originWhitelist={["about:blank"]} ${H}`);
+  it('.md, .txt and a tests/fixtures path', () => {
+    assert.deepStrictEqual(ids(body, 'docs/Mail.md'), []);
+    assert.deepStrictEqual(ids(body, 'notes/Mail.txt'), []);
+    assert.deepStrictEqual(ids(body, 'tests/fixtures/app/Mail.tsx'), []);
+  });
+  it('POSITIVE CONTROL: the same body in app/ fires, so the three silences are the path rules', () => {
+    assert.ok(ids(body, 'app/Mail.tsx').length > 0);
+  });
+});
+
 describe('linear time', () => {
   it('a 1 MB single line finishes quickly', () => {
     const body = `${IMPORT}const x = [${'a,'.repeat(500000)}];\n`;

@@ -39,6 +39,11 @@
  *     R2 is not judged.
  *   - a handler that can only `return false` and never opens a URL.
  *
+ * A tag is read up to the next `<WebView` or 20,000 characters, whichever comes
+ * first (a WebView nested in another WebView's own props, or a longer tag, is
+ * not judged), and every walk spends from one per-file budget (webview-scan.js):
+ * linear on any input. Handlers are indexed once per file (webview-handlers.js).
+ *
  * Pure: text in, findings out. Strings and comments are blanked by the shared
  * mask (offsets preserved); contents are read from the raw text at the same
  * offsets. Every scan is a single forward pass, so a 1 MB single line is
@@ -46,16 +51,13 @@
  */
 
 const { stripStringsAndComments } = require('./source-strip');
-const { matchForward } = require('./js-functions');
+const { IDENT, MAX_SPAN, BudgetSpent, newBudget, spend, matchForward, topLevelPieces, lineIndex } = require('./webview-scan');
+const { parseFn, judgeHandler, handlerIndex } = require('./webview-handlers');
 
 const PKG = 'react-native-webview';
-const IDENT = '[A-Za-z_$][\\w$]*';
 
 const R1 = 'webview-whitelist-bypasses-handler';
 const R2 = 'webview-navigation-without-gesture';
-
-const lineOf = (text, at) => { let n = 1; for (let i = 0; i < at; i++) if (text.charCodeAt(i) === 10) n++; return n; };
-const skipWs = (t, i) => { let k = i; while (k < t.length && /\s/.test(t[k])) k++; return k; };
 
 /** Local JSX tag names that name the library's WebView in this file. */
 function webviewTags(text, masked) {
@@ -80,50 +82,49 @@ function webviewTags(text, masked) {
   return tags;
 }
 
-/** End offset (exclusive) of the opening tag that starts at `from`, or -1. */
-function tagEnd(masked, from) {
+/**
+ * Where the opening tag that starts at `from` ends: { attrFrom, end } or null.
+ * One forward scan, stopped by the next tag start, a stray closer, or MAX_SPAN.
+ * A generic argument (`<WebView<Props> ...>`) is skipped first.
+ */
+function tagEnd(masked, from, nextTag, budget) {
+  const stop = Math.min(masked.length, from + MAX_SPAN, nextTag);
+  let i = from;
+  if (masked[i] === '<') {
+    let angle = 0;
+    for (; i < stop; i++) {
+      if (masked[i] === '<') angle++;
+      else if (masked[i] === '>' && masked[i - 1] !== '=' && --angle === 0) { i++; break; }
+    }
+    if (angle !== 0) { spend(budget, i - from); return null; }
+  }
+  const attrFrom = i;
   let depth = 0;
-  for (let i = from; i < masked.length; i++) {
+  for (; i < stop; i++) {
     const c = masked[i];
     if (c === '{' || c === '(' || c === '[') depth++;
-    else if (c === '}' || c === ')' || c === ']') depth--;
-    else if (c === '>' && depth === 0 && masked[i - 1] !== '=') return i + 1;
+    else if (c === '}' || c === ')' || c === ']') { if (--depth < 0) break; } else if (c === '>' && depth === 0 && masked[i - 1] !== '=') { spend(budget, i - from); return { attrFrom, end: i + 1 }; }
   }
-  return -1;
+  spend(budget, i - from);
+  return null;
 }
 
 /** Attributes at depth 0 of a tag body: name -> { start, vs, ve } (value offsets, braces/quotes excluded). */
-function attributes(masked, from, to) {
+function attributes(masked, from, to, budget) {
   const attrs = new Map();
   const re = new RegExp(`(${IDENT}(?:-[\\w-]+)?)\\s*=\\s*`, 'y');
   let i = from;
   while (i < to) {
-    if (masked[i] === '{') { const e = matchForward(masked, i); i = e < 0 ? to : e + 1; continue; }
+    if (masked[i] === '{') { const e = matchForward(masked, i, budget); i = e < 0 ? to : e + 1; continue; }
     re.lastIndex = i;
-    const m = /[\s]/.test(masked[i - 1] || ' ') ? re.exec(masked) : null;
+    const m = /\s/.test(masked[i - 1] || ' ') ? re.exec(masked) : null;
     if (!m) { i++; continue; }
-    let vs = i + m[0].length;
-    let ve;
-    if (masked[vs] === '{') { ve = matchForward(masked, vs); if (ve < 0) break; attrs.set(m[1], { start: i, vs: vs + 1, ve }); i = ve + 1; continue; }
-    if (masked[vs] === '"' || masked[vs] === "'") { ve = masked.indexOf(masked[vs], vs + 1); if (ve < 0) break; attrs.set(m[1], { start: i, vs: vs + 1, ve, quoted: true }); i = ve + 1; continue; }
+    const vs = i + m[0].length;
+    if (masked[vs] === '{') { const ve = matchForward(masked, vs, budget); if (ve < 0) break; attrs.set(m[1], { start: i, vs: vs + 1, ve }); i = ve + 1; continue; }
+    if (masked[vs] === '"' || masked[vs] === "'") { const ve = masked.indexOf(masked[vs], vs + 1); if (ve < 0 || ve >= to) break; attrs.set(m[1], { start: i, vs: vs + 1, ve, quoted: true }); i = ve + 1; continue; }
     i = vs;
   }
   return attrs;
-}
-
-/** Split masked[from,to) at depth-0 commas; returns [start, end) pairs. */
-function topLevelPieces(masked, from, to) {
-  const out = [];
-  let depth = 0;
-  let s = from;
-  for (let i = from; i < to; i++) {
-    const c = masked[i];
-    if (c === '{' || c === '(' || c === '[') depth++;
-    else if (c === '}' || c === ')' || c === ']') depth--;
-    else if (c === ',' && depth === 0) { out.push([s, i]); s = i + 1; }
-  }
-  out.push([s, to]);
-  return out;
 }
 
 /** True when the masked value text is only string literals joined by `+` (blank content, no `${`). */
@@ -136,7 +137,7 @@ function isConstantText(maskedValue) {
 function htmlOfObject(masked, os, oe) {
   for (const [s, e] of topLevelPieces(masked, os, oe)) {
     const piece = masked.slice(s, e);
-    const key = new RegExp(`^\\s*(?:html\\s*:|(html)\\s*$)`).exec(piece);
+    const key = /^\s*(?:html\s*:|(html)\s*$)/.exec(piece);
     if (!key) continue;
     if (key[1]) return 'dynamic'; // shorthand `{ html }`
     return isConstantText(piece.slice(key[0].length).trim()) ? 'constant' : 'dynamic';
@@ -144,38 +145,43 @@ function htmlOfObject(masked, os, oe) {
   return null;
 }
 
-/** `const name = { ... }` in the file: html kind of that object, else null (unresolved). */
-function htmlOfBinding(masked, name) {
-  const re = new RegExp(`\\b(?:const|let|var)\\s+${name.replace(/\$/g, '\\$')}\\b[^=;{]*=\\s*\\{`, 'g');
-  for (let m = re.exec(masked); m !== null; m = re.exec(masked)) {
-    const open = m.index + m[0].length - 1;
-    const close = matchForward(masked, open);
-    if (close < 0) continue;
-    const kind = htmlOfObject(masked, open + 1, close);
-    if (kind) return kind;
-  }
-  return null;
+/** name -> true for every `const name = { ..., html: <non-constant> }` in the file, built once and only on demand. */
+function bindingIndex(masked, budget) {
+  let map = null;
+  return (name) => {
+    if (!map) {
+      map = new Map();
+      const re = new RegExp(`\\b(?:const|let|var)\\s+(${IDENT})\\b[^=;{]{0,200}=\\s*\\{`, 'g');
+      for (let m = re.exec(masked); m !== null; m = re.exec(masked)) {
+        const open = m.index + m[0].length - 1;
+        const close = matchForward(masked, open, budget);
+        if (close >= 0 && htmlOfObject(masked, open + 1, close) === 'dynamic') map.set(m[1], true);
+      }
+    }
+    return map.get(name) === true;
+  };
 }
 
 /** 'dynamic' when the `source` attribute carries non-constant html; otherwise null. */
-function dynamicHtml(masked, attr) {
+function dynamicHtml(masked, attr, bindings, budget) {
   if (!attr || attr.quoted) return null;
-  const v = masked.slice(attr.vs, attr.ve).trim();
+  const raw = masked.slice(attr.vs, attr.ve);
+  const v = raw.trim();
   if (v.startsWith('{')) {
-    const base = attr.vs + masked.slice(attr.vs, attr.ve).indexOf('{');
-    const close = matchForward(masked, base);
+    const base = attr.vs + raw.indexOf('{');
+    const close = matchForward(masked, base, budget);
     return close < 0 ? null : (htmlOfObject(masked, base + 1, close) === 'dynamic' ? 'dynamic' : null);
   }
-  return new RegExp(`^${IDENT}$`).test(v) && htmlOfBinding(masked, v) === 'dynamic' ? 'dynamic' : null;
+  return new RegExp(`^${IDENT}$`).test(v) && bindings(v) ? 'dynamic' : null;
 }
 
 /** true / false for an originWhitelist that is an array literal; null when it cannot be judged. */
-function whitelistHasStar(text, masked, attr) {
+function whitelistHasStar(text, masked, attr, budget) {
   const v = masked.slice(attr.vs, attr.ve);
   const open = v.indexOf('[');
   if (open < 0 || v.slice(0, open).trim() !== '') return null;
   const lo = attr.vs + open;
-  const hi = matchForward(masked, lo);
+  const hi = matchForward(masked, lo, budget);
   if (hi < 0 || masked.slice(hi + 1, attr.ve).trim() !== '') return null;
   let star = false;
   for (const [s, e] of topLevelPieces(masked, lo + 1, hi)) {
@@ -185,102 +191,6 @@ function whitelistHasStar(text, masked, attr) {
     if (text.slice(s, e).trim().slice(1, -1) === '*') star = true;
   }
   return star;
-}
-
-/** Parse a function expression starting at `i`: { params, bs, be } (body offsets, braces excluded for a block). */
-function parseFn(masked, from, depthLeft = 2) {
-  let i = skipWs(masked, from);
-  const wrap = new RegExp(`^(?:React\\s*\\.\\s*)?(?:useCallback|useMemo)\\s*\\(`).exec(masked.slice(i, i + 40));
-  if (wrap) {
-    const open = i + wrap[0].length - 1;
-    const close = matchForward(masked, open);
-    const inner = parseFn(masked, open + 1, depthLeft);
-    if (!inner) return null;
-    if (/useMemo/.test(wrap[0])) { // `() => fn`: the memo's value is the function
-      const again = depthLeft > 0 && !inner.block ? parseFn(masked, inner.bs, depthLeft - 1) : null;
-      return again || inner;
-    }
-    return close < 0 ? null : inner;
-  }
-  const asy = /^async\b\s*/.exec(masked.slice(i, i + 12));
-  if (asy) i += asy[0].length;
-  let params;
-  let after;
-  const fnKw = new RegExp(`^function\\b\\s*\\*?\\s*(?:${IDENT})?\\s*(?:<[^>(]*>)?\\s*\\(`).exec(masked.slice(i, i + 200));
-  if (fnKw) {
-    const open = i + fnKw[0].length - 1;
-    const close = matchForward(masked, open);
-    if (close < 0) return null;
-    params = masked.slice(open + 1, close);
-    let b = skipWs(masked, close + 1);
-    if (masked[b] === ':') { b = masked.indexOf('{', b); if (b < 0) return null; }
-    if (masked[b] !== '{') return null;
-    const be = matchForward(masked, b);
-    return be < 0 ? null : { params, bs: b + 1, be, block: true };
-  }
-  if (masked[i] === '(') {
-    const close = matchForward(masked, i);
-    if (close < 0) return null;
-    params = masked.slice(i + 1, close);
-    after = close + 1;
-  } else {
-    const id = new RegExp(`^(${IDENT})\\s*=>`).exec(masked.slice(i, i + 200));
-    if (!id) return null;
-    params = id[1];
-    after = i + id[1].length;
-  }
-  const arrow = masked.indexOf('=>', after);
-  if (arrow < 0 || masked.slice(after, arrow).replace(/[\s\w$:<>,.|&?[\]{}]/g, '') !== '') return null;
-  const b = skipWs(masked, arrow + 2);
-  if (masked[b] === '{') { const be = matchForward(masked, b); return be < 0 ? null : { params, bs: b + 1, be, block: true }; }
-  let depth = 0;
-  let e = b;
-  for (; e < masked.length; e++) {
-    const c = masked[e];
-    if (c === '(' || c === '[' || c === '{') depth++;
-    else if (c === ')' || c === ']' || c === '}') { if (depth === 0) break; depth--; } else if ((c === ',' || c === ';') && depth === 0) break;
-  }
-  return { params, bs: b, be: e, block: false };
-}
-
-/** Every declaration of function `name` in the file. */
-function declarationsOf(masked, name) {
-  const out = [];
-  const n = name.replace(/\$/g, '\\$');
-  const fre = new RegExp(`\\bfunction\\s+${n}\\s*[(<]`, 'g');
-  for (let m = fre.exec(masked); m !== null; m = fre.exec(masked)) {
-    const f = parseFn(masked, m.index);
-    if (f) out.push(f);
-  }
-  const vre = new RegExp(`\\b(?:const|let|var)\\s+${n}\\b`, 'g');
-  for (let m = vre.exec(masked); m !== null; m = vre.exec(masked)) {
-    let i = m.index + m[0].length;
-    let depth = 0;
-    for (; i < masked.length; i++) { // the `=` of this declarator, past any type annotation
-      const c = masked[i];
-      if (c === '(' || c === '[' || c === '{' || c === '<') depth++;
-      else if (c === ')' || c === ']' || c === '}') depth--;
-      else if (c === '>' && masked[i - 1] !== '=') depth--;
-      else if (c === '=' && depth <= 0 && masked[i + 1] !== '>' && masked[i + 1] !== '=') break;
-      else if (c === ';' && depth <= 0) { i = masked.length; break; }
-    }
-    if (i >= masked.length) continue;
-    const f = parseFn(masked, i + 1);
-    if (f) out.push(f);
-  }
-  return out;
-}
-
-/** Judge one handler: { reads, canOpen, delegated } over its body. */
-function judgeHandler(masked, fn) {
-  const body = masked.slice(fn.bs, fn.be);
-  const reads = /\bnavigationType\b/.test(body) || /\bnavigationType\b/.test(fn.params);
-  const first = fn.params.trim().replace(/^\(|\)$/g, '').split(',')[0].replace(/[:=][\s\S]*$/, '').trim();
-  const simple = new RegExp(`^${IDENT}$`).test(first);
-  const delegated = simple && new RegExp(`(?<![\\w$.])${first.replace(/\$/g, '\\$')}\\b(?!\\s*[.[?])`).test(body);
-  const returnsOther = fn.block ? /\breturn\b(?!\s*false\b)(?!\s*;)/.test(body) : body.trim() !== 'false';
-  const canOpen = returnsOther || /\bLinking\s*\.\s*openURL\b|\bopenURL\s*\(/.test(body);
-  return { reads, canOpen, delegated };
 }
 
 /**
@@ -297,38 +207,61 @@ function findWebViewHtmlIssues(raw) {
   const tags = webviewTags(text, masked);
   if (tags.size === 0) return [];
   const out = [];
-  const tagRe = new RegExp(`<(${[...tags].map((t) => t.replace(/[.$]/g, '\\$&')).join('|')})(?=[\\s/>])`, 'g');
-  for (let m = tagRe.exec(masked); m !== null; m = tagRe.exec(masked)) {
-    const from = m.index + m[0].length;
-    const end = tagEnd(masked, from);
-    if (end < 0) continue;
-    const attrs = attributes(masked, from, end);
-    if (dynamicHtml(masked, attrs.get('source')) !== 'dynamic') continue;
-    const wl = attrs.get('originWhitelist');
-    const hd = attrs.get('onShouldStartLoadWithRequest');
-    if (wl && hd && whitelistHasStar(text, masked, wl) === false) {
-      out.push({
-        rule: R1,
-        line: lineOf(text, wl.start),
-        message: 'this WebView renders HTML that is not a constant, and its `originWhitelist` has no "*": react-native-webview sends any URL outside the whitelist straight to the operating system (`Linking.openURL`) WITHOUT calling `onShouldStartLoadWithRequest`, so a `<meta http-equiv="refresh">` or script redirect in the HTML opens another app (tel:, sms:, an app scheme) the moment it is shown, and the handler that looks like a guard is never consulted (CWE-939)',
-        fix: 'Set `originWhitelist={["*"]}` so every navigation reaches the handler, decide there, and require `navigationType === "click"` before opening anything (allow only http(s) and mailto).',
-      });
-    }
-    if (hd && !hd.quoted) out.push(...handlerFindings(text, masked, hd));
+  const budget = newBudget(text.length);
+  try {
+    scanTags(text, masked, tags, budget, out);
+  } catch (e) {
+    if (!(e instanceof BudgetSpent)) throw e; // out of budget: what is left of the file is not judged
   }
   return out;
 }
 
-function handlerFindings(text, masked, hd) {
+function scanTags(text, masked, tags, budget, out) {
+  const tagRe = new RegExp(`<(${[...tags].map((t) => t.replace(/[.$]/g, '\\$&')).join('|')})(?=[\\s/><])`, 'g');
+  const starts = [];
+  for (let m = tagRe.exec(masked); m !== null; m = tagRe.exec(masked)) starts.push(m.index + m[0].length);
+  const lineOf = lineIndex(text);
+  const bindings = bindingIndex(masked, budget);
+  const verdictOf = handlerIndex(masked, budget);
+  for (let k = 0; k < starts.length; k++) {
+    const from = starts[k];
+    const next = k + 1 < starts.length ? starts[k + 1] : masked.length;
+    const t = tagEnd(masked, from, next, budget);
+    if (!t) continue;
+    const attrs = attributes(masked, t.attrFrom, t.end, budget);
+    if (dynamicHtml(masked, attrs.get('source'), bindings, budget) !== 'dynamic') continue;
+    const wl = attrs.get('originWhitelist');
+    const hd = attrs.get('onShouldStartLoadWithRequest');
+    if (wl && hd && whitelistHasStar(text, masked, wl, budget) === false) {
+      out.push({
+        rule: R1,
+        line: lineOf(wl.start),
+        message: 'this WebView renders HTML that is not a constant, and its `originWhitelist` has no "*": react-native-webview sends any URL outside the whitelist straight to the operating system (`Linking.openURL`) WITHOUT calling `onShouldStartLoadWithRequest`, so a `<meta http-equiv="refresh">` or script redirect in the HTML opens another app (tel:, sms:, an app scheme) the moment it is shown, and the handler that looks like a guard is never consulted (CWE-939)',
+        fix: 'Set `originWhitelist={["*"]}` so every navigation reaches the handler, decide there, and require `navigationType === "click"` before opening anything (allow only http(s) and mailto).',
+      });
+    }
+    if (hd && !hd.quoted) out.push(...handlerFindings(masked, hd, verdictOf, lineOf, budget));
+  }
+}
+
+function inlineUngated(masked, fn) {
+  const j = judgeHandler(masked, fn);
+  return !(j.reads || j.delegated) && j.canOpen;
+}
+
+function handlerFindings(masked, hd, verdictOf, lineOf, budget) {
   const v = masked.slice(hd.vs, hd.ve).trim();
   const vstart = hd.vs + masked.slice(hd.vs, hd.ve).indexOf(v);
-  const fns = new RegExp(`^${IDENT}$`).test(v) ? declarationsOf(masked, v) : [parseFn(masked, vstart)].filter(Boolean);
-  if (fns.length === 0) return []; // imported, a prop, or not a function we can read: not judged
-  const judged = fns.map((f) => judgeHandler(masked, f));
-  if (judged.some((j) => j.reads || j.delegated) || !judged.some((j) => j.canOpen)) return [];
+  let verdict;
+  if (new RegExp(`^${IDENT}$`).test(v)) verdict = verdictOf(v);
+  else {
+    const fn = parseFn(masked, vstart, budget);
+    verdict = fn ? (inlineUngated(masked, fn) ? 'ungated' : 'quiet') : null;
+  }
+  if (verdict !== 'ungated') return []; // imported, a prop, unreadable, gated or unable to open anything: not reported
   return [{
     rule: R2,
-    line: lineOf(text, hd.start),
+    line: lineOf(hd.start),
     message: 'the `onShouldStartLoadWithRequest` handler of a WebView that renders non-constant HTML never reads `navigationType`, so a redirect the HTML performs on its own (meta refresh, script) is treated like a tap and can open a link or return true with no user gesture (CWE-601)',
     fix: 'Return false unless `request.navigationType === "click"`, then allow only http(s) and mailto and hand those to `Linking.openURL`.',
   }];
