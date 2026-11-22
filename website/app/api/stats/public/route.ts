@@ -37,7 +37,7 @@ import { dbLimiter } from "@/app/lib/db-rate-limit";
 const _statsLimiter = dbLimiter({ namespace: "stats-public", preset: "publicApi", failMode: "open" });
 
 /** One sentence for what scans_completed / scans_total / repos_scanned count. */
-const COUNTS_BASIS = "Scans run for an account (the scans table), never a saved free scan. App pull-request and push scans are not counted here.";
+const COUNTS_BASIS = "Scans of public repositories recorded in scan history (visibility from the git host's own signed data); a private or unknown-visibility repository is never counted. App pull-request and push scans are not counted here.";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 3600; // 1-hour ISR cache
@@ -74,12 +74,9 @@ export async function GET(req: NextRequest) {
         repos_scanned: repos,
         avg_score: avgScore,
         scans_ungraded: ungraded,
-        // What these numbers count (walk 2026-11-22: 0 here while /status showed
-        // 885 queued scans in a day): rows of the `scans` table only, i.e. scans
-        // run for an account, never a saved free scan. Pull-request and push scans
-        // through the App live in scan_queue, which holds no repository
-        // visibility, so they are in neither number rather than published
-        // without proof that the repository is public.
+        // What these numbers count: scan_history rows of repositories recorded public from the host's own
+        // signed data (main's privacy rule). App pull-request and push scans live in scan_queue, which holds
+        // no repository visibility, so they are in neither number.
         counts_basis: COUNTS_BASIS,
         stats_state: "checked",
         avg_score_state: "not_checked",
