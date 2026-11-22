@@ -44,6 +44,7 @@
 
 const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf } = require("./gate-verdict");
 const { merjaxEnv } = require("./git-host-config");
+const { customerReason } = require("./not-checked-copy");
 const { mintFindingIds, scanKeyOf } = require("../../../src/core/finding-label-id");
 
 const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -235,7 +236,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     summary = String(verdict.reason).slice(0, 500);
   } else if (verdict.state === "error") {
     status = "error";
-    summary = String(result.error || verdict.reason).slice(0, 500);
+    summary = String(result.error ? customerReason(result.error, undefined, "failed") : verdict.reason).slice(0, 500);
   } else if (verdict.state === "failure") {
     status = "failed";
     summary = `${verdict.reason} — ${issuesWord}`;

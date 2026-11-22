@@ -217,6 +217,7 @@ test('budget skip and the vendor/variable-naming AI skip print neutral authored 
 });
 test('module detail lines: crash text is mapped, a finding detail passes (control pair)', () => {
   assert.equal(copy.customerDetail('Module error: connect ECONNREFUSED 127.0.0.1:5432'), 'could not complete on this scan');
+  for (const raw of ['module error: x /tmp/a', 'Module failed: ENOENT /var/x', '/etc/passwd:3 bad', 'src/a.js:3 see /var/log/x', 'boom']) assert.equal(copy.customerDetail(raw), 'could not complete on this scan', raw);
   assert.equal(copy.customerDetail('Module "x" is listed in the tier but has no runner'), 'could not complete on this scan');
   assert.equal(copy.customerDetail('src/app.js:12 console.log left in code'), 'src/app.js:12 console.log left in code');
 });
@@ -263,4 +264,49 @@ test('coverage cause: the HTTP status is kept, the fetch error text is not', () 
   assert.equal(copy.customerCoverageReason('read ECONNRESET at /srv/x.js'), 'could not complete on this scan');
   assert.equal(copy.customerReason('2 advisories without detail'), '2 advisories without detail');
   assert.equal(copy.customerReason('NOT CHECKED: 1 dependencies not queried (deadline or failed batch), 2 advisories without detail; no vulnerability found in the 9 queried'), '1 dependencies not queried (deadline or failed batch), 2 advisories without detail');
+});
+
+test('fix errors: only a repo-relative path survives', () => {
+  for (const raw of ['Skipped /var/x.js (2 attempts): y', 'Failed to fix ~/a.js: q', 'Could not generate C:/u/x.js: e', 'Skipped node_modules/.cache/x.js: t', 'Skipped /home/bob/a.js: u', 'Skipped ../etc/a.js: u']) {
+    assert.equal(copy.customerFixError(raw), 'could not complete on this scan', raw);
+  }
+  assert.equal(copy.isRepoRelativePath('src/a.js'), true);
+  assert.equal(copy.isRepoRelativePath('/opt/app/a.js'), false);
+});
+test('root cause: an unknown or hostile wording is the class sentence, not itself', () => {
+  assert.equal(copy.customerRootCause({ why: 'weird text at /var/x' }).why, 'could not complete on this scan');
+  assert.equal(copy.customerRootCause({ why: 'unit tests: 3 failing, a test name /tmp/x' }).why, 'unit tests: 3 failing');
+  assert.equal(copy.customerRootCause({ why: '2 new security findings in files changed by this diff' }).why, '2 new security findings in files changed by this diff');
+});
+test('API errors: a known code gives the authored sentence; the body text is never printed (control pair)', () => {
+  const api = require('../website/app/lib/api-error');
+  assert.equal(api.customerApiError({ error: 'connect ECONNREFUSED 10.0.0.5', code: 'checkout_failed' }, 'x'), api.API_ERROR_COPY.checkout_failed);
+  assert.equal(api.customerApiError({ error: 'No such customer: cus_123 at /srv/x' }, 'fallback sentence'), 'fallback sentence');
+  assert.equal(api.customerApiError({ error: 'x', code: 'made_up' }, 'fallback sentence'), 'fallback sentence');
+  const orig = console.error; let logged = '';
+  console.error = (...a) => { logged += a.join(' '); };
+  try {
+    const body = api.publicError(new Error('stripe says: card_declined for cus_9 /var/x'), 'checkout_failed', 'test');
+    assert.deepEqual(Object.keys(body).sort(), ['code', 'error']);
+    assert.doesNotMatch(JSON.stringify(body), /stripe says|cus_9|\/var/);
+    assert.match(logged, /card_declined/, 'the raw text goes to the server log');
+  } finally { console.error = orig; }
+});
+test('the stat tiles show a dash, not zero, when no check ran; the grade summary uses category labels', () => {
+  const t = fs.readFileSync(path.join(wsite, 'app/components/UrlScanFlow.tsx'), 'utf8');
+  assert.match(t, /const none = completenessForCard\(/);
+  assert.match(t, /label="Findings"/);
+  assert.doesNotMatch(t, /Raw findings/);
+  const { gradeScan } = require('../website/app/lib/site-grade');
+  const g = gradeScan({ results: [], livePage: null, tls: null, targetUrl: 'https://example.com/' });
+  assert.doesNotMatch(g.summary, /\btls\b/);
+  const ex = fs.readFileSync(path.join(wsite, 'app/components/url-scan-flow-export.tsx'), 'utf8');
+  assert.doesNotMatch(ex, /Cursor/);
+});
+
+test('the Merjax commit status prints an engine error as the customer sentence, like its GitHub twin', () => {
+  const gluecron = require('../website/app/lib/gluecron-callback');
+  const p = gluecron.buildGluecronPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: { status: 'failed', error: 'connect ECONNREFUSED 10.0.0.5:5432 at /var/lib/gatetest/x.js:9', modules: [], totalIssues: 0 } });
+  assert.doesNotMatch(p.summary, /ECONNREFUSED|10\.0\.0\.5|\/var/);
+  assert.match(p.summary, /could not complete on this scan/);
 });

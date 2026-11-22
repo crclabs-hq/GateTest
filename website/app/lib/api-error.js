@@ -1,0 +1,55 @@
+'use strict';
+
+/**
+ * Error bodies the customer's browser may print: ONE definition (Doctrine #4).
+ *
+ * A route answers `{ error, code }` where `error` is the authored sentence for `code` below and the raw
+ * exception goes to the server log only (publicError). A page prints `customerApiError(body, fallback)`:
+ * the sentence for a KNOWN code, else the page's own fallback, never `body.error` itself. Before this, a
+ * socket error, a library message or the payment provider's own text could reach the page.
+ *
+ * Pure apart from the log line, no requires: the browser bundle imports it.
+ */
+const API_ERROR_COPY = Object.freeze({
+  server_error: 'Something went wrong on our side. Please try again in a minute.',
+  database_unavailable: 'This is temporarily unavailable. Please try again shortly.',
+  scan_failed: "We couldn't complete this scan. Please try again in a minute.",
+  fix_failed: 'The fix run could not complete. Please try again.',
+  checkout_failed: "We couldn't start checkout. Please try again.",
+  repo_unreadable: "We couldn't read that repository. Check the address and that it is public, then try again.",
+  invalid_request: 'That request was not valid. Please check it and try again.',
+  rate_limited: 'Please wait a few seconds and try again.',
+  url_required: 'Please enter a website URL.',
+  url_invalid: 'Please enter a website URL like https://example.com',
+  url_unresolvable: 'That URL cannot be scanned: it does not resolve to a public internet address.',
+  repo_url_invalid: 'Please enter a public repository URL, for example https://github.com/owner/repo',
+  preview_timeout: 'The preview ran out of time reading the repository. Please try again.',
+  preview_failed: 'The preview scan could not complete. Please try again.',
+  sales_paused: 'Paid scans are paused. The free scan, App and CLI keep working.',
+});
+
+/** @param {unknown} code @returns {boolean} */
+function isKnownApiErrorCode(code) {
+  return typeof code === 'string' && Object.prototype.hasOwnProperty.call(API_ERROR_COPY, code);
+}
+
+/**
+ * The body for a failure: authored sentence + code. The raw error is logged here, never returned.
+ * @param {unknown} err @param {string} code @param {string} [where]
+ */
+function publicError(err, code, where) {
+  console.error(`[api-error] ${code}${where ? ` ${where}` : ''}:`, err instanceof Error ? err.message : String(err));
+  return { error: API_ERROR_COPY[isKnownApiErrorCode(code) ? code : 'server_error'], code: isKnownApiErrorCode(code) ? code : 'server_error' };
+}
+
+/**
+ * What a page prints for an error body. A known code gives its authored sentence; anything else gives
+ * `fallback` (the page's own sentence). `body.error` is never printed.
+ * @param {unknown} body @param {string} fallback
+ */
+function customerApiError(body, fallback) {
+  const code = body && typeof body === 'object' ? /** @type {{code?: unknown}} */ (body).code : undefined;
+  return isKnownApiErrorCode(code) ? API_ERROR_COPY[/** @type {string} */ (code)] : fallback;
+}
+
+module.exports = { API_ERROR_COPY, isKnownApiErrorCode, publicError, customerApiError };

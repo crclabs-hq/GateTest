@@ -187,43 +187,70 @@ function customerCoverageReason(reason) {
 }
 
 /**
- * The root-cause block of a red run (src/core/root-cause.js). Its "why" for a crashed or timed-out module
- * ends in the exception text; the page keeps the class and module and drops the text. Other classes
- * (new findings, failing tests, unknown) are authored sentences and pass.
+ * The root-cause block of a red run (src/core/root-cause.js), by allowlist: the authored shapes pass with
+ * only validated slots (a module id, counts); a crashed or timed-out module keeps its id and class; any other
+ * wording becomes the class sentence.
  */
 function customerRootCause(rootCause) {
   if (!rootCause || typeof rootCause.why !== 'string') return rootCause;
-  const config = /^config error: ([\w-]+) — /.exec(rootCause.why);
+  const why = rootCause.why;
+  const config = /^config error: ([\w-]{1,60}) — /.exec(why);
   if (config) return { ...rootCause, why: `config error: ${config[1]} — the module could not complete on this scan` };
-  const budget = /^budget-limited: ([\w-]+) — /.exec(rootCause.why);
+  const budget = /^budget-limited: ([\w-]{1,60}) — /.exec(why);
   if (budget) return { ...rootCause, why: `budget-limited: ${budget[1]} — the module timed out before finishing` };
-  return rootCause;
+  const found = /^(\d{1,6}) new ([\w-]{1,60}) findings?( in files changed by this diff)?$/.exec(why);
+  if (found) return { ...rootCause, why: `${found[1]} new ${found[2]} finding${found[1] === '1' ? '' : 's'}${found[3] || ''}` };
+  const tests = /^unit tests: (\d{1,6}) failing, /.exec(why);
+  if (tests) return { ...rootCause, why: `unit tests: ${tests[1]} failing` };
+  if (why === 'unknown — gate blocked with no classified cause') return rootCause;
+  return { ...rootCause, why: customerReason(why, undefined, 'failed') };
 }
 
-/** Module detail lines that are crash text, not findings (scan-modules/index.ts). */
-const MODULE_FAULT_DETAIL = /^Module (error:|"[\w-]+" is listed in the tier)/;
+/** A path in the customer's repository: relative, no `..`, and none of the places a server keeps its own files. */
+const FORBIDDEN_LOCATION = /(^|[\s(`'"=])(\/|~|[A-Za-z]:[\\/])|\/(var|tmp|home|opt|etc|usr|root|proc)\/|node_modules\/\.cache|\.\.\//;
+function isRepoRelativePath(p) {
+  return typeof p === 'string' && /^[\w@.+-]+(?:\/[\w@.+-]+)*$/.test(p) && p.length <= 200 && !FORBIDDEN_LOCATION.test(p) && !p.startsWith('.cache');
+}
+
+/** A finding's detail line is `path[:line[:col]]: text`: a repo-relative FILE path (it has a directory or an extension), then the rule's own text. */
+const FINDING_DETAIL = /^([\w@.+/-]{1,200})(?::(\d{1,7})(?::\d{1,5})?)?:?\s/;
+
+/** The detail lines our own runners write when a module could not finish (scan-modules/*.ts). */
+const AUTHORED_DETAILS = new Set([
+  'Module error: the module could not complete',
+  'AI review network error',
+  'AI review response parse failed',
+]);
 
 /**
- * One module detail line. A finding's own detail (the customer's code, authored by a rule) passes;
- * the runner's crash text ("Module error: <message>") becomes the "could not complete" sentence.
+ * One module detail line, by allowlist: an authored runner sentence, or the `path[:line]: text` shape of a
+ * finding in the customer's own code (repo-relative file path, no server location anywhere in the line).
+ * Everything else, crash text in any wording, becomes the "could not complete" sentence.
  */
 function customerDetail(line) {
-  return typeof line === 'string' && MODULE_FAULT_DETAIL.test(line) ? customerReason(line, undefined, 'failed') : line;
+  const text = typeof line === 'string' ? line : '';
+  if (AUTHORED_DETAILS.has(text)) return text;
+  const m = FINDING_DETAIL.exec(text);
+  const filePath = m ? m[1] : '';
+  const looksLikeFile = filePath.includes('/') || /\.[A-Za-z0-9]{1,8}$/.test(filePath);
+  if (m && looksLikeFile && isRepoRelativePath(filePath) && !FORBIDDEN_LOCATION.test(text.slice(m[0].length)) && text.length <= 500) return text;
+  return PHRASES.failed;
 }
 
-const FIX_ERROR_LINE = /^(Could not generate|Skipped|Rejected|Failed to fix) ([\w@./+-]{1,200})\b/;
-const FIX_VERBS = { 'Could not generate': 'Could not generate', Skipped: 'Skipped', Rejected: 'Rejected', 'Failed to fix': 'Failed to fix' };
+const FIX_ERROR_LINE = /^(Could not generate|Skipped|Rejected|Failed to fix) (\S{1,200})/;
 
 /**
- * One line of a fix run's `errors`: "<Verb> <path> ...: <raw reason>". The repository path is the
- * customer's own and stays; the reason after it is mapped (a model's or a library's text never prints).
+ * One line of a fix run's `errors`: "<Verb> <path> ...: <raw reason>". A repo-relative path stays; a path
+ * that is absolute, `~`, a drive, or under a server directory is dropped with the line mapped whole. The
+ * reason after the path is always mapped.
  */
 function customerFixError(line) {
   const text = typeof line === 'string' ? line : '';
   const m = FIX_ERROR_LINE.exec(text);
-  if (!m) return customerReason(text, undefined, 'failed');
+  const filePath = m ? m[2].replace(/:$/, '') : '';
+  if (!m || !isRepoRelativePath(filePath)) return customerReason(text, undefined, 'failed');
   const rest = text.slice(m[0].length).replace(/^[^:]*:\s*/, '');
-  return `${FIX_VERBS[m[1]]} ${m[2]}: ${customerReason(rest, undefined, 'failed')}`;
+  return `${m[1]} ${filePath}: ${customerReason(rest, undefined, 'failed')}`;
 }
 
 /** The whole-scan failure messages our own /web routes and flow author for the visitor (matched whole). */
@@ -265,6 +292,7 @@ function customerSummary(summary, notCheckedCount, totalModules) {
 }
 
 module.exports = {
+  isRepoRelativePath,
   customerSummary,
   customerRootCause,
   customerCoverageReason,

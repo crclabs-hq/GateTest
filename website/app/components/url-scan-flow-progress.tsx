@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { type ModuleProgress, type RuntimeBlock, MODULE_TICKER } from "./url-scan-flow-types";
 import { runtimeNotRunExplanation } from "@/app/lib/web-runtime-reasons";
-import { moduleLabel } from "@/app/lib/module-labels";
+import { moduleLabel } from "@/app/lib/module-label";
 import { customerReason } from "@/app/lib/not-checked-copy";
 
 export function LiveModuleTicker({ modules, elapsedSec }: { modules: ModuleProgress[]; elapsedSec: number }) {

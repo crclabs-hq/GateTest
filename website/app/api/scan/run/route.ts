@@ -240,6 +240,7 @@ async function scanRepo(host: "github" | "gluecron", owner: string, repo: string
         totalIssues: 0,
         duration: Date.now() - startTime,
         authSource: auth.source,
+        // The typed not-found message is authored (RepoNotFoundError), not a library's text.
         error: `Cannot access ${owner}/${repo}: ${err.message}`,
       };
     }
@@ -248,7 +249,7 @@ async function scanRepo(host: "github" | "gluecron", owner: string, repo: string
       totalIssues: 0,
       duration: Date.now() - startTime,
       authSource: auth.source,
-      error: `Cannot access ${owner}/${repo} (${err instanceof Error ? err.message : "tree read failed"})${auth.error ? ` — ${auth.error}` : ""}`,
+      error: `Cannot access ${owner}/${repo}${auth.error ? ` — ${auth.error}` : ""}`,
     };
   }
   const { paths: files, fileContents } = loaded;

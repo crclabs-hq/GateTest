@@ -29,9 +29,34 @@ const VENDOR_NEUTRAL_LABELS = {
   claudeCompliance: 'AI Output Compliance',
 };
 
+/**
+ * Names for the modules a website scan shows, where the plain humaniser reads worse than the check does
+ * ("Web Headers" -> "Security headers"). The only override table besides the vendor-neutral one above;
+ * tests/module-label-one-home.test.js fails on a second table anywhere in website/app.
+ */
+const CUSTOMER_LABELS = {
+  webHeaders: 'Security headers',
+  cookieSecurity: 'Cookies',
+  performance: 'Performance audit',
+  liveCrawler: 'Live page crawl',
+  runtimeErrors: 'Browser errors',
+  explorer: 'Interaction exploration',
+  designSystemCompliance: 'Design consistency',
+  visualRegression: 'Visual regression',
+  interactiveElements: 'Interactive elements',
+  performanceBudget: 'Performance budget',
+  mobileRendering: 'Mobile rendering',
+  formTesting: 'Form testing',
+  consoleErrors: 'Console errors',
+  crossBrowser: 'Cross-browser',
+  memory: 'Scan memory',
+  apiHealth: 'API health',
+};
+
 function moduleLabel(name) {
   const n = String(name == null ? '' : name);
   if (Object.prototype.hasOwnProperty.call(VENDOR_NEUTRAL_LABELS, n)) return VENDOR_NEUTRAL_LABELS[n];
+  if (Object.prototype.hasOwnProperty.call(CUSTOMER_LABELS, n)) return CUSTOMER_LABELS[n];
   const words = n
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
@@ -52,4 +77,4 @@ function publicModuleName(name) {
   return Object.prototype.hasOwnProperty.call(VENDOR_NEUTRAL_LABELS, name) ? VENDOR_NEUTRAL_LABELS[name] : name;
 }
 
-module.exports = { moduleLabel, publicModuleName, ACRONYMS, VENDOR_NEUTRAL_LABELS };
+module.exports = { moduleLabel, publicModuleName, ACRONYMS, VENDOR_NEUTRAL_LABELS, CUSTOMER_LABELS };

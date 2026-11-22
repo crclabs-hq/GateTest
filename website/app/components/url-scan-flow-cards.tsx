@@ -12,7 +12,7 @@ import {
   SEVERITY_STYLES,
 } from "./url-scan-flow-types";
 import { completenessForCard, partialPhrase } from "../lib/health-score";
-import { moduleLabel } from "../lib/module-labels";
+import { moduleLabel } from "../lib/module-label";
 import { customerReason, customerSummary, summarizeNotChecked } from "../lib/not-checked-copy";
 import { FindingWrong } from "./FindingWrong";
 import { SalesClosedNote, SalesGate } from "./SalesGate";
@@ -165,17 +165,19 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
   );
 }
 
-export function StatCard({ label, value, accent }: { label: string; value: number | string; accent: "rose" | "amber" | "slate" | "teal" }) {
+export function StatCard({ label, value, accent, hint }: { label: string; value: number | string; accent: "rose" | "amber" | "slate" | "teal" | "muted"; hint?: string }) {
   const accentMap = {
     rose: "text-rose-400",
     amber: "text-amber-400",
     slate: "text-slate-300",
     teal: "text-sky-300",
+    muted: "text-muted",
   };
   return (
     <div className="rounded-2xl border border-border bg-[var(--surface-solid)] p-5">
       <p className="text-xs font-medium uppercase tracking-wider text-muted">{label}</p>
       <p className={`text-3xl font-bold tabular-nums mt-1 ${accentMap[accent]}`}>{value}</p>
+      {hint && <p className="text-xs text-muted mt-1 leading-snug">{hint}</p>}
     </div>
   );
 }

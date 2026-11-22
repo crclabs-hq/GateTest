@@ -90,7 +90,7 @@ export function CopyForAgentButton({ result }: { result: ScanResult }) {
           Hand this report to your AI agent
         </p>
         <p className="text-sm text-muted mt-1 leading-relaxed">
-          Copy the findings as a structured prompt ready to paste into Cursor, a CLI agent, or any chat session.
+          Copy the findings as a structured prompt ready to paste into your coding agent or any chat session.
           The agent will know the URL, the issues, the severity, and what to fix.
         </p>
       </div>

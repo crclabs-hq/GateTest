@@ -18,6 +18,8 @@ import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { useSalesStatus } from "@/app/components/useSalesStatus";
 import { refHeaders } from "@/app/lib/adoption-client";
 import { decideScanLink, paramsFromSearch } from "./scan-link";
+import { customerApiError } from "@/app/lib/api-error";
+import { moduleLabel } from "@/app/lib/module-label";
 
 interface ModuleResult {
   name: string;
@@ -97,30 +99,6 @@ interface FixResult {
   httpStatus?: number;
 }
 
-const MODULE_LABELS: Record<string, string> = {
-  syntax: "Syntax validation",
-  lint: "Linting checks",
-  secrets: "Secret detection",
-  codeQuality: "Code quality",
-  security: "Security scan",
-  accessibility: "Accessibility audit",
-  seo: "SEO validation",
-  links: "Link checking",
-  compatibility: "Compatibility",
-  dataIntegrity: "Data integrity",
-  documentation: "Documentation",
-  performance: "Performance",
-  aiReview: "AI code review",
-  fakeFixDetector: "Fake-fix detector",
-  dependencyFreshness: "Dependency freshness",
-  maliciousDeps: "Malicious deps (supply-chain)",
-  licenses: "License compliance",
-  iacSecurity: "IaC security (Docker/K8s/TF)",
-  ciHardening: "CI/CD hardening",
-  migrations: "SQL migration safety",
-  authFlaws: "Auth flaws",
-  flakyTests: "Flaky-test detector",
-};
 
 export default function ScanStatus() {
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
@@ -324,7 +302,7 @@ export default function ScanStatus() {
       const data = await res.json() as FixResult;
       setFixResult({ ...data, httpStatus: res.status });
     } catch (err) {
-      setFixError(err instanceof Error ? err.message : "Fix failed");
+      setFixError(customerApiError(null, "Fix failed. Please try again."));
     } finally {
       setFixing(false);
     }
@@ -344,7 +322,7 @@ export default function ScanStatus() {
         window.location.href = data.checkoutUrl;
       } else {
         // Say why (e.g. sales paused) instead of silently resetting the button.
-        setUpgradeError(data.error ? customerReason(data.error, undefined, "failed") : "Could not start checkout. Please try again.");
+        setUpgradeError(customerApiError(data, "Could not start checkout. Please try again."));
         setUpgradingToFix(false);
       }
     } catch {
@@ -546,7 +524,7 @@ export default function ScanStatus() {
         {/* Module list — clean cards, not terminal */}
         <div className="space-y-2 mb-8">
           {displayModules.map((mod) => {
-            const label = MODULE_LABELS[mod.name] || mod.name;
+            const label = moduleLabel(mod.name);
             return (
               <div key={mod.name}
                 className={`flex items-center gap-3 p-3 rounded-xl border transition-all ${

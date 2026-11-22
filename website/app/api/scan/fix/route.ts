@@ -99,6 +99,7 @@ import { runTier } from "@/app/lib/scan-modules";
 import { runConsensus, renderConsensusReport } from "@/app/lib/multi-agent-consensus";
 import type { ConsensusResult } from "@/app/lib/multi-agent-consensus";
 import { isOpenAiConfigured } from "@/app/lib/openai-client";
+import { publicError } from "@/app/lib/api-error";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { resolveConsensusGate } = require("@/app/lib/consensus-gate") as {
   resolveConsensusGate: (opts: { consensusRequested: boolean; tierIsNuclear: boolean; openAiConfigured: boolean }) => { useConsensus: boolean; reason: string | null };
@@ -2774,7 +2775,8 @@ export async function POST(req: NextRequest) {
       }
       fixReport.verification = verificationSection(totalIssuesFixed, remainingIssues);
     } catch (err) { // error-ok: the PR exists; the report says verification failed rather than omitting it
-      fixReport.verification = { state: "failed", reason: `re-scan error: ${err instanceof Error ? err.message : String(err)}` };
+      fixReport.verification = { state: "failed", reason: "the re-scan did not complete" };
+      console.error("[scan/fix] re-scan error:", err instanceof Error ? err.message : String(err));
     }
 
     // Phase 2.2 — architecture annotator. Runs only on the $199 tier.
@@ -2977,7 +2979,7 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return NextResponse.json({
       status: "error",
-      error: err instanceof Error ? err.message : "Failed to create PR",
+      ...publicError(err, "fix_failed", "create PR"),
       fixesGenerated: fixes.length,
       errors,
     }, { status: 500 });

@@ -22,7 +22,7 @@
  */
 
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
-const { customerReason, customerDetail, customerCoverageReason, customerRootCause } = require('./not-checked-copy');
+const { customerReason, customerCoverageReason, customerRootCause } = require('./not-checked-copy');
 const { isLicensedFinding, licensedNotCheckedLines } = require('./licensed-entitlement');
 const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
 const { isTierExclusionDeferral } = require('./tier-exclusions');
@@ -646,8 +646,9 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
         lines.push(`**\`${mod.name}\`** — ${modIssues} issue${modIssues === 1 ? '' : 's'}`);
         const details = Array.isArray(mod.details) ? mod.details : [];
         for (const rawDetail of details.slice(0, 3)) {
-          // A crashed module's detail line is the exception text, not a finding of the customer's code.
-          const d = mod.crashed ? customerReason(rawDetail, mod.name, 'failed') : customerDetail(rawDetail);
+          // A crashed module's detail line is the exception text, not a finding of the customer's code; a module
+          // that failed on findings carries rule-authored lines (the runners write their own crash lines, scan-modules).
+          const d = mod.crashed ? customerReason(rawDetail, mod.name, 'failed') : rawDetail;
           // Linkify any leading "path:line" so the reader can click
           // straight to the offending line in the GitHub diff view.
           const linkified = linkifyFinding(String(d).slice(0, 240), owner, repoName, sha, webBase);

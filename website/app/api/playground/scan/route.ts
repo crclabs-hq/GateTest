@@ -178,7 +178,7 @@ export async function POST(req: NextRequest) {
           sha: null as string | null,
           defaultBranch: "",
           source: "none" as const,
-          reason: err instanceof Error ? `sha resolution crashed (${err.message})` : "sha resolution crashed",
+          reason: "sha resolution crashed",
         }))
     : { sha: null as string | null, defaultBranch: "", source: "none" as const, reason: "repo_url could not be parsed" };
   const scannedAt = new Date().toISOString();

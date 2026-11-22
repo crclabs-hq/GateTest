@@ -545,12 +545,19 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
             </>
           )}
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <StatCard label="Errors" value={result.errorCount} accent="rose" />
-            <StatCard label="Warnings" value={result.warningCount} accent="amber" />
-            <StatCard label="Root causes" value={result.totalClusters} accent="teal" />
-            <StatCard label="Raw findings" value={result.totalFindings} accent="slate" />
-          </div>
+          {(() => {
+            // When no check ran, zero would read as clean: show a dash instead.
+            const none = completenessForCard({ completeness: result.healthScore?.completeness, notCheckedModules: result.notCheckedModules, totalModules: result.totalModules }).state === "none";
+            const n = (v: number) => (none ? "\u2014" : v);
+            return (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <StatCard label="Errors" value={n(result.errorCount)} accent={none ? "muted" : "rose"} />
+                <StatCard label="Warnings" value={n(result.warningCount)} accent={none ? "muted" : "amber"} />
+                <StatCard label="Root causes" value={n(result.totalClusters)} accent={none ? "muted" : "teal"} hint="Findings grouped by what to fix" />
+                <StatCard label="Findings" value={n(result.totalFindings)} accent={none ? "muted" : "slate"} />
+              </div>
+            );
+          })()}
 
           {showRuntime && result.runtime?.status === "queued" && result.runtime.pollUrl && (
             <RuntimePending

@@ -17,6 +17,7 @@ import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
 import { useFreeSuiteModules } from "./free-suite-context";
 import { ScanProgress, type ProgressViewModel } from "./_components/ScanProgress";
 import { ScanErrorPanel, type ScanErrorViewModel } from "./_components/ScanErrorPanel";
+import { moduleLabel } from "@/app/lib/module-label";
 
 // The severity map (src/core/severity-map.js): one band per finding, with its
 // shape and word — the same answer the CLI's JSON and the PR comment give
@@ -202,14 +203,6 @@ const EXAMPLE_REPOS = [
   ...(distribution.actionPublic ? [{ label: "crclabs-hq/gatetest", url: SOURCE_REPO_URL }] : []),
 ];
 
-// Display names only. WHICH modules the free suite runs is the engine's
-// answer (useFreeSuiteModules, from the server layout), never a list here.
-const MODULE_LABELS: Record<string, string> = {
-  syntax:      "Syntax validation",
-  lint:        "Lint & style rules",
-  secrets:     "Secret detection",
-  codeQuality: "Code quality analysis",
-};
 
 /** Grey when there is no grade to show — never a colour that reads as a pass. */
 const NO_GRADE_COLOR = "#6b7280";
@@ -340,7 +333,7 @@ function ModuleCard({ mod }: { mod: ModuleResult }) {
       }}
     >
       <div className="flex items-center justify-between gap-2 mb-1">
-        <span className="text-sm font-semibold text-foreground">{MODULE_LABELS[mod.name] || mod.name}</span>
+        <span className="text-sm font-semibold text-foreground">{moduleLabel(mod.name)}</span>
         <StateGlyph state={glyph} label={label} className="text-xs" />
       </div>
       <p className="text-xs text-muted font-mono">{(mod.duration / 1000).toFixed(2)}s engine time · {mod.checks} checks</p>
@@ -589,7 +582,7 @@ export default function PlaygroundPage() {
         } else if (event === "module:end") {
           const d = data as ModuleResult;
           const summary = moduleBandSummary(d);
-          const name = MODULE_LABELS[d.name] || d.name;
+          const name = moduleLabel(d.name);
           if (!moduleWasChecked(d)) addLine("info", `${name} — not checked`);
           else if (summary.worst === null) addLine("pass", `${name} — ${d.checks} checks passed`);
           else addLine(summary.worst === "blocking" ? "fail" : "info", `${name} — ${summary.text}`);
@@ -796,7 +789,7 @@ export default function PlaygroundPage() {
 
         {/* ── Progress — finished modules only, live during a streaming scan ── */}
         {scanning && progressNow.max > 0 && (
-          <ScanProgress view={progressNow} labels={MODULE_LABELS} />
+          <ScanProgress view={progressNow} />
         )}
 
         {/* ── Terminal + Results ──
@@ -1088,7 +1081,7 @@ export default function PlaygroundPage() {
                 icon: "modules",
                 title: freeSuiteModules ? `${freeSuiteModules.length} modules, real results` : "Real modules, real results",
                 body: freeSuiteModules
-                  ? `${freeSuiteModules.map((m) => MODULE_LABELS[m] || m).join(", ")} — the checks that catch the most critical issues.`
+                  ? `${freeSuiteModules.map((m) => moduleLabel(m)).join(", ")} — the checks that catch the most critical issues.`
                   : `The ${FREE_SUITE_LABEL}'s modules, listed by the engine itself — the checks that catch the most critical issues.`,
               },
               {

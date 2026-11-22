@@ -34,6 +34,7 @@ import { trackFunnel } from "@/app/lib/adoption-track";
 // Sales pause (Craig 2026-10-01) — the one switch that stops checkout.
 import { salesPaused, salesPausedBody } from "@/app/lib/sales-pause";
 import { dbLimiter } from "@/app/lib/db-rate-limit";
+import { publicError } from "@/app/lib/api-error";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
   parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
@@ -98,7 +99,7 @@ export async function POST(req: NextRequest) {
   }
   if (!STRIPE_SECRET_KEY) {
     return NextResponse.json(
-      { error: "Payments not configured yet" },
+      { error: "Payments not configured yet", code: "checkout_failed" },
       { status: 503 }
     );
   }
@@ -107,7 +108,7 @@ export async function POST(req: NextRequest) {
   try {
     input = await req.json();
   } catch {
-    return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid request body", code: "invalid_request" }, { status: 400 });
   }
 
   // Rate-limit AFTER body parsing, BEFORE any Stripe API call.
@@ -122,7 +123,7 @@ export async function POST(req: NextRequest) {
   const tier = TIERS[input.tier || ""];
   if (!tier) {
     return NextResponse.json(
-      { error: `Invalid tier. Options: ${Object.keys(TIERS).join(", ")}` },
+      { error: `Invalid tier. Options: ${Object.keys(TIERS).join(", ")}`, code: "invalid_request" },
       { status: 400 }
     );
   }
@@ -224,8 +225,9 @@ export async function POST(req: NextRequest) {
     );
 
     if (session.error) {
+      // The provider's own message stays in the server log; the browser gets the authored sentence.
       return NextResponse.json(
-        { error: (session.error as Record<string, string>).message },
+        publicError(new Error(String((session.error as Record<string, string>).message || (session.error as Record<string, string>).type || "provider error")), "checkout_failed", "stripe session"),
         { status: 400 }
       );
     }

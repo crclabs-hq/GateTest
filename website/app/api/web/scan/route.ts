@@ -44,6 +44,7 @@ const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { engineBuild } = require("@/app/lib/engine-build") as { engineBuild: () => string };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
+import { publicError } from "@/app/lib/api-error";
 
 // One definition each (Doctrine #4): the budget/deadline, the permalink
 // encoding (shared with UrlScanFlow.tsx) and the runtime-not-run wording.
@@ -416,9 +417,8 @@ export async function POST(req: NextRequest) {
     deadline.dispose();
     process.exitCode = previousExitCode;
     try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* error-ok — temp workspace cleanup; a leftover dir cannot change the scan result */ }
-    const msg = err instanceof Error ? err.message : "Unexpected scan failure";
     return NextResponse.json(
-      { error: `Scan failed: ${msg}. Please try again or contact support.` },
+      publicError(err, "scan_failed", "web scan"),
       { status: 500 }
     );
   } finally {
