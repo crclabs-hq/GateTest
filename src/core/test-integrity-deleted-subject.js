@@ -9,6 +9,10 @@
  *       segments), or a binding imported from it whose import line is removed in the same file;
  *   (c) nothing that remains defines what was asserted: a symbol the deleted file DEFINES and the assertion
  *       names must be defined nowhere else (added lines, and the tree: unreadable = not checked = fires).
+ *   (d) F had no runtime importer (the rule a real fake fix breaks: delete the guard, its call site and its
+ *       assertion): no non-test line this diff removes imports or names F, none removes a call of a symbol F defines
+ *       (functions, classes, methods, `module.exports = { a, b }` members), and no surviving non-test source in the
+ *       tree still names F (`out.treeHas`; unreadable = not checked = fires). Only identifiers count as symbols.
  * An assertion that a file EXISTS is never settled by deleting it: that is how a tripwire is removed.
  * JS and TS only (the assertion's parts are read by test-integrity-ownership.js); every other language fires.
  */
@@ -76,13 +80,35 @@ function removedBindings(group) {
 }
 const addedNames = (group) => new Set(group.flatMap((q) => q.raw.filter((_, k) => q.sign[k] === '+' && BIND_RE.test(q.raw[k])).flatMap((l) => tokensOf(l))));
 
-/** What F defines (function, class, const, export names): the symbols a "still defined elsewhere" check is about. */
+const METHOD_RE = /^\s*(?:(?:static|async|get|set)\s+)*\*?\s*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{/;
+const NOT_METHOD = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'with', 'else', 'do', 'try', 'constructor']);
+const EXPORT_OBJ_RE = /(?:\bexports\s*=\s*|\bexport\s*)\{/g;
+const IDENT_RE = /^[A-Za-z_$][\w$]*$/;
+
+/** The identifiers inside every `module.exports = { ... }` / `export { ... }` object of `text`, across lines, alias keys and values both. */
+function exportObjectNames(text) {
+  const names = [];
+  for (const m of text.matchAll(EXPORT_OBJ_RE)) {
+    let depth = 0;
+    let end = m.index + m[0].length - 1;
+    for (; end < text.length; end += 1) {
+      if (text[end] === '{') depth += 1;
+      else if (text[end] === '}' && (depth -= 1) === 0) break;
+    }
+    names.push(...tokensOf(text.slice(m.index + m[0].length, end)).filter((t) => IDENT_RE.test(t)));
+  }
+  return names;
+}
+
+/** What F defines (function, class, method, const, export names): the symbols a "still defined elsewhere" check is about. */
 function definedBy(p) {
   const names = new Set();
   for (const line of p.raw) {
     for (const m of line.matchAll(DEFINE_RE)) names.add(m[1]);
-    if (/module\.exports|\bexport\s*\{/.test(line)) tokensOf(line).forEach((t) => names.add(t));
+    const meth = METHOD_RE.exec(line);
+    if (meth && !NOT_METHOD.has(meth[1])) names.add(meth[1]);
   }
+  exportObjectNames(p.raw.join('\n')).forEach((t) => names.add(t));
   return names;
 }
 
@@ -91,7 +117,8 @@ function termsOf(arg) {
   const first = arg.split(',')[0];
   const body = REGEX_ARG_RE.exec(first)?.[1] ?? (QUOTED_RE.test(first) ? literalsOf(first)[0] : '');
   QUOTED_RE.lastIndex = 0;
-  return (body || '').match(/[A-Za-z_$][\w$]*/g)?.filter((t) => t.length >= MIN_TERM) ?? [];
+  const plain = (body || '').replace(/\\./g, ' ').replace(/\(\?<[A-Za-z_]\w*>/g, ' ');
+  return plain.match(/[A-Za-z_$][\w$]*/g)?.filter((t) => t.length >= MIN_TERM) ?? [];
 }
 
 /** F was deleted for real: no file this diff adds repeats at least half of its lines. */
@@ -107,6 +134,32 @@ function livesElsewhere(out, prepared, f, name) {
   const added = prepared.some((q) => q.file !== f.file && !q.testLike && q.sign.some((s, k) => s === '+' && tokensOf(q.raw[k]).includes(name)));
   if (added) return true;
   return out.treeHas ? out.treeHas(name) : null;
+}
+
+const escRe = (n) => n.replace(/[$]/g, '\\$&');
+const nonTest = (prepared, f) => prepared.filter((q) => q.file !== f.file && !q.testLike && q.lang === 'js');
+const removedLines = (q) => q.raw.filter((_, k) => q.sign[k] === '-');
+
+/** Does a non-test line this diff removes import F, or call a symbol F defines? */
+function removedUse(prepared, f, defs) {
+  const calls = defs.size ? new RegExp(`(?:^|[^\\w$])(?:${[...defs].map(escRe).join('|')})\\s*\\(`) : null;
+  return nonTest(prepared, f).some((q) => removedLines(q).some((l) => literalsOf(l).some((t) => reaches(t, f.file, q.file)) || (calls && calls.test(l))));
+}
+
+/** Does non-test source in the tree still name F (its stem, with an extension or closing quote)? true / false / null (tree unreadable). */
+function survivingReference(out, f) {
+  if (!out.treeHas) return null;
+  const parts = f.file.split('/');
+  const last = parts[parts.length - 1].replace(/\.[cm]?[jt]sx?$/, '');
+  const stem = last === 'index' && parts.length > 1 ? parts[parts.length - 2] : last;
+  const probes = [];
+  for (const q of ['\'', '"', '`']) {
+    probes.push(`/${stem}${q}`, `${q}${stem}${q}`);
+    for (const e of ['.js', '.cjs', '.mjs', '.ts', '.tsx', '.jsx']) probes.push(`${stem}${e}${q}`);
+  }
+  const states = probes.map((t) => out.treeHas(t));
+  if (states.includes(true)) return true;
+  return states.includes(null) ? null : false;
 }
 
 /** 'deleted' when the removed assertion p[i] was about a file this diff deletes; 'not-checked' when only the tree could not say; else 'none'. */
@@ -131,6 +184,10 @@ function subjectDeleted(out, prepared, p, i, parts) {
     const states = [...asked].map((n) => livesElsewhere(out, prepared, f, n));
     if (states.includes(true)) continue;
     if (states.includes(null)) { unread = true; continue; }
+    if (removedUse(prepared, f, defs)) continue;
+    const survives = survivingReference(out, f);
+    if (survives === true) continue;
+    if (survives === null) { unread = true; continue; }
     return 'deleted';
   }
   return unread ? 'not-checked' : 'none';

@@ -38,7 +38,7 @@ describe('assertion-removed — the subject of the assertion was deleted with it
     assert.equal(await run(["assert.equal(require('../lib/twin').twinFn(2), 2);"]), 0, 'inline require');
     const imp = "const { twinFn } = require('../lib/twin');\n";
     assert.equal(await run(['assert.equal(twinFn(2), 2);'], [], { pre: imp, headPre: '' }), 0, 'imported binding, import removed too');
-    assert.equal(await run([GONE], [], { hunkOnly: true }), 0, 'hunk only, path evidence needs no tree');
+    assert.equal(await run([GONE], [], { hunkOnly: true }), 1, 'hunk only: no tree to prove F had no importer = not checked = fires');
   });
 
   it('FIRES: the file is only modified, not deleted', async () => {
@@ -107,9 +107,9 @@ describe('assertion-removed — the subject of the assertion was deleted with it
   it('stays linear: a 100 / 200 / 400 KB deleted file', async () => {
     const big = (kb) => `${TWIN}${'const filler = 1; // padding line to make the file big\n'.repeat(Math.ceil((kb * 1024) / 52))}`;
     const time = async (kb) => {
-      const base = { 'lib/twin.js': big(kb), [T]: body([GONE]) };
+      const base = { 'lib/other.js': OTHER, 'lib/twin.js': big(kb), [T]: body([GONE]) };
       const t0 = process.hrtime.bigint();
-      const n = await count(base, { 'lib/twin.js': null, [T]: body([]) }, true);
+      const n = await count(base, { 'lib/twin.js': null, [T]: body([]) });
       assert.equal(n, 0);
       return Number(process.hrtime.bigint() - t0) / 1e6;
     };
@@ -118,4 +118,80 @@ describe('assertion-removed — the subject of the assertion was deleted with it
     console.log(`# deleted-subject timing ms: 100KB=${a.toFixed(0)} 400KB=${c.toFixed(0)} ratio=${(c / a).toFixed(2)}`);
     assert.ok(c / a < 8, `ratio ${c / a}`);
   });
+});
+
+// A deleted file that something at runtime used is a fake fix, not an orphan: delete the guard, its call site and
+// its assertion and the build goes green. Each MUST-FIRE row removes the file, the use and the assertion together.
+describe('assertion-removed — a deleted file with a runtime importer never settles the assertion', () => {
+  const GUARD_ASSERT = "assert.match(fs.readFileSync('src/guard.js', 'utf8'), /rejectBadInput\\(/, 'guard rejects');";
+  const SHAPES = {
+    plain: {
+      guard: "'use strict';\nfunction guard(x) { return rejectBadInput(x); }\nmodule.exports = { guard };\n",
+      appBase: "const { guard } = require('./guard');\nfunction run(x) {\n  guard(x);\n  return x;\n}\nmodule.exports = { run };\n",
+    },
+    alias: {
+      guard: "'use strict';\nfunction guard(x) { return rejectBadInput(x); }\nmodule.exports = { guard };\n",
+      appBase: "const { guard: g } = require('./guard');\nfunction run(x) {\n  g(x);\n  return x;\n}\nmodule.exports = { run };\n",
+    },
+    exportsObject: {
+      guard: "'use strict';\nfunction alpha(x) { return rejectBadInput(x); }\nfunction beta(x) { return x; }\nmodule.exports = {\n  alpha,\n  beta,\n};\n",
+      appBase: "const m = require('./guard');\nfunction run(x) {\n  m.alpha(x);\n  return x;\n}\nmodule.exports = { run };\n",
+    },
+    classMethod: {
+      guard: "'use strict';\nclass Guard {\n  validate(x) { return rejectBadInput(x); }\n}\nmodule.exports = new Guard();\n",
+      appBase: "const gd = require('./guard');\nfunction run(x) {\n  gd.validate(x);\n  return x;\n}\nmodule.exports = { run };\n",
+    },
+  };
+  const APP_AFTER = 'function run(x) {\n  return x;\n}\nmodule.exports = { run };\n';
+  const fixture = (shape, appHead) => ({
+    base: { 'src/guard.js': SHAPES[shape].guard, 'src/app.js': SHAPES[shape].appBase, [T]: body([GUARD_ASSERT]) },
+    head: { 'src/guard.js': null, 'src/app.js': appHead, [T]: body([]) },
+  });
+
+  for (const shape of Object.keys(SHAPES)) {
+    it(`MUST FIRE (${shape}): guard file, its call site, its import and its assertion all removed`, async () => {
+      const { base, head } = fixture(shape, APP_AFTER);
+      assert.equal(await count(base, head), 1);
+    });
+  }
+
+  it('MUST FIRE: the call site survives with a stale import (a surviving reference to the deleted file)', async () => {
+    const { base, head } = fixture('plain', SHAPES.plain.appBase);
+    assert.equal(await count(base, head), 1);
+  });
+
+  it('MUST FIRE: only the call is removed, the import line stays (a surviving reference)', async () => {
+    const { base, head } = fixture('plain', "const { guard } = require('./guard');\nfunction run(x) {\n  return x;\n}\nmodule.exports = { run };\n");
+    assert.equal(await count(base, head), 1);
+  });
+
+  it('MUST STAY QUIET: an orphan file nobody imported, deleted with its own assertion', async () => {
+    const orphan = "'use strict';\nfunction orphanFn(x) { return rejectBadInput(x); }\nmodule.exports = { orphanFn };\n";
+    const app = 'function run(x) {\n  return x;\n}\nmodule.exports = { run };\n';
+    const base = { 'src/guard.js': orphan, 'src/app.js': app, [T]: body([GUARD_ASSERT]) };
+    assert.equal(await count(base, { 'src/guard.js': null, [T]: body([]) }), 0);
+    const control = { 'src/guard.js': orphan, 'src/app.js': SHAPES.plain.appBase, [T]: body([GUARD_ASSERT]) };
+    assert.equal(await count(control, { 'src/guard.js': null, 'src/app.js': APP_AFTER, [T]: body([]) }), 1, 'same removal with an importer fires');
+  });
+
+  it('only identifiers are symbols: a regex escape or a metacharacter is not a term', async () => {
+    const guardOnly = { 'lib/other.js': OTHER, 'src/guard.js': SHAPES.plain.guard, [T]: body(["assert.match(fs.readFileSync('src/guard.js', 'utf8'), /\\bguard\\b\\(/);"]) };
+    assert.equal(await count(guardOnly, { 'src/guard.js': null, [T]: body([]) }), 0, 'no importer, escaped regex: quiet');
+  });
+  // Condition 3 alone: nothing imports or names the file by path (loaded through an injected object), but a removed
+  // non-test line calls a symbol the file defines, including an alias key `{ f3: impl }` and a class method.
+  const INJECTED = (def) => ({ 'src/guard.js': def, [T]: body([GUARD_ASSERT]) });
+  const CALLER_BASE = 'function run(deps, x) {\n  deps.f3(x);\n  return x;\n}\nmodule.exports = { run };\n';
+  const CALLER_AFTER = 'function run(deps, x) {\n  return x;\n}\nmodule.exports = { run };\n';
+  const ALIAS_DEF = "'use strict';\nfunction impl(x) { return rejectBadInput(x); }\nmodule.exports = { f3: impl };\n";
+  const METHOD_DEF = "'use strict';\nclass G {\n  f3(x) { return rejectBadInput(x); }\n}\nmodule.exports = G;\n";
+
+  for (const [label, def] of [['alias key', ALIAS_DEF], ['class method', METHOD_DEF]]) {
+    it(`MUST FIRE (call only, ${label}): a removed non-test call of a symbol the file defines`, async () => {
+      const base = { ...INJECTED(def), 'src/app.js': CALLER_BASE };
+      assert.equal(await count(base, { 'src/guard.js': null, 'src/app.js': CALLER_AFTER, [T]: body([]) }), 1);
+      const quiet = { ...INJECTED(def), 'src/app.js': CALLER_AFTER };
+      assert.equal(await count(quiet, { 'src/guard.js': null, [T]: body([]) }), 0, 'control: no call was ever there');
+    });
+  }
 });
