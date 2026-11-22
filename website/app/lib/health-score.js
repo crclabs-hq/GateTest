@@ -135,6 +135,41 @@ function completenessOf(moduleCoverage) {
 }
 
 /**
+ * The completeness a card should render, from whatever the result carries.
+ * Prefers the server's own `completeness` (computed once in computeHealthScore
+ * / the scan route); for an older cached or shared result without it, derives
+ * from the not-checked names. An unknown total is NEVER read as "nothing ran":
+ * without a trustworthy total a non-empty not-checked list is `partial`, and
+ * `none` needs a known total with every module not checked. The names are
+ * de-duplicated, and the top-level `page-content` entry (not a suite module)
+ * counts in the label but not against the module total.
+ *
+ * @param {{completeness?:{state:string, notCheckedCount:number, checkedCount:number, totalCount:number, label:string|null}, notCheckedModules?:string[], totalModules?:number}} r
+ * @returns {{state:'complete'|'partial'|'none'|'unknown', notCheckedCount:number, checkedCount:number, totalCount:number, label:string|null}}
+ */
+function completenessForCard(r) {
+  const c = r && r.completeness;
+  if (c && typeof c === 'object' && ['complete', 'partial', 'none', 'unknown'].includes(c.state)
+      && Number.isFinite(c.notCheckedCount)) {
+    return /** @type {any} */ (c);
+  }
+  const names = Array.from(new Set(Array.isArray(r && r.notCheckedModules) ? r.notCheckedModules : []));
+  if (names.length === 0) return completenessOf(null);
+  const total = r && Number.isFinite(r.totalModules) && r.totalModules > 0 ? Math.round(r.totalModules) : null;
+  const moduleNames = names.filter((n) => n !== 'page-content');
+  if (total !== null && moduleNames.length >= total) {
+    return { state: 'none', notCheckedCount: names.length, checkedCount: 0, totalCount: total, label: 'Not checked' };
+  }
+  return {
+    state: 'partial',
+    notCheckedCount: names.length,
+    checkedCount: total === null ? 0 : Math.max(0, total - moduleNames.length),
+    totalCount: total === null ? 0 : total,
+    label: `${names.length} not checked`,
+  };
+}
+
+/**
  * Which modules in a scan's raw per-module results reported themselves
  * `notChecked` (BaseModule#_notChecked — "I never looked", distinct from
  * "I looked and found nothing"). One definition (Doctrine §4) consumed by
@@ -385,6 +420,7 @@ module.exports = {
   scoreToGrade,
   computeHealthScore,
   completenessOf,
+  completenessForCard,
   renderHealthScoreCard,
   deriveModuleCoverage,
   renderCoverageLine,

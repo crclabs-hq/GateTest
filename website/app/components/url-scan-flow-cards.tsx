@@ -13,7 +13,7 @@ import {
   PARTIAL_COLORS,
   SEVERITY_STYLES,
 } from "./url-scan-flow-types";
-import { completenessOf } from "../lib/health-score";
+import { completenessForCard } from "../lib/health-score";
 import { FindingWrong } from "./FindingWrong";
 import { SalesClosedNote, SalesGate } from "./SalesGate";
 
@@ -43,18 +43,13 @@ interface HealthScoreCardProps extends HealthScore {
   scoreChangeNote?: string | null;
 }
 
-export function HealthScoreCard({ score, grade, summary, notCheckedModules, notCheckedReasons, totalModules, scoreChangeNote }: HealthScoreCardProps) {
+export function HealthScoreCard({ score, grade, summary, completeness: serverCompleteness, notCheckedModules, notCheckedReasons, totalModules, scoreChangeNote }: HealthScoreCardProps) {
   // One definition of "did every check run" (lib/health-score.js): never
   // green when partial, no grade when nothing ran.
-  const notCheckedCount = notCheckedModules ? notCheckedModules.length : 0;
-  const completeness = completenessOf(
-    notCheckedCount > 0
-      ? { totalModules: totalModules ?? notCheckedCount, checkedModules: Math.max(0, (totalModules ?? notCheckedCount) - notCheckedCount), notChecked: notCheckedModules }
-      : null,
-  );
+  const completeness = completenessForCard({ completeness: serverCompleteness, notCheckedModules, totalModules });
   const noGrade = completeness.state === "none";
   const partial = completeness.state === "partial";
-  const colors = noGrade ? NO_GRADE_COLORS : partial ? PARTIAL_COLORS : GRADE_COLORS[grade];
+  const colors = noGrade ? NO_GRADE_COLORS : partial && grade !== "D" && grade !== "F" ? PARTIAL_COLORS : GRADE_COLORS[grade];
   const [displayScore, setDisplayScore] = useState(0);
 
   useEffect(() => {

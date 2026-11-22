@@ -55,6 +55,8 @@ const GRADE_COLORS = Object.freeze({
 });
 /** Used when nothing was checked — grey, never a green tick (Doctrine #6). */
 const NOT_CHECKED_COLOR = '#6b7280';
+/** Amber: a passing grade over checks that did not all run (never green). */
+const PARTIAL_COLOR = '#f59e0b';
 
 /** @param {unknown} n */
 function nonNegInt(n) {
@@ -146,6 +148,7 @@ function computeScanGrade(input) {
   const list = Array.isArray(input && input.modules) ? input.modules : [];
   // The module card's predicate (free-suite.js): one definition of "produced a result".
   const ran = list.filter(moduleWasChecked);
+  const notCheckedCount = list.length - ran.length;
   const counts = normaliseCounts(input && input.counts);
   const countLabel = formatFindingCounts(counts);
 
@@ -225,11 +228,18 @@ function computeScanGrade(input) {
   } else {
     summary = `Grade ${grade} — no findings from the modules that ran.`;
   }
+  if (notCheckedCount > 0) {
+    summary = `${grade === 'D' || grade === 'F' ? '' : 'Passed, '}${notCheckedCount} not checked — ${summary}`;
+  }
 
   return {
     score,
     grade,
-    gradeColor: GRADE_COLORS[grade] || NOT_CHECKED_COLOR,
+    // Green/teal only when every module ran; a failing grade keeps its own colour.
+    gradeColor: notCheckedCount > 0 && grade !== 'D' && grade !== 'F'
+      ? PARTIAL_COLOR
+      : (GRADE_COLORS[grade] || NOT_CHECKED_COLOR),
+    notCheckedCount,
     blocking: counts.blocking,
     held: counts.held,
     warnings: counts.warnings,

@@ -16,6 +16,8 @@ export interface HealthScore {
   score: number;
   grade: "A" | "B" | "C" | "D" | "F";
   summary: string;
+  /** The server's one completeness verdict (lib/health-score.js); absent on an older result. */
+  completeness?: { state: "complete" | "partial" | "none" | "unknown"; notCheckedCount: number; checkedCount: number; totalCount: number; label: string | null };
 }
 
 /**
