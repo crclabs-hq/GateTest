@@ -26,7 +26,10 @@ const { signShare } = require("../app/lib/share-token") as { signShare: (r: unkn
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { GITHUB_USER } = require("./fixtures/upstream-fakes.cjs") as { GITHUB_USER: { login: string; email: string } };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { ERROR_COPY } = require("../app/lib/sign-in-providers") as { ERROR_COPY: Record<string, string> };
+const { ERROR_COPY, UNAVAILABLE } = require("../app/lib/sign-in-providers") as { ERROR_COPY: Record<string, string>; UNAVAILABLE: { id: string; label: string; note: string }[] };
+
+// The git host's sign-in row: its label and reason come from the one home, app/lib/sign-in-providers.js.
+const GIT_HOST_ROW = UNAVAILABLE.find((u) => u.id === "gluecron")!;
 
 const SPEC = "onboarding-signin-saves-the-scan";
 
@@ -120,16 +123,16 @@ test("Save this scan, sign in, land back on the same result; the dashboard holds
   await expect(page.getByText(/no separate sign-up/i)).toHaveCount(0);
   await expect(page.getByText(/GitLab/)).toHaveCount(0);
 
-  // Gluecron: listed, unavailable, with its reason; not a link, not focusable.
-  const glue = page.locator("[data-state='unavailable']").filter({ hasText: "Gluecron" });
-  await expect(glue).toContainText("Gluecron: not available");
-  await expect(glue).toContainText("Gluecron sign-in is not switched on yet.");
+  // The git host (Merjax): listed, unavailable, with its reason; not a link, not focusable.
+  const glue = page.locator("[data-state='unavailable']").filter({ hasText: GIT_HOST_ROW.label });
+  await expect(glue).toContainText(`${GIT_HOST_ROW.label}: not available`);
+  await expect(glue).toContainText(GIT_HOST_ROW.note);
   await expect(glue.locator("a, button, [tabindex]")).toHaveCount(0);
-  const focusLandsOnGluecron = await glue.evaluate((row) => {
+  const focusLandsOnGitHostRow = await glue.evaluate((row) => {
     const focusable = Array.from(document.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, [tabindex]"));
     return focusable.some((f) => row.contains(f) && f.tabIndex >= 0);
   });
-  expect(focusLandsOnGluecron, "the Gluecron row holds a focusable element").toBe(false);
+  expect(focusLandsOnGitHostRow, "the git host row holds a focusable element").toBe(false);
 
   const card = loginCard(page);
   await expectNoBannedHues(card, "/login card");
@@ -190,7 +193,8 @@ test("a failed sign-in is an alert on /login and keeps next back to the result",
   const url = new URL(page.url());
   expect(url.searchParams.get("next"), "the failure kept next").toBe(`/playground?saved=${scanId}`);
   // In the card: Next's own route announcer is also role=alert, and empty.
-  await expect(loginCard(page).getByRole("alert")).toHaveText(ERROR_COPY.invalid_state);
+  // AuthMessage (components/SignInParts.tsx) puts the word "Error" beside its glyph, then the copy.
+  await expect(loginCard(page).getByRole("alert")).toHaveText(`Error${ERROR_COPY.invalid_state}`);
   // Trying again still lands back on the result, and the scan still comes along.
   await expect(page.getByRole("link", { name: "Sign in with GitHub" })).toHaveAttribute(
     "href", `/api/auth/github?next=${encodeURIComponent(`/playground?saved=${scanId}`)}`);
@@ -202,7 +206,7 @@ test("a failed sign-in is an alert on /login and keeps next back to the result",
   await saveScreen(page, testInfo, SPEC, "4-login-error");
 });
 
-test("Create an account says the same one sentence, never 'no separate sign-up', and lists Gluecron as unavailable", async ({ page }, testInfo) => {
+test("Create an account says the same one sentence, never 'no separate sign-up', and lists the git host (Merjax) as unavailable", async ({ page }, testInfo) => {
   const { theme } = projectOf(testInfo);
   const { scanId, token } = signedResult();
   await gotoInTheme(page, `/playground?s=${token}`, theme);
@@ -215,8 +219,8 @@ test("Create an account says the same one sentence, never 'no separate sign-up',
   await expect(page.getByTestId("sign-in-sentence")).toHaveText(`Signing in creates your account. Scan ${scanId} comes with you.`);
   await expect(page.getByText(/no separate sign-up/i)).toHaveCount(0);
   await expect(page.getByRole("link", { name: /Sign in with GitHub instead/ })).toBeVisible();
-  const glue = page.locator("[data-state='unavailable']").filter({ hasText: "Gluecron" });
-  await expect(glue).toContainText("Gluecron sign-in is not switched on yet.");
+  const glue = page.locator("[data-state='unavailable']").filter({ hasText: GIT_HOST_ROW.label });
+  await expect(glue).toContainText(GIT_HOST_ROW.note);
   await expect(glue.locator("a, button, [tabindex]")).toHaveCount(0);
   const card = loginCard(page);
   await expectNoBannedHues(card, "register card");
