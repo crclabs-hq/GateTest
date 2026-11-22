@@ -6,7 +6,7 @@
  * earns the exemption. Statement readers live in src/core/migration-readers.js.
  */
 
-const { tokenize, qname, isWord, isPunct, READINGS } = require('./migration-tokens');
+const { tokenize, qname, isWord, isPunct, READINGS, spendBudget } = require('./migration-tokens');
 const {
   emptyNewTable, readAlter, readSetNotNull, readAddColumn, readDrop, readTruncate, readCreate, readUpdate,
 } = require('./migration-readers');
@@ -48,6 +48,7 @@ function analyzeTokens(toks) {
   let routineOpen = false;
   let prev = null;
   let txn = { creates: 0, updates: 0 }; // where the current (uncommitted) transaction began
+  const ctx = { steps: 0, max: 60 * toks.length + 100000 }; // shared budget for the readers' lookahead
   for (let i = 0; i < toks.length; i += 1) {
     const tk = toks[i];
     const wasAtStart = prev === null || isPunct(prev, ';');
@@ -63,7 +64,7 @@ function analyzeTokens(toks) {
     }
     if (tk.t !== 'w') { prev = tk; continue; }
     const top = wasAtStart && tags.length === 0 && !routineOpen && !tk.e;
-    if (top && !harmlessStatement(toks, i)) out.others.push(i);
+    if (top && !harmlessStatement(toks, i, ctx)) out.others.push(i);
     if (routineOpen) routine = trackRoutine(toks, i, routine, () => { routineOpen = false; });
     if (top) {
       const kind = txnKind(toks, i);
@@ -80,8 +81,8 @@ function analyzeTokens(toks) {
     else if (tk.u === 'DROP') readDrop(toks, i, out);
     else if (tk.u === 'TRUNCATE') readTruncate(toks, i, out);
     else if (tk.u === 'CREATE') {
-      readCreate(toks, i, out, top);
-      if (top && startsRoutineWithBody(toks, i)) { routineOpen = true; routine = 0; }
+      readCreate(toks, i, out, top, ctx);
+      if (top && startsRoutineWithBody(toks, i, ctx)) { routineOpen = true; routine = 0; }
     } else if (tk.u === 'UPDATE' && depth === 0) readUpdate(toks, i, out, top);
     prev = tk;
   }
@@ -90,8 +91,10 @@ function analyzeTokens(toks) {
 }
 
 /** Is the top-level statement starting at `i` positively one that cannot put rows in a table? */
-function harmlessStatement(toks, i) {
+function harmlessStatement(toks, i, ctx) {
   const u = toks[i].u;
+  // Anything that changes how an unqualified name resolves is not harmless: after it `t` may be another, populated table.
+  if ((u === 'SET' || u === 'RESET') && changesNameResolution(toks, i)) return false;
   if (HARMLESS_SIMPLE.has(u)) return true;
   if (u === 'CREATE') {
     let j = i + 1;
@@ -101,15 +104,26 @@ function harmlessStatement(toks, i) {
     j += 1;
     if (isWord(toks[j], 'IF') && isWord(toks[j + 1], 'NOT') && isWord(toks[j + 2], 'EXISTS')) j += 3;
     const q = qname(toks, j);
-    return Boolean(q) && emptyNewTable(toks, q.next); // a plain creation with a column list holds no rows
+    return Boolean(q) && emptyNewTable(toks, q.next, ctx); // a plain creation with a column list holds no rows
   }
   if (u === 'ALTER' && isWord(toks[i + 1], 'TABLE')) {
-    for (let k = i + 2; k < toks.length && k < i + 400 && !isPunct(toks[k], ';'); k += 1) {
-      if (isWord(toks[k], 'ATTACH', 'INHERIT') || (isWord(toks[k], 'ENABLE') && isWord(toks[k + 1], 'TRIGGER', 'ALWAYS', 'REPLICA'))) return false;
+    // The whole statement is read, one pass (no lookahead cap): a long ADD COLUMN list does not hide a later ATTACH PARTITION.
+    for (let k = i + 2; k < toks.length && !isPunct(toks[k], ';'); k += 1) {
+      spendBudget(ctx, 1);
+      if (isWord(toks[k], 'ATTACH', 'INHERIT') || (isWord(toks[k], 'ENABLE') && isWord(toks[k + 1], 'TRIGGER', 'ALWAYS', 'REPLICA'))
+        || (isWord(toks[k], 'SET') && isWord(toks[k + 1], 'SCHEMA'))) return false;
     }
     return true;
   }
   return false;
+}
+
+/** `SET [LOCAL|SESSION] search_path ...`, `SET SCHEMA ...`, `RESET search_path` (and ALL): the name a bare `t` means can change. */
+function changesNameResolution(toks, i) {
+  let j = i + 1;
+  if (isWord(toks[j], 'LOCAL', 'SESSION')) j += 1;
+  const w = toks[j];
+  return Boolean(w) && w.t === 'w' && (w.u === 'SEARCH_PATH' || w.u === 'SCHEMA' || (toks[i].u === 'RESET' && w.u === 'ALL'));
 }
 
 /** A top-level transaction control statement: 'begin' | 'commit' | 'rollback' | ''. */
@@ -122,9 +136,10 @@ function txnKind(toks, i) {
 }
 
 /** CREATE [DEFINER=..] FUNCTION|PROCEDURE|TRIGGER|EVENT whose body opens with BEGIN before any `;` or `$$` (a MySQL body). */
-function startsRoutineWithBody(toks, i) {
+function startsRoutineWithBody(toks, i, ctx) {
   let kind = false;
-  for (let k = i + 1; k < toks.length && k < i + 240; k += 1) {
+  for (let k = i + 1; k < toks.length; k += 1) { // to the first `;` or `$$`, however long the parameter list
+    spendBudget(ctx, 1);
     const t = toks[k];
     if (isPunct(t, ';') || isPunct(t, '$$')) return false;
     if (!kind) {

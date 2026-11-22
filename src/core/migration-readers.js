@@ -5,7 +5,7 @@
  * excuse it) from the token stream at `i` and pushes an event. Names follow SQL case rules (migration-tokens.js).
  */
 
-const { qname, isWord, isPunct } = require('./migration-tokens');
+const { qname, isWord, isPunct, spendBudget } = require('./migration-tokens');
 
 const CREATE_MODS = new Set(['OR', 'REPLACE', 'UNIQUE', 'TEMP', 'TEMPORARY', 'UNLOGGED', 'GLOBAL', 'LOCAL', 'CONCURRENTLY', 'MATERIALIZED', 'RECURSIVE']);
 
@@ -28,9 +28,17 @@ function readSetNotNull(toks, i, alter, out) {
   }
 }
 
+// After `ALTER TABLE ... ADD`, these start something that is not a column (MySQL / T-SQL / Oracle may omit the COLUMN keyword).
+const NOT_A_COLUMN = new Set(['COLUMN', 'CONSTRAINT', 'PRIMARY', 'FOREIGN', 'UNIQUE', 'CHECK', 'INDEX', 'KEY', 'FULLTEXT', 'SPATIAL', 'PARTITION', 'EXCLUDE', 'PERIOD', 'SYSTEM', 'IF']);
+
 function readAddColumn(toks, i, alter, out) {
-  if (!isWord(toks[i + 1], 'COLUMN')) return;
   let j = i + 2;
+  if (!isWord(toks[i + 1], 'COLUMN')) {
+    // `ADD c INT NOT NULL` (the COLUMN keyword omitted) inside an ALTER TABLE statement.
+    const nx = toks[i + 1];
+    if (!alter || !nx || (nx.t !== 'w' && nx.t !== 'i') || (nx.t === 'w' && NOT_A_COLUMN.has(nx.u))) return;
+    j = i + 1;
+  }
   if (isWord(toks[j], 'IF') && isWord(toks[j + 1], 'NOT') && isWord(toks[j + 2], 'EXISTS')) j += 3;
   const col = qname(toks, j);
   if (!col) return;
@@ -83,7 +91,7 @@ function readTruncate(toks, i, out) {
   out.destructive.push({ rule: 'truncate', line: toks[i].line, pos: i, name: q, excused: false });
 }
 
-function readCreate(toks, i, out, top) {
+function readCreate(toks, i, out, top, ctx) {
   let j = i + 1;
   const mods = [];
   while (isWord(toks[j]) && CREATE_MODS.has(toks[j].u)) { mods.push(toks[j].u); j += 1; }
@@ -96,12 +104,13 @@ function readCreate(toks, i, out, top) {
   if (!q) return;
   const rec = { kind: kind.toLowerCase(), key: q.key, pos: i, line: toks[i].line, top, plain: !ifNotExists && !mods.includes('TEMP') && !mods.includes('TEMPORARY'), table: '' };
   if (kind === 'INDEX') {
+    // Cap 64 tokens for `ON <table>`: past it the table stays unknown, and an index with an unknown table never excuses a DROP INDEX (the firing side).
     for (let k = q.next; k < toks.length && k < q.next + 64 && !isPunct(toks[k], ';'); k += 1) {
       if (isWord(toks[k], 'CREATE')) break;
       if (isWord(toks[k], 'ON')) { const on = qname(toks, k + (isWord(toks[k + 1], 'ONLY') ? 2 : 1)); if (on) rec.table = on.key; break; }
     }
   }
-  if (kind === 'TABLE' && !emptyNewTable(toks, q.next)) rec.plain = false; // not provably an empty table
+  if (kind === 'TABLE' && !emptyNewTable(toks, q.next, ctx)) rec.plain = false; // not provably an empty table
   out.creates.push(rec);
 }
 
@@ -109,12 +118,15 @@ function readCreate(toks, i, out, top) {
  * A table creation that is provably EMPTY when it ends: a column list, and nothing that copies rows or shape from elsewhere
  * (`AS SELECT`, `AS TABLE`, `LIKE x`), attaches existing data (`PARTITION OF`) or takes a parent's (`INHERITS`).
  */
-function emptyNewTable(toks, from) {
+function emptyNewTable(toks, from, ctx) {
   if (!isPunct(toks[from], '(') || isWord(toks[from + 1], 'LIKE')) return false;
   let depth = 0;
-  for (let k = from; k < toks.length && k < from + 400; k += 1) {
+  // The whole statement is read (no lookahead cap): it ends at `;` or at a depth-0 CREATE (a T-SQL batch without `;`).
+  // The shared budget bounds the total; past it the analysis gives up and the line-anchored fallback still blocks.
+  for (let k = from; k < toks.length; k += 1) {
+    spendBudget(ctx, 1);
     const t = toks[k];
-    if (isPunct(t, ';')) return true;
+    if (isPunct(t, ';') || (depth === 0 && k > from && isWord(t, 'CREATE'))) return true;
     if (isPunct(t, '(')) { depth += 1; if (isWord(toks[k + 1], 'LIKE')) return false; } else if (isPunct(t, ')')) depth -= 1;
     else if (isWord(t, 'INHERITS') || (isWord(t, 'PARTITION') && isWord(toks[k + 1], 'OF'))) return false;
     else if (depth === 0 && isWord(t, 'AS') && (isWord(toks[k + 1], 'SELECT', 'TABLE', 'WITH', 'VALUES') || isPunct(toks[k + 1], '('))) return false;

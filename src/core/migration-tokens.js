@@ -110,8 +110,10 @@ function tokenize(text, reading = READINGS[0]) {
       const end = closeQuote(text, i, ch, limit, reading.backslash, lastQuote[ch], spend);
       if (end === -1) { push('p', ch); i += 1; continue; } // unterminated: re-read as code
       const body = text.slice(i + 1, end);
-      const head = body.slice(0, 80).replace(/^[\s"'`]+/, ''); // a Python """...""" reads as doubled quotes
-      if (ch !== '`' && EMBEDDED_STATEMENT_RE.test(head) && (ch === "'" || /\s/.test(body.slice(0, 80)))) {
+      // A Python """...""" reads as doubled quotes: skip any run of leading quotes and spaces (no length cap: a statement
+      // behind 100 spaces is still a statement, never data).
+      const lead = /^[\s"'`]*/.exec(body)[0].length;
+      if (ch !== '`' && EMBEDDED_STATEMENT_RE.test(body.slice(lead, lead + 40)) && (ch === "'" || /\s/.test(body))) {
         push('p', ';');
         embedEnd = end;
         i += 1;
@@ -134,12 +136,18 @@ function tokenize(text, reading = READINGS[0]) {
       let j = i + 1;
       while (j < n) {
         const c = text[j];
+        if (c === '$' && /^\$(?:[A-Za-z_]\w*)?\$/.test(text.slice(j, j + 80))) break; // `ATTACH$$` is a word then a dollar-quote mark
         if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c === '_' || c === '$') j += 1;
         else break;
       }
       const v = text.slice(i, j);
-      push('w', v, { u: v.toUpperCase() });
       spend(j - i);
+      if (v.length === 2 && (v === 'GO' || v === 'go' || v === 'Go' || v === 'gO') && isBatchSeparator(text, i, j)) {
+        push('p', ';'); // a T-SQL batch separator ends the statement before it
+        i = j;
+        continue;
+      }
+      push('w', v, { u: v.toUpperCase() });
       i = j;
       continue;
     }
@@ -148,6 +156,21 @@ function tokenize(text, reading = READINGS[0]) {
   }
   if (embedEnd >= 0) push('p', ';');
   return out;
+}
+
+/** A line that is exactly `GO` (any case), optionally with a repeat count and a comment: the T-SQL batch separator. */
+function isBatchSeparator(text, i, j) {
+  const lineStart = text.lastIndexOf('\n', i - 1) + 1;
+  if (!/^[ \t]*$/.test(text.slice(lineStart, i))) return false;
+  let e = text.indexOf('\n', j);
+  if (e === -1) e = text.length;
+  return /^[ \t]*\d{0,9}[ \t]*(?:--.*)?\r?$/.test(text.slice(j, e));
+}
+
+/** A shared step budget for the readers' lookahead: past it the analysis gives up (the line-anchored fallback still blocks). */
+function spendBudget(ctx, k) {
+  ctx.steps += k;
+  if (ctx.steps > ctx.max) throw new BudgetExceeded('reader budget exceeded');
 }
 
 /** Index of the quote that closes the one at `i` (doubled quotes and, if asked, backslash escapes), or -1. */
@@ -186,4 +209,4 @@ function qname(toks, i) {
   return parts.length ? { parts, key: parts.join('.'), last: parts[parts.length - 1], next: j } : null;
 }
 
-module.exports = { tokenize, blankComments, qname, isWord, isPunct, BudgetExceeded, READINGS };
+module.exports = { tokenize, blankComments, qname, isWord, isPunct, BudgetExceeded, READINGS, spendBudget };

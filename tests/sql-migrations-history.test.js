@@ -406,7 +406,7 @@ describe('destructive migrations: new blocks, history is advisory', () => {
     assert.deepStrictEqual(await fires(`CREATE TABLE t (id int) PARTITION BY RANGE (id);\nALTER TABLE t ATTACH PARTITION p FOR VALUES FROM (1) TO (9);\n${A}`, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 });
     const quiet = [
       'CREATE INDEX t_idx ON t (id);', 'CREATE UNIQUE INDEX t_u ON t (id);', 'COMMENT ON TABLE t IS \'x\';', 'GRANT SELECT ON t TO reader;', 'REVOKE ALL ON t FROM public;',
-      'SET search_path = public;', 'RESET search_path;', 'BEGIN;', 'COMMIT;', 'START TRANSACTION;',
+      'SET statement_timeout = 0;', 'SET lock_timeout = 0;', 'SET client_encoding = \'UTF8\';', 'RESET statement_timeout;', 'BEGIN;', 'COMMIT;', 'START TRANSACTION;',
       'CREATE TYPE color AS ENUM (\'red\');', 'CREATE EXTENSION IF NOT EXISTS pgcrypto;', 'CREATE SEQUENCE s;', 'CREATE SCHEMA other;',
       'CREATE TABLE u (id int);', 'ALTER TABLE t ADD COLUMN b int;', 'ALTER TABLE t ADD CONSTRAINT k UNIQUE (id);', 'ALTER TABLE t ALTER COLUMN id SET DEFAULT 1;',
       'ALTER TABLE t DROP COLUMN b;', 'ALTER TABLE t OWNER TO app;', 'ALTER TABLE t RENAME TO t;', 'ALTER TABLE t ENABLE ROW LEVEL SECURITY;',
@@ -417,6 +417,69 @@ describe('destructive migrations: new blocks, history is advisory', () => {
       const r = await fires(text, 'sql:add-notnull-no-default:', null);
       assert.deepStrictEqual(r, { s: 0, d: 0 }, text);
     }
+  });
+
+  // -- the accept list reads whole statements: nothing past a lookahead cap is ever treated as harmless --------------
+  it('LONG STATEMENTS: ATTACH PARTITION, INHERIT or ENABLE TRIGGER after 120 and after 1,000 ADD COLUMN clauses still cancel the exemption', async () => {
+    const T = 'CREATE TABLE t (id int);\n';
+    const ADD = 'ALTER TABLE t ADD COLUMN c int NOT NULL;';
+    const cols = (n) => Array.from({ length: n }, (_, i) => `ADD COLUMN x${i} int`).join(', ');
+    for (const n of [120, 1000]) {
+      for (const tail of ['ATTACH PARTITION p FOR VALUES FROM (1) TO (9)', 'INHERIT parent', 'ENABLE TRIGGER ALL', 'ENABLE ALWAYS TRIGGER trg', 'SET SCHEMA other']) {
+        const text = `${T}ALTER TABLE t ${cols(n)}, ${tail};\n${ADD}`;
+        assert.deepStrictEqual(await fires(text, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, `${n} clauses then ${tail}`);
+      }
+      // twin: the same long statement with nothing dangerous in it stays harmless
+      const quiet = `${T}ALTER TABLE t ${cols(n)}, ENABLE ROW LEVEL SECURITY;\n${ADD}`;
+      assert.deepStrictEqual(await fires(quiet, 'sql:add-notnull-no-default:', null), { s: 0, d: 0 }, `${n} clauses, harmless`);
+    }
+  });
+
+  it('LONG STATEMENTS: a table creation or routine header longer than any lookahead cap is judged on its whole statement', async () => {
+    const A = 'ALTER TABLE t ADD COLUMN c int NOT NULL;';
+    const cols = (n) => Array.from({ length: n }, (_, i) => `x${i} int`).join(', ');
+    for (const tail of ['INHERITS (parent)', 'PARTITION OF parent FOR VALUES IN (1)']) {
+      const text = `CREATE TABLE t (${cols(300)}) ${tail};\n${A}`.replace('\\\n', '\n');
+      assert.deepStrictEqual(await fires(text, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, tail);
+    }
+    assert.deepStrictEqual(await fires(`CREATE TABLE t (${cols(300)});\n${A}`.replace('\\\n', '\n'), 'sql:add-notnull-no-default:', null), { s: 0, d: 0 }, 'twin: a wide plain table is still empty');
+    const params = Array.from({ length: 300 }, (_, i) => `p${i} int`).join(', ');
+    const routine = `CREATE PROCEDURE p(${params}) BEGIN UPDATE t SET c = 0; END;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;`.replace('\\\n', '\n');
+    assert.deepStrictEqual(await fires(routine, 'sql:set-notnull:', null), { s: 1, d: 0 }, 'an UPDATE inside a long-headed routine body is not top-level');
+    assert.deepStrictEqual(await fires('UPDATE t SET c = 0;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;'.replace('\\\n', '\n'), 'sql:set-notnull:', null), { s: 0, d: 0 });
+    // a statement behind a long run of spaces inside a string is still a statement
+    assert.deepStrictEqual(await fires(`SELECT 1; EXECUTE '${' '.repeat(200)}DROP TABLE users';`, 'sql:drop-table:', 'data:migration-drop'), { s: 1, d: 1 });
+    assert.deepStrictEqual(await fires(`SELECT '${' '.repeat(200)}see the DROP TABLE page';`, 'sql:drop-table:', 'data:migration-drop'), { s: 0, d: 0 });
+  });
+
+  it('SEARCH PATH: SET search_path, SET SCHEMA, RESET search_path and ALTER ... SET SCHEMA leave the accept list (an unqualified name may mean another table); other SET forms stay', async () => {
+    const T = 'CREATE TABLE t (id int);';
+    const A = 'ALTER TABLE t ADD COLUMN c int NOT NULL;';
+    for (const middle of [
+      'SET search_path = other;', 'SET LOCAL search_path TO other;', 'SET SESSION search_path = other, public;', "SET SCHEMA 'other';",
+      'RESET search_path;', 'RESET ALL;', 'ALTER TABLE t SET SCHEMA other;', 'ALTER ROLE app SET search_path = other;', 'ALTER DATABASE d SET search_path = other;',
+    ]) {
+      assert.deepStrictEqual(await fires(`${T}\n${middle}\n${A}`.replace('\\\n', '\n'), 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, middle);
+    }
+    for (const middle of ['SET statement_timeout = 0;', 'SET LOCAL lock_timeout = 0;', 'SET client_min_messages = warning;', 'RESET lock_timeout;']) {
+      assert.deepStrictEqual(await fires(`${T}\n${middle}\n${A}`.replace('\\\n', '\n'), 'sql:add-notnull-no-default:', null), { s: 0, d: 0 }, middle);
+    }
+  });
+
+  it('T-SQL BATCHES: a line that is exactly GO ends the statement, so what follows is classified (and what cannot be classified cancels the exemption)', async () => {
+    const A = 'ALTER TABLE t ADD c INT NOT NULL';
+    const insert = `CREATE TABLE t (id INT)\nGO\nINSERT INTO t VALUES (1)\nGO\n${A}`;
+    for (const text of [
+      insert, insert.replace(/GO/g, 'go'), insert.replace(/GO/g, 'GO 1'), insert.replace(/GO/g, '  GO  -- batch'), insert.replace(/\n/g, '\r\n'),
+      `CREATE TABLE t (id INT)\nGO\nEXEC seed_t\nGO\n${A}`,
+    ]) {
+      assert.deepStrictEqual(await fires(text, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, JSON.stringify(text));
+    }
+    // twins: harmless batches stay exempt; the COLUMN keyword may be omitted; a default or a constraint is not the hazard
+    assert.deepStrictEqual(await fires(`CREATE TABLE t (id INT)\nGO\nCREATE INDEX i ON t (id)\nGO\n${A}`, 'sql:add-notnull-no-default:', null), { s: 0, d: 0 });
+    assert.deepStrictEqual(await fires(A, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, 'the COLUMN keyword may be omitted');
+    assert.deepStrictEqual(await fires(`${A} DEFAULT 0`, 'sql:add-notnull-no-default:', null), { s: 0, d: 0 });
+    assert.deepStrictEqual(await fires('ALTER TABLE t ADD CONSTRAINT k UNIQUE (id)', 'sql:add-notnull-no-default:', null), { s: 0, d: 0 }, 'a constraint is not a column');
   });
 
   it('FIRE / QUIET twins: only a plain table creation with a column list is an empty new table (UNLOGGED is; PARTITION OF, INHERITS, no column list are not)', async () => {
@@ -438,7 +501,7 @@ describe('destructive migrations: new blocks, history is advisory', () => {
 
   it('LINEAR: CPU time at 8n over n stays near 8 for every shape a quadratic reader would blow up on (child process, CPU time, best of three)', () => {
     const { spawnSync } = require('child_process');
-    // n = 8000 takes ~10-70 ms per shape, so the 8n/n ratio is not noise.
+    // n is chosen per shape so the n run costs at least 15 ms (the ratio is not noise); the 8n run of a quadratic reader still finishes.
     const script = `
       const { analyzeSql } = require(${JSON.stringify(path.join(__dirname, '..', 'src', 'core', 'migration-history'))});
       const shapes = {
@@ -452,9 +515,15 @@ describe('destructive migrations: new blocks, history is advisory', () => {
         'drop and create index': (n) => 'DROP INDEX i;\\nCREATE INDEX i ON t(a);\\n'.repeat(n),
         'updates without terminators': (n) => 'UPDATE t SET c=0 '.repeat(n),
       };
-      const cpu = (text) => { let best = Infinity; for (let r = 0; r < 3; r += 1) { const a = process.cpuUsage(); analyzeSql(text); const d = process.cpuUsage(a); best = Math.min(best, (d.user + d.system) / 1000); } return best; };
+      const cpu = (text, reps = 3) => { let best = Infinity; for (let r = 0; r < reps; r += 1) { const a = process.cpuUsage(); analyzeSql(text); const d = process.cpuUsage(a); best = Math.min(best, (d.user + d.system) / 1000); } return best; };
       const out = {};
-      for (const [name, make] of Object.entries(shapes)) { const n = 8000; out[name] = [cpu(make(n)), cpu(make(8 * n))]; }
+      // n grows until one run costs >= 15 ms, then 8n is measured: a quadratic reader takes ~1 s at 8n instead of minutes.
+      for (const [name, make] of Object.entries(shapes)) {
+        let n = 250; let a = cpu(make(n));
+        while (a < 15 && n < 64000) { n *= 2; a = cpu(make(n)); }
+        out[name] = [a, cpu(make(8 * n), a < 40 ? 3 : 1)]; // one rep once a run is slow: a quadratic reader must finish, not time out
+        if (out[name][1] / Math.max(out[name][0], 5) > 40) break; // already far past linear: stop here
+      }
       console.log(JSON.stringify(out));
     `;
     const run = () => {
