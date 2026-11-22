@@ -456,7 +456,7 @@ export async function POST(req: NextRequest) {
     };
   };
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { computeHealthScore, deriveModuleCoverage, deriveFreeCheckNames, LIVE_URL_MODULES } = require("@/app/lib/health-score") as {
+  const { computeHealthScore, completenessOf, deriveModuleCoverage, deriveFreeCheckNames, LIVE_URL_MODULES } = require("@/app/lib/health-score") as {
     computeHealthScore: (
       clusters: Array<{ severity: string; isHighSignal: boolean; count: number; ruleKey?: string }>,
       moduleCoverage?: { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> },
@@ -468,6 +468,7 @@ export async function POST(req: NextRequest) {
       summary: string;
       coverage?: { totalModules: number; checkedModules: number; notCheckedModules: string[] };
     };
+    completenessOf: (cov: { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> }) => unknown;
     deriveModuleCoverage: (results: typeof summary.results) => { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> };
     deriveFreeCheckNames: (results: typeof summary.results, liveModules?: string[]) => Array<{ module: string; status: 'checked' | 'not-checked'; reason?: string; duration?: number; checks: Array<{ name: string; passed: boolean; severity: string }> }>;
     LIVE_URL_MODULES: string[];
@@ -579,6 +580,12 @@ export async function POST(req: NextRequest) {
       score: healthScore.score,
       grade: healthScore.grade,
       summary: healthScore.summary,
+      // The one completeness verdict, counting the top-level page-content entry too.
+      completeness: completenessOf({
+        totalModules: moduleCoverage.totalModules + contentNotChecked.length,
+        checkedModules: moduleCoverage.checkedModules,
+        notChecked: moduleCoverage.notChecked.concat(contentNotChecked),
+      }),
     },
     // Was the page's main content read? inspected:false = a client-rendered shell
     // or JS-filled iframe was graded on its wrapper only (score capped, listed below).
