@@ -477,6 +477,56 @@ function integerNames(text) {
   }
   return names;
 }
+// Time and count quantities named like money (Merjax src/lib/ci-burst-guard.ts:
+// `const cost = Math.ceil(ms / HOUR_MS); margin -= cost;`, machine-hours). The
+// evidence is the declaration itself: every `const|let|var NAME = <init>` in the
+// file has an initializer that (a) carries a time/count unit word (`hours`,
+// `HOUR_MS`, `durationMs`, `length`, `count`) or is an integer-pinned
+// `Math.ceil|floor|round|trunc(...)`, and (b) carries NO currency signal (a
+// money word, `rate`, `fx`, `qty`). A name with any declaration that fails
+// either test is not exempt, so `const cost = Math.ceil(row.amount)` and
+// `cost = hours * rate` keep firing. Names never declared in the file are unknown.
+const UNIT_WORDS = new Set([
+  'hour', 'hours', 'minute', 'minutes', 'min', 'mins', 'second', 'seconds', 'sec', 'secs',
+  'ms', 'millis', 'milliseconds', 'duration', 'elapsed', 'uptime', 'timeout', 'ticks',
+  'count', 'counts', 'length', 'size',
+]);
+const UNIT_DECL_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]{1,80}?)?=(?![=>])\s*([^;]{0,200})/g;
+const UNIT_INT_CALL_RE = /^\s*(?:Math\.max\(\s*\d+\s*,\s*)?Math\.(?:floor|round|trunc|ceil)\s*\(/;
+function initializerIsUnitDerived(init) {
+  const ids = String(init).match(/[A-Za-z_$][\w$]*/g) || [];
+  let unit = UNIT_INT_CALL_RE.test(init);
+  for (const id of ids) {
+    for (const w of nameWords(id)) {
+      if (MONEY_NAME_RE.test(w) || w === 'rate' || w === 'fx' || w === 'qty') return false;
+      if (UNIT_WORDS.has(w)) unit = true;
+    }
+  }
+  return unit;
+}
+function unitDerivedNames(maskedLines) {
+  const verdict = new Map();
+  const decl = new RegExp(UNIT_DECL_RE.source, 'g');
+  for (const line of maskedLines) {
+    if (!line || line.length > 2000 || !/\b(?:const|let|var)\b/.test(line)) continue;
+    decl.lastIndex = 0;
+    let m;
+    while ((m = decl.exec(line)) !== null) {
+      const ok = initializerIsUnitDerived(m[2]);
+      verdict.set(m[1], (verdict.has(m[1]) ? verdict.get(m[1]) : true) && ok);
+    }
+  }
+  const names = new Set();
+  for (const [name, ok] of verdict) if (ok) names.add(name);
+  return names;
+}
+// Every money-named identifier on the statement (the target and the right side)
+// is a declared time/count quantity: nothing on the line is a currency value.
+function statementIsUnitQuantities(code, unitNames) {
+  const ids = String(code).match(/[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*/g) || [];
+  const money = ids.filter((id) => MONEY_NAME_RE.test(id.split('.').pop()));
+  return money.length > 0 && money.every((id) => unitNames.has(id));
+}
 const INT_CONSTANT_RE = /^\s*(?:\d[\d_]*|[A-Z][A-Z0-9_]*)\b(?!\s*[.(\w])/;
 function isIntegerTimesConstant(line, mArith, opIdx, intNames) {
   if (mArith[2] !== '*' || !intNames.has(mArith[1])) return false;
@@ -709,6 +759,7 @@ class MoneyFloatModule extends BaseModule {
     const layout = LAYOUT_CONTEXT_RE.test(text);
     const countKeys = sqlCountKeys(text);
     const intNames = integerNames(text);
+    const unitNames = unitDerivedNames(masked);
     // issue #771 (GT-06): lines inside a toCents/fromMicros-shaped
     // conversion helper are the fix, not the bug — see computeConversionExemptLines.
     const conversionExempt = computeConversionExemptLines(masked);
@@ -717,7 +768,7 @@ class MoneyFloatModule extends BaseModule {
     for (let i = 0; i < lines.length; i += 1) {
       const code = masked[i] || '';
       if (!code.trim() || this._suppressed(lines, i) || conversionExempt[i]) continue;
-      const at = { rel, line: i + 1, sev, fileHasMoneyContext, countKeys, intNames, layout };
+      const at = { rel, line: i + 1, sev, fileHasMoneyContext, countKeys, intNames, unitNames, layout };
       if (!hasLibrary) {
         issues += this._castRule(code, at, result);
         issues += this._arithmeticRule(code, at, result);
@@ -780,6 +831,7 @@ class MoneyFloatModule extends BaseModule {
       // Integer minor units added or subtracted are exact.
       const additive = mCompound[2] === '+=' || mCompound[2] === '-=';
       if (additive && (isMinorUnitsIdentifier(mCompound[1]) || rhsIsAllMinorUnits(rhs))) return 0;
+      if (statementIsUnitQuantities(code, at.unitNames)) return 0;
       const fires = generic
         ? hasCorroboratingMoneyIdentifier(code, mCompound[1]) && !isTrivialIncrementRhs(rhs)
         : true;
