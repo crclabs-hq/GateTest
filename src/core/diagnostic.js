@@ -24,7 +24,8 @@ const DIAGNOSTIC_MAX = 500;
 function diagnosticText(err, max = DIAGNOSTIC_MAX) {
   let text;
   try {
-    if (err && typeof err === 'object' && typeof err.message === 'string' && err.message) text = err.message;
+    if (err instanceof Error) text = typeof err.message === 'string' ? err.message : '';
+    else if (err && typeof err === 'object' && typeof err.message === 'string') text = err.message;
     else if (typeof err === 'string') text = err;
     else if (err === undefined || err === null) text = '';
     else text = String(err);

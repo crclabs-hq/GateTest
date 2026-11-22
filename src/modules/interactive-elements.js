@@ -38,7 +38,7 @@
 
 const path = require('path');
 const BaseModule = require('./base-module');
-const { splitDiagnostics } = require('../core/diagnostic');
+const { splitDiagnostics, diagnosticText } = require('../core/diagnostic');
 const { checkUrl, fetchPage } = require('./live-crawler-http-helpers');
 const { NODE_EGRESS_GUARD, guardBrowserContext } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
@@ -245,7 +245,7 @@ class InteractiveElementsModule extends BaseModule {
           try {
             response = await page.goto(url, { timeout, waitUntil: 'load' });
           } catch (err) {
-            stats.pageErrors.push({ url, message: err.message || String(err) });
+            stats.pageErrors.push({ url, error: diagnosticText(err) });
             continue;
           }
         }
@@ -399,7 +399,7 @@ class InteractiveElementsModule extends BaseModule {
           stats.deadButtons.push({ description: btn.description, url: pageUrl });
         }
       } catch (err) {
-        stats.buttonErrors.push({ description: btn.description, url: pageUrl, message: err.message || String(err) });
+        stats.buttonErrors.push({ description: btn.description, url: pageUrl, error: diagnosticText(err) });
       }
 
       await this._dismissModals(page);
@@ -576,7 +576,7 @@ class InteractiveElementsModule extends BaseModule {
       result.addCheck('interactive-elements:page-errors', false, {
         severity: 'warning',
         message: `${stats.pageErrors.length} page(s) failed to load during the crawl`,
-        ...splitDiagnostics(stats.pageErrors.slice(0, 15), 'message'),
+        ...splitDiagnostics(stats.pageErrors.slice(0, 15)),
       });
     }
 
@@ -605,7 +605,7 @@ class InteractiveElementsModule extends BaseModule {
         result,
         `Interactive-element crawl of ${baseUrl} did not load any page — links and buttons were NOT checked` +
           (stats.unreachablePages[0] && stats.unreachablePages[0].blocked ? ` (${stats.unreachablePages[0].blocked})` : startStatus ? ` (the start URL returned HTTP ${startStatus})` : ''),
-        stats.pageErrors.length > 0 ? stats.pageErrors[0].message : undefined
+        stats.pageErrors.length > 0 ? stats.pageErrors[0].error : undefined
       );
     } else if (stats.brokenLinks.length > 0) {
       result.addCheck('interactive-elements:broken-links', false, {
@@ -639,7 +639,7 @@ class InteractiveElementsModule extends BaseModule {
       result.addCheck('interactive-elements:button-errors', false, {
         severity: 'error',
         message: `${stats.buttonErrors.length} button(s) threw an uncaught error when clicked`,
-        details: stats.buttonErrors.slice(0, 30),
+        ...splitDiagnostics(stats.buttonErrors.slice(0, 30)),
         suggestion: 'Fix the uncaught exception — add error handling around the click handler',
       });
     }

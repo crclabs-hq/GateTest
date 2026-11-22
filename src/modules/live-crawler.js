@@ -16,7 +16,7 @@
  */
 
 const BaseModule = require('./base-module');
-const { failureDetails } = require('../core/diagnostic');
+const { failureDetails, splitDiagnostics } = require('../core/diagnostic');
 const { URL } = require('url');
 const { checkUrl, setHostPacing, setPolitenessBudget, politenessBudgetState, getSuggestion, extractDeclaredIconHref, normaliseCrawlUrl } = require('./live-crawler-http-helpers');
 const { crawlWithBrowser } = require('./live-crawler-browser-engine');
@@ -521,7 +521,7 @@ class LiveCrawlerModule extends BaseModule {
       for (const [type, errs] of Object.entries(grouped)) {
         result.addCheck(`crawl:error:${type}`, false, {
           message: `${errs.length} "${type}" error(s) found`,
-          details: errs.map(e => ({ url: e.url, message: e.message })),
+          ...splitDiagnostics(errs.map(e => ({ url: e.url, message: e.message, ...(e.diagnostic ? { error: e.diagnostic } : {}) }))),
           suggestion: getSuggestion(type),
         });
       }

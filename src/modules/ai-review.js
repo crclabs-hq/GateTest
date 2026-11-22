@@ -167,7 +167,7 @@ class AiReviewModule extends BaseModule {
       result.addCheck('ai-review:error', false, {
         severity: 'warning',
         ...failureDetails('AI review could not run.', err),
-        suggestion: 'Check ANTHROPIC_API_KEY is valid and has available credits',
+        suggestion: 'Check the AI API key is valid and has available credits',
       });
     }
   }

@@ -133,7 +133,7 @@ class EstateModule extends BaseModule {
           }
         }
       } catch (err) {
-        notes.push(`hosts.txt could not be read: ${err.message}`); // error-ok — surfaced as not-checked
+        notes.push('hosts.txt could not be read'); // error-ok — surfaced as not-checked
       }
     }
     const hosts = [];
