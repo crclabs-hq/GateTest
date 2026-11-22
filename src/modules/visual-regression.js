@@ -357,7 +357,8 @@ class VisualRegressionModule extends BaseModule {
     } catch (err) {
       if (err && err.refused) {
         // Refused by bot protection: nothing was compared, and it says nothing about the page.
-        this._notChecked(result, `Could not capture screenshot for ${route} (${viewport.name}).`, err);
+        // a refusal's text is the engine's own sentence (accessBlock), not an exception's
+        this._notChecked(result, `Could not capture screenshot for ${route} (${viewport.name}): ${err.message}`);
         return;
       }
       result.addCheck(checkName, false, {

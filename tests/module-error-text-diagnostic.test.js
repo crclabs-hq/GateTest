@@ -71,6 +71,7 @@ const ALLOWED_LINES = [
   ['src/modules/runtime-errors.js', 'message: err && err.message', 'the customer page\'s own pageerror event'],
   ['src/modules/explorer.js', 'jsErrors.push', 'the customer page\'s own pageerror event'],
   ['src/modules/live-crawler-browser-engine.js', 'jsErrors.push', 'the customer page\'s own pageerror event'],
+  ['src/modules/visual-regression.js', '(${viewport.name}): ${err.message}`);', 'in the err.refused branch the message is accessBlock\'s own authored refusal sentence, not an exception'],
   ['src/modules/estate-helpers.js', 'done({ error: { code', 'a probe\'s own socket error object, carried as evidence of the host probed; follow-up'],
 ];
 

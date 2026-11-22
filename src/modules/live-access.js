@@ -75,9 +75,9 @@ async function pageTitle(page) {
   }
 }
 
-/** Plain-English reason for a navigation that threw (DNS, refused, TLS, timeout). */
-function unreachableReason(url, message) {
-  return `${url} could not be loaded (${String(message || 'unknown error').split(/\r?\n/)[0].slice(0, 200)}) — nothing was inspected`;
+/** Plain-English reason for a navigation that threw (DNS, refused, TLS, timeout). The error text is the caller's diagnostic. */
+function unreachableReason(url) {
+  return `${url} could not be loaded — nothing was inspected`;
 }
 
 /**
