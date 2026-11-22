@@ -242,7 +242,13 @@ const HTTP_HANDLER_RE = new RegExp([
   String.raw`\b(?:defineEventHandler|eventHandler)\s*\(`,
   String.raw`\b(?:NextRequest|NextApiRequest|NextApiResponse)\b`,
   String.raw`\b(?:module\.)?exports\.handler\b`,
-  String.raw`\bmodule\.exports\s*=\s*(?:async\s*)?\(\s*req\b`,
+  String.raw`\bmodule\.exports\s*=\s*(?:async\s+)?(?:function\b[^(]*)?\(\s*(?:req|request|_req|event|ctx|c)\b`,
+  String.raw`\bmodule\.exports\s*=\s*(?:app|router|server|handler|api)\b`,
+  // Hono / Elysia / Workers apps: the app object is the export, `app.on(...)` / `app.fetch` its routes
+  String.raw`\bexport\s+default\s+(?:app|router|server|api|handler)\b`,
+  String.raw`\bexport\s+default\s*\{[^}]*\bfetch\b`,
+  String.raw`\b(?:app|router|server|fastify|api|hono)\s*\.\s*(?:on|fetch|request|mount|basePath)\s*\(`,
+  String.raw`\bnew\s+(?:Hono|Elysia|Koa)\s*\(|\bexpress\s*\(\s*\)`,
   // express / fastify / hono / koa / elysia route calls: any receiver, a string path first
   String.raw`\.\s*(?:get|post|put|patch|delete|all|route|use)\s*\(\s*['"\`/]`,
   String.raw`\b(?:router|app|server|fastify|api)\s*\.\s*(?:get|post|put|patch|delete|use|all|route)\s*\(`,
@@ -271,9 +277,11 @@ function isOfflinePath(rel, content) {
   return conventionalPrefix(dirs.slice(0, at)) && !HTTP_HANDLER_RE.test(content || '');
 }
 
-// The text of the call whose `(` is at `open`, balanced on the MASKED lines (so a paren in a
-// string cannot unbalance it) but read from the RAW ones (a `${x.id}` in a template, a SQL
-// literal). At most 60 lines.
+// The text of the STATEMENT CHAIN the call whose `(` is at `open` belongs to: that call and every call chained
+// after it (`db.select().from(t).where(eq(t.id, j.id)).limit(5)`), balanced on the MASKED lines (so a paren in a
+// string cannot unbalance it) but read from the RAW ones (a `${x.id}` in a template, a SQL literal). The chain
+// ends at the first `;`, `,` or unmatched closer at depth 0, or at a line that does not continue with `.`.
+// At most 60 lines. Every exemption judges this text, never only the first call's parentheses.
 function callText(masked, lines, line, open) {
   let depth = 0;
   let out = '';
@@ -281,11 +289,15 @@ function callText(masked, lines, line, open) {
     const text = masked[i];
     const raw = lines[i] || '';
     for (let j = i === line ? open : 0; j < text.length; j += 1) {
-      out += raw[j] === undefined ? text[j] : raw[j];
-      if (text[j] === '(') depth += 1;
-      else if (text[j] === ')') { depth -= 1; if (depth === 0) return out; }
+      const ch = text[j];
+      if (depth === 0 && j > (i === line ? open : -1) && /[;,)}\]]/.test(ch)) return out;
+      out += raw[j] === undefined ? ch : raw[j];
+      if ('([{'.includes(ch)) depth += 1;
+      else if (')]}'.includes(ch)) depth -= 1;
     }
     out += '\n';
+    const next = masked.slice(i + 1, i + 4).find((l) => l.trim());
+    if (depth === 0 && !/^\s*(?:\?\.|\.(?!\.))/.test(next || '')) return out;
   }
   return out;
 }
@@ -299,14 +311,37 @@ function callText(masked, lines, line, open) {
 // `rows[i]`, a destructuring of any of them. The fixed point is computed ONCE per loop (one scan of its
 // assignments, a Set, bounded sweeps) and every query in the loop reuses it; past the caps nothing is
 // proven and the finding stays an error.
-const LOOP_REGION_MAX_LINES = 400;
+// `_walk` stops a loop's body at 200 lines, so a loop region is at most that long unless its header itself
+// spans lines; the cap is that same 200 (a region past it is never proven: the finding stays an error).
+const LOOP_REGION_MAX_LINES = 200;
 const LOOP_ASSIGN_MAX = 400;
+// Bracket matching is linear per bracket: past this many characters (a minified line) nothing is proven.
+const LOOP_REGION_MAX_CHARS = 24000;
 const LOOP_SWEEP_MAX = 12;
-const EXPR_KEYWORDS = new Set(['await', 'new', 'typeof', 'void', 'in', 'of', 'instanceof', 'true', 'false', 'null', 'undefined', 'NaN', 'Infinity', 'this', 'async', 'function', 'return', 'as']);
+const EXPR_KEYWORDS = new Set(['await', 'new', 'typeof', 'void', 'in', 'of', 'instanceof', 'true', 'false', 'null', 'undefined', 'NaN', 'Infinity', 'async', 'function', 'return', 'as']);
 const PURE_FREE_CALLS = new Set(['Math', 'Number', 'String', 'Boolean', 'parseInt', 'parseFloat', 'BigInt', 'Date', 'Array', 'Object', 'JSON',
   'eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'and', 'or', 'not', 'inArray', 'notInArray', 'like', 'ilike', 'between', 'isNull', 'isNotNull', 'sql', 'desc', 'asc']);
 const PURE_METHODS = new Set(['map', 'filter', 'flatMap', 'some', 'every', 'join', 'includes', 'concat', 'toISOString', 'getTime', 'toString',
   'trim', 'toLowerCase', 'toUpperCase', 'floor', 'ceil', 'round', 'abs', 'min', 'max', 'keys', 'values', 'sql', 'raw', 'isArray', 'from']);
+// Builder methods of a query CHAIN (`db.select().from(t).where(...).limit(n)`): the chain is judged by its
+// arguments, never by these names.
+const CHAIN_METHODS = new Set(['from', 'where', 'and', 'or', 'limit', 'offset', 'orderBy', 'groupBy', 'having', 'innerJoin', 'leftJoin', 'rightJoin',
+  'fullJoin', 'join', 'select', 'set', 'values', 'returning', 'execute', 'then', 'catch', 'finally', 'onConflictDoUpdate', 'onConflictDoNothing', 'distinct',
+  'whereIn', 'whereNotIn', 'andWhere', 'orWhere', 'orderByRaw', 'skip', 'take', 'lean', 'exec', 'with', 'for', 'all', 'get', 'first']);
+// What a method may do to the object it is called on. A mutator makes its base per-item; a method that is
+// neither a mutator nor a reader is UNKNOWN and does the same (an iterator's `next()`, `hasNext()`).
+const MUTATING_METHODS = new Set(['pop', 'shift', 'splice', 'sort', 'reverse', 'fill', 'copyWithin', 'delete', 'clear', 'assign']);
+// `list.push(v)`, `unshift`, `add`, `set(k, v)`, `append` on a bare name add what they are GIVEN: judged by the value pushed
+// (PUSH_RE), so `frontier.push(kid.id)` of a fetched batch stays safe and `ids.push(users[k++].id)` is per-item.
+// Anything deeper than `base.push(` (`state.items.push(…)`) is a write to the base.
+const VALUE_WRITES = new Set(['push', 'unshift', 'add', 'set', 'append']);
+const READ_METHODS = new Set([...PURE_METHODS, 'slice', 'at', 'find', 'findLast', 'findIndex', 'findLastIndex', 'indexOf', 'lastIndexOf', 'forEach', 'entries', 'has',
+  'get', 'reduce', 'reduceRight', 'flat', 'toSorted', 'toReversed', 'toSpliced', 'with', 'startsWith', 'endsWith', 'split', 'replace', 'replaceAll', 'match',
+  'substring', 'substr', 'charAt', 'padStart', 'padEnd', 'toFixed', 'localeCompare', 'toLocaleString', 'valueOf']);
+const GLOBAL_BASES = new Set(['Math', 'JSON', 'Object', 'Array', 'Number', 'String', 'Date', 'console', 'Promise', 'process', 'Reflect', 'BigInt', 'Boolean',
+  'Symbol', 'Buffer', 'Intl', 'Set', 'Map', 'WeakMap', 'globalThis', 'window', 'document']);
+const CALL_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'await', 'void', 'super', 'import', 'delete', 'throw',
+  'in', 'of', 'else', 'do', 'async', 'yield', 'case', 'knex', 'db', 'getRepository']);
 
 // Source text with comments and string contents removed; a template literal keeps only its `${…}` expressions.
 function codeOnly(src) {
@@ -340,9 +375,9 @@ function codeOnly(src) {
 }
 const TOKEN_RE = /[A-Za-z_$][\w$]*|\d[\w.]*|\.\.\.|\?\.|=>|\S/g;
 
-// True when EVERY value the expression reads is safe: no unsafe variable, no call to an unknown function
-// or method, no index other than a literal or `x[x.length - 1]`.
-function exprIsSafe(rawExpr, unsafe, self) {
+// True when EVERY value the expression reads is safe: no unsafe variable, no `this`, no call to an unknown
+// function or method, no index other than a literal or `x[x.length - 1]`.
+function exprIsSafe(rawExpr, unsafe, self, chain = false) {
   const text = codeOnly(rawExpr);
   const local = new Set();
   for (const m of text.matchAll(/\(([^()]*)\)\s*=>|([A-Za-z_$][\w$]*)\s*=>|\bfunction\s*[\w$]*\s*\(([^()]*)\)/g)) {
@@ -355,8 +390,9 @@ function exprIsSafe(rawExpr, unsafe, self) {
     const next = toks[k + 1];
     if (/^[A-Za-z_$]/.test(v)) {
       if (prev === '.' || prev === '?.') {
-        if (next === '(' && !PURE_METHODS.has(v) && !(v === 'at' && toks[k + 2] === '-' && toks[k + 3] === '1')) return false;
-      } else if (EXPR_KEYWORDS.has(v)) continue;
+        if (next === '(' && !PURE_METHODS.has(v) && !(chain && CHAIN_METHODS.has(v)) && !(v === 'at' && toks[k + 2] === '-' && toks[k + 3] === '1')) return false;
+      } else if (v === 'this') return false; // the receiver's state is unknowable from here
+      else if (EXPR_KEYWORDS.has(v)) continue;
       else if (next === ':' && (prev === '{' || prev === ',')) continue;
       else if (next === '(' && !local.has(v)) { if (!PURE_FREE_CALLS.has(v)) return false; }
       else if (unsafe.has(v) && v !== self && !local.has(v)) return false;
@@ -382,8 +418,18 @@ function bindingNames(lhs) {
   return [...t.matchAll(/([A-Za-z_$][\w$]*)(\s*:)?/g)].filter((m) => !m[2]).map((m) => m[1]);
 }
 const ASSIGN_RE = /(?<![\w$.])(?:(?:const|let|var)\s+)?(\{[^{}]*\}|\[[^[\]]*\]|[A-Za-z_$][\w$]*)\s*(?::\s*[\w$.<>[\]| ]+?\s*)?(\+=|-=|\*=|\/=|%=|\*\*=|\?\?=|\|\|=|&&=|=)(?![=>])|(?<![\w$.])([A-Za-z_$][\w$]*)\s*(\+\+|--)|(?:\+\+|--)\s*([A-Za-z_$][\w$]*)/g;
-const FOR_VAR_RE = /\bfor\s*(?:await\s*)?\(\s*(?:const|let|var)\s+(\{[^{}]*\}|\[[^[\]]*\]|[A-Za-z_$][\w$]*)\s+(of|in)\s+/g;
-const PUSH_RE = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\.\s*(?:push|add|unshift)\s*\(/g;
+const FOR_VAR_RE = /\bfor\s*(?:await\s*)?\(\s*(?:(?:const|let|var)\s+)?(\{[^{}]*\}|\[[^[\]]*\]|[A-Za-z_$][\w$]*)\s+(of|in)\s+/g;
+const PUSH_RE = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\.\s*(?:push|add|unshift|set|append)\s*\(/g;
+
+// The end of a call's arguments: the unmatched `)` after `from`.
+function argsEnd(text, from) {
+  let depth = 0;
+  for (let j = from; j < text.length; j += 1) {
+    if ('([{'.includes(text[j])) depth += 1;
+    else if (')]}'.includes(text[j])) { depth -= 1; if (depth < 0) return j; }
+  }
+  return text.length;
+}
 
 // The expression an assignment writes: from `from` to a `;`, an unmatched `)`/`}`/`]`, or a line end at depth 0.
 function rhsEnd(text, from) {
@@ -403,18 +449,189 @@ function rhsEnd(text, from) {
   return text.length;
 }
 
-// Per loop, once: the unsafe-name set and the batch-derived set.
-function analyseLoop(masked, lines, loop) {
-  const a = { capped: false, unsafe: new Set(), batch: new Set(), assigns: new Map(), resultOf: new Map() };
+// ---- State a loop changes without assigning a bare name (ASSIGN_RE cannot see these) ---------------------
+// Inside the loop region ANY of these makes the BASE identifier per-item for the whole loop, wherever it is
+// read, `x[0]` and `x.at(-1)` included: a write to a member or element (`s.cur = …`, `o['k'] = …`, `ids[0] = …`,
+// `a.b += …`, `a.b++`, `delete a.b`); a mutator (`q.shift()`, `pop`, `splice`, `sort`, `reverse`, `fill`, `delete`…; `push`/`unshift`/`add`/`set` by the value given);
+// a method that is neither a mutator nor a reader (`it.next()`); `Object.assign(a, …)`; destructuring with a
+// default (see analyseLoop); passing the bare name to an unknown free call (`advance(state)`). A query result
+// (`batch`) is spared the last two, never the mutators and writes.
+const WRITE_TAIL_RE = /^\s*(?:(?:\*\*|\?\?|\|\||&&|>>>|<<|>>|[-+*/%&|^])?=(?![=>])|\+\+|--)/;
+const IDENT_AT_RE = /[A-Za-z_$#][\w$]*/y;
+const ASSIGN_CALL_RE = /\b(?:Object\.(?:assign|defineProperty|defineProperties|setPrototypeOf)|Reflect\.(?:set|defineProperty|deleteProperty))\s*\(\s*([A-Za-z_$][\w$]*)/g;
+// Index just past the bracket that closes the one at `open`; the text's length when it never closes. With
+// `pairs` (bracketPairs of the same text) it is one lookup, not a scan: a line of unclosed `x[x[x[` cannot cost
+// a pass to the end of the region per bracket.
+function bracketPairs(m) {
+  const pairs = new Int32Array(m.length).fill(-1);
+  const stack = [];
+  for (let j = 0; j < m.length; j += 1) {
+    if ('([{'.includes(m[j])) stack.push(j);
+    else if (')]}'.includes(m[j]) && stack.length) pairs[stack.pop()] = j;
+  }
+  return pairs;
+}
+function balancedEnd(m, open, pairs) {
+  if (pairs) return pairs[open] < 0 ? m.length : pairs[open] + 1;
+  let depth = 0;
+  for (let j = open; j < m.length; j += 1) {
+    if ('([{'.includes(m[j])) depth += 1;
+    else if (')]}'.includes(m[j])) { depth -= 1; if (depth === 0) return j + 1; }
+  }
+  return m.length;
+}
+// Walks the member chain after `base` (`.a`, `?.a`, `[…]`, `(…)`); returns what it does to `base`.
+function memberChain(m, base, at, ops, pairs) {
+  let j = at + base.length;
+  let segs = 0;
+  let name = null;
+  let lastWasCall = false;
+  const skipWs = (k) => { let x = k; while (/\s/.test(m[x] || '')) x += 1; return x; };
+  for (;;) {
+    let k = skipWs(j);
+    let member = false;
+    if (m[k] === '?' && m[k + 1] === '.' && !/\d/.test(m[k + 2] || '')) { member = true; k = skipWs(k + 2); } else if (m[k] === '.' && m[k + 1] !== '.') { member = true; k = skipWs(k + 1); }
+    if (member && m[k] !== '[' && m[k] !== '(') {
+      IDENT_AT_RE.lastIndex = k;
+      const id = IDENT_AT_RE.exec(m);
+      if (!id) break;
+      name = id[0]; segs += 1; lastWasCall = false; j = k + id[0].length;
+    } else if (m[k] === '[') {
+      segs += 1; name = null; lastWasCall = false; j = balancedEnd(m, k, pairs);
+    } else if (m[k] === '(' && segs > 0) {
+      if (name !== null && VALUE_WRITES.has(name)) { if (segs > 1) ops.writes.add(base); }
+      else if (name !== null && MUTATING_METHODS.has(name)) ops.writes.add(base);
+      else if (name === null || !READ_METHODS.has(name)) ops.unknown.add(base);
+      name = null; lastWasCall = true; j = balancedEnd(m, k, pairs);
+    } else break;
+  }
+  if (segs === 0 || lastWasCall) return;
+  if (WRITE_TAIL_RE.test(m.slice(j, j + 12)) || /(?:\+\+|--|\bdelete)\s*$/.test(m.slice(Math.max(0, at - 10), at))) ops.writes.add(base);
+}
+function scanMemberOps(m) {
+  const ops = { writes: new Set(), unknown: new Set(), passed: new Set() };
+  const pairs = bracketPairs(m);
+  for (const b of m.matchAll(/(?<![\w$.#])([A-Za-z_$][\w$]*)(?=\s*(?:\?\.(?!\d)|\.(?!\.)|\[))/g)) {
+    if (!GLOBAL_BASES.has(b[1]) && !EXPR_KEYWORDS.has(b[1])) memberChain(m, b[1], b.index, ops, pairs);
+  }
+  for (const x of m.matchAll(ASSIGN_CALL_RE)) ops.writes.add(x[1]);
+  // `for (state.cur of users)`: the loop variable is a member of `state`.
+  for (const x of m.matchAll(/\bfor\s*(?:await\s*)?\(\s*([A-Za-z_$][\w$]*)\s*(?:\??\.\s*[\w$]+|\[[^\]]*\])+\s+(?:of|in)\s/g)) ops.writes.add(x[1]);
+  for (const c of m.matchAll(/(?<![\w$.#])(?<!\bfunction\s+)([A-Za-z_$][\w$]*)\s*\(/g)) {
+    if (CALL_KEYWORDS.has(c[1]) || PURE_FREE_CALLS.has(c[1])) continue;
+    const open = c.index + c[0].length - 1;
+    const body = m.slice(open + 1, balancedEnd(m, open, pairs) - 1);
+    let depth = 0;
+    let from = 0;
+    for (let i = 0; i <= body.length; i += 1) {
+      if (i < body.length && '([{'.includes(body[i])) depth += 1;
+      else if (i < body.length && ')]}'.includes(body[i])) depth -= 1;
+      else if (i === body.length || (body[i] === ',' && depth === 0)) {
+        const id = /^\s*(?:\.\.\.)?\s*([A-Za-z_$][\w$]*)\s*$/.exec(body.slice(from, i));
+        if (id && !EXPR_KEYWORDS.has(id[1])) ops.passed.add(id[1]);
+        from = i + 1;
+      }
+    }
+  }
+  return ops;
+}
+// Module-level `let` / `var` names (column 0): another function may reassign them at any time.
+function moduleMutables(masked) {
+  const out = new Set();
+  for (const line of masked) {
+    const d = /^(?:export\s+)?(?:let|var)\s+(.*)/.exec(line);
+    if (!d) continue;
+    let depth = 0;
+    let from = 0;
+    for (let i = 0; i <= d[1].length; i += 1) {
+      const ch = d[1][i];
+      if (ch !== undefined && '([{'.includes(ch)) depth += 1;
+      else if (ch !== undefined && ')]}'.includes(ch)) depth -= 1;
+      else if (ch === undefined || (ch === ',' && depth === 0)) {
+        const id = /^\s*([A-Za-z_$][\w$]*)/.exec(d[1].slice(from, i));
+        if (id) out.add(id[1]);
+        from = i + 1;
+      }
+    }
+  }
+  return out;
+}
+
+// ---- The page-advance variable: safe ONLY in a paging position ---------------------------------------
+// `skip += 50`, `page++`, `uid++`, `c = c + 1` all advance by arithmetic on themselves. That is a page cursor
+// when it sits in `skip`/`offset`/`cursor`/`page`/`after`, a `.skip(…)`/`.offset(…)`, `OFFSET …`, or a comparison on
+// the ordering key (`id: { gt: cursor }`, `gt(t.id, cursor)`, `WHERE id > ${cursor}`); the same variable in an
+// equality filter (`where: { userId: uid }`, `eq(col, i)`, `= ${i}`) is the id of the row this pass reads: per-item.
+// The page SIZE (`take: Math.min(BATCH, MAX - deleted)`, `.limit(n)`, `LIMIT ${n}`) is a paging position too: a count is not a filter.
+const PAGING_KEY_RE = /(?<![\w$.])(?:skip|offset|cursor|after|before|page|startAfter|gt|gte|lt|lte|take|limit)\s*:\s*/g;
+const PAGING_SHORT_RE = /(?<=[{,]\s*)(?:skip|offset|cursor|after|page)(?=\s*[,}])/g;
+const PAGING_CALL_RE = /(?:\.\s*(?:skip|offset|after|cursor|page|startAfter|take|limit)|(?<![\w$.])(?:gt|gte|lt|lte))\s*\(/g;
+const PAGING_SQL_RE = /\b(?:OFFSET|LIMIT)\s+(?:\$\{[^}]*\}|[$\w.]+)|[<>]=?\s*\$\{[^}]*\}/gi;
+const blank = (text, from, to) => text.slice(0, from) + ' '.repeat(to - from) + text.slice(to);
+function blankSqlParams(text) {
+  const idx = [...text.matchAll(/(?:\bOFFSET|[<>]=?)\s*\$(\d+)/gi)].map((x) => Number(x[1]) - 1);
+  const arr = /,\s*\[/.exec(text);
+  if (!idx.length || !arr) return text;
+  const open = arr.index + arr[0].length - 1;
+  const end = balancedEnd(text, open) - 1;
+  let out = text;
+  let depth = 0;
+  let from = open + 1;
+  let n = 0;
+  for (let i = open + 1; i <= end; i += 1) {
+    if (i < end && '([{'.includes(text[i])) depth += 1;
+    else if (i < end && ')]}'.includes(text[i])) depth -= 1;
+    else if (i === end || (text[i] === ',' && depth === 0)) {
+      if (idx.includes(n)) out = blank(out, from, i);
+      n += 1; from = i + 1;
+    }
+  }
+  return out;
+}
+function withoutPagingPositions(call) {
+  let out = blankSqlParams(call);
+  for (const re of [PAGING_KEY_RE, PAGING_SHORT_RE, PAGING_CALL_RE, PAGING_SQL_RE]) {
+    for (const x of [...out.matchAll(re)]) {
+      const from = x.index + x[0].length;
+      const open = /\($/.test(x[0]);
+      const to = re === PAGING_SQL_RE || re === PAGING_SHORT_RE ? from : open ? balancedEnd(out, from - 1) : rhsEnd(out, from);
+      out = blank(out, x.index, to);
+    }
+  }
+  return out;
+}
+function readsCounterOutsidePaging(call, counters) {
+  if (counters.size === 0) return false;
+  const toks = codeOnly(withoutPagingPositions(call)).match(TOKEN_RE) || [];
+  return toks.some((v, k) => counters.has(v) && toks[k - 1] !== '.' && toks[k - 1] !== '?.' && !(toks[k + 1] === ':' && (toks[k - 1] === '{' || toks[k - 1] === ',')));
+}
+
+// Per loop, once: the unsafe-name set, the batch-derived set and the counters.
+function analyseLoop(masked, lines, loop, modLets) {
+  const a = { capped: false, unsafe: new Set(), seed: new Set(), counters: new Set(), batch: new Set(), assigns: new Map() };
   if (loop.end - loop.headerStart > LOOP_REGION_MAX_LINES) { a.capped = true; return a; }
   const m = masked.slice(loop.headerStart, loop.end + 1).join('\n');
+  if (m.length > LOOP_REGION_MAX_CHARS) { a.capped = true; return a; }
   const r = lines.slice(loop.headerStart, loop.end + 1).join('\n');
   const list = [];
-  const add = (names, op, from, to) => { for (const n of names) list.push({ n, op, rhs: r.slice(from, to), rhsM: m.slice(from, to) }); };
+  // The text the assignments will be judged over is bounded: past 2x the region size (an assignment whose
+  // right-hand side never closes runs to the end of the region, once per assignment) nothing is proven.
+  let spent = 0;
+  const add = (names, op, from, to) => { spent += (to - from) * names.length; for (const n of names) list.push({ n, op, rhs: r.slice(from, to), rhsM: m.slice(from, to) }); };
+  const over = () => list.length > LOOP_ASSIGN_MAX || spent > 2 * LOOP_REGION_MAX_CHARS;
   for (const x of m.matchAll(ASSIGN_RE)) {
-    if (list.length > LOOP_ASSIGN_MAX) { a.capped = true; return a; }
-    if (x[2]) add(bindingNames(x[1]), x[2], x.index + x[0].length, rhsEnd(m, x.index + x[0].length));
-    else add([x[3] || x[5]], '++', 0, 0);
+    if (over()) { a.capped = true; return a; }
+    if (x[2]) {
+      add(bindingNames(x[1]), x[2], x.index + x[0].length, rhsEnd(m, x.index + x[0].length));
+      // `const { id = users[k].id } = opts`: the default is a value the name can take.
+      const at = x.index + x[0].indexOf(x[1]);
+      if (/^[{[]/.test(x[1])) {
+        for (const d of x[1].matchAll(/([A-Za-z_$][\w$]*)\s*=(?![=>])\s*/g)) {
+          const from = at + d.index + d[0].length;
+          add([d[1]], '=', from, rhsEnd(m, from));
+        }
+      }
+    } else add([x[3] || x[5]], '++', 0, 0);
   }
   for (const x of m.matchAll(FOR_VAR_RE)) {
     const from = x.index + x[0].length;
@@ -422,9 +639,9 @@ function analyseLoop(masked, lines, loop) {
   }
   for (const x of m.matchAll(PUSH_RE)) {
     const from = x.index + x[0].length;
-    add([x[1]], 'push', from, rhsEnd(m, from));
+    add([x[1]], 'push', from, argsEnd(m, from)); // every argument: `map.set(key, value)`, `q.push(a, b)`
   }
-  if (list.length > LOOP_ASSIGN_MAX) { a.capped = true; return a; }
+  if (over()) { a.capped = true; return a; }
   for (const e of list) (a.assigns.get(e.n) || a.assigns.set(e.n, []).get(e.n)).push(e);
   const rootOf = (t) => (/^\s*(?:await\s+)?\(?\s*([A-Za-z_$][\w$]*)/.exec(t) || [])[1];
   const queryArgs = (e) => {
@@ -450,6 +667,24 @@ function analyseLoop(masked, lines, loop) {
     const args = queryArgs(e);
     return exprIsSafe(args == null ? e.rhs : args, a.unsafe, e.n);
   };
+  // Names the loop changes without assigning them (see scanMemberOps); a query result is spared the unknown-call rules.
+  const ops = scanMemberOps(m);
+  const fetched = new Set([...a.assigns].filter(([, es]) => es.some((e) => queryArgs(e) != null)).map(([n]) => n));
+  for (const n of ops.writes) a.seed.add(n);
+  for (const n of [...ops.unknown, ...ops.passed]) if (!fetched.has(n)) a.seed.add(n);
+  for (const n of modLets) if (!a.assigns.has(n)) a.seed.add(n);
+  // Counters: advanced by arithmetic on themselves, or assigned from one (and not from a fetched page).
+  const selfRe = (n) => new RegExp(`(?<![\\w$.])${n.replace(/\$/g, '\\$')}\\s*[-+*]`);
+  for (const [n, es] of a.assigns) {
+    if (es.some((e) => ['+=', '-=', '*=', '/=', '%=', '**=', '++'].includes(e.op) || (e.op === '=' && selfRe(n).test(e.rhsM)))) a.counters.add(n);
+  }
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [n, es] of a.assigns) {
+      if (a.counters.has(n)) continue;
+      if (es.some((e) => e.op === '=' && queryArgs(e) == null && (codeOnly(e.rhsM).match(TOKEN_RE) || []).some((t) => a.counters.has(t)))) { a.counters.add(n); changed = true; }
+    }
+  }
   // Optimistic batch guess: every awaited-query result and what is derived from one; then settle.
   const deriveBatch = (seed, excluded) => {
     const out = new Set(seed);
@@ -464,9 +699,9 @@ function analyseLoop(masked, lines, loop) {
   };
   a.batch = deriveBatch([], a.unsafe);
   for (let outer = 0; outer < 4; outer += 1) {
-    a.unsafe = new Set();
+    a.unsafe = new Set(a.seed);
     for (let sweep = 0, changed = true; changed; sweep += 1) {
-      if (sweep > LOOP_SWEEP_MAX) { a.capped = true; a.unsafe = new Set(a.assigns.keys()); a.batch = new Set(); return a; }
+      if (sweep > LOOP_SWEEP_MAX) { a.capped = true; a.unsafe = new Set([...a.assigns.keys(), ...a.seed]); a.batch = new Set(); return a; }
       changed = false;
       for (const [name, es] of a.assigns) {
         if (a.unsafe.has(name) || es.every(safeValue)) continue;
@@ -481,8 +716,9 @@ function analyseLoop(masked, lines, loop) {
   }
   return a;
 }
-function argsAreSafe(a, rawCall) {
-  return !a.capped && exprIsSafe(rawCall, a.unsafe, null);
+// `counters: false` for a retry loop: its counter IS the attempt number, bounded by a literal, so reading it is no per-item value.
+function argsAreSafe(a, rawCall, counters = true) {
+  return !a.capped && exprIsSafe(rawCall, a.unsafe, null, true) && !(counters && readsCounterOutsidePaging(rawCall, a.counters));
 }
 
 // ---- Paging loops --------------------------------------------------------------------------
@@ -498,7 +734,8 @@ function argsAreSafe(a, rawCall) {
 const CURSOR_EXPR_RES = [
   /\b(?:skip|offset|cursor|after|gt|gte)\s*:\s*([^,}\n]+)/g,
   /\b(?:skip|offset|cursor)\s*(?=[,}])/g,
-  /\.(?:skip|offset)\s*\(([^)]*)\)/g,
+  /\.(?:skip|offset|after|cursor)\s*\(([^)]*)\)/g,
+  /\b(?:gt|gte|lt|lte)\s*\(\s*[^,()]+,\s*([^)]*)\)/g,
   /\bOFFSET\s+\$?\{?([\w$.]+)/g,
 ];
 const PAGE_MARK_RE = /\b(?:take|skip|cursor|limit|offset)\b|\.(?:limit|take|skip|offset)\s*\(|\bLIMIT\b|\bOFFSET\b/;
@@ -586,8 +823,12 @@ function writesRowData(callSrc, vars) {
   if (!vars.length) return false;
   // A `where` that itself runs a query (`where: { id: await prisma… }`) is a second per-row query.
   if (/\b(?:prisma|db|knex|await)\b|\.(?:find\w*|select|query|count)\s*\(/.test(blockAfter(callSrc, 'where'))) return false;
+  // Only VALUES count. `data: { done: true, r: 1 }` names `r` as a KEY: that is constant data.
   const written = `${blockAfter(callSrc, 'data')} ${blockAfter(callSrc, 'update')} ${blockAfter(callSrc, 'create')}`;
-  return vars.some((v) => new RegExp(`(?<![\\w$.])${v.replace(/\$/g, '\\$')}(?![\\w$])`).test(written));
+  // A value that itself runs a query (`data: { n: await prisma.x.count(…) }`) is a second per-row query.
+  if (/\b(?:prisma|db|knex|await)\b|\.(?:find\w*|select|query|count)\s*\(/.test(codeOnly(written))) return false;
+  const toks = codeOnly(written).match(TOKEN_RE) || [];
+  return toks.some((t, k) => vars.includes(t) && toks[k - 1] !== '.' && toks[k - 1] !== '?.' && !(toks[k + 1] === ':' && (toks[k - 1] === '{' || toks[k - 1] === ',')));
 }
 
 const SHAPE_NOTE = {
@@ -643,6 +884,7 @@ class NPlusOneModule extends BaseModule {
     const masked = this._maskedLines(content);
     let issues = 0;
     const loopInfos = new Map();
+    const modLets = moduleMutables(masked);
 
     // Build a depth-map: for each character index, how many braces
     // deep inside a loop we are. This lets us ask "is line N inside a
@@ -717,11 +959,11 @@ class NPlusOneModule extends BaseModule {
         || (setBased && /\b(?:while|do)\b/.test(header) && /\blimit\b/i.test(statementText(lines, i)))
         || /\bfor\s*\(\s*(?:const|let|var)\s+[\w$]+\s+of\s+(?:await\s+)?(?:[\w$.]+\.)?(?:chunk|chunks|chunked|batches|inChunks|chunkArray)\s*\(/.test(header);
       // Per-loop facts, computed once and reused by every query in the loop (Doctrine 14).
-      const info = this._loopInfo(loopInfos, loop, loopRanges, masked, lines, rel);
+      const info = this._loopInfo(loopInfos, loop, loopRanges, masked, lines, rel, modLets);
       const { aloneInLoops, iterable, analysis } = info;
       const ownCall = masked[i][end - 1] === '(' ? callText(masked, lines, i, end - 1) : this._templateText(lines, i);
       const perItem = !argsAreSafe(analysis, ownCall);
-      const bounded = info.retry && aloneInLoops;
+      const bounded = info.retry && aloneInLoops && argsAreSafe(analysis, ownCall, false);
       // A paging loop, proven by structure (see the block above `advances`): the loop IS the batching.
       let paged = false;
       if (iterable == null && aloneInLoops && !perItem) {
@@ -973,7 +1215,7 @@ class NPlusOneModule extends BaseModule {
   }
 
   // Facts about one loop that every query inside it shares; computed on the first query and cached.
-  _loopInfo(cache, loop, ranges, masked, lines, rel) {
+  _loopInfo(cache, loop, ranges, masked, lines, rel, modLets) {
     const hit = cache.get(loop);
     if (hit) return hit;
     // Ancestors: loops around this one. A retry, a poll, a parent walk or a paging loop is a constant or a
@@ -992,7 +1234,7 @@ class NPlusOneModule extends BaseModule {
       chases: [...body.matchAll(/(?<![\w$.])([\w$]+(?:\??\.[\w$]+)*)\s*=\s*[\w$.?!]*\bparent\w*/g)],
       takesElement: TAKES_ELEMENT_RE.test(body),
       timed: /\bawait\s+(?:delay|sleep|wait|setTimeout)\w*\s*\(|\bnew\s+Promise\s*\([^)]*setTimeout/.test(body),
-      analysis: analyseLoop(masked, lines, loop),
+      analysis: analyseLoop(masked, lines, loop, modLets),
     };
     cache.set(loop, info);
     return info;

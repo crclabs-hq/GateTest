@@ -264,3 +264,179 @@ describe('nPlusOne holdout — speed (Doctrine 14): per-loop analysis is compute
     assert.ok(await timed(`${loops}}\n`) < 1000);
   });
 });
+
+// ---- Third review: six CLASSES of per-item state the proof of "paging, not per-row" could not see ------
+// Each FIRES control is a real per-row query that ran quiet or as a warning; the quiet twin beside it is the
+// legitimate form of the same structure.
+const sigFn = (sig, body) => `export async function f(${sig}) {\n${body}\n}\n`;
+const ERR = ['error'];
+
+describe('nPlusOne holdout — class 1: per-item state hidden in a member, an element, a default or `this`', () => {
+  const hidden = (decl, step, where, sig = 'users, opts') => sigFn(sig, `  let kk = 0;\n  let skip = 0;\n${decl}  while (kk < users.length) {\n    ${step}\n    kk += 1;\n    await prisma.t.findMany({ where: ${where}, take: 50, skip });\n    skip += 50;\n  }`);
+  it('FIRES: a property, element, computed key, Object.assign, compound member write or member ++ carries the item into the where', async () => {
+    const cases = [
+      ['  const state = { cur: null };\n', 'state.cur = users[kk];', '{ userId: state.cur.id }'],
+      ['  const o = {};\n', "o['cur'] = users[kk];", '{ userId: o.cur.id }'],
+      ['  const ids = [];\n', 'ids[0] = users[kk].id;', '{ id: { in: ids } }'],
+      ['  const cond = {};\n', 'Object.assign(cond, users[kk]);', '{ id: cond.id }'],
+      ['  const s = { n: 0 };\n', 's.n += users[kk].id;', '{ id: s.n }'],
+      ['  const s = { n: 0 };\n', 's.n++;', '{ id: s.n }'],
+      ['  const state = { items: [] };\n', 'state.items.push(users[kk]);', '{ userId: state.items[0].id }'],
+      ['  const state = {};\n', 'advance(state, users);', '{ userId: state.cur.id }'],
+    ];
+    for (const [decl, step, where] of cases) assert.deepStrictEqual(await sev(hidden(decl, step, where)), ERR, step);
+  });
+  it('FIRES: a destructuring default that reads the item; `this.cur`; an iterator whose `next()` / `hasNext()` we cannot see', async () => {
+    assert.deepStrictEqual(await sev(hidden('', 'const { id = users[kk].id } = opts;', '{ id }')), ERR);
+    const cls = 'class A {\n  async f(users) {\n    let kk = 0;\n    let skip = 0;\n    while (kk < users.length) {\n      this.cur = users[kk];\n      kk += 1;\n      await prisma.t.findMany({ where: { userId: this.cur.id }, take: 50, skip });\n      skip += 50;\n    }\n  }\n}\n';
+    assert.deepStrictEqual(await sev(cls), ERR);
+    assert.deepStrictEqual(await sev(sigFn('it', '  let skip = 0;\n  while (it.hasNext()) {\n    await prisma.t.findMany({ where: { id: it.current.id }, take: 50, skip });\n    skip += 50;\n  }')), ERR);
+  });
+  it('FIRES: `this` and a module-level `let` read in the where are unknowable', async () => {
+    const thisRead = 'class A {\n  async f() {\n    let skip = 0;\n    while (true) {\n      const rows = await prisma.t.findMany({ where: { userId: this.userId }, take: 50, skip });\n      skip += 50;\n      if (!rows.length) break;\n    }\n  }\n}\n';
+    assert.deepStrictEqual(await sev(thisRead), ERR);
+    const mod = (kw) => `${kw} current = null;\nexport function setUser(u) {\n  current = u;\n}\nexport async function f() {\n  let skip = 0;\n  while (true) {\n    const rows = await prisma.t.findMany({ where: { userId: current.id }, take: 50, skip });\n    skip += 50;\n    if (!rows.length) break;\n  }\n}\n`;
+    assert.deepStrictEqual(await sev(mod('let')), ERR);
+    assert.deepStrictEqual(await sev(mod('var')), ERR);
+  });
+  it('quiet twins: a parameter nobody writes, a module `const`, a cursor from the fetched batch, the batch handed to a helper', async () => {
+    const paged = (where, extra = '') => sigFn('opts', `  let skip = 0;\n  while (true) {\n    const rows = await prisma.t.findMany({ where: ${where}, take: 50, skip });\n    ${extra}\n    skip += 50;\n    if (!rows.length) break;\n  }`);
+    assert.deepStrictEqual(await sev(paged('{ userId: opts.userId }')), []);
+    assert.deepStrictEqual(await sev(`const ACTIVE = 'active';\n${paged('{ status: ACTIVE }')}`), []);
+    assert.deepStrictEqual(await sev(paged('{ userId: opts.userId }', 'await notify(rows);')), []);
+    assert.deepStrictEqual(await sev(sigFn('', '  let cursor = 0;\n  while (true) {\n    const rows = await prisma.t.findMany({ where: { id: { gt: cursor } }, take: 100 });\n    if (!rows.length) break;\n    cursor = rows[rows.length - 1].id;\n    await handle(rows);\n  }')), []);
+  });
+});
+
+describe('nPlusOne holdout — class 2: a literal index into an array the loop mutates', () => {
+  const drain = (read, mut) => sigFn('queue', `  let skip = 0;\n  while (queue.length) {\n    const rows = await prisma.t.findMany({ where: { id: ${read} }, take: 50, skip });\n    skip += 50;\n    ${mut}\n  }`);
+  it('FIRES: shift, splice, pop, sort, reverse, fill, copyWithin or a length write changes what `[0]`, `.at(-1)` or the last index names', async () => {
+    const cases = [
+      ['queue[0].id', 'queue.shift();'], ['queue[0].id', 'queue.splice(0, 1);'], ['queue[queue.length - 1].id', 'queue.pop();'],
+      ['queue.at(-1).id', 'queue.pop();'], ['queue[0].id', 'queue.sort();'], ['queue[0].id', 'queue.reverse();'],
+      ['queue[0].id', 'queue.fill(next());'], ['queue[0].id', 'queue.copyWithin(0, 1);'], ['queue[0].id', 'queue.length -= 1;'],
+    ];
+    for (const [read, mut] of cases) assert.deepStrictEqual(await sev(drain(read, mut)), ERR, mut);
+    assert.deepStrictEqual(await sev(sigFn('users', '  while (true) {\n    const rows = await prisma.t.findMany({ where: { userId: users[0].id }, take: 50 });\n    if (!rows.length) break;\n    users.shift();\n  }')), ERR);
+    assert.deepStrictEqual(await sev(sigFn('queue', '  let skip = 0;\n  while (queue.length) {\n    const head = queue[0];\n    const rows = await prisma.t.findMany({ where: { parentId: head.id }, take: 50, skip });\n    skip += 50;\n    if (!rows.length) { queue.shift(); skip = 0; }\n  }')), ERR);
+  });
+  it('quiet twin: the same literal index of an array nobody mutates', async () => {
+    assert.deepStrictEqual(await sev(drain('queue[0].id', 'if (!rows.length) break;')), []);
+  });
+});
+
+describe('nPlusOne holdout — class 3: the page-advance counter is safe only in a paging position', () => {
+  it('FIRES: `uid++` / `i++` / `c = c + 1` in an equality filter, with or without a real `skip` beside it', async () => {
+    assert.deepStrictEqual(await sev(sigFn('', '  for (let uid = 1; ; uid++) {\n    const rows = await prisma.order.findMany({ where: { userId: uid }, take: 50 });\n    if (!rows.length) break;\n  }')), ERR);
+    assert.deepStrictEqual(await sev(sigFn('n', '  let i = 0;\n  let skip = 0;\n  while (i < n) {\n    i++;\n    await prisma.order.findMany({ where: { userId: i }, take: 20, skip });\n    skip += 20;\n  }')), ERR);
+    assert.deepStrictEqual(await sev(sigFn('', '  let c = 0;\n  while (true) {\n    const rows = await prisma.order.findMany({ where: { userId: c }, take: 50 });\n    if (rows.length === 0) break;\n    c = c + 1;\n  }')), ERR);
+    assert.deepStrictEqual(await sev(sigFn('', '  for (let uid = 1; ; uid++) {\n    const rows = await prisma.order.findMany({ where: { userId: { in: [uid] } }, take: 50 });\n    if (!rows.length) break;\n  }')), ERR);
+  });
+  it('FIRES: the same counter in a drizzle `eq`, a `= ${i}` template, and a `= $1` parameter', async () => {
+    assert.deepStrictEqual(await sev(sigFn('', '  for (let i = 0; ; i++) {\n    const r = await db.select().from(orders).where(eq(orders.userId, i)).limit(50);\n    if (!r.length) break;\n  }')), ERR);
+    assert.deepStrictEqual(await sev(sigFn('', '  for (let i = 0; ; i++) {\n    const r = await prisma.$queryRaw`SELECT * FROM o WHERE user_id = ${i} LIMIT 50`;\n    if (!r.length) break;\n  }')), ERR);
+    assert.deepStrictEqual(await sev(sigFn('', "  for (let i = 0; ; i++) {\n    const r = await pool.query('SELECT * FROM o WHERE user_id = $1 LIMIT 50', [i]);\n    if (!r.length) break;\n  }")), ERR);
+  });
+  it('quiet twins: the counter in skip / page * size / .offset() / gt: / gt() / OFFSET ${} / OFFSET $1', async () => {
+    const quiet = async (code) => assert.deepStrictEqual(await sev(code), [], code);
+    await quiet(sigFn('', '  for (let page = 0; ; page++) {\n    const rows = await prisma.order.findMany({ where: { status: 1 }, take: 50, skip: page * 50 });\n    if (!rows.length) break;\n  }'));
+    await quiet(sigFn('', '  let skip = 0;\n  while (true) {\n    const r = await db.select().from(orders).where(eq(orders.status, 1)).limit(50).offset(skip);\n    skip += 50;\n    if (!r.length) break;\n  }'));
+    await quiet(sigFn('', '  let cursor = 0;\n  while (true) {\n    const rows = await prisma.order.findMany({ where: { id: { gt: cursor } }, take: 100 });\n    cursor += 100;\n    if (!rows.length) break;\n  }'));
+    await quiet(sigFn('', '  let cursor = 0;\n  while (true) {\n    const r = await db.select().from(orders).where(gt(orders.id, cursor)).limit(100);\n    if (!r.length) break;\n    cursor = r[r.length - 1].id;\n  }'));
+    await quiet(sigFn('', '  let off = 0;\n  while (true) {\n    const r = await prisma.$queryRaw`SELECT * FROM o WHERE status = 1 LIMIT 50 OFFSET ${off}`;\n    off += 50;\n    if (!r.length) break;\n  }'));
+    await quiet(sigFn('', "  let off = 0;\n  while (true) {\n    const r = await pool.query('SELECT * FROM o WHERE status = 1 LIMIT 50 OFFSET $1', [off]);\n    off += 50;\n    if (!r.length) break;\n  }"));
+  });
+});
+
+describe('nPlusOne holdout — class 3 twins: a counter that is a retry attempt or a page size', () => {
+  it('quiet: a bounded name-conflict retry whose candidate derives from the counter; `take: Math.min(BATCH, MAX - deleted)`', async () => {
+    assert.deepStrictEqual(await sev(sigFn('base', '  let name = base;\n  let counter = 1;\n  const MAX_RETRIES = 50;\n  while (counter <= MAX_RETRIES) {\n    const hit = await prisma.group.findFirst({ where: { name } });\n    if (!hit) break;\n    counter += 1;\n    name = `${base} (${counter})`;\n  }')), []);
+    assert.deepStrictEqual(await sev(sigFn('', '  let deleted = 0;\n  while (deleted < 1000) {\n    const batch = await prisma.user.findMany({ where: { orphan: true }, take: Math.min(100, 1000 - deleted) });\n    if (!batch.length) break;\n    deleted += batch.length;\n  }')), []);
+  });
+  it('FIRES: the retry that reads a row by its attempt number', async () => {
+    assert.deepStrictEqual(await sev(sigFn('users', '  for (let a = 0; a < 3; a++) {\n    await prisma.user.findUnique({ where: { id: users[a].id } });\n  }')), ERR);
+  });
+});
+
+describe('nPlusOne holdout — class 4: a poll, parent walk, retry or paging loop is judged over the WHOLE statement chain', () => {
+  it('FIRES: a poll whose per-item value sits in `.where(...)` or `.innerJoin(...)` after `db.select().from(...)`', async () => {
+    assert.deepStrictEqual(await sev(sigFn('', '  while (true) {\n    const j = await takeJob();\n    const r = await db.select().from(jobs).where(eq(jobs.id, j.id));\n    await sleep(500);\n  }')), ERR);
+    assert.deepStrictEqual(await sev(sigFn('', '  while (true) {\n    const j = await takeJob();\n    const r = await db.select().from(jobs).innerJoin(x, eq(x.a, j.id));\n    await sleep(500);\n  }')), ERR);
+    assert.deepStrictEqual(await sev(sigFn('', '  while (true) {\n    const j = await takeJob();\n    const r = await db.select()\n      .from(jobs)\n      .where(eq(jobs.id, j.id))\n      .limit(1);\n    await sleep(500);\n  }')), ERR);
+  });
+  it('FIRES: a parent walk or a retry whose chain reads a per-item value; paging by `.limit()` of a per-item chain', async () => {
+    assert.deepStrictEqual(await sev(sigFn('id, users', '  let cur = id;\n  let k = 0;\n  while (cur) {\n    const n = await db.select().from(t).where(and(eq(t.id, cur), eq(t.owner, users[k++].id)));\n    cur = n.parentId;\n  }')), ERR);
+    assert.deepStrictEqual(await sev(sigFn('users', '  for (let a = 0; a < 3; a++) {\n    await db.select().from(t).where(eq(t.id, users[a].id));\n  }')), ERR);
+    assert.deepStrictEqual(await sev(sigFn('users', '  let cursor = 0;\n  let k = 0;\n  while (true) {\n    const r = await db.select().from(t).where(and(gt(t.id, cursor), eq(t.owner, users[k++].id))).limit(100);\n    if (!r.length) break;\n    cursor = r[r.length - 1].id;\n  }')), ERR);
+  });
+  it('quiet twins (warning): the same chains reading nothing per-item', async () => {
+    assert.deepStrictEqual(await sev(sigFn('', "  while (true) {\n    const r = await db.select().from(jobs).where(eq(jobs.status, 'pending'));\n    await sleep(500);\n  }")), ['warning']);
+    assert.deepStrictEqual(await sev(sigFn('id', '  let cur = id;\n  while (cur) {\n    const n = await db.select().from(t).where(eq(t.id, cur));\n    cur = n.parentId;\n  }')), ['warning']);
+    const retry = sigFn('id', '  for (let a = 0; a < 3; a++) {\n    await db.select().from(t).where(eq(t.id, id));\n  }');
+    assert.deepStrictEqual(await sev(retry), []);
+    assert.strictEqual(await batchedOk(retry), 1);
+    const paged = sigFn('', '  let cursor = 0;\n  while (true) {\n    const r = await db.select().from(t).where(gt(t.id, cursor)).limit(100);\n    if (!r.length) break;\n    cursor = r[r.length - 1].id;\n  }');
+    assert.deepStrictEqual(await sev(paged), []);
+    assert.strictEqual(await batchedOk(paged), 1);
+  });
+});
+
+describe('nPlusOne holdout — class 5: only the VALUES written count as row data, never a key', () => {
+  const upd = (data, where = '{ id: r.id }') => sigFn('rows', `  for (const r of rows) {\n    await prisma.t.update({ where: ${where}, data: ${data} });\n  }`);
+  it('FIRES: a key that merely shares the loop variable\'s name, a computed-away constant, a value that runs its own query', async () => {
+    assert.deepStrictEqual(await sev(upd('{ done: true, r: 1 }')), ERR);
+    assert.deepStrictEqual(await sev(upd("{ r: 1, 'r': 2 }")), ERR);
+    assert.deepStrictEqual(await sev(sigFn('rows', '  for (const r of rows) {\n    await prisma.t.upsert({ where: { id: r.id }, update: { r: 1 }, create: { r: 2 } });\n  }')), ERR);
+    assert.deepStrictEqual(await sev(upd('{ done: await prisma.x.count({ where: { a: r.id } }) }')), ERR);
+  });
+  it('quiet twin (warning): the same update whose value is the row\'s (`r.n`, the shorthand `{ r }`)', async () => {
+    assert.deepStrictEqual(await sev(upd('{ n: r.n }')), ['warning']);
+    assert.deepStrictEqual(await sev(upd('{ r }')), ['warning']);
+  });
+});
+
+describe('nPlusOne holdout — class 6: a handler in an offline directory is a handler', () => {
+  const loop = 'for (const u of users) {\n  await prisma.user.findUnique({ where: { id: u.id } });\n}\n';
+  it('FIRES: `module.exports = async function (req, res)`, `module.exports = (req, res) =>`, Hono `app.on` + `export default app`, `export default { fetch }`', async () => {
+    assert.deepStrictEqual(await sev(`module.exports = async function (req, res) {\n${loop}};\n`, 'prisma/seed.js'), ERR);
+    assert.deepStrictEqual(await sev(`module.exports = (req, res) => {\n${loop}};\n`, 'prisma/seed.js'), ERR);
+    assert.deepStrictEqual(await sev(`const app = new Hono();\napp.on('GET', async (c) => {\n${loop}});\nexport default app;\n`, 'seeds/a.ts'), ERR);
+    assert.deepStrictEqual(await sev(`export default {\n  async fetch(request) {\n${loop}  },\n};\n`, 'seeds/b.ts'), ERR);
+  });
+  it('quiet twin (warning): the same seed file with no handler shape', async () => {
+    assert.deepStrictEqual(await sev(`async function main() {\n${loop}}\nmain();\n`, 'prisma/seed.js'), ['warning']);
+    assert.deepStrictEqual(await sev(`const app = 1;\nasync function main() {\n${loop}}\nmain();\n`, 'seeds/a.ts'), ['warning']);
+  });
+});
+
+describe('nPlusOne holdout — speed of the new mechanisms (each about 1 MB)', () => {
+  const timed = async (code) => { const t = Date.now(); await run(code); return Date.now() - t; };
+  it('member chains, bare-name calls and unclosed brackets in 100 loops of 190 lines stay linear', async () => {
+    let chains = 'export async function f(x){\n';
+    for (let l = 0; l < 100; l += 1) {
+      chains += 'let skip = 0;\nwhile (true) {\n';
+      for (let i = 0; i < 100; i += 1) chains += `a${i}.b.c[${i}].d = x.y.z${i}; s${i}.push(x${i}); o.m${i}(a${i});\n`;
+      chains += 'await prisma.t.findMany({ where: { id: a1.b }, take: 50, skip });\nskip += 50;\n}\n';
+    }
+    assert.ok(await timed(`${chains}}\n`) < 1000);
+    let open = 'export async function f(x){\n';
+    for (let l = 0; l < 80; l += 1) {
+      open += 'while (true) {\n';
+      for (let i = 0; i < 190; i += 1) open += `q${i} = ${'x['.repeat(25)}0;\n`;
+      open += 'await prisma.t.findMany({ where: { id: q1 }, take: 50, skip });\nskip += 50;\n}\n';
+    }
+    assert.ok(await timed(`${open}}\n`) < 1000);
+  });
+  it('a module with 22000 `let` declarations and a paging loop; 130 loops of 190 nested calls', async () => {
+    let mods = '';
+    for (let i = 0; i < 22000; i += 1) mods += `let m${i}a = 0, m${i}b = [1, 2], m${i}c;\n`;
+    assert.ok(await timed(`${mods}export async function f(){\n  let skip = 0;\n  while (true) {\n    const rows = await prisma.t.findMany({ where: { id: m1a }, take: 50, skip });\n    skip += 50;\n    if (!rows.length) break;\n  }\n}\n`) < 1000);
+    let nest = 'export async function f(x){\n';
+    for (let l = 0; l < 50; l += 1) {
+      nest += 'while (true) {\n';
+      for (let i = 0; i < 190; i += 1) nest += `const q${i} = ${'g('.repeat(20)}x${')'.repeat(20)};\n`;
+      nest += 'await prisma.t.findMany({ where: { id: q1 }, take: 50, skip });\nskip += 50;\n}\n';
+    }
+    assert.ok(await timed(`${nest}}\n`) < 1000);
+  });
+});
