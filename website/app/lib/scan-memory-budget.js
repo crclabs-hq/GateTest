@@ -3,12 +3,13 @@
 /**
  * The memory budget of the box's web unit, in one place (Doctrine 4).
  *
- * A hosted scan's engine runs on a worker thread with its own old-generation heap limit
- * (cli-engine-runner.js `runFullEngineOffThread`). Measured 2026-11-22 on production: the web
- * process aborted (exit 134, "Reached heap limit") 61 times in 24 h and every scan in flight died
+ * A hosted scan's engine runs in a child PROCESS with its own `--max-old-space-size`
+ * (cli-engine-runner.js `runFullEngineInChild`). Measured 2026-11-22 on production: while the
+ * engine ran on a worker THREAD with a heap limit, V8's fatal out-of-memory path aborted the whole
+ * web process (exit 134, "Reached heap limit", 61 times in 24 h) and every scan in flight died
  * with it. The invariant this file states: the limits below, at the configured number of scan
- * slots, fit inside the unit's MemoryMax with a margin, so a runaway scan ends its OWN worker
- * (ERR_WORKER_OUT_OF_MEMORY) and never the site.
+ * slots, fit inside the unit's MemoryMax with a margin (children share the unit's cgroup), so a
+ * runaway scan ends its OWN child and never the site.
  *
  * `infra/systemd/gatetest-web.service` carries the same numbers (NODE_OPTIONS, MemoryHigh,
  * MemoryMax); tests/scan-oom-isolation.test.js parses the unit and fails when it disagrees.
@@ -16,10 +17,10 @@
 
 /** Old-generation heap of the web process itself, as `--max-old-space-size` in the unit. */
 const WEB_HEAP_MB = 768;
-/** Default old-generation heap of ONE engine worker (one scan slot). */
-const ENGINE_WORKER_HEAP_MB_DEFAULT = 768;
-/** Runtime outside the V8 heap per process or thread: code, stacks, buffers, the tar read. */
-const RUNTIME_OVERHEAD_MB = 128;
+/** Default old-generation heap of ONE engine child process (one scan slot). */
+const ENGINE_WORKER_HEAP_MB_DEFAULT = 704;
+/** RSS beyond the V8 old-space limit, per process: young generation, code, malloc'd buffers, the runtime. */
+const RUNTIME_OVERHEAD_MB = 192;
 /** The unit's hard limit (infra/systemd/gatetest-web.service MemoryMax) and throttle (MemoryHigh). */
 const UNIT_MEMORY_MAX_MB = 3072;
 const UNIT_MEMORY_HIGH_MB = 2560;

@@ -30,6 +30,7 @@ const os = require('os');
 const path = require('path');
 const { execSync } = require('child_process');
 const { Worker } = require('worker_threads');
+const { fork } = require('child_process');
 const { AsyncResource } = require('async_hooks');
 // One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
@@ -1012,10 +1013,186 @@ function runFullEngineOffThread(opts) {
   });
 }
 
+// ---- The hosted engine as a child PROCESS (invariant: a scan never takes the web process down) ----
+
+/** What a child may see of the box's environment, by name. Everything else is dropped (no database URL, no
+ *  vault key, no payment, git-host or admin credential). The AI key is added only for a tier whose suite
+ *  calls a model (`allowAiKey`); `tests/scan-oom-isolation.test.js` checks the result against the reserved list. */
+const ENGINE_CHILD_ENV_NAMES = Object.freeze([
+  'PATH', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'NODE_ENV', 'NEXT_PUBLIC_BASE_URL', 'GATETEST_PUBLIC_BASE_URL',
+  'GATETEST_HOSTED_PARALLEL', 'GATETEST_FIX_MODEL', 'GATETEST_CHEAP_MODEL', 'GATETEST_FALLBACK_MODEL',
+  'GATETEST_INPUT_USD_PER_MTOK', 'GATETEST_OUTPUT_USD_PER_MTOK', 'GATETEST_FABLE_INPUT_USD_PER_MTOK', 'GATETEST_FABLE_OUTPUT_USD_PER_MTOK',
+]);
+const ENGINE_CHILD_AI_ENV_NAMES = Object.freeze(['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_VERSION']);
+const CHILD_STDERR_CAP_BYTES = 64 * 1024;
+const OOM_BANNER_RE = /heap out of memory|Reached heap limit|Allocation failed|Ineffective mark-compacts/;
+
+/** @returns {Record<string,string>} the explicit environment of one engine child */
+function engineChildEnv(env = process.env, allowAiKey = false) {
+  const out = { GATETEST_NO_TELEMETRY: '1' };
+  for (const name of [...ENGINE_CHILD_ENV_NAMES, ...(allowAiKey ? ENGINE_CHILD_AI_ENV_NAMES : [])]) {
+    if (typeof env[name] === 'string') out[name] = env[name];
+  }
+  if (!out.PATH) out.PATH = '/usr/bin:/bin';
+  return out;
+}
+
+/** Out of memory is an exit by abort (code 134 or SIGABRT) with the V8 banner on stderr; any other end is just lost. */
+function isOutOfMemoryExit(code, signal, stderrTail) {
+  return (code === 134 || signal === 'SIGABRT') && OOM_BANNER_RE.test(stderrTail || '');
+}
+
+function engineChildCandidates() {
+  return [
+    path.join(__dirname, 'engine-child.js'),
+    path.join(process.cwd(), 'app', 'lib', 'engine-child.js'),
+    path.join(process.cwd(), 'website', 'app', 'lib', 'engine-child.js'),
+  ];
+}
+
+/** @returns {string} absolute path of engine-child.js; throws, naming every place tried */
+function resolveEngineChildScript() {
+  const candidates = engineChildCandidates();
+  for (const candidate of candidates) {
+    if (fs.existsSync(/* turbopackIgnore: true */ candidate)) return candidate;
+  }
+  throw new Error(`engine child script not found. Tried:\n${candidates.map((c) => `  - ${c}`).join('\n')}`);
+}
+
+// Live children of THIS process, on globalThis (Next bundles one copy of a module per route; scan-shutdown.js,
+// 2026-11-19). A web exit kills every child; a child also exits when its IPC channel closes.
+const CHILDREN_KEY = Symbol.for('gatetest.engine-children');
+function liveChildren() {
+  if (!globalThis[CHILDREN_KEY]) {
+    globalThis[CHILDREN_KEY] = new Set();
+    process.on('exit', () => { for (const c of globalThis[CHILDREN_KEY]) { try { c.kill('SIGKILL'); } catch { /* error-ok: already gone */ } } });
+  }
+  return globalThis[CHILDREN_KEY];
+}
+
+/** @returns {number} engine children alive in this process (an operator and test surface) */
+function engineChildCount() { return liveChildren().size; }
+
+/**
+ * runFullEngine in a child process with its own heap limit. Same options and return as
+ * runFullEngineOffThread; `result.engineMeta.thread` reads 'process'. A child that cannot start (script
+ * missing from the bundle, fork failed) runs the engine in-process, loudly, as the thread path does. A child
+ * that ends after it started rejects: `err.threadOutOfMemory` for the abort-with-banner exit, otherwise
+ * `err.threadKilled` names the code or signal (a SIGKILL mid-scan is a lost worker, not an out-of-memory).
+ * `threadHeapMb`, `threadKillGraceMs` (tests) replace the limit and the grace; `allowAiKey` lets the AI key through.
+ * @param {Parameters<typeof runFullEngine>[0] & { threadKillGraceMs?: number, threadHeapMb?: number, allowAiKey?: boolean }} opts
+ * @returns {ReturnType<typeof runFullEngine>}
+ */
+function runFullEngineInChild(opts) {
+  const { onModuleEnd, trust, threadKillGraceMs, threadHeapMb, allowAiKey, ...rest } = opts || {};
+  if (!Array.isArray(rest.fileContents)) return Promise.reject(new TypeError('fileContents must be an array of { path, content }'));
+  const carry = carriesSuppressed();
+  const effectiveTrust = trust || scopedTrust();
+  const data = { ...rest, ...(effectiveTrust ? { trust: effectiveTrust } : {}) };
+  const notify = typeof onModuleEnd === 'function' ? AsyncResource.bind(onModuleEnd) : null;
+  const inline = AsyncResource.bind((reason) => {
+    threadCounts.fallbackInline += 1;
+    // eslint-disable-next-line no-console
+    console.error(`[engine-child] cannot run the engine in a child process (${reason}); running it in-process`);
+    return runFullEngine({ ...rest, onModuleEnd, trust }).then((result) => {
+      result.engineMeta = { ...(result.engineMeta || {}), thread: 'fallback-inline', threadFallbackReason: reason };
+      return result;
+    });
+  });
+  const killAfterMs = engineWorkerKillAfterMs(rest.deadlineMs, Number.isFinite(threadKillGraceMs) && threadKillGraceMs >= 0 ? threadKillGraceMs : ENGINE_WORKER_KILL_GRACE_MS);
+
+  return new Promise((resolve, reject) => {
+    let child;
+    let ready = false;
+    let settled = false;
+    let killTimer = null;
+    let stderrTail = '';
+    const progress = makeProgressTracker();
+    const annotate = (err) => {
+      const snap = progress.snapshot();
+      Object.assign(err, snap);
+      const text = progressSummary(snap);
+      if (text) {
+        err.threadKilled = `${err.threadKilled}; ${text}`;
+        console.warn(`[engine-child] ${err.threadKilled}`);
+      }
+      return err;
+    };
+    const settle = (fn) => {
+      if (settled) return;
+      settled = true;
+      if (killTimer) clearTimeout(killTimer);
+      if (child) { try { child.kill('SIGKILL'); } catch { /* error-ok: already gone */ } liveChildren().delete(child); }
+      fn();
+    };
+    const ended = (why, oom) => settle(() => {
+      if (!ready) { inline(why).then(resolve, reject); return; }
+      threadCounts[oom ? 'killedOutOfMemory' : 'workerCrashed'] += 1;
+      const err = new Error(`engine child process ended before finishing: ${why}`);
+      err.threadKilled = why;
+      if (oom) err.threadOutOfMemory = true;
+      reject(annotate(err));
+    });
+
+    try {
+      child = fork(/* turbopackIgnore: true */ resolveEngineChildScript(), [], {
+        execArgv: [`--max-old-space-size=${resolveWorkerHeapMb(threadHeapMb)}`],
+        env: engineChildEnv(process.env, allowAiKey === true),
+        stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+        serialization: 'advanced',
+        detached: false,
+      });
+    } catch (err) {
+      settled = true;
+      child = undefined;
+      inline(err && err.message ? err.message : String(err)).then(resolve, reject);
+      return;
+    }
+    liveChildren().add(child);
+    child.stderr.on('data', (d) => { stderrTail = (stderrTail + d.toString('utf8')).slice(-CHILD_STDERR_CAP_BYTES); });
+    killTimer = setTimeout(() => settle(() => {
+      threadCounts.killedDeadline += 1;
+      const err = new Error('engine child process exceeded its deadline: not checked');
+      err.threadKilled = `no result ${Math.round(killAfterMs / 1000)} s after the scan started (deadline plus grace)`;
+      reject(annotate(err));
+    }), killAfterMs);
+    killTimer.unref();
+    child.on('message', (msg) => {
+      if (!msg || settled) return;
+      if (msg.type === 'ready') { ready = true; child.send(data, (err) => { if (err) ended(`could not hand the job to the child: ${err.message}`, false); }); return; }
+      if (msg.type === 'progress') { progress.start(msg.name); return; }
+      if (msg.type === 'module') {
+        if (msg.envelope && typeof msg.envelope.name === 'string') progress.end(msg.envelope.name, msg.envelope.duration);
+        if (notify) {
+          try { notify(msg.envelope); } catch { /* error-ok: a failing progress hook never stops the scan (as in-process) */ }
+        }
+        return;
+      }
+      if (msg.type === 'done') { settle(() => { threadCounts.worker += 1; const r = adoptThreadResult(msg.result, carry); r.engineMeta.thread = 'process'; resolve(r); }); return; }
+      if (msg.type === 'error') {
+        const Ctor = msg.name === 'TypeError' ? TypeError : Error;
+        settle(() => reject(new Ctor(msg.message)));
+      }
+    });
+    child.on('error', (err) => ended(err && err.message ? err.message : String(err), false));
+    child.on('close', (code, signal) => {
+      const oom = isOutOfMemoryExit(code, signal, stderrTail);
+      ended(signal ? `killed by ${signal}${oom ? ' (out of memory)' : ''}` : `exited with code ${code}${oom ? ' (out of memory)' : ''}`, oom);
+    });
+  });
+}
+
 module.exports = {
   runFullEngine,
   hostedParallelOptions,
   runFullEngineOffThread,
+  runFullEngineInChild,
+  resolveEngineChildScript,
+  engineChildEnv,
+  isOutOfMemoryExit,
+  engineChildCount,
+  ENGINE_CHILD_ENV_NAMES,
+  ENGINE_CHILD_AI_ENV_NAMES,
   resolveEngineThreadScript,
   engineThreadCountsPerProcess,
   engineWorkerHeapMb,

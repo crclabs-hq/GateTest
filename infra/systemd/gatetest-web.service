@@ -76,12 +76,15 @@ SystemCallErrorNumber=EPERM
 # memory for its JIT, so the unit would crash on start. It is set on Caddy (Go).
 # One memory budget (website/app/lib/scan-memory-budget.js, checked by
 # tests/scan-oom-isolation.test.js): the web process's own heap is bounded below, each engine
-# worker (one per scan slot, 2 slots) has its own 768 MB heap limit, so a runaway scan ends its
-# worker and never the site. 768 + 2 x 768 + 3 x 128 = 2688 MB fits under MemoryMax with margin.
+# engine child PROCESS (one per scan slot, 2 slots) has its own 704 MB heap limit and asks the
+# kernel (oom_score_adj 500) to be killed first, so a runaway scan ends its child and never the site.
+# 768 + 2 x 704 + 3 x 192 = 2752 MB fits under 92% of MemoryMax. OOMPolicy=continue: a kernel
+# out-of-memory kill of one process does not stop the unit.
 # Measured 2026-11-22: with MemoryMax=2G and no heap bound the process aborted 61 times in 24 h.
 # Sized for a 4 GB host that also runs PostgreSQL and the deploy build.
 MemoryHigh=2560M
 MemoryMax=3072M
+OOMPolicy=continue
 TasksMax=2048
 LimitNOFILE=65536
 
