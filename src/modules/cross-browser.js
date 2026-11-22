@@ -230,7 +230,7 @@ class CrossBrowserModule extends BaseModule {
         .join('; ');
       result.addCheck('cross-browser:navigation-broken', false, {
         severity: 'error',
-        ...failureDetails(`${baseUrl} fails to load in ${brokenEngines.join(', ')} but loads fine in ${REFERENCE_ENGINE} (v${reference.version || 'unknown'}).`, evidence),
+        ...failureDetails(`${baseUrl} fails to load in ${brokenEngines.map((e) => `${e} v${engineResults[e].version || 'unknown'}`).join(', ')} but loads fine in ${REFERENCE_ENGINE} (v${reference.version || 'unknown'}).`, evidence),
         details: brokenEngines.map((e) => ({ engine: e, engineVersion: engineResults[e].version || null })),
       });
     }

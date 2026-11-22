@@ -67,4 +67,18 @@ function splitDiagnostics(entries, key = 'error') {
   return diagnostic ? { details, diagnostic } : { details };
 }
 
-module.exports = { DIAGNOSTIC_MAX, diagnosticText, failureDetails, splitDiagnostics };
+/**
+ * A diagnostic as one printable terminal line. The text can come from a hostile site (an error
+ * body, a page title), so control characters never reach the user's terminal: OSC and CSI/ESC
+ * sequences, C0 controls except tab, DEL and C1 controls are removed; the first line is kept.
+ */
+function printableDiagnostic(text) {
+  const s = String(text == null ? '' : text)
+    .replace(/(?:\u001b\]|\u009d)[^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)?/g, '') // OSC
+    .replace(/(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/g, '') // CSI
+    .replace(/\u001b[@-Z\\-_]|\u001b[ -/]*[0-~]/g, '') // other ESC sequences
+    .split(/\r?\n/)[0];
+  return s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '').trim();
+}
+
+module.exports = { DIAGNOSTIC_MAX, diagnosticText, failureDetails, splitDiagnostics, printableDiagnostic };

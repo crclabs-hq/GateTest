@@ -5,6 +5,7 @@
 // Empty strings when stdout is not a TTY or NO_COLOR is set (src/core/color.js)
 // — a CI log must read "Errors:   3", not "Errors:   \x1b[31m3\x1b[0m".
 const COLORS = require('../core/color').palette();
+const { printableDiagnostic } = require('../core/diagnostic');
 
 const { triageFindings, countFoldedDuplicates } = require('../core/finding-triage');
 const { suggestLine, formatWarning: formatIgnoreWarning, formatNotJudged } = require('../core/ignore-file');
@@ -21,7 +22,7 @@ const _noiseRemote = require('../core/noise-remote');
 /** The raw reason a check could not run (src/core/diagnostic.js), shown on the user's own machine. */
 function diagnosticLine(check) {
   return check && typeof check.diagnostic === 'string' && check.diagnostic
-    ? `${COLORS.dim}reason: ${check.diagnostic.split(/\r?\n/)[0]}${COLORS.reset}`
+    ? `${COLORS.dim}reason: ${printableDiagnostic(check.diagnostic)}${COLORS.reset}`
     : '';
 }
 

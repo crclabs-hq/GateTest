@@ -19,7 +19,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const { makeTempDir } = require('./helpers/tmp-dir');
-const { diagnosticText, failureDetails, splitDiagnostics, DIAGNOSTIC_MAX } = require('../src/core/diagnostic');
+const { diagnosticText, failureDetails, splitDiagnostics, printableDiagnostic, DIAGNOSTIC_MAX } = require('../src/core/diagnostic');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -29,14 +29,93 @@ const ROOT = path.join(__dirname, '..');
 const ID = '(?:[A-Za-z_]*(?:err|Err|error|Error|ex|exc)|e)';
 const RAW = new RegExp(`\\b${ID}\\.(?:message|stack)\\b|\\bString\\(\\s*${ID}\\s*\\)|\\$\\{\\s*[A-Za-z_]*(?:err|Err|error|Error|ex|exc)\\s*\\}`);
 const SINK = /(?<![.\w$])(?:message|details|suggestion|title|reason|fix|explanation)\s*:|_notChecked\(|addNotChecked\(|details\.push\(|addCheck\(|notes\.push\(/;
-const SAFE = /failureDetails\(|diagnosticText\(|splitDiagnostics\(|new Error\(|(?<![.\w$])diagnostic\s*:|console\.(?:error|warn|log)\(/;
+const ALIAS_WINDOW = 40;
 
-/** The lines of `src` where a caught error's text flows into a customer-readable slot. */
+/** Text of the balanced call starting at `open` (index of the "("), and the index after it. */
+function balanced(str, open) {
+  let depth = 0;
+  let quote = null;
+  for (let i = open; i < str.length; i += 1) {
+    const c = str[i];
+    if (quote) {
+      if (c === '\\') i += 1;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') quote = c;
+    else if (c === '(' || c === '[' || c === '{') depth += 1;
+    else if ((c === ')' || c === ']' || c === '}') && --depth === 0) return { inner: str.slice(open + 1, i), end: i + 1 };
+  }
+  return { inner: str.slice(open + 1), end: str.length };
+}
+
+/** The text of the first top-level argument. */
+function firstArg(inner) {
+  let depth = 0;
+  let quote = null;
+  for (let i = 0; i < inner.length; i += 1) {
+    const c = inner[i];
+    if (quote) {
+      if (c === '\\') i += 1;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') quote = c;
+    else if (c === '(' || c === '[' || c === '{') depth += 1;
+    else if (c === ')' || c === ']' || c === '}') depth -= 1;
+    else if (c === ',' && depth === 0) return inner.slice(0, i);
+  }
+  return inner;
+}
+
+/**
+ * The line with the SAFE slots removed, so only what a customer could read is left: a rethrown
+ * `new Error(...)`, a console call, `diagnosticText(...)`/`splitDiagnostics(...)`, the value of a
+ * `diagnostic:` property, and every `failureDetails(...)` argument but the first (the sentence).
+ */
+function scrub(line) {
+  let out = line;
+  const drop = (re, keepFirstArg) => {
+    for (let m = re.exec(out); m; m = re.exec(out)) {
+      const open = m.index + m[0].length - 1;
+      const { inner, end } = balanced(out, open);
+      out = out.slice(0, m.index) + (keepFirstArg ? firstArg(inner) : '') + out.slice(end);
+      re.lastIndex = 0;
+    }
+  };
+  drop(/\bnew Error\(/, false);
+  drop(/\bconsole\.(?:error|warn|log)\(/, false);
+  drop(/\bdiagnosticText\(/, false);
+  drop(/\bsplitDiagnostics\(/, false);
+  drop(/\bfailureDetails\(/, true);
+  return out.replace(/(?<![.\w$])diagnostic\s*:\s*(?:[^,{}()]|\([^)]*\))*/g, '');
+}
+
+const FN_HEAD = /\bfunction\s+([A-Za-z_$][\w$]*)\s*\(|\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/;
+const DEFINES = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(.*)$/;
+
+/** The lines of `src` where a caught error's text (directly, through an alias or through a helper's return) flows into a customer-readable slot. */
 function leaks(src) {
+  const lines = src.split(/\r?\n/);
   const out = [];
-  src.split(/\r?\n/).forEach((line, i) => {
+  const aliases = new Map(); // name -> last line index it may still be used on
+  const helpers = new Set();
+  lines.forEach((line, i) => {
     if (/^\s*(?:\/\/|\*|\/\*)/.test(line)) return;
-    if (RAW.test(line) && SINK.test(line) && !SAFE.test(line)) out.push({ line: i + 1, text: line.trim() });
+    const text = scrub(line);
+    const def = DEFINES.exec(text);
+    if (def && RAW.test(def[2])) aliases.set(def[1], i + ALIAS_WINDOW);
+    if (/^\s*return\b[^{]*$/.test(text) && RAW.test(text)) {
+      for (let k = i; k >= Math.max(0, i - 15); k -= 1) {
+        const h = FN_HEAD.exec(lines[k]);
+        if (h) { helpers.add(h[1] || h[2]); break; }
+      }
+    }
+    if (!SINK.test(text) && !/\bfailureDetails\(/.test(line)) return;
+    let hit = RAW.test(text);
+    for (const [name, last] of aliases) if (i <= last && new RegExp(`(?<![.\\w$])${name}(?![\\w$])`).test(text.replace(/^.*?=\s*/, (m) => (DEFINES.test(line) ? '' : m)))) hit = true;
+    for (const name of helpers) if (new RegExp(`(?<![.\\w$])${name}\\(`).test(text)) hit = true;
+    if (hit) out.push({ line: i + 1, text: line.trim() });
   });
   return out;
 }
@@ -72,6 +151,7 @@ const ALLOWED_LINES = [
   ['src/modules/explorer.js', 'jsErrors.push', 'the customer page\'s own pageerror event'],
   ['src/modules/live-crawler-browser-engine.js', 'jsErrors.push', 'the customer page\'s own pageerror event'],
   ['src/modules/visual-regression.js', '(${viewport.name}): ${err.message}`);', 'in the err.refused branch the message is accessBlock\'s own authored refusal sentence, not an exception'],
+  ['src/modules/live-crawler-report.js', 'message: e.message || null', 'e is a crawl-error record whose message is already an authored sentence (its raw text is e.diagnostic)'],
   ['src/modules/estate-helpers.js', 'done({ error: { code', 'a probe\'s own socket error object, carried as evidence of the host probed; follow-up'],
 ];
 
@@ -84,9 +164,14 @@ describe('the source walk: a caught error\'s text is a diagnostic, never part of
     ['template ${err} in a title', 'title: `AI call failed: ${err}`,'],
     ['a _notChecked reason', "this._notChecked(result, `Browser launch failed (${err.message})`);"],
     ['a named error identifier', 'message: `Could not read: ${fetchErr.message}`,'],
+    ['an alias of the message', ['const m = err.message;', "result.addCheck('x', false, { message: `Failed: ${m}` });"].join('\n'), 1],
+    ['an alias of String(err)', ['const text = String(err);', 'details.push(text);'].join('\n'), 1],
+    ['a helper returning the text', ['function reasonOf(err) {', '  return err && err.message ? err.message : String(err);', '}', "this._notChecked(result, `Browser failed: ${reasonOf(err)}`);"].join('\n'), 1],
+    ['the raw text in the sentence argument of the helper', "...failureDetails(`Failed: ${err.message}`, err),"],
+    ['a message and a diagnostic on one line', "{ message: `Failed: ${err.message}`, diagnostic: diagnosticText(err) }"],
   ];
-  for (const [name, snippet] of POSITIVE) {
-    it(`POSITIVE: flags ${name}`, () => assert.strictEqual(leaks(snippet).length, 1, snippet));
+  for (const [name, snippet, want = 1] of POSITIVE) {
+    it(`POSITIVE: flags ${name}`, () => assert.strictEqual(leaks(snippet).length, want, snippet));
   }
   const QUIET = [
     ['the helper', "...failureDetails('Could not fetch the homepage.', err),"],
@@ -94,6 +179,8 @@ describe('the source walk: a caught error\'s text is a diagnostic, never part of
     ['a rethrown Error', 'reject(new Error(`Parse error: ${err.message}`));'],
     ['a comment', '// message: err.message would leak'],
     ['an authored message', "message: 'Could not fetch the homepage.',"],
+    ['the diagnostic property on a message line', "{ message: 'Could not fetch.', diagnostic: err.message }"],
+    ['an alias used only as a diagnostic', ['const m = err.message;', 'result.addCheck(\'x\', false, { message: \'Could not fetch.\', diagnostic: m });'].join('\n')],
     ['a loop variable', "message: `${list.map((e) => e.name).join(',')}`,"],
   ];
   for (const [name, snippet] of QUIET) {
@@ -144,6 +231,39 @@ describe('src/core/diagnostic.js', () => {
     assert.deepStrictEqual(r.details, [{ url: 'a' }, { url: 'b' }, { url: 'c' }]);
     assert.strictEqual(r.diagnostic, 'boom 1');
     assert.ok(!('diagnostic' in splitDiagnostics([{ url: 'a' }])));
+  });
+});
+
+describe('the console reporter prints the diagnostic as one safe line', () => {
+  const ESC = String.fromCharCode(27);
+  const BEL = String.fromCharCode(7);
+  const HOSTILE = `boom ${ESC}[31mred${ESC}[0m ${ESC}]0;evil title${BEL}${ESC}]8;;http://evil${ESC}\\link\u009b31m\u0001 end\nsecond line`;
+
+  it('printableDiagnostic strips ANSI, OSC and control characters and keeps the first line', () => {
+    const out = printableDiagnostic(HOSTILE);
+    assert.strictEqual(out, 'boom red link end');
+    assert.doesNotMatch(out, /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+    assert.strictEqual(printableDiagnostic('a\tb'), 'a\tb'); // tab survives
+  });
+
+  it('the reporter prints reason: with the stripped text and never the raw bytes', () => {
+    const { EventEmitter } = require('events');
+    const { ConsoleReporter } = require('../src/reporters/console-reporter');
+    const runner = new EventEmitter();
+    new ConsoleReporter(runner);
+    const check = { name: 'x:y', passed: false, severity: 'error', message: 'authored', diagnostic: HOSTILE };
+    const lines = [];
+    const original = console.log;
+    console.log = (...args) => lines.push(args.join(' '));
+    try {
+      runner.emit('module:end', { module: 'x', status: 'failed', duration: 1, checks: [check], errorChecks: [check], warningChecks: [], fixes: [] });
+    } finally { console.log = original; }
+    const out = lines.join('\n');
+    const printed = out.split('\n').find((l) => l.includes('reason:'));
+    assert.ok(printed, 'a reason: line was printed');
+    assert.ok(printed.includes('boom red link end'));
+    assert.doesNotMatch(printed.replace(/\u001b\[[0-9;]*m/g, ''), /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+    assert.ok(!out.includes('evil title'));
   });
 });
 
@@ -293,5 +413,74 @@ describe('forced failure paths: the raw text lands in diagnostic, the outcome st
     assert.match(c.message, /tsconfig\.json is not valid JSON, so strictness was not checked/);
     assert.doesNotMatch(readable(c), /Unexpected|position|ZZ_RAW_TOKEN_42/);
     assert.ok(c.diagnostic && c.diagnostic.length > 0 && c.diagnostic.length <= 500);
+  });
+});
+
+// Table-driven: every WP probe module and the whole browser-launch family, one stub each.
+const WP_MODULES = [
+  ['wp-exposed-files', 'wpExposedFiles'],
+  ['wp-user-enumerate', 'wpUserEnumerate'],
+  ['wp-plugin-cve-check', 'wpPluginCveCheck'],
+  ['wp-theme-abandonment', 'wpThemeAbandonment'],
+  ['wp-malware-patterns', 'wpMalwarePatterns'],
+  ['wp-php-version-eol', 'wpPhpVersionEol'],
+  ['wp-backup-validation', 'wpBackupValidation'],
+  ['wp-version-leak', 'wpVersionLeak'],
+  ['wp-xmlrpc-exposed', 'wpXmlrpcExposed'],
+  ['wp-admin-protection', 'wpAdminProtection'],
+];
+
+describe('forced failure paths, table-driven: WP probe modules', () => {
+  for (const [file, key] of WP_MODULES) {
+    it(`${file}: a thrown probe puts the raw text in diagnostic only, and nothing turns into a failure`, async () => {
+      const Mod = require(`../src/modules/${file}`);
+      const result = recorder();
+      await new Mod().run(result, { [key]: { url: 'https://example.test', fetchFn: throwing, probeFn: throwing, timeoutMs: 1000 } });
+      const withDiagnostic = result.checks.filter((c) => c.diagnostic);
+      assert.ok(withDiagnostic.length > 0, `${file}: no check carried the raw reason`);
+      for (const c of result.checks) {
+        assert.doesNotMatch(readable(c), /ZZ_RAW_TOKEN_42|\/opt\/x/, `${file}: ${c.name} leaked the raw text`);
+      }
+      for (const c of withDiagnostic) {
+        assert.match(c.diagnostic, /ZZ_RAW_TOKEN_42/);
+        assert.ok(c.message && c.message.length > 0);
+        assert.notStrictEqual(c.severity, 'error', `${file}: ${c.name} must stay a note, as on main`);
+      }
+    });
+  }
+});
+
+describe('forced failure paths, table-driven: the browser-launch family', () => {
+  const FAMILY = ['console-errors', 'form-testing', 'visual-regression', 'runtime-errors', 'interactive-elements', 'design-system-compliance', 'mobile-rendering', 'performance-budget'];
+  it('every module says NOT CHECKED with an authored sentence and keeps the launch error in diagnostic', async () => {
+    const Module = require('node:module');
+    const launcher = require('../src/core/browser-launcher');
+    const originalLaunch = launcher.launchBrowser;
+    const originalLoad = Module._load;
+    launcher.launchBrowser = throwing;
+    Module._load = function load(request, ...rest) {
+      if (request === 'playwright' || request === 'playwright-core') return { chromium: {}, firefox: {}, webkit: {} };
+      return originalLoad.call(this, request, ...rest);
+    };
+    try {
+      for (const file of FAMILY) {
+        const resolved = require.resolve(`../src/modules/${file}`);
+        delete require.cache[resolved];
+        const Mod = require(resolved);
+        const result = recorder();
+        const config = { getModuleConfig: () => ({ url: 'https://example.test' }), get: () => 'https://example.test', projectRoot: makeTempDir('gt-diag-launch-') };
+        await new Mod().run(result, config);
+        const c = result.checks.find((x) => /:not-checked$/.test(x.name) && x.diagnostic);
+        assert.ok(c, `${file}: no not-checked check carried the launch error (${JSON.stringify(result.checks.map((x) => x.name))})`);
+        assert.strictEqual(c.passed, false, file);
+        assert.strictEqual(c.severity, 'info', file);
+        assert.strictEqual(c.notChecked, true, file);
+        assertTokenOnlyInDiagnostic(c, file);
+        assert.match(c.message, /^Browser launch failed/);
+      }
+    } finally {
+      launcher.launchBrowser = originalLaunch;
+      Module._load = originalLoad;
+    }
   });
 });
