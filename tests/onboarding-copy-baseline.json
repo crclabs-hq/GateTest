@@ -34,7 +34,7 @@
     "colour": 2
   },
   "website/app/github/installed/page.tsx": {
-    "colour": 3
+    "colour": 2
   },
   "website/app/preview/_components/LiveRun.tsx": {
     "duration": 3
@@ -46,8 +46,14 @@
   "website/app/scan/preview/page.tsx": {
     "colour": 7
   },
+  "website/app/scan/status/FixAuthPanel.tsx": {
+    "colour": 5
+  },
+  "website/app/scan/status/ScanStatusPanels.tsx": {
+    "colour": 43
+  },
   "website/app/scan/status/page.tsx": {
-    "colour": 58,
+    "colour": 10,
     "duration": 1
   },
   "website/app/scan/url/page.tsx": {

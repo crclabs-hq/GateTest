@@ -33,8 +33,10 @@ const { Worker } = require('worker_threads');
 const { AsyncResource } = require('async_hooks');
 // One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
+const { toPosix } = require('../../../src/core/repo-path.js');
 const { normaliseCoverage } = require('../../../src/core/tree-coverage.js');
 const { orderForHosted } = require('../../../src/core/hosted-priority.js');
+const { OVERSIZE_READ_MAX_FILE_BYTES } = require('./oversize-read.js');
 const { expandOneHop, repoWideModules, diffScopeSentence, diffScopeLimit } = require('../../../src/core/diff-scope.js');
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
@@ -65,6 +67,7 @@ const DEFAULT_SUITE = 'full';
 const HOSTED_UNSAFE_MODULES = ['mutation', 'chaos', 'unitTests', 'integrationTests', 'e2e', 'lint'];
 const DEFAULT_TIME_BUDGET_MS = 240_000;
 const DETAIL_CAP_PER_MODULE = 200;
+const MESSAGE_CAP = 300;
 
 // Per-scan workspace size cap. Most repos fit comfortably; massive monorepos
 // fall back to the in-memory subset runner.
@@ -210,6 +213,51 @@ function count(v) {
 }
 
 /**
+ * Engine text made safe to store in a jsonb row: a lone surrogate (a half of an emoji, from a cut or from the
+ * source) is replaced with U+FFFD, because Postgres jsonb rejects the escape and one finding's text would fail
+ * the whole result row. Well-formed text is returned unchanged.
+ */
+function wellFormed(text) {
+  const s = String(text);
+  return s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
+}
+
+/**
+ * Cut engine text to at most `max` UTF-16 units without splitting a surrogate pair (the one definition for every
+ * stored cut in translateResult). Text within the cap is returned as it is (after wellFormed); a cut one ends
+ * in `…` inside the cap when `mark` is true.
+ */
+function capText(text, max, mark = false) {
+  const s = wellFormed(text);
+  if (s.length <= max) return s;
+  let end = mark ? max - 1 : max;
+  const c = s.charCodeAt(end - 1);
+  if (c >= 0xD800 && c <= 0xDBFF) end -= 1; // the cut would leave a high half alone
+  return s.slice(0, end) + (mark ? '\u2026' : '');
+}
+
+/**
+ * One failed engine check as `{ rule, severity, message, file, line }`. `file`/`line` are what the module
+ * attached to the check (`c.file`, or `c.details.file` for the older nested shape); null when it attached
+ * none (never guessed from the check name). The path is `/`-joined (repo-path.js, the one definition).
+ */
+function structuredFindingOf(c) {
+  const nested = c.details && typeof c.details === 'object' && !Array.isArray(c.details) ? c.details : {};
+  const rawFile = c.file || c.filePath || nested.file;
+  const rawLine = Number(c.line || nested.line);
+  const message = String(c.message || nested.message || c.name || '(no message)');
+  return {
+    rule: capText(c.name || '', 200, true),
+    severity: ['error', 'warning', 'info'].includes(String(c.severity).toLowerCase()) ? String(c.severity).toLowerCase() : 'info',
+    // 300 characters: a sentence for the fixer and the page (real messages measured: p90 148, max 223 of 63).
+    // A stored row holds up to DETAIL_CAP_PER_MODULE findings per module, so an unbounded message would be unbounded row size.
+    message: capText(message, MESSAGE_CAP, true),
+    file: typeof rawFile === 'string' && rawFile ? wellFormed(toPosix(rawFile)) : null,
+    line: Number.isInteger(rawLine) && rawLine > 0 ? rawLine : null,
+  };
+}
+
+/**
  * One engine module result (`TestResult.toJSON()`) → one website envelope.
  *
  * The engine names its clean and info counts `passedChecks` and
@@ -244,7 +292,7 @@ function translateResult(r) {
   // stamped: its findings are in the result and the engine gate is BLOCKED on
   // them, so it already reads as failed.
   const crashed = r.status === 'failed' && errors === 0
-    ? String(r.error || 'module did not complete').slice(0, 200)
+    ? capText(r.error || 'module did not complete', 200)
     : null;
 
   let status;
@@ -265,7 +313,7 @@ function translateResult(r) {
         ? ` (${c.details.file}${c.details.line ? `:${c.details.line}` : ''})`
         : '';
       const msg = (c.details && c.details.message) || c.name || '(no message)';
-      return `[${sev}] ${msg}${where}`;
+      return wellFormed(`[${sev}] ${msg}${where}`);
     });
     if (failedChecks.length > DETAIL_CAP_PER_MODULE) {
       lines.push(
@@ -275,6 +323,12 @@ function translateResult(r) {
     details = lines;
   }
 
+  // The same failed checks as structured records, beside `details` (which stays as it was: stored rows and
+  // other readers depend on it). `details` flattens a finding to `[sev] <check name>` and drops the engine's
+  // message and its file/line, so a reader that must know WHERE a finding is (the paid fix run) cannot get it
+  // from there; it reads this instead. Same cap as `details`; a finding the engine gave no file for carries null.
+  const findings = failedChecks.slice(0, DETAIL_CAP_PER_MODULE).map(structuredFindingOf);
+
   return {
     name: r.module || r.name || 'unknown',
     status,
@@ -282,11 +336,12 @@ function translateResult(r) {
     issues,
     duration: r.duration || 0,
     details,
+    ...(findings.length > 0 ? { findings } : {}),
     bands: bandCountsOfResult(r),
     ...(r.skipped ? { skipped: r.skipped } : {}),
     // A module that could not look here (runner skipKind 'not_checked', e.g. cveFeed with undetailed advisories): the
     // reason rides the envelope so the hosted verdict names it beside a clean result (gate-verdict.js notCheckedModulesOf).
-    ...(r.skipKind === 'not_checked' && !crashed ? { notChecked: String(r.skipped || r.error || 'not checked').slice(0, 300) } : {}),
+    ...(r.skipKind === 'not_checked' && !crashed ? { notChecked: capText(r.skipped || r.error || 'not checked', 300) } : {}),
     ...(crashed ? { crashed, ...(r.skipped || status !== 'skipped' ? {} : { skipped: `did not complete: ${crashed}` }) } : {}),
   };
 }
@@ -347,7 +402,7 @@ function scopedModulesMeta(requested, rawResults, deferred) {
  * modules that cannot be narrowed by file: they read the whole tree and were held to the change
  * afterwards. `notRun` are modules the engine deferred (budget) that are repo-wide.
  */
-function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo }) {
+function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo, treeCapped = false, filesInTree = null }) {
   const results = Array.isArray(summary.results) ? summary.results : [];
   const ran = results.filter((r) => !r.skipped).map((r) => r.module || r.name).filter(Boolean);
   const deferred = (Array.isArray(summary.deferred) ? summary.deferred : []).map((d) => (d && d.module) || d);
@@ -360,7 +415,11 @@ function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo }) {
     filesChecked: scope.scanSet.length,
     changedFiles: scope.changed.length,
     neighbourFiles: scope.neighbours.length,
-    filesNotChecked: Math.max(0, filesInRepo - scope.scanSet.length),
+    ...(scope.bounded ? { kind: 'bounded-neighbours', bounded: true, neighboursChecked: scope.neighbours.length, neighboursTotal: scope.neighboursTotal } : {}),
+    // A capped tree (planDiffScope `treeCapped`): the files never read are not in `filesInRepo` here, so they
+    // are named on their own, and neighbours were looked for only among the files read.
+    ...(treeCapped && Number.isFinite(filesInTree) ? { treeCapped: true, filesRead: filesInRepo, filesInTree } : {}),
+    filesNotChecked: Math.max(0, (treeCapped && Number.isFinite(filesInTree) ? filesInTree : filesInRepo) - scope.scanSet.length),
     repoWideChecks: {
       ranWholeTree: repoWideModules(ran, instanceOf, skipList),
       notRun: repoWideModules(deferred, instanceOf, skipList),
@@ -397,7 +456,7 @@ function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo }) {
  *   or not truncated = a complete tree, findings unchanged. `treePaths` (the loader's `paths`, the
  *   whole tree) lets a rule tell "absent" from "in the repository, not handed over" (the loader drops
  *   lockfiles, bundles and source maps even on a complete read; `presentButUnread`).
- * @param {{ base: string, changed: string[] }} [opts.diffScope]  run the engine's own diff mode (ADR-020):
+ * @param {{ base: string, changed: string[], treeCapped?: boolean, filesInTree?: number }} [opts.diffScope]  run the engine's own diff mode (ADR-020):
  *   the changed files plus their direct importers and importees (diff-scope.js `expandOneHop`) are the
  *   scan set; repo-wide modules still run on the whole tree and are held to it. Absent = a full scan.
  *   The result's `engineMeta.diffScope` says what was and was not checked.
@@ -499,6 +558,9 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // anything from this workspace (src/core/hosted-mode.js). Set here and
       // nowhere else, so CLI users are unaffected.
       hosted: true,
+      // The reader never loads a file over its 1 MiB cap, except the changed text files the executor
+      // fetched one by one (oversize-read.js); the engine's own 1 MiB ceiling would refuse exactly those.
+      maxFileSizeOverride: OVERSIZE_READ_MAX_FILE_BYTES,
       // Opt-in bounded parallel modules (GATETEST_HOSTED_PARALLEL=<n>); off by default.
       ...hostedParallelOptions(),
       // GT-F.93: explicit option, else the worker's scope; undefined = trusted.
@@ -537,17 +599,16 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     const previousExitCode = process.exitCode;
     // ADR-020: the engine's diff mode over the changed files and their one-hop neighbours.
     let scope = null;
-    let oneHopTooLarge = false;
     if (diffScope && Array.isArray(diffScope.changed) && diffScope.changed.length > 0) {
-      scope = expandOneHop(workspaceRoot, diffScope.changed);
-      // A one-hop set over the same limit as the change itself is not a narrow scan: run in full, say why.
-      if (scope.scanSet.length > diffScopeLimit(writeStats.filesWritten)) {
-        scope = null;
-        oneHopTooLarge = true;
-      } else {
-        opts.diffOnly = true;
-        opts.changedFiles = scope.scanSet;
-      }
+      // A one-hop set over the limit is BOUNDED (every changed file plus the nearest neighbours, up to
+      // the limit), not abandoned for a whole-repository run that nothing could attribute. A bounded
+      // scope is DECLARED (diffScopeMetaOf: `kind: 'bounded-neighbours'`, "M of N one-hop neighbours
+      // checked") and is a defined scan scope like the one-hop set itself, not a partial scan: modules
+      // all ran over a stated file set, so it posts the normal status. The partial-never-success rule
+      // (#9773) stays for scans where modules did not complete.
+      scope = expandOneHop(workspaceRoot, diffScope.changed, { limit: diffScopeLimit(writeStats.filesWritten) });
+      opts.diffOnly = true;
+      opts.changedFiles = scope.scanSet;
     }
 
     let summary;
@@ -585,7 +646,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     }
 
     const translated = translateSummary(summary);
-    const diffScopeMeta = scope ? diffScopeMetaOf({ scope, base: diffScope.base, summary, engine: summaryEngine, filesInRepo: writeStats.filesWritten }) : null;
+    const diffScopeMeta = scope ? diffScopeMetaOf({ scope, base: diffScope.base, summary, engine: summaryEngine, filesInRepo: writeStats.filesWritten, treeCapped: diffScope.treeCapped === true, filesInTree: diffScope.filesInTree }) : null;
     return {
       modules: translated.modules,
       totalIssues: translated.totalIssues,
@@ -615,7 +676,6 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         gateStatus: summary.gateStatus,
         // ADR-020: non-null only for a diff-scoped run; every surface prints its sentence.
         ...(diffScopeMeta ? { diffScope: diffScopeMeta } : {}),
-        ...(oneHopTooLarge ? { diffScopeFallback: 'one_hop_too_large' } : {}),
         // Non-null only for a run over a tree declared partial: absence checks were reported
         // as not checked, with the count (src/core/tree-coverage.js).
         coverage: summary.coverage || null,
@@ -951,6 +1011,7 @@ module.exports = {
   validateModuleList,
   scopedModulesMeta,
   translateResult,
+  capText,
   // Exposed for tests
   progressHook,
   makeProgressTracker,

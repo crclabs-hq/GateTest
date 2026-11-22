@@ -134,7 +134,7 @@ describe('server side: only class ids are stored; small samples are not publishe
   });
 
   it('the migration is three blocks, idempotent by construction, and logs its count', () => {
-    const sql = fs.readFileSync(path.join(__dirname, '..', 'website', 'migrations', 'schema', '0008_telemetry_rule_class_ids.sql'), 'utf8');
+    const sql = fs.readFileSync(path.join(__dirname, '..', 'website', 'migrations', 'schema', '0012_telemetry_rule_class_ids.sql'), 'utf8');
     const { blocks, noTransaction } = parseBlocks(sql);
     assert.equal(noTransaction, false);
     assert.equal(blocks.length, 3);

@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-21",
+  "updated": "2026-11-22",
   "items": [
     {
       "id": "stripe-live-delayed-payment-events",
@@ -429,13 +429,13 @@
     },
     {
       "id": "blue-green-install",
-      "title": "Install the blue/green deploy on box 161 (script merged in #667, fallback in #685)",
+      "title": "Install the blue/green deploy on box 161 (script merged in #667, fallback in #685) — OBSOLETE: box 161 is destroyed and the blue/green code was removed (fix/retire-box-161-leftovers, 2026-11-21)",
       "since": "2026-09-22",
       "unblocks": "Zero-downtime deploys: every merge currently answers 502 for a few seconds while the unit restarts in place. Until installed, pull-deploy.sh falls back to in-place with a warning (#685).",
       "step": "Run the \"Blue/green\" block in docs/deploy/PULL-DEPLOY.md: git pull, install-pull-deploy.sh, daemon-reload, start gatetest-web@3000, confirm platform-status on 10.0.1.1:3000, stop and disable the old unit, write 3000 to /var/lib/gatetest/pull-deploy-active-port, grep the Traefik dynamic file for the 300[01] upstream line.",
       "where": "box 161 as root",
       "priority": 1,
-      "done": false
+      "done": true
     },
     {
       "id": "mp-webhook-secret",
@@ -1543,10 +1543,60 @@
       "id": "ci-runner-adr-013-stage-1-approved-2026-11-19",
       "title": "Own CI runner (ADR-013 stage 1, GT-F.149): approved by the lead, needs Craig's hands for the box, the DNS record and the runner token",
       "since": "2026-11-19",
-      "unblocks": "GateTest PRs stop waiting in the shared Merjax queue (44 runs queued for 12 slots at 07:30Z on 2026-11-19; the 19:00Z designs deadline on 2026-11-18 was missed in it). Lead decision 2026-11-19 (Craig: lead decides): ADR-013 stage 1 is approved on a 4 vCPU / 16 GB high-performance instance, about $96 a month. Re-measured 2026-11-20: still not ordered; the shared pool still decides merge latency (the gatetest-ci-1 box, its DNS record and its runner token all need Craig's hands).",
+      "unblocks": "GateTest PRs stop waiting in the shared Merjax queue (44 runs queued for 12 slots at 07:30Z on 2026-11-19; the 19:00Z designs deadline on 2026-11-18 was missed in it). Lead decision 2026-11-19 (Craig: lead decides): ADR-013 stage 1 is approved on a 4 vCPU / 16 GB high-performance instance, about $96 a month. Re-measured 2026-11-20: still not ordered; the shared pool still decides merge latency (the gatetest-ci-1 box, its DNS record and its runner token all need Craig's hands). Re-measured 2026-11-21T02:15Z: Craig paused burst runners at 02:05Z ('pause for now until we have 200k agency engineered system'), so the estate shares 3 always-on runners / 6 slots; Merjax quoted a new run at about 938 min; GateTest had 27 runs queued and about 25 reviewed PRs armed and waiting. Every merge now waits on this or on burst returning. Re-measured 2026-11-22 (reported by the lead): the shared pool has about 100 runs queued for 6 slots; Craig 2026-11-22 chose no new box and did not order the ADR-013 runner (see no-new-box-resize-trigger-2026-11-22).",
       "step": "Order the box (vhp 4c/16GB) on GateTest's own provider account, add its DNS record, and type the runner registration token into the box (keyboard to the box, never through chat). The lead then runs the bootstrap in docs/plans/ADR-013-own-ci-runner.md.",
       "where": "GateTest's host provider account, the DNS panel, and the box console",
       "priority": 1,
+      "done": false
+    },
+    {
+      "id": "precision-figures-publisher-2026-11-21",
+      "title": "Give the precision figures on the site a publisher (they are 20 to 46 days old)",
+      "since": "2026-11-21",
+      "unblocks": "The public precision, head-to-head and language-recall figures say when they were measured (#9790), but nothing refreshes them: the nightly corpus run has no write path back to the site data. Measured by gatetest-ce 2026-11-21.",
+      "step": "Approve a bot write path (a scoped token that may push one data file on a bot branch, merged under the merge contract), or keep the figures dated by hand.",
+      "where": "reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "scan-fix-auto-start-2026-11-21",
+      "title": "Decide whether Scan + Fix / Forensic start the fix only on a click",
+      "since": "2026-11-21",
+      "unblocks": "Today (on main) the scan page starts the paid fix as soon as its own scan finishes, which spends the tier's AI budget with no confirmation. Reported by gatetest-ce 2026-11-21.",
+      "step": "Reply: keep auto-start, or require a click (the lead then queues the change).",
+      "where": "reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "public-wording-2026-11-21",
+      "title": "Approve new public wording on the status, changelog, support and enterprise pages",
+      "since": "2026-11-21",
+      "unblocks": "#9789 status 'Paused / Paid scans are paused'; changelog 'Security hardening (N changes)' and whether past weaknesses are ever itemised; /support 'a person will reply'; #9769 /enterprise 'Available today' block; compare-page positioning (Boss Rule 8). Listed by gatetest-ce 2026-11-21.",
+      "step": "Reply yes, or give the wording you want, per line.",
+      "where": "reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "private-repo-scores-public-2026-11-21",
+      "title": "Decide: stop serving private repositories' scores publicly (users' data, Boss Rule 9)",
+      "since": "2026-11-21",
+      "unblocks": "Every completed hosted scan, private repos included, is saved to scan_history with no private flag (website/app/lib/scan-worker.js:386 and :945 call saveScanResult), and getLatestScanForRepo (website/app/lib/scan-history-store.js:254) serves it without auth, so /score/<owner>/<repo> and /api/score show a private repository's score to anyone who knows its name; /api/score has no rate limit, so names can be enumerated. Pre-existing; found 2026-11-21 by the review of gatetest-ce's /score branch; nothing changed yet.",
+      "step": "DECIDED, Craig 2026-11-21, verbatim: \"private repos are private that means scores also everything on a private repo needs to be private\". Built on fix/private-repos-private (KI 194, plan item GT-F.252). Original recommendation: reply yes to the recommendation: serve a score publicly only when the scan was recorded public (the signed webhook's repository.private === false; unknown counts as private) and rate-limit /api/score. This changes what the badge in a private repository's README shows (it would read 'private' or need a signed badge URL), which is why it is your call.",
+      "where": "reply in the session",
+      "priority": 1,
+      "done": true
+    },
+    {
+      "id": "delete-branches-with-private-name-2026-11-21",
+      "title": "Delete two Merjax branches that still carry a Tallrig environment-variable name in history",
+      "since": "2026-11-21",
+      "unblocks": "#9720 was replaced by #9800 (squashed, armed) because a commit carried one of Tallrig's environment-variable names (a name, not a value) inside a rule id. The old branches feat/tallrig-judged-verdicts and fix/verdict-ids-no-private-names on ccantynz/gatetest still hold it; gatetest-ce's delete was refused by the permission check. Reported by gatetest-ce 2026-11-21.",
+      "step": "Reply yes and the lead deletes both branches, or delete them in the Merjax UI.",
+      "where": "reply in the session, or Merjax branches page",
+      "priority": 2,
       "done": false
     },
     {
@@ -1637,6 +1687,135 @@
       "where": "CLAUDE.md PRICING table, website/app/components/Pricing.tsx, checkout-tiers.ts (Boss Rules 3 and 8)",
       "unblocks": "Honest pricing. Builder-measured 2026-11-21 (scan-engine-dispatch.ts:166-210, cli-engine-runner.js:65; independent re-verification running): Scan + Fix runs the same `full` suite as Full Scan, 92 modules, 88 hosted (mutation, chaos, unitTests, integrationTests, e2e and lint are refused on the host), not the 125 the table says. Quick and the free scan are sold as 4 modules, but the host runs 3 (lint is refused) and the copy still lists the lint scanner. Forensic runs nuclear, 100 modules, 94 hosted. checkout-tiers.ts also has Website Scan $29 and WordPress $19 rows that the CLAUDE.md table does not list. Pricing.tsx:67 and :242 say \"Most popular\" with no data behind it.",
       "step": "Decide per tier: change the code to run what is sold, or change the copy and table to what runs. The lead recommends the copy follow the code, imported from site-stats.json `hosted` (the one home), and removing \"Most popular\" until there is data. Also say whether Website Scan and WordPress belong in the table.",
+      "done": false
+    },
+    {
+      "id": "github-app-webhook-silent-2026-11-22",
+      "title": "GitHub App: the public status page shows the last GitHub webhook delivery 72 days ago; check the App's webhook URL, recent deliveries and installations",
+      "since": "2026-11-22",
+      "unblocks": "GitHub-installed customers get no PR scans if deliveries stopped. The status page reads a last delivery 72 days old (reported by the lead, 2026-11-22; not re-measured here). Until checked, the GitHub path is unproven; Merjax PRs are unaffected.",
+      "step": "github.com/settings/apps (App gatetest-hq, 3766251), Advanced tab: confirm the webhook URL is the gatetest.io webhook, read Recent Deliveries for failures, and check the installations list. Tell the lead what you see; the lead fixes the cause.",
+      "where": "https://github.com/settings/apps (App 3766251)",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "github-app-repository-event-2026-11-22",
+      "title": "GitHub App: subscribe to the Repository event and authorize the matching line in the listing and WEBHOOK_EVENTS",
+      "since": "2026-11-22",
+      "unblocks": "A repository made private is hidden from public score pages at once. Until then PR 9936 hides it at the next signed event; between the change and that event a newly private repository can still show its earlier public result. Needs your authorization because it changes what the App asks GitHub for (Sync Rule surface 4).",
+      "step": "Reply yes to authorize adding the Repository event to integrations/marketplace/listing.md and src/core/github-app-permissions.js WEBHOOK_EVENTS (the lead makes the one-commit change), then tick Repository under Subscribe to events on the App settings page.",
+      "where": "Reply in the session, then https://github.com/settings/apps (App 3766251)",
+      "priority": 2,
+      "done": false,
+      "after": [
+        "github-app-webhook-silent-2026-11-22"
+      ]
+    },
+    {
+      "id": "legal-company-facts-2026-11-22",
+      "title": "Company facts and approvals for the legal pages (Craig 2026-11-22: GateTest carries the same 17 policies as Sazvy; New Zealand CGA applies)",
+      "since": "2026-11-22",
+      "unblocks": "Fifteen policies are live on branch feat/legal-policy-set (PR 9939, in review); Compliance and Impressum stay gated until the company facts exist. Your words, 2026-11-22: \"we cannot be in a situation where customers are demanding refunds that means the product is not working\"; \"we must have the strongest liability possible so no refunds unless we have to\"; \"new zealand has the CGA which we need to abide by\".",
+      "step": "Send: registered company name, NZBN, registered office address, director name. Approve or change: SLA credit (1 day per 24 h of major outage, capped 30 days); accessibility target WCAG 2.1 AA; 90-day vulnerability disclosure window; liability cap floor US$100; a DMCA agent (name and address). A lawyer reading the set is recommended before it is relied on.",
+      "where": "Reply in the session; then a lawyer's read of the set",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "disk-encryption-production-box-2026-11-22",
+      "title": "Disk encryption at rest on the production box is unrecorded",
+      "since": "2026-11-22",
+      "unblocks": "The legal pages say encryption at rest is not claimed. Either the box is encrypted and the pages may say so, or it is not and they keep saying it is not claimed. Reported by the lead, 2026-11-22.",
+      "step": "On the box console (or the provider panel) check whether the volume is encrypted and tell the lead the measurement; either encrypt and record it, or leave the pages as they are.",
+      "where": "The production box console / host provider panel",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "quick-scan-module-count-2026-11-22",
+      "title": "Quick Scan is sold as 4 modules; the hosted path runs 3 (lint cannot run hosted): pricing-table decision",
+      "since": "2026-11-22",
+      "unblocks": "The PRICING table and copy say 4 modules; the hosted Quick Scan runs 3. A customer-visible gap (Boss Rules 3 and 8), reported by the lead 2026-11-22. Related: tier-module-counts-vs-copy.",
+      "step": "Decide: (a) sell Quick as 3 modules, (b) make lint run hosted, or (c) swap a hosted-capable fourth module in. The lead then updates the table, copy and counts in one commit.",
+      "where": "Reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "self-scan-timer-install-2026-11-22",
+      "title": "Self-scan publishing: install the new timer unit on the existing box and confirm GATETEST_INTERNAL_TOKEN is in the secrets panel",
+      "since": "2026-11-22",
+      "unblocks": "Branch fix/self-scan-publish-from-merjax (not yet pushed) makes the box publish GateTest's own scan result. It needs the unit installed and the token present. Until then the Overview shows the old or no self-scan.",
+      "step": "After the PR lands, follow the step in scripts/deploy/systemd/README.md (as root on the box: install the unit, enable the timer). In /admin/secrets confirm GATETEST_INTERNAL_TOKEN is set (type it at the keyboard, never in chat).",
+      "where": "The production box and /admin/secrets",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "website-scan-browser-on-box-2026-11-22",
+      "title": "Website scans need a browser on the box: install its system libraries (apt, as root)",
+      "since": "2026-11-22",
+      "unblocks": "Until the libraries exist, browser-based checks report not checked on every hosted website scan (reported by the lead, 2026-11-22).",
+      "step": "As root on the box, apt install the browser system libraries the lead names in the PR that wires it; tell the lead when done and the lead re-runs one website scan.",
+      "where": "The production box console",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "no-new-box-resize-trigger-2026-11-22",
+      "title": "Decided, Craig 2026-11-22: no new box; resize only when the measured queue wait says so. The ADR-013 CI runner is NOT ordered",
+      "since": "2026-11-22",
+      "unblocks": "Your words: \"i just dont want a massive box and we are only using a small amount of it each month\". The measured rule is the queue-wait card on the admin page (PR 9937, armed). The shared Merjax CI pool is saturated (about 100 runs queued for 6 slots, reported by the lead 2026-11-22), so merges wait hours; this supersedes the stage-1 ordering in ci-runner-adr-013-stage-1-approved-2026-11-19 until you say otherwise.",
+      "step": "Nothing to do now. When the admin queue-wait card crosses its stated threshold, the lead brings you the resize case; ordering a CI runner is a separate yes from you.",
+      "where": "Admin page, queue-wait card (after PR 9937 deploys)",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "positioning-wording-and-marketplace-listing-2026-11-22",
+      "title": "Positioning wording needs your read before it ships; GitHub Marketplace listing once the customer walk is clean",
+      "since": "2026-11-22",
+      "unblocks": "Your decisions 2026-11-22: positioning wording needs your read before it ships (Boss Rule 8); list the GitHub App on the Marketplace once the customer walk is clean (your hands; see github-app-public). \"everthing must be fixed in this list please we cannot launch with problems.\"",
+      "step": "Read the positioning proposal the marketer brings and reply with edits or yes. After the walk is clean the lead says so; then submit at github.com/marketplace/new per github-app-public.",
+      "where": "Reply in the session; github.com/marketplace/new",
+      "priority": 2,
+      "done": false,
+      "after": [
+        "github-app-public"
+      ]
+    },
+    {
+      "id": "legal-binding-terms-2026-11-22",
+      "title": "Read the binding terms in the legal policy set (PR 9939) before it is armed",
+      "since": "2026-11-22",
+      "unblocks": "PR 9939 is open, reviewed and deliberately NOT armed (lead, 2026-11-22): it states terms that bind GateTest, so it waits for your read. Until then the current legal pages stay.",
+      "step": "Read and approve or change: SLA credit (1 day per 24 h of major outage, capped 30 days); liability cap floor US$100; 90-day vulnerability disclosure window; accessibility target WCAG 2.1 AA; the New Zealand Consumer Guarantees Act wording. Reply yes or send edits; the lead arms PR 9939.",
+      "where": "Reply in the session (PR 9939 on Merjax)",
+      "priority": 1,
+      "done": false,
+      "after": [
+        "legal-company-facts-2026-11-22"
+      ]
+    },
+    {
+      "id": "adr-029-owner-decisions-2026-11-22",
+      "title": "ADR-029 owner decisions pending: Quick Scan sold as 4 runs 3; paid repositories over the file cap; per-tier lists of modules that do not run hosted",
+      "since": "2026-11-22",
+      "unblocks": "ADR-029 (the amber state, KI 204) is in review and cannot be accepted until these are decided; they touch pricing and copy (Boss Rules 3 and 8). Overlaps quick-scan-module-count-2026-11-22.",
+      "step": "Decide: (1) Quick Scan: sell 3 modules, make lint run hosted, or swap in a fourth hosted module; (2) a paid repository over the hosted file cap: refuse, scan the changed files only and say so, or offer a free re-scan; (3) which modules each tier lists as \"does not run hosted\". Reply in the session; the lead records them in ADR-029.",
+      "where": "Reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "mcp-keys-old-column-followup-2026-11-22",
+      "title": "Hosted MCP keys: after the hashing fix deploys, existing keys stay in the old column until a follow-up clears it",
+      "since": "2026-11-22",
+      "unblocks": "Until the follow-up runs, a database read still exposes every key issued before the fix (KI 202, GT-F.264). Reported by the lead 2026-11-22.",
+      "step": "Nothing yet. After the hashing fix deploys, the lead brings the follow-up (hash the existing rows, empty the old column) for your go because it changes stored customer credentials; customers whose keys cannot be migrated would be asked to reissue.",
+      "where": "Reply in the session once the fix has deployed",
+      "priority": 2,
       "done": false
     }
   ]

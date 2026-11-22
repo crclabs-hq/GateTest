@@ -288,6 +288,19 @@ worker/Stripe/v1 paths ran the 23-module in-memory re-implementation on a
 50-file sample at HEAD, and even `/api/scan/run` read 50 files with 12
 extensions — a $399 Forensic scan of a 2,000-file repo analysed ~2.5% of it.
 
+**Diff scope and the bounded-neighbour scope (ADR-020).** A pull-request scan checks the changed files plus
+their one-hop neighbours (`src/core/diff-scope.js` `expandOneHop`). When that set is over the limit
+(`diffScopeLimit`, `min(150, 25% of files)`) it is no longer abandoned for a whole-repository run, which
+nothing could attribute to the change: every changed file stays and the nearest neighbours fill the rest
+(ranked by how many changed files each is tied to, then path, so the same input gives the same set). The
+scope is declared, never hidden: `engineMeta.diffScope` carries `kind: 'bounded-neighbours'`,
+`neighboursChecked` and `neighboursTotal`, and its sentence reads "M of N one-hop neighbours checked
+(nearest by import distance)" on the PR comment, the commit status text and the Merjax callback. A bounded
+scope is a defined scan scope, the same kind of thing as the one-hop set, not a partial scan: every module
+ran over a stated file set, so it posts the normal verdict (`failed` for a blocker in a changed file,
+`passed` otherwise). The "partial never posts success" rule (#9773) stays for scans where modules did not
+complete; `error` stays for a changed set that is truly unknown.
+
 ---
 
 ## SCAN TELEMETRY: WHAT IS SENT (2026-11-21)
@@ -295,7 +308,7 @@ extensions — a $399 Forensic scan of a 2,000-file repo analysed ~2.5% of it.
 One record per scan (`src/core/scan-telemetry.js`, ingest `POST /api/telemetry/scan`): module names, integer counts, gate status, duration, the source and surface, a random per-scan id, and per-rule `{ id, fired, silenced }`. Never code, paths, finding text, repository names, or anything read from the scanned tree.
 
 - **Rule ids are CLASS ids.** A finding's identity can embed the scanned repository (`dependencies:wildcard:bundler:solid_queue` names a dependency). The upload carries the class (`dependencies:wildcard:bundler`). The one definition is `src/core/rule-class-id.js` over `src/core/rule-class-table.json`, generated from the id literals in `src/` by `scripts/generate-rule-class-table.js`. Fail closed at every position: the root must be a module's id prefix (else the whole id is dropped); every later segment must be a literal the table knows under that prefix, or, at an `ENUM_HEADS` position (a fixed table in our code), a token our own source spells for that module; anything else, and everything after it, is dropped. A value the scanned repo's own config names (an explorer viewport, an ai-guardrails scenario id) is never an enum head. The local report, the JSON report and `.gatetestignore` keep the full id.
-- **The server refuses anything else.** `website/app/lib/scan-telemetry-sanitize.js` stores only ids for which `isClassRuleId` holds (the same function); the rest of the record is kept; `rulesRefused` counts ids with an unknown segment and `rulesDropped` ids whose root is no module. Migration `0008_telemetry_rule_class_ids.sql` collapsed the rows stored before this (idempotent; logs the count of rows rewritten).
+- **The server refuses anything else.** `website/app/lib/scan-telemetry-sanitize.js` stores only ids for which `isClassRuleId` holds (the same function); the rest of the record is kept; `rulesRefused` counts ids with an unknown segment and `rulesDropped` ids whose root is no module. Migration `0012_telemetry_rule_class_ids.sql` collapsed the rows stored before this (idempotent; logs the count of rows rewritten).
 - **/noise publishes a rate only over a real sample:** a rule needs `MIN_SCANS` scans and `MIN_FINDINGS_FLOOR` findings (`website/app/lib/rule-noise.js`, one home); below either it is listed as not ranked, and the page states both numbers.
 - `tests/rule-class-id.test.js` regenerates the table, instantiates every constructor with a customer-looking value in each dynamic segment and fails if one survives. A new constructor is safe by default; a new enum value needs a conscious `ENUM_HEADS` entry.
 

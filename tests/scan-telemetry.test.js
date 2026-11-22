@@ -17,7 +17,7 @@ const uploader = require('../src/core/telemetry-uploader');
 const schemaLedger = require('./helpers/schema-ledger');
 
 // Tables are created by the migration runner (ADR-003); the stores under test only ask the ledger.
-beforeEach(() => schemaLedger.at(1));
+beforeEach(() => schemaLedger.at(11)); // the MCP key lookup needs migration 0011
 afterEach(() => schemaLedger.reset());
 
 // A runner-summary fixture in the real _buildSummary shape.
@@ -731,12 +731,12 @@ describe('local surfaces — POST /api/telemetry/scan writes a usage row only fo
     const sql = async (strings, ...vals) => {
       const text = strings.join('?');
       queries.push(text);
-      return /FROM mcp_subscriptions/.test(text) ? rows.filter((r) => r.api_key === vals[0]) : [];
+      return /FROM mcp_subscriptions/.test(text) ? rows.filter((r) => r.api_key_hash === vals[0]) : [];
     };
     const mod = loadRoute({ './db': { getDb: () => sql } }, path.join(APP, 'lib', 'api-key.ts'));
     return { ...mod, queries };
   }
-  const SUB = (over = {}) => ({ api_key: MCP_KEY, stripe_subscription_id: 'sub_1', status: 'active', customer_email: 'Owner@Example.test', ...over });
+  const SUB = (over = {}) => ({ api_key_hash: require('../website/app/lib/credential-hash').hashCredential(MCP_KEY), stripe_subscription_id: 'sub_1', status: 'active', customer_email: 'Owner@Example.test', ...over });
   const asReq = (headers) => ({ headers: new Headers(headers) });
 
   it('gtmcp_: a valid active subscription key resolves to the customer e-mail identity', async () => {

@@ -29,6 +29,7 @@ const { sendDigestEmail } = require('./digest-mailer');
 const { SITE_URL: BASE_URL } = require('./site-url');
 // ONE definition of "this stored scan was cut or partial" (GT-F.90/GT-F.15).
 const { storedGradeWithheldOf } = require('./gate-verdict');
+const { completenessOf } = require('./health-score');
 
 // ── Trend computation ─────────────────────────────────────────────────────────
 
@@ -51,8 +52,25 @@ function cutStatusOfHistoryRow(row) {
   return storedGradeWithheldOf({ score: 100, results: mods });
 }
 
+/**
+ * How much of a stored scan row actually ran, through the one completeness
+ * definition. The row keeps each module's status (not the engine's own
+ * not-checked flag), so a module that is not `passed` or `failed`, or that
+ * carries a crashed/skipped stamp, did not run. A row with no module summary
+ * says nothing about coverage: `unknown`, which the digest never shows green.
+ */
+function completenessOfHistoryRow(row) {
+  const mods = row && Array.isArray(row.module_summary) ? row.module_summary : [];
+  if (mods.length === 0) return completenessOf(null);
+  const notChecked = mods.filter((m) => {
+    const s = m && typeof m.status === 'string' ? m.status.trim().toLowerCase() : '';
+    return !(s === 'passed' || s === 'pass' || s === 'failed' || s === 'fail') || (m && (m.crashed || m.skipped));
+  });
+  return completenessOf({ totalModules: mods.length, notChecked });
+}
+
 function buildTrendFromHistory(rows, windowDays = 7) {
-  const empty = { trend: 'insufficient-data', netDelta: 0, scansInWindow: 0, cutScansInWindow: 0, topModule: null, lastGrade: null, lastScore: null, gradeNote: null };
+  const empty = { trend: 'insufficient-data', netDelta: 0, scansInWindow: 0, cutScansInWindow: 0, topModule: null, lastGrade: null, lastScore: null, gradeNote: null, completeness: completenessOf(null) };
   if (!rows || rows.length === 0) return empty;
 
   const cutoff = new Date(Date.now() - windowDays * 86_400_000);
@@ -91,7 +109,7 @@ function buildTrendFromHistory(rows, windowDays = 7) {
   const lastScore   = Math.max(0, 100 - penalty);
   const lastGrade   = lastScore >= 90 ? 'A' : lastScore >= 75 ? 'B' : lastScore >= 60 ? 'C' : lastScore >= 40 ? 'D' : 'F';
 
-  return { trend, netDelta, scansInWindow: recent.length, cutScansInWindow: 0, topModule, lastGrade, lastScore, gradeNote: null };
+  return { trend, netDelta, scansInWindow: recent.length, cutScansInWindow: 0, topModule, lastGrade, lastScore, gradeNote: null, completeness: completenessOfHistoryRow(newest) };
 }
 
 // ── Single-repo dispatch ──────────────────────────────────────────────────────
@@ -134,6 +152,7 @@ async function sendRepoDigest(opts) {
     grade:          trend.lastGrade,
     score:          trend.lastScore,
     gradeNote:      trend.gradeNote,
+    completeness:   trend.completeness,
     patterns:       [],
     dashboardUrl:   `${BASE_URL}/dashboard`,
     unsubscribeUrl: `${BASE_URL}/account/notifications`,

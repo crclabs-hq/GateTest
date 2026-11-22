@@ -260,4 +260,4 @@ function sourceDeleted(out, prepared, p, i, j) {
   return states.includes(null) ? 'not-checked' : 'none';
 }
 
-module.exports = { configure: (kit) => Object.assign(K, kit), carriesOn, pair, judge, bounds, sourceDeleted };
+module.exports = { configure: (kit) => Object.assign(K, kit), carriesOn, pair, judge, bounds, sourceDeleted, parts };

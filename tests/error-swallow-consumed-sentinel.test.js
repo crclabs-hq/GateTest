@@ -21,6 +21,19 @@ function run(projectRoot) {
   return mod.run(result, { projectRoot }).then(() => result);
 }
 
+// The module's own findings: every failed check it raised. A quiet case must
+// show the module ran on the file (the scanning and summary checks) and raised
+// nothing for it; the same run carries a must-fire control file.
+const failed = (r) => r.checks.filter((c) => c.passed === false && c.name.startsWith('error-swallow:'));
+const ranOn = (r) => r.checks.find((c) => c.name === 'error-swallow:summary');
+const CONTROL = [
+  'async function commit(res) {',
+  '  await save().catch(() => {});',
+  '  res.json({ ok: true });',
+  '}',
+  'module.exports = { commit };',
+].join('\n');
+
 function write(root, rel, content) {
   const full = path.join(root, rel);
   fs.mkdirSync(path.dirname(full), { recursive: true });
@@ -53,12 +66,12 @@ describe('ErrorSwallowModule — consumed-sentinel guard (control pair, issue #7
       '}',
       'module.exports = { handler };',
     ].join('\n'));
+    write(tmp, 'src/control.js', CONTROL);
     const r = await run(tmp);
-    const hit = noop(r);
-    assert.ok(hit, 'the sentinel catch is still reported, just not as a swallow');
-    assert.strictEqual(hit.severity, 'warning');
-    assert.strictEqual(hit.guarded, 'consumed-sentinel');
-    assert.match(hit.message, /if \(!u\)|checked-return idiom/);
+    assert.match(ranOn(r).message, /2 file\(s\), 1 issue\(s\)/, 'the module ran on both files and raised exactly one finding');
+    assert.deepStrictEqual(failed(r).map((c) => c.file), ['src/control.js'], 'only the control fires; handler.js, whose first test returns an error response, is quiet');
+    assert.strictEqual(noop(r).severity, 'error', 'the must-fire control is the blocking bare noop');
+    assert.strictEqual(failed(r).length, 1, 'one failed check in the whole run: nothing, not even a warning, for the quiet file');
   });
 
   it('(b) `const v = (await get().catch(() => undefined)) ?? DEFAULT;` — same-statement nullish, no blocking finding', async () => {
@@ -130,17 +143,18 @@ describe('ErrorSwallowModule — consumed-sentinel guard (control pair, issue #7
     write(tmp, 'src/handler2.js', [
       'async function handler(req, res) {',
       '  const u = await load().catch(() => null);',
-      '  if (!u) return res.status(404).end();',
+      '  if (!u) return;',
       '}',
       'module.exports = { handler };',
     ].join('\n'));
     const r = await run(tmp);
     const hit = noop(r);
-    assert.ok(hit);
+    assert.ok(hit, 'a handler `return;` is a silent 200: not handled, still reported');
+    assert.strictEqual(hit.severity, 'warning');
     assert.match(hit.message, /line 3/);
   });
 
-  it('`.catch(() => false)` whose result is consumed downstream is not blocking', async () => {
+  it('`.catch(() => false)` whose result a non-handler tests and returns from is quiet', async () => {
     write(tmp, 'src/flag.js', [
       'async function check() {',
       '  const ok = await verify().catch(() => false);',
@@ -149,11 +163,12 @@ describe('ErrorSwallowModule — consumed-sentinel guard (control pair, issue #7
       '}',
       'module.exports = { check };',
     ].join('\n'));
+    write(tmp, 'src/control.js', CONTROL);
     const r = await run(tmp);
-    const hit = noop(r);
-    assert.ok(hit);
-    assert.strictEqual(hit.severity, 'warning');
-    assert.strictEqual(hit.guarded, 'consumed-sentinel');
+    assert.match(ranOn(r).message, /2 file\(s\), 1 issue\(s\)/, 'the module ran on both files and raised exactly one finding');
+    assert.deepStrictEqual(failed(r).map((c) => c.file), ['src/control.js'], 'only the control fires; flag.js returns from a non-handler on the failed test: quiet');
+    assert.strictEqual(noop(r).severity, 'error', 'the must-fire control is the blocking bare noop');
+    assert.strictEqual(failed(r).length, 1, 'one failed check in the whole run: nothing, not even a warning, for the quiet file');
   });
 
   it('`.catch(() => false)` never read still blocks', async () => {

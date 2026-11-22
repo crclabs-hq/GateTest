@@ -67,6 +67,7 @@ function loadPlatformStatus(consoleSchema = CONSOLE_FIXTURE) {
   return loadTsRoute('app/api/platform-status/route.ts', {
     '@/app/lib/control/migrate': { readConsoleSchemaStatus: async () => consoleSchema },
     'next/server': nextServer,
+    '@/app/lib/control/stores/self-scan': { latest: async () => ({ persistence: { state: 'ok' }, run: null }) },
     '@/app/lib/tallrig-push-event-store': { lastTallrigDeploy: () => null },
     '@/app/lib/pull-deploy-status': { readLastPullDeploy: () => ({ result: 'unknown', reason: 'fixture' }) },
     '@/app/lib/db': { getDb: () => { throw new Error('no database in this fixture'); } },
@@ -105,7 +106,7 @@ function writeFakeEngine() {
 
 function loadWebScanStream() {
   return loadTsRoute('app/api/web/scan/stream/route.ts', {
-    '@/app/lib/full-report-auth': { resolveFullReportAccess: async () => false },
+    '@/app/lib/full-report-auth': { resolveFullReportAccess: async () => false, checkFullReportAccessState: async () => ({ access: 'denied', reason: 'no_session' }) },
     '@/app/lib/web-runtime-gate': { gateRuntimeScan: async () => ({ status: 'unavailable', reason: 'not-configured' }) },
     '@/app/lib/ssrf-guard': { resolveAndValidateUrl: async (u) => ({ ok: true, url: new URL(u) }) },
     '@/app/lib/engine-entry-resolver.js': { resolveEngineEntry: () => engineFile },

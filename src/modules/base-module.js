@@ -7,6 +7,7 @@
 const { TEST_PATH_RE, isTestPath, harnessRootDirs } = require('../core/test-paths');
 const { maskSource } = require('../core/source-strip');
 const { repoRelative } = require('../core/repo-path');
+const { isGateTestOutputFile, configuredReportDirRel } = require('../core/report-paths');
 // Hosted mode (GT-3.7): the one definition of "never execute anything from the scanned repo".
 const { isHosted, assertHostedExec, isAllowedHostedExec, hostedGitEnv } = require('../core/hosted-mode');
 // Tree coverage: the one definition of "this run was given a partial tree" (src/core/tree-coverage.js).
@@ -324,13 +325,13 @@ class BaseModule {
    * config-level checker that reads `package.json`) can opt out by
    * setting `this._respectsIncremental = false` in their constructor.
    */
-  _collectFiles(projectRoot, patterns, excludes = []) {
+  _collectFiles(projectRoot, patterns, excludes = [], { agentFiles = false } = {}) {
     this._testRoot = projectRoot;
     const fs = require('fs');
     const path = require('path');
     const files = [];
 
-    const { WALK_EXCLUDES: defaultExcludes } = require('../core/walk-excludes');
+    const { WALK_EXCLUDES: defaultExcludes, SECRET_SCAN_INCLUDES } = require('../core/walk-excludes');
     const allExcludes = [...defaultExcludes, ...excludes];
 
     // Issue #767: a repo's .gitignore (root + nested) plus a built-in
@@ -340,9 +341,15 @@ class BaseModule {
     // (src/core/gitignore.js `includeIgnoredFiles()`) opts back in; the
     // hard excludes above are never affected by it.
     const { getScanIgnoreMatcher, includeIgnoredFiles } = require('../core/gitignore');
-    const ignoreMatcher = includeIgnoredFiles() ? null : getScanIgnoreMatcher(projectRoot);
+    const ignoreMatcher = includeIgnoredFiles() ? null : getScanIgnoreMatcher(projectRoot, { agentFiles });
 
-    const walk = (dir) => {
+    const reportDirs = configuredReportDirRel(projectRoot);
+
+    // `agentFiles` (the secret modules only, src/core/walk-excludes.js
+    // SECRET_SCAN_INCLUDES): read the agent directories the walk excludes, and
+    // their transcript and trace file types; worktree copies stay skipped.
+    const inc = agentFiles ? SECRET_SCAN_INCLUDES : null;
+    const walk = (dir, inAgentDir = false) => {
       let entries;
       try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -350,15 +357,19 @@ class BaseModule {
         return;
       }
       for (const entry of entries) {
-        if (allExcludes.includes(entry.name)) continue;
+        const agentDir = Boolean(inc) && entry.isDirectory() && inc.dirs.includes(entry.name);
+        if (allExcludes.includes(entry.name) && !agentDir) continue;
+        if (inAgentDir && entry.isDirectory() && inc && inc.skipUnder.includes(entry.name)) continue;
         const fullPath = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           if (ignoreMatcher && ignoreMatcher(repoRelative(projectRoot, fullPath), true)) continue;
-          walk(fullPath);
+          walk(fullPath, inAgentDir || agentDir);
         } else if (entry.isFile()) {
           if (ignoreMatcher && ignoreMatcher(repoRelative(projectRoot, fullPath), false)) continue;
+          // GateTest's own report output is not the repository's source (report-paths.js).
+          if (isGateTestOutputFile(projectRoot, fullPath, reportDirs)) continue;
           const ext = path.extname(entry.name).toLowerCase();
-          if (patterns.includes(ext) || patterns.includes('*')) {
+          if (patterns.includes(ext) || patterns.includes('*') || (inAgentDir && inc.extensions.includes(ext))) {
             files.push(fullPath);
           }
         }

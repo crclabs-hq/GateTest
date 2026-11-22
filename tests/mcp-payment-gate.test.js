@@ -11,7 +11,7 @@ const { test, mock, beforeEach, afterEach } = require('node:test');
 const ledger = require('./helpers/schema-ledger');
 
 // The table is created by the migration runner (ADR-003); the store only asks the ledger.
-beforeEach(() => ledger.at(1));
+beforeEach(() => ledger.at(11)); // the key columns are migration 0011's
 afterEach(() => ledger.reset());
 
 // ---------------------------------------------------------------------------
@@ -146,10 +146,11 @@ test('findByApiKey() returns null for unknown key', async () => {
 // ---------------------------------------------------------------------------
 test('upsertMcpSubscription() is idempotent — returns the row on conflict', async () => {
   const { upsertMcpSubscription, generateApiKey } = require('../website/app/lib/mcp-subscription-store.js');
-  ledger.at(4); // the upsert reads stripe_subscription_lifecycle (migration 0004)
+  ledger.at(11); // the upsert reads stripe_subscription_lifecycle (0004) and writes the key columns (0011)
   const key = generateApiKey();
   let callCount = 0;
-  const sql = makeMockSql([{ id: 1, stripe_subscription_id: 'sub_test', api_key: key, status: 'active' }], () => { callCount++; });
+  const { hashCredential } = require('../website/app/lib/credential-hash.js');
+  const sql = makeMockSql([{ id: 1, stripe_subscription_id: 'sub_test', api_key_hash: hashCredential(key), key_emailed_at: null, status: 'active' }], () => { callCount++; });
   const result1 = await upsertMcpSubscription(sql, {
     stripeSubscriptionId: 'sub_test',
     stripeCustomerId: 'cus_test',
@@ -166,7 +167,9 @@ test('upsertMcpSubscription() is idempotent — returns the row on conflict', as
   });
   assert.ok(result1 !== null, 'first upsert must return a row');
   assert.ok(result2 !== null, 'second upsert must also return a row (idempotent)');
-  assert.equal(result1.api_key, key, 'api_key must be preserved on conflict');
+  assert.equal(result1.keyIsCurrent, true, 'the row holds the hash of the key just written');
+  assert.equal(result1.keyEmailedAt, null);
+  assert.equal('api_key' in result1, false, 'the raw key is never returned');
 });
 
 // ---------------------------------------------------------------------------

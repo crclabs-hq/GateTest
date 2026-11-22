@@ -31,43 +31,26 @@ an error. `gatetest-tick.timer` stays: it is the sweeper that reclaims stuck
 rows and the backstop if the drain service is down. Unlike the timers, the
 drain unit is not a oneshot: it needs `systemctl enable --now`, not a timer.
 
-## The estate probe (`gatetest-empire-smoke`)
+## The estate probe
 
-Added 2026-08-29 for the same reason, with the same evidence.
-
-`.github/workflows/empire-smoke.yml` declares `*/5`, but **GitHub schedules are
-best-effort and are throttled hard on public repos**. Measured in this repo on
-2026-08-29: `readiness-probe.yml` is configured `*/30`, and its actual scheduled
-runs landed at 01:29, 08:16, 13:57, 17:38 and 20:32 UTC — gaps of **three to
-seven hours** against a thirty-minute cron. Declaring `*/5` does not buy
-five-minute checks.
-
-So the two drivers are split by what each is actually good at:
-
-| Driver | Gives you | Does not give you |
-|---|---|---|
-| GitHub Actions workflow | alerting on red (email + archived report artifact), runs from outside our network | a cadence you can rely on |
-| This systemd timer | a real 5-minute cadence the machine honours | outbound alerting — a red unit is visible, not pushed |
-
-Same Forbidden #3 argument as the queue drain: something we depend on should
-not hang off an external system that can silently stop running it.
-
-The probe needs **no secrets** — every check is a public GET, a DNS lookup or a
-TLS handshake — so `gatetest-empire-smoke.service` deliberately carries no
-`EnvironmentFile` line at all. An `EnvironmentFile=-` there would be the exact
-"green that cannot turn red" pattern `src/modules/systemd.js` flags: the `-`
-makes a missing file non-fatal, so the job keeps reporting success while
-running without the config it was meant to have.
+The probe is not a box timer any more. `gatetest-empire-smoke` was a box-161 unit
+that `gatetest-1` never installed (measured 2026-11-21: no such unit on the box,
+and `scripts/new-box/bootstrap.sh` installs only tick, watches, estate-sweep and
+the queue drain). The cadence lives in `.gluecron/workflows/estate-probe.yml`,
+which runs `integrations/smoke/empire-smoke.js` (still guarded by
+`tests/empire-smoke.test.js`).
 
 ## Install (from the box, as root)
 
 ```bash
 cd /opt/gatetest
 install -m 755 scripts/deploy/tick.sh /opt/gatetest/scripts/deploy/tick.sh
-install -m 755 scripts/deploy/empire-smoke.sh /opt/gatetest/scripts/deploy/empire-smoke.sh
 cp scripts/deploy/systemd/*.service scripts/deploy/systemd/*.timer /etc/systemd/system/
+# own box (bootstrap.sh does this on a new one): the sandbox drop-in for the self-scan unit
+install -d /etc/systemd/system/gatetest-self-scan.service.d
+install -m 644 infra/systemd/gatetest-self-scan.service.d-20-harden.conf /etc/systemd/system/gatetest-self-scan.service.d/20-harden.conf
 systemctl daemon-reload
-systemctl enable --now gatetest-tick.timer gatetest-watches.timer gatetest-estate-sweep.timer gatetest-digest.timer gatetest-empire-smoke.timer
+systemctl enable --now gatetest-tick.timer gatetest-watches.timer gatetest-estate-sweep.timer gatetest-digest.timer gatetest-self-scan.timer
 systemctl enable --now gatetest-queue-drain.service   # the cp above installed it; this starts it
 ```
 
@@ -77,14 +60,7 @@ systemctl enable --now gatetest-queue-drain.service   # the cp above installed i
 systemctl list-timers | grep gatetest
 journalctl -u gatetest-tick.service -n 20 --no-pager
 journalctl -u gatetest-queue-drain.service -n 20 --no-pager   # one line per state change
-journalctl -u gatetest-empire-smoke.service -n 20 --no-pager
 ```
-
-A healthy estate probe logs a markdown table ending `Empire Smoke: GREEN`.
-`YELLOW` (up-but-slow, or a cert inside its 14-day window) still exits 0 by
-design — failing every run for the 13 days a cert sits in its window would
-train everyone to mute the unit. `RED` exits 1 and marks the unit failed, so
-`systemctl list-units --failed` is the signal.
 
 On `gatetest-1`, `scripts/new-box/bootstrap.sh` installs the drain unit and its
 drop-ins (`infra/systemd/gatetest-queue-drain.service.d-*`) but, like the tick
@@ -105,7 +81,7 @@ GateTest holds its runtime secrets in its own encrypted vault, edited at
 (`docs/ops/secrets-panel.md`). Tallrig and Gluecron never hold them. The
 former Tallrig pull (`gatetest-env-pull.*`) is retired.
 
-`gatetest-web@.service` still lists `tallrig.env` as an optional
+`infra/systemd/gatetest-web.service` still lists `tallrig.env` as an optional
 `EnvironmentFile=-` line, before `platform.env`. It is a migration shim only:
 `scripts/deploy/import-tallrig-env.js` (called once by `deploy-on-box.sh`,
 marker `.tallrig-env-imported`) copies any names in that file into the vault,

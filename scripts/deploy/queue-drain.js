@@ -111,7 +111,7 @@ function resolveConfig(env) {
   const appDir = env.GATETEST_APP_DIR || '/opt/gatetest';
   return {
     secret: readSecret(path.join(appDir, 'website', '.env.local')),
-    baseUrl: env.GATETEST_TICK_BASE || 'http://10.0.1.1:3000',
+    baseUrl: env.GATETEST_TICK_BASE || 'http://127.0.0.1:3000',
     lanes: clampLanes(env.GATETEST_DRAIN_LANES === undefined ? 2 : env.GATETEST_DRAIN_LANES),
     idleMs: positiveInt(env.GATETEST_DRAIN_IDLE_MS, 3000),
     backoffBaseMs: positiveInt(env.GATETEST_DRAIN_BACKOFF_BASE_MS, 1000),

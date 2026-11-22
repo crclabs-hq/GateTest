@@ -470,3 +470,19 @@ describe('duration headline — server time leads, the split follows, and a miss
     });
   });
 });
+
+describe('free scan grade is never green when a module did not run (control pair)', () => {
+  const ran = { name: 'a', status: 'passed', checks: [{ passed: true }] };
+  const skipped = { name: 'b', status: 'skipped', skipKind: 'not_checked', checks: [] };
+  it('all ran: grade palette colour, no not-checked count', () => {
+    const r = GRADE.computeScanGrade({ modules: [ran, { ...ran, name: 'c' }], counts: {} });
+    assert.equal(r.notCheckedCount, 0);
+    assert.equal(r.gradeColor, GRADE.GRADE_COLORS[r.grade]);
+  });
+  it('one not run: amber, "1 not checked"', () => {
+    const r = GRADE.computeScanGrade({ modules: [ran, skipped], counts: {} });
+    assert.equal(r.notCheckedCount, 1);
+    assert.notEqual(r.gradeColor, GRADE.GRADE_COLORS[r.grade]);
+    assert.match(r.summary, /^Passed, 1 not checked/);
+  });
+});

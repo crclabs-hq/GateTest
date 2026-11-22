@@ -18,8 +18,11 @@
  *
  * Caching: unstable_cache with a 30s revalidate — Next's data cache, the
  * same mechanism ISR uses (filesystem-backed in the standalone server), not
- * process memory. `checkedAt` therefore tells the truth about when the
- * readings were taken.
+ * process memory. It is stale-while-revalidate: nothing polls, so on a quiet
+ * site the first visitor after a gap is served the old entry (and triggers the
+ * re-read). `checkedAt` therefore tells the truth about when the readings were
+ * taken, and the page must not claim a refresh cadence the cache does not keep
+ * (it said "refreshes every 30s" beside "checked 156s ago").
  *
  * Every reading is independently guarded: a failure becomes `{ error: true }`
  * (no message — the mapper never reads one) and the rest still collect.
@@ -32,15 +35,18 @@ import { GET as readinessGet } from "@/app/api/status/route";
 import { siteUrl } from "@/app/lib/site-url";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { summarisePublicStatus } = require("@/app/lib/public-status") as {
+const { summarisePublicStatus, QUEUE_STALE_SECONDS } = require("@/app/lib/public-status") as {
   summarisePublicStatus: (readings: Record<string, unknown>) => PublicStatus;
+  QUEUE_STALE_SECONDS: number;
 };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { salesPaused } = require("@/app/lib/sales-pause") as { salesPaused: () => boolean };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { inspectEnvValue } = require("@/app/lib/env-placeholder") as {
   inspectEnvValue: (name: string, value: string | undefined) => { ok: boolean };
 };
 
-export type ComponentState = "operational" | "degraded" | "down" | "unknown";
+export type ComponentState = "operational" | "degraded" | "down" | "unknown" | "paused";
 export type OverallState = "operational" | "partial" | "major" | "unknown";
 export interface PublicComponent {
   name: string;
@@ -118,10 +124,17 @@ async function readReadiness(): Promise<Reading<ReadinessBody>> {
 
 interface QueueSignals {
   lastActivityAt: string | null;
+  activeWithinCeiling: boolean;
   lastGithubDeliveryAt: string | null;
 }
 
-/** Worker heartbeat + last GitHub delivery, both from scan_queue. */
+/**
+ * Worker heartbeat + last GitHub delivery, both from scan_queue, each rounded DOWN to the hour in SQL.
+ * scan_queue holds every repository's jobs, private ones included, so an exact time would let a reader watch a
+ * private scan move the public number. An hour still answers "is the worker alive" (the page judges staleness in
+ * hours) and is the coarsest bucket that does; it is not derived from public activity only because a worker that
+ * only runs private scans is still alive.
+ */
 async function readQueueSignals(): Promise<Reading<QueueSignals>> {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -129,14 +142,16 @@ async function readQueueSignals(): Promise<Reading<QueueSignals>> {
     const sql = getDb() as (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
     const rows = (await withTimeout(
       sql`SELECT
-            MAX(GREATEST(started_at, completed_at))::text                AS last_activity,
-            MAX(created_at) FILTER (WHERE host = 'github')::text         AS last_github
+            date_trunc('hour', MAX(GREATEST(started_at, completed_at)))::text                AS last_activity,
+            COALESCE(MAX(GREATEST(started_at, completed_at)) > NOW() - (${QUEUE_STALE_SECONDS} * INTERVAL '1 second'), false) AS active_recent,
+            date_trunc('hour', MAX(created_at) FILTER (WHERE host = 'github'))::text         AS last_github
           FROM scan_queue`,
       DB_TIMEOUT_MS,
-    )) as Array<{ last_activity: string | null; last_github: string | null }>;
+    )) as Array<{ last_activity: string | null; last_github: string | null; active_recent: boolean | null }>;
     const row = Array.isArray(rows) ? rows[0] : null;
     return {
       lastActivityAt: row?.last_activity ?? null,
+      activeWithinCeiling: row?.active_recent === true,
       lastGithubDeliveryAt: row?.last_github ?? null,
     };
   } catch {
@@ -184,7 +199,7 @@ async function collectPublicStatus(): Promise<PublicStatus> {
 
   const queue = readinessOk && readiness.queue && typeof readiness.queue === "object" ? readiness.queue : failed;
 
-  const worker = "error" in signals ? failed : { lastActivityAt: signals.lastActivityAt };
+  const worker = "error" in signals ? failed : { lastActivityAt: signals.lastActivityAt, activeWithinCeiling: signals.activeWithinCeiling };
 
   // Webhooks are "configured" when the App can authenticate AND the delivery
   // signature can be verified. Names are consulted, never values.
@@ -200,6 +215,7 @@ async function collectPublicStatus(): Promise<PublicStatus> {
         mode: readiness.stripe?.mode ?? "unknown",
         webhookConfigured: !notReal("STRIPE_WEBHOOK_SECRET") && envSet("STRIPE_WEBHOOK_SECRET"),
         production: process.env.NODE_ENV === "production",
+        salesPaused: salesPaused(),
       }
     : failed;
 

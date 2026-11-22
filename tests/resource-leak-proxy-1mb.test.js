@@ -65,12 +65,13 @@ describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
 describe('proxy-stream rules: a long name read under many blocks costs linear time and bounded heap', () => {
   // A response name over 4096 characters is not judged (its patterns are compiled from it), so longName
   // stays at the sizes given; the clone name is never compiled, and longClone may climb.
-  for (const [shape, sizes, maxEscalation] of [['longName', [500, 4000], 1], ['longClone', [1000, 8000], undefined]]) {
+  // longClone climbs at most x4 and samples at most 6 rounds (the default climb to x64 cost 18 s of this file's 60 s on a loaded box).
+  for (const [shape, sizes, maxEscalation] of [['longName', [500, 4000], 1], ['longClone', [1000, 8000], 4]]) {
     it(`${shape}: name length and block depth grow together, linearly`, async () => {
       await assertNotSuperlinear(assert, `proxy stream: ${shape}`, (n) => {
         const src = LONG_NAMES[shape](n);
         return () => scanProxyStream(src, 'src/a.ts');
-      }, { sizes, maxEscalation });
+      }, { sizes, maxEscalation, ...(shape === 'longClone' ? { maxRounds: 6 } : {}) });
     });
   }
   it('a 4000-character name (20000 for a clone) under 20000 blocks fits in a 64 MB heap and is judged', () => {

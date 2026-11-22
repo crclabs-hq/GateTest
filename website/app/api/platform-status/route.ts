@@ -16,6 +16,8 @@ import * as schemaStatus from "@/app/lib/migrate/status";
 import * as migrateAdapter from "@/app/lib/migrate/adapter";
 import { readConsoleSchemaStatus } from "@/app/lib/control/migrate";
 import type { Sql as ControlSql } from "@/app/lib/control/contracts";
+import * as selfScanStore from "@/app/lib/control/stores/self-scan";
+const selfScanStatus = require("@/app/lib/self-scan-status");
 import * as platformHealth from "@/app/lib/platform-health";
 import { getRequiredCheckResults, composeHealth, type Verdict } from "@/app/lib/health-deep";
 
@@ -106,7 +108,16 @@ export async function GET() {
   }
   const patch = await patchSla.readPatchBlock({ sql: patchSql });
   const backups = backupStatus.readBackupStatus();
-  const { healthy, healthReasons, healthNotes } = platformHealth.computePlatformHealth({ verdict, backups });
+  // When the self-scan was last published, and for which commit (current / stale / not_checked).
+  // Published by gatetest-self-scan.service (scripts/self-scan-if-stale.js), not by the deploy; never throws.
+  let selfScan;
+  try {
+    const latest = await selfScanStatus.getLatestStatusDurable({ store: selfScanStore, sql: patchSql });
+    selfScan = selfScanStatus.describePublication({ latest, deployedCommit: commit });
+  } catch {
+    selfScan = { status: "not_checked", reason: "not checked: the self-scan read failed" };
+  }
+  const { healthy, healthReasons, healthNotes } = platformHealth.computePlatformHealth({ verdict, backups, selfScan, builtAt });
 
   return NextResponse.json(
     {
@@ -124,6 +135,7 @@ export async function GET() {
       // ADR-009: ok / stale / failed / not_checked from the box's backup
       // health files; never throws (a missing file is not_checked).
       backups,
+      selfScan,
       patch,
       database: { oldestTransaction },
       schema,
