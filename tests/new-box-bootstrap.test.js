@@ -198,6 +198,8 @@ describe('units and front door', () => {
     const d = read('infra/systemd/gatetest-pull-deploy.service.d-10-own-box.conf');
     assert.match(d, /PULL_DEPLOY_INPLACE=1/);
     assert.match(d, /GATETEST_WEB_HOST=127\.0\.0\.1/);
+    // The deploy drain's built-in default base is loopback; the drop-in pins it on the own box.
+    assert.match(d, /^Environment=GATETEST_TICK_BASE=http:\/\/127\.0\.0\.1:3000$/m);
   });
   it('the backup timer and the drill timer exist and call the installed script', () => {
     assert.match(read('infra/systemd/gatetest-db-backup.service'), /ExecStart=\/usr\/local\/sbin\/gatetest-db-backup\.sh$/m);

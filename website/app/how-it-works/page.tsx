@@ -7,6 +7,7 @@ import TierTable from "../components/howitworks/TierTable";
 import { MODULE_CATEGORIES, totalModuleCount } from "../components/howitworks/modules-data";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
+import { REPO_SCAN_TIER_COUNT, countWordOf } from "@/app/lib/public-facts";
 import { distribution, SOURCE_REPO_URL } from "../lib/distribution";
 
 const TOTAL_MODULES = totalModuleCount();
@@ -121,10 +122,6 @@ export default function HowItWorksPage() {
         <div className="card p-4 sm:p-8">
           <ArchitectureDiagram />
         </div>
-        <p className="text-xs text-muted mt-3 italic">
-          The diagram is hand-rolled SVG. Mermaid would have required adding a dependency, and the rule on
-          unapproved dependencies is hard.
-        </p>
       </Section>
 
       {/* 3. MODULE GALLERY */}
@@ -135,8 +132,8 @@ export default function HowItWorksPage() {
         lede={
           <>
             Each module is self-contained, runs in parallel, and emits structured findings. Click a card
-            to see a representative finding. Grouped by category for browsability — the actual suite
-            assignment lives in <code className={CODE}>src/core/config.js</code>.
+            to see a representative finding. Grouped by category for browsability; which of them a
+            given tier runs is in the tier table below.
           </>
         }
       >
@@ -207,10 +204,10 @@ export default function HowItWorksPage() {
       {/* 5. TIERS */}
       <Section
         id="pricing-tiers"
-        title="The four tiers"
+        title={<>The {countWordOf(REPO_SCAN_TIER_COUNT)} scan tiers</>}
         lede={
           <>
-            Same engine, same modules, same queue. The tiers differ in what we layer on top of the
+            Same engine, same queue. The tiers differ in what we layer on top of the
             base scan — and we&apos;re honest about what you don&apos;t get at each tier. &ldquo;no&rdquo; means no.
           </>
         }

@@ -11,6 +11,7 @@ const { repoRelative, toPosix } = require('./repo-path');
 const { historyGate } = require('./git-history');
 const { NO_MODULE_RAN } = require('./history-checks');
 const { countFixable } = require('./fixable');
+const { normalizeSeverity } = require('./config-keys');
 
 // AI Fix Engine — injected after all modules run, before the autoFix pass.
 // Adds autoFix closures to any check that has a file path + fix hint but
@@ -235,7 +236,9 @@ class TestResult {
     // `.gatetest.json` modules.<name>.severity — the owner's call on how hard
     // this module's findings land (error | warning | info). Until 2026-10-02
     // it was documented but never read: Tallrig set it and nothing changed.
-    this._severityOverride = ['error', 'warning', 'info'].includes(options.severityOverride) ? options.severityOverride : null;
+    // "warn" is an alias for "warning" (config-keys.js, the one definition); any
+    // other value is reported there as config:unknown-keys.
+    this._severityOverride = normalizeSeverity(options.severityOverride);
     this._projectRoot = options.projectRoot || null;
     // Per-module confidence penalty (0..1) learned from the flywheel: a module
     // that fires constantly AND gets dismissed repeatedly has its findings
@@ -996,7 +999,11 @@ class GateTestRunner extends EventEmitter {
     // BaseModule._collectFiles applies it and the summary reports what it
     // refused (src/core/scan-limits.js; .gatetest.json `maxFileSize`).
     this._scanLimits = new ScanLimits({
-      maxFileSize: this.config && typeof this.config.get === 'function' ? this.config.get('maxFileSize') : undefined,
+      // `options.maxFileSizeOverride` is the embedding host's own ceiling (the hosted runner, which hands the
+      // engine the changed text files it read past the 1 MiB default, oversize-read.js); never a repository's.
+      maxFileSize: this.options.maxFileSizeOverride !== undefined
+        ? this.options.maxFileSizeOverride
+        : (this.config && typeof this.config.get === 'function' ? this.config.get('maxFileSize') : undefined),
       projectRoot: this._projectRoot,
     });
     for (const mod of this.modules.values()) mod._scanLimits = this._scanLimits;
@@ -2144,7 +2151,7 @@ class GateTestRunner extends EventEmitter {
       // to every reporter; null when the scan did not apply the file.
       ignoreWarnings: ignoreUsage ? ignoreUsage.warnings : [],
       ignoreNotJudged: ignoreUsage ? ignoreUsage.notJudged : [],
-      ignoreFile: ignoreUsage ? { path: '.gatetestignore', lines: ignoreUsage.lines, applied: ignoreUsage.applied, warnings: ignoreUsage.warnings, notJudged: ignoreUsage.notJudged } : null,
+      ignoreFile: ignoreUsage ? { path: '.gatetestignore', lines: ignoreUsage.lines, applied: ignoreUsage.applied, warnings: ignoreUsage.warnings, notApplied: ignoreUsage.notApplied, notJudged: ignoreUsage.notJudged } : null,
       overrides: acceptedRiskOverrides,
       flaky,
       flake,
