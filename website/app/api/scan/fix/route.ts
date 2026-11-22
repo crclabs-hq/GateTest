@@ -342,7 +342,9 @@ const { validateFixesSyntax, summariseSyntaxGate } = require("@/app/lib/cross-fi
 const fixScreen = require("@/app/lib/fix-path-screening") as {
   withPreamble: (prompt: string) => string;
   wrapRepoText: (label: string, text: string) => string;
-  buildWholeFilePrompt: (o: { conventionsHeader: string; filePath: string; issues: string[]; code: string; totalModules: number; variant: "single" | "consensus" }) => string;
+  prepareWholeFile: (o: { conventionsHeader: string; filePath: string; issues: string[]; code: string; totalModules: number; variant: "single" | "consensus" }) => { prompt: string; restore: (out: string) => { ok: boolean; text: string } };
+  restoreOrFail: (restore: (out: string) => { ok: boolean; text: string }, output: string) => string;
+  ROUND_TRIP_FAILED: string;
   buildCreatePrompt: (o: { filePath: string; context: string[] }) => string;
   screenGeneratedArtifact: (original: string, generated: string) => { ok: boolean; kind: string; reason: string | null; ids: string[] };
   redactForDisplay: (text: string) => string;
@@ -360,6 +362,7 @@ const surgicalFix = require("@lib/surgical-fix") as {
     slice: string; startLine: number; endLine: number; totalLines: number; lineEnding: string;
   };
   buildSurgicalPrompt: (opts: { filePath: string; slice: string; startLine: number; endLine: number; issues: string[] }) => string;
+  buildSurgicalPromptRT: (opts: { filePath: string; slice: string; startLine: number; endLine: number; issues: string[] }) => { prompt: string; restore: (out: string) => { ok: boolean; text: string } };
   parseReplacementBlock: (claudeResponse: string) => string;
   spliceReplacement: (originalContent: string, startLine: number, endLine: number, replacement: string, lineEnding?: string) => string;
   validateSurgicalFix: (opts: { originalContent: string; fixedContent: string; startLine: number; endLine: number; lineEnding?: string }) => {
@@ -893,7 +896,7 @@ async function askClaude(fileContent: string, filePath: string, issues: string[]
     return issue;
   }));
 
-  const prompt = fixScreen.buildWholeFilePrompt({
+  const { prompt, restore } = fixScreen.prepareWholeFile({
     conventionsHeader, filePath, issues: enrichedIssues, code: fileContent, totalModules: TOTAL_MODULES, variant: "single",
   });
 
@@ -911,7 +914,8 @@ async function askClaude(fileContent: string, filePath: string, issues: string[]
     let fixedCode = content?.[0]?.text || "";
     // Strip markdown code fences if Claude added them despite instructions
     fixedCode = fixedCode.replace(/^```[\w]*\n?/, "").replace(/\n?```$/, "");
-    return fixedCode;
+    // Placeholders for neutralised spans go back to the customer's original text, or the fix fails closed.
+    return fixScreen.restoreOrFail(restore, fixedCode);
   }
   const errSnippet = JSON.stringify(res.data).slice(0, 200);
   throw new Error(`AI provider error ${res.status}: ${errSnippet}`);
@@ -948,7 +952,7 @@ async function askClaudeConsensus(
   onReport: (result: ConsensusResult) => void
 ): Promise<string> {
   const systemPrompt = `You are an expert code fixer for GateTest, an AI-powered QA platform with ${TOTAL_MODULES} scanning modules.`;
-  const userPrompt = fixScreen.buildWholeFilePrompt({
+  const { prompt: userPrompt, restore } = fixScreen.prepareWholeFile({
     conventionsHeader, filePath, issues, code: fileContent, totalModules: TOTAL_MODULES, variant: "consensus",
   });
 
@@ -985,7 +989,7 @@ async function askClaudeConsensus(
   // redact credential shapes before it leaves this function.
   onReport({ ...result, differences: result.differences.map((d) => fixScreen.redactForDisplay(d)) });
 
-  return result.mergedFix ?? fileContent;
+  return result.mergedFix === null ? fileContent : fixScreen.restoreOrFail(restore, result.mergedFix);
 }
 
 /**
@@ -1005,6 +1009,10 @@ function screenFixOutput(original: string, generated: string, file: string): { o
 }
 
 function validateFix(original: string, fixed: string): { ok: boolean; reason?: string } {
+  if (fixed === fixScreen.ROUND_TRIP_FAILED) {
+    console.warn(`[scan/fix] ${fixScreen.describeScreenForLog("", { kind: "round-trip", ids: ["placeholder"] })}`);
+    return { ok: false, reason: fixScreen.NOT_APPLIED };
+  }
   if (!fixed || fixed.trim().length === 0) {
     return { ok: false, reason: "empty output" };
   }
@@ -2004,7 +2012,7 @@ export async function POST(req: NextRequest) {
           for (let attempt = 1; attempt <= DEFAULT_MAX_ATTEMPTS; attempt++) {
             const startedAtAttempt = Date.now();
             try {
-              const rawSurgicalPrompt = surgicalFix.buildSurgicalPrompt({
+              const surgical = surgicalFix.buildSurgicalPromptRT({
                 filePath,
                 slice: ctx.slice,
                 startLine: ctx.startLine,
@@ -2013,9 +2021,9 @@ export async function POST(req: NextRequest) {
               });
               // Prepend grounding header so Claude respects project conventions
               // even when it only sees a ±20-line slice of the file.
-              const prompt = (conventionsHeader ? fixScreen.wrapRepoText("repo-conventions", conventionsHeader) + "\n" : "") + rawSurgicalPrompt;
+              const prompt = (conventionsHeader ? fixScreen.wrapRepoText("repo-conventions", conventionsHeader) + "\n" : "") + surgical.prompt;
               const claudeText = await askClaudeForTest(prompt, { screen: false });
-              const replacement = surgicalFix.parseReplacementBlock(claudeText);
+              const replacement = fixScreen.restoreOrFail(surgical.restore, surgicalFix.parseReplacementBlock(claudeText));
               const newContent = surgicalFix.spliceReplacement(
                 workingContent,
                 ctx.startLine,
