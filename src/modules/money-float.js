@@ -481,9 +481,9 @@ function integerNames(text) {
 // `const cost = Math.ceil(ms / HOUR_MS); margin -= cost;`, machine-hours). The
 // evidence is the declaration itself: every `const|let|var NAME = <init>` in the
 // file has an initializer that (a) carries a time/count unit word (`hours`,
-// `HOUR_MS`, `durationMs`, `length`, `count`) or is an integer-pinned
-// `Math.ceil|floor|round|trunc(...)`, and (b) carries NO currency signal (a
-// money word, `rate`, `fx`, `qty`). A name with any declaration that fails
+// `HOUR_MS`, `durationMs`, `length`, `count`; a Math.ceil alone is not evidence),
+// and (b) carries NO currency signal (a money word, `rate`, `fx`, `qty`, or a
+// non-integer literal). A name with any declaration that fails
 // either test is not exempt, so `const cost = Math.ceil(row.amount)` and
 // `cost = hours * rate` keep firing. Names never declared in the file are unknown.
 const UNIT_WORDS = new Set([
@@ -492,10 +492,13 @@ const UNIT_WORDS = new Set([
   'count', 'counts', 'length', 'size',
 ]);
 const UNIT_DECL_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]{1,80}?)?=(?![=>])\s*([^;]{0,200})/g;
-const UNIT_INT_CALL_RE = /^\s*(?:Math\.max\(\s*\d+\s*,\s*)?Math\.(?:floor|round|trunc|ceil)\s*\(/;
+// A non-integer literal (`9.99`, `1.15`, `.0725`) in an initializer is a rate or a
+// price, never a count of hours: it disqualifies the declaration.
+const FLOAT_LITERAL_RE = /(?<![\w.])\d+\.\d*[1-9]\d*|(?<![\w.])\.\d*[1-9]/;
 function initializerIsUnitDerived(init) {
+  if (FLOAT_LITERAL_RE.test(init)) return false;
   const ids = String(init).match(/[A-Za-z_$][\w$]*/g) || [];
-  let unit = UNIT_INT_CALL_RE.test(init);
+  let unit = false;
   for (const id of ids) {
     for (const w of nameWords(id)) {
       if (MONEY_NAME_RE.test(w) || w === 'rate' || w === 'fx' || w === 'qty') return false;
@@ -504,7 +507,35 @@ function initializerIsUnitDerived(init) {
   }
   return unit;
 }
+// Every binding form other than a unit-initialised const/let/var makes the name
+// unprovable (a parameter, catch binding, destructured or for-bound name, an
+// import): its value comes from somewhere this scan cannot see.
+const BINDING_GROUP_RES = [
+  /\bfunction\b[^(){};]{0,80}\(([^()]{0,300})\)/g,
+  /\(([^()]{0,300})\)\s*(?::[^={;()]{0,80})?=>/g,
+  /\b(?!(?:if|for|while|switch|return|await|typeof|new|else|do)\b)[A-Za-z_$][\w$]*\s*\(([^()]{0,300})\)\s*(?::[^={;()]{0,80})?\{/g,
+  /\bcatch\s*\(([^()]{0,100})\)/g,
+  /\bfor\s*(?:await\s*)?\(\s*(?:const|let|var)\s+([^;()]{0,100}?)\s+(?:of|in)\b/g,
+  /\b(?:const|let|var)\s*([{[][^=;]{0,300})=/g,
+  /\bimport\b([^;]{0,300})/g,
+  /\b([A-Za-z_$][\w$]*)\s*=>/g,
+];
+function otherBindingNames(joined) {
+  const out = new Set();
+  for (const src of BINDING_GROUP_RES) {
+    const re = new RegExp(src.source, 'g');
+    let m;
+    while ((m = re.exec(joined)) !== null) {
+      if (m[0].length === 0) re.lastIndex += 1;
+      for (const id of (m[1] || '').match(/[A-Za-z_$][\w$]*/g) || []) out.add(id);
+    }
+  }
+  return out;
+}
+const UNIT_SCAN_MAX_CHARS = 400000;
 function unitDerivedNames(maskedLines) {
+  const joined = maskedLines.join(' ');
+  if (joined.length > UNIT_SCAN_MAX_CHARS) return new Set();
   const verdict = new Map();
   const decl = new RegExp(UNIT_DECL_RE.source, 'g');
   for (const line of maskedLines) {
@@ -516,8 +547,9 @@ function unitDerivedNames(maskedLines) {
       verdict.set(m[1], (verdict.has(m[1]) ? verdict.get(m[1]) : true) && ok);
     }
   }
+  const other = otherBindingNames(joined);
   const names = new Set();
-  for (const [name, ok] of verdict) if (ok) names.add(name);
+  for (const [name, ok] of verdict) if (ok && !other.has(name)) names.add(name);
   return names;
 }
 // Every money-named identifier on the statement (the target and the right side)

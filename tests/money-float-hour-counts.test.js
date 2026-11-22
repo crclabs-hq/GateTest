@@ -53,4 +53,23 @@ describe('money-float: hour and count quantities named cost/margin', () => {
     const src = ['const cost = Math.ceil(ms / HOUR_MS);', 'function g() { const cost = order.price; let margin = 1; margin -= cost; }'].join('\n');
     assert.deepStrictEqual(await fired(src), ARITH);
   });
+  const H = 'let margin = b.hours - used;\n';
+  it('FIRES: length times a float literal is a price, not a count', async () => {
+    assert.deepStrictEqual(await fired(H + 'const cost = items.length * 9.99;\nmargin -= cost;\n'), ARITH);
+  });
+  it('FIRES: Math.ceil of a float-rate product is not unit evidence', async () => {
+    assert.deepStrictEqual(await fired(H + 'const cost = Math.ceil(order.sub * 1.15);\nmargin -= cost;\n'), ARITH);
+    assert.deepStrictEqual(await fired(H + 'const cost = Math.ceil(x * 0.0725);\nmargin -= cost;\n'), ARITH);
+  });
+  it('FIRES: a parameter named cost elsewhere makes the name unprovable', async () => {
+    const src = H + 'const cost = Math.ceil(ms / HOUR_MS);\nfunction g(cost) { margin -= cost; }\n';
+    assert.deepStrictEqual(await fired(src), ARITH);
+  });
+  it('FIRES: arrow param, for-of, destructured and catch bindings named cost', async () => {
+    const base = 'const cost = Math.ceil(ms / HOUR_MS);\n';
+    for (const extra of ['const f = (cost) => { margin -= cost; };\n', 'for (const cost of order.amounts) { margin -= cost; }\n',
+      'const { cost: c2, cost } = order;\nmargin -= cost;\n', 'try { f(); } catch (cost) { margin -= cost; }\n']) {
+      assert.deepStrictEqual(await fired(H + base + extra), ARITH, extra);
+    }
+  });
 });
