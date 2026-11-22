@@ -7,7 +7,7 @@
  * "worked on my machine" is broken for every user.
  *
  * Variants:
- *   - `http://localhost:3000` / `http://127.0.0.1:8080`
+ *   - `http://localhost:3000` / `http://127.0.0.1:8080` / `http://[::1]:3000` (IPv6 loopback, same rule)
  *   - `http://10.x.x.x`, `http://172.16-31.x.x`, `http://192.168.x.x`
  *     (RFC1918) committed to source
  *   - internal staging hostnames (`.internal`, `.local`, `.lan`,
@@ -89,12 +89,16 @@ const SKIP_BASENAME_RE = /^(?:\.env(\..*)?|.*\.example|.*\.md|.*\.mdx|README.*|C
 // label begins with a letter or digit: `http://.` at the end of the sentence
 // "use https:// instead of http://." is prose, not a host
 // (website/app/lib/website-scanner.ts:321, our own scanner, 2026-09-13).
-const URL_RE = /\b(https?):\/\/([A-Za-z0-9][A-Za-z0-9_.-]*(?::\d+)?)(\/[^\s'"`)]*)?/g;
+// An IPv6 literal host is bracketed (RFC 3986): `http://[::1]:3000`.
+const URL_RE = /\b(https?):\/\/((?:\[[0-9A-Fa-f:]*(?:::ffff:\d+\.\d+\.\d+\.\d+|[0-9A-Fa-f:]*)\]|[A-Za-z0-9][A-Za-z0-9_.-]*)(?::\d+)?)(\/[^\s'"`)]*)?/g;
 
 // RFC1918 + link-local + loopback host shapes.
 // 10.x, 172.16-31.x, 192.168.x, 169.254.x, 127.x, 0.0.0.0
 const PRIVATE_IP_RE = /^(?:10\.\d+\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+)(?::\d+)?$/;
-const LOCALHOST_RE = /^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1\]|::1)(?::\d+)?$/i;
+// IPv6 loopback, bracketed as URLs spell it: `[::1]`, the fully written
+// `[0:0:0:0:0:0:0:1]` and the IPv4-mapped `[::ffff:127.x.y.z]`. A bare `::1`
+// outside brackets is never a URL host (URL_RE cannot capture one).
+const LOCALHOST_RE = /^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[(?:::1|(?:0{1,4}:){7}0{0,3}1|(?:0{1,4}:){5}ffff:127\.\d+\.\d+\.\d+|::ffff:127\.\d+\.\d+\.\d+)\]|::1)(?::\d+)?$/i;
 
 // Internal TLDs + common staging subdomain prefixes. `.test` stays here: RFC
 // 2606 reserves it, but Valet-style local development uses it for real
@@ -667,7 +671,9 @@ class HardcodedUrlModule extends BaseModule {
 
         const scheme = m[1].toLowerCase();
         const host = m[2];
-        const hostNoPort = host.split(':')[0].toLowerCase();
+        const hostNoPort = (host.startsWith('[') ? host.slice(1, host.indexOf(']')) : host.split(':')[0]).toLowerCase();
+        // 2001:db8::/32 is the IPv6 documentation range (RFC 3849).
+        if (/^2001:0*db8:/.test(hostNoPort)) continue;
 
         // Doc-example URLs are fine.
         if (DOC_ALLOWLIST.has(hostNoPort) || DOC_TLD_RE.test(hostNoPort)) continue;
