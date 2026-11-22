@@ -247,4 +247,7 @@ module.exports = [
   { file: "app/api/playground/scan/route.ts", label: "{local:gradeSummary}", why: "the grade line: our own verdict summary plus the coverage qualifier (scan-grade.coverageQualifier), authored sentences" },
   { file: "app/api/playground/scan/stream/route.ts", label: "{local:stream}", why: "a ReadableStream handed to Response: the events written to it are routed where they are enqueued" },
   { file: "app/api/web/scan/stream/route.ts", label: "{local:stream}", why: "a ReadableStream handed to Response: the events written to it are routed where they are enqueued (buildModuleEndEvent, scanErrorEvent)" },
+  { file: "app/lib/gate-verdict.js", label: "{local:mine}", why: "the blocking findings of the customer's own code, each message collapsed to one line (blockerBrief): finding content" },
+  { file: "app/lib/github-callback.js", label: "b.message", why: FINDING },
+  { file: "app/lib/github-callback.js", label: "{local:details}", why: "an array iterated with .slice(0, 3): a crashed module's lines are routed through customerReason, and the rest are the rule-authored finding lines of the customer's code" },
 ];
