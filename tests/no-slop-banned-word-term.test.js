@@ -53,7 +53,7 @@ const TERMS = [
 ];
 const EXTRA_TERMS = [
   ['src/a.js', "export const mask = 'sk-xxx...xxx';\n"],
-  ['src/b.js', "export const fmt = 'xxx-xxxx';\nexport const a = ['xxx', 'yyy'];\n"],
+  ['src/b.js', "export const fmt = 'xxx-xxxx';\nexport const a = ['dummy', 'tbd', 'xxx'];\n"],
   ['src/c.js', '// the screen rejects TODO, FIXME, HACK and XXX markers\nexport const a = 1;\n'],
   ['src/d.js', 'export const isPlaceholder = (v) => /^(?:x+|placeholder)$/i.test(v);\n'],
   ['src/e.js', 'export const same = (v) => v === "placeholder";\n'],
@@ -98,10 +98,63 @@ const STUBS = [
   ['src/s32.js', 'export const body = "Lorem ipsum dolor sit amet";\n'],
   ['src/s33.js', "// kind: 'placeholder'\n"],
   ['src/s34.js', '// TODO, FIXME: finish this\n'],
+  ['src/r00.js', '// XXX TODO HACK'+'\n'],
+  ['src/r01.js', '// TODO TODO TODO fix'+'\n'],
+  ['src/r02.js', '// TODO fix; FIXME later; HACK around'+'\n'],
+  ['src/r03.js', '// HACK: TODO fix XXX'+'\n'],
+  ['src/r04.js', '// TODO: remove the XXX and HACK'+'\n'],
+  ['src/r05.js', '// quick hack, TODO later'+'\n'],
+  ['src/r06.js', '// TODO, TODO, TODO'+'\n'],
+  ['src/q00.js', 'const a = "Not done yet: TODO";'+'\n'],
+  ['src/q01.js', 'log("Error: TODO");'+'\n'],
+  ['src/q02.js', 'const a = "see TODO";'+'\n'],
+  ['src/q03.js', 'const a = "Coming soon (TODO)";'+'\n'],
+  ['src/q04.js', 'const a = "  TODO: x";'+'\n'],
+  ['src/q05.js', 'const a = ">>> FIXME";'+'\n'],
+  ['src/q06.js', 'const a = "Fix me TODO";'+'\n'],
+  ['src/q07.js', 'const re = /a/; const s = "see TODO";'+'\n'],
+  ['src/q08.js', 'foo("a", "TODO");'+'\n'],
+  ['src/q09.js', 'foo("a", "b", "TODO");'+'\n'],
+  ['src/q10.js', "const a = ['TODO', 'FIXME'];"+'\n'],
+  ['src/q11.js', 'const a = "Temporary hack, FIXME";'+'\n'],
+  ['src/q12.js', 'const a = "temporary hack for now please";'+'\n'],
+  ['src/q13.js', 'const a = "a/TODO/b";'+'\n'],
+  ['src/q14.js', '// stand-in placeholder'+'\n'],
+  ['src/q15.js', '// handler placeholder'+'\n'],
+  ['src/q16.js', '// Using placeholder copy'+'\n'],
+  ['src/q17.js', '// using placeholder data'+'\n'],
+  ['src/q18.js', '// real copy goes here (placeholder)'+'\n'],
+  ['src/q19.js', '// a placeholder'+'\n'],
+  ['src/q20.js', '// Return placeholder'+'\n'],
+  ['src/q21.js', '// Use X as a placeholder (not actually used for links)'+'\n'],
+  ['src/q22.js', '// Mock stats data for placeholder'+'\n'],
+  ['src/q23.js', '/* placeholder values, replace before launch */'+'\n'],
+  ['src/q24.js', 'const a = "This is placeholder text";'+'\n'],
+  ['src/q25.js', 'const a = "some placeholder copy here";'+'\n'],
+  ['src/q26.js', 'const u = "/placeholder.png";'+'\n'],
+  ['src/q27.js', 'const o = { src: "/images/placeholder.svg" };'+'\n'],
+  ['src/q28.js', 'const u = "https://via.placeholder.com/150";'+'\n'],
+  ['src/q29.jsx', 'const x = <Image alt="placeholder" src="a.png" />;'+'\n'],
+  ['src/q30.js', 'const o = { title: "Placeholder" };'+'\n'],
+  ['src/q31.js', 'export const t = "placeholder";'+'\n'],
+];
+
+const MORE_TERMS = [
+  ['src/m01.js', '// the screen bans TODO/FIXME/HACK/XXX comments\nexport const a = 1;\n'],
+  ['src/m02.js', '// TODO, FIXME, HACK and XXX are banned\nexport const a = 1;\n'],
+  ['src/m03.js', 'export const re = "TODO|FIXME|XXX";\n'],
+  ['src/m04.js', "export const a = ['dummy', 'tbd', 'xxx'];\nexport const b = new Set(['a', 'b', 'TODO']);\n"],
+  ['src/m05.js', "export const mask = 'sk-xxx\u2026';\nexport const m2 = \"xxx-xxxx\";\n"],
+  ['src/m06.js', 'export const re = "/TODO/";\n'],
+  ['src/m07.js', '// the placeholder is shown until load\nexport const a = 1;\n'],
+  ['src/m08.js', 'export const a = (v) => v.kind === "placeholder";\n'],
+  ['src/m09.css.js', 'export const c = "data-[placeholder]:text-muted-foreground placeholder:text-sm";\n'],
+  ['src/m10.jsx', 'export const A = () => <input placeholder="placeholder" />;\nexport const o = { placeholder: "placeholder" };\n'],
+  ['src/m11.js', "export const a = ['x', 'y', 'z',\n  'dummy', 'tbd', 'xxx']);\n"],
 ];
 
 describe('noSlop:banned-line - the word as the subject of the code is quiet', () => {
-  TERMS.concat(EXTRA_TERMS).forEach(([rel, text], i) => it(`term ${i + 1}: ${rel}`, async () => quiet(rel, text)));
+  TERMS.concat(EXTRA_TERMS, MORE_TERMS).forEach(([rel, text], i) => it(`term ${i + 1}: ${rel}`, async () => quiet(rel, text)));
 });
 
 describe('noSlop:banned-line - the stub forms still fire (the control pair)', () => {
@@ -112,19 +165,56 @@ describe('noSlop:banned-line - the stub forms still fire (the control pair)', ()
   it('there are at least 25 stub shapes', () => assert.ok(STUBS.length >= 25));
 });
 
-describe('noSlop:banned-line - the word regexes stay linear', () => {
-  it('1 MB hostile lines are judged in under 500 ms', async () => {
-    const { markerIsStub, placeholderStubs } = require('../src/modules/no-slop-banned-words');
-    const kind = () => 'comment';
-    // benign hostile: no stub, so nothing short-circuits and every match is judged
-    for (const line of [`// ${'TODO, '.repeat(170000)}`, `// ${'a placeholder b '.repeat(60000)}`]) {
-      const times = [1, 2, 3].map(() => { // best of three: a loaded machine must not fail a linear-time check
-        const t = Date.now();
-        for (const m of line.matchAll(/TODO/g)) markerIsStub(line, m, 'comment');
-        placeholderStubs(line, kind, true);
-        return Date.now() - t;
-      });
-      assert.ok(Math.min(...times) < 500, `took ${times} ms`);
+describe('noSlop:banned-line - one line map, the same answer as literalKindAt', () => {
+  it('agrees on every column of generated lines', () => {
+    const { literalKindAt } = require('../src/core/source-strip');
+    const { makeKindAt } = require('../src/modules/no-slop-banned-words');
+    const { maskSource } = require('../src/core/source-strip');
+    const pool = ['"', "'", '`', '/', '*', ' ', 'a', 'x', '//', '/*', '*/', '\n', '{', '}', '${'];
+    let seed = 7;
+    const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+    for (let t = 0; t < 120; t += 1) {
+      let text = '';
+      for (let k = 0; k < 24; k += 1) text += pool[rnd(pool.length)];
+      const raw = text.split('\n');
+      const masked = maskSource ? raw.map((l) => l.replace(/["'`\/*]/g, (c, i) => (i % 3 ? c : '#'))) : raw;
+      for (let i = 0; i < raw.length; i += 1) {
+        const kind = makeKindAt(raw, masked, i);
+        for (let c = 0; c < raw[i].length; c += 1) assert.strictEqual(kind(c), literalKindAt(raw, masked, i, c), `${JSON.stringify(text)} line ${i} col ${c}`);
+      }
     }
   });
+});
+
+describe('noSlop:banned-line - the whole added-line pass stays linear on hostile 1 MB lines', () => {
+  // The pass is checkBannedLines (everything noSlop:banned-line does). The module's other rules are not timed here:
+  // `todo-marker` in no-slop-code.js is quadratic on a line of many markers (a slice per match) and is a separate fix.
+  const Diff = require('../src/modules/no-slop-diff');
+  const MB = 1000000;
+  const hostile = {
+    quotedMarkers: `x = ${'"a" TODO '.repeat(MB / 10)};\n`,
+    commentMarkers: `// ${'TODO '.repeat(MB / 5)}\n`,
+    xxxArray: `export const a = [${'"xxx",'.repeat(MB / 6)}];\n`,
+    placeholders: `const a = "${'placeholder '.repeat(MB / 12)}";\n`,
+    commentPlaceholders: `// ${'a placeholder b '.repeat(MB / 16)}\n`,
+  };
+  for (const [name, text] of Object.entries(hostile)) {
+    it(`${name}: under 1 s`, () => {
+      const root = makeTempDir('gt-noslop-perf-');
+      git(root, 'init', '-q', '-b', 'trunk');
+      fs.writeFileSync(path.join(root, 'seed.txt'), 'seed\n');
+      git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'base'); git(root, 'tag', 'base');
+      fs.mkdirSync(path.join(root, 'src'));
+      fs.writeFileSync(path.join(root, 'src/h.js'), text);
+      git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'change');
+      const config = Object.assign(new GateTestConfig(root), { _runnerOptions: { against: 'base' } });
+      const result = { checks: [], addCheck(n, p, d = {}) { this.checks.push({ name: n, passed: p, ...d }); } };
+      const times = [1, 2].map(() => {
+        const t0 = Date.now();
+        Diff.checkBannedLines(new NoSlopModule(), { root, config, result, marker: /no-slop-ok/, exts: ['.js'] });
+        return Date.now() - t0;
+      });
+      assert.ok(Math.min(...times) < 1000, `took ${times} ms`);
+    });
+  }
 });

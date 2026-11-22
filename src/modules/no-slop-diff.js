@@ -41,11 +41,10 @@
 
 const fs = require('fs');
 const path = require('path');
-const { literalKindAt } = require('../core/source-strip');
 const { resolveDiffBase } = require('../core/diff-base');
 const { splitLines } = require('../core/text-lines');
 const { isSanctionedTodo } = require('./no-slop-lex');
-const { markerIsStub, placeholderStubs } = require('./no-slop-banned-words');
+const { markerIsStub, placeholderStubs, placeholderAssets, makeKindAt } = require('./no-slop-banned-words');
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const TS_EXTS = ['.ts', '.tsx', '.mts', '.cts'];
@@ -145,31 +144,37 @@ function isQuotedValue(raw, m) {
   return /["'`]/.test(before || '') && raw[m.index + m[0].length] === before;
 }
 
+/** An alt, title or label attribute carries copy a visitor reads, so a stand-in value there is shipped. */
+function isContentAttribute(raw, m) {
+  const k = /([\w-]+)\s*=\s*["'`]$/.exec(raw.slice(Math.max(0, m.index - 40), m.index));
+  return Boolean(k) && ['alt', 'title', 'label', 'aria-label'].includes(k[1].toLowerCase());
+}
+
 function wordLabels(raw, kindAt, isCode) {
-  const labels = [];
+  const labels = new Set();
   const name = (m) => m[0].replace(/\s+/g, ' ');
   WORDS.forEach((re, group) => {
     for (const m of raw.matchAll(re)) {
       if (isKebabPart(raw, m) || (isCode && kindAt(m.index) === 'regex')) continue;
-      if (isSanctionedTodo(raw, m.index, m[0].length) && (!isCode || kindAt(m.index) === 'comment')) continue;
+      if (raw[m.index + 4] === '(' && isSanctionedTodo(raw, m.index, m[0].length) && (!isCode || kindAt(m.index) === 'comment')) continue;
       // The four markers: a word that is the subject of the line (a screen, a mask, a list) is not one.
       if (group === 0 && isCode && !markerIsStub(raw, m, kindAt(m.index))) continue;
-      labels.push(name(m));
+      labels.add(name(m));
     }
   });
-  if (isCode) return labels.concat(placeholderStubs(raw, kindAt, true));
+  if (isCode) return [...labels, ...placeholderStubs(raw, kindAt, true), ...placeholderAssets(raw, kindAt)];
   for (const m of raw.matchAll(PLACEHOLDER_RE)) {
-    if (isQuotedValue(raw, m)) continue; // markup: a quoted whole value is an attribute value, not prose
-    labels.push(name(m));
+    if (isQuotedValue(raw, m) && !isContentAttribute(raw, m)) continue; // markup: a quoted whole value is an attribute value, not prose
+    labels.add(name(m));
   }
-  return labels;
+  return [...labels, ...placeholderAssets(raw, () => 'string')];
 }
 
 function lineLabels(i, view) {
   const { rawLines, maskedLines, isCode, isTs, consoleOk } = view;
   const raw = rawLines[i] || '';
   const masked = maskedLines[i] || '';
-  const kindAt = (col) => literalKindAt(rawLines, maskedLines, i, col);
+  const kindAt = makeKindAt(rawLines, maskedLines, i);
   const labels = WORD_QUICK_RE.test(raw) ? wordLabels(raw, kindAt, isCode) : [];
   const d = DIRECTIVE_RE.exec(raw);
   if (d && (!isCode || kindAt(d.index) === 'comment')) labels.push('@ts-ignore / @ts-nocheck');
@@ -212,7 +217,8 @@ function fileView(content, rel, kind, ext, { mod, excluded }) {
 
 function reportFile(view, rel, added, { marker, result }) {
   const byLine = new Map();
-  const push = (line, label) => byLine.set(line, [...(byLine.get(line) || []), label]);
+  // A Set per line: one finding names each pattern once (spreading an array per label was quadratic on a minified line).
+  const push = (line, label) => byLine.set(line, (byLine.get(line) || new Set()).add(label));
   const last = view.rawLines.length;
   for (let l = 1; l <= last; l += 1) {
     if (added && !added.has(l)) continue;
@@ -231,7 +237,7 @@ function reportFile(view, rel, added, { marker, result }) {
       confidenceSignals: ['added-line gate'],
       file: rel,
       line,
-      message: `Banned pattern on an added line: ${[...new Set(labels)].join(', ')}`,
+      message: `Banned pattern on an added line: ${[...labels].join(', ')}`,
       fix: 'Finish the work or remove it; a deliberate case carries `// no-slop-ok` with the reason.',
     });
     n += 1;
