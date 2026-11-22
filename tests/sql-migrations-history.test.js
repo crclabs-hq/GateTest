@@ -384,29 +384,38 @@ describe('destructive migrations: new blocks, history is advisory', () => {
     assert.deepStrictEqual(await fires('CREATE TABLE t (id int, note text);\nALTER TABLE t ADD COLUMN c int NOT NULL;', 'sql:add-notnull-no-default:', null), { s: 0, d: 0 });
   });
 
-  it('FIRE / QUIET twins: a table populated between its creation and ADD COLUMN NOT NULL is not empty', async () => {
-    for (const middle of [
-      'INSERT INTO t SELECT * FROM src;',
-      'INSERT INTO t (id) VALUES (1);',
-      'COPY t FROM stdin;',
-      'UPDATE t SET id = 1;',
+  it('ACCEPT LIST: the exemption holds only if EVERY top-level statement between the creation and ADD COLUMN NOT NULL is positively harmless', async () => {
+    const A = 'ALTER TABLE t ADD COLUMN c int NOT NULL;';
+    const T = 'CREATE TABLE t (id int);';
+    const fire = [
+      'INSERT INTO t VALUES (1);', 'INSERT INTO t SELECT * FROM src;', 'COPY t FROM stdin;', 'UPDATE t SET id = 1;',
       'MERGE INTO t USING s ON t.id = s.id WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id);',
-      "DO $$ BEGIN INSERT INTO t VALUES (1); END $$;",
-      'WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x;',
-      'SELECT populate_table(\'t\') FROM t;',
-    ]) {
-      const text = `CREATE TABLE t (id int);\n${middle}\nALTER TABLE t ADD COLUMN c int NOT NULL;`;
+      'DO $$ BEGIN INSERT INTO t VALUES (1); END $$;', 'WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x;',
+      // seeding the reader cannot see, and statements it cannot classify, on ANY table
+      'SELECT seed_t();', 'CALL seed();', 'EXECUTE seed_stmt;', '\\copy t FROM x.csv', 'INSERT INTO other VALUES (1);',
+      'CREATE FUNCTION f() RETURNS trigger AS $$ BEGIN INSERT INTO t VALUES (1); RETURN NEW; END $$ LANGUAGE plpgsql;',
+      'CREATE TRIGGER trg AFTER INSERT ON other FOR EACH ROW EXECUTE FUNCTION f();', 'CREATE RULE r AS ON INSERT TO other DO ALSO INSERT INTO t VALUES (1);',
+      'CREATE VIEW v AS SELECT 1;', 'DROP TABLE other;', 'ALTER TABLE t ENABLE TRIGGER ALL;', 'ALTER TABLE t ENABLE ALWAYS TRIGGER trg;',
+      'ALTER TABLE t INHERIT parent;', 'FROBNICATE t;',
+    ];
+    for (const middle of fire) {
+      const text = `${T}\n${middle}\n${A}`;
       assert.deepStrictEqual(await fires(text, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, text);
     }
-    for (const middle of [
-      'INSERT INTO other SELECT * FROM src;', // another table
-      'CREATE INDEX t_idx ON t (id);', // schema only
-      'ALTER TABLE t ADD COLUMN b int;',
-      'COMMENT ON TABLE t IS \'x\';',
-      'GRANT SELECT ON t TO reader;',
-    ]) {
-      const text = `CREATE TABLE t (id int);\n${middle}\nALTER TABLE t ADD COLUMN c int NOT NULL;`;
-      assert.deepStrictEqual(await fires(text, 'sql:add-notnull-no-default:', null), { s: 0, d: 0 }, text);
+    // partitioned parent with an attached partition that may carry data
+    assert.deepStrictEqual(await fires(`CREATE TABLE t (id int) PARTITION BY RANGE (id);\nALTER TABLE t ATTACH PARTITION p FOR VALUES FROM (1) TO (9);\n${A}`, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 });
+    const quiet = [
+      'CREATE INDEX t_idx ON t (id);', 'CREATE UNIQUE INDEX t_u ON t (id);', 'COMMENT ON TABLE t IS \'x\';', 'GRANT SELECT ON t TO reader;', 'REVOKE ALL ON t FROM public;',
+      'SET search_path = public;', 'RESET search_path;', 'BEGIN;', 'COMMIT;', 'START TRANSACTION;',
+      'CREATE TYPE color AS ENUM (\'red\');', 'CREATE EXTENSION IF NOT EXISTS pgcrypto;', 'CREATE SEQUENCE s;', 'CREATE SCHEMA other;',
+      'CREATE TABLE u (id int);', 'ALTER TABLE t ADD COLUMN b int;', 'ALTER TABLE t ADD CONSTRAINT k UNIQUE (id);', 'ALTER TABLE t ALTER COLUMN id SET DEFAULT 1;',
+      'ALTER TABLE t DROP COLUMN b;', 'ALTER TABLE t OWNER TO app;', 'ALTER TABLE t RENAME TO t;', 'ALTER TABLE t ENABLE ROW LEVEL SECURITY;',
+      'CREATE POLICY p ON t USING (true);',
+    ];
+    for (const middle of quiet) {
+      const text = `${T}\n${middle}\n${A}`;
+      const r = await fires(text, 'sql:add-notnull-no-default:', null);
+      assert.deepStrictEqual(r, { s: 0, d: 0 }, text);
     }
   });
 
@@ -425,6 +434,39 @@ describe('destructive migrations: new blocks, history is advisory', () => {
       const text = `${create};\nALTER TABLE t ADD COLUMN c int NOT NULL;`;
       assert.deepStrictEqual(await fires(text, 'sql:add-notnull-no-default:', null), { s: 0, d: 0 }, text);
     }
+  });
+
+  it('LINEAR: CPU time at 8n over n stays near 8 for every shape a quadratic reader would blow up on (child process, CPU time, best of three)', () => {
+    const { spawnSync } = require('child_process');
+    // n = 8000 takes ~10-70 ms per shape, so the 8n/n ratio is not noise.
+    const script = `
+      const { analyzeSql } = require(${JSON.stringify(path.join(__dirname, '..', 'src', 'core', 'migration-history'))});
+      const shapes = {
+        'open comments': (n) => '/* '.repeat(n * 10),
+        'update + set not null': (n) => 'UPDATE t SET c=0;\\nALTER TABLE t ALTER COLUMN c SET NOT NULL;\\n'.repeat(n),
+        'creates + adds': (n) => Array.from({ length: n }, (_, i) => 'CREATE TABLE t' + i + '(id int);\\nALTER TABLE t' + i + ' ADD COLUMN c int NOT NULL;').join('\\n'),
+        'adds without terminators': (n) => 'ALTER TABLE t ADD COLUMN c int NOT NULL '.repeat(n),
+        'unterminated quotes': (n) => "'" + 'a'.repeat(n * 20),
+        'dollar tags': (n) => Array.from({ length: n }, (_, i) => '$t' + i + '$ x').join(' '),
+        'populating statements': (n) => 'CREATE TABLE t(id int);\\n' + 'INSERT INTO t VALUES (1);\\n'.repeat(n) + 'ALTER TABLE t ADD COLUMN c int NOT NULL;',
+        'drop and create index': (n) => 'DROP INDEX i;\\nCREATE INDEX i ON t(a);\\n'.repeat(n),
+        'updates without terminators': (n) => 'UPDATE t SET c=0 '.repeat(n),
+      };
+      const cpu = (text) => { let best = Infinity; for (let r = 0; r < 3; r += 1) { const a = process.cpuUsage(); analyzeSql(text); const d = process.cpuUsage(a); best = Math.min(best, (d.user + d.system) / 1000); } return best; };
+      const out = {};
+      for (const [name, make] of Object.entries(shapes)) { const n = 8000; out[name] = [cpu(make(n)), cpu(make(8 * n))]; }
+      console.log(JSON.stringify(out));
+    `;
+    const run = () => {
+      const r = spawnSync(process.execPath, ['-e', script], { encoding: 'utf-8', timeout: 120000, maxBuffer: 1 << 24 });
+      assert.strictEqual(r.status, 0, `the timing child failed: ${String(r.stderr).slice(0, 400)} ${r.error || ''}`);
+      return JSON.parse(r.stdout);
+    };
+    let m = run();
+    const worst = (r) => Object.entries(r).map(([k, [a, b]]) => [k, b / Math.max(a, 5)]).sort((x, y) => y[1] - x[1])[0];
+    if (worst(m)[1] > 20) m = run(); // one retry: a loaded box can spike a single sample
+    const [name, ratio] = worst(m);
+    assert.ok(ratio <= 20, `${name}: 8n took ${ratio.toFixed(1)}x the CPU of n (linear is about 8, quadratic about 64); ${JSON.stringify(m)}`);
   });
 
   it('FALLBACK: a file the token reader cannot finish is NOT CHECKED but still blocks as on main, so a crafted file cannot buy a pass', async () => {

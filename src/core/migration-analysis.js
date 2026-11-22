@@ -6,15 +6,17 @@
  * earns the exemption. Statement readers live in src/core/migration-readers.js.
  */
 
-const { tokenize, isWord, isPunct, READINGS } = require('./migration-tokens');
+const { tokenize, qname, isWord, isPunct, READINGS } = require('./migration-tokens');
 const {
-  readAlter, readSetNotNull, readAddColumn, readDrop, readTruncate, readCreate, readUpdate,
+  emptyNewTable, readAlter, readSetNotNull, readAddColumn, readDrop, readTruncate, readCreate, readUpdate,
 } = require('./migration-readers');
 
 const ROUTINE_KINDS = new Set(['FUNCTION', 'PROCEDURE', 'TRIGGER', 'EVENT']);
-// A top-level statement beginning with one of these cannot put rows in a table. Anything else (INSERT, COPY, UPDATE,
-// MERGE, DO, CALL, EXECUTE, SELECT ... INTO, a statement the reader cannot classify) that names a table may.
-const HARMLESS_FIRST = new Set(['CREATE', 'ALTER', 'DROP', 'COMMENT', 'GRANT', 'REVOKE', 'SET', 'RESET', 'BEGIN', 'START', 'COMMIT', 'END', 'ROLLBACK', 'ABORT', 'SAVEPOINT', 'RELEASE', 'ANALYZE', 'VACUUM', 'LOCK', 'USE']);
+// An ACCEPT list: a table is provably empty at ADD COLUMN only if EVERY top-level statement since its creation is
+// positively one of these. Anything else (INSERT anywhere, SELECT, CALL, EXECUTE, DO, COPY, a backslash meta-command,
+// CREATE FUNCTION / TRIGGER / RULE / VIEW, DROP, an unclassified statement) may fill it, directly or by a trigger.
+const HARMLESS_SIMPLE = new Set(['COMMENT', 'GRANT', 'REVOKE', 'SET', 'RESET', 'BEGIN', 'COMMIT', 'END', 'START', 'ROLLBACK', 'ABORT', 'SAVEPOINT', 'RELEASE']);
+const HARMLESS_CREATE = new Set(['INDEX', 'TYPE', 'EXTENSION', 'SEQUENCE', 'SCHEMA', 'POLICY']);
 
 /**
  * What a migration file DOES, in token order, under every reading, unioned: destructive events (each with
@@ -38,8 +40,7 @@ function analyzeSql(text) {
 }
 
 function analyzeTokens(toks) {
-  const out = { destructive: [], creates: [], updates: [], dropIndexes: [], touches: [] };
-  let touch = null; // a top-level statement that may put rows in a table: its names, until the next top-level statement
+  const out = { destructive: [], creates: [], updates: [], dropIndexes: [], others: [] }; // others: positions of top-level statements not on the accept list
   let depth = 0;
   let alter = null; // the table named by the ALTER statement being read
   const tags = []; // open dollar quotes
@@ -49,7 +50,8 @@ function analyzeTokens(toks) {
   let txn = { creates: 0, updates: 0 }; // where the current (uncommitted) transaction began
   for (let i = 0; i < toks.length; i += 1) {
     const tk = toks[i];
-    if (touch && (tk.t === 'w' || tk.t === 'i')) touch.names.add(tk.t === 'w' ? tk.v.toLowerCase() : tk.v);
+    const wasAtStart = prev === null || isPunct(prev, ';');
+    if (wasAtStart && !isPunct(tk, ';') && tags.length === 0 && !routineOpen && !tk.e && tk.t !== 'w') out.others.push(i); // `\copy`, `(`, a string: unclassified
     if (tk.t === 'p') {
       if (tk.v === '(') depth += 1;
       else if (tk.v === ')') depth = Math.max(0, depth - 1);
@@ -60,12 +62,8 @@ function analyzeTokens(toks) {
       continue;
     }
     if (tk.t !== 'w') { prev = tk; continue; }
-    const atStart = prev === null || isPunct(prev, ';');
-    const top = atStart && tags.length === 0 && !routineOpen && !tk.e;
-    if (top) {
-      if (touch) out.touches.push(touch);
-      touch = HARMLESS_FIRST.has(tk.u) ? null : { pos: i, names: new Set([tk.v.toLowerCase()]) };
-    }
+    const top = wasAtStart && tags.length === 0 && !routineOpen && !tk.e;
+    if (top && !harmlessStatement(toks, i)) out.others.push(i);
     if (routineOpen) routine = trackRoutine(toks, i, routine, () => { routineOpen = false; });
     if (top) {
       const kind = txnKind(toks, i);
@@ -87,9 +85,31 @@ function analyzeTokens(toks) {
     } else if (tk.u === 'UPDATE' && depth === 0) readUpdate(toks, i, out, top);
     prev = tk;
   }
-  if (touch) out.touches.push(touch);
   applyExcuses(out);
   return out;
+}
+
+/** Is the top-level statement starting at `i` positively one that cannot put rows in a table? */
+function harmlessStatement(toks, i) {
+  const u = toks[i].u;
+  if (HARMLESS_SIMPLE.has(u)) return true;
+  if (u === 'CREATE') {
+    let j = i + 1;
+    while (isWord(toks[j]) && ['UNIQUE', 'CONCURRENTLY', 'UNLOGGED', 'GLOBAL', 'LOCAL', 'TEMP', 'TEMPORARY'].includes(toks[j].u)) j += 1;
+    if (isWord(toks[j]) && HARMLESS_CREATE.has(toks[j].u)) return true;
+    if (!isWord(toks[j], 'TABLE')) return false;
+    j += 1;
+    if (isWord(toks[j], 'IF') && isWord(toks[j + 1], 'NOT') && isWord(toks[j + 2], 'EXISTS')) j += 3;
+    const q = qname(toks, j);
+    return Boolean(q) && emptyNewTable(toks, q.next); // a plain creation with a column list holds no rows
+  }
+  if (u === 'ALTER' && isWord(toks[i + 1], 'TABLE')) {
+    for (let k = i + 2; k < toks.length && k < i + 400 && !isPunct(toks[k], ';'); k += 1) {
+      if (isWord(toks[k], 'ATTACH', 'INHERIT') || (isWord(toks[k], 'ENABLE') && isWord(toks[k + 1], 'TRIGGER', 'ALWAYS', 'REPLICA'))) return false;
+    }
+    return true;
+  }
+  return false;
 }
 
 /** A top-level transaction control statement: 'begin' | 'commit' | 'rollback' | ''. */
@@ -131,16 +151,15 @@ function trackRoutine(toks, i, depth, close) {
 /**
  * Marks the events a TOP-LEVEL statement of the same file excuses, by Map lookup (linear in the file):
  *  - SET NOT NULL: an earlier UPDATE with no WHERE (or exactly `<col> IS NULL`) of that column on the same qualified table;
- *  - ADD COLUMN NOT NULL: an earlier plain table creation (with a column list) of the same qualified name, and no
- *    statement between the two that could have put rows in it;
+ *  - ADD COLUMN NOT NULL: an earlier plain table creation (with a column list) of the same qualified name, and EVERY
+ *    top-level statement between the two on the accept list (HARMLESS_SIMPLE / HARMLESS_CREATE / ALTER TABLE without
+ *    ATTACH PARTITION, INHERIT or ENABLE TRIGGER); anything else, on any table, cancels it;
  *  - DROP TABLE: never excused by a view (only DROP VIEW is a recreate, and it is not a destructive event);
  *  - DROP INDEX: the same index recreated later on the same qualified table.
  */
 function applyExcuses(an) {
   const tables = new Map();
   const indexes = new Map();
-  const touched = new Map(); // name -> ascending positions of statements that name it and may put rows in it
-  for (const t of an.touches) for (const name of t.names) { const a = touched.get(name) || []; a.push(t.pos); touched.set(name, a); }
   for (const c of an.creates) {
     if (!c.top) continue;
     if (c.kind === 'table' && c.plain && !tables.has(c.key)) tables.set(c.key, c.pos);
@@ -166,7 +185,7 @@ function applyExcuses(an) {
     if (ev.rule === 'set-notnull' && ev.table) {
       ev.excused = before(backfill, `${ev.table}|${ev.col}|none`, ev.pos) || before(backfill, `${ev.table}|${ev.col}|isnull`, ev.pos);
     } else if (ev.rule === 'add-notnull-no-default' && ev.table) {
-      ev.excused = before(tables, ev.table, ev.pos) && !populatedBetween(touched.get(ev.table.split('.').pop()), tables.get(ev.table), ev.pos);
+      ev.excused = before(tables, ev.table, ev.pos) && !populatedBetween(an.others, tables.get(ev.table), ev.pos);
     }
   }
   for (const di of an.dropIndexes) di.excused = indexRecreated(indexes.get(di.name), di);

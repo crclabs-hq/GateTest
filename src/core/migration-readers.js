@@ -160,4 +160,4 @@ function whereKind(toks, k) {
   return 'other';
 }
 
-module.exports = { readAlter, readSetNotNull, readAddColumn, readDrop, readTruncate, readCreate, readUpdate };
+module.exports = { emptyNewTable, readAlter, readSetNotNull, readAddColumn, readDrop, readTruncate, readCreate, readUpdate };

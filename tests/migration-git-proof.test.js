@@ -235,6 +235,47 @@ describe('migration newness is proven by git, never assumed', () => {
     assert.strictEqual(proof.isNew('untracked.sql'), true);
   });
 
+  it('FILTERS: a clean filter, textconv or external diff named in the scanned repository\'s config never runs; the working copy is hashed, not diffed', () => {
+    const { gitProof } = require('../src/core/migration-git-proof');
+    const { dir } = withRemote('flt');
+    const marker = path.join(root, 'filter-ran');
+    const script = (name) => {
+      const f = path.join(root, `${name}.sh`);
+      fs.writeFileSync(f, `#!/bin/sh\necho ${name} >> "${marker}"\ncat\n`, { mode: 0o755 });
+      return f;
+    };
+    write(dir, '.gitattributes', 'migrations/*.sql filter=x diff=x\n');
+    commit(dir, 'attributes');
+    git(dir, 'config', 'filter.x.clean', script('clean'));
+    git(dir, 'config', 'filter.x.smudge', script('smudge'));
+    git(dir, 'config', 'diff.x.textconv', script('textconv'));
+    git(dir, 'config', 'diff.external', script('extdiff'));
+    git(dir, 'checkout', '-q', '-b', 'feat');
+    for (const f of ['001_init.sql', '002_old.sql']) fs.utimesSync(path.join(dir, 'migrations', f), new Date(), new Date(Date.now() + 5000)); // stat-dirty: git must re-hash
+    execFileSync('git', ['diff', '--name-only', 'HEAD'], { cwd: dir, stdio: 'pipe' });
+    assert.ok(fs.existsSync(marker), 'control: a plain git diff of the working tree runs the configured clean filter');
+    fs.rmSync(marker);
+    for (const f of ['001_init.sql', '002_old.sql']) fs.utimesSync(path.join(dir, 'migrations', f), new Date(), new Date(Date.now() + 9000));
+    const proof = gitProof(dir, {});
+    assert.strictEqual(proof.proven, true);
+    assert.strictEqual(proof.isNew('migrations/002_old.sql'), false, 'identical bytes, only the stat is dirty: still applied');
+    assert.strictEqual(fs.existsSync(marker), false, 'no filter, textconv or external diff ran');
+  });
+
+  it('BYTES: a working copy whose bytes differ from the index blob is new, including a CRLF copy of an LF blob (core.autocrlf)', () => {
+    const { gitProof } = require('../src/core/migration-git-proof');
+    const { dir } = withRemote('crlf');
+    const file = path.join(dir, 'migrations/002_old.sql');
+    assert.strictEqual(gitProof(dir, {}).isNew('migrations/002_old.sql'), false);
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/\n/g, '\r\n'));
+    assert.strictEqual(gitProof(dir, {}).isNew('migrations/002_old.sql'), true, 'CRLF vs an LF blob: bytes differ, so it is treated as changed (blocks, as on main)');
+    git(dir, 'checkout', '-q', 'migrations/002_old.sql');
+    fs.appendFileSync(file, '-- edited\n');
+    assert.strictEqual(gitProof(dir, {}).isNew('migrations/002_old.sql'), true);
+    git(dir, 'checkout', '-q', 'migrations/002_old.sql');
+    assert.strictEqual(gitProof(dir, {}).isNew('migrations/002_old.sql'), false);
+  });
+
   // -- unchanged: these are proven by a remote-tracking ref, so the committed history is advisory ---
   it('S2: a remote exists, local main is AHEAD of origin/main (pre-push): the unpushed file blocks, the pushed one is advisory', async () => {
     const { dir } = withRemote('s2');

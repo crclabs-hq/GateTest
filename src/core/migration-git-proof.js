@@ -12,7 +12,9 @@
  *             files are changed too; the runner's own set is left exactly as it was). Files outside it are not read.
  *   git       a whole-repo run in a git work tree. APPLIED MUST BE PROVEN: a file is applied only when the
  *             superproject tracks it (`git ls-files`: not a submodule's content, a nested repository, an untracked
- *             directory; not assume-unchanged or skip-worktree), it is unmodified, and it is reachable from the
+ *             directory; not assume-unchanged or skip-worktree), it is unmodified (the working copy's bytes hash to the
+ *             index's blob: read here, no git diff of the working tree, so no clean filter or textconv runs; a CRLF
+ *             copy of an LF blob under core.autocrlf differs and counts as changed), and it is reachable from the
  *             REMOTE-TRACKING ref of the default branch (resolved by src/core/diff-base.js, `remoteOnly`: a local
  *             branch called main proves nothing). A base that is the branch under scan (its own upstream, a stale
  *             `origin/HEAD`, `GITHUB_BASE_REF` naming it, or a ref whose tip is HEAD) is not a base unless HEAD is a
@@ -25,6 +27,9 @@
  *             findings block exactly as before this change, and one info note says how to make history advisory.
  */
 
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 const { repoRelative } = require('./repo-path');
 const { isHosted } = require('./hosted-mode');
 const { resolveDiffBase, isRemoteBase, isSafeRevision } = require('./diff-base');
@@ -100,15 +105,38 @@ function proofBase(root, run, ro, current, head) {
 }
 
 /**
+ * Does the working-tree copy differ from the index's blob? Read and hashed here, byte for byte, the way git names a blob
+ * (`blob <size>\0<bytes>`, SHA-1 or SHA-256 by the index's own id length), so no clean filter, textconv or external diff
+ * can run. BYTES DIFFER = NEW (blocks, as before this change): with `core.autocrlf` a CRLF working copy of an LF blob
+ * differs byte for byte and counts as changed; a stat-dirty file with identical bytes does not. Anything git would not
+ * hash as a plain file (a symlink, a gitlink, a conflicted entry, an unreadable file) is new.
+ */
+function workingDiffers(root, rel, entry) {
+  if (!entry || entry.stage !== 0 || entry.mode === '160000' || entry.mode === '120000') return true;
+  try {
+    const file = path.join(root, rel);
+    if (!fs.lstatSync(file).isFile()) return true;
+    const bytes = fs.readFileSync(file);
+    const algo = entry.sha.length === 64 ? 'sha256' : 'sha1';
+    return crypto.createHash(algo).update(`blob ${bytes.length}\0`).update(bytes).digest('hex') !== entry.sha;
+  } catch { return true; /* error-ok — a file that cannot be read cannot be proven applied */ }
+}
+
+/**
  * What git can PROVE about a whole-repo run: { proven, reason, isNew(rel) }. See the header for the rule.
  */
 function gitProof(root, config) {
   const ro = (config && config._runnerOptions) || {};
   const run = gitRunner(root);
   try { run(['rev-parse', '--is-inside-work-tree']); } catch { return { proven: false, reason: NO_GIT }; }
-  const tracked = new Map();
+  const tracked = new Map(); // path -> tag ('H' = tracked normally; lower case = assume-unchanged, 'S' = skip-worktree)
+  const index = new Map(); // path -> { sha, stage, mode } as the index holds it
   try {
     for (const e of nulLines(run(['ls-files', '-z', '-v']))) tracked.set(e.slice(2), e[0]);
+    for (const e of nulLines(run(['ls-files', '-z', '-s']))) {
+      const m = /^(\d+) ([0-9a-f]+) (\d)\t([\s\S]*)$/.exec(e);
+      if (m) index.set(m[4], { mode: m[1], sha: m[2], stage: Number(m[3]) });
+    }
   } catch { return { proven: false, reason: 'git could not list the tracked files' }; }
   let head = '';
   try { head = String(run(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])).trim(); } catch { /* error-ok — an empty repository */ }
@@ -121,14 +149,20 @@ function gitProof(root, config) {
   }
   const changed = new Set(untrackedFiles(root));
   const addAll = (args) => { try { for (const f of nulLines(run(args))) changed.add(f); } catch { /* error-ok — one git view failing leaves the others */ } };
-  addAll(['diff', '-z', '--name-only', '--relative', 'HEAD']);
+  // Index against HEAD, and HEAD against the merge-base: tree and index reads only. The working tree is never handed to a
+  // git diff (that is where a scanned repository's clean filter, textconv or external diff would run); see `workingDiffers`.
   addAll(['diff', '-z', '--name-only', '--relative', '--cached']);
   addAll(['diff', '-z', '--name-only', '--relative', base.mergeBase, 'HEAD']);
+  const memo = new Map();
   return {
     proven: true,
     reason: `git judged them applied: committed on ${base.ref} (a remote-tracking ref of the default branch) and not changed since its merge-base`,
     // Applied only when the superproject itself tracks the file, normally (not assume-unchanged / skip-worktree), and nothing changed it.
-    isNew: (rel) => tracked.get(rel) !== 'H' || changed.has(rel),
+    isNew: (rel) => {
+      if (tracked.get(rel) !== 'H' || changed.has(rel)) return true;
+      if (!memo.has(rel)) memo.set(rel, workingDiffers(root, rel, index.get(rel)));
+      return memo.get(rel);
+    },
   };
 }
 
