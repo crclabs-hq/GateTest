@@ -532,6 +532,34 @@ function isUnixSocketCall(before, masked, i, pos) {
   return /(?:^|[{,\s])unix\s*:/.test(enclosingCallText(masked, i, pos));
 }
 
+// Nyilo src/lib/engine/sandbox.ts: `http://127.0.0.1:9` handed to a browser as
+// its proxy is a deliberate dead end — port 9 is the discard port, so every
+// request the sandboxed page makes fails. Nothing is dialled by this code.
+// Exempt only when BOTH hold: the port is exactly 9, and the value is used as a
+// proxy (`proxy: { server: … }`, `proxyServer:`, `--proxy-server=`), directly or
+// through a constant whose every other use is such a proxy slot. A name like
+// DEAD_PROXY is never evidence by itself; `fetch("http://127.0.0.1:9/x")` and
+// any other port keep firing.
+const PROXY_SLOT_RE = /(?:--proxy-server[=\s]|\bproxy(?:Server|Url)?\s*:\s*(?:\{[^{}]*?\bserver\s*:\s*)?)\s*[`'"]?(?:\$\{)?\s*$/i;
+
+/** Port 9 loopback literal that only ever fills a proxy slot. */
+function isDeadProxyValue(host, rawBefore, rawSource) {
+  if (!/:9$/.test(host)) return false;
+  if (PROXY_SLOT_RE.test(rawBefore)) return true;
+  const decl = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*['"`]?$/.exec(rawBefore);
+  if (!decl) return false;
+  const use = new RegExp(String.raw`\b${decl[1].replace(/\$/g, '\\$')}\b`, 'g');
+  let m;
+  let uses = 0;
+  while ((m = use.exec(rawSource)) !== null) {
+    const before = rawSource.slice(Math.max(0, m.index - 160), m.index);
+    if (/\b(?:const|let|var)\s+$/.test(before)) continue; // the declaration
+    if (!PROXY_SLOT_RE.test(before)) return false;
+    uses += 1;
+  }
+  return uses > 0;
+}
+
 // The list's own homes name every retired host by definition.
 const RETIRED_LIST_HOMES = new Set(['.gatetest.json', 'config/retired-names.json']);
 const PROSE_EXT_RE = /\.(?:md|mdx|markdown|rst)$/i;
@@ -702,6 +730,7 @@ class HardcodedUrlModule extends BaseModule {
               continue;
             }
           }
+          if (!isNetworkCallSite(before) && isDeadProxyValue(host, content.split(/\r?\n/).slice(Math.max(0, i - 2), i).concat(line.slice(0, m.index)).join('\n'), content)) continue;
           const envOverride = !offRecord && !clientFile && !billingFallback && isLoopbackEnvOverride(line.slice(Math.max(0, m.index - 120), m.index), content);          issues += this._flag(result, `hardcoded-url:localhost:${rel}:${i + 1}`, {
             severity: offRecord || envOverride ? 'info' : 'error',
             file: rel,
