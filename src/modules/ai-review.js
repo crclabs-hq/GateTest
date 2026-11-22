@@ -10,6 +10,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const { splitLines, joinLines } = require('../core/text-lines');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
 const fs = require('fs');
@@ -165,8 +166,8 @@ class AiReviewModule extends BaseModule {
     } catch (err) {
       result.addCheck('ai-review:error', false, {
         severity: 'warning',
-        message: `AI review failed: ${err.message}`,
-        suggestion: 'Check ANTHROPIC_API_KEY is valid and has available credits',
+        ...failureDetails('AI review could not run.', err),
+        suggestion: 'Check the AI API key is valid and has available credits',
       });
     }
   }

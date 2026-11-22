@@ -914,10 +914,11 @@ describe('FakeFixDetector — the literal mask follows the file grammar', () => 
   });
 });
 
-describe('FakeFixDetectorModule — AI call failures are visible on the console line', () => {
-  // 2026-09-26: three arena repair cycles printed "[AI] AI provider call failed
-  // for this hunk" and nothing else; the 401 lived only in the JSON report's
-  // explanation, so the workflow's console grep for an auth failure never fired.
+describe('FakeFixDetectorModule — an AI call failure keeps its raw reason out of the customer-readable title', () => {
+  // 2026-09-26: three arena repair cycles printed "[AI] AI provider call failed for this hunk" and
+  // nothing else, so the workflow's grep for an auth failure never fired. The reason is now the
+  // finding's `diagnostic` (printed by the CLI, dropped on a hosted scan); the title is authored,
+  // because a provider body on a customer's report names a vendor and leaks runtime text.
   const diff = [
     'diff --git a/src/core/thing.js b/src/core/thing.js',
     '--- a/src/core/thing.js',
@@ -931,23 +932,25 @@ describe('FakeFixDetectorModule — AI call failures are visible on the console 
     return { spent: 0, ceiling: 10, calls: 0, hitCap: false, downgraded: false };
   }
 
-  it('POSITIVE: an HTTP 401 from the provider is named on the finding title', async () => {
+  it('POSITIVE: an HTTP 401 from the provider is in the diagnostic and not in any customer-readable field', async () => {
     const mod = new FakeFixDetector();
-    mod._callClaude = async () => { throw new Error('API returned 401: invalid x-api-key\nsecond line never shown'); };
+    mod._callClaude = async () => { throw new Error('API returned 401: invalid x-api-key\nsecond line'); };
     const findings = await mod._runAiEngine('key', diff, '', ledger());
     const errs = findings.filter(f => f.ruleId === 'ai:call-error');
     assert.strictEqual(errs.length, 1);
-    assert.strictEqual(errs[0].title, 'AI provider call failed for this hunk: API returned 401: invalid x-api-key');
-    assert.match(errs[0].explanation, /second line/);
+    assert.strictEqual(errs[0].title, 'AI analysis could not run for this hunk');
+    assert.match(errs[0].diagnostic, /401: invalid x-api-key/);
+    for (const field of [errs[0].title, errs[0].explanation, errs[0].suggestion]) {
+      assert.doesNotMatch(String(field || ''), /401|x-api-key/);
+    }
   });
 
-  it('CONTROL: a long reason is bounded so the console line stays one line', async () => {
+  it('CONTROL: a long reason is capped at 500 characters', async () => {
     const mod = new FakeFixDetector();
-    mod._callClaude = async () => { throw new Error('x'.repeat(400)); };
+    mod._callClaude = async () => { throw new Error('x'.repeat(2000)); };
     const findings = await mod._runAiEngine('key', diff, '', ledger());
     const err = findings.find(f => f.ruleId === 'ai:call-error');
-    assert.ok(err.title.length <= 'AI provider call failed for this hunk: '.length + 160);
-    assert.ok(err.title.endsWith('...'));
+    assert.ok(err.diagnostic.length <= 500);
   });
 });
 
