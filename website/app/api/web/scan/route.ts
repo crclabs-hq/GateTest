@@ -190,7 +190,7 @@ export async function POST(req: NextRequest) {
     try {
       body = await req.json();
     } catch {
-      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+      return NextResponse.json({ error: "Invalid JSON body", code: "invalid_request" }, { status: 400 });
     }
     url = body.url;
   } else {
@@ -215,7 +215,7 @@ export async function POST(req: NextRequest) {
 
   const sanitizedAuth = sanitizeAuth(body.auth);
   if (sanitizedAuth && "error" in sanitizedAuth) {
-    return NextResponse.json({ error: sanitizedAuth.error }, { status: 400 });
+    return NextResponse.json({ error: sanitizedAuth.error, code: "scan_auth_invalid" }, { status: 400 });
   }
 
   const validated = await resolveAndValidateUrl(url || "");
@@ -225,6 +225,7 @@ export async function POST(req: NextRequest) {
         error:
           "Please paste a valid public website URL (e.g. https://yoursite.com). " +
           "Localhost and internal addresses are blocked.",
+        code: "url_not_public",
       },
       { status: 400 }
     );

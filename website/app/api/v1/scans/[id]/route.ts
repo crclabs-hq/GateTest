@@ -147,7 +147,14 @@ export async function GET(req: NextRequest, ctx: Ctx) {
 
   if (publicStatus === "completed") {
     response.completedAt = row.completed_at || row.updated_at;
-    response.summary = result.summary ? customerScanSummary(result.summary) : null;
+    // The documented object form passes through field by field (numbers only); the stored text form is the authored line.
+    const rawSummary = result.summary;
+    response.summary = rawSummary && typeof rawSummary === "object" && !Array.isArray(rawSummary)
+      ? Object.fromEntries(["errors", "warnings", "info", "modulesRun", "durationMs"].flatMap((k) => {
+          const n = (rawSummary as Record<string, unknown>)[k];
+          return typeof n === "number" && Number.isFinite(n) ? [[k, n]] : [];
+        }))
+      : result.summary ? customerScanSummary(result.summary) : null;
     response.findings = Array.isArray(result.findings) ? result.findings : [];
     // The cut, read from the engine's own verdict stored with the result
     // (engineMeta.gateStatus), through the one function every surface uses.

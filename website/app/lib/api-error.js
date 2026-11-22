@@ -26,6 +26,36 @@ const API_ERROR_COPY = Object.freeze({
   preview_timeout: 'The preview ran out of time reading the repository. Please try again.',
   preview_failed: 'The preview scan could not complete. Please try again.',
   sales_paused: 'Paid scans are paused. The free scan, App and CLI keep working.',
+  // Refusals the hosted MCP tools (and any API client) can read: a route sets the code beside its own human `error`.
+  free_scan_limited: 'Too many free scans. Wait a few seconds and try again.',
+  url_not_public: 'Please paste a valid public website URL, for example https://yoursite.com. Localhost and internal addresses are blocked.',
+  private_repo_sign_in: 'That repository is on a git host that needs sign-in to read, so the free scan cannot see it. Scan it through the GateTest integration installed on that repository, or run it locally with: npx -p @gatetest/cli gatetest --suite quick',
+  scan_auth_invalid: 'The sign-in details supplied for the page were not valid. Check them and try again.',
+  ai_budget_paused: 'AI assistance is paused for today because its daily budget is used up. Please try again tomorrow.',
+  payment_required: 'A completed payment is required to run an auto-fix. Complete checkout, then run the fix again.',
+  checkout_invalid: 'That checkout session is invalid or incomplete. Check it, or start a new checkout, then try again.',
+  payment_not_completed: 'The payment for this fix was not completed. Complete the payment, then try again.',
+  payment_not_checked: 'We could not confirm the payment just now, and nothing was run. Try again in a moment; if it keeps failing, contact support.',
+  mcp_subscription_inactive: 'This key has no active subscription. Renew it on the MCP page of the GateTest site, then try again.',
+  mcp_subscription_unverified: 'The subscription could not be verified right now. You were not charged. Please try again in a minute.',
+  fix_input_too_large: 'The request carried too many files (the limit is 500). Send fewer files and try again.',
+  fix_model_invalid: 'That model choice is not available. Leave it out to use the default, then try again.',
+  byok_key_invalid: 'The API key supplied is not a valid provider key. Check it and try again.',
+  ai_unavailable: 'AI fixing is unavailable right now. Supply your own API key to run on it, or try again later.',
+  fix_no_fixable: 'There was nothing to fix: only info-level findings remained, and those are not fixed automatically.',
+  fix_no_issues: 'There were no fixable issues: each issue needs a file path.',
+  repo_target_mismatch: 'That repository is not the one this payment was made for. Use the repository you paid for.',
+  pat_invalid_shape: 'The access token supplied is not a recognised GitHub token. Use a classic token, a fine-grained token or an installation token, then try again.',
+  pat_rejected: 'The access token supplied was rejected. Check that it is valid and has not expired, then try again.',
+  repo_access_denied: 'That repository was not found, or the token supplied cannot reach it. For a private repository the token needs the repository selected (fine-grained) or the full repo scope (classic).',
+  repo_probe_failed: 'We could not check access to that repository just now. Please try again in a minute.',
+  repo_credential_missing: 'GateTest has no credential that proves access to this repository. Pass customerPat with a token for your own repository (scope repo), or install the GateTest GitHub App on it.',
+  repo_host_unsupported: 'Fixes cannot be run on that git host with the credentials available. Install the GateTest integration on the repository, or run the fix locally.',
+  repo_access_not_checked: 'We could not check access to that repository just now, and nothing was run. Please try again in a minute.',
+  base_branch_unresolved: 'We could not read the repository default branch, so nothing was written. Confirm the repository is reachable and GateTest has read access, then try again.',
+  delivery_not_marked: 'Your purchase could not be marked for delivery right now. Nothing was written; try again in a minute.',
+  branch_create_failed: 'We could not create the fix branch, so nothing was written. Check that the token has write access to the repository, then try again.',
+  fix_budget_exhausted: 'This run used its full AI budget before any fixes were ready to ship. Run the fix again.',
 });
 
 /**
@@ -95,4 +125,32 @@ function customerApiError(body, fallback) {
   return isKnownApiErrorCode(code) ? API_ERROR_COPY[/** @type {string} */ (code)] : fallback;
 }
 
-module.exports = { API_ERROR_COPY, isKnownApiErrorCode, publicError, customerApiError, redactForLog, describeConnectionError, loggedFailure };
+/** Seconds to wait, from a numeric `retryAfter` / `retryAfterSeconds` field (a number, never free text); else null. */
+function retrySeconds(body) {
+  const b = body && typeof body === 'object' ? body : {};
+  const n = typeof b.retryAfterSeconds === 'number' ? b.retryAfterSeconds : b.retryAfter;
+  return typeof n === 'number' && Number.isFinite(n) && n >= 1 && n <= 3600 ? Math.ceil(n) : null;
+}
+
+/**
+ * What a hosted API client (the hosted MCP tools) prints for a failed call: ONE authored sentence, never the body's
+ * `error`, `hint` or `reason`. A KNOWN code gives the registry sentence; no code or an unknown one gives a generic
+ * sentence for the status class that says what to do next, so a refusal is never a bare "HTTP 200".
+ * @param {number} status @param {unknown} body @returns {string}
+ */
+function customerHostedFailure(status, body) {
+  const code = body && typeof body === 'object' ? /** @type {{code?: unknown}} */ (body).code : undefined;
+  const wait = retrySeconds(body);
+  const tail = wait ? ` (try again in about ${wait} seconds)` : '';
+  if (isKnownApiErrorCode(code)) return API_ERROR_COPY[/** @type {string} */ (code)] + tail;
+  const st = Number.isInteger(status) ? status : 0;
+  if (st === 429) return `${API_ERROR_COPY.rate_limited}${tail}`;
+  if (st === 401 || st === 403) return 'The request was not authorised. Check the key or token you supplied, then try again or contact support.';
+  if (st === 402) return 'Payment or an active subscription is required for this action. Check your subscription, then try again or contact support.';
+  if (st >= 400 && st < 500) return `The request could not be completed (HTTP ${st}). Check the input and try again, or contact support.${tail}`;
+  if (st >= 500) return `GateTest could not complete this request (HTTP ${st}). Try again later; contact support if it keeps failing.${tail}`;
+  if (st >= 200 && st < 300) return 'The service returned an error instead of a result. Try again later; contact support if it keeps failing.';
+  return 'The request did not complete. Try again later; contact support if it keeps failing.';
+}
+
+module.exports = { customerHostedFailure, API_ERROR_COPY, isKnownApiErrorCode, publicError, customerApiError, redactForLog, describeConnectionError, loggedFailure };
