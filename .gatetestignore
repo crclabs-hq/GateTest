@@ -97,6 +97,7 @@ dataIntegrity:pii@website/app/components/SaveScan.tsx
 # TODO/FIXME comments as a code-quality signal). They are sentences about the rule, not markers; they were only
 # re-flagged on 2026-11-23 because the module id on the same line became its customer label. Scoped to the
 # banned-line rule in these two files; any other banned line there still blocks.
-# The cwe-catalog line is removable once PR 10028 merges (measured 2026-11-23: the glossary line stays needed).
+# The narrowest form the ignore syntax has is `module:rule@glob` (rule AND file; it has no line form), so each entry names one rule in one file.
+# Both entries are removed when PR 10028 lands (measured 2026-11-23: until then the cwe-catalog line is removable on its own and the glossary line stays needed).
 noSlop:banned-line@website/app/find/cwe-catalog.ts
 noSlop:banned-line@website/app/glossary/glossary-catalog.ts
