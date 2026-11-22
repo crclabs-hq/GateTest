@@ -375,3 +375,15 @@ test('GET /api/v1/scans/:id maps the stored summary, reason and error before the
   assert.doesNotMatch(src, /response\.error = result\.error|response\.reason = result\.reason \|\|/);
   assert.equal(copy.customerFailure('connect ECONNREFUSED 10.0.0.5:5432 at /var/lib/gatetest/x'), 'This scan could not complete.');
 });
+
+test('the support hand-off ticket reports a failure as an authored sentence; the raw text goes to the log', async () => {
+  const { sendTicket } = require('../website/app/lib/support/ticket.js');
+  const orig = console.error; const lines = []; console.error = (...a) => lines.push(a.join(' '));
+  try {
+    const t = { conversationId: 'c', summary: 's', transcript: [] };
+    const thrown = await sendTicket(t, { deliver: async () => { throw new Error('connect ECONNREFUSED 10.0.0.5:25 at /opt/gatetest/x'); } });
+    const refused = await sendTicket(t, { deliver: async () => ({ ok: false, error: 'smtp 550 relay denied for ops@internal.example' }) });
+    assert.equal(thrown.error, 'not sent'); assert.equal(refused.error, 'not sent');
+    assert.ok(lines.some((l) => /ECONNREFUSED/.test(l)));
+  } finally { console.error = orig; }
+});
