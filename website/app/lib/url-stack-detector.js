@@ -227,7 +227,8 @@ async function detectStackForUrl(url) {
     const profile = classify(probe);
     return { ok: true, profile, probe: { status: probe.status, responseMs: probe.responseMs, finalUrl: probe.finalUrl, redirected: probe.redirected || false } };
   } catch (err) {
-    return { ok: false, error: loggedFailure('url-stack-detector', err, 'the stack probe did not complete') };
+    // The SSRF guard's refusal is an authored sentence about the customer's own URL; anything else is logged.
+    return { ok: false, error: err && err.name === 'GuardedFetchError' ? err.message : loggedFailure('url-stack-detector', err, 'the stack probe did not complete') };
   }
 }
 

@@ -72,6 +72,10 @@ const ALLOWED = Object.freeze([
   // cveFeed (src/modules/cve-feed.js): counts only.
   { re: /^(?:NOT CHECKED: )?(\d+) dependencies not queried \(deadline or failed batch\), (\d+) advisories without detail(?:; no vulnerability found in the \d+ queried)?$/, out: (m) => `${m[1]} dependencies not queried (deadline or failed batch), ${m[2]} advisories without detail` },
   { re: /^(?:NOT CHECKED: )?(\d+) advisories without detail$/, out: (m) => `${m[1]} advisories without detail` },
+  // The budget cut's own reason (web-scan-budget): digits only.
+  { re: /^budget exhausted after (\d{1,5}(?:\.\d{1,3})?) s$/, out: (m) => `budget exhausted after ${m[1]} s` },
+  // The runtime-pass explanation (web-runtime-reasons.js), one fixed sentence per reason code.
+  { re: /^Runtime checks \(real-browser errors, headers under load\) were not run: (the live-browser worker is not switched on for this deployment yet|the scan ran out of time before the live-browser worker could be started|the live-browser worker did not report back within the time limit|the live-browser worker did not answer in time|the live-browser worker could not be reached|the live-browser worker refused the job \(HTTP \d{3}\)|it could not be started this time)\.$/, out: (m) => `Runtime checks (real-browser errors, headers under load) were not run: ${m[1]}.` },
   // The sentence customerCoverageReason() builds; matched so routing it twice is harmless.
   { re: /^the git host answered HTTP (\d{3})$/, out: (m) => `the git host answered HTTP ${m[1]}` },
   { re: new RegExp(`^the (${GRADE_CHECKS}) check (did not finish|did not run|did not report a result|failed to run|was skipped)$`), out: (m) => `the ${m[1]} check ${m[2]}` },
