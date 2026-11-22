@@ -74,7 +74,7 @@ class FakeGateTest {
 function mocksFor() {
   return {
     'next/server': { NextResponse: { json: (body, init) => Response.json(body, init) } },
-    '@/app/lib/full-report-auth': { resolveFullReportAccess: async () => false, resolveFullReportAccessState: async () => ({ access: 'denied', reason: 'no_session' }) },
+    '@/app/lib/full-report-auth': { resolveFullReportAccess: async () => false, checkFullReportAccessState: async () => ({ access: 'denied', reason: 'no_session' }) },
     // Real guard for anything but the one fixture host, so the SSRF cases
     // exercise the shipped code; the fixture host is accepted without DNS.
     '@/app/lib/ssrf-guard': {
