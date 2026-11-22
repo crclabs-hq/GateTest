@@ -30,29 +30,17 @@ const VENDOR_NEUTRAL_LABELS = {
 };
 
 /**
- * Names for the modules a website scan shows, where the plain humaniser reads worse than the check does
- * ("Web Headers" -> "Security headers"). The only override table besides the vendor-neutral one above;
- * tests/module-label-one-home.test.js fails on a second table anywhere in website/app.
+ * Labels where the plain humaniser reads wrong, the only override table besides the vendor-neutral one above;
+ * tests/module-label-one-home.test.js fails on a second table anywhere in website/app. Two kinds and no more: the four
+ * wordings /scan/status showed before it shared this table, and the correct casing of an acronym or product name the
+ * humaniser mangles ("Csharp", "Redos", "Trpc Contract"). A wording change for any other module is the owner's call.
  */
 const CUSTOMER_LABELS = {
-  cookieSecurity: 'Cookies',
   // The wording /scan/status showed before it shared this table (main's four: syntax, lint, aiReview, performance).
   syntax: 'Syntax validation',
   lint: 'Linting checks',
   aiReview: 'AI code review',
   performance: 'Performance',
-  liveCrawler: 'Live page crawl',
-  runtimeErrors: 'Browser errors',
-  explorer: 'Interaction exploration',
-  designSystemCompliance: 'Design consistency',
-  visualRegression: 'Visual regression',
-  interactiveElements: 'Interactive elements',
-  performanceBudget: 'Performance budget',
-  mobileRendering: 'Mobile rendering',
-  formTesting: 'Form testing',
-  consoleErrors: 'Console errors',
-  crossBrowser: 'Cross-browser',
-  memory: 'Scan memory',
   csharp: 'C#',
   typescriptStrictness: 'TypeScript Strictness',
   nPlusOne: 'N+1 Queries',
@@ -63,10 +51,6 @@ const CUSTOMER_LABELS = {
   trpcContract: 'tRPC Contract',
   wpXmlrpcExposed: 'WP XML-RPC Exposed',
   wpPhpVersionEol: 'WP PHP Version EOL',
-  crossFileTaint: 'Cross-File Taint',
-  datetimeBug: 'Date/Time Bugs',
-  zodSchemaPresence: 'Schema Validation Presence',
-  apiHealth: 'API health',
 };
 
 function moduleLabel(name) {

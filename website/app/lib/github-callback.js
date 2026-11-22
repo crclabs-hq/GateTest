@@ -23,6 +23,7 @@
 
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
 const { customerReason, customerCoverageReason, customerRootCause } = require('./not-checked-copy');
+const { moduleLabel } = require('./module-label');
 const { isLicensedFinding, licensedNotCheckedLines } = require('./licensed-entitlement');
 const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
 const { isTierExclusionDeferral } = require('./tier-exclusions');
@@ -382,7 +383,7 @@ function notCheckedLines(scanResult, modules) {
   // first, never folded into "not checked" and never counted as passed.
   const crashed = crashedModulesOf(scanResult);
   if (crashed.length) {
-    out.push(`> ${STATE_MARKS.cannotTell} **Did not complete:** ${crashed.map((m) => `\`${m.name}\` (${customerReason(m.reason, m.name, 'failed')})`).join(', ')}. The result is missing what ${crashed.length === 1 ? 'it' : 'they'} would have checked.`);
+    out.push(`> ${STATE_MARKS.cannotTell} **Did not complete:** ${crashed.map((m) => `${moduleLabel(m.name)} (${customerReason(m.reason, m.name, 'failed')})`).join(', ')}. The result is missing what ${crashed.length === 1 ? 'it' : 'they'} would have checked.`);
   }
   // A module that could not look here (translateResult stamps `notChecked`; its status can stay passed) is named with its reason.
   const couldNotLook = notCheckedModulesOf(scanResult);

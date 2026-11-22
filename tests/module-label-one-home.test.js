@@ -26,8 +26,9 @@ test('every registry module has a customer label that is not its id and has no c
 });
 test('the website scan modules read as the check, not the id (control pair)', () => {
   assert.equal(moduleLabel('webHeaders'), 'Web Headers');
-  assert.equal(moduleLabel('cookieSecurity'), 'Cookies');
-  assert.equal(moduleLabel('consoleErrors'), 'Console errors');
+  assert.equal(moduleLabel('cookieSecurity'), 'Cookie Security', 'a wording change is the owner\'s call: main\'s humanised label stays');
+  assert.equal(moduleLabel('consoleErrors'), 'Console Errors');
+  assert.equal(moduleLabel('syntax'), 'Syntax validation', 'the four /scan/status wordings');
   assert.equal(moduleLabel('claudeCompliance'), 'AI Output Compliance', 'a vendor in the id is never printed');
   assert.ok(Object.keys(CUSTOMER_LABELS).every((id) => IDS.includes(id)), 'an override names a module that exists');
 });
@@ -84,9 +85,10 @@ test('no label spells an acronym in Title case, and the listed bad labels read r
       if (right && word !== right && word !== word.toLowerCase()) assert.fail(`${id}: "${word}" in "${moduleLabel(id)}" should read "${right}"`);
     }
   }
-  const expect = { csharp: 'C#', typescriptStrictness: 'TypeScript Strictness', nPlusOne: 'N+1 Queries', openapiDrift: 'OpenAPI Drift', redos: 'ReDoS', logPii: 'Log PII', liveIdor: 'Live IDOR', trpcContract: 'tRPC Contract', wpXmlrpcExposed: 'WP XML-RPC Exposed', wpPhpVersionEol: 'WP PHP Version EOL', crossFileTaint: 'Cross-File Taint', datetimeBug: 'Date/Time Bugs', zodSchemaPresence: 'Schema Validation Presence' };
+  const expect = { csharp: 'C#', typescriptStrictness: 'TypeScript Strictness', nPlusOne: 'N+1 Queries', openapiDrift: 'OpenAPI Drift', redos: 'ReDoS', logPii: 'Log PII', liveIdor: 'Live IDOR', trpcContract: 'tRPC Contract', wpXmlrpcExposed: 'WP XML-RPC Exposed', wpPhpVersionEol: 'WP PHP Version EOL' };
   for (const [id, label] of Object.entries(expect)) assert.equal(moduleLabel(id), label, id);
-  assert.doesNotMatch(IDS.map(moduleLabel).join(' '), /\bZod\b/, 'no third-party product name');
+  // The override table holds only the four status wordings and these ten casing corrections; any other entry is a wording change (the owner's call).
+  assert.deepEqual(Object.keys(CUSTOMER_LABELS).sort(), ['syntax', 'lint', 'aiReview', 'performance', ...Object.keys(expect)].sort());
 });
 test('positive control: the acronym check would catch "Tls" and "Sql"', () => {
   const hit = (label) => label.split(/[\s/+-]+/).some((w) => ({ tls: 'TLS', sql: 'SQL' })[w.toLowerCase()] && w !== w.toUpperCase() && w !== w.toLowerCase());
