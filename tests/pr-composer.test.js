@@ -277,9 +277,9 @@ test('composePrBody — minimal input (just fixes) produces valid markdown', () 
 });
 
 test('composePrBody — handles 0 fixes gracefully (still valid markdown)', () => {
-  const body = composePrBody({ fixes: [], errors: ['Everything was rolled back'] });
+  const body = composePrBody({ fixes: [], errors: ['Rolled back src/a.js: introduced 1 new finding'] });
   assert.match(body, /## GateTest Auto-Fix Report/);
-  assert.match(body, /Everything was rolled back/);
+  assert.match(body, /Rolled back src\/a\.js: introduced 1 new finding/);
 });
 
 test('composePrBody — handles plural / singular correctly', () => {

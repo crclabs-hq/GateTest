@@ -2179,7 +2179,7 @@ export async function POST(req: NextRequest) {
           : `${filePath}: AI provider temporarily unavailable — queued for retry`;
         errors.push(msg);
       } else {
-        errors.push(`Failed to fix ${filePath}: ${raw}`);
+        errors.push(`Failed to fix ${filePath}: ${stepFailure("fix attempt", err)}`);
       }
     }
   });
