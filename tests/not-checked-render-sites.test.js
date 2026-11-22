@@ -86,10 +86,13 @@ function nameOf(n) {
 const isRouterCall = (p) => ts.isCallExpression(p) && ts.isIdentifier(p.expression) && ROUTERS.has(p.expression.text);
 const isConsole = (p) => ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression) && ts.isIdentifier(p.expression.expression) && ['console', 'logger', 'log'].includes(p.expression.expression.text);
 
+const TRANSFORMS = /^(slice|substring|substr|trim|trimEnd|trimStart|toString|toLowerCase|toUpperCase|replace|replaceAll|split|concat|padEnd|padStart|join|toJSON|at|normalize)$/;
+
 function conditionOnly(node) {
   const p = node.parent;
   if (!p) return false;
-  if (ts.isPropertyAccessExpression(p) && p.expression === node) return true; // details.length, error.message chain handled by the outer read
+  // `err.message.slice(0, 80)` still carries the text; `details.length` and other member reads are conditions.
+  if (ts.isPropertyAccessExpression(p) && p.expression === node) return !TRANSFORMS.test(p.name.text);
   if (ts.isPrefixUnaryExpression(p) || ts.isTypeOfExpression(p) || ts.isElementAccessExpression(p) || ts.isNonNullExpression(p) && conditionOnly(p)) return true;
   if (ts.isBinaryExpression(p)) {
     const op = p.operatorToken.kind;
@@ -133,7 +136,7 @@ function sinkOf(node, isBuilder, isApi, watched, isRouteLib, label) {
   let child = node;
   let crossedCall = false; // a function call between the read and the response is the author's own mapping of it
   for (let p = node.parent; p; child = p, p = p.parent) {
-    if (p !== node.parent && (ts.isCallExpression(child) || ts.isNewExpression(child)) && !(ts.isCallExpression(child) && /^(String|JSON\.stringify)$/.test(child.expression.getText()))) crossedCall = true;
+    if (p !== node.parent && (ts.isCallExpression(child) || ts.isNewExpression(child)) && !(ts.isCallExpression(child) && (/^(String|JSON\.stringify)$/.test(child.expression.getText()) || (ts.isPropertyAccessExpression(child.expression) && TRANSFORMS.test(child.expression.name.text))))) crossedCall = true;
     if (isRouterCall(p)) return null;
     if (isConsole(p)) return null;
     if (ts.isThrowStatement(p)) return null;
@@ -143,6 +146,8 @@ function sinkOf(node, isBuilder, isApi, watched, isRouteLib, label) {
     // whether it is a caught exception, a provider's error or an internal call's `.error`.
     // Any property of a response body is a sink (not a key list): `info: err.message` leaks as well as `error:` does.
     if (isApi && (ts.isPropertyAssignment(p) || ts.isSpreadAssignment(p)) && inResponseCall(p)) return 'api-body';
+    // `body.error = err.message`: a property assigned on a body object in a route file.
+    if (isApi && ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === child && ts.isPropertyAccessExpression(p.left)) return 'api-body';
     // `new Response(err.message)`, `NextResponse.json(err)`: the read is itself an argument of a response.
     if (isApi && (ts.isCallExpression(p) || ts.isNewExpression(p)) && (p.arguments || []).some((a) => a === child) && isResponseItself(p) && (!crossedCall || /^[\w$]+\([\w$]+\)$/.test(label || ''))) return 'api-body';
     // `return fail(err)` in a route file hands the helper's result to the caller of the handler.
@@ -249,6 +254,25 @@ function hitsIn(file, text) {
     }
     return '(module)';
   };
+  // The root identifier of `a.b?.c.d` / `a.toJSON()` (property chain and method call on it), or null.
+  const chainRoot = (n) => {
+    let cur = n;
+    while (cur) {
+      if (ts.isCallExpression(cur)) cur = cur.expression;
+      else if (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur) || ts.isNonNullExpression(cur) || ts.isParenthesizedExpression(cur)) cur = cur.expression;
+      else break;
+    }
+    return cur && ts.isIdentifier(cur) && cur !== n ? cur : null;
+  };
+  // True when this node is only the inner part of a longer chain (the outer node is the one to judge).
+  const continuesChain = (n) => {
+    const p = n.parent;
+    if (!p) return false;
+    if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === n) return true;
+    if (ts.isCallExpression(p) && p.expression === n) return true;
+    if (ts.isNonNullExpression(p) || ts.isParenthesizedExpression(p)) return true;
+    return false;
+  };
   const hits = [];
   const visit = (n) => {
     let watched = nameOf(n);
@@ -268,6 +292,12 @@ function hitsIn(file, text) {
     if (!label && ts.isIdentifier(n) && isCaught(n)) {
       if (ts.isSpreadAssignment(n.parent)) { watched = 'error'; label = `...${n.text}`; }
       else if (ts.isCallExpression(n.parent) && /^Object\.assign$/.test(n.parent.expression.getText()) && n.parent.arguments.slice(1).includes(n)) { watched = 'error'; label = `Object.assign(…, ${n.text})`; }
+    }
+    // ANY member of a caught binding that is not already a watched name (`err.errors`, `err.sqlMessage`,
+    // `err.response?.data`, `err.toJSON()`): the chain is read at its outermost node. `.length` and friends are conditions.
+    if (!label && (ts.isPropertyAccessExpression(n) || ts.isCallExpression(n)) && chainRoot(n) && isCaught(chainRoot(n)) && !continuesChain(n)) {
+      const last = ts.isCallExpression(n) ? (ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : '') : n.name.text;
+      if (!WATCHED.has(last) && !/^(name|cause|code|length|toString)$/.test(last) && !(ts.isCallExpression(n) && last !== 'toJSON' && !TRANSFORMS.test(last))) { watched = 'error'; label = n.getText(); }
     }
     // `err.name`, `err.cause`, `err.code` read off a caught value, under any key.
     if (!label && ts.isPropertyAccessExpression(n) && ts.isIdentifier(n.expression) && isCaught(n.expression) && /^(name|cause|code)$/.test(n.name.text)) { watched = 'error'; label = n.getText(); }
