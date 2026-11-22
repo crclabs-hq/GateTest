@@ -103,4 +103,74 @@ describe('money-float: hour and count quantities named cost/margin', () => {
       assert.deepStrictEqual(await fired(base + extra + 'margin -= cost;\n'), [], extra);
     }
   });
+  // Writes are found by a token scan, not by matching statements: each shape below
+  // hides the write inside a right side, an arrow body, an object literal or a
+  // continued line. FIRES with money on the right; its twin with hours stays quiet.
+  const HC = H + 'let cost = hours;\n';
+  const NESTED = [
+    ['comma declarator', (r) => `a = 1, cost = ${r};\n`, 'order.price'],
+    ['parenthesised assign', (r) => `x = (cost = ${r});\n`, 'order.price'],
+    ['object literal value', (r) => `const o = { v: (cost = ${r}) };\n`, 'order.price'],
+    ['array literal element', (r) => `const arr = [a, cost = ${r}];\n`, 'order.price'],
+    ['arrow expression body', (r) => `const f = (o) => cost = ${r};\n`, 'o.price'],
+    ['arrow parenthesised body', (r) => `const f = (o) => (cost = ${r});\n`, 'o.price'],
+    ['arrow block body', (r) => `const handler = (o) => { cost = ${r} };\n`, 'o.price'],
+    ['function expression body', (r) => `const handler = function(o){ cost = ${r} }\n`, 'o.price'],
+    ['object method body', (r) => `const o = { m(){ cost = ${r}; } };\n`, 'this.price'],
+    ['operator at line end', (r) => `cost = hours +\n  ${r};\n`, 'order.price'],
+    ['operator at next line start', (r) => `cost = hours\n  * ${r};\n`, 'rate'],
+    ['chained assign', (r) => `a = cost = ${r};\n`, 'order.price'],
+    ['chained declaration', (r) => `let a = cost = ${r};\n`, 'order.price'],
+    ['label', (r) => `a: cost = ${r};\n`, 'order.price'],
+  ];
+  for (const [name, make, money] of NESTED) {
+    it(`FIRES: a write nested as "${name}" takes the exemption away`, async () => {
+      assert.deepStrictEqual(await fired(HC + make(money) + 'margin -= cost;\n'), ARITH, name);
+    });
+    it(`QUIET: the twin of "${name}" with an hours value keeps it`, async () => {
+      assert.deepStrictEqual(await fired(HC + make('hours') + 'margin -= cost;\n'), [], name);
+    });
+  }
+  it('FIRES: a judged compound statement continued on the next line sees the tax', async () => {
+    assert.deepStrictEqual(await fired(H + 'let cost = hours;\nmargin -= cost\n  + order.tax;\n'), ARITH);
+  });
+  it('QUIET: the twin of the continued statement with an hours term', async () => {
+    assert.deepStrictEqual(await fired(H + 'let cost = hours;\nmargin -= cost\n  + hours;\n'), []);
+  });
+  it('FIRES: ++/-- on the name, a property read named cost, a call result named cost', async () => {
+    for (const extra of ['cost++;\n', '--cost;\n']) {
+      assert.deepStrictEqual(await fired(HC + extra + 'margin -= cost;\n'), ARITH, extra);
+    }
+    assert.deepStrictEqual(await fired(HC + 'margin -= order.cost;\n'), ARITH);
+    assert.deepStrictEqual(await fired(HC + 'margin -= getOrder().cost;\n'), ARITH);
+  });
+  it('FIRES: rate words (tariff, perMinute, perHour, perByte) make the initializer money', async () => {
+    for (const e of ['hours * tariff', 'hours * plan.perMinute', 'hours * perHour', 'size * perByte']) {
+      assert.deepStrictEqual(await fired(H + `const cost = ${e};\nmargin -= cost;\n`), ARITH, e);
+    }
+  });
+  it('QUIET: the twin of the rate words, an integer constant', async () => {
+    assert.deepStrictEqual(await fired(H + 'const cost = hours * 60;\nmargin -= cost;\n'), []);
+  });
+  it('FIRES: a masked string or template operand is unknown, never exempt', async () => {
+    for (const e of ['hours * "$9.99"', 'hours * parseFloat("9.99")', 'hours * `${r}`', 'hours * 1e-2']) {
+      assert.deepStrictEqual(await fired(H + `const cost = ${e};\nmargin -= cost;\n`), ARITH, e);
+    }
+  });
+  it('QUIET: an untouched, never-reassigned hours name next to unrelated assignments', async () => {
+    const src = H + 'const cost = Math.ceil(ms / HOUR_MS);\nlet a = 1, b = 2;\nconst o = { v: (a = b) };\nmargin -= cost;\n';
+    assert.deepStrictEqual(await fired(src), []);
+  });
+  it('PERF: one megabyte of assignment lines is scanned in linear time (under 500 ms)', async () => {
+    let src = H + 'let cost = hours;\n';
+    for (let i = 0; src.length < 1000000; i += 1) src += `const w${i} = x${i} + y; cost = hours + a${i};\n`;
+    const t = Date.now();
+    await fired(src + 'margin -= cost;\n');
+    assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
+  });
+  it('PERF: a 200000-link assignment chain on one line is bounded', async () => {
+    const t = Date.now();
+    await fired(HC + 'a' + '= a'.repeat(200000) + ' = hours;\nmargin -= cost;\n');
+    assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
+  });
 });

@@ -479,130 +479,259 @@ function integerNames(text) {
 }
 // Time and count quantities named like money (Merjax src/lib/ci-burst-guard.ts:
 // `const cost = Math.ceil(ms / HOUR_MS); margin -= cost;`, machine-hours). The
-// evidence is the declaration itself: every `const|let|var NAME = <init>` in the
-// file has an initializer that (a) carries a time/count unit word (`hours`,
-// `HOUR_MS`, `durationMs`, `length`, `count`; a Math.ceil alone is not evidence),
-// and (b) carries NO currency signal (a money word, `rate`, `fx`, `qty`, or a
-// non-integer literal). A name with any declaration that fails
-// either test is not exempt, so `const cost = Math.ceil(row.amount)` and
-// `cost = hours * rate` keep firing. Names never declared in the file are unknown.
+// evidence is the declaration itself: `const|let|var NAME = <init>` whose
+// initializer (read to its TRUE end, across brackets and continued lines)
+// carries a time/count unit word (`hours`, `HOUR_MS`, `durationMs`, `length`,
+// `count`; a Math.ceil alone is not evidence) and NO currency signal (a money
+// word, a rate word, `fx`, `qty`, a non-integer literal, or a string operand
+// whose body the masker blanked: unknown, never exempt).
+//
+// Writes are found by a TOKEN scan of the whole masked file, not by matching
+// assignment statements: an identifier (not a property: `a.cost` is not `cost`)
+// followed by `=` or a compound operator, `++`/`--` on either side, or any
+// binding form (parameter, catch parameter, destructuring target, for-of/in
+// head, import, function/class name, a declaration with no initializer) is a
+// write wherever it sits, nested in a right side, an arrow body or an object
+// literal. Every write's right side is read with the same end-of-expression
+// reader and must be unit-derived (a still-exempt name on it counts as a unit
+// word); a binding with no readable value removes the name. Scope is not
+// tracked: the name is out for the whole file (a false alarm beats a false
+// quiet). One pass, linear in the file; a right side longer than EXPR_CAP
+// tokens is unknown, and unknown disqualifies.
 const UNIT_WORDS = new Set([
   'hour', 'hours', 'minute', 'minutes', 'min', 'mins', 'second', 'seconds', 'sec', 'secs',
   'ms', 'millis', 'milliseconds', 'duration', 'elapsed', 'uptime', 'timeout', 'ticks',
   'count', 'counts', 'length', 'size',
 ]);
-const UNIT_DECL_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]{1,80}?)?=(?![=>])\s*([^;]{0,200})/g;
-// A non-integer literal (`9.99`, `1.15`, `.0725`) in an initializer is a rate or a
-// price, never a count of hours: it disqualifies the declaration.
-const FLOAT_LITERAL_RE = /(?<![\w.])\d+\.\d*[1-9]\d*|(?<![\w.])\.\d*[1-9]/;
-function initializerIsUnitDerived(init) {
-  if (FLOAT_LITERAL_RE.test(init)) return false;
-  const ids = String(init).match(/[A-Za-z_$][\w$]*/g) || [];
-  let unit = false;
-  for (const id of ids) {
-    for (const w of nameWords(id)) {
-      if (MONEY_NAME_RE.test(w) || w === 'rate' || w === 'fx' || w === 'qty') return false;
-      if (UNIT_WORDS.has(w)) unit = true;
-    }
+// Words that make an initializer a currency computation: a rate (`hours * rate`,
+// `hours * tariff`, `size * perByte`: the word `per` of `perMinute|perHour|...`).
+const RATE_WORDS = new Set(['rate', 'fx', 'qty', 'tariff', 'tariffs', 'per']);
+const TOKEN_RE = /([A-Za-z_$][\w$]*)|(\d[\w.]*|\.\d\w*)|(\n)|([`'"])|(>>>=|\*\*=|&&=|\|\|=|\?\?=|<<=|>>=|>>>|===|!==|\.\.\.|\?\.(?!\d)|=>|==|!=|<=|>=|&&|\|\||\?\?|\+\+|--|\*\*|<<|>>|[-+*/%&|^]=|\S)/g;
+const T_ID = 0;
+const T_NUM = 1;
+const T_QUOTE = 2;
+const T_OP = 3;
+function tokenize(joined) {
+  const kind = [];
+  const text = [];
+  const nl = [];
+  const ln = [];
+  let line = 0;
+  let sawNl = 0;
+  const re = new RegExp(TOKEN_RE.source, 'g');
+  let m;
+  while ((m = re.exec(joined)) !== null) {
+    if (m[3] !== undefined) { line += 1; sawNl = 1; continue; }
+    kind.push(m[1] !== undefined ? T_ID : m[2] !== undefined ? T_NUM : m[4] !== undefined ? T_QUOTE : T_OP);
+    text.push(m[0]);
+    nl.push(sawNl);
+    ln.push(line);
+    sawNl = 0;
   }
-  return unit;
+  return { kind, text, nl, ln, n: text.length };
 }
-// Every binding form other than a unit-initialised const/let/var makes the name
-// unprovable (a parameter, catch binding, destructured or for-bound name, an
-// import): its value comes from somewhere this scan cannot see.
-const BINDING_GROUP_RES = [
-  /\bfunction\b[^(){};]{0,80}\(([^()]{0,300})\)/g,
-  /\(([^()]{0,300})\)\s*(?::[^={;()]{0,80})?=>/g,
-  /\b(?!(?:if|for|while|switch|return|await|typeof|new|else|do)\b)[A-Za-z_$][\w$]*\s*\(([^()]{0,300})\)\s*(?::[^={;()]{0,80})?\{/g,
-  /\bcatch\s*\(([^()]{0,100})\)/g,
-  /\bfor\s*(?:await\s*)?\(\s*(?:const|let|var)\s+([^;()]{0,100}?)\s+(?:of|in)\b/g,
-  /\b(?:const|let|var)\s*([{[][^=;]{0,300})=/g,
-  /\bimport\b([^;]{0,300})/g,
-  /\b([A-Za-z_$][\w$]*)\s*=>/g,
-];
-function otherBindingNames(joined) {
-  const out = new Set();
-  for (const src of BINDING_GROUP_RES) {
-    const re = new RegExp(src.source, 'g');
-    let m;
-    while ((m = re.exec(joined)) !== null) {
-      if (m[0].length === 0) re.lastIndex += 1;
-      for (const id of (m[1] || '').match(/[A-Za-z_$][\w$]*/g) || []) out.add(id);
-    }
+function matchBrackets(tk) {
+  const match = new Int32Array(tk.n).fill(-1);
+  const stack = [];
+  for (let i = 0; i < tk.n; i += 1) {
+    if (tk.kind[i] !== T_OP) continue;
+    const t = tk.text[i];
+    if (t === '(' || t === '[' || t === '{') stack.push(i);
+    else if ((t === ')' || t === ']' || t === '}') && stack.length) match[stack.pop()] = i;
+  }
+  return match;
+}
+const WRITE_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=', '**=', '&=', '|=', '^=', '<<=', '>>=', '>>>=', '&&=', '||=', '??=']);
+const NON_CONTINUING_PREV = new Set([')', ']', '}', ';', '++', '--']);
+const KEYWORD_OPERATORS = new Set(['in', 'instanceof', 'typeof', 'new', 'await', 'void', 'delete', 'yield', 'of']);
+const CONTINUING_NEXT = new Set([
+  '.', '?.', '(', '[', '+', '-', '*', '/', '%', '**', '&', '|', '^', '&&', '||', '??', '?', ':', '<', '>', '<=', '>=',
+  '==', '!=', '===', '!==', '<<', '>>', '>>>', ',', '=>', 'in', 'instanceof', 'as', 'satisfies',
+]);
+const EXPR_CAP = 400;
+// Index just past the expression that starts at token `start` (exclusive end),
+// or -1 when it runs past EXPR_CAP tokens (unknown). Ends at `;` or `,` at depth
+// 0, at an unmatched closer, or at a newline at depth 0 where the previous token
+// is not an operator and the next token does not continue an expression.
+function exprEnd(tk, start) {
+  let depth = 0;
+  const limit = Math.min(tk.n, start + EXPR_CAP);
+  for (let j = start; j < limit; j += 1) {
+    const t = tk.text[j];
+    if (depth === 0 && tk.nl[j] && j > 0 && !tokenContinues(tk, j)) return j;
+    if (tk.kind[j] !== T_OP) continue;
+    if (t === '(' || t === '[' || t === '{') depth += 1;
+    else if (t === ')' || t === ']' || t === '}') { if (depth === 0) return j; depth -= 1; }
+    else if (depth === 0 && (t === ';' || t === ',')) return j;
+  }
+  return limit >= tk.n ? tk.n : -1;
+}
+function tokenContinues(tk, j) {
+  const pk = tk.kind[j - 1];
+  const pt = tk.text[j - 1];
+  if (pk === T_OP && !NON_CONTINUING_PREV.has(pt)) return true;
+  if (pk === T_ID && KEYWORD_OPERATORS.has(pt)) return true;
+  return tk.kind[j] === T_OP || tk.kind[j] === T_ID ? CONTINUING_NEXT.has(tk.text[j]) || WRITE_OPS.has(tk.text[j]) : false;
+}
+const DECL_KEYWORDS = new Set(['const', 'let', 'var']);
+const NOT_PARAM_HEADS = new Set(['if', 'for', 'while', 'switch', 'with', 'return', 'else', 'do', 'typeof', 'in', 'of', 'await']);
+const BINDING_NAME_PREV = new Set(['function', 'class', 'enum', 'namespace', 'interface']);
+// `1e-2`: the tokenizer cuts a number at the exponent sign, leaving `1e` then `-`.
+const EXP_MANTISSA_RE = /^\d[\d.]*[eE]$/;
+const FLOAT_TOKEN_RE = /^(?:\d+\.\d*[1-9]|\.\d*[1-9])/;
+const moneyishMemo = new Map();
+function isMoneyishName(name) {
+  let v = moneyishMemo.get(name);
+  if (v === undefined) {
+    v = MONEY_NAME_RE.test(name) || nameWords(name).some((w) => MONEY_NAME_RE.test(w));
+    if (moneyishMemo.size > 5000) moneyishMemo.clear();
+    moneyishMemo.set(name, v);
+  }
+  return v;
+}
+// Judge tokens [s, e): `bad` = a currency signal or an unknown operand; `unit`
+// = a unit word (or a still-exempt name when `cands` is given); `refs` = the
+// exempt names read. A name on a property chain (`x.cost`) is never a ref.
+function judgeRange(tk, s, e, cands) {
+  const out = { bad: e < 0, unit: false, refs: [] };
+  for (let k = s; k < (e < 0 ? s : e) && !out.bad; k += 1) {
+    const kd = tk.kind[k];
+    if (kd === T_QUOTE) out.bad = true;
+    else if (kd === T_NUM) { if (FLOAT_TOKEN_RE.test(tk.text[k]) || EXP_MANTISSA_RE.test(tk.text[k])) out.bad = true; }
+    else if (kd === T_ID) judgeIdentifier(tk, k, cands, out);
   }
   return out;
 }
-// A name assigned after its declaration is only exempt while every assignment is
-// itself unit-derived. Bare `name = x`, `name ||= x`, `name ??= x`, `name &&= x`
-// and compound arithmetic `name -= x` with a right side that is not unit-derived
-// disqualify the name, as does any destructuring assignment (`({ name } = x)`,
-// `[name] = x`) or a bare `for (name of xs)` head. Scope is not tracked: the
-// name is out for the whole file (a false alarm beats a false quiet). Tokens,
-// not substrings: `==`, `===`, `=>`, `<=`, `>=`, `!=`, property writes
-// (`a.cost = x`) and object keys (`{ cost: 1 }`) are not assignments to `cost`.
-const BARE_ASSIGN_RE = /(?<![.\w$])([A-Za-z_$][\w$]*)\s*(?:\*\*|&&|\|\||\?\?|<<|>>>?|[-+*/%&|^])?=(?![=>])([^;}]{0,200})/g;
-const DESTRUCTURE_ASSIGN_RE = /[{[]([^{}[\]=;]{0,300})[}\]]\s*=(?![=>])/g;
-const FOR_HEAD_ASSIGN_RE = /\bfor\s*(?:await\s*)?\(\s*([A-Za-z_$][\w$]*)\s+(?:of|in)\b/g;
-function collectAssignments(maskedLines) {
-  const forced = new Set();
-  const writes = [];
-  const bare = new RegExp(BARE_ASSIGN_RE.source, 'g');
-  const destr = new RegExp(DESTRUCTURE_ASSIGN_RE.source, 'g');
-  const forHead = new RegExp(FOR_HEAD_ASSIGN_RE.source, 'g');
-  for (const line of maskedLines) {
-    if (!line) continue;
-    let m;
-    while ((m = bare.exec(line)) !== null) writes.push([m[1], m[2]]);
-    while ((m = destr.exec(line)) !== null) {
-      for (const id of m[1].match(/[A-Za-z_$][\w$]*/g) || []) forced.add(id);
-    }
-    while ((m = forHead.exec(line)) !== null) forced.add(m[1]);
-  }
-  return { forced, writes };
-}
-// An assignment is unit-derived when its right side is, counting a still-exempt
-// candidate name on it as a unit word (`margin -= cost` with `cost` exempt). A
-// removal can un-prove another assignment, so repeat until nothing changes.
-function dropAssignedNames(candidates, maskedLines) {
-  const { forced, writes } = collectAssignments(maskedLines);
-  for (const id of forced) candidates.delete(id);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const [name, rhs] of writes) {
-      if (!candidates.has(name)) continue;
-      const seen = rhs.replace(/[A-Za-z_$][\w$]*/g, (id) => (candidates.has(id) ? 'hours' : id));
-      if (!initializerIsUnitDerived(seen)) { candidates.delete(name); changed = true; }
-    }
+function judgeIdentifier(tk, k, cands, out) {
+  const id = tk.text[k];
+  const isProp = k > 0 && tk.kind[k - 1] === T_OP && (tk.text[k - 1] === '.' || tk.text[k - 1] === '?.');
+  if (cands && !isProp && cands.has(id)) { out.unit = true; out.refs.push(id); return; }
+  for (const w of nameWords(id)) {
+    if (MONEY_NAME_RE.test(w) || RATE_WORDS.has(w)) { out.bad = true; return; }
+    if (UNIT_WORDS.has(w)) out.unit = true;
   }
 }
-const UNIT_SCAN_MAX_CHARS = 400000;
+function paramsGroup(tk, o, c) {
+  const nx = c + 1 < tk.n ? tk.text[c + 1] : '';
+  if (nx === '=>') return true;
+  const pv = o > 0 ? tk.text[o - 1] : '';
+  if (pv === 'catch') return true;
+  const named = o > 0 && ((tk.kind[o - 1] === T_ID && !NOT_PARAM_HEADS.has(pv)) || pv === '*');
+  if (nx === '{') return named;
+  if (nx !== ':') return false;
+  for (let k = c + 2; k < Math.min(tk.n, c + 60); k += 1) {
+    if (tk.text[k] === ';') return false;
+    if (tk.text[k] === '=>' || tk.text[k] === '{') return true;
+  }
+  return false;
+}
+function markBindingRange(tk, a, b, forced) {
+  for (let k = a; k < b; k += 1) if (tk.kind[k] === T_ID && isMoneyishName(tk.text[k])) forced.add(tk.text[k]);
+}
+// Bracketed binding forms: parameter lists, destructuring targets, for-of/in heads.
+function scanOpener(tk, i, match, forced) {
+  const c = match[i];
+  if (c < 0) return;
+  const t = tk.text[i];
+  if (t === '(') { if (paramsGroup(tk, i, c)) markBindingRange(tk, i + 1, c, forced); return; }
+  const nx = c + 1 < tk.n ? tk.text[c + 1] : '';
+  const pv = i > 0 ? tk.text[i - 1] : '';
+  if (nx === '=' || ((nx === 'of' || nx === 'in') && (DECL_KEYWORDS.has(pv) || pv === '('))) markBindingRange(tk, i + 1, c, forced);
+}
+function scanImport(tk, i, forced) {
+  if (tk.text[i + 1] === '(' || tk.text[i + 1] === '.') return;
+  for (let k = i + 1; k < Math.min(tk.n, i + 300); k += 1) {
+    if (tk.kind[k] === T_QUOTE || tk.text[k] === ';' || tk.text[k] === 'from') return;
+    if (tk.kind[k] === T_ID && isMoneyishName(tk.text[k])) forced.add(tk.text[k]);
+  }
+}
+// The `=` of `const NAME: Type = init`, or -1.
+function typedDeclEquals(tk, i) {
+  for (let k = i + 2; k < Math.min(tk.n, i + 60); k += 1) {
+    if (tk.text[k] === '=') return k;
+    if (tk.text[k] === ';') return -1;
+  }
+  return -1;
+}
+function scanIdentifier(tk, i, st) {
+  const name = tk.text[i];
+  if (!isMoneyishName(name)) return;
+  const pv = i > 0 ? tk.text[i - 1] : '';
+  const nx = i + 1 < tk.n ? tk.text[i + 1] : '';
+  if (tk.kind[i - 1] === T_OP && (pv === '.' || pv === '?.')) return;
+  const prevIsId = i > 0 && tk.kind[i - 1] === T_ID;
+  if (prevIsId && DECL_KEYWORDS.has(pv)) {
+    const eq = nx === '=' ? i + 1 : nx === ':' ? typedDeclEquals(tk, i) : -1;
+    if (eq < 0) { st.forced.add(name); return; }
+    const ev = judgeRange(tk, eq + 1, exprEnd(tk, eq + 1), null);
+    st.decl.set(name, (st.decl.has(name) ? st.decl.get(name) : true) && !ev.bad && ev.unit);
+    return;
+  }
+  if (tk.kind[i + 1] === T_OP && WRITE_OPS.has(nx)) {
+    const e = exprEnd(tk, i + 2);
+    st.writes.push({ name, s: i + 2, e });
+    if (nx !== '=') st.compound.set(tk.ln[i], Math.max(st.compound.get(tk.ln[i]) || 0, e < 0 ? -1 : tk.ln[Math.max(i, e - 1)]));
+    return;
+  }
+  const bindingHead = (prevIsId && BINDING_NAME_PREV.has(pv)) || (pv === '(' && (nx === 'of' || nx === 'in'));
+  if (pv === '++' || pv === '--' || nx === '++' || nx === '--' || nx === '=>' || bindingHead) st.forced.add(name);
+}
+function scanWrites(tk, match) {
+  const st = { forced: new Set(), decl: new Map(), writes: [], compound: new Map() };
+  for (let i = 0; i < tk.n; i += 1) {
+    const kd = tk.kind[i];
+    if (kd === T_ID) {
+      if (tk.text[i] === 'import') scanImport(tk, i, st.forced);
+      else scanIdentifier(tk, i, st);
+    } else if (kd === T_OP && (tk.text[i] === '(' || tk.text[i] === '[' || tk.text[i] === '{')) scanOpener(tk, i, match, st.forced);
+  }
+  return st;
+}
+// Names whose every write is unit-derived. A removal removes every name whose
+// write read it, so the worklist is linear.
+function exemptNames(tk, st) {
+  const cands = new Set();
+  for (const [name, ok] of st.decl) if (ok && !st.forced.has(name)) cands.add(name);
+  const readers = new Map();
+  const queue = [];
+  const drop = (name) => { if (cands.delete(name)) queue.push(name); };
+  for (const w of st.writes) {
+    if (!cands.has(w.name)) continue;
+    const ev = judgeRange(tk, w.s, w.e, cands);
+    if (ev.bad || !ev.unit) { drop(w.name); continue; }
+    for (const r of ev.refs) {
+      if (!readers.has(r)) readers.set(r, []);
+      readers.get(r).push(w.name);
+    }
+  }
+  while (queue.length) for (const dep of readers.get(queue.pop()) || []) drop(dep);
+  return cands;
+}
+const UNIT_SCAN_MAX_CHARS = 16000000;
+// { names, endLine, lines }: names = exempt time/count names; endLine maps a
+// line holding a compound write to the last line its right side reaches (-1 =
+// unknown); lines = the masked file, so a statement is judged to its true end.
 function unitDerivedNames(maskedLines) {
-  const joined = maskedLines.join(' ');
-  if (joined.length > UNIT_SCAN_MAX_CHARS) return new Set();
-  const verdict = new Map();
-  const decl = new RegExp(UNIT_DECL_RE.source, 'g');
-  for (const line of maskedLines) {
-    if (!line || line.length > 2000 || !/\b(?:const|let|var)\b/.test(line)) continue;
-    decl.lastIndex = 0;
-    let m;
-    while ((m = decl.exec(line)) !== null) {
-      const ok = initializerIsUnitDerived(m[2]);
-      verdict.set(m[1], (verdict.has(m[1]) ? verdict.get(m[1]) : true) && ok);
-    }
-  }
-  const other = otherBindingNames(joined);
-  const names = new Set();
-  for (const [name, ok] of verdict) if (ok && !other.has(name)) names.add(name);
-  dropAssignedNames(names, maskedLines);
-  return names;
+  const empty = { names: new Set(), endLine: new Map(), lines: maskedLines };
+  const joined = maskedLines.join('\n');
+  if (joined.length > UNIT_SCAN_MAX_CHARS) return empty;
+  const tk = tokenize(joined);
+  const st = scanWrites(tk, matchBrackets(tk));
+  return { names: exemptNames(tk, st), endLine: st.compound, lines: maskedLines };
 }
-// Every money-named identifier on the statement (the target and the right side)
-// is a declared time/count quantity: nothing on the line is a currency value.
-function statementIsUnitQuantities(code, unitNames) {
-  const ids = String(code).match(/[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*/g) || [];
+// Every money-named identifier on the statement (the target and the right side,
+// read to its true end) is a declared time/count quantity: nothing on it is a
+// currency value. A property chain (`order.price`, `f().cost`) is never a name.
+function statementIsUnitQuantities(code, line0, unit) {
+  let text = String(code);
+  if (unit.endLine.has(line0)) {
+    const end = unit.endLine.get(line0);
+    if (end < 0) return false;
+    for (let l = line0 + 1; l <= end; l += 1) text += ' ' + (unit.lines[l] || '');
+  }
+  const ids = text.match(/(?:\.\s*)?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*/g) || [];
   const money = ids.filter((id) => MONEY_NAME_RE.test(id.split('.').pop()));
-  return money.length > 0 && money.every((id) => unitNames.has(id));
+  return money.length > 0 && money.every((id) => unit.names.has(id));
 }
 const INT_CONSTANT_RE = /^\s*(?:\d[\d_]*|[A-Z][A-Z0-9_]*)\b(?!\s*[.(\w])/;
 function isIntegerTimesConstant(line, mArith, opIdx, intNames) {
@@ -908,7 +1037,7 @@ class MoneyFloatModule extends BaseModule {
       // Integer minor units added or subtracted are exact.
       const additive = mCompound[2] === '+=' || mCompound[2] === '-=';
       if (additive && (isMinorUnitsIdentifier(mCompound[1]) || rhsIsAllMinorUnits(rhs))) return 0;
-      if (statementIsUnitQuantities(code, at.unitNames)) return 0;
+      if (statementIsUnitQuantities(code, at.line - 1, at.unitNames)) return 0;
       const fires = generic
         ? hasCorroboratingMoneyIdentifier(code, mCompound[1]) && !isTrivialIncrementRhs(rhs)
         : true;
