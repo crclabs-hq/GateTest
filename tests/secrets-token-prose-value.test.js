@@ -284,3 +284,35 @@ describe('Token pattern: the whole right-hand side must be one string literal', 
     it(`${expected ? 'FIRES' : 'QUIET'}: ${name}`, async () => { assert.equal(await fires(src), expected); });
   }
 });
+
+// Delta review of 61e10088: the whole-right-hand-side test must be positive and total (comments, blank lines, closers).
+describe('Token pattern: comments, blank lines and closers cannot hide an operand', () => {
+  const SECRET = 'Xk9qZ2mTpL3vN8wR5yB1cD7'; // synthetic, never a credential
+  const P = 'the provider token is ';
+  const K = 'InvalidProviderToken';
+  const obj = (rhs) => `const o = {\n  ${K}: ${rhs}\n};\n`;
+  const rows = {
+    'block comment then plus': [obj(`'${P}' /* c */ + '${SECRET}'`), true],
+    'two block comments then plus': [obj(`'${P}' /* a */ /* b */ + '${SECRET}'`), true],
+    'blank line then plus (LF)': [obj(`'${P}'\n\n+ '${SECRET}'`), true],
+    'blank line then plus (CRLF)': [obj(`'${P}'\n\n+ '${SECRET}'`).replace(/\n/g, '\r\n'), true],
+    'line comment then plus on the next line': [obj(`'${P}' // c\n + '${SECRET}'`), true],
+    'comment-only line then plus': [obj(`'${P}'\n// c\n+ '${SECRET}'`), true],
+    'only a closer after the literal, plus next line': [`x({${K}: '${P}')\n + '${SECRET}';\n`, true],
+    'a closer and a comment, plus next line': [`x({${K}: '${P}') /* c */\n + '${SECRET}';\n`, true],
+    'unterminated block comment': [obj(`'${P}' /* c + '${SECRET}'`), true],
+    'code after a block comment': [obj(`'${P}' /* c */ x + '${SECRET}'`), true],
+    'dot call on the next line': [obj(`'${P}'\n.concat('${SECRET}')`), true],
+    'twenty blank lines then plus': [obj(`'${P}'${'\n'.repeat(21)}+ '${SECRET}'`), true],
+    'literal, line comment, then a normal next key (quiet twin)': [`const o = {\n  ${K}: '${P}too old' // note\n  , b: 1\n};\n`, false],
+    'literal, block comment, comma (quiet twin)': [`const o = {\n  ${K}: '${P}too old' /* c */,\n  b: 1\n};\n`, false],
+    'literal, blank line, next key (quiet twin)': [`const o = {\n  ${K}: '${P}too old'\n\n  , b: 1\n};\n`, false],
+    'literal, blank line, closing brace (quiet twin)': [obj(`'${P}too old'\n`), false],
+    'wrapped call then an unrelated statement (quiet twin)': [`x({${K}: '${P}too old'})\nconst next = 1;\n`, false],
+    'literal then a comment-only line then a closer (quiet twin)': [obj(`'${P}too old'\n// note\n`), false],
+    'literal on the last line (quiet twin)': [`const o = { ${K}: '${P}too old'}`, false],
+  };
+  for (const [name, [src, expected]] of Object.entries(rows)) {
+    it(`${expected ? 'FIRES' : 'QUIET'}: ${name}`, async () => { assert.equal(await fires(src), expected); });
+  }
+});

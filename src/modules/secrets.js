@@ -290,11 +290,48 @@ const PASSPHRASE_SLOT_WORDS = new Set(['password', 'passwd', 'pwd', 'pw', 'pass'
 // A slot that names a MESSAGE for a person (`InvalidProviderToken`), not a credential slot.
 const MESSAGE_LEAD_WORDS = new Set(['invalid', 'expired', 'missing', 'bad', 'unknown', 'unexpected', 'wrong', 'failed', 'rejected', 'denied']);
 const MESSAGE_ANY_WORDS = new Set(['error', 'errors', 'message', 'msg', 'description', 'desc', 'label', 'title', 'hint', 'reason', 'text', 'help', 'tooltip', 'placeholder', 'caption']);
-// What may follow the closing quote of a message literal: the end of the entry. Anything else is an
-// expression (`+`, `.concat(`, `%`, `.format(`, `||`, an adjacent literal, a `\` continuation).
-const LITERAL_ENDS_ENTRY = /^(?:$|[,;]|\/\/|#|\/\*|as\s+const\b)/;
 // A next line that carries the expression on (implicit concatenation, a trailing operator's operand).
-const LITERAL_CONTINUES_RE = /^\s*(?:["'`+.%\\*?:]|\|\||&&|\?\?)/;
+const LITERAL_CONTINUES_RE = /^(?:["'`+.%\\*?:|]|&&|\?\?|<<)/;
+const LITERAL_LOOKAHEAD_LINES = 20;
+
+/**
+ * Is the string literal that closes on this line the WHOLE right-hand side? Positive and total:
+ * after the closing quote, closers `) ] }`, whitespace, complete `/* c *\/` comments and `as const`
+ * are skipped, then a line comment (`//`, `#`) ends the line. What remains must be empty or begin with
+ * `,` or `;` (the entry ended). When it is empty the NEXT non-blank, non-comment-only line decides: it
+ * must not carry the expression on (a quote, `+`, `.`, `%`, `\`, `*`, `?`, `:`, `||`, `&&`, `??`,
+ * `<<`, `|`). Twenty lines of blanks and comments, an unterminated `/*`, or code after the literal:
+ * not prose (a false alarm, never a false quiet).
+ * @param {string} after text after the closing quote
+ * @param {string[]} lines the file's lines
+ * @param {number} i index of the line holding the literal
+ * @returns {boolean}
+ */
+function literalIsWholeValue(after, lines, i) {
+  let rest = String(after).replace(/\r/g, '');
+  for (;;) {
+    rest = rest.replace(/^[\s)\]}]+/, '');
+    if (rest.startsWith('/*')) {
+      const close = rest.indexOf('*/');
+      if (close < 0) return false;
+      rest = rest.slice(close + 2);
+    } else if (/^as\s+const\b/.test(rest)) {
+      rest = rest.replace(/^as\s+const\b/, '');
+    } else break;
+  }
+  if (rest.startsWith('//') || rest.startsWith('#')) rest = '';
+  if (rest.startsWith(',') || rest.startsWith(';')) return true;
+  if (rest !== '') return false;
+  for (let j = i + 1; j <= i + LITERAL_LOOKAHEAD_LINES; j++) {
+    if (j >= lines.length) return true;
+    let t = String(lines[j]).replace(/\r/g, '').trim();
+    while (t.startsWith('/*') && t.includes('*/')) t = t.slice(t.indexOf('*/') + 2).trim();
+    if (t.startsWith('/*')) return false;
+    if (t === '' || t.startsWith('//') || t.startsWith('#')) continue;
+    return !LITERAL_CONTINUES_RE.test(t);
+  }
+  return false;
+}
 const SYNTHETIC_RUN_RE = /(.)\1{5,}|(.{2,4})\2{3,}/;
 const KEY_MATERIAL_RE = /[A-Za-z0-9+/=]{48,}/g;
 const SEQUENTIAL_RUN = 8;
@@ -1158,16 +1195,15 @@ class SecretsModule extends BaseModule {
   }
 
   /** The assigned name and the whole quoted value of a Token match, through the closing quote. */
-  _tokenSlotHoldsProse(scanLine, m, nextLine) {
+  _tokenSlotHoldsProse(scanLine, m, lines, i) {
     const quote = (m[0].match(/(['"])[^'"]*$/) || [])[1];
     if (!quote) return false;
     const rest = scanLine.slice(m.index + m[0].length);
     const end = rest.indexOf(quote);
-    // No closing quote on the line, or something other than the end of the entry after it:
-    // the right-hand side is not ONE string literal (`'a' + 'b'`, `.concat(`, `% x`, `.format(`,
-    // `'a' 'b'`, a `\` continuation, `|| 'b'`), so the first literal is not the whole value.
-    if (end < 0 || !LITERAL_ENDS_ENTRY.test(rest.slice(end + 1).replace(/^[\s)\]}]+/, ''))) return false;
-    if (/^\s*$/.test(rest.slice(end + 1)) && LITERAL_CONTINUES_RE.test(String(nextLine || ''))) return false;
+    // No closing quote on the line, or the literal is not the whole right-hand side (`'a' + 'b'`,
+    // `.concat(`, `% x`, `.format(`, `'a' 'b'`, a `\` continuation, `|| 'b'`, an operand on a later line):
+    // the first literal is then not the whole value.
+    if (end < 0 || !literalIsWholeValue(rest.slice(end + 1), lines || [], i)) return false;
     const value = m[0].slice(m[0].lastIndexOf(quote) + 1) + rest.slice(0, end);
     const before = (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0];
     return this._isProseTokenValue(before + m[0].match(/^[\w$]*/)[0], value);
@@ -1456,7 +1492,7 @@ class SecretsModule extends BaseModule {
               // matches never reach here: an AKIA key in a comment is still
               // a key.
               if (this._isLabelValue(m[0], scanLine, m)) continue;
-              if (pattern.type === 'Token' && this._tokenSlotHoldsProse(scanLine, m, lines[i + 1])) continue;
+              if (pattern.type === 'Token' && this._tokenSlotHoldsProse(scanLine, m, lines, i)) continue;
               // A table mapping slots to the env-var names they live under.
               if (isEnvNameTableEntry(lines, i, this._readNames)) continue;
               if (this._valueQuoteClosesString(scanLine, m)) continue;
