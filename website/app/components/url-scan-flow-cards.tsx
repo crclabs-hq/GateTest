@@ -12,7 +12,7 @@ import {
   SEVERITY_STYLES,
 } from "./url-scan-flow-types";
 import { completenessForCard, partialPhrase } from "../lib/health-score";
-import { customerReason, summarizeNotChecked } from "../lib/not-checked-copy";
+import { customerReason, customerSummary, summarizeNotChecked } from "../lib/not-checked-copy";
 import { FindingWrong } from "./FindingWrong";
 import { SalesClosedNote, SalesGate } from "./SalesGate";
 
@@ -56,9 +56,9 @@ export function NotCheckedLines({ notCheckedModules, notCheckedReasons, totalMod
   const reasons = notCheckedReasons && notCheckedReasons.length > 0 ? notCheckedReasons : names.map((module) => ({ module, reason: "" }));
   const lines = summarizeNotChecked(reasons);
   return (
-    <div className="text-xs text-muted mt-2">
-      <p>{names.length} of {totalModules ?? names.length} checks did not run on this scan:</p>
-      <ul className="list-disc pl-5 mt-1 space-y-0.5">
+    <div className="text-sm text-foreground-secondary mt-4 pt-4 border-t border-border">
+      <p className="font-medium text-foreground">{names.length} of {totalModules ?? names.length} checks did not run on this scan</p>
+      <ul className="list-disc pl-5 mt-2 space-y-1.5 leading-relaxed">
         {lines.map((l) => <li key={l.key}>{l.text}</li>)}
       </ul>
     </div>
@@ -129,7 +129,7 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
             </div>
           </div>
 
-          <div className="w-full h-3 rounded-full bg-white/60 overflow-hidden shadow-inner">
+          <div className="w-full h-3 rounded-full bg-white/10 overflow-hidden shadow-inner">
             <div
               className={`h-full ${colors.bar} transition-all duration-1000 ease-out`}
               style={{ width: `${noGrade ? 0 : score}%` }}
@@ -137,7 +137,7 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
             />
           </div>
 
-          <p className="text-sm text-muted mt-3">{summary}</p>
+          <p className="text-sm text-muted mt-3">{customerSummary(summary, notCheckedModules?.length ?? 0, totalModules ?? 0)}</p>
           <NotCheckedLines
             notCheckedModules={notCheckedModules}
             notCheckedReasons={notCheckedReasons}
@@ -166,13 +166,13 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
 
 export function StatCard({ label, value, accent }: { label: string; value: number | string; accent: "rose" | "amber" | "slate" | "teal" }) {
   const accentMap = {
-    rose: "text-rose-600",
-    amber: "text-amber-600",
-    slate: "text-slate-600",
+    rose: "text-rose-400",
+    amber: "text-amber-400",
+    slate: "text-slate-300",
     teal: "text-accent",
   };
   return (
-    <div className="rounded-2xl border border-border bg-white p-5">
+    <div className="rounded-2xl border border-border bg-[var(--surface-solid)] p-5">
       <p className="text-xs font-medium uppercase tracking-wider text-muted">{label}</p>
       <p className={`text-3xl font-bold tabular-nums mt-1 ${accentMap[accent]}`}>{value}</p>
     </div>
@@ -186,7 +186,7 @@ export function FindingRow({ finding, index, scanId, tier }: { finding: Finding;
   const ruleId = finding.ruleKey.includes(":") ? finding.ruleKey : `${finding.module}:${finding.ruleKey}`;
   return (
     <details
-      className="group rounded-2xl border border-border bg-white overflow-hidden transition-shadow hover:shadow-sm"
+      className="group rounded-2xl border border-border bg-[var(--surface-solid)] overflow-hidden transition-shadow hover:shadow-sm"
       style={{ animationDelay: `${index * 60}ms` }}
     >
       <summary className="list-none cursor-pointer p-5 flex items-start gap-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40">
@@ -306,7 +306,7 @@ export function RecommendationCard({ rec }: { rec: Recommendation }) {
 export function ModuleChecksCard({ moduleChecks }: { moduleChecks?: ModuleCheckSummary[] }) {
   if (!moduleChecks || moduleChecks.length === 0) return null;
   return (
-    <div className="rounded-2xl border border-border bg-white p-6">
+    <div className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6">
       <h3 className="font-semibold text-foreground mb-1">What we checked</h3>
       <p className="text-xs text-muted mb-4">
         Check names and pass/fail status are always free. Fix guidance for each finding is below, in the findings list.

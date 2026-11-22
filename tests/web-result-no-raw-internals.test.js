@@ -112,7 +112,7 @@ test('accessibility module did not run: its category is Not checked with no grad
   assert.match(t, new RegExp(`${CATEGORIES.length - 1} of ${CATEGORIES.length} categories checked`));
   assert.match(t, /Accessibility Not checked/);
   assert.doesNotMatch(html, /Accessibility grade [A-F]/);
-  assert.match(html, /bg-amber-50 text-amber-700/);
+  assert.match(html, /bg-amber-500\/10 text-amber-300/);
   for (const re of FORBIDDEN) assert.doesNotMatch(t, re);
 });
 
@@ -126,4 +126,84 @@ test('control: every category ran, each shows its grade and nothing is "Not chec
   const t = text(React.createElement(SiteGradeCard, { siteGrade: grade, targetUrl: 'https://example.com/', scannedAt: '2026-11-22T00:00:00Z', getShareUrl: () => 'x' }));
   assert.match(t, new RegExp(`${CATEGORIES.length} of ${CATEGORIES.length} categories checked`));
   assert.doesNotMatch(t, /Not checked/);
+});
+
+// ── the allowlist: a closed set, not a denylist of internals ────────────────
+const LEAKS = [
+  'connect to 10.0.0.5:5432 refused',
+  'DATABASE_URL=postgres://u:p@db.internal/x is not set',
+  'GATETEST_KEY=sk_live_abc123 missing',
+  'https://user:pass@host.example/path returned 500',
+  'password=hunter2',
+  'relation "users" does not exist',
+  'SELECT * FROM users WHERE id = 1',
+  'read ENOENT ~/.config/foo',
+  'could not open C:/Users/bob/x',
+  'failed at line 42 in src/modules/foo.js',
+  '169.254.169.254 unreachable',
+  'localhost:3000 refused',
+  'the page answered HTTP 403 (blocked or an error page), so it does not describe the site; token=abc',
+  'the TLS handshake did not complete (ECONNRESET) at 10.1.2.3',
+  'the security headers check failed to run (connect ECONNREFUSED 127.0.0.1:5432)',
+  'the page answered HTTP 4O3 (blocked or an error page), so it does not describe the site',
+];
+test('every leaking string maps to a fixed class phrase, never to itself or any part of itself', () => {
+  const phrases = new Set(['browser checks did not run on this scan', 'needs a deployed site', 'needs a repository, so it is not part of a website scan', 'needs an account scan', 'timed out before finishing', 'could not complete on this scan', 'not available on this scan']);
+  for (const raw of LEAKS) {
+    for (const out of [copy.customerReason(raw), copy.customerReason(raw, undefined, 'failed'), copy.describeNotChecked(raw)]) {
+      assert.ok(phrases.has(out), `${raw} -> ${out}`);
+    }
+    assert.equal(copy.allowedSentence(raw), null, raw);
+  }
+});
+test('authored sentences pass, rebuilt from digit slots only (control pair)', () => {
+  assert.equal(copy.customerReason('the page answered HTTP 403 (blocked or an error page), so it does not describe the site'), 'the page answered HTTP 403 (blocked or an error page), so it does not describe the site');
+  assert.equal(copy.customerReason('no TLS handshake within 8 s'), 'no TLS handshake within 8 s');
+  assert.equal(copy.customerReason('the TLS handshake did not complete (ECONNRESET)'), 'the TLS handshake did not complete');
+  assert.equal(copy.customerReason('the accessibility check did not finish'), 'the accessibility check did not finish');
+  assert.equal(copy.customerReason('No package.json at repo root'), 'No package.json at repo root');
+  assert.equal(copy.customerReason('the page could not be fetched'), 'the page could not be fetched');
+});
+test('a section that failed with an unknown reason says "could not complete", not "not available"', () => {
+  assert.equal(copy.customerReason('relation "users" does not exist', undefined, 'failed'), 'could not complete on this scan');
+});
+
+// ── the other render sites ──────────────────────────────────────────────────
+test('paid report CheckTable: a skipped row prints the customer sentence, not the raw reason', () => {
+  const { CheckTable } = load('../website/app/components/report/CheckTable.tsx', { '\\.css$': {} });
+  const rows = [
+    { name: 'a', status: 'skipped', checks: 0, issues: 0, duration: 0, skipped: 'DATABASE_URL=postgres://u:p@db.internal/x is not set' },
+    { name: 'b', status: 'skipped', checks: 0, issues: 0, duration: 0, skipped: 'no package.json at repo root' },
+  ];
+  const t = text(React.createElement(CheckTable, { rows }));
+  assert.doesNotMatch(t, /postgres|DATABASE_URL|db\.internal/);
+  assert.match(t, /not available on this scan/);
+  assert.match(t, /no package\.json at repo root/);
+});
+test('fix-report PR comment: failed and not-checked reasons go through the same function', () => {
+  const { renderFixReport } = require('../website/app/lib/fix-report-comment');
+  const md = renderFixReport({
+    verification: { state: 'failed', reason: 'ENOENT /var/lib/gatetest/x.js at line 9' },
+    architecture: { state: 'not-checked', reason: 'GATETEST_KEY=sk_live_abc123 missing' },
+  });
+  assert.doesNotMatch(md, /ENOENT|\/var\/lib|sk_live|GATETEST_KEY/);
+  assert.match(md, /could not complete on this scan/);
+  assert.match(md, /not available on this scan/);
+});
+test('/wp reasons reach the page through the same component', () => {
+  const t = text(React.createElement(cards.NotCheckedLines, {
+    notCheckedModules: ['wpA', 'wpB'], totalModules: 5,
+    notCheckedReasons: [{ module: 'wpA', reason: 'needs a deployed WordPress site, token=abc' }, { module: 'wpB', reason: 'ENOENT /srv/wp/x' }],
+  }));
+  assert.match(t, /2 of 5 checks did not run on this scan/);
+  assert.doesNotMatch(t, /token=|ENOENT|\/srv/);
+});
+test('the web card words the summary without module names; the CLI line keeps them', () => {
+  const engine = 'Health Score: 46/100 (D). 19 root-cause clusters. Score computed over 8 of 20 modules — 12 of 20 modules not checked: tlsSecurity, performance.';
+  const out = copy.customerSummary(engine, 12, 20);
+  assert.equal(out, 'Health Score: 46/100 (D). 19 root-cause clusters. Score computed over 8 of 20 checks.');
+  assert.doesNotMatch(out, /tlsSecurity|modules/);
+  const t = text(React.createElement(cards.HealthScoreCard, { score: 46, grade: 'D', summary: engine, totalModules: 20, notCheckedModules: captured.map((c) => c.module), notCheckedReasons: captured }));
+  assert.doesNotMatch(t, /tlsSecurity|runtimeErrors|crossBrowser/);
+  assert.match(engine, /tlsSecurity/);
 });

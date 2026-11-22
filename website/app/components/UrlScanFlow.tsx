@@ -33,6 +33,7 @@ import type {
   UrlScanFlowProps,
 } from "./url-scan-flow-types";
 import { SiteGradeCard } from "./SiteGradeCard";
+import { customerSummary } from "../lib/not-checked-copy";
 import { HealthScoreCard, NotCheckedLines, StatCard, FindingRow, RecommendationCard, PaywallCard, ModuleChecksCard } from "./url-scan-flow-cards";
 import { SALES_PAUSED_LINE } from "@/app/lib/sales-pause";
 import { resultCardPlan } from "@/app/wp/result-card-plan";
@@ -486,7 +487,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
       )}
 
       {phase === "results" && result && (
-        <div className="mt-12 max-w-4xl mx-auto space-y-8">
+        <div className="mt-12 max-w-4xl mx-auto space-y-8 text-left">
           <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
             <p className="text-muted">
               Scanned <span className="font-mono text-foreground">{result.targetUrl}</span> in{" "}
@@ -522,7 +523,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
           {cardPlan.score === "hidden" ? (
             // Nothing could be checked: no number and no grade (a 100 / A here is a false pass).
             <section aria-label="Scan coverage" role="status" className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6">
-              <p className="text-base font-semibold text-foreground">{result.healthScore?.summary}</p>
+              <p className="text-base font-semibold text-foreground">{customerSummary(result.healthScore?.summary, result.notCheckedModules?.length ?? 0, result.totalModules ?? 0)}</p>
               <NotCheckedLines
                 notCheckedModules={result.notCheckedModules}
                 notCheckedReasons={result.notCheckedReasons}
@@ -595,7 +596,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
             </div>
           ) : (
             <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center">
-              <p className="text-emerald-900 font-semibold">No issues in the modules we ran 🎉</p>
+              <p className="text-emerald-900 font-semibold">No issues in the modules we ran</p>
               <p className="text-sm text-emerald-900/80 mt-1">
                 Consider running a deeper suite to check more dimensions.
               </p>

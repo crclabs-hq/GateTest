@@ -63,15 +63,15 @@ const wrapperClass = (h) => h.match(/<section[^>]*class="([^"]*)"/)[1];
 
 test('site card: complete grade keeps its green/lime band (control)', () => {
   const h = render(siteGrade('A', 95, []));
-  assert.match(wrapperClass(h), /bg-emerald-50/);
+  assert.match(wrapperClass(h), /bg-emerald-500\/10/);
   assert.doesNotMatch(h, /Passed,/);
   assert.doesNotMatch(wrapperClass(h), /amber/);
 });
 
 test('site card: partial passing grade is amber "Passed, N not checked", never green', () => {
   const h = render(siteGrade('B', 80, ['perf']));
-  assert.match(wrapperClass(h), /bg-amber-50/);
-  assert.match(wrapperClass(h), /ring-amber-300/);
+  assert.match(wrapperClass(h), /bg-amber-500\/10/);
+  assert.match(wrapperClass(h), /ring-amber-400\/40/);
   assert.doesNotMatch(wrapperClass(h), /lime|emerald/);
   assert.match(h, /bg-amber-500/);
   assert.match(h, /Passed, 1 not checked/);
@@ -79,7 +79,7 @@ test('site card: partial passing grade is amber "Passed, N not checked", never g
 
 test('site card: partial F stays rose and never says Passed', () => {
   const h = render(siteGrade('F', 20, ['perf', 'tls']));
-  assert.match(wrapperClass(h), /bg-rose-50/);
+  assert.match(wrapperClass(h), /bg-rose-500\/10/);
   assert.match(h, /2 not checked/);
   assert.doesNotMatch(h, /Passed,/);
 });

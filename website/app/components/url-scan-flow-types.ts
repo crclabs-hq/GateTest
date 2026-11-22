@@ -228,17 +228,17 @@ export const MODULE_TICKER: Record<"web" | "wp", string[]> = {
 };
 
 export const GRADE_COLORS: Record<"A" | "B" | "C" | "D" | "F", { bar: string; text: string; bg: string; ring: string }> = {
-  A: { bar: "bg-emerald-500", text: "text-emerald-600", bg: "bg-emerald-50", ring: "ring-emerald-300" },
-  B: { bar: "bg-lime-500", text: "text-lime-700", bg: "bg-lime-50", ring: "ring-lime-300" },
-  C: { bar: "bg-amber-500", text: "text-amber-700", bg: "bg-amber-50", ring: "ring-amber-300" },
-  D: { bar: "bg-orange-500", text: "text-orange-700", bg: "bg-orange-50", ring: "ring-orange-300" },
-  F: { bar: "bg-rose-500", text: "text-rose-700", bg: "bg-rose-50", ring: "ring-rose-300" },
+  A: { bar: "bg-emerald-500", text: "text-emerald-300", bg: "bg-emerald-500/10", ring: "ring-emerald-400/40" },
+  B: { bar: "bg-lime-500", text: "text-lime-300", bg: "bg-lime-500/10", ring: "ring-lime-400/40" },
+  C: { bar: "bg-amber-500", text: "text-amber-300", bg: "bg-amber-500/10", ring: "ring-amber-400/40" },
+  D: { bar: "bg-orange-500", text: "text-orange-300", bg: "bg-orange-500/10", ring: "ring-orange-400/40" },
+  F: { bar: "bg-rose-500", text: "text-rose-300", bg: "bg-rose-500/10", ring: "ring-rose-400/40" },
 };
 
 /** Band for a result with checks that did not run: amber, never a green. */
-export const PARTIAL_COLORS = { bar: "bg-amber-500", text: "text-amber-700", bg: "bg-amber-50", ring: "ring-amber-300" };
+export const PARTIAL_COLORS = { bar: "bg-amber-500", text: "text-amber-300", bg: "bg-amber-500/10", ring: "ring-amber-400/40" };
 /** Band for a result where nothing ran: neutral, no grade. */
-export const NO_GRADE_COLORS = { bar: "bg-slate-400", text: "text-slate-600", bg: "bg-slate-50", ring: "ring-slate-300" };
+export const NO_GRADE_COLORS = { bar: "bg-slate-400", text: "text-slate-300", bg: "bg-slate-500/10", ring: "ring-slate-400/40" };
 
 /**
  * THE Tailwind band for a grade given its completeness state: the class-name

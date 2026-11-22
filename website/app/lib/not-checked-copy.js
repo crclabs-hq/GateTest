@@ -50,26 +50,66 @@ const PHRASES = Object.freeze({
   [UNAVAILABLE]: 'not available on this scan',
 });
 
-/** Shapes that must never reach a page: a path, a package-manager command, a tool banner, stack text. */
-const INTERNALS = [
-  /(^|[\s(])\/(?:[\w.-]+\/)+[\w.-]*/, // a unix path
-  /\b[A-Za-z]:\\[\w\\.-]+/, // a windows path
-  /\.cache|node_modules|ms-playwright/i,
-  /\bnpx?\s|\bnpm\s+(i|install|run)\b|\bpnpm\b|\byarn\s+(add|install)\b|pip install/i,
-  /playwright|puppeteer|chromium_headless|browserType\./i,
-  /[\u2554-\u256C]|<3 /, // the box-drawing banner and its sign-off
-  /\n|\r/,
-  /\bat\s+[\w.<>]+\s*\(.*:\d+/, // a stack frame
-  /\b(?:Error|TypeError|ReferenceError)\b:/,
-  /\b(?:ECONN\w+|ENOTFOUND|EAI_AGAIN|ETIMEDOUT)\b/,
-];
+/**
+ * THE ALLOWLIST: the only reason texts that reach a page as themselves. Each is a sentence we
+ * author (site-grade.js, site-grade-probe.js, scan-modules/*.ts), matched whole and rebuilt from
+ * validated slots (digits only), never echoed. Anything else, whatever it looks like, becomes its
+ * class sentence. A denylist of "internals" cannot be complete (hosts, URLs with credentials, SQL,
+ * env values, home paths all passed it); a closed list can.
+ */
+const GRADE_CHECKS = 'security headers|cookie|accessibility';
+const ALLOWED = Object.freeze([
+  { re: /^the page answered HTTP (\d{3}) \(blocked or an error page\), so it does not describe the site$/, out: (m) => `the page answered HTTP ${m[1]} (blocked or an error page), so it does not describe the site` },
+  { re: /^the page could not be fetched$/, out: () => 'the page could not be fetched' },
+  { re: /^no response timing was recorded for this page$/, out: () => 'no response timing was recorded for this page' },
+  { re: /^no TLS handshake was attempted$/, out: () => 'no TLS handshake was attempted' },
+  { re: /^no TLS handshake within (\d{1,3}) s$/, out: (m) => `no TLS handshake within ${m[1]} s` },
+  // describeError() appends the socket error code in parentheses; the code is dropped, never shown.
+  { re: /^the TLS handshake did not complete \([A-Za-z0-9_ .:-]{0,80}\)$/, out: () => 'the TLS handshake did not complete' },
+  { re: /^the URL could not be parsed$/, out: () => 'the URL could not be parsed' },
+  { re: /^the URL is not https, so there is no TLS to probe$/, out: () => 'the URL is not https, so there is no TLS to probe' },
+  { re: /^the page content is an iframe that this scan did not fetch$/, out: () => 'the page content is an iframe that this scan did not fetch' },
+  { re: new RegExp(`^the (${GRADE_CHECKS}) check (did not finish|did not run|did not report a result|failed to run|was skipped)$`), out: (m) => `the ${m[1]} check ${m[2]}` },
+]);
 
-/** True when the text carries none of the internals above and is short enough to be a sentence. */
-function isCustomerSafe(text) {
-  if (typeof text !== 'string') return false;
-  const t = text.trim();
-  if (t.length === 0 || t.length > 160) return false;
-  return !INTERNALS.some((re) => re.test(t));
+/** Authored "nothing to read" skip sentences (website/app/lib/scan-modules/*.ts), matched whole, case-insensitive. */
+const ALLOWED_SKIPS = new Set([
+  'no .github/workflows/*.yml files found',
+  'no dependencies or lifecycle scripts to inspect',
+  'no dockerfile, kubernetes manifest, or terraform file found',
+  'no eligible source files for ai review',
+  'no files referenced auth primitives (jwt/session/bcrypt/cookie/password)',
+  'no files to analyse',
+  'no files to inspect',
+  'no jsx/tsx files to inspect',
+  'no link-bearing files found',
+  'no lintable source files',
+  'no non-test source files to inspect',
+  'no package.json at repo root',
+  'no readable files to parse',
+  'no source files to analyse',
+  'no source files to inspect',
+  'no sql migration files found',
+  'no test files found',
+  'repo tree empty',
+  // api/scan/fix/route.ts fix-report sections.
+  'not part of this tier',
+  'the request carried no original file contents to analyse',
+  'it is computed from the pair review, which failed',
+  'this run produced no result for it',
+]);
+
+/** The rebuilt sentence when the reason is on the allowlist, else null. */
+function allowedSentence(reason) {
+  if (typeof reason !== 'string') return null;
+  const t = reason.trim();
+  if (t.length === 0 || t.length > 200) return null;
+  if (ALLOWED_SKIPS.has(t.toLowerCase())) return t;
+  for (const a of ALLOWED) {
+    const m = a.re.exec(t);
+    if (m) return a.out(m);
+  }
+  return null;
 }
 
 /** The class a raw reason (and, as a fallback, its module name) falls in. */
@@ -88,11 +128,15 @@ function describeNotChecked(reason, moduleName) {
 }
 
 /**
- * A reason that is already a customer sentence (the grade's own "the page answered HTTP 403 ...",
- * "no TLS handshake was attempted") passes through; anything carrying an internal is mapped to its class.
+ * The one sentence a page may print for a raw reason: an allowlisted authored sentence, rebuilt from
+ * validated slots, else the class phrase. `fallbackKey` names the class when nothing matches
+ * (a section that FAILED says "could not complete", not "not available").
  */
-function customerReason(reason, moduleName) {
-  return isCustomerSafe(reason) ? String(reason).trim() : describeNotChecked(reason, moduleName);
+function customerReason(reason, moduleName, fallbackKey) {
+  const own = allowedSentence(reason);
+  if (own) return own;
+  const key = classifyNotChecked(reason, moduleName);
+  return PHRASES[key === UNAVAILABLE && fallbackKey && PHRASES[fallbackKey] ? fallbackKey : key];
 }
 
 /**
@@ -114,4 +158,18 @@ function summarizeNotChecked(list) {
     .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
 }
 
-module.exports = { classifyNotChecked, describeNotChecked, customerReason, summarizeNotChecked, isCustomerSafe };
+/**
+ * The web card's wording of the Health Score summary: the engine's sentence names modules in camelCase
+ * ("12 of 20 modules not checked: tlsSecurity, ..."); the page says how many checks the score covers and
+ * lets NotCheckedLines say which kinds did not run. The CLI keeps the engine's line.
+ */
+function customerSummary(summary, notCheckedCount, totalModules) {
+  if (typeof summary !== 'string') return '';
+  const i = summary.indexOf(' Score computed over');
+  if (i < 0) return summary;
+  const head = summary.slice(0, i);
+  return totalModules > 0 ? `${head} Score computed over ${Math.max(0, totalModules - notCheckedCount)} of ${totalModules} checks.` : head;
+}
+
+module.exports = {
+  customerSummary, classifyNotChecked, describeNotChecked, customerReason, summarizeNotChecked, allowedSentence };
