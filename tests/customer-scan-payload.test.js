@@ -1,0 +1,178 @@
+'use strict';
+
+// The one serializer every customer-facing scan/module payload passes through (website/app/lib/customer-scan-payload.js),
+// and the boundary tests: a module's crash/skip text, a tokenless auth failure, a DB-unavailable usage call and a
+// refused host leave as authored sentences only. Secret-shaped inputs are assembled at run time.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const { customerModule, customerModules } = require('../website/app/lib/customer-scan-payload');
+const { redactScanResult } = require('../lib/scan-redaction');
+const { redactForLog, describeConnectionError, publicError } = require('../website/app/lib/api-error');
+const copy = require('../website/app/lib/not-checked-copy');
+
+const J = (...p) => p.join('');
+const SCANDIR = "ENOENT: no such file or directory, scandir '/var/lib/gatetest/scan-work/abc'";
+const RAW = /ENOENT|\/var\/lib|\/tmp\/|scandir|ECONNREFUSED|GITHUB_TOKEN|MERJAX_API_TOKEN|GLUECRON_API_TOKEN|DATABASE_URL|playwright|npx |npm install|\.cache/i;
+
+function quiet(fn) {
+  const orig = console.error; const lines = [];
+  console.error = (...a) => { lines.push(a.join(' ')); };
+  try { return { value: fn(), lines }; } finally { console.error = orig; }
+}
+
+test('a crashed module: crashed, skipped and details leave as authored sentences; unknown keys are dropped', () => {
+  const { value, lines } = quiet(() => customerModule({
+    name: 'syntax', status: 'skipped', checks: 0, issues: 0, duration: 4,
+    crashed: SCANDIR, skipped: `did not complete: ${SCANDIR}`,
+    details: ['[error] Unexpected token (src/a.js:3)', 'Module error: boom at /opt/x.js:9', SCANDIR],
+    error: 'ECONNREFUSED 127.0.0.1:5432', reason: 'x', hint: 'y', message: 'z', costUsd: 1.5, tokensIn: 9, secretKey: 'k',
+    findings: [{ rule: 'r', severity: 'error', message: 'A finding', file: 'src/a.js', line: 3, fix: 'internal', cost: 1 }],
+  }));
+  assert.doesNotMatch(JSON.stringify(value), RAW);
+  assert.deepEqual(Object.keys(value).sort(), ['checks', 'crashed', 'details', 'duration', 'findings', 'issues', 'name', 'skipped', 'status']);
+  assert.equal(value.details[0], '[error] Unexpected token (src/a.js:3)', 'a finding line passes');
+  assert.equal(value.details[1], 'could not complete on this scan');
+  assert.deepEqual(Object.keys(value.findings[0]).sort(), ['file', 'line', 'message', 'rule', 'severity']);
+  assert.ok(lines.some((l) => /scandir/.test(l)), 'the raw text went to the operator log');
+});
+test('a skipped module keeps an authored skip sentence and maps a browser-install instruction', () => {
+  const { value } = quiet(() => [
+    customerModule({ name: 'bundleSize', status: 'skipped', skipped: 'no package.json at repo root' }),
+    customerModule({ name: 'explorer', status: 'skipped', skipped: 'Skipped autonomous exploration — this scanner has no browser installed. To enable it locally: npm install playwright && npx playwright install chromium' }),
+  ]);
+  assert.equal(value[0].skipped, 'no package.json at repo root');
+  assert.equal(value[1].skipped, 'browser checks did not run on this scan');
+  assert.doesNotMatch(JSON.stringify(value), RAW);
+});
+test('redactScanResult is the boundary: paid and unpaid modules both come out serialized', () => {
+  const result = { totalIssues: 1, modules: [
+    { name: 'syntax', status: 'skipped', checks: 0, issues: 0, crashed: SCANDIR, skipped: `did not complete: ${SCANDIR}`, secret: 'x' },
+    { name: 'secrets', status: 'failed', checks: 1, issues: 1, crashed: SCANDIR, details: ['[error] a (b.js:1)'] },
+  ] };
+  const { value } = quiet(() => redactScanResult({ result, paidTier: 'quick', tierModules: ['syntax'] }));
+  assert.doesNotMatch(JSON.stringify(value.modules), RAW);
+  assert.equal(value.modules[0].secret, undefined);
+  assert.equal(value.modules[1].redacted, true);
+  assert.deepEqual(value.modules[1].details, []);
+});
+test('a stored row (written before the serializer) is covered on read', () => {
+  const { value } = quiet(() => customerModules([{ name: 'syntax', status: 'skipped', checks: 0, issues: 0, crashed: SCANDIR, skipped: `did not complete: ${SCANDIR}` }, null, 'x']));
+  assert.doesNotMatch(JSON.stringify(value), RAW);
+  assert.equal(value.length, 3);
+});
+test('every route that returns `modules` serializes them (the named emitters)', () => {
+  const web = path.join(__dirname, '../website/app');
+  for (const [file, pat] of [
+    ['api/scan/status/route.ts', /modules: customerModules\(modules\)/],
+    ['api/v1/scan/route.ts', /modules: customerModules\(result\.modules\)/],
+    ['api/playground/scan/route.ts', /modules:\s+customerModules\(result\.modules\)/],
+    ['api/playground/scan/stream/route.ts', /modules: customerModules\(modules\)/],
+  ]) assert.match(fs.readFileSync(path.join(web, file), 'utf8'), pat, file);
+  assert.match(fs.readFileSync(path.join(__dirname, '../lib/scan-redaction.js'), 'utf8'), /customerModule\(mod\)/);
+});
+
+test('the scan/run access failure and the usage ledger answer authored sentences; the refused host is a class', () => {
+  const run = fs.readFileSync(path.join(__dirname, '../website/app/api/scan/run/route.ts'), 'utf8');
+  assert.match(run, /We could not read \$\{owner\}\/\$\{repo\}\. If it is private, install the app or check access\./);
+  assert.doesNotMatch(run, /Cannot access \$\{owner\}\/\$\{repo\}\$\{auth\.error/);
+  const ledger = require('../website/app/lib/usage-ledger');
+  assert.equal(typeof ledger, 'object');
+  const src = fs.readFileSync(path.join(__dirname, '../website/app/lib/usage-ledger.js'), 'utf8');
+  assert.doesNotMatch(src, /error: err && err\.message \? err\.message/);
+  assert.match(src, /publicError\(err, 'database_unavailable', 'usage ledger'\)/);
+  for (const [code, want] of [['ECONNREFUSED', 'the host refused the connection'], ['ENOTFOUND', 'the name did not resolve'], ['ETIMEDOUT', 'timed out'], ['CERT_HAS_EXPIRED', 'TLS handshake failed'], ['EWHATEVER', 'the connection failed']]) {
+    assert.equal(describeConnectionError({ code, message: `connect ${code} 10.0.0.5:443` }), want, code);
+  }
+  const route = fs.readFileSync(path.join(__dirname, '../website/app/api/scan/server/route.ts'), 'utf8');
+  assert.doesNotMatch(route, /details\.push\(`error: \$\{e\.message\}`\)/);
+  assert.match(route, /describeConnectionError\(e\)/);
+});
+test('the network emitters map the engine reason: scan-stream-events and the not-checked lists', () => {
+  const { buildModuleEndEvent } = require('../website/app/lib/scan-stream-events');
+  const ev = buildModuleEndEvent({ module: 'crossBrowser', checks: [{ name: 'x', passed: false, notChecked: true, message: 'No browser engine could be launched. Run: npx playwright install chromium; npm install playwright' }] });
+  assert.doesNotMatch(JSON.stringify(ev), RAW);
+  assert.equal(ev.reason, 'browser checks did not run on this scan');
+  const list = copy.customerNotCheckedList([{ module: 'explorer', reason: 'npm install playwright && npx playwright install chromium' }]);
+  assert.doesNotMatch(JSON.stringify(list), RAW);
+  assert.equal(copy.customerModuleChecks([{ module: 'm', status: 'not-checked', reason: 'npx playwright install' }])[0].reason, 'browser checks did not run on this scan');
+});
+
+test('redactForLog masks the forms the reviewer listed (assembled at run time)', () => {
+  const cases = [
+    [J('sk', '-ant-', 'api03-abcdefghijklmnop'), 'api03-abcdefghijklmnop'],
+    [J('whsec', '_', 'abcdefgh12345678'), 'abcdefgh12345678'],
+    ['Cookie: session=abc123; other=zzz', 'abc123'],
+    ['Set-Cookie: sid=abcdef; HttpOnly', 'abcdef'],
+    [J('-----BEGIN RSA PRIVATE', ' KEY-----\nMIIabcdef\n-----END RSA PRIVATE', ' KEY-----'), 'MIIabcdef'],
+    ['Authorization: Basic dXNlcjpwYXNz', 'dXNlcjpwYXNz'],
+    ['secret_key_base=abcdef0123456789', 'abcdef0123456789'],
+    ['Bearer ab12', 'ab12'],
+    ['Bearer abcdefghijklmnop', 'abcdefghijklmnop'],
+  ];
+  for (const [input, secret] of cases) assert.ok(!redactForLog(input).includes(secret), `${input.slice(0, 20)} leaked`);
+  assert.match(redactForLog('connect to db.internal failed'), /db\.internal/, 'a non-secret passes');
+  const { lines } = quiet(() => publicError(new Error(J('failed ', 'Authorization: Bearer ', 'abcdefghijklmnop')), 'scan_failed', 't'));
+  assert.doesNotMatch(lines.join(' '), /abcdefghijklmnop/);
+});
+
+test('mapper slots: a summary tail passes only as the authored numeric cut forms; the standalone sentence has a subject', () => {
+  assert.equal(copy.customerScanSummary('12 modules, 0 issues — Not checked: ECONNREFUSED 127.0.0.1:5432'), '12 modules, 0 issues');
+  assert.equal(copy.customerScanSummary('4 modules, 1 issue — ◐ Partial: DATABASE_URL=postgres://u:p@h/db is unset'), '4 modules, 1 issue');
+  const cut = '◐ Partial: 2 of 20 modules ran and none blocked; 18 never started before the 60s budget ran out — this is not a pass.';
+  assert.equal(copy.customerScanSummary(`20 modules, 3 issues — ${cut}`), `20 modules, 3 issues — ${cut}`);
+  assert.equal(copy.customerScanSummary('boom /var/x'), 'This scan could not complete.');
+  assert.equal(copy.customerFailure('connect ECONNREFUSED 10.0.0.5'), 'This scan could not complete.');
+  assert.match(copy.FAILED_SENTENCE, /^[A-Z].*\.$/);
+});
+test('fix errors: a path that looks like an @mention or climbs is refused or code-spanned in Markdown', () => {
+  assert.equal(copy.customerFixError('Skipped @everyone/x.js: file too large', { markdown: true }), 'Skipped `@everyone/x.js`: file too large');
+  assert.equal(copy.customerFixError('Skipped a/../b.js: file too large'), 'could not complete on this scan');
+  assert.equal(copy.customerFixError('Skipped src/a.js: file too large'), 'Skipped src/a.js: file too large');
+  const { composePrBody } = require('../website/app/lib/pr-composer');
+  const body = composePrBody({ fixes: [], errors: ['Skipped @everyone/x.js: file too large'], repoUrl: 'https://github.com/o/r', tier: 'scan_fix' });
+  assert.match(body, /`@everyone\/x\.js`/);
+});
+
+// ── forty hostile inputs through every mapper: nothing raw comes out ──────────────────────────────────────────────
+const HOSTILE = [
+  '/var/lib/gatetest/unit-env/platform.env', 'ECONNREFUSED 127.0.0.1:5432', 'password authentication failed for user "gatetest"',
+  'Error: boom\n    at foo (/opt/gatetest/website/x.js:1:2)', 'DATABASE_URL=postgres://gatetest:hunter2@127.0.0.1/db',
+  J('sk_live_', 'abcdefghijklmnop1234'), 'x'.repeat(60), 'cannot access /etc/passwd', '@everyone look <script>alert(1)</script>',
+  'No GitHub token configured (GITHUB_TOKEN)', 'MERJAX_API_TOKEN is not set', 'GLUECRON_API_TOKEN missing', 'getaddrinfo ENOTFOUND db.internal',
+  'connect ECONNREFUSED 169.254.169.254:80', 'relation "users" does not exist', 'SELECT * FROM users WHERE id = 1', 'read ENOENT ~/.config/foo',
+  'could not open C:/Users/bob/x', 'failed at line 42 in src/modules/foo.js', 'localhost:3000 refused', J('Bearer ', 'abcdefghijklmnop'),
+  J('Authorization: Basic ', 'dXNlcjpwYXNz'), 'Cookie: session=abc123', J('-----BEGIN PRIVATE', ' KEY-----\nMIIabc\n-----END PRIVATE', ' KEY-----'),
+  'secret_key_base=abcdef0123456789', 'npm install playwright && npx playwright install chromium', '╔═══╗ Looks like Playwright was just installed ║ <3 Playwright Team',
+  "scandir '/var/lib/gatetest/scan-work/abc'", 'TypeError: Cannot read properties of undefined (reading \'x\')', 'at Object.<anonymous> (/srv/app/index.js:3:9)',
+  'https://user:pass@host.example/path returned 500', '../../etc/shadow', 'a/../../b', '~/secrets', 'C:\\Windows\\system32', 'node_modules/.cache/x',
+  J('ghp_', 'abcdefghijklmnopqrstuvwxyz0123456789'), J('whsec_', 'abcdefgh12345678'), J('sk-ant-', 'api03-abcdefghijklmnop'), '<img src=x onerror=alert(1)>', '\u0000\u001b[31mred',
+];
+const LEAK = /\/var\/|\/opt\/|\/etc\/|\/srv\/|~\/|[A-Z]:[\\/]|node_modules|\.\.\/|ECONN|ENOENT|ENOTFOUND|\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b|GITHUB_TOKEN|MERJAX_API|GLUECRON_API|DATABASE_URL|hunter2|abc123|dXNlcjpwYXNz|MIIabc|abcdef0123456789|playwright|npx |npm install|sk_live|ghp_|whsec_|sk-ant|<script|onerror|\u001b|password authentication|relation "|SELECT |getaddrinfo|at Object|TypeError|localhost|user:pass|@everyone/i;
+
+test('forty hostile inputs through every mapper: nothing raw comes out', () => {
+  assert.ok(HOSTILE.length >= 40);
+  const mappers = {
+    customerReason: (x) => copy.customerReason(x), customerReasonFailed: (x) => copy.customerReason(x, 'm', 'failed'),
+    customerScanSummary: (x) => copy.customerScanSummary(x), customerFailure: (x) => copy.customerFailure(x),
+    customerDetail: (x) => copy.customerDetail(x), customerFixError: (x) => copy.customerFixError(`Skipped src/a.js: ${x}`, { markdown: true }),
+    customerFixErrorWhole: (x) => copy.customerFixError(x), customerRootCause: (x) => copy.customerRootCause({ why: x, class: 'k' }).why,
+    customerScanError: (x) => copy.customerScanError(x), customerCoverageReason: (x) => copy.customerCoverageReason(x),
+    customerApiError: (x) => require('../website/app/lib/api-error').customerApiError({ error: x }, 'fallback sentence'),
+    moduleSkipped: (x) => customerModule({ name: 'm', skipped: x }).skipped, moduleCrashed: (x) => customerModule({ name: 'm', crashed: x }).crashed,
+    moduleNotChecked: (x) => customerModule({ name: 'm', notChecked: x }).notChecked, moduleDetails: (x) => customerModule({ name: 'm', details: [x] }).details[0],
+    notCheckedList: (x) => copy.customerNotCheckedList([{ module: 'm', reason: x }])[0].reason,
+  };
+  const { value: bad } = quiet(() => {
+    const out = [];
+    for (const [name, fn] of Object.entries(mappers)) for (const h of HOSTILE) {
+      const got = String(fn(h));
+      if (LEAK.test(got)) out.push(`${name}(${JSON.stringify(h).slice(0, 40)}) => ${got.slice(0, 80)}`);
+    }
+    return out;
+  });
+  assert.deepEqual(bad, []);
+});

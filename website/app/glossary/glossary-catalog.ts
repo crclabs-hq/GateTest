@@ -326,7 +326,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       "The point of measuring it is not zero debt — that's neither achievable nor worthwhile — but keeping it visible and serviceable, so teams make the borrow-or-pay decision deliberately instead of waking up insolvent.",
     ],
     gatetest:
-      "A large slice of GateTest's modules quantify technical debt rather than security: duplicateCode, deadCode, codeQuality (function length, complexity, TODO/FIXME), typescriptStrictness (any-leaks, @ts-ignore abuse), importCycle, and the architecture-drift checks. Each finding is a concrete, located line of debt you can choose to service.",
+      "A large slice of GateTest's modules quantify technical debt rather than security: Duplicate Code, Dead Code, Code Quality (function length, complexity, TODO/FIXME), TypeScript Strictness (any-leaks, @ts-ignore abuse), Import Cycle, and the architecture-drift checks. Each finding is a concrete, located line of debt you can choose to service.",
     related: ["quality-gate", "false-positive-rate", "mutation-testing", "sast"],
     modules: ["duplicateCode", "deadCode", "codeQuality", "typescriptStrictness"],
     faqs: [

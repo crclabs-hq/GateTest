@@ -36,11 +36,38 @@ const API_ERROR_COPY = Object.freeze({
  */
 function redactForLog(text) {
   return String(text)
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[redacted private key]')
+    .replace(/\b(Set-Cookie|Cookie)\s*:\s*[^\r\n]*/gi, '$1: [redacted]')
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1[redacted]@')
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [redacted]')
-    .replace(/((?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd|authorization|signature|key)["']?\s*[:=]\s*["']?)[^\s"'&,;}]{3,}/gi, '$1[redacted]')
-    .replace(/\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}|\bgh[pousr]_[A-Za-z0-9]{16,}|\bgithub_pat_[A-Za-z0-9_]{16,}|\bxox[abprs]-[A-Za-z0-9-]{8,}|\bAKIA[0-9A-Z]{12,}|\beyJ[\w-]{10,}\.[\w-]{6,}\.[\w-]{3,}|\bglpat-[\w-]{12,}/g, '[redacted]')
+    .replace(/\bBearer\s+[^\s,;"']+/gi, 'Bearer [redacted]')
+    .replace(/\bBasic\s+[A-Za-z0-9+/=_-]{6,}/g, 'Basic [redacted]')
+    .replace(/((?:api[_-]?key|access[_-]?token|auth[_-]?token|secret[_-]?key[_-]?base|secret[_-]?key|client[_-]?secret|token|secret|password|passwd|pwd|authorization|signature|session|cookie|key)["']?\s*[:=]\s*["']?)[^\s"'&,;}]{3,}/gi, '$1[redacted]')
+    .replace(/\bsk-ant-[A-Za-z0-9_-]{8,}|\bsk-[A-Za-z0-9]{20,}|\bwhsec_[A-Za-z0-9]{8,}|\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}|\bgh[pousr]_[A-Za-z0-9]{16,}|\bgithub_pat_[A-Za-z0-9_]{16,}|\bxox[abprs]-[A-Za-z0-9-]{8,}|\bAKIA[0-9A-Z]{12,}|\beyJ[\w-]{10,}\.[\w-]{6,}\.[\w-]{3,}|\bglpat-[\w-]{12,}/g, '[redacted]')
     .slice(0, 500);
+}
+
+/**
+ * The class of a network failure, in words a visitor can act on; never the library's own text (it names IPs and
+ * hosts). Used where a public probe reports why it could not connect.
+ * @param {unknown} err @returns {string}
+ */
+function describeConnectionError(err) {
+  const code = err && typeof err === 'object' ? String(/** @type {{code?: unknown}} */ (err).code || '') : '';
+  if (/^(ECONNREFUSED|ECONNRESET|EPIPE)$/.test(code)) return 'the host refused the connection';
+  if (/^(ENOTFOUND|EAI_AGAIN|EAI_NODATA|EAI_NONAME)$/.test(code)) return 'the name did not resolve';
+  if (/^(ETIMEDOUT|ESOCKETTIMEDOUT|ECONNABORTED|UND_ERR_CONNECT_TIMEOUT)$/.test(code) || /timed? ?out/i.test(String(err && /** @type {{message?: unknown}} */ (err).message))) return 'timed out';
+  if (/^(ERR_SSL|ERR_TLS|CERT_|DEPTH_ZERO|UNABLE_TO_|SELF_SIGNED|HOSTNAME_MISMATCH|ERR_TLS_CERT)/.test(code) || /ssl|tls|certificate|handshake/i.test(String(err && /** @type {{message?: unknown}} */ (err).message))) return 'TLS handshake failed';
+  return 'the connection failed';
+}
+
+/**
+ * Log a raw failure (redacted) and return the authored sentence the caller puts in its result.
+ * @param {string} where @param {unknown} err @param {string} authored @returns {string}
+ */
+function loggedFailure(where, err, authored) {
+  // eslint-disable-next-line no-console
+  console.error(`[${where}]`, redactForLog(err instanceof Error ? err.message : String(err)));
+  return authored;
 }
 
 /** @param {unknown} code @returns {boolean} */
@@ -67,4 +94,4 @@ function customerApiError(body, fallback) {
   return isKnownApiErrorCode(code) ? API_ERROR_COPY[/** @type {string} */ (code)] : fallback;
 }
 
-module.exports = { API_ERROR_COPY, isKnownApiErrorCode, publicError, customerApiError, redactForLog };
+module.exports = { API_ERROR_COPY, isKnownApiErrorCode, publicError, customerApiError, redactForLog, describeConnectionError, loggedFailure };

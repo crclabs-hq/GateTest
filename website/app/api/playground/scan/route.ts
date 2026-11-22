@@ -34,6 +34,7 @@ import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
 import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
 import { customerReason } from "@/app/lib/not-checked-copy";
+import { customerModules } from "@/app/lib/customer-scan-payload";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
@@ -206,7 +207,7 @@ export async function POST(req: NextRequest) {
     // vouches for; a cut run carries no grade (GT-3.12).
     partial,
     checked:         gateVerdict.checkedOf(result),
-    modules:         result.modules,
+    modules:         customerModules(result.modules),
     totalModules:    result.totalModules,
     freeModules:     ran.freeModules,
     totalIssues:     result.totalIssues,

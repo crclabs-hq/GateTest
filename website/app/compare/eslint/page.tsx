@@ -56,7 +56,7 @@ const faqItems = [
   },
   {
     q: "Does GateTest support TypeScript like ESLint does?",
-    a: "Yes. GateTest's typescriptStrictness module goes beyond @typescript-eslint: it catches tsconfig regressions (strict: false, noImplicitAny: false), @ts-ignore abuse, and any-type leaks in exported signatures; the deadCode module catches unused exports. The lint module runs ESLint for TypeScript-specific style rules in the CLI and GitHub Action.",
+    a: "Yes. GateTest's TypeScript Strictness module goes beyond @typescript-eslint: it catches tsconfig regressions (strict: false, noImplicitAny: false), @ts-ignore abuse, and any-type leaks in exported signatures; the Dead Code module catches unused exports. The lint module runs ESLint for TypeScript-specific style rules in the CLI and GitHub Action.",
   },
 ];
 

@@ -47,6 +47,7 @@ const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
 };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 import { publicError } from "@/app/lib/api-error";
+import { customerReason } from "@/app/lib/not-checked-copy";
 
 // GT-F.43: the per-request session auth validator, ONE definition imported by
 // all four hosted URL-scan routes (web + wp, JSON + stream).
@@ -198,7 +199,7 @@ export async function POST(req: NextRequest) {
             // process locally below.
             if (event === "module:start" || event === "module:skip") {
               const p = payload as { module?: string; name?: string; skipped?: string };
-              send(event, { module: p.module || p.name || "unknown", skipped: p.skipped });
+              send(event, { module: p.module || p.name || "unknown", skipped: p.skipped === undefined ? undefined : customerReason(p.skipped, p.module || p.name) });
               return;
             }
             if (event === "module:end") {

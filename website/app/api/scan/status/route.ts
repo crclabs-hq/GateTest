@@ -15,6 +15,7 @@ import { NextRequest, NextResponse } from "next/server";
 import https from "https";
 import { getDb } from "../../../lib/db";
 import { customerScanSummary } from "@/app/lib/not-checked-copy";
+import { customerModules } from "@/app/lib/customer-scan-payload";
 
 // GT-F.99: a CI fix recorded as ci_fix.not_checked is told to the customer here.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -197,7 +198,7 @@ export async function GET(req: NextRequest) {
           id: scanId,
           status: dbStatus === "completed" ? "complete" : "failed",
           progress: 100,
-          modules,
+          modules: customerModules(modules),
           totalModules: modules.length,
           // A module that did not complete (stamped `crashed`) is never counted as scanned (GT-F.94).
           completedModules: completedModulesOf({ modules }, typeof ran === "number" ? ran : modules.length),
@@ -305,7 +306,7 @@ export async function GET(req: NextRequest) {
         id: scanId,
         status: piMeta.scan_status === "complete" ? "complete" : "failed",
         progress: 100,
-        modules,
+        modules: customerModules(modules),
         totalModules: parseInt(piMeta.total_modules || "0"),
         completedModules: completedModulesOf({ engineMeta: storedMeta }, parseInt(piMeta.total_modules || "0")),
         totalIssues: parseInt(piMeta.total_issues || "0"),

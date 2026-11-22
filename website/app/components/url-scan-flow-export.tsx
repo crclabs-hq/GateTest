@@ -4,6 +4,7 @@ import { useState } from "react";
 import { type Finding, type ScanResult, type Severity } from "./url-scan-flow-types";
 import { SITE_URL } from "@/app/lib/site-url";
 import { customerSummary, summarizeNotChecked } from "@/app/lib/not-checked-copy";
+import { moduleLabel } from "@/app/lib/module-label";
 
 export function formatFindingsForAgent(result: ScanResult): string {
   const lines: string[] = [];
@@ -39,7 +40,7 @@ export function formatFindingsForAgent(result: ScanResult): string {
       const flag = f.highSignal ? " (HIGH-SIGNAL)" : "";
       const count = f.instanceCount && f.instanceCount > 1 ? ` × ${f.instanceCount}` : "";
       lines.push(`### ${i + 1}. ${f.title}${flag}${count}`);
-      lines.push(`- **Module:** \`${f.module}\``);
+      lines.push(`- **Module:** ${moduleLabel(f.module)}`);
       lines.push(`- **Rule:** \`${f.ruleKey}\``);
       if (f.body) {
         const body = f.body.split("\n").map((l) => `  ${l}`).join("\n");

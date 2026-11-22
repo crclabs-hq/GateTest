@@ -178,7 +178,7 @@ export const USE_CASES: UseCaseEntry[] = [
     steps: [
       "Run GateTest from the repository root — it discovers packages and languages automatically.",
       "Findings are reported with their full path, so you can route them to the owning team.",
-      "Use the prSize module to keep cross-package changes reviewable.",
+      "Use the PR Size module to keep cross-package changes reviewable.",
     ],
     related: ["ci-cd-quality-gate", "block-pull-requests-on-security-findings"],
     modules: ["monorepoConstraints", "dependencies", "importCycle"],

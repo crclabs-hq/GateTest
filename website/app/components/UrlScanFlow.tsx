@@ -450,7 +450,8 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
 
       {phase === "idle" && (
         <>
-          <p className="text-center text-sm text-muted mt-6">
+          {/* max-sm:pr-20: the support launcher (components/ChatWidget.tsx, 56px + 20px inset) sits at the bottom right of a phone; the caption keeps clear of it. */}
+          <p className="text-center text-sm text-muted mt-6 max-sm:pr-20">
             Free preview — top 3 issues plus your Health Score. No signup, no install.
           </p>
           {recommendation && <RecommendationCard rec={recommendation} />}

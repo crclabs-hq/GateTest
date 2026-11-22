@@ -1,7 +1,7 @@
 ﻿"use client";
 
 import { notCheckedNotices } from "@/app/lib/scan-not-checked";
-import { customerDetail, customerFixError, customerReason } from "@/app/lib/not-checked-copy";
+import { customerDetail, customerFailure, customerFixError, customerReason } from "@/app/lib/not-checked-copy";
 import { cutOfResponse } from "@/app/lib/scan-outcome";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
@@ -663,7 +663,7 @@ export default function ScanStatus() {
               <ForensicFindingsTable
                 state={isFailed ? "failed" : isComplete ? "complete" : "scanning"}
                 rows={forensicRowsFromModules(scanResult.modules)}
-                error={scanResult.error ? customerReason(scanResult.error, undefined, "failed") : undefined}
+                error={scanResult.error ? customerFailure(scanResult.error) : undefined}
               />
             )}
 
@@ -701,7 +701,7 @@ export default function ScanStatus() {
                 <ul className="space-y-1 text-xs font-mono text-slate-700 max-h-48 overflow-auto">
                   {extractUnparseableIssues(scanResult.modules).map((u, i) => (
                     <li key={i} className="truncate">
-                      <span className="text-slate-500">[{u.module}]</span> {u.detail}
+                      <span className="text-slate-500">[{moduleLabel(u.module)}]</span> {u.detail}
                     </li>
                   ))}
                 </ul>
@@ -1037,7 +1037,7 @@ export default function ScanStatus() {
         {isExpired && (
           <div className="text-center">
             <div className="p-5 rounded-xl bg-slate-50 border border-slate-200 mb-4">
-              <p className="font-bold text-slate-700">{scanResult?.error ? customerReason(scanResult.error, undefined, "failed") : "This checkout session expired."}</p>
+              <p className="font-bold text-slate-700">{scanResult?.error ? customerFailure(scanResult.error) : "This checkout session expired."}</p>
               <p className="text-sm text-muted mt-1">Checkout was not completed. Start a new scan when you&apos;re ready.</p>
             </div>
             <Link href="/#pricing" className="btn-primary px-6 py-3 text-sm">Start New Scan</Link>
@@ -1051,7 +1051,7 @@ export default function ScanStatus() {
         {isFailed && (
           <div className="text-center">
             <div className="p-5 rounded-xl bg-amber-50 border border-amber-200 mb-4">
-              <p className="font-bold text-amber-700">{scanResult?.error ? customerReason(scanResult.error, undefined, "failed") : "Scan failed"}</p>
+              <p className="font-bold text-amber-700">{scanResult?.error ? customerFailure(scanResult.error) : "Scan failed"}</p>
               <p className="text-sm text-muted mt-1">
                 Your payment is safe — a failed run is never charged twice. Re-run it now, or{" "}
                 <a

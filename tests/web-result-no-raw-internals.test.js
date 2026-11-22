@@ -315,11 +315,11 @@ test('the Merjax commit status prints an engine error as the customer sentence, 
 
 test('the stored summary of a scan row: authored shapes pass, a raw stored error maps (read-side routing)', () => {
   assert.equal(copy.customerScanSummary('125 modules, 3 issues'), '125 modules, 3 issues');
-  assert.equal(copy.customerScanSummary('125 modules, 3 issues — Partial — 2 of 20 modules did not complete'), '125 modules, 3 issues — Partial — 2 of 20 modules did not complete');
-  assert.equal(copy.customerScanSummary('Cannot access repository o/r: connect ECONNREFUSED 10.0.0.5:443 (not checked: no findings were produced about this repository)'), 'could not complete on this scan');
+  assert.equal(copy.customerScanSummary('125 modules, 3 issues — Partial — 2 of 20 modules did not complete'), '125 modules, 3 issues', 'a tail that is not an authored numeric form is dropped');
+  assert.equal(copy.customerScanSummary('Cannot access repository o/r: connect ECONNREFUSED 10.0.0.5:443 (not checked: no findings were produced about this repository)'), 'This scan could not complete.');
   assert.equal(copy.customerScanSummary('Cannot access o/r: repository not found (check the owner and name)'), 'Cannot access o/r: repository not found (check the owner and name)');
-  assert.equal(copy.customerScanSummary(copy.customerReason('ENOENT /var/x', undefined, 'failed')), 'could not complete on this scan', 'idempotent on what the executor stores');
-  assert.equal(copy.customerScanSummary(null), 'could not complete on this scan');
+  assert.equal(copy.customerScanSummary(copy.customerReason('ENOENT /var/x', undefined, 'failed')), 'This scan could not complete.', 'a stored failure phrase is not an authored summary; it reads as the standalone sentence');
+  assert.equal(copy.customerScanSummary(null), 'This scan could not complete.');
 });
 test('fix errors never echo a credential-shaped token; root cause coerces and drops unknown fields', () => {
   for (const raw of ['Skipped ' + STRIPE_LIKE + ': e', 'Failed to fix ghp_abcdefghijklmnopqrstuvwxyz0123456789: e', 'Skipped AKIAIOSFODNN7EXAMPLE: e', `Skipped ${'a'.repeat(70)}/b.js: e`, 'Skipped token: e']) assert.equal(copy.customerFixError(raw), 'could not complete on this scan', raw);
@@ -342,7 +342,7 @@ test('the fix PR body prints fix-run errors as customer sentences (composer)', (
   const { composePrBody } = require('../website/app/lib/pr-composer');
   const body = composePrBody({ fixes: [], errors: ['Could not generate src/a.js: connect ECONNREFUSED 10.0.0.5 at /var/lib/x.js:9', 'Skipped /var/x.js: z'], repoUrl: 'https://github.com/o/r', tier: 'scan_fix' });
   assert.doesNotMatch(body, /ECONNREFUSED|\/var\/|10\.0\.0\.5/);
-  assert.match(body, /Could not generate src\/a\.js: could not complete on this scan/);
+  assert.match(body, /Could not generate `src\/a\.js`: could not complete on this scan/);
 });
 test('/testing and the stored-summary sources print codes and authored text, not exception strings', () => {
   const fetchSrc = fs.readFileSync(path.join(wsite, 'app/testing/arena-fetch.ts'), 'utf8');

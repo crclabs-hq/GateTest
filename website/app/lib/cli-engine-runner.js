@@ -40,6 +40,7 @@ const { OVERSIZE_READ_MAX_FILE_BYTES } = require('./oversize-read.js');
 const { expandOneHop, repoWideModules, diffScopeSentence, diffScopeLimit } = require('../../../src/core/diff-scope.js');
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
+const { loggedFailure } = require('./api-error');
 
 /**
  * @typedef {{ path: string; content: string }} RepoFile
@@ -370,7 +371,7 @@ function validateModuleList(modules, known) {
   }
   let names;
   try { names = known || engineModuleNames(); } catch (err) { // error-ok — surfaced to the caller as a refusal, never a pass
-    return { ok: false, error: `cannot validate modules: engine registry unreadable (${err && err.message ? err.message : err})` };
+    return { ok: false, error: `cannot validate modules: ${loggedFailure('cli-engine-runner', err, 'the engine registry could not be read')}` };
   }
   const unknown = modules.filter((m) => !names.includes(m));
   if (unknown.length > 0) return { ok: false, error: `unknown module(s): ${unknown.join(', ')}` };
@@ -636,7 +637,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         totalIssues: 0,
         duration: Date.now() - started,
         engine: 'cli',
-        engineMeta: { error: err.message || String(err), filesWritten: writeStats.filesWritten, ...(requested ? { modulesRequested: requested, modulesRan: [], modulesNotChecked: requested } : {}) },
+        engineMeta: { error: loggedFailure('cli-engine-runner', err, 'the scan engine did not complete'), filesWritten: writeStats.filesWritten, ...(requested ? { modulesRequested: requested, modulesRan: [], modulesNotChecked: requested } : {}) },
       };
     } finally {
       process.exitCode = previousExitCode;

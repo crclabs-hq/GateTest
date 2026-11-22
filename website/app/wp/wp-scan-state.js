@@ -26,6 +26,7 @@
 const { translateFinding } = require('../lib/scan-finding-translate');
 const { clusterAndRankUrlFindings } = require('../lib/url-finding-clusterer');
 const { computeHealthScore, deriveModuleCoverage } = require('../lib/health-score');
+const { customerNotCheckedList } = require('../lib/not-checked-copy');
 const { salesPaused, SALES_PAUSED_LINE } = require('../lib/sales-pause');
 
 const PREVIEW_LIMIT = 3;
@@ -109,7 +110,7 @@ function buildWpScanResult({ summary, fullReport, authenticatedScan = false, pau
   const coverage = deriveWpCoverage(summary);
   const verdict = wpVerdict({
     checkedModules: coverage.checkedModules,
-    notChecked: coverage.notChecked,
+    notChecked: customerNotCheckedList(coverage.notChecked),
     findingCount: clusterResult.clusters.length,
   });
   const preview = !fullReport;
@@ -125,10 +126,10 @@ function buildWpScanResult({ summary, fullReport, authenticatedScan = false, pau
     verdict,
     totalModules: coverage.totalModules,
     checkedModules: coverage.checkedModules,
-    notChecked: coverage.notChecked,
+    notChecked: customerNotCheckedList(coverage.notChecked),
     // Same shape /api/web/scan returns, so the shared result card prints them.
     notCheckedModules: coverage.notChecked.map((n) => n.module),
-    notCheckedReasons: coverage.notChecked,
+    notCheckedReasons: customerNotCheckedList(coverage.notChecked),
     totalFindings: allFindings.length,
     totalClusters: clusterResult.clusters.length,
     errorCount: clusterResult.clusters.filter((c) => c.severity === 'error').length,

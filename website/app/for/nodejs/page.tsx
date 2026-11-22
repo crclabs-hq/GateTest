@@ -6,6 +6,7 @@ import Section from "../../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { moduleLabel } from "@/app/lib/module-label";
 
 const DESCRIPTION =
   "Security headers, SQL injection detection, N+1 queries, resource leaks, SSRF vulnerabilities, ReDoS patterns, race conditions — GateTest covers the Node.js failure modes linters miss.";
@@ -42,11 +43,11 @@ const faqItems = [
   },
   {
     q: "Does GateTest detect N+1 query problems in Node.js ORMs?",
-    a: "Yes. The nPlusOne module covers Prisma, Sequelize, TypeORM, Mongoose, Knex, Drizzle, node-postgres, mysql, and generic db/orm/repo shapes. It finds database calls inside loop bodies — for loops, while loops, .map(), .forEach(), .filter(), .reduce(). It recognises await Promise.all(arr.map(async () => await db.query(...))) as the batched fix pattern and records it as info rather than error.",
+    a: "Yes. The N+1 Queries module covers Prisma, Sequelize, TypeORM, Mongoose, Knex, Drizzle, node-postgres, mysql, and generic db/orm/repo shapes. It finds database calls inside loop bodies — for loops, while loops, .map(), .forEach(), .filter(), .reduce(). It recognises await Promise.all(arr.map(async () => await db.query(...))) as the batched fix pattern and records it as info rather than error.",
   },
   {
     q: "Does GateTest detect resource leaks in Node.js?",
-    a: "Yes. The resourceLeak module catches: unclosed fs.createReadStream / createWriteStream (error), fs.open / fs.promises.open file handles that are never closed (warning), WebSocket / EventSource / net.createConnection objects that are never closed (warning), and setInterval calls where the return value is discarded (error — no way to call clearInterval). It recognises stream.pipeline() and stream.finished() as proper cleanup patterns.",
+    a: "Yes. The Resource Leak module catches: unclosed fs.createReadStream / createWriteStream (error), fs.open / fs.promises.open file handles that are never closed (warning), WebSocket / EventSource / net.createConnection objects that are never closed (warning), and setInterval calls where the return value is discarded (error — no way to call clearInterval). It recognises stream.pipeline() and stream.finished() as proper cleanup patterns.",
   },
   {
     q: "How does GateTest catch SSRF in Node.js apps?",
@@ -54,7 +55,7 @@ const faqItems = [
   },
   {
     q: "Does GateTest detect race conditions in Node.js?",
-    a: "Yes. The raceCondition module catches TOCTOU (check-then-act) patterns: fs.exists()/fs.stat()/fs.access() followed within 15 lines by a destructive fs operation (unlink/rm/rename/chmod/copyFile/truncate) on the same path. For databases, it catches Prisma/Sequelize/Mongoose/TypeORM findFirst/findOne followed by create/update/upsert on the same model without a visible $transaction, ON CONFLICT, or upsert guard — the get-or-create lost-update bug.",
+    a: "Yes. The Race Condition module catches TOCTOU (check-then-act) patterns: fs.exists()/fs.stat()/fs.access() followed within 15 lines by a destructive fs operation (unlink/rm/rename/chmod/copyFile/truncate) on the same path. For databases, it catches Prisma/Sequelize/Mongoose/TypeORM findFirst/findOne followed by create/update/upsert on the same model without a visible $transaction, ON CONFLICT, or upsert guard — the get-or-create lost-update bug.",
   },
   {
     q: "Does GateTest find ReDoS vulnerabilities in Node.js?",
@@ -206,7 +207,7 @@ export default function NodeJsPage() {
           {nodeModules.map((mod) => (
             <div key={mod.name} className="card p-5">
               <div className="flex items-center justify-between gap-3 mb-2">
-                <code className="text-accent text-xs font-mono">{mod.name}</code>
+                <code className="text-accent text-xs font-mono">{moduleLabel(mod.name)}</code>
                 <span className={`text-xs font-semibold px-2 py-0.5 rounded border ${severityTone(mod.severity)}`}>{mod.severity}</span>
               </div>
               <div className="text-foreground text-sm font-medium mb-1.5">{mod.label}</div>
@@ -230,7 +231,7 @@ export default function NodeJsPage() {
             <div key={item.title} className="card p-4">
               <div className="text-foreground text-xs font-medium mb-2">{item.title}</div>
               <pre className="text-xs font-mono bg-panel text-panel-foreground border border-panel-border rounded p-3 mb-2 overflow-x-auto leading-relaxed whitespace-pre-wrap">{item.code}</pre>
-              <code className="text-accent text-xs">→ caught by {item.module}</code>
+              <code className="text-accent text-xs">→ caught by {moduleLabel(item.module)}</code>
             </div>
           ))}
         </div>

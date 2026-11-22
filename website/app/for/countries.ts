@@ -64,7 +64,7 @@ export const COUNTRIES: Country[] = [
         clause: "HIPAA §164.308(a)(5)(ii)(D) — credential management",
         module: "secretRotation",
         explanation:
-          "secretRotation module flags credentials older than 90 days (error) and 30 days (warning) using git-history-aware dating — directly maps to HIPAA's password-management standard.",
+          "Secret Rotation module flags credentials older than 90 days (error) and 30 days (warning) using git-history-aware dating — directly maps to HIPAA's password-management standard.",
       },
       {
         clause: "CCPA §1798.150 — reasonable security",
@@ -82,13 +82,13 @@ export const COUNTRIES: Country[] = [
         clause: "SOX ITGC — change-management evidence",
         module: "prSize",
         explanation:
-          "prSize module enforces a per-PR file + line cap so no change lands unreviewably large, and every gate run leaves a timestamped scan record against the commit — the reviewable-change evidence a SOX auditor asks for under change-management controls.",
+          "PR Size module enforces a per-PR file + line cap so no change lands unreviewably large, and every gate run leaves a timestamped scan record against the commit — the reviewable-change evidence a SOX auditor asks for under change-management controls.",
       },
       {
         clause: "HIPAA §164.312(b) — audit logs without PII leakage",
         module: "logPii",
         explanation:
-          "logPii module flags console.log / logger.info calls that dump req.body, JSON.stringify(user), or template-string interpolation of password/token/jwt — the GDPR/HIPAA logging violation that ships in nearly every codebase.",
+          "Log PII module flags console.log / logger.info calls that dump req.body, JSON.stringify(user), or template-string interpolation of password/token/jwt — the GDPR/HIPAA logging violation that ships in nearly every codebase.",
       },
       {
         clause: "PCI-DSS 6.3.2 — third-party software inventory",
@@ -130,13 +130,13 @@ export const COUNTRIES: Country[] = [
         clause: "UK GDPR Article 5(1)(f) — integrity and confidentiality",
         module: "logPii",
         explanation:
-          "logPii flags logger calls that dump request bodies, headers, cookies, sessions or sensitive identifiers — the leakage path most often cited in ICO enforcement notices.",
+          "Log PII flags logger calls that dump request bodies, headers, cookies, sessions or sensitive identifiers — the leakage path most often cited in ICO enforcement notices.",
       },
       {
         clause: "Cyber Essentials — secure configuration",
         module: "webHeaders",
         explanation:
-          "webHeaders reads next.config / vercel.json / netlify.toml / nginx.conf and flags CSP unsafe-eval, wildcard CORS with credentials, HSTS below 180 days, missing X-Content-Type-Options — the headers Cyber Essentials Plus testers actually check.",
+          "Web Headers reads next.config / vercel.json / netlify.toml / nginx.conf and flags CSP unsafe-eval, wildcard CORS with credentials, HSTS below 180 days, missing X-Content-Type-Options — the headers Cyber Essentials Plus testers actually check.",
       },
       {
         clause: "Cyber Essentials — software updates / patch management",
@@ -148,7 +148,7 @@ export const COUNTRIES: Country[] = [
         clause: "UK GDPR Article 25 — data protection by design",
         module: "envVars",
         explanation:
-          "envVars cross-references .env.example with actual process.env reads and flags NEXT_PUBLIC_* / VITE_* / REACT_APP_* client-bundled keys — exactly the 'designed-in' leak Article 25 is about.",
+          "Env Vars cross-references .env.example with actual process.env reads and flags NEXT_PUBLIC_* / VITE_* / REACT_APP_* client-bundled keys — exactly the 'designed-in' leak Article 25 is about.",
       },
     ],
     useCases: [
@@ -184,7 +184,7 @@ export const COUNTRIES: Country[] = [
         clause: "GDPR Article 5(1)(f) — confidentiality",
         module: "logPii",
         explanation:
-          "logPii blocks the PII-into-logs class — bare logger calls with password/token/jwt/req.body, JSON.stringify(user), template-string interpolation of sensitive identifiers.",
+          "Log PII blocks the PII-into-logs class — bare logger calls with password/token/jwt/req.body, JSON.stringify(user), template-string interpolation of sensitive identifiers.",
       },
       {
         clause: "NIS2 Article 21 — risk-management measures",
@@ -196,13 +196,13 @@ export const COUNTRIES: Country[] = [
         clause: "DORA Article 9 — ICT risk management",
         module: "tlsSecurity",
         explanation:
-          "tlsSecurity flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0, verify=False (Python) — the MITM-shipping pattern DORA explicitly calls out.",
+          "TLS Security flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0, verify=False (Python) — the MITM-shipping pattern DORA explicitly calls out.",
       },
       {
         clause: "GDPR Article 25 — data-protection by design",
         module: "envVars",
         explanation:
-          "envVars flags NEXT_PUBLIC_* / VITE_* / REACT_APP_* prefixes that bundle secrets into client JS, plus declared-but-unused env vars that signal abandoned configuration.",
+          "Env Vars flags NEXT_PUBLIC_* / VITE_* / REACT_APP_* prefixes that bundle secrets into client JS, plus declared-but-unused env vars that signal abandoned configuration.",
       },
     ],
     useCases: [
@@ -250,13 +250,13 @@ export const COUNTRIES: Country[] = [
         clause: "APP 11 — destruction or de-identification when no longer needed",
         module: "logPii",
         explanation:
-          "logPii flags PII written to application logs — logs that get archived become a quiet APP 11 violation when retention exceeds need.",
+          "Log PII flags PII written to application logs — logs that get archived become a quiet APP 11 violation when retention exceeds need.",
       },
       {
         clause: "Essential Eight — application control",
         module: "ciSecurity",
         explanation:
-          "ciSecurity flags unpinned GitHub Actions, pwn-request shapes, shell-injection via ${{ github.event.* }}, secret-echo, missing permissions: — the supply-chain holes Essential Eight maturity 3 calls out.",
+          "CI Security flags unpinned GitHub Actions, pwn-request shapes, shell-injection via ${{ github.event.* }}, secret-echo, missing permissions: — the supply-chain holes Essential Eight maturity 3 calls out.",
       },
     ],
     useCases: [
@@ -292,19 +292,19 @@ export const COUNTRIES: Country[] = [
         clause: "IPP 5 — reasonable security safeguards",
         module: "logPii",
         explanation:
-          "logPii flags PII written to console / logger / structlog / pino calls — including JSON.stringify(req.body) and template-string interpolation of password/token/jwt.",
+          "Log PII flags PII written to console / logger / structlog / pino calls — including JSON.stringify(req.body) and template-string interpolation of password/token/jwt.",
       },
       {
         clause: "NZISM 17.1.10 — web application security",
         module: "webHeaders",
         explanation:
-          "webHeaders flags CSP unsafe-eval / unsafe-inline, missing HSTS, wildcard CORS with credentials, missing X-Content-Type-Options — the headers NZISM web-application-security control explicitly lists.",
+          "Web Headers flags CSP unsafe-eval / unsafe-inline, missing HSTS, wildcard CORS with credentials, missing X-Content-Type-Options — the headers NZISM web-application-security control explicitly lists.",
       },
       {
         clause: "Privacy Act 2020 §115 — notifiable privacy breaches",
         module: "errorSwallow",
         explanation:
-          "errorSwallow catches empty catch blocks, .catch(() => {}) on Promise chains, and Node-callback (err, ...) handlers that ignore err — the silent-failure path that turns a breach into a silent breach.",
+          "Error Swallow catches empty catch blocks, .catch(() => {}) on Promise chains, and Node-callback (err, ...) handlers that ignore err — the silent-failure path that turns a breach into a silent breach.",
       },
       {
         clause: "NZISM 14.1.8 — patching",
@@ -346,7 +346,7 @@ export const COUNTRIES: Country[] = [
         clause: "IM8 — encryption in transit",
         module: "tlsSecurity",
         explanation:
-          "tlsSecurity flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0, Python verify=False / CERT_NONE / _create_unverified_context — the MITM-shipping anti-patterns IM8 explicitly forbids.",
+          "TLS Security flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0, Python verify=False / CERT_NONE / _create_unverified_context — the MITM-shipping anti-patterns IM8 explicitly forbids.",
       },
       {
         clause: "IM8 — software supply chain",
@@ -358,7 +358,7 @@ export const COUNTRIES: Country[] = [
         clause: "PDPA §24 — reasonable security arrangements",
         module: "cookieSecurity",
         explanation:
-          "cookieSecurity flags httpOnly: false, secure: false, weak session secrets ('changeme', 'keyboard cat'), Python SESSION_COOKIE_HTTPONLY = False — the configuration findings the PDPC commonly cites.",
+          "Cookies flags httpOnly: false, secure: false, weak session secrets ('changeme', 'keyboard cat'), Python SESSION_COOKIE_HTTPONLY = False — the configuration findings the PDPC commonly cites.",
       },
       {
         clause: "IM8 — secure coding",
@@ -400,7 +400,7 @@ export const COUNTRIES: Country[] = [
         clause: "PIPEDA Principle 7 — physical, organizational, technological",
         module: "logPii",
         explanation:
-          "logPii flags PII into application logs — the silent-leak path PIPEDA's breach-notification regime turns into a notifiable event.",
+          "Log PII flags PII into application logs — the silent-leak path PIPEDA's breach-notification regime turns into a notifiable event.",
       },
       {
         clause: "Bill C-26 (CCSPA) — cyber-security programs",
@@ -412,13 +412,13 @@ export const COUNTRIES: Country[] = [
         clause: "PIPEDA Principle 7 — authentication strength",
         module: "cookieSecurity",
         explanation:
-          "cookieSecurity flags httpOnly: false, secure: false, and weak session secrets ('changeme', 'default', 'mysecret') across Express, Next.js, FastAPI, Starlette, Django.",
+          "Cookies flags httpOnly: false, secure: false, and weak session secrets ('changeme', 'default', 'mysecret') across Express, Next.js, FastAPI, Starlette, Django.",
       },
       {
         clause: "Bill C-26 — incident reporting readiness",
         module: "errorSwallow",
         explanation:
-          "errorSwallow catches empty catch blocks, swallowed Promise rejections, Node-callback handlers that drop err — the silent-failure path that prevents an incident from being detected.",
+          "Error Swallow catches empty catch blocks, swallowed Promise rejections, Node-callback handlers that drop err — the silent-failure path that prevents an incident from being detected.",
       },
     ],
     useCases: [
