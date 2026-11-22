@@ -69,8 +69,7 @@ const PLATFORM_DEFAULTS = Object.freeze({
   /**
    * systemd unit prefix on the box: <prefix>-web, <prefix>-api,
    * <prefix>-bun-gateway. The units' rename is the platform's release, not
-   * ours; heal/ssh still falls back to the vapron-* unit names, and
-   * PLATFORM_SERVICE_PREFIX=vapron restores the old prefix if the box has
+   * ours; PLATFORM_SERVICE_PREFIX=vapron restores the old prefix if the box has
    * not renamed them yet.
    */
   servicePrefix: 'tallrig',

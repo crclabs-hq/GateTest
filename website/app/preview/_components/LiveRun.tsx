@@ -174,7 +174,7 @@ export function LiveRun() {
               <div className="add">{`+ tests/handler.sql.test.js   1 regression test`}</div>
             </div>
             <div className="gh-row text-[var(--v2-muted)]">
-              gate re-run on the patch: 0 blocking · reviewed by a second model · ready for your review
+              gate re-run on the patch: 0 blocking · pair-reviewed · ready for your review
             </div>
           </div>
         )}

@@ -31,7 +31,7 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shutdown = require('./scan-shutdown');
 const drain = require('./scan-drain');
-const { MAX_ATTEMPTS, isTerminalScanResult, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
+const { MAX_ATTEMPTS, isTerminalScanResult, finalAttemptText, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
@@ -419,7 +419,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   const rawErrMsg = (scanResult && scanResult.error) || `scan returned status=${scanResult && scanResult.status}`;
   const terminal = isTerminalScanResult(scanResult, rawErrMsg);
   const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
-  const errMsg = terminal ? `[terminal] ${rawErrMsg}` : rawErrMsg;
+  // The last attempt must not promise a retry (the customer's callback carries scanResult.error too).
+  if (!willRetry && scanResult && scanResult.error) scanResult = { ...scanResult, error: finalAttemptText(scanResult.error) };
+  const errMsg = terminal ? `[terminal] ${rawErrMsg}` : finalAttemptText(rawErrMsg, willRetry);
   try {
     if (isStale(await queueStore.markFailed(job.id, errMsg, willRetry, sql, { claim: claimOf(job) }))) {
       return staleTickResult(job, reclaimed);
@@ -1090,7 +1092,9 @@ async function claimAndRunNextJob({
     `scan returned status=${scanResult && scanResult.status}`;
   const terminal = isTerminalScanResult(scanResult, rawErrMsg);
   const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
-  const errMsg = terminal ? `[terminal] ${rawErrMsg}` : rawErrMsg;
+  // The last attempt must not promise a retry (the customer's callback carries scanResult.error too).
+  if (!willRetry && scanResult && scanResult.error) scanResult = { ...scanResult, error: finalAttemptText(scanResult.error) };
+  const errMsg = terminal ? `[terminal] ${rawErrMsg}` : finalAttemptText(rawErrMsg, willRetry);
 
   try {
     // Stale: the newer run owns this row. Do not requeue it, and do not send

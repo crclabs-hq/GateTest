@@ -106,6 +106,70 @@ function defaultReportPath(kind) {
   return `${DEFAULT_REPORT_DIR}/${name}`;
 }
 
+const OUTPUT_EXTS = new Set(['.json', '.sarif', '.xml', '.html']);
+const OUTPUT_FIRST_WORDS = new Set(['report', 'reports', 'results', 'result', 'findings', 'scan', 'output', 'pci', 'eaa', 'cra', 'compliance']);
+const OUTPUT_NAMES = new Set(Object.values(REPORT_FILE_NAMES));
+
+// The suite names of `gatetest --suite <name>` (src/core/config.js DEFAULT_CONFIG.suites; a test pins
+// the two together). Listed here, not required from there: config.js pulls in the whole registry.
+const SUITE_WORDS = new Set(['quick', 'standard', 'full', 'live', 'nuclear', 'no-slop', 'wp', 'web']);
+
+function configuredReportDirRel(projectRoot) {
+  const candidates = [process.env[ENV_REPORT_DIR]];
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(projectRoot, '.gatetest.json'), 'utf-8'));
+    candidates.push(cfg && cfg.reporting && cfg.reporting.outputDir);
+  } catch { /* error-ok — no or unreadable .gatetest.json: no configured report dir to exclude */ }
+  const rels = [];
+  for (const c of candidates) {
+    if (typeof c !== 'string' || !c) continue;
+    const rel = path.relative(projectRoot, path.resolve(projectRoot, c)).split(path.sep).join('/');
+    if (rel && rel !== '.' && !rel.startsWith('..') && !path.isAbsolute(rel)) rels.push(rel);
+  }
+  return rels;
+}
+
+/**
+ * Is this file GateTest's own report output, rather than the scanned
+ * repository's source? The one answer `BaseModule._collectFiles` asks
+ * (Doctrine #4). 2026-11-21 (Nyilo merge-gate run 264): the CI step writes
+ * `gatetest --suite full --json > gatetest-full.json` into the checkout, the
+ * file was read while still being written, and the syntax module blocked the
+ * gate on `gatetest-full.json: Unexpected end of JSON input` — GateTest
+ * reviewing its own half-written verdict.
+ *
+ * Three exact shapes, matched on path SEGMENTS and a whole file name, never a
+ * substring:
+ *  1. a file named like a reporter's output (`REPORT_FILE_NAMES`) at the repo
+ *     root or directly in the report dir;
+ *  2. a repo-root file `gatetest-<word>[-<word>].<json|sarif|xml|html>` whose
+ *     first word is a suite or report word (the shell redirect convention:
+ *     `gatetest-full.json`, `gatetest-quick.sarif`, `gatetest-report.json`);
+ *  3. anything under a configured / env-named report directory that is a
+ *     subdirectory of the project (`reporting.outputDir`, `--report-dir`).
+ * `config.json`, `data.json` and every other name stay scanned.
+ *
+ * @param {string} projectRoot
+ * @param {string} absFile absolute path of the candidate file
+ * @param {string[]} [dirs] the configured report dirs, when the caller walks many files (`configuredReportDirRel`)
+ * @returns {boolean}
+ */
+function isGateTestOutputFile(projectRoot, absFile, dirs = configuredReportDirRel(projectRoot)) {
+  const rel = path.relative(projectRoot, absFile).split(path.sep).join('/');
+  if (!rel || rel.startsWith('..')) return false;
+  for (const dir of dirs) {
+    if (rel.startsWith(`${dir}/`)) return true;
+  }
+  if (rel.includes('/')) return false;
+  const ext = path.extname(rel).toLowerCase();
+  if (!OUTPUT_EXTS.has(ext)) return false;
+  if (OUTPUT_NAMES.has(rel)) return true;
+  const m = /^gatetest-([a-z0-9]+(?:-[a-z0-9]+)*)\.[a-z]+$/.exec(rel);
+  if (!m) return false;
+  const stem = m[1].replace(/-latest$/, '');
+  return SUITE_WORDS.has(stem) || OUTPUT_FIRST_WORDS.has(stem.split('-')[0]);
+}
+
 /** Default artifact root (memory stores, caches), relative to the project root. */
 const DEFAULT_ROOT_DIR = '.gatetest';
 
@@ -318,6 +382,8 @@ module.exports = {
   DEFAULT_ROOT_DIR,
   REPORT_FILE_NAMES,
   defaultReportPath,
+  isGateTestOutputFile,
+  configuredReportDirRel,
   ENV_REPORT_DIR,
   ENV_NO_ARTIFACTS,
   LATEST_JSON_REPORT,

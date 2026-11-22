@@ -47,7 +47,7 @@ const STATIC_NO_FILES = [
   'nPlusOne', 'retryHygiene', 'raceCondition', 'resourceLeak', 'ssrf', 'hardcodedUrl', 'envVars',
   'asyncIteration', 'homoglyph', 'openapiDrift', 'prSize', 'prQuality', 'redos', 'cronExpression',
   'datetimeBug', 'importCycle', 'spineHealth', 'moneyFloat', 'logPii', 'featureFlag', 'tlsSecurity',
-  'cookieSecurity', 'crossFileTaint', 'deployScriptValidator', 'serviceConsistency', 'nativeBundlerGuard',
+  'cookieSecurity', 'crossFileTaint', 'deployScriptValidator', 'serviceConsistency',
   'authBypass', 'aiHallucination', 'claudeCompliance', 'duplicateCode', 'trpcContract', 'webhookPayload',
   'deployReadiness', 'deployContract', 'bashSafety', 'envIntegrity', 'systemd', 'rollbackHonesty',
   'forensicStub', 'noSlop',

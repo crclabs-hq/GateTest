@@ -27,6 +27,7 @@ afterEach(() => ledger.reset());
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { selectFiles } = require('./helpers/repo-files');
 
 const { handleSupportMessage, ipKeyFor, messageOf } = require('../website/app/lib/support/chat-handler');
 const store = require('../website/app/lib/support/store');
@@ -410,13 +411,10 @@ describe('retention is a setting with no deletion job armed', () => {
 
   it('nothing in the website calls the purge: no job is armed', () => {
     const hits = [];
-    const walk = (dir) => {
-      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-        const p = path.join(dir, e.name);
-        if (e.isDirectory()) { if (e.name !== 'node_modules' && e.name !== '.next') walk(p); } else if (/\.(?:ts|tsx|js)$/.test(e.name) && fs.readFileSync(p, 'utf8').includes('purgeExpiredConversations(')) hits.push(path.relative(ROOT, p));
-      }
-    };
-    walk(path.join(ROOT, 'website'));
+    // The repository's own files (tests/helpers/repo-files.js), not whatever sits in the directory.
+    for (const rel of selectFiles({ under: 'website', skipDirs: new Set(['node_modules', '.next']), exts: new Set(['.ts', '.tsx', '.js']) })) {
+      if (fs.readFileSync(path.join(ROOT, rel), 'utf8').includes('purgeExpiredConversations(')) hits.push(rel);
+    }
     assert.deepEqual(hits, ['website/app/lib/support/store.js']);
   });
 });

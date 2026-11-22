@@ -46,7 +46,7 @@ function healthy(overrides = {}) {
   return {
     now: NOW,
     build: { version: '1.61.1', commit: 'e101d517abcdef0123456789abcdef0123456789', builtAt: '2026-09-15T01:00:00Z' },
-    readiness: { ready: true, missing_required: [], missing_important: [], invalid_placeholders: [], stripe: { mode: 'live' } },
+    readiness: { ready: true, healthReasons: [], healthNotes: [], missing_required: [], missing_important: [], invalid_placeholders: [], stripe: { mode: 'live' } },
     queue: { queued: 2, running: 1, done: 500, dead: 0, oldest_queued_age_s: 40, recent: REC_OK },
     worker: { lastActivityAt: '2026-09-16T09:58:00Z' },
     webhooks: { configured: true, lastDeliveryAt: '2026-09-16T09:57:00Z' },

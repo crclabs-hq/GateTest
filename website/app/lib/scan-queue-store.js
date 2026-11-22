@@ -1401,6 +1401,17 @@ function isTerminalScanResult(scanResult, message) {
   return isTerminalScanError(message);
 }
 
+/**
+ * The dead-letter text for a failed scan on its FINAL attempt. A retryable host fault (our own git-host
+ * token refused) says "the scan is being retried" while attempts remain; once none are left that is false,
+ * so it says retries are exhausted and the scan was not checked. One definition, used by every worker path.
+ */
+const RETRY_PROMISE = 'the scan is being retried';
+function finalAttemptText(message, willRetry = false) {
+  if (willRetry) return String(message || '');
+  return String(message || '').replace(RETRY_PROMISE, 'retries are exhausted and the scan was not checked');
+}
+
 function isTerminalScanError(message) {
   const msg = String(message || '');
   if (!msg) return false;
@@ -1734,6 +1745,7 @@ module.exports = {
   describeSlotUsage,
   reclaimStuck,
   isTerminalScanError,
+  finalAttemptText,
   isTerminalScanResult,
   isTerminalScanResult,
   normalizeHost,
