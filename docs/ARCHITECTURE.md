@@ -288,6 +288,19 @@ worker/Stripe/v1 paths ran the 23-module in-memory re-implementation on a
 50-file sample at HEAD, and even `/api/scan/run` read 50 files with 12
 extensions — a $399 Forensic scan of a 2,000-file repo analysed ~2.5% of it.
 
+**Diff scope and the bounded-neighbour scope (ADR-020).** A pull-request scan checks the changed files plus
+their one-hop neighbours (`src/core/diff-scope.js` `expandOneHop`). When that set is over the limit
+(`diffScopeLimit`, `min(150, 25% of files)`) it is no longer abandoned for a whole-repository run, which
+nothing could attribute to the change: every changed file stays and the nearest neighbours fill the rest
+(ranked by how many changed files each is tied to, then path, so the same input gives the same set). The
+scope is declared, never hidden: `engineMeta.diffScope` carries `kind: 'bounded-neighbours'`,
+`neighboursChecked` and `neighboursTotal`, and its sentence reads "M of N one-hop neighbours checked
+(nearest by import distance)" on the PR comment, the commit status text and the Merjax callback. A bounded
+scope is a defined scan scope, the same kind of thing as the one-hop set, not a partial scan: every module
+ran over a stated file set, so it posts the normal verdict (`failed` for a blocker in a changed file,
+`passed` otherwise). The "partial never posts success" rule (#9773) stays for scans where modules did not
+complete; `error` stays for a changed set that is truly unknown.
+
 ---
 
 ## USAGE LEDGER (2026-09-16 — the customer's usage meter; the Fifty, move 51)

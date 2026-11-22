@@ -30,6 +30,7 @@
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shutdown = require('./scan-shutdown');
+const drain = require('./scan-drain');
 const { MAX_ATTEMPTS, isTerminalScanResult, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
@@ -68,23 +69,31 @@ async function callWithRetry(fn, { attempts = 3, delayMs = 400 } = {}) {
 }
 
 /**
- * Three-state callback delivery for the tick result: 'delivered',
- * 'undelivered' (host refused or unreachable after the in-call retries; the
- * row is marked so a later duplicate event re-sends the stored verdict) or
- * 'not_configured'. Undefined when the sender reports nothing (GitHub hosts,
- * test doubles). Never throws.
+ * Record the outcome of every callback attempt on the scan row (KI 196: a
+ * delivered verdict used to leave no trace, so the journal was the only
+ * evidence). Returns the tick's three-state delivery ('delivered',
+ * 'undelivered', 'not_configured'), undefined when the sender reported
+ * nothing (GitHub hosts, test doubles). Recording failure is logged and never
+ * fails the scan.
  */
-async function recordDelivery({ queueStore, sql, job, callback }) {
+async function recordDelivery({ queueStore, sql, job, callback, ms, hasSender = true }) {
   const d = callback && typeof callback === 'object' ? callback.delivery : undefined;
-  if (d !== 'delivered' && d !== 'undelivered' && d !== 'not_configured') return undefined;
-  if (d === 'undelivered' && queueStore && typeof queueStore.recordCallbackDelivery === 'function') {
+  const known = d === 'delivered' || d === 'undelivered' || d === 'not_configured';
+  const status = Number(callback && callback.status) || 0;
+  let outcome;
+  if (!hasSender) outcome = { outcome: 'not_sent', reason: 'no_sender' };
+  else if (d === 'delivered') outcome = { outcome: 'delivered' };
+  else if (d === 'undelivered') outcome = { outcome: 'failed', reason: status ? 'host_refused' : 'unreachable' };
+  else if (d === 'not_configured') outcome = { outcome: 'not_sent', reason: 'not_configured' };
+  else outcome = { outcome: 'not_checked', reason: 'sender_reported_nothing' };
+  if (queueStore && typeof queueStore.recordCallbackDelivery === 'function') {
     try {
-      await queueStore.recordCallbackDelivery(job.id, { state: 'undelivered', status: callback.status }, sql);
-    } catch (err) { // error-ok: the tick still reports undelivered; the row just cannot be re-sent
-      console.error('[scan-worker] could not record undelivered callback:', err && err.message ? err.message : err);
+      await queueStore.recordCallbackDelivery(job.id, { ...outcome, status, ms }, sql);
+    } catch (err) { // error-ok: the tick still reports the delivery; the row just lacks the record
+      console.error('[scan-worker] could not record callback outcome:', err && err.message ? err.message : err);
     }
   }
-  return d;
+  return known ? d : undefined;
 }
 
 function safeEqual(a, b) {
@@ -383,7 +392,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
       if (isStale(await queueStore.markDone(job.id, scanResult, sql, { claim: claimOf(job) }))) {
         return staleTickResult(job, reclaimed);
       }
-      await recordCompletedScan({ sql, repoUrl: targetUrl, tier, scanResult, log: console });
+      // An API-submitted scan has no signed host payload behind it (the URL and metadata are the caller's), so
+      // it is never public: its visibility is not checked, and a public read never serves it.
+      await recordCompletedScan({ sql, repoUrl: targetUrl, tier, scanResult, visibility: VISIBILITY.NOT_CHECKED, log: console });
     } catch (err) { // error-ok — the scan already ran and its outcome is returned to the caller regardless; a lost write is logged, not fatal to the tick
       console.error('[scan-worker] markDone (api-git) failed:', err && err.message ? err.message : err);
     }
@@ -692,6 +703,10 @@ async function runWorkerTick({
   // Shutting down (SIGTERM): claim nothing new; running scans are handed back.
   if (shutdown.isStopping()) return { ok: true, idle: true, stopping: true, claimed: false };
 
+  // A deploy is waiting for the running scans to finish (scan-drain.js): claim nothing new.
+  // Fail-open - a missing, garbled or stale flag is not draining.
+  if (drain.isDraining({ env })) return { ok: true, idle: true, draining: true, claimed: false };
+
   // Reclaim first so an orphaned row can be re-picked immediately. Rows whose
   // worker was lost MAX_ATTEMPTS times come back dead-lettered instead of
   // requeued; each of them gets its terminal callback here, once (below).
@@ -942,7 +957,8 @@ async function claimAndRunNextJob({
       // One history row per finished scan (GT-F.107), only once this claim's
       // markDone landed: a throw above leaves the row to be reclaimed and
       // re-run, which must not leave two rows. Never throws.
-      await recordCompletedScan({ sql, repoUrl, tier: scanTier, scanResult, log: console });
+      // Visibility is what the signed webhook stated, off the queue row (jobRepoVisibility); a row without it is private.
+      await recordCompletedScan({ sql, repoUrl, tier: scanTier, scanResult, visibility: jobRepoVisibility(job), log: console });
     } catch (err) {
       console.error(
         '[scan-worker] markDone failed:',
@@ -1016,6 +1032,7 @@ async function claimAndRunNextJob({
     // failures — a lost callback makes a perfect scan look like it never
     // ran. Still never throws to the tick.
     let callback;
+    const callbackStart = Date.now();
     const target = chooseCallbackRow(job, twins) || job;
     try {
       if (sendCallback) {
@@ -1037,7 +1054,7 @@ async function claimAndRunNextJob({
       );
       callback = { delivery: 'undelivered', status: 0 };
     }
-    const delivery = await recordDelivery({ queueStore, sql, job: target, callback });
+    const delivery = await recordDelivery({ queueStore, sql, job: target, callback, ms: Date.now() - callbackStart, hasSender: Boolean(sendCallback) });
 
     const done = { ok: true, ran: job.id, reclaimed };
     if (twins.length > 0) {

@@ -6,8 +6,8 @@
 // The defect (2026-10-25): five readers took the FIRST X-Forwarded-For entry,
 // which the client writes. `X-Forwarded-For: 1.2.3.4` moved every per-IP key:
 // rate limits, admin lockout, password sign-in throttling, finding feedback,
-// recipes. Production has ONE proxy in front of the app (coolify-proxy,
-// Traefik v3.6 — docs/deploy/PULL-DEPLOY.md "The real front door"); Cloudflare
+// recipes. Production has ONE proxy in front of the app (Caddy on gatetest-1 —
+// docs/deploy/PULL-DEPLOY.md "Restarts are in place, behind Caddy"); Cloudflare
 // is DNS-only. So the address that proxy appended — the RIGHTMOST entry — is
 // the only one that can be believed, and that is the default.
 //

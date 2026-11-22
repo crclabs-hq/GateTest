@@ -62,8 +62,8 @@ export function selectProofTone(
     return {
       tone: "warning",
       headline: reason
-        ? `${total} cycles ran; none produced a merged fix yet — ${reason}.`
-        : `${total} cycles ran; none produced a merged fix yet.`,
+        ? `${total} ${total === 1 ? "cycle" : "cycles"} ran; none produced a merged fix yet — ${reason}.`
+        : `${total} ${total === 1 ? "cycle" : "cycles"} ran; none produced a merged fix yet.`,
     };
   }
 

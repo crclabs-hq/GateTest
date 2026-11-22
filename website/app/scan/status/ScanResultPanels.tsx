@@ -1,11 +1,12 @@
 "use client";
 
-import { cutFallbackSentence, fixScopeSentence, formatDuration, notAPassLine } from "./scan-state";
-
-/* eslint-disable @typescript-eslint/no-explicit-any -- the page hands these panels its own state values unchanged */
+import type { ScanCut } from "@/app/lib/scan-outcome";
+import { cutFallbackSentence, fixScopeSentence, formatDuration, notAPassLine, type FixResult, type ScanResult } from "./scan-state";
 
 /** The stat tiles: a finished scan's real numbers. */
-export function StatsGrid({ scanResult, totalIssues, notRunAll, formatTime }: any) {
+export function StatsGrid({ scanResult, totalIssues, notRunAll, formatTime }: {
+  scanResult: ScanResult; totalIssues: number; notRunAll: string[]; formatTime: (ms: number) => string;
+}) {
   return (
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-8">
       {[
@@ -24,7 +25,10 @@ export function StatsGrid({ scanResult, totalIssues, notRunAll, formatTime }: an
 }
 
 /** The result summary card and the one-click fix hero for a completed scan. */
-export function ResultSummary({ scanResult, cut, notRunAll, clean, totalIssues, fixTier, fixableCount, fixResult, fixing, runFix }: any) {
+export function ResultSummary({ scanResult, cut, notRunAll, clean, totalIssues, fixTier, fixableCount, fixResult, fixing, runFix }: {
+  scanResult: ScanResult | null; cut: ScanCut | null; notRunAll: string[]; clean: boolean; totalIssues: number;
+  fixTier: boolean; fixableCount: number; fixResult: FixResult | null; fixing: boolean; runFix: () => void;
+}) {
   return (
     <>
     {/* Result summary */}

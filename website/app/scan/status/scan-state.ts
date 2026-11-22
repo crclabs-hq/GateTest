@@ -38,6 +38,39 @@ export interface FixResult {
 }
 
 
+/** The scan link the page read from the URL. */
+export type ScanParams = { id: string; repo: string; tier: string };
+
+export interface FixableIssue {
+  file: string;
+  issue: string;
+  module: string;
+}
+
+export interface ScanResult {
+  status: "complete" | "failed" | "expired";
+  modules: ModuleResult[];
+  totalModules: number;
+  completedModules: number;
+  totalIssues: number;
+  totalFixed: number;
+  duration: number;
+  repoUrl?: string;
+  tier?: string;
+  error?: string;
+  canRetry?: boolean;
+  fixableIssues?: FixableIssue[];
+  /** What the engine actually covered — /api/scan/run `coverage`. */
+  coverage?: { filesAnalysed: number | null; filesInRepo: number | null; truncated: boolean; engine: string | null; licensedNotChecked?: { module: string; label: string; reason: string }[] };
+  /** GT-3.12: the time budget cut the run, or (GT-F.94) a module did not complete and `partial.crashed` names it. `partial.sentence` is the one sentence every surface prints. */
+  partial?: { status: "PARTIAL" | "NOT_CHECKED"; ran: number; intended: number; deferred: number; seconds: number | null; crashed?: string[]; sentence: string } | null;
+  checked?: "full" | "partial" | "not_checked";
+  /** GT-F.99: a CI fix that could not run for this repository (`ci_fix.not_checked`); absent when none. */
+  ciFix?: { status: "not_checked"; sentence: string } | null;
+  /** The engine's verdict and what the budget never started (`deferred[].module`): names the modules that did not run. */
+  engineMeta?: { gateStatus?: string; deferred?: Array<{ module: string }> } | null;
+}
+
 export const MODULE_LABELS: Record<string, string> = {
   syntax: "Syntax validation",
   lint: "Linting checks",

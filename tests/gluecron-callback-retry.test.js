@@ -270,12 +270,12 @@ describe('worker records the three states', () => {
   }
   it('undelivered is reported and recorded', async () => {
     const { out, recorded } = await tick({ delivery: 'undelivered', status: 429 });
-    assert.strictEqual(out.callback, 'undelivered'); assert.strictEqual(recorded[0][1].state, 'undelivered'); assert.strictEqual(recorded[0][1].status, 429);
+    assert.strictEqual(out.callback, 'undelivered'); assert.strictEqual(recorded[0][1].outcome, 'failed'); assert.strictEqual(recorded[0][1].status, 429);
   });
-  it('delivered and not_configured are reported, nothing recorded', async () => {
-    for (const d of ['delivered', 'not_configured']) {
+  it('delivered and not_configured are reported and recorded as their outcomes (KI 196)', async () => {
+    for (const [d, o] of [['delivered', 'delivered'], ['not_configured', 'not_sent']]) {
       const { out, recorded } = await tick({ delivery: d, status: 0 });
-      assert.strictEqual(out.callback, d); assert.strictEqual(recorded.length, 0);
+      assert.strictEqual(out.callback, d); assert.strictEqual(recorded.length, 1); assert.strictEqual(recorded[0][1].outcome, o);
     }
   });
 });

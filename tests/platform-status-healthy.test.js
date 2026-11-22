@@ -30,6 +30,9 @@ describe('the ai check: a quiet day is unverified, not unhealthy', () => {
   it('ai unknown (no call in the window): still healthy, with the informational note and no reason', () => {
     assert.deepEqual(run('unknown'), { healthy: true, healthReasons: [], healthNotes: ['ai_unverified'] });
   });
+  it('ai not-checked (the deep verdict third state): same as unknown, healthy with the note', () => {
+    assert.deepEqual(run('not-checked'), { healthy: true, healthReasons: [], healthNotes: ['ai_unverified'] });
+  });
   it('ai ok: healthy, no notes', () => {
     assert.deepEqual(run('ok'), { healthy: true, healthReasons: [], healthNotes: [] });
   });
@@ -171,12 +174,6 @@ describe('the DEPLOY path never reads `healthy` (an honest false must not fail a
       assert.equal(r.stdout, 'f'.repeat(40), `${file} reads the top-level commit`);
     }
   });
-  it('blue-green-restart.sh and secrets-apply.sh read the same commit', () => {
-    const bg = run(`${fn('blue-green-restart.sh', 'extract_commit')}\nextract_commit "$(curl -s x)"`);
-    assert.equal(bg.stdout.trim(), 'f'.repeat(40));
-    const sa = spawnSync('bash', ['-c', `BODY="$(curl -s x)"; printf '%s' "$BODY" | sed -n 's/.*"commit":"\\([0-9a-f]\\{7,40\\}\\)".*/\\1/p' | head -n 1`], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
-    assert.equal(sa.stdout.trim(), 'f'.repeat(40));
-  });
   // Read-only scan of the tree. Comments are dropped, so prose about "healthy" is not a read.
   const READS_HEALTHY = /["']healthy["']|\.healthy\b|\bhealthy:\s*(true|false)|payload\.healthy/;
   const scanFor = (roots) => {
@@ -195,7 +192,6 @@ describe('the DEPLOY path never reads `healthy` (an honest false must not fail a
   // DEPLOY path: decides whether a build is serving. Must never read `healthy`.
   const DEPLOY_PATH = ['scripts/deploy', 'scripts/new-box', 'infra', '.github/workflows/deploy-box.yml'];
   // MONITORS: read `healthy` by design (a red status card or a red smoke unit is their job).
-  // The deploy-path directory holds the monitor's systemd wrapper (empire-smoke.sh), which only execs it.
   const MONITORS = ['integrations/smoke/empire-smoke.js'];
 
   it('DEPLOY path: no deploy script, unit or workflow reads the `healthy` field of this document', () => {
@@ -206,8 +202,8 @@ describe('the DEPLOY path never reads `healthy` (an honest false must not fail a
 
   it('MONITORS read `healthy` by design: the estate smoke probe (integrations/, read-only here) does, so an honest false turns IT red, never a deploy', () => {
     assert.deepEqual(scanFor(MONITORS), MONITORS, 'the scan must see the smoke probe read healthy (positive control for the deploy-path scan above)');
-    const wrapper = fs.readFileSync(path.join(ROOT, 'scripts/deploy/empire-smoke.sh'), 'utf8');
-    assert.match(wrapper, /empire-smoke\.js/, 'the systemd wrapper runs that probe; it is a monitor, not a deploy step');
+    const workflow = fs.readFileSync(path.join(ROOT, '.gluecron/workflows/estate-probe.yml'), 'utf8');
+    assert.match(workflow, /integrations\/smoke\/empire-smoke\.js/, 'the estate-probe workflow runs that probe (the box-161 systemd wrapper is retired); it is a monitor, not a deploy step');
     assert.deepEqual(scanFor(['.gluecron/workflows/estate-probe.yml']), [], 'the estate-probe workflow only runs the probe');
   });
 });

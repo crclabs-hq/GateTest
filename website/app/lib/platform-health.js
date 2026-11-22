@@ -60,7 +60,7 @@ function computePlatformHealth(input) {
       // The AI reading is the last recorded call (never a live paid call): `unknown` means no
       // call in the window, a quiet day, unverified rather than unhealthy. A failing reading
       // (down, degraded, missing) is still a reason; db and queue keep "unknown is not healthy".
-      if (name === 'ai' && c && c.status === 'unknown') { notes.push('ai_unverified'); continue; }
+      if (name === 'ai' && c && (c.status === 'unknown' || c.status === 'not-checked')) { notes.push('ai_unverified'); continue; }
       if (!c || c.status !== 'ok') reasons.push(`deep_${name}_not_ok`);
     }
   }

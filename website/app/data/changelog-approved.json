@@ -1,0 +1,64 @@
+{
+  "note": "Every published changelog line is read and approved here (key: merge sha + exact text). A line the rules select that is in neither list is not published and fails tests/release-notes.test.js: read it, then add it to approved or rejected. Keep both lists sorted by id, then text.",
+  "approved": [
+    {
+      "id": "1471009f70ee94c444d0f9d3f45c92bfbb548a48",
+      "text": "MCP: a requested licensed module that did not run is never a PASSED"
+    },
+    {
+      "id": "3a37ea81c29091bc63f0c26739f95bcef887445d",
+      "text": "Scan-status: a paid redirect no longer lands on \"No scan found\""
+    },
+    {
+      "id": "43309cb4ff327bc2eaf1539cbfd195e6774f33a4",
+      "text": "Webhook and retry rules: verification must gate the handler; retry storms caught, stream loops and collision retries left alone"
+    },
+    {
+      "id": "4a9343810b65526a4af58d70239142f6c20af17c",
+      "text": "Language rules: strings and comments masked for PHP, Ruby, C#, Kotlin, Swift; PHP output rule follows the value; info rules reported"
+    },
+    {
+      "id": "564cff912b7186277d51c65407fb207969952590",
+      "text": "WordPress modules: unverified vulnerability data removed, PHP support derived from dates, unknown means not checked"
+    },
+    {
+      "id": "628c045ef9e8ffcf01502dd2eb383e2f846d5ad8",
+      "text": "Web Headers: a single-value response header set twice is a finding"
+    },
+    {
+      "id": "741ddf8c2254e0169d02a3dd1dc2895e9e96b65c",
+      "text": "Flaky Tests: a test that collects evidence from a stub and never reads it"
+    },
+    {
+      "id": "824444f187e30fc259e74225839bba027ea5c18e",
+      "text": "Hosted: an \"X is absent\" check on a partial tree says NOT CHECKED when the tree lists X (cap, excluded lockfile, refused read)"
+    },
+    {
+      "id": "91afd2c64eb538d427111740b3ab162b027fc052",
+      "text": "WordPress probes: exposure judged by content against a soft-404 baseline; blocked, redirected or absent means not checked"
+    },
+    {
+      "id": "b8ff2cbf83234d785947ae6480f6d83571f5d1f2",
+      "text": "Live and browser modules: no URL, no browser or a refused scanner is not checked; a site that is down stays a finding"
+    },
+    {
+      "id": "c3cd6dd442828f70c6d04ca9f3bc32a533ac1af9",
+      "text": "CI Security: cache and artifact poisoning, OIDC in untrusted context, known-compromised actions, any-repo OIDC trust"
+    },
+    {
+      "id": "d47a98adcb398de478de2c5fecaa3eaefbc7a4db",
+      "text": "Scan: a read-partial scan because the git host timed out is retried once and reported as pending, not as a terminal error"
+    },
+    {
+      "id": "f51e786bd3b3e7389c991a38d3d41fa9ce52d43c",
+      "text": "Forensic Stub: a stop or delete command whose result is discarded, and a success claim made before a deferred effect has run"
+    }
+  ],
+  "rejected": [
+    {
+      "id": "fad1151d5d361306933eec76a11cbafd21399cc6",
+      "text": "Security rules: a guard is credited on evidence, not on a nearby keyword; a scanned repo's regex is never run by the regex engine",
+      "reason": "reads as a past weakness in our scanner; not publishable with that clause and titles are never hand-edited"
+    }
+  ]
+}

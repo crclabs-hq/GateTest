@@ -203,13 +203,17 @@ describe('env catalogue drift — every process.env read is catalogued or ignore
 
 describe('systemd: credentials only via EnvironmentFile, and the store file is the web unit\'s last', () => {
   const UNIT_DIR = path.join(ROOT, 'scripts', 'deploy', 'systemd');
-  const units = fs.readdirSync(UNIT_DIR).filter((f) => /\.(service|path|timer)$/.test(f));
+  // The web unit lives with the own-box units (the old gatetest-web@ template, box 161, is gone); it is
+  // judged by the same rules as every shared unit, with its own two ("last EnvironmentFile", "only reader").
+  const WEB_UNIT = 'gatetest-web.service';
+  const unitPath = (u) => (u === WEB_UNIT ? path.join(ROOT, 'infra', 'systemd', u) : path.join(UNIT_DIR, u));
+  const units = [...fs.readdirSync(UNIT_DIR).filter((f) => /\.(service|path|timer)$/.test(f)), WEB_UNIT];
   const CRED = /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|CREDENTIAL|API_?KEY|MASTER_KEY|DATABASE_URL)/i;
 
   it('no unit puts a credential-looking variable in Environment= (systemctl show exposes those to every local user)', () => {
     let envLines = 0;
     for (const u of units) {
-      for (const line of read(path.join(UNIT_DIR, u)).split('\n')) {
+      for (const line of read(unitPath(u)).split('\n')) {
         const m = /^\s*Environment=(.*)$/.exec(line);
         if (!m) continue;
         envLines += 1;
@@ -219,27 +223,27 @@ describe('systemd: credentials only via EnvironmentFile, and the store file is t
         }
       }
     }
-    assert.ok(envLines >= 1, 'control: Environment=PORT=%i is seen');
+    assert.ok(envLines >= 1, 'control: an Environment= line is seen');
     assert.match('Environment=STRIPE_SECRET_KEY=x'.split('=')[1], CRED, 'control: the pattern catches a credential name');
   });
 
-  it('gatetest-web@.service loads platform.env as its LAST EnvironmentFile', () => {
-    const lines = read(path.join(UNIT_DIR, 'gatetest-web@.service')).split('\n').filter((l) => /^EnvironmentFile=/.test(l));
+  it('gatetest-web.service loads platform.env as its LAST EnvironmentFile', () => {
+    const lines = read(unitPath(WEB_UNIT)).split('\n').filter((l) => /^EnvironmentFile=/.test(l));
     assert.equal(lines[lines.length - 1], 'EnvironmentFile=-/var/lib/gatetest/unit-env/platform.env');
     assert.ok(lines.length >= 2, 'the app env file still loads first');
   });
 
-  it('only the web template references the unit-env dir, except to hide it (InaccessiblePaths=)', () => {
+  it('only the web unit references the unit-env dir, except to hide it (InaccessiblePaths=)', () => {
     for (const u of units) {
-      const src = read(path.join(UNIT_DIR, u));
+      const src = read(unitPath(u));
       const refs = src.split('\n').filter((l) => !/^\s*#/.test(l) && l.includes('/var/lib/gatetest/unit-env'));
       for (const l of refs) {
-        const allowed = (u === 'gatetest-web@.service' && /^EnvironmentFile=-/.test(l))
+        const allowed = (u === WEB_UNIT && /^EnvironmentFile=-/.test(l))
           || (u === 'gatetest-secrets-apply.path' && /^PathChanged=/.test(l))
           || /^InaccessiblePaths=-\/var\/lib\/gatetest\/unit-env$/.test(l);
         assert.ok(allowed, `${u}: ${l}`);
       }
-      if (u.endsWith('.service') && u !== 'gatetest-web@.service') {
+      if (u.endsWith('.service') && u !== WEB_UNIT) {
         assert.match(src, /^InaccessiblePaths=-\/var\/lib\/gatetest\/unit-env$/m, `${u} must hide the rendered secrets`);
       }
     }

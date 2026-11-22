@@ -25,6 +25,7 @@ import {
   MODULE_LABELS,
   type FixResult,
   type ModuleResult,
+  type ScanResult,
   phaseOf,
   POLL_MS,
   isClean,
@@ -37,36 +38,6 @@ import { FixAuthPanel } from "./FixAuthPanel";
 import { UpgradeCards } from "./UpgradeCards";
 import { ResultSummary, StatsGrid } from "./ScanResultPanels";
 import { EndStatePanels, FixResultPanel, LookupFailed, ModuleRows, ScanHeader, ScanNotFound, WaitPanel } from "./ScanStatusPanels";
-
-interface FixableIssue {
-  file: string;
-  issue: string;
-  module: string;
-}
-
-interface ScanResult {
-  status: "complete" | "failed" | "expired";
-  modules: ModuleResult[];
-  totalModules: number;
-  completedModules: number;
-  totalIssues: number;
-  totalFixed: number;
-  duration: number;
-  repoUrl?: string;
-  tier?: string;
-  error?: string;
-  canRetry?: boolean;
-  fixableIssues?: FixableIssue[];
-  /** What the engine actually covered — /api/scan/run `coverage`. */
-  coverage?: { filesAnalysed: number | null; filesInRepo: number | null; truncated: boolean; engine: string | null; licensedNotChecked?: { module: string; label: string; reason: string }[] };
-  /** GT-3.12: the time budget cut the run, or (GT-F.94) a module did not complete and `partial.crashed` names it. `partial.sentence` is the one sentence every surface prints. */
-  partial?: { status: "PARTIAL" | "NOT_CHECKED"; ran: number; intended: number; deferred: number; seconds: number | null; crashed?: string[]; sentence: string } | null;
-  checked?: "full" | "partial" | "not_checked";
-  /** GT-F.99: a CI fix that could not run for this repository (`ci_fix.not_checked`); absent when none. */
-  ciFix?: { status: "not_checked"; sentence: string } | null;
-  /** The engine's verdict and what the budget never started (`deferred[].module`): names the modules that did not run. */
-  engineMeta?: { gateStatus?: string; deferred?: Array<{ module: string }> } | null;
-}
 
 const EMPTY_RESULT = { modules: [] as ModuleResult[], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 0 };
 
