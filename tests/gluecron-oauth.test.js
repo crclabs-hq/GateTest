@@ -240,7 +240,7 @@ describe('route wiring (source level)', () => {
     assert.doesNotMatch(cb, /\/dashboard\?error=/);
     const { ERROR_COPY } = require('../website/app/lib/sign-in-providers.js');
     for (const c of codes) assert.equal(typeof ERROR_COPY[c], 'string', `copy for ${c}`);
-    assert.equal(ERROR_COPY.gluecron_user_failed, 'Gluecron did not return your profile. Start again.');
+    assert.equal(ERROR_COPY.gluecron_user_failed, 'Merjax did not return your profile. Start again.');
   });
 
   it('both upstream calls carry the 5 s deadline; nothing logs a token', () => {

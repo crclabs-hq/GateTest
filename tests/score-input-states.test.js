@@ -120,13 +120,16 @@ describe('/api/score route: 400 before any work', () => {
     const store = require('../website/app/lib/scan-history-store.js');
     const seen = { sql: 0, lookups: 0 };
     class Resp { constructor(body, init) { this.body = body; this.status = (init && init.status) || 200; this.headers = (init && init.headers) || {}; } static json(b, init) { return new Resp(JSON.stringify(b), init); } }
+    const storeMock = {
+      SCAN_HOSTS: store.SCAN_HOSTS, canonicalScanHost: store.canonicalScanHost, countModuleStatuses: () => ({ passed: 1 }),
+      getLatestScanForRepo: async () => { seen.lookups += 1; if (opts.throws) throw new Error('db down'); return opts.row || null; },
+    };
+    const lib = loadTsRoute('app/lib/public-score.ts', { '@/app/lib/db-driver.js': { createSql: () => { seen.sql += 1; return () => []; } }, '@/app/lib/scan-history-store': storeMock });
     const mod = loadTsRoute('app/api/score/route.ts', {
       'next/server': { NextResponse: Resp, NextRequest: class {} },
-      '@/app/lib/db-driver.js': { createSql: () => { seen.sql += 1; return () => []; } },
-      '@/app/lib/scan-history-store': {
-        SCAN_HOSTS: store.SCAN_HOSTS, canonicalScanHost: store.canonicalScanHost, countModuleStatuses: () => ({ passed: 1 }),
-        getLatestScanForRepo: async () => { seen.lookups += 1; if (opts.throws) throw new Error('db down'); return opts.row || null; },
-      },
+      '@/app/lib/public-score': lib,
+      '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
+      '@/app/lib/scan-history-store': storeMock,
     });
     return { GET: mod.GET, seen };
   }
@@ -212,9 +215,9 @@ describe('form and page: every state is designed and true', () => {
   it('the result page validates name and host before it fetches, bounds the fetch, and tells down from none', () => {
     assert.ok(page.indexOf('validName(owner, repo, host)') < page.indexOf('await fetchScore(owner, repo, host === "github.com"'));
     assert.match(page, /nameOk && host/);
-    assert.match(page, /AbortSignal\.timeout\(/);
-    assert.match(page, /if \(!res\.ok\) return down/);
-    for (const s of ['Could not check just now', 'That is not a repository address', 'That host is not supported', 'hasn&apos;t been scanned yet']) assert.ok(page.includes(s), s);
+    assert.doesNotMatch(page, /fetch\(/, 'the page reads the store, never its own public URL');
+    assert.match(page, /catch \{\s*return down;/);
+    for (const s of ['Could not check just now', 'That is not a repository address', 'That host is not supported', 'There is no public score for']) assert.ok(page.includes(s), s);
     assert.ok(!/private/i.test(page.replace(/\/\*[\s\S]*?\*\//g, '')), 'the no-scan text must not say or hint whether a repository is private');
   });
   it('long names wrap instead of overflowing', () => assert.ok((page.match(/\[overflow-wrap:anywhere\]/g) || []).length >= 3));

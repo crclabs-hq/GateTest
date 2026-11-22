@@ -41,7 +41,7 @@ const { withPaidRun } = require("@/app/lib/server-spend-guard") as {
 // Wire contract reference: Gluecron.com/GATETEST_HOOK.md — each repo keeps its
 // own copy per the HTTP-only coupling rule.
 import { sendGluecronCallback, validEventId } from "@/app/lib/gluecron-callback";
-import { extractIssuesFromModules } from "@/app/lib/issue-extractor";
+import { extractIssuesFromModules, type ModuleLike } from "@/app/lib/issue-extractor";
 import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
 
 // GT-3.12 — a scan cut short by its time budget is partial or not checked,
@@ -701,6 +701,9 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
       name: m.name as string,
       status: m.status as string,
       details: (m.details as string[]) || undefined,
+      // The structured findings ride through so this route extracts from the exact file/line, not the name.
+      // A redacted module has none (scan-redaction.js drops them), so it extracts nothing.
+      findings: m.findings as ModuleLike["findings"],
     })),
     { failedOnly: false }
   );

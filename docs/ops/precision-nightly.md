@@ -241,6 +241,15 @@ its job.
 
 ## The ratchet rule
 
+**The merge gate refuses any loosening (GT-S.13).** `tests/precision-ratchet.test.js`
+compares the tree against the PR base (`PR_BASE_SHA` / `GITHUB_BASE_SHA`, else the
+merge-base with `origin/main`) and fails if a ceiling was raised or removed, a
+`minBlocking` floor lowered, a corpus repo deleted, `MIN_JUDGED` /
+`PROVEN_BOUND` / `WARNING_BOUND` / `Z` lowered, or a rule's standing in
+`website/app/data/rule-standing.json` rose with no more judged findings. No base
+resolvable is reported NOT CHECKED, never a pass. There is no escape hatch.
+The nightly does not yet open a ratchet PR (it has no Merjax write token).
+
 Ceilings only go down (`--ratchet`), and only on the **whole corpus on the
 merged tree**: a ceiling lowered from one shard is a ceiling nobody measured
 the other nineteen repos against. The script refuses `--ratchet --shard`

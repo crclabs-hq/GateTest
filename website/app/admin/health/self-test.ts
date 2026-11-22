@@ -165,7 +165,7 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 /** The self-test headline: the worst row's mark, and a count of every state that is not a pass. */
 export function headlineOf(report: SelfTestReport | null): { mark: MarkKind; text: string } {
-  if (!report) return { mark: "notrun", text: "Not run yet — run the self-test to check every subsystem live" };
+  if (!report) return { mark: "notrun", text: "Not run yet — nothing runs it on its own; it runs when you press Run self-test" };
   const rows = rowsOf(report);
   const n = (s: RowState) => rows.filter((r) => r.state === s).length;
   const mark = worstMark(rows.map((r) => r.mark)) ?? "notrun";

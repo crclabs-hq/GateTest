@@ -58,7 +58,7 @@ Thirty-two libraries under `src/core` and `website/app/lib` are required by noth
 ## Notes
 
 - `GATETEST_FP_SLA_NETWORK_CHECK` is read only by the opt-in live check in `tests/false-positive-ledger.test.js`, and that check shells out to the GitHub CLI (`src/core/fp-sla-guard.js`), which repo work does not use. Class c: point it at Merjax before turning it on.
-- Box units: `gatetest-estate-sweep.timer`, the tick timers and `gatetest-empire-smoke.timer` are installed and enabled by hand on the box after it serves (`scripts/deploy/systemd/README.md`; `docs/ops/blocking-on-craig.json` `estate-sweep-timer-enable`). `scripts/new-box/bootstrap.sh` does not yet copy the empire-smoke units. Class d: boxes are Craig's.
+- Box units: `gatetest-estate-sweep.timer` and the tick timers are installed and enabled by hand on the box after it serves (`scripts/deploy/systemd/README.md`; `docs/ops/blocking-on-craig.json` `estate-sweep-timer-enable`). The `gatetest-empire-smoke` units were removed 2026-11-21 (the estate probe runs from `.gluecron/workflows/estate-probe.yml`). Class d: boxes are Craig's.
 - Workflows: `.gluecron/workflows/docker-build.yml` is dispatch-only by design (class b); every other Merjax workflow has a trigger.
 - Modules: all 124 earlier modules are registered and in a suite except the five dormant live probes (class d above). `cveFeed` makes 125.
 - `cveFeed` and our own repository: the feed reports 78 advisories (28 high) in our lockfiles today (KI 147), which is the product working. It is skipped on the merge gate's full-scan lane and the precision corpus because a live feed answers differently on the day an advisory is published; the nightly dogfood runs it report-only.

@@ -44,7 +44,7 @@ const faqItems = [
   },
   {
     q: "Does CodeQL require GitHub Advanced Security?",
-    a: `For public repositories on GitHub, CodeQL is free via GitHub Actions. For private repositories, CodeQL requires GitHub Advanced Security, which is priced per committer per month — a significant budget line for larger teams. GateTest charges per scan ($99 for every module that applies to a repository (${FULL_SCAN_MODULES} of the ${TOTAL_MODULES}), no per-seat licensing) and works with any GitHub repository (public or private) as well as Gluecron-hosted repos.`,
+    a: `For public repositories on GitHub, CodeQL is free via GitHub Actions. For private repositories, CodeQL requires GitHub Advanced Security, which is priced per committer per month — a significant budget line for larger teams. GateTest charges per scan ($99 for every module that applies to a repository (${FULL_SCAN_MODULES} of the ${TOTAL_MODULES}), no per-seat licensing) and works with any GitHub repository (public or private) as well as Merjax-hosted repos.`,
   },
   {
     q: "Can CodeQL auto-fix vulnerabilities?",

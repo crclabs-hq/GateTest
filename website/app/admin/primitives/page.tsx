@@ -16,7 +16,10 @@ import { cookies } from "next/headers";
 import Link from "next/link";
 import { getAdminLoginFromCookiesAsync } from "../../lib/admin-session";
 import { ADMIN_READ_TIMEOUT_MS } from "../../lib/admin-fetch";
+import { notFound } from "next/navigation";
 import { PrimitivesFixture } from "./PrimitivesFixture";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { fixturesVisible } = require("./visible") as { fixturesVisible: (env: Record<string, string | undefined>) => boolean };
 
 export const dynamic = "force-dynamic";
 
@@ -37,6 +40,8 @@ export default async function AdminPrimitivesPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  // A fixture page with a deliberately failed read: never served by a production box.
+  if (!fixturesVisible(process.env)) notFound();
   const adminLogin = await getAdminLoginFromCookiesAsync(await cookies());
   if (!adminLogin) {
     return (

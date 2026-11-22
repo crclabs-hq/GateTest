@@ -13,10 +13,13 @@ const { loadTsRoute } = require('./helpers/load-ts-route');
 const store = require('../website/app/lib/scan-history-store.js');
 function load(row) {
   class Resp { constructor(body, init) { this.body = body; this.status = (init && init.status) || 200; this.headers = (init && init.headers) || {}; } static json(b, init) { return new Resp(JSON.stringify(b), { ...init, headers: { 'Content-Type': 'application/json', ...((init && init.headers) || {}) } }); } }
+  const storeMock = { SCAN_HOSTS: store.SCAN_HOSTS, canonicalScanHost: store.canonicalScanHost, countModuleStatuses: () => ({ passed: 1 }), getLatestScanForRepo: async () => row };
+  const lib = loadTsRoute('app/lib/public-score.ts', { '@/app/lib/db-driver.js': { createSql: () => () => [] }, '@/app/lib/scan-history-store': storeMock });
   return loadTsRoute('app/api/score/route.ts', {
     'next/server': { NextResponse: Resp, NextRequest: class {} },
-    '@/app/lib/db-driver.js': { createSql: () => () => [] },
-    '@/app/lib/scan-history-store': { SCAN_HOSTS: store.SCAN_HOSTS, canonicalScanHost: store.canonicalScanHost, countModuleStatuses: () => ({ passed: 1 }), getLatestScanForRepo: async () => row },
+    '@/app/lib/public-score': lib,
+    '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
+    '@/app/lib/scan-history-store': storeMock,
   }).GET;
 }
 const call = (GET, qs) => GET({ url: `https://example.test/api/score?${qs}` });
@@ -67,11 +70,11 @@ describe('badge compatibility: every URL shape the base answered for still answe
       }
     });
   }
-  it('the no-scan badge is byte-identical to the base (label owner/repo, value "GateTest ? (0/100)", no-cache)', async () => {
+  it('the no-scan badge is byte-identical to the base (label owner/repo, value "GateTest ? (0/100)", 60 s public cache)', async () => {
     const r = await call(load(null), 'owner=a&repo=b&format=badge');
     assert.match(r.body, />a\/b</);
     assert.match(r.body, />GateTest \? \(0\/100\)</);
-    assert.strictEqual(r.headers['Cache-Control'], 'no-cache');
+    assert.strictEqual(r.headers['Cache-Control'], 'public, max-age=60, s-maxage=60');
   });
 });
 
@@ -81,7 +84,7 @@ describe('badge refusals: an image, never a grade, with a deliberate cache', () 
       process.env.DATABASE_URL = 'postgres://x';
       const r = await call(load(row), qs);
       assert.deepStrictEqual([r.status, r.headers['Content-Type'], r.headers['X-Score-Status']], [status, type, tag]);
-      assert.strictEqual(r.headers['Cache-Control'], 'public, max-age=300');
+      assert.strictEqual(r.headers['Cache-Control'], 'public, max-age=60, s-maxage=60');
       assert.ok(!/GateTest [A-F] \(|\/100/.test(r.body));
       assert.ok(!/o{40}/.test(r.body), 'the refused name is not echoed into the image');
       const j = await call(load(row), qs.replace('&format=badge', ''));
@@ -90,13 +93,16 @@ describe('badge refusals: an image, never a grade, with a deliberate cache', () 
   }
   it('lookup down: grey image, 60 s public cache, status tag; JSON 503 no-store', async () => {
     process.env.DATABASE_URL = 'postgres://x';
+    const storeMock = { SCAN_HOSTS: store.SCAN_HOSTS, canonicalScanHost: store.canonicalScanHost, countModuleStatuses: () => ({ passed: 1 }), getLatestScanForRepo: async () => { throw new Error('down'); } };
+    const lib = loadTsRoute('app/lib/public-score.ts', { '@/app/lib/db-driver.js': { createSql: () => () => [] }, '@/app/lib/scan-history-store': storeMock });
     const GET = loadTsRoute('app/api/score/route.ts', {
       'next/server': { NextResponse: class { constructor(b, i) { this.body = b; this.status = (i && i.status) || 200; this.headers = (i && i.headers) || {}; } static json(b, i) { return new this(JSON.stringify(b), i); } }, NextRequest: class {} },
-      '@/app/lib/db-driver.js': { createSql: () => () => [] },
-      '@/app/lib/scan-history-store': { SCAN_HOSTS: store.SCAN_HOSTS, canonicalScanHost: store.canonicalScanHost, countModuleStatuses: () => ({ passed: 1 }), getLatestScanForRepo: async () => { throw new Error('down'); } },
+      '@/app/lib/public-score': lib,
+      '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
+      '@/app/lib/scan-history-store': storeMock,
     }).GET;
     const b = await call(GET, 'owner=a&repo=b&format=badge');
-    assert.deepStrictEqual([b.status, b.headers['Content-Type'], b.headers['Cache-Control'], b.headers['X-Score-Status']], [200, SVG, 'public, max-age=60', 'unavailable']);
+    assert.deepStrictEqual([b.status, b.headers['Content-Type'], b.headers['Cache-Control'], b.headers['X-Score-Status']], [200, SVG, 'public, max-age=60, s-maxage=60', 'unavailable']);
     const j = await call(GET, 'owner=a&repo=b');
     assert.deepStrictEqual([j.status, j.headers['Cache-Control']], [503, 'no-store']);
   });

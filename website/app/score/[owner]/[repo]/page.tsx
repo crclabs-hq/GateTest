@@ -2,7 +2,8 @@
  * GateTest Score — public quality score page.
  * /score/:owner/:repo
  *
- * Shows the public GateTest score for any scanned repository.
+ * Shows the GateTest score for a scanned PUBLIC repository. A private repository, or one whose visibility
+ * was never stated, shows exactly what an unscanned one shows.
  * Embeddable badge available at /api/score?owner=X&repo=Y&format=badge
  */
 import Link from "next/link";
@@ -10,6 +11,8 @@ import { cache } from "react";
 import type { Metadata } from "next";
 import { SITE_URL, siteUrl } from "@/app/lib/site-url";
 import { GLUECRON_DOOR_PATH } from "@/app/lib/gluecron-door";
+import { publicScoreFor, noPublicScore } from "@/app/lib/public-score";
+import { canonicalScanHost, SCAN_HOSTS } from "@/app/lib/scan-history-store";
 import PageHero from "../../../components/site/PageHero";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { validName, supportedHost, scanTarget } = require("../../parse-repo") as {
@@ -66,16 +69,16 @@ interface ScoreData {
 
 // One lookup per request, shared by the page and its metadata.
 const fetchScore = cache(async (owner: string, repo: string, host?: string): Promise<ScoreData> => {
-  // SITE_URL rather than a raw env read: the resolver strips a trailing slash,
-  // which a hand-typed env var usually has, and which turns this into a
-  // double-slash fetch.
-  const base = SITE_URL;
+  // Read straight from the store, never through our own public URL: the visibility gate lives in
+  // publicScoreFor, and no secret travels anywhere. A host this page does not know reads as no score.
   const down: ScoreData = { owner, repo, score: null, grade: null, label: null, color: null, unavailable: true };
+  const h = host || "github.com";
+  if (!(SCAN_HOSTS as string[]).includes(canonicalScanHost(h))) {
+    return noPublicScore(owner, repo) as ScoreData;
+  }
   try {
     // owner, repo and host were validated by the caller (letters, digits, `_`, `.`, `-`; a known host).
-    const res = await fetch(`${base}/api/score?owner=${owner}&repo=${repo}${host ? `&host=${encodeURIComponent(host)}` : ""}`, { cache: "no-store", signal: AbortSignal.timeout(8000) });
-    if (!res.ok) return down;
-    return await res.json();
+    return (await publicScoreFor(owner, repo, h)) as ScoreData;
   } catch {
     return down;
   }
@@ -141,7 +144,7 @@ export default async function ScorePage({
   return (
     <main>
       <PageHero
-        eyebrow="Public quality score"
+        eyebrow="Public repository score"
         align="center"
         title={
           <span className="[overflow-wrap:anywhere]">
@@ -251,7 +254,7 @@ export default async function ScorePage({
             <div className="font-display text-6xl font-semibold text-muted/30 mb-4" aria-hidden="true">?</div>
             <h2 className="font-display text-2xl font-bold text-foreground mb-2">No scans found</h2>
             <p className="text-foreground-secondary mb-8 [overflow-wrap:anywhere]">
-              {owner}/{repo} hasn&apos;t been scanned yet. Run a GateTest scan to get a public score.
+              There is no public score for {owner}/{repo}. Scores are shown only for public repositories that GateTest has scanned.
             </p>
             <a
               href={cta.href}
