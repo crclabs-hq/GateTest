@@ -158,6 +158,8 @@ function normalizeFindings(results, opts = {}) {
         // `file` is the first of them. Absent on every other finding.
         ...(Array.isArray(c.pages) && c.pages.length > 0 ? { pages: c.pages.slice() } : {}),
         message: String(c.message || c.name || ''),
+        // The raw reason a failure check could not run (src/core/diagnostic.js): local output only.
+        ...(typeof c.diagnostic === 'string' && c.diagnostic ? { diagnostic: c.diagnostic } : {}),
         suggestion: c.suggestion || c.fix || null,
         // Verified code quote (AI findings pass an evidence gate before
         // this field is populated) — reporters attach it so the reader

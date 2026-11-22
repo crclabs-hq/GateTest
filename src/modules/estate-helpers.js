@@ -209,7 +209,7 @@ async function queryAddresses(resolver, host) {
     try {
       for (const address of await resolver[fn](host)) out.addresses.push({ address, family });
     } catch (err) {
-      out.errors[family] = err.code || err.message; // error-ok — recorded and classified by the caller
+      out.errors[family] = err.code || 'ERR'; // error-ok — recorded and classified by the caller
     }
   }
   return out;
@@ -422,7 +422,7 @@ async function defaultTlsSans(host, opts = {}) {
       done({ san: cert && cert.subjectaltname ? cert.subjectaltname : '' });
     });
     socket.on('timeout', () => { socket.destroy(); done({ error: 'timeout' }); });
-    socket.on('error', (err) => done({ error: err.code || err.message }));
+    socket.on('error', (err) => done({ error: err.code || 'ERR' }));
   });
 }
 
