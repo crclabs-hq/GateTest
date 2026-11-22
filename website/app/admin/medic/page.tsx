@@ -14,6 +14,7 @@ import { cookies } from "next/headers";
 import Link from "next/link";
 import { getAdminLoginFromCookiesAsync } from "../../lib/admin-session";
 import { getDb } from "../../lib/db";
+import "../integrations/screens.css";
 
 // The medic dashboard lib is CommonJS (node:test requires it too).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -50,7 +51,7 @@ export default async function AdminMedicPage() {
       <div>
         <h1>Medic board</h1>
         <p>
-          Not signed in as admin. <Link href="/admin">Sign in at /admin</Link> first.
+          Not signed in as admin. <Link href="/admin" className="gt-link">Sign in at /admin</Link> first.
         </p>
       </div>
     );
@@ -65,7 +66,7 @@ export default async function AdminMedicPage() {
             <h1 className="text-lg font-semibold text-gray-900">Medic board</h1>
             <p className="text-xs text-gray-500">Platform self-test verdicts, the last action taken for each case and its delivery receipt. Read-only.</p>
           </div>
-          <Link href="/admin" className="text-xs text-indigo-700 hover:underline">Back to admin</Link>
+          <Link href="/admin" className="gt-link">Back to admin</Link>
         </div>
 
         {view.state === "not_checked" && (
@@ -77,7 +78,7 @@ export default async function AdminMedicPage() {
           <p className="text-sm text-gray-700">The board is empty: the medic has not swept yet. That is not the same as every case passing.</p>
         )}
         {view.state === "ok" && (
-          <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white">
+          <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white" tabIndex={0} role="region" aria-label="Medic board, scrolls sideways">
             <table className="w-full text-xs" aria-label="Medic board">
               <thead>
                 <tr className="text-left text-gray-500 bg-gray-50">

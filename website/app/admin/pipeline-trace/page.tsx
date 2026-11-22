@@ -77,9 +77,10 @@ export default function PipelineTracePage() {
       <LiveScanFeed />
 
       <p className="gt-ds-hint">
-        Pipeline trace reads GitHub&apos;s branch/runs/deployments APIs and probes the live URL directly. It can&apos;t
-        see inside the host (Vercel/Netlify build logs require host-level auth). The &lsquo;deploy&rsquo; stage uses
-        GitHub Deployments — Vercel and similar hosts register there.
+        Pipeline trace reads GitHub&apos;s branch, runs and deployments APIs and probes the live URL directly, so it
+        traces GitHub-hosted repositories only. It can&apos;t see inside the host&apos;s build logs, which need
+        host-level access. The &lsquo;deploy&rsquo; stage shows a deploy only when the host registers it as a GitHub
+        Deployment.
       </p>
     </div>
   );

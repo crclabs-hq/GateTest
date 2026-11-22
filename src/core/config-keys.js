@@ -17,11 +17,33 @@ const GATING_MODE_NOTE = 'gating.mode is not supported: this gate blocks on erro
 /** Same-concept substitutes, keyed on the exact unknown dotted path. */
 const KEY_HINTS = {
   gating: 'gate',
-  output: 'reporting',
-  artifacts: 'reporting.outputDir',
   // Per-module severity overrides exist (runner.js honours modules.<name>.severity); only the root key is inert.
   severity: 'modules.<name>.severity',
 };
+
+const NO_EQUIVALENT_NOTE = 'no effect; use --sarif/--junit';
+
+/**
+ * Keys that once looked like an output setting and are not one. A "did you
+ * mean" hint at `reporting` / `reporting.outputDir` was false: neither key
+ * picks a report format, so the honest answer is "no equivalent".
+ */
+const KEY_NOTES = {
+  output: 'no equivalent; use --sarif/--junit',
+  artifacts: 'no equivalent; use --sarif/--junit',
+  'reporting.formats': NO_EQUIVALENT_NOTE,
+};
+
+/** What runner.js accepts for `modules.<name>.severity`; "warn" is an alias for "warning". */
+const SEVERITY_ALIASES = { warn: 'warning' };
+const SEVERITIES = new Set(['error', 'warning', 'info']);
+
+/** One definition of the owner's severity word: the canonical value, or null when it is none of them. */
+function normalizeSeverity(value) {
+  if (typeof value !== 'string') return null;
+  const v = SEVERITY_ALIASES[value] || value;
+  return SEVERITIES.has(v) ? v : null;
+}
 
 /** Sections whose child keys are fixed by DEFAULT_CONFIG, so a typo inside is detectable. */
 const CLOSED_SECTIONS = ['reporting', 'scanning', 'gate', 'flaky', 'incremental', 'paths', 'ci', 'dependencyPolicy'];
@@ -69,7 +91,21 @@ function nestedUnknown(section, fileSection, knownChildren) {
   for (const child of Object.keys(fileSection)) {
     if (child.startsWith('$') || knownChildren.has(child)) continue;
     const near = nearestKey(child, knownChildren);
-    out.push(entry(`${section}.${child}`, near ? `${section}.${near}` : null));
+    const dotted = `${section}.${child}`;
+    if (KEY_NOTES[dotted]) { out.push(entry(dotted, null, KEY_NOTES[dotted])); continue; }
+    out.push(entry(dotted, near ? `${section}.${near}` : null));
+  }
+  return out;
+}
+
+/** `modules.<name>.severity` set to something the runner would drop: named, with its value. */
+function invalidSeverities(modules) {
+  const out = [];
+  for (const [name, cfg] of Object.entries(modules)) {
+    if (name.startsWith('$') || !isPlainObject(cfg) || !('severity' in cfg)) continue;
+    if (normalizeSeverity(cfg.severity) !== null) continue;
+    out.push(entry(`modules.${name}.severity`, null,
+      `value ${JSON.stringify(cfg.severity)} is not one of error, warning, info (or "warn"); it is ignored`));
   }
   return out;
 }
@@ -86,15 +122,19 @@ function findUnknownKeys(fileConfig, schema) {
   for (const key of Object.keys(fileConfig)) {
     if (key.startsWith('$')) continue;
     if (!rootKeys.has(key)) {
-      const hint = moduleNames.has(key) ? `modules.${key}` : (KEY_HINTS[key] || nearestKey(key, rootKeys));
+      const hint = moduleNames.has(key) ? `modules.${key}` : (KEY_HINTS[key] || (KEY_NOTES[key] ? null : nearestKey(key, rootKeys)));
       const note = key === 'gating' && isPlainObject(fileConfig[key]) && 'mode' in fileConfig[key]
-        ? GATING_MODE_NOTE : null;
+        ? GATING_MODE_NOTE : (KEY_NOTES[key] || null);
       out.push(entry(key, hint, note));
     } else if (CLOSED_SECTIONS.includes(key) && isPlainObject(fileConfig[key]) && isPlainObject(defaults[key])) {
       out.push(...nestedUnknown(key, fileConfig[key], new Set(Object.keys(defaults[key]))));
     } else if (key === 'modules' && isPlainObject(fileConfig.modules)) {
       const known = new Set([...moduleNames, ...Object.keys(defaults.modules || {})]);
       if (known.size > 0) out.push(...nestedUnknown('modules', fileConfig.modules, known));
+      out.push(...invalidSeverities(fileConfig.modules));
+    } else if (key === 'ignore' && isPlainObject(fileConfig.ignore)) {
+      // Only `ignore.paths` is read (runner.js _configIgnoreLines).
+      out.push(...nestedUnknown('ignore', fileConfig.ignore, new Set(['paths'])));
     }
   }
   return out;
@@ -113,4 +153,4 @@ function configIgnoredLine(config) {
   return `config: ${keys.length} keys not recognised and ignored: ${keys.join(', ')}`;
 }
 
-module.exports = { configIgnoredLine, findUnknownKeys, describeUnknownKey, nearestKey, editDistance, GATING_MODE_NOTE };
+module.exports = { normalizeSeverity, configIgnoredLine, findUnknownKeys, describeUnknownKey, nearestKey, editDistance, GATING_MODE_NOTE };

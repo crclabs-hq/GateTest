@@ -13,30 +13,15 @@ export const metadata: Metadata = {
     "Install GateTest on GitHub free. Every push and PR runs the full deterministic engine — secrets, security, CI hardening, supply chain, code quality and more — with results as commit statuses and PR comments.",
 };
 
+// What the next push produces, as a plain description, not sample output:
+// every line is a thing the App does (src/core/github-app-permissions.js lists
+// the calls). An invented terminal transcript used to stand here; public pages
+// show only real, reproducible results.
 const AFTER_INSTALL = [
-  { t: "info", text: "  GateTest detected push to feature/billing-overhaul" },
-  { t: "info", text: "  Running free deterministic gate — full suite, AI-powered modules skipped..." },
-  { t: "fail", text: "  [FAIL] secrets      — 1 issue" },
-  { t: "sep",  text: "" },
-  { t: "err",  text: "  ERR  secrets › src/billing/invoice.ts:94" },
-  { t: "dim",  text: "       hardcoded API key detected" },
-  { t: "sep",  text: "" },
-  { t: "sum",  text: "  Commit status: 1 error · advisory mode. PR comment posted." },
-  { t: "dim",  text: "  Block on it: set mode: strict in .gatetest.json." },
+  { label: "Commit status", text: "Posted on the pushed commit: passed, or the count of findings. Advisory by default." },
+  { label: "PR comment", text: "One comment per pull request with each finding's module, file and line." },
+  { label: "Blocking", text: "Off until you set mode: strict in .gatetest.json." },
 ];
-
-// Severity is the word ([FAIL], ERR) and its weight, never a warm or green
-// hue (design law); the accent marks a pass only.
-const T: Record<string, string> = {
-  info: "text-panel-muted",
-  pass: "text-accent-light",
-  fail: "text-panel-foreground font-semibold",
-  err:  "text-panel-foreground font-semibold",
-  dim:  "text-panel-muted",
-  sum:  "text-panel-foreground",
-  ok:   "text-accent-light font-semibold",
-  sep:  "block",
-};
 
 // The permission list is NOT written here. GitHub shows the real scopes on the
 // install screen, so this page and the App config must agree exactly — a page
@@ -83,12 +68,14 @@ function InstallButton() {
   return (
     <a
       href={appInstallUrl()}
-      className="btn-cta inline-flex items-center gap-2 px-8 py-3.5 text-sm font-semibold rounded-xl"
+      className="btn-cta inline-block px-8 py-3.5 text-sm font-semibold rounded-xl"
     >
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-        <path d={GITHUB_ICON} />
-      </svg>
-      Install GateTest on GitHub →
+      <span className="inline-flex items-center gap-2">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d={GITHUB_ICON} />
+        </svg>
+        Install GateTest on GitHub →
+      </span>
     </a>
   );
 }
@@ -102,18 +89,19 @@ export default function GitHubSetup() {
         lede={<>Free the moment you install: every push and PR runs the full deterministic engine — secrets, security, CI hardening, supply chain, code quality and more; only the AI-powered modules are skipped — with results posted as commit statuses and PR comments. Want AI code review on every push? Subscribe to Continuous. Want an auto-fix PR? Run a Scan + Fix or Forensic scan at <Link href="/" className="text-accent hover:underline">gatetest.io</Link>.</>}
         actions={<InstallButton />}
       >
-        {/* What happens after install — what the CI sees, so it stays a dark panel */}
-        <div className="rounded-xl bg-panel text-panel-foreground border border-panel-border overflow-hidden shadow-lg">
-          <div className="px-5 py-3 border-b border-panel-border bg-panel-alt">
-            <span className="text-xs font-mono text-panel-muted">what happens on the next push</span>
+        {/* What happens after install: a description, not sample output */}
+        <div className="card overflow-hidden">
+          <div className="px-5 py-3 border-b border-border section-alt">
+            <span className="text-xs font-mono text-muted">what the next push produces</span>
           </div>
-          <div className="p-5 font-mono text-xs space-y-1.5 overflow-x-auto">
-            {AFTER_INSTALL.map((l, i) =>
-              l.t === "sep" ? <div key={i} className="h-1.5" /> : (
-                <div key={i} className={`whitespace-pre ${T[l.t]}`}>{l.text}</div>
-              )
-            )}
-          </div>
+          <dl className="p-5 grid gap-4 text-sm">
+            {AFTER_INSTALL.map((l) => (
+              <div key={l.label} className="grid gap-1 sm:grid-cols-[8rem_1fr] sm:gap-4">
+                <dt className="font-semibold text-foreground">{l.label}</dt>
+                <dd className="text-muted m-0 break-words">{l.text}</dd>
+              </div>
+            ))}
+          </dl>
         </div>
       </PageHero>
 
