@@ -11,14 +11,27 @@ import PageHero from '../components/site/PageHero';
 import Section from '../components/site/Section';
 import StatTiles from '../components/site/StatTiles';
 import { siteUrl } from "@/app/lib/site-url";
+import { withDefaultOgImage } from "@/app/lib/seo/schema";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { salesPaused } = require("../lib/sales-pause") as { salesPaused: () => boolean };
 
-export const metadata: Metadata = {
-  // Not a working feature yet: reachable, not indexed (reversible).
+// Nothing can feed this registry today (a fix pull request is delivered only
+// by a paid Scan + Fix or Forensic scan, and paid scans are not on sale), so it
+// is reachable but not indexed. Reversible: drop `robots` once entries exist.
+// og:url is set explicitly so a shared link names this page, not the site root.
+export const metadata: Metadata = withDefaultOgImage({
   robots: { index: false, follow: true },
   alternates: { canonical: siteUrl("/fixes") },
   title: 'Fixed by GateTest — Public Fix Registry',
-  description: 'Every bug, vulnerability, and code issue fixed by GateTest — public proof from real repos.',
-};
+  description: 'Fix pull requests delivered by GateTest, shown anonymously. Empty until paid scans open.',
+  openGraph: {
+    title: 'Fixed by GateTest — Public Fix Registry',
+    description: 'Fix pull requests delivered by GateTest, shown anonymously. Empty until paid scans open.',
+    url: siteUrl("/fixes"),
+    siteName: 'GateTest',
+    type: 'website',
+  },
+});
 
 // Always dynamically rendered — live data, no static prerender
 export const dynamic = 'force-dynamic';
@@ -43,7 +56,10 @@ interface Stats {
   unique_repos: number;
 }
 
-const EMPTY_PAGE = { fixes: [] as Fix[], pagination: { page: 1, pageSize: 50, total: 0, totalPages: 0 } };
+// `failed` separates "the registry answered and is empty" from "it could not be
+// read just now": an unreadable registry is not a statement that no fixes exist.
+const EMPTY_PAGE = { fixes: [] as Fix[], pagination: { page: 1, pageSize: 50, total: 0, totalPages: 0 }, failed: false };
+const FAILED_PAGE = { ...EMPTY_PAGE, failed: true };
 const EMPTY_STATS: Stats = { total_fixes: 0, total_errors_fixed: 0, total_warnings_fixed: 0, unique_repos: 0 };
 
 // The registry is read from our own API. If that call cannot complete (the
@@ -51,15 +67,15 @@ const EMPTY_STATS: Stats = { total_fixes: 0, total_errors_fixed: 0, total_warnin
 // process) the page renders empty rather than 500ing — a public page must
 // never die on its own dependency (Forbidden #15; found by the 2026-09-10
 // render pass, where every width returned 500).
-async function fetchFixes(page = 1): Promise<{ fixes: Fix[]; pagination: Record<string, number> }> {
+async function fetchFixes(page = 1): Promise<{ fixes: Fix[]; pagination: Record<string, number>; failed: boolean }> {
   const base = siteUrl();
   try {
     const res = await fetch(`${base}/api/fixes?page=${page}`, { next: { revalidate: 60 } });
-    if (!res.ok) return EMPTY_PAGE;
+    if (!res.ok) return FAILED_PAGE;
     const data = await res.json();
-    return data.ok ? data : EMPTY_PAGE;
+    return data.ok ? { ...data, failed: false } : FAILED_PAGE;
   } catch {
-    return EMPTY_PAGE;
+    return FAILED_PAGE;
   }
 }
 
@@ -96,14 +112,14 @@ function repoShortName(repoName: string) {
 }
 
 export default async function FixesPage() {
-  const [{ fixes, pagination }, stats] = await Promise.all([fetchFixes(), fetchStats()]);
+  const [{ fixes, pagination, failed }, stats] = await Promise.all([fetchFixes(), fetchStats()]);
 
   return (
     <main>
       <PageHero
-        eyebrow="Public registry"
+        eyebrow={failed ? "Public registry" : fixes.length === 0 ? "Not open yet" : "Public registry"}
         title="Fixed by GateTest"
-        lede="Real bugs, vulnerabilities, and code issues fixed by GateTest across real repos. Every entry is a delivered PR."
+        lede="Fix pull requests that GateTest has delivered, listed without the repository name. An entry exists only for a fix that was really delivered."
         align="center"
       />
 
@@ -124,9 +140,25 @@ export default async function FixesPage() {
 
         {/* Fix list */}
         {fixes.length === 0 ? (
-          <div className="card text-center py-20 px-6 text-muted">
-            <p className="text-foreground font-semibold">No fixes recorded yet.</p>
-            <p className="text-sm mt-2">An entry is added only when GateTest delivers a fix PR, and paid fix PRs are not on sale yet.</p>
+          <div className="card py-12 px-6 text-muted max-w-[62ch] mx-auto" data-state={failed ? "not-checked" : "empty"}>
+            {failed ? (
+              <>
+                <p className="text-foreground font-semibold">The registry could not be read just now.</p>
+                <p className="text-sm mt-2">That says nothing about whether fixes exist. Try again shortly.</p>
+              </>
+            ) : (
+              <>
+                <p className="text-foreground font-semibold">This is not a registry with data yet.</p>
+                <p className="text-sm mt-2 leading-relaxed">
+                  A fix pull request is delivered by the paid Scan + Fix and Forensic scans.{" "}
+                  {salesPaused()
+                    ? "Paid scans are not on sale yet, so nothing has been recorded and no example entries are shown. Once they open, "
+                    : "None has been recorded yet and no example entries are shown. When one is delivered, "}
+                  it appears here with its tier, date and the modules that fired, under an anonymous label: the
+                  repository name and pull request link are never published.
+                </p>
+              </>
+            )}
           </div>
         ) : (
           <div className="space-y-3">
@@ -225,14 +257,14 @@ export default async function FixesPage() {
           </nav>
         )}
 
-        {/* CTA */}
+        {/* CTA — no price while paid scans are not on sale; the free scan is the honest next step. */}
         <div className="mt-16 rounded-2xl border border-accent/20 bg-accent/5 px-6 py-8 text-center">
-          <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-foreground mb-2">Want your repo in this list?</h2>
+          <h2 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-foreground mb-2">See what GateTest finds in your repo</h2>
           <p className="text-foreground-secondary text-sm mb-6">
-            GateTest scans your code. On Scan + Fix ($199) and Forensic Scan ($399) it fixes the issues and opens a PR. You merge. Done.
+            The free scan reads any public repository and lists what it finds. Fix pull requests come with the paid tiers.
           </p>
-          <Link href="/" className="btn-cta inline-flex items-center gap-2 px-6 py-3">
-            Scan your repo →
+          <Link href="/playground" className="btn-cta inline-flex items-center gap-2 px-6 py-3">
+            Scan a repo free →
           </Link>
         </div>
       </Section>
