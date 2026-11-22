@@ -19,6 +19,9 @@
  * exactly the word (`variant="..."`, `kind: '...'`), a lower-case word that is
  * one part of a kebab-case name (`todo-marker`), and any longer token
  * (`todoList`, `0xXXXX`, `XXXX-XXXX`).
+ * Which of those words is a stub and which is the SUBJECT of the line (a marker
+ * screen, a mask, a placeholder detector, prose about placeholders) is decided
+ * from the line's own evidence in no-slop-banned-words.js, which has the table.
  * Also: the two TypeScript suppression directives, in a comment; the `any`
  * annotation in .ts / .tsx / .mts / .cts code; an empty catch block, even with
  * `{` and `}` on two added lines (quiet when a comment of 10+ characters says
@@ -42,6 +45,7 @@ const { literalKindAt } = require('../core/source-strip');
 const { resolveDiffBase } = require('../core/diff-base');
 const { splitLines } = require('../core/text-lines');
 const { isSanctionedTodo } = require('./no-slop-lex');
+const { markerIsStub, placeholderStubs } = require('./no-slop-banned-words');
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const TS_EXTS = ['.ts', '.tsx', '.mts', '.cts'];
@@ -56,7 +60,6 @@ const WORDS = [
 const WORD_QUICK_RE = /todo|fixme|xxx|hack|implement|lorem|placeholder/i;
 // The stand-in word as a prop, attribute, class or pseudo-element name is not the word.
 const PLACEHOLDER_RE = /(?<![\w$.:-])placeholder(?![\w$=:/(-])/gi;
-const IDENTIFIER_USE_RE = /^\s*(?:[,})\]?;]|=>)/;
 const DIRECTIVE_RE = /@ts-(?:ignore|nocheck)\b/;
 const ANY_RE = /:\s*any(?![\w$])/;
 const CONSOLE_RE = /\bconsole\.log\b/;
@@ -145,17 +148,18 @@ function isQuotedValue(raw, m) {
 function wordLabels(raw, kindAt, isCode) {
   const labels = [];
   const name = (m) => m[0].replace(/\s+/g, ' ');
-  for (const re of WORDS) {
+  WORDS.forEach((re, group) => {
     for (const m of raw.matchAll(re)) {
       if (isKebabPart(raw, m) || (isCode && kindAt(m.index) === 'regex')) continue;
       if (isSanctionedTodo(raw, m.index, m[0].length) && (!isCode || kindAt(m.index) === 'comment')) continue;
+      // The four markers: a word that is the subject of the line (a screen, a mask, a list) is not one.
+      if (group === 0 && isCode && !markerIsStub(raw, m, kindAt(m.index))) continue;
       labels.push(name(m));
     }
-  }
+  });
+  if (isCode) return labels.concat(placeholderStubs(raw, kindAt, true));
   for (const m of raw.matchAll(PLACEHOLDER_RE)) {
-    const kind = isCode ? kindAt(m.index) : 'comment';
-    if (kind === 'regex' || (isQuotedValue(raw, m) && (kind !== 'comment' || !isCode))) continue;
-    if (kind === 'code' && IDENTIFIER_USE_RE.test(raw.slice(m.index + m[0].length))) continue;
+    if (isQuotedValue(raw, m)) continue; // markup: a quoted whole value is an attribute value, not prose
     labels.push(name(m));
   }
   return labels;
