@@ -41,7 +41,7 @@ describe('noSlop:banned-line - the comment grammar is closed', () => {
     assert.deepStrictEqual(miss.slice(0, 5), [], `${miss.length} of 2000 were quiet`);
   });
   it('a single outside word anywhere fires, in every position of a quiet sentence', () => {
-    const base = ['shows', 'the', 'upload', WORD, 'after', 'the', 'block'];
+    const base = ['shows', 'the', 'upload', WORD, 'until', 'the', 'block', 'loads'];
     for (let i = 0; i < base.length; i += 1) {
       const words = base.slice();
       words[i] = WORDS[i];

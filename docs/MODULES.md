@@ -91,20 +91,27 @@ Finish or flag, never fake (Craig 2026-11-04, "No-Slop Rules"; `docs/NO-SLOP-RUL
 
 Owned elsewhere, not re-detected: `throw new Error("not implemented")`, lorem ipsum / placeholder text and mock data (`claudeCompliance`); `@ts-ignore` / `any` (`typescriptStrictness`); empty catch (`errorSwallow`); `console.log` (`codeQuality`); mock fallbacks, hollow routes, dead `onClick` and `.only` (`forensicStub`).
 
-**`UI_COMMENT_GRAMMAR`, the closed vocabulary of a quiet placeholder comment** (`src/modules/no-slop-banned-words.js`; `tests/no-slop-banned-word-property.test.js` fails when this block and the exported constant differ by one word). A comment about the stand-in word is quiet only when every word is below and it takes the shape SHOW-VERB (`verbs`) + determiner + object + a temporal tail (opener from `tailOpeners`, at most `max.tail` more words), or HIDE-VERB / SWAP-VERB / MEASURE-VERB with an optional tail (a swap or measure verb may also take a `measureOpeners` tail), or object + is / are + `states` + a temporal tail, or object + `verbs3` + a temporal tail. A sentence that shows or keeps content with no transient condition fires. `conditioned` words stay only beside a `conditions` word. A leading phrase of at most `max.prefix` words from the vocabulary is allowed before the verb.
+**`UI_COMMENT_GRAMMAR`, the closed vocabulary of a quiet placeholder comment** (`src/modules/no-slop-banned-words.js`; `tests/no-slop-banned-word-property.test.js` fails when this block and the exported constant differ by one word). A comment about the stand-in word is quiet only when every word is below and it takes the shape SHOW-VERB (`verbs`) + determiner + object + a TEMPORARY tail, or a third person HIDE-VERB (`hideVerbs`) / SWAP-VERB / MEASURE-VERB with an optional tail (opener from `tailOpeners`, at most `max.tail` more words; a swap or measure verb may also take a `measureOpeners` tail), or a modal prefix + `modalHideVerbs`, or object + is / are + `states` + a temporary tail, or object + `goneStates` + any tail, or object + `verbs3` + a temporary tail, or object + `goneVerbs3` + any tail. A temporary tail is `tempOpeners` (until / during / before) + words, or `stateOpeners` (when / while) + a `whenStates` word and no `completeWords` word: a stand-in that persists once the data has arrived is shipped stand-in content, so `after` anything, and `when` + loaded / load, fire ("the placeholder is shown after load", "shows the placeholder text when the data is loaded"). A bare imperative `hide` fires like a bare `replace` or `clear`; a third person "hides the placeholder when loaded" is a description of the stand-in going away and stays quiet, as "replaces" does. Known quiet class: a bare measure imperative ("calculate the placeholder height", "position placeholder") is sizing work, not a stand-in shown to the user. A sentence that shows or keeps content with no transient condition fires. `conditioned` words stay only beside a `conditions` word. A leading phrase of at most `max.prefix` words from the vocabulary is allowed before the verb.
 
 ```text
 verbs: shows, show, renders, render, displays, display, keeps, sets, settles
-hideVerbs: hides, hide, clears
+hideVerbs: hides, clears
+modalHideVerbs: hide
 swapVerbs: replaces, swaps
 bareVerbs: calculates, calculate, measures, measure, positions, position, styles, sizes, animates, reserves, reads
 modifiers: a, an, the, its, this, that, each, upload, image, drag, drop, input, text, skeleton, loading, dashed, ghost, faint, generic, select, field, search, avatar, card, into
 propertyNouns: height, width, size, colour, color, text, style, opacity, position, element, node, row, cell, block, image, attribute, prop
-states: shown, displayed, rendered, hidden, replaced, swapped, visible, measured, positioned, styled, sized, reserved, kept, cleared, missing
-verbs3: shows, renders, appears, disappears, fades, carries
+states: shown, displayed, rendered, visible, kept
+goneStates: hidden, replaced, swapped, cleared, missing, measured, positioned, styled, sized, reserved
+verbs3: shows, renders, appears
+goneVerbs3: disappears, fades, carries
 tailOpeners: until, while, when, after, before, during
+tempOpeners: until, during, before
+stateOpeners: when, while
+whenStates: empty, loading, fetching, uploading, dragging, hydrating, focused
+completeWords: load, loads, loaded, mount, mounts, mounted, hydrated, uploaded, dropped, remounted
 measureOpeners: from, with
-tailWords: load, loads, loaded, loading, mount, mounts, mounted, hydration, hydrated, focus, focused, blur, input, typing, hover, drag, dragging, drop, dropped, upload, uploading, uploaded, reorder, remount, remounted, resize, scroll, font, size, metadata, aspect, ratio, markdown, content, data, image, block, cell, field, list, value, empty, the, a, an, is, are, its, it, of, and
+tailWords: load, loads, loaded, loading, fetching, hydrating, mount, mounts, mounted, hydration, hydrated, focus, focused, blur, input, typing, hover, drag, dragging, drop, dropped, upload, uploading, uploaded, reorder, remount, remounted, resize, scroll, font, size, metadata, aspect, ratio, markdown, content, data, image, block, cell, field, list, value, empty, the, a, an, is, are, its, it, of, and
 conditioned: data, value, content, list, empty
 conditions: load, loads, loaded, loading, empty, hydration, hydrated, mount, mounts, mounted
 prefixWords: would, can, could, by

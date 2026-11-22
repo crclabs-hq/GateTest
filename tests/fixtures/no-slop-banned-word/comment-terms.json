@@ -1,6 +1,5 @@
 [
 ["js","// the placeholder is shown until load\nexport const a = 1;\n"],
-["js","// Shows an upload placeholder after the block\nexport const a = 1;\n"],
 ["js","// Calculate placeholder height from the font size\nexport const a = 1;\n"],
 ["js","// would hide its placeholder.\nexport const a = 1;\n"],
 ["js","// Replaces the placeholder with markdown\nexport const a = 1;\n"],

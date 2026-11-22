@@ -129,29 +129,42 @@ const MISSING_SUBJECT_RE = /\bplaceholders?\s+(?:is|are)\s+missing\b/gi; // the 
  * stand-in word is quiet only when EVERY word is in this vocabulary and the words take one of these shapes
  * (W is the word the rule is named for, T a tail):
  *   S1  [prefix] SHOW-VERB det [modifiers] W [property noun] T       "Shows an upload W after the block"
- *   S1b [prefix] HIDE-VERB det [modifiers] W [property noun] [T]     "would hide its W"
+ *   S1b [prefix] MODAL [..] hide det [modifiers] W [property noun] [T]   "it would hide its W" (a bare imperative
+ *       "hide the W" fires, as a bare "replace" or "clear" does; a third person "hides" / "clears" takes S1b' below)
+ *   S1b' [prefix] hides|clears det [modifiers] W [property noun] [A]    "hides the W when loaded" (the stand-in goes away)
  *   S1c [prefix] SWAP-VERB det [modifiers] W [property noun] [T|U]   "Replaces the W with markdown"
  *   S1d [prefix] MEASURE-VERB [det] [modifiers] W [property noun] [T|U]   "Calculate W height from the font size"
  *   S2  [det] [modifiers] W [property noun] is|are STATE T           "the W is shown until load"
  *   S3  [det] [modifiers] W [property noun] SUBJECT-VERB T           "the W shows while loading"
- * A sentence that shows or keeps content with no transient condition describes shipped stand-in content, so
- * S1, S2 and S3 need a temporal tail T (until / while / when / after / before / during + at most 5 words);
- * U is a from / with tail, allowed only after a swap or measure verb. In a tail, the words in
+ * A sentence that shows or keeps the stand-in describes shipped stand-in content unless its tail says the stand-in
+ * is TEMPORARY, so S1 and the persistent S2 / S3 forms need a temporary tail T: until / during / before + at most 5
+ * words, or when / while + a word of `whenStates` (an empty / loading / fetching state) and no word of
+ * `completeWords`. `after` never qualifies, and neither does `when` + loaded / load. A stand-in that goes away
+ * (`goneStates`, `goneVerbs3`, a third person hides / clears / replaces / swaps) takes any tail A (`tailOpeners`).
+ * Known quiet class: a bare measure imperative ("calculate the W height", "position W") is sizing, not a stand-in
+ * shown to the user. U is a from / with tail, allowed only after a swap or measure verb. In a tail, the words in
  * `conditioned` (data, value, content, list, empty) stay only beside a load or empty-state word in
  * `conditions`. A word outside the vocabulary anywhere makes the comment fire.
  */
 const UI_COMMENT_GRAMMAR = Object.freeze({
   verbs: ['shows', 'show', 'renders', 'render', 'displays', 'display', 'keeps', 'sets', 'settles'],
-  hideVerbs: ['hides', 'hide', 'clears'],
+  hideVerbs: ['hides', 'clears'],
+  modalHideVerbs: ['hide'],
   swapVerbs: ['replaces', 'swaps'],
   bareVerbs: ['calculates', 'calculate', 'measures', 'measure', 'positions', 'position', 'styles', 'sizes', 'animates', 'reserves', 'reads'],
   modifiers: ['a', 'an', 'the', 'its', 'this', 'that', 'each', 'upload', 'image', 'drag', 'drop', 'input', 'text', 'skeleton', 'loading', 'dashed', 'ghost', 'faint', 'generic', 'select', 'field', 'search', 'avatar', 'card', 'into'],
   propertyNouns: ['height', 'width', 'size', 'colour', 'color', 'text', 'style', 'opacity', 'position', 'element', 'node', 'row', 'cell', 'block', 'image', 'attribute', 'prop'],
-  states: ['shown', 'displayed', 'rendered', 'hidden', 'replaced', 'swapped', 'visible', 'measured', 'positioned', 'styled', 'sized', 'reserved', 'kept', 'cleared', 'missing'],
-  verbs3: ['shows', 'renders', 'appears', 'disappears', 'fades', 'carries'],
+  states: ['shown', 'displayed', 'rendered', 'visible', 'kept'],
+  goneStates: ['hidden', 'replaced', 'swapped', 'cleared', 'missing', 'measured', 'positioned', 'styled', 'sized', 'reserved'],
+  verbs3: ['shows', 'renders', 'appears'],
+  goneVerbs3: ['disappears', 'fades', 'carries'],
   tailOpeners: ['until', 'while', 'when', 'after', 'before', 'during'],
+  tempOpeners: ['until', 'during', 'before'],
+  stateOpeners: ['when', 'while'],
+  whenStates: ['empty', 'loading', 'fetching', 'uploading', 'dragging', 'hydrating', 'focused'],
+  completeWords: ['load', 'loads', 'loaded', 'mount', 'mounts', 'mounted', 'hydrated', 'uploaded', 'dropped', 'remounted'],
   measureOpeners: ['from', 'with'],
-  tailWords: ['load', 'loads', 'loaded', 'loading', 'mount', 'mounts', 'mounted', 'hydration', 'hydrated', 'focus', 'focused', 'blur', 'input', 'typing', 'hover', 'drag', 'dragging', 'drop', 'dropped', 'upload', 'uploading', 'uploaded', 'reorder', 'remount', 'remounted', 'resize', 'scroll', 'font', 'size', 'metadata', 'aspect', 'ratio', 'markdown', 'content', 'data', 'image', 'block', 'cell', 'field', 'list', 'value', 'empty', 'the', 'a', 'an', 'is', 'are', 'its', 'it', 'of', 'and'],
+  tailWords: ['load', 'loads', 'loaded', 'loading', 'fetching', 'hydrating', 'mount', 'mounts', 'mounted', 'hydration', 'hydrated', 'focus', 'focused', 'blur', 'input', 'typing', 'hover', 'drag', 'dragging', 'drop', 'dropped', 'upload', 'uploading', 'uploaded', 'reorder', 'remount', 'remounted', 'resize', 'scroll', 'font', 'size', 'metadata', 'aspect', 'ratio', 'markdown', 'content', 'data', 'image', 'block', 'cell', 'field', 'list', 'value', 'empty', 'the', 'a', 'an', 'is', 'are', 'its', 'it', 'of', 'and'],
   conditioned: ['data', 'value', 'content', 'list', 'empty'],
   conditions: ['load', 'loads', 'loaded', 'loading', 'empty', 'hydration', 'hydrated', 'mount', 'mounts', 'mounted'],
   prefixWords: ['would', 'can', 'could', 'by'],
@@ -161,18 +174,24 @@ const alt = (list) => `(?:${list.join('|')})`;
 const UI_VOCABULARY = new Set(Object.entries(UI_COMMENT_GRAMMAR).filter(([k, v]) => Array.isArray(v) && k !== 'conditioned' && k !== 'conditions').flatMap(([, v]) => v).concat(WORD, 'is', 'are', 'stays', 'gets', 'was', 'were'));
 const G = UI_COMMENT_GRAMMAR;
 const TEMPORAL_TAIL = ` ${alt(G.tailOpeners)}(?: [a-z-]+){1,${G.max.tail}}`;
+// A tail that says the stand-in is TEMPORARY: until / during / before + words, or when / while + an empty / loading
+// state word with no completion word (loaded, load, mounted...). `after`, and `when` + loaded, are not temporary.
+const TEMP_TAIL = ` (?:${alt(G.tempOpeners)}(?: [a-z-]+){1,${G.max.tail}}|${alt(G.stateOpeners)}(?=(?: [a-z-]+){1,${G.max.tail}}$)(?!(?: [a-z-]+)* ${alt(G.completeWords)}(?= |$))(?: [a-z-]+)*? ${alt(G.whenStates)}(?: [a-z-]+)*)`;
 const ANY_TAIL = ` ${alt([...G.tailOpeners, ...G.measureOpeners])}(?: [a-z-]+){1,${G.max.tail}}`;
 const DETERMINER = alt(['the', 'a', 'an', 'its', 'this', 'that', 'each']);
 const OBJECT = `(?:${alt(G.modifiers)} ){0,2}${WORD}(?: ${alt(G.propertyNouns)})?`;
 const SUBJECT = `(?:${DETERMINER} )?${OBJECT}`;
 const PREFIX = `^(?:[a-z-]+ ){0,${G.max.prefix}}`;
 const UI_SENTENCE_RES = [
-  new RegExp(`${PREFIX}${alt(G.verbs)} ${DETERMINER} ${OBJECT}${TEMPORAL_TAIL}$`),
+  new RegExp(`${PREFIX}${alt(G.verbs)} ${DETERMINER} ${OBJECT}${TEMP_TAIL}$`),
   new RegExp(`${PREFIX}${alt(G.hideVerbs)} ${DETERMINER} ${OBJECT}(?:${TEMPORAL_TAIL})?$`),
+  new RegExp(`^(?:[a-z-]+ ){0,${G.max.prefix}}${alt(G.prefixWords)} (?:[a-z-]+ ){0,2}${alt(G.modalHideVerbs)} ${DETERMINER} ${OBJECT}(?:${TEMPORAL_TAIL})?$`),
   new RegExp(`${PREFIX}${alt(G.swapVerbs)} ${DETERMINER} ${OBJECT}(?:${ANY_TAIL})?$`),
   new RegExp(`${PREFIX}${alt(G.bareVerbs)} (?:${DETERMINER} )?${OBJECT}(?:${ANY_TAIL})?$`),
-  new RegExp(`^${SUBJECT} ${alt(['is', 'are', 'stays', 'gets', 'was', 'were'])} ${alt(G.states)}${TEMPORAL_TAIL}$`),
-  new RegExp(`^${SUBJECT} ${alt(G.verbs3)}${TEMPORAL_TAIL}$`),
+  new RegExp(`^${SUBJECT} ${alt(['is', 'are', 'stays', 'gets', 'was', 'were'])} ${alt(G.states)}${TEMP_TAIL}$`),
+  new RegExp(`^${SUBJECT} ${alt(['is', 'are', 'stays', 'gets', 'was', 'were'])} ${alt(G.goneStates)}${TEMPORAL_TAIL}$`),
+  new RegExp(`^${SUBJECT} ${alt(G.verbs3)}${TEMP_TAIL}$`),
+  new RegExp(`^${SUBJECT} ${alt(G.goneVerbs3)}${TEMPORAL_TAIL}$`),
 ];
 // Forms a comment may take that are not sentences: a CSS / selector form and a param tag line.
 const UI_FORM_RES = [/::placeholder|data-\[placeholder\]/, /^\s*@param\b/];
