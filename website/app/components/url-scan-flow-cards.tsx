@@ -12,6 +12,7 @@ import {
   SEVERITY_STYLES,
 } from "./url-scan-flow-types";
 import { completenessForCard, partialPhrase } from "../lib/health-score";
+import { moduleLabel } from "../lib/module-labels";
 import { customerReason, customerSummary, summarizeNotChecked } from "../lib/not-checked-copy";
 import { FindingWrong } from "./FindingWrong";
 import { SalesClosedNote, SalesGate } from "./SalesGate";
@@ -97,7 +98,7 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
         <div className="flex flex-col items-center sm:items-start shrink-0">
           <p className="text-sm font-medium uppercase tracking-wider text-muted mb-1">Health Score</p>
           <div className="flex items-baseline gap-2">
-            <span className="text-7xl sm:text-8xl font-bold tabular-nums tracking-tight text-foreground">
+            <span className={`text-7xl sm:text-8xl font-bold tabular-nums tracking-tight ${noGrade ? "text-muted" : "text-foreground"}`}>
               {noGrade ? "—" : displayScore}
             </span>
             {!noGrade && <span className="text-2xl font-semibold text-muted">/ 100</span>}
@@ -144,7 +145,7 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
             totalModules={totalModules}
           />
           {scoreChangeNote && (
-            <p className="text-xs text-amber-800 bg-amber-50 ring-1 ring-inset ring-amber-200 rounded-lg px-3 py-2 mt-3">
+            <p className="text-xs text-amber-100 bg-amber-500/10 ring-1 ring-inset ring-amber-400/40 rounded-lg px-3 py-2 mt-3">
               {scoreChangeNote}
             </p>
           )}
@@ -169,7 +170,7 @@ export function StatCard({ label, value, accent }: { label: string; value: numbe
     rose: "text-rose-400",
     amber: "text-amber-400",
     slate: "text-slate-300",
-    teal: "text-accent",
+    teal: "text-sky-300",
   };
   return (
     <div className="rounded-2xl border border-border bg-[var(--surface-solid)] p-5">
@@ -197,7 +198,7 @@ export function FindingRow({ finding, index, scanId, tier }: { finding: Finding;
               {sev.label}
             </span>
             {finding.highSignal && (
-              <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-orange-50 text-orange-700 ring-1 ring-inset ring-orange-200">
+              <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-orange-500/15 text-orange-200 ring-1 ring-inset ring-orange-400/40">
                 High signal
               </span>
             )}
@@ -208,13 +209,13 @@ export function FindingRow({ finding, index, scanId, tier }: { finding: Finding;
             )}
             {(finding.verdictSource === "model" || finding.verdictSource === "mixed") && (
               <span
-                className="text-xs font-medium px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-200"
+                className="text-xs font-medium px-2 py-0.5 rounded-md bg-slate-500/15 text-slate-200 ring-1 ring-inset ring-slate-400/40"
                 title="This finding's verdict came from a model reviewing the code, not a deterministic rule."
               >
                 Model-judged
               </span>
             )}
-            <span className="text-xs font-mono text-muted truncate">{finding.module}</span>
+            <span className="text-xs text-muted truncate">{moduleLabel(finding.module)}</span>
           </div>
           <h3 className="font-semibold text-foreground leading-snug">{finding.title}</h3>
         </div>
@@ -315,7 +316,7 @@ export function ModuleChecksCard({ moduleChecks }: { moduleChecks?: ModuleCheckS
         {moduleChecks.map((m) => (
           <div key={m.module}>
             <div className="flex items-center gap-2">
-              <p className="text-sm font-semibold text-foreground">{m.module}</p>
+              <p className="text-sm font-semibold text-foreground">{moduleLabel(m.module)}</p>
               {typeof m.duration === "number" && (
                 <span className="text-xs font-mono text-muted">{m.duration}ms</span>
               )}
@@ -331,8 +332,8 @@ export function ModuleChecksCard({ moduleChecks }: { moduleChecks?: ModuleCheckS
                     key={c.name}
                     className={`text-xs font-mono px-2 py-0.5 rounded-md ring-1 ring-inset ${
                       c.passed
-                        ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-                        : "bg-rose-50 text-rose-700 ring-rose-200"
+                        ? "bg-emerald-500/15 text-emerald-200 ring-emerald-400/40"
+                        : "bg-rose-500/15 text-rose-200 ring-rose-400/40"
                     }`}
                   >
                     {c.passed ? "✓" : "✗"} {c.name}

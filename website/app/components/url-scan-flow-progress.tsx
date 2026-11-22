@@ -3,11 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import { type ModuleProgress, type RuntimeBlock, MODULE_TICKER } from "./url-scan-flow-types";
 import { runtimeNotRunExplanation } from "@/app/lib/web-runtime-reasons";
+import { moduleLabel } from "@/app/lib/module-labels";
 import { customerReason } from "@/app/lib/not-checked-copy";
 
 export function LiveModuleTicker({ modules, elapsedSec }: { modules: ModuleProgress[]; elapsedSec: number }) {
   return (
-    <div className="rounded-3xl border border-border bg-white p-6 sm:p-8" role="status" aria-live="polite">
+    <div className="rounded-3xl border border-border bg-[var(--surface-solid)] p-6 sm:p-8" role="status" aria-live="polite">
       <div className="flex items-center justify-between mb-5">
         <div className="flex items-center gap-3">
           <span className="w-3 h-3 rounded-full bg-accent animate-pulse" aria-hidden />
@@ -36,12 +37,12 @@ export function LiveModuleTicker({ modules, elapsedSec }: { modules: ModuleProgr
                     : done
                     ? "bg-emerald-500 text-white"
                     : notChecked
-                    ? "bg-slate-200 text-slate-500"
+                    ? "bg-white/10 text-slate-300"
                     : skipped
-                    ? "bg-slate-200 text-slate-500"
+                    ? "bg-white/10 text-slate-300"
                     : running
-                    ? "bg-accent/15 text-accent"
-                    : "bg-slate-100 text-slate-400"
+                    ? "bg-accent/20 text-sky-300"
+                    : "bg-white/10 text-slate-300"
                 }`}
                 aria-hidden
               >
@@ -58,16 +59,16 @@ export function LiveModuleTicker({ modules, elapsedSec }: { modules: ModuleProgr
                 ) : null}
               </span>
               <span className={`flex-1 ${done ? "text-foreground" : running ? "text-foreground font-medium" : "text-muted"}`}>
-                {m.name}
+                {moduleLabel(m.name)}
               </span>
               {done && hasIssues && (
-                <span className="text-xs font-mono text-amber-700">
+                <span className="text-xs font-mono text-amber-300">
                   {m.errors ? `${m.errors}E` : ""}
                   {m.errors && m.warnings ? " · " : ""}
                   {m.warnings ? `${m.warnings}W` : ""}
                 </span>
               )}
-              {done && !hasIssues && <span className="text-xs font-mono text-emerald-700">clean</span>}
+              {done && !hasIssues && <span className="text-xs font-mono text-emerald-300">clean</span>}
               {skipped && <span className="text-xs text-muted italic">skipped</span>}
               {notChecked && (
                 <span className="text-xs text-muted italic" title={customerReason(m.reason, m.name)}>
@@ -89,7 +90,7 @@ export function ProgressTicker({ suite, elapsedSec }: { suite: "web" | "wp"; ela
   const items = MODULE_TICKER[suite];
   const activeIndex = Math.min(items.length - 1, Math.floor(elapsedSec / 1.6));
   return (
-    <div className="rounded-3xl border border-border bg-white p-6 sm:p-8" role="status" aria-live="polite">
+    <div className="rounded-3xl border border-border bg-[var(--surface-solid)] p-6 sm:p-8" role="status" aria-live="polite">
       <div className="flex items-center justify-between mb-5">
         <div className="flex items-center gap-3">
           <span className="w-3 h-3 rounded-full bg-accent animate-pulse" aria-hidden />
@@ -110,7 +111,7 @@ export function ProgressTicker({ suite, elapsedSec }: { suite: "web" | "wp"; ela
             >
               <span
                 className={`shrink-0 w-5 h-5 rounded-full flex items-center justify-center ${
-                  done ? "bg-emerald-500 text-white" : active ? "bg-accent/15 text-accent" : "bg-slate-100 text-slate-400"
+                  done ? "bg-emerald-500 text-white" : active ? "bg-accent/20 text-sky-300" : "bg-white/10 text-slate-300"
                 }`}
                 aria-hidden
               >
@@ -144,16 +145,16 @@ export function ProgressTicker({ suite, elapsedSec }: { suite: "web" | "wp"; ela
  */
 export function RuntimeUnavailable({ reason }: { reason?: string | null }) {
   return (
-    <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5 ring-1 ring-amber-100" role="status">
+    <div className="rounded-2xl border border-amber-400/40 bg-amber-500/10 p-5 ring-1 ring-amber-400/20" role="status">
       <div className="flex items-start gap-3">
         <span className="shrink-0 mt-0.5 w-5 h-5 rounded-full bg-amber-500/15 flex items-center justify-center">
           <span className="w-2 h-2 rounded-full bg-amber-500" aria-hidden />
         </span>
         <div className="flex-1">
-          <p className="font-semibold text-amber-900 leading-tight">
+          <p className="font-semibold text-amber-100 leading-tight">
             {runtimeNotRunExplanation(reason)} Static checks ran.
           </p>
-          <p className="text-sm text-amber-900/80 mt-1">
+          <p className="text-sm text-amber-100/90 mt-1">
             Everything below comes from the static and network checks, and it&apos;s all real — but
             live JavaScript errors, hydration mismatches and CSP violations are <em>not</em>{" "}
             reflected in the score. Re-run the scan later, or email{" "}
@@ -227,14 +228,14 @@ export function RuntimePending({
   }, [pollUrl, timeoutSec]);
 
   return (
-    <div className="rounded-2xl border border-border bg-blue-50 p-5 ring-1 ring-blue-100">
+    <div className="rounded-2xl border border-sky-400/40 bg-sky-500/10 p-5 ring-1 ring-sky-400/20">
       <div className="flex items-start gap-3">
         <span className="shrink-0 mt-0.5 w-5 h-5 rounded-full bg-blue-500/15 flex items-center justify-center">
           <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" aria-hidden />
         </span>
         <div className="flex-1">
-          <p className="font-semibold text-blue-900 leading-tight">Live browser check running…</p>
-          <p className="text-sm text-blue-800/80 mt-1">
+          <p className="font-semibold text-sky-100 leading-tight">Live browser check running…</p>
+          <p className="text-sm text-sky-100/90 mt-1">
             We&apos;re loading your site in a real Chromium and watching for JavaScript errors,
             hydration mismatches, CSP violations and broken network requests. Usually 10-30 seconds. <span className="font-mono tabular-nums">{elapsed}s elapsed.</span>
           </p>

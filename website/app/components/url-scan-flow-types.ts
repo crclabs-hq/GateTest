@@ -258,20 +258,20 @@ export function gradeBandClasses(grade: "A" | "B" | "C" | "D" | "F" | null | und
 
 export const SEVERITY_STYLES: Record<Severity, { badge: string; text: string; dot: string; label: string }> = {
   error: {
-    badge: "bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200",
-    text: "text-rose-700",
+    badge: "bg-rose-500/15 text-rose-200 ring-1 ring-inset ring-rose-400/40",
+    text: "text-rose-300",
     dot: "bg-rose-500",
     label: "Error",
   },
   warning: {
-    badge: "bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200",
-    text: "text-amber-700",
+    badge: "bg-amber-500/15 text-amber-200 ring-1 ring-inset ring-amber-400/40",
+    text: "text-amber-300",
     dot: "bg-amber-500",
     label: "Warning",
   },
   info: {
-    badge: "bg-slate-50 text-slate-600 ring-1 ring-inset ring-slate-200",
-    text: "text-slate-600",
+    badge: "bg-slate-500/15 text-slate-200 ring-1 ring-inset ring-slate-400/40",
+    text: "text-slate-300",
     dot: "bg-slate-400",
     label: "Info",
   },

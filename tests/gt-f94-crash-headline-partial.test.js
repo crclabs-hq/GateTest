@@ -223,7 +223,8 @@ describe('GT-F.94 hosted scans: a crash is partial, never Passed', () => {
       assert.match(r.headline, /1 blocking finding in this change/);
       assert.doesNotMatch(r.headline, /Partial|Passed/);
       assert.match(r.body, /Did not complete:\*\* `syntax`/);
-      assert.match(r.body, /boom from syntax/);
+      assert.match(r.body, /could not complete on this scan/);
+      assert.doesNotMatch(r.body, /boom from syntax/);
       const g = gluecron.buildGluecronPayload({ repository: 'alice/webapp', sha: SHA, scanResult: crashAndBlocked });
       assert.strictEqual(g.status, 'failed');
     });

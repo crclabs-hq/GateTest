@@ -1,6 +1,7 @@
 ﻿"use client";
 
 import { notCheckedNotices } from "@/app/lib/scan-not-checked";
+import { customerDetail, customerFixError, customerReason } from "@/app/lib/not-checked-copy";
 import { cutOfResponse } from "@/app/lib/scan-outcome";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
@@ -343,7 +344,7 @@ export default function ScanStatus() {
         window.location.href = data.checkoutUrl;
       } else {
         // Say why (e.g. sales paused) instead of silently resetting the button.
-        setUpgradeError(data.error || "Could not start checkout. Please try again.");
+        setUpgradeError(data.error ? customerReason(data.error, undefined, "failed") : "Could not start checkout. Please try again.");
         setUpgradingToFix(false);
       }
     } catch {
@@ -518,7 +519,7 @@ export default function ScanStatus() {
                     totalIssues: data?.totalIssues || 0,
                     totalFixed: data?.totalFixed || 0,
                     duration: data?.duration || 0,
-                    error: data?.error || `Scan returned unexpected state: ${data?.status || "none"}`,
+                    error: data?.error ? customerReason(data.error, undefined, "failed") : `Scan returned unexpected state: ${data?.status || "none"}`,
                   });
                 } else {
                   setScanResult(data);
@@ -585,12 +586,12 @@ export default function ScanStatus() {
                   {mod.status === "failed" && mod.details && mod.details.length > 0 && (
                     <div className="mt-1 space-y-0.5">
                       {mod.details.map((d, i) => (
-                        <p key={i} className="text-xs text-amber-500 font-mono truncate">{d}</p>
+                        <p key={i} className="text-xs text-amber-500 font-mono truncate">{customerDetail(d)}</p>
                       ))}
                     </div>
                   )}
                   {mod.status === "skipped" && mod.skipped && (
-                    <p className="mt-1 text-xs text-slate-500 truncate">{mod.skipped}</p>
+                    <p className="mt-1 text-xs text-slate-500 truncate">{customerReason(mod.skipped, mod.name)}</p>
                   )}
                 </div>
 
@@ -684,7 +685,7 @@ export default function ScanStatus() {
               <ForensicFindingsTable
                 state={isFailed ? "failed" : isComplete ? "complete" : "scanning"}
                 rows={forensicRowsFromModules(scanResult.modules)}
-                error={scanResult.error}
+                error={scanResult.error ? customerReason(scanResult.error, undefined, "failed") : undefined}
               />
             )}
 
@@ -907,7 +908,7 @@ export default function ScanStatus() {
                           <details className="mt-3 text-xs text-green-800/80">
                             <summary className="cursor-pointer font-medium">{fixResult.errors.length} item{fixResult.errors.length > 1 ? "s" : ""} could not be auto-fixed</summary>
                             <ul className="mt-2 space-y-0.5 pl-3 list-disc">
-                              {fixResult.errors.map((e, i) => <li key={i}>{e}</li>)}
+                              {fixResult.errors.map((e, i) => <li key={i}>{customerFixError(e)}</li>)}
                             </ul>
                           </details>
                         )}
@@ -918,7 +919,7 @@ export default function ScanStatus() {
                             NOT a failure. Amber stays reserved for true errors. */}
                         <p className="text-sm font-bold text-slate-800 mb-1">Fix budget reached before a PR was ready</p>
                         <p className="text-xs text-slate-600">
-                          {fixResult.budget?.retry?.message || fixResult.error || "This run used its full AI budget before any fixes were ready to ship. Run the fix again from this page."}
+                          {fixResult.budget?.retry?.message || (fixResult.error ? customerReason(fixResult.error, undefined, "failed") : "") || "This run used its full AI budget before any fixes were ready to ship. Run the fix again from this page."}
                         </p>
                         <button
                           onClick={runFix}
@@ -930,10 +931,10 @@ export default function ScanStatus() {
                       </>
                     ) : (
                       <>
-                        <p className="text-sm font-bold text-amber-800">{fixResult.error || fixResult.message || "Fix could not complete"}</p>
+                        <p className="text-sm font-bold text-amber-800">{fixResult.error ? customerReason(fixResult.error, undefined, "failed") : fixResult.message || "Fix could not complete"}</p>
                         {fixResult.errors && fixResult.errors.length > 0 && (
                           <ul className="mt-2 text-xs text-amber-700 space-y-0.5">
-                            {fixResult.errors.slice(0, 5).map((e, i) => <li key={i}>&rarr; {e}</li>)}
+                            {fixResult.errors.slice(0, 5).map((e, i) => <li key={i}>&rarr; {customerFixError(e)}</li>)}
                           </ul>
                         )}
                         <button
@@ -1058,7 +1059,7 @@ export default function ScanStatus() {
         {isExpired && (
           <div className="text-center">
             <div className="p-5 rounded-xl bg-slate-50 border border-slate-200 mb-4">
-              <p className="font-bold text-slate-700">{scanResult?.error || "This checkout session expired."}</p>
+              <p className="font-bold text-slate-700">{scanResult?.error ? customerReason(scanResult.error, undefined, "failed") : "This checkout session expired."}</p>
               <p className="text-sm text-muted mt-1">Checkout was not completed. Start a new scan when you&apos;re ready.</p>
             </div>
             <Link href="/#pricing" className="btn-primary px-6 py-3 text-sm">Start New Scan</Link>
@@ -1072,7 +1073,7 @@ export default function ScanStatus() {
         {isFailed && (
           <div className="text-center">
             <div className="p-5 rounded-xl bg-amber-50 border border-amber-200 mb-4">
-              <p className="font-bold text-amber-700">{scanResult?.error || "Scan failed"}</p>
+              <p className="font-bold text-amber-700">{scanResult?.error ? customerReason(scanResult.error, undefined, "failed") : "Scan failed"}</p>
               <p className="text-sm text-muted mt-1">
                 Your payment is safe — a failed run is never charged twice. Re-run it now, or{" "}
                 <a

@@ -95,7 +95,7 @@ describe('each row says what happened to its module, by shape and word', () => {
 
   it('a module that ran no check is never "passed": thrown is failed to run, skipped is not checked with its reason', () => {
     assert.deepEqual(moduleOutcome({ name: 'x', status: 'failed', checks: 0, issues: 1 }), { glyph: 'failed', word: 'failed to run' });
-    assert.deepEqual(moduleOutcome({ name: 'x', status: 'skipped', checks: 0, skipped: 'scan time budget exceeded' }), { glyph: 'notChecked', word: 'not checked: scan time budget exceeded' });
+    assert.deepEqual(moduleOutcome({ name: 'x', status: 'skipped', checks: 0, skipped: 'scan time budget exceeded' }), { glyph: 'notChecked', word: 'not checked: the scan ran out of time before this check could start' });
     assert.deepEqual(moduleOutcome({ name: 'x', status: 'what' }), { glyph: 'notChecked', word: 'cannot tell' });
   });
 

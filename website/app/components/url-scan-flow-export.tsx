@@ -3,19 +3,21 @@
 import { useState } from "react";
 import { type Finding, type ScanResult, type Severity } from "./url-scan-flow-types";
 import { SITE_URL } from "@/app/lib/site-url";
+import { customerSummary, summarizeNotChecked } from "@/app/lib/not-checked-copy";
 
-function formatFindingsForAgent(result: ScanResult): string {
+export function formatFindingsForAgent(result: ScanResult): string {
   const lines: string[] = [];
   lines.push(`# GateTest scan report — paste-ready for your AI coding agent`);
   lines.push("");
   lines.push(`**Site scanned:** ${result.targetUrl}`);
   lines.push(`**Health Score:** ${result.healthScore.score} / 100 (Grade ${result.healthScore.grade})`);
-  lines.push(`**Summary:** ${result.healthScore.summary}`);
+  lines.push(`**Summary:** ${customerSummary(result.healthScore.summary, result.notCheckedModules?.length ?? 0, result.totalModules ?? 0)}`);
   if (result.notCheckedModules && result.notCheckedModules.length > 0) {
     // Issue #643 — say what was not checked wherever the result is read;
     // this export is pasted verbatim into an agent's context, so it needs
     // its own explicit line rather than relying on the summary sentence.
-    lines.push(`**Not checked:** ${result.notCheckedModules.length} of ${result.totalModules ?? result.notCheckedModules.length} modules — ${result.notCheckedModules.join(", ")} (no project files or fetched page were applicable to these on this URL-only scan).`);
+    const reasons = result.notCheckedReasons && result.notCheckedReasons.length > 0 ? result.notCheckedReasons : result.notCheckedModules.map((module) => ({ module, reason: "" }));
+    lines.push(`**Not checked:** ${result.notCheckedModules.length} of ${result.totalModules ?? result.notCheckedModules.length} checks did not run on this scan: ${summarizeNotChecked(reasons).map((l) => l.text).join("; ")}.`);
   }
   lines.push("");
   lines.push(`## Task for the agent`);

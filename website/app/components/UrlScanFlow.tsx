@@ -33,11 +33,11 @@ import type {
   UrlScanFlowProps,
 } from "./url-scan-flow-types";
 import { SiteGradeCard } from "./SiteGradeCard";
-import { customerSummary } from "../lib/not-checked-copy";
+import { customerScanError, customerSummary } from "../lib/not-checked-copy";
 import { HealthScoreCard, NotCheckedLines, StatCard, FindingRow, RecommendationCard, PaywallCard, ModuleChecksCard } from "./url-scan-flow-cards";
 import { SALES_PAUSED_LINE } from "@/app/lib/sales-pause";
 import { resultCardPlan } from "@/app/wp/result-card-plan";
-import { explainScoreChange } from "@/app/lib/health-score";
+import { completenessForCard, explainScoreChange } from "@/app/lib/health-score";
 import { PaymentNotChecked } from "@/app/components/PaymentNotChecked";
 import { encodeShareData, decodeShareData } from "@/app/lib/web-scan-share";
 import { LiveModuleTicker, ProgressTicker, RuntimePending, RuntimeUnavailable } from "./url-scan-flow-progress";
@@ -345,7 +345,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
         setPhase("payment-not-checked");
         return;
       }
-      setError(err instanceof Error ? err.message : "Network error — please try again.");
+      setError(customerScanError(err instanceof Error ? err.message : "Network error — please try again."));
       setPhase("error");
     } finally {
       abortRef.current = null;
@@ -473,9 +473,9 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
 
       {phase === "error" && (
         <div className="mt-10 max-w-2xl mx-auto">
-          <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 ring-1 ring-rose-100" role="alert">
-            <h2 className="font-semibold text-rose-900 mb-1">We couldn&apos;t scan that URL</h2>
-            <p className="text-sm text-rose-900/80">{error}</p>
+          <div className="rounded-2xl border border-rose-400/40 bg-rose-500/10 p-6 ring-1 ring-rose-400/20" role="alert">
+            <h2 className="font-semibold text-rose-100 mb-1">We couldn&apos;t scan that URL</h2>
+            <p className="text-sm text-rose-100/90">{error}</p>
             <button
               onClick={reset}
               className="mt-4 px-4 py-2 rounded-lg bg-rose-600 text-white font-medium hover:bg-rose-700 transition-colors"
@@ -594,10 +594,16 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
                 <CopyForAgentButton result={result} />
               </div>
             </div>
+          ) : completenessForCard({ completeness: result.healthScore?.completeness, notCheckedModules: result.notCheckedModules, totalModules: result.totalModules }).state === "none" ? (
+            // Nothing ran: there is no "no issues" to report, and a green card would be a false pass.
+            <div className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6 text-center">
+              <p className="text-foreground font-semibold">Nothing was checked, so there is nothing to report</p>
+              <p className="text-sm text-foreground-secondary mt-1">Run the scan again, or see the list above for why the checks did not run.</p>
+            </div>
           ) : (
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center">
-              <p className="text-emerald-900 font-semibold">No issues in the modules we ran</p>
-              <p className="text-sm text-emerald-900/80 mt-1">
+            <div className="rounded-2xl border border-emerald-400/40 bg-emerald-500/10 p-6 text-center">
+              <p className="text-emerald-100 font-semibold">No issues in the modules we ran</p>
+              <p className="text-sm text-emerald-100/90 mt-1">
                 Consider running a deeper suite to check more dimensions.
               </p>
             </div>

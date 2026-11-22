@@ -69,34 +69,50 @@ const ALLOWED = Object.freeze([
   { re: /^the URL could not be parsed$/, out: () => 'the URL could not be parsed' },
   { re: /^the URL is not https, so there is no TLS to probe$/, out: () => 'the URL is not https, so there is no TLS to probe' },
   { re: /^the page content is an iframe that this scan did not fetch$/, out: () => 'the page content is an iframe that this scan did not fetch' },
+  // cveFeed (src/modules/cve-feed.js): counts only.
+  { re: /^(?:NOT CHECKED: )?(\d+) dependencies not queried \(deadline or failed batch\), (\d+) advisories without detail(?:; no vulnerability found in the \d+ queried)?$/, out: (m) => `${m[1]} dependencies not queried (deadline or failed batch), ${m[2]} advisories without detail` },
+  { re: /^(?:NOT CHECKED: )?(\d+) advisories without detail$/, out: (m) => `${m[1]} advisories without detail` },
+  // The sentence customerCoverageReason() builds; matched so routing it twice is harmless.
+  { re: /^the git host answered HTTP (\d{3})$/, out: (m) => `the git host answered HTTP ${m[1]}` },
   { re: new RegExp(`^the (${GRADE_CHECKS}) check (did not finish|did not run|did not report a result|failed to run|was skipped)$`), out: (m) => `the ${m[1]} check ${m[2]}` },
 ]);
 
-/** Authored "nothing to read" skip sentences (website/app/lib/scan-modules/*.ts), matched whole, case-insensitive. */
-const ALLOWED_SKIPS = new Set([
-  'no .github/workflows/*.yml files found',
-  'no dependencies or lifecycle scripts to inspect',
-  'no dockerfile, kubernetes manifest, or terraform file found',
-  'no eligible source files for ai review',
-  'no files referenced auth primitives (jwt/session/bcrypt/cookie/password)',
-  'no files to analyse',
-  'no files to inspect',
-  'no jsx/tsx files to inspect',
-  'no link-bearing files found',
-  'no lintable source files',
-  'no non-test source files to inspect',
-  'no package.json at repo root',
-  'no readable files to parse',
-  'no source files to analyse',
-  'no source files to inspect',
-  'no sql migration files found',
-  'no test files found',
-  'repo tree empty',
-  // api/scan/fix/route.ts fix-report sections.
-  'not part of this tier',
-  'the request carried no original file contents to analyse',
-  'it is computed from the pair review, which failed',
-  'this run produced no result for it',
+/**
+ * Authored skip sentences (scan-modules/*.ts, gate-status.js, api/scan/fix/route.ts), matched whole and
+ * case-insensitively; the value is the CANONICAL text a page prints, never the input.
+ * Reasons that name a variable or a vendor are mapped to a neutral sentence here.
+ */
+const ALLOWED_SKIPS = new Map([
+  ...[
+    'no .github/workflows/*.yml files found',
+    'no dependencies or lifecycle scripts to inspect',
+    'no Dockerfile, Kubernetes manifest, or Terraform file found',
+    'No eligible source files for AI review',
+    'no files referenced auth primitives (jwt/session/bcrypt/cookie/password)',
+    'no files to analyse',
+    'no files to inspect',
+    'no JSX/TSX files to inspect',
+    'no link-bearing files found',
+    'no lintable source files',
+    'no non-test source files to inspect',
+    'no package.json at repo root',
+    'no readable files to parse',
+    'no source files to analyse',
+    'no source files to inspect',
+    'no SQL migration files found',
+    'no test files found',
+    'repo tree empty',
+    'not part of this tier',
+    'the request carried no original file contents to analyse',
+    'it is computed from the pair review, which failed',
+    'this run produced no result for it',
+    // gate-verdict.js neutralReason(): the vendor-neutral sentence for a missing AI provider.
+    'AI review is not configured for this scan',
+  ].map((t) => [t.toLowerCase(), t]),
+  // The time budget cut the module (BUDGET_SKIP_REASON in src/core/gate-status.js).
+  ['scan time budget exceeded', 'the scan ran out of time before this check could start'],
+  // scan-modules/ai.ts names a variable and a vendor; the page says neither.
+  ['anthropic_api_key not set — ai review skipped', 'AI review was not available on this scan'],
 ]);
 
 /** The rebuilt sentence when the reason is on the allowlist, else null. */
@@ -104,7 +120,9 @@ function allowedSentence(reason) {
   if (typeof reason !== 'string') return null;
   const t = reason.trim();
   if (t.length === 0 || t.length > 200) return null;
-  if (ALLOWED_SKIPS.has(t.toLowerCase())) return t;
+  const canonical = ALLOWED_SKIPS.get(t.toLowerCase());
+  if (canonical) return canonical;
+  if (/^AI review /i.test(t)) return 'AI review was not available on this scan';
   for (const a of ALLOWED) {
     const m = a.re.exec(t);
     if (m) return a.out(m);
@@ -159,6 +177,81 @@ function summarizeNotChecked(list) {
 }
 
 /**
+ * Why a hosted read covered only part of the repository (the archive fallback's cause). The cause is a
+ * fetch error's own text; the page gets the HTTP status when one is named, else the class sentence.
+ */
+function customerCoverageReason(reason) {
+  const text = typeof reason === 'string' ? reason : '';
+  const m = /(?:\bHTTP\s+|\banswered\s+|\bstatus\s+|\()([45]\d\d)\b/i.exec(text);
+  return m ? `the git host answered HTTP ${m[1]}` : customerReason(text, undefined, 'failed');
+}
+
+/**
+ * The root-cause block of a red run (src/core/root-cause.js). Its "why" for a crashed or timed-out module
+ * ends in the exception text; the page keeps the class and module and drops the text. Other classes
+ * (new findings, failing tests, unknown) are authored sentences and pass.
+ */
+function customerRootCause(rootCause) {
+  if (!rootCause || typeof rootCause.why !== 'string') return rootCause;
+  const config = /^config error: ([\w-]+) — /.exec(rootCause.why);
+  if (config) return { ...rootCause, why: `config error: ${config[1]} — the module could not complete on this scan` };
+  const budget = /^budget-limited: ([\w-]+) — /.exec(rootCause.why);
+  if (budget) return { ...rootCause, why: `budget-limited: ${budget[1]} — the module timed out before finishing` };
+  return rootCause;
+}
+
+/** Module detail lines that are crash text, not findings (scan-modules/index.ts). */
+const MODULE_FAULT_DETAIL = /^Module (error:|"[\w-]+" is listed in the tier)/;
+
+/**
+ * One module detail line. A finding's own detail (the customer's code, authored by a rule) passes;
+ * the runner's crash text ("Module error: <message>") becomes the "could not complete" sentence.
+ */
+function customerDetail(line) {
+  return typeof line === 'string' && MODULE_FAULT_DETAIL.test(line) ? customerReason(line, undefined, 'failed') : line;
+}
+
+const FIX_ERROR_LINE = /^(Could not generate|Skipped|Rejected|Failed to fix) ([\w@./+-]{1,200})\b/;
+const FIX_VERBS = { 'Could not generate': 'Could not generate', Skipped: 'Skipped', Rejected: 'Rejected', 'Failed to fix': 'Failed to fix' };
+
+/**
+ * One line of a fix run's `errors`: "<Verb> <path> ...: <raw reason>". The repository path is the
+ * customer's own and stays; the reason after it is mapped (a model's or a library's text never prints).
+ */
+function customerFixError(line) {
+  const text = typeof line === 'string' ? line : '';
+  const m = FIX_ERROR_LINE.exec(text);
+  if (!m) return customerReason(text, undefined, 'failed');
+  const rest = text.slice(m[0].length).replace(/^[^:]*:\s*/, '');
+  return `${FIX_VERBS[m[1]]} ${m[2]}: ${customerReason(rest, undefined, 'failed')}`;
+}
+
+/** The whole-scan failure messages our own /web routes and flow author for the visitor (matched whole). */
+const SCAN_ERRORS = new Set([
+  'Please paste a valid public website URL. Localhost and internal addresses are blocked.',
+  'Network error — please try again.',
+  'Scan failed. Please try a different URL.',
+  'Scan errored mid-stream',
+  'Unexpected scan failure',
+  'auth must be an object',
+  'auth.headers must be an object of header name → value',
+  'auth.cookie must be a non-empty single-line string',
+]);
+const SCAN_ERROR_FALLBACK = "We couldn't complete this scan. Please try again in a minute.";
+
+/**
+ * The failure sentence the scan page shows when the whole scan errored. An authored message passes; the
+ * engine's own text (a socket error, a path, "Scan failed: <message>") never does.
+ */
+function customerScanError(message) {
+  const t = typeof message === 'string' ? message.trim() : '';
+  if (SCAN_ERRORS.has(t)) return t;
+  const http = /^Scan failed \(HTTP (\d{3})\)$/.exec(t);
+  if (http) return `Scan failed (HTTP ${http[1]})`;
+  return SCAN_ERROR_FALLBACK;
+}
+
+/**
  * The web card's wording of the Health Score summary: the engine's sentence names modules in camelCase
  * ("12 of 20 modules not checked: tlsSecurity, ..."); the page says how many checks the score covers and
  * lets NotCheckedLines say which kinds did not run. The CLI keeps the engine's line.
@@ -172,4 +265,9 @@ function customerSummary(summary, notCheckedCount, totalModules) {
 }
 
 module.exports = {
-  customerSummary, classifyNotChecked, describeNotChecked, customerReason, summarizeNotChecked, allowedSentence };
+  customerSummary,
+  customerRootCause,
+  customerCoverageReason,
+  customerScanError,
+  customerDetail,
+  customerFixError, classifyNotChecked, describeNotChecked, customerReason, summarizeNotChecked, allowedSentence };

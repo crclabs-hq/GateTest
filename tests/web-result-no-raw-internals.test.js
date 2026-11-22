@@ -161,7 +161,7 @@ test('authored sentences pass, rebuilt from digit slots only (control pair)', ()
   assert.equal(copy.customerReason('no TLS handshake within 8 s'), 'no TLS handshake within 8 s');
   assert.equal(copy.customerReason('the TLS handshake did not complete (ECONNRESET)'), 'the TLS handshake did not complete');
   assert.equal(copy.customerReason('the accessibility check did not finish'), 'the accessibility check did not finish');
-  assert.equal(copy.customerReason('No package.json at repo root'), 'No package.json at repo root');
+  assert.equal(copy.customerReason('NO PACKAGE.JSON AT REPO ROOT'), 'no package.json at repo root', 'the canonical authored text is returned, not the input');
   assert.equal(copy.customerReason('the page could not be fetched'), 'the page could not be fetched');
 });
 test('a section that failed with an unknown reason says "could not complete", not "not available"', () => {
@@ -206,4 +206,61 @@ test('the web card words the summary without module names; the CLI line keeps th
   const t = text(React.createElement(cards.HealthScoreCard, { score: 46, grade: 'D', summary: engine, totalModules: 20, notCheckedModules: captured.map((c) => c.module), notCheckedReasons: captured }));
   assert.doesNotMatch(t, /tlsSecurity|runtimeErrors|crossBrowser/);
   assert.match(engine, /tlsSecurity/);
+});
+
+test('budget skip and the vendor/variable-naming AI skip print neutral authored sentences', () => {
+  assert.equal(copy.customerReason('scan time budget exceeded'), 'the scan ran out of time before this check could start');
+  const ai = copy.customerReason('ANTHROPIC_API_KEY not set — AI review skipped');
+  assert.equal(ai, 'AI review was not available on this scan');
+  assert.doesNotMatch(ai, /anthropic|api_key|claude/i);
+  assert.equal(copy.customerReason('AI review daily budget reached for GATETEST_DAILY_API_BUDGET_USD'), 'AI review was not available on this scan');
+});
+test('module detail lines: crash text is mapped, a finding detail passes (control pair)', () => {
+  assert.equal(copy.customerDetail('Module error: connect ECONNREFUSED 127.0.0.1:5432'), 'could not complete on this scan');
+  assert.equal(copy.customerDetail('Module "x" is listed in the tier but has no runner'), 'could not complete on this scan');
+  assert.equal(copy.customerDetail('src/app.js:12 console.log left in code'), 'src/app.js:12 console.log left in code');
+});
+test('fix errors keep the customer\'s own file path and never the raw reason', () => {
+  assert.equal(copy.customerFixError('Could not generate src/a.js: connect ECONNREFUSED 10.0.0.5:443'), 'Could not generate src/a.js: could not complete on this scan');
+  assert.equal(copy.customerFixError('Skipped src/b.js (surgical, 2 attempts): DATABASE_URL=postgres://u:p@h/x'), 'Skipped src/b.js: could not complete on this scan');
+  assert.equal(copy.customerFixError('relation "users" does not exist'), 'could not complete on this scan');
+});
+test('the agent export prints grouped sentences, no camelCase module names and no raw reasons', () => {
+  const { formatFindingsForAgent } = load('../website/app/components/url-scan-flow-export.tsx');
+  const md = formatFindingsForAgent({
+    targetUrl: 'https://example.com/', findings: [], totalModules: 20,
+    healthScore: { score: 46, grade: 'D', summary: 'Health Score: 46/100 (D). Score computed over 8 of 20 modules — 12 of 20 modules not checked: tlsSecurity, runtimeErrors.' },
+    notCheckedModules: captured.map((c) => c.module), notCheckedReasons: captured,
+  });
+  assert.match(md, /10 browser checks did not run on this scan/);
+  assert.doesNotMatch(md, /tlsSecurity|runtimeErrors|crossBrowser/);
+  for (const re of FORBIDDEN) assert.doesNotMatch(md, re);
+});
+
+test('a whole-scan failure: authored messages pass, engine text becomes the fixed sentence (control pair)', () => {
+  assert.equal(copy.customerScanError('Scan failed (HTTP 502)'), 'Scan failed (HTTP 502)');
+  assert.equal(copy.customerScanError('Please paste a valid public website URL. Localhost and internal addresses are blocked.'), 'Please paste a valid public website URL. Localhost and internal addresses are blocked.');
+  for (const raw of ['connect ECONNREFUSED 127.0.0.1:5432 at /var/lib/gatetest/x.js:9', 'Scan failed: relation "users" does not exist. Please try again or contact support.', 'Scan failed (HTTP 5O2)']) {
+    assert.equal(copy.customerScanError(raw), "We couldn't complete this scan. Please try again in a minute.", raw);
+  }
+});
+
+test('nothing ran: the page never shows the green "No issues" card', () => {
+  const t = fs.readFileSync(path.join(wsite, 'app/components/UrlScanFlow.tsx'), 'utf8');
+  const i = t.indexOf('No issues in the modules we ran');
+  assert.ok(i > 0);
+  assert.match(t.slice(0, i), /completenessForCard\([^)]*\)\.state === "none" \? \(\s*\/\/ Nothing ran[\s\S]*?\) : \(\s*<div className="rounded-2xl border border-emerald/);
+});
+
+test('root cause of a red run: crash and timeout text is dropped, authored classes pass (control pair)', () => {
+  assert.equal(copy.customerRootCause({ why: 'config error: syntax — NOT CHECKED, the module crashed: Error: boom at /srv/x.js:1' }).why, 'config error: syntax — the module could not complete on this scan');
+  assert.equal(copy.customerRootCause({ why: 'budget-limited: seo — timed out connect 10.0.0.5' }).why, 'budget-limited: seo — the module timed out before finishing');
+  assert.equal(copy.customerRootCause({ why: '2 new security findings' }).why, '2 new security findings');
+});
+test('coverage cause: the HTTP status is kept, the fetch error text is not', () => {
+  assert.equal(copy.customerCoverageReason('git-host archive for o/r@HEAD not found (404)'), 'the git host answered HTTP 404');
+  assert.equal(copy.customerCoverageReason('archive request answered 404'), 'the git host answered HTTP 404');
+  assert.equal(copy.customerCoverageReason('read ECONNRESET at /srv/x.js'), 'could not complete on this scan');
+  assert.equal(copy.customerReason('2 advisories without detail'), '2 advisories without detail');
+  assert.equal(copy.customerReason('NOT CHECKED: 1 dependencies not queried (deadline or failed batch), 2 advisories without detail; no vulnerability found in the 9 queried'), '1 dependencies not queried (deadline or failed batch), 2 advisories without detail');
 });

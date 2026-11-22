@@ -22,6 +22,7 @@
  */
 
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
+const { customerReason, customerDetail, customerCoverageReason, customerRootCause } = require('./not-checked-copy');
 const { isLicensedFinding, licensedNotCheckedLines } = require('./licensed-entitlement');
 const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
 const { isTierExclusionDeferral } = require('./tier-exclusions');
@@ -173,7 +174,7 @@ function cutHeadline(cut) {
  */
 function buildDescription(scanResult, mode = 'advisory', opts = {}) {
   if (!scanResult || scanResult.error) {
-    return String(scanResult && scanResult.error ? scanResult.error : 'Scan failed').slice(0, 140);
+    return String(scanResult && scanResult.error ? customerReason(scanResult.error, undefined, 'failed') : 'Scan failed').slice(0, 140);
   }
   const totalIssues = typeof scanResult.totalIssues === 'number' ? scanResult.totalIssues : 0;
   const modules = Array.isArray(scanResult.modules) ? scanResult.modules : [];
@@ -211,7 +212,7 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
     const head = `${lead}${GATE_SHAPES.PARTIAL} Partial: ${cov.filesAnalysed !== null && cov.filesInRepo !== null ? `${cov.filesAnalysed} of ${cov.filesInRepo} files read` : 'part of the repository read'}${cov.changedRead ? `, ${cov.changedRead}` : ''}`;
     const tail = `${cov.changedRead ? ';' : ','} rest not checked${suffix}`;
     const room = 140 - head.length - tail.length - 4;
-    const why = cov.reason && room > 12 ? ` (${cov.reason.replace(/\s+/g, ' ').slice(0, room)})` : '';
+    const why = cov.reason && room > 12 ? ` (${customerCoverageReason(cov.reason).slice(0, room)})` : '';
     return `${head}${why}${tail}`.slice(0, 140);
   }
   if (diffScope && verdict.state !== 'failure') {
@@ -358,7 +359,7 @@ function notCheckedLines(scanResult, modules) {
   }
   if (scanResult.coverageTruncated === true && typeof scanResult.filesAnalysed === 'number' && typeof scanResult.filesInRepo === 'number') {
     const covered = treeCoverageOf(scanResult);
-    const why = covered.reason;
+    const why = covered.reason ? customerCoverageReason(covered.reason) : null;
     const cause = why ? `the whole-repository archive was not used (${why.slice(0, 200)})` : 'the repository is over the per-scan file cap';
     out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed${covered.changedRead ? `, ${covered.changedRead}` : ''} — ${cause}, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read.`);
   }
@@ -381,7 +382,7 @@ function notCheckedLines(scanResult, modules) {
   // first, never folded into "not checked" and never counted as passed.
   const crashed = crashedModulesOf(scanResult);
   if (crashed.length) {
-    out.push(`> ${STATE_MARKS.cannotTell} **Did not complete:** ${crashed.map((m) => `\`${m.name}\` (${m.reason.replace(/\s+/g, ' ').slice(0, 120)})`).join(', ')}. The result is missing what ${crashed.length === 1 ? 'it' : 'they'} would have checked.`);
+    out.push(`> ${STATE_MARKS.cannotTell} **Did not complete:** ${crashed.map((m) => `\`${m.name}\` (${customerReason(m.reason, m.name, 'failed')})`).join(', ')}. The result is missing what ${crashed.length === 1 ? 'it' : 'they'} would have checked.`);
   }
   // A module that could not look here (translateResult stamps `notChecked`; its status can stay passed) is named with its reason.
   const couldNotLook = notCheckedModulesOf(scanResult);
@@ -399,7 +400,7 @@ function notCheckedLines(scanResult, modules) {
   }
   const skipped = modules.filter((m) => m && !m.crashed && (m.status === 'skipped' || m.status === 'deferred') && !couldNotLook.some((c) => c.name === m.name)).map((m) => m.name);
   const notRun = [
-    ...couldNotLook.map((m) => `\`${m.name}\` (${m.reason})`),
+    ...couldNotLook.map((m) => `\`${m.name}\` (${customerReason(m.reason, m.name)})`),
     ...deferred.map((d) => `\`${d && d.module ? d.module : d}\`${d && d.runsIn ? ` (runs in ${d.runsIn})` : ''}`),
     ...skipped.filter((n) => !deferred.some((d) => (d && d.module) === n)).map((n) => `\`${n}\``),
   ];
@@ -557,7 +558,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
   ];
 
   if (scanResult && scanResult.error) {
-    lines.push(`**Error:** ${String(scanResult.error).slice(0, 300)}`);
+    lines.push(`**Error:** ${customerReason(scanResult.error, undefined, 'failed')}`);
   } else {
     const modules = Array.isArray(scanResult && scanResult.modules) ? scanResult.modules : [];
     const totalIssues = typeof (scanResult && scanResult.totalIssues) === 'number' ? scanResult.totalIssues : 0;
@@ -644,7 +645,9 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
         const modIssues = typeof mod.issues === 'number' ? mod.issues : '?';
         lines.push(`**\`${mod.name}\`** — ${modIssues} issue${modIssues === 1 ? '' : 's'}`);
         const details = Array.isArray(mod.details) ? mod.details : [];
-        for (const d of details.slice(0, 3)) {
+        for (const rawDetail of details.slice(0, 3)) {
+          // A crashed module's detail line is the exception text, not a finding of the customer's code.
+          const d = mod.crashed ? customerReason(rawDetail, mod.name, 'failed') : customerDetail(rawDetail);
           // Linkify any leading "path:line" so the reader can click
           // straight to the offending line in the GitHub diff view.
           const linkified = linkifyFinding(String(d).slice(0, 240), owner, repoName, sha, webBase);
@@ -681,7 +684,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
   // dropped `summary.rootCause`. A red check without one says so.
   lines.push(...renderStandingLines(scanResult && scanResult.standing));
   if (state === 'failure') {
-    const rc = renderRootCauseLines(scanResult && scanResult.rootCause);
+    const rc = renderRootCauseLines(customerRootCause(scanResult && scanResult.rootCause));
     lines.push('');
     if (rc.length > 0) lines.push(...rc);
     else lines.push('> **Root cause:** not checked — the engine did not classify this run.');

@@ -36,6 +36,8 @@ interface SiteGradeCardProps {
 
 /** A category that did not run is the amber band (a passing grade over missing checks), via the one helper. */
 const NOT_RUN = gradeBandClasses("C", "partial");
+/** The neutral band for a result with no grade, from the one helper. */
+const NOT_GRADED = gradeBandClasses(null, "none");
 
 function CategoryTile({ id, category, top }: { id: GradeCategoryKey; category: SiteGradeCategory; top: string[] }) {
   const colors = category.grade ? GRADE_COLORS[category.grade] : null;
@@ -83,7 +85,7 @@ export function SiteGradeCard({ siteGrade: raw, targetUrl, scannedAt, getShareUr
 
 function MalformedGrade() {
   return (
-    <section aria-labelledby="site-grade-heading" className="rounded-3xl border border-border bg-slate-50 p-6 ring-1 ring-slate-200">
+    <section aria-labelledby="site-grade-heading" className={`rounded-3xl border border-border p-6 ring-1 ${NOT_GRADED.bg} ${NOT_GRADED.ring}`}>
       <h2 id="site-grade-heading" className="text-xl font-bold text-foreground">Website grade</h2>
       <p className="text-sm text-muted mt-1">Not graded: this result carried no valid grade.</p>
     </section>
@@ -114,7 +116,7 @@ function ValidSiteGradeCard({ siteGrade, targetUrl, scannedAt, getShareUrl }: Om
   return (
     <section
       aria-labelledby="site-grade-heading"
-      className={`rounded-3xl border border-border p-6 sm:p-8 ring-1 ${colors ? `${colors.bg} ${colors.ring}` : "bg-slate-50 ring-slate-200"}`}
+      className={`rounded-3xl border border-border p-6 sm:p-8 ring-1 ${colors ? `${colors.bg} ${colors.ring}` : `${NOT_GRADED.bg} ${NOT_GRADED.ring}`}`}
     >
       <div className="flex flex-col sm:flex-row sm:items-center gap-6">
         <div className="flex items-center gap-4 shrink-0">
@@ -126,7 +128,7 @@ function ValidSiteGradeCard({ siteGrade, targetUrl, scannedAt, getShareUrl }: Om
               {siteGrade.grade}
             </span>
           ) : (
-            <span className="inline-flex items-center justify-center w-20 h-20 rounded-2xl text-3xl font-bold bg-slate-200 text-slate-700" aria-label="Not graded">
+            <span className="inline-flex items-center justify-center w-20 h-20 rounded-2xl text-3xl font-bold bg-white/10 text-slate-200" aria-label="Not graded">
               ?
             </span>
           )}
