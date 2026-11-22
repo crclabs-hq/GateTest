@@ -1476,12 +1476,50 @@ class ErrorSwallowModule extends BaseModule {
     // file. A delete in the following function (a retention sweep under a
     // destroy helper) is a different call, never reached from this catch.
     const limit = Math.min(masked.length, endIdx + 13, this._functionEndLine(masked, tryIdx) + 1);
+    const reach = this._reachableLines(masked, catchIdx, endIdx, limit);
     for (let j = endIdx + 1; j < limit; j += 1) {
-      if (/\.delete\s*\(|\bDELETE\s+FROM\b|\.destroy\s*\(|\.deleteOne\s*\(|\.deleteMany\s*\(/i.test(masked[j] || '')) {
+      if (reach[j] && /\.delete\s*\(|\bDELETE\s+FROM\b|\.destroy\s*\(|\.deleteOne\s*\(|\.deleteMany\s*\(/i.test(masked[j] || '')) {
         return { call: call[1], deleteLine: j + 1 };
       }
     }
     return null;
+  }
+
+  /**
+   * Which lines after a catch can run after it. When the catch's enclosing
+   * block is an arm of an if/else chain, the sibling `else if` / `else` arms
+   * are alternatives to that arm, never successors of it (alecrae.com
+   * snooze.ts, reported by Sazvy 2026-11-22): they are skipped, and the
+   * code after the whole chain counts again. Braces on the masked text.
+   */
+  _reachableLines(masked, catchIdx, endIdx, limit) {
+    const reach = {};
+    const elseFollows = (j, k) => {
+      if (/^\s*else\b/.test((masked[j] || '').slice(k))) return true;
+      if ((masked[j] || '').slice(k).trim() !== '') return false;
+      for (let m = j + 1; m < masked.length && m < j + 4; m += 1) {
+        if ((masked[m] || '').trim() !== '') return /^\s*else\b/.test(masked[m]);
+      }
+      return false;
+    };
+    let depth = 0;
+    let skipping = false;
+    let sk = 0;
+    for (let j = endIdx + 1; j < limit; j += 1) {
+      const text = masked[j] || '';
+      reach[j] = !skipping;
+      for (let k = 0; k < text.length; k += 1) {
+        const ch = text[k];
+        if (ch !== '{' && ch !== '}') continue;
+        if (skipping) {
+          if (ch === '{') sk += 1;
+          else if (sk > 0 && (sk -= 1) === 0 && !elseFollows(j, k + 1)) { skipping = false; depth = 0; }
+        } else if (ch === '{') depth += 1;
+        else if (depth > 0) depth -= 1;
+        else if (elseFollows(j, k + 1)) { skipping = true; sk = 0; }
+      }
+    }
+    return reach;
   }
 
   /**
