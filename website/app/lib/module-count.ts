@@ -52,3 +52,6 @@ export const HOSTED_FULL_SCAN_MODULES: number = siteStats.hosted.full;
 
 /** The hosted Forensic scan: the engine `nuclear` suite minus the same modules. */
 export const HOSTED_FORENSIC_SCAN_MODULES: number = siteStats.hosted.nuclear;
+
+/** The modules the sold $29 Quick Scan runs (site-stats `hosted.quickTierSold`, counted from TIERS.quick.modules). */
+export const HOSTED_QUICK_TIER_MODULES: number = siteStats.hosted.quickTierSold;

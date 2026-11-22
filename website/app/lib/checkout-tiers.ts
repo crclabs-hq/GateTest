@@ -27,12 +27,15 @@ interface ScanTier {
   target?: "url";
 }
 
+/** The Quick Scan's modules: the one definition of its count (the sold tier, its description and the generated site stats all follow it). */
+const QUICK_TIER_MODULE_LIST = ["syntax", "lint", "secrets", "codeQuality"] as const;
+
 export const TIERS: Record<string, ScanTier> = {
   quick: {
     name: "Quick Scan",
     priceInCents: 2900,
-    modules: "syntax, lint, secrets, codeQuality",
-    description: "4 modules — syntax, linting, secrets, code quality",
+    modules: QUICK_TIER_MODULE_LIST.join(", "),
+    description: `${QUICK_TIER_MODULE_LIST.length} modules — syntax, linting, secrets, code quality`,
   },
   full: {
     name: "Full Scan",

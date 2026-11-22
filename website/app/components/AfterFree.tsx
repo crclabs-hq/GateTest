@@ -52,7 +52,7 @@ export default function AfterFree() {
             <p className="text-sm text-muted leading-relaxed">
               A Full Scan runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite instead of the free
               {" "}{FREE_SCAN_MODULES}. Scan&nbsp;+&nbsp;Fix and Forensic add an auto-fix pull
-              request with a regression test, a second-model review, and (Forensic only) per-finding
+              request with a regression test, a pair-review pass, and (Forensic only) per-finding
               AI diagnosis and a board-ready report. Charged per run, no seats, no subscription
               required.
             </p>

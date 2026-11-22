@@ -123,6 +123,13 @@ function resolveEngineUses(files) {
           if (isSuitesObject(n.initializer, ctx.suitesNames)) add(ctx.suitesNames, n.name.text);
           else if (isEngineExpr(n.initializer, ctx)) add(ctx.names, n.name.text);
         }
+        if (ts.isVariableDeclaration(n) && ts.isObjectBindingPattern(n.name) && n.initializer && isSuitesObject(n.initializer, ctx.suitesNames)) {
+          // const { full } = x.suites;  const { full: n } = x.suites;  (also `nuclear`)
+          for (const el of n.name.elements) {
+            const key = el.propertyName ? (ts.isIdentifier(el.propertyName) || ts.isStringLiteralLike(el.propertyName) ? el.propertyName.text : null) : (ts.isIdentifier(el.name) ? el.name.text : null);
+            if (key && SUITE_KEYS.has(key) && ts.isIdentifier(el.name)) add(ctx.names, el.name.text);
+          }
+        }
         if (ts.isImportSpecifier(n) && n.propertyName && ctx.names.has(n.propertyName.text)) add(ctx.names, n.name.text);
         if (ts.isExportSpecifier(n) && n.propertyName && ctx.names.has(n.propertyName.text)) add(ctx.names, n.name.text);
         ts.forEachChild(n, visit);
@@ -139,6 +146,14 @@ function resolveEngineUses(files) {
       if (ts.isIdentifier(n) && ctx.names.has(n.text) && !decl && !spec) uses.push({ rel, line: lineOf(n), text: n.text });
       else if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && isEngineExpr(n, ctx) && !(n.parent && ts.isVariableDeclaration(n.parent) && n.parent.initializer === n)
         && !(n.parent && ts.isAsExpression(n.parent))) uses.push({ rel, line: lineOf(n), text: n.getText(sf) });
+      // `<suites>.<key>.length` / `getSuite(...).length`: a suite list's length is the engine count in disguise.
+      if (ts.isPropertyAccessExpression(n) && n.name.text === 'length') {
+        const x = strip(n.expression);
+        const listOfSuites = x && (ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) && isSuitesObject(x.expression, ctx.suitesNames);
+        const call = x && ts.isCallExpression(x) && /^(?:getSuite|loadSuites)$/.test(x.expression.getText(sf).split('.').pop());
+        const viaCall = x && (ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) && ts.isCallExpression(strip(x.expression) || x) && /^(?:getSuite|loadSuites)$/.test((strip(x.expression).expression || x).getText(sf).split('.').pop());
+        if (listOfSuites || call || viaCall) uses.push({ rel, line: lineOf(n), text: n.getText(sf) });
+      }
       ts.forEachChild(n, visit);
     })(sf);
   }
@@ -156,6 +171,11 @@ describe('engine suite count is never presented as a hosted tier count', () => {
       const b = path.join(dir, 'b.tsx');
       fs.writeFileSync(a, 'import s from "./x.json";\nconst S = s.suites as Record<string, number>;\nconst F = S.full;\nexport const ALIAS = F;\nexport { ALIAS as OUT };\n');
       fs.writeFileSync(b, 'import { OUT as Z } from "./a";\nexport const v = <p>{Z}-module and {(s as any).suites.nuclear}</p>;\n');
+      const c = path.join(dir, 'c.tsx');
+      fs.writeFileSync(c, 'import s from "./x.json";\nconst { full } = s.suites;\nconst { nuclear: n } = s.suites;\nexport const v = <p>{full} {n} {s.suites.full.length} {getSuite("full").length}</p>;\n');
+      const C = resolveEngineUses([c]);
+      assert.ok(C.names.has('full') && C.names.has('n'), 'destructured (and renamed) suite counts are collected');
+      assert.ok(C.uses.filter((u) => u.text.endsWith('.length')).length >= 2, 'a suite list .length is flagged');
       const T = resolveEngineUses([a, b]);
       for (const n of ['F', 'ALIAS', 'OUT', 'Z']) assert.ok(T.names.has(n), `${n} resolved`);
       assert.equal(T.uses.filter((u) => u.rel.endsWith('b.tsx')).length, 2, 'the alias use and the direct member access are both found');
@@ -188,5 +208,29 @@ describe('structured data states nothing untrue', () => {
     const src = fs.readFileSync(path.join(APP, 'modules', '[slug]', 'page.tsx'), 'utf8');
     assert.doesNotMatch(src, /a:\s*`[^`]*Example finding:/);
     assert.match(src, /Illustrative example/, 'control: the visible panel is labelled illustrative');
+  });
+});
+
+describe('the Quick tier count is imported, not typed', () => {
+  it('control: the generated count equals the tier definition, and the matcher catches the typed shapes', () => {
+    const tiers = fs.readFileSync(path.join(APP, 'lib', 'checkout-tiers.ts'), 'utf8');
+    const list = tiers.match(/QUICK_TIER_MODULE_LIST = \[([^\]]+)\]/);
+    assert.ok(list, 'control: the Quick tier list is defined once in checkout-tiers.ts');
+    assert.equal(stats.hosted.quickTierSold, list[1].split(',').length, 'regenerate site-stats.json');
+    const QUICK = /\b(?:4|four)[- ]modules?\b|\bruns? (?:only )?(?:4|four)\b|instead of 4\b/i;
+    for (const typed of ['4 modules: syntax', 'a 4-module scan', 'the four modules', 'runs only 4 modules', 'instead of 4.']) assert.match(typed, QUICK, typed);
+    assert.doesNotMatch('${HOSTED_QUICK_TIER_MODULES} modules', QUICK);
+    const hits = [];
+    for (const f of walk(APP)) {
+      let inBlock = false;
+      fs.readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
+        const was = inBlock;
+        if (line.includes('/*')) inBlock = true;
+        if (line.includes('*/')) inBlock = false;
+        if (was || /^\s*(\/\/|\*|\/\*|\{?\/\*)/.test(line)) return;
+        if (QUICK.test(line)) hits.push(`${path.relative(ROOT, f)}:${i + 1}: ${line.trim().slice(0, 110)}`);
+      });
+    }
+    assert.deepEqual(hits, [], 'use HOSTED_QUICK_TIER_MODULES (lib/module-count.ts) or QUICK_TIER_MODULES (lib/public-facts.js)');
   });
 });

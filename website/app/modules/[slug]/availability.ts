@@ -9,6 +9,7 @@
  * would not have got it.
  */
 import { TIERS } from "@/app/lib/checkout-tiers";
+import { HOSTED_QUICK_TIER_MODULES } from "@/app/lib/module-count";
 import { suitesForModule } from "@/app/lib/module-suites";
 import { HOSTED_UNSAFE_MODULES } from "@/app/legal/_facts";
 // The licensed-module facts have one home each: which modules need an entitlement
@@ -61,7 +62,7 @@ export function availabilityFor(name: string, pretty: string, totalModules: numb
   if (suites === null) {
     return {
       kind: "unknown",
-      tiers: `Full (${usd("full")}), Scan + Fix (${usd("scan_fix")}) and Forensic (${usd("nuclear")}) run every module that applies to a repository; the Quick tier (${usd("quick")}) runs 4.`,
+      tiers: `Full (${usd("full")}), Scan + Fix (${usd("scan_fix")}) and Forensic (${usd("nuclear")}) run every module that applies to a repository; the Quick tier (${usd("quick")}) runs ${HOSTED_QUICK_TIER_MODULES}.`,
       lead: "Runs on the repository tiers.",
       cli: repoCli,
       offer: fullOffer,
@@ -70,10 +71,10 @@ export function availabilityFor(name: string, pretty: string, totalModules: numb
   if (QUICK_TIER_MODULES.includes(name)) {
     return {
       kind: "quick",
-      tiers: `Every repository tier — Quick (${usd("quick")}), Full (${usd("full")}), Scan + Fix (${usd("scan_fix")}) and Forensic (${usd("nuclear")}). It is one of the four modules the Quick tier runs.`,
+      tiers: `Every repository tier — Quick (${usd("quick")}), Full (${usd("full")}), Scan + Fix (${usd("scan_fix")}) and Forensic (${usd("nuclear")}). It is one of the ${HOSTED_QUICK_TIER_MODULES} modules the Quick tier runs.`,
       lead: "Runs on every tier, including Quick.",
       cli: repoCli,
-      offer: { price: String(TIERS.quick.priceInCents / 100), description: `Quick Scan — 4 modules including ${pretty}` },
+      offer: { price: String(TIERS.quick.priceInCents / 100), description: `Quick Scan — ${HOSTED_QUICK_TIER_MODULES} modules including ${pretty}` },
     };
   }
   const inFull = suites.includes("full");
@@ -96,7 +97,7 @@ export function availabilityFor(name: string, pretty: string, totalModules: numb
   if (inFull) {
     return {
       kind: "full",
-      tiers: `Full (${usd("full")}), Scan + Fix (${usd("scan_fix")}) and Forensic (${usd("nuclear")}) — every repository tier except Quick (${usd("quick")}), which runs only 4 modules.${liveNote}`,
+      tiers: `Full (${usd("full")}), Scan + Fix (${usd("scan_fix")}) and Forensic (${usd("nuclear")}) — every repository tier except Quick (${usd("quick")}), which runs only ${HOSTED_QUICK_TIER_MODULES} modules.${liveNote}`,
       lead: "Runs on every Full scan and above.",
       cli: repoCli,
       offer: fullOffer,

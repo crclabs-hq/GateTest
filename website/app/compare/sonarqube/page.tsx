@@ -168,7 +168,7 @@ export default function SonarQubePage() {
             {[
               {
                 title: "Deterministic gate, model only for the fix",
-                body: "SonarQube runs rules and reports issues. GateTest runs deterministic checks the same way, then on the fix tiers hands each located finding to a model that writes a patch, re-runs the gate against it, adds a regression test and has a second model review the diff.",
+                body: "SonarQube runs rules and reports issues. GateTest runs deterministic checks the same way, then on the fix tiers hands each located finding to a model that writes a patch, re-runs the gate against it, adds a regression test and has a second AI reviewer critique the diff.",
               },
               {
                 title: "Auto-fix PRs, not just reports",

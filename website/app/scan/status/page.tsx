@@ -13,7 +13,7 @@ import { IconLock } from "@/app/components/v2/Icons";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import REGISTRY_MODULES from "@/app/lib/mcp-remote-modules.json";
 import { extractIssuesFromModules, type UnparseableIssue } from "@/app/lib/issue-extractor";
-import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES, HOSTED_QUICK_TIER_MODULES } from "@/app/lib/module-count";
 import { useSalesStatus } from "@/app/components/useSalesStatus";
 import { refHeaders } from "@/app/lib/adoption-client";
 import { decideScanLink, paramsFromSearch } from "./scan-link";
@@ -980,7 +980,7 @@ export default function ScanStatus() {
                       >
                         <p className="text-xs uppercase tracking-wider text-muted/70 font-semibold mb-1">Step 1</p>
                         <p className="font-bold text-foreground mb-1 text-base">Full Scan &mdash; $99</p>
-                        <p className="text-xs text-muted leading-relaxed">The {HOSTED_FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) instead of 4. Same scan-only delivery, full coverage. You see every issue, then decide what to fix.</p>
+                        <p className="text-xs text-muted leading-relaxed">The {HOSTED_FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) instead of {HOSTED_QUICK_TIER_MODULES}. Same scan-only delivery, full coverage. You see every issue, then decide what to fix.</p>
                       </button>
                     )}
                     <button

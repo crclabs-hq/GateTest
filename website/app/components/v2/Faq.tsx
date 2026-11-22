@@ -12,7 +12,7 @@ const QA = [
   },
   {
     q: "What does the model actually do?",
-    a: "Nothing in the default scan; that is deterministic and reproducible. On the fix tiers a model writes a patch for a located finding, the gate re-runs on the patch, a regression test is added, and a second model reviews the diff. The CLI and local MCP server run on your own key.",
+    a: "Nothing in the default scan; that is deterministic and reproducible. On the fix tiers a model writes a patch for a located finding, the gate re-runs on the patch, a regression test is added, and a second AI reviewer critiques the diff. The CLI and local MCP server run on your own key.",
   },
   {
     q: "What is reported when something could not run?",

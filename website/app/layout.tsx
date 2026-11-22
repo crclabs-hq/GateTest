@@ -7,7 +7,7 @@ import { ChatWidget } from "./components/ChatWidget";
 import { SiteHeader, SiteFooter } from "./components/SiteChrome";
 import { organizationSchema, webSiteSchema, jsonLd } from "./lib/seo/schema";
 import { SITE_URL } from "./lib/site-url";
-import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES, HOSTED_QUICK_TIER_MODULES } from "@/app/lib/module-count";
 
 // Self-hosted type (DESIGN.md section 3): Schibsted Grotesk for everything
 // read as prose, Geist Mono for code, paths and columns of data. Weights 400
@@ -155,7 +155,7 @@ export default async function RootLayout({
                   name: "Quick Scan",
                   price: schemaPrice("quick"),
                   priceCurrency: "USD",
-                  description: "4 modules: syntax, lint, secrets, code quality",
+                  description: `${HOSTED_QUICK_TIER_MODULES} modules: syntax, lint, secrets, code quality`,
                 },
                 {
                   "@type": "Offer",

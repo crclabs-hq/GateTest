@@ -15,7 +15,12 @@ const path = require('node:path');
 const APP = path.join(__dirname, '..', 'website', 'app');
 const read = (rel) => fs.readFileSync(path.join(APP, rel), 'utf8');
 
-const tierKeys = [...read('lib/checkout-tiers.ts').matchAll(/^\s+modules:\s*"([^"]+)"/gm)].map((m) => m[1]);
+const tiersSrc = read('lib/checkout-tiers.ts');
+// The Quick tier's scope key is built from its one list (QUICK_TIER_MODULE_LIST.join(", ")).
+const quickList = tiersSrc.match(/QUICK_TIER_MODULE_LIST = \[([^\]]+)\]/);
+const quickKey = quickList ? quickList[1].split(',').map((x) => x.trim().replace(/"/g, '')).join(', ') : null;
+const tierKeys = [...tiersSrc.matchAll(/^\s+modules:\s*"([^"]+)"/gm)].map((m) => m[1]);
+if (quickKey) tierKeys.unshift(quickKey);
 const labelSrc = read('lib/tier-scope-label.ts');
 const labelBody = labelSrc.slice(labelSrc.indexOf('const LABELS'), labelSrc.indexOf('};', labelSrc.indexOf('const LABELS')));
 const labels = new Map([...labelBody.matchAll(/^\s+"([^"]+)":\s*"([^"]+)"/gm)].map((m) => [m[1], m[2]]));
