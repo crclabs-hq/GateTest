@@ -1568,9 +1568,11 @@ class ErrorSwallowModule extends BaseModule {
         else if (ch === ';' && depth === 0) return { j: m, k: c + 1 };
       }
       if (depth !== 0) continue;
-      if (/[,=+\-*/%&|?:.<>!^~]\s*$/.test(text)) continue;
+      if (/(?:\+\+|--)\s*$/.test(text)) return { j: m, k: text.length };
+      if (/[,=+\-&|?:.]\s*$/.test(text)) continue;
+      if (/[*/%<>!^~]\s*$/.test(text)) return null; // unclear: stay reachable
       const next = this._skipWs(masked, m + 1, 0, limit);
-      if (next && /^[.,?:=+\-*/%&|<>^)\]]/.test(masked[next.j].slice(next.k))) continue;
+      if (next && !/^(?:\+\+|--)/.test(masked[next.j].slice(next.k)) && /^[.,?:=+\-*/%&|<>^)\]]/.test(masked[next.j].slice(next.k))) continue;
       return { j: m, k: text.length };
     }
     return null;

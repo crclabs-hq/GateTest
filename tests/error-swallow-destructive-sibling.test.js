@@ -131,4 +131,21 @@ else if (b) x(); else { store.delete(id); }`)), 0);
 else if (b) store.delete(id);
 else { y(); }`)), 0);
   });
+  it('FIRES: else n++ then delete', async () => {
+    assert.strictEqual(await fires(wrap(`} else n++
+store.delete(id);`)), 1);
+  });
+  it('FIRES: else n-- then delete', async () => {
+    assert.strictEqual(await fires(wrap(`} else n--
+store.delete(id);`)), 1);
+  });
+  it('FIRES: else i++ then delete', async () => {
+    assert.strictEqual(await fires(wrap(`} else i++
+store.delete(id);`)), 1);
+  });
+  it('QUIET: else x = continues onto the next line, delete is its value (quiet)', async () => {
+    assert.strictEqual(await fires(wrap(`}
+else x =
+  store.delete(id);`)), 0);
+  });
 });
