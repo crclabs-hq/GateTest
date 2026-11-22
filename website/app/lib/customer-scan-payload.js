@@ -14,7 +14,7 @@
  *
  * Pure apart from the log line; no requires beyond the two sibling modules (sync-lib ships them with it).
  */
-const { customerDetail, customerReason, isRepoRelativePath, relativiseWorkPaths, leaksInternals, looksLikeFindingText, FAILED_SENTENCE } = require('./not-checked-copy');
+const { customerDetail, customerReason, isRepoRelativePath, relativiseWorkPaths, leaksInternals, looksLikeFindingText } = require('./not-checked-copy');
 const { redactForLog } = require('./api-error');
 
 const STATUSES = new Set(['passed', 'failed', 'skipped', 'pending', 'running', 'deferred', 'warning', 'complete']);
