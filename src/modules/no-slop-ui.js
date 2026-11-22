@@ -12,13 +12,15 @@ const { matchClose } = require('./forensic-stub-scan');
 const { maskSource } = require('../core/source-strip');
 const { scanMultipleH1 } = require('./no-slop-h1');
 const { arbitraryClasses } = require('./no-slop-tailwind');
+const { replaceSpans, commentKind, elementKind } = require('../core/html-extract');
 
 const blank = (s) => s.replace(/[^\n\r]/g, ' ');
 // Markup mask: HTML comments and script / style bodies become spaces.
 function htmlMask(content) {
-  return content
-    .replace(/<!--[\s\S]*?-->/g, blank)
-    .replace(/(<(script|style)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi, (all, open, tag, body, close) => open + blank(body) + close);
+  const noComments = replaceSpans(content, [commentKind], blank);
+  const body = (all, span) => noComments.slice(span.start, span.innerStart)
+    + blank(noComments.slice(span.innerStart, span.innerEnd)) + noComments.slice(span.innerEnd, span.end);
+  return replaceSpans(noComments, [elementKind(['script', 'style'], { closer: 'plain' })], body);
 }
 
 /**
