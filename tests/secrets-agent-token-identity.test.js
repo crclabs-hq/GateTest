@@ -117,3 +117,27 @@ describe('a user-agent product string in an agent slot is a name (Nyilo CRAWLER_
     assert.equal(await fires('const AGENT_SECRET = "NyiloImport/1.0";\n'), true);
   });
 });
+
+// valueLabelsSlot (name-to-label exemption) own control pair, and the UA-product exemption's attack neighbours.
+describe('label-shaped slots and product-shaped values never hide a real secret', () => {
+  const both = async (src) => [await fires(src), await securityFires(src)];
+  it('FIRES: a real secret in a slot whose name reads like the label (WEBHOOK_SIGNING_SECRET)', async () => {
+    for (const v of ['whsec_' + RANDOM32, RANDOM32]) {
+      assert.deepEqual(await both(`export const T = {\n  WEBHOOK_SIGNING_SECRET: "${v}",\n};\n`), [true, true], v);
+    }
+    // phrases with spaces are the secrets rule's (the security rule does not read prose)
+    for (const v of ['Webhook signing secret ' + RANDOM32, 'Webhook signing secret 8fK2']) {
+      assert.equal(await fires(`export const T = {\n  WEBHOOK_SIGNING_SECRET: "${v}",\n};\n`), true, v);
+    }
+  });
+  it('FIRES: a label that leaves a slot word out, or has a digit or symbol, is not a label', async () => {
+    for (const v of ['Signing phrase here', 'Webhook secret 8', 'Webhook-signing-secret']) {
+      assert.equal(await fires(`const WEBHOOK_SECRET = "${v}";\n`), true, v);
+    }
+  });
+  it('FIRES: credential-shaped values with a /1.0 suffix in agent slots (sk_live, ghp_, xoxb, AKIA, bearer, hex)', async () => {
+    for (const v of ['sk_live/1.0', 'sk_live_' + RANDOM32 + '/1.0', 'ghp_Ab3dEf9h/1.0', 'xoxb-12345-abc/1.0', 'AKIAIOSFODNN7EXAMP/1.0', 'a3f9c2d1e5b7/1.0', RANDOM32 + 'abc/1.2.3']) {
+      assert.deepEqual(await both(`const AGENT_TOKEN = "${v}";\n`), [true, true], v);
+    }
+  });
+});

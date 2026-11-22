@@ -126,3 +126,115 @@ describe('authBypass: // gatetest: public-by-design: <reason>', () => {
     assert.equal(await count(withComment('// other: public-by-design: a long enough reason to count here')), 1);
   });
 });
+
+describe('authBypass: review attacks on declared gates and annotations (299fd1043 review)', () => {
+  const RT = 'src/app/api/admin/x/route.ts';
+  const H = (body, pre = '', m = 'POST') => `import { G, admitOperator } from "@/lib/op";\n${pre}\nexport async function ${m}(req: Request) {\n${body}\n}`;
+  const DEL = '  await db.del();\n  return Response.json({ok:1});';
+  const count = async (src, gates, file = RT) => unprotected(await findings({ [file]: src }, gates)).length;
+
+  it('QUIET controls: `return G(req)` and a Response-returning verdict', async () => {
+    assert.equal(await count(H('  return G(req);'), ['G']), 0);
+    assert.equal(await count(H('  const r = await G(req);\n  if (r instanceof Response) return r;\n' + DEL), ['G']), 0);
+    assert.equal(await count(H('  const r = await G(req);\n  if (!r) return Response.json({e:1},{status:403});\n' + DEL), ['G']), 0);
+  });
+  it('FIRES: the failure branch answers success (`if (!r) return Response.json({ok:true})`)', async () => {
+    assert.equal(await count(H('  const r = await G(req);\n  if (!r) return Response.json({ok:true});\n' + DEL), ['G']), 1);
+  });
+  it('FIRES: the failure branch calls next() (Express) or answers success (Express)', async () => {
+    const ex = (fail) => `import {G} from "./g";\nexport function mount(app){ app.post('/api/admin/x', async (req,res,next)=>{\n const r = await G(req);\n if (!r) ${fail}\n await db.del(); res.json({ok:1});\n});}`;
+    assert.equal(unprotected(await findings({ 'src/s.js': ex('return next();') }, ['G'])).length, 1);
+    assert.equal(unprotected(await findings({ 'src/s.js': ex('return res.json({ok:true});') }, ['G'])).length, 1);
+  });
+  it('FIRES: a positive test that does not hand the verdict back (`if (r) return Response.json({ok:true})`)', async () => {
+    assert.equal(await count(H('  const r = await G(req);\n  if (r) return Response.json({ok:true});\n' + DEL), ['G']), 1);
+  });
+  it('FIRES: the declared name is defined in the repo as a non-verifier', async () => {
+    assert.equal(await count(H('  return admitOperator(req);', 'const admitOperator = () => true;'), ['admitOperator']), 1);
+    assert.equal(await count(H('  return admitOperator(req);', 'function admitOperator(req){ return undefined; }'), ['admitOperator']), 1);
+    assert.equal(await count(H('  const r = log(req);\n  if (r) return r;\n' + DEL, 'function log(x){}'), ['log']), 1);
+  });
+  it('QUIET: a declared name whose definition is not in the repo, or whose definition tests something', async () => {
+    assert.equal(await count(H('  return G(req);'), ['G']), 0);
+    assert.equal(await count(H('  return admitOperator(req);', 'function admitOperator(req){ if (!req.headers.get("k")) return new Response("no", {status: 401}); return null; }'), ['admitOperator']), 0);
+  });
+  it('FIRES: console as a declared gate, an empty argument object, an empty failure block, an ungated sibling', async () => {
+    assert.equal(await count(H('  return console.log(req);'), ['console']), 1);
+    assert.equal(await count(H('  const r = await G({});\n  if (r instanceof Response) return r;\n' + DEL), ['G']), 1);
+    assert.equal(await count(H('  const r = await G(req);\n  if (r) {}\n' + DEL), ['G']), 1);
+    assert.equal(await count('import { G } from "@/lib/op";\nexport async function POST(req: Request){\n return G(req);\n}\nexport async function DELETE(req: Request){\n' + DEL + '\n}', ['G']), 1);
+  });
+
+  const ANN = '// gatetest: public-by-design:';
+  it('FIRES: the annotation text sits inside a string or a template literal', async () => {
+    assert.equal(await count(H(`  const s = "${ANN} anyone may delete things here";\n` + DEL)), 1);
+    assert.equal(await count(H(`  const s = \`${ANN} anyone may delete things here\`;\n` + DEL)), 1);
+    assert.equal(await count(H(`  const re = /"/; const s = "${ANN} anyone may delete things here";\n` + DEL)), 1);
+  });
+  it('FIRES: filler reasons (stopwords, stand-ins, single letters, repeats)', async () => {
+    for (const r of ['this is fine ok', 'because reasons here', 'no reason given yet sorry', 'a b c d e f g h i', 'todo todo todo todo todo']) {
+      assert.equal(await count(H(`  ${ANN} ${r}\n` + DEL)), 1, r);
+    }
+  });
+  it('QUIET: a real comment with a substantive reason', async () => {
+    assert.equal(await count(H(`  ${ANN} anyone may submit the contact form\n` + DEL)), 0);
+    assert.equal(await count(H(`  /* ${ANN} anyone may submit the contact form */\n` + DEL)), 0);
+  });
+  it('FIRES: an annotation on a sibling handler, above an import, or after a blank line does not cover this one', async () => {
+    assert.equal(await count(`export async function GET(req: Request){\n ${ANN} anyone may read the list here\n return Response.json({});\n}\nexport async function POST(req: Request){\n${DEL}\n}`), 1);
+    assert.equal(await count(`${ANN} anyone may call every route here\nimport { x } from "y";\nexport async function POST(req: Request){\n${DEL}\n}`), 1);
+    assert.equal(await count(`${ANN} anyone may call every route here\n\nexport async function POST(req: Request){\n${DEL}\n}`), 1);
+  });
+});
+
+describe('authBypass: declared public and trusted-by-declaration are reported, never silent', () => {
+  const RT = 'src/app/api/contact/route.ts';
+  const reportOf = async (files, gates) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-authbypass-report-'));
+    try {
+      for (const [rel, content] of Object.entries(files)) {
+        const full = path.join(root, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content);
+      }
+      const checks = [];
+      await new AuthBypass().run({ addCheck(id, passed, meta) { checks.push({ id, passed, meta: meta || {} }); } }, { projectRoot: root, getModuleConfig: () => (gates ? { gates } : {}) });
+      return checks;
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const post = (m) => `// gatetest: public-by-design: anyone may submit the contact form\nexport async function ${m}(req: Request) {\n  await save(req);\n  return Response.json({ ok: true });\n}`;
+
+  it('a declared-public POST is a warning line naming the reason, route and method, and all-protected counts it', async () => {
+    const c = await reportOf({ [RT]: post('POST') });
+    const line = c.find((x) => x.id === 'auth-bypass:declared-public:' + RT + ':2');
+    assert.ok(line, JSON.stringify(c));
+    assert.equal(line.passed, false);
+    assert.equal(line.meta.severity, 'warning');
+    assert.equal(line.meta.method, 'POST');
+    assert.equal(line.meta.route, '/api/contact');
+    assert.equal(line.meta.message, 'declared public: anyone may submit the contact form (POST /api/contact in src/app/api/contact/route.ts, line 2; not checked, taken from the repo\'s own annotation; this route changes state with no authentication check, review the reason)');
+    const all = c.find((x) => x.id === 'auth-bypass:all-protected');
+    assert.equal(all.meta.message, 'No unprotected routes in 1 route file(s); 1 declared public (annotated, not authenticated, not checked), 0 trusted by declaration (gate named in modules.authBypass.gates, not verified)');
+  });
+  it('a declared-public GET is an info line that passes', async () => {
+    const line = (await reportOf({ [RT]: post('GET') })).find((x) => /declared-public/.test(x.id));
+    assert.equal(line.passed, true);
+    assert.equal(line.meta.severity, 'info');
+    assert.match(line.meta.message, /^declared public: anyone may submit the contact form \(GET \/api\/contact in /);
+  });
+  it('a handler passed only because of a declared gate is listed as trusted by declaration', async () => {
+    const src = 'import { admitOperator } from "@/lib/op";\nexport async function POST(req: Request) {\n  const r = await admitOperator(req);\n  if (r instanceof Response) return r;\n  await save(req);\n  return Response.json({});\n}';
+    const c = await reportOf({ [RT]: src }, ['admitOperator']);
+    const line = c.find((x) => /trusted-by-declaration/.test(x.id));
+    assert.equal(line.meta.message, 'trusted by declaration: admitOperator guards POST /api/contact in src/app/api/contact/route.ts, line 2 (named in modules.authBypass.gates; GateTest did not verify it)');
+    assert.equal(line.meta.severity, 'info');
+    assert.match(c.find((x) => x.id === 'auth-bypass:all-protected').meta.message, /0 declared public .*1 trusted by declaration/);
+  });
+  it('a repo with neither keeps the plain all-protected wording', async () => {
+    const src = 'export async function POST(req: Request) {\n  const s = await getServerSession();\n  if (!s) return new Response("x", {status: 401});\n  await save(req);\n  return Response.json({});\n}';
+    const c = await reportOf({ [RT]: src });
+    assert.equal(c.find((x) => x.id === 'auth-bypass:all-protected').meta.message, 'All 1 route file(s) have authentication');
+  });
+});

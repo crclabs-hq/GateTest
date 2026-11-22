@@ -39,7 +39,7 @@
 
 const fs   = require('fs');
 const { honoured } = require('../core/inline-markers');
-const { stripStringsAndComments } = require('../core/source-strip');
+const { stripStringsAndComments, literalKindAt } = require('../core/source-strip');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
 const { makeAutoFix } = require('../core/ai-fix-engine');
@@ -569,20 +569,58 @@ const READ_ONLY_REASON_RE = /\b(?:public read(?:-only)?|static assets?|usernames
 const ANY_METHOD_REASON_RE = /\b(?:health[- ]?check|webhook signature (?:is )?verified)\b/i;
 
 // `// gatetest: public-by-design: <reason>`: the repo's own statement, on the handler, that it is open
-// on purpose. The reason is REQUIRED: at least three words and 15 characters, and not a stand-in.
+// on purpose. It is read only from a real comment token (never a string or template), and the reason is
+// REQUIRED: at least three DISTINCT words of three or more letters that are not stopwords or stand-ins.
 const PUBLIC_ANNOTATION_RE = /\bgatetest:\s*public-by-design\s*:\s*(\S[^\n]*)/i;
-const REASON_STAND_IN_RE = /^(?:todo|tbd|n\/a|na|none|no reason|because|reason|public|ok|fixme|xxx|\.+|-+)$/i;
+const REASON_STOPWORDS = new Set(('the and for are but not you your our their this that these those here there with from into onto upon '
+  + 'was were been being have has had its may can will would should could must just very some any all too also yet '
+  + 'okay fine sure ok yes nah because reason reasons given sorry todo tbd fixme xxx none nothing whatever stuff things thing '
+  + 'trust please obviously public design intended intentional purpose open noted see above below etc').split(' '));
 
-/** Does any comment line carry the annotation with a stated reason? A bare marker never counts. */
-function hasAnnotatedPublicRoute(commentText) {
-  for (const line of commentText.split(/\r?\n/)) {
-    const m = PUBLIC_ANNOTATION_RE.exec(line);
-    if (!m) continue;
+/** Does the stated reason carry at least three distinct content words? */
+function reasonIsSubstantive(reason) {
+  const words = new Set((reason.toLowerCase().match(/[a-z]{3,}/g) || []).filter((w) => !REASON_STOPWORDS.has(w)));
+  return words.size >= 3;
+}
+
+/** Annotations with a substantive reason that sit in a real comment: [{ line, reason }] (1-based lines). */
+function realPublicAnnotations(content, lines) {
+  if (!/gatetest:\s*public-by-design/i.test(content)) return [];
+  const masked = maskOf(content).split(/\r?\n/);
+  const out = [];
+  lines.forEach((text, i) => {
+    const m = PUBLIC_ANNOTATION_RE.exec(text);
+    if (!m || literalKindAt(lines, masked, i, m.index) !== 'comment') return;
     const reason = m[1].replace(/\*\/\s*$/, '').trim();
-    const words = reason.split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w));
-    if (reason.length >= 15 && words.length >= 3 && !REASON_STAND_IN_RE.test(reason)) return true;
+    if (reasonIsSubstantive(reason)) out.push({ line: i + 1, reason });
+  });
+  return out;
+}
+
+/** The annotation attached to a handler spanning `from`..`to` (its preceding comment block, its own lines), or null. */
+const annotationBetween = (anns, from, to) => anns.find((a) => a.line >= from && a.line <= to) || null;
+
+/** The report line for a declared-public or trusted-by-declaration handler. Mutating public handlers are a warning, never silent. */
+function declaredNoteMeta(n) {
+  const where = `${String(n.method).toUpperCase()} ${n.route} in ${n.rel}, line ${n.line}`;
+  if (n.kind === 'trusted') {
+    return { severity: 'info', file: n.rel, line: n.line, route: n.route, method: String(n.method).toUpperCase(),
+      message: `trusted by declaration: ${n.gate} guards ${where} (named in modules.authBypass.gates; GateTest did not verify it)` };
   }
-  return false;
+  const mutating = MUTATING.has(String(n.method).toUpperCase());
+  return { severity: mutating ? 'warning' : 'info', file: n.rel, line: n.line, route: n.route, method: String(n.method).toUpperCase(),
+    message: `declared public: ${n.reason} (${where}; not checked, taken from the repo's own annotation${mutating ? '; this route changes state with no authentication check, review the reason' : ''})`,
+    ...(mutating ? { fix: 'Confirm the reason still holds, or add an authentication check; remove the annotation once the route is protected.' } : {}) };
+}
+
+/** The route of a Next.js file: the app dir may be nested, so everything up to the LAST `app/` / `pages/` segment goes. */
+function nextRoutePath(rel) {
+  return rel.replace(/\\/g, '/')
+    .replace(/^(?:.*\/)?(?:app|pages)\//, '/')
+    .replace(/^app$/, '/')
+    .replace(/\/route\.(ts|js|tsx|jsx)$/, '')
+    .replace(/\/\(.*?\)/g, '') // remove Next.js route groups
+    || '/';
 }
 
 function isControlRoute(route) { return CONTROL_ROUTE_RE.test(route); }
@@ -600,7 +638,6 @@ function commentsIn(text) {
  * grepped and reviewed; free text cannot.
  */
 function hasPublicByDesignReason(commentText, method = 'GET') {
-  if (hasAnnotatedPublicRoute(commentText)) return true;
   const re = /public[- ]by[- ]design/i;
   const mutating = MUTATING.has(String(method).toUpperCase());
   for (const line of commentText.split(/\r?\n/)) {
@@ -668,7 +705,9 @@ function gatesWithReject(text, condTest, valueTest) {
 const PRESENTED_CREDENTIAL_RE = /\bheaders\s*(?:\??\.\s*authorization\b|\[\s*['"`]authorization['"`]\s*\]|\??\.\s*get\s*\(\s*['"`]authorization['"`]\s*\))/i;
 // A callee that names verifying, not parsing or logging (`tallrigAuth`, `checkBearer`, `verifyKey`).
 const VERIFYING_CALLEE_RE = /auth|verif|check|valid|compar|equal|match|bearer|token|secret|signature|credential/i;
-const DENIAL_BODY_RE = /\b4\d\d\b|\bunauthori[sz]ed\b|\bforbidden\b|\bnew\s+\w*Error\b|\bnext\s*\(\s*(?:new\b|err\w*|error\w*)/i;
+const DENIAL_BODY_RE = /\.status\s*\(\s*4\d\d|\.code\s*\(\s*4\d\d|sendStatus\s*\(\s*4\d\d|,\s*4\d\d\s*\)|\bunauthori[sz]ed\b|\bforbidden\b|\bnew\s+\w*Error\b|\bnext\s*\(\s*(?:new\b|err\w*|error\w*)/i;
+/** A statement that DENIES: a return or throw of a 4xx response / error, never `next()` and never a success value. One definition for every gate shape. */
+const isDenialStmt = (t) => /^\s*(?:return|throw)\b/.test(t) && !/\bnext\s*\(\s*\)/.test(t) && (isRejectionStmt(t) || DENIAL_BODY_RE.test(t));
 
 /** `!v`, `!v.ok`, `v === false|null|undefined`, `v.ok === false`, `v.ok !== true`: the verdict FAILED. */
 function isFailedVerdict(cond, v) {
@@ -690,7 +729,7 @@ function refusesFailedVerdict(code, stmt, v) {
   const body = code.slice(open + condLen + 2, b).trim().replace(/^\{\s*|\s*\}$/g, '');
   const first = topStatements(body)[0];
   const stmtText = first ? body.slice(first[0], first[1]) : '';
-  return /^\s*(?:return|throw)\b/.test(stmtText) && DENIAL_BODY_RE.test(stmtText) && !/\bnext\s*\(\s*\)/.test(stmtText);
+  return isDenialStmt(stmtText);
 }
 
 /**
@@ -723,14 +762,41 @@ function headerVerifyingGuard(def) {
   return false;
 }
 
-/** Same-file middleware passed BY NAME before the handler (every argument but the path and the last) that verifies the header, or is a declared gate. */
+/**
+ * A definition that cannot verify anything: an empty body, or no throw, no denial, no effectful call (logging aside)
+ * and no test at all (`() => true`, `{ return undefined; }`, `function log(x) {}`). A gate that tests something or
+ * calls something stays a candidate. A body the repo does not define is not judged here.
+ */
+function isNonVerifierBody(body) {
+  const code = maskOf(body);
+  let inner;
+  if (/^\s*\{/.test(code)) inner = code.slice(code.indexOf('{') + 1, code.lastIndexOf('}'));
+  else if (code.includes('=>')) inner = code.slice(code.indexOf('=>') + 2).split(/[;\n]/)[0];
+  else return false;
+  if (!/\S/.test(inner)) return true;
+  if (/\bthrow\b|\b4\d\d\b|\bunauthori[sz]ed\b|\bforbidden\b|\bredirect\b|\bif\s*\(|[!=]==?|\?|\bin\b|\binstanceof\b/i.test(inner)) return false;
+  return !callsIn(inner).filter((c) => c.chain[0] !== 'console').some(callIsEffectful);
+}
+
+/** The declared gate names that count: a name whose definition IS in the repo and cannot verify is dropped; a name defined elsewhere stays trusted by declaration. */
+function usableGates(declared, kindOf) {
+  if (declared.size === 0 || typeof kindOf.definitionOf !== 'function') return declared;
+  return new Set([...declared].filter((n) => { const d = kindOf.definitionOf(n); return d === null || !isNonVerifierBody(d); }));
+}
+
+/**
+ * Same-file middleware passed BY NAME before the handler (every argument but the path and the last): { kind: 'verified' }
+ * when it verifies the Authorization header, { kind: 'declared', name } when it is a usable declared gate, else null.
+ */
 function middlewareProtects(content, callExpr, declared) {
   const masked = stripStringsAndComments(callExpr);
   const open = masked.indexOf('(');
   const all = open === -1 ? [] : topArgs(balancedArgs(masked, open));
   const args = all.slice(1, -1).map((a) => a.replace(/\s+as\s+[\s\S]*$/, '').trim()).filter((a) => /^[A-Za-z_$][\w$]*$/.test(a));
   const fns = namedFunctionBodies(content);
-  return args.some((a) => declared.has(a) || (fns.has(a) && headerVerifyingGuard(fns.get(a))));
+  const gate = args.find((a) => declared.has(a));
+  if (gate) return { kind: 'declared', name: gate };
+  return args.some((a) => fns.has(a) && headerVerifyingGuard(fns.get(a))) ? { kind: 'verified' } : null;
 }
 
 /** A credential compared/verified with the failure path rejecting. */
@@ -1093,6 +1159,13 @@ function makeGuardClassifier(projectRoot, files) {
   return (file, content) => {
     const kindOf = (name) => classify(file, content, name, new Set());
     kindOf.provesGate = (name) => provesGate(file, content, name);
+    // The repo's own definition of `name` (this file, or the file its import resolves to), or null when it is not in the repo.
+    kindOf.definitionOf = (name) => {
+      if (!/^[A-Za-z_$][\w$]*$/.test(name)) return null;
+      const def = locate(file, content, name);
+      const body = def ? bodiesOf(def.file, def.text).get(def.name) : undefined;
+      return body === undefined ? null : body;
+    };
     return kindOf;
   };
 }
@@ -1371,12 +1444,13 @@ function leadingGateCall(code, from, params, isGate, kindOf, opts = {}) {
 // the same shape rules as a named guard. Only the exact opening shapes of
 // `leadingGateCall` are rewritten; everything else stays unprotected.
 const PROVEN_GATE_PREFIX = 'requireAuth_GT_';
-function withProvenGates(text, kindOf, params, declared = new Set()) {
+function withProvenGates(text, kindOf, params, declared = new Set(), onDeclared = () => {}) {
   if (typeof kindOf.provesGate !== 'function') return text;
   const code = stripStringsAndComments(text);
   const from = /^\s*\{/.test(code) ? code.indexOf('{') + 1 : 0;
   const g = leadingGateCall(code, from, params, (n) => !AUTH_SIGNAL_RE.test(n) && kindOf.provesGate(n), kindOf)
     || (declared.size > 0 ? leadingDeclaredGate(code, from, params, declared, kindOf) : null);
+  if (g && g.declared) onDeclared(g.name);
   return g ? text.slice(0, g.at) + PROVEN_GATE_PREFIX + text.slice(g.at) : text;
 }
 
@@ -1397,7 +1471,8 @@ function declaredVerdictGates(code, stmts, i, v) {
   const body = code.slice(open + condLen + 2, next[1]).trim().replace(/^\{\s*|\s*\}$/g, '');
   const first = topStatements(body)[0];
   const head = first ? body.slice(first[0], first[1]) : '';
-  return /^\s*(?:return|throw)\b/.test(head) && !/\bnext\s*\(\s*\)/.test(head);
+  // A positive test must hand the verdict back (`return r`); a failure test must DENY (same rule as a named guard).
+  return positive ? new RegExp(`^\\s*return\\s+(?:await\\s+)?${x}(?![\\w$])`).test(head) : isDenialStmt(head);
 }
 
 /**
@@ -1423,7 +1498,7 @@ function leadingDeclaredGate(code, from, params, declared, kindOf) {
       const close = open + args.length + 1;
       if (code[close] !== ')' || /\S/.test(code.slice(close + 1, b).replace(/;/g, ''))) return null;
       if (!new RegExp(`(?<![\\w$.])${escapeRe(param)}(?![\\w$])`).test(args)) return null;
-      const hit = { name: m[4], at: a + m[0].lastIndexOf(m[4]) };
+      const hit = { name: m[4], at: a + m[0].lastIndexOf(m[4]), declared: true };
       if (m[1]) return hit;
       if (m[2]) return declaredVerdictGates(code, stmts, i, m[2]) ? hit : null;
       return m[3] && kindOf(m[4]) === 'stops' ? hit : null;
@@ -1583,6 +1658,7 @@ class AuthBypassDetector extends BaseModule {
   constructor() {
     super('authBypass', 'Auth Bypass Detector — routes missing authentication');
     this._declaredGates = new Set();
+    this._notes = [];
   }
 
   async run(result, config) {
@@ -1597,6 +1673,8 @@ class AuthBypassDetector extends BaseModule {
 
     let routeFiles  = 0;
     let unprotected = 0;
+    let declaredPublic = 0;
+    let trustedByDeclaration = 0;
     // Built once per run, lazily — only when a Python route file is seen.
     let appProtected = null;
     const appProtectedRouters = () => {
@@ -1652,6 +1730,12 @@ class AuthBypassDetector extends BaseModule {
       const issues = file.endsWith('.py')
         ? this._findUnauthenticatedPythonRoutes(rel, content, appProtectedRouters)
         : this._findUnauthenticatedRoutes(file, rel, content, lines);
+
+      for (const n of this._notes) {
+        if (n.kind === 'public') declaredPublic += 1; else trustedByDeclaration += 1;
+        result.addCheck(`auth-bypass:${n.kind === 'public' ? 'declared-public' : 'trusted-by-declaration'}:${n.rel}:${n.line}`, !(n.kind === 'public' && MUTATING.has(String(n.method).toUpperCase())), declaredNoteMeta(n));
+      }
+      this._notes = [];
 
       const loopbackOnly = issues.filter((i) => i.kind === 'loopback-only');
       if (loopbackOnly.length > 0) {
@@ -1711,7 +1795,9 @@ class AuthBypassDetector extends BaseModule {
     if (unprotected === 0) {
       result.addCheck('auth-bypass:all-protected', true, {
         severity: 'info',
-        message: `All ${routeFiles} route file(s) have authentication`,
+        message: declaredPublic + trustedByDeclaration === 0
+          ? `All ${routeFiles} route file(s) have authentication`
+          : `No unprotected routes in ${routeFiles} route file(s); ${declaredPublic} declared public (annotated, not authenticated, not checked), ${trustedByDeclaration} trusted by declaration (gate named in modules.authBypass.gates, not verified)`,
       });
     }
   }
@@ -1910,6 +1996,8 @@ class AuthBypassDetector extends BaseModule {
 
   _findUnauthenticatedRoutes(file, rel, content, lines) {
     const issues = [];
+    const anns = realPublicAnnotations(content, lines);
+    const attached = (lineNo, context, body) => annotationBetween(anns, lineNo - (context ? context.split('\n').length : 0), lineNo + body.split(/\r?\n/).length - 1);
 
     // Check Next.js App Router exports first (method-level granularity)
     if (file.includes('/api/') || file.endsWith('route.ts') || file.endsWith('route.js')) {
@@ -1938,7 +2026,21 @@ class AuthBypassDetector extends BaseModule {
 
         const body = extractHandlerBody(content, matchIdx);
         const kindOf = this._guardClassifier(file, content);
-        if (hasAuth(withoutInertGuards(withProvenGates(stripComments(body), kindOf, paramListAt(content, matchIdx), this._declaredGates), unwrapGateKind(kindOf)))) continue;
+        const routePath = nextRoutePath(rel);
+        const stripped = stripComments(body);
+        const params = paramListAt(content, matchIdx);
+        const judge = (declaredSet, onDeclared) => hasAuth(withoutInertGuards(withProvenGates(stripped, kindOf, params, declaredSet, onDeclared), unwrapGateKind(kindOf)));
+        if (judge(new Set())) continue;
+        let trustedBy = null;
+        if (judge(usableGates(this._declaredGates, kindOf), (n) => { trustedBy = n; })) {
+          if (trustedBy) this._notes.push({ kind: 'trusted', rel, method, route: routePath, line: lineNo, gate: trustedBy });
+          continue;
+        }
+        const declaredPublic = attached(lineNo, context, body);
+        if (declaredPublic) {
+          this._notes.push({ kind: 'public', rel, method, route: routePath, line: lineNo, reason: declaredPublic.reason });
+          continue;
+        }
         if (hasPublicByDesignReason(context + '\n' + lineText + '\n' + commentsIn(body), method)) continue;
 
         // A method stub that only 405s is not an endpoint.
@@ -1948,17 +2050,6 @@ class AuthBypassDetector extends BaseModule {
         if (fnBodies === null) fnBodies = sameFileFunctionBodies(content);
         const paramName = firstParamName(paramListAt(content, matchIdx));
         if (delegatedAuth(content, body, paramName, fnBodies, new Set([method]))) continue;
-
-        // Derive route from file path. The app dir may be nested
-        // (`website/app/api/...`), so strip everything up to and including
-        // the LAST `app/` (or `pages/`) segment, not just a leading one.
-        const routePath = rel
-          .replace(/\\/g, '/')
-          .replace(/^(?:.*\/)?(?:app|pages)\//, '/')
-          .replace(/^app$/, '/')
-          .replace(/\/route\.(ts|js|tsx|jsx)$/, '')
-          .replace(/\/\(.*?\)/g, '') // remove Next.js route groups
-          || '/';
 
         if (isPublicRoute(routePath)) continue;
 
@@ -2032,7 +2123,11 @@ class AuthBypassDetector extends BaseModule {
         const named = namedHandlerBodies(content, body);
         const all = body + '\n' + named;
         // Middleware passed by name ahead of the handler that verifies the Authorization header, or a declared gate.
-        if (middlewareProtects(content, body, this._declaredGates)) continue;
+        const mw = middlewareProtects(content, body, usableGates(this._declaredGates, this._guardClassifier(file, content)));
+        if (mw) {
+          if (mw.kind === 'declared') this._notes.push({ kind: 'trusted', rel, method, route: routePath, line: lineNo, gate: mw.name });
+          continue;
+        }
         // A loopback guard counts only when its result gates the handler: an
         // `if (!guard(..)) return`, or middleware passed in the route's
         // arguments. A referenced, aliased or ignored guard is nothing.
@@ -2048,6 +2143,13 @@ class AuthBypassDetector extends BaseModule {
 
         // The path is the credential and the handler verifies it.
         if (pathTokenVerified(routePath, all)) continue;
+
+        // `// gatetest: public-by-design: <reason>` on this route: listed, never silent.
+        const declaredPublic = attached(lineNo, precedingCommentBlock(lines, lineNo), body);
+        if (declaredPublic) {
+          this._notes.push({ kind: 'public', rel, method, route: routePath, line: lineNo, reason: declaredPublic.reason });
+          continue;
+        }
 
         // "public by design" with a recognised reason, above the route or in it.
         if (hasPublicByDesignReason(precedingCommentBlock(lines, lineNo) + '\n' + lineText + '\n' + commentsIn(all), method)) continue;

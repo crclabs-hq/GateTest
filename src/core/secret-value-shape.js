@@ -500,7 +500,7 @@ function valueNamesSomething(value) {
 // key slot holding one still fires; the word is not a product name.
 const WEAK_WORD_RE = /^(?:password|passwd|passw0rd|secret|admin|administrator|changeme|letmein|welcome|qwerty|default|guest|hunter|master|monkey|dragon|sunshine|princess|football|iloveyou|trustno|abc)/i;
 
-const USER_AGENT_PRODUCT_RE = /^[A-Za-z][A-Za-z0-9._-]{2,23}\/\d{1,3}(?:\.\d{1,3}){1,2}$/;
+const USER_AGENT_PRODUCT_RE = /^[A-Za-z][A-Za-z0-9.]{2,23}\/\d{1,3}(?:\.\d{1,3}){1,2}$/;
 
 /**
  * A short brand or product word in a TOKEN or KEY slot that names a product
