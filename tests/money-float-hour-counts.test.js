@@ -72,4 +72,35 @@ describe('money-float: hour and count quantities named cost/margin', () => {
       assert.deepStrictEqual(await fired(H + base + extra), ARITH, extra);
     }
   });
+  // A later bare assignment of money to a unit-derived name takes the exemption away.
+  it('FIRES: three reviewer shapes, a later bare assignment of money', async () => {
+    const shapes = [
+      'let margin = b.hours - used;\nlet cost = hours;\ncost = order.price;\nmargin -= cost;\n',
+      'let margin = b.hours - used;\nlet cost = Math.ceil(ms / HOUR_MS);\nfunction pay(invoice) {\n  cost = invoice.amount;\n}\nmargin -= cost;\n',
+      'let cost = hours;\ncost = order.price;\nlet margin = 1;\nmargin -= cost;\n',
+    ];
+    for (const src of shapes) assert.deepStrictEqual(await fired(src), ARITH, src);
+  });
+  it('FIRES: assignment variants (logical, compound, destructuring, for-of head)', async () => {
+    const base = H + 'let cost = Math.ceil(ms / HOUR_MS);\n';
+    for (const extra of ['cost ||= order.price;\n', 'cost ??= order.price;\n', 'cost &&= order.price;\n',
+      'cost += invoice.total;\n', 'cost *= 1.15;\n', '({ cost } = order);\n', '({ amount: cost } = order);\n',
+      '[cost] = prices;\n', 'for (cost of order.amounts) { f(); }\n']) {
+      const got = await fired(base + extra + 'margin -= cost;\n');
+      assert.ok(got.length > 0 && got.every((n) => n === ARITH[0]), extra);
+    }
+  });
+  it('QUIET: a later assignment that is also unit-derived keeps the exemption', async () => {
+    const base = H + 'let cost = hours;\n';
+    for (const extra of ['cost = Math.ceil(ms / HOUR_MS);\n', 'cost += durationMs / 3600000;\n']) {
+      assert.deepStrictEqual(await fired(base + extra + 'margin -= cost;\n'), [], extra);
+    }
+  });
+  it('QUIET: ==, ===, =>, <=, >=, property writes and object keys are not assignments', async () => {
+    const base = H + 'const cost = Math.ceil(ms / HOUR_MS);\n';
+    for (const extra of ['if (cost == 1 || cost === 2 || cost <= 3 || cost >= 4) { f(); }\n',
+      'order.cost = invoice.amount;\n', 'const o = { cost: 1 };\n']) {
+      assert.deepStrictEqual(await fired(base + extra + 'margin -= cost;\n'), [], extra);
+    }
+  });
 });

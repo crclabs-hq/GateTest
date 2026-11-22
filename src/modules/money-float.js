@@ -532,6 +532,50 @@ function otherBindingNames(joined) {
   }
   return out;
 }
+// A name assigned after its declaration is only exempt while every assignment is
+// itself unit-derived. Bare `name = x`, `name ||= x`, `name ??= x`, `name &&= x`
+// and compound arithmetic `name -= x` with a right side that is not unit-derived
+// disqualify the name, as does any destructuring assignment (`({ name } = x)`,
+// `[name] = x`) or a bare `for (name of xs)` head. Scope is not tracked: the
+// name is out for the whole file (a false alarm beats a false quiet). Tokens,
+// not substrings: `==`, `===`, `=>`, `<=`, `>=`, `!=`, property writes
+// (`a.cost = x`) and object keys (`{ cost: 1 }`) are not assignments to `cost`.
+const BARE_ASSIGN_RE = /(?<![.\w$])([A-Za-z_$][\w$]*)\s*(?:\*\*|&&|\|\||\?\?|<<|>>>?|[-+*/%&|^])?=(?![=>])([^;}]{0,200})/g;
+const DESTRUCTURE_ASSIGN_RE = /[{[]([^{}[\]=;]{0,300})[}\]]\s*=(?![=>])/g;
+const FOR_HEAD_ASSIGN_RE = /\bfor\s*(?:await\s*)?\(\s*([A-Za-z_$][\w$]*)\s+(?:of|in)\b/g;
+function collectAssignments(maskedLines) {
+  const forced = new Set();
+  const writes = [];
+  const bare = new RegExp(BARE_ASSIGN_RE.source, 'g');
+  const destr = new RegExp(DESTRUCTURE_ASSIGN_RE.source, 'g');
+  const forHead = new RegExp(FOR_HEAD_ASSIGN_RE.source, 'g');
+  for (const line of maskedLines) {
+    if (!line) continue;
+    let m;
+    while ((m = bare.exec(line)) !== null) writes.push([m[1], m[2]]);
+    while ((m = destr.exec(line)) !== null) {
+      for (const id of m[1].match(/[A-Za-z_$][\w$]*/g) || []) forced.add(id);
+    }
+    while ((m = forHead.exec(line)) !== null) forced.add(m[1]);
+  }
+  return { forced, writes };
+}
+// An assignment is unit-derived when its right side is, counting a still-exempt
+// candidate name on it as a unit word (`margin -= cost` with `cost` exempt). A
+// removal can un-prove another assignment, so repeat until nothing changes.
+function dropAssignedNames(candidates, maskedLines) {
+  const { forced, writes } = collectAssignments(maskedLines);
+  for (const id of forced) candidates.delete(id);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [name, rhs] of writes) {
+      if (!candidates.has(name)) continue;
+      const seen = rhs.replace(/[A-Za-z_$][\w$]*/g, (id) => (candidates.has(id) ? 'hours' : id));
+      if (!initializerIsUnitDerived(seen)) { candidates.delete(name); changed = true; }
+    }
+  }
+}
 const UNIT_SCAN_MAX_CHARS = 400000;
 function unitDerivedNames(maskedLines) {
   const joined = maskedLines.join(' ');
@@ -550,6 +594,7 @@ function unitDerivedNames(maskedLines) {
   const other = otherBindingNames(joined);
   const names = new Set();
   for (const [name, ok] of verdict) if (ok && !other.has(name)) names.add(name);
+  dropAssignedNames(names, maskedLines);
   return names;
 }
 // Every money-named identifier on the statement (the target and the right side)
