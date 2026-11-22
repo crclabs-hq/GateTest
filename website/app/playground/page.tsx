@@ -7,7 +7,7 @@ import { SITE_URL, badgeUrl } from "@/app/lib/site-url";
 import { withRef } from "@/app/lib/attribution";
 import { landingRef, refHeaders } from "@/app/lib/adoption-client";
 import { Hero, Section } from "../components/v2";
-import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES, HOSTED_FORENSIC_SCAN_MODULES } from "@/app/lib/module-count";
 import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 import { useSalesGate } from "@/app/components/useSalesStatus";
@@ -1101,7 +1101,7 @@ export default function PlaygroundPage() {
               {
                 icon: "target",
                 title: "Real checks, real findings",
-                body: `This isn't a canned demo — it runs the same checks a paid Quick Scan does against your actual code. Paid Full, Scan + Fix and Forensic scans run the ${HOSTED_FULL_SCAN_MODULES}-module repository suite (of the ${TOTAL_MODULES}-module engine) on top.`,
+                body: `This isn't a canned demo — it runs the same checks a paid Quick Scan does against your actual code. Paid Full and Scan + Fix scans run the ${HOSTED_FULL_SCAN_MODULES}-module repository suite and Forensic runs ${HOSTED_FORENSIC_SCAN_MODULES} (of the ${TOTAL_MODULES}-module engine) on top.`,
               },
               {
                 icon: "clock",

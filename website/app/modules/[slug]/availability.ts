@@ -15,7 +15,7 @@ import { HOSTED_UNSAFE_MODULES } from "@/app/legal/_facts";
 // (src/core/licensed-modules.js, via licensed-entitlement.js), which hosted tiers
 // grant it (ENTITLED_TIERS) and the monthly key price (no-slop-gate-product.js).
 import { LICENSED_MODULE_IDS, ENTITLED_TIERS } from "@/app/lib/licensed-entitlement";
-import { NO_SLOP_GATE_USD_PER_MONTH } from "@/app/lib/no-slop-gate-product";
+import { NO_SLOP_GATE_NAME, NO_SLOP_GATE_USD_PER_MONTH } from "@/app/lib/no-slop-gate-product";
 
 type Availability = {
   kind: "licensed" | "quick" | "full" | "forensic" | "action" | "live" | "none" | "unknown";
@@ -142,9 +142,10 @@ function licensedAvailability(name: string, pretty: string): Availability {
   const granting = [...ENTITLED_TIERS]
     .map((t) => (t === "forensic" ? null : (TIERS as Record<string, { name: string }>)[t]?.name))
     .filter((n): n is string => Boolean(n));
+  const tiers = granting.length > 1 ? `${granting.slice(0, -1).join(", ")} or ${granting[granting.length - 1]}` : granting.join("");
   return {
     kind: "licensed",
-    tiers: `${pretty} is a licensed module: it runs only with the entitlement it needs. The entitlement comes from a GateTest API key ($${NO_SLOP_GATE_USD_PER_MONTH}/mo per org) or from a hosted ${granting.join(", ")} scan. Without one it reports "not checked", never a pass. Quick scans and the free public-repository PR comment never carry it.`,
+    tiers: `${NO_SLOP_GATE_NAME} (${pretty}) is a licensed module: it runs only with the entitlement it needs. The entitlement comes from a GateTest API key ($${NO_SLOP_GATE_USD_PER_MONTH}/mo per org) or from a hosted scan on the ${tiers} tier. Without one it reports "not checked", never a pass. Quick scans and the free public-repository PR comment never carry it.`,
     lead: "Needs the entitlement.",
     cli: `GATETEST_API_KEY=<your key> gatetest --module ${name}`,
     offer: { price: String(TIERS.full.priceInCents / 100), description: `Full Scan — includes ${pretty}` },

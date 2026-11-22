@@ -7,7 +7,7 @@ import { ChatWidget } from "./components/ChatWidget";
 import { SiteHeader, SiteFooter } from "./components/SiteChrome";
 import { organizationSchema, webSiteSchema, jsonLd } from "./lib/seo/schema";
 import { SITE_URL } from "./lib/site-url";
-import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 
 // Self-hosted type (DESIGN.md section 3): Schibsted Grotesk for everything
 // read as prose, Geist Mono for code, paths and columns of data. Weights 400
@@ -163,7 +163,7 @@ export default async function RootLayout({
                   price: schemaPrice("full"),
                   priceCurrency: "USD",
                   description:
-                    `The ${FULL_SCAN_MODULES}-module repository suite of the ${TOTAL_MODULES}-module engine, including AI code review, security, supply chain, auth flaws, and more`,
+                    `The ${HOSTED_FULL_SCAN_MODULES}-module repository suite of the ${TOTAL_MODULES}-module engine, including AI code review, security, supply chain, auth flaws, and more`,
                 },
                 {
                   "@type": "Offer",
@@ -171,7 +171,7 @@ export default async function RootLayout({
                   price: schemaPrice("scan_fix"),
                   priceCurrency: "USD",
                   description:
-                    `The ${FULL_SCAN_MODULES}-module repository suite plus an AI auto-fix pull request with regression tests, pair-review, and architecture annotations`,
+                    `The ${HOSTED_FULL_SCAN_MODULES}-module repository suite plus an AI auto-fix pull request with regression tests, pair-review, and architecture annotations`,
                 },
                 {
                   "@type": "Offer",

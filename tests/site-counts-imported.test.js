@@ -70,3 +70,50 @@ describe('typed module counts', () => {
     }
   });
 });
+
+// ── Structural: engine suite vs hosted tier ───────────────────────────────
+// The engine's `full` / `nuclear` suite size (FULL_SCAN_MODULES, suites.full,
+// suites.nuclear) is NOT what a hosted paid tier runs (HOSTED_*, hosted.*).
+// Any use of the engine figure must sit in a file that describes the engine, and
+// no line may pair it with a hosted tier name, a price or the word "tier".
+const ENGINE_REF = /(?<![A-Z_])FULL_SCAN_MODULES\b|\bsuites\.(?:full|nuclear)\b|\bsuites\[['"](?:full|nuclear)['"]\]/;
+const TIER_WORD = /\b(?:Full Scan|Full tier|Scan\s*(?:\+|&nbsp;\+&nbsp;)\s*Fix|Forensic|tier|\$99|\$199|\$399)\b/i;
+/** Files that describe the engine itself (CLI / Action / MCP / the definition), where the engine figure is the right one. */
+const ENGINE_FILES = new Set([
+  'website/app/lib/module-count.ts', // the definitions
+  'website/app/mcp/tools-data.ts', // the MCP server runs the engine on your machine
+  'website/app/components/HomeModuleBreakdown.tsx', // labelled "the engine's full suite"
+]);
+
+describe('engine suite count is never presented as a hosted tier count', () => {
+  it('control: the matchers see the shapes they must catch and ignore the hosted constants', () => {
+    assert.match('${FULL_SCAN_MODULES}-module', ENGINE_REF);
+    assert.match('siteStats.suites.nuclear', ENGINE_REF);
+    assert.doesNotMatch('${HOSTED_FULL_SCAN_MODULES}-module', ENGINE_REF);
+    assert.doesNotMatch('siteStats.hosted.full', ENGINE_REF);
+    assert.match('Full Scan runs ${X}', TIER_WORD);
+  });
+
+  it('every engine-count reference is in an engine-describing file and never on a hosted-tier line', () => {
+    const hits = [];
+    for (const f of walk(APP)) {
+      const rel = path.relative(ROOT, f);
+      fs.readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
+        if (!ENGINE_REF.test(line) || /^\s*(\/\/|\*|\/\*|\{\/\*)/.test(line)) return;
+        if (!ENGINE_FILES.has(rel)) hits.push(`${rel}:${i + 1}: engine count outside an engine file: ${line.trim().slice(0, 90)}`);
+        else if (TIER_WORD.test(line)) hits.push(`${rel}:${i + 1}: engine count beside a tier word: ${line.trim().slice(0, 90)}`);
+      });
+    }
+    // lib/*.js outside walk's reach is covered because walk() takes every .js under app.
+    assert.deepEqual(hits, [], 'a hosted tier uses HOSTED_FULL_SCAN_MODULES / HOSTED_FORENSIC_SCAN_MODULES (lib/module-count.ts)');
+  });
+});
+
+
+describe('structured data states nothing untrue', () => {
+  it('the module FAQPage JSON-LD does not present the typed example as a finding', () => {
+    const src = fs.readFileSync(path.join(APP, 'modules', '[slug]', 'page.tsx'), 'utf8');
+    assert.doesNotMatch(src, /a:\s*`[^`]*Example finding:/);
+    assert.match(src, /Illustrative example/, 'control: the visible panel is labelled illustrative');
+  });
+});

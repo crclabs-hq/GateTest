@@ -89,7 +89,7 @@ export default async function ModulePage({ params }: PageParams) {
     ? [
         {
           q: `What does the ${pretty} module catch?`,
-          a: `${mod.description} Example finding: ${mod.example}`,
+          a: mod.description,
         },
         {
           q: `Can I buy a scan that includes ${pretty} today?`,
@@ -103,7 +103,7 @@ export default async function ModulePage({ params }: PageParams) {
     : [
         {
           q: `What does the ${pretty} module catch?`,
-          a: `${mod.description} Example finding: ${mod.example}`,
+          a: mod.description,
         },
         {
           q: `Does GateTest fix ${pretty} issues automatically?`,
