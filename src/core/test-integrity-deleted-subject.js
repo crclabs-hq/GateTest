@@ -46,29 +46,65 @@ function tailOf(t, f) {
   return t.every((s, k) => s === f[f.length - 1 - t.length + k]);
 }
 
-const ALIAS_ROOT_RE = /^[^\w.]+$/;
+const ALIAS_ROOT_RE = /^[@~]/;
 /**
  * Is `tok` (a path string) F by whole trailing segments, never a substring? A bundler/TS alias in front
- * (`@/`, `~/`, `@app/`, any leading segment that is not part of F's path) is peeled one segment at a time while
- * two segments remain; a bare symbol root (`@/guard`) may leave one.
+ * (`@/`, `~/`, `@lib/`, `~lib/`, `@app/`, any leading segment that is not part of F's path) is peeled one segment
+ * at a time while two segments remain; a root that starts with `@` or `~` is an alias root and may leave one.
  */
 function tailMatches(tok, file) {
   const t = tok.replace(/\\/g, '/').split('/').filter((s) => s && s !== '.' && s !== '..');
   const f = file.split('/');
   for (let k = 0; k < t.length; k += 1) if (tailOf(t.slice(k), f)) return true;
-  if (t.length >= 2 && ALIAS_ROOT_RE.test(t[0])) {
-    const base = f[f.length - 1].replace(/\.[cm]?[jt]sx?$/, '');
-    const only = t.slice(1);
-    const leaf = only[only.length - 1];
-    return only.length === 1 && (leaf === f[f.length - 1] || leaf === base);
+  if (t.length < 2 || !ALIAS_ROOT_RE.test(t[0])) return false;
+  const leaf = t[t.length - 1];
+  const base = f[f.length - 1].replace(/\.[cm]?[jt]sx?$/, '');
+  return leaf === f[f.length - 1] || leaf === base || (base === 'index' && f.length > 1 && leaf === f[f.length - 2]);
+}
+
+const strip = (text) => text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:"'])\/\/[^\n]*/g, '$1').replace(/,(\s*[}\]])/g, '$1');
+/** compilerOptions.paths / baseUrl of the root tsconfig.json / jsconfig.json: { rules: [[prefix, [targets]]], unreadable }. */
+const ALIASES = new WeakMap();
+function aliasesOf(out) {
+  if (!ALIASES.has(out)) ALIASES.set(out, readAliases(out));
+  return ALIASES.get(out);
+}
+function readAliases(out) {
+  const res = { rules: [], unreadable: false };
+  if (typeof out.readHead !== 'function') return res;
+  for (const name of ['tsconfig.json', 'jsconfig.json']) {
+    let text = null;
+    try { text = out.readHead(name); } catch { text = null; }
+    if (typeof text !== 'string') continue;
+    try {
+      const co = JSON.parse(strip(text)).compilerOptions || {};
+      const base = String(co.baseUrl || '.').replace(/^\.\/?/, '').replace(/\/$/, '');
+      for (const [k, v] of Object.entries(co.paths || {})) {
+        res.rules.push([k.replace(/\*.*$/, ''), k.includes('*'), (Array.isArray(v) ? v : []).map((x) => path.posix.join(base, String(x).replace(/^\.\//, '')))]);
+      }
+    } catch { res.unreadable = true; }
   }
-  return false;
+  return res;
+}
+
+/** Does a configured alias (`@core/*` -> `src/engine/*`) map `tok` onto F? */
+function aliasReaches(tok, file, aliases) {
+  if (!aliases) return false;
+  if (aliases.unreadable && tok.includes('/') && !/^\.{0,2}\//.test(tok)) return true;
+  return aliases.rules.some(([prefix, wild, targets]) => {
+    if (wild ? !tok.startsWith(prefix) : tok !== prefix) return false;
+    const rest = tok.slice(prefix.length);
+    return targets.some((t) => {
+      const cand = wild ? t.replace('*', rest) : t;
+      return resolveImport(ROOT, `./${cand}`, new Set([abs(file)])) === abs(file);
+    });
+  });
 }
 
 /** Does the path string `tok`, written in `testFile`, name `file`? */
-function reaches(tok, file, testFile) {
+function reaches(tok, file, testFile, aliases) {
   const from = abs(path.posix.dirname(testFile));
-  return resolveImport(from, tok, new Set([abs(file)])) === abs(file) || tailMatches(tok, file);
+  return resolveImport(from, tok, new Set([abs(file)])) === abs(file) || tailMatches(tok, file) || aliasReaches(tok, file, aliases);
 }
 
 const literalsOf = (text) => [...text.matchAll(QUOTED_RE)].map((m) => m[2]);
@@ -191,7 +227,7 @@ const USE_PROBE = new WeakMap();
 function useProbe(f, defs) {
   if (!USE_PROBE.has(f)) {
     USE_PROBE.set(f, {
-      syms: [...defs].filter((d) => d.length >= MIN_TERM),
+      syms: [...defs].filter((d) => d.length >= 3),
       calls: defs.size ? new RegExp(`(?:^|[^\\w$])(?:${[...defs].map(escRe).join('|')})\\s*\\(`) : null,
     });
   }
@@ -199,16 +235,16 @@ function useProbe(f, defs) {
 }
 
 const USED = new WeakMap();
-function removedUse(prepared, f, defs) {
-  if (!USED.has(f)) USED.set(f, computeUse(prepared, f, defs));
+function removedUse(prepared, f, defs, aliases) {
+  if (!USED.has(f)) USED.set(f, computeUse(prepared, f, defs, aliases));
   return USED.get(f);
 }
-function computeUse(prepared, f, defs) {
+function computeUse(prepared, f, defs, aliases) {
   const { syms, calls } = useProbe(f, defs);
   const stem = f.file.split('/').pop().replace(/\.[cm]?[jt]sx?$/, '');
   return removedIndex(prepared).some(({ q, lines }) => q.file !== f.file && lines.some((l) => l.dynamic
-    || l.lits.some((t) => reaches(t, f.file, q.file))
-    || l.joined.some((t) => reaches(t, f.file, q.file) || t.split('/').pop() === stem)
+    || l.lits.some((t) => reaches(t, f.file, q.file, aliases))
+    || l.joined.some((t) => reaches(t, f.file, q.file, aliases) || t.split('/').pop() === stem)
     || syms.some((d) => l.toks.has(d)) || (calls && calls.test(l.text))));
 }
 
@@ -243,10 +279,11 @@ function subjectDeleted(out, prepared, p, i, parts) {
   const binds = removedBindings(group);
   const redone = addedNames(group);
   const terms = termsOf(got.arg);
+  const aliases = aliasesOf(out);
   let unread = false;
   for (const f of prepared.filter((q) => q.deletedFile && q.lang === 'js')) {
-    const viaPath = [...lits, ...joined].some((t) => reaches(t, f.file, p.file));
-    const own = binds.filter((b) => reaches(b.spec, f.file, p.file) && b.names.some((n) => tokensOf(text).includes(n) && !redone.has(n)));
+    const viaPath = [...lits, ...joined].some((t) => reaches(t, f.file, p.file, aliases));
+    const own = binds.filter((b) => reaches(b.spec, f.file, p.file, aliases) && b.names.some((n) => tokensOf(text).includes(n) && !redone.has(n)));
     if ((!viaPath && !own.length) || !reallyDeleted(prepared, f)) continue;
     const defs = definedBy(f);
     const asked = new Set([...own.flatMap((b) => b.names.filter((n) => tokensOf(text).includes(n))), ...terms.filter((t) => defs.has(t)), ...tokensOf(text).filter((t) => viaPath && defs.has(t) && t.length >= MIN_TERM)]);
@@ -254,7 +291,7 @@ function subjectDeleted(out, prepared, p, i, parts) {
     const states = [...asked].map((n) => livesElsewhere(out, prepared, f, n));
     if (states.includes(true)) continue;
     if (states.includes(null)) { unread = true; continue; }
-    if (removedUse(prepared, f, defs)) continue;
+    if (removedUse(prepared, f, defs, aliases)) continue;
     const survives = survivingReference(out, f);
     if (survives === true) continue;
     if (survives === null) { unread = true; continue; }

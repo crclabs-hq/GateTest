@@ -245,4 +245,31 @@ describe('assertion-removed — a deleted file with a runtime importer never set
     console.log(`# deleted-subject 50x200x300 ms: ${ms}`);
     assert.ok(ms < 15000, `took ${ms}ms`);
   });
+  // Review round 3: alias roots that carry a word, and tsconfig / jsconfig `paths`.
+  for (const spec of ['@lib/guard', '~lib/guard', '@core/guard']) {
+    for (const [what, line] of [['import and call', `import g from '${spec}';\ng(1);`], ['import line alone', `import g from '${spec}';`]]) {
+      it(`MUST FIRE (alias root ${spec}, ${what} removed)`, async () => {
+        const base = { 'lib/guard.js': ANON, 'src/app.js': importer(line), [T]: body([ASSERT_G]) };
+        assert.equal(await count(base, { 'lib/guard.js': null, 'src/app.js': importer(''), [T]: body([]) }), 1);
+      });
+    }
+  }
+  it('MUST FIRE: tsconfig paths map @core/* to src/engine/*, importer removed (named, anon, deep)', async () => {
+    const ts = { 'tsconfig.json': '{\n  // comment\n  "compilerOptions": { "paths": { "@core/*": ["src/engine/*"], }, },\n}\n' };
+    const rows = [['src/engine/guard.js', NAMED, "import { guardFn } from '@core/guard';\nguardFn(1);"], ['src/engine/guard.js', ANON, "import g from '@core/guard';\ng(1);"], ['src/engine/x/guard.js', ANON, "import g from '@core/x/guard';"]];
+    for (const [file, def, line] of rows) {
+      const base = { ...ts, [file]: def, 'src/app.js': importer(line), [T]: body([ASSERT_G.replace('lib/guard.js', file)]) };
+      assert.equal(await count(base, { [file]: null, 'src/app.js': importer(''), [T]: body([]) }), 1, line);
+    }
+  });
+  it('MUST FIRE: a removed 3-character symbol passed by reference with no import line (app.use(chk))', async () => {
+    const def = 'function chk(a) { return gate() ? 0 : a; }\nmodule.exports = { chk };\n';
+    const base = { 'lib/guard.js': def, 'src/app.js': importer('app.use(chk);'), [T]: body([ASSERT_G]) };
+    assert.equal(await count(base, { 'lib/guard.js': null, 'src/app.js': importer(''), [T]: body([]) }), 1);
+  });
+  it('MUST STAY QUIET: a tsconfig is present but the removed alias import is of another file', async () => {
+    const ts = { 'tsconfig.json': '{"compilerOptions":{"paths":{"@core/*":["src/engine/*"]}}}' };
+    const base = { ...ts, 'lib/guard.js': ANON, 'src/app.js': importer("import u from '@core/other-thing';"), [T]: body([ASSERT_G]) };
+    assert.equal(await count(base, { 'lib/guard.js': null, 'src/app.js': importer(''), [T]: body([]) }), 0);
+  });
 });
