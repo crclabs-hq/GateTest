@@ -181,9 +181,10 @@ test('forty hostile inputs through every mapper: nothing raw comes out', () => {
 
 // ── sixth review: detail-line leak test, work-dir relativising, authored hints, throwing getters, wp, status fallback, MCP ──
 const WORK = '/var/lib/gatetest/scan-work/abc123';
-const INTERNAL_DETAILS = [
-  `[error] ENOENT: no such file or directory, open '/var/lib/gatetest/unit-env/platform.env'`, '[error] boom\n    at run (/opt/gatetest/website/x.js:9:3)',
-  '[error] node:internal/modules/cjs/loader failed', 'src/a.js: see /opt/gatetest/website/app/x.ts', 'Module error: connect ECONNREFUSED 127.0.0.1:5432', 'Module failed: x',
+const ROOT = '/tmp/gatetest-scan-Ab12Cd';
+const BOX_DETAILS = [
+  `[error] ENOENT: no such file or directory, open '/var/lib/gatetest/unit-env/platform.env'`, 'src/a.js: see /opt/gatetest/website/app/x.ts',
+  'Module error: connect ECONNREFUSED 127.0.0.1:5432', 'Module failed: x', '', '   ',
 ];
 const REAL_SENTENCES = [
   '[error] Hardcoded API key in source (src/config.js:12)', '[warning] Missing CSP header', 'src/a.js:3: console.log left in code', 'package.json: invalid JSON — cannot inspect dependencies',
@@ -192,34 +193,65 @@ const REAL_SENTENCES = [
   '[warning] Dockerfile writes to /var/lib/apt without cleanup (Dockerfile:5)', '[error] connect ECONNREFUSED 127.0.0.1:5432 is hard-coded in src/pool.js:2', '[error] TypeError: x is not a function is thrown in src/a.js:7 unguarded',
   '[warning] Default route binds 0.0.0.0:8080 (src/server.js:11)', '[error] CVE-2021-3749: axios <0.21.2 is vulnerable to ReDoS (package.json:14)',
   '[warning] Absolute path /usr/local/bin/node assumed in scripts/run.sh:2', '[info] Deploy readiness: 🚀 missing health endpoint',
+  // Customer content that merely looks like internals: a stack trace in a fixture, node:internal, near-miss box names, a customer dir named like our workspace.
+  '[error] fixture throws:\n    at run (/srv/app/x.js:9:3)\n    at main (/srv/app/y.js:1:1)', '[warning] imports node:internal/errors, which is not public API (src/e.js:2)',
+  'src/a.js: copies /opt/gatetest-clone/x into the image', 'src/b.js: mounts /var/lib/gatetest-data/db', '[error] unsafe path gatetest-scan-Ab12Cd/src/x.js (gatetest-scan-Ab12Cd/src/x.js:3)',
+  '[warning] clone failed for https://x-access-token:abc123@git.example/o/r.git in scripts/clone.sh:4',
 ];
-test('a detail line passes unchanged unless it carries one of OUR internals signatures (provenance, not content)', () => {
-  const { value } = quiet(() => INTERNAL_DETAILS.map((d) => copy.customerDetail(d)));
-  for (const [i, v] of value.entries()) assert.equal(v, 'could not complete on this scan', INTERNAL_DETAILS[i]);
+test('a detail line passes unchanged unless it names one of OUR two box prefixes (segment-exact); the real root comes off', () => {
+  const { value } = quiet(() => BOX_DETAILS.map((d) => copy.customerDetail(d)));
+  for (const [i, v] of value.entries()) assert.equal(v, 'could not complete on this scan', JSON.stringify(BOX_DETAILS[i]));
   for (const ok of REAL_SENTENCES) assert.equal(copy.customerDetail(ok), ok, ok);
-  assert.equal(copy.customerDetail('[error] Hardcoded key in /tmp/gatetest-scan-Ab12Cd/src/b.js:3'), '[error] Hardcoded key in src/b.js:3', 'exactly the workspace root comes off');
-  assert.equal(copy.customerDetail('src/scan-work/x/y.js: bad', '/tmp/gatetest-scan-Ab12Cd'), 'src/scan-work/x/y.js: bad', 'a customer directory named scan-work is not touched');
-  assert.equal(copy.customerDetail('/tmp/gatetest-scan-Ab12Cd/src/a.js: bad', '/tmp/gatetest-scan-Ab12Cd'), 'src/a.js: bad', 'the first repo directory is kept');
-  assert.equal(copy.customerDetail('/private/tmp/gatetest-scan-Ab12Cd/src/a.js: bad', '/tmp/gatetest-scan-Ab12Cd'), 'src/a.js: bad', 'the /private realpath twin');
-  assert.equal(copy.customerDetail('clone failed: https://x-access-token:abc123@git.example/o/r.git'), 'clone failed: https://[redacted]@git.example/o/r.git', 'a token URL is masked, not blanked');
+  assert.equal(copy.customerDetail(`[error] Hardcoded key in ${ROOT}/src/b.js:3`, ROOT), '[error] Hardcoded key in src/b.js:3', 'exactly the workspace root comes off');
+  assert.equal(copy.customerDetail('src/scan-work/x/y.js: bad', ROOT), 'src/scan-work/x/y.js: bad', 'a customer directory named scan-work is not touched');
+  assert.equal(copy.customerDetail(`${ROOT}/src/a.js: bad`, ROOT), 'src/a.js: bad', 'the first repo directory is kept');
+  assert.equal(copy.customerDetail(`/private${ROOT}/src/a.js: bad`, ROOT), 'src/a.js: bad', 'the /private realpath twin');
+  assert.equal(copy.customerDetail(`${ROOT}/gatetest-scan-Ab12Cd/x.js: bad`, ROOT), 'gatetest-scan-Ab12Cd/x.js: bad', 'a customer top directory named like the workspace is kept');
+  assert.equal(copy.customerDetail(`src/a.js: bad in ${ROOT}`, ROOT), 'src/a.js: bad in ', 'a bare root with no slash is removed');
+  assert.equal(copy.customerDetail(`${ROOT}/src/a.js: bad`), `${ROOT}/src/a.js: bad`, 'no root passed: a finding is left as written');
+  assert.equal(copy.relativiseWorkPaths('/tmp/gatetest-scan-Ab12Cd/src/a.js'), 'src/a.js', 'the name pattern applies only to non-finding text and only without a root');
 });
-test('a finding message passes unchanged except the workspace prefix; a finding with our internals is withheld; a `diagnostic` key is dropped', () => {
+test('a finding passes unchanged except the root; box-prefix findings are withheld; rule needs an id shape; a `diagnostic` key is dropped', () => {
   const { value } = quiet(() => customerModule({
-    name: 'security', status: 'failed', checks: 1, issues: 3, upgradeHint: 'Set GITHUB_TOKEN and retry', diagnostic: 'raw ECONNREFUSED 10.0.0.5',
+    name: 'security', status: 'failed', checks: 1, issues: 5, upgradeHint: 'Set GITHUB_TOKEN and retry', diagnostic: 'raw ECONNREFUSED 10.0.0.5',
     findings: [
-      { rule: 'r', severity: 'error', message: 'Reads /tmp/gatetest-scan-Ab12Cd/src/c.js unsafely; GITHUB_TOKEN at 127.0.0.1', file: '/tmp/gatetest-scan-Ab12Cd/src/c.js', line: 4, diagnostic: 'raw boom' },
-      { rule: 'r', severity: 'error', message: 'failed\n    at x (/opt/gatetest/a.js:1:2)', file: 'a.js', line: 1 },
+      { rule: 'r', severity: 'error', message: `Reads ${ROOT}/src/c.js unsafely; GITHUB_TOKEN at 127.0.0.1`, file: `${ROOT}/src/c.js`, line: 4, diagnostic: 'raw boom' },
+      { rule: 'r', severity: 'error', message: 'wrote /opt/gatetest/a.js', file: 'a.js', line: 1 },
+      { rule: 'r', severity: 'error', message: 'stack in a customer fixture:\n    at x (/srv/y.js:1:2)', file: 'a.js', line: 1 },
+      { rule: 'x<script>alert(1)</script>', severity: 'error', message: 'ok', file: 'a.js', line: 1 },
+      { rule: 'env-vars:missing-from-example:NO_PROXY', severity: 'warning', message: 'ok', file: 'a.js' },
     ],
-  }));
-  assert.equal(value.findings[0].file, 'src/c.js');
-  assert.equal(value.findings[0].message, 'Reads src/c.js unsafely; GITHUB_TOKEN at 127.0.0.1');
+  }), ROOT);
+  const quietRoot = customerModules([{ name: 'security', findings: [{ message: `x ${ROOT}/src/c.js`, file: `${ROOT}/src/c.js` }] }], { workspaceRoot: ROOT })[0].findings[0];
+  assert.equal(quietRoot.file, 'src/c.js'); assert.equal(quietRoot.message, 'x src/c.js');
+  assert.equal(value.findings[0].file, null, 'with no root passed an absolute file is not a repo-relative path');
+  assert.match(value.findings[0].message, /gatetest-scan-Ab12Cd\/src\/c\.js/, 'and the message is left as written');
   assert.equal(value.findings[1].message, "This finding's text could not be shown.");
+  assert.equal(value.findings[2].message, 'stack in a customer fixture:\n    at x (/srv/y.js:1:2)', 'a customer stack trace passes verbatim');
+  assert.equal(value.findings[3].rule, undefined, 'a rule without an id shape is dropped');
+  assert.equal(value.findings[4].rule, 'env-vars:missing-from-example:NO_PROXY');
+  for (const id of ['secrets:gitignore-*.key', 'quality:unused-import:app/(dashboard)/layout.tsx:use', 'quality:console.log/debug/info found:app/api/x.ts:30']) assert.equal(customerModule({ name: 'm', findings: [{ rule: id, message: 'x' }] }).findings[0].rule, id, id);
+  assert.equal(customerModule({ name: 'm', findings: [{ rule: 'a\nb', message: 'x' }] }).findings[0].rule, undefined);
   assert.equal(value.upgradeHint, undefined);
   assert.ok(!('diagnostic' in value) && !('diagnostic' in value.findings[0]), 'diagnostic is dropped');
-  assert.doesNotMatch(JSON.stringify(value), /raw boom|ECONNREFUSED/);
   assert.equal(customerModule({ name: 'x', upgradeHint: "Upgrade to Full Scan to see and fix this module's findings." }).upgradeHint, "Upgrade to Full Scan to see and fix this module's findings.");
-  assert.equal(copy.relativiseWorkPaths('/tmp/gatetest-scan-Ab12Cd/src/a.js and /tmp/gatetest-scan-Ab12Cd/lib/b.js'), 'src/a.js and lib/b.js');
-  assert.equal(customerModules([{ name: 'm', findings: [{ message: 'at /srv/ws/src/a.js', file: '/srv/ws/src/a.js' }] }], { workspaceRoot: '/srv/ws' })[0].findings[0].file, 'src/a.js', 'the real root passed explicitly');
+});
+test('a finding\'s file: every relative path passes (parentheses, brackets, @, spaces, dots, unicode); absolute, NUL, newline and `..` do not', () => {
+  const ok = ['app/(chat)/api/chat/route.ts', 'app/api/chat/[id]/stream/route.ts', 'app/(dashboard)/layout.tsx', '.env.example', 'pages/[...slug].tsx', 'app/@modal/(.)photo/page.tsx', 'a b/c d.js', '.github/workflows/x.yml', 'src/日本語/ファイル.ts', 'Dockerfile', 'a+b/c.tsx', 'a/b/c'];
+  const bad = ['/etc/passwd', '/opt/app/a.js', 'C:\\x\\a.js', 'a/../b.js', '../a.js', 'a\u0000b.js', 'a\nb.js', ''];
+  for (const f of ok) assert.equal(customerModule({ name: 'm', findings: [{ message: 'x', file: f }] }).findings[0].file, f, f);
+  for (const f of bad) assert.equal(customerModule({ name: 'm', findings: [{ message: 'x', file: f }] }).findings[0].file, null, JSON.stringify(f));
+});
+test('the engine\'s "N more not shown" notice is never cut: past 200 lines the last line is an authored notice with the true count', () => {
+  const trailer = (n) => `info: ${n} more finding(s) not shown — re-scan with the CLI for the full list (gatetest --module m --reporter json)`;
+  const lines = Array.from({ length: 250 }, (_, i) => `[error] problem ${i} (a.js:${i + 1})`);
+  const out = customerModule({ name: 'm', details: [...lines, trailer(7)] }).details;
+  assert.equal(out.length, 200); assert.equal(out[198], '[error] problem 198 (a.js:199)'); assert.equal(out.at(-1), trailer(58), '7 already hidden plus 51 cut');
+  assert.equal(customerModule({ name: 'm', details: [...lines.slice(0, 190), trailer(7)] }).details.at(-1), trailer(7), 'under the cap the engine notice stands');
+  assert.equal(customerModule({ name: 'm', details: lines }).details.at(-1), trailer(51), 'no engine notice: the serializer writes one');
+  assert.equal(customerModule({ name: 'm', details: lines.slice(0, 199) }).details.length, 199, 'exactly under the cap: untouched');
+  const many = customerModule({ name: 'm', findings: Array.from({ length: 230 }, (_, i) => ({ message: 'f' + i })) });
+  assert.equal(many.findings.length, 200); assert.equal(many.findingsNotShown, 30);
 });
 test('a throwing getter on one module does not take the response down', () => {
   const bad = { status: 'passed' }; Object.defineProperty(bad, 'name', { get() { throw new Error('boom /var/x'); } });
@@ -300,6 +332,58 @@ test('hosted MCP: a failed hosted call prints a code sentence or HTTP status, ne
   }
   const coded = await call('scan_url', { url: 'https://example.com' }, body(503, { error: RAW, code: 'server_error' }));
   assert.doesNotMatch(coded, /ECONNREFUSED/);
-  const fix = await call('fix_issue', { repoUrl: 'https://github.com/o/r', file: 'a.js', issue: 'x' }, body(200, { prUrl: 'https://github.com/o/r/pull/1', debug: RAW, trace: 'at x (/opt/gatetest/a.js:1:2)' }));
-  assert.match(fix, /pull\/1/); assert.doesNotMatch(fix, /ECONNREFUSED|opt\/gatetest|debug|trace/);
+  const fix = await call('fix_issue', { repoUrl: 'https://github.com/o/r', file: 'a.js', issue: 'x' }, body(200, { prUrl: 'https://github.com/o/r/pull/1', reason: RAW, stack: 'at x (/opt/gatetest/a.js:1:2)', filesFixed: 2, errors: ['Skipped src/a.js: connect ECONNREFUSED 10.0.0.5:443'] }));
+  assert.match(fix, /pull\/1/); assert.match(fix, /filesFixed/); assert.doesNotMatch(fix, /ECONNREFUSED|opt\/gatetest|\\"stack|\\"reason/);
+});
+
+test('hosted MCP get_report keeps the score, grade, counts, header and findings (main\'s keys), dropping only free-text failure keys', async () => {
+  const { createMcpCore } = require('../website/app/lib/mcp-remote-core.cjs');
+  const data = {
+    healthScore: { score: 80, grade: 'B' }, totalFindings: 2, errorCount: 1, warningCount: 1, grade: 'B', gradeColor: 'amber', countLabel: '2 issues', resultHeader: 'o/r @ abc1234',
+    partial: { status: 'PARTIAL', sentence: 'Partial: 2 of 9 modules completed.' }, paywall: { remainingCount: 3, fullReportPriceUsd: 99, ctaUrl: '/#pricing' },
+    findings: [{ severity: 'error', module: 'headers', title: 'Missing CSP', body: 'No Content-Security-Policy header', ruleKey: 'csp', fix: 'Add a CSP header' }],
+    modules: [{ name: 'headers', status: 'failed', checks: 4, issues: 1, details: ['[error] Missing CSP (a.js:1)'], findings: [{ rule: 'csp', severity: 'error', message: 'Missing CSP', file: 'app/(chat)/x.ts', line: 3 }] }],
+    error: 'ECONNREFUSED 10.0.0.5', stack: 'at x (/opt/gatetest/a.js:1:2)', hint: 'internal hint', engineMeta: { gateStatus: 'x' }, reason: 'raw reason',
+  };
+  const fake = async (u) => { const b = String(u).includes('validate') ? { valid: true } : { ...data, error: undefined }; return { ok: true, status: 200, json: async () => b, text: async () => JSON.stringify(b) }; };
+  const core = createMcpCore({ apiBase: 'https://gt.example', fetchImpl: fake });
+  const auth = { headers: { authorization: 'Bearer ' + J('gtmcp', '_', 'a'.repeat(65)) }, sessionId: 's' };
+  await core.handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'scan_url', arguments: { url: 'https://a.com' } } }, auth);
+  const r = await core.handleRpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_report', arguments: {} } }, auth);
+  const text = r.result.content[0].text;
+  const body = JSON.parse(text.slice(text.indexOf('```json\n') + 8, text.lastIndexOf('\n```')));
+  assert.deepEqual(body.healthScore, { score: 80, grade: 'B' });
+  assert.equal(body.totalFindings, 2); assert.equal(body.errorCount, 1); assert.equal(body.grade, 'B'); assert.equal(body.resultHeader, 'o/r @ abc1234');
+  assert.equal(body.partial.sentence, 'Partial: 2 of 9 modules completed.'); assert.equal(body.paywall.fullReportPriceUsd, 99);
+  assert.equal(body.findings[0].title, 'Missing CSP'); assert.equal(body.findings[0].body, 'No Content-Security-Policy header'); assert.equal(body.findings[0].module, 'headers');
+  assert.equal(body.modules[0].findings[0].file, 'app/(chat)/x.ts');
+  assert.deepEqual(Object.keys(body).sort(), Object.keys(data).filter((k) => !['error', 'stack', 'hint', 'engineMeta', 'reason'].includes(k)).sort(), 'the only keys gone are the free-text failure keys');
+  assert.doesNotMatch(text, /ECONNREFUSED|opt\/gatetest|internal hint|raw reason/);
+});
+
+test('the crash-cut sentence names a module by its customer label, never the raw id', () => {
+  const sentence = require('../website/app/lib/gate-verdict').partialSentence({ modules: [{ name: 'secretRotation', status: 'skipped', crashed: 'x' }, { name: 'syntax', status: 'passed', checks: 1 }] });
+  assert.match(sentence, /\(Secret Rotation\)/);
+  assert.doesNotMatch(sentence, /secretRotation|`/);
+});
+
+test('GET /api/v1/scans/:id maps the stored summary, reason and error before they leave (found by the assignment-sink walker)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../website/app/api/v1/scans/[id]/route.ts'), 'utf8');
+  assert.match(src, /customerScanSummary\(result\.summary\)/);
+  assert.match(src, /customerReason\(result\.reason, undefined, "failed"\)/);
+  assert.match(src, /customerFailure\(storedError\)/);
+  assert.doesNotMatch(src, /response\.error = result\.error|response\.reason = result\.reason \|\|/);
+  assert.equal(copy.customerFailure('connect ECONNREFUSED 10.0.0.5:5432 at /var/lib/gatetest/x'), 'This scan could not complete.');
+});
+
+test('the support hand-off ticket reports a failure as an authored sentence; the raw text goes to the log', async () => {
+  const { sendTicket } = require('../website/app/lib/support/ticket.js');
+  const orig = console.error; const lines = []; console.error = (...a) => lines.push(a.join(' '));
+  try {
+    const t = { conversationId: 'c', summary: 's', transcript: [] };
+    const thrown = await sendTicket(t, { deliver: async () => { throw new Error('connect ECONNREFUSED 10.0.0.5:25 at /opt/gatetest/x'); } });
+    const refused = await sendTicket(t, { deliver: async () => ({ ok: false, error: 'smtp 550 relay denied for ops@internal.example' }) });
+    assert.equal(thrown.error, 'not sent'); assert.equal(refused.error, 'not sent');
+    assert.ok(lines.some((l) => /ECONNREFUSED/.test(l)));
+  } finally { console.error = orig; }
 });
