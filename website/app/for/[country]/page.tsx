@@ -17,7 +17,6 @@ import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
 import { tierPrice } from "@/app/lib/format-price";
 import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
-import { moduleLabel } from "@/app/lib/module-label";
 
 interface PageParams {
   params: Promise<{ country: string }>;
@@ -299,7 +298,7 @@ export default async function CountryPage({ params }: PageParams) {
             <div key={b.clause} className="card p-5">
               <div className="flex flex-col sm:flex-row items-start gap-3">
                 <code className="text-accent text-xs font-mono shrink-0 mt-0.5">
-                  {moduleLabel(b.module)}
+                  {b.module}
                 </code>
                 <div>
                   <div className="text-foreground font-semibold text-sm mb-2 leading-snug">

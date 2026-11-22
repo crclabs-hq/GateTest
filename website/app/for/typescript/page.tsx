@@ -6,7 +6,6 @@ import Section from "../../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
-import { moduleLabel } from "@/app/lib/module-label";
 
 export const metadata: Metadata = withDefaultOgImage({
   title: "TypeScript Code Quality & Strict Mode Enforcement — GateTest",
@@ -38,27 +37,27 @@ export const metadata: Metadata = withDefaultOgImage({
 const faqItems = [
   {
     q: "How does GateTest enforce TypeScript strict mode?",
-    a: "GateTest's TypeScript Strictness module walks every tsconfig.json in your project (including JSONC with // comments, tsconfig.app.json, tsconfig.node.json). It flags strict: false (error — disables all strict checks at once), noImplicitAny: false (error — allows untyped code), skipLibCheck: true (warning — hides type errors in dependencies), strictNullChecks: false (warning — allows null/undefined anywhere), and strictFunctionTypes: false (warning — breaks function parameter type safety).",
+    a: "GateTest's typescriptStrictness module walks every tsconfig.json in your project (including JSONC with // comments, tsconfig.app.json, tsconfig.node.json). It flags strict: false (error — disables all strict checks at once), noImplicitAny: false (error — allows untyped code), skipLibCheck: true (warning — hides type errors in dependencies), strictNullChecks: false (warning — allows null/undefined anywhere), and strictFunctionTypes: false (warning — breaks function parameter type safety).",
   },
   {
     q: "Can GateTest detect @ts-ignore abuse?",
-    a: "Yes. The TypeScript Strictness module flags @ts-nocheck at the file level (error — suppresses all type checking in that file) and @ts-ignore / @ts-expect-error annotations that have no explanatory comment on the same line (warning — a reason-less suppress is a ticking time bomb). Test files (*.test.ts, *.spec.ts) and declaration files (*.d.ts) are exempt — these legitimately need type flexibility.",
+    a: "Yes. The typescriptStrictness module flags @ts-nocheck at the file level (error — suppresses all type checking in that file) and @ts-ignore / @ts-expect-error annotations that have no explanatory comment on the same line (warning — a reason-less suppress is a ticking time bomb). Test files (*.test.ts, *.spec.ts) and declaration files (*.d.ts) are exempt — these legitimately need type flexibility.",
   },
   {
     q: "Does GateTest find unused TypeScript exports?",
-    a: "Yes. The Dead Code module detects exported symbols that nothing in the codebase imports, files that nothing imports, and commented-out code blocks of 10+ lines. It understands Next.js App Router conventions so page.tsx, layout.tsx, and route.ts exports are never false-positively flagged.",
+    a: "Yes. The deadCode module detects exported symbols that nothing in the codebase imports, files that nothing imports, and commented-out code blocks of 10+ lines. It understands Next.js App Router conventions so page.tsx, layout.tsx, and route.ts exports are never false-positively flagged.",
   },
   {
     q: "How does GateTest detect circular imports in TypeScript projects?",
-    a: "The Import Cycle module builds a dependency graph from your .ts and .tsx files — resolving relative specifiers through extension fallback and ./x/index.ts lookup. It uses Tarjan's strongly-connected-component algorithm to find every cycle of 2+ files. Type-only imports (import type, export type) are correctly excluded — they're erased at build time and can't cause runtime TDZ errors.",
+    a: "The importCycle module builds a dependency graph from your .ts and .tsx files — resolving relative specifiers through extension fallback and ./x/index.ts lookup. It uses Tarjan's strongly-connected-component algorithm to find every cycle of 2+ files. Type-only imports (import type, export type) are correctly excluded — they're erased at build time and can't cause runtime TDZ errors.",
   },
   {
     q: "Does GateTest catch async/await mistakes in TypeScript?",
-    a: "Several modules cover this. Async Iteration catches .forEach(async ...) (warning — forEach doesn't await), .filter(async ...) (error — Promise is always truthy, predicate is meaningless), .reduce(async ...) (error — accumulator becomes a Promise chain), and .map(async ...) not wrapped in Promise.all (warning — unwrapped Promise array). Error Swallow catches fire-and-forget .save()/.send()/.commit() calls without await or .catch().",
+    a: "Several modules cover this. asyncIteration catches .forEach(async ...) (warning — forEach doesn't await), .filter(async ...) (error — Promise is always truthy, predicate is meaningless), .reduce(async ...) (error — accumulator becomes a Promise chain), and .map(async ...) not wrapped in Promise.all (warning — unwrapped Promise array). errorSwallow catches fire-and-forget .save()/.send()/.commit() calls without await or .catch().",
   },
   {
     q: "Does GateTest detect money/float precision bugs in TypeScript?",
-    a: "Yes. The Money Float module flags money-named variables (price, total, amount, tax, fee, subtotal, balance, and currency codes usd/eur/gbp/etc.) assigned from parseFloat() or Number() — both are IEEE-754 floating-point and will accumulate rounding errors in financial calculations. Safe if your file imports decimal.js, big.js, bignumber.js, or dinero.js.",
+    a: "Yes. The moneyFloat module flags money-named variables (price, total, amount, tax, fee, subtotal, balance, and currency codes usd/eur/gbp/etc.) assigned from parseFloat() or Number() — both are IEEE-754 floating-point and will accumulate rounding errors in financial calculations. Safe if your file imports decimal.js, big.js, bignumber.js, or dinero.js.",
   },
 ];
 
@@ -197,7 +196,7 @@ export default function TypeScriptPage() {
         <div className="grid sm:grid-cols-2 gap-5">
           {tsModules.map((mod) => (
             <div key={mod.name} className="card p-5">
-              <code className="text-accent text-sm font-mono block mb-3">{moduleLabel(mod.name)}</code>
+              <code className="text-accent text-sm font-mono block mb-3">{mod.name}</code>
               <ul className="space-y-1.5">
                 {mod.checks.map((check) => (
                   <li key={check} className="flex items-start gap-2 text-xs text-foreground-secondary">
@@ -217,7 +216,7 @@ export default function TypeScriptPage() {
             <div key={item.code} className="card p-5">
               <div className="flex items-center gap-2 mb-3">
                 <span className={`text-xs font-semibold px-2 py-0.5 rounded border ${severityTone(item.severity)}`}>{item.severity}</span>
-                <code className="text-accent text-xs">{moduleLabel(item.module)}</code>
+                <code className="text-accent text-xs">{item.module}</code>
               </div>
               <pre className="text-xs font-mono bg-panel text-panel-foreground border border-panel-border rounded-lg p-3 mb-3 overflow-x-auto leading-relaxed">{item.code}</pre>
               <p className="text-muted text-xs">

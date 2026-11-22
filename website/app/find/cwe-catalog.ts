@@ -51,7 +51,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "User-controlled input is rendered into HTML or JavaScript context without escaping, letting an attacker execute script in another user's browser.",
     modules: ["security", "crossFileTaint"],
     example: "<div dangerouslySetInnerHTML={{ __html: req.query.q }} /> in a React component.",
-    remediation: "Escape on output. Use a templating engine that escapes by default (React, Jinja2, Razor). Add a strict CSP as defence in depth. GateTest's Security and Cross-File Taint modules catch the common patterns.",
+    remediation: "Escape on output. Use a templating engine that escapes by default (React, Jinja2, Razor). Add a strict CSP as defence in depth. GateTest's security and crossFileTaint modules catch the common patterns.",
   },
   {
     rank: 3, id: 89, name: "SQL Injection",
@@ -59,7 +59,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "User input is concatenated directly into a SQL query, letting the attacker change the query's logic — read other users' data, drop tables, or execute arbitrary SQL.",
     modules: ["crossFileTaint", "security"],
     example: "const q = 'SELECT * FROM users WHERE id = ' + req.params.id; client.query(q)", // taint-ok — educational example string, not real code
-    remediation: "Use parameterised queries / prepared statements. Never concatenate user input into SQL. ORMs (Prisma, Sequelize, Drizzle) parameterise by default; if you use raw queries, parameterise them. Cross-File Taint flags taint from req.body/query/params into query() calls.",
+    remediation: "Use parameterised queries / prepared statements. Never concatenate user input into SQL. ORMs (Prisma, Sequelize, Drizzle) parameterise by default; if you use raw queries, parameterise them. crossFileTaint flags taint from req.body/query/params into query() calls.",
   },
   {
     rank: 4, id: 416, name: "Use After Free",
@@ -83,7 +83,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "The application accepts input without validating shape, length, range, or type — and that input later violates an assumption.",
     modules: ["security", "ssrf", "crossFileTaint"],
     example: "Accepting any string as a URL and fetching it without checking the host.",
-    remediation: "Validate at the boundary. Use schema libraries (zod, joi, ajv, pydantic) at every external input. Allowlist over blocklist. GateTest's SSRF and Cross-File Taint modules flag the common skip-validation patterns.",
+    remediation: "Validate at the boundary. Use schema libraries (zod, joi, ajv, pydantic) at every external input. Allowlist over blocklist. GateTest's ssrf and crossFileTaint modules flag the common skip-validation patterns.",
   },
   {
     rank: 7, id: 125, name: "Out-of-bounds Read",
@@ -107,7 +107,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "An attacker tricks an authenticated user's browser into making a request to your site, riding the user's session cookie.",
     modules: ["cookieSecurity", "webHeaders"],
     example: "A bank's /transfer endpoint accepts GET parameters; an attacker embeds <img src='/transfer?to=evil&amount=1000'> on another site.",
-    remediation: "Use SameSite=Lax or SameSite=Strict on session cookies. Verify CSRF tokens on state-changing requests. Cookies flags sameSite: 'none' cookies that are not also marked secure, plus httpOnly: false and secure: false. Web Headers flags a missing X-Frame-Options / frame-ancestors policy.",
+    remediation: "Use SameSite=Lax or SameSite=Strict on session cookies. Verify CSRF tokens on state-changing requests. cookieSecurity flags sameSite: 'none' cookies that are not also marked secure, plus httpOnly: false and secure: false. webHeaders flags a missing X-Frame-Options / frame-ancestors policy.",
   },
   {
     rank: 10, id: 434, name: "Unrestricted Upload of File with Dangerous Type",
@@ -115,7 +115,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "Accepting arbitrary file uploads without validating type, size, or content, letting an attacker upload a .php, .jsp, or malicious binary.",
     modules: [],
     example: "app.post('/upload', upload.single('file'), (req, res) => { fs.writeFileSync('./public/' + req.file.originalname, req.file.buffer) })",
-    remediation: "Validate MIME type AND file magic-bytes (don't trust the extension). Store outside the web root. Rename to a hash on save. Set a strict size limit. Never serve uploads from a directory where they can be executed. GateTest has no upload-specific rule today; Cross-File Taint catches the adjacent path-traversal shape when the uploaded filename reaches a filesystem sink.",
+    remediation: "Validate MIME type AND file magic-bytes (don't trust the extension). Store outside the web root. Rename to a hash on save. Set a strict size limit. Never serve uploads from a directory where they can be executed. GateTest has no upload-specific rule today; crossFileTaint catches the adjacent path-traversal shape when the uploaded filename reaches a filesystem sink.",
   },
   {
     rank: 11, id: 862, name: "Missing Authorization",
@@ -123,7 +123,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "An endpoint enforces authentication but not authorisation — any logged-in user can access any other user's data.",
     modules: [],
     example: "app.get('/api/users/:id/orders', authMiddleware, async (req, res) => { res.json(await db.query('SELECT * FROM orders WHERE user_id = $1', [req.params.id])) }) — any logged-in user can read any user's orders.",
-    remediation: "On every endpoint that returns user-owned data, compare req.user.id to the requested record's owner. Test with two real accounts. GateTest's Auth Bypass module catches routes with no authentication at all (CWE-306); an object-level authorisation gap like this one passes a static rule because the auth middleware is present, so no GateTest scan reaches it today — test it with the two-account check above.",
+    remediation: "On every endpoint that returns user-owned data, compare req.user.id to the requested record's owner. Test with two real accounts. GateTest's authBypass module catches routes with no authentication at all (CWE-306); an object-level authorisation gap like this one passes a static rule because the auth middleware is present, so no GateTest scan reaches it today — test it with the two-account check above.",
   },
   {
     rank: 12, id: 476, name: "NULL Pointer Dereference",
@@ -139,7 +139,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "Authentication is incorrectly implemented — weak password rules, accepting tokens without verifying signature, accepting empty credentials, etc.",
     modules: ["authBypass", "secrets", "cookieSecurity"],
     example: "if (req.body.password == storedPassword) { ... } — timing-attackable + no rate limit + no hashing.",
-    remediation: "Use a vetted auth library (Lucia, NextAuth, Devise, Spring Security). Hash passwords with bcrypt/argon2. Rate-limit login attempts. Verify JWT signatures and audience. Auth Bypass flags route handlers with no authentication signal, Secrets flags hardcoded credentials and JWTs, and Cookies flags placeholder session secrets and insecure session-cookie flags.",
+    remediation: "Use a vetted auth library (Lucia, NextAuth, Devise, Spring Security). Hash passwords with bcrypt/argon2. Rate-limit login attempts. Verify JWT signatures and audience. authBypass flags route handlers with no authentication signal, secrets flags hardcoded credentials and JWTs, and cookieSecurity flags placeholder session secrets and insecure session-cookie flags.",
   },
   {
     rank: 14, id: 190, name: "Integer Overflow or Wraparound",
@@ -155,7 +155,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "Deserialising attacker-controlled bytes into native objects, letting the attacker construct unexpected types that trigger code execution via magic methods.",
     modules: ["python"],
     example: "pickle.loads(request.body) in Python — Pickle is trivially exploitable; the loaded object can execute arbitrary code.",
-    remediation: "Don't accept serialised native objects from the network. Use JSON for data interchange. If you must deserialise, use schemas (Avro, Protobuf with explicit types) and validate. GateTest's Python module flags pickle loads; Java/PHP native deserialisation is not covered by a dedicated rule today.",
+    remediation: "Don't accept serialised native objects from the network. Use JSON for data interchange. If you must deserialise, use schemas (Avro, Protobuf with explicit types) and validate. GateTest's python module flags pickle loads; Java/PHP native deserialisation is not covered by a dedicated rule today.",
   },
   {
     rank: 16, id: 77, name: "Command Injection",
@@ -163,7 +163,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "Like OS Command Injection (CWE-78) but broader — any interpreter that builds commands from input is vulnerable.",
     modules: ["security", "crossFileTaint"],
     example: "subprocess.run('git pull origin ' + branch, shell=True)",
-    remediation: "Use args arrays, not shell strings. Validate against allowlists. Cross-File Taint flags taint reaching exec/spawn.",
+    remediation: "Use args arrays, not shell strings. Validate against allowlists. crossFileTaint flags taint reaching exec/spawn.",
   },
   {
     rank: 17, id: 119, name: "Buffer Overflow",
@@ -179,7 +179,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "API keys, passwords, tokens, or private keys are committed directly into source code where anyone with repo access (or git history) can read them.",
     modules: ["secrets", "secretRotation"],
     example: "const STRIPE_KEY = 'sk_live_51A2B...'; — committed to git, leaked the moment the repo is public or a contractor leaves.",
-    remediation: "Use environment variables. For local dev, .env files (gitignored). For prod, a vault (1Password Connect, Vault, AWS Secrets Manager). Rotate any key that was ever committed. secrets and Secret Rotation catch both fresh leaks and stale credentials.",
+    remediation: "Use environment variables. For local dev, .env files (gitignored). For prod, a vault (1Password Connect, Vault, AWS Secrets Manager). Rotate any key that was ever committed. secrets and secretRotation catch both fresh leaks and stale credentials.",
   },
   {
     rank: 19, id: 918, name: "Server-Side Request Forgery (SSRF)",
@@ -187,7 +187,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "An endpoint fetches a URL from user input without validating the destination, letting an attacker hit internal services (metadata endpoints, databases, admin panels).",
     modules: ["ssrf"],
     example: "fetch(req.query.url) — attacker passes http://169.254.169.254/latest/meta-data/iam/security-credentials and exfiltrates AWS credentials.", // hardcoded-url-ok taint-ok — educational example string, not real code
-    remediation: "Never let user input determine the destination host. Use an allowlist of permitted hosts. Reject private IP ranges and cloud metadata endpoints. The SSRF module flags taint from req.* to fetch/axios/got/http.request without a validator.",
+    remediation: "Never let user input determine the destination host. Use an allowlist of permitted hosts. Reject private IP ranges and cloud metadata endpoints. The ssrf module flags taint from req.* to fetch/axios/got/http.request without a validator.",
   },
   {
     rank: 20, id: 306, name: "Missing Authentication for Critical Function",
@@ -195,7 +195,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "An endpoint that performs a critical action (delete account, change password, transfer funds) doesn't require authentication.",
     modules: ["authBypass"],
     example: "app.post('/admin/delete-user/:id', async (req, res) => { ... }) — no auth middleware.",
-    remediation: "Require authentication on every state-changing endpoint by default; make public endpoints opt-in. Audit your routing table for missing middleware. Auth Bypass scans Express, Next.js App Router and Fastify handlers and flags any with no auth signal — middleware, session read, token check — unless the route is explicitly marked public.",
+    remediation: "Require authentication on every state-changing endpoint by default; make public endpoints opt-in. Audit your routing table for missing middleware. authBypass scans Express, Next.js App Router and Fastify handlers and flags any with no auth signal — middleware, session read, token check — unless the route is explicitly marked public.",
   },
   {
     rank: 21, id: 362, name: "Race Condition",
@@ -203,7 +203,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "Two execution paths share state without proper synchronisation; the outcome depends on timing. Classic forms include TOCTOU (time-of-check vs time-of-use) and lost updates in databases.",
     modules: ["raceCondition"],
     example: "if (fs.existsSync(path)) { fs.unlinkSync(path) } — between exists and unlink, an attacker swaps the file to a symlink.",
-    remediation: "For filesystem: avoid check-then-act; use atomic operations (open with O_CREAT|O_EXCL). For databases: use transactions and SELECT FOR UPDATE or UPSERT. Race Condition catches the common JS/Node TOCTOU + ORM get-or-create patterns.",
+    remediation: "For filesystem: avoid check-then-act; use atomic operations (open with O_CREAT|O_EXCL). For databases: use transactions and SELECT FOR UPDATE or UPSERT. raceCondition catches the common JS/Node TOCTOU + ORM get-or-create patterns.",
   },
   {
     rank: 22, id: 269, name: "Improper Privilege Management",
@@ -211,7 +211,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "Code runs with more privilege than it needs, or fails to drop privileges before processing untrusted input.",
     modules: ["dockerfile", "kubernetes"],
     example: "USER root in a Dockerfile that runs a public-facing web server — any code execution becomes root code execution.",
-    remediation: "Principle of least privilege. Run as a non-root user. Use Kubernetes runAsNonRoot, securityContext, capabilities drop. dockerfile and Kubernetes modules catch the common over-privilege patterns.",
+    remediation: "Principle of least privilege. Run as a non-root user. Use Kubernetes runAsNonRoot, securityContext, capabilities drop. dockerfile and kubernetes modules catch the common over-privilege patterns.",
   },
   {
     rank: 23, id: 94, name: "Code Injection",
@@ -219,7 +219,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "User input is evaluated as code — eval(), Function(), exec(), or template engines that allow expression execution.",
     modules: ["security", "crossFileTaint"],
     example: "const result = eval(req.body.expression) — attacker passes 'process.exit(1)' and your server falls over (best case).", // taint-ok — educational example string, not real code
-    remediation: "Never use eval / new Function with user input. For dynamic logic, use a sandboxed expression evaluator (mathjs, jsep) with an explicit allowed-function list. security flags eval() in production code and Cross-File Taint traces user input across files into eval / exec sinks.",
+    remediation: "Never use eval / new Function with user input. For dynamic logic, use a sandboxed expression evaluator (mathjs, jsep) with an explicit allowed-function list. security flags eval() in production code and crossFileTaint traces user input across files into eval / exec sinks.",
   },
   {
     rank: 24, id: 863, name: "Incorrect Authorization",
@@ -227,7 +227,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "Authorisation is implemented but wrong — checking the wrong field, comparing strings non-constant-time, or allowing the user to set their own role.",
     modules: [],
     example: "if (req.body.role === 'admin') grantAdmin() — trusting a client-provided role field.",
-    remediation: "Authorisation belongs server-side, against persisted state. Never accept role / permission claims from the client. Use a vetted policy library (Casbin, OPA). GateTest's Auth Bypass module covers missing authentication (CWE-306), not wrong authorisation logic — this class needs a policy review and a two-account test today.",
+    remediation: "Authorisation belongs server-side, against persisted state. Never accept role / permission claims from the client. Use a vetted policy library (Casbin, OPA). GateTest's authBypass module covers missing authentication (CWE-306), not wrong authorisation logic — this class needs a policy review and a two-account test today.",
   },
   {
     rank: 25, id: 276, name: "Incorrect Default Permissions",
