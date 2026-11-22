@@ -125,6 +125,7 @@ const { findRepoRoot } = require('../core/repo-root');
 const { listWorkspacePackages, nearestWorkspacePackage } = require('../core/workspaces');
 const BaseModule = require('./base-module');
 const { analyzeDefaultListeners } = require('../core/default-listener');
+const { isPlatformEnvName } = require('./env-vars/platform-env');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -147,40 +148,6 @@ const CI_WORKFLOW_RE = /\.ya?ml$/i;
 // Local-dev config files legitimately read env vars (BASE_URL, CI)
 // that CI sets at runtime; they don't need `.env.example` entries.
 const DEV_CONFIG_BASENAME_RE = /^(?:playwright|vitest|jest|cypress|webpack|vite|rollup|next|tailwind|postcss|babel|eslint|prettier)\.config\.(?:js|mjs|cjs|ts|mts|cts)$/i;
-
-// Variables a hosting platform documents as set BY THE PLATFORM itself, one
-// exact name each (a prefix would also match the keys the customer sets:
-// `RENDER_API_KEY`, `FLY_API_TOKEN`, `RAILWAY_TOKEN`, `CF_PAGES_API_TOKEN`,
-// `NEXT_PUBLIC_VERCEL_ANALYTICS_ID` stay reads that must be declared). A name
-// not on the platform's own list is left out: a false alarm beats a false quiet.
-//   Vercel     https://vercel.com/docs/projects/environment-variables/system-environment-variables
-//   Render     https://render.com/docs/environment-variables
-//   Fly.io     https://fly.io/docs/machines/runtime-environment/
-//   Railway    https://docs.railway.com/reference/variables
-//   CF Pages   https://developers.cloudflare.com/pages/configuration/build-configuration/
-const VERCEL_SYSTEM_ENV = [
-  'VERCEL', 'VERCEL_ENV', 'VERCEL_TARGET_ENV', 'VERCEL_URL', 'VERCEL_BRANCH_URL',
-  'VERCEL_PROJECT_PRODUCTION_URL', 'VERCEL_REGION', 'VERCEL_DEPLOYMENT_ID',
-  'VERCEL_GIT_PROVIDER', 'VERCEL_GIT_REPO_SLUG', 'VERCEL_GIT_REPO_OWNER',
-  'VERCEL_GIT_REPO_ID', 'VERCEL_GIT_COMMIT_REF', 'VERCEL_GIT_COMMIT_SHA',
-  'VERCEL_GIT_COMMIT_MESSAGE', 'VERCEL_GIT_COMMIT_AUTHOR_LOGIN',
-  'VERCEL_GIT_COMMIT_AUTHOR_NAME', 'VERCEL_GIT_PREVIOUS_SHA', 'VERCEL_GIT_PULL_REQUEST_ID',
-];
-const PLATFORM_ENV_NAMES = Object.freeze([
-  ...VERCEL_SYSTEM_ENV,
-  // "Automatically expose System Environment Variables": the same names, NEXT_PUBLIC_-prefixed.
-  ...VERCEL_SYSTEM_ENV.map((n) => `NEXT_PUBLIC_${n}`),
-  'RENDER', 'RENDER_EXTERNAL_URL', 'RENDER_EXTERNAL_HOSTNAME', 'RENDER_GIT_COMMIT',
-  'RENDER_GIT_BRANCH', 'RENDER_GIT_REPO_SLUG', 'RENDER_SERVICE_ID', 'RENDER_SERVICE_NAME',
-  'RENDER_SERVICE_TYPE', 'RENDER_INSTANCE_ID', 'RENDER_DISCOVERY_SERVICE', 'IS_PULL_REQUEST',
-  'FLY_APP_NAME', 'FLY_REGION', 'FLY_ALLOC_ID', 'FLY_MACHINE_ID', 'FLY_PUBLIC_IP',
-  'FLY_IMAGE_REF', 'FLY_PRIVATE_IP', 'FLY_PROCESS_GROUP', 'FLY_VM_MEMORY_MB', 'PRIMARY_REGION',
-  'RAILWAY_ENVIRONMENT', 'RAILWAY_ENVIRONMENT_NAME', 'RAILWAY_PUBLIC_DOMAIN',
-  'RAILWAY_PRIVATE_DOMAIN', 'RAILWAY_STATIC_URL', 'RAILWAY_PROJECT_ID', 'RAILWAY_PROJECT_NAME',
-  'RAILWAY_SERVICE_ID', 'RAILWAY_SERVICE_NAME', 'RAILWAY_REPLICA_ID', 'RAILWAY_DEPLOYMENT_ID',
-  'RAILWAY_GIT_COMMIT_SHA', 'RAILWAY_GIT_BRANCH',
-  'CF_PAGES', 'CF_PAGES_URL', 'CF_PAGES_BRANCH', 'CF_PAGES_COMMIT_SHA',
-]);
 
 // Keys that are _always_ considered declared — they come from the
 // runtime/platform, not from the app.
@@ -213,30 +180,12 @@ const RUNTIME_ENV_ALLOWLIST = new Set([
   // Go runtime
   'GOPATH', 'GOROOT', 'GOPROXY', 'GOCACHE', 'GOMODCACHE',
   // Node tooling
-  'NPM_CONFIG_LOGLEVEL', 'NPM_TOKEN', 'NODE_OPTIONS',
+  'NPM_CONFIG_LOGLEVEL', 'NODE_OPTIONS',
   'NODE_PATH', 'NODE_TLS_REJECT_UNAUTHORIZED',
   // Set by `node --test` in the processes it runs; a script reads it to
   // know it is under the test runner. Never app-controlled.
   'NODE_TEST_CONTEXT',
 ]);
-
-// Runtime-allowlist by PREFIX — covers ecosystems where the runtime
-// sets a wide family of env vars and any of them might be read from
-// user code. Listing every `GITHUB_*` / `RUNNER_*` exhaustively is
-// brittle (GitHub adds new ones — GITHUB_REPOSITORY_ID, GITHUB_OUTPUT,
-// GITHUB_STEP_SUMMARY, GITHUB_TRIGGERING_ACTOR etc — without notice).
-// Prefix matching keeps the allowlist correct as GitHub evolves the
-// Actions runtime contract.
-//
-// References:
-//   GitHub Actions default env vars:
-//     https://docs.github.com/en/actions/learn-github-actions/variables#default-environment-variables
-//   Runner env vars: same page, RUNNER_* section.
-const RUNTIME_ENV_PREFIX_ALLOWLIST = [
-  'GITHUB_',   // GitHub Actions default env (GITHUB_RUN_ID, _EVENT_NAME, _EVENT_PATH, _WORKSPACE, _SERVER_URL, _HEAD_REF, etc.)
-  'RUNNER_',   // GitHub Actions runner env (RUNNER_OS, RUNNER_TEMP, RUNNER_TOOL_CACHE, RUNNER_ARCH, RUNNER_DEBUG, RUNNER_ENVIRONMENT, RUNNER_NAME)
-  'NPM_CONFIG_', // npm sets a wide family of NPM_CONFIG_* vars for lifecycle scripts (registry, userconfig, cache, etc.)
-];
 
 // An env manifest entry: a name key holding an UPPER_SNAKE value (`name:
 // "DATABASE_URL"`, JSON `"name": "X"`), or a map member `X: {`. It counts only
@@ -287,13 +236,10 @@ function harvestManifestKeys(text) {
   return keys.length >= MANIFEST_MIN_ENTRIES ? { keys, prefixes } : null;
 }
 
-const PLATFORM_ENV = new Set(PLATFORM_ENV_NAMES);
+// Exact names only: a prefix (`GITHUB_`, `RUNNER_`, `NPM_CONFIG_`) also matches
+// the secrets a customer sets (`GITHUB_CLIENT_SECRET`, `RUNNER_SSH_KEY`).
 function isRuntimeAllowed(key) {
-  if (RUNTIME_ENV_ALLOWLIST.has(key) || PLATFORM_ENV.has(key)) return true;
-  for (const prefix of RUNTIME_ENV_PREFIX_ALLOWLIST) {
-    if (key.startsWith(prefix)) return true;
-  }
-  return false;
+  return RUNTIME_ENV_ALLOWLIST.has(key) || isPlatformEnvName(key);
 }
 
 // Env-key shape: UPPER_SNAKE, at least 2 chars.
