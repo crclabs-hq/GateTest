@@ -18,7 +18,7 @@ const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const { isOperatorCliFile } = require('../core/operator-cli');
 const { findWebStorageSecretWrites } = require('../core/web-storage-secrets');
 const { findRelayAcceptAsDelivered } = require('../core/relay-delivery-claims');
-const { migrationNewness, HistoryNote, analyzeSql, isRecreatedAsView, scanHostText } = require('../core/migration-history');
+const { migrationNewness, HistoryNote, analyzeSql, scanHostText, notCheckedFile } = require('../core/migration-history');
 
 /** `pgTable(` / `sqliteTable(` / `mysqlTable(` (also `pgTableCreator` results are
  *  not matched: only the literal builders). */
@@ -133,7 +133,13 @@ class DataIntegrityModule extends BaseModule {
       for (const filePath of dir.files) {
         // A diff run reads only what the diff touched.
         if (this._newness.scope && !this._newness.scope.has(repoRelative(projectRoot, filePath))) continue;
-        this._checkDestructiveMigration(projectRoot, filePath, result, history);
+        try {
+          this._checkDestructiveMigration(projectRoot, filePath, result, history);
+        } catch (err) {
+          // One file the analysis cannot finish is NOT CHECKED, never a crash or a silent pass.
+          const rel = repoRelative(projectRoot, filePath);
+          notCheckedFile(result, `data:migration-not-checked:${rel}`, rel, err);
+        }
       }
     }
     history.report(result, 'data:migration-historical-destructive');
@@ -172,7 +178,7 @@ class DataIntegrityModule extends BaseModule {
   _sqlHits(content) {
     const an = analyzeSql(content);
     return an.destructive
-      .filter((ev) => ev.rule === 'truncate' || (ev.rule === 'drop-table' && !isRecreatedAsView(an, ev)))
+      .filter((ev) => !ev.excused && (ev.rule === 'truncate' || ev.rule === 'drop-table'))
       .map((ev) => ({ rule: ev.rule, ifExists: ev.ifExists === true }));
   }
 
@@ -191,6 +197,7 @@ class DataIntegrityModule extends BaseModule {
     const hits = /\.sql$/i.test(file) ? this._sqlHits(content) : scanHostText(content);
     const flag = (rule, details) => {
       if (!this._newness.isNew(file)) { history.add(rule, file); return; }
+      if (this._newness.kind === 'unproven') history.enforced();
       result.addCheck(`data:migration-${rule}:${file}`, false, { file, severity: 'error', ...details });
     };
     if (hits.some((h) => h.rule === 'drop-table' && !h.ifExists)) {

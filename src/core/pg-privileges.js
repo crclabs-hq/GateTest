@@ -21,6 +21,7 @@
  * the later backup-role rule.
  */
 
+const { blankComments } = require('./migration-history');
 const fs = require('fs');
 const { repoRelative } = require('./repo-path');
 const TRUSTED_DOC = require('./pg-trusted-extensions.json');
@@ -40,9 +41,7 @@ const SUPERUSER_NAMES = new Set(['postgres']);
 
 /** SQL with `--` and block comments blanked, same length, same newlines. */
 function stripSqlComments(text) {
-  return text
-    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
-    .replace(/--[^\n]*/g, (m) => ' '.repeat(m.length));
+  return blankComments(text); // one linear pass: the regex form was quadratic on many unterminated `/*`
 }
 
 const unquote = (s) => String(s || '').replace(/^["'`]|["'`]$/g, '');

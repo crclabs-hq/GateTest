@@ -68,18 +68,18 @@ describe('destructive migrations: new blocks, history is advisory', () => {
     assert.strictEqual(errors(checks).length, 2);
   });
 
-  it('QUIET (no git, whole repo): history is one info note with the reason and the FULL file list', async () => {
+  it('UNPROVEN (no git, whole repo): applied cannot be proven, so every finding is enforced as on main and ONE note says how to make history advisory', async () => {
     plant(PRISMA_DOC, DOCUMENSO);
-    for (let n = 0; n < 7; n += 1) plant(`prisma/migrations/2024010100000${n}_drop_${n}/migration.sql`, `DROP TABLE "Legacy${n}";\n`);
+    plant('prisma/migrations/20240101000000_drop/migration.sql', 'DROP TABLE "Legacy";\n');
     const checks = await sql({ projectRoot: tmp });
-    assert.deepStrictEqual(errors(checks), []);
-    const note = checks.filter((c) => c.name === 'sql:historical-destructive');
+    assert.ok(errors(checks).length >= 3, 'drop-column, set-notnull and drop-table all block');
+    const note = checks.filter((c) => c.name === 'sql:historical-destructive-unproven');
     assert.strictEqual(note.length, 1);
     assert.strictEqual(note[0].severity, 'info');
-    assert.match(note[0].message, /^8 historical migration\(s\) contain destructive statements/);
     assert.match(note[0].message, /no git history available to tell new migrations from applied ones/);
-    assert.strictEqual(note[0].files.length, 8, 'every file, not five samples');
-    assert.deepStrictEqual(note[0].files.find((f) => f.path === PRISMA_DOC).rules, { 'set-notnull': 1, 'drop-column': 1 });
+    assert.match(note[0].message, /fetch the default branch|git fetch origin|fetch-depth 0/);
+    assert.match(note[0].message, /--since .* --pr|--diff/);
+    assert.strictEqual(checks.filter((c) => c.name === 'sql:historical-destructive').length, 0);
   });
 
   it('CONTROL: under --diff the walk reads only the changed migration, the old one is not reported', async () => {
@@ -279,20 +279,104 @@ describe('destructive migrations: new blocks, history is advisory', () => {
     assert.strictEqual(d.filter((c) => c.name === 'data:migration-historical-destructive').length, 0);
   });
 
-  it('QUIET (no git): dataIntegrity groups applied TRUNCATE / DROP TABLE into one info note; FIRE (diff): an error each', async () => {
+  it('UNPROVEN (no git): dataIntegrity enforces TRUNCATE / DROP TABLE as on main and says why; FIRE (diff): the same errors', async () => {
     plant('drizzle.config.ts', 'export default {};\n');
     plant('drizzle/0001_wipe.sql', 'TRUNCATE TABLE users;\n');
     plant('drizzle/0002_drop.sql', 'DROP TABLE users;\n');
     const whole = await di({ projectRoot: tmp });
-    assert.deepStrictEqual(errors(whole).filter((c) => c.name.startsWith('data:migration-')), []);
-    const note = whole.filter((c) => c.name === 'data:migration-historical-destructive');
-    assert.strictEqual(note.length, 1);
-    assert.strictEqual(note[0].severity, 'info');
-    assert.match(note[0].message, /^2 historical migration/);
-    assert.strictEqual(note[0].files.length, 2);
+    assert.strictEqual(names(whole, 'data:migration-truncate').length, 1);
+    assert.strictEqual(names(whole, 'data:migration-drop').length, 1);
+    assert.strictEqual(whole.filter((c) => c.name === 'data:migration-historical-destructive-unproven').length, 1);
     const diff = await di(diffConfig(tmp));
     assert.strictEqual(names(diff, 'data:migration-truncate').length, 1);
     assert.strictEqual(names(diff, 'data:migration-drop').length, 1);
+  });
+
+  // -- the reviewer's recall regressions: executable comments, escapes, `--1`, unterminated quotes ---
+  it('FIRE / QUIET twins: MySQL conditional comments are code, plain comments are not', async () => {
+    for (const text of ['/*!50000 DROP TABLE users */;', '/*!50100 TRUNCATE users */', '/*M!100000 TRUNCATE users */;']) {
+      assert.deepStrictEqual(await fires(text, 'sql:', 'data:migration-'), { s: 1, d: 1 }, text);
+    }
+    for (const text of ['/* DROP TABLE users */;', '/* TRUNCATE users */']) assert.deepStrictEqual(await fires(text, 'sql:drop-table:', 'data:migration-'), { s: 0, d: 0 }, text);
+  });
+
+  it('FIRE / QUIET twins: a backslash escape closes the string at the wrong quote in one dialect, so both readings are taken', async () => {
+    assert.deepStrictEqual(await fires("SELECT E'it\\'s'; DROP TABLE users;", 'sql:drop-table:', 'data:migration-drop'), { s: 1, d: 1 });
+    assert.deepStrictEqual(await fires("SELECT 'a\\'; DROP TABLE users; --';", 'sql:drop-table:', 'data:migration-drop'), { s: 1, d: 1 });
+    assert.deepStrictEqual(await fires("SELECT 'it''s';\n-- DROP TABLE users;", 'sql:drop-table:', 'data:migration-drop'), { s: 0, d: 0 }, 'twin: a doubled quote and a real comment');
+  });
+
+  it('FIRE / QUIET twins: `--` opens a comment only before whitespace (MySQL); `SELECT 1--1;` keeps the rest as code', async () => {
+    assert.deepStrictEqual(await fires('SELECT 1--1; DROP TABLE users;', 'sql:drop-table:', 'data:migration-drop'), { s: 1, d: 1 });
+    assert.deepStrictEqual(await fires('SELECT 1 -- DROP TABLE users;\n;', 'sql:drop-table:', 'data:migration-drop'), { s: 0, d: 0 });
+    assert.deepStrictEqual(await fires('-- DROP TABLE users;\nSELECT 1;', 'sql:drop-table:', 'data:migration-drop'), { s: 0, d: 0 });
+  });
+
+  it('FIRE / QUIET twins: an unterminated quote, dollar quote or block comment is re-read from its opener as code', async () => {
+    for (const text of ["SELECT 'abc;\nDROP TABLE users;", 'SELECT "abc;\nDROP TABLE users;', 'DO $$ BEGIN DROP TABLE users;', '/* abc\nDROP TABLE users;']) {
+      assert.deepStrictEqual(await fires(text, 'sql:drop-table:', 'data:migration-drop'), { s: 1, d: 1 }, text);
+    }
+    assert.deepStrictEqual(await fires("SELECT 'abc;\nDROP TABLE users;'", 'sql:drop-table:', 'data:migration-drop'), { s: 0, d: 0 }, 'twin: the same text, terminated');
+  });
+
+  // -- exemptions are earned only by TOP-LEVEL statements --------------------------------------
+  it('FIRE / QUIET twins: an UPDATE, CREATE VIEW, CREATE TABLE or CREATE INDEX inside a DO block, routine body, conditional or EXECUTE string earns nothing', async () => {
+    const nested = [
+      ['DO $$ BEGIN IF false THEN UPDATE t SET c = 0; END IF; END $$;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;', 'sql:set-notnull:'],
+      ['DO $$ BEGIN UPDATE t SET c = 0; END $$;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;', 'sql:set-notnull:'],
+      ['CREATE FUNCTION f() RETURNS void AS $$ UPDATE t SET c = 0; $$ LANGUAGE sql;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;', 'sql:set-notnull:'],
+      ["EXECUTE 'UPDATE t SET c = 0';\nALTER TABLE t ALTER COLUMN c SET NOT NULL;", 'sql:set-notnull:'],
+      ['CREATE PROCEDURE p() BEGIN UPDATE t SET c = 0; END;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;', 'sql:set-notnull:'],
+      ['DROP TABLE v;\nDO $$ BEGIN IF false THEN CREATE VIEW v AS SELECT 1; END IF; END $$;', 'sql:drop-table:'],
+      ['DROP TABLE v;\nCREATE VIEW IF NOT EXISTS v AS SELECT 1;', 'sql:drop-table:'],
+      ['DO $$ BEGIN CREATE TABLE t (id int); END $$;\nALTER TABLE t ADD COLUMN c int NOT NULL;', 'sql:add-notnull-no-default:'],
+      ['DROP INDEX i ON t;\nDO $$ BEGIN CREATE INDEX i ON t(a); END $$;', 'sql:drop-index-not-concurrent:'],
+    ];
+    for (const [text, prefix] of nested) assert.deepStrictEqual(await fires(text, prefix, null), { s: 1, d: 0 }, text);
+    const topLevel = [
+      ['UPDATE t SET c = 0;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;', 'sql:set-notnull:'],
+      ['DROP TABLE v;\nCREATE VIEW v AS SELECT 1;', 'sql:drop-table:'],
+      ['CREATE TABLE t (id int);\nALTER TABLE t ADD COLUMN c int NOT NULL;', 'sql:add-notnull-no-default:'],
+    ];
+    for (const [text, prefix] of topLevel) assert.deepStrictEqual(await fires(text, prefix, null), { s: 0, d: 0 }, text);
+  });
+
+  // -- robustness: never a crash, never quadratic -------------------------------------------------
+  it('ROBUSTNESS: the reviewer inputs finish under 500 ms with no throw, and a file whose analysis throws is NOT CHECKED, not a crash', async () => {
+    const { analyzeSql } = require('../src/core/migration-history');
+    const inputs = {
+      'unterminated quote': "SELECT '" + 'a'.repeat(1 << 20),
+      'unterminated dq': 'SELECT "' + 'a'.repeat(1 << 20),
+      'dollar pairs': '$$'.repeat(1 << 19),
+      'open dollar tags': '$a$ x '.repeat(170000),
+      '30k distinct dollar openers': Array.from({ length: 30000 }, (_, i) => `$t${i}$ x`).join(' '),
+      '50k statements': 'ALTER TABLE t ADD COLUMN c int;\n'.repeat(50000),
+      '50k update + set not null': 'UPDATE t SET c=0;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;\n'.repeat(25000),
+      '10k creates + adds': Array.from({ length: 10000 }, (_, i) => `CREATE TABLE t${i}(id int);\nALTER TABLE t${i} ADD COLUMN c int NOT NULL;`).join('\n'),
+      'brackets': '['.repeat(1 << 20),
+      'open comment': '/*' + 'x'.repeat(1 << 20),
+      'many open comments': '/* '.repeat(300000),
+      'parens': '('.repeat(1 << 20),
+      'embedded nesting': "'DROP TABLE x ''' ".repeat(50000),
+    };
+    for (const [label, text] of Object.entries(inputs)) {
+      const t0 = Date.now();
+      assert.doesNotThrow(() => analyzeSql(text), label);
+      assert.ok(Date.now() - t0 < 500, `${label}: ${Date.now() - t0} ms`);
+    }
+    // The module itself (pg privilege reading included) on the comment input that hung on main.
+    plant('migrations/0100_x.sql', '/* '.repeat(300000));
+    const t1 = Date.now();
+    await sql(diffConfig(tmp));
+    assert.ok(Date.now() - t1 < 1500, `module on many open comments: ${Date.now() - t1} ms`);
+    fs.rmSync(path.join(tmp, 'migrations'), { recursive: true, force: true });
+    // A throw inside one file's analysis is a not-checked note.
+    plant('migrations/0100_x.sql', 'DROP TABLE x;\n');
+    class Boom extends SqlMigrationsModule { _scanFile() { throw new Error('boom'); } }
+    const r = makeResult();
+    await new Boom().run(r, diffConfig(tmp));
+    const note = r.checks.find((c) => c.name.startsWith('sql:not-checked:'));
+    assert.ok(note && note.notChecked === true && /NOT CHECKED/.test(note.message) && /boom/.test(note.message));
   });
 });
 
@@ -384,29 +468,102 @@ describe('whole-repo and --diff runs inside a git work tree (throwaway repositor
     assert.strictEqual(r.note, undefined);
   });
 
-  it('a repository with no usable default-branch base: untracked still blocks, committed is advisory and the note says it is not checked', () => {
-    git('checkout', '-q', '--orphan', 'island'); // unrelated history, and no main left to compare with
-    git('commit', '-q', '-m', 'island root');
-    git('branch', '-q', '-D', 'main');
-    write('migrations/002_new.sql', 'DROP TABLE x;\n');
-    const r = scan();
-    assert.deepStrictEqual(r.blocking, ['migrations/002_new.sql']);
-    assert.match(r.note.message, /Not checked as blockers: .*no default-branch base/);
+  // Applied must be PROVEN: by a resolved default-branch base, or by HEAD being the default branch.
+  const runSql = async (root, cfg = {}) => { const r = makeResult(); await new SqlMigrationsModule().run(r, { projectRoot: root, ...cfg }); return r.checks; };
+  const blockers = (checks) => [...new Set(checks.filter((c) => !c.passed && c.severity === 'error').map((c) => c.file))];
+
+  it('whole repo: every file of a default-branch history is advisory and the note lists ALL of them', async () => {
+    for (let n = 0; n < 7; n += 1) write(`migrations/00${n + 2}_drop_${n}.sql`, `DROP TABLE "Legacy${n}";\n`);
+    git('add', '-A');
+    git('commit', '-q', '-m', 'more history');
+    const checks = await runSql(tmp);
+    assert.deepStrictEqual(blockers(checks), []);
+    const note = checks.find((c) => c.name === 'sql:historical-destructive');
+    assert.match(note.message, /^8 historical migration\(s\)/);
+    assert.strictEqual(note.files.length, 8);
+    assert.ok(note.files.every((f) => typeof f.path === 'string' && Object.keys(f.rules).length > 0));
   });
 
-  it('no git at all: everything is history and the note says why', () => {
+  it('UNPROVEN: no base, HEAD not the default branch (an unrelated feature branch): everything blocks, one note says how to fix it', async () => {
+    git('checkout', '-q', '--orphan', 'feature-x'); // unrelated history
+    git('commit', '-q', '-m', 'root');
+    git('branch', '-q', '-D', 'main');
+    write('migrations/002_new.sql', 'DROP TABLE x;\n');
+    const checks = await runSql(tmp);
+    assert.deepStrictEqual(blockers(checks).sort(), ['migrations/001_old.sql', 'migrations/002_new.sql']);
+    const note = checks.find((c) => c.name === 'sql:historical-destructive-unproven');
+    assert.match(note.message, /no default-branch base could be resolved and HEAD is not provably the default branch/);
+    assert.match(note.message, /git fetch origin|fetch-depth 0|--since|--pr|--diff/);
+  });
+
+  it('PROVEN by name: develop-default with no remote and no base is judged by the shared default-branch list, so committed history is advisory', async () => {
+    git('checkout', '-q', '--orphan', 'develop');
+    git('commit', '-q', '-m', 'root');
+    git('branch', '-q', '-D', 'main');
+    write('migrations/002_new.sql', 'DROP TABLE x;\n');
+    const checks = await runSql(tmp);
+    assert.deepStrictEqual(blockers(checks), ['migrations/002_new.sql'], 'untracked blocks, committed history is advisory');
+    assert.match(checks.find((c) => c.name === 'sql:historical-destructive').message, /HEAD is the default branch "develop"/);
+  });
+
+  it('UNPROVEN: a detached HEAD with no base blocks everything', async () => {
+    git('checkout', '-q', '--orphan', 'tmp-root');
+    git('commit', '-q', '-m', 'root');
+    git('branch', '-q', '-D', 'main');
+    git('checkout', '-q', '--detach');
+    const checks = await runSql(tmp);
+    assert.deepStrictEqual(blockers(checks), ['migrations/001_old.sql']);
+    assert.ok(checks.some((c) => c.name === 'sql:historical-destructive-unproven'));
+  });
+
+  describe('shallow clones (the customer CI default)', () => {
+    let clones;
+    const clone = (branch) => {
+      const dest = path.join(clones, `clone-${branch}`);
+      execFileSync('git', ['clone', '-q', '--depth', '1', '--branch', branch, `file://${tmp}`, dest], { stdio: 'pipe' });
+      return dest;
+    };
+    beforeEach(() => {
+      clones = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-sqlclone-'));
+      git('checkout', '-q', '-b', 'feature');
+      write('migrations/002_new.sql', 'DROP TABLE x;\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'add 002 on the PR branch');
+    });
+    afterEach(() => { fs.rmSync(clones, { recursive: true, force: true }); });
+
+    it('depth-1 clone of the PR branch: the base is not there, nothing is proven applied, so BOTH migrations block (as on main)', async () => {
+      const checks = await runSql(clone('feature'));
+      assert.deepStrictEqual(blockers(checks).sort(), ['migrations/001_old.sql', 'migrations/002_new.sql']);
+      assert.ok(checks.some((c) => c.name === 'sql:historical-destructive-unproven'));
+    });
+
+    it('depth-1 clone of the default branch: origin/main is the base, HEAD sits on it, committed history is advisory', async () => {
+      const checks = await runSql(clone('main'));
+      assert.deepStrictEqual(blockers(checks), []);
+      assert.match(checks.find((c) => c.name === 'sql:historical-destructive').message, /committed on origin\/main/);
+    });
+  });
+
+  it('--diff pins untracked-only: a clean committed diff with one untracked file narrows to that file, exactly as a one-line edit narrows to the edited file', () => {
+    const { GateTestRunner } = require('../src/core/runner');
+    const { GateTestConfig } = require('../src/core/config');
+    write('migrations/002_new.sql', 'DROP TABLE x;\n');
+    assert.deepStrictEqual(new GateTestRunner(new GateTestConfig(tmp))._getChangedFiles(), ['migrations/002_new.sql']);
+    fs.rmSync(path.join(tmp, 'migrations/002_new.sql'));
+    write('migrations/001_old.sql', 'ALTER TABLE a DROP COLUMN b;\n-- edit\n');
+    assert.deepStrictEqual(new GateTestRunner(new GateTestConfig(tmp))._getChangedFiles(), ['migrations/001_old.sql']);
+  });
+
+  it('no git at all: applied cannot be proven, so findings block as on main and the note says why', async () => {
     const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-sqlnogit-'));
     try {
       fs.mkdirSync(path.join(plain, 'migrations'));
       fs.writeFileSync(path.join(plain, 'package.json'), '{"name":"t","version":"1.0.0"}\n');
       fs.writeFileSync(path.join(plain, 'migrations', '001.sql'), 'DROP TABLE x;\n');
-      const mod = new SqlMigrationsModule();
-      const result = makeResult();
-      return mod.run(result, { projectRoot: plain }).then(() => {
-        const note = result.checks.find((c) => c.name === 'sql:historical-destructive');
-        assert.match(note.message, /no git history available to tell new migrations from applied ones/);
-        assert.deepStrictEqual(result.checks.filter((c) => !c.passed && c.severity === 'error'), []);
-      });
+      const checks = await runSql(plain);
+      assert.deepStrictEqual(blockers(checks), ['migrations/001.sql']);
+      assert.match(checks.find((c) => c.name === 'sql:historical-destructive-unproven').message, /no git history available to tell new migrations from applied ones/);
     } finally { fs.rmSync(plain, { recursive: true, force: true }); }
   });
 });

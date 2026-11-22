@@ -74,7 +74,7 @@ const { pgFindings, codeSqlOf } = require('../core/pg-checks');
 const PG_ABSENCE_RULES = new Set(['pg-open-connect', 'pg-rls-dump-role', 'pg-untrusted-extension']);
 const { isShellScript } = require('../core/shell-files');
 const {
-  migrationNewness, HistoryNote, analyzeSql, isBackfilled, isOnNewTable, isRecreatedAsView, isIndexRecreated,
+  migrationNewness, HistoryNote, analyzeSql, blankComments, notCheckedFile,
 } = require('../core/migration-history');
 // The rules that destroy data or reject rows: blocking on a NEW migration, advisory on applied history.
 const HISTORY_RULES = new Set(['drop-column', 'drop-table', 'add-notnull-no-default', 'set-notnull', 'truncate']);
@@ -138,7 +138,12 @@ class SqlMigrationsModule extends BaseModule {
 
     let totalIssues = 0;
     for (const file of files) {
-      totalIssues += this._scanFile(file, projectRoot, result);
+      try {
+        totalIssues += this._scanFile(file, projectRoot, result);
+      } catch (err) {
+        // One file the analysis cannot finish (a budget, a throw) is NOT CHECKED, never a crash or a silent pass.
+        notCheckedFile(result, `sql:not-checked:${repoRelative(projectRoot, file)}`, repoRelative(projectRoot, file), err);
+      }
     }
 
     totalIssues += this._history.report(result, 'sql:historical-destructive');
@@ -300,11 +305,7 @@ class SqlMigrationsModule extends BaseModule {
 
   // Comments blanked, newlines kept, so line numbers hold (the line-oriented rules read this).
   _blankComments(content) {
-    return content
-      .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
-      .split(/\r?\n/)
-      .map((l) => l.replace(/--.*$/, ''))
-      .join('\n');
+    return blankComments(content);
   }
 
   // The destructive rules, read by TOKEN (src/core/migration-history.js `analyzeSql`): a keyword in a
@@ -313,19 +314,19 @@ class SqlMigrationsModule extends BaseModule {
   // grouped advisory note.
   _destructiveRules(result, rel, content, rebuiltTables) {
     const an = analyzeSql(content);
+    const lineText = an.dropIndexes.length ? content.split(/\r?\n/) : [];
     const seen = new Set();
     let issues = 0;
     for (const ev of an.destructive) {
       const key = `${ev.rule}:${ev.line}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      if (ev.rule === 'drop-table') issues += this._dropTable(result, rel, ev, an, rebuiltTables);
-      else if (ev.rule === 'set-notnull' && isBackfilled(an, ev)) continue;
-      else if (ev.rule === 'add-notnull-no-default' && isOnNewTable(an, ev)) continue;
+      if (ev.excused) continue; // a top-level statement of this file earns the exemption (migration-history.js)
+      if (ev.rule === 'drop-table') issues += this._dropTable(result, rel, ev, rebuiltTables);
       else issues += this._destructive(result, ev.rule, rel, ev.line, RULE_DETAILS[ev.rule]);
     }
     for (const di of an.dropIndexes) {
-      if (/\bCONCURRENTLY\b/i.test(content.split(/\r?\n/)[di.line - 1] || '') || isIndexRecreated(an, di)) continue;
+      if (di.excused || /\bCONCURRENTLY\b/i.test(lineText[di.line - 1] || '')) continue;
       issues += this._flag(result, `sql:drop-index-not-concurrent:${rel}:${di.line}`, {
         severity: 'warning',
         file: rel,
@@ -337,9 +338,8 @@ class SqlMigrationsModule extends BaseModule {
     return issues;
   }
 
-  _dropTable(result, rel, ev, an, rebuiltTables) {
+  _dropTable(result, rel, ev, rebuiltTables) {
     const droppedTable = ev.name.last;
-    if (isRecreatedAsView(an, ev)) return 0; // dropped and rebuilt as a view: derived data, not lost
     if (rebuiltTables.has(droppedTable)) {
       // SQLite's documented table-rebuild idiom (lang_altertable.html §7): CREATE __new_X, copy the data
       // in, DROP TABLE X, RENAME __new_X TO X. The data survived via the copy, so this DROP is not a loss.
@@ -371,6 +371,7 @@ class SqlMigrationsModule extends BaseModule {
       this._history.add(rule, rel);
       return 0;
     }
+    if (this._newness.kind === 'unproven') this._history.enforced();
     return this._flag(result, `sql:${rule}:${rel}:${line}`, { ...details, file: rel, line });
   }
 
