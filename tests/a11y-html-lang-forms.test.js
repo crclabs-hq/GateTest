@@ -35,6 +35,11 @@ describe('a11y:html-lang — legal forms stay quiet', () => {
     ['spaces around the equals sign', '<html lang = "de">'],
     ['Django expression', '<html lang="{{ LANGUAGE_CODE|default:"en-us" }}">'],
     ['Handlebars / ERB / PHP expressions', '<html lang="<%= locale %>">'],
+    ['Vue :lang', '<html :lang="locale">'],
+    ['Vue v-bind:lang', '<html v-bind:lang="locale">'],
+    ['Angular [attr.lang]', '<html [attr.lang]="locale">'],
+    ['Angular [lang]', '<html [lang]="locale">'],
+    ['Svelte lang={x}', '<html lang={locale}>'],
     ['WordPress language_attributes()', '<html <?php language_attributes(); ?>>'],
   ]) {
     it(`NEGATIVE: ${label}`, () => assert.deepStrictEqual(fires('index.html', page(tag)), []));
@@ -132,7 +137,8 @@ describe('a11y:html-lang — e-mail templates need the file\'s own evidence', ()
   const doc = page('<html>');
   const mso = page('<html>', '<head><title>t</title>\n<!--[if mso]><xml></xml><![endif]--></head>');
   const tables = page('<html>').replace('<body>', '<body><table cellpadding="0" cellspacing="0"><tr><td><table role="presentation"><tr><td>x</td></tr></table></td></tr></table>');
-  const reactEmail = "import { Body, Head } from '@react-email/components';\nexport default () => (<html><Head /><Body /></html>);";
+  const reactEmailRoot = "import { Html as Doc, Body } from '@react-email/components';\nexport default () => (<Doc><Body /></Doc>);";
+  const previewPage = "import { render } from '@react-email/render';\nexport default () => (<html><head /><body /></html>);";
   const f = (name) => `a11y:html-lang:${name}`;
 
   it('NEGATIVE: an e-mail dir plus MSO conditionals, a table layout, or a mail library import is quiet', async () => {
@@ -140,7 +146,7 @@ describe('a11y:html-lang — e-mail templates need the file\'s own evidence', ()
       'services/email/templates/default.html': mso,
       'templates/emails/base.html': tables,
       'mail/welcome.html': mso,
-      'emails/welcome.tsx': reactEmail,
+      'emails/welcome.tsx': reactEmailRoot,
     }), []);
   });
   it('POSITIVE: ordinary pages under e-mail-named directories still fire', async () => {
@@ -152,6 +158,9 @@ describe('a11y:html-lang — e-mail templates need the file\'s own evidence', ()
       'mail/x.html': doc,
     }), ['app/(marketing)/email/page.tsx', 'emails/welcome.html', 'mail/x.html', 'mailer/index.html', 'site/email/index.html'].map(f).sort());
   });
+  it('POSITIVE: a Next preview page in mail/ that only imports a render helper is a page', async () => {
+    assert.deepStrictEqual(await run({ 'mail/preview/page.tsx': previewPage }), [f('mail/preview/page.tsx')]);
+  });
   it('POSITIVE: an e-mail-looking file outside an e-mail directory fires', async () => {
     assert.deepStrictEqual(await run({ 'public/terms.html': mso }), [f('public/terms.html')]);
   });
@@ -160,5 +169,33 @@ describe('a11y:html-lang — e-mail templates need the file\'s own evidence', ()
   });
   it('POSITIVE: a directory that merely contains "email" in a longer name is not an e-mail dir', async () => {
     assert.deepStrictEqual(await run({ 'emailing-docs/page.html': mso }), [f('emailing-docs/page.html')]);
+  });
+});
+
+describe('a11y:html-lang — hostile input is linear and bounded', () => {
+  const mod = new AccessibilityModule();
+  function timed(rel, src) {
+    const checks = [];
+    const t = Date.now();
+    mod._checkLanguageAttribute(rel, src + '<head></head>', { addCheck(n, p, d = {}) { checks.push({ n, p, ...d }); } });
+    return { ms: Date.now() - t, checks };
+  }
+  for (const [label, rel, src] of [
+    ['a 1 MB tag', 'a.html', '<html ' + 'data-a="b" '.repeat(80000) + '>'],
+    ['60k unterminated {{ holes', 'a.html', '<html {{ '.repeat(60000)],
+    ['60k unterminated ${ holes', 'a.html', '<html ${ '.repeat(60000)],
+    ['60k unterminated JSX braces', 'a.tsx', '<html {'.repeat(60000)],
+    ['60k unterminated quotes', 'a.html', "<html a='x ".repeat(60000)],
+    ['60k <html a=b> openers', 'a.html', '<html a=b>'.repeat(60000)],
+  ]) {
+    it(`${label} finishes under 500 ms`, () => assert.ok(timed(rel, src).ms < 500));
+  }
+  it('a tag not closed within the 4 KB cap is judged on what was read: no lang fires', () => {
+    assert.strictEqual(timed('a.html', '<html ' + 'data-a="b" '.repeat(1000) + '>lang="en"').checks.filter((c) => c.n.startsWith('a11y:html-lang:')).length, 1);
+  });
+  it('more than 50 openers is reported not checked, never a finding or a silent pass', () => {
+    const { checks } = timed('a.html', '<html a=b>'.repeat(60));
+    assert.strictEqual(checks.filter((c) => c.n.startsWith('a11y:html-lang:')).length, 0);
+    assert.ok(checks.some((c) => c.n === 'accessibility:not-checked' && c.notChecked === true));
   });
 });

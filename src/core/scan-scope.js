@@ -104,14 +104,24 @@ function isNonUserFacingPage(relPath) {
 // `mailer/index.html`), so a file is an e-mail only when it sits under an
 // e-mail-style directory AND its own content says so (Doctrine 5: segments).
 const EMAIL_TEMPLATE_DIR_RE = /(^|\/)(?:e-?mails?|mails?|mailers?|(?:e-?)?mail[-_]?templates?)\//i;
-const EMAIL_LIBRARY_RE = /from\s*['"](?:@react-email\/[\w-]+|react-email|jsx-email|@jsx-email\/[\w-]+|mjml(?:-[\w-]+)?|@maizzle\/[\w-]+)['"]/;
+// The mail library's Html COMPONENT, imported here and rendered as this file's
+// document root. Any other import from the package (`@react-email/render` in a
+// Next preview page) says nothing about the file being a message.
+const EMAIL_LIBRARY_RE = /import\s*(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*['"](?:@react-email\/(?:components|html)|react-email|jsx-email|@jsx-email\/all)['"]/g;
+function rendersMailHtml(text) {
+  for (const m of text.matchAll(EMAIL_LIBRARY_RE)) {
+    const spec = /(?:^|,)\s*Html(?:\s+as\s+([\w$]+))?\s*(?=,|$)/.exec(m[1]);
+    if (spec && new RegExp(`<${spec[1] || 'Html'}(?=[\\s>/])`).test(text)) return true;
+  }
+  return false;
+}
 // Outlook conditional comments, `mso-*` CSS and the VML namespace appear only
 // in HTML written for mail clients.
 const EMAIL_CLIENT_RE = /<!--\[if[^\]]*\bmso\b|\bmso-table-[lr]space\b|xmlns:v\s*=\s*["']urn:schemas-microsoft-com:vml/i;
 
 /**
  * True when `relPath` is an e-mail template: under an e-mail-style directory
- * and carrying one signal of its own (a mail component library import, mail-
+ * and carrying one signal of its own (a mail library's Html component rendered as the root, mail-
  * client markup, or a table layout with no script and no stylesheet link).
  *
  * @param {string} relPath
@@ -120,7 +130,7 @@ const EMAIL_CLIENT_RE = /<!--\[if[^\]]*\bmso\b|\bmso-table-[lr]space\b|xmlns:v\s
 function isEmailTemplate(relPath, content) {
   if (!relPath || !EMAIL_TEMPLATE_DIR_RE.test(String(relPath).replace(/\\/g, '/'))) return false;
   const text = String(content || '');
-  if (EMAIL_LIBRARY_RE.test(text) || EMAIL_CLIENT_RE.test(text)) return true;
+  if (rendersMailHtml(text) || EMAIL_CLIENT_RE.test(text)) return true;
   const tables = (text.match(/<table[^>]*\b(?:cellpadding|cellspacing|role\s*=\s*["']presentation)/gi) || []).length;
   return tables >= 2 && !/<script[\s>]/i.test(text) && !/<link[^>]+rel\s*=\s*["']?stylesheet/i.test(text);
 }

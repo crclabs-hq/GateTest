@@ -159,6 +159,8 @@ function hasReducedMotionHookGuard(content, relPath, ctx) {
 }
 
 // --- <html> opening-tag attribute reader (a11y:html-lang) -------------------
+const HTML_TAG_SCAN_CAP = 4096;
+const HTML_TAG_CANDIDATE_CAP = 50;
 // A template hole is text the engine fills in: `{{ … }}` / `{% … %}`
 // (Django, Jinja, Handlebars), `<% … %>` (ERB / EJS), `<? … ?>` (PHP), `${…}`
 // and, where a value or attribute starts, a JSX `{…}`.
@@ -210,7 +212,12 @@ function readHtmlAttrValue(s, i) {
  * `lang` / `xml:lang` attribute (or a `language_attributes()` hole that
  * prints it)? Attributes are tokens: quoted values and holes are skipped whole.
  */
-function htmlTagLang(s, start) {
+function htmlTagLang(full, start) {
+  // One tag is read within HTML_TAG_SCAN_CAP characters: an unterminated
+  // quote or hole ends there, not at the end of the file. A tag not closed
+  // within the cap is judged on what was read.
+  const s = full.slice(start, start + HTML_TAG_SCAN_CAP);
+  start = 0;
   let i = start + /^<[\w$]+/.exec(s.slice(start))[0].length;
   while (i < s.length && s[i] !== '>') {
     if (/[\s/]/.test(s[i])) { i++; continue; }
@@ -230,6 +237,9 @@ function htmlTagLang(s, start) {
     const { value, end, hole } = readHtmlAttrValue(s, i);
     i = end;
     if (/^(?:xml:)?lang$/i.test(name) && (hole || /^(?:[A-Za-z0-9]|\{\{|\{%|<%|<\?|\$\{)/.test(value.trim()))) return true;
+    // Framework-bound forms: Vue `:lang` / `v-bind:lang`, Angular `[lang]` /
+    // `[attr.lang]`. The expression is the engine's to evaluate: any value.
+    if (/^(?:v-bind:lang|:lang|\[(?:attr\.)?lang\])$/i.test(name) && value.trim() !== '') return true;
   }
   return false;
 }
@@ -902,13 +912,20 @@ class AccessibilityModule extends BaseModule {
     const tags = [];
     const tagRe = /<html(?=[\s>/])/gi;
     let m;
-    while ((m = tagRe.exec(masked))) {
+    while (tags.length <= HTML_TAG_CANDIDATE_CAP && (m = tagRe.exec(masked))) {
       if (jsx && content.slice(m.index, m.index + 5) === '<Html' && nextAlias !== 'Html') continue;
       tags.push(m.index);
     }
     if (nextAlias && nextAlias !== 'Html') {
       const aliasRe = new RegExp(`<${nextAlias}(?=[\\s>/])`, 'g');
-      while ((m = aliasRe.exec(masked))) tags.push(m.index);
+      while (tags.length <= HTML_TAG_CANDIDATE_CAP && (m = aliasRe.exec(masked))) tags.push(m.index);
+    }
+    // A document has one root. Hundreds of `<html` openers in one file is a
+    // generated or hostile text, and judging each costs a bounded scan: say
+    // the file was not checked rather than pass it or spend without end.
+    if (tags.length > HTML_TAG_CANDIDATE_CAP) {
+      this._notChecked(result, `${relPath}: more than ${HTML_TAG_CANDIDATE_CAP} <html> openers; a:html-lang not judged for this file`);
+      return;
     }
     if (!tags.length) return;
     tags.sort((x, y) => x - y);
