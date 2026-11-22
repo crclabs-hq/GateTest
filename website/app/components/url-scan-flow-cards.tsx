@@ -9,8 +9,11 @@ import {
   type Recommendation,
   type ScanResult,
   GRADE_COLORS,
+  NO_GRADE_COLORS,
+  PARTIAL_COLORS,
   SEVERITY_STYLES,
 } from "./url-scan-flow-types";
+import { completenessOf } from "../lib/health-score";
 import { FindingWrong } from "./FindingWrong";
 import { SalesClosedNote, SalesGate } from "./SalesGate";
 
@@ -41,7 +44,17 @@ interface HealthScoreCardProps extends HealthScore {
 }
 
 export function HealthScoreCard({ score, grade, summary, notCheckedModules, notCheckedReasons, totalModules, scoreChangeNote }: HealthScoreCardProps) {
-  const colors = GRADE_COLORS[grade];
+  // One definition of "did every check run" (lib/health-score.js): never
+  // green when partial, no grade when nothing ran.
+  const notCheckedCount = notCheckedModules ? notCheckedModules.length : 0;
+  const completeness = completenessOf(
+    notCheckedCount > 0
+      ? { totalModules: totalModules ?? notCheckedCount, checkedModules: Math.max(0, (totalModules ?? notCheckedCount) - notCheckedCount), notChecked: notCheckedModules }
+      : null,
+  );
+  const noGrade = completeness.state === "none";
+  const partial = completeness.state === "partial";
+  const colors = noGrade ? NO_GRADE_COLORS : partial ? PARTIAL_COLORS : GRADE_COLORS[grade];
   const [displayScore, setDisplayScore] = useState(0);
 
   useEffect(() => {
@@ -68,9 +81,9 @@ export function HealthScoreCard({ score, grade, summary, notCheckedModules, notC
           <p className="text-sm font-medium uppercase tracking-wider text-muted mb-1">Health Score</p>
           <div className="flex items-baseline gap-2">
             <span className="text-7xl sm:text-8xl font-bold tabular-nums tracking-tight text-foreground">
-              {displayScore}
+              {noGrade ? "—" : displayScore}
             </span>
-            <span className="text-2xl font-semibold text-muted">/ 100</span>
+            {!noGrade && <span className="text-2xl font-semibold text-muted">/ 100</span>}
           </div>
         </div>
 
@@ -78,18 +91,23 @@ export function HealthScoreCard({ score, grade, summary, notCheckedModules, notC
           <div className="flex items-center gap-3 mb-3">
             <span
               className={`inline-flex items-center justify-center w-12 h-12 rounded-full text-2xl font-bold ${colors.bar} text-white shadow-md`}
-              aria-label={`Grade ${grade}`}
+              aria-label={noGrade ? "No grade — not checked" : `Grade ${grade}`}
             >
-              {grade}
+              {noGrade ? "—" : grade}
             </span>
             <div>
-              <p className="text-lg font-semibold text-foreground">Grade {grade}</p>
+              <p className="text-lg font-semibold text-foreground">
+                {noGrade ? "Not checked" : `Grade ${grade}`}
+                {partial && <span className={`ml-2 text-sm font-medium ${colors.text}`}>· {completeness.label}</span>}
+              </p>
               <p className="text-sm text-muted">
-                {grade === "A" && "Excellent — your site is well-hardened"}
-                {grade === "B" && "Good — a few hardening opportunities"}
-                {grade === "C" && "Fair — meaningful issues need attention"}
-                {grade === "D" && "Poor — significant security & quality gaps"}
-                {grade === "F" && "Critical — multiple urgent issues found"}
+                {noGrade && "No check produced a result, so there is no grade"}
+                {partial && `${grade === "D" || grade === "F" ? "" : "Passed, "}${completeness.notCheckedCount} not checked — the grade covers only the checks that ran`}
+                {!noGrade && !partial && grade === "A" && "Excellent — your site is well-hardened"}
+                {!noGrade && !partial && grade === "B" && "Good — a few hardening opportunities"}
+                {!noGrade && !partial && grade === "C" && "Fair — meaningful issues need attention"}
+                {!noGrade && !partial && grade === "D" && "Poor — significant security & quality gaps"}
+                {!noGrade && !partial && grade === "F" && "Critical — multiple urgent issues found"}
               </p>
             </div>
           </div>
@@ -97,7 +115,7 @@ export function HealthScoreCard({ score, grade, summary, notCheckedModules, notC
           <div className="w-full h-3 rounded-full bg-white/60 overflow-hidden shadow-inner">
             <div
               className={`h-full ${colors.bar} transition-all duration-1000 ease-out`}
-              style={{ width: `${score}%` }}
+              style={{ width: `${noGrade ? 0 : score}%` }}
               aria-hidden
             />
           </div>

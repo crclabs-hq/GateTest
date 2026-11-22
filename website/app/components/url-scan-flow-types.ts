@@ -233,6 +233,11 @@ export const GRADE_COLORS: Record<"A" | "B" | "C" | "D" | "F", { bar: string; te
   F: { bar: "bg-rose-500", text: "text-rose-700", bg: "bg-rose-50", ring: "ring-rose-300" },
 };
 
+/** Band for a result with checks that did not run: amber, never a green. */
+export const PARTIAL_COLORS = { bar: "bg-amber-500", text: "text-amber-700", bg: "bg-amber-50", ring: "ring-amber-300" };
+/** Band for a result where nothing ran: neutral, no grade. */
+export const NO_GRADE_COLORS = { bar: "bg-slate-400", text: "text-slate-600", bg: "bg-slate-50", ring: "ring-slate-300" };
+
 export const SEVERITY_STYLES: Record<Severity, { badge: string; text: string; dot: string; label: string }> = {
   error: {
     badge: "bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200",

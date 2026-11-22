@@ -83,7 +83,7 @@ function computeHealthScore(clusters, moduleCoverage, contentCoverage) {
   if (contentUninspected) {
     summary = `Page content NOT inspected (${contentCoverage.reason || 'loaded by JavaScript'}); score capped at ${CONTENT_UNINSPECTED_CEILING}. ${summary}`;
   }
-  const result = { score, grade, deductions, summary };
+  const result = { score, grade, deductions, summary, completeness: completenessOf(moduleCoverage) };
   if (contentUninspected) result.contentCoverage = contentCoverage;
   if (moduleCoverage && Array.isArray(moduleCoverage.notChecked) && moduleCoverage.notChecked.length > 0) {
     // Never invent a percentage over modules that never ran — this is the
@@ -105,6 +105,36 @@ function computeHealthScore(clusters, moduleCoverage, contentCoverage) {
 }
 
 /**
+ * THE completeness state of a graded result — one definition (Doctrine #4)
+ * every renderer of the grade band or bar imports, so a green band can never
+ * sit over checks that did not run (Doctrine #1, #6).
+ *
+ *   complete  every applicable check ran: the grade colour may be green
+ *   partial   some did not run: amber "passed, N not checked", never green
+ *   none      nothing ran: no grade at all (the third state)
+ *   unknown   the caller carries no per-module coverage; renders as before
+ *
+ * @param {{totalModules:number, checkedModules:number, notChecked?:Array}|null|undefined} moduleCoverage
+ * @returns {{state:'complete'|'partial'|'none'|'unknown', notCheckedCount:number, checkedCount:number, totalCount:number, label:string|null}}
+ */
+function completenessOf(moduleCoverage) {
+  const cov = moduleCoverage;
+  if (!cov || typeof cov !== 'object' || !Number.isFinite(cov.totalModules)) {
+    return { state: 'unknown', notCheckedCount: 0, checkedCount: 0, totalCount: 0, label: null };
+  }
+  const total = Math.max(0, Math.round(cov.totalModules));
+  const notCheckedCount = Array.isArray(cov.notChecked) ? cov.notChecked.length : 0;
+  const checkedCount = Math.max(0, total - notCheckedCount);
+  if (total > 0 && checkedCount === 0) {
+    return { state: 'none', notCheckedCount, checkedCount, totalCount: total, label: 'Not checked' };
+  }
+  if (notCheckedCount > 0) {
+    return { state: 'partial', notCheckedCount, checkedCount, totalCount: total, label: `${notCheckedCount} not checked` };
+  }
+  return { state: 'complete', notCheckedCount: 0, checkedCount, totalCount: total, label: null };
+}
+
+/**
  * Which modules in a scan's raw per-module results reported themselves
  * `notChecked` (BaseModule#_notChecked — "I never looked", distinct from
  * "I looked and found nothing"). One definition (Doctrine §4) consumed by
@@ -121,7 +151,14 @@ function deriveModuleCoverage(results) {
   const safe = Array.isArray(results) ? results : [];
   const notChecked = [];
   for (const r of safe) {
-    if (!r || !Array.isArray(r.checks)) continue;
+    if (!r) continue;
+    // A module that threw never judged anything: it counts as not checked
+    // (runner sets `crashed`; the serialised result carries `error`).
+    if (r.crashed === true || (r.status === 'failed' && r.error)) {
+      notChecked.push({ module: r.module || r.name || '(unknown)', reason: 'crashed: ' + String(r.error || 'did not complete').slice(0, 200) });
+      continue;
+    }
+    if (!Array.isArray(r.checks)) continue;
     const nc = r.checks.find((c) => c && c.notChecked === true);
     if (nc) {
       notChecked.push({
@@ -316,9 +353,10 @@ function renderSummary(score, grade, deductions, clusterCount, moduleCoverage) {
  */
 function renderHealthScoreCard(result) {
   if (!result || typeof result.score !== 'number') return '';
-  const sevEmoji = result.score >= 90 ? '✅' : result.score >= 75 ? '🟢' : result.score >= 60 ? '🟡' : result.score >= 40 ? '🟠' : '🔴';
+  const partial = result.completeness && result.completeness.state === 'partial';
+  const sevEmoji = partial ? '🟡' : result.score >= 90 ? '✅' : result.score >= 75 ? '🟢' : result.score >= 60 ? '🟡' : result.score >= 40 ? '🟠' : '🔴';
   const lines = [];
-  lines.push(`## ${sevEmoji} Health Score: ${result.score} / 100 — Grade ${result.grade}`);
+  lines.push(`## ${sevEmoji} Health Score: ${result.score} / 100 — Grade ${result.grade}${partial ? ` (${result.completeness.label})` : ''}`);
   lines.push('');
   lines.push(result.summary);
   if (Array.isArray(result.deductions) && result.deductions.length > 0) {
@@ -346,6 +384,7 @@ module.exports = {
   instanceMultiplier,
   scoreToGrade,
   computeHealthScore,
+  completenessOf,
   renderHealthScoreCard,
   deriveModuleCoverage,
   renderCoverageLine,
