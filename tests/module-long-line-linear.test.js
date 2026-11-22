@@ -113,7 +113,11 @@ describe('engine modules read a 900 KB single-line file in linear time', () => {
         assert.ok(RAN[name](r), `${name} did not run on the file: ${r.checks.map((c) => c.name).join()}`);
         assert.ok(r.checks.length > 0, `${name} recorded no check`);
         assert.ok(!noteTooLarge(r), `${name} skipped the file as too large`);
-        assert.ok(m.tLarge < 2000, `${name} took ${m.tLarge.toFixed(0)} ms of CPU on ${shape}`);
+        const small = { ms: m.tSmall }; const big = { ms: m.tLarge }; // CPU ms
+        assert.ok(big.ms < 2000, `${name} took ${big.ms.toFixed(0)} ms on ${shape}`);
+        assert.ok(m.ratio < 8, `4x input cost ${m.ratio.toFixed(1)}x CPU (${small.ms.toFixed(0)} ms -> ${big.ms.toFixed(0)} ms) on ${shape}`);
+        // The helper above has no small-time floor; the old floored form is kept as the looser second bound.
+        assert.ok(big.ms <= 8 * Math.max(small.ms, 25), `4x input cost ${(big.ms / small.ms).toFixed(1)}x (${small.ms.toFixed(0)} ms -> ${big.ms.toFixed(0)} ms) on ${shape}`);
       });
     }
   }
@@ -130,6 +134,7 @@ describe('the shipped csrf-disabled regex is linear on every shape', () => {
       assert.strictEqual(count(SHAPES[shape](BIG)), 0);
       const m = await assertNotSuperlinear(assert, `csrf rule: ${shape}`, (size) => { const text = SHAPES[shape](size); return () => count(text); }, { sizes: [SMALL, BIG], maxEscalation: 1 });
       assert.ok(m.tLarge < 2000, `took ${m.tLarge.toFixed(0)} ms of CPU`);
+      assert.ok(m.ratio < 8, `${m.tSmall.toFixed(0)} ms -> ${m.tLarge.toFixed(0)} ms of CPU`);
     });
   }
   it('a word of repeated csrf is linear too', () => {
