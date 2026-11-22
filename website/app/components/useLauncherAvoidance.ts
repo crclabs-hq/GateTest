@@ -15,13 +15,16 @@
  * Throttled to one animation frame, passive listeners, no timers; everything
  * is removed on unmount.
  *
- * Two rules keep it calm and reachable: a launcher that has keyboard focus is
- * never hidden (it hides on blur if a control is still under it), and it comes
- * back only after the spot has been clear on two measures at least CLEAR_MS
- * apart (rAF timestamps), so scrolling past a row of links does not blink it.
+ * Two rules keep it calm and reachable: a launcher that has KEYBOARD focus is
+ * never hidden (a pointer-initiated close returns focus to it too, and that must
+ * not count) (it hides on blur if a control is still under it), and it comes
+ * back only after the spot has been clear on two measures at least 150 ms
+ * apart (rAF timestamps), so scrolling past a row of links does not blink it
+ * (the pure decision is launcher-decision.js).
  */
 
 import { useEffect, useRef, useState, type RefObject } from "react";
+import { launcherStep } from "./launcher-decision";
 
 const SMALL = "(max-width: 639px)";
 const CONTROL =
@@ -29,7 +32,6 @@ const CONTROL =
 const TEXT_FIELD =
   "input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=reset]):not([type=image]), textarea, [contenteditable=''], [contenteditable='true']";
 const GRID = 5;
-const CLEAR_MS = 150;
 
 function isLiveControl(node: Element, launcher: Element): boolean {
   if (launcher.contains(node)) return false;
@@ -61,6 +63,22 @@ function coversControl(launcher: HTMLElement): boolean {
   return false;
 }
 
+/**
+ * Keyboard focus only. A tap on the panel's close button returns focus to the
+ * launcher programmatically; :focus-visible follows the last input modality, so
+ * that does not match, and the launcher may still step aside. An engine without
+ * :focus-visible throws on the selector: treated as not keyboard-focused, which
+ * hides the launcher (the safe side for the covered-control rule).
+ */
+function keyboardFocused(el: HTMLElement): boolean {
+  if (document.activeElement !== el) return false;
+  try {
+    return el.matches(":focus-visible");
+  } catch {
+    return false;
+  }
+}
+
 function textFieldFocused(): boolean {
   const el = document.activeElement;
   return !!el && el !== document.body && el.matches(TEXT_FIELD);
@@ -84,20 +102,20 @@ export function useLauncherAvoidance(
     const measure = (ts: number) => {
       frame = 0;
       const el = ref.current;
-      if (!el || !window.matchMedia(SMALL).matches || document.activeElement === el) {
-        clearSince = -1;
-        set(false);
-        return;
-      }
-      if (textFieldFocused() || coversControl(el)) {
-        clearSince = -1;
-        set(true);
-        return;
-      }
-      if (!awayRef.current) return;
-      if (clearSince < 0) clearSince = ts;
-      else if (ts - clearSince >= CLEAR_MS) { clearSince = -1; set(false); return; }
-      schedule(); // still waiting out the clear period: one more frame, not a timer
+      if (!el) return;
+      const small = window.matchMedia(SMALL).matches;
+      const step = launcherStep({
+        small,
+        keyboardFocused: keyboardFocused(el),
+        covered: small && coversControl(el),
+        textField: small && textFieldFocused(),
+        away: awayRef.current,
+        clearSince,
+        ts,
+      });
+      clearSince = step.clearSince;
+      set(step.away);
+      if (step.again) schedule(); // waiting out the clear period: one more frame, not a timer
     };
     function schedule() {
       if (!frame) frame = window.requestAnimationFrame(measure);

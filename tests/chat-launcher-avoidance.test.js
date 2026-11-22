@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const dir = path.join(__dirname, '..', 'website', 'app', 'components');
+const { launcherStep } = require('../website/app/components/launcher-decision.js');
 const widget = fs.readFileSync(path.join(dir, 'ChatWidget.tsx'), 'utf8');
 const hook = fs.readFileSync(path.join(dir, 'useLauncherAvoidance.ts'), 'utf8');
 
@@ -60,9 +61,11 @@ describe('chat launcher avoids controls', () => {
     }
   });
 
-  it('does nothing at 640 px and wider: the small-viewport guard sits in the measure path', () => {
+  it('measures the viewport guard and passes it to the decision', () => {
     assert.match(hook, /const SMALL = "\(max-width: 639px\)"/);
-    assert.match(hook, /if \(!el \|\| !window\.matchMedia\(SMALL\)\.matches \|\| document\.activeElement === el\) \{\s*clearSince = -1;\s*set\(false\);\s*return;/);
+    assert.match(hook, /const small = window\.matchMedia\(SMALL\)\.matches;/);
+    assert.match(hook, /launcherStep\(\{\s*small,/);
+    assert.match(hook, /covered: small && coversControl\(el\)/);
   });
 
   it('re-measures on a route change and when the body resizes, and disconnects the observer', () => {
@@ -74,14 +77,53 @@ describe('chat launcher avoids controls', () => {
     assert.doesNotMatch(hook, /MutationObserver/);
   });
 
-  it('a launcher with keyboard focus is never hidden (control: a covered, unfocused one is)', () => {
-    assert.match(hook, /document\.activeElement === el/);
-    assert.match(hook, /textFieldFocused\(\) \|\| coversControl\(el\)\) \{\s*clearSince = -1;\s*set\(true\)/);
+  it('only KEYBOARD focus keeps the launcher: :focus-visible, guarded, failing to the hiding side', () => {
+    assert.match(hook, /el\.matches\(":focus-visible"\)/);
+    assert.match(hook, /try \{\s*return el\.matches\(":focus-visible"\);\s*\} catch \{\s*return false;/);
+    assert.match(hook, /keyboardFocused: keyboardFocused\(el\)/);
+    assert.doesNotMatch(hook, /document\.activeElement === el\) \{\s*clearSince/);
   });
 
-  it('comes back only after two clear measures 150 ms apart, timed by the rAF timestamp', () => {
-    assert.match(hook, /const CLEAR_MS = 150;/);
+  it('times the return with the rAF timestamp, not a timer', () => {
     assert.match(hook, /const measure = \(ts: number\)/);
-    assert.match(hook, /ts - clearSince >= CLEAR_MS/);
+    assert.match(hook, /\bts,\s*\}\);/);
+  });
+});
+
+describe('launcherStep decision', () => {
+  const base = { small: true, keyboardFocused: false, covered: false, textField: false, away: false, clearSince: -1, ts: 1000 };
+  const step = (o) => launcherStep({ ...base, ...o });
+
+  it('covered + pointer-focused: hides at once', () => {
+    assert.deepEqual(step({ covered: true, keyboardFocused: false }), { away: true, clearSince: -1, again: false });
+  });
+
+  it('covered + keyboard-focused: stays (control)', () => {
+    assert.equal(step({ covered: true, keyboardFocused: true }).away, false);
+    assert.equal(step({ covered: true, keyboardFocused: true, away: true }).away, false);
+  });
+
+  it('a focused text field hides it; not a phone viewport never hides it', () => {
+    assert.equal(step({ textField: true }).away, true);
+    assert.equal(step({ small: false, covered: true, textField: true, away: true }).away, false);
+  });
+
+  it('clear once: stays hidden and asks for another frame', () => {
+    assert.deepEqual(step({ away: true, ts: 1000 }), { away: true, clearSince: 1000, again: true });
+    assert.equal(step({ away: true, clearSince: 1000, ts: 1100 }).away, true);
+  });
+
+  it('clear twice at least 150 ms apart: shows again', () => {
+    assert.deepEqual(step({ away: true, clearSince: 1000, ts: 1150 }), { away: false, clearSince: -1, again: false });
+  });
+
+  it('a cover in between restarts the wait', () => {
+    const covered = step({ away: true, clearSince: 1000, covered: true, ts: 1100 });
+    assert.equal(covered.clearSince, -1);
+    assert.equal(step({ away: true, clearSince: covered.clearSince, ts: 1200 }).again, true);
+  });
+
+  it('already visible and clear: nothing to do', () => {
+    assert.deepEqual(step({}), { away: false, clearSince: -1, again: false });
   });
 });
