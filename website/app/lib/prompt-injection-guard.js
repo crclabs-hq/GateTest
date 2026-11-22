@@ -388,9 +388,9 @@ function freshNonce(raw) {
 
 /**
  * wrapUntrusted for content the model hands BACK (a file it rewrites). Each
- * neutralised span becomes a placeholder carrying the block's nonce and an
+ * neutralised span becomes a stand-in carrying the block's nonce and an
  * index; `restore(output)` puts every original span back, or fails closed when
- * a placeholder is missing, duplicated, altered or unknown. A file is never
+ * a stand-in is missing, duplicated, altered or unknown. A file is never
  * corrupted with a marker.
  *
  * @param {string} label

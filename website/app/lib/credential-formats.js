@@ -12,9 +12,9 @@
  * between formats and every few hundred anchor hits: the caller treats a
  * `timedOut` result as a refusal, never as a pass.
  *
- * Placeholders are recognised only in a recognised placeholder FORM: the whole
- * body is mask characters, or placeholder words, or an exact published
- * example. A placeholder word merely occurring inside a random body is not one.
+ * Stand-ins are recognised only in a recognised stand-in FORM: the whole
+ * body is mask characters, or stand-in words, or an exact published
+ * example. A random body that merely holds such a word is not one.
  */
 
 'use strict';
@@ -217,7 +217,7 @@ const PLACEHOLDER_WORDS = new Set(['redacted', 'your', 'key', 'here', 'example',
 const MASK_ONLY = /^[xX*•#]+$/;
 const URL_PASSWORD_FORMS = [/^\$\{[^}]{1,64}\}$/, /^\$[A-Za-z_]\w{0,63}$/, /^<[^>]{1,64}>$/, /^(?:password|pass|passwd|pwd|changeme|secret)$/i, /^[xX*•]{3,}$/];
 
-/** True only when the WHOLE body is a placeholder: masks, placeholder words, or a published example. */
+/** True only when the WHOLE body is a stand-in: masks, stand-in words, or a published example. */
 function isPlaceholderBody(body) {
   if (PUBLISHED_EXAMPLE_CREDENTIALS.has(body)) return true;
   const segs = body.split(/[_\-.]+/).filter(Boolean);
