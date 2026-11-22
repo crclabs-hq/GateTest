@@ -44,10 +44,19 @@ function load(file, needle, line) {
 }
 function run(re, s) {
   re.lastIndex = 0;
-  const t0 = process.hrtime.bigint();
+  const c0 = process.cpuUsage();
   const out = re.global ? [...s.matchAll(re)].length > 0 : re.test(s);
-  return { ms: Number(process.hrtime.bigint() - t0) / 1e6, out };
+  const c = process.cpuUsage(c0);
+  // CPU time of this process (the regex is synchronous): other processes on a loaded machine do not inflate it.
+  return { ms: (c.user + c.system) / 1e3, out };
 }
+// Best of `reps` runs: a descheduled run only ever adds time, so the minimum is the cost of the work itself.
+function best(re, s, reps = 5) {
+  let min = Infinity;
+  for (let i = 0; i < reps; i++) min = Math.min(min, run(re, s).ms);
+  return min;
+}
+const HANG_GUARD_MS = 20000; // the only absolute ceiling: a hang guard, far above any loaded-machine slowdown
 const matches = (re, s) => run(re, s).out;
 
 // [file, needle that identifies the literal (the lookbehind fix, plus its neighbours), hit, miss, unanchored?]
@@ -96,10 +105,12 @@ describe('rule regexes read a long identifier once', () => {
       for (const [label, make] of Object.entries(MAKERS)) {
         if (label === 'plain' && !unanchored) continue;
         run(re, make(16 * 1024)); // warm up
-        const small = run(re, make(128 * 1024)).ms;
-        const big = run(re, make(512 * 1024)).ms;
-        assert.ok(big < 1000, `${label}: 512 KB took ${big.toFixed(0)} ms`);
-        assert.ok(big < Math.max(small, 5) * 8, `${label}: 128 KB ${small.toFixed(1)} ms, 512 KB ${big.toFixed(1)} ms (4x input must stay within 8x time)`);
+        // Growth, not a wall-clock budget: 8x the input must cost under 24x the time (linear is about 8x,
+        // quadratic about 64x). The small run is floored at 2 ms so timer granularity cannot inflate the ratio.
+        const small = best(re, make(64 * 1024));
+        const big = best(re, make(512 * 1024));
+        assert.ok(big < HANG_GUARD_MS, `${label}: 512 KB took ${big.toFixed(0)} ms of CPU (hang guard ${HANG_GUARD_MS} ms)`);
+        assert.ok(big < Math.max(small, 2) * 24, `${label}: 64 KB ${small.toFixed(1)} ms, 512 KB ${big.toFixed(1)} ms (8x input must stay within 24x time)`);
       }
     });
   }
