@@ -283,6 +283,15 @@ function withoutDocumentedExamples(text, examples) {
   }
   return out;
 }
+// A run of a sentence that is key material, not a word: vendor prefixes the
+// pattern table does not carry whole (a JWT header, a Stripe test or restricted
+// key, a webhook secret, a Google key).
+const KEY_PREFIX_RUN_RE = /^(?:eyJ|AIza|whsec_|(?:sk|pk|rk)_(?:live|test)_|(?:ghp|gho|ghs|ghu|ghr)_|github_pat_|xox[a-z]-|glpat-|AKIA|ASIA|SG\.)/;
+// Fewer runs than this is a phrase a passphrase can be; six is the existing
+// description-table threshold (isDescriptionMapEntry).
+const TOKEN_PROSE_MIN_RUNS = 6;
+// Slot words that mean a passphrase may legitimately hold several words.
+const PASSPHRASE_SLOT_WORDS = new Set(['password', 'passwd', 'pwd', 'pass', 'passphrase', 'secret', 'credential', 'credentials']);
 const SYNTHETIC_RUN_RE = /(.)\1{5,}|(.{2,4})\2{3,}/;
 const KEY_MATERIAL_RE = /[A-Za-z0-9+/=]{48,}/g;
 const SEQUENTIAL_RUN = 8;
@@ -1144,6 +1153,48 @@ class SecretsModule extends BaseModule {
     return value;
   }
 
+  /** The assigned name and the whole quoted value of a Token match, through the closing quote. */
+  _tokenSlotHoldsProse(scanLine, m) {
+    const quote = (m[0].match(/(['"])[^'"]*$/) || [])[1];
+    if (!quote) return false;
+    const rest = scanLine.slice(m.index + m[0].length);
+    const end = rest.indexOf(quote);
+    const value = m[0].slice(m[0].lastIndexOf(quote) + 1) + (end < 0 ? rest : rest.slice(0, end));
+    const before = (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0];
+    return this._isProseTokenValue(before + m[0].match(/^[\w$]*/)[0], value);
+  }
+
+  /**
+   * `InvalidProviderToken: "APNS_KEY_ID / APNS_TEAM_ID do not match the .p8 key"`
+   * (Sazvy, alecrae.com PR 9980): an error-message map whose KEY ends in
+   * `Token` and whose value is English. Judged on the VALUE only. The value
+   * must be a sentence: six or more space-separated runs (a bare `token =
+   * "is this real"` or `"alpha bravo charlie"` stays a passphrase, pinned by
+   * secrets-non-secret-values), at least three plain alphabetic words, at least
+   * half of all its runs plain words, and NO run that is key material
+   * (a vendor prefix, a JWT, 20+ characters, or a letters-and-digits mix), so a
+   * token pasted inside a sentence still fires. Token slots only: the
+   * passphrase slots (password, secret, pass...) are never exempted here, and
+   * neither is a name that also says one (`SECRET_TOKEN`).
+   * @param {string} identifier the assigned name, e.g. `InvalidProviderToken`
+   * @param {string} value the full quoted value
+   * @returns {boolean}
+   */
+  _isProseTokenValue(identifier, value) {
+    const slot = String(identifier).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).map((w) => w.toLowerCase());
+    if (slot.some((w) => PASSPHRASE_SLOT_WORDS.has(w))) return false;
+    const runs = String(value).trim().split(/\s+/)
+      .map((r) => r.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '')).filter(Boolean);
+    if (runs.length < TOKEN_PROSE_MIN_RUNS) return false;
+    const vendor = buildSecretPatterns().filter((p) => !IDENTIFIER_KEYED_TYPES.has(p.type));
+    if (vendor.some((p) => new RegExp(p.regex.source, p.regex.flags.replace('g', '')).test(value))) return false;
+    const keyLike = (r) => KEY_PREFIX_RUN_RE.test(r) || r.length >= 20
+      || (r.length >= 8 && /[A-Za-z]/.test(r) && /\d/.test(r) && (r.length >= 12 || (/[a-z]/.test(r) && /[A-Z]/.test(r))));
+    if (runs.some(keyLike)) return false;
+    const words = runs.filter((r) => /^[A-Za-z][a-z'\u2019-]{1,14}$/.test(r));
+    return words.length >= 3 && words.length * 2 >= runs.length;
+  }
+
   _looksLikeProse(match, scanLine, m, lines, lineIdx) {
     const q = match.match(/['"]([^'"]*)$/);
     if (!q) return false;
@@ -1400,6 +1451,7 @@ class SecretsModule extends BaseModule {
               // matches never reach here: an AKIA key in a comment is still
               // a key.
               if (this._isLabelValue(m[0], scanLine, m)) continue;
+              if (pattern.type === 'Token' && this._tokenSlotHoldsProse(scanLine, m)) continue;
               // A table mapping slots to the env-var names they live under.
               if (isEnvNameTableEntry(lines, i, this._readNames)) continue;
               if (this._valueQuoteClosesString(scanLine, m)) continue;
