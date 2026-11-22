@@ -17,7 +17,6 @@
  */
 
 const { fromUrl } = require('./adapter');
-const { loggedFailure } = require('../api-error');
 
 const RETRY_MS = 5000;
 const LEDGER_SQL = 'SELECT COALESCE(MAX(version), 0)::int AS version FROM schema_migrations';
@@ -55,7 +54,7 @@ async function readVersion(adapter) {
     return { version: Number(rows && rows[0] ? rows[0].version : 0) || 0 };
   } catch (err) {
     if (err && err.code === UNDEFINED_TABLE) return { version: 0 };
-    return { error: loggedFailure('require-schema', err, 'the schema version could not be read') };
+    return { error: err && err.message ? err.message : String(err) };
   }
 }
 
