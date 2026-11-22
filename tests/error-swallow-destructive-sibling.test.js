@@ -79,4 +79,56 @@ undoableEmails.delete(emailId);
 }
 `), 1);
   });
+
+  // A brace-less arm is one statement: skip it, then resume. Code after the chain is reachable.
+  const wrap = (tail) => `async function f(id) {
+if (a) {
+${TRY}
+${tail}
+}
+`;
+  it('FIRES: else log(); then delete', async () => {
+    assert.strictEqual(await fires(wrap(`} else log();
+store.delete(id);`)), 1);
+  });
+  it('FIRES: else if (b) log(); then delete', async () => {
+    assert.strictEqual(await fires(wrap(`} else if (b) log();
+store.delete(id);`)), 1);
+  });
+  it('FIRES: else return; then delete', async () => {
+    assert.strictEqual(await fires(wrap(`} else return;
+store.delete(id);`)), 1);
+  });
+  it('FIRES: else on its own line, statement on the next, then delete', async () => {
+    assert.strictEqual(await fires(wrap(`} else
+log();
+store.delete(id);`)), 1);
+  });
+  it('FIRES: else on the line after the brace, then delete', async () => {
+    assert.strictEqual(await fires(wrap(`}
+else conn.close();
+row.destroy();`)), 1);
+  });
+  it('FIRES: mixed chain then a delete after the chain', async () => {
+    assert.strictEqual(await fires(wrap(`} else if (b) x(); else { y(); }
+store.delete(id);`)), 1);
+  });
+  it('FIRES: brace-less arm with a multi-line call, then delete', async () => {
+    assert.strictEqual(await fires(wrap(`} else log(a,
+  b);
+store.delete(id);`)), 1);
+  });
+  it('QUIET: brace-less sibling arm holds the delete', async () => {
+    assert.strictEqual(await fires(wrap(`}
+else store.delete(id);`)), 0);
+  });
+  it('QUIET: mixed chain, delete inside the braced last arm', async () => {
+    assert.strictEqual(await fires(wrap(`}
+else if (b) x(); else { store.delete(id); }`)), 0);
+  });
+  it('QUIET: brace-less else-if arm holds the delete, braced else follows', async () => {
+    assert.strictEqual(await fires(wrap(`}
+else if (b) store.delete(id);
+else { y(); }`)), 0);
+  });
 });
