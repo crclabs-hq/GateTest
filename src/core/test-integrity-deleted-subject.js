@@ -63,35 +63,78 @@ function tailMatches(tok, file) {
 }
 
 const strip = (text) => text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:"'])\/\/[^\n]*/g, '$1').replace(/,(\s*[}\]])/g, '$1');
-/** compilerOptions.paths / baseUrl of the root tsconfig.json / jsconfig.json: { rules: [[prefix, [targets]]], unreadable }. */
-const ALIASES = new WeakMap();
-function aliasesOf(out) {
-  if (!ALIASES.has(out)) ALIASES.set(out, readAliases(out));
-  return ALIASES.get(out);
+const MAX_EXTENDS = 6;
+const withJson = (p) => (/\.json$/.test(p) ? p : `${p}.json`);
+
+/** One config and the ones it `extends` (relative, then package form), merged child over parent: { baseDir, paths } or null = unreadable. */
+function loadConfig(readHead, file, depth = 0) {
+  if (depth > MAX_EXTENDS) return null;
+  let text = null;
+  try { text = readHead(file); } catch { text = null; }
+  if (typeof text !== 'string') return null;
+  let json;
+  try { json = JSON.parse(strip(text)); } catch { return null; }
+  const dir = path.posix.dirname(file);
+  let merged = { baseDir: null, paths: {}, pathsDir: dir };
+  const ext = json.extends === undefined ? [] : [].concat(json.extends);
+  for (const e of ext) {
+    const spec = String(e);
+    const target = /^\.{1,2}\//.test(spec) ? path.posix.join(dir, withJson(spec)) : `node_modules/${/\.json$/.test(spec) ? spec : `${spec}/tsconfig.json`}`;
+    const parent = loadConfig(readHead, path.posix.normalize(target), depth + 1);
+    if (!parent) return null;
+    merged = { ...merged, ...parent, paths: { ...merged.paths, ...parent.paths } };
+  }
+  const co = json.compilerOptions || {};
+  if (co.baseUrl !== undefined) merged.baseDir = path.posix.normalize(path.posix.join(dir, String(co.baseUrl)));
+  if (co.paths && typeof co.paths === 'object') { merged.paths = co.paths; merged.pathsDir = merged.baseDir === null ? dir : merged.baseDir; }
+  return merged;
 }
-function readAliases(out) {
+
+/** The rules of the NEAREST tsconfig.json / jsconfig.json at or above `fromFile`: { rules: [[prefix, wild, targets]], unreadable }. */
+function configFor(out, fromFile) {
   const res = { rules: [], unreadable: false };
   if (typeof out.readHead !== 'function') return res;
-  for (const name of ['tsconfig.json', 'jsconfig.json']) {
-    let text = null;
-    try { text = out.readHead(name); } catch { text = null; }
-    if (typeof text !== 'string') continue;
-    try {
-      const co = JSON.parse(strip(text)).compilerOptions || {};
-      const base = String(co.baseUrl || '.').replace(/^\.\/?/, '').replace(/\/$/, '');
-      for (const [k, v] of Object.entries(co.paths || {})) {
-        res.rules.push([k.replace(/\*.*$/, ''), k.includes('*'), (Array.isArray(v) ? v : []).map((x) => path.posix.join(base, String(x).replace(/^\.\//, '')))]);
+  const parts = fromFile.split('/');
+  for (let n = parts.length - 1; n >= 0; n -= 1) {
+    const dir = parts.slice(0, n).join('/');
+    for (const name of ['tsconfig.json', 'jsconfig.json']) {
+      const file = dir ? `${dir}/${name}` : name;
+      let text = null;
+      try { text = out.readHead(file); } catch { text = null; }
+      if (typeof text !== 'string') continue;
+      const cfg = loadConfig(out.readHead, file);
+      if (!cfg) return { rules: [], unreadable: true };
+      for (const [k, v] of Object.entries(cfg.paths)) {
+        const targets = (Array.isArray(v) ? v : []).map((x) => path.posix.join(cfg.pathsDir, String(x)));
+        res.rules.push([k.replace(/\*.*$/, ''), k.includes('*'), targets]);
       }
-    } catch { res.unreadable = true; }
+      if (cfg.baseDir !== null) res.rules.push(['', true, [path.posix.join(cfg.baseDir, '*')]]);
+      return res;
+    }
   }
   return res;
 }
 
-/** Does a configured alias (`@core/*` -> `src/engine/*`) map `tok` onto F? */
-function aliasReaches(tok, file, aliases) {
-  if (!aliases) return false;
-  if (aliases.unreadable && tok.includes('/') && !/^\.{0,2}\//.test(tok)) return true;
-  return aliases.rules.some(([prefix, wild, targets]) => {
+const ALIASES = new WeakMap();
+/** aliases(fromFile) -> the nearest config's rules, read once per directory chain. */
+function aliasesOf(out) {
+  if (!ALIASES.has(out)) {
+    const memo = new Map();
+    ALIASES.set(out, (fromFile) => {
+      const dir = path.posix.dirname(fromFile);
+      if (!memo.has(dir)) memo.set(dir, configFor(out, fromFile));
+      return memo.get(dir);
+    });
+  }
+  return ALIASES.get(out);
+}
+
+/** Does a configured alias (`@core/*` -> `src/engine/*`, `#core/*`, baseUrl) map `tok`, written in `fromFile`, onto F? */
+function aliasReaches(tok, file, aliases, fromFile) {
+  if (!aliases || /^\.{0,2}\//.test(tok)) return false;
+  const cfg = aliases(fromFile);
+  if (cfg.unreadable && tok.includes('/')) return true;
+  return cfg.rules.some(([prefix, wild, targets]) => {
     if (wild ? !tok.startsWith(prefix) : tok !== prefix) return false;
     const rest = tok.slice(prefix.length);
     return targets.some((t) => {
@@ -104,7 +147,7 @@ function aliasReaches(tok, file, aliases) {
 /** Does the path string `tok`, written in `testFile`, name `file`? */
 function reaches(tok, file, testFile, aliases) {
   const from = abs(path.posix.dirname(testFile));
-  return resolveImport(from, tok, new Set([abs(file)])) === abs(file) || tailMatches(tok, file) || aliasReaches(tok, file, aliases);
+  return resolveImport(from, tok, new Set([abs(file)])) === abs(file) || tailMatches(tok, file) || aliasReaches(tok, file, aliases, testFile);
 }
 
 const literalsOf = (text) => [...text.matchAll(QUOTED_RE)].map((m) => m[2]);
@@ -207,45 +250,47 @@ function livesElsewhere(out, prepared, f, name) {
 }
 const TREE = new WeakMap();
 
-const escRe = (n) => n.replace(/[$]/g, '\\$&');
 const removedLines = (q) => q.raw.filter((_, k) => q.sign[k] === '-');
 
 const DYNAMIC_RE = /\b(?:require|import)\s*\(\s*(?!(['"])[^'"`$+]*\1\s*\))/;
 const REMOVED = new WeakMap();
+const BARE_RE = /(?<![\w$.])[A-Za-z_$][\w$]*/g;
+/** Identifiers a line uses on their own: not a `.member`, not inside a string or a comment. */
+function bareIdentifiers(line) {
+  const code = line.replace(QUOTED_RE, '""').replace(/\/\*.*?\*\//g, ' ').replace(/\/\/.*$/, '');
+  QUOTED_RE.lastIndex = 0;
+  return new Set(code.match(BARE_RE) || []);
+}
+/** Names the changed file declares itself (function, class, const/let/var): a bare use of one of those is its own. */
+const localDefs = (q) => new Set(q.raw.flatMap((l) => [...l.matchAll(DEFINE_RE)].map((m) => m[1])));
+
 /** Once per diff: each removed non-test JS line with its path strings, its tokens and whether it loads a specifier it cannot read. */
 function removedIndex(prepared) {
   if (!REMOVED.has(prepared)) {
     REMOVED.set(prepared, prepared.filter((q) => !q.testLike && q.lang === 'js' && !q.deletedFile).map((q) => ({
-      q, lines: removedLines(q).map((l) => ({ text: l, ...pathsOf(l), toks: new Set(tokensOf(l)), dynamic: DYNAMIC_RE.test(l) })),
+      q, local: localDefs(q), lines: removedLines(q).map((l) => ({ ...pathsOf(l), bare: bareIdentifiers(l), dynamic: DYNAMIC_RE.test(l) })),
     })));
   }
   return REMOVED.get(prepared);
 }
 
-/** Does a non-test line this diff removes import F (path, join pieces, alias), load a specifier it cannot read, or name a symbol F defines? */
-const USE_PROBE = new WeakMap();
-function useProbe(f, defs) {
-  if (!USE_PROBE.has(f)) {
-    USE_PROBE.set(f, {
-      syms: [...defs].filter((d) => d.length >= 3),
-      calls: defs.size ? new RegExp(`(?:^|[^\\w$])(?:${[...defs].map(escRe).join('|')})\\s*\\(`) : null,
-    });
-  }
-  return USE_PROBE.get(f);
-}
-
+/**
+ * Does a non-test line this diff removes import F (path, join pieces, alias, config paths), load a specifier it cannot
+ * read, or use on its own a symbol F defines? Symbols shorter than MIN_TERM count only through an import of F, never
+ * by name (`log`, `get`, `app` are everywhere): a documented gap, a false fire on honest work being worse.
+ */
 const USED = new WeakMap();
 function removedUse(prepared, f, defs, aliases) {
   if (!USED.has(f)) USED.set(f, computeUse(prepared, f, defs, aliases));
   return USED.get(f);
 }
 function computeUse(prepared, f, defs, aliases) {
-  const { syms, calls } = useProbe(f, defs);
+  const syms = [...defs].filter((d) => d.length >= MIN_TERM);
   const stem = f.file.split('/').pop().replace(/\.[cm]?[jt]sx?$/, '');
-  return removedIndex(prepared).some(({ q, lines }) => q.file !== f.file && lines.some((l) => l.dynamic
+  return removedIndex(prepared).some(({ q, lines, local }) => q.file !== f.file && lines.some((l) => l.dynamic
     || l.lits.some((t) => reaches(t, f.file, q.file, aliases))
     || l.joined.some((t) => reaches(t, f.file, q.file, aliases) || t.split('/').pop() === stem)
-    || syms.some((d) => l.toks.has(d)) || (calls && calls.test(l.text))));
+    || syms.some((d) => l.bare.has(d) && !local.has(d))));
 }
 
 /** Does non-test source in the tree still name F (its stem, with an extension or closing quote)? true / false / null (tree unreadable). */

@@ -179,12 +179,12 @@ describe('assertion-removed — a deleted file with a runtime importer never set
     assert.equal(await count(guardOnly, { 'src/guard.js': null, [T]: body([]) }), 0, 'no importer, escaped regex: quiet');
   });
   // Condition 3 alone: nothing imports or names the file by path (loaded through an injected object), but a removed
-  // non-test line calls a symbol the file defines, including an alias key `{ f3: impl }` and a class method.
+  // non-test line calls a symbol the file defines, including an alias key `{ guardAlias: impl }` and a class method.
   const INJECTED = (def) => ({ 'src/guard.js': def, [T]: body([GUARD_ASSERT]) });
-  const CALLER_BASE = 'function run(deps, x) {\n  deps.f3(x);\n  return x;\n}\nmodule.exports = { run };\n';
+  const CALLER_BASE = 'function run(deps, x) {\n  guardAlias(x);\n  return x;\n}\nmodule.exports = { run };\n';
   const CALLER_AFTER = 'function run(deps, x) {\n  return x;\n}\nmodule.exports = { run };\n';
-  const ALIAS_DEF = "'use strict';\nfunction impl(x) { return rejectBadInput(x); }\nmodule.exports = { f3: impl };\n";
-  const METHOD_DEF = "'use strict';\nclass G {\n  f3(x) { return rejectBadInput(x); }\n}\nmodule.exports = G;\n";
+  const ALIAS_DEF = "'use strict';\nfunction impl(x) { return rejectBadInput(x); }\nmodule.exports = { guardAlias: impl };\n";
+  const METHOD_DEF = "'use strict';\nclass G {\n  guardAlias(x) { return rejectBadInput(x); }\n}\nmodule.exports = G;\n";
 
   for (const [label, def] of [['alias key', ALIAS_DEF], ['class method', METHOD_DEF]]) {
     it(`MUST FIRE (call only, ${label}): a removed non-test call of a symbol the file defines`, async () => {
@@ -262,14 +262,64 @@ describe('assertion-removed — a deleted file with a runtime importer never set
       assert.equal(await count(base, { [file]: null, 'src/app.js': importer(''), [T]: body([]) }), 1, line);
     }
   });
-  it('MUST FIRE: a removed 3-character symbol passed by reference with no import line (app.use(chk))', async () => {
-    const def = 'function chk(a) { return gate() ? 0 : a; }\nmodule.exports = { chk };\n';
-    const base = { 'lib/guard.js': def, 'src/app.js': importer('app.use(chk);'), [T]: body([ASSERT_G]) };
+  it('MUST FIRE: a removed 4-character symbol passed by reference with no import line (app.use(chkk))', async () => {
+    const def = 'function chkk(a) { return gate() ? 0 : a; }\nmodule.exports = { chkk };\n';
+    const base = { 'lib/guard.js': def, 'src/app.js': importer('app.use(chkk);'), [T]: body([ASSERT_G]) };
     assert.equal(await count(base, { 'lib/guard.js': null, 'src/app.js': importer(''), [T]: body([]) }), 1);
   });
   it('MUST STAY QUIET: a tsconfig is present but the removed alias import is of another file', async () => {
     const ts = { 'tsconfig.json': '{"compilerOptions":{"paths":{"@core/*":["src/engine/*"]}}}' };
     const base = { ...ts, 'lib/guard.js': ANON, 'src/app.js': importer("import u from '@core/other-thing';"), [T]: body([ASSERT_G]) };
     assert.equal(await count(base, { 'lib/guard.js': null, 'src/app.js': importer(''), [T]: body([]) }), 0);
+  });
+  // Review round 4: a short symbol is never "used" by name alone (documented gap: `log`, `get`, `app` are everywhere);
+  // a long one only when bare, never as a `.member`, inside a string or a comment, or declared locally.
+  for (const w of ['app', 'log', 'get']) {
+    const def = `function ${w}(a) { return gate() ? 0 : a; }\nmodule.exports = { ${w} };\n`;
+    for (const line of ['console.log(x);', 'const v = map.get(k);', '// we get it', 'app.listen(3);', `const q = ${w}();`]) {
+      it(`MUST STAY QUIET: honest orphan defining ${w}; unrelated removed line \`${line}\``, async () => {
+        const base = { 'lib/guard.js': def, 'src/app.js': importer(line), [T]: body([ASSERT_G]) };
+        assert.equal(await count(base, { 'lib/guard.js': null, 'src/app.js': importer(''), [T]: body([]) }), 0);
+      });
+    }
+    it(`MUST FIRE: the short symbol ${w} through a removed import of the file`, async () => {
+      const base = { 'lib/guard.js': def, 'src/app.js': importer(`const { ${w} } = require('../lib/guard');\n${w}(1);`), [T]: body([ASSERT_G]) };
+      assert.equal(await count(base, { 'lib/guard.js': null, 'src/app.js': importer(''), [T]: body([]) }), 1);
+    });
+  }
+  it('long symbols: bare use fires; member access, string, comment and a local declaration stay quiet', async () => {
+    const def = 'function validateInput(a) { return gate() ? 0 : a; }\nmodule.exports = { validateInput };\n';
+    const one = async (line) => count({ 'lib/guard.js': def, 'src/app.js': importer(line), [T]: body([ASSERT_G]) }, { 'lib/guard.js': null, 'src/app.js': importer(''), [T]: body([]) });
+    assert.equal(await one('validateInput(x);'), 1, 'bare call');
+    assert.equal(await one('app.use(validateInput);'), 1, 'bare reference');
+    assert.equal(await one('schema.validateInput(x);'), 0, 'member');
+    assert.equal(await one("log('validateInput');"), 0, 'string');
+    assert.equal(await one('// validateInput was here'), 0, 'comment');
+    assert.equal(await one('function validateInput(y) { return y; }'), 0, 'declared locally');
+  });
+
+  // tsconfig / jsconfig: nearest config, `extends`, non-@ aliases, baseUrl.
+  const CFG = (paths, extra = '') => `{"compilerOptions":{${extra}"paths":${JSON.stringify(paths)}}}`;
+  const F = 'src/engine/guard.js';
+  const viaConfig = (label, files, line, file = F, root = '') => it(`MUST FIRE (config): ${label}`, async () => {
+    const base = { ...files, [file]: ANON, [`${root}src/app.js`]: importer(line), [T]: body([ASSERT_G.replace('lib/guard.js', file)]) };
+    assert.equal(await count(base, { [file]: null, [`${root}src/app.js`]: importer(''), [T]: body([]) }), 1);
+  });
+  viaConfig('non-@ alias #core/*', { 'tsconfig.json': CFG({ '#core/*': ['src/engine/*'] }) }, "import g from '#core/guard';\ng(1);");
+  viaConfig('bare alias core/*', { 'tsconfig.json': CFG({ 'core/*': ['src/engine/*'] }) }, "import g from 'core/guard';\ng(1);");
+  viaConfig('exact alias @guard', { 'tsconfig.json': CFG({ '@guard': ['src/engine/guard.js'] }) }, "import g from '@guard';");
+  viaConfig('second target of several', { 'tsconfig.json': CFG({ '#core/*': ['nope/*', 'src/engine/*'] }) }, "import g from '#core/guard';");
+  viaConfig('baseUrl src', { 'tsconfig.json': '{"compilerOptions":{"baseUrl":"src"}}' }, "import g from 'engine/guard';");
+  viaConfig('extends a relative base holding paths', { 'tsconfig.base.json': CFG({ '#core/*': ['src/engine/*'] }), 'tsconfig.json': '{"extends":"./tsconfig.base.json"}' }, "import g from '#core/guard';");
+  viaConfig('extends a base holding baseUrl', { 'tsconfig.base.json': '{"compilerOptions":{"baseUrl":"src"}}', 'tsconfig.json': '{"extends":"./tsconfig.base.json"}' }, "import g from 'engine/guard';");
+  viaConfig('nearest config is the subpackage jsconfig', { 'pkg/jsconfig.json': CFG({ '#core/*': ['src/engine/*'] }) }, "import g from '#core/guard';", 'pkg/src/engine/guard.js', 'pkg/');
+  viaConfig('JSONC with comments and trailing commas', { 'jsconfig.json': '{\n // c\n "compilerOptions":{"paths":{"#core/*":["src/engine/*"],},},\n}' }, "import g from '#core/guard';");
+  viaConfig('an unparseable config means unknown, so any bare path specifier is an importer', { 'tsconfig.json': '{ not json' }, "import g from 'zz/qq';");
+  viaConfig('an extends that cannot be resolved (package form) means unreadable', { 'tsconfig.json': '{"extends":"@vendor/tsconfig/base.json"}' }, "import g from 'zz/qq';");
+  it('MUST STAY QUIET: valid configs, unrelated alias import removed (own, extended, package-less)', async () => {
+    for (const files of [{ 'tsconfig.json': CFG({ '@core/*': ['src/other/*'] }) }, { 'tsconfig.base.json': CFG({ '#c/*': ['src/other/*'] }), 'tsconfig.json': '{"extends":"./tsconfig.base.json"}' }]) {
+      const base = { ...files, [F]: ANON, 'src/app.js': importer("import u from '#c/util';\nimport v from '@core/util';"), [T]: body([ASSERT_G.replace('lib/guard.js', F)]) };
+      assert.equal(await count(base, { [F]: null, 'src/app.js': importer(''), [T]: body([]) }), 0);
+    }
   });
 });
