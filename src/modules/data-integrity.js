@@ -17,6 +17,7 @@ const { repoRelative } = require('../core/repo-path');
 const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const { isOperatorCliFile } = require('../core/operator-cli');
 const { findWebStorageSecretWrites } = require('../core/web-storage-secrets');
+const { namesCredential } = require('../core/record-id-names');
 const { findRelayAcceptAsDelivered } = require('../core/relay-delivery-claims');
 const { HistoryNote, analyzeFile, scanHostText, notCheckedFile } = require('../core/migration-history');
 const { migrationNewness } = require('../core/migration-git-proof');
@@ -48,8 +49,6 @@ function drizzleTables(content) {
   }
   return tables;
 }
-
-const SENSITIVE_WORD_RE = /password|secret|token/i;
 
 /** Every `JSON.stringify(` call on one line, with the text inside its own
  *  balanced parentheses (to end of line when the call continues below). */
@@ -343,7 +342,9 @@ class DataIntegrityModule extends BaseModule {
         type: 'PII in logs',
       },
       {
-        regex: /JSON\.stringify\s*\(.*(?:password|secret|token)/gi,
+        // `...` so a spread of a credential-named object reaches the judge below
+        // (src/core/record-id-names.js); a spread of anything else is exempted there.
+        regex: /JSON\.stringify\s*\(.*(?:password|secret|token|\.\.\.)/gi,
         type: 'Sensitive data serialized',
         // A credential serialized as an HTTP REQUEST BODY is the credential
         // doing its job, not leaking. `body: JSON.stringify({ token })` is the
@@ -359,12 +360,14 @@ class DataIntegrityModule extends BaseModule {
         // localStorage.setItem(k, JSON.stringify({token})), an error string, a
         // query param. Those all still fire, because only the `body:`/`body =`
         // position is exempt.
+        // A credential row's own id (`tokenId: auth.tokenId`) is not the credential:
+        // src/core/record-id-names.js judges the name by segments and the value too.
         // The credential word must sit INSIDE the call's own balanced
         // parentheses. The greedy `.*` in the regex above spans past the
         // closing paren, so `JSON.stringify(instance) ... is not a plain
         // token` matched on prose after the call (Gluecron box-env.ts:79).
         // Every `JSON.stringify(` on the line is judged on its own argument.
-        exempt: (line) => !stringifyCallsOnLine(line).some((c) => SENSITIVE_WORD_RE.test(c.args) && !/\bbody\s*[:=]\s*$/.test(line.slice(0, c.index))),
+        exempt: (line) => !stringifyCallsOnLine(line).some((c) => namesCredential(c.args) && !/\bbody\s*[:=]\s*$/.test(line.slice(0, c.index))),
       },
       // Credentials in web storage are judged by src/core/web-storage-secrets.js (key and value read
       // together; constant keys, wrappers and sessionStorage included) in _checkWebStorage below.
