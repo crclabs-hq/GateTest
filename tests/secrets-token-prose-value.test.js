@@ -139,3 +139,35 @@ describe('Token pattern: word lists, key-shaped runs and vendor stubs still fire
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 });
+
+// Re-review of 3b41a3e3: a run joined by `_`, `-` or `.` inside a sentence under a message-named slot
+// fired on main and was quiet. Every row of the reviewer's h2/h3 harnesses that did is a fire test here.
+describe('Token pattern: joined runs and announced values in a sentence still fire', () => {
+  const JOINS = ['wandering_tiger_house_lamp', 'wandering-tiger-house-lamp', 'wandering.tiger.house.lamp',
+    'Wandering_Tiger_House_Lamp', 'bacedofugimo_kelumapi', 'qbfmzhxwtgnle-qbfmz'];
+  for (const j of JOINS) {
+    // `error`-led slots are already exempt on main for kebab and dotted joins (isDescriptionSlot), so
+    // errorToken is asserted only where main fires; the other slots are asserted for every join.
+    const slots = ['invalidToken', 'expiredToken', 'InvalidToken'].concat(/[_]/.test(j) ? ['errorToken'] : []);
+    for (const slot of slots) {
+      it(`FIRES: ${slot} = "The token is ${j} so please do not share it."`, async () => {
+        assert.equal(await fires(`const ${slot} = "The token is ${j} so please do not share it.";\n`), true);
+      });
+    }
+  }
+  const rows = {
+    'use the token correct-horse-battery-staple': 'const invalidToken = "Please use the token correct-horse-battery-staple to sign in to the service.";\n',
+    'use the token bacedofugimo': 'const invalidToken = "Please use the token bacedofugimo to sign in to the service.";\n',
+    'zero-width separated kebab run': `const errorToken = "Your token is\u200bcorrect-horse-battery-staple\u200bkeep it safe please.";\n`,
+    'kebab run in a typed map': 'const messages: Record<string,string> = { InvalidToken: "Your token is correct-horse-battery-staple keep it safe." };\n',
+    'announced value, plain word': 'const invalidToken = "The token for this account is mildlypoke so please do not share it.";\n',
+    'announced value, capitalised word': 'const invalidToken = "The password for this account is Banomekufi so please do not share it.";\n',
+    'announced value, token: X': 'const invalidToken = "Here is the token: wanderingTigerHouse so please do not share it.";\n',
+  };
+  for (const [name, src] of Object.entries(rows)) it(`FIRES: ${name}`, async () => { assert.equal(await fires(src), true); });
+  it('QUIET (kept): the two intended message strings and their direct variants', async () => {
+    assert.equal(await fires('export const InvalidProviderToken = "The provider token you supplied is not valid.";\n'), false);
+    assert.equal(await fires('const messages = { InvalidProviderToken: "APNS_KEY_ID / APNS_TEAM_ID do not match the .p8 key, or the key was revoked" };\n'), false);
+    assert.equal(await fires('const m = { InvalidProviderToken: "The token is expired, sign in again to get a new one." };\n'), false);
+  });
+});

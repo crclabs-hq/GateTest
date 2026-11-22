@@ -301,6 +301,26 @@ const MESSAGE_ANY_WORDS = new Set(['error', 'errors', 'message', 'msg', 'descrip
 const FUNCTION_WORDS = new Set(('the a an is are was were be been to of and or but not no do does did your you we it its this that these those '
   + 'for in on at by with from as if so than then too use used please check must should can could will would has have had may might '
   + 'into out up over under before after again once here there when where which who what why how all any each other more most').split(' '));
+// A sentence that ANNOUNCES a value ("the token is X", "use the token X", "password: X") is
+// not a message about a credential, it holds one, whatever X looks like.
+const ANNOUNCED_VALUE_RES = [
+  /\b(?:token|key|password|secret|passcode|credential|pin|code)\b(?:\s+\S+){0,5}?\s+(?:is|are)\s+(\S+)/gi,
+  /\b(?:token|key|password|secret|passcode|credential|pin|code)\s*[:=]\s*(\S+)/gi,
+  /\b(?:use|using|with|try|enter|paste|set)\s+(?:the\s+|this\s+|your\s+|a\s+)?(?:token|key|password|secret|passcode|credential)\s+(\S+)/gi,
+];
+// What may follow "is" in an ordinary message about a token.
+const MESSAGE_PREDICATES = new Set(['valid', 'invalid', 'expired', 'revoked', 'missing', 'required', 'empty', 'wrong', 'incorrect', 'unknown',
+  'unavailable', 'disabled', 'malformed', 'rejected', 'denied', 'stale', 'old', 'short', 'long']);
+// A joined run that is a known identifier inside a sentence: an ALL_CAPS env name, a file name with a
+// known extension, a dotted domain, a version.
+const KNOWN_IDENTIFIER_RES = [
+  /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/,
+  /^[\w-]+\.(?:p8|p12|pem|pfx|json|ya?ml|toml|env|ini|cfg|conf|txt|md|key|crt|cer|js|ts|py)$/i,
+  /^[a-z0-9-]+(?:\.[a-z0-9-]+){0,2}\.(?:com|org|net|io|dev|app|ai|co|gov|edu)$/i,
+  /^v?\d{1,3}(?:\.\d{1,3}){1,3}$/,
+];
+// Invisible and format characters: a value carrying one is hiding its shape, so it is reported.
+const INVISIBLE_RE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/;
 const SYNTHETIC_RUN_RE = /(.)\1{5,}|(.{2,4})\2{3,}/;
 const KEY_MATERIAL_RE = /[A-Za-z0-9+/=]{48,}/g;
 const SEQUENTIAL_RUN = 8;
@@ -1200,6 +1220,7 @@ class SecretsModule extends BaseModule {
     const slot = String(identifier).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.toLowerCase());
     if (slot.some((w) => PASSPHRASE_SLOT_WORDS.has(w))) return false;
     if (!(MESSAGE_LEAD_WORDS.has(slot[0]) || slot.some((w) => MESSAGE_ANY_WORDS.has(w)))) return false;
+    if (INVISIBLE_RE.test(value) || this._announcesValue(value)) return false;
     const raw = String(value).trim().split(/\s+/).filter(Boolean);
     const runs = raw.map((r) => r.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '')).filter(Boolean);
     if (runs.length < TOKEN_PROSE_MIN_RUNS) return false;
@@ -1209,15 +1230,51 @@ class SecretsModule extends BaseModule {
     if (vendor.some((p) => new RegExp(p.regex.source, p.regex.flags.replace('g', '')).test(value))) return false;
     const fn = runs.filter((r) => FUNCTION_WORDS.has(r.toLowerCase())).length;
     if (fn * 4 < runs.length) return false;
-    const keyShaped = (r, i) => {
-      if (KEY_PREFIX_RUN_RE.test(raw[i] || r) || KEY_PREFIX_RUN_RE.test(r)) return true;
-      if (r.length >= 6 && /[A-Za-z]/.test(r) && /\d/.test(r)) return true;
-      if (r.length >= 8 && /^[0-9a-f]+$/i.test(r)) return true;
-      if (/\d{6,}/.test(r) || (/^[A-Za-z]+$/.test(r) && r.length >= 14)) return true;
-      const plain = /^[A-Za-z]{4,}$/.test(r) && !FUNCTION_WORDS.has(r.toLowerCase());
-      return plain && (!/[aeiouy]/i.test(r) || /[^aeiouy]{4,}/i.test(r));
-    };
-    return !runs.some(keyShaped);
+    return !raw.some((r) => this._runIsCandidateCredential(r));
+  }
+
+  /** "the token is X", "token: X", "use the token X" with X a word that is not a function word or a plain predicate. */
+  _announcesValue(value) {
+    const text = String(value);
+    return ANNOUNCED_VALUE_RES.some((re) => {
+      re.lastIndex = 0;
+      for (let m = re.exec(text); m; m = re.exec(text)) {
+        const next = m[1].replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '').toLowerCase();
+        if (next && !FUNCTION_WORDS.has(next) && !MESSAGE_PREDICATES.has(next)) return true;
+      }
+      return false;
+    });
+  }
+
+  /**
+   * Is this whitespace-separated run of a sentence a candidate credential? A run joined by
+   * `_ - . : / = + ~ @ # |` is one unless it is a known identifier (APNS_KEY_ID, key.p8, a
+   * domain, a version) or holds at most one `-` or `.`; the shape checks run on the joined run
+   * with its separators removed AND on each part.
+   * @param {string} rawRun
+   * @returns {boolean}
+   */
+  _runIsCandidateCredential(rawRun) {
+    const t = rawRun.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '');
+    if (!t) return false;
+    if (KEY_PREFIX_RUN_RE.test(rawRun) || KEY_PREFIX_RUN_RE.test(t)) return true;
+    const parts = t.split(/[_\-.:/=+~@#|]+/).filter(Boolean);
+    if (parts.length > 1) {
+      if (KNOWN_IDENTIFIER_RES.some((re) => re.test(t))) return false;
+      const joins = t.match(/[_\-.:/=+~@#|]/g) || [];
+      if (/_/.test(t) || joins.length >= 2 || joins.length !== parts.length - 1) return true;
+      return [parts.join(''), ...parts].some((x) => this._partIsKeyShaped(x));
+    }
+    return this._partIsKeyShaped(t);
+  }
+
+  _partIsKeyShaped(r) {
+    if (KEY_PREFIX_RUN_RE.test(r)) return true;
+    if (r.length >= 6 && /[A-Za-z]/.test(r) && /\d/.test(r)) return true;
+    if (r.length >= 8 && /^[0-9a-f]+$/i.test(r)) return true;
+    if (/\d{6,}/.test(r) || (/^[A-Za-z]+$/.test(r) && r.length >= 14)) return true;
+    const plain = /^[A-Za-z]{4,}$/.test(r) && !FUNCTION_WORDS.has(r.toLowerCase());
+    return plain && (!/[aeiouy]/i.test(r) || /[^aeiouy]{4,}/i.test(r));
   }
 
   _looksLikeProse(match, scanLine, m, lines, lineIdx) {
