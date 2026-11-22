@@ -224,4 +224,5 @@ module.exports = [
   { file: "scripts/post-scan-summary-comment.js", label: "buildSummaryBody()", why: "a helper that builds comment/report text from authored parts; its watched reads are checked at their own lines" },
   { file: 'app/lib/migrate/require-schema.js', label: 'err.message', why: 'the schema reader\'s internal result: assertSchema turns it into a thrown error that the stores and publicError handle; never a response field itself' },
   { file: 'app/lib/migrate/require-schema.js', label: 'String(err)', why: 'the same internal result' },
+  { file: 'app/lib/url-stack-detector.js', label: 'err.message', why: "only a GuardedFetchError's message: the SSRF guard's authored refusal about the customer's own URL; every other error is logged and replaced" },
 ];
