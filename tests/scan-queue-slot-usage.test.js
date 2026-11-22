@@ -258,11 +258,11 @@ describe('GET /api/status — queue.slots is on the wire', () => {
 
   it('the whole queue read failing says the slots were not checked too — they are never silently absent', async () => {
     const res = await status(fakeSql({ counts: () => { throw new Error('connection reset'); } }));
-    assert.match(res.body.queue.error, /connection reset/);
+    assert.equal(res.body.queue.error, 'queue stats unavailable', 'the public status body carries the authored sentence; the exception goes to the log');
     assert.deepEqual(res.body.queue.slots, { checked: false, reason: 'not checked: the queue read failed' });
     const noDb = await status(null, { dbThrows: true });
     assert.equal(noDb.body.queue.slots.checked, false);
-    assert.match(noDb.body.queue.error, /DATABASE_URL/);
+    assert.equal(noDb.body.queue.error, 'queue stats unavailable', 'no environment variable name in the public status body');
   });
 });
 

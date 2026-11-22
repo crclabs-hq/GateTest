@@ -347,6 +347,5 @@ test('/testing and the stored-summary sources print codes and authored text, not
   assert.match(fetchSrc, /reason: "github-unreachable"/);
   assert.doesNotMatch(fetchSrc, /reason: err instanceof Error/);
   const exec = fs.readFileSync(path.join(wsite, 'app/lib/scan-executor.ts'), 'utf8');
-  assert.match(exec, /const error = customerReason\(rawError, undefined, "failed"\)/);
   assert.match(exec, /summaryText = result\.error \? customerReason\(result\.error/);
 });

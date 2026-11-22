@@ -33,6 +33,7 @@ import { resolveBaseBranchSha, withoutServerCredential } from "@/app/lib/gluecro
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
 import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
+import { customerReason } from "@/app/lib/not-checked-copy";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
@@ -195,7 +196,7 @@ export async function POST(req: NextRequest) {
     // explanation. A typo'd repo was told it scored F rather than that it was
     // never found — a silent failure (Forbidden #16) and a false finding.
     // The streaming sibling route already forwards this; now both agree.
-    ...(result.error ? { error: result.error } : {}),
+    ...(result.error ? { error: customerReason(result.error, undefined, "failed") } : {}),
     repo_url:        repoUrl,
     tier:            freeSuite.FREE_SUITE_TIER,
     suite:           freeSuite.FREE_SUITE_LABEL,

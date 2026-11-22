@@ -114,7 +114,6 @@ module.exports = [
   { file: 'app/api/memory/route.ts', label: 'value.error', why: CAT.AUTH },
   { file: 'app/api/noise/route.ts', label: 'read.reason', why: CAT.AUTH },
   { file: 'app/api/playground/scan/route.ts', label: 'notice.error', why: CAT.AUTH },
-  { file: 'app/api/playground/scan/route.ts', label: 'result.error', why: CAT.RESULT },
   { file: 'app/api/recipes/route.ts', label: 'schema.reason', why: CAT.AUTH },
   { file: 'app/api/scan/ci-fix/route.ts', label: '{message}', why: CAT.LOCAL },
   { file: 'app/api/scan/fix/route.ts', label: 'mcpEntitlement.reason', why: CAT.AUTH },

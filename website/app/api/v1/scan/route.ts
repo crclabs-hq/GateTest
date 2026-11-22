@@ -25,6 +25,7 @@ import {
 import { runScan, runScanDirect } from "@/app/lib/scan-executor";
 import { notifyScanComplete } from "@/app/lib/slack-notifier";
 import { siteUrl } from "@/app/lib/site-url";
+import { customerReason } from "@/app/lib/not-checked-copy";
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { withPaidRun } = require("@/app/lib/server-spend-guard") as {
@@ -204,7 +205,7 @@ export async function POST(req: NextRequest) {
     totalIssues: result.totalIssues,
     duration: result.duration,
     authSource: result.authSource,
-    error: result.error,
+    error: result.error ? customerReason(result.error, undefined, "failed") : result.error,
     // The budget cut, with its one sentence (null for a full run) — so the
     // Slack notification below, and any API caller, can say "partial", never
     // "clean" (GT-F.15; the same field GET /api/v1/scans/:id returns).

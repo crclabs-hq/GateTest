@@ -257,11 +257,10 @@ function scopedEngineFailure(requested: string[] | undefined, engineMeta?: Recor
   return `module-scoped scan could not run (${String(engineMeta.error)}); not checked: ${requested.join(", ")}`;
 }
 
-function emptyResult(startTime: number, rawError: string, authSource?: string | null): ScanResult {
-  // The result's `error` reaches the dashboard, /api/scan/status, /api/v1/scan and the playground: it is the
-  // customer sentence (an authored one passes, e.g. the typed not-found); the engine's text goes to the log.
-  console.error("[scan-executor] scan could not run:", rawError);
-  const error = customerReason(rawError, undefined, "failed");
+function emptyResult(startTime: number, error: string, authSource?: string | null): ScanResult {
+  // `error` here is the composed internal text (typed git-host messages plus sometimes a library's detail). Every
+  // customer-visible reader routes it: the stored summary below, the dashboard and /api/scan/status
+  // (customerScanSummary), the PR comment and commit status (customerReason), the public API bodies.
   return {
     status: "failed",
     modules: [],
