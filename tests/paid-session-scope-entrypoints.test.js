@@ -63,8 +63,8 @@ function patchHttps() {
       const m = /^\/v1\/(checkout\/sessions|payment_intents)\/([^/?]+)$/.exec(opts.path) || [];
       const store = m[1] === 'checkout/sessions' ? stripe.sessions : stripe.pis;
       if (opts.method === 'POST') for (const [k, val] of new URLSearchParams(body)) { const mm = /^metadata\[(.+)\]$/.exec(k); if (mm && store[m[2]]) store[m[2]].metadata[mm[1]] = val; }
-      const res = new EventEmitter();
-      setImmediate(() => { cb(res); res.emit('data', Buffer.from(JSON.stringify(store[m[2]] || {}))); res.emit('end'); });
+      const res = new EventEmitter(); res.statusCode = 200; // a real reply carries a status; the shared lookup reads it
+      setImmediate(() => { cb(res); res.emit('data', Buffer.from(JSON.stringify(store[m[2]] ? { id: m[2], ...store[m[2]] } : {}))); res.emit('end'); });
     };
     return req;
   };
