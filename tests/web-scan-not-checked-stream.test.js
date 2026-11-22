@@ -213,7 +213,7 @@ describe('web-scan routes — moduleChecks field ships free regardless of previe
       // simplest proof available from source text: it's assigned once,
       // outside the `paywall:` block that IS conditioned on isPreview.
       const paywallIdx = src.indexOf('paywall:');
-      const moduleChecksIdx = src.indexOf('moduleChecks,');
+      const moduleChecksIdx = src.indexOf('moduleChecks: customerModuleChecks(moduleChecks)');
       assert.ok(moduleChecksIdx > -1 && moduleChecksIdx < paywallIdx, 'moduleChecks must be assigned outside/before the paywall-gated block');
     });
   }
