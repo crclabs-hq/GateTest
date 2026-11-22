@@ -424,6 +424,24 @@ test('mutation controls, seventh review: Response bodies, toString, whole-except
   assert.equal(n('export async function G() { try { f(); } catch (err) { console.error(err); return new Response("This scan could not complete."); } }'), 0, 'an authored sentence');
   assert.equal(n('export async function G() { try { f(); } catch (err) { const m = loggedFailure("x", err, "failed"); return new Response(m); } }'), 0, 'loggedFailure result');
 });
+test('mutation controls, eighth review: assignment, chained transforms, err.response?.data, err.errors, err.sqlMessage, err.toJSON()', () => {
+  const API = path.join(WEB, 'app/api/x/route.ts');
+  const n = (code) => hitsIn(API, code).length;
+  const wrap = (body) => `export async function G() { try { f(); } catch (err) { ${body} } }`;
+  assert.ok(n(wrap('const body = {}; body.error = err.message; return NextResponse.json(body);')) >= 1, 'body.error = err.message');
+  assert.ok(n(wrap('return NextResponse.json({ e: err.message.slice(0, 100) });')) >= 1, 'err.message.slice(…) in a body');
+  assert.ok(n(wrap('return new Response(err.message.slice(0, 100));')) >= 1, 'new Response(err.message.slice(…))');
+  assert.ok(n(wrap('return NextResponse.json({ d: err.response?.data });')) >= 1, 'err.response?.data');
+  assert.ok(n(wrap('return NextResponse.json({ d: err.errors });')) >= 1, 'err.errors');
+  assert.ok(n(wrap('return NextResponse.json({ d: err.sqlMessage });')) >= 1, 'err.sqlMessage');
+  assert.ok(n(wrap('return NextResponse.json(err.toJSON());')) >= 1, 'err.toJSON()');
+  assert.ok(n(wrap('return NextResponse.json({ d: err.toJSON() });')) >= 1, 'err.toJSON() in a body');
+  // controls: conditions, logs and routed forms stay quiet
+  assert.equal(n(wrap('if (err.errors) { console.error(err.errors); } return NextResponse.json({ error: "x" });')), 0, 'a condition and a log');
+  assert.equal(n(wrap('return NextResponse.json({ n: err.errors.length });')), 0, '.length is a count');
+  assert.equal(n(wrap('const body = {}; body.error = publicError(err, "x"); return NextResponse.json(body);')), 0, 'a routed assignment');
+  assert.equal(n(wrap('return NextResponse.json({ d: loggedFailure("x", err.response?.data, "failed") });')), 0, 'a routed read');
+});
 test('route libraries are in scope: usage-ledger.js and cli-engine-runner.js are named controls', () => {
   assert.ok(ROUTE_LIBS.has('app/lib/usage-ledger.js'), 'usage-ledger.js is reached by /api/v1/usage');
   assert.ok(ROUTE_LIBS.has('app/lib/cli-engine-runner.js'), 'cli-engine-runner.js is reached by the web scan routes');
