@@ -25,7 +25,8 @@ test('every registry module has a customer label that is not its id and has no c
   }
 });
 test('the website scan modules read as the check, not the id (control pair)', () => {
-  assert.equal(moduleLabel('webHeaders'), 'Security headers');
+  assert.equal(moduleLabel('webHeaders'), 'Web Headers');
+  assert.equal(moduleLabel('cookieSecurity'), 'Cookies');
   assert.equal(moduleLabel('consoleErrors'), 'Console errors');
   assert.equal(moduleLabel('claudeCompliance'), 'AI Output Compliance', 'a vendor in the id is never printed');
   assert.ok(Object.keys(CUSTOMER_LABELS).every((id) => IDS.includes(id)), 'an override names a module that exists');

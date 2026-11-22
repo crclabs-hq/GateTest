@@ -35,7 +35,6 @@ const VENDOR_NEUTRAL_LABELS = {
  * tests/module-label-one-home.test.js fails on a second table anywhere in website/app.
  */
 const CUSTOMER_LABELS = {
-  webHeaders: 'Security headers',
   cookieSecurity: 'Cookies',
   performance: 'Performance audit',
   liveCrawler: 'Live page crawl',
