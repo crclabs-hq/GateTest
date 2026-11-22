@@ -3,8 +3,11 @@
 import Link from "next/link";
 import { IconLock } from "@/app/components/v2/Icons";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
+import type { ScanCut } from "@/app/lib/scan-outcome";
 import { notCheckedNotices } from "@/app/lib/scan-not-checked";
-import { MODULE_LABELS, NOT_RUN_LISTED, type FixResult, type ModuleResult } from "./scan-state";
+import { MODULE_LABELS, NOT_RUN_LISTED, type FixResult, type ModuleResult, type ScanResult } from "./scan-state";
+
+type ScanParams = { id: string; repo: string; tier: string };
 
 /** The module list: one card per module row (clean cards, not a terminal). */
 export function ModuleRows({ displayModules }: { displayModules: ModuleResult[] }) {
@@ -204,8 +207,10 @@ export function ScanNotFound() {
 }
 
 /** The header: state chip, headline, repository, and the not-checked notices. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function ScanHeader({ cut, isComplete, isExpired, isFailed, loading, scanResult, params, notRun }: any) {
+export function ScanHeader({ cut, isComplete, isExpired, isFailed, loading, scanResult, params, notRun }: {
+  cut: ScanCut | null; isComplete: boolean; isExpired: boolean; isFailed: boolean; loading: boolean;
+  scanResult: ScanResult | null; params: ScanParams; notRun: string[];
+}) {
   return (
     <div className="text-center mb-8">
       <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium mb-5 ${
@@ -279,8 +284,9 @@ export function ScanHeader({ cut, isComplete, isExpired, isFailed, loading, scan
 }
 
 /** Session expired, or the scan failed: the next step for each. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function EndStatePanels({ isExpired, isFailed, scanResult, params, onRerun }: any) {
+export function EndStatePanels({ isExpired, isFailed, scanResult, params, onRerun }: {
+  isExpired: boolean; isFailed: boolean; scanResult: ScanResult | null; params: ScanParams; onRerun: () => void;
+}) {
   return (
     <>
     {/* Session expired — checkout session cancelled before scan started */}

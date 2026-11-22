@@ -14,42 +14,10 @@ import { FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { useSalesStatus } from "@/app/components/useSalesStatus";
 import { refHeaders } from "@/app/lib/adoption-client";
 import { decideScanLink, paramsFromSearch } from "./scan-link";
-import { type FixResult, type ModuleResult } from "./scan-state";
+import { type FixResult, type ModuleResult, type ScanResult } from "./scan-state";
 import { ModuleRows, FixResultPanel, ScanNotFound, ScanHeader, EndStatePanels } from "./ScanStatusPanels";
 import { FixAuthPanel } from "./FixAuthPanel";
 import { UpgradeCards } from "./UpgradeCards";
-
-interface FixableIssue {
-  file: string;
-  issue: string;
-  module: string;
-}
-
-interface ScanResult {
-  status: "complete" | "failed" | "expired";
-  modules: ModuleResult[];
-  totalModules: number;
-  completedModules: number;
-  totalIssues: number;
-  totalFixed: number;
-  duration: number;
-  repoUrl?: string;
-  tier?: string;
-  error?: string;
-  canRetry?: boolean;
-  fixableIssues?: FixableIssue[];
-  /** What the engine actually covered — /api/scan/run `coverage`. */
-  coverage?: { filesAnalysed: number | null; filesInRepo: number | null; truncated: boolean; engine: string | null; licensedNotChecked?: { module: string; label: string; reason: string }[] };
-  /** GT-3.12: the time budget cut the run, or (GT-F.94) a module did not complete and `partial.crashed` names it. `partial.sentence` is the one sentence every surface prints. */
-  partial?: { status: "PARTIAL" | "NOT_CHECKED"; ran: number; intended: number; deferred: number; seconds: number | null; crashed?: string[]; sentence: string } | null;
-  checked?: "full" | "partial" | "not_checked";
-  /** GT-F.99: a CI fix that could not run for this repository (`ci_fix.not_checked`); absent when none. */
-  ciFix?: { status: "not_checked"; sentence: string } | null;
-  /** The engine's verdict and what the budget never started (`deferred[].module`): names the modules that did not run. */
-  engineMeta?: { gateStatus?: string; deferred?: Array<{ module: string }> } | null;
-}
-
-
 
 /** The notice when a cut response sent no sentence: names the module(s) that did not complete, else the time budget (GT-F.94: a crash is never blamed on the budget). */
 function cutFallbackSentence(crashed: string[] | undefined): string {
