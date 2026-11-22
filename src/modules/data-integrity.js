@@ -18,6 +18,8 @@ const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const { isOperatorCliFile } = require('../core/operator-cli');
 const { findWebStorageSecretWrites } = require('../core/web-storage-secrets');
 const { findRelayAcceptAsDelivered } = require('../core/relay-delivery-claims');
+const { HistoryNote, analyzeFile, scanHostText, notCheckedFile } = require('../core/migration-history');
+const { migrationNewness } = require('../core/migration-git-proof');
 
 /** `pgTable(` / `sqliteTable(` / `mysqlTable(` (also `pgTableCreator` results are
  *  not matched: only the literal builders). */
@@ -94,6 +96,8 @@ class DataIntegrityModule extends BaseModule {
       ...skipped.map((d) => `${d.rel} (${d.reason})`),
     ];
 
+    // Which migrations are new and which are applied history (src/core/migration-history.js).
+    this._newness = migrationNewness(this, config, projectRoot);
     this._checkMigrations(projectRoot, result, migrationDirs, notChecked);
     this._checkModels(projectRoot, result);
     this._checkPiiHandling(projectRoot, result);
@@ -124,10 +128,22 @@ class DataIntegrityModule extends BaseModule {
       severity: 'info',
     });
 
+    const history = new HistoryNote(this._newness);
     for (const dir of perDir) {
       this._checkMigrationNaming(dir, result);
-      for (const filePath of dir.files) this._checkDestructiveMigration(projectRoot, filePath, result);
+      for (const filePath of dir.files) {
+        // A diff run reads only what the diff touched.
+        if (this._newness.scope && !this._newness.scope.has(repoRelative(projectRoot, filePath))) continue;
+        try {
+          this._checkDestructiveMigration(projectRoot, filePath, result, history);
+        } catch (err) {
+          // One file the analysis cannot finish is NOT CHECKED, never a crash or a silent pass.
+          const rel = repoRelative(projectRoot, filePath);
+          notCheckedFile(result, `data:migration-not-checked:${rel}`, rel, err);
+        }
+      }
     }
+    history.report(result, 'data:migration-historical-destructive');
   }
 
   /**
@@ -159,37 +175,49 @@ class DataIntegrityModule extends BaseModule {
     });
   }
 
+  /** DROP TABLE and TRUNCATE statements of a .sql migration, by token; a table rebuilt as a view is not a drop. */
+  _sqlHits(content, rel, result) {
+    const { an, fallback } = analyzeFile(content);
+    if (fallback) notCheckedFile(result, `data:migration-not-checked:${rel}`, rel, fallback); // the line-anchored fallback still blocks
+    return an.destructive
+      .filter((ev) => !ev.excused && (ev.rule === 'truncate' || ev.rule === 'drop-table'))
+      .map((ev) => ({ rule: ev.rule, ifExists: ev.ifExists === true }));
+  }
+
   /** Destructive operations without safeguards, in one migration file. */
-  _checkDestructiveMigration(projectRoot, filePath, result) {
+  _checkDestructiveMigration(projectRoot, filePath, result, history) {
     const file = repoRelative(projectRoot, filePath);
     let content;
     try {
-      content = fs.readFileSync(filePath, 'utf-8').toLowerCase();
+      content = fs.readFileSync(filePath, 'utf-8');
     } catch { return; /* error-ok — unreadable migration file, nothing to judge */ }
 
-    if (content.includes('drop table') && !content.includes('if exists')) {
-      result.addCheck(`data:migration-drop:${file}`, false, {
-        file,
-        severity: 'error',
+    // Statements, not words. A .sql file is read by token (src/core/migration-history.js `analyzeSql`:
+    // comments and strings are not code, DO blocks and function bodies are); another migration language
+    // carries its SQL in string literals, read at statement boundaries (`scanHostText`). A function named
+    // `truncate_normalized_fields` or a log line "failed to truncate fields" is neither.
+    const hits = /\.sql$/i.test(file) ? this._sqlHits(content, file, result) : scanHostText(content);
+    const flag = (rule, details) => {
+      if (!this._newness.isNew(file)) { history.add(rule, file); return; }
+      if (this._newness.kind === 'unproven') history.enforced();
+      result.addCheck(`data:migration-${rule}:${file}`, false, { file, severity: 'error', ...details });
+    };
+    if (hits.some((h) => h.rule === 'drop-table' && !h.ifExists)) {
+      flag('drop', {
         message: 'DROP TABLE without IF EXISTS — dangerous in production',
         suggestion: 'Use DROP TABLE IF EXISTS for safety',
       });
     }
-
-    // A TRUNCATE statement, not the word: strip SQL comments first (a header
-    // saying "stats are truncated" is prose), then need `truncate [table] name`.
-    const sqlCode = content.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ');
-    if (/\btruncate\s+(?:table\s+)?\w/.test(sqlCode)) {
-      result.addCheck(`data:migration-truncate:${file}`, false, {
-        file,
-        severity: 'error',
+    if (hits.some((h) => h.rule === 'truncate')) {
+      flag('truncate', {
         message: 'TRUNCATE in migration — will destroy data in production',
         suggestion: 'Avoid TRUNCATE in migrations; use conditional deletes instead',
       });
     }
 
     // Check for NOT NULL without DEFAULT on ALTER TABLE
-    if (content.includes('alter table') && content.includes('not null') && !content.includes('default')) {
+    const lower = content.toLowerCase();
+    if (lower.includes('alter table') && lower.includes('not null') && !lower.includes('default')) {
       result.addCheck(`data:migration-notnull:${file}`, false, {
         file,
         severity: 'warning',

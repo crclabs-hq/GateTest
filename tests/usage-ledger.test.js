@@ -22,6 +22,7 @@ afterEach(() => schemaLedger.reset());
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { selectFiles } = require('./helpers/repo-files');
 const Ledger = require('../website/app/lib/usage-ledger');
 const { runWorkerTick } = require('../website/app/lib/scan-worker');
 
@@ -401,16 +402,15 @@ describe('summarizeUsage', () => {
     const path = require('node:path');
     const ROOT = path.join(__dirname, '..');
     const defs = [];
-    const walk = (dir) => {
-      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) { if (e.name !== 'node_modules' && e.name !== '.next') walk(full); continue; }
-        if (!/\.(js|ts|tsx|mjs|cjs)$/.test(e.name)) continue;
-        if (/function startOfUtcDay\b|const startOfUtcDay\s*=/.test(fs.readFileSync(full, 'utf8'))) defs.push(path.relative(ROOT, full));
+    // The repository's own files (tests/helpers/repo-files.js), not a git
+    // worktree left inside the checkout.
+    const exts = new Set(['.js', '.ts', '.tsx', '.mjs', '.cjs']);
+    const skipDirs = new Set(['node_modules', '.next']);
+    for (const under of ['website/app', 'src']) {
+      for (const rel of selectFiles({ root: ROOT, under, exts, skipDirs })) {
+        if (/function startOfUtcDay\b|const startOfUtcDay\s*=/.test(fs.readFileSync(path.join(ROOT, rel), 'utf8'))) defs.push(rel);
       }
-    };
-    walk(path.join(ROOT, 'website', 'app'));
-    walk(path.join(ROOT, 'src'));
+    }
     assert.deepStrictEqual(defs, ['website/app/lib/usage-ledger.js']);
     assert.strictEqual(typeof Ledger.startOfUtcDay, 'function');
     assert.strictEqual(Ledger.startOfUtcDay(new Date('2026-10-24T23:59:59Z')).toISOString(), '2026-10-24T00:00:00.000Z');

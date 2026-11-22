@@ -30,6 +30,7 @@
 'use strict';
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const { botUserAgent } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
@@ -107,7 +108,7 @@ class RuntimeErrorsModule extends BaseModule {
         timeout: 15000,
       }), this._isHosted(config));
     } catch (err) {
-      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
+      this._notChecked(result, 'Browser launch failed — environment likely lacks chromium binaries.', err);
       return;
     }
 
@@ -252,7 +253,7 @@ class RuntimeErrorsModule extends BaseModule {
       // Down (refused, DNS, TLS, timeout) is a finding about the site the customer asked us to check.
       result.addCheck('runtime-errors:navigation', false, {
         severity: 'error',
-        message: `Page failed to load: ${captured.navigationFailure}`,
+        ...failureDetails('Page failed to load.', captured.navigationFailure),
         suggestion: 'Verify the URL is reachable from the public internet and returns a 2xx status quickly.',
       });
       return;

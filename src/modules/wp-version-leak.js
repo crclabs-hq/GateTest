@@ -20,6 +20,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { readBoundedText } = require('../core/bounded-body');
 const { blockedReason, addNotChecked } = require('./wp-probe-judge');
@@ -112,7 +113,7 @@ class WpVersionLeakModule extends BaseModule {
       homepageFailed = true;
       result.addCheck('wp-version-leak:homepage-fetch', true, {
         severity: 'info',
-        message: `Could not fetch homepage: ${err.message || err}`,
+        ...failureDetails('Could not fetch the homepage.', err),
       });
     }
 
@@ -133,7 +134,7 @@ class WpVersionLeakModule extends BaseModule {
         probeErrors += 1;
         result.addCheck(`wp-version-leak:probe-error:${vector.path}`, true, {
           severity: 'info',
-          message: `Could not probe ${vector.path}: ${err.message || err}`,
+          ...failureDetails(`Could not probe ${vector.path}.`, err),
         });
         continue;
       }
