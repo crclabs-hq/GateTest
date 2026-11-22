@@ -44,3 +44,23 @@ describe('hardcodedUrl:localhost sees IPv6 loopback like 127.0.0.1', () => {
     assert.deepStrictEqual(await checks('src/i.js', "fetch('https://[2606:4700::1111]/x');\n"), []);
   });
 });
+
+describe('hardcodedUrl: bracketed-host regex is linear on pathological input', () => {
+  const cases = {
+    colons: "const u = 'http://[" + ':'.repeat(512 * 1024) + "';\n",
+    hexColons: "const u = 'http://[" + 'a:'.repeat(262144) + "';\n",
+    brackets: "const u = 'http://" + '['.repeat(512 * 1024) + "';\n",
+  };
+  for (const [name, code] of Object.entries(cases)) {
+    it(`finishes fast: ${name}`, async () => {
+      const t = Date.now();
+      await checks('src/p.js', code);
+      assert.ok(Date.now() - t < 5000, `took ${Date.now() - t} ms`);
+    });
+  }
+  it('[::] (unspecified) matches its 0.0.0.0 twin', async () => {
+    const v6 = await checks('src/u.js', "fetch('http://[::]:8080');\n");
+    assert.deepStrictEqual(v6, await checks('src/u2.js', "fetch('http://0.0.0.0:8080');\n"));
+    assert.deepStrictEqual(v6, ['error']);
+  });
+});

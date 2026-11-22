@@ -90,7 +90,7 @@ const SKIP_BASENAME_RE = /^(?:\.env(\..*)?|.*\.example|.*\.md|.*\.mdx|README.*|C
 // "use https:// instead of http://." is prose, not a host
 // (website/app/lib/website-scanner.ts:321, our own scanner, 2026-09-13).
 // An IPv6 literal host is bracketed (RFC 3986): `http://[::1]:3000`.
-const URL_RE = /\b(https?):\/\/((?:\[[0-9A-Fa-f:]*(?:::ffff:\d+\.\d+\.\d+\.\d+|[0-9A-Fa-f:]*)\]|[A-Za-z0-9][A-Za-z0-9_.-]*)(?::\d+)?)(\/[^\s'"`)]*)?/g;
+const URL_RE = /\b(https?):\/\/((?:\[[0-9A-Fa-f:.]{1,45}\]|[A-Za-z0-9][A-Za-z0-9_.-]*)(?::\d+)?)(\/[^\s'"`)]*)?/g;
 
 // RFC1918 + link-local + loopback host shapes.
 // 10.x, 172.16-31.x, 192.168.x, 169.254.x, 127.x, 0.0.0.0
@@ -98,7 +98,7 @@ const PRIVATE_IP_RE = /^(?:10\.\d+\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+
 // IPv6 loopback, bracketed as URLs spell it: `[::1]`, the fully written
 // `[0:0:0:0:0:0:0:1]` and the IPv4-mapped `[::ffff:127.x.y.z]`. A bare `::1`
 // outside brackets is never a URL host (URL_RE cannot capture one).
-const LOCALHOST_RE = /^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[(?:::1|(?:0{1,4}:){7}0{0,3}1|(?:0{1,4}:){5}ffff:127\.\d+\.\d+\.\d+|::ffff:127\.\d+\.\d+\.\d+)\]|::1)(?::\d+)?$/i;
+const LOCALHOST_RE = /^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[(?:::1?|(?:0{1,4}:){7}0{0,3}1|(?:0{1,4}:){5}ffff:127\.\d+\.\d+\.\d+|::ffff:127\.\d+\.\d+\.\d+)\]|::1)(?::\d+)?$/i;
 
 // Internal TLDs + common staging subdomain prefixes. `.test` stays here: RFC
 // 2606 reserves it, but Valet-style local development uses it for real
