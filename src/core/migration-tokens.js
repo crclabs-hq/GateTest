@@ -46,7 +46,7 @@ function blankComments(text) {
 
 // A string literal or quoted "identifier" that BEGINS with a destructive statement is that statement
 // (an `EXECUTE '...'` body, a migration language's `execute("...")` in a .sql file), not data or a name.
-const EMBEDDED_STATEMENT_RE = /^\s*(?:drop\s+table|truncate)\b/i;
+const EMBEDDED_STATEMENT_RE = /^(?:drop\s+table|truncate)\b/i; // anchored, whitespace runs of any length: no character cap
 
 // The dialect of a file is unknown, so it is read under every reading that matters and the destructive
 // statements found are UNIONED: a false alarm is better than a false quiet.
@@ -113,7 +113,7 @@ function tokenize(text, reading = READINGS[0]) {
       // A Python """...""" reads as doubled quotes: skip any run of leading quotes and spaces (no length cap: a statement
       // behind 100 spaces is still a statement, never data).
       const lead = /^[\s"'`]*/.exec(body)[0].length;
-      if (ch !== '`' && EMBEDDED_STATEMENT_RE.test(body.slice(lead, lead + 40)) && (ch === "'" || /\s/.test(body))) {
+      if (ch !== '`' && EMBEDDED_STATEMENT_RE.test(body.slice(lead)) && (ch === "'" || /\s/.test(body))) {
         push('p', ';');
         embedEnd = end;
         i += 1;

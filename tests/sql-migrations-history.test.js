@@ -409,7 +409,7 @@ describe('destructive migrations: new blocks, history is advisory', () => {
       'SET statement_timeout = 0;', 'SET lock_timeout = 0;', 'SET client_encoding = \'UTF8\';', 'RESET statement_timeout;', 'BEGIN;', 'COMMIT;', 'START TRANSACTION;',
       'CREATE TYPE color AS ENUM (\'red\');', 'CREATE EXTENSION IF NOT EXISTS pgcrypto;', 'CREATE SEQUENCE s;', 'CREATE SCHEMA other;',
       'CREATE TABLE u (id int);', 'ALTER TABLE t ADD COLUMN b int;', 'ALTER TABLE t ADD CONSTRAINT k UNIQUE (id);', 'ALTER TABLE t ALTER COLUMN id SET DEFAULT 1;',
-      'ALTER TABLE t DROP COLUMN b;', 'ALTER TABLE t OWNER TO app;', 'ALTER TABLE t RENAME TO t;', 'ALTER TABLE t ENABLE ROW LEVEL SECURITY;',
+      'ALTER TABLE t DROP COLUMN b;', 'ALTER TABLE t OWNER TO app;', 'ALTER TABLE t RENAME COLUMN id TO ident;', 'ALTER TABLE t ENABLE ROW LEVEL SECURITY;',
       'CREATE POLICY p ON t USING (true);',
     ];
     for (const middle of quiet) {
@@ -480,6 +480,89 @@ describe('destructive migrations: new blocks, history is advisory', () => {
     assert.deepStrictEqual(await fires(A, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, 'the COLUMN keyword may be omitted');
     assert.deepStrictEqual(await fires(`${A} DEFAULT 0`, 'sql:add-notnull-no-default:', null), { s: 0, d: 0 });
     assert.deepStrictEqual(await fires('ALTER TABLE t ADD CONSTRAINT k UNIQUE (id)', 'sql:add-notnull-no-default:', null), { s: 0, d: 0 }, 'a constraint is not a column');
+  });
+
+  // -- "created empty" is proven, never assumed: unknown is never empty --------------------------------------------
+  const ADD7 = 'ALTER TABLE t ADD COLUMN c int NOT NULL;';
+
+  it('NOT EMPTY: a MySQL CREATE TABLE ... SELECT (IGNORE, REPLACE, ENGINE=..., AS) copies rows; a plain table with options stays empty', async () => {
+    for (const create of [
+      'CREATE TABLE t (id int) SELECT id FROM src', 'CREATE TABLE t (id int) IGNORE SELECT id FROM src', 'CREATE TABLE t (id int) REPLACE SELECT id FROM src',
+      'CREATE TABLE t (id int) ENGINE=InnoDB SELECT id FROM src', 'CREATE TABLE t (id int) AS SELECT id FROM src', 'CREATE TABLE t (id int) AS TABLE other',
+      'CREATE TABLE t (id int) WITH x AS (SELECT 1) SELECT * FROM x', 'CREATE TABLE t (id int) VALUES (1)', 'CREATE TABLE t (id int) EXECUTE seed',
+      'CREATE TABLE t (id int) frobnicate', 'CREATE TABLE t (id int) LIKE other', 'CREATE TABLE t (id int, name text',
+    ]) {
+      assert.deepStrictEqual(await fires(`${create};\n${ADD7}`, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, create);
+    }
+    for (const create of [
+      'CREATE TABLE t (id int)', 'CREATE TABLE t (id int) ENGINE=InnoDB', "CREATE TABLE t (id int) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='x'",
+      'CREATE TABLE t (id int) WITH (fillfactor = 70)', 'CREATE TABLE t (id int) PARTITION BY RANGE (id)', 'CREATE TABLE t (id int) ON COMMIT DROP', 'CREATE TABLE t (id int) TABLESPACE fast',
+    ]) {
+      assert.deepStrictEqual(await fires(`${create};\n${ADD7}`, 'sql:add-notnull-no-default:', null), { s: 0, d: 0 }, create);
+    }
+  });
+
+  it('NO SEMICOLONS: a statement keyword that starts a line ends the statement before it, so a batch without terminators is classified statement by statement', async () => {
+    for (const text of [
+      `CREATE TABLE t(id int)\nINSERT INTO t VALUES (1)\n${ADD7}`,
+      `CREATE TABLE t(id int)\nSELECT * INTO t2 FROM t\n${ADD7}`,
+      `CREATE TABLE t(id int)\nUPDATE t SET id = 1\n${ADD7}`,
+      `CREATE TABLE t(id int)\nEXEC seed_t\n${ADD7}`,
+      `CREATE TABLE t(id int)\nCALL seed()\n${ADD7}`,
+      `CREATE TABLE t(id int)\nCOPY t FROM stdin\n${ADD7}`,
+      `CREATE TABLE t(id int)\nDELETE FROM t\n${ADD7}`,
+      `CREATE TABLE t(id int)\nSET search_path = other\n${ADD7}`,
+      `CREATE TABLE t(id int)\nINSERT INTO t\nSELECT 1\nALTER TABLE t ADD c int NOT NULL`,
+    ]) {
+      assert.deepStrictEqual(await fires(text, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, JSON.stringify(text));
+    }
+    for (const text of [
+      `CREATE TABLE t(id int)\nCREATE INDEX i ON t (id)\n${ADD7}`,
+      `CREATE TABLE t(id int)\nALTER TABLE t ADD b int\nALTER TABLE t ADD COLUMN c int NOT NULL`,
+      `CREATE TABLE t(id int)\nCOMMENT ON TABLE t IS 'x'\n${ADD7}`,
+      `CREATE TABLE t(id int)\nALTER TABLE t\nALTER COLUMN id SET DEFAULT 1\n${ADD7}`, // a continuation line, not a new statement
+      `CREATE TABLE t(id int)\nALTER TABLE t\nDROP COLUMN id\n${ADD7}`,
+    ]) {
+      assert.deepStrictEqual(await fires(text, 'sql:add-notnull-no-default:', null), { s: 0, d: 0 }, JSON.stringify(text));
+    }
+  });
+
+  it('SEARCH PATH (all spellings): a quoted name, CURRENT_SCHEMA and CURRENT SCHEMA also change which table a bare name means', async () => {
+    for (const middle of ['SET "search_path" = other;', 'SET "SEARCH_PATH" TO other;', 'SET CURRENT_SCHEMA = other;', 'SET CURRENT SCHEMA other;', 'SET LOCAL "schema" = other;', 'RESET "search_path";']) {
+      assert.deepStrictEqual(await fires(`CREATE TABLE t (id int);\n${middle}\n${ADD7}`, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, middle);
+    }
+    for (const middle of ['SET statement_timeout = 0;', 'SET "lock_timeout" = 0;', 'RESET "statement_timeout";']) {
+      assert.deepStrictEqual(await fires(`CREATE TABLE t (id int);\n${middle}\n${ADD7}`, 'sql:add-notnull-no-default:', null), { s: 0, d: 0 }, middle);
+    }
+  });
+
+  it('TABLE SWAPS cancel the exemption: RENAME TO, RENAME TABLE, sp_rename, EXCHANGE PARTITION, SWAP WITH, MERGE / SPLIT PARTITION', async () => {
+    for (const middle of [
+      'ALTER TABLE t RENAME TO old_t;', 'ALTER TABLE u RENAME TO t;', 'RENAME TABLE u TO t;', "EXEC sp_rename 'u', 't';", "sp_rename 'u', 't';",
+      'ALTER TABLE t EXCHANGE PARTITION p WITH TABLE u;', 'ALTER TABLE t SWAP WITH u;', 'ALTER TABLE t MERGE PARTITIONS p0, p1 INTO p2;',
+      'ALTER TABLE t SPLIT PARTITION p INTO (PARTITION a VALUES LESS THAN (1), PARTITION b VALUES LESS THAN MAXVALUE);', 'ALTER TABLE t REORGANIZE PARTITION p INTO (PARTITION q VALUES LESS THAN (9));',
+    ]) {
+      assert.deepStrictEqual(await fires(`CREATE TABLE t (id int);\n${middle}\n${ADD7}`, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, middle);
+    }
+    assert.deepStrictEqual(await fires(`CREATE TABLE t (id int);\nALTER TABLE t RENAME COLUMN id TO ident;\n${ADD7}`, 'sql:add-notnull-no-default:', null), { s: 0, d: 0 }, 'twin: renaming a COLUMN swaps no table');
+  });
+
+  it('EMBEDDED STATEMENTS: whitespace runs of any length inside a string statement are collapsed, not counted', async () => {
+    for (const gap of [1, 41, 200, 5000]) {
+      assert.deepStrictEqual(await fires(`SELECT 1; EXECUTE 'DROP${' '.repeat(gap)}TABLE users';`, 'sql:drop-table:', 'data:migration-drop'), { s: 1, d: 1 }, `${gap} spaces`);
+      assert.deepStrictEqual(await fires(`SELECT 1; EXECUTE '${' '.repeat(gap)}TRUNCATE users';`, 'sql:truncate:', 'data:migration-truncate'), { s: 1, d: 1 }, `${gap} leading spaces`);
+    }
+    assert.deepStrictEqual(await fires(`SELECT 'DROP${' '.repeat(41)}the TABLE users page';`, 'sql:drop-table:', 'data:migration-drop'), { s: 0, d: 0 }, 'twin: prose is still data');
+  });
+
+  it('NO-COLUMN-KEYWORD ADD: computed and identity columns need no default; a plain ADD c int NOT NULL still fires', async () => {
+    for (const add of ['ALTER TABLE t ADD c int GENERATED ALWAYS AS (id + 1) STORED NOT NULL', 'ALTER TABLE t ADD c int IDENTITY(1,1) NOT NULL', 'ALTER TABLE t ADD c int NOT NULL AS (id + 1) VIRTUAL', 'ALTER TABLE t ADD c AS (id + 1)']) {
+      assert.deepStrictEqual(await fires(add, 'sql:add-notnull-no-default:', null), { s: 0, d: 0 }, add);
+    }
+    for (const add of ['ALTER TABLE t ADD c int NOT NULL', 'ALTER TABLE t ADD c varchar(10) NOT NULL', 'ALTER TABLE t ADD COLUMN c int GENERATED ALWAYS AS (id + 1) STORED NOT NULL']) {
+      // (the last form, with the COLUMN keyword, keeps exactly the behaviour main has: it fires; a follow-up, not this change)
+      assert.deepStrictEqual(await fires(add, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, add);
+    }
   });
 
   it('FIRE / QUIET twins: only a plain table creation with a column list is an empty new table (UNLOGGED is; PARTITION OF, INHERITS, no column list are not)', async () => {

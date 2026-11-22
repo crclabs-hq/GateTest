@@ -8,7 +8,7 @@
 
 const { tokenize, qname, isWord, isPunct, READINGS, spendBudget } = require('./migration-tokens');
 const {
-  emptyNewTable, readAlter, readSetNotNull, readAddColumn, readDrop, readTruncate, readCreate, readUpdate,
+  emptyNewTable, isStatementStartKeyword, readAlter, readSetNotNull, readAddColumn, readDrop, readTruncate, readCreate, readUpdate,
 } = require('./migration-readers');
 
 const ROUTINE_KINDS = new Set(['FUNCTION', 'PROCEDURE', 'TRIGGER', 'EVENT']);
@@ -52,6 +52,11 @@ function analyzeTokens(toks) {
   for (let i = 0; i < toks.length; i += 1) {
     const tk = toks[i];
     const wasAtStart = prev === null || isPunct(prev, ';');
+    // A statement keyword that starts a line at depth 0 starts a new statement even without `;` (a T-SQL or MySQL batch): it is
+    // classified for the accept list, unless it only continues an ALTER TABLE statement (ALTER COLUMN, DROP COLUMN, SET DEFAULT ...).
+    const lineStart = tk.t === 'w' && !wasAtStart && depth === 0 && tags.length === 0 && !routineOpen && !tk.e
+      && isStatementStartKeyword(toks, i) && !continuesAlter(toks, i, alter);
+    if (lineStart) alter = null;
     if (wasAtStart && !isPunct(tk, ';') && tags.length === 0 && !routineOpen && !tk.e && tk.t !== 'w') out.others.push(i); // `\copy`, `(`, a string: unclassified
     if (tk.t === 'p') {
       if (tk.v === '(') depth += 1;
@@ -64,7 +69,7 @@ function analyzeTokens(toks) {
     }
     if (tk.t !== 'w') { prev = tk; continue; }
     const top = wasAtStart && tags.length === 0 && !routineOpen && !tk.e;
-    if (top && !harmlessStatement(toks, i, ctx)) out.others.push(i);
+    if ((top || lineStart) && !harmlessStatement(toks, i, ctx)) out.others.push(i);
     if (routineOpen) routine = trackRoutine(toks, i, routine, () => { routineOpen = false; });
     if (top) {
       const kind = txnKind(toks, i);
@@ -108,22 +113,47 @@ function harmlessStatement(toks, i, ctx) {
   }
   if (u === 'ALTER' && isWord(toks[i + 1], 'TABLE')) {
     // The whole statement is read, one pass (no lookahead cap): a long ADD COLUMN list does not hide a later ATTACH PARTITION.
+    // Table swaps (RENAME TO, EXCHANGE / SWAP, MERGE / SPLIT / REORGANIZE PARTITION) change which table a name means.
     for (let k = i + 2; k < toks.length && !isPunct(toks[k], ';'); k += 1) {
       spendBudget(ctx, 1);
-      if (isWord(toks[k], 'ATTACH', 'INHERIT') || (isWord(toks[k], 'ENABLE') && isWord(toks[k + 1], 'TRIGGER', 'ALWAYS', 'REPLICA'))
-        || (isWord(toks[k], 'SET') && isWord(toks[k + 1], 'SCHEMA'))) return false;
+      if (isStatementStartKeyword(toks, k) && !continuesAlter(toks, k, true)) break; // the next statement of a batch
+      if (isWord(toks[k], 'ATTACH', 'INHERIT', 'EXCHANGE', 'SWAP', 'REORGANIZE') || (isWord(toks[k], 'ENABLE') && isWord(toks[k + 1], 'TRIGGER', 'ALWAYS', 'REPLICA'))
+        || (isWord(toks[k], 'SET') && isWord(toks[k + 1], 'SCHEMA')) || (isWord(toks[k], 'RENAME') && isWord(toks[k + 1], 'TO', 'AS'))
+        || (isWord(toks[k], 'MERGE', 'SPLIT') && isWord(toks[k + 1], 'PARTITION', 'PARTITIONS'))) return false;
     }
     return true;
   }
   return false;
 }
 
-/** `SET [LOCAL|SESSION] search_path ...`, `SET SCHEMA ...`, `RESET search_path` (and ALL): the name a bare `t` means can change. */
+/**
+ * `SET [LOCAL|SESSION] <target>` or `RESET <target>` where the target, unquoted and lower-cased, is search_path, schema or
+ * current_schema (also `CURRENT SCHEMA`), or RESET ALL: the name a bare `t` means can change. SET ROLE and the like stay.
+ */
 function changesNameResolution(toks, i) {
   let j = i + 1;
   if (isWord(toks[j], 'LOCAL', 'SESSION')) j += 1;
   const w = toks[j];
-  return Boolean(w) && w.t === 'w' && (w.u === 'SEARCH_PATH' || w.u === 'SCHEMA' || (toks[i].u === 'RESET' && w.u === 'ALL'));
+  if (!w || (w.t !== 'w' && w.t !== 'i')) return false;
+  const name = w.v.toLowerCase();
+  if (name === 'search_path' || name === 'schema' || name === 'current_schema') return true;
+  if (name === 'current' && isWord(toks[j + 1], 'SCHEMA')) return true;
+  return toks[i].u === 'RESET' && name === 'all';
+}
+
+const OBJECTS = new Set(['TABLE', 'INDEX', 'SEQUENCE', 'TYPE', 'VIEW', 'SCHEMA', 'ROLE', 'DATABASE', 'FUNCTION', 'EXTENSION', 'DOMAIN', 'POLICY', 'SYSTEM', 'USER', 'PROCEDURE', 'TRIGGER']);
+const DROP_CLAUSES = new Set(['COLUMN', 'CONSTRAINT', 'INDEX', 'DEFAULT', 'NOT', 'PRIMARY', 'FOREIGN', 'UNIQUE', 'CHECK', 'KEY', 'PARTITION', 'IF', 'IDENTITY', 'EXPRESSION']);
+const SET_CLAUSES = new Set(['DEFAULT', 'NOT', 'NULL', 'SCHEMA', 'DATA', 'STORAGE', 'STATISTICS', 'TABLESPACE', 'WITH', 'WITHOUT', 'LOGGED', 'UNLOGGED', 'ACCESS', 'COMPRESSION']);
+
+/** Does the line-start keyword at `i` only continue the ALTER TABLE statement in progress (ALTER COLUMN, DROP COLUMN, SET DEFAULT ...)? */
+function continuesAlter(toks, i, alter) {
+  if (!alter) return false;
+  const u = toks[i].u;
+  const nx = toks[i + 1];
+  if (u === 'ALTER') return !(nx && nx.t === 'w' && OBJECTS.has(nx.u));
+  if (u === 'DROP') return Boolean(nx) && nx.t === 'w' && DROP_CLAUSES.has(nx.u);
+  if (u === 'SET') return Boolean(nx) && nx.t === 'w' && SET_CLAUSES.has(nx.u);
+  return false;
 }
 
 /** A top-level transaction control statement: 'begin' | 'commit' | 'rollback' | ''. */

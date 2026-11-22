@@ -52,7 +52,10 @@ function readAddColumn(toks, i, alter, out) {
   }
   const has = (...seq) => defn.some((t, x) => seq.every((s, y) => isWord(defn[x + y], s)));
   // serial types and identity columns carry their own default (a sequence backfills every row).
-  const implicit = defn.some((t) => isWord(t) && /^(?:SMALL|BIG)?SERIAL[248]?$/.test(t.u)) || has('GENERATED', 'ALWAYS', 'AS', 'IDENTITY') || has('GENERATED', 'BY', 'DEFAULT', 'AS', 'IDENTITY');
+  let implicit = defn.some((t) => isWord(t) && /^(?:SMALL|BIG)?SERIAL[248]?$/.test(t.u)) || has('GENERATED', 'ALWAYS', 'AS', 'IDENTITY') || has('GENERATED', 'BY', 'DEFAULT', 'AS', 'IDENTITY');
+  // The COLUMN keyword omitted (MySQL / T-SQL): computed (`GENERATED ... STORED`, `AS (expr)`) and `IDENTITY(1,1)` columns need no
+  // default either. (The `ADD COLUMN ... GENERATED` behaviour is left exactly as it was: a follow-up, not this change.)
+  if (!isWord(toks[i + 1], 'COLUMN')) implicit = implicit || has('GENERATED') || has('IDENTITY') || defn.some((t) => isWord(t, 'AS'));
   if (has('NOT', 'NULL') && !has('DEFAULT') && !implicit) {
     out.destructive.push({ rule: 'add-notnull-no-default', line: toks[i].line, pos: i, table: alter || '', excused: false });
   }
@@ -118,20 +121,52 @@ function readCreate(toks, i, out, top, ctx) {
  * A table creation that is provably EMPTY when it ends: a column list, and nothing that copies rows or shape from elsewhere
  * (`AS SELECT`, `AS TABLE`, `LIKE x`), attaches existing data (`PARTITION OF`) or takes a parent's (`INHERITS`).
  */
+// Keywords that begin a statement. At the start of a line, at depth 0, one of these ends the statement before it (a T-SQL or
+// MySQL batch written without `;`): the next statement is then classified on its own.
+const STMT_START = new Set(['INSERT', 'UPDATE', 'DELETE', 'MERGE', 'SELECT', 'WITH', 'ALTER', 'DROP', 'CREATE', 'TRUNCATE', 'COPY', 'LOAD', 'EXEC', 'EXECUTE', 'CALL', 'GRANT', 'REVOKE', 'SET', 'USE', 'BEGIN', 'COMMIT', 'DECLARE', 'IF', 'WHILE', 'PRINT', 'BULK', 'RENAME', 'REPLACE']);
+const isStatementStartKeyword = (toks, k) => k > 0 && toks[k].t === 'w' && toks[k - 1].line < toks[k].line
+  && (STMT_START.has(toks[k].u) || (toks[k].u === 'COMMENT' && isWord(toks[k + 1], 'ON'))); // `COMMENT ON` is a statement, `COMMENT 'x'` a table option
+
+// What may follow the closing parenthesis of a column list and still be a plain, empty table: table options. A word that is not
+// one of these (and not the value of an option) means the reader cannot classify the tail, and UNKNOWN IS NEVER EMPTY.
+const OPTION_WORDS = new Set(['ENGINE', 'DEFAULT', 'CHARSET', 'CHARACTER', 'SET', 'COLLATE', 'COMMENT', 'AUTO_INCREMENT', 'ROW_FORMAT', 'TABLESPACE', 'WITH', 'WITHOUT', 'OIDS',
+  'ON', 'COMMIT', 'DELETE', 'ROWS', 'PRESERVE', 'DROP', 'PARTITION', 'BY', 'RANGE', 'LIST', 'HASH', 'KEY', 'LINEAR', 'SUBPARTITION', 'SUBPARTITIONS', 'PARTITIONS', 'USING', 'STORAGE', 'DISK',
+  'MEMORY', 'DATA', 'DIRECTORY', 'INDEX', 'MAX_ROWS', 'MIN_ROWS', 'AVG_ROW_LENGTH', 'CHECKSUM', 'DELAY_KEY_WRITE', 'PACK_KEYS', 'STATS_PERSISTENT', 'COMPRESSION', 'ENCRYPTION',
+  'STRICT', 'WITHOUT', 'ROWID', 'LOGGED', 'UNLOGGED', 'TEMPORARY', 'FILEGROUP', 'TEXTIMAGE_ON', 'INMEMORY', 'LESS', 'THAN', 'MAXVALUE', 'IN', 'COLUMNS']);
+
+/**
+ * A table creation that is provably EMPTY when it ends: a column list, and nothing that copies rows or shape from elsewhere
+ * (`AS SELECT`, MySQL `... SELECT`, `IGNORE|REPLACE SELECT`, `AS TABLE`, `LIKE x`), attaches existing data (`PARTITION OF`) or
+ * takes a parent's (`INHERITS`). After the closing parenthesis only table options may follow; anything else, and any SELECT, EXECUTE,
+ * VALUES or subquery, means NOT empty. The statement ends at `;` or at a depth-0 statement keyword that starts a line.
+ */
 function emptyNewTable(toks, from, ctx) {
   if (!isPunct(toks[from], '(') || isWord(toks[from + 1], 'LIKE')) return false;
   let depth = 0;
-  // The whole statement is read (no lookahead cap): it ends at `;` or at a depth-0 CREATE (a T-SQL batch without `;`).
-  // The shared budget bounds the total; past it the analysis gives up and the line-anchored fallback still blocks.
+  let afterColumns = false;
+  let value = false; // the next token is an option's value (`ENGINE = InnoDB`, `COLLATE utf8`)
+  // The whole statement is read (no lookahead cap). The shared budget bounds the total; past it the analysis gives up and the
+  // line-anchored fallback still blocks.
   for (let k = from; k < toks.length; k += 1) {
     spendBudget(ctx, 1);
     const t = toks[k];
-    if (isPunct(t, ';') || (depth === 0 && k > from && isWord(t, 'CREATE'))) return true;
-    if (isPunct(t, '(')) { depth += 1; if (isWord(toks[k + 1], 'LIKE')) return false; } else if (isPunct(t, ')')) depth -= 1;
-    else if (isWord(t, 'INHERITS') || (isWord(t, 'PARTITION') && isWord(toks[k + 1], 'OF'))) return false;
-    else if (depth === 0 && isWord(t, 'AS') && (isWord(toks[k + 1], 'SELECT', 'TABLE', 'WITH', 'VALUES') || isPunct(toks[k + 1], '('))) return false;
+    if (isPunct(t, ';')) return afterColumns; // a column list that never closed is malformed: unknown is never empty
+    if (afterColumns && depth === 0 && isStatementStartKeyword(toks, k)) return true;
+    if (isPunct(t, '(')) { depth += 1; if (!afterColumns && isWord(toks[k + 1], 'LIKE')) return false; } else if (isPunct(t, ')')) {
+      depth -= 1;
+      if (depth === 0) afterColumns = true;
+    } else if (isWord(t, 'INHERITS') || (isWord(t, 'PARTITION') && isWord(toks[k + 1], 'OF'))) return false;
+    else if (afterColumns && t.t === 'w') {
+      if (isWord(t, 'SELECT', 'EXECUTE', 'EXEC', 'TABLE', 'AS', 'LIKE')) return false;
+      if (depth === 0) {
+        if (value) value = false;
+        else if (OPTION_WORDS.has(t.u)) value = isWord(t, 'ENGINE', 'CHARSET', 'COLLATE', 'COMMENT', 'TABLESPACE', 'USING', 'ROW_FORMAT', 'COMPRESSION', 'ENCRYPTION', 'FILEGROUP', 'TEXTIMAGE_ON', 'STORAGE');
+        else return false; // unknown is never empty
+      }
+    } else if (afterColumns && depth === 0 && isPunct(t, '=')) value = true;
+    else if (afterColumns && depth === 0 && value && t.t !== 'p') value = false;
   }
-  return true;
+  return afterColumns;
 }
 
 function readUpdate(toks, i, out, top) {
@@ -172,4 +207,4 @@ function whereKind(toks, k) {
   return 'other';
 }
 
-module.exports = { emptyNewTable, readAlter, readSetNotNull, readAddColumn, readDrop, readTruncate, readCreate, readUpdate };
+module.exports = { emptyNewTable, isStatementStartKeyword, STMT_START, readAlter, readSetNotNull, readAddColumn, readDrop, readTruncate, readCreate, readUpdate };
