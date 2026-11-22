@@ -242,11 +242,6 @@ function entityTables(text) {
   return { lt, sl };
 }
 
-function foldedAt(text, i, want) {
-  const c = text.charCodeAt(i);
-  return c === want.charCodeAt(0) || (c > 0x7f && foldCodePoint(c) === want);
-}
-
 /** Start of a slash token ending at q: "/", "\\", fullwidth, "%2F", or an entity slash; else -1. */
 function slashTokenStart(text, q, tables) {
   if (q <= 0) return -1;
