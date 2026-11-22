@@ -24,10 +24,11 @@
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
 const { isLicensedFinding, licensedNotCheckedLines } = require('./licensed-entitlement');
 const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
+const { isTierExclusionDeferral } = require('./tier-exclusions');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
-const { computeGateVerdict, incompleteRun, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
+const { computeGateVerdict, commitStateOf, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, baseUnreadOf, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -124,11 +125,8 @@ function resolveGitHubToken(env) {
  */
 function toCommitState(scanResult, mode = 'advisory', opts = {}) {
   const verdict = computeGateVerdict(scanResult, mode, opts);
-  // A partial scan (engine fallback, budget cut, crashed module) with nothing
-  // blocking is "could not fully run", never the green tick (KI 169, Doctrine 6).
-  // A blocking finding stays "failure"; the words stay in the description.
-  if (verdict.state === 'success' && incompleteRun(scanResult, verdict)) return 'error';
-  return verdict.state;
+  // The one definition of the commit state is gate-verdict.js's (KI 169, Doctrine 6).
+  return commitStateOf(scanResult, verdict);
 }
 
 /**
@@ -367,6 +365,8 @@ function notCheckedLines(scanResult, modules) {
   // Files no scan can read (binary, over the per-file limit): said whenever there are any (KI 182).
   const unreadFiles = unreadFilesOf(scanResult);
   if (unreadFiles) out.push(`> **Not read:** ${unreadFiles.sentence}.`);
+  const baseUnread = baseUnreadOf(scanResult);
+  if (baseUnread) out.push(`> **Attribution:** ${baseUnread.sentence}.`);
   // ADR-020: a diff-scoped scan says what its scope was, on every comment that lists what was not checked.
   const diffScope = diffScopeOf(scanResult);
   if (diffScope) out.push(`> **Scope:** ${diffScope.sentence}.`);
@@ -801,7 +801,13 @@ function publicCoverageComplete(scanResult) {
   // scan reads a one-commit snapshot (cli-engine-runner.js seedGitRepo), so
   // prSize, prQuality and fakeFixDetector can never run there. That is the
   // standing state of every hosted scan, named by kind, not by module list.
-  return deferred.every((d) => (d && d.kind === NEEDS_HISTORY) || standing.has(d && d.module ? d.module : d));
+  // The tier's own exclusion (the free tier skips the AI modules): by design only
+  // when the module is in THAT tier's list (tier-exclusions.js, the list the
+  // dispatcher built the skip from) and the engine says it was skipped. The tier
+  // rides on engineMeta.tier; a result that does not say is not excused.
+  const tier = typeof meta.tier === 'string' ? meta.tier : null;
+  return deferred.every((d) => (d && d.kind === NEEDS_HISTORY) || standing.has(d && d.module ? d.module : d)
+    || (tier !== null && isTierExclusionDeferral(tier, d)));
 }
 
 /**
@@ -817,7 +823,7 @@ function publicCoverageComplete(scanResult) {
 function publicCommentBasis(scanResult, mode) {
   if (!scanResult || scanResult.error) return null;
   const verdict = computeGateVerdict(scanResult, mode);
-  if (verdict.state === 'error' || verdict.partial || isEngineFallback(scanResult)) return null;
+  if (verdict.state === 'error' || verdict.partial || verdict.unreadChanged || isEngineFallback(scanResult)) return null;
   if (scanResult.coverageTruncated === true) return null;
   const registry = Array.isArray(scanResult.findings)
     && scanResult.findingSummary && typeof scanResult.findingSummary === 'object';

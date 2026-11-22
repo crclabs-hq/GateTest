@@ -3,37 +3,44 @@ import Link from "next/link";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { SalesGate } from "@/app/components/SalesGate";
+import { installedState, HEADLINES, stepsFor } from "./installed-state";
+import { StateGlyph } from "@/app/components/StateGlyph";
 import { siteUrl } from "@/app/lib/site-url";
 
 export const metadata: Metadata = {
   alternates: { canonical: siteUrl("/github/installed") },
-  title: "GateTest Installed — You're All Set",
-  description: "GateTest is now running the free deterministic gate on your repos on every push and PR.",
+  title: "GateTest on GitHub — Installation",
+  description: "What happens after the GateTest GitHub App is installed: the free deterministic gate runs on each push and PR to a connected repo.",
+  robots: { index: false, follow: true },
 };
 
-const NEXT_STEPS = [
-  "Push code to any connected repo",
-  "GateTest scans automatically (full deterministic engine — AI-powered modules skipped)",
-  "A commit status appears on your commit (advisory mode by default — set mode: strict in .gatetest.json to block)",
-  "Open a PR — detailed scan report posted as a comment",
-];
+export const dynamic = "force-dynamic";
 
-export default function Installed() {
+
+export default async function Installed({
+  searchParams,
+}: {
+  searchParams: Promise<{ setup_action?: string | string[] }>;
+}) {
+  const params = await searchParams;
+  const raw = params.setup_action;
+  const state = installedState(Array.isArray(raw) ? raw[0] : raw);
+  const head = HEADLINES[state];
   return (
     <main>
       <PageHero
         align="center"
-        eyebrow="Installed"
-        title={<span className="gradient-text">GateTest is live.</span>}
-        lede="Every push and pull request now runs the free deterministic gate — secrets, security, CI hardening, supply chain, code quality and more. Results appear as commit statuses and PR comments."
+        eyebrow={head.eyebrow}
+        title={<span className="gradient-text">{head.title}</span>}
+        lede={head.lede}
       />
 
       <Section narrow>
         <div className="max-w-xl mx-auto text-center">
           {/* Success state */}
-          <div className="w-20 h-20 rounded-full bg-success/10 border-2 border-success/30 flex items-center justify-center mx-auto mb-8">
-            <span className="text-4xl text-success">&#10003;</span>
-          </div>
+          <p className="flex justify-center mb-8 text-sm text-foreground" data-testid="installed-state" data-state={state}>
+            <StateGlyph state={state === "pending" ? "queued" : "notChecked"} label={state === "pending" ? "Pending approval" : "Not verified from this page"} />
+          </p>
 
           {/* What happens next — what the CI sees, so it stays a dark panel */}
           <div className="rounded-xl bg-panel text-panel-foreground border border-panel-border overflow-hidden max-w-md mx-auto mb-10">
@@ -44,9 +51,9 @@ export default function Installed() {
               <span className="ml-3 text-xs text-panel-muted">What happens next</span>
             </div>
             <div className="p-6 text-left text-sm space-y-3">
-              {NEXT_STEPS.map((step) => (
+              {stepsFor(state).map((step, i) => (
                 <div key={step} className="flex items-start gap-3">
-                  <span className="text-emerald-400 shrink-0">&#10003;</span>
+                  <span className="text-panel-muted shrink-0 font-mono" aria-hidden="true">{i + 1}.</span>
                   <span className="text-panel-muted">{step}</span>
                 </div>
               ))}
@@ -70,11 +77,14 @@ export default function Installed() {
           </div>
           </SalesGate>
 
+          <div className="mb-6">
+            <Link href="/dashboard" className="btn-cta inline-block px-6 py-3 text-sm font-semibold rounded-xl">Open the dashboard</Link>
+          </div>
           <Link
             href="/"
-            className="text-sm text-muted hover:text-foreground transition-colors"
+            className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors"
           >
-            &larr; Back to gatetest.io
+            &larr; Back to GateTest
           </Link>
         </div>
       </Section>

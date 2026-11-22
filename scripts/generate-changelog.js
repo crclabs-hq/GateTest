@@ -242,6 +242,9 @@ function generate(opts) {
     currentVersion: commits.length ? versionAt(opts.repo, commits[0].sha) : null,
     limit: opts.limit,
     areas: AREAS,
+    // Engine module names, from the registry (the one home): the public release notes
+    // publish a merge as a scanner change only when its title leads with one of these.
+    moduleNames: Object.values(byStem).sort(),
     entries,
   };
 }

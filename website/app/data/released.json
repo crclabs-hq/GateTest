@@ -1,0 +1,6 @@
+{
+  "source": "scripts/record-released-version.js",
+  "package": "@gatetest/cli",
+  "checkedAt": "2026-11-21T01:20:19.667Z",
+  "version": "1.63.0"
+}

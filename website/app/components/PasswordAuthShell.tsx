@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { AuthMessage } from "./SignInParts";
 import { ERROR_COPY, NOTICE_COPY } from "@/app/lib/password-auth-core";
 
 /**
@@ -37,16 +38,8 @@ export function PasswordAuthShell({
       <div className="max-w-sm w-full text-center">
         <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground mb-2">{title}</h1>
         {intro && <p className="text-muted text-sm mb-8">{intro}</p>}
-        {notice && (
-          <p role="status" className="text-sm text-foreground border border-border rounded-lg px-4 py-3 mb-6">
-            {notice}
-          </p>
-        )}
-        {error && (
-          <p role="alert" className="text-sm text-foreground border border-border rounded-lg px-4 py-3 mb-6">
-            {error}
-          </p>
-        )}
+        {notice && <AuthMessage kind="notice">{notice}</AuthMessage>}
+        {error && <AuthMessage kind="error">{error}</AuthMessage>}
         {children}
         {footer && <div className="mt-6 text-sm text-muted space-y-2">{footer}</div>}
       </div>
@@ -54,45 +47,4 @@ export function PasswordAuthShell({
   );
 }
 
-const INPUT_CLASS =
-  "w-full rounded-lg bg-background border border-border px-4 py-2.5 text-sm text-foreground placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-accent";
-
-export function Field({
-  id,
-  label,
-  type,
-  autoComplete,
-  minLength,
-  placeholder,
-}: {
-  id: string;
-  label: string;
-  type: "email" | "password";
-  autoComplete: string;
-  minLength?: number;
-  placeholder?: string;
-}) {
-  return (
-    <label htmlFor={id} className="block text-left mb-4">
-      <span className="block text-xs font-semibold text-muted mb-1.5">{label}</span>
-      <input
-        id={id}
-        name={id}
-        type={type}
-        required
-        autoComplete={autoComplete}
-        minLength={minLength}
-        placeholder={placeholder}
-        className={INPUT_CLASS}
-      />
-    </label>
-  );
-}
-
-export function SubmitButton({ children }: { children: ReactNode }) {
-  return (
-    <button type="submit" className="btn-cta w-full py-3.5 text-sm block text-center rounded-xl font-semibold">
-      {children}
-    </button>
-  );
-}
+export { Field, SubmitButton } from "./PasswordAuthClient";

@@ -285,10 +285,8 @@ done
 # started with the tick timers once the app is serving (never before: it would
 # only log connection errors), and the tick timer stays as its sweeper.
 cp "$APP_DIR/scripts/deploy/systemd/gatetest-queue-drain.service" "$SD/"
-# Blue/green is not used on one box (the in-place drop-in restarts the single
-# unit), and its template would be a second, root-run copy of the web unit.
-rm -f -- "$SD/gatetest-web@.service"
-# install-secrets.sh chowns the vault directory to the template's User=root.
+# install-secrets.sh owns the vault directory by the web unit's User=; this
+# keeps it gatetest-owned and 0700 regardless.
 chown "$APP_USER:$APP_USER" /var/lib/gatetest/unit-env; chmod 0700 /var/lib/gatetest/unit-env
 install -d /etc/systemd/system/caddy.service.d
 printf '[Service]\nEnvironment=ACME_EMAIL=%s\nEnvironment=SITE_HOST=%s\n' "$ACME_EMAIL" "$SITE_HOST" > /etc/systemd/system/caddy.service.d/10-gatetest.conf

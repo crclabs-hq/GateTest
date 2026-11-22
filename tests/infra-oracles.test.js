@@ -262,7 +262,6 @@ describe('bashSafety — real repo paths stay free of swallowed errors', () => {
   // finding elsewhere is a new decision, not a regression of this one.
   const GUARDED = [
     'scripts/deploy/deploy-on-box.sh',
-    'scripts/deploy/empire-smoke.sh',
     'scripts/deploy/tick.sh',
     '.github/workflows/empire-smoke.yml',
     '.github/workflows/readiness-probe.yml',

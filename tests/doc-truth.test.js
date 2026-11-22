@@ -136,12 +136,36 @@ describe('doc truth 1: cadences claimed in docs match on.schedule / the systemd 
 
 describe('doc truth 2: the bind address docs state is the one the code uses', () => {
   const truth = dt.bindTruth(ROOT);
+  // An address that is not the unit's, whatever the unit binds: every planted lie below is this one.
+  const LIE_HOST = truth.unitHost === '10.9.9.9' ? '10.9.9.8' : '10.9.9.9';
+
+  // A throwaway tree holding one extra shell default, so the scanner's positive control does not depend on what the real scripts happen to default.
+  const fixtureTruth = ({ conflict = false } = {}) => {
+    const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'gt-bind-truth-'));
+    for (const rel of ['infra/systemd/gatetest-web.service', 'scripts/deploy/tick.sh']) {
+      fs.mkdirSync(path.dirname(path.join(tmp, rel)), { recursive: true });
+      fs.copyFileSync(path.join(ROOT, rel), path.join(tmp, rel));
+    }
+    fs.writeFileSync(path.join(tmp, 'scripts/deploy/fixture.sh'), `FIXTURE_WEB_HOST="\${FIXTURE_WEB_HOST:-${truth.unitHost}}"\n`);
+    if (conflict) fs.writeFileSync(path.join(tmp, 'scripts/deploy/fixture.js'), `const b = env.GATETEST_TICK_BASE || 'http://${LIE_HOST}:3000';\n`);
+    try { return dt.bindTruth(tmp); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  };
 
   it('the code agrees with itself: the web unit, tick.sh and every *_HOST script default bind one host', () => {
     assert.match(String(truth.unitHost), /^\d+\.\d+\.\d+\.\d+$/, 'no -H <ip> in the gatetest-web unit');
     assert.equal(truth.tickHost, truth.unitHost, 'tick.sh hits a different host than the unit binds');
     assert.ok(Object.keys(truth.defaults).length > 0, 'no *_HOST default was read from scripts/deploy');
     for (const [name, host] of Object.entries(truth.defaults)) assert.equal(host, truth.unitHost, `${name} default differs from the unit`);
+  });
+
+  it('positive control: the default scanner reads the drain scripts, a shell default and a conflict', () => {
+    assert.equal(truth.defaults.GATETEST_TICK_BASE, truth.unitHost, 'tick.sh, queue-drain.js and deploy-drain.js default one host');
+    assert.equal(fixtureTruth().defaults.FIXTURE_WEB_HOST, truth.unitHost);
+    assert.match(fixtureTruth({ conflict: true }).defaults.GATETEST_TICK_BASE, /\|/, 'two different defaults for one name read as a conflict, never as the last one');
+  });
+
+  it('the unit binds loopback, never a public or interior address (the retired box 161 bound 10.0.1.1)', () => {
+    assert.equal(truth.unitHost, '127.0.0.1');
   });
 
   for (const doc of BIND_DOCS) {
@@ -161,19 +185,19 @@ describe('doc truth 2: the bind address docs state is the one the code uses', ()
     const say = (hp) => `Public site on the app port (currently binds \`${hp}\`).`;
     assert.deepEqual(dt.bindProblems('d', say(`${truth.unitHost}:${truth.tickPort}`), truth), []);
     assert.deepEqual(dt.bindProblems('d', say(truth.unitHost), truth), []);
-    assert.equal(dt.bindProblems('d', say(`127.0.0.1:${truth.tickPort}`), truth).length, 1, 'a planted loopback bind was not caught');
+    assert.equal(dt.bindProblems('d', say(`${LIE_HOST}:${truth.tickPort}`), truth).length, 1, 'a planted bind was not caught');
     assert.equal(dt.bindProblems('d', say(`${truth.unitHost}:${Number(truth.tickPort) + 7}`), truth).length, 1, 'a planted port was not caught');
   });
 
   it('control pair: a target ("bind 127.0.0.1 only") is not a claim; a wrapped line still is', () => {
     assert.deepEqual(dt.bindProblems('d', 'Target: bind 127.0.0.1 only. Never bind 0.0.0.0.', truth), []);
-    const wrapped = `Today it binds the interior address\n\`127.0.0.1\``;
+    const wrapped = `Today it binds the interior address\n\`${LIE_HOST}\``;
     assert.equal(dt.bindProblems('d', wrapped, truth).length, 1);
   });
 
   it('control pairs: "listens on", "bound to", an unbackticked "binds" and a -H flag are claims too (GT-P.5)', () => {
     const hp = `${truth.unitHost}:${truth.tickPort}`;
-    const lie = `127.0.0.1:${truth.tickPort}`;
+    const lie = `${LIE_HOST}:${truth.tickPort}`;
     const phrasings = {
       'listens on `ip:port`': (v) => `The site listens on \`${v}\` behind the gateway.`,
       'listening on `ip:port`': (v) => `It is listening on \`${v}\` today.`,
@@ -184,7 +208,7 @@ describe('doc truth 2: the bind address docs state is the one the code uses', ()
     for (const [name, say] of Object.entries(phrasings)) {
       assert.equal(dt.bindClaims(say(hp)).length, 1, `${name}: the true statement was not even extracted`);
       assert.deepEqual(dt.bindProblems('d', say(hp), truth), [], `${name}: the true address was reported`);
-      assert.equal(dt.bindProblems('d', say(lie), truth).length, 1, `${name}: a planted loopback address was not caught`);
+      assert.equal(dt.bindProblems('d', say(lie), truth).length, 1, `${name}: a planted address was not caught`);
     }
     // The port is compared when the phrasing carries one.
     assert.equal(dt.bindProblems('d', `Bound to ${truth.unitHost}:${Number(truth.tickPort) + 7}.`, truth).length, 1);
@@ -204,9 +228,13 @@ describe('doc truth 2: the bind address docs state is the one the code uses', ()
   });
 
   it('control pair: a documented *_HOST default must equal the script default', () => {
-    const [name, host] = Object.entries(truth.defaults)[0];
-    assert.deepEqual(dt.bindProblems('d', `| \`${name}\` | \`${host}\` | the bind host |`, truth), []);
-    assert.equal(dt.bindProblems('d', `| \`${name}\` | \`127.0.0.1\` | the bind host |`, truth).length, 1);
+    const ft = fixtureTruth();
+    const name = 'FIXTURE_WEB_HOST';
+    const host = ft.defaults[name];
+    assert.deepEqual(dt.bindProblems('d', `| \`${name}\` | \`${host}\` | the bind host |`, ft), []);
+    assert.equal(dt.bindProblems('d', `| \`${name}\` | \`${LIE_HOST}\` | the bind host |`, ft).length, 1);
+    // A documented default for a variable no script defaults is a finding, never silence.
+    assert.equal(dt.bindProblems('d', `| \`NO_SUCH_HOST\` | \`${host}\` | x |`, ft).length, 1);
   });
 });
 
@@ -310,7 +338,7 @@ describe('doc truth 3: every backticked repo path in a living doc is in the tree
     const here = (t) => brokenCitations('d', t, { root: ROOT, topLevel });
     assert.deepEqual(here(`\`${LIVING_PATHS[0]}:12\` and \`${LIVING_PATHS[0]}:3-9\``), []);
     assert.deepEqual(here('`gatetest-tick.timer`'), []);
-    assert.deepEqual(here('`gatetest-web@3000.service`'), []);
+    assert.deepEqual(here('`gatetest-scan-job@1.service`'), []);
     assert.deepEqual(here('`gatetest-web-no-such-unit.service`').map((b) => b.cited), ['gatetest-web-no-such-unit.service']);
   });
 });

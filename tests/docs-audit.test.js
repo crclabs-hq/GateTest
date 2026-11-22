@@ -44,7 +44,7 @@ describe('renderAudit: clean, findings and not-checked results (pure)', () => {
     date: '2026-10-27',
     sections: [
       sec('cadence', 'Cadences claimed in docs', { checked: 28 }),
-      sec('bind', 'Bind address claimed in docs', { checked: 5, findings: ['CLAUDE.md:359 says the service binds 127.0.0.1:3000; the unit binds 10.0.1.1'] }),
+      sec('bind', 'Bind address claimed in docs', { checked: 5, findings: ['CLAUDE.md:359 says the service binds 10.0.1.1:3000; the unit binds 127.0.0.1'] }),
       sec('stale', 'Stale living docs', { checked: 6, unit: 'doc', findings: ['docs/ops/x.md was last changed 2026-08-01, 87 days ago; the limit is 30'] }),
     ],
   };
@@ -66,7 +66,7 @@ describe('renderAudit: clean, findings and not-checked results (pure)', () => {
   it('findings: each one listed under its checker, stale docs last, the count in the verdict, exit 1', () => {
     const md = audit.renderAudit(found);
     assert.match(md, /\*\*2 findings\*\* in 2 sections of 3\./);
-    assert.match(md, /### Bind address claimed in docs: 1 finding\n\nChecked 5 claims\.\n\n- CLAUDE\.md:359 says the service binds 127\.0\.0\.1:3000/);
+    assert.match(md, /### Bind address claimed in docs: 1 finding\n\nChecked 5 claims\.\n\n- CLAUDE\.md:359 says the service binds 10\.0\.1\.1:3000/);
     assert.ok(md.indexOf('Bind address claimed') < md.indexOf('Stale living docs'), 'stale docs come after the checkers');
     assert.match(md, /### Stale living docs: 1 finding[\s\S]*- docs\/ops\/x\.md was last changed 2026-08-01/);
     assert.doesNotMatch(md, /\*\*Clean\*\*/);
@@ -153,7 +153,7 @@ function copyOfTree(into) {
     fs.mkdirSync(path.dirname(path.join(into, f)), { recursive: true });
     fs.copyFileSync(path.join(ROOT, f), path.join(into, f));
   }
-  for (const dir of ['.gluecron/workflows', 'scripts/deploy']) fs.cpSync(path.join(ROOT, dir), path.join(into, dir), { recursive: true });
+  for (const dir of ['.gluecron/workflows', 'scripts/deploy', 'infra/systemd']) fs.cpSync(path.join(ROOT, dir), path.join(into, dir), { recursive: true });
   git(into, ['init', '-q']);
   git(into, ['add', '-A']);
   git(into, ['commit', '-q', '-m', 'copy']);
@@ -178,23 +178,23 @@ describe('a planted contradiction in a temp copy of the real docs turns the audi
   });
 
   it('planted bind address in CLAUDE.md: exit 1, the finding names the doc and the true address', () => {
-    const p = plant('CLAUDE.md', 'binds `10.0.1.1:3000`', 'binds `127.0.0.1:3000`');
+    const p = plant('CLAUDE.md', 'binds `127.0.0.1:3000`', 'binds `10.0.1.1:3000`');
     p.apply();
     try {
       const r = cli(['--root', tmp, '--only', SECTIONS]);
       assert.equal(r.code, 1, r.stdout);
       assert.match(r.stdout, /### Bind address claimed in docs: 1 finding/);
-      assert.match(r.stdout, /- CLAUDE\.md:\d+ says the service binds 127\.0\.0\.1:3000; the unit binds 10\.0\.1\.1/);
+      assert.match(r.stdout, /- CLAUDE\.md:\d+ says the service binds 10\.0\.1\.1:3000; the unit binds 127\.0\.0\.1/);
     } finally { p.restore(); }
   });
 
   it('planted "listens on" and "-H" phrasings are caught the same way (the widened checker)', () => {
-    const p = plant('CLAUDE.md', 'binds `10.0.1.1:3000`', 'listens on `10.0.1.1:3000`, started with -H 127.0.0.1,');
+    const p = plant('CLAUDE.md', 'binds `127.0.0.1:3000`', 'listens on `127.0.0.1:3000`, started with -H 10.0.1.1,');
     p.apply();
     try {
       const r = cli(['--root', tmp, '--only', 'bind']);
       assert.equal(r.code, 1, r.stdout);
-      assert.match(r.stdout, /says the service binds 127\.0\.0\.1;/);
+      assert.match(r.stdout, /says the service binds 10\.0\.1\.1;/);
     } finally { p.restore(); }
   });
 
