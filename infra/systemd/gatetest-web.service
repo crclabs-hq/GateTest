@@ -17,6 +17,7 @@ EnvironmentFile=/opt/gatetest/website/.env.local
 EnvironmentFile=-/var/lib/gatetest/unit-env/tallrig.env
 EnvironmentFile=-/var/lib/gatetest/unit-env/platform.env
 # Loopback only: Caddy is the sole public listener (CLAUDE.md deployment doctrine).
+Environment=NODE_OPTIONS=--max-old-space-size=768
 ExecStart=/usr/local/bin/npm run start -- -p 3000 -H 127.0.0.1
 Restart=on-failure
 RestartSec=2
@@ -73,10 +74,14 @@ SystemCallFilter=~@privileged
 SystemCallErrorNumber=EPERM
 # MemoryDenyWriteExecute is deliberately NOT set: V8 maps writable+executable
 # memory for its JIT, so the unit would crash on start. It is set on Caddy (Go).
-# Sized for a 4 GB host that also runs PostgreSQL and the deploy build: the web
-# process is throttled at 1.5 GB and killed at 2 GB, before it can starve them.
-MemoryHigh=1536M
-MemoryMax=2G
+# One memory budget (website/app/lib/scan-memory-budget.js, checked by
+# tests/scan-oom-isolation.test.js): the web process's own heap is bounded below, each engine
+# worker (one per scan slot, 2 slots) has its own 768 MB heap limit, so a runaway scan ends its
+# worker and never the site. 768 + 2 x 768 + 3 x 128 = 2688 MB fits under MemoryMax with margin.
+# Measured 2026-11-22: with MemoryMax=2G and no heap bound the process aborted 61 times in 24 h.
+# Sized for a 4 GB host that also runs PostgreSQL and the deploy build.
+MemoryHigh=2560M
+MemoryMax=3072M
 TasksMax=2048
 LimitNOFILE=65536
 

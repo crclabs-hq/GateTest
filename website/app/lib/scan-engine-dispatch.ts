@@ -32,6 +32,8 @@
  * customer gets honest partial coverage rather than nothing.
  */
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { OUT_OF_MEMORY_NOT_CHECKED, OUT_OF_MEMORY_REASON } = require("./scan-memory-budget") as { OUT_OF_MEMORY_NOT_CHECKED: string; OUT_OF_MEMORY_REASON: string };
 import { runTier, type RepoFile, type ModuleResultEnvelope } from "./scan-modules";
 import { TIERS } from "./checkout-tiers";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -296,6 +298,18 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
       // eslint-disable-next-line no-console
       console.error(`[engine-dispatch] CLI engine crashed for ${owner}/${repo} (${tier}), falling back to runTier:`, err instanceof Error ? err.message : String(err));
       threadKilled = (err as { threadKilled?: unknown } | null)?.threadKilled as string | undefined;
+      // The engine ran out of memory on THIS repository. The fallback below would run the same files
+      // on the web process's own heap, where the same input can abort the site and every scan with
+      // it (measured 2026-11-22: 61 aborts in 24 h). Answer not checked instead; a retry meets the
+      // same wall, so the caller treats it as terminal (scan-queue-store.js isTerminalScanResult).
+      if ((err as { threadOutOfMemory?: unknown } | null)?.threadOutOfMemory === true) {
+        return {
+          modules: [],
+          totalIssues: 0,
+          engineUsed: "cli",
+          engineMeta: { thread: "killed", threadKilled, outOfMemory: true, gateStatus: "NOT_CHECKED", notCheckedReason: OUT_OF_MEMORY_NOT_CHECKED, error: OUT_OF_MEMORY_REASON, tier },
+        };
+      }
       if (modules) {
         return { modules: [], totalIssues: 0, engineUsed: "cli", engineMeta: { error: err instanceof Error ? err.message : String(err), ...(threadKilled ? { thread: "killed", threadKilled } : {}), modulesRequested: modules, modulesRan: [], modulesNotChecked: modules } };
       }

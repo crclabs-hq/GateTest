@@ -828,19 +828,32 @@ const ENGINE_WORKER_KILL_GRACE_MS = 150_000;
 // process (2026-11-15), so a legitimate scan needs well under half of this limit. At 768 MB two
 // runaway workers plus the web process (~300 MB) stay near 1.8 GB, under MemoryMax: V8 ends the
 // worker with ERR_WORKER_OUT_OF_MEMORY instead of the cgroup killing the site.
-const ENGINE_WORKER_HEAP_MB_DEFAULT = 768;
+const { ENGINE_WORKER_HEAP_MB_DEFAULT, maxWorkerHeapMb } = require('./scan-memory-budget.js');
 
 /**
  * A heap limit in MB: a positive integer (a number or its decimal string), else the default.
- * An environment override (GATETEST_ENGINE_WORKER_HEAP_MB) is wired in once it is catalogued in
- * website/app/lib/env-catalogue.js (tests/admin-secrets-wiring.test.js fails an uncatalogued read);
- * until then the limit is this constant, or `threadHeapMb` on the call (tests).
  * @param {unknown} value
  * @returns {number}
  */
 function engineWorkerHeapMb(value) {
   const text = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : '';
   return /^[1-9][0-9]*$/.test(text) ? Number(text) : ENGINE_WORKER_HEAP_MB_DEFAULT;
+}
+
+/**
+ * The limit a worker actually starts with. `explicit` (tests) is used as given. Otherwise
+ * GATETEST_ENGINE_WORKER_HEAP_MB (positive integer, default 768), never above what the unit can
+ * hold at the configured number of scan slots (scan-memory-budget.js maxWorkerHeapMb), so an
+ * operator override cannot put the sum of limits past MemoryMax.
+ * @param {unknown} explicit
+ * @param {Record<string, string|undefined>} [env]
+ * @returns {number}
+ */
+function resolveWorkerHeapMb(explicit, env = process.env) {
+  if (explicit !== undefined && explicit !== null) return engineWorkerHeapMb(explicit);
+  // eslint-disable-next-line global-require
+  const { scanConcurrency } = require('./scan-queue-store.js');
+  return Math.min(engineWorkerHeapMb(env.GATETEST_ENGINE_WORKER_HEAP_MB), maxWorkerHeapMb(scanConcurrency(env)));
 }
 
 /**
@@ -946,6 +959,7 @@ function runFullEngineOffThread(opts) {
       threadCounts[counter] += 1;
       const err = new Error(`engine worker thread ended before finishing: ${why}`);
       err.threadKilled = why;
+      if (counter === 'killedOutOfMemory') err.threadOutOfMemory = true;
       return annotate(err);
     };
     const lost = (why, oom) => settle(() => {
@@ -958,7 +972,7 @@ function runFullEngineOffThread(opts) {
       // module the guessed path could be; the file is loaded by Node at runtime, from disk.
       worker = new Worker(/* turbopackIgnore: true */ resolveEngineThreadScript(), {
         workerData: data,
-        resourceLimits: { maxOldGenerationSizeMb: engineWorkerHeapMb(threadHeapMb) },
+        resourceLimits: { maxOldGenerationSizeMb: resolveWorkerHeapMb(threadHeapMb) },
       });
     } catch (err) {
       settled = true;
@@ -1005,6 +1019,7 @@ module.exports = {
   resolveEngineThreadScript,
   engineThreadCountsPerProcess,
   engineWorkerHeapMb,
+  resolveWorkerHeapMb,
   engineWorkerKillAfterMs,
   ENGINE_WORKER_KILL_GRACE_MS,
   ENGINE_WORKER_HEAP_MB_DEFAULT,

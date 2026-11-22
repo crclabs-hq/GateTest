@@ -30,6 +30,7 @@
 
 const { assertSchema } = require('./migrate/require-schema');
 const { QUEUE_HEALTH_WINDOW_HOURS } = require('./queue-recency');
+const { OUT_OF_MEMORY_NOT_CHECKED } = require('./scan-memory-budget');
 
 const MAX_ATTEMPTS = 5;
 /**
@@ -1396,6 +1397,8 @@ const TERMINAL_READ_KINDS = new Set(['credential_rejected', 'tree_refused', 'ref
 
 function isTerminalScanResult(scanResult, message) {
   const reason = scanResult && typeof scanResult.notCheckedReason === 'string' ? scanResult.notCheckedReason : '';
+  // The engine ran out of memory on this repository: the size does not change on a retry.
+  if (reason === OUT_OF_MEMORY_NOT_CHECKED) return true;
   const m = /^git-host:([a-z_]+)$/.exec(reason);
   if (m) return TERMINAL_READ_KINDS.has(m[1]);
   return isTerminalScanError(message);

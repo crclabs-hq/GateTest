@@ -271,6 +271,16 @@ function emptyResult(startTime: number, error: string, authSource?: string | nul
 }
 
 /**
+ * The engine ran out of memory on this repository (scan-engine-dispatch.ts): not checked, said so, never a
+ * pass and never a finding. Marked notChecked with a reason the queue treats as terminal, so the same row is
+ * not retried into the same wall (measured 2026-11-22: rows dead after "worker lost 5 times").
+ */
+function outOfMemoryResult(startTime: number, engineMeta: Record<string, unknown> | undefined, authSource?: string | null): ScanResult | null {
+  if (!engineMeta || engineMeta.outOfMemory !== true) return null;
+  return { ...emptyResult(startTime, String(engineMeta.error), authSource), notChecked: true, notCheckedReason: String(engineMeta.notCheckedReason), engineMeta };
+}
+
+/**
  * Execute a scan from directly-provided files (no GitHub fetch).
  * Used by platforms like Zoobicon that POST file contents to the API.
  */
@@ -394,6 +404,8 @@ async function runGitlabScan(
     coverage: { truncated: loaded.truncated },
     ...(scopedModules ? { modules: scopedModules } : {}),
   });
+  const oom = outOfMemoryResult(startTime, engineMeta, "gitlab");
+  if (oom) return oom;
   const scopedFailure = scopedEngineFailure(scopedModules, engineMeta);
   if (scopedFailure) return { ...emptyResult(startTime, scopedFailure, "gitlab"), engineMeta };
 
@@ -749,6 +761,8 @@ export async function runScan(
   if (opts.diffScope?.eligible === true && diffPlan.scope === "full" && engineMeta) engineMeta.diffScopeFallback = diffPlan.reason;
   // Which rule decided the row was eligible (pull-request, the real default branch, or the name list).
   if (opts.diffScope?.eligible === true && opts.diffScope.decidedBy && engineMeta) engineMeta.diffScopeDecidedBy = opts.diffScope.decidedBy;
+  const oom = outOfMemoryResult(startTime, engineMeta, auth.source);
+  if (oom) return oom;
   const scopedFailure = scopedEngineFailure(opts.modules, engineMeta);
   if (scopedFailure) return { ...emptyResult(startTime, scopedFailure, auth.source), engineMeta };
   if (engineTier && engineUsed !== "cli") {
