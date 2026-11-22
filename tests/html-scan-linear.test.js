@@ -18,9 +18,23 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const SHAPES = ['<!--', '<!--[if ', '<!--[if mso ', '<table', '<link ', '<', '<a href="', '<script', '<style', '<body', '{/* ', '{%', '<%', '<!---->x<!--'];
+// Shapes that are not one repeated unit: an opener repeated, then ONE closer, then a long run that every
+// opener's rest-of-match would re-read (the residual quadratic found in review: `{/*` x n, `*/`, n spaces).
+const rep = (u, b) => u.repeat(Math.ceil(b / u.length)).slice(0, b);
+const FN_SHAPES = [
+  { name: '{/* x n, */, spaces', fn: (b) => rep('{/*', b / 3) + '*/' + ' '.repeat(b / 2) },
+  { name: '{ /* x n, */, spaces', fn: (b) => rep('{ /*', b / 2) + '*/' + ' '.repeat(b / 2) },
+  { name: '{/* x n, */, spaces, x', fn: (b) => rep('{/*', b / 3) + '*/' + ' '.repeat(b / 2) + 'x' },
+  { name: '{/* x n, */, tabs/newlines', fn: (b) => rep('{/*', b / 3) + '*/' + rep('\n\t ', b / 2) },
+  { name: '{ x n then spaces', fn: (b) => rep('{ ', b / 2) + ' '.repeat(b / 2) },
+  { name: '<script> x n, </script then spaces', fn: (b) => rep('<script>', b / 2) + '</script' + ' '.repeat(b / 2) },
+  { name: '<script> x n, </script >', fn: (b) => rep('<script>', b / 2) + '</script >' },
+  { name: '<body then spaces', fn: (b) => rep('<body', b / 2) + ' '.repeat(b / 2) },
+];
+const label = (u) => (typeof u === 'string' ? JSON.stringify(u) : u.name);
 const wrap = (s) => `<!DOCTYPE html><html><head></head><body>${s}</body></html>`;
 const build = (unit, bytes, wrapped) => {
-  const body = unit.repeat(Math.ceil(bytes / unit.length)).slice(0, bytes);
+  const body = typeof unit === 'string' ? rep(unit, bytes) : unit.fn(bytes);
   return wrapped ? wrap(body) : body;
 };
 
@@ -38,16 +52,18 @@ async function cpuOf(AccessibilityModule, ext, content) {
   }
 }
 
+const ALL = [...SHAPES, ...FN_SHAPES];
+
 if (process.argv[2] === '--guard') {
   // child: 1,000,000 bytes of every shape, as .html and .tsx, bare and wrapped
   (async () => {
     const AccessibilityModule = require('../src/modules/accessibility');
     const worst = [];
-    for (const unit of SHAPES) {
+    for (const unit of ALL) {
       for (const ext of ['html', 'tsx']) {
         for (const wrapped of [false, true]) {
           const ms = await cpuOf(AccessibilityModule, ext, build(unit, 1000000, wrapped));
-          worst.push({ unit, ext, wrapped, ms });
+          worst.push({ unit: label(unit), ext, wrapped, ms });
         }
       }
     }
@@ -67,10 +83,10 @@ const FLOOR_MS = 25; // a small run under this is noise: the ratio is taken agai
 const MAX_RATIO = 24; // linear ~8, quadratic ~64
 
 describe('html scans are linear (CPU-time growth, 8x input)', () => {
-  for (const unit of SHAPES) {
+  for (const unit of ALL) {
     for (const ext of ['html', 'tsx']) {
       for (const wrapped of [false, true]) {
-        it(`${JSON.stringify(unit)} x N as .${ext}${wrapped ? ' inside a full document' : ''}`, async () => {
+        it(`${label(unit)} x N as .${ext}${wrapped ? ' inside a full document' : ''}`, async () => {
           let small = Infinity;
           let big = Infinity;
           for (let i = 0; i < 2; i++) {
@@ -78,7 +94,7 @@ describe('html scans are linear (CPU-time growth, 8x input)', () => {
             big = Math.min(big, await cpuOf(AccessibilityModule, ext, build(unit, BIG, wrapped)));
           }
           const ratio = big / Math.max(small, FLOOR_MS);
-          assert.ok(ratio < MAX_RATIO, `${JSON.stringify(unit)} .${ext} wrapped=${wrapped}: ${small.toFixed(1)} ms -> ${big.toFixed(1)} ms for 8x input (ratio ${ratio.toFixed(1)}, linear is ~8)`);
+          assert.ok(ratio < MAX_RATIO, `${label(unit)} .${ext} wrapped=${wrapped}: ${small.toFixed(1)} ms -> ${big.toFixed(1)} ms for 8x input (ratio ${ratio.toFixed(1)}, linear is ~8)`);
         });
       }
     }
@@ -88,9 +104,9 @@ describe('html scans are linear (CPU-time growth, 8x input)', () => {
     const r = spawnSync(process.execPath, [__filename, '--guard'], { encoding: 'utf8', timeout: 240000, maxBuffer: 1 << 24 });
     assert.strictEqual(r.status, 0, `guard child did not finish (status ${r.status}, signal ${r.signal})`);
     const rows = JSON.parse(r.stdout);
-    assert.strictEqual(rows.length, SHAPES.length * 4);
+    assert.strictEqual(rows.length, ALL.length * 4);
     for (const row of rows) {
-      assert.ok(row.ms < 1000, `${JSON.stringify(row.unit)} .${row.ext} wrapped=${row.wrapped}: ${row.ms.toFixed(0)} ms CPU for 1,000,000 bytes`);
+      assert.ok(row.ms < 1000, `${row.unit} .${row.ext} wrapped=${row.wrapped}: ${row.ms.toFixed(0)} ms CPU for 1,000,000 bytes`);
     }
   });
 });
@@ -170,4 +186,123 @@ describe('scan-scope markup helpers: same result as the regexes they replaced', 
     assert.strictEqual(S.isScriptCarrier('<html><head></head><body><p>x</p></body></html>'), false);
     assert.strictEqual(S.isScriptCarrier('<html><head></head><body>{% block content %}{% endblock %}</body></html>'), false);
   });
+});
+
+describe('scan-scope helpers called directly are linear (CPU-time growth, 8x input)', () => {
+  const S2 = require('../src/core/scan-scope');
+  const calls = {
+    stripHtmlComments: (t) => S2.stripHtmlComments(t),
+    stripTags: (t) => S2.stripTags(t),
+    stripElements: (t) => S2.stripElements(t, ['script', 'noscript', 'template', 'style']),
+    stripElementsExact: (t) => S2.stripElements(t, ['script'], undefined, false, true),
+    replaceMarkupComments: (t) => S2.replaceMarkupComments(t, (m) => m),
+    stripTemplateTags: (t) => S2.stripTemplateTags(t),
+    bodyInner: (t) => S2.bodyInner(t),
+    isSpaShell: (t) => S2.isSpaShell(wrap(t)),
+    isScriptCarrier: (t) => S2.isScriptCarrier(wrap(t)),
+  };
+  const cpu = (fn, t) => { const c0 = process.cpuUsage(); fn(t); const c = process.cpuUsage(c0); return (c.user + c.system) / 1e3; };
+  for (const [name, fn] of Object.entries(calls)) {
+    it(`${name}: every shape grows linearly`, () => {
+      for (const unit of ALL) {
+        let small = Infinity;
+        let big = Infinity;
+        for (let i = 0; i < 2; i++) {
+          small = Math.min(small, cpu(fn, build(unit, SMALL, false)));
+          big = Math.min(big, cpu(fn, build(unit, BIG, false)));
+        }
+        const ratio = big / Math.max(small, FLOOR_MS);
+        assert.ok(ratio < MAX_RATIO, `${name} on ${label(unit)}: ${small.toFixed(1)} ms -> ${big.toFixed(1)} ms for 8x input (ratio ${ratio.toFixed(1)})`);
+      }
+      assert.ok(cpu(fn, build(ALL[1], 1000000, false)) < 1000);
+    });
+  }
+});
+
+// Differential: the old regexes, copied verbatim, are the oracle (isSpaShell / isScriptCarrier as they were on the base).
+const OLD = {
+  isSpaShell(content) {
+    const html = String(content || '');
+    const m = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+    if (!m) return false;
+    const body = m[1]
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, '')
+      .replace(/<!--[\s\S]*?-->/g, '');
+    const hasMount = /<app-root\b|<(?:div|main)[^>]*\bid=["'](?:root|app|__next|__nuxt|svelte|q-app)["']/i.test(body);
+    const text = body.replace(/<[^>]+>/g, '').replace(/\s+/g, '');
+    return hasMount && text.length < 40;
+  },
+  isScriptCarrier(content) {
+    const html = String(content || '');
+    if (!/<html[\s>]/i.test(html) || !/<head[\s>]/i.test(html)) return false;
+    const m = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+    if (!m) return false;
+    const body = m[1]
+      .replace(/<(script|noscript|template|style)\b[\s\S]*?<\/\1\s*>/gi, '')
+      .replace(/<!--[\s\S]*?-->/g, '');
+    if (/\{\{|\{%-?\s*(?:block|include|extends|embed|macro|call)\b|<%[-=]/.test(body)) return false;
+    const rest = body
+      .replace(/\{%[\s\S]*?%\}|\{#[\s\S]*?#\}|<%[\s\S]*?%>/g, '');
+    return !/<[a-zA-Z]/.test(rest) && rest.trim() === '';
+  },
+};
+
+describe('spaced closers: each converted site reproduces its OWN old regex', () => {
+  const page = (inner) => `<html><head></head><body>${inner}</body></html>`;
+  const mount = '<div id="root"></div>';
+  it('isSpaShell keeps the EXACT closer: `</SCRIPT >` does not close a script (old regex)', () => {
+    for (const t of [page(`${mount}<script>a</SCRIPT >`), page(`${mount}<script>a</script >b</script>`), page(`${mount}<noscript>x</noscript >y</noscript>`), page(`${mount}<script>a</script>`)]) {
+      assert.strictEqual(S.isSpaShell(t), OLD.isSpaShell(t), t);
+    }
+    assert.strictEqual(S.isSpaShell(page(`${mount}<script>a</script >b</script>`)), OLD.isSpaShell(page(`${mount}<script>a</script >b</script>`)));
+  });
+  it('isScriptCarrier keeps the TOLERANT closer: `</script >` closes a script (old regex)', () => {
+    for (const t of [page('<script>a</script >'), page('<script>a</SCRIPT\n>'), page('<style>a</style ><p>x</p>'), page('<template>a</template >')]) {
+      assert.strictEqual(S.isScriptCarrier(t), OLD.isScriptCarrier(t), t);
+    }
+    assert.strictEqual(S.isScriptCarrier(page('<script>a</script >')), true);
+  });
+  it('stripElements: exactCloser is opt-in, default is whitespace-tolerant (API unchanged)', () => {
+    assert.strictEqual(S.stripElements('<script>a</script >b', ['script']), 'b');
+    assert.strictEqual(S.stripElements('<script>a</script >b', ['script'], undefined, undefined, true), '<script>a</script >b');
+    assert.strictEqual(S.stripElements('<script>a</script>b', ['script'], undefined, false, true), 'b');
+  });
+});
+
+describe('seeded differential fuzz: 20,000 inputs per site against the old regexes', () => {
+  const AL = ['<', '>', '!', '-', '/', '=', '"', ' ', '\n', '\r', 'a', 'body', 'script', 'BODY', 'Script', '<!--', '-->', '<body>', '</body>', '</body >', '<script>', '</script>', '</script >', '</SCRIPT >', '<noscript>', '</noscript>', '</noscript >', '<style>', '</style >', '<template>', '</template >',
+    '{%', '%}', '{#', '#}', '<%', '%>', '{/*', '*/}', '{ /* ', ' */ }', '<div id="root">', '</div>', '<html>', '<head>', '</head>', '<app-root>', 'x'];
+  let seed = 20261123;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const inputs = [];
+  for (let i = 0; i < 20000; i++) {
+    const n = Math.floor(rnd() * (i % 2 ? 14 : 40));
+    let t = i % 4 === 0 ? '<html><head></head><body>' : '';
+    for (let j = 0; j < n; j++) t += AL[Math.floor(rnd() * AL.length)];
+    if (i % 4 === 0) t += rnd() < 0.8 ? '</body></html>' : '';
+    inputs.push(t);
+  }
+  const SITES = {
+    isSpaShell: [(t) => S.isSpaShell(t), OLD.isSpaShell],
+    isScriptCarrier: [(t) => S.isScriptCarrier(t), OLD.isScriptCarrier],
+    stripHtmlComments: [(t) => S.stripHtmlComments(t), (t) => t.replace(/<!--[\s\S]*?-->/g, '')],
+    stripTags: [(t) => S.stripTags(t), (t) => t.replace(/<[^>]+>/g, '')],
+    replaceMarkupComments: [(t) => S.replaceMarkupComments(t, (m) => m.replace(/[^\n]/g, ' ')), (t) => t.replace(/<!--[\s\S]*?-->|\{\s*\/\*(?:(?!\*\/)[\s\S])*\*\/\s*\}/g, (m) => m.replace(/[^\n]/g, ' '))],
+    stripTemplateTags: [(t) => S.stripTemplateTags(t), (t) => t.replace(/\{%[\s\S]*?%\}|\{#[\s\S]*?#\}|<%[\s\S]*?%>/g, '')],
+    bodyInner: [(t) => S.bodyInner(t), (t) => { const m = t.match(/<body[^>]*>([\s\S]*?)<\/body>/i); return m ? m[1] : null; }],
+    'stripElements (4 names, tolerant)': [(t) => S.stripElements(t, ['script', 'noscript', 'template', 'style']), (t) => t.replace(/<(script|noscript|template|style)\b[\s\S]*?<\/\1\s*>/gi, '')],
+    'stripElements (script, exact, no boundary)': [(t) => S.stripElements(t, ['script'], undefined, false, true), (t) => t.replace(/<script[\s\S]*?<\/script>/gi, '')],
+    'stripElements (noscript, exact, no boundary)': [(t) => S.stripElements(t, ['noscript'], undefined, false, true), (t) => t.replace(/<noscript[\s\S]*?<\/noscript>/gi, '')],
+  };
+  for (const [name, [now, old]] of Object.entries(SITES)) {
+    it(name, () => {
+      let diffs = 0;
+      let first = null;
+      for (const t of inputs) {
+        if (now(t) !== old(t)) { diffs++; first = first || t; }
+      }
+      assert.strictEqual(diffs, 0, `${name}: ${diffs} of ${inputs.length} inputs differ; first: ${JSON.stringify(first)}`);
+    });
+  }
 });
