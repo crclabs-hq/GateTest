@@ -150,7 +150,7 @@ class PerformanceBudgetModule extends BaseModule {
     try {
       browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
-      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
+      this._notChecked(result, 'Browser launch failed — environment likely lacks chromium binaries.', err);
       return;
     }
 
@@ -174,18 +174,18 @@ class PerformanceBudgetModule extends BaseModule {
     await this._measureOnce(browser, url, timeout).catch(() => null); // error-ok: best-effort metric collection; missing metric is reported as absent
 
     const samples = [];
-    let lastError = null;
+    let lastRefusal = null;
     let refusedRuns = 0;
     for (let i = 0; i < runs; i++) {
       const sample = await this._measureOnce(browser, url, timeout).catch((err) => ({ error: err.message || String(err), refused: err.refused === true }));
       if (!sample.error) samples.push(sample);
-      else { lastError = sample.error; if (sample.refused) refusedRuns++; }
+      else if (sample.refused) { lastRefusal = sample.error; refusedRuns++; } // a refusal's text is the engine's own sentence
     }
 
     if (samples.length === 0) {
       if (refusedRuns > 0) {
         // Refused by bot protection: nothing was measured, and it says nothing about the page.
-        this._notChecked(result, `Could not measure ${route} at ${url} — the site refused the scan (${lastError})`);
+        this._notChecked(result, `Could not measure ${route} at ${url} — the site refused the scan (${lastRefusal}).`);
         return;
       }
       result.addCheck(`performance-budget:${route}`, false, {

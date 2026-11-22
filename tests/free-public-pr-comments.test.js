@@ -391,7 +391,7 @@ describe('real hosted engine output (runFullEngine, suite full)', () => {
     const gh = fakeGitHub();
     await run(gh, res, { repoVisibility: 'public' });
     assert.strictEqual(gh.comments.length, 1);
-    assert.match(gh.comments[0].body, /Did not complete:\*\* `syntax`/);
+    assert.match(gh.comments[0].body, /Did not complete:\*\* Syntax validation \(/);
     assert.match(gh.comments[0].body, /could not complete on this scan/);
     assert.doesNotMatch(gh.comments[0].body, /boom from syntax/);
     const passedList = gh.comments[0].body.split('modules passed</summary>')[1] || '';
@@ -419,7 +419,7 @@ describe('real hosted engine output (runFullEngine, suite full)', () => {
     const res = await realScan({ source: CLEAN, throws: true });
     const gh = fakeGitHub();
     await run(gh, res, { repoVisibility: 'private' });
-    assert.match(gh.comments[0].body, /Did not complete:\*\* `syntax`/);
+    assert.match(gh.comments[0].body, /Did not complete:\*\* Syntax validation \(/);
   });
 
   describe('translateResult stamps a thrown module and nothing else', () => {

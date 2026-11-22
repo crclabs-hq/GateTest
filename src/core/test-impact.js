@@ -43,6 +43,7 @@
  */
 
 const fs = require('fs');
+const { diagnosticText } = require('./diagnostic');
 const path = require('path');
 const { buildImportGraph, reverseGraph } = require('./import-graph');
 const { isTestPath } = require('./test-paths');
@@ -333,7 +334,7 @@ function planTestRun({ projectRoot, runnerOptions, testCommand, scope }) {
   try {
     impact = selectImpactedTests({ projectRoot, changedFiles: changed, allTests: opts.allTests === true, testFilter: scope });
   } catch (err) { // error-ok — a selection that cannot run is "not narrowed", stated, never a crash
-    return { impact: { basis: 'import-graph', mode: 'full', reason: `selection failed (${err && err.message ? err.message : err})`, totalTestFiles: null, selected: [], graphSelected: 0, conservative: [], changed, ignored: [], unmapped: [], line: 'running the full test set — the import-graph selection failed' }, command: testCommand.command };
+    return { impact: { basis: 'import-graph', mode: 'full', reason: 'selection failed', diagnostic: diagnosticText(err), totalTestFiles: null, selected: [], graphSelected: 0, conservative: [], changed, ignored: [], unmapped: [], line: 'running the full test set — the import-graph selection failed' }, command: testCommand.command };
   }
   if (impact.mode === 'full') return { impact, command: testCommand.command };
   if (impact.selected.length === 0) {
