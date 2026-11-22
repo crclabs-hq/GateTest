@@ -1105,21 +1105,20 @@ function countStructuralTokens(buf) {
 }
 
 /**
- * Read the child's result file the way a hostile child would be read: lstat (a regular file, not a link or a FIFO),
- * open with O_NOFOLLOW | O_NONBLOCK so nothing can hang the parent, fstat the descriptor, read AT MOST cap + 1 bytes,
+ * Read the child's result file the way a hostile child would be read: open with O_NOFOLLOW | O_NONBLOCK (a link is
+ * refused, a FIFO cannot hang the parent), fstat the DESCRIPTOR (a regular file within the cap), read AT MOST cap + 1 bytes,
  * count structural tokens before parsing (a result is far sparser than `[{},{},...]` or a run of `[`), then parse.
  * @returns {{ok: true, value: object} | {ok: false, reason: 'engine:crashed'|'engine:result-too-large', why: string}}
  */
 function readBoundedResult(resultPath, cap) {
   const fail = (reason, why) => ({ ok: false, reason, why });
-  let ls;
-  try { ls = fs.lstatSync(resultPath); } catch (err) { return fail('engine:crashed', `the result file is missing: ${err.message}`); }
-  if (!ls.isFile()) return fail('engine:crashed', 'the result is not a regular file');
-  if (ls.size > cap) return fail('engine:result-too-large', `the result file is ${ls.size} bytes, over the ${cap} byte cap`);
   let fd;
   try {
     fd = fs.openSync(resultPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-  } catch (err) { return fail('engine:crashed', `the result file cannot be opened: ${err.code || err.message}`); }
+  } catch (err) {
+    // O_NOFOLLOW makes a link ELOOP; a missing file is ENOENT. No separate check before the open: the descriptor is what is judged.
+    return fail('engine:crashed', err.code === 'ELOOP' ? 'the result is not a regular file (a link)' : `the result file cannot be opened: ${err.code || err.message}`);
+  }
   try {
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return fail('engine:crashed', 'the result is not a regular file');
@@ -1426,7 +1425,7 @@ async function runFullEngineInChild(opts) {
     };
 
     try {
-      jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-job-'));
+      jobDir = fs.mkdtempSync(path.join(os.tmpdir(), `gatetest-job-${Date.now()}-`)); // the time is in the name: sweepOrphanJobDirs reads the age from it
       const root = path.join(jobDir, 'ws');
       fs.mkdirSync(root);
       const writeStats = writeFilesToWorkspace(root, fileContents);

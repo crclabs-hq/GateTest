@@ -133,18 +133,28 @@ function liveMemoryBudget(io = {}) {
   return out;
 }
 
-/** Remove job directories left by a web process that died mid-scan, older than an hour (PrivateTmp also clears them when the unit stops). */
+/** Job directories older than `maxAgeMs`: the age is in the name (`gatetest-job-<epoch ms>-<random>`), so nothing is stat'ed. */
+function staleJobDirs({ dir, now, maxAgeMs }) {
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return []; } // error-ok: an unreadable temp dir has nothing to sweep
+  return names.filter((name) => {
+    const m = /^gatetest-job-(\d+)-/.exec(name);
+    return Boolean(m) && now - Number(m[1]) > maxAgeMs;
+  });
+}
+
+/**
+ * Remove job directories left by a web process that died mid-scan, older than an hour (PrivateTmp also clears them when the
+ * unit stops). Each is claimed by an atomic rename first, so two sweepers cannot both remove it and nothing is removed
+ * under a name that changed since it was judged.
+ */
 function sweepOrphanJobDirs({ dir = os.tmpdir(), now = Date.now(), maxAgeMs = 3600000 } = {}) {
   let removed = 0;
-  try {
-    for (const name of fs.readdirSync(dir)) {
-      if (!name.startsWith('gatetest-job-')) continue;
-      const full = `${dir}/${name}`;
-      try {
-        if (now - fs.statSync(full).mtimeMs > maxAgeMs) { fs.rmSync(full, { recursive: true, force: true }); removed += 1; }
-      } catch { /* error-ok: a directory that vanished or is not ours is skipped */ }
-    }
-  } catch { /* error-ok: an unreadable temp dir sweeps nothing */ }
+  for (const name of staleJobDirs({ dir, now, maxAgeMs })) {
+    const claimed = `${dir}/${name}.sweeping-${process.pid}`;
+    try { fs.renameSync(`${dir}/${name}`, claimed); } catch { continue; } // error-ok: another sweeper or the owner took it
+    try { fs.rmSync(claimed, { recursive: true, force: true }); removed += 1; } catch { /* error-ok: the OS clears the temp dir */ }
+  }
   return removed;
 }
 

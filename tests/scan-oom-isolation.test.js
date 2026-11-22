@@ -584,10 +584,9 @@ describe('C: the plan fits the real box, from the process\'s own cgroup, re-made
     assert.match(route, /unitApplied: m\.unitApplied/);
     assert.match(fs.readFileSync(path.resolve(__dirname, '..', 'website', 'instrumentation.ts'), 'utf8'), /liveMemoryBudget\(\)/);
     const dir = makeTempDir('gt-sweep-');
-    const old = path.join(dir, 'gatetest-job-old'); const fresh = path.join(dir, 'gatetest-job-fresh'); const other = path.join(dir, 'unrelated');
+    const old = path.join(dir, `gatetest-job-${Date.now() - 2 * 3600000}-abc`); const fresh = path.join(dir, `gatetest-job-${Date.now()}-def`); const other = path.join(dir, 'unrelated');
     for (const d of [old, fresh, other]) fs.mkdirSync(d);
-    assert.strictEqual(live.sweepOrphanJobDirs({ dir, now: Date.now() + 1000 }), 0, 'control: nothing is older than an hour yet');
-    fs.utimesSync(old, new Date(Date.now() - 2 * 3600000), new Date(Date.now() - 2 * 3600000));
+    assert.strictEqual(live.sweepOrphanJobDirs({ dir, now: Date.now() - 3 * 3600000 }), 0, 'control: nothing is older than an hour yet');
     assert.strictEqual(live.sweepOrphanJobDirs({ dir }), 1);
     assert.ok(!fs.existsSync(old) && fs.existsSync(fresh) && fs.existsSync(other));
   });
