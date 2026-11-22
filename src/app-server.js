@@ -496,7 +496,11 @@ async function cloneAndScan(owner, name, branch, token) {
     // from the webhook's owner/repo names, and `rm -rf` is the worst possible
     // sink to interpolate untrusted text into. It is also no longer
     // POSIX-only, and no longer silently a no-op on Windows.
-    try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {} // error-ok — cleanup in finally; failure is harmless
+    try {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    } catch (err) { // error-ok — logged; a leftover scratch dir must not mask the scan result
+      console.error('[GateTest] scratch cleanup failed:', scrub(err && err.message, ''));
+    }
     childReport.cleanup();
   }
 }
