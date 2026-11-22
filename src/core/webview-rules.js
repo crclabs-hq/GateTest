@@ -83,7 +83,7 @@ function webviewTags(text, masked) {
 }
 
 /**
- * Where the opening tag that starts at `from` ends: { attrFrom, end } or null.
+ * Where the opening tag that starts at `from` ends: { attrFrom, end }, { tooLong: true } past MAX_SPAN, or null.
  * One forward scan, stopped by the next tag start, a stray closer, or MAX_SPAN.
  * A generic argument (`<WebView<Props> ...>`) is skipped first.
  */
@@ -96,7 +96,7 @@ function tagEnd(masked, from, nextTag, budget) {
       if (masked[i] === '<') angle++;
       else if (masked[i] === '>' && masked[i - 1] !== '=' && --angle === 0) { i++; break; }
     }
-    if (angle !== 0) { spend(budget, i - from); return null; }
+    if (angle !== 0) { spend(budget, i - from); return from + MAX_SPAN < Math.min(masked.length, nextTag) && i >= from + MAX_SPAN ? { tooLong: true } : null; }
   }
   const attrFrom = i;
   let depth = 0;
@@ -106,7 +106,7 @@ function tagEnd(masked, from, nextTag, budget) {
     else if (c === '}' || c === ')' || c === ']') { if (--depth < 0) break; } else if (c === '>' && depth === 0 && masked[i - 1] !== '=') { spend(budget, i - from); return { attrFrom, end: i + 1 }; }
   }
   spend(budget, i - from);
-  return null;
+  return from + MAX_SPAN < Math.min(masked.length, nextTag) && i >= from + MAX_SPAN ? { tooLong: true } : null;
 }
 
 /** Attributes at depth 0 of a tag body: name -> { start, vs, ve } (value offsets, braces/quotes excluded). */
@@ -194,29 +194,41 @@ function whitelistHasStar(text, masked, attr, budget) {
 }
 
 /**
- * Findings for one file.
- * @param {string} raw
- * @returns {Array<{rule: string, line: number, message: string, fix: string}>}
+ * Judge one file: { findings, notChecked }. `notChecked` is null, or says what
+ * was not judged: { reason: 'budget', line } (the work budget ran out; nothing
+ * from that line on was judged) or { reason: 'long-tag', line, count } (tags
+ * longer than MAX_SPAN characters, first at `line`, were skipped).
  */
-function findWebViewHtmlIssues(raw) {
+function judgeWebViewFile(raw) {
   const text = String(raw);
-  if (!text.includes(PKG)) return [];
+  const none = { findings: [], notChecked: null };
+  if (!text.includes(PKG)) return none;
   // The shared mask reads the `/` of a JSX self-closing `/>` as a regex start and
-  // blanks the `>`; same-length rewrite (offsets kept) before masking.
+  // blanks the `>` (KI 121); same-length rewrite (offsets kept) before masking.
   const masked = stripStringsAndComments(text.replace(/(?<!\*)\/>/g, '> '));
   const tags = webviewTags(text, masked);
-  if (tags.size === 0) return [];
-  const out = [];
-  const budget = newBudget(text.length);
+  if (tags.size === 0) return none;
+  const findings = [];
+  const state = { at: 0, long: [] };
+  let notChecked = null;
   try {
-    scanTags(text, masked, tags, budget, out);
+    scanTags(text, masked, tags, newBudget(text.length), findings, state);
   } catch (e) {
     if (!(e instanceof BudgetSpent)) throw e; // out of budget: what is left of the file is not judged
+    notChecked = { reason: 'budget', line: lineIndex(text)(state.at) };
   }
-  return out;
+  if (!notChecked && state.long.length > 0) {
+    notChecked = { reason: 'long-tag', line: lineIndex(text)(state.long[0]), count: state.long.length };
+  }
+  return { findings, notChecked };
 }
 
-function scanTags(text, masked, tags, budget, out) {
+/** Findings only (see judgeWebViewFile for what was not judged). */
+function findWebViewHtmlIssues(raw) {
+  return judgeWebViewFile(raw).findings;
+}
+
+function scanTags(text, masked, tags, budget, out, state) {
   const tagRe = new RegExp(`<(${[...tags].map((t) => t.replace(/[.$]/g, '\\$&')).join('|')})(?=[\\s/><])`, 'g');
   const starts = [];
   for (let m = tagRe.exec(masked); m !== null; m = tagRe.exec(masked)) starts.push(m.index + m[0].length);
@@ -226,8 +238,10 @@ function scanTags(text, masked, tags, budget, out) {
   for (let k = 0; k < starts.length; k++) {
     const from = starts[k];
     const next = k + 1 < starts.length ? starts[k + 1] : masked.length;
+    state.at = from;
     const t = tagEnd(masked, from, next, budget);
     if (!t) continue;
+    if (t.tooLong) { state.long.push(from); continue; }
     const attrs = attributes(masked, t.attrFrom, t.end, budget);
     if (dynamicHtml(masked, attrs.get('source'), bindings, budget) !== 'dynamic') continue;
     const wl = attrs.get('originWhitelist');
@@ -267,4 +281,4 @@ function handlerFindings(masked, hd, verdictOf, lineOf, budget) {
   }];
 }
 
-module.exports = { findWebViewHtmlIssues, WEBVIEW_RULES: Object.freeze({ R1, R2 }) };
+module.exports = { findWebViewHtmlIssues, judgeWebViewFile, MAX_TAG_CHARS: MAX_SPAN, WEBVIEW_RULES: Object.freeze({ R1, R2 }) };

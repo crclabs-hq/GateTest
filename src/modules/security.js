@@ -49,7 +49,7 @@ const { scanLifecycle } = require('../core/lifecycle-rules');
 const { isTestPath } = require('../core/test-paths');
 const { findPasswordDefects, hashesPasswordOnModel } = require('../core/password-rules');
 const { findMarkedSanitize } = require('../core/marked-sanitize');
-const { findWebViewHtmlIssues } = require('../core/webview-rules');
+const { judgeWebViewFile, MAX_TAG_CHARS } = require('../core/webview-rules');
 const { isIllustrationPath } = require('../core/scan-scope');
 const {
   guardCoversSink, taintedExpressions, wrappedBy, unprovenHelpers, sanitisedBy,
@@ -1598,7 +1598,20 @@ class SecurityModule extends BaseModule {
       try { content = this._read(file); } catch { continue; }
       if (content.length > 2 * 1024 * 1024 || !content.includes('react-native-webview')) continue;
       const lines = content.split(/\r?\n/);
-      for (const f of findWebViewHtmlIssues(content)) {
+      const judged = judgeWebViewFile(content);
+      const nc = judged.notChecked;
+      if (nc) {
+        result.addCheck(`security:webview-not-checked:${relPath}`, true, {
+          file: relPath,
+          line: nc.line,
+          severity: 'info',
+          notChecked: true,
+          message: nc.reason === 'budget'
+            ? `WebView HTML rules: not checked past line ${nc.line} of ${relPath} (work budget reached); findings above that line stand`
+            : `WebView HTML rules: not checked at line ${nc.line} of ${relPath} (${nc.count} WebView tag(s) longer than ${MAX_TAG_CHARS} characters were skipped)`,
+        });
+      }
+      for (const f of judged.findings) {
         const at = f.line - 1;
         if (honoured('gatetest-pattern-ok', /gatetest-pattern-ok/.test(lines[at] || '') || (at > 0 && /gatetest-pattern-ok/.test(lines[at - 1] || '')))) continue;
         result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {
