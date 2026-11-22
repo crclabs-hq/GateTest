@@ -4,63 +4,178 @@
  * `tokenId`, `token_id`, `apiTokenId` name the PRIMARY KEY of a credential row
  * (an `api_tokens.id` UUID), not the credential. Writing one into an audit row
  * or a log line says which token acted and discloses nothing that can be
- * presented. The words are judged by SEGMENTS (camelCase, snake_case), and
- * only the LAST segment decides: `id` or `uuid` makes a name a row id.
+ * presented. Names are judged by SEGMENTS (camelCase, snake_case words) and
+ * only the LAST word decides: `id` or `uuid` makes a name a row id.
  *
- *   tokenId, token_id, apiTokenId, refreshTokenId, TOKEN_ID   row ids
- *   idToken, id_token (an OIDC ID token IS a credential)      NOT row ids
- *   tokenIdSecret, tokenValue, rawToken, token, tokenHash     NOT row ids
+ *   tokenId, token_id, apiTokenId, refreshTokenId, TOKEN_ID, secretId   row ids
+ *   idToken, id_token (an OIDC ID token IS a credential)                NOT
+ *   tokenIdSecret, tokenValue, rawToken, token, tokenHash, tokenid      NOT
  *
  * A name alone is not evidence, so a `key: value` pair is exempt only when the
- * VALUE is also a row id (`tokenId: auth.tokenId`, `token_id: row.id`, a UUID
- * literal): `tokenId: rawToken` and `tokenId: req.headers.authorization` still
- * read as the credential they carry. A chain with a credential word before its
- * last segment (`auth.token.id`) is not trusted either. `sessionId` / `sid`
- * are bearer secrets and are never row ids here.
+ * VALUE is a row id too: a member chain whose last segment is a row id and
+ * whose other words are clean. A word is a BEARER word when presenting what it
+ * names grants access (password, session, cookie, bearer, credential, oauth,
+ * access, jwt, authorization) or when it is not a stored row at all (env,
+ * headers). The rule for a value chain (`req.session.id`, `process.env.X_ID`):
+ *   - a non-final segment holding a bearer word, `token` or `secret` breaks it
+ *     (`auth.bearer.id`, `auth.token.id`, `process.env.TOKEN_ID` fire); a plain
+ *     root like `auth`, `ctx`, `row`, `record`, `req.body` stays clean, so the
+ *     reported `auth.tokenId` is quiet;
+ *   - the last segment may carry `token` / `secret` before its `id`
+ *     (`auth.tokenId`, `row.secretId`) but not a bearer word
+ *     (`req.sessionID`, `user.passwordResetId`, `x.accessTokenId` fire).
+ * A request-supplied body / query / params id is still an id and stays quiet;
+ * `cookies` and `headers` are bearer-bearing and fire.
+ * Shorthand `{ tokenId }` and a bare `tokenId` argument have no visible value,
+ * so they are judged by the name alone and stay quiet. A spread of an object
+ * whose name says credential (`...auth`, `...creds`, `...session`) serializes
+ * its secrets and fires on its own evidence; `...row` does not.
+ *
+ * Linear by construction: one forward pass splits the text at brackets and
+ * commas (strings skipped as atoms), then each item is parsed by index with no
+ * backtracking. No regex here touches an unbounded whitespace run.
  */
 'use strict';
 
 const WORD_RE = /[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+/g;
-const IDENT = '[A-Za-z_$][\\w$]*';
-const CHAIN = `${IDENT}(?:\\s*\\??\\.\\s*${IDENT})*`;
-const CRED_RE = /password|secret|token/i;
-const UUID_LITERAL = '[\'"`][0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}[\'"`]';
+const BEARER = new Set(['password', 'passwd', 'pwd', 'session', 'cookie', 'cookies', 'bearer', 'credential', 'credentials', 'cred', 'creds', 'oauth', 'access', 'jwt', 'authorization', 'env', 'headers', 'header']);
+const SECRETISH = new Set(['token', 'secret']);
+// Headers and env are not here: `[...response.headers]` is a log line, not a credential dump
+// (hackathon-starter controllers/api.js:275, measured).
+const SPREAD_CRED = new Set([...[...BEARER].filter((x) => x !== 'env' && x !== 'headers' && x !== 'header'), 'token', 'secret', 'auth']);
+const SENSITIVE_WORD_RE = /password|secret|token/i;
+
+const isIdStart = (c) => /[A-Za-z_$]/.test(c);
+const isIdPart = (c) => /[\w$]/.test(c);
+const isSpace = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === '\v';
+
+function words(name) {
+  return (String(name).match(WORD_RE) || []).map((w) => w.toLowerCase());
+}
 
 /** True when `name`'s last word is `id` or `uuid`. */
 function isRowIdName(name) {
-  const words = String(name).match(WORD_RE);
-  if (!words || words.length < 1) return false;
-  const last = words[words.length - 1].toLowerCase();
+  const w = words(name);
+  const last = w[w.length - 1];
   return last === 'id' || last === 'uuid';
 }
 
-/** A member chain that ends in a row id and names no credential before it. */
-function isRowIdChain(chain) {
-  const segs = chain.split(/\s*\??\.\s*/);
-  const last = segs[segs.length - 1];
-  if (!isRowIdName(last)) return false;
-  return !segs.slice(0, -1).some((s) => CRED_RE.test(s));
+/** A row-id name that carries no bearer word before its `id` (`passwordResetId`, `sessionID` do). */
+function isCleanRowIdName(name) {
+  const w = words(name);
+  return isRowIdName(name) && !w.slice(0, -1).some((x) => BEARER.has(x));
 }
 
-const PAIR_RE = new RegExp(`(["'\`]?)(${IDENT})\\1\\s*:\\s*(${CHAIN}|${UUID_LITERAL})(?=\\s*[,})\\]]|\\s*$)`, 'g');
-const SHORTHAND_RE = new RegExp(`(?<=[{,]\\s*)(${IDENT})(?=\\s*[,}])`, 'g');
-const WHOLE_RE = new RegExp(`^\\s*(${CHAIN})\\s*$`);
+/** `a.b?.c` pieces, or null when the text is not exactly one member chain. */
+function parseChain(text) {
+  const segs = [];
+  let i = 0;
+  const n = text.length;
+  for (;;) {
+    while (i < n && isSpace(text[i])) i += 1;
+    if (i >= n || !isIdStart(text[i])) return null;
+    const s = i;
+    while (i < n && isIdPart(text[i])) i += 1;
+    segs.push(text.slice(s, i));
+    while (i < n && isSpace(text[i])) i += 1;
+    if (i >= n) return segs;
+    if (text[i] === '?' && text[i + 1] === '.') i += 2;
+    else if (text[i] === '.') i += 1;
+    else return null;
+  }
+}
 
-/**
- * `args` with every row-id pair, shorthand and bare row-id argument blanked,
- * so a credential-word test on the result judges only what could be a secret.
- */
-function withoutRowIds(args) {
-  let out = String(args);
-  const whole = WHOLE_RE.exec(out);
-  if (whole && isRowIdChain(whole[1])) return '';
-  out = out.replace(PAIR_RE, (all, _q, key, val) => {
-    if (!isRowIdName(key)) return all;
-    if (/^['"`]/.test(val) || isRowIdChain(val)) return ' ';
-    return all;
-  });
-  out = out.replace(SHORTHAND_RE, (all, name) => (isRowIdName(name) ? ' ' : all));
+/** A chain that is a row id by the rule in the header comment. */
+function isRowIdChainSegs(segs) {
+  if (!segs || !isCleanRowIdName(segs[segs.length - 1])) return false;
+  return !segs.slice(0, -1).some((s) => words(s).some((x) => BEARER.has(x) || SECRETISH.has(x)));
+}
+
+function isRowIdChain(text) {
+  return isRowIdChainSegs(parseChain(text));
+}
+
+function isUuidLiteral(v) {
+  if (v.length !== 38 || v[0] !== v[37] || !'\'"`'.includes(v[0])) return false;
+  return /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(v.slice(1, 37));
+}
+
+/** `{key, value}` of a `key: value` item, or null. Value is trimmed. */
+function splitPair(item) {
+  let i = 0;
+  const n = item.length;
+  while (i < n && isSpace(item[i])) i += 1;
+  let key;
+  if (item[i] === '"' || item[i] === "'" || item[i] === '`') {
+    const q = item[i];
+    const e = item.indexOf(q, i + 1);
+    if (e < 0) return null;
+    key = item.slice(i + 1, e);
+    i = e + 1;
+  } else {
+    const s = i;
+    while (i < n && isIdPart(item[i])) i += 1;
+    key = item.slice(s, i);
+  }
+  while (i < n && isSpace(item[i])) i += 1;
+  if (!key || item[i] !== ':') return null;
+  return { key, value: item.slice(i + 1).trim() };
+}
+
+/** True when this item is a credential-free row id and can be left out. */
+function itemIsRowId(raw) {
+  const item = raw.trim();
+  if (!item) return false;
+  if (item.startsWith('...')) return false;
+  const pair = splitPair(item);
+  if (pair) {
+    if (!isCleanRowIdName(pair.key)) return false;
+    return isUuidLiteral(pair.value) || isRowIdChain(pair.value);
+  }
+  const segs = parseChain(item);
+  return !!segs && isRowIdChainSegs(segs);
+}
+
+/** Does this item spread an object whose name says credential? */
+function itemSpreadsCredential(raw) {
+  const item = raw.trim();
+  if (!item.startsWith('...')) return false;
+  const segs = parseChain(item.slice(3));
+  return !!segs && segs.some((s) => words(s).some((x) => SPREAD_CRED.has(x)));
+}
+
+/** Split at brackets and commas; strings are atoms. One forward pass. */
+function items(text) {
+  const out = [];
+  let start = 0;
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const c = text[i];
+    if (c === '"' || c === "'" || c === '`') {
+      i += 1;
+      while (i < n && text[i] !== c) i += text[i] === '\\' ? 2 : 1;
+      i += 1;
+    } else if (c === '{' || c === '}' || c === '[' || c === ']' || c === '(' || c === ')' || c === ',') {
+      out.push(text.slice(start, i));
+      i += 1;
+      start = i;
+    } else i += 1;
+  }
+  out.push(text.slice(start));
   return out;
 }
 
-module.exports = { isRowIdName, isRowIdChain, withoutRowIds };
+/** `args` with every row-id item left out; what remains is judged for credential words. */
+function withoutRowIds(args) {
+  return items(String(args)).filter((it) => !itemIsRowId(it)).join(' ');
+}
+
+/** The rule's question: does this call's argument text name a credential? */
+function namesCredential(args) {
+  const parts = items(String(args));
+  return parts.some((it) => itemSpreadsCredential(it))
+    || SENSITIVE_WORD_RE.test(parts.filter((it) => !itemIsRowId(it)).join(' '));
+}
+
+module.exports = { isRowIdName, isRowIdChain, withoutRowIds, namesCredential };

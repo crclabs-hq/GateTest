@@ -15,6 +15,23 @@ const DataIntegrity = require('../src/modules/data-integrity');
 const { isRowIdName } = require('../src/core/record-id-names');
 
 const FIRE = [
+  'JSON.stringify({ tokenId: req.sessionID })',
+  'JSON.stringify({ tokenId: session.id })',
+  'JSON.stringify({ tokenId: req.session.id })',
+  'JSON.stringify({ tokenId: process.env.TOKEN_ID })',
+  'JSON.stringify({ tokenId: env.API_TOKEN_ID })',
+  'JSON.stringify({ secretId: process.env.SECRET_ID })',
+  'JSON.stringify({ tokenId: req.cookies.id })',
+  'JSON.stringify({ tokenId: req.headers.id })',
+  'JSON.stringify({ tokenId: user.passwordResetId })',
+  'JSON.stringify({ tokenId: auth.bearer.id })',
+  'JSON.stringify({ tokenId: x.accessTokenId })',
+  'JSON.stringify({ tokenId: user.sid })',
+  'JSON.stringify({ tokenId: claims.jti })',
+  'JSON.stringify({ ...auth, tokenId: auth.tokenId })',
+  'JSON.stringify({ ...creds, ok: true })',
+  'JSON.stringify({ ...req.session, tokenId: row.id })',
+  'JSON.stringify(process.env.TOKEN_ID)',
   'JSON.stringify({ idToken: auth.idToken })',
   'JSON.stringify({ id_token: body.id_token })',
   'JSON.stringify({ tokenId: rawToken })',
@@ -34,6 +51,11 @@ const FIRE = [
   'JSON.stringify({ password: p, userId: u.id })',
 ];
 const QUIET = [
+  'JSON.stringify([...response.headers])',
+  'JSON.stringify({ tokenId: req.body.id })',
+  'JSON.stringify({ tokenId: req.query.id, secretId: req.params.id })',
+  'JSON.stringify({ ...row, tokenId: row.id })',
+  'JSON.stringify({ tokenId: auth.tokenId, secretId: row.secretId })',
   'JSON.stringify({ tokenId: auth.tokenId, via: "pat" })',
   'JSON.stringify({ tokenId: auth.tokenId })',
   'JSON.stringify({ token_id: row.id })',
