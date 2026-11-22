@@ -1231,7 +1231,7 @@ class SecretsModule extends BaseModule {
    * Stated limits: a secret that is itself a sentence of the vocabulary's own words, under a
    * message-named slot, is judged prose; messages in other languages, with product names or with
    * unusual words keep being reported (a false alarm is the accepted cost). Closed exceptions: a
-   * lone symbol, an interpolation placeholder (`{name}`, `%s`), a file extension from a short
+   * lone symbol, an interpolation slot (`{name}`, `%s`), a file extension from a short
    * list (`.p8`), and an ALL_CAPS name the same file reads from the environment.
    * @param {string} identifier the assigned name, e.g. `InvalidProviderToken`
    * @param {string} value the full quoted value

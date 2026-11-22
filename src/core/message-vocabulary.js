@@ -222,7 +222,7 @@ const EDGE_LEAD = /^[.,!?;:'"()[\]…“”‘’«»]+/;
 const LONE_SYMBOLS = new Set(['/', '&', '-', '–', '—', '•', '+', '|']);
 // A file extension from this closed list ("the .p8 key"): it cannot hide entropy.
 const EXTENSION_TOKEN = /^\.(?:p8|p12|pem|pfx|key|crt|cer|json|env)$/;
-// An interpolation placeholder is a slot for text, not text: `{name}`, `${name}`, `{{name}}`, `%s`, `%d`, `:name`, `{0}`.
+// An interpolation slot is a hole for text, not text: `{name}`, `${name}`, `{{name}}`, `%s`, `%d`, `:name`, `{0}`.
 // The name is letters only and must itself be an ordinary word.
 const PLACEHOLDER = /^(?:\$?\{([A-Za-z]{1,24})\}|\{\{([A-Za-z]{1,24})\}\}|:([A-Za-z]{1,24})|%[sd]|\{\d{1,2}\})$/;
 const ENV_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/;
