@@ -165,6 +165,490 @@ describe('noSlop:banned-line - the stub forms still fire (the control pair)', ()
   it('there are at least 25 stub shapes', () => assert.ok(STUBS.length >= 25));
 });
 
+// Comment forms: every realistic stub comment fires (the second review's list); the UI / input / interpolation prose beside it stays quiet.
+const COMMENT_STUBS = [
+ [
+  "js",
+  "// Currently a placeholder"
+ ],
+ [
+  "js",
+  "// Currently just a placeholder"
+ ],
+ [
+  "js",
+  "// This is currently a placeholder"
+ ],
+ [
+  "js",
+  "// Just a placeholder for now"
+ ],
+ [
+  "js",
+  "// A placeholder until we have real content"
+ ],
+ [
+  "js",
+  "// replace the placeholder with the real logo"
+ ],
+ [
+  "js",
+  "// swap in the real image, this is a placeholder"
+ ],
+ [
+  "js",
+  "// we use a placeholder here"
+ ],
+ [
+  "js",
+  "// uses a placeholder"
+ ],
+ [
+  "js",
+  "// build a real one later, placeholder"
+ ],
+ [
+  "js",
+  "// placeholder image"
+ ],
+ [
+  "js",
+  "// real hero goes here, placeholder"
+ ],
+ [
+  "js",
+  "// temporary placeholder"
+ ],
+ [
+  "js",
+  "// placeholder (will be replaced)"
+ ],
+ [
+  "js",
+  "// Placeholder; remove before release"
+ ],
+ [
+  "js",
+  "// remove placeholder before launch"
+ ],
+ [
+  "js",
+  "// placeholder card"
+ ],
+ [
+  "js",
+  "// placeholder avatar"
+ ],
+ [
+  "js",
+  "// placeholder title"
+ ],
+ [
+  "js",
+  "// placeholder logo"
+ ],
+ [
+  "js",
+  "// placeholder numbers"
+ ],
+ [
+  "js",
+  "// placeholder pricing"
+ ],
+ [
+  "js",
+  "// placeholder values until backend is ready"
+ ],
+ [
+  "js",
+  "// hardcoded placeholder values"
+ ],
+ [
+  "js",
+  "// hardcoded for now (placeholder)"
+ ],
+ [
+  "js",
+  "// not wired up yet - placeholder"
+ ],
+ [
+  "js",
+  "// this page is a placeholder"
+ ],
+ [
+  "js",
+  "// This page is only a placeholder"
+ ],
+ [
+  "js",
+  "// This section is a placeholder"
+ ],
+ [
+  "js",
+  "// This function is a placeholder"
+ ],
+ [
+  "js",
+  "// The handler below is a placeholder"
+ ],
+ [
+  "js",
+  "// The endpoint is a placeholder"
+ ],
+ [
+  "js",
+  "// Dashboard is a placeholder"
+ ],
+ [
+  "js",
+  "// currently returns a placeholder"
+ ],
+ [
+  "js",
+  "// returns a placeholder object"
+ ],
+ [
+  "js",
+  "// a quick placeholder"
+ ],
+ [
+  "js",
+  "// quick placeholder"
+ ],
+ [
+  "js",
+  "// bare placeholder"
+ ],
+ [
+  "js",
+  "// empty placeholder"
+ ],
+ [
+  "js",
+  "// skeleton placeholder"
+ ],
+ [
+  "js",
+  "// a placeholder to be filled in later"
+ ],
+ [
+  "js",
+  "// fill in the placeholder"
+ ],
+ [
+  "js",
+  "// fill this placeholder in"
+ ],
+ [
+  "js",
+  "// placeholder for the future feature"
+ ],
+ [
+  "js",
+  "// placeholder for the real thing"
+ ],
+ [
+  "js",
+  "// is just placeholder"
+ ],
+ [
+  "js",
+  "// only placeholder"
+ ],
+ [
+  "js",
+  "// just placeholder"
+ ],
+ [
+  "js",
+  "/* This is a placeholder */"
+ ],
+ [
+  "js",
+  "/* Placeholder page. */"
+ ],
+ [
+  "js",
+  "x(); // placeholder"
+ ],
+ [
+  "js",
+  "x(); // a placeholder"
+ ],
+ [
+  "js",
+  "return null; // placeholder"
+ ],
+ [
+  "js",
+  "return {}; // placeholder"
+ ],
+ [
+  "js",
+  "export default () => null; // placeholder"
+ ],
+ [
+  "js",
+  "<div>{/* placeholder */}</div>"
+ ],
+ [
+  "js",
+  "<div>{/* just a placeholder */}</div>"
+ ],
+ [
+  "html",
+  "<!-- placeholder -->"
+ ],
+ [
+  "html",
+  "<!-- this is a placeholder -->"
+ ],
+ [
+  "html",
+  "<!-- still a placeholder -->"
+ ],
+ [
+  "js",
+  "// placeholder until the API exists"
+ ],
+ [
+  "js",
+  "// TEMP: placeholder"
+ ],
+ [
+  "js",
+  "// this component is just a placeholder"
+ ],
+ [
+  "js",
+  "// leave as placeholder"
+ ],
+ [
+  "js",
+  "// still a placeholder, wire it up"
+ ],
+ [
+  "js",
+  "// placeholder!!!"
+ ],
+ [
+  "js",
+  "// Placeholder."
+ ],
+ [
+  "js",
+  "/* placeholder */"
+ ],
+ [
+  "js",
+  "// needs real data, placeholder for the demo"
+ ],
+ [
+  "js",
+  "// hard-coded placeholder"
+ ],
+ [
+  "js",
+  "// placeholder \u2014 do not ship"
+ ],
+ [
+  "js",
+  "// FIXME placeholder"
+ ],
+ [
+  "js",
+  "// nothing here yet (placeholder route)"
+ ],
+ [
+  "js",
+  "// this is only a placeholder route"
+ ],
+ [
+  "js",
+  "// default placeholder export"
+ ],
+ [
+  "js",
+  "// TBD placeholder"
+ ],
+ [
+  "js",
+  "// stubbed with a placeholder"
+ ],
+ [
+  "js",
+  "// placeholder result"
+ ],
+ [
+  "js",
+  "// placeholder component"
+ ],
+ [
+  "js",
+  "// placeholder function"
+ ],
+ [
+  "js",
+  "// placeholder test"
+ ],
+ [
+  "js",
+  "// placeholder so the build passes"
+ ],
+ [
+  "js",
+  "// wire this placeholder up"
+ ],
+ [
+  "js",
+  "// still just a placeholder"
+ ],
+ [
+  "js",
+  "// remove this placeholder"
+ ],
+ [
+  "js",
+  "// the page is a placeholder"
+ ],
+ [
+  "js",
+  "// not real, placeholder"
+ ],
+ [
+  "js",
+  "// placeholder route"
+ ],
+ [
+  "js",
+  "// placeholder view"
+ ],
+ [
+  "js",
+  "// placeholder button"
+ ],
+ [
+  "js",
+  "// placeholder endpoint"
+ ],
+ [
+  "js",
+  "// placeholder id"
+ ],
+ [
+  "js",
+  "// placeholder token"
+ ],
+ [
+  "js",
+  "// placeholder URL"
+ ],
+ [
+  "js",
+  "// placeholder - replace later"
+ ],
+ [
+  "js",
+  "// is a placeholder for the feature"
+ ],
+ [
+  "js",
+  "// ship placeholder"
+ ],
+ [
+  "js",
+  "// aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa placeholder for now"
+ ]
+];
+const COMMENT_TERMS = [
+ [
+  "js",
+  "// An interpolation placeholder is a slot for text, not text: `{name}`, `%s`.\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// the placeholder is shown until load\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// the placeholder attribute is not announced\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// neutralised span becomes a placeholder carrying the block's nonce and an\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// a placeholder is missing, duplicated, altered or unknown. A file is never\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// Placeholders are recognised only in a recognised placeholder FORM: the whole\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// True only when the WHOLE body is a placeholder: masks, placeholder words, or a published example.\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// Unset renders the placeholder rather than \"Prefer not to say\" - an\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "/** Shows an upload placeholder after the block at `position`. */\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "/** Replaces the placeholder with `markdown`, as blocks after its block. */\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// card remounted by a reorder would hide its placeholder.\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// Without it the generic placeholder shows.\nexport const a = 1;\n"
+ ],
+ [
+  "jsx",
+  "export const A = () => <div>{/* Stats Chart Placeholder */}</div>;\n"
+ ],
+ [
+  "js",
+  "// the in-grid ghost renders only a faint dashed placeholder at the snapped\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// Calculate placeholder height from metadata aspect ratio\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// Render a placeholder div with correct dimensions to preserve scroll height\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// Reset the template recipient to the anonymous \"Viewer\" placeholder by its id\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// they become SQL placeholder names and must not be client-controlled.\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// is shown as the placeholder - inline where it lands,\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  " * @generated from field: string placeholder = 1;\nexport const a = 1;\n"
+ ]
+];
+
+describe('noSlop:banned-line - placeholder in comments fires unless the comment names the UI concept', () => {
+  COMMENT_STUBS.forEach(([ext, text], i) => it(`stub ${i + 1}: ${text.trim().slice(0, 60)}`, async () => fires(`src/c${String(i).padStart(3, '0')}.${ext}`, `${text}\n`)));
+  COMMENT_TERMS.forEach(([ext, text], i) => it(`term ${i + 1}: ${text.trim().split('\n')[0].slice(0, 60)}`, async () => quiet(`src/t${String(i).padStart(3, '0')}.${ext}`, text)));
+  it('has at least 15 quiet twins', () => assert.ok(COMMENT_TERMS.length >= 15));
+});
+
 describe('noSlop:banned-line - one line map, the same answer as literalKindAt', () => {
   it('agrees on every column of generated lines', () => {
     const { literalKindAt } = require('../src/core/source-strip');

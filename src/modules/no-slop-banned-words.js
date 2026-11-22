@@ -32,26 +32,48 @@
  *                                     or ends it), stand-in copy (the word beside
  *                                     text, copy, content, data, image, title,
  *                                     description, name, value), a stand-in asset
- *                                     (`/placeholder.png`, via.placeholder.com),
+ *                                     (an image file or a stand-in image host),
  *                                     a whole value that is returned, assigned or
  *                                     defaulted, or the value of a content key
  *                                     (alt, title, label, text, children...).
  *                                     Quiet: prose that mentions the word, the
  *                                     value of a key named for the word, a compared
  *                                     or enum value (`=== "..."`, `kind: "..."`)
- *     comment ....................... fires on stand-in evidence: the word opens
- *                                     the comment or is the whole comment; it sits
- *                                     beside copy / data / text / content / value /
- *                                     image / handler / page / screen / response /
- *                                     stats / implementation / code / logic; it
- *                                     follows using, use(s), return(s), for, as a;
- *                                     mock, fake, dummy, sample, stand-in or
- *                                     temporary is in the comment; the word alone in parentheses;
- *                                     "this is" + the word; replace this
- *                                     word; a quoted whole value.
- *                                     Quiet: a comment that only describes
- *                                     placeholders ("the placeholder is shown
- *                                     until load")
+ *     comment ....................... FIRES unless the comment carries positive
+ *                                     evidence that it names the UI / input /
+ *                                     interpolation concept AND no stub signal is
+ *                                     present. Hard stub signals (always fire): the
+ *                                     word opens or is the whole comment; just /
+ *                                     only / still / currently + (up to 2 words)
+ *                                     the word; temporary, quick, hard-coded,
+ *                                     stubbed, dummy, fake, mock, bare, empty,
+ *                                     skeleton, default, sample, fallback + the
+ *                                     word; TBD, for now, later, yet, goes here,
+ *                                     to be built / replaced, until we / someone /
+ *                                     real / the API, before launch; wire, fill,
+ *                                     remove, replace, leave, ship within 30
+ *                                     characters of it; a quoted whole value.
+ *                                     Soft signals ("is / as / be a" + the word,
+ *                                     the word + "for"): fire unless the comment
+ *                                     defines placeholder recognition (placeholder
+ *                                     words / forms / names / detectors).
+ *                                     Term evidence: (a) UI behaviour: the word is
+ *                                     the subject of is shown / rendered / hidden /
+ *                                     replaced / empty / missing / recognised, or
+ *                                     shows / renders / appears / carries, or the
+ *                                     object of show(s) / render(s) / hide(s) /
+ *                                     keep(s) / set(s) / replaces / settles into;
+ *                                     "until load", "while loading". (b) a
+ *                                     qualifying noun: attribute, prop, option,
+ *                                     token, slot, syntax, colour, selector, words,
+ *                                     forms, rows, entries, height, div, sections;
+ *                                     input / select / field / search / avatar /
+ *                                     upload / interpolation / template / sql /
+ *                                     query / drop / dashed / drag / ghost + the
+ *                                     word; "{name}" or "%s" beside it. (c) an
+ *                                     identifier (PascalCase compound, the JSX tag),
+ *                                     a quoted name ("Viewer" + the word), two
+ *                                     capitalised words + the word, a protobuf field.
  *
  * Every judgement reads a bounded window around the match and the line's
  * string / comment map is built once per line, so the pass is linear in the
@@ -72,20 +94,47 @@ const WINDOW = 160;
 const MARKER_NAMES = new Set(['todo', 'fixme', 'xxx', 'hack', 'tbd']);
 const CONTENT_KEYS = new Set(['alt', 'title', 'label', 'aria-label', 'text', 'children', 'content', 'name', 'description', 'body', 'heading', 'caption', 'message', 'subtitle', 'summary']);
 
-// A comment that says the code is, or uses, a stand-in. Anything else is prose about the word.
-const STUB_COMMENT_RES = [
-  /\b(?:this|that|it|these|here)\s+(?:is|are|will\s+be|should\s+be|stays?)\s+(?:(?:just|only|a|an|temporary|temp)\s+)*placeholder/i,
-  /\b(?:temporary|temp|dummy|fake|stub|interim|mock|sample|stand-in|standin)\b[^.]{0,40}\bplaceholder|\bplaceholder\b[^.]{0,40}\b(?:mock|fake|dummy|sample|stand-in|temporary)\b/i,
-  new RegExp(`\\bplaceholder\\s+(?:${COPY.slice(3, -1)}|handler|page|screen|response|stats|implementation|impl\\w*|code|logic|for\\s+(?:now|later|the\\s+real|real|a\\s+real|future)|until|only)\\b`, 'i'),
-  /\b(?:using|use|uses|return|returns|returning|for|as\s+an?)\s+(?:an?\s+|the\s+)?placeholder\b/i,
-  /\(placeholder\)/i,
-  /\b(?:replace|swap\s+out|fill\s+in)\b[^.]{0,24}\bplaceholder/i,
-  /\bplaceholder\b[^.]{0,20}\b(?:replace|swap)\b/i,
-  /\b(?:copy|text|content|data|values?|image|handler|page|screen|response|stats)\s+placeholder\b/i,
-  /placeholder\b[^.]{0,24}\bto\s+be\s+(?:replaced|filled|done|swapped)/i,
+// The stand-in word in a COMMENT fires unless the comment carries positive evidence that it names the
+// UI / input / interpolation concept, and no stub signal is present. Three tiers, in this order:
+//  1. HARD stub signals: fire even with term evidence (the comment opens with the word is checked by the caller).
+//  2. SOFT stub signals ("is a ...", "... for the ..."): fire unless the comment is defining placeholder recognition.
+//  3. Term evidence (a) UI behaviour, (b) a qualifying noun / interpolation form, (c) an identifier or a quoted name.
+// Anything else is the default: fires. Regex literals, not built strings: this file must pass its own gate.
+const W = '(?:\\w+\\s+)';
+const HARD_COMMENT_RES = [
+  new RegExp(`\\b(?:just|only|still|currently|simply|temporarily)\\s+${W}{0,2}placeholder\\b`, 'i'),
+  new RegExp(`\\b(?:temporary|temp|quick|hard-?coded|stubbed?|dummy|fake|mock|bare|empty|skeleton|interim|stand-in|default|sample|fallback)["'\`]?\\s+${W}{0,2}placeholder\\b`, 'i'),
+  /\b(?:TBD|for\s+now|for\s+later|later|yet|goes\s+here|will\s+be\s+(?:replaced|filled|built)|to\s+be\s+(?:built|filled|replaced|done|swapped))\b/i,
+  /\buntil\s+(?:we|someone|there|real|implemented|ready|available|launch|the\s+(?:api|backend|real|feature|data))\b/i,
+  /\bbefore\s+(?:launch|release|ship\w*|merge)\b/i,
+  /\b(?:wire[ds]?|wiring|fill(?:ed)?|remove|replace|leave|ship)\b[^.]{0,30}\bplaceholder\b|\bplaceholder\b[^.]{0,30}\b(?:wire[ds]?|fill|remove|replace|leave|ship)\b/i,
   /(?<![\w$])(["'`])placeholder\1/i,
   /^\s*(?:an?\s+|the\s+)?placeholder[\s.!:]*(?:\*\/|-->)?\s*$/i,
 ];
+const SOFT_COMMENT_RES = [
+  /\b(?:is|are|be|(?<!(?:shown|displayed|rendered)\s)as|being)\s+(?:(?:just|only|still|currently|simply|a|an|the|temporary)\s+)*placeholder\b/i,
+  /\bplaceholder\s+for\b/i,
+];
+const NOUNS_AFTER = 'attributes?|props?|options?|tokens?|slots?|syntax|variables?|colou?rs?|styles?|selectors?|pseudo\\w*|char\\w*|glyphs?|words?|forms?|names?|detect\\w*|recogni\\w*|heights?|widths?|sizes?|dimensions?|divs?|elements?|rows?|entries|sections?';
+const NOUNS_BEFORE = 'input|select|field|search|avatar|image-upload|upload|interpolation|template|format|sql|query|drop|dashed|drag|ghost';
+const DET = '(?:the|a|an|its|their|this|that|our)';
+const TERM_COMMENT_RES = [
+  // (a) UI behaviour: the word as subject or object of a behaviour verb, or "until load"
+  new RegExp(`\\bplaceholders?\\s+${W}{0,3}(?:is|are|gets?|stays?|was|were|becomes?)\\s+${W}{0,2}(?:shown|displayed|rendered|visible|hidden|replaced|removed|swapped|used|empty|missing|duplicated|altered|unknown|recogni[sz]ed|detected|treated|ignored|skipped|rejected|accepted|counted|matched|updated)\\b`, 'i'),
+  /\bplaceholders?\s+(?:shows?|renders?|appears?|disappears?|fades?|carr(?:y|ies|ying)|marks?|marking|settles?|keeps?|swaps?)\b/i,
+  new RegExp(`\\b(?:shows?|renders?|displays?|hides?|styles?|keeps?|sets?|passes|becomes?|replaces|creates?|settles\\s+into|(?:is|are)\\s+(?:shown|displayed|rendered)\\s+as|falls\\s+back\\s+to)\\s+${DET}\\s+${W}{0,2}placeholder\\b`, 'i'),
+  /\b(?:until\s+(?:it\s+)?load(?:s|ed)?|while\s+loading)\b/i,
+  // (b) a qualifying or qualified input / markup / interpolation noun
+  new RegExp(`\\bplaceholders?\\s+(?:${NOUNS_AFTER})\\b|\\b(?:${NOUNS_BEFORE})\\s+placeholders?\\b`, 'i'),
+  /\bplaceholders?\s+text\s+of\b|::placeholder|\bplaceholders?\s+(?:in|of|on)\s+(?:the\s+|an?\s+)?(?:form|input|field|select|textarea)\b/i,
+  /\bstring\s+placeholder\b|\bplaceholder\s*=\s*\d+/,
+  /\bplaceholders?\b[^.]{0,40}(?:\{\w{0,24}\}|%[sd]|\$\d)/i,
+  // (c) an identifier or a quoted / capitalised name
+  /<Placeholder|\w[a-z]Placeholder|placeholder[A-Z]|[`"'][\w-]+[`"']\s+placeholder\b|\bplaceholder\s+[`"'][\w-]+[`"']|[`]placeholder[`]/,
+  /\b[A-Z][a-z]+\s+(?:[A-Z][a-z]+\s+)?Placeholder\b/,
+];
+// Defining placeholder recognition ("placeholder words", "placeholder forms") answers a SOFT signal, never a hard one.
+const RECOGNITION_RE = /\bplaceholder\s+(?:words?|forms?|names?|detect\w*|recogni\w*)\b/i;
 
 const STRING_VALUE_CONTEXT_RE = /(?:\breturn|=>|\|\||\?\?|(?<=\s)=(?![=>]))\s*$/;
 const isQuote = (c) => c === '"' || c === "'" || c === '`';
@@ -279,7 +328,10 @@ function commentText(raw, index, open) {
 
 function placeholderInComment(raw, m, open) {
   if (leadsComment(raw, m.index)) return true;
-  return STUB_COMMENT_RES.some((re) => re.test(commentText(raw, m.index, open)));
+  const text = commentText(raw, m.index, open);
+  if (HARD_COMMENT_RES.some((re) => re.test(text))) return true;
+  if (SOFT_COMMENT_RES.some((re) => re.test(text))) return !RECOGNITION_RE.test(text);
+  return !TERM_COMMENT_RES.some((re) => re.test(text));
 }
 
 /** The key an attribute or property value sits under: `alt="x"`, `{ title: "x" }`. */
@@ -327,7 +379,7 @@ function placeholderStubs(raw, kindAt, isCode) {
   return out;
 }
 
-/** Stand-in assets a quiet-word rule must not hide: `/placeholder.png` is matched by PLACEHOLDER_RE only after a dot. */
+/** Stand-in assets a quiet-word rule must not hide: an image host name is never reached by the word regex. */
 function placeholderAssets(raw, kindAt) {
   const out = [];
   for (const m of raw.matchAll(new RegExp(ASSET_RE.source, 'gi'))) {
