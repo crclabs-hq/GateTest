@@ -727,6 +727,7 @@ class SecurityModule extends BaseModule {
       result.addCheck('security:not-checked', true, {
         severity: 'info',
         notChecked: true,
+        partial: true,
         message: `Security scan stopped at its time budget (${Math.round((budgetMs * MODULE_BUDGET_SHARE) / 1000)}s of the module's ${Math.round(budgetMs / 1000)}s): ` +
           `${this._notAnalysed} file(s) not analysed by the scan that was cut` +
           `${budgetSkipped.length ? `; not run at all: ${budgetSkipped.join(', ')}` : ''}. Findings cover only the rest.`,
@@ -1606,6 +1607,7 @@ class SecurityModule extends BaseModule {
           line: nc.line,
           severity: 'info',
           notChecked: true,
+          partial: true,
           message: nc.reason === 'budget'
             ? `WebView HTML rules: not checked past line ${nc.line} of ${relPath} (work budget reached); findings above that line stand`
             : `WebView HTML rules: not checked at line ${nc.line} of ${relPath} (${nc.count} WebView tag(s) longer than ${MAX_TAG_CHARS} characters were skipped)`,

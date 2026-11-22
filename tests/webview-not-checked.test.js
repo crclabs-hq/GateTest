@@ -64,6 +64,17 @@ describe('work budget exhausted: one note, no exception, earlier findings stand'
   }
 });
 
+describe('the grade reads the note (amber "Passed, N not checked", #9973)', () => {
+  it('deriveModuleCoverage counts the module as not checked and completenessOf says partial', () => {
+    const { deriveModuleCoverage, completenessOf } = require('../website/app/lib/health-score');
+    const r = run(tagOfBody(20001));
+    const cov = deriveModuleCoverage([{ module: 'security', status: 'passed', checks: r.notes }, { module: 'lint', status: 'passed', checks: [] }, { module: 'syntax', status: 'passed', checks: [] }]);
+    assert.strictEqual(cov.notChecked.length, 1);
+    assert.match(cov.notChecked[0].reason, /^WebView HTML rules: not checked/);
+    assert.strictEqual(completenessOf(cov).state, 'partial');
+  });
+});
+
 describe('the tag cap', () => {
   it('19,999 and 20,000 characters are judged; 20,001 is not judged and says so', () => {
     assert.strictEqual(MAX_TAG_CHARS, 20000);
