@@ -283,13 +283,6 @@ function withoutDocumentedExamples(text, examples) {
   }
   return out;
 }
-// A run that starts like a vendor credential is key material whatever its length
-// (`sk-abc123`, `hf_abc`, `dop_v1_abc`, `glrt-abc`, a JWT header, an npm or PyPI
-// token...). Judged on every run of a candidate sentence.
-const KEY_PREFIX_RUN_RE = /^(?:eyJ|AIza|ya29\.|1\/\/|whsec_|(?:sk|pk|rk)[_-]|sk-ant|(?:ghp|gho|ghs|ghu|ghr)_|github_pat_|xox[a-z]-|gl[a-z]{2,4}-|hf_|do[opr]_v1_|AKIA|ASIA|SG\.|npm_|pypi-|shp[a-z]{2}_|AT[AC]TT|(?:AC|SK)[0-9a-f]{32}|dapi|Bearer$)/;
-// Fewer runs than this is a phrase a passphrase can be; six is the existing
-// description-table threshold (isDescriptionMapEntry).
-const TOKEN_PROSE_MIN_RUNS = 6;
 // A slot with one of these words never takes the sentence exemption: a word list
 // (a mnemonic, a diceware phrase) is a credential there.
 const PASSPHRASE_SLOT_WORDS = new Set(['password', 'passwd', 'pwd', 'pw', 'pass', 'passcode', 'passphrase', 'phrase', 'secret', 'secrets',
@@ -297,30 +290,6 @@ const PASSPHRASE_SLOT_WORDS = new Set(['password', 'passwd', 'pwd', 'pw', 'pass'
 // A slot that names a MESSAGE for a person (`InvalidProviderToken`), not a credential slot.
 const MESSAGE_LEAD_WORDS = new Set(['invalid', 'expired', 'missing', 'bad', 'unknown', 'unexpected', 'wrong', 'failed', 'rejected', 'denied']);
 const MESSAGE_ANY_WORDS = new Set(['error', 'errors', 'message', 'msg', 'description', 'desc', 'label', 'title', 'hint', 'reason', 'text', 'help', 'tooltip', 'placeholder', 'caption']);
-// Function words: a sentence for a human carries them at a real rate, a word list does not.
-const FUNCTION_WORDS = new Set(('the a an is are was were be been to of and or but not no do does did your you we it its this that these those '
-  + 'for in on at by with from as if so than then too use used please check must should can could will would has have had may might '
-  + 'into out up over under before after again once here there when where which who what why how all any each other more most').split(' '));
-// A sentence that ANNOUNCES a value ("the token is X", "use the token X", "password: X") is
-// not a message about a credential, it holds one, whatever X looks like.
-const ANNOUNCED_VALUE_RES = [
-  /\b(?:token|key|password|secret|passcode|credential|pin|code)\b(?:\s+\S+){0,5}?\s+(?:is|are)\s+(\S+)/gi,
-  /\b(?:token|key|password|secret|passcode|credential|pin|code)\s*[:=]\s*(\S+)/gi,
-  /\b(?:use|using|with|try|enter|paste|set)\s+(?:the\s+|this\s+|your\s+|a\s+)?(?:token|key|password|secret|passcode|credential)\s+(\S+)/gi,
-];
-// What may follow "is" in an ordinary message about a token.
-const MESSAGE_PREDICATES = new Set(['valid', 'invalid', 'expired', 'revoked', 'missing', 'required', 'empty', 'wrong', 'incorrect', 'unknown',
-  'unavailable', 'disabled', 'malformed', 'rejected', 'denied', 'stale', 'old', 'short', 'long']);
-// A joined run that is a known identifier inside a sentence: an ALL_CAPS env name, a file name with a
-// known extension, a dotted domain, a version.
-const KNOWN_IDENTIFIER_RES = [
-  /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/,
-  /^[\w-]+\.(?:p8|p12|pem|pfx|json|ya?ml|toml|env|ini|cfg|conf|txt|md|key|crt|cer|js|ts|py)$/i,
-  /^[a-z0-9-]+(?:\.[a-z0-9-]+){0,2}\.(?:com|org|net|io|dev|app|ai|co|gov|edu)$/i,
-  /^v?\d{1,3}(?:\.\d{1,3}){1,3}$/,
-];
-// Invisible and format characters: a value carrying one is hiding its shape, so it is reported.
-const INVISIBLE_RE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/;
 const SYNTHETIC_RUN_RE = /(.)\1{5,}|(.{2,4})\2{3,}/;
 const KEY_MATERIAL_RE = /[A-Za-z0-9+/=]{48,}/g;
 const SEQUENTIAL_RUN = 8;
@@ -386,6 +355,7 @@ const {
   FILENAME_VALUE_RE, CREDENTIAL_SHAPE_MIN_LENGTH, isCredentialShaped, assignmentNamesSomething,
   connectionStringIsInert, isPlaceholderValue, resolveExpansions, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, isEnvNameTableEntry, envNamesReadIn, quoteInsideProseString, jsonKeyIsCredential,
 } = require('../core/secret-value-shape');
+const { isMessageText } = require('../core/message-vocabulary');
 
 /**
  * Words that mark an env-var NAME as secret-bearing for the Fallback Secret
@@ -1195,23 +1165,20 @@ class SecretsModule extends BaseModule {
 
   /**
    * `InvalidProviderToken: "APNS_KEY_ID / APNS_TEAM_ID do not match the .p8 key, or the key was revoked"`
-   * (Sazvy, alecrae.com PR 9980): an error-message map whose KEY ends in
-   * `Token` and whose value is a sentence for a person. The exemption needs ALL of:
-   *   - the slot names a message (leads with Invalid/Expired/Missing/Bad/Unknown...
-   *     or holds error/message/description/label/title/hint/reason...), and holds no
-   *     passphrase word (password, secret(s), cred(s), pw, passcode, phrase, seed,
-   *     mnemonic, recovery, wallet);
-   *   - the value reads as a sentence: six or more runs, sentence punctuation or a
-   *     capitalised first letter, and function words (the, is, to, your, please...)
-   *     in at least a quarter of the runs. A list of dictionary nouns has none;
-   *   - no run is key-shaped: a vendor prefix (or `Bearer`) at any length, a letters-and-
-   *     digits mix of 6+ characters, a hex-looking run of 8+, 6+ digits, letters-only
-   *     of 14+, any `x=y` or `//user@` pair, or a non-function word of 4+ letters
-   *     with no vowel or a run of four consonants (random lowercase groups).
-   * Heuristic limits, stated plainly: a random lowercase run of 4-13 letters that
-   * has vowels and no long consonant cluster, padded with a real sentence under a
-   * message-named slot, is judged prose. Bare `token = "is this real"` and every
-   * credential slot stay reported (pinned by secrets-non-secret-values).
+   * (Sazvy, alecrae.com PR 9980): an error-message map whose KEY ends in `Token` and whose value is
+   * a sentence for a person. The test is inverted: the value is prose only when EVERY token of it
+   * is positively known to be an ordinary message word (src/core/message-vocabulary.js), so any
+   * digit, symbol, underscore, dot, non-ASCII letter, unlisted word or interior capital makes it a
+   * candidate credential, reported as before. All of these are also needed:
+   *   - the slot names a message (leads with Invalid/Expired/Missing/Bad/Unknown..., or holds
+   *     error/message/description/label/title/hint/reason...) and holds no passphrase word
+   *     (password, secret(s), cred(s), pw, passcode, phrase, seed, mnemonic, recovery, wallet);
+   *   - at least three words, with function words (the, is, to, your, please...) in a quarter.
+   * Stated limits: a secret that is itself a sentence of the vocabulary's own words, under a
+   * message-named slot, is judged prose; messages in other languages, with product names or with
+   * unusual words keep being reported (a false alarm is the accepted cost). Closed exceptions: a
+   * lone symbol, an interpolation placeholder (`{name}`, `%s`), a file extension from a short
+   * list (`.p8`), and an ALL_CAPS name the same file reads from the environment.
    * @param {string} identifier the assigned name, e.g. `InvalidProviderToken`
    * @param {string} value the full quoted value
    * @returns {boolean}
@@ -1220,61 +1187,7 @@ class SecretsModule extends BaseModule {
     const slot = String(identifier).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.toLowerCase());
     if (slot.some((w) => PASSPHRASE_SLOT_WORDS.has(w))) return false;
     if (!(MESSAGE_LEAD_WORDS.has(slot[0]) || slot.some((w) => MESSAGE_ANY_WORDS.has(w)))) return false;
-    if (INVISIBLE_RE.test(value) || this._announcesValue(value)) return false;
-    const raw = String(value).trim().split(/\s+/).filter(Boolean);
-    const runs = raw.map((r) => r.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '')).filter(Boolean);
-    if (runs.length < TOKEN_PROSE_MIN_RUNS) return false;
-    if (!(/[.,;:!?]/.test(raw.join(' ')) || /^[A-Z]/.test(runs[0]))) return false;
-    if (/\w=\w|:\/\/[^\s/]*@|Bearer\s/i.test(value)) return false;
-    const vendor = buildSecretPatterns().filter((p) => !IDENTIFIER_KEYED_TYPES.has(p.type));
-    if (vendor.some((p) => new RegExp(p.regex.source, p.regex.flags.replace('g', '')).test(value))) return false;
-    const fn = runs.filter((r) => FUNCTION_WORDS.has(r.toLowerCase())).length;
-    if (fn * 4 < runs.length) return false;
-    return !raw.some((r) => this._runIsCandidateCredential(r));
-  }
-
-  /** "the token is X", "token: X", "use the token X" with X a word that is not a function word or a plain predicate. */
-  _announcesValue(value) {
-    const text = String(value);
-    return ANNOUNCED_VALUE_RES.some((re) => {
-      re.lastIndex = 0;
-      for (let m = re.exec(text); m; m = re.exec(text)) {
-        const next = m[1].replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '').toLowerCase();
-        if (next && !FUNCTION_WORDS.has(next) && !MESSAGE_PREDICATES.has(next)) return true;
-      }
-      return false;
-    });
-  }
-
-  /**
-   * Is this whitespace-separated run of a sentence a candidate credential? A run joined by
-   * `_ - . : / = + ~ @ # |` is one unless it is a known identifier (APNS_KEY_ID, key.p8, a
-   * domain, a version) or holds at most one `-` or `.`; the shape checks run on the joined run
-   * with its separators removed AND on each part.
-   * @param {string} rawRun
-   * @returns {boolean}
-   */
-  _runIsCandidateCredential(rawRun) {
-    const t = rawRun.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '');
-    if (!t) return false;
-    if (KEY_PREFIX_RUN_RE.test(rawRun) || KEY_PREFIX_RUN_RE.test(t)) return true;
-    const parts = t.split(/[_\-.:/=+~@#|]+/).filter(Boolean);
-    if (parts.length > 1) {
-      if (KNOWN_IDENTIFIER_RES.some((re) => re.test(t))) return false;
-      const joins = t.match(/[_\-.:/=+~@#|]/g) || [];
-      if (/_/.test(t) || joins.length >= 2 || joins.length !== parts.length - 1) return true;
-      return [parts.join(''), ...parts].some((x) => this._partIsKeyShaped(x));
-    }
-    return this._partIsKeyShaped(t);
-  }
-
-  _partIsKeyShaped(r) {
-    if (KEY_PREFIX_RUN_RE.test(r)) return true;
-    if (r.length >= 6 && /[A-Za-z]/.test(r) && /\d/.test(r)) return true;
-    if (r.length >= 8 && /^[0-9a-f]+$/i.test(r)) return true;
-    if (/\d{6,}/.test(r) || (/^[A-Za-z]+$/.test(r) && r.length >= 14)) return true;
-    const plain = /^[A-Za-z]{4,}$/.test(r) && !FUNCTION_WORDS.has(r.toLowerCase());
-    return plain && (!/[aeiouy]/i.test(r) || /[^aeiouy]{4,}/i.test(r));
+    return isMessageText(value, this._readNames);
   }
 
   _looksLikeProse(match, scanLine, m, lines, lineIdx) {

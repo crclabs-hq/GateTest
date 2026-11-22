@@ -36,6 +36,8 @@ const JWT = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJ4In0', 'c2lnbmF0dXJl'].join('.'
 describe('Token pattern: an English sentence value is not a secret', () => {
   it('QUIET: the two Sazvy lines', async () => {
     assert.equal(await fires([
+      'const keyId = process.env.APNS_KEY_ID;',
+      'const teamId = process.env.APNS_TEAM_ID;',
       'const REASONS = {',
       '  InvalidProviderToken: "APNS_KEY_ID / APNS_TEAM_ID do not match the .p8 key, or the key was revoked",',
       '  ExpiredProviderToken: "the provider token is too old; check the box clock",',
@@ -167,7 +169,89 @@ describe('Token pattern: joined runs and announced values in a sentence still fi
   for (const [name, src] of Object.entries(rows)) it(`FIRES: ${name}`, async () => { assert.equal(await fires(src), true); });
   it('QUIET (kept): the two intended message strings and their direct variants', async () => {
     assert.equal(await fires('export const InvalidProviderToken = "The provider token you supplied is not valid.";\n'), false);
-    assert.equal(await fires('const messages = { InvalidProviderToken: "APNS_KEY_ID / APNS_TEAM_ID do not match the .p8 key, or the key was revoked" };\n'), false);
+    assert.equal(await fires('const k = process.env.APNS_KEY_ID; const t = process.env.APNS_TEAM_ID;\nconst messages = { InvalidProviderToken: "APNS_KEY_ID / APNS_TEAM_ID do not match the .p8 key, or the key was revoked" };\n'), false);
     assert.equal(await fires('const m = { InvalidProviderToken: "The token is expired, sign in again to get a new one." };\n'), false);
+  });
+});
+
+// Fourth review: the test is inverted. A value is prose only when EVERY token is a known message word.
+const { isKnownWord, isMessageText, VOCABULARY } = require('../src/core/message-vocabulary');
+const slotFires = (slot, v) => fires(`const ${slot} = "${v}";\n`);
+describe('Token pattern: prose only when every token is a known message word', () => {
+  it('the vocabulary is a frozen set of ordinary words, 1500 to 2500 of them', () => {
+    assert.ok(VOCABULARY.size >= 1500 && VOCABULARY.size <= 2500, `size ${VOCABULARY.size}`);
+    assert.throws(() => VOCABULARY.add('tiger'), TypeError);
+    for (const w of ['horse', 'tiger', 'lamp', 'battery', 'staple', 'monkey', 'dishwasher', 'stoic', 'curie', 'purple', 'abandon', 'bapomedi']) {
+      assert.equal(isKnownWord(w), false, w);
+    }
+  });
+  it('strict suffix rule: a listed stem plus -s/-es/-ed/-d/-ing/-ly, nothing else', () => {
+    for (const w of ['expired', 'tokens', 'tried', 'stopped', 'running', 'quickly', 'signing', 'supplied', 'matches']) assert.equal(isKnownWord(w), true, w);
+    for (const w of ['tigers', 'lamped', 'horsing', 'bapomedis', 'sd']) assert.equal(isKnownWord(w), false, w);
+  });
+  const QUIET = {
+    'plain sentence': 'The provider token you supplied is not valid.',
+    'contractions': "We couldn't verify your token, so don't worry, it's safe to sign-in again.",
+    'hyphenated': 'Please re-enter your password and sign-in again, e-mail support if it fails.',
+    'possessive': "The user's token has expired, please request a new one.",
+    'placeholder braces': 'Your token {name} has expired, please sign in again.',
+    'placeholder percent': 'The token %s is not valid, please try again later.',
+    'placeholder mustache': 'Sorry {{name}}, your session has expired and you must sign in again.',
+    'placeholder dollar': 'The token ${name} is not valid, so please sign in again.',
+    'placeholder colon': 'The token :name is not valid, so please sign in again.',
+    'placeholder index': 'The token {0} is not valid, so please sign in again.',
+    'ALL CAPS vocabulary words': 'SESSION EXPIRED, PLEASE SIGN IN AGAIN.',
+    'a plain predicate': 'The token is valid and the key is missing.',
+  };
+  for (const [name, v] of Object.entries(QUIET)) it(`QUIET: ${name}`, async () => { assert.equal(await slotFires('InvalidToken', v), false); });
+  const FIRE = {
+    'letters, one symbol (!)': 'The value Xk!qZvJwMpDlHrTbN is not valid, so please sign in again.',
+    'letters, one symbol ($)': 'The value Hq$ZvKmRtLwYpNxBcA is not valid, so please sign in again.',
+    'digits and a symbol': 'The value 48*2913 is not valid, so please sign in again.',
+    'a joined run': 'The token is wandering_tiger_house_lamp so please do not share it.',
+    'a kebab run': 'The token is correct-horse-battery-staple so please do not share it.',
+    'a dotted run': 'The token is tiger.lamp so please do not share it.',
+    'a pronounceable non-word': 'The token is bapomedi so please do not share it.',
+    'a pronounceable non-word, capitalised': 'The token is Banomekufi so please do not share it.',
+    'camelCase': 'The token is wanderingTigerHouse so please do not share it.',
+    'a non-ASCII run': 'The token is бапомеди so please do not share it.',
+    'a zero-width character inside a word': 'The tok​en is not valid, so please sign in again.',
+    'a backtick': 'The token `abc` is not valid, so please sign in again.',
+    'an ALL_CAPS name the file does not read': 'The token API_SECRET_NAME is not valid, so please sign in again.',
+    'a file extension outside the list': 'The token .p9 is not valid, so please sign in again.',
+    'a placeholder with a digit': 'Your token {token1} has expired, please sign in again.',
+    'two hyphens': 'The token is state-of-the-art so please do not share it.',
+    'a hex run': 'The token is deadbeef so please do not share it.',
+    'announce, then a vocabulary-free value': 'The token is valid; then use xq9 to sign in again please.',
+  };
+  for (const [name, v] of Object.entries(FIRE)) it(`FIRES: ${name}`, async () => { assert.equal(await slotFires('InvalidToken', v), true); });
+  it('placeholders: only a bare interpolation of an ordinary word is accepted by the judge', () => {
+    // Other shapes are already quiet on main through the format-template rule, so this is asserted on the judge.
+    for (const v of ['Your token <token> has expired, please sign in again.', 'Your token {user_name} has expired, please sign in again.',
+      'Your token {userName} has expired, please sign in again.', 'Your token {{user.name}} has expired, please sign in again.']) {
+      assert.equal(isMessageText(v), false, v);
+    }
+  });
+  it('FIRES: every vocabulary word but only two of them is not a sentence (fewer than three words)', () => {
+    assert.equal(isMessageText('Token expired'), false);
+  });
+  it('FIRES: a list of vocabulary nouns with no function words (no sentence evidence)', () => {
+    assert.equal(isMessageText('session account request response status version limit'), false);
+  });
+  it('limit, stated: a secret that is itself a sentence of vocabulary words is judged prose', async () => {
+    assert.equal(await slotFires('InvalidToken', 'The token is expired and the key is missing.'), false);
+  });
+  it('consistency: the same sentence is quiet on one line and on the next', async () => {
+    const v = 'The provider token you supplied is not valid.';
+    assert.equal(await fires(`const o = {\n  InvalidProviderToken:\n    "${v}",\n};\n`), await slotFires('InvalidProviderToken', v));
+  });
+  it('perf: 1 MB of vocabulary words judged in under 700 ms, in linear time', () => {
+    const big = 'the token is not valid, '.repeat(Math.ceil(1e6 / 24)).slice(0, 1e6);
+    const t0 = Date.now();
+    isMessageText(big);
+    assert.ok(Date.now() - t0 < 700, `took ${Date.now() - t0} ms`);
+    const t1 = Date.now();
+    isMessageText(`${'a'.repeat(1e6)} is not valid`);
+    assert.ok(Date.now() - t1 < 700, `long run took ${Date.now() - t1} ms`);
   });
 });
