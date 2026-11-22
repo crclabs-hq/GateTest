@@ -263,6 +263,334 @@ function isTrivialShell(body, raw = body) {
 }
 
 const DEVNULL_SWALLOW_RE =/2>\/dev\/null\s*\|\|\s*true\b/;
+const DEVNULL_SWALLOW_RE_G = new RegExp(DEVNULL_SWALLOW_RE.source, 'g');
+
+/**
+ * `2>/dev/null || true` INSIDE a command substitution whose value is consumed
+ * (Tallrig 2026-11-21: `verdict.sh "$(sed -n 's/^rc=//p' "$out/run.env"
+ * 2>/dev/null || true)"`). There `|| true` cannot change the outer command's
+ * control flow: the empty value is the signal the consumer handles. (Without
+ * `|| true` a bare `x=$(cmd)` would abort under `set -e`; we accept that the
+ * author chose to tolerate the failure, because the read has no effect.)
+ * ACCEPTED RESIDUAL: an empty value flowing into a destructive consumer
+ * (`rm -rf "$DIR/$(cat name 2>/dev/null || true)"`) is a different defect that
+ * this rule does not judge. Quiet only when BOTH hold:
+ *   1. the substitution is an argument, an assignment value or a test operand
+ *      -- not a command of its own (`$(cmd || true)` alone runs its output);
+ *   2. every command inside it is read-only, in a form recognised positively
+ *      (SAFE_OPTIONS below: command, subcommand and option allow-lists): a
+ *      mutating command's failure hidden in a substitution is still hidden
+ *      (`$(rm -rf d 2>/dev/null || true)`, `$(systemctl reset-failed u ...)`).
+ * A substitution spanning lines, an unresolvable head (`$cmd`) and a redirect
+ * to a file all keep firing.
+ */
+// Read-only means "only in forms we positively recognise". Each listed command
+// has an explicit allow-list of options (short letters, whole long options, or
+// `--name=` prefixes). ANY other option -- an unknown `-x`, a `--long`, a GNU
+// abbreviation (`sort --out=f`), a `--opt=value` not listed -- makes the swallow
+// fire. Positional arguments stay allowed: these commands only read them
+// (uniq's second operand is its output file, so uniq takes at most one).
+// The lists come from the real Tallrig lines plus plainly inert flags.
+const opt = (short = '', long = [], extra = []) => ({ short, long, extra });
+const NUM = /^-\d+$/;
+const GREP_COUNT = /^-(?:m\d+|[ABC]\d+)$/; // `grep -m1`, `-A3`: a count, never a path
+const SAFE_OPTIONS = {
+  cat: opt('nA'), grep: opt('iEFqnvwxcoslHherRPazm', [], [GREP_COUNT]), egrep: opt('iqnvwxcoslHhe', [], [GREP_COUNT]), fgrep: opt('iqnvwxcoslHhe', [], [GREP_COUNT]),
+  rg: opt('iFqnvwxcl'), head: opt('', [], [NUM, /^-[nc]\d+$/, /^-[nc]$/]), tail: opt('', [], [NUM, /^-[nc]\d+$/, /^-[nc]$/]),
+  cut: opt('s', [], [/^-[dfcb]\S*$/]), tr: opt('dscC'), wc: opt('lwcmL'),
+  sort: opt('nruVfh', ['--numeric-sort', '--reverse', '--unique'], [/^-[kt]\S*$/]), uniq: opt('cdiu'),
+  ls: opt('lah1dtr'), df: opt('hkP'), free: opt('hmk'), uptime: opt(), stat: opt('cfL'), readlink: opt('f'),
+  basename: opt('a'), dirname: opt(), jq: opt('rcensRS', ['--raw-output', '--compact-output', '--exit-status', '--arg', '--argjson', '--slurp', '--null-input']),
+  echo: opt('neE'), printf: opt(), pwd: opt('PL'), id: opt('ugGnrp'), whoami: opt(), uname: opt('asnrmpv'),
+  nproc: opt(), which: opt('a'), dig: opt('46xtqp'),
+  test: opt('zndfesrwxLhpSbcugkOGNt', [], [/^-(?:nt|ot|ef|eq|ne|lt|le|gt|ge)$/]),
+  '[': opt('zndfesrwxLhpSbcugkOGNt', [], [/^-(?:nt|ot|ef|eq|ne|lt|le|gt|ge)$/]),
+  find: opt('', [], [/^-(?:name|iname|type|maxdepth|mindepth|mtime|mmin|size|path|print|print0|prune|empty|newer|a|o|not)$/]),
+  'systemctl show': opt('pq', ['--value', '--no-pager', '--quiet', '--property=']),
+  'systemctl status': opt('q', ['--no-pager', '--quiet']),
+  'systemctl is-active': opt('q', ['--quiet']), 'systemctl is-enabled': opt('q', ['--quiet']), 'systemctl is-failed': opt('q', ['--quiet']),
+  'git rev-parse': opt('q', ['--is-inside-work-tree', '--show-toplevel', '--short', '--short=', '--abbrev-ref', '--verify', '--git-dir', '--quiet']),
+  'git describe': opt('', ['--tags', '--always', '--abbrev=']),
+  'git log': opt('', ['--oneline', '--format='], [NUM]),
+  'git status': opt('sb', ['--porcelain', '--short', '--branch']),
+  'git diff': opt('', ['--stat', '--name-only', '--name-status', '--quiet', '--exit-code', '--shortstat', '--numstat', '--cached', '--staged']),
+  'git show': opt('s', ['--stat', '--format=', '--name-only', '--no-patch']),
+  'git ls-remote': opt('q', ['--heads', '--tags', '--exit-code']),
+  'docker ps': opt('aq', ['--format', '--filter', '--filter=', '--format=', '--no-trunc']),
+  'docker inspect': opt('f', ['--format', '--format=', '--type=']),
+  'docker images': opt('aq', ['--format', '--format=', '--filter', '--filter=', '--no-trunc']),
+};
+function optionIsSafe(spec, tok) {
+  if (tok === '-' || tok === '--') return true;
+  if (tok.startsWith('--')) return spec.long.some((l) => (l.endsWith('=') ? tok.startsWith(l) : tok === l));
+  if (spec.extra.some((re) => re.test(tok))) return true;
+  return /^-[A-Za-z]+$/.test(tok) && [...tok.slice(1)].every((c) => spec.short.includes(c));
+}
+
+const SED_SCRIPT_RE = [
+  /^s([^\w\\\s])(?:(?!\1)[^\\]|\\.)*\1(?:(?!\1)[^\\]|\\.)*\1[gpI0-9]*$/, // s/a/b/ with flags from gpI0-9 only
+  /^\/(?:[^/\\]|\\.)*\/p$/, /^\d+p$/, /^\d+,\d+p$/, /^\$p$/,
+];
+const STATEMENT_START_RE = /(?:^|[;&|({!]|(?:^|[\s;&|(])(?:then|do|else|elif|if|while|until))\s*$/;
+
+function substitutionSpans(masked) {
+  const spans = [];
+  const stack = [];
+  let backtick = -1;
+  for (let i = 0; i < masked.length; i += 1) {
+    const ch = masked[i];
+    if (ch === '$' && masked[i + 1] === '(') {
+      if (masked[i + 2] === '(') { stack.push(null, null); i += 2; } else { stack.push(i); i += 1; }
+    } else if (ch === '(') {
+      stack.push(null);
+    } else if (ch === ')') {
+      const start = stack.pop();
+      if (typeof start === 'number') spans.push({ start, inner: start + 2, end: i });
+    } else if (ch === '`') {
+      if (backtick < 0) backtick = i; else { spans.push({ start: backtick, inner: backtick + 1, end: i }); backtick = -1; }
+    }
+  }
+  return spans;
+}
+
+
+// ARGUMENT POSITIONS. A literal `-x` is judged by the allow-list above; every
+// other word is judged by what it can turn into at run time. Per command:
+//   operands harmless (no option of the command writes or runs anything, so any
+//   operand value is safe): cat readlink basename dirname id wc head tail echo
+//   pwd whoami nproc uptime uname free df ls stat cut tr which
+//   operands judged by position (NOT in the harmless set): printf test [ -- see
+//   dataOperandsSafe below; bash evaluates `-v 'a[$(cmd)]'` and RUNS the cmd.
+//   operands NOT harmless (a value starting with `-` could be an option that
+//   writes or executes): grep egrep fgrep rg sort uniq jq find dig sed and
+//   every git / systemctl / docker subcommand.
+// For the second group a word is checkable only when it is a literal, or a
+// double-quoted word that is ONE operand and either follows `--` or starts with
+// a literal character that is not `-` and not `$` (`"./$f"`, `@"$ns"`).
+// Uncheckable, so firing: an unquoted expansion (`$x`, `${x}`, `$@`), ANSI-C
+// quoting, a backslash, brace expansion, a glob, a backtick or `$(...)`, and a
+// multi-word `"$@"` / `"${a[@]}"`. Recall beats quiet: when unsure, fire.
+// sed FILE operands follow the same rule: `"$out/run.env"` fires (a value of
+// `-i/tmp/x*` makes it an in-place edit, exec-verified with GNU sed), while
+// `"./$f"`, `"/tmp/$f"` and anything after a literal `--` stay quiet.
+const HARMLESS_OPERANDS = new Set(['cat', 'readlink', 'basename', 'dirname', 'id', 'wc', 'head', 'tail', 'echo',
+  'pwd', 'whoami', 'nproc', 'uptime', 'uname', 'free', 'df', 'ls', 'stat', 'cut', 'tr', 'which']);
+
+/** Split on whitespace outside quotes; each token keeps its quotes. */
+function shellWords(text) {
+  const out = [];
+  let cur = '';
+  let q = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (q) {
+      cur += ch;
+      if (ch === '\\' && q === '"' && i + 1 < text.length) { i += 1; cur += text[i]; } else if (ch === q) q = '';
+    } else if (/\s/.test(ch)) {
+      if (cur) out.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+      if (ch === '\\' && i + 1 < text.length) { i += 1; cur += text[i]; } else if (ch === '"' || ch === "'") q = ch;
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/** What a word can become: { literal } when fully literal, else flags. */
+function wordShape(tok) {
+  const shape = { literal: '', bad: false, unquotedExpansion: false, quotedExpansion: false, firstExpansion: false, dq: false };
+  let q = '';
+  let first = true;
+  for (let i = 0; i < tok.length; i += 1) {
+    const ch = tok[i];
+    if (q === "'") { if (ch === "'") q = ''; else { shape.literal += ch; first = false; } continue; }
+    if (ch === '\\' && q === '') { shape.bad = true; i += 1; continue; }
+    if (ch === '`') { shape.bad = true; continue; }
+    if (ch === '$') {
+      const nx = tok[i + 1];
+      if (nx === "'" || nx === '"' || nx === '(') { shape.bad = true; continue; }
+      if (q === '"') {
+        shape.quotedExpansion = true;
+        if (first) shape.firstExpansion = true;
+        if (nx === '@' || /^\{[^}]*\[@\]/.test(tok.slice(i + 1))) shape.bad = true;
+      } else shape.unquotedExpansion = true;
+      first = false;
+      continue;
+    }
+    if (q === '' && ch === "'") { q = "'"; continue; }
+    if (ch === '"') { q = q === '"' ? '' : '"'; shape.dq = true; continue; }
+    if (q === '' && /[*?[{]/.test(ch)) shape.bad = true;
+    shape.literal += ch;
+    first = false;
+  }
+  return shape;
+}
+
+/** Is this word acceptable at an operand position of a command whose operands are not harmless? */
+function operandIsCheckable(tok, afterDashDash, pathOk) {
+  const sh = wordShape(tok);
+  if (sh.bad || sh.unquotedExpansion) return false;
+  if (!sh.quotedExpansion) return true; // a fully literal word: any dash was judged as an option already
+  if (afterDashDash) return true;
+  if (!sh.firstExpansion && !sh.literal.startsWith('-')) return true;
+  return pathOk && /^"/.test(tok) && /\//.test(tok);
+}
+
+// printf / test / [ : their `-v NAME` (and test's `-R NAME`) evaluate NAME as an
+// array subscript, which bash expands arithmetically, so `a[$(cmd)]` RUNS cmd
+// (verified bash 5.2). So a runtime-valued word that could BE `-v` (or the
+// subscript after it) must fire. By bash's own parsing:
+//   printf: options are read only before the FORMAT (the first non-option word,
+//     after an optional `--`); every word after the format is data. So the
+//     format must not be able to start with `-` (a literal, or a double-quoted
+//     word that begins with a literal non-dash character); the rest is free:
+//     `printf '%s\n' "$x"` is quiet, `printf $x` / `printf "$x"` fire.
+//   test / [ : with the argument count fixed by LITERAL operators, bash never
+//     reads a runtime word as an operator: 1 word (string test); `-n|-z|... W`
+//     and `! W` (2); `A binop B` and `! -n W` (3); `! A binop B` (4). Any other
+//     shape (`-a`/`-o` chains, `[ "$a" "$b" ]`) with a runtime word fires.
+const TEST_UNARY = /^-[zndfesrwxLhpSbcugkOGNt]$/;
+const TEST_BINARY = new Set(['=', '==', '!=', '<', '>', '-eq', '-ne', '-lt', '-le', '-gt', '-ge', '-nt', '-ot', '-ef']);
+function literalOf(w) {
+  const sh = wordShape(w);
+  return sh.bad || sh.quotedExpansion || sh.unquotedExpansion ? null : sh.literal;
+}
+function dataOperandsSafe(key, words) {
+  if (key === 'printf') {
+    const i = words[0] !== undefined && literalOf(words[0]) === '--' ? 1 : 0;
+    return words.length <= i || operandIsCheckable(words[i], false, false);
+  }
+  const w = key === '[' && words[words.length - 1] === ']' ? words.slice(0, -1) : words;
+  const L = w.map(literalOf);
+  if (w.some((x) => { const sh = wordShape(x); return sh.bad || sh.unquotedExpansion; })) return false; // splits / globs into extra operators
+  const bang = L[0] === '!';
+  if (w.every((x, k) => L[k] !== null || !x)) return true;
+  if (w.length === 1) return true;
+  if (w.length === 2) return bang || TEST_UNARY.test(L[0]);
+  if (w.length === 3) return TEST_BINARY.has(L[1]) || (bang && TEST_UNARY.test(L[1]));
+  return w.length === 4 && bang && TEST_BINARY.has(L[2]);
+}
+
+/** Every word of a listed command, judged by position; true when nothing is uncheckable or outside the allow-list. */
+function argumentsAreSafe(key, spec, words, pathOk) {
+  const positional = key === 'printf' || key === 'test' || key === '['; // judged whole by dataOperandsSafe
+  const harmless = positional || HARMLESS_OPERANDS.has(key);
+  let afterDashDash = false;
+  let skip = 0; // jq --arg NAME VALUE: both words are data, never options
+  for (const w of words) {
+    if (skip > 0) { skip -= 1; if (wordShape(w).bad) return false; continue; }
+    if (key === 'jq' && (w === '--arg' || w === '--argjson')) skip = 2;
+    const sh = wordShape(w);
+    const literalDash = !sh.bad && !sh.quotedExpansion && !sh.unquotedExpansion && sh.literal.startsWith('-');
+    if (!afterDashDash && (literalDash || (!sh.bad && /^["']?-/.test(w)))) {
+      if (sh.quotedExpansion || sh.unquotedExpansion || sh.bad) return false;
+      if (w.replace(/^["']+|["']+$/g, '') === '--' && !key.startsWith('find')) afterDashDash = true;
+      if (!optionIsSafe(spec, sh.literal)) return false;
+    } else if (!harmless && !operandIsCheckable(w, afterDashDash, pathOk)) return false;
+  }
+  return !positional || dataOperandsSafe(key, words);
+}
+
+function listedWords(rawSeg) {
+  const text = rawSeg.replace(/\d*>\s*\/dev\/null/g, ' ').replace(/(^|\s)\d*<\S*/g, ' ').trim()
+    .replace(/^(?:[A-Za-z_]\w*=\S*\s+)+/, '');
+  const words = shellWords(text);
+  if (!words.length) return null;
+  const key = SAFE_OPTIONS[words[0]] ? words[0] : `${words[0]} ${words[1] || ''}`;
+  return { key, spec: SAFE_OPTIONS[key], rest: words.slice(key.includes(' ') ? 2 : 1), head: words[0] };
+}
+
+// sed is read-only only for `sed [-nEr]... 'SCRIPT' [FILE]...` where SCRIPT is a
+// fully literal quoted word on the allow-list (no expansion can inject an `e`
+// flag or `w FILE`; a double-quoted script with a backslash is not judged).
+// GNU sed permutes options, so EVERY later word is judged after unquoting: a
+// literal that starts with `-` (`"-i"`, `"-ibak"`, `"--in-place"`, `-s`) fires.
+function sedIsReadOnly(rawSeg) {
+  const words = shellWords(rawSeg.trim());
+  let i = 1;
+  while (i < words.length && /^-[nEr]+$/.test(words[i])) i += 1;
+  const script = words[i];
+  if (script === undefined || !/^["']/.test(script)) return false;
+  const ss = wordShape(script);
+  if (ss.bad || ss.quotedExpansion || ss.unquotedExpansion || (script[0] === '"' && script.includes('\\'))) return false;
+  if (!SED_SCRIPT_RE.some((re) => re.test(ss.literal))) return false;
+  let afterDashDash = false;
+  return words.slice(i + 1).every((w) => {
+    if (!afterDashDash && w === '--') { afterDashDash = true; return true; } // GNU sed honours a literal `--` (exec-verified, ubuntu:24.04)
+    const sh = wordShape(w);
+    if (sh.bad || sh.unquotedExpansion) return false;
+    if (afterDashDash) return true; // every word after `--` is a file operand
+    if (sh.literal.startsWith('-')) return sh.literal === '-' && !sh.quotedExpansion;
+    return operandIsCheckable(w, false, false); // a word that begins with an expansion could BE `-i...` / `-f...`
+  });
+}
+
+/** false when this command is a listed one with an argument outside its allow-list or uncheckable; true otherwise. */
+function listedOptionsSafe(rawSeg) {
+  const lw = listedWords(rawSeg);
+  if (!lw || lw.head === 'sed' || !lw.spec) return true;
+  return argumentsAreSafe(lw.key, lw.spec, lw.rest, false);
+}
+
+function commandIsReadOnly(seg, rawSeg) {
+  // Only /dev/null and fd duplication are harmless output redirects; `> file` writes.
+  if (/>|<</.test(seg.replace(/\d*>\s*\/dev\/null/g, ' '))) return false;
+  const lw = listedWords(rawSeg);
+  if (!lw) return true;
+  if (lw.head === 'sed') return sedIsReadOnly(rawSeg);
+  if (!lw.spec || !argumentsAreSafe(lw.key, lw.spec, lw.rest, false)) return false;
+  if (lw.key === 'uniq') return lw.rest.filter((w) => !/^["']?-/.test(w)).length <= 1;
+  return true;
+}
+
+/** Commands of a substitution body as [masked, raw] pairs; `&` splits, `&&` `&>` `>&` do not. */
+function substitutionCommands(body, rawBody) {
+  const norm = body.replace(/\d*>&\d*-?|&>>?|&&|\|\||[;|\n`()]|\$\(|&/g, (t) => (t === '&' ? '\0' : /^(?:&>|&>>)$/.test(t) ? t : t.replace(/./g, '\0')).padEnd(t.length, ' '));
+  const out = [];
+  for (const m of norm.matchAll(/[^\0]+/g)) out.push([body.slice(m.index, m.index + m[0].length), rawBody.slice(m.index, m.index + m[0].length)]);
+  return out;
+}
+
+/** True when this one swallow at `idx` sits in a consumed substitution of read-only commands. */
+function swallowIsConsumedRead(masked, raw, idx, spans, continued) {
+  let enclosing = null;
+  for (const sp of spans) {
+    if (sp.inner <= idx && idx < sp.end && (!enclosing || sp.start > enclosing.start)) enclosing = sp;
+  }
+  if (!enclosing) return false;
+  let before = masked.slice(0, enclosing.start).replace(/["\s]+$/, '');
+  if (before === '' ? !continued : STATEMENT_START_RE.test(before)) return false;
+  const inner = masked.slice(enclosing.inner, enclosing.end);
+  const rawInner = raw.slice(enclosing.inner, enclosing.end);
+  // Blank the swallow itself, keeping offsets so each command can be read raw too.
+  const body = inner.replace(DEVNULL_SWALLOW_RE_G, (t) => ' '.repeat(t.length));
+  const rawBody = rawInner.replace(DEVNULL_SWALLOW_RE_G, (t) => ' '.repeat(t.length));
+  return substitutionCommands(body, rawBody).every(([m, r]) => commandIsReadOnly(m, r));
+}
+
+/** A swallow inside a substitution whose listed command carries an option outside its allow-list. */
+function substitutionOptionsUnsafe(masked, raw) {
+  const spans = substitutionSpans(masked);
+  for (const m of masked.matchAll(DEVNULL_SWALLOW_RE_G)) {
+    let enclosing = null;
+    for (const sp of spans) if (sp.inner <= m.index && m.index < sp.end && (!enclosing || sp.start > enclosing.start)) enclosing = sp;
+    if (!enclosing) continue;
+    const blank = (t) => t.slice(enclosing.inner, enclosing.end).replace(DEVNULL_SWALLOW_RE_G, (x) => ' '.repeat(x.length));
+    if (!substitutionCommands(blank(masked), blank(raw)).every(([, r]) => listedOptionsSafe(r))) return true;
+  }
+  return false;
+}
+
+/** Does the line carry a devnull swallow that is NOT a consumed read-only substitution? */
+function devnullSwallowSurvives(masked, raw, continued) {
+  const spans = substitutionSpans(masked);
+  for (const m of masked.matchAll(DEVNULL_SWALLOW_RE_G)) {
+    if (!swallowIsConsumedRead(masked, raw, m.index, spans, continued)) return true;
+  }
+  return false;
+}
 
 const RULES = [
   {
@@ -338,7 +666,10 @@ function guardedCommandHead(masked) {
 }
 
 function isTolerantSwallow(rawLine) {
-  const head = guardedCommandHead(stripShellLiterals(rawLine));
+  const masked = stripShellLiterals(rawLine);
+  // `git diff --output=f` writes a file and `rg --pre cmd` runs one: a failure there is not the tolerated "no match".
+  if (/(?:^|\s)--(?:output|pre)\b/.test(masked)) return false;
+  const head = guardedCommandHead(masked);
   return head !== null && TOLERANT_EXIT.has(head);
 }
 
@@ -476,12 +807,14 @@ class BashSafetyModule extends BaseModule {
 
       for (const rule of RULES) {
         if (!rule.pattern.test(codeLine)) continue;
-        if (rule.swallowGuard && (isTolerantSwallow(rawLine) || isTolerantSwallow(this._continuedCommand(lines, idx)))) continue;
+        const optionsUnsafe = rule.code === 'devnull-swallow' && substitutionOptionsUnsafe(codeLine, rawLine);
+        if (rule.swallowGuard && !optionsUnsafe && (isTolerantSwallow(rawLine) || isTolerantSwallow(this._continuedCommand(lines, idx)))) continue;
         if (rule.swallowGuard && isOptionalEnvSeed(this._continuedCommand(lines, idx))) continue;
         // `2>/dev/null || true` is reported once, as devnull-swallow — the
         // same line under pipe-true too doubled every such finding.
         if (rule.code === 'pipe-true' && DEVNULL_SWALLOW_RE.test(codeLine)) continue;
         if ((rule.code === 'pipe-true' || rule.code === 'devnull-swallow') && SHELL_OPTION_PROBE_RE.test(codeLine)) continue;
+        if (rule.code === 'devnull-swallow' && !devnullSwallowSurvives(codeLine, rawLine, idx > 0 && /\\\s*$/.test(lines[idx - 1]))) continue;
         if (rule.code === 'set-e-disabled' && this._errexitHandled(lines, idx, mode)) continue;
 
         // `message` + rel path + line are what the finding registry, the

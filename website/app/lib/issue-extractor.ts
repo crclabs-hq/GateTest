@@ -179,7 +179,7 @@ function matchLeadingFile(
   //   <token>: <rest> with embedded `—`/`-` separator (legacy shape)
   //
   // The token character class allows path separators, dots, dashes, scopes:
-  const TOKEN = /^([\w./@+\-]+)/;
+  const TOKEN = /^([\w./@+\-\u0080-\uFFFF]+)/; // \u0080+: a non-ASCII file name (lib/unicode-日本.js) is a file name
   const m = TOKEN.exec(text);
   if (!m) return null;
   const candidate = m[1];
@@ -219,11 +219,11 @@ function matchLeadingFile(
 /** `[error] <check name>`: the line shape the engine serialiser (cli-engine-runner.js) has stored for every hosted row. */
 const BRACKETED = /^\[(error|warning|info)\]\s+([\s\S]*)$/i;
 
-/** A repository-relative path a fix may be applied to: no absolute path, drive, `..` segment or control character. */
+/** A repository-relative path a fix may be applied to: no absolute path, drive, `~`, URL, backslash, `..` segment, control character, surrounding space or trailing `:`. */
 export function isRepoRelativePath(file: string): boolean {
-  if (!file || file.length > 400) return false;
-  if (/[\u0000-\u001f]/.test(file)) return false;
-  if (file.startsWith("/") || /^[A-Za-z]:/.test(file)) return false;
+  if (!file || file.length > 400 || file !== file.trim() || file.endsWith(":")) return false;
+  if (/[\u0000-\u001f\\]/.test(file) || file.includes("://")) return false;
+  if (file.startsWith("/") || file.startsWith("~") || /^[A-Za-z]:/.test(file)) return false;
   return !file.split("/").includes("..");
 }
 
@@ -237,8 +237,10 @@ function parseBracketedName(name: string, moduleName: string): FixableIssue | nu
   const segs = name.split(":");
   for (let i = 1; i < segs.length; i++) {
     const cand = segs[i].replace(/\\/g, "/").trim();
-    const shaped = /^[\w./@+\- ]+$/.test(cand) && (/\.[A-Za-z0-9]{1,8}$/.test(cand) || isKnownExtensionlessFilename(cand.split("/").pop() || ""));
+    const shaped = /^[\w./@+\- \u0080-\uFFFF]+$/.test(cand) && (/\.[A-Za-z0-9]{1,8}$/.test(cand) || isKnownExtensionlessFilename(cand.split("/").pop() || ""));
     if (!shaped || !isRepoRelativePath(cand)) continue;
+    // `rule:lib/a:b.js` cannot be told from a path that holds a colon: the name alone does not say, so it is not guessed.
+    if (i >= 2 && /^[^\s:]*\/[^\s:]*$/.test(segs[i - 1])) return null;
     const next = segs[i + 1];
     if (next !== undefined && !/^\d+$/.test(next)) continue;
     const rule = segs.slice(0, i).join(":");
@@ -320,7 +322,7 @@ export function extractIssuesFromModules(
         if (sev === "info") {
           informational++;
         } else if (typeof f?.file === "string" && isRepoRelativePath(f.file) && message) {
-          const line = Number.isInteger(f.line) && (f.line as number) > 0 ? (f.line as number) : undefined;
+          const line = Number.isSafeInteger(f.line) && (f.line as number) > 0 ? (f.line as number) : undefined;
           const key = `${m.name}\u0000${f.file}\u0000${line ?? ""}\u0000${message}`;
           if (seen.has(key)) continue;
           seen.add(key);

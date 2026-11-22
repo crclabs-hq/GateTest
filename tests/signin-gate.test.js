@@ -290,7 +290,7 @@ describe('/login providers — a button iff the provider is configured', () => {
     assert.deepEqual(linksOf(list), []);
   });
 
-  it('Gluecron unconfigured: an unavailable row with its reason and no href, and the copy names no env var', () => {
+  it('Merjax unconfigured: an unavailable row with its reason and no href, and the copy names no env var', () => {
     const list = providers.signInProviders({ available: { github: true, google: true, gitlab: true } });
     const glue = list.find((e) => e.id === 'gluecron');
     assert.equal(glue.href, undefined);
