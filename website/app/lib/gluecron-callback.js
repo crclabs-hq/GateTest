@@ -42,7 +42,7 @@
  *   }
  */
 
-const { computeGateVerdict, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf } = require("./gate-verdict");
+const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf } = require("./gate-verdict");
 const { merjaxEnv } = require("./git-host-config");
 const { mintFindingIds, scanKeyOf } = require("../../../src/core/finding-label-id");
 
@@ -133,6 +133,9 @@ function coverageOf(result) {
       filesChecked: d.filesChecked,
       filesNotChecked: d.filesNotChecked,
       repoWideChecks: d.repoWideChecks,
+      // A bounded neighbour scope (ADR-020) is still scope 'diff': a host that reads `scope` must
+      // not see a new value. The bound is stated in ADDITIONAL keys a parser may ignore.
+      ...(d.kind === "bounded-neighbours" ? { diffScope: "bounded-neighbours", neighboursChecked: d.neighboursChecked, neighboursTotal: d.neighboursTotal, scopeNote: `${d.neighboursChecked} of ${d.neighboursTotal} one-hop neighbours checked (nearest by import distance)` } : {}),
     };
   }
   const checked = intOrNull(result.filesAnalysed);
@@ -279,10 +282,16 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
   // Files no scan can read (binary, over the per-file limit) are said on every verdict that carries
   // a summary built here; the error and failure branches already carry it in verdict.reason (KI 182).
   if (verdict.unreadFiles && !summary.includes(verdict.unreadFiles.sentence)) summary = `${summary} — ${verdict.unreadFiles.sentence}`;
+  if (verdict.baseUnread && !summary.includes(verdict.baseUnread.sentence)) summary = `${summary} — ${verdict.baseUnread.sentence}`;
 
   // ADR-020: a pass on a diff-scoped scan says what it covered, in the words every surface shares
   // (a "N modules passed" line alone would read as the whole repository).
   if (verdict.diffScope && status !== "error" && status !== "pending") summary = `${summary} · ${verdict.diffScope.sentence}`;
+
+  // A module that could not look here (cveFeed with undetailed advisories) is named on a pass, so a
+  // green status never reads as "everything checked" (Doctrine 1, 6). Failure/findings branches carry it in verdict.reason.
+  const notChecked = notCheckedSentence(result);
+  if (notChecked && status === "passed" && !summary.includes(notChecked)) summary = `${summary} · ${notChecked}`;
 
   const echoedEventId = validEventId(eventId);
   const blocking = withFindingIds(inChangeBlockersOf(result), { eventId: echoedEventId, repository, sha });

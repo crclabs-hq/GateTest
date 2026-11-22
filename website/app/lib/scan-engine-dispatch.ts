@@ -40,17 +40,12 @@ const { licensedModulesForTier, entitlementMeta } = require("./licensed-entitlem
   entitlementMeta: (tier: string, licensed: string[]) => Record<string, unknown>;
 };
 
-/** Registry names of every scan module that spends Anthropic budget. Kept
- *  here (not hand-listed per caller) so the deterministic tier cannot leak
- *  AI spend when a new AI module is added — extend THIS list. */
-const AI_ENGINE_MODULES: readonly string[] = [
-  "aiReview",
-  "agentic",
-  "architectureDrift",
-  "fakeFixDetector",
-  "intentVerification",
-  "regressionPredictor",
-];
+// The tier exclusion lists live in tier-exclusions.js (one definition, also read
+// by the free public comment to tell a by-design deferral from a gap).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { tierExcludedModules } = require("./tier-exclusions") as {
+  tierExcludedModules: (tier: string) => string[];
+};
 
 export const CLI_ENGINE_TIERS: ReadonlySet<string> = new Set(["quick", "deterministic", "full", "scan_fix", "nuclear"]);
 
@@ -208,7 +203,7 @@ function skipModulesForTier(tier: string): string[] {
     const keep = new Set(allow);
     return suite.filter((m) => !keep.has(m));
   }
-  return tier === "deterministic" ? [...AI_ENGINE_MODULES] : [];
+  return tierExcludedModules(tier);
 }
 
 /**
@@ -289,7 +284,7 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
           modules: cliResult.modules,
           totalIssues: cliResult.totalIssues,
           engineUsed: "cli",
-          engineMeta: { ...(cliResult.engineMeta || {}), ...entitlementMeta(tier, licensedModules) },
+          engineMeta: { ...(cliResult.engineMeta || {}), ...entitlementMeta(tier, licensedModules), tier },
           findings: cliResult.findings || [],
           findingSummary: cliResult.findingSummary || null,
           rootCause: cliResult.rootCause || null,

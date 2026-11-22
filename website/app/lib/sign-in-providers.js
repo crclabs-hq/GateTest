@@ -2,7 +2,7 @@
 /**
  * What the /login page offers — ONE definition (Doctrine #4).
  *
- * Owner directive 2026-09-29: sign-in offers a Gluecron account, Google, and
+ * Owner directive 2026-09-29: sign-in offers a Merjax account (code ids keep the compatibility name gluecron), Google, and
  * username + password, and every provider the deployment can actually serve
  * is a button. The page decides server-side from the OAuth config getters in
  * customer-session.ts (no client fetch of /api/auth/providers), passes the
@@ -17,12 +17,12 @@
 
 /**
  * Sign-in routes that take `?next=` (a same-origin path, validated by
- * safeNext() on the way in and again in the callback). Gluecron first: it is
+ * safeNext() on the way in and again in the callback). Merjax first: it is
  * the host we steer customers to, so when it is configured it takes the
  * primary button.
  */
 const OAUTH_PROVIDERS = [
-  { id: 'gluecron', label: 'Sign in with Gluecron', initiate: '/api/auth/gluecron' },
+  { id: 'gluecron', label: 'Sign in with Merjax', initiate: '/api/auth/gluecron' },
   { id: 'github', label: 'Sign in with GitHub', initiate: '/api/auth/github' },
   { id: 'google', label: 'Continue with Google', initiate: '/api/auth/google' },
   { id: 'gitlab', label: 'Sign in with GitLab', initiate: '/api/auth/gitlab' },
@@ -39,12 +39,12 @@ const HIDDEN = new Set(['gitlab']);
 /**
  * Entries shown as unavailable, with the reason, when they cannot be offered:
  * a row that cannot be clicked or focused, never a link that leads nowhere.
- * Gluecron's flow is built (app/api/auth/gluecron); it becomes a button once
+ * Merjax's flow is built (app/api/auth/gluecron); it becomes a button once
  * the deployment holds the OAuth client id. The reason never names the
  * variable, because the page is read by customers, not operators.
  */
 const UNAVAILABLE = [
-  { id: 'gluecron', label: 'Gluecron', note: 'Gluecron sign-in is not switched on yet.' },
+  { id: 'gluecron', label: 'Merjax', note: 'Merjax sign-in is not switched on yet.' },
 ];
 
 function withNext(initiate, next) {
@@ -83,7 +83,7 @@ function signInProviders({ available = {}, next = null, passwordAuth = false } =
 /**
  * Codes the OAuth callbacks redirect to /login?error=<code> with, and the
  * sentence the page shows for each. GitHub's are the original four (#819);
- * Google, GitLab and Gluecron carry a prefix so the copy can name the
+ * Google, GitLab and Merjax (code prefix `gluecron_`, the route's compatibility name) carry a prefix so the copy can name the
  * provider that failed. Anything else falls back to a generic line.
  */
 const ERROR_COPY = {
@@ -99,11 +99,11 @@ const ERROR_COPY = {
   gitlab_token_failed: 'GitLab did not return an access token. Start again.',
   gitlab_user_failed: 'GitLab did not return your profile. Start again.',
   gitlab_not_configured: 'GitLab sign-in is not configured on this deployment.',
-  gluecron_invalid_state: 'The Gluecron sign-in request expired or did not match this browser. Start again.',
-  gluecron_token_failed: 'Gluecron did not return an access token. Start again.',
-  gluecron_user_failed: 'Gluecron did not return your profile. Start again.',
-  gluecron_email_unverified: 'Gluecron has not verified the email address on that account yet. Verify it on Gluecron, then start again.',
-  gluecron_not_configured: 'Gluecron sign-in is not configured on this deployment.',
+  gluecron_invalid_state: 'The Merjax sign-in request expired or did not match this browser. Start again.',
+  gluecron_token_failed: 'Merjax did not return an access token. Start again.',
+  gluecron_user_failed: 'Merjax did not return your profile. Start again.',
+  gluecron_email_unverified: 'Merjax has not verified the email address on that account yet. Verify it on Merjax, then start again.',
+  gluecron_not_configured: 'Merjax sign-in is not configured on this deployment.',
 };
 
 const GENERIC_ERROR = 'Sign-in did not complete. Start again.';

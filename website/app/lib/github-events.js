@@ -206,6 +206,9 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         baseSha: before,
         // The signed payload's own default branch: diff scope never guesses it when it is stated (ADR-020).
         defaultBranch: defaultBranchName(p.repository && p.repository.default_branch),
+        // The signed push payload states `repository.private` too; without it a push scan (the newest row)
+        // would hide a public repository's score behind an unstated-visibility row.
+        visibility: visibilityOf(p.repository),
       },
     };
   }

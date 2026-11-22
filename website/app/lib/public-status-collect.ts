@@ -18,8 +18,11 @@
  *
  * Caching: unstable_cache with a 30s revalidate — Next's data cache, the
  * same mechanism ISR uses (filesystem-backed in the standalone server), not
- * process memory. `checkedAt` therefore tells the truth about when the
- * readings were taken.
+ * process memory. It is stale-while-revalidate: nothing polls, so on a quiet
+ * site the first visitor after a gap is served the old entry (and triggers the
+ * re-read). `checkedAt` therefore tells the truth about when the readings were
+ * taken, and the page must not claim a refresh cadence the cache does not keep
+ * (it said "refreshes every 30s" beside "checked 156s ago").
  *
  * Every reading is independently guarded: a failure becomes `{ error: true }`
  * (no message — the mapper never reads one) and the rest still collect.
@@ -36,11 +39,13 @@ const { summarisePublicStatus } = require("@/app/lib/public-status") as {
   summarisePublicStatus: (readings: Record<string, unknown>) => PublicStatus;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const { salesPaused } = require("@/app/lib/sales-pause") as { salesPaused: () => boolean };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { inspectEnvValue } = require("@/app/lib/env-placeholder") as {
   inspectEnvValue: (name: string, value: string | undefined) => { ok: boolean };
 };
 
-export type ComponentState = "operational" | "degraded" | "down" | "unknown";
+export type ComponentState = "operational" | "degraded" | "down" | "unknown" | "paused";
 export type OverallState = "operational" | "partial" | "major" | "unknown";
 export interface PublicComponent {
   name: string;
@@ -200,6 +205,7 @@ async function collectPublicStatus(): Promise<PublicStatus> {
         mode: readiness.stripe?.mode ?? "unknown",
         webhookConfigured: !notReal("STRIPE_WEBHOOK_SECRET") && envSet("STRIPE_WEBHOOK_SECRET"),
         production: process.env.NODE_ENV === "production",
+        salesPaused: salesPaused(),
       }
     : failed;
 

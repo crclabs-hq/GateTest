@@ -1135,7 +1135,9 @@ async function requeueForReadRetry(id, cause, sql, opts = {}) {
 
 /**
  * Hand a running job back because this process is shutting down (a deploy
- * restart), not because the scan failed. Requeued due NOW, the slot freed, and
+ * restart), not because the scan failed. Requeued with its next_run_at UNTOUCHED (it was due when
+ * claimed, so it is due now and keeps its place: oldest first; setting NOW() sent it behind every
+ * newer row, 2026-11-20), the slot freed, and
  * the attempt it consumed given back (`attempts - 1`), so a deploy never
  * counts towards MAX_ATTEMPTS. Guarded by the claim token like every write; a
  * stale run releases nothing. The caller must stop the old run's writes (the
@@ -1155,7 +1157,6 @@ async function releaseForShutdown(id, sql, opts = {}) {
       UPDATE scan_queue
       SET status = 'queued',
           attempts = GREATEST(attempts - 1, 0),
-          next_run_at = NOW(),
           last_error = ${SHUTDOWN_RELEASE_NOTE}
       WHERE (${claimed}::int IS NULL OR attempts = ${claimed}::int)
         AND status = 'running'
@@ -1654,6 +1655,23 @@ function withQueueEvents(base, sink) {
   };
 }
 
+/**
+ * How many hosted scans are running RIGHT NOW: rows in status='running' that started inside the
+ * stuck window (an older one is an orphan whose worker is gone, not work a deploy would kill).
+ * The deploy drain (scripts/deploy/drain-wait.js, via /api/scan/worker/running) waits on this.
+ * @param {Function} sql
+ * @returns {Promise<number>}
+ */
+async function countRunning(sql) {
+  if (!sql || typeof sql !== 'function') throw new Error('countRunning: sql tagged-template is required');
+  const rows = await sql`
+    SELECT COUNT(*)::int AS n FROM scan_queue
+    WHERE status = 'running'
+      AND started_at > NOW() - make_interval(mins => ${STUCK_RUNNING_MINUTES}::int)
+  `;
+  return Array.isArray(rows) && rows[0] ? Number(rows[0].n) || 0 : 0;
+}
+
 module.exports = {
   MERGE_GATE_REASON,
   REREQUEST_REASON,
@@ -1710,6 +1728,7 @@ module.exports = {
   WORKER_LOST_PREFIX,
   WORKER_LOST_SUFFIX,
   STUCK_RUNNING_MINUTES,
+  countRunning,
   STUCK_MARGIN_MINUTES,
   HOSTED_SCAN_BUDGET_MS,
   RETRY_BACKOFF_SECONDS,

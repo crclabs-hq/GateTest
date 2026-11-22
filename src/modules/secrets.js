@@ -10,8 +10,9 @@ const { gitignoreCovers } = require('../core/gitignore-covers');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { WALK_EXCLUDES } = require('../core/walk-excludes');
+const { WALK_EXCLUDES, isSecretScanPath } = require('../core/walk-excludes');
 const { literalKindAt } = require('../core/source-strip');
+const { checkHistory } = require('../core/secret-history');
 
 /**
  * Values that ANNOUNCE they are not credentials.
@@ -345,7 +346,7 @@ const OAUTH_FIELD_RE = /\b(?:grant_type|token_type|response_type)\s*[:=]/i;
 // src/core/secret-value-shape.js (shared with security.js's security:secret).
 const {
   FILENAME_VALUE_RE, CREDENTIAL_SHAPE_MIN_LENGTH, isCredentialShaped, assignmentNamesSomething,
-  connectionStringIsInert, isPlaceholderValue, resolveExpansions, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, envNamesReadIn,
+  connectionStringIsInert, isPlaceholderValue, resolveExpansions, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, isEnvNameTableEntry, envNamesReadIn, quoteInsideProseString, jsonKeyIsCredential,
 } = require('../core/secret-value-shape');
 
 /**
@@ -550,6 +551,28 @@ function safePreview(line, matchText, type) {
   return out.length > 80 ? `${out.substring(0, 80).trim()}...` : out;
 }
 
+// Files this module reads, in the working tree and in history (one list).
+const SOURCE_EXTENSIONS = ['.js', '.ts', '.jsx', '.tsx', '.py', '.rb', '.go', '.rs',
+    '.java', '.env', '.yml', '.yaml', '.json', '.toml', '.cfg', '.ini', '.conf',
+    '.sh', '.bash', '.zsh', '.ps1', '.bat', '.cmd',
+    // Documentation. A live key pasted into a README or a SETUP guide is one
+    // of the most common ways credentials actually get committed, and until
+    // 2026-09-01 this module could not see any of them: a real
+    // `sk_live_…` planted in README.md produced ZERO findings.
+    //
+    // Found while cross-checking against another engine. It had reported a
+    // docs guide as a hardcoded-credential CRITICAL, and I set out to show
+    // ours stayed quiet on the same file. It did — because it never opened
+    // it. Silence from not looking is not precision, and the two are
+    // indistinguishable from the outside unless you plant a positive
+    // control, which is what turned a favourable comparison into a defect.
+    //
+    // The false positives docs invite (`your-api-key-here`, `sk_live_xxxx`,
+    // `<paste-key>`) are already handled by the stand-in allow-list this
+    // module shares between both of its scan paths.
+    '.md', '.mdx', '.txt', '.rst', '.adoc',
+    ...KEY_FILE_EXTENSIONS];
+
 class SecretsModule extends BaseModule {
   constructor() {
     super('secrets', 'Secret & Credential Detection');
@@ -691,6 +714,23 @@ class SecretsModule extends BaseModule {
   }
 
   /**
+   * A connection string written as adjacent string literals joined by `+`
+   * (never through a variable: those pieces are unknown). The pattern stops at
+   * the first quote, so the match holds only the head; this joins the literal
+   * pieces and judges the whole URL by the same stand-in rules.
+   *
+   * @param {string} line - the raw source line
+   * @param {RegExpExecArray} m - the Database URL match
+   * @returns {boolean}
+   */
+  _spelledUrlIsPlaceholder(line, m) {
+    const joined = line.slice(m.index).replace(/(["'`])\s*\+\s*\1/g, '');
+    const url = joined.split(/['"`\s]/)[0];
+    if (url.length <= m[0].length || !url.includes('@')) return false;
+    return this._databaseUrlIsPlaceholder(url, false, line);
+  }
+
+  /**
    * True when the quoted value NAMES the thing it is assigned to instead of
    * holding a credential.
    *
@@ -786,6 +826,20 @@ class SecretsModule extends BaseModule {
       }
     }
     return delim === q[1];
+  }
+
+  /**
+   * True when the quote that opens an identifier-keyed match's value sits
+   * inside a longer sentence-length string of the other quote kind
+   * (src/core/secret-value-shape.js `quoteInsideProseString`).
+   *
+   * @param {string} scanLine
+   * @param {RegExpExecArray} m
+   * @returns {boolean}
+   */
+  _valueInsideProseString(scanLine, m) {
+    const q = m[0].match(/['"][^'"]*$/);
+    return Boolean(q) && quoteInsideProseString(scanLine, m.index + m[0].length - q[0].length);
   }
 
   /**
@@ -1149,31 +1203,243 @@ class SecretsModule extends BaseModule {
     return owned;
   }
 
+  /**
+   * The one per-file detector: every credential the pattern table, the
+   * stand-in and masking filters and the context rules find in `content`.
+   * Called by `run` on the working tree and by the history pass (secrets:history)
+   * on lines a past commit removed: one detector set, never two (Doctrine 4).
+   *
+   * @param {string} content - the text to read (a sparse file: unknown lines may be empty)
+   * @param {string} file - path, for its extension
+   * @param {string} relUnix - repository-relative path, forward slashes
+   * @param {string} relPath - repository-relative path as reported
+   * @param {object} result - sink for the commented-fallback info check
+   * @returns {{ found: object[], documentedLines: number[] }}
+   */
+  _findInContent(content, file, relUnix, relPath, result) {
+    const lines = content.split(/\r?\n/);
+    const found = [];
+    const documentedLines = [];
+    this._readNames = envNamesReadIn(content);
+    // Block-comment / docstring / regex-literal context, from the shared
+    // stripper — only for the languages it parses (DOC_CONTEXT_EXTENSIONS).
+    const ext = path.extname(file).toLowerCase();
+    const masked = DOC_CONTEXT_EXTENSIONS.has(ext) ? this._maskedLines(content, relUnix) : null;
+    const python = ext === '.py';
+    const dotenvFile = /(?:^|[\\/])\.env(?:\.[\w.-]+)?$|\.env$/i.test(relUnix);
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      // `// secrets-ok` on this line or the previous line suppresses — and
+      // so does `gitleaks:allow` (AlecRae generate-oidc-signing-key.ts:24:
+      // `"-----BEGIN PRIVATE KEY-----", // gitleaks:allow — PEM scaffold`), gluecron:allow-secret — scanner fixture, not a key
+      // the same marker gitleaks itself honours inline. One line owns both
+      // spellings rather than teaching the PEM rule its own private one.
+      const prevLine = i > 0 ? lines[i - 1] : '';
+      if (honoured('secrets-ok', /\bsecrets-ok\b/.test(line) || /\bsecrets-ok\b/.test(prevLine))
+        || honoured('gitleaks:allow', /\bgitleaks:allow\b/i.test(line) || /\bgitleaks:allow\b/i.test(prevLine))) continue;
+
+      // A full-line comment can never assign a live credential — the code
+      // beside it does not run. Judged here, BEFORE the env-fallback check
+      // below, because that check used to run before this line's own
+      // comment test further down: a commented-out
+      // `//   const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD ?? 'layova-admin';`
+      // (Gluecron src/lib/intelligence.ts:543-544, #682) still blocked the
+      // gate on dead code. `/*` joins `//` / `*` / `#` here so an inline
+      // block comment opening a line is caught the same way.
+      const trimmed = line.trimStart();
+      const isFullLineComment = trimmed.startsWith('//') || trimmed.startsWith('*')
+        || trimmed.startsWith('#') || trimmed.startsWith('/*');
+
+      // Comparison operands are removed, not used to skip the whole line.
+      // `if (password === 'REJECTED_VALUE')` really is a sentinel and must
+      // stay quiet — but a blanket skip on `===` also hid every credential
+      // that merely SHARES a line with a comparison, e.g.
+      //   const K = process.env.NODE_ENV === 'production' ? 'sk_live_…' : …
+      // which is a live key the module has an explicit pattern for.
+      // Strip the operands; whatever literal is left is still a literal.
+      let scanLine = this._stripComparisonLiterals(line);
+
+      // A vendor-DOCUMENTED example credential (exact value, see
+      // PUBLISHED_EXAMPLE_CREDENTIALS) authenticates nothing anywhere: it is
+      // recorded at info and taken off the line before the patterns run.
+      const documented = isFullLineComment ? [] : documentedExamplesIn(line);
+      if (documented.length) {
+        documentedLines.push(i + 1);
+        scanLine = withoutDocumentedExamples(scanLine, documented);
+      }
+
+      // Env-var lines are handled on their own terms and never reach the
+      // generic patterns below. A bare read (`password = process.env.PW`)
+      // holds no secret and must not fire. But a LITERAL FALLBACK
+      // (`process.env.ADMIN_PASSWORD ?? 'layova-admin'`) is a real shipped
+      // credential: it is what authenticates every request in any
+      // environment where the var is unset — which is precisely the
+      // environment nobody checked. This branch used to be a blanket
+      // `continue`, so that entire class was unreachable by design.
+      if (/process\.env\b/.test(line)) {
+        const fallback = this._envFallbackSecret(line);
+        if (fallback && isFullLineComment) {
+          // Dead code, not a live default — on the record (Doctrine §6),
+          // never blocking. "a commented default password is still worth
+          // removing" is the whole message; it never rises to an error.
+          result.addCheck(`secrets:commented-fallback:${relPath}:${i + 1}`, false, {
+            severity: 'info',
+            file: relPath,
+            line: i + 1,
+            message: 'A commented-out default secret/password fallback is still worth removing, even though the code beside it never runs',
+            details: [{ type: 'Fallback Secret', line: i + 1, preview: safePreview(line, null, 'Fallback Secret') }],
+          });
+        } else if (fallback) {
+          found.push({
+            type: 'Fallback Secret',
+            line: i + 1,
+            preview: safePreview(line, null, 'Fallback Secret'),
+            shape: 'literal fallback',
+          });
+        }
+        // Neutralise the env READ and carry on into the generic patterns
+        // rather than skipping the line. `password = process.env.PW` becomes
+        // `password = 0` and correctly matches nothing — but a real
+        // credential elsewhere on the line is still seen, e.g.
+        //   headers: { authorization: 'sk_live_…', region: process.env.AWS_REGION }
+        // (that example deliberately avoids the literal Anthropic auth
+        // header — tests/helpers/ai-module-names.js derives "is this an AI
+        // module" by grepping module source for it, and a comment carrying
+        // it would classify secrets as AI, which would make the
+        // deterministic every-push tier SKIP secret detection entirely.)
+        // An early `continue` here would have rebuilt the exact blanket skip
+        // this commit exists to remove.
+        scanLine = scanLine.replace(
+          /process\.env(?:\.[A-Za-z_$][\w$]*|\[\s*(['"])[^'"]*\1\s*\])?/g,
+          '0',
+        );
+      }
+
+      // Skip comment lines
+      if (isFullLineComment) continue;
+
+      // An UNQUOTED multi-word value in a dotenv file: `ADMIN_PASSWORD=orbit
+      // cactus lantern velvet`. Every pattern below needs a quote, so a
+      // passphrase written the way dotenv writes values was invisible.
+      if (dotenvFile && !isFullLineComment) {
+        const un = UNQUOTED_DOTENV_SECRET_RE.exec(line);
+        if (un && isProseLike(un[2]) && !PLACEHOLDER_VALUE_RE.test(un[2]) && !proseIsExemptForSlot(un[1], un[2])) {
+          found.push({
+            type: 'Password/Secret',
+            line: i + 1,
+            preview: safePreview(line, un[0], 'Password/Secret'),
+            shape: secretShape(un[2]),
+            live: true,
+          });
+        }
+      }
+
+      for (const pattern of this.patterns) {
+        // Reset regex lastIndex for global regexes
+        pattern.regex.lastIndex = 0;
+        if (pattern.regex.test(scanLine)) {
+          // Re-anchor before exec. `test()` above ADVANCED lastIndex on
+          // these /g regexes, so the exec used to resume past the match it
+          // had just found and return null — which silently disabled every
+          // value-based suppression below (placeholders included) for as
+          // long as this module has shipped. Reset, exec, reset again.
+          pattern.regex.lastIndex = 0;
+          // Skip known stand-in / sentinel values that are intentionally visible
+          const m = pattern.regex.exec(scanLine);
+          pattern.regex.lastIndex = 0;
+          if (m) {
+            const val = m[0].toLowerCase();
+            // `your[_-]?(?:\w+[_-])?` so the extremely common
+            // `your_api_key_here` / `your-github-token` shapes are covered,
+            // not just the bare `your_key`.
+            // `example` is bounded so it only suppresses a standalone
+            // stand-in word (`example_secret`, `"example"`). Left
+            // unbounded it swallows any high-entropy value that merely
+            // contains the substring — including AWS's canonical
+            // AKIAIOSFODNN7EXAMPLE — and a secrets module must fail
+            // toward detection, never toward silence.
+            if (PLACEHOLDER_VALUE_RE.test(pattern.type === 'Database URL' ? urlWithoutCredentialValues(m[0]) : val)) continue;
+            // A masked display value — `secret: "whsec_••••••••"` — shows
+            // bullets/asterisks standing in for the real bytes. See
+            // MASKED_VALUE_RE.
+            if (MASKED_VALUE_RE.test(m[0])) continue;
+            // A structural header (a PEM marker) matches on its own, so an
+            // ellipsis beside it never reaches the value check above. On a
+            // line showing a redacted example the header is a description
+            // of a format, not a credential.
+            if (pattern.illustrationIfElided && /\.{3,}|\u2026/.test(line)) continue;
+            // Skip prose values. `CRON_SECRET: 'the scan queue is never
+            // drained'` is a docs/description map keyed by env-var NAME —
+            // the name matches the rule, the value is an English sentence.
+            // Credentials are contiguous high-entropy strings; sentences
+            // are not. See _looksLikeProse for the exact test.
+            if (this._looksLikeProse(m[0], scanLine, m, lines, i)) continue;
+            // Skip values that READ a secret rather than contain one.
+            // See _looksLikeReference for the exact test.
+            if (this._looksLikeReference(m[0])) continue;
+            // A connection string with no credential in it, or a
+            // template one. See _databaseUrlIsPlaceholder. The JSX-text
+            // check re-finds the column on the RAW line (scanLine may have
+            // been rewritten by the comparison/env-read neutralisers),
+            // mirroring _inRegexLiteral just below.
+            if (pattern.type === 'Database URL'
+              && this._databaseUrlIsPlaceholder(m[0], this._isJsxDisplayText(line, line.indexOf(m[0]), ext), line)) continue;
+            // A URL spelled from adjacent string LITERALS (`"postgres://u:" + "pw-" + "x9" + "@h"`)
+            // is cut by the pattern at the first quote; judge the URL the pieces spell.
+            if (pattern.type === 'Database URL' && this._spelledUrlIsPlaceholder(line, m)) continue;
+            // `DYNAMIC_TOKEN = 'DYNAMIC_TOKEN'`, `'jwtSecret' in options`.
+            if (this._isSelfReferentialValue(scanLine, m)) continue;
+            // Stripe `pk_live_…`, an Algolia DocSearch key in its block.
+            if (this._isPublicByDesign(lines, i, m[0], masked, Math.max(0, line.indexOf(m[0])))) continue;
+            if (IDENTIFIER_KEYED_TYPES.has(pattern.type)) {
+              // A name-keyed match is only as good as its value and its
+              // context. `token = "make.bat"`, `reset_url_token =
+              // "set-password"`, a `>>>` doctest, a `secret: 'passphrase'`
+              // inside a TSDoc example — none is a credential. Vendor-shaped
+              // matches never reach here: an AKIA key in a comment is still
+              // a key.
+              if (this._isLabelValue(m[0], scanLine, m)) continue;
+              // A table mapping slots to the env-var names they live under.
+              if (isEnvNameTableEntry(lines, i, this._readNames)) continue;
+              if (this._valueQuoteClosesString(scanLine, m)) continue;
+              // A `.json` data file only: the value's quote is shell or prose
+              // text inside a long JSON string (a ledger note naming a
+              // command). Agent files (settings, transcripts) never take it:
+              // a token pasted into an allow-rule is exactly what they hold.
+              if (ext === '.json' && !isSecretScanPath(relUnix) && !jsonKeyIsCredential(line) && this._valueInsideProseString(scanLine, m)) continue;
+              if (this._isOAuthEnumValue(scanLine, m)) continue;
+              if (DOCTEST_LINE_RE.test(line)) continue;
+              if (masked && this._inDocContext(lines, masked, i, python)) continue;
+            } else if (masked) {
+              // `/AKIA[0-9A-Z]{16}/` — the source of a regex literal is a
+              // description of a key's shape, not a key. `scanLine` may
+              // have been rewritten (comparison operands, env reads), so
+              // the column is re-found on the raw line; unknown → not a
+              // regex, reported (fail toward detection).
+              if (this._inRegexLiteral(lines, masked, i, line.indexOf(m[0]))) continue;
+            }
+          }
+          found.push({
+            type: pattern.type,
+            line: i + 1,
+            preview: safePreview(line, m ? m[0] : null, pattern.type),
+            shape: secretShape(m ? m[0] : ''),
+            // Decides the tier in a test tree or prose; irrelevant in src/.
+            live: this._couldBeLive(pattern, m ? m[0] : '', lines, i),
+          });
+        }
+      }
+    }
+    return { found, documentedLines };
+  }
+
   async run(result, config) {
     this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
-    const sourceExtensions = ['.js', '.ts', '.jsx', '.tsx', '.py', '.rb', '.go', '.rs',
-      '.java', '.env', '.yml', '.yaml', '.json', '.toml', '.cfg', '.ini', '.conf',
-      '.sh', '.bash', '.zsh', '.ps1', '.bat', '.cmd',
-      // Documentation. A live key pasted into a README or a SETUP guide is one
-      // of the most common ways credentials actually get committed, and until
-      // 2026-09-01 this module could not see any of them: a real
-      // `sk_live_…` planted in README.md produced ZERO findings.
-      //
-      // Found while cross-checking against another engine. It had reported a
-      // docs guide as a hardcoded-credential CRITICAL, and I set out to show
-      // ours stayed quiet on the same file. It did — because it never opened
-      // it. Silence from not looking is not precision, and the two are
-      // indistinguishable from the outside unless you plant a positive
-      // control, which is what turned a favourable comparison into a defect.
-      //
-      // The false positives docs invite (`your-api-key-here`, `sk_live_xxxx`,
-      // `<paste-key>`) are already handled by the placeholder allow-list this
-      // module shares between both of its scan paths.
-      '.md', '.mdx', '.txt', '.rst', '.adoc',
-      ...KEY_FILE_EXTENSIONS];
+    const sourceExtensions = SOURCE_EXTENSIONS;
 
-    const files = this._collectFiles(projectRoot, sourceExtensions);
+    const files = this._collectFiles(projectRoot, sourceExtensions, [], { agentFiles: true });
     const securityOwns = this._linesSecurityReports(projectRoot, config);
     let totalSecrets = 0;
     // Key files this scan has already judged — reported as private key
@@ -1215,210 +1481,7 @@ class SecretsModule extends BaseModule {
       }
 
       const content = fs.readFileSync(file, 'utf-8');
-      const lines = content.split(/\r?\n/);
-      const found = [];
-      const documentedLines = [];
-      this._readNames = envNamesReadIn(content);
-      // Block-comment / docstring / regex-literal context, from the shared
-      // stripper — only for the languages it parses (DOC_CONTEXT_EXTENSIONS).
-      const ext = path.extname(file).toLowerCase();
-      const masked = DOC_CONTEXT_EXTENSIONS.has(ext) ? this._maskedLines(content, relUnix) : null;
-      const python = ext === '.py';
-      const dotenvFile = /(?:^|[\\/])\.env(?:\.[\w.-]+)?$|\.env$/i.test(relUnix);
-
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        // `// secrets-ok` on this line or the previous line suppresses — and
-        // so does `gitleaks:allow` (AlecRae generate-oidc-signing-key.ts:24:
-        // `"-----BEGIN PRIVATE KEY-----", // gitleaks:allow — PEM scaffold`), gluecron:allow-secret — scanner fixture, not a key
-        // the same marker gitleaks itself honours inline. One line owns both
-        // spellings rather than teaching the PEM rule its own private one.
-        const prevLine = i > 0 ? lines[i - 1] : '';
-        if (honoured('secrets-ok', /\bsecrets-ok\b/.test(line) || /\bsecrets-ok\b/.test(prevLine))
-          || honoured('gitleaks:allow', /\bgitleaks:allow\b/i.test(line) || /\bgitleaks:allow\b/i.test(prevLine))) continue;
-
-        // A full-line comment can never assign a live credential — the code
-        // beside it does not run. Judged here, BEFORE the env-fallback check
-        // below, because that check used to run before this line's own
-        // comment test further down: a commented-out
-        // `//   const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD ?? 'layova-admin';`
-        // (Gluecron src/lib/intelligence.ts:543-544, #682) still blocked the
-        // gate on dead code. `/*` joins `//` / `*` / `#` here so an inline
-        // block comment opening a line is caught the same way.
-        const trimmed = line.trimStart();
-        const isFullLineComment = trimmed.startsWith('//') || trimmed.startsWith('*')
-          || trimmed.startsWith('#') || trimmed.startsWith('/*');
-
-        // Comparison operands are removed, not used to skip the whole line.
-        // `if (password === 'REJECTED_VALUE')` really is a sentinel and must
-        // stay quiet — but a blanket skip on `===` also hid every credential
-        // that merely SHARES a line with a comparison, e.g.
-        //   const K = process.env.NODE_ENV === 'production' ? 'sk_live_…' : …
-        // which is a live key the module has an explicit pattern for.
-        // Strip the operands; whatever literal is left is still a literal.
-        let scanLine = this._stripComparisonLiterals(line);
-
-        // A vendor-DOCUMENTED example credential (exact value, see
-        // PUBLISHED_EXAMPLE_CREDENTIALS) authenticates nothing anywhere: it is
-        // recorded at info and taken off the line before the patterns run.
-        const documented = isFullLineComment ? [] : documentedExamplesIn(line);
-        if (documented.length) {
-          documentedLines.push(i + 1);
-          scanLine = withoutDocumentedExamples(scanLine, documented);
-        }
-
-        // Env-var lines are handled on their own terms and never reach the
-        // generic patterns below. A bare read (`password = process.env.PW`)
-        // holds no secret and must not fire. But a LITERAL FALLBACK
-        // (`process.env.ADMIN_PASSWORD ?? 'layova-admin'`) is a real shipped
-        // credential: it is what authenticates every request in any
-        // environment where the var is unset — which is precisely the
-        // environment nobody checked. This branch used to be a blanket
-        // `continue`, so that entire class was unreachable by design.
-        if (/process\.env\b/.test(line)) {
-          const fallback = this._envFallbackSecret(line);
-          if (fallback && isFullLineComment) {
-            // Dead code, not a live default — on the record (Doctrine §6),
-            // never blocking. "a commented default password is still worth
-            // removing" is the whole message; it never rises to an error.
-            result.addCheck(`secrets:commented-fallback:${relPath}:${i + 1}`, false, {
-              severity: 'info',
-              file: relPath,
-              line: i + 1,
-              message: 'A commented-out default secret/password fallback is still worth removing, even though the code beside it never runs',
-              details: [{ type: 'Fallback Secret', line: i + 1, preview: safePreview(line, null, 'Fallback Secret') }],
-            });
-          } else if (fallback) {
-            found.push({
-              type: 'Fallback Secret',
-              line: i + 1,
-              preview: safePreview(line, null, 'Fallback Secret'),
-              shape: 'literal fallback',
-            });
-          }
-          // Neutralise the env READ and carry on into the generic patterns
-          // rather than skipping the line. `password = process.env.PW` becomes
-          // `password = 0` and correctly matches nothing — but a real
-          // credential elsewhere on the line is still seen, e.g.
-          //   headers: { authorization: 'sk_live_…', region: process.env.AWS_REGION }
-          // (that example deliberately avoids the literal Anthropic auth
-          // header — tests/helpers/ai-module-names.js derives "is this an AI
-          // module" by grepping module source for it, and a comment carrying
-          // it would classify secrets as AI, which would make the
-          // deterministic every-push tier SKIP secret detection entirely.)
-          // An early `continue` here would have rebuilt the exact blanket skip
-          // this commit exists to remove.
-          scanLine = scanLine.replace(
-            /process\.env(?:\.[A-Za-z_$][\w$]*|\[\s*(['"])[^'"]*\1\s*\])?/g,
-            '0',
-          );
-        }
-
-        // Skip comment lines
-        if (isFullLineComment) continue;
-
-        // An UNQUOTED multi-word value in a dotenv file: `ADMIN_PASSWORD=orbit
-        // cactus lantern velvet`. Every pattern below needs a quote, so a
-        // passphrase written the way dotenv writes values was invisible.
-        if (dotenvFile && !isFullLineComment) {
-          const un = UNQUOTED_DOTENV_SECRET_RE.exec(line);
-          if (un && isProseLike(un[2]) && !PLACEHOLDER_VALUE_RE.test(un[2]) && !proseIsExemptForSlot(un[1], un[2])) {
-            found.push({
-              type: 'Password/Secret',
-              line: i + 1,
-              preview: safePreview(line, un[0], 'Password/Secret'),
-              shape: secretShape(un[2]),
-              live: true,
-            });
-          }
-        }
-
-        for (const pattern of this.patterns) {
-          // Reset regex lastIndex for global regexes
-          pattern.regex.lastIndex = 0;
-          if (pattern.regex.test(scanLine)) {
-            // Re-anchor before exec. `test()` above ADVANCED lastIndex on
-            // these /g regexes, so the exec used to resume past the match it
-            // had just found and return null — which silently disabled every
-            // value-based suppression below (placeholders included) for as
-            // long as this module has shipped. Reset, exec, reset again.
-            pattern.regex.lastIndex = 0;
-            // Skip known placeholder / sentinel values that are intentionally visible
-            const m = pattern.regex.exec(scanLine);
-            pattern.regex.lastIndex = 0;
-            if (m) {
-              const val = m[0].toLowerCase();
-              // `your[_-]?(?:\w+[_-])?` so the extremely common
-              // `your_api_key_here` / `your-github-token` shapes are covered,
-              // not just the bare `your_key`.
-              // `example` is bounded so it only suppresses a standalone
-              // placeholder word (`example_secret`, `"example"`). Left
-              // unbounded it swallows any high-entropy value that merely
-              // contains the substring — including AWS's canonical
-              // AKIAIOSFODNN7EXAMPLE — and a secrets module must fail
-              // toward detection, never toward silence.
-              if (PLACEHOLDER_VALUE_RE.test(pattern.type === 'Database URL' ? urlWithoutCredentialValues(m[0]) : val)) continue;
-              // A masked display value — `secret: "whsec_••••••••"` — shows
-              // bullets/asterisks standing in for the real bytes. See
-              // MASKED_VALUE_RE.
-              if (MASKED_VALUE_RE.test(m[0])) continue;
-              // A structural header (a PEM marker) matches on its own, so an
-              // ellipsis beside it never reaches the value check above. On a
-              // line showing a redacted example the header is a description
-              // of a format, not a credential.
-              if (pattern.illustrationIfElided && /\.{3,}|\u2026/.test(line)) continue;
-              // Skip prose values. `CRON_SECRET: 'the scan queue is never
-              // drained'` is a docs/description map keyed by env-var NAME —
-              // the name matches the rule, the value is an English sentence.
-              // Credentials are contiguous high-entropy strings; sentences
-              // are not. See _looksLikeProse for the exact test.
-              if (this._looksLikeProse(m[0], scanLine, m, lines, i)) continue;
-              // Skip values that READ a secret rather than contain one.
-              // See _looksLikeReference for the exact test.
-              if (this._looksLikeReference(m[0])) continue;
-              // A connection string with no credential in it, or a
-              // template one. See _databaseUrlIsPlaceholder. The JSX-text
-              // check re-finds the column on the RAW line (scanLine may have
-              // been rewritten by the comparison/env-read neutralisers),
-              // mirroring _inRegexLiteral just below.
-              if (pattern.type === 'Database URL'
-                && this._databaseUrlIsPlaceholder(m[0], this._isJsxDisplayText(line, line.indexOf(m[0]), ext), line)) continue;
-              // `DYNAMIC_TOKEN = 'DYNAMIC_TOKEN'`, `'jwtSecret' in options`.
-              if (this._isSelfReferentialValue(scanLine, m)) continue;
-              // Stripe `pk_live_…`, an Algolia DocSearch key in its block.
-              if (this._isPublicByDesign(lines, i, m[0], masked, Math.max(0, line.indexOf(m[0])))) continue;
-              if (IDENTIFIER_KEYED_TYPES.has(pattern.type)) {
-                // A name-keyed match is only as good as its value and its
-                // context. `token = "make.bat"`, `reset_url_token =
-                // "set-password"`, a `>>>` doctest, a `secret: 'passphrase'`
-                // inside a TSDoc example — none is a credential. Vendor-shaped
-                // matches never reach here: an AKIA key in a comment is still
-                // a key.
-                if (this._isLabelValue(m[0], scanLine, m)) continue;
-                if (this._valueQuoteClosesString(scanLine, m)) continue;
-                if (this._isOAuthEnumValue(scanLine, m)) continue;
-                if (DOCTEST_LINE_RE.test(line)) continue;
-                if (masked && this._inDocContext(lines, masked, i, python)) continue;
-              } else if (masked) {
-                // `/AKIA[0-9A-Z]{16}/` — the source of a regex literal is a
-                // description of a key's shape, not a key. `scanLine` may
-                // have been rewritten (comparison operands, env reads), so
-                // the column is re-found on the raw line; unknown → not a
-                // regex, reported (fail toward detection).
-                if (this._inRegexLiteral(lines, masked, i, line.indexOf(m[0]))) continue;
-              }
-            }
-            found.push({
-              type: pattern.type,
-              line: i + 1,
-              preview: safePreview(line, m ? m[0] : null, pattern.type),
-              shape: secretShape(m ? m[0] : ''),
-              // Decides the tier in a test tree or prose; irrelevant in src/.
-              live: this._couldBeLive(pattern, m ? m[0] : '', lines, i),
-            });
-          }
-        }
-      }
+      const { found, documentedLines } = this._findInContent(content, file, relUnix, relPath, result);
 
       // ONE DETECTOR PER LINE: a line `security:secret` reports in this same
       // run is reported there, per line (the diff-only comment attributes a
@@ -1521,9 +1584,22 @@ class SecretsModule extends BaseModule {
     // Check .gitignore for secret file patterns
     this._checkGitignore(projectRoot, result, vouched);
 
+    // GT-S.7: credentials that were committed and later deleted (not in `quick`).
+    this._checkHistory(projectRoot, result, config, totalSecrets);
+
     if (totalSecrets === 0) {
-      result.addCheck('secrets-scan', true, { message: `Scanned ${files.length} files, no secrets found` });
+      // `evidence`: a coverage figure, so a not-checked note from the history
+      // pass never files this module, which did read the tree, as not checked.
+      result.addCheck('secrets-scan', true, { message: `Scanned ${files.length} files, no secrets found`, evidence: true });
     }
+  }
+
+  /** `secrets:history` (GT-S.7): see src/core/secret-history.js `checkHistory`; the detector it calls is `_findInContent`. */
+  _checkHistory(projectRoot, result, config, treeSecrets = 0) {
+    checkHistory(this, projectRoot, result, config, treeSecrets, {
+      sourceExtensions: SOURCE_EXTENSIONS,
+      wantsPath: (rel) => !FIXTURE_PATH_RE.test(rel) && !/(?:^|\/)src\/modules\//.test(rel),
+    });
   }
 
   _checkEnvFiles(projectRoot, result) {

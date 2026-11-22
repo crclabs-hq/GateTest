@@ -11,6 +11,7 @@ import { useState } from "react";
 // what the customer gets. module-count-sync.test.js only guards three-digit
 // claims, so a two-digit stale number slipped through it (2026-08-04).
 import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
 import { refHeaders } from "@/app/lib/adoption-client";
 import { NO_SLOP_GATE_USD_PER_MONTH, NO_SLOP_GATE_NAME, NO_SLOP_GATE_CHECKS } from "@/app/lib/no-slop-gate-product";
 
@@ -19,7 +20,7 @@ export const pricingScans = [
     name: "Quick Scan",
     price: "$29",
     period: "per run",
-    description: "4-module rapid scan: syntax errors, lint violations, exposed secrets, and code quality. Results in seconds.",
+    description: `${QUICK_TIER_MODULES}-module rapid scan: syntax errors, lint violations, exposed secrets, and code quality. Results in seconds.`,
     features: [
       "Syntax Error Detection",
       "Lint Violation Scanner",

@@ -1,11 +1,14 @@
 "use client";
 
-import { cutFallbackSentence } from "./scan-state";
-
-/* eslint-disable @typescript-eslint/no-explicit-any -- the page hands these panels its own state values unchanged */
+import type { ScanCut } from "@/app/lib/scan-outcome";
+import { cutFallbackSentence, type FixResult, type ModuleResult, type ScanParams, type ScanResult } from "./scan-state";
 
 /** The progress bar: shown once the client knows there is a scan. */
-export function ProgressBar({ loading, scanResult, animIndex, animModules, displayProgress, scanning, isComplete, isFailed, elapsed, formatTime }: any) {
+export function ProgressBar({ loading, scanResult, animIndex, animModules, displayProgress, scanning, isComplete, isFailed, elapsed, formatTime }: {
+  loading: boolean; scanResult: ScanResult | null; animIndex: number; animModules: ModuleResult[];
+  displayProgress: number; scanning: boolean; isComplete: boolean; isFailed: boolean;
+  elapsed: number; formatTime: (s: number) => string;
+}) {
   return (
     <>
     {/* Progress — never rendered before the client knows there is a scan */}
@@ -32,7 +35,9 @@ export function ProgressBar({ loading, scanResult, animIndex, animModules, displ
 }
 
 /** The four stat tiles. */
-export function StatsGrid({ scanResult, animIndex, elapsed, formatTime }: any) {
+export function StatsGrid({ scanResult, animIndex, elapsed, formatTime }: {
+  scanResult: ScanResult | null; animIndex: number; elapsed: number; formatTime: (s: number) => string;
+}) {
   return (
     <div className="grid grid-cols-4 gap-3 mb-8">
       {[
@@ -51,7 +56,10 @@ export function StatsGrid({ scanResult, animIndex, elapsed, formatTime }: any) {
 }
 
 /** The result summary card and the one-click fix hero for a completed scan. */
-export function ResultSummary({ scanResult, cut, params, fixResult, fixing, runFix }: any) {
+export function ResultSummary({ scanResult, cut, params, fixResult, fixing, runFix }: {
+  scanResult: ScanResult | null; cut: ScanCut | null; params: ScanParams;
+  fixResult: FixResult | null; fixing: boolean; runFix: () => void;
+}) {
   return (
     <>
     {/* Result summary */}
