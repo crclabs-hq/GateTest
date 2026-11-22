@@ -7,7 +7,7 @@ import { SITE_URL, badgeUrl } from "@/app/lib/site-url";
 import { withRef } from "@/app/lib/attribution";
 import { landingRef, refHeaders } from "@/app/lib/adoption-client";
 import { Hero, Section } from "../components/v2";
-import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 import { useSalesGate } from "@/app/components/useSalesStatus";
@@ -63,6 +63,10 @@ const scanProgress = require("@/app/lib/scan-progress") as {
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { SHARE_RETENTION } = require("@/app/lib/share-retention") as { SHARE_RETENTION: string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const repoUrlLib = require("@/app/lib/repo-url") as {
+  parseHostedRepoUrl: (raw: unknown) => { host: "github" | "gluecron"; owner: string; repo: string } | null;
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scanError = require("@/app/lib/scan-error") as {
   scanErrorView: (code: string, opts?: { retryAt?: string }) => ScanErrorViewModel;
@@ -534,7 +538,10 @@ export default function PlaygroundPage() {
   const runScan = useCallback(async (repoUrl: string) => {
     if (scanning) return;
     const cleanUrl = repoUrl.trim().replace(/\.git$/, "");
-    if (!cleanUrl || !/github\.com\/[^/]+\/[^/?#\s]+/.test(cleanUrl)) {
+    // The one repository-URL parser (lib/repo-url.js): over-long input, spaces,
+    // userinfo and a non-GitHub host are all "not a repository URL" here, before any network work.
+    const parsed = repoUrlLib.parseHostedRepoUrl(cleanUrl);
+    if (!cleanUrl || !parsed || parsed.host !== "github") {
       setError(scanError.scanErrorView("bad-url"));
       return;
     }
@@ -1003,7 +1010,7 @@ export default function PlaygroundPage() {
                   <div className="space-y-1">
                     <p className="text-sm font-bold text-foreground">{result.upgradeNote}</p>
                     <p className="text-xs text-muted">
-                      The full scan runs the {FULL_SCAN_MODULES}-module repository suite: N+1 queries, race conditions,
+                      The full scan runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite: N+1 queries, race conditions,
                       money float bugs, TLS bypasses, secret rotation age, PR size enforcement and more.
                     </p>
                   </div>
@@ -1094,7 +1101,7 @@ export default function PlaygroundPage() {
               {
                 icon: "target",
                 title: "Real checks, real findings",
-                body: `This isn't a canned demo — it runs the same checks a paid Quick Scan does against your actual code. Paid Full, Scan + Fix and Forensic scans run the ${FULL_SCAN_MODULES}-module repository suite (of the ${TOTAL_MODULES}-module engine) on top.`,
+                body: `This isn't a canned demo — it runs the same checks a paid Quick Scan does against your actual code. Paid Full, Scan + Fix and Forensic scans run the ${HOSTED_FULL_SCAN_MODULES}-module repository suite (of the ${TOTAL_MODULES}-module engine) on top.`,
               },
               {
                 icon: "clock",
