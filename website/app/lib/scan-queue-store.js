@@ -30,6 +30,7 @@
 
 const { assertSchema } = require('./migrate/require-schema');
 const { QUEUE_HEALTH_WINDOW_HOURS } = require('./queue-recency');
+const { jsonbSafeStringify } = require('../../../src/core/finding-text');
 
 const MAX_ATTEMPTS = 5;
 /**
@@ -958,7 +959,8 @@ async function markDone(id, resultJson, sql, opts = {}) {
     throw new Error('markDone: id is required');
   }
   const attempts = claimAttempts(opts && opts.claim, 'markDone');
-  const json = JSON.stringify(resultJson || {});
+  // jsonb refuses a NUL or an unpaired surrogate (22P05): the text is made storable here, once.
+  const json = jsonbSafeStringify(resultJson || {});
   const coalesce = Boolean(opts && opts.coalesce) && SUPERSEDING_HOSTS.includes(opts.host);
   if (!coalesce) {
     const rows = await sql`
