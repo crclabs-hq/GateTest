@@ -728,6 +728,8 @@ export async function runScan(
     deleted: deletedFiles,
     filesInRepo: files.length,
     truncated: loaded.truncated === true || headUnread > 0,
+    // A capped tree is diff-scoped only when the changed set is exact and every changed file was read.
+    changedSetComplete: headUnread === 0 && changedAllRead === true,
   });
   const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause, engineMeta } = await runEngineForTier({
     tier: normalisedTier,
@@ -741,7 +743,7 @@ export async function runScan(
     trust: opts.trust,
     ...(opts.licensedModules ? { licensedModules: opts.licensedModules } : {}),
     ...(opts.modules ? { modules: opts.modules } : {}),
-    ...(diffPlan.scope === "diff" ? { diffScope: { base: diffPlan.base, changed: diffPlan.changed } } : {}),
+    ...(diffPlan.scope === "diff" ? { diffScope: { base: diffPlan.base, changed: diffPlan.changed, ...(diffPlan.treeCapped ? { treeCapped: true, filesInTree: files.length } : {}) } } : {}),
   });
   // An eligible row that ran in full says why, on the result (engineMeta is absent only on the in-memory fallback).
   if (opts.diffScope?.eligible === true && diffPlan.scope === "full" && engineMeta) engineMeta.diffScopeFallback = diffPlan.reason;
