@@ -18,6 +18,9 @@ const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const { isOperatorCliFile } = require('../core/operator-cli');
 const { findWebStorageSecretWrites } = require('../core/web-storage-secrets');
 const { findRelayAcceptAsDelivered } = require('../core/relay-delivery-claims');
+const {
+  historyIsAdvisory, HistoryNote, stripSqlComments, bareName, IDENT, stmtStart, hasTruncateStatement, createdNames,
+} = require('../core/migration-history');
 
 /** `pgTable(` / `sqliteTable(` / `mysqlTable(` (also `pgTableCreator` results are
  *  not matched: only the literal builders). */
@@ -94,6 +97,8 @@ class DataIntegrityModule extends BaseModule {
       ...skipped.map((d) => `${d.rel} (${d.reason})`),
     ];
 
+    // A whole-repo scan cannot know which migration is new; applied history is advisory (src/core/migration-history.js).
+    this._wholeRepoMigrations = historyIsAdvisory(this, config, projectRoot);
     this._checkMigrations(projectRoot, result, migrationDirs, notChecked);
     this._checkModels(projectRoot, result);
     this._checkPiiHandling(projectRoot, result);
@@ -124,10 +129,12 @@ class DataIntegrityModule extends BaseModule {
       severity: 'info',
     });
 
+    const history = new HistoryNote();
     for (const dir of perDir) {
       this._checkMigrationNaming(dir, result);
-      for (const filePath of dir.files) this._checkDestructiveMigration(projectRoot, filePath, result);
+      for (const filePath of dir.files) this._checkDestructiveMigration(projectRoot, filePath, result, history);
     }
+    history.report(result, 'data:migration-historical-destructive');
   }
 
   /**
@@ -160,29 +167,39 @@ class DataIntegrityModule extends BaseModule {
   }
 
   /** Destructive operations without safeguards, in one migration file. */
-  _checkDestructiveMigration(projectRoot, filePath, result) {
+  _checkDestructiveMigration(projectRoot, filePath, result, history) {
     const file = repoRelative(projectRoot, filePath);
     let content;
     try {
       content = fs.readFileSync(filePath, 'utf-8').toLowerCase();
     } catch { return; /* error-ok — unreadable migration file, nothing to judge */ }
 
-    if (content.includes('drop table') && !content.includes('if exists')) {
-      result.addCheck(`data:migration-drop:${file}`, false, {
-        file,
-        severity: 'error',
+    // Statements, not words: comments stripped (a header saying "stats are truncated" is prose), then a
+    // keyword at a statement boundary (a line start, after `;`, or opening the string a framework runs) —
+    // never a function named `truncate_normalized_fields` or a log line "failed to truncate fields".
+    const sqlCode = stripSqlComments(content);
+    const flag = (rule, details) => {
+      if (this._wholeRepoMigrations) { history.add(rule, file); return; }
+      result.addCheck(`data:migration-${rule}:${file}`, false, { file, severity: 'error', ...details });
+    };
+
+    const views = createdNames(sqlCode, '(?:materialized\\s+)?view');
+    const dropRe = stmtStart(`drop\\s+table\\s+(?!if\\s+exists\\b)(${IDENT})`);
+    let dm;
+    let unsafeDrop = false;
+    while ((dm = dropRe.exec(sqlCode)) !== null) {
+      // Dropped and recreated as a view in the same file: derived data, rebuilt, not lost.
+      if (!views.has(bareName(dm[1]))) unsafeDrop = true;
+    }
+    if (unsafeDrop) {
+      flag('drop', {
         message: 'DROP TABLE without IF EXISTS — dangerous in production',
         suggestion: 'Use DROP TABLE IF EXISTS for safety',
       });
     }
 
-    // A TRUNCATE statement, not the word: strip SQL comments first (a header
-    // saying "stats are truncated" is prose), then need `truncate [table] name`.
-    const sqlCode = content.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ');
-    if (/\btruncate\s+(?:table\s+)?\w/.test(sqlCode)) {
-      result.addCheck(`data:migration-truncate:${file}`, false, {
-        file,
-        severity: 'error',
+    if (hasTruncateStatement(sqlCode)) {
+      flag('truncate', {
         message: 'TRUNCATE in migration — will destroy data in production',
         suggestion: 'Avoid TRUNCATE in migrations; use conditional deletes instead',
       });

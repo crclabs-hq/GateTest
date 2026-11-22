@@ -49,6 +49,13 @@
  *            it never dumps zero rows
  *   info:    NOT CHECKED lines when the role cannot be resolved (never clean)
  *
+ * New versus applied (src/core/migration-history.js): the destructive rules (drop-column, drop-table,
+ * add-notnull-no-default, set-notnull, truncate) block on a migration added or changed in a diff. A whole-repo
+ * scan cannot know which migration is new and an applied one cannot be changed, so it reports ONE grouped
+ * info note (`sql:historical-destructive`) saying so, never N blockers. Quiet in both modes: a table dropped
+ * and recreated as a view in the same file, `SET NOT NULL` after an UPDATE of that column, `ADD COLUMN ...
+ * NOT NULL` on a table the same migration creates, a DROP INDEX recreated in the same file.
+ *
  * Pattern-keyed names (`sql:drop-column:<rel>:<line>` etc.) so the
  * memory module can cluster fixes over time.
  *
@@ -66,6 +73,11 @@ const { CONFIG_EXT_RE } = require('../core/pg-privileges');
 const { pgFindings, codeSqlOf } = require('../core/pg-checks');
 const PG_ABSENCE_RULES = new Set(['pg-open-connect', 'pg-rls-dump-role', 'pg-untrusted-extension']);
 const { isShellScript } = require('../core/shell-files');
+const {
+  historyIsAdvisory, HistoryNote, stripSqlComments, splitStatements, bareName, IDENT, createdNames,
+} = require('../core/migration-history');
+// The rules that destroy data or reject rows: blocking on a NEW migration, advisory on applied history.
+const HISTORY_RULES = new Set(['drop-column', 'drop-table', 'add-notnull-no-default', 'set-notnull', 'truncate']);
 
 class SqlMigrationsModule extends BaseModule {
   constructor() {
@@ -75,6 +87,9 @@ class SqlMigrationsModule extends BaseModule {
   async run(result, config) {
     this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
+    // A whole-repo scan cannot know which migration is new (src/core/migration-history.js).
+    this._wholeRepo = historyIsAdvisory(this, config, projectRoot);
+    this._history = new HistoryNote();
     const files = this._findMigrations(projectRoot);
 
     if (files.length === 0) {
@@ -99,6 +114,7 @@ class SqlMigrationsModule extends BaseModule {
       totalIssues += this._scanFile(file, projectRoot, result);
     }
 
+    totalIssues += this._history.report(result, 'sql:historical-destructive');
     totalIssues += this._pgPrivileges(files, projectRoot, result);
 
     result.addCheck('sql:summary', true, {
@@ -158,11 +174,9 @@ class SqlMigrationsModule extends BaseModule {
     const rel = repoRelative(projectRoot, file);
     // Strip -- line comments (keep lines for line numbers) and /* */ block
     // comments. Preserve line count.
-    const raw = content.split(/\r?\n/);
-    const stripped = raw.map((l) => l.replace(/--.*$/, ''));
-    // Block-comment stripping that preserves newlines
-    let joined = stripped.join('\n').replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
+    const joined = stripSqlComments(content);
     const lines = joined.split(/\r?\n/);
+    const ctx = this._fileContext(joined);
 
     let issues = 0;
     let inTransaction = false;
@@ -189,7 +203,7 @@ class SqlMigrationsModule extends BaseModule {
 
       // 1. DROP COLUMN
       if (/\bALTER\s+TABLE\b.*\bDROP\s+COLUMN\b/i.test(upper) || /\bDROP\s+COLUMN\b/i.test(upper)) {
-        issues += this._flag(result, `sql:drop-column:${rel}:${i + 1}`, {
+        issues += this._destructive(result, 'drop-column', rel, i + 1, {
           severity: 'error',
           file: rel,
           line: i + 1,
@@ -199,10 +213,13 @@ class SqlMigrationsModule extends BaseModule {
       }
 
       // 2. DROP TABLE
-      const dropTableMatch = /^\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:`|"|\[)?([A-Za-z_][\w]*)/i.exec(t);
+      const dropTableMatch = new RegExp(`^\\s*DROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(${IDENT})`, 'i').exec(t);
       if (dropTableMatch) {
-        const droppedTable = dropTableMatch[1];
-        if (rebuiltTables.has(droppedTable.toLowerCase())) {
+        const droppedTable = dropTableMatch[1].split('.').pop().replace(/^[`"[]|[`"\]]$/g, '');
+        if (ctx.views.has(droppedTable.toLowerCase())) {
+          // Dropped and recreated as a view / materialized view in this file: derived data, rebuilt
+          // from its source, not lost (umami db/clickhouse/migrations/04_add_tag.sql). Quiet.
+        } else if (rebuiltTables.has(droppedTable.toLowerCase())) {
           // SQLite's documented table-rebuild idiom (lang_altertable.html §7):
           // CREATE __new_X, copy the data in, DROP TABLE X, RENAME __new_X TO
           // X. The data survived via the copy, so this DROP is not a loss.
@@ -226,7 +243,7 @@ class SqlMigrationsModule extends BaseModule {
             suggestion: 'If this table only ever holds transient data for this migration, no action needed. If it can hold real data, rename the convention or add a rebuild-idiom copy step.',
           });
         } else {
-          issues += this._flag(result, `sql:drop-table:${rel}:${i + 1}`, {
+          issues += this._destructive(result, 'drop-table', rel, i + 1, {
             severity: 'error',
             file: rel,
             line: i + 1,
@@ -243,8 +260,10 @@ class SqlMigrationsModule extends BaseModule {
         // serial types and identity columns carry their own default (a sequence
         // backfills every existing row), so NOT NULL there is safe.
         const implicitDefault = /\b(?:SMALL|BIG)?SERIAL(?:[248])?\b/.test(defn) || /\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b/.test(defn);
-        if (/\bNOT\s+NULL\b/.test(defn) && !/\bDEFAULT\b/.test(defn) && !implicitDefault) {
-          issues += this._flag(result, `sql:add-notnull-no-default:${rel}:${i + 1}`, {
+        // A table created in this same migration has no rows to reject.
+        const onNewTable = ctx.tables.has(this._alterTable(ctx, i + 1));
+        if (/\bNOT\s+NULL\b/.test(defn) && !/\bDEFAULT\b/.test(defn) && !implicitDefault && !onNewTable) {
+          issues += this._destructive(result, 'add-notnull-no-default', rel, i + 1, {
             severity: 'error',
             file: rel,
             line: i + 1,
@@ -255,9 +274,9 @@ class SqlMigrationsModule extends BaseModule {
       }
 
       // 4. ALTER COLUMN ... SET NOT NULL (full-table exclusive lock on Postgres)
-      if (/ALTER\s+(TABLE|COLUMN)\b.*ALTER\s+COLUMN\s+\S+\s+SET\s+NOT\s+NULL/i.test(t) ||
-          /ALTER\s+COLUMN\s+\S+\s+SET\s+NOT\s+NULL/i.test(upper)) {
-        issues += this._flag(result, `sql:set-notnull:${rel}:${i + 1}`, {
+      const setNotNull = new RegExp(`ALTER\\s+COLUMN\\s+(${IDENT})\\s+SET\\s+NOT\\s+NULL`, 'i').exec(t);
+      if (setNotNull && !this._backfilled(ctx, i + 1, setNotNull[1])) {
+        issues += this._destructive(result, 'set-notnull', rel, i + 1, {
           severity: 'error',
           file: rel,
           line: i + 1,
@@ -293,7 +312,8 @@ class SqlMigrationsModule extends BaseModule {
       }
 
       // 7. DROP INDEX without CONCURRENTLY
-      if (/^\s*DROP\s+INDEX\b/i.test(t) && !/CONCURRENTLY/i.test(upper)) {
+      const dropIndex = new RegExp(`^\\s*DROP\\s+INDEX\\s+(?:CONCURRENTLY\\s+)?(?:IF\\s+EXISTS\\s+)?(${IDENT})`, 'i').exec(t);
+      if (dropIndex && !/CONCURRENTLY/i.test(upper) && !ctx.indexes.has(bareName(dropIndex[1]))) {
         issues += this._flag(result, `sql:drop-index-not-concurrent:${rel}:${i + 1}`, {
           severity: 'warning',
           file: rel,
@@ -343,7 +363,7 @@ class SqlMigrationsModule extends BaseModule {
 
       // 11. TRUNCATE
       if (/^\s*TRUNCATE\b/i.test(t)) {
-        issues += this._flag(result, `sql:truncate:${rel}:${i + 1}`, {
+        issues += this._destructive(result, 'truncate', rel, i + 1, {
           severity: 'info',
           file: rel,
           line: i + 1,
@@ -354,6 +374,54 @@ class SqlMigrationsModule extends BaseModule {
     }
 
     return issues;
+  }
+
+  // Statement-level facts about one file, read once: which tables, views and indexes it creates,
+  // and which columns an UPDATE backfills (Doctrine 5: by statement and token, not by substring).
+  _fileContext(code) {
+    const statements = splitStatements(code);
+    const updates = [];
+    const upd = new RegExp(`^\\s*UPDATE\\s+(?:ONLY\\s+)?(${IDENT})\\s+SET\\s+([\\s\\S]*?)(?:\\bWHERE\\b|\\bFROM\\b|$)`, 'i');
+    for (const st of statements) {
+      const m = upd.exec(st.text);
+      if (!m) continue;
+      const cols = new Set();
+      const colRe = new RegExp(`(?:^|,)\\s*(${IDENT})\\s*=`, 'g');
+      let c;
+      while ((c = colRe.exec(m[2].replace(/\([^()]*\)/g, '()'))) !== null) cols.add(bareName(c[1]));
+      updates.push({ table: bareName(m[1]), cols, endLine: st.endLine });
+    }
+    return {
+      statements,
+      updates,
+      tables: createdNames(code, 'TABLE'),
+      views: createdNames(code, '(?:MATERIALIZED\\s+)?VIEW'),
+      indexes: createdNames(code, 'INDEX'),
+    };
+  }
+
+  // The table of the ALTER TABLE statement that holds this line ('' when none).
+  _alterTable(ctx, line) {
+    const st = ctx.statements.find((x) => x.startLine <= line && line <= x.endLine);
+    const m = st && new RegExp(`\\bALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?(${IDENT})`, 'i').exec(st.text);
+    return m ? bareName(m[1]) : '';
+  }
+
+  // `SET NOT NULL` after an UPDATE of the same column earlier in the file: the rows were backfilled.
+  _backfilled(ctx, line, column) {
+    const table = this._alterTable(ctx, line);
+    const col = bareName(column);
+    return ctx.updates.some((u) => u.endLine < line && u.cols.has(col) && (!table || u.table === table));
+  }
+
+  // The rules that destroy data or reject rows: a finding on a new migration (a diff), one grouped
+  // advisory note per scan on applied history (a whole-repo scan; src/core/migration-history.js).
+  _destructive(result, rule, rel, line, details) {
+    if (this._wholeRepo && HISTORY_RULES.has(rule)) {
+      this._history.add(rule, rel);
+      return 0;
+    }
+    return this._flag(result, `sql:${rule}:${rel}:${line}`, details);
   }
 
   // SQLite's documented table-rebuild idiom (lang_altertable.html §7): a
