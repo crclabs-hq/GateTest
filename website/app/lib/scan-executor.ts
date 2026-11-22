@@ -462,7 +462,10 @@ export async function runScan(
   // reaches the server's own token; the worker and the other callers keep resolveRepoAuth.
   const auth = opts.credential ?? await resolveRepoAuth(owner, repo, { host });
   if (!opts.credential && host === "gluecron" && !auth.token) {
-    return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Gluecron could not be read"}`, auth.source);
+    const refused = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Gluecron could not be read"}`, auth.source);
+    // Our own token refused: typed like the tree read's server_credential_rejected, so it retries (never terminal by its text).
+    if ("serverCredentialRejected" in auth && auth.serverCredentialRejected) refused.notCheckedReason = "git-host:server_credential_rejected";
+    return refused;
   }
   // A missing token is not fatal for a PUBLIC repo — loadRepoFiles reads the
   // anonymous archive. Private repos surface the real read failure below.
@@ -494,7 +497,7 @@ export async function runScan(
     // timeouts itself), so only the ones that cannot fix themselves carry the flag.
     if (isGitHostReadError(err)) {
       const result = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${err.message} (not checked: no findings were produced about this repository)`, auth.source);
-      if (err.kind !== "host_error" && err.kind !== "unreachable") {
+      if (!err.retryable) {
         result.notChecked = true;
         result.notCheckedReason = `git-host:${err.kind}`;
       }

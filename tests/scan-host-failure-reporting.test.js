@@ -30,7 +30,9 @@ function executorThrowing(err) {
 }
 
 const KINDS = [
-  ['credential_rejected', 401, /rejected our credential for acme\/app \(HTTP 401\).*our configuration/, true, true],
+  ['credential_rejected', 401, /rejected the credential supplied for acme\/app \(HTTP 401\).*still has access/, true, true],
+  // OUR token refused: retryable (not flagged not-checked, not terminal), and never "your credential".
+  ['server_credential_rejected', 401, /own access to the git host was refused.*on our side, not a problem with your repository or your credentials.*retried/, false, false],
   ['no_credential', 0, /no git-host credential configured/, true, false],
   ['host_error', 502, /HTTP 502.*not a problem with your repository/, false, false],
   ['unreachable', 0, /could not be reached/, false, false],
@@ -115,7 +117,7 @@ describe('terminal by the typed kind, not by a status number in the text', () =>
     for (const kind of ['tree_refused', 'ref_moved']) assert.equal(isTerminalScanResult({ notChecked: true, notCheckedReason: `git-host:${kind}`, error: 'x' }, 'x'), true, kind);
   });
   it('CONTROL: host_error, unreachable and no_credential are not terminal by kind; a plain failure falls back to the text rule', () => {
-    for (const kind of ['host_error', 'unreachable', 'no_credential']) assert.equal(isTerminalScanResult({ notCheckedReason: `git-host:${kind}`, error: 'x' }, 'x'), false, kind);
+    for (const kind of ['host_error', 'unreachable', 'no_credential', 'server_credential_rejected']) assert.equal(isTerminalScanResult({ notCheckedReason: `git-host:${kind}`, error: 'x' }, 'x'), false, kind);
     assert.equal(isTerminalScanResult({ error: 'HTTP 404' }, 'HTTP 404'), true);
     assert.equal(isTerminalScanResult(null, ''), false);
   });

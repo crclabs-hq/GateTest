@@ -248,7 +248,10 @@ export function isRepoNotFound(err: unknown): err is RepoNotFoundError {
  * used to turn EVERY failure of the host read into RepoNotFoundError, so a
  * rejected credential, a host outage and a timeout all dead-lettered as
  * "repository or ref not found" (58 of 58 hosted scans, 2026-11-11).
- *   credential_rejected  the host answered 401/403: our configuration, not the repo
+ *   credential_rejected  the host answered 401/403 to the CUSTOMER's credential (an installation or
+ *                        customer token, i.e. inside withoutServerCredential): terminal, theirs to fix
+ *   server_credential_rejected  the host answered 401/403 to OUR OWN token: an operator problem,
+ *                        retryable, and it raises the operator signal (never says "your credential")
  *   no_credential        we hold no git-host credential
  *   host_error           5xx, or 200 with no tree: the host, not the repo
  *   unreachable          network error or timeout
@@ -257,7 +260,28 @@ export function isRepoNotFound(err: unknown): err is RepoNotFoundError {
  * A plain "not found" with no readable metadata stays RepoNotFoundError.
  */
 export type GitHostReadKind =
-  | "credential_rejected" | "no_credential" | "host_error" | "unreachable" | "tree_refused" | "ref_moved";
+  | "credential_rejected" | "server_credential_rejected" | "no_credential" | "host_error" | "unreachable" | "tree_refused" | "ref_moved";
+
+/**
+ * The ONE definition of whose credential a host read used (Doctrine 4): a read inside
+ * withoutServerCredential carries only the caller's credential; a read outside it carries
+ * GateTest's own server token. A 401/403 is typed by this, here and nowhere else.
+ */
+export function refusedCredentialKind(): "credential_rejected" | "server_credential_rejected" {
+  return readScope.getStore() ? "credential_rejected" : "server_credential_rejected";
+}
+
+/** Kinds that can clear on their own, so the worker retries them instead of dead-lettering. */
+const RETRYABLE_KINDS: ReadonlySet<GitHostReadKind> = new Set<GitHostReadKind>(["host_error", "unreachable", "server_credential_rejected"]);
+
+/**
+ * The operator signal for a refused SERVER credential: one stable, greppable error line
+ * (the customer text never carries the status or any credential).
+ */
+export function signalServerCredentialRejected(target: string, httpStatus: number): void {
+  // eslint-disable-next-line no-console
+  console.error(`[operator-signal] git-host-server-credential-rejected target=${target} status=${httpStatus}: GateTest's own git-host token was refused; rotate or fix it (scans are being retried)`);
+}
 
 export type RefKind = "commit_sha" | "branch" | "head";
 
@@ -280,10 +304,13 @@ export class GitHostReadError extends Error {
   readonly target: string;
   /** the repository was not read: report "not checked", never a finding or a pass */
   readonly notChecked = true;
+  /** true when a later attempt can succeed (the worker retries), false when every attempt fails the same way */
+  readonly retryable: boolean;
   constructor(kind: GitHostReadKind, owner: string, repo: string, ref: string, httpStatus: number, detail = "") {
     const t = `${owner}/${repo}`;
     let msg: string;
-    if (kind === "credential_rejected") msg = `The git host rejected our credential for ${t} (HTTP ${httpStatus}): this is our configuration, not your repository`;
+    if (kind === "credential_rejected") msg = `The git host rejected the credential supplied for ${t} (HTTP ${httpStatus}): check that it still has access to this repository`;
+    else if (kind === "server_credential_rejected") msg = `GateTest could not read ${t} just now: its own access to the git host was refused. This is on our side, not a problem with your repository or your credentials, and the scan is being retried`;
     else if (kind === "no_credential") {
       // Under "no server credential" the missing credential is the CUSTOMER's, not ours: say the access this scan has cannot read it.
       msg = readScope.getStore()
@@ -297,6 +324,8 @@ export class GitHostReadError extends Error {
     super(msg);
     this.name = "GitHostReadError";
     this.kind = kind;
+    this.retryable = RETRYABLE_KINDS.has(kind);
+    if (kind === "server_credential_rejected") signalServerCredentialRejected(t, httpStatus);
     this.httpStatus = httpStatus;
     this.refKind = refKindOf(ref);
     this.target = t;
@@ -445,6 +474,8 @@ interface GluecronTokenResolution {
   token: string | null;
   source: GluecronAuthSource;
   error?: string;
+  /** the host refused GateTest's OWN token (an operator problem: retryable, never the customer's fault) */
+  serverCredentialRejected?: boolean;
 }
 
 /**
@@ -491,7 +522,9 @@ async function resolveGluecronJobAuth(owner: string, repo: string, deps: ReadDep
   if (ping.kind === "ok") return { token: glcToken, source: "gluecron" };
   if (ping.kind === "absent") return { token: null, source: "none", error: `repository not found on Gluecron (check the owner and name): ${owner}/${repo}` };
   if (ping.status === 401 || ping.status === 403) {
-    return { token: null, source: "none", error: `Gluecron rejected GateTest's credential (HTTP ${ping.status}) for ${owner}/${repo}` };
+    // Ours (this ping is the server token's): typed the same as the tree read, so the worker retries it.
+    signalServerCredentialRejected(`${owner}/${repo}`, ping.status);
+    return { token: null, source: "none", serverCredentialRejected: true, error: `GateTest could not read ${owner}/${repo} just now: its own access to the git host was refused. This is on our side, not a problem with your repository, and the scan is being retried` };
   }
   return { token: glcToken, source: "gluecron" };
 }
@@ -611,7 +644,7 @@ type HostOutcome = { kind: GitHostReadKind | "not_found"; status: number; detail
 
 /** What a git-host HTTP status means for a read, before any second probe. */
 function outcomeOfStatus(status: number): HostOutcome {
-  if (status === 401 || status === 403) return { kind: "credential_rejected", status, detail: "" };
+  if (status === 401 || status === 403) return { kind: refusedCredentialKind(), status, detail: "" };
   if (status === 404) return { kind: "not_found", status, detail: "" };
   return { kind: "host_error", status, detail: "" };
 }
