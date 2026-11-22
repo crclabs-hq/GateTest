@@ -19,6 +19,7 @@ import {
   renderGradeShareText,
 } from "@/app/lib/site-grade";
 import { completenessOf, partialPhrase } from "@/app/lib/health-score";
+import { customerReason } from "@/app/lib/not-checked-copy";
 import { GRADE_COLORS, gradeBandClasses, type GradeCategoryKey, type SiteGrade, type SiteGradeCategory } from "./url-scan-flow-types";
 
 // site-grade.js is untyped JS, so its key list reads as string[] here; pin it to the key type.
@@ -32,6 +33,9 @@ interface SiteGradeCardProps {
   /** The result's permalink (the `?s=` link), read when the copy button is pressed. */
   getShareUrl: () => string;
 }
+
+/** A category that did not run is the amber band (a passing grade over missing checks), via the one helper. */
+const NOT_RUN = gradeBandClasses("C", "partial");
 
 function CategoryTile({ id, category, top }: { id: GradeCategoryKey; category: SiteGradeCategory; top: string[] }) {
   const colors = category.grade ? GRADE_COLORS[category.grade] : null;
@@ -47,7 +51,7 @@ function CategoryTile({ id, category, top }: { id: GradeCategoryKey; category: S
             {category.grade}
           </span>
         ) : (
-          <span className="text-xs font-medium rounded-full px-2.5 py-1 bg-slate-100 text-slate-700 ring-1 ring-inset ring-slate-200">
+          <span className={`text-xs font-medium rounded-full px-2.5 py-1 ring-1 ring-inset ${NOT_RUN.bg} ${NOT_RUN.text} ${NOT_RUN.ring}`}>
             Not checked
           </span>
         )}
@@ -64,7 +68,7 @@ function CategoryTile({ id, category, top }: { id: GradeCategoryKey; category: S
           )}
         </>
       ) : (
-        <p className="mt-2 text-xs text-muted">Not checked: {category.reason}</p>
+        <p className="mt-2 text-xs text-muted">Not checked: {customerReason(category.reason)}</p>
       )}
       <p className="mt-2 text-2xs leading-snug text-muted/80">{CATEGORY_MEASURES[id]}</p>
     </li>

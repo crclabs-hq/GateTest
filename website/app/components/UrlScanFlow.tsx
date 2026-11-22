@@ -33,7 +33,7 @@ import type {
   UrlScanFlowProps,
 } from "./url-scan-flow-types";
 import { SiteGradeCard } from "./SiteGradeCard";
-import { HealthScoreCard, StatCard, FindingRow, RecommendationCard, PaywallCard, ModuleChecksCard } from "./url-scan-flow-cards";
+import { HealthScoreCard, NotCheckedLines, StatCard, FindingRow, RecommendationCard, PaywallCard, ModuleChecksCard } from "./url-scan-flow-cards";
 import { SALES_PAUSED_LINE } from "@/app/lib/sales-pause";
 import { resultCardPlan } from "@/app/wp/result-card-plan";
 import { explainScoreChange } from "@/app/lib/health-score";
@@ -523,15 +523,11 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
             // Nothing could be checked: no number and no grade (a 100 / A here is a false pass).
             <section aria-label="Scan coverage" role="status" className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6">
               <p className="text-base font-semibold text-foreground">{result.healthScore?.summary}</p>
-              <p className="text-xs text-muted mt-2">
-                {result.notCheckedModules?.length ?? 0} of {result.totalModules ?? result.notCheckedModules?.length ?? 0} modules not checked:{" "}
-                {(result.notCheckedReasons ?? []).map((n, i) => (
-                  <span key={n.module}>
-                    {i > 0 && ", "}
-                    <span className="font-medium text-foreground">{n.module}</span> ({n.reason})
-                  </span>
-                ))}
-              </p>
+              <NotCheckedLines
+                notCheckedModules={result.notCheckedModules}
+                notCheckedReasons={result.notCheckedReasons}
+                totalModules={result.totalModules}
+              />
             </section>
           ) : (
             <>

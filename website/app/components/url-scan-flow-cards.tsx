@@ -12,6 +12,7 @@ import {
   SEVERITY_STYLES,
 } from "./url-scan-flow-types";
 import { completenessForCard, partialPhrase } from "../lib/health-score";
+import { customerReason, summarizeNotChecked } from "../lib/not-checked-copy";
 import { FindingWrong } from "./FindingWrong";
 import { SalesClosedNote, SalesGate } from "./SalesGate";
 
@@ -39,6 +40,29 @@ interface HealthScoreCardProps extends HealthScore {
    *  scan history for /web to read instead). `null`/absent when there's
    *  nothing to explain (no prior scan, or coverage unchanged). */
   scoreChangeNote?: string | null;
+}
+
+/**
+ * The one place the page says what did not run: the count, then one customer sentence per class
+ * (never the raw reason; that stays in the signed JSON and the server log).
+ */
+export function NotCheckedLines({ notCheckedModules, notCheckedReasons, totalModules }: {
+  notCheckedModules?: string[];
+  notCheckedReasons?: Array<{ module: string; reason: string }>;
+  totalModules?: number;
+}) {
+  const names = notCheckedModules ?? [];
+  if (names.length === 0) return null;
+  const reasons = notCheckedReasons && notCheckedReasons.length > 0 ? notCheckedReasons : names.map((module) => ({ module, reason: "" }));
+  const lines = summarizeNotChecked(reasons);
+  return (
+    <div className="text-xs text-muted mt-2">
+      <p>{names.length} of {totalModules ?? names.length} checks did not run on this scan:</p>
+      <ul className="list-disc pl-5 mt-1 space-y-0.5">
+        {lines.map((l) => <li key={l.key}>{l.text}</li>)}
+      </ul>
+    </div>
+  );
 }
 
 export function HealthScoreCard({ score, grade, summary, completeness: serverCompleteness, notCheckedModules, notCheckedReasons, totalModules, scoreChangeNote }: HealthScoreCardProps) {
@@ -114,21 +138,11 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
           </div>
 
           <p className="text-sm text-muted mt-3">{summary}</p>
-          {notCheckedModules && notCheckedModules.length > 0 && (
-            <p className="text-xs text-muted mt-2">
-              {notCheckedModules.length} of {totalModules ?? notCheckedModules.length} modules not checked:{" "}
-              {notCheckedReasons && notCheckedReasons.length > 0
-                // Issue #658 item 1: show WHY each module was not checked —
-                // the same reason the live stream showed — not just its name.
-                ? notCheckedReasons.map((n, i) => (
-                    <span key={n.module}>
-                      {i > 0 && ", "}
-                      <span className="font-medium text-foreground">{n.module}</span> ({n.reason})
-                    </span>
-                  ))
-                : notCheckedModules.join(", ")}
-            </p>
-          )}
+          <NotCheckedLines
+            notCheckedModules={notCheckedModules}
+            notCheckedReasons={notCheckedReasons}
+            totalModules={totalModules}
+          />
           {scoreChangeNote && (
             <p className="text-xs text-amber-800 bg-amber-50 ring-1 ring-inset ring-amber-200 rounded-lg px-3 py-2 mt-3">
               {scoreChangeNote}
@@ -307,7 +321,7 @@ export function ModuleChecksCard({ moduleChecks }: { moduleChecks?: ModuleCheckS
               )}
             </div>
             {m.status === "not-checked" ? (
-              <p className="text-xs text-muted italic mt-1">not checked — {m.reason}</p>
+              <p className="text-xs text-muted italic mt-1">not checked — {customerReason(m.reason, m.module)}</p>
             ) : m.checks.length === 0 ? (
               <p className="text-xs text-muted italic mt-1">no applicable checks on this page</p>
             ) : (

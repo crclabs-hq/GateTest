@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { type ModuleProgress, type RuntimeBlock, MODULE_TICKER } from "./url-scan-flow-types";
 import { runtimeNotRunExplanation } from "@/app/lib/web-runtime-reasons";
+import { customerReason } from "@/app/lib/not-checked-copy";
 
 export function LiveModuleTicker({ modules, elapsedSec }: { modules: ModuleProgress[]; elapsedSec: number }) {
   return (
@@ -69,7 +70,7 @@ export function LiveModuleTicker({ modules, elapsedSec }: { modules: ModuleProgr
               {done && !hasIssues && <span className="text-xs font-mono text-emerald-700">clean</span>}
               {skipped && <span className="text-xs text-muted italic">skipped</span>}
               {notChecked && (
-                <span className="text-xs text-muted italic" title={m.reason}>
+                <span className="text-xs text-muted italic" title={customerReason(m.reason, m.name)}>
                   not checked
                 </span>
               )}
