@@ -34,8 +34,8 @@ const HEALTH_WORDS = new Set([
 ]);
 const STATUS_KEY_RE = /\b(?:ok|success|status|message|queued|accepted|received|pending|done)\s*:/;
 
-/** Index of the bracket closing the one at `open` in masked text, or -1. */
-function matchClose(m, open) {
+/** The pre-index scanner, kept as the one-shot path for a text seen once. */
+function scanClose(m, open) {
   const pair = { '(': ')', '{': '}', '[': ']' }[m[open]];
   const opener = m[open];
   let depth = 0;
@@ -44,6 +44,53 @@ function matchClose(m, open) {
     else if (m[i] === pair) { depth -= 1; if (depth === 0) return i; }
   }
   return -1;
+}
+
+/**
+ * One forward pass pairing every bracket with its closer of the SAME kind
+ * (kinds never interact in the old scan: it counts only its own opener and
+ * closer), so `table[open]` is exactly what the old scan returns: the first
+ * position where the balance from `open` returns to zero, -1 if unclosed.
+ * A closer with an empty stack is skipped, as it precedes every later opener.
+ */
+function buildCloseTable(m) {
+  const table = new Int32Array(m.length).fill(-1);
+  const stacks = { 40: [], 123: [], 91: [] };
+  for (let i = 0; i < m.length; i += 1) {
+    const c = m.charCodeAt(i);
+    if (c === 40 || c === 123 || c === 91) stacks[c].push(i);
+    else if (c === 41 || c === 125 || c === 93) {
+      const s = stacks[c === 41 ? 40 : c === 125 ? 123 : 91];
+      if (s.length) table[s.pop()] = i;
+    }
+  }
+  return table;
+}
+
+const CLOSE_CACHE_MIN = 2048;
+const CLOSE_CACHE_SLOTS = 6;
+const closeCache = [];
+
+/**
+ * Index of the bracket closing the one at `open` in masked text, or -1.
+ * Linear per text: the first call on a long text scans (so a text asked once
+ * costs what it always did); the second builds the pair table, after which
+ * every call is O(1). A bounded cache holds the last few texts.
+ */
+function matchClose(m, open) {
+  if (typeof m !== 'string' || m.length < CLOSE_CACHE_MIN || !Number.isInteger(open) || open < 0 || open >= m.length) {
+    return scanClose(m, open);
+  }
+  let slot = closeCache.find((s) => s.text === m);
+  if (!slot) {
+    slot = { text: m, table: null };
+    closeCache.push(slot);
+    if (closeCache.length > CLOSE_CACHE_SLOTS) closeCache.shift();
+    return scanClose(m, open);
+  }
+  if (!slot.table) slot.table = buildCloseTable(m);
+  const c = m.charCodeAt(open);
+  return c === 40 || c === 123 || c === 91 ? slot.table[open] : -1;
 }
 
 /** End (exclusive) of the expression starting at `from`: depth-0 `;`, newline or closer. */
