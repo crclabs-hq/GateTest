@@ -51,7 +51,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "User-controlled input is rendered into HTML or JavaScript context without escaping, letting an attacker execute script in another user's browser.",
     modules: ["security", "crossFileTaint"],
     example: "<div dangerouslySetInnerHTML={{ __html: req.query.q }} /> in a React component.",
-    remediation: "Escape on output. Use a templating engine that escapes by default (React, Jinja2, Razor). Add a strict CSP as defence in depth. GateTest's security and Cross-File Taint modules catch the common patterns.",
+    remediation: "Escape on output. Use a templating engine that escapes by default (React, Jinja2, Razor). Add a strict CSP as defence in depth. GateTest's Security and Cross-File Taint modules catch the common patterns.",
   },
   {
     rank: 3, id: 89, name: "SQL Injection",
@@ -83,7 +83,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "The application accepts input without validating shape, length, range, or type — and that input later violates an assumption.",
     modules: ["security", "ssrf", "crossFileTaint"],
     example: "Accepting any string as a URL and fetching it without checking the host.",
-    remediation: "Validate at the boundary. Use schema libraries (zod, joi, ajv, pydantic) at every external input. Allowlist over blocklist. GateTest's ssrf and Cross-File Taint modules flag the common skip-validation patterns.",
+    remediation: "Validate at the boundary. Use schema libraries (zod, joi, ajv, pydantic) at every external input. Allowlist over blocklist. GateTest's SSRF and Cross-File Taint modules flag the common skip-validation patterns.",
   },
   {
     rank: 7, id: 125, name: "Out-of-bounds Read",
@@ -139,7 +139,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "Authentication is incorrectly implemented — weak password rules, accepting tokens without verifying signature, accepting empty credentials, etc.",
     modules: ["authBypass", "secrets", "cookieSecurity"],
     example: "if (req.body.password == storedPassword) { ... } — timing-attackable + no rate limit + no hashing.",
-    remediation: "Use a vetted auth library (Lucia, NextAuth, Devise, Spring Security). Hash passwords with bcrypt/argon2. Rate-limit login attempts. Verify JWT signatures and audience. Auth Bypass flags route handlers with no authentication signal, secrets flags hardcoded credentials and JWTs, and Cookies flags placeholder session secrets and insecure session-cookie flags.",
+    remediation: "Use a vetted auth library (Lucia, NextAuth, Devise, Spring Security). Hash passwords with bcrypt/argon2. Rate-limit login attempts. Verify JWT signatures and audience. Auth Bypass flags route handlers with no authentication signal, Secrets flags hardcoded credentials and JWTs, and Cookies flags placeholder session secrets and insecure session-cookie flags.",
   },
   {
     rank: 14, id: 190, name: "Integer Overflow or Wraparound",
@@ -155,7 +155,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "Deserialising attacker-controlled bytes into native objects, letting the attacker construct unexpected types that trigger code execution via magic methods.",
     modules: ["python"],
     example: "pickle.loads(request.body) in Python — Pickle is trivially exploitable; the loaded object can execute arbitrary code.",
-    remediation: "Don't accept serialised native objects from the network. Use JSON for data interchange. If you must deserialise, use schemas (Avro, Protobuf with explicit types) and validate. GateTest's python module flags pickle loads; Java/PHP native deserialisation is not covered by a dedicated rule today.",
+    remediation: "Don't accept serialised native objects from the network. Use JSON for data interchange. If you must deserialise, use schemas (Avro, Protobuf with explicit types) and validate. GateTest's Python module flags pickle loads; Java/PHP native deserialisation is not covered by a dedicated rule today.",
   },
   {
     rank: 16, id: 77, name: "Command Injection",
@@ -187,7 +187,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "An endpoint fetches a URL from user input without validating the destination, letting an attacker hit internal services (metadata endpoints, databases, admin panels).",
     modules: ["ssrf"],
     example: "fetch(req.query.url) — attacker passes http://169.254.169.254/latest/meta-data/iam/security-credentials and exfiltrates AWS credentials.", // hardcoded-url-ok taint-ok — educational example string, not real code
-    remediation: "Never let user input determine the destination host. Use an allowlist of permitted hosts. Reject private IP ranges and cloud metadata endpoints. The ssrf module flags taint from req.* to fetch/axios/got/http.request without a validator.",
+    remediation: "Never let user input determine the destination host. Use an allowlist of permitted hosts. Reject private IP ranges and cloud metadata endpoints. The SSRF module flags taint from req.* to fetch/axios/got/http.request without a validator.",
   },
   {
     rank: 20, id: 306, name: "Missing Authentication for Critical Function",
@@ -211,7 +211,7 @@ export const CWE_TOP_25: CweEntry[] = [
     shortDesc: "Code runs with more privilege than it needs, or fails to drop privileges before processing untrusted input.",
     modules: ["dockerfile", "kubernetes"],
     example: "USER root in a Dockerfile that runs a public-facing web server — any code execution becomes root code execution.",
-    remediation: "Principle of least privilege. Run as a non-root user. Use Kubernetes runAsNonRoot, securityContext, capabilities drop. dockerfile and kubernetes modules catch the common over-privilege patterns.",
+    remediation: "Principle of least privilege. Run as a non-root user. Use Kubernetes runAsNonRoot, securityContext, capabilities drop. dockerfile and Kubernetes modules catch the common over-privilege patterns.",
   },
   {
     rank: 23, id: 94, name: "Code Injection",

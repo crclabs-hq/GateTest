@@ -14,7 +14,7 @@
  *
  * Pure apart from the log line; no requires beyond the two sibling modules (sync-lib ships them with it).
  */
-const { customerDetail, customerReason, isRepoRelativePath } = require('./not-checked-copy');
+const { customerDetail, customerReason, isRepoRelativePath, relativiseWorkPaths, leaksInternals, looksLikeFindingText, FAILED_SENTENCE } = require('./not-checked-copy');
 const { redactForLog } = require('./api-error');
 
 const STATUSES = new Set(['passed', 'failed', 'skipped', 'pending', 'running', 'deferred', 'warning', 'complete']);
@@ -39,11 +39,18 @@ function bandsOf(b) {
   return out;
 }
 
+/** The hints redactScanResult writes: an upgrade hint leaves only if it is on this authored list. */
+const UPGRADE_HINTS = new Set(["Upgrade to Full Scan to see and fix this module's findings."]);
+
 function findingOf(f) {
   if (!f || typeof f !== 'object') return null;
-  const file = typeof f.file === 'string' && isRepoRelativePath(f.file) ? f.file : null;
-  // A finding's message is the rule's own sentence about the customer's code: kept (capped), not mapped.
-  const message = typeof f.message === 'string' ? f.message.slice(0, 400) : '';
+  // A scan work directory in the path is our prefix on the customer's repo-relative path: take it off, keep the finding.
+  const rawFile = typeof f.file === 'string' ? relativiseWorkPaths(f.file) : '';
+  const file = rawFile && isRepoRelativePath(rawFile) ? rawFile : null;
+  // A finding's message is the rule's own sentence about the customer's code; it passes the same leak test as a detail
+  // line (exception text, an absolute path, an errno, an env-var name, an address), after the work-dir prefix comes off.
+  const rawMessage = typeof f.message === 'string' ? relativiseWorkPaths(f.message).slice(0, 400) : '';
+  const message = rawMessage && looksLikeFindingText(rawMessage) && !leaksInternals(rawMessage) ? rawMessage : 'This finding\'s text could not be shown.';
   return {
     rule: typeof f.rule === 'string' ? f.rule.slice(0, 200) : undefined,
     severity: SEVERITIES.has(f.severity) ? f.severity : 'info',
@@ -58,6 +65,20 @@ function findingOf(f) {
  * @returns {Record<string, unknown>}
  */
 function customerModule(mod) {
+  try {
+    return buildModule(mod);
+  } catch (err) {
+    // One module's getter or odd value must not take the whole response down: the authored "could not complete" record.
+    let name = 'unknown';
+    try { name = mod && typeof mod.name === 'string' && NAME.test(mod.name) ? mod.name : 'unknown'; } catch { /* error-ok — an unreadable name is "unknown" */ }
+    // eslint-disable-next-line no-console
+    console.error(`[customer-scan-payload] ${name} could not be serialized:`, redactForLog(err instanceof Error ? err.message : String(err)));
+    const phrase = customerReason('did not complete', name, 'failed');
+    return { name, status: 'skipped', checks: 0, issues: 0, skipped: phrase, crashed: phrase };
+  }
+}
+
+function buildModule(mod) {
   const m = mod && typeof mod === 'object' ? mod : {};
   const name = typeof m.name === 'string' && NAME.test(m.name) ? m.name : 'unknown';
   const out = { name };
@@ -67,7 +88,7 @@ function customerModule(mod) {
   if (bands) out.bands = bands;
   if (SEVERITIES.has(m.severity)) out.severity = m.severity;
   if (m.redacted === true) out.redacted = true;
-  if (typeof m.upgradeHint === 'string') out.upgradeHint = m.upgradeHint.slice(0, 300);
+  if (typeof m.upgradeHint === 'string' && UPGRADE_HINTS.has(m.upgradeHint)) out.upgradeHint = m.upgradeHint;
   if (Array.isArray(m.details)) out.details = m.details.slice(0, 200).map((d) => logged(name, 'details', d, customerDetail(d)));
   if (typeof m.skipped === 'string' && m.skipped) out.skipped = logged(name, 'skipped', m.skipped, customerReason(m.skipped, name));
   if (typeof m.crashed === 'string' && m.crashed) out.crashed = logged(name, 'crashed', m.crashed, customerReason(m.crashed, name, 'failed'));

@@ -21,7 +21,8 @@ import { changedLines, lineInChange } from "./changed-lines";
 import { planDiffScope } from "./diff-scope";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
 import { readBlob } from "./gluecron-client";
-import { customerReason } from "./not-checked-copy";
+import { customerFailure, customerReason } from "./not-checked-copy";
+import { loggedFailure } from "./api-error";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("./repo-url") as {
   parseHostedRepoUrl: (raw: unknown) => { host: "github" | "gluecron"; owner: string; repo: string } | null;
@@ -859,7 +860,8 @@ export async function runScanJob(params: {
       totalIssues: 0,
       totalFixed: 0,
       duration: 0,
-      error: `Scan crashed: ${(err as Error).message}`,
+      // The raw text goes to the log; the result carries the authored sentence (and is stored as such).
+      error: loggedFailure("scan-executor", err, "The scan crashed before it could finish."),
     };
   }
 
@@ -912,7 +914,8 @@ export async function runScanJob(params: {
     });
 
     if (result.error) {
-      updateParams.set("metadata[scan_error]", result.error.slice(0, 500));
+      // Payment metadata is read back by /api/scan/status: only the authored sentence (customerFailure) is written, never raw text.
+      updateParams.set("metadata[scan_error]", customerFailure(result.error).slice(0, 500));
     }
 
     await stripeApi(

@@ -70,13 +70,13 @@ export const COUNTRIES: Country[] = [
         clause: "CCPA §1798.150 — reasonable security",
         module: "secrets",
         explanation:
-          "secrets module catches hardcoded API keys, AWS access tokens, GitHub PATs, Stripe live keys, JWTs and private keys before they reach the repo — the lowest bar for 'reasonable security' under CCPA's private right of action.",
+          "Secrets module catches hardcoded API keys, AWS access tokens, GitHub PATs, Stripe live keys, JWTs and private keys before they reach the repo — the lowest bar for 'reasonable security' under CCPA's private right of action.",
       },
       {
         clause: "PCI-DSS Requirement 6.2 — secure coding",
         module: "ssrf",
         explanation:
-          "ssrf module taints req.body / req.query / req.params and flags when tainted values reach fetch/axios/http.request without an allowlist — the technical SSRF / IDOR class PCI auditors ask about.",
+          "SSRF module taints req.body / req.query / req.params and flags when tainted values reach fetch/axios/http.request without an allowlist — the technical SSRF / IDOR class PCI auditors ask about.",
       },
       {
         clause: "SOX ITGC — change-management evidence",
@@ -94,7 +94,7 @@ export const COUNTRIES: Country[] = [
         clause: "PCI-DSS 6.3.2 — third-party software inventory",
         module: "dependencies",
         explanation:
-          "dependencies module scans npm / pip / Poetry / go.mod / Cargo / Bundler / Composer / Maven / Gradle and flags wildcards, 'latest' pins, deprecated packages and missing lockfiles — produces the SBOM-adjacent evidence auditors collect.",
+          "Dependencies module scans npm / pip / Poetry / go.mod / Cargo / Bundler / Composer / Maven / Gradle and flags wildcards, 'latest' pins, deprecated packages and missing lockfiles — produces the SBOM-adjacent evidence auditors collect.",
       },
     ],
     useCases: [
@@ -124,7 +124,7 @@ export const COUNTRIES: Country[] = [
         clause: "UK GDPR Article 32 — security of processing",
         module: "secrets",
         explanation:
-          "secrets module catches hardcoded credentials before commit; the ICO treats committed secrets as a textbook Article 32 failure when they appear in a breach notification.",
+          "Secrets module catches hardcoded credentials before commit; the ICO treats committed secrets as a textbook Article 32 failure when they appear in a breach notification.",
       },
       {
         clause: "UK GDPR Article 5(1)(f) — integrity and confidentiality",
@@ -142,7 +142,7 @@ export const COUNTRIES: Country[] = [
         clause: "Cyber Essentials — software updates / patch management",
         module: "dependencies",
         explanation:
-          "dependencies module flags wildcard versions, 'latest' pins, deprecated packages and missing lockfiles across npm / pip / Bundler / Composer / Maven / Gradle.",
+          "Dependencies module flags wildcard versions, 'latest' pins, deprecated packages and missing lockfiles across npm / pip / Bundler / Composer / Maven / Gradle.",
       },
       {
         clause: "UK GDPR Article 25 — data protection by design",
@@ -178,7 +178,7 @@ export const COUNTRIES: Country[] = [
         clause: "GDPR Article 32 — appropriate technical measures",
         module: "secrets",
         explanation:
-          "Hardcoded credentials are the single most common Article 32 failure cited in DPA notices. secrets module catches AKIA-prefixed AWS keys, GitHub PAT / OAuth / fine-grained tokens, Stripe live keys, Slack tokens, private-key blocks, JWTs and password-bearing database URLs pre-commit.",
+          "Hardcoded credentials are the single most common Article 32 failure cited in DPA notices. Secrets module catches AKIA-prefixed AWS keys, GitHub PAT / OAuth / fine-grained tokens, Stripe live keys, Slack tokens, private-key blocks, JWTs and password-bearing database URLs pre-commit.",
       },
       {
         clause: "GDPR Article 5(1)(f) — confidentiality",
@@ -232,19 +232,19 @@ export const COUNTRIES: Country[] = [
         clause: "APP 11 — security of personal information",
         module: "secrets",
         explanation:
-          "secrets module catches credential shapes before commit. The OAIC's recent Notifiable Data Breach reports consistently cite exposed credentials in source as a root cause.",
+          "Secrets module catches credential shapes before commit. The OAIC's recent Notifiable Data Breach reports consistently cite exposed credentials in source as a root cause.",
       },
       {
         clause: "Essential Eight — patch applications",
         module: "dependencies",
         explanation:
-          "dependencies flags wildcard and 'latest' pins (silent drift), deprecated packages and missing lockfiles across every major ecosystem, and the security module's npm audit adds reachability-triaged advisories for npm projects — the patching evidence ACSC Essential Eight maturity 2 asks for.",
+          "dependencies flags wildcard and 'latest' pins (silent drift), deprecated packages and missing lockfiles across every major ecosystem, and the Security module's npm audit adds reachability-triaged advisories for npm projects — the patching evidence ACSC Essential Eight maturity 2 asks for.",
       },
       {
         clause: "Essential Eight — restrict administrative privileges",
         module: "kubernetes",
         explanation:
-          "kubernetes module flags privileged containers, hostNetwork, runAsUser: 0, docker.sock mounts and dangerous capabilities — the misconfigurations Essential Eight 'restrict administrative privileges' translates into for K8s.",
+          "Kubernetes module flags privileged containers, hostNetwork, runAsUser: 0, docker.sock mounts and dangerous capabilities — the misconfigurations Essential Eight 'restrict administrative privileges' translates into for K8s.",
       },
       {
         clause: "APP 11 — destruction or de-identification when no longer needed",
@@ -286,7 +286,7 @@ export const COUNTRIES: Country[] = [
         clause: "IPP 5 — storage and security of personal information",
         module: "secrets",
         explanation:
-          "secrets module catches hardcoded credentials before commit — the most common IPP 5 failure cited in OPC compliance notices.",
+          "Secrets module catches hardcoded credentials before commit — the most common IPP 5 failure cited in OPC compliance notices.",
       },
       {
         clause: "IPP 5 — reasonable security safeguards",
@@ -310,7 +310,7 @@ export const COUNTRIES: Country[] = [
         clause: "NZISM 14.1.8 — patching",
         module: "dependencies",
         explanation:
-          "dependencies flags wildcard and 'latest' pins, deprecated packages and missing lockfiles, and the security module's npm audit surfaces known advisories in npm projects. The NZISM patching control treats outdated runtime dependencies as a finding.",
+          "dependencies flags wildcard and 'latest' pins, deprecated packages and missing lockfiles, and the Security module's npm audit surfaces known advisories in npm projects. The NZISM patching control treats outdated runtime dependencies as a finding.",
       },
     ],
     useCases: [
@@ -340,7 +340,7 @@ export const COUNTRIES: Country[] = [
         clause: "PDPA §24 — protection obligation",
         module: "secrets",
         explanation:
-          "secrets module catches the credential-shape findings the PDPC has cited in successive financial penalty decisions — AWS keys, Stripe live, GitHub PATs, JWTs, private keys.",
+          "Secrets module catches the credential-shape findings the PDPC has cited in successive financial penalty decisions — AWS keys, Stripe live, GitHub PATs, JWTs, private keys.",
       },
       {
         clause: "IM8 — encryption in transit",
@@ -394,7 +394,7 @@ export const COUNTRIES: Country[] = [
         clause: "PIPEDA Principle 7 — safeguards",
         module: "secrets",
         explanation:
-          "secrets module catches AWS / GitHub / Stripe / Slack credential shapes, private keys and password-bearing database URLs pre-commit — the OPC's PIPEDA reports list exposed credentials as a recurring root cause.",
+          "Secrets module catches AWS / GitHub / Stripe / Slack credential shapes, private keys and password-bearing database URLs pre-commit — the OPC's PIPEDA reports list exposed credentials as a recurring root cause.",
       },
       {
         clause: "PIPEDA Principle 7 — physical, organizational, technological",
@@ -406,7 +406,7 @@ export const COUNTRIES: Country[] = [
         clause: "Bill C-26 (CCSPA) — cyber-security programs",
         module: "dependencies",
         explanation:
-          "dependencies flags deprecated packages, wildcard / 'latest' pins and missing lockfiles, and the security module's npm audit adds known advisories for npm projects — the supply-chain control CCSPA explicitly requires designated operators to maintain.",
+          "dependencies flags deprecated packages, wildcard / 'latest' pins and missing lockfiles, and the Security module's npm audit adds known advisories for npm projects — the supply-chain control CCSPA explicitly requires designated operators to maintain.",
       },
       {
         clause: "PIPEDA Principle 7 — authentication strength",

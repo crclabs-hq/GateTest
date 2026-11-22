@@ -56,7 +56,22 @@ function routeLibs() {
   return out;
 }
 // Named controls: reached through scan-executor / scan-engine-dispatch (two levels from a route), so they are added by name.
-const ROUTE_LIBS = new Set([...routeLibs(), 'app/lib/cli-engine-runner.js', 'app/lib/usage-ledger.js']);
+const FIRST_LEVEL = routeLibs();
+function secondLevel(first) {
+  const out = new Set();
+  for (const rel of first) {
+    const f = path.join(WEB, rel);
+    if (!/\.(js|ts|cjs|mjs)$/.test(f) || !fs.existsSync(f)) continue;
+    const text = fs.readFileSync(f, 'utf8');
+    for (const m of text.matchAll(/(?:from\s+|require\()\s*["'](\.\.?\/[\w./-]+|@\/app\/lib\/[\w./-]+)["']/g)) {
+      const spec = m[1].startsWith('@/') ? path.join(WEB, m[1].slice(2)) : path.resolve(path.dirname(f), m[1]);
+      for (const ext of ['', '.js', '.ts', '.cjs', '.mjs']) { const c = spec + ext; if (fs.existsSync(c) && fs.statSync(c).isFile() && c.startsWith(path.join(WEB, 'app/lib'))) { out.add(path.relative(WEB, c)); break; } }
+    }
+  }
+  return out;
+}
+// Libraries a route imports, and the libraries those import (two imports deep), plus the named controls.
+const ROUTE_LIBS = new Set([...FIRST_LEVEL, ...secondLevel(FIRST_LEVEL), 'app/lib/cli-engine-runner.js', 'app/lib/usage-ledger.js']);
 
 function customerFiles() {
   const files = walk(path.join(WEB, 'app')).filter((f) => !OPERATOR_DIRS.some((d) => path.relative(WEB, f).startsWith(d)));
@@ -122,10 +137,12 @@ function sinkOf(node, isBuilder, isApi, watched, isRouteLib, label) {
     // API bodies: a watched read that flows into an `error|message|reason|detail|details|summary` field of a response is a sink,
     // whether it is a caught exception, a provider's error or an internal call's `.error`.
     // Any property of a response body is a sink (not a key list): `info: err.message` leaks as well as `error:` does.
-    if (isApi && ts.isPropertyAssignment(p) && inResponseCall(p)) return 'api-body';
+    if (isApi && (ts.isPropertyAssignment(p) || ts.isSpreadAssignment(p)) && inResponseCall(p)) return 'api-body';
+    // Object.assign(body, err) copies the whole exception into a body.
+    if (isApi && ts.isCallExpression(p) && /^Object\.assign$/.test(p.expression.getText())) return 'api-body';
     // A route library's returned object reaches a response: any property of it is a sink.
     // Only a CAUGHT exception's text (`err.message`, `String(err)`, `err.stack`) counts here: authored result fields are the contract.
-    if (isRouteLib && ts.isPropertyAssignment(p) && ts.isObjectLiteralExpression(p.parent) && (/^(String|JSON\.stringify)\(/.test(label || '') || CAUGHT.has(rootIdentifier(node)) && /^(message|stack)$/.test(watched))) { for (let q = p.parent; q; q = q.parent) { if (ts.isReturnStatement(q)) return 'route-lib'; if (ts.isFunctionLike(q)) break; } }
+    if (isRouteLib && (ts.isPropertyAssignment(p) || ts.isSpreadAssignment(p)) && ts.isObjectLiteralExpression(p.parent) && (/^(String|JSON\.stringify)\(|^\.\.\./.test(label || '') || CAUGHT.has(rootIdentifier(node)) && /^(message|stack)$/.test(watched))) { for (let q = p.parent; q; q = q.parent) { if (ts.isReturnStatement(q)) return 'route-lib'; if (ts.isFunctionLike(q)) break; } }
     if (isBuilder && (ts.isTemplateExpression(p) || (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.PlusToken) || ts.isReturnStatement(p) || ts.isArrayLiteralExpression(p))) return 'builder';
     // A comment/status builder: a watched read that reaches any statement unrouted is a sink.
     if (ts.isStatement(p)) return isBuilder ? 'builder' : null;
@@ -194,6 +211,18 @@ function hitsIn(file, text) {
     ts.forEachChild(n, collectHelpers);
   };
   collectHelpers(src);
+  // The nearest named function (or `(module)`), so an allowlist entry for a library names an export, not the whole file.
+  const enclosingFn = (n) => {
+    for (let p = n.parent; p; p = p.parent) {
+      if (ts.isFunctionDeclaration(p) && p.name) return p.name.text;
+      if (ts.isMethodDeclaration(p) && p.name) return p.name.getText();
+      if ((ts.isArrowFunction(p) || ts.isFunctionExpression(p)) && p.parent) {
+        if (ts.isVariableDeclaration(p.parent) && ts.isIdentifier(p.parent.name)) return p.parent.name.text;
+        if (ts.isPropertyAssignment(p.parent)) return p.parent.name.getText();
+      }
+    }
+    return '(module)';
+  };
   const hits = [];
   const visit = (n) => {
     let watched = nameOf(n);
@@ -209,10 +238,17 @@ function hitsIn(file, text) {
       else if (ts.isTemplateSpan(p) && p.expression === n) { watched = 'error'; label = `\${${n.text}}`; }
       else if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.PlusToken) { watched = 'error'; label = `+${n.text}`; }
     }
+    // `{ ...err }`, `Object.assign(body, err)`: the whole exception object lands in a body.
+    if (!label && ts.isIdentifier(n) && isCaught(n)) {
+      if (ts.isSpreadAssignment(n.parent)) { watched = 'error'; label = `...${n.text}`; }
+      else if (ts.isCallExpression(n.parent) && /^Object\.assign$/.test(n.parent.expression.getText()) && n.parent.arguments.slice(1).includes(n)) { watched = 'error'; label = `Object.assign(…, ${n.text})`; }
+    }
+    // `err.name`, `err.cause`, `err.code` read off a caught value, under any key.
+    if (!label && ts.isPropertyAccessExpression(n) && ts.isIdentifier(n.expression) && isCaught(n.expression) && /^(name|cause|code)$/.test(n.name.text)) { watched = 'error'; label = n.getText(); }
     if (!label && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && helperFns.has(n.expression.text)) { watched = 'error'; label = `${n.expression.text}()`; }
     if (label && !conditionOnly(n)) {
       const sink = sinkOf(n, isBuilder, isApi, watched, isRouteLib, label);
-      if (sink) hits.push({ rel, line: src.getLineAndCharacterOfPosition(n.getStart()).line + 1, sink, label: label.length > 80 ? label.slice(0, 80) : label });
+      if (sink) hits.push({ rel, line: src.getLineAndCharacterOfPosition(n.getStart()).line + 1, sink, label: label.length > 80 ? label.slice(0, 80) : label, fn: enclosingFn(n) });
     }
     ts.forEachChild(n, visit);
   };
@@ -228,7 +264,7 @@ const all = [];
 for (const f of customerFiles()) for (const h of hitsIn(f, fs.readFileSync(f, 'utf8'))) all.push(h);
 if (process.env.DUMP_HITS) fs.writeFileSync(process.env.DUMP_HITS, JSON.stringify(all, null, 0));
 const allowedKey = (a) => `${a.file}::${a.label}`;
-const covered = (h) => ALLOWED.some((a) => a.file === h.rel && a.label === h.label);
+const covered = (h) => ALLOWED.some((a) => a.file === h.rel && a.label === h.label && (a.fn === undefined || a.fn === h.fn));
 
 test('no unrouted read of a module skipped/reason/details/error/message/summary reaches a page, comment, status or API body', () => {
   assert.deepEqual(all.filter((h) => !covered(h)).map((h) => `${h.rel}:${h.line} [${h.sink}] ${h.label}`), []);
@@ -236,7 +272,14 @@ test('no unrouted read of a module skipped/reason/details/error/message/summary 
 test('every allowlist entry matches a real read and carries a reason (stale entries fail)', () => {
   for (const a of ALLOWED) {
     assert.ok(typeof a.why === 'string' && a.why.length > 12, `${allowedKey(a)} needs a reason`);
-    assert.ok(all.some((h) => h.rel === a.file && h.label === a.label), `${allowedKey(a)} matches nothing: remove it`);
+    assert.ok(all.some((h) => h.rel === a.file && h.label === a.label && (a.fn === undefined || a.fn === h.fn)), `${allowedKey(a)}${a.fn ? ' in ' + a.fn : ''} matches nothing: remove it`);
+  }
+});
+test('a route-library or builder entry names the export (fn): no blanket per-file entry', () => {
+  const blanket = ALLOWED.filter((a) => a.fn === undefined && all.some((h) => h.rel === a.file && h.label === a.label && (h.sink === 'route-lib')));
+  assert.deepEqual(blanket.map(allowedKey), []);
+  for (const f of ['app/lib/scan-worker.js', 'app/lib/multi-agent-consensus.ts', 'app/lib/static-runtime-correlator.js', 'app/lib/vapron-dispatch.js']) {
+    assert.deepEqual(ALLOWED.filter((a) => a.file === f && a.fn === undefined).map(allowedKey), [], `${f} must not be allowed as a whole file`);
   }
 });
 test('positive control: the walker flags property access, element access and destructuring', () => {
@@ -282,6 +325,18 @@ test('mutation controls, the six forms the first walker missed: String(err), ${e
   assert.ok(flagged('export async function G() { try { f(); } catch (err) { return NextResponse.json({ info: err.message }); } }') >= 1, 'a key outside the watched list');
   assert.equal(flagged('export async function G() { try { f(); } catch (err) { console.error(String(err)); return NextResponse.json({ ok: false }); } }'), 0, 'a log line passes (control)');
   assert.equal(flagged('export async function G() { try { f(); } catch (err) { return NextResponse.json(publicError(err, "scan_failed")); } }'), 0, 'routed passes (control)');
+});
+test('mutation controls, the four forms the second walker missed: spread, Object.assign, err.name/err.cause under any key, a library two imports deep', () => {
+  const API = path.join(WEB, 'app/api/x/route.ts');
+  const flagged = (code, file = API) => hitsIn(file, code).length;
+  assert.ok(flagged('export async function G() { try { f(); } catch (err) { return NextResponse.json({ ...err }); } }') >= 1, '{...err}');
+  assert.ok(flagged('export async function G() { const body = {}; try { f(); } catch (err) { Object.assign(body, err); return NextResponse.json(body); } }') >= 1, 'Object.assign(body, err)');
+  assert.ok(flagged('export async function G() { try { f(); } catch (err) { return NextResponse.json({ kind: err.name }); } }') >= 1, 'err.name under a key outside any list');
+  assert.ok(flagged('export async function G() { try { f(); } catch (err) { return NextResponse.json({ why: err.cause }); } }') >= 1, 'err.cause');
+  const deep = path.join(WEB, 'app/lib/scan-worker.js');
+  assert.ok(flagged("'use strict'; async function claim() { try { f(); } catch (e) { return { ok: false, error: e.message }; } }", deep) >= 1, 'a library two imports deep returning { error: e.message }');
+  assert.ok(ROUTE_LIBS.has('app/lib/scan-worker.js') || ROUTE_LIBS.has('app/lib/multi-agent-consensus.ts'), 'the named two-deep libraries are in the walked set');
+  assert.equal(flagged("'use strict'; async function claim() { try { f(); } catch (e) { return { ok: false, error: loggedFailure('x', e, 'claim failed') }; } }", deep), 0, 'routed passes (control)');
 });
 test('route libraries are in scope: usage-ledger.js and cli-engine-runner.js are named controls', () => {
   assert.ok(ROUTE_LIBS.has('app/lib/usage-ledger.js'), 'usage-ledger.js is reached by /api/v1/usage');

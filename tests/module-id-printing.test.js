@@ -38,21 +38,45 @@ function walk(dir, out = []) {
 }
 const parse = (file, text) => ts.createSourceFile(file, text, ts.ScriptTarget.ES2020, true, /x$/.test(file) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
 
+// Does the value of `n` reach text? It climbs through the nodes that keep a value as text (a method call on it, `??`, `||`,
+// `+`, a ternary branch, an array and its .join, a template span) and stops at anything that consumes it (moduleLabel(), a
+// comparison, a condition, any other function call).
+function flowsToText(n) {
+  let cur = n;
+  for (let p = n.parent; p; cur = p, p = p.parent) {
+    if (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p) || ts.isArrayLiteralExpression(p) || ts.isTemplateSpan(p) || ts.isTemplateExpression(p)) continue;
+    if (ts.isPropertyAccessExpression(p) && p.expression === cur) continue;
+    if (ts.isCallExpression(p)) { if (p.expression === cur) continue; return false; }
+    if (ts.isBinaryExpression(p)) {
+      const op = p.operatorToken.kind;
+      if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.PlusToken) continue;
+      if (op === ts.SyntaxKind.AmpersandAmpersandToken && p.right === cur) continue;
+      return false;
+    }
+    if (ts.isConditionalExpression(p)) { if (p.condition === cur) return false; continue; }
+    if (ts.isJsxExpression(p)) return !(ts.isJsxAttribute(p.parent) && !/^(aria-label|aria-describedby|title|alt|placeholder|label)$/.test(p.parent.name.getText()));
+    return false;
+  }
+  return false;
+}
+
 function printedIds(text, file) {
   const src = parse(file, text);
   const out = [];
   const inLabelCall = (n) => { for (let p = n.parent; p; p = p.parent) { if (ts.isCallExpression(p) && ts.isIdentifier(p.expression) && p.expression.text === 'moduleLabel') return true; if (ts.isStatement(p)) return false; } return false; };
   const visit = (n) => {
     const name = ts.isPropertyAccessExpression(n) ? n.name.text : ts.isIdentifier(n) ? n.text : null;
-    if (name && /^(module|moduleId|moduleName)$/.test(name) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.expression === n && !(name === 'module' && ts.isPropertyAccessExpression(n)))) {
-      let jsxOrTemplate = false;
-      let inKeyAttr = false;
-      // A CLI flag sample (`--module <id>`) shows the id on purpose, and an `id:`/`key:` property is an identifier, not text.
-      for (let p = n.parent; p; p = p.parent) { if (ts.isJsxElement(p) && /--module\s/.test(p.getText())) { inKeyAttr = true; break; } if ((ts.isPropertyAssignment(p) && /^(id|key)$/.test(p.name.getText())) || (ts.isVariableDeclaration(p) && /(Id|Key)$/.test(p.name.getText()))) { inKeyAttr = true; break; } if (ts.isStatement(p)) break; }
-      for (let p = n.parent; p; p = p.parent) { if (ts.isJsxAttribute(p) && !/^(aria-label|aria-describedby|title|alt|placeholder|label)$/.test(p.name.getText())) { inKeyAttr = true; break; } if (ts.isJsxExpression(p) || ts.isTemplateExpression(p)) jsxOrTemplate = true; if (ts.isStatement(p)) break; }
-      const isDecl = ts.isBindingElement(n.parent) || ts.isParameter(n.parent) || (ts.isPropertyAssignment(n.parent) && n.parent.name === n) || (ts.isPropertyAccessExpression(n.parent) && n.parent.name === n && false);
-      const isKeyUse = ts.isCallExpression(n.parent) || ts.isElementAccessExpression(n.parent) || ts.isBinaryExpression(n.parent) || (ts.isJsxAttribute(n.parent) && /^(key|data-module)$/.test(n.parent.name.getText()));
-      if (jsxOrTemplate && !inKeyAttr && !isDecl && !isKeyUse && !inLabelCall(n) && !ts.isPropertyAccessExpression(n.parent)) out.push(`${src.getLineAndCharacterOfPosition(n.getStart()).line + 1}: ${n.getText()}`);
+    // `.module` / `.moduleId` / `moduleName` as a value (not the property name of a longer chain, not a declaration).
+    const isValue = name && /^(module|moduleId|moduleName)$/.test(name) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !ts.isBindingElement(n.parent) && !ts.isParameter(n.parent) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) && !(ts.isIdentifier(n) && ts.isPropertyAccessExpression(n.parent) && n.parent.expression !== n);
+    if (isValue && !(ts.isIdentifier(n) && ts.isPropertyAccessExpression(n.parent))) {
+      let skip = false;
+      // A CLI flag sample (`--module <id>`) shows the id on purpose, and an `id:`/`key:` property or a variable named ...Id/...Key is an identifier.
+      for (let p = n.parent; p; p = p.parent) {
+        if (ts.isJsxElement(p) && /--module\s/.test(p.getText())) { skip = true; break; }
+        if ((ts.isPropertyAssignment(p) && /^(id|key)$/.test(p.name.getText())) || (ts.isVariableDeclaration(p) && /(Id|Key)$/.test(p.name.getText()))) { skip = true; break; }
+        if (ts.isStatement(p)) break;
+      }
+      if (!skip && !inLabelCall(n) && flowsToText(n)) out.push(`${src.getLineAndCharacterOfPosition(n.getStart()).line + 1}: ${n.getText()}`);
     }
     ts.forEachChild(n, visit);
   };
@@ -66,7 +90,8 @@ function proseIds(text, file) {
     if (ts.isStringLiteralLike(n) || ts.isJsxText(n) || ts.isTemplateHead(n) || ts.isTemplateMiddle(n) || ts.isTemplateTail(n)) {
       const t = (n.text !== undefined ? n.text : n.getText()).trim();
       const m = ID_RE.exec(t);
-      if (m && /\s/.test(t)) out.push(`${src.getLineAndCharacterOfPosition(n.getStart()).line + 1}: ${m[1]}`);
+      // Prose strings (with spaces) in data, and ANY JSX text: `<code>nPlusOne</code>` prints the id.
+      if (m && (/\s/.test(t) || ts.isJsxText(n))) out.push(`${src.getLineAndCharacterOfPosition(n.getStart()).line + 1}: ${m[1]}`);
     }
     ts.forEachChild(n, visit);
   };
@@ -81,6 +106,11 @@ test('positive controls: the checks flag a printed .module and a bare id in pros
   assert.equal(printedIds('export const A = ({ f }) => <span>{`${f.module} · ${f.rule}`}</span>;', 'x.tsx').length, 1);
   assert.equal(printedIds('export const A = ({ f }) => <span>{moduleLabel(f.module)}</span>;', 'x.tsx').length, 0);
   assert.equal(printedIds('export const A = ({ f }) => <li key={f.module}>x</li>;', 'x.tsx').length, 0, 'a key is not printed');
+  assert.equal(printedIds('export const A = ({ f }) => <span>{f.module ?? "x"}</span>;', 'x.tsx').length, 1, 'a ?? fallback');
+  assert.equal(printedIds('export const A = ({ f }) => <span>{f.module.toUpperCase()}</span>;', 'x.tsx').length, 1, 'a method call on it');
+  assert.equal(printedIds('export const A = ({ f }) => <span>{[f.module].join(", ")}</span>;', 'x.tsx').length, 1, 'an array join');
+  assert.equal(printedIds('export const A = ({ f }) => <span>{f.module === "x" ? "a" : "b"}</span>;', 'x.tsx').length, 0, 'a comparison is not printed');
+  assert.equal(proseIds('export const A = () => <code>nPlusOne</code>;', 'x.tsx').length, 1, 'JSX text that is a bare id');
   assert.equal(proseIds('export const t = "Yes. The nPlusOne module covers Prisma.";', 'x.ts').length, 1);
   assert.equal(proseIds('export const t = "nPlusOne";', 'x.ts').length, 0, 'a bare id with no prose is data');
 });

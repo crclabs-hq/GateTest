@@ -109,6 +109,7 @@ const ALLOWED_SKIPS = new Map([
     // site-grade.js and the module-end event's fallbacks.
     'no live page was fetched for this scan',
     'not checked',
+    'the check failed to finish',
     'not part of this tier',
     'the request carried no original file contents to analyse',
     'it is computed from the pair review, which failed',
@@ -317,6 +318,38 @@ function isRepoRelativePath(p) {
   return segments.length > 1 || (segments[0].includes('.') && KNOWN_EXTENSIONS.has(ext)) || /^(?:Dockerfile|Makefile|LICENSE)$/.test(segments[0]);
 }
 
+/**
+ * A scan work directory is where the engine unpacked the customer's repository: an absolute path under it is the
+ * customer's own repo-relative path with our server prefix on. One helper (the serializer uses it too) turns it back
+ * into the repo-relative path instead of dropping the finding.
+ */
+const WORK_DIR = /(?:\/[\w.@+-]+)*\/(?:scan-work|gatetest-scan|gt-scan)[\w.-]*\/[\w.-]+\/?/g;
+function relativiseWorkPaths(text) {
+  return typeof text === 'string' ? text.replace(WORK_DIR, '') : '';
+}
+
+/** The ways exception text and server internals show up in a sentence. Any one makes the line not a finding. */
+const FILE_EXTENSIONS = 'js|jsx|ts|tsx|mjs|cjs|json|py|go|rs|java|rb|php|cs|kt|swift|md|yml|yaml|toml|css|scss|html|sql|sh|tf|xml|lock|txt|vue|svelte|c|h|cpp|hpp|env|ini|cfg|gradle';
+const LEAKS = [
+  /(^|[\s(`'"=:\[,])(\/[\w.@+-]|~\/|[A-Za-z]:[\\/])/, // an absolute path
+  /\bE(?:ACCES|ADDRINUSE|AGAIN|ALREADY|BADF|CONN[A-Z]*|EXIST|HOSTUNREACH|INVAL|IO|ISDIR|MFILE|NETUNREACH|NOENT|NOTDIR|NOTEMPTY|NOTFOUND|PERM|PIPE|PROTO|SOCKETTIMEDOUT|TIMEDOUT|AI_[A-Z]+|NODATA|NONAME)\b/, // an errno token
+  /\bat\s+(?:[\w$.<>[\]]+\s+)?\(?[^\s()]*:\d+(?::\d+)?\)?/, // a stack frame
+  /\b[A-Z][A-Z0-9]*_[A-Z0-9_]{2,}\b/, // an env-var-shaped name
+  /\b\d{1,3}(?:\.\d{1,3}){3}\b/, // an IPv4 address
+  new RegExp(`\\b(?:[a-z0-9-]+\\.)+(?!(?:${FILE_EXTENSIONS})\\b)[a-z]{2,}:\\d{2,5}\\b`, 'i'), // host:port
+  /\blocalhost(?::\d+)?\b/i,
+  /\b[A-Z]\w*Error:|\bException\b|\b(?:[a-z]+\.)+[A-Z]\w*(?:Exception|Error)\b/, // "TypeError:" and Java-style exceptions
+  /\b(?:api\.(?:anthropic|openai|stripe|github)\.com|googleapis\.com|amazonaws\.com)\b/i, // a provider URL
+];
+function leaksInternals(text) {
+  return typeof text !== 'string' || LEAKS.some((re) => re.test(text));
+}
+
+/** The positive shape of a finding sentence: one printable line of sensible length that starts like prose or a path. */
+function looksLikeFindingText(text) {
+  return typeof text === 'string' && text.length >= 3 && text.length <= 600 && !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(text) && !/\n/.test(text) && /^[\w[`'"(@.\/-]/.test(text);
+}
+
 /** A finding's detail line is `path[:line[:col]]: text`: a repo-relative FILE path (it has a directory or an extension), then the rule's own text. */
 const FINDING_DETAIL = /^([\w@.+/-]{1,200})(?::(\d{1,7})(?::\d{1,5})?)?:?\s/;
 
@@ -333,17 +366,17 @@ const AUTHORED_DETAILS = new Set([
  * Everything else, crash text in any wording, becomes the "could not complete" sentence.
  */
 function customerDetail(line) {
-  const text = typeof line === 'string' ? line : '';
+  const text = relativiseWorkPaths(typeof line === 'string' ? line : '');
   if (AUTHORED_DETAILS.has(text)) return text;
+  if (!looksLikeFindingText(text)) return PHRASES.failed;
   // The engine's own detail shapes (cli-engine-runner.js translateResult): `[severity] <rule message> (file:line)` and the cap notice.
-  // A finding line is the rule's own message about the customer's code (it may name any path); exception text
-  // never rides here: a module that crashed carries it in `crashed`, which is mapped.
-  if (/^\[(?:error|warning|info)\] .{1,400}$/.test(text)) return text;
   if (/^info: \d{1,6} more finding\(s\) not shown — re-scan with the CLI for the full list \(gatetest --module [\w-]{1,60} --reporter json\)$/.test(text)) return text;
+  const engine = /^\[(?:error|warning|info)\] (.{1,400})$/.exec(text);
+  if (engine) return leaksInternals(engine[1]) ? PHRASES.failed : text;
   const m = FINDING_DETAIL.exec(text);
   const filePath = m ? m[1] : '';
   const looksLikeFile = filePath.includes('/') || /\.[A-Za-z0-9]{1,8}$/.test(filePath);
-  if (m && looksLikeFile && isRepoRelativePath(filePath) && !FORBIDDEN_LOCATION.test(text.slice(m[0].length)) && text.length <= 500) return text;
+  if (m && looksLikeFile && isRepoRelativePath(filePath) && !leaksInternals(text.slice(m[0].length)) && text.length <= 500) return text;
   return PHRASES.failed;
 }
 
@@ -417,6 +450,9 @@ function customerSummary(summary, notCheckedCount, totalModules) {
 }
 
 module.exports = {
+  relativiseWorkPaths,
+  leaksInternals,
+  looksLikeFindingText,
   FAILED_SENTENCE,
   customerFailure,
   customerNotCheckedList,

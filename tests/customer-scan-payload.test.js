@@ -176,3 +176,81 @@ test('forty hostile inputs through every mapper: nothing raw comes out', () => {
   });
   assert.deepEqual(bad, []);
 });
+
+// ── sixth review: detail-line leak test, work-dir relativising, authored hints, throwing getters, wp, status fallback, MCP ──
+const WORK = '/var/lib/gatetest/scan-work/abc123';
+const DETAIL_LEAKS = [
+  `[error] ENOENT: no such file or directory, open '${WORK}/src/a.js'`, 'src/a.js: connect ECONNREFUSED 10.0.0.5:5432', '[error] Error: boom at run (/opt/x.js:9:3)',
+  '[warning] GITHUB_TOKEN is not set', '[error] request to https://api.anthropic.com/v1/messages failed', '[error] TypeError: Cannot read properties of undefined',
+  '[info] connect to db.internal:5432 refused', '[error] java.lang.NullPointerException', 'src/a.js: failed at node_modules/x/y.js:3:9 (/srv/app/x.js:1:1)',
+  '[error] see /etc/passwd for details', '[error] could not open ~/.ssh/id_rsa', '[error] C:\\Users\\bob\\x.js failed', '[error] at Object.<anonymous> (file.js:10:5)',
+  '[error] NEXT_PUBLIC_API_URL leaked', '[error] EACCES: permission denied', '[warning] ETIMEDOUT',
+];
+test('a detail line leaves only if it is a finding sentence with none of the leak shapes', () => {
+  const { value } = quiet(() => DETAIL_LEAKS.map((d) => copy.customerDetail(d)));
+  for (const [i, v] of value.entries()) assert.equal(v, 'could not complete on this scan', DETAIL_LEAKS[i]);
+  for (const ok of ['[error] Hardcoded API key in source (src/config.js:12)', '[warning] Missing CSP header', 'src/a.js:3: console.log left in code', 'package.json: invalid JSON — cannot inspect dependencies']) assert.equal(copy.customerDetail(ok), ok, ok);
+  assert.equal(copy.customerDetail(`[error] Hardcoded key in ${WORK}/src/b.js:3`), '[error] Hardcoded key in src/b.js:3', 'a work-dir prefix comes off; the finding stays');
+});
+test('a finding\'s message and file are relativised, and a leaking message is withheld; an upgradeHint must be on the authored list', () => {
+  const { value } = quiet(() => customerModule({
+    name: 'security', status: 'failed', checks: 1, issues: 2, upgradeHint: 'Set GITHUB_TOKEN and retry',
+    findings: [
+      { rule: 'r', severity: 'error', message: `Reads ${WORK}/src/c.js unsafely`, file: `${WORK}/src/c.js`, line: 4 },
+      { rule: 'r', severity: 'error', message: 'connect ECONNREFUSED 10.0.0.5:5432', file: 'a.js', line: 1 },
+    ],
+  }));
+  assert.equal(value.findings[0].file, 'src/c.js');
+  assert.equal(value.findings[0].message, 'Reads src/c.js unsafely');
+  assert.equal(value.findings[1].message, "This finding's text could not be shown.");
+  assert.equal(value.upgradeHint, undefined);
+  assert.equal(customerModule({ name: 'x', upgradeHint: "Upgrade to Full Scan to see and fix this module's findings." }).upgradeHint, "Upgrade to Full Scan to see and fix this module's findings.");
+  assert.equal(copy.relativiseWorkPaths(`${WORK}/src/a.js and ${WORK}/lib/b.js`), 'src/a.js and lib/b.js');
+});
+test('a throwing getter on one module does not take the response down', () => {
+  const bad = { status: 'passed' }; Object.defineProperty(bad, 'name', { get() { throw new Error('boom /var/x'); } });
+  const worse = { name: 'ok' }; Object.defineProperty(worse, 'details', { get() { throw new Error('boom /var/y'); } });
+  const { value, lines } = quiet(() => customerModules([bad, { name: 'fine', status: 'passed', checks: 1, issues: 0 }, worse]));
+  assert.equal(value.length, 3);
+  assert.equal(value[1].name, 'fine');
+  assert.equal(value[0].crashed, 'could not complete on this scan');
+  assert.equal(value[2].name, 'ok');
+  assert.equal(value[2].crashed, 'could not complete on this scan');
+  assert.doesNotMatch(JSON.stringify(value), /boom|\/var/);
+  assert.ok(lines.some((l) => /boom/.test(l)), 'the raw message went to the log');
+});
+test('the wp not-checked list carries authored sentences; the runner error goes to the log', () => {
+  const { deriveWpCoverage } = require('../website/app/wp/wp-scan-state');
+  const { value, lines } = quiet(() => deriveWpCoverage({ results: [{ module: 'wpAdmin', checks: [] }], notCheckedModules: [{ module: 'wpVersion', error: `ENOENT: no such file or directory, open '${WORK}/x'` }] }));
+  assert.doesNotMatch(JSON.stringify(value), /ENOENT|\/var\/lib/);
+  assert.equal(value.notChecked.find((n) => n.module === 'wpVersion').reason, 'the check failed to finish');
+  assert.ok(lines.some((l) => /ENOENT/.test(l)));
+});
+test('the payment-metadata scan error is written as an authored sentence and read through customerFailure', () => {
+  const exec = fs.readFileSync(path.join(__dirname, '../website/app/lib/scan-executor.ts'), 'utf8');
+  assert.match(exec, /metadata\[scan_error\]", customerFailure\(result\.error\)/);
+  assert.doesNotMatch(exec, /Scan crashed: \$\{\(err as Error\)\.message\}/);
+  const status = fs.readFileSync(path.join(__dirname, '../website/app/api/scan/status/route.ts'), 'utf8');
+  assert.match(status, /customerFailure\(piMeta\.scan_error\)/);
+  assert.equal(copy.customerFailure('Scan crashed: ECONNREFUSED 10.0.0.5 at /var/x'), 'This scan could not complete.');
+});
+test('the hosted MCP endpoint: engine down and a throwing tool answer authored text; a hosted report goes through the serializer', async () => {
+  const { createMcpCore } = require('../website/app/lib/mcp-remote-core.cjs');
+  const down = createMcpCore({ apiBase: 'https://gt.example', fetchImpl: async () => { throw Object.assign(new Error(`connect ECONNREFUSED 10.0.0.5:443 at ${WORK}/x.js`), { code: 'ECONNREFUSED' }); } });
+  const { value } = await (async () => { const orig = console.error; console.error = () => {}; try { return { value: [
+    await down.handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'check_health', arguments: {} } }, { headers: {} }),
+    await down.handleRpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'scan_url', arguments: { url: 'https://example.com' } } }, { headers: {} }),
+  ] }; } finally { console.error = orig; } })();
+  const text = JSON.stringify(value);
+  assert.doesNotMatch(text, /ECONNREFUSED|10\.0\.0\.5|\/var\/lib|scan-work/);
+  assert.match(text, /unreachable/);
+  assert.match(text, /scan_url failed: the tool did not complete/);
+  const src = fs.readFileSync(path.join(__dirname, '../website/app/lib/mcp-remote-core.cjs'), 'utf8');
+  assert.match(src, /customerModules\(last\.data\.modules\)/);
+});
+test('redactForLog: bare gtmcp_ and npm_ tokens and a password with a space (assembled at run time)', () => {
+  const gt = J('gtmcp', '_', 'abcdef0123456789abcdef'); const npm = J('npm', '_', 'abcdefghijklmnopqrstuvwxyz0123');
+  const out = redactForLog(`key ${gt} and ${npm} and ${J('post', 'gres')}://user:my pass word@db.internal/x`);
+  for (const secret of [gt, npm, 'my pass word']) assert.ok(!out.includes(secret), `${secret.slice(0, 8)} leaked`);
+  assert.match(out, /db\.internal/);
+});

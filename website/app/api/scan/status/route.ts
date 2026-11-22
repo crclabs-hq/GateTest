@@ -14,7 +14,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import https from "https";
 import { getDb } from "../../../lib/db";
-import { customerScanSummary } from "@/app/lib/not-checked-copy";
+import { customerFailure, customerScanSummary } from "@/app/lib/not-checked-copy";
 import { customerModules } from "@/app/lib/customer-scan-payload";
 
 // GT-F.99: a CI fix recorded as ci_fix.not_checked is told to the customer here.
@@ -315,7 +315,7 @@ export async function GET(req: NextRequest) {
         tier: piMeta.tier || tier,
         completedAt: piMeta.scan_completed,
         duration: parseInt(piMeta.scan_duration || "0"),
-        error: piMeta.scan_status === "failed" ? (piMeta.scan_error || "Scan failed") : null,
+        error: piMeta.scan_status === "failed" ? (piMeta.scan_error ? customerFailure(piMeta.scan_error) : "Scan failed") : null,
         ...verdictFieldsOf(storedMeta),
       });
     }

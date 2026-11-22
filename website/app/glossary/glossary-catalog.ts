@@ -99,7 +99,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       "Because the dependency graph changes whenever you update a lockfile, SCA belongs in CI and in a scheduled re-scan: a package that was clean at merge time can have a CVE disclosed against it next week.",
     ],
     gatetest:
-      "GateTest's dependencies module is polyglot SCA hygiene — npm, pip, Pipenv, Poetry, go.mod, Cargo, Bundler, Composer, Maven, and Gradle — with zero network calls: it flags wildcard and `latest` pins, missing lockfiles, deprecated packages, and git-without-rev specifiers. Known-vulnerability lookup is the security module's job: for npm projects it runs npm audit and triages each advisory by reachability, so only critical/high advisories in packages your code actually imports block the gate; dev-only and installed-but-unused advisories are shown, not blocking.",
+      "GateTest's Dependencies module is polyglot SCA hygiene — npm, pip, Pipenv, Poetry, go.mod, Cargo, Bundler, Composer, Maven, and Gradle — with zero network calls: it flags wildcard and `latest` pins, missing lockfiles, deprecated packages, and git-without-rev specifiers. Known-vulnerability lookup is the Security module's job: for npm projects it runs npm audit and triages each advisory by reachability, so only critical/high advisories in packages your code actually imports block the gate; dev-only and installed-but-unused advisories are shown, not blocking.",
     related: ["sbom", "supply-chain-security", "sast", "quality-gate"],
     modules: ["dependencies", "security", "secretRotation"],
     faqs: [
@@ -175,7 +175,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       "Surviving mutants are the most actionable signal in testing: each one points at a specific line where your assertions don't actually constrain behaviour. It is more expensive than coverage (you rerun the suite many times), so it is usually reserved for critical code paths.",
     ],
     gatetest:
-      "GateTest's mutation module applies 19 canonical operators — equality flips, boundary swaps, math-operator swaps, return-value flips — and reports any mutant that slips through your suite as a coverage hole. Because it has to run your tests, it executes via the GitHub Action (`mutation: true`) or the CLI on your own machine; the hosted scan refuses to execute customer code, so it never runs there.",
+      "GateTest's Mutation module applies 19 canonical operators — equality flips, boundary swaps, math-operator swaps, return-value flips — and reports any mutant that slips through your suite as a coverage hole. Because it has to run your tests, it executes via the GitHub Action (`mutation: true`) or the CLI on your own machine; the hosted scan refuses to execute customer code, so it never runs there.",
     related: ["quality-gate", "technical-debt", "false-positive-rate"],
     modules: ["mutation"],
     faqs: [
@@ -235,7 +235,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       },
       {
         q: "How do I reduce supply-chain risk?",
-        a: "Pin dependencies and CI Actions to immutable SHAs, generate an SBOM, scan for known-vulnerable packages, restrict CI permissions, and watch for typosquatted packages. GateTest's dependencies, ci-security, and dockerfile modules check these automatically.",
+        a: "Pin dependencies and CI Actions to immutable SHAs, generate an SBOM, scan for known-vulnerable packages, restrict CI permissions, and watch for typosquatted packages. GateTest's dependencies, ci-security, and Dockerfile modules check these automatically.",
       },
     ],
   },
@@ -251,7 +251,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       "An SBOM is only useful if it's current and verifiable, so it's generated as part of the build and stored alongside the artifact — not written by hand after the fact.",
     ],
     gatetest:
-      "GateTest's sbom module generates a CycloneDX 1.4 bill of materials as part of a scan, and the hosted API exposes an SBOM endpoint, so the components it's reasoning about are enumerated rather than implicit. Paired with the dependencies module (manifest hygiene) and the security module (npm audit with reachability triage), the same inventory drives 'are we affected' answers.",
+      "GateTest's SBOM module generates a CycloneDX 1.4 bill of materials as part of a scan, and the hosted API exposes an SBOM endpoint, so the components it's reasoning about are enumerated rather than implicit. Paired with the Dependencies module (manifest hygiene) and the Security module (npm audit with reachability triage), the same inventory drives 'are we affected' answers.",
     related: ["sca", "supply-chain-security", "sast"],
     modules: ["sbom", "dependencies", "security"],
     faqs: [
@@ -276,7 +276,7 @@ export const GLOSSARY: GlossaryEntry[] = [
       "That's why secret scanning belongs at the gate, before the push lands: catching the key in a pre-push hook or a pull-request check is the difference between 'don't commit that' and an incident-response exercise.",
     ],
     gatetest:
-      "GateTest's secrets module detects AWS access keys and credentials, GitHub PAT/OAuth/fine-grained tokens, Stripe live keys and other sk-prefixed API keys, Slack tokens, database connection strings with embedded passwords, private-key blocks, JWTs, and generic password/token/api-key assignments. The secret-rotation module goes further — it dates credential-shaped strings via git history and flags ones that are stale or overdue for rotation, plus .env vs .env.example drift.",
+      "GateTest's Secrets module detects AWS access keys and credentials, GitHub PAT/OAuth/fine-grained tokens, Stripe live keys and other sk-prefixed API keys, Slack tokens, database connection strings with embedded passwords, private-key blocks, JWTs, and generic password/token/api-key assignments. The secret-rotation module goes further — it dates credential-shaped strings via git history and flags ones that are stale or overdue for rotation, plus .env vs .env.example drift.",
     related: ["sast", "supply-chain-security", "shift-left"],
     modules: ["secrets", "secretRotation"],
     faqs: [

@@ -50,6 +50,7 @@ const SIGNATURE_HEADER = 'X-GateTest-Signature';
 const TIMESTAMP_HEADER = 'X-GateTest-Timestamp';
 
 const { platformEnv: readPlatformEnv, PLATFORM_NAME } = require('./platform-config');
+const { loggedFailure } = require('./api-error');
 
 function platformEnv(name) {
   return typeof process !== 'undefined' && process.env ? readPlatformEnv(name, process.env) : undefined;
@@ -175,7 +176,7 @@ async function dispatchRuntimeScan(opts) {
   try {
     payload = buildDispatchPayload(opts);
   } catch (err) {
-    return { ok: false, reason: err.message };
+    return { ok: false, reason: loggedFailure('vapron-dispatch', err, 'payload-invalid') };
   }
 
   const body = JSON.stringify(payload);

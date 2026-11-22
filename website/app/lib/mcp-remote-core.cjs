@@ -15,6 +15,8 @@
 'use strict';
 
 const MODULES = require('./mcp-remote-modules.json');
+const { loggedFailure } = require('./api-error');
+const { customerModules } = require('./customer-scan-payload');
 
 const PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = { name: 'gatetest', version: '1.1.3' };
@@ -296,7 +298,7 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
         const res = await fetchImpl(`${base}/api/v1/health`, { signal: AbortSignal.timeout(8000) });
         engine = res.ok ? 'ok' : `HTTP ${res.status}`;
       } catch (err) {
-        engine = `unreachable (${err && err.message ? err.message : String(err)})`;
+        engine = loggedFailure('mcp-remote', err, 'unreachable');
       }
       return toolText(
         `## GateTest remote MCP — health\n\n` +
@@ -362,7 +364,8 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
       if (!last) return toolText('No scan has run in this session yet. Call scan_url or scan_repo first.', true);
       return toolText(
         `## Full report — ${last.source} (${last.url || last.repoUrl})\n\n` +
-        '```json\n' + JSON.stringify(last.data, null, 2) + '\n```',
+        // A module record in a hosted result goes through the one serializer (a crashed module's text is mapped).
+        '```json\n' + JSON.stringify(last.data && Array.isArray(last.data.modules) ? { ...last.data, modules: customerModules(last.data.modules) } : last.data, null, 2) + '\n```',
       );
     },
 
@@ -486,7 +489,7 @@ function createMcpCore({ apiBase = 'https://gatetest.io', fetchImpl = globalThis
       try {
         result = await handler(args, { keyValid, sessionId, key });
       } catch (err) {
-        result = toolText(`${name} failed: ${err && err.message ? err.message : String(err)}`, true);
+        result = toolText(`${name} failed: ${loggedFailure('mcp-remote', err, 'the tool did not complete')}`, true);
       }
       // Flywheel telemetry: same event contract the local stdio server logs to
       // ~/.gatetest/mcp-telemetry.jsonl — the nightly pattern-miner trains on

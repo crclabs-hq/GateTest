@@ -162,6 +162,6 @@ export async function readRuleNoiseRows(opts: { days?: number; limit?: number } 
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn("[scan-telemetry] readRuleNoiseRows failed:", (err as Error)?.message);
-    return { ok: false, reason: (err as Error)?.message || "read-failed", windowDays };
+    return { ok: false, reason: loggedFailure("scan-telemetry", err, "read-failed"), windowDays };
   }
 }

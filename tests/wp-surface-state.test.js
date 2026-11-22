@@ -53,9 +53,9 @@ describe('WP scan verdict: the four states', () => {
     assert.equal(r.verdict, 'not_checked');
     assert.equal(r.checkedModules, 0);
     assert.deepEqual(r.notChecked, [
-      { module: 'wpVersion', reason: 'the site blocked the scanner' },
-      { module: 'wpAdmin', reason: 'the site did not answer' },
-    ]);
+      { module: 'wpVersion', reason: 'not available on this scan' },
+      { module: 'wpAdmin', reason: 'not available on this scan' },
+    ], 'the reasons leave as the authored class sentences (wp-scan-state maps at the one place the list is built)');
     assert.match(r.healthScore.summary, /could not scan/i);
     assert.deepEqual(r.notCheckedModules, ['wpVersion', 'wpAdmin'], 'the shared result card reads the web-scan field names');
   });
@@ -63,7 +63,7 @@ describe('WP scan verdict: the four states', () => {
   it('mixed is partial, not clean, with and without findings', () => {
     const quiet = build([ran('wpVersion'), notChecked('wpAdmin', 'login page timed out')]);
     assert.equal(quiet.verdict, 'partial');
-    assert.deepEqual(quiet.notChecked, [{ module: 'wpAdmin', reason: 'login page timed out' }]);
+    assert.deepEqual(quiet.notChecked, [{ module: 'wpAdmin', reason: 'timed out before finishing' }]);
     assert.match(quiet.healthScore.summary, /could not check 1 thing\b/i);
 
     const loud = build([finding('wpXmlrpc'), notChecked('wpAdmin', 'login page timed out')]);
