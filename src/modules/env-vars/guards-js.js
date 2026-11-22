@@ -68,6 +68,28 @@ function guardLimit(s, gb, from) {
   return end;
 }
 
+// An exit guard dominates the later read only when its `if` is a statement of the
+// block it guards. As the UNBRACED body of another statement (`if (a) if (!X)
+// return;`, `for (..) if (!X) break;`, `else if`, `do`, a label, `=>`) it runs only
+// on some paths, so it guards nothing after it.
+const HEADER_KW_RE = /(?:^|[^\w$.])(?:if|for|while|with|switch)\s*$/;
+const CLAUSE_RE = /(?:^|[;{}\s])(?:case\b[^;{}]*|default)\s*:$/;
+function isBlockStatement(s, at) {
+  const { text } = s;
+  let q = at - 1;
+  while (q >= 0 && /\s/.test(text[q])) q -= 1;
+  if (q < 0) return true;
+  const c = text[q];
+  if (c === '{' || c === '}' || c === ';') return true;
+  if (c === ')') {
+    const open = s.parenOpenOf.get(q);
+    return open === undefined || !HEADER_KW_RE.test(text.slice(Math.max(0, open - 12), open));
+  }
+  if (c === ':') return CLAUSE_RE.test(text.slice(Math.max(0, q - 120), q + 1));
+  if (c === '>' && text[q - 1] === '=') return false;
+  return !/(?:^|[^\w$.])(?:else|do)$/.test(text.slice(Math.max(0, q - 5), q + 1));
+}
+
 function analyzeHeader(s, m, ifNeg) {
   const { text } = s;
   const open = m.index + m[0].length - 1;
@@ -90,7 +112,7 @@ function analyzeHeader(s, m, ifNeg) {
     bodyEnd = statementEnd(text, j);
     exits = m[1] === 'if' && cls.neg.size > 0 && EXIT_START_RE.test(text.slice(j, j + 40));
   }
-  if (!exits || bodyEnd === -1 || /\belse\s*$/.test(text.slice(Math.max(0, m.index - 12), m.index))) return;
+  if (!exits || bodyEnd === -1 || !isBlockStatement(s, m.index)) return;
   const gb = blockAt(s, m.index);
   if (gb === UNKNOWN_BLOCK) return;
   const until = gb >= 0 ? guardLimit(s, gb, bodyEnd) : Infinity;
