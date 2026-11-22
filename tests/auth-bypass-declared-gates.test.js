@@ -238,3 +238,87 @@ describe('authBypass: declared public and trusted-by-declaration are reported, n
     assert.equal(c.find((x) => x.id === 'auth-bypass:all-protected').meta.message, 'All 1 route file(s) have authentication');
   });
 });
+
+describe('authBypass: declared no-op gates in re-exported and decoy shapes (dd1ce9db5 re-review)', () => {
+  const RT = 'src/app/api/admin/x/route.ts';
+  const GATED = (from = '../../../../lib/op') => `import { admitOperator } from "${from}";\nexport async function POST(req: Request){\n const r = await admitOperator(req);\n if (r instanceof Response) return r;\n await db.del();\n return Response.json({ok:1});\n}`;
+  const RET = (from = '../../../../lib/op') => `import { admitOperator } from "${from}";\nexport async function POST(req: Request){\n return admitOperator(req);\n await db.del();\n return Response.json({ok:1});\n}`;
+  const run = async (files) => unprotected(await findings(files, ['admitOperator'])).length;
+  const NOOP = 'export function admitOperator(req: Request){ return true; }';
+
+  it('QUIET controls: a real verifier in another file, a gate defined outside the repo, a verifier that calls an unresolvable import, a test of input returned', async () => {
+    assert.equal(await run({ [RT]: GATED(), 'src/lib/op.ts': 'export async function admitOperator(req: Request){ const a = req.headers.get("authorization"); if (!a || !ok(a)) return new Response("no",{status:401}); return null; }' }), 0);
+    assert.equal(await run({ [RT]: GATED() }), 0);
+    assert.equal(await run({ [RT]: GATED(), 'src/lib/op.ts': 'import { getSession } from "next-auth";\nexport async function admitOperator(req: Request){ const s = await getSession(req); return s; }' }), 0);
+    assert.equal(await run({ [RT]: GATED(), 'src/lib/op.ts': 'export async function admitOperator(req: Request){ return req.headers.get("x-key") === process.env.KEY ? null : new Response("no",{status:401}); }' }), 0);
+  });
+  it('QUIET: a barrel chain that leaves the repo stays trusted by declaration', async () => {
+    assert.equal(await run({ [RT]: GATED('../../../../lib'), 'src/lib/index.ts': 'export { admitOperator } from "some-package";' }), 0);
+  });
+  it('FIRES: a no-op behind `export { x } from`, `export *` and a renamed re-export', async () => {
+    assert.equal(await run({ [RT]: RET('../../../../lib'), 'src/lib/index.ts': 'export { admitOperator } from "./op";', 'src/lib/op.ts': NOOP }), 1);
+    assert.equal(await run({ [RT]: RET('../../../../lib'), 'src/lib/index.ts': 'export * from "./op";', 'src/lib/op.ts': 'export const admitOperator = (req: Request) => true;' }), 1);
+    assert.equal(await run({ [RT]: RET('../../../../lib'), 'src/lib/index.ts': 'export { realAdmit as admitOperator } from "./op";', 'src/lib/op.ts': 'export function realAdmit(req: Request){ return true; }' }), 1);
+  });
+  it('FIRES: the same barrel reached through a tsconfig path alias (`@/lib`)', async () => {
+    const tsconfig = JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['src/*'] } } });
+    assert.equal(await run({ 'tsconfig.json': tsconfig, [RT]: RET('@/lib'), 'src/lib/index.ts': 'export { admitOperator } from "./op";', 'src/lib/op.ts': NOOP }), 1);
+    assert.equal(await run({ 'tsconfig.json': tsconfig, [RT]: RET('@/lib'), 'src/lib/index.ts': 'export { admitOperator } from "./op";', 'src/lib/op.ts': 'export function admitOperator(req: Request){ if (!req.headers.get("k")) return new Response("n",{status:401}); return null; }' }), 0);
+  });
+  it('FIRES: a no-op behind a chain of barrels (bounded depth), and a direct import', async () => {
+    assert.equal(await run({ [RT]: RET('../../../../lib'), 'src/lib/index.ts': 'export * from "./a";', 'src/lib/a.ts': 'export * from "./b";', 'src/lib/b.ts': 'export { admitOperator } from "./op";', 'src/lib/op.ts': NOOP }), 1);
+    assert.equal(await run({ [RT]: RET(), 'src/lib/op.ts': NOOP }), 1);
+  });
+  it('FIRES: the definition only logs or fetches (effectful, but verifies nothing)', async () => {
+    assert.equal(await run({ [RT]: RET(), 'src/lib/op.ts': 'export async function admitOperator(req: Request){ await fetch("/log"); }' }), 1);
+    assert.equal(await run({ [RT]: RET() + '\nfunction admitOperator(req: Request){ fetch("/log"); }' }), 1);
+    assert.equal(await run({ [RT]: GATED() + '\nfunction admitOperator(req: Request){ fetch("/log"); return undefined; }' }), 1);
+    assert.equal(await run({ [RT]: GATED(), 'src/lib/op.ts': 'export async function admitOperator(req: Request){ console.log(req.url); await fetch("/audit"); return undefined; }' }), 1);
+  });
+  it('FIRES: a denial that is dead or unreachable (`if (false)`, a throw in a function nobody calls)', async () => {
+    assert.equal(await run({ [RT]: GATED(), 'src/lib/op.ts': 'export function admitOperator(req: Request){ if (false) return new Response("no",{status:401}); return null; }' }), 1);
+    assert.equal(await run({ [RT]: GATED(), 'src/lib/op.ts': 'export function admitOperator(req: Request){ if (1 === 2) throw new Error("x"); return undefined; }' }), 1);
+    assert.equal(await run({ [RT]: RET() + '\nfunction admitOperator(req: Request){ const f = () => { throw new Error("x") }; return null; }' }), 1);
+    assert.equal(await run({ [RT]: GATED(), 'src/lib/op.ts': 'export function admitOperator(req: Request){ return new Response("ok",{status:200}); }' }), 1);
+  });
+  it('FIRES: a loop or switch the scan cannot decide proves nothing', async () => {
+    assert.equal(await run({ [RT]: GATED(), 'src/lib/op.ts': 'export function admitOperator(req: Request){ for (const k of [1]) { if (k === 2) throw new Error("x"); } return undefined; }' }), 1);
+  });
+
+  const H = (body) => `export async function POST(req: Request){\n${body}\n}`;
+  const DEL = ' await db.del();\n return Response.json({ok:1});';
+  const notes = async (src, file = RT) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-authbypass-ann-'));
+    try {
+      const full = path.join(root, file);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, src);
+      const checks = [];
+      await new AuthBypass().run({ addCheck(id, passed, meta) { checks.push({ id, passed, meta: meta || {} }); } }, { projectRoot: root });
+      return checks;
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  };
+  it('a real annotation in every comment shape is quiet AND listed as declared public (warning for a POST)', async () => {
+    const ann = 'gatetest: public-by-design: anyone may submit the contact form';
+    const shapes = {
+      line: H(` // ${ann}\n${DEL}`),
+      block: H(` /* ${ann} */\n${DEL}`),
+      trailing: H(` await db.del(); // ${ann}\n return Response.json({ok:1});`),
+      jsx: H(` {/* ${ann} */}\n${DEL}`),
+    };
+    for (const [k, src] of Object.entries(shapes)) {
+      const c = await notes(src, k === 'jsx' ? 'src/app/api/x/route.tsx' : RT);
+      const line = c.find((x) => /declared-public/.test(x.id));
+      assert.ok(line, k);
+      assert.equal(line.meta.severity, 'warning', k);
+      assert.equal(unprotected(c.filter((x) => !x.passed && !/declared-public/.test(x.id))).length, 0, k);
+    }
+  });
+  it('FIRES: an annotation line that sits inside a block comment of dead code is still a comment (listed), but an annotation inside a string is not', async () => {
+    const c = await notes(H(' const s = "// gatetest: public-by-design: anyone may submit the contact form";\n' + DEL));
+    assert.equal(unprotected(c.filter((x) => !x.passed)).length, 1);
+    assert.equal(c.filter((x) => /declared-public/.test(x.id)).length, 0);
+  });
+});

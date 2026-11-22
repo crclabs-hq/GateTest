@@ -762,26 +762,105 @@ function headerVerifyingGuard(def) {
   return false;
 }
 
-/**
- * A definition that cannot verify anything: an empty body, or no throw, no denial, no effectful call (logging aside)
- * and no test at all (`() => true`, `{ return undefined; }`, `function log(x) {}`). A gate that tests something or
- * calls something stays a candidate. A body the repo does not define is not judged here.
- */
-function isNonVerifierBody(body) {
-  const code = maskOf(body);
-  let inner;
-  if (/^\s*\{/.test(code)) inner = code.slice(code.indexOf('{') + 1, code.lastIndexOf('}'));
-  else if (code.includes('=>')) inner = code.slice(code.indexOf('=>') + 2).split(/[;\n]/)[0];
-  else return false;
-  if (!/\S/.test(inner)) return true;
-  if (/\bthrow\b|\b4\d\d\b|\bunauthori[sz]ed\b|\bforbidden\b|\bredirect\b|\bif\s*\(|[!=]==?|\?|\bin\b|\binstanceof\b/i.test(inner)) return false;
-  return !callsIn(inner).filter((c) => c.chain[0] !== 'console').some(callIsEffectful);
+// Globals whose calls do something (log, fetch) but verify nothing about a request.
+const NON_VERIFYING_GLOBALS = new Set(['fetch', 'console', 'setTimeout', 'setInterval', 'JSON', 'Promise', 'Object', 'Array', 'Math', 'Date',
+  'String', 'Number', 'Boolean', 'Error', 'Response', 'NextResponse', 'URL', 'Buffer', 'process', 'parseInt', 'parseFloat', 'structuredClone']);
+const FALSY_RETURN_RE = /^\s*return\s*(?:null|false|undefined|void\s+0)?\s*;?\s*$/;
+const INPUT_TEST_RE = /===?|!==?|[<>]=?|\?|&&|\|\||\bin\b|\binstanceof\b/;
+
+/** Identifier names in a parameter list, type annotations and defaults removed. */
+function paramNames(params) {
+  return new Set((params.replace(/:\s*[^,={}]+/g, '').replace(/=[^,]*/g, '').match(/[A-Za-z_$][\w$]*/g) || []));
 }
 
-/** The declared gate names that count: a name whose definition IS in the repo and cannot verify is dropped; a name defined elsewhere stays trusted by declaration. */
+/** Does `expr` read one of the tainted names (a bare identifier, not a property of something else)? */
+function readsTainted(expr, tainted) {
+  for (const n of tainted) if (new RegExp(`(?<![\\w$.])${escapeRe(n)}(?![\\w$])`).test(expr)) return true;
+  return false;
+}
+
+/** `{ ... }` or a single statement starting at `pos`: [text of its statements, end offset]. */
+function blockAt(code, pos) {
+  let i = pos;
+  while (/\s/.test(code[i] || '')) i += 1;
+  if (code[i] !== '{') {
+    const semi = code.indexOf(';', i);
+    return [code.slice(i, semi === -1 ? code.length : semi + 1), semi === -1 ? code.length : semi + 1];
+  }
+  let depth = 0;
+  for (let k = i; k < code.length; k += 1) {
+    if (code[k] === '{') depth += 1;
+    else if (code[k] === '}' && (depth -= 1) === 0) return [code.slice(i + 1, k), k + 1];
+  }
+  return [code.slice(i + 1), code.length];
+}
+
+const deniesOrFalsy = (t) => isDenialStmt(t) || /^\s*throw\b/.test(t) || FALSY_RETURN_RE.test(t);
+
+/**
+ * A reachable denial conditioned on input: an `if` whose condition reads a parameter (or a value derived from
+ * one) and whose branch throws, denies, or returns a falsy verdict, or a `return` of a test of input
+ * (`return req.headers.get('k') === KEY`). Nested functions are not entered (a throw there is never reached),
+ * constant conditions read nothing, and a loop or switch is not decided, so it proves nothing.
+ */
+function scanVerifies(code, tainted) {
+  for (const [a, b] of topStatements(code)) {
+    const t = code.slice(a, b);
+    const decl = /^\s*(?:const|let|var)\s+(?:([A-Za-z_$][\w$]*)|\{([^}]*)\})\s*=\s*([\s\S]*)$/.exec(t);
+    if (decl && readsTainted(decl[3], tainted)) {
+      for (const n of (decl[1] ? [decl[1]] : decl[2].split(',').map((x) => x.split(':').pop().trim()))) if (n) tainted.add(n);
+    }
+    const im = /^\s*if\s*\(/.exec(t);
+    if (im) {
+      const open = im[0].length - 1;
+      const cond = balancedArgs(t, open);
+      const [inner, end] = blockAt(t, open + cond.length + 2);
+      const first = topStatements(inner)[0];
+      if (readsTainted(cond, tainted) && first && deniesOrFalsy(inner.slice(first[0], first[1]))) return true;
+      if (scanVerifies(inner, tainted)) return true;
+      const rest = t.slice(end).replace(/^\s*else\b\s*/, (m) => (m.includes('else') ? '' : m));
+      if (/^\s*else\b/.test(t.slice(end)) && scanVerifies(blockAt(rest, 0)[0], tainted)) return true;
+      continue;
+    }
+    if (/^\s*try\s*\{/.test(t) && scanVerifies(blockAt(t, t.indexOf('{'))[0], tainted)) return true;
+    const ret = /^\s*return\b\s*([\s\S]*)$/.exec(t);
+    if (ret && readsTainted(ret[1], tainted) && INPUT_TEST_RE.test(ret[1])) return true;
+  }
+  return false;
+}
+
+/**
+ * Does the repo's definition of a declared gate VERIFY something? Yes when it has a reachable denial conditioned on
+ * input (`scanVerifies`), or it calls a function it cannot resolve inside the repo (an imported package, or a barrel
+ * chain that leaves the repo: trusted, as a declaration is), or it calls a repo function that verifies. A log or a
+ * `fetch`, a constant return, an empty body, `if (false)` and a throw in a nested function do not. Undecidable is no.
+ */
+function definitionVerifies(def, defIn, depth = 0, seen = new Set()) {
+  const key = `${def.file}#${def.name}`;
+  if (depth > 3 || seen.has(key)) return false;
+  seen.add(key);
+  const code = maskOf(def.body);
+  let inner;
+  if (/^\s*\{/.test(code)) inner = code.slice(code.indexOf('{') + 1, code.lastIndexOf('}'));
+  else if (code.includes('=>')) inner = `return ${code.slice(code.indexOf('=>') + 2).split(/[;\n]/)[0]}`;
+  else return false;
+  const tainted = paramNames(def.params);
+  if (scanVerifies(inner, tainted)) return true;
+  const imported = importedLocals(def.text);
+  for (const c of callsIn(inner)) {
+    const root = c.chain[0];
+    if (NON_VERIFYING_GLOBALS.has(root) || tainted.has(root) || (c.chain.length === 1 && root === def.name)) continue;
+    const callee = defIn(def.file, def.text, root);
+    if (callee === null) { if (imported.has(root)) return true; continue; }
+    if (c.chain.length === 1 && definitionVerifies(callee, defIn, depth + 1, seen)) return true;
+  }
+  return false;
+}
+
+/** The declared gate names that count: a name whose definition IS in the repo and verifies nothing is dropped; a name defined outside the repo stays trusted by declaration. */
 function usableGates(declared, kindOf) {
   if (declared.size === 0 || typeof kindOf.definitionOf !== 'function') return declared;
-  return new Set([...declared].filter((n) => { const d = kindOf.definitionOf(n); return d === null || !isNonVerifierBody(d); }));
+  return new Set([...declared].filter((n) => { const d = kindOf.definitionOf(n); return d === null || definitionVerifies(d, kindOf.definitionIn); }));
 }
 
 /**
@@ -1102,11 +1181,33 @@ function makeGuardClassifier(projectRoot, files) {
     const edge = edgesForFile(file, fileSet, ctx).find((e) => e.line >= st.line && e.line <= st.endLine);
     return edge ? { target: edge.to, name: binding.imported || name } : null;
   };
-  const locate = (file, content, name) => {
+  const targetOfStatement = (file, st) => {
+    const edge = edgesForFile(file, fileSet, ctx).find((e) => e.line >= st.line && e.line <= st.endLine);
+    return edge ? edge.to : null;
+  };
+  // Where `name` is defined: this file, the file an import resolves to, or, through `export { x as name } from`
+  // and `export * from` barrels, the file behind them (bounded depth; null when the chain leaves the repo).
+  const locate = (file, content, name, depth = 0) => {
+    if (depth > 5) return null;
     if (bodiesOf(file, content).get(name) !== undefined) return { file, text: content, name };
     const imp = importedFrom(file, content, name);
-    const text = imp ? read(imp.target) : null;
-    return text === null ? null : { file: imp.target, text, name: imp.name };
+    if (imp) {
+      const text = read(imp.target);
+      if (text === null) return null;
+      return locate(imp.target, text, imp.name, depth + 1);
+    }
+    let statements;
+    try { ({ statements } = readImports(content)); } catch { return null; }
+    for (const st of statements) {
+      if (st.form !== 'export-from' || st.typeOnly) continue;
+      const b = st.star ? null : st.bindings.find((x) => x.local === name && !x.typeOnly);
+      if (!st.star && !b) continue;
+      const target = targetOfStatement(file, st);
+      const text = target ? read(target) : null;
+      const hit = text === null ? null : locate(target, text, st.star ? name : b.imported, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
   };
   const classify = (file, content, name, active) => {
     if (!/^[A-Za-z_$][\w$]*$/.test(name)) return 'unresolved';
@@ -1160,12 +1261,14 @@ function makeGuardClassifier(projectRoot, files) {
     const kindOf = (name) => classify(file, content, name, new Set());
     kindOf.provesGate = (name) => provesGate(file, content, name);
     // The repo's own definition of `name` (this file, or the file its import resolves to), or null when it is not in the repo.
-    kindOf.definitionOf = (name) => {
+    const defIn = (f, text, name) => {
       if (!/^[A-Za-z_$][\w$]*$/.test(name)) return null;
-      const def = locate(file, content, name);
+      const def = locate(f, text, name);
       const body = def ? bodiesOf(def.file, def.text).get(def.name) : undefined;
-      return body === undefined ? null : body;
+      return body === undefined ? null : { ...def, body, params: paramListOf(def.text, def.name) };
     };
+    kindOf.definitionOf = (name) => defIn(file, content, name);
+    kindOf.definitionIn = defIn;
     return kindOf;
   };
 }
