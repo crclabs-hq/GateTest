@@ -29,6 +29,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: "How it works", href: "/how-it-works", desc: "Scan, fix, verify, open the PR." },
       { label: "Compare", href: "/compare", desc: "SonarQube, Snyk, CodeQL, Semgrep and more." },
       { label: "Status", href: "/status", desc: "Live health of every surface." },
+      { label: "Support", href: "/support", desc: "Ask the assistant, or reach a person." },
     ],
   },
   {
@@ -43,6 +44,8 @@ export const NAV_GROUPS: NavGroup[] = [
       },
       { label: "WordPress", href: "/wp", desc: "Scan a WordPress site. No code, no plugin." },
       { label: "Websites", href: "/web", desc: "Scan any URL for security, a11y and performance." },
+      { label: "MCP server", href: "/mcp", desc: "Give your AI editor the whole engine." },
+      { label: "Enterprise", href: "/enterprise", desc: "Air-gapped runs and signed reports, by arrangement." },
       { label: "VS Code extension", href: VSCODE_MARKETPLACE_URL, desc: "The whole engine in your Problems panel. Free.", external: true },
       distribution.actionPublic
         ? { label: "CLI & GitHub Action", href: "/developers", desc: "Open source. Runs in your own CI." }

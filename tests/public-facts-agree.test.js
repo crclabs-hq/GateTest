@@ -274,7 +274,7 @@ describe('11 /testing cadence is measured, never typed', () => {
     assert.doesNotMatch(read('testing/page.tsx'), /[Ee]very 2 hours/);
   });
   it('/fixes says why it is empty', () => {
-    assert.match(read('fixes/page.tsx'), /paid fix PRs are not on sale yet/);
+    assert.match(read('fixes/page.tsx'), /Paid scans are not on sale yet/);
   });
 });
 

@@ -7,11 +7,41 @@
  * Embeddable badge available at /api/score?owner=X&repo=Y&format=badge
  */
 import Link from "next/link";
-import { SITE_URL } from "@/app/lib/site-url";
+import { cache } from "react";
+import type { Metadata } from "next";
+import { SITE_URL, siteUrl } from "@/app/lib/site-url";
+import { GLUECRON_DOOR_PATH } from "@/app/lib/gluecron-door";
 import { publicScoreFor, noPublicScore } from "@/app/lib/public-score";
 import { canonicalScanHost, SCAN_HOSTS } from "@/app/lib/scan-history-store";
 import PageHero from "../../../components/site/PageHero";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { validName, supportedHost, scanTarget } = require("../../parse-repo") as {
+  scanTarget: (host: string | null, owner: string, repo: string, doorPath: string, base?: string) => { href: string; improveLabel: string; scanLabel: string };
+  validName: (owner: string, repo: string, host?: string) => boolean;
+  supportedHost: (host: string) => string | null;
+};
 export const dynamic = "force-dynamic";
+
+// The layout's metadata cannot see the query string, so it names the GitHub
+// page. This one (the page's wins) points a Merjax repository at its own
+// address, and keeps an address the lookup cannot answer for out of the index.
+export async function generateMetadata({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ owner: string; repo: string }>;
+  searchParams: Promise<{ host?: string | string[] }>;
+}): Promise<Metadata> {
+  const { owner, repo } = await params;
+  const { host: h } = await searchParams;
+  const raw = Array.isArray(h) ? h[0] : h;
+  const host = raw === undefined ? "github.com" : supportedHost(raw);
+  if (!host || !validName(owner, repo, host)) return { robots: { index: false, follow: false } };
+  // A lookup that could not run says nothing about the repository: keep that page out of the index.
+  if ((await fetchScore(owner, repo, host === "github.com" ? undefined : host)).unavailable) return { robots: { index: false, follow: false } };
+  const slug = `${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  return { alternates: { canonical: siteUrl(`/score/${slug}${host === "merjax.com" ? "?host=merjax.com" : ""}`) } };
+}
 
 interface ScoreData {
   owner: string;
@@ -33,23 +63,26 @@ interface ScoreData {
   badge?: string;
   readme?: string;
   message?: string;
+  /** The lookup could not run (timeout, 429, 5xx, unreadable body): never a score and never "no scans". */
+  unavailable?: boolean;
 }
 
-async function fetchScore(owner: string, repo: string, host?: string): Promise<ScoreData> {
+// One lookup per request, shared by the page and its metadata.
+const fetchScore = cache(async (owner: string, repo: string, host?: string): Promise<ScoreData> => {
   // Read straight from the store, never through our own public URL: the visibility gate lives in
   // publicScoreFor, and no secret travels anywhere. A host this page does not know reads as no score.
+  const down: ScoreData = { owner, repo, score: null, grade: null, label: null, color: null, unavailable: true };
   const h = host || "github.com";
   if (!(SCAN_HOSTS as string[]).includes(canonicalScanHost(h))) {
     return noPublicScore(owner, repo) as ScoreData;
   }
   try {
-    // The same name cleaning the API route applies.
-    const clean = (v: string) => v.replace(/[^a-zA-Z0-9_.-]/g, "");
-    return (await publicScoreFor(clean(owner), clean(repo), h)) as ScoreData;
+    // owner, repo and host were validated by the caller (letters, digits, `_`, `.`, `-`; a known host).
+    return (await publicScoreFor(owner, repo, h)) as ScoreData;
   } catch {
-    return { owner, repo, score: null, grade: null, label: null, color: null, message: "Could not load score" };
+    return down;
   }
-}
+});
 
 function GradeRing({ score, grade, color }: { score: number; grade: string; color: string }) {
   const r = 52;
@@ -82,11 +115,23 @@ export default async function ScorePage({
   searchParams,
 }: {
   params: Promise<{ owner: string; repo: string }>;
-  searchParams: Promise<{ host?: string }>;
+  searchParams: Promise<{ host?: string | string[] }>;
 }) {
   const { owner, repo } = await params;
-  const { host } = await searchParams;
-  const data = await fetchScore(owner, repo, host);
+  const { host: hostParam } = await searchParams;
+  const hostRaw = Array.isArray(hostParam) ? hostParam[0] : hostParam;
+  const host = hostRaw === undefined ? "github.com" : supportedHost(hostRaw);
+  // The name is judged by its host's limits (GitHub's when the host is unknown), so an unsupported host
+  // with a good name reaches its own state and not "not a repository address".
+  const nameOk = validName(owner, repo, host || "github.com");
+  // Nothing is looked up for a name or host the lookup cannot answer for.
+  const data: ScoreData = nameOk && host
+    ? await fetchScore(owner, repo, host === "github.com" ? undefined : host)
+    : { owner, repo, score: null, grade: null, label: null, color: null };
+  const state = !nameOk ? "invalid" : !host ? "unsupported-host" : data.unavailable ? "unavailable" : data.score !== null ? "result" : "no-scan";
+  // GitHub: the free scan. Merjax: the Merjax door, not the playground (see scanTarget).
+  const cta = scanTarget(host, owner, repo, GLUECRON_DOOR_PATH, SITE_URL);
+  const hostLabel = host === "merjax.com" ? "Merjax" : "GitHub";
 
   const hasScore = data.score !== null;
   const tierLabel: Record<string, string> = {
@@ -102,17 +147,35 @@ export default async function ScorePage({
         eyebrow="Public repository score"
         align="center"
         title={
-          <>
+          <span className="[overflow-wrap:anywhere]">
             <span className="text-muted">{owner}</span>
             <span className="text-muted/50 mx-2">/</span>
             <span>{repo}</span>
-          </>
+          </span>
         }
-        lede="GateTest quality score · computed from the latest scan on record"
+        lede={nameOk && host ? `GateTest quality score on ${hostLabel} · computed from the latest scan on record` : "GateTest quality score"}
       />
 
-      <div className="max-w-5xl mx-auto px-6 py-16">
-        {hasScore ? (
+      <div className="max-w-5xl mx-auto px-6 py-16" data-state={state}>
+        {state === "invalid" || state === "unsupported-host" ? (
+          <div className="card text-center py-16 px-6">
+            <h2 className="font-display text-2xl font-bold text-foreground mb-2">{state === "invalid" ? "That is not a repository address" : "That host is not supported"}</h2>
+            <p className="text-foreground-secondary mb-8">
+              {state === "invalid"
+                ? "A repository name can use letters, digits, dots, hyphens and underscores only. Use owner/name, for example expressjs/express."
+                : "Scores are only available for repositories on GitHub and Merjax."}
+            </p>
+            <Link href="/score" className="btn-cta inline-flex min-h-11 items-center px-8 py-3">Look up another repository</Link>
+          </div>
+        ) : state === "unavailable" ? (
+          <div className="card text-center py-16 px-6" role="status">
+            <h2 className="font-display text-2xl font-bold text-foreground mb-2">Could not check just now</h2>
+            <p className="text-foreground-secondary mb-8 [overflow-wrap:anywhere]">
+              We could not look up a score for {owner}/{repo} right now. This says nothing about the repository; try again in a minute.
+            </p>
+            <Link href={host === "merjax.com" ? `/score/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}?host=merjax.com` : `/score/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`} className="btn-cta inline-flex min-h-11 items-center px-8 py-3">Try again</Link>
+          </div>
+        ) : hasScore ? (
           <>
             {/* Score card */}
             <div className="card flex flex-col sm:flex-row items-center gap-10 p-8 mb-8">
@@ -129,10 +192,10 @@ export default async function ScorePage({
                 </div>
                 <div className="flex flex-wrap gap-3 justify-center sm:justify-start items-center">
                   <a
-                    href={`${SITE_URL}?repo=${encodeURIComponent(`${owner}/${repo}`)}`}
-                    className="btn-cta px-4 py-2 text-sm"
+                    href={cta.href}
+                    className="btn-cta inline-flex min-h-11 items-center px-4 py-2 text-sm"
                   >
-                    Improve this score →
+                    {cta.improveLabel}
                   </a>
                   {data.lastScan && (
                     <span className="px-2 py-2 text-muted text-sm">
@@ -190,19 +253,19 @@ export default async function ScorePage({
           <div className="card text-center py-16 px-6">
             <div className="font-display text-6xl font-semibold text-muted/30 mb-4" aria-hidden="true">?</div>
             <h2 className="font-display text-2xl font-bold text-foreground mb-2">No scans found</h2>
-            <p className="text-foreground-secondary mb-8">
-              There is no public score for {owner}/{repo}. Scores are shown only for public repositories that GateTest has scanned; a private repository&apos;s results are never shown here.
+            <p className="text-foreground-secondary mb-8 [overflow-wrap:anywhere]">
+              There is no public score for {owner}/{repo}. Scores are shown only for public repositories that GateTest has scanned.
             </p>
             <a
-              href={`${SITE_URL}#pricing`}
+              href={cta.href}
               className="btn-cta inline-block px-8 py-3"
             >
-              Scan this repo →
+              {cta.scanLabel}
             </a>
           </div>
         )}
         <p className="mt-8 text-center text-sm text-muted">
-          <Link href="/" className="hover:text-foreground transition-colors">&larr; Back to GateTest</Link>
+          <Link href="/" className="inline-flex min-h-11 items-center hover:text-foreground transition-colors">&larr; Back to GateTest</Link>
         </p>
       </div>
     </main>
