@@ -1246,7 +1246,8 @@ function runFullEngineInChild(opts) {
       if (msg.bytes > cap) return fail('engine:result-too-large', `the child announced ${msg.bytes} bytes over the ${cap} byte cap`);
       let size;
       try { size = fs.statSync(resultPath).size; } catch (err) { return fail('engine:crashed', `the result file is missing: ${err.message}`); }
-      if (size > cap) { try { fs.rmSync(resultPath, { force: true }); } catch { /* error-ok */ } return fail('engine:result-too-large', `the result file is ${size} bytes, over the ${cap} byte cap`); }
+      // Over the cap: never read; the job directory (and this file) is removed when the job settles.
+      if (size > cap) return fail('engine:result-too-large', `the result file is ${size} bytes, over the ${cap} byte cap`);
       let parsed;
       try { parsed = JSON.parse(fs.readFileSync(resultPath, 'utf8')); } catch (err) { return fail('engine:crashed', `the result file is not JSON: ${err.message}`); }
       const v = validateEngineResult(parsed);
