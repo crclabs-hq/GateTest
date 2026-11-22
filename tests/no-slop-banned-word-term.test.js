@@ -40,9 +40,6 @@ const doc = (...lines) => `/**\n${lines.map((l) => ` * ${l}`).join('\n')}\n */\n
 const TERMS = [
   ['src/core/message-vocabulary.js', 'const PLACEHOLDER = /^(?:\\$?\\{([A-Za-z]{1,24})\\}|%[sd]|\\{\\d{1,2}\\})$/;\n'],
   ['src/core/message-vocabulary.js', 'export const f = (trailing) => {\n  const ph = PLACEHOLDER.exec(trailing);\n  return ph;\n};\n'],
-  ['src/modules/secrets.js', doc('lone symbol, an interpolation placeholder (`{name}`, `%s`), a file extension from a short')],
-  ['lib/prompt-injection-guard.js', doc("neutralised span becomes a placeholder carrying the block's nonce and an")],
-  ['website/app/lib/credential-formats.js', doc('Placeholders are recognised only in a recognised placeholder FORM: the whole', 'body is mask characters, or placeholder words, or an exact published')],
   ['website/app/lib/credential-formats.js', "const WORDS = new Set([\n  'dummy', 'fake', 'sample', 'token', 'secret', 'goes', 'api', 'test', 'id', 'value', 'xxx']);\n"],
   ['website/app/lib/credential-formats.js', doc('True only when the WHOLE body is a placeholder: masks, placeholder words, or a published example.')],
   ['website/app/lib/fix-path-screening.js', "export const RULE = '- NEVER introduce: console.error in library code, debugger statements, TODO/FIXME/HACK/XXX comments, eval() or Function() calls, var declarations';\n"],
@@ -1192,93 +1189,517 @@ const COMMENT_STUBS = [
  [
   "js",
   "<div>{/* Stats Chart Placeholder */}</div>"
+ ],
+ [
+  "js",
+  "// show the placeholder; to be done properly"
+ ],
+ [
+  "js",
+  "// the placeholder is shown for unbuilt pages"
+ ],
+ [
+  "js",
+  "// the placeholder is shown for unimplemented tabs"
+ ],
+ [
+  "js",
+  "// renders the placeholder; proper chart to follow"
+ ],
+ [
+  "js",
+  "// shows the placeholder for unimplemented tabs"
+ ],
+ [
+  "js",
+  "// the placeholder is shown; revisit"
+ ],
+ [
+  "js",
+  "// the placeholder is shown, revisit"
+ ],
+ [
+  "js",
+  "// the placeholder is shown (revisit)"
+ ],
+ [
+  "js",
+  "// keep the placeholder, awaiting design"
+ ],
+ [
+  "js",
+  "// the placeholder is shown until the redesign lands"
+ ],
+ [
+  "js",
+  "// the placeholder is shown until design is done"
+ ],
+ [
+  "js",
+  "// the placeholder is shown while awaiting design"
+ ],
+ [
+  "js",
+  "// the placeholder is shown when the page is unbuilt"
+ ],
+ [
+  "js",
+  "// the placeholder is shown on unfinished pages"
+ ],
+ [
+  "js",
+  "// avatar placeholder \u2014 swap for uploads eventually"
+ ],
+ [
+  "js",
+  "// avatar placeholder swap for uploads eventually"
+ ],
+ [
+  "js",
+  "// search placeholder (no results API)"
+ ],
+ [
+  "js",
+  "// search placeholder (results API in v2)"
+ ],
+ [
+  "js",
+  "// upload placeholder for v2"
+ ],
+ [
+  "js",
+  "// upload placeholder (v2)"
+ ],
+ [
+  "js",
+  "// <Placeholder /> to be swapped"
+ ],
+ [
+  "js",
+  "// <Placeholder /> swap later-ish soon"
+ ],
+ [
+  "js",
+  "// <Placeholder /> revisit"
+ ],
+ [
+  "js",
+  "// `placeholder` implementation to follow"
+ ],
+ [
+  "js",
+  "// the placeholder attribute, revisit"
+ ],
+ [
+  "js",
+  "// placeholder prop, revisit"
+ ],
+ [
+  "js",
+  "// revisit: shows the placeholder"
+ ],
+ [
+  "js",
+  "// JIRA-123: shows the placeholder"
+ ],
+ [
+  "js",
+  "// next sprint: shows the placeholder"
+ ],
+ [
+  "js",
+  "// TICKET-5 the placeholder is shown"
+ ],
+ [
+  "js",
+  "// the placeholder is shown; see issue #12"
+ ],
+ [
+  "js",
+  "// the placeholder is shown (hardcoded)"
+ ],
+ [
+  "js",
+  "// the placeholder is shown; hacky"
+ ],
+ [
+  "js",
+  "// the placeholder is shown; kludge"
+ ],
+ [
+  "js",
+  "// the placeholder is shown; test data"
+ ],
+ [
+  "js",
+  "// the placeholder is shown; example only"
+ ],
+ [
+  "js",
+  "// the placeholder is shown; made up numbers"
+ ],
+ [
+  "js",
+  "// the placeholder is shown; blocked on design"
+ ],
+ [
+  "js",
+  "// the placeholder is shown, ideally a real chart"
+ ],
+ [
+  "js",
+  "// the placeholder is shown, should be a chart"
+ ],
+ [
+  "js",
+  "// the placeholder is shown and the chart will come soon"
+ ],
+ [
+  "js",
+  "// the placeholder is shown and we will replace it"
+ ],
+ [
+  "js",
+  "// the placeholder is shown, polish"
+ ],
+ [
+  "js",
+  "// the placeholder is shown; cleanup"
+ ],
+ [
+  "js",
+  "// the placeholder is shown. Rework"
+ ],
+ [
+  "js",
+  "// the placeholder is shown. Fix properly."
+ ],
+ [
+  "js",
+  "// renders the placeholder; unbuilt pages"
+ ],
+ [
+  "js",
+  "// renders the placeholder; have to do this properly"
+ ],
+ [
+  "js",
+  "// renders the placeholder; lorem ipsum"
+ ],
+ [
+  "js",
+  "// renders the placeholder; boilerplate"
+ ],
+ [
+  "js",
+  "// renders the placeholder; canned"
+ ],
+ [
+  "js",
+  "// the placeholder is shown; unwritten copy"
+ ],
+ [
+  "js",
+  "// the placeholder is shown; properly later-ish"
+ ],
+ [
+  "js",
+  "// the placeholder is shown; ought to be a chart"
+ ],
+ [
+  "js",
+  "// the placeholder is shown; xxx"
+ ],
+ [
+  "js",
+  "// the placeholder is shown; prototype"
+ ],
+ [
+  "js",
+  "// the placeholder is shown; simulated"
+ ],
+ [
+  "js",
+  "// keep the placeholder, unimplemented tabs"
+ ],
+ [
+  "js",
+  "// keep the placeholder, actual chart to follow"
+ ],
+ [
+  "js",
+  "// keep the placeholder, want to do this properly"
+ ],
+ [
+  "js",
+  "// keep the placeholder, ???"
+ ],
+ [
+  "js",
+  "// keep the placeholder, poc"
+ ],
+ [
+  "js",
+  "// keep the placeholder, pretend"
+ ],
+ [
+  "js",
+  "// avatar placeholder \u2014 unbuilt pages"
+ ],
+ [
+  "js",
+  "// avatar placeholder \u2014 proper chart to follow"
+ ],
+ [
+  "js",
+  "// avatar placeholder \u2014 have to do this properly"
+ ],
+ [
+  "js",
+  "// avatar placeholder \u2014 lorem ipsum"
+ ],
+ [
+  "js",
+  "// avatar placeholder \u2014 boilerplate"
+ ],
+ [
+  "js",
+  "// avatar placeholder \u2014 canned"
+ ],
+ [
+  "js",
+  "// upload placeholder (unwritten copy)"
+ ],
+ [
+  "js",
+  "// upload placeholder (properly later-ish)"
+ ],
+ [
+  "js",
+  "// upload placeholder (ought to be a chart)"
+ ],
+ [
+  "js",
+  "// upload placeholder (xxx)"
+ ],
+ [
+  "js",
+  "// upload placeholder (prototype)"
+ ],
+ [
+  "js",
+  "// upload placeholder (simulated)"
+ ],
+ [
+  "js",
+  "// search placeholder unimplemented tabs"
+ ],
+ [
+  "js",
+  "// search placeholder actual chart to follow"
+ ],
+ [
+  "js",
+  "// search placeholder want to do this properly"
+ ],
+ [
+  "js",
+  "// search placeholder ???"
+ ],
+ [
+  "js",
+  "// search placeholder poc"
+ ],
+ [
+  "js",
+  "// search placeholder pretend"
+ ],
+ [
+  "js",
+  "// <Placeholder /> unbuilt pages"
+ ],
+ [
+  "js",
+  "// <Placeholder /> proper chart to follow"
+ ],
+ [
+  "js",
+  "// <Placeholder /> have to do this properly"
+ ],
+ [
+  "js",
+  "// <Placeholder /> lorem ipsum"
+ ],
+ [
+  "js",
+  "// <Placeholder /> boilerplate"
+ ],
+ [
+  "js",
+  "// <Placeholder /> canned"
+ ],
+ [
+  "js",
+  "// shows the placeholder for actual chart to follow"
+ ],
+ [
+  "js",
+  "// shows the placeholder for want to do this properly"
+ ],
+ [
+  "js",
+  "// shows the placeholder for ???"
+ ],
+ [
+  "js",
+  "// shows the placeholder for poc"
+ ],
+ [
+  "js",
+  "// shows the placeholder for pretend"
+ ],
+ [
+  "js",
+  "// the placeholder prop, unbuilt pages"
+ ],
+ [
+  "js",
+  "// the placeholder prop, proper chart to follow"
+ ],
+ [
+  "js",
+  "// the placeholder prop, have to do this properly"
+ ],
+ [
+  "js",
+  "// the placeholder prop, lorem ipsum"
+ ],
+ [
+  "js",
+  "// the placeholder prop, boilerplate"
+ ],
+ [
+  "js",
+  "// the placeholder prop, canned"
+ ],
+ [
+  "js",
+  "// unwritten copy: shows the placeholder"
+ ],
+ [
+  "js",
+  "// properly later-ish: shows the placeholder"
+ ],
+ [
+  "js",
+  "// ought to be a chart: shows the placeholder"
+ ],
+ [
+  "js",
+  "// xxx: shows the placeholder"
+ ],
+ [
+  "js",
+  "// prototype: shows the placeholder"
+ ],
+ [
+  "js",
+  "// simulated: shows the placeholder"
+ ],
+ [
+  "js",
+  "// show the placeholder unimplemented tabs"
+ ],
+ [
+  "js",
+  "// show the placeholder actual chart to follow"
+ ],
+ [
+  "js",
+  "// show the placeholder want to do this properly"
+ ],
+ [
+  "js",
+  "// show the placeholder ???"
+ ],
+ [
+  "js",
+  "// show the placeholder poc"
+ ],
+ [
+  "js",
+  "// show the placeholder pretend"
+ ],
+ [
+  "js",
+  "// `placeholder` unbuilt pages"
+ ],
+ [
+  "js",
+  "// `placeholder` proper chart to follow"
+ ],
+ [
+  "js",
+  "// `placeholder` have to do this properly"
+ ],
+ [
+  "js",
+  "// `placeholder` lorem ipsum"
+ ],
+ [
+  "js",
+  "// `placeholder` boilerplate"
+ ],
+ [
+  "js",
+  "// `placeholder` canned"
+ ],
+ [
+  "js",
+  "// renders placeholder unwritten copy"
+ ],
+ [
+  "js",
+  "// renders placeholder properly later-ish"
+ ],
+ [
+  "js",
+  "// renders placeholder ought to be a chart"
+ ],
+ [
+  "js",
+  "// renders placeholder xxx"
+ ],
+ [
+  "js",
+  "// renders placeholder prototype"
+ ],
+ [
+  "js",
+  "// renders placeholder simulated"
  ]
 ]
 // Quiet twins: only the forms that survive the unfinished-work token rule, the end-of-noun-phrase rule and the clause-break rule.
 const COMMENT_TERMS = [
  [
   "js",
-  "// Shows an upload placeholder after the block at `position`.\nexport const a = 1;\n"
+  "// the placeholder is shown until load\nexport const a = 1;\n"
  ],
  [
   "js",
-  "// Replaces the placeholder with `markdown`, as blocks after its block.\nexport const a = 1;\n"
+  "// Shows an upload placeholder after the block\nexport const a = 1;\n"
  ],
  [
   "js",
-  "// card remounted by a reorder would hide its placeholder.\nexport const a = 1;\n"
+  "// Calculate placeholder height from the font size\nexport const a = 1;\n"
  ],
  [
   "js",
-  "// Without it the generic placeholder shows.\nexport const a = 1;\n"
+  "// would hide its placeholder.\nexport const a = 1;\n"
  ],
  [
   "js",
-  "// Calculate placeholder height from metadata aspect ratio\nexport const a = 1;\n"
- ],
- [
-  "js",
-  "/**\n * @generated from field: string placeholder = 1;\n */\nexport const a = 1;\n"
- ],
- [
-  "js",
-  "// the in-grid ghost renders only a faint dashed placeholder at the snapped\nexport const a = 1;\n"
- ],
- [
-  "js",
-  "// Placeholders are recognised only in a recognised placeholder FORM: the whole\nexport const a = 1;\n"
- ],
- [
-  "js",
-  "// body is mask characters, or placeholder words, or an exact published\nexport const a = 1;\n"
- ],
- [
-  "js",
-  "/**\n * lone symbol, an interpolation placeholder (`{name}`, `%s`), a file extension from a short\n */\nexport const a = 1;\n"
- ],
- [
-  "js",
-  "// neutralised span becomes a placeholder carrying the block nonce and an\nexport const a = 1;\n"
- ],
- [
-  "js",
-  "// a placeholder is missing, duplicated, altered or unknown.\nexport const a = 1;\n"
- ],
- [
-  "js",
-  "// True only when the WHOLE body is a placeholder: masks, placeholder words, or a published example.\nexport const a = 1;\n"
- ],
- [
-  "js",
-  "// the lifted copy settles into the placeholder.\nexport const a = 1;\n"
- ],
- [
-  "js",
-  "// the placeholder is replaced when the list is empty.\nexport const a = 1;\n"
- ],
- [
-  "js",
-  "// the select placeholder is shown while loading\nexport const a = 1;\n"
- ],
- [
-  "js",
-  "// AvatarPlaceholder wraps the image\nexport const a = 1;\n"
- ],
- [
-  "js",
-  "// the placeholderText prop\nexport const a = 1;\n"
- ],
- [
-  "js",
-  "// the placeholder attribute value\nexport const a = 1;\n"
- ],
- [
-  "js",
-  "// a placeholder colour and selector\nexport const a = 1;\n"
- ],
- [
-  "js",
-  "// the ::placeholder pseudo selector\nexport const a = 1;\n"
+  "// Replaces the placeholder with markdown\nexport const a = 1;\n"
  ],
  [
   "js",
@@ -1286,11 +1707,47 @@ const COMMENT_TERMS = [
  ],
  [
   "js",
-  "// the input placeholder text of the field\nexport const a = 1;\n"
+  "// ghost placeholder\nexport const a = 1;\n"
  ],
  [
   "js",
-  "// Webex falls back to a placeholder.\nexport const a = 1;\n"
+  "// a placeholder colour\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// the select placeholder is shown while loading\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// the placeholder is replaced when the list is empty\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// the lifted copy settles into the placeholder\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// render a drop placeholder\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// the generic placeholder shows\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// the placeholderText prop\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// Without it the generic placeholder shows.\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// is shown as the placeholder\nexport const a = 1;\n"
+ ],
+ [
+  "js",
+  "// AvatarPlaceholder wraps the image\nexport const a = 1;\n"
  ]
 ];
 
@@ -1301,6 +1758,12 @@ const FIRES_AGAIN = [
   doc('a placeholder is missing, duplicated, altered or unknown. A file is never'),
   doc('example. A placeholder word merely occurring inside a random body is not one.'),
   '// the placeholder attribute is not announced by screen readers\nexport const a = 1;\n',
+  // the structural rule: evidence quiets only a comment that is nothing else
+  '/** Shows an upload placeholder after the block at `position` (default: the caret block). */\nexport const a = 1;\n',
+  '/** Replaces the placeholder with `markdown`, as blocks after its block. Empty markdown cancels it. */\nexport const a = 1;\n',
+  doc('lone symbol, an interpolation placeholder (`{name}`, `%s`), a file extension from a short'),
+  doc("neutralised span becomes a placeholder carrying the block's nonce and an"),
+  doc('Placeholders are recognised only in a recognised placeholder FORM: the whole', 'body is mask characters, or placeholder words, or an exact published'),
 ];
 
 describe('noSlop:banned-line - placeholder in comments fires unless the comment names the UI concept', () => {
@@ -1335,31 +1798,38 @@ describe('noSlop:banned-line - the whole added-line pass stays linear on hostile
   // The pass is checkBannedLines (everything noSlop:banned-line does). The module's other rules are not timed here:
   // `todo-marker` in no-slop-code.js is quadratic on a line of many markers (a slice per match) and is a separate fix.
   const Diff = require('../src/modules/no-slop-diff');
-  const MB = 1000000;
   const hostile = {
-    quotedMarkers: `x = ${'"a" TODO '.repeat(MB / 10)};\n`,
-    commentMarkers: `// ${'TODO '.repeat(MB / 5)}\n`,
-    xxxArray: `export const a = [${'"xxx",'.repeat(MB / 6)}];\n`,
-    placeholders: `const a = "${'placeholder '.repeat(MB / 12)}";\n`,
-    commentPlaceholders: `// ${'a placeholder b '.repeat(MB / 16)}\n`,
+    quotedMarkers: (n) => `x = ${'"a" TODO '.repeat(n / 10)};\n`,
+    commentMarkers: (n) => `// ${'TODO '.repeat(n / 5)}\n`,
+    xxxArray: (n) => `export const a = [${'"xxx",'.repeat(n / 6)}];\n`,
+    placeholders: (n) => `const a = "${'placeholder '.repeat(n / 12)}";\n`,
+    commentPlaceholders: (n) => `// ${'a placeholder b '.repeat(n / 16)}\n`,
   };
-  for (const [name, text] of Object.entries(hostile)) {
-    it(`${name}: under 1 s`, () => {
-      const root = makeTempDir('gt-noslop-perf-');
-      git(root, 'init', '-q', '-b', 'trunk');
-      fs.writeFileSync(path.join(root, 'seed.txt'), 'seed\n');
-      git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'base'); git(root, 'tag', 'base');
-      fs.mkdirSync(path.join(root, 'src'));
-      fs.writeFileSync(path.join(root, 'src/h.js'), text);
-      git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'change');
-      const config = Object.assign(new GateTestConfig(root), { _runnerOptions: { against: 'base' } });
-      const result = { checks: [], addCheck(n, p, d = {}) { this.checks.push({ name: n, passed: p, ...d }); } };
-      const times = [1, 2, 3].map(() => {
-        const t0 = Date.now();
-        Diff.checkBannedLines(new NoSlopModule(), { root, config, result, marker: /no-slop-ok/, exts: ['.js'] });
-        return Date.now() - t0;
-      });
-      assert.ok(Math.min(...times) < 1000, `took ${times} ms`);
+  /** Best of three passes over one hostile line of about `n` bytes, in ms. */
+  const timePass = (make, n) => {
+    const root = makeTempDir('gt-noslop-perf-');
+    git(root, 'init', '-q', '-b', 'trunk');
+    fs.writeFileSync(path.join(root, 'seed.txt'), 'seed\n');
+    git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'base'); git(root, 'tag', 'base');
+    fs.mkdirSync(path.join(root, 'src'));
+    fs.writeFileSync(path.join(root, 'src/h.js'), make(n));
+    git(root, 'add', '-A'); git(root, 'commit', '-q', '-m', 'change');
+    const config = Object.assign(new GateTestConfig(root), { _runnerOptions: { against: 'base' } });
+    const result = { checks: [], addCheck(nm, p, d = {}) { this.checks.push({ name: nm, passed: p, ...d }); } };
+    return Math.min(...[1, 2, 3].map(() => {
+      const t0 = Date.now();
+      Diff.checkBannedLines(new NoSlopModule(), { root, config, result, marker: /no-slop-ok/, exts: ['.js'] });
+      return Date.now() - t0;
+    }));
+  };
+  for (const [name, make] of Object.entries(hostile)) {
+    it(`${name}: under 1 s, or linear when the machine is loaded`, () => {
+      const big = timePass(make, 1000000);
+      if (big < 1000) return;
+      // A loaded machine slows every pass; linearity is what the bound protects: 10x the input must cost about 10x
+      // (a quadratic pass costs 100x), whatever the load.
+      const small = timePass(make, 100000);
+      assert.ok(big < 30 * Math.max(small, 5), `1 MB took ${big} ms, 100 KB took ${small} ms: not linear`);
     });
   }
 });

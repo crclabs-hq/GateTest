@@ -153,12 +153,13 @@ function isContentAttribute(raw, m) {
 function wordLabels(raw, kindAt, isCode) {
   const labels = new Set();
   const name = (m) => m[0].replace(/\s+/g, ' ');
+  const ctx = { memo: new Map() }; // per line: the list-run answers
   WORDS.forEach((re, group) => {
     for (const m of raw.matchAll(re)) {
       if (isKebabPart(raw, m) || (isCode && kindAt(m.index) === 'regex')) continue;
       if (raw[m.index + 4] === '(' && isSanctionedTodo(raw, m.index, m[0].length) && (!isCode || kindAt(m.index) === 'comment')) continue;
       // The four markers: a word that is the subject of the line (a screen, a mask, a list) is not one.
-      if (group === 0 && isCode && !markerIsStub(raw, m, kindAt(m.index))) continue;
+      if (group === 0 && isCode && !markerIsStub(raw, m, kindAt(m.index), ctx)) continue;
       labels.add(name(m));
     }
   });

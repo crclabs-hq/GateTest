@@ -49,40 +49,48 @@
  *                                     API, before launch; wire, fill, remove,
  *                                     replace, leave, ship within 30 characters; a
  *                                     quoted whole value); (2) no UNFINISHED-context
- *                                     token anywhere in the comment: not, no, n't,
- *                                     never, need(s), pending, unfinished, incomplete,
- *                                     fake, real, because, since, once, until (except
- *                                     before load / hydration / mount / focus / input),
- *                                     instead, wait, broken, final, decide, someone,
- *                                     write, built, build, implement, ship, later,
- *                                     fixture, nothing, backend, missing (except the
- *                                     the exact subject form), the demo word,
- *                                     stub, mock, dummy, sample, temp, wip, draft,
- *                                     the four marker words, the phrases for-now and in-place-of;
- *                                     (3) the soft signals ("is / as a" + it, "it for")
- *                                     are answered only by a definition: a colon, then
- *                                     "placeholder words / forms / names / detector";
- *                                     (4) positive term evidence: (a) the word is the
- *                                     subject of is shown / rendered / hidden / replaced
- *                                     / empty / missing / recognised or shows / renders /
- *                                     appears / carries, or ENDS the noun phrase that
- *                                     show / render / display / hide / keep / set /
- *                                     replaces / creates / settles into takes as object
- *                                     (next token: end, "." or ")", or is / are / until
- *                                     / while / when / with / for / in / on / after /
- *                                     before / as / and / to / by / from / of / that /
- *                                     which / so / then), or "until load"; (b) a
- *                                     qualifying noun (attribute, prop, option, token,
- *                                     slot, syntax, colour, selector, pseudo, char,
- *                                     words, forms, height, width, size, dimensions),
- *                                     "in the form / field", or {name} / %s beside it,
- *                                     or input / select / field / search / avatar /
- *                                     upload / template / sql / query / interpolation /
- *                                     format / drop / dashed / drag / ghost before it
- *                                     with no comma, colon, semicolon or dash after it
- *                                     and no copy word (text, data...) next; (c) an
- *                                     identifier: the JSX tag, a PascalCase compound,
- *                                     the backticked word, a protobuf field.
+ *                                     token anywhere (the list is UNFINISHED_RE and
+ *                                     TICKET_KEY_RE below: negations, need / pending /
+ *                                     real / because / since / once / until (except
+ *                                     before load, hydration, mount, focus, input) /
+ *                                     instead / final / write / build / implement /
+ *                                     ship / stub / mock and their un- non- half-
+ *                                     forms / later / soon / eventually / revisit /
+ *                                     follow-up / v2 / phase / sprint / ticket /
+ *                                     issue / blocked / awaiting / depends / done /
+ *                                     redesign / polish / rework / improve / proper /
+ *                                     should / must / will / ideally / workaround /
+ *                                     prototype / scaffold / hard-coded / canned /
+ *                                     simulated / pretend / test data / made up /
+ *                                     #123 / ABC-123 / for now / in place of /
+ *                                     the marker words); (3) the soft signals ("is /
+ *                                     as a" + it, "it for") are answered only by a
+ *                                     definition: a colon, then the word beside
+ *                                     words / forms / names / detector; (4) positive term
+ *                                     evidence that is the WHOLE comment: (a) the
+ *                                     word is the subject of is shown / rendered /
+ *                                     hidden / replaced / empty / missing / recognised
+ *                                     or shows / renders / appears / carries, or ENDS
+ *                                     the noun phrase of show / render / display /
+ *                                     hide / keep / set / replaces / creates / settles
+ *                                     into, or "until load"; (b) a qualifying noun
+ *                                     after it (attribute, prop, option, token, slot,
+ *                                     syntax, colour, selector, pseudo, char, words,
+ *                                     forms, height, width, size, dimensions), "in the
+ *                                     form / field", {name} / %s beside it, or input /
+ *                                     select / field / search / avatar / upload /
+ *                                     template / sql / query / interpolation / format /
+ *                                     drop / dashed / drag / ghost before it; (c) an
+ *                                     identifier (the JSX tag, a PascalCase compound,
+ *                                     the backticked word, a protobuf field). WHOLE
+ *                                     means: no semicolon, parenthesis, colon, dash,
+ *                                     comma followed by words, or second sentence
+ *                                     anywhere in the comment, and after the evidence
+ *                                     only a tail of at most 8 words that opens with
+ *                                     while / when / after / before / with / for / in /
+ *                                     on / from / of / if / as / and / to / by / that /
+ *                                     which / so / then / until. A longer line is not
+ *                                     judged whole.
  *
  * Every judgement reads a bounded window around the match and the line's
  * string / comment map is built once per line, so the pass is linear in the
@@ -131,12 +139,18 @@ const DET = '(?:the|a|an|its|their|this|that|our)';
 const NP_END = '(?=\\s*$|\\s*[.)]|\\s+(?:is|are|until|while|when|with|for|in|on|after|before|as|and|to|by|from|of|that|which|so|then)\\b)';
 // A comment that says anything of these is about unfinished work: no term evidence can quiet it.
 const UNFINISHED_RE = new RegExp([
-  '\\b(?:not|no|never|needs?|pending|unfinished|incomplete|fake|real|because|since|once|instead|wait(?:ing)?|broken|final|decide[d]?|someone|write|written|built|build\\w*|implement\\w*|ship\\w*|later|fixtures?|nothing|backend|missing|demo|stub\\w*|mock\\w*|dummy|sample|temp|temporary|wip|draft|tbd|' + ['to', 'do'].join('') + '|' + ['ha', 'ck'].join('') + ')\\b',
+  '\\b(?:not|no|never|needs?|pending|unfinished|incomplete|fake|real|because|since|once|instead|wait(?:ing)?|broken|final|decide[d]?|someone|write|written|later|fixtures?|nothing|backend|missing|demo|dummy|sample|temp|temporary|wip|draft|tbd|' + ['to', 'do'].join('') + '|' + ['ha', 'ck'].join('') + ')\\b',
+  '\\b(?:un|non|half-?)?(?:built|build\\w*|implement\\w*|ship\\w*|stub\\w*|mock\\w*)\\b',
+  '\\bun(?:written|finished|ready|done|shipped|built|implemented)\\b',
+  '\\b(?:revisit\\w*|follow-?\\s?up|soon|eventually|v\\d+|phase|sprint|tickets?|issues?|blocked|awaiting|depends?|half-?done|re-?design\\w*|done|polish\\w*|rework\\w*|redo|clean-?\\s?up|improve\\w*|proper(?:ly)?|should|must|ideally|will|kludge|hacky|workarounds?|prototype|scaffold\\w*|hard-?coded|canned|simulated|pretend)\\b',
+  '\\bexample\\s+only\\b|\\btest\\s+data\\b|\\bmade\\s+up\\b',
   "n't\\b",
   '\\buntil\\b(?!\\s+(?:load(?:ed|ing)?|hydration|mount(?:ed)?|focus|the\\s+user\\s+types|input)\\b)',
   '\\bfor\\s+now\\b',
   '\\bin\\s+place\\s+of\\b',
+  '#\\d+',
 ].join('|'), 'i');
+const TICKET_KEY_RE = /\b[A-Z]{2,}-\d+\b/; // case-sensitive: a tracker key
 const MISSING_SUBJECT_RE = /\bplaceholders?\s+(?:is|are)\s+missing\b/gi; // the one allowed use of the word "missing"
 const TERM_COMMENT_RES = [
   // (a) UI behaviour: the word as subject of a behaviour verb, or the end of a verb's object, or "until load"
@@ -152,12 +166,31 @@ const TERM_COMMENT_RES = [
   // (c) an identifier
   /<Placeholder|\w[a-z]Placeholder|placeholder[A-Z]|[`]placeholder[`]/,
 ];
-// An input / markup noun BEFORE the word counts only when no comma, dash, semicolon or colon follows it.
-const NOUN_BEFORE_RE = new RegExp(`\\b(?:${NOUNS_BEFORE})\\s+placeholders?\\b([^]*)$`, 'i');
-const CLAUSE_BREAK_RE = /[,;:–—]|\s-\s/;
-// ...and not when the next word is stand-in copy.
-const COPY_NEXT_RE = /^\s+(?:copy|text|content|data|values?|image|title|description|names?)\b/i;
-const hasNounBefore = (text) => { const m = NOUN_BEFORE_RE.exec(text); return Boolean(m) && !CLAUSE_BREAK_RE.test(m[1]) && !COPY_NEXT_RE.test(m[1]); };
+// An input / markup noun BEFORE the word is evidence too (its trailing text is judged like any other tail).
+const NOUN_BEFORE_RE = new RegExp(`\\b(?:${NOUNS_BEFORE})\\s+placeholders?\\b`, 'i');
+
+// Evidence quiets only when it is the WHOLE comment: no second clause, label, parenthesis, dash,
+// semicolon, comma-then-words or second sentence anywhere, and only a short closed tail after it.
+const FORBIDDEN_IN_WHOLE = [/[;(]/, /\s[-\u2013\u2014]\s|[\u2013\u2014]/, /:/, /,\s*\S/, /[.!?]\s+\S/];
+const TAIL_HEAD_RE = /^(?:until|while|when|after|before|with|for|in|on|from|of|if|as|and|to|by|that|which|so|then)$/i;
+const TAIL_MAX_WORDS = 8;
+function tailAllowed(tail) {
+  const t = tail.trim();
+  if (!t) return true;
+  const words = t.split(/\s+/);
+  return words.length <= TAIL_MAX_WORDS && TAIL_HEAD_RE.test(words[0]);
+}
+/** The comment text without its opener / closer and a trailing period. */
+function commentContent(text) {
+  return text.replace(/^\s*\*+\s*/, '').replace(/\s*(?:\*+\/\}?|-->)\s*$/, '').replace(/[.\s]+$/, '').replace(/::/g, '');
+}
+function evidenceIsWholeComment(content) {
+  if (FORBIDDEN_IN_WHOLE.some((re) => re.test(content))) return false;
+  return [...TERM_COMMENT_RES, NOUN_BEFORE_RE].some((re) => {
+    const m = re.exec(content);
+    return Boolean(m) && tailAllowed(content.slice(m.index + m[0].length));
+  });
+}
 // A definition answers a SOFT signal only: no unfinished-work token, and the
 // recognition noun comes after a colon that follows the soft signal ("is a placeholder: masks, placeholder words").
 const RECOGNITION_RE = /\bplaceholder\s+(?:words?|forms?|names?|detect\w*|recogni\w*)\b/i;
@@ -270,25 +303,50 @@ function isWordList(raw, m) {
   return new Set(tokens.filter((t) => MARKER_NAMES.has(t))).size >= 2;
 }
 
-/** Strings, scanned outward from the match, that are single words; { count, pre/after }. */
-function wordStringsLeft(head) {
-  let pos = head.length;
-  let count = 0;
-  for (;;) { // the run is walked to its start: what opens it decides the list
-    let p = pos;
-    while (p > 0 && /\s/.test(head[p - 1])) p -= 1;
-    if (head[p - 1] !== ',') break;
-    p -= 1;
-    while (p > 0 && /\s/.test(head[p - 1])) p -= 1;
-    const close = head[p - 1];
-    if (!(close === '"' || close === "'")) break;
-    let s = p - 2;
-    while (s >= 0 && isWord(head[s])) s -= 1;
-    if (head[s] !== close) break;
-    count += 1;
-    pos = s;
+/** Start of the single-word string that ends just before `x` after a comma (`'a', 'b'`), or -1. */
+function prevElementStart(raw, x) {
+  let p = x;
+  while (p > 0 && /\s/.test(raw[p - 1])) p -= 1;
+  if (raw[p - 1] !== ',') return -1;
+  p -= 1;
+  while (p > 0 && /\s/.test(raw[p - 1])) p -= 1;
+  const close = raw[p - 1];
+  if (!(close === '"' || close === "'")) return -1;
+  let s = p - 2;
+  while (s >= 0 && isWord(raw[s])) s -= 1;
+  return raw[s] === close ? s : -1;
+}
+
+/** What stands before the first string of a run: an array bracket, or nothing (a continued list). */
+function runStart(raw, x) {
+  let j = x;
+  while (j > 0 && /\s/.test(raw[j - 1])) j -= 1;
+  const opens = raw[j - 1] === '[' && !/[\w$)\]]\s*\[$/.test(raw.slice(Math.max(0, j - 40), j));
+  return { count: 0, opens, fills: raw.slice(0, j).trim() === '' };
+}
+
+/**
+ * The run of single-word strings that precedes the string opening at `at`: { count, opens, fills }.
+ * Walked to the run's start, once per run: `ctx.memo` carries the answer for every string already
+ * passed, so a line of 100 000 elements is not re-walked from each one.
+ */
+function leftRun(raw, at, ctx) {
+  const memo = ctx ? ctx.memo : null;
+  const chain = [];
+  let cur = at;
+  let info;
+  for (;;) {
+    if (memo && memo.has(cur)) { info = memo.get(cur); break; }
+    const s = prevElementStart(raw, cur);
+    if (s < 0) { info = runStart(raw, cur); break; }
+    chain.push(cur);
+    cur = s;
   }
-  return { count, rest: head.slice(0, pos) };
+  for (let i = chain.length - 1; i >= 0; i -= 1) {
+    info = { count: info.count + 1, opens: info.opens, fills: info.fills };
+    if (memo) memo.set(chain[i], info);
+  }
+  return info;
 }
 
 function wordStringsRight(tail) {
@@ -312,17 +370,12 @@ function wordStringsRight(tail) {
 }
 
 /** The whole string is one marker, one of 3+ single-word strings in an array literal or a continued list. */
-function isListElement(raw, m, e) {
+function isListElement(raw, m, e, ctx) {
   if (!e.whole) return false;
-  const head = raw.slice(Math.max(0, m.index - WINDOW), m.index - 1);
   const tail = raw.slice(m.index + m[0].length + 1, m.index + m[0].length + 1 + WINDOW);
-  const left = wordStringsLeft(head);
-  const others = left.count + wordStringsRight(tail);
-  if (others < 2) return false;
-  const rest = left.rest.trimEnd();
-  const opensArray = rest.endsWith('[') && !/[\w$)\]]\s*\[$/.test(rest);
-  const fillsLine = rest === '' && m.index - 1 < WINDOW;
-  return opensArray || fillsLine;
+  const left = leftRun(raw, m.index - 1, ctx);
+  if (left.count + wordStringsRight(tail) < 2) return false;
+  return left.opens || left.fills;
 }
 
 /** The triple-x marker joined to a mask: a dash, a hash, a star or an ellipsis touches it. */
@@ -344,14 +397,14 @@ function isRegexSource(raw, m) {
  * `kind` is 'code' | 'comment' | 'string' | 'regex' from the line's kind map.
  * Sanctioned forms and kebab-case parts are the caller's.
  */
-function markerIsStub(raw, m, kind) {
+function markerIsStub(raw, m, kind, ctx) {
   if (kind === 'regex') return false;
   if (kind !== 'comment' && kind !== 'string') return true;
   if (inMarkerRun(raw, m)) return false;
   if (kind === 'comment') return true;
   if (isMask(raw, m) || isRegexSource(raw, m)) return false;
   const e = stringEdges(raw, m);
-  return !(isListElement(raw, m, e) || (!e.whole && isWordList(raw, m)));
+  return !(isListElement(raw, m, e, ctx) || (!e.whole && isWordList(raw, m)));
 }
 
 /** The comment text around a stand-in word: from the comment opener on this line to the window end. */
@@ -365,10 +418,12 @@ function placeholderInComment(raw, m, open) {
   if (leadsComment(raw, m.index)) return true;
   const text = commentText(raw, m.index, open);
   if (HARD_COMMENT_RES.some((re) => re.test(text))) return true;
-  const unfinished = UNFINISHED_RE.test(text.replace(MISSING_SUBJECT_RE, ' '));
+  const unfinished = UNFINISHED_RE.test(text.replace(MISSING_SUBJECT_RE, ' ')) || TICKET_KEY_RE.test(text);
   if (SOFT_COMMENT_RES.some((re) => re.test(text))) return unfinished || !definesRecognition(text);
   if (unfinished) return true;
-  return !(TERM_COMMENT_RES.some((re) => re.test(text)) || hasNounBefore(text));
+  const start = open.at >= 0 && open.at < m.index ? open.at + open.len : 0;
+  if (m.index - WINDOW > start || m.index + WINDOW < raw.length) return true; // a longer line is not judged whole
+  return !evidenceIsWholeComment(commentContent(text));
 }
 
 /** The key an attribute or property value sits under: `alt="x"`, `{ title: "x" }`. */
