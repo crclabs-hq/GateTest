@@ -345,6 +345,10 @@ describe('customer-visible sign-in copy never says the retired host name', () =>
     const merjax = fs.readFileSync(path.join(REPO, 'website/app/connect/merjax/page.tsx'), 'utf8');
     assert.match(merjax, /title: "GateTest on Merjax/);
     const old = fs.readFileSync(path.join(REPO, 'website/app/connect/gluecron/page.tsx'), 'utf8');
-    assert.match(old, /permanentRedirect\("\/connect\/merjax"\)/);
+    // The redirect target is the one door path (lib/gluecron-door.ts), never a second literal.
+    const door = fs.readFileSync(path.join(REPO, 'website/app/lib/gluecron-door.ts'), 'utf8');
+    assert.match(door, /GLUECRON_DOOR_PATH = "\/connect\/merjax"/);
+    assert.match(old, /permanentRedirect\((GLUECRON_DOOR_PATH|"\/connect\/merjax")\)/);
+    assert.doesNotMatch('permanentRedirect("/connect/gluecron")', /permanentRedirect\((GLUECRON_DOOR_PATH|"\/connect\/merjax")\)/, 'control: a redirect to the old route is rejected');
   });
 });
