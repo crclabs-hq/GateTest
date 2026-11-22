@@ -11,9 +11,14 @@
 import { TIERS } from "@/app/lib/checkout-tiers";
 import { suitesForModule } from "@/app/lib/module-suites";
 import { HOSTED_UNSAFE_MODULES } from "@/app/legal/_facts";
+// The licensed-module facts have one home each: which modules need an entitlement
+// (src/core/licensed-modules.js, via licensed-entitlement.js), which hosted tiers
+// grant it (ENTITLED_TIERS) and the monthly key price (no-slop-gate-product.js).
+import { LICENSED_MODULE_IDS, ENTITLED_TIERS } from "@/app/lib/licensed-entitlement";
+import { NO_SLOP_GATE_USD_PER_MONTH } from "@/app/lib/no-slop-gate-product";
 
 type Availability = {
-  kind: "quick" | "full" | "forensic" | "action" | "live" | "none" | "unknown";
+  kind: "licensed" | "quick" | "full" | "forensic" | "action" | "live" | "none" | "unknown";
   /** Answers "which tiers include this module?" */
   tiers: string;
   /** Bold lead for the coverage bullet. */
@@ -49,6 +54,7 @@ const BROWSER_MODULES = [
 
 export function availabilityFor(name: string, pretty: string, totalModules: number): Availability {
   const suites = suitesForModule(name);
+  if (LICENSED_MODULE_IDS.includes(name)) return licensedAvailability(name, pretty);
   const repoCli = `gatetest --module ${name}`;
   const fullOffer = { price: String(TIERS.full.priceInCents / 100), description: `Full Scan — every applicable module of ${totalModules}, including ${pretty}` };
 
@@ -125,4 +131,22 @@ export function availabilityFor(name: string, pretty: string, totalModules: numb
     };
   }
   return { kind: "none", tiers: "No purchasable tier includes it yet.", lead: "Not in any tier yet.", cli: repoCli, offer: null };
+}
+
+/**
+ * A licensed module (today: noSlop) runs only with its entitlement: a GateTest
+ * API key, or a hosted scan whose tier grants it. Anything else reports "not
+ * checked", never a pass (src/core/licensed-modules.js; ADR-011).
+ */
+function licensedAvailability(name: string, pretty: string): Availability {
+  const granting = [...ENTITLED_TIERS]
+    .map((t) => (t === "forensic" ? null : (TIERS as Record<string, { name: string }>)[t]?.name))
+    .filter((n): n is string => Boolean(n));
+  return {
+    kind: "licensed",
+    tiers: `${pretty} is a licensed module: it runs only with the entitlement it needs. The entitlement comes from a GateTest API key ($${NO_SLOP_GATE_USD_PER_MONTH}/mo per org) or from a hosted ${granting.join(", ")} scan. Without one it reports "not checked", never a pass. Quick scans and the free public-repository PR comment never carry it.`,
+    lead: "Needs the entitlement.",
+    cli: `GATETEST_API_KEY=<your key> gatetest --module ${name}`,
+    offer: { price: String(TIERS.full.priceInCents / 100), description: `Full Scan — includes ${pretty}` },
+  };
 }

@@ -118,8 +118,10 @@ export default async function ModulePage({ params }: PageParams) {
           a: avail.tiers,
         },
         {
-          q: `Can I run the ${pretty} module from the CLI for free?`,
-          a: `Yes — install with \`npm i -g @gatetest/cli\` and run \`${avail.cli}\`. The local CLI is free; paid tiers add AI auto-fix and the cross-finding correlation work.`,
+          q: avail.kind === "licensed" ? `Can I run the ${pretty} module from the CLI?` : `Can I run the ${pretty} module from the CLI for free?`,
+          a: avail.kind === "licensed"
+            ? `Only with its entitlement. Install with \`npm i -g @gatetest/cli\` and run \`${avail.cli}\`. Without a key the module reports "not checked" rather than passing.`
+            : `Yes — install with \`npm i -g @gatetest/cli\` and run \`${avail.cli}\`. The local CLI is free; paid tiers add AI auto-fix and the cross-finding correlation work.`,
         },
       ];
 
@@ -189,7 +191,7 @@ export default async function ModulePage({ params }: PageParams) {
             <span className="w-3 h-3 rounded-full bg-danger/80" aria-hidden="true" />
             <span className="w-3 h-3 rounded-full bg-warning/80" aria-hidden="true" />
             <span className="w-3 h-3 rounded-full bg-success/80" aria-hidden="true" />
-            <span className="ml-2 text-xs text-panel-muted font-mono">gatetest --module {mod.name}</span>
+            <span className="ml-2 text-xs text-panel-muted font-mono">Illustrative example (not captured output) · {mod.name}</span>
           </div>
           <pre className="p-5 text-sm font-mono text-panel-foreground whitespace-pre-wrap leading-relaxed">{mod.example}</pre>
         </div>
@@ -223,11 +225,11 @@ export default async function ModulePage({ params }: PageParams) {
             <ul className="space-y-3 text-[var(--v2-muted)] leading-relaxed">
               <li className="flex items-start gap-2">
                 <span className="text-[var(--v2-accent)] mt-1" aria-hidden="true">&#10003;</span>
-                <span><strong className="text-[var(--v2-fg)]">{avail.lead}</strong> {avail.tiers} No additional configuration.</span>
+                <span><strong className="text-[var(--v2-fg)]">{avail.lead}</strong> {avail.tiers}{avail.kind === "licensed" ? "" : " No additional configuration."}</span>
               </li>
               <li className="flex items-start gap-2">
                 <span className="text-[var(--v2-accent)] mt-1" aria-hidden="true">&#10003;</span>
-                <span><strong className="text-[var(--v2-fg)]">Free CLI.</strong> <code className="text-[var(--v2-fg)] text-sm bg-[var(--v2-bg-alt)] border border-[var(--v2-line-strong)] px-1.5 py-0.5 rounded">npm i -g @gatetest/cli && {avail.cli}</code>{avail.kind === "live" ? " against a site you own." : " against any local repo."} No paywall on the scanning itself.</span>
+                <span><strong className="text-[var(--v2-fg)]">{avail.kind === "licensed" ? "CLI with a key." : "Free CLI."}</strong> <code className="text-[var(--v2-fg)] text-sm bg-[var(--v2-bg-alt)] border border-[var(--v2-line-strong)] px-1.5 py-0.5 rounded">npm i -g @gatetest/cli && {avail.cli}</code>{avail.kind === "live" ? " against a site you own." : " against any local repo."} {avail.kind === "licensed" ? "Without a key it reports \u201cnot checked\u201d." : "No paywall on the scanning itself."}</span>
               </li>
               <li className="flex items-start gap-2">
                 <span className="text-[var(--v2-accent)] mt-1" aria-hidden="true">&#10003;</span>
