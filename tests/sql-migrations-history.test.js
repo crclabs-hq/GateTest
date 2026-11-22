@@ -1,17 +1,21 @@
-// A destructive migration blocks only when it is NEW (a diff). Applied history in a whole-repo scan is one grouped
-// advisory note, never N blockers (holdout, 20 unseen public repos: 215 blocking findings, every one in an applied
-// file). Fixtures are shaped like the real holdout files (documenso, umami, mealie). Control pairs: each quiet
-// shape has the fire shape beside it.
+// A destructive migration blocks when it is NEW; applied history is one grouped advisory note, never N blockers
+// (holdout, 20 unseen public repos: 215 blocking findings, every one in an applied file). New is decided by, in
+// order: a hosted run (the host attributes lines itself), the engine's changed-file set (--diff, --since/--pr),
+// then git (untracked, uncommitted, or past the default-branch merge-base), then nothing (all history, with the
+// reason). Statements are read by token: a DO block is code, a comment or string is not. Every quiet shape has the
+// fire shape beside it (control pair). Fixtures are shaped like the real holdout files (documenso, umami, mealie).
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { execFileSync, spawnSync } = require('child_process');
 
 const SqlMigrationsModule = require('../src/modules/sql-migrations');
 const DataIntegrityModule = require('../src/modules/data-integrity');
 const { diffConfig } = require('./helpers/migration-diff');
 
+const REPO = path.resolve(__dirname, '..');
 const PRISMA_DOC = 'prisma/migrations/20230912011344_reverse_document_data_relation/migration.sql';
 const DOCUMENSO = [
   'ALTER TABLE "Document" ADD COLUMN "documentDataId" TEXT;',
@@ -45,24 +49,37 @@ describe('destructive migrations: new blocks, history is advisory', () => {
   const di = async (cfg) => { const r = makeResult(); await new DataIntegrityModule().run(r, cfg); return r.checks; };
   const errors = (checks) => checks.filter((c) => !c.passed && c.severity === 'error');
   const names = (checks, prefix) => checks.filter((c) => !c.passed && c.name.startsWith(prefix)).map((c) => c.name);
+  // One migration file, scanned as new (a diff that adds it) by both modules.
+  const fires = async (text, sqlPrefix, diPrefix) => {
+    plant('migrations/0100_x.sql', text);
+    const cfg = diffConfig(tmp);
+    const s = sqlPrefix ? names(await sql(cfg), sqlPrefix).length : 0;
+    const d = diPrefix ? names(await di(cfg), diPrefix).length : 0;
+    fs.rmSync(path.join(tmp, 'migrations'), { recursive: true, force: true });
+    return { s, d };
+  };
 
-  it('FIRE (diff): the documenso migration, added in the diff, still reports its DROP COLUMN as an error', async () => {
+  it('FIRE (diff): the documenso migration, added in the diff, reports its DROP COLUMN as an error', async () => {
     plant(PRISMA_DOC, DOCUMENSO);
     const checks = await sql(diffConfig(tmp, [PRISMA_DOC]));
     assert.strictEqual(names(checks, 'sql:drop-column:').length, 1);
-    assert.strictEqual(errors(checks).length, 1);
+    // The real file's backfill UPDATE has a join WHERE, so it is not an unconditional backfill: SET NOT NULL fires too.
+    assert.strictEqual(names(checks, 'sql:set-notnull:').length, 1);
+    assert.strictEqual(errors(checks).length, 2);
   });
 
-  it('QUIET (whole repo): the same file is history: no blocker, one grouped info note that says what was not checked', async () => {
+  it('QUIET (no git, whole repo): history is one info note with the reason and the FULL file list', async () => {
     plant(PRISMA_DOC, DOCUMENSO);
-    plant('prisma/migrations/20240101000000_drop_old/migration.sql', 'DROP TABLE "Legacy";\nALTER TABLE "User" DROP COLUMN "x";\n');
+    for (let n = 0; n < 7; n += 1) plant(`prisma/migrations/2024010100000${n}_drop_${n}/migration.sql`, `DROP TABLE "Legacy${n}";\n`);
     const checks = await sql({ projectRoot: tmp });
     assert.deepStrictEqual(errors(checks), []);
     const note = checks.filter((c) => c.name === 'sql:historical-destructive');
     assert.strictEqual(note.length, 1);
     assert.strictEqual(note[0].severity, 'info');
-    assert.match(note[0].message, /^2 historical migration\(s\) contain destructive statements/);
-    assert.match(note[0].message, /Not checked as blockers.*--diff/);
+    assert.match(note[0].message, /^8 historical migration\(s\) contain destructive statements/);
+    assert.match(note[0].message, /no git history available to tell new migrations from applied ones/);
+    assert.strictEqual(note[0].files.length, 8, 'every file, not five samples');
+    assert.deepStrictEqual(note[0].files.find((f) => f.path === PRISMA_DOC).rules, { 'set-notnull': 1, 'drop-column': 1 });
   });
 
   it('CONTROL: under --diff the walk reads only the changed migration, the old one is not reported', async () => {
@@ -78,16 +95,64 @@ describe('destructive migrations: new blocks, history is advisory', () => {
     assert.match(drops[0], /20250101000000_new/);
   });
 
-  it('FIRE (diff): DROP TABLE with no recreate, SET NOT NULL with no backfill, ADD COLUMN NOT NULL on an existing table, TRUNCATE', async () => {
+  it('EMPTY diff is a diff run, not a whole-repo scan: nothing changed, nothing read, no advisory note either', async () => {
+    plant(PRISMA_DOC, DOCUMENSO);
+    const mod = new SqlMigrationsModule();
+    mod._emptyDiffScope = true;
+    const r = makeResult();
+    await mod.run(r, { projectRoot: tmp });
+    assert.deepStrictEqual(r.checks.filter((c) => !c.passed), []);
+    const mod2 = new DataIntegrityModule();
+    mod2._emptyDiffScope = true;
+    const r2 = makeResult();
+    await mod2.run(r2, { projectRoot: tmp });
+    assert.deepStrictEqual(r2.checks.filter((c) => !c.passed && /migration-(drop|truncate)/.test(c.name)), []);
+  });
+
+  it('FIRE (diff): DROP TABLE with no recreate, SET NOT NULL with no backfill, ADD COLUMN NOT NULL, TRUNCATE', async () => {
     plant('migrations/001_a.sql', 'DROP TABLE "Legacy";\n');
     plant('migrations/002_b.sql', 'ALTER TABLE "User"\n  ALTER COLUMN "email" SET NOT NULL;\n');
     plant('migrations/003_c.sql', 'ALTER TABLE "User" ADD COLUMN "age" INTEGER NOT NULL;\n');
     plant('migrations/004_d.sql', 'TRUNCATE TABLE "Session";\n');
     const checks = await sql(diffConfig(tmp));
-    assert.strictEqual(names(checks, 'sql:drop-table:').length, 1);
-    assert.strictEqual(names(checks, 'sql:set-notnull:').length, 1);
-    assert.strictEqual(names(checks, 'sql:add-notnull-no-default:').length, 1);
-    assert.strictEqual(names(checks, 'sql:truncate:').length, 1);
+    for (const rule of ['drop-table', 'set-notnull', 'add-notnull-no-default', 'truncate']) {
+      assert.strictEqual(names(checks, `sql:${rule}:`).length, 1, rule);
+    }
+  });
+
+  // -- item 1: PL/pgSQL blocks and what the tokeniser cannot place -----------------------------
+  it('FIRE: a destructive keyword inside a DO block (after BEGIN, THEN, ELSE, LOOP) in both modules', async () => {
+    const shapes = [
+      ['DO $$ BEGIN DROP TABLE users; END $$;', 'sql:drop-table:', 'data:migration-drop'],
+      ['DO $$ BEGIN TRUNCATE users; END $$;', 'sql:truncate:', 'data:migration-truncate'],
+      ['DO $$ BEGIN IF x THEN TRUNCATE users; END IF; END $$;', 'sql:truncate:', 'data:migration-truncate'],
+      ['DO $$ BEGIN IF x THEN NULL; ELSE TRUNCATE users; END IF; END $$;', 'sql:truncate:', 'data:migration-truncate'],
+      ['DO $body$ BEGIN LOOP DROP TABLE users; END LOOP; END $body$;', 'sql:drop-table:', 'data:migration-drop'],
+      ['SELECT 1 TRUNCATE users;', 'sql:truncate:', 'data:migration-truncate'],
+      ['EXECUTE format(\'TRUNCATE %I\', t);', 'sql:truncate:', 'data:migration-truncate'],
+      ["EXECUTE 'DROP TABLE users';", 'sql:drop-table:', 'data:migration-drop'], // a string that IS a statement
+      ['op.execute("""DROP TABLE users""")', 'sql:drop-table:', 'data:migration-drop'],
+    ];
+    for (const [text, sp, dp] of shapes) {
+      const r = await fires(text, sp, dp);
+      assert.strictEqual(r.s, 1, `sqlMigrations: ${text}`);
+      assert.strictEqual(r.d, 1, `dataIntegrity: ${text}`);
+    }
+  });
+
+  it('QUIET: prose is not a statement (a comment, a string literal, a function name, MySQL TRUNCATE(x, d))', async () => {
+    const quiet = [
+      '-- TRUNCATE users;\nSELECT 1;',
+      "INSERT INTO log VALUES ('failed to truncate fields');",
+      'SELECT truncate(price, 2) FROM t;',
+      'CREATE FUNCTION truncate_normalized_fields() RETURNS void AS $$ BEGIN NULL; END $$ LANGUAGE plpgsql;',
+    ];
+    for (const text of quiet) {
+      const r = await fires(text, 'sql:truncate:', 'data:migration-truncate');
+      assert.deepStrictEqual(r, { s: 0, d: 0 }, text);
+      const d = await fires(text, 'sql:drop-table:', 'data:migration-drop');
+      assert.deepStrictEqual(d, { s: 0, d: 0 }, text);
+    }
   });
 
   it('QUIET (diff): drop and recreate of a materialized view in one file (umami 04_add_tag.sql); FIRE beside it: a table drop', async () => {
@@ -100,38 +165,88 @@ describe('destructive migrations: new blocks, history is advisory', () => {
       'TO umami.website_event_stats_hourly',
       'AS SELECT website_id FROM umami.website_event;',
     ].join('\n'));
-    const quiet = await sql(diffConfig(tmp));
-    assert.deepStrictEqual(names(quiet, 'sql:drop-table'), []);
-    const quietDi = await di(diffConfig(tmp));
-    assert.deepStrictEqual(names(quietDi, 'data:migration-drop'), []);
+    assert.deepStrictEqual(names(await sql(diffConfig(tmp)), 'sql:drop-table'), []);
+    assert.deepStrictEqual(names(await di(diffConfig(tmp)), 'data:migration-drop'), []);
     plant('db/clickhouse/migrations/05_drop.sql', 'DROP TABLE umami.website_event_stats_hourly;\n');
-    const fire = await sql(diffConfig(tmp));
-    assert.strictEqual(names(fire, 'sql:drop-table:').length, 1);
-    const fireDi = await di(diffConfig(tmp));
-    assert.strictEqual(names(fireDi, 'data:migration-drop').length, 1);
+    assert.strictEqual(names(await sql(diffConfig(tmp)), 'sql:drop-table:').length, 1);
+    assert.strictEqual(names(await di(diffConfig(tmp)), 'data:migration-drop').length, 1);
   });
 
-  it('QUIET (diff): SET NOT NULL after an UPDATE backfill of that column; FIRE: the backfill is of another column or table', async () => {
-    plant(PRISMA_DOC, DOCUMENSO.split('\n').filter((l) => !/DROP COLUMN/.test(l)).join('\n'));
-    assert.deepStrictEqual(names(await sql(diffConfig(tmp)), 'sql:set-notnull:'), []);
-    plant(PRISMA_DOC, DOCUMENSO.replace('SET "documentDataId" =', 'SET "other" ='));
-    assert.strictEqual(names(await sql(diffConfig(tmp)), 'sql:set-notnull:').length, 1);
-    plant(PRISMA_DOC, DOCUMENSO.replace('UPDATE "Document" SET', 'UPDATE "Elsewhere" SET'));
-    assert.strictEqual(names(await sql(diffConfig(tmp)), 'sql:set-notnull:').length, 1);
+  // -- item 2: the view exemption compares qualified names, from code tokens, after the drop ----
+  it('FIRE: the view exemption needs the same qualified name, real code, and a CREATE after the DROP', async () => {
+    const cases = [
+      'DROP TABLE v;\nCREATE VIEW w AS SELECT 1;', // another name
+      'DROP TABLE a.v;\nCREATE VIEW b.v AS SELECT 1;', // another schema
+      'DROP TABLE v;\nCREATE VIEW public.v AS SELECT 1;', // unqualified vs qualified: no default-schema folding
+      'DROP TABLE v;\n-- CREATE VIEW v AS SELECT 1;', // a comment
+      "DROP TABLE v;\nINSERT INTO t VALUES ('CREATE VIEW v AS SELECT 1');", // a string literal
+      'CREATE VIEW v AS SELECT 1;\nDROP TABLE v;', // created BEFORE the drop
+    ];
+    for (const text of cases) {
+      const r = await fires(text, 'sql:drop-table:', 'data:migration-drop');
+      assert.deepStrictEqual(r, { s: 1, d: 1 }, text);
+    }
+    const quiet = await fires('DROP TABLE "public"."v";\nCREATE OR REPLACE VIEW public.v AS SELECT 1;', 'sql:drop-table:', 'data:migration-drop');
+    assert.deepStrictEqual(quiet, { s: 0, d: 0 });
   });
 
-  it('QUIET (diff): ADD COLUMN NOT NULL on a table created in the same migration; FIRE: on a table created elsewhere', async () => {
-    plant('migrations/001.sql', 'CREATE TABLE "Fresh" ("id" TEXT PRIMARY KEY);\nALTER TABLE "Fresh" ADD COLUMN "n" INTEGER NOT NULL;\n');
-    assert.deepStrictEqual(names(await sql(diffConfig(tmp)), 'sql:add-notnull-no-default'), []);
-    plant('migrations/002.sql', 'ALTER TABLE "Old" ADD COLUMN "n" INTEGER NOT NULL;\n');
-    assert.strictEqual(names(await sql(diffConfig(tmp)), 'sql:add-notnull-no-default').length, 1);
+  // -- item 3: SET NOT NULL is excused only by an unconditional (or `<col> IS NULL`) earlier UPDATE ---
+  it('QUIET: SET NOT NULL after an UPDATE with no WHERE, or WHERE <col> IS NULL, on the same qualified table', async () => {
+    const ok = [
+      'UPDATE t SET c = 0;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;',
+      'UPDATE t SET c = 0 WHERE c IS NULL;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;',
+      'UPDATE "s"."t" SET "c" = coalesce("c", 0), d = 1;\nALTER TABLE s.t ALTER COLUMN "c" SET NOT NULL;',
+    ];
+    for (const text of ok) assert.deepStrictEqual(await fires(text, 'sql:set-notnull:', null), { s: 0, d: 0 }, text);
   });
 
-  it('QUIET (diff): DROP INDEX recreated in the same file; FIRE: a bare DROP INDEX', async () => {
-    plant('migrations/001.sql', 'DROP INDEX "a_idx";\nCREATE INDEX "a_idx" ON "T"("c");\n');
-    assert.deepStrictEqual(names(await sql(diffConfig(tmp)), 'sql:drop-index-not-concurrent'), []);
-    plant('migrations/002.sql', 'DROP INDEX "b_idx";\n');
-    assert.strictEqual(names(await sql(diffConfig(tmp)), 'sql:drop-index-not-concurrent').length, 1);
+  it('FIRE: SET NOT NULL after any other UPDATE (a WHERE, another column, table or schema, a later UPDATE, a comment)', async () => {
+    const bad = [
+      'UPDATE t SET c = 0 WHERE id < 10;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;',
+      'UPDATE t SET c = 0 WHERE c IS NULL AND id < 10;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;',
+      'UPDATE t SET c = (SELECT max(c) FROM z) WHERE false;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;',
+      'UPDATE t SET c = 0 WHERE id IN (SELECT id FROM t LIMIT 1);\nALTER TABLE t ALTER COLUMN c SET NOT NULL;',
+      'UPDATE t SET d = 0;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;',
+      'UPDATE u SET c = 0;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;',
+      'UPDATE s1.t SET c = 0;\nALTER TABLE s2.t ALTER COLUMN c SET NOT NULL;',
+      'UPDATE t SET c = 0;\nALTER TABLE s.t ALTER COLUMN c SET NOT NULL;',
+      'ALTER TABLE t ALTER COLUMN c SET NOT NULL;\nUPDATE t SET c = 0;',
+      '-- UPDATE t SET c = 0;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;',
+      "UPDATE t SET c = 0 WHERE c IS NULL;\nALTER TABLE t ALTER COLUMN d SET NOT NULL;",
+    ];
+    for (const text of bad) assert.deepStrictEqual(await fires(text, 'sql:set-notnull:', null), { s: 1, d: 0 }, text);
+  });
+
+  // -- item 4: ADD COLUMN NOT NULL is excused only by a plain CREATE TABLE of the same name, earlier ---
+  it('QUIET / FIRE: ADD COLUMN NOT NULL needs a plain, earlier CREATE TABLE of the same qualified name', async () => {
+    assert.deepStrictEqual(await fires('CREATE TABLE "Fresh" ("id" TEXT PRIMARY KEY);\nALTER TABLE "Fresh" ADD COLUMN "n" INTEGER NOT NULL;', 'sql:add-notnull-no-default:', null), { s: 0, d: 0 });
+    const bad = [
+      'CREATE TABLE IF NOT EXISTS t (id int);\nALTER TABLE t ADD COLUMN c int NOT NULL;', // may already exist
+      'CREATE TABLE s2.t (id int);\nALTER TABLE s1.t ADD COLUMN c int NOT NULL;',
+      'ALTER TABLE t ADD COLUMN c int NOT NULL;\nCREATE TABLE t (id int);', // created AFTER
+      'CREATE TABLE u (id int);\nALTER TABLE t ADD COLUMN c int NOT NULL;',
+      'CREATE TEMP TABLE t (id int);\nALTER TABLE t ADD COLUMN c int NOT NULL;',
+      'ALTER TABLE "Old" ADD COLUMN "n" INTEGER NOT NULL;',
+    ];
+    for (const text of bad) assert.deepStrictEqual(await fires(text, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, text);
+  });
+
+  // -- item 5: DROP INDEX recreated: same index name on the same qualified table ------------------
+  it('QUIET / FIRE: a DROP INDEX is excused only by the same index recreated on the same qualified table', async () => {
+    const quiet = [
+      'CREATE INDEX i ON t(a);\nDROP INDEX i;\nCREATE INDEX i ON t(b);', // the file shows i on t, then recreates on t
+      'DROP INDEX i ON t;\nCREATE INDEX i ON t(a);', // MySQL form names the table
+    ];
+    for (const text of quiet) assert.deepStrictEqual(await fires(text, 'sql:drop-index-not-concurrent:', null), { s: 0, d: 0 }, text);
+    const bad = [
+      'DROP INDEX i;', // never recreated
+      'DROP INDEX i;\nCREATE INDEX i ON t(a);', // no table known for the dropped index: cannot prove it
+      'CREATE INDEX i ON t(a);\nDROP INDEX i;\nCREATE INDEX i ON u(a);', // recreated on ANOTHER table
+      'DROP INDEX i ON t;\nCREATE INDEX i ON u(a);',
+      'DROP INDEX i ON t;\nCREATE INDEX j ON t(a);',
+      'CREATE INDEX i ON t(a);\nDROP INDEX i;', // not recreated after
+    ];
+    for (const text of bad) assert.deepStrictEqual(await fires(text, 'sql:drop-index-not-concurrent:', null), { s: 1, d: 0 }, text);
   });
 
   it('TOKEN not substring (mealie alembic): a function named truncate_normalized_fields and a log line are not a TRUNCATE', async () => {
@@ -143,13 +258,14 @@ describe('destructive migrations: new blocks, history is advisory', () => {
       '        logger.exception(f"Failed to truncate normalized fields for {model.__name__}")',
       '    truncate_normalized_fields()',
     ].join('\n'));
-    const quiet = await di(diffConfig(tmp));
-    assert.deepStrictEqual(names(quiet, 'data:migration-truncate'), []);
+    assert.deepStrictEqual(names(await di(diffConfig(tmp)), 'data:migration-truncate'), []);
     plant('alembic/versions/2025-02-10_aaaa_wipe.py', 'def upgrade():\n    op.execute("TRUNCATE TABLE users")\n');
     assert.strictEqual(names(await di(diffConfig(tmp)), 'data:migration-truncate').length, 1);
+    plant('alembic/versions/2025-02-11_bbbb_do.py', 'def upgrade():\n    op.execute("DO $$ BEGIN TRUNCATE users; END $$")\n');
+    assert.strictEqual(names(await di(diffConfig(tmp)), 'data:migration-truncate').length, 2);
   });
 
-  it('HOSTED shape: a hosted run (hosted: true, no engine diff) keeps every finding with file and line for the attribution layer, in both modules', async () => {
+  it('HOSTED shape: a hosted run (hosted: true, no engine diff) keeps every finding with file and line for the attribution layer', async () => {
     plant(PRISMA_DOC, DOCUMENSO);
     plant('drizzle.config.ts', 'export default {};\n');
     plant('drizzle/0001_wipe.sql', 'TRUNCATE TABLE users;\n');
@@ -161,11 +277,9 @@ describe('destructive migrations: new blocks, history is advisory', () => {
     const d = await di(hosted);
     assert.ok(d.some((c) => c.name === 'data:migration-truncate:drizzle/0001_wipe.sql' && c.severity === 'error' && c.file));
     assert.strictEqual(d.filter((c) => c.name === 'data:migration-historical-destructive').length, 0);
-    // control: the same tree without the hosted flag is the advisory whole-repo case
-    assert.strictEqual(errors(await sql({ projectRoot: tmp })).length, 0);
   });
 
-  it('QUIET (whole repo): dataIntegrity groups applied TRUNCATE / DROP TABLE into one info note; FIRE (diff): error each', async () => {
+  it('QUIET (no git): dataIntegrity groups applied TRUNCATE / DROP TABLE into one info note; FIRE (diff): an error each', async () => {
     plant('drizzle.config.ts', 'export default {};\n');
     plant('drizzle/0001_wipe.sql', 'TRUNCATE TABLE users;\n');
     plant('drizzle/0002_drop.sql', 'DROP TABLE users;\n');
@@ -175,8 +289,124 @@ describe('destructive migrations: new blocks, history is advisory', () => {
     assert.strictEqual(note.length, 1);
     assert.strictEqual(note[0].severity, 'info');
     assert.match(note[0].message, /^2 historical migration/);
+    assert.strictEqual(note[0].files.length, 2);
     const diff = await di(diffConfig(tmp));
     assert.strictEqual(names(diff, 'data:migration-truncate').length, 1);
     assert.strictEqual(names(diff, 'data:migration-drop').length, 1);
+  });
+});
+
+// -- item 6: the CLI path. A migration git can tell is new is not hidden by the whole-repo advisory ----
+describe('whole-repo and --diff runs inside a git work tree (throwaway repositories)', () => {
+  let tmp;
+  const git = (...args) => execFileSync('git', args, { cwd: tmp, stdio: 'pipe' }).toString();
+  const write = (rel, text) => {
+    const abs = path.join(tmp, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, text);
+  };
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-sqlgit-'));
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 't@example.invalid');
+    git('config', 'user.name', 't');
+    git('config', 'commit.gpgsign', 'false');
+    write('package.json', '{"name":"t","version":"1.0.0"}\n');
+    write('migrations/001_old.sql', 'ALTER TABLE a DROP COLUMN b;\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'init');
+  });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+
+  const scan = (flag) => {
+    const args = [path.join(REPO, 'bin', 'gatetest.js'), '--module', 'sqlMigrations', ...(flag ? [flag] : []), '--json'];
+    const r = spawnSync(process.execPath, args, { cwd: tmp, encoding: 'utf-8', env: { ...process.env, GATETEST_NO_TELEMETRY: '1' }, timeout: 120000 });
+    const report = JSON.parse(r.stdout);
+    return {
+      blocking: [...new Set(report.issues.filter((i) => i.blocking).map((i) => i.file))],
+      note: report.issues.find((i) => i.ruleId === 'sql:historical-destructive'),
+    };
+  };
+
+  it('whole repo, everything committed on main: the old migration is advisory (judged against git)', () => {
+    const r = scan();
+    assert.deepStrictEqual(r.blocking, []);
+    assert.match(r.note.message, /Judged against git: .*committed on main/);
+  });
+
+  it('whole repo, a new migration added on a branch: it blocks; the migration committed on main stays advisory', () => {
+    git('checkout', '-q', '-b', 'feature');
+    write('migrations/002_new.sql', 'DROP TABLE x;\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'add 002');
+    const r = scan();
+    assert.deepStrictEqual(r.blocking, ['migrations/002_new.sql']);
+    assert.match(r.note.message, /^1 historical migration/);
+    assert.deepStrictEqual(r.note.files.map((f) => f.path), ['migrations/001_old.sql']);
+  });
+
+  it('whole repo, a new UNTRACKED migration blocks and the committed one stays advisory', () => {
+    write('migrations/002_new.sql', 'DROP TABLE x;\n');
+    const r = scan();
+    assert.deepStrictEqual(r.blocking, ['migrations/002_new.sql']);
+    assert.ok(r.note);
+  });
+
+  it('whole repo, a migration with uncommitted edits blocks', () => {
+    write('migrations/001_old.sql', 'ALTER TABLE a DROP COLUMN b;\nALTER TABLE a DROP COLUMN c;\n');
+    const r = scan();
+    assert.deepStrictEqual(r.blocking, ['migrations/001_old.sql']);
+  });
+
+  it('--diff with an UNTRACKED new migration blocks (git diff alone does not list untracked files)', () => {
+    write('migrations/002_new.sql', 'DROP TABLE x;\n');
+    const r = scan('--diff');
+    assert.deepStrictEqual(r.blocking, ['migrations/002_new.sql']);
+    assert.strictEqual(r.note, undefined, 'the old migration is outside the diff: not read, not reported');
+  });
+
+  it('--diff counts untracked files as changed but never ignored ones (.gitignore stays honoured for every module)', () => {
+    const { GateTestRunner } = require('../src/core/runner');
+    const { GateTestConfig } = require('../src/core/config');
+    write('.gitignore', 'ignored.sql\nbuild/\n');
+    git('add', '.gitignore');
+    git('commit', '-q', '-m', 'ignore');
+    write('migrations/002_new.sql', 'DROP TABLE x;\n');
+    write('ignored.sql', 'DROP TABLE y;\n');
+    write('build/out.js', 'x\n');
+    const changed = new GateTestRunner(new GateTestConfig(tmp))._getChangedFiles().sort();
+    assert.deepStrictEqual(changed, ['migrations/002_new.sql']);
+  });
+
+  it('--diff with nothing changed is an empty diff, not a whole-repo scan: no blockers and no note', () => {
+    const r = scan('--diff');
+    assert.deepStrictEqual(r.blocking, []);
+    assert.strictEqual(r.note, undefined);
+  });
+
+  it('a repository with no usable default-branch base: untracked still blocks, committed is advisory and the note says it is not checked', () => {
+    git('checkout', '-q', '--orphan', 'island'); // unrelated history, and no main left to compare with
+    git('commit', '-q', '-m', 'island root');
+    git('branch', '-q', '-D', 'main');
+    write('migrations/002_new.sql', 'DROP TABLE x;\n');
+    const r = scan();
+    assert.deepStrictEqual(r.blocking, ['migrations/002_new.sql']);
+    assert.match(r.note.message, /Not checked as blockers: .*no default-branch base/);
+  });
+
+  it('no git at all: everything is history and the note says why', () => {
+    const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-sqlnogit-'));
+    try {
+      fs.mkdirSync(path.join(plain, 'migrations'));
+      fs.writeFileSync(path.join(plain, 'package.json'), '{"name":"t","version":"1.0.0"}\n');
+      fs.writeFileSync(path.join(plain, 'migrations', '001.sql'), 'DROP TABLE x;\n');
+      const mod = new SqlMigrationsModule();
+      const result = makeResult();
+      return mod.run(result, { projectRoot: plain }).then(() => {
+        const note = result.checks.find((c) => c.name === 'sql:historical-destructive');
+        assert.match(note.message, /no git history available to tell new migrations from applied ones/);
+        assert.deepStrictEqual(result.checks.filter((c) => !c.passed && c.severity === 'error'), []);
+      });
+    } finally { fs.rmSync(plain, { recursive: true, force: true }); }
   });
 });

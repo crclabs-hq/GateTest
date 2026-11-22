@@ -1035,6 +1035,11 @@ class GateTestRunner extends EventEmitter {
           projectRoot: root,
         };
       }
+    } else if (this.options.diffOnly && Array.isArray(this.options.changedFiles)) {
+      // `--diff` with nothing changed is still a diff run. Walking modules keep scanning the tree (an empty
+      // set has always meant "no narrowing"), but a module that judges NEW against APPLIED code
+      // (src/core/migration-history.js) must not read the whole repo as new: it reads this as an empty set.
+      for (const mod of this.modules.values()) mod._emptyDiffScope = true;
     }
 
     // History checks with no history to read (a one-commit repository, a
@@ -1598,10 +1603,15 @@ class GateTestRunner extends EventEmitter {
 
       const unstaged = gitSync(['diff', '--name-only'], opts).trim();
 
+      // A file git has never seen (a new migration, a new module) is changed too: `git diff` does not list it.
+      let untracked = '';
+      try { untracked = gitSync(['ls-files', '--others', '--exclude-standard'], opts).trim(); } catch { /* error-ok — the tracked changes above still stand */ }
+
       const allChanged = new Set([
         ...diff.split('\n').filter(Boolean),
         ...staged.split('\n').filter(Boolean),
         ...unstaged.split('\n').filter(Boolean),
+        ...untracked.split('\n').filter(Boolean),
       ]);
 
       return Array.from(allChanged);
