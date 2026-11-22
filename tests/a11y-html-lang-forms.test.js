@@ -199,3 +199,42 @@ describe('a11y:html-lang — hostile input is linear and bounded', () => {
     assert.ok(checks.some((c) => c.n === 'accessibility:not-checked' && c.notChecked === true));
   });
 });
+
+describe('a11y:html-lang — e-mail evidence reading is linear under emails/ and mail/', () => {
+  const MB = 1 << 20;
+  const hostile = {
+    'import { Html  x ~1 MB': 'import { Html '.repeat(Math.ceil(MB / 14)),
+    'import { x 100k': 'import { '.repeat(100000),
+    '<Html x 100k': '<Html '.repeat(100000),
+    '<table x 100k': '<table '.repeat(100000),
+    '<link x 100k': '<link '.repeat(100000),
+    'import {} from x 100k': "import {a} from 'x';\n".repeat(100000),
+  };
+  for (const dir of ['emails', 'mail']) {
+    for (const [label, body] of Object.entries(hostile)) {
+      it(`${dir}/ ${label} through a full module run finishes under 500 ms`, async () => {
+        const root = makeTempDir('html-lang-perf-');
+        fs.mkdirSync(path.join(root, dir), { recursive: true });
+        fs.writeFileSync(path.join(root, dir, 'a.html'), `${body}\n<html><head></head>`);
+        const result = { addCheck() {}, addError() {}, addWarning() {}, addInfo() {}, addNotChecked() {}, addSkip() {} };
+        const t = Date.now();
+        await new AccessibilityModule().run(result, { projectRoot: root });
+        assert.ok(Date.now() - t < 500, `${label} took ${Date.now() - t} ms`);
+      });
+    }
+  }
+  it('the MSO, table and stylesheet-link signals are bounded on their own (isEmailTemplate)', () => {
+    const { isEmailTemplate } = require('../src/core/scan-scope');
+    for (const body of ['<!--[if '.repeat(100000), '<table '.repeat(100000), '<link '.repeat(100000)]) {
+      const t = Date.now();
+      isEmailTemplate('emails/a.html', body);
+      assert.ok(Date.now() - t < 500, `${body.slice(0, 8)} took ${Date.now() - t} ms`);
+    }
+  });
+  it('import reading honours its caps and still finds the real import at the top', () => {
+    const { isEmailTemplate } = require('../src/core/scan-scope');
+    const top = "import { Html } from '@react-email/components';\nexport default () => (<Html />);\n";
+    assert.strictEqual(isEmailTemplate('emails/a.tsx', top + 'import { '.repeat(100000)), true);
+    assert.strictEqual(isEmailTemplate('emails/a.tsx', "import { render } from '@react-email/render';\n<Html />"), false);
+  });
+});

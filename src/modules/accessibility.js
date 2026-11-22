@@ -7,7 +7,7 @@ const BaseModule = require('./base-module');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { isNonUserFacingPage, isEmailTemplate, isSpaShell, isImageRenderer, isScriptCarrier } = require('../core/scan-scope');
+const { isNonUserFacingPage, isEmailTemplate, importedHtmlName, isSpaShell, isImageRenderer, isScriptCarrier } = require('../core/scan-scope');
 const { maskSource } = require('../core/source-strip');
 const { lineLocator } = require('../core/line-at');
 const { isApiEndpointPath } = require('../core/api-path');
@@ -239,17 +239,16 @@ function htmlTagLang(full, start) {
     if (/^(?:xml:)?lang$/i.test(name) && (hole || /^(?:[A-Za-z0-9]|\{\{|\{%|<%|<\?|\$\{)/.test(value.trim()))) return true;
     // Framework-bound forms: Vue `:lang` / `v-bind:lang`, Angular `[lang]` /
     // `[attr.lang]`. The expression is the engine's to evaluate: any value.
-    if (/^(?:v-bind:lang|:lang|\[(?:attr\.)?lang\])$/i.test(name) && value.trim() !== '') return true;
+    // A literal empty value (`undefined`, `null`, `''`) is not a language.
+    if (/^(?:v-bind:lang|:lang|\[(?:attr\.)?lang\])$/i.test(name) && value.trim() !== ''
+      && !/^(?:undefined|null|''|""|``)$/.test(value.trim())) return true;
   }
   return false;
 }
 
 /** Local name `Html` is imported under from next/document, or '' (not imported). */
 function nextDocumentHtmlName(content) {
-  const imp = /import\s*(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*['"]next\/document['"]/.exec(content);
-  if (!imp) return '';
-  const spec = /(?:^|,)\s*Html(?:\s+as\s+([\w$]+))?\s*(?=,|$)/.exec(imp[1]);
-  return spec ? (spec[1] || 'Html') : '';
+  return importedHtmlName(content, (pkg) => pkg === 'next/document');
 }
 
 class AccessibilityModule extends BaseModule {
