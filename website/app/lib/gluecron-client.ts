@@ -1,3 +1,8 @@
+// TODO(host-parity): GitHub reads are still untyped for a refused credential: a 401 is terminal only by the
+// text rule (scan-queue-store.js TERMINAL_RE), a 403 retries generically, and no operator signal is raised.
+// Give GitHub tree and archive reads the same refusedCredentialKind split (ours = getGithubToken() is retryable
+// plus signalServerCredentialRejected; the customer's installation token is terminal): it touches
+// website/app/lib/github-bridge.js and the GitHub rungs of loadRepoFiles in this file.
 /**
  * Gluecron client — HTTP wrapper the website-side routes use to talk to
  * Gluecron (our own git host). This REPLACES the GitHub App integration
@@ -522,7 +527,10 @@ async function resolveGluecronJobAuth(owner: string, repo: string, deps: ReadDep
   if (ping.kind === "ok") return { token: glcToken, source: "gluecron" };
   if (ping.kind === "absent") return { token: null, source: "none", error: `repository not found on Gluecron (check the owner and name): ${owner}/${repo}` };
   if (ping.status === 401 || ping.status === 403) {
-    // Ours (this ping is the server token's): typed the same as the tree read, so the worker retries it.
+    // Whose credential was refused is decided in one place (refusedCredentialKind), as for the tree read.
+    if (refusedCredentialKind() === "credential_rejected") {
+      return { token: null, source: "none", error: `The git host rejected the credential supplied for ${owner}/${repo} (HTTP ${ping.status}): check that it still has access to this repository` };
+    }
     signalServerCredentialRejected(`${owner}/${repo}`, ping.status);
     return { token: null, source: "none", serverCredentialRejected: true, error: `GateTest could not read ${owner}/${repo} just now: its own access to the git host was refused. This is on our side, not a problem with your repository, and the scan is being retried` };
   }
