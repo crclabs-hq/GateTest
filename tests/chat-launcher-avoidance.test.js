@@ -33,7 +33,7 @@ describe('chat launcher avoids controls', () => {
   });
 
   it('is never hidden while the panel is open (control)', () => {
-    assert.match(widget, /useLauncherAvoidance\(launcherRef, !open\)/);
+    assert.match(widget, /useLauncherAvoidance\(launcherRef, !open, pathname\)/);
     assert.match(hook, /return active && away;/);
   });
 
@@ -58,5 +58,30 @@ describe('chat launcher avoids controls', () => {
     for (const t of ['submit', 'button', 'checkbox', 'radio']) {
       assert.match(hook, new RegExp(`:not\\(\\[type=${t}\\]\\)`), t);
     }
+  });
+
+  it('does nothing at 640 px and wider: the small-viewport guard sits in the measure path', () => {
+    assert.match(hook, /const SMALL = "\(max-width: 639px\)"/);
+    assert.match(hook, /if \(!el \|\| !window\.matchMedia\(SMALL\)\.matches \|\| document\.activeElement === el\) \{\s*clearSince = -1;\s*set\(false\);\s*return;/);
+  });
+
+  it('re-measures on a route change and when the body resizes, and disconnects the observer', () => {
+    assert.match(widget, /useLauncherAvoidance\(launcherRef, !open, pathname\)/);
+    assert.match(hook, /\[ref, active, watchKey\]/);
+    assert.match(hook, /new ResizeObserver\(schedule\)/);
+    assert.match(hook, /observer\?\.observe\(document\.body\)/);
+    assert.match(hook, /observer\?\.disconnect\(\)/);
+    assert.doesNotMatch(hook, /MutationObserver/);
+  });
+
+  it('a launcher with keyboard focus is never hidden (control: a covered, unfocused one is)', () => {
+    assert.match(hook, /document\.activeElement === el/);
+    assert.match(hook, /textFieldFocused\(\) \|\| coversControl\(el\)\) \{\s*clearSince = -1;\s*set\(true\)/);
+  });
+
+  it('comes back only after two clear measures 150 ms apart, timed by the rAF timestamp', () => {
+    assert.match(hook, /const CLEAR_MS = 150;/);
+    assert.match(hook, /const measure = \(ts: number\)/);
+    assert.match(hook, /ts - clearSince >= CLEAR_MS/);
   });
 });

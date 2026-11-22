@@ -9,12 +9,19 @@
  *
  * Measured with document.elementsFromPoint on a grid over the launcher's own
  * rect (computed from its fixed insets, so a hidden, translated launcher is
- * measured where it would return to). Runs on mount, scroll, resize and
- * focusin/focusout, throttled to one animation frame, passive listeners, no
- * timers; everything is removed on unmount.
+ * measured where it would return to). Runs on mount, on a route change
+ * (watchKey), on scroll, resize and focusin/focusout, and when the body's size
+ * changes (a ResizeObserver: late content moving a control under the spot).
+ * Throttled to one animation frame, passive listeners, no timers; everything
+ * is removed on unmount.
+ *
+ * Two rules keep it calm and reachable: a launcher that has keyboard focus is
+ * never hidden (it hides on blur if a control is still under it), and it comes
+ * back only after the spot has been clear on two measures at least CLEAR_MS
+ * apart (rAF timestamps), so scrolling past a row of links does not blink it.
  */
 
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 
 const SMALL = "(max-width: 639px)";
 const CONTROL =
@@ -22,6 +29,7 @@ const CONTROL =
 const TEXT_FIELD =
   "input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=reset]):not([type=image]), textarea, [contenteditable=''], [contenteditable='true']";
 const GRID = 5;
+const CLEAR_MS = 150;
 
 function isLiveControl(node: Element, launcher: Element): boolean {
   if (launcher.contains(node)) return false;
@@ -61,38 +69,56 @@ function textFieldFocused(): boolean {
 export function useLauncherAvoidance(
   ref: RefObject<HTMLElement | null>,
   active: boolean,
+  watchKey: string | null = null,
 ): boolean {
   const [away, setAway] = useState(false);
+  const awayRef = useRef(false); // survives an effect re-run (route change)
 
   useEffect(() => {
     if (!active) return undefined;
     let frame = 0;
-    const measure = () => {
+    let clearSince = -1; // rAF time of the first clear measure, -1 = none yet
+    const set = (v: boolean) => {
+      if (v !== awayRef.current) { awayRef.current = v; setAway(v); }
+    };
+    const measure = (ts: number) => {
       frame = 0;
       const el = ref.current;
-      if (!el || !window.matchMedia(SMALL).matches) {
-        setAway(false);
+      if (!el || !window.matchMedia(SMALL).matches || document.activeElement === el) {
+        clearSince = -1;
+        set(false);
         return;
       }
-      setAway(textFieldFocused() || coversControl(el));
+      if (textFieldFocused() || coversControl(el)) {
+        clearSince = -1;
+        set(true);
+        return;
+      }
+      if (!awayRef.current) return;
+      if (clearSince < 0) clearSince = ts;
+      else if (ts - clearSince >= CLEAR_MS) { clearSince = -1; set(false); return; }
+      schedule(); // still waiting out the clear period: one more frame, not a timer
     };
-    const schedule = () => {
+    function schedule() {
       if (!frame) frame = window.requestAnimationFrame(measure);
-    };
+    }
     const opts = { passive: true } as const;
     schedule();
     window.addEventListener("scroll", schedule, { ...opts, capture: true });
     window.addEventListener("resize", schedule, opts);
     document.addEventListener("focusin", schedule);
     document.addEventListener("focusout", schedule);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+    observer?.observe(document.body);
     return () => {
       if (frame) window.cancelAnimationFrame(frame);
       window.removeEventListener("scroll", schedule, { capture: true });
       window.removeEventListener("resize", schedule);
       document.removeEventListener("focusin", schedule);
       document.removeEventListener("focusout", schedule);
+      observer?.disconnect();
     };
-  }, [ref, active]);
+  }, [ref, active, watchKey]);
 
   // Never away while inactive (the panel is open).
   return active && away;

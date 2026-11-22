@@ -27,7 +27,7 @@ export function ChatWidget() {
   const returnFocus = useRef(false);
   // On a phone the closed launcher steps aside (never reflows the page) while it
   // would cover a control or a text field has focus.
-  const away = useLauncherAvoidance(launcherRef, !open);
+  const away = useLauncherAvoidance(launcherRef, !open, pathname);
 
   // Every page, /support included (before the early return below): other
   // tabs' /api/auth/me reads can clear this tab's account copy.
