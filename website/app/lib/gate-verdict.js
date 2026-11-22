@@ -51,6 +51,7 @@
 
 // ONE definition of the budget-cut sentence and the state names: the engine's
 // own gate-status.js (the console banner and the CLI summary use the same).
+const { unreadCauseText } = require('./oversize-read');
 const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
@@ -333,7 +334,7 @@ function unreadChangedSentence(scanResult) {
   const more = count - named.length;
   const list = named.length ? `: ${named.join(', ')}${more > 0 ? ` +${more} more` : ''}` : '';
   const what = count === 1 ? '1 file changed in this PR was' : `${count} files changed in this PR were`;
-  return `Not judged: ${what} not read (the scan file cap)${list}. This is not a pass for the change.`;
+  return `Not judged: ${what} not read (${unreadCauseText(u.byReason)})${list}. This is not a pass for the change.`;
 }
 
 /**
@@ -352,6 +353,19 @@ function unreadFilesOf(scanResult) {
   const total = binary + oversize + unspecified;
   if (total === 0) return null;
   return { binary, oversize, unspecified, total, sentence: `${total} file${total === 1 ? '' : 's'} not read (binary or over the per-file limit)` };
+}
+
+/**
+ * Oversize changed files that were read but whose base version could not be (over the cap, or the fetch
+ * failed): the whole file was judged as changed, so findings on lines the change did not touch may be
+ * counted as new. Said wherever unread files are (Doctrine 6). Null when there are none.
+ * @returns {{count:number, sentence:string}|null}
+ */
+function baseUnreadOf(scanResult) {
+  const b = scanResult && scanResult.baseUnread;
+  const count = b && Number.isInteger(b.count) && b.count > 0 ? b.count : 0;
+  if (count === 0) return null;
+  return { count, sentence: `${count} file${count === 1 ? "'s" : "s'"} base could not be read; the whole file was judged as changed` };
 }
 
 /** One line of display text for a repository path: control characters and Unicode line
@@ -1071,6 +1085,8 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   if (diffScope) reason += ` · ${diffScope.sentence}`;
   const unreadFiles = unreadFilesOf(scanResult);
   if (unreadFiles) reason += ` · ${unreadFiles.sentence}`;
+  const baseUnread = baseUnreadOf(scanResult);
+  if (baseUnread) reason += ` · ${baseUnread.sentence}`;
   const notChecked = notCheckedSentence(scanResult);
   if (notChecked) reason += ` · ${notChecked}`;
 
@@ -1080,7 +1096,7 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   if (unread) reason = `${unread} · ${reason}`;
   const finalState = unread && state === 'success' ? 'error' : state;
 
-  return { ...base, ...counts, blockers, blockedModules, blockerHeadline, state: finalState, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, unreadChanged: Boolean(unread), unreadFiles, reason };
+  return { ...base, ...counts, blockers, blockedModules, blockerHeadline, state: finalState, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, unreadChanged: Boolean(unread), unreadFiles, baseUnread, reason };
 }
 
 /**
@@ -1235,4 +1251,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, CHANGED_READ_CLAUSE, CHANGED_READ_CLAUSE_UNDER_LIMIT, changedReadClauseFor, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, commitStateOf, unreadChangedSentence, unreadFilesOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql, notCheckedModulesOf, notCheckedSentence, neutralReason };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, CHANGED_READ_CLAUSE, CHANGED_READ_CLAUSE_UNDER_LIMIT, changedReadClauseFor, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, commitStateOf, unreadChangedSentence, unreadFilesOf, baseUnreadOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql, notCheckedModulesOf, notCheckedSentence, neutralReason };

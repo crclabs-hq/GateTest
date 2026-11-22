@@ -45,7 +45,7 @@
 
 'use strict';
 
-const { ANTI_INJECTION_PREAMBLE, wrapUntrusted } = require('./prompt-injection-guard');
+const { ANTI_INJECTION_PREAMBLE, wrapUntrusted, wrapUntrustedRoundTrip } = require('./prompt-injection-guard');
 const { scanCredentials } = require('./credential-formats');
 const { siteUrl } = require('./site-url');
 
@@ -91,8 +91,10 @@ const NO_TAGS_RULE = '- Never copy any <untrusted_*> tag into your output; they 
  * Whole-file fix prompt. `variant` 'single' keeps the no-fence reply contract,
  * 'consensus' asks for exactly one fenced block (parseFixBlock needs it).
  */
-function buildWholeFilePrompt({ conventionsHeader, filePath, issues, code, totalModules, variant }) {
+function prepareWholeFile({ conventionsHeader, filePath, issues, code, totalModules, variant }) {
   const consensus = variant === 'consensus';
+  // The file is handed back by the model: neutralised spans are placeholders it can echo and restore() undoes.
+  const fileBlock = wrapUntrustedRoundTrip('file-content', code);
   const lines = [
     consensus ? '' : `You are an expert code fixer for GateTest, an AI-powered QA platform with ${totalModules} scanning modules.`,
     '',
@@ -103,7 +105,7 @@ function buildWholeFilePrompt({ conventionsHeader, filePath, issues, code, total
     'ISSUES TO FIX (data):',
     wrapUntrusted('issues', numbered(issues)),
     'CURRENT CODE (data):',
-    wrapUntrusted('file-content', code),
+    fileBlock.text,
     '',
     'CRITICAL RULES — violations will cause re-scan failure:',
     NO_TAGS_RULE,
@@ -118,7 +120,21 @@ function buildWholeFilePrompt({ conventionsHeader, filePath, issues, code, total
     '- If a fix would require context you don\'t have, output the UNCHANGED original file verbatim.',
   ];
   const header = conventionsHeader ? `${wrapUntrusted('repo-conventions', conventionsHeader)}\n\n` : '';
-  return withPreamble(`${header}${lines.join('\n')}`);
+  return { prompt: withPreamble(`${header}${lines.join('\n')}`), restore: fileBlock.restore };
+}
+
+function buildWholeFilePrompt(args) {
+  return prepareWholeFile(args).prompt;
+}
+
+// What a fix returns when the model dropped, duplicated, altered or invented a
+// placeholder: the output screen refuses it (never written), same sentence.
+const ROUND_TRIP_FAILED = '[REDACTED_DELIMITER] the model did not return the file intact';
+
+/** Restore the placeholders in a model reply; fail closed to ROUND_TRIP_FAILED. */
+function restoreOrFail(restore, output) {
+  const r = restore(output);
+  return r.ok ? r.text : ROUND_TRIP_FAILED;
 }
 
 /** Prompt for a file that does not exist yet. Context comes from findings. */
@@ -204,14 +220,14 @@ function occurrences(text, needle) {
 /**
  * A plain public URL of our own site is not a secret whatever the variable is
  * called: own origin, no userinfo, no query, no fragment, and no path segment
- * shaped like a credential (a long unbroken token). Anything else is compared.
+ * shaped like a credential (20+ token characters mixing letters and digits). Anything else is compared.
  */
 function isOwnSiteUrl(value) {
   try {
     const site = new URL(siteUrl());
     const url = new URL(value);
     if (url.origin !== site.origin || url.username || url.password || url.search || url.hash) return false;
-    return url.pathname.split('/').every((seg) => !/^[A-Za-z0-9_-]{24,}$/.test(seg));
+    return url.pathname.split('/').every((seg) => !(/^[A-Za-z0-9_-]{20,}$/.test(seg) && /[A-Za-z]/.test(seg) && /\d/.test(seg)));
   } catch {
     return false;
   }
@@ -230,6 +246,8 @@ function introducesServerValue(before, out, env) {
 }
 
 const DELIMITER = /<\/?untrusted_[a-z0-9_-]*>/i;
+const MARKER = '[REDACTED_DELIMITER]';
+const PLACEHOLDER = '\u27e6gt:';
 const OUR_PREAMBLE = 'SECURITY: Untrusted Input Handling';
 
 function refused(kind, ids) {
@@ -258,7 +276,9 @@ function screenGeneratedArtifact(original, generated, env = process.env) {
   const known = new Set(old.found.map((f) => `${f.id}\u0000${f.match}`));
   const added = now.found.filter((f) => !known.has(`${f.id}\u0000${f.match}`)).map((f) => f.id);
   const delimiter = (DELIMITER.test(out) && !DELIMITER.test(before))
-    || (out.includes(OUR_PREAMBLE) && !before.includes(OUR_PREAMBLE));
+    || (out.includes(OUR_PREAMBLE) && !before.includes(OUR_PREAMBLE))
+    || (out.includes(MARKER) && !before.includes(MARKER))
+    || (out.includes(PLACEHOLDER) && !before.includes(PLACEHOLDER));
   if (serverHit) return refused('server-secret', ['server-secret']);
   if (added.length > 0) return refused('credential', [...new Set(added)]);
   if (delimiter) return refused('delimiter', ['delimiter']);
@@ -291,7 +311,11 @@ module.exports = {
   screenError,
   withPreamble,
   wrapRepoText: wrapUntrusted,
+  prepareWholeFile,
   buildWholeFilePrompt,
+  restoreOrFail,
+  ROUND_TRIP_FAILED,
+  wrapRoundTrip: wrapUntrustedRoundTrip,
   buildCreatePrompt,
   buildGuidancePrompt,
   buildAiReviewPrompt,
