@@ -20,7 +20,7 @@
  * one part of a kebab-case name (`todo-marker`), and any longer token
  * (`todoList`, `0xXXXX`, `XXXX-XXXX`).
  * Which of those words is a stub and which is the SUBJECT of the line (a marker
- * screen, a mask, a placeholder detector, prose about placeholders) is decided
+ * screen, a mask, a recogniser for the stand-in word, prose about it) is decided
  * from the line's own evidence in no-slop-banned-words.js, which has the table.
  * Also: the two TypeScript suppression directives, in a comment; the `any`
  * annotation in .ts / .tsx / .mts / .cts code; an empty catch block, even with

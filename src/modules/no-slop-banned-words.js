@@ -39,41 +39,50 @@
  *                                     Quiet: prose that mentions the word, the
  *                                     value of a key named for the word, a compared
  *                                     or enum value (`=== "..."`, `kind: "..."`)
- *     comment ....................... FIRES unless the comment carries positive
- *                                     evidence that it names the UI / input /
- *                                     interpolation concept AND no stub signal is
- *                                     present. Hard stub signals (always fire): the
- *                                     word opens or is the whole comment; just /
- *                                     only / still / currently + (up to 2 words)
- *                                     the word; temporary, quick, hard-coded,
- *                                     stubbed, dummy, fake, mock, bare, empty,
- *                                     skeleton, default, sample, fallback + the
- *                                     word; TBD, for now, later, yet, goes here,
- *                                     to be built / replaced, until we / someone /
- *                                     real / the API, before launch; wire, fill,
- *                                     remove, replace, leave, ship within 30
- *                                     characters of it; a quoted whole value.
- *                                     Soft signals ("is / as / be a" + the word,
- *                                     the word + "for"): fire unless the comment
- *                                     defines placeholder recognition (placeholder
- *                                     words / forms / names / detectors).
- *                                     Term evidence: (a) UI behaviour: the word is
- *                                     the subject of is shown / rendered / hidden /
- *                                     replaced / empty / missing / recognised, or
- *                                     shows / renders / appears / carries, or the
- *                                     object of show(s) / render(s) / hide(s) /
- *                                     keep(s) / set(s) / replaces / settles into;
- *                                     "until load", "while loading". (b) a
- *                                     qualifying noun: attribute, prop, option,
- *                                     token, slot, syntax, colour, selector, words,
- *                                     forms, rows, entries, height, div, sections;
- *                                     input / select / field / search / avatar /
- *                                     upload / interpolation / template / sql /
- *                                     query / drop / dashed / drag / ghost + the
- *                                     word; "{name}" or "%s" beside it. (c) an
- *                                     identifier (PascalCase compound, the JSX tag),
- *                                     a quoted name ("Viewer" + the word), two
- *                                     capitalised words + the word, a protobuf field.
+ *     comment ....................... FIRES, unless ALL of: (1) no HARD stub signal
+ *                                     (the word opens or is the whole comment; just /
+ *                                     only / still / currently + up to 2 words + it;
+ *                                     temporary, quick, hard-coded, stubbed, dummy,
+ *                                     fake, mock, bare, empty, skeleton, default,
+ *                                     sample, fallback + it; TBD, for now, later,
+ *                                     yet, goes here, to be built, until we / the
+ *                                     API, before launch; wire, fill, remove,
+ *                                     replace, leave, ship within 30 characters; a
+ *                                     quoted whole value); (2) no UNFINISHED-context
+ *                                     token anywhere in the comment: not, no, n't,
+ *                                     never, need(s), pending, unfinished, incomplete,
+ *                                     fake, real, because, since, once, until (except
+ *                                     before load / hydration / mount / focus / input),
+ *                                     instead, wait, broken, final, decide, someone,
+ *                                     write, built, build, implement, ship, later,
+ *                                     fixture, nothing, backend, missing (except the
+ *                                     the exact subject form), the demo word,
+ *                                     stub, mock, dummy, sample, temp, wip, draft,
+ *                                     the four marker words, the phrases for-now and in-place-of;
+ *                                     (3) the soft signals ("is / as a" + it, "it for")
+ *                                     are answered only by a definition: a colon, then
+ *                                     "placeholder words / forms / names / detector";
+ *                                     (4) positive term evidence: (a) the word is the
+ *                                     subject of is shown / rendered / hidden / replaced
+ *                                     / empty / missing / recognised or shows / renders /
+ *                                     appears / carries, or ENDS the noun phrase that
+ *                                     show / render / display / hide / keep / set /
+ *                                     replaces / creates / settles into takes as object
+ *                                     (next token: end, "." or ")", or is / are / until
+ *                                     / while / when / with / for / in / on / after /
+ *                                     before / as / and / to / by / from / of / that /
+ *                                     which / so / then), or "until load"; (b) a
+ *                                     qualifying noun (attribute, prop, option, token,
+ *                                     slot, syntax, colour, selector, pseudo, char,
+ *                                     words, forms, height, width, size, dimensions),
+ *                                     "in the form / field", or {name} / %s beside it,
+ *                                     or input / select / field / search / avatar /
+ *                                     upload / template / sql / query / interpolation /
+ *                                     format / drop / dashed / drag / ghost before it
+ *                                     with no comma, colon, semicolon or dash after it
+ *                                     and no copy word (text, data...) next; (c) an
+ *                                     identifier: the JSX tag, a PascalCase compound,
+ *                                     the backticked word, a protobuf field.
  *
  * Every judgement reads a bounded window around the match and the line's
  * string / comment map is built once per line, so the pass is linear in the
@@ -97,7 +106,7 @@ const CONTENT_KEYS = new Set(['alt', 'title', 'label', 'aria-label', 'text', 'ch
 // The stand-in word in a COMMENT fires unless the comment carries positive evidence that it names the
 // UI / input / interpolation concept, and no stub signal is present. Three tiers, in this order:
 //  1. HARD stub signals: fire even with term evidence (the comment opens with the word is checked by the caller).
-//  2. SOFT stub signals ("is a ...", "... for the ..."): fire unless the comment is defining placeholder recognition.
+//  2. SOFT stub signals (a copula plus the word, or the word plus "for"): answered only by a definition.
 //  3. Term evidence (a) UI behaviour, (b) a qualifying noun / interpolation form, (c) an identifier or a quoted name.
 // Anything else is the default: fires. Regex literals, not built strings: this file must pass its own gate.
 const W = '(?:\\w+\\s+)';
@@ -115,27 +124,53 @@ const SOFT_COMMENT_RES = [
   /\b(?:is|are|be|(?<!(?:shown|displayed|rendered)\s)as|being)\s+(?:(?:just|only|still|currently|simply|a|an|the|temporary)\s+)*placeholder\b/i,
   /\bplaceholder\s+for\b/i,
 ];
-const NOUNS_AFTER = 'attributes?|props?|options?|tokens?|slots?|syntax|variables?|colou?rs?|styles?|selectors?|pseudo\\w*|char\\w*|glyphs?|words?|forms?|names?|detect\\w*|recogni\\w*|heights?|widths?|sizes?|dimensions?|divs?|elements?|rows?|entries|sections?';
+const NOUNS_AFTER = 'attributes?|props?|options?|tokens?|slots?|syntax|variables?|colou?rs?|styles?|selectors?|pseudo\\w*|char\\w*|glyphs?|words?|forms?|detect\\w*|recogni\\w*|heights?|widths?|sizes?|dimensions?';
 const NOUNS_BEFORE = 'input|select|field|search|avatar|image-upload|upload|interpolation|template|format|sql|query|drop|dashed|drag|ghost';
 const DET = '(?:the|a|an|its|their|this|that|our)';
+// The word must end its noun phrase: a verb's object counts as UI behaviour only then.
+const NP_END = '(?=\\s*$|\\s*[.)]|\\s+(?:is|are|until|while|when|with|for|in|on|after|before|as|and|to|by|from|of|that|which|so|then)\\b)';
+// A comment that says anything of these is about unfinished work: no term evidence can quiet it.
+const UNFINISHED_RE = new RegExp([
+  '\\b(?:not|no|never|needs?|pending|unfinished|incomplete|fake|real|because|since|once|instead|wait(?:ing)?|broken|final|decide[d]?|someone|write|written|built|build\\w*|implement\\w*|ship\\w*|later|fixtures?|nothing|backend|missing|demo|stub\\w*|mock\\w*|dummy|sample|temp|temporary|wip|draft|tbd|' + ['to', 'do'].join('') + '|' + ['ha', 'ck'].join('') + ')\\b',
+  "n't\\b",
+  '\\buntil\\b(?!\\s+(?:load(?:ed|ing)?|hydration|mount(?:ed)?|focus|the\\s+user\\s+types|input)\\b)',
+  '\\bfor\\s+now\\b',
+  '\\bin\\s+place\\s+of\\b',
+].join('|'), 'i');
+const MISSING_SUBJECT_RE = /\bplaceholders?\s+(?:is|are)\s+missing\b/gi; // the one allowed use of the word "missing"
 const TERM_COMMENT_RES = [
-  // (a) UI behaviour: the word as subject or object of a behaviour verb, or "until load"
-  new RegExp(`\\bplaceholders?\\s+${W}{0,3}(?:is|are|gets?|stays?|was|were|becomes?)\\s+${W}{0,2}(?:shown|displayed|rendered|visible|hidden|replaced|removed|swapped|used|empty|missing|duplicated|altered|unknown|recogni[sz]ed|detected|treated|ignored|skipped|rejected|accepted|counted|matched|updated)\\b`, 'i'),
+  // (a) UI behaviour: the word as subject of a behaviour verb, or the end of a verb's object, or "until load"
+  new RegExp(`\\bplaceholders?\\s+${W}{0,1}(?:is|are|gets?|stays?|was|were|becomes?)\\s+${W}{0,2}(?:shown|displayed|rendered|visible|hidden|replaced|removed|swapped|used|empty|missing|duplicated|altered|unknown|recogni[sz]ed|detected|treated|ignored|skipped|rejected|accepted|counted|matched|updated)\\b`, 'i'),
   /\bplaceholders?\s+(?:shows?|renders?|appears?|disappears?|fades?|carr(?:y|ies|ying)|marks?|marking|settles?|keeps?|swaps?)\b/i,
-  new RegExp(`\\b(?:shows?|renders?|displays?|hides?|styles?|keeps?|sets?|passes|becomes?|replaces|creates?|settles\\s+into|(?:is|are)\\s+(?:shown|displayed|rendered)\\s+as|falls\\s+back\\s+to)\\s+${DET}\\s+${W}{0,2}placeholder\\b`, 'i'),
+  new RegExp(`\\b(?:shows?|renders?|displays?|hides?|styles?|keeps?|sets?|passes|becomes?|replaces|creates?|settles\\s+into|(?:is|are)\\s+(?:shown|displayed|rendered)\\s+as|falls\\s+back\\s+to)\\s+${DET}\\s+${W}{0,2}placeholder\\b${NP_END}`, 'i'),
   /\b(?:until\s+(?:it\s+)?load(?:s|ed)?|while\s+loading)\b/i,
-  // (b) a qualifying or qualified input / markup / interpolation noun
-  new RegExp(`\\bplaceholders?\\s+(?:${NOUNS_AFTER})\\b|\\b(?:${NOUNS_BEFORE})\\s+placeholders?\\b`, 'i'),
+  // (b) a qualifying noun, or an interpolation form
+  new RegExp(`\\bplaceholders?\\s+(?:${NOUNS_AFTER})\\b`, 'i'),
   /\bplaceholders?\s+text\s+of\b|::placeholder|\bplaceholders?\s+(?:in|of|on)\s+(?:the\s+|an?\s+)?(?:form|input|field|select|textarea)\b/i,
   /\bstring\s+placeholder\b|\bplaceholder\s*=\s*\d+/,
   /\bplaceholders?\b[^.]{0,40}(?:\{\w{0,24}\}|%[sd]|\$\d)/i,
-  // (c) an identifier or a quoted / capitalised name
-  /<Placeholder|\w[a-z]Placeholder|placeholder[A-Z]|[`"'][\w-]+[`"']\s+placeholder\b|\bplaceholder\s+[`"'][\w-]+[`"']|[`]placeholder[`]/,
-  /\b[A-Z][a-z]+\s+(?:[A-Z][a-z]+\s+)?Placeholder\b/,
+  // (c) an identifier
+  /<Placeholder|\w[a-z]Placeholder|placeholder[A-Z]|[`]placeholder[`]/,
 ];
-// Defining placeholder recognition ("placeholder words", "placeholder forms") answers a SOFT signal, never a hard one.
+// An input / markup noun BEFORE the word counts only when no comma, dash, semicolon or colon follows it.
+const NOUN_BEFORE_RE = new RegExp(`\\b(?:${NOUNS_BEFORE})\\s+placeholders?\\b([^]*)$`, 'i');
+const CLAUSE_BREAK_RE = /[,;:–—]|\s-\s/;
+// ...and not when the next word is stand-in copy.
+const COPY_NEXT_RE = /^\s+(?:copy|text|content|data|values?|image|title|description|names?)\b/i;
+const hasNounBefore = (text) => { const m = NOUN_BEFORE_RE.exec(text); return Boolean(m) && !CLAUSE_BREAK_RE.test(m[1]) && !COPY_NEXT_RE.test(m[1]); };
+// A definition answers a SOFT signal only: no unfinished-work token, and the
+// recognition noun comes after a colon that follows the soft signal ("is a placeholder: masks, placeholder words").
 const RECOGNITION_RE = /\bplaceholder\s+(?:words?|forms?|names?|detect\w*|recogni\w*)\b/i;
-
+function definesRecognition(text) {
+  for (const re of SOFT_COMMENT_RES) {
+    const m = re.exec(text);
+    if (!m) continue;
+    const after = text.slice(m.index + m[0].length);
+    const colon = after.indexOf(':');
+    if (colon >= 0 && !/[.]/.test(after.slice(0, colon)) && RECOGNITION_RE.test(after.slice(colon))) return true;
+  }
+  return false;
+}
 const STRING_VALUE_CONTEXT_RE = /(?:\breturn|=>|\|\||\?\?|(?<=\s)=(?![=>]))\s*$/;
 const isQuote = (c) => c === '"' || c === "'" || c === '`';
 const isWord = (c) => {
@@ -330,8 +365,10 @@ function placeholderInComment(raw, m, open) {
   if (leadsComment(raw, m.index)) return true;
   const text = commentText(raw, m.index, open);
   if (HARD_COMMENT_RES.some((re) => re.test(text))) return true;
-  if (SOFT_COMMENT_RES.some((re) => re.test(text))) return !RECOGNITION_RE.test(text);
-  return !TERM_COMMENT_RES.some((re) => re.test(text));
+  const unfinished = UNFINISHED_RE.test(text.replace(MISSING_SUBJECT_RE, ' '));
+  if (SOFT_COMMENT_RES.some((re) => re.test(text))) return unfinished || !definesRecognition(text);
+  if (unfinished) return true;
+  return !(TERM_COMMENT_RES.some((re) => re.test(text)) || hasNounBefore(text));
 }
 
 /** The key an attribute or property value sits under: `alt="x"`, `{ title: "x" }`. */
