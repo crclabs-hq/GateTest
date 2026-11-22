@@ -240,6 +240,22 @@ export const PARTIAL_COLORS = { bar: "bg-amber-500", text: "text-amber-700", bg:
 /** Band for a result where nothing ran: neutral, no grade. */
 export const NO_GRADE_COLORS = { bar: "bg-slate-400", text: "text-slate-600", bg: "bg-slate-50", ring: "ring-slate-300" };
 
+/**
+ * THE Tailwind band for a grade given its completeness state: the class-name
+ * twin of `gradeBandColor` (lib/scan-grade.js). Nothing ran: neutral. A passing
+ * grade (A-C) over checks that did not all run: amber, never green. A failing
+ * D/F keeps its own colour. Every card that draws a grade band calls this.
+ * One deliberate difference from `gradeBandColor`: `unknown` (a live card handed no
+ * per-module coverage at all) keeps its grade colour, as before, because the card
+ * has nothing to qualify it with; the digest and the public score, which read a
+ * stored row, say "coverage not recorded" and go amber instead.
+ */
+export function gradeBandClasses(grade: "A" | "B" | "C" | "D" | "F" | null | undefined, state: "complete" | "partial" | "none" | "unknown") {
+  if (!grade || state === "none") return NO_GRADE_COLORS;
+  if (state !== "partial" || grade === "D" || grade === "F") return GRADE_COLORS[grade];
+  return PARTIAL_COLORS;
+}
+
 export const SEVERITY_STYLES: Record<Severity, { badge: string; text: string; dot: string; label: string }> = {
   error: {
     badge: "bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200",

@@ -95,7 +95,8 @@ test('one definition: the site card imports completeness and wording, it does no
   const src = fs.readFileSync(path.join(wsite, 'app/components/SiteGradeCard.tsx'), 'utf8');
   assert.match(src, /completenessOf/);
   assert.match(src, /partialPhrase/);
-  assert.match(src, /PARTIAL_COLORS/);
+  assert.match(src, /gradeBandClasses\(siteGrade\.grade, completeness\.state\)/);
+  assert.doesNotMatch(src, /PARTIAL_COLORS/);
 });
 
 // ── digest ──────────────────────────────────────────────────────────────────

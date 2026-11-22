@@ -19,7 +19,7 @@ import {
   renderGradeShareText,
 } from "@/app/lib/site-grade";
 import { completenessOf, partialPhrase } from "@/app/lib/health-score";
-import { GRADE_COLORS, PARTIAL_COLORS, type GradeCategoryKey, type SiteGrade, type SiteGradeCategory } from "./url-scan-flow-types";
+import { GRADE_COLORS, gradeBandClasses, type GradeCategoryKey, type SiteGrade, type SiteGradeCategory } from "./url-scan-flow-types";
 
 // site-grade.js is untyped JS, so its key list reads as string[] here; pin it to the key type.
 const CATEGORY_IDS = CATEGORIES as readonly GradeCategoryKey[];
@@ -93,8 +93,7 @@ function ValidSiteGradeCard({ siteGrade, targetUrl, scannedAt, getShareUrl }: Om
   // never green; a failing D/F keeps rose.
   const completeness = completenessOf({ totalModules: siteGrade.totalCategories, checkedModules: siteGrade.checkedCount, notChecked: siteGrade.notChecked });
   const partial = completeness.state === "partial" && siteGrade.grade !== null;
-  const failing = siteGrade.grade === "D" || siteGrade.grade === "F";
-  const colors = siteGrade.grade ? (partial && !failing ? PARTIAL_COLORS : GRADE_COLORS[siteGrade.grade]) : null;
+  const colors = siteGrade.grade ? gradeBandClasses(siteGrade.grade, completeness.state) : null;
   const day = typeof scannedAt === "string" ? scannedAt.slice(0, 10) : "";
 
   async function copyShareText() {
