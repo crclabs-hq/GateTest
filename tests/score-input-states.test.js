@@ -269,8 +269,12 @@ describe('result-page buttons: GitHub scans, Merjax goes where something works',
     }
   });
   it('no Merjax href points at /playground while that page refuses Merjax (control: it does today)', () => {
+    // The playground reads its input through the one chooser (lib/hero-target.js): it is the control,
+    // so a change in what the page accepts shows here and not in a source-text guess.
     const pg = read('website/app/playground/page.tsx');
-    const refusesMerjax = /\/github\\\.com\\\//.test(pg) && !/merjax|gluecron/i.test(pg.slice(pg.indexOf('const runScan'), pg.indexOf('const runScan') + 600));
+    assert.match(pg, /heroTarget\(repoUrl\)/, 'control: the playground input goes through heroTarget');
+    const { heroTarget } = require('../website/app/lib/hero-target.js');
+    const refusesMerjax = ['https://merjax.com/o/r', 'https://gluecron.com/o/r'].every((u) => heroTarget(u).kind !== 'repo');
     if (refusesMerjax) assert.ok(!P.scanTarget('merjax.com', 'o', 'r', door).href.includes('/playground'));
     assert.ok(refusesMerjax, 'control: if the playground starts accepting Merjax, relink the Merjax buttons to it and delete this guard');
   });
