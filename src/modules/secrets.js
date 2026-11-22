@@ -290,6 +290,11 @@ const PASSPHRASE_SLOT_WORDS = new Set(['password', 'passwd', 'pwd', 'pw', 'pass'
 // A slot that names a MESSAGE for a person (`InvalidProviderToken`), not a credential slot.
 const MESSAGE_LEAD_WORDS = new Set(['invalid', 'expired', 'missing', 'bad', 'unknown', 'unexpected', 'wrong', 'failed', 'rejected', 'denied']);
 const MESSAGE_ANY_WORDS = new Set(['error', 'errors', 'message', 'msg', 'description', 'desc', 'label', 'title', 'hint', 'reason', 'text', 'help', 'tooltip', 'placeholder', 'caption']);
+// What may follow the closing quote of a message literal: the end of the entry. Anything else is an
+// expression (`+`, `.concat(`, `%`, `.format(`, `||`, an adjacent literal, a `\` continuation).
+const LITERAL_ENDS_ENTRY = /^(?:$|[,;]|\/\/|#|\/\*|as\s+const\b)/;
+// A next line that carries the expression on (implicit concatenation, a trailing operator's operand).
+const LITERAL_CONTINUES_RE = /^\s*(?:["'`+.%\\*?:]|\|\||&&|\?\?)/;
 const SYNTHETIC_RUN_RE = /(.)\1{5,}|(.{2,4})\2{3,}/;
 const KEY_MATERIAL_RE = /[A-Za-z0-9+/=]{48,}/g;
 const SEQUENTIAL_RUN = 8;
@@ -1153,12 +1158,17 @@ class SecretsModule extends BaseModule {
   }
 
   /** The assigned name and the whole quoted value of a Token match, through the closing quote. */
-  _tokenSlotHoldsProse(scanLine, m) {
+  _tokenSlotHoldsProse(scanLine, m, nextLine) {
     const quote = (m[0].match(/(['"])[^'"]*$/) || [])[1];
     if (!quote) return false;
     const rest = scanLine.slice(m.index + m[0].length);
     const end = rest.indexOf(quote);
-    const value = m[0].slice(m[0].lastIndexOf(quote) + 1) + (end < 0 ? rest : rest.slice(0, end));
+    // No closing quote on the line, or something other than the end of the entry after it:
+    // the right-hand side is not ONE string literal (`'a' + 'b'`, `.concat(`, `% x`, `.format(`,
+    // `'a' 'b'`, a `\` continuation, `|| 'b'`), so the first literal is not the whole value.
+    if (end < 0 || !LITERAL_ENDS_ENTRY.test(rest.slice(end + 1).replace(/^[\s)\]}]+/, ''))) return false;
+    if (/^\s*$/.test(rest.slice(end + 1)) && LITERAL_CONTINUES_RE.test(String(nextLine || ''))) return false;
+    const value = m[0].slice(m[0].lastIndexOf(quote) + 1) + rest.slice(0, end);
     const before = (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0];
     return this._isProseTokenValue(before + m[0].match(/^[\w$]*/)[0], value);
   }
@@ -1446,7 +1456,7 @@ class SecretsModule extends BaseModule {
               // matches never reach here: an AKIA key in a comment is still
               // a key.
               if (this._isLabelValue(m[0], scanLine, m)) continue;
-              if (pattern.type === 'Token' && this._tokenSlotHoldsProse(scanLine, m)) continue;
+              if (pattern.type === 'Token' && this._tokenSlotHoldsProse(scanLine, m, lines[i + 1])) continue;
               // A table mapping slots to the env-var names they live under.
               if (isEnvNameTableEntry(lines, i, this._readNames)) continue;
               if (this._valueQuoteClosesString(scanLine, m)) continue;

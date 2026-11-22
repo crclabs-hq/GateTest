@@ -255,3 +255,32 @@ describe('Token pattern: prose only when every token is a known message word', (
     assert.ok(Date.now() - t1 < 700, `long run took ${Date.now() - t1} ms`);
   });
 });
+
+// Fifth review: the prose test sees only the first literal, so the right-hand side must BE one string literal.
+describe('Token pattern: the whole right-hand side must be one string literal', () => {
+  const SECRET = 'Xk9qZ2mTpL3vN8wR5yB1cD7'; // synthetic, 23 characters, never a credential
+  const MSG = 'the provider token is ';
+  const WHOLE = 'the provider token is too old; check the box clock';
+  // `%s`, `{}`, `${x}` and a parenthesised wrap are already quiet on main (the format-template and wrapper rules),
+  // so they are not branch regressions and carry no row here; the forms below fire on main.
+  const files = {
+    'plain double-quoted literal (quiet twin)': [`const o = { InvalidProviderToken: "${WHOLE}" };\n`, false],
+    'plain single-quoted literal (quiet twin)': [`const o = { InvalidProviderToken: '${WHOLE}' };\n`, false],
+    'literal then a comma and the next entry (quiet twin)': [`const o = { InvalidProviderToken: "${WHOLE}", Other: 1 };\n`, false],
+    'literal then a trailing comment (quiet twin)': [`const o = { InvalidProviderToken: "${WHOLE}" }; // shown to the user\n`, false],
+    'literal as const (quiet twin)': [`const o = { InvalidProviderToken: "${WHOLE}" } as const;\n`, false],
+    'a call wrapping the literal (quiet twin)': [`const m = t({ InvalidProviderToken: "${WHOLE}" });\n`, false],
+    'plus another literal': [`const o = { InvalidProviderToken: '${MSG}' + '${SECRET}' };\n`, true],
+    'plus an identifier': [`const o = { InvalidProviderToken: '${MSG}' + secret };\n`, true],
+    'plus on the next line': [`const o = { InvalidProviderToken: '${MSG}' +\n  '${SECRET}' };\n`, true],
+    '.concat(': [`const o = { InvalidProviderToken: '${MSG}'.concat('${SECRET}') };\n`, true],
+    '.format( with arguments': [`InvalidProviderToken = "${MSG}{}".format("${SECRET}")\n`, true],
+    'adjacent literals on one line': [`InvalidProviderToken = "${MSG}" "${SECRET}"\n`, true],
+    'backslash continuation': [`InvalidProviderToken = "${MSG}" \\\n  "${SECRET}"\n`, true],
+    'or-fallback literal': [`const o = { InvalidProviderToken: '${MSG}' || '${SECRET}' };\n`, true],
+    'no closing quote on the line': [`const o = { InvalidProviderToken: '${MSG}\n`, true],
+  };
+  for (const [name, [src, expected]] of Object.entries(files)) {
+    it(`${expected ? 'FIRES' : 'QUIET'}: ${name}`, async () => { assert.equal(await fires(src), expected); });
+  }
+});
