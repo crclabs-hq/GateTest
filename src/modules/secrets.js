@@ -290,8 +290,15 @@ const PASSPHRASE_SLOT_WORDS = new Set(['password', 'passwd', 'pwd', 'pw', 'pass'
 // A slot that names a MESSAGE for a person (`InvalidProviderToken`), not a credential slot.
 const MESSAGE_LEAD_WORDS = new Set(['invalid', 'expired', 'missing', 'bad', 'unknown', 'unexpected', 'wrong', 'failed', 'rejected', 'denied']);
 const MESSAGE_ANY_WORDS = new Set(['error', 'errors', 'message', 'msg', 'description', 'desc', 'label', 'title', 'hint', 'reason', 'text', 'help', 'tooltip', 'placeholder', 'caption']);
-// A next line that carries the expression on (implicit concatenation, a trailing operator's operand).
-const LITERAL_CONTINUES_RE = /^(?:["'`+.%\\*?:|]|&&|\?\?|<<)/;
+// What a next line may start with if the literal was the whole value: it closes the structure, or it
+// positively begins a new entry (a key followed by `:`, `=` or `=>`) or a statement that cannot continue an
+// expression. Anything else (a word operator such as and/or/if/in/instanceof/not, any symbol operator, a
+// quote, a call) may carry the expression on, so the literal is then not the whole value.
+const NEXT_LINE_ENDS_ENTRY_RE = new RegExp([
+  String.raw`^[)\]},;]`,
+  String.raw`^(?:[A-Za-z_$][\w$-]*|"[^"]*"|'[^']*')\s*(?::|=>|=(?!=))`,
+  String.raw`^(?:const|let|var|return|export|import|function|class|def|end|fi|done)\b`,
+].join('|'));
 const LITERAL_LOOKAHEAD_LINES = 20;
 
 /**
@@ -299,9 +306,10 @@ const LITERAL_LOOKAHEAD_LINES = 20;
  * after the closing quote, closers `) ] }`, whitespace, complete `/* c *\/` comments and `as const`
  * are skipped, then a line comment (`//`, `#`) ends the line. What remains must be empty or begin with
  * `,` or `;` (the entry ended). When it is empty the NEXT non-blank, non-comment-only line decides: it
- * must not carry the expression on (a quote, `+`, `.`, `%`, `\`, `*`, `?`, `:`, `||`, `&&`, `??`,
- * `<<`, `|`). Twenty lines of blanks and comments, an unterminated `/*`, or code after the literal:
- * not prose (a false alarm, never a false quiet).
+ * must close the structure or positively start a new entry (NEXT_LINE_ENDS_ENTRY_RE: a closer, `,`, `;`, a
+ * key followed by `:`, `=` or `=>`, or a statement keyword). An accept list: a word operator (and, or, if, in,
+ * instanceof) or any symbol operator is not prose. So are twenty lines of blanks and comments, an
+ * unterminated `/*`, or code after the literal (a false alarm, never a false quiet).
  * @param {string} after text after the closing quote
  * @param {string[]} lines the file's lines
  * @param {number} i index of the line holding the literal
@@ -328,7 +336,7 @@ function literalIsWholeValue(after, lines, i) {
     while (t.startsWith('/*') && t.includes('*/')) t = t.slice(t.indexOf('*/') + 2).trim();
     if (t.startsWith('/*')) return false;
     if (t === '' || t.startsWith('//') || t.startsWith('#')) continue;
-    return !LITERAL_CONTINUES_RE.test(t);
+    return NEXT_LINE_ENDS_ENTRY_RE.test(t);
   }
   return false;
 }

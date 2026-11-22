@@ -316,3 +316,38 @@ describe('Token pattern: comments, blank lines and closers cannot hide an operan
     it(`${expected ? 'FIRES' : 'QUIET'}: ${name}`, async () => { assert.equal(await fires(src), expected); });
   }
 });
+
+// Delta review of ccbf4f76: a WORD operator on the next line carries the expression on too, so the next line
+// is an accept list (a closer, a new key, a statement keyword), not a reject list.
+describe('Token pattern: the next line must positively end the entry', () => {
+  const SECRET = 'Xk9qZ2mTpL3vN8wR5yB1cD7'; // synthetic, never a credential
+  const P = 'the provider token is ';
+  const K = 'InvalidProviderToken';
+  const call = (next, lit = `"${P}too old"`) => `f(\n  ${K}=${lit}\n  ${next}\n)\n`;
+  const rows = {
+    'next-line and': [call(`and "${SECRET}"`, `"${P}"`), true],
+    'next-line or': [call(`or "${SECRET}"`, `"${P}"`), true],
+    'next-line if x else': [call(`if x else "${SECRET}"`, `"${P}"`), true],
+    'next-line in': [call(`in "${SECRET}"`, `"${P}"`), true],
+    'next-line instanceof': [call(`instanceof "${SECRET}"`, `"${P}"`), true],
+    'next-line minus': [call(`- "${SECRET}"`, `"${P}"`), true],
+    'next-line equals': [call(`= "${SECRET}"`, `"${P}"`), true],
+    'next-line caret': [call(`^ "${SECRET}"`, `"${P}"`), true],
+    'next-line ampersand': [call(`& "${SECRET}"`, `"${P}"`), true],
+    'next-line leading or (Ruby)': [`${K} = "${P}"\n  or "${SECRET}"\n`, true],
+    'next-line call statement': [`x({${K}: '${P}too old'})\nconsole.log(1)\n`, true],
+    'next key, bare': [`const o = {\n  ${K}: '${P}too old'\n  other: 1\n};\n`, false],
+    'next key, quoted': [`const o = {\n  ${K}: '${P}too old'\n  "other": 1\n};\n`, false],
+    'next key, assignment': [`${K} = "${P}too old"\nother = 1\n`, false],
+    'closing brace': [`const o = {\n  ${K}: '${P}too old'\n};\n`, false],
+    'closing bracket': [`const o = [{\n  ${K}: '${P}too old'\n}\n];\n`, false],
+    'closing paren': [`f(\n  ${K}="${P}too old"\n)\n`, false],
+    'return statement': [`function g() {\n  const m = { ${K}: '${P}too old' }\n  return m;\n}\n`, false],
+    'const statement': [`x({${K}: '${P}too old'})\nconst next = 1;\n`, false],
+    'yaml next key': [`${K}: "${P}too old"\nnext_key: 1\n`, false],
+    'last line of the file': [`const o = { ${K}: '${P}too old'}`, false],
+  };
+  for (const [name, [src, expected]] of Object.entries(rows)) {
+    it(`${expected ? 'FIRES' : 'QUIET'}: ${name}`, async () => { assert.equal(await fires(src), expected); });
+  }
+});
