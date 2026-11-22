@@ -26,7 +26,6 @@ const API_ERROR_COPY = Object.freeze({
   preview_timeout: 'The preview ran out of time reading the repository. Please try again.',
   preview_failed: 'The preview scan could not complete. Please try again.',
   sales_paused: 'Paid scans are paused. The free scan, App and CLI keep working.',
-  // Refusals the hosted MCP tools (and any API client) can read: a route sets the code beside its own human `error`.
   free_scan_limited: 'Too many free scans. Wait a few seconds and try again.',
   url_not_public: 'Please paste a valid public website URL, for example https://yoursite.com. Localhost and internal addresses are blocked.',
   private_repo_sign_in: 'That repository is on a git host that needs sign-in to read, so the free scan cannot see it. Scan it through the GateTest integration installed on that repository, or run it locally with: npx -p @gatetest/cli gatetest --suite quick',
@@ -125,19 +124,13 @@ function customerApiError(body, fallback) {
   return isKnownApiErrorCode(code) ? API_ERROR_COPY[/** @type {string} */ (code)] : fallback;
 }
 
-/** Seconds to wait, from a numeric `retryAfter` / `retryAfterSeconds` field (a number, never free text); else null. */
+/** Seconds to wait, from a numeric `retryAfter` field only (never free text); else null. */
 function retrySeconds(body) {
-  const b = body && typeof body === 'object' ? body : {};
-  const n = typeof b.retryAfterSeconds === 'number' ? b.retryAfterSeconds : b.retryAfter;
+  const n = body && typeof body === 'object' ? /** @type {{retryAfter?: unknown}} */ (body).retryAfter : undefined;
   return typeof n === 'number' && Number.isFinite(n) && n >= 1 && n <= 3600 ? Math.ceil(n) : null;
 }
 
-/**
- * What a hosted API client (the hosted MCP tools) prints for a failed call: ONE authored sentence, never the body's
- * `error`, `hint` or `reason`. A KNOWN code gives the registry sentence; no code or an unknown one gives a generic
- * sentence for the status class that says what to do next, so a refusal is never a bare "HTTP 200".
- * @param {number} status @param {unknown} body @returns {string}
- */
+/** What a hosted API client prints for a failed call: the registry sentence for a KNOWN code, else a status-class sentence that says what to do next (never `error`, `hint` or `reason`, never a bare "HTTP 200"). */
 function customerHostedFailure(status, body) {
   const code = body && typeof body === 'object' ? /** @type {{code?: unknown}} */ (body).code : undefined;
   const wait = retrySeconds(body);

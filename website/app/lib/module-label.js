@@ -29,14 +29,8 @@ const VENDOR_NEUTRAL_LABELS = {
   claudeCompliance: 'AI Output Compliance',
 };
 
-/**
- * Labels where the plain humaniser reads wrong, the only override table besides the vendor-neutral one above;
- * tests/module-label-one-home.test.js fails on a second table anywhere in website/app. Two kinds and no more: the four
- * wordings /scan/status showed before it shared this table, and the correct casing of an acronym or product name the
- * humaniser mangles ("Csharp", "Redos", "Trpc Contract"). A wording change for any other module is the owner's call.
- */
+/** The only override table besides the vendor-neutral one (tests/module-label-one-home.test.js): the four /scan/status wordings and acronym casing the humaniser mangles. Any other wording is the owner's call. */
 const CUSTOMER_LABELS = {
-  // The wording /scan/status showed before it shared this table (main's four: syntax, lint, aiReview, performance).
   syntax: 'Syntax validation',
   lint: 'Linting checks',
   aiReview: 'AI code review',

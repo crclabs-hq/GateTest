@@ -14,7 +14,7 @@
  *
  * Pure apart from the log line; no requires beyond the two sibling modules (sync-lib ships them with it).
  */
-const { customerDetail, customerReason, stripWorkRoot, leaksInternals, isFindingFilePath, RULE_ID } = require('./not-checked-copy');
+const { customerDetail, customerReason, stripWorkRoot, leaksInternals, ruleLeaks, isFindingFilePath, RULE_ID } = require('./not-checked-copy');
 const { redactForLog } = require('./api-error');
 
 const STATUSES = new Set(['passed', 'failed', 'skipped', 'pending', 'running', 'deferred', 'warning', 'complete']);
@@ -49,6 +49,17 @@ const MAX_MESSAGE = 4000;
 const CAP_NOTICE = /^info: (\d{1,6}) more finding\(s\) not shown — re-scan with the CLI for the full list \(gatetest --module [\w-]{1,60} --reporter json\)$/;
 
 /**
+ * A finding's rule id: the engine's id as written, unless it is not an id shape or leaks (a box path, a stack-trace
+ * line, a runtime-internal name); then the finding keeps its module id as its rule, so it stays useful and attributed.
+ */
+function customerRule(f, workspaceRoot) {
+  const rule = typeof f.rule === 'string' ? stripWorkRoot(f.rule, workspaceRoot) : '';
+  if (rule && RULE_ID.test(rule) && !ruleLeaks(rule)) return rule;
+  if (typeof f.rule !== 'string') return undefined;
+  return typeof f.module === 'string' && NAME.test(f.module) ? f.module : undefined;
+}
+
+/**
  * A finding is the customer's content: its message passes unchanged except that the real workspace root comes off and
  * a sentence naming one of OUR two box prefixes is withheld. `file` is kept when it is a relative path (no `..`, no NUL
  * or newline); `rule` only when it has an id shape.
@@ -60,7 +71,7 @@ function findingOf(f, workspaceRoot) {
   const rawMessage = typeof f.message === 'string' ? stripWorkRoot(f.message, workspaceRoot).slice(0, MAX_MESSAGE) : '';
   const message = rawMessage && !leaksInternals(rawMessage) ? rawMessage : 'This finding\'s text could not be shown.';
   const out = {
-    rule: typeof f.rule === 'string' && RULE_ID.test(f.rule) ? f.rule : undefined,
+    rule: customerRule(f, workspaceRoot),
     severity: SEVERITIES.has(f.severity) ? f.severity : 'info',
     message,
     file,
