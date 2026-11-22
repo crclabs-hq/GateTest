@@ -128,12 +128,12 @@ describe('envVars guarded reads: Python', () => {
     ].join('\n');
     assert.deepStrictEqual(await py(src), []);
   });
-  it('QUIET: read nested deeper inside the guarded block, and a multi-line condition', async () => {
+  it('QUIET: read nested deeper inside the guarded block, under a multi-line `and` condition', async () => {
     const src = [
       'import os',
       'if (',
       '    "CDN_TOKEN" in os.environ',
-      '    or "CDN_BEARER" in os.environ',
+      '    and "CDN_BEARER" in os.environ',
       '):',
       '    if "CDN_TOKEN" in os.environ:',
       '        cfg = {"TOKEN": os.environ["CDN_TOKEN"]}',
@@ -142,6 +142,21 @@ describe('envVars guarded reads: Python', () => {
       '',
     ].join('\n');
     assert.deepStrictEqual(await py(src), []);
+  });
+  it('FIRES: the same shape under an `or` outer condition (bakerydemo): one test of the key is not proved by the other', async () => {
+    const src = [
+      'import os',
+      'if (',
+      '    "CDN_TOKEN_3" in os.environ',
+      '    or "CDN_BEARER_3" in os.environ',
+      '):',
+      '    if "CDN_TOKEN_3" in os.environ:',
+      '        cfg = {"TOKEN": os.environ["CDN_TOKEN_3"]}',
+      '    else:',
+      '        cfg = {"B": os.environ["CDN_BEARER_3"]}',
+      '',
+    ].join('\n');
+    assert.deepStrictEqual(await py(src), ['CDN_BEARER_3']);
   });
   it('QUIET: .get with a default, `or` fallback and the inline conditional', async () => {
     const src = 'import os\na = os.environ.get("PY_A_DEFAULT", "x")\nb = os.environ.get("PY_B_OR") or "y"\nc = os.environ["PY_C_COND"] if "PY_C_COND" in os.environ else "z"\n';
