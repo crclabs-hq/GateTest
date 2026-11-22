@@ -57,6 +57,7 @@
 'use strict';
 
 const path = require('path');
+const { failureDetails } = require('../core/diagnostic');
 const BaseModule = require('./base-module');
 const { compareScreenshots } = require('../core/visual-diff-engine');
 const { botUserAgent } = require('../core/site-url');
@@ -194,7 +195,7 @@ class CrossBrowserModule extends BaseModule {
     if (skipped.length > 0) {
       result.addCheck('cross-browser:engines-skipped', true, {
         severity: 'info',
-        message: `${skipped.length} engine(s) could not be launched and were skipped: ${skipped.map((e) => `${e} (${engineResults[e].skipReason})`).join('; ')}`,
+        ...failureDetails(`${skipped.length} engine(s) could not be launched and were skipped: ${skipped.join(', ')}`, skipped.map((e) => `${e}: ${engineResults[e].skipReason}`).join('; ')),
         suggestion: 'Install missing browser binaries/host dependencies to enable full cross-browser coverage: npx playwright install-deps && npx playwright install firefox webkit',
       });
     }
@@ -203,13 +204,13 @@ class CrossBrowserModule extends BaseModule {
     if (launched.length === 0) {
       // Issue #658 item 3: no engine binary was actually available — this
       // is not-checked, never a failure (and never a silent pass either).
-      this._notChecked(result, `No browser engine could be launched — cross-browser comparison skipped entirely. ${ENGINES.map((e) => `${e}: ${engineResults[e].skipReason}`).join('; ')}`);
+      this._notChecked(result, 'No browser engine could be launched — cross-browser comparison skipped entirely.', ENGINES.map((e) => `${e}: ${engineResults[e].skipReason}`).join('; '));
       return;
     }
 
     const reference = engineResults[REFERENCE_ENGINE];
     if (!reference.launched) {
-      this._notChecked(result, `Reference engine (${REFERENCE_ENGINE}) could not be launched (${reference.skipReason}) — comparison requires it.`);
+      this._notChecked(result, `Reference engine (${REFERENCE_ENGINE}) could not be launched — comparison requires it.`, reference.skipReason);
       return;
     }
 
@@ -229,8 +230,8 @@ class CrossBrowserModule extends BaseModule {
         .join('; ');
       result.addCheck('cross-browser:navigation-broken', false, {
         severity: 'error',
-        message: `${baseUrl} fails to load in ${brokenEngines.join(', ')} but loads fine in ${REFERENCE_ENGINE} (v${reference.version || 'unknown'}). Evidence: ${evidence}`,
-        details: brokenEngines.map((e) => ({ engine: e, engineVersion: engineResults[e].version || null, error: engineResults[e].navigationFailure })),
+        ...failureDetails(`${baseUrl} fails to load in ${brokenEngines.join(', ')} but loads fine in ${REFERENCE_ENGINE} (v${reference.version || 'unknown'}).`, evidence),
+        details: brokenEngines.map((e) => ({ engine: e, engineVersion: engineResults[e].version || null })),
       });
     }
 

@@ -48,4 +48,22 @@ function failureDetails(sentence, err, extra = {}) {
   return out;
 }
 
-module.exports = { DIAGNOSTIC_MAX, diagnosticText, failureDetails };
+/**
+ * For a check whose `details` list carries one raw error per entry (a page that failed to load,
+ * a link that could not be fetched): returns `{ details, diagnostic }` with `key` removed from
+ * every entry and the distinct raw values joined into the one `diagnostic`. Spread into addCheck.
+ */
+function splitDiagnostics(entries, key = 'error') {
+  const raw = [];
+  const details = (Array.isArray(entries) ? entries : []).map((entry) => {
+    if (!entry || typeof entry !== 'object' || !(key in entry)) return entry;
+    const { [key]: value, ...rest } = entry;
+    const text = diagnosticText(value);
+    if (text && !raw.includes(text)) raw.push(text);
+    return rest;
+  });
+  const diagnostic = diagnosticText(raw.join('; '));
+  return diagnostic ? { details, diagnostic } : { details };
+}
+
+module.exports = { DIAGNOSTIC_MAX, diagnosticText, failureDetails, splitDiagnostics };

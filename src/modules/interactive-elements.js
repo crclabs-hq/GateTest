@@ -38,6 +38,7 @@
 
 const path = require('path');
 const BaseModule = require('./base-module');
+const { splitDiagnostics } = require('../core/diagnostic');
 const { checkUrl, fetchPage } = require('./live-crawler-http-helpers');
 const { NODE_EGRESS_GUARD, guardBrowserContext } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
@@ -173,7 +174,7 @@ class InteractiveElementsModule extends BaseModule {
     try {
       browser = await launchBrowser(playwright.chromium, { headless: true, timeout: 15000 });
     } catch (err) {
-      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
+      this._notChecked(result, 'Browser launch failed — environment likely lacks chromium binaries.', err);
       return;
     }
 
@@ -575,7 +576,7 @@ class InteractiveElementsModule extends BaseModule {
       result.addCheck('interactive-elements:page-errors', false, {
         severity: 'warning',
         message: `${stats.pageErrors.length} page(s) failed to load during the crawl`,
-        details: stats.pageErrors.slice(0, 15),
+        ...splitDiagnostics(stats.pageErrors.slice(0, 15), 'message'),
       });
     }
 
@@ -603,13 +604,14 @@ class InteractiveElementsModule extends BaseModule {
       this._notChecked(
         result,
         `Interactive-element crawl of ${baseUrl} did not load any page — links and buttons were NOT checked` +
-          (stats.unreachablePages[0] && stats.unreachablePages[0].blocked ? ` (${stats.unreachablePages[0].blocked})` : startStatus ? ` (the start URL returned HTTP ${startStatus})` : stats.pageErrors.length > 0 ? ` (${stats.pageErrors[0].message})` : '')
+          (stats.unreachablePages[0] && stats.unreachablePages[0].blocked ? ` (${stats.unreachablePages[0].blocked})` : startStatus ? ` (the start URL returned HTTP ${startStatus})` : ''),
+        stats.pageErrors.length > 0 ? stats.pageErrors[0].message : undefined
       );
     } else if (stats.brokenLinks.length > 0) {
       result.addCheck('interactive-elements:broken-links', false, {
         severity: 'error',
         message: `${stats.brokenLinks.length} broken link(s) found across ${stats.pagesVisited} page(s) — ${stats.linksChecked} links checked`,
-        details: stats.brokenLinks.slice(0, 30),
+        ...splitDiagnostics(stats.brokenLinks.slice(0, 30)),
         suggestion: 'Fix or remove links pointing at pages that 404 or 5xx',
       });
     } else {

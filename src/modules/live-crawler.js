@@ -16,6 +16,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const { URL } = require('url');
 const { checkUrl, setHostPacing, setPolitenessBudget, politenessBudgetState, getSuggestion, extractDeclaredIconHref, normaliseCrawlUrl } = require('./live-crawler-http-helpers');
 const { crawlWithBrowser } = require('./live-crawler-browser-engine');
@@ -327,7 +328,7 @@ class LiveCrawlerModule extends BaseModule {
     if (robotsInfo.state === 'not-checked') {
       result.addCheck('crawl:robots-txt:not-checked', true, {
         severity: 'info',
-        message: `robots.txt was not checked (${robotsInfo.reason}) — pages it might disallow were judged on noindex alone`,
+        ...failureDetails(`robots.txt was not checked (${robotsInfo.reason}) — pages it might disallow were judged on noindex alone`, robotsInfo.diagnostic),
       });
     }
     return indexability;
@@ -682,7 +683,7 @@ class LiveCrawlerModule extends BaseModule {
       // say so on the report (doctrine §6) instead of passing by silence.
       result.addCheck(`${key}:not-checked`, true, {
         severity: 'info',
-        message: `${urlPath} was not checked — the request failed (${err && err.message ? err.message : err})`,
+        ...failureDetails(`${urlPath} was not checked — the request failed.`, err),
       });
     }
   }

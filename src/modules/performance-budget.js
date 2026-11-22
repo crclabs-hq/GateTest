@@ -150,7 +150,7 @@ class PerformanceBudgetModule extends BaseModule {
     try {
       browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
-      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
+      this._notChecked(result, 'Browser launch failed — environment likely lacks chromium binaries.', err);
       return;
     }
 
@@ -185,7 +185,7 @@ class PerformanceBudgetModule extends BaseModule {
     if (samples.length === 0) {
       if (refusedRuns > 0) {
         // Refused by bot protection: nothing was measured, and it says nothing about the page.
-        this._notChecked(result, `Could not measure ${route} at ${url} — the site refused the scan (${lastError})`);
+        this._notChecked(result, `Could not measure ${route} at ${url} — the site refused the scan.`, lastError);
         return;
       }
       result.addCheck(`performance-budget:${route}`, false, {
