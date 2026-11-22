@@ -3,6 +3,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
+const { assertNotSuperlinear, cpuClock } = require('./helpers/bounded-work');
 
 const WebhookPayloadValidator = require('../src/modules/webhook-payload');
 const MoneyFloatModule = require('../src/modules/money-float');
@@ -37,41 +38,28 @@ const mkResult = () => ({ checks: [], addCheck(name, passed, d = {}) { this.chec
 const cfg = (projectRoot) => ({ projectRoot, getModuleConfig() { return {}; }, get() { return null; }, config: {} });
 const noteTooLarge = (r) => r.checks.some((c) => /too large|too big|file size/i.test(`${c.name} ${c.message || ''}`));
 
-// Each driver writes `files` into a scratch repo and runs the module on it; it returns the recorded checks.
-const DRIVERS = {
-  webhookPayload: async (files) => {
-    const root = makeTempDir('gt-longline-wh-'); const r = mkResult();
-    for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
-    await new WebhookPayloadValidator().run(r, cfg(root)); removeTempDir(root); return r;
-  },
-  moneyFloat: async (files) => {
-    const root = makeTempDir('gt-longline-mf-'); const r = mkResult();
-    for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
-    await new MoneyFloatModule().run(r, cfg(root)); removeTempDir(root); return r;
-  },
-  security: async (files) => {
-    const root = makeTempDir('gt-longline-sec-'); const r = mkResult();
-    for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
-    const mod = new SecurityModule(); mod._checkDependencies = () => {};
-    await mod.run(r, cfg(root)); removeTempDir(root); return r;
-  },
-  securityPasswords: async (files) => DRIVERS.security(files),
-  raceCondition: async (files) => {
-    const root = makeTempDir('gt-longline-race-'); const r = mkResult();
-    for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
-    await new RaceConditionModule().run(r, cfg(root)); removeTempDir(root); return r;
-  },
-  retryHygiene: async (files) => {
-    const root = makeTempDir('gt-longline-retry-'); const r = mkResult();
-    for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
-    await new RetryHygieneModule().run(r, cfg(root)); removeTempDir(root); return r;
-  },
-  performance: async (files) => {
-    const root = makeTempDir('gt-longline-perf-'); const r = mkResult();
-    for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
-    new PerformanceModule()._checkMemoryLeakPatterns(root, r); removeTempDir(root); return r;
-  },
+// Each runner runs one module on a scratch repo that already holds the files and records into `r`. Writing the repo is NOT part of the
+// run: the timed region (below) is the module's own work, its file reads included.
+const RUNNERS = {
+  webhookPayload: (root, r) => new WebhookPayloadValidator().run(r, cfg(root)),
+  moneyFloat: (root, r) => new MoneyFloatModule().run(r, cfg(root)),
+  security: (root, r) => { const mod = new SecurityModule(); mod._checkDependencies = () => {}; return mod.run(r, cfg(root)); },
+  securityPasswords: (root, r) => RUNNERS.security(root, r),
+  raceCondition: (root, r) => new RaceConditionModule().run(r, cfg(root)),
+  retryHygiene: (root, r) => new RetryHygieneModule().run(r, cfg(root)),
+  performance: (root, r) => { new PerformanceModule()._checkMemoryLeakPatterns(root, r); },
 };
+const writeScratch = (name, files) => {
+  const root = makeTempDir(`gt-longline-${name}-`);
+  for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
+  return root;
+};
+// Each driver writes `files` into a scratch repo and runs the module on it; it returns the recorded checks.
+const DRIVERS = Object.fromEntries(Object.keys(RUNNERS).map((name) => [name, async (files) => {
+  const root = writeScratch(name, files); const r = mkResult();
+  try { await RUNNERS[name](root, r); } finally { removeTempDir(root); }
+  return r;
+}]));
 
 // What each module must have recorded for a file whose only long line is the run. A prefix keeps the module on the path that reads the
 // regex (performance counts listeners only when the file has any).
@@ -98,30 +86,34 @@ const RAN = {
   performance: (r) => r.checks.some((c) => !c.passed && c.name.startsWith('perf:event-cleanup:')),
 };
 
-async function timed(name, shape, size) {
-  const long = SHAPES[shape](size);
-  const files = { [FILE[name]]: BODY[name] ? BODY[name](long) : `${PREFIX[name]()}const x = ${long};\n` };
-  const t0 = process.hrtime.bigint();
-  const r = await DRIVERS[name](files);
-  return { ms: Number(process.hrtime.bigint() - t0) / 1e6, r };
-}
-const best = async (name, shape, size, n) => {
-  let out = null;
-  for (let i = 0; i < n; i++) { const t = await timed(name, shape, size); if (!out || t.ms < out.ms) out = t; }
-  return out;
+// The clock is the CPU time of the thread that runs the module (tests/helpers/bounded-work.js), not the wall clock: a loaded machine or a
+// saturated shared CI runner stretches wall time (4x input "cost 11x" at load 47 with no slow path) and takes nothing off CPU time. The
+// scratch repo is written before the clock starts; the sampler keeps the minimum over many samples. `maxEscalation: 1` keeps the 900 KB
+// window (the climb would double it). The bound is bounded-work's k^1.5 for k = 4, that is 8x, which is the old 8x without its 25 ms floor
+// (CPU time of 100+ ms work needs none); a quadratic path is x16 and stays far over it.
+const growth = async (name, shape, label) => {
+  const long = (size) => SHAPES[shape](size);
+  const roots = []; const results = {};
+  const makeWork = (size) => {
+    const files = { [FILE[name]]: BODY[name] ? BODY[name](long(size)) : `${PREFIX[name]()}const x = ${long(size)};\n` };
+    const root = writeScratch(name, files); roots.push(root);
+    return async () => { const r = mkResult(); await RUNNERS[name](root, r); results[size] = r; };
+  };
+  try {
+    const m = await assertNotSuperlinear(assert, label, makeWork, { sizes: [SMALL, BIG], maxEscalation: 1 });
+    return { m, r: results[BIG] };
+  } finally { for (const root of roots) removeTempDir(root); }
 };
 
 describe('engine modules read a 900 KB single-line file in linear time', () => {
   for (const name of Object.keys(DRIVERS)) {
     for (const shape of Object.keys(SHAPES)) {
       it(`${name}: ${shape}`, async () => {
-        const small = await best(name, shape, SMALL, 2);
-        const big = await best(name, shape, BIG, 2);
-        assert.ok(RAN[name](big.r), `${name} did not run on the file: ${big.r.checks.map((c) => c.name).join()}`);
-        assert.ok(big.r.checks.length > 0, `${name} recorded no check`);
-        assert.ok(!noteTooLarge(big.r), `${name} skipped the file as too large`);
-        assert.ok(big.ms < 2000, `${name} took ${big.ms.toFixed(0)} ms on ${shape}`);
-        assert.ok(big.ms <= 8 * Math.max(small.ms, 25), `4x input cost ${(big.ms / small.ms).toFixed(1)}x (${small.ms.toFixed(0)} ms -> ${big.ms.toFixed(0)} ms) on ${shape}`);
+        const { m, r } = await growth(name, shape, `${name}: ${shape}`);
+        assert.ok(RAN[name](r), `${name} did not run on the file: ${r.checks.map((c) => c.name).join()}`);
+        assert.ok(r.checks.length > 0, `${name} recorded no check`);
+        assert.ok(!noteTooLarge(r), `${name} skipped the file as too large`);
+        assert.ok(m.tLarge < 2000, `${name} took ${m.tLarge.toFixed(0)} ms of CPU on ${shape}`);
       });
     }
   }
@@ -131,19 +123,19 @@ describe('the shipped csrf-disabled regex is linear on every shape', () => {
   const line = fs.readFileSync(path.join(__dirname, '..', 'src', 'modules', 'security.js'), 'utf8').split('\n').find((l) => l.includes("regex: /\\bdisable\\s*\\(\\s*['\"]csrf"));
   assert.ok(line, 'csrf rule line not found');
   const body = line.trim().slice('regex: /'.length, line.trim().lastIndexOf('/gi,'));
-  const run = (text) => { const t0 = process.hrtime.bigint(); const n = [...text.matchAll(new RegExp(body, 'gi'))].length; return { n, ms: Number(process.hrtime.bigint() - t0) / 1e6 }; };
+  const count = (text) => [...text.matchAll(new RegExp(body, 'gi'))].length;
+  const cpuMs = (fn) => { const c0 = cpuClock(); fn(); return cpuClock() - c0; };
   for (const shape of Object.keys(SHAPES)) {
-    it(`csrf rule: ${shape}`, () => {
-      const small = run(SHAPES[shape](SMALL)); const big = run(SHAPES[shape](BIG));
-      assert.strictEqual(big.n, 0);
-      assert.ok(big.ms < 2000, `took ${big.ms.toFixed(0)} ms`);
-      assert.ok(big.ms <= 8 * Math.max(small.ms, 25), `${small.ms.toFixed(0)} ms -> ${big.ms.toFixed(0)} ms`);
+    it(`csrf rule: ${shape}`, async () => {
+      assert.strictEqual(count(SHAPES[shape](BIG)), 0);
+      const m = await assertNotSuperlinear(assert, `csrf rule: ${shape}`, (size) => { const text = SHAPES[shape](size); return () => count(text); }, { sizes: [SMALL, BIG], maxEscalation: 1 });
+      assert.ok(m.tLarge < 2000, `took ${m.tLarge.toFixed(0)} ms of CPU`);
     });
   }
   it('a word of repeated csrf is linear too', () => {
     const w = 'csrf'.repeat(BIG / 4);
-    assert.ok(run(w).ms < 2000);
-    assert.strictEqual(run(`${w} = false`).n, 1);
+    assert.ok(cpuMs(() => count(w)) < 2000);
+    assert.strictEqual(count(`${w} = false`), 1);
   });
 });
 
