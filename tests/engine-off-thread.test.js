@@ -20,7 +20,7 @@
  *   5. process.exitCode, the thread, and the workspace are left clean.
  */
 
-const { describe, it } = require('node:test');
+const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -332,6 +332,10 @@ parentPort.postMessage({ type: 'done', result: { modules: [], totalIssues: 0, du
 });
 
 describe('what the dispatcher stores when the engine did not finish', () => {
+  const live = require(lib('scan-memory-live.js'));
+  // The plan must not depend on the machine the suite runs on (its cgroup, its RSS): fix it here.
+  before(() => live.setPlanOverrideForTests(() => ({ childHeapMb: 512, concurrent: 2, webRssMb: 300, cgroupHighMb: 2560, cgroupMaxMb: 2816, plannedPeakMb: 0, slots: 2, holds: true, unitApplied: true })));
+  after(() => live.setPlanOverrideForTests(null));
   const dispatch = loadTsTree('app/lib/scan-engine-dispatch.ts');
   const input = { tier: 'quick', owner: 'o', repo: 'r', files: SMALL.map((f) => f.path), fileContents: SMALL };
 
@@ -349,7 +353,7 @@ describe('what the dispatcher stores when the engine did not finish', () => {
   }
 
   it('a child that dies is answered NOT CHECKED with its reason and the code, never the lighter engine on the web heap', async () => {
-    await withFakeChild("process.send({ type: 'ready' }, undefined, undefined, () => process.exit(9)); setInterval(() => {}, 1000);\n", async () => {
+    await withFakeChild("require('fs').writeSync(3, JSON.stringify({ type: 'ready' }) + '\\n'); process.stdin.resume(); setTimeout(() => process.exit(9), 50);\n", async () => {
       const errors = [];
       const originalError = console.error;
       console.error = (...args) => { errors.push(args.join(' ')); };

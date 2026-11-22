@@ -13,7 +13,7 @@
 #
 # Same install the bootstrap does (`put`, scripts/new-box/lib-harden.sh): mode 0644, owner root:root, written next
 # to the target and renamed, so a failed install leaves the old unit in place.
-# Test seams (all default to the real thing): GATETEST_APP_DIR, SYNC_UNITS_DIR, SYNC_UNITS_SYSTEMCTL,
+# Test seams (all default to the real thing): GATETEST_APP_DIR, SYNC_UNITS_DIR, SYNC_UNITS_SYSTEMCTL, SYNC_UNITS_ANALYZE,
 # SYNC_UNITS_OWNER ("" = do not chown), SYNC_UNITS_ALLOW_NONROOT=1.
 set -euo pipefail
 
@@ -57,6 +57,18 @@ case "$MODE_ARG" in
     if [ "$(id -u)" != "0" ] && [ "${SYNC_UNITS_ALLOW_NONROOT:-0}" != "1" ]; then
       echo "[units] NOT CHECKED: the installed unit differs from the checkout's and only root may change unit files; run: sudo bash $APP_DIR/scripts/deploy/sync-units.sh apply" >&2
       exit 11
+    fi
+    # systemd-analyze (when the box has it) must accept every file before ANY is installed: a bad unit never replaces a good one.
+    if command -v "${SYNC_UNITS_ANALYZE:-systemd-analyze}" >/dev/null 2>&1; then
+      while IFS= read -r pair; do
+        src="${pair%%|*}"
+        if ! "${SYNC_UNITS_ANALYZE:-systemd-analyze}" verify "$src" >&2; then
+          echo "[units] ERROR: systemd-analyze verify refused $src; nothing was installed, the old unit stays" >&2
+          exit 12
+        fi
+      done <<< "$DIFFS"
+    else
+      echo "[units] systemd-analyze not available: unit files not verified before install" >&2
     fi
     while IFS= read -r pair; do
       src="${pair%%|*}"; dst="${pair#*|}"

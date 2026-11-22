@@ -30,7 +30,7 @@ const os = require('os');
 const path = require('path');
 const { execSync } = require('child_process');
 const { Worker } = require('worker_threads');
-const { fork } = require('child_process');
+const { spawn } = require('child_process');
 const { AsyncResource } = require('async_hooks');
 // One definition of the env a hosted git child gets (no GIT_* from the box): src/core/hosted-mode.js.
 const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
@@ -1033,9 +1033,13 @@ const ENGINE_CHILD_ENV_NAMES = Object.freeze([
 ]);
 const ENGINE_CHILD_AI_ENV_NAMES = Object.freeze(['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_VERSION']);
 const CHILD_STDERR_CAP_BYTES = 64 * 1024;
+// Every line a child writes is bounded (engine-child.js MAX_LINE_BYTES); one longer than this is a hostile or broken child.
+const CHILD_MAX_LINE_BYTES = 1024 * 1024;
 const OOM_BANNER_RE = /heap out of memory|Reached heap limit|Allocation failed|Ineffective mark-compacts/;
-// A banner-less abort counts as memory when the child's last reported heap was this close to its limit.
+// A kill or abort without the banner counts as memory when the child's last reported heap or RSS was this close to its limit.
 const NEAR_LIMIT_RATIO = 0.6;
+// After the child's exit, how long the pipe may still deliver its last lines before the exit is judged.
+const EXIT_GRACE_MS = 250;
 // Result trimming (child side), in this order: details per module, then findings, then engineMeta extras.
 const RESULT_DETAILS_KEEP = 50;
 const RESULT_FINDINGS_KEEP = 200;
@@ -1053,22 +1057,22 @@ function engineChildEnv(env = process.env, allowAiKey = false) {
 
 /**
  * Why a child's end was not a result, from how it ended. `ours`: this process killed it (deadline or settle).
- * `mem`: the last {heapUsed, rss} it reported. `heapMb`: its heap limit.
- * Banner with an abort, or a SIGKILL nobody here sent (the kernel's OOM killer sends SIGKILL with no V8 banner),
- * or an abort without banner while the last heap was near its limit: out of memory. Anything else: crashed.
+ * `mem`: the last {heapUsed, rss} it reported. `heapMb`: its heap limit. `oomKillsRose`: the kernel's own oom_kill
+ * counter for the cgroup rose between the child's start and end (scan-memory-live.js readOomKills).
+ * Out of memory only on evidence: the V8 banner with an abort, or a SIGKILL / abort that came with the kernel's
+ * counter rising or the last reported heap or RSS at or above NEAR_LIMIT_RATIO of the limit. An operator's
+ * `kill -9`, a SIGSEGV, an exit code: crashed (retried).
  * @returns {'engine:out-of-memory'|'engine:crashed'}
  */
-function classifyChildEnd({ code, signal, stderrTail, ours = false, mem = null, heapMb = 0 }) {
+function classifyChildEnd({ code, signal, stderrTail, ours = false, mem = null, heapMb = 0, oomKillsRose = false }) {
   const abort = code === 134 || signal === 'SIGABRT';
   if (abort && OOM_BANNER_RE.test(stderrTail || '')) return 'engine:out-of-memory';
-  if (signal === 'SIGKILL' && !ours) return 'engine:out-of-memory';
-  if (abort && mem && heapMb > 0 && mem.heapUsed >= NEAR_LIMIT_RATIO * heapMb * 1024 * 1024) return 'engine:out-of-memory';
+  if (ours) return 'engine:crashed';
+  if (signal !== 'SIGKILL' && !abort) return 'engine:crashed';
+  if (oomKillsRose) return 'engine:out-of-memory';
+  const limit = heapMb * 1024 * 1024;
+  if (mem && limit > 0 && (mem.heapUsed >= NEAR_LIMIT_RATIO * limit || mem.rss >= NEAR_LIMIT_RATIO * limit)) return 'engine:out-of-memory';
   return 'engine:crashed';
-}
-
-/** Out of memory is an exit by abort (code 134 or SIGABRT) with the V8 banner on stderr; kept for callers and tests. */
-function isOutOfMemoryExit(code, signal, stderrTail) {
-  return classifyChildEnd({ code, signal, stderrTail, ours: true }) === 'engine:out-of-memory' && (code === 134 || signal === 'SIGABRT');
 }
 
 /**
@@ -1088,6 +1092,62 @@ function validateEngineResult(r) {
   if (r.findings !== undefined && (!Array.isArray(r.findings) || r.findings.length > RESULT_LIMITS.findings)) return bad('findings is not a bounded array');
   if (r.engineMeta !== undefined && (!r.engineMeta || typeof r.engineMeta !== 'object' || Array.isArray(r.engineMeta))) return bad('engineMeta is not an object');
   return { ok: true };
+}
+
+/** Structural tokens ( [ { , ) in a buffer, one pass, no allocation: the bound on what a parse can expand into. */
+function countStructuralTokens(buf) {
+  let n = 0;
+  for (let i = 0; i < buf.length; i += 1) {
+    const c = buf[i];
+    if (c === 0x5b || c === 0x7b || c === 0x2c) n += 1;
+  }
+  return n;
+}
+
+/**
+ * Read the child's result file the way a hostile child would be read: lstat (a regular file, not a link or a FIFO),
+ * open with O_NOFOLLOW | O_NONBLOCK so nothing can hang the parent, fstat the descriptor, read AT MOST cap + 1 bytes,
+ * count structural tokens before parsing (a result is far sparser than `[{},{},...]` or a run of `[`), then parse.
+ * @returns {{ok: true, value: object} | {ok: false, reason: 'engine:crashed'|'engine:result-too-large', why: string}}
+ */
+function readBoundedResult(resultPath, cap) {
+  const fail = (reason, why) => ({ ok: false, reason, why });
+  let ls;
+  try { ls = fs.lstatSync(resultPath); } catch (err) { return fail('engine:crashed', `the result file is missing: ${err.message}`); }
+  if (!ls.isFile()) return fail('engine:crashed', 'the result is not a regular file');
+  if (ls.size > cap) return fail('engine:result-too-large', `the result file is ${ls.size} bytes, over the ${cap} byte cap`);
+  let fd;
+  try {
+    fd = fs.openSync(resultPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  } catch (err) { return fail('engine:crashed', `the result file cannot be opened: ${err.code || err.message}`); }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return fail('engine:crashed', 'the result is not a regular file');
+    if (st.size > cap) return fail('engine:result-too-large', `the result file is ${st.size} bytes, over the ${cap} byte cap`);
+    const buf = Buffer.allocUnsafe(Math.min(st.size, cap) + 1);
+    let off = 0;
+    while (off < buf.length) {
+      const got = fs.readSync(fd, buf, off, buf.length - off, null);
+      if (got === 0) break;
+      off += got;
+    }
+    if (off > cap) return fail('engine:result-too-large', `the result file grew past the ${cap} byte cap while it was read`);
+    const bytes = buf.subarray(0, off);
+    const { RESULT_MAX_TOKENS, RESULT_MAX_TOKENS_PER_BYTE } = require('./scan-memory-budget.js'); // eslint-disable-line global-require
+    const tokens = countStructuralTokens(bytes);
+    if (tokens > Math.max(1000, Math.min(RESULT_MAX_TOKENS, RESULT_MAX_TOKENS_PER_BYTE * off))) {
+      return fail('engine:crashed', `the result has ${tokens} structural tokens in ${off} bytes: not a plausible scan result`);
+    }
+    let value;
+    try { value = JSON.parse(bytes.toString('utf8')); } catch (err) { return fail('engine:crashed', `the result file is not JSON: ${err.message}`); }
+    const v = validateEngineResult(value);
+    if (!v.ok) return fail('engine:crashed', `the result is malformed: ${v.problem}`);
+    return { ok: true, value };
+  } catch (err) {
+    return fail('engine:crashed', `the result file could not be read: ${err.message}`);
+  } finally {
+    try { fs.closeSync(fd); } catch { /* error-ok: the descriptor is closed with the process otherwise */ }
+  }
 }
 
 /**
@@ -1143,18 +1203,37 @@ function resolveEngineChildScript() {
 }
 
 // Live children of THIS process, on globalThis (Next bundles one copy of a module per route; scan-shutdown.js,
-// 2026-11-19). A web exit kills every child; a child also exits when its IPC channel closes.
+// 2026-11-19). A web exit kills every child's process group; a child also exits when its stdin closes.
 const CHILDREN_KEY = Symbol.for('gatetest.engine-children');
+const WAITERS_KEY = Symbol.for('gatetest.engine-child-waiters');
+function killGroup(child) {
+  try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* error-ok: already gone */ } }
+}
 function liveChildren() {
   if (!globalThis[CHILDREN_KEY]) {
     globalThis[CHILDREN_KEY] = new Set();
-    process.on('exit', () => { for (const c of globalThis[CHILDREN_KEY]) { try { c.kill('SIGKILL'); } catch { /* error-ok: already gone */ } } });
+    process.on('exit', () => { for (const c of globalThis[CHILDREN_KEY]) killGroup(c); });
   }
   return globalThis[CHILDREN_KEY];
 }
 
 /** @returns {number} engine children alive in this process (an operator and test surface) */
 function engineChildCount() { return liveChildren().size; }
+
+/** Resolves when a child ends, so a scan held back by the concurrency plan can plan again. */
+function waitForChildSlot() {
+  return new Promise((resolve) => { (globalThis[WAITERS_KEY] = globalThis[WAITERS_KEY] || []).push(resolve); });
+}
+function releaseWaiters() {
+  const w = globalThis[WAITERS_KEY] || [];
+  globalThis[WAITERS_KEY] = [];
+  for (const resolve of w) resolve();
+}
+
+/** True while this process is shutting down (scan-shutdown.js: the deploy restart's SIGTERM). */
+function processIsStopping() {
+  try { return require('./scan-shutdown.js').isStopping(); } catch { return false; } // eslint-disable-line global-require
+}
 
 /** An Error carrying the hosted-engine reason (scan-memory-budget.js ENGINE_REASONS) and why, for the dispatcher. */
 function engineError(reason, why) {
@@ -1165,37 +1244,76 @@ function engineError(reason, why) {
   return err;
 }
 
+/** A line reader with a hard bound on a line: bytes without a newline past `maxLine` call onOverflow once. */
+function makeLineReader(maxLine, onLine, onOverflow) {
+  let pending = '';
+  let dead = false;
+  return (chunk) => {
+    if (dead) return;
+    pending += chunk;
+    let nl = pending.indexOf('\n');
+    while (nl !== -1) {
+      const line = pending.slice(0, nl);
+      pending = pending.slice(nl + 1);
+      if (line.length > maxLine) { dead = true; onOverflow(); return; }
+      if (line) onLine(line);
+      nl = pending.indexOf('\n');
+    }
+    if (pending.length > maxLine) { dead = true; pending = ''; onOverflow(); }
+  };
+}
+
 /**
  * runFullEngine in a child process with its own heap limit. Same options and return as runFullEngineOffThread;
  * `result.engineMeta.thread` reads 'process'. The files are written to the job's own directory by THIS process
  * and the child is sent only a path; the child writes its result to a file in that directory (capped, trimmed in
- * a stated order) and sends a path and a size: no file text and no result ever rides the IPC channel.
+ * a stated order) and says so on a bounded line protocol (engine-child.js): no file text and no result ever
+ * travels a message channel, and no message is parsed before its length is bounded.
  *
  * It NEVER runs the engine in this process. Every way a child can fail to answer rejects with `err.engineReason`:
- *   engine:out-of-memory   abort with the V8 banner, a SIGKILL nobody here sent, an abort near the heap limit
+ *   engine:out-of-memory   V8 banner with an abort, or a SIGKILL / abort with the kernel's oom_kill counter up or the
+ *                          child's last heap or RSS near its limit (an operator's kill -9 is `crashed`)
  *   engine:timeout         the deadline plus grace passed (this process killed the child)
- *   engine:could-not-start fork failed, the script is missing, the child died or errored before it was ready
+ *   engine:could-not-start spawn failed, the script is missing, the child died or errored before it was ready
  *   engine:result-too-large the child's result would not fit its cap even trimmed, or the file broke the cap
- *   engine:memory-budget   this box cannot give a child the minimum heap (scan-memory-live.js)
- *   engine:crashed         any other signal, exit code, malformed message or unreadable result
- * A message handler that throws is a crashed child, once. `threadHeapMb`, `threadKillGraceMs`, `resultMaxBytes`
- * (tests) replace the limit, the grace and the cap, `threadExecPath` the node binary; `allowAiKey` lets the AI key through.
- * @param {Parameters<typeof runFullEngine>[0] & { threadKillGraceMs?: number, threadHeapMb?: number, allowAiKey?: boolean, resultMaxBytes?: number }} opts
+ *   engine:memory-budget   the live plan (scan-memory-live.js) cannot give a child the minimum heap right now
+ *   engine:crashed         any other signal, exit code, over-long line, malformed message or unreadable result
+ * While this process is shutting down an abnormal end does not settle at all: the shutdown hands the row back
+ * with its attempt (scan-shutdown.js releaseForShutdown), exactly as an in-process scan was abandoned.
+ * A message handler that throws is a crashed child, once. Options for tests: `threadHeapMb`, `threadKillGraceMs`,
+ * `resultMaxBytes`, `threadExecPath`, `threadPlan` (a function returning a plan), `oomKillReader`.
+ * @param {Parameters<typeof runFullEngine>[0] & { threadKillGraceMs?: number, threadHeapMb?: number, allowAiKey?: boolean, resultMaxBytes?: number, threadExecPath?: string, threadPlan?: Function, oomKillReader?: Function }} opts
  * @returns {ReturnType<typeof runFullEngine>}
  */
-function runFullEngineInChild(opts) {
-  const { onModuleEnd, trust, threadKillGraceMs, threadHeapMb, allowAiKey, resultMaxBytes, threadExecPath, fileContents, ...rest } = opts || {};
-  if (!Array.isArray(fileContents)) return Promise.reject(new TypeError('fileContents must be an array of { path, content }'));
+async function runFullEngineInChild(opts) {
+  const { onModuleEnd, trust, threadKillGraceMs, threadHeapMb, allowAiKey, resultMaxBytes, threadExecPath, threadPlan, oomKillReader, fileContents, ...rest } = opts || {};
+  if (!Array.isArray(fileContents)) throw new TypeError('fileContents must be an array of { path, content }');
+  const live = require('./scan-memory-live.js'); // eslint-disable-line global-require
+  // Plan now, at this scan's start: the web process's RSS and the cgroup's limits as they are, how many children may
+  // run at once, and how large this one's heap may be. A scan the plan cannot place waits for a child to end (it does
+  // not use an attempt); a plan with no room at all defers the scan (engine:memory-budget, retried by the queue).
+  let heapMb;
+  if (threadHeapMb !== undefined && threadHeapMb !== null) {
+    heapMb = engineWorkerHeapMb(threadHeapMb);
+  } else {
+    for (;;) {
+      const plan = typeof threadPlan === 'function' ? threadPlan() : live.liveMemoryBudget();
+      if (plan.childHeapMb < 1) { threadCounts.workerCrashed += 1; throw engineError('engine:memory-budget', `no engine child can be given the minimum heap (web RSS ${plan.webRssMb} MB, cgroup high ${plan.cgroupHighMb} MB, max ${plan.cgroupMaxMb} MB)`); }
+      if (engineChildCount() < plan.concurrent) { heapMb = plan.childHeapMb; break; }
+      await waitForChildSlot();
+    }
+  }
   const carry = carriesSuppressed();
   const effectiveTrust = trust || scopedTrust();
   const notify = typeof onModuleEnd === 'function' ? AsyncResource.bind(onModuleEnd) : null;
   const { RESULT_MAX_BYTES } = require('./scan-memory-budget.js'); // eslint-disable-line global-require
   const cap = Number.isInteger(resultMaxBytes) && resultMaxBytes > 0 ? resultMaxBytes : RESULT_MAX_BYTES;
   const killAfterMs = engineWorkerKillAfterMs(rest.deadlineMs, Number.isFinite(threadKillGraceMs) && threadKillGraceMs >= 0 ? threadKillGraceMs : ENGINE_WORKER_KILL_GRACE_MS);
-  const heapMb = threadHeapMb !== undefined && threadHeapMb !== null ? engineWorkerHeapMb(threadHeapMb) : resolveWorkerHeapMb(undefined);
+  const readKills = typeof oomKillReader === 'function' ? oomKillReader : () => live.readOomKills();
+  // Job directories a dead web process left behind (PrivateTmp also clears them when the unit stops): once per process.
+  if (!globalThis[Symbol.for('gatetest.engine-job-sweep')]) { globalThis[Symbol.for('gatetest.engine-job-sweep')] = true; live.sweepOrphanJobDirs(); }
 
   return new Promise((resolve, reject) => {
-    if (heapMb < 1) { threadCounts.workerCrashed += 1; reject(engineError('engine:memory-budget', 'the box cannot give an engine child the minimum heap')); return; }
     let child;
     let job;
     let jobDir = null;
@@ -1203,8 +1321,11 @@ function runFullEngineInChild(opts) {
     let settled = false;
     let ours = false;
     let killTimer = null;
+    let exitTimer = null;
     let stderrTail = '';
     let lastMem = null;
+    let exitInfo = null;
+    const killsBefore = readKills();
     const progress = makeProgressTracker();
     const annotate = (err) => {
       const snap = progress.snapshot();
@@ -1216,48 +1337,92 @@ function runFullEngineInChild(opts) {
       return err;
     };
     const cleanup = () => {
-      if (child) { ours = true; try { child.kill('SIGKILL'); } catch { /* error-ok: already gone */ } liveChildren().delete(child); }
+      if (killTimer) clearTimeout(killTimer);
+      if (exitTimer) clearTimeout(exitTimer);
+      if (child) {
+        ours = true;
+        killGroup(child); // the child and anything it spawned (a grandchild holding a pipe cannot outlive the scan)
+        try { child.stdin.destroy(); } catch { /* error-ok: already closed */ }
+        liveChildren().delete(child);
+        releaseWaiters();
+      }
       if (jobDir) { try { fs.rmSync(jobDir, { recursive: true, force: true }); } catch { /* error-ok: the job directory is under the temp dir; the OS clears it */ } }
     };
     const settle = (fn) => {
       if (settled) return;
       settled = true;
-      if (killTimer) clearTimeout(killTimer);
       let outcome;
       try { outcome = fn(); } catch (err) { outcome = () => reject(engineError('engine:crashed', `settling failed: ${err && err.message ? err.message : err}`)); }
       cleanup();
       if (typeof outcome === 'function') outcome();
     };
-    const fail = (reason, why) => settle(() => {
-      if (reason === 'engine:out-of-memory') threadCounts.killedOutOfMemory += 1;
-      else if (reason === 'engine:timeout') threadCounts.killedDeadline += 1;
-      else threadCounts.workerCrashed += 1;
-      const err = annotate(engineError(reason, why));
-      return () => reject(err);
-    });
+    const fail = (reason, why) => {
+      if (settled) return;
+      if (processIsStopping()) {
+        // The deploy's SIGTERM reaches the whole control group. The shutdown (scan-shutdown.js) hands this scan's row back
+        // with its attempt; settling here would race it into a consumed attempt. Clean up and say nothing more.
+        settled = true;
+        cleanup();
+        console.warn(`[engine-child] ${reason}: ${why}; the process is shutting down, the queue row is released with its attempt`);
+        return;
+      }
+      settle(() => {
+        if (reason === 'engine:out-of-memory') threadCounts.killedOutOfMemory += 1;
+        else if (reason === 'engine:timeout') threadCounts.killedDeadline += 1;
+        else threadCounts.workerCrashed += 1;
+        const err = annotate(engineError(reason, why));
+        return () => reject(err);
+      });
+    };
     // Every handler goes through here: nothing a child sends or does may escape as an exception.
     const guard = (fn) => (...args) => {
       try { fn(...args); } catch (err) { fail('engine:crashed', `a handler threw: ${err && err.message ? err.message : err}`); }
     };
 
-    const readResult = (msg) => {
+    const finish = (msg) => {
       const resultPath = path.join(jobDir, 'result.json');
       if (!msg || msg.path !== resultPath || !Number.isInteger(msg.bytes) || msg.bytes < 0) return fail('engine:crashed', 'the child announced a result it did not describe');
       if (msg.bytes > cap) return fail('engine:result-too-large', `the child announced ${msg.bytes} bytes over the ${cap} byte cap`);
-      let size;
-      try { size = fs.statSync(resultPath).size; } catch (err) { return fail('engine:crashed', `the result file is missing: ${err.message}`); }
-      // Over the cap: never read; the job directory (and this file) is removed when the job settles.
-      if (size > cap) return fail('engine:result-too-large', `the result file is ${size} bytes, over the ${cap} byte cap`);
-      let parsed;
-      try { parsed = JSON.parse(fs.readFileSync(resultPath, 'utf8')); } catch (err) { return fail('engine:crashed', `the result file is not JSON: ${err.message}`); }
-      const v = validateEngineResult(parsed);
-      if (!v.ok) return fail('engine:crashed', `the result is malformed: ${v.problem}`);
+      const read = readBoundedResult(resultPath, cap);
+      if (!read.ok) return fail(read.reason, read.why);
       return settle(() => {
         threadCounts.worker += 1;
-        const r = adoptThreadResult(parsed, carry);
+        const r = adoptThreadResult(read.value, carry);
         r.engineMeta.thread = 'process';
         return () => resolve(r);
       });
+    };
+
+    const onLine = (line) => {
+      if (settled) return;
+      let msg;
+      try { msg = JSON.parse(line); } catch { fail('engine:crashed', 'the child wrote a line that is not JSON'); return; }
+      if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') { fail('engine:crashed', 'the child sent a message with no type'); return; }
+      if (msg.mem && typeof msg.mem.heapUsed === 'number' && typeof msg.mem.rss === 'number') lastMem = { heapUsed: msg.mem.heapUsed, rss: msg.mem.rss };
+      if (msg.type === 'ready') { ready = true; return; }
+      if (msg.type === 'mem') return;
+      if (msg.type === 'progress') { progress.start(msg.name); return; }
+      if (msg.type === 'module') {
+        if (msg.envelope && typeof msg.envelope.name === 'string') progress.end(msg.envelope.name, msg.envelope.duration);
+        if (notify) {
+          try { notify(msg.envelope); } catch { /* error-ok: a failing progress hook never stops the scan (as in-process) */ }
+        }
+        return;
+      }
+      if (msg.type === 'done') { finish(msg); return; }
+      if (msg.type === 'result-too-large') { fail('engine:result-too-large', `the child's result was ${Number(msg.bytes) || 0} bytes, over the ${cap} byte cap even trimmed`); return; }
+      if (msg.type === 'error') { fail('engine:crashed', `the engine threw: ${String(msg.message).slice(0, 300)}`); return; }
+      fail('engine:crashed', `the child sent an unknown message type "${String(msg.type).slice(0, 40)}"`);
+    };
+
+    const judgeExit = () => {
+      if (settled || !exitInfo) return;
+      const { code, signal } = exitInfo;
+      const how = signal ? `killed by ${signal}` : `exited with code ${code}`;
+      if (!ready) { fail('engine:could-not-start', `the child ${how} before it was ready${stderrTail ? ` (${stderrTail.trim().split('\n').pop().slice(0, 200)})` : ''}`); return; }
+      const killsAfter = readKills();
+      const oomKillsRose = typeof killsBefore === 'number' && typeof killsAfter === 'number' && killsAfter > killsBefore;
+      fail(classifyChildEnd({ code, signal, stderrTail, ours, mem: lastMem, heapMb, oomKillsRose }), `${how}${OOM_BANNER_RE.test(stderrTail) ? ' (V8 out-of-memory banner)' : ''}${oomKillsRose ? ' (the cgroup oom_kill counter rose)' : ''}`);
     };
 
     try {
@@ -1265,13 +1430,12 @@ function runFullEngineInChild(opts) {
       const root = path.join(jobDir, 'ws');
       fs.mkdirSync(root);
       const writeStats = writeFilesToWorkspace(root, fileContents);
-      child = fork(/* turbopackIgnore: true */ resolveEngineChildScript(), [], {
-        execArgv: [`--max-old-space-size=${heapMb}`],
+      // Own process group (detached) so a kill reaches the child's own children; stdio: stdin carries the job line and
+      // then stays open as the liveness channel, fd 3 is the child's bounded line protocol, stderr is capped here.
+      child = spawn(threadExecPath || process.execPath, [`--max-old-space-size=${heapMb}`, resolveEngineChildScript(), '--engine-child'], {
         env: engineChildEnv(process.env, allowAiKey === true),
-        stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
-        serialization: 'advanced',
-        detached: false,
-        ...(threadExecPath ? { execPath: threadExecPath } : {}),
+        stdio: ['pipe', 'ignore', 'pipe', 'pipe'],
+        detached: true,
       });
       job = { ...rest, ...(effectiveTrust ? { trust: effectiveTrust } : {}), preparedWorkspace: { root, writeStats }, resultPath: path.join(jobDir, 'result.json'), resultMaxBytes: cap, heapMb };
     } catch (err) {
@@ -1284,39 +1448,19 @@ function runFullEngineInChild(opts) {
     liveChildren().add(child);
     child.stderr.on('data', guard((d) => { stderrTail = (stderrTail + d.toString('utf8')).slice(-CHILD_STDERR_CAP_BYTES); }));
     child.stderr.on('error', guard(() => {}));
+    child.stdin.on('error', guard(() => {})); // a child that is already gone: the exit event judges it
+    const reader = makeLineReader(CHILD_MAX_LINE_BYTES, guard(onLine), guard(() => fail('engine:crashed', `the child wrote a line over ${CHILD_MAX_LINE_BYTES} bytes`)));
+    child.stdio[3].setEncoding('utf8');
+    child.stdio[3].on('data', guard(reader));
+    child.stdio[3].on('error', guard(() => {}));
     killTimer = setTimeout(guard(() => fail('engine:timeout', `no result ${Math.round(killAfterMs / 1000)} s after the scan started (deadline plus grace)`)), killAfterMs);
     killTimer.unref();
-    child.on('message', guard((msg) => {
-      if (settled) return;
-      if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') { fail('engine:crashed', 'the child sent a message with no type'); return; }
-      if (msg.mem && typeof msg.mem.heapUsed === 'number' && typeof msg.mem.rss === 'number') lastMem = { heapUsed: msg.mem.heapUsed, rss: msg.mem.rss };
-      if (msg.type === 'ready') {
-        ready = true;
-        child.send(job, guard((err) => { if (err) fail('engine:could-not-start', `could not hand the job to the child: ${err.message}`); }));
-        return;
-      }
-      if (msg.type === 'mem') return;
-      if (msg.type === 'progress') { progress.start(msg.name); return; }
-      if (msg.type === 'module') {
-        if (msg.envelope && typeof msg.envelope.name === 'string') progress.end(msg.envelope.name, msg.envelope.duration);
-        if (notify) {
-          try { notify(msg.envelope); } catch { /* error-ok: a failing progress hook never stops the scan (as in-process) */ }
-        }
-        return;
-      }
-      if (msg.type === 'done') { readResult(msg); return; }
-      if (msg.type === 'result-too-large') { fail('engine:result-too-large', `the child's result was ${Number(msg.bytes) || 0} bytes, over the ${cap} byte cap even trimmed`); return; }
-      if (msg.type === 'error') { fail('engine:crashed', `the engine threw: ${String(msg.message).slice(0, 300)}`); return; }
-      fail('engine:crashed', `the child sent an unknown message type "${String(msg.type).slice(0, 40)}"`);
-    }));
+    child.stdin.write(`${JSON.stringify(job)}\n`);
     child.on('error', guard((err) => fail(ready ? 'engine:crashed' : 'engine:could-not-start', err && err.message ? err.message : String(err))));
-    child.on('disconnect', guard(() => { /* the exit event classifies; a disconnect alone is not an answer */ }));
-    child.on('close', guard((code, signal) => {
-      if (settled) return;
-      const how = signal ? `killed by ${signal}` : `exited with code ${code}`;
-      if (!ready) { fail('engine:could-not-start', `the child ${how} before it was ready${stderrTail ? ` (${stderrTail.trim().split('\n').pop().slice(0, 200)})` : ''}`); return; }
-      fail(classifyChildEnd({ code, signal, stderrTail, ours, mem: lastMem, heapMb }), `${how}${OOM_BANNER_RE.test(stderrTail) ? ' (V8 out-of-memory banner)' : ''}`);
-    }));
+    // 'exit' judges the child even when a grandchild holds a pipe open (then 'close' never comes); the short grace lets
+    // the child's last lines on fd 3 arrive first, and 'close' (all pipes ended) judges at once.
+    child.on('exit', guard((code, signal) => { exitInfo = { code, signal }; exitTimer = setTimeout(guard(judgeExit), EXIT_GRACE_MS); }));
+    child.on('close', guard((code, signal) => { exitInfo = exitInfo || { code, signal }; judgeExit(); }));
   });
 }
 
@@ -1327,7 +1471,9 @@ module.exports = {
   runFullEngineInChild,
   resolveEngineChildScript,
   engineChildEnv,
-  isOutOfMemoryExit,
+  readBoundedResult,
+  countStructuralTokens,
+  makeLineReader,
   classifyChildEnd,
   validateEngineResult,
   boundEngineResult,

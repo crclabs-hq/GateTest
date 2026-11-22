@@ -27,9 +27,11 @@
  *   full, scan_fix        → CLI engine, `full` suite
  *   nuclear               → CLI engine, `nuclear` suite
  *
- * `GATETEST_DISABLE_CLI_ENGINE=1` forces runTier everywhere (emergency lever);
- * a CLI crash or empty materialisation also falls back to runTier so the
- * customer gets honest partial coverage rather than nothing.
+ * `GATETEST_DISABLE_CLI_ENGINE=1` forces runTier everywhere (emergency lever).
+ * A CLI-engine failure does NOT fall back to runTier: the engine runs in a child
+ * process and any way it fails to answer is NOT CHECKED with a reason
+ * (`engineNotChecked`, scan-memory-budget.js ENGINE_REASONS), because running the
+ * same input again on the web process's heap is what ended it (KI 221).
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
