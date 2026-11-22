@@ -129,9 +129,8 @@ const MISSING_SUBJECT_RE = /\bplaceholders?\s+(?:is|are)\s+missing\b/gi; // the 
  * stand-in word is quiet only when EVERY word is in this vocabulary and the words take one of these shapes
  * (W is the word the rule is named for, T a tail):
  *   S1  [prefix] SHOW-VERB det [modifiers] W [property noun] T       "Shows an upload W after the block"
- *   S1b [prefix] MODAL [..] hide det [modifiers] W [property noun] [T]   "it would hide its W" (a bare imperative
- *       "hide the W" fires, as a bare "replace" or "clear" does; a third person "hides" / "clears" takes S1b' below)
- *   S1b' [prefix] hides|clears det [modifiers] W [property noun] [A]    "hides the W when loaded" (the stand-in goes away)
+ *   S1b [prefix] hides|clears|MODAL hide det [modifiers] W [property noun] [A]   "would hide its W", "hides the W when loaded"
+ *       (a bare imperative "hide the W" fires, as a bare "replace" or "clear" does)
  *   S1c [prefix] SWAP-VERB det [modifiers] W [property noun] [T|U]   "Replaces the W with markdown"
  *   S1d [prefix] MEASURE-VERB [det] [modifiers] W [property noun] [T|U]   "Calculate W height from the font size"
  *   S2  [det] [modifiers] W [property noun] is|are STATE T           "the W is shown until load"
@@ -141,8 +140,8 @@ const MISSING_SUBJECT_RE = /\bplaceholders?\s+(?:is|are)\s+missing\b/gi; // the 
  * words, or when / while + a word of `whenStates` (an empty / loading / fetching state) and no word of
  * `completeWords`. `after` never qualifies, and neither does `when` + loaded / load. A stand-in that goes away
  * (`goneStates`, `goneVerbs3`, a third person hides / clears / replaces / swaps) takes any tail A (`tailOpeners`).
- * Known quiet class: a bare measure imperative ("calculate the W height", "position W") is sizing, not a stand-in
- * shown to the user. U is a from / with tail, allowed only after a swap or measure verb. In a tail, the words in
+ * Known quiet class: a bare measure imperative ("calculate the W height") is sizing. U is a from / with tail,
+ * allowed only after a swap or measure verb. In a tail, the words in
  * `conditioned` (data, value, content, list, empty) stay only beside a load or empty-state word in
  * `conditions`. A word outside the vocabulary anywhere makes the comment fire.
  */
@@ -174,8 +173,7 @@ const alt = (list) => `(?:${list.join('|')})`;
 const UI_VOCABULARY = new Set(Object.entries(UI_COMMENT_GRAMMAR).filter(([k, v]) => Array.isArray(v) && k !== 'conditioned' && k !== 'conditions').flatMap(([, v]) => v).concat(WORD, 'is', 'are', 'stays', 'gets', 'was', 'were'));
 const G = UI_COMMENT_GRAMMAR;
 const TEMPORAL_TAIL = ` ${alt(G.tailOpeners)}(?: [a-z-]+){1,${G.max.tail}}`;
-// A tail that says the stand-in is TEMPORARY: until / during / before + words, or when / while + an empty / loading
-// state word with no completion word (loaded, load, mounted...). `after`, and `when` + loaded, are not temporary.
+// A TEMPORARY tail: until / during / before + words, or when / while + an empty / loading state and no completion word.
 const TEMP_TAIL = ` (?:${alt(G.tempOpeners)}(?: [a-z-]+){1,${G.max.tail}}|${alt(G.stateOpeners)}(?=(?: [a-z-]+){1,${G.max.tail}}$)(?!(?: [a-z-]+)* ${alt(G.completeWords)}(?= |$))(?: [a-z-]+)*? ${alt(G.whenStates)}(?: [a-z-]+)*)`;
 const ANY_TAIL = ` ${alt([...G.tailOpeners, ...G.measureOpeners])}(?: [a-z-]+){1,${G.max.tail}}`;
 const DETERMINER = alt(['the', 'a', 'an', 'its', 'this', 'that', 'each']);
