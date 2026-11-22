@@ -16,7 +16,8 @@
 
 const MODULES = require('./mcp-remote-modules.json');
 const { loggedFailure, customerApiError, redactForLog } = require('./api-error');
-const { customerModules } = require('./customer-scan-payload');
+const { customerModules, customerFindings } = require('./customer-scan-payload');
+const { customerFixError, customerReason } = require('./not-checked-copy');
 
 /** The text of a failed hosted call: the body's `code` gives an authored sentence, otherwise `HTTP <status>`; `error` is logged, never returned. */
 function hostedFailure(where, status, data) {
@@ -24,16 +25,35 @@ function hostedFailure(where, status, data) {
   return customerApiError(data, `HTTP ${Number.isInteger(status) ? status : 0}`);
 }
 
-/** A hosted result body reduced to its closed key list: numbers, booleans and short plain strings, never free text. */
-const SCALAR_KEYS = ['url', 'repoUrl', 'grade', 'healthScore', 'totalIssues', 'totalFindings', 'errorCount', 'warningCount', 'duration', 'tier', 'prUrl', 'pullRequestUrl'];
-function closedBody(data) {
+/**
+ * A hosted result body as the client gets it: every key main returned is kept EXCEPT the ones that carried free text
+ * from a failure path, so a report still has its score, grade, counts, header and findings.
+ *   dropped at the top level: error, stack, hint, diagnostic, message, reason, engineMeta, persistence, raw
+ *     (an exception's text or an internal record); modules[].error etc. go through the module serializer.
+ *   mapped: modules -> customerModules; findings and topFindings -> the per-finding mapper (customerFindings);
+ *     errors -> customerFixError; failedFiles[].reason -> customerReason.
+ * Nested objects keep their keys (depth 4), minus the same free-text keys, strings capped at 2000 characters.
+ */
+const REPORT_DROP = new Set(['error', 'stack', 'hint', 'diagnostic', 'reason', 'engineMeta', 'persistence', 'raw']);
+function scrubNested(v, depth) {
+  if (typeof v === 'string') return v.slice(0, 2000);
+  if (!v || typeof v !== 'object' || depth > 4) return depth > 4 ? undefined : v;
+  if (Array.isArray(v)) return v.slice(0, 500).map((x) => scrubNested(x, depth + 1));
   const out = {};
-  if (!data || typeof data !== 'object') return out;
-  for (const k of SCALAR_KEYS) {
-    const v = data[k];
-    if (typeof v === 'number' || typeof v === 'boolean' || (typeof v === 'string' && v.length <= 300 && !/[\n\r]/.test(v))) out[k] = v;
+  for (const [k, x] of Object.entries(v)) if (!REPORT_DROP.has(k)) out[k] = scrubNested(x, depth + 1);
+  return out;
+}
+function closedBody(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(data)) {
+    if (REPORT_DROP.has(k) || k === 'message') continue;
+    if (k === 'modules') out.modules = customerModules(v);
+    else if (k === 'findings' || k === 'topFindings') out[k] = customerFindings(v);
+    else if (k === 'errors' && Array.isArray(v)) out.errors = v.slice(0, 200).map((e) => customerFixError(String(e)));
+    else if (k === 'failedFiles' && Array.isArray(v)) out.failedFiles = v.slice(0, 200).map((f) => ({ file: f && typeof f.file === 'string' ? f.file : null, issues: f && f.issues, reason: customerReason(f && f.reason) }));
+    else out[k] = scrubNested(v, 0);
   }
-  if (Array.isArray(data.modules)) out.modules = customerModules(data.modules);
   return out;
 }
 

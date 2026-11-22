@@ -52,6 +52,7 @@
 // ONE definition of the budget-cut sentence and the state names: the engine's
 // own gate-status.js (the console banner and the CLI summary use the same).
 const { unreadCauseText } = require('./oversize-read');
+const { moduleLabel } = require('./module-label');
 const { customerReason, customerCoverageReason } = require('./not-checked-copy');
 const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
@@ -457,7 +458,8 @@ function budgetCutOf(scanResult) {
  * the findings the other modules produced are shown beside it.
  */
 function crashVerdictSentence(cut) {
-  const shown = cut.crashed.slice(0, 3).map((n) => `\`${n}\``);
+  // The customer label, never the raw engine id.
+  const shown = cut.crashed.slice(0, 3).map((n) => moduleLabel(n));
   const names = shown.join(', ') + (cut.crashedCount > shown.length ? `${shown.length ? ', ' : ''}+${cut.crashedCount - shown.length} more` : '');
   if (cut.status === 'NOT_CHECKED') {
     return `${GATE_SHAPES.NOT_CHECKED} Not checked: no module completed (${names} did not complete) — nothing was inspected, this is not a pass.`;
