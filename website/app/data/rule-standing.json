@@ -28,9 +28,9 @@
   },
   "counts": {
     "proven": 0,
-    "warning": 54,
+    "warning": 56,
     "unproven": 59,
-    "total": 113
+    "total": 115
   },
   "unstableIds": [
     "quality:console.log/debug/info found",
@@ -147,6 +147,8 @@
     {"ruleId":"security:sql-injection","module":"security","n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":false,"standing":"warning","reason":"not yet proven: no control pair; no judged findings; needs at least 20 judged findings with a lower bound of 0.95; protected family \"injection\": never below warning","controlPairs":0,"demoted":false,"observed":7},
     {"ruleId":"security:template auto-escaping disabled (XSS)","module":"security","n":1,"tp":1,"fp":0,"lowerBound":0.2065,"controlPair":false,"standing":"warning","reason":"not yet proven: no control pair; 1 judged finding, 0 false positives, precision lower bound 0.2065; needs at least 20 judged findings with a lower bound of 0.95; protected family \"injection\": never below warning","controlPairs":0,"demoted":false,"observed":1},
     {"ruleId":"security:weak-password-policy","module":"security","n":1,"tp":1,"fp":0,"lowerBound":0.2065,"controlPair":true,"standing":"warning","reason":"not yet proven: 1 judged finding, 0 false positives, precision lower bound 0.2065; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":2,"demoted":false,"observed":1},
+    {"ruleId":"security:webview-navigation-without-gesture","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":1,"demoted":false,"observed":0},
+    {"ruleId":"security:webview-whitelist-bypasses-handler","module":null,"n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":true,"standing":"warning","reason":"not yet proven: no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":1,"demoted":false,"observed":0},
     {"ruleId":"sql:add-notnull-no-default","module":"sqlMigrations","n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":false,"standing":"unproven","reason":"not yet proven: no control pair; no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":0,"demoted":false,"observed":1},
     {"ruleId":"sql:drop-column","module":"sqlMigrations","n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":false,"standing":"unproven","reason":"not yet proven: no control pair; no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":0,"demoted":false,"observed":1},
     {"ruleId":"sql:drop-table","module":"sqlMigrations","n":0,"tp":0,"fp":0,"lowerBound":null,"controlPair":false,"standing":"unproven","reason":"not yet proven: no control pair; no judged findings; needs at least 20 judged findings with a lower bound of 0.95","controlPairs":0,"demoted":false,"observed":2},
