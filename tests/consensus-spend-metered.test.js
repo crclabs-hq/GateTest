@@ -102,6 +102,38 @@ describe('consensus second leg: booked on the same per-request tracker', () => {
     assert.strictEqual(tracker.external[0].inputTokens, 200);
   });
 
+  test('usage that is not a finite non-negative integer is treated as absent and estimated (no throw)', async () => {
+    const bad = [{ promptTokens: NaN, completionTokens: 5 }, { promptTokens: -5, completionTokens: 5 }, { promptTokens: 'abc', completionTokens: 5 },
+      undefined, { promptTokens: Infinity, completionTokens: 5 }, { promptTokens: 1.5, completionTokens: 5 }];
+    for (const usage of bad) {
+      const tracker = createTrackerForTier('nuclear');
+      const { consensus } = stubs({ ok: true, status: 200, text: FENCE, usage });
+      await consensus.runConsensus({ ...CALL, claudeCall, meter: buildConsensusMeter({ tracker, automatic: false, checkSpend: allowSpend }) });
+      const leg = tracker.snapshot().external[0];
+      assert.ok(leg, `booked for ${String(usage && usage.promptTokens)}`);
+      assert.strictEqual(leg.estimated, true);
+      assert.strictEqual(leg.inputTokens, Math.ceil(('sys' + 'user prompt').length / 3));
+      assert.ok(Number.isFinite(leg.usd) && leg.usd > 0);
+    }
+  });
+
+  test('a huge but valid count (1e15) is booked as given and aborts the tracker', async () => {
+    const tracker = createTrackerForTier('nuclear');
+    const { consensus } = stubs({ ok: true, status: 200, text: FENCE, usage: { promptTokens: 1e15, completionTokens: 1 } });
+    await consensus.runConsensus({ ...CALL, claudeCall, meter: buildConsensusMeter({ tracker, automatic: false, checkSpend: allowSpend }) });
+    const leg = tracker.snapshot().external[0];
+    assert.strictEqual(leg.estimated, false);
+    assert.strictEqual(leg.inputTokens, 1e15);
+    assert.strictEqual(tracker.aborted, true);
+  });
+
+  test('a failed call with unusable usage books nothing', async () => {
+    const tracker = createTrackerForTier('nuclear');
+    const { consensus } = stubs({ ok: false, status: 500, text: '', usage: { promptTokens: NaN, completionTokens: -1 }, rawError: 'x' });
+    await consensus.runConsensus({ ...CALL, claudeCall, meter: buildConsensusMeter({ tracker, automatic: false, checkSpend: allowSpend }) });
+    assert.strictEqual(tracker.external.length, 0);
+  });
+
   test('external spend pushes the tracker over the shared cap (the next primary call is refused)', () => {
     const tracker = createTrackerForTier('nuclear', { maxUsd: 0.001 });
     tracker.recordExternal({ provider: 'openai', model: 'gpt-4o', inputTokens: 1000, outputTokens: 500 });
@@ -237,6 +269,7 @@ describe('ledger', () => {
     assert.ok(Math.abs(server.usd - usd) < 1e-9);
     assert.strictEqual(customer.suite, 'nuclear:openai~est');
     assert.strictEqual(customer.key_owner, 'gatetest');
+    assert.strictEqual(customer.model_tier, 'standard', 'priced at or under the cheap model, not labelled deep');
     assert.strictEqual(customer.tokens_in, 1000);
     // The outer catch of the same request books again: nothing is written twice.
     const second = await bookExternalSpend({ sql, automatic: true, snap: tracker.snapshot(), run: tracker, customerEvent });

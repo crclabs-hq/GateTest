@@ -57,7 +57,7 @@ const {
 // module needs. Requiring across the website/src boundary this direction
 // (website -> src/core) is the existing pattern — see e.g.
 // website/app/lib/try-fix.js requiring '../../../src/core/shipped-rules'.
-const { usdFor } = require('../../../src/core/budget-tracker');
+const { usdFor, priceFor } = require('../../../src/core/budget-tracker');
 
 // Never resolves to any customer identity `accountKeysForApiKey` can return
 // (those are always `em:`, `apikey:`, `stripe:`, `checkout:`, or `org:`
@@ -294,6 +294,19 @@ async function bookFixSpend({ sql, automatic, snap, model, run } = {}) {
   return out;
 }
 
+// model_tier is documented as 'standard' | 'deep' (usage-ledger.js). A
+// second-provider model is not the cheap engine model, so modelTierFor would
+// call it 'deep'; label it by what its price implies instead: standard when it
+// costs no more per output token than the cheap model, else deep.
+function externalTierFor(model) {
+  try {
+    const { CHEAP_MODEL } = require('./engine-models');
+    return priceFor(model).output <= priceFor(CHEAP_MODEL).output ? 'standard' : 'deep';
+  } catch {
+    return 'deep';
+  }
+}
+
 // How many second-provider legs of one fix run are already booked, per ledger
 // (the customer's own meter, the server account), so the normal path and the
 // outer BUDGET_EXCEEDED catch of the same request never book a leg twice.
@@ -333,7 +346,7 @@ async function bookExternalSpend({ sql, automatic, snap, run, customerEvent } = 
           tokensOut: leg.outputTokens,
           usdEstimated: leg.usd,
           keyOwner: 'gatetest',
-          modelTier: modelTierFor(leg.model),
+          modelTier: externalTierFor(leg.model),
         }, { sql });
       } catch (err) {
         // error-ok: observability write; the leg already ran and was booked on the tracker.

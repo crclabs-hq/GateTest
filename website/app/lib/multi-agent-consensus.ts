@@ -224,8 +224,12 @@ export async function runConsensus(input: ConsensusInput): Promise<ConsensusResu
       userPrompt: input.userPrompt,
       maxTokens: input.maxTokens,
     });
-    let tokensIn = r.usage.promptTokens;
-    let tokensOut = r.usage.completionTokens;
+    // A usage value that is not a finite non-negative integer (NaN, negative,
+    // Infinity, a string, a missing object) is absent, never booked as given.
+    const isCount = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0;
+    const reported = isCount(r.usage?.promptTokens) && isCount(r.usage?.completionTokens);
+    let tokensIn = reported ? r.usage.promptTokens : 0;
+    let tokensOut = reported ? r.usage.completionTokens : 0;
     let estimated = false;
     if (r.ok && tokensIn === 0 && tokensOut === 0) {
       // A successful reply that reports no usage still cost money: count it
