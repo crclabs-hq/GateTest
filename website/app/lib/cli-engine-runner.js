@@ -41,7 +41,7 @@ const { expandOneHop, repoWideModules, diffScopeSentence, diffScopeLimit } = req
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
 const { loggedFailure } = require('./api-error');
-const { relativiseWorkPaths } = require('./not-checked-copy');
+const { stripWorkRoot } = require('./not-checked-copy');
 
 /**
  * @typedef {{ path: string; content: string }} RepoFile
@@ -152,8 +152,16 @@ function writeFilesToWorkspace(workspaceRoot, fileContents) {
  * @param {unknown} value
  * @param {string} workspaceRoot
  */
-function relativiseResult(value, workspaceRoot, depth = 0) {
-  if (typeof value === 'string') return relativiseWorkPaths(value, workspaceRoot);
+/** The workspace root and its realpath twin (a macOS tmpdir is /var/... but resolves under /private). */
+function rootsOf(workspaceRoot) {
+  let real = workspaceRoot;
+  try { real = fs.realpathSync(workspaceRoot); } catch { /* error-ok — the workspace may already be gone; the plain root still applies */ }
+  return [workspaceRoot, real];
+}
+
+function relativiseResult(value, rootOrRoots, depth = 0) {
+  const workspaceRoot = rootOrRoots;
+  if (typeof value === 'string') return stripWorkRoot(value, workspaceRoot);
   if (depth > 6 || !value || typeof value !== 'object') return value;
   if (Array.isArray(value)) return value.map((v) => relativiseResult(v, workspaceRoot, depth + 1));
   const out = {};
@@ -666,7 +674,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     const translated = translateSummary(summary);
     const diffScopeMeta = scope ? diffScopeMetaOf({ scope, base: diffScope.base, summary, engine: summaryEngine, filesInRepo: writeStats.filesWritten, treeCapped: diffScope.treeCapped === true, filesInTree: diffScope.filesInTree }) : null;
     return {
-      modules: relativiseResult(translated.modules, workspaceRoot),
+      modules: relativiseResult(translated.modules, rootsOf(workspaceRoot)),
       totalIssues: translated.totalIssues,
       // Ranked, cross-module-deduped findings from src/core/finding-registry
       // (severity/confidence/file/line intact — the flat `details` strings
@@ -675,7 +683,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // hid ride along, flagged, so the executor attributes them to the change
       // (`inDiff`); the worker splits them back out (trust-context splitCarried).
       findings: [
-        ...(Array.isArray(summary.findings) ? relativiseResult(summary.findings.slice(0, 500), workspaceRoot) : []),
+        ...(Array.isArray(summary.findings) ? relativiseResult(summary.findings.slice(0, 500), rootsOf(workspaceRoot)) : []),
         ...(carriesSuppressed() ? carryAsFindings(summary.trust) : []),
       ],
       findingSummary: summary.findingSummary || null,

@@ -321,45 +321,59 @@ function isRepoRelativePath(p) {
 }
 
 /**
- * The scan workspace is `<tmpdir>/gatetest-scan-XXXXXX/` (cli-engine-runner.js mkdtemp: a six-character suffix); the
- * customer's files sit directly under it, so an absolute path under it is the customer's own repo-relative path with our
- * prefix on. Strip exactly that root, never anything past it. The runner passes the real root; the pattern is the
- * boundary's backstop for a root it was not told (it matches only the mkdtemp shape, so a customer directory named
- * `scan-work` or `scan-work-x` is left alone).
+ * A scan workspace is `<tmpdir>/gatetest-scan-XXXXXX/` (cli-engine-runner.js mkdtemp, a six-character suffix); the
+ * customer's files sit directly under it, so an absolute path under it is the customer's own repo-relative path with
+ * our prefix on. `stripWorkRoot` removes exactly the REAL root the runner passes (and its realpath twin), with or
+ * without the trailing slash, and nothing past it. A finding's text is the customer's content: nothing else changes it.
+ * @param {unknown} text @param {string|string[]} [roots]
  */
-const WORK_ROOT = /(?:\/private)?(?:\/[\w.@+-]+)*\/gatetest-scan-[A-Za-z0-9]{6}\//g;
-/** @param {unknown} text @param {string} [workspaceRoot] */
-function relativiseWorkPaths(text, workspaceRoot) {
+function stripWorkRoot(text, roots) {
   if (typeof text !== 'string') return '';
   let out = text;
-  if (typeof workspaceRoot === 'string' && workspaceRoot.length > 1) {
-    const root = workspaceRoot.replace(/\/+$/, '');
-    const bare = root.replace(/^\/private(?=\/)/, '');
-    // The longer (/private realpath) form first, or stripping the bare root would leave a stray `/private` behind.
-    for (const r of ['/private' + bare, bare]) out = out.split(r + '/').join('');
-  }
-  return out.replace(WORK_ROOT, '');
+  const list = (Array.isArray(roots) ? roots : [roots]).filter((r) => typeof r === 'string' && r.length > 1).map((r) => r.replace(/\/+$/, ''));
+  const all = new Set();
+  for (const r of list) { const bare = r.replace(/^\/private(?=\/)/, ''); all.add('/private' + bare); all.add(bare); }
+  // The longer (/private realpath) form first, or stripping the bare root would leave a stray `/private` behind.
+  for (const r of [...all].sort((x, y) => y.length - x.length)) out = out.split(r + '/').join('').split(r).join('');
+  return out;
 }
 
 /**
- * Signatures a customer's code cannot legitimately produce in a finding sentence about their repository: our own box
- * prefixes, Node's internal frames, a V8 stack frame with line and column in parentheses. Finding text is product
- * content about the customer's code, so it may name env vars, IPs, localhost, absolute paths and "Error": decided by
- * provenance, not by guessing from content.
+ * For a NON-finding field (an error or a reason) when the runner did not say where the workspace was: the mkdtemp
+ * shape only (`gatetest-scan-` plus six characters), so a customer directory named `scan-work` is never touched.
+ * With a root passed this is exactly `stripWorkRoot`; findings never take the pattern.
+ * @param {unknown} text @param {string|string[]} [roots]
  */
-const INTERNALS = [
-  /\/(?:opt|var\/lib|srv|home)\/gatetest(?:[\w.-]*)(?:\/|\b)/,
-  /\bnode:internal\//,
-  /\n\s+at\s+[^\n]*\([^\n]*:\d+:\d+\)/,
-  /\bgatetest-scan-[A-Za-z0-9]{6}\b/,
-];
-const TOKEN_URL = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi;
-function maskTokenUrls(text) {
-  return typeof text === 'string' ? text.replace(TOKEN_URL, '$1[redacted]@') : '';
+const WORK_ROOT = /(?:\/private)?(?:\/[\w.@+-]+)*\/gatetest-scan-[A-Za-z0-9]{6}\//g;
+function relativiseWorkPaths(text, roots) {
+  if (typeof text !== 'string') return '';
+  const hasRoot = (Array.isArray(roots) ? roots : [roots]).some((r) => typeof r === 'string' && r.length > 1);
+  return hasRoot ? stripWorkRoot(text, roots) : text.replace(WORK_ROOT, '');
 }
+
+/**
+ * The only two places a customer's finding can name that are OUR box: segment-exact, so `/opt/gatetest-clone/x` and
+ * `/var/lib/gatetest-data/db` are the customer's own and pass verbatim. Finding text is otherwise the customer's
+ * content (a stack trace in their fixture, a finding about `node:internal/errors`) and is never pattern-tested.
+ */
+const BOX_PREFIX = /(?:^|[\s(`'"=:,[])\/(?:opt|var\/lib)\/gatetest(?![\w.-])/;
 function leaksInternals(text) {
-  return typeof text !== 'string' || INTERNALS.some((re) => re.test(text));
+  return typeof text !== 'string' || BOX_PREFIX.test(text);
 }
+
+/**
+ * A finding's `file`: relative, no NUL or newline, no `..` segment. Every other character is legal
+ * (parentheses, brackets, `@`, spaces, dots, `+`, unicode): `app/(chat)/api/chat/route.ts`, `pages/[...slug].tsx`.
+ */
+function isFindingFilePath(p) {
+  if (typeof p !== 'string' || p.length === 0 || p.length > 500) return false;
+  if (/[\u0000\r\n]/.test(p) || p.startsWith('/') || p.startsWith('\\') || /^[A-Za-z]:[\\/]/.test(p)) return false;
+  return !p.split(/[\\/]/).includes('..');
+}
+
+/** A finding's rule id: an id shape, or the field is dropped. */
+// Real engine ids carry file paths, spaces, `*`, parentheses and quotes (`secrets:gitignore-*.key`, `quality:unused-import:app/(dashboard)/layout.tsx:use`), so the shape is "one short printable line, no markup", not an identifier charset.
+const RULE_ID = /^[^\u0000-\u001f\u007f<>`]{1,200}$/;
 
 /** The detail lines our own runners write when a module could not finish (scan-modules/*.ts). */
 const AUTHORED_DETAILS = new Set([
@@ -369,13 +383,14 @@ const AUTHORED_DETAILS = new Set([
 ]);
 
 /**
- * One module detail line: the engine's own finding line passes unchanged (work-root prefix off, token URLs masked);
- * a line carrying one of our internals signatures, or no text at all, becomes the "could not complete" sentence.
+ * One module detail line (a finding line the engine wrote about the customer's code): it passes unchanged unless it
+ * names one of OUR two box prefixes; the real workspace root comes off. Empty or non-text, and our own runner's
+ * "Module error: ..." wording, become the "could not complete" sentence.
+ * @param {unknown} line @param {string|string[]} [workspaceRoot]
  */
-/** @param {unknown} line @param {string} [workspaceRoot] */
 function customerDetail(line, workspaceRoot) {
   if (typeof line !== 'string' || !line.trim()) return PHRASES.failed;
-  const text = maskTokenUrls(relativiseWorkPaths(line, workspaceRoot));
+  const text = stripWorkRoot(line, workspaceRoot);
   if (AUTHORED_DETAILS.has(text)) return text;
   // "Module error: ..." / "Module failed: ..." is our own runner's wording for a module that crashed, never a finding about the customer's code.
   if (/^module (?:error|failed)\b/i.test(text)) return PHRASES.failed;
@@ -453,8 +468,10 @@ function customerSummary(summary, notCheckedCount, totalModules) {
 
 module.exports = {
   relativiseWorkPaths,
+  stripWorkRoot,
   leaksInternals,
-  maskTokenUrls,
+  isFindingFilePath,
+  RULE_ID,
   FAILED_SENTENCE,
   customerFailure,
   customerNotCheckedList,

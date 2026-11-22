@@ -36,7 +36,11 @@ const VENDOR_NEUTRAL_LABELS = {
  */
 const CUSTOMER_LABELS = {
   cookieSecurity: 'Cookies',
-  performance: 'Performance audit',
+  // The wording /scan/status showed before it shared this table (main's four: syntax, lint, aiReview, performance).
+  syntax: 'Syntax validation',
+  lint: 'Linting checks',
+  aiReview: 'AI code review',
+  performance: 'Performance',
   liveCrawler: 'Live page crawl',
   runtimeErrors: 'Browser errors',
   explorer: 'Interaction exploration',

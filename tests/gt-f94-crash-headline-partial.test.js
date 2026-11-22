@@ -136,7 +136,7 @@ describe('GT-F.94 hosted scans: a crash is partial, never Passed', () => {
       assert.strictEqual(v.partial, 'PARTIAL');
       assert.deepStrictEqual(v.cut.crashed, ['syntax']);
       assert.strictEqual(v.cut.byBudget, false);
-      assert.match(v.reason, /^◐ Partial: \d+ of \d+ modules completed; 1 did not complete \(`syntax`\) — this is not a pass\./);
+      assert.match(v.reason, /^◐ Partial: \d+ of \d+ modules completed; 1 did not complete \(Syntax validation\) — this is not a pass\./);
       assert.strictEqual(verdict.gradeWithheldOf(crashOnly), 'PARTIAL');
       assert.strictEqual(verdict.scoreForStorage(crashOnly), null);
       assert.strictEqual(verdict.checkedOf(crashOnly), 'partial');
@@ -325,7 +325,8 @@ describe('GT-F.94 paid-scan read paths keep the crash (Stripe metadata)', () => 
     assert.strictEqual(r.checked, 'partial');
     assert.strictEqual(r.partial.status, 'PARTIAL');
     assert.deepStrictEqual(r.partial.crashed, ['syntax']);
-    assert.match(r.partial.sentence, /`syntax`/);
+    assert.match(r.partial.sentence, /\(Syntax validation\)/);
+    assert.doesNotMatch(r.partial.sentence, /`syntax`/);
     assert.doesNotMatch(r.partial.sentence, /budget/i);
     // the very function the live path uses gives the same answer for the live result
     assert.strictEqual(verdict.partialSummaryOf(crashOnly).status, r.partial.status);
@@ -413,7 +414,8 @@ describe('GT-F.94 a stored crash row names the module, not the time budget', () 
     assert.strictEqual(v.checked, 'partial');
     assert.strictEqual(v.partial.status, 'PARTIAL');
     assert.deepStrictEqual(v.partial.crashed, ['syntax']);
-    assert.match(v.partial.sentence, /`syntax`/);
+    assert.match(v.partial.sentence, /\(Syntax validation\)/);
+    assert.doesNotMatch(v.partial.sentence, /`syntax`/);
     assert.doesNotMatch(v.partial.sentence, /budget/i);
     assert.strictEqual(v.gradeWithheld, 'PARTIAL');
   });
