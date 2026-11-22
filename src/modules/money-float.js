@@ -505,7 +505,7 @@ const UNIT_WORDS = new Set([
 ]);
 // Words that make an initializer a currency computation: a rate (`hours * rate`,
 // `hours * tariff`, `size * perByte`: the word `per` of `perMinute|perHour|...`).
-const RATE_WORDS = new Set(['rate', 'fx', 'qty', 'tariff', 'tariffs', 'per', 'billing', 'billings']);
+const RATE_WORDS = new Set(['rate', 'fx', 'qty', 'tariff', 'tariffs', 'per', 'billing', 'billings', 'multiplier', 'multipliers', 'factor', 'factors']);
 const TOKEN_RE = /([A-Za-z_$][\w$]*)|(\d[\w.]*|\.\d\w*)|(\n)|([`'"])|(>>>=|\*\*=|&&=|\|\|=|\?\?=|<<=|>>=|>>>|===|!==|\.\.\.|\?\.(?!\d)|=>|==|!=|<=|>=|&&|\|\||\?\?|\+\+|--|\*\*|<<|>>|[-+*/%&|^]=|\S)/g;
 const T_ID = 0;
 const T_NUM = 1;
@@ -575,10 +575,6 @@ function tokenContinues(tk, j) {
 }
 const DECL_KEYWORDS = new Set(['const', 'let', 'var']);
 const NOT_PARAM_HEADS = new Set(['if', 'for', 'while', 'switch', 'with', 'return', 'else', 'do', 'typeof', 'in', 'of', 'await']);
-const BINDING_NAME_PREV = new Set(['function', 'class', 'enum', 'namespace', 'interface']);
-// `1e-2`: the tokenizer cuts a number at the exponent sign, leaving `1e` then `-`.
-const EXP_MANTISSA_RE = /^\d[\d.]*[eE]$/;
-const FLOAT_TOKEN_RE = /^(?:\d+\.\d*[1-9]|\.\d*[1-9])/;
 const moneyishMemo = new Map();
 function isMoneyishName(name) {
   let v = moneyishMemo.get(name);
@@ -589,55 +585,134 @@ function isMoneyishName(name) {
   }
   return v;
 }
-// Judge tokens [s, e): `bad` = a currency signal or an unknown operand; `unit`
-// = a unit word (or a still-exempt name when `cands` is given); `refs` = the
-// exempt names read. A name on a property chain (`x.cost`) is never a ref.
-function judgeRange(tk, s, e, cands) {
-  const out = { bad: e < 0, unit: false, refs: [] };
-  for (let k = s; k < (e < 0 ? s : e) && !out.bad; k += 1) {
-    const kd = tk.kind[k];
-    if (kd === T_QUOTE) out.bad = true;
-    else if (kd === T_NUM) { if (FLOAT_TOKEN_RE.test(tk.text[k]) || EXP_MANTISSA_RE.test(tk.text[k])) out.bad = true; }
-    else if (kd === T_ID) judgeIdentifier(tk, k, cands, out);
-    else if (tk.text[k] === '*' || tk.text[k] === '**') judgeFactors(tk, k, cands, out);
-  }
-  return out;
-}
-// A factor of a product must be positively unit-derived: a unit word, an exempt name
-// or a conversion constant. `hours * 19` is an hourly rate, `hours * multiplier` is
-// unknown. A call or a parenthesised group is judged by its own tokens.
+// ---- B. The closed grammar of a unit-derived right side (anything outside it fires) ----
+//   expr    := term (('+' | '-') term)*
+//   term    := factor (('/' | '%') divisor)*  [`as T`]
+//   factor  := unit chain | exempt name | Math.ceil|floor|round|trunc|max|min(expr, ...) | '(' expr ')'
+//   divisor := integer conversion constant | unit-named ALL_CAPS constant (HOUR_MS, MS_PER_HOUR)
+// A unit chain is `a.b.c` whose last segment carries a unit word and whose segments carry
+// no money or rate word. Multiplication never appears: the names judged here are money-named,
+// and `minutes * 60` under a money name is an hourly rate. No unary operators, calls other
+// than the Math list, index access, `||`/`??`/ternary, literals as terms. A generic
+// accumulator (margin, total, balance, credit) may also add or subtract a neutral
+// identifier chain (`b.hours - used`) as long as a unit term is present.
+const MATH_FNS = new Set(['ceil', 'floor', 'round', 'trunc', 'max', 'min']);
 const CONVERSION_CONSTANTS = [86400, 3600, 1024, 1000, 365, 60, 24, 7];
 function isConversionConstant(n) {
   if (n === 1) return true;
   return n > 1 && CONVERSION_CONSTANTS.some((c) => n % c === 0 && isConversionConstant(n / c));
 }
-function factorIsUnit(tk, k, cands, out, forward) {
-  let j = forward ? k + 1 : k - 1;
-  while (forward && j < tk.n && tk.text[j] === '(') j += 1;
-  if (!forward && j > 1 && tk.text[j] === ')' && tk.kind[j - 1] === T_NUM && tk.text[j - 2] === '(') j -= 1;
-  if (j < 0 || j >= tk.n) return;
-  if (tk.kind[j] === T_NUM) {
-    if (!/^\d+$/.test(tk.text[j]) || !isConversionConstant(Number(tk.text[j]))) out.bad = true;
-    return;
+const GRAMMAR_DEPTH_CAP = 40;
+function chainOf(g) {
+  const { tk } = g;
+  const segs = [tk.text[g.i]];
+  g.i += 1;
+  while (g.i + 1 < g.e && (tk.text[g.i] === '.' || tk.text[g.i] === '?.') && tk.kind[g.i + 1] === T_ID) {
+    segs.push(tk.text[g.i + 1]);
+    g.i += 2;
   }
-  if (tk.kind[j] !== T_ID) return;
-  while (forward && (tk.text[j + 1] === '.' || tk.text[j + 1] === '?.') && tk.kind[j + 2] === T_ID) j += 2;
-  if (forward && tk.text[j + 1] === '(') return;
-  if (cands && cands.has(tk.text[j]) && !(tk.text[j - 1] === '.')) return;
-  if (!nameWords(tk.text[j]).some((w) => UNIT_WORDS.has(w))) out.bad = true;
+  return segs;
 }
-function judgeFactors(tk, k, cands, out) {
-  factorIsUnit(tk, k, cands, out, true);
-  factorIsUnit(tk, k, cands, out, false);
+function gFactor(g, neutralOk) {
+  const { tk } = g;
+  if (!g.ok || g.i >= g.e) { g.ok = false; return; }
+  const t = tk.text[g.i];
+  if (tk.kind[g.i] === T_OP && t === '(') {
+    g.i += 1;
+    gGroup(g, ')');
+  } else if (tk.kind[g.i] === T_ID && t === 'Math' && tk.text[g.i + 1] === '.' && MATH_FNS.has(tk.text[g.i + 2]) && tk.text[g.i + 3] === '(') {
+    g.i += 4;
+    gGroup(g, ')', true);
+  } else if (tk.kind[g.i] === T_ID) gChain(g, neutralOk);
+  else g.ok = false;
+  if (g.ok && g.i + 1 < g.e && tk.text[g.i] === 'as' && tk.kind[g.i + 1] === T_ID) g.i += 2;
 }
-function judgeIdentifier(tk, k, cands, out) {
-  const id = tk.text[k];
-  const isProp = k > 0 && tk.kind[k - 1] === T_OP && (tk.text[k - 1] === '.' || tk.text[k - 1] === '?.');
-  if (cands && !isProp && cands.has(id)) { out.unit = true; out.refs.push(id); return; }
-  for (const w of nameWords(id)) {
-    if (MONEY_NAME_RE.test(w) || RATE_WORDS.has(w)) { out.bad = true; return; }
-    if (UNIT_WORDS.has(w)) out.unit = true;
+function gGroup(g, close, list) {
+  g.depth += 1;
+  if (g.depth > GRAMMAR_DEPTH_CAP) { g.ok = false; return; }
+  gExpr(g, g.generic);
+  while (g.ok && list && g.tk.text[g.i] === ',') { g.i += 1; gExpr(g, g.generic); }
+  if (g.ok && g.tk.text[g.i] === close && g.i < g.e) g.i += 1; else g.ok = false;
+  g.depth -= 1;
+}
+function gChain(g, neutralOk) {
+  const { tk } = g;
+  const nextTok = g.i;
+  const segs = chainOf(g);
+  const after = g.i < g.e ? tk.text[g.i] : '';
+  if (after === '(' || after === '[' || tk.kind[nextTok - 1] === T_OP && (tk.text[nextTok - 1] === '.' || tk.text[nextTok - 1] === '?.')) { g.ok = false; return; }
+  if (segs.length === 1 && g.cands && g.cands.has(segs[0])) { g.unit = true; g.refs.push(segs[0]); return; }
+  for (const seg of segs) {
+    for (const w of nameWords(seg)) if (MONEY_NAME_RE.test(w) || RATE_WORDS.has(w)) { g.ok = false; return; }
   }
+  if (nameWords(segs[segs.length - 1]).some((w) => UNIT_WORDS.has(w))) { g.unit = true; return; }
+  if (!neutralOk) g.ok = false;
+}
+function gDivisor(g) {
+  const { tk } = g;
+  const t = g.i < g.e ? tk.text[g.i] : '';
+  if (tk.kind[g.i] === T_NUM && /^\d+$/.test(t) && isConversionConstant(Number(t))) { g.i += 1; return; }
+  if (tk.kind[g.i] === T_ID && /^[A-Z][A-Z0-9_]*$/.test(t)) {
+    const words = nameWords(t);
+    if (words.some((w) => UNIT_WORDS.has(w)) && words.every((w) => UNIT_WORDS.has(w) || w === 'per')) { g.i += 1; return; }
+  }
+  g.ok = false;
+}
+function gExpr(g, neutralOk) {
+  gTerm(g, neutralOk);
+  while (g.ok && g.i < g.e && (g.tk.text[g.i] === '+' || g.tk.text[g.i] === '-') && g.tk.kind[g.i] === T_OP) {
+    g.i += 1;
+    gTerm(g, neutralOk);
+  }
+}
+function gTerm(g, neutralOk) {
+  gFactor(g, neutralOk);
+  while (g.ok && g.i < g.e && g.tk.kind[g.i] === T_OP && (g.tk.text[g.i] === '/' || g.tk.text[g.i] === '%')) {
+    g.i += 1;
+    gDivisor(g);
+  }
+}
+// { ok, refs }: tokens [s, e) are exactly one grammar expression carrying a unit term
+// (e < 0 = unknown). `cands` are the still-exempt names that count as unit terms.
+function parseGrammar(tk, s, e, cands, generic) {
+  if (e < 0 || e <= s) return { ok: false, refs: [] };
+  const g = { tk, i: s, e, cands, generic, unit: false, refs: [], ok: true, depth: 0 };
+  gExpr(g, generic);
+  return { ok: g.ok && g.i === e && g.unit, refs: g.refs };
+}
+// ---- A. Every later occurrence of a candidate name must be positively a read ----
+const READ_PREV_OPS = new Set([
+  '+', '-', '*', '/', '%', '**', '&', '|', '^', '&&', '||', '??', '<', '<=', '>=', '==', '!=', '===', '!==', '<<', '>>', '>>>',
+  ...WRITE_OPS, '(', ',', '[', '?', ':', '!', '~', '=>',
+]);
+const READ_PREV_WORDS = new Set(['return', 'typeof', 'await', 'yield', 'case', 'throw', 'void']);
+const READ_NEXT_OPS = new Set([
+  '+', '-', '*', '/', '%', '**', '&', '|', '^', '&&', '||', '??', '<', '>', '<=', '>=', '==', '!=', '===', '!==', '<<', '>>', '>>>',
+  ';', ',', ']', '}', ':', '?',
+]);
+const NEWLINE_BAD_NEXT = new Set([...WRITE_OPS, '++', '--', '!', '.', '?.', '(', '[', '=>', '...', 'as', 'satisfies', 'of', 'in', 'instanceof']);
+function readNextOk(tk, j) {
+  if (j >= tk.n) return true;
+  const t = tk.text[j];
+  if (tk.kind[j] === T_OP && READ_NEXT_OPS.has(t)) return true;
+  if (!tk.nl[j]) return false;
+  return !(NEWLINE_BAD_NEXT.has(t) || tk.kind[j] === T_QUOTE);
+}
+// The name at i is a read when the token before it is in the closed set (never `++`, `as`,
+// a `<Type>` cast's `>`, a declaration, a binding) and what follows it (after a run of
+// closing parens) is not an assignment, `++`/`--`, `as`/`satisfies`, `!`, `of`/`in` or `=>`.
+function isReadContext(tk, i) {
+  if (i === 0) return false;
+  const pt = tk.text[i - 1];
+  if (tk.kind[i - 1] === T_ID ? !READ_PREV_WORDS.has(pt) : !READ_PREV_OPS.has(pt) && !(pt === '{' && tk.text[i - 2] === '$')) return false;
+  if (pt === '(') {
+    let b = i - 1;
+    while (b > 0 && tk.text[b] === '(') b -= 1;
+    if (tk.text[b] === '++' || tk.text[b] === '--') return false;
+  }
+  let j = i + 1;
+  while (j < tk.n && tk.kind[j] === T_OP && tk.text[j] === ')') j += 1;
+  return readNextOk(tk, j);
 }
 function paramsGroup(tk, o, c) {
   const nx = c + 1 < tk.n ? tk.text[c + 1] : '';
@@ -661,8 +736,11 @@ function scanOpener(tk, i, match, forced) {
   const c = match[i];
   if (c < 0) return;
   const t = tk.text[i];
-  if (t === '(') { if (paramsGroup(tk, i, c)) markBindingRange(tk, i + 1, c, forced); return; }
   const nx = c + 1 < tk.n ? tk.text[c + 1] : '';
+  if (t === '(') {
+    if (paramsGroup(tk, i, c) || WRITE_OPS.has(nx) || nx === '++' || nx === '--') markBindingRange(tk, i + 1, c, forced);
+    return;
+  }
   const pv = i > 0 ? tk.text[i - 1] : '';
   if (nx === '=' || ((nx === 'of' || nx === 'in') && (DECL_KEYWORDS.has(pv) || pv === '('))) markBindingRange(tk, i + 1, c, forced);
 }
@@ -686,55 +764,25 @@ function scanIdentifier(tk, i, st) {
   if (!isMoneyishName(name)) return;
   const pv = i > 0 ? tk.text[i - 1] : '';
   const nx = i + 1 < tk.n ? tk.text[i + 1] : '';
-  if (tk.kind[i - 1] === T_OP && (pv === '.' || pv === '?.')) return;
-  const prevIsId = i > 0 && tk.kind[i - 1] === T_ID;
-  if (prevIsId && DECL_KEYWORDS.has(pv)) {
+  if (i > 0 && tk.kind[i - 1] === T_OP && (pv === '.' || pv === '?.')) return;
+  if (i > 0 && tk.kind[i - 1] === T_ID && DECL_KEYWORDS.has(pv)) {
     const eq = nx === '=' ? i + 1 : nx === ':' ? typedDeclEquals(tk, i) : -1;
     if (eq < 0) { st.forced.add(name); return; }
-    const ev = judgeRange(tk, eq + 1, exprEnd(tk, eq + 1), null);
-    st.decl.set(name, (st.decl.has(name) ? st.decl.get(name) : true) && !ev.bad && ev.unit);
+    st.decls.push({ name, s: eq + 1, e: exprEnd(tk, eq + 1) });
+    st.declCount.set(name, (st.declCount.get(name) || 0) + 1);
     return;
   }
-  // `(cost) = x`, `cost! = x`, `(cost as any) = x`, `(<any>cost) += x`: wrappers around the
-  // target are skipped before the operator is read; unsure means a write.
-  const w = skipTargetWrappers(tk, i);
-  const nw = w < tk.n ? tk.text[w] : '';
-  if (tk.kind[w] === T_OP && WRITE_OPS.has(nw)) {
-    const e = exprEnd(tk, w + 1);
-    st.writes.push({ name, s: w + 1, e });
-    if (nw !== '=') st.compound.set(tk.ln[i], Math.max(st.compound.get(tk.ln[i]) || 0, e < 0 ? -1 : tk.ln[Math.max(i, e - 1)]));
+  if ((nx === ':' && (pv === '{' || pv === ',')) && tk.kind[i + 1] === T_OP) return;
+  if ((nx === '+=' || nx === '-=') && tk.kind[i + 1] === T_OP) {
+    const e = exprEnd(tk, i + 2);
+    st.writes.push({ name, s: i + 2, e });
+    st.compound.set(tk.ln[i], Math.max(st.compound.get(tk.ln[i]) || 0, e < 0 ? -1 : tk.ln[Math.max(i, e - 1)]));
     return;
   }
-  const wrapped = w > i + 1;
-  const bindingHead = (prevIsId && BINDING_NAME_PREV.has(pv)) || ((pv === '(' || wrapped) && (nw === 'of' || nw === 'in'));
-  const preInc = pv === '(' && i > 1 && (tk.text[i - 2] === '++' || tk.text[i - 2] === '--');
-  if (pv === '++' || pv === '--' || preInc || nw === '++' || nw === '--' || nx === '=>' || bindingHead) st.forced.add(name);
-}
-// Index of the first token after `)`, `!` and `as|satisfies <type>)` that follow the
-// identifier at i (i + 1 when none). An `as` with no closing paren within 40 tokens is
-// not a wrapper (`margin -= cost as number`).
-function skipTargetWrappers(tk, i) {
-  let k = i + 1;
-  while (k < tk.n) {
-    const t = tk.text[k];
-    if (t === ')' || t === '!') { k += 1; continue; }
-    if (tk.kind[k] !== T_ID || (t !== 'as' && t !== 'satisfies')) break;
-    let depth = 0;
-    let j = k + 1;
-    for (; j < Math.min(tk.n, k + 40); j += 1) {
-      const u = tk.text[j];
-      if (u === '(' || u === '[' || u === '{') depth += 1;
-      else if (u === ')' && depth === 0) break;
-      else if (u === ')' || u === ']' || u === '}') depth -= 1;
-      else if (u === ';') { j = tk.n; break; }
-    }
-    if (j >= Math.min(tk.n, k + 40)) break;
-    k = j;
-  }
-  return k;
+  if (!isReadContext(tk, i)) st.forced.add(name);
 }
 function scanWrites(tk, match) {
-  const st = { forced: new Set(), decl: new Map(), writes: [], compound: new Map() };
+  const st = { forced: new Set(), decls: [], declCount: new Map(), writes: [], compound: new Map() };
   for (let i = 0; i < tk.n; i += 1) {
     const kd = tk.kind[i];
     if (kd === T_ID) {
@@ -744,18 +792,18 @@ function scanWrites(tk, match) {
   }
   return st;
 }
-// Names whose every write is unit-derived. A removal removes every name whose
-// write read it, so the worklist is linear.
+// Names with exactly one declaration, read only, whose declaration and every `+=`/`-=`
+// write are grammar expressions. A removal removes every name that read it (worklist).
 function exemptNames(tk, st) {
   const cands = new Set();
-  for (const [name, ok] of st.decl) if (ok && !st.forced.has(name)) cands.add(name);
+  for (const [name, n] of st.declCount) if (n === 1 && !st.forced.has(name)) cands.add(name);
   const readers = new Map();
   const queue = [];
   const drop = (name) => { if (cands.delete(name)) queue.push(name); };
-  for (const w of st.writes) {
+  for (const w of [...st.decls, ...st.writes]) {
     if (!cands.has(w.name)) continue;
-    const ev = judgeRange(tk, w.s, w.e, cands);
-    if (ev.bad || !ev.unit) { drop(w.name); continue; }
+    const ev = parseGrammar(tk, w.s, w.e, cands, isGenericMoneyName(w.name));
+    if (!ev.ok) { drop(w.name); continue; }
     for (const r of ev.refs) {
       if (!readers.has(r)) readers.set(r, []);
       readers.get(r).push(w.name);

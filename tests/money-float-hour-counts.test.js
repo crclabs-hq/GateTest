@@ -90,10 +90,10 @@ describe('money-float: hour and count quantities named cost/margin', () => {
       assert.ok(got.length > 0 && got.every((n) => n === ARITH[0]), extra);
     }
   });
-  it('QUIET: a later assignment that is also unit-derived keeps the exemption', async () => {
+  it('FIRES: any later plain assignment of the name, even an hours value, takes the exemption away', async () => {
     const base = H + 'let cost = hours;\n';
-    for (const extra of ['cost = Math.ceil(ms / HOUR_MS);\n', 'cost += durationMs / 3600000;\n']) {
-      assert.deepStrictEqual(await fired(base + extra + 'margin -= cost;\n'), [], extra);
+    for (const extra of ['cost = Math.ceil(ms / HOUR_MS);\n', 'cost = hours;\n']) {
+      assert.deepStrictEqual(await fired(base + extra + 'margin -= cost;\n'), ARITH, extra);
     }
   });
   it('QUIET: ==, ===, =>, <=, >=, property writes and object keys are not assignments', async () => {
@@ -103,63 +103,96 @@ describe('money-float: hour and count quantities named cost/margin', () => {
       assert.deepStrictEqual(await fired(base + extra + 'margin -= cost;\n'), [], extra);
     }
   });
-  // Writes are found by a token scan, not by matching statements: each shape below
-  // hides the write inside a right side, an arrow body, an object literal or a
-  // continued line. FIRES with money on the right; its twin with hours stays quiet.
+  // Proof A: after its one declaration every later occurrence of the name must be positively a read.
+  // Each shape hides a write in a form a statement matcher misses; the twin is the same text on a
+  // name that is not the exempt one, so the shape itself stays quiet.
   const HC = H + 'let cost = hours;\n';
   const NESTED = [
-    ['comma declarator', (r) => `a = 1, cost = ${r};\n`, 'order.price'],
-    ['parenthesised assign', (r) => `x = (cost = ${r});\n`, 'order.price'],
-    ['object literal value', (r) => `const o = { v: (cost = ${r}) };\n`, 'order.price'],
-    ['array literal element', (r) => `const arr = [a, cost = ${r}];\n`, 'order.price'],
-    ['arrow expression body', (r) => `const f = (o) => cost = ${r};\n`, 'o.price'],
-    ['arrow parenthesised body', (r) => `const f = (o) => (cost = ${r});\n`, 'o.price'],
-    ['arrow block body', (r) => `const handler = (o) => { cost = ${r} };\n`, 'o.price'],
-    ['function expression body', (r) => `const handler = function(o){ cost = ${r} }\n`, 'o.price'],
-    ['object method body', (r) => `const o = { m(){ cost = ${r}; } };\n`, 'this.price'],
-    ['operator at line end', (r) => `cost = hours +\n  ${r};\n`, 'order.price'],
-    ['operator at next line start', (r) => `cost = hours\n  * ${r};\n`, 'rate'],
-    ['chained assign', (r) => `a = cost = ${r};\n`, 'order.price'],
-    ['chained declaration', (r) => `let a = cost = ${r};\n`, 'order.price'],
-    ['label', (r) => `a: cost = ${r};\n`, 'order.price'],
+    ['comma declarator', (n, r) => `a = 1, ${n} = ${r};\n`, 'order.price'],
+    ['parenthesised assign', (n, r) => `x = (${n} = ${r});\n`, 'order.price'],
+    ['object literal value', (n, r) => `const o = { v: (${n} = ${r}) };\n`, 'order.price'],
+    ['array literal element', (n, r) => `const arr = [a, ${n} = ${r}];\n`, 'order.price'],
+    ['arrow expression body', (n, r) => `const f = (o) => ${n} = ${r};\n`, 'o.price'],
+    ['arrow parenthesised body', (n, r) => `const f = (o) => (${n} = ${r});\n`, 'o.price'],
+    ['arrow block body', (n, r) => `const handler = (o) => { ${n} = ${r} };\n`, 'o.price'],
+    ['function expression body', (n, r) => `const handler = function(o){ ${n} = ${r} }\n`, 'o.price'],
+    ['object method body', (n, r) => `const o = { m(){ ${n} = ${r}; } };\n`, 'this.price'],
+    ['operator at line end', (n, r) => `${n} = hours +\n  ${r};\n`, 'order.price'],
+    ['operator at next line start', (n, r) => `${n} = hours\n  * ${r};\n`, 'rate'],
+    ['chained assign', (n, r) => `a = ${n} = ${r};\n`, 'order.price'],
+    ['chained declaration', (n, r) => `let a = ${n} = ${r};\n`, 'order.price'],
+    ['label', (n, r) => `a: ${n} = ${r};\n`, 'order.price'],
+    ['parenthesised target', (n, r) => `(${n}) = ${r};\n`, 'order.price'],
+    ['double parenthesised target', (n, r) => `((${n})) = ${r};\n`, 'order.price'],
+    ['parenthesised compound', (n, r) => `(${n}) += ${r};\n`, 'order.price'],
+    ['nested parenthesised', (n, r) => `x = ((${n}) = ${r});\n`, 'order.price'],
+    ['for-of wrapped head', (n) => `for ((${n}) of ps) {}\n`, 'x'],
+    ['non-null target', (n, r) => `${n}! = ${r};\n`, 'order.price'],
+    ['non-null in parens', (n, r) => `(${n}!) = ${r};\n`, 'order.price'],
+    ['as-cast target', (n, r) => `(${n} as any) = ${r};\n`, 'order.price'],
+    ['angle-cast target', (n, r) => `(<any>${n}) = ${r};\n`, 'order.price'],
+    ['satisfies target', (n, r) => `(${n} satisfies number) = ${r};\n`, 'order.price'],
+    ['pre-increment in parens', (n) => `++(${n});\n`, 'x'],
+    ['post-decrement in parens', (n) => `(${n})--;\n`, 'x'],
   ];
   for (const [name, make, money] of NESTED) {
-    it(`FIRES: a write nested as "${name}" takes the exemption away`, async () => {
-      assert.deepStrictEqual(await fired(HC + make(money) + 'margin -= cost;\n'), ARITH, name);
+    it(`FIRES: "${name}" takes the exemption away`, async () => {
+      assert.deepStrictEqual(await fired(HC + make('cost', money) + 'margin -= cost;\n'), ARITH, name);
     });
-    it(`QUIET: the twin of "${name}" with an hours value keeps it`, async () => {
-      assert.deepStrictEqual(await fired(HC + make('hours') + 'margin -= cost;\n'), [], name);
+    it(`QUIET: the twin of "${name}" on another name`, async () => {
+      assert.deepStrictEqual(await fired(HC + make('other', 'hours') + 'margin -= cost;\n'), [], name);
     });
   }
+  it('FIRES: the cap shapes, a long, union, tuple or function type on an as-cast target', async () => {
+    const big = Array.from({ length: 45 }, (_, i) => `a${i}: number`).join(', ');
+    for (const w of [`(cost as { ${big} }) = order.price;`, `(cost satisfies { ${big} }) = order.price;`,
+      '(cost as number | string | null) = order.price;', '(cost as [number, string]) = order.price;',
+      '(cost as (a: number) => void) = order.price;', '(cost as number)++;', '(cost, other) = [order.price, 1];', '(cost as unknown as number) = order.price;']) {
+      assert.deepStrictEqual(await fired(HC + w + '\nmargin -= cost;\n'), ARITH, w);
+    }
+  });
   it('FIRES: a judged compound statement continued on the next line sees the tax', async () => {
     assert.deepStrictEqual(await fired(H + 'let cost = hours;\nmargin -= cost\n  + order.tax;\n'), ARITH);
   });
   it('QUIET: the twin of the continued statement with an hours term', async () => {
     assert.deepStrictEqual(await fired(H + 'let cost = hours;\nmargin -= cost\n  + hours;\n'), []);
   });
-  it('FIRES: ++/-- on the name, a property read named cost, a call result named cost', async () => {
+  it('FIRES: ++/--, a typed read, a property read named cost, a call result named cost', async () => {
     for (const extra of ['cost++;\n', '--cost;\n']) {
       assert.deepStrictEqual(await fired(HC + extra + 'margin -= cost;\n'), ARITH, extra);
     }
-    assert.deepStrictEqual(await fired(HC + 'margin -= order.cost;\n'), ARITH);
-    assert.deepStrictEqual(await fired(HC + 'margin -= getOrder().cost;\n'), ARITH);
-  });
-  it('FIRES: rate words (tariff, perMinute, perHour, perByte) make the initializer money', async () => {
-    for (const e of ['hours * tariff', 'hours * plan.perMinute', 'hours * perHour', 'size * perByte']) {
-      assert.deepStrictEqual(await fired(H + `const cost = ${e};\nmargin -= cost;\n`), ARITH, e);
+    for (const stmt of ['margin -= cost as number;', 'margin -= order.cost;', 'margin -= getOrder().cost;', 'margin -= cost!;', 'margin -= <number>cost;']) {
+      assert.deepStrictEqual(await fired(HC + stmt + '\n'), ARITH, stmt);
     }
   });
-  it('QUIET: the twin of the rate words, an integer constant', async () => {
-    assert.deepStrictEqual(await fired(H + 'const cost = hours * 60;\nmargin -= cost;\n'), []);
-  });
-  it('FIRES: a masked string or template operand is unknown, never exempt', async () => {
-    for (const e of ['hours * "$9.99"', 'hours * parseFloat("9.99")', 'hours * `${r}`', 'hours * 1e-2']) {
-      assert.deepStrictEqual(await fired(H + `const cost = ${e};\nmargin -= cost;\n`), ARITH, e);
+  it('QUIET: plain reads of the exempt name', async () => {
+    for (const r of ['margin -= cost;', 'margin -= Math.ceil(cost);', 'const z = cost + hours;', 'if (cost > 3 && cost !== 5) { f(cost); }', 'return cost;', 'const o = { cost: 1 };', 'order.cost = 4;']) {
+      assert.deepStrictEqual(await fired(H + 'const cost = Math.ceil(ms / HOUR_MS);\n' + r + '\nmargin -= cost;\n'), [], r);
     }
   });
-  it('QUIET: an untouched, never-reassigned hours name next to unrelated assignments', async () => {
-    const src = H + 'const cost = Math.ceil(ms / HOUR_MS);\nlet a = 1, b = 2;\nconst o = { v: (a = b) };\nmargin -= cost;\n';
-    assert.deepStrictEqual(await fired(src), []);
+  // Proof B: the declaration's right side is a closed grammar; everything outside it fires.
+  const decl = async (e, left = 'cost') => fired(H + `const ${left} = ${e};\nmargin -= ${left};\n`);
+  const GRAMMAR_MISSES = [
+    'hours * -19', 'hours * lookup(plan)', 'hours * getMultiplier()', '(multiplier) * hours', '(x + 1) * hours', 'f(1) * hours',
+    'a[0] * hours', 'x! * hours', 'hours * (60 + 19)', 'hours * (1 + x)', 'hours || 19', 'hours + 19', 'hours + x', 'hours / x',
+    'Math.max(hours, 19)', 'hours * hourMultiplier', 'hours * dayFactor', 'minutes * 60', 'billedMinutes * 60', 'billableHours * 1000',
+    'users.length * 49', 'seatCount * 60', 'hours * 19', 'hours * 100', 'hours * (19)', 'Math.round(hours * 29)', 'items.length * 10',
+    'Math.ceil(count * 7)', 'hours * plan.billing', 'hours * multiplier', 'hours * tariff', 'hours * plan.perMinute', 'hours * perHour',
+    'size * perByte', 'hours * "$9.99"', 'hours * parseFloat("9.99")', 'hours * `${r}`', 'hours * 1e-2', '-hours', 'hours ? 1 : 2',
+    'hours / 0x3c', 'hours / 1_000', 'hours / 7.5', 'price.hours', 'hours * 60',
+  ];
+  for (const e of GRAMMAR_MISSES) {
+    it(`FIRES: const cost = ${e}`, async () => { assert.deepStrictEqual(await decl(e), ARITH, e); });
+  }
+  const GRAMMAR_QUIET = [
+    'hours', 'slot.minutes', 'x.length', 'Math.ceil(ms / HOUR_MS)', 'durationMs / 3600000', 'ms / MS_PER_HOUR', 'Math.max(hours, minutes)',
+    'Math.floor(ms / 1000 / 60)', '(hours - minutes) / 24', 'size / 1024', 'days / 7', 'a.b.hours + c.minutes', 'Math.ceil(seatCount / 60)',
+  ];
+  for (const e of GRAMMAR_QUIET) {
+    it(`QUIET: const cost = ${e}`, async () => { assert.deepStrictEqual(await decl(e), [], e); });
+  }
+  it('QUIET: neutral names multiplying are not money-named, so they are never judged', async () => {
+    assert.deepStrictEqual(await fired(H + 'const durationMs = minutes * 60 * 1000;\nconst cost = durationMs / 3600000;\nmargin -= cost;\n'), []);
   });
   it('PERF: one megabyte of assignment lines is scanned in linear time (under 500 ms)', async () => {
     let src = H + 'let cost = hours;\n';
@@ -168,43 +201,17 @@ describe('money-float: hour and count quantities named cost/margin', () => {
     await fired(src + 'margin -= cost;\n');
     assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
   });
+  it('PERF: one megabyte of long cast and wrapped-target lines stays linear', async () => {
+    const big = Array.from({ length: 45 }, (_, i) => `a${i}: number`).join(', ');
+    let src = H + 'let cost = hours;\n';
+    for (let i = 0; src.length < 1000000; i += 1) src += `(cost as { ${big} }) = q${i}; ((((cost)))) ;\n`;
+    const t = Date.now();
+    await fired(src + 'margin -= cost;\n');
+    assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
+  });
   it('PERF: a 200000-link assignment chain on one line is bounded', async () => {
     const t = Date.now();
     await fired(HC + 'a' + '= a'.repeat(200000) + ' = hours;\nmargin -= cost;\n');
     assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
-  });
-  // The target of a write can be wrapped: parentheses, a non-null `!`, `as`/`satisfies`, a <T> cast.
-  it('FIRES: a write whose target is wrapped still takes the exemption away', async () => {
-    const wrapped = ['(cost) = order.price;', '((cost)) = order.price;', '(cost) += order.price;', 'x = ((cost) = order.price);',
-      'for ((cost) of ps) {}', 'cost! = order.price;', '(cost!) = order.price;', '(cost as any) = order.price;', '(<any>cost) = order.price;',
-      '(cost satisfies number) = order.price;', '++(cost);', '(cost)--;'];
-    for (const w of wrapped) assert.deepStrictEqual(await fired(HC + w + '\nmargin -= cost;\n'), ARITH, w);
-  });
-  it('QUIET: the wrapped twins with an hours value, and a plain `as` read', async () => {
-    for (const w of ['(cost) = hours;', '((cost)) = hours;', 'cost! = hours;', '(cost as any) = hours;', '(<any>cost) += hours;']) {
-      assert.deepStrictEqual(await fired(HC + w + '\nmargin -= cost;\n'), [], w);
-    }
-    assert.deepStrictEqual(await fired(HC + 'margin -= cost as number;\n'), []);
-  });
-  // Every factor of a product must be positively unit-derived.
-  it('FIRES: an integer literal multiplier that is not a conversion constant is an hourly rate', async () => {
-    for (const e of ['hours * 19', 'hours * 20', 'hours * 100', 'hours * (19)', 'Math.round(hours * 29)', '19 * hours', '(19) * hours', 'items.length * 10']) {
-      assert.deepStrictEqual(await fired(H + `const cost = ${e};\nmargin -= cost;\n`), ARITH, e);
-    }
-  });
-  it('QUIET: conversion constants and their products are time/size scaling', async () => {
-    for (const e of ['hours * 60', 'hours * 24 * 7', 'hours * 3600', 'hours * 1000', 'minutes * 60 * 1000', 'size * 1024', 'days * 86400', 'items.length * 1']) {
-      assert.deepStrictEqual(await fired(H + `const cost = ${e};\nmargin -= cost;\n`), [], e);
-    }
-  });
-  it('FIRES: billing is a money word, and an unknown factor is not unit-derived', async () => {
-    for (const e of ['hours * plan.billing', 'duration * plan.billing', 'hours * multiplier']) {
-      assert.deepStrictEqual(await fired(H + `const cost = ${e};\nmargin -= cost;\n`), ARITH, e);
-    }
-  });
-  it('QUIET: the twins, a unit-word or exempt-name factor', async () => {
-    for (const e of ['hours * slot.minutes', 'hours * slot.durationMs', 'Math.ceil(ms / HOUR_MS) * 60']) {
-      assert.deepStrictEqual(await fired(H + `const cost = ${e};\nmargin -= cost;\n`), [], e);
-    }
   });
 });
