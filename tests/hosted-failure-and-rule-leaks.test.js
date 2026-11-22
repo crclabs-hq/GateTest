@@ -14,7 +14,7 @@ const path = require('node:path');
 
 const lib = path.join(__dirname, '../website/app/lib');
 const { API_ERROR_COPY, customerHostedFailure } = require(path.join(lib, 'api-error'));
-const { stripWorkRoot, ruleLeaks } = require(path.join(lib, 'not-checked-copy'));
+const { stripWorkRoot, isRuleId, customerRuleId } = require(path.join(lib, 'not-checked-copy'));
 const { customerFindings } = require(path.join(lib, 'customer-scan-payload'));
 const { createMcpCore } = require(path.join(lib, 'mcp-remote-core.cjs'));
 
@@ -104,22 +104,53 @@ test('control: a success body still reads as a report, and a real authored 200 f
   assert.match(await call(200, { error: authored }, 'scan_repo', TOOLS[1][1]), /repository not found \(check the owner and name\)/);
 });
 
-test('a finding rule that leaks becomes the module id; real rule ids are untouched (control pair)', () => {
-  const root = '/tmp/gatetest-scan-Ab12Cd';
-  const leaks = [RAW, 'rule at /var/lib/gatetest/x', 'Error: boom at handler (/app/x.js:1:2)', 'node:internal/x', 'TypeError: x', 'at /srv/a.js:3:4'];
-  for (const rule of leaks) {
-    const [f] = customerFindings([{ rule, module: 'syntax', severity: 'error', message: 'real finding', file: 'a.js', line: 3 }], { workspaceRoot: root });
-    assert.equal(f.rule, 'syntax', `${rule} -> ${f.rule}`);
+// 41 probes from the 2026-11-23 re-reviews plus 60 more: none may pass as a rule id.
+const NOT_RULES = [
+  RAW, 'rule at /var/lib/gatetest/x', 'Error: boom at handler (/app/x.js:1:2)', 'node:internal/x', 'C:\\gatetest\\x.js', 'C:\\Users\\bob\\x',
+  'file:///opt/gatetest/x.js', '/home/ubuntu/gatetest/x', '/Users/tallrig/gatetest/x', '/tmp/gatetest-scan-Ab12Cd/src/a.js', '/root/.ssh/id_rsa',
+  '/proc/self/environ', 'DATABASE_URL=postgres://u:p@h/db', 'ANTHROPIC_API_KEY=sk-ant-xxx', 'at Object.<anonymous> (/opt/gatetest/x.js:1:1)',
+  'at Object.<anonymous>', 'at foo /opt/gatetest/x.js:1:1', '    at async handler (file:///opt/gatetest/website/x.js:3:4)',
+  'error: relation "scan_queue" does not exist', 'SELECT * FROM users WHERE id = 1', 'https://x.io/cb?token=abcd1234',
+  '\u2215opt\u2215gatetest\u2215x', '\uFF0Fopt\uFF0Fgatetest\uFF0Fx', '\uFF0Fopt/gatetest/x', 'TypeError: x is not a function', 'Error: boom',
+  'at handler (/app/x.js:1:2)', 'at handler (C:\\app\\x.js:1:2)', 'at handler (file:///app/x.js:1:2)', 'at new Foo (<anonymous>)',
+  'at Module._compile (node:internal/modules/cjs/loader:1:1)', '/opt/gatetest', '/OPT/gatetest/x', '/opt//gatetest/x', '/opt/./gatetest/x',
+  '/opt/gatetest-1/x', '/srv/gatetest/x.js:1:1', 'x at /srv/x.js:3:4', 'ENOENT: /opt/gatetest/.env.local',
+  // 60 more: absolute roots on Linux, macOS and Windows, UNC, home, env, connection strings, tokens, mail, addresses, traces, SQL, HTML, junk.
+  '/etc/passwd', '/usr/local/bin/node', '/var/log/syslog', '/mnt/data/x', '/Library/Keychains/x', '/Volumes/Mac/x', '/private/var/folders/x', '/app/server.js',
+  'quality:/etc/passwd', 'quality:x /opt/gatetest/y', 'quality:(/srv/app/x.js)', 'quality:"/var/lib/x"', 'quality:a|/tmp/x', 'quality:a,/tmp/x',
+  'D:\\work\\x.js', 'C:/Users/bob/x', '\\\\server\\share\\x', '//server/share/x', 'quality://server/share', '~/.ssh/id_rsa', '~root/x', 'quality:~/.aws/credentials',
+  'quality:../../etc/passwd', 'quality:a/../b', 'quality:a/./b', 'quality:a//b', 'quality:..',
+  'API_KEY=abc123', 'quality:API_KEY=abc123', 'quality:token=abc', 'PASSWORD: hunter2', 'quality:password: hunter2',
+  'postgres://u:p@db.internal:5432/x', 'quality:redis://10.0.0.5:6379', 'quality:mongodb+srv://u:p@c.x.net/db',
+  'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefghij', 'quality:eyJhbGciOiJIUzI1NiJ9', 'sk-ant-api03-abcdefgh', 'quality:ghp_abcdefghijklmnopqrstuvwxyz0123456789', 'quality:AKIAABCDEFGHIJKLMNOP',
+  'security:bob@example.com', 'quality:admin@corp.io', '10.0.0.5:5432', 'quality:192.168.1.1:3000', 'quality:host 10.1.2.3',
+  'at async Promise.all (index 0)', 'at new Server (/srv/a.js:1:1)', 'quality:at Object.run (a.js:1:2)', 'quality: at f (x.js:3:4)',
+  'File "/app/main.py", line 3, in <module>', 'Traceback (most recent call last):', 'java.lang.NullPointerException: x', 'at com.acme.Main.run(Main.java:12)',
+  'goroutine 1 [running]:', 'main.go:12:3: undefined: x', 'panic: runtime error: index out of range',
+  'ERROR: duplicate key value violates unique constraint "users_pkey"', 'psql: error: connection refused', 'relation "scan_queue" does not exist',
+  '<script>alert(1)</script>', '<b>x</b>', 'quality:<img src=x>', '`rm -rf /`', 'quality:$(whoami)', 'quality:a;b', 'quality:a&b=c', 'quality:a?b',
+  'quality:' + 'x!%^&=?<>;\\'.repeat(20), 'x'.repeat(199), 'quality:' + 'a'.repeat(199), '\u0000quality:a', 'quality:a\nb', ' quality:a', 'quality:a ', 'quality:\u0430bc',
+  '', ' ', ':', 'quality:a  b',
+];
+
+test('a rule that is not a real id becomes the module id; a real id is untouched (positive check, control pair)', () => {
+  assert.ok(NOT_RULES.length >= 101);
+  const passed = NOT_RULES.filter((r) => isRuleId(r));
+  assert.deepEqual(passed, [], 'these passed as a rule id');
+  for (const rule of NOT_RULES) {
+    const [f] = customerFindings([{ rule, module: 'syntax', severity: 'error', message: 'real finding', file: 'a.js', line: 3 }], { workspaceRoot: '/tmp/gatetest-scan-Ab12Cd' });
+    assert.equal(f.rule, 'syntax', `${JSON.stringify(rule)} -> ${f.rule}`);
     assert.equal(f.message, 'real finding'); assert.equal(f.file, 'a.js'); assert.equal(f.line, 3); assert.equal(f.severity, 'error');
-    assert.equal(ruleLeaks(rule), true, rule);
   }
-  const [noMod] = customerFindings([{ rule: RAW, severity: 'warning', message: 'm' }]);
-  assert.equal(noMod.rule, undefined);
-  const real = ['secrets:gitignore-*.key', 'quality:unused-import:app/(dashboard)/layout.tsx:use', 'security:no-eval', 'syntax:parse-error', 'a b "c" (d)', 'deps:node-fetch@2.6.0', 'quality:handler at-risk', 'cli:node-version'];
-  for (const rule of real) {
-    const [f] = customerFindings([{ rule, module: 'm', severity: 'info', message: 'x' }], { workspaceRoot: root });
-    assert.equal(f.rule, rule, `a real id changed: ${rule}`);
-    assert.equal(ruleLeaks(rule), false, rule);
+  assert.equal(customerFindings([{ rule: RAW, severity: 'warning', message: 'm' }])[0].rule, undefined);
+  assert.equal(customerRuleId(RAW, 'syntax'), 'syntax');
+  assert.equal(customerRuleId(undefined, 'syntax'), 'syntax');
+  assert.equal(customerRuleId(RAW, 'a/b'), undefined);
+  const real = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/real-rule-ids.json'), 'utf8'));
+  assert.ok(real.length >= 1200, `${real.length} distinct real ids (six third-party repos plus the fixtures run)`);
+  assert.deepEqual(real.filter((r) => !isRuleId(r)), [], 'a real engine rule id changed');
+  for (const rule of ['secrets:gitignore-*.key', 'quality:unused-import:app/(dashboard)/layout.tsx:use', 'syntax:parse-error', 'deps:node-fetch@2.6.0', 'quality:handler at-risk', 'secrets', 'pages:routes/[id].tsx:4']) {
+    assert.equal(isRuleId(rule), true, rule);
   }
 });
 
@@ -134,6 +165,9 @@ test('stripWorkRoot removes the root at a path-segment boundary only (control pa
   assert.equal(stripWorkRoot(`${root}/`, root), '.');
   assert.equal(stripWorkRoot(`in ${root} here`, root), 'in . here');
   assert.equal(stripWorkRoot(`a ${root}/x.js and ${root}/y.js`, root), 'a x.js and y.js');
+  assert.equal(stripWorkRoot(`in ${root}.`, root), 'in .', 'a root at the end of a sentence');
+  assert.equal(stripWorkRoot(`${root}//a.js`, root), 'a.js', 'doubled slashes go with the root');
+  assert.equal(stripWorkRoot(`${root}.bak/x`, root), `${root}.bak/x`, 'a dotted sibling is not the root');
   assert.equal(stripWorkRoot('nothing here', root), 'nothing here');
   const [f] = customerFindings([{ rule: 'r', severity: 'error', message: root, file: 'a.js', line: 1 }], { workspaceRoot: root });
   assert.equal(f.message, '.');

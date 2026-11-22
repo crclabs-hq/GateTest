@@ -22,7 +22,7 @@
  */
 
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
-const { customerReason, customerCoverageReason, customerRootCause } = require('./not-checked-copy');
+const { customerReason, customerCoverageReason, customerRootCause, customerRuleId } = require('./not-checked-copy');
 const { moduleLabel } = require('./module-label');
 const { isLicensedFinding, licensedNotCheckedLines } = require('./licensed-entitlement');
 const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
@@ -448,7 +448,7 @@ function renderFindingBullet(f, ctx) {
   const tag = attributed
     ? (f.inDiff ? ' `in this change`' : f.inChangedFile ? ' `pre-existing, in a changed file`' : ' `pre-existing`')
     : '';
-  out.push(`- ${mark.glyph} ${mark.label} **${f.rule || f.module}**${modelJudgedTag(f)}${tag} ${where ? `${where} — ` : ''}${String(f.message || '').slice(0, 200)}${conf}`);
+  out.push(`- ${mark.glyph} ${mark.label} **${customerRuleId(f.rule, f.module) || 'unknown'}**${modelJudgedTag(f)}${tag} ${where ? `${where} — ` : ''}${String(f.message || '').slice(0, 200)}${conf}`);
   // Evidence-attached (advancement #5): the verified quote, so an
   // AI finding is never taken on faith. One line, hard-truncated.
   if (f.evidence) {
