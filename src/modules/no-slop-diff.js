@@ -41,6 +41,7 @@ const path = require('path');
 const { literalKindAt } = require('../core/source-strip');
 const { resolveDiffBase } = require('../core/diff-base');
 const { splitLines } = require('../core/text-lines');
+const { isSanctionedTodo } = require('./no-slop-lex');
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const TS_EXTS = ['.ts', '.tsx', '.mts', '.cts'];
@@ -147,6 +148,7 @@ function wordLabels(raw, kindAt, isCode) {
   for (const re of WORDS) {
     for (const m of raw.matchAll(re)) {
       if (isKebabPart(raw, m) || (isCode && kindAt(m.index) === 'regex')) continue;
+      if (isSanctionedTodo(raw, m.index, m[0].length) && (!isCode || kindAt(m.index) === 'comment')) continue;
       labels.push(name(m));
     }
   }

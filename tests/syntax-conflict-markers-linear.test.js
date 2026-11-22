@@ -12,6 +12,11 @@ const assert = require('node:assert');
 const { findConflictMarkers } = require('../src/modules/syntax-conflict-markers');
 const { assertNotSuperlinear, measureGrowth } = require('./helpers/bounded-work');
 
+// One window per shape, no climb (maxEscalation: 1). The helper's default climb doubles the window until the
+// large run costs 100 ms of CPU, which for these cheap, linear scans meant x32-x64 sizes and ~19 s CPU for the file;
+// the defects guarded here were quadratic with large constants (87k lines took 33 s), so a x8 window of 4000 -> 32000
+// lines already separates linear (~x8) from quadratic (~x64) by a wide margin.
+const WINDOW = { sizes: [4000, 32000], maxEscalation: 1 };
 const MARKER = '<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\n';
 const SHAPES = {
   'unclosed block comments, one per line': (n) => '/* open\n'.repeat(n),
@@ -37,7 +42,7 @@ describe('syntax:conflict-marker — cost grows linearly with the file', () => {
       await assertNotSuperlinear(assert, `conflict markers: ${shape}`, (n) => {
         const content = MARKER + body(n);
         return () => findConflictMarkers(content, fileFor(shape));
-      }, { sizes: [1000, 8000] });
+      }, WINDOW);
     });
   }
 
@@ -53,7 +58,7 @@ describe('syntax:conflict-marker — cost grows linearly with the file', () => {
         const content = MARKER + Array.from({ length: levels }, (_, i) => opener(levels - i)).join('\n') + '\n' + 'x\n'.repeat(size / 4);
         return () => findConflictMarkers(content, 'lib.rs');
       };
-      const m = await measureGrowth(make, { sizes: [40000, 640000] });
+      const m = await measureGrowth(make, { sizes: [40000, 640000], maxEscalation: 1 });
       assert.ok(!m.notChecked && m.ratio < m.k ** 1.25, `x${m.k} input took x${m.ratio.toFixed(1)} time (limit x${(m.k ** 1.25).toFixed(1)})`);
     });
   }
@@ -69,7 +74,7 @@ describe('syntax:conflict-marker — cost grows linearly with the file', () => {
       const content = MARKER + line + '\n';
       return () => findConflictMarkers(content, 'a.lua');
     };
-    const m = await measureGrowth(make, { sizes: [40000, 640000] });
+    const m = await measureGrowth(make, { sizes: [40000, 640000], maxEscalation: 1 });
     assert.ok(!m.notChecked && m.ratio < m.k ** 1.25, `x${m.k} input took x${m.ratio.toFixed(1)} time (limit x${(m.k ** 1.25).toFixed(1)})`);
   });
 

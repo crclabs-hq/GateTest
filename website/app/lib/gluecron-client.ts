@@ -544,6 +544,7 @@ const repoSnapshot = require("./repo-snapshot") as {
     ref: string,
     opts: { baseUrl: string; token?: string; retry?: Record<string, unknown>; maxFiles?: number },
   ) => Promise<{ paths: string[]; contents: Map<string, string>; truncated: boolean; warning: string | null; source: string }>;
+  snapshotDigestsComplete: (snap: { truncated: boolean; endMissing?: boolean }, streamed: boolean) => boolean;
   fetchPublicGitlabSnapshot: (
     projectPath: string,
     ref: string,
@@ -1397,7 +1398,7 @@ export function resultFromSnapshot(
   const base: RepoFilesResult = { paths: snap.paths, fileContents, source, truncated, warning, unreadFiles };
   if (!digests) return base;
   if (streamed) for (const p of ordered) { const d = streamed.get(p); if (d !== undefined) digests.set(p, d); }
-  return { ...base, digests, digestsComplete: streamed ? true : !snap.truncated, contentOf: (p) => snap.contents.get(p), oversizeSizes: sizes };
+  return { ...base, digests, digestsComplete: repoSnapshot.snapshotDigestsComplete(snap as { truncated: boolean; endMissing?: boolean }, !!streamed), contentOf: (p) => snap.contents.get(p), oversizeSizes: sizes };
 }
 
 /**

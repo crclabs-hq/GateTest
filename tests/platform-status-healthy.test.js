@@ -30,6 +30,9 @@ describe('the ai check: a quiet day is unverified, not unhealthy', () => {
   it('ai unknown (no call in the window): still healthy, with the informational note and no reason', () => {
     assert.deepEqual(run('unknown'), { healthy: true, healthReasons: [], healthNotes: ['ai_unverified'] });
   });
+  it('ai not-checked (the deep verdict third state): same as unknown, healthy with the note', () => {
+    assert.deepEqual(run('not-checked'), { healthy: true, healthReasons: [], healthNotes: ['ai_unverified'] });
+  });
   it('ai ok: healthy, no notes', () => {
     assert.deepEqual(run('ok'), { healthy: true, healthReasons: [], healthNotes: [] });
   });
@@ -170,12 +173,6 @@ describe('the DEPLOY path never reads `healthy` (an honest false must not fail a
       assert.equal(r.status, 0, `${file}: ${r.stderr}`);
       assert.equal(r.stdout, 'f'.repeat(40), `${file} reads the top-level commit`);
     }
-  });
-  it('blue-green-restart.sh and secrets-apply.sh read the same commit', () => {
-    const bg = run(`${fn('blue-green-restart.sh', 'extract_commit')}\nextract_commit "$(curl -s x)"`);
-    assert.equal(bg.stdout.trim(), 'f'.repeat(40));
-    const sa = spawnSync('bash', ['-c', `BODY="$(curl -s x)"; printf '%s' "$BODY" | sed -n 's/.*"commit":"\\([0-9a-f]\\{7,40\\}\\)".*/\\1/p' | head -n 1`], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
-    assert.equal(sa.stdout.trim(), 'f'.repeat(40));
   });
   // Read-only scan of the tree. Comments are dropped, so prose about "healthy" is not a read.
   const READS_HEALTHY = /["']healthy["']|\.healthy\b|\bhealthy:\s*(true|false)|payload\.healthy/;

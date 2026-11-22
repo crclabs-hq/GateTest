@@ -21,6 +21,8 @@ const { execFileSync } = require('child_process');
 const ROOT = path.join(__dirname, '..', '..');
 const WORKFLOW_DIR = '.gluecron/workflows';
 const SYSTEMD_DIR = 'scripts/deploy/systemd';
+// The web unit: bound to loopback on gatetest-1 (the old gatetest-web@ template, box 161, is gone).
+const WEB_UNIT = 'infra/systemd/gatetest-web.service';
 
 const read = (root, rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 const lineOf = (text, index) => text.slice(0, index).split('\n').length;
@@ -167,14 +169,19 @@ function cadenceProblems(doc, text, truth) {
 
 /* ------------------------------------------------------------------ 2. bind address */
 
-/** The bind host the code uses: the web unit's `-H`, tick.sh's default base, and every `${*_HOST:-x}` default. */
+/** The bind host the code uses: the web unit's `-H`, tick.sh's default base, and every `${*_HOST:-x}` / `GATETEST_TICK_BASE` default in the deploy scripts. */
 function bindTruth(root = ROOT) {
-  const unit = /-H\s+(\d+\.\d+\.\d+\.\d+)/.exec(read(root, `${SYSTEMD_DIR}/gatetest-web@.service`));
+  const unit = /-H\s+(\d+\.\d+\.\d+\.\d+)/.exec(read(root, WEB_UNIT));
   const tick = /GATETEST_TICK_BASE:-https?:\/\/(\d+\.\d+\.\d+\.\d+):(\d+)/.exec(read(root, 'scripts/deploy/tick.sh'));
   const defaults = {};
+  // A name defaulted to two different hosts is recorded as the conflict, so the comparison below fails on it.
+  const record = (name, host) => { defaults[name] = name in defaults && defaults[name] !== host ? `${defaults[name]}|${host}` : host; };
   const dir = path.join(root, 'scripts/deploy');
-  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.sh'))) {
-    for (const m of read(root, `scripts/deploy/${f}`).matchAll(/\$\{([A-Z_]*HOST):-(\d+\.\d+\.\d+\.\d+)\}/g)) defaults[m[1]] = m[2];
+  for (const f of fs.readdirSync(dir).filter((n) => /\.(?:sh|js)$/.test(n))) {
+    const text = read(root, `scripts/deploy/${f}`);
+    if (f.endsWith('.sh')) for (const m of text.matchAll(/\$\{([A-Z_]*HOST):-(\d+\.\d+\.\d+\.\d+)\}/g)) record(m[1], m[2]);
+    // `${GATETEST_TICK_BASE:-http://ip:port}` in shell, `env.GATETEST_TICK_BASE || 'http://ip:port'` in node: the drain scripts' defaults were once unchecked and named a host that was not there.
+    for (const m of text.matchAll(/GATETEST_TICK_BASE(?::-|\s*\|\|\s*)['"]?https?:\/\/(\d+\.\d+\.\d+\.\d+):\d+/g)) record('GATETEST_TICK_BASE', m[1]);
   }
   return { unitHost: unit && unit[1], tickHost: tick && tick[1], tickPort: tick && tick[2], defaults };
 }
@@ -202,10 +209,10 @@ function bindClaims(text) {
   return [...found.values()].sort((a, b) => a.line - b.line);
 }
 
-/** Documented `*_HOST` env defaults: table rows like "| `PULL_DEPLOY_BIND_HOST` | `10.0.1.1` |". */
+/** Documented `*_HOST` / `*_BASE` env defaults: table rows like "| `GATETEST_TICK_BASE` | `http://127.0.0.1:3000` |" (a bare address is read too). */
 function bindDefaultClaims(text) {
   return proseLines(text).flatMap(({ n, text: l }) => {
-    const m = /^\|\s*`([A-Z_]*HOST)`\s*\|\s*`(\d+\.\d+\.\d+\.\d+)`/.exec(l);
+    const m = /^\|\s*`([A-Z_]*(?:HOST|BASE))`\s*\|\s*`(?:https?:\/\/)?(\d+\.\d+\.\d+\.\d+)(?::\d+)?`/.exec(l);
     return m ? [{ line: n, name: m[1], host: m[2], text: l.slice(0, 80) }] : [];
   });
 }
