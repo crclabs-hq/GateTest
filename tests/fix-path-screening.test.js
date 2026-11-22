@@ -448,7 +448,7 @@ describe('screen formats: a realistic secret is refused, the look-alike beside i
   it('npm token / look-alike', () => { refused(`t="npm_${rnd(36)}"`); passes('t="npm_config_cache"'); passes('t="npm_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"'); });
   it('AWS access key id incl. temporary ASIA / a short look-alike', () => { refused('k="ASIAABCDEFGHIJKLMNOP"'); passes('k="ASIAN_MARKETS_TABLE"'); });
   it('AWS secret access key by name / the published example and a placeholder', () => {
-    refused('aws_secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYZq9RealKey"');
+    refused('aws_secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYZq9RealKey"'); // gluecron:allow-secret — synthetic test input for the credential guard, not a real key
     passes('aws_secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"');
     passes('aws_secret_access_key = "YOUR_SECRET_ACCESS_KEY_GOES_HERE_PLEASE_000000"');
   });
@@ -462,7 +462,7 @@ describe('screen formats: a realistic secret is refused, the look-alike beside i
     passes('t="eyJ.not.a.jwt"'); passes('const v = "a.b.c.d.eyJ"');
   });
   it('PEM private key block / a public key block and a header with no key material', () => {
-    refused('-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n-----END RSA PRIVATE KEY-----');
+    refused('-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n-----END RSA PRIVATE KEY-----'); // gluecron:allow-secret — synthetic PEM-shaped test input for the credential guard, not a real key
     passes('-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----');
     passes('// paste your key: -----BEGIN RSA PRIVATE KEY-----\n// MIIE...\n// -----END RSA PRIVATE KEY-----');
   });
