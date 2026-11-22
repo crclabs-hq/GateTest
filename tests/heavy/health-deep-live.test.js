@@ -56,8 +56,9 @@ describe('GET /api/health/deep against a running site', { skip }, () => {
     // {"ok":true,"status":"degraded"} on 2026-10-07 — degraded is 200, not ok.
     assert.equal(body.ok, body.status === 'ok', `ok=${body.ok} with status=${body.status}`);
     assert.equal(res.status, body.status === 'down' ? 503 : 200, `HTTP ${res.status} with status=${body.status}`);
-    assert.ok(['ok', 'degraded', 'down'].includes(body.status), `status ${body.status}`);
+    assert.ok(['ok', 'not-checked', 'degraded', 'down'].includes(body.status), `status ${body.status}`);
     assert.ok(Array.isArray(body.failing));
+    assert.ok(Array.isArray(body.notChecked), 'notChecked is an array');
     for (const name of CHECK_NAMES) {
       const c = body.checks[name];
       assert.ok(c, `missing sub-check ${name}`);
