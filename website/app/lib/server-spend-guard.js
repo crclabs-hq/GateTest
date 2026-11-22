@@ -44,7 +44,6 @@
 
 const {
   recordUsage,
-  recordUsageIfConfigured,
   summarizeUsage,
   modelTierFor,
   startOfUtcDay,
@@ -57,7 +56,7 @@ const {
 // module needs. Requiring across the website/src boundary this direction
 // (website -> src/core) is the existing pattern — see e.g.
 // website/app/lib/try-fix.js requiring '../../../src/core/shipped-rules'.
-const { usdFor, priceFor } = require('../../../src/core/budget-tracker');
+const { usdFor } = require('../../../src/core/budget-tracker');
 
 // Never resolves to any customer identity `accountKeysForApiKey` can return
 // (those are always `em:`, `apikey:`, `stripe:`, `checkout:`, or `org:`
@@ -294,84 +293,7 @@ async function bookFixSpend({ sql, automatic, snap, model, run } = {}) {
   return out;
 }
 
-// model_tier is documented as 'standard' | 'deep' (usage-ledger.js). A
-// second-provider model is not the cheap engine model, so modelTierFor would
-// call it 'deep'; label it by what its price implies instead: standard when it
-// costs no more per output token than the cheap model, else deep.
-function externalTierFor(model) {
-  try {
-    const { CHEAP_MODEL } = require('./engine-models');
-    return priceFor(model).output <= priceFor(CHEAP_MODEL).output ? 'standard' : 'deep';
-  } catch {
-    return 'deep';
-  }
-}
-
-// How many second-provider legs of one fix run are already booked, per ledger
-// (the customer's own meter, the server account), so the normal path and the
-// outer BUDGET_EXCEEDED catch of the same request never book a leg twice.
-const externalBooked = new WeakMap();
-
-/**
- * Book the second-provider legs (the Forensic consensus call to another model
- * provider, on OUR key) a run has spent, which the primary figures exclude
- * (budget-tracker.js recordExternal). Each leg is priced from the one price
- * table and goes to:
- *   - the customer's own usage row when `customerEvent` is given (suite
- *     `<tier>:<provider>`, `~est` when the tokens were estimated from
- *     characters, always keyOwner 'gatetest': the key is ours even when the
- *     primary provider ran on the customer's BYOK key), and
- *   - the server account, so the daily ceiling counts it, when `automatic`.
- * Never throws.
- *
- * @returns {Promise<{ booked: number }>} legs newly written to the server account
- */
-async function bookExternalSpend({ sql, automatic, snap, run, customerEvent } = {}) {
-  const legs = snap && Array.isArray(snap.external) ? snap.external : [];
-  if (legs.length === 0) return { booked: 0 };
-  const prior = (run && typeof run === 'object' && externalBooked.get(run)) || { customer: 0, server: 0 };
-  const state = { ...prior };
-  let booked = 0;
-  for (let i = 0; i < legs.length; i += 1) {
-    const leg = legs[i];
-    if (customerEvent && i >= prior.customer) {
-      try {
-        const tierPart = String(customerEvent.suite || 'fix').slice(0, 20);
-        await recordUsageIfConfigured({
-          ...customerEvent,
-          suite: `${tierPart}:${leg.provider}${leg.estimated ? '~est' : ''}`.slice(0, 40),
-          modulesRun: 0, findingsTotal: 0, findingsBlocking: 0,
-          aiCalls: 1,
-          tokensIn: leg.inputTokens,
-          tokensOut: leg.outputTokens,
-          usdEstimated: leg.usd,
-          keyOwner: 'gatetest',
-          modelTier: externalTierFor(leg.model),
-        }, { sql });
-      } catch (err) {
-        // error-ok: observability write; the leg already ran and was booked on the tracker.
-        console.warn('[server-spend-guard] bookExternalSpend: customer ledger write failed (continuing):', err && err.message ? err.message : err);
-      }
-      state.customer = i + 1;
-    }
-    if (automatic === true && i >= prior.server && state.server === i) {
-      const out = await recordServerSpend({
-        sql,
-        route: `/api/scan/fix:${leg.provider}`,
-        model: leg.model,
-        inputTokens: leg.inputTokens,
-        outputTokens: leg.outputTokens,
-        isCustomerKey: false,
-      });
-      if (out && out.recorded) { state.server = i + 1; booked += 1; }
-    }
-  }
-  if (run && typeof run === 'object') externalBooked.set(run, state);
-  return { booked };
-}
-
 module.exports = {
-  bookExternalSpend,
   SERVER_ACCOUNT_KEY,
   AUTOMATIC_CALLER_HEADER,
   WATCH_AUTO_FIX_CALLER,

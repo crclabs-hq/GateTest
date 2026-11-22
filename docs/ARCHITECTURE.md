@@ -230,6 +230,7 @@ GateTest/
 | `GLUECRON_BASE_URL` | Merjax deployment URL (default https://gluecron.com) |
 | `GLUECRON_API_TOKEN` | Merjax PAT (scope: `repo`, format `glc_<64hex>`) |
 | `ANTHROPIC_API_KEY` | Claude API for AI review |
+| (no second provider) | GateTest calls one model provider, Anthropic (owner, 2026-11-22). The Forensic "consensus" option and its second-provider client (`OPENAI_API_KEY`) were retired: a request that sets `consensus` is answered with `consensus.skipped` and "consensus is not available". `tests/one-ai-provider.test.js` fails if another provider's host, SDK import or key name reappears in runtime code. |
 | `GATETEST_ADMIN_PASSWORD` | Admin console password for `/admin` (bypasses Stripe) |
 | `CONTINUOUS_AI_BUDGET_USD` | Monthly Claude AI-review allowance per Continuous subscription (default 10) |
 | `GITHUB_CLIENT_ID` | GitHub OAuth App client ID — enables customer "Sign in with GitHub" at `/dashboard` |
@@ -256,7 +257,6 @@ GateTest/
 | `GIT_HOST` | `HostBridge` selector — `github` or `gluecron`, see the STRATEGIC DIRECTION section of CLAUDE.md. |
 | `GITLAB_CLIENT_ID` / `GITLAB_CLIENT_SECRET` | GitLab OAuth App credentials (parallel to the GitHub OAuth pair above). |
 | `GITHUB_OAUTH_REDIRECT_URI` | Explicit override for the GitHub OAuth callback URL when it can't be derived from `NEXT_PUBLIC_BASE_URL`. |
-| `OPENAI_API_KEY` | Second-agent GPT-4o cross-check for Multi-Agent Consensus (Forensic-tier opt-in, `website/app/lib/openai-client.ts` + `multi-agent-consensus.ts`, Craig-authorized 2026-06-02). Wired into `/api/scan/fix/route.ts`. This is OUR key even on a BYOK request, so the leg is metered (Meter 3, rule 9): `consensus-gate.js` `buildConsensusMeter` refuses it as "not checked" when `gpt-4o` has no price row in `budget-tracker.js`, the per-request cap cannot cover it, or (automatic callers) the daily ceiling says stop; what it spends is booked on the same tracker (`recordExternal`) and on the usage ledger (`bookExternalSpend`, provider in `suite`). |
 | `GATETEST_ADMIN_USERNAMES` | Comma-separated allowlist of admin usernames for `/admin` (pairs with `GATETEST_ADMIN_PASSWORD`). |
 | `GATETEST_ADMIN_EMAILS` | Comma-separated admin email addresses. A customer sign-in (Google, GitHub, Merjax, email + password) whose provider-verified address is listed is the admin. An entry with `@` in `GATETEST_ADMIN_USERNAMES` counts the same way (`website/app/lib/admin-allowlist.ts`). |
 | `GLUECRON_API_URL` / `GLUECRON_TOKEN` | Fallback aliases for `GLUECRON_BASE_URL` / `GLUECRON_API_TOKEN` above — read by `integrations/gluecron/client.ts` (the `HostBridge` abstraction), NOT by `website/app/lib/gluecron-client.ts` (a different, similarly-named file the website route uses directly). Both files exist; don't assume one covers the other when auditing this connection — confirmed 2026-07-20 after an initial audit pass wrongly flagged these as dead by checking only the website-side file. |

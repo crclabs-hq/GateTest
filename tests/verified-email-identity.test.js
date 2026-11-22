@@ -621,7 +621,7 @@ describe('POST /api/scan/fix: the usage-ledger identity a session contributes', 
     const assignments = routeSrc.match(/\bledgerEmail = /g) || [];
     assert.equal(assignments.length, 3, 'payment, hosted-MCP and the session helper are the only writers');
     const reads = routeSrc.match(/email: ledgerEmail/g) || [];
-    assert.equal(reads.length, 3, 'ledgerEmail is read only inside the three resolveAccountKey calls (the fix row, the 402 row, the consensus-leg booking)');
+    assert.equal(reads.length, 2, 'ledgerEmail is read only inside the two resolveAccountKey calls');
     for (const line of routeSrc.split('\n')) {
       if (/byokKey|BudgetTracker|budget|tier/i.test(line) && /ledgerEmail/.test(line)) assert.fail(`budget/BYOK/tier logic touches the session identity: ${line.trim()}`);
     }

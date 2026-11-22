@@ -97,7 +97,7 @@ const OPTIONAL = [
   "GITHUB_TOKEN", "GATETEST_GITHUB_TOKEN", "GITHUB_OAUTH_REDIRECT_URI",
   "MERJAX_CALLBACK_SECRET", "MERJAX_CALLBACK_URL",
   "GATETEST_INTERNAL_TOKEN", "GATETEST_INTERNAL_API_KEY",
-  "INTEGRATIONS_SECRET", "INDEXNOW_KEY", "OPENAI_API_KEY",
+  "INTEGRATIONS_SECRET", "INDEXNOW_KEY",
   "SENTRY_CLIENT_ID", "SENTRY_CLIENT_SECRET", "SENTRY_WEBHOOK_SECRET_HEAL",
   "SLACK_SIGNING_SECRET", "RESEND_FROM", "GATETEST_ADMIN_USERNAMES", "GATETEST_ADMIN_EMAILS",
   "GATETEST_ADMIN_TOTP_SECRET", "GATETEST_ADMIN_RECOVERY_CODES",
@@ -194,7 +194,6 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_INTERNAL_API_KEY", why: "Slack events route calls the scan API without an Authorization bearer" },
   { name: "INTEGRATIONS_SECRET", why: "external integration credentials cannot be encrypted — the integrations store refuses to save" },
   { name: "INDEXNOW_KEY", why: "IndexNow search-engine submission disabled" },
-  { name: "OPENAI_API_KEY", why: "Nuclear-tier opt-in consensus second opinion disabled" },
   { name: "SENTRY_CLIENT_ID", why: "Sentry integration OAuth connect disabled" },
   { name: "SENTRY_CLIENT_SECRET", why: "pairs with SENTRY_CLIENT_ID" },
   { name: "SENTRY_WEBHOOK_SECRET_HEAL", why: "Sentry self-heal webhook deliveries cannot be verified" },
@@ -373,7 +372,6 @@ function tierOf(name) {
 // identifiers, never secrets; the rule gap is logged for a corpus-checked fix.
 const CATALOGUE_ID_PAIRS = Object.freeze([
   ['ANTHROPIC_API_KEY', 'AI_API_KEY'],
-  ['OPENAI_API_KEY', 'AI_SECOND_OPINION_API_KEY'],
 ]);
 const CATALOGUE_IDS = Object.freeze(Object.fromEntries(CATALOGUE_ID_PAIRS));
 const NAMES_BY_ID = Object.freeze(Object.fromEntries(CATALOGUE_ID_PAIRS.map(([n, id]) => [id, n])));
