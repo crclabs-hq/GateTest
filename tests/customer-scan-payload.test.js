@@ -366,3 +366,12 @@ test('the crash-cut sentence names a module by its customer label, never the raw
   assert.match(sentence, /\(Secret Rotation\)/);
   assert.doesNotMatch(sentence, /secretRotation|`/);
 });
+
+test('GET /api/v1/scans/:id maps the stored summary, reason and error before they leave (found by the assignment-sink walker)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../website/app/api/v1/scans/[id]/route.ts'), 'utf8');
+  assert.match(src, /customerScanSummary\(result\.summary\)/);
+  assert.match(src, /customerReason\(result\.reason, undefined, "failed"\)/);
+  assert.match(src, /customerFailure\(storedError\)/);
+  assert.doesNotMatch(src, /response\.error = result\.error|response\.reason = result\.reason \|\|/);
+  assert.equal(copy.customerFailure('connect ECONNREFUSED 10.0.0.5:5432 at /var/lib/gatetest/x'), 'This scan could not complete.');
+});
