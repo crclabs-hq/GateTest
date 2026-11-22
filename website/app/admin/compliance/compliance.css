@@ -11,3 +11,6 @@
 .gt-cp-chain { padding-top: 2px; }
 .gt-cp-chain[data-state="fail"] { box-shadow: inset 2px 0 0 var(--gt-admin-found); }
 .gt-cp .gt-a-tbl tbody td:first-child { white-space: nowrap; }
+/* The five-column inventory needs its width: narrower, the Control text breaks per letter and Status is clipped. The wrapper scrolls instead. */
+.gt-cp-controls .gt-a-tbl { min-width: 48rem; }
+.gt-cp-controls .gt-a-tw:focus-visible { outline: 2px solid var(--gt-admin-accent); outline-offset: 2px; }

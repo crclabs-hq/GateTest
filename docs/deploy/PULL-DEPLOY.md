@@ -1,5 +1,14 @@
 # Pull-based deploy — the box deploys itself
 
+> **Box 161 is retired (measured 2026-11-21) and its layout is removed from the repo.**
+> It was destroyed; production is `gatetest-1`, which restarts the single
+> `gatetest-web` unit **in place** (Caddy retries the upstream across the gap),
+> with the app on loopback. The blue/green restart, the Traefik proxy-switch
+> script, the per-port web template and the `10.0.1.1` defaults were deleted on
+> 2026-11-21; this file no longer describes them except in the dated history
+> at the end. The `gatetest-empire-smoke` box timer was removed too: the
+> estate probe runs from `.gluecron/workflows/estate-probe.yml`.
+
 > **Why this exists:** Box 161 closed public SSH (port 22) on 2026-09-16 as
 > part of estate hardening ("CI keys never get a shell"). Before that,
 > `.github/workflows/deploy-box.yml` SSHed a GitHub-hosted runner onto the box
@@ -42,7 +51,7 @@ invokes the deploy script.
 
 ## Security model — read this before installing
 
-Box 161 hosts other products. **Whoever can land a commit on this repo's
+The box is a single-product box (`gatetest-1`; the retired box 161 hosted other products). **Whoever can land a commit on this repo's
 `main` effectively gets root on the box the moment this timer runs it** — the
 timer runs as root (see "Recommended hardening" below) and executes whatever
 `scripts/deploy/deploy-on-box.sh` says to do, straight from `origin/main`.
@@ -190,8 +199,7 @@ git pull   # make sure this file's changes are actually on the box first
 sudo scripts/deploy/install-pull-deploy.sh
 ```
 
-The installer copies the pull-deploy unit files plus the `gatetest-web@.service`
-blue/green template into `/etc/systemd/system/`, runs `systemctl daemon-reload`,
+The installer copies the pull-deploy unit files into `/etc/systemd/system/`, runs `systemctl daemon-reload`,
 enables and starts the timer, and prints
 `systemctl list-timers gatetest-pull-deploy.timer` so you can see it scheduled
 immediately. The timer (like the tick and watches timers) carries
@@ -202,43 +210,40 @@ showed the timer active with no next run. It is idempotent — re-run it any tim
 updated unit file or a fixed `pull-deploy.sh`. It refuses to run as anything
 but root, and it never touches `ufw`, `ssh`, or `tailscale` — those are
 estate-managed and out of scope for a repo-shipped script. It does **not**
-start a `gatetest-web@<port>` instance or touch the existing `gatetest-web`
-unit — see "Blue/green" below for that one-time migration.
+install or touch the web unit: that is `infra/systemd/gatetest-web.service`,
+placed by `scripts/new-box/bootstrap.sh`.
 
-The app's other timers are not installed by this script: `gatetest-tick.timer`, `gatetest-watches.timer` and, since ADR-012 (2026-11-04), `gatetest-estate-sweep.timer`, which POSTs `/api/estate/sweep` with the `CRON_SECRET` bearer at 03:30 UTC (`OnCalendar`, `Persistent=true`, so a box that was down then sweeps on boot) and enqueues one scan per repo in `website/app/data/estate-repos.json`. They are listed and enabled in `scripts/deploy/systemd/README.md`, which also covers `gatetest-queue-drain.service` (GT-F.120): the long-lived driver that asks `/api/scan/worker/tick` again the moment a job was claimed, so a scan starts within seconds, not at the next 2-minute tick. It is installed by the same `cp` and started with `systemctl enable --now gatetest-queue-drain.service`; `gatetest-tick.timer` stays as the sweeper and backstop. Neither is touched by `install-pull-deploy.sh`; on `gatetest-1`, `scripts/new-box/bootstrap.sh` installs them and `verify-host.sh` checks them.
+The app's other timers are not installed by this script: `gatetest-tick.timer`, `gatetest-watches.timer`, `scripts/deploy/systemd/gatetest-self-scan.timer` (on a 15-minute timer, runs `scripts/self-scan-if-stale.js` as its own sandboxed unit with the vault's `platform.env`: scans and publishes only when the served commit has no published self-scan; `bootstrap.sh` installs it on a new box, an existing box needs the README install block once), `scripts/deploy/systemd/gatetest-digest.timer` (POSTs `/api/digest` with the `CRON_SECRET` bearer; one digest per repository per ISO week) and, since ADR-012 (2026-11-04), `gatetest-estate-sweep.timer`, which POSTs `/api/estate/sweep` with the `CRON_SECRET` bearer at 03:30 UTC (`OnCalendar`, `Persistent=true`, so a box that was down then sweeps on boot) and enqueues one scan per repo in `website/app/data/estate-repos.json`. They are listed and enabled in `scripts/deploy/systemd/README.md`, which also covers `gatetest-queue-drain.service` (GT-F.120): the long-lived driver that asks `/api/scan/worker/tick` again the moment a job was claimed, so a scan starts within seconds, not at the next 2-minute tick. It is installed by the same `cp` and started with `systemctl enable --now gatetest-queue-drain.service`; `gatetest-tick.timer` stays as the sweeper and backstop. Neither is touched by `install-pull-deploy.sh`; on `gatetest-1`, `scripts/new-box/bootstrap.sh` installs them and `verify-host.sh` checks them.
 
 **The tick scripts never put the secret in a process's arguments.** `scripts/deploy/tick.sh` (the 2-minute and 5-minute timers) hands the `CRON_SECRET` bearer header to `curl` on stdin as a config line (`curl -K -`), the same way `pull-deploy.sh` does for its deploy token, because a process's arguments are readable by every local user through `ps` and `/proc/<pid>/cmdline` (a read-only `ps` on `gatetest-1` on 2026-11-15 showed the secret that way). If you hand-run the tick, do not `curl -H "Authorization: Bearer ..."` on the command line; `tests/tick-secret-not-in-argv.test.js` pins the script.
 
-## Blue/green — no more 502s on every deploy (issue #663)
+## Restarts are in place, behind Caddy
 
-**The problem this replaces:** every deploy used to restart `gatetest-web` in
-place — the old process stops, the new one starts, and for the few seconds in
-between the reverse proxy has nothing to send traffic to and answers 502.
-Tallrig's own express re-walk caught two such 502s during the `9a9b9d84`
-deploy; a customer polling `/api/platform-status`, or mid-scan on the
-playground, sees the same thing.
+`gatetest-1` runs one web unit, `gatetest-web`, bound to `127.0.0.1:3000`
+(`infra/systemd/gatetest-web.service`). A deploy restarts it in place
+(`deploy-on-box.sh`'s own systemd restart, after the drain step below) and a
+secrets apply does the same through `scripts/deploy/blue-green-restart.sh`
+(the file keeps its historical name; it is now just `systemctl restart
+gatetest-web`). Caddy retries the upstream for a few seconds
+(`lb_try_duration` in `infra/caddy/Caddyfile`), which covers the gap.
+Zero-downtime artifact promotion is ADR-001 stage 4. Where the box's own scripts
+reach the app (the unit binds the same address; `tests/doc-truth.test.js` reads
+both):
 
-**The fix:** `pull-deploy.sh` now runs deploys through
-`scripts/deploy/blue-green-restart.sh` instead of restarting the unit in
-place. It starts the new build on whichever port is NOT currently live
-(`gatetest-web@3000.service` / `gatetest-web@3001.service`, both instances of
-the `gatetest-web@.service` template), polls that instance's
-`/api/platform-status` **directly on localhost** (bypassing the proxy) until
-it answers 200 with the commit that was just deployed, hands off to a
-proxy-switch step, and only then stops the old instance. If the new instance
-never becomes healthy within 120s, the script aborts — the old instance is
-never touched, so production keeps serving the previous build — and exits
-non-zero. After the switch, it polls the **public** `/api/platform-status`
-(through the proxy) once a second for 30 seconds and exits non-zero with a
-clear log line on the first non-200.
+| Var | Default | Meaning |
+|---|---|---|
+| `GATETEST_TICK_BASE` | `http://127.0.0.1:3000` | base URL `tick.sh`, `queue-drain.js` and `deploy-drain.js` call; the drop-ins in `infra/systemd/` pin it |
+
+History: issue #663
+added a blue/green restart for box 161's Traefik front door; that box was
+destroyed and the code (the proxy-switch script, the per-port web template,
+the blue/green branch) was removed on 2026-11-21.
 
 **What a stop does to a running scan.** Hosted scans run inside the web
-process's tick request, so stopping an instance (blue/green retiring the old
-one, or an in-place restart) used to kill a scan mid-run and leave its row
-`running` until `reclaimStuck` found it ten minutes later. Both web units
-(`scripts/deploy/systemd/gatetest-web@.service` and
-`infra/systemd/gatetest-web.service`) now set `KillSignal=SIGTERM` and
-`TimeoutStopSec=30` (systemd's default is 90 s), and state
+process's tick request, so stopping the unit used to kill a scan mid-run and
+leave its row `running` until `reclaimStuck` found it ten minutes later. The
+web unit (`infra/systemd/gatetest-web.service`) sets `KillSignal=SIGTERM` and
+`TimeoutStopSec=30` (systemd's default is 90 s), and states
 `KillMode=control-group` so SIGTERM reaches next-server itself, not only npm,
 and no next-server outlives a stop. A drop-in still overrides any of these, so
 `systemctl cat gatetest-web` on the box is the truth: on 2026-11-19 the live
@@ -254,151 +259,66 @@ copy of the module, so the handler saw no scans, released nothing, never exited,
 and every restart orphaned the running scans until SIGKILL (PR 9270). A row whose worker died without that hand-back is still reclaimed by
 `reclaimStuck`, but it now goes to the back of the line: `next_run_at` is
 pushed out 60 s x 2^(attempts-1), capped at 480 s (1, 2, 4, 8 min), so a job
-that kills its worker cannot hold the head of the queue.
+that kills its worker cannot hold the head of the queue. The medic's bound on
+how long a secrets apply may take (`website/app/lib/medic/cases.js`) is the
+pull-deploy lock wait plus this `TimeoutStopSec`, both read from the repo by
+`tests/helpers/deploy-apply-waits.js`.
 
-**The real front door — corrected 2026-09-22, verified read-only on box 161
-by the platform team.** CLAUDE.md's Deployment Doctrine describes the
-*intended end state* — Tallrig's own `tallrig-bun-gateway` fronting the box,
-Caddy/nginx banned — but that migration has not actually happened. **Nothing
-of Tallrig's is in front of gatetest.io today.** Ports 80/443 belong to the
-`coolify-proxy` container: **Traefik v3.6**, running with its **file
-provider** (`--providers.file.watch=true`), which reloads a watched dynamic
-config file **without dropping connections** — exactly the zero-downtime
-primitive this fix needs. gatetest.io's route is one file:
-
-```
-/data/coolify/proxy/dynamic/gatetest-web.yaml
-```
-
-with router `gatetest-web` → service `gatetest-web` → a **single-server**
-`loadBalancer` pointed at `http://10.0.1.1:<port>`. (This is a factual
-correction to this runbook, not to `CLAUDE.md` — the doctrine there still
-describes the intended Tallrig end state and is left as-is.)
-
-**The client IP depends on this topology.** Every per-IP limit and the admin
+**The client IP depends on the front door.** Every per-IP limit and the admin
 lockout key on `lib/client-ip.js`, which reads X-Forwarded-For from the
-RIGHT and skips `GATETEST_TRUSTED_PROXY_HOPS` proxies (default 1: Traefik
-alone, Cloudflare DNS-only). Traefik appends the TCP peer it accepted, so the
+RIGHT and skips `GATETEST_TRUSTED_PROXY_HOPS` proxies (default 1: Caddy
+alone, DNS-only in front). Caddy appends the TCP peer it accepted, so the
 last entry is the client no matter what the client sent. **Any change to the
 front door changes that number in the same step:** a second proxy of ours
-that appends (the Tallrig gateway placed in FRONT of Traefik, or Cloudflare
-proxying turned on) → `GATETEST_TRUSTED_PROXY_HOPS=2`, or list its ranges in
-`GATETEST_TRUSTED_PROXY_CIDRS`; the gateway REPLACING Traefik → still 1.
-Too low a number keys every request on the proxy's own address (one shared
-bucket); too high lets a client choose its key again. The accepted range is
-1–16 (there is no 0: route handlers have no socket, and with no proxy Next
-fills the header itself). When the computed key is loopback, private
-(including the Docker bridge gateway), CGNAT, link-local, unique-local or
-`unknown`, the app logs `[client-ip] … GATETEST_TRUSTED_PROXY_HOPS /
-GATETEST_TRUSTED_PROXY_CIDRS …` once per kind — in production that line means
-the number no longer matches the front door. Limits and the lockout key IPv6
-clients on their /64; audit rows keep the full address.
+that appends (or a CDN proxying turned on) → `GATETEST_TRUSTED_PROXY_HOPS=2`,
+or list its ranges in `GATETEST_TRUSTED_PROXY_CIDRS`; a replacement of Caddy
+→ still 1. Too low a number keys every request on the proxy's own address
+(one shared bucket); too high lets a client choose its key again. The
+accepted range is 1–16 (there is no 0: route handlers have no socket, and
+with no proxy Next fills the header itself). When the computed key is
+loopback, private, CGNAT, link-local, unique-local or `unknown`, the app logs
+`[client-ip] … GATETEST_TRUSTED_PROXY_HOPS / GATETEST_TRUSTED_PROXY_CIDRS …`
+once per kind — in production that line means the number no longer matches
+the front door. Limits and the lockout key IPv6 clients on their /64; audit
+rows keep the full address.
 
-`blue-green-restart.sh` calls an external command,
-`PULL_DEPLOY_PROXY_SWITCH_CMD` (default `scripts/deploy/switch-proxy.sh`),
-as `"$CMD" <port> <expected-commit>`. **`switch-proxy.sh` implements the real
-switch**: it copies the Traefik dynamic file's own bytes aside, atomically
-rewrites the one `http://10.0.1.1:300[01]` line to the new port (`sed` into a
-temp file, then `mv` onto the watched file — the `mv` is the atomic step
-Traefik's file watcher picks up), then polls the **public** hostname
-(`--resolve host:443:127.0.0.1` so it hits this box's own Traefik regardless
-of DNS/CDN in front of it) for up to 15s until the commit it reports
-matches. It refuses before touching anything if the file doesn't contain a
-matching upstream line (`grep -q` guard) or doesn't exist.
+## The drain step: a deploy waits for running scans (2026-11-20)
 
-**It restores its own pre-switch bytes on a failed receipt** (platform-team
-review, 2026-09-22) — if the 15-second verification loop times out, it `mv`s
-the copy it made back over the file before exiting non-zero, so the pointer
-never rests on a port that never answered through the real front door, even
-if `blue-green-restart.sh` itself dies immediately afterward (OOM, SSH drop,
-Ctrl-C) before it gets a chance to react. `blue-green-restart.sh` still calls
-`switch-proxy.sh` again with the **old port and the commit the old instance
-was proven to be serving** (learned by direct curl before the new instance
-was even started) as an explicit, logged belt-and-braces confirmation — since
-the file is already back to that state by then, that call is a same-content
-rewrite that verifies immediately and must not itself be treated as a
-failure. Then it stops the (still-unhealthy-for-this-purpose) new instance
-and exits non-zero. The old instance is never stopped until the *new* switch
-has verified, so there is always something for either restore path to point
-back at.
+Hosted scans run inside the web process (a tick request, 240 s budget, 4-5 min in practice), so a
+`systemctl restart gatetest-web` used to throw away the one or two scans in flight. Measured on
+`gatetest-1`, 2026-11-20: restarts at 20:23, 20:59, 21:14, 21:34 and 21:55Z, both queue-drain lanes
+`ECONNRESET` in the same second each time.
 
-Environment variables `switch-proxy.sh` reads (defaults match the box
-exactly as verified):
+`deploy-on-box.sh` now runs `step drain` between the swap and `step restart`:
 
-| Var | Default | Meaning |
-|---|---|---|
-| `PULL_DEPLOY_TRAEFIK_FILE` | `/data/coolify/proxy/dynamic/gatetest-web.yaml` | the one dynamic-config file Traefik's file provider watches for this route |
-| `PULL_DEPLOY_BIND_HOST` | `10.0.1.1` | the interior address both blue/green instances bind |
-| `PULL_DEPLOY_PUBLIC_HOST` | `gatetest.io` | the public hostname verified through the real front door after the switch |
+1. `node scripts/deploy/deploy-drain.js wait` writes the drain flag `/var/lib/gatetest/draining`
+   (epoch seconds; `GATETEST_DRAIN_FILE` overrides). While it exists `runWorkerTick` claims nothing
+   new (`draining: true`, `claimed: false`; the drain lanes idle). The flag is a file, not process
+   memory.
+2. It polls `GET /api/scan/worker/running` (CRON_SECRET bearer, from the box) every 5 s until the
+   count is 0, **hard cap 300 s**. At the cap it logs `CAP: ...` and the restart goes ahead; the
+   scans still running are handed back by the SIGTERM release (below).
+3. Fail-open and loud: a missing secret, an unwritable flag, an unreadable count (the route is
+   absent on the first deploy that introduces it) prints `NOT CHECKED` and restarts at once. The
+   whole step runs under `timeout 330` and can never fail the deploy.
+4. The flag is cleared right after the restart, and by an `EXIT` trap if the deploy dies first. A
+   flag nobody cleared is ignored once older than 360 s (`website/app/lib/scan-drain.js`), so a
+   leftover can never stop the queue for longer than that. `GATETEST_DRAIN_ON_DEPLOY=0` skips the step.
 
-**Deliberately ONE server in the `loadBalancer`, never two servers plus a
-`healthCheck` failover.** While both ports are healthy, Traefik would
-round-robin across the two builds — a page served by one build fetching
-`/_next/static/<hash>/...` assets built into the *other* build 404s. Single
-server, atomic file rewrite, verify through the real front door: never a
-rolling failover between two live builds.
-
-**A box that is not ready for blue/green yet should set
-`PULL_DEPLOY_INPLACE=1`**, which restores the exact old behaviour (restart
-`gatetest-web` in place, brief 502s, no health check, no switch step).
-
-### Exact install commands (owner-run — never run by an agent against the box)
-
-One-time migration from the single `gatetest-web.service` onto the blue/green
-template, from a checkout at `/opt/gatetest` (or `GATETEST_APP_DIR`), as root:
-
-```bash
-cd /opt/gatetest
-git pull
-sudo scripts/deploy/install-pull-deploy.sh   # copies gatetest-web@.service too, idempotent
-sudo systemctl daemon-reload
-
-# Bootstrap: start the SAME build already running, on port 3000, under the
-# new template unit, then stop the old single unit. This does not change
-# what code is serving — it only changes which systemd unit owns it.
-sudo systemctl start gatetest-web@3000.service
-curl -s http://10.0.1.1:3000/api/platform-status   # confirm it answers before stopping the old unit
-sudo systemctl stop gatetest-web.service
-sudo systemctl disable gatetest-web.service        # the template units own it from here
-echo 3000 | sudo tee /var/lib/gatetest/pull-deploy-active-port
-
-# Confirm the Traefik dynamic file is really there and really points at
-# 10.0.1.1:3000 before the first automatic blue/green deploy tries to
-# rewrite it (switch-proxy.sh refuses harmlessly if this doesn't match, but
-# check by hand once so the first real deploy isn't the first time you look):
-grep -n 'http://10.0.1.1:300[01]' /data/coolify/proxy/dynamic/gatetest-web.yaml
-```
-
-**Verify** (after a real deploy has gone through blue/green at least once):
-
-```bash
-# Confirms which port is live and that pull-deploy's own bookkeeping agrees.
-cat /var/lib/gatetest/pull-deploy-active-port
-curl -s http://10.0.1.1:"$(cat /var/lib/gatetest/pull-deploy-active-port)"/api/platform-status | jq .commit
-
-# Confirms the Traefik dynamic file agrees.
-grep -n 'http://10.0.1.1:' /data/coolify/proxy/dynamic/gatetest-web.yaml
-
-# Confirms the public path (through the real proxy) matches the same commit.
-curl -s https://gatetest.io/api/platform-status | jq .commit
-
-# Confirms the OTHER port is not still holding an instance open.
-systemctl list-units 'gatetest-web@*' --no-legend
-
-journalctl -u gatetest-pull-deploy -n 50 --no-pager   # the [blue-green] and [switch-proxy] log lines from the last deploy
-```
-
-A box with only one port free should skip the migration above and instead
-add one line to `gatetest-pull-deploy.service`'s `[Service]` block —
-`Environment=PULL_DEPLOY_INPLACE=1` — then `sudo systemctl daemon-reload`.
-`pull-deploy.sh` reads that and keeps restarting the single `gatetest-web`
-unit in place exactly as it always has (brief 502s, no health check, no
-switch step) until the box is ready to migrate.
+**A scan the restart still kills** (cap reached, or SIGKILL): `scan-shutdown.js` hands every running
+scan back on SIGTERM (10 s grace) through `releaseForShutdown`: status `queued`, the attempt given
+back (a deploy never counts towards `MAX_ATTEMPTS`), `next_run_at` left as it was so the row keeps
+its place and the first tick after boot claims it before newer rows. Only the claim token's own
+attempt can release, so a process whose scan already finished releases nothing and the row is never
+run twice. If even that fails (process SIGKILLed after the 30 s `TimeoutStopSec`), `reclaimStuck`
+recovers it after `STUCK_RUNNING_MINUTES` (the 240 s scan budget plus 6 min = 10 min) and requeues it
+behind a 1-minute backoff (`RECLAIM_BACKOFF_BASE_SECONDS`); its slot frees after 90 s
+(`SLOT_STALE_SECONDS`). Tests: `tests/deploy-drain.test.js`, `tests/scan-queue-deploy-recovery.test.js`.
 
 ## Build in staging, then swap — no more 500s during the build (2026-10-04)
 
-Blue/green closes the *restart* window. It does not close the *build*
-window: both instances serve the same checkout's `website/.next`, and
+The in-place restart is short; the *build* window is the long one: the live
+process serves the checkout's `website/.next`, and
 `deploy-on-box.sh` used to run `npm run build` straight into it. For the
 whole build the live process answered **HTTP 500 for every
 `/_next/static` chunk** — the HTML loaded, its JavaScript and CSS did not.
@@ -413,8 +333,7 @@ refuses to swap if the build wrote no `BUILD_ID`, then:
 1. copies the serving build's hashed `static/` files into the new build
    (never overwriting; files older than seven days are pruned so `static/`
    does not grow for ever) — a page the old process rendered, a tab left
-   open across the deploy, or the old instance during the blue/green
-   handover still finds its own chunk names;
+   open across the deploy still finds its own chunk names;
 2. renames `.next` → `.next-prev` and `.next-staging` → `.next`;
 3. restarts as before.
 
@@ -875,7 +794,7 @@ re-run `install-pull-deploy.sh`.
 reviewed PR); the next tick deploys it. To put an older commit on the box by
 hand, stop the timer first (or the next tick moves it back to `main`), then
 run `main`'s deploy script pinned to that commit, with the same environment
-`pull-deploy.sh` gives it for a blue/green deploy (its `git show
+`pull-deploy.sh` gives it (its `git show
 origin/main:scripts/deploy/deploy-on-box.sh | env … bash -s` call). The
 commit must be on `origin/main`, or the script exits 14:
 
@@ -884,8 +803,7 @@ sudo systemctl disable --now gatetest-pull-deploy.timer
 sudo git -C /opt/gatetest fetch origin main
 sudo git -C /opt/gatetest show origin/main:scripts/deploy/deploy-on-box.sh | \
   sudo PULL_DEPLOY_TARGET_COMMIT=<sha> GATETEST_APP_DIR=/opt/gatetest \
-    GATETEST_RESTART_CMD=/opt/gatetest/scripts/deploy/blue-green-restart.sh \
-    PULL_DEPLOY_EXPECTED_COMMIT=<sha> bash -s
+    PULL_DEPLOY_INPLACE=1 bash -s
 ```
 
 When the timer is re-enabled, its next tick deploys `origin/main` again.

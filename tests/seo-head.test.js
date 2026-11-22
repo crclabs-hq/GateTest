@@ -88,7 +88,7 @@ describe('public pages carry the default share image', () => {
 describe('canonical and indexing', () => {
   it('pages the audit found without a canonical now have their own', () => {
     for (const [rel, route] of [
-      ['connect/gluecron/page.tsx', '/connect/gluecron'], ['github/installed/page.tsx', '/github/installed'],
+      ['connect/merjax/page.tsx', '/connect/merjax'], ['github/installed/page.tsx', '/github/installed'],
       ['github/setup/page.tsx', '/github/setup'], ['login/page.tsx', '/login'], ['login/password/page.tsx', '/login/password'],
       ['checkout/cancel/page.tsx', '/checkout/cancel'], ['playground/layout.tsx', '/playground'],
     ]) {
@@ -102,7 +102,7 @@ describe('canonical and indexing', () => {
     assert.equal((read('checkout/page.tsx').match(/<h1\b/g) || []).length, 1);
   });
   it('pages that are not working features are noindex', () => {
-    for (const rel of ['testing/page.tsx', 'fixes/page.tsx', 'connect/gluecron/page.tsx']) {
+    for (const rel of ['testing/page.tsx', 'fixes/page.tsx', 'connect/merjax/page.tsx']) {
       assert.match(read(rel), /robots:\s*\{\s*index:\s*false/, rel);
     }
     // control: a working page is not

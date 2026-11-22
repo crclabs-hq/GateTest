@@ -47,12 +47,11 @@
 #   PULL_DEPLOY_CI_SOURCE        github | gluecron — normally derived from the
 #                                origin URL; tests set it to exercise the
 #                                Gluecron path against a throwaway repo.
-#   PULL_DEPLOY_INPLACE          1 = restart the single existing unit in place
-#                                instead of blue/green (a box with only one
-#                                port free). Default is blue/green via
-#                                scripts/deploy/blue-green-restart.sh — see
-#                                docs/deploy/PULL-DEPLOY.md "Blue/green" for
-#                                the rest of that script's env vars.
+#   PULL_DEPLOY_INPLACE          no longer a switch: the deploy always restarts the
+#                                single gatetest-web unit in place (Caddy retries
+#                                the upstream across the gap). Blue/green was
+#                                retired with box 161 (2026-11-21); the drop-ins
+#                                still set it for secrets-apply.sh's restart.
 #   PULL_DEPLOY_BUILT_COMMIT_FILE  the marker a successful build leaves inside
 #                                the build it made, naming the commit it was
 #                                built from (default: $APP_DIR/website/.next/
@@ -726,34 +725,13 @@ echo "[pull-deploy] deploying from origin/main (never this box's stale copy — 
 # stale script (see the long comment on this exact point in
 # .github/workflows/deploy-box.yml, "Deploy over SSH").
 #
-# Restart strategy (issue #663): deploy-on-box.sh already supports a restart
-# override, GATETEST_RESTART_CMD ("if -n GATETEST_RESTART_CMD; bash -c
-# $GATETEST_RESTART_CMD" instead of its own systemd/pm2 auto-detect). Unless
-# PULL_DEPLOY_INPLACE=1 (a box with only one port free), point that override
-# at scripts/deploy/blue-green-restart.sh — see docs/deploy/PULL-DEPLOY.md
-# "Blue/green" for what it does and how it flips the real front door
-# (Coolify's Traefik, verified on box 161 2026-09-22 — not the
-# tallrig-bun-gateway CLAUDE.md's Deployment Doctrine describes as the
-# intended end state; Caddy and nginx remain untouched either way). $APP_DIR
-# is already reset to $AFTER by deploy-on-box.sh's sync phase by the time the
-# restart runs, so this reads from the just-deployed tree, not the box's
-# previous copy.
-# --- Never leave production frozen: blue/green needs the templated unit and
-# --- the active-port file on this box (docs/deploy/PULL-DEPLOY.md "Blue/green",
-# --- owner-run install). If either is missing, say so and deploy in place —
-# --- the old behaviour with its brief 502 — rather than abort every tick
-# --- until someone notices the live commit has stopped moving.
-RESTART_MODE="blue-green"
-if [ "${PULL_DEPLOY_INPLACE:-0}" = "1" ]; then
-  RESTART_MODE="in-place"
-  echo "[pull-deploy] PULL_DEPLOY_INPLACE=1 — restarting in place"
-elif ! systemctl cat "${PULL_DEPLOY_UNIT_TEMPLATE:-gatetest-web@}.service" >/dev/null 2>&1; then
-  RESTART_MODE="in-place"
-  echo "[pull-deploy] WARNING: blue/green not installed on this box (no ${PULL_DEPLOY_UNIT_TEMPLATE:-gatetest-web@}.service template) — deploying in place; run scripts/deploy/install-pull-deploy.sh to enable zero-downtime deploys"
-elif [ ! -r "${PULL_DEPLOY_ACTIVE_PORT_FILE:-/var/lib/gatetest/pull-deploy-active-port}" ]; then
-  RESTART_MODE="in-place"
-  echo "[pull-deploy] WARNING: blue/green installed but no active-port file at ${PULL_DEPLOY_ACTIVE_PORT_FILE:-/var/lib/gatetest/pull-deploy-active-port} — deploying in place; finish the bootstrap step in docs/deploy/PULL-DEPLOY.md"
-fi
+# Restart strategy: in place. deploy-on-box.sh restarts the one gatetest-web
+# unit itself (its systemd auto-detect), and Caddy
+# retries the upstream for a few seconds across the gap (lb_try_duration in
+# infra/caddy/Caddyfile). The blue/green restart and its Traefik proxy switch
+# belonged to the retired box 161 and are gone; zero-downtime artifact
+# promotion is ADR-001 stage 4. $APP_DIR is already reset to $AFTER by
+# deploy-on-box.sh's sync phase by the time the restart runs.
 
 # Record this attempt BEFORE it runs: a run killed mid-build (TimeoutStartSec,
 # OOM) never reaches the code below, and must still count toward the backoff.
@@ -790,16 +768,7 @@ if ! rm -f "$OVERRIDE_RECORD"; then
 fi
 export GATETEST_OVERRIDE_RECORD="$OVERRIDE_RECORD"
 set +e
-if [ "$RESTART_MODE" = "in-place" ]; then
-  git show origin/main:scripts/deploy/deploy-on-box.sh | env ${DEPLOY_PIN_ENV[@]+"${DEPLOY_PIN_ENV[@]}"} GATETEST_APP_DIR="$APP_DIR" PULL_DEPLOY_INPLACE=1 bash -s -- ${FORCE_BUILD_ARGS[@]+"${FORCE_BUILD_ARGS[@]}"} 2>&1 | tee "$DEPLOY_LOG"
-else
-  git show origin/main:scripts/deploy/deploy-on-box.sh | \
-    env ${DEPLOY_PIN_ENV[@]+"${DEPLOY_PIN_ENV[@]}"} \
-    GATETEST_APP_DIR="$APP_DIR" \
-    GATETEST_RESTART_CMD="$APP_DIR/scripts/deploy/blue-green-restart.sh" \
-    PULL_DEPLOY_EXPECTED_COMMIT="$AFTER" \
-    bash -s -- ${FORCE_BUILD_ARGS[@]+"${FORCE_BUILD_ARGS[@]}"} 2>&1 | tee "$DEPLOY_LOG"
-fi
+git show origin/main:scripts/deploy/deploy-on-box.sh | env ${DEPLOY_PIN_ENV[@]+"${DEPLOY_PIN_ENV[@]}"} GATETEST_APP_DIR="$APP_DIR" PULL_DEPLOY_INPLACE=1 bash -s -- ${FORCE_BUILD_ARGS[@]+"${FORCE_BUILD_ARGS[@]}"} 2>&1 | tee "$DEPLOY_LOG"
 PIPE_RC=("${PIPESTATUS[@]}")
 set -e
 # The deploy's verdict is bash's (the middle of the pipeline). git show

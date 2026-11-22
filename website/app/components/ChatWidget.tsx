@@ -53,6 +53,10 @@ export function ChatWidget() {
 
   return (
     <>
+      {/* The launcher is fixed over the page corner. On a phone it would sit on the last
+          control of every page, so the page gets room beneath its content for as long
+          as the launcher is drawn (the panel, when open, covers the screen anyway). */}
+      {!open && <style>{`@media (max-width: 639px) { body { padding-bottom: 5.5rem; } }`}</style>}
       {!open && (
         <button
           ref={launcherRef}

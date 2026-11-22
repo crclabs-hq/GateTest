@@ -134,7 +134,9 @@ const AUTH_SIGNAL_RE = new RegExp(
 const EXPRESS_ROUTE_RE = /\b(app|router|hono|fastify|server|api|route[rs]?)\s*\.\s*(get|post|put|patch|delete|all|route)\s*\(\s*['"`]([/*][^'"`,\n]*)['"`]\s*,/g;
 
 // Next.js App Router: exported async function GET/POST/PUT/PATCH/DELETE
-const NEXTJS_EXPORT_RE = /^export\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE|ALL)\s*\(/gm;
+// An exported ARROW handler (`export const POST = async (req) => {`) is the same route (KI 174):
+// its parameter list is parenthesised and its body is a block, so it reads like a declaration.
+const NEXTJS_EXPORT_RE = /^export\s+(?:(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE|ALL)\s*\(|const\s+(GET|POST|PUT|PATCH|DELETE|ALL)\b(?=\s*(?::[^=\n]+)?=\s*(?:async\s*)?\([^)]*\)\s*(?::[^=\n{]+)?=>\s*\{))/gm;
 
 // Kept as named aliases for readers of the code paths below; all four are
 // the same registration grammar.
@@ -218,12 +220,16 @@ function maskOf(content) {
 // Brackets are balanced on the MASKED text (a paren inside a string or a
 // comment is not a paren — src/core/source-strip.js, one definition) and the
 // body is sliced from the raw content at the same offsets.
+/** The text before an arrow const's parameter list: `export const POST = async `. */
+const ARROW_CONST_HEAD_RE = /^\s*(?:export\s+)?(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*(?::[^=\n]+)?=\s*(?:async\s*)?$/;
+
 function extractHandlerBody(content, matchIndex) {
   const code = maskOf(content);
   const open = code.indexOf('(', matchIndex);
   // `export function GET(req)` is a DECLARATION — its parens are the
   // parameter list, so balance braces (the body) instead of parens.
-  const isDeclaration = open !== -1 && /function\s+[A-Za-z0-9_$]*\s*$/.test(code.slice(matchIndex, open));
+  const isDeclaration = open !== -1 && (/function\s+[A-Za-z0-9_$]*\s*$/.test(code.slice(matchIndex, open)) ||
+    ARROW_CONST_HEAD_RE.test(code.slice(matchIndex, open)));
   if (!isDeclaration && open !== -1 && open - matchIndex < 120) {
     let depth = 0;
     for (let i = open; i < code.length; i++) {
@@ -365,6 +371,71 @@ function sameFileFunctionBodies(content) {
   return bodies;
 }
 
+/** What kind of scope the `{` at `pos` opens: a function or class body, a catch block (with its parameter), or a plain block. */
+function braceKind(src, pos) {
+  const before = src.slice(0, pos).replace(/\s+$/, '');
+  if (before.endsWith('=>')) return { kind: 'fn' };
+  if (/\bclass\b[^{;()]*$/.test(before)) return { kind: 'fn' };
+  if (/\bcatch$/.test(before)) return { kind: 'catch', param: null };
+  if (!before.endsWith(')')) return { kind: 'block' };
+  let depth = 0;
+  let i = before.length - 1;
+  for (; i >= 0; i--) {
+    if (before[i] === ')') depth++;
+    else if (before[i] === '(' && --depth === 0) break;
+  }
+  const head = before.slice(0, Math.max(i, 0)).replace(/\s+$/, '');
+  if (/\bcatch$/.test(head)) {
+    const p = /^\(\s*([A-Za-z_$][\w$]*)\s*\)$/.exec(before.slice(i));
+    return { kind: 'catch', param: p ? p[1] : null };
+  }
+  if (/\b(?:if|for|while|switch|with)$/.test(head)) return { kind: 'block' };
+  return { kind: 'fn' };
+}
+
+/**
+ * Does the function body `src` (starting at its `{`) hold a `throw` at its OWN function scope that
+ * is not a bare rethrow of a caught error? A throw inside a nested function, arrow or class body
+ * stops nothing in the helper, and `catch (e) { throw e }` only passes an error along.
+ */
+function throwsAtOwnScope(src) {
+  const code = stripComments(src);
+  const stack = [];
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === '"' || ch === "'" || ch === '`') {
+      for (i++; i < code.length && code[i] !== ch; i++) if (code[i] === '\\') i++;
+    } else if (ch === '{') {
+      stack.push(i === 0 ? { kind: 'root' } : braceKind(code, i));
+    } else if (ch === '}') {
+      stack.pop();
+    } else if (ch === 't' && /^throw\b/.test(code.slice(i, i + 6)) && !/[\w$.]/.test(code[i - 1] || ' ')) {
+      if (stack.some((s) => s.kind === 'fn')) continue;
+      const catchFrame = [...stack].reverse().find((s) => s.kind === 'catch');
+      const operand = /^throw\s+([A-Za-z_$][\w$]*)\s*(?:;|\}|$)/.exec(code.slice(i));
+      if (catchFrame && operand && operand[1] === catchFrame.param) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * The call `m` (a `callee(req` match in `body`) forwards or enforces its result: it is not bound
+ * to a variable, or the bound value is tested with an exit, or it is returned.
+ */
+function resultActedOn(body, m, calleeBody = '') {
+  // A helper whose failure path THROWS enforces by itself: the handler never reaches the next line.
+  if (throwsAtOwnScope(calleeBody)) return true;
+  const head = body.slice(0, m.index);
+  const bound = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?$/.exec(head);
+  if (!bound) return true;
+  const open = m.index + m[0].indexOf('(');
+  const close = open + balancedArgs(body, open).length + 2;
+  const tail = body.slice(close);
+  return resultEnforced(tail, bound[1]) || new RegExp(`\\breturn\\s+(?:await\\s+)?${escapeRe(bound[1])}\\s*;?\\s*\\}?\\s*$`).test(tail);
+}
+
 /**
  * Follow request-forwarding delegation before calling a handler unprotected.
  *
@@ -382,13 +453,16 @@ function sameFileFunctionBodies(content) {
  */
 function delegatedAuth(content, body, paramName, bodies, seen = new Set(), depth = 0) {
   if (!paramName || depth >= 2) return false;
-  const callRe = new RegExp(`\\b([A-Za-z_$][\\w$]*)\\s*\\(\\s*${paramName}\\b`, 'g');
+  const callRe = new RegExp(`(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*\\(\\s*${paramName}\\b`, 'g');
   let m;
   while ((m = callRe.exec(body)) !== null) {
     const callee = m[1];
     if (seen.has(callee) || !bodies.has(callee)) continue;
     seen.add(callee);
     const { body: calleeBody, param: calleeParam } = bodies.get(callee);
+    // A same-file helper whose result is bound and never acted on stops nothing (KI 175):
+    // its auth vocabulary is not this handler's protection.
+    if (!resultActedOn(body, m, calleeBody)) continue;
     if (hasAuth(calleeBody)) return true;
     if (delegatedAuth(content, calleeBody, calleeParam || paramName, bodies, seen, depth + 1)) return true;
   }
@@ -444,7 +518,7 @@ function balancedArgs(content, open, cap = 4000) {
  * registration. An inline `(req, res) => …`, a member expression
  * (`ctrl.list`), or a module-level `const handler = …` all still fire.
  */
-const FN_PARAMS_RE = /\b(?!if\b|for\b|while\b|switch\b|catch\b|with\b|return\b)[A-Za-z_$][\w$]*\s*(?:<[^>]*>)?\s*\(([^()]*)\)\s*(?::\s*[^{;=()]+)?\s*\{/g;
+const FN_PARAMS_RE = /(?<![\w$])\$*(?!if\b|for\b|while\b|switch\b|catch\b|with\b|return\b)[A-Za-z_][\w$]*\s*(?:<[^>]*>)?\s*\(([^()]*)\)\s*(?::\s*[^{;=()]+)?\s*\{/g;
 const ARROW_PARAMS_RE = /\(([^()]*)\)\s*(?::\s*[^{;=()]+)?\s*=>/g;
 
 function handlerIsForwardedParameter(content, callExpr, matchIdx) {
@@ -577,6 +651,33 @@ function credentialEnforced(text) {
   return gatesWithReject(text, isCompare, isCompare);
 }
 
+const ENFORCES_RE = /\breturn\b|\bthrow\b|\bnext\s*\(\s*(?:new\s+\w+|err\w*|error\w*|e)\b|\bprocess\.exit\b/;
+const PASSES_ON_RE = /\bnext\s*\(\s*(?:['"`]\w*['"`])?\s*\)/;
+const exits = (body) => ENFORCES_RE.test(body) && !PASSES_ON_RE.test(body);
+
+/**
+ * Does the code after `v = <gate call>;` act on `v`: an `if` whose condition reads it and whose
+ * consequent (or its else) leaves the handler? `if (!auth.ok) return ..`, `if (refused) return
+ * refused`, `if (auth.ok) {..} else return ..`. One definition for both the inert-guard rule and
+ * the one-hop delegation rule (KI 175).
+ */
+function resultEnforced(tail, v) {
+  const word = v ? new RegExp(`\\b${escapeRe(v)}\\b`) : null;
+  const ifs = /\bif\s*\(/g;
+  let im;
+  while (word && (im = ifs.exec(tail)) !== null) {
+    const op = im.index + im[0].length - 1;
+    const cond = balancedArgs(tail, op);
+    if (!word.test(cond)) continue;
+    const at = op + cond.length + 2;
+    const body = consequentAt(tail, at);
+    const afterBody = at + tail.slice(at).match(/^\s*/)[0].length + body.length;
+    const elseM = /^\s*else\b\s*/.exec(tail.slice(afterBody, afterBody + 60));
+    if (exits(body) || (elseM && exits(consequentAt(tail, afterBody + elseM[0].length)))) return true;
+  }
+  return false;
+}
+
 /**
  * A named guard counts only if failing it stops the handler. Three inert shapes
  * are blanked (offsets kept) before the auth vocabulary is applied:
@@ -598,12 +699,9 @@ function credentialEnforced(text) {
  * a failure branch with an else are left alone.
  */
 function withoutInertGuards(text, guardKind = () => 'unresolved') {
-  const ENFORCES_RE = /\breturn\b|\bthrow\b|\bnext\s*\(\s*(?:new\s+\w+|err\w*|error\w*|e)\b|\bprocess\.exit\b/;
-  const PASSES_ON_RE = /\bnext\s*\(\s*(?:['"`]\w*['"`])?\s*\)/;
   const FAILURE_COND_RE = /(?:^|[^=!<>&|])!(?!=)|!==?|===?\s*(?:false|null|undefined)\b/;
   const RESPONSE_RE = /\bres\.|\.status\s*\(|\.end\s*\(|\.send\w*\s*\(|\.json\s*\(|\bredirect\s*\(|\bthrow\b|\bc\.(?:text|json|body)\s*\(/;
   const isGuardName = (n) => AUTH_SIGNAL_RE.test(n) || LOOPBACK_GUARD_RE.test(n) || COMPARE_FN_RE.test(n);
-  const exits = (body) => ENFORCES_RE.test(body) && !PASSES_ON_RE.test(body);
   const chars = text.split('');
   const blank = (from, len) => { for (let i = from; i < from + len; i += 1) chars[i] = ' '; };
 
@@ -635,21 +733,7 @@ function withoutInertGuards(text, guardKind = () => 'unresolved') {
     if (/\b(?:return|if|while)\b/.test(before) || (!m[1] && /\S/.test(before))) continue;
     const v = m[1];
     const tail = pre.slice(m.index + m[0].length);
-    const word = v ? new RegExp(`\\b${escapeRe(v)}\\b`) : null;
-    let enforced = false;
-    const ifs = /\bif\s*\(/g;
-    let im;
-    while (word && (im = ifs.exec(tail)) !== null) {
-      const op = im.index + im[0].length - 1;
-      const cond = balancedArgs(tail, op);
-      if (!word.test(cond)) continue;
-      const at = op + cond.length + 2;
-      const body = consequentAt(tail, at);
-      const afterBody = at + tail.slice(at).match(/^\s*/)[0].length + body.length;
-      const elseM = /^\s*else\b\s*/.exec(tail.slice(afterBody, afterBody + 60));
-      // `if (!auth.ok) return ..`, `if (refused) return refused`, or `if (auth.ok) {..} else return ..`
-      if (exits(body) || (elseM && exits(consequentAt(tail, afterBody + elseM[0].length)))) { enforced = true; break; }
-    }
+    const enforced = resultEnforced(tail, v);
     if (!enforced) blank(m.index, m[0].length - 1);
   }
 
@@ -1616,7 +1700,7 @@ class AuthBypassDetector extends BaseModule {
       let sawNextExport = false;
       NEXTJS_EXPORT_RE.lastIndex = 0;
       while ((m = NEXTJS_EXPORT_RE.exec(content)) !== null) {
-        const method = m[1];
+        const method = m[1] || m[2];
         sawNextExport = true;
         const matchIdx = m.index;
         const lineNo   = content.slice(0, matchIdx).split(/\r?\n/).length;

@@ -18,6 +18,7 @@ const { isBlockingFinding } = require('../core/confidence');
 const { REPORT_SCHEMA_VERSION, gateExitCode } = require('../core/report-schema');
 const { getComplianceMapping, hasExplicitMapping } = require('../core/compliance-mappings');
 const { writableReportDir, REPORT_FILE_NAMES } = require('../core/report-paths');
+const { formatWarning: formatIgnoreWarning } = require('../core/ignore-file');
 
 // Module → CWE / security-severity mapping. The OWASP category is NOT here:
 // it comes from src/core/compliance-mappings.js, the one table the CISO
@@ -364,12 +365,21 @@ class SarifReporter {
           startTimeUtc: summary.timestamp,
           // A module that threw did not check anything: one notification per crash (SARIF 3.58),
           // so a viewer shows it beside the findings the other modules produced.
-          toolExecutionNotifications: (summary.notCheckedModules || []).map((m) => ({
-            level: 'error',
-            message: { text: `NOT CHECKED — the ${m.module} module crashed: ${m.error}` },
-            descriptor: { id: 'gatetest/module-crashed' },
-            properties: { module: m.module },
-          })),
+          toolExecutionNotifications: [
+            ...(summary.notCheckedModules || []).map((m) => ({
+              level: 'error',
+              message: { text: `NOT CHECKED — the ${m.module} module crashed: ${m.error}` },
+              descriptor: { id: 'gatetest/module-crashed' },
+              properties: { module: m.module },
+            })),
+            // A .gatetestignore line that did nothing: said here too, never only on the console.
+            ...(summary.ignoreWarnings || []).map((w) => ({
+              level: 'warning',
+              message: { text: formatIgnoreWarning(w) },
+              descriptor: { id: 'gatetest/ignore-line-not-applied' },
+              properties: { file: w.file, line: w.line },
+            })),
+          ],
         }],
         // Root cause on every red run (move 12) — same why/since/replay the
         // console and PR comment carry; rootCause is absent on a PASSED run.

@@ -1,0 +1,29 @@
+[Unit]
+Description=GateTest self-scan of the served commit, published to /api/internal/self-scan-status
+After=network.target gatetest-web.service
+Wants=gatetest-web.service
+
+[Service]
+Type=oneshot
+# self-scan.env is a one-line render of the vault holding ONLY GATETEST_INTERNAL_TOKEN
+# (website/app/lib/secrets/panel.js, written on every vault apply, same 0600 atomic write as
+# platform.env, which stays web-only). systemd's PID 1 reads it before the unit's mount
+# namespace exists. The leading "-" skips a missing file (the step then reports NOT CHECKED).
+EnvironmentFile=-/var/lib/gatetest/unit-env/self-scan.env
+WorkingDirectory=/opt/gatetest
+# PID 1 has already read the file above; the unit's own process cannot open the vault directory.
+InaccessiblePaths=-/var/lib/gatetest/unit-env
+# Decides first (scripts/self-scan-if-stale.js): runs only when the served commit has no
+# published scan and the 1-minute load is under 1.5; otherwise one reason line and exit 0.
+# Invoked through env/node, not an executable bit that `git reset --hard` could drop.
+ExecStart=/usr/bin/env node /opt/gatetest/scripts/self-scan-if-stale.js
+# A quick self-scan measured 52 s and 585 MB on a laptop; the limits keep a slow run from
+# starving the web unit (2 vCPU, web capped at 2G) and the timeout bounds a hung one.
+Nice=15
+CPUWeight=20
+IOWeight=20
+MemoryMax=1G
+# Keep in step with BUDGET_S.unitS in scripts/self-scan-if-stale.js (a test asserts the budgets fit).
+TimeoutStartSec=420
+StandardOutput=journal
+StandardError=journal

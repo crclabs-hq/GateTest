@@ -54,9 +54,49 @@ const RUNTIME_OUTPUT_DIRS = Object.freeze([
   '.output', '.vercel', 'public/build', 'vendor', 'coverage', '.coverage', 'tmp', 'temp',
 ]);
 
+/**
+ * What the SECRET modules (`secrets`, `security:secret`) read although the walk
+ * excludes it. AI-agent artifacts are secret-bearing files (CLAUDE.md, zero-trust
+ * invariants): `.claude/settings.local.json` collects pasted allow-rules and
+ * tokens, a transcript holds whatever a tool printed, `.mcp.json` carries the
+ * `env` block of every server. Only the two secret modules ask for this list;
+ * every other module keeps skipping `.claude` for the reason above.
+ *
+ *   dirs        directory names read although WALK_EXCLUDES holds them
+ *   skipUnder   directory names still skipped INSIDE an included one: agent
+ *               worktrees are full copies of the repo, scanned at their real path
+ *   files       agent config files at any depth (already collected by extension;
+ *               listed so a test pins that they stay in scope)
+ *   extensions  extra file types read INSIDE an included dir (transcripts, traces)
+ *
+ * A file over the scan size ceiling (src/core/scan-limits.js, 1 MiB by default,
+ * `.gatetest.json` `maxFileSize`) is not read and is reported as "not checked",
+ * transcripts included: they are never silently skipped.
+ */
+const SECRET_SCAN_INCLUDES = Object.freeze({
+  dirs: Object.freeze(['.claude']),
+  skipUnder: Object.freeze(['worktrees']),
+  files: Object.freeze(['.mcp.json', 'mcp.json']),
+  extensions: Object.freeze(['.jsonl', '.ndjson', '.log']),
+});
+
+/**
+ * Is this repo-relative path (forward slashes) an agent artifact the secret
+ * modules read: under an included dir, or one of the included file names?
+ * Segment match, never substring (`.claude-notes/` is not `.claude/`).
+ * @param {string} relUnix
+ * @returns {boolean}
+ */
+function isSecretScanPath(relUnix) {
+  const segs = String(relUnix || '').replace(/\\/g, '/').split('/');
+  const base = segs[segs.length - 1];
+  if (SECRET_SCAN_INCLUDES.files.includes(base)) return true;
+  return segs.slice(0, -1).some((s) => SECRET_SCAN_INCLUDES.dirs.includes(s));
+}
+
 /** Is this directory NAME (one path segment, never a path) skipped by every walk? */
 function isExcludedDir(name) {
   return WALK_EXCLUDE_SET.has(name);
 }
 
-module.exports = { WALK_EXCLUDES, WALK_EXCLUDE_SET, RUNTIME_OUTPUT_DIRS, isExcludedDir };
+module.exports = { WALK_EXCLUDES, WALK_EXCLUDE_SET, RUNTIME_OUTPUT_DIRS, SECRET_SCAN_INCLUDES, isSecretScanPath, isExcludedDir };

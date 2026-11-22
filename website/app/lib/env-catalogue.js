@@ -59,10 +59,10 @@ const IMPORTANT = [
   // is now the host we actively want customers on, so its ingress going dark
   // has to be visible here. Confirmed dead in production on 2026-08-29 —
   // POST /api/events/push returned 503 and nothing in this probe said so.
-  { name: "MERJAX_EMITTER_SECRET", why: "(alias GLUECRON_EMITTER_SECRET) the Merjax push ingress (POST /api/events/push) fails closed with 503 — every push from our PREFERRED git host is rejected, so no scan is ever queued for a Gluecron customer" },
+  { name: "MERJAX_EMITTER_SECRET", why: "(alias GLUECRON_EMITTER_SECRET) the Merjax push ingress (POST /api/events/push) fails closed with 503 — every push from our PREFERRED git host is rejected, so no scan is ever queued for a Merjax customer" },
   { name: "MERJAX_BASE_URL", why: "(alias GLUECRON_BASE_URL) Merjax API base URL (defaults to https://merjax.com) — set it explicitly when pointing at a non-default deployment" },
-  { name: "MERJAX_API_TOKEN", why: "(alias GLUECRON_API_TOKEN) no Merjax PAT means repo reads fall back to a GitHub token, and private Gluecron repos cannot be scanned at all" },
-  { name: "MERJAX_OAUTH_CLIENT_ID", why: "(alias GLUECRON_OAUTH_CLIENT_ID) customer 'Sign in with Gluecron' button is absent from /login until set (the OAuth app is registered at merjax.com/settings/applications with redirect URI {NEXT_PUBLIC_BASE_URL}/api/auth/gluecron/callback)" },
+  { name: "MERJAX_API_TOKEN", why: "(alias GLUECRON_API_TOKEN) no Merjax PAT means repo reads fall back to a GitHub token, and private Merjax repos cannot be scanned at all" },
+  { name: "MERJAX_OAUTH_CLIENT_ID", why: "(alias GLUECRON_OAUTH_CLIENT_ID) customer 'Sign in with Merjax' button is absent from /login until set (the OAuth app is registered at merjax.com/settings/applications with redirect URI {NEXT_PUBLIC_BASE_URL}/api/auth/gluecron/callback)" },
   // ── The GitHub App credentials. Previously listed ONLY in the extras array
   // handed to findPlaceholders, so they could be reported as fake while no
   // classified list contained them — nothing could act on the finding.
@@ -143,7 +143,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "TALLRIG_API_KEY", why: "Tallrig platform mail transport bearer (MAIL_PROVIDER=tallrig) — falls back to TALLRIG_API_TOKEN when unset" },
   { name: "MAIL_PROVIDER", why: "which service sends e-mail: 'resend' or 'tallrig' — unset sends through Resend while RESEND_API_KEY is set" },
   { name: "MAIL_FROM", why: "From-address for outgoing mail — unset uses watchdog@ on the site domain" },
-  { name: "GATETEST_HMAC_SECRET", why: "alternative to MERJAX_CALLBACK_SECRET: signs scan-result callbacks to Gluecron with X-GateTest-Signature" },
+  { name: "GATETEST_HMAC_SECRET", why: "alternative to MERJAX_CALLBACK_SECRET: signs scan-result callbacks to Merjax with X-GateTest-Signature" },
   { name: "GATETEST_ADMIN_ORGS", why: "admin allowlist by GitHub org: members of these orgs pass the admin GitHub sign-in" },
   { name: "SENTRY_ORG", why: "pairs with SENTRY_AUTH_TOKEN — which Sentry org production-error correlation reads" },
   { name: "SENTRY_PROJECT", why: "pairs with SENTRY_AUTH_TOKEN — which Sentry project production-error correlation reads" },
@@ -157,8 +157,8 @@ const OPTIONAL_WHY_LIST = [
   { name: "SLACK_WEBHOOK_URL", why: "scan-result notifications to Slack are skipped" },
   { name: "GITLAB_CLIENT_ID", why: "customer 'Sign in with GitLab' disabled" },
   { name: "GITLAB_CLIENT_SECRET", why: "pairs with GITLAB_CLIENT_ID" },
-  { name: "MERJAX_OAUTH_CLIENT_SECRET", why: "Gluecron sign-in runs as a public PKCE client without it (still works)" },
-  { name: "MERJAX_OAUTH_BASE_URL", why: "re-points Gluecron OAuth away from MERJAX_BASE_URL — unset means the default host" },
+  { name: "MERJAX_OAUTH_CLIENT_SECRET", why: "Merjax sign-in runs as a public PKCE client without it (still works)" },
+  { name: "MERJAX_OAUTH_BASE_URL", why: "re-points Merjax OAuth away from MERJAX_BASE_URL — unset means the default host" },
   { name: "SENTRY_AUTH_TOKEN", why: "production-error correlation (src/core/production-errors.js) skips Sentry" },
   { name: "DATADOG_API_KEY", why: "production-error correlation skips Datadog" },
   { name: "ROLLBAR_READ_TOKEN", why: "production-error correlation skips Rollbar" },
@@ -177,7 +177,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_GITHUB_TOKEN", why: "preferred server GitHub token for the fleet routes and gluecron-client's GitHub fallback — falls back to GITHUB_TOKEN (the Sentry heal webhook stopped reading it on 2026-10-24: it observes, the medic acts)" },
   { name: "GATETEST_MEDIC_DAILY_AI_BUDGET_USD", why: "the medic's OWN daily AI cap in USD for the surgeon rung (KI 119 rung a) — unset means the rung is disabled with reason 'medic AI budget not configured'; it sits under GATETEST_DAILY_API_BUDGET_USD, never beside it" },
   { name: "GATETEST_MEDIC_SURGEON_MAX_PER_SWEEP", why: "observed production errors the surgeon rung diagnoses per sweep — unset uses the default in website/app/lib/medic/budget.js (DEFAULT_SURGEON_MAX_PER_SWEEP)" },
-  { name: "GATETEST_MEDIC_SURGEON_REPO", why: "owner/repo on Gluecron the surgeon rung opens draft PRs against — unset uses the code of record (DEFAULT_SURGEON_REPO in website/app/lib/medic/budget.js)" },
+  { name: "GATETEST_MEDIC_SURGEON_REPO", why: "owner/repo on Merjax the surgeon rung opens draft PRs against — unset uses the code of record (DEFAULT_SURGEON_REPO in website/app/lib/medic/budget.js)" },
   { name: "GATETEST_SUPPORT_DAILY_AI_BUDGET_USD", why: "the support agent's OWN daily AI cap in USD (lib/support/budget.js) — unset means the agent makes no model call at all: it answers from the generated fact sheet only and hands the conversation to a person; it sits under GATETEST_DAILY_API_BUDGET_USD, never beside it" },
   { name: "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_CONVERSATION", why: "model calls one support conversation may make — unset uses DEFAULT_MAX_CALLS_PER_CONVERSATION in website/app/lib/support/budget.js; past it the agent answers from the fact sheet only" },
   { name: "GATETEST_SUPPORT_MAX_MODEL_CALLS_PER_IP_PER_DAY", why: "model calls one client IP may cause per UTC day across its support conversations — unset uses DEFAULT_MAX_CALLS_PER_IP_PER_DAY in website/app/lib/support/budget.js" },
@@ -188,8 +188,8 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_SUPPORT_MAX_TICKETS_PER_IP_PER_DAY", why: "support@ hand-off tickets one client may cause per UTC day — unset uses DEFAULT_MAX_TICKETS_PER_IP_PER_DAY in website/app/lib/support/budget.js" },
   { name: "GATETEST_SUPPORT_RETENTION_DAYS", why: "days a support conversation is kept after its last message (lib/support/store.js) — unset keeps everything; no deletion job runs yet, the purge exists for when Craig sets the window" },
   { name: "GITHUB_OAUTH_REDIRECT_URI", why: "admin GitHub OAuth redirect override — unset derives it from NEXT_PUBLIC_BASE_URL" },
-  { name: "MERJAX_CALLBACK_SECRET", why: "bearer for the scan-result callback to Gluecron — without it (or MERJAX_CALLBACK_URL) the callback is skipped" },
-  { name: "MERJAX_CALLBACK_URL", why: "where scan results are posted back to Gluecron — unset skips the callback" },
+  { name: "MERJAX_CALLBACK_SECRET", why: "bearer for the scan-result callback to Merjax — without it (or MERJAX_CALLBACK_URL) the callback is skipped" },
+  { name: "MERJAX_CALLBACK_URL", why: "where scan results are posted back to Merjax — unset skips the callback" },
   { name: "GATETEST_INTERNAL_TOKEN", why: "internal /api/fixes and /api/releases/notify fall back to the admin password as their bearer" },
   { name: "GATETEST_INTERNAL_API_KEY", why: "Slack events route calls the scan API without an Authorization bearer" },
   { name: "INTEGRATIONS_SECRET", why: "external integration credentials cannot be encrypted — the integrations store refuses to save" },
@@ -201,7 +201,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "SLACK_SIGNING_SECRET", why: "Slack events route cannot verify requests" },
   { name: "RESEND_FROM", why: "legacy From-address name for outgoing mail (MAIL_FROM is preferred)" },
   { name: "GATETEST_ADMIN_USERNAMES", why: "admin allowlist: GitHub logins for the admin GitHub OAuth; an entry with @ counts as an admin email — empty means nobody gets in that way" },
-  { name: "GATETEST_ADMIN_EMAILS", why: "admin allowlist by email: a Google / GitHub / Gluecron / email+password sign-in whose provider-verified address is listed opens /admin — unset means only the password or the GitHub admin login do" },
+  { name: "GATETEST_ADMIN_EMAILS", why: "admin allowlist by email: a Google / GitHub / Merjax / email+password sign-in whose provider-verified address is listed opens /admin — unset means only the password or the GitHub admin login do" },
   { name: "CONTROL_AUDIT_KEY", why: "Mission Control audit chain key (HMAC-SHA256, at least 16 characters) — unset means every console action and console login is refused as not_checked, because an unaudited change must not happen" },
   { name: "GATETEST_ADMIN_TOTP_SECRET", why: "secrets-panel step-up by authenticator code is off — the admin password (or a recovery code) is the only proof" },
   { name: "GATETEST_ADMIN_RECOVERY_CODES", why: "secrets-panel step-up by recovery code is off (comma-separated hashes of single-use codes)" },
@@ -213,7 +213,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_SSH_PASSWORD", why: "self-heal SSH password fallback" },
   { name: "GATETEST_SSH_HOSTNAMES", why: "comma list of the public hostnames GATETEST_SSH_HOST serves — self-heal runs only for a scan of one of these; unset means it never runs (so scanning someone else's domain cannot run playbooks on our box)" },
   { name: "GATETEST_SECRETS_MASTER_KEY_NEXT", why: "only during a master-key rotation: new writes use it, reads accept both (docs/ops/secrets-panel.md)" },
-  { name: "GATETEST_TRUSTED_PROXY_HOPS", why: "how many proxies WE run in front of the app (lib/client-ip.js) — the client IP for every rate limit and the admin lockout is that many entries from the RIGHT of the forwarded-for chain; unset means 1 (coolify Traefik alone, Cloudflare DNS-only). Accepted 1-16; 0 or anything else is refused (warning) and 1 is used. Set 2 only if a second proxy of ours (a gateway in front of Traefik, or Cloudflare proxying) appends too" },
+  { name: "GATETEST_TRUSTED_PROXY_HOPS", why: "how many proxies WE run in front of the app (lib/client-ip.js) — the client IP for every rate limit and the admin lockout is that many entries from the RIGHT of the forwarded-for chain; unset means 1 (the box's front door, Caddy, alone; Cloudflare DNS-only). Accepted 1-16; 0 or anything else is refused (warning) and 1 is used. Set 2 only if a second proxy of ours (a gateway in front of Caddy, or Cloudflare proxying) appends too" },
   { name: "GATETEST_TRUSTED_PROXY_CIDRS", why: "alternative to the hop count: comma list of our proxies' addresses/CIDRs (e.g. a CDN's published ranges); the forwarded-for chain is walked from the right past them. When set it replaces GATETEST_TRUSTED_PROXY_HOPS; unset uses the hop count" },
 ];
 const OPTIONAL_WHY = Object.freeze(Object.fromEntries(OPTIONAL_WHY_LIST.map((v) => [v.name, v.why])));
@@ -263,7 +263,10 @@ const IGNORED = [
       'GATETEST_TELEMETRY_DIR',
       // Node's own extra-CA variable, read (never set) by src/core/tls-intercept.js
       // to tell a local intercepting proxy's certificate from the site's.
-      'NODE_EXTRA_CA_CERTS'],
+      'NODE_EXTRA_CA_CERTS',
+      // Set only by the e2e run's own server (website/e2e/fixtures/e2e-env.ts); read by
+      // website/app/admin/primitives/visible.js so the fixture page is served there and 404s in production.
+      'GATETEST_E2E_FAKE_UPSTREAMS'],
   },
   {
     reason: "read by the scan engine (src/) from the CUSTOMER's environment when they run the CLI — not configuration of this website",
@@ -293,7 +296,9 @@ const IGNORED = [
       'NEXT_PUBLIC_LAUNCH_HN', 'NEXT_PUBLIC_LIVE_COUNTER', 'NEXT_PUBLIC_PLATFORM_API_URL', 'NEXT_PUBLIC_PLATFORM_ENTITY',
       'NEXT_PUBLIC_PLATFORM_ID', 'NEXT_PUBLIC_PLATFORM_NAME', 'NEXT_PUBLIC_PLATFORM_URL',
       'PLATFORM_SERVICE_PREFIX', 'PLATFORM_CANONICAL_HOST', 'TALLRIG_MAIL_URL', 'TALLRIG_STATUS_URL',
-      'GATETEST_RELEASE_NOTIFY_ENABLED', 'GATETEST_WEB_SCAN_BUDGET_MS'],
+      'GATETEST_RELEASE_NOTIFY_ENABLED', 'GATETEST_WEB_SCAN_BUDGET_MS',
+      // Where the deploy drain flag lives (scan-drain.js); only tests and the deploy script move it.
+      'GATETEST_DRAIN_FILE'],
   },
   {
     reason: "the secrets panel's own path overrides (where it writes the unit env file / reads the app env file) — never a secret",

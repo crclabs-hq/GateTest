@@ -118,18 +118,29 @@ function filesWithDdl(root = ROOT, roots = ['website/app', 'scripts', 'src', 'li
   return found.sort();
 }
 
-/** Split SQL text on `;` outside parentheses and single quotes; `--` comments dropped. */
+/**
+ * Split SQL text on `;` outside parentheses and single quotes; `--` comments dropped.
+ * An unterminated single quote throws, naming where it opened: it used to swallow the rest of
+ * the input into one statement, so every DDL statement after it vanished without a word
+ * (Doctrine 1). Dollar-quoting is not supported here, so `$$` is read as plain text.
+ */
 function splitSql(text) {
   const src = text.split('\n').map((l) => l.replace(/--.*$/, '')).join('\n');
   const out = [];
   let cur = '';
   let depth = 0;
   let quoted = false;
-  for (const ch of src) {
-    if (ch === "'") quoted = !quoted;
+  let openedAt = -1;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (ch === "'") { quoted = !quoted; openedAt = quoted ? i : -1; }
     if (!quoted && ch === '(') depth += 1;
     if (!quoted && ch === ')') depth -= 1;
     if (!quoted && depth === 0 && ch === ';') { out.push(cur); cur = ''; } else cur += ch;
+  }
+  if (quoted) {
+    const before = src.slice(0, openedAt).split('\n');
+    throw new Error(`splitSql: unterminated single quote opened at line ${before.length}, column ${before[before.length - 1].length + 1} (offset ${openedAt}); the rest of the input would have been swallowed into one statement`);
   }
   out.push(cur);
   return out.map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
@@ -171,15 +182,67 @@ function statementsOf(rel, root = ROOT) {
 const tableOf = (s) => (s.match(/^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(\w+)/i) || [])[1];
 const indexOf = (s) => (s.match(/^CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)/i) || [])[1];
 
-/** Table names and index names defined by SQL text (statements split like a baseline file). */
+const functionOf = (s) => (s.match(/^CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:\w+\.)?(\w+)/i) || [])[1];
+const triggerOf = (s) => (s.match(/^CREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\s+(\w+)/i) || [])[1];
+
+/** Table, index, function and trigger names defined by SQL text (statements split like a baseline file). */
 function schemaNames(statements) {
-  const tables = new Set();
-  const indexes = new Set();
-  for (const s of statements) {
-    if (tableOf(s)) tables.add(tableOf(s));
-    if (indexOf(s)) indexes.add(indexOf(s));
+  const found = { tables: new Set(), indexes: new Set(), functions: new Set(), triggers: new Set() };
+  for (const raw of statements) {
+    const s = raw.trim();
+    if (tableOf(s)) found.tables.add(tableOf(s));
+    if (indexOf(s)) found.indexes.add(indexOf(s));
+    if (functionOf(s)) found.functions.add(functionOf(s));
+    if (triggerOf(s)) found.triggers.add(triggerOf(s));
   }
-  return { tables: [...tables].sort(), indexes: [...indexes].sort() };
+  const sorted = (set) => [...set].sort();
+  return { tables: sorted(found.tables), indexes: sorted(found.indexes), functions: sorted(found.functions), triggers: sorted(found.triggers) };
 }
 
-module.exports = { ROOT, DDL_ALLOW_LIST, CONVERTED_STORES, NOT_DDL, LEDGER_OWNER, filesWithDdl, statementsOf, splitSql, stripComments, schemaNames, tableOf, indexOf };
+/** Length of the dollar-quote tag ($$ or $tag$) opening at `i`, or 0. */
+function dollarTagAt(src, i) {
+  const m = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(src.slice(i, i + 66));
+  return m ? m[0].length : 0;
+}
+
+/** Index just past the quoted/commented span starting at `i`, or -1 when `i` starts none. */
+function skipSpan(src, i) {
+  const ch = src[i];
+  if (ch === "'" || ch === '"') {
+    let j = i + 1;
+    while (j < src.length) {
+      if (src[j] === ch) { if (src[j + 1] === ch) { j += 2; continue; } return j + 1; }
+      j += 1;
+    }
+    return src.length;
+  }
+  if (ch === '-' && src[i + 1] === '-') { const e = src.indexOf('\n', i); return e < 0 ? src.length : e; }
+  if (ch === '/' && src[i + 1] === '*') { const e = src.indexOf('*/', i + 2); return e < 0 ? src.length : e + 2; }
+  if (ch === '$') {
+    const n = dollarTagAt(src, i);
+    if (!n) return -1;
+    const e = src.indexOf(src.slice(i, i + n), i + n);
+    return e < 0 ? src.length : e + n;
+  }
+  return -1;
+}
+
+/**
+ * Split a pg_dump / SQL script into statements on `;` that is outside single or double quotes,
+ * comments and dollar-quoted bodies ($$...$$, $tag$...$tag$): a function body stays one statement.
+ */
+function splitDumpStatements(text) {
+  const out = [];
+  let start = 0;
+  let i = 0;
+  while (i < text.length) {
+    const end = skipSpan(text, i);
+    if (end >= 0) { i = end; continue; }
+    if (text[i] === ';') { out.push(text.slice(start, i)); start = i + 1; }
+    i += 1;
+  }
+  out.push(text.slice(start));
+  return out.map((s) => s.trim()).filter(Boolean);
+}
+
+module.exports = { ROOT, DDL_ALLOW_LIST, CONVERTED_STORES, NOT_DDL, LEDGER_OWNER, filesWithDdl, statementsOf, splitSql, stripComments, schemaNames, tableOf, indexOf, functionOf, triggerOf, splitDumpStatements };
