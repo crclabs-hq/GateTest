@@ -149,9 +149,23 @@ test('a rule that is not a real id becomes the module id; a real id is untouched
   const real = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/real-rule-ids.json'), 'utf8'));
   assert.ok(real.length >= 1200, `${real.length} distinct real ids (six third-party repos plus the fixtures run)`);
   assert.deepEqual(real.filter((r) => !isRuleId(r)), [], 'a real engine rule id changed');
-  for (const rule of ['secrets:gitignore-*.key', 'quality:unused-import:app/(dashboard)/layout.tsx:use', 'syntax:parse-error', 'deps:node-fetch@2.6.0', 'quality:handler at-risk', 'secrets', 'pages:routes/[id].tsx:4']) {
+  for (const rule of ['secrets:gitignore-*.key', 'quality:unused-import:app/(dashboard)/layout.tsx:use', 'syntax:parse-error', 'dependencies:node-fetch@2.6.0', 'quality:handler at-risk', 'secrets', 'quality:routes/[id].tsx:4']) {
     assert.equal(isRuleId(rule), true, rule);
   }
+});
+
+const ATTACKS = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/rule-id-attacks.json'), 'utf8'));
+test('a fake namespace carries nothing; a real namespace carries only what the rest grammar allows (control pair, stated limit)', () => {
+  assert.ok(ATTACKS.fakePrefix.length >= 77 && ATTACKS.realPrefixRejected.length + ATTACKS.realPrefixKnownLimit.length >= 40);
+  assert.deepEqual(ATTACKS.fakePrefix.filter((s) => isRuleId(s)), [], 'an invented first segment passed');
+  assert.deepEqual(ATTACKS.realPrefixRejected.filter((s) => isRuleId(s)), [], 'hostile text behind a real namespace passed');
+  // The remaining guarantee: behind a REAL namespace, letters, spaces, dots and slashes are indistinguishable from a customer's
+  // own relative path or a rule's own wording (`security:opt/x.js`), so they pass. They are safe because the engine never appends
+  // error text after a namespace: a failed module's text is its `message` and `diagnostic` (src/core/diagnostic.js), a check name
+  // is built from rule constants plus the customer's own file path and link text (src/modules/*, KI 223). That is checked by
+  // review of the producers, not proven by a test.
+  assert.deepEqual(ATTACKS.realPrefixKnownLimit.filter((s) => !isRuleId(s)), [], 'the documented limit changed: update the doc comment in not-checked-copy.js');
+  assert.equal(customerRuleId(ATTACKS.fakePrefix[3], 'syntax'), 'syntax');
 });
 
 test('stripWorkRoot removes the root at a path-segment boundary only (control pair)', () => {

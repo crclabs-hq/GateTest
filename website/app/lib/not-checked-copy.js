@@ -3,17 +3,9 @@
 const { stripWorkRoot, relativiseWorkPaths } = require('./work-root');
 
 /**
- * What a customer may read about a check that did not run: ONE definition
- * (Doctrine #4), imported by every renderer of a not-checked reason.
- *
- * Measured 2026-11-22 on production (/web?url=https://example.com/): the page
- * printed each browser module's raw reason, a Playwright "npx playwright
- * install ... <3 Playwright Team" banner with the box's cache path, and an
- * "npm install playwright" instruction on a website scan. The raw reason is
- * for operators (server logs, the signed JSON); the page gets a class and a
- * sentence.
- *
- * Pure, no requires: the browser bundle imports it.
+ * What a customer may read about a check that did not run: ONE definition (Doctrine #4), imported by every renderer of a
+ * not-checked reason. The raw reason (a browser banner with the box's cache path, install instructions, measured on
+ * production 2026-11-22) is for operators; the page gets a class and a sentence. Pure, no requires: the browser bundle imports it.
  */
 
 /** The classes, most specific first. Order matters: the first match wins. */
@@ -53,11 +45,8 @@ const PHRASES = Object.freeze({
 });
 
 /**
- * THE ALLOWLIST: the only reason texts that reach a page as themselves. Each is a sentence we
- * author (site-grade.js, site-grade-probe.js, scan-modules/*.ts), matched whole and rebuilt from
- * validated slots (digits only), never echoed. Anything else, whatever it looks like, becomes its
- * class sentence. A denylist of "internals" cannot be complete (hosts, URLs with credentials, SQL,
- * env values, home paths all passed it); a closed list can.
+ * THE ALLOWLIST: the only reason texts that reach a page as themselves, each a sentence we author, matched whole and rebuilt
+ * from validated slots. Anything else becomes its class sentence (a denylist of internals cannot be complete; a closed list can).
  */
 const GRADE_CHECKS = 'security headers|cookie|accessibility';
 const ALLOWED = Object.freeze([
@@ -200,13 +189,7 @@ function customerReason(reason, moduleName, fallbackKey) {
   return PHRASES[key === UNAVAILABLE && fallbackKey && PHRASES[fallbackKey] ? fallbackKey : key];
 }
 
-/**
- * Group the not-checked list into one line per class, largest first:
- * eight browser modules are one line, "8 browser checks did not run on this scan".
- *
- * @param {Array<{module?:string, reason?:string}>|null|undefined} list
- * @returns {Array<{key:string, count:number, text:string}>}
- */
+/** Group the not-checked list into one line per class, largest first ("8 browser checks did not run on this scan"). @param {Array<{module?:string, reason?:string}>|null|undefined} list @returns {Array<{key:string, count:number, text:string}>} */
 function summarizeNotChecked(list) {
   const counts = new Map();
   for (const n of Array.isArray(list) ? list : []) {
@@ -256,9 +239,8 @@ function customerRootCauseWhy(rootCause, why) {
 }
 
 /**
- * The summary line of a stored scan row (dashboard, /api/scan/status). A finished run's summary is authored
- * ("N modules, M issues[ — Partial …]"); a failed run's is the sentence customerReason produced at write time;
- * a row stored before that fix may hold the engine's raw text, which maps to the class sentence.
+ * The summary line of a stored scan row (dashboard, /api/scan/status). Only authored numeric forms pass ("N modules, M issues",
+ * then after a dash the cut sentences above); any other tail is dropped. A raw engine text becomes the standalone failure sentence.
  */
 const FAILED_SENTENCE = 'This scan could not complete.';
 
@@ -343,20 +325,23 @@ function isFindingFilePath(p) {
 }
 
 /**
- * What a rule id IS, the one home (a positive check, never a list of leak shapes). The engine writes ids as
- * `module:rule[:file:line]`, so one passes only when it is already normalised ASCII (plus the em dash some ids carry),
- * in a short charset, starting with a word (and `:` after it unless it is only that word), and no way to read as a location, a call stack, a URL, an assignment or a
- * credential. Anything else is not an id; the caller shows the module id instead. Measured: 1,254 distinct real ids pass.
+ * What a rule id IS, the one home (a positive check): `namespace[:rule[:file:line]]` where the namespace is one the engine
+ * mints ids in (rule-namespaces.json, generated) and the rest is a short ASCII charset (plus the em dash) that cannot read as
+ * a location, stack frame, URL, assignment, credential, address or mail. Else the caller shows the module id. NOT proven: behind
+ * a real namespace the rest cannot be told from a customer's own relative path (`security:opt/x.js` passes); the guarantee there
+ * is at the source, which sets a rule from constants and the customer's file or link text, never error text (tests pin the limit).
+ * Measured: all 1,254 distinct real ids pass; 1 in 22,256 across 21 repos fails (`docs:readme-link:<(https`, KI 223).
  */
-const RULE_CHARS = /^(?=.{1,180}$)[A-Za-z][\w.-]*(?::[A-Za-z0-9 :\-*._/()[\]|@—'",+#]{0,178})?$/;
+const RULE_NAMESPACES = new Set(require('./rule-namespaces.json'));
+const RULE_CHARS = /^(?=.{1,180}$)[A-Za-z][\w-]*(?::[A-Za-z0-9 :\-*._/()[\]|@—'",+#]{0,178})?$/;
 const NOT_A_RULE = new RegExp([
   '\\/\\/', '(?:^|[\\s(:=,[|"\'])\\/', '(?:^|[/\\s:])\\.\\.(?:\\/|$)', '\\/\\.\\/', ':\\d+:\\d+', ': ', '\\s{2}', '\\s$', '^at\\s', '\\sat [\\w$.]+ \\(',
-  '(?:^|[\\s(/])node:[a-z]', '\\beyJ[\\w-]{8,}', '\\d+\\.\\d+\\.\\d+\\.\\d+', '@[\\w-]+\\.[A-Za-z]{2,}\\b',
+  '(?:^|[\\s(/])node:[a-z]', '\\beyJ[\\w-]{8,}', '\\b[0-9a-fA-F]{32,}\\b', '\\b[0-9a-f]{8}-[0-9a-f]{4}-', '\\bBearer\\b', '\\d+\\.\\d+\\.\\d+\\.\\d+', '@[\\w-]+\\.[A-Za-z]{2,}\\b',
   '(?:sk|pk|rk)_(?:live|test)_|\\bgh[pousr]_|github_pat_|xox[abprs]-|AKIA[0-9A-Z]{12,}|AIza[\\w-]{20,}|glpat-|npm_[A-Za-z0-9]{20,}|\\bsk-',
 ].join('|'));
 /** @param {unknown} rule */
 function isRuleId(rule) {
-  return typeof rule === 'string' && rule === rule.normalize('NFKC') && RULE_CHARS.test(rule) && !NOT_A_RULE.test(rule);
+  return typeof rule === 'string' && rule === rule.normalize('NFKC') && RULE_CHARS.test(rule) && RULE_NAMESPACES.has(rule.split(':')[0]) && !NOT_A_RULE.test(rule);
 }
 /** The rule a customer reads: the id when it is one, else the module id (a finding is never shown without a rule it can name), else nothing. @param {unknown} rule @param {unknown} module */
 function customerRuleId(rule, module) {

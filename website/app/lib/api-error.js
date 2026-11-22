@@ -1,14 +1,9 @@
 'use strict';
 
 /**
- * Error bodies the customer's browser may print: ONE definition (Doctrine #4).
- *
- * A route answers `{ error, code }` where `error` is the authored sentence for `code` below and the raw
- * exception goes to the server log only (publicError). A page prints `customerApiError(body, fallback)`:
- * the sentence for a KNOWN code, else the page's own fallback, never `body.error` itself. Before this, a
- * socket error, a library message or the payment provider's own text could reach the page.
- *
- * Pure apart from the log line, no requires: the browser bundle imports it.
+ * Error bodies the customer's browser may print: ONE definition (Doctrine #4). A route answers `{ error, code }`; the raw
+ * exception goes to the server log only (publicError). A page prints `customerApiError(body, fallback)`: the sentence for a
+ * KNOWN code, else its own fallback, never `body.error`. Pure apart from the log line, no requires: the browser imports it.
  */
 const API_ERROR_COPY = Object.freeze({
   server_error: 'Something went wrong on our side. Please try again in a minute.',

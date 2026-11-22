@@ -1,10 +1,9 @@
 'use strict';
 
 /**
- * A scan workspace is `<tmpdir>/gatetest-scan-XXXXXX/` (cli-engine-runner.js mkdtemp, a six-character suffix); the
- * customer's files sit directly under it, so an absolute path under it is the customer's own repo-relative path with
- * our prefix on. `stripWorkRoot` removes exactly the REAL root the runner passes (and its realpath twin), with or
- * without the trailing slash, and nothing past it. A finding's text is the customer's content: nothing else changes it.
+ * A scan workspace is `<tmpdir>/gatetest-scan-XXXXXX/` (cli-engine-runner.js mkdtemp); an absolute path under it is the
+ * customer's repo-relative path with our prefix on. `stripWorkRoot` removes exactly the REAL root the runner passes (and its
+ * realpath twin), with or without the trailing slash, and nothing past it.
  * @param {unknown} text @param {string|string[]} [roots]
  */
 function stripWorkRoot(text, roots) {
