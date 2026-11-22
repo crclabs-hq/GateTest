@@ -15,6 +15,10 @@ const { doc, scanFiles } = require('./helpers/no-slop-scan');
 const COMMENT_STUBS = require('./fixtures/no-slop-banned-word/comment-stubs.json');
 const COMMENT_TERMS = require('./fixtures/no-slop-banned-word/comment-terms.json');
 const ATT_ROWS = require('./fixtures/no-slop-banned-word/att-rows.json');
+// The review-6 hand table: 237 in-vocabulary sentences, each with its expected outcome. The quiet ones all carry a
+// temporal loading / empty-state tail (shown while loading, shown when the list is empty); every sentence that
+// shows or keeps content with no such tail fires.
+const HAND_ROWS = require('./fixtures/no-slop-banned-word/hand-rows.json');
 
 // Lines the gate reads as stand-ins that are legitimate prose: they fire too (they fire on main), and are listed
 // here so the cost of the closed grammar is a test, not a surprise.
@@ -42,6 +46,7 @@ const AMBIGUOUS = [
 const cases = [
   ...COMMENT_STUBS.map(([ext, text], i) => [`stub${i}/c.${ext}`, `${text}\n`, 'fires']),
   ...ATT_ROWS.map(([ext, text], i) => [`att${i}/c.${ext}`, `${text}\n`, 'fires']),
+  ...HAND_ROWS.map(([ext, text, want], i) => [`hand${i}/c.${ext}`, `${text}\n`, want]),
   ...COMMENT_TERMS.map(([ext, text], i) => [`term${i}/c.${ext}`, text, 'quiet']),
   ...FIRES_AGAIN.map((text, i) => [`again${i}/c.js`, text, 'fires']),
   ...AMBIGUOUS.map((text, i) => [`amb${i}/c.js`, `${text}\n`, 'fires']),
@@ -59,5 +64,7 @@ describe('noSlop:banned-line - placeholder in comments: the quiet set is closed'
     assert.ok(ATT_ROWS.length >= 164, `${ATT_ROWS.length} att rows`);
     assert.ok(COMMENT_STUBS.length >= 300, `${COMMENT_STUBS.length} stub rows`);
     assert.ok(COMMENT_TERMS.length >= 15, `${COMMENT_TERMS.length} quiet twins`);
+    assert.strictEqual(HAND_ROWS.length, 237);
+    assert.ok(HAND_ROWS.every(([, text, want]) => want === 'fires' || /\b(?:until|while|when|after|before|during)\b/.test(text)), 'a quiet hand row has a temporal tail');
   });
 });

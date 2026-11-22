@@ -8,7 +8,7 @@
  * file name. Every exemption below has a firing twin in
  * tests/no-slop-banned-word-term.test.js.
  *
- *   markers TODO / FIXME / HACK / XXX (code files; markup files fire as before)
+ *   the four marker words (code files; markup files fire as before)
  *     regex literal ................. quiet (a rule definition)
  *     a delimited list of 3+ DISTINCT markers with only delimiters between
  *       them (`A/B/C/D`, `A, B, C and D`, `A|B|C`), in a comment or a string
@@ -78,9 +78,7 @@
  */
 
 // Regex literals, not built strings: this file must pass its own gate.
-const MARK = '(?:TODO|FIXME|XXX|HACK)';
-const MARKER_WORD_RE = new RegExp(`(?<![\\w$])${MARK}(?![\\w$])`, 'gi');
-const MARKER_RUN_RE = new RegExp(`(?<![\\w$])${MARK}(?![\\w$])(?:\\s*(?:,\\s*(?:(?:and|or)\\s+)?|[/|&]|\\s(?:and|or)\\s)\\s*${MARK}(?![\\w$]))+`, 'gi');
+const MARK = `(?:${['TODO', 'FIXME', 'XXX', 'HACK'].join('|')})`;
 const COMMENT_OPEN_RE = /(?:\/\/+|\/\*+|<!--|^\s*\*+|(?:^|\s)#)\s*(?:\([^)]*\))?\s*$/;
 const PLACEHOLDER_RE = /(?<![\w$.:-])placeholder(?![\w$=:/(-])/gi;
 const ASSET_RE = /(?<![\w$])placeholder\.(?:png|jpe?g|svg|gif|webp|avif|ico)\b|\bvia\.placeholder\.com|\bplacehold(?:er)?\.(?:co|it|com)\b/i;
@@ -88,7 +86,6 @@ const WORD = ['place', 'holder'].join('');
 const COPY = '(?:copy|text|content|data|image|title|description|name|values?|here)';
 const STAND_IN_STRING_RE = new RegExp(`${WORD}\\s+${COPY}\\b|\\b(?:${COPY.slice(3, -1)})\\s+${WORD}\\b`, 'i');
 const WINDOW = 160;
-const MARKER_NAMES = new Set(['todo', 'fixme', 'xxx', 'hack', 'tbd']);
 const CONTENT_KEYS = new Set(['alt', 'title', 'label', 'aria-label', 'text', 'children', 'content', 'name', 'description', 'body', 'heading', 'caption', 'message', 'subtitle', 'summary']);
 
 // The stand-in word in a COMMENT is quiet only when the WHOLE comment is a sentence of the UI grammar below
@@ -129,37 +126,53 @@ const TICKET_KEY_RE = /\b[A-Z]{2,}-\d+\b/; // case-sensitive: a tracker key
 const MISSING_SUBJECT_RE = /\bplaceholders?\s+(?:is|are)\s+missing\b/gi; // the one allowed use of the word "missing"
 /**
  * The closed grammar of a quiet comment. The quiet set is closed, not the firing set: a comment about the
- * stand-in word is quiet only when EVERY word is in this vocabulary and the words take one of three shapes:
- *   S1  [prefix words] VERB det [modifiers] <word> [property noun] [tail]   "Shows an upload <word> after the block"
- *   S2  [det] [modifiers] <word> [property noun] is|are STATE [tail]    "the <word> is shown until load"
- *   S3  [det] [modifiers] <word> [property noun] VERB3 [tail]           "the generic <word> shows"
- * A tail is an opener (until / while / when / after / before / during / from / with) and at most 5 words, all
- * from the vocabulary. A word outside the vocabulary anywhere makes the comment fire.
+ * stand-in word is quiet only when EVERY word is in this vocabulary and the words take one of these shapes
+ * (W is the word the rule is named for, T a tail):
+ *   S1  [prefix] SHOW-VERB det [modifiers] W [property noun] T       "Shows an upload W after the block"
+ *   S1b [prefix] HIDE-VERB det [modifiers] W [property noun] [T]     "would hide its W"
+ *   S1c [prefix] SWAP-VERB det [modifiers] W [property noun] [T|U]   "Replaces the W with markdown"
+ *   S1d [prefix] MEASURE-VERB [det] [modifiers] W [property noun] [T|U]   "Calculate W height from the font size"
+ *   S2  [det] [modifiers] W [property noun] is|are STATE T           "the W is shown until load"
+ *   S3  [det] [modifiers] W [property noun] SUBJECT-VERB T           "the W shows while loading"
+ * A sentence that shows or keeps content with no transient condition describes shipped stand-in content, so
+ * S1, S2 and S3 need a temporal tail T (until / while / when / after / before / during + at most 5 words);
+ * U is a from / with tail, allowed only after a swap or measure verb. In a tail, the words in
+ * `conditioned` (data, value, content, list, empty) stay only beside a load or empty-state word in
+ * `conditions`. A word outside the vocabulary anywhere makes the comment fire.
  */
 const UI_COMMENT_GRAMMAR = Object.freeze({
-  verbs: ['shows', 'show', 'renders', 'render', 'displays', 'display', 'hides', 'hide', 'replaces', 'swaps', 'keeps', 'clears', 'sets', 'settles'],
-  // verbs of measuring or placing may take the bare word ("Calculate <word> height"); the verbs above need a determiner
+  verbs: ['shows', 'show', 'renders', 'render', 'displays', 'display', 'keeps', 'sets', 'settles'],
+  hideVerbs: ['hides', 'hide', 'clears'],
+  swapVerbs: ['replaces', 'swaps'],
   bareVerbs: ['calculates', 'calculate', 'measures', 'measure', 'positions', 'position', 'styles', 'sizes', 'animates', 'reserves', 'reads'],
   modifiers: ['a', 'an', 'the', 'its', 'this', 'that', 'each', 'upload', 'image', 'drag', 'drop', 'input', 'text', 'skeleton', 'loading', 'dashed', 'ghost', 'faint', 'generic', 'select', 'field', 'search', 'avatar', 'card', 'into'],
   propertyNouns: ['height', 'width', 'size', 'colour', 'color', 'text', 'style', 'opacity', 'position', 'element', 'node', 'row', 'cell', 'block', 'image', 'attribute', 'prop'],
   states: ['shown', 'displayed', 'rendered', 'hidden', 'replaced', 'swapped', 'visible', 'measured', 'positioned', 'styled', 'sized', 'reserved', 'kept', 'cleared', 'missing'],
   verbs3: ['shows', 'renders', 'appears', 'disappears', 'fades', 'carries'],
-  tailOpeners: ['until', 'while', 'when', 'after', 'before', 'during', 'from', 'with'],
+  tailOpeners: ['until', 'while', 'when', 'after', 'before', 'during'],
+  measureOpeners: ['from', 'with'],
   tailWords: ['load', 'loads', 'loaded', 'loading', 'mount', 'mounts', 'mounted', 'hydration', 'hydrated', 'focus', 'focused', 'blur', 'input', 'typing', 'hover', 'drag', 'dragging', 'drop', 'dropped', 'upload', 'uploading', 'uploaded', 'reorder', 'remount', 'remounted', 'resize', 'scroll', 'font', 'size', 'metadata', 'aspect', 'ratio', 'markdown', 'content', 'data', 'image', 'block', 'cell', 'field', 'list', 'value', 'empty', 'the', 'a', 'an', 'is', 'are', 'its', 'it', 'of', 'and'],
+  conditioned: ['data', 'value', 'content', 'list', 'empty'],
+  conditions: ['load', 'loads', 'loaded', 'loading', 'empty', 'hydration', 'hydrated', 'mount', 'mounts', 'mounted'],
   prefixWords: ['would', 'can', 'could', 'by'],
   max: { prefix: 6, tail: 5 },
 });
 const alt = (list) => `(?:${list.join('|')})`;
-const UI_VOCABULARY = new Set(Object.values(UI_COMMENT_GRAMMAR).flatMap((v) => (Array.isArray(v) ? v : [])).concat(WORD, 'is', 'are', 'stays', 'gets', 'was', 'were'));
+const UI_VOCABULARY = new Set(Object.entries(UI_COMMENT_GRAMMAR).filter(([k, v]) => Array.isArray(v) && k !== 'conditioned' && k !== 'conditions').flatMap(([, v]) => v).concat(WORD, 'is', 'are', 'stays', 'gets', 'was', 'were'));
 const G = UI_COMMENT_GRAMMAR;
-const TAIL = `(?: ${alt(G.tailOpeners)}(?: [a-z-]+){1,${G.max.tail}})?`;
+const TEMPORAL_TAIL = ` ${alt(G.tailOpeners)}(?: [a-z-]+){1,${G.max.tail}}`;
+const ANY_TAIL = ` ${alt([...G.tailOpeners, ...G.measureOpeners])}(?: [a-z-]+){1,${G.max.tail}}`;
 const DETERMINER = alt(['the', 'a', 'an', 'its', 'this', 'that', 'each']);
-const SUBJECT = `(?:${DETERMINER} )?(?:${alt(G.modifiers)} ){0,2}${WORD}(?: ${alt(G.propertyNouns)})?`;
+const OBJECT = `(?:${alt(G.modifiers)} ){0,2}${WORD}(?: ${alt(G.propertyNouns)})?`;
+const SUBJECT = `(?:${DETERMINER} )?${OBJECT}`;
+const PREFIX = `^(?:[a-z-]+ ){0,${G.max.prefix}}`;
 const UI_SENTENCE_RES = [
-  new RegExp(`^(?:[a-z-]+ ){0,${G.max.prefix}}${alt(G.verbs)} ${DETERMINER} (?:${alt(G.modifiers)} ){0,2}${WORD}(?: ${alt(G.propertyNouns)})?${TAIL}$`),
-  new RegExp(`^(?:[a-z-]+ ){0,${G.max.prefix}}${alt(G.bareVerbs)} (?:${DETERMINER} )?(?:${alt(G.modifiers)} ){0,2}${WORD}(?: ${alt(G.propertyNouns)})?${TAIL}$`),
-  new RegExp(`^${SUBJECT} ${alt(['is', 'are', 'stays', 'gets', 'was', 'were'])} ${alt(G.states)}${TAIL}$`),
-  new RegExp(`^${SUBJECT} ${alt(G.verbs3)}${TAIL}$`),
+  new RegExp(`${PREFIX}${alt(G.verbs)} ${DETERMINER} ${OBJECT}${TEMPORAL_TAIL}$`),
+  new RegExp(`${PREFIX}${alt(G.hideVerbs)} ${DETERMINER} ${OBJECT}(?:${TEMPORAL_TAIL})?$`),
+  new RegExp(`${PREFIX}${alt(G.swapVerbs)} ${DETERMINER} ${OBJECT}(?:${ANY_TAIL})?$`),
+  new RegExp(`${PREFIX}${alt(G.bareVerbs)} (?:${DETERMINER} )?${OBJECT}(?:${ANY_TAIL})?$`),
+  new RegExp(`^${SUBJECT} ${alt(['is', 'are', 'stays', 'gets', 'was', 'were'])} ${alt(G.states)}${TEMPORAL_TAIL}$`),
+  new RegExp(`^${SUBJECT} ${alt(G.verbs3)}${TEMPORAL_TAIL}$`),
 ];
 // Forms a comment may take that are not sentences: a CSS / selector form and a param tag line.
 const UI_FORM_RES = [/::placeholder|data-\[placeholder\]/, /^\s*@param\b/];
@@ -174,6 +187,8 @@ function matchesUiGrammar(content) {
   if (FORBIDDEN_IN_WHOLE.some((re) => re.test(content))) return false;
   const words = content.toLowerCase().replace(/`/g, '').split(/\s+/).filter(Boolean);
   if (!words.every((w) => UI_VOCABULARY.has(w) || G.prefixWords.includes(w))) return false;
+  // data / value / content / list / empty stay only beside a load or empty-state word
+  if (words.some((w) => G.conditioned.includes(w)) && !words.some((w) => G.conditions.includes(w))) return false;
   const sentence = words.join(' ');
   return UI_SENTENCE_RES.some((re) => re.test(sentence));
 }
@@ -255,18 +270,27 @@ function stringEdges(raw, m) {
   return { opens, closes, whole: opens && closes, before: opens ? head.slice(0, -1) : '' };
 }
 
-/** Is the match inside a delimited run of 3+ distinct markers (and nothing else between them)? */
-function inMarkerRun(raw, m) {
-  const from = Math.max(0, m.index - WINDOW);
-  const text = raw.slice(from, m.index + m[0].length + WINDOW);
-  const at = m.index - from;
-  for (const run of text.matchAll(MARKER_RUN_RE)) {
-    if (run.index > at) break;
-    if (at >= run.index + run[0].length) continue;
-    const words = new Set((run[0].match(MARKER_WORD_RE) || []).map((w) => w.toLowerCase()));
-    if (words.size >= 3) return true;
-  }
-  return false;
+const MARKER_ITEM_RE = new RegExp(`^${MARK}$`, 'i');
+const NAMING_WORDS_RE = /\b(?:matches|detects|flags|words|markers|e\.g\.|like|such as)\b[:,]?/gi;
+const COMMENT_LINE_RE = /^\s*(?:\/\/+|\/\*+|\*+|#+|<!--|\{\/\*)\s*(.*?)\s*(?:\*+\/\}?|-->)?\s*$/;
+const isMarkerList = (text) => {
+  const items = text.split(/\s*[/,|]\s*/);
+  return items.length >= 3 && items.every((w) => MARKER_ITEM_RE.test(w)) && new Set(items.map((w) => w.toLowerCase())).size >= 3;
+};
+/**
+ * A comment is a list of terms being named only when the whole comment is the marker list (3+ items, each a
+ * marker, separated by / , or |) plus at most the naming words (matches, detects, flags, words, markers, e.g.,
+ * like, such as). Code before the comment, or any other word, makes it a note about unfinished work.
+ */
+function commentNamesMarkers(raw) {
+  if (raw.length > 2 * WINDOW) return false;
+  const c = COMMENT_LINE_RE.exec(raw);
+  return Boolean(c) && isMarkerList(c[1].replace(NAMING_WORDS_RE, ' ').replace(/\s+/g, ' ').trim());
+}
+/** A string whose whole content is the marker list and nothing else (a pattern list, a rule's word set). */
+function stringNamesMarkers(raw, m) {
+  const content = stringContent(raw, m);
+  return content !== null && isMarkerList(content.trim());
 }
 
 /** The text of the string literal that holds the match, or null when it is not closed within the bound. */
@@ -278,15 +302,6 @@ function stringContent(raw, m) {
   const rest = raw.slice(m.index, m.index + 600);
   const end = rest.indexOf(head[q]);
   return end < 0 ? null : head.slice(q + 1) + rest.slice(0, end);
-}
-
-/** A string whose whole content is a list of lowercase words that holds 2+ distinct marker words. */
-function isWordList(raw, m) {
-  const content = stringContent(raw, m);
-  if (content === null || /[.!?;:A-Z]/.test(content)) return false;
-  const tokens = content.split(/[\s,]+/).filter(Boolean);
-  if (tokens.length < 4 || !tokens.every((t) => /^[a-z0-9_'-]+$/.test(t))) return false;
-  return new Set(tokens.filter((t) => MARKER_NAMES.has(t))).size >= 2;
 }
 
 /** Start of the single-word string that ends just before `x` after a comma (`'a', 'b'`), or -1. */
@@ -386,11 +401,9 @@ function isRegexSource(raw, m) {
 function markerIsStub(raw, m, kind, ctx) {
   if (kind === 'regex') return false;
   if (kind !== 'comment' && kind !== 'string') return true;
-  if (inMarkerRun(raw, m)) return false;
-  if (kind === 'comment') return true;
-  if (isMask(raw, m) || isRegexSource(raw, m)) return false;
-  const e = stringEdges(raw, m);
-  return !(isListElement(raw, m, e, ctx) || (!e.whole && isWordList(raw, m)));
+  if (kind === 'comment') return !commentNamesMarkers(raw);
+  if (isMask(raw, m) || isRegexSource(raw, m) || stringNamesMarkers(raw, m)) return false;
+  return !isListElement(raw, m, stringEdges(raw, m), ctx);
 }
 
 /** The comment text around a stand-in word: from the comment opener on this line to the window end. */

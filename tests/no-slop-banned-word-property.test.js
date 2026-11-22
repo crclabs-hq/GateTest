@@ -48,11 +48,45 @@ describe('noSlop:banned-line - the comment grammar is closed', () => {
       if (words.includes(WORD)) assert.ok(stub(`// ${words.join(' ')}`), `fires: ${words.join(' ')}`);
     }
   });
-  it('the vocabulary has one home and the docs name it', () => {
+  /** The `key: a, b, c` block docs/MODULES.md prints for the grammar, as an object like UI_COMMENT_GRAMMAR. */
+  const docsGrammar = () => {
     const docs = fs.readFileSync(path.join(__dirname, '..', 'docs', 'MODULES.md'), 'utf8');
-    assert.ok(docs.includes('UI_COMMENT_GRAMMAR'), 'docs/MODULES.md names UI_COMMENT_GRAMMAR');
-    for (const k of ['verbs', 'bareVerbs', 'modifiers', 'propertyNouns', 'states', 'verbs3', 'tailOpeners', 'tailWords']) assert.ok(Array.isArray(UI_COMMENT_GRAMMAR[k]) && UI_COMMENT_GRAMMAR[k].length > 0, k);
-    for (const opener of UI_COMMENT_GRAMMAR.tailOpeners) assert.ok(docs.includes(opener), `docs list the tail opener ${opener}`);
+    const at = docs.indexOf('the closed vocabulary of a quiet placeholder comment');
+    assert.ok(at >= 0, 'docs/MODULES.md has the grammar block');
+    const block = /```text\r?\n([\s\S]*?)```/.exec(docs.slice(at));
+    assert.ok(block, 'the block is fenced');
+    const out = { max: {} };
+    for (const line of block[1].split(/\r?\n/).filter(Boolean)) {
+      const [key, rest] = line.split(/:\s*(.*)/s);
+      if (key.startsWith('max.')) out.max[key.slice(4)] = Number(rest);
+      else out[key] = rest.split(/,\s*/);
+    }
+    return out;
+  };
+  /** Every difference between the printed lists and the constant, as strings. */
+  const differences = (printed, actual) => {
+    const diff = [];
+    for (const k of Object.keys(actual)) {
+      if (k === 'max') { for (const m of Object.keys(actual.max)) if (printed.max[m] !== actual.max[m]) diff.push(`max.${m}`); continue; }
+      if (JSON.stringify(printed[k]) !== JSON.stringify(actual[k])) diff.push(k);
+    }
+    for (const k of Object.keys(printed)) if (!(k in actual)) diff.push(`extra ${k}`);
+    return diff;
+  };
+  it('the lists printed in docs/MODULES.md EQUAL the exported constant', () => {
+    assert.deepStrictEqual(differences(docsGrammar(), UI_COMMENT_GRAMMAR), []);
+  });
+  it('control: changing one printed word, one missing word or one number is a difference', () => {
+    const printed = docsGrammar();
+    const mutated = JSON.parse(JSON.stringify(printed));
+    mutated.tailWords[3] = `${mutated.tailWords[3]}x`;
+    assert.deepStrictEqual(differences(mutated, UI_COMMENT_GRAMMAR), ['tailWords']);
+    const dropped = JSON.parse(JSON.stringify(printed));
+    dropped.modifiers.pop();
+    assert.deepStrictEqual(differences(dropped, UI_COMMENT_GRAMMAR), ['modifiers']);
+    const counted = JSON.parse(JSON.stringify(printed));
+    counted.max.tail += 1;
+    assert.deepStrictEqual(differences(counted, UI_COMMENT_GRAMMAR), ['max.tail']);
   });
 });
 
