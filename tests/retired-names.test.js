@@ -321,3 +321,30 @@ describe('retired names — living files (Craig, 2026-10-07; list from Tallrig C
     assert.doesNotMatch(src, /crontechRedirect\s*:/);
   });
 });
+
+// Customer-visible copy on the sign-in and connect pages names the host Merjax (renamed 2026-11-10).
+// The route ids, env names and file names that still say gluecron are compatibility names; what a
+// visitor READS (a label, a note, an error sentence, a page title) must not.
+describe('customer-visible sign-in copy never says the retired host name', () => {
+  const providers = require('../website/app/lib/sign-in-providers.js');
+  const visible = [
+    ...providers.OAUTH_PROVIDERS.map((p) => p.label),
+    ...providers.UNAVAILABLE.flatMap((u) => [u.label, u.note]),
+    ...Object.values(providers.ERROR_COPY),
+    providers.GENERIC_ERROR,
+    ...providers.signInProviders({ available: {} }).flatMap((e) => [e.label, e.note || '']),
+  ];
+  it('labels, notes and error sentences', () => {
+    for (const s of visible) assert.doesNotMatch(s, /gluecron/i, s);
+  });
+  it('control: the detector does fire on the old name', () => {
+    assert.match('Sign in with Gluecron', /gluecron/i);
+    assert.ok(visible.some((s) => /Merjax/.test(s)), 'the new name is present');
+  });
+  it('the connect page title and the redirect', () => {
+    const merjax = fs.readFileSync(path.join(REPO, 'website/app/connect/merjax/page.tsx'), 'utf8');
+    assert.match(merjax, /title: "GateTest on Merjax/);
+    const old = fs.readFileSync(path.join(REPO, 'website/app/connect/gluecron/page.tsx'), 'utf8');
+    assert.match(old, /permanentRedirect\("\/connect\/merjax"\)/);
+  });
+});
