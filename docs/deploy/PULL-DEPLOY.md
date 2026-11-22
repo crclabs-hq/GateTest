@@ -282,6 +282,16 @@ once per kind — in production that line means the number no longer matches
 the front door. Limits and the lockout key IPv6 clients on their /64; audit
 rows keep the full address.
 
+## The unit file: the deploy keeps the web unit equal to the checkout's (2026-11-23)
+
+The web unit (`infra/systemd/gatetest-web.service`) carries the memory budget the engine child process assumes: `NODE_OPTIONS=--max-old-space-size=768`, `MemoryHigh=2560M`, `MemoryMax=3072M`, `OOMPolicy=continue` (`website/app/lib/scan-memory-budget.js` is the one home of the numbers). It used to be installed only by `scripts/new-box/bootstrap.sh`, so a deploy could run new code under the old limits. The `units` step (`scripts/deploy/sync-units.sh`, between the swap and the drain) compares the installed unit and its drop-ins with the checkout's:
+
+- **Equal:** nothing happens (`[units] in sync`), no reload.
+- **Different and the deploy may write unit files (root):** each file is installed to a temporary name and renamed (mode 0644, root:root, the bootstrap's own `put`), then ONE `systemctl daemon-reload`, then the normal restart. An install or reload that fails stops the deploy before the restart with the old unit in place: exit **22**.
+- **Different and the deploy runs as the unprivileged `gatetest` user (the box today, ADR-009):** it cannot, by design: `infra/polkit/50-gatetest-restart-web.rules` grants restart, start and stop of the one unit and no unit-file change, because letting the deploy user rewrite a unit root runs would be a privilege escalation. This is reported as `units: NOT CHECKED` and the deploy goes on. An operator applies it once: `sudo bash /opt/gatetest/scripts/deploy/sync-units.sh apply` (and `check` exits 10 while it differs).
+
+Either way the code is safe on the old limits: at start-up (`instrumentation.ts`) and in `/api/platform-status` `memory` it reads the live cgroup limit and V8 heap limit, runs the same arithmetic and clamps the engine child heap to what fits (`scan-memory-live.js`); below the minimum child heap, scans report `engine:memory-budget` instead of running.
+
 ## The drain step: a deploy waits for running scans (2026-11-20)
 
 Hosted scans run inside the web process (a tick request, 240 s budget, 4-5 min in practice), so a

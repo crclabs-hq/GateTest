@@ -348,17 +348,20 @@ describe('what the dispatcher stores when the engine did not finish', () => {
     try { return await fn(); } finally { process.chdir(cwd); fs.existsSync = real; }
   }
 
-  it('a killed child lands in engineMeta.threadKilled, and the run says it was the lighter engine', async () => {
+  it('a child that dies is answered NOT CHECKED with its reason and the code, never the lighter engine on the web heap', async () => {
     await withFakeChild("process.send({ type: 'ready' }, undefined, undefined, () => process.exit(9)); setInterval(() => {}, 1000);\n", async () => {
       const errors = [];
       const originalError = console.error;
       console.error = (...args) => { errors.push(args.join(' ')); };
       let res;
       try { res = await dispatch.runEngineForTier(input); } finally { console.error = originalError; }
-      assert.strictEqual(res.engineUsed, 'runTier');
+      assert.strictEqual(res.engineUsed, 'cli');
       assert.strictEqual(res.engineMeta.thread, 'killed');
+      assert.strictEqual(res.engineMeta.engineReason, 'engine:crashed');
+      assert.strictEqual(res.engineMeta.gateStatus, 'NOT_CHECKED');
+      assert.deepStrictEqual(res.modules, []);
       assert.match(res.engineMeta.threadKilled, /exited with code 9/);
-      assert.ok(errors.some((e) => /CLI engine crashed/.test(e)), 'and it is logged');
+      assert.ok(errors.some((e) => /CLI engine did not finish/.test(e)), 'and it is logged');
     });
   });
 
@@ -369,7 +372,7 @@ describe('what the dispatcher stores when the engine did not finish', () => {
     assert.strictEqual('threadKilled' in res.engineMeta, false);
   });
 
-  it('a child that could not start stores fallback-inline and its reason', async () => {
+  it('a child that could not start is NOT CHECKED (retried by the queue), not run in the web process', async () => {
     const real = fs.existsSync;
     const script = runner.resolveEngineChildScript();
     fs.existsSync = (p) => (p === script ? false : real(p));
@@ -378,8 +381,9 @@ describe('what the dispatcher stores when the engine did not finish', () => {
     let res;
     try { res = await dispatch.runEngineForTier(input); } finally { fs.existsSync = real; console.error = originalError; }
     assert.strictEqual(res.engineUsed, 'cli');
-    assert.strictEqual(res.engineMeta.thread, 'fallback-inline');
-    assert.match(res.engineMeta.threadFallbackReason, /engine child script not found/);
+    assert.strictEqual(res.engineMeta.engineReason, 'engine:could-not-start');
+    assert.match(res.engineMeta.threadKilled, /engine child script not found/);
+    assert.deepStrictEqual(res.modules, []);
   });
 });
 

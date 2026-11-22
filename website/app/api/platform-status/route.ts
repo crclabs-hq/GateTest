@@ -9,6 +9,8 @@ import * as tallrigPushEventStore from "@/app/lib/tallrig-push-event-store";
 import * as pullDeployStatus from "@/app/lib/pull-deploy-status";
 import * as engineBuild from "@/app/lib/engine-build";
 // The one definition of the patch clocks (engine and site share it; no website copy).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { liveMemoryBudget } = require("../../lib/scan-memory-live") as { liveMemoryBudget: () => { cgroupMaxMb: number | null; webHeapLimitMb: number; childHeapMb: number; slots: number; holds: boolean | "not_checked" } };
 import * as patchSla from "../../../../src/core/patch-sla";
 import * as dbHealth from "@/app/lib/db-health";
 import * as schemaStatus from "@/app/lib/migrate/status";
@@ -118,6 +120,9 @@ export async function GET() {
       backups,
       selfScan,
       patch,
+      // The memory budget as this box really is (scan-memory-live.js): the cgroup limit, the web heap limit, the engine
+      // child heap and slots, and whether the configured budget holds: true, false, or not_checked. Never throws.
+      memory: readMemoryBudget(),
       database: { oldestTransaction },
       schema,
       consoleSchema,
@@ -129,4 +134,14 @@ export async function GET() {
       },
     },
   );
+}
+
+/** The live memory budget, or not_checked when it cannot be computed: a status read never fails on it. */
+function readMemoryBudget() {
+  try {
+    const { cgroupMaxMb, webHeapLimitMb, childHeapMb, slots, holds } = liveMemoryBudget();
+    return { cgroupMaxMb, webHeapLimitMb, childHeapMb, slots, holds };
+  } catch {
+    return { cgroupMaxMb: null, webHeapLimitMb: null, childHeapMb: null, slots: null, holds: "not_checked" as const };
+  }
 }

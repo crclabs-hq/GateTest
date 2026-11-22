@@ -490,8 +490,11 @@ function hostedParallelOptions(env = process.env) {
   return n > 0 ? { parallel: true, concurrency: Math.min(32, n) } : { parallel: false };
 }
 
-async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, onModuleStart, trust, modules, licensedModules, coverage, diffScope }) {
-  if (!Array.isArray(fileContents)) {
+async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, workspaceParent, skipModules = [], onModuleEnd, onModuleStart, trust, modules, licensedModules, coverage, diffScope, preparedWorkspace }) {
+  // `preparedWorkspace` { root, writeStats }: the files are already on disk (the parent wrote them, so the child
+  // process never holds a second serialized copy). The engine then owns `root` and removes it when it ends.
+  const prepared = preparedWorkspace && typeof preparedWorkspace.root === 'string' && preparedWorkspace.writeStats ? preparedWorkspace : null;
+  if (!prepared && !Array.isArray(fileContents)) {
     throw new TypeError('fileContents must be an array of { path, content }');
   }
   // `modules` absent: the suite runs exactly as before. Present: ONLY those
@@ -506,11 +509,11 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
   const started = Date.now();
   const treeCoverage = normaliseCoverage(coverage);
   const parent = workspaceParent || os.tmpdir();
-  const workspaceRoot = fs.mkdtempSync(path.join(parent, 'gatetest-scan-'));
+  const workspaceRoot = prepared ? prepared.root : fs.mkdtempSync(path.join(parent, 'gatetest-scan-'));
 
   try {
     // Materialise files.
-    const writeStats = writeFilesToWorkspace(workspaceRoot, fileContents);
+    const writeStats = prepared ? prepared.writeStats : writeFilesToWorkspace(workspaceRoot, fileContents);
     if (writeStats.filesWritten === 0) {
       return {
         modules: [],
@@ -842,19 +845,24 @@ function engineWorkerHeapMb(value) {
 }
 
 /**
- * The limit a worker actually starts with. `explicit` (tests) is used as given. Otherwise
- * GATETEST_ENGINE_WORKER_HEAP_MB (positive integer, default 768), never above what the unit can
- * hold at the configured number of scan slots (scan-memory-budget.js maxWorkerHeapMb), so an
- * operator override cannot put the sum of limits past MemoryMax.
+ * The limit a worker or child actually starts with. `explicit` (tests) is used as given. Otherwise
+ * GATETEST_ENGINE_WORKER_HEAP_MB (positive integer, default 704), never above what the unit can hold at the
+ * configured number of scan slots (scan-memory-budget.js maxWorkerHeapMb), nor above the live budget of THIS
+ * box (scan-memory-live.js; 0 = the box cannot give a child the minimum). An override cannot put the sum of
+ * limits past MemoryMax, and a unit file that was never installed keeps its old limits honestly.
  * @param {unknown} explicit
  * @param {Record<string, string|undefined>} [env]
+ * @param {{childHeapMb: number}|null} [live]
  * @returns {number}
  */
-function resolveWorkerHeapMb(explicit, env = process.env) {
+function resolveWorkerHeapMb(explicit, env = process.env, live = null) {
   if (explicit !== undefined && explicit !== null) return engineWorkerHeapMb(explicit);
   // eslint-disable-next-line global-require
   const { scanConcurrency } = require('./scan-queue-store.js');
-  return Math.min(engineWorkerHeapMb(env.GATETEST_ENGINE_WORKER_HEAP_MB), maxWorkerHeapMb(scanConcurrency(env)));
+  // eslint-disable-next-line global-require
+  const box = live || require('./scan-memory-live.js').liveMemoryBudget({ env });
+  // The unit's own numbers first, then what THIS box really has (a unit file that was never installed keeps the old limits).
+  return Math.min(engineWorkerHeapMb(env.GATETEST_ENGINE_WORKER_HEAP_MB), maxWorkerHeapMb(scanConcurrency(env)), box.childHeapMb);
 }
 
 /**
@@ -973,7 +981,7 @@ function runFullEngineOffThread(opts) {
       // module the guessed path could be; the file is loaded by Node at runtime, from disk.
       worker = new Worker(/* turbopackIgnore: true */ resolveEngineThreadScript(), {
         workerData: data,
-        resourceLimits: { maxOldGenerationSizeMb: resolveWorkerHeapMb(threadHeapMb) },
+        resourceLimits: { maxOldGenerationSizeMb: Math.max(64, resolveWorkerHeapMb(threadHeapMb)) },
       });
     } catch (err) {
       settled = true;
@@ -1013,11 +1021,11 @@ function runFullEngineOffThread(opts) {
   });
 }
 
-// ---- The hosted engine as a child PROCESS (invariant: a scan never takes the web process down) ----
+// ---- The hosted engine as a child PROCESS (invariant: a scan-side failure never takes down, or runs inside, the web process) ----
 
-/** What a child may see of the box's environment, by name. Everything else is dropped (no database URL, no
- *  vault key, no payment, git-host or admin credential). The AI key is added only for a tier whose suite
- *  calls a model (`allowAiKey`); `tests/scan-oom-isolation.test.js` checks the result against the reserved list. */
+/** What a child may see of the box's environment, by name. Everything else is dropped (no database URL, vault key,
+ *  payment, git-host or admin credential). The AI key is added only for a tier whose suite calls a model
+ *  (`allowAiKey`); `tests/scan-oom-isolation.test.js` checks the result against the reserved list. */
 const ENGINE_CHILD_ENV_NAMES = Object.freeze([
   'PATH', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'NODE_ENV', 'NEXT_PUBLIC_BASE_URL', 'GATETEST_PUBLIC_BASE_URL',
   'GATETEST_HOSTED_PARALLEL', 'GATETEST_FIX_MODEL', 'GATETEST_CHEAP_MODEL', 'GATETEST_FALLBACK_MODEL',
@@ -1026,6 +1034,12 @@ const ENGINE_CHILD_ENV_NAMES = Object.freeze([
 const ENGINE_CHILD_AI_ENV_NAMES = Object.freeze(['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_VERSION']);
 const CHILD_STDERR_CAP_BYTES = 64 * 1024;
 const OOM_BANNER_RE = /heap out of memory|Reached heap limit|Allocation failed|Ineffective mark-compacts/;
+// A banner-less abort counts as memory when the child's last reported heap was this close to its limit.
+const NEAR_LIMIT_RATIO = 0.6;
+// Result trimming (child side), in this order: details per module, then findings, then engineMeta extras.
+const RESULT_DETAILS_KEEP = 50;
+const RESULT_FINDINGS_KEEP = 200;
+const RESULT_LIMITS = Object.freeze({ modules: 2000, findings: 5000, details: 100000 });
 
 /** @returns {Record<string,string>} the explicit environment of one engine child */
 function engineChildEnv(env = process.env, allowAiKey = false) {
@@ -1037,9 +1051,78 @@ function engineChildEnv(env = process.env, allowAiKey = false) {
   return out;
 }
 
-/** Out of memory is an exit by abort (code 134 or SIGABRT) with the V8 banner on stderr; any other end is just lost. */
+/**
+ * Why a child's end was not a result, from how it ended. `ours`: this process killed it (deadline or settle).
+ * `mem`: the last {heapUsed, rss} it reported. `heapMb`: its heap limit.
+ * Banner with an abort, or a SIGKILL nobody here sent (the kernel's OOM killer sends SIGKILL with no V8 banner),
+ * or an abort without banner while the last heap was near its limit: out of memory. Anything else: crashed.
+ * @returns {'engine:out-of-memory'|'engine:crashed'}
+ */
+function classifyChildEnd({ code, signal, stderrTail, ours = false, mem = null, heapMb = 0 }) {
+  const abort = code === 134 || signal === 'SIGABRT';
+  if (abort && OOM_BANNER_RE.test(stderrTail || '')) return 'engine:out-of-memory';
+  if (signal === 'SIGKILL' && !ours) return 'engine:out-of-memory';
+  if (abort && mem && heapMb > 0 && mem.heapUsed >= NEAR_LIMIT_RATIO * heapMb * 1024 * 1024) return 'engine:out-of-memory';
+  return 'engine:crashed';
+}
+
+/** Out of memory is an exit by abort (code 134 or SIGABRT) with the V8 banner on stderr; kept for callers and tests. */
 function isOutOfMemoryExit(code, signal, stderrTail) {
-  return (code === 134 || signal === 'SIGABRT') && OOM_BANNER_RE.test(stderrTail || '');
+  return classifyChildEnd({ code, signal, stderrTail, ours: true }) === 'engine:out-of-memory' && (code === 134 || signal === 'SIGABRT');
+}
+
+/**
+ * The shape a result must have before the parent touches it. Plain object, bounded arrays, the keys the
+ * dispatcher reads with the types it reads them as. Anything else is not a result.
+ * @returns {{ok: true} | {ok: false, problem: string}}
+ */
+function validateEngineResult(r) {
+  const bad = (problem) => ({ ok: false, problem });
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return bad('result is not an object');
+  if (!Array.isArray(r.modules) || r.modules.length > RESULT_LIMITS.modules) return bad('modules is not a bounded array');
+  for (const m of r.modules) {
+    if (!m || typeof m !== 'object' || typeof m.name !== 'string') return bad('a module entry has no name');
+    if (m.details !== undefined && (!Array.isArray(m.details) || m.details.length > RESULT_LIMITS.details)) return bad('module details are not a bounded array');
+  }
+  if (typeof r.totalIssues !== 'number' || !Number.isFinite(r.totalIssues)) return bad('totalIssues is not a number');
+  if (r.findings !== undefined && (!Array.isArray(r.findings) || r.findings.length > RESULT_LIMITS.findings)) return bad('findings is not a bounded array');
+  if (r.engineMeta !== undefined && (!r.engineMeta || typeof r.engineMeta !== 'object' || Array.isArray(r.engineMeta))) return bad('engineMeta is not an object');
+  return { ok: true };
+}
+
+/**
+ * The result as JSON text within `maxBytes`, trimmed in a stated order, or `{ tooLarge: true }`. Mutates `result`.
+ * Order: (1) module details beyond RESULT_DETAILS_KEEP, (2) findings beyond RESULT_FINDINGS_KEEP,
+ * (3) engineMeta extras (ignore lists, deferred beyond 50, coverage tree paths). What was cut is recorded in
+ * `engineMeta.resultTruncated`, with a sentence the executor shows as the coverage note: never silent.
+ * @returns {{text: string, bytes: number, truncated: object|null} | {tooLarge: true, bytes: number}}
+ */
+function boundEngineResult(result, maxBytes) {
+  let text = JSON.stringify(result);
+  let bytes = Buffer.byteLength(text);
+  if (bytes <= maxBytes) return { text, bytes, truncated: null };
+  const cut = { detailsCut: 0, findingsCut: 0, metaDropped: [] };
+  const note = () => {
+    result.engineMeta = { ...(result.engineMeta || {}) };
+    result.engineMeta.resultTruncated = {
+      ...cut,
+      reason: 'The scan result was larger than the server accepts, so details beyond the first ' + RESULT_DETAILS_KEEP + ' per module, findings beyond ' + RESULT_FINDINGS_KEEP + ' and some run notes were cut. What the modules found is counted in full; the cut parts are not shown.',
+    };
+  };
+  const measure = () => { note(); text = JSON.stringify(result); bytes = Buffer.byteLength(text); return bytes <= maxBytes; };
+  for (const m of result.modules || []) {
+    if (Array.isArray(m.details) && m.details.length > RESULT_DETAILS_KEEP) { cut.detailsCut += m.details.length - RESULT_DETAILS_KEEP; m.details = m.details.slice(0, RESULT_DETAILS_KEEP); }
+  }
+  if (measure()) return { text, bytes, truncated: cut };
+  if (Array.isArray(result.findings) && result.findings.length > RESULT_FINDINGS_KEEP) { cut.findingsCut = result.findings.length - RESULT_FINDINGS_KEEP; result.findings = result.findings.slice(0, RESULT_FINDINGS_KEEP); }
+  if (measure()) return { text, bytes, truncated: cut };
+  const meta = result.engineMeta || {};
+  for (const key of ['ignoreWarnings', 'ignoreNotJudged', 'coverage', 'standing']) {
+    if (meta[key] !== undefined) { delete meta[key]; cut.metaDropped.push(key); }
+  }
+  if (Array.isArray(meta.deferred) && meta.deferred.length > 50) { cut.metaDropped.push('deferred'); meta.deferred = meta.deferred.slice(0, 50); }
+  if (measure()) return { text, bytes, truncated: cut };
+  return { tooLarge: true, bytes };
 }
 
 function engineChildCandidates() {
@@ -1073,93 +1156,145 @@ function liveChildren() {
 /** @returns {number} engine children alive in this process (an operator and test surface) */
 function engineChildCount() { return liveChildren().size; }
 
+/** An Error carrying the hosted-engine reason (scan-memory-budget.js ENGINE_REASONS) and why, for the dispatcher. */
+function engineError(reason, why) {
+  const err = new Error(`engine child process did not finish: ${why}`);
+  err.engineReason = reason;
+  err.threadKilled = why;
+  if (reason === 'engine:out-of-memory') err.threadOutOfMemory = true;
+  return err;
+}
+
 /**
- * runFullEngine in a child process with its own heap limit. Same options and return as
- * runFullEngineOffThread; `result.engineMeta.thread` reads 'process'. A child that cannot start (script
- * missing from the bundle, fork failed) runs the engine in-process, loudly, as the thread path does. A child
- * that ends after it started rejects: `err.threadOutOfMemory` for the abort-with-banner exit, otherwise
- * `err.threadKilled` names the code or signal (a SIGKILL mid-scan is a lost worker, not an out-of-memory).
- * `threadHeapMb`, `threadKillGraceMs` (tests) replace the limit and the grace; `allowAiKey` lets the AI key through.
- * @param {Parameters<typeof runFullEngine>[0] & { threadKillGraceMs?: number, threadHeapMb?: number, allowAiKey?: boolean }} opts
+ * runFullEngine in a child process with its own heap limit. Same options and return as runFullEngineOffThread;
+ * `result.engineMeta.thread` reads 'process'. The files are written to the job's own directory by THIS process
+ * and the child is sent only a path; the child writes its result to a file in that directory (capped, trimmed in
+ * a stated order) and sends a path and a size: no file text and no result ever rides the IPC channel.
+ *
+ * It NEVER runs the engine in this process. Every way a child can fail to answer rejects with `err.engineReason`:
+ *   engine:out-of-memory   abort with the V8 banner, a SIGKILL nobody here sent, an abort near the heap limit
+ *   engine:timeout         the deadline plus grace passed (this process killed the child)
+ *   engine:could-not-start fork failed, the script is missing, the child died or errored before it was ready
+ *   engine:result-too-large the child's result would not fit its cap even trimmed, or the file broke the cap
+ *   engine:memory-budget   this box cannot give a child the minimum heap (scan-memory-live.js)
+ *   engine:crashed         any other signal, exit code, malformed message or unreadable result
+ * A message handler that throws is a crashed child, once. `threadHeapMb`, `threadKillGraceMs`, `resultMaxBytes`
+ * (tests) replace the limit, the grace and the cap, `threadExecPath` the node binary; `allowAiKey` lets the AI key through.
+ * @param {Parameters<typeof runFullEngine>[0] & { threadKillGraceMs?: number, threadHeapMb?: number, allowAiKey?: boolean, resultMaxBytes?: number }} opts
  * @returns {ReturnType<typeof runFullEngine>}
  */
 function runFullEngineInChild(opts) {
-  const { onModuleEnd, trust, threadKillGraceMs, threadHeapMb, allowAiKey, ...rest } = opts || {};
-  if (!Array.isArray(rest.fileContents)) return Promise.reject(new TypeError('fileContents must be an array of { path, content }'));
+  const { onModuleEnd, trust, threadKillGraceMs, threadHeapMb, allowAiKey, resultMaxBytes, threadExecPath, fileContents, ...rest } = opts || {};
+  if (!Array.isArray(fileContents)) return Promise.reject(new TypeError('fileContents must be an array of { path, content }'));
   const carry = carriesSuppressed();
   const effectiveTrust = trust || scopedTrust();
-  const data = { ...rest, ...(effectiveTrust ? { trust: effectiveTrust } : {}) };
   const notify = typeof onModuleEnd === 'function' ? AsyncResource.bind(onModuleEnd) : null;
-  const inline = AsyncResource.bind((reason) => {
-    threadCounts.fallbackInline += 1;
-    // eslint-disable-next-line no-console
-    console.error(`[engine-child] cannot run the engine in a child process (${reason}); running it in-process`);
-    return runFullEngine({ ...rest, onModuleEnd, trust }).then((result) => {
-      result.engineMeta = { ...(result.engineMeta || {}), thread: 'fallback-inline', threadFallbackReason: reason };
-      return result;
-    });
-  });
+  const { RESULT_MAX_BYTES } = require('./scan-memory-budget.js'); // eslint-disable-line global-require
+  const cap = Number.isInteger(resultMaxBytes) && resultMaxBytes > 0 ? resultMaxBytes : RESULT_MAX_BYTES;
   const killAfterMs = engineWorkerKillAfterMs(rest.deadlineMs, Number.isFinite(threadKillGraceMs) && threadKillGraceMs >= 0 ? threadKillGraceMs : ENGINE_WORKER_KILL_GRACE_MS);
+  const heapMb = threadHeapMb !== undefined && threadHeapMb !== null ? engineWorkerHeapMb(threadHeapMb) : resolveWorkerHeapMb(undefined);
 
   return new Promise((resolve, reject) => {
+    if (heapMb < 1) { threadCounts.workerCrashed += 1; reject(engineError('engine:memory-budget', 'the box cannot give an engine child the minimum heap')); return; }
     let child;
+    let job;
+    let jobDir = null;
     let ready = false;
     let settled = false;
+    let ours = false;
     let killTimer = null;
     let stderrTail = '';
+    let lastMem = null;
     const progress = makeProgressTracker();
     const annotate = (err) => {
       const snap = progress.snapshot();
       Object.assign(err, snap);
+      const mem = lastMem ? `; last child memory ${Math.round(lastMem.heapUsed / 1048576)} MB heap, ${Math.round(lastMem.rss / 1048576)} MB rss of a ${heapMb} MB limit` : '';
       const text = progressSummary(snap);
-      if (text) {
-        err.threadKilled = `${err.threadKilled}; ${text}`;
-        console.warn(`[engine-child] ${err.threadKilled}`);
-      }
+      err.threadKilled = `${err.threadKilled}${text ? `; ${text}` : ''}${mem}`;
+      console.warn(`[engine-child] ${err.engineReason}: ${err.threadKilled}`);
       return err;
+    };
+    const cleanup = () => {
+      if (child) { ours = true; try { child.kill('SIGKILL'); } catch { /* error-ok: already gone */ } liveChildren().delete(child); }
+      if (jobDir) { try { fs.rmSync(jobDir, { recursive: true, force: true }); } catch { /* error-ok: the job directory is under the temp dir; the OS clears it */ } }
     };
     const settle = (fn) => {
       if (settled) return;
       settled = true;
       if (killTimer) clearTimeout(killTimer);
-      if (child) { try { child.kill('SIGKILL'); } catch { /* error-ok: already gone */ } liveChildren().delete(child); }
-      fn();
+      let outcome;
+      try { outcome = fn(); } catch (err) { outcome = () => reject(engineError('engine:crashed', `settling failed: ${err && err.message ? err.message : err}`)); }
+      cleanup();
+      if (typeof outcome === 'function') outcome();
     };
-    const ended = (why, oom) => settle(() => {
-      if (!ready) { inline(why).then(resolve, reject); return; }
-      threadCounts[oom ? 'killedOutOfMemory' : 'workerCrashed'] += 1;
-      const err = new Error(`engine child process ended before finishing: ${why}`);
-      err.threadKilled = why;
-      if (oom) err.threadOutOfMemory = true;
-      reject(annotate(err));
+    const fail = (reason, why) => settle(() => {
+      if (reason === 'engine:out-of-memory') threadCounts.killedOutOfMemory += 1;
+      else if (reason === 'engine:timeout') threadCounts.killedDeadline += 1;
+      else threadCounts.workerCrashed += 1;
+      const err = annotate(engineError(reason, why));
+      return () => reject(err);
     });
+    // Every handler goes through here: nothing a child sends or does may escape as an exception.
+    const guard = (fn) => (...args) => {
+      try { fn(...args); } catch (err) { fail('engine:crashed', `a handler threw: ${err && err.message ? err.message : err}`); }
+    };
+
+    const readResult = (msg) => {
+      const resultPath = path.join(jobDir, 'result.json');
+      if (!msg || msg.path !== resultPath || !Number.isInteger(msg.bytes) || msg.bytes < 0) return fail('engine:crashed', 'the child announced a result it did not describe');
+      if (msg.bytes > cap) return fail('engine:result-too-large', `the child announced ${msg.bytes} bytes over the ${cap} byte cap`);
+      let size;
+      try { size = fs.statSync(resultPath).size; } catch (err) { return fail('engine:crashed', `the result file is missing: ${err.message}`); }
+      if (size > cap) { try { fs.rmSync(resultPath, { force: true }); } catch { /* error-ok */ } return fail('engine:result-too-large', `the result file is ${size} bytes, over the ${cap} byte cap`); }
+      let parsed;
+      try { parsed = JSON.parse(fs.readFileSync(resultPath, 'utf8')); } catch (err) { return fail('engine:crashed', `the result file is not JSON: ${err.message}`); }
+      const v = validateEngineResult(parsed);
+      if (!v.ok) return fail('engine:crashed', `the result is malformed: ${v.problem}`);
+      return settle(() => {
+        threadCounts.worker += 1;
+        const r = adoptThreadResult(parsed, carry);
+        r.engineMeta.thread = 'process';
+        return () => resolve(r);
+      });
+    };
 
     try {
+      jobDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-job-'));
+      const root = path.join(jobDir, 'ws');
+      fs.mkdirSync(root);
+      const writeStats = writeFilesToWorkspace(root, fileContents);
       child = fork(/* turbopackIgnore: true */ resolveEngineChildScript(), [], {
-        execArgv: [`--max-old-space-size=${resolveWorkerHeapMb(threadHeapMb)}`],
+        execArgv: [`--max-old-space-size=${heapMb}`],
         env: engineChildEnv(process.env, allowAiKey === true),
         stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
         serialization: 'advanced',
         detached: false,
+        ...(threadExecPath ? { execPath: threadExecPath } : {}),
       });
+      job = { ...rest, ...(effectiveTrust ? { trust: effectiveTrust } : {}), preparedWorkspace: { root, writeStats }, resultPath: path.join(jobDir, 'result.json'), resultMaxBytes: cap, heapMb };
     } catch (err) {
       settled = true;
-      child = undefined;
-      inline(err && err.message ? err.message : String(err)).then(resolve, reject);
+      cleanup();
+      threadCounts.workerCrashed += 1;
+      reject(annotate(engineError('engine:could-not-start', err && err.message ? err.message : String(err))));
       return;
     }
     liveChildren().add(child);
-    child.stderr.on('data', (d) => { stderrTail = (stderrTail + d.toString('utf8')).slice(-CHILD_STDERR_CAP_BYTES); });
-    killTimer = setTimeout(() => settle(() => {
-      threadCounts.killedDeadline += 1;
-      const err = new Error('engine child process exceeded its deadline: not checked');
-      err.threadKilled = `no result ${Math.round(killAfterMs / 1000)} s after the scan started (deadline plus grace)`;
-      reject(annotate(err));
-    }), killAfterMs);
+    child.stderr.on('data', guard((d) => { stderrTail = (stderrTail + d.toString('utf8')).slice(-CHILD_STDERR_CAP_BYTES); }));
+    child.stderr.on('error', guard(() => {}));
+    killTimer = setTimeout(guard(() => fail('engine:timeout', `no result ${Math.round(killAfterMs / 1000)} s after the scan started (deadline plus grace)`)), killAfterMs);
     killTimer.unref();
-    child.on('message', (msg) => {
-      if (!msg || settled) return;
-      if (msg.type === 'ready') { ready = true; child.send(data, (err) => { if (err) ended(`could not hand the job to the child: ${err.message}`, false); }); return; }
+    child.on('message', guard((msg) => {
+      if (settled) return;
+      if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') { fail('engine:crashed', 'the child sent a message with no type'); return; }
+      if (msg.mem && typeof msg.mem.heapUsed === 'number' && typeof msg.mem.rss === 'number') lastMem = { heapUsed: msg.mem.heapUsed, rss: msg.mem.rss };
+      if (msg.type === 'ready') {
+        ready = true;
+        child.send(job, guard((err) => { if (err) fail('engine:could-not-start', `could not hand the job to the child: ${err.message}`); }));
+        return;
+      }
+      if (msg.type === 'mem') return;
       if (msg.type === 'progress') { progress.start(msg.name); return; }
       if (msg.type === 'module') {
         if (msg.envelope && typeof msg.envelope.name === 'string') progress.end(msg.envelope.name, msg.envelope.duration);
@@ -1168,17 +1303,19 @@ function runFullEngineInChild(opts) {
         }
         return;
       }
-      if (msg.type === 'done') { settle(() => { threadCounts.worker += 1; const r = adoptThreadResult(msg.result, carry); r.engineMeta.thread = 'process'; resolve(r); }); return; }
-      if (msg.type === 'error') {
-        const Ctor = msg.name === 'TypeError' ? TypeError : Error;
-        settle(() => reject(new Ctor(msg.message)));
-      }
-    });
-    child.on('error', (err) => ended(err && err.message ? err.message : String(err), false));
-    child.on('close', (code, signal) => {
-      const oom = isOutOfMemoryExit(code, signal, stderrTail);
-      ended(signal ? `killed by ${signal}${oom ? ' (out of memory)' : ''}` : `exited with code ${code}${oom ? ' (out of memory)' : ''}`, oom);
-    });
+      if (msg.type === 'done') { readResult(msg); return; }
+      if (msg.type === 'result-too-large') { fail('engine:result-too-large', `the child's result was ${Number(msg.bytes) || 0} bytes, over the ${cap} byte cap even trimmed`); return; }
+      if (msg.type === 'error') { fail('engine:crashed', `the engine threw: ${String(msg.message).slice(0, 300)}`); return; }
+      fail('engine:crashed', `the child sent an unknown message type "${String(msg.type).slice(0, 40)}"`);
+    }));
+    child.on('error', guard((err) => fail(ready ? 'engine:crashed' : 'engine:could-not-start', err && err.message ? err.message : String(err))));
+    child.on('disconnect', guard(() => { /* the exit event classifies; a disconnect alone is not an answer */ }));
+    child.on('close', guard((code, signal) => {
+      if (settled) return;
+      const how = signal ? `killed by ${signal}` : `exited with code ${code}`;
+      if (!ready) { fail('engine:could-not-start', `the child ${how} before it was ready${stderrTail ? ` (${stderrTail.trim().split('\n').pop().slice(0, 200)})` : ''}`); return; }
+      fail(classifyChildEnd({ code, signal, stderrTail, ours, mem: lastMem, heapMb }), `${how}${OOM_BANNER_RE.test(stderrTail) ? ' (V8 out-of-memory banner)' : ''}`);
+    }));
   });
 }
 
@@ -1190,6 +1327,10 @@ module.exports = {
   resolveEngineChildScript,
   engineChildEnv,
   isOutOfMemoryExit,
+  classifyChildEnd,
+  validateEngineResult,
+  boundEngineResult,
+  writeFilesToWorkspace,
   engineChildCount,
   ENGINE_CHILD_ENV_NAMES,
   ENGINE_CHILD_AI_ENV_NAMES,
