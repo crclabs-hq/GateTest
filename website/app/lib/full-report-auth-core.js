@@ -54,9 +54,31 @@ async function resolveFullReportAccess({ isAdmin, sessionId, stripeSecretKey, fe
   }
 }
 
-/** Real Stripe Checkout Session lookup. Injected as a default so tests can substitute a fake. */
-function defaultFetchStripeSession(sessionId, stripeSecretKey) {
+// One OVERALL deadline from request start (a server that trickles bytes never trips
+// an idle timeout), plus the same value as the socket idle timeout.
+const STRIPE_LOOKUP_TIMEOUT_MS = 5000;
+const STRIPE_MAX_BODY_BYTES = 256 * 1024;
+
+/**
+ * Real Stripe Checkout Session lookup, the ONE definition (the post-checkout
+ * verify route imports it too). Injected as a default so tests can substitute a
+ * fake. Bounded by the function itself, whoever calls it: one timer from request
+ * start destroys the request and rejects at `timeoutMs` (cleared on every settle
+ * path), the socket idle timeout is kept, the body is size-capped, one attempt,
+ * no retries. Failure rejects with a generic Error ('timeout' | 'response too
+ * large' | the transport error); Stripe's own error text is only ever returned
+ * as the parsed body for the caller to read, never thrown.
+ */
+function defaultFetchStripeSession(sessionId, stripeSecretKey, timeoutMs = STRIPE_LOOKUP_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let deadline;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      fn(value);
+    };
     const req = https.request(
       {
         hostname: 'api.stripe.com',
@@ -64,22 +86,32 @@ function defaultFetchStripeSession(sessionId, stripeSecretKey) {
         path: `/v1/checkout/sessions/${encodeURIComponent(sessionId)}`,
         method: 'GET',
         headers: { Authorization: `Bearer ${stripeSecretKey}` },
+        timeout: timeoutMs,
       },
       (res) => {
         const chunks = [];
-        res.on('data', (c) => chunks.push(c));
+        let size = 0;
+        res.on('data', (c) => {
+          size += c.length;
+          if (size > STRIPE_MAX_BODY_BYTES) { finish(reject, new Error('response too large')); req.destroy(); return; }
+          chunks.push(c);
+        });
         res.on('end', () => {
           try {
-            resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8')));
+            finish(resolve, JSON.parse(Buffer.concat(chunks).toString('utf-8')));
           } catch {
-            resolve({});
+            finish(resolve, {});
           }
         });
+        res.on('error', (e) => finish(reject, e));
+        res.on('aborted', () => finish(reject, new Error('aborted')));
       }
     );
-    req.on('error', reject);
+    deadline = setTimeout(() => { finish(reject, new Error('timeout')); req.destroy(); }, timeoutMs);
+    req.on('timeout', () => { finish(reject, new Error('timeout')); req.destroy(); });
+    req.on('error', (e) => finish(reject, e));
     req.end();
   });
 }
 
-module.exports = { resolveFullReportAccess, defaultFetchStripeSession };
+module.exports = { resolveFullReportAccess, defaultFetchStripeSession, STRIPE_LOOKUP_TIMEOUT_MS };
