@@ -69,11 +69,36 @@ function guardLimit(s, gb, from) {
 }
 
 // An exit guard dominates the later read only when its `if` is a statement of the
-// block it guards. As the UNBRACED body of another statement (`if (a) if (!X)
-// return;`, `for (..) if (!X) break;`, `else if`, `do`, a label, `=>`) it runs only
-// on some paths, so it guards nothing after it.
-const HEADER_KW_RE = /(?:^|[^\w$.])(?:if|for|while|with|switch)\s*$/;
+// block it guards, not the unbraced body of another statement. The token before
+// the `if` (comments are already masked) decides:
+//   `{` `}` `;` or start of file          a statement start: accepted;
+//   `)`                                   accepted only when its matching `(` does not
+//                                         belong to a statement header (`if` `for`
+//                                         `for await` `while` `with` `switch` `catch`)
+//                                         AND a newline separates it from the `if`
+//                                         (`go()\nif`, ASI; `go() if` is not a statement);
+//   `:`                                   accepted only as a `case` / `default` clause;
+//   `=>`, a binary or unary operator, `,` `.` `?`   rejected (the `if` is not a statement);
+//   `else` `do` `typeof` `void` `delete` `in` `instanceof` `new`   rejected;
+//   anything else (an identifier or literal ending the previous line)   accepted (ASI).
+const HEADER_KW = new Set(['if', 'for', 'while', 'with', 'switch', 'catch']);
+const OPERAND_KW = new Set(['else', 'do', 'typeof', 'void', 'delete', 'in', 'instanceof', 'new']);
 const CLAUSE_RE = /(?:^|[;{}\s])(?:case\b[^;{}]*|default)\s*:$/;
+const WORD_BEFORE_RE = /(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*$/;
+
+function wordBefore(text, end) {
+  const m = WORD_BEFORE_RE.exec(text.slice(Math.max(0, end - 40), end));
+  return m ? m[1] : '';
+}
+
+function parenBelongsToHeader(text, open) {
+  const w = wordBefore(text, open);
+  if (HEADER_KW.has(w)) return true;
+  if (w !== 'await') return false;
+  const before = text.slice(0, open).replace(/\s*await\s*$/, '');
+  return wordBefore(before, before.length) === 'for';
+}
+
 function isBlockStatement(s, at) {
   const { text } = s;
   let q = at - 1;
@@ -83,11 +108,13 @@ function isBlockStatement(s, at) {
   if (c === '{' || c === '}' || c === ';') return true;
   if (c === ')') {
     const open = s.parenOpenOf.get(q);
-    return open === undefined || !HEADER_KW_RE.test(text.slice(Math.max(0, open - 12), open));
+    if (open !== undefined && parenBelongsToHeader(text, open)) return false;
+    return text.slice(q + 1, at).includes('\n');
   }
   if (c === ':') return CLAUSE_RE.test(text.slice(Math.max(0, q - 120), q + 1));
-  if (c === '>' && text[q - 1] === '=') return false;
-  return !/(?:^|[^\w$.])(?:else|do)$/.test(text.slice(Math.max(0, q - 5), q + 1));
+  if ((c === '+' || c === '-') && text[q - 1] === c) return true;
+  if ('=+-*/%&|^<>!~?,.'.includes(c)) return false;
+  return !OPERAND_KW.has(wordBefore(text, q + 1));
 }
 
 function analyzeHeader(s, m, ifNeg) {

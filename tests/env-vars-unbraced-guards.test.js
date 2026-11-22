@@ -22,6 +22,7 @@ async function errorKeys(code) {
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 const fn = (...body) => `function f(a, b) {\n${body.map((l) => `  ${l}`).join('\n')}\n}\n`;
+const afn = (...body) => `async function f(a, b) {\n${body.map((l) => `  ${l}`).join('\n')}\n}\n`;
 const E = (k) => `process.env.${k}`;
 
 describe('an exit guard that is the unbraced body of another statement guards nothing after it', () => {
@@ -35,6 +36,13 @@ describe('an exit guard that is the unbraced body of another statement guards no
     ['while (a) if (!X) return;', (X) => fn(`while (a) if (!${X}) return;`, `use(${X});`)],
     ['if (a) if (!X) process.exit(1);', (X) => fn(`if (a) if (!${X}) process.exit(1);`, `use(${X});`)],
     ['else if (b) if (!X) throw', (X) => fn('if (a) { go(); } else if (b) if (!' + X + ') throw new Error("x");', `use(${X});`)],
+    ['for await (..) if (!X) return;', (X) => afn(`for await (const k of go()) if (!${X}) return;`, `use(${X});`)],
+    ['for await (..)\\n if (!X) return;', (X) => afn('for await (const k of go())', `  if (!${X}) return;`, `use(${X});`)],
+    ['for await (..) if (!X) break;', (X) => afn(`for await (const k of go()) if (!${X}) break;`, `use(${X});`)],
+    ['catch (e)\\n if (!X) return;', (X) => fn('try { go(); } catch (e)', `  if (!${X}) return;`, `use(${X});`)],
+    ['a +\\n if (!X) return;', (X) => fn('const v = a +', `  if (!${X}) return;`, `use(${X});`)],
+    ['go() if (!X) return; on one line', (X) => fn(`go() if (!${X}) return;`, `use(${X});`)],
+    ['if (a) /* c */ if (!X) return;', (X) => fn(`if (a) /* c */ if (!${X}) return;`, `use(${X});`)],
   ];
   shapes.forEach(([name, make], n) => {
     it(`FIRES: ${name}`, async () => {
@@ -52,5 +60,9 @@ describe('an exit guard that is the unbraced body of another statement guards no
     assert.deepStrictEqual(await errorKeys(fn(`if (!${E('UB_Q2_KEY')}) { throw new Error("x"); }`, `use(${E('UB_Q2_KEY')});`)), []);
     assert.deepStrictEqual(await errorKeys(fn('go()', `if (!${E('UB_Q3_KEY')}) return`, `use(${E('UB_Q3_KEY')});`)), []);
     assert.deepStrictEqual(await errorKeys(fn('if (a) { go(); }', `if (!${E('UB_Q4_KEY')}) return;`, `use(${E('UB_Q4_KEY')});`)), []);
+    assert.deepStrictEqual(await errorKeys(afn('await go()', `if (!${E('UB_Q5_KEY')}) return`, `use(${E('UB_Q5_KEY')});`)), []);
+    assert.deepStrictEqual(await errorKeys(fn('go(a, () => {\n    h();\n  })', `if (!${E('UB_Q6_KEY')}) return`, `use(${E('UB_Q6_KEY')});`)), []);
+    assert.deepStrictEqual(await errorKeys(fn('const v = a ? b : c', `if (!${E('UB_Q7_KEY')}) return`, `use(${E('UB_Q7_KEY')});`)), []);
+    assert.deepStrictEqual(await errorKeys(fn('for await (const k of go()) { h(k); }', `if (!${E('UB_Q8_KEY')}) return;`, `use(${E('UB_Q8_KEY')});`)), []);
   });
 });
