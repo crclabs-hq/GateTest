@@ -156,7 +156,7 @@ describe('import-tallrig-env: the unit and the deploy are wired so the file is o
   const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
 
   it('the web unit still reads tallrig.env (legacy, absent once migrated) and no longer depends on the pull', () => {
-    const unit = read('scripts', 'deploy', 'systemd', 'gatetest-web@.service');
+    const unit = read('infra', 'systemd', 'gatetest-web.service');
     const lines = unit.split('\n').filter((l) => !l.startsWith('#'));
     assert.ok(lines.some((l) => l === 'EnvironmentFile=-/var/lib/gatetest/unit-env/tallrig.env'), 'an unmigrated box must keep loading it');
     assert.ok(lines.some((l) => l === 'EnvironmentFile=-/var/lib/gatetest/unit-env/platform.env'));

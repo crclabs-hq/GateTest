@@ -54,6 +54,110 @@ const FRAGMENT_PATH_RE = /(^|\/)(fragments?|partials?|includes?|_includes|compon
 // (a 1 MB file of such lines took 40 s).
 const CODE_SAMPLE_DECL_RE = /^(?:export\s+)?const\s+[\w$]+\s*=\s*`(?:\\[\s\S]|\$\{[^}]{0,4000}\}|[^`\\$]|\$(?!\{))*`\s*;/gm;
 
+// A reduced-motion HOOK is the guard only with evidence it is used as one
+// (Tallrig 2026-11-21: framer-motion's useReducedMotion() guarding a rAF loop).
+// (a) Provenance, one of:
+//     - a package that exports the hook and reads the media query (each export
+//       checked against the published package, 2026-11-21): framer-motion and
+//       motion/react (`export * from 'framer-motion'`), @mantine/hooks
+//       (useMediaQuery('(prefers-reduced-motion: reduce)')), and
+//       @react-spring/core, re-exported by @react-spring/web and react-spring
+//       (`export * from`). A known-package import needs no file on disk, so a
+//       missing {file, projectRoot} does not matter for it;
+//     - a repo file (relative, `@/` or `~/`) whose definition passes a
+//       prefers-reduced-motion string to matchMedia( or useMediaQuery(. This
+//       needs {file, projectRoot}; without them it fails closed and the rule
+//       fires.
+// (b) its value is consumed: tested/used after `const x = hook()`, or the call
+//     sits inside an expression. An import alone, a discarded call, a comment,
+//     a string, JSX text, or a same-file function that only carries the name
+//     does not count. All matching is on masked code, one bounded window per
+//     `import` token, so it stays linear.
+// Not evidence: <MotionConfig reducedMotion="user"> elsewhere governs
+// framer-motion components, never a hand-written requestAnimationFrame loop.
+const REDUCED_MOTION_HOOKS = new Set(['useReducedMotion', 'usePrefersReducedMotion']);
+const REDUCED_MOTION_PACKAGES = new Set([
+  'framer-motion', 'motion/react', 'react-spring', '@react-spring/web', '@react-spring/core', '@mantine/hooks',
+]);
+const MEDIA_QUERY_CALL_RE = /(?<![\w$])(?:matchMedia|useMediaQuery)\s*\(\s*(['"`])[^'"`]*prefers-reduced-motion/g;
+const SOURCE_EXTS = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx', '/index.js'];
+
+function liveMatches(raw, masked, re) {
+  // A match counts only where the masked text kept its first token (not in a comment).
+  return [...raw.matchAll(re)].filter((m) => masked.slice(m.index, m.index + 3) === raw.slice(m.index, m.index + 3));
+}
+
+/** Static imports found on masked code: [{ clause, spec }], spec read from raw at the same offsets. */
+function staticImports(raw, masked) {
+  const out = [];
+  const clauseRe = /import\s+(?!type\b)([^;'"]{1,600}?)\s+from\s*(['"])/y;
+  for (const tok of masked.matchAll(/(?<![\w$.])import\b/g)) {
+    clauseRe.lastIndex = tok.index;
+    const m = clauseRe.exec(masked);
+    if (!m) continue;
+    const open = tok.index + m[0].length - 1;
+    const close = masked.indexOf(m[2], open + 1);
+    if (close < 0 || close - open > 200) continue;
+    out.push({ clause: m[1], spec: raw.slice(open + 1, close) });
+  }
+  return out;
+}
+
+function repoHookReadsMediaQuery(spec, ctx) {
+  if (!ctx || !ctx.file || !ctx.projectRoot) return false;
+  const bases = spec.startsWith('.') ? [path.resolve(path.dirname(ctx.file), spec)]
+    : /^[@~]\//.test(spec) ? [path.join(ctx.projectRoot, spec.slice(2)), path.join(ctx.projectRoot, 'src', spec.slice(2))] : [];
+  for (const base of bases) {
+    if (!base.startsWith(ctx.projectRoot)) continue;
+    for (const ext of SOURCE_EXTS) {
+      let text;
+      try { text = fs.readFileSync(base + ext, 'utf8'); } catch { continue; }
+      return liveMatches(text, maskSource(text, base + ext || 'x.ts'), MEDIA_QUERY_CALL_RE).length > 0;
+    }
+  }
+  return false;
+}
+
+function reducedMotionBindings(raw, masked, ctx) {
+  const locals = [];
+  const namespaces = [];
+  for (const imp of staticImports(raw, masked)) {
+    const known = REDUCED_MOTION_PACKAGES.has(imp.spec);
+    if (!known && !repoHookReadsMediaQuery(imp.spec, ctx)) continue;
+    for (const sp of ((/\{([^}]*)\}/.exec(imp.clause) || ['', ''])[1]).split(',')) {
+      const parts = /^\s*(\w+)(?:\s+as\s+(\w+))?\s*$/.exec(sp);
+      if (parts && REDUCED_MOTION_HOOKS.has(parts[1])) locals.push(parts[2] || parts[1]);
+    }
+    const def = /^\s*(\w+)\s*(?:,|$)/.exec(imp.clause);
+    if (!known && def && REDUCED_MOTION_HOOKS.has(def[1])) locals.push(def[1]);
+    const ns = /\*\s+as\s+(\w+)/.exec(imp.clause);
+    if (known && ns) namespaces.push(ns[1]);
+  }
+  return { locals, namespaces };
+}
+
+function hasReducedMotionHookGuard(content, relPath, ctx) {
+  const masked = maskSource(content, relPath);
+  const { locals, namespaces } = reducedMotionBindings(content, masked, ctx);
+  const callees = [
+    ...locals.map((n) => `(?<![\\w$.])${n}`),
+    ...namespaces.flatMap((n) => [...REDUCED_MOTION_HOOKS].map((h) => `(?<![\\w$.])${n}\\s*\\.\\s*${h}`)),
+  ];
+  for (const callee of callees) {
+    for (const call of masked.matchAll(new RegExp(`${callee}\\s*(?:<[^>()]*>)?\\s*\\(\\s*\\)`, 'g'))) {
+      const before = masked.slice(0, call.index).replace(/\s+$/, '');
+      const assigned = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=$/.exec(before);
+      if (assigned) {
+        const used = new RegExp(`(?<![\\w$.])${assigned[1].replace(/\$/g, '\\$')}(?![\\w$])`, 'g');
+        if ((masked.match(used) || []).length > 1) return true;
+      } else if (/[(!&|?:,=]$|\breturn$/.test(before) && !/[;{}]$/.test(before)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 class AccessibilityModule extends BaseModule {
   constructor() {
     super('accessibility', 'Accessibility (WCAG 2.2, AA + AAA-aligned) Audit');
@@ -130,7 +234,7 @@ class AccessibilityModule extends BaseModule {
         this._checkAriaUsage(relPath, content, result, at);
         this._checkLandmarks(relPath, content, result);
         this._checkFocusManagement(relPath, content, result, at);
-        this._checkReducedMotion(relPath, content, result);
+        this._checkReducedMotion(relPath, content, result, { file, projectRoot });
       }
       this._emitFormLabelFindings(result, collapse);
     }
@@ -767,7 +871,7 @@ class AccessibilityModule extends BaseModule {
     }
   }
 
-  _checkReducedMotion(relPath, content, result) {
+  _checkReducedMotion(relPath, content, result, ctx) {
     // Check JS for animation loops without prefers-reduced-motion check.
     // A single requestAnimationFrame call is often a one-shot DOM operation
     // (e.g. focusing an input on the next paint) — only flag when rAF is
@@ -777,7 +881,8 @@ class AccessibilityModule extends BaseModule {
     // Tokens, not substrings: `commitsBetween.length` contains "tween."
     // (Gluecron src/routes/compare.tsx, 2026-10-03).
     const hasAnimate = /\.animate\s*\(|(?<![\w$])(?:gsap|tween|TWEEN)\s*\./.test(content);
-    if ((rafCount > 1 || hasAnimate) && !content.includes('prefers-reduced-motion')) {
+    if ((rafCount > 1 || hasAnimate) && !content.includes('prefers-reduced-motion')
+      && !hasReducedMotionHookGuard(content, relPath, ctx)) {
       result.addCheck(`a11y:reduced-motion-js:${relPath}`, false, {
         file: relPath,
         message: 'Animations detected without prefers-reduced-motion check',

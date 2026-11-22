@@ -15,7 +15,7 @@
 const path = require('path');
 const { literalKindAt } = require('../core/source-strip');
 const { matchClose } = require('./forensic-stub-scan');
-const { stringMap } = require('./no-slop-lex');
+const { stringMap, isSanctionedTodo } = require('./no-slop-lex');
 const { isDocumentedNoop, ignoresEveryParam } = require('./no-slop-noop');
 
 // ── rule 1: todo-marker ──────────────────────────────────────────────
@@ -42,7 +42,7 @@ const inBacktickSpan = (line, index) => (line.slice(0, index).match(/`/g) || [])
 function markerIn(line) {
   WORD_RE.lastIndex = 0;
   for (let m = WORD_RE.exec(line); m; m = WORD_RE.exec(line)) {
-    if (inBacktickSpan(line, m.index)) continue;
+    if (inBacktickSpan(line, m.index) || isSanctionedTodo(line, m.index, m[0].length)) continue;
     const rest = line.slice(m.index + m[0].length);
     if (OWNED_ELSEWHERE_RE.test(line.slice(m.index)) || WORD_LIST_RE.test(rest)) continue;
     if (OPENER_RE.test(line.slice(0, m.index)) || TAGGED_RE.test(rest)) return { word: m[0], index: m.index };
