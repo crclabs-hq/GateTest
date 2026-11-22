@@ -263,29 +263,18 @@ describe('9 one sentence for "not on sale"', () => {
 });
 
 describe('11 /testing cadence is measured, never typed', () => {
-  const { observedCadence, STALLED_AFTER_GAPS } = loadTs('testing/cadence.ts');
-  const H = 3600_000;
-  const NOW = Date.parse('2026-11-22T12:00:00Z');
-  const at = (hoursAgo) => new Date(NOW - hoursAgo * H).toISOString();
-  it('median gap and age come from the timestamps; a stale newest cycle reads as stopped', () => {
-    const live = observedCadence([at(2), at(4), at(6), at(8)], NOW);
-    assert.equal(live.medianGapMs, 2 * H);
-    assert.equal(live.latestAgeMs, 2 * H);
-    assert.equal(live.stalled, false);
-    const stopped = observedCadence([at(100), at(102), at(104)], NOW);
-    assert.equal(stopped.stalled, true, 'control: a loop that stopped is not reported as running');
-    assert.equal(STALLED_AFTER_GAPS, 3);
-  });
-  it('one cycle or none gives no cadence and no stopped claim', () => {
-    assert.equal(observedCadence([at(1)], NOW).medianGapMs, null);
-    assert.equal(observedCadence([at(1)], NOW).stalled, false);
-    assert.deepEqual(observedCadence([], NOW), { gaps: 0, medianGapMs: null, latestAgeMs: null, stalled: false });
+  // The measured cadence has one home, website/app/testing/arena-state.ts
+  // (tests/testing-arena-state.test.js drives it); this pins the page to it.
+  const A = loadTs('testing/arena-state.ts');
+  it('the cadence sentence comes from observed gaps only', () => {
+    assert.equal(A.cadenceSentence(null), null, 'control: nothing observed, nothing claimed');
+    assert.match(A.cadenceSentence(2 * 3600_000), /about every 2 hr/);
   });
   it('the page no longer says "Every 2 hours" or "every 2 hours at :17"', () => {
     assert.doesNotMatch(read('testing/page.tsx'), /[Ee]very 2 hours/);
   });
   it('/fixes says why it is empty', () => {
-    assert.match(read('fixes/page.tsx'), /paid fix PRs are not on sale yet/);
+    assert.match(read('fixes/page.tsx'), /Paid scans are not on sale yet/);
   });
 });
 
