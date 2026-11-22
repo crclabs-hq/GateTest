@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-20",
+  "updated": "2026-11-21",
   "items": [
     {
       "id": "stripe-live-delayed-payment-events",
@@ -429,13 +429,13 @@
     },
     {
       "id": "blue-green-install",
-      "title": "Install the blue/green deploy on box 161 (script merged in #667, fallback in #685)",
+      "title": "Install the blue/green deploy on box 161 (script merged in #667, fallback in #685) — OBSOLETE: box 161 is destroyed and the blue/green code was removed (fix/retire-box-161-leftovers, 2026-11-21)",
       "since": "2026-09-22",
       "unblocks": "Zero-downtime deploys: every merge currently answers 502 for a few seconds while the unit restarts in place. Until installed, pull-deploy.sh falls back to in-place with a warning (#685).",
       "step": "Run the \"Blue/green\" block in docs/deploy/PULL-DEPLOY.md: git pull, install-pull-deploy.sh, daemon-reload, start gatetest-web@3000, confirm platform-status on 10.0.1.1:3000, stop and disable the old unit, write 3000 to /var/lib/gatetest/pull-deploy-active-port, grep the Traefik dynamic file for the 300[01] upstream line.",
       "where": "box 161 as root",
       "priority": 1,
-      "done": false
+      "done": true
     },
     {
       "id": "mp-webhook-secret",
@@ -1543,10 +1543,60 @@
       "id": "ci-runner-adr-013-stage-1-approved-2026-11-19",
       "title": "Own CI runner (ADR-013 stage 1, GT-F.149): approved by the lead, needs Craig's hands for the box, the DNS record and the runner token",
       "since": "2026-11-19",
-      "unblocks": "GateTest PRs stop waiting in the shared Merjax queue (44 runs queued for 12 slots at 07:30Z on 2026-11-19; the 19:00Z designs deadline on 2026-11-18 was missed in it). Lead decision 2026-11-19 (Craig: lead decides): ADR-013 stage 1 is approved on a 4 vCPU / 16 GB high-performance instance, about $96 a month. Re-measured 2026-11-20: still not ordered; the shared pool still decides merge latency (the gatetest-ci-1 box, its DNS record and its runner token all need Craig's hands).",
+      "unblocks": "GateTest PRs stop waiting in the shared Merjax queue (44 runs queued for 12 slots at 07:30Z on 2026-11-19; the 19:00Z designs deadline on 2026-11-18 was missed in it). Lead decision 2026-11-19 (Craig: lead decides): ADR-013 stage 1 is approved on a 4 vCPU / 16 GB high-performance instance, about $96 a month. Re-measured 2026-11-20: still not ordered; the shared pool still decides merge latency (the gatetest-ci-1 box, its DNS record and its runner token all need Craig's hands). Re-measured 2026-11-21T02:15Z: Craig paused burst runners at 02:05Z ('pause for now until we have 200k agency engineered system'), so the estate shares 3 always-on runners / 6 slots; Merjax quoted a new run at about 938 min; GateTest had 27 runs queued and about 25 reviewed PRs armed and waiting. Every merge now waits on this or on burst returning.",
       "step": "Order the box (vhp 4c/16GB) on GateTest's own provider account, add its DNS record, and type the runner registration token into the box (keyboard to the box, never through chat). The lead then runs the bootstrap in docs/plans/ADR-013-own-ci-runner.md.",
       "where": "GateTest's host provider account, the DNS panel, and the box console",
       "priority": 1,
+      "done": false
+    },
+    {
+      "id": "precision-figures-publisher-2026-11-21",
+      "title": "Give the precision figures on the site a publisher (they are 20 to 46 days old)",
+      "since": "2026-11-21",
+      "unblocks": "The public precision, head-to-head and language-recall figures say when they were measured (#9790), but nothing refreshes them: the nightly corpus run has no write path back to the site data. Measured by gatetest-ce 2026-11-21.",
+      "step": "Approve a bot write path (a scoped token that may push one data file on a bot branch, merged under the merge contract), or keep the figures dated by hand.",
+      "where": "reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "scan-fix-auto-start-2026-11-21",
+      "title": "Decide whether Scan + Fix / Forensic start the fix only on a click",
+      "since": "2026-11-21",
+      "unblocks": "Today (on main) the scan page starts the paid fix as soon as its own scan finishes, which spends the tier's AI budget with no confirmation. Reported by gatetest-ce 2026-11-21.",
+      "step": "Reply: keep auto-start, or require a click (the lead then queues the change).",
+      "where": "reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "public-wording-2026-11-21",
+      "title": "Approve new public wording on the status, changelog, support and enterprise pages",
+      "since": "2026-11-21",
+      "unblocks": "#9789 status 'Paused / Paid scans are paused'; changelog 'Security hardening (N changes)' and whether past weaknesses are ever itemised; /support 'a person will reply'; #9769 /enterprise 'Available today' block; compare-page positioning (Boss Rule 8). Listed by gatetest-ce 2026-11-21.",
+      "step": "Reply yes, or give the wording you want, per line.",
+      "where": "reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "private-repo-scores-public-2026-11-21",
+      "title": "Decide: stop serving private repositories' scores publicly (users' data, Boss Rule 9)",
+      "since": "2026-11-21",
+      "unblocks": "Every completed hosted scan, private repos included, is saved to scan_history with no private flag (website/app/lib/scan-worker.js:386 and :945 call saveScanResult), and getLatestScanForRepo (website/app/lib/scan-history-store.js:254) serves it without auth, so /score/<owner>/<repo> and /api/score show a private repository's score to anyone who knows its name; /api/score has no rate limit, so names can be enumerated. Pre-existing; found 2026-11-21 by the review of gatetest-ce's /score branch; nothing changed yet.",
+      "step": "DECIDED, Craig 2026-11-21, verbatim: \"private repos are private that means scores also everything on a private repo needs to be private\". Built on fix/private-repos-private (KI 194, plan item GT-F.252). Original recommendation: reply yes to the recommendation: serve a score publicly only when the scan was recorded public (the signed webhook's repository.private === false; unknown counts as private) and rate-limit /api/score. This changes what the badge in a private repository's README shows (it would read 'private' or need a signed badge URL), which is why it is your call.",
+      "where": "reply in the session",
+      "priority": 1,
+      "done": true
+    },
+    {
+      "id": "delete-branches-with-private-name-2026-11-21",
+      "title": "Delete two Merjax branches that still carry a Tallrig environment-variable name in history",
+      "since": "2026-11-21",
+      "unblocks": "#9720 was replaced by #9800 (squashed, armed) because a commit carried one of Tallrig's environment-variable names (a name, not a value) inside a rule id. The old branches feat/tallrig-judged-verdicts and fix/verdict-ids-no-private-names on ccantynz/gatetest still hold it; gatetest-ce's delete was refused by the permission check. Reported by gatetest-ce 2026-11-21.",
+      "step": "Reply yes and the lead deletes both branches, or delete them in the Merjax UI.",
+      "where": "reply in the session, or Merjax branches page",
+      "priority": 2,
       "done": false
     },
     {
@@ -1597,6 +1647,46 @@
       "step": "Implemented: a cut or fallback scan with no blocker is error on Merjax (#9327, live since 1049741e5) and on GitHub (#9329); a cut with a real blocker stays failed. Reply only if you want pending until a complete rescan instead.",
       "where": "reply in the session",
       "priority": 3,
+      "done": false
+    },
+    {
+      "id": "estate-uncapped-scan-capacity",
+      "title": "Capacity for uncapped full scans of our own platforms (Craig's 2026-11-21 full-power mandate)",
+      "since": "2026-11-21",
+      "unblocks": "GateTest scanning every platform uncapped itself (the ADR-027 backstop) and lifting the 4000-file / 240 s cap on hosted PR scans for our own platforms. Today the hosted box is 2 vCPU / 3 GB at load 2.5; an uncapped Tallrig scan took 515 s locally and 727 s with 1.9 GB peak in Tallrig's CI; Merjax's shared CI pool is saturated (63 queued at 22:00Z). Measured 2026-11-21 00:2xZ: 105 queued (tallrig 46, gatetest 31, nyilo 13, merjax 8, sazvy 5), oldest 136 min, 74 completions an hour; GATETEST_SCAN_CONCURRENCY is 2 and is held there because the box is CPU-bound (next-server about 183% CPU) and the web unit is at 1.4 of 2 GB with 2 scans.",
+      "step": "Choose one: (a) order the ADR-013 runner box gatetest-ci-1 (docs/plans/ADR-013-own-ci-runner.md) and set its runner token; or (b) resize gatetest-1. The lead will price both in NZD/month in ADR-027 before you decide. Until then each platform's own CI runs its daily full scan (the interim), so nothing is unscanned while you decide.",
+      "done": false,
+      "where": "Vultr (GateTest's own account): order gatetest-ci-1 or resize gatetest-1",
+      "priority": 3
+    },
+    {
+      "id": "gatetest-tallrig-base-url-repoint",
+      "title": "Set TALLRIG_BASE_URL in GateTest's vault before Tallrig makes api.vapron.ai redirect-only",
+      "since": "2026-11-21",
+      "priority": 2,
+      "where": "gatetest.io /admin/secrets (GateTest's own vault, ADR-007)",
+      "unblocks": "Runtime-scan dispatch for /web and /wp scans (website/app/lib/vapron-dispatch.js POSTs {base}/api/jobs/web-runtime-scan). Measured 2026-11-21: the box sets only the alias VAPRON_BASE_URL, host api.vapron.ai path /api/platform; TALLRIG_BASE_URL is unset. Tallrig PR #9679 (Craig 2026-11-21) makes vapron hosts 301 to tallrig.com, and a 301 turns that POST into a GET. The lead has asked Tallrig to answer 308 on api.vapron.ai/api/* meanwhile.",
+      "step": "In /admin/secrets set TALLRIG_BASE_URL = https://api.tallrig.com/api/platform (it takes precedence over the VAPRON_BASE_URL alias, env-catalogue.js:229). It applies on the next deploy restart; no extra restart needed. Then the VAPRON_BASE_URL line can be removed from /opt/gatetest/website/.env.local.",
+      "done": false
+    },
+    {
+      "id": "legal-subprocessor-vendor-names",
+      "title": "Legal pages: allow AI-vendor names in the sub-processor list, and confirm which providers that list names",
+      "since": "2026-11-21",
+      "priority": 2,
+      "where": "website/app/legal/_facts.js and the /legal/* pages (Boss Rule 9: public-facing legal text)",
+      "unblocks": "Two conflicts the 2026-11-21 public-site walk found. (1) The vendor-neutral rule (tests/public-copy-vendor-neutral.test.js) forbids naming an AI vendor in public copy, but a sub-processor list must name every processor by law. (2) The legal list the walker read differs from CLAUDE.md's (Neon, Vultr, Cloudflare, Resend, Sentry).",
+      "step": "Decide: (a) record a legal-pages exemption in the vendor-neutral test, scoped to the sub-processor table only, and (b) confirm the true current processor list. The lead then makes the legal page, _facts.js and CLAUDE.md agree in one PR.",
+      "done": false
+    },
+    {
+      "id": "tier-module-counts-vs-copy",
+      "title": "Tier module counts: the code runs fewer modules than the pricing table and copy sell, and \"Most popular\" has no data",
+      "since": "2026-11-21",
+      "priority": 2,
+      "where": "CLAUDE.md PRICING table, website/app/components/Pricing.tsx, checkout-tiers.ts (Boss Rules 3 and 8)",
+      "unblocks": "Honest pricing. Builder-measured 2026-11-21 (scan-engine-dispatch.ts:166-210, cli-engine-runner.js:65; independent re-verification running): Scan + Fix runs the same `full` suite as Full Scan, 92 modules, 88 hosted (mutation, chaos, unitTests, integrationTests, e2e and lint are refused on the host), not the 125 the table says. Quick and the free scan are sold as 4 modules, but the host runs 3 (lint is refused) and the copy still lists the lint scanner. Forensic runs nuclear, 100 modules, 94 hosted. checkout-tiers.ts also has Website Scan $29 and WordPress $19 rows that the CLAUDE.md table does not list. Pricing.tsx:67 and :242 say \"Most popular\" with no data behind it.",
+      "step": "Decide per tier: change the code to run what is sold, or change the copy and table to what runs. The lead recommends the copy follow the code, imported from site-stats.json `hosted` (the one home), and removing \"Most popular\" until there is data. Also say whether Website Scan and WordPress belong in the table.",
       "done": false
     }
   ]

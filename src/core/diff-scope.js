@@ -112,24 +112,38 @@ function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, tru
  * is imported by one (one hop, every edge kind). Two hops are not followed:
  * the ADR names what that loses.
  *
+ * With `limit` (the scan-set size above which narrowing is not worth it) a set over the limit is
+ * BOUNDED, never abandoned for a whole-repository run: every changed file stays, and the nearest
+ * neighbours fill the rest, ranked by import distance. Every neighbour is one hop away, so the rank
+ * within the hop is how many changed files it is directly tied to (an importer or importee of more
+ * of the change is nearer to it), then path order, so the same input always gives the same set.
+ * `neighboursTotal` is the whole one-hop count, so a surface can say "M of N checked".
+ *
  * @param {string} projectRoot
  * @param {string[]} changed repo-relative
- * @returns {{ scanSet: string[], changed: string[], neighbours: string[] }}
+ * @param {{limit?: number}} [opts]
+ * @returns {{ scanSet: string[], changed: string[], neighbours: string[], neighboursTotal: number, bounded: boolean }}
  */
-function expandOneHop(projectRoot, changed) {
+function expandOneHop(projectRoot, changed, opts = {}) {
   const { buildImportGraph, reverseGraph } = require('./import-graph');
   const graph = buildImportGraph({ projectRoot });
   const importersOf = reverseGraph(graph.fullGraph);
   const own = new Set(changed);
-  const neighbours = new Set();
+  const ties = new Map();
   for (const rel of changed) {
     const abs = path.resolve(projectRoot, rel);
-    for (const to of graph.fullGraph.get(abs) || []) neighbours.add(graph.rel(to));
-    for (const from of importersOf.get(abs) || []) neighbours.add(graph.rel(from));
+    const touched = new Set();
+    for (const to of graph.fullGraph.get(abs) || []) touched.add(graph.rel(to));
+    for (const from of importersOf.get(abs) || []) touched.add(graph.rel(from));
+    for (const n of touched) if (!own.has(n)) ties.set(n, (ties.get(n) || 0) + 1);
   }
-  for (const f of own) neighbours.delete(f);
-  const extra = [...neighbours].sort();
-  return { scanSet: [...changed, ...extra], changed: [...changed], neighbours: extra };
+  const all = [...ties.keys()].sort((a, b) => (ties.get(b) - ties.get(a)) || (a < b ? -1 : a > b ? 1 : 0));
+  const limit = opts && Number.isFinite(opts.limit) ? opts.limit : Infinity;
+  const room = Math.max(0, limit - changed.length);
+  const bounded = changed.length + all.length > limit;
+  const kept = bounded ? all.slice(0, room) : all;
+  const extra = [...kept].sort();
+  return { scanSet: [...changed, ...extra], changed: [...changed], neighbours: extra, neighboursTotal: all.length, bounded };
 }
 
 /**
@@ -163,8 +177,10 @@ function diffScopeSentence(d) {
   const near = d.neighbourFiles > 0 ? ` and ${d.neighbourFiles} importing or imported file${d.neighbourFiles === 1 ? '' : 's'}` : '';
   const ran = d.repoWideChecks.ranWholeTree.length;
   const notRun = d.repoWideChecks.notRun.length;
+  const bound = d.bounded === true && typeof d.neighboursTotal === 'number'
+    ? `; ${d.neighbourFiles} of ${d.neighboursTotal} one-hop neighbours checked (nearest by import distance)` : '';
   const wide = `${ran} repo-wide check${ran === 1 ? '' : 's'} ran on the whole tree` + (notRun > 0 ? ` and ${notRun} ${notRun === 1 ? 'was' : 'were'} not run` : '');
-  return `diff-scoped: ${n} changed file${n === 1 ? '' : 's'}${near} checked; ${wide}; the other ${d.filesNotChecked} file${d.filesNotChecked === 1 ? ' was' : 's were'} outside this scan`;
+  return `diff-scoped: ${n} changed file${n === 1 ? '' : 's'}${near} checked${bound}; ${wide}; the other ${d.filesNotChecked} file${d.filesNotChecked === 1 ? ' was' : 's were'} outside this scan`;
 }
 
 module.exports = { DEFAULT_BRANCH_NAMES, defaultBranchName, diffScopeRowDecision, diffScopeLimit, isDiffScopeRow, DIFF_SCOPE_ENV, MAX_CHANGED_FILES, MAX_CHANGED_FRACTION, diffScopeEnabled, planDiffScope, expandOneHop, repoWideModules, diffScopeSentence };

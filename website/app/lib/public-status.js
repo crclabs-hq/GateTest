@@ -43,7 +43,12 @@ const COMPONENT_NAMES = Object.freeze([
   'Payments',
 ]);
 
-const STATES = Object.freeze(['operational', 'degraded', 'down', 'unknown']);
+/**
+ * `paused` is a fourth, deliberate state: a component switched off on purpose
+ * (paid scans while sales are paused). It is neither a fault nor a pass, so it
+ * never drags the overall verdict (overallOf ignores it).
+ */
+const STATES = Object.freeze(['operational', 'degraded', 'down', 'unknown', 'paused']);
 const OVERALLS = Object.freeze(['operational', 'partial', 'major', 'unknown']);
 const INCIDENT_IMPACTS = Object.freeze(['none', 'minor', 'major']);
 
@@ -60,6 +65,14 @@ const QUEUE_STALE_SECONDS = 900;
  * worker that stopped ticking.
  */
 const WORKER_STALE_SECONDS = 24 * 60 * 60;
+/**
+ * GitHub deliveries arrive only when a customer pushes or opens a PR, so a
+ * quiet week is normal but a quiet fortnight is not evidence of anything. Past
+ * this ceiling the last delivery is too old to say the webhook path works
+ * today, and the honest answer is "not checked", never "operational" (the live
+ * page said "Operational: last delivery accepted 71 days ago").
+ */
+const WEBHOOK_STALE_SECONDS = 7 * 24 * 60 * 60;
 /** How far back the incident list on /status reaches. */
 const INCIDENT_WINDOW_DAYS = 14;
 
@@ -311,6 +324,12 @@ function mapWebhooks(webhooks, now) {
   if (last === null) {
     return { state: 'unknown', detail: 'Configured; no deliveries recorded yet.' };
   }
+  if (now - last > WEBHOOK_STALE_SECONDS * 1000) {
+    return {
+      state: 'unknown',
+      detail: `Last delivery was ${formatAge(now - last)}; nothing newer to confirm the webhook path works today.`,
+    };
+  }
   return { state: 'operational', detail: `Last delivery accepted ${formatAge(now - last)}.` };
 }
 
@@ -361,6 +380,12 @@ function mapPayments(payments) {
   const mode = typeof payments.mode === 'string' ? payments.mode : 'unknown';
   const webhook = payments.webhookConfigured === true;
   const production = payments.production === true;
+  // Paused on purpose (GATETEST_SALES_PAUSED, lib/sales-pause.js): test mode and
+  // a closed checkout are the expected posture, not a degradation. Only a hard
+  // "unset" (no payment configuration at all) is still a fault.
+  if (payments.salesPaused === true && mode !== 'unset') {
+    return { state: 'paused', detail: 'Paused: paid scans are not on sale. The free scan, App and CLI keep working.' };
+  }
   if (mode === 'unset') return { state: 'down', detail: 'Checkout is unavailable — payments are not configured.' };
   if (mode === 'test' && production) return { state: 'degraded', detail: 'Payments are in test mode — real cards are not accepted.' };
   if (mode === 'live' || mode === 'test') {
@@ -380,16 +405,19 @@ function overallOf(components) {
   if (states.includes('degraded')) return 'partial';
   // "Website" is green because this code ran — that alone is not evidence
   // the product works. With every MEASURED component unknown, say unknown.
-  const measured = components.filter((c) => c.name !== 'Website').map((c) => c.state);
+  // A paused row is a switch, not a probe: it must not count as a measurement,
+  // or one paused row beside five unverified ones would read as healthy.
+  const measured = components.filter((c) => c.name !== 'Website' && c.state !== 'paused').map((c) => c.state);
   if (measured.length === 0 || measured.every((s) => s === 'unknown')) return 'unknown';
   return 'operational';
 }
 
 function headlineOf(overall, components) {
   const unknown = components.filter((c) => c.state === 'unknown').length;
-  const suffix = unknown > 0 && overall !== 'unknown'
+  const paused = components.some((c) => c.state === 'paused');
+  const suffix = (unknown > 0 && overall !== 'unknown'
     ? ` ${unknown} component${unknown === 1 ? '' : 's'} could not be verified.`
-    : '';
+    : '') + (paused && overall !== 'unknown' ? ' Paid scans are paused.' : '');
   switch (overall) {
     case 'operational': return `All systems operational.${suffix}`;
     case 'partial': return `Partial degradation — some features are slower or limited.${suffix}`;
@@ -412,7 +440,7 @@ function headlineOf(overall, components) {
  * @param {object}   [readings.worker]    { lastActivityAt } (or { error })
  * @param {object}   [readings.webhooks]  { configured, lastDeliveryAt } (or { error })
  * @param {object}   [readings.mcp]       { reachable, status } (or { error })
- * @param {object}   [readings.payments]  { mode, webhookConfigured, production } (or { error })
+ * @param {object}   [readings.payments]  { mode, webhookConfigured, production, salesPaused } (or { error })
  * @param {number}   [readings.now]       epoch ms, for tests
  * @returns {{
  *   overall: 'operational'|'partial'|'major'|'unknown',
@@ -529,6 +557,7 @@ module.exports = {
   INCIDENT_IMPACTS,
   QUEUE_STALE_SECONDS,
   WORKER_STALE_SECONDS,
+  WEBHOOK_STALE_SECONDS,
   INCIDENT_WINDOW_DAYS,
   UNKNOWN_DETAIL,
   summarisePublicStatus,

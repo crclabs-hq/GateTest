@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-17T08:12:10.012Z",
+  "generatedAt": "2026-11-20T23:24:19.691Z",
   "source": "scripts/generate-site-stats.js",
   "note": "Measured on every run. Displayed counts are rounded DOWN so the public \"N+\" claim is always an under-statement. Do not hand-edit — run the script.",
   "version": "1.64.0",
@@ -27,6 +27,13 @@
     "no-slop": 13,
     "wp": 31,
     "web": 20
+  },
+  "hosted": {
+    "free": 3,
+    "quickTierSold": 4,
+    "full": 88,
+    "nuclear": 94,
+    "note": "scan_fix runs the same suite as full (engineSuiteForTier); free = the quick tier key."
   },
   "mcpTools": {
     "count": 24,

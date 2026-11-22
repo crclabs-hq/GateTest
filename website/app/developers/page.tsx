@@ -10,6 +10,7 @@ import { ACTION_USES, distribution } from "@/app/lib/distribution";
 // Version + module count come from the generated stats, never typed here.
 // This demo line read "v1.59.0 — N modules" while the CLI printed v1.61.0.
 import siteStats from "../data/site-stats.json";
+import { REPO_SCAN_TIER_COUNT, SUBSCRIPTION_TIER_COUNT } from "@/app/lib/public-facts";
 import { defaultStats } from "../components/site/StatTiles";
 import { Hero, Section, Card, Terminal } from "../components/v2";
 import CopyButton from "../components/CopyButton";
@@ -110,7 +111,7 @@ export default function DevelopersPage() {
       <Section wrap={false}>
         <div className="v2-wrap">
           <Hero
-            kicker={`${modules} modules · 6 tiers · pay per scan or subscribe`}
+            kicker={`${modules} modules · ${REPO_SCAN_TIER_COUNT} scan tiers · ${SUBSCRIPTION_TIER_COUNT} subscriptions`}
             title={<>The QA gate your CI is missing.</>}
             lede="GateTest catches the bug patterns that slip through code review — race conditions, money stored in floats, secrets past rotation, async-iteration footguns, CI supply-chain vectors. One gate. Real findings. Auto-fix PR on every failure."
             actions={
