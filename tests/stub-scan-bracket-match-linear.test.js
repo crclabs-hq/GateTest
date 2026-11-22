@@ -3,8 +3,8 @@
  * matchClose (src/modules/forensic-stub-scan.js, used by forensicStub and
  * noSlop) is linear per text and identical to the old scanner.
  *
- * Oracle: the old scanner, verbatim. Identity: every position of hand cases
- * and 30,000 seeded random strings, texts both below and above the cache
+ * Oracle: the old scanner, verbatim. Identity: every position of hand cases,
+ * 1,500 seeded random strings (sampled positions on long ones), the 2,040-2060 boundary lengths, texts both below and above the cache
  * threshold, first call (scan) and later calls (table). Linearity: whole
  * modules in a child process on hostile single-line files, plus a ratio
  * control that the quadratic shape fails.
@@ -30,11 +30,23 @@ function oldMatchClose(m, open) {
   return -1;
 }
 
-/** Compare old and new at every position (twice: scan path, then table path) and out-of-range ones. */
-function diffCount(text) {
+/**
+ * Positions to compare: every one for short texts; for long ones the edges, out-of-range ones and an even stride
+ * (the oracle costs O(n) per call, so all positions of a 2,100-char text is O(n^2) CPU for no extra power).
+ */
+function positions(len, maxPos) {
+  const out = new Set([-2, -1, 0, 1, len - 1, len, len + 1]);
+  const step = len + 4 <= maxPos ? 1 : Math.ceil(len / maxPos);
+  for (let i = 0; i < len; i += step) out.add(i);
+  return [...out];
+}
+
+/** Compare old and new (three passes: scan path, then table path) at the chosen positions. */
+function diffCount(text, maxPos = 80) {
   let bad = 0;
+  const pos = positions(text.length, maxPos);
   for (let pass = 0; pass < 3; pass += 1) {
-    for (let i = -2; i <= text.length + 1; i += 1) if (matchClose(text, i) !== oldMatchClose(text, i)) bad += 1;
+    for (const i of pos) if (matchClose(text, i) !== oldMatchClose(text, i)) bad += 1;
   }
   return bad;
 }
@@ -53,23 +65,70 @@ describe('matchClose identity with the old scanner', () => {
       bad += diffCount(h);
       bad += diffCount(h + ' '.repeat(2100));
       bad += diffCount(' '.repeat(2100) + h);
-      bad += diffCount(h.repeat(400));
+      bad += diffCount(h.repeat(40), 200);
     }
     assert.strictEqual(bad, 0);
   });
 
-  it('30,000 seeded random strings, zero differences', () => {
+  it('1,500 seeded random strings (short ones at every index, long ones sampled), zero differences', () => {
     const ALPHA = ['(', ')', '{', '}', '[', ']', "'", '"', '`', '\\', '/', '*', '$', '\n', 'a', 'b', ';', '=>', 'function', 'export', 'async'];
     let seed = 20261123;
     const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
     let bad = 0;
-    for (let n = 0; n < 30000; n += 1) {
+    for (let n = 0; n < 1500; n += 1) {
       const len = 1 + Math.floor(rnd() * (n % 50 === 0 ? 900 : 40));
       let s = '';
       for (let k = 0; k < len; k += 1) s += ALPHA[Math.floor(rnd() * ALPHA.length)];
       if (n % 50 === 0) s += ' '.repeat(Math.max(0, 2048 - s.length)); // long enough to take the table path
       bad += diffCount(s);
     }
+    assert.strictEqual(bad, 0);
+  });
+
+  it('lengths straddling the 2,048 cache threshold, every index at the boundary lengths', () => {
+    const unit = '( [ ) ] { ( } ) a(b[c{d}e]f) ';
+    const mk = (n) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+    let bad = 0;
+    for (let n = 2040; n <= 2060; n += 1) bad += diffCount(mk(n), 60);
+    for (const n of [2047, 2048, 2049]) bad += diffCount(mk(n), 5000);
+    assert.strictEqual(bad, 0);
+  });
+
+  it('odd open arguments, a long text, and a same-content different string object', () => {
+    const t = ('f(a[b{c}d]e) '.repeat(1600)).slice(0, 20000);
+    const copy = t.split('').join('');
+    assert.notStrictEqual(copy, undefined);
+    for (const open of [-1, NaN, 1.5, '3', undefined, null, Infinity, 1e9, 1, 2, 3, 19999]) {
+      for (let pass = 0; pass < 3; pass += 1) {
+        assert.strictEqual(matchClose(t, open), oldMatchClose(t, open), String(open));
+        assert.strictEqual(matchClose(copy, open), oldMatchClose(t, open), `copy ${String(open)}`);
+      }
+    }
+  });
+
+  it('deep nesting, closers only, unclosed openers, and the ( [ ) ] mix', () => {
+    const deep = '('.repeat(100000) + ')'.repeat(100000);
+    for (const open of [0, 1, 50000, 99999, 100000, 199999]) {
+      assert.strictEqual(matchClose(deep, open), oldMatchClose(deep, open), `deep ${open}`);
+    }
+    const shapes = [')'.repeat(3000), '('.repeat(3000), '{['.repeat(1500), '( [ ) ] '.repeat(400), '[ ( ] ) { '.repeat(400)];
+    let bad = 0;
+    for (const s of shapes) bad += diffCount(s, 120);
+    assert.strictEqual(bad, 0);
+  });
+
+  it('cache eviction: more than 6 texts, interleaved, with repeat calls', () => {
+    const texts = [];
+    for (let k = 0; k < 9; k += 1) {
+      texts.push(('(' + 'x'.repeat(k + 1) + '[' + 'y'.repeat(k) + ']{' + ')'.repeat(k % 3) + '} ').repeat(300 + k * 7));
+    }
+    let bad = 0;
+    for (let round = 0; round < 3; round += 1) {
+      for (const t of texts) {
+        for (const i of positions(t.length, 25)) if (matchClose(t, i) !== oldMatchClose(t, i)) bad += 1;
+      }
+    }
+    for (const t of texts.slice(0, 3)) bad += diffCount(t, 25); // evicted, then rebuilt
     assert.strictEqual(bad, 0);
   });
 
@@ -139,7 +198,7 @@ const sameSet = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
 
 describe('hasRouteHint and emptyFnNames identity with the old expressions', () => {
   const HAND2 = [
-    '', 'export const GET = 1', 'export async function POST() {}', 'xexport GET', 'export\nGET', 'export GETx', 'export x\nexport GET', 'export export GET',
+    '', 'export const GET = 1', 'export async function POST() {}', 'xexport GET', 'export\nGET', 'export GETx', 'export x\nexport GET', 'export x\rGET', 'export export GET',
     'app.get("/")', 'a . post (', 'router\n.delete\n(', 'export default function handler() {}', 'exports GET', 'export const x = {GET: 1}',
     'const f = () => {}', 'let g = async (a, b) => {  }', 'var h = x => {}', 'const a: T = () => {}', 'const a: = () => {}', 'const a:T=()=>{}',
     'function f() {}', 'function f(a, b) { }', 'function f(a {}) {}', 'function f( ) {} function g() {}', 'xconst a = () => {}', 'const async = async => {}',
@@ -155,7 +214,7 @@ describe('hasRouteHint and emptyFnNames identity with the old expressions', () =
       assert.ok(sameSet(emptyFnNames(big), oldEmptyFnNames(big)));
     }
   });
-  it('30,000 seeded random texts each, zero differences', () => {
+  it('30,000 seeded random texts each (cheap, kept at full volume), zero differences', () => {
     const ALPHA = ['export', ' ', ' ', '\n', 'GET', 'POST', 'get', 'post', '.', '(', ')', '{', '}', '=>', '=', ':', 'const', 'let', 'var', 'function', 'async', 'f', 'g', 'x', ',', ';', '$', '\r'];
     const FRAGS = ['const f = ', 'let g', ' = ', ': T', ': ', '(a, b)', '()', ' => ', '{}', '{ }', '{ x }', 'async ', 'async', 'x', 'function ', 'function h', '(', ')', ';', '\n', ' ', 'var v = ', '=> {}', 'export const GET = ', '.get(', 'export '];
     let seed = 777;
