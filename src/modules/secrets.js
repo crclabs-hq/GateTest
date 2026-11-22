@@ -283,15 +283,24 @@ function withoutDocumentedExamples(text, examples) {
   }
   return out;
 }
-// A run of a sentence that is key material, not a word: vendor prefixes the
-// pattern table does not carry whole (a JWT header, a Stripe test or restricted
-// key, a webhook secret, a Google key).
-const KEY_PREFIX_RUN_RE = /^(?:eyJ|AIza|whsec_|(?:sk|pk|rk)_(?:live|test)_|(?:ghp|gho|ghs|ghu|ghr)_|github_pat_|xox[a-z]-|glpat-|AKIA|ASIA|SG\.)/;
+// A run that starts like a vendor credential is key material whatever its length
+// (`sk-abc123`, `hf_abc`, `dop_v1_abc`, `glrt-abc`, a JWT header, an npm or PyPI
+// token...). Judged on every run of a candidate sentence.
+const KEY_PREFIX_RUN_RE = /^(?:eyJ|AIza|ya29\.|1\/\/|whsec_|(?:sk|pk|rk)[_-]|sk-ant|(?:ghp|gho|ghs|ghu|ghr)_|github_pat_|xox[a-z]-|gl[a-z]{2,4}-|hf_|do[opr]_v1_|AKIA|ASIA|SG\.|npm_|pypi-|shp[a-z]{2}_|AT[AC]TT|(?:AC|SK)[0-9a-f]{32}|dapi|Bearer$)/;
 // Fewer runs than this is a phrase a passphrase can be; six is the existing
 // description-table threshold (isDescriptionMapEntry).
 const TOKEN_PROSE_MIN_RUNS = 6;
-// Slot words that mean a passphrase may legitimately hold several words.
-const PASSPHRASE_SLOT_WORDS = new Set(['password', 'passwd', 'pwd', 'pass', 'passphrase', 'secret', 'credential', 'credentials']);
+// A slot with one of these words never takes the sentence exemption: a word list
+// (a mnemonic, a diceware phrase) is a credential there.
+const PASSPHRASE_SLOT_WORDS = new Set(['password', 'passwd', 'pwd', 'pw', 'pass', 'passcode', 'passphrase', 'phrase', 'secret', 'secrets',
+  'credential', 'credentials', 'cred', 'creds', 'seed', 'mnemonic', 'recovery', 'wallet']);
+// A slot that names a MESSAGE for a person (`InvalidProviderToken`), not a credential slot.
+const MESSAGE_LEAD_WORDS = new Set(['invalid', 'expired', 'missing', 'bad', 'unknown', 'unexpected', 'wrong', 'failed', 'rejected', 'denied']);
+const MESSAGE_ANY_WORDS = new Set(['error', 'errors', 'message', 'msg', 'description', 'desc', 'label', 'title', 'hint', 'reason', 'text', 'help', 'tooltip', 'placeholder', 'caption']);
+// Function words: a sentence for a human carries them at a real rate, a word list does not.
+const FUNCTION_WORDS = new Set(('the a an is are was were be been to of and or but not no do does did your you we it its this that these those '
+  + 'for in on at by with from as if so than then too use used please check must should can could will would has have had may might '
+  + 'into out up over under before after again once here there when where which who what why how all any each other more most').split(' '));
 const SYNTHETIC_RUN_RE = /(.)\1{5,}|(.{2,4})\2{3,}/;
 const KEY_MATERIAL_RE = /[A-Za-z0-9+/=]{48,}/g;
 const SEQUENTIAL_RUN = 8;
@@ -1165,34 +1174,50 @@ class SecretsModule extends BaseModule {
   }
 
   /**
-   * `InvalidProviderToken: "APNS_KEY_ID / APNS_TEAM_ID do not match the .p8 key"`
+   * `InvalidProviderToken: "APNS_KEY_ID / APNS_TEAM_ID do not match the .p8 key, or the key was revoked"`
    * (Sazvy, alecrae.com PR 9980): an error-message map whose KEY ends in
-   * `Token` and whose value is English. Judged on the VALUE only. The value
-   * must be a sentence: six or more space-separated runs (a bare `token =
-   * "is this real"` or `"alpha bravo charlie"` stays a passphrase, pinned by
-   * secrets-non-secret-values), at least three plain alphabetic words, at least
-   * half of all its runs plain words, and NO run that is key material
-   * (a vendor prefix, a JWT, 20+ characters, or a letters-and-digits mix), so a
-   * token pasted inside a sentence still fires. Token slots only: the
-   * passphrase slots (password, secret, pass...) are never exempted here, and
-   * neither is a name that also says one (`SECRET_TOKEN`).
+   * `Token` and whose value is a sentence for a person. The exemption needs ALL of:
+   *   - the slot names a message (leads with Invalid/Expired/Missing/Bad/Unknown...
+   *     or holds error/message/description/label/title/hint/reason...), and holds no
+   *     passphrase word (password, secret(s), cred(s), pw, passcode, phrase, seed,
+   *     mnemonic, recovery, wallet);
+   *   - the value reads as a sentence: six or more runs, sentence punctuation or a
+   *     capitalised first letter, and function words (the, is, to, your, please...)
+   *     in at least a quarter of the runs. A list of dictionary nouns has none;
+   *   - no run is key-shaped: a vendor prefix (or `Bearer`) at any length, a letters-and-
+   *     digits mix of 6+ characters, a hex-looking run of 8+, 6+ digits, letters-only
+   *     of 14+, any `x=y` or `//user@` pair, or a non-function word of 4+ letters
+   *     with no vowel or a run of four consonants (random lowercase groups).
+   * Heuristic limits, stated plainly: a random lowercase run of 4-13 letters that
+   * has vowels and no long consonant cluster, padded with a real sentence under a
+   * message-named slot, is judged prose. Bare `token = "is this real"` and every
+   * credential slot stay reported (pinned by secrets-non-secret-values).
    * @param {string} identifier the assigned name, e.g. `InvalidProviderToken`
    * @param {string} value the full quoted value
    * @returns {boolean}
    */
   _isProseTokenValue(identifier, value) {
-    const slot = String(identifier).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).map((w) => w.toLowerCase());
+    const slot = String(identifier).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.toLowerCase());
     if (slot.some((w) => PASSPHRASE_SLOT_WORDS.has(w))) return false;
-    const runs = String(value).trim().split(/\s+/)
-      .map((r) => r.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '')).filter(Boolean);
+    if (!(MESSAGE_LEAD_WORDS.has(slot[0]) || slot.some((w) => MESSAGE_ANY_WORDS.has(w)))) return false;
+    const raw = String(value).trim().split(/\s+/).filter(Boolean);
+    const runs = raw.map((r) => r.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '')).filter(Boolean);
     if (runs.length < TOKEN_PROSE_MIN_RUNS) return false;
+    if (!(/[.,;:!?]/.test(raw.join(' ')) || /^[A-Z]/.test(runs[0]))) return false;
+    if (/\w=\w|:\/\/[^\s/]*@|Bearer\s/i.test(value)) return false;
     const vendor = buildSecretPatterns().filter((p) => !IDENTIFIER_KEYED_TYPES.has(p.type));
     if (vendor.some((p) => new RegExp(p.regex.source, p.regex.flags.replace('g', '')).test(value))) return false;
-    const keyLike = (r) => KEY_PREFIX_RUN_RE.test(r) || r.length >= 20
-      || (r.length >= 8 && /[A-Za-z]/.test(r) && /\d/.test(r) && (r.length >= 12 || (/[a-z]/.test(r) && /[A-Z]/.test(r))));
-    if (runs.some(keyLike)) return false;
-    const words = runs.filter((r) => /^[A-Za-z][a-z'\u2019-]{1,14}$/.test(r));
-    return words.length >= 3 && words.length * 2 >= runs.length;
+    const fn = runs.filter((r) => FUNCTION_WORDS.has(r.toLowerCase())).length;
+    if (fn * 4 < runs.length) return false;
+    const keyShaped = (r, i) => {
+      if (KEY_PREFIX_RUN_RE.test(raw[i] || r) || KEY_PREFIX_RUN_RE.test(r)) return true;
+      if (r.length >= 6 && /[A-Za-z]/.test(r) && /\d/.test(r)) return true;
+      if (r.length >= 8 && /^[0-9a-f]+$/i.test(r)) return true;
+      if (/\d{6,}/.test(r) || (/^[A-Za-z]+$/.test(r) && r.length >= 14)) return true;
+      const plain = /^[A-Za-z]{4,}$/.test(r) && !FUNCTION_WORDS.has(r.toLowerCase());
+      return plain && (!/[aeiouy]/i.test(r) || /[^aeiouy]{4,}/i.test(r));
+    };
+    return !runs.some(keyShaped);
   }
 
   _looksLikeProse(match, scanLine, m, lines, lineIdx) {
