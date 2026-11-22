@@ -501,11 +501,11 @@ function integerNames(text) {
 const UNIT_WORDS = new Set([
   'hour', 'hours', 'minute', 'minutes', 'min', 'mins', 'second', 'seconds', 'sec', 'secs',
   'ms', 'millis', 'milliseconds', 'duration', 'elapsed', 'uptime', 'timeout', 'ticks',
-  'count', 'counts', 'length', 'size',
+  'day', 'days', 'week', 'weeks', 'count', 'counts', 'length', 'size',
 ]);
 // Words that make an initializer a currency computation: a rate (`hours * rate`,
 // `hours * tariff`, `size * perByte`: the word `per` of `perMinute|perHour|...`).
-const RATE_WORDS = new Set(['rate', 'fx', 'qty', 'tariff', 'tariffs', 'per']);
+const RATE_WORDS = new Set(['rate', 'fx', 'qty', 'tariff', 'tariffs', 'per', 'billing', 'billings']);
 const TOKEN_RE = /([A-Za-z_$][\w$]*)|(\d[\w.]*|\.\d\w*)|(\n)|([`'"])|(>>>=|\*\*=|&&=|\|\|=|\?\?=|<<=|>>=|>>>|===|!==|\.\.\.|\?\.(?!\d)|=>|==|!=|<=|>=|&&|\|\||\?\?|\+\+|--|\*\*|<<|>>|[-+*/%&|^]=|\S)/g;
 const T_ID = 0;
 const T_NUM = 1;
@@ -599,8 +599,36 @@ function judgeRange(tk, s, e, cands) {
     if (kd === T_QUOTE) out.bad = true;
     else if (kd === T_NUM) { if (FLOAT_TOKEN_RE.test(tk.text[k]) || EXP_MANTISSA_RE.test(tk.text[k])) out.bad = true; }
     else if (kd === T_ID) judgeIdentifier(tk, k, cands, out);
+    else if (tk.text[k] === '*' || tk.text[k] === '**') judgeFactors(tk, k, cands, out);
   }
   return out;
+}
+// A factor of a product must be positively unit-derived: a unit word, an exempt name
+// or a conversion constant. `hours * 19` is an hourly rate, `hours * multiplier` is
+// unknown. A call or a parenthesised group is judged by its own tokens.
+const CONVERSION_CONSTANTS = [86400, 3600, 1024, 1000, 365, 60, 24, 7];
+function isConversionConstant(n) {
+  if (n === 1) return true;
+  return n > 1 && CONVERSION_CONSTANTS.some((c) => n % c === 0 && isConversionConstant(n / c));
+}
+function factorIsUnit(tk, k, cands, out, forward) {
+  let j = forward ? k + 1 : k - 1;
+  while (forward && j < tk.n && tk.text[j] === '(') j += 1;
+  if (!forward && j > 1 && tk.text[j] === ')' && tk.kind[j - 1] === T_NUM && tk.text[j - 2] === '(') j -= 1;
+  if (j < 0 || j >= tk.n) return;
+  if (tk.kind[j] === T_NUM) {
+    if (!/^\d+$/.test(tk.text[j]) || !isConversionConstant(Number(tk.text[j]))) out.bad = true;
+    return;
+  }
+  if (tk.kind[j] !== T_ID) return;
+  while (forward && (tk.text[j + 1] === '.' || tk.text[j + 1] === '?.') && tk.kind[j + 2] === T_ID) j += 2;
+  if (forward && tk.text[j + 1] === '(') return;
+  if (cands && cands.has(tk.text[j]) && !(tk.text[j - 1] === '.')) return;
+  if (!nameWords(tk.text[j]).some((w) => UNIT_WORDS.has(w))) out.bad = true;
+}
+function judgeFactors(tk, k, cands, out) {
+  factorIsUnit(tk, k, cands, out, true);
+  factorIsUnit(tk, k, cands, out, false);
 }
 function judgeIdentifier(tk, k, cands, out) {
   const id = tk.text[k];
@@ -667,14 +695,43 @@ function scanIdentifier(tk, i, st) {
     st.decl.set(name, (st.decl.has(name) ? st.decl.get(name) : true) && !ev.bad && ev.unit);
     return;
   }
-  if (tk.kind[i + 1] === T_OP && WRITE_OPS.has(nx)) {
-    const e = exprEnd(tk, i + 2);
-    st.writes.push({ name, s: i + 2, e });
-    if (nx !== '=') st.compound.set(tk.ln[i], Math.max(st.compound.get(tk.ln[i]) || 0, e < 0 ? -1 : tk.ln[Math.max(i, e - 1)]));
+  // `(cost) = x`, `cost! = x`, `(cost as any) = x`, `(<any>cost) += x`: wrappers around the
+  // target are skipped before the operator is read; unsure means a write.
+  const w = skipTargetWrappers(tk, i);
+  const nw = w < tk.n ? tk.text[w] : '';
+  if (tk.kind[w] === T_OP && WRITE_OPS.has(nw)) {
+    const e = exprEnd(tk, w + 1);
+    st.writes.push({ name, s: w + 1, e });
+    if (nw !== '=') st.compound.set(tk.ln[i], Math.max(st.compound.get(tk.ln[i]) || 0, e < 0 ? -1 : tk.ln[Math.max(i, e - 1)]));
     return;
   }
-  const bindingHead = (prevIsId && BINDING_NAME_PREV.has(pv)) || (pv === '(' && (nx === 'of' || nx === 'in'));
-  if (pv === '++' || pv === '--' || nx === '++' || nx === '--' || nx === '=>' || bindingHead) st.forced.add(name);
+  const wrapped = w > i + 1;
+  const bindingHead = (prevIsId && BINDING_NAME_PREV.has(pv)) || ((pv === '(' || wrapped) && (nw === 'of' || nw === 'in'));
+  const preInc = pv === '(' && i > 1 && (tk.text[i - 2] === '++' || tk.text[i - 2] === '--');
+  if (pv === '++' || pv === '--' || preInc || nw === '++' || nw === '--' || nx === '=>' || bindingHead) st.forced.add(name);
+}
+// Index of the first token after `)`, `!` and `as|satisfies <type>)` that follow the
+// identifier at i (i + 1 when none). An `as` with no closing paren within 40 tokens is
+// not a wrapper (`margin -= cost as number`).
+function skipTargetWrappers(tk, i) {
+  let k = i + 1;
+  while (k < tk.n) {
+    const t = tk.text[k];
+    if (t === ')' || t === '!') { k += 1; continue; }
+    if (tk.kind[k] !== T_ID || (t !== 'as' && t !== 'satisfies')) break;
+    let depth = 0;
+    let j = k + 1;
+    for (; j < Math.min(tk.n, k + 40); j += 1) {
+      const u = tk.text[j];
+      if (u === '(' || u === '[' || u === '{') depth += 1;
+      else if (u === ')' && depth === 0) break;
+      else if (u === ')' || u === ']' || u === '}') depth -= 1;
+      else if (u === ';') { j = tk.n; break; }
+    }
+    if (j >= Math.min(tk.n, k + 40)) break;
+    k = j;
+  }
+  return k;
 }
 function scanWrites(tk, match) {
   const st = { forced: new Set(), decl: new Map(), writes: [], compound: new Map() };

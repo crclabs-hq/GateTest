@@ -173,4 +173,38 @@ describe('money-float: hour and count quantities named cost/margin', () => {
     await fired(HC + 'a' + '= a'.repeat(200000) + ' = hours;\nmargin -= cost;\n');
     assert.ok(Date.now() - t < 500, `took ${Date.now() - t} ms`);
   });
+  // The target of a write can be wrapped: parentheses, a non-null `!`, `as`/`satisfies`, a <T> cast.
+  it('FIRES: a write whose target is wrapped still takes the exemption away', async () => {
+    const wrapped = ['(cost) = order.price;', '((cost)) = order.price;', '(cost) += order.price;', 'x = ((cost) = order.price);',
+      'for ((cost) of ps) {}', 'cost! = order.price;', '(cost!) = order.price;', '(cost as any) = order.price;', '(<any>cost) = order.price;',
+      '(cost satisfies number) = order.price;', '++(cost);', '(cost)--;'];
+    for (const w of wrapped) assert.deepStrictEqual(await fired(HC + w + '\nmargin -= cost;\n'), ARITH, w);
+  });
+  it('QUIET: the wrapped twins with an hours value, and a plain `as` read', async () => {
+    for (const w of ['(cost) = hours;', '((cost)) = hours;', 'cost! = hours;', '(cost as any) = hours;', '(<any>cost) += hours;']) {
+      assert.deepStrictEqual(await fired(HC + w + '\nmargin -= cost;\n'), [], w);
+    }
+    assert.deepStrictEqual(await fired(HC + 'margin -= cost as number;\n'), []);
+  });
+  // Every factor of a product must be positively unit-derived.
+  it('FIRES: an integer literal multiplier that is not a conversion constant is an hourly rate', async () => {
+    for (const e of ['hours * 19', 'hours * 20', 'hours * 100', 'hours * (19)', 'Math.round(hours * 29)', '19 * hours', '(19) * hours', 'items.length * 10']) {
+      assert.deepStrictEqual(await fired(H + `const cost = ${e};\nmargin -= cost;\n`), ARITH, e);
+    }
+  });
+  it('QUIET: conversion constants and their products are time/size scaling', async () => {
+    for (const e of ['hours * 60', 'hours * 24 * 7', 'hours * 3600', 'hours * 1000', 'minutes * 60 * 1000', 'size * 1024', 'days * 86400', 'items.length * 1']) {
+      assert.deepStrictEqual(await fired(H + `const cost = ${e};\nmargin -= cost;\n`), [], e);
+    }
+  });
+  it('FIRES: billing is a money word, and an unknown factor is not unit-derived', async () => {
+    for (const e of ['hours * plan.billing', 'duration * plan.billing', 'hours * multiplier']) {
+      assert.deepStrictEqual(await fired(H + `const cost = ${e};\nmargin -= cost;\n`), ARITH, e);
+    }
+  });
+  it('QUIET: the twins, a unit-word or exempt-name factor', async () => {
+    for (const e of ['hours * slot.minutes', 'hours * slot.durationMs', 'Math.ceil(ms / HOUR_MS) * 60']) {
+      assert.deepStrictEqual(await fired(H + `const cost = ${e};\nmargin -= cost;\n`), [], e);
+    }
+  });
 });
