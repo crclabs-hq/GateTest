@@ -5,7 +5,7 @@ import { CLI_QUICK_COMMAND, INSTALL_SCRIPT_CMD, distribution } from "@/app/lib/d
 import Link from "next/link";
 import { siteUrl, badgeUrl as badgeUrlFor } from "@/app/lib/site-url";
 import { withRef } from "@/app/lib/attribution";
-import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
 import { FindingWrong } from "@/app/components/FindingWrong";
 import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
@@ -224,7 +224,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
           <p className="text-sm text-muted mt-2">
             The {FREE_SUITE_LABEL} ran {modulesRunLabel}.
             <SalesGate closed={null}>
-              {" "}Full scan ($99) runs the {FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
+              {" "}Full scan ($99) runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
             </SalesGate>
           </p>
         </div>
@@ -261,7 +261,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
         <div className="card p-6">
           <p className="font-semibold text-foreground mb-1">{FREE_SUITE_LABEL}: all clear.</p>
           <p className="text-sm text-muted mb-4">
-            {modulesRunLabel} checked. Full scan ($99) runs the {FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
+            {modulesRunLabel} checked. Full scan ($99) runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
           </p>
           <Link href="/#pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
             Run full scan — $99 →

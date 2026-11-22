@@ -1,5 +1,5 @@
 ﻿import Link from "next/link";
-import { FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { FREE_SCAN_MODULES } from "@/app/lib/public-facts";
 import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
 
@@ -16,7 +16,7 @@ import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
  *
  * Every number here is imported, not typed: FREE_SCAN_MODULES (what the
  * hosted free scan really runs, generated into site-stats.json) and
- * FULL_SCAN_MODULES (the Full suite), so this section cannot drift from what
+ * HOSTED_FULL_SCAN_MODULES (the Full suite), so this section cannot drift from what
  * the product actually does.
  */
 
@@ -50,9 +50,9 @@ export default function AfterFree() {
           <div className="rounded-2xl border border-border bg-surface-solid p-6">
             <h3 className="font-bold text-foreground mb-2">What a paid run adds</h3>
             <p className="text-sm text-muted leading-relaxed">
-              A Full Scan runs the {FULL_SCAN_MODULES}-module repository suite instead of the free
+              A Full Scan runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite instead of the free
               {" "}{FREE_SCAN_MODULES}. Scan&nbsp;+&nbsp;Fix and Forensic add an auto-fix pull
-              request with a regression test, a second-model review, and (Forensic only) per-finding
+              request with a regression test, a pair-review pass, and (Forensic only) per-finding
               AI diagnosis and a board-ready report. Charged per run, no seats, no subscription
               required.
             </p>

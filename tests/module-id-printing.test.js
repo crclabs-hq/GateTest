@@ -20,7 +20,6 @@ const ID_RE = new RegExp(`\\b(${IDS.join('|')})\\b`);
 const OPERATOR = /^app\/(admin|api)\//;
 const CODE_SAMPLES = [
   { file: 'app/components/v2/Artifacts.tsx', why: 'a sample PR comment: shows the ignore syntax with a real id' },
-  { file: 'app/developers/page.tsx', why: 'a sample CLI run: the CLI prints ids' },
   { file: 'app/docs/api/page.tsx', why: 'a sample API response' },
   { file: 'app/docs/configuration/page.tsx', why: 'the .gatetestignore and noise-report syntax: ids are what a customer types' },
   { file: 'app/lib/checkout-tiers.ts', why: 'the machine list of a tier\'s module ids (scan-outcome.ts splits it on commas); never printed' },
@@ -91,7 +90,9 @@ function proseIds(text, file) {
       const t = (n.text !== undefined ? n.text : n.getText()).trim();
       const m = ID_RE.exec(t);
       // Prose strings (with spaces) in data, and ANY JSX text: `<code>nPlusOne</code>` prints the id.
-      if (m && (/\s/.test(t) || ts.isJsxText(n))) out.push(`${src.getLineAndCharacterOfPosition(n.getStart()).line + 1}: ${m[1]}`);
+      // A string used as an object KEY (a lookup table's index) is never printed.
+      const isKey = ts.isStringLiteralLike(n) && n.parent && ts.isPropertyAssignment(n.parent) && n.parent.name === n;
+      if (m && !isKey && (/\s/.test(t) || ts.isJsxText(n))) out.push(`${src.getLineAndCharacterOfPosition(n.getStart()).line + 1}: ${m[1]}`);
     }
     ts.forEachChild(n, visit);
   };
@@ -111,6 +112,8 @@ test('positive controls: the checks flag a printed .module and a bare id in pros
   assert.equal(printedIds('export const A = ({ f }) => <span>{[f.module].join(", ")}</span>;', 'x.tsx').length, 1, 'an array join');
   assert.equal(printedIds('export const A = ({ f }) => <span>{f.module === "x" ? "a" : "b"}</span>;', 'x.tsx').length, 0, 'a comparison is not printed');
   assert.equal(proseIds('export const A = () => <code>nPlusOne</code>;', 'x.tsx').length, 1, 'JSX text that is a bare id');
+  assert.equal(proseIds('export const L = { "syntax, lint, codeQuality": "x" };', 'x.ts').length, 0, 'an object key is not printed');
+  assert.equal(proseIds('export const L = { k: "syntax, lint, codeQuality" };', 'x.ts').length, 1, 'the same text as a value is');
   assert.equal(proseIds('export const t = "Yes. The nPlusOne module covers Prisma.";', 'x.ts').length, 1);
   assert.equal(proseIds('export const t = "nPlusOne";', 'x.ts').length, 0, 'a bare id with no prose is data');
 });

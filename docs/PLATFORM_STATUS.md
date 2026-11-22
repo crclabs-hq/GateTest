@@ -46,6 +46,18 @@ This is the first step of the three-repo platform wiring. It is intentionally sm
   ```
 - **GateTest** (`website/app/api/platform-status/route.ts`) — auto-picked by Next.js App Router, zero wiring.
 
+## One health verdict, three questions (GateTest, 2026-11-22)
+
+GateTest answers three different questions on three different fields, and `healthy` has exactly one definition (`computePlatformHealth`, `website/app/lib/platform-health.js`), read by exactly one function (`website/app/lib/platform-health-read.ts`, which sits on the 30 s required-checks cache: no extra provider call, no live AI call).
+
+| Question | Field | Where | Depends on a third party? |
+|---|---|---|---|
+| Is the process serving? | `alive` (legacy `ok`) | `/api/status`, `/api/health` | no, always true when it answers |
+| Are the required variables set and real? | `ready`, and the HTTP status 200 / 503 | `/api/status` | no |
+| Is the platform healthy (db, queue, AI reading, backups)? | `healthy`, `healthReasons`, `healthNotes` | `/api/platform-status` and `/api/status`, the same result | yes, by design |
+
+Before 2026-11-22 `/api/status` reported `healthy` for "the variables are set", so it said `healthy: true` while `/api/platform-status` said `healthy: false, healthReasons: ["deep_ai_not_ok"]` and `/api/health/deep` said the AI check was down. Consumers: the deploy smoke (`scripts/deploy/deploy-on-box.sh`) judges `/api/status` by its HTTP status alone, which is `ready`, so a rejected provider key cannot fail or roll back a deploy; the served-commit check reads `/api/platform-status` `commit`. `/api/health/deep` is the per-check breakdown (db, queue, ai, mail, runtime) behind the verdict. The public `/status` page has an "AI-assisted features" row from the same reasons: "AI-assisted features are unavailable; scans without AI are unaffected." Pinned by `tests/one-health-verdict.test.js`.
+
 ## Environment variables
 
 Each deploy should set:

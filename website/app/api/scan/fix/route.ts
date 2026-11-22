@@ -2479,7 +2479,7 @@ export async function POST(req: NextRequest) {
 
     if (!baseSha) {
       return NextResponse.json({
-        error: "Could not resolve base branch SHA from Gluecron or GitHub",
+        error: "Could not resolve base branch SHA from Merjax or GitHub",
         hint: "Confirm the repository is reachable and GateTest has read access to it (GitHub App installed, or a PAT with repo scope).",
         defaultBranch,
       }, { status: 500 });
@@ -2497,7 +2497,7 @@ export async function POST(req: NextRequest) {
 
     if (branchRes.status !== 201) {
       return NextResponse.json({
-        error: "Could not create branch — check Gluecron token permissions",
+        error: "Could not create branch — check Merjax token permissions",
         details: branchRes.data,
       }, { status: 500 });
     }

@@ -137,9 +137,11 @@ test('describePublication: current / stale / not_checked, naming the commit', ()
   assert.strictEqual(status.describePublication({ latest: null, deployedCommit: SHA }).status, 'not_checked');
 });
 
-test('platform-status carries selfScan', () => {
+test('platform-status carries selfScan (judged by the one shared reader)', () => {
   const src = fs.readFileSync(path.join(ROOT, 'website/app/api/platform-status/route.ts'), 'utf8');
-  assert.match(src, /describePublication/);
+  const reader = fs.readFileSync(path.join(ROOT, 'website/app/lib/platform-health-read.ts'), 'utf8');
+  assert.match(reader, /describePublication/);
+  assert.match(src, /readPlatformHealth/);
   assert.match(src, /^\s+selfScan,$/m);
 });
 
@@ -359,7 +361,7 @@ test('health notes: self-scan stale or not_checked for over 24 h is a note, neve
 });
 
 test('platform-status passes the self-scan judgment and the build time into the health rule', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'website/app/api/platform-status/route.ts'), 'utf8');
-  assert.match(src, /computePlatformHealth\(\{ verdict, backups, selfScan, builtAt \}\)/);
+  const src = fs.readFileSync(path.join(ROOT, 'website/app/lib/platform-health-read.ts'), 'utf8');
+  assert.match(src, /computePlatformHealth\(\{ verdict, backups, selfScan, builtAt: input\.builtAt \}\)/);
   assert.doesNotMatch(src, /deploy's own `self-scan` step/);
 });

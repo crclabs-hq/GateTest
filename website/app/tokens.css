@@ -46,6 +46,8 @@
   --panel-top: rgba(255, 255, 255, 0.1);
   /* A menu or sheet must not show page text through it: solid steps. */
   --sheet-fill: linear-gradient(180deg, #0c1b45, #07122f);
+  /* The sticky header bar: the solid page ground under the glass fill, so no glyph scrolled beneath it shows (a translucent bar, even at 97%, let page text ghost through). */
+  --bar-base: var(--ground);
   --found-fill: rgba(240, 138, 60, 0.08);
   --found-line: rgba(240, 138, 60, 0.3);
 

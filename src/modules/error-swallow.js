@@ -1476,12 +1476,128 @@ class ErrorSwallowModule extends BaseModule {
     // file. A delete in the following function (a retention sweep under a
     // destroy helper) is a different call, never reached from this catch.
     const limit = Math.min(masked.length, endIdx + 13, this._functionEndLine(masked, tryIdx) + 1);
+    const reach = this._reachableLines(masked, catchIdx, endIdx, limit);
     for (let j = endIdx + 1; j < limit; j += 1) {
-      if (/\.delete\s*\(|\bDELETE\s+FROM\b|\.destroy\s*\(|\.deleteOne\s*\(|\.deleteMany\s*\(/i.test(masked[j] || '')) {
+      if (reach[j] && /\.delete\s*\(|\bDELETE\s+FROM\b|\.destroy\s*\(|\.deleteOne\s*\(|\.deleteMany\s*\(/i.test(masked[j] || '')) {
         return { call: call[1], deleteLine: j + 1 };
       }
     }
     return null;
+  }
+
+  /**
+   * Which lines after a catch can run after it. When the catch's enclosing
+   * block is an arm of an if/else chain, the sibling `else if` / `else` arms
+   * are alternatives to that arm, never successors of it (alecrae.com
+   * snooze.ts, reported by Sazvy 2026-11-22): they are skipped, and the
+   * code after the whole chain counts again. Braces on the masked text.
+   */
+  _reachableLines(masked, catchIdx, endIdx, limit) {
+    const reach = {};
+    for (let j = endIdx + 1; j < limit; j += 1) reach[j] = true;
+    let depth = 0;
+    for (let j = endIdx + 1; j < limit; j += 1) {
+      for (let k = 0; k < (masked[j] || '').length; k += 1) {
+        const ch = masked[j][k];
+        if (ch === '{') depth += 1;
+        else if (ch !== '}') continue;
+        else if (depth > 0) depth -= 1;
+        else if (this._elseFollows(masked, j, k + 1)) {
+          const end = this._skipElseChain(masked, j, k + 1, limit);
+          if (!end) continue; // cannot tell where the arms end: stay reachable
+          for (let m = j + 1; m < end.j; m += 1) reach[m] = false;
+          if (end.j > j) reach[end.j] = (masked[end.j] || '').slice(end.k).trim() !== '';
+          j = end.j;
+          k = end.k - 1;
+        }
+      }
+    }
+    return reach;
+  }
+
+  /** True when an `else` is the next token after (j, k), within 3 blank lines. */
+  _elseFollows(masked, j, k) {
+    if (/^\s*else\b/.test((masked[j] || '').slice(k))) return true;
+    if ((masked[j] || '').slice(k).trim() !== '') return false;
+    for (let m = j + 1; m < masked.length && m < j + 4; m += 1) {
+      if ((masked[m] || '').trim() !== '') return /^\s*else\b/.test(masked[m]);
+    }
+    return false;
+  }
+
+  /** First non-space position at or after (j, k), across lines; null past limit. */
+  _skipWs(masked, j, k, limit) {
+    for (let m = j; m < limit; m += 1) {
+      const text = masked[m] || '';
+      for (let c = m === j ? k : 0; c < text.length; c += 1) {
+        if (!/\s/.test(text[c])) return { j: m, k: c };
+      }
+    }
+    return null;
+  }
+
+  /** Position just after the bracket at (j, k) closes; null when it does not. */
+  _afterBalanced(masked, j, k, limit) {
+    const open = masked[j][k];
+    const close = open === '(' ? ')' : '}';
+    let depth = 0;
+    for (let m = j; m < limit; m += 1) {
+      const text = masked[m] || '';
+      for (let c = m === j ? k : 0; c < text.length; c += 1) {
+        if (text[c] === open) depth += 1;
+        else if (text[c] === close && (depth -= 1) === 0) return { j: m, k: c + 1 };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * End of one brace-less statement starting at (j, k): its `;` at bracket
+   * depth 0, or the end of the line where it stops. A `{` inside it, or a line
+   * that may continue on the next, is not understood: null.
+   */
+  _afterStatement(masked, j, k, limit) {
+    let depth = 0;
+    for (let m = j; m < limit; m += 1) {
+      const text = masked[m] || '';
+      for (let c = m === j ? k : 0; c < text.length; c += 1) {
+        const ch = text[c];
+        if (ch === '(' || ch === '[') depth += 1;
+        else if (ch === ')' || ch === ']') depth -= 1;
+        else if (ch === '{' || depth < 0) return null;
+        else if (ch === ';' && depth === 0) return { j: m, k: c + 1 };
+      }
+      if (depth !== 0) continue;
+      if (/(?:\+\+|--)\s*$/.test(text)) return { j: m, k: text.length };
+      if (/[,=+\-&|?:.]\s*$/.test(text)) continue;
+      if (/[*/%<>!^~]\s*$/.test(text)) return null; // unclear: stay reachable
+      const next = this._skipWs(masked, m + 1, 0, limit);
+      if (next && !/^(?:\+\+|--)/.test(masked[next.j].slice(next.k)) && /^[.,?:=+\-*/%&|<>^)\]]/.test(masked[next.j].slice(next.k))) continue;
+      return { j: m, k: text.length };
+    }
+    return null;
+  }
+
+  /** End of the `else` / `else if` arms chained from (j, k); null if unclear. */
+  _skipElseChain(masked, j, k, limit) {
+    let pos = { j, k };
+    for (;;) {
+      pos = this._skipWs(masked, pos.j, pos.k, limit);
+      if (!pos || !/^else\b/.test(masked[pos.j].slice(pos.k))) return null;
+      pos = this._skipWs(masked, pos.j, pos.k + 4, limit);
+      if (pos && /^if\b/.test(masked[pos.j].slice(pos.k))) {
+        pos = this._skipWs(masked, pos.j, pos.k + 2, limit);
+        if (!pos || masked[pos.j][pos.k] !== '(') return null;
+        pos = this._afterBalanced(masked, pos.j, pos.k, limit);
+        if (pos) pos = this._skipWs(masked, pos.j, pos.k, limit);
+      }
+      if (!pos) return null;
+      pos = masked[pos.j][pos.k] === '{'
+        ? this._afterBalanced(masked, pos.j, pos.k, limit)
+        : this._afterStatement(masked, pos.j, pos.k, limit);
+      if (!pos) return null;
+      if (!this._elseFollows(masked, pos.j, pos.k)) return pos;
+    }
   }
 
   /**

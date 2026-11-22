@@ -12,7 +12,7 @@ import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly, SalesLine } from "@/app/components/ScanCta";
-import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
 import { tierPrice } from "@/app/lib/format-price";
 import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
@@ -349,7 +349,7 @@ export default async function CountryPage({ params }: PageParams) {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {[
             { tier: "Quick", price: tierPrice("quick"), modules: `${QUICK_TIER_MODULES} modules` },
-            { tier: "Full", price: tierPrice("full"), modules: `${FULL_SCAN_MODULES} of ${MODULE_COUNT} modules — scan only` },
+            { tier: "Full", price: tierPrice("full"), modules: `${HOSTED_FULL_SCAN_MODULES} of ${MODULE_COUNT} modules — scan only` },
             { tier: "Scan + Fix", price: tierPrice("scan_fix"), modules: "+ AI auto-fix PR + pair review" },
             { tier: "Forensic", price: tierPrice("nuclear"), modules: "+ per-finding diagnosis + CISO report" },
           ].map((p) => (
