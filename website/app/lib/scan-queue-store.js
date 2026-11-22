@@ -661,7 +661,7 @@ function runSlotClaim(sql, concurrency) {
       WHERE q.id = next.id
       RETURNING q.id, q.event_id, q.repository, q.sha, q.ref,
                 q.pull_request_number, q.host, q.attempts, q.base_sha,
-                q.triggered_by, q.metadata
+                q.triggered_by, q.metadata, q.created_at
     ), taken AS (
       UPDATE scan_slots s
       SET job_id = claimed.id, attempts = claimed.attempts, claimed_at = NOW()
@@ -671,11 +671,11 @@ function runSlotClaim(sql, concurrency) {
     )
     SELECT 'claimed' AS outcome, c.id, c.event_id, c.repository, c.sha, c.ref,
            c.pull_request_number, c.host, c.attempts, c.base_sha,
-           c.triggered_by, c.metadata, NULL::int AS slots
+           c.triggered_by, c.metadata, c.created_at, NULL::int AS slots
     FROM claimed c
     UNION ALL
     SELECT 'at-cap', NULL::bigint, NULL::text, NULL::text, NULL::text, NULL::text,
-           NULL::int, NULL::text, NULL::int, NULL::text, NULL::text, NULL::jsonb,
+           NULL::int, NULL::text, NULL::int, NULL::text, NULL::text, NULL::jsonb, NULL::timestamptz,
            (SELECT COUNT(*)::int FROM scan_slots z WHERE z.slot <= (SELECT n FROM cfg))
     WHERE NOT EXISTS (SELECT 1 FROM slot)
       AND EXISTS (

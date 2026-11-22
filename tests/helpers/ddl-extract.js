@@ -171,15 +171,67 @@ function statementsOf(rel, root = ROOT) {
 const tableOf = (s) => (s.match(/^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(\w+)/i) || [])[1];
 const indexOf = (s) => (s.match(/^CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)/i) || [])[1];
 
-/** Table names and index names defined by SQL text (statements split like a baseline file). */
+const functionOf = (s) => (s.match(/^CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:\w+\.)?(\w+)/i) || [])[1];
+const triggerOf = (s) => (s.match(/^CREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\s+(\w+)/i) || [])[1];
+
+/** Table, index, function and trigger names defined by SQL text (statements split like a baseline file). */
 function schemaNames(statements) {
-  const tables = new Set();
-  const indexes = new Set();
-  for (const s of statements) {
-    if (tableOf(s)) tables.add(tableOf(s));
-    if (indexOf(s)) indexes.add(indexOf(s));
+  const found = { tables: new Set(), indexes: new Set(), functions: new Set(), triggers: new Set() };
+  for (const raw of statements) {
+    const s = raw.trim();
+    if (tableOf(s)) found.tables.add(tableOf(s));
+    if (indexOf(s)) found.indexes.add(indexOf(s));
+    if (functionOf(s)) found.functions.add(functionOf(s));
+    if (triggerOf(s)) found.triggers.add(triggerOf(s));
   }
-  return { tables: [...tables].sort(), indexes: [...indexes].sort() };
+  const sorted = (set) => [...set].sort();
+  return { tables: sorted(found.tables), indexes: sorted(found.indexes), functions: sorted(found.functions), triggers: sorted(found.triggers) };
 }
 
-module.exports = { ROOT, DDL_ALLOW_LIST, CONVERTED_STORES, NOT_DDL, LEDGER_OWNER, filesWithDdl, statementsOf, splitSql, stripComments, schemaNames, tableOf, indexOf };
+/** Length of the dollar-quote tag ($$ or $tag$) opening at `i`, or 0. */
+function dollarTagAt(src, i) {
+  const m = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(src.slice(i, i + 66));
+  return m ? m[0].length : 0;
+}
+
+/** Index just past the quoted/commented span starting at `i`, or -1 when `i` starts none. */
+function skipSpan(src, i) {
+  const ch = src[i];
+  if (ch === "'" || ch === '"') {
+    let j = i + 1;
+    while (j < src.length) {
+      if (src[j] === ch) { if (src[j + 1] === ch) { j += 2; continue; } return j + 1; }
+      j += 1;
+    }
+    return src.length;
+  }
+  if (ch === '-' && src[i + 1] === '-') { const e = src.indexOf('\n', i); return e < 0 ? src.length : e; }
+  if (ch === '/' && src[i + 1] === '*') { const e = src.indexOf('*/', i + 2); return e < 0 ? src.length : e + 2; }
+  if (ch === '$') {
+    const n = dollarTagAt(src, i);
+    if (!n) return -1;
+    const e = src.indexOf(src.slice(i, i + n), i + n);
+    return e < 0 ? src.length : e + n;
+  }
+  return -1;
+}
+
+/**
+ * Split a pg_dump / SQL script into statements on `;` that is outside single or double quotes,
+ * comments and dollar-quoted bodies ($$...$$, $tag$...$tag$): a function body stays one statement.
+ */
+function splitDumpStatements(text) {
+  const out = [];
+  let start = 0;
+  let i = 0;
+  while (i < text.length) {
+    const end = skipSpan(text, i);
+    if (end >= 0) { i = end; continue; }
+    if (text[i] === ';') { out.push(text.slice(start, i)); start = i + 1; }
+    i += 1;
+  }
+  out.push(text.slice(start));
+  return out.map((s) => s.trim()).filter(Boolean);
+}
+
+module.exports = { ROOT, DDL_ALLOW_LIST, CONVERTED_STORES, NOT_DDL, LEDGER_OWNER, filesWithDdl, statementsOf, splitSql, stripComments, schemaNames, tableOf, indexOf, functionOf, triggerOf, splitDumpStatements };

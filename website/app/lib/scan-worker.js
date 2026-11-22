@@ -154,6 +154,19 @@ function jobRepoVisibility(job) {
 }
 
 /**
+ * When the host stated that visibility: the queue row's enqueue time (created_at), or the signed payload's own
+ * observation time when that is EARLIER (delivery latency). The public read compares visibility marks to it.
+ * null when neither is usable, and a public row without one is stored private.
+ */
+function jobVisibilityObservedAt(job) {
+  const meta = parseJobMetadata(job);
+  const times = [job && job.created_at, meta && typeof meta === 'object' ? meta.repoVisibilityObservedAt : null]
+    .map((t) => (t === undefined || t === null ? NaN : new Date(t).getTime()))
+    .filter((t) => Number.isFinite(t));
+  return times.length > 0 ? new Date(Math.min(...times)).toISOString() : null;
+}
+
+/**
  * Run a job's scan, and for a public repository also keep what the repository's
  * committed softening hid (GT-F.93). The scan itself is the owner's: trusted,
  * so the commit status and verdict are exactly what the repository's own
@@ -958,7 +971,7 @@ async function claimAndRunNextJob({
       // markDone landed: a throw above leaves the row to be reclaimed and
       // re-run, which must not leave two rows. Never throws.
       // Visibility is what the signed webhook stated, off the queue row (jobRepoVisibility); a row without it is private.
-      await recordCompletedScan({ sql, repoUrl, tier: scanTier, scanResult, visibility: jobRepoVisibility(job), log: console });
+      await recordCompletedScan({ sql, repoUrl, tier: scanTier, scanResult, visibility: jobRepoVisibility(job), visibilityObservedAt: jobVisibilityObservedAt(job), log: console });
     } catch (err) {
       console.error(
         '[scan-worker] markDone failed:',
@@ -1135,4 +1148,6 @@ module.exports = {
   callWithRetry,
   MAX_DIFF_FILES,
   isGitRepoUrl,
+  jobRepoVisibility,
+  jobVisibilityObservedAt,
 };

@@ -14,7 +14,7 @@
 import { createSql } from "@/app/lib/db-driver.js";
 import { badgeUrl } from "@/app/lib/site-url";
 import { withRef } from "@/app/lib/attribution";
-import { getLatestScanForRepo, countModuleStatuses } from "@/app/lib/scan-history-store";
+import { getLatestScanForRepo, countModuleStatuses, canonicalScanHost } from "@/app/lib/scan-history-store";
 
 export function computeScore(scan: {
   issues: number;
@@ -140,6 +140,11 @@ export function noPublicScore(owner: string, repo: string): PublicScore {
   return { owner, repo, score: null, grade: null, message: "No scans found for this repo" };
 }
 
+/** `&host=<host>` for any host but the default github.com, else nothing. */
+function hostQuery(host: string): string {
+  return canonicalScanHost(host || "github.com") === "github.com" ? "" : `&host=${encodeURIComponent(host)}`;
+}
+
 /** The public score body for owner/repo, or the one "no scans" body. Never throws. */
 export async function publicScoreFor(owner: string, repo: string, host: string): Promise<PublicScore> {
   const scan = await getLatestScan(owner, repo, host);
@@ -147,6 +152,7 @@ export async function publicScoreFor(owner: string, repo: string, host: string):
   const score = computeScore(scan);
   const { grade, label, color } = scoreGrade(score);
   const ageDays = Math.round((Date.now() - new Date(scan.scannedAt).getTime()) / 86400000);
+  const badge = badgeUrl(`/api/score?owner=${owner}&repo=${repo}${hostQuery(host)}&format=badge`);
   return {
     owner,
     repo,
@@ -155,7 +161,10 @@ export async function publicScoreFor(owner: string, repo: string, host: string):
     label,
     color,
     lastScan: { tier: scan.tier, scannedAt: scan.scannedAt, ageDays, issues: scan.issues },
-    badge: badgeUrl(`/api/score?owner=${owner}&repo=${repo}&format=badge`),
-    readme: `[![GateTest Score](${badgeUrl(`/api/score?owner=${owner}&repo=${repo}&format=badge`)})](${withRef(badgeUrl(`/score/${owner}/${repo}`), "badge")})`,
+    // The badge and the link carry the host the score was read under: a Merjax score's picture must be asked for
+    // under Merjax, or it shows another repository's (or no) score beside this one.
+    badge,
+    // The ref is appended by withRef (pinned by tests/adoption-measurement.test.js), the host after it.
+    readme: `[![GateTest Score](${badge})](${withRef(badgeUrl(`/score/${owner}/${repo}`), "badge")}${hostQuery(host)})`,
   };
 }
