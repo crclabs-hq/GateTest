@@ -214,9 +214,10 @@ describe('structured data states nothing untrue', () => {
 describe('the Quick tier count is imported, not typed', () => {
   it('control: the generated count equals the tier definition, and the matcher catches the typed shapes', () => {
     const tiers = fs.readFileSync(path.join(APP, 'lib', 'checkout-tiers.ts'), 'utf8');
-    const list = tiers.match(/QUICK_TIER_MODULE_LIST = \[([^\]]+)\]/);
+    const list = tiers.match(/quick:\s*\{[^}]*?modules:\s*"([^"]+)"/);
     assert.ok(list, 'control: the Quick tier list is defined once in checkout-tiers.ts');
     assert.equal(stats.hosted.quickTierSold, list[1].split(',').length, 'regenerate site-stats.json');
+    assert.match(tiers, /TIERS\.quick\.description = `\$\{TIERS\.quick\.modules\.split/, 'the description follows the list');
     const QUICK = /\b(?:4|four)[- ]modules?\b|\bruns? (?:only )?(?:4|four)\b|instead of 4\b/i;
     for (const typed of ['4 modules: syntax', 'a 4-module scan', 'the four modules', 'runs only 4 modules', 'instead of 4.']) assert.match(typed, QUICK, typed);
     assert.doesNotMatch('${HOSTED_QUICK_TIER_MODULES} modules', QUICK);
