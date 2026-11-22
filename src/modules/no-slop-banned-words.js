@@ -39,58 +39,38 @@
  *                                     Quiet: prose that mentions the word, the
  *                                     value of a key named for the word, a compared
  *                                     or enum value (`=== "..."`, `kind: "..."`)
- *     comment ....................... FIRES, unless ALL of: (1) no HARD stub signal
- *                                     (the word opens or is the whole comment; just /
- *                                     only / still / currently + up to 2 words + it;
- *                                     temporary, quick, hard-coded, stubbed, dummy,
- *                                     fake, mock, bare, empty, skeleton, default,
- *                                     sample, fallback + it; TBD, for now, later,
- *                                     yet, goes here, to be built, until we / the
- *                                     API, before launch; wire, fill, remove,
- *                                     replace, leave, ship within 30 characters; a
- *                                     quoted whole value); (2) no UNFINISHED-context
- *                                     token anywhere (the list is UNFINISHED_RE and
- *                                     TICKET_KEY_RE below: negations, need / pending /
- *                                     real / because / since / once / until (except
- *                                     before load, hydration, mount, focus, input) /
- *                                     instead / final / write / build / implement /
- *                                     ship / stub / mock and their un- non- half-
- *                                     forms / later / soon / eventually / revisit /
- *                                     follow-up / v2 / phase / sprint / ticket /
- *                                     issue / blocked / awaiting / depends / done /
- *                                     redesign / polish / rework / improve / proper /
- *                                     should / must / will / ideally / workaround /
- *                                     prototype / scaffold / hard-coded / canned /
- *                                     simulated / pretend / test data / made up /
- *                                     #123 / ABC-123 / for now / in place of /
- *                                     the marker words); (3) the soft signals ("is /
- *                                     as a" + it, "it for") are answered only by a
- *                                     definition: a colon, then the word beside
- *                                     words / forms / names / detector; (4) positive term
- *                                     evidence that is the WHOLE comment: (a) the
- *                                     word is the subject of is shown / rendered /
- *                                     hidden / replaced / empty / missing / recognised
- *                                     or shows / renders / appears / carries, or ENDS
- *                                     the noun phrase of show / render / display /
- *                                     hide / keep / set / replaces / creates / settles
- *                                     into, or "until load"; (b) a qualifying noun
- *                                     after it (attribute, prop, option, token, slot,
- *                                     syntax, colour, selector, pseudo, char, words,
- *                                     forms, height, width, size, dimensions), "in the
- *                                     form / field", {name} / %s beside it, or input /
- *                                     select / field / search / avatar / upload /
- *                                     template / sql / query / interpolation / format /
- *                                     drop / dashed / drag / ghost before it; (c) an
- *                                     identifier (the JSX tag, a PascalCase compound,
- *                                     the backticked word, a protobuf field). WHOLE
- *                                     means: no semicolon, parenthesis, colon, dash,
- *                                     comma followed by words, or second sentence
- *                                     anywhere in the comment, and after the evidence
- *                                     only a tail of at most 8 words that opens with
- *                                     while / when / after / before / with / for / in /
- *                                     on / from / of / if / as / and / to / by / that /
- *                                     which / so / then / until. A longer line is not
- *                                     judged whole.
+ *     comment ....................... FIRES, unless the WHOLE comment is a sentence
+ *                                     of the closed UI grammar, UI_COMMENT_GRAMMAR
+ *                                     below (the one home of the vocabulary), AND no
+ *                                     hard stub signal and no unfinished-work token
+ *                                     (UNFINISHED_RE, TICKET_KEY_RE) is present. The
+ *                                     quiet set is closed: every word must be in the
+ *                                     vocabulary, so a word it does not know fires.
+ *                                     Shapes: S1 [prefix] VERB det [modifiers] word
+ *                                     [property noun] [tail]; S2 [det] [modifiers] word
+ *                                     [property noun] is|are STATE [tail]; S3 the same
+ *                                     subject + shows / renders / appears / ... [tail].
+ *                                     A tail is until / while / when / after / before /
+ *                                     during / from / with + at most 5 words from the
+ *                                     tail vocabulary (load, mount, hydration, focus,
+ *                                     input, typing, drag, drop, upload, reorder, font,
+ *                                     size, metadata, markdown, block, cell, list, ...).
+ *                                     Also quiet: the CSS / selector forms and a
+ *                                     param tag line.
+ *                                     The comment must be one clause: no semicolon,
+ *                                     parenthesis, colon, dash, comma followed by words,
+ *                                     or second sentence, and a line too long to see
+ *                                     whole fires. Soft signals ("is / as a" + the word,
+ *                                     the word + "for") fire unless a colon is followed
+ *                                     by the word beside words / forms / names /
+ *                                     detector. HARD stub signals: the word opens or is
+ *                                     the whole comment; just / only / still / currently
+ *                                     + up to 2 words + it; temporary, quick,
+ *                                     hard-coded, stubbed, dummy, fake, mock, empty,
+ *                                     default and similar adjectives + it; to-be-built
+ *                                     and later-style words; until we / the API; before
+ *                                     launch; wire, fill, remove, replace, leave, ship
+ *                                     within 30 characters; a quoted whole value.
  *
  * Every judgement reads a bounded window around the match and the line's
  * string / comment map is built once per line, so the pass is linear in the
@@ -111,12 +91,12 @@ const WINDOW = 160;
 const MARKER_NAMES = new Set(['todo', 'fixme', 'xxx', 'hack', 'tbd']);
 const CONTENT_KEYS = new Set(['alt', 'title', 'label', 'aria-label', 'text', 'children', 'content', 'name', 'description', 'body', 'heading', 'caption', 'message', 'subtitle', 'summary']);
 
-// The stand-in word in a COMMENT fires unless the comment carries positive evidence that it names the
-// UI / input / interpolation concept, and no stub signal is present. Three tiers, in this order:
-//  1. HARD stub signals: fire even with term evidence (the comment opens with the word is checked by the caller).
-//  2. SOFT stub signals (a copula plus the word, or the word plus "for"): answered only by a definition.
-//  3. Term evidence (a) UI behaviour, (b) a qualifying noun / interpolation form, (c) an identifier or a quoted name.
-// Anything else is the default: fires. Regex literals, not built strings: this file must pass its own gate.
+// The stand-in word in a COMMENT is quiet only when the WHOLE comment is a sentence of the UI grammar below
+// (UI_COMMENT_GRAMMAR, the one home of its vocabulary); everything else fires. Before the grammar is consulted:
+//  1. HARD stub signals fire (the comment opens with the word is checked by the caller),
+//  2. unfinished-context tokens fire,
+//  3. SOFT stub signals (a copula plus the word, or the word plus "for") fire unless a definition answers them.
+// Regex literals, not built strings: this file must pass its own gate.
 const W = '(?:\\w+\\s+)';
 const HARD_COMMENT_RES = [
   new RegExp(`\\b(?:just|only|still|currently|simply|temporarily)\\s+${W}{0,2}placeholder\\b`, 'i'),
@@ -132,11 +112,6 @@ const SOFT_COMMENT_RES = [
   /\b(?:is|are|be|(?<!(?:shown|displayed|rendered)\s)as|being)\s+(?:(?:just|only|still|currently|simply|a|an|the|temporary)\s+)*placeholder\b/i,
   /\bplaceholder\s+for\b/i,
 ];
-const NOUNS_AFTER = 'attributes?|props?|options?|tokens?|slots?|syntax|variables?|colou?rs?|styles?|selectors?|pseudo\\w*|char\\w*|glyphs?|words?|forms?|detect\\w*|recogni\\w*|heights?|widths?|sizes?|dimensions?';
-const NOUNS_BEFORE = 'input|select|field|search|avatar|image-upload|upload|interpolation|template|format|sql|query|drop|dashed|drag|ghost';
-const DET = '(?:the|a|an|its|their|this|that|our)';
-// The word must end its noun phrase: a verb's object counts as UI behaviour only then.
-const NP_END = '(?=\\s*$|\\s*[.)]|\\s+(?:is|are|until|while|when|with|for|in|on|after|before|as|and|to|by|from|of|that|which|so|then)\\b)';
 // A comment that says anything of these is about unfinished work: no term evidence can quiet it.
 const UNFINISHED_RE = new RegExp([
   '\\b(?:not|no|never|needs?|pending|unfinished|incomplete|fake|real|because|since|once|instead|wait(?:ing)?|broken|final|decide[d]?|someone|write|written|later|fixtures?|nothing|backend|missing|demo|dummy|sample|temp|temporary|wip|draft|tbd|' + ['to', 'do'].join('') + '|' + ['ha', 'ck'].join('') + ')\\b',
@@ -152,44 +127,55 @@ const UNFINISHED_RE = new RegExp([
 ].join('|'), 'i');
 const TICKET_KEY_RE = /\b[A-Z]{2,}-\d+\b/; // case-sensitive: a tracker key
 const MISSING_SUBJECT_RE = /\bplaceholders?\s+(?:is|are)\s+missing\b/gi; // the one allowed use of the word "missing"
-const TERM_COMMENT_RES = [
-  // (a) UI behaviour: the word as subject of a behaviour verb, or the end of a verb's object, or "until load"
-  new RegExp(`\\bplaceholders?\\s+${W}{0,1}(?:is|are|gets?|stays?|was|were|becomes?)\\s+${W}{0,2}(?:shown|displayed|rendered|visible|hidden|replaced|removed|swapped|used|empty|missing|duplicated|altered|unknown|recogni[sz]ed|detected|treated|ignored|skipped|rejected|accepted|counted|matched|updated)\\b`, 'i'),
-  /\bplaceholders?\s+(?:shows?|renders?|appears?|disappears?|fades?|carr(?:y|ies|ying)|marks?|marking|settles?|keeps?|swaps?)\b/i,
-  new RegExp(`\\b(?:shows?|renders?|displays?|hides?|styles?|keeps?|sets?|passes|becomes?|replaces|creates?|settles\\s+into|(?:is|are)\\s+(?:shown|displayed|rendered)\\s+as|falls\\s+back\\s+to)\\s+${DET}\\s+${W}{0,2}placeholder\\b${NP_END}`, 'i'),
-  /\b(?:until\s+(?:it\s+)?load(?:s|ed)?|while\s+loading)\b/i,
-  // (b) a qualifying noun, or an interpolation form
-  new RegExp(`\\bplaceholders?\\s+(?:${NOUNS_AFTER})\\b`, 'i'),
-  /\bplaceholders?\s+text\s+of\b|::placeholder|\bplaceholders?\s+(?:in|of|on)\s+(?:the\s+|an?\s+)?(?:form|input|field|select|textarea)\b/i,
-  /\bstring\s+placeholder\b|\bplaceholder\s*=\s*\d+/,
-  /\bplaceholders?\b[^.]{0,40}(?:\{\w{0,24}\}|%[sd]|\$\d)/i,
-  // (c) an identifier
-  /<Placeholder|\w[a-z]Placeholder|placeholder[A-Z]|[`]placeholder[`]/,
+/**
+ * The closed grammar of a quiet comment. The quiet set is closed, not the firing set: a comment about the
+ * stand-in word is quiet only when EVERY word is in this vocabulary and the words take one of three shapes:
+ *   S1  [prefix words] VERB det [modifiers] <word> [property noun] [tail]   "Shows an upload <word> after the block"
+ *   S2  [det] [modifiers] <word> [property noun] is|are STATE [tail]    "the <word> is shown until load"
+ *   S3  [det] [modifiers] <word> [property noun] VERB3 [tail]           "the generic <word> shows"
+ * A tail is an opener (until / while / when / after / before / during / from / with) and at most 5 words, all
+ * from the vocabulary. A word outside the vocabulary anywhere makes the comment fire.
+ */
+const UI_COMMENT_GRAMMAR = Object.freeze({
+  verbs: ['shows', 'show', 'renders', 'render', 'displays', 'display', 'hides', 'hide', 'replaces', 'swaps', 'keeps', 'clears', 'sets', 'settles'],
+  // verbs of measuring or placing may take the bare word ("Calculate <word> height"); the verbs above need a determiner
+  bareVerbs: ['calculates', 'calculate', 'measures', 'measure', 'positions', 'position', 'styles', 'sizes', 'animates', 'reserves', 'reads'],
+  modifiers: ['a', 'an', 'the', 'its', 'this', 'that', 'each', 'upload', 'image', 'drag', 'drop', 'input', 'text', 'skeleton', 'loading', 'dashed', 'ghost', 'faint', 'generic', 'select', 'field', 'search', 'avatar', 'card', 'into'],
+  propertyNouns: ['height', 'width', 'size', 'colour', 'color', 'text', 'style', 'opacity', 'position', 'element', 'node', 'row', 'cell', 'block', 'image', 'attribute', 'prop'],
+  states: ['shown', 'displayed', 'rendered', 'hidden', 'replaced', 'swapped', 'visible', 'measured', 'positioned', 'styled', 'sized', 'reserved', 'kept', 'cleared', 'missing'],
+  verbs3: ['shows', 'renders', 'appears', 'disappears', 'fades', 'carries'],
+  tailOpeners: ['until', 'while', 'when', 'after', 'before', 'during', 'from', 'with'],
+  tailWords: ['load', 'loads', 'loaded', 'loading', 'mount', 'mounts', 'mounted', 'hydration', 'hydrated', 'focus', 'focused', 'blur', 'input', 'typing', 'hover', 'drag', 'dragging', 'drop', 'dropped', 'upload', 'uploading', 'uploaded', 'reorder', 'remount', 'remounted', 'resize', 'scroll', 'font', 'size', 'metadata', 'aspect', 'ratio', 'markdown', 'content', 'data', 'image', 'block', 'cell', 'field', 'list', 'value', 'empty', 'the', 'a', 'an', 'is', 'are', 'its', 'it', 'of', 'and'],
+  prefixWords: ['would', 'can', 'could', 'by'],
+  max: { prefix: 6, tail: 5 },
+});
+const alt = (list) => `(?:${list.join('|')})`;
+const UI_VOCABULARY = new Set(Object.values(UI_COMMENT_GRAMMAR).flatMap((v) => (Array.isArray(v) ? v : [])).concat(WORD, 'is', 'are', 'stays', 'gets', 'was', 'were'));
+const G = UI_COMMENT_GRAMMAR;
+const TAIL = `(?: ${alt(G.tailOpeners)}(?: [a-z-]+){1,${G.max.tail}})?`;
+const DETERMINER = alt(['the', 'a', 'an', 'its', 'this', 'that', 'each']);
+const SUBJECT = `(?:${DETERMINER} )?(?:${alt(G.modifiers)} ){0,2}${WORD}(?: ${alt(G.propertyNouns)})?`;
+const UI_SENTENCE_RES = [
+  new RegExp(`^(?:[a-z-]+ ){0,${G.max.prefix}}${alt(G.verbs)} ${DETERMINER} (?:${alt(G.modifiers)} ){0,2}${WORD}(?: ${alt(G.propertyNouns)})?${TAIL}$`),
+  new RegExp(`^(?:[a-z-]+ ){0,${G.max.prefix}}${alt(G.bareVerbs)} (?:${DETERMINER} )?(?:${alt(G.modifiers)} ){0,2}${WORD}(?: ${alt(G.propertyNouns)})?${TAIL}$`),
+  new RegExp(`^${SUBJECT} ${alt(['is', 'are', 'stays', 'gets', 'was', 'were'])} ${alt(G.states)}${TAIL}$`),
+  new RegExp(`^${SUBJECT} ${alt(G.verbs3)}${TAIL}$`),
 ];
-// An input / markup noun BEFORE the word is evidence too (its trailing text is judged like any other tail).
-const NOUN_BEFORE_RE = new RegExp(`\\b(?:${NOUNS_BEFORE})\\s+placeholders?\\b`, 'i');
-
-// Evidence quiets only when it is the WHOLE comment: no second clause, label, parenthesis, dash,
-// semicolon, comma-then-words or second sentence anywhere, and only a short closed tail after it.
-const FORBIDDEN_IN_WHOLE = [/[;(]/, /\s[-\u2013\u2014]\s|[\u2013\u2014]/, /:/, /,\s*\S/, /[.!?]\s+\S/];
-const TAIL_HEAD_RE = /^(?:until|while|when|after|before|with|for|in|on|from|of|if|as|and|to|by|that|which|so|then)$/i;
-const TAIL_MAX_WORDS = 8;
-function tailAllowed(tail) {
-  const t = tail.trim();
-  if (!t) return true;
-  const words = t.split(/\s+/);
-  return words.length <= TAIL_MAX_WORDS && TAIL_HEAD_RE.test(words[0]);
-}
+// Forms a comment may take that are not sentences: a CSS / selector form and a param tag line.
+const UI_FORM_RES = [/::placeholder|data-\[placeholder\]/, /^\s*@param\b/];
+// Evidence quiets only a comment that is nothing else: no semicolon, parenthesis, colon, dash,
+// comma followed by words, or second sentence anywhere.
+const FORBIDDEN_IN_WHOLE = [/[;(]/, /\s[-–—]\s|[–—]/, /:/, /,\s*\S/, /[.!?]\s+\S/];
 /** The comment text without its opener / closer and a trailing period. */
 function commentContent(text) {
   return text.replace(/^\s*\*+\s*/, '').replace(/\s*(?:\*+\/\}?|-->)\s*$/, '').replace(/[.\s]+$/, '').replace(/::/g, '');
 }
-function evidenceIsWholeComment(content) {
+function matchesUiGrammar(content) {
   if (FORBIDDEN_IN_WHOLE.some((re) => re.test(content))) return false;
-  return [...TERM_COMMENT_RES, NOUN_BEFORE_RE].some((re) => {
-    const m = re.exec(content);
-    return Boolean(m) && tailAllowed(content.slice(m.index + m[0].length));
-  });
+  const words = content.toLowerCase().replace(/`/g, '').split(/\s+/).filter(Boolean);
+  if (!words.every((w) => UI_VOCABULARY.has(w) || G.prefixWords.includes(w))) return false;
+  const sentence = words.join(' ');
+  return UI_SENTENCE_RES.some((re) => re.test(sentence));
 }
 // A definition answers a SOFT signal only: no unfinished-work token, and the
 // recognition noun comes after a colon that follows the soft signal ("is a placeholder: masks, placeholder words").
@@ -421,9 +407,10 @@ function placeholderInComment(raw, m, open) {
   const unfinished = UNFINISHED_RE.test(text.replace(MISSING_SUBJECT_RE, ' ')) || TICKET_KEY_RE.test(text);
   if (SOFT_COMMENT_RES.some((re) => re.test(text))) return unfinished || !definesRecognition(text);
   if (unfinished) return true;
+  if (UI_FORM_RES.some((re) => re.test(text))) return false;
   const start = open.at >= 0 && open.at < m.index ? open.at + open.len : 0;
   if (m.index - WINDOW > start || m.index + WINDOW < raw.length) return true; // a longer line is not judged whole
-  return !evidenceIsWholeComment(commentContent(text));
+  return !matchesUiGrammar(commentContent(text));
 }
 
 /** The key an attribute or property value sits under: `alt="x"`, `{ title: "x" }`. */
@@ -480,4 +467,4 @@ function placeholderAssets(raw, kindAt) {
   return out;
 }
 
-module.exports = { markerIsStub, placeholderStubs, placeholderAssets, makeKindAt };
+module.exports = { markerIsStub, placeholderStubs, placeholderAssets, makeKindAt, UI_COMMENT_GRAMMAR, UI_VOCABULARY };
