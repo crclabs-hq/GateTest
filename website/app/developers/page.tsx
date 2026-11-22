@@ -119,7 +119,7 @@ export default function DevelopersPage() {
           >
             <div className="mt-10 max-w-2xl">
               <Terminal label={sampleRun.command} status={<span style={{ color: "var(--v2-fg)", fontWeight: 600 }}>{SAMPLE_GATE}</span>}>
-                <div className="max-h-[26rem] overflow-auto" tabIndex={0} role="region" aria-label="Captured output of a real run">
+                <div className="max-h-104 overflow-auto" tabIndex={0} role="region" aria-label="Captured output of a real run">
                   {TERMINAL_LINES.map((l, i) =>
                     l.t === "sep" ? <div key={i} className="h-2" /> : (
                       <div key={i} style={{ ...T_STYLE[l.t], whiteSpace: "pre" }}>{l.text}</div>
