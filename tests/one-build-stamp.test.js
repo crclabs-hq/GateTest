@@ -67,6 +67,7 @@ function loadPlatformStatus(consoleSchema = CONSOLE_FIXTURE) {
   return loadTsRoute('app/api/platform-status/route.ts', {
     '@/app/lib/control/migrate': { readConsoleSchemaStatus: async () => consoleSchema },
     'next/server': nextServer,
+    '@/app/lib/control/stores/self-scan': { latest: async () => ({ persistence: { state: 'ok' }, run: null }) },
     '@/app/lib/tallrig-push-event-store': { lastTallrigDeploy: () => null },
     '@/app/lib/pull-deploy-status': { readLastPullDeploy: () => ({ result: 'unknown', reason: 'fixture' }) },
     '@/app/lib/db': { getDb: () => { throw new Error('no database in this fixture'); } },

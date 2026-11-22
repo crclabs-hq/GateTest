@@ -55,7 +55,7 @@ describe('the ai check: a quiet day is unverified, not unhealthy', () => {
     assert.deepEqual(r, { healthy: false, healthReasons: ['backups_not_checked'], healthNotes: ['ai_unverified'] });
   });
   it('notes are a fixed list and never appear as reasons', () => {
-    assert.deepEqual(HEALTH_NOTES, ['ai_unverified']);
+    assert.deepEqual(HEALTH_NOTES, ['ai_unverified', 'self_scan_stale', 'self_scan_not_checked']);
     assert.ok(!HEALTH_REASONS.includes('ai_unverified'));
   });
 });
@@ -118,6 +118,7 @@ describe('the route', () => {
       '@/app/lib/migrate/adapter': { fromSql: () => ({}) },
       // ADR-015 section 8.4: the console migrations beside `schema` (read-only, never throws).
       '@/app/lib/control/migrate': { readConsoleSchemaStatus: async () => ({ status: 'current', applied: 1, latest: '0001_control_audit.sql' }) },
+      '@/app/lib/control/stores/self-scan': { latest: async () => ({ persistence: { state: 'ok' }, run: null }) },
       '@/app/lib/platform-health': require('../website/app/lib/platform-health.js'),
       '@/app/lib/health-deep': {
         getRequiredCheckResults: async () => { if (throws) throw new Error('cache layer down'); return required; },

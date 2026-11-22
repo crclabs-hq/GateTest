@@ -50,6 +50,7 @@ const HARDENING = [
   'infra/systemd/gatetest-tick.service.d-20-harden.conf',
   'infra/systemd/gatetest-watches.service.d-20-harden.conf',
   'infra/systemd/gatetest-estate-sweep.service.d-20-harden.conf',
+  'infra/systemd/gatetest-self-scan.service.d-20-harden.conf',
   'infra/systemd/gatetest-pull-deploy-onfailure.service.d-20-harden.conf',
 ];
 const OWN = [
@@ -283,6 +284,7 @@ const SANDBOX_UNITS = {
   'infra/systemd/gatetest-tick.service.d-20-harden.conf': 'tick',
   'infra/systemd/gatetest-watches.service.d-20-harden.conf': 'tick',
   'infra/systemd/gatetest-estate-sweep.service.d-20-harden.conf': 'tick',
+  'infra/systemd/gatetest-self-scan.service.d-20-harden.conf': 'selfscan',
   'infra/systemd/gatetest-pull-deploy-onfailure.service.d-20-harden.conf': 'onfailure',
   'infra/systemd/gatetest-db-backup.service': 'backup',
   'infra/systemd/gatetest-db-verify.service': 'backup',
