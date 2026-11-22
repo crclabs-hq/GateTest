@@ -13,7 +13,7 @@ import {
   PARTIAL_COLORS,
   SEVERITY_STYLES,
 } from "./url-scan-flow-types";
-import { completenessForCard } from "../lib/health-score";
+import { completenessForCard, partialPhrase } from "../lib/health-score";
 import { FindingWrong } from "./FindingWrong";
 import { SalesClosedNote, SalesGate } from "./SalesGate";
 
@@ -97,7 +97,7 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
               </p>
               <p className="text-sm text-muted">
                 {noGrade && "No check produced a result, so there is no grade"}
-                {partial && `${grade === "D" || grade === "F" ? "" : "Passed, "}${completeness.notCheckedCount} not checked — the grade covers only the checks that ran`}
+                {partial && `${partialPhrase(grade, completeness.notCheckedCount)} — the grade covers only the checks that ran`}
                 {!noGrade && !partial && grade === "A" && "Excellent — your site is well-hardened"}
                 {!noGrade && !partial && grade === "B" && "Good — a few hardening opportunities"}
                 {!noGrade && !partial && grade === "C" && "Fair — meaningful issues need attention"}

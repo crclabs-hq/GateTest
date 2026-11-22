@@ -19,7 +19,11 @@ test('complete state still uses the grade palette (control)', () => {
 });
 
 test('"Passed" is never said over a failing grade', () => {
-  assert.match(src, /grade === "D" \|\| grade === "F" \? "" : "Passed, "/);
+  // the wording has one home (health-score.js partialPhrase); the card imports it
+  assert.match(src, /partialPhrase\(grade, completeness\.notCheckedCount\)/);
+  const { partialPhrase } = require('../website/app/lib/health-score');
+  assert.equal(partialPhrase('F', 2), '2 not checked');
+  assert.equal(partialPhrase('B', 2), 'Passed, 2 not checked');
 });
 
 // ── real render of the component (react-dom/server) ─────────────────────────

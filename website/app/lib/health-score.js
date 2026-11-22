@@ -135,6 +135,20 @@ function completenessOf(moduleCoverage) {
 }
 
 /**
+ * THE customer wording for a graded result that did not run every check: one
+ * definition (Doctrine #4) for the scan card, the site card, the digest and the
+ * free-scan summary. A passing grade reads "Passed, N not checked"; a failing
+ * one (D/F) drops "Passed," because it did not pass.
+ *
+ * @param {string|null|undefined} grade
+ * @param {number} notCheckedCount
+ * @returns {string}
+ */
+function partialPhrase(grade, notCheckedCount) {
+  return `${grade === 'D' || grade === 'F' ? '' : 'Passed, '}${notCheckedCount} not checked`;
+}
+
+/**
  * The completeness a card should render, from whatever the result carries.
  * Prefers the server's own `completeness` (computed once in computeHealthScore
  * / the scan route); for an older cached or shared result without it, derives
@@ -421,6 +435,7 @@ module.exports = {
   computeHealthScore,
   completenessOf,
   completenessForCard,
+  partialPhrase,
   renderHealthScoreCard,
   deriveModuleCoverage,
   renderCoverageLine,
