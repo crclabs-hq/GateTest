@@ -34,19 +34,35 @@ const MOVED_SHARE = 0.5;
 const keyOf = (s) => s.trim();
 const lineSet = (p, sign) => new Set(p.raw.filter((_, i) => p.sign[i] === sign).map(keyOf).filter(Boolean));
 
-/** Is `tok` (a path string) F by whole trailing segments, extension and index resolution included? Never a substring. */
-function tailMatches(tok, file) {
-  const t = tok.replace(/\\/g, '/').split('/').filter((s) => s && s !== '.' && s !== '..');
-  const f = file.split('/');
+/** Whole-segment tail match of the segments `t` against F's path `f` (extension and index resolution included). */
+function tailOf(t, f) {
   if (t.length < 2 || t.length > f.length) return false;
   const base = f[f.length - 1].replace(/\.[cm]?[jt]sx?$/, '');
   const last = t[t.length - 1];
   const tail = f.slice(f.length - t.length);
   const head = t.slice(0, -1);
-  const lastOk = last === f[f.length - 1] || last === base;
-  if (lastOk) return head.every((s, k) => s === tail[k]);
+  if (last === f[f.length - 1] || last === base) return head.every((s, k) => s === tail[k]);
   if (base !== 'index' || f.length < t.length + 1) return false;
   return t.every((s, k) => s === f[f.length - 1 - t.length + k]);
+}
+
+const ALIAS_ROOT_RE = /^[^\w.]+$/;
+/**
+ * Is `tok` (a path string) F by whole trailing segments, never a substring? A bundler/TS alias in front
+ * (`@/`, `~/`, `@app/`, any leading segment that is not part of F's path) is peeled one segment at a time while
+ * two segments remain; a bare symbol root (`@/guard`) may leave one.
+ */
+function tailMatches(tok, file) {
+  const t = tok.replace(/\\/g, '/').split('/').filter((s) => s && s !== '.' && s !== '..');
+  const f = file.split('/');
+  for (let k = 0; k < t.length; k += 1) if (tailOf(t.slice(k), f)) return true;
+  if (t.length >= 2 && ALIAS_ROOT_RE.test(t[0])) {
+    const base = f[f.length - 1].replace(/\.[cm]?[jt]sx?$/, '');
+    const only = t.slice(1);
+    const leaf = only[only.length - 1];
+    return only.length === 1 && (leaf === f[f.length - 1] || leaf === base);
+  }
+  return false;
 }
 
 /** Does the path string `tok`, written in `testFile`, name `file`? */
@@ -56,6 +72,11 @@ function reaches(tok, file, testFile) {
 }
 
 const literalsOf = (text) => [...text.matchAll(QUOTED_RE)].map((m) => m[2]);
+/** The one reader of path strings: quoted literals, plus the pieces of every path.join/resolve (`__dirname` = './'). */
+function pathsOf(text) {
+  const joined = [...text.matchAll(JOIN_RE)].map((m) => `${/__dirname|__filename/.test(m[1]) ? './' : ''}${literalsOf(m[1]).join('/')}`);
+  return { lits: literalsOf(text), joined };
+}
 
 /** The text a subject reads from: its own line, plus the declaration of the identifier it starts with (same hunk). */
 function subjectText(p, i, subject) {
@@ -101,7 +122,12 @@ function exportObjectNames(text) {
 }
 
 /** What F defines (function, class, method, const, export names): the symbols a "still defined elsewhere" check is about. */
+const DEFS = new WeakMap();
 function definedBy(p) {
+  if (!DEFS.has(p)) DEFS.set(p, computeDefs(p));
+  return DEFS.get(p);
+}
+function computeDefs(p) {
   const names = new Set();
   for (const line of p.raw) {
     for (const m of line.matchAll(DEFINE_RE)) names.add(m[1]);
@@ -122,7 +148,12 @@ function termsOf(arg) {
 }
 
 /** F was deleted for real: no file this diff adds repeats at least half of its lines. */
+const REAL = new WeakMap();
 function reallyDeleted(prepared, f) {
+  if (!REAL.has(f)) REAL.set(f, computeReal(prepared, f));
+  return REAL.get(f);
+}
+function computeReal(prepared, f) {
   const mine = lineSet(f, '-');
   if (!mine.size) return false;
   return !prepared.some((q) => q !== f && q.file !== f.file && !q.sign.includes('-') && !q.sign.includes(' ')
@@ -133,28 +164,68 @@ function reallyDeleted(prepared, f) {
 function livesElsewhere(out, prepared, f, name) {
   const added = prepared.some((q) => q.file !== f.file && !q.testLike && q.sign.some((s, k) => s === '+' && tokensOf(q.raw[k]).includes(name)));
   if (added) return true;
-  return out.treeHas ? out.treeHas(name) : null;
+  if (!out.treeHas) return null;
+  const memo = TREE.get(out) || TREE.set(out, new Map()).get(out);
+  if (!memo.has(name)) memo.set(name, out.treeHas(name));
+  return memo.get(name);
 }
+const TREE = new WeakMap();
 
 const escRe = (n) => n.replace(/[$]/g, '\\$&');
-const nonTest = (prepared, f) => prepared.filter((q) => q.file !== f.file && !q.testLike && q.lang === 'js');
 const removedLines = (q) => q.raw.filter((_, k) => q.sign[k] === '-');
 
-/** Does a non-test line this diff removes import F, or call a symbol F defines? */
+const DYNAMIC_RE = /\b(?:require|import)\s*\(\s*(?!(['"])[^'"`$+]*\1\s*\))/;
+const REMOVED = new WeakMap();
+/** Once per diff: each removed non-test JS line with its path strings, its tokens and whether it loads a specifier it cannot read. */
+function removedIndex(prepared) {
+  if (!REMOVED.has(prepared)) {
+    REMOVED.set(prepared, prepared.filter((q) => !q.testLike && q.lang === 'js' && !q.deletedFile).map((q) => ({
+      q, lines: removedLines(q).map((l) => ({ text: l, ...pathsOf(l), toks: new Set(tokensOf(l)), dynamic: DYNAMIC_RE.test(l) })),
+    })));
+  }
+  return REMOVED.get(prepared);
+}
+
+/** Does a non-test line this diff removes import F (path, join pieces, alias), load a specifier it cannot read, or name a symbol F defines? */
+const USE_PROBE = new WeakMap();
+function useProbe(f, defs) {
+  if (!USE_PROBE.has(f)) {
+    USE_PROBE.set(f, {
+      syms: [...defs].filter((d) => d.length >= MIN_TERM),
+      calls: defs.size ? new RegExp(`(?:^|[^\\w$])(?:${[...defs].map(escRe).join('|')})\\s*\\(`) : null,
+    });
+  }
+  return USE_PROBE.get(f);
+}
+
+const USED = new WeakMap();
 function removedUse(prepared, f, defs) {
-  const calls = defs.size ? new RegExp(`(?:^|[^\\w$])(?:${[...defs].map(escRe).join('|')})\\s*\\(`) : null;
-  return nonTest(prepared, f).some((q) => removedLines(q).some((l) => literalsOf(l).some((t) => reaches(t, f.file, q.file)) || (calls && calls.test(l))));
+  if (!USED.has(f)) USED.set(f, computeUse(prepared, f, defs));
+  return USED.get(f);
+}
+function computeUse(prepared, f, defs) {
+  const { syms, calls } = useProbe(f, defs);
+  const stem = f.file.split('/').pop().replace(/\.[cm]?[jt]sx?$/, '');
+  return removedIndex(prepared).some(({ q, lines }) => q.file !== f.file && lines.some((l) => l.dynamic
+    || l.lits.some((t) => reaches(t, f.file, q.file))
+    || l.joined.some((t) => reaches(t, f.file, q.file) || t.split('/').pop() === stem)
+    || syms.some((d) => l.toks.has(d)) || (calls && calls.test(l.text))));
 }
 
 /** Does non-test source in the tree still name F (its stem, with an extension or closing quote)? true / false / null (tree unreadable). */
+const SURVIVE = new WeakMap();
 function survivingReference(out, f) {
   if (!out.treeHas) return null;
+  if (!SURVIVE.has(f)) SURVIVE.set(f, computeSurviving(out, f));
+  return SURVIVE.get(f);
+}
+function computeSurviving(out, f) {
   const parts = f.file.split('/');
   const last = parts[parts.length - 1].replace(/\.[cm]?[jt]sx?$/, '');
   const stem = last === 'index' && parts.length > 1 ? parts[parts.length - 2] : last;
   const probes = [];
   for (const q of ['\'', '"', '`']) {
-    probes.push(`/${stem}${q}`, `${q}${stem}${q}`);
+    probes.push(`/${stem}${q}`, `${q}${stem}${q}`, `${stem}/${q}`);
     for (const e of ['.js', '.cjs', '.mjs', '.ts', '.tsx', '.jsx']) probes.push(`${stem}${e}${q}`);
   }
   const states = probes.map((t) => out.treeHas(t));
@@ -168,8 +239,7 @@ function subjectDeleted(out, prepared, p, i, parts) {
   if (!got || !p.lang || EXISTENCE_RE.test(p.raw[i])) return 'none';
   const group = prepared.filter((q) => q.file === p.file);
   const text = subjectText(p, i, got.subject);
-  const lits = literalsOf(text);
-  const joined = [...text.matchAll(JOIN_RE)].map((m) => literalsOf(m[1]).join('/'));
+  const { lits, joined } = pathsOf(text);
   const binds = removedBindings(group);
   const redone = addedNames(group);
   const terms = termsOf(got.arg);

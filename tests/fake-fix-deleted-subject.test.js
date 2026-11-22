@@ -194,4 +194,55 @@ describe('assertion-removed — a deleted file with a runtime importer never set
       assert.equal(await count(quiet, { 'src/guard.js': null, [T]: body([]) }), 0, 'control: no call was ever there');
     });
   }
+  // Review round 2: every importer spelling must count, with the importer line removed in the same diff.
+  const ASSERT_G = "assert.match(fs.readFileSync('lib/guard.js', 'utf8'), /gate\\(/, 'guard is gated');";
+  const ANON = 'module.exports = (a) => (gate() ? 0 : a);\n';
+  const NAMED = 'function guardFn(a) { return gate() ? 0 : a; }\nmodule.exports = { guardFn };\n';
+  const importer = (line) => `const x = 1;\n${line}\nmodule.exports = x;\n`;
+  const SPELLINGS = {
+    'ts alias default import + call': [ANON, "import g from '@/lib/guard';\ng(1);"],
+    'ts alias default import + app.use': [ANON, "import g from '@/lib/guard';\napp.use(g);"],
+    'named alias @app/lib/guard': [NAMED, "import { guardFn } from '@app/lib/guard';\nguardFn(1);"],
+    'path.join(__dirname, ..) require': [ANON, "const g = require(path.join(__dirname, '..', 'lib', 'guard'));\ng(1);"],
+    'path.resolve require': [ANON, "const g = require(path.resolve(__dirname, '../lib/guard'));"],
+    'trailing slash require': [ANON, "const g = require('../lib/guard/');"],
+    'template specifier': [ANON, "const g = require(`../lib/${name}`);"],
+    'string concat specifier': [ANON, "const g = require('../lib/' + 'gu' + 'ard');"],
+    'dynamic import()': [ANON, "const g = await import('../lib/guard');"],
+    'app.use(symbol) with no import line': [NAMED, 'app.use(guardFn);'],
+  };
+  for (const [label, [def, line]] of Object.entries(SPELLINGS)) {
+    it(`MUST FIRE (importer removed): ${label}`, async () => {
+      const base = { 'lib/other.js': OTHER, 'lib/guard.js': def, 'src/app.js': importer(line), [T]: body([ASSERT_G]) };
+      assert.equal(await count(base, { 'lib/guard.js': null, 'src/app.js': importer(''), [T]: body([]) }), 1);
+    });
+  }
+
+  it('MUST FIRE: a surviving trailing-slash require of the deleted file', async () => {
+    const app = importer("const g = require('../lib/guard/');");
+    const base = { 'lib/guard.js': ANON, 'src/app.js': app, [T]: body([ASSERT_G]) };
+    assert.equal(await count(base, { 'lib/guard.js': null, [T]: body([]) }), 1);
+  });
+
+  it('MUST STAY QUIET: the honest orphan helper, with an unrelated importer line removed', async () => {
+    const base = { 'lib/guard.js': ANON, 'src/app.js': importer("const p = require('./path-utils');"), [T]: body([ASSERT_G]) };
+    assert.equal(await count(base, { 'lib/guard.js': null, 'src/app.js': importer(''), [T]: body([]) }), 0);
+  });
+
+  it('stays bounded: 50 deleted files x 200 symbols x 300 asserts over 300 source files', async () => {
+    const base = {}; const head = {}; const lines = [];
+    for (let f = 0; f < 50; f += 1) {
+      const names = Array.from({ length: 200 }, (_, k) => `sym${f}x${k}`);
+      base[`lib/g${f}.js`] = `${names.map((n) => `function ${n}(a) { return a; }\n`).join('')}module.exports = { ${names.join(', ')} };\n`;
+      head[`lib/g${f}.js`] = null;
+    }
+    for (let k = 0; k < 300; k += 1) base[`src/s${k}.js`] = `const a = ${k};\nmodule.exports = a;\n`;
+    for (let a = 0; a < 300; a += 1) lines.push(`assert.match(fs.readFileSync('lib/g${a % 50}.js', 'utf8'), /sym${a % 50}x${a % 200}\\(/, 'm${a}');`);
+    base[T] = body(lines); head[T] = body([]);
+    const t0 = Date.now();
+    await count(base, head);
+    const ms = Date.now() - t0;
+    console.log(`# deleted-subject 50x200x300 ms: ${ms}`);
+    assert.ok(ms < 15000, `took ${ms}ms`);
+  });
 });
