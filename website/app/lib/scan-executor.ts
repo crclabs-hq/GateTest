@@ -462,7 +462,7 @@ export async function runScan(
   // reaches the server's own token; the worker and the other callers keep resolveRepoAuth.
   const auth = opts.credential ?? await resolveRepoAuth(owner, repo, { host });
   if (!opts.credential && host === "gluecron" && !auth.token) {
-    const refused = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Gluecron could not be read"}`, auth.source);
+    const refused = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Merjax could not be read"}`, auth.source);
     // Our own token refused: typed like the tree read's server_credential_rejected, so it retries (never terminal by its text).
     if ("serverCredentialRejected" in auth && auth.serverCredentialRejected) refused.notCheckedReason = "git-host:server_credential_rejected";
     return refused;
