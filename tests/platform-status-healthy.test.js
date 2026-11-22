@@ -171,12 +171,6 @@ describe('the DEPLOY path never reads `healthy` (an honest false must not fail a
       assert.equal(r.stdout, 'f'.repeat(40), `${file} reads the top-level commit`);
     }
   });
-  it('blue-green-restart.sh and secrets-apply.sh read the same commit', () => {
-    const bg = run(`${fn('blue-green-restart.sh', 'extract_commit')}\nextract_commit "$(curl -s x)"`);
-    assert.equal(bg.stdout.trim(), 'f'.repeat(40));
-    const sa = spawnSync('bash', ['-c', `BODY="$(curl -s x)"; printf '%s' "$BODY" | sed -n 's/.*"commit":"\\([0-9a-f]\\{7,40\\}\\)".*/\\1/p' | head -n 1`], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
-    assert.equal(sa.stdout.trim(), 'f'.repeat(40));
-  });
   // Read-only scan of the tree. Comments are dropped, so prose about "healthy" is not a read.
   const READS_HEALTHY = /["']healthy["']|\.healthy\b|\bhealthy:\s*(true|false)|payload\.healthy/;
   const scanFor = (roots) => {

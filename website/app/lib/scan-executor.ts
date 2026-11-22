@@ -20,6 +20,7 @@ import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSum
 import { changedLines, lineInChange } from "./changed-lines";
 import { planDiffScope } from "./diff-scope";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
+import { readBlob } from "./gluecron-client";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("./repo-url") as {
   parseHostedRepoUrl: (raw: unknown) => { host: "github" | "gluecron"; owner: string; repo: string } | null;
@@ -38,6 +39,15 @@ const { decidePaidSession } = require("./paid-session") as {
   decidePaidSession: (p: { capability: string; session: { paid: boolean; tier: string; repoUrl: string }; target: { repoUrl: string } }) => { ok: true; targetKey: string } | { ok: false; reason: string };
 };
 
+// The bounded read of changed files over the per-file limit (oversize-read.js, the one home of its limits).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { readOversizeChanged, OVERSIZE_READ_MAX_RESPONSE_BYTES } = require("./oversize-read") as {
+  readOversizeChanged: (
+    candidates: Array<{ path: string; headSize: number; baseSize?: number }>,
+    read: (path: string, side: "head" | "base") => Promise<{ state: string; content: string; status?: number | string | null }>,
+  ) => Promise<{ read: Map<string, { content: string; baseContent?: string }>; unread: Map<string, string>; baseUnread: Map<string, string> }>;
+  OVERSIZE_READ_MAX_RESPONSE_BYTES: number;
+};
 // The verdict and budget numbers a paid scan stores as payment-intent metadata
 // (GT-3.12), from the one definition in gate-verdict.js.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -119,6 +129,14 @@ export function capChangedFirst(
   return { kept, changedBeyondCap: unreadPaths.length, unreadPaths };
 }
 
+/** `{reason: count}` over every changed path that stayed unread; a path with no recorded reason hit the file cap. */
+function unreadByReason(unread: string[], reasons: Map<string, string>, beyondCap: string[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const p of unread) { const r = reasons.get(p) ?? "file-cap"; out[r] = (out[r] ?? 0) + 1; }
+  if (beyondCap.length > 0) out["file-cap"] = (out["file-cap"] ?? 0) + beyondCap.length;
+  return out;
+}
+
 interface ScanModuleResult {
   name: string;
   status: "passed" | "failed" | "skipped";
@@ -176,7 +194,9 @@ export interface ScanResult {
   /** true: a base was known and every changed path was loaded; false: a base was known and at least one changed path was not; null: no base (or no usable one) */
   changedAllRead?: boolean | null;
   /** set only when changedAllRead is false: how many changed paths were not read (null = unknowable, the head read was cut at the wide cap) and up to 20 of them, sorted */
-  changedUnread?: { count: number | null; paths: string[] };
+  changedUnread?: { count: number | null; paths: string[]; byReason?: Record<string, number> };
+  /** oversize changed files that were read but whose base version was not: judged as wholly changed; said by gate-verdict.js `baseUnreadOf` */
+  baseUnread?: { count: number; paths: string[] };
   /** true only on an engine-tier pull-request scan whose changed set could not be established (`changedAllRead` null): gate-verdict.js reads it as not judged, never a pass */
   changedSetUnknown?: boolean;
   /** listed files never read, split by the reader's reason (null when every listed file was read, or the read does not record it); said on every report surface by gate-verdict.js `unreadFilesOf` */
@@ -518,7 +538,9 @@ export async function runScan(
   // is enforced and the verdict says so.
   let changedFiles: Map<string, ReturnType<typeof changedLines>> | null = null;
   let changedAllRead: boolean | null = null;
-  let changedUnread: { count: number | null; paths: string[] } | undefined;
+  let changedUnread: { count: number | null; paths: string[]; byReason?: Record<string, number> } | undefined;
+  // Read oversize changed files whose base version could not be read: judged as wholly changed (said in the report).
+  let baseUnread: { count: number; paths: string[] } | undefined;
   let deletedFiles: string[] = [];
   // The base load is a refinement: skipped when the head load already lost
   // files to the host (the host is struggling) or the deadline has passed, so
@@ -579,6 +601,9 @@ export async function runScan(
       // Changed paths no scan can read: a path on both sides with a digest on only one (it became, or
       // stopped being, binary or over the per-file byte cap). Counted as changed and unread, never as read.
       const unreadableChanged: string[] = [];
+      const unreadReason = new Map<string, string>(); // path -> why it stayed unread (oversize-read.js reasons)
+      const baseUnreadPaths: string[] = [];
+      const oversizeCandidates: Array<{ path: string; headSize: number; baseSize?: number }> = [];
       if (byDigest && headD && baseD && headContentOf && baseContentOf) {
         const have = new Set(fileContents.map((f) => f.path));
         readable = [...fileContents];
@@ -589,7 +614,26 @@ export async function runScan(
           if (have.has(p)) continue;
           const text = headContentOf(p);
           if (text !== undefined) readable.push({ path: p, content: text });
-          else unreadableChanged.push(p);
+          else if (loaded.oversizeSizes && loaded.oversizeSizes.has(p)) oversizeCandidates.push({ path: p, headSize: loaded.oversizeSizes.get(p) as number, baseSize: baseLoaded?.oversizeSizes?.get(p) });
+          else { unreadableChanged.push(p); unreadReason.set(p, "not-readable"); }
+        }
+        // Changed text files over the per-file limit are read one by one, bounded (oversize-read.js); what
+        // is past a bound, or fails, stays changed and unread with its reason.
+        if (oversizeCandidates.length > 0) {
+          const baseHost = baseRef as string;
+          const got = await readOversizeChanged(oversizeCandidates, async (p, side) => {
+            if (Date.now() >= deadlineMs) return { state: "unreadable", content: "" };
+            return readBlob(owner, repo, p, side === "head" ? ref : baseHost, token, { host, maxBytes: OVERSIZE_READ_MAX_RESPONSE_BYTES });
+          });
+          for (const [p, v] of got.read) {
+            readable.push({ path: p, content: v.content });
+            if (v.baseContent !== undefined) baseByPath.set(p, v.baseContent);
+          }
+          for (const [p, why] of got.unread) { unreadableChanged.push(p); unreadReason.set(p, why); }
+          // A read file whose base could not be read is judged as wholly changed: said in the report.
+          for (const p of got.baseUnread.keys()) if (got.read.has(p)) baseUnreadPaths.push(p);
+          // Read now, so no longer "never read": the report must not count them as unread.
+          if (loaded.unreadFiles) loaded.unreadFiles.oversize = Math.max(0, loaded.unreadFiles.oversize - got.read.size);
         }
         const headListed = new Set(files);
         for (const p of baseD.keys()) if (!headD.has(p) && headListed.has(p)) unreadableChanged.push(p);
@@ -628,11 +672,12 @@ export async function runScan(
       // With digests on both sides the changed set is complete, so the count is exact and a cut head read
       // no longer makes the answer unknown.
       const setComplete = byDigest || !headCutAtWideCap;
+      if (baseUnreadPaths.length > 0) baseUnread = { count: baseUnreadPaths.length, paths: [...baseUnreadPaths].sort().slice(0, 20) };
       const unreadCount = capped.changedBeyondCap + unreadableChanged.length;
       if (unreadCount > 0) changedAllRead = false;
       else changedAllRead = setComplete ? true : null;
       changedUnread = changedAllRead === false
-        ? { count: setComplete ? unreadCount : null, paths: [...unreadableChanged, ...capped.unreadPaths].slice(0, 20) }
+        ? { count: setComplete ? unreadCount : null, paths: [...unreadableChanged, ...capped.unreadPaths].slice(0, 20), byReason: unreadByReason(unreadableChanged, unreadReason, capped.unreadPaths) }
         : undefined;
       // The repository was capped whenever more files were read than the cap, changed ones or not.
       if (unreadableChanged.length > 0 && capped.changedBeyondCap === 0) {
@@ -729,6 +774,7 @@ export async function runScan(
     changedFiles: changedFiles ? changedFiles.size : null,
     changedAllRead,
     ...(changedUnread ? { changedUnread } : {}),
+    ...(baseUnread ? { baseUnread } : {}),
     // A pull-request scan on an engine tier whose changed set is unknown AND whose head read was incomplete
     // (cut at a cap, or files the host would not give) cannot say the change was judged (KI 182). A fully
     // read head with no usable base is enforced whole-repo, so every file was judged: not this.
