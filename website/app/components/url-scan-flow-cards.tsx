@@ -306,7 +306,18 @@ export function RecommendationCard({ rec }: { rec: Recommendation }) {
  * Renders nothing when the scan carries no module breakdown (an older
  * cached/shared result, or a scan with zero live modules run).
  */
-export function ModuleChecksCard({ moduleChecks }: { moduleChecks?: ModuleCheckSummary[] }) {
+/**
+ * The human sentence for a check: the title of the finding it raised when there is one, else its id's last
+ * segment as words. The rule id stays beside it, labelled, because customers use it in .gatetestignore.
+ */
+function checkTitle(name: string, titles?: Record<string, string>): string {
+  if (titles && titles[name]) return titles[name];
+  const tail = name.split(":").pop() || name;
+  const words = tail.replace(/[-_]+/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Check";
+}
+
+export function ModuleChecksCard({ moduleChecks, titles }: { moduleChecks?: ModuleCheckSummary[]; titles?: Record<string, string> }) {
   if (!moduleChecks || moduleChecks.length === 0) return null;
   return (
     <div className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6">
@@ -328,17 +339,12 @@ export function ModuleChecksCard({ moduleChecks }: { moduleChecks?: ModuleCheckS
             ) : m.checks.length === 0 ? (
               <p className="text-xs text-muted italic mt-1">no applicable checks on this page</p>
             ) : (
-              <ul className="mt-1.5 flex flex-wrap gap-1.5">
+              <ul className="mt-1.5 space-y-1.5">
                 {m.checks.map((c) => (
-                  <li
-                    key={c.name}
-                    className={`text-xs font-mono px-2 py-0.5 rounded-md ring-1 ring-inset ${
-                      c.passed
-                        ? "bg-emerald-500/15 text-emerald-200 ring-emerald-400/40"
-                        : "bg-rose-500/15 text-rose-200 ring-rose-400/40"
-                    }`}
-                  >
-                    {c.passed ? "✓" : "✗"} {c.name}
+                  <li key={c.name} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
+                    <span className={c.passed ? "text-emerald-300" : "text-rose-300"} aria-label={c.passed ? "passed" : "failed"}>{c.passed ? "✓" : "✗"}</span>
+                    <span className="text-foreground">{checkTitle(c.name, titles)}</span>
+                    <span className="text-xs text-muted">Rule <code className="font-mono">{c.name}</code></span>
                   </li>
                 ))}
               </ul>

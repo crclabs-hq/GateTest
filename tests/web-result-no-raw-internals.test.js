@@ -310,3 +310,43 @@ test('the Merjax commit status prints an engine error as the customer sentence, 
   assert.doesNotMatch(p.summary, /ECONNREFUSED|10\.0\.0\.5|\/var/);
   assert.match(p.summary, /could not complete on this scan/);
 });
+
+test('the stored summary of a scan row: authored shapes pass, a raw stored error maps (read-side routing)', () => {
+  assert.equal(copy.customerScanSummary('125 modules, 3 issues'), '125 modules, 3 issues');
+  assert.equal(copy.customerScanSummary('125 modules, 3 issues — Partial — 2 of 20 modules did not complete'), '125 modules, 3 issues — Partial — 2 of 20 modules did not complete');
+  assert.equal(copy.customerScanSummary('Cannot access repository o/r: connect ECONNREFUSED 10.0.0.5:443 (not checked: no findings were produced about this repository)'), 'could not complete on this scan');
+  assert.equal(copy.customerScanSummary('Cannot access o/r: repository not found (check the owner and name)'), 'Cannot access o/r: repository not found (check the owner and name)');
+  assert.equal(copy.customerScanSummary(copy.customerReason('ENOENT /var/x', undefined, 'failed')), 'could not complete on this scan', 'idempotent on what the executor stores');
+  assert.equal(copy.customerScanSummary(null), 'could not complete on this scan');
+});
+test('fix errors never echo a credential-shaped token; root cause coerces and drops unknown fields', () => {
+  for (const raw of ['Skipped sk_live_4eC39HqLyjWDarjtT1zdp7dc: e', 'Failed to fix ghp_abcdefghijklmnopqrstuvwxyz0123456789: e', 'Skipped AKIAIOSFODNN7EXAMPLE: e', `Skipped ${'a'.repeat(70)}/b.js: e`, 'Skipped token: e']) assert.equal(copy.customerFixError(raw), 'could not complete on this scan', raw);
+  assert.equal(copy.customerFixError('Skipped src/a.js: e'), 'Skipped src/a.js: could not complete on this scan');
+  const rc = copy.customerRootCause({ why: { nested: '/var/x' }, evil: 'x', since: { sha: 'abc' }, class: 'k' });
+  assert.deepEqual(Object.keys(rc).sort(), ['class', 'hits', 'replay', 'since', 'why']);
+  assert.equal(rc.why, 'could not complete on this scan');
+});
+test('the API error log is redacted: URL credentials, bearer tokens, key=/token= values and known token prefixes', () => {
+  const api = require('../website/app/lib/api-error');
+  const out = api.redactForLog('connect https://user:pass@db.internal/x; Authorization: Bearer abcdef1234567890xyz; ?api_key=SECRET123&b=1; {"password": "hunter2"}; sk_live_4eC39HqLyjWDarjtT1zdp7dc; ghp_abcdefghijklmnopqrstuvwxyz0123456789');
+  for (const secret of ['user:pass', 'abcdef1234567890xyz', 'SECRET123', 'hunter2', 'sk_live_4eC39', 'ghp_abcdef']) assert.ok(!out.includes(secret), `${secret} leaked: ${out}`);
+  assert.match(out, /db\.internal/, 'the non-secret part stays');
+  const orig = console.error; let logged = '';
+  console.error = (...a) => { logged += a.join(' '); };
+  try { api.publicError(new Error('failed with token=abc12345 for sk_live_4eC39HqLyjWDarjtT1zdp7dc'), 'scan_failed', 't'); } finally { console.error = orig; }
+  assert.doesNotMatch(logged, /abc12345|sk_live_4eC39/);
+});
+test('the fix PR body prints fix-run errors as customer sentences (composer)', () => {
+  const { composePrBody } = require('../website/app/lib/pr-composer');
+  const body = composePrBody({ fixes: [], errors: ['Could not generate src/a.js: connect ECONNREFUSED 10.0.0.5 at /var/lib/x.js:9', 'Skipped /var/x.js: z'], repoUrl: 'https://github.com/o/r', tier: 'scan_fix' });
+  assert.doesNotMatch(body, /ECONNREFUSED|\/var\/|10\.0\.0\.5/);
+  assert.match(body, /Could not generate src\/a\.js: could not complete on this scan/);
+});
+test('/testing and the stored-summary sources print codes and authored text, not exception strings', () => {
+  const fetchSrc = fs.readFileSync(path.join(wsite, 'app/testing/arena-fetch.ts'), 'utf8');
+  assert.match(fetchSrc, /reason: "github-unreachable"/);
+  assert.doesNotMatch(fetchSrc, /reason: err instanceof Error/);
+  const exec = fs.readFileSync(path.join(wsite, 'app/lib/scan-executor.ts'), 'utf8');
+  assert.match(exec, /const error = customerReason\(rawError, undefined, "failed"\)/);
+  assert.match(exec, /summaryText = result\.error \? customerReason\(result\.error/);
+});

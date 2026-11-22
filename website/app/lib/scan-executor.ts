@@ -21,6 +21,7 @@ import { changedLines, lineInChange } from "./changed-lines";
 import { planDiffScope } from "./diff-scope";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
 import { readBlob } from "./gluecron-client";
+import { customerReason } from "./not-checked-copy";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("./repo-url") as {
   parseHostedRepoUrl: (raw: unknown) => { host: "github" | "gluecron"; owner: string; repo: string } | null;
@@ -256,7 +257,11 @@ function scopedEngineFailure(requested: string[] | undefined, engineMeta?: Recor
   return `module-scoped scan could not run (${String(engineMeta.error)}); not checked: ${requested.join(", ")}`;
 }
 
-function emptyResult(startTime: number, error: string, authSource?: string | null): ScanResult {
+function emptyResult(startTime: number, rawError: string, authSource?: string | null): ScanResult {
+  // The result's `error` reaches the dashboard, /api/scan/status, /api/v1/scan and the playground: it is the
+  // customer sentence (an authored one passes, e.g. the typed not-found); the engine's text goes to the log.
+  console.error("[scan-executor] scan could not run:", rawError);
+  const error = customerReason(rawError, undefined, "failed");
   return {
     status: "failed",
     modules: [],
@@ -941,7 +946,10 @@ export async function runScanJob(params: {
       const resultsJson = JSON.stringify([...result.modules, ...deferredModulesForStorage(result)]);
       const modulesRun = result.modules.map((m) => m.name);
       const cutSentence = partialSentence(result);
-      const summaryText = result.error || `${result.totalModules} modules, ${result.totalIssues} issues${cutSentence ? ` — ${cutSentence}` : ""}`;
+      // The customer-visible summary of a failed run is an authored sentence (dashboard and /api/scan/status print it);
+      // the raw engine text goes to the server log. No new column: the sentence is stored in `summary`, as before.
+      if (result.error) console.error("[scan-executor] scan failed:", result.error);
+      const summaryText = result.error ? customerReason(result.error, undefined, "failed") : `${result.totalModules} modules, ${result.totalIssues} issues${cutSentence ? ` — ${cutSentence}` : ""}`;
       const durationMs = result.duration;
 
       await sql`UPDATE scans SET

@@ -581,6 +581,12 @@ html {
 @media (min-width: 1024px) {
   .v2-wrap { padding-left: 88px; }
 }
+/* /web: on a phone the empty band above the hero pushes the scan form onto the fold, where the fixed support
+   launcher (components/ChatWidget.tsx) sits over the input and the Scan button. Pulling the hero up keeps the
+   whole form above the launcher at 390x844. (An unlayered .v2-wrap margin beats a Tailwind utility, so a class.) */
+@media (max-width: 639px) {
+  .v2-wrap.v2-wrap-pull-up { margin-top: -8rem; }
+}
 /* A narrower, prose-width wrap for text-heavy pages (docs, legal, glossary)
    — no fixed left rail to clear, and a shorter line length reads better. */
 .v2-wrap-narrow {

@@ -72,6 +72,8 @@ const ALLOWED = Object.freeze([
   // cveFeed (src/modules/cve-feed.js): counts only.
   { re: /^(?:NOT CHECKED: )?(\d+) dependencies not queried \(deadline or failed batch\), (\d+) advisories without detail(?:; no vulnerability found in the \d+ queried)?$/, out: (m) => `${m[1]} dependencies not queried (deadline or failed batch), ${m[2]} advisories without detail` },
   { re: /^(?:NOT CHECKED: )?(\d+) advisories without detail$/, out: (m) => `${m[1]} advisories without detail` },
+  // A repository that does not exist: the typed RepoNotFoundError text (gluecron-client.ts) after our own prefix.
+  { re: /^Cannot access (?:repository )?([\w.-]{1,100}\/[\w.-]{1,100}): (repository not found \(check the owner and name\)|repository or ref not found \(check the owner, name and ref\))$/, out: (m) => `Cannot access ${m[1]}: ${m[2]}` },
   // The sentence customerCoverageReason() builds; matched so routing it twice is harmless.
   { re: /^the git host answered HTTP (\d{3})$/, out: (m) => `the git host answered HTTP ${m[1]}` },
   { re: new RegExp(`^the (${GRADE_CHECKS}) check (did not finish|did not run|did not report a result|failed to run|was skipped)$`), out: (m) => `the ${m[1]} check ${m[2]}` },
@@ -120,6 +122,8 @@ function allowedSentence(reason) {
   if (typeof reason !== 'string') return null;
   const t = reason.trim();
   if (t.length === 0 || t.length > 200) return null;
+  // Idempotent: a class phrase this module already produced (stored in a row, or routed twice) is itself.
+  if (Object.values(PHRASES).includes(t)) return t;
   const canonical = ALLOWED_SKIPS.get(t.toLowerCase());
   if (canonical) return canonical;
   if (/^AI review /i.test(t)) return 'AI review was not available on this scan';
@@ -192,8 +196,14 @@ function customerCoverageReason(reason) {
  * wording becomes the class sentence.
  */
 function customerRootCause(rootCause) {
-  if (!rootCause || typeof rootCause.why !== 'string') return rootCause;
-  const why = rootCause.why;
+  if (!rootCause || typeof rootCause !== 'object') return rootCause;
+  // Only the fields the comment renders survive; `why` is coerced to a string.
+  const base = { class: rootCause.class, since: rootCause.since, replay: rootCause.replay, hits: rootCause.hits };
+  const why = String(rootCause.why == null ? '' : rootCause.why);
+  return customerRootCauseWhy(base, why);
+}
+
+function customerRootCauseWhy(rootCause, why) {
   const config = /^config error: ([\w-]{1,60}) — /.exec(why);
   if (config) return { ...rootCause, why: `config error: ${config[1]} — the module could not complete on this scan` };
   const budget = /^budget-limited: ([\w-]{1,60}) — /.exec(why);
@@ -202,14 +212,35 @@ function customerRootCause(rootCause) {
   if (found) return { ...rootCause, why: `${found[1]} new ${found[2]} finding${found[1] === '1' ? '' : 's'}${found[3] || ''}` };
   const tests = /^unit tests: (\d{1,6}) failing, /.exec(why);
   if (tests) return { ...rootCause, why: `unit tests: ${tests[1]} failing` };
-  if (why === 'unknown — gate blocked with no classified cause') return rootCause;
+  if (why === 'unknown — gate blocked with no classified cause') return { ...rootCause, why };
   return { ...rootCause, why: customerReason(why, undefined, 'failed') };
+}
+
+/**
+ * The summary line of a stored scan row (dashboard, /api/scan/status). A finished run's summary is authored
+ * ("N modules, M issues[ — Partial …]"); a failed run's is the sentence customerReason produced at write time;
+ * a row stored before that fix may hold the engine's raw text, which maps to the class sentence.
+ */
+function customerScanSummary(summary) {
+  const t = typeof summary === 'string' ? summary.trim() : '';
+  const m = /^(\d{1,6}) modules?, (\d{1,6}) issues?(?: — ((?:Partial|Not checked)[^\n]{0,300}))?$/.exec(t);
+  if (m && !(m[3] && FORBIDDEN_LOCATION.test(m[3]))) return t;
+  // A raw stored error is a failure: the class words could misfire on it ("repository"), so no class guess.
+  return allowedSentence(t) || PHRASES.failed;
 }
 
 /** A path in the customer's repository: relative, no `..`, and none of the places a server keeps its own files. */
 const FORBIDDEN_LOCATION = /(^|[\s(`'"=])(\/|~|[A-Za-z]:[\\/])|\/(var|tmp|home|opt|etc|usr|root|proc)\/|node_modules\/\.cache|\.\.\//;
+const KNOWN_EXTENSIONS = new Set(['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs', 'json', 'py', 'go', 'rs', 'java', 'rb', 'php', 'cs', 'kt', 'swift', 'md', 'yml', 'yaml', 'toml', 'css', 'scss', 'html', 'sql', 'sh', 'tf', 'xml', 'lock', 'txt', 'vue', 'svelte', 'c', 'h', 'cpp', 'hpp', 'env', 'ini', 'cfg', 'gradle', 'dockerfile']);
+/** A path segment that is a credential's shape (the secrets module's known prefixes) or a long token with no dot. */
+const CREDENTIAL_SEGMENT = /^(?:sk|pk|rk)_(?:live|test)_|^gh[pousr]_|^github_pat_|^xox[abprs]-|^AKIA[0-9A-Z]{12,}|^AIza[\w-]{20,}|^eyJ[\w-]{10,}|^glpat-|^npm_[A-Za-z0-9]{20,}/;
 function isRepoRelativePath(p) {
-  return typeof p === 'string' && /^[\w@.+-]+(?:\/[\w@.+-]+)*$/.test(p) && p.length <= 200 && !FORBIDDEN_LOCATION.test(p) && !p.startsWith('.cache');
+  if (typeof p !== 'string' || p.length > 200 || !/^[\w@.+-]+(?:\/[\w@.+-]+)*$/.test(p) || FORBIDDEN_LOCATION.test(p) || p.startsWith('.cache')) return false;
+  const segments = p.split('/');
+  if (segments.some((seg) => CREDENTIAL_SEGMENT.test(seg) || (seg.length > 64 && !seg.includes('.')))) return false;
+  // A file path has a directory or a known file extension; a bare word or token is not one.
+  const ext = (segments[segments.length - 1].split('.').pop() || '').toLowerCase();
+  return segments.length > 1 || (segments[0].includes('.') && KNOWN_EXTENSIONS.has(ext)) || /^(?:Dockerfile|Makefile|LICENSE)$/.test(segments[0]);
 }
 
 /** A finding's detail line is `path[:line[:col]]: text`: a repo-relative FILE path (it has a directory or an extension), then the rule's own text. */
@@ -292,6 +323,7 @@ function customerSummary(summary, notCheckedCount, totalModules) {
 }
 
 module.exports = {
+  customerScanSummary,
   isRepoRelativePath,
   customerSummary,
   customerRootCause,

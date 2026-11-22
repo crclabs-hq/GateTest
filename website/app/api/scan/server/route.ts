@@ -252,7 +252,8 @@ export async function POST(req: NextRequest) {
 
   const modules: ModResult[] = results.map((r, i) => {
     if (r.status === "fulfilled") return r.value;
-    return { name: ["ssl", "headers", "dns", "performance"][i], label: "", status: "failed" as const, checks: 1, issues: 1, details: [`error: ${r.reason?.message || "Failed"}`] };
+    console.error("[scan/server] check failed:", r.reason instanceof Error ? r.reason.message : String(r.reason));
+    return { name: ["ssl", "headers", "dns", "performance"][i], label: "", status: "failed" as const, checks: 1, issues: 1, details: ["error: this check did not complete"] };
   });
 
   const totalIssues = modules.reduce((s, m) => s + m.issues, 0);

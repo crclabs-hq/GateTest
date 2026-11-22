@@ -99,7 +99,7 @@ import { runTier } from "@/app/lib/scan-modules";
 import { runConsensus, renderConsensusReport } from "@/app/lib/multi-agent-consensus";
 import type { ConsensusResult } from "@/app/lib/multi-agent-consensus";
 import { isOpenAiConfigured } from "@/app/lib/openai-client";
-import { publicError } from "@/app/lib/api-error";
+import { publicError, redactForLog } from "@/app/lib/api-error";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { resolveConsensusGate } = require("@/app/lib/consensus-gate") as {
   resolveConsensusGate: (opts: { consensusRequested: boolean; tierIsNuclear: boolean; openAiConfigured: boolean }) => { useConsensus: boolean; reason: string | null };
@@ -700,6 +700,15 @@ const MAX_AI_INVOCATIONS = 1000;
 // "SSL alert number 80" which hits hard when undici's keep-alive pool gets
 // poisoned by a single bad socket and subsequent parallel writes inherit the
 // failure. Retry with a fresh request (and jitter) to sidestep the pool.
+/**
+ * A failed step's customer-visible reason: the step did not complete. The exception's own text goes to the
+ * server log (redacted), never into the response, the PR body or the fix report.
+ */
+function stepFailure(step: string, err: unknown): string {
+  console.error(`[scan/fix] ${step} failed:`, redactForLog(err instanceof Error ? err.message : String(err)));
+  return "the step did not complete";
+}
+
 function isRetryableNetworkError(err: unknown): boolean {
   if (!err) return false;
   const msg = err instanceof Error ? err.message : String(err);
@@ -1948,7 +1957,7 @@ export async function POST(req: NextRequest) {
           errors.push(`Could not generate ${filePath}: empty response`);
         }
       } catch (err) {
-        errors.push(`Could not generate ${filePath}: ${err instanceof Error ? err.message : "unknown"}`);
+        errors.push(`Could not generate ${filePath}: ${stepFailure("generate fix", err)}`);
       }
       return;
     }
@@ -2045,7 +2054,7 @@ export async function POST(req: NextRequest) {
                 outcome: "claude-error",
                 validationReason: null,
                 qualityIssues: [],
-                claudeError: err instanceof Error ? err.message : "unknown",
+                claudeError: stepFailure("fix attempt", err),
               });
             }
           }
@@ -2401,7 +2410,7 @@ export async function POST(req: NextRequest) {
   }).catch((err) => {
     // Failing the WHOLE batch shouldn't kill the PR. Log and proceed
     // with no generated tests.
-    const message = err instanceof Error ? err.message : "test generation failed";
+    const message = stepFailure("test generation", err);
     errors.push(`Test generation failed (no regression tests added): ${message}`);
     return { tests: [] as Array<{ path: string; content: string; sourceFile: string }>, skipped: [] as Array<{ sourceFile: string; reason: string }>, summary: `test generation: failed (${message})` };
   });
@@ -2601,7 +2610,7 @@ export async function POST(req: NextRequest) {
         } catch (commitErr) {
           // Treat commit failure the same as generation failure — surface
           // in PR body as advisory, do not block the PR.
-          const msg = commitErr instanceof Error ? commitErr.message : "commit failed";
+          const msg = stepFailure("ciso commit", commitErr);
           errors.push(`CISO report commit failed (report not attached to PR): ${msg}`);
           cisoReportDescriptor = { failed: true };
           cisoReportSummary = `ciso: commit failed (${msg})`;
@@ -2619,7 +2628,7 @@ export async function POST(req: NextRequest) {
       } catch (err) {
         // Generation failed entirely — Claude error, mapping crash, etc.
         // Customer still gets the fixes; PR body gets a soft advisory.
-        const msg = err instanceof Error ? err.message : "ciso report failed";
+        const msg = stepFailure("ciso report", err);
         errors.push(`CISO report generation failed (report not attached to PR): ${msg}`);
         cisoReportDescriptor = { failed: true };
         cisoReportSummary = `ciso: failed (${msg})`;
@@ -2646,7 +2655,7 @@ export async function POST(req: NextRequest) {
           forensicSummary = `forensic: ${forensic.diagnosed} finding(s) diagnosed, ${forensic.skipped} skipped, executive summary ${forensic.executiveSummary ? "included" : "not generated"} — ${path}`;
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "forensic report failed";
+        const msg = stepFailure("forensic report", err);
         errors.push(`Forensic diagnosis report failed (report not attached to PR): ${msg}`);
         forensicSummary = `forensic: failed (${msg})`;
       }
@@ -2801,7 +2810,7 @@ export async function POST(req: NextRequest) {
           : `architecture: skipped (${arch.reason})`;
         fixReport.architecture = { state: "ok", markdown: renderArchitectureComment(arch) };
       } catch (err) {
-        const message = err instanceof Error ? err.message : "architecture annotator failed";
+        const message = stepFailure("architecture annotator", err);
         errors.push(`Architecture annotation failed (no report posted): ${message}`);
         architectureSummary = `architecture: failed (${message})`;
         fixReport.architecture = { state: "failed", reason: message };
@@ -2874,7 +2883,7 @@ export async function POST(req: NextRequest) {
         } catch (confErr) {
           // Non-critical — fix shipped, pair review recorded, only the
           // confidence summary failed.
-          const message = confErr instanceof Error ? confErr.message : "confidence report failed";
+          const message = stepFailure("confidence report", confErr);
           errors.push(`Confidence report failed (no comment posted): ${message}`);
           confidenceSummary = `confidence: failed (${message})`;
           fixReport.confidence = { state: "failed", reason: message };
@@ -2883,7 +2892,7 @@ export async function POST(req: NextRequest) {
         // Non-critical — PR + verification already recorded. Pair review
         // is a $199-tier value-add; if the model is degraded, the rest
         // of the deliverable still ships.
-        const message = err instanceof Error ? err.message : "pair review failed";
+        const message = stepFailure("pair review", err);
         errors.push(`Pair review failed (no critique posted): ${message}`);
         pairReviewSummary = `pair review: failed (${message})`;
         fixReport.pairReview = { state: "failed", reason: message };

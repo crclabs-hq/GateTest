@@ -14,6 +14,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import https from "https";
 import { getDb } from "../../../lib/db";
+import { customerScanSummary } from "@/app/lib/not-checked-copy";
 
 // GT-F.99: a CI fix recorded as ci_fix.not_checked is told to the customer here.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -213,7 +214,7 @@ export async function GET(req: NextRequest) {
           gradeWithheld,
           ...verdictFields,
           ciFix,
-          error: dbStatus === "failed" ? (scan.summary || "Scan failed") : null,
+          error: dbStatus === "failed" ? (scan.summary ? customerScanSummary(scan.summary) : "Scan failed") : null,
         });
       }
 

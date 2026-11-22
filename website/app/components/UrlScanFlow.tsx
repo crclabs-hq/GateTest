@@ -577,7 +577,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
 
           {/* Issue #648 item 4 — free regardless of `result.preview`: check
               NAMES are not the paid part, only the fix guidance below is. */}
-          <ModuleChecksCard moduleChecks={result.moduleChecks} />
+          <ModuleChecksCard moduleChecks={result.moduleChecks} titles={Object.fromEntries(result.findings.map((f) => [f.ruleKey, f.title]))} />
 
           {result.findings.length > 0 ? (
             <div>

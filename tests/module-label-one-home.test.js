@@ -20,7 +20,7 @@ test('every registry module has a customer label that is not its id and has no c
   for (const id of IDS) {
     const label = moduleLabel(id);
     assert.ok(label && label.length > 1, id);
-    assert.doesNotMatch(label, /[a-z][A-Z]/, `${id} -> ${label}`);
+    assert.doesNotMatch(label, /^[a-z]+[A-Z][A-Za-z]*$/, `${id} -> ${label} reads as a camelCase id`);
     if (/[a-z][A-Z]/.test(id)) assert.notEqual(label, id, id);
   }
 });
@@ -73,4 +73,23 @@ test('a label-table constant name is not declared outside module-label.js', () =
     if (rel === 'app/lib/module-label.js') continue;
     assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /\b(?:const|let|var|export const)\s+MODULE_LABELS\b/, rel);
   }
+});
+
+test('no label spells an acronym in Title case, and the listed bad labels read right', () => {
+  const ACR = ['TLS', 'SQL', 'CSS', 'API', 'CVE', 'XSS', 'SSRF', 'CSRF', 'PII', 'JWT', 'CORS', 'DNS', 'HTTP', 'SEO', 'CI', 'IaC', 'SBOM', 'OWASP', 'MCP', 'AI', 'URL', 'HTML', 'JSON', 'YAML', 'PR', 'WP', 'PHP', 'IDOR', 'EOL', 'ReDoS', 'OpenAPI', 'tRPC', 'XML-RPC', 'C#', 'TypeScript'];
+  const wrong = new Map(ACR.map((a) => [a.toLowerCase(), a]));
+  for (const id of IDS) {
+    for (const word of moduleLabel(id).split(/[\s/+-]+/).filter(Boolean)) {
+      const right = wrong.get(word.toLowerCase());
+      if (right && word !== right && word !== word.toLowerCase()) assert.fail(`${id}: "${word}" in "${moduleLabel(id)}" should read "${right}"`);
+    }
+  }
+  const expect = { csharp: 'C#', typescriptStrictness: 'TypeScript Strictness', nPlusOne: 'N+1 Queries', openapiDrift: 'OpenAPI Drift', redos: 'ReDoS', logPii: 'Log PII', liveIdor: 'Live IDOR', trpcContract: 'tRPC Contract', wpXmlrpcExposed: 'WP XML-RPC Exposed', wpPhpVersionEol: 'WP PHP Version EOL', crossFileTaint: 'Cross-File Taint', datetimeBug: 'Date/Time Bugs', zodSchemaPresence: 'Schema Validation Presence' };
+  for (const [id, label] of Object.entries(expect)) assert.equal(moduleLabel(id), label, id);
+  assert.doesNotMatch(IDS.map(moduleLabel).join(' '), /\bZod\b/, 'no third-party product name');
+});
+test('positive control: the acronym check would catch "Tls" and "Sql"', () => {
+  const hit = (label) => label.split(/[\s/+-]+/).some((w) => ({ tls: 'TLS', sql: 'SQL' })[w.toLowerCase()] && w !== w.toUpperCase() && w !== w.toLowerCase());
+  assert.equal(hit('Tls Security'), true);
+  assert.equal(hit('SQL Migrations'), false);
 });

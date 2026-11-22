@@ -28,6 +28,21 @@ const API_ERROR_COPY = Object.freeze({
   sales_paused: 'Paid scans are paused. The free scan, App and CLI keep working.',
 });
 
+/**
+ * A small local redactor for the one log line below (no shared redactor exists on this branch; GT-S.17 is
+ * planned). It masks URL credentials, bearer tokens, `key=`/`token=`/`password=` style values (query string,
+ * JSON or header form) and the secrets module's known token prefixes, and caps the length.
+ * @param {string} text @returns {string}
+ */
+function redactForLog(text) {
+  return String(text)
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1[redacted]@')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [redacted]')
+    .replace(/((?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|passwd|pwd|authorization|signature|key)["']?\s*[:=]\s*["']?)[^\s"'&,;}]{3,}/gi, '$1[redacted]')
+    .replace(/\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}|\bgh[pousr]_[A-Za-z0-9]{16,}|\bgithub_pat_[A-Za-z0-9_]{16,}|\bxox[abprs]-[A-Za-z0-9-]{8,}|\bAKIA[0-9A-Z]{12,}|\beyJ[\w-]{10,}\.[\w-]{6,}\.[\w-]{3,}|\bglpat-[\w-]{12,}/g, '[redacted]')
+    .slice(0, 500);
+}
+
 /** @param {unknown} code @returns {boolean} */
 function isKnownApiErrorCode(code) {
   return typeof code === 'string' && Object.prototype.hasOwnProperty.call(API_ERROR_COPY, code);
@@ -38,7 +53,7 @@ function isKnownApiErrorCode(code) {
  * @param {unknown} err @param {string} code @param {string} [where]
  */
 function publicError(err, code, where) {
-  console.error(`[api-error] ${code}${where ? ` ${where}` : ''}:`, err instanceof Error ? err.message : String(err));
+  console.error(`[api-error] ${code}${where ? ` ${where}` : ''}:`, redactForLog(err instanceof Error ? err.message : String(err)));
   return { error: API_ERROR_COPY[isKnownApiErrorCode(code) ? code : 'server_error'], code: isKnownApiErrorCode(code) ? code : 'server_error' };
 }
 
@@ -52,4 +67,4 @@ function customerApiError(body, fallback) {
   return isKnownApiErrorCode(code) ? API_ERROR_COPY[/** @type {string} */ (code)] : fallback;
 }
 
-module.exports = { API_ERROR_COPY, isKnownApiErrorCode, publicError, customerApiError };
+module.exports = { API_ERROR_COPY, isKnownApiErrorCode, publicError, customerApiError, redactForLog };

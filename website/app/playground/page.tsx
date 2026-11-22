@@ -356,7 +356,7 @@ function LockedModuleChip({ mod, delay }: { mod: LockedModule; delay: number }) 
   }, [delay]);
   return (
     <div
-      title={`${mod.name}: not in the free suite`}
+      title={`${moduleLabel(mod.name)}: not in the free suite`}
       className="rounded-lg border border-border section-alt px-2.5 py-1.5 flex items-center gap-1.5 transition-all duration-300"
       style={{ opacity: visible ? 1 : 0, transform: visible ? "scale(1)" : "scale(0.9)" }}
     >
@@ -364,7 +364,7 @@ function LockedModuleChip({ mod, delay }: { mod: LockedModule; delay: number }) 
         <rect x="5" y="11" width="14" height="9" rx="1.5" />
         <path d="M8 11V8a4 4 0 0 1 8 0v3" />
       </svg>
-      <span className="text-2xs text-muted font-mono truncate">{mod.name}</span>
+      <span className="text-2xs text-muted truncate">{moduleLabel(mod.name)}</span>
     </div>
   );
 }

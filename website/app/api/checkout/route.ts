@@ -227,7 +227,8 @@ export async function POST(req: NextRequest) {
     if (session.error) {
       // The provider's own message stays in the server log; the browser gets the authored sentence.
       return NextResponse.json(
-        publicError(new Error(String((session.error as Record<string, string>).message || (session.error as Record<string, string>).type || "provider error")), "checkout_failed", "stripe session"),
+        // Logged: the provider's error type, code and message only (never the rest of its response).
+        publicError(new Error(["type", "code", "message"].map((k) => (session.error as Record<string, string>)[k]).filter(Boolean).join(" ") || "provider error"), "checkout_failed", "stripe session"),
         { status: 400 }
       );
     }
