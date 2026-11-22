@@ -76,8 +76,13 @@ function unsafeRevisions(...refs) {
 // like a missing ref — right here, because the hosted workspace is a one-commit
 // seeded repository with no remote, so the reads the allow-list refuses
 // (`config --get`, `symbolic-ref`, `for-each-ref`) have no remote to report.
+// Set for the duration of one `resolveDiffBase({ hardened: true })` call (synchronous, so never interleaved): every
+// git call it makes then goes through src/core/safe-git.js, which switches off the repository's own fsmonitor and hooks.
+let hardened = false;
+
 function git(projectRoot, args, hosted = false) {
   try {
+    if (hardened) return require('./safe-git').safeGitSync(args, projectRoot, { stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).trim();
     return gitSync(args, { hosted, cwd: projectRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).trim();
   } catch { return null; } // error-ok — a missing ref or no repo is an answer, not a crash
 }
@@ -158,11 +163,18 @@ function mergeGroupBase(env = process.env) {
  * @param {(base:{ref:string, mergeBase:string, source:string})=>boolean} [opts.accept] a resolved candidate that
  *   fails this test is skipped and the next one is tried (src/core/migration-git-proof.js refuses a base that is
  *   the branch under scan)
+ * @param {boolean} [opts.hardened] run every git call through src/core/safe-git.js (a repository that is not trusted)
  * @param {boolean} [opts.remoteOnly] never fall back to a LOCAL main / master (step 6): a local branch of that name is
  *   not evidence of anything
  * @returns {{ref:string, mergeBase:string, source:string}|null}
  */
-function resolveDiffBase({ projectRoot, explicit, incrementalSince, env = process.env, hosted = false, accept = null, remoteOnly = false } = {}) {
+function resolveDiffBase(opts = {}) {
+  const prior = hardened;
+  hardened = opts.hardened === true;
+  try { return resolveDiffBaseOnce(opts); } finally { hardened = prior; }
+}
+
+function resolveDiffBaseOnce({ projectRoot, explicit, incrementalSince, env = process.env, hosted = false, accept = null, remoteOnly = false } = {}) {
   const root = projectRoot || process.cwd();
   const candidates = [];
   if (explicit) candidates.push({ ref: explicit, source: 'explicit' });

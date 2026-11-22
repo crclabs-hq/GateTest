@@ -177,6 +177,64 @@ describe('migration newness is proven by git, never assumed', () => {
     assert.ok((await scan(dir)).blocking.includes(OLD));
   });
 
+  // -- which remote may prove history: origin only ------------------------------------------------
+  it('S23 FIRE: a file that exists only on a second remote\'s (fork) default branch is NOT applied: only origin proves history', async () => {
+    const { dir } = withRemote('s23');
+    const fork = path.join(root, 's23-fork.git');
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', fork]);
+    git(dir, 'remote', 'add', 'fork', fork);
+    write(dir, ADD, NEW);
+    commit(dir, 'new, pushed only to the fork');
+    git(dir, 'push', '-q', 'fork', 'main');
+    git(dir, 'fetch', '-q', 'fork');
+    const r = await scan(dir);
+    assert.deepStrictEqual(r.blocking, [ADD], 'the fork\'s main is not a base; origin/main is, and it lacks the file');
+    assert.ok(r.notes.includes('sql:historical-destructive'), 'the old migration is proven against origin');
+  });
+
+  it('SEVERAL REMOTES, NO ORIGIN: nothing proves, so everything blocks; ONE remote that is not called origin still proves', async () => {
+    const { dir } = withRemote('multi');
+    git(dir, 'remote', 'rename', 'origin', 'upstream');
+    const only = await scan(dir);
+    assert.deepStrictEqual(only.blocking, [], 'the only remote proves history even when it is not called origin');
+    const other = path.join(root, 'multi-other.git');
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', other]);
+    git(dir, 'remote', 'add', 'fork', other);
+    const r = await scan(dir);
+    assert.deepStrictEqual(r.blocking, [OLD], 'two remotes and no origin: unproven');
+    assert.ok(r.notes.includes('sql:historical-destructive-unproven'));
+  });
+
+  it('the unproven note says that an origin which is a personal fork makes the fork\'s default branch history, and that --since names the base', async () => {
+    const dir = noRemote('forknote');
+    const checks = [];
+    await new SqlMigrationsModule().run({ addCheck(n, p, d = {}) { checks.push({ n, p, ...d }); } }, { projectRoot: dir });
+    const note = checks.find((c) => c.n === 'sql:historical-destructive-unproven');
+    assert.match(note.message, /personal fork/);
+    assert.match(note.message, /--since <ref> names the base explicitly/);
+  });
+
+  // -- a hostile repository config never runs a command through the proof's git calls ---------------
+  it('FSMONITOR: core.fsmonitor in the scanned repository\'s config is not executed by any git call the proof makes', () => {
+    const { gitProof } = require('../src/core/migration-git-proof');
+    const { dir } = withRemote('fsm');
+    const marker = path.join(root, 'fsmonitor-ran');
+    const hook = path.join(root, 'fsmonitor-hook.sh');
+    fs.writeFileSync(hook, `#!/bin/sh\necho ran >> "${marker}"\nexit 0\n`, { mode: 0o755 });
+    git(dir, 'config', 'core.fsmonitor', hook);
+    write(dir, 'untracked.sql', NEW); // gives ls-files and diff something to look at
+    // Control: an unhardened read of the same repository does run the hook (the test is sensitive).
+    execFileSync('git', ['diff', '--name-only'], { cwd: dir, stdio: 'pipe' });
+    execFileSync('git', ['ls-files', '--others', '--exclude-standard'], { cwd: dir, stdio: 'pipe' });
+    execFileSync('git', ['status', '--porcelain'], { cwd: dir, stdio: 'pipe' });
+    assert.ok(fs.existsSync(marker), 'control: plain git runs the configured fsmonitor');
+    fs.rmSync(marker);
+    const proof = gitProof(dir, {});
+    assert.strictEqual(proof.proven, true);
+    assert.strictEqual(fs.existsSync(marker), false, 'the proof\'s calls ran no fsmonitor command');
+    assert.strictEqual(proof.isNew('untracked.sql'), true);
+  });
+
   // -- unchanged: these are proven by a remote-tracking ref, so the committed history is advisory ---
   it('S2: a remote exists, local main is AHEAD of origin/main (pre-push): the unpushed file blocks, the pushed one is advisory', async () => {
     const { dir } = withRemote('s2');

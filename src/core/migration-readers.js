@@ -88,7 +88,7 @@ function readCreate(toks, i, out, top) {
   const mods = [];
   while (isWord(toks[j]) && CREATE_MODS.has(toks[j].u)) { mods.push(toks[j].u); j += 1; }
   const kind = toks[j] && toks[j].t === 'w' ? toks[j].u : '';
-  if (!['TABLE', 'VIEW', 'INDEX'].includes(kind)) return;
+  if (!['TABLE', 'INDEX'].includes(kind)) return;
   j += 1;
   let ifNotExists = false;
   if (isWord(toks[j], 'IF') && isWord(toks[j + 1], 'NOT') && isWord(toks[j + 2], 'EXISTS')) { ifNotExists = true; j += 3; }
@@ -101,21 +101,25 @@ function readCreate(toks, i, out, top) {
       if (isWord(toks[k], 'ON')) { const on = qname(toks, k + (isWord(toks[k + 1], 'ONLY') ? 2 : 1)); if (on) rec.table = on.key; break; }
     }
   }
-  if (kind === 'TABLE' && fillsFromOther(toks, q.next)) rec.plain = false; // CREATE TABLE ... AS SELECT / LIKE: not an empty table
+  if (kind === 'TABLE' && !emptyNewTable(toks, q.next)) rec.plain = false; // not provably an empty table
   out.creates.push(rec);
 }
 
-/** A CREATE TABLE that copies rows or shape from elsewhere (`AS SELECT`, `AS TABLE`, `LIKE x`) is not an empty new table. */
-function fillsFromOther(toks, from) {
+/**
+ * A table creation that is provably EMPTY when it ends: a column list, and nothing that copies rows or shape from elsewhere
+ * (`AS SELECT`, `AS TABLE`, `LIKE x`), attaches existing data (`PARTITION OF`) or takes a parent's (`INHERITS`).
+ */
+function emptyNewTable(toks, from) {
+  if (!isPunct(toks[from], '(') || isWord(toks[from + 1], 'LIKE')) return false;
   let depth = 0;
   for (let k = from; k < toks.length && k < from + 400; k += 1) {
     const t = toks[k];
-    if (isPunct(t, ';')) return false;
-    if (isPunct(t, '(')) { depth += 1; if (isWord(toks[k + 1], 'LIKE')) return true; } else if (isPunct(t, ')')) depth -= 1;
-    else if (depth === 0 && isWord(t, 'LIKE')) return true;
-    else if (depth === 0 && isWord(t, 'AS') && (isWord(toks[k + 1], 'SELECT', 'TABLE', 'WITH', 'VALUES') || isPunct(toks[k + 1], '('))) return true;
+    if (isPunct(t, ';')) return true;
+    if (isPunct(t, '(')) { depth += 1; if (isWord(toks[k + 1], 'LIKE')) return false; } else if (isPunct(t, ')')) depth -= 1;
+    else if (isWord(t, 'INHERITS') || (isWord(t, 'PARTITION') && isWord(toks[k + 1], 'OF'))) return false;
+    else if (depth === 0 && isWord(t, 'AS') && (isWord(toks[k + 1], 'SELECT', 'TABLE', 'WITH', 'VALUES') || isPunct(toks[k + 1], '('))) return false;
   }
-  return false;
+  return true;
 }
 
 function readUpdate(toks, i, out, top) {

@@ -17,18 +17,25 @@
  *             branch called main proves nothing). A base that is the branch under scan (its own upstream, a stale
  *             `origin/HEAD`, `GITHUB_BASE_REF` naming it, or a ref whose tip is HEAD) is not a base unless HEAD is a
  *             default branch by the shared name list sitting on its own remote-tracking tip.
+ *             ONLY THE REMOTE NAMED `origin` PROVES HISTORY (the one remote, when there is no origin and exactly one;
+ *             with several remotes and no origin, nothing proves). A second remote (a fork, `upstream`) never proves, even
+ *             when its default branch is ahead. A repository whose `origin` is a personal fork therefore treats the fork's
+ *             default branch as history; `--since <ref>` names the base explicitly.
  *   unproven  no git, or no such base (a shallow pull-request checkout, a detached HEAD): everything is new, so the
  *             findings block exactly as before this change, and one info note says how to make history advisory.
  */
 
 const { repoRelative } = require('./repo-path');
-const { isHosted, gitSync } = require('./hosted-mode');
-const { resolveDiffBase, isRemoteBase } = require('./diff-base');
+const { isHosted } = require('./hosted-mode');
+const { resolveDiffBase, isRemoteBase, isSafeRevision } = require('./diff-base');
+const { safeGitSync } = require('./safe-git');
 
 const NO_GIT = 'no git history available to tell new migrations from applied ones';
 
+// Every git call here (and, through `hardened`, every one resolveDiffBase makes) runs without the scanned repository's
+// own fsmonitor and hooks (src/core/safe-git.js).
 function gitRunner(root) {
-  return (args) => gitSync(args, { hosted: false, encoding: 'utf-8', cwd: root, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 });
+  return (args) => safeGitSync(args, root);
 }
 
 const nulLines = (out) => String(out).split('\0').filter(Boolean);
@@ -66,19 +73,30 @@ function branchOf(run, ref) {
   return r.replace(/^refs\/remotes\//, '').replace(/^[^/]+\//, '');
 }
 
+/** The one remote that may prove history: `origin`, else the only remote, else none. */
+function proofRemote(run) {
+  let names = [];
+  try { names = String(run(['remote'])).split('\n').map((n) => n.trim()).filter(Boolean); } catch { return null; /* error-ok — no remotes listed */ }
+  if (names.includes('origin')) return 'origin';
+  return names.length === 1 ? names[0] : null;
+}
+
+const remoteOf = (ref) => ref.replace(/^refs\/remotes\//, '').split('/')[0];
+
 /** The default-branch ref, or null when none can be PROVEN a default branch other than the one under scan. */
 function proofBase(root, run, ro, current, head) {
   const { DEFAULT_BRANCH_NAMES } = require('./diff-scope');
+  const remote = proofRemote(run);
   const accept = (b) => {
     if (b.source === 'since' || b.source === 'explicit') return true; // the caller named it
-    if (!isRemoteBase(root, b)) return false;
+    if (!remote || !isSafeRevision(b.ref) || remoteOf(b.ref) !== remote || !isRemoteBase(root, b)) return false;
     let tip = '';
     try { tip = String(run(['rev-parse', '--verify', '--quiet', `${b.ref}^{commit}`])).trim(); } catch { return false; /* error-ok — not a commit */ }
     const sameBranch = Boolean(current) && branchOf(run, b.ref) === current;
     if (tip === head) return sameBranch && DEFAULT_BRANCH_NAMES.includes(current);
     return !(sameBranch && !DEFAULT_BRANCH_NAMES.includes(current));
   };
-  try { return resolveDiffBase({ projectRoot: root, incrementalSince: ro.incrementalSince, remoteOnly: true, accept }); } catch { return null; /* error-ok — no base is reported */ }
+  try { return resolveDiffBase({ projectRoot: root, incrementalSince: ro.incrementalSince, remoteOnly: true, hardened: true, accept }); } catch { return null; /* error-ok — no base is reported */ }
 }
 
 /**
@@ -98,7 +116,7 @@ function gitProof(root, config) {
   if (!base) {
     const why = ro.incrementalSince
       ? `the --pr/--since base "${String(ro.incrementalSince).slice(0, 60)}" could not be resolved`
-      : 'no remote-tracking ref of the default branch could be resolved that is not the branch under scan (a shallow pull-request checkout, a detached HEAD, or a local branch with no fetched remote)';
+      : 'no remote-tracking ref of the default branch of the `origin` remote could be resolved that is not the branch under scan (a shallow pull-request checkout, a detached HEAD, a local branch with no fetched origin, or several remotes and none called origin)';
     return { proven: false, reason: why };
   }
   const changed = new Set(untrackedFiles(root));

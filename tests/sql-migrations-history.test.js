@@ -155,7 +155,7 @@ describe('destructive migrations: new blocks, history is advisory', () => {
     }
   });
 
-  it('QUIET (diff): drop and recreate of a materialized view in one file (umami 04_add_tag.sql); FIRE beside it: a table drop', async () => {
+  it('FIRE (diff): a DROP TABLE is never excused by a view, even the ClickHouse materialized-view recreate of umami 04_add_tag.sql (applied history is advisory, a new one blocks)', async () => {
     plant('db/clickhouse/migrations/04_add_tag.sql', [
       'ALTER TABLE umami.website_event ADD COLUMN "tag" String AFTER "event_name";',
       '-- update materialized view',
@@ -165,15 +165,17 @@ describe('destructive migrations: new blocks, history is advisory', () => {
       'TO umami.website_event_stats_hourly',
       'AS SELECT website_id FROM umami.website_event;',
     ].join('\n'));
-    assert.deepStrictEqual(names(await sql(diffConfig(tmp)), 'sql:drop-table'), []);
-    assert.deepStrictEqual(names(await di(diffConfig(tmp)), 'data:migration-drop'), []);
-    plant('db/clickhouse/migrations/05_drop.sql', 'DROP TABLE umami.website_event_stats_hourly;\n');
     assert.strictEqual(names(await sql(diffConfig(tmp)), 'sql:drop-table:').length, 1);
     assert.strictEqual(names(await di(diffConfig(tmp)), 'data:migration-drop').length, 1);
+    // The recreate form a view really has is DROP VIEW, which is not a destructive statement at all.
+    fs.rmSync(path.join(tmp, 'db'), { recursive: true, force: true });
+    plant('db/clickhouse/migrations/04_add_tag.sql', 'DROP VIEW v;\nCREATE VIEW v AS SELECT 1;\nDROP MATERIALIZED VIEW mv;\nCREATE MATERIALIZED VIEW mv AS SELECT 1;');
+    assert.deepStrictEqual(names(await sql(diffConfig(tmp)), 'sql:drop-table'), []);
+    assert.deepStrictEqual(names(await di(diffConfig(tmp)), 'data:migration-drop'), []);
   });
 
   // -- item 2: the view exemption compares qualified names, from code tokens, after the drop ----
-  it('FIRE: the view exemption needs the same qualified name, real code, and a CREATE after the DROP', async () => {
+  it('FIRE: a DROP TABLE is never excused by a view of the same name, any kind, any qualification', async () => {
     const cases = [
       'DROP TABLE v;\nCREATE VIEW w AS SELECT 1;', // another name
       'DROP TABLE a.v;\nCREATE VIEW b.v AS SELECT 1;', // another schema
@@ -181,13 +183,14 @@ describe('destructive migrations: new blocks, history is advisory', () => {
       'DROP TABLE v;\n-- CREATE VIEW v AS SELECT 1;', // a comment
       "DROP TABLE v;\nINSERT INTO t VALUES ('CREATE VIEW v AS SELECT 1');", // a string literal
       'CREATE VIEW v AS SELECT 1;\nDROP TABLE v;', // created BEFORE the drop
+      'DROP TABLE v;\nCREATE VIEW v AS SELECT 1;', // the same name and kind of recreate: still a table drop
+      'DROP TABLE v CASCADE;\nCREATE MATERIALIZED VIEW v AS SELECT 1;',
+      'DROP TABLE "public"."v";\nCREATE OR REPLACE VIEW public.v AS SELECT 1;',
     ];
     for (const text of cases) {
       const r = await fires(text, 'sql:drop-table:', 'data:migration-drop');
       assert.deepStrictEqual(r, { s: 1, d: 1 }, text);
     }
-    const quiet = await fires('DROP TABLE "public"."v";\nCREATE OR REPLACE VIEW public.v AS SELECT 1;', 'sql:drop-table:', 'data:migration-drop');
-    assert.deepStrictEqual(quiet, { s: 0, d: 0 });
   });
 
   // -- item 3: SET NOT NULL is excused only by an unconditional (or `<col> IS NULL`) earlier UPDATE ---
@@ -320,22 +323,19 @@ describe('destructive migrations: new blocks, history is advisory', () => {
   });
 
   // -- exemptions are earned only by TOP-LEVEL statements --------------------------------------
-  it('FIRE / QUIET twins: an UPDATE, CREATE VIEW, CREATE TABLE or CREATE INDEX inside a DO block, routine body, conditional or EXECUTE string earns nothing', async () => {
+  it('FIRE / QUIET twins: an UPDATE, table creation or index creation inside a DO block, routine body, conditional or EXECUTE string earns nothing', async () => {
     const nested = [
       ['DO $$ BEGIN IF false THEN UPDATE t SET c = 0; END IF; END $$;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;', 'sql:set-notnull:'],
       ['DO $$ BEGIN UPDATE t SET c = 0; END $$;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;', 'sql:set-notnull:'],
       ['CREATE FUNCTION f() RETURNS void AS $$ UPDATE t SET c = 0; $$ LANGUAGE sql;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;', 'sql:set-notnull:'],
       ["EXECUTE 'UPDATE t SET c = 0';\nALTER TABLE t ALTER COLUMN c SET NOT NULL;", 'sql:set-notnull:'],
       ['CREATE PROCEDURE p() BEGIN UPDATE t SET c = 0; END;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;', 'sql:set-notnull:'],
-      ['DROP TABLE v;\nDO $$ BEGIN IF false THEN CREATE VIEW v AS SELECT 1; END IF; END $$;', 'sql:drop-table:'],
-      ['DROP TABLE v;\nCREATE VIEW IF NOT EXISTS v AS SELECT 1;', 'sql:drop-table:'],
       ['DO $$ BEGIN CREATE TABLE t (id int); END $$;\nALTER TABLE t ADD COLUMN c int NOT NULL;', 'sql:add-notnull-no-default:'],
       ['DROP INDEX i ON t;\nDO $$ BEGIN CREATE INDEX i ON t(a); END $$;', 'sql:drop-index-not-concurrent:'],
     ];
     for (const [text, prefix] of nested) assert.deepStrictEqual(await fires(text, prefix, null), { s: 1, d: 0 }, text);
     const topLevel = [
       ['UPDATE t SET c = 0;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;', 'sql:set-notnull:'],
-      ['DROP TABLE v;\nCREATE VIEW v AS SELECT 1;', 'sql:drop-table:'],
       ['CREATE TABLE t (id int);\nALTER TABLE t ADD COLUMN c int NOT NULL;', 'sql:add-notnull-no-default:'],
     ];
     for (const [text, prefix] of topLevel) assert.deepStrictEqual(await fires(text, prefix, null), { s: 0, d: 0 }, text);
@@ -343,23 +343,20 @@ describe('destructive migrations: new blocks, history is advisory', () => {
 
   // -- decoys that must not earn an exemption ------------------------------------------------------
   it('FIRE / QUIET twins: identifiers follow SQL case rules (an unquoted name folds, a quoted one is exact)', async () => {
-    assert.deepStrictEqual(await fires('DROP TABLE "V";\nCREATE VIEW v AS SELECT 1;', 'sql:drop-table:', 'data:migration-drop'), { s: 1, d: 1 });
     assert.deepStrictEqual(await fires('UPDATE "T" SET c = 0;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;', 'sql:set-notnull:', null), { s: 1, d: 0 });
     assert.deepStrictEqual(await fires('CREATE TABLE "T"(id int);\nALTER TABLE t ADD COLUMN c int NOT NULL;', 'sql:add-notnull-no-default:', null), { s: 1, d: 0 });
-    assert.deepStrictEqual(await fires('DROP TABLE V;\nCREATE VIEW "v" AS SELECT 1;', 'sql:drop-table:', 'data:migration-drop'), { s: 0, d: 0 }, 'twin: unquoted V folds to v');
-    assert.deepStrictEqual(await fires('DROP TABLE "v";\nCREATE VIEW v AS SELECT 1;', 'sql:drop-table:', 'data:migration-drop'), { s: 0, d: 0 }, 'twin: "v" is v');
+    assert.deepStrictEqual(await fires('UPDATE T SET c = 0;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;', 'sql:set-notnull:', null), { s: 0, d: 0 }, 'twin: unquoted T folds to t');
+    assert.deepStrictEqual(await fires('CREATE TABLE "t"(id int);\nALTER TABLE T ADD COLUMN c int NOT NULL;', 'sql:add-notnull-no-default:', null), { s: 0, d: 0 }, 'twin: "t" is t');
   });
 
   it('FIRE / QUIET twins: a create or backfill inside a transaction that is rolled back earns nothing', async () => {
     const rolled = [
-      ['DROP TABLE v;\nBEGIN;\nCREATE VIEW v AS SELECT 1;\nROLLBACK;', 'sql:drop-table:'],
       ['BEGIN;\nUPDATE t SET c = 0;\nROLLBACK;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;', 'sql:set-notnull:'],
       ['BEGIN;\nCREATE TABLE t(id int);\nROLLBACK;\nALTER TABLE t ADD COLUMN c int NOT NULL;', 'sql:add-notnull-no-default:'],
       ['UPDATE t SET c = 0;\nROLLBACK;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;', 'sql:set-notnull:'],
     ];
     for (const [text, prefix] of rolled) assert.deepStrictEqual(await fires(text, prefix, null), { s: 1, d: 0 }, text);
     const committed = [
-      ['DROP TABLE v;\nBEGIN;\nCREATE VIEW v AS SELECT 1;\nCOMMIT;', 'sql:drop-table:'],
       ['BEGIN;\nUPDATE t SET c = 0;\nCOMMIT;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;', 'sql:set-notnull:'],
       ['BEGIN;\nROLLBACK;\nUPDATE t SET c = 0;\nALTER TABLE t ALTER COLUMN c SET NOT NULL;', 'sql:set-notnull:'],
     ];
@@ -385,6 +382,49 @@ describe('destructive migrations: new blocks, history is advisory', () => {
       'CREATE TABLE t AS TABLE other;\nALTER TABLE t ADD COLUMN c int NOT NULL;',
     ]) assert.deepStrictEqual(await fires(text, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, text);
     assert.deepStrictEqual(await fires('CREATE TABLE t (id int, note text);\nALTER TABLE t ADD COLUMN c int NOT NULL;', 'sql:add-notnull-no-default:', null), { s: 0, d: 0 });
+  });
+
+  it('FIRE / QUIET twins: a table populated between its creation and ADD COLUMN NOT NULL is not empty', async () => {
+    for (const middle of [
+      'INSERT INTO t SELECT * FROM src;',
+      'INSERT INTO t (id) VALUES (1);',
+      'COPY t FROM stdin;',
+      'UPDATE t SET id = 1;',
+      'MERGE INTO t USING s ON t.id = s.id WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id);',
+      "DO $$ BEGIN INSERT INTO t VALUES (1); END $$;",
+      'WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x;',
+      'SELECT populate_table(\'t\') FROM t;',
+    ]) {
+      const text = `CREATE TABLE t (id int);\n${middle}\nALTER TABLE t ADD COLUMN c int NOT NULL;`;
+      assert.deepStrictEqual(await fires(text, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, text);
+    }
+    for (const middle of [
+      'INSERT INTO other SELECT * FROM src;', // another table
+      'CREATE INDEX t_idx ON t (id);', // schema only
+      'ALTER TABLE t ADD COLUMN b int;',
+      'COMMENT ON TABLE t IS \'x\';',
+      'GRANT SELECT ON t TO reader;',
+    ]) {
+      const text = `CREATE TABLE t (id int);\n${middle}\nALTER TABLE t ADD COLUMN c int NOT NULL;`;
+      assert.deepStrictEqual(await fires(text, 'sql:add-notnull-no-default:', null), { s: 0, d: 0 }, text);
+    }
+  });
+
+  it('FIRE / QUIET twins: only a plain table creation with a column list is an empty new table (UNLOGGED is; PARTITION OF, INHERITS, no column list are not)', async () => {
+    for (const create of [
+      'CREATE TABLE t PARTITION OF parent FOR VALUES IN (1)',
+      'CREATE TABLE t (id int) INHERITS (parent)',
+      'CREATE TABLE t (id int) PARTITION OF parent FOR VALUES IN (1)',
+      'CREATE TABLE t',
+      'CREATE TEMP TABLE t (id int)',
+    ]) {
+      const text = `${create};\nALTER TABLE t ADD COLUMN c int NOT NULL;`;
+      assert.deepStrictEqual(await fires(text, 'sql:add-notnull-no-default:', null), { s: 1, d: 0 }, text);
+    }
+    for (const create of ['CREATE TABLE t (id int)', 'CREATE UNLOGGED TABLE t (id int)', 'CREATE TABLE t (id int) PARTITION BY RANGE (id)']) {
+      const text = `${create};\nALTER TABLE t ADD COLUMN c int NOT NULL;`;
+      assert.deepStrictEqual(await fires(text, 'sql:add-notnull-no-default:', null), { s: 0, d: 0 }, text);
+    }
   });
 
   it('FALLBACK: a file the token reader cannot finish is NOT CHECKED but still blocks as on main, so a crafted file cannot buy a pass', async () => {
@@ -422,7 +462,8 @@ describe('destructive migrations: new blocks, history is advisory', () => {
     for (const [label, text] of Object.entries(inputs)) {
       const t0 = Date.now();
       assert.doesNotThrow(() => analyzeSql(text), label);
-      assert.ok(Date.now() - t0 < 500, `${label}: ${Date.now() - t0} ms`);
+      // ~170 ms measured on an idle machine; the ceiling is wide so a loaded box does not flake, and far below the seconds a quadratic reader takes.
+      assert.ok(Date.now() - t0 < 2000, `${label}: ${Date.now() - t0} ms`);
     }
     // The module itself (pg privilege reading included) on the comment input that hung on main.
     plant('migrations/0100_x.sql', '/* '.repeat(300000));

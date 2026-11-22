@@ -12,6 +12,9 @@ const {
 } = require('./migration-readers');
 
 const ROUTINE_KINDS = new Set(['FUNCTION', 'PROCEDURE', 'TRIGGER', 'EVENT']);
+// A top-level statement beginning with one of these cannot put rows in a table. Anything else (INSERT, COPY, UPDATE,
+// MERGE, DO, CALL, EXECUTE, SELECT ... INTO, a statement the reader cannot classify) that names a table may.
+const HARMLESS_FIRST = new Set(['CREATE', 'ALTER', 'DROP', 'COMMENT', 'GRANT', 'REVOKE', 'SET', 'RESET', 'BEGIN', 'START', 'COMMIT', 'END', 'ROLLBACK', 'ABORT', 'SAVEPOINT', 'RELEASE', 'ANALYZE', 'VACUUM', 'LOCK', 'USE']);
 
 /**
  * What a migration file DOES, in token order, under every reading, unioned: destructive events (each with
@@ -35,9 +38,10 @@ function analyzeSql(text) {
 }
 
 function analyzeTokens(toks) {
-  const out = { destructive: [], creates: [], updates: [], dropIndexes: [] };
+  const out = { destructive: [], creates: [], updates: [], dropIndexes: [], touches: [] };
+  let touch = null; // a top-level statement that may put rows in a table: its names, until the next top-level statement
   let depth = 0;
-  let alter = null; // the ALTER TABLE target of the statement being read
+  let alter = null; // the table named by the ALTER statement being read
   const tags = []; // open dollar quotes
   let routine = 0; // BEGIN/CASE nesting inside a routine body that has no dollar quote (MySQL)
   let routineOpen = false;
@@ -45,6 +49,7 @@ function analyzeTokens(toks) {
   let txn = { creates: 0, updates: 0 }; // where the current (uncommitted) transaction began
   for (let i = 0; i < toks.length; i += 1) {
     const tk = toks[i];
+    if (touch && (tk.t === 'w' || tk.t === 'i')) touch.names.add(tk.t === 'w' ? tk.v.toLowerCase() : tk.v);
     if (tk.t === 'p') {
       if (tk.v === '(') depth += 1;
       else if (tk.v === ')') depth = Math.max(0, depth - 1);
@@ -57,6 +62,10 @@ function analyzeTokens(toks) {
     if (tk.t !== 'w') { prev = tk; continue; }
     const atStart = prev === null || isPunct(prev, ';');
     const top = atStart && tags.length === 0 && !routineOpen && !tk.e;
+    if (top) {
+      if (touch) out.touches.push(touch);
+      touch = HARMLESS_FIRST.has(tk.u) ? null : { pos: i, names: new Set([tk.v.toLowerCase()]) };
+    }
     if (routineOpen) routine = trackRoutine(toks, i, routine, () => { routineOpen = false; });
     if (top) {
       const kind = txnKind(toks, i);
@@ -78,6 +87,7 @@ function analyzeTokens(toks) {
     } else if (tk.u === 'UPDATE' && depth === 0) readUpdate(toks, i, out, top);
     prev = tk;
   }
+  if (touch) out.touches.push(touch);
   applyExcuses(out);
   return out;
 }
@@ -121,18 +131,19 @@ function trackRoutine(toks, i, depth, close) {
 /**
  * Marks the events a TOP-LEVEL statement of the same file excuses, by Map lookup (linear in the file):
  *  - SET NOT NULL: an earlier UPDATE with no WHERE (or exactly `<col> IS NULL`) of that column on the same qualified table;
- *  - ADD COLUMN NOT NULL: an earlier plain CREATE TABLE of the same qualified name;
- *  - DROP TABLE: a LATER plain CREATE [MATERIALIZED] VIEW of the same qualified name;
+ *  - ADD COLUMN NOT NULL: an earlier plain table creation (with a column list) of the same qualified name, and no
+ *    statement between the two that could have put rows in it;
+ *  - DROP TABLE: never excused by a view (only DROP VIEW is a recreate, and it is not a destructive event);
  *  - DROP INDEX: the same index recreated later on the same qualified table.
  */
 function applyExcuses(an) {
   const tables = new Map();
-  const views = new Map();
   const indexes = new Map();
+  const touched = new Map(); // name -> ascending positions of statements that name it and may put rows in it
+  for (const t of an.touches) for (const name of t.names) { const a = touched.get(name) || []; a.push(t.pos); touched.set(name, a); }
   for (const c of an.creates) {
     if (!c.top) continue;
     if (c.kind === 'table' && c.plain && !tables.has(c.key)) tables.set(c.key, c.pos);
-    else if (c.kind === 'view' && c.plain) views.set(c.key, c.pos);
     else if (c.kind === 'index') {
       const per = indexes.get(c.key) || new Map();
       const t = per.get(c.table) || { first: c.pos, last: c.pos };
@@ -154,10 +165,20 @@ function applyExcuses(an) {
   for (const ev of an.destructive) {
     if (ev.rule === 'set-notnull' && ev.table) {
       ev.excused = before(backfill, `${ev.table}|${ev.col}|none`, ev.pos) || before(backfill, `${ev.table}|${ev.col}|isnull`, ev.pos);
-    } else if (ev.rule === 'add-notnull-no-default' && ev.table) ev.excused = before(tables, ev.table, ev.pos);
-    else if (ev.rule === 'drop-table' && ev.name.key) ev.excused = views.has(ev.name.key) && views.get(ev.name.key) > ev.pos;
+    } else if (ev.rule === 'add-notnull-no-default' && ev.table) {
+      ev.excused = before(tables, ev.table, ev.pos) && !populatedBetween(touched.get(ev.table.split('.').pop()), tables.get(ev.table), ev.pos);
+    }
   }
   for (const di of an.dropIndexes) di.excused = indexRecreated(indexes.get(di.name), di);
+}
+
+/** Is there a position strictly between `from` and `to` in the ascending list? (binary search) */
+function populatedBetween(list, from, to) {
+  if (!list) return false;
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid] <= from) lo = mid + 1; else hi = mid; }
+  return lo < list.length && list[lo] < to;
 }
 
 function indexRecreated(per, di) {

@@ -42,7 +42,8 @@ class HistoryNote {
         severity: 'info',
         message: `${this.enforcedCount} destructive statement(s) were enforced at full severity because the migrations could not be proven applied: ${this.reason}. `
           + 'To judge applied history as advisory: use a checkout that has the default branch (git fetch origin <default-branch>, or fetch-depth 0), '
-          + 'or pass --since <base> / --pr <base>, or run with --diff.',
+          + 'or pass --since <base> / --pr <base>, or run with --diff. '
+          + 'Only the remote named origin proves history; if your origin is a personal fork, the fork\'s default branch is treated as history, and --since <ref> names the base explicitly.',
         suggestion: 'Fetch the default branch so applied migrations can be told from new ones.',
       });
       n += 1;
