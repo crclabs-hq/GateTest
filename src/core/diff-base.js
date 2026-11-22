@@ -155,9 +155,14 @@ function mergeGroupBase(env = process.env) {
  * @param {string} [opts.incrementalSince]   --since / --pr
  * @param {object} [opts.env]
  * @param {boolean} [opts.hosted] a hosted scan: every git call goes through the hosted guard
+ * @param {(base:{ref:string, mergeBase:string, source:string})=>boolean} [opts.accept] a resolved candidate that
+ *   fails this test is skipped and the next one is tried (src/core/migration-git-proof.js refuses a base that is
+ *   the branch under scan)
+ * @param {boolean} [opts.remoteOnly] never fall back to a LOCAL main / master (step 6): a local branch of that name is
+ *   not evidence of anything
  * @returns {{ref:string, mergeBase:string, source:string}|null}
  */
-function resolveDiffBase({ projectRoot, explicit, incrementalSince, env = process.env, hosted = false } = {}) {
+function resolveDiffBase({ projectRoot, explicit, incrementalSince, env = process.env, hosted = false, accept = null, remoteOnly = false } = {}) {
   const root = projectRoot || process.cwd();
   const candidates = [];
   if (explicit) candidates.push({ ref: explicit, source: 'explicit' });
@@ -172,7 +177,7 @@ function resolveDiffBase({ projectRoot, explicit, incrementalSince, env = proces
     if (env[name]) candidates.push({ ref: `origin/${env[name]}`, source });
   }
   // Steps 1–4: the first candidate that resolves wins.
-  const named = resolveFirst(root, candidates, hosted);
+  const named = resolveFirst(root, candidates, hosted, accept);
   if (named) return named;
   // Step 5, the remote pool: the tracked remote (when not origin) and origin.
   // A detached HEAD or an untracked branch tracks nothing: then every remote
@@ -192,20 +197,20 @@ function resolveDiffBase({ projectRoot, explicit, incrementalSince, env = proces
   // pinned v1.x commit diffed as the entire branch (#418's corpus run,
   // 2026-09-02).
   pool.push({ ref: 'origin/HEAD', source: 'origin' }, { ref: 'origin/main', source: 'origin' }, { ref: 'origin/master', source: 'origin' });
-  const newest = resolveNewest(root, pool, hosted);
+  const newest = resolveNewest(root, pool, hosted, accept);
   if (newest) return newest;
   // Step 6: a local main / master only when no origin/* exists at all.
-  if (!refExists(root, 'origin/main', hosted) && !refExists(root, 'origin/master', hosted)) {
-    return resolveFirst(root, [{ ref: 'main', source: 'local' }, { ref: 'master', source: 'local' }], hosted);
+  if (!remoteOnly && !refExists(root, 'origin/main', hosted) && !refExists(root, 'origin/master', hosted)) {
+    return resolveFirst(root, [{ ref: 'main', source: 'local' }, { ref: 'master', source: 'local' }], hosted, accept);
   }
   return null;
 }
 
 /** The first candidate that exists and shares history with HEAD, or null. */
-function resolveFirst(root, candidates, hosted = false) {
+function resolveFirst(root, candidates, hosted = false, accept = null) {
   for (const c of candidates) {
     const r = resolveOne(root, c, hosted);
-    if (r) return r;
+    if (r && (!accept || accept(r))) return r;
   }
   return null;
 }
@@ -215,11 +220,11 @@ function resolveFirst(root, candidates, hosted = false) {
  * newest — i.e. no other candidate's merge-base descends from it. A tie (the
  * same merge-base) keeps the earlier candidate.
  */
-function resolveNewest(root, candidates, hosted = false) {
+function resolveNewest(root, candidates, hosted = false, accept = null) {
   let best = null;
   for (const c of candidates) {
     const r = resolveOne(root, c, hosted);
-    if (!r) continue;
+    if (!r || (accept && !accept(r))) continue;
     if (!best) { best = r; continue; }
     if (r.mergeBase !== best.mergeBase && isAncestor(root, best.mergeBase, r.mergeBase, hosted)) best = r;
   }

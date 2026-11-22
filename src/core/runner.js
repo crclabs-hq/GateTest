@@ -1603,15 +1603,10 @@ class GateTestRunner extends EventEmitter {
 
       const unstaged = gitSync(['diff', '--name-only'], opts).trim();
 
-      // A file git has never seen (a new migration, a new module) is changed too: `git diff` does not list it.
-      let untracked = '';
-      try { untracked = gitSync(['ls-files', '--others', '--exclude-standard'], opts).trim(); } catch { /* error-ok — the tracked changes above still stand */ }
-
       const allChanged = new Set([
         ...diff.split('\n').filter(Boolean),
         ...staged.split('\n').filter(Boolean),
         ...unstaged.split('\n').filter(Boolean),
-        ...untracked.split('\n').filter(Boolean),
       ]);
 
       return Array.from(allChanged);

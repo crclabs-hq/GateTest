@@ -73,9 +73,8 @@ const { CONFIG_EXT_RE } = require('../core/pg-privileges');
 const { pgFindings, codeSqlOf } = require('../core/pg-checks');
 const PG_ABSENCE_RULES = new Set(['pg-open-connect', 'pg-rls-dump-role', 'pg-untrusted-extension']);
 const { isShellScript } = require('../core/shell-files');
-const {
-  migrationNewness, HistoryNote, analyzeSql, blankComments, notCheckedFile,
-} = require('../core/migration-history');
+const { HistoryNote, analyzeFile, blankComments, notCheckedFile } = require('../core/migration-history');
+const { migrationNewness } = require('../core/migration-git-proof');
 // The rules that destroy data or reject rows: blocking on a NEW migration, advisory on applied history.
 const HISTORY_RULES = new Set(['drop-column', 'drop-table', 'add-notnull-no-default', 'set-notnull', 'truncate']);
 const RULE_DETAILS = {
@@ -213,7 +212,11 @@ class SqlMigrationsModule extends BaseModule {
     const joined = this._blankComments(content);
     const lines = joined.split(/\r?\n/);
     const rebuiltTables = this._findRebuiltTables(lines);
-    issues += this._destructiveRules(result, rel, content, rebuiltTables);
+    const { an, fallback } = analyzeFile(content);
+    // The token reader gave up on this file: it is reported NOT CHECKED, and the line-anchored fallback (main's own
+    // detection) still blocks what it finds, so a crafted file cannot buy a quiet pass.
+    if (fallback) notCheckedFile(result, `sql:not-checked:${rel}`, rel, fallback);
+    issues += this._destructiveRules(result, rel, content, an, rebuiltTables);
 
     let inTransaction = false;
     let transactionStart = 0;
@@ -312,8 +315,7 @@ class SqlMigrationsModule extends BaseModule {
   // comment or string is not a statement, one in a DO block or function body is. A finding on a new
   // migration (a diff, git says new, a hosted run) keeps its severity; on applied history it joins the one
   // grouped advisory note.
-  _destructiveRules(result, rel, content, rebuiltTables) {
-    const an = analyzeSql(content);
+  _destructiveRules(result, rel, content, an, rebuiltTables) {
     const lineText = an.dropIndexes.length ? content.split(/\r?\n/) : [];
     const seen = new Set();
     let issues = 0;
@@ -339,7 +341,7 @@ class SqlMigrationsModule extends BaseModule {
   }
 
   _dropTable(result, rel, ev, rebuiltTables) {
-    const droppedTable = ev.name.last;
+    const droppedTable = ev.name.last.toLowerCase();
     if (rebuiltTables.has(droppedTable)) {
       // SQLite's documented table-rebuild idiom (lang_altertable.html §7): CREATE __new_X, copy the data
       // in, DROP TABLE X, RENAME __new_X TO X. The data survived via the copy, so this DROP is not a loss.

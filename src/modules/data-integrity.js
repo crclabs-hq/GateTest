@@ -18,7 +18,8 @@ const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const { isOperatorCliFile } = require('../core/operator-cli');
 const { findWebStorageSecretWrites } = require('../core/web-storage-secrets');
 const { findRelayAcceptAsDelivered } = require('../core/relay-delivery-claims');
-const { migrationNewness, HistoryNote, analyzeSql, scanHostText, notCheckedFile } = require('../core/migration-history');
+const { HistoryNote, analyzeFile, scanHostText, notCheckedFile } = require('../core/migration-history');
+const { migrationNewness } = require('../core/migration-git-proof');
 
 /** `pgTable(` / `sqliteTable(` / `mysqlTable(` (also `pgTableCreator` results are
  *  not matched: only the literal builders). */
@@ -175,8 +176,9 @@ class DataIntegrityModule extends BaseModule {
   }
 
   /** DROP TABLE and TRUNCATE statements of a .sql migration, by token; a table rebuilt as a view is not a drop. */
-  _sqlHits(content) {
-    const an = analyzeSql(content);
+  _sqlHits(content, rel, result) {
+    const { an, fallback } = analyzeFile(content);
+    if (fallback) notCheckedFile(result, `data:migration-not-checked:${rel}`, rel, fallback); // the line-anchored fallback still blocks
     return an.destructive
       .filter((ev) => !ev.excused && (ev.rule === 'truncate' || ev.rule === 'drop-table'))
       .map((ev) => ({ rule: ev.rule, ifExists: ev.ifExists === true }));
@@ -187,14 +189,14 @@ class DataIntegrityModule extends BaseModule {
     const file = repoRelative(projectRoot, filePath);
     let content;
     try {
-      content = fs.readFileSync(filePath, 'utf-8').toLowerCase();
+      content = fs.readFileSync(filePath, 'utf-8');
     } catch { return; /* error-ok — unreadable migration file, nothing to judge */ }
 
     // Statements, not words. A .sql file is read by token (src/core/migration-history.js `analyzeSql`:
     // comments and strings are not code, DO blocks and function bodies are); another migration language
     // carries its SQL in string literals, read at statement boundaries (`scanHostText`). A function named
     // `truncate_normalized_fields` or a log line "failed to truncate fields" is neither.
-    const hits = /\.sql$/i.test(file) ? this._sqlHits(content) : scanHostText(content);
+    const hits = /\.sql$/i.test(file) ? this._sqlHits(content, file, result) : scanHostText(content);
     const flag = (rule, details) => {
       if (!this._newness.isNew(file)) { history.add(rule, file); return; }
       if (this._newness.kind === 'unproven') history.enforced();
@@ -214,7 +216,8 @@ class DataIntegrityModule extends BaseModule {
     }
 
     // Check for NOT NULL without DEFAULT on ALTER TABLE
-    if (content.includes('alter table') && content.includes('not null') && !content.includes('default')) {
+    const lower = content.toLowerCase();
+    if (lower.includes('alter table') && lower.includes('not null') && !lower.includes('default')) {
       result.addCheck(`data:migration-notnull:${file}`, false, {
         file,
         severity: 'warning',

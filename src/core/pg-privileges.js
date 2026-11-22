@@ -21,7 +21,7 @@
  * the later backup-role rule.
  */
 
-const { blankComments } = require('./migration-history');
+const { blankComments } = require('./migration-tokens');
 const fs = require('fs');
 const { repoRelative } = require('./repo-path');
 const TRUSTED_DOC = require('./pg-trusted-extensions.json');
