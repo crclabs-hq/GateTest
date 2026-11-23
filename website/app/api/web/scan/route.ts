@@ -44,6 +44,8 @@ const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { engineBuild } = require("@/app/lib/engine-build") as { engineBuild: () => string };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
+import { publicError } from "@/app/lib/api-error";
+import { customerNotCheckedList, customerModuleChecks } from "@/app/lib/not-checked-copy";
 
 // One definition each (Doctrine #4): the budget/deadline, the permalink
 // encoding (shared with UrlScanFlow.tsx) and the runtime-not-run wording.
@@ -188,7 +190,7 @@ export async function POST(req: NextRequest) {
     try {
       body = await req.json();
     } catch {
-      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+      return NextResponse.json({ error: "Invalid JSON body", code: "invalid_request" }, { status: 400 });
     }
     url = body.url;
   } else {
@@ -213,7 +215,7 @@ export async function POST(req: NextRequest) {
 
   const sanitizedAuth = sanitizeAuth(body.auth);
   if (sanitizedAuth && "error" in sanitizedAuth) {
-    return NextResponse.json({ error: sanitizedAuth.error }, { status: 400 });
+    return NextResponse.json({ error: sanitizedAuth.error, code: "scan_auth_invalid" }, { status: 400 });
   }
 
   const validated = await resolveAndValidateUrl(url || "");
@@ -223,6 +225,7 @@ export async function POST(req: NextRequest) {
         error:
           "Please paste a valid public website URL (e.g. https://yoursite.com). " +
           "Localhost and internal addresses are blocked.",
+        code: "url_not_public",
       },
       { status: 400 }
     );
@@ -416,9 +419,8 @@ export async function POST(req: NextRequest) {
     deadline.dispose();
     process.exitCode = previousExitCode;
     try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* error-ok — temp workspace cleanup; a leftover dir cannot change the scan result */ }
-    const msg = err instanceof Error ? err.message : "Unexpected scan failure";
     return NextResponse.json(
-      { error: `Scan failed: ${msg}. Please try again or contact support.` },
+      publicError(err, "scan_failed", "web scan"),
       { status: 500 }
     );
   } finally {
@@ -608,10 +610,10 @@ export async function POST(req: NextRequest) {
     // the persisted/returned scan record (and, since the share-link is this
     // same JSON re-encoded client-side, through the share payload too) —
     // before this fix only the bare module name survived past this route.
-    notCheckedReasons: moduleCoverage.notChecked.concat(contentNotChecked),
+    notCheckedReasons: customerNotCheckedList(moduleCoverage.notChecked.concat(contentNotChecked)),
     // Free regardless of `preview` — check NAMES are not the paid part,
     // only the fix guidance in `findings[].body` is (item 4).
-    moduleChecks,
+    moduleChecks: customerModuleChecks(moduleChecks),
     // Issue #661 — the engine build stamp, the SAME value `/api/platform-
     // status` reports as `commit`. Carried so a customer's client-side
     // per-URL snapshot (UrlScanFlow.tsx) can tell "the engine changed

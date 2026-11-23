@@ -1,3 +1,4 @@
+const { loggedFailure } = require('./api-error');
 /**
  * Test-generation helper.
  *
@@ -205,8 +206,7 @@ async function generateTestForFix(opts) {
   try {
     response = await askClaudeForTest(prompt);
   } catch (err) {
-    const message = err && err.message ? err.message : String(err);
-    return { ok: false, test: null, reason: `AI provider error: ${message}` };
+    return { ok: false, test: null, reason: loggedFailure('test-generator', err, 'AI provider error') };
   }
 
   // Strip markdown fences if Claude added them despite instructions

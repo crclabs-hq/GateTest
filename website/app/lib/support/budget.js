@@ -42,6 +42,7 @@
 const { SERVER_ACCOUNT_KEY, checkServerSpend, recordServerSpend } = require('../server-spend-guard');
 const { summarizeUsage, startOfUtcDay } = require('../usage-ledger');
 const { priceFor, CHARS_PER_TOKEN, MODEL_PRICING } = require('../../../../src/core/budget-tracker');
+const { loggedFailure } = require('../api-error');
 
 // off-by-default: 2026-11-19 unset means the support agent makes no model call: AI spend on our key is Craig's (class d)
 const SUPPORT_DAILY_AI_BUDGET_ENV = 'GATETEST_SUPPORT_DAILY_AI_BUDGET_USD';
@@ -298,7 +299,7 @@ async function supportModelGate(deps, call) {
   try {
     counts = await deps.counters.read({ conversationId: call.conversationId, ipKey: call.ipKey, now: deps.now });
   } catch (err) {
-    return refuse(REASON_COUNTERS_UNAVAILABLE, { error: err instanceof Error ? err.message : String(err) });
+    return refuse(REASON_COUNTERS_UNAVAILABLE, { error: loggedFailure('support-budget', err, 'the counters could not be read') });
   }
   if (!counts || !Number.isInteger(counts.conversationCalls) || !Number.isInteger(counts.ipCallsToday)) {
     return refuse(REASON_COUNTERS_UNAVAILABLE);
@@ -321,7 +322,7 @@ async function supportModelGate(deps, call) {
     spentMicros = await supportSpentTodayMicros(deps.sql, deps.now);
   } catch (err) {
     // Cannot prove we are under the cap — fail closed, never spend blind.
-    return refuse(REASON_LEDGER_UNAVAILABLE, { error: err instanceof Error ? err.message : String(err) });
+    return refuse(REASON_LEDGER_UNAVAILABLE, { error: loggedFailure('support-budget', err, 'the ledger could not be read') });
   }
   const worst = Math.max(0, Math.ceil(Number(call.worstCaseMicros) || 0));
   if (spentMicros + worst > cap.micros) return refuse(REASON_DAILY_CAP, { spentMicros, worstCaseMicros: worst, capMicros: cap.micros });
