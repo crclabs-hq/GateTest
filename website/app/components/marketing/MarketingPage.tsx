@@ -4,6 +4,7 @@ import "./marketing.css";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { breadcrumbSchema, faqSchema } from "@/app/lib/seo/schema";
 import { FREE_SCAN_HREF, FREE_SCAN_LABEL } from "@/app/components/ScanCta";
+import { BuyLink, PriceNote } from "@/app/components/BuyLink";
 import { CHECKS, CORPUS_SIZE, QUICK_CHECKS } from "../home/home-data";
 import { ReportVisual } from "./visuals";
 
@@ -20,6 +21,8 @@ export interface Crumb { name: string; path?: string }
 export interface Fig { value: ReactNode; label: ReactNode }
 export interface Feature { title: string; body: ReactNode; href?: string; cta?: string }
 export interface Qa { q: string; a: string }
+/** A paid offer for the on-sale state: tier key from lib/checkout-tiers.ts (or "no-slop-gate") and the words on the button. Shown only while sales are open. */
+export interface Buy { tier: string; label: string }
 
 export interface MarketingPageProps {
   breadcrumbs: Crumb[];
@@ -33,6 +36,8 @@ export interface MarketingPageProps {
     audience: ReactNode;
     primary?: Cta;
     secondary?: Cta;
+    /** The paid offer beside the free scan (on-sale state only). */
+    buy?: Buy;
     /** A real product visual. Defaults to the real NodeGoat report. */
     visual?: ReactNode;
   };
@@ -42,7 +47,12 @@ export interface MarketingPageProps {
   /** The page's own sections, placed after the feature plate. */
   children?: ReactNode;
   faq?: Qa[];
-  closing?: { title: string; body?: ReactNode; primary?: Cta; secondary?: Cta };
+  /**
+   * The closing band. Its paid offer defaults to the Full Scan with a gated
+   * "Pay per scan" line; pass `buy` to name another product, or `buy: false`
+   * for a page whose product is not sold (an item that is only coming).
+   */
+  closing?: { title: string; body?: ReactNode; primary?: Cta; secondary?: Cta; buy?: Buy | false; priceTier?: string };
 }
 
 export function defaultProofFigures(): Fig[] {
@@ -54,11 +64,12 @@ export function defaultProofFigures(): Fig[] {
   ];
 }
 
-function Actions({ primary, secondary }: { primary?: Cta; secondary?: Cta }) {
+function Actions({ primary, secondary, buy }: { primary?: Cta; secondary?: Cta; buy?: Buy | false }) {
   const p = primary ?? { label: FREE_SCAN_LABEL, href: FREE_SCAN_HREF };
   return (
     <div className="mk-acts">
       <Link href={p.href} className="btn-cta">{p.label}</Link>
+      {buy && <BuyLink tier={buy.tier} label={buy.label} className="btn-secondary" />}
       {secondary && <Link href={secondary.href} className="btn-secondary">{secondary.label}</Link>}
     </div>
   );
@@ -104,7 +115,7 @@ export function MarketingPage({ breadcrumbs, hero, proof, features, children, fa
               <h1 className="mk-h1">{hero.title}</h1>
               <p className="mk-lede">{hero.lede}</p>
               <p className="mk-who"><b>Built for</b> {hero.audience}</p>
-              <Actions primary={hero.primary} secondary={hero.secondary} />
+              <Actions primary={hero.primary} secondary={hero.secondary} buy={hero.buy} />
             </div>
             {hero.visual ?? <ReportVisual />}
           </div>
@@ -160,7 +171,16 @@ export function MarketingPage({ breadcrumbs, hero, proof, features, children, fa
         <div className="mk-in">
           <h2 className="mk-sec-h">{closing?.title ?? "See what your repository says."}</h2>
           <p className="mk-sec-p">{closing?.body ?? "Paste a repository address and read the three-state report: what passed, what was found, and what could not be checked."}</p>
-          <Actions primary={closing?.primary} secondary={closing?.secondary ?? { label: "How the scan works", href: "/how-it-works" }} />
+          {closing?.buy !== false && (
+            <p className="mk-sec-p">
+              <PriceNote tier={closing?.priceTier ?? "quick"} before="Pay per scan, not per seat. One-time scans never auto-renew. From " after="." />
+            </p>
+          )}
+          <Actions
+            primary={closing?.primary}
+            secondary={closing?.secondary ?? { label: "How the scan works", href: "/how-it-works" }}
+            buy={closing?.buy === false ? false : (closing?.buy ?? { tier: "full", label: "Buy a Full Scan" })}
+          />
         </div>
       </section>
     </main>

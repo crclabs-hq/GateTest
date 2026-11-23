@@ -58,6 +58,7 @@ export default function ModulesIndexPage() {
           lede: "Security, supply chain, accessibility, performance, infrastructure and AI-written-code checks run in one scan and report in one place.",
           audience: "engineering and security leads who are tired of reading ten tools' dashboards to learn whether a change is safe to merge.",
           secondary: { label: "How the scan works", href: "/how-it-works" },
+          buy: { tier: "full", label: "Buy a Full Scan" },
           visual: (
             <ListVisual
               title="Categories in the catalogue"

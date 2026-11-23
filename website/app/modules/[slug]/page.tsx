@@ -176,6 +176,7 @@ export default async function ModulePage({ params }: PageParams) {
           audience: comingSoon ? "teams following this module. It is registered in the engine but in no purchasable tier." : <>engineers who want {pretty.toLowerCase()} caught before code review, as one of {totalModules} checks in a single gate.</>,
           primary: comingSoon ? { label: "Email me if it launches", href: `mailto:support@gatetest.io?subject=${encodeURIComponent(`Notify me: ${pretty}`)}` } : undefined,
           secondary: { label: `See all ${totalModules} modules`, href: "/modules" },
+          buy: comingSoon ? undefined : { tier: "full", label: "Buy a Full Scan" },
           visual: heroVisual,
         }}
         proof={{
@@ -189,6 +190,7 @@ export default async function ModulePage({ params }: PageParams) {
         closing={{
           title: comingSoon ? `${pretty} is not available` : `Scan your repo for ${pretty.toLowerCase()}`,
           body: comingSoon ? `${comingSoon.reason} Want to hear if the penetration-testing product launches?` : "The free scan shows the headline findings. Every report says what passed, what was found and what could not be checked.",
+          buy: comingSoon ? false : undefined,
         }}
       >
         <Block title="Why we catch it" lede={mod.category.blurb}>
