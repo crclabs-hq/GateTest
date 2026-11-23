@@ -79,7 +79,7 @@ export default function NavMobileSheet({
       <nav aria-label="Primary (mobile)" className="mega-sheet-body">
         {NAV_MENUS.map((menu) => {
           const isOpen = expanded === menu.label;
-          const id = `sheet-${menu.label.toLowerCase()}`;
+          const id = `sheet-${menu.label.toLowerCase().replace(/\s+/g, "-")}`;
           return (
             <div key={menu.label} className="mega-acc">
               <button

@@ -33,7 +33,6 @@ const LEGAL: ReadonlyArray<{ label: string; href: string }> = [
 const COMPANY: ReadonlyArray<NavItem> = [
   { label: "About", href: "/how-it-works" },
   { label: "Pricing", href: "/pricing" },
-  { label: "Enterprise", href: "/enterprise" },
   { label: "Manage Subscription", href: "/billing" },
   { label: "Contact", href: "mailto:support@gatetest.io" },
 ];
@@ -102,7 +101,7 @@ export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
           </p>
         </div>
         <div className="site-footer-grid">
-          {NAV_MENUS.map((menu) => <Column key={menu.label} title={menu.label} items={columnItems(menu.label)} />)}
+          {NAV_MENUS.map((menu) => (menu.footer === false ? null : <Column key={menu.label} title={menu.footerTitle ?? menu.label} items={columnItems(menu.label)} />))}
           <Column title="Company" items={COMPANY} />
         </div>
 

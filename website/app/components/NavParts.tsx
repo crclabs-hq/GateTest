@@ -27,7 +27,7 @@ export function ItemLink({
       {!compact && <span className="mega-tile"><NavIconGlyph name={item.icon} /></span>}
       <span className="mega-text">
         <span className={`mega-title ${current ? "text-accent-light" : "text-foreground"}`}>
-          {item.label}{item.external ? " ↗" : ""}
+          {item.label}{item.external && !item.href.startsWith("mailto:") ? " ↗" : ""}
         </span>
         {item.status && <span className="mega-chip"><span className="mega-ring" aria-hidden="true" />{item.status}</span>}
         {item.desc && !compact && <span className="mega-desc">{item.desc}</span>}

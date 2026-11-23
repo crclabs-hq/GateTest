@@ -7,6 +7,7 @@ import { VSCODE_MARKETPLACE_URL, distribution } from "../lib/distribution";
  */
 import siteStats from "../data/site-stats.json";
 import { COUNTRIES } from "../for/countries";
+import { SUPPORT_EMAIL } from "../lib/site-url";
 
 export type NavIcon =
   | "search" | "globe" | "wordpress" | "layers" | "terminal" | "branch" | "plug" | "editor" | "gate"
@@ -39,8 +40,12 @@ export type NavMenu = {
   foot: NavItem;
   /** "coming" gives the panel its own look and the follow actions (Navbar, NavParts). */
   tone?: "coming";
-  /** One line under the panel's title row (the coming panel only). */
+  /** One line under the panel's title row (the coming, journey and enterprise panels). */
   intro?: string;
+  /** false keeps the group out of the footer's generated columns (its rows live in another column). */
+  footer?: false;
+  /** The footer column's title when it differs from the tab label. */
+  footerTitle?: string;
 };
 
 const modules = siteStats.modules.total;
@@ -80,6 +85,47 @@ export const FOLLOW = {
  * only, none has code) and docs/plans/build-plan.json; none carries a date.
  */
 export const NAV_MENUS: NavMenu[] = [
+  {
+    label: "For you",
+    footerTitle: "For your journey",
+    intro: "Wherever you are, you are on the team. Start at your own step.",
+    columns: [
+      {
+        title: "Getting started",
+        items: [
+          { label: "Run your first scan", href: "/playground", desc: "Paste a public repository. A real report, no signup.", icon: "rocket" },
+          { label: "Quickstart", href: "/quickstart", desc: "First result, baseline, first gated pull request.", icon: "terminal" },
+          { label: "Free for public repos", href: "/playground", desc: "Scan any public repository with no signup.", icon: "search" },
+        ],
+      },
+      {
+        title: "Teams",
+        items: [
+          { label: "CI gate", href: "/use-cases/ci-cd-quality-gate", desc: "Block a pull request that fails the gate.", icon: "gate" },
+          { label: "Continuous", href: "/product/continuous", desc: "Every push scanned, across your whole organisation.", icon: "pulse" },
+          { label: "Integrations", href: "/integrations", desc: "Git hosts, editors and AI clients.", icon: "plug" },
+          { label: "MCP server", href: "/mcp", desc: "Give your AI editor the whole engine, free locally.", icon: "api" },
+        ],
+      },
+      {
+        title: "Enterprise",
+        items: [
+          { label: "Org-wide gate", href: "/enterprise", desc: "One gate across every repository in your organisation.", icon: "building" },
+          { label: "Signed reports and compliance pack", href: "/product/signed-reports", desc: "Reports you can verify, filed under OWASP and CIS controls.", icon: "lock" },
+          { label: "Assurance modes", href: "/coming#assurance-modes", desc: "Choose manual, assisted or autopilot for anything AI does.", icon: "sliders", status: "In design" },
+          { label: "Contact us", href: `mailto:${SUPPORT_EMAIL}?subject=GateTest%20Enterprise`, desc: "Tell us about your organisation. A person answers.", icon: "life", external: true },
+        ],
+      },
+    ],
+    featured: {
+      title: "Start with a free scan",
+      text: "Paste a public repository or a site address. Real modules, a real report, no signup.",
+      href: "/playground",
+      cta: "Scan a repo free",
+      image: "/images/home/scan-900.webp",
+    },
+    foot: { label: "Follow what is coming", href: "/coming" },
+  },
   {
     label: "Products",
     columns: [
@@ -243,6 +289,46 @@ export const NAV_MENUS: NavMenu[] = [
       image: "/images/home/passed-900.webp",
     },
     foot: { label: "Read the precision benchmark", href: "/precision" },
+  },
+  {
+    label: "Enterprise",
+    footer: false,
+    intro: "One gate across the whole organisation, with evidence you can hand to an auditor.",
+    columns: [
+      {
+        title: "Run it org-wide",
+        items: [
+          { label: "Org-wide gate", href: "/enterprise", desc: "Custom volume, invoicing and priority support, by arrangement.", icon: "building" },
+          { label: "Continuous", href: "/product/continuous", desc: "One subscription covers every repository under your organisation.", icon: "pulse" },
+          { label: "No-Slop Gate", href: "/no-slop", desc: "Org-wide stub and fake-success checks before merge.", icon: "gate" },
+        ],
+      },
+      {
+        title: "Evidence",
+        items: [
+          { label: "Signed reports", href: "/product/signed-reports", desc: "Sign every JSON report with a key only you hold, then verify it.", icon: "lock" },
+          { label: "Compliance evidence pack", href: "/product/signed-reports", desc: "Findings filed under OWASP Top 10 and CIS Controls v8.", icon: "file" },
+          { label: "Findings by regulation", href: "/regulation", desc: "Every regime mapped to the findings that evidence it.", icon: "scale" },
+        ],
+      },
+      {
+        title: "Trust and contact",
+        items: [
+          { label: "Trust and security", href: "/trust", desc: "The controls behind each statement we make.", icon: "shield" },
+          { label: "Security", href: "/security", desc: "Controls, disclosure and questionnaire answers.", icon: "lock" },
+          { label: "Assurance modes", href: "/coming#assurance-modes", desc: "Choose manual, assisted or autopilot for anything AI does.", icon: "sliders", status: "In design" },
+          { label: "Contact us", href: `mailto:${SUPPORT_EMAIL}?subject=GateTest%20Enterprise`, desc: "Tell us about your organisation. A person answers.", icon: "life", external: true },
+        ],
+      },
+    ],
+    featured: {
+      title: "Running GateTest across an organisation?",
+      text: "Terms are shaped around you, per deal. Tell us the scale and we reply.",
+      href: "/enterprise",
+      cta: "See Enterprise",
+      image: "/images/home/ent.webp",
+    },
+    foot: { label: "Read the enterprise overview", href: "/enterprise" },
   },
   {
     label: "Coming next",

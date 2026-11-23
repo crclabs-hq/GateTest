@@ -86,12 +86,37 @@ describe('mega-nav: every internal link is a route that exists', () => {
 });
 
 describe('mega-nav: content rules', () => {
-  it('has the six groups, each with a feature card and a foot link', () => {
-    for (const label of ['Products', 'Platform', 'Solutions', 'Compare', 'Coming next', 'Resources']) {
+  it('has the eight groups, each with a feature card and a foot link', () => {
+    for (const label of ['For you', 'Products', 'Platform', 'Solutions', 'Compare', 'Enterprise', 'Coming next', 'Resources']) {
       assert.ok(MENUS_SRC.includes(`label: "${label}",`), label);
     }
-    assert.equal((MENUS_SRC.match(/featured: \{/g) || []).length, 6);
-    assert.equal((MENUS_SRC.match(/foot: \{/g) || []).length, 6);
+    assert.equal((MENUS_SRC.match(/featured: \{/g) || []).length, 8);
+    assert.equal((MENUS_SRC.match(/foot: \{/g) || []).length, 8);
+  });
+
+  it('For you is shaped by audience: Getting started, Teams, Enterprise, each with real links', () => {
+    const forYou = MENUS_SRC.slice(MENUS_SRC.indexOf('label: "For you"'), MENUS_SRC.indexOf('label: "Products"'));
+    for (const col of ['Getting started', 'Teams', 'Enterprise']) assert.ok(forYou.includes(`title: "${col}"`), col);
+    for (const h of ['/playground', '/quickstart', '/use-cases/ci-cd-quality-gate', '/product/continuous', '/integrations', '/mcp', '/enterprise', '/product/signed-reports', '/coming#assurance-modes']) {
+      assert.ok(forYou.includes(`href: "${h}"`), h);
+    }
+    // Control: the assurance-modes row is labelled not-built, so the menu never sells it as shipped.
+    assert.match(forYou, /href: "\/coming#assurance-modes"[^}]*status: "In design"/);
+  });
+
+  it('Enterprise is its own top-level panel with evidence, trust and a contact that is the one support address', () => {
+    const ent = MENUS_SRC.slice(MENUS_SRC.indexOf('label: "Enterprise",'), MENUS_SRC.indexOf('label: "Coming next"'));
+    for (const t of ['Run it org-wide', 'Evidence', 'Trust and contact']) assert.ok(ent.includes(`title: "${t}"`), t);
+    assert.match(ent, /mailto:\$\{SUPPORT_EMAIL\}/);
+    assert.match(NAV, /import \{ SUPPORT_EMAIL \} from "\.\.\/lib\/site-url"/);
+    assert.doesNotMatch(ent, /\$\d|SSO|SLA|SOC ?2|certified|trusted by/i, 'no price, SSO, SLA, SOC 2 or logo claim');
+  });
+
+  it('the footer has a For your journey column and does not repeat the Enterprise panel as a ninth column', () => {
+    const footer = read('components', 'Footer.tsx');
+    assert.match(footer, /menu\.footerTitle \?\? menu\.label/);
+    assert.match(footer, /menu\.footer === false/);
+    assert.match(NAV, /footerTitle: "For your journey"/);
   });
 
   it('Compare links all seven existing comparison pages', () => {
