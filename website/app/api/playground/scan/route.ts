@@ -118,6 +118,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         ...visitorLimitBody(),
+        code: "free_scan_limited", // the API's one code for this meaning (api-error.js); the MCP renders its authored sentence from it
         // A number, never free text: the MCP tools render "try again in about N seconds" from it.
         ...(typeof limit.body?.retryAfter === "number" ? { retryAfter: limit.body.retryAfter } : {}),
       },

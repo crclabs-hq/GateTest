@@ -175,7 +175,7 @@ function scanErrorFromEvent(data) {
  * A non-200 answer to the stream request, before any event: the route's own
  * 400 is a bad URL, 429 a rate limit (with Retry-After when sent), 504 a
  * timeout at the proxy; anything else is `scan-failed`. A 429 is told apart by
- * the closed `code` in its body (`visitor-limit`: our per-IP limiter;
+ * the closed `code` in its body (`free_scan_limited`: our per-IP limiter;
  * `rate-limit`: the host's); a 429 with neither code (a proxy's) is
  * `scan-failed`, because naming a cause nobody confirmed is the false sentence.
  * @param {number} status
@@ -193,8 +193,10 @@ function scanErrorFromHttp(status, opts = {}) {
     const secs = /^\d+$/.test(raw) ? Number(raw) : NaN;
     const now = typeof opts.now === 'number' ? opts.now : Date.now();
     const retryAt = Number.isFinite(secs) && secs >= 0 ? new Date(now + secs * 1000).toISOString() : undefined;
-    if (opts.code !== 'visitor-limit' && opts.code !== 'rate-limit') return scanErrorView(FALLBACK_CODE);
-    return scanErrorView(opts.code, { retryAt, now, windowSeconds: opts.windowSeconds });
+    // The wire code for our per-IP limiter is the API's `free_scan_limited` (api-error.js, one code per meaning); its view here is `visitor-limit`.
+    const view = opts.code === 'free_scan_limited' ? 'visitor-limit' : opts.code === 'rate-limit' ? 'rate-limit' : null;
+    if (!view) return scanErrorView(FALLBACK_CODE);
+    return scanErrorView(view, { retryAt, now, windowSeconds: opts.windowSeconds });
   }
   return scanErrorView(FALLBACK_CODE);
 }
