@@ -202,6 +202,34 @@ describe('estate — verdicts (each fires on its input and stays quiet next to i
     assert.match(f.message, /connection refused/);
   });
 
+  it('a failed probe keeps the error code in the evidence and the raw message in diagnostic only', async () => {
+    const { mod } = fixture({ hosts: { 'app.example.com': {}, 'r.example.com': { probe: { error: { code: 'ECONNREFUSED', message: 'ZZ_RAW_TOKEN_42 at /opt/x' } } } } });
+    const result = makeResult();
+    await mod.run(result, cfg({ hosts: ['r.example.com'] }));
+    const f = finding(result, 'dead', 'r.example.com');
+    assert.equal(f.passed, false);
+    assert.equal(f.severity, 'error');
+    assert.match(f.message, /Evidence: GET https:\/\/r\.example\.com\/ via .* -> ECONNREFUSED$/);
+    assert.doesNotMatch(f.message, /ZZ_RAW_TOKEN_42|\/opt\/x/);
+    assert.match(f.diagnostic, /ZZ_RAW_TOKEN_42/);
+  });
+
+  it('a hosts.txt that cannot be read is NOT CHECKED with the reason in diagnostic', async () => {
+    const dir = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'gt-estate-'));
+    require('node:fs').mkdirSync(require('node:path').join(dir, 'hosts.txt')); // a directory: reading it throws EISDIR
+    try {
+      const { mod } = fixture({ hosts: { 'app.example.com': {} } });
+      const result = makeResult();
+      await mod.run(result, cfg({}, { projectRoot: dir }));
+      const c = result.checks.find((x) => x.name === 'estate:not-checked:discovery');
+      assert.ok(c && c.notChecked === true && c.passed === false && c.severity === 'info');
+      assert.equal(c.message, 'hosts.txt could not be read');
+      assert.match(c.diagnostic, /EISDIR/);
+    } finally {
+      require('node:fs').rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('200 -> ok, no finding, counted in the summary', async () => {
     const { mod } = fixture({ hosts: { 'app.example.com': {}, 'fine.example.com': {} } });
     const result = makeResult();

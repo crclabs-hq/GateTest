@@ -79,6 +79,8 @@ BaseModule (abstract)
 
 A module listed in `LICENSED_MODULES` (`src/core/licensed-modules.js`, module id to entitlement; today `noSlop` to `no-slop`) runs only when the run holds the entitlement. `resolveEntitlements` resolves once per run, in this order: a hosted dispatcher grant (`licensedModules` in the runner options, no network; a hosted run never takes the owner key or the environment key), the first-party `.gatetest.json` `owner` (`FIRST_PARTY_OWNER` in `src/core/admin-override.js`), then `GATETEST_API_KEY` verified by `src/core/license-client.js` against `POST /api/v1/license/verify` (5 s timeout). Anything else, including an unreachable verifier, is `not checked` and is recorded through the existing not-checked path (a passing info check marked `notChecked`, the module filed `skipped`); the exit code is unaffected. The key is read from the environment only, never from `.gatetest.json`, and is never logged. Local gating is a product boundary, not a cryptographic one (the engine is open JavaScript); the enforced boundary is hosted.
 
+**A failed check's message is authored; the raw error is its `diagnostic`.** A check that could not run says what could not be checked in one plain sentence (no vendor or model name, no exception text) in `message`; the caught error's text goes in the separate string field `diagnostic` on the same check, capped at 500 characters. One definition builds it, `src/core/diagnostic.js` (`failureDetails(sentence, err, extra)`, `diagnosticText(err)`, `splitDiagnostics(entries)` for a details list with one raw error per entry; `BaseModule#_notChecked(result, reason, err)` takes the error as its third argument). The CLI console and the JSON report carry `diagnostic` (the CLI runs on the user's own machine, where the raw reason is what they debug with); a hosted serializer drops it, and it is never merged into `message`, `details` or `suggestion`. The console (control characters stripped by `printableDiagnostic`, because the text can come from a hostile site) and the JSON report are the two places it is shown; the HTML, SARIF, JUnit, annotations, check-run, GitLab, compact, PR-comment and MCP outputs read `message` only and deliberately drop it, because they are shared or customer-facing and the raw text can carry runtime internals, vendor names or a third party's content. `tests/module-error-text-diagnostic.test.js` walks `src/modules` and fails on a caught error's text in one of those slots; its allow list names each exception and why.
+
 ### Stateless control-plane rules (the Vercel-era "Serverless Rules", superseded 2026-10-23)
 The serverless checklist was contradicted by the system as built — every
 hosted scan runs through `scan_queue` and the worker tick (see HOSTED SCAN
@@ -287,6 +289,19 @@ The dispatcher derives `licensedModules` from the scan's tier (`website/app/lib/
 worker/Stripe/v1 paths ran the 23-module in-memory re-implementation on a
 50-file sample at HEAD, and even `/api/scan/run` read 50 files with 12
 extensions — a $399 Forensic scan of a 2,000-file repo analysed ~2.5% of it.
+
+**Diff scope and the bounded-neighbour scope (ADR-020).** A pull-request scan checks the changed files plus
+their one-hop neighbours (`src/core/diff-scope.js` `expandOneHop`). When that set is over the limit
+(`diffScopeLimit`, `min(150, 25% of files)`) it is no longer abandoned for a whole-repository run, which
+nothing could attribute to the change: every changed file stays and the nearest neighbours fill the rest
+(ranked by how many changed files each is tied to, then path, so the same input gives the same set). The
+scope is declared, never hidden: `engineMeta.diffScope` carries `kind: 'bounded-neighbours'`,
+`neighboursChecked` and `neighboursTotal`, and its sentence reads "M of N one-hop neighbours checked
+(nearest by import distance)" on the PR comment, the commit status text and the Merjax callback. A bounded
+scope is a defined scan scope, the same kind of thing as the one-hop set, not a partial scan: every module
+ran over a stated file set, so it posts the normal verdict (`failed` for a blocker in a changed file,
+`passed` otherwise). The "partial never posts success" rule (#9773) stays for scans where modules did not
+complete; `error` stays for a changed set that is truly unknown.
 
 ---
 

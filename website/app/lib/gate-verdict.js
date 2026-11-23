@@ -399,6 +399,25 @@ function incompleteRun(scanResult, verdict) {
 }
 
 /**
+ * The ONE definition of the commit state a host shows for a verdict (GitHub
+ * commit status, Merjax commit status). `verdict.state` says whether a blocker
+ * was found; this says whether the commit may wear the green tick. A run that
+ * did not fully run (engine fallback, budget cut, crashed module, unread
+ * changed file) with nothing blocking is `error` (could not judge), never
+ * `success`: Doctrine 1/6, KI 169. `failure` and `pending` pass through, so a
+ * blocker keeps its red and the read-retry its interim state. The Merjax
+ * verdict payload maps the same cases to `error` (gluecron-callback.js).
+ *
+ * @param {object} scanResult
+ * @param {object} verdict  the `computeGateVerdict` result for this scan
+ * @returns {'success'|'failure'|'error'|'pending'}
+ */
+function commitStateOf(scanResult, verdict) {
+  if (verdict.state === 'success' && incompleteRun(scanResult, verdict)) return 'error';
+  return verdict.state;
+}
+
+/**
  * The cut in numbers — `{status, ran, intended, deferred, seconds, crashed,
  * byBudget}` — or null for a full run. A budget cut prefers
  * `engineMeta.budget` (runner summary.budget) and falls back to counting the
@@ -1232,4 +1251,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, CHANGED_READ_CLAUSE, CHANGED_READ_CLAUSE_UNDER_LIMIT, changedReadClauseFor, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, unreadChangedSentence, unreadFilesOf, baseUnreadOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql, notCheckedModulesOf, notCheckedSentence, neutralReason };
+module.exports = { readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, CHANGED_READ_CLAUSE, CHANGED_READ_CLAUSE_UNDER_LIMIT, changedReadClauseFor, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, commitStateOf, unreadChangedSentence, unreadFilesOf, baseUnreadOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql, notCheckedModulesOf, notCheckedSentence, neutralReason };

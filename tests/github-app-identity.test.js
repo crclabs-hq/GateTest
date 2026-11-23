@@ -25,6 +25,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
+const { selectFiles } = require('./helpers/repo-files');
 const engine = require('../src/core/github-app-permissions.js');
 const web = require('../website/app/lib/github-app-permissions.js');
 const { siteUrl, siteHost } = require('../website/app/lib/site-url');
@@ -36,19 +37,13 @@ const CALLBACK_ROUTE = 'website/app/api/github/callback/route.ts';
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.next', 'coverage', 'dist', 'build']);
 
-/** Every runtime source file under a root, relative to the repo. */
+/**
+ * Every runtime source file under a root, relative to the repo: the
+ * repository's own files (tests/helpers/repo-files.js), so a git worktree left
+ * inside the checkout is not read as part of it.
+ */
 function sourceFiles(root, exts) {
-  const out = [];
-  const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (SKIP_DIRS.has(entry.name)) continue;
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (exts.has(path.extname(entry.name))) out.push(path.relative(REPO, full).replace(/\\/g, '/'));
-    }
-  };
-  walk(path.join(REPO, root));
-  return out;
+  return selectFiles({ root: REPO, under: root, exts, skipDirs: SKIP_DIRS });
 }
 
 describe('github-app-identity — the declaration', () => {

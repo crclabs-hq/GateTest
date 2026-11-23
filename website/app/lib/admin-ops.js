@@ -291,6 +291,14 @@ async function readSpend({ sql, sqlReason, checkServerSpend, summarizeUsage, ser
   return { ...body, state: 'ok', reason: `$${todayUsd.toFixed(2)} of $${ceilingUsd.toFixed(2)} (${pctOfCeiling}%)` };
 }
 
+// ── queue wait (the box-resize trigger) ─────────────────────────────────────
+
+async function readWait({ sql, sqlReason, readQueueWait, now }) {
+  if (!sql) return notChecked(sqlReason);
+  if (typeof readQueueWait !== 'function') return notChecked('queue wait reader not wired');
+  return readQueueWait(sql, now);
+}
+
 // ── the snapshot ────────────────────────────────────────────────────────────
 
 /**
@@ -319,22 +327,25 @@ async function buildOpsSnapshot(deps) {
   }
   const ctx = { ...deps, sql, sqlReason, now };
 
-  const [queue, latency, deadLetters, deploy, spend] = await Promise.all([
+  const [queue, latency, deadLetters, deploy, spend, queueWait] = await Promise.all([
     guarded('queue', () => readQueue(ctx), timeoutMs),
     guarded('latency', () => readLatency(ctx), timeoutMs),
     guarded('dead letters', () => readDeadLetters(ctx), timeoutMs),
     guarded('deploy', () => readDeploy(ctx), timeoutMs),
     guarded('spend', () => readSpend(ctx), timeoutMs),
+    guarded('queue wait', () => readWait(ctx), timeoutMs),
   ]);
   // The latency contract carries the recent dead letters too (one read, two views).
   latency.recentDead = Array.isArray(deadLetters.recent) ? deadLetters.recent : null;
 
   const sections = { queue, latency, deadLetters, deploy, spend };
+  // queueWait is the box-sizing signal, not a fault: it reads "not checked" at low volume by
+  // design, so it is shown beside the sections but never moves `overall`.
   const overall = Object.values(sections).reduce(
     (acc, s) => (STATE_RANK[s.state] > STATE_RANK[acc] ? s.state : acc),
     'ok',
   );
-  return { generatedAt: now.toISOString(), overall, ...sections };
+  return { generatedAt: now.toISOString(), overall, ...sections, queueWait };
 }
 
 /** The real modules — required lazily so tests never load the DB driver. */
@@ -347,7 +358,9 @@ function defaultDeps() {
   const readLastPullDeploy = () => pullDeployStatus.readLastPullDeploy({ includeLogTail: true });
   const { checkServerSpend, SERVER_ACCOUNT_KEY } = require('./server-spend-guard');
   const { summarizeUsage } = require('./usage-ledger');
+  const { readQueueWait } = require('./queue-wait-stats');
   return {
+    readQueueWait,
     getQueueStats,
     getLaunchMetrics,
     readLastPullDeploy,

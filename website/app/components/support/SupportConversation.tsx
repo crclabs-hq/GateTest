@@ -126,11 +126,18 @@ export function SupportConversation({ variant, autoFocus = false }: { variant: "
   const { mode, turns, busy, rated, announce, send, rate, reset, conversationId } = useSupportChat();
   const [draft, setDraft] = useState("");
   const [rateNote, setRateNote] = useState<string | null>(null);
-  const endRef = useRef<HTMLLIElement | null>(null);
+  const logRef = useRef<HTMLUListElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const inputId = useId();
 
-  useEffect(() => { endRef.current?.scrollIntoView({ block: "end" }); }, [turns, busy]);
+  // Keep the newest turn in view by scrolling the LOG, never the page:
+  // scrollIntoView() also scrolls every scrollable ancestor, which dragged
+  // /dashboard down to this panel on load whenever a conversation was
+  // restored, and again on every reply. Nothing to follow before the first turn.
+  useEffect(() => {
+    const log = logRef.current;
+    if (log && (turns.length > 0 || busy)) log.scrollTop = log.scrollHeight;
+  }, [turns, busy]);
   useEffect(() => {
     if (!autoFocus) return undefined;
     const t = setTimeout(() => inputRef.current?.focus(), 60);
@@ -157,6 +164,7 @@ export function SupportConversation({ variant, autoFocus = false }: { variant: "
       {/* The reply, summarised, for a screen reader (the log is not live). */}
       <p role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-testid="support-announcement">{announce}</p>
       <ul
+        ref={logRef}
         role="log"
         aria-live="off"
         aria-label="Support conversation"
@@ -188,7 +196,6 @@ export function SupportConversation({ variant, autoFocus = false }: { variant: "
         )}
         {turns.map((t, i) => <Reply key={i} turn={t} />)}
         {busy && <li className="text-xs text-muted" aria-live="off">Working on an answer…</li>}
-        <li ref={endRef} aria-hidden className="list-none" />
       </ul>
 
       <div className="border-t border-border p-3 space-y-2 bg-background">

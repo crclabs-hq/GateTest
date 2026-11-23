@@ -93,6 +93,32 @@ describe('precision ratchet — planted controls (copies, never the real files)'
     assert.deepEqual(R.compareStanding(b, demoted), [], 'a demotion is never a loosening');
     assert.equal(R.compareStanding({ rules: [] }, { rules: [{ ruleId: 'n:r', standing: 'proven', n: 0 }] }).length, 1);
   });
+  it('evasion 2: a renamed top-level rules key fails at head and at base (never compares [])', () => {
+    const l = ledger();
+    const renamed = { ...clone(l), rulez: l.rules }; delete renamed.rules;
+    assert.match(R.compareStanding(l, renamed).join(), /head ledger: `rules` is missing/);
+    assert.match(R.compareStanding(renamed, l).join(), /base ledger: `rules` is missing/);
+    assert.match(R.compareStanding(l, { rules: 'x' }).join(), /not an array/);
+  });
+  it('evasion 3: an unknown standing string fails, naming the rule and the value', () => {
+    const h = clone(ledger()); h.rules[0].standing = 'Proven';
+    const msg = R.compareStanding(ledger(), h).join();
+    assert.ok(msg.includes(`${h.rules[0].ruleId}: unknown standing "Proven"`), msg);
+    const b = clone(ledger()); b.rules[0].standing = 'Proven';
+    assert.match(R.compareStanding(b, ledger()).join(), /unknown standing "Proven" in the base ledger/);
+  });
+  it('evasion 1: a hand-promoted rule with a bumped n is caught by the generator-equality test, asserted directly here', () => {
+    // The ledger equals its generator's output (tests/rule-standing.test.js, one definition: Doctrine 4).
+    // A bumped n makes the ratchet pass (new evidence by count), so the sync test is what closes it.
+    const { generate, render } = require(path.join(ROOT, 'scripts', 'generate-rule-standing.js'));
+    assert.equal(fs.readFileSync(path.join(ROOT, R.LEDGER), 'utf8'), render(generate()), 'run: node scripts/generate-rule-standing.js');
+    // Control: the planted bump (promote + n+1) passes the ratchet comparison but not the equality.
+    const h = clone(ledger()); const r = h.rules.find((x) => x.standing === 'unproven');
+    r.standing = 'proven'; r.n = (r.n || 0) + 1;
+    assert.deepEqual(R.compareStanding(ledger(), h), [], 'ratchet alone is fooled by a bumped n');
+    assert.notEqual(JSON.stringify(h), JSON.stringify(ledger()));
+    assert.notEqual(render(h), render(generate()), 'the generator equality catches the planted bump');
+  });
   it('no base resolvable reports null, never a pass value', () => {
     assert.equal(R.resolveBase(require('os').tmpdir(), {}), null);
   });

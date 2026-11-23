@@ -16,6 +16,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const { selectFiles } = require('./helpers/repo-files');
 
 const ROOT = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -88,23 +89,14 @@ describe('KI #78 — FALLBACK_MODEL is documented as unwired, not as a safety ne
   // "refusal fallback", which reads as an automatic retry that does not exist.
   it('no production code retries on FALLBACK_MODEL', () => {
     const users = [];
-    const walk = (dir) => {
-      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-        // `.claude` holds tooling state, including git worktrees created by
-        // agents — scanning it makes this suite fail on a normal parallel
-        // workflow by finding copies of its own test files. Every scanner
-        // module in src/ already excludes it; this walk did not.
-        if (e.name === 'node_modules' || e.name === '.next' || e.name === '.git'
-          || e.name === '.claude' || e.name === 'dist') continue;
-        const p = path.join(dir, e.name);
-        if (e.isDirectory()) { walk(p); continue; }
-        if (!/\.(js|ts|tsx|mjs|cjs)$/.test(e.name)) continue;
-        const rel = path.relative(ROOT, p).replace(/\\/g, '/');
-        if (rel.startsWith('tests/') || rel.includes('engine-models')) continue;
-        if (/\bFALLBACK_MODEL\b/.test(fs.readFileSync(p, 'utf8'))) users.push(rel);
-      }
-    };
-    walk(ROOT);
+    // The repository's own files (tests/helpers/repo-files.js): a git worktree
+    // an agent or reviewer leaves inside the checkout (`.claude/worktrees/*`,
+    // `<repo>/rv-np3/`) is a second copy of this tree, not part of it.
+    const SKIP = new Set(['node_modules', '.next', '.git', '.claude', 'dist']);
+    for (const rel of selectFiles({ root: ROOT, skipDirs: SKIP, exts: new Set(['.js', '.ts', '.tsx', '.mjs', '.cjs']) })) {
+      if (rel.startsWith('tests/') || rel.includes('engine-models')) continue;
+      if (/\bFALLBACK_MODEL\b/.test(fs.readFileSync(path.join(ROOT, rel), 'utf8'))) users.push(rel);
+    }
     assert.deepStrictEqual(
       users,
       [],

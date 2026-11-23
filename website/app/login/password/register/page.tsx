@@ -6,7 +6,7 @@ import { safeNext } from "@/app/lib/session-gate";
 import { PASSWORD_MIN_LENGTH } from "@/app/lib/password-auth-core";
 import { PasswordAuthShell, Field, SubmitButton, copyFor, first } from "@/app/components/PasswordAuthShell";
 import { cookies } from "next/headers";
-import { SignInSentence, UnavailableRow } from "@/app/components/SignInParts";
+import { SignInSentence, UnavailableRow, SignInConsent } from "@/app/components/SignInParts";
 import { CLAIM_COOKIE, pendingClaim } from "@/app/lib/scan-claim-server";
 import { sessionSecret } from "@/app/lib/password-auth-http";
 import { getOAuthConfig, getGoogleOAuthConfig, getGitLabOAuthConfig, getGluecronOAuthConfig } from "@/app/lib/customer-session";
@@ -23,7 +23,7 @@ import { siteUrl } from "@/app/lib/site-url";
  * It says the same one sentence as /login (SignInParts.tsx): signing in
  * creates the account, and a scan being saved comes along. The way back to
  * /login names the other ways in from the same list /login renders, and any
- * that is not available here (Gluecron until it is switched on) is shown
+ * that is not available here (Merjax until it is switched on) is shown
  * with its reason, exactly as on /login.
  */
 
@@ -95,7 +95,8 @@ export default async function PasswordRegisterPage({
           <Field id="email" label="Email address" type="email" autoComplete="email" placeholder="you@example.com" />
           <Field id="password" label="Password" type="password" autoComplete="new-password" minLength={PASSWORD_MIN_LENGTH} />
           <Field id="password_confirm" label="Password again" type="password" autoComplete="new-password" minLength={PASSWORD_MIN_LENGTH} />
-          <SubmitButton>Create account</SubmitButton>
+          <SignInConsent className="mb-4" />
+          <SubmitButton pendingLabel="Creating account...">Create account</SubmitButton>
         </form>
       )}
     </PasswordAuthShell>

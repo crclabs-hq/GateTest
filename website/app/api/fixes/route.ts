@@ -8,7 +8,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { createHash, timingSafeEqual } from "crypto";
+import { timingSafeEqual } from "crypto";
 import { getDb } from "@/app/lib/db";
 
 // Timing-safe token compare — matches the pattern used by every other
@@ -24,20 +24,14 @@ function safeEqual(a: string, b: string): boolean {
 
 const { recordFix, listFixes, getFixStats } = require("@/app/lib/fixes-store");
 
-// Public anonymisation (Craig 2026-06-12 — customers must not have their
-// repo details published). Raw repo_name / pr_url stay in the DB for
-// support and analytics; the public GET only ever exposes a stable
-// anonymous label so repeat fixes on the same repo still group visibly.
-function anonymizeFix(fix: { repo_name?: string; pr_url?: string } & Record<string, unknown>) {
-  const hash = createHash("sha256")
-    .update(String(fix.repo_name || ""))
-    .digest("hex")
-    .slice(0, 6);
-  return {
-    ...fix,
-    repo_name: `private repo · ${hash}`,
-    pr_url: null,
-  };
+// The public GET exposes only what the store returns for PUBLIC repositories, narrowed again here to an allow-list:
+// no repository name, no hash of one (a short unsalted hash of a name is guessable), no PR link, no free text.
+// Raw repo_name / pr_url / message stay in the DB for support and analytics.
+const PUBLIC_FIX_FIELDS = ["id", "created_at", "tier", "errors_fixed", "warnings_fixed", "modules_fired"] as const;
+function publicFix(fix: Record<string, unknown>) {
+  const out: Record<string, unknown> = {};
+  for (const k of PUBLIC_FIX_FIELDS) out[k] = fix[k];
+  return out;
 }
 
 // Internal calls from /api/scan/fix authenticate with this token.
@@ -56,7 +50,7 @@ export async function GET(req: NextRequest) {
 
     const page = Number(searchParams.get("page") || "1");
     const result = await listFixes({ sql, page });
-    const fixes = Array.isArray(result.fixes) ? result.fixes.map(anonymizeFix) : result.fixes;
+    const fixes = Array.isArray(result.fixes) ? result.fixes.map(publicFix) : [];
     return NextResponse.json({ ok: true, ...result, fixes });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

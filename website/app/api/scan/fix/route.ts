@@ -21,10 +21,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { appInstallUrl } from "@/app/lib/github-app-permissions";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { lookupPaidCheckout } = require("@/app/lib/paid-checkout-lookup") as { lookupPaidCheckout: (o: { sessionId: string; stripeSecretKey: string }) => Promise<unknown> };
 import { bindPaidSession, claimPaidRun, settlePaidRun, markPaidDelivering, fixRunOutcome, type PaidSessionFacts } from "@/app/lib/paid-run-http";
 import { resolveCustomerRepoCredential } from "@/app/lib/customer-repo-credential";
 import { cookies } from "next/headers";
-import https from "https";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -633,30 +634,13 @@ const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || "";
 // Stripe glue rather than sharing a client).
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
 
-function stripeApi(
-  method: string,
-  path: string,
-): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    const options: https.RequestOptions = {
-      hostname: "api.stripe.com",
-      port: 443,
-      path,
-      method,
-      headers: { Authorization: `Bearer ${STRIPE_SECRET_KEY}` },
-    };
-    const req = https.request(options, (res) => {
-      const chunks: Buffer[] = [];
-      res.on("data", (c) => chunks.push(c));
-      res.on("end", () => {
-        try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf-8"))); }
-        catch { resolve({}); }
-      });
-    });
-    req.on("error", reject);
-    req.end();
-  });
-}
+type PaidSessionLookup = {
+  customer?: string | null;
+  customer_email?: string | null;
+  customer_details?: { email?: string | null } | null;
+  // What the session was bought for (set at checkout): the repository it is bound to.
+  metadata?: Record<string, string>;
+};
 
 /**
  * Require a completed Stripe payment for a non-admin /api/scan/fix call.
@@ -680,59 +664,28 @@ async function verifyFixPayment(
       ),
     };
   }
-  if (!STRIPE_SECRET_KEY) {
-    return {
-      ok: false,
-      response: NextResponse.json({ error: "Payment verification unavailable" }, { status: 503 }),
-    };
+  // One bounded lookup, three states (paid-checkout-lookup.js): a provider outage, a
+  // rate limit or our own bad key is "not checked" (503), never "your checkout is invalid".
+  // Nothing is claimed or run before this answers: the single-use claim is taken after it.
+  const looked = (await lookupPaidCheckout({ sessionId, stripeSecretKey: STRIPE_SECRET_KEY })) as
+    | { state: "paid"; session: PaidSessionLookup; pi: { metadata?: Record<string, string>; status?: string } }
+    | { state: "denied" | "not_checked"; status: number; body: object; headers: Record<string, string> };
+  if (looked.state !== "paid") {
+    return { ok: false, response: NextResponse.json(looked.body, { status: looked.status, headers: looked.headers }) };
   }
-  try {
-    const existing = (await stripeApi("GET", `/v1/checkout/sessions/${sessionId}`)) as {
-      payment_intent?: string;
-      // Customer identity for the usage ledger (usage-ledger.js) — the
-      // e-mail is hashed before it is stored; nothing else from the
-      // session is kept.
-      customer?: string | null;
-      customer_email?: string | null;
-      customer_details?: { email?: string | null } | null;
-      // What the session was bought for (set at checkout): the repository it
-      // is bound to. Compared with the request's by bindPaidSession.
-      metadata?: Record<string, string>;
-    };
-    if (!existing.payment_intent) {
-      return {
-        ok: false,
-        response: NextResponse.json({ error: "Invalid or incomplete checkout session" }, { status: 402 }),
-      };
-    }
-    const pi = (await stripeApi("GET", `/v1/payment_intents/${existing.payment_intent}`)) as {
-      metadata?: Record<string, string>;
-      status?: string;
-    };
-    if (pi.status !== "succeeded") {
-      return {
-        ok: false,
-        response: NextResponse.json({ error: "Payment not completed" }, { status: 402 }),
-      };
-    }
-    return {
-      ok: true,
-      paidTier: pi.metadata?.tier,
-      facts: {
-        paid: true,
-        tier: existing.metadata?.tier || pi.metadata?.tier,
-        repoUrl: existing.metadata?.repo_url || pi.metadata?.repo_url,
-      },
-      customerEmail: existing.customer_details?.email || existing.customer_email || null,
-      stripeCustomerId: typeof existing.customer === "string" ? existing.customer : null,
-    };
-  } catch (err) { // error-ok — logged below; caller rejects the request rather than allowing it through
-    console.error("[GateTest] scan/fix payment verification failed:", err);
-    return {
-      ok: false,
-      response: NextResponse.json({ error: "Could not verify payment — please try again" }, { status: 503 }),
-    };
-  }
+  const existing = looked.session;
+  const pi = looked.pi;
+  return {
+    ok: true,
+    paidTier: pi.metadata?.tier,
+    facts: {
+      paid: true,
+      tier: existing.metadata?.tier || pi.metadata?.tier,
+      repoUrl: existing.metadata?.repo_url || pi.metadata?.repo_url,
+    },
+    customerEmail: existing.customer_details?.email || existing.customer_email || null,
+    stripeCustomerId: typeof existing.customer === "string" ? existing.customer : null,
+  };
 }
 
 // Circuit breaker — stops AI invocations mid-flight when the repo is
@@ -2516,7 +2469,7 @@ export async function POST(req: NextRequest) {
 
     if (!baseSha) {
       return NextResponse.json({
-        error: "Could not resolve base branch SHA from Gluecron or GitHub",
+        error: "Could not resolve base branch SHA from Merjax or GitHub",
         hint: "Confirm the repository is reachable and GateTest has read access to it (GitHub App installed, or a PAT with repo scope).",
         defaultBranch,
       }, { status: 500 });
@@ -2534,7 +2487,7 @@ export async function POST(req: NextRequest) {
 
     if (branchRes.status !== 201) {
       return NextResponse.json({
-        error: "Could not create branch — check Gluecron token permissions",
+        error: "Could not create branch — check Merjax token permissions",
         details: branchRes.data,
       }, { status: 500 });
     }

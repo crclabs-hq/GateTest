@@ -18,7 +18,7 @@ Type=oneshot
 # the migration to a dedicated `gatetest` user — chown the checkout, add the
 # one sudoers line the restart step needs, then flip this to User=gatetest —
 # and says to do that BEFORE enabling this timer on a box that hosts other
-# products (Box 161 does).
+# products (gatetest-1 hosts only this one).
 User=root
 # npm install + next build routinely take several minutes; give the unit real
 # headroom instead of relying on systemd's implicit default.
@@ -38,7 +38,7 @@ StandardError=journal
 
 # No NoNewPrivileges= / ProtectHome= / other systemd sandboxing here: no
 # existing scheduled unit in this repo (gatetest-tick.service,
-# gatetest-watches.service, gatetest-empire-smoke.service) uses one, and
+# gatetest-watches.service) uses one, and
 # inventing an untested profile risks silently breaking `npm install` /
 # `next build` the same way `ProtectHome=true` blocks a home-directory Bun or
 # nvm binary (src/modules/systemd.js check #3 — protect-home-conflict). Add

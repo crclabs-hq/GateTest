@@ -44,7 +44,7 @@ describe('authenticateTelemetryKey: gtmcp_ lookup vs the migration ledger', () =
   afterEach(() => ledger.reset());
 
   describe('schema current (control)', () => {
-    beforeEach(() => ledger.at(1));
+    beforeEach(() => ledger.at(11));
     it('an active key authenticates', async () => {
       const q = [];
       const r = await load(ACTIVE, q).authenticateTelemetryKey(req(KEY));
