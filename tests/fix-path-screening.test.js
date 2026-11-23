@@ -525,7 +525,7 @@ describe('a dropped artifact is reported in plain words', () => {
     const screened = await TG.generateTestForFix({ fix, askClaudeForTest: async () => { throw S.screenError(S.NOT_APPLIED); } });
     assert.equal(screened.reason, S.NOT_APPLIED);
     const transport = await TG.generateTestForFix({ fix, askClaudeForTest: async () => { throw new Error('socket hang up'); } });
-    assert.equal(transport.reason, 'AI provider error: socket hang up');
+    assert.equal(transport.reason, 'AI provider error', 'the transport error text goes to the log, never to the customer (api-error loggedFailure)');
   });
 
   it('the PR body lists the skipped file and the reason (the scan page renders the same errors[])', () => {
@@ -536,8 +536,12 @@ describe('a dropped artifact is reported in plain words', () => {
       attemptHistoryByFile: {}, syntaxGate: {}, scannerGate: { skipped: true, reason: 'x' }, testGen: { summary: '' },
       testRun: { state: 'not-run', reason: 'x' },
     });
-    assert.match(body, /Skipped src\/bad\.js[^\n]*not applied: the generated change contained what looks like a credential/);
-    assert.match(body, /No regression test for src\/ok\.js: not applied/);
+    // The path sits in a Markdown code span (customerFixError, markdown: true), so it cannot ping or link.
+    assert.match(body, /Skipped `src\/bad\.js`[^\n]*not applied: the generated change contained what looks like a credential/);
+    assert.match(body, /No regression test for `src\/ok\.js`: not applied/);
+    // CONTROL: only the screen's own sentence passes the fix-error allowlist; any other reason after the same path is the generic one.
+    const { customerFixError } = require('../website/app/lib/not-checked-copy.js');
+    assert.equal(customerFixError('No regression test for src/ok.js: ECONNRESET at 10.0.0.5', { markdown: true }), 'No regression test for `src/ok.js`: could not complete on this scan');
   });
 
   it('a fix refused by the screen is never retried and the model call is the only spend (source pin: the loop stops on validation-fail)', () => {

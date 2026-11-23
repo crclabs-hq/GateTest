@@ -52,7 +52,7 @@ const { siteUrl } = require('./site-url');
 // One customer-facing sentence for every refusal. The oracle rule: a customer
 // must not learn WHICH check fired (our own values vs a credential format vs a
 // delimiter), so the wording never varies.
-const NOT_APPLIED = 'not applied: the generated change contained what looks like a credential';
+const { NOT_APPLIED } = require('./fix-screen-reasons');
 const NOT_APPLIED_CREDENTIAL = NOT_APPLIED;
 
 const SECRET_NAME = /(KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|DATABASE_URL)/i;

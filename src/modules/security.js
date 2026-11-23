@@ -44,6 +44,7 @@ const { scanDisclosure, buildDisclosureContext } = require('../core/disclosure-r
 const { retentionNeverScheduled, internalPricingExposure } = require('../core/retention-rules');
 const { scanAccessScope } = require('../core/access-scope-rules');
 const { scanAccountState } = require('../core/account-state-rules');
+const { scanBodyIdentity } = require('../core/body-identity-rules');
 const { scanHardcodedHosts } = require('../core/hardcoded-host-rules');
 const { scanLifecycle } = require('../core/lifecycle-rules');
 const { isTestPath } = require('../core/test-paths');
@@ -1359,7 +1360,7 @@ class SecurityModule extends BaseModule {
     // sentences), then each file is judged with them.
     const disclosureCtx = buildDisclosureContext(configTexts);
     for (const { relPath, content } of configTexts) {
-      for (const f of [...scanDisclosure(relPath, content, disclosureCtx), ...scanAccessScope(relPath, content), ...scanAccountState(relPath, content), ...scanHardcodedHosts(relPath, content), ...scanLifecycle(relPath, content)]) {
+      for (const f of [...scanDisclosure(relPath, content, disclosureCtx), ...scanAccessScope(relPath, content), ...scanAccountState(relPath, content), ...scanBodyIdentity(relPath, content), ...scanHardcodedHosts(relPath, content), ...scanLifecycle(relPath, content)]) {
         result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {
           file: relPath,
           line: f.line,

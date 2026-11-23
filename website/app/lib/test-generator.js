@@ -1,3 +1,4 @@
+const { loggedFailure } = require('./api-error');
 /**
  * Test-generation helper.
  *
@@ -205,10 +206,9 @@ async function generateTestForFix(opts) {
   try {
     response = await askClaudeForTest(prompt);
   } catch (err) {
-    const message = err && err.message ? err.message : String(err);
-    // A screened-out reply is not a provider failure: say so in plain words.
-    if (err && err.name === 'OUTPUT_SCREENED') return { ok: false, test: null, reason: message };
-    return { ok: false, test: null, reason: `AI provider error: ${message}` };
+    // A screened-out reply is not a provider failure: say so in plain words (the screen's own authored sentence).
+    if (err && err.name === 'OUTPUT_SCREENED') return { ok: false, test: null, reason: err.message ? err.message : String(err) };
+    return { ok: false, test: null, reason: loggedFailure('test-generator', err, 'AI provider error') };
   }
 
   // Strip markdown fences if Claude added them despite instructions

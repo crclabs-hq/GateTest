@@ -246,6 +246,7 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         ref,
         pullRequestNumber: null,
         baseSha: before,
+        reason: 'push',
         // The signed payload's own default branch: diff scope never guesses it when it is stated (ADR-020).
         defaultBranch: defaultBranchName(p.repository && p.repository.default_branch),
         // The signed push payload states `repository.private` too; without it a push scan (the newest row)
@@ -297,6 +298,7 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         ref,
         pullRequestNumber: number,
         baseSha,
+        reason: 'pull_request',
         // Read off the signed payload here, once, and carried on the queue
         // row: the worker never asks a client, and never guesses (GT-D.7).
         visibility: visibilityOf(repo),
@@ -325,6 +327,8 @@ function observedAtOf(seconds, iso) {
 /** The queue row's metadata: the stated visibility and default branch, when the host stated them. */
 function enqueueMetadata(payload) {
   const meta = {};
+  // What produced the row, by the names the queue already uses for `reason` (stats and the claim read it).
+  if (payload.reason) meta.reason = payload.reason;
   if (payload.visibility === VISIBILITY.PUBLIC || payload.visibility === VISIBILITY.PRIVATE) meta.repoVisibility = payload.visibility;
   if (payload.defaultBranch) meta.defaultBranch = payload.defaultBranch;
   if (meta.repoVisibility && payload.visibilityObservedAt) meta.repoVisibilityObservedAt = payload.visibilityObservedAt;

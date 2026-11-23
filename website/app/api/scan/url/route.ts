@@ -29,15 +29,15 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as { url?: unknown };
     if (!body.url || typeof body.url !== "string") {
-      return NextResponse.json({ error: "url is required" }, { status: 400 });
+      return NextResponse.json({ error: "url is required", code: "url_required" }, { status: 400 });
     }
     url = body.url.trim();
   } catch {
-    return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid request body", code: "invalid_request" }, { status: 400 });
   }
 
   if (!url) {
-    return NextResponse.json({ error: "url must not be empty" }, { status: 400 });
+    return NextResponse.json({ error: "url must not be empty", code: "url_required" }, { status: 400 });
   }
 
   // Basic sanity — must be an http(s) URL or a bare domain
@@ -46,7 +46,7 @@ export async function POST(req: NextRequest) {
     !/^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z]{2,})+/.test(url)
   ) {
     return NextResponse.json(
-      { error: "Please enter a website URL like https://example.com" },
+      { error: "Please enter a website URL like https://example.com", code: "url_invalid" },
       { status: 400 }
     );
   }
@@ -58,7 +58,7 @@ export async function POST(req: NextRequest) {
   const validated = await resolveAndValidateUrl(url);
   if (!validated.ok) {
     return NextResponse.json(
-      { error: "That URL cannot be scanned: it does not resolve to a public internet address" },
+      { error: "That URL cannot be scanned: it does not resolve to a public internet address", code: "url_unresolvable" },
       { status: 400 }
     );
   }
@@ -73,7 +73,7 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     console.error("[api/scan/url] URL_SCAN_FAILED:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
-      { error: "We could not scan that URL right now. Check the address is reachable and try again.", code: "URL_SCAN_FAILED" },
+      { error: "We could not scan that URL right now. Check the address is reachable and try again.", code: "scan_failed" },
       { status: 500 }
     );
   }

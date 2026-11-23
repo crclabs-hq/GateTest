@@ -1,6 +1,7 @@
 // Turns a scan result's module detail lines into findings (file, line,
 // message, a heuristic severity). One definition: FindingsPanel and
-// ForensicFindingsTable both read it. No imports, so a test can load it.
+// ForensicFindingsTable both read it. Module names come from lib/module-label.js.
+import { moduleLabel } from "@/app/lib/module-label";
 
 export interface ModuleResult {
   name: string;
@@ -23,22 +24,6 @@ export interface Finding {
   raw: string;
 }
 
-export const MODULE_LABELS: Record<string, string> = {
-  syntax: "Syntax",
-  lint: "Lint",
-  secrets: "Secrets",
-  codeQuality: "Code quality",
-  security: "Security",
-  accessibility: "Accessibility",
-  seo: "SEO",
-  links: "Links",
-  compatibility: "Compatibility",
-  dataIntegrity: "Data integrity",
-  documentation: "Documentation",
-  performance: "Performance",
-  aiReview: "AI review",
-  fakeFixDetector: "Fake-fix detector",
-};
 
 const WARNING_HINTS = /\b(warning|warn|should|consider|prefer|outdated|stale|deprecat|missing|unused|aging)\b/i;
 const INFO_HINTS = /\b(summary|ok|note|scanned|info|library-ok)\b/i;
@@ -73,7 +58,7 @@ function parseFinding(raw: string, moduleName: string, index: number): Finding {
   return {
     id: `${moduleName}-${index}`,
     module: moduleName,
-    moduleLabel: MODULE_LABELS[moduleName] || moduleName,
+    moduleLabel: moduleLabel(moduleName),
     severity: classifySeverity(raw),
     file,
     line,
