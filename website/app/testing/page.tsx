@@ -27,80 +27,18 @@ import {
   describeArenaFailure,
   type PullRequest,
 } from "./arena-fetch";
+import {
+  classifyArena,
+  formatDuration,
+  fixerIdleNotice,
+  inferStalledReason,
+  cadenceSentence,
+  type Cycle,
+} from "./arena-state";
 import { selectProofTone } from "../lib/testing-proof-tone";
 import { siteUrl } from "@/app/lib/site-url";
 
 export const revalidate = 60;
-
-interface Cycle {
-  patternId: string | null;
-  bugPr: PullRequest;
-  fixPr: PullRequest | null;
-  injectedAt: string;
-  fixOpenedAt: string | null;
-  mergedAt: string | null;
-  timeToFixMs: number | null;
-  outcome: "fixed" | "fix-pending" | "fix-failed" | "no-fix-yet";
-}
-
-// Extract pattern id from the injector's PR body marker.
-function extractPatternId(body: string | null): string | null {
-  if (!body) return null;
-  const match = body.match(/arena-cycle-marker pattern=([a-z0-9-]+)/);
-  return match ? match[1] : null;
-}
-
-function buildCycles(prs: PullRequest[]): Cycle[] {
-  // Bug PRs are titled `arena(bug): <id>`; fix PRs come from ai-ci-fixer
-  // and are titled `fix(ai-ci-fixer): ...` or `arena(fix): ...`.
-  const bugPrs = prs.filter((p) => /^arena\(bug\):/.test(p.title));
-  const fixPrs = prs.filter((p) =>
-    /^(fix\(ai-ci-fixer\)|ai-ci-fixer:|arena\(fix\))/.test(p.title),
-  );
-
-  return bugPrs.slice(0, 40).map((bug) => {
-    const patternId = extractPatternId(bug.body);
-    // Find the closest-in-time fix PR opened AFTER this bug PR.
-    const bugTime = new Date(bug.created_at).getTime();
-    const candidate = fixPrs
-      .filter((f) => new Date(f.created_at).getTime() > bugTime)
-      .sort(
-        (a, b) =>
-          new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
-      )[0];
-
-    const fixOpenedAt = candidate?.created_at ?? null;
-    const mergedAt = candidate?.merged_at ?? null;
-    const timeToFixMs =
-      candidate && bugTime
-        ? new Date(candidate.created_at).getTime() - bugTime
-        : null;
-
-    let outcome: Cycle["outcome"];
-    if (mergedAt) outcome = "fixed";
-    else if (candidate && candidate.state === "open") outcome = "fix-pending";
-    else if (candidate && candidate.state === "closed") outcome = "fix-failed";
-    else outcome = "no-fix-yet";
-
-    return {
-      patternId,
-      bugPr: bug,
-      fixPr: candidate ?? null,
-      injectedAt: bug.created_at,
-      fixOpenedAt,
-      mergedAt,
-      timeToFixMs,
-      outcome,
-    };
-  });
-}
-
-function formatDuration(ms: number | null): string {
-  if (ms === null || Number.isNaN(ms)) return "—";
-  if (ms < 60_000) return `${Math.round(ms / 1000)}s`;
-  if (ms < 3_600_000) return `${Math.round(ms / 60_000)} min`;
-  return `${Math.round(ms / 3_600_000)} hr`;
-}
 
 function formatRelative(iso: string): string {
   const diffMs = Date.now() - new Date(iso).getTime();
@@ -111,52 +49,13 @@ function formatRelative(iso: string): string {
   return `${Math.round(diffMs / 86_400_000)} days ago`;
 }
 
-function aggregate(cycles: Cycle[]) {
-  const total = cycles.length;
-  const fixed = cycles.filter((c) => c.outcome === "fixed").length;
-  const failed = cycles.filter((c) => c.outcome === "fix-failed").length;
-  const pending = cycles.filter(
-    (c) => c.outcome === "fix-pending" || c.outcome === "no-fix-yet",
-  ).length;
-  const fixTimes = cycles
-    .filter((c) => c.outcome === "fixed" && c.timeToFixMs !== null)
-    .map((c) => c.timeToFixMs as number)
-    .sort((a, b) => a - b);
-  const median =
-    fixTimes.length > 0
-      ? fixTimes[Math.floor(fixTimes.length / 2)]
-      : null;
-  const successRate = total > 0 ? Math.round((fixed / total) * 100) : 0;
-  // The most recently merged fix, if any — GT-01's tone decision needs this,
-  // not just the historical percentage, so a page can't stay green forever
-  // on a single old win.
-  const lastFixedAt = cycles
-    .filter((c) => c.outcome === "fixed" && c.mergedAt)
-    .map((c) => c.mergedAt as string)
-    .reduce<string | null>(
-      (latest, iso) =>
-        latest === null || new Date(iso).getTime() > new Date(latest).getTime() ? iso : latest,
-      null,
-    );
-  return { total, fixed, failed, pending, median, successRate, lastFixedAt };
-}
-
-// Known cause for zero merged fixes, when the data itself makes it obvious —
-// optional per GT-01: the page stays honest even without it.
-function inferStalledReason(stats: { fixed: number; pending: number; failed: number }): string | null {
-  if (stats.fixed > 0) return null;
-  if (stats.pending > 0) return "fixes are in flight but none has merged yet";
-  if (stats.failed > 0) return "the fixer's attempts did not merge";
-  return null;
-}
-
 export const metadata = {
   // Not a working feature yet: reachable, not indexed (reversible).
   robots: { index: false, follow: true },
   alternates: { canonical: siteUrl("/testing") },
   title: "Testing — live arena | GateTest",
   description:
-    "Every 2 hours, GateTest's arena repo gets a bug injected. The ai-ci-fixer opens the PR with the fix. Every cycle is public. This page is the receipts.",
+    "Seeded bugs in GateTest's public arena repo and the automated fixes for them, read live. Every cycle is public, including the ones where no fix has landed.",
 };
 
 export default async function TestingPage() {
@@ -184,10 +83,11 @@ export default async function TestingPage() {
 }
 
 function renderArena(prs: PullRequest[], staleNotice: string | null) {
-  const cycles = buildCycles(prs);
-  const stats = aggregate(cycles);
+  const { cycles, stats, state, cadenceMs } = classifyArena(prs);
+  const fixerIdle = state === "fixer-idle";
+  const cadence = cadenceSentence(cadenceMs);
 
-  if (cycles.length === 0) {
+  if (state === "no-cycles") {
     return <WarmingUpState repo={ARENA_REPO} />;
   }
 
@@ -200,7 +100,7 @@ function renderArena(prs: PullRequest[], staleNotice: string | null) {
     lastFixedAt: stats.lastFixedAt,
     reason: inferStalledReason(stats),
   });
-  const isWarning = proofTone.tone === "warning";
+  const isWarning = proofTone.tone === "warning" && !fixerIdle;
   // Zero merged fixes is a harder failure than "it used to work" — reach for
   // the danger token there, the amber warning token for stale-but-proven.
   const severeTone: "warn" | "bad" = stats.fixed === 0 ? "bad" : "warn";
@@ -215,7 +115,7 @@ function renderArena(prs: PullRequest[], staleNotice: string | null) {
         title="Watch the auto-fix loop, live."
         lede={
           <>
-            Every 2 hours, a bug is injected into{" "}
+            Bugs are injected into{" "}
             <a
               href={`https://github.com/${ARENA_REPO}`}
               className="text-accent hover:underline font-mono"
@@ -224,13 +124,16 @@ function renderArena(prs: PullRequest[], staleNotice: string | null) {
             >
               {ARENA_REPO}
             </a>
-            . The ai-ci-fixer opens the PR with the fix. Nothing here is
-            curated — this is the live data feed.
+            {fixerIdle
+              ? ", and an automated fixer is meant to open the PR with the fix. Nothing here is curated: this is the live data feed, including the stretches where nothing is being fixed."
+              : ", and an automated fixer opens the PR with the fix. Nothing here is curated: this is the live data feed."}{" "}
+            {cadence}
           </>
         }
       />
 
       {staleNotice && <StaleSnapshotNotice notice={staleNotice} />}
+      {fixerIdle && <ProofToneNotice tone="bad" headline={fixerIdleNotice(stats.total)} />}
       {isWarning && <ProofToneNotice tone={severeTone} headline={proofTone.headline} />}
 
       <Section>
@@ -238,9 +141,9 @@ function renderArena(prs: PullRequest[], staleNotice: string | null) {
           <StatTile label="Cycles" value={String(stats.total)} sub="last 40" />
           <StatTile
             label="Auto-fixed"
-            value={`${stats.successRate}%`}
-            sub={`${stats.fixed} / ${stats.total}`}
-            tone={autoFixedTone}
+            value={stats.successRate === null ? "Not measured" : `${stats.successRate}%`}
+            sub={stats.successRate === null ? "no fix attempted yet" : `${stats.fixed} / ${stats.total}`}
+            tone={stats.successRate === null ? undefined : autoFixedTone}
           />
           <StatTile
             label="Median fix time"
@@ -249,9 +152,9 @@ function renderArena(prs: PullRequest[], staleNotice: string | null) {
             tone={medianTone}
           />
           <StatTile
-            label="Pending"
+            label={fixerIdle ? "Waiting" : "Pending"}
             value={String(stats.pending)}
-            sub="fix in flight"
+            sub={fixerIdle ? "no fix PR opened" : `${stats.open} fix PR open · ${stats.waiting} waiting`}
             tone="info"
           />
         </div>
@@ -298,14 +201,14 @@ function StatTile({
           ? "text-danger"
           : "text-foreground";
   return (
-    <div className="card p-5 text-center">
+    <div className="card p-4 sm:p-5 text-center min-w-0">
       <div className="text-xs uppercase tracking-wider text-muted font-semibold">
         {label}
       </div>
-      <div className={`font-display text-3xl font-bold mt-2 tabular-nums ${valueColor}`}>
+      <div className={`font-display ${value.length > 6 ? "text-lg min-[400px]:text-xl sm:text-2xl" : "text-2xl sm:text-3xl"} font-bold mt-2 tabular-nums break-words ${valueColor}`}>
         {value}
       </div>
-      <div className="text-xs text-muted mt-1">{sub}</div>
+      <div className="text-xs text-muted mt-1 break-words">{sub}</div>
     </div>
   );
 }
@@ -317,7 +220,7 @@ function CycleRow({ cycle }: { cycle: Cycle }) {
   > = {
     fixed: { text: "FIXED", cls: "bg-success/10 text-success" },
     "fix-pending": {
-      text: "FIX IN FLIGHT",
+      text: "FIX PR OPEN",
       cls: "bg-warning/10 text-warning",
     },
     "fix-failed": { text: "FIX FAILED", cls: "bg-danger/10 text-danger" },
@@ -399,8 +302,7 @@ function WarmingUpState({ repo }: { repo: string }) {
           <>
             The arena repo{" "}
             <code className="text-accent font-mono">{repo}</code> exists, but no cycles
-            have run yet. The injector cron runs every 2 hours at :17 past —
-            the first cycle should appear shortly.
+            have run yet. The first cycle appears here once a bug has been injected.
           </>
         }
         actions={

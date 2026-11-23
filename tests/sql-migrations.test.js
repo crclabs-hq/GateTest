@@ -5,6 +5,7 @@ const path = require('path');
 const os = require('os');
 
 const SqlMigrationsModule = require('../src/modules/sql-migrations');
+const { diffConfig } = require('./helpers/migration-diff');
 
 function makeResult() {
   return {
@@ -18,7 +19,7 @@ function makeResult() {
 function run(projectRoot) {
   const mod = new SqlMigrationsModule();
   const result = makeResult();
-  return mod.run(result, { projectRoot }).then(() => result);
+  return mod.run(result, diffConfig(projectRoot)).then(() => result);
 }
 
 function writeMigration(root, rel, content) {

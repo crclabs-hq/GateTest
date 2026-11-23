@@ -34,6 +34,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const { selectFiles } = require('./helpers/repo-files');
 
 const REPO = path.join(__dirname, '..');
 
@@ -106,25 +107,14 @@ const norm = (p) => p.split(path.sep).join('/');
 const onSurface = (rel) => SURFACES.some((s) => (s.endsWith('/') ? rel.startsWith(s) : rel === s));
 const isEvidence = (rel) => EVIDENCE.some((e) => (e.endsWith('/') ? rel.startsWith(e) : rel === e));
 
-// A directory is worth descending into only if some surface lives at or under
-// it. Files outside every surface were walked and then discarded by onSurface,
-// so pruning here cannot change which files are scanned; it only stops the
-// walk from stat-ing docs/, tests/, .claude/worktrees/ copies and the like.
-const mayHoldSurface = (relDir) => {
-  const d = `${relDir}/`;
-  return SURFACES.some((s) => s.startsWith(d) || d.startsWith(s.endsWith('/') ? s : `${s}/`));
-};
-
-function walk(dir, out = []) {
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (e.isDirectory()) {
-      const full = path.join(dir, e.name);
-      if (!SKIP_DIRS.has(e.name) && mayHoldSurface(norm(path.relative(REPO, full)))) walk(full, out);
-    } else if (EXT.has(path.extname(e.name).toLowerCase())) {
-      out.push(path.join(dir, e.name));
-    }
-  }
-  return out;
+// The repository's own files (tests/helpers/repo-files.js), absolute paths. A
+// worktree left inside the checkout (`<repo>/rv-np3/`, `.claude/worktrees/*`)
+// is a second copy of the tree: the old readdir walk read its copy of every
+// surface as ours. Files outside every surface are discarded by onSurface.
+function walk(dir) {
+  const exts = new Set([...EXT]);
+  return selectFiles({ root: dir, skipDirs: SKIP_DIRS, exts: { has: (e) => exts.has(e.toLowerCase()) } })
+    .map((rel) => path.join(dir, rel));
 }
 
 /** Every three-digit module-count claim in shipped copy, with its location. */

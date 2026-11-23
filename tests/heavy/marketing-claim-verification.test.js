@@ -20,6 +20,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const { selectFiles } = require('../helpers/repo-files');
 const { execFileSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '../..');
@@ -64,35 +65,29 @@ describe('marketing claim — hybrid engine models', () => {
   it('no source file references a LEGACY claude model (current: fable-5, sonnet-5, opus-5, opus-4-8, haiku-4-5)', () => {
     // Walk JS/TS/TSX/yml under tracked dirs and assert clean.
     const found = [];
-    function walk(dir) {
-      let entries;
-      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-      for (const e of entries) {
-        if (e.name === 'node_modules' || e.name === '.next' || e.name === '.git' || e.name === 'coverage' || e.name === '.holdenmercer') continue;
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) walk(full);
-        else if (e.isFile() && /\.(?:js|mjs|cjs|ts|tsx|mts|cts|yml|yaml)$/.test(e.name)) {
-          const body = fs.readFileSync(full, 'utf8');
-          // Allow the verification test itself to mention legacy IDs (it asserts they're gone)
-          if (full.endsWith('marketing-claim-verification.test.js')) continue;
-          // prompt-safety.js is the module whose JOB is detecting deprecated /
-          // retired models in a CUSTOMER's repo, so its MODEL_LIFECYCLE table
-          // must name every legacy id. Those references are the product working,
-          // not the engine running a stale model. Its own test file mirrors them.
-          if (full.endsWith(path.join('src', 'modules', 'prompt-safety.js'))) continue;
-          if (full.endsWith(path.join('tests', 'prompt-safety.test.js'))) continue;
-          // Same reason: this test feeds the deprecated-model detector a retired
-          // id as DATA (a pricing-table key) to prove it is not flagged as a call.
-          if (full.endsWith(path.join('tests', 'prompt-safety-data-and-typed-spread.test.js'))) continue;
-          // Banned: older Opus (4-5/4-6/4-7 + dated), older Sonnets (4-5/4-7 + dated),
-          // dated Haikus. Opus 4.8 is ALLOWED (the Fable refusal fallback); Fable 5,
-          // Sonnet 4.6, and non-dated Haiku 4.5 are the current engine models.
-          const m = body.match(/claude-opus-4-(?:5|6|7|20250514)|claude-sonnet-4-(?:5|7|20250514)|claude-haiku-4-5-2025[0-9]+/);
-          if (m) found.push(`${path.relative(ROOT, full)}: ${m[0]}`);
-        }
-      }
+    // The repository's own files (tests/helpers/repo-files.js), not whatever sits in the directory.
+    const SKIP = new Set(['node_modules', '.next', '.git', 'coverage', '.holdenmercer']);
+    const EXTS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts', '.yml', '.yaml']);
+    for (const rel of selectFiles({ root: ROOT, skipDirs: SKIP, exts: EXTS })) {
+      const full = path.join(ROOT, rel);
+      const body = fs.readFileSync(full, 'utf8');
+      // Allow the verification test itself to mention legacy IDs (it asserts they're gone)
+      if (full.endsWith('marketing-claim-verification.test.js')) continue;
+      // prompt-safety.js is the module whose JOB is detecting deprecated /
+      // retired models in a CUSTOMER's repo, so its MODEL_LIFECYCLE table
+      // must name every legacy id. Those references are the product working,
+      // not the engine running a stale model. Its own test file mirrors them.
+      if (full.endsWith(path.join('src', 'modules', 'prompt-safety.js'))) continue;
+      if (full.endsWith(path.join('tests', 'prompt-safety.test.js'))) continue;
+      // Same reason: this test feeds the deprecated-model detector a retired
+      // id as DATA (a pricing-table key) to prove it is not flagged as a call.
+      if (full.endsWith(path.join('tests', 'prompt-safety-data-and-typed-spread.test.js'))) continue;
+      // Banned: older Opus (4-5/4-6/4-7 + dated), older Sonnets (4-5/4-7 + dated),
+      // dated Haikus. Opus 4.8 is ALLOWED (the Fable refusal fallback); Fable 5,
+      // Sonnet 4.6, and non-dated Haiku 4.5 are the current engine models.
+      const m = body.match(/claude-opus-4-(?:5|6|7|20250514)|claude-sonnet-4-(?:5|7|20250514)|claude-haiku-4-5-2025[0-9]+/);
+      if (m) found.push(`${path.relative(ROOT, full)}: ${m[0]}`);
     }
-    walk(ROOT);
     assert.deepStrictEqual(found, [], 'legacy model references should be empty:\n  ' + found.join('\n  '));
   });
 

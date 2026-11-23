@@ -150,7 +150,7 @@ class ForensicStubModule extends BaseModule {
     }
     if (kind === 'script') out.push(...S.scanBaselineBypass(content));
     if (/\bif\s*\(\s*!|process\.env/.test(masked)) out.push(...S.scanMockFallback(content, masked));
-    if (/\bexport\b[^\n]*\b(?:GET|POST|PUT|PATCH|DELETE)\b|\.\s*(?:get|post|put|patch|delete)\s*\(/.test(masked)) {
+    if (S.hasRouteHint(masked)) {
       out.push(...S.scanHollowRoute(content, masked, rel));
     }
     if (/\bon(?:Click|Submit)\s*=\s*\{/.test(masked)) out.push(...S.scanDeadUiWire(masked));

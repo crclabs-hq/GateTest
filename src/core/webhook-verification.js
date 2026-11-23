@@ -37,7 +37,7 @@ const VERIFY_NAME_RE = /verif|valid|check|auth|compar|match|equal|confirm|genuin
 const STRONG_NAME_RE = /verif|authentic|sign|hmac|webhook/i; // `verify(req)` passes the whole request, headers included
 const REQUEST_NAMES = new Set(['req', 'request', 'ctx', 'c', 'event', 'headers']);
 const KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'await', 'new', 'async']);
-const ASSIGN_RE = /(?:\b(?:const|let|var)\s+)?(?:([A-Za-z_$][\w$]*)|\{([^}]{0,300})\})\s*(?::[^=;\n]{0,60})?(?<![!<>=])=(?![=>])\s*/g;
+const ASSIGN_RE = /(?:\b(?:const|let|var)\s+)?(?:(?<![\w$])([A-Za-z_$][\w$]*)|\{([^}]{0,300})\})\s*(?::[^=;\n]{0,60})?(?<![!<>=])=(?![=>])\s*/g;
 const FN_RHS_RE = /^\s*(?:async\s+)?(?:function\b|\([^)]{0,200}\)\s*(?::[^=]{0,40})?=>|[\w$]+\s*=>)/;
 const BODY_USE_RE = /\b(?:req|request)\s*\.\s*body\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[)|\bawait\s+(?:req|request|c\s*\.\s*req)\s*\.\s*json\s*\(/g;
 const BODY_SRC = String.raw`(?:await\s+)?\(?\s*(?:(?:req|request)\s*\.\s*body|ctx\s*\.\s*request\s*\.\s*body|(?:req|request|c\s*\.\s*req)\s*\.\s*(?:json|text)\s*\(\s*\)|JSON\s*\.\s*parse\s*\(\s*(?:(?:req|request)\s*\.\s*)?\w*(?:rawBody|[Rr]aw|[Bb]ody)\w*\s*\))\)?(?!\s*[.\[])`;
