@@ -9,7 +9,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { screenSecurityRegressions, NOT_APPLIED_SECURITY, NOT_CHECKED_SECURITY } = require('../website/app/lib/fix-security-regression');
+const { screenSecurityRegressions, engineFindings, NOT_APPLIED_SECURITY, NOT_CHECKED_SECURITY } = require('../website/app/lib/fix-security-regression');
 
 const FILE = 'src/routes/data.js';
 
@@ -105,5 +105,37 @@ describe('fix security-regression screen', () => {
     const used = process.cpuUsage(cpu);
     assert.equal(v.state, 'clean');
     assert.ok((used.user + used.system) / 1000 < 2000, `screen took ${(used.user + used.system) / 1000} ms CPU`);
+  });
+});
+
+const BASE = "const express = require('express');\nconst app = express();\napp.get('/a', (req, res) => { res.send('ok'); });\n";
+const withBody = (body, pre = '') => pre + BASE.replace("res.send('ok');", `${body} res.send('ok');`);
+const refused = async (a, b, cls) => {
+  const v = await screenSecurityRegressions(a, b, FILE);
+  assert.equal(v.state, 'refused', JSON.stringify(v));
+  if (cls) assert.ok(v.classes.includes(cls), JSON.stringify(v.classes));
+};
+const quiet = async (a, b) => {
+  const v = await screenSecurityRegressions(a, b, FILE);
+  assert.equal(v.state, 'clean', JSON.stringify(v));
+};
+
+describe('command injection shapes (engine recall: security module)', () => {
+  const CP = "const cp = require('child_process');\n";
+  it('FIRES: cp.exec(req.query.x), a bare request value as the command', async () => {
+    await refused(BASE, withBody('cp.exec(req.query.x);', CP), 'new-finding');
+  });
+  it('FIRES: require(child_process).exec chained with request data', async () => {
+    await refused(BASE, withBody("require('child_process').exec('ls ' + req.query.x);"), 'new-finding');
+  });
+  it('FIRES: the engine reports the chained form itself, not a side rule', async () => {
+    const r = await engineFindings('src/a.js', withBody("require('child_process').execSync(`ls ${req.query.x}`);"));
+    assert.ok([...r.counts.keys()].some((k) => k.startsWith('security|security:shell exec')), [...r.counts.keys()].join());
+  });
+  it('quiet twin: static command, execFile and a RegExp exec are not injection', async () => {
+    await quiet(BASE, withBody("cp.exec('ls -l');", CP));
+    await quiet(BASE, withBody('cp.execFile("ls", [req.query.x]);', CP));
+    await quiet(BASE, withBody("const m = /a(b)/.exec(req.query.x);"));
+    await quiet(BASE, withBody("require('child_process').execSync('ls -l');"));
   });
 });

@@ -957,7 +957,19 @@ class SecurityModule extends BaseModule {
       // moved onto the masked line: the raw form had skipped prisma only
       // because `[^)]*` stopped at a `)` inside the SQL string, and had
       // flagged got's RegExp because `[^)]*` ran through the regex body.
-      { regex: /(?:\b(?:child_process|childProcess|cp)\.|(?<![\w$.]))(?:exec|execSync)\s*\(\s*(?!\[)[^)]*(?:\+|\$\{)/g, name: 'shell exec with interpolated input', severity: 'critical' },
+      //
+      // Two shapes the rule above missed (review of PR 10089, 2026-11-23):
+      // a bare request value as the whole command (`cp.exec(req.query.x)`,
+      // no `+` or template), and the call chained straight off the require
+      // (`require('child_process').exec('ls ' + req.query.x)`, where the mask
+      // blanks the module name and the receiver is `)`, not an identifier).
+      { regex: /(?:\b(?:child_process|childProcess|cp)\.|(?<![\w$.]))(?:exec|execSync)\s*\(\s*(?!\[)(?:[^)]*(?:\+|\$\{)|(?:req|request)\.(?:query|body|params)\b)/g, name: 'shell exec with interpolated input', severity: 'critical' },
+      {
+        regex: /require\s*\(\s*['"](?:node:)?child_process['"]\s*\)\s*\.\s*(?:exec|execSync)\s*\(\s*(?!\[)(?:[^)]*(?:\+|\$\{)|(?:req|request)\.(?:query|body|params)\b)/g,
+        name: 'shell exec with interpolated input',
+        severity: 'critical',
+        readsStrings: true,
+      },
       { regex: /\$\{.*req\.(params|query|body)/g, name: 'unsanitized user input in template', severity: 'critical' },
       { regex: /res\.redirect\s*\(\s*req\./g, name: 'open redirect risk', severity: 'high' },
       { regex: /\.createReadStream\s*\(\s*req\./g, name: 'path traversal risk', severity: 'critical' },
