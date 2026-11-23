@@ -197,12 +197,12 @@ describe('8 vendor-neutral: where the old guard could not see', () => {
     // that is rendered from data. These are the places that render one.
     const render = {
       'components/howitworks/ModuleGrid.tsx': /publicModuleName\(mod\.name\)/,
-      'playground/_components/ScanProgress.tsx': /publicModuleName\(row\.name\)/,
-      'playground/page.tsx': /publicModuleName\(mod\.name\)/,
+      'playground/_components/ScanProgress.tsx': /(?:publicModuleName|moduleLabel)\(row\.name\)/,
+      'playground/page.tsx': /(?:publicModuleName|moduleLabel)\(mod\.name\)/,
       'noise/page.tsx': /publicRuleId\(r\.id\)/,
-      'scan/preview/PreviewResults.tsx': /publicModuleName\(m\.module\)/,
+      'scan/preview/PreviewResults.tsx': /(?:publicModuleName|moduleLabel)\(m\.module\)/,
       // live results carry engine ids too
-      'scan/status/ScanStatusPanels.tsx': /MODULE_LABELS\[mod\.name\] \|\| publicModuleName\(mod\.name\)/,
+      'scan/status/ScanStatusPanels.tsx': /(?:MODULE_LABELS\[mod\.name\] \|\| publicModuleName|moduleLabel)\(mod\.name\)/,
       'components/LiveScanTerminal.tsx': /publicModuleName\(mod\.name as string\)/,
     };
     for (const [rel, re] of Object.entries(render)) assert.match(read(rel), re, rel);

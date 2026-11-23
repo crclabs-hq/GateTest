@@ -42,7 +42,7 @@ describe('verifyMcpFixEntitlement', () => {
   it('an unreadable store is not_checked with the reason (not inactive, not active)', async () => {
     const h = new Headers({ authorization: `Bearer ${KEY}` });
     const r = await verifyMcpFixEntitlement({ headers: h, sql, findByApiKey: async () => { throw new Error('neon down'); } });
-    assert.deepEqual(r, { state: 'not_checked', reason: 'neon down' });
+    assert.deepEqual(r, { state: 'not_checked', reason: 'subscription lookup failed' }, 'the authored reason; the database error goes to the log');
     assert.equal((await verifyMcpFixEntitlement({ headers: h, sql: null, findByApiKey: store({ status: 'active' }) })).state, 'not_checked');
   });
 });

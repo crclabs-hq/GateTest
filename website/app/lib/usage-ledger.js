@@ -58,6 +58,7 @@
 
 const crypto = require('crypto');
 const { assertSchema } = require('./migrate/require-schema');
+const { publicError } = require('./api-error');
 
 const ACCOUNT_KEY_SALT = 'gatetest:usage_ledger:v1';
 
@@ -922,7 +923,7 @@ async function handleUsageRequest({ auth, searchParams, getSql, now = new Date()
   try {
     sql = getSql();
   } catch (err) {
-    return { status: 503, body: { error: err && err.message ? err.message : 'database not configured', code: 'DB_UNAVAILABLE' } };
+    return { status: 503, body: { error: publicError(err, 'database_unavailable', 'usage ledger').error, code: 'DB_UNAVAILABLE' } };
   }
   let report;
   try {
@@ -935,7 +936,7 @@ async function handleUsageRequest({ auth, searchParams, getSql, now = new Date()
   } catch (err) {
     // A database behind the baseline is "not checked", never an empty meter.
     if (err && err.code === 'schema_not_checked') {
-      return { status: 503, body: { state: 'not_checked', error: err.message, code: 'SCHEMA_NOT_CHECKED' } };
+      return { status: 503, body: { state: 'not_checked', error: publicError(err, 'database_unavailable', 'usage ledger schema').error, code: 'SCHEMA_NOT_CHECKED' } };
     }
     throw err;
   }

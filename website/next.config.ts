@@ -50,6 +50,7 @@ const ENGINE_THREAD_ROUTES = [
 const ENGINE_THREAD_FILES = [
   "../src/**",
   "./app/lib/engine-thread.js",
+  "./app/lib/engine-child.js",
   "./app/lib/cli-engine-runner.js",
   "./app/lib/engine-entry-resolver.js",
   "./app/lib/severity-map.js",

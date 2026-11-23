@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import FindingsPanel from "@/app/components/FindingsPanel";
+import { customerScanSummary } from "@/app/lib/not-checked-copy";
 import SiblingProducts from "@/app/components/SiblingProducts";
 import NewScanLink from "@/app/components/NewScanLink";
 import { TIERS } from "@/app/lib/checkout-tiers";
@@ -361,7 +362,7 @@ export default function Dashboard() {
                     <div className="border-t border-border px-5 py-4 bg-[var(--background-alt)]">
                       {scan.summary && (
                         <p className="text-sm text-muted mb-4">
-                          {scan.summary}
+                          {customerScanSummary(scan.summary)}
                         </p>
                       )}
 

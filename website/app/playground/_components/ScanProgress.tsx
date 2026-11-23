@@ -3,6 +3,7 @@
 import { useId } from "react";
 import { publicModuleName } from "@/app/lib/module-label";
 import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
+import { moduleLabel } from "@/app/lib/module-label";
 
 /**
  * The running free scan (docs/onboarding-audit/05-synthesis.md §3 Progress,
@@ -58,7 +59,7 @@ function Segments({ now, max }: { now: number; max: number }) {
   );
 }
 
-export function ScanProgress({ view, labels = {} }: { view: ProgressViewModel; labels?: Record<string, string> }) {
+export function ScanProgress({ view }: { view: ProgressViewModel }) {
   const listId = useId();
   const headingId = useId();
   return (
@@ -82,7 +83,7 @@ export function ScanProgress({ view, labels = {} }: { view: ProgressViewModel; l
           <li key={row.name} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5" data-module={row.name}>
             <span className="font-mono text-foreground">
               {publicModuleName(row.name)}
-              {labels[row.name] && <span className="ml-2 font-sans text-xs text-muted">{labels[row.name]}</span>}
+              <span className="ml-2 font-sans text-xs text-muted">{moduleLabel(row.name)}</span>
             </span>
             <StateGlyph state={row.glyph} label={row.word} className="text-xs text-foreground-secondary" />
           </li>

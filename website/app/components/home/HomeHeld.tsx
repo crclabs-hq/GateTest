@@ -1,4 +1,5 @@
 import { proof, MEASURED_ON, SCAN_SECONDS, NOT_CHECKED, ticked } from "./home-data";
+import { moduleLabel } from "@/app/lib/module-label";
 
 /**
  * "Held at the gate": the real scan of OWASP NodeGoat, every figure and
@@ -46,7 +47,7 @@ export function HomeHeld() {
               ? <>All {s.checks} checks in the {proof.examples.suite} suite ran, so none is not checked. </>
               : <>{s.notChecked} of the {s.checks} checks could not run; the report names {s.notChecked === 1 ? "it" : "them"}. </>}
             {NOT_CHECKED.kind === "deferred" && (
-              <>The suite also leaves the {NOT_CHECKED.module} check out by design; the report lists it as deferred, never as a pass. </>
+              <>The suite also leaves the {moduleLabel(NOT_CHECKED.module)} check out by design; the report lists it as deferred, never as a pass. </>
             )}
             Measured {MEASURED_ON} with GateTest {proof.engineVersion} on {proof.target.repo.replace("https://github.com/", "")} at{" "}
             {proof.target.commit}. Time is the median of {s.durationRuns} runs on the machine that built this page and varies by machine.
