@@ -1,10 +1,11 @@
 /**
- * The four-tier comparison table — Quick / Full / Scan+Fix / Forensic.
+ * The repository scan-tier comparison table — Quick / Full / Scan+Fix / Forensic.
  * Be honest about what's in and what's NOT. Engineers respect honesty.
  */
 
 import { tierPrice } from "@/app/lib/format-price";
-import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES, HOSTED_FORENSIC_SCAN_MODULES } from "@/app/lib/module-count";
+import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
 import siteStats from "@/app/data/site-stats.json";
 
 type Row = {
@@ -17,7 +18,7 @@ type Row = {
 
 const ROWS: Row[] = [
   { feature: "Price",                                       quick: tierPrice("quick"),   full: tierPrice("full"),  scanFix: tierPrice("scan_fix"), nuclear: tierPrice("nuclear") },
-  { feature: "Modules run (every module that applies to a repo)", quick: "4", full: `${FULL_SCAN_MODULES} of ${TOTAL_MODULES}`, scanFix: `${FULL_SCAN_MODULES} of ${TOTAL_MODULES}`, nuclear: `${siteStats.suites.nuclear} of ${TOTAL_MODULES}` },
+  { feature: "Modules run (every module that applies to a repo)", quick: String(QUICK_TIER_MODULES), full: `${HOSTED_FULL_SCAN_MODULES} of ${TOTAL_MODULES}`, scanFix: `${HOSTED_FULL_SCAN_MODULES} of ${TOTAL_MODULES}`, nuclear: `${HOSTED_FORENSIC_SCAN_MODULES} of ${TOTAL_MODULES}` },
   { feature: "Findings clustering by root cause",           quick: true,    full: true,   scanFix: true,   nuclear: true   },
   { feature: "Health score / verdict",                      quick: true,    full: true,   scanFix: true,   nuclear: true   },
   { feature: "Detailed report (file, line, advisory)",      quick: true,    full: true,   scanFix: true,   nuclear: true   },

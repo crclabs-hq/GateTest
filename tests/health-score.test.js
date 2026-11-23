@@ -324,3 +324,52 @@ test('explainScoreChange — coverage change AND build change: both sentences, o
   assert.match(line, /4 checks were added/);
   assert.match(line, /GateTest was updated between your scans \(build ab12cd34 → ef56gh78\)/);
 });
+
+// ── completeness (amber when not every check ran) ───────────────────────────
+const { completenessOf } = require('../website/app/lib/health-score.js');
+
+test('completeness — every check ran: complete, green allowed, no label', () => {
+  const r = computeHealthScore([], { totalModules: 10, checkedModules: 10, notChecked: [] });
+  assert.equal(r.completeness.state, 'complete');
+  assert.equal(r.completeness.label, null);
+});
+
+test('completeness — one check not run: partial with "1 not checked" (control pair)', () => {
+  const r = computeHealthScore([], { totalModules: 10, checkedModules: 9, notChecked: [{ module: 'a11y', reason: 'x' }] });
+  assert.equal(r.completeness.state, 'partial');
+  assert.equal(r.completeness.notCheckedCount, 1);
+  assert.equal(r.completeness.label, '1 not checked');
+  assert.match(renderHealthScoreCard(r), /1 not checked/);
+  assert.match(renderHealthScoreCard(r), /🟡/);
+});
+
+test('completeness — none ran: no grade state; no coverage given: unknown', () => {
+  const nc = [{ module: 'a', reason: 'r' }, { module: 'b', reason: 'r' }];
+  assert.equal(completenessOf({ totalModules: 2, checkedModules: 0, notChecked: nc }).state, 'none');
+  assert.equal(completenessOf(undefined).state, 'unknown');
+});
+
+test('completeness — the 13-not-checked Grade B card is partial, never complete', () => {
+  const nc = Array.from({ length: 13 }, (_, i) => ({ module: `m${i}`, reason: 'r' }));
+  const c = completenessOf({ totalModules: 40, checkedModules: 27, notChecked: nc });
+  assert.equal(c.state, 'partial');
+  assert.equal(c.label, '13 not checked');
+});
+
+test('completeness — a crashed module counts as not checked (derived from results)', () => {
+  const results = [
+    { module: 'a', status: 'passed', checks: [{ passed: true }] },
+    { module: 'b', status: 'failed', error: 'boom', checks: [] },
+  ];
+  const cov = require('../website/app/lib/health-score.js').deriveModuleCoverage(results);
+  assert.equal(cov.notChecked.length, 1);
+  assert.equal(cov.notChecked[0].module, 'b');
+  assert.equal(completenessOf(cov).label, '1 not checked');
+});
+
+test('completeness — a module that ran and found something is NOT counted not-checked (control)', () => {
+  const results = [{ module: 'a', status: 'failed', error: null, checks: [{ passed: false }] }];
+  const cov = require('../website/app/lib/health-score.js').deriveModuleCoverage(results);
+  assert.equal(cov.notChecked.length, 0);
+  assert.equal(completenessOf(cov).state, 'complete');
+});

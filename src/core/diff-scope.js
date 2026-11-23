@@ -91,20 +91,24 @@ function diffScopeEnabled(env = process.env) {
  * @param {string[]} [input.deleted]     repo-relative paths present at base and absent at head
  * @param {number} input.filesInRepo
  * @param {boolean} [input.truncated]    the head read was capped
+ * @param {boolean} [input.changedSetComplete] the changed list is exact and every changed text file was read
+ *   (digests on both sides), whatever the cap cut. A capped repository is exactly the one a whole-tree run cannot
+ *   finish inside the hosted time budget (Tallrig, 8336 files, 2026-11-22: inventory modules never started), so
+ *   with a complete changed set the plan is `diff` and says `treeCapped`; without it a cap still means `full`.
  * @param {object} [input.env]
- * @returns {{scope:'diff', base:string, changed:string[]} | {scope:'full', reason:string}}
+ * @returns {{scope:'diff', base:string, changed:string[], treeCapped?:true} | {scope:'full', reason:string}}
  */
-function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, truncated = false, env = process.env }) {
+function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, truncated = false, changedSetComplete = false, env = process.env }) {
   if (!diffScopeEnabled(env)) return { scope: 'full', reason: `switched off (${DIFF_SCOPE_ENV}=0)` };
   if (!eligible) return { scope: 'full', reason: 'this scan is not a free pull-request or branch scan' };
   if (!base) return { scope: 'full', reason: 'no base commit' };
   if (!Array.isArray(changed)) return { scope: 'full', reason: 'the base tree could not be compared' };
-  if (truncated) return { scope: 'full', reason: 'the repository is over the per-scan file cap' };
+  if (truncated && changedSetComplete !== true) return { scope: 'full', reason: 'the repository is over the per-scan file cap' };
   if (changed.length === 0) return { scope: 'full', reason: 'no changed files found' };
   if (deleted.length > 0) return { scope: 'full', reason: 'the change deletes or renames files' };
   const limit = diffScopeLimit(filesInRepo);
   if (changed.length > limit) return { scope: 'full', reason: `${changed.length} changed files is over the diff-scope limit of ${limit}` };
-  return { scope: 'diff', base, changed: [...changed] };
+  return { scope: 'diff', base, changed: [...changed], ...(truncated ? { treeCapped: true } : {}) };
 }
 
 /**
@@ -112,24 +116,38 @@ function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, tru
  * is imported by one (one hop, every edge kind). Two hops are not followed:
  * the ADR names what that loses.
  *
+ * With `limit` (the scan-set size above which narrowing is not worth it) a set over the limit is
+ * BOUNDED, never abandoned for a whole-repository run: every changed file stays, and the nearest
+ * neighbours fill the rest, ranked by import distance. Every neighbour is one hop away, so the rank
+ * within the hop is how many changed files it is directly tied to (an importer or importee of more
+ * of the change is nearer to it), then path order, so the same input always gives the same set.
+ * `neighboursTotal` is the whole one-hop count, so a surface can say "M of N checked".
+ *
  * @param {string} projectRoot
  * @param {string[]} changed repo-relative
- * @returns {{ scanSet: string[], changed: string[], neighbours: string[] }}
+ * @param {{limit?: number}} [opts]
+ * @returns {{ scanSet: string[], changed: string[], neighbours: string[], neighboursTotal: number, bounded: boolean }}
  */
-function expandOneHop(projectRoot, changed) {
+function expandOneHop(projectRoot, changed, opts = {}) {
   const { buildImportGraph, reverseGraph } = require('./import-graph');
   const graph = buildImportGraph({ projectRoot });
   const importersOf = reverseGraph(graph.fullGraph);
   const own = new Set(changed);
-  const neighbours = new Set();
+  const ties = new Map();
   for (const rel of changed) {
     const abs = path.resolve(projectRoot, rel);
-    for (const to of graph.fullGraph.get(abs) || []) neighbours.add(graph.rel(to));
-    for (const from of importersOf.get(abs) || []) neighbours.add(graph.rel(from));
+    const touched = new Set();
+    for (const to of graph.fullGraph.get(abs) || []) touched.add(graph.rel(to));
+    for (const from of importersOf.get(abs) || []) touched.add(graph.rel(from));
+    for (const n of touched) if (!own.has(n)) ties.set(n, (ties.get(n) || 0) + 1);
   }
-  for (const f of own) neighbours.delete(f);
-  const extra = [...neighbours].sort();
-  return { scanSet: [...changed, ...extra], changed: [...changed], neighbours: extra };
+  const all = [...ties.keys()].sort((a, b) => (ties.get(b) - ties.get(a)) || (a < b ? -1 : a > b ? 1 : 0));
+  const limit = opts && Number.isFinite(opts.limit) ? opts.limit : Infinity;
+  const room = Math.max(0, limit - changed.length);
+  const bounded = changed.length + all.length > limit;
+  const kept = bounded ? all.slice(0, room) : all;
+  const extra = [...kept].sort();
+  return { scanSet: [...changed, ...extra], changed: [...changed], neighbours: extra, neighboursTotal: all.length, bounded };
 }
 
 /**
@@ -156,15 +174,19 @@ function repoWideModules(ranNames, instanceOf, skipList = []) {
  * git host's "could not be read" wording: diff scope is a scope, not a failed
  * read, and the host treats that wording as a could-not-judge verdict.
  *
- * @param {{changedFiles:number, neighbourFiles:number, filesNotChecked:number, repoWideChecks:{ranWholeTree:string[], notRun:string[]}}} d
+ * @param {{changedFiles:number, neighbourFiles:number, filesNotChecked:number, repoWideChecks:{ranWholeTree:string[], notRun:string[]}, treeCapped?:boolean, filesRead?:number, filesInTree?:number}} d
  */
 function diffScopeSentence(d) {
   const n = d.changedFiles;
   const near = d.neighbourFiles > 0 ? ` and ${d.neighbourFiles} importing or imported file${d.neighbourFiles === 1 ? '' : 's'}` : '';
   const ran = d.repoWideChecks.ranWholeTree.length;
   const notRun = d.repoWideChecks.notRun.length;
+  const bound = d.bounded === true && typeof d.neighboursTotal === 'number'
+    ? `; ${d.neighbourFiles} of ${d.neighboursTotal} one-hop neighbours checked (nearest by import distance)` : '';
+  const cap = d.treeCapped === true && Number.isFinite(d.filesRead) && Number.isFinite(d.filesInTree)
+    ? `; the repository is over the per-scan file cap: importing or imported files were looked for only among the ${d.filesRead} of ${d.filesInTree} files read, and the other ${Math.max(0, d.filesInTree - d.filesRead)} were never read` : '';
   const wide = `${ran} repo-wide check${ran === 1 ? '' : 's'} ran on the whole tree` + (notRun > 0 ? ` and ${notRun} ${notRun === 1 ? 'was' : 'were'} not run` : '');
-  return `diff-scoped: ${n} changed file${n === 1 ? '' : 's'}${near} checked; ${wide}; the other ${d.filesNotChecked} file${d.filesNotChecked === 1 ? ' was' : 's were'} outside this scan`;
+  return `diff-scoped: ${n} changed file${n === 1 ? '' : 's'}${near} checked${bound}${cap}; ${wide}; the other ${d.filesNotChecked} file${d.filesNotChecked === 1 ? ' was' : 's were'} outside this scan`;
 }
 
 module.exports = { DEFAULT_BRANCH_NAMES, defaultBranchName, diffScopeRowDecision, diffScopeLimit, isDiffScopeRow, DIFF_SCOPE_ENV, MAX_CHANGED_FILES, MAX_CHANGED_FRACTION, diffScopeEnabled, planDiffScope, expandOneHop, repoWideModules, diffScopeSentence };

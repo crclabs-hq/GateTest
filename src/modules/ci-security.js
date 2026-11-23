@@ -190,7 +190,34 @@ for (const h of Object.values(HOSTS)) {
 // `echo … $NPM_TOKEN` / `${DB_PASSWORD}` / `$(MY_SECRET)` — a secret named as
 // one. Matched on the text after `echo`; a redirect or pipe means it did not
 // reach stdout.
-const SECRET_VAR_RE = /\$[{(]?[A-Za-z0-9_]*?(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)[A-Za-z0-9_]*\b/i;
+const SECRET_VAR_RE = /\$[{(]?[A-Za-z0-9_]*?(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)[A-Za-z0-9_]*\b/gi;
+// A name ending in one of these is where a credential LIVES (an address, a
+// region, a port), never the credential: `echo "$VAULT_TOKEN_HOST"`. It is
+// judged by the name only; `${{ secrets.X }}` is a secret by its source.
+const NON_CREDENTIAL_SUFFIX_RE = /_(?:IP|HOST|HOSTNAME|DOMAIN|URL_HOST|REGION|PORT)\b/i;
+// `inputs.<name>` is free text only for a string input. A `choice`, `boolean`,
+// `number` or `environment` input is validated by the dispatch API against its
+// options / type, so it cannot carry shell metacharacters (trpc's
+// release-manual.yml: `${{ inputs.version_bump }}` is a choice of patch|minor).
+// Names are read from the file's own `inputs:` declarations.
+const BOUNDED_INPUT_TYPES = new Set(['choice', 'boolean', 'number', 'environment']);
+function boundedInputNames(lines) {
+  const names = new Set();
+  const stack = [];
+  for (const raw of lines) {
+    const m = /^(\s*)([\w-]+)\s*:\s*(.*?)\s*(?:#.*)?$/.exec(raw);
+    if (!m) continue;
+    const indent = m[1].length;
+    while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
+    if (m[2] === 'type' && stack.length >= 2 && stack[stack.length - 2].key === 'inputs'
+      && BOUNDED_INPUT_TYPES.has(m[3].replace(/['"]/g, ''))) names.add(stack[stack.length - 1].key);
+    stack.push({ indent, key: m[2] });
+  }
+  return names;
+}
+function echoesCredentialVar(text) {
+  return [...text.matchAll(SECRET_VAR_RE)].some((m) => !NON_CREDENTIAL_SUFFIX_RE.test(m[0]));
+}
 // A `>`/`>>` redirect to a real file path never reaches CI logs, so it's
 // quiet (AlecRae GT-10: `echo "$SECRET" > file` — writing to a file is not
 // logging). `> /dev/stdout`, `> /dev/stderr` and a bare fd dup (`>&2`,
@@ -601,11 +628,12 @@ class CiSecurityModule extends BaseModule {
   _scanRunInjection(startLine, lines, startIdx, rel, result, host = HOSTS.github) {
     let issues = 0;
     const block = this._collectShellBlock(startLine, lines, startIdx);
+    const bounded = boundedInputNames(lines);
 
     for (let k = 0; k < block.length; k += 1) {
       const l = block[k];
       const lineNo = startIdx + 1 + k;
-      const injection = this._injectionOn(l, host);
+      const injection = this._injectionOn(l, host, bounded);
       if (injection) {
         issues += this._flag(result, `ci-security:shell-injection:${rel}:${lineNo}`, {
           severity: 'error',
@@ -620,7 +648,7 @@ class CiSecurityModule extends BaseModule {
       // redirected / piped never reaches stdout.
       const echoed = /\becho\b(.*)$/.exec(l);
       const captured = echoed && (/(?:[<$]\(|`)\s*$/.test(l.slice(0, echoed.index)) || this._groupRedirected(block, k));
-      const secretEnv = echoed && !captured && SECRET_VAR_RE.test(echoed[1])
+      const secretEnv = echoed && !captured && echoesCredentialVar(echoed[1])
         && !/\|/.test(echoed[1]) && !REDIRECTED_TO_FILE_RE.test(echoed[1]);
       const toFile = echoed && REDIRECTED_TO_FILE_RE.test(echoed[1]);
       if ((/\becho\b.*\$\{\{\s*secrets\./.test(l) && !toFile) || secretEnv) {
@@ -641,7 +669,7 @@ class CiSecurityModule extends BaseModule {
    * expansion with a free-text leaf, a host template expansion of an
    * outsider-controlled value, or a host env var re-parsed as code.
    */
-  _injectionOn(l, host) {
+  _injectionOn(l, host, bounded = new Set()) {
     if (host === HOSTS.github) {
       // A `github.event.*` expansion is injectable when the value is free
       // text an outsider controls (`head_ref`, `pull_request.title`,
@@ -653,7 +681,10 @@ class CiSecurityModule extends BaseModule {
       // Every expansion on the line, not the first: `echo "${{ …base.sha }}"
       // "${{ …issue.body }}"` was judged by the safe SHA and the body rode
       // through (#418's control pair, 2026-09-02).
-      const leaves = [...l.matchAll(/\$\{\{\s*github\.event\.([\w.]+)/g)].map((m) => m[1]);
+      // `inputs.*` (workflow_dispatch / workflow_call) is the same free text as
+      // `github.event.inputs.*`; it is reduced to the leaf name the same way.
+      const leaves = [...l.matchAll(/\$\{\{\s*(?:github\.event\.|(?=inputs\.))([\w.]+)/g)].map((m) => m[1])
+        .filter((leaf) => !(leaf.startsWith('inputs.') && bounded.has(leaf.slice(7))));
       const unsafe = leaves.some((leaf) => !/(?:^|\.)(?:sha|number|id|node_id|run_number|run_id)$/.test(leaf));
       if (unsafe || /\$\{\{\s*github\.head_ref\s*\}\}/.test(l)) {
         return { how: 'interpolated into a shell script', fix: 'Assign to an env var via `env:` with ${{ github.event.* }} and reference it as $VAR in the shell. GitHub Actions expansion into a shell is unsafe.' };

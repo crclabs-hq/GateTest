@@ -5,6 +5,7 @@
 // Empty strings when stdout is not a TTY or NO_COLOR is set (src/core/color.js)
 // — a CI log must read "Errors:   3", not "Errors:   \x1b[31m3\x1b[0m".
 const COLORS = require('../core/color').palette();
+const { printableDiagnostic } = require('../core/diagnostic');
 
 const { triageFindings, countFoldedDuplicates } = require('../core/finding-triage');
 const { suggestLine, formatWarning: formatIgnoreWarning, formatNotJudged } = require('../core/ignore-file');
@@ -17,6 +18,12 @@ const { budgetBannerLines, modulesLine, emptyScanVerdictLine, licensedNotRunSent
 const { configIgnoredLine } = require('../core/config-keys');
 const { NEEDS_HISTORY } = require('../core/history-checks');
 const _noiseRemote = require('../core/noise-remote');
+
+/** The raw reason a check could not run (src/core/diagnostic.js), shown on the user's own machine. */
+function diagnosticLine(check) {
+  const text = check && typeof check.diagnostic === 'string' ? printableDiagnostic(check.diagnostic) : '';
+  return text ? `${COLORS.dim}reason: ${text}${COLORS.reset}` : '';
+}
 
 class ConsoleReporter {
   /**
@@ -87,6 +94,7 @@ class ConsoleReporter {
       console.log(`  ${mark} ${COLORS.bold}${where}${COLORS.reset}`);
       const msg = c.message || c.name;
       if (msg) console.log(`      ${msg}`);
+      { const d = diagnosticLine(c); if (d) console.log(`      ${d}`); }
       if (c.suggestion) console.log(`      ${COLORS.dim}→ ${c.suggestion}${COLORS.reset}`);
       // The exact line that silences THIS finding, verified against the
       // matcher (move 25). Friction on a false positive is what turns a
@@ -208,6 +216,7 @@ class ConsoleReporter {
           if (check.message) {
             console.log(`      ${COLORS.dim}${check.message}${COLORS.reset}`);
           }
+          { const d = diagnosticLine(check); if (d) console.log(`      ${d}`); }
         }
       }
     } else {
@@ -232,6 +241,7 @@ class ConsoleReporter {
         if (check.file) {
           console.log(`      ${COLORS.dim}file: ${check.file}:${check.line || ''}${COLORS.reset}`);
         }
+        { const d = diagnosticLine(check); if (d) console.log(`      ${d}`); }
         if (check.suggestion) {
           console.log(`      ${COLORS.yellow}fix: ${check.suggestion}${COLORS.reset}`);
         }
@@ -244,6 +254,7 @@ class ConsoleReporter {
           if (check.message) {
             console.log(`      ${COLORS.dim}${check.message}${COLORS.reset}`);
           }
+          { const d = diagnosticLine(check); if (d) console.log(`      ${d}`); }
         }
       }
     }
@@ -294,6 +305,10 @@ class ConsoleReporter {
     // with the error. It blocks the gate; never a green tick for work that did not happen.
     for (const nc of summary.notCheckedModules || []) {
       console.log(`  ${COLORS.bold}${COLORS.yellow}⚠ NOT CHECKED — ${nc.module} crashed: ${nc.error}${COLORS.reset}`);
+    }
+    // A module that could not look here is named beside the verdict, so a green gate never reads as "all checked".
+    for (const nc of summary.skippedNotChecked || []) {
+      console.log(`  ${COLORS.bold}${COLORS.yellow}⚠ NOT CHECKED — ${nc.module}: ${String(nc.reason).replace(/^NOT CHECKED: /, '')}${COLORS.reset}`);
     }
     // Never let an empty scan read as a clean one: no source file under the
     // root means every module passed by default, and this is said beside

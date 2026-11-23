@@ -92,9 +92,18 @@ const STORES = {
   },
   'fixes-store.js': async (sql) => {
     const s = lib('fixes-store');
-    await s.recordFix({ sql, repoName: 'o/r', prUrl: 'https://example.test/pull/1', errorsFixed: 2, modulesFired: ['lint'] });
-    assert.equal((await s.listFixes({ sql })).fixes.length, 1);
+    // listFixes / getFixStats serve PUBLIC repositories only (privacy follow-up): a repo is public when its newest
+    // scan states so. fx/pub has a public scan (the positive); fx/priv has a private scan and fx/unk none (the controls).
+    const scans = lib('scan-history-store');
+    const scan = (repo, visibility) => scans.saveScanResult({ sql, repoUrl: `https://github.com/${repo}`, tier: 'quick', totalIssues: 0, totalModules: 1, visibility, visibilityObservedAt: new Date().toISOString() });
+    await scan('fx/pub', 'public');
+    await scan('fx/priv', 'private');
+    for (const repoName of ['fx/pub', 'fx/priv', 'fx/unk']) await s.recordFix({ sql, repoName, prUrl: `https://example.test/${repoName}/pull/1`, errorsFixed: 2, modulesFired: ['lint'] });
+    const listed = await s.listFixes({ sql });
+    assert.equal(listed.fixes.length, 1, 'only the public repository\'s fix is listed');
+    assert.equal(listed.pagination.total, 1);
     assert.equal((await s.getFixStats({ sql })).total_fixes, 1);
+    assert.equal((await s.getFixStats({ sql })).unique_repos, 1);
   },
   'fix-registry-store.js': async (sql) => {
     const s = lib('fix-registry-store');

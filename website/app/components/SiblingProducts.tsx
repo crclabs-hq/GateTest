@@ -1,4 +1,8 @@
 import { PLATFORM_NAME, PLATFORM_HOST, PLATFORM_SITE_URL } from "../lib/platform-config";
+import { STACK_PRODUCTS } from "./StackBar";
+
+// One definition of each sibling's tagline: the footer's StackBar owns it.
+const taglineOf = (name: string): string => STACK_PRODUCTS.find((p) => p.name === name)?.tagline ?? "";
 /**
  * Cross-sell card for the three sibling products in Craig's platform family.
  * Shown on new-user / empty-state surfaces — friendly, short, outbound links
@@ -27,7 +31,7 @@ export default function SiblingProducts() {
           href={PLATFORM_SITE_URL}
           target="_blank"
           rel="noopener noreferrer"
-          className="group rounded-xl border border-border hover:border-accent/50 bg-white p-4 transition-colors"
+          className="group rounded-xl border border-border hover:border-accent/50 bg-background-alt p-4 transition-colors"
         >
           <div className="flex items-center justify-between mb-1">
             <span className="text-sm font-bold text-foreground">{PLATFORM_NAME}</span>
@@ -36,7 +40,7 @@ export default function SiblingProducts() {
             </span>
           </div>
           <p className="text-xs text-muted">
-            Scheduled jobs with an execution record per run.
+            {taglineOf(PLATFORM_NAME)}
           </p>
         </a>
 
@@ -44,7 +48,7 @@ export default function SiblingProducts() {
           href="https://merjax.com"
           target="_blank"
           rel="noopener noreferrer"
-          className="group rounded-xl border border-border hover:border-accent/50 bg-white p-4 transition-colors"
+          className="group rounded-xl border border-border hover:border-accent/50 bg-background-alt p-4 transition-colors"
         >
           <div className="flex items-center justify-between mb-1">
             <span className="text-sm font-bold text-foreground">Merjax</span>
@@ -53,7 +57,7 @@ export default function SiblingProducts() {
             </span>
           </div>
           <p className="text-xs text-muted">
-            Git hosting built for small teams. No tickets, no politics.
+            {taglineOf("Merjax")}
           </p>
         </a>
       </div>

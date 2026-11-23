@@ -47,10 +47,12 @@ function referenceMs() {
   return ms;
 }
 // Best of 3 CPU runs of the 1 MB work against the calibrated budget; returns { ms, budget }.
-async function assertCpuBudget(label, thunk, fixedBudget) {
+// `reps` is 3 for a judged run (a descheduled run only adds time, so the minimum is the cost); a control that must be OVER budget needs one,
+// because extra CPU can only push a run further over (it ran three times and burnt 4.5 budgets of CPU for nothing).
+async function assertCpuBudget(label, thunk, fixedBudget, reps = 3) {
   const ref = referenceMs();
   let ms = Infinity;
-  for (let i = 0; i < 3; i += 1) { const t = cpuClock(); await thunk(); ms = Math.min(ms, cpuClock() - t); }
+  for (let i = 0; i < reps; i += 1) { const t = cpuClock(); await thunk(); ms = Math.min(ms, cpuClock() - t); }
   const budget = fixedBudget === undefined ? Math.max(CPU_BUDGET_FLOOR_MS, CALIBRATION_K * ref) : fixedBudget;
   assert.ok(ms < budget, `${label}: ${Math.round(ms)} ms of CPU at 1 MB, budget ${Math.round(budget)} ms (reference ${ref.toFixed(1)} ms)`);
   return { ms, budget };
@@ -186,7 +188,7 @@ describe('deployContract: tokenised curl parse is linear', () => {
     };
     await assertNotSuperlinear(assert, 'slow linear stub', (f) => mk(f, 0.05), // small scale: growth is scale-free, keep it cheap
       { sizes: [20625, 165000], maxEscalation: 1, maxRounds: 6 });
-    await assert.rejects(assertCpuBudget('slow linear stub', mk(330000), budget), /budget/);
+    await assert.rejects(assertCpuBudget('slow linear stub', mk(330000), budget, 1), /budget/);
   });
 
   test('fires and stays quiet: the output-flag value is a file, the URL after it is still checked', async () => {

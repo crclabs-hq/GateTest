@@ -32,6 +32,8 @@ const prComment = require(path.join(ROOT, 'lib', 'pr-comment.js'));
 const action = require(path.join(ROOT, 'scripts', 'post-scan-summary-comment.js'));
 const { FREE_PUBLIC_REPOS_LINE } = require(path.join(ROOT, 'website', 'app', 'lib', 'free-public-repos.js'));
 
+const { tierExcludedModules } = require(path.join(ROOT, 'website', 'app', 'lib', 'tier-exclusions.js'));
+
 const SHA = 'a'.repeat(40);
 const MARKER = prComment.PR_COMMENT_MARKER;
 
@@ -347,6 +349,8 @@ describe('real hosted engine output (runFullEngine, suite full)', () => {
       res = await engineRunner.runFullEngine({
         fileContents: [{ path: 'package.json', content: '{"name":"x","version":"1.0.0"}' }, { path: 'src/a.js', content: source }],
         suite: 'full',
+        // What production runs: the deterministic tier's own skip list (tier-exclusions.js).
+        skipModules: tierExcludedModules('deterministic'),
         workspaceParent: makeTempDir('gt-d7-real-'),
       });
     } finally {
@@ -357,7 +361,8 @@ describe('real hosted engine output (runFullEngine, suite full)', () => {
       inDiff: newOnLine !== null && f.file === 'src/a.js' && f.line === newOnLine,
       inChangedFile: f.file === 'src/a.js',
     }));
-    return { ...res, status: 'complete', findings, changedFiles: 1 };
+    // The dispatcher stamps the tier on engineMeta (scan-engine-dispatch.ts); this harness calls the runner directly.
+    return { ...res, engineMeta: { ...res.engineMeta, tier: 'deterministic' }, status: 'complete', findings, changedFiles: 1 };
   }
   const plan = (scanResult) => callback.planPublicPrComment('alice/webapp', SHA, scanResult, 'https://gatetest.io/scan/status', 'advisory');
 
@@ -366,6 +371,7 @@ describe('real hosted engine output (runFullEngine, suite full)', () => {
     assert.strictEqual(res.engineMeta.gateStatus, 'PASSED');
     assert.ok(res.engineMeta.deferred.some((d) => d.kind === 'needs-history'), 'the real run defers the history checks');
     assert.ok(res.engineMeta.deferred.some((d) => d.module === 'mutation'));
+    assert.ok(res.engineMeta.deferred.some((d) => d.module === 'aiReview' && /skip-module/.test(d.reason)), 'the real run defers the tier-excluded AI modules');
     assert.strictEqual(plan(res).action, 'quiet');
   });
 

@@ -4,7 +4,7 @@
  *
  * ── Precedence, as it actually works on the box ────────────────────────────
  * 1. systemd builds the web process environment before Node starts.
- *    gatetest-web@.service reads `EnvironmentFile=/opt/gatetest/website/.env.local`
+ *    gatetest-web.service reads `EnvironmentFile=/opt/gatetest/website/.env.local`
  *    and then `EnvironmentFile=-/var/lib/gatetest/unit-env/platform.env` LAST.
  *    systemd.exec(5): when the same variable is set by more than one
  *    EnvironmentFile=, the files are read in order and the LATER one wins;
