@@ -23,6 +23,9 @@ const { loadCiFixNotice } = require("@/app/lib/ci-fix-notice") as {
   loadCiFixNotice: (sql: unknown, repoUrl: unknown) => Promise<{ status: string; sentence: string } | null>;
 };
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { withFindingIds } = require("@/app/lib/paid-fix-worklist") as { withFindingIds: (modules: unknown) => unknown };
+
 // One definition of "this stored scan was cut short" (gate-verdict.js).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { verdictFieldsOf, storedVerdictOf, engineMetaFromMetadata, completedModulesOf } = require("@/app/lib/gate-verdict") as {
@@ -179,7 +182,8 @@ export async function GET(req: NextRequest) {
       const results = scan.results as Array<Record<string, unknown>> | null;
 
       if (dbStatus === "completed" || dbStatus === "failed") {
-        const modules = Array.isArray(results) ? results : [];
+        // Each stored finding carries its id: the fix route's selection names findings by it (paid-fix-worklist.js).
+        const modules = Array.isArray(results) ? withFindingIds(results) as Array<Record<string, unknown>> : [];
         const totalIssues = modules.reduce(
           (sum, m) => sum + ((m.issues as number) || 0), 0
         );

@@ -33,6 +33,11 @@ export interface FixResult {
   errors?: string[];
   failedFiles?: Array<{ file: string; issues: string[]; reason: string }>;
   budget?: BudgetSummary;
+  /** "not_checked" (503): the stored scan could not be read; nothing ran and nothing was charged. */
+  state?: string;
+  /** Selected findings that are not in the scan this purchase paid for (named, never silently dropped). */
+  refusedFindings?: Array<{ id?: string; file?: string; line?: number; module?: string }>;
+  legacyIssueList?: { ignoredClientText: boolean; message: string };
   /** HTTP status of the fix response — 402 = budget reached, nothing shipped (a free re-run, not a failure). */
   httpStatus?: number;
 }

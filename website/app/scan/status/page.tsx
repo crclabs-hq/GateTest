@@ -211,18 +211,11 @@ export default function ScanStatus() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           repoUrl: params.repo,
-          issues,
+          // No issue text: the server fixes the findings of the scan this purchase paid for (stored).
           tier: params.tier || "full",
           sessionId: params.id,
-          // Phase 1.2b — baseline findings from THIS scan, so the
-          // cross-fix scanner gate diffs against what the customer
-          // actually paid to have found (server hydrates the workspace
-          // itself; sending file contents from the browser is wasteful).
-          originalFindingsByModule: Object.fromEntries(
-            scanResult.modules
-              .filter((m) => (m.details || []).length > 0)
-              .map((m) => [m.name, m.details as string[]])
-          ),
+          // The scanner gate's baseline and the file contents come from the stored scan and the server's own
+          // repository read: nothing about findings or files is sent from the browser.
           // Optional one-shot PAT — server uses it ONLY for this request,
           // never stores. When empty, server falls back to the GitHub
           // App installation (if present) or the configured env token.
