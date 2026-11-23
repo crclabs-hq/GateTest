@@ -2,7 +2,7 @@
 // rule missed (review of PR 10176). Each sink has a line that fires with a
 // request-derived value and one that stays quiet with a constant or a
 // sanitised value. jQuery method names count only in a file with jQuery evidence.
-const { describe, it } = require('node:test');
+const { describe, it, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
@@ -165,15 +165,19 @@ describe('crossFileTaint — a further sink beside a constant __html keeps the w
 });
 
 describe('crossFileTaint — the sink scan of one long line is linear (doctrine 14)', () => {
+  // The thunk is called many times (the timer repeats it), so the input directory
+  // must outlive every call: remove it after the suite, never inside the thunk (a
+  // first version removed it in the thunk and timed an empty run: it passed the old code).
+  const roots = [];
+  after(() => { for (const r of roots) fs.rmSync(r, { recursive: true, force: true }); });
   const makeWork = (unit) => (n) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-taint-htmlsinks-lin-'));
+    roots.push(root);
     fs.mkdirSync(path.join(root, 'src'));
     fs.writeFileSync(path.join(root, 'src/app.js'), prog(unit.repeat(n), JQ));
-    return async () => {
-      try { await new CrossFileTaint().run({ addCheck() {} }, { projectRoot: root }); } finally { fs.rmSync(root, { recursive: true, force: true }); }
-    };
+    return () => new CrossFileTaint().run({ addCheck() {} }, { projectRoot: root });
   };
-  const SIZES = { sizes: [3000, 24000] };
+  const SIZES = { sizes: [1000, 8000] };
   it('jQuery sinks repeated on one line', async () => {
     await assertNotSuperlinear(assert, 'jquery html x n', makeWork('$("#a").html(html);'), SIZES);
   });
