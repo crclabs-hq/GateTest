@@ -352,7 +352,7 @@ export const COUNTRIES: Country[] = [
   },
   {
     slug: "new-zealand",
-    name: "Aotearoa New Zealand",
+    name: "New Zealand",
     flag: "NZ",
     primaryRegulation: "Privacy Act 2020 and the NZISM",
     // Primary source: legislation.govt.nz, Privacy Act 2020.
