@@ -60,7 +60,15 @@ export function safeUrl(v: unknown): string {
   try {
     const u = new URL(raw);
     if (u.protocol !== "https:" && u.protocol !== "http:") return NOT_SHOWN;
-    return `${u.protocol}//${u.host}${u.pathname}`.slice(0, 300);
+    const out = `${u.protocol}//${u.host}${u.pathname}`.slice(0, 300);
+    // By construction: the one "@" a clean address may hold is the parsed userinfo's separator. Any
+    // other "@" before the query (a password with "@" and "/", a second "@", one in the path) means
+    // the split cannot be trusted, and the real host is never guessed from a malformed address.
+    const cut = raw.search(/[?#]/);
+    const head = cut === -1 ? raw : raw.slice(0, cut);
+    const expected = u.username !== "" || u.password !== "" ? 1 : 0;
+    if ((head.match(/@/g) ?? []).length !== expected || out.includes("@")) return NOT_SHOWN;
+    return out;
   } catch {
     return /^[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}$/.test(raw) && !looksCredentialShaped(raw) ? raw : NOT_SHOWN;
   }
