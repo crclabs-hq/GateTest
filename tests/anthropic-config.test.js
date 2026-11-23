@@ -17,6 +17,7 @@ const { describe, it, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const { selectFiles } = require('./helpers/repo-files');
 
 const ROOT = path.join(__dirname, '..');
 const SRC = path.join(ROOT, 'src', 'core', 'anthropic-config.js');
@@ -147,15 +148,10 @@ describe('KI #78 — the migration is complete (all-or-nothing ratchet)', () => 
     'website/next.config.ts',
   ]);
 
-  function walk(dir, hits) {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (SKIP_DIRS.has(e.name)) continue;
-      const p = path.join(dir, e.name);
-      if (e.isDirectory()) { walk(p, hits); continue; }
-      if (!/\.(js|ts|tsx|mjs|cjs)$/.test(e.name)) continue;
-      const rel = path.relative(ROOT, p).replace(/\\/g, '/');
+  function walk(hits) {
+    for (const rel of selectFiles({ skipDirs: SKIP_DIRS, exts: new Set(['.js', '.ts', '.tsx', '.mjs', '.cjs']) })) {
       if (ALLOWED.has(rel)) continue;
-      const src = fs.readFileSync(p, 'utf8');
+      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
       if (/['"`]api\.anthropic\.com/.test(src)) hits.push(`${rel} (host literal)`);
       if (/['"]anthropic-version['"]\s*:\s*['"][\d-]+['"]/.test(src)) hits.push(`${rel} (version literal)`);
     }
@@ -163,7 +159,7 @@ describe('KI #78 — the migration is complete (all-or-nothing ratchet)', () => 
 
   it('no call site hardcodes the Anthropic host or API version', () => {
     const hits = [];
-    walk(ROOT, hits);
+    walk(hits);
     assert.deepStrictEqual(
       hits,
       [],
@@ -174,19 +170,10 @@ describe('KI #78 — the migration is complete (all-or-nothing ratchet)', () => 
 
   it('no https.request site left a literal port that would override the config', () => {
     const hits = [];
-    const scan = (dir) => {
-      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (SKIP_DIRS.has(e.name)) continue;
-        const p = path.join(dir, e.name);
-        if (e.isDirectory()) { scan(p); continue; }
-        if (!/\.(js|ts|mjs|cjs)$/.test(e.name)) continue;
-        const src = fs.readFileSync(p, 'utf8');
-        if (/port:\s*anthropicEndpoint\(\)\.port,\s*\n\s*port:\s*\d+/.test(src)) {
-          hits.push(path.relative(ROOT, p));
-        }
-      }
-    };
-    scan(ROOT);
+    for (const rel of selectFiles({ skipDirs: SKIP_DIRS, exts: new Set(['.js', '.ts', '.mjs', '.cjs']) })) {
+      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      if (/port:\s*anthropicEndpoint\(\)\.port,\s*\n\s*port:\s*\d+/.test(src)) hits.push(path.normalize(rel));
+    }
     assert.deepStrictEqual(hits, [], 'a duplicate port key means the literal wins and the gateway port is ignored');
   });
 });

@@ -99,6 +99,7 @@
  */
 
 const fs = require('fs');
+const { failureDetails } = require('../core/diagnostic');
 const { marker } = require('../core/inline-markers');
 const { repoRelative } = require('../core/repo-path');
 const { collectSourceFiles } = require('../core/import-graph');
@@ -350,7 +351,7 @@ class AsyncIterationModule extends BaseModule {
     } catch (err) {
       result.addCheck(`async-iteration:stream-decode-stall-not-checked:${rel}`, true, {
         severity: 'info', file: rel,
-        message: `${rel} stream-decode-stall analysis could not run (${String((err && err.message) || err).slice(0, 160)}) — not checked`,
+        ...failureDetails(`${rel} stream-decode-stall analysis could not run — not checked.`, err),
       });
       return 0;
     }

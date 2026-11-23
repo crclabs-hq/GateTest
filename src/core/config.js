@@ -704,7 +704,6 @@ const DEFAULT_CONFIG = {
   // Reporting
   reporting: {
     outputDir: DEFAULT_REPORT_DIR, // one definition: src/core/report-paths.js
-    formats: ['json', 'html', 'console'],
     retainReports: 30,   // days
     timestamped: true,
     // --no-artifacts / GATETEST_NO_ARTIFACTS=1 (complaint C22): suppress

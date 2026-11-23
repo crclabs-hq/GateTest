@@ -34,7 +34,8 @@ test('control: truncated without both counts says nothing it cannot back up', ()
 });
 
 test('the paid scan page renders the notices from the run response', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'scan', 'status', 'page.tsx'), 'utf8');
+  // The header (with its notices) is in the panels file; the page passes it the result.
+  const src = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'scan', 'status', 'ScanStatusPanels.tsx'), 'utf8');
   assert.match(src, /import \{ notCheckedNotices \} from "@\/app\/lib\/scan-not-checked"/);
   assert.match(src, /isComplete && notCheckedNotices\(scanResult\?\.coverage\)\.length > 0/);
   const run = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'api', 'scan', 'run', 'route.ts'), 'utf8');
@@ -82,6 +83,6 @@ test('control: a Full run (entitled) or a coverage with no licensed field render
 test('the run route puts engineMeta.licensedNotChecked on coverage, and the page types it', () => {
   const route = fs.readFileSync(path.join(__dirname, '..', 'website/app/api/scan/run/route.ts'), 'utf8');
   assert.match(route, /licensedNotChecked: Array\.isArray\(result\.engineMeta\?\.licensedNotChecked\)/);
-  const page = fs.readFileSync(path.join(__dirname, '..', 'website/app/scan/status/page.tsx'), 'utf8');
+  const page = fs.readFileSync(path.join(__dirname, '..', 'website/app/scan/status/page.tsx'), 'utf8') + fs.readFileSync(path.join(__dirname, '..', 'website/app/scan/status/ScanStatusPanels.tsx'), 'utf8') + fs.readFileSync(path.join(__dirname, '..', 'website/app/scan/status/scan-state.ts'), 'utf8'); // the page, the panels and the state types it renders
   assert.match(page, /licensedNotChecked\?:/);
 });

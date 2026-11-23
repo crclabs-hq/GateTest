@@ -1,0 +1,27 @@
+{
+  "generatedAt": "2026-11-20T19:56:20.603Z",
+  "sources": {
+    "node": "https://nodejs.org/dist/index.json",
+    "postgres": "https://www.postgresql.org/versions.rss"
+  },
+  "node": {
+    "major": 22,
+    "latest": {
+      "version": "22.23.5",
+      "date": "2026-11-11",
+      "security": true
+    },
+    "latestSecurity": {
+      "version": "22.23.5",
+      "date": "2026-11-11",
+      "security": true
+    }
+  },
+  "postgres": {
+    "major": 17,
+    "latest": {
+      "version": "17.12",
+      "date": "2026-11-12"
+    }
+  }
+}

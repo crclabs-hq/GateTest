@@ -88,8 +88,8 @@ optional).
 
 ## Inbound (what must route to the app)
 
-- Public site + API on the app port (currently binds `10.0.1.1:3000` —
-  cutover item 3 says move to loopback behind the Tallrig gateway).
+- Public site + API on the app port (the service binds `127.0.0.1:3000` on
+  `gatetest-1`, behind Caddy; the old `10.0.1.1` bind belonged to box 161).
 - Webhooks that MUST keep their public URLs: `/api/webhook` (GitHub App),
   `/api/events/push` (Merjax (formerly Gluecron) Signal Bus, HMAC), `/api/stripe-webhook`,
   `/api/heal/sentry-webhook`.
@@ -102,7 +102,7 @@ Everything under `scripts/deploy/systemd/` (regenerated 2026-10-10 — the
 first version of this section listed only the secrets pair and would
 have left a fresh box with no scheduler and no deploys):
 
-- `gatetest-web@.service` — the app itself.
+- `gatetest-web.service` — the app itself (`infra/systemd/gatetest-web.service`, placed by `scripts/new-box/bootstrap.sh`).
 - `gatetest-tick.timer` + `.service` — fires `/api/scan/worker/tick`
   (~2 min) and `gatetest-watches.timer` + `.service` — fires
   `/api/watches/tick` (~5 min): the two cron entry points above ARE these
@@ -111,9 +111,9 @@ have left a fresh box with no scheduler and no deploys):
   `gatetest-pull-deploy-onfailure.service` — the box-side pull deploy
   that actually ships every merge within ~8 min (ROADMAP KI #79); without
   it merges never reach production.
-- `gatetest-empire-smoke.timer` + `.service` — the 5-minute cross-product
-  estate smoke probe (not deploy-triggered; the timer exists because
-  GitHub's `*/5` cron is throttled — KI #102).
+- The cross-product estate smoke probe is no longer a box timer (the
+  `gatetest-empire-smoke` unit was removed 2026-11-21): it runs from
+  `.gluecron/workflows/estate-probe.yml`.
 - `gatetest-secrets-apply.path` + `.service` (admin secrets panel apply
   chain — `scripts/deploy/install-secrets.sh`).
 - The GitHub-side flow `deploy-box.yml` → `scripts/deploy/deploy-on-box.sh`

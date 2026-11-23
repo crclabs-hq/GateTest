@@ -8,7 +8,14 @@ name: CI numbers
 #
 # Gluecron schedules have not fired since 2026-10-26 (Craig's open item
 # gluecron-schedules-not-firing), so workflow_dispatch is the working path; the
-# daily schedule is here for when they do.
+# weekly schedule is here for when they do.
+#
+# WEEKLY, not daily (2026-11-21): the scheduled-run ceiling is 60 a day
+# (tests/estate-probe-workflow.test.js) and the daily full-scan mandate
+# (daily-full-scan.yml) took the day to 60.1. This job only prints a page into
+# its own run log and commits nothing, so a weekly read loses nothing a daily
+# one gave and returns 0.86 runs a day to the shared pool (CI is saturated).
+# The nightly precision, e2e and mutation jobs and the merge gate are untouched.
 #
 # This workflow does not commit the page: there is no bot write path on
 # Gluecron yet (see dogfood-nightly.yml). It prints the page into the run log;
@@ -24,7 +31,7 @@ name: CI numbers
 
 on:
   schedule:
-    - cron: '30 6 * * *'
+    - cron: '30 6 * * 1'
   workflow_dispatch: {}
 
 permissions:

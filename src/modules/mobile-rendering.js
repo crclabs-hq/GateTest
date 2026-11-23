@@ -25,6 +25,7 @@
 
 const path = require('path');
 const BaseModule = require('./base-module');
+const { splitDiagnostics } = require('../core/diagnostic');
 const { botUserAgent } = require('../core/site-url');
 const { findClippedText } = require('../core/clipped-text');
 const { guardBrowser } = require('../core/ssrf-guard');
@@ -107,7 +108,7 @@ class MobileRenderingModule extends BaseModule {
     try {
       browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
-      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
+      this._notChecked(result, 'Browser launch failed — environment likely lacks chromium binaries.', err);
       return;
     }
 
@@ -254,7 +255,7 @@ class MobileRenderingModule extends BaseModule {
       result.addCheck('mobile-rendering:page-errors', false, {
         severity: 'warning',
         message: `${stats.pageErrors.length} page/viewport combination(s) failed to load`,
-        details: stats.pageErrors.slice(0, 30),
+        ...splitDiagnostics(stats.pageErrors.slice(0, 30)),
       });
     }
 

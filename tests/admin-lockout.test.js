@@ -23,7 +23,7 @@ const { clientIp } = require('../lib/client-ip');
 // keys on the one definition, tested here through the real module.
 
 describe('admin-lockout — the key cannot be chosen by the client', () => {
-  const env = {}; // the production default: one trusted hop (coolify Traefik)
+  const env = {}; // the production default: one trusted hop (Caddy)
   const viaProxy = (sent, peer) => ({ headers: new Headers({ 'x-forwarded-for': sent ? `${sent}, ${peer}` : peer }) });
 
   it('CONTROL PAIR — guesses with rotating spoofed headers all charge the attacker; the admin keeps their own key', () => {

@@ -461,6 +461,8 @@ function buildTrustRecord(resolved, counts, suppressed, foreign, withheld, pendi
     // Inline suppression markers a module tested: honoured (trusted) or not honoured (untrusted), per module and marker.
     inlineMarkers: cleanInline(inline),
     foreignMarkers: cleanForeign(foreign),
+    // Which findings a suppression marker was refused on (also inside foreignMarkers); [] says none.
+    refusedSuppressions: cleanRefused(foreign && foreign.refusedSuppressions),
     disclosure: disclosureSentence({ mode: resolved.mode, counts: clean, total, foreignMarkers: cleanForeign(foreign), withheld: isUntrusted ? [...cleanWithheld(withheld), ...inlineWithheld(inline)] : [] }),
     // Untrusted: it hid nothing, so the list is empty. Trusted: the list the run
     // built, or null when it could not be built (a failure is "not listed", which
@@ -503,7 +505,28 @@ function cleanForeign(f) {
   const n = (v) => Math.max(0, Math.floor(Number(v) || 0));
   const byMarker = {};
   for (const [k, v] of Object.entries((f && f.byMarker) || {})) if (n(v) > 0) byMarker[k] = n(v);
-  return { honoured: n(f && f.honoured), notHonoured: n(f && f.notHonoured), refused: n(f && f.refused), ineffective: n(f && f.ineffective), byMarker, lineWide: n(f && f.lineWide) };
+  return { honoured: n(f && f.honoured), notHonoured: n(f && f.notHonoured), refused: n(f && f.refused), ineffective: n(f && f.ineffective), byMarker, lineWide: n(f && f.lineWide), refusedSuppressions: cleanRefused(f && f.refusedSuppressions) };
+}
+
+/** The refused suppressions a report names: identity and place only (no value). */
+function cleanRefused(list) {
+  const str = (v) => (typeof v === 'string' ? v : null);
+  return (Array.isArray(list) ? list : []).map((e) => ({
+    ruleId: str(e && e.ruleId), module: str(e && e.module), file: str(e && e.file),
+    line: Number.isInteger(e && e.line) ? e.line : null, findingId: str(e && e.findingId),
+    suppressedBy: Array.isArray(e && e.suppressedBy) ? e.suppressedBy.filter((m) => typeof m === 'string') : [],
+    reason: str(e && e.reason),
+    credentialTypes: Array.isArray(e && e.credentialTypes) ? e.credentialTypes.filter((m) => typeof m === 'string') : [],
+    severity: str(e && e.severity),
+  }));
+}
+
+/** " Refused: file:line (marker), ..." — where to look, capped so the line stays one line. */
+function refusedNames(list) {
+  const l = Array.isArray(list) ? list : [];
+  if (l.length === 0) return '';
+  const shown = l.slice(0, 5).map((e) => `${e.file || 'unknown file'}${e.line ? `:${e.line}` : ''} (${(e.suppressedBy || []).join(', ') || 'marker'})`);
+  return ` Refused: ${shown.join('; ')}${l.length > 5 ? `; and ${l.length - 5} more` : ''}.`;
 }
 
 /** The foreign-marker sentence(s) of a `summary.trust`, or null. */
@@ -519,7 +542,7 @@ function foreignSentence(trust) {
     const by = Object.entries(f.byMarker).map(([k, v]) => `${k}: ${v}${k === 'NOSONAR' ? ' line-wide' : ''}`).join(', ');
     out.push(`${plural(f.honoured)} suppressed by inline markers (${by}).`);
   }
-  if (f.refused > 0) out.push(`${f.refused} suppression${f.refused === 1 ? '' : 's'} refused (high-confidence live credential, or credential type not classified).`);
+  if (f.refused > 0) out.push(`${f.refused} suppression${f.refused === 1 ? '' : 's'} refused (high-confidence live credential, or credential type not classified).${refusedNames(f.refusedSuppressions)}`);
   if (f.ineffective > 0) out.push(`${f.ineffective} inline marker${f.ineffective === 1 ? '' : 's'} present but not effective (wrong rule family, another rule, partial lines or JSX text).`);
   return out.length ? out.join(' ') : null;
 }

@@ -17,6 +17,8 @@
  * segment or a NUL is neither listed nor kept.
  */
 
+const crypto = require("node:crypto");
+
 const BLOCK = 512;
 const MAX_META_BYTES = 64 * 1024; // a long-name / PAX record over this is ignored (its path is lost; the entry keeps its header name)
 
@@ -46,12 +48,26 @@ function isSafeRelativePath(rel) {
 }
 
 class TarStreamParser {
-  constructor({ maxFileBytes, maxFiles, maxRetainedBytes }) {
+  /**
+   * `onlyPaths` (a Set): a targeted re-read. Only those paths are kept, with no retention budget (each is still
+   * bounded by `maxFileBytes`); every other file streams past unread.
+   * Every non-binary file within `maxFileBytes` is DIGESTED whether or not its text is kept (`digests`), so the
+   * retention budget (`maxFiles`, `maxRetainedBytes`) bounds memory and never the answer to "which files differ".
+   */
+  constructor({ maxFileBytes, maxFiles, maxRetainedBytes, onlyPaths = null }) {
+    this.onlyPaths = onlyPaths;
+    this.digests = new Map();
     this.maxFileBytes = maxFileBytes;
     this.maxFiles = maxFiles;
     this.maxRetainedBytes = maxRetainedBytes;
     this.contents = new Map();
     this.paths = [];
+    // Listed but never read, with the reason (as parseTar's `skipped`): "oversize" | "binary".
+    this.skipped = new Map();
+    // sha256 of each oversize file, hashed as it streams past (never buffered), so an edit to a file
+    // over the per-file limit is a changed-and-unread path rather than an invisible one.
+    this.oversizeDigests = new Map();
+    this.oversizeSizes = new Map(); // bytes of each digested oversize file (the bounded changed-file read plans from it)
     this.truncated = false;
     this.truncatedBy = null; // "files" | "bytes"
     this.retainedBytes = 0;
@@ -60,6 +76,9 @@ class TarStreamParser {
     this.head = Buffer.alloc(0); // partial header block
     this.cur = null; // entry whose data is streaming: { remaining, pad, kind, name, chunks }
     this.ended = false;
+    // Set by finish(): the stream stopped at an entry boundary with no end-of-archive blocks. The files read are real,
+    // but the archive may have been cut, so a file absent from it proves nothing.
+    this.endMissing = false;
   }
 
   push(chunk) {
@@ -72,10 +91,11 @@ class TarStreamParser {
     }
   }
 
-  /** Throws when the stream stopped inside a header or a file. */
+  /** Throws when the stream stopped inside a header or a file; flags `endMissing` when it stopped between entries without the end blocks. */
   finish() {
     if (this.ended) return;
     if (this.cur || this.head.length > 0) throw new Error("tar stream ended early (cut off inside an entry)");
+    this.endMissing = true;
   }
 
   consumeHeader(buf) {
@@ -118,8 +138,13 @@ class TarStreamParser {
     const rel = slash === -1 ? name : name.slice(slash + 1);
     if (!rel || !isSafeRelativePath(rel)) return skip;
     this.paths.push(rel);
-    if (size > this.maxFileBytes || !this.mayKeep(size)) return skip;
-    return { ...skip, kind: "file", name: rel };
+    if (size > this.maxFileBytes) {
+      this.skipped.set(rel, "oversize");
+      return { ...skip, kind: "hash", name: rel, size, hash: crypto.createHash("sha256"), probe: Buffer.alloc(0) };
+    }
+    if (this.onlyPaths) return this.onlyPaths.has(rel) ? { ...skip, kind: "file", name: rel, keep: true } : skip;
+    // Streamed and digested either way; kept only while the budget allows (mayKeep records the truncation).
+    return { ...skip, kind: "file", name: rel, keep: this.mayKeep(size) };
   }
 
   /** Whether another text file of up to `size` bytes may be retained. */
@@ -138,7 +163,11 @@ class TarStreamParser {
     const cur = this.cur;
     const n = Math.min(cur.remaining, buf.length);
     if (n > 0) {
-      if (cur.kind !== "skip") cur.chunks.push(Buffer.from(buf.subarray(0, n)));
+      if (cur.kind === "hash") {
+        cur.hash.update(buf.subarray(0, n));
+        if (cur.probe.length < 8192) cur.probe = Buffer.concat([cur.probe, buf.subarray(0, Math.min(n, 8192 - cur.probe.length))]);
+      }
+      else if (cur.kind !== "skip") cur.chunks.push(Buffer.from(buf.subarray(0, n)));
       cur.remaining -= n;
       buf = buf.subarray(n);
     }
@@ -155,10 +184,20 @@ class TarStreamParser {
     const cur = this.cur;
     this.cur = null;
     if (cur.kind === "skip") return;
+    if (cur.kind === "hash") {
+      // A binary oversize file is never a changed-text candidate: no digest, listed as binary.
+      if (looksBinary(cur.probe)) { this.skipped.set(cur.name, "binary"); return; }
+      this.oversizeDigests.set(cur.name, cur.hash.digest("hex"));
+      this.oversizeSizes.set(cur.name, cur.size);
+      return;
+    }
     const data = Buffer.concat(cur.chunks);
     if (cur.kind === "file") {
-      if (looksBinary(data)) return;
-      this.contents.set(cur.name, data.toString("utf8"));
+      if (looksBinary(data)) { this.skipped.set(cur.name, "binary"); return; }
+      const text = data.toString("utf8");
+      this.digests.set(cur.name, crypto.createHash("sha256").update(text).digest("hex"));
+      if (!cur.keep) return;
+      this.contents.set(cur.name, text);
       this.retainedBytes += data.length;
       return;
     }
@@ -168,4 +207,14 @@ class TarStreamParser {
   }
 }
 
-module.exports = { TarStreamParser, field, octal, looksBinary, isSafeRelativePath, BLOCK };
+/**
+ * The ONE decision on whether a snapshot's digests cover the whole repository (gluecron-client.ts uses it).
+ * Not complete when a retention cap dropped files (`truncated`) or when a streamed archive had no end-of-archive
+ * blocks (`endMissing`: possibly cut at an entry boundary). `streamed` = the reader digested every file it saw.
+ */
+function snapshotDigestsComplete(snap, streamed) {
+  if (snap.endMissing === true) return false;
+  return streamed ? true : !snap.truncated;
+}
+
+module.exports = { TarStreamParser, snapshotDigestsComplete, field, octal, looksBinary, isSafeRelativePath, BLOCK };

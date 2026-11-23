@@ -125,6 +125,19 @@ describe('writeFilesToWorkspace', () => {
 // ---------------------------------------------------------------------------
 
 describe('translateSummary', () => {
+  it('stamps a skipKind not_checked module with its reason; a not-applicable skip and a clean module carry none', () => {
+    const mk = (module, extra) => ({ module, passed: 0, errors: 0, warnings: 0, info: 0, checks: [], duration: 1, ...extra });
+    const out = translateSummary({ results: [
+      mk('cveFeed', { status: 'skipped', error: 'NOT CHECKED: 2 advisories without detail', skipKind: 'not_checked' }),
+      mk('wordpress', { status: 'skipped', error: 'not applicable: no site', skipKind: 'not_applicable' }),
+      mk('syntax', { status: 'passed', passed: 3 }),
+    ] });
+    const by = Object.fromEntries(out.modules.map((m) => [m.name, m]));
+    assert.match(by.cveFeed.notChecked, /2 advisories without detail/);
+    assert.equal(by.wordpress.notChecked, undefined);
+    assert.equal(by.syntax.notChecked, undefined);
+  });
+
   it('handles empty results', () => {
     const out = translateSummary({ results: [] });
     assert.deepEqual(out, { modules: [], totalIssues: 0 });
