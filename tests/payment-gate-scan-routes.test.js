@@ -50,11 +50,12 @@ describe('scan/run payment gate', () => {
   });
 
   test('payment_intent status is checked for "succeeded" before proceeding', () => {
-    assert.match(
-      scanRunSrc,
-      /pi\.status\s*!==\s*["']succeeded["']/,
-      'scan/run must verify the payment_intent actually succeeded, not just that one exists'
-    );
+    // The one lookup lives in paid-checkout-lookup.js (behaviour: tests/paid-checkout-lookup.test.js);
+    // the route must use it and only proceed on its "paid" state.
+    assert.match(scanRunSrc, /await lookupPaidCheckout\(/);
+    assert.match(scanRunSrc, /looked\.state\s*!==\s*"paid"/);
+    assert.match(read('website/app/lib/paid-checkout-lookup.js'), /pi\.status\s*!==\s*'succeeded'/,
+      'the lookup must verify the payment_intent actually succeeded, not just that one exists');
   });
 
   test('a Stripe lookup failure rejects the request (fails closed), not falls through to running the scan', () => {
@@ -129,17 +130,21 @@ describe('scan/fix payment gate', () => {
   test('verifyFixPayment checks payment_intent status === "succeeded"', () => {
     const fnMatch = scanFixSrc.match(/async function verifyFixPayment\([\s\S]*?\n\}/);
     assert.ok(fnMatch);
-    assert.match(fnMatch[0], /pi\.status\s*!==\s*["']succeeded["']/);
+    assert.match(fnMatch[0], /await lookupPaidCheckout\(/);
+    assert.match(fnMatch[0], /looked\.state\s*!==\s*"paid"/);
+    assert.match(read('website/app/lib/paid-checkout-lookup.js'), /pi\.status\s*!==\s*'succeeded'/);
   });
 
   test('a Stripe lookup error in verifyFixPayment rejects rather than allowing the fix to run', () => {
     const fnMatch = scanFixSrc.match(/async function verifyFixPayment\([\s\S]*?\n\}/);
     assert.ok(fnMatch);
+    // The lookup turns a throw into the not_checked state; the route returns anything but "paid".
     assert.match(
       fnMatch[0],
-      /catch\s*\(err\)\s*\{[\s\S]{0,250}?ok:\s*false/,
+      /if \(looked\.state !== "paid"\) \{\s*return \{ ok: false/,
       'a lookup error must resolve to { ok: false, ... }, not silently allow the request through'
     );
+    assert.match(read('website/app/lib/paid-checkout-lookup.js'), /catch \(err\)[\s\S]{0,200}threw: true/);
   });
 
   test('the paid tier from Stripe overrides the client-supplied tier (prevents claiming a higher tier than paid for)', () => {

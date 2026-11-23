@@ -1,0 +1,14 @@
+[Unit]
+Description=GateTest weekly digest (Continuous subscribers)
+After=network.target gatetest-web.service
+
+[Service]
+Type=oneshot
+# See gatetest-tick.service: invoked via bash so the unit does not depend on the
+# executable bit surviving `git reset --hard` during a deploy. POST /api/digest with
+# the CRON_SECRET bearer; the route claims each repository once per ISO week, so a
+# second fire the same week sends nothing.
+ExecStart=/bin/bash /opt/gatetest/scripts/deploy/tick.sh /api/digest
+# Admin secrets panel (docs/ops/secrets-panel.md): no helper unit may read or
+# write the rendered secrets.
+InaccessiblePaths=-/var/lib/gatetest/unit-env

@@ -44,6 +44,7 @@ const crypto = require('crypto');
 const { defaultBranchName } = require('./diff-scope');
 const { merjaxEnv } = require('./git-host-config');
 const { resendUndeliveredVerdict, validEventId } = require('./gluecron-callback');
+const { findPullRequestForHead, isRerequest } = require('./scan-pr-lookup');
 const { SUPERSEDES_MAX_LEN, QUEUE_REASON_MAX_LEN } = require('./scan-queue-store');
 
 // Backpressure threshold. Above this queue depth we 429.
@@ -278,6 +279,7 @@ async function processPushEvent({
   queueStore,
   fetchImpl,
   baseUrl,
+  lookupPullRequest = findPullRequestForHead,
 }) {
   const secret = merjaxEnv('EMITTER_SECRET', env);
   if (!secret) {
@@ -310,6 +312,14 @@ async function processPushEvent({
   }
   const payload = validation.payload;
   const sentEventId = parsed && typeof parsed === 'object' ? parsed.eventId : undefined;
+
+  // A re-request names no PR (Merjax sends `attempt`, not `pullRequestNumber`). The head we already
+  // scanned as a PR is that PR: carry its number so the scan is diff-scoped and coalesces with it.
+  // A push, or a re-request for a head never seen as a PR, stays PR-less.
+  if (payload.pullRequestNumber === null && isRerequest(parsed, payload)) {
+    const found = await lookupPullRequest(sql, { repository: payload.repository, sha: payload.sha, host: 'gluecron' });
+    if (found) payload.pullRequestNumber = found;
+  }
 
   // Backpressure — don't let the queue balloon past THRESHOLD.
   let depth = 0;

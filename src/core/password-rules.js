@@ -58,6 +58,7 @@
  */
 
 const { maskSource } = require('./source-strip');
+const { execIdentBefore, leftmostMatches } = require('./ident-before');
 const { findFunctions, matchForward } = require('./js-functions');
 const { valueIsRequestPassword, boundFromRequest, storedFieldVersusRequest, NOT_A_RECORD_RE, rewritesRequestPasswordWithHash } = require('./password-request');
 
@@ -309,7 +310,7 @@ function calledWithStoredField(masked, fnName) {
   const re = new RegExp(`\\b${n}\\s*\\(([^()]*)\\)`, 'g');
   let m;
   while ((m = re.exec(masked)) !== null) {
-    if (new RegExp(`\\b(?!req\\b|request\\b|body\\b|form\\b|params\\b|query\\b)[A-Za-z_$][\\w$]*\\.(?:${PASSWORD_NAME})\\b`, 'i').test(m[1])) return true;
+    if (new RegExp(`(?<![\\w$])\\$*(?!req\\b|request\\b|body\\b|form\\b|params\\b|query\\b)[A-Za-z_][\\w$]*\\.(?:${PASSWORD_NAME})\\b`, 'i').test(m[1])) return true;
   }
   return false;
 }
@@ -331,9 +332,7 @@ function findPlaintextCompare(raw, masked) {
     });
   };
   // 1. A comparator named for passwords whose body compares its two params.
-  const DEF_RE = /(?:\bfunction\s+([\w$]+)\s*\(([^()]*)\)\s*\{|\b([\w$]+)\s*[:=]\s*(?:function\b[^(]*)?\(([^()]*)\)\s*(?:=>\s*)?\{|\b([\w$]+)\s*[:=]\s*\(([^()]*)\)\s*=>\s*(?!\{))/g;
-  let m;
-  while ((m = DEF_RE.exec(masked)) !== null) {
+  for (const m of defMatches(masked)) {
     const name = m[1] || m[3] || m[5];
     if (!COMPARATOR_NAME_RE.test(name)) continue;
     const ps = String(m[2] ?? m[4] ?? m[6] ?? '').split(',').map((p) => p.trim().replace(/\s*=.*$/s, '')).filter((p) => /^[A-Za-z_$][\w$]*$/.test(p));
@@ -359,7 +358,8 @@ function findPlaintextCompare(raw, masked) {
     push(start + eq.index, `\`${name}\` compares the stored password to the submitted one with \`===\` — the password is kept as typed (no hash to compare against) and the comparison leaks by timing (CWE-256, CWE-208)`);
   }
   // 2. `<record>.password === password` — a stored field against the raw input.
-  const FIELD_RE = new RegExp(`\\b([A-Za-z_$][\\w$]*)\\.(?:${PASSWORD_NAME})\\s*[!=]==?\\s*(${PASSWORD_NAME})\\b(?!\\s*[.(\\[])|\\b(${PASSWORD_NAME})\\s*[!=]==?\\s*([A-Za-z_$][\\w$]*)\\.(?:${PASSWORD_NAME})\\b`, 'gi');
+  let m;
+  const FIELD_RE = new RegExp(`(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\.(?:${PASSWORD_NAME})\\s*[!=]==?\\s*(${PASSWORD_NAME})\\b(?!\\s*[.(\\[])|\\b(${PASSWORD_NAME})\\s*[!=]==?\\s*([A-Za-z_$][\\w$]*)\\.(?:${PASSWORD_NAME})\\b`, 'gi');
   while ((m = FIELD_RE.exec(masked)) !== null) {
     const record = m[1] || m[4];
     if (/^(?:req|request|body|ctx|params|query|form|input|data|args|options|opts|this)$/i.test(record)) continue;
@@ -398,12 +398,46 @@ function comparesLengthAtLeastEight(masked) {
   return false;
 }
 
+// The comparator definitions, three arms of one alternation: `function name(a, b) {`, `name = (a, b) => {` / `name: function (a, b) {`
+// and `name = (a, b) => expr`. The last two start `\b([\w$]+)`, which a regex re-reads from every position of a long identifier
+// (`$token$`, `a$b`: seconds at 64 KB), so each is read once per identifier run (./ident-before.js). Groups: 1-2, 3-4, 5-6.
+const DEF_FUNCTION_RE = /\bfunction\s+([\w$]+)\s*\(([^()]*)\)\s*\{/g;
+const DEF_BLOCK_TAIL = /\s*[:=]\s*(?:function\b[^(]*)?\(([^()]*)\)\s*(?:=>\s*)?\{/;
+const DEF_EXPR_TAIL = /\s*[:=]\s*\(([^()]*)\)\s*=>\s*(?!\{)/;
+// The `/regex/` declarations: `const NAME = /^...$/` and `NAME: /^...$/`. Groups: 1, 2.
+const DECL_CONST_RE = /\b(?:const|let|var)\s+([\w$]+)\s*=\s*\/(?=[ ])/g;
+const DECL_KEY_TAIL = /\s*:\s*\/(?=[ ])/;
+
+/** An arm's match laid out as the one-regex alternation lays it: arm group k sits at `slots[k]` of `width`. */
+function laid(m, width, slots) {
+  if (!m) return null;
+  const out = Array(width).fill(undefined);
+  out[0] = m[0];
+  slots.forEach((to, k) => { out[to] = m[k + 1]; });
+  out.index = m.index;
+  return out;
+}
+const globalArm = (re, text, width, slots) => (from) => { re.lastIndex = from; return laid(re.exec(text), width, slots); };
+
+function* defMatches(text) {
+  for (const [, m] of leftmostMatches([
+    globalArm(DEF_FUNCTION_RE, text, 7, [1, 2]),
+    (from) => laid(execIdentBefore(text, DEF_BLOCK_TAIL, from), 7, [3, 4]),
+    (from) => laid(execIdentBefore(text, DEF_EXPR_TAIL, from), 7, [5, 6]),
+  ])) yield m;
+}
+
+function* declMatches(text) {
+  for (const [, m] of leftmostMatches([
+    globalArm(DECL_CONST_RE, text, 3, [1]),
+    (from) => laid(execIdentBefore(text, DECL_KEY_TAIL, from), 3, [2]),
+  ])) yield m;
+}
+
 /** Weak password policy: see the file header. */
 function findWeakPolicy(raw, masked) {
   const out = [];
-  const DECL_RE = /(?:\b(?:const|let|var)\s+([\w$]+)\s*=\s*|\b([\w$]+)\s*:\s*)\/(?=[ ])/g;
-  let m;
-  while ((m = DECL_RE.exec(masked)) !== null) {
+  for (const m of declMatches(masked)) {
     const name = m[1] || m[2];
     if (!new RegExp(`(?:${PASSWORD_NAME})`, 'i').test(name)) continue;
     const at = m.index + m[0].length - 1; // the opening `/`

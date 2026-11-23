@@ -53,7 +53,8 @@ export default function HomeModuleBreakdown() {
               measurements of the same 125-module engine. */}
           <p className="text-muted text-sm max-w-2xl mx-auto mt-4">
             {TOTAL} modules in the engine · {siteStats.suites.quick} run in the quick CI gate on
-            this repo · {siteStats.suites.full} run in a full scan · {siteStats.modules.displayGreen}{" "}
+            this repo · {siteStats.suites.full} run in the engine&apos;s full suite (hosted scans run{" "}
+            {siteStats.hosted.full} of them) · {siteStats.modules.displayGreen}{" "}
             green on the last recorded full-suite self-scan of our own repo
             {siteStats.modules.greenMeasuredAt ? ` (${String(siteStats.modules.greenMeasuredAt).slice(0, 10)})` : ""}
           </p>

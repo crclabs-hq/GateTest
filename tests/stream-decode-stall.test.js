@@ -148,7 +148,7 @@ describe('stream-decode-stall — scope, recall and crash safety', () => {
     const cs = result.checks.filter((c) => /stream-decode-stall/.test(c.name));
     const nc = cs.filter((c) => /not-checked:app\/api\/a\/route\.ts$/.test(c.name));
     assert.strictEqual(nc.length, 1);
-    assert.ok(nc[0].passed && nc[0].severity === 'info' && /planted/.test(nc[0].message));
+    assert.ok(nc[0].passed && nc[0].severity === 'info' && !/planted/.test(nc[0].message) && /planted/.test(nc[0].diagnostic));
     assert.strictEqual(fired(cs).length, 1);
     assert.match(fired(cs)[0].name, /app\/api\/b\/route\.ts/);
   });

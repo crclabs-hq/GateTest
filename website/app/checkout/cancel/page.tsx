@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { siteUrl } from "@/app/lib/site-url";
+import NewScanLink from "@/app/components/NewScanLink";
 
 export const metadata: Metadata = {
   alternates: { canonical: siteUrl("/checkout/cancel") },
@@ -18,9 +19,9 @@ export default function CheckoutCancel() {
         </p>
 
         <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
-          <Link href="/#pricing" className="v2-btn v2-btn-primary">
+          <NewScanLink className="v2-btn v2-btn-primary">
             Try Again
-          </Link>
+          </NewScanLink>
           <Link href="/" className="v2-btn">
             Back to Home
           </Link>
