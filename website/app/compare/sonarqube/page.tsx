@@ -2,7 +2,7 @@
 import Link from "next/link";
 import ComparisonReviewed from "@/app/components/ComparisonReviewed";
 import PageHero from "../../components/site/PageHero";
-import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
@@ -169,7 +169,7 @@ export default function SonarQubePage() {
             {[
               {
                 title: "Deterministic gate, model only for the fix",
-                body: "SonarQube runs rules and reports issues. GateTest runs deterministic checks the same way, then on the fix tiers hands each located finding to a model that writes a patch, re-runs the gate against it, adds a regression test and has a second model review the diff.",
+                body: "SonarQube runs rules and reports issues. GateTest runs deterministic checks the same way, then on the fix tiers hands each located finding to a model that writes a patch, re-runs the gate against it, adds a regression test and has a second AI reviewer critique the diff.",
               },
               {
                 title: "Auto-fix PRs, not just reports",
@@ -189,7 +189,7 @@ export default function SonarQubePage() {
               },
               {
                 title: "Faster feedback loop",
-                body: `SonarQube quality gates can take minutes on large projects. The Quick Scan runs ${QUICK_TIER_MODULES} modules and a Full Scan runs the ${FULL_SCAN_MODULES}-module repository suite, so a Quick Scan returns sooner. Every push gets fast feedback — no waiting for a background worker to catch up.`,
+                body: `SonarQube quality gates can take minutes on large projects. The Quick Scan runs ${QUICK_TIER_MODULES} modules and a Full Scan runs the ${HOSTED_FULL_SCAN_MODULES}-module repository suite, so a Quick Scan returns sooner. Every push gets fast feedback — no waiting for a background worker to catch up.`,
               },
             ].map((card) => (
               <div
@@ -225,7 +225,7 @@ export default function SonarQubePage() {
             Ready to replace SonarQube?
           </h2>
           <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
-            Paste your repo URL to run the free scan; a Full Scan runs the {FULL_SCAN_MODULES}-module repository suite. No server setup,
+            Paste your repo URL to run the free scan; a Full Scan runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite. No server setup,
             no config files, no per-seat pricing.
           </p>
           <div className="flex flex-col sm:flex-row gap-4 justify-center">

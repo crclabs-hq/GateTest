@@ -38,11 +38,12 @@ describe('/developers shows a recorded run, not invented output', () => {
   const file = `${APP}/developers/page.tsx`;
   const src = read(file);
 
-  it('the terminal lines come from the recorded proof file', () => {
+  it('the terminal lines come from a captured real run, and the stat tiles from the recorded proof file', () => {
+    assert.ok(/from "\.\.\/data\/developers-sample-run\.json"/.test(src));
+    assert.ok(/sampleRun\.lines/.test(src));
+    assert.ok(/captured \{sampleRun\.capturedAt\}/.test(src), 'the run is labelled with its capture date');
     assert.ok(/from "\.\.\/components\/home\/home-data"/.test(src));
-    assert.ok(/proof\.findings/.test(src));
-    assert.ok(/proof\.engineVersion/.test(src));
-    assert.ok(/recorded \{MEASURED_ON\}/.test(src), 'the run is labelled with its date');
+    assert.ok(/proof\.scan\.files/.test(src));
   });
 
   it('no hand-written finding lines, no unreleased version stamp, no typed speed', () => {

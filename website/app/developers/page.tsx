@@ -10,6 +10,7 @@ import { ACTION_USES, CLI_QUICK_COMMAND, distribution } from "@/app/lib/distribu
 // Version + module count come from the generated stats, never typed here.
 // This demo line read "v1.59.0 — N modules" while the CLI printed v1.61.0.
 import siteStats from "../data/site-stats.json";
+import sampleRun from "../data/developers-sample-run.json";
 import { REPO_SCAN_TIER_COUNT, SUBSCRIPTION_TIER_COUNT } from "@/app/lib/public-facts";
 import { proof, SCAN_SECONDS, MEASURED_ON, TARGET_SHORT } from "../components/home/home-data";
 import { CLI_QUICK_SUITE_MODULES } from "@/app/lib/public-facts";
@@ -71,23 +72,19 @@ const CATCHES = [
   { title: "Cron expression bugs", desc: "Invalid field ranges, impossible dates (Feb 30), typo aliases (@weely). The silent-failure class nobody checks.", tag: "cronExpression" },
 ];
 
-// The hero terminal is a RECORDED run, not an illustration: the quick suite on
-// OWASP NodeGoat at a pinned commit, written by scripts/generate-home-proof.js
-// into data/home-proof.json with its engine version and date. Anyone can repeat
-// it (REPRODUCE_LINES on the home page). It was invented output stamped with an
-// unreleased version until 2026-11-21.
-const SHOWN = proof.findings;
-const TERMINAL_LINES: { t: string; text: string }[] = [
-  { t: "cmd",  text: `$ ${CLI_QUICK_COMMAND} --offline` },
-  { t: "info", text: `  GateTest v${proof.engineVersion} — ${proof.scan.checks} checks, ${proof.scan.files} files (${TARGET_SHORT} @ ${proof.target.commit})` },
-  { t: "sep",  text: "" },
-  ...SHOWN.flatMap((f) => [
-    { t: "err", text: `  ERR  ${f.module} › ${f.file}:${f.line}` },
-    { t: "dim", text: `       ${f.title.replace(/`/g, "")}` },
-  ]),
-  { t: "sep",  text: "" },
-  { t: "sum",  text: `  ${proof.scan.passed} passed · ${proof.scan.found} with findings · ${proof.scan.notChecked} not checked · ${proof.scan.blockingLine} · ${SCAN_SECONDS} s` },
-];
+// The sample is a verbatim capture of a real run (scripts/capture-developers-sample.js
+// writes data/developers-sample-run.json: command, version, commit, date, output).
+// Nothing here is typed: the page only classifies each captured line for styling.
+function lineKind(text: string): string {
+  if (/\[PASS\]/.test(text)) return "pass";
+  if (/\[FAIL\]/.test(text)) return "fail";
+  if (/^\s*GATE:/.test(text)) return "sum";
+  if (/^\s*[✗x] /.test(text)) return "err";
+  if (/^\s*(Modules|Deferred|Not checked|Checks|Errors|Warnings|Info|Time|Slowest):/.test(text)) return "info";
+  return "dim";
+}
+const TERMINAL_LINES = sampleRun.lines.map((text) => ({ t: text.trim() === "" ? "sep" : lineKind(text), text }));
+const SAMPLE_GATE = sampleRun.lines.find((l) => /GATE:/.test(l))?.trim() ?? "";
 
 // Severity is carried by the word ([PASS], [FAIL], ERR, WARN) and by weight,
 // never by a warm or green hue (design law). The accent marks a pass only.
@@ -129,16 +126,17 @@ export default function DevelopersPage() {
             }
           >
             <div className="mt-10 max-w-2xl">
-              <Terminal label="recorded run" status={<span style={{ color: "var(--v2-fg)", fontWeight: 600 }}>{proof.scan.blocking} blocking</span>}>
-                {TERMINAL_LINES.map((l, i) =>
-                  l.t === "sep" ? <div key={i} className="h-2" /> : (
-                    <div key={i} style={{ ...T_STYLE[l.t], whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{l.text}</div>
-                  )
-                )}
+              <Terminal label={sampleRun.command} status={<span style={{ color: "var(--v2-fg)", fontWeight: 600 }}>{SAMPLE_GATE}</span>}>
+                <div className="max-h-104 overflow-auto" tabIndex={0} role="region" aria-label="Captured output of a real run">
+                  {TERMINAL_LINES.map((l, i) =>
+                    l.t === "sep" ? <div key={i} className="h-2" /> : (
+                      <div key={i} style={{ ...T_STYLE[l.t], whiteSpace: "pre" }}>{l.text}</div>
+                    )
+                  )}
+                </div>
               </Terminal>
-              <p className="mt-3 v2-kicker">
-                A recorded run, not a mock-up: the quick suite on {TARGET_SHORT} at {proof.target.commit}, GateTest v{proof.engineVersion},
-                recorded {MEASURED_ON}; {SHOWN.length} of its findings shown. Repeat it with the commands on the home page.
+              <p className="mt-3 text-xs" style={{ color: "var(--v2-muted)" }}>
+                Real output, not a mock-up: <code className="v2-mono">{sampleRun.command}</code> run on {sampleRun.fixture}, GateTest v{sampleRun.version}, commit {sampleRun.commit}, captured {sampleRun.capturedAt}.
               </p>
             </div>
           </Hero>

@@ -70,6 +70,7 @@
 const fs = require('fs');
 const path = require('path');
 const BaseModule = require('./base-module');
+const { failureDetails, diagnosticText } = require('../core/diagnostic');
 const {
   CONCURRENCY,
   PROBE_TIMEOUT_MS,
@@ -133,7 +134,7 @@ class EstateModule extends BaseModule {
           }
         }
       } catch (err) {
-        notes.push(`hosts.txt could not be read: ${err.message}`); // error-ok — surfaced as not-checked
+        notes.push({ text: 'hosts.txt could not be read', diagnostic: diagnosticText(err) }); // error-ok — surfaced as not-checked
       }
     }
     const hosts = [];
@@ -148,11 +149,10 @@ class EstateModule extends BaseModule {
   async run(result, config) {
     const { cfg, url } = this._config(config);
     const notes = [];
-    const notChecked = (slug, message) => result.addCheck(`estate:not-checked:${slug}`, false, {
+    const notChecked = (slug, message, err) => result.addCheck(`estate:not-checked:${slug}`, false, failureDetails(message, err, {
       severity: 'info',
       notChecked: true,
-      message,
-    });
+    }));
 
     const allow = buildAllowlist(cfg.expectedIps, cfg.expectedCidrs);
     if (allow.invalid.length > 0) {
@@ -191,7 +191,7 @@ class EstateModule extends BaseModule {
       await this._discoverFromTarget({ start, targetHost, config, add, notChecked, allowPrivate });
     }
 
-    for (const n of notes) notChecked('discovery', n);
+    for (const n of notes) notChecked('discovery', typeof n === 'string' ? n : n.text, typeof n === 'string' ? undefined : n.diagnostic);
 
     if (found.size === 0) {
       this._notChecked(result, url
@@ -227,7 +227,7 @@ class EstateModule extends BaseModule {
       } else if (o.verdict !== 'ok') {
         result.addCheck(`estate:${o.verdict}:${o.host}`, false, {
           severity: o.severity,
-          message: `${o.host} — ${o.message}. Evidence: ${o.evidence}`,
+          ...failureDetails(`${o.host} — ${o.message}. Evidence: ${o.evidence}`, o.diagnostic),
           suggestion: o.suggestion,
           url: `https://${o.host}/`,
           host: o.host,
@@ -372,7 +372,8 @@ class EstateModule extends BaseModule {
     const request = `GET https://${host}/ via ${first.address}`;
 
     if (probe.error) {
-      out.evidence = `${request} -> ${probe.error.code}: ${probe.error.message}`;
+      out.evidence = `${request} -> ${probe.error.code}`;
+      out.diagnostic = diagnosticText(probe.error.message);
       return {
         ...out,
         verdict: 'dead',

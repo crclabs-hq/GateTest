@@ -92,7 +92,7 @@ all. `/api/status` reports which of them are missing on a running app.
 | `RESEND_API_KEY`, `MAIL_FROM` | outbound e-mail (MCP API-key delivery, digests) |
 | `GATETEST_INTERNAL_TOKEN` | HMAC key CI uses to publish the self-scan badge (`/api/internal/self-scan-status`); without it the homepage shows the last committed measurement, dated |
 | `TALLRIG_BASE_URL` / `TALLRIG_API_TOKEN` / `TALLRIG_DISPATCH_SECRET` (`VAPRON_*` legacy names) | runtime-scan dispatch to the platform worker tier |
-| `GATETEST_RECIPE_STORE_TOKEN` | bearer for fix-recipe writes; writes answer 503 without it |
+| `GATETEST_RECIPE_STORE_TOKEN` | bearer for fix-recipe reads and writes; both answer 503 without it, 401 with a wrong one |
 | `OPENAI_API_KEY` | second-agent consensus on the Forensic tier only |
 | `INDEXNOW_KEY`, `ADMIN_TOKEN`, `GATETEST_SSH_*`, `NEXT_PUBLIC_LAUNCH_HN`, `NEXT_PUBLIC_LIVE_COUNTER`, `ARENA_REPO`, `NEXT_PUBLIC_PLATFORM_*` | optional, documented inline in `website/.env.example` |
 

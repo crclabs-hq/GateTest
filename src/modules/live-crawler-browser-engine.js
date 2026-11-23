@@ -1,4 +1,5 @@
 'use strict';
+const { diagnosticText } = require('../core/diagnostic');
 
 const {
   normaliseCrawlUrl, aliasTarget, errorContentTypes,
@@ -237,7 +238,7 @@ async function crawlWithBrowser(playwright, ctx) {
           const elapsedMs = Date.now() - pageStartedAt;
           timedOutPages.push({ url, elapsedMs, message: `Page load timed out after ${elapsedMs}ms (budget ${pageTimeout}ms)` });
         } else {
-          errors.push({ url, type: 'fetch-error', message: `Failed to load: ${err.message}` });
+          errors.push({ url, type: 'fetch-error', message: 'Failed to load the page', diagnostic: diagnosticText(err) });
         }
       }
     }
