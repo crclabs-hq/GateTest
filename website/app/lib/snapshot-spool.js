@@ -16,12 +16,14 @@
  *
  * Lifetime: `dispose()` removes the directory. It is called when the run that used the files ends
  * (`releaseSpoolsOf`, scan-engine-dispatch.ts), by a finalizer if the snapshot is dropped without it, and by the
- * orphan sweep (scan-memory-live.js) for a process that died mid-scan.
+ * orphan sweep for a process that died mid-scan (scan-memory-live.js, run once per process by cli-engine-runner.js).
  */
 
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+// Imports here must stay client-safe: gate-verdict.js (a client page's import graph) reaches this file through repo-snapshot.js,
+// so it takes only `node:`-prefixed built-ins and no store, db or scan-memory-live import (tests/snapshot-spool.test.js pins it).
 
 /** Symbol key carried (non-enumerable) by every lazy file entry: the spool its text lives in. */
 const SPOOL_KEY = Symbol.for("gatetest.snapshot-spool");
@@ -34,26 +36,22 @@ const finalizers = new FinalizationRegistry((root) => {
 // Roots of spools not yet disposed (strings, so a spool the caller dropped can still be finalized): removed when the
 // process ends normally, so a clean exit never leaves a repository's text in the temp directory.
 const liveRoots = new Set();
-process.on("exit", () => {
+let exitHook = false;
+function removeLiveRoots() {
   for (const root of liveRoots) {
     try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* error-ok: the orphan sweep removes it */ }
   }
-});
-
-let swept = false;
+}
 
 class SnapshotSpool {
   constructor({ dir = os.tmpdir() } = {}) {
-    if (!swept) {
-      swept = true;
-      try { require("./scan-memory-live.js").sweepOrphanJobDirs(); } catch { /* error-ok: a sweep that cannot run leaves old directories for the OS */ }
-    }
     // The time is in the name: the orphan sweep reads the age from it (scan-memory-live.js).
     this.root = fs.mkdtempSync(path.join(dir, `gatetest-spool-${Date.now()}-`));
     this.index = new Map(); // path -> { id, bytes }
     this.disposed = false;
     this.nextId = 0;
     liveRoots.add(this.root);
+    if (!exitHook) { exitHook = true; process.on("exit", removeLiveRoots); } // on first use, so merely importing this file does nothing
     finalizers.register(this, this.root, this);
   }
 
@@ -72,6 +70,9 @@ class SnapshotSpool {
     if (this.disposed) throw new Error(`snapshot spool was disposed before ${rel} was read`);
     return fs.readFileSync(path.join(this.root, String(hit.id)), "utf8");
   }
+
+  /** The lazy `contents` reader over this spool (the parser needs no import of this module for it). */
+  contents() { return new SpoolContents(this); }
 
   dispose() {
     if (this.disposed) return;

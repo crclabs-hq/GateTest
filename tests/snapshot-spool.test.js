@@ -14,6 +14,9 @@
  *   B. nothing about coverage changes: paths, skipped reasons, digests, truncation and its warning, and every kept
  *      file's text are identical between the spooled and the in-memory read, for an archive with binary, oversize,
  *      empty, non-ASCII and over-budget files.
+ *   D. the client bundle: gate-verdict.js (imported by a 'use client' page) reaches repo-snapshot.js, so nothing it
+ *      requires, transitively, may take an unprefixed Node built-in or a database (the merge gate's "Website builds
+ *      clean" failed on exactly this, run 3088: Turbopack cannot resolve fs, dns, net, tls or v8 for the browser).
  *   C. lifetime: dispose removes the files, a lazy read after dispose throws (never an empty string), a failed read
  *      leaves nothing behind, releaseSpoolsOf frees each spool once, an orphan older than an hour is swept, and
  *      the engine dispatch releases the files in a finally.
@@ -223,5 +226,46 @@ describe('C. lifetime', () => {
     const m = /export async function runEngineForTier\([^)]*\)[^{]*\{([\s\S]*?)\n\}/.exec(src);
     assert.ok(m, 'runEngineForTier is the wrapper');
     assert.match(m[1], /try \{[\s\S]*runEngineForTierInner\(input\)[\s\S]*\} finally \{\s*releaseSpoolsOf\(input\.fileContents\);/);
+  });
+});
+
+/** Every relative file `entry` requires, transitively, with the bare module ids each file requires. */
+function requireGraph(entry) {
+  const seen = new Map();
+  const walk = (file) => {
+    if (seen.has(file)) return;
+    const src = fs.readFileSync(file, 'utf8');
+    const ids = [...src.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)].map((m) => m[1]);
+    seen.set(file, ids);
+    for (const id of ids) {
+      if (!id.startsWith('.')) continue;
+      const base = path.resolve(path.dirname(file), id);
+      const next = [base, `${base}.js`, `${base}.ts`].find((f) => fs.existsSync(f) && fs.statSync(f).isFile());
+      if (next) walk(next);
+    }
+  };
+  walk(entry);
+  return seen;
+}
+// The built-ins the browser bundle cannot resolve (crypto and path have a bundler shim and are already imported bare).
+const NO_BROWSER_SHIM = new Set(['fs', 'os', 'v8', 'net', 'tls', 'dns', 'child_process', 'worker_threads', 'http', 'https', 'stream', 'zlib']);
+const unprefixedBuiltins = (ids) => ids.filter((id) => NO_BROWSER_SHIM.has(id));
+
+describe('D. the snapshot readers stay out of the browser bundle\'s trouble', () => {
+  it('nothing repo-snapshot.js requires takes an unprefixed Node built-in or reaches the database', () => {
+    const graph = requireGraph(lib('repo-snapshot.js'));
+    assert.ok(graph.has(lib('snapshot-spool.js')) && graph.has(lib('tar-stream-parse.js')), 'control: the walk reaches the spool and the parser');
+    const bad = [];
+    for (const [file, ids] of graph) {
+      for (const id of unprefixedBuiltins(ids)) bad.push(`${path.basename(file)} requires ${id}`);
+      for (const id of ids) if (/db-driver|scan-queue-store|scan-memory-live|^pg$/.test(id)) bad.push(`${path.basename(file)} requires ${id}`);
+    }
+    assert.deepStrictEqual(bad, []);
+  });
+
+  it('control: the same walk does flag a module that takes fs unprefixed (scan-memory-live.js)', () => {
+    const graph = requireGraph(lib('scan-memory-live.js'));
+    const found = [...graph.values()].flatMap(unprefixedBuiltins);
+    assert.ok(found.includes('fs'), 'the probe can see an unprefixed fs');
   });
 });

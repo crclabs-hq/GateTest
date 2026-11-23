@@ -18,7 +18,6 @@
  */
 
 const crypto = require("node:crypto");
-const { SpoolContents } = require("./snapshot-spool");
 
 const BLOCK = 512;
 const MAX_META_BYTES = 64 * 1024; // a long-name / PAX record over this is ignored (its path is lost; the entry keeps its header name)
@@ -64,7 +63,7 @@ class TarStreamParser {
     this.maxFileBytes = maxFileBytes;
     this.maxFiles = maxFiles;
     this.maxRetainedBytes = maxRetainedBytes;
-    this.contents = spool ? new SpoolContents(spool) : new Map();
+    this.contents = spool ? spool.contents() : new Map();
     this.paths = [];
     // Listed but never read, with the reason (as parseTar's `skipped`): "oversize" | "binary".
     this.skipped = new Map();
