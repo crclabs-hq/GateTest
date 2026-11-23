@@ -7,9 +7,7 @@ import type { ScanCut } from "@/app/lib/scan-outcome";
 import { notCheckedNotices } from "@/app/lib/scan-not-checked";
 import { customerDetail, customerFailure, customerFixError, customerReason } from "@/app/lib/not-checked-copy";
 import { moduleLabel } from "@/app/lib/module-label";
-import { NOT_RUN_LISTED, type FixResult, type ModuleResult, type ScanResult } from "./scan-state";
-
-type ScanParams = { id: string; repo: string; tier: string };
+import { NOT_RUN_LISTED, type FixResult, type ModuleResult, type ScanParams, type ScanResult } from "./scan-state";
 
 /** The module list: one card per module row (clean cards, not a terminal). */
 export function ModuleRows({ displayModules }: { displayModules: ModuleResult[] }) {
@@ -177,22 +175,22 @@ export function FixResultPanel({ fixResult, fixing, runFix }: { fixResult: FixRe
           </>
 
         )}
-        {fixResult.state === "not_checked" && (
-          <p className="mt-2 text-xs text-foreground">We could not read your scan just now. Nothing was run and you were not charged. Wait a moment, then choose Try again.</p>
-        )}
-        {fixResult.refusedFindings && fixResult.refusedFindings.length > 0 && (
-          <div className="mt-3 text-xs text-slate-700">
-            <p className="font-medium">{fixResult.refusedFindings.length} selected item{fixResult.refusedFindings.length > 1 ? "s were" : " was"} not part of the scan you paid for, so {fixResult.refusedFindings.length > 1 ? "they were" : "it was"} skipped:</p>
-            <ul className="mt-1 space-y-0.5 pl-3 list-disc break-words">
-              {fixResult.refusedFindings.slice(0, 10).map((r, i) => (
-                <li key={i}>{r.id ? r.id : `${r.file || "(no file)"}${r.line ? `:${r.line}` : ""}${r.module ? ` (${r.module})` : ""}`}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {fixResult.legacyIssueList && (
-          <p className="mt-2 text-xs text-slate-600">{fixResult.legacyIssueList.message}</p>
-        )}
+            {fixResult.state === "not_checked" && (
+              <p className="mt-2 text-xs text-foreground">We could not read your scan just now. Nothing was run and you were not charged. Wait a moment, then choose Try again.</p>
+            )}
+            {fixResult.refusedFindings && fixResult.refusedFindings.length > 0 && (
+              <div className="mt-3 text-xs text-slate-700">
+                <p className="font-medium">{fixResult.refusedFindings.length} selected item{fixResult.refusedFindings.length > 1 ? "s were" : " was"} not part of the scan you paid for, so {fixResult.refusedFindings.length > 1 ? "they were" : "it was"} skipped:</p>
+                <ul className="mt-1 space-y-0.5 pl-3 list-disc break-words">
+                  {fixResult.refusedFindings.slice(0, 10).map((r, i) => (
+                    <li key={i}>{r.id ? r.id : `${r.file || "(no file)"}${r.line ? `:${r.line}` : ""}${r.module ? ` (${r.module})` : ""}`}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {fixResult.legacyIssueList && (
+              <p className="mt-2 text-xs text-slate-600">{fixResult.legacyIssueList.message}</p>
+            )}
       </div>
     )}
     </>
