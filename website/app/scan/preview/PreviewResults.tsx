@@ -10,6 +10,7 @@ import { ScanFeedback } from "@/app/components/ScanFeedback";
 import { FindingWrong } from "@/app/components/FindingWrong";
 import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
+import { moduleLabel } from "@/app/lib/module-label";
 
 // The severity map (src/core/severity-map.js): the band, its shape and its
 // word come from the engine's one definition — the same answer /playground,
@@ -159,7 +160,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
                   {m.status === "passed" ? "[PASS]" : m.status === "failed" ? "[FAIL]" : "[ -- ]"}
                 </span>
                 <span className={`${m.status === "passed" ? "text-emerald-300/80" : m.status === "failed" ? "text-red-300/80" : "text-panel-muted"}`}>
-                  {m.module}
+                  {moduleLabel(m.module)}
                 </span>
                 {m.issues > 0 && (
                   <span className="ml-auto text-red-400 font-bold">{m.issues} issue{m.issues !== 1 ? "s" : ""}</span>
@@ -201,7 +202,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
                     <StateGlyph state={band.glyphState} label={band.word} className="shrink-0 text-xs font-mono" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap mb-1">
-                        <span className="text-xs font-mono text-accent">{f.module}</span>
+                        <span className="text-xs text-accent">{moduleLabel(f.module)}</span>
                         {f.file && (
                           <span className="text-xs font-mono text-muted truncate">
                             {f.file}{f.line != null ? `:${f.line}` : ""}

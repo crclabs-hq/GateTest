@@ -14,6 +14,7 @@ const { execFileSync, spawnSync } = require('child_process');
 const SqlMigrationsModule = require('../src/modules/sql-migrations');
 const DataIntegrityModule = require('../src/modules/data-integrity');
 const { diffConfig } = require('./helpers/migration-diff');
+const { cpuClock } = require('./helpers/bounded-work');
 
 const REPO = path.resolve(__dirname, '..');
 const PRISMA_DOC = 'prisma/migrations/20230912011344_reverse_document_data_relation/migration.sql';
@@ -582,9 +583,9 @@ describe('destructive migrations: new blocks, history is advisory', () => {
     }
   });
 
-  it('LINEAR: CPU time at 8n over n stays near 8 for every shape a quadratic reader would blow up on (child process, CPU time, best of three)', () => {
+  it('LINEAR: CPU time at 8n over n stays near 8 for every shape a quadratic reader would blow up on (child process, thread CPU time, best of five and three)', () => {
     const { spawnSync } = require('child_process');
-    // n is chosen per shape so the n run costs at least 15 ms (the ratio is not noise); the 8n run of a quadratic reader still finishes.
+    // n is chosen per shape so the n run costs at least 40 ms (the ratio is not noise); the 8n run of a quadratic reader still finishes.
     const script = `
       const { analyzeSql } = require(${JSON.stringify(path.join(__dirname, '..', 'src', 'core', 'migration-history'))});
       const shapes = {
@@ -598,27 +599,30 @@ describe('destructive migrations: new blocks, history is advisory', () => {
         'drop and create index': (n) => 'DROP INDEX i;\\nCREATE INDEX i ON t(a);\\n'.repeat(n),
         'updates without terminators': (n) => 'UPDATE t SET c=0 '.repeat(n),
       };
-      const cpu = (text, reps = 3) => { let best = Infinity; for (let r = 0; r < reps; r += 1) { const a = process.cpuUsage(); analyzeSql(text); const d = process.cpuUsage(a); best = Math.min(best, (d.user + d.system) / 1000); } return best; };
+      // CPU time of this thread (process.threadCpuUsage where it exists, else the process, with the collector on the main thread): helper threads of a parallel collector spin and bill CPU under load, and the 8n run allocates enough to wake them.
+      const used = typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage : process.cpuUsage;
+      const cpu = (text, reps = 3) => { let best = Infinity; for (let r = 0; r < reps; r += 1) { const a = used(); analyzeSql(text); const d = used(a); best = Math.min(best, (d.user + d.system) / 1000); } return best; };
+      analyzeSql(shapes['creates + adds'](200)); // warm the code once so no shape pays for compiling it
       const out = {};
-      // n grows until one run costs >= 15 ms, then 8n is measured: a quadratic reader takes ~1 s at 8n instead of minutes.
+      // n grows until one run costs >= 40 ms (a 15 ms base is mostly fixed cost and noise on a loaded runner), best of five; then 8n is measured, best of three: a quadratic reader takes ~3 s at 8n instead of minutes.
       for (const [name, make] of Object.entries(shapes)) {
-        let n = 250; let a = cpu(make(n));
-        while (a < 15 && n < 64000) { n *= 2; a = cpu(make(n)); }
-        out[name] = [a, cpu(make(8 * n), a < 40 ? 3 : 1)]; // one rep once a run is slow: a quadratic reader must finish, not time out
+        let n = 250; let a = cpu(make(n), 5);
+        while (a < 40 && n < 256000) { n *= 2; a = cpu(make(n), 5); }
+        out[name] = [a, cpu(make(8 * n), a < 80 ? 3 : 1)]; // one rep once a run is slow: a quadratic reader must finish, not time out
         if (out[name][1] / Math.max(out[name][0], 5) > 40) break; // already far past linear: stop here
       }
       console.log(JSON.stringify(out));
     `;
     const run = () => {
-      const r = spawnSync(process.execPath, ['-e', script], { encoding: 'utf-8', timeout: 120000, maxBuffer: 1 << 24 });
+      const r = spawnSync(process.execPath, ['--single-threaded-gc', '-e', script], { encoding: 'utf-8', timeout: 120000, maxBuffer: 1 << 24 });
       assert.strictEqual(r.status, 0, `the timing child failed: ${String(r.stderr).slice(0, 400)} ${r.error || ''}`);
       return JSON.parse(r.stdout);
     };
     let m = run();
     const worst = (r) => Object.entries(r).map(([k, [a, b]]) => [k, b / Math.max(a, 5)]).sort((x, y) => y[1] - x[1])[0];
-    if (worst(m)[1] > 20) m = run(); // one retry: a loaded box can spike a single sample
+    if (worst(m)[1] > 16) m = run(); // one retry: a loaded box can spike a single sample
     const [name, ratio] = worst(m);
-    assert.ok(ratio <= 20, `${name}: 8n took ${ratio.toFixed(1)}x the CPU of n (linear is about 8, quadratic about 64); ${JSON.stringify(m)}`);
+    assert.ok(ratio <= 16, `${name}: 8n took ${ratio.toFixed(1)}x the CPU of n (linear is about 8, quadratic about 64); ${JSON.stringify(m)}`);
   });
 
   it('FALLBACK: a file the token reader cannot finish is NOT CHECKED but still blocks as on main, so a crafted file cannot buy a pass', async () => {
@@ -654,16 +658,16 @@ describe('destructive migrations: new blocks, history is advisory', () => {
       'embedded nesting': "'DROP TABLE x ''' ".repeat(50000),
     };
     for (const [label, text] of Object.entries(inputs)) {
-      const t0 = Date.now();
+      const t0 = cpuClock();
       assert.doesNotThrow(() => analyzeSql(text), label);
-      // ~170 ms measured on an idle machine; the ceiling is wide so a loaded box does not flake, and far below the seconds a quadratic reader takes.
-      assert.ok(Date.now() - t0 < 2000, `${label}: ${Date.now() - t0} ms`);
+      // ~170 ms of CPU measured on an idle machine; CPU time, not the wall clock, so a busy runner does not flake, and far below the seconds a quadratic reader takes.
+      assert.ok(cpuClock() - t0 < 2000, `${label}: ${(cpuClock() - t0).toFixed(0)} ms of CPU`);
     }
     // The module itself (pg privilege reading included) on the comment input that hung on main.
     plant('migrations/0100_x.sql', '/* '.repeat(300000));
-    const t1 = Date.now();
+    const t1 = cpuClock();
     await sql(diffConfig(tmp));
-    assert.ok(Date.now() - t1 < 1500, `module on many open comments: ${Date.now() - t1} ms`);
+    assert.ok(cpuClock() - t1 < 1500, `module on many open comments: ${(cpuClock() - t1).toFixed(0)} ms of CPU`);
     fs.rmSync(path.join(tmp, 'migrations'), { recursive: true, force: true });
     // A throw outside the analysis (reading the file) is a not-checked note.
     plant('migrations/0100_x.sql', 'DROP TABLE x;\n');
