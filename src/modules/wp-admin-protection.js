@@ -135,7 +135,7 @@ class WpAdminProtectionModule extends BaseModule {
     );
     const untestable = untestableReason(baseline);
     if (untestable && !baseline.soft) {
-      addNotChecked(result, 'wp-admin-protection:summary', `wpAdminProtection: NOT CHECKED — ${untestable}. This is not a clean result.`);
+      addNotChecked(result, 'wp-admin-protection:summary', `wpAdminProtection: NOT CHECKED — ${untestable}. This is not a clean result.`, baseline.diagnostic);
       return;
     }
 
