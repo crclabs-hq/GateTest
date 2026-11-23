@@ -52,22 +52,4 @@ function suitesForModule(moduleName) {
     .map(([name]) => name);
 }
 
-/**
- * The entitlement a licensed module needs (ADR-011), read from the engine's
- * one registry, src/core/licensed-modules.js. `null` = not licensed, or the
- * engine could not be read (callers then say nothing about a key).
- * @param {string} moduleName registry key, e.g. "noSlop"
- * @returns {string | null}
- */
-function entitlementForModule(moduleName) {
-  try {
-    const regPath = path.join(path.dirname(resolveEngineEntry()), 'core', 'licensed-modules.js');
-    // turbopackIgnore — resolved at runtime, same reasoning as loadSuites().
-    const reg = require(/* turbopackIgnore: true */ regPath);
-    return reg.entitlementFor(moduleName);
-  } catch { // error-ok — no engine on disk; the page says nothing about a key
-    return null;
-  }
-}
-
-module.exports = { suitesForModule, loadSuites, entitlementForModule };
+module.exports = { suitesForModule, loadSuites };

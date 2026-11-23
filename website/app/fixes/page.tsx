@@ -118,7 +118,7 @@ export default async function FixesPage() {
         {fixes.length === 0 ? (
           <div className="card text-center py-20 px-6 text-muted">
             <p className="text-foreground font-semibold">No fixes recorded yet.</p>
-            <p className="text-sm mt-2">An entry is added only when GateTest delivers a fix PR, and paid fix PRs are not on sale yet.</p>
+            <p className="text-sm mt-2">Every GateTest-delivered PR will appear here.</p>
           </div>
         ) : (
           <div className="space-y-3">

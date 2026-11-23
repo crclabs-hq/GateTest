@@ -70,7 +70,7 @@ export const NAV_ACTIONS = {
   // bounced a signed-out visitor through it anyway.
   signIn: { label: "Sign in", href: "/login" },
   // No Gluecron install action (GT-D.2): nothing installs GateTest on Gluecron
-  // yet, so the header does not offer it. The door page /connect/merjax stays.
+  // yet, so the header does not offer it. The door page /connect/gluecron stays.
   primary: { label: "Scan free", href: "/playground" },
 } as const;
 

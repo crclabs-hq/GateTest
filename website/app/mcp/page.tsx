@@ -38,7 +38,7 @@ const LOCAL_SERVER_CONFIG = `{ "mcpServers": { "gatetest": { "command": "npx", "
 const FAQ = [
   {
     q: "What's free?",
-    a: "The entire local server. Every tool — full-suite scans, screenshots, production errors, run_tests, fix_issue — runs 100% free on your own machine via npx @gatetest/mcp-server (AI tools use your own AI provider key). The $29/mo key unlocks the HOSTED endpoint: use GateTest from your AI client on web/mobile or locked-down machines where you can't run npm, plus hosted scan history. On the hosted endpoint, check_health, list_modules, get_badge, scan_url, and scan_repo work with no key at all.",
+    a: "The entire local server. Every tool — full-suite scans, screenshots, production errors, run_tests, fix_issue — runs 100% free on your own machine via npx @gatetest/mcp-server (AI tools use your own ANTHROPIC_API_KEY). The $29/mo key unlocks the HOSTED endpoint: use GateTest from your AI client on web/mobile or locked-down machines where you can't run npm, plus hosted scan history. On the hosted endpoint, check_health, list_modules, get_badge, scan_url, and scan_repo work with no key at all.",
   },
   {
     q: "How do I get my API key?",
@@ -58,7 +58,7 @@ const FAQ = [
   },
   {
     q: "Who pays for the AI fixes — and can I choose the analysis depth?",
-    a: "You do, and you pay your AI provider directly (bring-your-own-key). AI fixes run on YOUR own AI provider key — calls go straight from your machine to the provider, never through our servers, and you control the spend. Pick the analysis depth per call with the `model` argument: the default is the fastest and cheapest; the deeper options cost more per token and are listed in the tool description. On the hosted endpoint, fix_issue and explain_finding run on our key and are covered by the subscription. No other QA tool lets you do this.",
+    a: "You do, and you pay your AI provider directly (bring-your-own-key). AI fixes run on YOUR ANTHROPIC_API_KEY — calls go straight from your machine to the provider, never through our servers, and you control the spend. Pick the analysis depth per call with the `model` argument: the default is the fastest and cheapest; the deeper options cost more per token and are listed in the tool description. On the hosted endpoint, fix_issue and explain_finding run on our key and are covered by the subscription. No other QA tool lets you do this.",
   },
 ];
 

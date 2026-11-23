@@ -19,17 +19,8 @@
  * button that would refuse.
  */
 
-/**
- * THE sentence that says the state. Every surface that says "not on sale"
- * (the banner and prompts, the checkout refusal, the MCP and playground
- * lines via /api/sales-status, the public status headline) starts from this
- * one, so two pages can never tell the same state two ways ("Paid scans are
- * paused" beside "Paid plans are not on sale yet", walk 2026-11-22).
- */
-const SALES_PAUSED_LEAD = 'Paid plans are not on sale yet';
-
 const SALES_PAUSED_MESSAGE =
-  `${SALES_PAUSED_LEAD} — we are finishing them before we take anyone\'s money. ` +
+  'Paid plans are not on sale yet — we are finishing them before we take anyone\'s money. ' +
   'The free scan works today. Email support@gatetest.io and we will tell you when paid plans open.';
 
 /**
@@ -38,7 +29,7 @@ const SALES_PAUSED_MESSAGE =
  * components/SalesGate.tsx; never a "$", "Unlock", "See pricing" or
  * "Sign in to fix" beside it.
  */
-const SALES_PAUSED_LINE = `${SALES_PAUSED_LEAD}. The free scan, App and CLI keep working.`;
+const SALES_PAUSED_LINE = 'Paid scans are paused. The free scan, App and CLI keep working.';
 
 /**
  * The "cannot tell" twin: the page could not read GET /api/sales-status, so
@@ -68,4 +59,4 @@ function salesPausedBody() {
 /** The decorative mark beside a closed line: slashed circle (unavailable, paused), dashed ring (cannot tell). Shape plus word, never colour. */
 const SALES_GLYPH = { paused: '\u2298', unknown: '\u25CC' };
 
-module.exports = { SALES_GLYPH, salesPaused, salesPausedBody, SALES_PAUSED_LEAD, SALES_PAUSED_MESSAGE, SALES_PAUSED_LINE, SALES_UNKNOWN_LINE, SALES_OPEN_LINE };
+module.exports = { SALES_GLYPH, salesPaused, salesPausedBody, SALES_PAUSED_MESSAGE, SALES_PAUSED_LINE, SALES_UNKNOWN_LINE, SALES_OPEN_LINE };

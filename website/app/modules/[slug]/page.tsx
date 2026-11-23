@@ -111,22 +111,16 @@ export default async function ModulePage({ params }: PageParams) {
             ? `Yes — on the Scan + Fix tier ($199) and Forensic Scan tier ($399), the fix engine reads the finding, writes the fix, validates against the scanner, writes a regression test, and opens a pull request for your review.`
             : avail.kind === "live"
               ? `Live-URL findings ship with plain-English fix instructions and, where the platform allows it, a generated config file. Auto-fix pull requests are written for repository findings on the Scan + Fix ($199) and Forensic ($399) tiers.`
-              : `On the GitHub Action, with your own AI provider key, \`--auto-pr\` opens the fix PR from the same fix engine. The hosted Scan + Fix ($199) and Forensic ($399) tiers auto-fix the repository findings they run.`,
+              : `On the GitHub Action, with your own ANTHROPIC_API_KEY, \`--auto-pr\` opens the fix PR from the same fix engine. The hosted Scan + Fix ($199) and Forensic ($399) tiers auto-fix the repository findings they run.`,
         },
         {
           q: `Which tiers include the ${pretty} module?`,
           a: avail.tiers,
         },
         {
-<<<<<<< Updated upstream
           q: avail.kind === "licensed" ? `Can I run the ${pretty} module from the CLI?` : `Can I run the ${pretty} module from the CLI for free?`,
           a: avail.kind === "licensed"
             ? `Only with its entitlement. Install with \`npm i -g @gatetest/cli\` and run \`${avail.cli}\`. Without a key the module reports "not checked" rather than passing.`
-=======
-          q: avail.entitlement ? `Can I run the ${pretty} module from the CLI?` : `Can I run the ${pretty} module from the CLI for free?`,
-          a: avail.entitlement
-            ? `Only with a No-Slop Gate key. Install with \`npm i -g @gatetest/cli\`, set GATETEST_API_KEY and run \`${avail.cli}\`. Without a key the module reports not checked, never a pass. Hosted Full, Scan + Fix, Forensic and Continuous scans carry the entitlement themselves.`
->>>>>>> Stashed changes
             : `Yes — install with \`npm i -g @gatetest/cli\` and run \`${avail.cli}\`. The local CLI is free; paid tiers add AI auto-fix and the cross-finding correlation work.`,
         },
       ];
@@ -235,13 +229,7 @@ export default async function ModulePage({ params }: PageParams) {
               </li>
               <li className="flex items-start gap-2">
                 <span className="text-[var(--v2-accent)] mt-1" aria-hidden="true">&#10003;</span>
-<<<<<<< Updated upstream
                 <span><strong className="text-[var(--v2-fg)]">{avail.kind === "licensed" ? "CLI with a key." : "Free CLI."}</strong> <code className="text-[var(--v2-fg)] text-sm bg-[var(--v2-bg-alt)] border border-[var(--v2-line-strong)] px-1.5 py-0.5 rounded">npm i -g @gatetest/cli && {avail.cli}</code>{avail.kind === "live" ? " against a site you own." : " against any local repo."} {avail.kind === "licensed" ? "Without a key it reports \u201cnot checked\u201d." : "No paywall on the scanning itself."}</span>
-=======
-                {avail.entitlement ? (
-                  <span><strong className="text-[var(--v2-fg)]">Key-gated.</strong> This is a licensed module: it runs only with a No-Slop Gate key (<Link href="/no-slop" className="underline">/no-slop</Link>). <code className="text-[var(--v2-fg)] text-sm bg-[var(--v2-bg-alt)] border border-[var(--v2-line-strong)] px-1.5 py-0.5 rounded">npm i -g @gatetest/cli && GATETEST_API_KEY=&lt;your key&gt; {avail.cli}</code> Without a key it reports <strong>not checked</strong>, never a pass.</span>
-                ) : (<span><strong className="text-[var(--v2-fg)]">Free CLI.</strong> <code className="text-[var(--v2-fg)] text-sm bg-[var(--v2-bg-alt)] border border-[var(--v2-line-strong)] px-1.5 py-0.5 rounded">npm i -g @gatetest/cli && {avail.cli}</code>{avail.kind === "live" ? " against a site you own." : " against any local repo."} No paywall on the scanning itself.</span>)}
->>>>>>> Stashed changes
               </li>
               <li className="flex items-start gap-2">
                 <span className="text-[var(--v2-accent)] mt-1" aria-hidden="true">&#10003;</span>
@@ -249,7 +237,7 @@ export default async function ModulePage({ params }: PageParams) {
                   ? "Scan + Fix tier opens a pull request with the fix, a regression test, and a pair-review by a second AI reviewer. Forensic Scan tier adds per-finding diagnosis and cross-finding attack-chain correlation."
                   : avail.kind === "live"
                     ? "Live-URL findings come with plain-English fix instructions. Auto-fix pull requests are for repository findings on the Scan + Fix and Forensic tiers."
-                    : "On the GitHub Action, with your own AI provider key, --auto-pr opens the fix PR from the same fix engine that powers Scan + Fix and Forensic."}</span>
+                    : "On the GitHub Action, with your own ANTHROPIC_API_KEY, --auto-pr opens the fix PR from the same fix engine that powers Scan + Fix and Forensic."}</span>
               </li>
               <li className="flex items-start gap-2">
                 <span className="text-[var(--v2-accent)] mt-1" aria-hidden="true">&#10003;</span>

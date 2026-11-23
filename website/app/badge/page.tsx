@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { siteUrl } from "@/app/lib/site-url";
-import { badgeImageUrl, badgeMarkdown, badgeHtml, badgeRst } from "@/app/lib/badge-embed";
+import { siteUrl, badgeUrl as badgeUrlFor } from "@/app/lib/site-url";
+import { withRef } from "@/app/lib/attribution";
 import CopyButton from "@/app/components/CopyButton";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
@@ -24,8 +24,8 @@ const BADGE_GRADES = [
 function BadgePreview({ grade, score, color }: { grade: string; score: number; color: string }) {
   const label = "GateTest";
   const value = `${grade} (${score})`;
-  const labelW = Math.ceil(label.length * 6.8 + 12);
-  const valueW = Math.ceil(value.length * 7.5 + 14);
+  const labelW = label.length * 6.8 + 12;
+  const valueW = value.length * 7.5 + 14;
   const total = labelW + valueW;
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${total}" height="20" role="img">
@@ -63,14 +63,12 @@ function StepNumber({ n }: { n: number }) {
 export default function BadgePage() {
   // These snippets get pasted into READMEs we can never edit — the domain
   // comes from site-url, never a literal (the Bible: THE DOMAIN).
-  const placeholder = "owner/repo";
-  // One definition of the snippets (lib/badge-embed.js), shared with the playground result.
-  const markdownEmbed = badgeMarkdown(placeholder);
-  const htmlEmbed     = badgeHtml(placeholder);
-  const rstEmbed      = badgeRst(placeholder);
-  const [markdownHead, markdownTail] = markdownEmbed.split(placeholder);
-  const [htmlHead, htmlTail]         = htmlEmbed.split(placeholder);
-  const [rstHead, rstTail]           = rstEmbed.split(placeholder);
+  const exampleRepo = "crclabs-hq/GateTest";
+  const badgeUrl    = badgeUrlFor(`/badge/${exampleRepo}.svg`);
+  const target      = withRef(siteUrl("/playground"), "badge");
+  const markdownEmbed = `[![GateTest](${badgeUrl})](${target})`;
+  const htmlEmbed     = `<a href="${target}"><img src="${badgeUrl}" alt="GateTest"></a>`;
+  const rstEmbed      = `.. image:: ${badgeUrl}\n   :target: ${target}\n   :alt: GateTest`;
 
   return (
     <main>
@@ -104,7 +102,7 @@ export default function BadgePage() {
               <h3 className="text-sm font-bold text-foreground">Run your first scan</h3>
             </div>
             <p className="text-xs text-muted ml-10">
-              Paste your GitHub repo URL in the playground for a free preview. The free scan never produces a grade. The badge reads your latest account scan, and reads &ldquo;needs account scan&rdquo; until one is on record.
+              Paste your GitHub repo URL in the playground for a free preview. The badge shows a grade once a paid scan is on record.
             </p>
             <div className="ml-10">
               <Link href="/playground" className="btn-cta inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl">
@@ -129,7 +127,7 @@ export default function BadgePage() {
                 <p className="text-xs text-muted font-mono uppercase tracking-widest">Markdown (README.md)</p>
                 <div className="flex items-start gap-2">
                   <code className={SNIPPET}>
-                    {markdownHead}<span className="text-emerald-400">{placeholder}</span>{markdownTail}
+                    {`[![GateTest](${badgeUrlFor("/badge/")}`}<span className="text-emerald-400">owner/repo</span>{`.svg)](${target})`}
                   </code>
                   <CopyButton text={markdownEmbed} />
                 </div>
@@ -140,7 +138,9 @@ export default function BadgePage() {
                 <p className="text-xs text-muted font-mono uppercase tracking-widest">HTML</p>
                 <div className="flex items-start gap-2">
                   <code className={SNIPPET}>
-                    {htmlHead}<span className="text-emerald-400">{placeholder}</span>{htmlTail}
+                    {`<a href="${target}"><img src="${badgeUrlFor("/badge/")}`}
+                    <span className="text-emerald-400">owner/repo</span>
+                    {`" alt="GateTest"></a>`}
                   </code>
                   <CopyButton text={htmlEmbed} />
                 </div>
@@ -151,7 +151,7 @@ export default function BadgePage() {
                 <p className="text-xs text-muted font-mono uppercase tracking-widest">reStructuredText</p>
                 <div className="flex items-start gap-2">
                   <code className={`${SNIPPET} whitespace-pre-wrap`}>
-                    {rstHead}<span className="text-emerald-400">{placeholder}</span>{rstTail}
+                    {`.. image:: ${badgeUrlFor("/badge/")}`}<span className="text-emerald-400">owner/repo</span>{`.svg\n   :target: ${target}\n   :alt: GateTest`}
                   </code>
                   <CopyButton text={rstEmbed} />
                 </div>
@@ -177,14 +177,14 @@ export default function BadgePage() {
           <table className="v2-table">
             <thead>
               <tr>
-                <th>Part of the URL</th>
+                <th>Parameter</th>
                 <th>Description</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td className="v2-mono text-xs text-[var(--v2-accent)]">owner/repo</td>
-                <td className="text-xs text-[var(--v2-muted)]">The GitHub owner and repository, in the path (required). Shows <code className="font-mono">needs account scan</code> until an account scan is on record.</td>
+                <td className="v2-mono text-xs text-[var(--v2-accent)]">repo</td>
+                <td className="text-xs text-[var(--v2-muted)]">GitHub repo in <code className="font-mono">owner/name</code> format (required). Shows <code className="font-mono">not scanned</code> until a scan is on record.</td>
               </tr>
               <tr>
                 <td className="v2-mono text-xs text-[var(--v2-accent)]">flake</td>
@@ -194,7 +194,7 @@ export default function BadgePage() {
           </table>
         </div>
         <p className="text-xs text-muted font-mono mt-4">
-          Endpoint: <span className="text-foreground">GET {badgeImageUrl("owner/repo")}</span>
+          Endpoint: <span className="text-foreground">GET {badgeUrlFor("/badge/owner/repo.svg")}</span>
         </p>
         <p className="text-xs text-muted font-mono mt-1">
           Cache: <span className="text-foreground">5 minutes (max-age=300, public)</span>

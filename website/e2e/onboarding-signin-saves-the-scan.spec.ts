@@ -123,17 +123,10 @@ test("Save this scan, sign in, land back on the same result; the dashboard holds
   await expect(page.getByText(/no separate sign-up/i)).toHaveCount(0);
   await expect(page.getByText(/GitLab/)).toHaveCount(0);
 
-<<<<<<< Updated upstream
   // The git host (Merjax): listed, unavailable, with its reason; not a link, not focusable.
   const glue = page.locator("[data-state='unavailable']").filter({ hasText: GIT_HOST_ROW.label });
   await expect(glue).toContainText(`${GIT_HOST_ROW.label}: not available`);
   await expect(glue).toContainText(GIT_HOST_ROW.note);
-=======
-  // Gluecron: listed, unavailable, with its reason; not a link, not focusable.
-  const glue = page.locator("[data-state='unavailable']").filter({ hasText: "Gluecron" });
-  await expect(glue).toContainText("Merjax: not available");
-  await expect(glue).toContainText("Merjax sign-in is not switched on yet.");
->>>>>>> Stashed changes
   await expect(glue.locator("a, button, [tabindex]")).toHaveCount(0);
   const focusLandsOnGitHostRow = await glue.evaluate((row) => {
     const focusable = Array.from(document.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, [tabindex]"));
@@ -232,13 +225,8 @@ test("Create an account says the same one sentence, never 'no separate sign-up',
   await expect(page.getByTestId("sign-in-sentence")).toHaveText(`Signing in creates your account. Scan ${scanId} comes with you.`);
   await expect(page.getByText(/no separate sign-up/i)).toHaveCount(0);
   await expect(page.getByRole("link", { name: /Sign in with GitHub instead/ })).toBeVisible();
-<<<<<<< Updated upstream
   const glue = page.locator("[data-state='unavailable']").filter({ hasText: GIT_HOST_ROW.label });
   await expect(glue).toContainText(GIT_HOST_ROW.note);
-=======
-  const glue = page.locator("[data-state='unavailable']").filter({ hasText: "Gluecron" });
-  await expect(glue).toContainText("Merjax sign-in is not switched on yet.");
->>>>>>> Stashed changes
   await expect(glue.locator("a, button, [tabindex]")).toHaveCount(0);
   const card = loginCard(page);
   await expectNoBannedHues(card, "register card");

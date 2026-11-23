@@ -3,7 +3,6 @@ import Link from "next/link";
 import { contentMetadata, breadcrumbSchema, jsonLd } from "../lib/seo/schema";
 import { readRuleNoiseRows } from "../lib/scan-telemetry-store";
 import { aggregateRuleNoise } from "../lib/rule-noise";
-import { publicRuleId } from "../lib/module-label";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
@@ -98,7 +97,7 @@ export default async function NoisePage() {
                   <tbody>
                     {ranked.map((r) => (
                       <tr key={r.id}>
-                        <td className="v2-mono">{publicRuleId(r.id)}</td>
+                        <td className="v2-mono">{r.id}</td>
                         <td className="v2-mono text-right">{r.scans}</td>
                         <td className="v2-mono text-right">{r.fired}</td>
                         <td className="v2-mono text-right">{r.silenced}</td>

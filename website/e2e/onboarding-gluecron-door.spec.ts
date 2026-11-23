@@ -3,7 +3,7 @@
  * §1 "Install Gluecron", §2, §7 PR 9).
  *
  * Proof, in white and black at 1440 and 390 (the four matrix projects):
- *   1. the header's "Install Gluecron" stays on-site and opens /connect/merjax
+ *   1. the header's "Install Gluecron" stays on-site and opens /connect/gluecron
  *      (desktop bar at 1440, the phone drawer at 390);
  *   2. the page shows the door as unavailable, with its word, and Notify me —
  *      and no install button, and no link off to gluecron.com;

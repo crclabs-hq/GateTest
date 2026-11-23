@@ -17,7 +17,6 @@ import { NextRequest, NextResponse } from "next/server";
 // CommonJS interop — helper is .js with require-style exports so it
 // stays unit-testable via node:test from /tests.
 const selfScanStatus = require("@/app/lib/self-scan-status");
-const { fallbackPayload } = require("@/app/lib/self-scan-fallback-payload");
 import * as selfScanStore from "@/app/lib/control/stores/self-scan";
 import { getDb } from "@/app/lib/db";
 const engineBuild = require("@/app/lib/engine-build");
@@ -60,12 +59,26 @@ export async function GET(): Promise<NextResponse> {
 
   // No live CI publish yet (fresh deploy / cold store) → serve the last
   // MEASURED result committed at build time instead of a dead "no-data".
-  // The committed result is NOT a current measurement, so it is never served
-  // as `gateStatus: "PASSED"`: see lib/self-scan-fallback-payload.js (not checked, with its age).
+  // `source: "fallback"` + a real ageMinutes keep it honest: consumers
+  // render "GREEN · N days ago", never a fake "live" claim.
   if (payload && payload.status === "no-data") {
     try {
       const fb = require("@/app/data/self-scan-fallback.json");
-      payload = fallbackPayload(fb, Date.now(), payload.persistence);
+      payload = {
+        gateStatus: fb.gateStatus,
+        errorCount: fb.errorCount,
+        warningCount: fb.warningCount,
+        modulesPassedCount: fb.modulesPassedCount,
+        modulesTotalCount: fb.modulesTotalCount,
+        scannedAt: fb.scannedAt,
+        commitSha: fb.commitSha,
+        ageMinutes: Math.max(
+          0,
+          Math.floor((Date.now() - Date.parse(fb.scannedAt)) / 60000),
+        ),
+        source: "fallback",
+        persistence: payload.persistence,
+      };
     } catch {
       // error-ok: fallback file absent in some build shapes — the honest
       // no-data payload is still a valid response.

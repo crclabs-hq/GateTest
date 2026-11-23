@@ -53,7 +53,7 @@ describe('payments while sales are paused by design', () => {
     assert.strictEqual(c.state, 'paused');
     assert.match(c.detail, /paid scans are not on sale/i);
     assert.strictEqual(s.overall, 'operational');
-    assert.match(s.headline, /Paid plans are not on sale yet/);
+    assert.match(s.headline, /Paid scans are paused/);
     assert.ok(STATES.includes('paused'));
   });
   it('paused does not excuse an unconfigured payment setup', () => {
@@ -90,6 +90,6 @@ describe('a paused row is not a measurement', () => {
     const s = summarisePublicStatus({ ...onlyPayments, mcp: { reachable: true, status: 405 } });
     assert.strictEqual(s.overall, 'operational');
     assert.match(s.headline, /All systems operational/);
-    assert.match(s.headline, /Paid plans are not on sale yet/);
+    assert.match(s.headline, /Paid scans are paused/);
   });
 });

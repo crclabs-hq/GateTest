@@ -30,13 +30,8 @@ const SITEMAP_EXCLUDE = {
   '/checkout': 'checkout flow, not content; robots disallows it',
   '/checkout/cancel': 'checkout flow step',
   '/checkout/success': 'checkout flow step',
-<<<<<<< Updated upstream
   '/connect/gluecron': 'permanent redirect to /connect/merjax (the host was renamed)',
   '/connect/merjax': 'not available yet; marked noindex',
-=======
-  '/connect/merjax': 'not available yet; marked noindex',
-  '/connect/gluecron': 'permanent redirect to /connect/merjax',
->>>>>>> Stashed changes
   '/fixes': 'no fixes recorded yet; marked noindex',
   '/testing': 'auto-fix cycle log with no merged fix yet; marked noindex',
   '/github/installed': 'post-install landing, reached from the App flow only',

@@ -51,8 +51,7 @@ interface BadgeSegment {
  * a hover-only tooltip.
  */
 export function renderBadge(segments: BadgeSegment[], ariaLabel: string): string {
-  // Whole pixels: a width like 204.79999999999998 is a float accident, not a design.
-  const widths = segments.map((s) => Math.ceil(escapeXml(s.text).length * 6.8 + 14));
+  const widths = segments.map((s) => escapeXml(s.text).length * 6.8 + 14);
   const totalWidth = widths.reduce((a, b) => a + b, 0);
 
   let x = 0;
