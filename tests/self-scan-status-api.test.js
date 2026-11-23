@@ -50,6 +50,9 @@ function hmacHeader(body, secret = SECRET) {
   );
 }
 
+// The publish window is 24 h back / 5 min forward of the receive time, so fixtures are built from now.
+const NOW = Date.now();
+
 function validPayload(overrides = {}) {
   return {
     gateStatus: 'PASSED',
@@ -57,7 +60,7 @@ function validPayload(overrides = {}) {
     warningCount: 12,
     modulesPassedCount: 91,
     modulesTotalCount: 91,
-    scannedAt: '2026-05-17T13:42:00Z',
+    scannedAt: new Date(NOW).toISOString(),
     commitSha: 'abc1234',
     ...overrides,
   };
@@ -246,9 +249,9 @@ describe('getLatestStatus — GET flow', () => {
       rawBody,
       signatureHeader: hmacHeader(rawBody),
       env: { GATETEST_INTERNAL_TOKEN: SECRET },
-      nowMs: 1_700_000_000_000,
+      nowMs: NOW,
     });
-    const result = helper.getLatestStatus(1_700_000_000_000);
+    const result = helper.getLatestStatus(NOW);
     assert.strictEqual(result.gateStatus, 'PASSED');
     assert.strictEqual(result.errorCount, 0);
     assert.strictEqual(result.warningCount, 12);
@@ -264,10 +267,10 @@ describe('getLatestStatus — GET flow', () => {
       rawBody,
       signatureHeader: hmacHeader(rawBody),
       env: { GATETEST_INTERNAL_TOKEN: SECRET },
-      nowMs: 1_700_000_000_000,
+      nowMs: NOW,
     });
     // 4 minutes later
-    const result = helper.getLatestStatus(1_700_000_000_000 + 4 * 60_000);
+    const result = helper.getLatestStatus(NOW + 4 * 60_000);
     assert.strictEqual(result.ageMinutes, 4);
   });
 
@@ -277,10 +280,10 @@ describe('getLatestStatus — GET flow', () => {
       rawBody,
       signatureHeader: hmacHeader(rawBody),
       env: { GATETEST_INTERNAL_TOKEN: SECRET },
-      nowMs: 1_700_000_000_000,
+      nowMs: NOW,
     });
     // simulated past
-    const result = helper.getLatestStatus(1_699_999_000_000);
+    const result = helper.getLatestStatus((NOW - 1_000_000));
     assert.strictEqual(result.ageMinutes, 0);
   });
 

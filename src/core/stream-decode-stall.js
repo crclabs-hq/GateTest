@@ -398,7 +398,7 @@ function calleeWalks(fn, k, file, ctx) {
 /** Callee one level in: is `name` passed to a resolvable function that walks its lines? */
 function passedToWalker(m, raw, from, to, name, ctx) {
   const imports = ctx.imports();
-  const call = new RegExp(`\\b([A-Za-z_$][\\w$]*)\\s*\\(([^()]*\\b${name.replace(/\$/g, '\\$')}\\b[^()]*)\\)`, 'g');
+  const call = new RegExp(`(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*\\(([^()]*\\b${name.replace(/\$/g, '\\$')}\\b[^()]*)\\)`, 'g');
   let c;
   const body = m.slice(from, to);
   while ((c = call.exec(body)) !== null) {

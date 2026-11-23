@@ -132,7 +132,7 @@ class DesignSystemComplianceModule extends BaseModule {
     try {
       browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
-      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
+      this._notChecked(result, 'Browser launch failed — environment likely lacks chromium binaries.', err);
       return;
     }
 
@@ -313,7 +313,7 @@ class DesignSystemComplianceModule extends BaseModule {
     const maxRadii = moduleCfg.maxRecommendedRadii || DEFAULT_MAX_RECOMMENDED_RADII;
 
     if (stats.pagesVisited === 0) {
-      this._notChecked(result, `${baseUrl}: ${startPageNotLoaded(stats.start)} — the design system was not checked`);
+      this._notChecked(result, `${baseUrl}: ${startPageNotLoaded(stats.start)} — the design system was not checked`, stats.start && stats.start.error);
       return;
     }
 

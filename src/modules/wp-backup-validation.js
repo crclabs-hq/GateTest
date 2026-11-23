@@ -35,6 +35,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { readBoundedText } = require('../core/bounded-body');
 const { redirectReason, learnBaseline, classifyProbe, blockedReason, addNotChecked, fetchPrefix } = require('./wp-probe-judge');
@@ -144,7 +145,7 @@ class WpBackupValidationModule extends BaseModule {
     } catch (err) {
       home.failed = true;
       result.addCheck('wp-backup:homepage-error', true, {
-        severity: 'info', message: `Could not fetch homepage: ${err.message || err}`,
+        severity: 'info', ...failureDetails('Could not fetch the homepage.', err),
       });
     }
     const re = new RegExp(PLUGIN_URL_REGEX.source, 'gi');

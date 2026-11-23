@@ -240,6 +240,10 @@ describe('systemd: credentials only via EnvironmentFile, and the store file is t
       for (const l of refs) {
         const allowed = (u === WEB_UNIT && /^EnvironmentFile=-/.test(l))
           || (u === 'gatetest-secrets-apply.path' && /^PathChanged=/.test(l))
+          // The self-scan unit loads a ONE-credential render (self-scan.env: GATETEST_INTERNAL_TOKEN
+          // only), never platform.env, which stays the web unit's alone. systemd's PID 1 reads it;
+          // the unit's own process cannot open the directory (InaccessiblePaths below).
+          || (u === 'gatetest-self-scan.service' && l === 'EnvironmentFile=-/var/lib/gatetest/unit-env/self-scan.env')
           || /^InaccessiblePaths=-\/var\/lib\/gatetest\/unit-env$/.test(l);
         assert.ok(allowed, `${u}: ${l}`);
       }

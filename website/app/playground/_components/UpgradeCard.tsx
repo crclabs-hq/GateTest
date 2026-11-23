@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { SalesGate } from "@/app/components/SalesGate";
-import { FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
 
 const TARGET = "min-h-11 inline-flex items-center justify-center px-5 rounded-xl text-sm font-bold";
@@ -23,7 +23,7 @@ export function UpgradeCard({ repoUrl, upgradeNote, salesMessage }: { repoUrl: s
       <div className="space-y-1">
         <p className="text-sm font-bold text-foreground">{upgradeNote}</p>
         <p className="text-xs text-muted">
-          The full scan runs the {FULL_SCAN_MODULES}-module repository suite: N+1 queries, race conditions,
+          The full scan runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite: N+1 queries, race conditions,
           money float bugs, TLS bypasses, secret rotation age, PR size enforcement and more.
         </p>
       </div>

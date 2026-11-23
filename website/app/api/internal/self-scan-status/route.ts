@@ -20,6 +20,7 @@ const selfScanStatus = require("@/app/lib/self-scan-status");
 const { fallbackPayload } = require("@/app/lib/self-scan-fallback-payload");
 import * as selfScanStore from "@/app/lib/control/stores/self-scan";
 import { getDb } from "@/app/lib/db";
+const engineBuild = require("@/app/lib/engine-build");
 
 function dbOrNull() {
   try { return getDb(); } catch { return null; }
@@ -71,7 +72,13 @@ export async function GET(): Promise<NextResponse> {
     }
   }
 
-  return NextResponse.json(payload, {
+  // The same current / stale / not_checked judgment /api/platform-status reports, so a consumer
+  // never paints a green tick on a pass of a commit that is no longer the live one.
+  const publication = selfScanStatus.describePublication({
+    latest: payload,
+    deployedCommit: engineBuild.buildStamp().commit,
+  });
+  return NextResponse.json({ ...payload, publication }, {
     status: 200,
     // The badge polls every 60s; CDN caching would lie about freshness.
     headers: { "Cache-Control": "no-store, must-revalidate" },

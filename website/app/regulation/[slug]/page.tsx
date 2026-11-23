@@ -15,7 +15,7 @@ import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly, SalesLine } from "@/app/components/ScanCta";
 import { tierPrice } from "@/app/lib/format-price";
 import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
-import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 
 interface PageParams {
   params: Promise<{ slug: string }>;
@@ -71,7 +71,7 @@ export default async function RegulationPage({ params }: PageParams) {
       "@type": "Offer",
       price: schemaPrice("full"),
       priceCurrency: "USD",
-      description: `Full Scan — ${FULL_SCAN_MODULES} of ${TOTAL_MODULES} GateTest modules including ${reg.topThreeModules.join(", ")}`,
+      description: `Full Scan — ${HOSTED_FULL_SCAN_MODULES} of ${TOTAL_MODULES} GateTest modules including ${reg.topThreeModules.join(", ")}`,
     }),
   };
 
@@ -221,7 +221,7 @@ export default async function RegulationPage({ params }: PageParams) {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {[
             { name: "Quick", price: tierPrice("quick"), blurb: "4 essential modules" },
-            { name: "Full", price: tierPrice("full"), blurb: `${FULL_SCAN_MODULES} of ${TOTAL_MODULES} modules — scan only` },
+            { name: "Full", price: tierPrice("full"), blurb: `${HOSTED_FULL_SCAN_MODULES} of ${TOTAL_MODULES} modules — scan only` },
             { name: "Scan + Fix", price: tierPrice("scan_fix"), blurb: "Full scan + AI auto-fix PR" },
             { name: "Forensic", price: tierPrice("nuclear"), blurb: "Everything + correlation + report" },
           ].map((tier) => (

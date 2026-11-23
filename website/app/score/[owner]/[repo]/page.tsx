@@ -8,6 +8,7 @@
  */
 import Link from "next/link";
 import { cache } from "react";
+import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { SITE_URL, siteUrl } from "@/app/lib/site-url";
 import { GLUECRON_DOOR_PATH } from "@/app/lib/gluecron-door";
@@ -110,6 +111,11 @@ function GradeRing({ score, grade, color }: { score: number; grade: string; colo
   );
 }
 
+// A well-formed owner and repo: the characters a git host allows in a name, 1-100 long, never `.` or `..`.
+// Anything else (an encoded path, markup, a very long string) is a 404, not a page that prints it back.
+const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
+const isName = (v: string) => NAME.test(v) && v !== "." && v !== "..";
+
 export default async function ScorePage({
   params,
   searchParams,
@@ -119,6 +125,9 @@ export default async function ScorePage({
 }) {
   const { owner, repo } = await params;
   const { host: hostParam } = await searchParams;
+  // A name no git host allows is a 404, never a page that prints it back (hosts differ in their limits, so the
+  // per-host check below still decides the finer cases).
+  if (!isName(owner) || !isName(repo)) notFound();
   const hostRaw = Array.isArray(hostParam) ? hostParam[0] : hostParam;
   const host = hostRaw === undefined ? "github.com" : supportedHost(hostRaw);
   // The name is judged by its host's limits (GitHub's when the host is unknown), so an unsupported host
@@ -258,7 +267,7 @@ export default async function ScorePage({
             <div className="font-display text-6xl font-semibold text-muted/30 mb-4" aria-hidden="true">?</div>
             <h2 className="font-display text-2xl font-bold text-foreground mb-2">No scans found</h2>
             <p className="text-foreground-secondary mb-8 [overflow-wrap:anywhere]">
-              There is no public score for {owner}/{repo}. Scores are shown only for public repositories that GateTest has scanned.
+              There is no public score for {owner}/{repo}. Scores are shown only for public repositories that GateTest has scanned; a private repository&apos;s results are never shown here.
             </p>
             {/* The free scan, started for this repository: nothing here is for sale, so no pricing link.
                 A repository on another host goes to that host's own door (scanTarget), never to a scan that cannot start. */}

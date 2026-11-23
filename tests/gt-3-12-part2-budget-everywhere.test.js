@@ -595,7 +595,7 @@ describe('GT-3.12 part 2 — the paid scan DB branch of /api/scan/status (real h
     assert.equal(outcome.cutOfResponse(await get(rowFor(PAID_NOTHING))).status, 'NOT_CHECKED');
     assert.equal(outcome.cutOfResponse(await get(rowFor(PAID_FULL))), null, 'CONTROL: a full row is not cut, so the page says what it always said');
 
-    const page = read('website/app/scan/status/page.tsx');
+    const page = read('website/app/scan/status/page.tsx') + read('website/app/scan/status/ScanStatusPanels.tsx'); // the page and the panels it renders
     assert.match(page, /const notRun = cut \? \(scanResult\?\.engineMeta\?\.deferred \?\? \[\]\)\.map\(\(d\) => d\.module\) : \[\];/);
     assert.match(page, /Did not run: \{notRun\.slice\(0, NOT_RUN_LISTED\)\.join\(", "\)\}/);
     assert.match(page, /Rerun the scan, or contact\{" "\}\s*<a className="underline" href=\{`mailto:\$\{SUPPORT_EMAIL\}`\}>/);

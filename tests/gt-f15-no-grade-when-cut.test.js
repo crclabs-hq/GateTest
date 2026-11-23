@@ -14,8 +14,8 @@
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const ledger = require('./helpers/schema-ledger');
 
-// The badge's visibility gate asks the migration ledger for 0008 (scan_history.visibility).
-beforeEach(() => ledger.at(8));
+// The badge's visibility gate asks the migration ledger for 0009 (scan_history.visibility, repo_visibility_marks).
+beforeEach(() => ledger.at(9));
 afterEach(() => ledger.reset());
 const assert = require('node:assert/strict');
 const fs = require('fs');

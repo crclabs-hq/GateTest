@@ -9,14 +9,14 @@ const { loadTsTree } = require('./helpers/load-ts-tree');
 
 const MB = 1024 * 1024;
 const CHUNK = Buffer.alloc(64 * 1024, 0x61);
-let client; let server; let base; let sent; let closedEarly; let mode;
+let client; let server; let base; let sent; let closedEarly; let mode; let closed;
 const saved = {};
 
 before(async () => {
   client = loadTsTree('app/lib/gluecron-client.ts');
   server = http.createServer((req, res) => {
     sent = 0; closedEarly = false;
-    res.on('close', () => { if (!res.writableFinished) closedEarly = true; });
+    closed = new Promise((done) => res.on('close', () => { if (!res.writableFinished) closedEarly = true; done(); }));
     if (mode === 'small') {
       const b = JSON.stringify({ content: Buffer.from('hi\n').toString('base64'), encoding: 'base64' });
       res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(b) });
@@ -25,12 +25,15 @@ before(async () => {
     if (mode === 'declared-30mb') { res.writeHead(200, { 'content-length': 30 * MB }); }
     else res.writeHead(200, { 'content-type': 'application/json' }); // chunked: no length claimed, 20 MB streamed
     const total = 20 * MB;
+    // One chunk per timer turn, stopping the moment the connection is gone. Pacing makes the race
+    // load-independent: the client reads each chunk in the turn it is sent, so how far the server gets
+    // past the cap is bounded by chunks, not by how slow the runner is (the old tight loop pushed all
+    // 20 MB into socket buffers before a starved client could cut it off, CI run 2814).
     const pump = () => {
-      while (sent < total) {
-        const ok = res.write(CHUNK); sent += CHUNK.length;
-        if (!ok) { res.once('drain', pump); return; }
-      }
-      res.end();
+      if (res.destroyed || res.writableEnded) return;
+      if (sent >= total) { res.end(); return; }
+      const ok = res.write(CHUNK); sent += CHUNK.length;
+      if (ok) setTimeout(pump, 1); else res.once('drain', () => setTimeout(pump, 1));
     };
     pump();
   });
@@ -52,10 +55,12 @@ describe('the response cap on a single-file read', () => {
     mode = 'chunked';
     const r = await client.httpsJsonRequest(base, { path: '/x', method: 'GET' }, undefined, { maxBytes: CAP });
     assert.equal(r.status, 413);
-    await new Promise((res) => setTimeout(res, 100));
-    assert.ok(sent < 20 * MB, `the server was stopped before sending it all (sent ${sent})`);
-    assert.ok(sent < CAP + 8 * MB, `sent ${sent} bytes: the socket backpressure bounds what is in flight past the cap`);
+    // Wait for the server to see the connection drop (event, not a fixed sleep), bounded so a
+    // client that never disconnects fails here instead of hanging the file.
+    await Promise.race([closed, new Promise((res) => setTimeout(res, 10000))]);
     assert.equal(closedEarly, true, 'the connection was destroyed, not drained');
+    assert.ok(sent < 20 * MB, `the server was stopped before sending it all (sent ${sent})`);
+    assert.ok(sent <= CAP + 16 * CHUNK.length, `sent ${sent} bytes: the client stopped reading within 16 chunks of the cap`);
   });
   it('a declared length over the cap is refused before any body is read', async () => {
     mode = 'declared-30mb';

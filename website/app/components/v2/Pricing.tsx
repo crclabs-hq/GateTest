@@ -1,4 +1,5 @@
 import { TIERS } from "../../lib/checkout-tiers";
+import { scopeLabel } from "../../lib/tier-scope-label";
 import { SalesLine, PaidOnly } from "../ScanCta";
 import { formatCents } from "../../lib/format-price";
 import { FREE_PUBLIC_REPOS_LINE } from "../../lib/free-public-repos";
@@ -16,7 +17,7 @@ export function Pricing() {
     name: t.name,
     price: formatCents(t.priceInCents, t.recurring),
     kind: t.recurring ? "subscription" : t.target === "url" ? "one-time · live site" : "one-time · repository",
-    modules: t.modules,
+    scope: scopeLabel(t.modules),
     description: t.description,
   }));
 
@@ -39,7 +40,7 @@ export function Pricing() {
               <td data-label="Tier" className="whitespace-nowrap font-medium">{r.name}</td>
               <td data-label="Price" className="v2-mono whitespace-nowrap">{r.price}</td>
               <td data-label="Billing" className="text-[var(--v2-muted)]">{r.kind}</td>
-              <td data-label="Scope" className="text-[var(--v2-muted)]">{r.modules}</td>
+              <td data-label="Scope" className="text-[var(--v2-muted)]">{r.scope}</td>
               <td data-label="What you get" className="text-[var(--v2-muted)] min-w-56">{r.description}</td>
             </tr>
           ))}
