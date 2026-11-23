@@ -154,3 +154,38 @@ describe('finding 3: Pages Router fallbacks need a pages directory', () => {
     assert.ok(out.routes.some((r) => r.router === 'app'));
   });
 });
+
+describe('Doctrine 1: an unmeasurable prod build is NOT CHECKED in both modules, never a pass', () => {
+  const notAPass = (checks, where) => {
+    assert.ok(checks.some((k) => k.notChecked === true), `${where}: a notChecked check`);
+    assert.ok(!checks.some((k) => k.notApplicable === true || k.name === 'bundle-size:within-budget'), `${where}: no "no build output" or within-budget`);
+    assert.deepStrictEqual(blocking(checks), [], where);
+  };
+  it('BUILD_ID, no app manifest, shell-only build-manifest, no pages/', async () => {
+    const setup = (r) => { put(r, '.next/BUILD_ID', 'x'); put(r, '.next/static/chunks/big.js', 900 * KB); json(r, '.next/build-manifest.json', { pages: { '/_app': [], '/_error': [] }, rootMainFiles: [] }); };
+    const b = await runBundle(setup);
+    notAPass(b, 'bundleSize');
+    assert.match(b.find((k) => k.notChecked).message, /no route manifest readable/);
+    notAPass(runPerf(setup), 'performance');
+  });
+  it('BUILD_ID and no manifest at all', async () => {
+    const setup = (r) => { put(r, '.next/BUILD_ID', 'x'); put(r, '.next/static/chunks/big.js', 900 * KB); };
+    notAPass(await runBundle(setup), 'bundleSize');
+    notAPass(runPerf(setup), 'performance');
+  });
+  it('manifests present, chunk files missing: names the file, no 0.0 KB pass', async () => {
+    const setup = (r) => { put(r, '.next/BUILD_ID', 'x'); json(r, '.next/app-build-manifest.json', { pages: { '/layout': ['static/chunks/a.js'], '/page': ['static/chunks/p.js'] } }); };
+    const b = await runBundle(setup);
+    notAPass(b, 'bundleSize');
+    assert.match(b.find((k) => k.notChecked).message, /static\/chunks\/a\.js/);
+    const p = runPerf(setup);
+    notAPass(p, 'performance');
+    assert.ok(!p.some((k) => k.name === 'perf:bundle-js' && k.passed && !k.notChecked));
+  });
+  it('control: one route unreadable, the rest still judged (heavy one still fires)', async () => {
+    const setup = (r) => { appProd(r, { heavyKB: 260 }); json(r, '.next/app-build-manifest.json', { pages: { ...JSON.parse(fs.readFileSync(path.join(r, '.next/app-build-manifest.json'), 'utf-8')).pages, '/ghost/page': ['static/chunks/ghost.js'] } }); };
+    const b = await runBundle(setup);
+    assert.ok(b.some((k) => k.name === 'bundle-size:route-error:/builder'));
+    assert.ok(b.some((k) => k.notChecked && /ghost\.js/.test(k.message)));
+  });
+});

@@ -43,8 +43,8 @@ function gzipSizer(nextDir) {
   const cache = new Map();
   return (file) => {
     if (cache.has(file)) return cache.get(file);
-    let size = 0;
-    try { size = zlib.gzipSync(fs.readFileSync(path.join(nextDir, file))).length; } catch { size = 0; }
+    let size = null; // null = unreadable: never counted as 0 bytes
+    try { size = zlib.gzipSync(fs.readFileSync(path.join(nextDir, file))).length; } catch { size = null; }
     cache.set(file, size);
     return size;
   };
@@ -104,13 +104,30 @@ function nextFirstLoad(projectRoot) {
   const nextDir = path.join(projectRoot, '.next');
   const sizeOf = gzipSizer(nextDir);
   const { routes, unreadable } = routeFileSets(nextDir, projectRoot);
-  const measured = routes.map((r) => {
+  const measured = [];
+  const unmeasured = []; // routes with an unreadable chunk: NOT CHECKED, never a 0-byte pass
+  for (const r of routes) {
     const files = [...r.files];
+    const missing = files.filter((f) => (f.endsWith('.js') || f.endsWith('.css')) && sizeOf(f) === null);
+    if (missing.length > 0) { unmeasured.push({ route: r.route, router: r.router, missing }); continue; }
     const sum = (ext) => files.filter((f) => f.endsWith(ext)).reduce((n, f) => n + sizeOf(f), 0);
-    return { route: r.route, router: r.router, files, js: sum('.js'), css: sum('.css') };
-  });
+    measured.push({ route: r.route, router: r.router, files, js: sum('.js'), css: sum('.css') });
+  }
   const top = (key) => measured.reduce((a, b) => (a && a[key] >= b[key] ? a : b), null);
-  return { state, routes: measured, unreadable, heaviestJs: top('js'), heaviestCss: top('css'), unit: 'gzip', sizeOf };
+  return { state, routes: measured, unmeasured, unreadable, heaviestJs: top('js'), heaviestCss: top('css'), unit: 'gzip', sizeOf };
 }
 
-module.exports = { nextBuildState, nextFirstLoad, DEV_REASON, PAGES_FALLBACKS };
+/** One sentence naming why a prod build could not be (fully) measured, or '' when every route was. */
+function notCheckedReason(next) {
+  if (next.state === 'dev') return next.reason;
+  const bits = [];
+  if (next.unreadable.length) bits.push(`unreadable manifest ${next.unreadable.join(', ')}`);
+  if (next.unmeasured && next.unmeasured.length) {
+    const files = [...new Set(next.unmeasured.flatMap((u) => u.missing))];
+    bits.push(`${next.unmeasured.length} route(s) not measured, chunk file(s) unreadable: ${files.slice(0, 5).join(', ')}${files.length > 5 ? ', ...' : ''}`);
+  }
+  if (!next.routes.length && !bits.length) bits.push('production build found but no route manifest readable (app-build-manifest.json / build-manifest.json)');
+  return bits.join('; ');
+}
+
+module.exports = { nextBuildState, nextFirstLoad, notCheckedReason, DEV_REASON, PAGES_FALLBACKS };

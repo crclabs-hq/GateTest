@@ -16,7 +16,7 @@ const { writesRootAtEvaluation } = require('../core/pre-paint-guard');
 const { createCallerIndex } = require('../core/caller-index');
 const { isPartialTree } = require('../core/tree-coverage');
 const zlib = require('zlib');
-const { nextFirstLoad } = require('../core/next-build');
+const { nextFirstLoad, notCheckedReason } = require('../core/next-build');
 
 // Every `[receiver.]addEventListener(` in `text`: { index, 1: receiver or undefined, end } where `end` is just past the `(`. Anchored on the
 // literal `addEventListener(` with the receiver chain read backwards: the optional-group regex it replaces
@@ -141,13 +141,14 @@ class PerformanceModule extends BaseModule {
   _checkNextBundle(projectRoot, thresholds, perfConfig, result) {
     const next = nextFirstLoad(projectRoot);
     if (next.state === 'none') return false;
+    const why = notCheckedReason(next);
     if (next.state === 'dev' || next.routes.length === 0) {
-      const why = next.state === 'dev' ? next.reason : 'no readable route manifest in .next (app-build-manifest.json / build-manifest.json)';
       for (const name of ['perf:bundle-js', 'perf:bundle-css']) {
         result.addCheck(name, true, { severity: 'info', notChecked: true, message: `NOT CHECKED: ${why}` });
       }
       return true;
     }
+    if (why) result.addCheck('perf:bundle-partial', true, { severity: 'info', notChecked: true, message: `NOT CHECKED: part of the build: ${why}` });
     const budget = perfConfig.budget || {};
     const judge = (kind, key, limit, label) => {
       const top = next[key];

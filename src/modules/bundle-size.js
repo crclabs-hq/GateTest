@@ -24,7 +24,7 @@ const fs   = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
-const { nextFirstLoad } = require('../core/next-build');
+const { nextFirstLoad, notCheckedReason } = require('../core/next-build');
 
 const KB = 1024;
 
@@ -98,10 +98,19 @@ class BundleSize extends BaseModule {
     }
     let nextJudged = false;
     if (next.state === 'prod') {
-      unreadable.push(...next.unreadable);
       if (next.routes.length > 0) {
         nextJudged = true;
         this._judgeNext(result, next, budgets);
+      }
+      unreadable.push(...next.unreadable);
+      const why = notCheckedReason(next);
+      if (why && !(next.routes.length === 0 && next.unreadable.length > 0)) { // a corrupt manifest keeps its own check below
+        nextJudged = true; // answered: never the false "No build output found"
+        result.addCheck('bundle-size:next-not-checked', true, {
+          severity: 'info',
+          notChecked: true,
+          message: `NOT CHECKED: ${next.routes.length ? 'part of the production build' : 'the production build'} could not be measured: ${why}`,
+        });
       }
     }
 
@@ -266,6 +275,8 @@ class BundleSize extends BaseModule {
     const files = new Map();
     for (const r of next.routes) for (const f of r.files) if (f.endsWith('.js') && !files.has(f)) files.set(f, next.sizeOf(f));
     const [bigName, bigSize] = [...files].reduce((a, b) => (b[1] > a[1] ? b : a), ['', 0]);
+    // The generic chunk budget is raw KB; first-load chunks are gzip, so compare against the same number as gzip
+    // (a stricter-than-raw yardstick would only ever be looser here, never a false error).
     const lc = budgets.largestSingleChunk;
     if (bigSize > lc.error) {
       issues++;
