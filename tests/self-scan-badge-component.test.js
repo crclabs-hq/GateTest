@@ -229,3 +229,42 @@ describe('HomeSelfScan.tsx — file-level invariants', () => {
     assert.match(tsx, /"LIVE"/);
   });
 });
+
+describe('deriveBadgeState with the publication judgment (current / stale / not_checked)', () => {
+  const sha = 'abcdef1234567890';
+  const pass = () => passedPayload({ commitSha: sha, ageMinutes: 180 });
+  it('current + PASSED is the green tick', () => {
+    const b = helper.deriveBadgeState(pass(), undefined, { status: 'current' });
+    assert.strictEqual(b.variant, 'passed');
+    assert.strictEqual(b.labelText, 'GREEN');
+  });
+  it('stale + PASSED is neutral, names the old sha and the age, and says the live commit is unscanned', () => {
+    const b = helper.deriveBadgeState(pass(), undefined, { status: 'stale' });
+    assert.strictEqual(b.variant, 'stale');
+    assert.notStrictEqual(b.labelText, 'GREEN');
+    assert.match(b.metricLine, /passed on abcdef1, 3 hr ago; the live commit has not been scanned yet/);
+  });
+  it('not_checked + PASSED is neutral, never green', () => {
+    const b = helper.deriveBadgeState(pass(), undefined, { status: 'not_checked' });
+    assert.strictEqual(b.variant, 'unverified');
+    assert.notStrictEqual(b.labelText, 'GREEN');
+  });
+  it('current + BLOCKED stays blocked; stale + BLOCKED stays blocked and says it is an older commit', () => {
+    const blocked = passedPayload({ gateStatus: 'BLOCKED', errorCount: 2 });
+    assert.strictEqual(helper.deriveBadgeState(blocked, undefined, { status: 'current' }).variant, 'blocked');
+    const s = helper.deriveBadgeState(blocked, undefined, { status: 'stale' });
+    assert.strictEqual(s.variant, 'blocked');
+    assert.match(s.metricLine, /older commit/);
+  });
+  it('control: without a publication judgment the old behaviour is unchanged', () => {
+    assert.strictEqual(helper.deriveBadgeState(pass()).variant, 'passed');
+  });
+  it('the component and the GET route both pass the judgment, and the component reads the durable store', () => {
+    const tsx = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'components', 'HomeSelfScan.tsx'), 'utf-8');
+    assert.match(tsx, /describePublication/);
+    assert.match(tsx, /getLatestStatusDurable/);
+    assert.doesNotMatch(tsx, /selfScanStatus\.getLatestStatus\(/);
+    const route = fs.readFileSync(path.join(__dirname, '..', 'website/app/api/internal/self-scan-status/route.ts'), 'utf-8');
+    assert.match(route, /describePublication/);
+  });
+});

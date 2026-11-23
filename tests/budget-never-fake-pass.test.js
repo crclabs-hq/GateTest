@@ -483,12 +483,13 @@ describe('GATETEST_ADMIN=1 + --budget — softening never un-cuts a budget', () 
 describe('app-server: a budget-cut verdict never posts "All clear"', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'app-server.js'), 'utf8');
 
-  test('both status POSTs take their description from budgetVerdictSentence first', () => {
-    assert.match(src, /require\('\.\/core\/gate-status'\)/, 'imports the one definition');
-    const posts = src.match(/description: statusDescription\(result\)\s*\|\|/g) || [];
-    assert.equal(posts.length, 2, 'push and pull_request status both go through statusDescription()');
+  test('both status POSTs take state and description from core/commit-status.js', () => {
+    assert.match(src, /require\('\.\/core\/commit-status'\)/, 'imports the one mapping (which reads gate-status.js)');
+    const posts = src.match(/result\.commit\.state, result\.commit\.description/g) || [];
+    assert.equal(posts.length, 2, 'push and pull_request final status both go through the mapping');
+    assert.doesNotMatch(src, /result\.passed|gateExitCode/, 'never the exit code, which is 0 for PARTIAL');
     assert.match(src, /gateStatus: report\.gatetest\.gateStatus,/, 'cloneAndScan carries the gate verdict');
-    assert.match(src, /budget: report\.summary\.budget \|\| null,/, 'cloneAndScan carries the budget record');
+    assert.match(fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'commit-status.js'), 'utf8'), /require\('\.\/gate-status'\)/);
   });
 
   test('statusDescription renders the PARTIAL sentence and null for a full verdict', () => {
@@ -499,9 +500,9 @@ describe('app-server: a budget-cut verdict never posts "All clear"', () => {
     assert.equal(budgetVerdictSentence({ gateStatus: 'PASSED', budget: null }), null);
   });
 
-  test('the log line prints the gate label, and the console fallback is NOT CHECKED-aware', () => {
+  test('the log line prints the gate label; a report-less console is never a pass (tests/app-server-commit-status.test.js runs it)', () => {
     assert.match(src, /\$\{gateLabel\(result\)\}/, 'never `passed ? PASSED : BLOCKED` for a PARTIAL run');
-    assert.match(src, /passed: !\/BLOCKED\|NOT CHECKED\/\.test\(output\)/, 'a "GATE: ◌ NOT CHECKED" console is not a pass');
+    assert.doesNotMatch(src, /passed: !\/BLOCKED\|NOT CHECKED\/\.test\(output\)/, 'the old console-fallback pass is gone');
     assert.doesNotMatch(src, /passed: !output\.includes\('BLOCKED'\)/);
   });
 });

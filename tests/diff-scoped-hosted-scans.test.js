@@ -83,6 +83,13 @@ describe('planDiffScope: every fallback is named, the control diff-scopes', () =
       assert.match(plan.reason, reason);
     });
   }
+  it('a capped tree stays full unless the changed set is complete; with it the plan is diff and says treeCapped', () => {
+    assert.equal(planDiffScope({ ...ok, truncated: true, changedSetComplete: false }).scope, 'full');
+    assert.equal(planDiffScope({ ...ok, truncated: true }).scope, 'full', 'absent means not complete');
+    assert.deepEqual(planDiffScope({ ...ok, truncated: true, changedSetComplete: true }), { scope: 'diff', base: BASE_SHA, changed: ['src/a.js'], treeCapped: true });
+    assert.equal(planDiffScope({ ...ok, changedSetComplete: true }).treeCapped, undefined, 'a tree that fitted is not called capped');
+    assert.match(planDiffScope({ ...ok, truncated: true, changedSetComplete: true, deleted: ['x.js'] }).reason, /deletes or renames/, 'a complete set does not lift the deletion fallback');
+  });
   it('the switch defaults ON and only 0/off/false turns it off', () => {
     assert.equal(diffScopeEnabled({}), true);
     for (const v of ['0', 'off', 'false', 'OFF']) assert.equal(diffScopeEnabled({ [DIFF_SCOPE_ENV]: v }), false);
@@ -405,15 +412,38 @@ describe('the real default branch decides when the event states it; the name lis
   });
 });
 
-describe('a one-hop set over the limit is a full scan, with a named reason', () => {
+describe('a one-hop set over the limit is bounded to the nearest neighbours and declared (was: a whole-repo fallback, one_hop_too_large, before the bounded-neighbour scope)', () => {
   const pkg = { path: 'package.json', content: '{"name":"t","version":"1.0.0"}\n' };
-  it('one_hop_too_large: 1 changed file, 4 importers, 8 files, limit 2', async () => {
+  it('bounded-neighbours replaces the one_hop_too_large fallback: 1 changed file, 4 importers, 8 files, limit 2 gives 1 of 4', async () => {
     const lib = { path: 'src/lib.js', content: 'export const x = 1;\n' };
     const users = ['u1', 'u2', 'u3', 'u4'].map((n) => ({ path: `src/${n}.js`, content: `import { x } from './lib.js';\nexport const ${n} = x;\n` }));
     const fileContents = [pkg, lib, ...users, { path: 'src/z1.js', content: 'export const z1 = 1;\n' }, { path: 'src/z2.js', content: 'export const z2 = 1;\n' }];
     const res = await runFullEngine({ suite: 'quick', fileContents, deadlineMs: Date.now() + 60000, diffScope: { base: BASE_SHA, changed: ['src/lib.js'] } });
-    assert.equal(res.engineMeta.diffScopeFallback, 'one_hop_too_large');
-    assert.equal(res.engineMeta.diffScope, undefined);
+    assert.equal(res.engineMeta.diffScopeFallback, undefined);
+    assert.equal(res.engineMeta.diffScope.scope, 'diff');
+    assert.equal(res.engineMeta.diffScope.kind, 'bounded-neighbours');
+    assert.equal(res.engineMeta.diffScope.neighboursChecked, 1);
+    assert.equal(res.engineMeta.diffScope.neighboursTotal, 4);
+    assert.match(res.engineMeta.diffScope.sentence, /1 of 4 one-hop neighbours checked \(nearest by import distance\)/);
+  });
+  it('a capped tree is diff-scoped and says what was never read; an uncapped one says nothing of a cap', async () => {
+    const lib = { path: 'src/lib.js', content: 'export const x = 1;\n' };
+    const user = { path: 'src/u1.js', content: "import { x } from './lib.js';\nexport const u1 = x;\n" };
+    const filler = Array.from({ length: 20 }, (_, i) => ({ path: `src/f${i}.js`, content: `export const f${i} = ${i};\n` }));
+    const base = { suite: 'quick', fileContents: [pkg, lib, user, ...filler], deadlineMs: Date.now() + 60000 };
+    const capped = await runFullEngine({ ...base, diffScope: { base: BASE_SHA, changed: ['src/lib.js'], treeCapped: true, filesInTree: 8336 } });
+    const d = capped.engineMeta.diffScope;
+    assert.equal(d.scope, 'diff');
+    assert.equal(d.treeCapped, true);
+    assert.equal(d.filesRead, 23);
+    assert.equal(d.filesInTree, 8336);
+    assert.ok(d.filesNotChecked >= 8336 - 23, 'the never-read files count as not checked');
+    assert.match(d.sentence, /over the per-scan file cap: importing or imported files were looked for only among the 23 of 8336 files read, and the other 8313 were never read/);
+    const fits = await runFullEngine({ ...base, diffScope: { base: BASE_SHA, changed: ['src/lib.js'] } });
+    assert.equal(fits.engineMeta.diffScope.treeCapped, undefined);
+    assert.doesNotMatch(fits.engineMeta.diffScope.sentence, /file cap/);
+    const payload = buildGluecronPayload({ repository: 'acme/d', sha: 'b'.repeat(40), scanResult: { status: 'complete', modules: [{ name: 'syntax', status: 'passed', checks: 1, issues: 0 }], totalIssues: 0, duration: 1, engineMeta: { gateStatus: 'PASSED', diffScope: d } } }).coverage;
+    assert.equal(payload && payload.treeCapped, true);
   });
   it('control: the same change in a roomy repository stays diff-scoped', async () => {
     const lib = { path: 'src/lib.js', content: 'export const x = 1;\n' };

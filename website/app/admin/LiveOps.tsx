@@ -1,6 +1,7 @@
 "use client";
 
 import { useLiveRefresh, LiveStamp } from "./useLiveRefresh";
+import { QueueWaitCard, type QueueWaitData } from "./QueueWaitCard";
 
 /**
  * Live operations — the first thing on /admin. One tile per signal the
@@ -46,6 +47,7 @@ interface OpsSnapshot {
     failedAttempts?: number | null;
     nextRetryAt?: string | null;
   };
+  queueWait?: QueueWaitData;
   spend: Section & { todayUsd?: number; ceilingUsd?: number | null; pctOfCeiling?: number | null };
 }
 
@@ -136,6 +138,7 @@ export function LiveOps() {
             <Tile title="Deploy (box)" section={snap.deploy} value={v ? v.deploy : null} />
             <Tile title="AI spend today" section={snap.spend} value={v ? v.spend : null} />
           </div>
+          <QueueWaitCard data={snap.queueWait} />
           {snap.deploy.logTail && (
             <div className="gt-admin-ops-dead">
               <h3>Last deploy failure — step {snap.deploy.failedStep ?? "not recorded"}</h3>

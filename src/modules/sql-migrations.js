@@ -49,6 +49,13 @@
  *            it never dumps zero rows
  *   info:    NOT CHECKED lines when the role cannot be resolved (never clean)
  *
+ * New versus applied (src/core/migration-history.js): the destructive rules (drop-column, drop-table,
+ * add-notnull-no-default, set-notnull, truncate) block on a migration added or changed in a diff. A whole-repo
+ * scan cannot know which migration is new and an applied one cannot be changed, so it reports ONE grouped
+ * info note (`sql:historical-destructive`) saying so, never N blockers. Quiet in both modes: a table dropped
+ * and recreated as a view in the same file, `SET NOT NULL` after an UPDATE of that column, `ADD COLUMN ...
+ * NOT NULL` on a table the same migration creates, a DROP INDEX recreated in the same file.
+ *
  * Pattern-keyed names (`sql:drop-column:<rel>:<line>` etc.) so the
  * memory module can cluster fixes over time.
  *
@@ -66,6 +73,37 @@ const { CONFIG_EXT_RE } = require('../core/pg-privileges');
 const { pgFindings, codeSqlOf } = require('../core/pg-checks');
 const PG_ABSENCE_RULES = new Set(['pg-open-connect', 'pg-rls-dump-role', 'pg-untrusted-extension']);
 const { isShellScript } = require('../core/shell-files');
+const { HistoryNote, analyzeFile, blankComments, notCheckedFile } = require('../core/migration-history');
+const { migrationNewness } = require('../core/migration-git-proof');
+// The rules that destroy data or reject rows: blocking on a NEW migration, advisory on applied history.
+const HISTORY_RULES = new Set(['drop-column', 'drop-table', 'add-notnull-no-default', 'set-notnull', 'truncate']);
+const RULE_DETAILS = {
+  'drop-column': {
+    severity: 'error',
+    message: '`DROP COLUMN` — destroys data immediately and breaks any running app code still reading the column',
+    suggestion: 'Multi-phase: (1) stop writing to the column, (2) ship code that stops reading it, (3) drop in a later migration.',
+  },
+  'drop-table': {
+    severity: 'error',
+    message: '`DROP TABLE` — irreversible data loss',
+    suggestion: 'Rename the table first (`ALTER TABLE foo RENAME TO foo_deprecated`), let code deploy without referencing it, then drop in a later migration.',
+  },
+  'add-notnull-no-default': {
+    severity: 'error',
+    message: '`ADD COLUMN ... NOT NULL` without `DEFAULT` — rejects every existing row and fails on populated tables',
+    suggestion: 'Add the column nullable first, backfill, then `ALTER COLUMN ... SET NOT NULL` in a separate migration — or give it a DEFAULT.',
+  },
+  'set-notnull': {
+    severity: 'error',
+    message: '`SET NOT NULL` — Postgres acquires an ACCESS EXCLUSIVE lock and scans the whole table',
+    suggestion: 'Postgres 12+: first `ADD CONSTRAINT ... CHECK (col IS NOT NULL) NOT VALID`, then `VALIDATE CONSTRAINT`, then `SET NOT NULL` (which becomes fast).',
+  },
+  truncate: {
+    severity: 'info',
+    message: '`TRUNCATE` — wipes the entire table; make sure this is not running in production by accident',
+    suggestion: 'Only use in explicit reset/seed migrations. Guard with environment checks if unsure.',
+  },
+};
 
 class SqlMigrationsModule extends BaseModule {
   constructor() {
@@ -75,6 +113,9 @@ class SqlMigrationsModule extends BaseModule {
   async run(result, config) {
     this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
+    // Which migrations are new and which are applied history (src/core/migration-history.js).
+    this._newness = migrationNewness(this, config, projectRoot);
+    this._history = new HistoryNote(this._newness);
     const files = this._findMigrations(projectRoot);
 
     if (files.length === 0) {
@@ -96,9 +137,15 @@ class SqlMigrationsModule extends BaseModule {
 
     let totalIssues = 0;
     for (const file of files) {
-      totalIssues += this._scanFile(file, projectRoot, result);
+      try {
+        totalIssues += this._scanFile(file, projectRoot, result);
+      } catch (err) {
+        // One file the analysis cannot finish (a budget, a throw) is NOT CHECKED, never a crash or a silent pass.
+        notCheckedFile(result, `sql:not-checked:${repoRelative(projectRoot, file)}`, repoRelative(projectRoot, file), err);
+      }
     }
 
+    totalIssues += this._history.report(result, 'sql:historical-destructive');
     totalIssues += this._pgPrivileges(files, projectRoot, result);
 
     result.addCheck('sql:summary', true, {
@@ -143,8 +190,10 @@ class SqlMigrationsModule extends BaseModule {
     // the shared walk, so `--diff` still narrows it.
     const dirs = findMigrationDirs(projectRoot);
     if (dirs.length === 0) return [];
+    const scope = this._newness && this._newness.scope; // a diff run reads only what the diff touched
     return this._collectFiles(projectRoot, ['.sql'])
-      .filter((full) => isUnderMigrationDir(full, dirs));
+      .filter((full) => isUnderMigrationDir(full, dirs))
+      .filter((full) => !scope || scope.has(repoRelative(projectRoot, full)));
   }
 
   _scanFile(file, projectRoot, result) {
@@ -155,20 +204,22 @@ class SqlMigrationsModule extends BaseModule {
       return 0;
     }
 
+    let issues = 0;
     const rel = repoRelative(projectRoot, file);
     // Strip -- line comments (keep lines for line numbers) and /* */ block
     // comments. Preserve line count.
-    const raw = content.split(/\r?\n/);
-    const stripped = raw.map((l) => l.replace(/--.*$/, ''));
-    // Block-comment stripping that preserves newlines
-    let joined = stripped.join('\n').replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
+    // Comments blanked (line numbers kept) for the line-oriented rules; the destructive rules below read tokens.
+    const joined = this._blankComments(content);
     const lines = joined.split(/\r?\n/);
+    const rebuiltTables = this._findRebuiltTables(lines);
+    const { an, fallback } = analyzeFile(content);
+    // The token reader gave up on this file: it is reported NOT CHECKED, and the line-anchored fallback (main's own
+    // detection) still blocks what it finds, so a crafted file cannot buy a quiet pass.
+    if (fallback) notCheckedFile(result, `sql:not-checked:${rel}`, rel, fallback);
+    issues += this._destructiveRules(result, rel, content, an, rebuiltTables);
 
-    let issues = 0;
     let inTransaction = false;
     let transactionStart = 0;
-    const rebuiltTables = this._findRebuiltTables(lines);
-
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       const t = line.trim();
@@ -185,85 +236,6 @@ class SqlMigrationsModule extends BaseModule {
       if (/^\s*(COMMIT|ROLLBACK|END)\b/i.test(t)) {
         inTransaction = false;
         continue;
-      }
-
-      // 1. DROP COLUMN
-      if (/\bALTER\s+TABLE\b.*\bDROP\s+COLUMN\b/i.test(upper) || /\bDROP\s+COLUMN\b/i.test(upper)) {
-        issues += this._flag(result, `sql:drop-column:${rel}:${i + 1}`, {
-          severity: 'error',
-          file: rel,
-          line: i + 1,
-          message: '`DROP COLUMN` — destroys data immediately and breaks any running app code still reading the column',
-          suggestion: 'Multi-phase: (1) stop writing to the column, (2) ship code that stops reading it, (3) drop in a later migration.',
-        });
-      }
-
-      // 2. DROP TABLE
-      const dropTableMatch = /^\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:`|"|\[)?([A-Za-z_][\w]*)/i.exec(t);
-      if (dropTableMatch) {
-        const droppedTable = dropTableMatch[1];
-        if (rebuiltTables.has(droppedTable.toLowerCase())) {
-          // SQLite's documented table-rebuild idiom (lang_altertable.html §7):
-          // CREATE __new_X, copy the data in, DROP TABLE X, RENAME __new_X TO
-          // X. The data survived via the copy, so this DROP is not a loss.
-          issues += this._flag(result, `sql:drop-table-rebuild:${rel}:${i + 1}`, {
-            severity: 'info',
-            file: rel,
-            line: i + 1,
-            message: `\`DROP TABLE ${droppedTable}\` — part of the SQLite table-rebuild idiom (CREATE __new_${droppedTable}, copy, DROP, RENAME back); not data loss since the rows were copied first`,
-            suggestion: 'No action needed — this is the documented ALTER TABLE workaround, not a destructive drop.',
-          });
-        } else if (/^(?:tmp_|temp_|_temp|staging_|_staging)/i.test(droppedTable)) {
-          // An ephemeral/staging-named table is lower risk than a real
-          // table, but it is still a real DROP outside of any rebuild
-          // idiom, so keep it visible at a reduced severity rather than
-          // excusing it outright.
-          issues += this._flag(result, `sql:drop-table-ephemeral:${rel}:${i + 1}`, {
-            severity: 'warning',
-            file: rel,
-            line: i + 1,
-            message: `\`DROP TABLE ${droppedTable}\` — name matches an ephemeral/staging convention, lower risk than dropping a real table, but confirm it is not the last copy of its data`,
-            suggestion: 'If this table only ever holds transient data for this migration, no action needed. If it can hold real data, rename the convention or add a rebuild-idiom copy step.',
-          });
-        } else {
-          issues += this._flag(result, `sql:drop-table:${rel}:${i + 1}`, {
-            severity: 'error',
-            file: rel,
-            line: i + 1,
-            message: '`DROP TABLE` — irreversible data loss',
-            suggestion: 'Rename the table first (`ALTER TABLE foo RENAME TO foo_deprecated`), let code deploy without referencing it, then drop in a later migration.',
-          });
-        }
-      }
-
-      // 3. ADD COLUMN ... NOT NULL without DEFAULT
-      const addCol = upper.match(/ADD\s+COLUMN\s+\S+\s+([^,;]+)/);
-      if (addCol) {
-        const defn = addCol[1];
-        // serial types and identity columns carry their own default (a sequence
-        // backfills every existing row), so NOT NULL there is safe.
-        const implicitDefault = /\b(?:SMALL|BIG)?SERIAL(?:[248])?\b/.test(defn) || /\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b/.test(defn);
-        if (/\bNOT\s+NULL\b/.test(defn) && !/\bDEFAULT\b/.test(defn) && !implicitDefault) {
-          issues += this._flag(result, `sql:add-notnull-no-default:${rel}:${i + 1}`, {
-            severity: 'error',
-            file: rel,
-            line: i + 1,
-            message: '`ADD COLUMN ... NOT NULL` without `DEFAULT` — rejects every existing row and fails on populated tables',
-            suggestion: 'Add the column nullable first, backfill, then `ALTER COLUMN ... SET NOT NULL` in a separate migration — or give it a DEFAULT.',
-          });
-        }
-      }
-
-      // 4. ALTER COLUMN ... SET NOT NULL (full-table exclusive lock on Postgres)
-      if (/ALTER\s+(TABLE|COLUMN)\b.*ALTER\s+COLUMN\s+\S+\s+SET\s+NOT\s+NULL/i.test(t) ||
-          /ALTER\s+COLUMN\s+\S+\s+SET\s+NOT\s+NULL/i.test(upper)) {
-        issues += this._flag(result, `sql:set-notnull:${rel}:${i + 1}`, {
-          severity: 'error',
-          file: rel,
-          line: i + 1,
-          message: '`SET NOT NULL` — Postgres acquires an ACCESS EXCLUSIVE lock and scans the whole table',
-          suggestion: 'Postgres 12+: first `ADD CONSTRAINT ... CHECK (col IS NOT NULL) NOT VALID`, then `VALIDATE CONSTRAINT`, then `SET NOT NULL` (which becomes fast).',
-        });
       }
 
       // 5. CREATE INDEX CONCURRENTLY inside a transaction
@@ -289,17 +261,6 @@ class SqlMigrationsModule extends BaseModule {
           line: i + 1,
           message: '`CREATE INDEX` without CONCURRENTLY — blocks writes to the table while the index builds',
           suggestion: 'Use `CREATE INDEX CONCURRENTLY` (Postgres). OK to omit only when the table was created in the same migration.',
-        });
-      }
-
-      // 7. DROP INDEX without CONCURRENTLY
-      if (/^\s*DROP\s+INDEX\b/i.test(t) && !/CONCURRENTLY/i.test(upper)) {
-        issues += this._flag(result, `sql:drop-index-not-concurrent:${rel}:${i + 1}`, {
-          severity: 'warning',
-          file: rel,
-          line: i + 1,
-          message: '`DROP INDEX` without CONCURRENTLY — takes an ACCESS EXCLUSIVE lock',
-          suggestion: 'Use `DROP INDEX CONCURRENTLY` (Postgres) so queries keep running during the drop.',
         });
       }
 
@@ -340,20 +301,80 @@ class SqlMigrationsModule extends BaseModule {
           });
         }
       }
-
-      // 11. TRUNCATE
-      if (/^\s*TRUNCATE\b/i.test(t)) {
-        issues += this._flag(result, `sql:truncate:${rel}:${i + 1}`, {
-          severity: 'info',
-          file: rel,
-          line: i + 1,
-          message: '`TRUNCATE` — wipes the entire table; make sure this is not running in production by accident',
-          suggestion: 'Only use in explicit reset/seed migrations. Guard with environment checks if unsure.',
-        });
-      }
     }
 
     return issues;
+  }
+
+  // Comments blanked, newlines kept, so line numbers hold (the line-oriented rules read this).
+  _blankComments(content) {
+    return blankComments(content);
+  }
+
+  // The destructive rules, read by TOKEN (src/core/migration-history.js `analyzeSql`): a keyword in a
+  // comment or string is not a statement, one in a DO block or function body is. A finding on a new
+  // migration (a diff, git says new, a hosted run) keeps its severity; on applied history it joins the one
+  // grouped advisory note.
+  _destructiveRules(result, rel, content, an, rebuiltTables) {
+    const lineText = an.dropIndexes.length ? content.split(/\r?\n/) : [];
+    const seen = new Set();
+    let issues = 0;
+    for (const ev of an.destructive) {
+      const key = `${ev.rule}:${ev.line}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (ev.excused) continue; // a top-level statement of this file earns the exemption (migration-history.js)
+      if (ev.rule === 'drop-table') issues += this._dropTable(result, rel, ev, rebuiltTables);
+      else issues += this._destructive(result, ev.rule, rel, ev.line, RULE_DETAILS[ev.rule]);
+    }
+    for (const di of an.dropIndexes) {
+      if (di.excused || /\bCONCURRENTLY\b/i.test(lineText[di.line - 1] || '')) continue;
+      issues += this._flag(result, `sql:drop-index-not-concurrent:${rel}:${di.line}`, {
+        severity: 'warning',
+        file: rel,
+        line: di.line,
+        message: '`DROP INDEX` without CONCURRENTLY — takes an ACCESS EXCLUSIVE lock',
+        suggestion: 'Use `DROP INDEX CONCURRENTLY` (Postgres) so queries keep running during the drop.',
+      });
+    }
+    return issues;
+  }
+
+  _dropTable(result, rel, ev, rebuiltTables) {
+    const droppedTable = ev.name.last.toLowerCase();
+    if (rebuiltTables.has(droppedTable)) {
+      // SQLite's documented table-rebuild idiom (lang_altertable.html §7): CREATE __new_X, copy the data
+      // in, DROP TABLE X, RENAME __new_X TO X. The data survived via the copy, so this DROP is not a loss.
+      return this._flag(result, `sql:drop-table-rebuild:${rel}:${ev.line}`, {
+        severity: 'info',
+        file: rel,
+        line: ev.line,
+        message: `\`DROP TABLE ${droppedTable}\` — part of the SQLite table-rebuild idiom (CREATE __new_${droppedTable}, copy, DROP, RENAME back); not data loss since the rows were copied first`,
+        suggestion: 'No action needed — this is the documented ALTER TABLE workaround, not a destructive drop.',
+      });
+    }
+    if (/^(?:tmp_|temp_|_temp|staging_|_staging)/i.test(droppedTable)) {
+      // An ephemeral/staging-named table is lower risk than a real table, but still a real DROP outside
+      // any rebuild idiom, so it stays visible at a reduced severity rather than excused outright.
+      return this._flag(result, `sql:drop-table-ephemeral:${rel}:${ev.line}`, {
+        severity: 'warning',
+        file: rel,
+        line: ev.line,
+        message: `\`DROP TABLE ${droppedTable}\` — name matches an ephemeral/staging convention, lower risk than dropping a real table, but confirm it is not the last copy of its data`,
+        suggestion: 'If this table only ever holds transient data for this migration, no action needed. If it can hold real data, rename the convention or add a rebuild-idiom copy step.',
+      });
+    }
+    return this._destructive(result, 'drop-table', rel, ev.line, RULE_DETAILS['drop-table']);
+  }
+
+  // A destructive finding: reported on a new migration, one grouped advisory note on applied history.
+  _destructive(result, rule, rel, line, details) {
+    if (HISTORY_RULES.has(rule) && !this._newness.isNew(rel)) {
+      this._history.add(rule, rel);
+      return 0;
+    }
+    if (this._newness.kind === 'unproven') this._history.enforced();
+    return this._flag(result, `sql:${rule}:${rel}:${line}`, { ...details, file: rel, line });
   }
 
   // SQLite's documented table-rebuild idiom (lang_altertable.html §7): a

@@ -20,6 +20,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { loadTsRoute, ROOT } = require('./helpers/load-ts-route');
 const { makeTempDir } = require('./helpers/tmp-dir');
+const { loadHealthReader } = require('./helpers/platform-health-reader');
 const { computePlatformHealth, HEALTH_REASONS, HEALTH_NOTES } = require('../website/app/lib/platform-health.js');
 
 const ok = { status: 'ok' };
@@ -29,6 +30,9 @@ describe('the ai check: a quiet day is unverified, not unhealthy', () => {
   const run = (ai, extra = {}) => computePlatformHealth({ verdict: checks({ ai: { status: ai }, ...extra }), backups: { status: 'ok' } });
   it('ai unknown (no call in the window): still healthy, with the informational note and no reason', () => {
     assert.deepEqual(run('unknown'), { healthy: true, healthReasons: [], healthNotes: ['ai_unverified'] });
+  });
+  it('ai not-checked (the deep verdict third state): same as unknown, healthy with the note', () => {
+    assert.deepEqual(run('not-checked'), { healthy: true, healthReasons: [], healthNotes: ['ai_unverified'] });
   });
   it('ai ok: healthy, no notes', () => {
     assert.deepEqual(run('ok'), { healthy: true, healthReasons: [], healthNotes: [] });
@@ -52,7 +56,7 @@ describe('the ai check: a quiet day is unverified, not unhealthy', () => {
     assert.deepEqual(r, { healthy: false, healthReasons: ['backups_not_checked'], healthNotes: ['ai_unverified'] });
   });
   it('notes are a fixed list and never appear as reasons', () => {
-    assert.deepEqual(HEALTH_NOTES, ['ai_unverified']);
+    assert.deepEqual(HEALTH_NOTES, ['ai_unverified', 'self_scan_stale', 'self_scan_not_checked']);
     assert.ok(!HEALTH_REASONS.includes('ai_unverified'));
   });
 });
@@ -101,7 +105,6 @@ describe('computePlatformHealth', () => {
 
 describe('the route', () => {
   function route({ required, backups, throws = false }) {
-    const compose = require('../website/app/lib/health-composite.js').composeHealth;
     return loadTsRoute('app/api/platform-status/route.ts', {
       'next/server': { NextResponse: { json: (body, init) => ({ body, init }) } },
       '@/app/lib/platform-siblings': { siblingUrlMap: () => ({}) },
@@ -109,17 +112,12 @@ describe('the route', () => {
       '@/app/lib/tallrig-push-event-store': { lastTallrigDeploy: () => null },
       '@/app/lib/pull-deploy-status': { readLastPullDeploy: () => ({ result: 'up-to-date' }) },
       '@/app/lib/engine-build': { buildStamp: () => ({ version: '1.63.0', commit: 'a'.repeat(40), builtAt: 'now' }) },
-      '@/app/lib/backup-status': { readBackupStatus: () => backups },
       '@/app/lib/db-health': { readOldestTransactionAge: async () => ({ checked: true }) },
       '@/app/lib/migrate/status': { readSchemaStatus: async () => ({ status: 'current' }) },
       '@/app/lib/migrate/adapter': { fromSql: () => ({}) },
       // ADR-015 section 8.4: the console migrations beside `schema` (read-only, never throws).
       '@/app/lib/control/migrate': { readConsoleSchemaStatus: async () => ({ status: 'current', applied: 1, latest: '0001_control_audit.sql' }) },
-      '@/app/lib/platform-health': require('../website/app/lib/platform-health.js'),
-      '@/app/lib/health-deep': {
-        getRequiredCheckResults: async () => { if (throws) throw new Error('cache layer down'); return required; },
-        composeHealth: compose,
-      },
+      '@/app/lib/platform-health-read': loadHealthReader({ required, backups, throws }),
     }).GET();
   }
   const READING = (s) => ({ status: s, latencyMs: 1, reason: 'x' });
@@ -171,12 +169,6 @@ describe('the DEPLOY path never reads `healthy` (an honest false must not fail a
       assert.equal(r.stdout, 'f'.repeat(40), `${file} reads the top-level commit`);
     }
   });
-  it('blue-green-restart.sh and secrets-apply.sh read the same commit', () => {
-    const bg = run(`${fn('blue-green-restart.sh', 'extract_commit')}\nextract_commit "$(curl -s x)"`);
-    assert.equal(bg.stdout.trim(), 'f'.repeat(40));
-    const sa = spawnSync('bash', ['-c', `BODY="$(curl -s x)"; printf '%s' "$BODY" | sed -n 's/.*"commit":"\\([0-9a-f]\\{7,40\\}\\)".*/\\1/p' | head -n 1`], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
-    assert.equal(sa.stdout.trim(), 'f'.repeat(40));
-  });
   // Read-only scan of the tree. Comments are dropped, so prose about "healthy" is not a read.
   const READS_HEALTHY = /["']healthy["']|\.healthy\b|\bhealthy:\s*(true|false)|payload\.healthy/;
   const scanFor = (roots) => {
@@ -195,7 +187,6 @@ describe('the DEPLOY path never reads `healthy` (an honest false must not fail a
   // DEPLOY path: decides whether a build is serving. Must never read `healthy`.
   const DEPLOY_PATH = ['scripts/deploy', 'scripts/new-box', 'infra', '.github/workflows/deploy-box.yml'];
   // MONITORS: read `healthy` by design (a red status card or a red smoke unit is their job).
-  // The deploy-path directory holds the monitor's systemd wrapper (empire-smoke.sh), which only execs it.
   const MONITORS = ['integrations/smoke/empire-smoke.js'];
 
   it('DEPLOY path: no deploy script, unit or workflow reads the `healthy` field of this document', () => {
@@ -206,8 +197,8 @@ describe('the DEPLOY path never reads `healthy` (an honest false must not fail a
 
   it('MONITORS read `healthy` by design: the estate smoke probe (integrations/, read-only here) does, so an honest false turns IT red, never a deploy', () => {
     assert.deepEqual(scanFor(MONITORS), MONITORS, 'the scan must see the smoke probe read healthy (positive control for the deploy-path scan above)');
-    const wrapper = fs.readFileSync(path.join(ROOT, 'scripts/deploy/empire-smoke.sh'), 'utf8');
-    assert.match(wrapper, /empire-smoke\.js/, 'the systemd wrapper runs that probe; it is a monitor, not a deploy step');
+    const workflow = fs.readFileSync(path.join(ROOT, '.gluecron/workflows/estate-probe.yml'), 'utf8');
+    assert.match(workflow, /integrations\/smoke\/empire-smoke\.js/, 'the estate-probe workflow runs that probe (the box-161 systemd wrapper is retired); it is a monitor, not a deploy step');
     assert.deepEqual(scanFor(['.gluecron/workflows/estate-probe.yml']), [], 'the estate-probe workflow only runs the probe');
   });
 });

@@ -13,13 +13,19 @@
 
 import Link from "next/link";
 import selfScanFallback from "../data/self-scan-fallback.json";
+import * as selfScanStore from "@/app/lib/control/stores/self-scan";
+import { getDb } from "@/app/lib/db";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const engineBuild = require("@/app/lib/engine-build") as { buildStamp(): { commit: string } };
 
 // CommonJS interop — shared with the route handler + the unit tests.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const selfScanStatus = require("@/app/lib/self-scan-status") as {
   getLatestStatus(nowMs?: number): unknown;
-  deriveBadgeState(data: unknown, fetchError?: unknown): {
-    variant: "passed" | "blocked" | "awaiting";
+  describePublication(a: { latest: unknown; deployedCommit: string }): { status: string };
+  getLatestStatusDurable(a: { store: unknown; sql: unknown }): Promise<unknown>;
+  deriveBadgeState(data: unknown, fetchError?: unknown, publication?: { status: string }): {
+    variant: "passed" | "blocked" | "stale" | "unverified" | "awaiting";
     labelText: string;
     metricLine: string | null;
     commitShaShort: string | null;
@@ -44,9 +50,14 @@ interface LatestStatus {
   durationMs?: number;
 }
 
-export default function HomeSelfScan() {
-  const liveData = selfScanStatus.getLatestStatus() as LatestStatus | null;
-  const liveBadge = selfScanStatus.deriveBadgeState(liveData);
+export default async function HomeSelfScan() {
+  // The durable store, not this process's memory: a restart empties memory, not the database.
+  let sql = null;
+  try { sql = getDb(); } catch { /* not checked: no database; the store answers not_checked */ }
+  const latest = (await selfScanStatus.getLatestStatusDurable({ store: selfScanStore, sql })) as LatestStatus & { source?: string };
+  const publication = selfScanStatus.describePublication({ latest, deployedCommit: engineBuild.buildStamp().commit });
+  const liveData = latest as LatestStatus | null;
+  const liveBadge = selfScanStatus.deriveBadgeState(liveData, undefined, publication);
 
   // No live publish yet → fall back to the last measured, committed result.
   const usingFallback = liveBadge.variant === "awaiting";
@@ -82,6 +93,8 @@ export default function HomeSelfScan() {
     : liveBadge;
 
   const isLive = !usingFallback;
+  const neutral = badge.variant === "stale" || badge.variant === "unverified";
+  // Green only for a pass of the live commit; a stale or unverified pass is neutral.
   const statusColor =
     badge.variant === "passed"
       ? "text-emerald-400"
@@ -144,11 +157,11 @@ export default function HomeSelfScan() {
             </span>
             <span
               className={`ml-auto inline-flex items-center gap-1.5 text-2xs font-semibold ${
-                isLive ? "text-emerald-400" : "text-slate-400"
+                isLive && !neutral ? "text-emerald-400" : "text-slate-400"
               }`}
             >
               <span className="relative flex h-1.5 w-1.5" aria-hidden="true">
-                {isLive && (
+                {isLive && !neutral && (
                   <span
                     className={`animate-ping absolute inline-flex h-full w-full rounded-full ${dotColor} opacity-75`}
                   />
@@ -157,7 +170,7 @@ export default function HomeSelfScan() {
                   className={`relative inline-flex rounded-full h-1.5 w-1.5 ${dotColor}`}
                 />
               </span>
-              {isLive ? "LIVE" : `MEASURED ${measuredDate}`}
+              {isLive ? (neutral ? "LAST SCAN" : "LIVE") : `MEASURED ${measuredDate}`}
             </span>
           </div>
 

@@ -30,7 +30,7 @@
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { scoreToGrade } = require('./health-score');
+const { scoreToGrade, partialPhrase } = require('./health-score');
 const { engineVerdictOf, moduleWasChecked } = require('./free-suite');
 
 /** First blocking finding costs this; it alone drops the result below B. */
@@ -55,6 +55,27 @@ const GRADE_COLORS = Object.freeze({
 });
 /** Used when nothing was checked — grey, never a green tick (Doctrine #6). */
 const NOT_CHECKED_COLOR = '#6b7280';
+/** Amber: a passing grade over checks that did not all run (never green). */
+const PARTIAL_COLOR = '#f59e0b';
+
+/**
+ * THE colour of a grade band given its completeness state — one definition
+ * (Doctrine #4) for the free-scan ring, the site card and the e-mail digest.
+ * Green/teal only for `complete`; a failing D/F keeps its own colour even when
+ * partial or unknown; `none` is grey; `partial` and `unknown` (no coverage
+ * data: it cannot be called complete) are amber, never green.
+ *
+ * @param {string|null|undefined} grade
+ * @param {'complete'|'partial'|'none'|'unknown'} state
+ * @returns {string}
+ */
+function gradeBandColor(grade, state) {
+  if (state === 'none') return NOT_CHECKED_COLOR;
+  const own = GRADE_COLORS[/** @type {'A'} */ (grade)];
+  if (!own) return NOT_CHECKED_COLOR;
+  if (state === 'complete' || grade === 'D' || grade === 'F') return own;
+  return PARTIAL_COLOR;
+}
 
 /** @param {unknown} n */
 function nonNegInt(n) {
@@ -146,6 +167,7 @@ function computeScanGrade(input) {
   const list = Array.isArray(input && input.modules) ? input.modules : [];
   // The module card's predicate (free-suite.js): one definition of "produced a result".
   const ran = list.filter(moduleWasChecked);
+  const notCheckedCount = list.length - ran.length;
   const counts = normaliseCounts(input && input.counts);
   const countLabel = formatFindingCounts(counts);
 
@@ -225,11 +247,16 @@ function computeScanGrade(input) {
   } else {
     summary = `Grade ${grade} — no findings from the modules that ran.`;
   }
+  if (notCheckedCount > 0) {
+    summary = `${partialPhrase(grade, notCheckedCount)} — ${summary}`;
+  }
 
   return {
     score,
     grade,
-    gradeColor: GRADE_COLORS[grade] || NOT_CHECKED_COLOR,
+    // Green/teal only when every module ran; a failing grade keeps its own colour.
+    gradeColor: gradeBandColor(grade, notCheckedCount > 0 ? 'partial' : 'complete'),
+    notCheckedCount,
     blocking: counts.blocking,
     held: counts.held,
     warnings: counts.warnings,
@@ -416,6 +443,8 @@ module.exports = {
   NON_FAILING_SCORE,
   GRADE_COLORS,
   NOT_CHECKED_COLOR,
+  PARTIAL_COLOR,
+  gradeBandColor,
   SOURCE_LABELS,
   normaliseCounts,
   warningPenalty,

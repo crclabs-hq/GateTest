@@ -211,7 +211,7 @@ describe('route wiring (source level)', () => {
       assert.match(init, new RegExp(`cookieStore\\.set\\("${cookie}", \\w+, \\{\\s*httpOnly: true`), `${cookie} is httpOnly`);
     }
     assert.match(init, /const COOKIE_MAX_AGE = 600;/);
-    assert.match(init, /authUnavailable\("Gluecron"\)/);
+    assert.match(init, /authUnavailable\("Merjax"\)/);
     assert.match(init, /discoverEndpoints\(gluecronBaseUrl\)/);
   });
 
@@ -240,7 +240,7 @@ describe('route wiring (source level)', () => {
     assert.doesNotMatch(cb, /\/dashboard\?error=/);
     const { ERROR_COPY } = require('../website/app/lib/sign-in-providers.js');
     for (const c of codes) assert.equal(typeof ERROR_COPY[c], 'string', `copy for ${c}`);
-    assert.equal(ERROR_COPY.gluecron_user_failed, 'Gluecron did not return your profile. Start again.');
+    assert.equal(ERROR_COPY.gluecron_user_failed, 'Merjax did not return your profile. Start again.');
   });
 
   it('both upstream calls carry the 5 s deadline; nothing logs a token', () => {
@@ -262,7 +262,7 @@ describe('route wiring (source level)', () => {
     // The lists moved to app/lib/env-catalogue.js (2026-09-30); /api/status imports them.
     const src = read('app/lib/env-catalogue.js');
     const important = src.slice(src.indexOf('const IMPORTANT'), src.indexOf('const OPTIONAL'));
-    assert.match(important, /\{ name: "MERJAX_OAUTH_CLIENT_ID", why: "\(alias GLUECRON_OAUTH_CLIENT_ID\) customer 'Sign in with Gluecron' button is absent from \/login until set/);
+    assert.match(important, /\{ name: "MERJAX_OAUTH_CLIENT_ID", why: "\(alias GLUECRON_OAUTH_CLIENT_ID\) customer 'Sign in with Merjax' button is absent from \/login until set/);
     const optional = src.slice(src.indexOf('const OPTIONAL = '), src.indexOf('const OPTIONAL_WHY'));
     assert.match(optional, /"MERJAX_OAUTH_CLIENT_SECRET", "MERJAX_OAUTH_BASE_URL"/);
   });
