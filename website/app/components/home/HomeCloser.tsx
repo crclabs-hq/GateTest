@@ -23,7 +23,8 @@ export function HomeCloser() {
           <span>Run it on <a href={PLATFORM_SITE_URL} rel="noopener noreferrer">{PLATFORM_NAME}.</a></span>
         </h2>
         <div className="hm-ctas">
-          <a className="btn-secondary hm-btn" href="#scan">Run it on your code</a>
+          <a className="btn-secondary hm-btn" href="#scan">Scan free</a>
+          <Link className="btn-secondary hm-btn" href="/compare">Compare the alternatives</Link>
           <Link className="btn-secondary hm-btn" href="/enterprise">Talk to us about enterprise</Link>
         </div>
       </div>

@@ -1,4 +1,5 @@
-import { proof, CHECKS, QUICK_CHECKS, CORPUS_SIZE, TESTS_PASSING, SCAN_SECONDS, PACKAGE_MB, NODE_MAJOR } from "./home-data";
+import siteStats from "../../data/site-stats.json";
+import { proof, QUICK_CHECKS, TESTS_PASSING, SCAN_SECONDS, PACKAGE_MB, NODE_MAJOR } from "./home-data";
 
 /**
  * The numbers plate: one glass plate, one figure row (DESIGN.md section 4).
@@ -16,11 +17,11 @@ import { proof, CHECKS, QUICK_CHECKS, CORPUS_SIZE, TESTS_PASSING, SCAN_SECONDS, 
 export function HomeNumbers() {
   const p = proof.package;
   const figures: { big: string; text: string; src: string }[] = [
-    { big: String(CHECKS), text: `checks in one engine, ${QUICK_CHECKS} in the quick suite`, src: "site-stats.json" },
+    { big: String(QUICK_CHECKS), text: `checks in the quick suite, ${siteStats.suites.full} in the full suite`, src: "site-stats.json" },
     { big: `${SCAN_SECONDS} s`, text: `to scan NodeGoat's ${proof.scan.files} files, median of ${proof.scan.durationRuns} runs`, src: "home-proof.json" },
     { big: String(p.runtimeDependencies), text: `runtime dependencies${p.installScripts ? "" : ", and no install scripts"}`, src: "package.json" },
     { big: p.license, text: "license. Read every rule before you run it", src: "package.json" },
-    { big: String(CORPUS_SIZE), text: "public codebases the engine is measured against, results published", src: "precision.json" },
+    { big: String(siteStats.mcpTools.count), text: "tools in the MCP server, free on your own keys", src: "site-stats.json" },
     { big: TESTS_PASSING, text: "tests passing on our own repository", src: "site-stats.json" },
     { big: `${PACKAGE_MB} MB`, text: `unpacked, as published to npm. Node ${NODE_MAJOR} or later`, src: "npm view dist.unpackedSize" },
     { big: "Offline", text: "one flag, and no telemetry or AI call leaves the machine", src: "gatetest --help" },

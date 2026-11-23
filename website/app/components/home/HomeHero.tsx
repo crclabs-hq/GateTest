@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { CHECKS } from "./home-data";
+import { CHECKS, SCAN_SECONDS, proof, ticked } from "./home-data";
 
 /**
  * The hero (DESIGN.md section 7, option E): the gate-and-cubes picture whole
@@ -40,12 +40,21 @@ export function HomeHero({ scan, install }: { scan: ReactNode; install: ReactNod
           <div className="hm-hero-b">
             <div className="hm-hero-l">
               <p>
-                One gate in front of every commit. {CHECKS} security and quality checks, one verdict, and a plain list
-                of anything it could not check.
+                The quality and security gate for engineering teams, agencies and anyone shipping AI-written code.
+                {" "}{CHECKS} checks, one verdict, and a plain list of anything it could not check.
               </p>
-              <a className="btn-secondary hm-btn" href="#held">See a real result</a>
+              <a className="btn-secondary hm-btn" href="#held">See the NodeGoat scan</a>
             </div>
-            <div className="hm-hero-r">{scan}</div>
+            <div className="hm-hero-r">
+              <a className="hm-plate hm-hero-proof" href="#held" data-finding>
+                <i className="hm-found-mark" aria-hidden="true" />
+                <span>
+                  <b>{proof.scan.blockingLine}</b>
+                  <small>OWASP NodeGoat, {proof.scan.files} files, {SCAN_SECONDS} s. First: {ticked(proof.findings[0].title)}</small>
+                </span>
+              </a>
+              {scan}
+            </div>
           </div>
         </div>
       </section>
