@@ -1,0 +1,187 @@
+import "../home.css";
+import "../home-lower.css";
+import "./product.css";
+import Link from "next/link";
+import type { Metadata } from "next";
+import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { breadcrumbSchema, canonicalUrl, contentMetadata, faqSchema, jsonLd } from "@/app/lib/seo/schema";
+import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
+import { tierPrice } from "@/app/lib/format-price";
+import { FREE_SCAN_HREF, FREE_SCAN_LABEL, PaidOnly, SalesLine } from "@/app/components/ScanCta";
+import { productBySlug, type ProductDef } from "./product-data";
+import { ProductSample } from "./ProductSamples";
+
+/**
+ * One template for the five tier pages. The first viewport sells the
+ * product: what it is, what you get, a real picture. Detail follows.
+ * Paid plans are paused: the price line sits behind PaidOnly (the sales
+ * switch) and the only call to action is the free scan, never a checkout.
+ */
+
+export function productMetadata(slug: string): Metadata {
+  const p = productBySlug(slug);
+  return contentMetadata({ title: p.metaTitle, description: p.metaDescription, path: `/product/${p.slug}` });
+}
+
+function Schema({ p }: { p: ProductDef }) {
+  const product = {
+    "@context": "https://schema.org",
+    "@type": "Product",
+    name: `GateTest ${p.name}`,
+    description: p.metaDescription,
+    brand: { "@type": "Brand", name: "GateTest" },
+    url: canonicalUrl(`/product/${p.slug}`),
+    offers: offersWhenOpen({ "@type": "Offer", priceCurrency: "USD", price: schemaPrice(p.tier) }),
+  };
+  const crumbs = [{ name: "GateTest", path: "/" }, { name: "Product", path: "/product" }, { name: p.name }];
+  return (
+    <>
+      {[breadcrumbSchema(crumbs), product, faqSchema(p.faq)].map((o, i) => (
+        <NonceScript key={i} type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(o) }} />
+      ))}
+    </>
+  );
+}
+
+function Hero({ p }: { p: ProductDef }) {
+  return (
+    <section className="pt-hero" aria-labelledby="pt-h1">
+      <div className="hm-in pt-hero-in">
+        <div className="pt-hero-copy">
+          <nav aria-label="Breadcrumb" className="pt-crumb">
+            <Link href="/product">Product</Link>
+            <span aria-hidden="true">/</span>
+            <span aria-current="page">{p.name}</span>
+          </nav>
+          <h1 id="pt-h1">{p.h1}</h1>
+          <p className="pt-lede">{p.lede}</p>
+          <div className="pt-actions">
+            <Link className="btn-cta hm-btn" href={FREE_SCAN_HREF}>{FREE_SCAN_LABEL}</Link>
+            <a className="btn-secondary hm-btn" href="#pt-sample">See what you get</a>
+          </div>
+          <PaidOnly closed={<SalesLine className="pt-sales" />}>
+            <p className="pt-price">{p.name}: <b>{tierPrice(p.tier)}</b></p>
+          </PaidOnly>
+        </div>
+        <div className="pt-hero-art">
+          <div className="pt-bezel">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={p.art.src} srcSet={p.art.srcSet} sizes="(min-width: 900px) 52vw, 100vw" width={p.art.w} height={p.art.h} alt="" fetchPriority="high" decoding="async" />
+          </div>
+          <dl className="pt-facts hm-plate">
+            {p.facts.map(([fig, label]) => (
+              <div key={label}><dt>{label}</dt><dd>{fig}</dd></div>
+            ))}
+          </dl>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Included({ p }: { p: ProductDef }) {
+  return (
+    <section className="hm-section" aria-labelledby="pt-inc-h">
+      <div className="hm-in pt-two">
+        <h2 id="pt-inc-h" className="hm-h2">{p.includedHeading}</h2>
+        <ul className="pt-rows hm-plate">
+          {p.included.map((it) => (
+            <li key={it.h}>
+              <i className="hm-orb" aria-hidden="true" />
+              <span><b>{it.h}</b><small>{it.p}</small></span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
+function Runs({ p }: { p: ProductDef }) {
+  return (
+    <section className="hm-section" aria-labelledby="pt-run-h">
+      <div className="hm-in">
+        <h2 id="pt-run-h" className="hm-h2">{p.runsHeading}</h2>
+        <ol className="pt-steps">
+          {p.steps.map((s, i) => (
+            <li key={s.h} className="hm-plate">
+              <span className="pt-step-n" aria-hidden="true">{i + 1}</span>
+              <h3>{s.h}</h3>
+              <p>{s.p}</p>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </section>
+  );
+}
+
+function NotIncluded({ p }: { p: ProductDef }) {
+  return (
+    <section className="hm-section" aria-labelledby="pt-not-h">
+      <div className="hm-in pt-two">
+        <div>
+          <h2 id="pt-not-h" className="hm-h2">What it does not do.</h2>
+          <p className="hm-lede">The limits, stated before you rely on them.</p>
+        </div>
+        <ul className="pt-rows hm-plate">
+          {p.notIncluded.map((it) => (
+            <li key={it.h}>
+              <i className="hm-ring" aria-hidden="true" />
+              <span><b>{it.h}</b><small>{it.p}</small></span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
+function FaqBand({ p }: { p: ProductDef }) {
+  return (
+    <section className="hm-section" aria-labelledby="pt-faq-h">
+      <div className="hm-in">
+        <h2 id="pt-faq-h" className="hm-h2">Questions.</h2>
+        <dl className="pt-faq hm-plate">
+          {p.faq.map((f) => (
+            <div key={f.q}><dt>{f.q}</dt><dd>{f.a}</dd></div>
+          ))}
+        </dl>
+      </div>
+    </section>
+  );
+}
+
+function Closer({ p }: { p: ProductDef }) {
+  return (
+    <section className="hm-section pt-close" aria-labelledby="pt-close-h">
+      <div className="hm-in">
+        <h2 id="pt-close-h" className="hm-h2">See it on your code.</h2>
+        <p className="hm-lede">The free scan reads a repository and returns a real result, with no card.</p>
+        <div className="pt-actions">
+          <Link className="btn-cta hm-btn" href={FREE_SCAN_HREF}>{FREE_SCAN_LABEL}</Link>
+          <Link className="btn-secondary hm-btn" href={`/product/${p.next.slug}`}>Next: {p.next.label}</Link>
+        </div>
+        <p className="hm-note">{p.next.why} <Link href="/product">Compare every tier</Link></p>
+      </div>
+    </section>
+  );
+}
+
+export function ProductPage({ slug }: { slug: string }) {
+  const p = productBySlug(slug);
+  return (
+    <main className="hm pt">
+      <Schema p={p} />
+      <Hero p={p} />
+      <Included p={p} />
+      <section id="pt-sample" className="hm-section pt-sample-band" aria-labelledby="pt-sample-h">
+        <div className="hm-in"><ProductSample sample={p.sample} /></div>
+      </section>
+      <Runs p={p} />
+      <NotIncluded p={p} />
+      <FaqBand p={p} />
+      <Closer p={p} />
+    </main>
+  );
+}
