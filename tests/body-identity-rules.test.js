@@ -141,3 +141,68 @@ describe('body-identity-lookup: quiet', () => {
     ].join('\n')), []);
   });
 });
+
+const CHECKOUT = [
+  'export async function POST(req: Request) {',
+  '  const { email } = await req.json();',
+  '  const found = await stripe.customers.list({ email, limit: 1 });',
+  "  const session = await stripe.checkout.sessions.create({ customer: found.data[0].id, mode: 'payment' });",
+  '  return Response.json({ url: session.url });',
+  '}',
+].join('\n');
+
+describe('body-identity-lookup: the route name never exempts', () => {
+  for (const name of ['checkout', 'invite', 'subscribe', 'login', 'signup', 'reset', 'verify', 'auth/session']) {
+    it(`fires: the checkout body under app/api/${name}/route.ts`, () => {
+      assert.deepEqual(rules(CHECKOUT, `app/api/${name}/route.ts`), FIRES);
+    });
+  }
+  it('fires: a handler that only mentions the word "password"', () => {
+    assert.deepEqual(rules([
+      'export async function POST(req: Request) {',
+      '  const { email } = await req.json();',
+      '  const user = await prisma.user.findUnique({ where: { email }, select: { password: false, name: true } });',
+      '  return Response.json(user);',
+      '}',
+    ].join('\n')), FIRES);
+  });
+  it('fires: an unrelated session comparison does not vouch for the lookup', () => {
+    assert.deepEqual(rules([
+      'export async function POST(req: Request) {',
+      '  const session = await getServerSession();',
+      '  const ok = session.user.id === process.env.OWNER_ID;',
+      '  const { email } = await req.json();',
+      '  const customer = await prisma.customer.findFirst({ where: { email } });',
+      '  return Response.json({ ok, customer });',
+      '}',
+    ].join('\n')), FIRES);
+  });
+  it('fires: the email read from searchParams and from body["email"]', () => {
+    assert.deepEqual(rules([
+      'export async function GET(req: Request) {',
+      "  const email = new URL(req.url).searchParams.get('email');",
+      '  const user = await prisma.user.findFirst({ where: { email } });',
+      '  return Response.json(user);',
+      '}',
+    ].join('\n')), FIRES);
+    assert.deepEqual(rules([
+      'export async function POST(req: Request) {',
+      '  const body = await req.json();',
+      "  const email = body['email'];",
+      '  const user = await prisma.user.findFirst({ where: { email } });',
+      '  return Response.json(user);',
+      '}',
+    ].join('\n')), FIRES);
+  });
+  it('quiet: a related session comparison on the record still vouches', () => {
+    assert.deepEqual(rules([
+      'export async function POST(req: Request) {',
+      '  const session = await getServerSession();',
+      '  const { email } = await req.json();',
+      '  const customer = await prisma.customer.findFirst({ where: { email } });',
+      '  if (customer.ownerId !== session.user.id) return new Response(null, { status: 403 });',
+      '  return Response.json(customer);',
+      '}',
+    ].join('\n')), []);
+  });
+});

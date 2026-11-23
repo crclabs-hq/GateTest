@@ -18,8 +18,9 @@
  * when the handler compares the record or the body value to the session
  * (`customer.email !== session.user.email`), when the session value is part
  * of the lookup itself, and in the routes where a typed identity IS the
- * input: login / sign-up / password-reset / verify / invite / subscribe, and
- * any handler that verifies a password or only sends mail. A reviewed
+ * input, decided by what the handler DOES (never its route's name): a body
+ * password verified against the record (login), a handler that creates the
+ * record (sign-up), or one that only sends mail (password-reset request). A reviewed
  * exception carries `// idor-ok`.
  *
  * Warning, not error: the lookup is a shape, the proof is whether the record
@@ -51,9 +52,12 @@ const SESSION_CALL = String.raw`(?:await\s+)?(?:\w+\.)*(?:getServerSession|getSe
 const SESSION_EXPR_RE = /\b(?:session|req\.user|request\.user|ctx\.(?:user|session|state\.user)|locals\.(?:user|session)|currentUser|claims)\b/;
 const CMP_RE = /[!=]==?|\.includes\s*\(|\.has\s*\(|\bassert\w*\s*\(|\bforbid\w*\s*\(/;
 
-// A route whose input IS a typed identity.
-const AUTH_FLOW_RE = /\b(?:log-?in|sign-?in|sign-?up|register|forgot|reset|password|magic|otp|verify|invite|subscribe|unsubscribe|newsletter|waitlist)\b|(?:^|\/)auth\//i;
-const PASSWORD_CHECK_RE = /\b(?:bcrypt|argon2|scrypt)\w*\s*\.\s*compare\b|\b(?:verify|compare|check)Password\b|\bpassword\b/i;
+// What the handler DOES decides, never what its route is called: an invite or
+// subscribe route that acts as the looked-up customer is the Nyilo shape.
+// A login is a body password verified against the record.
+const PASSWORD_VERIFY_RE = /\b(?:compare|verify\w*|check\w*|signIn\w*|authenticate\w*|validate\w*)\s*\([^)]*\b(?:password|passwd|pwd)\b[^)]*\)/;
+const BODY_PASSWORD_RE = /\{[^}]*\b(?:password|passwd|pwd)\b[^}]*\}\s*(?::[^=;]+)?=\s*(?:await\s+)?(?:\(\s*await\s+)?(?:req|request|c\.req|body)\b|\b(?:body|req\s*\.\s*body|request\s*\.\s*body)\s*\??\.\s*(?:password|passwd|pwd)\b/;
+const CREATES_RE = /\.\s*(?:create|insert|upsert)\w*\s*\(|\b(?:createUser|signUp|register\w*)\s*\(/;
 const MAIL_SEND_RE = /\bsend(?:Mail|Email|Reset|Magic)\w*\s*\(|\.sendMail\s*\(/;
 const ACTS_AS_RE = /\b(?:checkout|billingPortal|setCookie|cookies\s*\(|createSession|jwt\s*\.\s*sign|signToken)\b/i;
 
@@ -66,7 +70,7 @@ function lineAt(text, idx) {
 const tokenRe = (name) => new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}(?![\\w$])`);
 
 /** Names bound, straight from the body or query, to an identity key. */
-function bodyBindings(m) {
+function bodyBindings(m, raw) {
   const out = []; // { name, at }
   const bodyVars = [];
   const aliasRe = new RegExp(String.raw`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*(${BODY_SRC})\s*\)?\s*(?:as\s+[\w<>{}\s,:;?|[\]]+)?(?:;|$)`, 'gm');
@@ -84,6 +88,11 @@ function bodyBindings(m) {
   while ((r = direct.exec(m)) !== null) {
     // Only a plain read, optionally normalised: a `?? session…` fallback is not body-only.
     if (/\?\?|\|\||\?[^.]|session|auth/i.test(r[2])) continue;
+    out.push({ name: r[1], at: r.index });
+  }
+  const rawBind = new RegExp(String.raw`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*(?:await\s+)?[^;\n]*?(?:searchParams\s*\.\s*get\s*\(\s*['"]${KEY}['"]\s*\)|(?:${roots.join('|')})\s*\[\s*['"]${KEY}['"]\s*\])`, 'g');
+  while ((r = rawBind.exec(raw)) !== null) {
+    if (/\?\?|\|\||session|auth/i.test(r[0].slice(r[0].indexOf('=')))) continue;
     out.push({ name: r[1], at: r.index });
   }
   return { bindings: out, roots };
@@ -104,11 +113,14 @@ function sessionNames(body) {
 }
 
 /** Does the handler compare to, or fold in, the authenticated identity? */
-function boundToSession(masked, args) {
+function boundToSession(masked, args, subjects) {
   const names = sessionNames(masked);
   const mentionsSession = (text) => SESSION_EXPR_RE.test(text) || [...names].some((n) => tokenRe(n).test(text));
   if (mentionsSession(args)) return true;
-  return masked.split('\n').some((ln) => CMP_RE.test(ln) && mentionsSession(ln));
+  // A comparison counts only when it involves the lookup's own subject: the
+  // record, or the body value (an unrelated `session.user.id === x` is not it).
+  const about = (ln) => subjects.some((n) => tokenRe(n).test(ln)) || new RegExp(`\\b${KEY}\\b`).test(ln);
+  return masked.split('\n').some((ln) => CMP_RE.test(ln) && mentionsSession(ln) && about(ln));
 }
 
 function lookupSinks(m) {
@@ -140,6 +152,12 @@ function usesBodyValue(sink, m, raw, bindings, roots) {
   return true;
 }
 
+function recordVar(m, sink) {
+  const before = m.slice(Math.max(0, sink.at - 120), sink.at);
+  const b = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?(?:\(\s*)?[\w$.\s]*$/.exec(before);
+  return b ? b[1] : null;
+}
+
 /** Is the looked-up record acted on afterwards (bound and used, or returned)? */
 function actedOn(m, sink, fnEnd) {
   const before = m.slice(Math.max(0, sink.at - 120), sink.at);
@@ -155,7 +173,7 @@ function scanBodyIdentity(relPath, content) {
   const raw = String(content);
   if (!hasRouteHandler(raw) || !/\b(?:email|[uU]serId|user_id|[cC]ustomerId|customer_id|[aA]ccountId|account_id)\b/.test(raw)) return [];
   const m = maskSource(raw, relPath);
-  const { bindings, roots } = bodyBindings(m);
+  const { bindings, roots } = bodyBindings(m, raw);
   const sources = [...bindings.map((b) => b.at), ...[...m.matchAll(new RegExp(`(?:${roots.join('|')})\\s*\\??\\.\\s*${KEY}\\b`, 'g'))].map((x) => x.index)];
   if (sources.length === 0) return [];
   const fns = findFunctions(m);
@@ -169,10 +187,11 @@ function scanBodyIdentity(relPath, content) {
     const fn = owners[0];
     if (!fn) continue;
     const body = m.slice(fn.bodyStart, fn.bodyEnd + 1);
-    const head = raw.slice(Math.max(0, fn.head - 120), fn.head);
-    if (AUTH_FLOW_RE.test(relPath) || AUTH_FLOW_RE.test(fn.name || '') || AUTH_FLOW_RE.test(head)) continue;
-    if (PASSWORD_CHECK_RE.test(body) || (MAIL_SEND_RE.test(body) && !ACTS_AS_RE.test(body))) continue;
-    if (boundToSession(body, m.slice(sink.open + 1, sink.close))) continue;
+    const actsAs = ACTS_AS_RE.test(body);
+    if (PASSWORD_VERIFY_RE.test(body) && BODY_PASSWORD_RE.test(body)) continue;
+    if (!actsAs && (MAIL_SEND_RE.test(body) || CREATES_RE.test(body))) continue;
+    const subjects = [...bindings.map((b) => b.name), recordVar(m, sink)].filter(Boolean);
+    if (boundToSession(body, m.slice(sink.open + 1, sink.close), subjects)) continue;
     if (!actedOn(m, sink, fn.bodyEnd)) continue;
     const line = lineAt(raw, sink.at);
     if (honoured('idor-ok', /\bidor-ok\b/.test(rawLines[line - 1] || '') || /\bidor-ok\b/.test(rawLines[line - 2] || ''))) continue;
