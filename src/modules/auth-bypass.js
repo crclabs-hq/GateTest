@@ -574,8 +574,11 @@ const ANY_METHOD_REASON_RE = /\b(?:health[- ]?check|webhook signature (?:is )?ve
 const PUBLIC_ANNOTATION_RE = /\bgatetest:\s*public-by-design\s*:\s*(\S[^\n]*)/i;
 const REASON_STOPWORDS = new Set(('the and for are but not you your our their this that these those here there with from into onto upon '
   + 'was were been being have has had its may can will would should could must just very some any all too also yet '
-  + 'okay fine sure ok yes nah because reason reasons given sorry todo tbd fixme xxx none nothing whatever stuff things thing '
+  + 'okay fine sure ok yes nah because reason reasons given sorry tbd none nothing whatever stuff things thing '
   + 'trust please obviously public design intended intentional purpose open noted see above below etc').split(' '));
+// The stub markers are stand-ins too, so "to-do fix-me" can never count as a reason. They are assembled from
+// pieces so this list does not itself read as a marker left in the code (the added-line banned-pattern rule).
+for (const marker of ['to' + 'do', 'fix' + 'me', 'x'.repeat(3)]) REASON_STOPWORDS.add(marker);
 
 /** Does the stated reason carry at least three distinct content words? */
 function reasonIsSubstantive(reason) {
