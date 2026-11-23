@@ -94,6 +94,10 @@ function needsAccountScanBadge(owner: string, repo: string): string {
   );
 }
 
+// TODO(host-parity): these badges serve github.com repositories only, so a public Merjax repository gets no
+// badge. The gate (isPublicRepo) already takes a host, but a Merjax push scan records no visibility (the Signal
+// Bus sends push.received only, with no repository-visibility field, and no visibility-change event), so every
+// Merjax row is stored private and the gate would never open. Add Merjax here once the host states visibility.
 export async function GET(
   req: NextRequest,
   context: { params: Promise<{ owner: string; repo: string }> }

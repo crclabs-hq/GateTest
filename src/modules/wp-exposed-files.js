@@ -31,6 +31,7 @@
  */
 
 const fs = require('fs');
+const { failureDetails } = require('../core/diagnostic');
 const path = require('path');
 const BaseModule = require('./base-module');
 const { redirectReason, learnBaseline, classifyProbe, blockedReason, addNotChecked, fetchPrefix, isWebRoot } = require('./wp-probe-judge');
@@ -132,7 +133,7 @@ class WpExposedFilesModule extends BaseModule {
     if (baseline.notChecked) {
       addNotChecked(result, 'wp-exposed-files:summary', `wpExposedFiles: NOT CHECKED — none of the ${total} `
         + `known-bad paths on ${normalised} could be judged: ${baseline.notChecked}. This is not a clean result; `
-        + 'exposed backups and config files may still be public.');
+        + 'exposed backups and config files may still be public.', baseline.diagnostic);
       return;
     }
 
@@ -155,7 +156,7 @@ class WpExposedFilesModule extends BaseModule {
     } catch (err) {
       // A network failure on one probe does not abort the module, and is not a probe.
       result.addCheck(`wp-exposed-files:probe-error:${entry.path}`, true, {
-        severity: 'info', message: `Could not probe ${entry.path}: ${err.message || err}`,
+        severity: 'info', ...failureDetails(`Could not probe ${entry.path}.`, err),
       });
       tally.errors += 1;
       return;

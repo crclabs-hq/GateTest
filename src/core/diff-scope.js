@@ -91,20 +91,24 @@ function diffScopeEnabled(env = process.env) {
  * @param {string[]} [input.deleted]     repo-relative paths present at base and absent at head
  * @param {number} input.filesInRepo
  * @param {boolean} [input.truncated]    the head read was capped
+ * @param {boolean} [input.changedSetComplete] the changed list is exact and every changed text file was read
+ *   (digests on both sides), whatever the cap cut. A capped repository is exactly the one a whole-tree run cannot
+ *   finish inside the hosted time budget (Tallrig, 8336 files, 2026-11-22: inventory modules never started), so
+ *   with a complete changed set the plan is `diff` and says `treeCapped`; without it a cap still means `full`.
  * @param {object} [input.env]
- * @returns {{scope:'diff', base:string, changed:string[]} | {scope:'full', reason:string}}
+ * @returns {{scope:'diff', base:string, changed:string[], treeCapped?:true} | {scope:'full', reason:string}}
  */
-function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, truncated = false, env = process.env }) {
+function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, truncated = false, changedSetComplete = false, env = process.env }) {
   if (!diffScopeEnabled(env)) return { scope: 'full', reason: `switched off (${DIFF_SCOPE_ENV}=0)` };
   if (!eligible) return { scope: 'full', reason: 'this scan is not a free pull-request or branch scan' };
   if (!base) return { scope: 'full', reason: 'no base commit' };
   if (!Array.isArray(changed)) return { scope: 'full', reason: 'the base tree could not be compared' };
-  if (truncated) return { scope: 'full', reason: 'the repository is over the per-scan file cap' };
+  if (truncated && changedSetComplete !== true) return { scope: 'full', reason: 'the repository is over the per-scan file cap' };
   if (changed.length === 0) return { scope: 'full', reason: 'no changed files found' };
   if (deleted.length > 0) return { scope: 'full', reason: 'the change deletes or renames files' };
   const limit = diffScopeLimit(filesInRepo);
   if (changed.length > limit) return { scope: 'full', reason: `${changed.length} changed files is over the diff-scope limit of ${limit}` };
-  return { scope: 'diff', base, changed: [...changed] };
+  return { scope: 'diff', base, changed: [...changed], ...(truncated ? { treeCapped: true } : {}) };
 }
 
 /**
@@ -170,7 +174,7 @@ function repoWideModules(ranNames, instanceOf, skipList = []) {
  * git host's "could not be read" wording: diff scope is a scope, not a failed
  * read, and the host treats that wording as a could-not-judge verdict.
  *
- * @param {{changedFiles:number, neighbourFiles:number, filesNotChecked:number, repoWideChecks:{ranWholeTree:string[], notRun:string[]}}} d
+ * @param {{changedFiles:number, neighbourFiles:number, filesNotChecked:number, repoWideChecks:{ranWholeTree:string[], notRun:string[]}, treeCapped?:boolean, filesRead?:number, filesInTree?:number}} d
  */
 function diffScopeSentence(d) {
   const n = d.changedFiles;
@@ -179,8 +183,10 @@ function diffScopeSentence(d) {
   const notRun = d.repoWideChecks.notRun.length;
   const bound = d.bounded === true && typeof d.neighboursTotal === 'number'
     ? `; ${d.neighbourFiles} of ${d.neighboursTotal} one-hop neighbours checked (nearest by import distance)` : '';
+  const cap = d.treeCapped === true && Number.isFinite(d.filesRead) && Number.isFinite(d.filesInTree)
+    ? `; the repository is over the per-scan file cap: importing or imported files were looked for only among the ${d.filesRead} of ${d.filesInTree} files read, and the other ${Math.max(0, d.filesInTree - d.filesRead)} were never read` : '';
   const wide = `${ran} repo-wide check${ran === 1 ? '' : 's'} ran on the whole tree` + (notRun > 0 ? ` and ${notRun} ${notRun === 1 ? 'was' : 'were'} not run` : '');
-  return `diff-scoped: ${n} changed file${n === 1 ? '' : 's'}${near} checked${bound}; ${wide}; the other ${d.filesNotChecked} file${d.filesNotChecked === 1 ? ' was' : 's were'} outside this scan`;
+  return `diff-scoped: ${n} changed file${n === 1 ? '' : 's'}${near} checked${bound}${cap}; ${wide}; the other ${d.filesNotChecked} file${d.filesNotChecked === 1 ? ' was' : 's were'} outside this scan`;
 }
 
 module.exports = { DEFAULT_BRANCH_NAMES, defaultBranchName, diffScopeRowDecision, diffScopeLimit, isDiffScopeRow, DIFF_SCOPE_ENV, MAX_CHANGED_FILES, MAX_CHANGED_FRACTION, diffScopeEnabled, planDiffScope, expandOneHop, repoWideModules, diffScopeSentence };

@@ -13,6 +13,7 @@ import { getDb } from "@/app/lib/db";
 
 const composite = require("@/app/lib/health-composite") as {
   AI_RECENT_HOURS: number;
+  judgeAi: (i: { keyConfigured: boolean; provider: "alive" | "dead" | "cannot-tell"; lastCallAt?: string | null; now?: number }) => Reading;
   HEALTH_TTL_SECONDS: number;
   runChecks: (
     probes: Record<string, () => Promise<Reading>>,
@@ -126,29 +127,55 @@ async function probeQueue(): Promise<Reading> {
 }
 
 /**
- * ai (required): the key must be configured (a missing one takes the review
- * and fix paths down), and the proof it works is the last successful AI call
- * the usage ledger recorded — never a live call, which would cost money on
- * every poll. No call inside the window is "unknown": a quiet day and a
- * rejected key look the same from here, and saying so is the honest answer.
+ * ai (required): three readings, none of which spends anything.
+ *   1. the key must be configured (a missing one takes review and fix down);
+ *   2. the provider is asked a free read-only question (list models, the
+ *      secrets-liveness probe, never a model call): accepted is ok, rejected
+ *      (401/403) is down, anything else cannot tell. Cached 15 minutes and
+ *      never more than one in flight, so polling cannot become traffic;
+ *   3. when the provider cannot be asked, the last successful call in the
+ *      usage ledger inside the window proves it; with neither the answer is
+ *      "not-checked", which does not degrade the verdict. The ledger records
+ *      successes only, so a failed call leaves no trace there.
+ * The verdict rule is composite.judgeAi (pure, tested).
  */
-async function probeAi(): Promise<Reading> {
-  if (!envSet("ANTHROPIC_API_KEY")) return { status: "down", reason: "AI provider key not configured" };
-  if (!envSet("DATABASE_URL")) return { status: "unknown", reason: "no call ledger without a database" };
-  let last: string | null = null;
+const AI_PROVIDER_TTL_SECONDS = 900;
+let aiProviderInFlight: Promise<string> | null = null;
+
+const askProviderCached = unstable_cache(
+  async (): Promise<string> => {
+    const { probeLiveness } = require("@/app/lib/secrets/liveness") as {
+      probeLiveness: (name: string, o: { get: (n: string) => string | undefined; timeoutMs: number }) => Promise<string>;
+    };
+    return probeLiveness("ANTHROPIC_API_KEY", { get: (n) => process.env[n], timeoutMs: 1500 });
+  },
+  ["health-ai-provider-v1"],
+  { revalidate: AI_PROVIDER_TTL_SECONDS },
+);
+
+function askProvider(): Promise<string> {
+  if (!aiProviderInFlight) {
+    aiProviderInFlight = askProviderCached().catch(() => "cannot-tell").finally(() => { aiProviderInFlight = null; });
+  }
+  return aiProviderInFlight;
+}
+
+async function lastAiCall(): Promise<string | null> {
+  if (!envSet("DATABASE_URL")) return null;
   try {
     const rows = (await (getDb() as unknown as Sql)`SELECT MAX(occurred_at)::text AS last FROM usage_events WHERE ai_calls > 0`) as Array<{ last: string | null }>;
-    last = Array.isArray(rows) && rows[0] ? rows[0].last : null;
-  } catch (err) {
-    if (missingRelation(err)) return { status: "unknown", reason: "no AI call recorded yet" };
-    return { status: "unknown", reason: "call ledger unreadable" };
+    return Array.isArray(rows) && rows[0] ? rows[0].last : null;
+  } catch {
+    return null;
   }
-  const t = last ? Date.parse(last) : NaN;
-  if (!Number.isFinite(t)) return { status: "unknown", reason: "no AI call recorded yet" };
-  const age = Date.now() - t;
-  const hours = composite.AI_RECENT_HOURS;
-  if (age <= hours * 3_600_000) return { status: "ok", reason: `last successful AI call ${publicStatus.formatAge(age)}` };
-  return { status: "unknown", reason: `no successful AI call in the last ${hours} h (last ${publicStatus.formatAge(age)}); a quiet period and a rejected key look the same from here` };
+}
+
+async function probeAi(): Promise<Reading> {
+  const keyConfigured = envSet("ANTHROPIC_API_KEY");
+  if (!keyConfigured) return composite.judgeAi({ keyConfigured, provider: "cannot-tell" });
+  const provider = (await askProvider()) as "alive" | "dead" | "cannot-tell";
+  const lastCallAt = provider === "cannot-tell" ? await lastAiCall() : null;
+  return composite.judgeAi({ keyConfigured, provider, lastCallAt });
 }
 
 /**
@@ -222,8 +249,8 @@ export const getCheckResults = unstable_cache(
         timeouts: { db: DB_TIMEOUT_MS, queue: DB_TIMEOUT_MS, ai: DB_TIMEOUT_MS, mail: HTTP_TIMEOUT_MS, runtime: HTTP_TIMEOUT_MS },
         // A database that does not answer in time IS down for readiness; a
         // ledger or a remote status document that does not is unverified.
-        onTimeout: { db: "down", queue: "down", ai: "unknown", mail: "down", runtime: "down" },
-        onError: { db: "down", queue: "down", ai: "unknown", mail: "down", runtime: "down" },
+        onTimeout: { db: "down", queue: "down", ai: "not-checked", mail: "down", runtime: "down" },
+        onError: { db: "down", queue: "down", ai: "not-checked", mail: "down", runtime: "down" },
       },
     ),
   ["health-deep-v1"],
@@ -242,8 +269,8 @@ export const getRequiredCheckResults = unstable_cache(
       { db: probeDb, queue: probeQueue, ai: probeAi },
       {
         timeouts: { db: DB_TIMEOUT_MS, queue: DB_TIMEOUT_MS, ai: DB_TIMEOUT_MS },
-        onTimeout: { db: "down", queue: "down", ai: "unknown" },
-        onError: { db: "down", queue: "down", ai: "unknown" },
+        onTimeout: { db: "down", queue: "down", ai: "not-checked" },
+        onError: { db: "down", queue: "down", ai: "not-checked" },
       },
     ),
   ["health-required-v1"],
