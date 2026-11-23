@@ -12,6 +12,7 @@
  */
 
 import { TOTAL_MODULES } from "@/app/lib/module-count";
+import { moduleLabel } from "@/app/lib/module-label";
 
 interface KillTile {
   tool: string;
@@ -198,7 +199,7 @@ function KillTileCard({ tile }: { tile: KillTile }) {
       className="group relative h-32 rounded-xl bg-surface-solid border border-border overflow-hidden transition-all hover:border-accent/40 hover:shadow-lg hover:-translate-y-0.5 focus-within:border-accent/40"
       tabIndex={0}
       role="button"
-      aria-label={`${tile.tool} is replaced by GateTest module ${tile.module}`}
+      aria-label={`${tile.tool} is replaced by GateTest module ${moduleLabel(tile.module)}`}
     >
       {/* Front face — tool name */}
       <div className="absolute inset-0 flex flex-col items-center justify-center p-4 transition-opacity duration-300 group-hover:opacity-0 group-focus-within:opacity-0">

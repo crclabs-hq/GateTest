@@ -102,7 +102,6 @@ const SHRINKING_ALLOWLIST = {
   'how-it-works/opengraph-image.tsx': 15, // OG image PNG generation (Next ImageResponse) — its own fixed canvas, not a themed page
   'opengraph-image.tsx': 8, // same — the site-wide OG image generator
   'api/score/route.ts': 7, // badge SVG bytes served to third parties
-  'lib/public-score.ts': 5, // the grade colours returned as JSON and drawn into the badge
   'api/badge/route.ts': 8, // SVG badge bytes served to READMEs; was 11 until the verdict colours went (badge-cannot-be-forged)
   'api/badge/[repo]/route.ts': 11,
   'badge/[owner]/[repo]/route.ts': 4,
@@ -120,7 +119,8 @@ const SHRINKING_ALLOWLIST = {
   //     idiom appears on a few scan-progress widgets). Each will drop to 0
   //     (or leave this list) the session that page family is restyled. ---
   'components/howitworks/ArchitectureDiagram.tsx': 16, // hand-rolled SVG diagram on /how-it-works
-  'scan/status/page.tsx': 10,
+  'scan/status/page.tsx': 1,
+  'scan/status/ScanResultPanels.tsx': 9,
   'scan/status/ScanStatusPanels.tsx': 1,
   'playground/page.tsx': 1, // 7 until onboarding PR 12: severity is drawn by StateGlyph now, not by rgba accents
   'preview/_components/LiveRun.tsx': 2,

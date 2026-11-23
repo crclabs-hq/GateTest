@@ -90,7 +90,7 @@ const OPTIONAL = [
   "SENTRY_AUTH_TOKEN", "DATADOG_API_KEY", "ROLLBAR_READ_TOKEN",
   "GATETEST_FIX_MODEL", "CONTINUOUS_AI_BUDGET_USD",
   "GATETEST_HOSTED_PARALLEL", "GATETEST_DB_DRIVER", "GATETEST_DB_POOL_MAX", "GATETEST_DB_CONNECT_TIMEOUT_MS", "GATETEST_DB_IDLE_TIMEOUT_MS", "GATETEST_DB_STATEMENT_TIMEOUT_MS",
-  "GATETEST_SCAN_CONCURRENCY",
+  "GATETEST_SCAN_CONCURRENCY", "GATETEST_ENGINE_WORKER_HEAP_MB",
   // Added 2026-09-30 by the catalogue drift test: credentials the web app
   // already reads that no list named, so the secrets panel could not show them.
   "GITHUB_WEBHOOK_SECRET", "GITHUB_MARKETPLACE_WEBHOOK_SECRET",
@@ -170,6 +170,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_DB_CONNECT_TIMEOUT_MS", why: "pg pool: how long to wait for a connection before the query fails visibly — default 10000; ignored on Neon" },
   { name: "GATETEST_DB_IDLE_TIMEOUT_MS", why: "pg pool: how long an idle connection is kept — default 30000; ignored on Neon" },
   { name: "GATETEST_DB_STATEMENT_TIMEOUT_MS", why: "pg pool: server-side statement_timeout so a stuck query frees its connection — default 30000; ignored on Neon" },
+  { name: "GATETEST_ENGINE_WORKER_HEAP_MB", why: "--max-old-space-size of one hosted engine child process, in MB (default 512, scan-memory-budget.js) — never above what fits the web unit's MemoryMax at the configured scan slots; a repository past it is reported not checked (engine:out-of-memory), the site is not affected; a bad value uses the default" },
   { name: "GATETEST_SCAN_CONCURRENCY", why: "hosted scans the box runs at once (scan_slots in scan-queue-store.js) — unset, blank or invalid uses 2, values above 32 are clamped; a bad value never stops the queue" },
   { name: "GITHUB_WEBHOOK_SECRET", why: "GitHub App webhook deliveries (/api/webhook) are refused with 503 — no push/PR scans from GitHub" },
   { name: "GITHUB_MARKETPLACE_WEBHOOK_SECRET", why: "GitHub Marketplace purchase webhook fails closed with 503" },

@@ -189,13 +189,15 @@ export async function runTier(
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : "unknown error";
+      console.error(`[scan-modules] ${name} failed:`, message);
       return {
         name,
         status: "failed",
         checks: 0,
         issues: 1,
         duration: Date.now() - started,
-        details: [`Module error: ${message}`],
+        // The raw message stays in the log; the detail line is authored (customerDetail passes it as written).
+        details: ["Module error: the module could not complete"],
       };
     }
   };

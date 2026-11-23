@@ -27,6 +27,9 @@
 
 const ALL = 'all';
 const REWRITE_EDIT_CAP = 4000;
+// The trace keeps one Int32Array per edit step: up to REWRITE_EDIT_CAP x (2 x cap + 3) x 4 bytes = 128 MB for ONE file
+// in the web process. Past this many bytes of trace the file is treated as rewritten (ALL), like past the edit cap.
+const TRACE_MAX_BYTES = 24 * 1024 * 1024;
 
 function splitLines(text) {
   if (typeof text !== 'string' || text.length === 0) return [];
@@ -54,6 +57,7 @@ function insertedIndices(a, b, cap) {
   const trace = [];
 
   for (let d = 0; d <= limit; d += 1) {
+    if ((d + 1) * size * 4 > TRACE_MAX_BYTES) return null;
     const vd = Int32Array.from(v);
     trace.push(vd);
     for (let k = -d; k <= d; k += 2) {
@@ -123,4 +127,4 @@ function lineInChange(changed, line) {
   return changed.has(line);
 }
 
-module.exports = { changedLines, lineInChange, ALL, REWRITE_EDIT_CAP };
+module.exports = { changedLines, lineInChange, ALL, REWRITE_EDIT_CAP, TRACE_MAX_BYTES };

@@ -41,7 +41,7 @@ const SRC_DIR = path.join(ROOT, 'website', 'app', 'lib');
 const OUT_DIR = path.join(ROOT, 'lib');
 
 /** The roots — everything they require (relatively, transitively) comes too. */
-const ROOTS = ['pr-composer', 'nuclear-diagnoser', 'prompt-injection-guard'];
+const ROOTS = ['pr-composer', 'nuclear-diagnoser', 'prompt-injection-guard', 'customer-scan-payload'];
 
 const RELATIVE_REQUIRE_RE = /\brequire\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g;
 
