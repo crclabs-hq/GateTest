@@ -7,6 +7,7 @@
  * Embeddable badge available at /api/score?owner=X&repo=Y&format=badge
  */
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { cache } from "react";
 import type { Metadata } from "next";
 import { SITE_URL, siteUrl } from "@/app/lib/site-url";
@@ -110,6 +111,12 @@ function GradeRing({ score, grade, color }: { score: number; grade: string; colo
   );
 }
 
+// A well-formed owner and repo: the characters a git host allows in a name, 1-100 long, never `.` or `..`.
+// Anything else (an encoded path, markup, a very long string) is a 404, not a page that prints it back.
+// A name that passes this but exceeds its own host's limits reaches the "invalid" state below.
+const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
+const isName = (v: string) => NAME.test(v) && v !== "." && v !== "..";
+
 export default async function ScorePage({
   params,
   searchParams,
@@ -118,6 +125,7 @@ export default async function ScorePage({
   searchParams: Promise<{ host?: string | string[] }>;
 }) {
   const { owner, repo } = await params;
+  if (!isName(owner) || !isName(repo)) notFound();
   const { host: hostParam } = await searchParams;
   const hostRaw = Array.isArray(hostParam) ? hostParam[0] : hostParam;
   const host = hostRaw === undefined ? "github.com" : supportedHost(hostRaw);
@@ -254,7 +262,7 @@ export default async function ScorePage({
             <div className="font-display text-6xl font-semibold text-muted/30 mb-4" aria-hidden="true">?</div>
             <h2 className="font-display text-2xl font-bold text-foreground mb-2">No scans found</h2>
             <p className="text-foreground-secondary mb-8 [overflow-wrap:anywhere]">
-              There is no public score for {owner}/{repo}. Scores are shown only for public repositories that GateTest has scanned; a private repository&apos;s results are never shown here.
+              There is no public score for {owner}/{repo}. Scores are shown only for public repositories that GateTest has scanned.
             </p>
             <a
               href={cta.href}

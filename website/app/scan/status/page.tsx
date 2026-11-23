@@ -1,7 +1,6 @@
 ﻿"use client";
 
 import { cutOfResponse } from "@/app/lib/scan-outcome";
-import { publicModuleName } from "@/app/lib/module-label";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import FindingsPanel, { type Finding } from "@/app/components/FindingsPanel";
