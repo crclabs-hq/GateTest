@@ -35,22 +35,13 @@ export default function DashboardNav() {
   const isCurrent = (href: string) => (href === "/dashboard" ? pathname === href : pathname === href || pathname?.startsWith(`${href}/`));
 
   return (
-    <nav aria-label="Dashboard" className="px-6 pt-8">
-      <ul className="max-w-4xl mx-auto flex flex-wrap gap-x-1 gap-y-1 border-b border-border pb-3">
-        {DASHBOARD_TABS.filter((t) => !t.operatorOnly || operator).map((t) => {
-          const current = isCurrent(t.href);
-          return (
-            <li key={t.href}>
-              <Link
-                href={t.href}
-                aria-current={current ? "page" : undefined}
-                className={`inline-flex items-center min-h-6 px-3 py-1.5 rounded-full text-sm transition-colors ${current ? "bg-[var(--surface)] text-foreground font-medium" : "text-muted hover:text-foreground"}`}
-              >
-                {t.label}
-              </Link>
-            </li>
-          );
-        })}
+    <nav aria-label="Dashboard" className="cp-nav">
+      <ul>
+        {DASHBOARD_TABS.filter((t) => !t.operatorOnly || operator).map((t) => (
+          <li key={t.href}>
+            <Link href={t.href} aria-current={isCurrent(t.href) ? "page" : undefined}>{t.label}</Link>
+          </li>
+        ))}
       </ul>
     </nav>
   );
