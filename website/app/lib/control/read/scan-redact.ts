@@ -26,7 +26,7 @@ const LOCATION = /^[^\s:]{1,120}:\d{1,7}(?::\d{1,7})?:?/;
 const KEYWORD = /pass(?!ed\b|ing\b|age|through)|pwd|secret|token|key|credential|\bcred|auth|bearer|webhook|private|signature|\bdsn\b|salt/i;
 const ASSIGN_OR_QUOTE = /[:=`"'“”]/;
 const SHAPES: readonly RegExp[] = [
-  /:\/\/[^/\s@]*@/, // URL userinfo
+  /:\/\/[^\s@]*@/, // URL userinfo (a "/" may sit inside the password)
   /\beyJ[A-Za-z0-9_-]*\./, // JWT
   /-----(?:BEGIN|END)\b/, // PEM markers
   /\b(?:[sprx]k|pk)[_-](?:live|test)?[_-]?[A-Za-z0-9]{4,}|whsec_|\bgh[pousr]_|github_pat_|\b(?:AKIA|ASIA)[0-9A-Z]{6,}|\bxox[a-z]-|gtmcp_|\bAIza[0-9A-Za-z_-]{8,}|\bglpat-|\bnpm_[A-Za-z0-9]{8,}/,
