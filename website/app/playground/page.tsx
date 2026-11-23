@@ -7,7 +7,7 @@ import { SITE_URL, badgeUrl } from "@/app/lib/site-url";
 import { withRef } from "@/app/lib/attribution";
 import { landingRef, refHeaders } from "@/app/lib/adoption-client";
 import { Hero, Section } from "../components/v2";
-import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES, HOSTED_FORENSIC_SCAN_MODULES } from "@/app/lib/module-count";
 import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 import { useSalesGate } from "@/app/components/useSalesStatus";
@@ -17,6 +17,7 @@ import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
 import { useFreeSuiteModules } from "./free-suite-context";
 import { ScanProgress, type ProgressViewModel } from "./_components/ScanProgress";
 import { ScanErrorPanel, type ScanErrorViewModel } from "./_components/ScanErrorPanel";
+import { moduleLabel } from "@/app/lib/module-label";
 
 // The severity map (src/core/severity-map.js): one band per finding, with its
 // shape and word — the same answer the CLI's JSON and the PR comment give
@@ -63,6 +64,10 @@ const scanProgress = require("@/app/lib/scan-progress") as {
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { SHARE_RETENTION } = require("@/app/lib/share-retention") as { SHARE_RETENTION: string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const repoUrlLib = require("@/app/lib/repo-url") as {
+  parseHostedRepoUrl: (raw: unknown) => { host: "github" | "gluecron"; owner: string; repo: string } | null;
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scanError = require("@/app/lib/scan-error") as {
   scanErrorView: (code: string, opts?: { retryAt?: string }) => ScanErrorViewModel;
@@ -202,14 +207,6 @@ const EXAMPLE_REPOS = [
   ...(distribution.actionPublic ? [{ label: "crclabs-hq/gatetest", url: SOURCE_REPO_URL }] : []),
 ];
 
-// Display names only. WHICH modules the free suite runs is the engine's
-// answer (useFreeSuiteModules, from the server layout), never a list here.
-const MODULE_LABELS: Record<string, string> = {
-  syntax:      "Syntax validation",
-  lint:        "Lint & style rules",
-  secrets:     "Secret detection",
-  codeQuality: "Code quality analysis",
-};
 
 /** Grey when there is no grade to show — never a colour that reads as a pass. */
 const NO_GRADE_COLOR = "#6b7280";
@@ -340,7 +337,7 @@ function ModuleCard({ mod }: { mod: ModuleResult }) {
       }}
     >
       <div className="flex items-center justify-between gap-2 mb-1">
-        <span className="text-sm font-semibold text-foreground">{MODULE_LABELS[mod.name] || mod.name}</span>
+        <span className="text-sm font-semibold text-foreground">{moduleLabel(mod.name)}</span>
         <StateGlyph state={glyph} label={label} className="text-xs" />
       </div>
       <p className="text-xs text-muted font-mono">{(mod.duration / 1000).toFixed(2)}s engine time · {mod.checks} checks</p>
@@ -363,7 +360,7 @@ function LockedModuleChip({ mod, delay }: { mod: LockedModule; delay: number }) 
   }, [delay]);
   return (
     <div
-      title={`${mod.name}: not in the free suite`}
+      title={`${moduleLabel(mod.name)}: not in the free suite`}
       className="rounded-lg border border-border section-alt px-2.5 py-1.5 flex items-center gap-1.5 transition-all duration-300"
       style={{ opacity: visible ? 1 : 0, transform: visible ? "scale(1)" : "scale(0.9)" }}
     >
@@ -371,7 +368,7 @@ function LockedModuleChip({ mod, delay }: { mod: LockedModule; delay: number }) 
         <rect x="5" y="11" width="14" height="9" rx="1.5" />
         <path d="M8 11V8a4 4 0 0 1 8 0v3" />
       </svg>
-      <span className="text-2xs text-muted font-mono truncate">{mod.name}</span>
+      <span className="text-2xs text-muted truncate">{moduleLabel(mod.name)}</span>
     </div>
   );
 }
@@ -534,7 +531,10 @@ export default function PlaygroundPage() {
   const runScan = useCallback(async (repoUrl: string) => {
     if (scanning) return;
     const cleanUrl = repoUrl.trim().replace(/\.git$/, "");
-    if (!cleanUrl || !/github\.com\/[^/]+\/[^/?#\s]+/.test(cleanUrl)) {
+    // The one repository-URL parser (lib/repo-url.js): over-long input, spaces,
+    // userinfo and a non-GitHub host are all "not a repository URL" here, before any network work.
+    const parsed = repoUrlLib.parseHostedRepoUrl(cleanUrl);
+    if (!cleanUrl || !parsed || parsed.host !== "github") {
       setError(scanError.scanErrorView("bad-url"));
       return;
     }
@@ -589,7 +589,7 @@ export default function PlaygroundPage() {
         } else if (event === "module:end") {
           const d = data as ModuleResult;
           const summary = moduleBandSummary(d);
-          const name = MODULE_LABELS[d.name] || d.name;
+          const name = moduleLabel(d.name);
           if (!moduleWasChecked(d)) addLine("info", `${name} — not checked`);
           else if (summary.worst === null) addLine("pass", `${name} — ${d.checks} checks passed`);
           else addLine(summary.worst === "blocking" ? "fail" : "info", `${name} — ${summary.text}`);
@@ -796,7 +796,7 @@ export default function PlaygroundPage() {
 
         {/* ── Progress — finished modules only, live during a streaming scan ── */}
         {scanning && progressNow.max > 0 && (
-          <ScanProgress view={progressNow} labels={MODULE_LABELS} />
+          <ScanProgress view={progressNow} />
         )}
 
         {/* ── Terminal + Results ──
@@ -961,7 +961,7 @@ export default function PlaygroundPage() {
                             <div className="flex-1 min-w-0 space-y-1">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <StateGlyph state={band.glyphState} label={band.word} className="text-xs font-mono" />
-                                <span className="text-xs font-bold text-muted font-mono">{f.rule && f.rule !== f.module ? `${f.module} · ${f.rule}` : f.module}</span>
+                                <span className="text-xs font-bold text-muted font-mono">{f.rule && f.rule !== f.module ? `${moduleLabel(f.module)} · ${f.rule}` : moduleLabel(f.module)}</span>
                               </div>
                               <p className="text-sm text-foreground-secondary break-all">{f.message}</p>
                               {f.file && (
@@ -1003,7 +1003,7 @@ export default function PlaygroundPage() {
                   <div className="space-y-1">
                     <p className="text-sm font-bold text-foreground">{result.upgradeNote}</p>
                     <p className="text-xs text-muted">
-                      The full scan runs the {FULL_SCAN_MODULES}-module repository suite: N+1 queries, race conditions,
+                      The full scan runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite: N+1 queries, race conditions,
                       money float bugs, TLS bypasses, secret rotation age, PR size enforcement and more.
                     </p>
                   </div>
@@ -1088,13 +1088,13 @@ export default function PlaygroundPage() {
                 icon: "modules",
                 title: freeSuiteModules ? `${freeSuiteModules.length} modules, real results` : "Real modules, real results",
                 body: freeSuiteModules
-                  ? `${freeSuiteModules.map((m) => MODULE_LABELS[m] || m).join(", ")} — the checks that catch the most critical issues.`
+                  ? `${freeSuiteModules.map((m) => moduleLabel(m)).join(", ")} — the checks that catch the most critical issues.`
                   : `The ${FREE_SUITE_LABEL}'s modules, listed by the engine itself — the checks that catch the most critical issues.`,
               },
               {
                 icon: "target",
                 title: "Real checks, real findings",
-                body: `This isn't a canned demo — it runs the same checks a paid Quick Scan does against your actual code. Paid Full, Scan + Fix and Forensic scans run the ${FULL_SCAN_MODULES}-module repository suite (of the ${TOTAL_MODULES}-module engine) on top.`,
+                body: `This isn't a canned demo — it runs the same checks a paid Quick Scan does against your actual code. Paid Full and Scan + Fix scans run the ${HOSTED_FULL_SCAN_MODULES}-module repository suite and Forensic runs ${HOSTED_FORENSIC_SCAN_MODULES} (of the ${TOTAL_MODULES}-module engine) on top.`,
               },
               {
                 icon: "clock",

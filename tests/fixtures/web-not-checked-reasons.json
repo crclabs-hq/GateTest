@@ -1,0 +1,53 @@
+{
+ "capturedFrom": "https://gatetest.io/web?url=https%3A%2F%2Fexample.com%2F on 2026-11-22 (raw notCheckedReasons, verbatim)",
+ "notChecked": [
+  {
+   "module": "tlsSecurity",
+   "reason": "this module reads source code for TLS-validation bypass patterns (rejectUnauthorized:false, verify=False, …) — inspecting a live certificate/protocol needs a raw socket connection, which the shared page fetch for this scan does not make)"
+  },
+  {
+   "module": "performance",
+   "reason": "Lighthouse audit NOT run: hosted scans never execute anything from the scanned repository (npx would resolve it from your repository). It runs where you run it yourself: the CLI or the GitHub Action.)"
+  },
+  {
+   "module": "runtimeErrors",
+   "reason": "Browser launch failed (browserType.launch: Executable doesn't exist at /var/lib/gatetest/.cache/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-linux64/chrome-headless-shell ╔════════════════════════════════════════════════════════════╗ ║ Looks like Playwright was just installed or updated. ║ ║ Please run the following command to download new browsers: ║ ║ ║ ║ npx playwright install ║ ║ ║ ║ <3 Playwright Team ║ ╚════════════════════════════════════════════════════════════╝) — environment likely lacks chromium binaries.)"
+  },
+  {
+   "module": "explorer",
+   "reason": "Skipped autonomous exploration — this scanner has no browser installed. Nothing was checked, and this says nothing about the target site. To enable it locally: npm install playwright && npx playwright install chromium)"
+  },
+  {
+   "module": "visualRegression",
+   "reason": "Browser launch failed (browserType.launch: Executable doesn't exist at /var/lib/gatetest/.cache/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-linux64/chrome-headless-shell ╔════════════════════════════════════════════════════════════╗ ║ Looks like Playwright was just installed or updated. ║ ║ Please run the following command to download new browsers: ║ ║ ║ ║ npx playwright install ║ ║ ║ ║ <3 Playwright Team ║ ╚════════════════════════════════════════════════════════════╝) — environment likely lacks chromium binaries.)"
+  },
+  {
+   "module": "interactiveElements",
+   "reason": "Browser launch failed (browserType.launch: Executable doesn't exist at /var/lib/gatetest/.cache/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-linux64/chrome-headless-shell ╔════════════════════════════════════════════════════════════╗ ║ Looks like Playwright was just installed or updated. ║ ║ Please run the following command to download new browsers: ║ ║ ║ ║ npx playwright install ║ ║ ║ ║ <3 Playwright Team ║ ╚════════════════════════════════════════════════════════════╝) — environment likely lacks chromium binaries.)"
+  },
+  {
+   "module": "performanceBudget",
+   "reason": "Browser launch failed (browserType.launch: Executable doesn't exist at /var/lib/gatetest/.cache/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-linux64/chrome-headless-shell ╔════════════════════════════════════════════════════════════╗ ║ Looks like Playwright was just installed or updated. ║ ║ Please run the following command to download new browsers: ║ ║ ║ ║ npx playwright install ║ ║ ║ ║ <3 Playwright Team ║ ╚════════════════════════════════════════════════════════════╝) — environment likely lacks chromium binaries.)"
+  },
+  {
+   "module": "mobileRendering",
+   "reason": "Browser launch failed (browserType.launch: Executable doesn't exist at /var/lib/gatetest/.cache/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-linux64/chrome-headless-shell ╔════════════════════════════════════════════════════════════╗ ║ Looks like Playwright was just installed or updated. ║ ║ Please run the following command to download new browsers: ║ ║ ║ ║ npx playwright install ║ ║ ║ ║ <3 Playwright Team ║ ╚════════════════════════════════════════════════════════════╝) — environment likely lacks chromium binaries.)"
+  },
+  {
+   "module": "formTesting",
+   "reason": "Browser launch failed (browserType.launch: Executable doesn't exist at /var/lib/gatetest/.cache/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-linux64/chrome-headless-shell ╔════════════════════════════════════════════════════════════╗ ║ Looks like Playwright was just installed or updated. ║ ║ Please run the following command to download new browsers: ║ ║ ║ ║ npx playwright install ║ ║ ║ ║ <3 Playwright Team ║ ╚════════════════════════════════════════════════════════════╝) — environment likely lacks chromium binaries.)"
+  },
+  {
+   "module": "consoleErrors",
+   "reason": "Browser launch failed (browserType.launch: Executable doesn't exist at /var/lib/gatetest/.cache/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-linux64/chrome-headless-shell ╔════════════════════════════════════════════════════════════╗ ║ Looks like Playwright was just installed or updated. ║ ║ Please run the following command to download new browsers: ║ ║ ║ ║ npx playwright install ║ ║ ║ ║ <3 Playwright Team ║ ╚════════════════════════════════════════════════════════════╝) — environment likely lacks chromium binaries.)"
+  },
+  {
+   "module": "designSystemCompliance",
+   "reason": "Browser launch failed (browserType.launch: Executable doesn't exist at /var/lib/gatetest/.cache/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-linux64/chrome-headless-shell ╔════════════════════════════════════════════════════════════╗ ║ Looks like Playwright was just installed or updated. ║ ║ Please run the following command to download new browsers: ║ ║ ║ ║ npx playwright install ║ ║ ║ ║ <3 Playwright Team ║ ╚════════════════════════════════════════════════════════════╝) — environment likely lacks chromium binaries.)"
+  },
+  {
+   "module": "crossBrowser",
+   "reason": "No browser engine could be launched — cross-browser comparison skipped entirely. chromium: browserType.launch: Executable doesn't exist at /var/lib/gatetest/.cache/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-linux64/chrome-headless-shell; firefox: browserType.launch: Executable doesn't exist at /var/lib/gatetest/.cache/ms-playwright/firefox-1522/firefox/firefox; webkit: browserType.launch: Executable doesn't exist at /var/lib/gatetest/.cache/ms-playwright/webkit-2287/pw_run.sh"
+  }
+ ]
+}

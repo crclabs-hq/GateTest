@@ -29,6 +29,7 @@ const { BLOCK_THRESHOLD, isBlockingFinding, foldBlockingChecks } = require('./co
 const { suggestLine } = require('./ignore-file');
 const { toPosix } = require('./repo-path');
 const { bandOf } = require('./severity-map');
+const { cleanFindingText } = require('./finding-text');
 
 const SEVERITY_RANK = { error: 0, warning: 1, info: 2 };
 
@@ -85,7 +86,7 @@ function ruleKeyOf(name, file) {
 }
 
 function normPath(p) {
-  return p ? toPosix(p) : null;
+  return p ? cleanFindingText(toPosix(p)) : null;
 }
 
 /**
@@ -112,6 +113,8 @@ function normalizeFindings(results, opts = {}) {
       // customer explicitly dismissed.
       if (!c || c.passed || c.suppressed) continue;
       const severity = (c.severity || 'error').toLowerCase();
+      // Text from a scanned file never reaches a finding raw (finding-text.js); identity for normal text.
+      const name = cleanFindingText(c.name);
       const file = normPath(c.file || c.filePath || (c.details && !Array.isArray(c.details) && c.details.file) || null);
       const line = Number(c.line || (c.details && !Array.isArray(c.details) && c.details.line) || 0) || null;
       const confidence = typeof c.confidence === 'number' ? c.confidence : 1;
@@ -119,9 +122,9 @@ function normalizeFindings(results, opts = {}) {
       // TestResult.addCheck — this is a read, never a second definition.
       const verdictSource = c.verdictSource || 'deterministic';
       findings.push({
-        id: `${mod}:${c.name}`,
+        id: `${mod}:${name}`,
         module: mod,
-        rule: ruleKeyOf(c.name, c.file),
+        rule: ruleKeyOf(name, cleanFindingText(c.file)),
         severity: SEVERITY_RANK[severity] === undefined ? 'info' : severity,
         confidence,
         verdictSource,
@@ -156,13 +159,15 @@ function normalizeFindings(results, opts = {}) {
         // Per-page crawl attribution (#815): every crawled page URL this
         // one finding was folded from (`BaseModule#_foldLivePages`);
         // `file` is the first of them. Absent on every other finding.
-        ...(Array.isArray(c.pages) && c.pages.length > 0 ? { pages: c.pages.slice() } : {}),
-        message: String(c.message || c.name || ''),
-        suggestion: c.suggestion || c.fix || null,
+        ...(Array.isArray(c.pages) && c.pages.length > 0 ? { pages: c.pages.map(cleanFindingText) } : {}),
+        message: cleanFindingText(String(c.message || c.name || '')),
+        // The raw reason a failure check could not run (src/core/diagnostic.js): local output only.
+        ...(typeof c.diagnostic === 'string' && c.diagnostic ? { diagnostic: cleanFindingText(c.diagnostic) } : {}),
+        suggestion: cleanFindingText(c.suggestion || c.fix || null),
         // Verified code quote (AI findings pass an evidence gate before
         // this field is populated) — reporters attach it so the reader
         // never takes an AI finding on faith (advancement #5).
-        evidence: typeof c.evidence === 'string' && c.evidence ? c.evidence : null,
+        evidence: typeof c.evidence === 'string' && c.evidence ? cleanFindingText(c.evidence) : null,
         // classify on the message AND the rule name — a taint sink is named
         // `taint:sink:eval` while its message talks about flows, not eval().
         // A check that appends EXPLANATION to its message (why a proof was
@@ -174,7 +179,7 @@ function normalizeFindings(results, opts = {}) {
         // The exact .gatetestignore line for this one finding (move 25) —
         // computed once here so the CLI, the PR comment and the report all
         // offer the same line, and one the matcher is known to honour.
-        ignoreLine: suggestLine({ module: mod, name: c.name, ruleKey: ruleKeyOf(c.name, c.file), file }),
+        ignoreLine: suggestLine({ module: mod, name, ruleKey: ruleKeyOf(name, cleanFindingText(c.file)), file }),
       });
       const added = findings[findings.length - 1];
       if (added.blocking) blockingEntries.push({ finding: added, check: c });

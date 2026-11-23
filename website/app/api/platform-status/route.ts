@@ -8,18 +8,16 @@ import { getDb } from "@/app/lib/db";
 import * as tallrigPushEventStore from "@/app/lib/tallrig-push-event-store";
 import * as pullDeployStatus from "@/app/lib/pull-deploy-status";
 import * as engineBuild from "@/app/lib/engine-build";
-import * as backupStatus from "@/app/lib/backup-status";
 // The one definition of the patch clocks (engine and site share it; no website copy).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { liveMemoryBudget } = require("../../lib/scan-memory-live") as { liveMemoryBudget: () => Record<string, number | boolean | string | null> };
 import * as patchSla from "../../../../src/core/patch-sla";
 import * as dbHealth from "@/app/lib/db-health";
 import * as schemaStatus from "@/app/lib/migrate/status";
 import * as migrateAdapter from "@/app/lib/migrate/adapter";
 import { readConsoleSchemaStatus } from "@/app/lib/control/migrate";
 import type { Sql as ControlSql } from "@/app/lib/control/contracts";
-import * as selfScanStore from "@/app/lib/control/stores/self-scan";
-const selfScanStatus = require("@/app/lib/self-scan-status");
-import * as platformHealth from "@/app/lib/platform-health";
-import { getRequiredCheckResults, composeHealth, type Verdict } from "@/app/lib/health-deep";
+import { readPlatformHealth } from "@/app/lib/platform-health-read";
 
 // The build stamp comes from the ONE definition every surface imports
 // (app/lib/engine-build.js), read per request: the real git SHA baked at
@@ -87,16 +85,6 @@ export async function GET() {
   // ADR-015 section 8.4: the console migrations the deploy applied, beside `schema`. Read-only,
   // never throws; a fixed-vocabulary reason, never a driver message or a path.
   const consoleSchema = await readConsoleSchemaStatus(() => getDb() as unknown as ControlSql);
-  // `healthy` is derived, never typed (AUDIT-4): the required deep-health checks and the
-  // backups, by the rule in lib/platform-health.js. A read that cannot be made is
-  // "cannot tell", which is not healthy. The deploy scripts read only `commit` and the
-  // HTTP status from this document, never `healthy` (tests/platform-status-healthy.test.js).
-  let verdict: Verdict | null = null;
-  try {
-    verdict = composeHealth(await getRequiredCheckResults());
-  } catch {
-    verdict = null;
-  }
   // GT-S.18 (Doctrine 15): days behind the Node and Postgres patch floors. No network here:
   // the floors file is regenerated nightly; a missing or stale one reads not_checked.
   // readPatchBlock never throws (an unreadable server_version is postgres not_checked).
@@ -107,17 +95,12 @@ export async function GET() {
     // not checked — no database connection: postgres reads not_checked below, node is still judged.
   }
   const patch = await patchSla.readPatchBlock({ sql: patchSql });
-  const backups = backupStatus.readBackupStatus();
-  // When the self-scan was last published, and for which commit (current / stale / not_checked).
-  // Published by gatetest-self-scan.service (scripts/self-scan-if-stale.js), not by the deploy; never throws.
-  let selfScan;
-  try {
-    const latest = await selfScanStatus.getLatestStatusDurable({ store: selfScanStore, sql: patchSql });
-    selfScan = selfScanStatus.describePublication({ latest, deployedCommit: commit });
-  } catch {
-    selfScan = { status: "not_checked", reason: "not checked: the self-scan read failed" };
-  }
-  const { healthy, healthReasons, healthNotes } = platformHealth.computePlatformHealth({ verdict, backups, selfScan, builtAt });
+  // `healthy` is derived, never typed (AUDIT-4), by the ONE reader shared with /api/status
+  // (lib/platform-health-read.ts): the required deep-health checks and the backups, by the
+  // rule in lib/platform-health.js. A read that cannot be made is "cannot tell", which is not
+  // healthy. The deploy scripts read only `commit` and the HTTP status from this document,
+  // never `healthy` (tests/platform-status-healthy.test.js).
+  const { backups, selfScan, healthy, healthReasons, healthNotes } = await readPlatformHealth({ sql: patchSql, commit, builtAt });
 
   return NextResponse.json(
     {
@@ -137,6 +120,10 @@ export async function GET() {
       backups,
       selfScan,
       patch,
+      // The memory budget as this box really is (scan-memory-live.js): the process's own cgroup limits, the web RSS, the engine
+      // child heap and concurrency, whether the configured budget holds (true, false, not_checked) and whether the unit file
+      // with the expected limits is applied (unitApplied). Never throws.
+      memory: readMemoryBudget(),
       database: { oldestTransaction },
       schema,
       consoleSchema,
@@ -148,4 +135,18 @@ export async function GET() {
       },
     },
   );
+}
+
+/** The live memory budget (scan-memory-live.js), or not_checked when it cannot be computed: a status read never fails on it. */
+function readMemoryBudget() {
+  try {
+    const m = liveMemoryBudget();
+    return {
+      cgroupMaxMb: m.cgroupMaxMb, cgroupHighMb: m.cgroupHighMb, webRssMb: m.webRssMb, webHeapLimitMb: m.webHeapLimitMb,
+      childHeapMb: m.childHeapMb, concurrent: m.concurrent, plannedPeakMb: m.plannedPeakMb, slots: m.slots,
+      holds: m.holds, unitApplied: m.unitApplied,
+    };
+  } catch {
+    return { holds: "not_checked" as const, unitApplied: "not_checked" as const };
+  }
 }

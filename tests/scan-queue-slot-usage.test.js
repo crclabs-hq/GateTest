@@ -21,6 +21,7 @@ const assert = require('node:assert/strict');
 
 const store = require('../website/app/lib/scan-queue-store.js');
 const { loadTsRoute } = require('./helpers/load-ts-route');
+const { loadHealthReader } = require('./helpers/platform-health-reader');
 
 const { classifySlotUsage, readSlotUsage, getQueueStats, SLOT_STALE_SECONDS, MAX_ATTEMPTS } = store;
 
@@ -226,6 +227,7 @@ describe('GET /api/status — queue.slots is on the wire', () => {
       '@/app/lib/admin-auth': { isAdminRequestAsync: () => true },
       '@/app/lib/admin-signin-posture': { adminSigninPosture: () => ({ emails: false, usernames: false, password: false, note: 'fixture' }) },
       '@/app/lib/scan-worker': { isAuthorisedTick: () => true },
+      '@/app/lib/platform-health-read': loadHealthReader(),
       '@/app/lib/db': { getDb: () => { if (dbThrows) throw new Error('DATABASE_URL is not set.'); return sql; } },
     });
     return GET({ url: 'https://gatetest.example/api/status', headers: { get: () => null } });
@@ -258,11 +260,11 @@ describe('GET /api/status — queue.slots is on the wire', () => {
 
   it('the whole queue read failing says the slots were not checked too — they are never silently absent', async () => {
     const res = await status(fakeSql({ counts: () => { throw new Error('connection reset'); } }));
-    assert.match(res.body.queue.error, /connection reset/);
+    assert.equal(res.body.queue.error, 'queue stats unavailable', 'the public status body carries the authored sentence; the exception goes to the log');
     assert.deepEqual(res.body.queue.slots, { checked: false, reason: 'not checked: the queue read failed' });
     const noDb = await status(null, { dbThrows: true });
     assert.equal(noDb.body.queue.slots.checked, false);
-    assert.match(noDb.body.queue.error, /DATABASE_URL/);
+    assert.equal(noDb.body.queue.error, 'queue stats unavailable', 'no environment variable name in the public status body');
   });
 });
 

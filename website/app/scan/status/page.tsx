@@ -1,6 +1,8 @@
 ﻿"use client";
 
-import { notCheckedNotices } from "@/app/lib/scan-not-checked";
+import { customerFailure, customerReason } from "@/app/lib/not-checked-copy";
+import { customerApiError } from "@/app/lib/api-error";
+import { moduleLabel } from "@/app/lib/module-label";
 import { cutOfResponse } from "@/app/lib/scan-outcome";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
@@ -9,57 +11,16 @@ import ForensicFindingsTable, { forensicRowsFromModules } from "@/app/components
 import { isForensicModule } from "@/app/lib/forensic-scan";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
 import LiveScanTerminal from "@/app/components/LiveScanTerminal";
-import { IconLock } from "@/app/components/v2/Icons";
-import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import REGISTRY_MODULES from "@/app/lib/mcp-remote-modules.json";
 import { extractIssuesFromModules, type UnparseableIssue } from "@/app/lib/issue-extractor";
-import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { useSalesStatus } from "@/app/components/useSalesStatus";
 import { refHeaders } from "@/app/lib/adoption-client";
 import { decideScanLink, paramsFromSearch } from "./scan-link";
-
-interface ModuleResult {
-  name: string;
-  status: "passed" | "failed" | "skipped" | "pending" | "running";
-  checks: number;
-  issues: number;
-  duration: number;
-  details?: string[];
-  skipped?: string;
-}
-
-interface FixableIssue {
-  file: string;
-  issue: string;
-  module: string;
-}
-
-interface ScanResult {
-  status: "complete" | "failed" | "expired";
-  modules: ModuleResult[];
-  totalModules: number;
-  completedModules: number;
-  totalIssues: number;
-  totalFixed: number;
-  duration: number;
-  repoUrl?: string;
-  tier?: string;
-  error?: string;
-  canRetry?: boolean;
-  fixableIssues?: FixableIssue[];
-  /** What the engine actually covered — /api/scan/run `coverage`. */
-  coverage?: { filesAnalysed: number | null; filesInRepo: number | null; truncated: boolean; engine: string | null; licensedNotChecked?: { module: string; label: string; reason: string }[] };
-  /** GT-3.12: the time budget cut the run, or (GT-F.94) a module did not complete and `partial.crashed` names it. `partial.sentence` is the one sentence every surface prints. */
-  partial?: { status: "PARTIAL" | "NOT_CHECKED"; ran: number; intended: number; deferred: number; seconds: number | null; crashed?: string[]; sentence: string } | null;
-  checked?: "full" | "partial" | "not_checked";
-  /** GT-F.99: a CI fix that could not run for this repository (`ci_fix.not_checked`); absent when none. */
-  ciFix?: { status: "not_checked"; sentence: string } | null;
-  /** The engine's verdict and what the budget never started (`deferred[].module`): names the modules that did not run. */
-  engineMeta?: { gateStatus?: string; deferred?: Array<{ module: string }> } | null;
-}
-
-/** How many module names the partial-scan notice lists before "and N more". */
-const NOT_RUN_LISTED = 12;
+import { type FixResult, type ModuleResult, type ScanResult } from "./scan-state";
+import { ModuleRows, FixResultPanel, ScanNotFound, ScanHeader, EndStatePanels } from "./ScanStatusPanels";
+import { FixAuthPanel } from "./FixAuthPanel";
+import { UpgradeCards } from "./UpgradeCards";
 
 /** The notice when a cut response sent no sentence: names the module(s) that did not complete, else the time budget (GT-F.94: a crash is never blamed on the budget). */
 function cutFallbackSentence(crashed: string[] | undefined): string {
@@ -68,58 +29,6 @@ function cutFallbackSentence(crashed: string[] | undefined): string {
   }
   return "The scan was cut short by its time budget — this is not a pass.";
 }
-
-interface BudgetSummary {
-  spentUsd: number;
-  capUsd: number;
-  capReached: boolean;
-  capKind: "ai-budget" | "time" | "invocations" | null;
-  filesFixed: number;
-  filesRemaining: number;
-  allHighSeverityCovered: boolean;
-  retry: { kind: string; message: string };
-}
-
-interface FixResult {
-  status: string;
-  prUrl?: string;
-  prNumber?: number;
-  branch?: string;
-  filesFixed?: number;
-  issuesFixed?: number;
-  message?: string;
-  error?: string;
-  errors?: string[];
-  failedFiles?: Array<{ file: string; issues: string[]; reason: string }>;
-  budget?: BudgetSummary;
-  /** HTTP status of the fix response — 402 = budget reached, nothing shipped (a free re-run, not a failure). */
-  httpStatus?: number;
-}
-
-const MODULE_LABELS: Record<string, string> = {
-  syntax: "Syntax validation",
-  lint: "Linting checks",
-  secrets: "Secret detection",
-  codeQuality: "Code quality",
-  security: "Security scan",
-  accessibility: "Accessibility audit",
-  seo: "SEO validation",
-  links: "Link checking",
-  compatibility: "Compatibility",
-  dataIntegrity: "Data integrity",
-  documentation: "Documentation",
-  performance: "Performance",
-  aiReview: "AI code review",
-  fakeFixDetector: "Fake-fix detector",
-  dependencyFreshness: "Dependency freshness",
-  maliciousDeps: "Malicious deps (supply-chain)",
-  licenses: "License compliance",
-  iacSecurity: "IaC security (Docker/K8s/TF)",
-  ciHardening: "CI/CD hardening",
-  migrations: "SQL migration safety",
-  authFlaws: "Auth flaws",
-  flakyTests: "Flaky-test detector",
-};
 
 export default function ScanStatus() {
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
@@ -323,7 +232,7 @@ export default function ScanStatus() {
       const data = await res.json() as FixResult;
       setFixResult({ ...data, httpStatus: res.status });
     } catch (err) {
-      setFixError(err instanceof Error ? err.message : "Fix failed");
+      setFixError(customerApiError(null, "Fix failed. Please try again."));
     } finally {
       setFixing(false);
     }
@@ -343,7 +252,7 @@ export default function ScanStatus() {
         window.location.href = data.checkoutUrl;
       } else {
         // Say why (e.g. sales paused) instead of silently resetting the button.
-        setUpgradeError(data.error || "Could not start checkout. Please try again.");
+        setUpgradeError(customerApiError(data, "Could not start checkout. Please try again."));
         setUpgradingToFix(false);
       }
     } catch {
@@ -377,104 +286,21 @@ export default function ScanStatus() {
   const isEndState = isComplete || isFailed || isExpired;
   const loading = !hydrated || (!scanResult && !params.repo);
   const displayModules = scanResult ? scanResult.modules : animModules;
+  const onRerun = () => {
+    setScanResult(null);
+    setScanning(true);
+    scanTriggered.current = false;
+    setAnimIndex(0);
+    startTimeRef.current = Date.now();
+  };
   const displayProgress = scanResult ? 100 : Math.min(Math.round((animIndex / Math.max(animModules.length, 1)) * 95) + 5, 95);
 
-  if (noScan && !scanResult) {
-    return (
-      <main className="flex-1 bg-background px-6 py-12 sm:py-16">
-        <div className="max-w-3xl mx-auto text-center" data-testid="scan-not-found">
-          <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium mb-5 bg-slate-50 border border-slate-200 text-slate-700">
-            <span className="w-2 h-2 rounded-full bg-slate-400" />
-            No scan found
-          </div>
-          <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight mb-3 text-foreground">
-            We couldn&apos;t find a scan for this link
-          </h1>
-          <p className="text-sm text-muted mb-8">
-            This page needs a scan link, and the one you opened is missing or doesn&apos;t match any scan.
-            Start a new scan to get a fresh link.
-          </p>
-          <div className="flex flex-wrap gap-3 justify-center">
-            <Link href="/#pricing" className="btn-primary px-6 py-3 text-sm">Start a scan</Link>
-            <Link href="/" className="px-6 py-3 text-sm rounded-xl border border-border">Back to GateTest</Link>
-          </div>
-        </div>
-      </main>
-    );
-  }
+  if (noScan && !scanResult) return <ScanNotFound />;
 
   return (
     <main className="flex-1 bg-background px-6 py-12 sm:py-16">
       <div className={`${isComplete && (scanResult?.totalIssues || 0) > 0 ? "max-w-4xl" : "max-w-3xl"} mx-auto transition-all duration-300`}>
-        {/* Header */}
-        <div className="text-center mb-8">
-          <div className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-sm font-medium mb-5 ${
-            cut ? "bg-slate-50 border border-slate-200 text-slate-700" :
-            isComplete ? "bg-green-50 border border-green-200 text-green-700" :
-            isExpired ? "bg-slate-50 border border-slate-200 text-slate-700" :
-            isFailed ? "bg-amber-50 border border-amber-200 text-amber-700" :
-            "bg-amber-50 border border-amber-200 text-amber-700"
-          }`}>
-            <span className={`w-2 h-2 rounded-full ${
-              cut ? "bg-slate-400" :
-              isComplete ? "bg-green-500" :
-              isExpired ? "bg-slate-400" :
-              isFailed ? "bg-amber-500" : "bg-amber-500 animate-pulse"
-            }`} />
-            {cut ? (cut.status === "NOT_CHECKED" ? "Not checked" : "Partial scan") :
-             isComplete ? "Scan Complete" :
-             isExpired ? "Session Expired" :
-             isFailed ? "Scan Failed" :
-             loading ? "Loading scan" : "Scanning..."}
-          </div>
-
-          <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight mb-3 text-foreground">
-            {isComplete ? (
-              (scanResult?.totalIssues || 0) === 0
-                ? (cut ? (cut.status === "NOT_CHECKED" ? "Not Checked" : "Partial Scan") : "All Clear")
-                : `${scanResult?.totalIssues} Issue${(scanResult?.totalIssues || 0) > 1 ? "s" : ""} Found${cut ? " (partial scan)" : ""}`
-            ) : isExpired ? "Session Expired" :
-               isFailed ? "Scan Failed" :
-               loading ? "Loading your scan" : "Scanning..."}
-          </h1>
-
-          {params.repo && (
-            <p className="text-sm text-muted font-mono">{params.repo}</p>
-          )}
-          <p className="mt-2 text-xs text-muted flex items-center justify-center gap-1.5">
-            <IconLock size={12} className="shrink-0" />Your source is held only while the scan runs and never stored; findings stay in your scan history.
-          </p>
-          {/* Not checked — a fallback engine or the file cap must never wear "All Clear" unqualified. */}
-          {cut && (
-            <div role="status" className="mt-4 rounded-xl border border-border bg-[var(--surface-solid)] p-3 text-left text-sm text-foreground">
-              <p className="font-semibold">{cut.status === "NOT_CHECKED" ? "Not checked" : "Partial scan"} — not a pass</p>
-              {cut.sentence && <p className="mt-1">{cut.sentence}</p>}
-              {notRun.length > 0 && (
-                <p className="mt-1" data-not-run>
-                  Did not run: {notRun.slice(0, NOT_RUN_LISTED).join(", ")}{notRun.length > NOT_RUN_LISTED ? ` and ${notRun.length - NOT_RUN_LISTED} more` : ""}.
-                </p>
-              )}
-              <p className="mt-1 text-muted">
-                Rerun the scan, or contact{" "}
-                <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
-              </p>
-            </div>
-          )}
-          {scanResult?.ciFix && (
-            <div role="status" data-ci-fix-not-checked className="mt-4 rounded-xl border border-border bg-[var(--surface-solid)] p-3 text-left text-sm text-foreground">
-              <p className="font-semibold">CI fix not checked</p>
-              <p className="mt-1">{scanResult.ciFix.sentence}</p>
-            </div>
-          )}
-          {isComplete && notCheckedNotices(scanResult?.coverage).length > 0 && (
-            <div role="status" className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-left text-sm text-foreground">
-              <p className="font-semibold">Not everything was checked</p>
-              <ul className="mt-1 list-disc pl-5 space-y-1">
-                {notCheckedNotices(scanResult?.coverage).map((line: string) => <li key={line}>{line}</li>)}
-              </ul>
-            </div>
-          )}
-        </div>
+        <ScanHeader cut={cut} isComplete={isComplete} isExpired={isExpired} isFailed={isFailed} loading={loading} scanResult={scanResult} params={params} notRun={notRun} />
 
         {/* Progress — never rendered before the client knows there is a scan */}
         {!loading && (
@@ -518,7 +344,7 @@ export default function ScanStatus() {
                     totalIssues: data?.totalIssues || 0,
                     totalFixed: data?.totalFixed || 0,
                     duration: data?.duration || 0,
-                    error: data?.error || `Scan returned unexpected state: ${data?.status || "none"}`,
+                    error: data?.error ? customerReason(data.error, undefined, "failed") : `Scan returned unexpected state: ${data?.status || "none"}`,
                   });
                 } else {
                   setScanResult(data);
@@ -543,76 +369,7 @@ export default function ScanStatus() {
         )}
 
         {/* Module list — clean cards, not terminal */}
-        <div className="space-y-2 mb-8">
-          {displayModules.map((mod) => {
-            const label = MODULE_LABELS[mod.name] || mod.name;
-            return (
-              <div key={mod.name}
-                className={`flex items-center gap-3 p-3 rounded-xl border transition-all ${
-                  mod.status === "passed" ? "bg-[var(--surface-solid)] border-green-100" :
-                  mod.status === "failed" ? "bg-amber-50/50 border-amber-200" :
-                  mod.status === "running" ? "bg-amber-50/50 border-amber-200" :
-                  mod.status === "skipped" ? "bg-slate-50 border-slate-200" :
-                  "bg-surface-dark border-border opacity-50"
-                } ${mod.status !== "pending" ? "slide-in" : ""}`}>
-
-                {/* Status icon */}
-                <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 text-sm font-bold ${
-                  mod.status === "passed" ? "bg-green-100 text-green-600" :
-                  mod.status === "failed" ? "bg-amber-100 text-amber-600" :
-                  mod.status === "running" ? "bg-amber-100 text-amber-600" :
-                  mod.status === "skipped" ? "bg-slate-100 text-slate-500" :
-                  "bg-surface-dark text-muted"
-                }`}>
-                  {mod.status === "passed" ? "✓" :
-                   mod.status === "failed" ? "!" :
-                   mod.status === "skipped" ? "–" :
-                   mod.status === "running" ? <span className="w-3 h-3 border-2 border-amber-600 border-t-transparent rounded-full animate-spin" /> :
-                   "○"}
-                </div>
-
-                {/* Module name */}
-                <div className="flex-1 min-w-0">
-                  <span className={`font-medium text-sm ${
-                    mod.status === "passed" ? "text-foreground" :
-                    mod.status === "failed" ? "text-amber-700" :
-                    mod.status === "running" ? "text-amber-700" :
-                    mod.status === "skipped" ? "text-slate-600" :
-                    "text-muted"
-                  }`}>{label}</span>
-
-                  {/* Issue details inline */}
-                  {mod.status === "failed" && mod.details && mod.details.length > 0 && (
-                    <div className="mt-1 space-y-0.5">
-                      {mod.details.map((d, i) => (
-                        <p key={i} className="text-xs text-amber-500 font-mono truncate">{d}</p>
-                      ))}
-                    </div>
-                  )}
-                  {mod.status === "skipped" && mod.skipped && (
-                    <p className="mt-1 text-xs text-slate-500 truncate">{mod.skipped}</p>
-                  )}
-                </div>
-
-                {/* Right side info */}
-                <div className="text-right shrink-0">
-                  {mod.status === "passed" && (
-                    <span className="text-xs text-muted">{mod.checks} checks &middot; {mod.duration}ms</span>
-                  )}
-                  {mod.status === "failed" && (
-                    <span className="text-xs font-semibold text-amber-600">{mod.issues} issue{mod.issues > 1 ? "s" : ""}</span>
-                  )}
-                  {mod.status === "skipped" && (
-                    <span className="text-xs font-semibold text-slate-500">SKIPPED</span>
-                  )}
-                  {mod.status === "running" && (
-                    <span className="text-xs text-amber-600 animate-pulse">scanning...</span>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        <ModuleRows displayModules={displayModules} />
 
         {/* Stats */}
         <div className="grid grid-cols-4 gap-3 mb-8">
@@ -684,7 +441,7 @@ export default function ScanStatus() {
               <ForensicFindingsTable
                 state={isFailed ? "failed" : isComplete ? "complete" : "scanning"}
                 rows={forensicRowsFromModules(scanResult.modules)}
-                error={scanResult.error}
+                error={scanResult.error ? customerFailure(scanResult.error) : undefined}
               />
             )}
 
@@ -722,7 +479,7 @@ export default function ScanStatus() {
                 <ul className="space-y-1 text-xs font-mono text-slate-700 max-h-48 overflow-auto">
                   {extractUnparseableIssues(scanResult.modules).map((u, i) => (
                     <li key={i} className="truncate">
-                      <span className="text-slate-500">[{u.module}]</span> {u.detail}
+                      <span className="text-slate-500">[{moduleLabel(u.module)}]</span> {u.detail}
                     </li>
                   ))}
                 </ul>
@@ -754,94 +511,7 @@ export default function ScanStatus() {
                       </Link>
                     </div>
 
-                    {/* Authentication for fix-PR creation. Three paths, in
-                        order of preference:
-                          1. Signed in via GitHub OAuth — token used automatically
-                          2. GateTest GitHub App installed on the repo — falls through
-                          3. One-shot PAT pasted by the customer */}
-                    <div className="mt-5 pt-5 border-t border-border/60">
-                      {signedInUser ? (
-                        <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-3 flex items-start gap-2.5">
-                          <span className="w-2 h-2 rounded-full bg-emerald-500 mt-1.5 shrink-0" aria-hidden />
-                          <div className="flex-1 min-w-0">
-                            <p className="text-sm font-semibold text-emerald-900">
-                              Signed in as <code className="font-mono">{signedInUser.login}</code>
-                            </p>
-                            <p className="text-xs text-emerald-800/80 mt-0.5">
-                              The fix PR will open on your repo using your GitHub OAuth token.
-                              No PAT needed.
-                            </p>
-                          </div>
-                        </div>
-                      ) : !showPatInput ? (
-                        <div className="space-y-2">
-                          <p className="text-xs font-semibold text-foreground">
-                            To get the auto-fix PR on your repo:
-                          </p>
-                          <div className="flex flex-col sm:flex-row gap-2">
-                            <a
-                              href={`/api/auth/github?next=${encodeURIComponent(typeof window !== "undefined" ? window.location.pathname + window.location.search : "/")}`}
-                              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-foreground text-background text-sm font-semibold hover:opacity-90 transition-opacity"
-                            >
-                              <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
-                                <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
-                              </svg>
-                              Sign in with GitHub
-                            </a>
-                            <button
-                              type="button"
-                              onClick={() => setShowPatInput(true)}
-                              className="text-xs text-muted hover:text-foreground underline-offset-2 hover:underline sm:self-center"
-                            >
-                              or paste a one-shot PAT instead &rarr;
-                            </button>
-                          </div>
-                          <p className="text-2xs text-muted">
-                            Sign-in uses GitHub OAuth — we get a token scoped to your repos,
-                            you stay in control. See <Link href="/trust" className="text-accent-light hover:underline">/trust</Link>.
-                          </p>
-                        </div>
-                      ) : (
-                        <div>
-                          <label htmlFor="customer-pat" className="block text-xs font-semibold text-foreground mb-2">
-                            GitHub Personal Access Token (one-shot &mdash; never stored)
-                          </label>
-                          <input
-                            id="customer-pat"
-                            type="password"
-                            autoComplete="off"
-                            spellCheck={false}
-                            value={customerPat}
-                            onChange={(e) => setCustomerPat(e.target.value.trim())}
-                            placeholder="ghp_… or github_pat_…"
-                            className="w-full px-3 py-2 rounded-lg border border-border bg-[var(--surface-solid)]text-sm font-mono"
-                          />
-                          <p className="text-2xs text-muted mt-2 leading-relaxed">
-                            Used <strong>only for this one fix request</strong>, never persisted,
-                            never logged. Generate one at{" "}
-                            <a
-                              href="https://github.com/settings/tokens/new?scopes=repo&description=GateTest+one-shot+fix"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-accent-light hover:underline"
-                            >
-                              github.com/settings/tokens
-                            </a>{" "}
-                            (classic, scope <code>repo</code>) or{" "}
-                            <a
-                              href="https://github.com/settings/personal-access-tokens/new"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-accent-light hover:underline"
-                            >
-                              fine-grained
-                            </a>{" "}
-                            (Contents: write + Pull requests: write, scoped to this one repo).
-                            See <Link href="/trust" className="text-accent-light hover:underline">/trust</Link> for the privacy contract.
-                          </p>
-                        </div>
-                      )}
-                    </div>
+                    <FixAuthPanel signedInUser={signedInUser} showPatInput={showPatInput} setShowPatInput={setShowPatInput} customerPat={customerPat} setCustomerPat={setCustomerPat} />
                   </>
                 )}
 
@@ -860,94 +530,7 @@ export default function ScanStatus() {
                   <p className="mt-3 text-sm text-amber-700">{fixError}</p>
                 )}
 
-                {fixResult && (
-                  <div className={`mt-3 p-4 rounded-lg border ${
-                    fixResult.prUrl
-                      ? "bg-green-50 border-green-200"
-                      : fixResult.httpStatus === 402
-                      ? "bg-slate-50 border-slate-200"
-                      : "bg-amber-50 border-amber-200"
-                  }`}>
-                    {fixResult.prUrl ? (
-                      <>
-                        <p className="text-sm font-bold text-green-800 mb-1">
-                          ✓ Pull request opened &mdash; {fixResult.issuesFixed} issue{(fixResult.issuesFixed || 0) > 1 ? "s" : ""} fixed across {fixResult.filesFixed} file{(fixResult.filesFixed || 0) > 1 ? "s" : ""}
-                        </p>
-                        <p className="text-xs text-green-700 mb-3">
-                          Fixes are on branch <code className="font-mono">{fixResult.branch}</code>. Your main branch is unchanged until you merge.
-                        </p>
-                        {/* Budget-cap strip — partial success is still SUCCESS.
-                            Teal info strip, never amber: the PR shipped, the
-                            budget story explains what's left and that the
-                            re-run is free. */}
-                        {fixResult.budget?.capReached && (
-                          <div className="mb-3 p-3 rounded-md bg-teal-50 border border-teal-200">
-                            <p className="text-xs text-teal-900">{fixResult.budget.retry.message}</p>
-                          </div>
-                        )}
-                        <div className="flex flex-col sm:flex-row gap-2">
-                          <a
-                            href={fixResult.prUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="btn-primary px-5 py-2.5 text-sm text-center"
-                            style={{ background: "#059669" }}
-                          >
-                            View pull request &rarr;
-                          </a>
-                          <button
-                            onClick={runFix}
-                            className="btn-secondary px-5 py-2.5 text-sm text-center"
-                            disabled={fixing}
-                          >
-                            {fixResult.budget?.capReached ? "Run fix again" : "Re-fix"}
-                          </button>
-                        </div>
-                        {fixResult.errors && fixResult.errors.length > 0 && (
-                          <details className="mt-3 text-xs text-green-800/80">
-                            <summary className="cursor-pointer font-medium">{fixResult.errors.length} item{fixResult.errors.length > 1 ? "s" : ""} could not be auto-fixed</summary>
-                            <ul className="mt-2 space-y-0.5 pl-3 list-disc">
-                              {fixResult.errors.map((e, i) => <li key={i}>{e}</li>)}
-                            </ul>
-                          </details>
-                        )}
-                      </>
-                    ) : fixResult.httpStatus === 402 ? (
-                      <>
-                        {/* Budget reached before anything shipped — informational,
-                            NOT a failure. Amber stays reserved for true errors. */}
-                        <p className="text-sm font-bold text-slate-800 mb-1">Fix budget reached before a PR was ready</p>
-                        <p className="text-xs text-slate-600">
-                          {fixResult.budget?.retry?.message || fixResult.error || "This run used its full AI budget before any fixes were ready to ship. Run the fix again from this page."}
-                        </p>
-                        <button
-                          onClick={runFix}
-                          className="mt-3 btn-secondary px-4 py-2 text-sm"
-                          disabled={fixing}
-                        >
-                          Run fix again
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <p className="text-sm font-bold text-amber-800">{fixResult.error || fixResult.message || "Fix could not complete"}</p>
-                        {fixResult.errors && fixResult.errors.length > 0 && (
-                          <ul className="mt-2 text-xs text-amber-700 space-y-0.5">
-                            {fixResult.errors.slice(0, 5).map((e, i) => <li key={i}>&rarr; {e}</li>)}
-                          </ul>
-                        )}
-                        <button
-                          onClick={runFix}
-                          className="mt-3 btn-secondary px-4 py-2 text-sm"
-                          disabled={fixing}
-                        >
-                          Try again
-                        </button>
-                      </>
-
-                    )}
-                  </div>
-                )}
+                <FixResultPanel fixResult={fixResult} fixing={fixing} runFix={runFix} />
 
               </div>
             )}
@@ -960,70 +543,15 @@ export default function ScanStatus() {
               <p role="status" className="text-sm text-muted p-4 rounded-xl border border-border bg-[var(--surface-solid)]">{upgradeError}</p>
             )}
             {!salesPaused && (scanResult?.totalIssues || 0) > 0 && (params.tier === "quick" || params.tier === "full") && (
-              <div className="p-6 rounded-xl border-2 border-accent/30 bg-gradient-to-br from-accent/10 via-accent/5 to-transparent relative overflow-hidden">
-                {/* Subtle glow accent */}
-                <div aria-hidden="true" className="absolute -top-24 -right-24 w-64 h-64 bg-accent/10 rounded-full blur-3xl pointer-events-none" />
-                <div className="relative">
-                  <h2 className="font-bold text-foreground mb-2 text-xl">
-                    {scanResult?.totalIssues === 1 ? "Want this fixed automatically?" : `Want these ${scanResult?.totalIssues} issues fixed automatically?`}
-                  </h2>
-                  <p className="text-sm text-muted mb-5">
-                    Your <span className="font-semibold">{params.tier === "quick" ? "Quick" : "Full"}</span> scan found them. Upgrade tiers and the fix engine reads each finding, writes the fix, generates a regression test, then opens a pull request on your repo.
-                  </p>
-                  <div className={`grid grid-cols-1 ${params.tier === "quick" ? "md:grid-cols-3" : "md:grid-cols-2"} gap-4`}>
-                    {params.tier === "quick" && (
-                      <button
-                        type="button"
-                        onClick={() => handleUpgradeToFix("full")}
-                        disabled={upgradingToFix}
-                        className="group p-5 rounded-lg border border-border bg-[var(--surface-solid)]hover:border-accent/40 hover:shadow-md transition-all text-left disabled:opacity-60"
-                      >
-                        <p className="text-xs uppercase tracking-wider text-muted/70 font-semibold mb-1">Step 1</p>
-                        <p className="font-bold text-foreground mb-1 text-base">Full Scan &mdash; $99</p>
-                        <p className="text-xs text-muted leading-relaxed">The {FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) instead of 4. Same scan-only delivery, full coverage. You see every issue, then decide what to fix.</p>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleUpgradeToFix("scan_fix")}
-                      disabled={upgradingToFix}
-                      className="group relative p-5 rounded-lg border-2 border-accent bg-[var(--surface-solid)]hover:bg-accent/5 hover:shadow-lg transition-all text-left ring-2 ring-accent/20 disabled:opacity-60"
-                    >
-                      <div className="absolute -top-2.5 left-4 px-2 py-0.5 rounded-full bg-brand text-white text-2xs font-bold uppercase tracking-wider">
-                        Most popular
-                      </div>
-                      <p className="text-xs uppercase tracking-wider text-accent font-semibold mb-1 mt-1">Recommended for you</p>
-                      <p className="font-bold text-foreground mb-1 text-base">
-                        {upgradingToFix ? "Redirecting to checkout…" : "Scan + Fix — $199"}
-                      </p>
-                      <p className="text-xs text-muted leading-relaxed">
-                        Everything in Full <span className="font-semibold text-foreground">plus</span> the fix engine opens a PR with up to {scanResult?.totalIssues} fixes, regression tests, and pair-review. The auto-fix loop.
-                      </p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleUpgradeToFix("nuclear")}
-                      disabled={upgradingToFix}
-                      className="group p-5 rounded-lg border border-border bg-[var(--surface-solid)]hover:border-accent/40 hover:shadow-md transition-all text-left disabled:opacity-60"
-                    >
-                      <p className="text-xs uppercase tracking-wider text-muted/70 font-semibold mb-1">For CTOs</p>
-                      <p className="font-bold text-foreground mb-1 text-base">Forensic Scan &mdash; $399</p>
-                      <p className="text-xs text-muted leading-relaxed">Scan + Fix + per-finding AI diagnosis + attack-chain correlation + board-ready CISO executive summary.</p>
-                    </button>
-                  </div>
-                  <p className="mt-5 text-xs text-muted text-center">
-                    Per-scan payment via Stripe &middot; one-time, no subscription &middot; <span className="text-teal-700 font-medium">gets sharper with every scan</span>
-                  </p>
-                </div>
-              </div>
+              <UpgradeCards scanResult={scanResult} params={params} upgradingToFix={upgradingToFix} handleUpgradeToFix={handleUpgradeToFix} />
             )}
 
             {(scanResult?.totalIssues || 0) === 0 && !cut && (
               <div className="p-5 rounded-xl border border-border bg-[var(--surface-solid)]text-center">
                 <p className="text-sm text-muted mb-4">
                   {params.tier === "quick"
-                    ? `Passed the Quick Scan. Want to go deeper with the ${FULL_SCAN_MODULES}-module Full Scan?`
-                    : `Clean across the ${FULL_SCAN_MODULES}-module repository suite.`}
+                    ? `Passed the Quick Scan. Want to go deeper with the ${HOSTED_FULL_SCAN_MODULES}-module Full Scan?`
+                    : `Clean across the ${HOSTED_FULL_SCAN_MODULES}-module repository suite.`}
 
                 </p>
                 <div className="flex flex-col sm:flex-row gap-3 justify-center">
@@ -1054,58 +582,7 @@ export default function ScanStatus() {
           </div>
         )}
 
-        {/* Session expired — checkout session cancelled before scan started */}
-        {isExpired && (
-          <div className="text-center">
-            <div className="p-5 rounded-xl bg-slate-50 border border-slate-200 mb-4">
-              <p className="font-bold text-slate-700">{scanResult?.error || "This checkout session expired."}</p>
-              <p className="text-sm text-muted mt-1">Checkout was not completed. Start a new scan when you&apos;re ready.</p>
-            </div>
-            <Link href="/#pricing" className="btn-primary px-6 py-3 text-sm">Start New Scan</Link>
-          </div>
-        )}
-
-        {/* Failed — scan ran but something went wrong. The customer has
-            PAID: "Try Again" must re-run THIS session (idempotent on the
-            same session id), never send them back to checkout, and
-            "contact support" must be a link that carries the session id. */}
-        {isFailed && (
-          <div className="text-center">
-            <div className="p-5 rounded-xl bg-amber-50 border border-amber-200 mb-4">
-              <p className="font-bold text-amber-700">{scanResult?.error || "Scan failed"}</p>
-              <p className="text-sm text-muted mt-1">
-                Your payment is safe — a failed run is never charged twice. Re-run it now, or{" "}
-                <a
-                  className="underline"
-                  href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(`Scan failed — session ${params.id || "unknown"}`)}&body=${encodeURIComponent(`Repo: ${params.repo || "?"}\nTier: ${params.tier || "?"}\nSession: ${params.id || "?"}\nError: ${scanResult?.error || "?"}`)}`}
-                >
-                  email support with this session
-                </a>{" "}
-                for a manual re-run or a credit.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-3 justify-center">
-              {params.repo && params.id ? (
-                <button
-                  type="button"
-                  className="btn-primary px-6 py-3 text-sm"
-                  onClick={() => {
-                    setScanResult(null);
-                    setScanning(true);
-                    scanTriggered.current = false;
-                    setAnimIndex(0);
-                    startTimeRef.current = Date.now();
-                  }}
-                >
-                  Re-run this scan
-                </button>
-              ) : (
-                <Link href="/#pricing" className="btn-primary px-6 py-3 text-sm">Start a new scan</Link>
-              )}
-              <Link href="/" className="px-6 py-3 text-sm rounded-xl border border-border">Back to GateTest</Link>
-            </div>
-          </div>
-        )}
+        <EndStatePanels isExpired={isExpired} isFailed={isFailed} scanResult={scanResult} params={params} onRerun={onRerun} />
 
         {/* Scanning notice */}
         {scanning && !isEndState && (

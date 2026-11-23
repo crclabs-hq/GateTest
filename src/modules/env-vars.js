@@ -80,6 +80,32 @@
  *   error:   `process.env.X` read in source but `X` is absent from
  *            every declared env source (deploy will boot a broken app).
  *            (rule: `env-vars:missing-from-example:<KEY>`)
+ *            Only an UNGUARDED read is an error, judged read by read (a key
+ *            read with a fallback in one place and bare in another is still an
+ *            error at the bare read). Quiet (at most a warning): a fallback on
+ *            the read (`|| d`, `?? d`, `parseInt(X, 10) || d`, `.get(K, d)`), a
+ *            read that is itself the test (`!X`, `X === "1"`, an operand of an
+ *            `if` condition), a binding tested before it is used, an assignment,
+ *            a platform variable by its exact documented name (never a prefix:
+ *            `GITHUB_CLIENT_SECRET` is a secret), and a read a test of the SAME
+ *            key provably guards. A guard excludes `undefined` on every path to
+ *            the read, or it is no guard: only X, !!X, `X != null`, `X !=
+ *            undefined`, `X !== undefined`, `typeof X !== 'undefined'` and
+ *            `typeof X === 'string'` count (`X !== ''`, `X !== 'off'`, `X ===
+ *            null` pass an unset key); the read is inside the block the test
+ *            controls or in the same statement after it, or the test's block
+ *            EXITS at its own top level (return / throw / process.exit /
+ *            continue / break: never a nested, conditional, short-circuited or
+ *            callback exit) and the read follows in the same function (the same
+ *            `case` of a switch). A statement ends at a newline unless an
+ *            operator carries it on. Python: `"X" in os.environ`, `.get("X")`
+ *            or its `is not None`, joined by `and` (an `or` guards only when
+ *            every arm does). A `runtimeEnv: { X: process.env.X }` entry inside
+ *            a `createEnv({...})` imported from `@t3-oss/env-*` defers to a
+ *            schema in the same call that names the key: a REQUIRED entry is one
+ *            finding at the schema line, an optional or defaulted one quiets the
+ *            reads of its own package (nearest package.json) only. Analysis:
+ *            src/modules/env-vars/.
  *
  *   info:    a default port (`process.env.X ?? 6432`, `*_PORT=` in an env
  *            example, a compose `${X:-6432}`, a local URL default) that
@@ -109,6 +135,12 @@ const { findRepoRoot } = require('../core/repo-root');
 const { listWorkspacePackages, nearestWorkspacePackage } = require('../core/workspaces');
 const BaseModule = require('./base-module');
 const { analyzeDefaultListeners } = require('../core/default-listener');
+const { isPlatformEnvName } = require('./env-vars/platform-env');
+const { makeFileCtx } = require('./env-vars/file-ctx');
+const { judgeStructure } = require('./env-vars/judge');
+const { boundName, nearChecked } = require('./env-vars/binding');
+const { pyParents, pyGuardedByBlock } = require('./env-vars/guards-py');
+const { packageDirOf } = require('./env-vars/schema');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -136,12 +168,8 @@ const DEV_CONFIG_BASENAME_RE = /^(?:playwright|vitest|jest|cypress|webpack|vite|
 // runtime/platform, not from the app.
 const RUNTIME_ENV_ALLOWLIST = new Set([
   'NODE_ENV', 'PORT', 'HOST', 'HOME', 'PATH', 'USER', 'PWD', 'LANG',
-  'TZ', 'TMPDIR', 'TEMP', 'TMP', 'CI', 'VERCEL', 'VERCEL_ENV',
-  'VERCEL_URL', 'VERCEL_REGION', 'VERCEL_GIT_COMMIT_SHA',
-  'VERCEL_GIT_COMMIT_REF', 'VERCEL_GIT_COMMIT_MESSAGE',
-  'VERCEL_GIT_COMMIT_AUTHOR_LOGIN', 'VERCEL_GIT_REPO_SLUG',
-  'VERCEL_GIT_REPO_OWNER', 'NEXT_RUNTIME', 'NEXT_PHASE',
-  'RENDER', 'HEROKU', 'NETLIFY', 'AWS_LAMBDA_FUNCTION_NAME',
+  'TZ', 'TMPDIR', 'TEMP', 'TMP', 'CI', 'NEXT_RUNTIME', 'NEXT_PHASE',
+  'HEROKU', 'NETLIFY', 'AWS_LAMBDA_FUNCTION_NAME',
   'AWS_REGION', 'AWS_DEFAULT_REGION', 'AWS_EXECUTION_ENV',
   'GITLAB_CI', 'CI_COMMIT_SHA', 'CI_PIPELINE_ID',
   'DEBUG', '__NEXT_PRIVATE_ORIGIN',
@@ -167,31 +195,12 @@ const RUNTIME_ENV_ALLOWLIST = new Set([
   // Go runtime
   'GOPATH', 'GOROOT', 'GOPROXY', 'GOCACHE', 'GOMODCACHE',
   // Node tooling
-  'NPM_CONFIG_LOGLEVEL', 'NPM_TOKEN', 'NODE_OPTIONS',
+  'NPM_CONFIG_LOGLEVEL', 'NODE_OPTIONS',
   'NODE_PATH', 'NODE_TLS_REJECT_UNAUTHORIZED',
   // Set by `node --test` in the processes it runs; a script reads it to
   // know it is under the test runner. Never app-controlled.
   'NODE_TEST_CONTEXT',
 ]);
-
-// Runtime-allowlist by PREFIX — covers ecosystems where the runtime
-// sets a wide family of env vars and any of them might be read from
-// user code. Listing every `GITHUB_*` / `RUNNER_*` exhaustively is
-// brittle (GitHub adds new ones — GITHUB_REPOSITORY_ID, GITHUB_OUTPUT,
-// GITHUB_STEP_SUMMARY, GITHUB_TRIGGERING_ACTOR etc — without notice).
-// Prefix matching keeps the allowlist correct as GitHub evolves the
-// Actions runtime contract.
-//
-// References:
-//   GitHub Actions default env vars:
-//     https://docs.github.com/en/actions/learn-github-actions/variables#default-environment-variables
-//   Runner env vars: same page, RUNNER_* section.
-const RUNTIME_ENV_PREFIX_ALLOWLIST = [
-  'GITHUB_',   // GitHub Actions default env (GITHUB_RUN_ID, _EVENT_NAME, _EVENT_PATH, _WORKSPACE, _SERVER_URL, _HEAD_REF, etc.)
-  'RUNNER_',   // GitHub Actions runner env (RUNNER_OS, RUNNER_TEMP, RUNNER_TOOL_CACHE, RUNNER_ARCH, RUNNER_DEBUG, RUNNER_ENVIRONMENT, RUNNER_NAME)
-  'VERCEL_',   // Vercel build/runtime env beyond the exhaustive list above — same platform, same rationale.
-  'NPM_CONFIG_', // npm sets a wide family of NPM_CONFIG_* vars for lifecycle scripts (registry, userconfig, cache, etc.)
-];
 
 // An env manifest entry: a name key holding an UPPER_SNAKE value (`name:
 // "DATABASE_URL"`, JSON `"name": "X"`), or a map member `X: {`. It counts only
@@ -242,12 +251,10 @@ function harvestManifestKeys(text) {
   return keys.length >= MANIFEST_MIN_ENTRIES ? { keys, prefixes } : null;
 }
 
+// Exact names only: a prefix (`GITHUB_`, `RUNNER_`, `NPM_CONFIG_`) also matches
+// the secrets a customer sets (`GITHUB_CLIENT_SECRET`, `RUNNER_SSH_KEY`).
 function isRuntimeAllowed(key) {
-  if (RUNTIME_ENV_ALLOWLIST.has(key)) return true;
-  for (const prefix of RUNTIME_ENV_PREFIX_ALLOWLIST) {
-    if (key.startsWith(prefix)) return true;
-  }
-  return false;
+  return RUNTIME_ENV_ALLOWLIST.has(key) || isPlatformEnvName(key);
 }
 
 // Env-key shape: UPPER_SNAKE, at least 2 chars.
@@ -271,7 +278,18 @@ const NODE_ENV_BRACKET_KEY_RE = /^([A-Z][A-Z0-9_]+)['"`]\s*\]/;
 // `({ env, sql })`) the caller injects. `import.meta.env.X` and `cfg.env.X`
 // are excluded by the lookbehind. Recorded as guarded: the binding may carry
 // an injected default, so an absent value is not proven to break boot.
-const ENV_ALIAS_RE = /\benv\s*=\s*(?:[^;\n]*?\|\|\s*)?process\.env\b(?![.[\w$])|(?:\(|,)\s*env\s*(?:[,=)])|\{[^{}]*\benv\b[^{}]*\}\s*\)/;
+const ENV_ALIAS_RE = /\benv\s*=\s*(?:[^;\n]*?\|\|\s*)?process\.env\b(?![.[\w$])|(?:\(|,)\s*env\s*(?:[,=)])/;
+// The destructured-parameter form `({ env, sql })`, read group by group: a
+// brace group that closes with `)` and names `env`. (One regex for it
+// backtracked over every `env` word of a large `{...}`: 4 s on a 1 MB schema.)
+const ENV_PARAM_GROUP_RE = /\{([^{}]*)\}\s*\)/g;
+function hasEnvAlias(text) {
+  if (ENV_ALIAS_RE.test(text)) return true;
+  ENV_PARAM_GROUP_RE.lastIndex = 0;
+  let m;
+  while ((m = ENV_PARAM_GROUP_RE.exec(text)) !== null) if (/\benv\b/.test(m[1])) return true;
+  return false;
+}
 const ALIAS_ENV_REF_RE = /(?<![\w$.])env\.([A-Z][A-Z0-9_]+)\b|(?<![\w$.])env\[\s*['"`]/g;
 
 // `const { A, B = 'x', C: renamed } = process.env` — every key named on the
@@ -305,21 +323,33 @@ const GO_ENV_REF_RE = /\bos\.(?:Getenv|LookupEnv)\(\s*"([A-Z][A-Z0-9_]+)"/g;
 // so every run of `)` split two ways per character (exponential on a failing tail).
 const GUARD_OPERATOR_AFTER_CLOSERS_RE = /^\s*(?:[)\]]+\s*)?(?:\|\||\?\?|\?\.|\?\s|\|\|=)/;
 
+// --- Reads judged by what is around them ---------------------------------
+// The structural analysis lives in env-vars/ (file-ctx, expr, statement,
+// guards-js, guards-py, binding, schema, judge): one pass per file, every lookup
+// bounded. Only the per-read shape predicates stay here.
+const BEFORE_WINDOW = 240;
+const TAIL_WINDOW = 120;
+
+const before = (s, at, n = BEFORE_WINDOW) => s.slice(Math.max(0, at - n), at);
+
 // Raw line on purpose: Python and Go lines are never masked, and the
-// `.get(K, d)` shape reads the quoted key itself.
-function isGuardedRead(raw, end) {
+// `.get(K, d)` shape reads the quoted key itself. Python and Go shapes are
+// tied to THIS read (`start` is the offset of `os.`), never to the line.
+function isGuardedRead(raw, start, end) {
   const tail = raw.slice(end, end + 60);
-  return GUARD_OPERATOR_AFTER_CLOSERS_RE.test(tail)
-    || /^\s*,\s*[^)]+\)/.test(tail) && /(?:\.get|getenv)\s*\(\s*['"]?[A-Z_]+['"]?\s*$/.test(raw.slice(0, end))
-    || /\b(?:os\.environ\.get|os\.getenv|getenv)\s*\(\s*['"][A-Z0-9_]+['"]\s*,/.test(raw);
+  if (GUARD_OPERATOR_AFTER_CLOSERS_RE.test(tail)) return true;
+  const own = raw.slice(start, end + 80);
+  if (/^(?:os\.environ\.get|os\.getenv|getenv)\s*\(\s*['"][A-Z0-9_]+['"]\s*,/.test(own)) return true;
+  if (/^os\.(?:environ\.get|getenv)\(/.test(own) && /^\s*\)*\s*or\s+(?!None\b)\S/.test(tail)) return true;
+  return /^\s*,\s*[^)]+\)/.test(tail) && /(?:\.get|getenv)\s*\(\s*['"]?[A-Z_]+['"]?\s*$/.test(before(raw, end, 80));
 }
 
 // An assignment TO the key: `= v`, `||= v`, `??= v`, `+= v` (never `==`, `===`
 // or `=>`), or `delete process.env.X`. Python's `os.environ["X"] = v` leaves
 // the closing bracket in the tail.
 function isEnvWrite(raw, start, end) {
-  return /^\s*\]?\s*(?:\*\*|\?\?|\|\||&&|<<|>>>?|[-+*/%|&^])?=(?![=>])/.test(raw.slice(end))
-    || /\bdelete\s+$/.test(raw.slice(0, start));
+  return /^\s*\]?\s*(?:\*\*|\?\?|\|\||&&|<<|>>>?|[-+*/%|&^])?=(?![=>])/.test(raw.slice(end, end + TAIL_WINDOW))
+    || /\bdelete\s+$/.test(before(raw, start, 20));
 }
 
 // JS reads whose absent value only selects a branch: compared (`=== "1"`,
@@ -327,24 +357,38 @@ function isEnvWrite(raw, start, end) {
 // condition of an `if`/`while`, or the left of `&&`. (2026-10-03: 30 of the
 // 36 blocking misses on Gluecron were `process.env.FLAG === "1"` toggles.)
 function isPresenceCheck(raw, start, end) {
-  const before = raw.slice(0, start);
-  const tail = raw.slice(end);
+  const lead = before(raw, start, 40);
+  const tail = raw.slice(end, end + TAIL_WINDOW);
   return /^\s*\)*\s*(?:[!=]==?|&&)/.test(tail)
-    || /(?:!|\bBoolean\(\s*)\s*$/.test(before)
-    || (/\b(?:if|while)\s*\(\s*$/.test(before) && /^\s*\)/.test(tail));
+    || /(?:!|\bBoolean\(\s*)\s*$/.test(lead)
+    || (/\b(?:if|while)\s*\(\s*$/.test(lead) && /^\s*\)/.test(tail));
 }
 
-// `const raw = process.env.X;` (optionally through Number/parseInt/String)
-// whose binding the next five lines test — `!raw`, `raw ||`, `raw ?? d`,
-// `Number.isFinite(raw)`, `raw > 0` — before anything else can use it.
-const BOUND_READ_RE = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?=\s*(?:(?:Number|parseInt|parseFloat|String)\(\s*)?$/;
-function boundThenChecked(raw, start, end, masked, i) {
-  const bm = BOUND_READ_RE.exec(raw.slice(0, start));
-  if (!bm || !/^\s*\)?\s*(?:;|$)/.test(raw.slice(end))) return false;
-  const n = bm[1].replace(/\$/g, '\\$');
-  const test = new RegExp(`!\\s*${n}\\b|\\b${n}\\s*(?:\\?\\?|\\|\\||\\?(?![.?])|[!=]==?|[<>]=?)|\\b(?:isFinite|isNaN|isInteger)\\(\\s*${n}\\b|\\b(?:if|while)\\s*\\(\\s*${n}\\s*\\)`);
-  // Joined, so a test split across lines (`const m = s\n  ? a : b`) counts.
-  return test.test(masked.slice(i + 1, i + 6).join('\n'));
+// `Number(X, ..)`-style coercer around the read, extra arguments allowed, then
+// a fallback operator: `parseInt(process.env.X, 10) || 200`.
+const COERCER_BEFORE_RE = /\b(?:Number|parseInt|parseFloat|String|Boolean|BigInt)\(\s*$/;
+const COERCER_TAIL_RE = /^\s*(?:,\s*[^()]*)?\)\s*(?:\|\||\?\?|\?(?![.?]))/;
+// Next line opens with an operator that gives THIS read a fallback: `X\n  || d`,
+// `X\n  ?? d`, or (read standing alone as the operand) `X\n  ? a : b`. `&&` is
+// not one: `X\n  && other` still reads X bare.
+function continuedWithOperator(masked, i, end) {
+  const tail = (masked[i] || '').slice(end, end + TAIL_WINDOW);
+  if (!/^[\s)]*$/.test(tail)) return false;
+  for (let j = i + 1; j < Math.min(masked.length, i + 3); j += 1) {
+    const next = (masked[j] || '').slice(0, TAIL_WINDOW);
+    if (!next.trim()) continue;
+    if (/^\s*\?(?![.?])/.test(next)) return /^\s*$/.test(tail);
+    return /^\s*(?:\|\||\?\?)/.test(next);
+  }
+  return false;
+}
+
+// JS reads the expression itself shows are guarded: a coercer with a fallback
+// or a next-line fallback operator. Decided from the read's own expression only.
+// (An `A || X` chain does not make X guarded: X can still be the unset one.)
+function guardedByExpression(raw, start, end, masked, i) {
+  return (COERCER_BEFORE_RE.test(before(raw, start)) && COERCER_TAIL_RE.test(raw.slice(end, end + TAIL_WINDOW)))
+    || continuedWithOperator(masked, i, end);
 }
 
 class EnvVarsModule extends BaseModule {
@@ -415,6 +459,7 @@ class EnvVarsModule extends BaseModule {
       ownExampleFileCache.set(ownerDir, has);
       return has;
     };
+    const pkgCache = new Map();
     for (const [key, refs] of referenced) {
       if (isRuntimeAllowed(key)) continue;
       if (declared.has(key)) continue;
@@ -424,14 +469,24 @@ class EnvVarsModule extends BaseModule {
       // an output, and nothing boots broken when it is absent from
       // `.env.example`. It still counts as a use above (unused-in-code).
       if (refs.every((r) => r.form === 'child-env' || r.form === 'write')) continue;
-      const firstRef = refs[0];
-      const unguardedRefs = refs.filter((r) => !r.guarded);
+      // A `runtimeEnv` entry only feeds a schema; the schema entry (recorded
+      // as `schema-required` when it has no optional or default) is the claim.
+      if (refs.every((r) => ['runtime-env', 'schema-optional', 'child-env', 'write'].includes(r.form))) continue;
+      // The env schema says the key may be unset: a bare read elsewhere is
+      // documentation debt, not a boot risk.
+      // An optional entry speaks for its own package only: the same key read bare
+      // in another package (its nearest package.json differs) is still a read.
+      const optionalPkgs = new Set(refs.filter((r) => r.form === 'schema-optional').map((r) => packageDirOf(projectRoot, r.file, pkgCache)));
+      const schemaOptional = optionalPkgs.size > 0 && !refs.some((r) => r.form === 'schema-required');
+      const unguardedRefs = refs.filter((r) => !r.guarded && !(schemaOptional && optionalPkgs.has(packageDirOf(projectRoot, r.file, pkgCache))));
+      const firstRef = unguardedRefs[0] || refs[0];
       const unguarded = unguardedRefs.length > 0;
       // Blocking only when an unguarded read's OWN package ships a contract
       // it fell through — not merely because some other package, or the
       // root, happens to have one.
       const blocking = unguardedRefs.some((r) => ownerHasExampleFile(r.file));
       const lang = firstRef.lang || 'js';
+      const schema = firstRef.form === 'schema-required';
       const idiom = lang === 'py' ? `os.environ["${key}"]` : lang === 'go' ? `os.Getenv("${key}")` : `process.env.${key}`;
       issues += this._flagAbsence(result, `env-vars:missing-from-example:${key}`, {
         severity: blocking ? 'error' : 'warning',
@@ -439,7 +494,9 @@ class EnvVarsModule extends BaseModule {
         file: firstRef.file,
         line: firstRef.line,
         references: refs.length,
-        message: `\`${idiom}\` is read in ${refs.length} location(s) (first: ${firstRef.file}:${firstRef.line}) but \`${key}\` is NOT in \`.env.example\` / \`.env.sample\` / CI env${unguarded ? ' — an unguarded read boots a broken app when it is unset' : ' (every read has a fallback, so this is documentation debt, not a boot risk)'}`,
+        message: schema
+          ? `\`${key}\` is a required entry of the validated env schema (${firstRef.file}:${firstRef.line}: no optional, no default) but is NOT in \`.env.example\` / \`.env.sample\` / CI env — the validation fails at boot when it is unset`
+          : `\`${idiom}\` is read in ${refs.length} location(s) (first: ${firstRef.file}:${firstRef.line}) but \`${key}\` is NOT in \`.env.example\` / \`.env.sample\` / CI env${unguarded ? ' — an unguarded read boots a broken app when it is unset' : (schemaOptional ? ' (the env schema marks it optional or defaulted, so this is documentation debt, not a boot risk)' : ' (every read has a fallback, so this is documentation debt, not a boot risk)')}`,
         suggestion: `Add \`${key}=\` to \`.env.example\` with a comment explaining what it is.${unguarded ? ` If it has a safe default, use a fallback at the call site.` : ''}`,
       }, 'missing-from-example');
     }
@@ -703,7 +760,7 @@ class EnvVarsModule extends BaseModule {
     // Python keep the line-state trackers below — the stripper is JS-only.
     const masked = isJs ? this._maskedLines(content) : null;
     // Does this file read the environment through a binding named `env`?
-    const aliasOk = isJs && ENV_ALIAS_RE.test(masked.join('\n'));
+    const aliasOk = isJs && hasEnvAlias(masked.join('\n'));
     const state = { inBlockComment: false, inPyDoc: false };
     // Brace depth inside an `env: {` object handed to a child process
     // (`spawn(cmd, args, { env: { ...process.env, KEY: value } })`). A key
@@ -713,6 +770,11 @@ class EnvVarsModule extends BaseModule {
     // two keys went "unused" the day reads inside strings stopped counting,
     // 2026-09-05). Recorded as guarded: an absent value cannot break boot.
     let envDepth = 0;
+    // JS reads whose guard needs the file's structure (blocks, schema); judged
+    // once, after the line loop, from indexes built once per file.
+    const reads = [];
+    const ctx = isJs ? makeFileCtx(masked, lines) : null;
+    let pyParentOf = null;
 
     for (let i = 0; i < lines.length; i += 1) {
       const raw = lines[i];
@@ -778,10 +840,23 @@ class EnvVarsModule extends BaseModule {
           record(key, { file: rel, line: i + 1, guarded: true, lang, form: 'write' });
           continue;
         }
-        const guarded = alias || isGuardedRead(raw, end)
-          || (isJs && (isPresenceCheck(raw, start, end) || boundThenChecked(raw, start, end, masked, i)));
-        record(key, { file: rel, line: i + 1, guarded, lang });
+        const ref = { file: rel, line: i + 1, guarded: false, lang };
+        record(key, ref);
+        if (lang === 'py') {
+          pyParentOf = pyParentOf || pyParents(lines);
+          ref.guarded = isGuardedRead(raw, start, end) || pyGuardedByBlock(lines, pyParentOf, i, key, start, end);
+        } else if (!isJs) {
+          ref.guarded = isGuardedRead(raw, start, end);
+        } else {
+          const bind = boundName(raw, start, end);
+          ref.guarded = alias || isGuardedRead(raw, start, end) || isPresenceCheck(raw, start, end)
+            || (bind !== null && nearChecked(ctx, bind, i)) || guardedByExpression(raw, start, end, masked, i);
+          reads.push({ ref, key, i, start, end, bind });
+        }
       }
+    }
+    if (reads.length > 0 && ctx.consistent) {
+      judgeStructure(ctx, reads, record, rel);
     }
   }
 

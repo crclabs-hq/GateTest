@@ -31,7 +31,7 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shutdown = require('./scan-shutdown');
 const drain = require('./scan-drain');
-const { MAX_ATTEMPTS, isTerminalScanResult, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
+const { MAX_ATTEMPTS, isTerminalScanResult, finalAttemptText, REPO_HOSTS, DEFAULT_HOST, claimOf, SLOT_HEARTBEAT_SECONDS } = require('./scan-queue-store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { missingRuntimePrerequisites } = require('./web-runtime-gate');
 const { timingSafeEqual } = require('crypto');
@@ -44,7 +44,9 @@ const { diffScopeRowDecision } = require('./diff-scope');
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
 const { licensedModulesForRun } = require('./licensed-entitlement');
 const { isValidRef } = require('./forensic-scan');
+const { isDataError } = require('../../../src/core/finding-text');
 const { runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, withUnsoftenedConfigView } = require('../../../src/core/trust-context');
+const { loggedFailure } = require('./api-error');
 
 /**
  * Bounded retry for the result callback (advancement #11: "callback
@@ -419,7 +421,9 @@ async function runApiHostJob({ job, sql, queueStore, runScan, usageStore, tier, 
   const rawErrMsg = (scanResult && scanResult.error) || `scan returned status=${scanResult && scanResult.status}`;
   const terminal = isTerminalScanResult(scanResult, rawErrMsg);
   const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
-  const errMsg = terminal ? `[terminal] ${rawErrMsg}` : rawErrMsg;
+  // The last attempt must not promise a retry (the customer's callback carries scanResult.error too).
+  if (!willRetry && scanResult && scanResult.error) scanResult = { ...scanResult, error: finalAttemptText(scanResult.error) };
+  const errMsg = terminal ? `[terminal] ${rawErrMsg}` : finalAttemptText(rawErrMsg, willRetry);
   try {
     if (isStale(await queueStore.markFailed(job.id, errMsg, willRetry, sql, { claim: claimOf(job) }))) {
       return staleTickResult(job, reclaimed);
@@ -773,7 +777,7 @@ async function claimAndRunNextJob({
     return {
       ok: false,
       reclaimed,
-      error: err && err.message ? err.message : 'claimNextJob failed',
+      error: loggedFailure('scan-worker', err, 'claimNextJob failed'),
     };
   }
 
@@ -977,6 +981,18 @@ async function claimAndRunNextJob({
         '[scan-worker] markDone failed:',
         err && err.message ? err.message : err
       );
+      // A DATA error (SQLSTATE class 22) fails the same way on every attempt: end the row now,
+      // not-checked with an authored reason, instead of re-running it MAX_ATTEMPTS times.
+      // A connection error is not one: the row stays running and is reclaimed, as before.
+      if (isDataError(err)) {
+        try {
+          if (isStale(await queueStore.markNotChecked(job.id, 'result-not-storable: the scan finished but its result could not be stored', sql, { claim: claimOf(job) }))) {
+            return staleTickResult(job, reclaimed);
+          }
+        } catch (err2) { // error-ok — the row is reclaimed if even this write fails; logged, never silent
+          console.error('[scan-worker] markNotChecked (unstorable result) failed:', err2 && err2.message ? err2.message : err2);
+        }
+      }
     }
 
     // Usage ledger — what the customer just did, in their own meter.
@@ -1090,7 +1106,9 @@ async function claimAndRunNextJob({
     `scan returned status=${scanResult && scanResult.status}`;
   const terminal = isTerminalScanResult(scanResult, rawErrMsg);
   const willRetry = !terminal && job.attempts < MAX_ATTEMPTS;
-  const errMsg = terminal ? `[terminal] ${rawErrMsg}` : rawErrMsg;
+  // The last attempt must not promise a retry (the customer's callback carries scanResult.error too).
+  if (!willRetry && scanResult && scanResult.error) scanResult = { ...scanResult, error: finalAttemptText(scanResult.error) };
+  const errMsg = terminal ? `[terminal] ${rawErrMsg}` : finalAttemptText(rawErrMsg, willRetry);
 
   try {
     // Stale: the newer run owns this row. Do not requeue it, and do not send

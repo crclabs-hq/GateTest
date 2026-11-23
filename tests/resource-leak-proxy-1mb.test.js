@@ -20,11 +20,14 @@ const { assertNotSuperlinear, cpuClock } = require('./helpers/bounded-work');
 const { scanProxyStream } = require('../src/modules/resource-leak-proxy-stream');
 const { fn, REVIEW_C, REVIEW_AB, LONG_NAMES } = require('./helpers/resource-leak-proxy-shapes');
 
-describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
+// The shapes run in several suites: the runner's per-test timeout covers a whole suite, and 37 shapes in one took 10 s of CPU idle (cancelled
+// at 60 s on a saturated CI runner, 6x). Each suite is a fifth of that. Same shapes, same assertions.
+const SHAPE_SUITES = 5;
+const SHAPE_ENTRIES = Object.entries({ ...REVIEW_AB, ...REVIEW_C });
+for (let g = 0; g < SHAPE_SUITES; g += 1) describe(`proxy-stream rules: every review shape at 1 MB is bounded (${g + 1}/${SHAPE_SUITES})`, () => {
   // The one CPU clock (tests/helpers/bounded-work.js): the calling thread's CPU time, so V8's GC helper threads are not charged.
   const cpu = cpuClock;
   const timed = (src) => { const t = cpu(); const r = scanProxyStream(src, 'src/a.ts'); return { ms: cpu() - t, r }; };
-  const all = { ...REVIEW_AB, ...REVIEW_C };
   // A raw CPU budget on a contended host measures the host (SMT siblings, frequency scaling, cache contention
   // inflate CPU time 2-4x), so the 1 MB budget is calibrated: sixteen plain linear regex passes over 1 MB, timed in this
   // process just before the measurement (best of 3), says how fast this host is right now. The budget is
@@ -41,7 +44,7 @@ describe('proxy-stream rules: every review shape at 1 MB is bounded', () => {
     cached = { ms, at: cpu() };
     return ms;
   };
-  for (const [shape, mk] of Object.entries(all)) {
+  for (const [shape, mk] of SHAPE_ENTRIES.filter((_, i) => i % SHAPE_SUITES === g)) {
     it(`${shape}: bounded CPU at 1 MB (calibrated), and linear when judged`, async () => {
       const unit = Math.max(1, mk(2).length - mk(1).length);
       const n = Math.max(8, Math.round((1 << 20) / unit));

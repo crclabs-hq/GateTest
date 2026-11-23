@@ -30,6 +30,8 @@
 
 const { assertSchema } = require('./migrate/require-schema');
 const { QUEUE_HEALTH_WINDOW_HOURS } = require('./queue-recency');
+const { isTerminalEngineReason } = require('./scan-memory-budget');
+const { jsonbSafeStringify } = require('../../../src/core/finding-text');
 
 const MAX_ATTEMPTS = 5;
 /**
@@ -248,8 +250,8 @@ const SUPERSEDING_HOSTS = Object.freeze(['github', 'gluecron']);
  * markDone SQL below read them bound.
  */
 const JOIN_IGNORED_METADATA_KEYS = Object.freeze(['eventId', 'supersedable', 'supersededBy', 'callback', 'readRetry', 'coalescedFrom', 'reason']);
-const JOIN_IGNORED_JSON = JSON.stringify(JOIN_IGNORED_METADATA_KEYS);
-const JOIN_HOSTS_JSON = JSON.stringify(SUPERSEDING_HOSTS);
+const JOIN_IGNORED_JSON = jsonbSafeStringify(JOIN_IGNORED_METADATA_KEYS);
+const JOIN_HOSTS_JSON = jsonbSafeStringify(SUPERSEDING_HOSTS);
 
 function normalizeHost(host) {
   if (host === undefined || host === null || host === '') return DEFAULT_HOST;
@@ -346,7 +348,7 @@ async function emitQueueEvent(sql, kind, id, attempts, host, sink) {
   let timer = null;
   try {
     const safeHost = host === 'gluecron' || host === 'github' ? host : null;
-    const data = JSON.stringify({ id: id === undefined ? null : id, attempts: attempts === undefined ? null : attempts });
+    const data = jsonbSafeStringify({ id: id === undefined ? null : id, attempts: attempts === undefined ? null : attempts });
     const write = Promise.resolve(sql`INSERT INTO control_events (kind, actor, host, data) VALUES (${kind}, 'system', ${safeHost}, ${data}::jsonb)`);
     const gone = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), EVENT_WAIT_MS); });
     const res = await Promise.race([write.then(() => 'written'), gone]);
@@ -449,9 +451,9 @@ async function enqueueScan({
     if (typeof metadata !== 'object' || Array.isArray(metadata)) {
       throw new Error('enqueueScan: metadata must be a plain object when supplied');
     }
-    metadataJson = JSON.stringify(metadata);
+    metadataJson = jsonbSafeStringify(metadata);
   }
-  if (supersedes === true && SUPERSEDING_HOSTS.includes(safeHost)) metadataJson = JSON.stringify({ ...(metadata || {}), supersedable: true });
+  if (supersedes === true && SUPERSEDING_HOSTS.includes(safeHost)) metadataJson = jsonbSafeStringify({ ...(metadata || {}), supersedable: true });
 
   // NO host notice is sent for a superseded head, on purpose. Merjax's GateTest hook
   // (src/routes/hooks.ts, gate-check-display.ts gateTestCallbackRead) accepts only
@@ -476,7 +478,7 @@ async function enqueueScan({
     throw new Error(`enqueueScan: supersedesEventId must be a non-empty string of at most ${SUPERSEDES_MAX_LEN} chars when supplied`);
   }
   const namedTarget = typeof supersedesEventId === 'string' ? supersedesEventId : null;
-  const supersededJson = JSON.stringify({ notChecked: true, reason: 'superseded', supersededBy: sha, findings: [] });
+  const supersededJson = jsonbSafeStringify({ notChecked: true, reason: 'superseded', supersededBy: sha, findings: [] });
   const rows = await sql`
     WITH ins AS (
       INSERT INTO scan_queue
@@ -752,7 +754,7 @@ async function recordCallbackVia(id, viaId, sql) {
   if (id === null || id === undefined) throw new Error('recordCallbackVia: id is required');
   const via = Number(viaId);
   if (!Number.isSafeInteger(via) || via <= 0) throw new Error('recordCallbackVia: viaId must be a row id');
-  const json = JSON.stringify({ via, at: new Date().toISOString() });
+  const json = jsonbSafeStringify({ via, at: new Date().toISOString() });
   await sql`
     UPDATE scan_queue
     SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('callback', ${json}::jsonb)
@@ -803,7 +805,7 @@ async function recordCallbackDelivery(id, delivery, sql) {
     throw new Error('recordCallbackDelivery: sql tagged-template is required');
   }
   if (id === null || id === undefined) throw new Error('recordCallbackDelivery: id is required');
-  const json = JSON.stringify(buildCallbackRecord(delivery));
+  const json = jsonbSafeStringify(buildCallbackRecord(delivery));
   await sql`
     UPDATE scan_queue
     SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('callback', ${json}::jsonb)
@@ -958,7 +960,8 @@ async function markDone(id, resultJson, sql, opts = {}) {
     throw new Error('markDone: id is required');
   }
   const attempts = claimAttempts(opts && opts.claim, 'markDone');
-  const json = JSON.stringify(resultJson || {});
+  // jsonb refuses a NUL or an unpaired surrogate (22P05): the text is made storable here, once.
+  const json = jsonbSafeStringify(resultJson || {});
   const coalesce = Boolean(opts && opts.coalesce) && SUPERSEDING_HOSTS.includes(opts.host);
   if (!coalesce) {
     const rows = await sql`
@@ -1130,7 +1133,7 @@ async function requeueForReadRetry(id, cause, sql, opts = {}) {
   if (!sql || typeof sql !== 'function') throw new Error('requeueForReadRetry: sql tagged-template is required');
   if (id === null || id === undefined) throw new Error('requeueForReadRetry: id is required');
   const claimed = claimAttempts(opts && opts.claim, 'requeueForReadRetry');
-  const marker = JSON.stringify({ count: 1, cause: String(cause || 'deadline').slice(0, 40), at: new Date().toISOString() });
+  const marker = jsonbSafeStringify({ count: 1, cause: String(cause || 'deadline').slice(0, 40), at: new Date().toISOString() });
   const backoffSec = RETRY_BACKOFF_SECONDS[0];
   const rows = await sql`
     WITH moved AS (
@@ -1221,7 +1224,7 @@ async function markNotChecked(id, reason, sql, opts = {}) {
   }
   const attempts = claimAttempts(opts && opts.claim, 'markNotChecked');
   const reasonText = String(reason || 'not-checked').slice(0, 200);
-  const json = JSON.stringify({ notChecked: true, reason: reasonText, findings: [] });
+  const json = jsonbSafeStringify({ notChecked: true, reason: reasonText, findings: [] });
   const rows = await sql`
     WITH moved AS (
       UPDATE scan_queue
@@ -1396,9 +1399,23 @@ const TERMINAL_READ_KINDS = new Set(['credential_rejected', 'tree_refused', 'ref
 
 function isTerminalScanResult(scanResult, message) {
   const reason = scanResult && typeof scanResult.notCheckedReason === 'string' ? scanResult.notCheckedReason : '';
+  // A hosted-engine reason (scan-memory-budget.js ENGINE_REASONS): terminal when retrying meets the same wall
+  // (out of memory, result too large, time, box memory budget); a transient one (could not start, crashed) retries.
+  if (reason.startsWith('engine:')) return isTerminalEngineReason(reason);
   const m = /^git-host:([a-z_]+)$/.exec(reason);
   if (m) return TERMINAL_READ_KINDS.has(m[1]);
   return isTerminalScanError(message);
+}
+
+/**
+ * The dead-letter text for a failed scan on its FINAL attempt. A retryable host fault (our own git-host
+ * token refused) says "the scan is being retried" while attempts remain; once none are left that is false,
+ * so it says retries are exhausted and the scan was not checked. One definition, used by every worker path.
+ */
+const RETRY_PROMISE = 'the scan is being retried';
+function finalAttemptText(message, willRetry = false) {
+  if (willRetry) return String(message || '');
+  return String(message || '').replace(RETRY_PROMISE, 'retries are exhausted and the scan was not checked');
 }
 
 function isTerminalScanError(message) {
@@ -1734,6 +1751,7 @@ module.exports = {
   describeSlotUsage,
   reclaimStuck,
   isTerminalScanError,
+  finalAttemptText,
   isTerminalScanResult,
   isTerminalScanResult,
   normalizeHost,

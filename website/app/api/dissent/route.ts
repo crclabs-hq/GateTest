@@ -31,6 +31,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { getDb } from "@/app/lib/db";
+import { publicError } from "@/app/lib/api-error";
  
 const dissentStore = require("@/app/lib/dissent-store.js") as {
   DISSENT_KINDS: Record<string, string>;
@@ -117,7 +118,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
-        error: `dissent table unavailable: ${err instanceof Error ? err.message : "unknown"}`,
+        ...publicError(err, "database_unavailable", "dissent table"),
       },
       { status: 503 }
     );
@@ -139,7 +140,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
-        error: `failed to record dissent: ${err instanceof Error ? err.message : "unknown"}`,
+        ...publicError(err, "server_error", "dissent record"),
       },
       { status: 500 }
     );

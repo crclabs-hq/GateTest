@@ -17,6 +17,7 @@
  */
 
 import { openAiCall, isOpenAiConfigured } from "./openai-client";
+import { loggedFailure } from "./api-error";
 
 type ConsensusAgreement ="full" | "partial" | "disagree" | "single_agent" | "no_parse";
 
@@ -159,7 +160,7 @@ export async function runConsensus(input: ConsensusInput): Promise<ConsensusResu
             fix: null,
             rawText: "",
             rationale: null,
-            error: err instanceof Error ? err.message : String(err),
+            error: loggedFailure("consensus", err, "the agent did not complete"),
             tokensIn: 0,
             tokensOut: 0,
           };

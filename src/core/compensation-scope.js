@@ -44,7 +44,7 @@ function makeBudget() {
   let steps = 0;
   return (n = 1) => {
     steps += n;
-    if (steps > MAX_STEPS) throw new RangeError(`compensation analysis stopped after ${MAX_STEPS} steps (work budget)`);
+    if (steps > MAX_STEPS) throw new ScopeBudgetError(`compensation analysis stopped after ${MAX_STEPS} steps (work budget)`);
   };
 }
 
@@ -429,6 +429,16 @@ function swallowedFindings(scopes, flat, creates) {
   return out;
 }
 
+/** The marker of this file's own budget errors (line cap, step cap). Only these carry an authored sentence; any other throw is a diagnostic. */
+const SCOPE_BUDGET_CODE = 'GT_SCOPE_BUDGET';
+class ScopeBudgetError extends RangeError {
+  constructor(message) {
+    super(message);
+    this.name = 'ScopeBudgetError';
+    this.code = SCOPE_BUDGET_CODE;
+  }
+}
+
 /**
  * @param {string[]} masked lines with strings and comments blanked
  * @param {string[]} raw    the same lines, raw
@@ -436,7 +446,7 @@ function swallowedFindings(scopes, flat, creates) {
  *   Throws RangeError when the file is over MAX_LINES (the caller reports NOT CHECKED).
  */
 function compensationScopeFindings(masked, raw) {
-  if (masked.length > MAX_LINES) throw new RangeError(`${masked.length} lines, over the ${MAX_LINES}-line compensation cap`);
+  if (masked.length > MAX_LINES) throw new ScopeBudgetError(`${masked.length} lines, over the ${MAX_LINES}-line compensation cap`);
   const flat = flatten(buildTree(masked, raw));
   const ctx = { defs: definitions(flat), flat, vars: variables(flat, detectSqlTags(raw.join('\n'))), closures: new Map(), tick: makeBudget(), mask: null };
   const scopes = undoScopes(flat, ctx);
@@ -455,4 +465,4 @@ function compensationScopeFindings(masked, raw) {
   return out.sort((a, b) => a.line - b.line);
 }
 
-module.exports = { compensationScopeFindings, MAX_LINES };
+module.exports = { compensationScopeFindings, MAX_LINES, ScopeBudgetError, SCOPE_BUDGET_CODE };

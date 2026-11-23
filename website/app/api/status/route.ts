@@ -21,10 +21,25 @@
  * one. Operator detail (variable names, Stripe mode, queue depth, platform
  * pointing) now requires an admin session OR `Authorization: Bearer
  * $CRON_SECRET` (see isAuthorisedTick, shared with scan/worker/tick). Every
- * other caller gets `{ ok, healthy, version, commit, checked_at }` — enough
- * to know the deploy is up and which commit is live, nothing an attacker can
- * act on. GATETEST_STATUS_TOKEN (below) still exists as a total lock in
- * front of BOTH bodies, for an operator who wants /api/status dark entirely.
+ * other caller gets `{ ok, alive, ready, healthy, healthReasons, healthNotes,
+ * version, commit, checked_at }` — enough to know the deploy is up and which
+ * commit is live, nothing an attacker can act on. GATETEST_STATUS_TOKEN
+ * (below) still exists as a total lock in front of BOTH bodies, for an
+ * operator who wants /api/status dark entirely.
+ *
+ * THREE DIFFERENT QUESTIONS, THREE FIELDS (2026-11-22: this route said
+ * `healthy: true` while /api/platform-status said false and the AI check was
+ * down; one product, two answers):
+ *   - `alive` (and the legacy `ok`): this process answered. Always true here.
+ *     It never depends on a third party, so a deploy or load check that only
+ *     needs "is it serving" cannot fail because a provider rejected a key.
+ *   - `ready`: the deployment's required variables are present and real
+ *     (env-catalogue.js ready()). Drives the HTTP status (200 / 503), which is
+ *     what the deploy smoke reads, so it does not flap on a provider outage.
+ *   - `healthy`, `healthReasons`, `healthNotes`: the platform health verdict,
+ *     the SAME computePlatformHealth result /api/platform-status serves, read
+ *     by the same function (lib/platform-health-read.ts, one 30 s cache).
+ *     Anything not measured reads false with a reason, never true.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -32,6 +47,8 @@ import { NextRequest, NextResponse } from "next/server";
 import * as engineBuild from "@/app/lib/engine-build";
 import { isAdminRequestAsync } from "@/app/lib/admin-auth";
 import { adminSigninPosture } from "@/app/lib/admin-signin-posture";
+// The ONE reader of the health verdict, shared with /api/platform-status.
+import { readPlatformHealth } from "@/app/lib/platform-health-read";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { findPlaceholders } = require("@/app/lib/env-placeholder");
 // Which brand the platform variables are pointed at (Vapron → Tallrig rename,
@@ -81,6 +98,19 @@ function isSet(name: string): boolean {
   return catalogue.isSet(name, process.env as Record<string, string | undefined>);
 }
 
+/** The health verdict fields, read once by the one shared reader; never throws. */
+async function healthFields(commit: string, builtAt: string | null) {
+  let sql: unknown = null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    sql = (require("@/app/lib/db") as { getDb: () => unknown }).getDb();
+  } catch {
+    // not checked: no database connection; the self-scan note reads not_checked.
+  }
+  const { healthy, healthReasons, healthNotes } = await readPlatformHealth({ sql, commit, builtAt });
+  return { healthy, healthReasons, healthNotes };
+}
+
 export async function GET(req: NextRequest) {
   // Optional lock: only enforced if the operator sets GATETEST_STATUS_TOKEN.
   const gate = process.env.GATETEST_STATUS_TOKEN;
@@ -109,17 +139,22 @@ export async function GET(req: NextRequest) {
     // The same catalogue.ready() as the full body below (and as the
     // /admin/health self-test) — only the verdict is exposed, never which
     // variable or why.
-    const healthy = catalogue.ready(process.env as Record<string, string | undefined>).ready;
+    const ready = catalogue.ready(process.env as Record<string, string | undefined>).ready;
     const stamp = engineBuild.buildStamp();
+    const { healthy, healthReasons, healthNotes } = await healthFields(stamp.commit, stamp.builtAt);
     return NextResponse.json(
       {
         ok: true,
+        alive: true,
+        ready,
         healthy,
+        healthReasons,
+        healthNotes,
         version: stamp.version,
         commit: stamp.commit,
         checked_at: new Date().toISOString(),
       },
-      { status: healthy ? 200 : 503 },
+      { status: ready ? 200 : 503 },
     );
   }
 
@@ -178,6 +213,8 @@ export async function GET(req: NextRequest) {
       : null;
 
   const ready = verdict.ready;
+  const stamp = engineBuild.buildStamp();
+  const health = await healthFields(stamp.commit, stamp.builtAt);
 
   // Queue posture (advancement #11: "queue depth on /api/status") — the
   // number that says whether pushes are actually being scanned. Bounded:
@@ -209,13 +246,15 @@ export async function GET(req: NextRequest) {
     ])) as Record<string, unknown>;
     storeReachable = true;
   } catch (err) {
-    const why = err instanceof Error ? err.message : "queue stats unavailable";
-    queue = { error: why, slots: { checked: false, reason: "not checked: the queue read failed" } };
+    console.error("[api/status] queue stats unavailable:", err instanceof Error ? err.message : String(err));
+    queue = { error: "queue stats unavailable", slots: { checked: false, reason: "not checked: the queue read failed" } };
   }
 
   return NextResponse.json(
     {
+      alive: true,
       ready,
+      ...health,
       queue,
       // GT-F.85: "per_instance" (degraded) when DATABASE_URL is empty — the
       // DB-backed limiters then count in each process; "shared" only when the

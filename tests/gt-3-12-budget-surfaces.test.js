@@ -190,8 +190,11 @@ describe('GT-3.12 — GET /api/v1/scans/:id: the api-host job stores the verdict
     const dispatch = read('website/app/lib/scan-engine-dispatch.ts');
     assert.match(dispatch, /cliResult\.modules\.length === 0 && cliResult\.engineMeta\?\.gateStatus === "NOT_CHECKED"/);
     assert.match(dispatch, /cliResult\.modules\.length > 0 \|\| budgetNotChecked/);
-    // CONTROL: any other empty result (a crash, an unwritable workspace) still falls back.
-    assert.match(dispatch, /returned 0 modules for .* falling back to runTier/);
+    // CONTROL: any other empty result (a crash, an unwritable workspace) is NOT CHECKED with a reason (engine:crashed,
+    // retried by the queue). It no longer falls back to the in-memory runTier: that ran the same input on the web
+    // heap (KI 221), and a different engine's pass must never replace a run that did not finish.
+    assert.match(dispatch, /returned 0 modules for .*\n.*return engineNotChecked\("engine:crashed"/);
+    assert.doesNotMatch(dispatch.slice(dispatch.indexOf('if (cliEnabled) {'), dispatch.indexOf('const fallback = await runTier')), /runTier\(/);
   });
 });
 
@@ -368,7 +371,7 @@ describe('GT-3.12 — consumers of /api/scan/run never read a cut run as passed'
   });
 
   it('the scan page gives a partial scan its next step: rerun, or the support address read from SUPPORT_EMAIL (no refund promise: refunds belong to the owner)', () => {
-    const page = read('website/app/scan/status/page.tsx');
+    const page = read('website/app/scan/status/page.tsx') + read('website/app/scan/status/ScanStatusPanels.tsx'); // the page and the panels it renders
     assert.match(page, /<a className="underline" href=\{`mailto:\$\{SUPPORT_EMAIL\}`\}>\{SUPPORT_EMAIL\}<\/a>/);
     // It sits inside the cut notice, so a full run never shows it.
     assert.match(page, /\{cut && \(\s+<div role="status"[\s\S]*?Rerun the scan, or contact[\s\S]*?<\/div>\s+\)\}/);
@@ -377,7 +380,7 @@ describe('GT-3.12 — consumers of /api/scan/run never read a cut run as passed'
   });
 
   it('the scan page, admin Repo Scan tab, watchdog, fleet and watch tick read the cut (source pins; the logic they call is tested above)', () => {
-    const page = read('website/app/scan/status/page.tsx');
+    const page = read('website/app/scan/status/page.tsx') + read('website/app/scan/status/ScanStatusPanels.tsx'); // the page and the panels it renders
     assert.match(page, /const cut = isComplete \? cutOfResponse\(scanResult\) : null;/);
     assert.match(page, /\? \(cut \? \(cut\.status === "NOT_CHECKED" \? "Not Checked" : "Partial Scan"\) : "All Clear"\)/, 'no "All Clear" on a cut run');
     assert.match(page, /\(scanResult\?\.totalIssues \|\| 0\) === 0 && !cut/, 'no green "passed all checks" card or "Clean across" upsell on a cut run');

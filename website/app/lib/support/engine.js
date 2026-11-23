@@ -63,6 +63,7 @@ const budget = require('./budget');
 const model = require('./model');
 const { COPY } = require('./copy');
 const { SUPPORT_EMAIL } = require('../site-url');
+const { loggedFailure } = require('../api-error');
 
 const FACTS_ONLY_LIMIT = 3;
 
@@ -257,7 +258,7 @@ async function answerQuestion(input, deps) {
       });
     } catch (err) {
       // The call cannot be counted, so it is not made.
-      return { gated: { allowed: false, reason: budget.REASON_COUNTERS_UNAVAILABLE, state: 'unavailable', detail: { error: err instanceof Error ? err.message : String(err) } } };
+      return { gated: { allowed: false, reason: budget.REASON_COUNTERS_UNAVAILABLE, state: 'unavailable', detail: { error: loggedFailure('support-engine', err, 'the counters could not be read') } } };
     }
     if (!hold || hold.ok !== true) {
       const reason = hold && typeof hold.reason === 'string' ? hold.reason : budget.REASON_COUNTERS_UNAVAILABLE;
