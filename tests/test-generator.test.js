@@ -229,7 +229,7 @@ test('generateTestForFix — AI provider error captured, not thrown', async () =
     askClaudeForTest: async () => { throw new Error('ECONNRESET'); },
   });
   assert.equal(result.ok, false);
-  assert.match(result.reason, /AI provider error: ECONNRESET/);
+  assert.equal(result.reason, 'AI provider error', 'the neutral authored reason; the provider text goes to the log');
 });
 
 test('generateTestForFix — non-testable file (config) skipped', async () => {

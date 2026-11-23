@@ -11,6 +11,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminRouteAsync, adminLoginOfAsync } from "@/app/lib/admin-guard";
 import { getDb } from "../../lib/db";
+import { publicError } from "@/app/lib/api-error";
 
 export const dynamic = "force-dynamic";
 
@@ -30,7 +31,7 @@ export async function GET(req: NextRequest) {
     `;
     return NextResponse.json({ watches });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "DB error" }, { status: 500 });
+    return NextResponse.json(publicError(err, "database_unavailable", "watches"), { status: 500 });
   }
 }
 
@@ -71,7 +72,7 @@ export async function POST(req: NextRequest) {
     `;
     return NextResponse.json({ watch: inserted[0] }, { status: 201 });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "DB error" }, { status: 500 });
+    return NextResponse.json(publicError(err, "database_unavailable", "watches"), { status: 500 });
   }
 }
 
@@ -88,7 +89,7 @@ export async function DELETE(req: NextRequest) {
     await sql`DELETE FROM watches WHERE id = ${Number(id)} AND owner_login = ${admin.login}`;
     return NextResponse.json({ ok: true });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "DB error" }, { status: 500 });
+    return NextResponse.json(publicError(err, "database_unavailable", "watches"), { status: 500 });
   }
 }
 
@@ -119,6 +120,6 @@ export async function PATCH(req: NextRequest) {
     }
     return NextResponse.json({ ok: true });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : "DB error" }, { status: 500 });
+    return NextResponse.json(publicError(err, "database_unavailable", "watches"), { status: 500 });
   }
 }

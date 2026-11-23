@@ -20,6 +20,20 @@ const READ_LOCKFILES = [
   'composer.lock', 'go.sum', 'Cargo.lock', 'Gemfile.lock', 'requirements.txt',
 ];
 
+/**
+ * The bound on reading ONE lockfile, separate from the general per-file limit (source files: 1 MB).
+ * Real lockfiles reach 5-20 MB; 32 MB covers them with headroom. Measured 2026-11-23 on a generated
+ * 20 MB package-lock.json: see tests/cve-feed-large-lockfile.test.js and the commit message.
+ */
+const LOCKFILE_MAX_BYTES = 32 * 1024 * 1024;
+
+/** Ecosystem (OSV name) a lockfile's packages belong to; null for a name that is not a read lockfile. */
+function lockfileEcosystem(base) {
+  if (['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock'].includes(base)) return 'npm';
+  if (['poetry.lock', 'uv.lock'].includes(base) || /^requirements.*\.txt$/.test(base)) return 'PyPI';
+  return { 'composer.lock': 'Packagist', 'go.sum': 'Go', 'Cargo.lock': 'crates.io', 'Gemfile.lock': 'RubyGems' }[base] || null;
+}
+
 /** Lockfile formats seen in repositories that this module has no reader for. */
 const UNREAD_LOCKFILES = [
   'bun.lockb', 'npm-shrinkwrap.json', 'Pipfile.lock', 'pdm.lock', 'gradle.lockfile', 'pubspec.lock',
@@ -78,9 +92,9 @@ function lockfileCoverage(root, files, deps, read) {
   const noLockfile = [];
   for (const fam of FAMILIES) {
     const found = manifests.get(fam.ecosystem);
-    if (found && !byEcosystem.has(fam.ecosystem)) noLockfile.push({ label: fam.label, manifests: found.sort() });
+    if (found && !byEcosystem.has(fam.ecosystem)) noLockfile.push({ ecosystem: fam.ecosystem, label: fam.label, manifests: found.sort() });
   }
   return { unreadFormats, noLockfile, hasManifest: manifests.size > 0, hasLockfile };
 }
 
-module.exports = { READ_LOCKFILES, UNREAD_LOCKFILES, WALK_EXTENSIONS, lockfileCoverage };
+module.exports = { READ_LOCKFILES, UNREAD_LOCKFILES, WALK_EXTENSIONS, LOCKFILE_MAX_BYTES, lockfileEcosystem, lockfileCoverage };
