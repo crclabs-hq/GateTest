@@ -226,11 +226,38 @@ const JQUERY_METHOD_RE = /\.(?:html|append|prepend|before|after|replaceWith)\s*\
 const JQUERY_CALL_RE = /(?<![\w$.])(?:\$|jQuery)\s*\(/;
 const JQUERY_IMPORT_RE = /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*)(["'])jquery(?:\/[\w./-]*)?\1/;
 const CHEERIO_RE = /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*)(["'])cheerio(?:\/[\w./-]*)?\1|=\s*cheerio\s*\.\s*load\b/;
-// A chain stays a jQuery object only through these (attr and prop with two
-// arguments, the setters); get, data, val, text, html, a getter, an index end it.
-const JQUERY_CHAIN_METHODS = new Set(['find', 'children', 'parent', 'parents', 'closest', 'siblings', 'next', 'prev', 'filter', 'not', 'eq', 'first', 'last', 'add', 'addClass', 'removeClass', 'toggleClass', 'css', 'attr', 'prop', 'show', 'hide', 'empty', 'on', 'off', 'each']);
-const CHAIN_LINK_RE = /^\s*\.\s*([\w$]+)\s*\(/;
+// A chain stays a jQuery object only through these. attr, prop and css return
+// jQuery only as a setter (two arguments; css also one object literal); get,
+// data, val, text, html, a getter, an index end it.
+const JQUERY_CHAIN_METHODS = new Set(['find', 'children', 'parent', 'parents', 'closest', 'siblings', 'next', 'prev', 'filter', 'not', 'eq', 'first', 'last', 'add', 'addClass', 'removeClass', 'toggleClass', 'css', 'attr', 'prop', 'show', 'hide', 'empty', 'on', 'off', 'each', 'map', 'clone', 'appendTo', 'prependTo']);
+const CHAIN_HEAD_RE = /\s*(?:\$|jQuery)\s*\(/y;
+const CHAIN_LINK_RE = /\s*\.\s*([\w$]+)\s*\(/y;
+const STATEMENT_END_RE = /\s*(?:[;,]|$)/y;
 const ASSIGN_RE = /(?<![\w$.])(?:(?:const|let|var)\s+)?([\w$]+)\s*=(?![=>])\s*/g;
+// Paren matching on one long line is bounded: a call whose parens do not
+// balance within this many characters is not judged (it stays quiet), so the
+// scan for every sink on a line is linear in the line (doctrine 14).
+const PAREN_SCAN_LIMIT = 4096;
+
+function matchingClose(line, open) {
+  let depth = 0;
+  const stop = Math.min(line.length, open + PAREN_SCAN_LIMIT);
+  for (let k = open; k < stop; k += 1) {
+    if (line[k] === '(') depth += 1;
+    else if (line[k] === ')') { depth -= 1; if (depth === 0) return k; }
+  }
+  return -1;
+}
+
+function matchingOpen(line, close) {
+  let depth = 0;
+  const stop = Math.max(0, close - PAREN_SCAN_LIMIT);
+  for (let k = close; k >= stop; k -= 1) {
+    if (line[k] === ')') depth += 1;
+    else if (line[k] === '(') { depth -= 1; if (depth === 0) return k; }
+  }
+  return -1;
+}
 
 function topLevelArgCount(argsText) {
   if (argsText.trim() === '') return 0;
@@ -244,26 +271,29 @@ function topLevelArgCount(argsText) {
   return count;
 }
 
-// attr / prop return jQuery only as a setter (two arguments).
+// attr / prop / css return jQuery only as a setter.
 function chainLinkKeepsJquery(method, argsText) {
   if (!JQUERY_CHAIN_METHODS.has(method)) return false;
+  if (method === 'css') return topLevelArgCount(argsText) === 2 || /^\s*\{/.test(argsText);
   return method === 'attr' || method === 'prop' ? topLevelArgCount(argsText) === 2 : true;
 }
 
 // Index just past a jQuery expression starting at `from` (`$(..)` / `jQuery(..)`
 // then allowlisted chain links), or -1.
 function jqueryExpressionEnd(text, from) {
-  const head = /^\s*(?:\$|jQuery)\s*\(/.exec(text.slice(from));
+  CHAIN_HEAD_RE.lastIndex = from;
+  const head = CHAIN_HEAD_RE.exec(text);
   if (!head) return -1;
   let open = from + head[0].length - 1;
-  for (;;) {
-    const close = closingParen(text, open);
+  for (let hops = 0; ; hops += 1) {
+    const close = matchingClose(text, open);
     if (close === -1) return -1;
     const after = close + 1;
-    const link = CHAIN_LINK_RE.exec(text.slice(after));
-    if (!link) return after;
+    CHAIN_LINK_RE.lastIndex = after;
+    const link = CHAIN_LINK_RE.exec(text);
+    if (!link || hops >= 12) return after;
     const next = after + link[0].length - 1;
-    const nextClose = closingParen(text, next);
+    const nextClose = matchingClose(text, next);
     if (nextClose === -1 || !chainLinkKeepsJquery(link[1], text.slice(next + 1, nextClose))) return after;
     open = next;
   }
@@ -277,7 +307,8 @@ function jqueryVariables(maskedText) {
   for (const line of maskedText.split('\n')) {
     for (const m of line.matchAll(ASSIGN_RE)) {
       const end = jqueryExpressionEnd(line, m.index + m[0].length);
-      if (end !== -1 && /^\s*(?:[;,]|$)/.test(line.slice(end))) good.add(m[1]); else bad.add(m[1]);
+      STATEMENT_END_RE.lastIndex = end;
+      if (end !== -1 && STATEMENT_END_RE.test(line)) good.add(m[1]); else bad.add(m[1]);
     }
   }
   return new Set([...good].filter((n) => !bad.has(n)));
@@ -290,38 +321,47 @@ function hasJqueryEvidence(rawText, maskedText) {
   return jqueryVariables(maskedText);
 }
 
-// Index of the `(` matching the `)` at `close`, or -1.
-function openingParen(line, close) {
-  let depth = 0;
-  for (let k = close; k >= 0; k -= 1) {
-    if (line[k] === ')') depth += 1;
-    else if (line[k] === '(') { depth -= 1; if (depth === 0) return k; }
-  }
-  return -1;
+const IDENT_CHAR_RE = /[\w$]/;
+
+// [start, end) of the identifier ending at index `last` (inclusive), scanning
+// backward without slicing the line.
+function identifierBefore(line, last) {
+  let k = last;
+  while (k >= 0 && IDENT_CHAR_RE.test(line[k])) k -= 1;
+  return [k + 1, last + 1];
+}
+
+function skipSpacesBack(line, k) {
+  let j = k;
+  while (j >= 0 && (line[j] === ' ' || line[j] === '\t')) j -= 1;
+  return j;
 }
 
 // Is the expression ending just before `dot` a jQuery object: `$(..)`, `jQuery(..)`,
-// allowlisted calls on one, or a variable bound to one?
+// allowlisted calls on one, or a variable bound to one? Scans backward from the
+// dot, a bounded number of hops, with no line slicing.
 function jqueryReceiver(line, dot, vars, hops = 0) {
-  let k = dot - 1;
-  while (k >= 0 && line[k] === ' ') k -= 1;
+  const k = skipSpacesBack(line, dot - 1);
+  if (k < 0) return false;
   if (line[k] === ')') {
-    const open = openingParen(line, k);
+    const open = matchingOpen(line, k);
     if (open < 1) return false;
-    const head = line.slice(0, open).replace(/\s+$/, '');
-    if (/(?<![\w$.])(?:\$|jQuery)$/.test(head)) return true;
-    const dotAt = head.lastIndexOf('.');
-    const method = dotAt >= 0 ? head.slice(dotAt + 1) : '';
-    return hops < 6 && /^[\w$]+$/.test(method) && chainLinkKeepsJquery(method, line.slice(open + 1, k)) && jqueryReceiver(line, dotAt, vars, hops + 1);
+    const [from, to] = identifierBefore(line, skipSpacesBack(line, open - 1));
+    const name = line.slice(from, to);
+    const before = skipSpacesBack(line, from - 1);
+    if (before >= 0 && line[before] === '.') {
+      return hops < 6 && chainLinkKeepsJquery(name, line.slice(open + 1, k)) && jqueryReceiver(line, before, vars, hops + 1);
+    }
+    return name === '$' || name === 'jQuery';
   }
-  const m = /(?<![\w$.])([\w$]+)$/.exec(line.slice(0, k + 1));
-  return Boolean(m) && vars.has(m[1]);
+  const [from, to] = identifierBefore(line, k);
+  return from < to && (from === 0 || line[from - 1] !== '.') && vars.has(line.slice(from, to));
 }
 
 function jqueryHtmlSinkOnLine(maskedLine, vars) {
   for (const m of maskedLine.matchAll(JQUERY_METHOD_RE)) {
     const open = m.index + m[0].length - 1;
-    const close = closingParen(maskedLine, open);
+    const close = matchingClose(maskedLine, open);
     if (close === -1) continue;
     const arg = maskedLine.slice(open + 1, close).trim();
     if (arg === '' || /[(]|=>|\bfunction\b/.test(arg)) continue;
@@ -338,7 +378,7 @@ function domExtraSinkOnLine(maskedLine, rawLine, jquery) {
     for (const m of maskedLine.matchAll(s.re)) {
       let end = m.index + m[0].length;
       if (s.call) {
-        const close = closingParen(maskedLine, end - 1);
+        const close = matchingClose(maskedLine, end - 1);
         if (close === -1) continue;
         end = close + 1;
         if (s.args.test(rawLine.slice(m.index + m[0].length, end))) return true;
@@ -1589,6 +1629,16 @@ class CrossFileTaintModule extends BaseModule {
     return this._escapeMemo.get(abs);
   }
 
+  // Is `name` declared (const/let/var/function) in the file's masked text? Memoised
+  // per file and name: a line of n calls asks n times, and each scan reads the file.
+  _declaredLocally(info, name) {
+    if (!info.declared) info.declared = new Map();
+    if (!info.declared.has(name)) {
+      info.declared.set(name, info.sk.includes(name) && new RegExp(String.raw`(?:const|let|var|function)\s+${name.replace(/\$/g, '\\$')}\b`).test(info.sk));
+    }
+    return info.declared.get(name);
+  }
+
   // { inRepo, kinds }: the contexts the callable `name`, as seen from file
   // `abs`, escapes for. inRepo is false for a package import or an unknown name.
   _escapeKinds(abs, name, fileData, seen = new Set()) {
@@ -1601,7 +1651,7 @@ class CrossFileTaintModule extends BaseModule {
     const local = info.defs.get(name);
     if (local) return { inRepo: true, judged: local.judged, kinds: functionKinds(local, (n) => this._escapeKinds(abs, n, fileData, seen).kinds) };
     const imp = info.imports.get(name);
-    if (!imp) return info.sk.includes(name) && new RegExp(String.raw`(?:const|let|var|function)\s+${name.replace(/\$/g, '\\$')}\b`).test(info.sk) ? unjudged : none;
+    if (!imp) return this._declaredLocally(info, name) ? unjudged : none;
     if (!imp.spec.startsWith('.') || !this._runFiles) return none;
     const target = this._resolve(imp.spec, path.dirname(abs), this._runFiles);
     if (!target) return none;
@@ -1623,7 +1673,10 @@ class CrossFileTaintModule extends BaseModule {
     const head = above.endsWith(hit.rawLine) ? above.slice(0, above.length - hit.rawLine.length) : '';
     const blanked = blankCalls(hit.rawLine, (name, before) => {
       const text = head.slice(-1600) + before;
-      return kindFits(kindsOf(name), sinkContext(text, hit.rawLine), text);
+      const kinds = kindsOf(name);
+      // A function that escapes for no context never clears the hit (kindFits is false
+      // for an empty set in every context): skip the per-call context scan of a long line.
+      return kinds.size > 0 && kindFits(kinds, sinkContext(text, hit.rawLine), text);
     });
     const list = Array.from(vars);
     // Every tainted operand is judged: a request source left on the line (a

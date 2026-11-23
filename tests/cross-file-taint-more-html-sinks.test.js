@@ -8,6 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const CrossFileTaint = require('../src/modules/cross-file-taint.js');
+const { assertNotSuperlinear } = require('./helpers/bounded-work');
 
 async function sinks(src) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-taint-htmlsinks-'));
@@ -124,6 +125,16 @@ describe('crossFileTaint — the near misses stay quiet', () => {
   it('review of 10185 round 2: a cheerio subpath import is cheerio', async () => {
     assert.deepStrictEqual(await sinks(prog('$("p").html(html);', "const $ = require('cheerio/slim');\n")), []);
   });
+  it('review of 10185 round 3: css is a setter only with two arguments or one object literal', async () => {
+    assert.deepStrictEqual(await sinks(prog('$("#a").css("x").append(html);', JQ)), [], 'css getter');
+    assert.deepStrictEqual(await sinks(prog('$("#a").css("x", "y").append(html);', JQ)), FIRES, 'css two args');
+    assert.deepStrictEqual(await sinks(prog('$("#a").css({ color: "red" }).append(html);', JQ)), FIRES, 'css object');
+  });
+  it('review of 10185 round 3: map, clone, appendTo and prependTo return jQuery', async () => {
+    for (const l of ['$("#a").map(fn).append(html);', '$("#a").clone().html(html);', '$("#a").appendTo(box).prepend(html);', '$("#a").prependTo(box).before(html);']) {
+      assert.deepStrictEqual(await sinks(prog(l, JQ)), FIRES, l);
+    }
+  });
   it('review of 10185: cheerio files are not jQuery files', async () => {
     const head = "const cheerio = require('cheerio');\n";
     assert.deepStrictEqual(await sinks(prog('const $ = cheerio.load(page); $("p").html(html);', head)), []);
@@ -150,5 +161,26 @@ describe('crossFileTaint — a further sink beside a constant __html keeps the w
       const src = `function P(req, el) {\n  const html = req.query.html;\n  const READY = '.a{}';\n  return (<div ref={(e) => { ${l} }}>${dsi}</div>);\n}\n`;
       assert.deepStrictEqual(await sinks(src), [], l);
     }
+  });
+});
+
+describe('crossFileTaint — the sink scan of one long line is linear (doctrine 14)', () => {
+  const makeWork = (unit) => (n) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-taint-htmlsinks-lin-'));
+    fs.mkdirSync(path.join(root, 'src'));
+    fs.writeFileSync(path.join(root, 'src/app.js'), prog(unit.repeat(n), JQ));
+    return async () => {
+      try { await new CrossFileTaint().run({ addCheck() {} }, { projectRoot: root }); } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    };
+  };
+  const SIZES = { sizes: [3000, 24000] };
+  it('jQuery sinks repeated on one line', async () => {
+    await assertNotSuperlinear(assert, 'jquery html x n', makeWork('$("#a").html(html);'), SIZES);
+  });
+  it('chains and assignments repeated on one line', async () => {
+    await assertNotSuperlinear(assert, 'jquery chain x n', makeWork('x = $("#a").find("p").css("a", "b").append(html);'), SIZES);
+  });
+  it('unbalanced calls repeated on one line', async () => {
+    await assertNotSuperlinear(assert, 'unbalanced x n', makeWork('$("#a").html(html, '), SIZES);
   });
 });
