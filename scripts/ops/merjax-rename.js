@@ -2,7 +2,7 @@
 'use strict';
 
 /**
- * The Merjax rename ratchet (Craig 2026-11-10: "full sweep gluecron.com rename to merjax.com").
+ * The Merjax rename ratchet (Craig 2026-11-10: the old host name goes everywhere, merjax.com is the name).
  * One home for the detector: tests/retired-names.test.js imports it, and `--write` regenerates the
  * baseline (config/merjax-rename-baseline.json), which may only shrink. A line carrying `retired-ok`
  * is a deliberate compatibility identifier and is not counted.
@@ -26,7 +26,11 @@ function globToRegExp(glob) {
   return new RegExp(`^${body.replace(/\u0001/g, '(?:.*/)?').replace(/\u0002/g, '.*')}$`);
 }
 
+const DATED_NAME_RE = /(?:^|[^\d])\d{4}-\d{2}-\d{2}(?:[^\d]|$)/;
+
 function isExempt(file, config) {
+  if ((config.counted || []).includes(file)) return false; // a live file inside an exempt folder
+  if (config.exemptDatedNames && DATED_NAME_RE.test(path.posix.basename(file))) return true; // a dated record is evidence
   return config.exempt.some((g) => globToRegExp(g).test(file));
 }
 

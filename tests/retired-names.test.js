@@ -376,10 +376,10 @@ describe('the old host name is ratcheted down (config/merjax-rename-baseline.jso
   });
 
   it('control: dated history is exempt, living docs and code are not', () => {
-    for (const f of ['docs/HISTORY.md', 'docs/handoff/x.chatlog.md', 'docs/proofs/a.md', 'docs/benchmarks/b.md', 'docs/trainer/c.md', 'reliability-corpus/real-world.json']) {
+    for (const f of ['docs/HISTORY.md', 'docs/handoff/x.chatlog.md', 'docs/proofs/a.md', 'docs/benchmarks/b.md', 'docs/trainer/c.md', 'reliability-corpus/real-world.json', 'docs/plans/GROWTH-PLAN-2026-10-27.md', 'docs/marketing/copy-2026-09-26.md']) {
       assert.equal(rename.isExempt(f, config), true, f);
     }
-    for (const f of ['src/core/registry.js', 'docs/ops/off-github.md', 'website/app/page.tsx', 'tests/x.test.js']) {
+    for (const f of ['docs/handoff/LEDGER.json', 'src/core/registry.js', 'docs/ops/off-github.md', 'website/app/page.tsx', 'tests/x.test.js']) {
       assert.equal(rename.isExempt(f, config), false, f);
     }
   });
