@@ -12,6 +12,24 @@ import * as engineBuild from "@/app/lib/engine-build";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { liveMemoryBudget } = require("../../lib/scan-memory-live") as { liveMemoryBudget: () => Record<string, number | boolean | string | null> };
 import * as patchSla from "../../../../src/core/patch-sla";
+import * as pathMod from "path";
+import { resolveEngineEntry } from "@/app/lib/engine-entry-resolver";
+
+/**
+ * The browser the website scan's live checks launch (one definition with `gatetest --doctor`,
+ * src/core/browser-readiness.js). Loaded at runtime from the engine tree, not bundled: the module
+ * looks Playwright up by name at runtime, which a bundler cannot follow (it read not_checked bundled).
+ */
+function readBrowserBlock(): { state: string } {
+  try {
+    const file = pathMod.join(pathMod.dirname(resolveEngineEntry()), "core", "browser-readiness.js");
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require(/* turbopackIgnore: true */ file) as { readBrowserBlock: () => { state: string } };
+    return mod.readBrowserBlock();
+  } catch {
+    return { state: "not_checked" }; // error-ok — the engine tree is not readable here: three-state, never ok
+  }
+}
 import * as dbHealth from "@/app/lib/db-health";
 import * as schemaStatus from "@/app/lib/migrate/status";
 import * as migrateAdapter from "@/app/lib/migrate/adapter";
@@ -95,12 +113,13 @@ export async function GET() {
     // not checked — no database connection: postgres reads not_checked below, node is still judged.
   }
   const patch = await patchSla.readPatchBlock({ sql: patchSql });
+  const browser = readBrowserBlock();
   // `healthy` is derived, never typed (AUDIT-4), by the ONE reader shared with /api/status
   // (lib/platform-health-read.ts): the required deep-health checks and the backups, by the
   // rule in lib/platform-health.js. A read that cannot be made is "cannot tell", which is not
   // healthy. The deploy scripts read only `commit` and the HTTP status from this document,
   // never `healthy` (tests/platform-status-healthy.test.js).
-  const { backups, selfScan, healthy, healthReasons, healthNotes } = await readPlatformHealth({ sql: patchSql, commit, builtAt });
+  const { backups, selfScan, healthy, healthReasons, healthNotes } = await readPlatformHealth({ sql: patchSql, commit, builtAt, browser });
 
   return NextResponse.json(
     {
@@ -118,6 +137,8 @@ export async function GET() {
       // ADR-009: ok / stale / failed / not_checked from the box's backup
       // health files; never throws (a missing file is not_checked).
       backups,
+      // ok / missing / not_checked: whether the headless browser the live checks need is on this box.
+      browser,
       selfScan,
       patch,
       // The memory budget as this box really is (scan-memory-live.js): the process's own cgroup limits, the web RSS, the engine

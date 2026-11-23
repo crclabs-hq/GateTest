@@ -21,6 +21,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { loadTsRoute, ROOT } = require('./helpers/load-ts-route');
 const { makeTempDir } = require('./helpers/tmp-dir');
+process.env.GATETEST_SHARE_SIGNING_KEY = process.env.GATETEST_SHARE_SIGNING_KEY || 'test-share-key';
 const share = require('../website/app/lib/web-scan-share');
 
 const SUITE = ['webHeaders', 'cookieSecurity', 'accessibility'];

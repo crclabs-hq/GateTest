@@ -116,7 +116,7 @@ describe('/api/web/scan/stream and /api/wp/scan/stream — both import the ONE s
       const idx = src.indexOf('if (event === "module:end")');
       assert.ok(idx > -1, 'module:end handler not found');
       const body = src.slice(idx, idx + 700);
-      assert.match(body, /send\(event,\s*buildModuleEndEvent\(payload\)\)/);
+      assert.match(body, /send\(event,\s*buildModuleEndEvent\(payload(?:, \{[^)]*\})?\)\)/);
       // The old per-route copy is gone — no route re-implements the
       // notChecked scan or the toJSON() unwrap itself.
       assert.ok(!/notCheckedCheck/.test(body), `${rel} must not carry its own not-checked detection copy`);

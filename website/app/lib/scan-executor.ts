@@ -22,6 +22,15 @@ import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSum
 import { changedLines, lineInChange } from "./changed-lines";
 import { planDiffScope } from "./diff-scope";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { isPermanentUntypedFailure } = require("./scan-queue-store") as { isPermanentUntypedFailure: (message: string) => boolean };
+// The closed vocabulary for a read failure that has no curated typed message (scan-error.js: the one
+// definition the playground stream route uses). The raw cause goes to the log through loggedFailure (api-error.js).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const scanErrors = require("./scan-error") as {
+  classifyRepoReadFailure: (message: string) => string;
+  scanErrorView: (code: string) => { code: string; sentence: string };
+};
 import { readBlob } from "./gluecron-client";
 import { customerFailure, customerReason } from "./not-checked-copy";
 import { loggedFailure } from "./api-error";
@@ -168,6 +177,14 @@ export interface ScanResult {
   duration: number;
   authSource?: string | null;
   error?: string;
+  /** the closed scan-error.js code behind `error` when it came from an untyped failure; the raw cause is in the log only */
+  errorCode?: string;
+  /** true when the raw cause is one that fails identically on every attempt (the queue's terminal rule, applied before the text was closed) */
+  errorPermanent?: boolean;
+  /** set when the failure is OURS and an operator must act (e.g. our own git-host credential refused): the scan retries, the signal is logged */
+  operatorSignal?: string;
+  /** the typed git-host read failure kind behind `error` (host_error, unreachable, ...): the retry rule reads this, not the text */
+  errorKind?: string;
   /** set when the target could honestly not be checked (Doctrine #1's third
    *  state) rather than failed/retried — e.g. a gitlab.com project that is
    *  private, missing, or otherwise inaccessible without a credential we
@@ -258,6 +275,29 @@ function stripeApi(
 function scopedEngineFailure(requested: string[] | undefined, engineMeta?: Record<string, unknown>): string | null {
   if (!requested || !engineMeta || !engineMeta.error) return null;
   return `module-scoped scan could not run (${String(engineMeta.error)}); not checked: ${requested.join(", ")}`;
+}
+
+/**
+ * A failure with no curated typed message: the result carries a closed code and its sentence, never the
+ * raw cause (a host name, an env variable, a path, a stack). The raw cause goes to the log, redacted.
+ */
+function failureResult(startTime: number, prefix: string, raw: unknown, authSource?: string | null, target?: { owner: string; repo: string }): ScanResult {
+  const text = raw instanceof Error ? raw.message : String(raw ?? "");
+  const code = scanErrors.classifyRepoReadFailure(text);
+  const result = emptyResult(startTime, `${prefix}${loggedFailure("scan-executor", raw, scanErrors.scanErrorView(code).sentence)}`, authSource);
+  result.errorCode = code;
+  // The permanent-versus-transient decision is made on the raw cause, here, before the text is replaced.
+  // The cause is judged WITHOUT the repository's own name: a repo called svc-404 or repo-401 must not turn a transient
+  // 500 permanent. A refused credential on an untyped read is ours: retried, and raised to the operator.
+  const cause = target
+    ? [`${target.owner}/${target.repo}`, target.repo, target.owner].reduce((t, name) => (name ? t.replace(new RegExp(`(?<![A-Za-z0-9])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9])`, "g"), " ") : t), text)
+    : text;
+  if (isPermanentUntypedFailure(cause)) result.errorPermanent = true;
+  if (/\b401\b|bad credentials/i.test(cause)) {
+    result.operatorSignal = "host-credential";
+    console.error("[operator] the git host refused GateTest's own credential (HTTP 401): scans of this host fail and retry until it is fixed");
+  }
+  return result;
 }
 
 function emptyResult(startTime: number, error: string, authSource?: string | null): ScanResult {
@@ -487,10 +527,18 @@ export async function runScan(
   // reaches the server's own token; the worker and the other callers keep resolveRepoAuth.
   const auth = opts.credential ?? await resolveRepoAuth(owner, repo, { host });
   if (!opts.credential && host === "gluecron" && !auth.token) {
-    const refused = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Merjax could not be read"}`, auth.source);
     // Our own token refused: typed like the tree read's server_credential_rejected, so it retries (never terminal by its text).
-    if ("serverCredentialRejected" in auth && auth.serverCredentialRejected) refused.notCheckedReason = "git-host:server_credential_rejected";
-    return refused;
+    // Its sentence is already a closed one that names no configuration.
+    if ("serverCredentialRejected" in auth && auth.serverCredentialRejected) {
+      const refused = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error}`, auth.source);
+      refused.notCheckedReason = "git-host:server_credential_rejected";
+      return refused;
+    }
+    // Two of the host-ping outcomes are curated sentences about the customer's own repository; the rest
+    // ("No Merjax token configured (MERJAX_API_TOKEN ...)") name our configuration and become the closed sentence.
+    const curated = typeof auth.error === "string" && /^(repository not found on (?:Merjax|Gluecron) \(check the owner and name\)|The git host rejected the credential supplied for \S+ \(HTTP \d{3}\))/.test(auth.error);
+    if (curated) return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error}`, auth.source);
+    return failureResult(startTime, `Cannot access repository ${owner}/${repo}: `, auth.error || "Merjax could not be read", auth.source, { owner, repo });
   }
   // A missing token is not fatal for a PUBLIC repo — loadRepoFiles reads the
   // anonymous archive. Private repos surface the real read failure below.
@@ -521,7 +569,9 @@ export async function runScan(
     // host faults are not retried as "notChecked" (the worker retries 5xx and
     // timeouts itself), so only the ones that cannot fix themselves carry the flag.
     if (isGitHostReadError(err)) {
+      if (err.detail) loggedFailure("scan-executor", err.detail, "");
       const result = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${err.message} (not checked: no findings were produced about this repository)`, auth.source);
+      result.errorKind = err.kind; // the queue decides retry by the typed kind, never by the text (which names the repository)
       if (!err.retryable) {
         result.notChecked = true;
         result.notCheckedReason = `git-host:${err.kind}`;
@@ -532,11 +582,7 @@ export async function runScan(
     if (isRepoNotFound(err)) {
       return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${err.message}`, auth.source);
     }
-    return emptyResult(
-      startTime,
-      `Cannot access repository ${owner}/${repo} (${err instanceof Error ? err.message : "tree read failed"})${auth.error ? ` — ${auth.error}` : ""}`,
-      auth.source
-    );
+    return failureResult(startTime, `Cannot access repository ${owner}/${repo}: `, `${err instanceof Error ? err.message : "tree read failed"}${auth.error ? ` ${auth.error}` : ""}`, auth.source, { owner, repo });
   }
   const { paths: files } = loaded;
   let fileContents = loaded.fileContents;
@@ -893,6 +939,7 @@ export async function runScanJob(params: {
       duration: 0,
       // The raw text goes to the log; the result carries the authored sentence (and is stored as such).
       error: loggedFailure("scan-executor", err, "The scan crashed before it could finish."),
+      errorCode: /timed? ?out|AbortError|\baborted\b/i.test((err as Error)?.message ?? "") ? "timeout" : "scan-failed",
     };
   }
 

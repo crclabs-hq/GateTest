@@ -25,54 +25,51 @@ const src = fs.readFileSync(FLOW, 'utf8');
 // shared definition that POST /api/web/scan imports too (its `reportUrl`).
 const shareSrc = fs.readFileSync(path.join(ROOT, 'website', 'app', 'lib', 'web-scan-share.js'), 'utf8');
 
-describe('UrlScanFlow — reuses #647\'s ?s= share encoding, not a second mechanism', () => {
-  it('defines the same encode/decode/pushPermalink trio as the playground', () => {
-    assert.match(shareSrc, /function encodeShareData/);
-    assert.match(shareSrc, /function decodeShareData/);
-    assert.match(src, /function pushPermalink/);
+describe('UrlScanFlow — the ?s= link is the server-signed result (2026-11-22; was unsigned base64)', () => {
+  const clientShare = fs.readFileSync(path.join(ROOT, 'website', 'app', 'components', 'url-scan-flow-share.ts'), 'utf8');
+
+  it('the server half signs with the playground signer (one definition) and keeps the 48 h window', () => {
+    assert.match(shareSrc, /require\('\.\/share-token'\)/);
+    assert.match(shareSrc, /SHARE_EXPIRY_MS = SHARE_MAX_AGE_MS/);
+    assert.doesNotMatch(shareSrc, /btoa\(|atob\(/, 'no unsigned base64 encoding is left');
   });
 
-  it('the flow imports the one shared encoding instead of carrying its own copy', () => {
-    assert.match(src, /import \{ encodeShareData, decodeShareData \} from "@\/app\/lib\/web-scan-share"/);
-    assert.doesNotMatch(src, /function encodeShareData|function decodeShareData/);
+  it('the flow never decodes the link itself: it asks the server to verify (restoreShared)', () => {
+    assert.match(src, /restoreShared\(shared, suite\)/);
+    assert.doesNotMatch(src, /decodeShareData|encodeShareData|atob\(|JSON\.parse\(decodeURIComponent/);
+    assert.match(clientShare, /fetch\("\/api\/web\/share"/);
   });
 
-  it('the encoding is the identical 48h base64url shape', () => {
-    assert.match(shareSrc, /SHARE_EXPIRY_MS = 48 \* 60 \* 60 \* 1000/);
-    assert.match(shareSrc, /sharedAt: Date\.now\(\)/);
-    assert.match(shareSrc, /replace\(\/\\\+\/g, '-'\)\.replace\(\/\\\/\/g, '_'\)/);
-  });
-
-  it('pushes via history.replaceState, never a navigation (no reload, no lost state)', () => {
-    assert.match(src, /window\.history\.replaceState/);
+  it('the address bar link comes from the signed reportUrl, via history.replaceState, never a navigation', () => {
+    assert.match(clientShare, /function pushPermalink/);
+    assert.match(clientShare, /result\.reportUrl/);
+    assert.match(clientShare, /window\.history\.replaceState/);
   });
 });
 
-describe('UrlScanFlow — reload restores the full report, not just a banner (item 3 control pair)', () => {
-  it('the ?s= restore effect sets both the result and the results phase before the Stripe auto-run check', () => {
+describe('UrlScanFlow — reload restores only a verified report, never an unverified one', () => {
+  it('the ?s= restore effect renders a result only from a verified restore, and a failure shows a notice', () => {
     const sIdx = src.indexOf('sp.get("s")');
     const sidIdx = src.indexOf('sp.get("session_id")');
     assert.ok(sIdx > -1 && sidIdx > -1 && sIdx < sidIdx, 'the ?s= restore must be checked before the Stripe session_id path');
     const block = src.slice(sIdx, sidIdx);
-    assert.match(block, /setResult\(restored\)/);
+    assert.match(block, /if \(r\.ok\)/);
+    assert.match(block, /setResult\(r\.result\)/);
     assert.match(block, /setPhase\("results"\)/);
-    // A restored result must return early — it is a completed report to
-    // render, not a scan to (re-)run.
+    assert.match(block, /setShareNotice\(r\.notice\)/);
     assert.match(block, /return;/);
   });
 
   it('a scan that completes live also gets a permalink, not just a shared-in one', () => {
     const idx = src.indexOf('setResult(data);');
     assert.ok(idx > -1, 'startScan\'s setResult(data) call not found');
-    const after = src.slice(idx, idx + 300);
-    assert.match(after, /pushPermalink\(data\)/);
+    assert.match(src.slice(idx, idx + 300), /pushPermalink\(data\)/);
   });
 
   it('resetting the flow (scan a different URL) clears the permalink from the address bar', () => {
     const idx = src.indexOf('function reset()');
     assert.ok(idx > -1);
-    const body = src.slice(idx, idx + 700);
-    assert.match(body, /window\.history\.replaceState\(\{\}, "", window\.location\.pathname\)/);
+    assert.match(src.slice(idx, idx + 700), /window\.history\.replaceState\(\{\}, "", window\.location\.pathname\)/);
   });
 });
 
@@ -87,6 +84,7 @@ describe('UrlScanFlow — the existing result JSX renders the grade, not-checked
     const idx = src.indexOf('<HealthScoreCard');
     assert.ok(idx > -1, 'HealthScoreCard JSX not found');
     const block = src.slice(idx, idx + 300);
+    // A website scan with a siteGrade shows ONE grade; the Health Score card is the fallback (/wp, older links).
     assert.match(block, /\{\.\.\.result\.healthScore\}/);
     assert.match(block, /notCheckedModules=\{result\.notCheckedModules\}/);
   });

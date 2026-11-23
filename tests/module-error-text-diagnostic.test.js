@@ -408,7 +408,9 @@ describe('forced failure paths: the raw text lands in diagnostic, the outcome st
   it('wpAdminProtection: the login probe failure stays a passing info note', async () => {
     const Mod = require('../src/modules/wp-admin-protection');
     const result = recorder();
-    await new Mod().run(result, { wpAdminProtection: { url: 'https://example.test', fetchFn: throwing } });
+    // The baseline (an address that cannot exist) answers 404; only the real login and admin probes throw.
+    const fetchFn = async (u) => (/wp-login|wp-admin/.test(u) ? throwing() : { status: 404, headers: {}, body: '' });
+    await new Mod().run(result, { wpAdminProtection: { url: 'https://example.test', fetchFn } });
     const c = result.checks.find((x) => x.name === 'wp-admin-protection:login-probe-error');
     assertTokenOnlyInDiagnostic(c, 'wpAdminProtection');
     assert.strictEqual(c.passed, true);

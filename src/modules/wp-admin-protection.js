@@ -40,7 +40,10 @@ const BaseModule = require('./base-module');
 const { failureDetails } = require('../core/diagnostic');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { readBoundedText } = require('../core/bounded-body');
-const { blockedReason, addNotChecked } = require('./wp-probe-judge');
+const { blockedReason, addNotChecked, learnBaseline, untestableReason, addWpEvidence, CATCH_ALL_REASON } = require('./wp-probe-judge');
+
+/** A real WordPress login form in the body: the only thing that proves /wp-login.php is WordPress's and not a catch-all page. */
+const LOGIN_FORM = /id=["']loginform["']|name=["']log["'][^>]*>[\s\S]*name=["']pwd["']/i;
 
 // Cookies that carry authentication or session state. wordpress_test_cookie is
 // set by WordPress core on every login page, without HttpOnly, by design (it
@@ -123,6 +126,19 @@ class WpAdminProtectionModule extends BaseModule {
     const fetchFn = moduleConfig.fetchFn || this._defaultFetch.bind(this);
     const timeoutMs = Math.max(1000, Math.min(moduleConfig.timeoutMs || 8000, 30000));
 
+    // Control probe: what does this site answer for an address that cannot exist? A site that refuses, redirects or
+    // answers 200 to EVERYTHING cannot be judged by what /wp-login.php and /wp-admin/ answer (found 2026-11-22: an
+    // SPA that returns 200 for every path read as "/wp-admin/ returned 200 without authentication").
+    const baseline = await learnBaseline(
+      (u, o) => fetchFn(u, { method: 'GET', timeoutMs: o.timeoutMs, redirect: 'manual' }),
+      normalised, timeoutMs,
+    );
+    const untestable = untestableReason(baseline);
+    if (untestable && !baseline.soft) {
+      addNotChecked(result, 'wp-admin-protection:summary', `wpAdminProtection: NOT CHECKED — ${untestable}. This is not a clean result.`, baseline.diagnostic);
+      return;
+    }
+
     // 1. /wp-login.php reachability
     // A probe that never completed leaves loginStatus/adminStatus at 0, which
     // reads exactly like "nothing to report" downstream. Tracked so the
@@ -147,6 +163,14 @@ class WpAdminProtectionModule extends BaseModule {
         severity: 'info',
         ...failureDetails('Could not probe /wp-login.php.', err),
       });
+    }
+
+    const loginIsWordPress = loginStatus >= 200 && loginStatus < 300 && LOGIN_FORM.test(loginBody);
+    if (loginIsWordPress) addWpEvidence(result, 'login-form');
+    // A catch-all (200 everywhere) answers /wp-login.php too: only a real login form in the body makes it WordPress's.
+    if (baseline.soft && !loginIsWordPress) {
+      addNotChecked(result, 'wp-admin-protection:summary', `wpAdminProtection: NOT CHECKED — ${CATCH_ALL_REASON}. This is not a clean result.`);
+      return;
     }
 
     if (loginStatus >= 200 && loginStatus < 300) {
@@ -197,7 +221,8 @@ class WpAdminProtectionModule extends BaseModule {
             `Fix: install Really Simple SSL or set FORCE_SSL_ADMIN = true in wp-config.php.`,
         });
       }
-    } else if (loginStatus >= 400 && loginStatus < 500) {
+    } else if (loginStatus >= 400 && loginStatus < 500 && !baseline.statuses.includes(loginStatus)) {
+      // Only when the login page answers differently from an address that does not exist: the same 404 or 405 is just "absent".
       result.addCheck('wp-admin-protection:login-blocked', true, {
         severity: 'info',
         message:
@@ -221,7 +246,7 @@ class WpAdminProtectionModule extends BaseModule {
         ...failureDetails('Could not probe /wp-admin/.', err),
       });
     }
-    if (adminStatus >= 200 && adminStatus < 300) {
+    if (adminStatus >= 200 && adminStatus < 300 && !baseline.soft) {
       // 200 on /wp-admin without auth is extremely unusual — almost always means the customer is logged in via session leakage, or wp-admin has no auth gate
       result.addCheck('wp-admin-protection:admin-200', false, {
         severity: 'error',

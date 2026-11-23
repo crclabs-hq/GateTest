@@ -227,20 +227,28 @@ export async function POST(req: NextRequest) {
         // ONE three-state builder shared with /api/wp/scan (wp-scan-state.js):
         // findings, notChecked (module, reason), verdict and the paywall state.
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const { buildWpScanResult } = require("@/app/wp/wp-scan-state") as {
-          buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean }) => Record<string, unknown>;
+        const { buildWpScanResult, looksLikeWordPress } = require("@/app/wp/wp-scan-state") as {
+          buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean; siteIsWordPress?: boolean | null }) => Record<string, unknown>;
+          looksLikeWordPress: (livePage: unknown) => boolean | null;
         };
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { withShareLink } = require("@/app/lib/web-scan-share") as {
+          withShareLink: (result: Record<string, unknown>, origin: string, surface?: string) => Record<string, unknown>;
+        };
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { siteUrl } = require("@/app/lib/site-url") as { siteUrl: (path?: string) => string };
 
-        send("complete", {
+        const completed = {
           scanId,
           targetUrl,
           scannedAt: new Date().toISOString(),
           duration: Date.now() - startTime,
-          ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth) }),
+          ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth), siteIsWordPress: looksLikeWordPress(livePage) }),
           // ONE decision with /api/web/scan: dispatch only when fully configured,
           // otherwise an explicit reason code — never a silent default (KI #111).
           runtime: await gateRuntimeScan({ scanId, targetUrl, suite: "wp", ...(sanitizedAuth ? { auth: sanitizedAuth } : {}) }),
-        });
+        };
+        send("complete", withShareLink(completed, siteUrl(), "wp"));
       } catch (err) {
         send("error", publicError(err, "scan_failed", "scan stream"));
       } finally {

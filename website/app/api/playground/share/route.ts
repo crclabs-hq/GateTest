@@ -22,7 +22,8 @@ export async function POST(req: NextRequest) {
   let token = "";
   try { token = String(((await req.json()) as { t?: unknown }).t || ""); } catch { /* error-ok — no body is an invalid token, answered below */ }
   const verdict = shareToken.verifyShare(token);
-  if (verdict.result) {
+  // A /web or /wp link is signed with the same key but is not a playground result: never rendered here.
+  if (verdict.result && (verdict.result as { shareSurface?: unknown }).shareSurface === undefined) {
     return NextResponse.json({ result: verdict.result }, { headers: { "Cache-Control": "private, max-age=300" } });
   }
   if (verdict.error === "expired") {

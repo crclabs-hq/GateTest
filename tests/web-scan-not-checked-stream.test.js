@@ -53,7 +53,8 @@ describe('web-scan/stream route — module:end says not-checked, not clean (item
   });
 
   it('a module whose checks carry notChecked emits status "not-checked", never "checked"', () => {
-    assert.match(helperSrc, /notCheckedCheck\.message \|\| 'not checked'/);
+    // The module's own message reaches the customer only through the one allowlist (not-checked-copy.js customerReason).
+    assert.match(helperSrc, /customerReason\(notCheckedCheck\.message/);
     assert.match(helperSrc, /status: 'not-checked'/);
     assert.match(helperSrc, /status: 'checked'/);
   });
@@ -72,7 +73,7 @@ describe('web-scan/stream route — module:end says not-checked, not clean (item
     assert.match(src, /require\("@\/app\/lib\/scan-stream-events"\)/);
     const idx = src.indexOf('if (event === "module:end")');
     assert.ok(idx > -1, 'module:end handler not found');
-    assert.match(src.slice(idx, idx + 700), /send\(event,\s*buildModuleEndEvent\(payload\)\)/);
+    assert.match(src.slice(idx, idx + 700), /send\(event,\s*buildModuleEndEvent\(payload(?:, \{[^)]*\})?\)\)/);
   });
 });
 

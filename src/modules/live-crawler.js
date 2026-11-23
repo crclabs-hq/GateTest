@@ -667,7 +667,14 @@ class LiveCrawlerModule extends BaseModule {
     try {
       const auxUrl = new URL(urlPath, baseUrl).href;
       const r = await checkUrl(auxUrl, timeout, authHeadersFor(auxUrl, auth));
-      if (r.status >= 400) {
+      // A refusal (401/403/405/429) is the site declining to answer, not the file being absent: said as not checked,
+      // never as "No /sitemap.xml found" (a WAF that 403s every path would otherwise get a finding for each file).
+      if ([401, 403, 405, 429].includes(r.status)) {
+        result.addCheck(`${key}:not-checked`, true, {
+          severity: 'info',
+          message: `${urlPath} was not checked: the site refused the request (HTTP ${r.status})`,
+        });
+      } else if (r.status >= 400) {
         const message = `${baseMessage} (HTTP ${r.status})`;
         result.addCheck(key, false, {
           severity,

@@ -226,19 +226,19 @@ function translateFinding(check) {
     body = check.message || '';
   } else if (name.startsWith('accessibility:') || name.includes('a11y')) {
     mod = 'accessibility';
-    title = 'Accessibility issue';
+    title = ownTitle(check, 'Accessibility issue');
     body = check.message || '';
   } else if (name.startsWith('seo:')) {
     mod = 'seo';
-    title = 'SEO issue';
+    title = ownTitle(check, 'SEO issue');
     body = check.message || '';
   } else if (name.startsWith('links:') || name.startsWith('broken-link')) {
     mod = 'links';
-    title = 'Broken link or image';
+    title = ownTitle(check, 'Broken link or image');
     body = check.message || '';
   } else if (name.startsWith('performance:')) {
     mod = 'performance';
-    title = 'Performance issue';
+    title = ownTitle(check, 'Performance issue');
     body = check.message || '';
   } else {
     title = (check.message || name).split(':').slice(0, 2).join(':');
@@ -259,4 +259,20 @@ function translateFinding(check) {
   };
 }
 
-module.exports = { translateFinding };
+/**
+ * A finding's own headline: the first clause of the check's message, so a
+ * missing alt attribute reads as that and not as "Accessibility issue" for
+ * every accessibility rule. The generic label stays only when the message has
+ * no usable clause. Capped so a long message cannot become a headline.
+ *
+ * @param {{message?: string}} check
+ * @param {string} fallback
+ */
+function ownTitle(check, fallback) {
+  const msg = check && typeof check.message === 'string' ? check.message.trim() : '';
+  const clause = msg.split(/\n| — | \(got:|(?<=[.!?])\s/)[0].trim().replace(/[.:;,]+$/, '');
+  if (clause.length < 8) return fallback;
+  return clause.length > 100 ? `${clause.slice(0, 97).trimEnd()}...` : clause;
+}
+
+module.exports = { translateFinding, ownTitle };

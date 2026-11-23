@@ -1,5 +1,7 @@
 'use strict';
 
+const { customerReason } = require('./not-checked-copy');
+
 /**
  * Health-score aggregator.
  *
@@ -212,7 +214,7 @@ function deriveModuleCoverage(results) {
     if (nc) {
       notChecked.push({
         module: r.module || r.name || '(unknown)',
-        reason: nc.message || 'not checked',
+        reason: customerReason(nc.message, r.module || r.name),
       });
     }
   }
@@ -270,7 +272,7 @@ function deriveFreeCheckNames(results, liveModules) {
       out.push({
         module: moduleName,
         status: 'not-checked',
-        reason: notCheckedCheck.message || 'not checked',
+        reason: customerReason(notCheckedCheck.message, moduleName),
         duration: r.duration,
         checks: [],
       });

@@ -139,11 +139,8 @@ export interface ScanResult {
    *  changed" rather than implying the customer's site did. Optional so an
    *  older cached/shared result (pre-fix) still renders. */
   build?: string;
-  /** Present only on a result restored from a `?s=` permalink (item 3) —
-   *  the client-side share encoding's own embedded timestamp, read by
-   *  `decodeShareData()` to expire a link after 48h. Never sent by the
-   *  server. */
-  sharedAt?: number;
+  /** Present on a result restored from a signed `?s=` link: the surface it was minted for. */
+  shareSurface?: string;
   paywall: {
     remainingCount: number;
     fullReportPriceUsd: number;
@@ -197,6 +194,8 @@ export interface ModuleProgress {
   /** Only present when state is "not-checked" — the module's own reason,
    *  never web-runtime-gate.js's runtime-dispatch reason (item 2). */
   reason?: string;
+  /** The website grade measures this module's subject itself, so the ticker does not say "not checked". */
+  coveredByGrade?: boolean;
 }
 
 export const MODULE_TICKER: Record<"web" | "wp", string[]> = {

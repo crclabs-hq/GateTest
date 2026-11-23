@@ -36,9 +36,9 @@ const { paymentNotCheckedBody, PAYMENT_NOT_CHECKED_HEADERS } = require("@/app/li
 import { gateRuntimeScan } from "@/app/lib/web-runtime-gate";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { buildModuleEndEvent } = require("@/app/lib/scan-stream-events") as {
-  buildModuleEndEvent: (payload: unknown) =>
+  buildModuleEndEvent: (payload: unknown, opts?: { coveredByGrade?: string[] }) =>
     | { module: string; status: "checked"; errors?: number; warnings?: number; info?: number; duration?: number }
-    | { module: string; status: "not-checked"; reason: string; duration?: number };
+    | { module: string; status: "not-checked"; reason: string; duration?: number; coveredByGrade?: boolean };
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
@@ -55,6 +55,15 @@ const { gradeScan } = require("@/app/lib/site-grade") as {
 const { probeTls } = require("@/app/lib/site-grade-probe") as {
   probeTls: (targetUrl: string, opts?: { timeoutMs?: number }) => Promise<{ status: string; reason?: string }>;
 };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { GRADE_PROBE_MODULES } = require("@/app/lib/site-grade-coverage") as { GRADE_PROBE_MODULES: Record<string, string> };
+const COVERED_BY_GRADE = Object.keys(GRADE_PROBE_MODULES);
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { withShareLink } = require("@/app/lib/web-scan-share") as {
+  withShareLink: (result: Record<string, unknown>, origin: string, surface?: string) => Record<string, unknown>;
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { siteUrl } = require("@/app/lib/site-url") as { siteUrl: (path?: string) => string };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 import { publicError } from "@/app/lib/api-error";
 import { customerNotCheckedList, customerModuleChecks } from "@/app/lib/not-checked-copy";
@@ -254,7 +263,7 @@ export async function POST(req: NextRequest) {
               // this event from — see scan-stream-events.js for the full
               // explanation of why `.toJSON()` and each check's own
               // `notChecked` flag matter here.
-              send(event, buildModuleEndEvent(payload));
+              send(event, buildModuleEndEvent(payload, { coveredByGrade: COVERED_BY_GRADE }));
             }
           },
         });
@@ -317,7 +326,7 @@ export async function POST(req: NextRequest) {
           verdictSource: c.verdictSource,
         }));
 
-        send("complete", {
+        const completed = {
           scanId,
           targetUrl,
           scannedAt: new Date().toISOString(),
@@ -362,7 +371,9 @@ export async function POST(req: NextRequest) {
             fullReportPriceUsd: 29, fullReportCadence: "one-shot",
             ctaUrl: "/checkout?tier=web_scan",
           } : null,
-        });
+        };
+        // The same signed `?s=` link the JSON route returns (web-scan-share.js).
+        send("complete", withShareLink(completed, siteUrl(), "web"));
       } catch (err) {
         send("error", publicError(err, "scan_failed", "scan stream"));
       } finally {

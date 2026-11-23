@@ -70,8 +70,8 @@ const {
   partialNote: (budgetMs: number, streamUrl: string) => string;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { buildReportUrl } = require("@/app/lib/web-scan-share") as {
-  buildReportUrl: (result: Record<string, unknown>, origin: string) => string;
+const { withShareLink } = require("@/app/lib/web-scan-share") as {
+  withShareLink: (result: Record<string, unknown>, origin: string, surface?: string) => Record<string, unknown>;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { RUNTIME_REASONS, DISPATCH_FAILED_PREFIX, runtimeNotRunExplanation, markRuntimeNotChecked } = require("@/app/lib/web-runtime-reasons") as {
@@ -652,7 +652,7 @@ export async function POST(req: NextRequest) {
   // Issue #768 item 2: the shareable link IS this result, encoded (the one
   // `?s=` mechanism /web restores from) — built last so it encodes everything
   // above, never itself.
-  return NextResponse.json({ ...result, reportUrl: buildReportUrl(result, siteUrl()) });
+  return NextResponse.json(withShareLink(result, siteUrl(), "web"));
 }
 
 export async function GET() {

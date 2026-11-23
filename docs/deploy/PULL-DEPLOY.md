@@ -366,6 +366,19 @@ paths, so a staging build does not rewrite a tracked file (the dirty-tree
 check, exit 11); `.next-staging/` and `.next-prev/` are gitignored.
 `tests/deploy-build-swap.test.js` runs the script's own swap block.
 
+## The headless browser step (2026-11-22)
+
+Twelve of the website scan's twenty modules launch a headless browser, and no step on the deploy path ever
+fetched one: production reported all twelve as not run. `deploy-on-box.sh` now runs `step browser` (logged by
+`deploy-log-tail.js`, which knows the step name) before `prebuild`: `bash scripts/ops/ensure-browser.sh install`
+downloads the revision the installed Playwright expects into the service user's cache
+(`/var/lib/gatetest/.cache/ms-playwright`) and does nothing when it is already there. It is **not fatal**: a
+failed install prints a warning and the deploy goes on, the browser checks report NOT CHECKED (never a pass), and
+`/api/platform-status` `browser` (`ok` / `missing` / `not_checked`) plus the `browser_missing` health note say so.
+The system libraries need root, so `scripts/new-box/bootstrap.sh` installs them once;
+`bash scripts/ops/ensure-browser.sh deps` lists any that are missing on a running box and `gatetest --doctor`
+checks the same thing. Verified only by the first deploy after the merge; it has not run on `gatetest-1` yet.
+
 ## The build's Node floor (2026-10-25)
 
 The box builds with its **own system Node**, not a pinned one. On 2026-10-25

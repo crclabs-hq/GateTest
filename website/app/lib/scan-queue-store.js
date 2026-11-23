@@ -1497,7 +1497,26 @@ function isTerminalScanResult(scanResult, message) {
   if (reason.startsWith('engine:')) return isTerminalEngineReason(reason);
   const m = /^git-host:([a-z_]+)$/.exec(reason);
   if (m) return TERMINAL_READ_KINDS.has(m[1]);
+  // A typed outage or unreachable host can clear: retried, whatever the repository is called (its name is in the text).
+  if (scanResult && (scanResult.errorKind === 'host_error' || scanResult.errorKind === 'unreachable')) return false;
+  // An untyped failure carries a closed scan-error.js code (scan-executor.ts failureResult): a repository
+  // that is not there or not readable fails identically every time; anything else (a crash, a timeout,
+  // a rate limit, a host fault) can clear. The text rule below stays for results that carry no code.
+  // `errorPermanent` is the executor's own verdict on the RAW cause (a 404, bad credentials, an empty, archived or
+  // invalid repository) taken before the text was replaced by the closed sentence: those would fail identically
+  // on every attempt and must not burn five retries.
+  const code = scanResult && typeof scanResult.errorCode === 'string' ? scanResult.errorCode : '';
+  if (code) return scanResult.errorPermanent === true || code === 'repo-not-found' || code === 'private-or-missing';
   return isTerminalScanError(message);
+}
+
+/**
+ * Untyped read failures that fail identically on every attempt AND are the customer's: a repository that is not
+ * there, empty, archived or invalid. A 401 / "Bad credentials" on an untyped read is OUR git-host credential being
+ * refused: our fault, retried with the usual backoff and raised to the operator, never a dead letter for the customer.
+ */
+function isPermanentUntypedFailure(message) {
+  return isTerminalScanError(message) && !/\b401\b|bad credentials/i.test(String(message || ''));
 }
 
 /**
@@ -1886,6 +1905,7 @@ module.exports = {
   describeSlotUsage,
   reclaimStuck,
   isTerminalScanError,
+  isPermanentUntypedFailure,
   finalAttemptText,
   isTerminalScanResult,
   isTerminalScanResult,

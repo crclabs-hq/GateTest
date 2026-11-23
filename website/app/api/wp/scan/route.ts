@@ -218,16 +218,24 @@ export async function POST(req: NextRequest) {
   // paywall state (open or paused). Passing checks are no longer discarded
   // blindly: a "not checked" result arrives as a passing info check.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { buildWpScanResult } = require("@/app/wp/wp-scan-state") as {
-    buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean }) => Record<string, unknown>;
+  const { buildWpScanResult, looksLikeWordPress } = require("@/app/wp/wp-scan-state") as {
+    buildWpScanResult: (args: { summary: unknown; fullReport: boolean; authenticatedScan: boolean; siteIsWordPress?: boolean | null }) => Record<string, unknown>;
+    looksLikeWordPress: (livePage: unknown) => boolean | null;
   };
 
-  return NextResponse.json({
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { withShareLink } = require("@/app/lib/web-scan-share") as {
+    withShareLink: (result: Record<string, unknown>, origin: string, surface?: string) => Record<string, unknown>;
+  };
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { siteUrl } = require("@/app/lib/site-url") as { siteUrl: (path?: string) => string };
+  const scanned = Object.freeze({
     targetUrl,
     scannedAt: new Date().toISOString(),
     duration: Date.now() - startTime,
-    ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth) }),
+    ...buildWpScanResult({ summary, fullReport, authenticatedScan: Boolean(sanitizedAuth), siteIsWordPress: looksLikeWordPress(livePage) }),
   });
+  return NextResponse.json(withShareLink(scanned, siteUrl(), "wp"));
 }
 
 export async function GET() {
