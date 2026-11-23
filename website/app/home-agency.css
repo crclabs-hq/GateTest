@@ -145,3 +145,11 @@
 .hm-ent-ctas { margin-top: clamp(28px, 3vw, 44px); }
 @media (max-width: 1100px) { .hm-team-grid, .hm-ent-grid, .hm-follow-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 640px) { .hm-team-grid, .hm-ent-grid, .hm-follow-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* On-sale state: price lines, buy links and the hero's plans link. Rendered only inside PaidOnly. */
+.hm-prod-price { font-size: 15px; font-weight: 500; color: var(--ink); }
+.hm-hero-ctas { display: flex; flex-wrap: wrap; gap: 12px; }
+.hm-plist li { flex-wrap: wrap; }
+.hm-plist .hm-buy { flex-basis: 100%; font-size: 15.5px; font-weight: 500; color: var(--sky); text-decoration: none; min-height: 24px; }
+.hm-plist .hm-buy:hover { text-decoration: underline; }
+.hm-plist .hm-buy:focus-visible { outline: 3px solid var(--sky); outline-offset: 3px; }

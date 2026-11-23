@@ -1,4 +1,7 @@
 import type { ReactNode } from "react";
+import Link from "next/link";
+import { PaidOnly } from "../ScanCta";
+import { tierPrice } from "../../lib/format-price";
 import { CHECKS, SCAN_SECONDS, proof, ticked } from "./home-data";
 
 /**
@@ -43,7 +46,10 @@ export function HomeHero({ scan, install }: { scan: ReactNode; install: ReactNod
                 The quality and security gate for engineering teams, agencies and anyone shipping AI-written code.
                 {" "}{CHECKS} checks, one verdict, and a plain list of anything it could not check.
               </p>
-              <a className="btn-secondary hm-btn" href="#held">See the NodeGoat scan</a>
+              <div className="hm-hero-ctas">
+                <a className="btn-secondary hm-btn" href="#held">See the NodeGoat scan</a>
+                <PaidOnly><Link className="btn-secondary hm-btn" href="/pricing">Plans from {tierPrice("quick")}</Link></PaidOnly>
+              </div>
             </div>
             <div className="hm-hero-r">
               <a className="hm-plate hm-hero-proof" href="#held" data-finding>

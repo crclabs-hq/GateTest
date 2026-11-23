@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { BuyLink } from "../BuyLink";
 import { PLATFORM_NAME, PLATFORM_SITE_URL } from "../../lib/platform-config";
 
 /**
@@ -25,6 +26,7 @@ export function HomeCloser() {
         <div className="hm-ctas">
           <a className="btn-secondary hm-btn" href="#scan">Scan free</a>
           <Link className="btn-secondary hm-btn" href="/compare">Compare the alternatives</Link>
+          <BuyLink tier="full" className="btn-secondary hm-btn" label="Buy a Full Scan" />
           <Link className="btn-secondary hm-btn" href="/enterprise">Talk to us about enterprise</Link>
         </div>
       </div>
