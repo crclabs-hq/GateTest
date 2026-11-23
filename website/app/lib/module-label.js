@@ -29,9 +29,28 @@ const VENDOR_NEUTRAL_LABELS = {
   claudeCompliance: 'AI Output Compliance',
 };
 
+/** The only override table besides the vendor-neutral one (tests/module-label-one-home.test.js): the four /scan/status wordings and acronym casing the humaniser mangles. Any other wording is the owner's call. */
+const CUSTOMER_LABELS = {
+  syntax: 'Syntax validation',
+  lint: 'Linting checks',
+  aiReview: 'AI code review',
+  performance: 'Performance',
+  csharp: 'C#',
+  typescriptStrictness: 'TypeScript Strictness',
+  nPlusOne: 'N+1 Queries',
+  openapiDrift: 'OpenAPI Drift',
+  redos: 'ReDoS',
+  logPii: 'Log PII',
+  liveIdor: 'Live IDOR',
+  trpcContract: 'tRPC Contract',
+  wpXmlrpcExposed: 'WP XML-RPC Exposed',
+  wpPhpVersionEol: 'WP PHP Version EOL',
+};
+
 function moduleLabel(name) {
   const n = String(name == null ? '' : name);
   if (Object.prototype.hasOwnProperty.call(VENDOR_NEUTRAL_LABELS, n)) return VENDOR_NEUTRAL_LABELS[n];
+  if (Object.prototype.hasOwnProperty.call(CUSTOMER_LABELS, n)) return CUSTOMER_LABELS[n];
   const words = n
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
@@ -63,4 +82,4 @@ function publicRuleId(id) {
   return i < 0 ? publicModuleName(s) : `${publicModuleName(s.slice(0, i))}${s.slice(i)}`;
 }
 
-module.exports = { moduleLabel, publicModuleName, publicRuleId, ACRONYMS, VENDOR_NEUTRAL_LABELS };
+module.exports = { moduleLabel, publicModuleName, publicRuleId, ACRONYMS, VENDOR_NEUTRAL_LABELS, CUSTOMER_LABELS };

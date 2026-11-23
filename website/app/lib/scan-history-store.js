@@ -23,6 +23,7 @@
 const crypto = require('crypto');
 
 const { assertSchema, requireSchema } = require('./migrate/require-schema');
+const { completenessOf } = require('./health-score');
 
 const REPO_HASH_SALT = 'gatetest:scan_history:v1';
 
@@ -267,6 +268,24 @@ function countModuleStatuses(summary) {
 }
 
 /**
+ * How much of a stored scan actually ran: THE reader of a stored module summary
+ * for completeness (the digest and the public score both import it). A module
+ * counts as checked only when its status normalises to passed or failed and it
+ * carries no crashed/skipped stamp. No module summary says nothing about
+ * coverage: `unknown`, which no surface shows green.
+ * @param {unknown} summary
+ */
+function completenessOfStoredModules(summary) {
+  const mods = Array.isArray(summary) ? summary : [];
+  if (mods.length === 0) return completenessOf(null);
+  const notChecked = mods.filter((m) => {
+    const s = normaliseModuleStatus(m && m.status);
+    return !(s === 'passed' || s === 'failed') || Boolean(m && (m.crashed || m.skipped));
+  });
+  return completenessOf({ totalModules: mods.length, notChecked });
+}
+
+/**
  * The hosts a scan can be recorded under. A lookup names ONE of them:
  * matching several would let a same-named repo on another host take over a
  * public score page.
@@ -451,6 +470,7 @@ module.exports = {
   getRepoHistory,
   normaliseModuleStatus,
   countModuleStatuses,
+  completenessOfStoredModules,
   SCAN_HOSTS,
   hostDomainOf,
   canonicalScanHost,

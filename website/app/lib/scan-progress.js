@@ -21,6 +21,7 @@ const { plural, bandCount } = require('./plural');
 // `module:end` carries per-band counts, and the row says them in the map's
 // own words and shape (onboarding PR 12). Nothing here decides a band.
 const { BAND_ORDER, bandInfo } = require('./severity-map');
+const { customerReason } = require('./not-checked-copy');
 
 /** @typedef {'pass'|'blocking'|'high'|'medium'|'low'|'notChecked'|'failed'|'running'} RowGlyph */
 /** @typedef {{ name: string, status?: string, checks?: number, issues?: number, severity?: string, skipped?: string, bands?: Record<string, number> }} ModuleEnd */
@@ -106,7 +107,7 @@ function bandedOutcome(bands) {
 function moduleOutcome(m) {
   const issues = count(m.issues);
   if (m.status === 'passed') return { glyph: 'pass', word: 'passed' };
-  if (m.status === 'skipped') return { glyph: 'notChecked', word: m.skipped ? `not checked: ${m.skipped}` : 'not checked' };
+  if (m.status === 'skipped') return { glyph: 'notChecked', word: m.skipped ? `not checked: ${customerReason(m.skipped, m.name)}` : 'not checked' };
   if (m.status === 'failed' && count(m.checks) === 0) return { glyph: 'failed', word: 'failed to run' };
   if (m.status === 'failed') {
     const banded = bandedOutcome(m.bands);

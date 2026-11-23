@@ -247,8 +247,8 @@ export async function GET(req: NextRequest) {
     ])) as Record<string, unknown>;
     storeReachable = true;
   } catch (err) {
-    const why = err instanceof Error ? err.message : "queue stats unavailable";
-    queue = { error: why, slots: { checked: false, reason: "not checked: the queue read failed" } };
+    console.error("[api/status] queue stats unavailable:", err instanceof Error ? err.message : String(err));
+    queue = { error: "queue stats unavailable", slots: { checked: false, reason: "not checked: the queue read failed" } };
   }
 
   return NextResponse.json(

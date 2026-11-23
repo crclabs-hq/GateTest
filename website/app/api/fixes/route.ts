@@ -10,6 +10,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
 import { getDb } from "@/app/lib/db";
+import { publicError } from "@/app/lib/api-error";
 
 // Timing-safe token compare — matches the pattern used by every other
 // secret check in this codebase (admin-auth.ts, github-events.js,
@@ -53,8 +54,7 @@ export async function GET(req: NextRequest) {
     const fixes = Array.isArray(result.fixes) ? result.fixes.map(publicFix) : [];
     return NextResponse.json({ ok: true, ...result, fixes });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ ok: false, error: msg }, { status: 500 });
+    return NextResponse.json({ ok: false, ...publicError(err, "server_error", "fixes") }, { status: 500 });
   }
 }
 
@@ -99,7 +99,6 @@ export async function POST(req: NextRequest) {
     });
     return NextResponse.json({ ok: true, id: row?.id });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ ok: false, error: msg }, { status: 500 });
+    return NextResponse.json({ ok: false, ...publicError(err, "server_error", "fixes") }, { status: 500 });
   }
 }

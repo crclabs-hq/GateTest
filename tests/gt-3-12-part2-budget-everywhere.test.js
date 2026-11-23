@@ -295,7 +295,7 @@ describe('GT-3.12 part 2 — the paid checkout job (runScanJob) keeps the cut', 
   });
 
   it('the stored summary names the cut; a full run keeps "N modules, M issues"', () => {
-    assert.match(exec, /const summaryText = result\.error \|\| `\$\{result\.totalModules\} modules, \$\{result\.totalIssues\} issues\$\{cutSentence \? ` — \$\{cutSentence\}` : ""\}`;/);
+    assert.match(exec, /const summaryText = result\.error \? customerReason\(result\.error, undefined, "failed"\) : `\$\{result\.totalModules\} modules, \$\{result\.totalIssues\} issues\$\{cutSentence \? ` — \$\{cutSentence\}` : ""\}`;/);
     assert.equal(gv.partialSentence(FULL), null, 'no suffix for a full run');
     assert.ok(gv.partialSentence(CUT).length > 0);
   });

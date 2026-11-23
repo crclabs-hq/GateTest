@@ -138,8 +138,8 @@ describe('review round 2: shorthand, module names, command wrapping', () => {
   });
   it('result module names use the site\'s one display label, not the raw id', () => {
     const page = read('website/app/playground/page.tsx');
-    assert.match(page, /const resultModuleName = \(name: string\): string => MODULE_LABELS\[name\] \|\| moduleLabel\(name\);/);
-    assert.match(page, /\{resultModuleName\(mod\.name\)\}/);
+    assert.doesNotMatch(page, /MODULE_LABELS/, 'one home for module labels: lib/module-label.js (CUSTOMER_LABELS)');
+    assert.match(page, /\{moduleLabel\(mod\.name\)\}/);
     const { moduleLabel } = require('../website/app/lib/module-label');
     assert.equal(moduleLabel('codeQuality'), 'Code Quality');
     assert.equal(moduleLabel('claudeCompliance'), 'AI Output Compliance');
