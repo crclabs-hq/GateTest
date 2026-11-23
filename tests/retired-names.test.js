@@ -339,3 +339,48 @@ describe('customer-visible sign-in copy never says the retired host name', () =>
     assert.match(old, /permanentRedirect\("\/connect\/merjax"\)/);
   });
 });
+
+// The Merjax rename ratchet (Craig 2026-11-10: "full sweep rename to merjax.com").
+// STRICT for the old host name in every living tracked file: a new mention, or a file whose count
+// rises, fails; later rename phases only shrink config/merjax-rename-baseline.json. A literal
+// compatibility identifier carries `retired-ok` on its line; dated history is exempt
+// (config/merjax-rename.json `exempt`). One detector: scripts/ops/merjax-rename.js.
+describe('the old host name is ratcheted down (config/merjax-rename-baseline.json)', () => {
+  const rename = require('../scripts/ops/merjax-rename');
+  const config = rename.loadConfig();
+  const OLD = ['glue', 'cron'].join(''); // built at runtime so this file's own count stays honest
+
+  it('no living file gains a mention or a higher count than the baseline', () => {
+    const bad = rename.compare(rename.measure(), rename.loadBaseline());
+    assert.deepEqual(bad, [], `new mentions of the old host name (rename to merjax, or mark a literal compatibility identifier with retired-ok): ${JSON.stringify(bad)}`);
+  });
+
+  it('the baseline is not stale: a file that shrank or went to zero is recorded (regenerate with --write)', () => {
+    const current = rename.measure();
+    const stale = Object.entries(rename.loadBaseline()).filter(([f, n]) => (current[f] || 0) < n).map(([f]) => f);
+    assert.deepEqual(stale, [], `run node scripts/ops/merjax-rename.js --write: ${stale.join(', ')}`);
+  });
+
+  it('control: a new mention fails, in a new file and in a file whose count rises', () => {
+    const text = `see https://${OLD}.com/x\n`;
+    assert.equal(rename.countMentions(text, config), 1);
+    assert.deepEqual(rename.compare({ 'docs/new.md': 1 }, {}), [{ file: 'docs/new.md', was: 0, now: 1 }]);
+    assert.deepEqual(rename.compare({ 'a.md': 3 }, { 'a.md': 2 }), [{ file: 'a.md', was: 2, now: 3 }]);
+  });
+
+  it('control: a marked compatibility identifier, a fall, and a clean file pass', () => {
+    const marked = `const ENV = '${OLD.toUpperCase()}_TOKEN'; // retired-ok: compatibility env name\n`;
+    assert.equal(rename.countMentions(marked, config), 0);
+    assert.deepEqual(rename.compare({ 'a.md': 1 }, { 'a.md': 2 }), []);
+    assert.equal(rename.countMentions('Merjax and merjax.com only\n', config), 0);
+  });
+
+  it('control: dated history is exempt, living docs and code are not', () => {
+    for (const f of ['docs/HISTORY.md', 'docs/handoff/x.chatlog.md', 'docs/proofs/a.md', 'docs/benchmarks/b.md', 'docs/trainer/c.md', 'reliability-corpus/real-world.json']) {
+      assert.equal(rename.isExempt(f, config), true, f);
+    }
+    for (const f of ['src/core/registry.js', 'docs/ops/off-github.md', 'website/app/page.tsx', 'tests/x.test.js']) {
+      assert.equal(rename.isExempt(f, config), false, f);
+    }
+  });
+});
