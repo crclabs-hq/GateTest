@@ -34,6 +34,7 @@
 
 import { runTier, type RepoFile, type ModuleResultEnvelope } from "./scan-modules";
 import { TIERS } from "./checkout-tiers";
+import { loggedFailure } from "./api-error";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { licensedModulesForTier, entitlementMeta } = require("./licensed-entitlement") as {
   licensedModulesForTier: (tier: string, opts?: { entitlements?: string[] }) => string[];
@@ -297,7 +298,7 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
       console.error(`[engine-dispatch] CLI engine crashed for ${owner}/${repo} (${tier}), falling back to runTier:`, err instanceof Error ? err.message : String(err));
       threadKilled = (err as { threadKilled?: unknown } | null)?.threadKilled as string | undefined;
       if (modules) {
-        return { modules: [], totalIssues: 0, engineUsed: "cli", engineMeta: { error: err instanceof Error ? err.message : String(err), ...(threadKilled ? { thread: "killed", threadKilled } : {}), modulesRequested: modules, modulesRan: [], modulesNotChecked: modules } };
+        return { modules: [], totalIssues: 0, engineUsed: "cli", engineMeta: { error: loggedFailure("engine-dispatch", err, "the scan engine did not complete"), ...(threadKilled ? { thread: "killed", threadKilled } : {}), modulesRequested: modules, modulesRan: [], modulesNotChecked: modules } };
       }
     }
   }

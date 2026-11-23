@@ -40,6 +40,8 @@ const { OVERSIZE_READ_MAX_FILE_BYTES } = require('./oversize-read.js');
 const { expandOneHop, repoWideModules, diffScopeSentence, diffScopeLimit } = require('../../../src/core/diff-scope.js');
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
+const { loggedFailure } = require('./api-error');
+const { stripWorkRoot } = require('./not-checked-copy');
 
 /**
  * @typedef {{ path: string; content: string }} RepoFile
@@ -143,6 +145,30 @@ function writeFilesToWorkspace(workspaceRoot, fileContents) {
  * @param {string} workspaceRoot
  * @returns {{why: string, since: object, sinceText: string, replay: string}|null}
  */
+/**
+ * Take the scan workspace root (`<tmpdir>/gatetest-scan-XXXXXX/`) off every string in the engine's result: an absolute
+ * path under it is the customer's own repo-relative path with our prefix on. The REAL root is passed here (the one
+ * mkdtemp returned), so exactly that prefix goes and nothing past it.
+ * @param {unknown} value
+ * @param {string} workspaceRoot
+ */
+/** The workspace root and its realpath twin (a macOS tmpdir is /var/... but resolves under /private). */
+function rootsOf(workspaceRoot) {
+  let real = workspaceRoot;
+  try { real = fs.realpathSync(workspaceRoot); } catch { /* error-ok — the workspace may already be gone; the plain root still applies */ }
+  return [workspaceRoot, real];
+}
+
+function relativiseResult(value, rootOrRoots, depth = 0) {
+  const workspaceRoot = rootOrRoots;
+  if (typeof value === 'string') return stripWorkRoot(value, workspaceRoot);
+  if (depth > 6 || !value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((v) => relativiseResult(v, workspaceRoot, depth + 1));
+  const out = {};
+  for (const [k, v] of Object.entries(value)) out[k] = relativiseResult(v, workspaceRoot, depth + 1);
+  return out;
+}
+
 function hostedRootCause(rootCause, workspaceRoot) {
   if (!rootCause || typeof rootCause !== 'object' || !rootCause.why) return null;
   const notChecked = 'not checked — a hosted scan reads a snapshot of the files, not the repository history';
@@ -370,7 +396,7 @@ function validateModuleList(modules, known) {
   }
   let names;
   try { names = known || engineModuleNames(); } catch (err) { // error-ok — surfaced to the caller as a refusal, never a pass
-    return { ok: false, error: `cannot validate modules: engine registry unreadable (${err && err.message ? err.message : err})` };
+    return { ok: false, error: `cannot validate modules: ${loggedFailure('cli-engine-runner', err, 'the engine registry could not be read')}` };
   }
   const unknown = modules.filter((m) => !names.includes(m));
   if (unknown.length > 0) return { ok: false, error: `unknown module(s): ${unknown.join(', ')}` };
@@ -639,7 +665,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
         totalIssues: 0,
         duration: Date.now() - started,
         engine: 'cli',
-        engineMeta: { error: err.message || String(err), filesWritten: writeStats.filesWritten, ...(requested ? { modulesRequested: requested, modulesRan: [], modulesNotChecked: requested } : {}) },
+        engineMeta: { error: loggedFailure('cli-engine-runner', err, 'the scan engine did not complete'), filesWritten: writeStats.filesWritten, ...(requested ? { modulesRequested: requested, modulesRan: [], modulesNotChecked: requested } : {}) },
       };
     } finally {
       process.exitCode = previousExitCode;
@@ -648,7 +674,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     const translated = translateSummary(summary);
     const diffScopeMeta = scope ? diffScopeMetaOf({ scope, base: diffScope.base, summary, engine: summaryEngine, filesInRepo: writeStats.filesWritten, treeCapped: diffScope.treeCapped === true, filesInTree: diffScope.filesInTree }) : null;
     return {
-      modules: translated.modules,
+      modules: relativiseResult(translated.modules, rootsOf(workspaceRoot)),
       totalIssues: translated.totalIssues,
       // Ranked, cross-module-deduped findings from src/core/finding-registry
       // (severity/confidence/file/line intact — the flat `details` strings
@@ -657,7 +683,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // hid ride along, flagged, so the executor attributes them to the change
       // (`inDiff`); the worker splits them back out (trust-context splitCarried).
       findings: [
-        ...(Array.isArray(summary.findings) ? summary.findings.slice(0, 500) : []),
+        ...(Array.isArray(summary.findings) ? relativiseResult(summary.findings.slice(0, 500), rootsOf(workspaceRoot)) : []),
         ...(carriesSuppressed() ? carryAsFindings(summary.trust) : []),
       ],
       findingSummary: summary.findingSummary || null,

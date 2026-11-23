@@ -156,7 +156,7 @@ describe('issue #658 item 1 — not-checked reason survives past the live stream
   for (const rel of ['website/app/api/web/scan/route.ts', 'website/app/api/web/scan/stream/route.ts']) {
     it(`${rel} returns notCheckedReasons (module + reason) alongside notCheckedModules`, () => {
       const src = read(rel);
-      assert.match(src, /notCheckedReasons:\s*moduleCoverage\.notChecked/);
+      assert.match(src, /notCheckedReasons:\s*customerNotCheckedList\(moduleCoverage\.notChecked/, 'the reasons leave through the customer mapper');
       // Must appear after moduleCoverage is computed, not a re-derivation —
       // one definition (Doctrine #4): the SAME array `deriveModuleCoverage`
       // returned, not a second pass over `summary.results`.
@@ -213,7 +213,7 @@ describe('web-scan routes — moduleChecks field ships free regardless of previe
       // simplest proof available from source text: it's assigned once,
       // outside the `paywall:` block that IS conditioned on isPreview.
       const paywallIdx = src.indexOf('paywall:');
-      const moduleChecksIdx = src.indexOf('moduleChecks,');
+      const moduleChecksIdx = src.indexOf('moduleChecks: customerModuleChecks(moduleChecks)');
       assert.ok(moduleChecksIdx > -1 && moduleChecksIdx < paywallIdx, 'moduleChecks must be assigned outside/before the paywall-gated block');
     });
   }

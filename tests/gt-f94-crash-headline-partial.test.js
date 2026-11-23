@@ -122,7 +122,7 @@ describe('GT-F.94 hosted scans: a crash is partial, never Passed', () => {
         assert.match(r.headline, /Partial scan, not a pass — 1 of \d+ modules did not complete/);
         assert.doesNotMatch(r.headline, /Passed|All checks passed/i);
         assert.doesNotMatch(r.body, /All checks passed/);
-        assert.match(r.body, /Did not complete:\*\* `syntax`/);
+        assert.match(r.body, /Did not complete:\*\* Syntax validation \(/);
         // KI 169: a partial scan is never the green tick; error is GitHub's "could not run", not a block on their code.
         assert.strictEqual(r.status.state, 'error', 'a crash is not a pass, and not a failure of the customer code');
         assert.match(r.status.description, /^Partial — \d+ of \d+ modules completed, (\d+ issues, none blocking; )?1 did not complete/);
@@ -136,7 +136,7 @@ describe('GT-F.94 hosted scans: a crash is partial, never Passed', () => {
       assert.strictEqual(v.partial, 'PARTIAL');
       assert.deepStrictEqual(v.cut.crashed, ['syntax']);
       assert.strictEqual(v.cut.byBudget, false);
-      assert.match(v.reason, /^◐ Partial: \d+ of \d+ modules completed; 1 did not complete \(`syntax`\) — this is not a pass\./);
+      assert.match(v.reason, /^◐ Partial: \d+ of \d+ modules completed; 1 did not complete \(Syntax validation\) — this is not a pass\./);
       assert.strictEqual(verdict.gradeWithheldOf(crashOnly), 'PARTIAL');
       assert.strictEqual(verdict.scoreForStorage(crashOnly), null);
       assert.strictEqual(verdict.checkedOf(crashOnly), 'partial');
@@ -222,15 +222,16 @@ describe('GT-F.94 hosted scans: a crash is partial, never Passed', () => {
       assert.match(r.status.description, /^security:secret src\/a\.js:2 · 1 blocking finding in this change/);
       assert.match(r.headline, /1 blocking finding in this change/);
       assert.doesNotMatch(r.headline, /Partial|Passed/);
-      assert.match(r.body, /Did not complete:\*\* `syntax`/);
-      assert.match(r.body, /boom from syntax/);
+      assert.match(r.body, /Did not complete:\*\* Syntax validation \(/);
+      assert.match(r.body, /could not complete on this scan/);
+      assert.doesNotMatch(r.body, /boom from syntax/);
       const g = gluecron.buildGluecronPayload({ repository: 'alice/webapp', sha: SHA, scanResult: crashAndBlocked });
       assert.strictEqual(g.status, 'failed');
     });
     it('advisory: never failure, never the green tick (error), still names the crash in words', async () => {
       const r = await post(crashAndBlocked, 'advisory');
       assert.strictEqual(r.status.state, 'error');
-      assert.match(r.body, /Did not complete:\*\* `syntax`/);
+      assert.match(r.body, /Did not complete:\*\* Syntax validation \(/);
       assert.doesNotMatch(r.headline, /All checks passed|Passed/);
     });
   });
@@ -324,7 +325,8 @@ describe('GT-F.94 paid-scan read paths keep the crash (Stripe metadata)', () => 
     assert.strictEqual(r.checked, 'partial');
     assert.strictEqual(r.partial.status, 'PARTIAL');
     assert.deepStrictEqual(r.partial.crashed, ['syntax']);
-    assert.match(r.partial.sentence, /`syntax`/);
+    assert.match(r.partial.sentence, /\(Syntax validation\)/);
+    assert.doesNotMatch(r.partial.sentence, /`syntax`/);
     assert.doesNotMatch(r.partial.sentence, /budget/i);
     // the very function the live path uses gives the same answer for the live result
     assert.strictEqual(verdict.partialSummaryOf(crashOnly).status, r.partial.status);
@@ -412,7 +414,8 @@ describe('GT-F.94 a stored crash row names the module, not the time budget', () 
     assert.strictEqual(v.checked, 'partial');
     assert.strictEqual(v.partial.status, 'PARTIAL');
     assert.deepStrictEqual(v.partial.crashed, ['syntax']);
-    assert.match(v.partial.sentence, /`syntax`/);
+    assert.match(v.partial.sentence, /\(Syntax validation\)/);
+    assert.doesNotMatch(v.partial.sentence, /`syntax`/);
     assert.doesNotMatch(v.partial.sentence, /budget/i);
     assert.strictEqual(v.gradeWithheld, 'PARTIAL');
   });

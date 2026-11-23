@@ -52,6 +52,8 @@
 // ONE definition of the budget-cut sentence and the state names: the engine's
 // own gate-status.js (the console banner and the CLI summary use the same).
 const { unreadCauseText } = require('./oversize-read');
+const { moduleLabel } = require('./module-label');
+const { customerReason, customerCoverageReason, customerRuleId } = require('./not-checked-copy');
 const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
@@ -143,7 +145,7 @@ function neutralReason(raw) {
 function notCheckedSentence(scanResult) {
   const list = notCheckedModulesOf(scanResult);
   if (list.length === 0) return null;
-  const shown = list.slice(0, 3).map((m) => `\`${m.name}\` (${m.reason})`).join(', ') + (list.length > 3 ? `, +${list.length - 3} more` : '');
+  const shown = list.slice(0, 3).map((m) => `\`${m.name}\` (${customerReason(m.reason, m.name)})`).join(', ') + (list.length > 3 ? `, +${list.length - 3} more` : '');
   return `Not checked: ${shown} — the rest ran; this is not a full pass`;
 }
 
@@ -456,7 +458,8 @@ function budgetCutOf(scanResult) {
  * the findings the other modules produced are shown beside it.
  */
 function crashVerdictSentence(cut) {
-  const shown = cut.crashed.slice(0, 3).map((n) => `\`${n}\``);
+  // The customer label, never the raw engine id.
+  const shown = cut.crashed.slice(0, 3).map((n) => moduleLabel(n));
   const names = shown.join(', ') + (cut.crashedCount > shown.length ? `${shown.length ? ', ' : ''}+${cut.crashedCount - shown.length} more` : '');
   if (cut.status === 'NOT_CHECKED') {
     return `${GATE_SHAPES.NOT_CHECKED} Not checked: no module completed (${names} did not complete) — nothing was inspected, this is not a pass.`;
@@ -969,7 +972,7 @@ function treeCoverageOf(scanResult) {
   const read = typeof scanResult.filesAnalysed === 'number' ? scanResult.filesAnalysed : null;
   const total = typeof scanResult.filesInRepo === 'number' ? scanResult.filesInRepo : null;
   const counts = (read !== null && total !== null ? `${read} of ${total} files read` : 'only part of the repository was read') + (changedRead ? `, ${changedRead}` : '');
-  const reason = typeof scanResult.coverageReason === 'string' && scanResult.coverageReason ? scanResult.coverageReason : null;
+  const reason = typeof scanResult.coverageReason === 'string' && scanResult.coverageReason ? customerCoverageReason(scanResult.coverageReason) : null;
   const why = reason ? ` (the whole-repository archive was not used: ${reason.slice(0, 200)})` : '';
   return { truncated: true, filesAnalysed: read, filesInRepo: total, reason, sentence: `${counts}${why} — a verdict on those files; checks that a file, entry or route is missing were not made`, changedRead };
 }
@@ -1024,7 +1027,7 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   };
 
   if (!scanResult || scanResult.error) {
-    return { ...base, state: 'error', reason: String((scanResult && scanResult.error) || 'no scan result') };
+    return { ...base, state: 'error', reason: customerReason((scanResult && scanResult.error) || 'no scan result', undefined, 'failed') };
   }
   if (scanResult.status && scanResult.status !== 'complete') {
     return { ...base, state: 'error', reason: `scan status ${scanResult.status}` };
@@ -1142,7 +1145,7 @@ function inChangeBlockersOf(scanResult) {
     .filter((f) => f && !f.duplicateOf && f.blocking === true && f.inDiff === true)
     .map((f) => ({
       module: String(f.module || ''),
-      rule: String(f.rule || f.module || 'unknown'),
+      rule: customerRuleId(f.rule, f.module) || 'unknown',
       file: typeof f.file === 'string' ? f.file : '',
       line: Number.isInteger(f.line) ? f.line : null,
       message: String(f.message || '').replace(/\s+/g, ' ').trim().slice(0, 200),
@@ -1177,7 +1180,7 @@ function blockingFindingsOf(scanResult, counts) {
   if (counts.source === 'registry') {
     return scanResult.findings
       .filter((f) => f && !f.duplicateOf && f.blocking === true && (!counts.attributed || f.inDiff))
-      .map((f) => ({ src: f, rule: String(f.rule || f.module || 'unknown'), where: f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '', message: String(f.message || '') }));
+      .map((f) => ({ src: f, rule: customerRuleId(f.rule, f.module) || 'unknown', where: f.file ? `${f.file}${f.line ? `:${f.line}` : ''}` : '', message: String(f.message || '') }));
   }
   if (counts.source !== 'legacy') return [];
   const out = [];
