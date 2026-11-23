@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
 import type { Country } from "../countries";
+import { TOTAL_MODULES } from "@/app/lib/module-count";
 
 /**
  * The one definition of a country page's metadata and FAQ. The layout and the
@@ -38,6 +39,14 @@ export function countryMetadata(data: Country): Metadata {
 export function countryFaq(data: Country): { q: string; a: string }[] {
   const mods = data.topThreeModules.join(", ");
   return [
+    {
+      q: "What does GateTest check?",
+      a: `${TOTAL_MODULES} modules across secrets, supply chain, injection, accessibility, performance and AI-written code. A scan runs every module that applies to your repository, and the report names any check it could not run.`,
+    },
+    {
+      q: "Where does GateTest run?",
+      a: "As a GitHub App on every push and pull request, from the command line with npx, in a VS Code extension, as an MCP server for AI agents, in GitLab, CircleCI and Bitbucket pipelines, and on Merjax repositories you connect.",
+    },
     {
       q: `Does GateTest make a ${data.name} team compliant with ${data.primaryRegulation}?`,
       a: `No. GateTest reports code-level findings that relate to ${data.primaryRegulation}. ${data.countryCaveats[0]}`,
