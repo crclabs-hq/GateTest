@@ -1851,4 +1851,7 @@ class AuthBypassDetector extends BaseModule {
 
 module.exports = AuthBypassDetector;
 module.exports.SAFE_BUILTIN_CALLS = SAFE_BUILTIN_CALLS;
+// The auth-guard vocabulary, exported for the paid-fix output screen (one definition).
+module.exports.AUTH_MIDDLEWARE = AUTH_MIDDLEWARE;
+module.exports.AUTH_HEURISTIC_RE = AUTH_HEURISTIC_RE;
 module.exports.extractHandlerBody = extractHandlerBody;

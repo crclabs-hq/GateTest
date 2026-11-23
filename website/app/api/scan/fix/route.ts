@@ -337,6 +337,14 @@ const { validateFixesSyntax, summariseSyntaxGate } = require("@/app/lib/cross-fi
   };
   summariseSyntaxGate: (result: { accepted: unknown[]; rejected: unknown[] }) => string;
 };
+// Security-regression screen (one home: lib/fix-security-regression.js): the engine's own
+// modules on the original and the fixed file, run on every fix before it is shown or opened as a PR.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const securityScreen = require("@/app/lib/fix-security-regression") as {
+  screenSecurityRegressions: (original: string, generated: string, filePath: string) => Promise<{ ok: boolean; state: string; reason: string | null; classes: string[] }>;
+  NOT_APPLIED_SECURITY: string;
+  NOT_CHECKED_SECURITY: string;
+};
 // Fix-path screening: untrusted wrapper for every prompt, leak screen for every
 // generated artifact before it is committed (one home: lib/fix-path-screening.js).
 const fixScreen = require("@/app/lib/fix-path-screening") as {
@@ -2296,11 +2304,25 @@ export async function POST(req: NextRequest) {
     });
   }
 
+  // Security-regression screen: a fix that adds an injection, sends the environment to a new
+  // host or removes an auth guard is withheld; a screen that could not run withholds too
+  // (state not_checked, said in the error line and in `securityScreen`). Never a silent pass.
+  const securityWithheld: Array<{ file: string; state: string; reason: string }> = [];
+  for (let i = fixes.length - 1; i >= 0; i -= 1) {
+    const fx = fixes[i];
+    const verdict = await securityScreen.screenSecurityRegressions(fx.original || "", fx.fixed, fx.file);
+    if (verdict.ok) continue;
+    console.warn(`[scan/fix] ${fixScreen.describeScreenForLog(fx.file, { kind: `security-${verdict.state}`, ids: verdict.classes })}`);
+    securityWithheld.push({ file: fx.file, state: verdict.state, reason: verdict.reason || securityScreen.NOT_APPLIED_SECURITY });
+    errors.push(`Rejected ${fx.file}: ${verdict.reason || securityScreen.NOT_APPLIED_SECURITY}`);
+    fixes.splice(i, 1);
+  }
+
   if (fixes.length === 0) {
     const apiDegraded = failedFiles.length > 0 && failedFiles.length === fileEntries.length;
     // Fixes the model produced and the output check withheld are not "no fixes
     // could be generated": say what happened, N of M, with the one reason.
-    const withheldByCheck = errors.filter((e) => e.includes(fixScreen.NOT_APPLIED)).length;
+    const withheldByCheck = errors.filter((e) => e.includes(fixScreen.NOT_APPLIED) || e.includes(securityScreen.NOT_APPLIED_SECURITY) || e.includes(securityScreen.NOT_CHECKED_SECURITY)).length;
     const onlyWithheld = !apiDegraded && skippedForBudget === 0 && withheldByCheck > 0;
     return NextResponse.json({
       status: apiDegraded ? "api_unavailable" : onlyWithheld ? "withheld_by_output_check" : "no_fixes",
@@ -2309,10 +2331,11 @@ export async function POST(req: NextRequest) {
         : skippedForBudget > 0
         ? `All ${skippedForBudget} files skipped — function time budget exhausted before the fix engine could finish. Try again — the second run will typically complete since results cache and retries kick in faster.`
         : onlyWithheld
-        ? `Fixes were generated for ${withheldByCheck} of ${fileEntries.length} files and withheld by the output check; nothing was committed. ${fixScreen.NOT_APPLIED}.`
+        ? `Fixes were generated for ${withheldByCheck} of ${fileEntries.length} files and withheld by the output check; nothing was committed. ${securityWithheld.length > 0 ? securityWithheld[0].reason : fixScreen.NOT_APPLIED}.`
         : "No fixes could be generated",
       errors,
       withheldByOutputCheck: withheldByCheck,
+      securityScreen: { withheld: securityWithheld },
       skippedForBudget,
       skippedForAiBudget,
       failedFiles,
