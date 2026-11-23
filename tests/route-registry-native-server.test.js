@@ -84,3 +84,30 @@ test('still fires: a handler no server entry references', async () => {
   const handler = 'export async function handleAgentRequest(req: Request): Promise<Response> { const url = new URL(req.url); if (url.pathname === "/status") return new Response("ok"); return new Response(""); }\n';
   assert.deepStrictEqual(await mismatches({ ...OTHER, 'src/h.ts': handler, 'scripts/d.sh': swap('/status') }), ['deploy-script-validator:mismatch:/status']);
 });
+test('still fires: a name that only appears in a server call is not a served handler', async () => {
+  const main = 'Bun.serve({ fetch: (req) => handler(req), port: 1 });\n';
+  const client = 'export function handler(u) { if (new URL(u).pathname === "/clientonly") return 1; }\n';
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'main.ts': main, 'client.ts': client, 'scripts/d.sh': swap('/clientonly') }), ['deploy-script-validator:mismatch:/clientonly']);
+  const ok = 'Bun.serve({ fetch(req) { return new Response("ok") }, port: 3000 });\n';
+  const util = 'function Response(u) { if (u.pathname === "/resp") return 1 }\nfunction port(u) { if (u.pathname === "/pt") return 1 }\n';
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'main.ts': ok, 'util.ts': util, 'scripts/d.sh': swap('/resp') }), ['deploy-script-validator:mismatch:/resp']);
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'main.ts': ok, 'util.ts': util, 'scripts/d.sh': swap('/pt') }), ['deploy-script-validator:mismatch:/pt']);
+});
+test('still fires: an unrelated function fetch and its sibling get', async () => {
+  const main = 'Bun.serve({ fetch: (req) => handler(req) });\n';
+  const other = 'export function get(u) { if (u.pathname === "/g") return 1 }\nfunction fetch(u) { if (u.pathname === "/fx") return 1 }\n';
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'main.ts': main, 'o.ts': other, 'scripts/d.sh': swap('/fx') }), ['deploy-script-validator:mismatch:/fx']);
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'main.ts': main, 'o.ts': other, 'scripts/d.sh': swap('/g') }), ['deploy-script-validator:mismatch:/g']);
+});
+test('still fires: only the served function counts, not a sibling in its file or in the server file', async () => {
+  const agent = 'export function handleAgentRequest(req: Request) { const url = new URL(req.url); if (url.pathname === "/status") return 1; }\nexport function clientHelper(u: URL) { if (u.pathname === "/helper") return 1; }\n';
+  const main = 'import { handleAgentRequest } from "./agent";\nBun.serve({ fetch: (req) => handleAgentRequest(req) });\nfunction other(u) { if (u.pathname === "/elsewhere") return 1; }\n';
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'agent.ts': agent, 'main.ts': main, 'scripts/d.sh': swap('/status') }), []);
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'agent.ts': agent, 'main.ts': main, 'scripts/d.sh': swap('/helper') }), ['deploy-script-validator:mismatch:/helper']);
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'agent.ts': agent, 'main.ts': main, 'scripts/d.sh': swap('/elsewhere') }), ['deploy-script-validator:mismatch:/elsewhere']);
+});
+test('still fires: a same-named function that the server file does not import', async () => {
+  const agent = 'export function handleAgentRequest(req: Request) { if (new URL(req.url).pathname === "/status") return 1; }\n';
+  const main = 'Bun.serve({ fetch: (req) => handleAgentRequest(req) });\nfunction handleAgentRequest(r) { return 1 }\n';
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'agent.ts': agent, 'main.ts': main, 'scripts/d.sh': swap('/status') }), ['deploy-script-validator:mismatch:/status']);
+});
