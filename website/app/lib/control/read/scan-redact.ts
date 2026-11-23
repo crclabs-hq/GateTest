@@ -2,17 +2,16 @@
  * What a scan page may show of a stored finding line (ADR-015 A23). A scan result is untrusted
  * text that may quote the code it scanned, so a line is shown only after this has been through it.
  *
- * The decision is by the LINE'S CONTENT, never the module's name: a line that looks credential-
- * shaped (the shared redactor changes it; a cred, dsn or salt word beside an assignment, colon or quote;
- * a long mixed letter-and-digit run) is replaced by its `path:line` and a fixed
- * sentence, and nothing of the quoted text survives. The check is deliberately over-eager:
- * withholding a harmless line costs a click, leaking one character is the defect. A module that
- * looks for credentials (by name) is withheld whatever its text says, as a second layer. Lines that
- * pass are still run through the shared feedback redactor, as a third layer, not the first.
+ * The decision is by the LINE'S CONTENT, never the module's name, and any one of three layers withholds a
+ * line whole (its `path:line` and a fixed sentence are shown, nothing of the quoted text): this page's own
+ * strict layer (coarse shapes below), the shared redactor changing the line, or a structural check. A module
+ * that looks for credentials (by name) is withheld whatever its text says. Lines that pass are still run
+ * through the shared redactor before they are shown.
  *
- * ONE definition of "a secret in free text" (Doctrine #4): the shared feedback redactor. A line the
- * redactor would CHANGE is withheld whole (`changedByRedactor`), so every rule added to it protects
- * this page too; the structural checks below only add to it, they never replace it.
+ * The page keeps its own strict layer on top of the shared redactor because it withholds whole lines on
+ * suspicion and can afford false positives, while the redactor rewrites text that must stay readable and
+ * cannot. The redactor remains the one definition (Doctrine #4) of what is REWRITTEN in free text; the
+ * shapes here are deliberately coarse, are not copies of its rules, and only ever add withholding.
  */
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -23,9 +22,20 @@ export const LINE_MAX = 300;
 export const WITHHELD = "a credential-shaped value was found here; its text is withheld";
 const CREDENTIAL_MODULE = /secret|credential|token|passw|api[-_]?key|private[-_]?key|apikey|env/i;
 const LOCATION = /^[^\s:]{1,120}:\d{1,7}(?::\d{1,7})?:?/;
-// Only the key words the shared redactor does not treat as keys itself (it covers pass, secret, token, key, auth, bearer, webhook, private, signature); one definition, imported.
-const KEYWORD = /\bcred|\bdsn\b|salt/i;
-const ASSIGN_OR_QUOTE = /[:=`"'“”]/;
+const WORDS = "pass(?!ed\\b|ing\\b|age|through)|pwd|secret|token|key|credential|cred|auth|bearer|webhook|private|signature|dsn|salt";
+// A key word glued to an assignment or colon and a value that starts like one (so `key={item.id}` and `Object.keys(map)` are quiet).
+const KEYED_VALUE = new RegExp(`\\b(?:${WORDS})[\\w-]{0,20}\\s*(?:[:=]+|=>)\\s*["'\`\u201c]?[A-Za-z0-9+/_-]{2,}`, "i");
+// A key word anywhere before a quoted literal of 4 or more characters (a fallback value, an array of values).
+const KEY_THEN_QUOTED = new RegExp(`\\b(?:${WORDS})[^"'\`]*["'\`][^"'\`\\s]{4,}["'\`]`, "i");
+const BEARER = /\bbearer\s+(?=\S*\d)[A-Za-z0-9._~+/=-]{4,}/i;
+const SINGLE_KIND_RUN = /\b(?:\d{40,}|[a-z]{40,}|[A-Z]{40,})\b/;
+const SHAPES: readonly RegExp[] = [
+  /:\/\/[^\s@]*@/, // URL userinfo (a "/" may sit inside the password)
+  /\beyJ[A-Za-z0-9_-]*\./, // JWT
+  /-----(?:BEGIN|END)\b/, // PEM markers
+  /\b(?:[sprx]k|pk)[_-](?:live|test)?[_-]?[A-Za-z0-9]{4,}|whsec_|\bgh[pousr]_|github_pat_|\b(?:AKIA|ASIA)[0-9A-Z]{6,}|\bxox[a-z]-|gtmcp_|\bAIza[0-9A-Za-z_-]{8,}|\bglpat-|\bnpm_[A-Za-z0-9]{8,}/,
+  BEARER, SINGLE_KIND_RUN, KEYED_VALUE, KEY_THEN_QUOTED,
+];
 const OPAQUE_RUN = /[A-Za-z0-9+/=_-]{20,}/g;
 
 const CONTROL = /(?![\t\n\r])\p{Cc}/gu;
@@ -58,7 +68,7 @@ const mixed = (s: string): boolean => /\d/.test(s) && /[A-Za-z]/.test(s);
 
 /** Does this text look like it quotes a credential? Conservative: yes when in doubt. */
 export function looksCredentialShaped(text: string): boolean {
-  if (KEYWORD.test(text) && ASSIGN_OR_QUOTE.test(text)) return true;
+  if (SHAPES.some((re) => re.test(text))) return true;
   return (text.match(OPAQUE_RUN) ?? []).some(mixed);
 }
 
