@@ -25,6 +25,7 @@ const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
 const { makeAutoFix } = require('../core/ai-fix-engine');
+const staleCache = require('../core/eslint-cache-strategy');
 
 // ─── YAML line-by-line mini parser (no dependency) ────────────────────────
 
@@ -222,6 +223,7 @@ class CiParamValidator extends BaseModule {
 
   async run(result, config) {
     const projectRoot = config.projectRoot;
+    this._scanEslintCache(result, projectRoot);
     // `.github/workflows` and `.gluecron/workflows` share the step syntax.
     const workflowDirs = WORKFLOW_DIRS.map(d => path.join(projectRoot, ...d)).filter(d => fs.existsSync(d));
 
@@ -259,6 +261,36 @@ class CiParamValidator extends BaseModule {
       }
     }
     this._report(result, tally, workflowFiles.length);
+  }
+
+  /**
+   * `eslint --cache` without `--cache-strategy content`, in package.json
+   * scripts, workflow commands and argv arrays (src/core/eslint-cache-strategy.js).
+   * Runs before the workflow early returns: a repo with no workflows still has scripts.
+   */
+  _scanEslintCache(result, projectRoot) {
+    const files = this._collectFiles(projectRoot, ['.json', '.yml', '.yaml', '.js', '.mjs', '.cjs', '.ts'])
+      .filter((f) => /(?:^|[\\/])package\.json$/.test(f)
+        || (/\.ya?ml$/.test(f) && /[\\/]\.(?:github|gluecron|merjax)[\\/]workflows[\\/]/.test(f))
+        || (/\.(?:m?js|cjs|ts)$/.test(f) && !this._isTestPath(repoRelative(projectRoot, f))))
+      .slice(0, 5000);
+    for (const f of files) {
+      let text;
+      try { text = fs.readFileSync(f, 'utf-8'); } catch { continue; /* error-ok — an unreadable file contributes no finding */ }
+      const rel = repoRelative(projectRoot, f);
+      const lines = f.endsWith('package.json') ? staleCache.scriptsWithStaleCache(text).map(() => 1)
+        : /\.ya?ml$/.test(f) ? staleCache.workflowLinesWithStaleCache(text)
+          : staleCache.arrayLinesWithStaleCache(text);
+      for (const line of lines) {
+        result.addCheck(`ci-param-validator:eslint-cache-stale:${rel}:${line}`, false, {
+          severity: 'warning',
+          file: rel,
+          line,
+          message: `${rel}:${line} runs eslint with \`--cache\` but not \`--cache-strategy content\`: the default metadata strategy keys on size and mtime, so a same-size edit can reuse a stale pass`,
+          suggestion: 'Add `--cache-strategy content` next to `--cache` so the cache is keyed on file contents.',
+        });
+      }
+    }
   }
 
   /** Validate one `uses:` step against its local action.yml or the first-party table. */
