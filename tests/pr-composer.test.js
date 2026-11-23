@@ -194,8 +194,8 @@ test('renderErrors — empty list', () => {
 test('renderErrors — formats as bulleted advisory section', () => {
   const out = renderErrors(['Skipped src/big.js: file too large', 'Rolled back src/x.js: introduced 2 new findings']);
   assert.match(out, /Advisory — items that did not fix cleanly/);
-  assert.match(out, /- Skipped src\/big\.js/);
-  assert.match(out, /- Rolled back src\/x\.js/);
+  assert.match(out, /- Skipped `src\/big\.js`/);
+  assert.match(out, /- Rolled back `src\/x\.js`/);
 });
 
 // ---------- composePrBody (full integration) ----------
@@ -257,7 +257,7 @@ test('composePrBody — full report with all artifacts', () => {
 
   // Advisory
   assert.match(body, /Advisory/);
-  assert.match(body, /Skipped src\/big\.js/);
+  assert.match(body, /Skipped `src\/big\.js`/);
 
   // How it works + footer
   assert.match(body, /How GateTest works/);
@@ -277,9 +277,9 @@ test('composePrBody — minimal input (just fixes) produces valid markdown', () 
 });
 
 test('composePrBody — handles 0 fixes gracefully (still valid markdown)', () => {
-  const body = composePrBody({ fixes: [], errors: ['Everything was rolled back'] });
+  const body = composePrBody({ fixes: [], errors: ['Rolled back src/a.js: introduced 1 new finding'] });
   assert.match(body, /## GateTest Auto-Fix Report/);
-  assert.match(body, /Everything was rolled back/);
+  assert.match(body, /Rolled back `src\/a\.js`: introduced 1 new finding/);
 });
 
 test('composePrBody — handles plural / singular correctly', () => {

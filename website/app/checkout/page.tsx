@@ -16,6 +16,7 @@ import Link from "next/link";
 import { TIERS } from "@/app/lib/checkout-tiers";
 import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 import { refHeaders } from "@/app/lib/adoption-client";
+import { customerApiError } from "@/app/lib/api-error";
 
 const REPO_FREE_TIERS = new Set(["mcp"]);
 const URL_TIERS = new Set(["web_scan", "wp_health"]);
@@ -125,11 +126,11 @@ function CheckoutOpen() {
       }
       // Sales paused (lib/sales-pause.js): not an error to retry — say so.
       if (data.code === "sales_paused") {
-        setError(data.error || "");
+        setError(customerApiError(data, ""));
         setPhase("paused");
         return;
       }
-      setError(data.error || "Could not start checkout. Please try again.");
+      setError(customerApiError(data, "Could not start checkout. Please try again."));
       setPhase("error");
     } catch {
       setError("Network error starting checkout. Please try again.");

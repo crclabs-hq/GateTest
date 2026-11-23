@@ -8,7 +8,7 @@ Stable tag: 0.1.0
 License: MIT
 License URI: https://opensource.org/licenses/MIT
 
-Free WordPress health check from inside wp-admin: security, performance, accessibility and SEO issues in a plain-language report. Powered by gatetest.io.
+Free health check from wp-admin: security, performance, accessibility and SEO issues in a plain-language report. Powered by gatetest.io.
 
 == Description ==
 

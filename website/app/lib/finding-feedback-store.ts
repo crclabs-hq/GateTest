@@ -31,6 +31,7 @@
 
 import { getDb } from "./db";
 import { insertDismissal } from "./noise-dismissals";
+import { loggedFailure } from "./api-error";
 
 const MAX_COMMENT_LEN = 500;
 const MAX_RULE_LEN = 200;
@@ -126,7 +127,7 @@ export async function recordDismissal(input: DismissalInput): Promise<RecordResu
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn("[finding-feedback] recordDismissal failed:", (err as Error)?.message);
-    return { ok: false, reason: (err as Error)?.message || "persistence failed" };
+    return { ok: false, reason: loggedFailure("finding-feedback", err, "persistence failed") };
   }
 }
 

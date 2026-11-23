@@ -190,8 +190,11 @@ describe('GT-3.12 — GET /api/v1/scans/:id: the api-host job stores the verdict
     const dispatch = read('website/app/lib/scan-engine-dispatch.ts');
     assert.match(dispatch, /cliResult\.modules\.length === 0 && cliResult\.engineMeta\?\.gateStatus === "NOT_CHECKED"/);
     assert.match(dispatch, /cliResult\.modules\.length > 0 \|\| budgetNotChecked/);
-    // CONTROL: any other empty result (a crash, an unwritable workspace) still falls back.
-    assert.match(dispatch, /returned 0 modules for .* falling back to runTier/);
+    // CONTROL: any other empty result (a crash, an unwritable workspace) is NOT CHECKED with a reason (engine:crashed,
+    // retried by the queue). It no longer falls back to the in-memory runTier: that ran the same input on the web
+    // heap (KI 221), and a different engine's pass must never replace a run that did not finish.
+    assert.match(dispatch, /returned 0 modules for .*\n.*return engineNotChecked\("engine:crashed"/);
+    assert.doesNotMatch(dispatch.slice(dispatch.indexOf('if (cliEnabled) {'), dispatch.indexOf('const fallback = await runTier')), /runTier\(/);
   });
 });
 

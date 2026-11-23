@@ -699,7 +699,8 @@ describe('runWorkerTick — concurrency cap (GT-3.13)', () => {
     qs.claimNextJobOutcome = async () => { throw new Error('relation "scan_slots" does not exist'); };
     const result = await runWorkerTick({ sql: SQL, queueStore: qs, runScan: noScan, sendCallback: noCallback });
     assert.strictEqual(result.ok, false);
-    assert.match(result.error, /scan_slots/);
+    assert.equal(result.error, 'claimNextJob failed');
+    assert.doesNotMatch(result.error, /scan_slots/);
   });
 
   it('a queue-store double without claimNextJobOutcome falls back to claimNextJob (job or null)', async () => {

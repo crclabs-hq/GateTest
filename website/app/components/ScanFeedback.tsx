@@ -41,7 +41,7 @@ function remembered(key: string): boolean {
   try { return Boolean(window.localStorage.getItem(key)); } catch { return false; }
 }
 
-const BUTTON = "px-3 py-1.5 rounded-lg border border-border bg-white text-sm font-medium text-foreground hover:border-accent hover:text-accent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-60";
+const BUTTON = "px-3 py-1.5 rounded-lg border border-border bg-[var(--surface-solid)] text-sm font-medium text-foreground hover:border-accent hover:text-accent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-60";
 
 export function ScanFeedback({ surface, scanId, tier, contextKey, className = "" }: Props) {
   const key = storageKey(surface, scanId, contextKey);
@@ -88,7 +88,7 @@ export function ScanFeedback({ surface, scanId, tier, contextKey, className = ""
 
   return (
     <div
-      className={`rounded-xl border border-border bg-white px-4 py-3 text-sm ${className}`}
+      className={`rounded-xl border border-border bg-[var(--surface-solid)] px-4 py-3 text-sm ${className}`}
       role="group"
       aria-label="Scan feedback"
       aria-live="polite"
