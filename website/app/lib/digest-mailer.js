@@ -18,6 +18,8 @@
 
 const { deliver, mailConfigured } = require('./mail-transport');
 const { SITE_URL, SUPPORT_EMAIL } = require('./site-url');
+const { completenessOf, partialPhrase } = require('./health-score');
+const { gradeBandColor } = require('./scan-grade');
 // Read from the generated stats, never typed (the MCP server is the source).
 const MCP_TOOL_COUNT = require('../data/site-stats.json').mcpTools.count;
 
@@ -34,6 +36,23 @@ const MCP_TOOL_COUNT = require('../data/site-stats.json').mcpTools.count;
  * change this default without checking the dashboard first.
  */
 const DEFAULT_FROM = 'GateTest <watchdog@gatetest.io>';
+
+/**
+ * The grade band the digest shows, through the same completeness definition,
+ * colour and wording as the scan card. A digest that carries no `completeness`
+ * has no coverage data, so it is `unknown` and never green (amber, "coverage
+ * not recorded"); a failing D/F stays rose either way.
+ *
+ * @returns {{color:string, qualifier:string|null}}
+ */
+function digestGradeBand(grade, completeness) {
+  const c = completeness && typeof completeness === 'object' && completeness.state ? completeness : completenessOf(null);
+  const failing = grade === 'D' || grade === 'F';
+  let qualifier = null;
+  if (c.state === 'partial') qualifier = partialPhrase(grade, c.notCheckedCount);
+  else if (c.state === 'unknown') qualifier = `${failing ? '' : 'Passed, '}coverage not recorded`;
+  return { color: gradeBandColor(grade, c.state), qualifier };
+}
 
 // ── HTML email builder ────────────────────────────────────────────────────────
 
@@ -74,6 +93,7 @@ function buildDigestEmailHtml(digest) {
     grade,
     score,
     gradeNote,
+    completeness,
     dashboardUrl,
     unsubscribeUrl,
   } = digest;
@@ -82,7 +102,8 @@ function buildDigestEmailHtml(digest) {
   const trendIcon    = trend === 'improving' ? '↑' : trend === 'declining' ? '↓' : '→';
   const deltaStr     = netDelta > 0 ? `+${netDelta}` : `${netDelta}`;
   const deltaColor   = netDelta <= 0 ? '#22c55e' : '#ef4444';
-  const gradeColor   = { A: '#22c55e', B: '#0d9488', C: '#eab308', D: '#f97316', F: '#ef4444' }[grade] || '#94a3b8';
+  const band         = grade ? digestGradeBand(grade, completeness) : { color: '#94a3b8', qualifier: null };
+  const gradeColor   = grade ? band.color : '#94a3b8';
 
   const patternsHtml = patterns.slice(0, 3).map(p =>
     `<li style="margin:6px 0;color:#cbd5e1;">${escapeHtml(p.description || String(p))}</li>`
@@ -135,6 +156,7 @@ function buildDigestEmailHtml(digest) {
       <span style="font-size:13px;color:#64748b;">Health grade: </span>
       <span style="font-size:20px;font-weight:800;color:${gradeColor};">${escapeHtml(grade)}</span>
       ${score != null ? `<span style="font-size:13px;color:#64748b;"> &nbsp;·&nbsp; ${score}/100</span>` : ''}
+      ${band.qualifier ? `<span style="font-size:13px;font-weight:600;color:${gradeColor};"> &nbsp;·&nbsp; ${escapeHtml(band.qualifier)}</span>` : ''}
     </div>` : (gradeNote ? `
     <div style="margin-top:20px;padding:14px 18px;border:1px solid ${gradeColor}40;border-radius:12px;font-size:13px;color:${gradeColor};">${escapeHtml(gradeNote)}</div>` : '')}
   </td></tr>
@@ -198,6 +220,7 @@ function buildDigestEmailText(digest) {
     grade,
     score,
     gradeNote,
+    completeness,
     dashboardUrl,
   } = digest;
 
@@ -212,7 +235,10 @@ function buildDigestEmailText(digest) {
     `Scans this week: ${scansInWindow}`,
   ];
 
-  if (grade) lines.push(`Health grade:    ${grade}${score != null ? ` (${score}/100)` : ''}`);
+  if (grade) {
+    const { qualifier } = digestGradeBand(grade, completeness);
+    lines.push(`Health grade:    ${grade}${score != null ? ` (${score}/100)` : ''}${qualifier ? ` · ${qualifier}` : ''}`);
+  }
   else if (gradeNote) lines.push(`Health grade:    ${gradeNote}`);
 
   if (topModule) {
@@ -429,6 +455,7 @@ async function sendBillingPortalEmail(opts) {
 }
 
 module.exports = {
+  digestGradeBand,
   buildDigestEmailHtml,
   buildDigestEmailText,
   sendDigestEmail,

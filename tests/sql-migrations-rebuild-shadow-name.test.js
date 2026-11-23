@@ -9,6 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const SqlMigrationsModule = require('../src/modules/sql-migrations');
+const { diffConfig } = require('./helpers/migration-diff');
 
 async function names(sql) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-sql-shadow-'));
@@ -16,7 +17,7 @@ async function names(sql) {
     fs.mkdirSync(path.join(root, 'migrations'), { recursive: true });
     fs.writeFileSync(path.join(root, 'migrations/0247.sql'), sql);
     const checks = [];
-    await new SqlMigrationsModule().run({ addCheck(n, p, d = {}) { checks.push({ n, p, ...d }); } }, { projectRoot: root });
+    await new SqlMigrationsModule().run({ addCheck(n, p, d = {}) { checks.push({ n, p, ...d }); } }, diffConfig(root));
     return checks.filter((c) => !c.p).map((c) => `${c.severity} ${c.n.split(':').slice(0, 2).join(':')}`);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }

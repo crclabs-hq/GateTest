@@ -118,18 +118,29 @@ function filesWithDdl(root = ROOT, roots = ['website/app', 'scripts', 'src', 'li
   return found.sort();
 }
 
-/** Split SQL text on `;` outside parentheses and single quotes; `--` comments dropped. */
+/**
+ * Split SQL text on `;` outside parentheses and single quotes; `--` comments dropped.
+ * An unterminated single quote throws, naming where it opened: it used to swallow the rest of
+ * the input into one statement, so every DDL statement after it vanished without a word
+ * (Doctrine 1). Dollar-quoting is not supported here, so `$$` is read as plain text.
+ */
 function splitSql(text) {
   const src = text.split('\n').map((l) => l.replace(/--.*$/, '')).join('\n');
   const out = [];
   let cur = '';
   let depth = 0;
   let quoted = false;
-  for (const ch of src) {
-    if (ch === "'") quoted = !quoted;
+  let openedAt = -1;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (ch === "'") { quoted = !quoted; openedAt = quoted ? i : -1; }
     if (!quoted && ch === '(') depth += 1;
     if (!quoted && ch === ')') depth -= 1;
     if (!quoted && depth === 0 && ch === ';') { out.push(cur); cur = ''; } else cur += ch;
+  }
+  if (quoted) {
+    const before = src.slice(0, openedAt).split('\n');
+    throw new Error(`splitSql: unterminated single quote opened at line ${before.length}, column ${before[before.length - 1].length + 1} (offset ${openedAt}); the rest of the input would have been swallowed into one statement`);
   }
   out.push(cur);
   return out.map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);

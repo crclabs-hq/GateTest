@@ -151,4 +151,48 @@ function defaultFetchStripeSession(sessionId, stripeSecretKey, timeoutMs = STRIP
   });
 }
 
-module.exports = { resolveFullReportAccess, resolveFullReportAccessState, defaultFetchStripeSession, STRIPE_LOOKUP_TIMEOUT_MS };
+/**
+ * Bounded read-only GET of any Stripe object by API path (the paid scan routes look up a
+ * Checkout Session AND its PaymentIntent). Same bounds as defaultFetchStripeSession: one
+ * overall deadline, size cap, one attempt; rejects with a generic Error on timeout, an
+ * oversized body or a transport error; resolves the parsed body ({} when unparseable) with
+ * the HTTP status on a non-enumerable `httpStatus`. `path` must start with /v1/ and is
+ * built by the caller from encoded ids.
+ */
+function defaultFetchStripeObject(path, stripeSecretKey, timeoutMs = STRIPE_LOOKUP_TIMEOUT_MS) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let deadline;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      fn(value);
+    };
+    const req = https.request(
+      { hostname: 'api.stripe.com', port: 443, path, method: 'GET', headers: { Authorization: `Bearer ${stripeSecretKey}` }, timeout: timeoutMs },
+      (res) => {
+        const chunks = [];
+        let size = 0;
+        const httpStatus = res.statusCode;
+        const withStatus = (o) => { if (o && typeof o === 'object') Object.defineProperty(o, 'httpStatus', { value: httpStatus, enumerable: false }); return o; };
+        res.on('data', (c) => {
+          size += c.length;
+          if (size > STRIPE_MAX_BODY_BYTES) { finish(reject, new Error('response too large')); req.destroy(); return; }
+          chunks.push(c);
+        });
+        res.on('end', () => {
+          try { finish(resolve, withStatus(JSON.parse(Buffer.concat(chunks).toString('utf-8')))); } catch { finish(resolve, withStatus({})); }
+        });
+        res.on('error', (e) => finish(reject, e));
+        res.on('aborted', () => finish(reject, new Error('aborted')));
+      }
+    );
+    deadline = setTimeout(() => { finish(reject, new Error('timeout')); req.destroy(); }, timeoutMs);
+    req.on('timeout', () => { finish(reject, new Error('timeout')); req.destroy(); });
+    req.on('error', (e) => finish(reject, e));
+    req.end();
+  });
+}
+
+module.exports = { resolveFullReportAccess, resolveFullReportAccessState, defaultFetchStripeSession, defaultFetchStripeObject, STRIPE_LOOKUP_TIMEOUT_MS };

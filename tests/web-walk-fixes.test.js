@@ -27,13 +27,14 @@ describe('/pricing tier count is derived, not typed', () => {
 });
 
 describe('/scan/status — a missing or unknown id is not a failed paid run', () => {
-  const src = read('website/app/scan/status/page.tsx');
+  const page = read('website/app/scan/status/page.tsx');
+  const panels = read('website/app/scan/status/ScanStatusPanels.tsx');
+  const src = page + panels; // the page and the panels it renders
   it('has a dedicated not-found state with no payment wording or progress bar', () => {
-    const start = src.indexOf('if (noScan && !scanResult)');
-    assert.ok(start > 0, 'noScan branch exists');
-    const end = src.indexOf('return (', start + 40);
-    const block = src.slice(start, src.indexOf('\n  }\n', start));
-    assert.ok(end > start);
+    assert.match(page, /if \(noScan && !scanResult\) return <ScanNotFound \/>;/, 'noScan branch exists');
+    const start = panels.indexOf('export function ScanNotFound');
+    assert.ok(start >= 0, 'ScanNotFound exists');
+    const block = panels.slice(start, panels.indexOf('\n}\n', start));
     assert.match(block, /find a scan for this link/);
     assert.match(block, /Start a scan/);
     assert.doesNotMatch(block, /payment/i);
