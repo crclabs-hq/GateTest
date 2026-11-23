@@ -5,6 +5,7 @@ const path = require('path');
 const os = require('os');
 
 const DataIntegrityModule = require('../src/modules/data-integrity');
+const { diffConfig } = require('./helpers/migration-diff');
 
 function makeResult() {
   return {
@@ -354,7 +355,7 @@ describe('data-integrity — migration trees are found by the shared convention'
   async function scan() {
     plant('package.json', '{"name":"t","version":"1.0.0"}\n');
     const result = makeResult();
-    await new DataIntegrityModule().run(result, { projectRoot: tmp });
+    await new DataIntegrityModule().run(result, diffConfig(tmp));
     return result.checks;
   }
   const DROP = 'DROP TABLE users;';

@@ -19,10 +19,14 @@
  *   runtime  optional — the browser worker tier is an augmentation; a
  *                       deployment without it ships static probes honestly
  *
- * Per-check status: ok | degraded | unknown | down | not-configured.
+ * Per-check status: ok | degraded | unknown | down | not-configured | not-checked.
  * Overall: `down` (HTTP 503) when a REQUIRED check is down or unconfigured;
  * `degraded` (200) when any check is degraded/unknown or an OPTIONAL check
- * is down; `ok` (200) otherwise. An optional check that is not configured is
+ * is down; `not-checked` (200) when nothing is failing but a check could not
+ * be judged (listed in `notChecked`, never in `failing`); `ok` (200) otherwise.
+ * `not-checked` is a probe's own claim that there is no evidence either way
+ * (the ai check on an idle site whose provider could not be asked): it must
+ * not read as an outage, and it must not read as a pass either. An optional check that is not configured is
  * neutral — reported, never counted.
  *
  * The boolean `ok` is true ONLY when the overall status is `ok`. A degraded
@@ -58,7 +62,7 @@ const OPTIONAL_CHECKS = Object.freeze(['mail', 'runtime']);
 const SELF_TEST_CHECKS = Object.freeze([
   { id: 'env', label: 'Required configuration' },
   { id: 'db', label: 'Database' },
-  { id: 'git-host', label: 'Git host (Gluecron)' },
+  { id: 'git-host', label: 'Git host (Merjax)' },
   { id: 'payments', label: 'Payments (Stripe)' },
   { id: 'ai', label: 'AI provider' },
   { id: 'modules', label: 'Hosted scan modules' },
@@ -72,8 +76,13 @@ function selfTestLabel(id) {
   return hit ? hit.label : String(id);
 }
 
-const STATUSES = Object.freeze(['ok', 'degraded', 'unknown', 'down', 'not-configured']);
-const OVERALLS = Object.freeze(['ok', 'degraded', 'down']);
+/**
+ * `not-checked` is the third answer (Doctrine 1): nothing was found wrong AND
+ * nothing proved it right. It is neither ok nor degraded: it never takes the
+ * verdict below `ok`'s HTTP answer, and it is never printed as a pass.
+ */
+const STATUSES = Object.freeze(['ok', 'degraded', 'unknown', 'down', 'not-configured', 'not-checked']);
+const OVERALLS = Object.freeze(['ok', 'not-checked', 'degraded', 'down']);
 
 /**
  * Per-check ceiling. Every probe runs in parallel under its own timer, so the
@@ -163,7 +172,37 @@ function overallOf(checks) {
   if (required.some((n) => checks[n].status === 'down' || checks[n].status === 'not-configured')) return 'down';
   if (required.some((n) => checks[n].status === 'degraded' || checks[n].status === 'unknown')) return 'degraded';
   if (optional.some((n) => checks[n].status === 'down' || checks[n].status === 'degraded' || checks[n].status === 'unknown')) return 'degraded';
+  if (CHECK_NAMES.some((n) => checks[n].status === 'not-checked')) return 'not-checked';
   return 'ok';
+}
+
+/**
+ * The AI check's verdict from what can be known without spending anything.
+ *
+ *   key missing                      down
+ *   provider rejected the key        down (a free read-only call, never a model call)
+ *   provider accepted the key        ok
+ *   provider could not be asked      ok when the usage ledger holds a successful call
+ *                                    inside the window; otherwise not-checked
+ *
+ * The ledger records successful calls only (usage_events has no outcome
+ * column), so a failed call leaves no trace there: the provider answer is the
+ * only proof of a rejected key. A quiet day is never a failure.
+ *
+ * @param {{ keyConfigured: boolean, provider: 'alive'|'dead'|'cannot-tell', lastCallAt?: string|null, now?: number }} input
+ * @returns {{ status: 'ok'|'down'|'not-checked', reason: string }}
+ */
+function judgeAi(input) {
+  const i = isObject(input) ? input : {};
+  if (!i.keyConfigured) return { status: 'down', reason: 'AI provider key not configured' };
+  if (i.provider === 'dead') return { status: 'down', reason: 'AI provider rejected the key' };
+  if (i.provider === 'alive') return { status: 'ok', reason: 'AI provider accepted the key (read-only check; no model call made)' };
+  const now = Number.isFinite(i.now) ? i.now : Date.now();
+  const t = i.lastCallAt ? Date.parse(i.lastCallAt) : NaN;
+  if (Number.isFinite(t) && now - t <= AI_RECENT_HOURS * 3_600_000 && now >= t) {
+    return { status: 'ok', reason: 'a successful AI call is recorded inside the last ' + AI_RECENT_HOURS + ' h' };
+  }
+  return { status: 'not-checked', reason: 'key configured; the provider could not be asked and no recent AI call is recorded' };
 }
 
 /**
@@ -173,8 +212,9 @@ function overallOf(checks) {
  * @param {{ required?: readonly string[], now?: number }} [opts]
  * @returns {{
  *   ok: boolean,
- *   status: 'ok'|'degraded'|'down',
+ *   status: 'ok'|'not-checked'|'degraded'|'down',
  *   failing: string[],
+ *   notChecked: string[],
  *   checks: Record<string, { status: string, required: boolean, latencyMs: number|null, reason: string }>,
  *   checkedAt: string,
  *   ttlSeconds: number,
@@ -201,15 +241,17 @@ function composeHealth(results, opts = {}) {
   }
 
   const status = overallOf(checks);
-  const failing = CHECK_NAMES.filter((n) => checks[n].required
+  const failing = CHECK_NAMES.filter((n) => checks[n].status !== 'not-checked' && (checks[n].required
     ? checks[n].status !== 'ok'
-    : checks[n].status !== 'ok' && checks[n].status !== 'not-configured');
+    : checks[n].status !== 'ok' && checks[n].status !== 'not-configured'));
+  const notChecked = CHECK_NAMES.filter((n) => checks[n].status === 'not-checked');
 
   return {
     // ok ⇔ every counted check is ok. Degraded is NOT ok (it still answers 200).
     ok: status === 'ok',
     status,
     failing,
+    notChecked,
     checks,
     checkedAt: new Date(now).toISOString(),
     ttlSeconds: HEALTH_TTL_SECONDS,
@@ -240,6 +282,7 @@ module.exports = {
   UNKNOWN_DETAIL,
   runCheck,
   runChecks,
+  judgeAi,
   composeHealth,
   httpStatusOf,
 };

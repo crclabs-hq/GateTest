@@ -537,6 +537,30 @@ describe('readiness probe — content checks, not just status codes', () => {
     assert.match(stepNamed(report, 'surface/').detail, /missing id="pricing"/);
   });
 
+  // Issues #22372, #22397, #22758: HomePricing renders inside <PaidOnly>, so
+  // while the owner's sales switch is paused the anchor is absent by design.
+  // The probe asks /api/sales-status, the same switch, before calling it gutted.
+  const GONE = { status: 200, body: '<html>nothing here</html>' };
+  it('passes a home page with no pricing anchor while sales are paused', async () => {
+    const report = await run({ ...HEALTHY, '/': GONE,
+      '/api/sales-status': { status: 200, body: JSON.stringify({ paused: true, message: 'not on sale' }) } });
+    assert.strictEqual(report.ready, true, JSON.stringify(report.failures, null, 2));
+    assert.match(stepNamed(report, 'surface/').detail, /sales are paused/);
+  });
+
+  it('still fails a missing pricing anchor when sales are open or the switch cannot be read', async () => {
+    for (const sales of [
+      { status: 200, body: JSON.stringify({ paused: false }) },
+      { status: 200, body: '<html>not json</html>' },
+      { status: 500, body: JSON.stringify({ paused: true }) },
+      { throws: 'ECONNRESET' },
+    ]) {
+      const report = await run({ ...HEALTHY, '/': GONE, '/api/sales-status': sales });
+      assert.strictEqual(report.ready, false, JSON.stringify(sales));
+      assert.match(stepNamed(report, 'surface/').detail, /missing id="pricing"/);
+    }
+  });
+
   it('does not probe /pricing — it is an anchor, never a route', async () => {
     // The probe's own first run flagged /pricing as a stale-deploy 404. It
     // was a bug in the PROBE: website/app/pricing/ has never existed. A

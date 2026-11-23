@@ -45,7 +45,7 @@ const JOB_FN_RE = /\b(?:async\s+)?function\s+(\w*(?:Tick|tick|Worker|worker|Cons
 const METHOD_OPEN_RE = /^\s*(?:(?:public|private|protected|static|async)\s+)*(?!if\b|for\b|while\b|switch\b|catch\b|function\b|return\b)[A-Za-z_$][\w$]*\s*\([^)]*\)\s*(?::[^{]*)?\{\s*$/;
 function bodies(masked, { methods = false, fragment = true } = {}) {
   const out = [];
-  const OPEN_RE = /\b(?:async\s+)?function\b[^(]*\(|\.mutation\s*\(\s*async\b|\b[A-Za-z_$][\w$]*\s*:\s*(?:async\s*)?\([^)]*\)\s*=>\s*\{|\bconst\s+[A-Za-z_$][\w$]*\s*=\s*async\b/;
+  const OPEN_RE = /\b(?:async\s+)?function\b[^(]*\(|\.mutation\s*\(\s*async\b|(?<![\w$])\$*[A-Za-z_][\w$]*\s*:\s*(?:async\s*)?\([^)]*\)\s*=>\s*\{|\bconst\s+[A-Za-z_$][\w$]*\s*=\s*async\b/;
   for (let i = 0; i < masked.length; i += 1) {
     if (!OPEN_RE.test(masked[i]) && !(methods && METHOD_OPEN_RE.test(masked[i]))) continue;
     let depth = 0;

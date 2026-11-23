@@ -46,8 +46,11 @@ which runs `integrations/smoke/empire-smoke.js` (still guarded by
 cd /opt/gatetest
 install -m 755 scripts/deploy/tick.sh /opt/gatetest/scripts/deploy/tick.sh
 cp scripts/deploy/systemd/*.service scripts/deploy/systemd/*.timer /etc/systemd/system/
+# own box (bootstrap.sh does this on a new one): the sandbox drop-in for the self-scan unit
+install -d /etc/systemd/system/gatetest-self-scan.service.d
+install -m 644 infra/systemd/gatetest-self-scan.service.d-20-harden.conf /etc/systemd/system/gatetest-self-scan.service.d/20-harden.conf
 systemctl daemon-reload
-systemctl enable --now gatetest-tick.timer gatetest-watches.timer gatetest-estate-sweep.timer gatetest-digest.timer
+systemctl enable --now gatetest-tick.timer gatetest-watches.timer gatetest-estate-sweep.timer gatetest-digest.timer gatetest-self-scan.timer
 systemctl enable --now gatetest-queue-drain.service   # the cp above installed it; this starts it
 ```
 
@@ -78,7 +81,7 @@ GateTest holds its runtime secrets in its own encrypted vault, edited at
 (`docs/ops/secrets-panel.md`). Tallrig and Gluecron never hold them. The
 former Tallrig pull (`gatetest-env-pull.*`) is retired.
 
-`gatetest-web@.service` still lists `tallrig.env` as an optional
+`infra/systemd/gatetest-web.service` still lists `tallrig.env` as an optional
 `EnvironmentFile=-` line, before `platform.env`. It is a migration shim only:
 `scripts/deploy/import-tallrig-env.js` (called once by `deploy-on-box.sh`,
 marker `.tallrig-env-imported`) copies any names in that file into the vault,

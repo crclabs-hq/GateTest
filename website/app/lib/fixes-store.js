@@ -17,6 +17,7 @@
  */
 
 const { assertSchema } = require('./migrate/require-schema');
+const { publicRepoNames } = require('./scan-history-store');
 
 const PAGE_SIZE = 50;
 
@@ -71,7 +72,19 @@ async function recordFix(opts) {
 }
 
 /**
- * Paginated list of fixes, newest first.
+ * The fix-log repo names whose repository is public RIGHT NOW: the newest scan states public and no signed
+ * visibility change is as new (the one predicate, scan-history-store `publicRepoNames`). Unknown is private.
+ * fixes_log records no host: a name is read as github.com, and a repo that is not there is not public.
+ */
+async function publicFixRepoNames(sql) {
+  const rows = await sql`SELECT DISTINCT repo_name FROM fixes_log`;
+  const names = (rows || []).map((r) => r.repo_name).filter((n) => typeof n === 'string');
+  return [...(await publicRepoNames(sql, names))];
+}
+
+/**
+ * Paginated list of fixes of PUBLIC repositories only, newest first. A row carries no repository identity (no name,
+ * no hash, no PR link) and never the free-text message: tier, counts, modules and the time are all it says.
  */
 async function listFixes(opts = {}) {
   const { sql, page = 1 } = opts;
@@ -80,16 +93,20 @@ async function listFixes(opts = {}) {
 
   const pageNum = Math.max(1, Number(page) || 1);
   const offset = (pageNum - 1) * PAGE_SIZE;
+  const names = await publicFixRepoNames(sql);
+  if (names.length === 0) {
+    return { fixes: [], pagination: { page: pageNum, pageSize: PAGE_SIZE, total: 0, totalPages: 1 } };
+  }
 
   const [rows, countRows] = await Promise.all([
     sql`
-      SELECT id, created_at, repo_name, pr_url, tier,
-             errors_fixed, warnings_fixed, modules_fired, message
+      SELECT id, created_at, tier, errors_fixed, warnings_fixed, modules_fired
       FROM fixes_log
+      WHERE repo_name = ANY(${names})
       ORDER BY created_at DESC
       LIMIT ${PAGE_SIZE} OFFSET ${offset}
     `,
-    sql`SELECT COUNT(*)::int AS total FROM fixes_log`,
+    sql`SELECT COUNT(*)::int AS total FROM fixes_log WHERE repo_name = ANY(${names})`,
   ]);
 
   const total = countRows[0]?.total ?? 0;
@@ -105,13 +122,16 @@ async function listFixes(opts = {}) {
 }
 
 /**
- * Aggregate stats for the stats banner on /fixes.
+ * Aggregate stats for the stats banner on /fixes, over PUBLIC repositories only.
  */
 async function getFixStats(opts = {}) {
   const { sql } = opts;
   if (typeof sql !== 'function') throw new Error('getFixStats: sql is required');
   await ensureFixesTable(sql);
 
+  const empty = { total_fixes: 0, total_errors_fixed: 0, total_warnings_fixed: 0, unique_repos: 0 };
+  const names = await publicFixRepoNames(sql);
+  if (names.length === 0) return empty;
   const rows = await sql`
     SELECT
       COUNT(*)::int                        AS total_fixes,
@@ -119,8 +139,9 @@ async function getFixStats(opts = {}) {
       COALESCE(SUM(warnings_fixed),0)::int AS total_warnings_fixed,
       COUNT(DISTINCT repo_name)::int       AS unique_repos
     FROM fixes_log
+    WHERE repo_name = ANY(${names})
   `;
-  return rows[0] || { total_fixes: 0, total_errors_fixed: 0, total_warnings_fixed: 0, unique_repos: 0 };
+  return rows[0] || empty;
 }
 
 module.exports = { ensureFixesTable, recordFix, listFixes, getFixStats, PAGE_SIZE };

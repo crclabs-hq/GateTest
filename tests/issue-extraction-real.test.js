@@ -119,3 +119,91 @@ test('translateResult carries structured findings beside an unchanged details; a
   const clean = translateResult({ module: 'syntax', status: 'passed', errors: 0, warnings: 0, passedChecks: 3, checks: [] });
   assert.equal('findings' in clean, false, 'a clean row has no findings field');
 });
+
+test('isRepoRelativePath refuses what a fix must never write to, and still passes ordinary names', () => {
+  for (const bad of ['a\\b.js', '~/x.js', 'http://x/y.js', ' a.js', 'a.js ', 'a.js:', 'a/../b.js', '/a.js', 'C:/a.js']) {
+    assert.equal(isRepoRelativePath(bad), false, JSON.stringify(bad));
+  }
+  for (const ok of ['src/a.js', './lead.js', 'dir with space/f g.js', 'lib/unicode-日本.js', 'a.b.c/d.e.f.ts', 'lib/a:b.js', '(group)/page.tsx', '.github/workflows/ci.yml']) {
+    assert.equal(isRepoRelativePath(ok), true, ok);
+  }
+});
+
+test('a non-finite or over-range line becomes "no line"; a normal one is kept', () => {
+  const row = (line) => extract([{ name: 'm', status: 'failed', findings: [{ severity: 'error', message: 'x', file: 'a.js', line }] }]).fixable[0];
+  for (const bad of [1e21, Infinity, NaN, 0, -3, 1.5, '4']) assert.equal(row(bad).line, undefined, String(bad));
+  assert.equal(row(7).line, 7);
+});
+
+test('unicode names parse in string rows; a colon inside a path is not guessed from a name', () => {
+  assert.deepEqual(parseDetail('[error] quality:eval() usage detected:lib/unicode-日本.js:1', 'q').file, 'lib/unicode-日本.js');
+  assert.equal(parseDetail('lib/unicode-日本.js:1: msg', 'q').line, 1);
+  assert.equal(parseDetail('[error] quality:eval() usage detected:lib/a:b.js:1', 'q'), null, 'ambiguous: manual review');
+  const s = extract([{ name: 'm', status: 'failed', findings: [{ severity: 'error', message: 'x', file: 'lib/a:b.js', line: 1 }] }]);
+  assert.equal(s.fixable[0].file, 'lib/a:b.js', 'the structured field is exact, colon and all');
+});
+
+test('a stored finding message is bounded', () => {
+  const row = translateResult({ module: 'm', status: 'failed', errors: 1, warnings: 0, passedChecks: 0, checks: [{ name: 'n', passed: false, severity: 'error', file: 'a.js', line: 1, message: 'x'.repeat(5000) }] });
+  assert.equal(row.findings[0].message.length, 300);
+});
+
+test('the /api/scan/run extractor call passes findings through', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'website', 'app', 'api', 'scan', 'run', 'route.ts'), 'utf8');
+  const call = src.slice(src.indexOf('extractIssuesFromModules(\n'), src.indexOf('{ failedOnly: false }'));
+  assert.match(call, /findings: m\.findings/);
+});
+
+// ─── stored text is well-formed: a cut never splits a surrogate pair ──────────
+
+const { capText } = require('../website/app/lib/cli-engine-runner.js');
+const wellFormedStr = (s) => (typeof s.isWellFormed === 'function' ? s.isWellFormed() : !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s));
+const allStrings = (v, out = []) => { if (typeof v === 'string') out.push(v); else if (v && typeof v === 'object') Object.values(v).forEach((x) => allStrings(x, out)); return out; };
+
+test('capText: an emoji at every boundary offset is never split, and a cut ends in an ellipsis inside the cap', () => {
+  assert.equal(capText('a'.repeat(296) + '😀😀', 300, true), 'a'.repeat(296) + '😀😀', 'exactly at the cap: unchanged');
+  for (const pad of [297, 298, 299, 300]) {
+    const text = 'a'.repeat(pad) + '😀😀';
+    const out = capText(text, 300, true);
+    assert.ok(out.length <= 300, `pad ${pad}: length ${out.length}`);
+    assert.ok(wellFormedStr(out), `pad ${pad} well-formed`);
+    assert.ok(out.endsWith('…'), `pad ${pad} marked`);
+    assert.doesNotThrow(() => JSON.parse(JSON.stringify({ out })));
+  }
+  assert.equal(capText('short 😀', 300, true), 'short 😀', 'within the cap: unchanged');
+  assert.equal(capText('x'.repeat(250) + '😀', 300), 'x'.repeat(250) + '😀', 'well-formed text within the cap is unchanged');
+  const unmarked = capText('a'.repeat(199) + '😀', 200);
+  assert.ok(wellFormedStr(unmarked) && unmarked === 'a'.repeat(199), 'an unmarked cut drops the lone high half');
+});
+
+test('a lone surrogate already in engine text is replaced, never thrown on, and every stored string is well-formed', () => {
+  const lone = 'bad \uD83D end \uDE00 tail';
+  const row = translateResult({
+    module: 'm', status: 'failed', errors: 2, warnings: 0, passedChecks: 0, duration: 1,
+    error: 'e'.repeat(199) + '😀',
+    checks: [
+      { name: `rule${lone}`, passed: false, severity: 'error', file: `a${lone}.js`, line: 1, message: `${'a'.repeat(298)}😀😀` },
+      { name: 'n2', passed: false, severity: 'error', message: lone },
+    ],
+  });
+  const round = JSON.parse(JSON.stringify(row));
+  assert.deepEqual(round, row, 'jsonb-style round trip');
+  for (const s of allStrings(row)) assert.ok(wellFormedStr(s), JSON.stringify(s));
+  assert.ok(row.findings[1].message.includes('�'));
+  assert.equal(row.findings[0].message.length <= 300, true);
+  const crashed = translateResult({ module: 'x', status: 'failed', errors: 0, warnings: 0, passedChecks: 0, error: 'e'.repeat(199) + '😀', checks: [] });
+  assert.equal(crashed.crashed, 'e'.repeat(199));
+});
+
+test('well-formed input: details and crashed are byte-identical to the old behaviour', () => {
+  const row = translateResult({ module: 'm', status: 'failed', errors: 1, warnings: 0, passedChecks: 0, error: 'boom 😀', checks: [{ name: 'security:eval():src/a.js:4', passed: false, severity: 'error', file: 'src/a.js', line: 4, message: 'ünïcode 😀' }] });
+  assert.deepEqual(row.details, ['[error] ünïcode 😀'.replace('ünïcode 😀', 'security:eval():src/a.js:4')]);
+  const crashed = translateResult({ module: 'x', status: 'failed', errors: 0, warnings: 0, passedChecks: 0, error: 'boom 😀', checks: [] });
+  assert.equal(crashed.crashed, 'boom 😀');
+});
+
+test('the committed real fixture is unchanged by the helper: 22 fixable, 5 manual, 4 informational', () => {
+  const out = extract(fixture.modules);
+  assert.deepEqual([out.fixable.length, out.unparseable.length, out.informational], [22, 5, 4]);
+  for (const s of allStrings(fixture)) assert.ok(wellFormedStr(s));
+});

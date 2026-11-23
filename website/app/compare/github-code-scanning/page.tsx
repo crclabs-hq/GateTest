@@ -2,7 +2,7 @@
 import Link from "next/link";
 import ComparisonReviewed from "@/app/components/ComparisonReviewed";
 import PageHero from "../../components/site/PageHero";
-import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { FREE_SCAN_MODULES, QUICK_TIER_MODULES } from "@/app/lib/public-facts";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
@@ -49,7 +49,7 @@ const faqItems = [
   },
   {
     q: "GitHub Code Scanning is free for public repos. Does GateTest offer anything similar?",
-    a: `Yes, two things are free: the free scan on this site (${FREE_SCAN_MODULES} modules, no account) and the local CLI, which runs every module on your own machine. Hosted scans are per scan ($29 Quick Scan with ${QUICK_TIER_MODULES} modules, $99 Full Scan with ${FULL_SCAN_MODULES} of ${TOTAL_MODULES}) with no per-seat billing — a public-repo open-source project pays exactly the same as an enterprise. $99 for a full scan including AI code review is substantially cheaper than what GitHub Advanced Security costs at enterprise scale.`,
+    a: `Yes, two things are free: the free scan on this site (${FREE_SCAN_MODULES} modules, no account) and the local CLI, which runs every module on your own machine. Hosted scans are per scan ($29 Quick Scan with ${QUICK_TIER_MODULES} modules, $99 Full Scan with ${HOSTED_FULL_SCAN_MODULES} of ${TOTAL_MODULES}) with no per-seat billing — a public-repo open-source project pays exactly the same as an enterprise. $99 for a full scan including AI code review is substantially cheaper than what GitHub Advanced Security costs at enterprise scale.`,
   },
   {
     q: "Does GateTest work with repos on git hosts other than GitHub?",

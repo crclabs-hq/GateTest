@@ -208,7 +208,7 @@ function crawlExitCode(data) {
 function buildCrawlFindings(data) {
   const findings = [];
   for (const e of data.errors || []) {
-    findings.push({ type: e.type || 'error', severity: 'error', message: e.message || null, url: e.url || null });
+    findings.push({ type: e.type || 'error', severity: 'error', message: e.message || null, ...(e.diagnostic ? { diagnostic: e.diagnostic } : {}), url: e.url || null });
   }
   for (const l of data.brokenLinks || []) {
     findings.push({ type: 'broken-link', severity: 'error', message: `[${l.status}] ${l.link}`, url: l.page || null });
@@ -357,6 +357,7 @@ function generateFeedbackReport(config, data) {
       for (const err of data.errors) {
         lines.push(`- **${err.type}** at ${err.url}`);
         lines.push(`  ${err.message}`);
+        if (err.diagnostic) lines.push(`  reason: ${err.diagnostic}`);
       }
       lines.push('');
     }
