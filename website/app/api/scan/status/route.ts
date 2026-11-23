@@ -14,12 +14,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import https from "https";
 import { getDb } from "../../../lib/db";
+import { customerFailure, customerScanSummary } from "@/app/lib/not-checked-copy";
+import { customerModules } from "@/app/lib/customer-scan-payload";
 
 // GT-F.99: a CI fix recorded as ci_fix.not_checked is told to the customer here.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { loadCiFixNotice } = require("@/app/lib/ci-fix-notice") as {
   loadCiFixNotice: (sql: unknown, repoUrl: unknown) => Promise<{ status: string; sentence: string } | null>;
 };
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { withFindingIds } = require("@/app/lib/paid-fix-worklist") as { withFindingIds: (modules: unknown) => unknown };
 
 // One definition of "this stored scan was cut short" (gate-verdict.js).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -177,7 +182,8 @@ export async function GET(req: NextRequest) {
       const results = scan.results as Array<Record<string, unknown>> | null;
 
       if (dbStatus === "completed" || dbStatus === "failed") {
-        const modules = Array.isArray(results) ? results : [];
+        // Each stored finding carries its id: the fix route's selection names findings by it (paid-fix-worklist.js).
+        const modules = Array.isArray(results) ? withFindingIds(results) as Array<Record<string, unknown>> : [];
         const totalIssues = modules.reduce(
           (sum, m) => sum + ((m.issues as number) || 0), 0
         );
@@ -196,7 +202,7 @@ export async function GET(req: NextRequest) {
           id: scanId,
           status: dbStatus === "completed" ? "complete" : "failed",
           progress: 100,
-          modules,
+          modules: customerModules(modules),
           totalModules: modules.length,
           // A module that did not complete (stamped `crashed`) is never counted as scanned (GT-F.94).
           completedModules: completedModulesOf({ modules }, typeof ran === "number" ? ran : modules.length),
@@ -213,7 +219,7 @@ export async function GET(req: NextRequest) {
           gradeWithheld,
           ...verdictFields,
           ciFix,
-          error: dbStatus === "failed" ? (scan.summary || "Scan failed") : null,
+          error: dbStatus === "failed" ? (scan.summary ? customerScanSummary(scan.summary) : "Scan failed") : null,
         });
       }
 
@@ -304,7 +310,7 @@ export async function GET(req: NextRequest) {
         id: scanId,
         status: piMeta.scan_status === "complete" ? "complete" : "failed",
         progress: 100,
-        modules,
+        modules: customerModules(modules),
         totalModules: parseInt(piMeta.total_modules || "0"),
         completedModules: completedModulesOf({ engineMeta: storedMeta }, parseInt(piMeta.total_modules || "0")),
         totalIssues: parseInt(piMeta.total_issues || "0"),
@@ -313,7 +319,7 @@ export async function GET(req: NextRequest) {
         tier: piMeta.tier || tier,
         completedAt: piMeta.scan_completed,
         duration: parseInt(piMeta.scan_duration || "0"),
-        error: piMeta.scan_status === "failed" ? (piMeta.scan_error || "Scan failed") : null,
+        error: piMeta.scan_status === "failed" ? (piMeta.scan_error ? customerFailure(piMeta.scan_error) : "Scan failed") : null,
         ...verdictFieldsOf(storedMeta),
       });
     }

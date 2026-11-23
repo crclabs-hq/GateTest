@@ -26,6 +26,7 @@ const DEFAULT_SECURITY_FILE_SCAN_BUDGET_MS = 60_000;
 const MODULE_BUDGET_SHARE = 0.75;
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const { honoured } = require('../core/inline-markers');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
@@ -43,6 +44,7 @@ const { scanDisclosure, buildDisclosureContext } = require('../core/disclosure-r
 const { retentionNeverScheduled, internalPricingExposure } = require('../core/retention-rules');
 const { scanAccessScope } = require('../core/access-scope-rules');
 const { scanAccountState } = require('../core/account-state-rules');
+const { scanBodyIdentity } = require('../core/body-identity-rules');
 const { scanHardcodedHosts } = require('../core/hardcoded-host-rules');
 const { scanLifecycle } = require('../core/lifecycle-rules');
 const { isTestPath } = require('../core/test-paths');
@@ -64,7 +66,7 @@ const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
-const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert, secretShape } = require('../core/secret-value-shape');
+const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert, isEnvNameTableEntry, secretShape } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const http = require('http');
 const https = require('https');
@@ -607,13 +609,13 @@ class SecurityModule extends BaseModule {
     return text;
   }
 
-  /** The walk is the same for the same (root, extensions, excludes) within one run; callers get their own array. */
-  _collectFiles(projectRoot, patterns, excludes = []) {
+  /** The walk is the same for the same (root, extensions, excludes, agentFiles) within one run; callers get their own array. */
+  _collectFiles(projectRoot, patterns, excludes = [], options = {}) {
     const c = this._cache;
-    if (!c) return super._collectFiles(projectRoot, patterns, excludes);
-    const key = `${projectRoot}\0${patterns.join(',')}\0${excludes.join(',')}`;
+    if (!c) return super._collectFiles(projectRoot, patterns, excludes, options);
+    const key = `${projectRoot}\0${patterns.join(',')}\0${excludes.join(',')}\0${options.agentFiles ? 'agent' : ''}`;
     let files = c.walks.get(key);
-    if (!files) { files = super._collectFiles(projectRoot, patterns, excludes); c.walks.set(key, files); }
+    if (!files) { files = super._collectFiles(projectRoot, patterns, excludes, options); c.walks.set(key, files); }
     return files.slice();
   }
 
@@ -990,7 +992,7 @@ class SecurityModule extends BaseModule {
       // false` — apollo-server ApolloServer.ts:354, the branch that CHOOSES
       // the header list — as a CRITICAL disablement (corpus, 2026-09-29).
       {
-        regex: /\bdisable\s*\(\s*['"]csrf['"]\s*\)|\w*csrf\w*\s*(?::=?|=(?!=))\s*false\b|\w*csrf\w*\s*\(\s*false\s*\)|\bcsrf\w*\s*\(\s*\)\s*\.\s*disable\s*\(|\bcsrf\s*\(\s*(?:[\w.]*::disable|\w+\s*->\s*\w+\s*\.\s*disable\s*\(\s*\))\s*\)|\bcsrf_exempt\b|\bcsrf\w*\s*:\s*\{\s*enabled\s*:\s*false\b/gi,
+        regex: /\bdisable\s*\(\s*['"]csrf['"]\s*\)|(?<!\w)(?=\w*csrf)\w+(?!\w)\s*(?::=?|=(?!=))\s*false\b|(?<!\w)(?=\w*csrf)\w+(?!\w)\s*\(\s*false\s*\)|\bcsrf\w*\s*\(\s*\)\s*\.\s*disable\s*\(|\bcsrf\s*\(\s*(?:[\w.]*::disable|\w+\s*->\s*\w+\s*\.\s*disable\s*\(\s*\))\s*\)|\bcsrf_exempt\b|\bcsrf\w*\s*:\s*\{\s*enabled\s*:\s*false\b/gi,
         name: 'CSRF protection disabled',
         severity: 'critical',
         readsStrings: true,
@@ -1346,7 +1348,7 @@ class SecurityModule extends BaseModule {
     // sentences), then each file is judged with them.
     const disclosureCtx = buildDisclosureContext(configTexts);
     for (const { relPath, content } of configTexts) {
-      for (const f of [...scanDisclosure(relPath, content, disclosureCtx), ...scanAccessScope(relPath, content), ...scanAccountState(relPath, content), ...scanHardcodedHosts(relPath, content), ...scanLifecycle(relPath, content)]) {
+      for (const f of [...scanDisclosure(relPath, content, disclosureCtx), ...scanAccessScope(relPath, content), ...scanAccountState(relPath, content), ...scanBodyIdentity(relPath, content), ...scanHardcodedHosts(relPath, content), ...scanLifecycle(relPath, content)]) {
         result.addCheck(`security:${f.rule}:${relPath}:${f.line}`, false, {
           file: relPath,
           line: f.line,
@@ -1915,7 +1917,7 @@ class SecurityModule extends BaseModule {
       '.env', '.yml', '.yaml', '.json', '.toml', '.cfg', '.ini', '.conf',
     ];
     const extraExcludes = ['vendor', '__pycache__', '.next', '.nuxt'];
-    const files = this._collectFiles(projectRoot, secretExtensions, extraExcludes);
+    const files = this._collectFiles(projectRoot, secretExtensions, extraExcludes, { agentFiles: true });
 
     const secretPatterns = [
       // AWS keys
@@ -2028,6 +2030,13 @@ class SecurityModule extends BaseModule {
         if (docRe.test(trimmed)) {
           continue;
         }
+        // `// secrets-ok` on this line or the one above is the one reviewed-line
+        // marker (src/core/inline-markers.js); secrets: honours it, and a second
+        // detector that did not reported the same reviewed line (Tallrig
+        // services/sms/src/test-helpers.ts:82). Untrusted scans do not honour it.
+        if (honoured('secrets-ok', /\bsecrets-ok\b/.test(line) || (i > 0 && /\bsecrets-ok\b/.test(lines[i - 1])))) {
+          continue;
+        }
         // ANY comment line is documentation, whatever it says — a doc
         // comment reading `# api_key = "CHANGEME_XXXXXXXX"` is not a
         // credential in the binary. (sinatra's own docs blocked the gate on
@@ -2078,6 +2087,8 @@ class SecurityModule extends BaseModule {
             if (credentialIsFullyExpanded(match[0])) continue;
             if (connectionStringIsDevDefault(match[0], line)) continue;
             if (pattern.identifierKeyed && labelValue(match[0], { before: (line.slice(0, match.index).match(/[\w$]*$/) || [''])[0], readNames })) continue;
+            // A table mapping slots to the env-var names they live under.
+            if (pattern.identifierKeyed && isEnvNameTableEntry(lines, i, readNames)) continue;
             // AWS documents `AKIAIOSFODNN7EXAMPLE` as THE key to write in
             // docs; it authenticates nothing anywhere. secrets.js already
             // knew that (PUBLISHED_EXAMPLE_CREDENTIALS) — this rule reported
@@ -2211,7 +2222,7 @@ class SecurityModule extends BaseModule {
 
     } catch (err) {
       result.addCheck('security:headers', false, {
-        message: `Failed to check security headers: ${err.message}`,
+        ...failureDetails('Security headers could not be checked because the site did not respond.', err),
         suggestion: 'Ensure the URL is reachable and the server is running',
       });
     }

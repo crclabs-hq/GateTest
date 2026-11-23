@@ -16,7 +16,7 @@ import { monogram } from "../lib/monogram";
 // Sibling badges use theme tokens only: the siblings are neutral, GateTest is the accent.
 const NEUTRAL_BADGE = "bg-background border border-border-strong text-foreground";
 
-const STACK_PRODUCTS = [
+export const STACK_PRODUCTS = [
   {
     name: "GateTest",
     tagline: "QA + security audit for any codebase or website.",

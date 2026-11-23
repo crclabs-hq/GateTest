@@ -52,6 +52,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 
+const { repoFiles, selectFiles } = require('./helpers/repo-files');
 const { parseRetiredBlock, renderConfig, SOURCE_PREFIX } = require('../scripts/sync-retired-names');
 
 const REPO = path.resolve(__dirname, '..');
@@ -120,24 +121,14 @@ const hitKey = (h) => `${h.file}|${h.id}|${h.text}`;
 const SKIP_DIRS = new Set(['node_modules', '.next', '.git']);
 
 function walk(rel, exts, out) {
-  const abs = path.join(REPO, rel);
-  let st;
-  try {
-    st = fs.statSync(abs);
-  } catch { // error-ok — an optional living path that does not exist in this checkout has nothing to scan
-    return;
-  }
-  if (st.isFile()) {
+  // The repository's own files (tests/helpers/repo-files.js), never a git
+  // worktree left inside the checkout. A listed path that is not one of them
+  // (absent in this checkout) has nothing to scan.
+  if (repoFiles(REPO).files.includes(rel)) {
     out.push(rel);
     return;
   }
-  for (const name of fs.readdirSync(abs)) {
-    if (SKIP_DIRS.has(name)) continue;
-    const child = path.join(rel, name);
-    const childAbs = path.join(REPO, child);
-    if (fs.statSync(childAbs).isDirectory()) walk(child, exts, out);
-    else if (!exts || exts.includes(path.extname(name))) out.push(child);
-  }
+  out.push(...selectFiles({ root: REPO, under: rel, exts: exts ? new Set(exts) : null, skipDirs: SKIP_DIRS }));
 }
 
 function livingFiles() {
@@ -319,5 +310,32 @@ describe('retired names — living files (Craig, 2026-10-07; list from Tallrig C
     const src = fs.readFileSync(path.join(REPO, 'integrations/smoke/empire-smoke.js'), 'utf8');
     assert.doesNotMatch(src, /runProbe\(\s*['"]crontech/);
     assert.doesNotMatch(src, /crontechRedirect\s*:/);
+  });
+});
+
+// Customer-visible copy on the sign-in and connect pages names the host Merjax (renamed 2026-11-10).
+// The route ids, env names and file names that still say gluecron are compatibility names; what a
+// visitor READS (a label, a note, an error sentence, a page title) must not.
+describe('customer-visible sign-in copy never says the retired host name', () => {
+  const providers = require('../website/app/lib/sign-in-providers.js');
+  const visible = [
+    ...providers.OAUTH_PROVIDERS.map((p) => p.label),
+    ...providers.UNAVAILABLE.flatMap((u) => [u.label, u.note]),
+    ...Object.values(providers.ERROR_COPY),
+    providers.GENERIC_ERROR,
+    ...providers.signInProviders({ available: {} }).flatMap((e) => [e.label, e.note || '']),
+  ];
+  it('labels, notes and error sentences', () => {
+    for (const s of visible) assert.doesNotMatch(s, /gluecron/i, s);
+  });
+  it('control: the detector does fire on the old name', () => {
+    assert.match('Sign in with Gluecron', /gluecron/i);
+    assert.ok(visible.some((s) => /Merjax/.test(s)), 'the new name is present');
+  });
+  it('the connect page title and the redirect', () => {
+    const merjax = fs.readFileSync(path.join(REPO, 'website/app/connect/merjax/page.tsx'), 'utf8');
+    assert.match(merjax, /title: "GateTest on Merjax/);
+    const old = fs.readFileSync(path.join(REPO, 'website/app/connect/gluecron/page.tsx'), 'utf8');
+    assert.match(old, /permanentRedirect\("\/connect\/merjax"\)/);
   });
 });

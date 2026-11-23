@@ -1,0 +1,13 @@
+[Unit]
+Description=Send the GateTest weekly digest on Mondays
+
+[Timer]
+# Monday 08:00 UTC. Persistent so a box that was down at 08:00 sends on boot; the
+# per-week claim in digest_sends makes a catch-up plus a manual run harmless.
+OnCalendar=Mon *-*-* 08:00:00 UTC
+Persistent=true
+AccuracySec=1min
+Unit=gatetest-digest.service
+
+[Install]
+WantedBy=timers.target

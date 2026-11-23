@@ -10,6 +10,10 @@ const fs = require('fs');
 const path = require('path');
 const { makeTempDir } = require('./helpers/tmp-dir');
 const DocumentationModule = require('../src/modules/documentation');
+// CPU time of this thread, not the wall clock: a busy box stretches wall time (263 ms measured for work that costs ~17 ms of CPU) and
+// takes nothing off the CPU the thread is charged. The regression these two guard (a scan that is quadratic in the literal or reads the
+// file once per entry) costs seconds of CPU (a planted O(n x m) match: 3.8 s), so the bounds keep their margin on both sides.
+const { cpuClock } = require('./helpers/bounded-work');
 
 const BANNER = '> **GROUND TRUTH (measured at T):** the service serves commit abc.';
 const BEFORE = ['# Status', '', BANNER, '', 'notes', BANNER.replace('abc', 'def'), 'more', BANNER, '', BANNER, '', BANNER, 'end', ''].join('\n');
@@ -147,17 +151,17 @@ describe('exactly-once: QUIET / NOT CHECKED', () => {
     assert.strictEqual(c.notChecked, true);
     assert.match(c.message, /regular file/);
   });
-  it('100 entries on one 5 MB file read it once: under 300 ms', () => {
+  it('100 entries on one 5 MB file read it once: under 300 ms of CPU time', () => {
     const line = 'a'.repeat(1999);
     const root = makeTempDir('gt-eo-100-');
     fs.writeFileSync(path.join(root, 'big.md'), Array.from({ length: 2600 }, (_, i) => (i === 7 ? 'MARK one' : line)).join('\n'));
     const { checkExactlyOnce } = require('../src/modules/documentation-exactly-once');
     const entries = Array.from({ length: 100 }, () => ({ file: 'big.md', startsWith: 'MARK' }));
     const out = [];
-    const t0 = process.hrtime.bigint();
+    const t0 = cpuClock();
     checkExactlyOnce({ _notChecked() {} }, root, { addCheck: (n, p) => out.push(p) }, { modules: { documentation: { exactlyOnce: entries } } });
-    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-    assert.ok(ms < 300, `took ${ms} ms`);
+    const ms = cpuClock() - t0;
+    assert.ok(ms < 300, `took ${ms} ms of CPU`);
     assert.strictEqual(out.length, 100);
     assert.ok(out.every((p) => p === true));
   });
@@ -169,18 +173,18 @@ describe('exactly-once: QUIET / NOT CHECKED', () => {
     const [c] = await run({ 'S.md': 'zzSECRETzz\nzzSECRETzz\n' }, [{ file: 'S.md', startsWith: 'zz' }]);
     assert.doesNotMatch(c.message, /SECRET/);
   });
-  it('a 5 MB file of 2,000-character lines with a 300-character literal finishes in under 200 ms', async () => {
+  it('a 5 MB file of 2,000-character lines with a 300-character literal finishes in under 200 ms of CPU time', async () => {
     const line = 'a'.repeat(2000);
     const big = Array.from({ length: 2600 }, () => line).join('\n');
     const root = makeTempDir('gt-eo-big-');
     fs.writeFileSync(path.join(root, 'big.md'), big);
-    const t0 = process.hrtime.bigint();
     const { checkExactlyOnce } = require('../src/modules/documentation-exactly-once');
     const out = [];
+    const t0 = cpuClock();
     checkExactlyOnce({ _notChecked() {} }, root, { addCheck: (n, p, d) => out.push(d) },
       { modules: { documentation: { exactlyOnce: [{ file: 'big.md', contains: 'a'.repeat(299) + 'b' }] } } });
-    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-    assert.ok(ms < 200, `took ${ms} ms`);
+    const ms = cpuClock() - t0;
+    assert.ok(ms < 200, `took ${ms} ms of CPU`);
     assert.strictEqual(out.length, 1);
   });
   it('more than 100 entries: the rest are NOT CHECKED, not run', async () => {

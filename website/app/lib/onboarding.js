@@ -1,4 +1,5 @@
 'use strict';
+const { loggedFailure } = require('./api-error');
 
 /**
  * Onboarding — turn a GitHub App install into value immediately.
@@ -101,7 +102,7 @@ async function enqueueFirstScans({ installationId, deps = {}, limit = MAX_FIRST_
     token = await getInstallationToken(installationId);
   } catch (err) {
     // The App key is usually the culprit. Say so rather than "failed".
-    return { ok: false, queued, skipped, reason: `token: ${(err && err.message) || 'failed'}` };
+    return { ok: false, queued, skipped, reason: loggedFailure('onboarding', err, 'token: the installation token could not be fetched') };
   }
   if (!token) return { ok: false, queued, skipped, reason: 'no-token' };
 
@@ -109,7 +110,7 @@ async function enqueueFirstScans({ installationId, deps = {}, limit = MAX_FIRST_
   try {
     repos = await listRepos(token);
   } catch (err) {
-    return { ok: false, queued, skipped, reason: `list-repos: ${(err && err.message) || 'failed'}` };
+    return { ok: false, queued, skipped, reason: loggedFailure('onboarding', err, 'list-repos: the repository list could not be read') };
   }
 
   const chosen = selectFirstScanRepos(repos, limit);
@@ -121,7 +122,7 @@ async function enqueueFirstScans({ installationId, deps = {}, limit = MAX_FIRST_
     try {
       head = await getDefaultBranchSha(token, fullName);
     } catch (err) {
-      skipped.push({ repository: fullName, reason: `head: ${(err && err.message) || 'failed'}` });
+      skipped.push({ repository: fullName, reason: loggedFailure('onboarding', err, 'head: the default branch could not be read') });
       continue;
     }
     // An empty repo has no commit to scan. Not a failure — just nothing yet.
@@ -141,7 +142,7 @@ async function enqueueFirstScans({ installationId, deps = {}, limit = MAX_FIRST_
       });
       queued.push({ repository: fullName, sha: head.sha, duplicate: Boolean(res && res.duplicate) });
     } catch (err) {
-      skipped.push({ repository: fullName, reason: `enqueue: ${(err && err.message) || 'failed'}` });
+      skipped.push({ repository: fullName, reason: loggedFailure('onboarding', err, 'enqueue: the scan could not be queued') });
     }
   }
 

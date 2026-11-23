@@ -87,7 +87,8 @@ describe('module display labels', () => {
     assert.equal(moduleLabel('liveXss'), 'Live XSS');
     assert.equal(moduleLabel('wpPluginCveCheck'), 'WP Plugin CVE Check');
     assert.equal(moduleLabel('moneyFloat'), 'Money Float');
-    assert.equal(moduleLabel('syntax'), 'Syntax');
+    assert.equal(moduleLabel('syntax'), 'Syntax validation');
+    assert.equal(moduleLabel('secrets'), 'Secrets', 'the plain humaniser still applies where no customer wording is set');
   });
 
   it('no registered module renders a vendor name; the engine id is unchanged', () => {
@@ -130,8 +131,9 @@ describe('generated changelog text is vendor-neutral', () => {
 
   it('the changelog page filters titles and shows the neutral module name', () => {
     const page = fs.readFileSync(path.join(APP, 'changelog', 'page.tsx'), 'utf8');
-    assert.match(page, /namesAnAiVendor\(e\.title\)/);
-    assert.match(page, /publicModuleName\(/);
+    // The page prints derived release notes (lib/release-notes.js), each passed through the vendor filter.
+    assert.match(page, /buildReleaseNotes/);
+    assert.match(fs.readFileSync(path.join(APP, 'lib', 'release-notes.js'), 'utf8'), /namesAnAiVendor\(t\)/);
     const data = JSON.parse(fs.readFileSync(path.join(APP, 'data', 'changelog.json'), 'utf8'));
     const shown = data.entries.filter((e) => !namesAnAiVendor(e.title));
     for (const e of shown) assert.doesNotMatch(e.title, FORBIDDEN, e.title);

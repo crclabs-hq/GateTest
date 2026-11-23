@@ -32,6 +32,8 @@ const prComment = require(path.join(ROOT, 'lib', 'pr-comment.js'));
 const action = require(path.join(ROOT, 'scripts', 'post-scan-summary-comment.js'));
 const { FREE_PUBLIC_REPOS_LINE } = require(path.join(ROOT, 'website', 'app', 'lib', 'free-public-repos.js'));
 
+const { tierExcludedModules } = require(path.join(ROOT, 'website', 'app', 'lib', 'tier-exclusions.js'));
+
 const SHA = 'a'.repeat(40);
 const MARKER = prComment.PR_COMMENT_MARKER;
 
@@ -347,6 +349,8 @@ describe('real hosted engine output (runFullEngine, suite full)', () => {
       res = await engineRunner.runFullEngine({
         fileContents: [{ path: 'package.json', content: '{"name":"x","version":"1.0.0"}' }, { path: 'src/a.js', content: source }],
         suite: 'full',
+        // What production runs: the deterministic tier's own skip list (tier-exclusions.js).
+        skipModules: tierExcludedModules('deterministic'),
         workspaceParent: makeTempDir('gt-d7-real-'),
       });
     } finally {
@@ -357,7 +361,8 @@ describe('real hosted engine output (runFullEngine, suite full)', () => {
       inDiff: newOnLine !== null && f.file === 'src/a.js' && f.line === newOnLine,
       inChangedFile: f.file === 'src/a.js',
     }));
-    return { ...res, status: 'complete', findings, changedFiles: 1 };
+    // The dispatcher stamps the tier on engineMeta (scan-engine-dispatch.ts); this harness calls the runner directly.
+    return { ...res, engineMeta: { ...res.engineMeta, tier: 'deterministic' }, status: 'complete', findings, changedFiles: 1 };
   }
   const plan = (scanResult) => callback.planPublicPrComment('alice/webapp', SHA, scanResult, 'https://gatetest.io/scan/status', 'advisory');
 
@@ -366,6 +371,7 @@ describe('real hosted engine output (runFullEngine, suite full)', () => {
     assert.strictEqual(res.engineMeta.gateStatus, 'PASSED');
     assert.ok(res.engineMeta.deferred.some((d) => d.kind === 'needs-history'), 'the real run defers the history checks');
     assert.ok(res.engineMeta.deferred.some((d) => d.module === 'mutation'));
+    assert.ok(res.engineMeta.deferred.some((d) => d.module === 'aiReview' && /skip-module/.test(d.reason)), 'the real run defers the tier-excluded AI modules');
     assert.strictEqual(plan(res).action, 'quiet');
   });
 
@@ -385,8 +391,9 @@ describe('real hosted engine output (runFullEngine, suite full)', () => {
     const gh = fakeGitHub();
     await run(gh, res, { repoVisibility: 'public' });
     assert.strictEqual(gh.comments.length, 1);
-    assert.match(gh.comments[0].body, /Did not complete:\*\* `syntax`/);
-    assert.match(gh.comments[0].body, /boom from syntax/);
+    assert.match(gh.comments[0].body, /Did not complete:\*\* Syntax validation \(/);
+    assert.match(gh.comments[0].body, /could not complete on this scan/);
+    assert.doesNotMatch(gh.comments[0].body, /boom from syntax/);
     const passedList = gh.comments[0].body.split('modules passed</summary>')[1] || '';
     assert.ok(passedList.length > 0 && !passedList.includes('`syntax`'), 'a module that did not complete is not listed as passed');
     assert.doesNotMatch(gh.comments[0].body, /no new findings in this change/);
@@ -412,7 +419,7 @@ describe('real hosted engine output (runFullEngine, suite full)', () => {
     const res = await realScan({ source: CLEAN, throws: true });
     const gh = fakeGitHub();
     await run(gh, res, { repoVisibility: 'private' });
-    assert.match(gh.comments[0].body, /Did not complete:\*\* `syntax`/);
+    assert.match(gh.comments[0].body, /Did not complete:\*\* Syntax validation \(/);
   });
 
   describe('translateResult stamps a thrown module and nothing else', () => {
@@ -488,18 +495,21 @@ describe('visibility comes from the signed webhook, once, and fails closed', () 
   }
 
   it('private:false on the signed PR event is recorded as public on the queue row', async () => {
-    assert.deepStrictEqual((await enqueue({ private: false })).metadata, { repoVisibility: 'public' });
+    // `reason` rides the row too (the queue's claim tiers read it); visibility is still stated by the signed payload alone.
+    assert.deepStrictEqual((await enqueue({ private: false })).metadata, { reason: 'pull_request', repoVisibility: 'public' });
   });
   it('control: private:true is recorded as private', async () => {
-    assert.deepStrictEqual((await enqueue({ private: true })).metadata, { repoVisibility: 'private' });
+    assert.deepStrictEqual((await enqueue({ private: true })).metadata, { reason: 'pull_request', repoVisibility: 'private' });
   });
   it('control: a payload with no `private` records nothing, so the row is not public', async () => {
     const call = await enqueue({});
-    assert.ok(!('metadata' in call), 'no metadata key at all');
+    assert.deepStrictEqual(call.metadata, { reason: 'pull_request' }, 'no visibility key, so the row is not public');
+    assert.ok(!('repoVisibility' in call.metadata));
   });
   it('control: private as the string "false" records nothing', async () => {
     const call = await enqueue({ private: 'false' });
-    assert.ok(!('metadata' in call));
+    assert.deepStrictEqual(call.metadata, { reason: 'pull_request' });
+    assert.ok(!('repoVisibility' in call.metadata));
   });
 
   it('the worker hands the recorded visibility to the callback, and "not checked" when the row has none', async () => {

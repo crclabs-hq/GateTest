@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
+import { customerApiError } from "@/app/lib/api-error";
 
 interface CustomerInfo {
   login: string;
@@ -29,32 +31,42 @@ export default function NotificationSettings() {
   const [optIn, setOptIn] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  // "loaded": the stored preference was read. A failed read is its own state:
+  // an unchecked box there would read as "opted out" when nothing was read.
+  const [prefState, setPrefState] = useState<"loading" | "loaded" | "failed">("loading");
+  const [attempt, setAttempt] = useState(0);
 
   // Unsubscribe-link flow — independent of sign-in state.
   const [unsubState, setUnsubState] = useState<"idle" | "working" | "done" | "error">("idle");
   const [unsubError, setUnsubError] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch("/api/auth/me")
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 10_000);
+    fetch("/api/auth/me", { signal: ctl.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (d?.login) setCustomer(d);
         setLoading(false);
       })
-      .catch(() => setLoading(false));
+      .catch(() => setLoading(false))
+      .finally(() => clearTimeout(timer));
+    return () => { clearTimeout(timer); ctl.abort(); };
   }, []);
 
   useEffect(() => {
     if (!customer || unsubscribeToken) return;
     fetch("/api/account/notifications")
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((d) => {
-        if (d && typeof d.releaseEmailsOptIn === "boolean") setOptIn(d.releaseEmailsOptIn);
+        if (d && typeof d.releaseEmailsOptIn === "boolean") {
+          setOptIn(d.releaseEmailsOptIn);
+          setPrefState("loaded");
+        } else setPrefState("failed");
       })
-      .catch(() => {
-        // error-ok — the checkbox just starts at its default (off)
-      });
-  }, [customer, unsubscribeToken]);
+      .catch(() => setPrefState("failed"));
+  }, [customer, unsubscribeToken, attempt]);
 
   async function confirmUnsubscribe() {
     if (!unsubscribeToken) return;
@@ -72,7 +84,7 @@ export default function NotificationSettings() {
         setOptIn(false);
       } else {
         setUnsubState("error");
-        setUnsubError(json?.error || "Could not process this unsubscribe link.");
+        setUnsubError(customerApiError(json, "Could not process this unsubscribe link."));
       }
     } catch {
       setUnsubState("error");
@@ -84,6 +96,7 @@ export default function NotificationSettings() {
     setOptIn(next);
     setSaving(true);
     setMessage(null);
+    setSaved(false);
     try {
       const res = await fetch("/api/account/notifications", {
         method: "POST",
@@ -93,6 +106,8 @@ export default function NotificationSettings() {
       if (!res.ok) {
         setOptIn(!next);
         setMessage("Could not save — try again.");
+      } else {
+        setSaved(true);
       }
     } catch {
       setOptIn(!next);
@@ -149,13 +164,12 @@ export default function NotificationSettings() {
         <div className="max-w-sm w-full text-center">
           <h1 className="font-display text-2xl font-bold tracking-tight text-foreground mb-2">Sign in to GateTest</h1>
           <p className="text-muted text-sm mb-8">Sign in to manage your notification settings.</p>
-            {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- API route, needs a full navigation (OAuth redirect) */}
-          <a
-            href="/api/auth/github"
+          <Link
+            href="/login?next=%2Faccount%2Fnotifications"
             className="btn-cta w-full py-3.5 text-sm block text-center rounded-xl font-semibold"
           >
-            Sign in with GitHub
-          </a>
+            Sign in
+          </Link>
         </div>
       </div>
     );
@@ -173,7 +187,7 @@ export default function NotificationSettings() {
             id="release-emails-opt-in"
             aria-label="Email me release notes"
             checked={optIn}
-            disabled={saving}
+            disabled={saving || prefState !== "loaded"}
             onChange={(e) => toggle(e.target.checked)}
             className="mt-1 h-4 w-4 accent-accent"
           />
@@ -185,7 +199,22 @@ export default function NotificationSettings() {
           </span>
         </label>
 
-        {message && <p className="text-red-400 text-xs mt-3">{message}</p>}
+        {prefState === "loading" && <p role="status" className="text-muted text-xs mt-3">Loading your setting&hellip;</p>}
+        {prefState === "failed" && (
+          <p role="alert" className="text-danger text-xs mt-3">
+            Could not load your current setting, so it is not shown.{" "}
+            <button type="button" className="underline" onClick={() => { setPrefState("loading"); setAttempt((n) => n + 1); }}>Try again</button>
+          </p>
+        )}
+        {message && <p role="alert" className="text-danger text-xs mt-3">{message}</p>}
+        {saved && !message && <p role="status" className="text-success text-xs mt-3">Saved.</p>}
+
+        <p className="text-xs text-muted mt-8">
+          Release notes is the only e-mail preference GateTest stores for your account.
+          Subscriptions and card details are managed on{" "}
+          <Link href="/billing" className="text-accent hover:underline">Subscription and billing</Link>;{" "}
+          <Link href="/account" className="text-accent hover:underline">back to account settings</Link>.
+        </p>
       </div>
     </div>
   );

@@ -233,6 +233,13 @@ describe('buildJsonOutput', () => {
     assert.match(summaryLine({ scope: 'x', gateStatus: 'PASSED', counts: { errors: 0, warnings: 0, notes: 0 }, modules: { total: 0 }, nothingChecked: true }), /no source files/);
   });
 
+  it('the summary line names a module that could not look here beside the crashed ones; a clean run names none', () => {
+    const base = { scope: 'x', gateStatus: 'PASSED', counts: { errors: 0, warnings: 0, notes: 0 }, modules: { total: 3 } };
+    assert.match(summaryLine({ ...base, skippedNotChecked: [{ module: 'cveFeed', reason: 'NOT CHECKED: x' }] }), /NOT CHECKED: cveFeed could not look here/);
+    assert.doesNotMatch(summaryLine({ ...base, skippedNotChecked: [] }), /NOT CHECKED/);
+    assert.match(summaryLine({ ...base, notChecked: [{ module: 'boom' }] }), /NOT CHECKED: boom crashed/);
+  });
+
   it('modules.list carries per-module durationMs (KI #112 G3, issue #633: --json had only whole-run duration)', () => {
     const withTimings = {
       ...summary,

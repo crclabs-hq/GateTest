@@ -66,7 +66,7 @@ async function resolveHost(deps, repoCfg) {
   }
   if (!auth || !auth.token) return { ok: false, reason: `no git host auth: ${(auth && auth.error) || 'unknown'}` };
   if (auth.source !== 'gluecron') {
-    return { ok: false, reason: `git host auth resolved to ${auth.source}; the medic proposes only to Gluecron` };
+    return { ok: false, reason: `git host auth resolved to ${auth.source}; the medic proposes only to Merjax` };
   }
   let base;
   try {

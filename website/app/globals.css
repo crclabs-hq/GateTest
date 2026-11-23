@@ -439,7 +439,7 @@ a { text-underline-offset: 3px; }
 
 html {
   scroll-behavior: smooth;
-  scroll-padding-top: 80px;
+  scroll-padding-top: 96px; /* an anchor lands below the sticky bar: 18px gap + 66px bar + air */
 }
 
 /* === SCROLLBAR === */
@@ -580,6 +580,12 @@ html {
 }
 @media (min-width: 1024px) {
   .v2-wrap { padding-left: 88px; }
+}
+/* /web: on a phone the empty band above the hero pushes the scan form onto the fold, where the fixed support
+   launcher (components/ChatWidget.tsx) sits over the input and the Scan button. Pulling the hero up keeps the
+   whole form above the launcher at 390x844. (An unlayered .v2-wrap margin beats a Tailwind utility, so a class.) */
+@media (max-width: 639px) {
+  .v2-wrap.v2-wrap-pull-up { margin-top: -8rem; }
 }
 /* A narrower, prose-width wrap for text-heavy pages (docs, legal, glossary)
    — no fixed left rail to clear, and a shorter line length reads better. */
@@ -904,7 +910,8 @@ html {
    dropdown or the phone drawer is a SHEET: solid navy steps, so body text
    behind it never shows through. */
 .site-bar {
-  background: var(--g-fill);
+  background-color: var(--bar-base);
+  background-image: var(--g-fill);
   border: var(--g-line);
   box-shadow: var(--g-shadow);
   backdrop-filter: var(--g-blur);
@@ -916,6 +923,10 @@ html {
   border: var(--g-line);
   border-radius: 20px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 40px 80px -30px rgba(0, 0, 0, 0.9), 0 0 60px -24px rgba(61, 116, 245, 0.6);
+}
+/* Where backdrop blur is unsupported the bar must not turn see-through: a solid sheet. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .site-bar { background-color: transparent; background-image: var(--sheet-fill); }
 }
 /* Section 7: 66px bar, 18px from the top, padding 0 10px 0 22px; 60px under 900px. */
 .site-header { padding-top: 18px; }

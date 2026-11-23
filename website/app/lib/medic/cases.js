@@ -36,48 +36,27 @@ const HEARTBEAT_STALE_MINUTES = 90;
 
 /**
  * Every timed wait a healthy secrets apply may spend between platform.env's
- * rendered_at and the old process leaving service (the proxy switch
- * verified). Each term lives in a deploy script; the medic cannot read
- * those at runtime, so tests/helpers/deploy-apply-waits.js reads every one
- * from the scripts — and inventories every curl / sleep / flock before the
- * switch — and tests/medic-secrets-apply-chain.test.js fails if any term
- * here drifts or a new wait appears that this object does not name.
+ * rendered_at and the old process leaving service. On gatetest-1 the apply is
+ * an in-place restart of the one web unit (the blue/green cutover of the
+ * retired box 161 is gone), so there are two: the pull-deploy lock and the
+ * unit's stop. Each term lives in the repo; the medic cannot read it at
+ * runtime, so tests/helpers/deploy-apply-waits.js reads every one from the
+ * scripts and the unit — and inventories every curl / sleep / flock in them —
+ * and tests/medic-secrets-apply-chain.test.js fails if any term here drifts
+ * or a new wait appears that this object does not name.
  *
  * Review of #6528 (2026-10-16): the bound counted flock -w and the health
- * timeout only (1920 s), so an apply 1921 s old paged "restart overdue"
- * while a healthy restart was still on its way.
+ * timeout only, so an apply a second past it paged "restart overdue" while a
+ * healthy restart was still on its way. Every wait is a term.
  */
 const SECRETS_APPLY_WORST_CASE = Object.freeze({
-  lockWaitSeconds: 1800, //              secrets-apply.sh `flock -w`
-  activeCommitCurlSeconds: 5, //         secrets-apply.sh active-commit curl -m
-  prevCommitCurlSeconds: 5, //           blue-green-restart.sh PREV_BODY curl -m
-  healthTimeoutSeconds: 120, //          blue-green-restart.sh HEALTH_TIMEOUT_S default
-  healthCurlSeconds: 5, //               health-loop curl -m
-  healthIntervalSeconds: 2, //           HEALTH_INTERVAL_S default
-  routeCheckCount: 2, //                 words in the ROUTE_CHECKS default
-  routeCurlSeconds: 15, //               route-check curl -m, once per route
-  switchVerifyAttempts: 30, //           switch-proxy.sh ATTEMPTS default
-  switchVerifyCurlSeconds: 3, //         switch-proxy.sh verify curl -m
-  switchVerifyIntervalSeconds: 0.5, //   switch-proxy.sh INTERVAL_S default
+  lockWaitSeconds: 1800, //    secrets-apply.sh `flock -w`
+  restartStopSeconds: 30, //   TimeoutStopSec in infra/systemd/gatetest-web.service
 });
 
-/**
- * The sum, one definition. The health deadline is checked (in whole
- * seconds) before each curl, so the loop may overrun it by one curl and
- * one poll interval; the proxy verify loop may run every attempt before
- * the new instance answers through the front door.
- */
+/** The sum, one definition: the lock wait, then the unit's stop (SIGTERM, then SIGKILL at the timeout). */
 function secretsApplyBoundSeconds(w) {
-  return (
-    w.lockWaitSeconds +
-    w.activeCommitCurlSeconds +
-    w.prevCommitCurlSeconds +
-    w.healthTimeoutSeconds +
-    w.healthCurlSeconds +
-    w.healthIntervalSeconds +
-    w.routeCheckCount * w.routeCurlSeconds +
-    w.switchVerifyAttempts * (w.switchVerifyCurlSeconds + w.switchVerifyIntervalSeconds)
-  );
+  return w.lockWaitSeconds + w.restartStopSeconds;
 }
 
 const SECRETS_APPLY_BOUND_SECONDS = Math.ceil(secretsApplyBoundSeconds(SECRETS_APPLY_WORST_CASE));
@@ -105,6 +84,13 @@ async function probeReadiness(deps) {
     return verdict('not_checked', 'deep health answered an unrecognised shape', { body: null });
   }
   if (body.status === 'ok') return verdict('pass', 'all required checks ok');
+  // not-checked: nothing failing, but a check could not be judged. Not a red
+  // (it would page for an idle site) and not a pass: the third state.
+  if (body.status === 'not-checked') {
+    return verdict('not_checked', 'readiness not checked for: ' + (Array.isArray(body.notChecked) ? body.notChecked.join(', ') : 'unknown'), {
+      notChecked: Array.isArray(body.notChecked) ? body.notChecked : [],
+    });
+  }
   return verdict('fail', `readiness ${body.status}`, {
     failing: Array.isArray(body.failing) ? body.failing : [],
   });
@@ -499,7 +485,7 @@ async function probeMainRed(deps) {
   }
   if (!auth || !auth.token) return verdict('not_checked', `no git host auth: ${(auth && auth.error) || 'unknown'}`);
   if (auth.source !== 'gluecron') {
-    return verdict('not_checked', `git host auth resolved to ${auth.source}; the merge gate runs on Gluecron`);
+    return verdict('not_checked', `git host auth resolved to ${auth.source}; the merge gate runs on Merjax`);
   }
 
   let res;

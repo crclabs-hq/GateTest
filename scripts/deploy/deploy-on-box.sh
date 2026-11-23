@@ -54,6 +54,9 @@
 #       failing migration is named in the log; its transaction rolled back). Not
 #       swapped, not restarted.
 #   other  the failing command's own status (git 128, npm/next build 1, …)
+#   22  units: the installed web unit differs from the checkout's and installing it (or the daemon-reload) failed;
+#       NOT restarted: the old unit stays (scripts/deploy/sync-units.sh). A unit that differs but cannot be installed
+#       by this user is NOT CHECKED and the deploy goes on.
 #
 # Step markers. An exit code says THAT a step failed, not WHICH one: on
 # 2026-10-25 the box reported only "deploy-on-box.sh exited 1" for a build
@@ -199,22 +202,21 @@ node_floor() {
 }
 
 # The commit the public site reports serving ("" when it cannot be read).
-# The same field, from the same endpoint, blue-green-restart.sh and
-# switch-proxy.sh verify a cutover with — and the same public host they use
-# (PULL_DEPLOY_PUBLIC_HOST), so the smoke below probes it too.
+# The same field, from the same endpoint, that pull-deploy.sh verifies a deploy
+# with — and the same public host (PULL_DEPLOY_PUBLIC_HOST), so the smoke below
+# probes it too.
 #
 # What that field is: website/app/lib/engine-build.js reports GIT_COMMIT from
 # the RUNNING process's environment when it is set and non-blank, else the
 # commit the build's prebuild stamped into build-info.json. The web unit
-# (scripts/deploy/systemd/gatetest-web@.service) loads website/.env.local and
+# (infra/systemd/gatetest-web.service) loads website/.env.local and
 # the admin secrets store's platform.env, so a non-blank GIT_COMMIT in either
-# makes the site report that value whatever build it runs. Blue/green already
-# refuses a cutover on that (it waits for the deployed commit on the new
-# port), and so does the health step below; when it fails,
+# makes the site report that value whatever build it runs. The health step
+# below refuses on that; when it fails,
 # runtime_commit_override names which of those files sets it (never the value).
 PUBLIC_HOST="${PULL_DEPLOY_PUBLIC_HOST:-gatetest.io}"
 HEALTH_URL="${GATETEST_HEALTH_URL:-https://${PUBLIC_HOST}/api/platform-status}"
-# The FIRST "commit" key, as blue-green-restart.sh reads it — the top-level
+# The FIRST "commit" key, as pull-deploy.sh reads it — the top-level
 # build stamp, never a nested object's. Parameter expansion, not a grep
 # pipeline: a missing key must be "", never a pipefail exit.
 served_commit() {
@@ -729,6 +731,48 @@ rm -rf website/.next-prev
 if [ -d website/.next ]; then mv website/.next website/.next-prev; fi
 mv website/.next-staging website/.next
 
+# Keep the installed web unit equal to the checkout's (memory limits the code assumes), BEFORE the drain and the
+# restart. scripts/deploy/sync-units.sh: 0 in sync or applied; 10 differs and this user may not change unit files
+# (the deploy runs as the unprivileged gatetest user, ADR-009; only root may) -> NOT CHECKED, said loudly, the deploy
+# goes on and the web start-up check clamps the engine heap to the live limits (scan-memory-live.js, and
+# /api/platform-status `memory`); a failed install or reload (12) stops the deploy here with the old unit in place.
+SYNC_UNITS="scripts/deploy/sync-units.sh"
+if [ -f "$SYNC_UNITS" ]; then
+  step units
+  UNITS_RC=0
+  bash "$SYNC_UNITS" check || UNITS_RC=$?
+  if [ "$UNITS_RC" = "10" ]; then
+    UNITS_RC=0
+    bash "$SYNC_UNITS" apply || UNITS_RC=$?
+    case "$UNITS_RC" in
+      0) echo "[deploy] units: installed the checkout's unit files and reloaded systemd" ;;
+      11) echo "[deploy] units: NOT CHECKED - the installed web unit differs from the checkout's and this user cannot change unit files; the box keeps its old limits. An operator runs: sudo bash $APP_DIR/scripts/deploy/sync-units.sh apply" >&2 ;;
+      *) echo "[deploy] ERROR: units: installing the checkout's unit files failed (exit $UNITS_RC); nothing is restarted, the old unit stays" >&2; exit 22 ;;
+    esac
+  elif [ "$UNITS_RC" != "0" ]; then
+    echo "[deploy] ERROR: units: the comparison failed (exit $UNITS_RC); nothing is restarted" >&2
+    exit 22
+  fi
+fi
+
+# Let the hosted scans that are running finish before the restart kills them (2026-11-20: every
+# deploy threw away the 1-2 scans in flight, 4-5 min of work each). deploy-drain.js sets the drain
+# flag (the tick then claims nothing new), waits until none is running, hard cap 300 s, and ALWAYS
+# returns: a probe that cannot count says NOT CHECKED and the restart goes ahead. The trap clears
+# the flag however this script ends; it is also cleared right after the restart, and a flag the
+# trap never got to run for expires by itself (scan-drain.js, 360 s). docs/deploy/PULL-DEPLOY.md.
+DRAIN_JS="scripts/deploy/deploy-drain.js"
+drain_clear() { if [ -f "$DRAIN_JS" ]; then node "$DRAIN_JS" clear >/dev/null 2>&1 || true; fi; }
+if [ -f "$DRAIN_JS" ] && [ "${GATETEST_DRAIN_ON_DEPLOY:-1}" != "0" ]; then
+  step drain
+  trap drain_clear EXIT
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 330 node "$DRAIN_JS" wait || echo "[deploy] drain: NOT CHECKED - the wait step failed or timed out; restarting now" >&2
+  else
+    node "$DRAIN_JS" wait || echo "[deploy] drain: NOT CHECKED - the wait step failed; restarting now" >&2
+  fi
+fi
+
 # Restart the service.
 step restart
 if [ -n "${GATETEST_RESTART_CMD:-}" ]; then
@@ -781,6 +825,8 @@ else
     echo "[deploy] WARNING: no restart mechanism found (set GATETEST_RESTART_CMD) — build is in place but the old process is still serving." >&2
   fi
 fi
+
+drain_clear
 
 # Post-deploy smoke: the endpoints that burned us when the box served a stale build.
 step health

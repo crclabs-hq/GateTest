@@ -98,7 +98,7 @@ describe('onboarding — must never break the install', () => {
     const { deps: d } = deps({ getInstallationToken: async () => { throw new Error('bad key'); } });
     const res = await enqueueFirstScans({ installationId: '42', deps: d });
     assert.strictEqual(res.ok, false);
-    assert.match(res.reason, /token: bad key/);
+    assert.match(res.reason, /token: the installation token could not be fetched/);
   });
 
   it('a failing repo list returns a reason instead of throwing', async () => {
@@ -146,7 +146,7 @@ describe('onboarding — must never break the install', () => {
     const res = await enqueueFirstScans({ installationId: '42', deps: d });
     assert.strictEqual(res.ok, true);
     assert.strictEqual(res.queued.length, 0);
-    assert.match(res.skipped[0].reason, /enqueue: db down/);
+    assert.match(res.skipped[0].reason, /enqueue: the scan could not be queued/);
   });
 });
 

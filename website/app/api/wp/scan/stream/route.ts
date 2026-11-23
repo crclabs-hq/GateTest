@@ -31,7 +31,9 @@
  */
 
 import { NextRequest } from "next/server";
-import { resolveFullReportAccess } from "@/app/lib/full-report-auth";
+import { checkFullReportAccessState } from "@/app/lib/full-report-auth";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { paymentNotCheckedBody, PAYMENT_NOT_CHECKED_HEADERS } = require("@/app/lib/payment-not-checked.js");
 import { gateRuntimeScan } from "@/app/lib/web-runtime-gate";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { buildModuleEndEvent } = require("@/app/lib/scan-stream-events") as {
@@ -44,6 +46,8 @@ const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
   resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
 };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
+import { publicError } from "@/app/lib/api-error";
+import { customerReason } from "@/app/lib/not-checked-copy";
 
 // GT-F.43: the per-request session auth validator, ONE definition imported by
 // all four hosted URL-scan routes (web + wp, JSON + stream).
@@ -85,7 +89,15 @@ export async function POST(req: NextRequest) {
   }
   // Server-side authority on fullReport — NEVER trust body.fullReport.
   // See full-report-auth.ts.
-  const fullReport = await resolveFullReportAccess(req, body);
+  const access = await checkFullReportAccessState(req, body);
+  // A payment lookup that could not be made is NOT "unpaid": answer 503 (never the
+  // preview, never 402/403), with nothing paid in the body, and let the client retry.
+  if (access.access === "not_checked") {
+    return new Response(JSON.stringify(paymentNotCheckedBody()), {
+      status: 503, headers: { "Content-Type": "application/json", ...PAYMENT_NOT_CHECKED_HEADERS },
+    });
+  }
+  const fullReport = access.access === "granted";
   const sanitizedAuth = sanitizeAuth(body.auth);
   if (sanitizedAuth && "error" in sanitizedAuth) {
     return new Response(JSON.stringify({ error: sanitizedAuth.error }), {
@@ -187,7 +199,7 @@ export async function POST(req: NextRequest) {
             // process locally below.
             if (event === "module:start" || event === "module:skip") {
               const p = payload as { module?: string; name?: string; skipped?: string };
-              send(event, { module: p.module || p.name || "unknown", skipped: p.skipped });
+              send(event, { module: p.module || p.name || "unknown", skipped: p.skipped === undefined ? undefined : customerReason(p.skipped, p.module || p.name) });
               return;
             }
             if (event === "module:end") {
@@ -230,7 +242,7 @@ export async function POST(req: NextRequest) {
           runtime: await gateRuntimeScan({ scanId, targetUrl, suite: "wp", ...(sanitizedAuth ? { auth: sanitizedAuth } : {}) }),
         });
       } catch (err) {
-        send("error", { error: err instanceof Error ? err.message : "Unexpected scan failure" });
+        send("error", publicError(err, "scan_failed", "scan stream"));
       } finally {
         process.exitCode = previousExitCode;
         try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* error-ok — temp workspace cleanup; a leftover dir cannot change the scan result */ }

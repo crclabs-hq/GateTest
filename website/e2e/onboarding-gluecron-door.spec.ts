@@ -69,7 +69,7 @@ async function expectDesignLaw(page: Page, theme: "white" | "black", where: stri
   await expectNoHorizontalScroll(page, where);
 }
 
-test("the header offers no Install Gluecron action (GT-D.2)", async ({ page }, testInfo) => {
+test("the header offers no Install Merjax action (GT-D.2)", async ({ page }, testInfo) => {
   const { theme, width } = projectOf(testInfo);
   await mockSalesStatusPaused(page);
   await gotoInTheme(page, "/", theme);

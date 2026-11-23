@@ -5,11 +5,12 @@ import { CLI_QUICK_COMMAND, INSTALL_SCRIPT_CMD, distribution } from "@/app/lib/d
 import Link from "next/link";
 import { siteUrl, badgeUrl as badgeUrlFor } from "@/app/lib/site-url";
 import { withRef } from "@/app/lib/attribution";
-import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
 import { FindingWrong } from "@/app/components/FindingWrong";
 import { SalesClosedNote, SalesGate } from "@/app/components/SalesGate";
 import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
+import { moduleLabel } from "@/app/lib/module-label";
 
 // The severity map (src/core/severity-map.js): the band, its shape and its
 // word come from the engine's one definition — the same answer /playground,
@@ -159,7 +160,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
                   {m.status === "passed" ? "[PASS]" : m.status === "failed" ? "[FAIL]" : "[ -- ]"}
                 </span>
                 <span className={`${m.status === "passed" ? "text-emerald-300/80" : m.status === "failed" ? "text-red-300/80" : "text-panel-muted"}`}>
-                  {m.module}
+                  {moduleLabel(m.module)}
                 </span>
                 {m.issues > 0 && (
                   <span className="ml-auto text-red-400 font-bold">{m.issues} issue{m.issues !== 1 ? "s" : ""}</span>
@@ -201,7 +202,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
                     <StateGlyph state={band.glyphState} label={band.word} className="shrink-0 text-xs font-mono" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap mb-1">
-                        <span className="text-xs font-mono text-accent">{f.module}</span>
+                        <span className="text-xs text-accent">{moduleLabel(f.module)}</span>
                         {f.file && (
                           <span className="text-xs font-mono text-muted truncate">
                             {f.file}{f.line != null ? `:${f.line}` : ""}
@@ -223,7 +224,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
           <p className="text-sm text-muted mt-2">
             The {FREE_SUITE_LABEL} ran {modulesRunLabel}.
             <SalesGate closed={null}>
-              {" "}Full scan ($99) runs the {FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
+              {" "}Full scan ($99) runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
             </SalesGate>
           </p>
         </div>
@@ -260,7 +261,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
         <div className="card p-6">
           <p className="font-semibold text-foreground mb-1">{FREE_SUITE_LABEL}: all clear.</p>
           <p className="text-sm text-muted mb-4">
-            {modulesRunLabel} checked. Full scan ($99) runs the {FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
+            {modulesRunLabel} checked. Full scan ($99) runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
           </p>
           <Link href="/#pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
             Run full scan — $99 →

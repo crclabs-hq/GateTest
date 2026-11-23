@@ -295,3 +295,29 @@ describe('gate verdict — a budget-cut scan is never described as a pass', () =
     assert.strictEqual(v.partial, null);
   });
 });
+
+describe('gate verdict — a module that could not look here is named beside a clean result', () => {
+  const withModules = (extra) => engineResult([], {
+    modules: [{ name: 'lint', status: 'passed', checks: 30, issues: 0, duration: 3 }, ...extra],
+  });
+  const cveFeed = { name: 'cveFeed', status: 'skipped', checks: 0, issues: 0, duration: 9, skipped: 'NOT CHECKED: 2 advisories without detail', notChecked: 'NOT CHECKED: 2 advisories without detail' };
+
+  it('a clean result with cveFeed not checked: success, and the sentence and the Merjax summary name cveFeed', () => {
+    const r = withModules([cveFeed]);
+    const v = computeGateVerdict(r, 'strict');
+    assert.strictEqual(v.state, 'success');
+    assert.match(v.reason, /Not checked: `cveFeed` \(2 advisories without detail\)/);
+    assert.match(buildGluecronPayload({ repository: 'o/r', sha: 'a'.repeat(40), scanResult: r }).summary, /`cveFeed`/);
+  });
+
+  it('control: a fully clean result carries no not-checked text', () => {
+    const v = computeGateVerdict(withModules([]), 'strict');
+    assert.doesNotMatch(v.reason, /Not checked/i);
+  });
+
+  it('control: a crashed module is still named as before, and is not double-named as not checked', () => {
+    const v = computeGateVerdict(withModules([{ name: 'boom', status: 'skipped', checks: 0, issues: 0, duration: 1, crashed: 'threw' }]), 'strict');
+    assert.match(v.reason, /\(Boom\)/);
+    assert.doesNotMatch(v.reason, /Not checked: `boom`/);
+  });
+});

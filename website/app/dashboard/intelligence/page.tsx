@@ -16,6 +16,8 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import NewScanLink from "@/app/components/NewScanLink";
+import { customerApiError } from "@/app/lib/api-error";
 
 interface IntelligenceData {
   ok: boolean;
@@ -59,15 +61,37 @@ interface IntelligenceData {
   error?: string;
 }
 
+/** 1st, 2nd, 3rd, 4th ... 11th, 12th, 13th, 21st. */
+function ordinal(n: number): string {
+  const v = n % 100;
+  if (v >= 11 && v <= 13) return `${n}th`;
+  return `${n}${({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th"}`;
+}
+
 const POSITION_LABELS: Record<NonNullable<IntelligenceData["positioning"]>["relativePosition"], { label: string; tone: string }> = {
-  leader: { label: "Leader", tone: "bg-emerald-50 text-emerald-700 border-emerald-200" },
-  above_average: { label: "Above average", tone: "bg-emerald-50 text-emerald-700 border-emerald-200" },
-  median: { label: "Around median", tone: "bg-amber-50 text-amber-700 border-amber-200" },
-  below_average: { label: "Below average", tone: "bg-orange-50 text-orange-700 border-orange-200" },
-  lagging: { label: "Lagging", tone: "bg-red-50 text-red-700 border-red-200" },
+  leader: { label: "Leader", tone: "bg-success/15 text-success border-success/40" },
+  above_average: { label: "Above average", tone: "bg-success/15 text-success border-success/40" },
+  median: { label: "Around median", tone: "bg-warning/15 text-warning border-warning/40" },
+  below_average: { label: "Below average", tone: "bg-warning/15 text-warning border-warning/40" },
+  lagging: { label: "Lagging", tone: "bg-danger/15 text-danger border-danger/40" },
 };
 
 export default function IntelligenceDashboard() {
+  // The cohort brain reads across every customer, so its endpoint is
+  // operator-only (api/dashboard/intelligence). A customer gets an honest
+  // "not available" page, not a form that can only be refused. An
+  // owner-scoped variant is separate work.
+  const [access, setAccess] = useState<"checking" | "operator" | "customer">("checking");
+  useEffect(() => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 10_000);
+    fetch("/api/auth/me", { signal: ctl.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setAccess(d?.admin ? "operator" : "customer"))
+      .catch(() => setAccess("customer"))
+      .finally(() => clearTimeout(timer));
+    return () => { clearTimeout(timer); ctl.abort(); };
+  }, []);
   const [repoUrl, setRepoUrl] = useState("");
   const [data, setData] = useState<IntelligenceData | null>(null);
   const [loading, setLoading] = useState(false);
@@ -89,14 +113,18 @@ export default function IntelligenceDashboard() {
     try {
       const res = await fetch(`/api/dashboard/intelligence?repoUrl=${encodeURIComponent(url)}`);
       const json = (await res.json()) as IntelligenceData;
-      if (!json.ok) {
-        setError(json.error || `Lookup failed (${res.status})`);
+      if (res.status === 401 || res.status === 403) {
+        // The cohort brain reads across every customer, so the endpoint is operator-only for now.
+        setError("Intelligence reads across every scanned codebase, so it is limited to GateTest operators for now. Your own scans are on the Scans tab.");
+        setData(null);
+      } else if (!json.ok) {
+        setError(customerApiError(json, `Lookup failed (${res.status})`));
         setData(null);
       } else {
         setData(json);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "request failed");
+      setError(customerApiError(null, "The request failed. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -107,22 +135,36 @@ export default function IntelligenceDashboard() {
     if (repoUrl.trim()) void load(repoUrl.trim());
   }
 
+  if (access === "checking") {
+    return (
+      <div className="flex-1 flex items-center justify-center bg-background py-24">
+        <div role="status" aria-label="Loading" className="w-8 h-8 border-2 border-accent border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  if (access === "customer") {
+    return (
+      <div className="flex-1 bg-background px-6 py-12 sm:py-16">
+        <div className="max-w-4xl mx-auto">
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground mb-2">Intelligence</h1>
+          <div role="status" className="card p-8 text-center mt-6">
+            <p className="text-lg font-bold mb-2">Not available for your account yet</p>
+            <p className="text-sm text-muted mb-6">
+              Intelligence compares a codebase against every scanned stack, so it is limited to GateTest operators for now. Your own scans and usage are on the dashboard.
+            </p>
+            <Link href="/dashboard" className="btn-primary px-6 py-3 text-sm inline-block">Back to your scans</Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex-1 bg-background px-6 py-12 sm:py-16">
-      <div className="max-w-5xl mx-auto">
+      <div className="max-w-4xl mx-auto">
         <div className="mb-8">
-          <div className="flex items-center gap-2 mb-2">
-            <span
-              className="inline-flex items-center justify-center w-7 h-7 rounded-md text-xs font-bold text-white bg-gradient-to-br from-accent to-accent-light"
-              aria-hidden="true"
-            >
-              ✦
-            </span>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground">Intelligence</h1>
-            <span className="text-2xs uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-accent/10 text-accent border border-accent/20">
-              Brain
-            </span>
-          </div>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground">Intelligence</h1>
           <p className="text-sm text-muted">
             Cross-repo comparison of this codebase against the cohort of similar stacks scanned by GateTest.
             Privacy: no repo URLs from the cohort are shown — only framework versions, language mix,
@@ -130,12 +172,12 @@ export default function IntelligenceDashboard() {
           </p>
         </div>
 
-        <form onSubmit={onSubmit} className="mb-6 flex flex-col sm:flex-row gap-2">
+        <form onSubmit={onSubmit} className="mb-2 flex flex-col sm:flex-row gap-2">
           <input
             type="text"
             value={repoUrl}
             onChange={(e) => setRepoUrl(e.target.value)}
-            placeholder="https://github.com/owner/repo"
+            placeholder="https://merjax.com/owner/repo"
             aria-label="Repository URL"
             className="flex-1 px-4 py-2 rounded-lg border border-border bg-[var(--surface-solid)] text-sm placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-accent/30 focus:border-accent"
           />
@@ -148,8 +190,12 @@ export default function IntelligenceDashboard() {
           </button>
         </form>
 
+        <p className="text-xs text-muted mb-6">
+          GitHub and Merjax repositories both work (for example https://github.com/owner/repo): paste the URL as it was scanned. The lookup matches the scan record, not the host.
+        </p>
+
         {error && (
-          <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700 mb-6">
+          <div className="p-4 rounded-lg bg-danger/10 border border-danger/40 text-sm text-danger mb-6">
             {error}
           </div>
         )}
@@ -161,14 +207,14 @@ export default function IntelligenceDashboard() {
         )}
 
         {data && data.myLatestFingerprint === null && (
-          <div className="p-8 rounded-2xl border border-amber-200 bg-amber-50 text-center">
-            <p className="font-bold text-amber-800 mb-1">No prior scans found for this repo.</p>
-            <p className="text-sm text-amber-700">
+          <div className="p-8 rounded-2xl border border-warning/40 bg-warning/10 text-center">
+            <p className="font-bold text-foreground mb-1">No prior scans found for this repo.</p>
+            <p className="text-sm text-muted">
               Run a Full or Forensic scan first — then come back here to see how it compares to similar stacks.
             </p>
-            <Link href="/#pricing" className="mt-4 inline-block btn-primary px-5 py-2 text-sm">
+            <NewScanLink className="mt-4 inline-block btn-primary px-5 py-2 text-sm">
               Run a scan →
-            </Link>
+            </NewScanLink>
           </div>
         )}
 
@@ -185,7 +231,7 @@ export default function IntelligenceDashboard() {
                     <h2 className="text-2xl font-bold text-foreground">
                       {POSITION_LABELS[data.positioning.relativePosition].label}
                       <span className="text-base font-normal text-muted ml-2">
-                        {data.positioning.findingsPercentile}th percentile
+                        {ordinal(data.positioning.findingsPercentile)} percentile
                       </span>
                     </h2>
                   </div>
@@ -331,7 +377,7 @@ export default function IntelligenceDashboard() {
 
 function Stat({ label, value, tone }: { label: string; value: string; tone?: "positive" | "negative" }) {
   const colorClass =
-    tone === "positive" ? "text-emerald-700" : tone === "negative" ? "text-amber-700" : "text-foreground";
+    tone === "positive" ? "text-success" : tone === "negative" ? "text-warning" : "text-foreground";
   return (
     <div className="px-6 py-4 border-r border-border last:border-r-0 text-center">
       <p className="text-xs font-semibold uppercase tracking-wider text-muted mb-1">{label}</p>

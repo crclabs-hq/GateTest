@@ -437,6 +437,18 @@ async function checkConfig(fetchFn, base) {
  * Surfaces a paying customer needs. A 404 here is exactly the shape the
  * stale deploy took: the code existed, the deployment did not have it.
  */
+/**
+ * True only when the site itself answers `{paused: true}` from the one sales
+ * switch the pricing section renders from (PaidOnly -> lib/sales-pause).
+ * Unreachable, non-200 or unparseable is not proof of a pause: false.
+ */
+async function salesArePaused(fetchFn, base) {
+  const r = await request(fetchFn, `${base}/api/sales-status`);
+  if (!r.ok || r.status !== 200) return false;
+  const body = parseJson(r.body);
+  return body !== null && typeof body === 'object' && body.paused === true;
+}
+
 async function checkCustomerSurfaces(fetchFn, base, surfaces) {
   const steps = [];
   for (const s of surfaces) {
@@ -457,6 +469,10 @@ async function checkCustomerSurfaces(fetchFn, base, surfaces) {
     // A 200 is not the same as "the page still does its job" — a route can
     // survive a refactor with its content gutted.
     if (s.content && !String(r.body || '').includes(s.content)) {
+      if (s.hiddenWhileSalesPaused && await salesArePaused(fetchFn, base)) {
+        steps.push(ok(`surface${s.path}`, `HTTP ${r.status} (no ${s.content}: sales are paused, /api/sales-status says so)`));
+        continue;
+      }
       steps.push(fail(`surface${s.path}`, `HTTP 200 but missing ${s.content}`, s.severity || CRITICAL, s.contentWhy || s.why));
       continue;
     }
@@ -592,7 +608,7 @@ async function checkProductWorks(fetchFn, base, repoUrl) {
  * sections rather than routes.
  */
 const DEFAULT_SURFACES = [
-  { path: '/', why: 'The front door.', content: 'id="pricing"', contentWhy: 'Pricing is a section on the home page, not a route. If the anchor is gone, nobody can see what anything costs.' },
+  { path: '/', why: 'The front door.', content: 'id="pricing"', hiddenWhileSalesPaused: true, contentWhy: 'Pricing is a section on the home page, not a route. If the anchor is gone, nobody can see what anything costs.' },
   { path: '/billing', why: 'Self-serve subscription management. Without it every cancellation becomes a support email, then a dispute.' },
   { path: '/checkout', why: 'The payment entry point.' },
   { path: '/mcp', why: 'The $29/mo tier landing page.' },

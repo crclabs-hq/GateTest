@@ -75,6 +75,7 @@
  */
 
 const fs = require('fs');
+const { failureDetails } = require('../core/diagnostic');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
@@ -270,7 +271,7 @@ class TypeScriptStrictnessModule extends BaseModule {
       return this._flag(result, `typescript-strictness:tsconfig-unparseable:${rel}`, {
         severity: 'warning',
         file: rel,
-        message: `${rel} could not be parsed as JSON (${err.message}) — strictness checks skipped`,
+        ...failureDetails(`${rel} is not valid JSON, so strictness was not checked.`, err),
         suggestion: 'Keep tsconfig.json valid JSON with only line/block comments; avoid trailing commas.',
       });
     }

@@ -181,7 +181,7 @@ export default function StackPage() {
           </Card>
 
           <Card className="p-6 flex flex-col">
-            <h3 className="font-display font-bold text-lg text-foreground mb-2">Merjax <span className="text-sm font-normal text-muted">(formerly Gluecron)</span></h3>
+            <h3 className="font-display font-bold text-lg text-foreground mb-2">{MERJAX_NAME} <span className="text-sm font-normal text-muted">(formerly Gluecron)</span></h3>
             <p className="text-sm font-semibold text-foreground mb-3">
               Git hosting with the gate on every push.
             </p>
@@ -271,6 +271,11 @@ export default function StackPage() {
   );
 }
 
+// The avatar is the product's own name, never initials typed from memory: two
+// of them once read "Gc" and "Ct", the initials of names the estate retired.
+const MERJAX_NAME = "Merjax";
+const avatarInitials = (name: string): string => name.slice(0, 2);
+
 const STEPS = [
   { name: "GateTest gates it", does: `${siteStats.modules.total} modules on every push. Failing scans block the merge; paid tiers open the fix PR.` },
   { name: "Merjax hosts it", does: "A git host built for AI agents — repos, branches, PRs and webhooks the way an agent expects them." },
@@ -296,8 +301,8 @@ const PRODUCTS = [
     highlighted: true,
   },
   {
-    name: "Merjax",
-    badge: "Gc",
+    name: MERJAX_NAME,
+    badge: avatarInitials(MERJAX_NAME),
     badgeColor: "bg-indigo-500",
     tagline: "The git host built for AI agents.",
     body:
@@ -313,7 +318,7 @@ const PRODUCTS = [
   },
   {
     name: PLATFORM_NAME,
-    badge: "Ct",
+    badge: avatarInitials(PLATFORM_NAME),
     badgeColor: "bg-amber-500",
     tagline: "Scheduled jobs with a record per run.",
     body:

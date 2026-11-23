@@ -160,10 +160,10 @@ function isStorageReceiver(recv, aliases, strict) {
 
 function storageAliases(masked) {
   const set = new Set();
-  const re = new RegExp('\\b([A-Za-z_$][\\w$]*)\\s*=\\s*(?:[^;\\n]*\\?\\s*)?' + STORES + '\\b', 'g');
+  const re = new RegExp('(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*=\\s*(?:[^;\\n]*\\?\\s*)?' + STORES + '\\b', 'g');
   let m;
   while ((m = re.exec(masked)) !== null) set.add(m[1]);
-  const lf = /\b([A-Za-z_$][\w$]*)\s*=\s*localforage\s*\.\s*createInstance\b/gi;
+  const lf = /(?<![\w$])\$*([A-Za-z_][\w$]*)\s*=\s*localforage\s*\.\s*createInstance\b/gi;
   while ((m = lf.exec(masked)) !== null) set.add(m[1]);
   return set;
 }

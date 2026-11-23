@@ -117,6 +117,17 @@ export default function ConfigurationDocs() {
               </tbody>
             </table>
           </div>
+          <p className="text-muted text-sm leading-relaxed mb-4">
+            Write a rule exactly as the report prints it; add the file and line
+            (<code className="font-mono text-xs">module:rule:path:line</code>) to silence
+            that one finding only. A bare module line is the only whole-module
+            form, and a rule id is matched whole, never as the start of a longer
+            one. A line that cannot be
+            read, names a module that does not exist, or matched no finding in the
+            run is never silent: it is printed in the console and listed in the JSON
+            report under <code className="font-mono text-xs">ignoreFile.notApplied</code>{" "}
+            with its line number and why it had no effect.
+          </p>
           <p className="text-muted text-sm leading-relaxed">
             Globs use <code className="font-mono text-xs">*</code> (any run within
             a path segment), <code className="font-mono text-xs">**</code> (any

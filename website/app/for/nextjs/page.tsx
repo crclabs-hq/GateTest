@@ -126,7 +126,7 @@ const faqItems = [
 
 const realBugs = [
   {
-    bug: "NEXT_PUBLIC_ANTHROPIC_KEY exposed in client bundle", // prompt-safety-ok — demo description
+    bug: "NEXT_PUBLIC_API_SECRET exposed in client bundle", // prompt-safety-ok — demo description
     module: "envVars + promptSafety",
     severity: "error",
     detail: "Any NEXT_PUBLIC_* variable is bundled into JavaScript sent to every user's browser. GateTest flags this at the CI gate before it reaches production.",
