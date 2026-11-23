@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const NPlusOneModule = require('../src/modules/n-plus-one');
+const { cpuClock } = require('./helpers/bounded-work');
 
 async function run(body, file = 'src/x.ts') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-n1-holdout-'));
@@ -227,9 +228,10 @@ describe('nPlusOne holdout — unknown means per-item (second review)', () => {
 
 describe('nPlusOne holdout — speed (Doctrine 14): per-loop analysis is computed once', () => {
   const timed = async (code) => {
-    const t = Date.now();
+    // CPU time of the calling thread (the one shared clock, tests/helpers/bounded-work.js): a loaded machine does not inflate it.
+    const t = cpuClock();
     await run(code);
-    return Date.now() - t;
+    return cpuClock() - t;
   };
   const q = 'await prisma.user.findUnique({ where: { id: x.id } });\n';
   it('160 loops, each with 90 chained assignments and 90 queries (about 1 MB) in under 1 s', async () => {
@@ -410,7 +412,7 @@ describe('nPlusOne holdout — class 6: a handler in an offline directory is a h
 });
 
 describe('nPlusOne holdout — speed of the new mechanisms (each about 1 MB)', () => {
-  const timed = async (code) => { const t = Date.now(); await run(code); return Date.now() - t; };
+  const timed = async (code) => { const t = cpuClock(); await run(code); return cpuClock() - t; };
   it('member chains, bare-name calls and unclosed brackets in 100 loops of 190 lines stay linear', async () => {
     let chains = 'export async function f(x){\n';
     for (let l = 0; l < 100; l += 1) {
@@ -461,7 +463,7 @@ describe('nPlusOne holdout — file-wide: a name the loop reads is invariant onl
     await q('const CFG = { a: 1 };\nexport async function f() {\n  let skip = 0;\n  while (true) {\n    const rows = await prisma.t.findMany({ where: { a: CFG.a }, take: 50, skip });\n    skip += 50;\n    if (!rows.length) break;\n  }\n}\n');
   });
   it('speed: the index is built once per file (2000 loops, and a 1 MB file of declarations), under 1 s', async () => {
-    const timed = async (code) => { const t = Date.now(); await run(code); return Date.now() - t; };
+    const timed = async (code) => { const t = cpuClock(); await run(code); return cpuClock() - t; };
     let loops = 'let skip = 0;\nexport async function f(){\n';
     for (let i = 0; i < 2000; i += 1) loops += `{ let skip${i} = 0; while (true) {\nconst rows = await prisma.t.findMany({ take: 50, skip: skip${i} }); skip${i} += 50; if (!rows.length) break; } }\n`;
     assert.ok(await timed(`${loops}}\n`) < 1000);
