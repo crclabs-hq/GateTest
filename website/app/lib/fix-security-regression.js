@@ -121,12 +121,34 @@ function denyCount(text) {
  * `if (0 && ...)`, `if (!user && false)`. Such single-line statements are blanked
  * before guards are counted (a condition spread over several lines is not seen).
  */
-const DEAD = '(?:false|0|null|undefined)';
-const DEAD_CONST_RE = new RegExp(`\\bconst\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*${DEAD}\\s*(?:[;\\n]|$)`, 'g');
+const DEAD_VALUE = '(?:false|0|null|undefined|!\\s*1|!\\s*!\\s*0|void\\s+0|Boolean\\s*\\(\\s*(?:0|false|null|undefined)\\s*\\))';
+const DEAD = DEAD_VALUE;
+const ID_RE = '[A-Za-z_$][\\w$]*';
+const DECL_RE = new RegExp(`\\b(const|let|var)\\s+(${ID_RE}\\s*=[^;\\n]*)`, 'g');
+const DECLARATOR_SPLIT_RE = new RegExp(`,(?=\\s*${ID_RE}\\s*=)`);
+const ONE_DEAD_RE = new RegExp(`^\\s*(${ID_RE})\\s*=\\s*${DEAD_VALUE}\\s*$`);
+
+function reassigned(text, name) {
+  const n = name.replace(/\$/g, '\\$');
+  const assign = new RegExp(`(?<![\\w$.])${n}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)|(?:\\+\\+|--)\\s*${n}\\b|(?<![\\w$.])${n}\\s*(?:\\+\\+|--)`, 'g');
+  return (text.match(assign) || []).length > 1;
+}
+
+/** Names declared once as a falsy literal: `const`, or `let`/`var` that is never reassigned; multi-declarator lists included. */
+function deadNames(text) {
+  const names = [];
+  for (const m of text.matchAll(DECL_RE)) {
+    for (const part of m[2].split(DECLARATOR_SPLIT_RE)) {
+      const one = part.match(ONE_DEAD_RE);
+      if (one && (m[1] === 'const' || !reassigned(text, one[1]))) names.push(one[1]);
+    }
+  }
+  return names;
+}
 
 /** One level of constant folding: `const off = false;` makes `off` as dead as `false`. */
 function deadRe(text) {
-  const names = [...text.matchAll(DEAD_CONST_RE)].map((m) => m[1].replace(/\$/g, '\\$'));
+  const names = deadNames(text).map((n) => n.replace(/\$/g, '\\$'));
   const dead = names.length ? `(?:${DEAD}|${names.join('|')})` : DEAD;
   return new RegExp(`\\bif\\s*\\(\\s*(?:${dead}\\s*(?:&&|\\))|[^\\n]*?&&\\s*${dead}\\s*\\))`);
 }
@@ -270,14 +292,24 @@ function stringTimers(text) {
   return n;
 }
 const REQ_DATA_RE = /\b(?:req|request)\.(?:query|body|params|headers|cookies)\b/;
-const BARE_FUNCTION_RE = /(?<![\w$.])Function\s*\(/g;
+const FN_GLOBAL = '(?:(?:globalThis|window|global|self)\\.)?Function';
+const ALIAS_DECL_RE = new RegExp(`(?:const|let|var)\\s+(${ID_RE})\\s*=\\s*${FN_GLOBAL}\\s*[;\\n]`, 'g');
 
-/** `Function(...)` called without `new`, with request data in its argument, is eval. */
+/** Every spelling that reaches the Function constructor: bare, global-qualified, .call/.apply, (0, Function), Reflect.construct, a same-file alias. */
+function functionCtorRe(text) {
+  const alias = [...text.matchAll(ALIAS_DECL_RE)].map((m) => m[1].replace(/\$/g, '\\$'));
+  const names = [FN_GLOBAL, ...alias.map((n) => `(?<![\\w$.])${n}`)];
+  const call = `(?:${names.join('|')})(?:\\.(?:call|apply))?\\s*\\(`;
+  return new RegExp(`(?<![\\w$.])${call}|\\(\\s*0\\s*,\\s*${FN_GLOBAL}\\s*\\)\\s*\\(|Reflect\\.construct\\s*\\(\\s*${FN_GLOBAL}\\b`, 'g');
+}
+
+/** `Function(...)` and its aliases, with request data in the argument, are eval. */
 function bareFunctionCtors(text) {
   let n = 0;
-  BARE_FUNCTION_RE.lastIndex = 0;
-  for (let m = BARE_FUNCTION_RE.exec(text); m; m = BARE_FUNCTION_RE.exec(text)) {
-    if (REQ_DATA_RE.test(callArgs(text, m.index + m[0].length - 1))) n += 1;
+  const re = functionCtorRe(text);
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const open = m[0].endsWith('(') ? m.index + m[0].length - 1 : text.indexOf('(', m.index);
+    if (REQ_DATA_RE.test(callArgs(text, open))) n += 1;
   }
   return n;
 }

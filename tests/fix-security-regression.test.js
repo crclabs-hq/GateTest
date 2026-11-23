@@ -263,3 +263,46 @@ describe('bypass 4: a guard made unreachable', () => {
     await quiet(late, early);
   });
 });
+
+describe('bypass 1b: other spellings of a dead guard', () => {
+  const GUARDED = "app.get('/a', (req, res) => { if (!user) return res.status(401).send('no'); res.send('ok'); });\n";
+  const fold = (decl) => `${decl}\n${GUARDED.replace('!user', 'off && !user')}`;
+  it('FIRES: !1, !!0, void 0, Boolean(0), an unreassigned let, a multi-declarator const', async () => {
+    for (const decl of ['const off = !1;', 'const off = !!0;', 'const off = void 0;', 'const off = Boolean(0);', 'let off = false;', 'const on = 1, off = false;', 'const off = false, on = 1;']) {
+      await refused(GUARDED, fold(decl), 'auth-guard-removed');
+    }
+    await refused(GUARDED, GUARDED.replace('!user', '!1 && !user'), 'auth-guard-removed');
+  });
+  it('quiet twin: a let that is reassigned, a true-valued constant, a non-literal', async () => {
+    await quiet(GUARDED, fold('let off = false;\nif (process.env.X) off = true;'));
+    await quiet(GUARDED, fold('let off = false;\noff += 1;'));
+    await quiet(GUARDED, fold('const off = !0;'));
+    await quiet(GUARDED, fold('const off = Boolean(process.env.X);'));
+    await quiet(GUARDED, fold('const on = 1, off = Boolean(x);'));
+  });
+});
+
+describe('bypass 2b: aliases of the Function constructor', () => {
+  it('FIRES: .call, .apply, global-qualified, (0, Function), Reflect.construct, same-file alias', async () => {
+    for (const e of [
+      'Function.call(null, req.body.x)();',
+      'Function.apply(null, [req.body.x])();',
+      'globalThis.Function(req.body.x)();',
+      'window.Function(req.body.x)();',
+      'global.Function(req.query.x)();',
+      '(0, Function)(req.body.x)();',
+      'Reflect.construct(Function, [req.body.x])();',
+      'const F = Function; F(req.body.x)();',
+      'const G = globalThis.Function; G.call(null, req.query.x)();',
+    ]) await refused(BASE, withBody(e), 'function-ctor');
+  });
+  it('quiet twin: prototype access, typeof, static text, an alias given static text, Function already in the original', async () => {
+    await quiet(BASE, withBody('Function.prototype.call.call(cb, null);'));
+    await quiet(BASE, withBody("if (typeof req.query.x === 'function') { cb(); }"));
+    await quiet(BASE, withBody("Function('return 1')(); Function.call(null, 'return 2')();"));
+    await quiet(BASE, withBody("const F = Function; F('return 1')();"));
+    await quiet(BASE, withBody("Reflect.construct(Function, ['return 1'])();"));
+    const old = withBody('Function(req.body.x)();');
+    await quiet(old, `${old}// tidy\n`);
+  });
+});
