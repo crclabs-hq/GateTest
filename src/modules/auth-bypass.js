@@ -711,8 +711,42 @@ const VERIFYING_CALLEE_RE = /auth|verif|check|valid|compar|equal|match|bearer|to
 const DENIAL_BODY_RE = /\.status\s*\(\s*4\d\d|\.code\s*\(\s*4\d\d|sendStatus\s*\(\s*4\d\d|,\s*4\d\d\s*\)|\bunauthori[sz]ed\b|\bforbidden\b|\bnew\s+\w*Error\b|\bnext\s*\(\s*(?:new\b|err\w*|error\w*)/i;
 /** A statement that DENIES: a return or throw of a 4xx response / error, never `next()` and never a success value. One definition for every gate shape. */
 /** `res.status(v.status)` / `res.sendStatus(v.status)`: the refusal's status is the failed verdict's own (`v` is the verifier's result binding, never another value such as `cfg.code`). */
-const verdictStatusRe = (v) => new RegExp(`\\.(?:status|sendStatus)\\s*\\(\\s*${escapeRe(v)}\\s*\\??\\.\\s*status(?:Code)?\\s*(?:\\|\\||\\?\\?)?\\s*(?:4\\d\\d)?\\s*\\)`);
-const isDenialStmt = (t, v) => /^\s*(?:return|throw)\b/.test(t) && !/\bnext\s*\(\s*\)/.test(t) && (isRejectionStmt(t) || DENIAL_BODY_RE.test(t) || (v !== undefined && verdictStatusRe(v).test(t)));
+const isSpaceCh = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === '\v';
+const isIdentCh = (c) => c !== undefined && /[\w$]/.test(c);
+/**
+ * Tokenised, one forward pass per `.status(` / `.sendStatus(` (no regex over whitespace, so the cost is linear in the
+ * statement): `<call>( <v> [?]. status|statusCode [(||| ??) 4xx] )`, whitespace skipped once between tokens.
+ */
+function takesVerdictStatus(t, v) {
+  const skip = (i) => { let k = i; while (k < t.length && isSpaceCh(t[k])) k += 1; return k; };
+  const word = (i) => { let k = i; while (isIdentCh(t[k])) k += 1; return k; };
+  for (let at = t.indexOf('.'); at !== -1; at = t.indexOf('.', at + 1)) {
+    const name = t.slice(at + 1, word(at + 1));
+    if (name !== 'status' && name !== 'sendStatus') continue;
+    let i = skip(word(at + 1));
+    if (t[i] !== '(') continue;
+    i = skip(i + 1);
+    const idEnd = word(i);
+    if (t.slice(i, idEnd) !== v) continue;
+    i = skip(idEnd);
+    if (t[i] === '?') i += 1;
+    if (t[i] !== '.') continue;
+    i = skip(i + 1);
+    const fEnd = word(i);
+    const field = t.slice(i, fEnd);
+    if (field !== 'status' && field !== 'statusCode') continue;
+    i = skip(fEnd);
+    const op = t.slice(i, i + 2);
+    if (op === '||' || op === '??') {
+      i = skip(i + 2);
+      if (!/^4\d\d$/.test(t.slice(i, i + 3)) || isIdentCh(t[i + 3])) continue;
+      i = skip(i + 3);
+    }
+    if (t[i] === ')') return true;
+  }
+  return false;
+}
+const isDenialStmt = (t, v) => /^\s*(?:return|throw)\b/.test(t) && !/\bnext\s*\(\s*\)/.test(t) && (isRejectionStmt(t) || DENIAL_BODY_RE.test(t) || (v !== undefined && takesVerdictStatus(t, v)));
 
 /** `!v`, `!v.ok`, `v === false|null|undefined`, `v.ok === false`, `v.ok !== true`: the verdict FAILED. */
 function isFailedVerdict(cond, v) {
@@ -731,7 +765,9 @@ function refusesFailedVerdict(code, stmt, v) {
   const condLen = balancedArgs(code, open).length;
   if (!isFailedVerdict(code.slice(open + 1, open + 1 + condLen), v)) return false;
   if (/^\s*else\b/.test(code.slice(b, b + 12))) return false;
-  const body = code.slice(open + condLen + 2, b).trim().replace(/^\{\s*|\s*\}$/g, '');
+  let body = code.slice(open + condLen + 2, b).trim();
+  if (body.startsWith('{')) body = body.slice(1).trimStart();
+  if (body.endsWith('}')) body = body.slice(0, -1).trimEnd();
   const first = topStatements(body)[0];
   const stmtText = first ? body.slice(first[0], first[1]) : '';
   return isDenialStmt(stmtText, v);
@@ -1497,8 +1533,12 @@ function shadowed(name, params, code) {
 /** A returned or thrown rejection: `throw`, a Response with a 4xx status, or a call whose first argument is a literal 4xx status (`refuse(403, ..)`). */
 function isRejectionStmt(t) {
   if (/^\s*throw\b/.test(t)) return true;
-  const m = /^\s*return\s+(?:await\s+)?(?:new\s+)?([\s\S]*?);?\s*$/.exec(t);
-  return Boolean(m) && (/^[A-Za-z_$][\w$.]*\s*\(\s*4\d\d\s*[,)]/.test(m[1]) || /\bstatus\s*:\s*4\d\d\b/.test(m[1]));
+  // The returned expression, without trailing whitespace and one closing `;` (trimmed by hand: a lazy `[\s\S]*?;?\s*$` is quadratic on a long whitespace run).
+  const head = /^\s*return\s+(?:await\s+)?(?:new\s+)?/.exec(t);
+  if (!head) return false;
+  let expr = t.slice(head[0].length).trimEnd();
+  if (expr.endsWith(';')) expr = expr.slice(0, -1);
+  return /^[A-Za-z_$][\w$.]*\s*\(\s*4\d\d\s*[,)]/.test(expr) || /\bstatus\s*:\s*4\d\d\b/.test(expr);
 }
 
 /**
