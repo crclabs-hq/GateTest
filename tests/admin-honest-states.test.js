@@ -128,6 +128,7 @@ describe('1. /api/watches/tick accepts the admin session as well as CRON_SECRET'
       '../../../lib/admin-auth': auth,
       '@/app/lib/admin-guard': guard,
       '@/app/lib/site-url': { SITE_URL: 'https://gatetest.example' },
+      '@/app/lib/api-error': require(path.join(LIB, 'api-error.js')),
       '@/app/lib/control/stores/heartbeats': { beat: async () => ({ state: 'ok' }) },
       '@/app/lib/control/migrate': { consoleSchemaState: async () => ({ state: 'ok' }) },
       '@/app/lib/engine-models': { CHEAP_MODEL: 'cheap-model' },

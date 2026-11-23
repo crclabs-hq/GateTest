@@ -6,9 +6,11 @@ import { FindingDismiss } from "./FindingDismiss";
 import { StateGlyph, type GlyphState } from "./StateGlyph";
 import { ReportTabs, type ReportTab } from "./report/ReportTabs";
 import { CheckTable } from "./report/CheckTable";
-import { buildFindings, MODULE_LABELS, type Finding, type ModuleResult } from "./findings-parse";
+import { buildFindings, type Finding, type ModuleResult } from "./findings-parse";
 import "./report/report.css";
 import "./report/report-rows.css";
+import { moduleLabel } from "@/app/lib/module-label";
+import { customerCrash } from "@/app/lib/not-checked-copy";
 
 export { buildFindings };
 export type { Finding };
@@ -140,7 +142,7 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
           <label className="sr-only" htmlFor="findings-module">Filter by module</label>
           <select id="findings-module" value={moduleFilter} onChange={(e) => setModuleFilter(e.target.value)} className="rp-field" style={{ flex: "0 1 14rem", width: "auto", fontFamily: "var(--font-sans)" }}>
             <option value="all">All modules</option>
-            {availableModules.map((m) => <option key={m} value={m}>{MODULE_LABELS[m] || m}</option>)}
+            {availableModules.map((m) => <option key={m} value={m}>{moduleLabel(m)}</option>)}
           </select>
         </>
       )}
@@ -170,7 +172,7 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
   // A module stamped `crashed` did not complete, whatever status it carries: the table says not checked, with the reason.
   const checkRows = modules.map((m) => {
     const c = (m as { crashed?: unknown }).crashed;
-    return c ? { ...m, status: "skipped" as const, skipped: typeof c === "string" && c.trim() ? `did not complete: ${c.trim()}` : "did not complete" } : m;
+    return c ? { ...m, status: "skipped" as const, skipped: customerCrash(c) } : m;
   });
   const tabs: ReportTab[] = [
     { id: "errors", label: "Errors", count: total("error"), panel: panel("error") },

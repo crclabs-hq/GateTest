@@ -67,7 +67,7 @@ const MutationEngine = require('../../../../src/core/mutation-engine.js');
 const { notCheckedLines } = require('./not-checked.js');
 const {
   DEFAULT_TIMEOUT_PER_RUN_MS, gateArgs, runGate, parseJsonSafe, sidecarPath, writeSidecar, clearSidecar,
-  restoreFromSidecar, SIDECAR_SKIPPED, LINT_STYLE_MODULES, errorCountByRule, classifyMutant, mutationWasCaught, parseCheck,
+  restoreFromSidecar, SIDECAR_SKIPPED, LINT_STYLE_MODULES, lintDidNotRun, errorCountByRule, classifyMutant, mutationWasCaught, parseCheck,
 } = require('./mutator-gate.js');
 
 const DEFAULT_MAX_FILES = 6;
@@ -248,8 +248,9 @@ async function run(opts = {}) {
 
       // Baseline: the same file, unmutated, same scope.
       result.gateRuns++;
-      const base = await runGate(repoRoot, suite, timeoutMs, { ...gateOpts, file: rel });
+      let base = await runGate(repoRoot, suite, timeoutMs, { ...gateOpts, file: rel });
       if (result.terminated) { filesNotReached.push(rel); continue; }
+      if (base.report && lintDidNotRun(base.report)) base = { report: null, why: `the gate's lint step did not run (${lintDidNotRun(base.report)})` };
       if (!base.report) {
         result.errors.push(`${rel}: baseline gate run failed: ${base.why}`);
         result.notChecked.push({ input: 'gate-baseline', reason: `${rel}: ${base.why}, so none of its mutations were tried` });
@@ -301,6 +302,7 @@ async function run(opts = {}) {
           reached--;
           break;
         }
+        if (mut.report && lintDidNotRun(mut.report)) mut = { report: null, why: `the gate's lint step did not run (${lintDidNotRun(mut.report)})` };
         if (!mut.report) {
           result.mutationsErrored++;
           result.errors.push(`${at}: gate run on the mutant failed: ${mut.why}`);

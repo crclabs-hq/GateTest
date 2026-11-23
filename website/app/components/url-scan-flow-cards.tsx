@@ -8,12 +8,12 @@ import {
   type ModuleCheckSummary,
   type Recommendation,
   type ScanResult,
-  GRADE_COLORS,
-  NO_GRADE_COLORS,
-  PARTIAL_COLORS,
+  gradeBandClasses,
   SEVERITY_STYLES,
 } from "./url-scan-flow-types";
 import { completenessForCard, partialPhrase } from "../lib/health-score";
+import { moduleLabel } from "../lib/module-label";
+import { customerReason, customerSummary, summarizeNotChecked } from "../lib/not-checked-copy";
 import { FindingWrong } from "./FindingWrong";
 import { SalesClosedNote, SalesGate } from "./SalesGate";
 
@@ -43,13 +43,36 @@ interface HealthScoreCardProps extends HealthScore {
   scoreChangeNote?: string | null;
 }
 
+/**
+ * The one place the page says what did not run: the count, then one customer sentence per class
+ * (never the raw reason; that stays in the signed JSON and the server log).
+ */
+export function NotCheckedLines({ notCheckedModules, notCheckedReasons, totalModules }: {
+  notCheckedModules?: string[];
+  notCheckedReasons?: Array<{ module: string; reason: string }>;
+  totalModules?: number;
+}) {
+  const names = notCheckedModules ?? [];
+  if (names.length === 0) return null;
+  const reasons = notCheckedReasons && notCheckedReasons.length > 0 ? notCheckedReasons : names.map((module) => ({ module, reason: "" }));
+  const lines = summarizeNotChecked(reasons);
+  return (
+    <div className="text-sm text-foreground-secondary mt-4 pt-4 border-t border-border">
+      <p className="font-medium text-foreground">{names.length} of {totalModules ?? names.length} checks did not run on this scan</p>
+      <ul className="list-disc pl-5 mt-2 space-y-1.5 leading-relaxed">
+        {lines.map((l) => <li key={l.key}>{l.text}</li>)}
+      </ul>
+    </div>
+  );
+}
+
 export function HealthScoreCard({ score, grade, summary, completeness: serverCompleteness, notCheckedModules, notCheckedReasons, totalModules, scoreChangeNote }: HealthScoreCardProps) {
   // One definition of "did every check run" (lib/health-score.js): never
   // green when partial, no grade when nothing ran.
   const completeness = completenessForCard({ completeness: serverCompleteness, notCheckedModules, totalModules });
   const noGrade = completeness.state === "none";
   const partial = completeness.state === "partial";
-  const colors = noGrade ? NO_GRADE_COLORS : partial && grade !== "D" && grade !== "F" ? PARTIAL_COLORS : GRADE_COLORS[grade];
+  const colors = gradeBandClasses(grade, completeness.state);
   const [displayScore, setDisplayScore] = useState(0);
 
   useEffect(() => {
@@ -75,7 +98,7 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
         <div className="flex flex-col items-center sm:items-start shrink-0">
           <p className="text-sm font-medium uppercase tracking-wider text-muted mb-1">Health Score</p>
           <div className="flex items-baseline gap-2">
-            <span className="text-7xl sm:text-8xl font-bold tabular-nums tracking-tight text-foreground">
+            <span className={`text-7xl sm:text-8xl font-bold tabular-nums tracking-tight ${noGrade ? "text-muted" : "text-foreground"}`}>
               {noGrade ? "—" : displayScore}
             </span>
             {!noGrade && <span className="text-2xl font-semibold text-muted">/ 100</span>}
@@ -107,7 +130,7 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
             </div>
           </div>
 
-          <div className="w-full h-3 rounded-full bg-white/60 overflow-hidden shadow-inner">
+          <div className="w-full h-3 rounded-full bg-white/10 overflow-hidden shadow-inner">
             <div
               className={`h-full ${colors.bar} transition-all duration-1000 ease-out`}
               style={{ width: `${noGrade ? 0 : score}%` }}
@@ -115,24 +138,14 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
             />
           </div>
 
-          <p className="text-sm text-muted mt-3">{summary}</p>
-          {notCheckedModules && notCheckedModules.length > 0 && (
-            <p className="text-xs text-muted mt-2">
-              {notCheckedModules.length} of {totalModules ?? notCheckedModules.length} modules not checked:{" "}
-              {notCheckedReasons && notCheckedReasons.length > 0
-                // Issue #658 item 1: show WHY each module was not checked —
-                // the same reason the live stream showed — not just its name.
-                ? notCheckedReasons.map((n, i) => (
-                    <span key={n.module}>
-                      {i > 0 && ", "}
-                      <span className="font-medium text-foreground">{n.module}</span> ({n.reason})
-                    </span>
-                  ))
-                : notCheckedModules.join(", ")}
-            </p>
-          )}
+          <p className="text-sm text-muted mt-3">{customerSummary(summary, notCheckedModules?.length ?? 0, totalModules ?? 0)}</p>
+          <NotCheckedLines
+            notCheckedModules={notCheckedModules}
+            notCheckedReasons={notCheckedReasons}
+            totalModules={totalModules}
+          />
           {scoreChangeNote && (
-            <p className="text-xs text-amber-800 bg-amber-50 ring-1 ring-inset ring-amber-200 rounded-lg px-3 py-2 mt-3">
+            <p className="text-xs text-amber-100 bg-amber-500/10 ring-1 ring-inset ring-amber-400/40 rounded-lg px-3 py-2 mt-3">
               {scoreChangeNote}
             </p>
           )}
@@ -152,17 +165,19 @@ export function HealthScoreCard({ score, grade, summary, completeness: serverCom
   );
 }
 
-export function StatCard({ label, value, accent }: { label: string; value: number | string; accent: "rose" | "amber" | "slate" | "teal" }) {
+export function StatCard({ label, value, accent, hint }: { label: string; value: number | string; accent: "rose" | "amber" | "slate" | "teal" | "muted"; hint?: string }) {
   const accentMap = {
-    rose: "text-rose-600",
-    amber: "text-amber-600",
-    slate: "text-slate-600",
-    teal: "text-accent",
+    rose: "text-rose-400",
+    amber: "text-amber-400",
+    slate: "text-slate-300",
+    teal: "text-sky-300",
+    muted: "text-muted",
   };
   return (
-    <div className="rounded-2xl border border-border bg-white p-5">
+    <div className="rounded-2xl border border-border bg-[var(--surface-solid)] p-5">
       <p className="text-xs font-medium uppercase tracking-wider text-muted">{label}</p>
       <p className={`text-3xl font-bold tabular-nums mt-1 ${accentMap[accent]}`}>{value}</p>
+      {hint && <p className="text-xs text-muted mt-1 leading-snug">{hint}</p>}
     </div>
   );
 }
@@ -174,7 +189,7 @@ export function FindingRow({ finding, index, scanId, tier }: { finding: Finding;
   const ruleId = finding.ruleKey.includes(":") ? finding.ruleKey : `${finding.module}:${finding.ruleKey}`;
   return (
     <details
-      className="group rounded-2xl border border-border bg-white overflow-hidden transition-shadow hover:shadow-sm"
+      className="group rounded-2xl border border-border bg-[var(--surface-solid)] overflow-hidden transition-shadow hover:shadow-sm"
       style={{ animationDelay: `${index * 60}ms` }}
     >
       <summary className="list-none cursor-pointer p-5 flex items-start gap-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40">
@@ -185,7 +200,7 @@ export function FindingRow({ finding, index, scanId, tier }: { finding: Finding;
               {sev.label}
             </span>
             {finding.highSignal && (
-              <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-orange-50 text-orange-700 ring-1 ring-inset ring-orange-200">
+              <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-orange-500/15 text-orange-200 ring-1 ring-inset ring-orange-400/40">
                 High signal
               </span>
             )}
@@ -196,13 +211,13 @@ export function FindingRow({ finding, index, scanId, tier }: { finding: Finding;
             )}
             {(finding.verdictSource === "model" || finding.verdictSource === "mixed") && (
               <span
-                className="text-xs font-medium px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 ring-1 ring-inset ring-slate-200"
+                className="text-xs font-medium px-2 py-0.5 rounded-md bg-slate-500/15 text-slate-200 ring-1 ring-inset ring-slate-400/40"
                 title="This finding's verdict came from a model reviewing the code, not a deterministic rule."
               >
                 Model-judged
               </span>
             )}
-            <span className="text-xs font-mono text-muted truncate">{finding.module}</span>
+            <span className="text-xs text-muted truncate">{moduleLabel(finding.module)}</span>
           </div>
           <h3 className="font-semibold text-foreground leading-snug">{finding.title}</h3>
         </div>
@@ -291,10 +306,21 @@ export function RecommendationCard({ rec }: { rec: Recommendation }) {
  * Renders nothing when the scan carries no module breakdown (an older
  * cached/shared result, or a scan with zero live modules run).
  */
-export function ModuleChecksCard({ moduleChecks }: { moduleChecks?: ModuleCheckSummary[] }) {
+/**
+ * The human sentence for a check: the title of the finding it raised when there is one, else its id's last
+ * segment as words. The rule id stays beside it, labelled, because customers use it in .gatetestignore.
+ */
+function checkTitle(name: string, titles?: Record<string, string>): string {
+  if (titles && titles[name]) return titles[name];
+  const tail = name.split(":").pop() || name;
+  const words = tail.replace(/[-_]+/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Check";
+}
+
+export function ModuleChecksCard({ moduleChecks, titles }: { moduleChecks?: ModuleCheckSummary[]; titles?: Record<string, string> }) {
   if (!moduleChecks || moduleChecks.length === 0) return null;
   return (
-    <div className="rounded-2xl border border-border bg-white p-6">
+    <div className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6">
       <h3 className="font-semibold text-foreground mb-1">What we checked</h3>
       <p className="text-xs text-muted mb-4">
         Check names and pass/fail status are always free. Fix guidance for each finding is below, in the findings list.
@@ -303,27 +329,22 @@ export function ModuleChecksCard({ moduleChecks }: { moduleChecks?: ModuleCheckS
         {moduleChecks.map((m) => (
           <div key={m.module}>
             <div className="flex items-center gap-2">
-              <p className="text-sm font-semibold text-foreground">{m.module}</p>
+              <p className="text-sm font-semibold text-foreground">{moduleLabel(m.module)}</p>
               {typeof m.duration === "number" && (
                 <span className="text-xs font-mono text-muted">{m.duration}ms</span>
               )}
             </div>
             {m.status === "not-checked" ? (
-              <p className="text-xs text-muted italic mt-1">not checked — {m.reason}</p>
+              <p className="text-xs text-muted italic mt-1">not checked — {customerReason(m.reason, m.module)}</p>
             ) : m.checks.length === 0 ? (
               <p className="text-xs text-muted italic mt-1">no applicable checks on this page</p>
             ) : (
-              <ul className="mt-1.5 flex flex-wrap gap-1.5">
+              <ul className="mt-1.5 space-y-1.5">
                 {m.checks.map((c) => (
-                  <li
-                    key={c.name}
-                    className={`text-xs font-mono px-2 py-0.5 rounded-md ring-1 ring-inset ${
-                      c.passed
-                        ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
-                        : "bg-rose-50 text-rose-700 ring-rose-200"
-                    }`}
-                  >
-                    {c.passed ? "✓" : "✗"} {c.name}
+                  <li key={c.name} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
+                    <span className={c.passed ? "text-emerald-300" : "text-rose-300"} aria-label={c.passed ? "passed" : "failed"}>{c.passed ? "✓" : "✗"}</span>
+                    <span className="text-foreground">{checkTitle(c.name, titles)}</span>
+                    <span className="text-xs text-muted">Rule <code className="font-mono">{c.name}</code></span>
                   </li>
                 ))}
               </ul>

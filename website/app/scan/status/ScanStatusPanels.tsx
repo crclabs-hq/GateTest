@@ -7,6 +7,8 @@ import { tierScopeLine } from "@/app/lib/scan-outcome";
 import NewScanLink from "@/app/components/NewScanLink";
 import { IconLock } from "@/app/components/v2/Icons";
 import { notCheckedNotices } from "@/app/lib/scan-not-checked";
+import { customerCrash, customerDetail, customerFailure, customerFixError, customerReason } from "@/app/lib/not-checked-copy";
+import { moduleLabel } from "@/app/lib/module-label";
 import { formatAge, formatDuration, hasPaidSession, headlineOf, isDelayed, NOT_RUN_LISTED, notRunReason, recordedBeforeStop, ranCount, repoSlugOf, type FixResult, type ModuleResult, type ScanPhase } from "./scan-state";
 
 /** The link names no scan, or one that does not exist. Nothing ran, nothing was paid for. */
@@ -112,16 +114,16 @@ const ROW_TONE: Record<string, { card: string; icon: string; glyph: string }> = 
  * are drawn differently by shape as well as colour; a module that did not run
  * is "Not checked", never a pass.
  */
-export function ModuleRows({ modules, labels }: { modules: ModuleResult[]; labels: Record<string, string> }) {
+export function ModuleRows({ modules }: { modules: ModuleResult[] }) {
   return (
     <div className="space-y-2 mb-8">
       {modules.map((row) => {
         // A module stamped `crashed` threw or timed out: it did not run to completion, whatever status it carries.
         const crashed = (row as { crashed?: unknown }).crashed;
         const gaveResult = !crashed && (row.status === "passed" || row.status === "failed" || row.status === "skipped");
-        const mod = gaveResult ? row : { ...row, status: "skipped" as const, skipped: notRunReason({ ...row, crashed }) + recordedBeforeStop(row) };
+        const mod = gaveResult ? row : { ...row, status: "skipped" as const, skipped: (crashed ? customerCrash(crashed) : notRunReason(row)) + recordedBeforeStop(row) };
         const tone = ROW_TONE[mod.status] ?? ROW_TONE.skipped;
-        const label = labels[mod.name] || mod.name;
+        const label = moduleLabel(mod.name);
         const measured = mod.checks > 0 || mod.duration > 0;
         return (
           <div key={mod.name} className={`flex items-center gap-3 p-3 rounded-xl border ${tone.card}`}>
@@ -133,12 +135,12 @@ export function ModuleRows({ modules, labels }: { modules: ModuleResult[]; label
               {mod.status === "failed" && mod.details && mod.details.length > 0 && (
                 <div className="mt-1 space-y-0.5">
                   {mod.details.map((d, i) => (
-                    <p key={i} className="text-xs text-muted font-mono truncate">{d}</p>
+                    <p key={i} className="text-xs text-muted font-mono truncate">{customerDetail(d)}</p>
                   ))}
                 </div>
               )}
               {mod.status === "skipped" && mod.skipped && (
-                <p className="mt-1 text-xs text-muted truncate">{mod.skipped}</p>
+                <p className="mt-1 text-xs text-muted truncate">{gaveResult ? customerReason(mod.skipped, mod.name) : mod.skipped}</p>
               )}
             </div>
             <div className="text-right shrink-0 text-xs">
@@ -296,7 +298,7 @@ export function FixResultPanel({ fixResult, runFix, fixing }: { fixResult: FixRe
               <details className="mt-3 text-xs text-muted">
                 <summary className="cursor-pointer font-medium">{fixResult.errors.length} item{fixResult.errors.length > 1 ? "s" : ""} could not be auto-fixed</summary>
                 <ul className="mt-2 space-y-0.5 pl-3 list-disc">
-                  {fixResult.errors.map((e: string, i: number) => <li key={i}>{e}</li>)}
+                  {fixResult.errors.map((e: string, i: number) => <li key={i}>{customerFixError(e)}</li>)}
                 </ul>
               </details>
             )}
@@ -306,21 +308,37 @@ export function FixResultPanel({ fixResult, runFix, fixing }: { fixResult: FixRe
             {/* Budget reached before anything shipped — informational, NOT a failure. */}
             <p className="text-sm font-bold text-foreground mb-1">Fix budget reached before a PR was ready</p>
             <p className="text-xs text-muted">
-              {fixResult.budget?.retry?.message || fixResult.error || "This run used its full AI budget before any fixes were ready to ship. Run the fix again from this page."}
+              {fixResult.budget?.retry?.message || (fixResult.error ? customerReason(fixResult.error, undefined, "failed") : "") || "This run used its full AI budget before any fixes were ready to ship. Run the fix again from this page."}
             </p>
             <button onClick={runFix} className="mt-3 btn-secondary px-4 py-2 text-sm" disabled={fixing}>Run fix again</button>
           </>
         ) : (
           <>
-            <p className="text-sm font-bold text-foreground">{fixResult.error || fixResult.message || "Fix could not complete"}</p>
+            <p className="text-sm font-bold text-foreground">{fixResult.error ? customerReason(fixResult.error, undefined, "failed") : fixResult.message || "Fix could not complete"}</p>
             {fixResult.errors && fixResult.errors.length > 0 && (
               <ul className="mt-2 text-xs text-muted space-y-0.5">
-                {fixResult.errors.slice(0, 5).map((e: string, i: number) => <li key={i}>&rarr; {e}</li>)}
+                {fixResult.errors.slice(0, 5).map((e: string, i: number) => <li key={i}>&rarr; {customerFixError(e)}</li>)}
               </ul>
             )}
             <button onClick={runFix} className="mt-3 btn-secondary px-4 py-2 text-sm" disabled={fixing}>Try again</button>
           </>
         )}
+            {fixResult.state === "not_checked" && (
+              <p className="mt-2 text-xs text-foreground">We could not read your scan just now. Nothing was run and you were not charged. Wait a moment, then choose Try again.</p>
+            )}
+            {fixResult.refusedFindings && fixResult.refusedFindings.length > 0 && (
+              <div className="mt-3 text-xs text-foreground">
+                <p className="font-medium">{fixResult.refusedFindings.length} selected item{fixResult.refusedFindings.length > 1 ? "s were" : " was"} not part of the scan you paid for, so {fixResult.refusedFindings.length > 1 ? "they were" : "it was"} skipped:</p>
+                <ul className="mt-1 space-y-0.5 pl-3 list-disc break-words">
+                  {fixResult.refusedFindings.slice(0, 10).map((r, i) => (
+                    <li key={i}>{r.id ? r.id : `${r.file || "(no file)"}${r.line ? `:${r.line}` : ""}${r.module ? ` (${r.module})` : ""}`}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {fixResult.legacyIssueList && (
+              <p className="mt-2 text-xs text-muted">{fixResult.legacyIssueList.message}</p>
+            )}
       </div>
     )}
     </>
@@ -345,7 +363,7 @@ export function EndStatePanels({ isExpired, isFailed, error, id, repo, tier, onR
     {isExpired && (
       <div className="text-center">
         <div className="p-5 rounded-xl bg-[var(--surface-solid)] border border-border mb-4">
-          <p className="font-bold text-foreground">{error || "This checkout session expired."}</p>
+          <p className="font-bold text-foreground">{error ? customerFailure(error) : "This checkout session expired."}</p>
           <p className="text-sm text-muted mt-1">Checkout was not completed. Start a new scan when you&apos;re ready.</p>
         </div>
         <NewScanLink className="btn-primary px-6 py-3 text-sm">Start New Scan</NewScanLink>
@@ -358,7 +376,7 @@ export function EndStatePanels({ isExpired, isFailed, error, id, repo, tier, onR
     {isFailed && (
       <div className="text-center">
         <div className="p-5 rounded-xl bg-[var(--surface-solid)] border-border border-l-4 border-l-accent mb-4">
-          <p className="font-bold text-foreground">{error || "Scan failed"}</p>
+          <p className="font-bold text-foreground">{error ? customerFailure(error) : "Scan failed"}</p>
           <p className="text-sm text-muted mt-1">
             {hasPaidSession(id)
               ? "Your payment is safe — a failed run is never charged twice. Re-run it now, or "

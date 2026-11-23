@@ -403,4 +403,4 @@ function maskSource(sourceText, filePath = '') {
   return stripStringsAndComments(text);
 }
 
-module.exports = { stripStringsAndComments, stripPythonStringsAndComments, stripLineLiterals, stripShellLiterals, literalKindAt, splitTopLevel, maskSource };
+module.exports = { stripStringsAndComments, stripPythonStringsAndComments, stripLineLiterals, stripShellLiterals, literalKindAt, splitTopLevel, maskSource, REGEX_PRECEDERS, isJsxSlash };

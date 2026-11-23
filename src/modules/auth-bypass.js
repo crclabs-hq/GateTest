@@ -645,10 +645,36 @@ function gatesWithReject(text, condTest, valueTest) {
   return false;
 }
 
+// The request's own Authorization header: `req.headers.authorization`,
+// `headers['authorization']`, `headers.get('authorization')`.
+const PRESENTED_CREDENTIAL_RE = /\bheaders\s*(?:\.\s*authorization\b|\[\s*['"`]authorization['"`]\s*\]|\.\s*get\s*\(\s*['"`]authorization['"`]\s*\))/i;
+
+/**
+ * `v = verify(<Authorization header>, <expected>)`: a call handed the presented
+ * credential AND something to check it against. Its result gating a rejection
+ * is a credential check whatever the verifier or the middleware is called
+ * (#23574: `const guard = (req, res, next) => { const a = tallrigAuth(
+ * req.headers.authorization, token); if (!a.ok) return res.status(..)..; next(); }`
+ * fired, the same body named `requireTallrigToken` did not). A one-argument
+ * call (`String(req.headers.authorization)`) only reads the header: presence
+ * verifies nothing.
+ */
+function verifiesPresentedCredential(rhs) {
+  const call = /^\s*(?:await\s+)?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.exec(rhs);
+  if (!call) return false;
+  const args = topArgs(balancedArgs(rhs, call[0].length - 1)).filter(Boolean);
+  const hasPresented = args.some((a) => PRESENTED_CREDENTIAL_RE.test(a));
+  // The other argument must be the expected value: a non-literal secret-named
+  // identifier. `parse(h, 'Bearer')` / `parse(h, {strict:false})` pass options,
+  // so their result checks presence only.
+  const isExpected = (a) => !PRESENTED_CREDENTIAL_RE.test(a) && !/^\s*(?:['"`{[]|-?\d|true\b|false\b|null\b|undefined\b)/.test(a) && CRED_WORD_RE.test(a);
+  return hasPresented && args.some(isExpected);
+}
+
 /** A credential compared/verified with the failure path rejecting. */
 function credentialEnforced(text) {
   const isCompare = (t) => COMPARE_FN_RE.test(t) || (CRED_WORD_RE.test(t) && /[!=]==?/.test(t));
-  return gatesWithReject(text, isCompare, isCompare);
+  return gatesWithReject(text, isCompare, (t) => isCompare(t) || verifiesPresentedCredential(t));
 }
 
 const ENFORCES_RE = /\breturn\b|\bthrow\b|\bnext\s*\(\s*(?:new\s+\w+|err\w*|error\w*|e)\b|\bprocess\.exit\b/;

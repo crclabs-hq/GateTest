@@ -323,7 +323,8 @@ describe('remote MCP — tool handlers', () => {
       params: { name: 'scan_url', arguments: { url: 'https://x.com' } },
     });
     assert.equal(res.result.isError, true);
-    assert.match(res.result.content[0].text, /boom/);
+    assert.match(res.result.content[0].text, /the tool did not complete/);
+    assert.doesNotMatch(res.result.content[0].text, /boom/);
     assert.ok(!res.error, 'must be a tool-level error, not a JSON-RPC error');
   });
 });

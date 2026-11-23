@@ -10,6 +10,7 @@ import { HOSTED_FULL_SCAN_MODULES, TOTAL_MODULES } from "@/app/lib/module-count"
 import { tierPrice } from "@/app/lib/format-price";
 import { SalesGate } from "@/app/components/SalesGate";
 import NewScanLink from "@/app/components/NewScanLink";
+import { customerApiError } from "@/app/lib/api-error";
 import { requestErrorMessage, timeoutSignal, TIMEOUT_MS } from "../status/fetch-timeout";
 
 const SEVERITY_CONFIG = {
@@ -168,7 +169,7 @@ function UrlScanInner() {
       if (!data) {
         setApiError(`The scan service answered HTTP ${res.status} with a reply this page could not read. Try again.`);
       } else if (!res.ok || data.error) {
-        setApiError(data.error || `The scan failed (HTTP ${res.status}). Try again.`);
+        setApiError(customerApiError(data, "Scan failed. Please try again."));
       } else {
         setResult(data);
       }

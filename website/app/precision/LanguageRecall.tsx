@@ -1,5 +1,10 @@
 import languageRecall from "../data/language-recall.json";
 import { buildLanguageTable } from "../lib/language-recall";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { freshness, MAX_AGE_DAYS } = require("../lib/data-freshness") as {
+  freshness: (g: string, max: number, o?: { engineVersion?: string }) => { label: string; current: boolean; ageDays: number | null };
+  MAX_AGE_DAYS: { languageRecall: number };
+};
 
 // Every number here comes from website/app/data/language-recall.json, which
 // scripts/language-recall.js writes from a run of the Go, Python, Java and
@@ -13,7 +18,7 @@ import { buildLanguageTable } from "../lib/language-recall";
 // ◌ not measured.
 
 const table = buildLanguageTable(languageRecall);
-const generated = new Date(languageRecall.generatedAt);
+const recallFresh = freshness(languageRecall.generatedAt, MAX_AGE_DAYS.languageRecall, { engineVersion: languageRecall.engineVersion });
 const label = "v2-kicker text-[var(--v2-accent)] mb-4";
 const numCell = "v2-mono text-right";
 
@@ -93,8 +98,9 @@ export default function LanguageRecall() {
             )}
           </ul>
           <p className="mt-4 text-sm text-[var(--v2-muted)] max-w-[66ch] leading-relaxed">
-            Generated {generated.toISOString().slice(0, 10)} by{" "}
-            <code className="font-mono">{languageRecall.source}</code> on engine v{languageRecall.engineVersion}{" "}
+            {recallFresh.label}, by{" "}
+            <code className="font-mono">{languageRecall.source}</code>
+            {recallFresh.current ? "" : ` (${recallFresh.ageDays ?? "unknown"} days ago; this table is re-measured when the script is run, not on a schedule)`}{" "}
             over <code className="font-mono">{languageRecall.corpus}</code>. Every case names its write-up and the
             quiet idiom beside it; the build fails if a language catches fewer planted bugs, or reports more
             findings elsewhere, than the floors in{" "}

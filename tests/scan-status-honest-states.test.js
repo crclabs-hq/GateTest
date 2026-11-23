@@ -128,7 +128,15 @@ describe('fetch-timeout: a hung request ends with a visible, real message', () =
   it('the message names what failed and why, with no raw parser text', () => {
     const t = new Error('x'); t.name = 'TimeoutError';
     assert.match(timeout.requestErrorMessage(t, 'The status lookup'), /status lookup did not finish: the server did not answer in time/i);
-    assert.match(timeout.requestErrorMessage(new Error('socket hang up'), 'The scan'), /socket hang up/);
+    // A non-timeout failure is the page's authored sentence: the browser's own text is never printed.
+    const other = timeout.requestErrorMessage(new Error('socket hang up'), 'The scan');
+    assert.equal(other, 'The scan did not finish. Check your connection and try again.');
+    assert.doesNotMatch(other, /socket hang up/);
+    for (const raw of ['Failed to fetch', 'Unexpected token < in JSON at position 0', 'connect ECONNREFUSED 10.0.0.1:3000']) {
+      assert.doesNotMatch(timeout.requestErrorMessage(new Error(raw), 'The scan'), new RegExp(raw.split(' ')[0] + '\\s+\\S'), `${raw} is not printed`);
+      assert.equal(timeout.requestErrorMessage(new Error(raw), 'The scan'), other);
+    }
+    assert.equal(timeout.requestErrorMessage('boom', 'The scan'), other, 'a non-Error throw is the same sentence');
     assert.equal(timeout.isTimeout(new Error('boom')), false);
   });
 
@@ -602,11 +610,53 @@ describe('chip and headline say different things', () => {
 
 describe('a crashed module row is drawn as not checked', () => {
   it('ModuleRows renders a row stamped crashed as NOT CHECKED with the reason, never as a failure with "0 issues"', () => {
-    const html = text(React.createElement(panels.ModuleRows, { modules: [MOD('secrets', 'failed', { crashed: 'timed out', checks: 0, duration: 0 }), MOD('lint')], labels: {} }));
-    assert.match(html, /secrets did not complete: timed out NOT CHECKED/);
+    const html = text(React.createElement(panels.ModuleRows, { modules: [MOD('secrets', 'failed', { crashed: 'timed out', checks: 0, duration: 0 }), MOD('lint')] }));
+    assert.match(html, /Secrets timed out before finishing NOT CHECKED/);
     assert.doesNotMatch(html, /0 issue/);
     // CONTROL: a real failure with findings still shows its issues.
-    assert.match(text(React.createElement(panels.ModuleRows, { modules: [MOD('lint', 'failed', { issues: 2, details: ['a.js:1 x'] })], labels: {} })), /2 issues/);
+    assert.match(text(React.createElement(panels.ModuleRows, { modules: [MOD('lint', 'failed', { issues: 2, details: ['a.js:1 x'] })] })), /2 issues/);
+  });
+});
+
+describe('a crashed module is NOT CHECKED with an authored class sentence, never its raw error', () => {
+  const { customerCrash, customerReason } = require('../website/app/lib/not-checked-copy');
+  const CLASSES = [
+    ['Error: timed out after 30000ms', 'timed out before finishing'],
+    ['module exceeded its time limit', 'timed out before finishing'],
+    ['Error: boom: out of memory', 'ran out of memory'],
+    ['FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory', 'ran out of memory'],
+    ['Error: spawn ENOMEM', 'ran out of memory'],
+    ['Error: Cannot read properties of undefined', 'stopped with an internal error'],
+    ['TypeError: x is not a function at /opt/gatetest/src/modules/a.js:12:3', 'stopped with an internal error'],
+    [true, 'stopped with an internal error'],
+    ['', 'stopped with an internal error'],
+    [undefined, 'stopped with an internal error'],
+  ];
+  const RAW = /boom|Cannot read|ENOMEM|\/opt\/|TypeError|heap|Allocation|30000ms|time limit/;
+  const nameOf = (c) => `crash${CLASSES.findIndex((x) => x[0] === c)}`;
+
+  it('each crash class maps to its sentence, and the sentence never carries the raw text', () => {
+    for (const [raw, sentence] of CLASSES) {
+      assert.equal(customerCrash(raw), sentence, String(raw));
+      assert.doesNotMatch(customerCrash(raw), RAW);
+    }
+    assert.equal(customerCrash(new Error('out of memory')), 'ran out of memory', 'an Error is classified by its message');
+  });
+
+  it('the rendered row, the All checks table and the fix of a re-render all print the sentence and not the raw error', () => {
+    for (const [raw, sentence] of CLASSES) {
+      if (!raw) continue; // a falsy stamp is not a crash row (notRunNames reads `crashed` as truthy)
+      const mod = MOD(nameOf(raw), 'failed', { crashed: raw, skipped: `did not complete: ${raw}`, checks: 0, duration: 0 });
+      const html = text(React.createElement(panels.ModuleRows, { modules: [mod] }));
+      assert.ok(html.includes(sentence + ' NOT CHECKED'), `${String(raw)} -> ${html}`);
+      assert.doesNotMatch(html, RAW, 'the raw error is not on the page');
+      assert.equal(customerReason(sentence), sentence, 'a renderer that passes the sentence through customerReason keeps it');
+    }
+  });
+
+  it('CONTROL: a module that ran and failed shows its finding line, and an engine skip keeps its authored reason', () => {
+    assert.match(text(React.createElement(panels.ModuleRows, { modules: [MOD('lint', 'failed', { issues: 1, details: ['a.js:3 unused variable'] })] })), /1 issue/);
+    assert.match(text(React.createElement(panels.ModuleRows, { modules: [MOD('lint', 'skipped', { skipped: 'the site did not answer' })] })), /the site did not answer NOT CHECKED/);
   });
 });
 
@@ -627,28 +677,28 @@ describe('clean is positive: the lines for each not-a-pass shape, and the crashe
     assert.equal(state.toScanResult({ status: 'complete', modules: FULL, totalIssues: 0 }, 'complete').totalIssues, 0);
   });
 
-  it('notRunReason never prints a boolean and never a detail line: the stamp when it is a string, else "did not complete"', () => {
-    assert.equal(state.notRunReason({ status: 'failed', crashed: 'Error: out of memory' }), 'did not complete: Error: out of memory');
+  it('notRunReason never prints a boolean, a detail line or the raw crash text: a crashed row is "did not complete"', () => {
+    assert.equal(state.notRunReason({ status: 'failed', crashed: 'Error: out of memory' }), 'did not complete');
     assert.equal(state.notRunReason({ status: 'failed', crashed: true }), 'did not complete');
     assert.equal(state.notRunReason({ status: 'failed', crashed: true, details: ['src/a.js:3: hardcoded API key'] }), 'did not complete', 'a detail line is a real finding, not the reason');
     assert.doesNotMatch(state.notRunReason({ status: 'failed', crashed: true }), /true/);
-    assert.equal(state.notRunReason({ status: 'weird' }), 'no result (status: weird)');
+    assert.equal(state.notRunReason({ status: 'weird' }), 'no result was reported');
   });
 
-  const rowText = (row) => text(React.createElement(panels.ModuleRows, { modules: [row], labels: { security: 'Security scan' } }));
+  const rowText = (row) => text(React.createElement(panels.ModuleRows, { modules: [row] }));
   it('rendered: crashed string, crashed true with a real finding in details, crashed true with none', () => {
     const b = rowText(MOD('security', 'failed', { crashed: 'timed out', checks: 0, duration: 0 }));
-    assert.match(b, /Security scan did not complete: timed out NOT CHECKED/);
+    assert.match(b, /Security timed out before finishing NOT CHECKED/);
     const a = rowText(MOD('security', 'failed', { crashed: true, details: ['src/config.js:12: hardcoded API key'], checks: 0, duration: 0 }));
-    assert.match(a, /Security scan did not complete NOT CHECKED/);
+    assert.match(a, /Security stopped with an internal error NOT CHECKED/);
     assert.doesNotMatch(a, /\btrue\b|hardcoded/, 'neither a boolean nor a finding is the reason');
     const c = rowText(MOD('security', 'failed', { crashed: true, checks: 0, duration: 0 }));
-    assert.match(c, /Security scan did not complete NOT CHECKED/);
+    assert.match(c, /Security stopped with an internal error NOT CHECKED/);
     assert.doesNotMatch(c, /\btrue\b|: NOT/);
   });
 
   it('rendered: a row with an unknown status is NOT CHECKED, a passed one is Passed, a failed one shows its issues', () => {
-    assert.match(rowText(MOD('security', 'weird')), /no result \(status: weird\) NOT CHECKED/);
+    assert.match(rowText(MOD('security', 'weird')), /no result was reported NOT CHECKED/);
     assert.match(rowText(MOD('security', 'error')), /NOT CHECKED/);
     assert.match(rowText(MOD('security', 'passed', { checks: 0, duration: 0 })), /Passed/);
     assert.match(rowText(MOD('security', 'failed', { issues: 3, details: ['a.js:1 x'] })), /3 issues/);
@@ -707,16 +757,16 @@ describe('a crashed row as the real runner and serialiser produce it', () => {
     const scanResult = { totalIssues, completedModules: 2, duration: 1000, modules, checked: 'partial', partial: run.partial };
     const header = text(React.createElement(panels.ScanHeader, { cut, isComplete: true, isExpired: false, isFailed: false, delayed: false, loading: false, lookupError: null, queued: false, repo: 'https://github.com/a/b', notRun: [], notRunAll, clean, scanResult }));
     assert.match(header, /3 Issues Found \(partial scan\)/);
-    const rows = text(React.createElement(panels.ModuleRows, { modules, labels: {} }));
-    assert.match(rows, /warnThenThrow did not complete: Error: boom: out of memory · 2 findings recorded before it stopped NOT CHECKED/);
-    assert.match(rows, /crashOnly did not complete: Error: Cannot read properties of undefined NOT CHECKED/);
+    const rows = text(React.createElement(panels.ModuleRows, { modules }));
+    assert.match(rows, /Warn Then Throw ran out of memory · 2 findings recorded before it stopped NOT CHECKED/);
+    assert.match(rows, /Crash Only stopped with an internal error NOT CHECKED/);
     const findings = text(React.createElement(FindingsPanel, { modules, notChecked: notRunAll, incomplete: false }));
     assert.match(findings, /Errors\s*1/);
     assert.match(findings, /Warnings\s*2/);
     const panes = findings.slice(0, findings.indexOf('Every check that ran'));
     assert.doesNotMatch(panes, /boom|Cannot read properties/, 'the crash text is not a finding');
     const table = findings.slice(findings.indexOf('Every check that ran'));
-    assert.match(table, /warnThenThrow did not complete: Error: boom: out of memory not checked/, 'a crashed row is not "passed" in the All checks table');
+    assert.match(table, /warnThenThrow ran out of memory not checked/, 'a crashed row is not "passed" in the All checks table');
     assert.doesNotMatch(table, /warnThenThrow passed/);
     // The fix run is built from the FAILED rows' details (extractIssuesFromModules, failedOnly): the one error-level row; a
     // warning-only row is listed but not sent. Both lists come from the same rows, unfiltered, and no crash text is in them.

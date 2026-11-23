@@ -85,11 +85,12 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
         onComplete(scanResultForCaller(body, result));
       })
       .catch((err) => {
+        console.error("[live-scan-terminal] scan request failed:", err instanceof Error ? err.message : String(err));
         const msg = requestErrorMessage(err, "The scan request");
         addLog({ type: "error", message: `\nGATE: FAILED — ${msg}` });
         setOutcome("failed");
         setRunning(false);
-        onError(msg);
+        onError("the scan request failed");
       });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoUrl, tier, onComplete, onError]);

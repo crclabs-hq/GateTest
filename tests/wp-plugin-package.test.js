@@ -59,6 +59,23 @@ describe('wp-plugin readme.txt and plugin header agree', () => {
   });
 });
 
+describe('wp-plugin readme.txt meets the wordpress.org directory limits', () => {
+  const readme = read('readme.txt');
+  it('the short description is at most 150 characters (the directory truncates anything longer)', () => {
+    const afterHeaders = readme.split(/\r?\n/).slice(1).join('\n');
+    const short = afterHeaders.split(/\r?\n\r?\n/).map((b) => b.trim()).filter(Boolean).find((b) => !/^[A-Za-z ]+:/.test(b));
+    assert.ok(short && short.length > 20, 'short description not found');
+    assert.ok(short.length <= 150, `short description is ${short.length} characters; the limit is 150`);
+  });
+  it('the external-service disclosure names the endpoint, the data sent, and the terms and privacy pages on gatetest.io', () => {
+    const section = readme.split('== External services ==')[1].split(/^== /m)[0];
+    for (const needle of ['https://gatetest.io/api/wp/scan', 'gatetest.io/legal/terms', 'gatetest.io/legal/privacy']) {
+      assert.ok(section.includes(needle), `External services section lacks ${needle}`);
+    }
+    assert.ok(!/gatetest\.ai/.test(readme), 'the retired domain must not appear');
+  });
+});
+
 describe('wp-plugin copy describes the offer that exists', () => {
   const files = collectPluginFiles(PLUGIN_DIR);
   const all = files.map((f) => `${f}\n${read(f)}`).join('\n');

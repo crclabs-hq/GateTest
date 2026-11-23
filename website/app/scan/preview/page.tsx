@@ -8,6 +8,7 @@ import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 import { requestErrorMessage, timeoutSignal, TIMEOUT_MS } from "../status/fetch-timeout";
+import { customerApiError } from "@/app/lib/api-error";
 
 interface PreviewResult {
   ok: boolean;
@@ -86,7 +87,7 @@ function PreviewPageContent() {
     try {
       const data = await fetchPreview(trimmed);
       if (!data.ok) {
-        setError([data.error, data.hint].filter(Boolean).join(" — ") || "Preview scan failed");
+        setError(customerApiError(data, "Preview scan failed"));
       } else {
         setResult(data);
       }

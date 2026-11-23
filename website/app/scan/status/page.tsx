@@ -1,5 +1,8 @@
 ﻿"use client";
 
+import { customerFailure, customerReason } from "@/app/lib/not-checked-copy";
+import { customerApiError } from "@/app/lib/api-error";
+import { moduleLabel } from "@/app/lib/module-label";
 import { cutOfResponse } from "@/app/lib/scan-outcome";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
@@ -22,7 +25,6 @@ import {
   isDelayed,
   lookupFailureKind,
   notAPassLine,
-  MODULE_LABELS,
   type FixResult,
   type ModuleResult,
   type ScanResult,
@@ -137,7 +139,7 @@ export default function ScanStatus() {
           if (lookupFailureKind(res.status) === "no_scan") {
             setNoScan(true);
           } else {
-            setLookupError(typeof data?.error === "string" ? data.error : `The status lookup answered HTTP ${res.status}.`);
+            setLookupError(customerApiError(data, `The status lookup answered HTTP ${res.status}.`));
           }
           return;
         }
@@ -187,17 +189,14 @@ export default function ScanStatus() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           repoUrl: params.repo,
-          issues,
+          // No issue text: the server fixes the findings of the scan this purchase paid for (stored).
           tier: params.tier || "full",
           sessionId: params.id,
-          // Baseline findings from THIS scan, so the cross-fix scanner gate diffs
-          // against what the customer actually paid to have found.
-          originalFindingsByModule: Object.fromEntries(
-            scanResult.modules
-              .filter((m) => (m.details || []).length > 0)
-              .map((m) => [m.name, m.details as string[]])
-          ),
-          // Optional one-shot PAT — used ONLY for this request, never stored.
+          // The scanner gate's baseline and the file contents come from the stored scan and the server's own
+          // repository read: nothing about findings or files is sent from the browser.
+          // Optional one-shot PAT — server uses it ONLY for this request,
+          // never stores. When empty, server falls back to the GitHub
+          // App installation (if present) or the configured env token.
           ...(customerPat ? { customerPat } : {}),
         }),
       });
@@ -226,7 +225,7 @@ export default function ScanStatus() {
         window.location.href = data.checkoutUrl;
       } else {
         // Say why (e.g. sales paused) instead of silently resetting the button.
-        setUpgradeError(data.error || "Could not start checkout. Please try again.");
+        setUpgradeError(customerApiError(data, "Could not start checkout. Please try again."));
         setUpgradingToFix(false);
       }
     } catch (err) {
@@ -280,7 +279,7 @@ export default function ScanStatus() {
         totalIssues: data?.totalIssues || 0,
         totalFixed: data?.totalFixed || 0,
         duration: data?.duration || 0,
-        error: data?.error || `Scan returned unexpected state: ${data?.status || "none"}`,
+        error: data?.error ? customerReason(data.error, undefined, "failed") : `Scan returned unexpected state: ${data?.status || "none"}`,
       });
     } else {
       setScanResult(data);
@@ -338,7 +337,7 @@ export default function ScanStatus() {
         )}
 
         {/* Module list — only rows the engine really reported */}
-        {scanResult && scanResult.modules.length > 0 && <ModuleRows modules={scanResult.modules} labels={MODULE_LABELS} />}
+        {scanResult && scanResult.modules.length > 0 && <ModuleRows modules={scanResult.modules} />}
 
         {scanResult && scanResult.modules.length > 0 && <StatsGrid scanResult={scanResult} totalIssues={totalIssues} notRunAll={notRunAll} formatTime={formatTime} />}
 
@@ -352,7 +351,7 @@ export default function ScanStatus() {
               <ForensicFindingsTable
                 state={isFailed ? "failed" : isComplete ? "complete" : "scanning"}
                 rows={forensicRowsFromModules(scanResult.modules)}
-                error={scanResult.error}
+                error={scanResult.error ? customerFailure(scanResult.error) : undefined}
               />
             )}
 
@@ -387,7 +386,7 @@ export default function ScanStatus() {
                 <ul className="space-y-1 text-xs font-mono text-foreground max-h-48 overflow-auto">
                   {unparseable.map((u: UnparseableIssue, i: number) => (
                     <li key={i} className="truncate">
-                      <span className="text-muted">[{u.module}]</span> {u.detail}
+                      <span className="text-muted">[{moduleLabel(u.module)}]</span> {u.detail}
                     </li>
                   ))}
                 </ul>

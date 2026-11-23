@@ -33,6 +33,11 @@ export interface FixResult {
   errors?: string[];
   failedFiles?: Array<{ file: string; issues: string[]; reason: string }>;
   budget?: BudgetSummary;
+  /** "not_checked" (503): the stored scan could not be read; nothing ran and nothing was charged. */
+  state?: string;
+  /** Selected findings that are not in the scan this purchase paid for (named, never silently dropped). */
+  refusedFindings?: Array<{ id?: string; file?: string; line?: number; module?: string }>;
+  legacyIssueList?: { ignoredClientText: boolean; message: string };
   /** HTTP status of the fix response — 402 = budget reached, nothing shipped (a free re-run, not a failure). */
   httpStatus?: number;
 }
@@ -71,30 +76,6 @@ export interface ScanResult {
   engineMeta?: { gateStatus?: string; deferred?: Array<{ module: string }> } | null;
 }
 
-export const MODULE_LABELS: Record<string, string> = {
-  syntax: "Syntax validation",
-  lint: "Linting checks",
-  secrets: "Secret detection",
-  codeQuality: "Code quality",
-  security: "Security scan",
-  accessibility: "Accessibility audit",
-  seo: "SEO validation",
-  links: "Link checking",
-  compatibility: "Compatibility",
-  dataIntegrity: "Data integrity",
-  documentation: "Documentation",
-  performance: "Performance",
-  aiReview: "AI code review",
-  fakeFixDetector: "Fake-fix detector",
-  dependencyFreshness: "Dependency freshness",
-  maliciousDeps: "Malicious deps (supply-chain)",
-  licenses: "License compliance",
-  iacSecurity: "IaC security (Docker/K8s/TF)",
-  ciHardening: "CI/CD hardening",
-  migrations: "SQL migration safety",
-  authFlaws: "Auth flaws",
-  flakyTests: "Flaky-test detector",
-};
 
 
 /** How many module names the partial-scan notice lists before "and N more". */
@@ -318,13 +299,13 @@ export function headlineOf(a: { totalIssues: unknown; clean: boolean; cut: { sta
 /**
  * Why a row that did not run says it did not. The engine stamps `crashed` with the error text
  * (cli-engine-runner.js translateResult: `String(r.error)`, only when the module recorded no error check) and keeps that text
- * out of `details` and out of `issues`: so the reason is the stamp when it is a string, just "did not complete" when it is
- * not (never a boolean, never a detail line: those are real findings). Any other status is named as it is.
+ * out of `details` and out of `issues`. That text is for the operator: a page renders a crashed row through `customerCrash`
+ * (not-checked-copy.js, its class sentence), and this function only says "did not complete" for one. Any other status is named as it is.
  */
 export function notRunReason(row: { status: string; crashed?: unknown; skipped?: string }): string {
-  if (row.crashed) return typeof row.crashed === "string" && row.crashed.trim() ? `did not complete: ${row.crashed.trim()}` : "did not complete";
+  if (row.crashed) return "did not complete";
   if (row.skipped) return row.skipped;
-  return row.status === "skipped" ? "" : `no result (status: ${String(row.status)})`;
+  return row.status === "skipped" ? "" : "no result was reported";
 }
 
 /** "owner/name" of a repository URL, for a headline that says which scan this is. */

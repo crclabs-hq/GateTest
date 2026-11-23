@@ -1,4 +1,6 @@
-// A request that gives up and says so. Zero imports so the tests load the exact
+import { customerApiError } from "@/app/lib/api-error";
+
+// A request that gives up and says so. One import (api-error.js, plain CommonJS) so the tests load the exact
 // code the pages run. Every browser fetch on the scan pages carries a timeout
 // signal: a hung connection used to leave "Loading…" on screen for ever (the
 // page had no state for "we asked and nothing came back").
@@ -28,9 +30,12 @@ export function isTimeout(err: unknown): boolean {
   return name === "TimeoutError" || name === "AbortError";
 }
 
-/** The sentence a page shows for a failed request: the real reason, never a bare "Failed to fetch" or a parser message. */
+/**
+ * The sentence a page shows for a failed request. A timeout is named; anything else is the page's own authored sentence:
+ * the browser's error text ("socket hang up", "Failed to fetch", a parser message) is never printed (routed through
+ * `customerApiError`, api-error.js, the one definition of what a page may say about an error).
+ */
 export function requestErrorMessage(err: unknown, what: string): string {
   if (isTimeout(err)) return `${what} did not finish: the server did not answer in time.`;
-  const detail = err instanceof Error && err.message ? err.message : "the request failed";
-  return `${what} did not finish: ${detail}.`;
+  return customerApiError(null, `${what} did not finish. Check your connection and try again.`);
 }
