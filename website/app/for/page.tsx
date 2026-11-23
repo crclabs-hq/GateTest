@@ -12,6 +12,8 @@ import { EnterpriseBand } from "./_parts/EnterpriseBand";
 import { FcImage } from "./FcImage";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { BuyLink } from "@/app/components/BuyLink";
+import { PaidPlans } from "./_parts/PaidPlans";
 import { tierPrice } from "@/app/lib/format-price";
 import { breadcrumbSchema, collectionPageSchema, withDefaultOgImage } from "@/app/lib/seo/schema";
 
@@ -132,6 +134,8 @@ export default function ForIndex() {
       <BuiltWithYou teamLine="Your repository, your pull requests, your pace. Here is how any team gets involved." zoneNote="The CLI and the GitHub Action run when your pipeline runs, in whatever time zone you work." />
       <EnterpriseBand line="Rolling GateTest out across an organization? Enterprise is contact-based: org-wide scanning, signed reports and the compliance evidence pack, scoped with you." />
 
+      <PaidPlans team="organisation" />
+
       <section className="fc-sec" aria-labelledby="fc-run">
         <div className="hm-in">
           <div className="hm-plate fc-close-plate">
@@ -141,6 +145,7 @@ export default function ForIndex() {
             </p>
             <div className="fc-acts">
               <ScanCta href="/scan" className="btn-cta hm-btn" label="Run a scan" />
+              <BuyLink tier="full" label="Buy a Full Scan" className="btn-secondary hm-btn" />
               <Link href="/modules" className="btn-secondary hm-btn">All modules</Link>
             </div>
           </div>

@@ -14,6 +14,8 @@ import "../country.css";
 import "../country-personal.css";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
+import { BuyLink } from "@/app/components/BuyLink";
+import { PaidPlans } from "../_parts/PaidPlans";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { tierPrice } from "@/app/lib/format-price";
 import { CLI_QUICK_COMMAND } from "@/app/lib/distribution";
@@ -244,6 +246,8 @@ export default async function CountryPage({ params }: PageParams) {
         </div>
       </section>
 
+      <PaidPlans team={`${data.name} team`} />
+
       <EnterpriseBand line={profile.enterpriseLine} />
 
       <section className="fc-close" aria-labelledby="fc-close">
@@ -255,6 +259,7 @@ export default async function CountryPage({ params }: PageParams) {
             </p>
             <div className="fc-acts">
               <ScanCta href="/scan" className="btn-cta hm-btn" label={`Run a ${data.name} scan`} from={false} />
+              <BuyLink tier="full" label="Buy a Full Scan" className="btn-secondary hm-btn" />
               <Link href="/modules" className="btn-secondary hm-btn">See all {MODULE_COUNT} modules</Link>
             </div>
           </div>
