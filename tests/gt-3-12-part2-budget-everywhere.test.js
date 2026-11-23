@@ -591,7 +591,7 @@ describe('GT-3.12 part 2 — the paid scan DB branch of /api/scan/status (real h
     const page = read('website/app/scan/status/page.tsx') + read('website/app/scan/status/ScanStatusPanels.tsx'); // the page and the panels it renders
     assert.match(page, /const notRun = cut \? \(scanResult\?\.engineMeta\?\.deferred \?\? \[\]\)\.map\(\(d\) => d\.module\) : \[\];/);
     assert.match(page, /Did not run: \{notRun\.slice\(0, NOT_RUN_LISTED\)\.join\(", "\)\}/);
-    assert.match(page, /Rerun the scan, or contact\{" "\}\s*<a className="underline" href=\{`mailto:\$\{SUPPORT_EMAIL\}`\}>/);
+    assert.match(page, /Rerun the scan, or contact\{" "\}\s*<a href=\{`mailto:\$\{SUPPORT_EMAIL\}`\}>/);
     assert.doesNotMatch(page, /for a refund/, 'no refund promise on the page: refunds are the owner\'s, at the discretion the refund policy states');
     assert.match(page, /\? \(cut \? \(cut\.status === "NOT_CHECKED" \? "Not Checked" : "Partial Scan"\) : "All Clear"\)/, 'All Clear only without a cut');
     assert.doesNotMatch(page, /support@gatetest|Claude|Anthropic/, 'no address literal and no vendor name');
