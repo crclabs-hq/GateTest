@@ -72,3 +72,34 @@ test('an ESLint too old to know --cache-strategy is retried without it, never re
   assert.ok(calls[1].includes('--cache'), 'the retry keeps the cache');
   assert.ok(c && c.passed, `no crash finding: ${JSON.stringify(c)}`);
 });
+
+// Bundled ESLint: a repo with no node_modules is still linted, offline.
+test('a repo with no node_modules is linted by the bundled ESLint with an empty npx cache, offline', async () => {
+  const dir = makeTempDir('gt-lint-bundled-');
+  fs.writeFileSync(path.join(dir, 'a.js'), MUTANT);
+  fs.writeFileSync(path.join(dir, 'eslint.config.mjs'),
+    "export default [{ files: ['**/*.js'], languageOptions: { sourceType: 'commonjs' }, rules: { 'for-direction': 'error' } }];\n");
+  const keep = { c: process.env.npm_config_cache, o: process.env.npm_config_offline };
+  process.env.npm_config_cache = makeTempDir('gt-empty-npx-');
+  process.env.npm_config_offline = 'true';
+  try {
+    const check = await lint(dir);
+    assert.ok(check && check.passed === false, 'control: the for-direction error is reported');
+    assert.match(JSON.stringify(check), /for-direction/);
+  } finally {
+    for (const [k, v] of [['npm_config_cache', keep.c], ['npm_config_offline', keep.o]]) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
+});
+
+test("the repo's own node_modules/eslint wins over the bundled one", () => {
+  const dir = makeTempDir('gt-lint-own-');
+  const bin = path.join(dir, 'node_modules', '.bin', process.platform === 'win32' ? 'eslint.cmd' : 'eslint');
+  fs.mkdirSync(path.dirname(bin), { recursive: true });
+  fs.writeFileSync(bin, '#!/bin/sh\necho OWN-ESLINT-MARKER\n');
+  const own = new LintModule()._resolveEslintBin(dir);
+  assert.ok(String(own.file).includes(path.join(dir, 'node_modules')), 'repo-local bin chosen');
+  const bare = new LintModule()._resolveEslintBin(makeTempDir('gt-lint-bare-'));
+  assert.strictEqual(bare.file, process.execPath, 'bundled ESLint (run by node) when the repo has none');
+});

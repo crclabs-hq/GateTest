@@ -129,7 +129,24 @@ class LintModule extends BaseModule {
     for (const bin of candidates) {
       if (fs.existsSync(bin)) return { file: win ? `"${bin}"` : bin, shell: win };
     }
+    // The repo has no ESLint of its own: use the one GateTest ships (a
+    // dependency), run by node, before reaching for `npx`, which needs a warm
+    // cache or the network and otherwise leaves the repo unlinted.
+    const own = this._bundledEslintBin();
+    if (own) return { file: process.execPath, prefix: [own], shell: false };
     return { file: win ? 'npx.cmd' : 'npx', prefix: ['eslint'], shell: win };
+  }
+
+  _bundledEslintBin() {
+    try {
+      const pkgPath = require.resolve('eslint/package.json');
+      const bin = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')).bin;
+      const rel = typeof bin === 'string' ? bin : bin && bin.eslint;
+      const abs = rel ? path.join(path.dirname(pkgPath), rel) : null;
+      return abs && fs.existsSync(abs) ? abs : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
