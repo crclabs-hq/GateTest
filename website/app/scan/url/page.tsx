@@ -6,7 +6,7 @@ import Link from "next/link";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import type { WebFinding, WebScanResult } from "../../lib/website-scanner";
-import { FULL_SCAN_MODULES, TOTAL_MODULES } from "@/app/lib/module-count";
+import { HOSTED_FULL_SCAN_MODULES, TOTAL_MODULES } from "@/app/lib/module-count";
 import { tierPrice } from "@/app/lib/format-price";
 import { SalesGate } from "@/app/components/SalesGate";
 import NewScanLink from "@/app/components/NewScanLink";
@@ -456,7 +456,7 @@ function UrlScanInner() {
                 If you have a git repository, GateTest&apos;s engine ({TOTAL_MODULES} modules) checks security
                 vulnerabilities, supply-chain risks, dependency issues, and more. The free preview runs on any public GitHub repo.
                 <SalesGate closed={null}>
-                  {" "}The paid Full Scan runs the {FULL_SCAN_MODULES}-module repository suite; on Scan + Fix ({tierPrice("scan_fix")}) and
+                  {" "}The paid Full Scan runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite; on Scan + Fix ({tierPrice("scan_fix")}) and
                   Forensic Scan ({tierPrice("nuclear")}) we also open a fix PR for the findings it can fix.
                 </SalesGate>
               </p>
