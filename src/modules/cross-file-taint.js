@@ -45,7 +45,9 @@
  *   File access:      readFile(, readFileSync(, createReadStream(,
  *                     writeFile(, writeFileSync(, unlink(, rm(
  *   DOM injection:    dangerouslySetInnerHTML, innerHTML =,
- *                     document.write(, insertAdjacentHTML(
+ *                     document.write(, insertAdjacentHTML(, setHTMLUnsafe(,
+ *                     parseHTMLUnsafe(, createContextualFragment(, srcdoc,
+ *                     parseFromString(.., "text/html"), jQuery .html(/.append(
  *   Path traversal:   path.join(, path.resolve( with tainted args
  *   Redirect:         res.redirect(, ctx.redirect(
  *
@@ -190,6 +192,39 @@ const SINKS = [
   { name: 'redirect',          re: /\bres\.redirect\s*\(|\bctx\.redirect\s*\(|\bc\.redirect\s*\(/ },
   { name: 'child-process',     re: /\bexecFile(?:Sync)?\s*\(|\bfork\s*\(/ },
 ];
+
+// More HTML-injection sinks for dom-inject (the five above are in its `re`).
+// The sink-line scan runs on the MASKED line (string bodies blanked), so a
+// sink named by a string (`setAttribute("srcdoc", x)`, the mime type of
+// `parseFromString`) also needs the RAW line to say so, and the jQuery
+// methods share their names with other libraries (`.append`, `.html`), so
+// they count only in a file with jQuery evidence. Not covered: a computed
+// member built any other way than the two literal shapes, a mime type held in
+// a variable, a `setAttribute` name held in a variable, React's `srcDoc` prop.
+const DOM_EXTRA_SINKS = [
+  { re: /\.setHTMLUnsafe\s*\(/ },
+  { re: /\bparseHTMLUnsafe\s*\(/ },
+  { re: /\.createContextualFragment\s*\(/ },
+  { re: /\bdocument\s*\.\s*writeln\s*\(/ },
+  { re: /\.srcdoc\s*=(?!=)/ },
+  { re: /\.parseFromString\s*\(/, raw: /text\/html/i },
+  { re: /\.setAttribute\s*\(/, raw: /\.setAttribute\s*\(\s*(["'`])srcdoc\1/i },
+  {
+    re: /\[\s*["'`][^"'`]*["'`]\s*(?:\+\s*["'`][^"'`]*["'`]\s*)?\]\s*=(?!=)/,
+    raw: /\[\s*(?:(["'`])(?:inner|outer)HTML\1|(["'`])(?:inner|outer)\2\s*\+\s*(["'`])HTML\3)\s*\]\s*=(?!=)/i,
+  },
+  { re: /\.(?:html|append|prepend|before|after|replaceWith)\s*\(\s*[^\s)]/, jquery: true },
+];
+const JQUERY_CALL_RE = /(?<![\w$.])(?:\$|jQuery)\s*\(/;
+const JQUERY_IMPORT_RE = /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*)(["'])jquery(?:\/[\w./-]*)?\1/;
+
+function hasJqueryEvidence(rawText, maskedText) {
+  return JQUERY_CALL_RE.test(maskedText) || JQUERY_IMPORT_RE.test(rawText);
+}
+
+function domExtraSinkOnLine(maskedLine, rawLine, jquery) {
+  return DOM_EXTRA_SINKS.some((s) => (!s.jquery || jquery) && s.re.test(maskedLine) && (!s.raw || s.raw.test(rawLine)));
+}
 
 // Sanitisation / validation patterns — if present on the same or prev 3 lines,
 // suppress the cross-file finding
@@ -460,9 +495,11 @@ function htmlValueSpans(maskedLine, starts) {
   return open.length === 0 ? spans : null;
 }
 
-function blankToHtmlValue(maskedLine, sink, rawLine) {
+function blankToHtmlValue(maskedLine, sink, rawLine, jquery) {
   if (sink.name !== 'dom-inject' || !/dangerouslySetInnerHTML/.test(maskedLine)) return maskedLine;
   if (OTHER_DOM_SINK_RE.test(maskedLine) || OTHER_DOM_SINK_RE.test(rawLine)) return maskedLine;
+  // Any of the further sinks keeps the whole line (jQuery methods only in a jQuery file).
+  if (domExtraSinkOnLine(maskedLine, rawLine, jquery)) return maskedLine;
   const bare = [...maskedLine.matchAll(HTML_PROP_RE)];
   const keys = String(rawLine).split('__html').length - 1;
   if (bare.length === 0 || bare.length > MAX_HTML_PROPS || keys !== bare.length) return maskedLine;
@@ -819,6 +856,7 @@ class CrossFileTaintModule extends BaseModule {
     // multiple lines (e.g. `run({ 'index.js': \`...eval(code)...\` })` in a
     // test file) reads as blank on every line inside it.
     const masked = this._maskedLines(text);
+    const jquery = hasJqueryEvidence(text, masked.join('\n'));
     const dir = path.dirname(abs);
 
     // Track tainted vars (grows as we parse)
@@ -1037,13 +1075,13 @@ class CrossFileTaintModule extends BaseModule {
       if (SUPPRESS_TAINT_OK_RE.test(raw)) continue;
 
       for (const sink of SINKS) {
-        if (!sink.re.test(sinkSafeLine)) continue;
+        if (!sink.re.test(sinkSafeLine) && !(sink.name === 'dom-inject' && domExtraSinkOnLine(sinkSafeLine, raw, jquery))) continue;
         if (sink.not && sink.not.test(sinkSafeLine)) continue;
         // GT-03 (#771): a redirect whose tainted value can only land in the
         // query string, or whose target was verified by a negated guard
         // earlier in the same handler, is not an open redirect.
         let paramOnlyRedirect = false;
-        const useLine = blankToHtmlValue(blankGuardHead(sinkSafeLine, sink), sink, raw);
+        const useLine = blankToHtmlValue(blankGuardHead(sinkSafeLine, sink), sink, raw, jquery);
         if (sink.name === 'redirect') {
           const allRefs = Array.from(tainted).filter((v) => this._lineReferencesVar(useLine, v));
           const refs = allRefs.filter((v) => !redirectSafe.has(v));
@@ -1097,6 +1135,7 @@ class CrossFileTaintModule extends BaseModule {
   _analyseFunctionParamTaint(lines, masked, digestFns) {
     const funcs = new Map();
     const joined = masked.join('\n');
+    const jquery = hasJqueryEvidence(lines.join('\n'), joined);
     const scopes = memoScopes(bindingScopes(joined));
     const lineStart = lineOffsets(masked);
 
@@ -1158,7 +1197,7 @@ class CrossFileTaintModule extends BaseModule {
       // shape (`conn.query(\`...${orderId}\`)`) is seen.
       if (!SUPPRESS_TAINT_OK_RE.test(raw)) {
         for (const sink of SINKS) {
-          if (!sink.re.test(codeLine)) continue;
+          if (!sink.re.test(codeLine) && !(sink.name === 'dom-inject' && domExtraSinkOnLine(codeLine, raw, jquery))) continue;
           if (sink.not && sink.not.test(codeLine)) continue;
           if (sink.name === 'sql-query') {
             const refs = Array.from(activeFn.origin.keys()).filter((v) => this._lineReferencesVar(codeLine, v));
