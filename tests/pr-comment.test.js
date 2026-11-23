@@ -379,7 +379,7 @@ describe('/api/scan/fix writes ONE fix report (it posted up to four, never updat
     assert.ok(body.startsWith(lib.FIX_REPORT_MARKER));
     assert.ok(!body.includes(lib.PR_COMMENT_MARKER), 'a gate scan of the fix PR never overwrites the fix report');
     assert.match(body, /### Verification\n\n● \*\*Passed\*\* — all 3 fixes/);
-    assert.match(body, /### Architecture notes\n\n■ \*\*Failed\*\* — model timed out/);
+    assert.match(body, /### Architecture notes\n\n■ \*\*Failed\*\* — timed out before finishing/);
     assert.match(body, /### Pair review\n\n◌ Not checked — not part of this tier/);
     assert.match(body, /### Confidence\n\n◌ Not checked — this run produced no result for it\./);
     assert.deepStrictEqual(findHueBreaches(body).glyphs, []);

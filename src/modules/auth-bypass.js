@@ -757,7 +757,8 @@ function headerVerifyingGuard(def) {
       const tail = code.slice(open + argText.length + 2, stmts[i][1]).replace(/;/g, '');
       const raw = topArgs(balancedArgs(def, open));
       const hdr = raw.findIndex((x) => PRESENTED_CREDENTIAL_RE.test(x));
-      const other = raw.filter((x, k) => k !== hdr && x.replace(/\s+/g, '') !== '' && x.replace(/\s+/g, '') !== raw[hdr].replace(/\s+/g, ''));
+      // The other argument must be the EXPECTED value: a non-literal, credential-named identifier. A scheme literal or an options object (`parse(h, 'Bearer')`) only checks presence.
+      const other = raw.filter((x, k) => k !== hdr && !/^\s*(?:['"`{[]|-?\d|true\b|false\b|null\b|undefined\b)/.test(x) && CRED_WORD_RE.test(x) && x.replace(/\s+/g, '') !== '' && x.replace(/\s+/g, '') !== raw[hdr].replace(/\s+/g, ''));
       if (!/\S/.test(tail) && hdr !== -1 && other.length > 0) return refusesFailedVerdict(code, stmts[i + 1], d[1]);
     }
     if (/^\s*(?:if\b|return\b|throw\b|try\b|switch\b|for\b|while\b)/.test(t) || callsIn(t).some(callIsEffectful)) return false;

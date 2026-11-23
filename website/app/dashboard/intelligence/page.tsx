@@ -17,6 +17,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import NewScanLink from "@/app/components/NewScanLink";
+import { customerApiError } from "@/app/lib/api-error";
 
 interface IntelligenceData {
   ok: boolean;
@@ -117,13 +118,13 @@ export default function IntelligenceDashboard() {
         setError("Intelligence reads across every scanned codebase, so it is limited to GateTest operators for now. Your own scans are on the Scans tab.");
         setData(null);
       } else if (!json.ok) {
-        setError(json.error || `Lookup failed (${res.status})`);
+        setError(customerApiError(json, `Lookup failed (${res.status})`));
         setData(null);
       } else {
         setData(json);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "request failed");
+      setError(customerApiError(null, "The request failed. Please try again."));
     } finally {
       setLoading(false);
     }

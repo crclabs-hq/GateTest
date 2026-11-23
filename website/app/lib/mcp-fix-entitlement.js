@@ -18,6 +18,7 @@
  */
 
 const { extractKey, keyShapeValid } = require('./mcp-remote-core.cjs');
+const { loggedFailure } = require('./api-error');
 
 /**
  * @param {{ headers: unknown, sql: Function | null, findByApiKey: Function }} deps
@@ -32,7 +33,7 @@ async function verifyMcpFixEntitlement({ headers, sql, findByApiKey }) {
   try {
     row = await findByApiKey(sql, key);
   } catch (err) {
-    return { state: 'not_checked', reason: err && err.message ? err.message : 'subscription lookup failed' };
+    return { state: 'not_checked', reason: loggedFailure('mcp-fix-entitlement', err, 'subscription lookup failed') };
   }
   if (!row || row.status !== 'active') return { state: 'inactive' };
   return { state: 'active', customerEmail: row.customerEmail || null, subscriptionId: row.stripeSubscriptionId || null };
