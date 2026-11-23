@@ -368,7 +368,7 @@ describe('GT-3.12 — consumers of /api/scan/run never read a cut run as passed'
   });
 
   it('the scan page gives a partial scan its next step: rerun, or the support address read from SUPPORT_EMAIL (no refund promise: refunds belong to the owner)', () => {
-    const page = read('website/app/scan/status/page.tsx');
+    const page = read('website/app/scan/status/page.tsx') + read('website/app/scan/status/ScanStatusPanels.tsx'); // the page and the panels it renders
     assert.match(page, /<a className="underline" href=\{`mailto:\$\{SUPPORT_EMAIL\}`\}>\{SUPPORT_EMAIL\}<\/a>/);
     // It sits inside the cut notice, so a full run never shows it.
     assert.match(page, /\{cut && \(\s+<div role="status"[\s\S]*?Rerun the scan, or contact[\s\S]*?<\/div>\s+\)\}/);
@@ -377,7 +377,7 @@ describe('GT-3.12 — consumers of /api/scan/run never read a cut run as passed'
   });
 
   it('the scan page, admin Repo Scan tab, watchdog, fleet and watch tick read the cut (source pins; the logic they call is tested above)', () => {
-    const page = read('website/app/scan/status/page.tsx');
+    const page = read('website/app/scan/status/page.tsx') + read('website/app/scan/status/ScanStatusPanels.tsx'); // the page and the panels it renders
     assert.match(page, /const cut = isComplete \? cutOfResponse\(scanResult\) : null;/);
     assert.match(page, /\? \(cut \? \(cut\.status === "NOT_CHECKED" \? "Not Checked" : "Partial Scan"\) : "All Clear"\)/, 'no "All Clear" on a cut run');
     assert.match(page, /\(scanResult\?\.totalIssues \|\| 0\) === 0 && !cut/, 'no green "passed all checks" card or "Clean across" upsell on a cut run');

@@ -16,6 +16,10 @@ const path = require('path');
 const AccessibilityModule = require('../src/modules/accessibility');
 const { makeTempDir } = require('./helpers/tmp-dir');
 
+// Budgets are CPU time (process.cpuUsage), not the wall clock: on a busy shared runner a
+// linear scan that is descheduled for a second reads as "slow" (CI run 2925: 1708 ms).
+function cpuNow() { const u = process.cpuUsage(); return (u.user + u.system) / 1000; }
+
 function fires(rel, content) {
   const checks = [];
   new AccessibilityModule()._checkLanguageAttribute(rel, content, { addCheck(n, p, d = {}) { checks.push({ n, p, ...d }); } });
@@ -176,9 +180,9 @@ describe('a11y:html-lang — hostile input is linear and bounded', () => {
   const mod = new AccessibilityModule();
   function timed(rel, src) {
     const checks = [];
-    const t = Date.now();
+    const t = cpuNow();
     mod._checkLanguageAttribute(rel, src + '<head></head>', { addCheck(n, p, d = {}) { checks.push({ n, p, ...d }); } });
-    return { ms: Date.now() - t, checks };
+    return { ms: cpuNow() - t, checks };
   }
   for (const [label, rel, src] of [
     ['a 1 MB tag', 'a.html', '<html ' + 'data-a="b" '.repeat(80000) + '>'],
@@ -217,18 +221,18 @@ describe('a11y:html-lang — e-mail evidence reading is linear under emails/ and
         fs.mkdirSync(path.join(root, dir), { recursive: true });
         fs.writeFileSync(path.join(root, dir, 'a.html'), `${body}\n<html><head></head>`);
         const result = { addCheck() {}, addError() {}, addWarning() {}, addInfo() {}, addNotChecked() {}, addSkip() {} };
-        const t = Date.now();
+        const t = cpuNow();
         await new AccessibilityModule().run(result, { projectRoot: root });
-        assert.ok(Date.now() - t < 500, `${label} took ${Date.now() - t} ms`);
+        assert.ok(cpuNow() - t < 500, `${label} took ${cpuNow() - t} ms of CPU`);
       });
     }
   }
   it('the MSO, table and stylesheet-link signals are bounded on their own (isEmailTemplate)', () => {
     const { isEmailTemplate } = require('../src/core/scan-scope');
     for (const body of ['<!--[if '.repeat(100000), '<table '.repeat(100000), '<link '.repeat(100000)]) {
-      const t = Date.now();
+      const t = cpuNow();
       isEmailTemplate('emails/a.html', body);
-      assert.ok(Date.now() - t < 500, `${body.slice(0, 8)} took ${Date.now() - t} ms`);
+      assert.ok(cpuNow() - t < 500, `${body.slice(0, 8)} took ${cpuNow() - t} ms of CPU`);
     }
   });
   it('import reading honours its caps and still finds the real import at the top', () => {

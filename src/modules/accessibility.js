@@ -4,6 +4,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -1377,7 +1378,7 @@ class AccessibilityModule extends BaseModule {
       }
     } catch (err) {
       result.addCheck('a11y:contrast-live', true, {
-        message: `Live contrast check could not complete: ${err.message}`,
+        ...failureDetails('Live contrast check could not complete.', err),
       });
     } finally {
       if (browser) {
