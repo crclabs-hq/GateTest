@@ -92,6 +92,10 @@ describe('precision ratchet — planted controls (copies, never the real files)'
     const demoted = { rules: [{ ruleId: 'x:y', standing: 'unproven', n: 5 }, { ruleId: 'a:b', standing: 'warning', n: 30 }] };
     assert.deepEqual(R.compareStanding(b, demoted), [], 'a demotion is never a loosening');
     assert.equal(R.compareStanding({ rules: [] }, { rules: [{ ruleId: 'n:r', standing: 'proven', n: 0 }] }).length, 1);
+    // A new rule with a control pair starts at warning with no evidence (it had no bar before); without one it may not.
+    assert.deepEqual(R.compareStanding({ rules: [] }, { rules: [{ ruleId: 'n:r', standing: 'warning', controlPair: true, n: 0 }] }), []);
+    assert.equal(R.compareStanding({ rules: [] }, { rules: [{ ruleId: 'n:r', standing: 'warning', controlPair: false, n: 0 }] }).length, 1);
+    assert.equal(R.compareStanding({ rules: [] }, { rules: [{ ruleId: 'n:r', standing: 'proven', controlPair: true, n: 0 }] }).length, 1);
   });
   it('evasion 2: a renamed top-level rules key fails at head and at base (never compares [])', () => {
     const l = ledger();
