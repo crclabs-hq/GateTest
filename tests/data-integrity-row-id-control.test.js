@@ -49,6 +49,12 @@ const FIRE = [
   'JSON.stringify({ refreshToken: r })',
   'JSON.stringify(auth.token)',
   'JSON.stringify({ password: p, userId: u.id })',
+  'JSON.stringify({ tokenId: req.sessionID ?? null })',
+  'JSON.stringify({ tokenId: auth.token ?? null })',
+  'JSON.stringify({ tokenId: auth.tokenId ?? req.headers.authorization })',
+  'JSON.stringify({ tokenId: row.id ?? process.env.TOKEN_ID })',
+  'JSON.stringify({ token: auth.token ?? null })',
+  'JSON.stringify({ password: p ?? null, tokenId: auth.tokenId ?? null })',
 ];
 const QUIET = [
   'JSON.stringify([...response.headers])',
@@ -58,6 +64,9 @@ const QUIET = [
   'JSON.stringify({ tokenId: auth.tokenId, secretId: row.secretId })',
   'JSON.stringify({ tokenId: auth.tokenId, via: "pat" })',
   'JSON.stringify({ tokenId: auth.tokenId })',
+  'JSON.stringify({ tokenId: auth.tokenId ?? null })',
+  'JSON.stringify({ tokenId: auth?.tokenId ?? null, via: "pat" })',
+  'JSON.stringify({ tokenId: auth.tokenId || undefined })',
   'JSON.stringify({ token_id: row.id })',
   'JSON.stringify({ apiTokenId: auth.apiTokenId, repo })',
   'JSON.stringify({ refreshTokenId: rt.id })',
