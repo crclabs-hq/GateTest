@@ -67,7 +67,7 @@ function hasCredentialTokens(text) {
 /** Function-sized windows: from each line that opens a function to its closing brace. */
 function functionBodies(masked) {
   const out = [];
-  const OPEN_RE = /\b(?:async\s+)?function\b[^(]*\(|=>\s*\{\s*$|\b(?:async\s+)?[A-Za-z_$][\w$]*\s*\([^)]*\)\s*(?::[^{]*)?\{\s*$|\.(?:mutation|query|use)\s*\(\s*async\b/;
+  const OPEN_RE = /\b(?:async\s+)?function\b[^(]*\(|=>\s*\{\s*$|(?<![\w$])(?:async\s+)?[A-Za-z_$][\w$]*\s*\([^)]*\)\s*(?::[^{]*)?\{\s*$|\.(?:mutation|query|use)\s*\(\s*async\b/;
   for (let i = 0; i < masked.length; i += 1) {
     if (!OPEN_RE.test(masked[i])) continue;
     let depth = 0;
@@ -230,7 +230,7 @@ function ownerCheckGates(body, rawKeyVar, setAt, masked) {
     const call = new RegExp(`([A-Za-z_$][\\w$]*)\\s*\\([^()\\n]*\\b${keyVar}\\.${OWNER_FIELD}\\b`).exec(body[j]);
     if (!call || !arg.test(body[j]) || !CHECK_NAME_OK(call[1])) continue;
     const before = body[j].slice(0, call.index);
-    const assigned = /(?:\b(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?$/.exec(before);
+    const assigned = /(?:\b(?:const|let|var)\s+)?(?<![\w$])([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?$/.exec(before);
     let decidedAt = -1;
     if (/\b(?:if|while)\s*\(|!\s*(?:\(\s*)?(?:await\s+)?$|(?:\|\||&&|\?)\s*(?:await\s+)?$|\breturn\s+(?:await\s+)?$/.test(before)) decidedAt = j;
     else if (assigned) {
@@ -255,7 +255,7 @@ function keyDoorOwnerUnchecked(relPath, masked) {
     // Every receiver whose expiry / revocation is read is a candidate key row:
     // a select projection (`expiresAt: apiKeys.expiresAt`) names the table
     // first, but the row the code goes on to trust is the one that sets the principal.
-    const candidates = [...new Set([...text.matchAll(/\b([A-Za-z_$][\w$]*)\.(?:expiresAt|revokedAt|expires_at|revoked_at)\b/g)].map((m) => m[1]))];
+    const candidates = [...new Set([...text.matchAll(/(?<![\w$])\$*([A-Za-z_][\w$]*)\.(?:expiresAt|revokedAt|expires_at|revoked_at)\b/g)].map((m) => m[1]))];
     const hit = candidates.map((v) => ({ keyVar: v, setAt: principalSinkAt(body, v) })).find((c) => c.setAt >= 0);
     if (!hit) continue;
     const { keyVar, setAt } = hit;

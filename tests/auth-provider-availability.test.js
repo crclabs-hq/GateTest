@@ -31,7 +31,7 @@ const ROUTES = [
   ['website/app/api/auth/github/route.ts', 'GitHub'],
   ['website/app/api/auth/gitlab/route.ts', 'GitLab'],
   ['website/app/api/auth/google/route.ts', 'Google'],
-  ['website/app/api/auth/gluecron/route.ts', 'Gluecron'],
+  ['website/app/api/auth/gluecron/route.ts', 'Merjax'],
 ];
 
 describe('sign-in providers — never offer a button that 503s', () => {

@@ -138,7 +138,7 @@ const LITERAL_SLEEP_RES = [
 //     to the comparison is the tell; an HTTP status code is never `++`'d.
 //   - a wall-clock deadline compare — `Date.now() < deadline`.
 const COUNTER_BOUND_EXIT_RE =
-  /\b[A-Za-z_$][\w$]*\s*(?:\+\+|--)\s*[<>]=?\s*(?:[A-Za-z_$][\w$]*|\d+)\b[^\n;]*(?:throw|break|return|continue)\b/;
+  /(?<![\w$])\$*[A-Za-z_][\w$]*\s*(?:\+\+|--)\s*[<>]=?\s*(?:[A-Za-z_$][\w$]*|\d+)\b[^\n;]*(?:throw|break|return|continue)\b/;
 const DEADLINE_BOUND_RE = /\bDate\.now\s*\(\s*\)\s*[<>]=?\s*[A-Za-z_$][\w$]*/;
 
 // #771 GT-07 residual: the bound is often a plain comparison whose counter is
@@ -331,7 +331,7 @@ function retryBound(head, fileText) {
  * Returns { attempts: N } | { deadline: true } | null.
  */
 function bodyBound(body, fileText) {
-  const cmp = /\b([A-Za-z_$][\w$]*)\s*(<=|<)\s*([A-Za-z_$][\w$]*|\d[\d_]*)\b/g;
+  const cmp = /(?<![\w$])\$*([A-Za-z_][\w$]*)\s*(<=|<)\s*([A-Za-z_$][\w$]*|\d[\d_]*)\b/g;
   let m;
   while ((m = cmp.exec(body)) !== null) {
     const name = m[1].replace(/\$/g, '\\$');
@@ -371,8 +371,23 @@ const TARGETED_CONTINUE_RE = /\bif\s*\([^\n]*?(?:\bcode\b|\bstatus\b|\berrno\b|\
 
 // Calls that only transform the value in hand: failing them is a bad ITEM, retrying them changes nothing.
 const PURE_CALL_RE = /\b(?:JSON\.parse|parse[A-Z]\w*|Number|String|Boolean|BigInt|decodeURIComponent|decodeURI|atob|Buffer\.from|new\s+URL|Date\.parse)\s*\(/g;
+// `(?<![\w$])\$*[A-Za-z_][\w$.]*\s*\(` as a regex starts at every identifier of a dotted chain and re-reads the chain from each (64 KB of
+// `a.b.c.` took four seconds). Every start in a `[\w$.]` token shares the token's end, so the token is read once: a call is named when
+// the token is followed by `(` and some identifier in it begins with a letter or `_` (after its `$`s).
+const CALL_TOKEN_RE = /[\w$.]+/g;
+const OPEN_PAREN_RE = /\s*\(/y;
+const IDENT_START_RE = /(?<![\w$])\$*[A-Za-z_]/;
+function namesACall(text) {
+  CALL_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = CALL_TOKEN_RE.exec(text)) !== null) {
+    OPEN_PAREN_RE.lastIndex = CALL_TOKEN_RE.lastIndex;
+    if (OPEN_PAREN_RE.test(text) && IDENT_START_RE.test(m[0])) return true;
+  }
+  return false;
+}
 function reattemptsAnOperation(attempt) {
-  return /\bawait\b/.test(attempt) || /\b[A-Za-z_$][\w$.]*\s*\(/.test(attempt.replace(PURE_CALL_RE, ' '));
+  return /\bawait\b/.test(attempt) || namesACall(attempt.replace(PURE_CALL_RE, ' '));
 }
 
 /** Does the loop re-attempt the SAME operation after it fails? */
@@ -391,7 +406,7 @@ function inputChangesEachAttempt(rawBody, head) {
   // a fresh value counts only where the retried call receives it: directly in the try block, or through a name assigned from it
   const fresh = (text) => FRESH_INPUT_RE.test(text) || Boolean(counterRe && counterRe.test(text) && /[?+`]/.test(text));
   if (fresh(attempt)) return true;
-  for (const m of rawBody.matchAll(/\b(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?!=)([^;]{0,400})/g)) {
+  for (const m of rawBody.matchAll(/(?<![\w$])(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?!=)([^;]{0,400})/g)) {
     if (fresh(m[2]) && new RegExp(String.raw`(?<![\w$.])${m[1].replace(/\$/g, '\\$')}(?![\w$])`).test(attempt)) return true;
   }
   return false;

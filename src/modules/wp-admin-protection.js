@@ -37,6 +37,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { readBoundedText } = require('../core/bounded-body');
 const { blockedReason, addNotChecked } = require('./wp-probe-judge');
@@ -144,7 +145,7 @@ class WpAdminProtectionModule extends BaseModule {
       loginProbeFailed = true;
       result.addCheck('wp-admin-protection:login-probe-error', true, {
         severity: 'info',
-        message: `Could not probe /wp-login.php: ${err.message || err}`,
+        ...failureDetails('Could not probe /wp-login.php.', err),
       });
     }
 
@@ -217,7 +218,7 @@ class WpAdminProtectionModule extends BaseModule {
       adminProbeFailed = true;
       result.addCheck('wp-admin-protection:admin-probe-error', true, {
         severity: 'info',
-        message: `Could not probe /wp-admin/: ${err.message || err}`,
+        ...failureDetails('Could not probe /wp-admin/.', err),
       });
     }
     if (adminStatus >= 200 && adminStatus < 300) {

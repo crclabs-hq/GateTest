@@ -20,6 +20,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { loadTsRoute, ROOT } = require('./helpers/load-ts-route');
 const { makeTempDir } = require('./helpers/tmp-dir');
+const { loadHealthReader } = require('./helpers/platform-health-reader');
 const { computePlatformHealth, HEALTH_REASONS, HEALTH_NOTES } = require('../website/app/lib/platform-health.js');
 
 const ok = { status: 'ok' };
@@ -29,6 +30,9 @@ describe('the ai check: a quiet day is unverified, not unhealthy', () => {
   const run = (ai, extra = {}) => computePlatformHealth({ verdict: checks({ ai: { status: ai }, ...extra }), backups: { status: 'ok' } });
   it('ai unknown (no call in the window): still healthy, with the informational note and no reason', () => {
     assert.deepEqual(run('unknown'), { healthy: true, healthReasons: [], healthNotes: ['ai_unverified'] });
+  });
+  it('ai not-checked (the deep verdict third state): same as unknown, healthy with the note', () => {
+    assert.deepEqual(run('not-checked'), { healthy: true, healthReasons: [], healthNotes: ['ai_unverified'] });
   });
   it('ai ok: healthy, no notes', () => {
     assert.deepEqual(run('ok'), { healthy: true, healthReasons: [], healthNotes: [] });
@@ -52,7 +56,7 @@ describe('the ai check: a quiet day is unverified, not unhealthy', () => {
     assert.deepEqual(r, { healthy: false, healthReasons: ['backups_not_checked'], healthNotes: ['ai_unverified'] });
   });
   it('notes are a fixed list and never appear as reasons', () => {
-    assert.deepEqual(HEALTH_NOTES, ['ai_unverified']);
+    assert.deepEqual(HEALTH_NOTES, ['ai_unverified', 'self_scan_stale', 'self_scan_not_checked']);
     assert.ok(!HEALTH_REASONS.includes('ai_unverified'));
   });
 });
@@ -101,7 +105,6 @@ describe('computePlatformHealth', () => {
 
 describe('the route', () => {
   function route({ required, backups, throws = false }) {
-    const compose = require('../website/app/lib/health-composite.js').composeHealth;
     return loadTsRoute('app/api/platform-status/route.ts', {
       'next/server': { NextResponse: { json: (body, init) => ({ body, init }) } },
       '@/app/lib/platform-siblings': { siblingUrlMap: () => ({}) },
@@ -109,17 +112,12 @@ describe('the route', () => {
       '@/app/lib/tallrig-push-event-store': { lastTallrigDeploy: () => null },
       '@/app/lib/pull-deploy-status': { readLastPullDeploy: () => ({ result: 'up-to-date' }) },
       '@/app/lib/engine-build': { buildStamp: () => ({ version: '1.63.0', commit: 'a'.repeat(40), builtAt: 'now' }) },
-      '@/app/lib/backup-status': { readBackupStatus: () => backups },
       '@/app/lib/db-health': { readOldestTransactionAge: async () => ({ checked: true }) },
       '@/app/lib/migrate/status': { readSchemaStatus: async () => ({ status: 'current' }) },
       '@/app/lib/migrate/adapter': { fromSql: () => ({}) },
       // ADR-015 section 8.4: the console migrations beside `schema` (read-only, never throws).
       '@/app/lib/control/migrate': { readConsoleSchemaStatus: async () => ({ status: 'current', applied: 1, latest: '0001_control_audit.sql' }) },
-      '@/app/lib/platform-health': require('../website/app/lib/platform-health.js'),
-      '@/app/lib/health-deep': {
-        getRequiredCheckResults: async () => { if (throws) throw new Error('cache layer down'); return required; },
-        composeHealth: compose,
-      },
+      '@/app/lib/platform-health-read': loadHealthReader({ required, backups, throws }),
     }).GET();
   }
   const READING = (s) => ({ status: s, latencyMs: 1, reason: 'x' });

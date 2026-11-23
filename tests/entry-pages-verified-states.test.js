@@ -51,7 +51,7 @@ describe('D05 checkout success verifies the session server-side', () => {
     assert.match(src, /\/checkout\/success\/verify\?session_id=/);
     for (const s of ['not_found', 'unpaid', 'expired', 'not_checked']) assert.match(src, new RegExp(s));
     assert.match(src, /Check again/);
-    assert.match(read('checkout/success/verify/route.ts'), /no-store/);
+    assert.match(read('checkout/success/verify-core.js'), /no-store/);
   });
 });
 

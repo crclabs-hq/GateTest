@@ -108,8 +108,8 @@ describe('Gluecron-hosted job: no GitHub host is ever contacted', () => {
         assert.deepEqual(githubUrls, []);
         assert.strictEqual(global.__GT_SNAPSHOT_CALLS__, 0, 'no GitHub archive attempt');
         assert.ok(t.calls.every((u) => u.startsWith('git.example.test')), t.calls.join(' '));
-        if (ping === 404) assert.match(end, /repository not found on Gluecron/);
-        else if (ping === 401) assert.match(end, /Gluecron rejected GateTest's credential \(HTTP 401\)/);
+        if (ping === 404) assert.match(end, /repository not found on Merjax/);
+        else if (ping === 401) { assert.match(end, /its own access to the git host was refused.*on our side/); assert.strictEqual(auth.serverCredentialRejected, true, 'typed as OUR token refused (retryable)'); }
         else assert.notEqual(end, 'LOADED', 'a refused host ends unreadable, never a scan of other content');
         if (ping === 429) assert.match(end, /HTTP 429/);
       });
@@ -238,11 +238,11 @@ describe('runScan takes the host from the job URL and never loads when Gluecron 
     assert.equal(spy.load[0][4].host, 'gluecron');
   });
   it('gluecron.com URL with the ping refused as 404/401 (token null): no load is attempted', async () => {
-    const spy = { auth: [], load: [], authResult: { token: null, source: 'none', error: 'repository not found on Gluecron (check the owner and name): o/r' } };
+    const spy = { auth: [], load: [], authResult: { token: null, source: 'none', error: 'repository not found on Merjax (check the owner and name): o/r' } };
     const res = await runScanWith(spy)('https://gluecron.com/o/r', 'quick', {});
     assert.equal(spy.load.length, 0);
     assert.equal(res.status, 'failed');
-    assert.match(res.error, /repository not found on Gluecron/);
+    assert.match(res.error, /repository not found on Merjax/);
   });
   it('a github.com URL passes host "github" to resolveRepoAuth and loadRepoFiles (Gluecron never consulted)', async () => {
     const spy = { auth: [], load: [], authResult: { token: PAT, source: 'github-pat' } };

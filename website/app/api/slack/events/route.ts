@@ -53,7 +53,7 @@ async function postToResponseUrl(responseUrl: string, payload: unknown): Promise
     }, { follow: false });
   } catch { /* error-ok: best-effort reply to Slack; the scan result is already stored */ }
 }
-import { FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -92,7 +92,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       slashResponse(
         "*GateTest slash commands:*\n" +
         "`/gatetest scan <github-url>`  — Quick scan of a repo (4 core modules, ~8s)\n" +
-        `\`/gatetest scan <github-url> full\`  — Full scan (${FULL_SCAN_MODULES}-module repository suite)\n` +
+        `\`/gatetest scan <github-url> full\`  — Full scan (${HOSTED_FULL_SCAN_MODULES}-module repository suite)\n` +
         "`/gatetest scan <github-url> smart`  — Diff-aware smart scan (auto-selects relevant modules)\n" +
         "`/gatetest status`  — Platform health check\n" +
         "`/gatetest help`  — This message\n\n" +
