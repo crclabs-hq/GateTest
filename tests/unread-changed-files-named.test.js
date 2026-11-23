@@ -35,7 +35,7 @@ const MIB = `${DEFAULT_MAX_FILE_BYTES / (1024 * 1024)} MiB`;
 test('count 1: the path is named with its reason on the payload, the comment and the status text', () => {
   const r = scan(false, { count: 1, paths: unreadable(1), byReason: NOT_READABLE });
   const p = payload(r);
-  assert.deepEqual(p.changedUnread, { count: 1, paths: [{ path: 'assets/blob-0.bin', reason: 'binary, or over the per-file limit' }], truncated: false });
+  assert.deepEqual(p.changedUnread, { count: 1, paths: [{ path: 'assets/blob-0.bin', reason: 'binary, or over the per-file limit', action: `text files over ${MIB} are not read (keep it under, or split it); binary files are never read` }], truncated: false });
   const c = comment(r);
   assert.match(c, /Not judged — this file changed in this PR was not read/);
   assert.ok(c.includes(`\`assets/blob-0.bin\` — binary, or over the per-file limit; text files over ${MIB} are not read (keep it under, or split it); binary files are never read`));
@@ -140,4 +140,12 @@ test('non-string path entries are skipped and counted in "and N more", never pri
   assert.match(c, /^> - and 3 more$/m);
   assert.equal(payload(r).changedUnread.paths.length, 1);
   assert.equal(payload(r).changedUnread.truncated, true);
+});
+
+test('the payload action is the one the PR comment prints, on every entry (one source)', () => {
+  for (const r of [scan(false, { count: 1, paths: unreadable(1), byReason: NOT_READABLE }), scan(false, { count: 1, paths: ['src/late.js'], byReason: { 'file-cap': 1 } })]) {
+    const e = payload(r).changedUnread.paths[0];
+    assert.ok(typeof e.action === 'string' && e.action.length > 0);
+    assert.ok(comment(r).includes(`${e.reason}; ${e.action}`));
+  }
 });

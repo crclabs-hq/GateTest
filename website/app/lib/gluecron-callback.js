@@ -310,7 +310,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     ...(echoedEventId ? { eventId: echoedEventId } : {}),
     // The changed files this scan could not read, named (additive; present only when `changedAllRead` is false
     // with a known count): `paths` is capped, `truncated` when `count` is larger. Same host, same repo's own paths.
-    ...(unreadChanged ? { changedUnread: { count: unreadChanged.count, paths: unreadChanged.paths.map((x) => ({ path: x.path, reason: x.reason })), truncated: unreadChanged.truncated } } : {}),
+    ...(unreadChanged ? { changedUnread: { count: unreadChanged.count, paths: unreadChanged.paths.map((x) => ({ path: x.path, reason: x.reason, action: x.action })), truncated: unreadChanged.truncated } } : {}),
     // Structured read-partial facts, present only for a read-partial scan: the
     // host matches on this, not on the summary text.
     ...(verdict.readPartial ? { readPartial: verdict.readPartial } : {}),
