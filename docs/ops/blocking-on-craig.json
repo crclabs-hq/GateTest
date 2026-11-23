@@ -1832,8 +1832,8 @@
       "id": "wording-yes-no-pr-9860-public-claims-2026-11-23",
       "title": "Wording decision, yes or no: PR 9860 (public claims)",
       "since": "2026-11-23",
-      "unblocks": "A public-copy change that is a brand and marketing decision (Boss Rule 8). Reported 2026-11-23 by the lead session; not re-measured by the writer of this entry. The PR now merges cleanly at 26599627; it is unarmed and waits for your word.",
-      "step": "Read the PR on Merjax (ccantynz/gatetest 9860) and reply yes or no on the wording.",
+      "unblocks": "A public-copy change that is a brand and marketing decision (Boss Rule 8). Reported 2026-11-23 by the lead session; not re-measured by the writer of this entry. Update from the lead session 2026-11-23 (as reported, not re-read by the writer): the PR (head dacd52aa5, branch fix/public-site-claims-and-layout) passed code review and is held (merge hold, scope \"craig: brand copy\"); its body says some positioning wording on /developers, /mcp and the CWE pages needs your yes or no. You read the page-copy diff, then the lead re-arms. (Earlier note: it merged cleanly at 26599627 and was unarmed.)",
+      "step": "Read the page-copy diff of PR 9860 on Merjax (ccantynz/gatetest) and reply yes or no on the /developers, /mcp and CWE wording; the lead then re-arms.",
       "where": "Merjax ccantynz/gatetest PR 9860",
       "priority": 2,
       "done": false
