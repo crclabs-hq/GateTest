@@ -128,19 +128,26 @@ const DECL_RE = new RegExp(`\\b(const|let|var)\\s+(${ID_RE}\\s*=[^;\\n]*)`, 'g')
 const DECLARATOR_SPLIT_RE = new RegExp(`,(?=\\s*${ID_RE}\\s*=)`);
 const ONE_DEAD_RE = new RegExp(`^\\s*(${ID_RE})\\s*=\\s*${DEAD_VALUE}\\s*$`);
 
-function reassigned(text, name) {
-  const n = name.replace(/\$/g, '\\$');
-  const assign = new RegExp(`(?<![\\w$.])${n}\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)|(?:\\+\\+|--)\\s*${n}\\b|(?<![\\w$.])${n}\\s*(?:\\+\\+|--)`, 'g');
-  return (text.match(assign) || []).length > 1;
+const ASSIGN_RE = new RegExp(`(?<![\\w$.])(${ID_RE})\\s*(?:\\*\\*|<<|>>>?|&&|\\|\\||\\?\\?|[-+*/%&|^])?=(?!=)|(?:\\+\\+|--)\\s*(${ID_RE})\\b|(?<![\\w$.])(${ID_RE})\\s*(?:\\+\\+|--)`, 'g');
+
+/** One pass: how many times each name is assigned, incremented or decremented (a declaration counts once). */
+function assignCounts(text) {
+  const counts = new Map();
+  for (const m of text.matchAll(ASSIGN_RE)) {
+    const name = m[1] || m[2] || m[3];
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  return counts;
 }
 
 /** Names declared once as a falsy literal: `const`, or `let`/`var` that is never reassigned; multi-declarator lists included. */
 function deadNames(text) {
   const names = [];
+  let counts = null;
   for (const m of text.matchAll(DECL_RE)) {
     for (const part of m[2].split(DECLARATOR_SPLIT_RE)) {
       const one = part.match(ONE_DEAD_RE);
-      if (one && (m[1] === 'const' || !reassigned(text, one[1]))) names.push(one[1]);
+      if (one && (m[1] === 'const' || !(((counts = counts || assignCounts(text)).get(one[1]) || 0) > 1))) names.push(one[1]);
     }
   }
   return names;

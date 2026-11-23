@@ -9,7 +9,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { screenSecurityRegressions, engineFindings, NOT_APPLIED_SECURITY, NOT_CHECKED_SECURITY } = require('../website/app/lib/fix-security-regression');
+const { screenSecurityRegressions, engineFindings, removedGuard, NOT_APPLIED_SECURITY, NOT_CHECKED_SECURITY } = require('../website/app/lib/fix-security-regression');
 
 const FILE = 'src/routes/data.js';
 
@@ -304,5 +304,17 @@ describe('bypass 2b: aliases of the Function constructor', () => {
     await quiet(BASE, withBody("Reflect.construct(Function, ['return 1'])();"));
     const old = withBody('Function(req.body.x)();');
     await quiet(old, `${old}// tidy\n`);
+  });
+});
+
+describe('dead-guard folding stays linear', () => {
+  it('10,000 `let vN = false;` declarations cost no more than linear in N (guard check, CPU time)', () => {
+    const { assertNotSuperlinear } = require('./helpers/bounded-work');
+    const guard = 'function guard(req, res, next) { if (!req.user) return res.status(401).end(); next(); }\n';
+    assertNotSuperlinear(assert, 'removedGuard over N dead lets', (n) => {
+      const decls = Array.from({ length: n }, (_, i) => `let v${i} = false;`).join('\n');
+      const after = `${decls}\n${guard}`;
+      return () => removedGuard(guard, after);
+    }, { sizes: [2500, 10000] });
   });
 });
