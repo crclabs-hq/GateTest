@@ -36,10 +36,94 @@ import {
   type Cycle,
 } from "./arena-state";
 import { selectProofTone } from "../lib/testing-proof-tone";
+import { observedCadence, type ObservedCadence } from "./cadence";
 import { siteUrl } from "@/app/lib/site-url";
 
 export const revalidate = 60;
 
+<<<<<<< Updated upstream
+=======
+interface Cycle {
+  patternId: string | null;
+  bugPr: PullRequest;
+  fixPr: PullRequest | null;
+  injectedAt: string;
+  fixOpenedAt: string | null;
+  mergedAt: string | null;
+  timeToFixMs: number | null;
+  outcome: "fixed" | "fix-pending" | "fix-failed" | "no-fix-yet";
+}
+
+// Extract pattern id from the injector's PR body marker.
+function extractPatternId(body: string | null): string | null {
+  if (!body) return null;
+  const match = body.match(/arena-cycle-marker pattern=([a-z0-9-]+)/);
+  return match ? match[1] : null;
+}
+
+function buildCycles(prs: PullRequest[]): Cycle[] {
+  // Bug PRs are titled `arena(bug): <id>`; fix PRs come from ai-ci-fixer
+  // and are titled `fix(ai-ci-fixer): ...` or `arena(fix): ...`.
+  const bugPrs = prs.filter((p) => /^arena\(bug\):/.test(p.title));
+  const fixPrs = prs.filter((p) =>
+    /^(fix\(ai-ci-fixer\)|ai-ci-fixer:|arena\(fix\))/.test(p.title),
+  );
+
+  return bugPrs.slice(0, 40).map((bug) => {
+    const patternId = extractPatternId(bug.body);
+    // Find the closest-in-time fix PR opened AFTER this bug PR.
+    const bugTime = new Date(bug.created_at).getTime();
+    const candidate = fixPrs
+      .filter((f) => new Date(f.created_at).getTime() > bugTime)
+      .sort(
+        (a, b) =>
+          new Date(a.created_at).getTime() - new Date(b.created_at).getTime(),
+      )[0];
+
+    const fixOpenedAt = candidate?.created_at ?? null;
+    const mergedAt = candidate?.merged_at ?? null;
+    const timeToFixMs =
+      candidate && bugTime
+        ? new Date(candidate.created_at).getTime() - bugTime
+        : null;
+
+    let outcome: Cycle["outcome"];
+    if (mergedAt) outcome = "fixed";
+    else if (candidate && candidate.state === "open") outcome = "fix-pending";
+    else if (candidate && candidate.state === "closed") outcome = "fix-failed";
+    else outcome = "no-fix-yet";
+
+    return {
+      patternId,
+      bugPr: bug,
+      fixPr: candidate ?? null,
+      injectedAt: bug.created_at,
+      fixOpenedAt,
+      mergedAt,
+      timeToFixMs,
+      outcome,
+    };
+  });
+}
+
+function formatDuration(ms: number | null): string {
+  if (ms === null || Number.isNaN(ms)) return "—";
+  if (ms < 60_000) return `${Math.round(ms / 1000)}s`;
+  if (ms < 3_600_000) return `${Math.round(ms / 60_000)} min`;
+  return `${Math.round(ms / 3_600_000)} hr`;
+}
+
+/** The measured cadence, in words. Never a schedule we cannot read. */
+function cadenceSentence(c: ObservedCadence): string {
+  if (c.latestAgeMs === null) return "";
+  const latest = `The latest cycle started ${formatRelative(new Date(Date.now() - c.latestAgeMs).toISOString())}.`;
+  if (c.medianGapMs === null) return latest;
+  const usual = `Over the last ${c.gaps + 1} cycles, new ones started about every ${formatDuration(c.medianGapMs)}.`;
+  const stopped = c.stalled ? " That is much longer than the usual gap: the loop looks stopped." : "";
+  return `${usual} ${latest}${stopped}`;
+}
+
+>>>>>>> Stashed changes
 function formatRelative(iso: string): string {
   const diffMs = Date.now() - new Date(iso).getTime();
   if (diffMs < 0) return "just now";
@@ -55,7 +139,11 @@ export const metadata = {
   alternates: { canonical: siteUrl("/testing") },
   title: "Testing — live arena | GateTest",
   description:
+<<<<<<< Updated upstream
     "Seeded bugs in GateTest's public arena repo and the automated fixes for them, read live. Every cycle is public, including the ones where no fix has landed.",
+=======
+    "GateTest's arena repo gets bugs injected and the ai-ci-fixer opens the PR with the fix. Every cycle is public, and the cadence shown is measured from the cycles, not promised. This page is the receipts.",
+>>>>>>> Stashed changes
 };
 
 export default async function TestingPage() {
@@ -83,9 +171,15 @@ export default async function TestingPage() {
 }
 
 function renderArena(prs: PullRequest[], staleNotice: string | null) {
+<<<<<<< Updated upstream
   const { cycles, stats, state, cadenceMs } = classifyArena(prs);
   const fixerIdle = state === "fixer-idle";
   const cadence = cadenceSentence(cadenceMs);
+=======
+  const cycles = buildCycles(prs);
+  const stats = aggregate(cycles);
+  const cadence = observedCadence(cycles.map((c) => c.injectedAt));
+>>>>>>> Stashed changes
 
   if (state === "no-cycles") {
     return <WarmingUpState repo={ARENA_REPO} />;
@@ -115,7 +209,11 @@ function renderArena(prs: PullRequest[], staleNotice: string | null) {
         title="Watch the auto-fix loop, live."
         lede={
           <>
+<<<<<<< Updated upstream
             Bugs are injected into{" "}
+=======
+            A bug is injected into{" "}
+>>>>>>> Stashed changes
             <a
               href={`https://github.com/${ARENA_REPO}`}
               className="text-accent hover:underline font-mono"
@@ -124,10 +222,15 @@ function renderArena(prs: PullRequest[], staleNotice: string | null) {
             >
               {ARENA_REPO}
             </a>
+<<<<<<< Updated upstream
             {fixerIdle
               ? ", and an automated fixer is meant to open the PR with the fix. Nothing here is curated: this is the live data feed, including the stretches where nothing is being fixed."
               : ", and an automated fixer opens the PR with the fix. Nothing here is curated: this is the live data feed."}{" "}
             {cadence}
+=======
+            , and the ai-ci-fixer opens the PR with the fix. Nothing here is
+            curated — this is the live data feed. {cadenceSentence(cadence)}
+>>>>>>> Stashed changes
           </>
         }
       />
@@ -302,7 +405,12 @@ function WarmingUpState({ repo }: { repo: string }) {
           <>
             The arena repo{" "}
             <code className="text-accent font-mono">{repo}</code> exists, but no cycles
+<<<<<<< Updated upstream
             have run yet. The first cycle appears here once a bug has been injected.
+=======
+            have run yet. No cycle is recorded, so nothing is claimed about
+            when one will start.
+>>>>>>> Stashed changes
           </>
         }
         actions={

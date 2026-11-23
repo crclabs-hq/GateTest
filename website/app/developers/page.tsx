@@ -7,11 +7,20 @@
 
 import Link from "next/link";
 import { ACTION_USES, distribution } from "@/app/lib/distribution";
-// Version + module count come from the generated stats, never typed here.
-// This demo line read "v1.59.0 — N modules" while the CLI printed v1.61.0.
+// Module count comes from the generated stats, never typed here. The version
+// is the one a customer gets from npm (released.json, scripts/record-released-version.js),
+// the same reading /changelog prints: the repository's own version can be a
+// prepared release that is not published yet. The demo line once read
+// "v1.59.0 — N modules" while the CLI printed v1.61.0.
 import siteStats from "../data/site-stats.json";
+<<<<<<< Updated upstream
 import sampleRun from "../data/developers-sample-run.json";
 import { REPO_SCAN_TIER_COUNT, SUBSCRIPTION_TIER_COUNT } from "@/app/lib/public-facts";
+=======
+import { REPO_SCAN_TIER_COUNT, SUBSCRIPTION_PLAN_COUNT } from "@/app/lib/public-facts";
+import { TIERS } from "@/app/lib/checkout-tiers";
+import released from "../data/released.json";
+>>>>>>> Stashed changes
 import { defaultStats } from "../components/site/StatTiles";
 import { Hero, Section, Card, Terminal } from "../components/v2";
 import CopyButton from "../components/CopyButton";
@@ -70,6 +79,7 @@ const CATCHES = [
   { title: "Cron expression bugs", desc: "Invalid field ranges, impossible dates (Feb 30), typo aliases (@weely). The silent-failure class nobody checks.", tag: "cronExpression" },
 ];
 
+<<<<<<< Updated upstream
 // The sample is a verbatim capture of a real run (scripts/capture-developers-sample.js
 // writes data/developers-sample-run.json: command, version, commit, date, output).
 // Nothing here is typed: the page only classifies each captured line for styling.
@@ -83,6 +93,26 @@ function lineKind(text: string): string {
 }
 const TERMINAL_LINES = sampleRun.lines.map((text) => ({ t: text.trim() === "" ? "sep" : lineKind(text), text }));
 const SAMPLE_GATE = sampleRun.lines.find((l) => /GATE:/.test(l))?.trim() ?? "";
+=======
+const TERMINAL_LINES = [
+  { t: "cmd",  text: "$ gatetest scan --suite quick --diff" },
+  { t: "info", text: `  GateTest v${released.version || siteStats.version} — ${siteStats.modules.total} modules loaded` },
+  { t: "info", text: "  Scanning 14 changed files vs main..." },
+  { t: "pass", text: "  [PASS] syntax" },
+  { t: "pass", text: "  [PASS] lint" },
+  { t: "fail", text: "  [FAIL] secrets        — 2 issues" },
+  { t: "fail", text: "  [FAIL] asyncIteration — 1 issue" },
+  { t: "sep",  text: "" },
+  { t: "err",  text: "  ERR  secrets › src/billing/stripe.ts:47" },
+  { t: "dim",  text: "       STRIPE_SECRET_KEY older than 90 days — rotate now" },
+  { t: "err",  text: "  ERR  secrets › .github/workflows/deploy.yml:12" },
+  { t: "dim",  text: "       Unpinned action + write GITHUB_TOKEN + shell injection" },
+  { t: "warn", text: "  WARN asyncIteration › src/jobs/process.ts:83" },
+  { t: "dim",  text: "       forEach(async ...) — errors swallowed, events out of order" },
+  { t: "sep",  text: "" },
+  { t: "sum",  text: "  3 issues · 2 errors · 1 warning · 8.3s" },
+];
+>>>>>>> Stashed changes
 
 // Severity is carried by the word ([PASS], [FAIL], ERR, WARN) and by weight,
 // never by a warm or green hue (design law). The accent marks a pass only.
@@ -107,9 +137,9 @@ export default function DevelopersPage() {
       <Section wrap={false}>
         <div className="v2-wrap">
           <Hero
-            kicker={`${modules} modules · ${REPO_SCAN_TIER_COUNT} scan tiers · ${SUBSCRIPTION_TIER_COUNT} subscriptions`}
+            kicker={`${modules} modules · ${REPO_SCAN_TIER_COUNT} scan tiers · ${SUBSCRIPTION_PLAN_COUNT} subscriptions`}
             title={<>The QA gate your CI is missing.</>}
-            lede="GateTest catches the bug patterns that slip through code review — race conditions, money stored in floats, secrets past rotation, async-iteration footguns, CI supply-chain vectors. One gate. Real findings. Auto-fix PR on every failure."
+            lede={`GateTest catches the bug patterns that slip through code review — race conditions, money stored in floats, secrets past rotation, async-iteration footguns, CI supply-chain vectors. One gate. Real findings. Auto-fix PRs come with ${TIERS.scan_fix.name} and ${TIERS.nuclear.name}, or from the Action on your own AI key.`}
             actions={
               <>
                 <Link href="/scan/preview" className="v2-btn v2-btn-primary">Free preview scan</Link>

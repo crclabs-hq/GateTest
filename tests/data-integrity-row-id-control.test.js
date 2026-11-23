@@ -55,6 +55,8 @@ const FIRE = [
   'JSON.stringify({ tokenId: row.id ?? process.env.TOKEN_ID })',
   'JSON.stringify({ token: auth.token ?? null })',
   'JSON.stringify({ password: p ?? null, tokenId: auth.tokenId ?? null })',
+  'JSON.stringify(f(user.password, auth.tokenId ?? null))',
+  'JSON.stringify(f(payload.details, auth.token ?? null))',
 ];
 const QUIET = [
   'JSON.stringify([...response.headers])',
@@ -65,6 +67,10 @@ const QUIET = [
   'JSON.stringify({ tokenId: auth.tokenId, via: "pat" })',
   'JSON.stringify({ tokenId: auth.tokenId })',
   'JSON.stringify({ tokenId: auth.tokenId ?? null })',
+  // Merjax PR 9870 src/routes/hooks.ts:1099 (the real line; a helper call, not an object literal).
+  // `payload.details` carries no credential word and is judged on its own text; only a
+  // credential-named argument keeps the call loud (see the FIRE rows).
+  'JSON.stringify(patGateRunDetails(payload.details, auth.tokenId ?? null))',
   'JSON.stringify({ tokenId: auth?.tokenId ?? null, via: "pat" })',
   'JSON.stringify({ tokenId: auth.tokenId || undefined })',
   'JSON.stringify({ token_id: row.id })',

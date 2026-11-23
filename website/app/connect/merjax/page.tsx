@@ -6,10 +6,18 @@ import { GLUECRON_DOOR } from "@/app/lib/gluecron-door";
 import { siteUrl } from "@/app/lib/site-url";
 
 /**
+<<<<<<< Updated upstream
  * /connect/merjax — the Merjax door (was /connect/gluecron, which now redirects here; onboarding audit 2026-10-08,
  * docs/onboarding-audit/05-synthesis.md §1 "Install Merjax", §2, §7 PR 9).
  *
  * Until 2026-10-15 the header's "Install Merjax" sent a visitor off-site
+=======
+ * /connect/merjax — the Merjax door (the route was /connect/gluecron until 2026-11-22;
+ * connect/gluecron/page.tsx redirects here) (onboarding audit 2026-10-08,
+ * docs/onboarding-audit/05-synthesis.md §1 "Install Gluecron", §2, §7 PR 9).
+ *
+ * Until 2026-10-15 the header's "Install Gluecron" sent a visitor off-site
+>>>>>>> Stashed changes
  * to gluecron.com, where nothing installs GateTest: a dead end that looked
  * like a working door. This page keeps the visitor here and says the truth
  * in the order §1 asks: the door is closed (the unavailable glyph and its

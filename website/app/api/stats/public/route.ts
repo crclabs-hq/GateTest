@@ -36,6 +36,9 @@ const { weeklyAdoption } = require("@/app/lib/adoption-events") as {
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 const _statsLimiter = dbLimiter({ namespace: "stats-public", preset: "publicApi", failMode: "open" });
 
+/** One sentence for what scans_completed / scans_total / repos_scanned count. */
+const COUNTS_BASIS = "Scans run for an account (the scans table), never a saved free scan. App pull-request and push scans are not counted here.";
+
 export const dynamic = "force-dynamic";
 export const revalidate = 3600; // 1-hour ISR cache
 
@@ -71,8 +74,19 @@ export async function GET(req: NextRequest) {
         repos_scanned: repos,
         avg_score: avgScore,
         scans_ungraded: ungraded,
+<<<<<<< Updated upstream
         avg_score_state: "not_checked",
         avg_score_reason: "scores of public repositories are not aggregated: the paid-scans table records no visibility",
+=======
+        // What these numbers count (walk 2026-11-22: 0 here while /status showed
+        // 885 queued scans in a day): rows of the `scans` table only, i.e. scans
+        // run for an account, never a saved free scan. Pull-request and push scans
+        // through the App live in scan_queue, which holds no repository
+        // visibility, so they are in neither number rather than published
+        // without proof that the repository is public.
+        counts_basis: COUNTS_BASIS,
+        stats_state: "checked",
+>>>>>>> Stashed changes
         ...adoptionFields,
         generated_at: new Date().toISOString(),
       },
@@ -83,14 +97,17 @@ export async function GET(req: NextRequest) {
       }
     );
   } catch {
-    // DB unavailable — return zeros so the UI degrades gracefully
+    // DB unavailable — NOT zeros: an unreadable table is "not checked", never
+    // "no scans" (Doctrine 1). Consumers read `stats_state`.
     return NextResponse.json(
       {
-        scans_completed: 0,
-        scans_total: 0,
-        repos_scanned: 0,
+        scans_completed: null,
+        scans_total: null,
+        repos_scanned: null,
         avg_score: null,
         scans_ungraded: null,
+        counts_basis: COUNTS_BASIS,
+        stats_state: "not_checked",
         ...adoptionFields,
         generated_at: new Date().toISOString(),
         note: "stats unavailable",

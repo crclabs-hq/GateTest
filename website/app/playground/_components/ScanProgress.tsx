@@ -1,6 +1,7 @@
 "use client";
 
 import { useId } from "react";
+import { publicModuleName } from "@/app/lib/module-label";
 import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
 import { moduleLabel } from "@/app/lib/module-label";
 
@@ -81,8 +82,13 @@ export function ScanProgress({ view }: { view: ProgressViewModel }) {
         {view.rows.map((row) => (
           <li key={row.name} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5" data-module={row.name}>
             <span className="font-mono text-foreground">
+<<<<<<< Updated upstream
               {row.name}
               <span className="ml-2 font-sans text-xs text-muted">{moduleLabel(row.name)}</span>
+=======
+              {publicModuleName(row.name)}
+              {labels[row.name] && <span className="ml-2 font-sans text-xs text-muted">{labels[row.name]}</span>}
+>>>>>>> Stashed changes
             </span>
             <StateGlyph state={row.glyph} label={row.word} className="text-xs text-foreground-secondary" />
           </li>
