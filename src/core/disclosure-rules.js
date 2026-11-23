@@ -427,9 +427,23 @@ const ROLE_GATE_RE = /\b(?:is|can)(?:Operator|Admin|Staff|Internal)\b\s*\?/;
 // A caught error, by name or by its `catch (x)` binding — not `result.message`
 // of a value the code built (Tallrig: `message: claimable.message`).
 const ERROR_IDENT_RE = /^(?:err|error|e|ex|cause|caught)$/;
+// `kept.map((e) => ({ message: e.message }))`, `for (const e of rows)`: `e` here
+// is a row the code holds, whose `.message` is a data field (Nyilo's
+// enquiries route returned a visitor's own message). The binding is the
+// evidence; a promise `.catch((e) => …)` is still a caught error.
+function rebindsAsData(name, back) {
+  const id = name.replace(/\$/g, '\\$');
+  const binds = [...back.matchAll(new RegExp(`(?:\\(\\s*|,\\s*)${id}\\s*(?::[^,)=]+)?(?:,[^)]*)?\\)\\s*=>|(?<![\\w$.])${id}\\s*=>|\\bfor\\s*\\(\\s*(?:const|let|var)\\s+${id}\\s+(?:of|in)\\b`, 'g'))]
+    .filter((m) => !/\.(?:catch|then)\(\s*(?:async\s*)?\(?\s*$/.test(back.slice(Math.max(0, m.index - 30), m.index + (m[0].startsWith('(') ? 1 : 0))));
+  if (!binds.length) return false;
+  const lastData = binds[binds.length - 1].index;
+  const lastCatch = Math.max(-1, ...[...back.matchAll(new RegExp(`\\bcatch\\s*\\(\\s*${id}\\b|\\.catch\\(\\s*(?:async\\s*)?\\(?\\s*${id}\\b`, 'g'))].map((m) => m.index));
+  return lastData > lastCatch;
+}
 function isCaughtError(name, lines, i) {
-  if (ERROR_IDENT_RE.test(name)) return true;
   const back = lines.slice(Math.max(0, i - 12), i + 1).join('\n');
+  if (rebindsAsData(name, back)) return false;
+  if (ERROR_IDENT_RE.test(name)) return true;
   return [...back.matchAll(/\bcatch\s*\(\s*([\w$]+)/g)].some((m) => m[1] === name);
 }
 const SANITISE_CALL_RE = /\b\w*(?:safe|saniti[sz]e|redact|scrub)\w*\s*\(/i;
