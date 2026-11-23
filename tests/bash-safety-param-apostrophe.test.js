@@ -94,7 +94,9 @@ describe('bashSafety — apostrophe in a double-quoted parameter expansion', () 
       assert.equal(nc.length, 1);
       assert.equal(nc[0].notChecked, true);
       assert.equal(nc[0].file, 'a.sh');
-      assert.match(nc[0].message, /a\.sh.*boom/);
+      assert.match(nc[0].message, /a\.sh/);
+      assert.doesNotMatch(nc[0].message, /boom/);
+      assert.match(nc[0].diagnostic, /boom/);
       assert.ok(!checks.some((c) => c.name === 'bash-safety-clean'), 'must not report silent-clean');
     } finally {
       shellParamQuote.findApostropheInParamExpansion = original;

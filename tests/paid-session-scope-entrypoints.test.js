@@ -38,6 +38,10 @@ let server; let hostSeen; let ghSeen; let blocked; let stripe; let claims; let s
 function claimsSql() {
   return async (strings, ...v) => {
     const text = strings.join('?').replace(/\s+/g, ' ').trim();
+    // The stored scan the paid fix is bound to (paid-fix-worklist.js): the one finding the request names.
+    if (text.startsWith('SELECT repo_url, status, results FROM scans')) {
+      return [{ repo_url: REPO, status: 'completed', results: [{ name: 'm', status: 'failed', findings: [{ rule: 'r', severity: 'error', message: 'x', file: 'README.md', line: null }] }] }];
+    }
     if (text.startsWith('INSERT INTO paid_session_claims')) {
       const [sid, kind, target, tier, max] = v; const k = `${sid}|${kind}`; const row = claims.get(k);
       if (!row) { claims.set(k, { status: 'running', attempts: 1, target_key: target, tier, claimed_at: Date.now() }); return [{ attempts: 1 }]; }
@@ -63,8 +67,8 @@ function patchHttps() {
       const m = /^\/v1\/(checkout\/sessions|payment_intents)\/([^/?]+)$/.exec(opts.path) || [];
       const store = m[1] === 'checkout/sessions' ? stripe.sessions : stripe.pis;
       if (opts.method === 'POST') for (const [k, val] of new URLSearchParams(body)) { const mm = /^metadata\[(.+)\]$/.exec(k); if (mm && store[m[2]]) store[m[2]].metadata[mm[1]] = val; }
-      const res = new EventEmitter();
-      setImmediate(() => { cb(res); res.emit('data', Buffer.from(JSON.stringify(store[m[2]] || {}))); res.emit('end'); });
+      const res = new EventEmitter(); res.statusCode = 200; // a real reply carries a status; the shared lookup reads it
+      setImmediate(() => { cb(res); res.emit('data', Buffer.from(JSON.stringify(store[m[2]] ? { id: m[2], ...store[m[2]] } : {}))); res.emit('end'); });
     };
     return req;
   };
@@ -96,7 +100,7 @@ function installDoubles(realFetch) {
 beforeEach(async () => {
   installTsRequire();
   hostSeen = []; ghSeen = []; blocked = []; engineCalls = []; claims = new Map(); state = { admin: false };
-  stripe = { sessions: { cs_1: { payment_intent: 'pi_1', customer_email: 'b@example.com', metadata: { tier: 'scan_fix', repo_url: REPO } } }, pis: { pi_1: { status: 'succeeded', metadata: { tier: 'scan_fix', repo_url: REPO } } } };
+  stripe = { sessions: { cs_1: { id: 'cs_1', payment_intent: 'pi_1', customer_email: 'b@example.com', metadata: { tier: 'scan_fix', repo_url: REPO } } }, pis: { pi_1: { id: 'pi_1', status: 'succeeded', metadata: { tier: 'scan_fix', repo_url: REPO } } } };
   server = http.createServer((q, r) => {
     hostSeen.push({ url: q.url, auth: q.headers.authorization || null });
     r.setHeader('content-type', 'application/json');
@@ -107,7 +111,7 @@ beforeEach(async () => {
   process.env.GLUECRON_API_TOKEN = SERVER_TOKEN;
   process.env.STRIPE_SECRET_KEY = 'sk_test_fake_never_sent';
   process.env.ANTHROPIC_API_KEY = 'sk-ant-fake-never-sent';
-  delete process.env.GITHUB_TOKEN; delete process.env.GATETEST_GITHUB_TOKEN; delete process.env.DATABASE_URL;
+  delete process.env.GITHUB_TOKEN; delete process.env.GATETEST_GITHUB_TOKEN; process.env.DATABASE_URL = 'postgres://stub.invalid/none';
   ledger.at(3);
   const unhttps = patchHttps(); const undo = installDoubles(global.fetch);
   restore = () => { unhttps(); undo(); };

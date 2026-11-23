@@ -26,7 +26,7 @@ const FIX_MD = `## fix: parameterise the SQL in handler.js
 - src/handler.js: two queries rewritten with placeholders
 - tests/handler.sql.test.js: regression test for both sinks (added)
 - Gate re-run on this patch: 0 blocking · 3 warnings
-- Second-model review: approved, no scope creep
+- Pair review: approved, no scope creep
 
 Cost of this fix: 38 s · ~$0.02 API`;
 
@@ -51,7 +51,7 @@ const STEPS = [
     stage: "fix",
     n: "03",
     title: "On the fix tiers, a pull request with the patch and its test",
-    body: "A model writes the patch; the gate re-runs on it; a regression test is added; a second model reviews the diff. You review and merge, or reply to reject. Pricing is per run, not per seat.",
+    body: "A model writes the patch; the gate re-runs on it; a regression test is added; a second AI reviewer critiques the diff. You review and merge, or reply to reject. Pricing is per run, not per seat.",
     code: FIX_MD,
     lang: "markdown",
   },

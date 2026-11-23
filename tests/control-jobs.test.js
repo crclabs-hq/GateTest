@@ -300,6 +300,7 @@ describe('the worker tick with the console behind', () => {
     assert.equal(res.status, 200);
     assert.equal(body.ok, true);
     assert.equal(body.jobs.state, 'not_checked');
-    assert.match(body.jobs.reason, /handler exploded/);
+    assert.equal(body.jobs.reason, "job drain failed");
+    assert.doesNotMatch(body.jobs.reason, /handler exploded/);
   });
 });

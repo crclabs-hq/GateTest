@@ -5,13 +5,30 @@
 // change plan, cancel) is emailed to it. The link is emailed rather than
 // shown here so only the inbox owner can open the portal.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
+import { SUPPORT_EMAIL } from "@/app/lib/site-url";
+import { customerApiError } from "@/app/lib/api-error";
 
 export default function BillingPage() {
   const [email, setEmail] = useState("");
   const [phase, setPhase] = useState<"form" | "sending" | "sent" | "error">("form");
   const [message, setMessage] = useState("");
+
+  // A signed-in visitor gets their account e-mail filled in (never overwriting
+  // what they have already typed). Anonymous or unreachable: the field stays empty.
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/auth/me?optional=1", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((me: { authenticated?: boolean; email?: unknown } | null) => {
+        if (cancelled || !me || me.authenticated === false || typeof me.email !== "string" || !me.email) return;
+        const found = me.email;
+        setEmail((cur) => cur || found);
+      })
+      .catch(() => { /* error-ok: prefill is a convenience; the form works without it */ });
+    return () => { cancelled = true; };
+  }, []);
 
   async function requestLink(e: React.FormEvent) {
     e.preventDefault();
@@ -26,10 +43,10 @@ export default function BillingPage() {
       });
       const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
       if (res.ok && data.ok) {
-        setMessage(data.message || "Check your inbox for the manage-subscription link.");
+        setMessage("Check your inbox for the manage-subscription link.");
         setPhase("sent");
       } else {
-        setMessage(data.error || "Something went wrong. Please try again.");
+        setMessage(customerApiError(data, "Something went wrong. Please try again."));
         setPhase("error");
       }
     } catch {
@@ -87,7 +104,7 @@ export default function BillingPage() {
 
         <p className="text-xs text-[var(--v2-muted)] mt-10">
           Trouble managing your plan?{" "}
-          <a href="mailto:support@gatetest.io" className="underline">support@gatetest.io</a>
+          <a href={`mailto:${SUPPORT_EMAIL}`} className="underline">{SUPPORT_EMAIL}</a>
           {" · "}
           <Link href="/pricing" className="underline">Pricing</Link>
         </p>

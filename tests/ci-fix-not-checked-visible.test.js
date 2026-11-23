@@ -64,7 +64,7 @@ describe('GT-F.99 ci-fix not_checked is visible to the customer', () => {
   it('the status route carries ciFix and the page renders it', () => {
     const root = path.join(__dirname, '..', 'website', 'app');
     const route = fs.readFileSync(path.join(root, 'api', 'scan', 'status', 'route.ts'), 'utf8');
-    const page = fs.readFileSync(path.join(root, 'scan', 'status', 'page.tsx'), 'utf8');
+    const page = fs.readFileSync(path.join(root, 'scan', 'status', 'page.tsx'), 'utf8') + fs.readFileSync(path.join(root, 'scan', 'status', 'ScanStatusPanels.tsx'), 'utf8'); // the page and the panels it renders
     assert.match(route, /loadCiFixNotice\(sql, scan\.repo_url\)/);
     assert.match(route, /\bciFix,\n/);
     assert.match(page, /scanResult\?\.ciFix/);

@@ -4,10 +4,11 @@
  */
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { isNonUserFacingPage, isSpaShell, isImageRenderer, isScriptCarrier } = require('../core/scan-scope');
+const { isNonUserFacingPage, isEmailTemplate, importedHtmlName, isSpaShell, isImageRenderer, isScriptCarrier } = require('../core/scan-scope');
 const { maskSource } = require('../core/source-strip');
 const { lineLocator } = require('../core/line-at');
 const { isApiEndpointPath } = require('../core/api-path');
@@ -53,6 +54,203 @@ const FRAGMENT_PATH_RE = /(^|\/)(fragments?|partials?|includes?|_includes|compon
 // 4000 chars: an unclosed `${` made every `const x = \`` line rescan to the end of the file
 // (a 1 MB file of such lines took 40 s).
 const CODE_SAMPLE_DECL_RE = /^(?:export\s+)?const\s+[\w$]+\s*=\s*`(?:\\[\s\S]|\$\{[^}]{0,4000}\}|[^`\\$]|\$(?!\{))*`\s*;/gm;
+
+// A reduced-motion HOOK is the guard only with evidence it is used as one
+// (Tallrig 2026-11-21: framer-motion's useReducedMotion() guarding a rAF loop).
+// (a) Provenance, one of:
+//     - a package that exports the hook and reads the media query (each export
+//       checked against the published package, 2026-11-21): framer-motion and
+//       motion/react (`export * from 'framer-motion'`), @mantine/hooks
+//       (useMediaQuery('(prefers-reduced-motion: reduce)')), and
+//       @react-spring/core, re-exported by @react-spring/web and react-spring
+//       (`export * from`). A known-package import needs no file on disk, so a
+//       missing {file, projectRoot} does not matter for it;
+//     - a repo file (relative, `@/` or `~/`) whose definition passes a
+//       prefers-reduced-motion string to matchMedia( or useMediaQuery(. This
+//       needs {file, projectRoot}; without them it fails closed and the rule
+//       fires.
+// (b) its value is consumed: tested/used after `const x = hook()`, or the call
+//     sits inside an expression. An import alone, a discarded call, a comment,
+//     a string, JSX text, or a same-file function that only carries the name
+//     does not count. All matching is on masked code, one bounded window per
+//     `import` token, so it stays linear.
+// Not evidence: <MotionConfig reducedMotion="user"> elsewhere governs
+// framer-motion components, never a hand-written requestAnimationFrame loop.
+const REDUCED_MOTION_HOOKS = new Set(['useReducedMotion', 'usePrefersReducedMotion']);
+const REDUCED_MOTION_PACKAGES = new Set([
+  'framer-motion', 'motion/react', 'react-spring', '@react-spring/web', '@react-spring/core', '@mantine/hooks',
+]);
+const MEDIA_QUERY_CALL_RE = /(?<![\w$])(?:matchMedia|useMediaQuery)\s*\(\s*(['"`])[^'"`]*prefers-reduced-motion/g;
+const SOURCE_EXTS = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '/index.ts', '/index.tsx', '/index.js'];
+
+function liveMatches(raw, masked, re) {
+  // A match counts only where the masked text kept its first token (not in a comment).
+  return [...raw.matchAll(re)].filter((m) => masked.slice(m.index, m.index + 3) === raw.slice(m.index, m.index + 3));
+}
+
+/** Static imports found on masked code: [{ clause, spec }], spec read from raw at the same offsets. */
+function staticImports(raw, masked) {
+  const out = [];
+  const clauseRe = /import\s+(?!type\b)([^;'"]{1,600}?)\s+from\s*(['"])/y;
+  for (const tok of masked.matchAll(/(?<![\w$.])import\b/g)) {
+    clauseRe.lastIndex = tok.index;
+    const m = clauseRe.exec(masked);
+    if (!m) continue;
+    const open = tok.index + m[0].length - 1;
+    const close = masked.indexOf(m[2], open + 1);
+    if (close < 0 || close - open > 200) continue;
+    out.push({ clause: m[1], spec: raw.slice(open + 1, close) });
+  }
+  return out;
+}
+
+function repoHookReadsMediaQuery(spec, ctx) {
+  if (!ctx || !ctx.file || !ctx.projectRoot) return false;
+  const bases = spec.startsWith('.') ? [path.resolve(path.dirname(ctx.file), spec)]
+    : /^[@~]\//.test(spec) ? [path.join(ctx.projectRoot, spec.slice(2)), path.join(ctx.projectRoot, 'src', spec.slice(2))] : [];
+  for (const base of bases) {
+    if (!base.startsWith(ctx.projectRoot)) continue;
+    for (const ext of SOURCE_EXTS) {
+      let text;
+      try { text = fs.readFileSync(base + ext, 'utf8'); } catch { continue; }
+      return liveMatches(text, maskSource(text, base + ext || 'x.ts'), MEDIA_QUERY_CALL_RE).length > 0;
+    }
+  }
+  return false;
+}
+
+function reducedMotionBindings(raw, masked, ctx) {
+  const locals = [];
+  const namespaces = [];
+  for (const imp of staticImports(raw, masked)) {
+    const known = REDUCED_MOTION_PACKAGES.has(imp.spec);
+    if (!known && !repoHookReadsMediaQuery(imp.spec, ctx)) continue;
+    for (const sp of ((/\{([^}]*)\}/.exec(imp.clause) || ['', ''])[1]).split(',')) {
+      const parts = /^\s*(\w+)(?:\s+as\s+(\w+))?\s*$/.exec(sp);
+      if (parts && REDUCED_MOTION_HOOKS.has(parts[1])) locals.push(parts[2] || parts[1]);
+    }
+    const def = /^\s*(\w+)\s*(?:,|$)/.exec(imp.clause);
+    if (!known && def && REDUCED_MOTION_HOOKS.has(def[1])) locals.push(def[1]);
+    const ns = /\*\s+as\s+(\w+)/.exec(imp.clause);
+    if (known && ns) namespaces.push(ns[1]);
+  }
+  return { locals, namespaces };
+}
+
+function hasReducedMotionHookGuard(content, relPath, ctx) {
+  const masked = maskSource(content, relPath);
+  const { locals, namespaces } = reducedMotionBindings(content, masked, ctx);
+  const callees = [
+    ...locals.map((n) => `(?<![\\w$.])${n}`),
+    ...namespaces.flatMap((n) => [...REDUCED_MOTION_HOOKS].map((h) => `(?<![\\w$.])${n}\\s*\\.\\s*${h}`)),
+  ];
+  for (const callee of callees) {
+    for (const call of masked.matchAll(new RegExp(`${callee}\\s*(?:<[^>()]*>)?\\s*\\(\\s*\\)`, 'g'))) {
+      const before = masked.slice(0, call.index).replace(/\s+$/, '');
+      const assigned = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=$/.exec(before);
+      if (assigned) {
+        const used = new RegExp(`(?<![\\w$.])${assigned[1].replace(/\$/g, '\\$')}(?![\\w$])`, 'g');
+        if ((masked.match(used) || []).length > 1) return true;
+      } else if (/[(!&|?:,=]$|\breturn$/.test(before) && !/[;{}]$/.test(before)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// --- <html> opening-tag attribute reader (a11y:html-lang) -------------------
+const HTML_TAG_SCAN_CAP = 4096;
+const HTML_TAG_CANDIDATE_CAP = 50;
+// A template hole is text the engine fills in: `{{ … }}` / `{% … %}`
+// (Django, Jinja, Handlebars), `<% … %>` (ERB / EJS), `<? … ?>` (PHP), `${…}`
+// and, where a value or attribute starts, a JSX `{…}`.
+const HOLE_CLOSERS = { '{{': '}}', '{%': '%}', '<%': '%>', '<?': '?>' };
+
+function braceEnd(s, i) {
+  let depth = 0;
+  for (let j = i; j < s.length; j++) {
+    const c = s[j];
+    if (c === '"' || c === "'" || c === '`') {
+      const q = c;
+      for (j++; j < s.length && s[j] !== q; j++) if (s[j] === '\\') j++;
+    } else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return j + 1;
+  }
+  return s.length;
+}
+
+/** End index of the template hole starting at `i`, or -1 when none starts there. */
+function holeEnd(s, i, jsxBrace) {
+  const two = s.slice(i, i + 2);
+  if (HOLE_CLOSERS[two]) {
+    const e = s.indexOf(HOLE_CLOSERS[two], i + 2);
+    return e === -1 ? s.length : e + 2;
+  }
+  if (two === '${' || (jsxBrace && s[i] === '{')) return braceEnd(s, i + (two === '${' ? 1 : 0));
+  return -1;
+}
+
+function readHtmlAttrValue(s, i) {
+  let v = '';
+  const q = s[i] === '"' || s[i] === "'" ? s[i] : '';
+  if (q) i++;
+  else {
+    const h = holeEnd(s, i, true);
+    if (h !== -1) return { value: s.slice(i, h), end: h, hole: true };
+  }
+  while (i < s.length && (q ? s[i] !== q : !/[\s>]/.test(s[i]))) {
+    const h = holeEnd(s, i, false);
+    const e = h === -1 ? i + 1 : h;
+    v += s.slice(i, e);
+    i = e;
+  }
+  return { value: v, end: q ? i + 1 : i };
+}
+
+/**
+ * Does the `<html …>` tag opening at `start` of `s` carry a real
+ * `lang` / `xml:lang` attribute (or a `language_attributes()` hole that
+ * prints it)? Attributes are tokens: quoted values and holes are skipped whole.
+ */
+function htmlTagLang(full, start) {
+  // One tag is read within HTML_TAG_SCAN_CAP characters: an unterminated
+  // quote or hole ends there, not at the end of the file. A tag not closed
+  // within the cap is judged on what was read.
+  const s = full.slice(start, start + HTML_TAG_SCAN_CAP);
+  start = 0;
+  let i = start + /^<[\w$]+/.exec(s.slice(start))[0].length;
+  while (i < s.length && s[i] !== '>') {
+    if (/[\s/]/.test(s[i])) { i++; continue; }
+    const h = holeEnd(s, i, true);
+    if (h !== -1) {
+      if (/language_attributes/.test(s.slice(i, h))) return true;
+      i = h;
+      continue;
+    }
+    let name = '';
+    while (i < s.length && !/[\s=>/]/.test(s[i]) && holeEnd(s, i, false) === -1) name += s[i++];
+    if (!name) { i++; continue; }
+    while (/\s/.test(s[i] || '')) i++;
+    if (s[i] !== '=') continue;
+    i++;
+    while (/\s/.test(s[i] || '')) i++;
+    const { value, end, hole } = readHtmlAttrValue(s, i);
+    i = end;
+    if (/^(?:xml:)?lang$/i.test(name) && (hole || /^(?:[A-Za-z0-9]|\{\{|\{%|<%|<\?|\$\{)/.test(value.trim()))) return true;
+    // Framework-bound forms: Vue `:lang` / `v-bind:lang`, Angular `[lang]` /
+    // `[attr.lang]`. The expression is the engine's to evaluate: any value.
+    // A literal empty value (`undefined`, `null`, `''`) is not a language.
+    if (/^(?:v-bind:lang|:lang|\[(?:attr\.)?lang\])$/i.test(name) && value.trim() !== ''
+      && !/^(?:undefined|null|''|""|``)$/.test(value.trim())) return true;
+  }
+  return false;
+}
+
+/** Local name `Html` is imported under from next/document, or '' (not imported). */
+function nextDocumentHtmlName(content) {
+  return importedHtmlName(content, (pkg) => pkg === 'next/document');
+}
 
 class AccessibilityModule extends BaseModule {
   constructor() {
@@ -121,7 +319,8 @@ class AccessibilityModule extends BaseModule {
         // element it names (#842 DR-b): the checks match by regex over the
         // whole file, and the match offset is turned into a line here.
         const at = lineLocator(content);
-        this._checkLanguageAttribute(relPath, content, result, at);
+        // An e-mail template is not read through a browser: no `<html lang>` to audit.
+        if (!isEmailTemplate(normalised, content)) this._checkLanguageAttribute(relPath, content, result, at);
         if (isSpaShell(content)) continue;
 
         this._checkImages(relPath, content, result, at);
@@ -130,7 +329,7 @@ class AccessibilityModule extends BaseModule {
         this._checkAriaUsage(relPath, content, result, at);
         this._checkLandmarks(relPath, content, result);
         this._checkFocusManagement(relPath, content, result, at);
-        this._checkReducedMotion(relPath, content, result);
+        this._checkReducedMotion(relPath, content, result, { file, projectRoot });
       }
       this._emitFormLabelFindings(result, collapse);
     }
@@ -280,6 +479,44 @@ class AccessibilityModule extends BaseModule {
     return new RegExp(`\\b(?:for|htmlFor)\\s*=\\s*\\{?\\s*["'\`]${esc}["'\`]|aria-labelledby\\s*=\\s*\\{?\\s*["'\`][^"'\`]*\\b${esc}\\b|getElementById\\(\\s*["'\`]${esc}["'\`]|querySelector(?:All)?\\(\\s*["'\`][^"'\`]*#${esc}\\b`).test(text);
   }
 
+  /**
+   * `<Shell id="x" label="Y"><textarea id="x" /></Shell>`: the control's id is
+   * handed to a wrapper that renders the `<label htmlFor>` itself (Nyilo's
+   * FieldShell, 2 sites). Answers 'labelled' only when the nearest open
+   * uppercase component names the control's own id in a prop AND its definition
+   * (this file or a relative import) renders `<label htmlFor={thatProp}>`;
+   * 'unverified' when the wrapper carries the id and a label prop but its
+   * definition cannot be read here; null otherwise.
+   */
+  _wrapperLabelsId(behind, literalId, content, ctx) {
+    if (!literalId) return null;
+    const opens = [...behind.matchAll(/<([A-Z][\w$.]*)\b/g)];
+    for (let k = opens.length - 1; k >= 0; k--) {
+      const name = opens[k][1];
+      const rest = behind.slice(opens[k].index);
+      if (rest.includes(`</${name}>`)) continue;
+      const tagEnd = rest.search(/[^=]>/);
+      const openTag = tagEnd >= 0 ? rest.slice(0, tagEnd + 2) : rest;
+      if (/\/>\s*$/.test(openTag)) continue;
+      if (!/(^|[\s{])label\s*=/.test(openTag)) return null;
+      const esc = literalId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const prop = new RegExp(`(?:^|\\s)([A-Za-z_$][\\w$]*)\\s*=\\s*(?:"${esc}"|'${esc}'|\\{\\s*["'\`]${esc}["'\`]\\s*\\})`).exec(openTag);
+      if (!prop) return null;
+      const def = ctx && ctx.collapse ? this._resolveComponent(name, content, ctx) : null;
+      if (!def) return 'unverified';
+      const attr = prop[1].replace(/[$]/g, '\\$&');
+      // Comments out first: a commented-out label renders nothing. Then the label must be UNCONDITIONAL: one
+      // behind `&&`, `||`, `??` or a ternary branch is shown only sometimes, so it is not verified.
+      const body = def.body.replace(/\/\*[\s\S]*?\*\/|(^|[^:])\/\/[^\n]*/g, (c, lead) => (lead || '') + ' ');
+      const labelRe = new RegExp(`<label\\b[^>]*\\bhtmlFor\\s*=\\s*\\{\\s*(?:props\\.)?${attr}\\s*\\}`);
+      const hit = labelRe.exec(body);
+      if (!hit) return null;
+      const lead = body.slice(Math.max(0, hit.index - 60), hit.index).replace(/[\s(]+$/, '');
+      return /(?:&&|\|\||\?\?|\?|:)$/.test(lead) ? 'unverified' : 'labelled';
+    }
+    return null;
+  }
+
   _openLabelledComponent(behind) {
     const opens = [...behind.matchAll(/<([A-Z][\w$.]*)\b/g)];
     for (let k = opens.length - 1; k >= 0; k--) {
@@ -388,7 +625,9 @@ class AccessibilityModule extends BaseModule {
       const idNamesLabel = Boolean(idMatch) && (literalId == null || this._idIsReferenced(literalId, contentNoComments));
       const idUnreferenced = Boolean(idMatch) && !idNamesLabel;
 
-      const hasLabel = isNestedInLabel || hasLabelProp || inLabelledRenderProp ||
+      const wrapper = !isComponent && literalId
+        ? this._wrapperLabelsId(contentNoComments.slice(Math.max(0, pos - 1500), pos), literalId, content, ctx) : null;
+      const hasLabel = isNestedInLabel || hasLabelProp || inLabelledRenderProp || wrapper === 'labelled' ||
                        /aria-label\s*[={]/i.test(snippet) ||
                        /aria-labelledby\s*[={]/i.test(snippet) ||
                        // A native control's title is its accessible name of last
@@ -439,12 +678,13 @@ class AccessibilityModule extends BaseModule {
         // unchanged code the day the engine learns to read them.
         // …and an input whose only "label" is an id nothing points at, which
         // the check accepted until 2026-10-04.
-        ...(isComponent || tagName !== 'input' || idUnreferenced || hiddenAtRender || splicedAttrs || FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
+        ...(isComponent || tagName !== 'input' || idUnreferenced || wrapper === 'unverified' || hiddenAtRender || splicedAttrs || FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
         file: relPath,
         ...where,
         message: (isComponent
           ? `<${startMatch[0].slice(1)} /> has no label, aria-label or aria-labelledby prop — cannot verify that this component labels itself (unknown component)`
           : (tagName === 'input' ? `Input (type="${type}") missing accessible label` : `<${tagName}> missing accessible label`))
+          + (wrapper === 'unverified' ? ' — its id is passed to a wrapper component that may render the label, but the wrapper is not defined in this repo, so this is not verified' : '')
           + (hiddenAtRender ? ' — hidden at render (display:none), so not in the accessibility tree until a script shows it' : '')
           + (splicedAttrs ? ' — its attributes are spliced in by the template engine, so its id and label come from the template that renders it' : ''),
         suggestion: isComponent
@@ -556,7 +796,7 @@ class AccessibilityModule extends BaseModule {
       const m = defRe.exec(text);
       const first = /<(?:input|select|textarea)\b/.exec(text);
       const idx = m ? m.index + m[0].indexOf(name) : (first ? first.index : 0);
-      return { rel: repoRelative(projectRoot, abs), line: lineLocator(text)(idx).line, rendersInput: Boolean(first) };
+      return { rel: repoRelative(projectRoot, abs), line: lineLocator(text)(idx).line, rendersInput: Boolean(first), body: text.slice(idx, idx + 2500) };
     };
     if (defRe.test(content)) return locate(file, content);
 
@@ -700,31 +940,51 @@ class AccessibilityModule extends BaseModule {
     // reading "stamps `data-theme` on <html>... first thing in <head>" fired
     // this on ThemeToggle.tsx, a component that never renders <html>.
     const masked = maskSource(content, relPath);
-    const htmlTagMatch = /<html[\s>]/i.exec(masked);
-    if (!htmlTagMatch || !/<head[\s>]/i.test(masked)) return;
+    if (!/<head[\s>]/i.test(masked)) return;
 
-    // The lang value (and any `{expression}` form of it) lives inside a
-    // quoted string or a JSX hole, which the mask just blanked — read the
-    // real opening tag's attributes back from the RAW source at the masked
-    // match's own offset (source-strip.js is offset-preserving) instead of
-    // re-scanning `content` from scratch, so a second, unrelated "<html"
-    // elsewhere in the file can't supply the answer.
-    const tagEndsAt = content.indexOf('>', htmlTagMatch.index);
-    const rawTag = content.slice(htmlTagMatch.index, tagEndsAt === -1 ? content.length : tagEndsAt + 1);
-    // The value is a word, a JSX `{expression}`, or a server-side template
-    // expression the engine fills in — `{{ … }}` (Django, Jinja, Handlebars),
-    // `{% … %}`, `<%= … %>` (ERB / EJS), `<?= … ?>` (PHP), `${…}` — django's
-    // admin/base.html is `<html lang="{{ LANGUAGE_CODE|default:"en-us" }}">`.
-    // `lang` is a whole attribute name: `data-lang=` is not it.
-    const hasLang = /(?<![\w-])lang\s*=\s*["'](?:\w|\{\{|\{%|<%|<\?|\$\{)/i.test(rawTag) || /(?<![\w-])lang\s*=\s*\{/.test(rawTag);
-    if (!hasLang) {
-      result.addCheck(`a11y:html-lang:${relPath}`, false, {
-        file: relPath,
-        ...(at ? at(htmlTagMatch.index) : {}),
-        message: 'Missing lang attribute on <html> element',
-        suggestion: 'Add lang="en" (or appropriate language) to <html>',
-      });
+    // Every opening `<html` tag in the file is a candidate document root.
+    // `<Html>` (exact case) in a JSX file is a COMPONENT, not the element:
+    // react-email's `Html` defaults lang="en" (94 of 100 holdout findings were
+    // `<Html>` in e-mail templates), and a local wrapper may supply it. Only
+    // Next's `Html` from next/document (no default; it may be aliased,
+    // `{ Html as Doc }`) is the element in disguise.
+    const jsx = /\.(?:tsx|jsx|mdx)$/i.test(relPath);
+    const nextAlias = nextDocumentHtmlName(content);
+    const tags = [];
+    const tagRe = /<html(?=[\s>/])/gi;
+    let m;
+    while (tags.length <= HTML_TAG_CANDIDATE_CAP && (m = tagRe.exec(masked))) {
+      if (jsx && content.slice(m.index, m.index + 5) === '<Html' && nextAlias !== 'Html') continue;
+      tags.push(m.index);
     }
+    if (nextAlias && nextAlias !== 'Html') {
+      const aliasRe = new RegExp(`<${nextAlias}(?=[\\s>/])`, 'g');
+      while (tags.length <= HTML_TAG_CANDIDATE_CAP && (m = aliasRe.exec(masked))) tags.push(m.index);
+    }
+    // A document has one root. Hundreds of `<html` openers in one file is a
+    // generated or hostile text, and judging each costs a bounded scan: say
+    // the file was not checked rather than pass it or spend without end.
+    if (tags.length > HTML_TAG_CANDIDATE_CAP) {
+      this._notChecked(result, `${relPath}: more than ${HTML_TAG_CANDIDATE_CAP} <html> openers; a:html-lang not judged for this file`);
+      return;
+    }
+    if (!tags.length) return;
+    tags.sort((x, y) => x - y);
+
+    // The tag is read back from the RAW source at the masked match's own
+    // offset (source-strip.js is offset-preserving) and tokenised into real
+    // attributes (htmlTagLang): `lang=` inside another attribute's value
+    // (`class="lang=en"`) or a `>` inside a value is not the tag's language.
+    // A file that renders more than one root (an `if (disabled) return
+    // <html>…` stub beside the real layout) is answered by any of them
+    // carrying lang: umami's layout.tsx.
+    if (tags.some((at0) => htmlTagLang(content, at0))) return;
+    result.addCheck(`a11y:html-lang:${relPath}`, false, {
+      file: relPath,
+      ...(at ? at(tags[0]) : {}),
+      message: 'Missing lang attribute on <html> element',
+      suggestion: 'Add lang="en" (or appropriate language) to <html>',
+    });
   }
 
   _checkLandmarks(relPath, content, result) {
@@ -767,7 +1027,7 @@ class AccessibilityModule extends BaseModule {
     }
   }
 
-  _checkReducedMotion(relPath, content, result) {
+  _checkReducedMotion(relPath, content, result, ctx) {
     // Check JS for animation loops without prefers-reduced-motion check.
     // A single requestAnimationFrame call is often a one-shot DOM operation
     // (e.g. focusing an input on the next paint) — only flag when rAF is
@@ -777,7 +1037,8 @@ class AccessibilityModule extends BaseModule {
     // Tokens, not substrings: `commitsBetween.length` contains "tween."
     // (Gluecron src/routes/compare.tsx, 2026-10-03).
     const hasAnimate = /\.animate\s*\(|(?<![\w$])(?:gsap|tween|TWEEN)\s*\./.test(content);
-    if ((rafCount > 1 || hasAnimate) && !content.includes('prefers-reduced-motion')) {
+    if ((rafCount > 1 || hasAnimate) && !content.includes('prefers-reduced-motion')
+      && !hasReducedMotionHookGuard(content, relPath, ctx)) {
       result.addCheck(`a11y:reduced-motion-js:${relPath}`, false, {
         file: relPath,
         message: 'Animations detected without prefers-reduced-motion check',
@@ -1159,7 +1420,7 @@ class AccessibilityModule extends BaseModule {
       }
     } catch (err) {
       result.addCheck('a11y:contrast-live', true, {
-        message: `Live contrast check could not complete: ${err.message}`,
+        ...failureDetails('Live contrast check could not complete.', err),
       });
     } finally {
       if (browser) {

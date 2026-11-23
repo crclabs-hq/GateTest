@@ -16,6 +16,8 @@ export interface HealthScore {
   score: number;
   grade: "A" | "B" | "C" | "D" | "F";
   summary: string;
+  /** The server's one completeness verdict (lib/health-score.js); absent on an older result. */
+  completeness?: { state: "complete" | "partial" | "none" | "unknown"; notCheckedCount: number; checkedCount: number; totalCount: number; label: string | null };
 }
 
 /**
@@ -226,29 +228,50 @@ export const MODULE_TICKER: Record<"web" | "wp", string[]> = {
 };
 
 export const GRADE_COLORS: Record<"A" | "B" | "C" | "D" | "F", { bar: string; text: string; bg: string; ring: string }> = {
-  A: { bar: "bg-emerald-500", text: "text-emerald-600", bg: "bg-emerald-50", ring: "ring-emerald-300" },
-  B: { bar: "bg-lime-500", text: "text-lime-700", bg: "bg-lime-50", ring: "ring-lime-300" },
-  C: { bar: "bg-amber-500", text: "text-amber-700", bg: "bg-amber-50", ring: "ring-amber-300" },
-  D: { bar: "bg-orange-500", text: "text-orange-700", bg: "bg-orange-50", ring: "ring-orange-300" },
-  F: { bar: "bg-rose-500", text: "text-rose-700", bg: "bg-rose-50", ring: "ring-rose-300" },
+  A: { bar: "bg-emerald-500", text: "text-emerald-300", bg: "bg-emerald-500/10", ring: "ring-emerald-400/40" },
+  B: { bar: "bg-lime-500", text: "text-lime-300", bg: "bg-lime-500/10", ring: "ring-lime-400/40" },
+  C: { bar: "bg-amber-500", text: "text-amber-300", bg: "bg-amber-500/10", ring: "ring-amber-400/40" },
+  D: { bar: "bg-orange-500", text: "text-orange-300", bg: "bg-orange-500/10", ring: "ring-orange-400/40" },
+  F: { bar: "bg-rose-500", text: "text-rose-300", bg: "bg-rose-500/10", ring: "ring-rose-400/40" },
 };
+
+/** Band for a result with checks that did not run: amber, never a green. */
+export const PARTIAL_COLORS = { bar: "bg-amber-500", text: "text-amber-300", bg: "bg-amber-500/10", ring: "ring-amber-400/40" };
+/** Band for a result where nothing ran: neutral, no grade. */
+export const NO_GRADE_COLORS = { bar: "bg-slate-400", text: "text-slate-300", bg: "bg-slate-500/10", ring: "ring-slate-400/40" };
+
+/**
+ * THE Tailwind band for a grade given its completeness state: the class-name
+ * twin of `gradeBandColor` (lib/scan-grade.js). Nothing ran: neutral. A passing
+ * grade (A-C) over checks that did not all run: amber, never green. A failing
+ * D/F keeps its own colour. Every card that draws a grade band calls this.
+ * One deliberate difference from `gradeBandColor`: `unknown` (a live card handed no
+ * per-module coverage at all) keeps its grade colour, as before, because the card
+ * has nothing to qualify it with; the digest and the public score, which read a
+ * stored row, say "coverage not recorded" and go amber instead.
+ */
+export function gradeBandClasses(grade: "A" | "B" | "C" | "D" | "F" | null | undefined, state: "complete" | "partial" | "none" | "unknown") {
+  if (!grade || state === "none") return NO_GRADE_COLORS;
+  if (state !== "partial" || grade === "D" || grade === "F") return GRADE_COLORS[grade];
+  return PARTIAL_COLORS;
+}
 
 export const SEVERITY_STYLES: Record<Severity, { badge: string; text: string; dot: string; label: string }> = {
   error: {
-    badge: "bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200",
-    text: "text-rose-700",
+    badge: "bg-rose-500/15 text-rose-200 ring-1 ring-inset ring-rose-400/40",
+    text: "text-rose-300",
     dot: "bg-rose-500",
     label: "Error",
   },
   warning: {
-    badge: "bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200",
-    text: "text-amber-700",
+    badge: "bg-amber-500/15 text-amber-200 ring-1 ring-inset ring-amber-400/40",
+    text: "text-amber-300",
     dot: "bg-amber-500",
     label: "Warning",
   },
   info: {
-    badge: "bg-slate-50 text-slate-600 ring-1 ring-inset ring-slate-200",
-    text: "text-slate-600",
+    badge: "bg-slate-500/15 text-slate-200 ring-1 ring-inset ring-slate-400/40",
+    text: "text-slate-300",
     dot: "bg-slate-400",
     label: "Info",
   },

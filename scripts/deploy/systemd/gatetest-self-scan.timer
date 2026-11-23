@@ -1,0 +1,14 @@
+[Unit]
+Description=Publish the self-scan of the served commit (self-healing: retried every 15 minutes)
+
+[Timer]
+# Five minutes after boot, then 15 minutes after each run ends. A run that finds the
+# served commit already scanned does nothing, so a deploy is picked up within 15 minutes
+# and a skipped (busy) or failed run is retried on the next tick.
+OnBootSec=5min
+OnUnitActiveSec=15min
+AccuracySec=1min
+Unit=gatetest-self-scan.service
+
+[Install]
+WantedBy=timers.target

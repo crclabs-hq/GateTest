@@ -18,6 +18,7 @@
 
 const { SUPPORT_EMAIL, siteUrl } = require('../site-url');
 const { redactCardData } = require('../feedback-redact');
+const { loggedFailure } = require('../api-error');
 
 const TRANSCRIPT_TURNS = 20;
 const TURN_CHARS = 1500;
@@ -95,9 +96,9 @@ async function sendTicket(t, { deliver }) {
   try {
     const r = await deliver(buildTicket(t));
     if (r && r.ok) return { filed: true, ref: r.id ? String(r.id).slice(0, 120) : null };
-    return { filed: false, error: r && r.error ? String(r.error).slice(0, 200) : 'not sent' };
+    return { filed: false, error: r && r.error ? loggedFailure('support-ticket', String(r.error).slice(0, 200), 'not sent') : 'not sent' };
   } catch (err) {
-    return { filed: false, error: err instanceof Error ? err.message.slice(0, 200) : 'not sent' }; // error-ok — reported as a failed ticket
+    return { filed: false, error: loggedFailure('support-ticket', err, 'not sent') }; // error-ok — reported as a failed ticket; the raw text is logged
   }
 }
 

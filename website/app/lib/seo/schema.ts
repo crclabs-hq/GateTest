@@ -21,7 +21,7 @@ export const SITE = {
   baseUrl: SITE_URL,
   name: "GateTest",
   twitter: "@gatetest",
-  ogImage: `${SITE_URL}/og.png`,
+  ogImage: `${SITE_URL}/opengraph-image`,
   locale: "en_US",
 } as const;
 

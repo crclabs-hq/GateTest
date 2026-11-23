@@ -42,9 +42,11 @@
  *   }
  */
 
-const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf } = require("./gate-verdict");
+const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf, unreadChangedFilesOf } = require("./gate-verdict");
 const { merjaxEnv } = require("./git-host-config");
+const { customerReason } = require("./not-checked-copy");
 const { mintFindingIds, scanKeyOf } = require("../../../src/core/finding-label-id");
+const { jsonbSafeStringify } = require("../../../src/core/finding-text");
 
 const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -135,6 +137,7 @@ function coverageOf(result) {
       repoWideChecks: d.repoWideChecks,
       // A bounded neighbour scope (ADR-020) is still scope 'diff': a host that reads `scope` must
       // not see a new value. The bound is stated in ADDITIONAL keys a parser may ignore.
+      ...(d.treeCapped === true ? { treeCapped: true, filesRead: d.filesRead, filesInTree: d.filesInTree } : {}),
       ...(d.kind === "bounded-neighbours" ? { diffScope: "bounded-neighbours", neighboursChecked: d.neighboursChecked, neighboursTotal: d.neighboursTotal, scopeNote: `${d.neighboursChecked} of ${d.neighboursTotal} one-hop neighbours checked (nearest by import distance)` } : {}),
     };
   }
@@ -235,7 +238,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     summary = String(verdict.reason).slice(0, 500);
   } else if (verdict.state === "error") {
     status = "error";
-    summary = String(result.error || verdict.reason).slice(0, 500);
+    summary = String(result.error ? customerReason(result.error, undefined, "failed") : verdict.reason).slice(0, 500);
   } else if (verdict.state === "failure") {
     status = "failed";
     summary = `${verdict.reason} — ${issuesWord}`;
@@ -282,6 +285,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
   // Files no scan can read (binary, over the per-file limit) are said on every verdict that carries
   // a summary built here; the error and failure branches already carry it in verdict.reason (KI 182).
   if (verdict.unreadFiles && !summary.includes(verdict.unreadFiles.sentence)) summary = `${summary} — ${verdict.unreadFiles.sentence}`;
+  if (verdict.baseUnread && !summary.includes(verdict.baseUnread.sentence)) summary = `${summary} — ${verdict.baseUnread.sentence}`;
 
   // ADR-020: a pass on a diff-scoped scan says what it covered, in the words every surface shares
   // (a "N modules passed" line alone would read as the whole repository).
@@ -296,6 +300,7 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
   const blocking = withFindingIds(inChangeBlockersOf(result), { eventId: echoedEventId, repository, sha });
   const minted = blocking.findings.length;
   const coverage = coverageOf(scanResult);
+  const unreadChanged = unreadChangedFilesOf(scanResult);
   return {
     repository,
     sha,
@@ -304,6 +309,9 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
     summary,
     // Merjax's own event id, echoed unchanged; absent for a scan no Merjax event started.
     ...(echoedEventId ? { eventId: echoedEventId } : {}),
+    // The changed files this scan could not read, named (additive; present only when `changedAllRead` is false
+    // with a known count): `paths` is capped, `truncated` when `count` is larger. Same host, same repo's own paths.
+    ...(unreadChanged ? { changedUnread: { count: unreadChanged.count, paths: unreadChanged.paths.map((x) => ({ path: x.path, reason: x.reason, action: x.action })), truncated: unreadChanged.truncated } } : {}),
     // Structured read-partial facts, present only for a read-partial scan: the
     // host matches on this, not on the summary text.
     ...(verdict.readPartial ? { readPartial: verdict.readPartial } : {}),
@@ -483,7 +491,8 @@ async function postGluecronPayload(payload, opts = {}) {
   const target = opts.target || resolveCallbackTarget(opts.env || process.env);
   if (!target) return { sent: false, reason: "missing-config", attempts: 0 };
 
-  const body = JSON.stringify(payload);
+  // The host stores this body as jsonb too: no NUL or unpaired surrogate leaves here.
+  const body = jsonbSafeStringify(payload);
   const doFetch = opts.fetchImpl || fetch;
   const headers = { "Content-Type": "application/json" };
   if (target.bearer) {

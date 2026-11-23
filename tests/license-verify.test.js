@@ -128,7 +128,7 @@ describe('authenticateLicenseKey (real PostgreSQL)', () => {
     const calls = [];
     const row = { stripe_subscription_id: 's', owner_scope: 'github.com/acme', status: 'active', email: null };
     const sql = (strings) => { calls.push(strings.join('?')); return Promise.resolve([row]); };
-    ledger.at(1);
+    ledger.at(11);
     try {
       for (const k of [store.generateApiKey(), mcpKey()]) assert.equal((await authenticateLicenseKey(sql, k)).status, 200);
       const reads = calls.length;

@@ -25,6 +25,13 @@ const { parseHostedRepoUrl, boundHostMatches } = require("@/app/lib/repo-url") a
   parseHostedRepoUrl: (raw: unknown) => { host: "github" | "gluecron"; owner: string; repo: string } | null;
   boundHostMatches: (host: "github" | "gluecron", boundHost: unknown) => boolean;
 };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { lookupPaidCheckout } = require("@/app/lib/paid-checkout-lookup") as { lookupPaidCheckout: (o: { sessionId: string; stripeSecretKey: string }) => Promise<unknown> };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { paymentNotCheckedBody, PAYMENT_NOT_CHECKED_HEADERS } = require("@/app/lib/payment-not-checked") as {
+  paymentNotCheckedBody: () => object;
+  PAYMENT_NOT_CHECKED_HEADERS: Record<string, string>;
+};
 
 const _scanRunLimiter = dbLimiter({ namespace: "scan-run", preset: "scanRun", failMode: "open" });
 import { loadRepoFiles, resolveRepoAuth, isRepoNotFound, withoutServerCredential, type ReadCoverage } from "@/app/lib/gluecron-client";
@@ -41,8 +48,10 @@ const { withPaidRun } = require("@/app/lib/server-spend-guard") as {
 // Wire contract reference: Gluecron.com/GATETEST_HOOK.md — each repo keeps its
 // own copy per the HTTP-only coupling rule.
 import { sendGluecronCallback, validEventId } from "@/app/lib/gluecron-callback";
-import { extractIssuesFromModules } from "@/app/lib/issue-extractor";
+import { extractIssuesFromModules, type ModuleLike } from "@/app/lib/issue-extractor";
 import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
+import { customerReason } from "@/app/lib/not-checked-copy";
+import { redactForLog } from "@/app/lib/api-error";
 
 // GT-3.12 — a scan cut short by its time budget is partial or not checked,
 // never a pass. The one definition of that (and of the one sentence that
@@ -111,6 +120,15 @@ const prioritizeManifest = (p: string): boolean => PRIORITY_FILES.has(p.split("/
 // Leave 30s headroom for Stripe metadata writes and response serialisation.
 const SCAN_TIME_BUDGET_MS = 260_000;
 
+type PaidSessionLookup = {
+  // Customer identity for the usage ledger (hashed before storage).
+  customer?: string | null;
+  customer_email?: string | null;
+  customer_details?: { email?: string | null } | null;
+  // What the session was bought for (set at checkout), compared with the request's.
+  metadata?: Record<string, string>;
+};
+
 function stripeApi(
   method: string,
   path: string,
@@ -177,6 +195,12 @@ interface ScanRepoResult {
 // what keeps a paid scan's AI review outside the daily server-key ceiling.
 // `credential` is the customer's proving credential or anonymous (a customer request never
 // reaches the server's own token); null is the admin/operator path, which keeps resolveRepoAuth.
+/** One authored sentence for "we could not read this repository"; the detail (which may name configuration) goes to the log. */
+function accessFailure(owner: string, repo: string, detail: unknown): string {
+  if (detail) console.error("[scan/run] repository access:", redactForLog(String(detail)));
+  return `We could not read ${owner}/${repo}. If it is private, install the app or check access.`;
+}
+
 async function scanRepo(host: "github" | "gluecron", owner: string, repo: string, tier: string, paid: boolean, credential: { token: string; source: string; error?: string; host: "github" | "gluecron" } | null): Promise<ScanRepoResult> {
   const startTime = Date.now();
   const deadline = startTime + SCAN_TIME_BUDGET_MS;
@@ -224,6 +248,7 @@ async function scanRepo(host: "github" | "gluecron", owner: string, repo: string
         totalIssues: 0,
         duration: Date.now() - startTime,
         authSource: auth.source,
+        // The typed not-found message is authored (RepoNotFoundError), not a library's text.
         error: `Cannot access ${owner}/${repo}: ${err.message}`,
       };
     }
@@ -232,7 +257,8 @@ async function scanRepo(host: "github" | "gluecron", owner: string, repo: string
       totalIssues: 0,
       duration: Date.now() - startTime,
       authSource: auth.source,
-      error: `Cannot access ${owner}/${repo} (${err instanceof Error ? err.message : "tree read failed"})${auth.error ? ` — ${auth.error}` : ""}`,
+      // The access problem names environment variables and our own configuration: the customer gets one sentence.
+      error: accessFailure(owner, repo, auth.error),
     };
   }
   const { paths: files, fileContents } = loaded;
@@ -293,7 +319,7 @@ export async function POST(req: NextRequest) {
   return await _postImpl(req);
   } catch (outerErr) { // error-ok — outermost guard; inner guards should catch first
     const msg = outerErr instanceof Error ? outerErr.message : String(outerErr);
-    console.error("[GateTest] scan/run POST crashed unexpectedly:", msg);
+    console.error("[GateTest] scan/run POST crashed unexpectedly:", redactForLog(msg));
     return NextResponse.json(
       { status: "failed", error: "Scan failed — please try again or contact support." },
       { status: 500 }
@@ -388,38 +414,21 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
         { status: 402 }
       );
     }
-    if (!STRIPE_SECRET_KEY) {
-      // Can't verify payment without Stripe configured — fail closed
-      // rather than silently running paid work for free.
-      return NextResponse.json({ error: "Payment verification unavailable" }, { status: 503 });
-    }
     try {
-      const existing = (await stripeApi(
-        "GET",
-        `/v1/checkout/sessions/${sessionId}`
-      )) as {
-        payment_intent?: string;
-        // Customer identity for the usage ledger — hashed before storage.
-        customer?: string | null;
-        customer_email?: string | null;
-        customer_details?: { email?: string | null } | null;
-        // What the session was bought for (set at checkout), compared with the request's.
-        metadata?: Record<string, string>;
-      };
-      if (!existing.payment_intent) {
-        return NextResponse.json({ error: "Invalid or incomplete checkout session" }, { status: 402 });
+      // One bounded lookup, three states (paid-checkout-lookup.js): a provider outage, a rate
+      // limit or our own bad key is "not checked" (503, the shared sentence), never "your
+      // checkout is invalid". Nothing is claimed or run before this answers: the one-run
+      // claim below is taken only after a paid answer.
+      const looked = (await lookupPaidCheckout({ sessionId, stripeSecretKey: STRIPE_SECRET_KEY })) as
+        | { state: "paid"; session: PaidSessionLookup; pi: { metadata?: Record<string, string>; status?: string } }
+        | { state: "denied" | "not_checked"; status: number; body: object; headers: Record<string, string> };
+      if (looked.state !== "paid") {
+        return NextResponse.json(looked.body, { status: looked.status, headers: looked.headers });
       }
+      const existing = looked.session;
+      const pi = looked.pi;
       ledgerEmail = existing.customer_details?.email || existing.customer_email || null;
       ledgerStripeCustomerId = typeof existing.customer === "string" ? existing.customer : null;
-
-      const pi = (await stripeApi(
-        "GET",
-        `/v1/payment_intents/${existing.payment_intent}`
-      )) as { metadata?: Record<string, string>; status?: string };
-
-      if (pi.status !== "succeeded") {
-        return NextResponse.json({ error: "Payment not completed" }, { status: 402 });
-      }
 
       // The session must be for a tier that includes a scan AND for THIS repository
       // (paid-session.js), and the URL parser and the owner/repo regexes above must
@@ -475,7 +484,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
       if (!claimed.ok) return claimed.response;
     } catch (err) { // error-ok — logged below; request is rejected, not silently allowed through
       console.error("[GateTest] Payment verification failed:", err);
-      return NextResponse.json({ error: "Could not verify payment — please try again" }, { status: 503 });
+      return NextResponse.json(paymentNotCheckedBody(), { status: 503, headers: { ...PAYMENT_NOT_CHECKED_HEADERS } });
     }
   }
 
@@ -494,7 +503,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
   } catch (err) { // error-ok — top-level scan crash guard; preserves Stripe hold for customer retry
     if (paidBinding && sessionId) await settlePaidRun({ sessionId, kind: "scan" }, "failed");
     const msg = err instanceof Error ? err.message : String(err);
-    console.error("[GateTest] scanRepo crashed unexpectedly:", msg);
+    console.error("[GateTest] scanRepo crashed unexpectedly:", redactForLog(msg));
     // Fire-and-forget audit write for the crash. Failure to write the audit
     // entry must never block the response.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -504,7 +513,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
       action: "scan.crashed",
       resourceType: "scan",
       resourceId: `${owner}/${repo}`,
-      metadata: { tier: tier || "quick", source: source || "web", error: msg.slice(0, 200) },
+      metadata: { tier: tier || "quick", source: source || "web", error: redactForLog(msg).slice(0, 200) },
     });
     return NextResponse.json(
       { status: "failed", error: "Scan failed — please try again or contact support." },
@@ -701,6 +710,9 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
       name: m.name as string,
       status: m.status as string,
       details: (m.details as string[]) || undefined,
+      // The structured findings ride through so this route extracts from the exact file/line, not the name.
+      // A redacted module has none (scan-redaction.js drops them), so it extracts nothing.
+      findings: m.findings as ModuleLike["findings"],
     })),
     { failedOnly: false }
   );
@@ -717,7 +729,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     tier: paidTier,
     admin: isAdmin,
     authSource: result.authSource,
-    error: result.error,
+    error: result.error ? customerReason(result.error, undefined, "failed") : undefined,
     fixableIssues,
     shadowSummary: redacted.shadowSummary,
     // The engine's verdict, what it held back and the budget cut, carried

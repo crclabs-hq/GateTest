@@ -18,7 +18,7 @@ Type=oneshot
 # the migration to a dedicated `gatetest` user — chown the checkout, add the
 # one sudoers line the restart step needs, then flip this to User=gatetest —
 # and says to do that BEFORE enabling this timer on a box that hosts other
-# products (Box 161 does).
+# products (gatetest-1 hosts only this one).
 User=root
 # npm install + next build routinely take several minutes; give the unit real
 # headroom instead of relying on systemd's implicit default.

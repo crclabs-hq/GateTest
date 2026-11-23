@@ -23,12 +23,13 @@
  * Tests: tests/scan-worker-tick.test.js
  */
 
+import { loggedFailure } from "@/app/lib/api-error";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { runScan } from "@/app/lib/scan-executor";
 import { sendGluecronCallback, retryTransient } from "@/app/lib/gluecron-callback";
-import { sendGithubCallback, buildMarkdownComment } from "@/app/lib/github-callback";
+import { sendGithubCallback, buildMarkdownComment, githubDeliveryOf } from "@/app/lib/github-callback";
 import { getAdminOrgs } from "@/app/lib/admin-platforms";
 import {
   postStatus as postGluecronStatus,
@@ -106,7 +107,8 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
         });
       }
     }
-    await sendGithubCallback({
+    // KI 196: the worker records this three-state outcome on the scan row.
+    return githubDeliveryOf(await sendGithubCallback({
       repository: args.repository,
       sha: args.sha,
       pullRequestNumber: args.pullRequestNumber ?? null,
@@ -115,7 +117,7 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
       readRetrying: args.readRetrying === true,
       dbAdminOrgs,
       ...(appToken ? { token: appToken } : {}),
-    });
+    }));
   } else {
     // JSDoc types the .js helpers' scanResult as `object`; a null result is
     // handled inside (it becomes status 'error'), so hand it an empty object.
@@ -282,7 +284,7 @@ export async function POST(req: NextRequest) {
         await enqueueJob(sql as unknown as JobSql, { kind: EVENTS_PURGE_KIND, dedupeKey: purgeKey(), actor: "system" });
         jobs = await runJobs(sql as unknown as JobSql, undefined, { worker: "worker_tick" });
       } catch (err) { // error-ok — reported in the response; the scan result is already decided
-        jobs = { state: "not_checked", reason: err instanceof Error ? err.message : "job drain failed" };
+        jobs = { state: "not_checked", reason: loggedFailure("worker-tick", err, "job drain failed") };
       }
     }
     const persistence = (result as { persistence?: unknown })?.persistence ?? heartbeat;

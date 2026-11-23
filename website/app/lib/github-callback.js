@@ -22,13 +22,15 @@
  */
 
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
+const { customerReason, customerCoverageReason, customerRootCause, customerRuleId } = require('./not-checked-copy');
+const { moduleLabel } = require('./module-label');
 const { isLicensedFinding, licensedNotCheckedLines } = require('./licensed-entitlement');
 const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
 const { isTierExclusionDeferral } = require('./tier-exclusions');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
-const { computeGateVerdict, commitStateOf, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
+const { computeGateVerdict, commitStateOf, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, baseUnreadOf, unreadChangedLines, unreadChangedStatusText, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -173,7 +175,7 @@ function cutHeadline(cut) {
  */
 function buildDescription(scanResult, mode = 'advisory', opts = {}) {
   if (!scanResult || scanResult.error) {
-    return String(scanResult && scanResult.error ? scanResult.error : 'Scan failed').slice(0, 140);
+    return String(scanResult && scanResult.error ? customerReason(scanResult.error, undefined, 'failed') : 'Scan failed').slice(0, 140);
   }
   const totalIssues = typeof scanResult.totalIssues === 'number' ? scanResult.totalIssues : 0;
   const modules = Array.isArray(scanResult.modules) ? scanResult.modules : [];
@@ -192,6 +194,8 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
     return `${GATE_SHAPES.PARTIAL} Partial: ${rp.unread} of ${rp.attempted} files could not be read from the git host · retrying the unread files`.slice(0, 140);
   }
   if (verdict.state === 'error' && readVerdictSentence(scanResult)) return readVerdictSentence(scanResult).slice(0, 140);
+  // A changed file that was not read: the status says how many and which (the PR comment lists them all).
+  if (verdict.state === 'error' && unreadChangedStatusText(scanResult)) return unreadChangedStatusText(scanResult);
   if (verdict.cut && verdict.state !== 'failure') {
     const cutText = partialDescription(verdict.cut, totalIssues, mode);
     return (diffScopeOf(scanResult) ? `Diff-scoped · ${cutText}` : cutText).slice(0, 140);
@@ -211,7 +215,7 @@ function buildDescription(scanResult, mode = 'advisory', opts = {}) {
     const head = `${lead}${GATE_SHAPES.PARTIAL} Partial: ${cov.filesAnalysed !== null && cov.filesInRepo !== null ? `${cov.filesAnalysed} of ${cov.filesInRepo} files read` : 'part of the repository read'}${cov.changedRead ? `, ${cov.changedRead}` : ''}`;
     const tail = `${cov.changedRead ? ';' : ','} rest not checked${suffix}`;
     const room = 140 - head.length - tail.length - 4;
-    const why = cov.reason && room > 12 ? ` (${cov.reason.replace(/\s+/g, ' ').slice(0, room)})` : '';
+    const why = cov.reason && room > 12 ? ` (${customerCoverageReason(cov.reason).slice(0, room)})` : '';
     return `${head}${why}${tail}`.slice(0, 140);
   }
   if (diffScope && verdict.state !== 'failure') {
@@ -358,13 +362,18 @@ function notCheckedLines(scanResult, modules) {
   }
   if (scanResult.coverageTruncated === true && typeof scanResult.filesAnalysed === 'number' && typeof scanResult.filesInRepo === 'number') {
     const covered = treeCoverageOf(scanResult);
-    const why = covered.reason;
+    const why = covered.reason ? customerCoverageReason(covered.reason) : null;
     const cause = why ? `the whole-repository archive was not used (${why.slice(0, 200)})` : 'the repository is over the per-scan file cap';
     out.push(`> **Coverage:** ${scanResult.filesAnalysed} of ${scanResult.filesInRepo} files analysed${covered.changedRead ? `, ${covered.changedRead}` : ''} — ${cause}, so ${scanResult.filesInRepo - scanResult.filesAnalysed} file${scanResult.filesInRepo - scanResult.filesAnalysed === 1 ? ' was' : 's were'} not read.`);
   }
   // Files no scan can read (binary, over the per-file limit): said whenever there are any (KI 182).
   const unreadFiles = unreadFilesOf(scanResult);
   if (unreadFiles) out.push(`> **Not read:** ${unreadFiles.sentence}.`);
+  // The changed files that were not read, named with the reason and what to do (the count alone cost a sibling
+  // platform a day): the paths go only to the PR on the repository they came from, like a finding's path.
+  out.push(...unreadChangedLines(scanResult));
+  const baseUnread = baseUnreadOf(scanResult);
+  if (baseUnread) out.push(`> **Attribution:** ${baseUnread.sentence}.`);
   // ADR-020: a diff-scoped scan says what its scope was, on every comment that lists what was not checked.
   const diffScope = diffScopeOf(scanResult);
   if (diffScope) out.push(`> **Scope:** ${diffScope.sentence}.`);
@@ -379,7 +388,7 @@ function notCheckedLines(scanResult, modules) {
   // first, never folded into "not checked" and never counted as passed.
   const crashed = crashedModulesOf(scanResult);
   if (crashed.length) {
-    out.push(`> ${STATE_MARKS.cannotTell} **Did not complete:** ${crashed.map((m) => `\`${m.name}\` (${m.reason.replace(/\s+/g, ' ').slice(0, 120)})`).join(', ')}. The result is missing what ${crashed.length === 1 ? 'it' : 'they'} would have checked.`);
+    out.push(`> ${STATE_MARKS.cannotTell} **Did not complete:** ${crashed.map((m) => `${moduleLabel(m.name)} (${customerReason(m.reason, m.name, 'failed')})`).join(', ')}. The result is missing what ${crashed.length === 1 ? 'it' : 'they'} would have checked.`);
   }
   // A module that could not look here (translateResult stamps `notChecked`; its status can stay passed) is named with its reason.
   const couldNotLook = notCheckedModulesOf(scanResult);
@@ -397,7 +406,7 @@ function notCheckedLines(scanResult, modules) {
   }
   const skipped = modules.filter((m) => m && !m.crashed && (m.status === 'skipped' || m.status === 'deferred') && !couldNotLook.some((c) => c.name === m.name)).map((m) => m.name);
   const notRun = [
-    ...couldNotLook.map((m) => `\`${m.name}\` (${m.reason})`),
+    ...couldNotLook.map((m) => `\`${m.name}\` (${customerReason(m.reason, m.name)})`),
     ...deferred.map((d) => `\`${d && d.module ? d.module : d}\`${d && d.runsIn ? ` (runs in ${d.runsIn})` : ''}`),
     ...skipped.filter((n) => !deferred.some((d) => (d && d.module) === n)).map((n) => `\`${n}\``),
   ];
@@ -444,7 +453,7 @@ function renderFindingBullet(f, ctx) {
   const tag = attributed
     ? (f.inDiff ? ' `in this change`' : f.inChangedFile ? ' `pre-existing, in a changed file`' : ' `pre-existing`')
     : '';
-  out.push(`- ${mark.glyph} ${mark.label} **${f.rule || f.module}**${modelJudgedTag(f)}${tag} ${where ? `${where} — ` : ''}${String(f.message || '').slice(0, 200)}${conf}`);
+  out.push(`- ${mark.glyph} ${mark.label} **${customerRuleId(f.rule, f.module) || 'unknown'}**${modelJudgedTag(f)}${tag} ${where ? `${where} — ` : ''}${String(f.message || '').slice(0, 200)}${conf}`);
   // Evidence-attached (advancement #5): the verified quote, so an
   // AI finding is never taken on faith. One line, hard-truncated.
   if (f.evidence) {
@@ -555,7 +564,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
   ];
 
   if (scanResult && scanResult.error) {
-    lines.push(`**Error:** ${String(scanResult.error).slice(0, 300)}`);
+    lines.push(`**Error:** ${customerReason(scanResult.error, undefined, 'failed')}`);
   } else {
     const modules = Array.isArray(scanResult && scanResult.modules) ? scanResult.modules : [];
     const totalIssues = typeof (scanResult && scanResult.totalIssues) === 'number' ? scanResult.totalIssues : 0;
@@ -642,7 +651,10 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
         const modIssues = typeof mod.issues === 'number' ? mod.issues : '?';
         lines.push(`**\`${mod.name}\`** — ${modIssues} issue${modIssues === 1 ? '' : 's'}`);
         const details = Array.isArray(mod.details) ? mod.details : [];
-        for (const d of details.slice(0, 3)) {
+        for (const rawDetail of details.slice(0, 3)) {
+          // A crashed module's detail line is the exception text, not a finding of the customer's code; a module
+          // that failed on findings carries rule-authored lines (the runners write their own crash lines, scan-modules).
+          const d = mod.crashed ? customerReason(rawDetail, mod.name, 'failed') : rawDetail;
           // Linkify any leading "path:line" so the reader can click
           // straight to the offending line in the GitHub diff view.
           const linkified = linkifyFinding(String(d).slice(0, 240), owner, repoName, sha, webBase);
@@ -679,7 +691,7 @@ function buildMarkdownComment(repository, sha, scanResult, targetUrl, mode = 'ad
   // dropped `summary.rootCause`. A red check without one says so.
   lines.push(...renderStandingLines(scanResult && scanResult.standing));
   if (state === 'failure') {
-    const rc = renderRootCauseLines(scanResult && scanResult.rootCause);
+    const rc = renderRootCauseLines(customerRootCause(scanResult && scanResult.rootCause));
     lines.push('');
     if (rc.length > 0) lines.push(...rc);
     else lines.push('> **Root cause:** not checked — the engine did not classify this run.');
@@ -1158,6 +1170,7 @@ async function sendGithubCallback(opts) {
   const skipped = commentResult.action === 'skipped';
   return {
     statusSent: statusResult.ok,
+    ...(Number.isInteger(statusResult.status) ? { statusCode: statusResult.status } : {}),
     commentSent: commentResult.ok && !skipped,
     ...(statusResult.reason ? { statusReason: statusResult.reason } : {}),
     ...(commentResult.reason ? { commentReason: commentResult.reason } : {}),
@@ -1169,7 +1182,23 @@ async function sendGithubCallback(opts) {
   };
 }
 
+/**
+ * The worker's three-state delivery for a sendGithubCallback result (KI 196
+ * host parity with the Merjax sender). The commit status is the verdict; a
+ * missing token is not_configured, anything else the status did not reach is
+ * undelivered. Never throws.
+ * @param {{statusSent?:boolean, statusCode?:number, reason?:string}|null|undefined} result
+ * @returns {{delivery:'delivered'|'undelivered'|'not_configured', status:number}}
+ */
+function githubDeliveryOf(result) {
+  const status = result && Number.isInteger(result.statusCode) ? result.statusCode : 0;
+  if (result && result.statusSent === true) return { delivery: 'delivered', status };
+  if (result && result.reason === 'no-token') return { delivery: 'not_configured', status: 0 };
+  return { delivery: 'undelivered', status };
+}
+
 module.exports = {
+  githubDeliveryOf,
   resolveGitHubToken,
   toCommitState,
   buildDescription,

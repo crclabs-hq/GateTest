@@ -27,6 +27,7 @@
  */
 
 const { stripStringsAndComments } = require('../core/source-strip');
+const { diagnosticText } = require('../core/diagnostic');
 const { blankTypes } = require('./flaky-tests-evidence-types');
 
 const MAX_BYTES = 512 * 1024;
@@ -269,12 +270,12 @@ function findUnassertedEvidence(source, file, masked, opts = {}) {
   if (opts.prefilter !== false && !mayHaveCandidate(m)) return { checked: true, findings: [] };
   let ast;
   try { ast = parse(TS_EXT.test(file) ? blankTypes(source, m) : source); } catch (err) {
-    return { checked: false, findings: [], reason: `does not parse (${String(err && err.message).slice(0, 60)})` };
+    return { checked: false, findings: [], reason: 'does not parse', diagnostic: diagnosticText(err) };
   }
   const lines = source.split(/\r?\n/);
   let found;
   try { found = analyse(ast, m).findings(); } catch (err) {
-    return { checked: false, findings: [], reason: `too deeply nested to analyse (${String(err && err.message).slice(0, 40)})` };
+    return { checked: false, findings: [], reason: 'too deeply nested to analyse', diagnostic: diagnosticText(err) };
   }
   const findings = found
     .filter((b) => !/gatetest-ok:\s*evidence-never-asserted/.test(`${lines[b.line - 1] || ''}\n${lines[b.line - 2] || ''}`))

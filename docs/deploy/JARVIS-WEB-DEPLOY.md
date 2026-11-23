@@ -1,5 +1,7 @@
 # GateTest website deploy — gatetest.io on box 161
 
+> **Dated record, 2026-07.** Box 161 was destroyed (Craig 2026-11-02); `gatetest-1` serves and the web unit binds loopback `127.0.0.1:3000` behind Caddy (`infra/systemd/gatetest-web.service`, `infra/caddy/Caddyfile`). The `10.0.1.1` bind, the Traefik route and the templated unit described below no longer exist; read this file as history, not as current state.
+
 Deployed by Jarvis session 50, 2026-07-08. Companion to `JARVIS-MCP-DEPLOY.md` (mcp.gatetest.io).
 Implements the two-box-estate-model (Craig, 2026-07-08): box 161 hosts and serves the web pages;
 Tallrig (named Vapron until 2026-09-14) provides backend services (email/SMS/storage/AI) over HTTPS only,
@@ -12,7 +14,7 @@ Never SSH between boxes. DNS follows hosting: `gatetest.io` A → <box-ip> (box 
 Cloudflare DNS (gatetest.io, www → A <box-ip>, DNS-only)
   → coolify-proxy (Traefik v3.6 container, owns :80/:443 on this box)
       file-provider route: /data/coolify/proxy/dynamic/gatetest-web.yaml
-  → http://10.0.1.1:3000  (host gateway IP on the `coolify` docker network)
+  → http://10.0.1.1:3000  (2026-07 only: host gateway IP on the `coolify` docker network; now loopback 127.0.0.1:3000)
   → gatetest-web.service  (systemd, Next.js 16, /opt/gatetest/website)
 ```
 
@@ -20,7 +22,7 @@ Cloudflare DNS (gatetest.io, www → A <box-ip>, DNS-only)
   bun-gateway owning 80/443, but Traefik (`coolify-proxy`) is what actually listens and already
   serves merjax.com and mcp.gatetest.io. Traefik serves gatetest.io. Revisit only as part of a
   planned front-door migration (Tallrig/other) — swing the route, don't run two owners of :80/:443.
-- **Bind address:** the app binds `10.0.1.1:3000` only (`-H 10.0.1.1`). Literal 127.0.0.1-only is
+- **Bind address (2026-07 only; now `127.0.0.1:3000`, see the note at the top):** the app binds `10.0.1.1:3000` only (`-H 10.0.1.1`). Literal 127.0.0.1-only is
   impossible here — Traefik runs in a container and cannot reach host loopback. 10.0.1.1 is not
   publicly routable and UFW default-denies anyway (verified: `curl <box-ip>:3000` fails).
 - **Firewall:** `ufw allow from 10.0.1.0/24 to any port 3000 proto tcp` (comment

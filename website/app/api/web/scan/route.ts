@@ -34,7 +34,9 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { resolveFullReportAccess } from "@/app/lib/full-report-auth";
+import { checkFullReportAccessState } from "@/app/lib/full-report-auth";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { paymentNotCheckedBody, PAYMENT_NOT_CHECKED_HEADERS } = require("@/app/lib/payment-not-checked.js");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
   resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
@@ -42,6 +44,8 @@ const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { engineBuild } = require("@/app/lib/engine-build") as { engineBuild: () => string };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
+import { publicError } from "@/app/lib/api-error";
+import { customerNotCheckedList, customerModuleChecks } from "@/app/lib/not-checked-copy";
 
 // One definition each (Doctrine #4): the budget/deadline, the permalink
 // encoding (shared with UrlScanFlow.tsx) and the runtime-not-run wording.
@@ -186,7 +190,7 @@ export async function POST(req: NextRequest) {
     try {
       body = await req.json();
     } catch {
-      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+      return NextResponse.json({ error: "Invalid JSON body", code: "invalid_request" }, { status: 400 });
     }
     url = body.url;
   } else {
@@ -201,11 +205,17 @@ export async function POST(req: NextRequest) {
   // `fullReport = Boolean(body.fullReport)` + admin-only-upgrades logic —
   // that let any anonymous caller send {fullReport:true} and get the paid
   // report for free.
-  fullReport = await resolveFullReportAccess(req, body);
+  const access = await checkFullReportAccessState(req, body);
+  // A payment lookup that could not be made is NOT "unpaid": answer 503 (never the
+  // preview, never 402/403), with nothing paid in the body, and let the client retry.
+  if (access.access === "not_checked") {
+    return NextResponse.json(paymentNotCheckedBody(), { status: 503, headers: PAYMENT_NOT_CHECKED_HEADERS });
+  }
+  fullReport = access.access === "granted";
 
   const sanitizedAuth = sanitizeAuth(body.auth);
   if (sanitizedAuth && "error" in sanitizedAuth) {
-    return NextResponse.json({ error: sanitizedAuth.error }, { status: 400 });
+    return NextResponse.json({ error: sanitizedAuth.error, code: "scan_auth_invalid" }, { status: 400 });
   }
 
   const validated = await resolveAndValidateUrl(url || "");
@@ -215,6 +225,7 @@ export async function POST(req: NextRequest) {
         error:
           "Please paste a valid public website URL (e.g. https://yoursite.com). " +
           "Localhost and internal addresses are blocked.",
+        code: "url_not_public",
       },
       { status: 400 }
     );
@@ -408,9 +419,8 @@ export async function POST(req: NextRequest) {
     deadline.dispose();
     process.exitCode = previousExitCode;
     try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* error-ok — temp workspace cleanup; a leftover dir cannot change the scan result */ }
-    const msg = err instanceof Error ? err.message : "Unexpected scan failure";
     return NextResponse.json(
-      { error: `Scan failed: ${msg}. Please try again or contact support.` },
+      publicError(err, "scan_failed", "web scan"),
       { status: 500 }
     );
   } finally {
@@ -448,7 +458,7 @@ export async function POST(req: NextRequest) {
     };
   };
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { computeHealthScore, deriveModuleCoverage, deriveFreeCheckNames, LIVE_URL_MODULES } = require("@/app/lib/health-score") as {
+  const { computeHealthScore, completenessOf, deriveModuleCoverage, deriveFreeCheckNames, LIVE_URL_MODULES } = require("@/app/lib/health-score") as {
     computeHealthScore: (
       clusters: Array<{ severity: string; isHighSignal: boolean; count: number; ruleKey?: string }>,
       moduleCoverage?: { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> },
@@ -460,6 +470,7 @@ export async function POST(req: NextRequest) {
       summary: string;
       coverage?: { totalModules: number; checkedModules: number; notCheckedModules: string[] };
     };
+    completenessOf: (cov: { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> }) => unknown;
     deriveModuleCoverage: (results: typeof summary.results) => { totalModules: number; checkedModules: number; notChecked: Array<{ module: string; reason: string }> };
     deriveFreeCheckNames: (results: typeof summary.results, liveModules?: string[]) => Array<{ module: string; status: 'checked' | 'not-checked'; reason?: string; duration?: number; checks: Array<{ name: string; passed: boolean; severity: string }> }>;
     LIVE_URL_MODULES: string[];
@@ -571,6 +582,12 @@ export async function POST(req: NextRequest) {
       score: healthScore.score,
       grade: healthScore.grade,
       summary: healthScore.summary,
+      // The one completeness verdict, counting the top-level page-content entry too.
+      completeness: completenessOf({
+        totalModules: moduleCoverage.totalModules + contentNotChecked.length,
+        checkedModules: moduleCoverage.checkedModules,
+        notChecked: moduleCoverage.notChecked.concat(contentNotChecked),
+      }),
     },
     // Was the page's main content read? inspected:false = a client-rendered shell
     // or JS-filled iframe was graded on its wrapper only (score capped, listed below).
@@ -593,10 +610,10 @@ export async function POST(req: NextRequest) {
     // the persisted/returned scan record (and, since the share-link is this
     // same JSON re-encoded client-side, through the share payload too) —
     // before this fix only the bare module name survived past this route.
-    notCheckedReasons: moduleCoverage.notChecked.concat(contentNotChecked),
+    notCheckedReasons: customerNotCheckedList(moduleCoverage.notChecked.concat(contentNotChecked)),
     // Free regardless of `preview` — check NAMES are not the paid part,
     // only the fix guidance in `findings[].body` is (item 4).
-    moduleChecks,
+    moduleChecks: customerModuleChecks(moduleChecks),
     // Issue #661 — the engine build stamp, the SAME value `/api/platform-
     // status` reports as `commit`. Carried so a customer's client-side
     // per-URL snapshot (UrlScanFlow.tsx) can tell "the engine changed
