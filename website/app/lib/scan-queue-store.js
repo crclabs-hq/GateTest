@@ -30,6 +30,7 @@
 
 const { assertSchema } = require('./migrate/require-schema');
 const { QUEUE_HEALTH_WINDOW_HOURS } = require('./queue-recency');
+const { isTerminalEngineReason } = require('./scan-memory-budget');
 const { jsonbSafeStringify } = require('../../../src/core/finding-text');
 
 const MAX_ATTEMPTS = 5;
@@ -1398,6 +1399,9 @@ const TERMINAL_READ_KINDS = new Set(['credential_rejected', 'tree_refused', 'ref
 
 function isTerminalScanResult(scanResult, message) {
   const reason = scanResult && typeof scanResult.notCheckedReason === 'string' ? scanResult.notCheckedReason : '';
+  // A hosted-engine reason (scan-memory-budget.js ENGINE_REASONS): terminal when retrying meets the same wall
+  // (out of memory, result too large, time, box memory budget); a transient one (could not start, crashed) retries.
+  if (reason.startsWith('engine:')) return isTerminalEngineReason(reason);
   const m = /^git-host:([a-z_]+)$/.exec(reason);
   if (m) return TERMINAL_READ_KINDS.has(m[1]);
   return isTerminalScanError(message);

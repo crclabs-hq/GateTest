@@ -16,6 +16,8 @@ import https from "https";
 import { getDb } from "./db";
 import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential } from "./gluecron-client";
 import { type RepoFile, TIERS } from "./scan-modules";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { ENGINE_REASONS } = require("./scan-memory-budget") as { ENGINE_REASONS: Record<string, { terminal: boolean; text: string }> };
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange } from "./changed-lines";
 import { planDiffScope } from "./diff-scope";
@@ -276,6 +278,20 @@ function emptyResult(startTime: number, error: string, authSource?: string | nul
 }
 
 /**
+ * The hosted engine did not finish (scan-engine-dispatch.ts engineNotChecked): not checked, said so with the authored
+ * reason, never a pass and never a finding. A reason retrying cannot change (out of memory, result too large, time
+ * budget, box memory budget) is marked notChecked, which the queue treats as terminal; a transient one (the child
+ * could not start, crashed) keeps its reason on a failed result so the queue's normal attempts retry it.
+ */
+function engineNotCheckedResult(startTime: number, engineMeta: Record<string, unknown> | undefined, authSource?: string | null): ScanResult | null {
+  if (!engineMeta || typeof engineMeta.engineReason !== "string") return null;
+  const reason = engineMeta.engineReason;
+  const result: ScanResult = { ...emptyResult(startTime, String(engineMeta.error), authSource), notCheckedReason: reason, engineMeta };
+  if (ENGINE_REASONS[reason]?.terminal) result.notChecked = true;
+  return result;
+}
+
+/**
  * Execute a scan from directly-provided files (no GitHub fetch).
  * Used by platforms like Zoobicon that POST file contents to the API.
  */
@@ -302,6 +318,8 @@ export async function runScanDirect(
     fileContents: capped,
     deadlineMs: startTime + ENGINE_TIME_BUDGET_MS,
   });
+  const engineStopped = engineNotCheckedResult(startTime, engineMeta, "direct");
+  if (engineStopped) return engineStopped;
 
   return {
     status: "complete",
@@ -399,6 +417,8 @@ async function runGitlabScan(
     coverage: { truncated: loaded.truncated },
     ...(scopedModules ? { modules: scopedModules } : {}),
   });
+  const engineStopped = engineNotCheckedResult(startTime, engineMeta, "gitlab");
+  if (engineStopped) return engineStopped;
   const scopedFailure = scopedEngineFailure(scopedModules, engineMeta);
   if (scopedFailure) return { ...emptyResult(startTime, scopedFailure, "gitlab"), engineMeta };
 
@@ -754,6 +774,8 @@ export async function runScan(
   if (opts.diffScope?.eligible === true && diffPlan.scope === "full" && engineMeta) engineMeta.diffScopeFallback = diffPlan.reason;
   // Which rule decided the row was eligible (pull-request, the real default branch, or the name list).
   if (opts.diffScope?.eligible === true && opts.diffScope.decidedBy && engineMeta) engineMeta.diffScopeDecidedBy = opts.diffScope.decidedBy;
+  const engineStopped = engineNotCheckedResult(startTime, engineMeta, auth.source);
+  if (engineStopped) return engineStopped;
   const scopedFailure = scopedEngineFailure(opts.modules, engineMeta);
   if (scopedFailure) return { ...emptyResult(startTime, scopedFailure, auth.source), engineMeta };
   if (engineTier && engineUsed !== "cli") {
@@ -772,8 +794,9 @@ export async function runScan(
     authSource: auth.source,
     filesAnalysed: fileContents.length,
     filesInRepo: files.length,
-    coverageTruncated: loaded.truncated,
-    coverageReason: loaded.archiveFallback ? loaded.archiveFallback.reason : null,
+    // A result the child had to trim to the server's cap says so here (engineMeta.resultTruncated), never silently.
+    coverageTruncated: loaded.truncated || Boolean(engineMeta && engineMeta.resultTruncated),
+    coverageReason: loaded.archiveFallback ? loaded.archiveFallback.reason : (engineMeta && engineMeta.resultTruncated ? String((engineMeta.resultTruncated as { reason?: unknown }).reason) : null),
     readCoverage: loaded.readCoverage && loaded.readCoverage.unread > 0 ? loaded.readCoverage : null,
     unreadFiles: loaded.unreadFiles && loaded.unreadFiles.binary + loaded.unreadFiles.oversize + loaded.unreadFiles.unspecified > 0 ? loaded.unreadFiles : null,
     engine: engineUsed,

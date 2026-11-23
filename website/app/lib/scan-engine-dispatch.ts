@@ -27,14 +27,19 @@
  *   full, scan_fix        → CLI engine, `full` suite
  *   nuclear               → CLI engine, `nuclear` suite
  *
- * `GATETEST_DISABLE_CLI_ENGINE=1` forces runTier everywhere (emergency lever);
- * a CLI crash or empty materialisation also falls back to runTier so the
- * customer gets honest partial coverage rather than nothing.
+ * `GATETEST_DISABLE_CLI_ENGINE=1` forces runTier everywhere (emergency lever).
+ * A CLI-engine failure does NOT fall back to runTier: the engine runs in a child
+ * process and any way it fails to answer is NOT CHECKED with a reason
+ * (`engineNotChecked`, scan-memory-budget.js ENGINE_REASONS), because running the
+ * same input again on the web process's heap is what ended it (KI 221).
  */
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { OUT_OF_MEMORY_NOT_CHECKED, ENGINE_REASONS } = require("./scan-memory-budget") as { OUT_OF_MEMORY_NOT_CHECKED: string; ENGINE_REASONS: Record<string, { terminal: boolean; text: string }> };
 import { runTier, type RepoFile, type ModuleResultEnvelope } from "./scan-modules";
 import { TIERS } from "./checkout-tiers";
-import { loggedFailure } from "./api-error";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { redactForLog } = require("./api-error") as { redactForLog: (text: string) => string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { licensedModulesForTier, entitlementMeta } = require("./licensed-entitlement") as {
   licensedModulesForTier: (tier: string, opts?: { entitlements?: string[] }) => string[];
@@ -137,7 +142,8 @@ interface EngineDispatchResult {
 }
 
 interface CliEngineRunner {
-  runFullEngineOffThread: (opts: {
+  runFullEngineInChild: (opts: {
+    allowAiKey?: boolean;
     fileContents: RepoFile[];
     suite: string;
     deadlineMs?: number;
@@ -249,17 +255,16 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
     };
   }
 
-  // Set when the engine's worker thread was killed or died (cli-engine-runner.js `err.threadKilled`): the
-  // reason rides in the stored result's engineMeta, so a run the engine did not finish says so.
-  let threadKilled: string | undefined;
   if (cliEnabled) {
     try {
-      // The engine runs on a worker thread (ADR-010 interim step): a scan can no longer hold the web
-      // process's event loop. Same options, same result, same rejections as runFullEngine, so the
-      // alias keeps this call site reading as it always did.
+      // The engine runs in a child PROCESS with its own heap limit and a minimal environment (cli-engine-runner.js
+      // runFullEngineInChild): a scan can neither hold the web process's event loop nor abort the process, and
+      // this process NEVER runs the engine itself, whatever happens to the child (see engineNotChecked below).
       // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { runFullEngineOffThread: runFullEngine } = require("./cli-engine-runner") as CliEngineRunner;
+      const { runFullEngineInChild: runFullEngine } = require("./cli-engine-runner") as CliEngineRunner;
       const cliResult = await runFullEngine({
+        // The child gets the AI key only when the tier's suite calls a model (every-push scans spend none).
+        allowAiKey: tier !== "deterministic" && tier !== "quick",
         fileContents,
         suite: engineSuiteForTier(tier),
         deadlineMs,
@@ -275,9 +280,7 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
       });
       // A run the time budget stopped before ANY module started is not a crash:
       // it has no modules because it never started them, and the engine said so
-      // (`engineMeta.gateStatus === "NOT_CHECKED"`, GT-3.12). Falling through to
-      // the in-memory runTier would replace that honest answer with a different
-      // engine's pass. It is returned as it is: zero modules, not checked.
+      // (`engineMeta.gateStatus === "NOT_CHECKED"`, GT-3.12). It is returned as it is: zero modules, not checked.
       const budgetNotChecked =
         cliResult.modules.length === 0 && cliResult.engineMeta?.gateStatus === "NOT_CHECKED";
       if (cliResult.modules.length > 0 || budgetNotChecked || modules) {
@@ -292,14 +295,15 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
         };
       }
       // eslint-disable-next-line no-console
-      console.warn(`[engine-dispatch] CLI engine returned 0 modules for ${owner}/${repo} (${tier}) — falling back to runTier`, cliResult.engineMeta || {});
-    } catch (err) { // error-ok — deliberate degradation: a CLI-engine crash falls back to the in-memory runTier below so the customer gets honest partial coverage, never nothing
+      console.warn(`[engine-dispatch] CLI engine returned 0 modules for ${owner}/${repo} (${tier})`, cliResult.engineMeta || {});
+      return engineNotChecked("engine:crashed", String(cliResult.engineMeta?.error || "the engine returned no modules"), tier, modules);
+    } catch (err) { // error-ok — never run the same input on the web heap: every child failure is answered "not checked" with its reason (the queue retries only the transient ones)
+      const reason = (err as { engineReason?: unknown } | null)?.engineReason;
+      const known = typeof reason === "string" && reason in ENGINE_REASONS ? reason : "engine:crashed";
+      const why = String((err as { threadKilled?: unknown } | null)?.threadKilled || (err instanceof Error ? err.message : err));
       // eslint-disable-next-line no-console
-      console.error(`[engine-dispatch] CLI engine crashed for ${owner}/${repo} (${tier}), falling back to runTier:`, err instanceof Error ? err.message : String(err));
-      threadKilled = (err as { threadKilled?: unknown } | null)?.threadKilled as string | undefined;
-      if (modules) {
-        return { modules: [], totalIssues: 0, engineUsed: "cli", engineMeta: { error: loggedFailure("engine-dispatch", err, "the scan engine did not complete"), ...(threadKilled ? { thread: "killed", threadKilled } : {}), modulesRequested: modules, modulesRan: [], modulesNotChecked: modules } };
-      }
+      console.error(`[engine-dispatch] CLI engine did not finish for ${owner}/${repo} (${tier}): ${known}: ${redactForLog(why)}`);
+      return engineNotChecked(known, why, tier, modules);
     }
   }
 
@@ -308,6 +312,29 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
     modules: fallback.modules,
     totalIssues: fallback.totalIssues,
     engineUsed: "runTier",
-    ...(threadKilled ? { engineMeta: { thread: "killed", threadKilled } } : {}),
+  };
+}
+
+/**
+ * A hosted engine run that did not finish, answered as NOT CHECKED with its reason (scan-memory-budget.js
+ * ENGINE_REASONS). Never a run in this process: the input that ended a child is the input that would end the web
+ * server. The executor turns `engineReason` into a notChecked result; the queue retries only the transient reasons.
+ */
+function engineNotChecked(reason: string, why: string, tier: string, modules?: string[]): EngineDispatchResult {
+  return {
+    modules: [],
+    totalIssues: 0,
+    engineUsed: "cli",
+    engineMeta: {
+      thread: "killed",
+      threadKilled: why,
+      engineReason: reason,
+      ...(reason === OUT_OF_MEMORY_NOT_CHECKED ? { outOfMemory: true } : {}),
+      gateStatus: "NOT_CHECKED",
+      notCheckedReason: reason,
+      error: ENGINE_REASONS[reason].text,
+      tier,
+      ...(modules ? { modulesRequested: modules, modulesRan: [], modulesNotChecked: modules } : {}),
+    },
   };
 }
