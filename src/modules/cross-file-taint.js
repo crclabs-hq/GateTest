@@ -409,6 +409,25 @@ function closingParen(line, open) {
   return -1;
 }
 
+// A JSX `dangerouslySetInnerHTML={...}` injects only what sits inside its braces.
+// A name read before it (`state === "ready" && <style dangerouslySetInnerHTML=...`)
+// decides whether the element renders and is not injected. Keep just the
+// balanced attribute value; when it does not close on the line, keep the whole
+// line (its value is on a later line, so this line's evidence stands).
+const DOM_ATTR_RE = /dangerouslySetInnerHTML\s*=\s*\{/;
+function domAttributeValue(maskedLine, sink) {
+  if (sink.name !== 'dom-inject') return maskedLine;
+  const m = DOM_ATTR_RE.exec(maskedLine);
+  if (!m) return maskedLine;
+  const open = m.index + m[0].length - 1;
+  let depth = 0;
+  for (let k = open; k < maskedLine.length; k += 1) {
+    if (maskedLine[k] === '{') depth += 1;
+    else if (maskedLine[k] === '}') { depth -= 1; if (depth === 0) return maskedLine.slice(open, k + 1); }
+  }
+  return maskedLine;
+}
+
 function blankGuardHead(maskedLine, sink) {
   if (GUARD_EXEMPT_SINKS.has(sink.name)) return maskedLine;
   const head = GUARD_HEAD_RE.exec(maskedLine);
@@ -981,7 +1000,7 @@ class CrossFileTaintModule extends BaseModule {
         // query string, or whose target was verified by a negated guard
         // earlier in the same handler, is not an open redirect.
         let paramOnlyRedirect = false;
-        const useLine = blankGuardHead(sinkSafeLine, sink);
+        const useLine = domAttributeValue(blankGuardHead(sinkSafeLine, sink), sink);
         if (sink.name === 'redirect') {
           const allRefs = Array.from(tainted).filter((v) => this._lineReferencesVar(useLine, v));
           const refs = allRefs.filter((v) => !redirectSafe.has(v));
@@ -1103,7 +1122,7 @@ class CrossFileTaintModule extends BaseModule {
             if (refs.length > 0 && this._sqlTaintIsBound(raw, codeLine, sink, refs)) continue;
           }
           const isPath = PATH_SINKS.has(sink.name);
-          const refLine = isPath ? blankDigests(codeLine, digestFns) : codeLine;
+          const refLine = isPath ? blankDigests(codeLine, digestFns) : domAttributeValue(codeLine, sink);
           for (const [name, idx] of activeFn.origin) {
             if (isPath && activeFn.pathSafe.get(name) === scopes.idAt(lineStart[i])) continue;
             if (!this._lineReferencesVar(refLine, name)) continue;
