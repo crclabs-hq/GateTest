@@ -7,6 +7,7 @@ import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { breadcrumbSchema, canonicalUrl, contentMetadata, faqSchema, jsonLd } from "@/app/lib/seo/schema";
 import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 import { tierPrice } from "@/app/lib/format-price";
+import { BuyLink } from "@/app/components/BuyLink";
 import { FREE_SCAN_HREF, FREE_SCAN_LABEL, PaidOnly, SalesLine } from "@/app/components/ScanCta";
 import { productBySlug, type ProductDef } from "./product-data";
 import { ProductSample } from "./ProductSamples";
@@ -14,8 +15,10 @@ import { ProductSample } from "./ProductSamples";
 /**
  * One template for the five tier pages. The first viewport sells the
  * product: what it is, what you get, a real picture. Detail follows.
- * Paid plans are paused: the price line sits behind PaidOnly (the sales
- * switch) and the only call to action is the free scan, never a checkout.
+ * The free scan is always the primary action. The price line and the buy
+ * link are the on-sale state: they sit behind PaidOnly (the sales switch,
+ * through components/BuyLink.tsx), so a paused page shows the free scan and
+ * the closed line from SalesLine and nothing else.
  */
 
 export function productMetadata(slug: string): Metadata {
@@ -57,6 +60,7 @@ function Hero({ p }: { p: ProductDef }) {
           <p className="pt-lede">{p.lede}</p>
           <div className="pt-actions">
             <Link className="btn-cta hm-btn" href={FREE_SCAN_HREF}>{FREE_SCAN_LABEL}</Link>
+            <BuyLink tier={p.tier} className="btn-secondary hm-btn" label={`Buy ${p.name}`} />
             <a className="btn-secondary hm-btn" href="#pt-sample">See what you get</a>
           </div>
           <PaidOnly closed={<SalesLine className="pt-sales" />}>
@@ -160,6 +164,7 @@ function Closer({ p }: { p: ProductDef }) {
         <p className="hm-lede">The free scan reads a repository and returns a real result, with no card.</p>
         <div className="pt-actions">
           <Link className="btn-cta hm-btn" href={FREE_SCAN_HREF}>{FREE_SCAN_LABEL}</Link>
+          <BuyLink tier={p.tier} className="btn-secondary hm-btn" label={`Buy ${p.name}`} />
           <Link className="btn-secondary hm-btn" href={`/product/${p.next.slug}`}>Next: {p.next.label}</Link>
         </div>
         <p className="hm-note">{p.next.why} <Link href="/product">Compare every tier</Link></p>

@@ -39,6 +39,7 @@ export default function ProductIndex() {
           </p>
           <div className="pt-actions">
             <Link className="btn-cta hm-btn" href={FREE_SCAN_HREF}>{FREE_SCAN_LABEL}</Link>
+            <PaidOnly><Link className="btn-secondary hm-btn" href="/pricing">Compare plans and prices</Link></PaidOnly>
           </div>
           <PaidOnly closed={<SalesLine className="pt-sales" />}>
             <p className="pt-price">Prices are on the <Link href="/pricing">pricing page</Link>.</p>

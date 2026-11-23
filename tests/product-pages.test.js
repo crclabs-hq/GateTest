@@ -5,9 +5,10 @@
 // design. These pages carry three standing rules, pinned here:
 //   1. Every count is imported (lib/module-count.ts), never typed: a typed
 //      "88 modules" is the drift module-count-sync exists to stop (Doctrine 4).
-//   2. No price is typed and no call to action promises a checkout while paid
-//      plans are paused: prices come from tierPrice() behind PaidOnly, and the
-//      one action is the free scan.
+//   2. No price is typed. Paid plans are on sale (Craig 2026-11-24): each page
+//      carries its price and a buy link, both behind PaidOnly (the one sales
+//      switch) through components/BuyLink.tsx, with the free scan still the
+//      primary action. A paused page shows neither.
 //   3. Each page names what it does not do, including that mutation and chaos
 //      run only through the GitHub Action (CLAUDE.md PRICING honesty note).
 // Control pair: the checker below is run against a deliberately bad sample
@@ -22,19 +23,19 @@ const DIR = path.resolve(__dirname, '..', 'website', 'app', 'product');
 const SLUGS = ['quick-scan', 'full-scan', 'scan-and-fix', 'forensic', 'continuous'];
 const read = (f) => fs.readFileSync(path.join(DIR, f), 'utf8');
 
-/** Problems in a copy source: typed counts, typed prices, checkout promises. */
+/** Problems in a copy source: typed counts, typed prices, ungated checkout links. */
 function copyProblems(src) {
   const out = [];
   if (/\b\d{2,3}\s*(?:-|\s)?\s*modules?\b/i.test(src)) out.push('typed module count');
   if (/\$\s?\d/.test(src.replace(/\$\{/g, ''))) out.push('typed price');
-  if (/\b(checkout|buy now|add to cart|subscribe now|purchase|get started for)\b/i.test(src)) out.push('checkout promise');
+  if (/\/checkout\?tier=|\b(buy now|add to cart|subscribe now)\b/i.test(src)) out.push('ungated checkout promise');
   return out;
 }
 
 describe('product pages: the checker itself (control pair)', () => {
   it('flags a typed count, a typed price and a checkout promise', () => {
-    assert.deepStrictEqual(copyProblems('Runs 88 modules for $99. Buy now at checkout.'), [
-      'typed module count', 'typed price', 'checkout promise',
+    assert.deepStrictEqual(copyProblems('Runs 88 modules for $99. Buy now: /checkout?tier=full.'), [
+      'typed module count', 'typed price', 'ungated checkout promise',
     ]);
   });
   it('stays quiet on imported counts and plain copy', () => {
@@ -73,7 +74,7 @@ describe('product pages: routes and data', () => {
     }
   });
 
-  it('prices appear only through tierPrice behind PaidOnly, and the one action is the free scan', () => {
+  it('prices and buy links appear only behind PaidOnly (BuyLink), and the free scan stays the primary action', () => {
     const tpl = read('ProductPage.tsx');
     const idx = read('page.tsx');
     for (const src of [tpl, idx]) {
@@ -81,6 +82,8 @@ describe('product pages: routes and data', () => {
       assert.ok(src.includes('FREE_SCAN_HREF') && src.includes('FREE_SCAN_LABEL'), 'free scan CTA');
       assert.ok(!src.includes('<ScanCta'), 'no price-bearing ScanCta');
     }
+    assert.ok(tpl.includes('<BuyLink tier={p.tier}'), 'each tier page has its buy link');
+    assert.ok(!/<Link[^>]*href=\{?[`"]\/checkout/.test(tpl), 'the buy link is never a bare Link');
     assert.ok(tpl.includes('offersWhenOpen'), 'Product JSON-LD carries offers only while sales are open');
   });
 
