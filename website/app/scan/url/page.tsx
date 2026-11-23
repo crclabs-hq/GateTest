@@ -7,6 +7,7 @@ import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import type { WebFinding, WebScanResult } from "../../lib/website-scanner";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
+import { customerApiError } from "@/app/lib/api-error";
 
 const SEVERITY_CONFIG = {
   critical: {
@@ -154,7 +155,7 @@ function UrlScanInner() {
       });
       const data = (await res.json()) as WebScanResult & { error?: string };
       if (!res.ok || data.error) {
-        setApiError(data.error || "Scan failed. Please try again.");
+        setApiError(customerApiError(data, "Scan failed. Please try again."));
       } else {
         setResult(data);
       }

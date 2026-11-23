@@ -104,6 +104,7 @@ export async function POST(req: NextRequest) {
       {
         ok: false,
         error: `rate limit — wait ${seconds} seconds between previews`,
+        code: "rate_limited",
         hint: `Free preview is throttled to ${freeSuiteLimitWords()}. Wait ${seconds} seconds, or run it locally: ${LOCAL_CLI}`,
       },
       { status: 429, headers: limit.headers }
@@ -115,7 +116,7 @@ export async function POST(req: NextRequest) {
     input = await req.json();
   } catch {
     return NextResponse.json(
-      { ok: false, error: "invalid JSON body", hint: "POST { repoUrl: 'https://github.com/owner/repo' }" },
+      { ok: false, error: "invalid JSON body", code: "invalid_request", hint: "POST { repoUrl: 'https://github.com/owner/repo' }" },
       { status: 400 }
     );
   }
@@ -123,7 +124,7 @@ export async function POST(req: NextRequest) {
   const repoUrl = (input?.repoUrl || "").trim();
   if (!repoUrl) {
     return NextResponse.json(
-      { ok: false, error: "repoUrl is required", hint: "Provide a public GitHub or Merjax repo URL" },
+      { ok: false, error: "repoUrl is required", code: "repo_url_invalid", hint: "Provide a public GitHub or Merjax repo URL" },
       { status: 400 }
     );
   }
@@ -133,7 +134,7 @@ export async function POST(req: NextRequest) {
   const parsed = parseHostedRepoUrl(repoUrl);
   if (!parsed) {
     return NextResponse.json(
-      { ok: false, error: "expected a github.com or merjax.com URL", hint: "e.g. https://github.com/vercel/next.js" },
+      { ok: false, error: "expected a github.com or merjax.com URL", code: "repo_url_invalid", hint: "e.g. https://github.com/vercel/next.js" },
       { status: 400 }
     );
   }
@@ -176,7 +177,7 @@ export async function POST(req: NextRequest) {
         ok: false,
         error: "could not read repo file tree",
         hint: "The repository could not be read. Confirm the URL is correct and the repo is public.",
-        code: "PREVIEW_TREE_UNAVAILABLE",
+        code: "repo_unreadable", // was PREVIEW_TREE_UNAVAILABLE: the stable code is the one customerApiError maps
       },
       { status: 502 }
     );
@@ -185,7 +186,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         ok: false,
-        error: `${owner}/${repo} appears to be empty or unreachable`,
+        error: `${owner}/${repo} appears to be empty or unreachable`, code: "repo_unreadable",
         hint: "Confirm the URL is correct and the repo is public.",
       },
       { status: 404 }
@@ -195,7 +196,7 @@ export async function POST(req: NextRequest) {
   if (Date.now() > deadline) {
     return NextResponse.json({
       ok: false,
-      error: "preview timed out reading files",
+      error: "preview timed out reading files", code: "preview_timeout",
       hint: `Try again with a smaller repo, or run it locally with no time limit: ${LOCAL_CLI}`,
     });
   }
@@ -222,7 +223,7 @@ export async function POST(req: NextRequest) {
         ok: false,
         error: "scan engine error",
         hint: "The scan engine could not finish. Try again, or run it locally.",
-        code: "PREVIEW_ENGINE_FAILED",
+        code: "preview_failed",
       },
       { status: 500 }
     );

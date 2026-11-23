@@ -17,6 +17,7 @@ EnvironmentFile=/opt/gatetest/website/.env.local
 EnvironmentFile=-/var/lib/gatetest/unit-env/tallrig.env
 EnvironmentFile=-/var/lib/gatetest/unit-env/platform.env
 # Loopback only: Caddy is the sole public listener (CLAUDE.md deployment doctrine).
+Environment=NODE_OPTIONS=--max-old-space-size=640
 ExecStart=/usr/local/bin/npm run start -- -p 3000 -H 127.0.0.1
 Restart=on-failure
 RestartSec=2
@@ -73,10 +74,23 @@ SystemCallFilter=~@privileged
 SystemCallErrorNumber=EPERM
 # MemoryDenyWriteExecute is deliberately NOT set: V8 maps writable+executable
 # memory for its JIT, so the unit would crash on start. It is set on Caddy (Go).
-# Sized for a 4 GB host that also runs PostgreSQL and the deploy build: the web
-# process is throttled at 1.5 GB and killed at 2 GB, before it can starve them.
-MemoryHigh=1536M
-MemoryMax=2G
+# One memory budget (website/app/lib/scan-memory-budget.js, checked by tests/scan-oom-isolation.test.js; the plan is
+# re-made from the LIVE limits at every scan start, scan-memory-live.js). The web process is bounded below
+# (NODE_OPTIONS), each engine child PROCESS (one per scan slot, 2 slots) has its own heap limit and asks the kernel
+# (oom_score_adj 500) to be killed first, so a runaway scan ends its child and never the site. The planned peak stays
+# under 92% of MemoryHigh (the throttle point), not just MemoryMax:
+#   new unit (this file): web 640 MB heap + 192 = 832, 2 children x (512 + 192) = 1408, peak 2240 MB
+#                         <= 2355 (92% of MemoryHigh 2560M); MemoryMax 2816M leaves 1094 MB of the 3,910 MB host
+#                         for PostgreSQL (about 30 MB a backend), Caddy (38 MB), the OS and the deploy's `next build`
+#                         (its own cgroup, 8 GB swap). The web RSS under the 640 MB cap is NOT MEASURED: planned.
+#   old unit (1536M/2G, no heap bound, measured 2026-11-23: web RSS 1,210 MB, memory.high events 18,577): the plan finds
+#                         no room for a child (92% of 1536 = 1413, web planned 1338) and DEFERS scans
+#                         (engine:memory-budget, retried) until this unit is applied: sudo bash scripts/deploy/sync-units.sh apply
+# OOMPolicy=continue: a kernel out-of-memory kill of one process (an engine child) does not stop the unit; the old unit's
+# OOMPolicy=stop would stop the whole service on it.
+MemoryHigh=2560M
+MemoryMax=2816M
+OOMPolicy=continue
 TasksMax=2048
 LimitNOFILE=65536
 

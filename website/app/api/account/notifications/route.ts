@@ -25,6 +25,7 @@ import { getDb } from "@/app/lib/db";
 import { emailNotVerified, sessionAccount } from "@/app/lib/verified-account";
 
 const { ensureSchema, verifyUnsubscribeToken } = require("@/app/lib/release-notifier");
+import { publicError } from "@/app/lib/api-error";
 
 export const dynamic = "force-dynamic";
 
@@ -48,7 +49,7 @@ export async function GET() {
     return NextResponse.json({ email, releaseEmailsOptIn: optIn });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "database not configured" },
+      publicError(err, "database_unavailable", "account/notifications"),
       { status: 503 }
     );
   }
@@ -79,7 +80,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, email, releaseEmailsOptIn: false });
     } catch (err) {
       return NextResponse.json(
-        { error: err instanceof Error ? err.message : "database not configured" },
+        publicError(err, "database_unavailable", "account/notifications"),
         { status: 503 }
       );
     }
@@ -105,7 +106,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, email, releaseEmailsOptIn: body.optIn });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "database not configured" },
+      publicError(err, "database_unavailable", "account/notifications"),
       { status: 503 }
     );
   }
