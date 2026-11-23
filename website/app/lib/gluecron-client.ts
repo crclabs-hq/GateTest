@@ -1197,7 +1197,10 @@ interface LoadRepoFilesOptions {
 }
 
 const DEFAULT_EXCLUDED_SEGMENTS = ["node_modules/", ".next/", "dist/", "vendor/", ".git/"];
-const DEFAULT_EXCLUDED_FILES = /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|go\.sum)$|\.min\.(js|css)$|\.map$/;
+// Lockfiles are NOT excluded (only the binary bun.lockb is): the cveFeed module reads them from the
+// loaded tree, and dropping them here made it report "no readable lockfile" for a repo that tracks one
+// (Nyilo PR 10097, package-lock.json 323,869 bytes). One list of the names it reads: lockfile-coverage.js.
+const DEFAULT_EXCLUDED_FILES = /(^|\/)bun\.lockb$|\.min\.(js|css)$|\.map$/;
 
 function defaultRepoFileFilter(p: string): boolean {
   if (DEFAULT_EXCLUDED_SEGMENTS.some((seg) => p === seg.slice(0, -1) || p.startsWith(seg) || p.includes(`/${seg}`))) return false;
