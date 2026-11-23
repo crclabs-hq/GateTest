@@ -183,7 +183,7 @@ describe('/api/score route: 400 before any work', () => {
     const row = { tier: 'quick', total_issues: 0, total_modules: 4, module_summary: [], scannedAt: new Date().toISOString() };
     const m = JSON.parse((await call(load({ row }).GET, 'owner=a&repo=b&host=merjax.com')).body);
     assert.match(m.badge, /host=merjax\.com/);
-    assert.match(m.readme, /\/score\/a\/b\?(ref=badge&)?host=merjax\.com/);
+    assert.match(m.readme, /\/score\/a\/b\?ref=badge&host=merjax\.com/);
     const g = JSON.parse((await call(load({ row }).GET, 'owner=a&repo=b')).body);
     assert.ok(!/host=/.test(g.badge) && !/host=/.test(g.readme));
   });
