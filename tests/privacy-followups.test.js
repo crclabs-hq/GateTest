@@ -442,10 +442,12 @@ describe('5. score pages', () => {
     });
     const lib = scoreLib(sql);
     const mocks = {
-      react: { createElement: (type, props, ...children) => ({ type: typeof type === 'string' ? type : 'C', props: props || {}, children }) },
+      react: { cache: (fn) => fn, createElement: (type, props, ...children) => ({ type: typeof type === 'string' ? type : 'C', props: props || {}, children }) },
       'next/link': { default: 'a' },
       'next/navigation': { notFound: () => { const e = new Error('NEXT_HTTP_ERROR_FALLBACK;404'); e.digest = 'NEXT_HTTP_ERROR_FALLBACK;404'; throw e; } },
       '@/app/lib/site-url': { SITE_URL: 'https://t.test', siteUrl: (p = '') => `https://t.test${p}`, badgeUrl: (p = '') => `https://t.test${p}` },
+      '@/app/lib/gluecron-door': { GLUECRON_DOOR_PATH: '/connect/gluecron' },
+      '../../parse-repo': require(path.join(WEB, 'app/score/parse-repo')),
       '@/app/lib/public-score': lib,
       '@/app/lib/scan-history-store': store,
       '../../../components/site/PageHero': { default: 'PageHero' },
@@ -468,11 +470,16 @@ describe('5. score pages', () => {
     assert.match(none, /No scans found/);
   });
 
-  it('a malformed owner or repo is a 404 (notFound), never a page that prints it', async () => {
-    const Page = loadPage(world([]));
+  it('a malformed owner or repo gets the designed "not a repository address" state (noindex), and nothing is looked up', async () => {
+    const sql = world([row('acme/open', 'public')]);
+    const Page = loadPage(sql);
     for (const [o, r] of [['%E2%80%A8%3Cscript%3E', 'x'], ['a b', 'x'], ['acme', '<img src=x>'], ['..', 'x'], ['acme', '.'], ['a'.repeat(101), 'x'], ['acme', 'x'.repeat(101)], ['acme', 'r%2Fs'], ['', 'x']]) {
-      await assert.rejects(render(Page, o, r), (e) => e.digest === 'NEXT_HTTP_ERROR_FALLBACK;404', `${o} / ${r}`);
+      const out = flat(await render(Page, o, r));
+      assert.match(out, /"data-state":"invalid"/, `${o} / ${r}`);
+      assert.match(out, /That is not a repository address/, `${o} / ${r}`);
+      assert.doesNotMatch(out, /Improve this score/, `${o} / ${r}`);
     }
+    assert.equal(sql.queries.length, 0, 'a refused name never reaches the database');
   });
 
   it('long valid names wrap instead of scrolling the page sideways (320 to 2560)', () => {

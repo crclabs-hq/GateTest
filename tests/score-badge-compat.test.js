@@ -13,7 +13,7 @@ const { loadTsRoute } = require('./helpers/load-ts-route');
 const store = require('../website/app/lib/scan-history-store.js');
 function load(row) {
   class Resp { constructor(body, init) { this.body = body; this.status = (init && init.status) || 200; this.headers = (init && init.headers) || {}; } static json(b, init) { return new Resp(JSON.stringify(b), { ...init, headers: { 'Content-Type': 'application/json', ...((init && init.headers) || {}) } }); } }
-  const storeMock = { SCAN_HOSTS: store.SCAN_HOSTS, canonicalScanHost: store.canonicalScanHost, countModuleStatuses: () => ({ passed: 1 }), getLatestScanForRepo: async () => row };
+  const storeMock = { SCAN_HOSTS: store.SCAN_HOSTS, canonicalScanHost: store.canonicalScanHost, completenessOfStoredModules: store.completenessOfStoredModules, countModuleStatuses: () => ({ passed: 1 }), getLatestScanForRepo: async () => row };
   const lib = loadTsRoute('app/lib/public-score.ts', { '@/app/lib/db-driver.js': { createSql: () => () => [] }, '@/app/lib/scan-history-store': storeMock });
   return loadTsRoute('app/api/score/route.ts', {
     'next/server': { NextResponse: Resp, NextRequest: class {} },
@@ -93,7 +93,7 @@ describe('badge refusals: an image, never a grade, with a deliberate cache', () 
   }
   it('lookup down: grey image, 60 s public cache, status tag; JSON 503 no-store', async () => {
     process.env.DATABASE_URL = 'postgres://x';
-    const storeMock = { SCAN_HOSTS: store.SCAN_HOSTS, canonicalScanHost: store.canonicalScanHost, countModuleStatuses: () => ({ passed: 1 }), getLatestScanForRepo: async () => { throw new Error('down'); } };
+    const storeMock = { SCAN_HOSTS: store.SCAN_HOSTS, canonicalScanHost: store.canonicalScanHost, completenessOfStoredModules: store.completenessOfStoredModules, countModuleStatuses: () => ({ passed: 1 }), getLatestScanForRepo: async () => { throw new Error('down'); } };
     const lib = loadTsRoute('app/lib/public-score.ts', { '@/app/lib/db-driver.js': { createSql: () => () => [] }, '@/app/lib/scan-history-store': storeMock });
     const GET = loadTsRoute('app/api/score/route.ts', {
       'next/server': { NextResponse: class { constructor(b, i) { this.body = b; this.status = (i && i.status) || 200; this.headers = (i && i.headers) || {}; } static json(b, i) { return new this(JSON.stringify(b), i); } }, NextRequest: class {} },

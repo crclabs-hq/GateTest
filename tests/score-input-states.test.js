@@ -121,7 +121,7 @@ describe('/api/score route: 400 before any work', () => {
     const seen = { sql: 0, lookups: 0 };
     class Resp { constructor(body, init) { this.body = body; this.status = (init && init.status) || 200; this.headers = (init && init.headers) || {}; } static json(b, init) { return new Resp(JSON.stringify(b), init); } }
     const storeMock = {
-      SCAN_HOSTS: store.SCAN_HOSTS, canonicalScanHost: store.canonicalScanHost, countModuleStatuses: () => ({ passed: 1 }),
+      SCAN_HOSTS: store.SCAN_HOSTS, canonicalScanHost: store.canonicalScanHost, completenessOfStoredModules: store.completenessOfStoredModules, countModuleStatuses: () => ({ passed: 1 }),
       getLatestScanForRepo: async () => { seen.lookups += 1; if (opts.throws) throw new Error('db down'); return opts.row || null; },
     };
     const lib = loadTsRoute('app/lib/public-score.ts', { '@/app/lib/db-driver.js': { createSql: () => { seen.sql += 1; return () => []; } }, '@/app/lib/scan-history-store': storeMock });
