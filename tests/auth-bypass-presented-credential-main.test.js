@@ -1,6 +1,5 @@
 'use strict';
 
-// Carried over from main when PR 9982 merged main: the denial must name a literal 4xx (the verdict's own status field can be 200).
 // Issue #23574: a same-file middleware named `guard` that hands the request's
 // Authorization header to a verifier and returns a 4xx when the verdict fails
 // is a guard, whatever it is called. The verdict used to depend on the
@@ -47,7 +46,7 @@ const routes = (guardBody, name = 'guard') => [
 
 const VERIFIED = [
   '    const a = tallrigAuth(req.headers.authorization, token);',
-  '    if (!a.ok) return res.status(401).json({ error: a.error });',
+  '    if (!a.ok) return res.status(a.status).json({ error: a.error });',
   '    next();',
 ];
 

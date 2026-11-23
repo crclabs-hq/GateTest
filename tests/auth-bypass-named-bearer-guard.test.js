@@ -129,3 +129,63 @@ describe('authBypass: a named bearer middleware called `guard` (#23574)', () => 
     assert.equal(f.length, 1, dump(f));
   });
 });
+
+// A status taken from the verdict (`res.status(a.status)`) and verification inline in the handler (b179ddaf5's shapes).
+const inline = (body) => [
+  "const { tallrigAuth } = require('./tallrig-auth');",
+  'function mount(app, token, cfg) {',
+  "  app.post('/api/heartbeat/tallrig-b', async (req, res) => {",
+  ...body,
+  '    db.save(req.body); res.json({ ok: true });',
+  '  });',
+  '}',
+  'module.exports = { mount };',
+].join('\n');
+const fireCount = async (src) => (await findings(src)).length;
+
+describe('authBypass: a refusal status taken from the verdict, and a handler that verifies inline', () => {
+  const VERDICT = ['    const a = tallrigAuth(req.headers.authorization, token);'];
+  for (const [label, stmt] of [
+    ['res.status(a.status)', '    if (!a.ok) return res.status(a.status).json({ error: a.error });'],
+    ['res.sendStatus(a.status)', '    if (!a.ok) return res.sendStatus(a.status);'],
+    ['res.status(a.status || 401)', '    if (!a.ok) return res.status(a.status || 401).end();'],
+  ]) {
+    it(`QUIET: named guard denying with ${label}`, async () => {
+      assert.equal(await fires([...VERDICT, stmt, '    next();']), 0);
+    });
+    it(`QUIET: inline handler denying with ${label}`, async () => {
+      assert.equal(await fireCount(inline([...VERDICT, stmt])), 0);
+    });
+  }
+  it('QUIET: inline handler verifies and returns a literal 401', async () => {
+    assert.equal(await fireCount(inline([...VERDICT, '    if (!a.ok) return res.status(401).end();'])), 0);
+  });
+
+  const FIRING = {
+    "a status that is not the verdict's (cfg.code)": ['    if (!a.ok) return res.status(cfg.code).end();'],
+    'a status read from another binding (b.status)': ['    if (!a.ok) return res.status(b.status).end();'],
+    "a sendStatus that is not the verdict's": ['    if (!a.ok) return res.sendStatus(cfg.code);'],
+    'the rejection is on SUCCESS': ['    if (a.ok) return res.status(401).end();'],
+    'an else lets a failure continue': ['    if (!a.ok) return res.status(401).end(); else next();'],
+  };
+  for (const [label, rest] of Object.entries(FIRING)) {
+    it(`FIRES: named guard, ${label}`, async () => {
+      assert.equal(await fires([...VERDICT, ...rest, '    next();']), 1);
+    });
+    it(`FIRES: inline handler, ${label}`, async () => {
+      assert.equal(await fireCount(inline([...VERDICT, ...rest])), 1);
+    });
+  }
+  it('FIRES: inline handler whose verdict is never acted on', async () => {
+    assert.equal(await fireCount(inline(VERDICT)), 1);
+  });
+  it('FIRES: inline handler with an effectful call before the verifier', async () => {
+    assert.equal(await fireCount(inline(['    await audit.log(req.body);', ...VERDICT, '    if (!a.ok) return res.status(401).end();'])), 1);
+  });
+  it('FIRES: inline handler with a one-argument (presence only) read', async () => {
+    assert.equal(await fireCount(inline(['    const a = tallrigAuth(req.headers.authorization);', '    if (!a.ok) return res.status(401).end();'])), 1);
+  });
+  it('FIRES: inline handler, the denial is inside try with a swallowing catch', async () => {
+    assert.equal(await fireCount(inline(['    try {', ...VERDICT, '    if (!a.ok) return res.status(401).end();', '    } catch (e) {}'])), 1);
+  });
+});

@@ -710,7 +710,9 @@ const PRESENTED_CREDENTIAL_RE = /\bheaders\s*(?:\??\.\s*authorization\b|\[\s*['"
 const VERIFYING_CALLEE_RE = /auth|verif|check|valid|compar|equal|match|bearer|token|secret|signature|credential/i;
 const DENIAL_BODY_RE = /\.status\s*\(\s*4\d\d|\.code\s*\(\s*4\d\d|sendStatus\s*\(\s*4\d\d|,\s*4\d\d\s*\)|\bunauthori[sz]ed\b|\bforbidden\b|\bnew\s+\w*Error\b|\bnext\s*\(\s*(?:new\b|err\w*|error\w*)/i;
 /** A statement that DENIES: a return or throw of a 4xx response / error, never `next()` and never a success value. One definition for every gate shape. */
-const isDenialStmt = (t) => /^\s*(?:return|throw)\b/.test(t) && !/\bnext\s*\(\s*\)/.test(t) && (isRejectionStmt(t) || DENIAL_BODY_RE.test(t));
+/** `res.status(v.status)` / `res.sendStatus(v.status)`: the refusal's status is the failed verdict's own (`v` is the verifier's result binding, never another value such as `cfg.code`). */
+const verdictStatusRe = (v) => new RegExp(`\\.(?:status|sendStatus)\\s*\\(\\s*${escapeRe(v)}\\s*\\??\\.\\s*status(?:Code)?\\s*(?:\\|\\||\\?\\?)?\\s*(?:4\\d\\d)?\\s*\\)`);
+const isDenialStmt = (t, v) => /^\s*(?:return|throw)\b/.test(t) && !/\bnext\s*\(\s*\)/.test(t) && (isRejectionStmt(t) || DENIAL_BODY_RE.test(t) || (v !== undefined && verdictStatusRe(v).test(t)));
 
 /** `!v`, `!v.ok`, `v === false|null|undefined`, `v.ok === false`, `v.ok !== true`: the verdict FAILED. */
 function isFailedVerdict(cond, v) {
@@ -732,7 +734,7 @@ function refusesFailedVerdict(code, stmt, v) {
   const body = code.slice(open + condLen + 2, b).trim().replace(/^\{\s*|\s*\}$/g, '');
   const first = topStatements(body)[0];
   const stmtText = first ? body.slice(first[0], first[1]) : '';
-  return isDenialStmt(stmtText);
+  return isDenialStmt(stmtText, v);
 }
 
 /**
@@ -757,6 +759,7 @@ function headerVerifyingGuard(def) {
       const tail = code.slice(open + argText.length + 2, stmts[i][1]).replace(/;/g, '');
       const raw = topArgs(balancedArgs(def, open));
       const hdr = raw.findIndex((x) => PRESENTED_CREDENTIAL_RE.test(x));
+      if (hdr === -1) { if (/^\s*(?:if\b|return\b|throw\b|try\b|switch\b|for\b|while\b)/.test(t) || callsIn(t).some(callIsEffectful)) return false; continue; }
       // The other argument must be the EXPECTED value: a non-literal, credential-named identifier. A scheme literal or an options object (`parse(h, 'Bearer')`) only checks presence.
       const other = raw.filter((x, k) => k !== hdr && !/^\s*(?:['"`{[]|-?\d|true\b|false\b|null\b|undefined\b)/.test(x) && CRED_WORD_RE.test(x) && x.replace(/\s+/g, '') !== '' && x.replace(/\s+/g, '') !== raw[hdr].replace(/\s+/g, ''));
       if (!/\S/.test(tail) && hdr !== -1 && other.length > 0) return refusesFailedVerdict(code, stmts[i + 1], d[1]);
@@ -882,10 +885,22 @@ function middlewareProtects(content, callExpr, declared) {
   return args.some((a) => fns.has(a) && headerVerifyingGuard(fns.get(a))) ? { kind: 'verified' } : null;
 }
 
+/**
+ * A handler (or call) text whose own function body verifies the Authorization header in place:
+ * `(req, res) => { const a = verify(req.headers.authorization, token); if (!a.ok) return res.status(401).end(); ... }`.
+ * It is `headerVerifyingGuard`'s structural proof (first effect is the verify, the next statement denies, no else,
+ * nothing in try/catch), applied to the first function body in the text, so a handler is judged exactly like a
+ * middleware passed by name.
+ */
+function verifiesHeaderInline(text) {
+  const m = /(?:=>|\))\s*\{/.exec(maskOf(text));
+  return m !== null && headerVerifyingGuard(text.slice(m.index + m[0].length - 1));
+}
+
 /** A credential compared/verified with the failure path rejecting. */
 function credentialEnforced(text) {
   const isCompare = (t) => COMPARE_FN_RE.test(t) || (CRED_WORD_RE.test(t) && /[!=]==?/.test(t));
-  return gatesWithReject(text, isCompare, isCompare);
+  return gatesWithReject(text, isCompare, isCompare) || verifiesHeaderInline(text);
 }
 
 const ENFORCES_RE = /\breturn\b|\bthrow\b|\bnext\s*\(\s*(?:new\s+\w+|err\w*|error\w*|e)\b|\bprocess\.exit\b/;
