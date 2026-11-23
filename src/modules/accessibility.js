@@ -159,6 +159,56 @@ function hasReducedMotionHookGuard(content, relPath, ctx) {
   return false;
 }
 
+const RAF_CALL_RE = /requestAnimationFrame\s*(?:\?\.)?\s*\(/g;
+const DEF_RES = [
+  /function\s*\*?\s*([\w$]+)\s*\([^)]*\)\s*\{/g,
+  /(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s*)?(?:function\s*\*?\s*[\w$]*\s*\([^)]*\)|\([^)]*\)\s*=>|[\w$]+\s*=>)\s*\{/g,
+  /(?<![\w$.])(?:async\s+|static\s+)?([\w$]+)\s*\([^)]*\)\s*\{/g,
+];
+const NOT_DEF = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'with']);
+
+/** End index of the bracket opened at `open` (masked text, so brackets are code). */
+function closeOf(text, open, o, c) {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === o) depth++;
+    else if (text[i] === c && --depth === 0) return i;
+  }
+  return text.length;
+}
+
+/**
+ * True when masked JS source holds a real requestAnimationFrame loop: a rAF
+ * call whose callback reschedules rAF, directly (nested call), or through a
+ * function whose body itself calls rAF (`function tick(){ rAF(tick) }`,
+ * `const loop = () => { raf = rAF(loop) }`, `animate(){ rAF(() => this.animate()) }`).
+ */
+function hasRafLoop(masked) {
+  const sites = [];
+  let m;
+  RAF_CALL_RE.lastIndex = 0;
+  while ((m = RAF_CALL_RE.exec(masked)) !== null) {
+    const open = m.index + m[0].length - 1;
+    sites.push({ at: m.index, arg: masked.slice(open + 1, closeOf(masked, open, '(', ')')) });
+  }
+  if (sites.length === 0) return false;
+  const rafDefs = new Set();
+  for (const re of DEF_RES) {
+    re.lastIndex = 0;
+    while ((m = re.exec(masked)) !== null) {
+      if (NOT_DEF.has(m[1])) continue;
+      const open = m.index + m[0].length - 1;
+      const end = closeOf(masked, open, '{', '}');
+      if (sites.some((s) => s.at > open && s.at < end)) rafDefs.add(m[1]);
+    }
+  }
+  return sites.some(({ arg }) => {
+    if (/requestAnimationFrame/.test(arg)) return true;
+    const called = arg.replace(/\.bind\s*\([^)]*\)/g, '').match(/[\w$]+(?=\s*(?:\(|$))/g) || [];
+    return called.some((n) => rafDefs.has(n));
+  });
+}
+
 class AccessibilityModule extends BaseModule {
   constructor() {
     super('accessibility', 'Accessibility (WCAG 2.2, AA + AAA-aligned) Audit');
@@ -874,15 +924,15 @@ class AccessibilityModule extends BaseModule {
 
   _checkReducedMotion(relPath, content, result, ctx) {
     // Check JS for animation loops without prefers-reduced-motion check.
-    // A single requestAnimationFrame call is often a one-shot DOM operation
-    // (e.g. focusing an input on the next paint) — only flag when rAF is
-    // called more than once (suggesting an animation loop) or when the file
-    // also calls .animate().
-    const rafCount = (content.match(/requestAnimationFrame/g) || []).length;
+    // A requestAnimationFrame call is often a one-shot DOM operation (focus an
+    // input, set scrollLeft once on the next paint). Only a LOOP animates: a
+    // rAF whose callback reschedules rAF. Mentions in typeof guards, comments
+    // and strings are not calls (masked). Also flag a file that calls .animate().
+    const rafLoop = hasRafLoop(maskSource(content, relPath));
     // Tokens, not substrings: `commitsBetween.length` contains "tween."
     // (Gluecron src/routes/compare.tsx, 2026-10-03).
     const hasAnimate = /\.animate\s*\(|(?<![\w$])(?:gsap|tween|TWEEN)\s*\./.test(content);
-    if ((rafCount > 1 || hasAnimate) && !content.includes('prefers-reduced-motion')
+    if ((rafLoop || hasAnimate) && !content.includes('prefers-reduced-motion')
       && !hasReducedMotionHookGuard(content, relPath, ctx)) {
       result.addCheck(`a11y:reduced-motion-js:${relPath}`, false, {
         file: relPath,
