@@ -7,7 +7,7 @@
 
 import * as Sentry from "@sentry/nextjs";
 
-// Shared scrubber. CRITICAL: sendDefaultPii=true + includeLocalVariables=true
+// Shared scrubber. CRITICAL: includeLocalVariables=true
 // without this would ship the customer's source code, prompts, repo URLs, and
 // API keys to Sentry on any uncaught exception in /api/scan/fix.
 // See website/app/lib/sentry-scrubber.js for the contract.
@@ -19,7 +19,8 @@ const { scrubEvent, scrubBreadcrumb } = require("@/app/lib/sentry-scrubber") as 
 Sentry.init({
   dsn: process.env.SENTRY_DSN,
 
-  sendDefaultPii: true,
+  // No IP address or cookie attached (ePrivacy/PECR; docs/ops/FEATURE-SWITCHES.md).
+  sendDefaultPii: false,
 
   tracesSampleRate: process.env.NODE_ENV === "development" ? 1.0 : 0.1,
 

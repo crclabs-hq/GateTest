@@ -83,9 +83,9 @@ export const SECTIONS_2: LegalSection[] = [
     heading: "Monitoring and logging",
     body: [
       { list: [
-        `**Error monitoring.** Application errors are reported to ${MON ? `${MON.name} (${MON.entity})` : "our error-monitoring provider"}. Reports include the request URL, request headers and client IP address. Request bodies, source code, prompts, API keys and cookies are scrubbed before sending.`,
-        "**Session replay.** The site records browser session replays for 10% of sessions and 100% of sessions in which an error occurs, so that we can reproduce faults. Replays are scrubbed by the same rules before they leave your browser.",
-        "**IP addresses.** Your IP address is used in memory on each server for rate limiting and appears in error reports as above. It is not written to a long-term store of its own.",
+        `**Error monitoring.** Application errors are reported to ${MON ? `${MON.name} (${MON.entity})` : "our error-monitoring provider"}. Reports include the request URL and error details; no IP address or cookie is attached. Request bodies, source code, prompts, API keys and cookies are scrubbed before sending.`,
+        "**Session replay.** The site does not record session replays. It stays off until a consent mechanism exists.",
+        "**IP addresses.** Your IP address is used in memory on each server for rate limiting and is not attached to error reports. It is not written to a long-term store of its own.",
         `**Audit log.** Security-relevant actions are hash-chained and retained for ${F.AUDIT_LOG_YEARS} years, as described under [Webhooks and integrity](#webhooks-and-integrity).`,
         `**Engine telemetry.** The CLI and engine send anonymous usage signals — module names and finding counts, never code, paths or finding text. Opt out with the environment variable \`${F.TELEMETRY_OPT_OUT_ENV}=1\` or with \`${F.TELEMETRY_OPT_OUT_CONFIG}\` in \`.gatetest.json\`.`,
       ] },
