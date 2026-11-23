@@ -9,6 +9,10 @@
  * withholding a harmless line costs a click, leaking one character is the defect. A module that
  * looks for credentials (by name) is withheld whatever its text says, as a second layer. Lines that
  * pass are still run through the shared feedback redactor, as a third layer, not the first.
+ *
+ * ONE definition of "a secret in free text" (Doctrine #4): the shared feedback redactor. A line the
+ * redactor would CHANGE is withheld whole (`changedByRedactor`), so every rule added to it protects
+ * this page too; the structural checks below only add to it, they never replace it.
  */
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -29,6 +33,30 @@ const SHAPES: readonly RegExp[] = [
 ];
 const OPAQUE_RUN = /[A-Za-z0-9+/=_-]{20,}/g;
 
+const CONTROL = /(?![\t\n\r])\p{Cc}/gu;
+/** What the redactor would leave of an untouched text: it drops control characters, collapses whitespace and trims. */
+const normal = (t: string): string => t.replace(CONTROL, "").replace(/\s+/g, " ").trim();
+
+/** True when the shared redactor would change this text (anything it redacts, or cannot keep whole). */
+export function changedByRedactor(text: string): boolean {
+  const out = redactFeedbackText(text);
+  return (out ?? "") !== normal(text);
+}
+
+export const NOT_SHOWN = "address not shown";
+
+/** A repository or pull request address with userinfo, query and fragment removed; a text that is not an address is not shown. */
+export function safeUrl(v: unknown): string {
+  const raw = typeof v === "string" ? v.trim() : "";
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return NOT_SHOWN;
+    return `${u.protocol}//${u.host}${u.pathname}`.slice(0, 300);
+  } catch {
+    return /^[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}$/.test(raw) && !looksCredentialShaped(raw) ? raw : NOT_SHOWN;
+  }
+}
+
 export const isCredentialModule = (name: string): boolean => CREDENTIAL_MODULE.test(name);
 
 const mixed = (s: string): boolean => /\d/.test(s) && /[A-Za-z]/.test(s);
@@ -46,7 +74,7 @@ export function safeLine(module: string, line: unknown): string {
   const hit = LOCATION.exec(raw)?.[0];
   const where = hit?.replace(/:$/, "");
   const body = hit ? raw.slice(hit.length) : raw;
-  if (isCredentialModule(module) || looksCredentialShaped(body) || (where !== undefined && looksCredentialShaped(where))) {
+  if (isCredentialModule(module) || changedByRedactor(raw) || looksCredentialShaped(body) || (where !== undefined && looksCredentialShaped(where))) {
     const loc = where !== undefined && !looksCredentialShaped(where) ? redactFeedbackText(where) : null;
     return loc ? `${loc}: ${WITHHELD}` : WITHHELD;
   }
@@ -57,7 +85,7 @@ export function safeLine(module: string, line: unknown): string {
 /** Free text from a result (a summary, a skip reason, a crash note): withheld whole when credential-shaped, else redacted and capped. */
 export function safeText(v: unknown, max = 200): string | null {
   if (typeof v !== "string" || v === "") return null;
-  if (looksCredentialShaped(v)) return WITHHELD;
+  if (changedByRedactor(v) || looksCredentialShaped(v)) return WITHHELD;
   const clean = redactFeedbackText(v);
   return clean === null ? null : clean.slice(0, max);
 }

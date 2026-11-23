@@ -73,11 +73,11 @@ export function triageOf(scanId: string, scan: StoredScan, now: Date): TriageRes
     layersChecked: [layer],
     layersNotChecked: (["source", "server", "browser"] as const).filter((l) => l !== layer).map((l) => ({ layer: l, reason: NOT_RUN })),
     verdict: {
-      layer: str(verdict.layer, "unknown"), confidence: str(verdict.confidence, "low"),
+      layer: safeText(str(verdict.layer, "unknown"), 16) ?? "", confidence: safeText(str(verdict.confidence, "low"), 16) ?? "",
       headline: safeText(verdict.headline, 200) ?? "", rationale: safeText(verdict.rationale, 600) ?? "", recommendedNext: safeText(verdict.recommendedNext, 400) ?? "",
     },
     totalIssues: num(summary.totalIssues), failedModules: num(summary.failedModules),
-    topFindings: findings.slice(0, FINDINGS_SHOWN).map((f) => ({ module: str(f.module, layer).slice(0, 80), severity: str(f.severity, "warning").slice(0, 16), detail: safeLine(str(f.module, layer), f.detail) })),
+    topFindings: findings.slice(0, FINDINGS_SHOWN).map((f) => ({ module: safeText(str(f.module, layer), 80) ?? "", severity: safeText(str(f.severity, "warning"), 16) ?? "", detail: safeLine(str(f.module, layer), f.detail) })),
     generatedAt: now.toISOString(),
   };
 }
@@ -93,12 +93,12 @@ export function parseTriage(v: unknown): TriageResult | null {
     layersChecked: layers(v.layersChecked),
     layersNotChecked: nc.flatMap((x) => (layers([x.layer]).length ? [{ layer: x.layer as Layer, reason: safeText(x.reason, 200) ?? NOT_RUN }] : [])),
     verdict: {
-      layer: str(vd.layer, "unknown").slice(0, 16), confidence: str(vd.confidence, "low").slice(0, 16),
+      layer: safeText(str(vd.layer, "unknown"), 16) ?? "", confidence: safeText(str(vd.confidence, "low"), 16) ?? "",
       headline: safeText(vd.headline, 200) ?? "", rationale: safeText(vd.rationale, 600) ?? "", recommendedNext: safeText(vd.recommendedNext, 400) ?? "",
     },
     totalIssues: num(v.totalIssues), failedModules: num(v.failedModules),
     topFindings: v.topFindings.filter(isRecord).slice(0, FINDINGS_SHOWN).map((f) => ({
-      module: str(f.module).slice(0, 80), severity: str(f.severity, "warning").slice(0, 16), detail: safeLine(str(f.module), f.detail),
+      module: safeText(str(f.module), 80) ?? "", severity: safeText(str(f.severity, "warning"), 16) ?? "", detail: safeLine(str(f.module), f.detail),
     })),
     generatedAt: str(v.generatedAt).slice(0, 40),
   };
