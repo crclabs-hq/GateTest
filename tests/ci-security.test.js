@@ -909,3 +909,46 @@ describe('CiSecurityModule — an echo inside a redirected `{ … }` group never
     assert.deepStrictEqual(r.checks.filter((c) => c.name.startsWith('ci-security:secret-echo:')).map((c) => c.name), ['ci-security:secret-echo:.github/workflows/ci.yml:10']);
   });
 });
+
+describe('CiSecurityModule — inputs.* injection and address-named echo (KI 187)', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ci-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const hits = (r, rule) => r.checks.filter((c) => !c.passed && c.name.startsWith(`ci-security:${rule}:`)).map((c) => Number(c.name.split(':').pop()));
+  const wf = (steps) => ['on: workflow_dispatch', 'jobs:', '  j:', '    runs-on: ubuntu-latest', '    steps:', ...steps].join('\n') + '\n';
+
+  it('fires on ${{ inputs.label }} in a run script', async () => {
+    writeWorkflow(tmp, 'a.yml', wf(['      - run: echo "${{ inputs.label }}"']));
+    assert.deepStrictEqual(hits(await run(tmp), 'shell-injection'), [6]);
+  });
+  it('stays quiet when the input goes through env: and is read as "$LABEL"', async () => {
+    writeWorkflow(tmp, 'a.yml', wf(['      - run: echo "$LABEL"', '        env:', '          LABEL: ${{ inputs.label }}']));
+    assert.deepStrictEqual(hits(await run(tmp), 'shell-injection'), []);
+  });
+  it('stays quiet for ${{ inputs.label }} in a with: block', async () => {
+    writeWorkflow(tmp, 'a.yml', wf(['      - uses: x/y@v1', '        with:', '          label: ${{ inputs.label }}']));
+    assert.deepStrictEqual(hits(await run(tmp), 'shell-injection'), []);
+  });
+  it('a choice/boolean input is quiet, a string input beside it still fires (trpc release-manual.yml)', async () => {
+    writeWorkflow(tmp, 'a.yml', [
+      'on:', '  workflow_dispatch:', '    inputs:',
+      '      bump:', '        type: choice', '        options:', "          - 'patch'",
+      '      dry:', '        type: boolean',
+      '      label:', '        type: string',
+      'jobs:', '  j:', '    runs-on: ubuntu-latest', '    steps:',
+      '      - run: lerna publish ${{ inputs.bump }} ${{ inputs.dry }}',
+      '      - run: echo "${{ inputs.label }}"',
+    ].join('\n') + '\n');
+    assert.deepStrictEqual(hits(await run(tmp), 'shell-injection'), [17]);
+  });
+  it('echo of an address-named variable is quiet; of a credential it fires', async () => {
+    writeWorkflow(tmp, 'a.yml', wf([
+      '      - run: echo "$VULTR_PRIMARY_IP"',
+      '      - run: echo "$VAULT_TOKEN_HOST"',
+      '      - run: echo "${API_KEY_REGION}"',
+      '      - run: echo "$VULTR_API_KEY"',
+      '      - run: echo "${{ secrets.PRIMARY_IP }}"',
+    ]));
+    assert.deepStrictEqual(hits(await run(tmp), 'secret-echo'), [9, 10]);
+  });
+});

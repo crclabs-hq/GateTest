@@ -95,7 +95,7 @@ export default function TriageDashboard() {
         </div>
         <div className="gt-a-form">
           <label className="gt-a-fld" htmlFor="repoUrl">
-            <span>Repository URL</span>
+            <span>GitHub repository URL</span>
             <input id="repoUrl" name="repoUrl" type="text" required value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} placeholder="https://github.com/owner/repo" />
           </label>
           <label className="gt-a-fld" htmlFor="liveUrl">

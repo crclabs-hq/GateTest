@@ -46,7 +46,7 @@ const DERIVE_RE = /\b(?:resolve|normalize|join|relative|realpath|realpathSync|ba
 // Transforms that can re-introduce `..` or `/` after a check made on the raw value.
 const DECODE_RE = /\bdecodeURI(?:Component)?\b|\bunescape\b|\batob\b|\bBuffer\s*\.\s*from\b|\bJSON\s*\.\s*parse\b/;
 const REPLACE_CALL_RE = /\.\s*replace(?:All)?\s*\(/;
-const ASSIGN_RE = /(?:\b(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=(?![=>])\s*(.*)$/;
+const ASSIGN_RE = /(?:\b(?:const|let|var)\s+)?(?<![\w$])([A-Za-z_$][\w$]*)\s*=(?![=>])\s*(.*)$/;
 const DESTRUCTURE_RE = /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*([^;]*?)\s*;?\s*$/;
 
 /** Normalised request-data expressions found on a masked line. */

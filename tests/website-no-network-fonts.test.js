@@ -15,26 +15,22 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const { selectFiles } = require('./helpers/repo-files');
 
 const ROOT = path.resolve(__dirname, '..');
 const WEBSITE_DIR = path.join(ROOT, 'website');
 
 const SKIP_DIRS = new Set(['node_modules', '.next', 'out', 'coverage']);
 
-function walk(dir, out = []) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) walk(path.join(dir, entry.name), out);
-    } else if (/\.(tsx?|jsx?|mjs|cjs)$/.test(entry.name)) {
-      out.push(path.join(dir, entry.name));
-    }
-  }
-  return out;
+// The repository's own files under website/ (tests/helpers/repo-files.js), absolute.
+function walk() {
+  return selectFiles({ under: 'website', skipDirs: SKIP_DIRS, exts: new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']) })
+    .map((rel) => path.join(ROOT, rel));
 }
 
 describe('website build never fetches a font over the network', () => {
   it('no file under website/ imports next/font/google', () => {
-    const files = walk(WEBSITE_DIR);
+    const files = walk();
     const offenders = [];
     for (const file of files) {
       const text = fs.readFileSync(file, 'utf8');

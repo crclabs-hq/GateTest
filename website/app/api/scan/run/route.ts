@@ -25,6 +25,13 @@ const { parseHostedRepoUrl, boundHostMatches } = require("@/app/lib/repo-url") a
   parseHostedRepoUrl: (raw: unknown) => { host: "github" | "gluecron"; owner: string; repo: string } | null;
   boundHostMatches: (host: "github" | "gluecron", boundHost: unknown) => boolean;
 };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { lookupPaidCheckout } = require("@/app/lib/paid-checkout-lookup") as { lookupPaidCheckout: (o: { sessionId: string; stripeSecretKey: string }) => Promise<unknown> };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { paymentNotCheckedBody, PAYMENT_NOT_CHECKED_HEADERS } = require("@/app/lib/payment-not-checked") as {
+  paymentNotCheckedBody: () => object;
+  PAYMENT_NOT_CHECKED_HEADERS: Record<string, string>;
+};
 
 const _scanRunLimiter = dbLimiter({ namespace: "scan-run", preset: "scanRun", failMode: "open" });
 import { loadRepoFiles, resolveRepoAuth, isRepoNotFound, withoutServerCredential, type ReadCoverage } from "@/app/lib/gluecron-client";
@@ -41,7 +48,7 @@ const { withPaidRun } = require("@/app/lib/server-spend-guard") as {
 // Wire contract reference: Gluecron.com/GATETEST_HOOK.md — each repo keeps its
 // own copy per the HTTP-only coupling rule.
 import { sendGluecronCallback, validEventId } from "@/app/lib/gluecron-callback";
-import { extractIssuesFromModules } from "@/app/lib/issue-extractor";
+import { extractIssuesFromModules, type ModuleLike } from "@/app/lib/issue-extractor";
 import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
 
 // GT-3.12 — a scan cut short by its time budget is partial or not checked,
@@ -110,6 +117,15 @@ const PRIORITY_FILES = new Set([
 const prioritizeManifest = (p: string): boolean => PRIORITY_FILES.has(p.split("/").pop() ?? "");
 // Leave 30s headroom for Stripe metadata writes and response serialisation.
 const SCAN_TIME_BUDGET_MS = 260_000;
+
+type PaidSessionLookup = {
+  // Customer identity for the usage ledger (hashed before storage).
+  customer?: string | null;
+  customer_email?: string | null;
+  customer_details?: { email?: string | null } | null;
+  // What the session was bought for (set at checkout), compared with the request's.
+  metadata?: Record<string, string>;
+};
 
 function stripeApi(
   method: string,
@@ -388,38 +404,21 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
         { status: 402 }
       );
     }
-    if (!STRIPE_SECRET_KEY) {
-      // Can't verify payment without Stripe configured — fail closed
-      // rather than silently running paid work for free.
-      return NextResponse.json({ error: "Payment verification unavailable" }, { status: 503 });
-    }
     try {
-      const existing = (await stripeApi(
-        "GET",
-        `/v1/checkout/sessions/${sessionId}`
-      )) as {
-        payment_intent?: string;
-        // Customer identity for the usage ledger — hashed before storage.
-        customer?: string | null;
-        customer_email?: string | null;
-        customer_details?: { email?: string | null } | null;
-        // What the session was bought for (set at checkout), compared with the request's.
-        metadata?: Record<string, string>;
-      };
-      if (!existing.payment_intent) {
-        return NextResponse.json({ error: "Invalid or incomplete checkout session" }, { status: 402 });
+      // One bounded lookup, three states (paid-checkout-lookup.js): a provider outage, a rate
+      // limit or our own bad key is "not checked" (503, the shared sentence), never "your
+      // checkout is invalid". Nothing is claimed or run before this answers: the one-run
+      // claim below is taken only after a paid answer.
+      const looked = (await lookupPaidCheckout({ sessionId, stripeSecretKey: STRIPE_SECRET_KEY })) as
+        | { state: "paid"; session: PaidSessionLookup; pi: { metadata?: Record<string, string>; status?: string } }
+        | { state: "denied" | "not_checked"; status: number; body: object; headers: Record<string, string> };
+      if (looked.state !== "paid") {
+        return NextResponse.json(looked.body, { status: looked.status, headers: looked.headers });
       }
+      const existing = looked.session;
+      const pi = looked.pi;
       ledgerEmail = existing.customer_details?.email || existing.customer_email || null;
       ledgerStripeCustomerId = typeof existing.customer === "string" ? existing.customer : null;
-
-      const pi = (await stripeApi(
-        "GET",
-        `/v1/payment_intents/${existing.payment_intent}`
-      )) as { metadata?: Record<string, string>; status?: string };
-
-      if (pi.status !== "succeeded") {
-        return NextResponse.json({ error: "Payment not completed" }, { status: 402 });
-      }
 
       // The session must be for a tier that includes a scan AND for THIS repository
       // (paid-session.js), and the URL parser and the owner/repo regexes above must
@@ -475,7 +474,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
       if (!claimed.ok) return claimed.response;
     } catch (err) { // error-ok — logged below; request is rejected, not silently allowed through
       console.error("[GateTest] Payment verification failed:", err);
-      return NextResponse.json({ error: "Could not verify payment — please try again" }, { status: 503 });
+      return NextResponse.json(paymentNotCheckedBody(), { status: 503, headers: { ...PAYMENT_NOT_CHECKED_HEADERS } });
     }
   }
 
@@ -701,6 +700,9 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
       name: m.name as string,
       status: m.status as string,
       details: (m.details as string[]) || undefined,
+      // The structured findings ride through so this route extracts from the exact file/line, not the name.
+      // A redacted module has none (scan-redaction.js drops them), so it extracts nothing.
+      findings: m.findings as ModuleLike["findings"],
     })),
     { failedOnly: false }
   );

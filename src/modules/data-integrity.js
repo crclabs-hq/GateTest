@@ -6,7 +6,7 @@
  */
 
 const BaseModule = require('./base-module');
-const { honoured, marker } = require('../core/inline-markers');
+const { honoured, marker, reasonedMarkerAt } = require('../core/inline-markers');
 const { hasMutatingHandler } = require('../core/route-grammar');
 const { findSqlConcatInjection } = require('../core/request-sink-rules');
 const { scanMigrationDirs, listMigrationFiles } = require('../core/migration-dirs');
@@ -17,7 +17,10 @@ const { repoRelative } = require('../core/repo-path');
 const { hostedNotCheckedReason } = require('../core/hosted-mode');
 const { isOperatorCliFile } = require('../core/operator-cli');
 const { findWebStorageSecretWrites } = require('../core/web-storage-secrets');
+const { namesCredential } = require('../core/record-id-names');
 const { findRelayAcceptAsDelivered } = require('../core/relay-delivery-claims');
+const { HistoryNote, analyzeFile, scanHostText, notCheckedFile } = require('../core/migration-history');
+const { migrationNewness } = require('../core/migration-git-proof');
 
 /** `pgTable(` / `sqliteTable(` / `mysqlTable(` (also `pgTableCreator` results are
  *  not matched: only the literal builders). */
@@ -46,8 +49,6 @@ function drizzleTables(content) {
   }
   return tables;
 }
-
-const SENSITIVE_WORD_RE = /password|secret|token/i;
 
 /** Every `JSON.stringify(` call on one line, with the text inside its own
  *  balanced parentheses (to end of line when the call continues below). */
@@ -94,6 +95,8 @@ class DataIntegrityModule extends BaseModule {
       ...skipped.map((d) => `${d.rel} (${d.reason})`),
     ];
 
+    // Which migrations are new and which are applied history (src/core/migration-history.js).
+    this._newness = migrationNewness(this, config, projectRoot);
     this._checkMigrations(projectRoot, result, migrationDirs, notChecked);
     this._checkModels(projectRoot, result);
     this._checkPiiHandling(projectRoot, result);
@@ -124,10 +127,22 @@ class DataIntegrityModule extends BaseModule {
       severity: 'info',
     });
 
+    const history = new HistoryNote(this._newness);
     for (const dir of perDir) {
       this._checkMigrationNaming(dir, result);
-      for (const filePath of dir.files) this._checkDestructiveMigration(projectRoot, filePath, result);
+      for (const filePath of dir.files) {
+        // A diff run reads only what the diff touched.
+        if (this._newness.scope && !this._newness.scope.has(repoRelative(projectRoot, filePath))) continue;
+        try {
+          this._checkDestructiveMigration(projectRoot, filePath, result, history);
+        } catch (err) {
+          // One file the analysis cannot finish is NOT CHECKED, never a crash or a silent pass.
+          const rel = repoRelative(projectRoot, filePath);
+          notCheckedFile(result, `data:migration-not-checked:${rel}`, rel, err);
+        }
+      }
     }
+    history.report(result, 'data:migration-historical-destructive');
   }
 
   /**
@@ -159,37 +174,49 @@ class DataIntegrityModule extends BaseModule {
     });
   }
 
+  /** DROP TABLE and TRUNCATE statements of a .sql migration, by token; a table rebuilt as a view is not a drop. */
+  _sqlHits(content, rel, result) {
+    const { an, fallback } = analyzeFile(content);
+    if (fallback) notCheckedFile(result, `data:migration-not-checked:${rel}`, rel, fallback); // the line-anchored fallback still blocks
+    return an.destructive
+      .filter((ev) => !ev.excused && (ev.rule === 'truncate' || ev.rule === 'drop-table'))
+      .map((ev) => ({ rule: ev.rule, ifExists: ev.ifExists === true }));
+  }
+
   /** Destructive operations without safeguards, in one migration file. */
-  _checkDestructiveMigration(projectRoot, filePath, result) {
+  _checkDestructiveMigration(projectRoot, filePath, result, history) {
     const file = repoRelative(projectRoot, filePath);
     let content;
     try {
-      content = fs.readFileSync(filePath, 'utf-8').toLowerCase();
+      content = fs.readFileSync(filePath, 'utf-8');
     } catch { return; /* error-ok — unreadable migration file, nothing to judge */ }
 
-    if (content.includes('drop table') && !content.includes('if exists')) {
-      result.addCheck(`data:migration-drop:${file}`, false, {
-        file,
-        severity: 'error',
+    // Statements, not words. A .sql file is read by token (src/core/migration-history.js `analyzeSql`:
+    // comments and strings are not code, DO blocks and function bodies are); another migration language
+    // carries its SQL in string literals, read at statement boundaries (`scanHostText`). A function named
+    // `truncate_normalized_fields` or a log line "failed to truncate fields" is neither.
+    const hits = /\.sql$/i.test(file) ? this._sqlHits(content, file, result) : scanHostText(content);
+    const flag = (rule, details) => {
+      if (!this._newness.isNew(file)) { history.add(rule, file); return; }
+      if (this._newness.kind === 'unproven') history.enforced();
+      result.addCheck(`data:migration-${rule}:${file}`, false, { file, severity: 'error', ...details });
+    };
+    if (hits.some((h) => h.rule === 'drop-table' && !h.ifExists)) {
+      flag('drop', {
         message: 'DROP TABLE without IF EXISTS — dangerous in production',
         suggestion: 'Use DROP TABLE IF EXISTS for safety',
       });
     }
-
-    // A TRUNCATE statement, not the word: strip SQL comments first (a header
-    // saying "stats are truncated" is prose), then need `truncate [table] name`.
-    const sqlCode = content.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ');
-    if (/\btruncate\s+(?:table\s+)?\w/.test(sqlCode)) {
-      result.addCheck(`data:migration-truncate:${file}`, false, {
-        file,
-        severity: 'error',
+    if (hits.some((h) => h.rule === 'truncate')) {
+      flag('truncate', {
         message: 'TRUNCATE in migration — will destroy data in production',
         suggestion: 'Avoid TRUNCATE in migrations; use conditional deletes instead',
       });
     }
 
     // Check for NOT NULL without DEFAULT on ALTER TABLE
-    if (content.includes('alter table') && content.includes('not null') && !content.includes('default')) {
+    const lower = content.toLowerCase();
+    if (lower.includes('alter table') && lower.includes('not null') && !lower.includes('default')) {
       result.addCheck(`data:migration-notnull:${file}`, false, {
         file,
         severity: 'warning',
@@ -315,7 +342,9 @@ class DataIntegrityModule extends BaseModule {
         type: 'PII in logs',
       },
       {
-        regex: /JSON\.stringify\s*\(.*(?:password|secret|token)/gi,
+        // `...` so a spread of a credential-named object reaches the judge below
+        // (src/core/record-id-names.js); a spread of anything else is exempted there.
+        regex: /JSON\.stringify\s*\(.*(?:password|secret|token|\.\.\.)/gi,
         type: 'Sensitive data serialized',
         // A credential serialized as an HTTP REQUEST BODY is the credential
         // doing its job, not leaking. `body: JSON.stringify({ token })` is the
@@ -331,12 +360,14 @@ class DataIntegrityModule extends BaseModule {
         // localStorage.setItem(k, JSON.stringify({token})), an error string, a
         // query param. Those all still fire, because only the `body:`/`body =`
         // position is exempt.
+        // A credential row's own id (`tokenId: auth.tokenId`) is not the credential:
+        // src/core/record-id-names.js judges the name by segments and the value too.
         // The credential word must sit INSIDE the call's own balanced
         // parentheses. The greedy `.*` in the regex above spans past the
         // closing paren, so `JSON.stringify(instance) ... is not a plain
         // token` matched on prose after the call (Gluecron box-env.ts:79).
         // Every `JSON.stringify(` on the line is judged on its own argument.
-        exempt: (line) => !stringifyCallsOnLine(line).some((c) => SENSITIVE_WORD_RE.test(c.args) && !/\bbody\s*[:=]\s*$/.test(line.slice(0, c.index))),
+        exempt: (line) => !stringifyCallsOnLine(line).some((c) => namesCredential(c.args) && !/\bbody\s*[:=]\s*$/.test(line.slice(0, c.index))),
       },
       // Credentials in web storage are judged by src/core/web-storage-secrets.js (key and value read
       // together; constant keys, wrappers and sessionStorage included) in _checkWebStorage below.
@@ -597,7 +628,10 @@ class DataIntegrityModule extends BaseModule {
       // on the raw content, not the masked one.
       sqlConcatPattern.lastIndex = 0;
       let sqlMatch;
-      let reported = false;
+      // Every match, one finding per line (a second and third injectable query in the
+      // same file were never reported while the first was; KI 184). A line that
+      // matches both forms is one finding: the map is keyed by line.
+      const hits = new Map();
       while ((sqlMatch = sqlConcatPattern.exec(content)) !== null) {
         const before = content.slice(0, sqlMatch.index);
         const lineNo = before.split(/\r?\n/).length;
@@ -609,37 +643,45 @@ class DataIntegrityModule extends BaseModule {
 
         if (this._isCommentLine(lineText)) continue;
         if ((masked[lineNo - 1] || '')[col] !== lineText[col]) continue;
-
-        result.addCheck(`data:sql-injection:${relPath}:${lineNo}`, false, {
-          file: relPath,
-          line: lineNo,
-          column: col,
-          severity: 'error',
-          message: `${relPath}:${lineNo} Possible SQL injection — string interpolation inside a SQL query call`,
-          suggestion: 'Use parameterized queries or prepared statements',
-        });
-        reported = true;
-        break; // one finding per file is enough; the fix is the same everywhere
+        if (!hits.has(lineNo)) hits.set(lineNo, { column: col, message: `${relPath}:${lineNo} Possible SQL injection — string interpolation inside a SQL query call` });
       }
-      if (!reported) this._reportSqlConcat(result, relPath, content, masked);
+      for (const hit of findSqlConcatInjection(content.split(/\r?\n/), masked)) {
+        if (!hits.has(hit.line)) hits.set(hit.line, { message: `${relPath}:${hit.line} Possible SQL injection — request data concatenated into a SQL string` });
+      }
+      this._reportSqlHits(result, relPath, content.split(/\r?\n/), masked, hits);
     }
   }
 
   /**
-   * The `"SELECT … " + req.query.id` form: concatenation with request data
-   * (src/core/request-sink-rules.js). A literal query with a parameter list
-   * stays quiet. One finding per file, like the template-literal form.
+   * One `data:sql-injection` finding per hit line, in line order. `// sql-ok: <reason>` on the
+   * line, or on a comment line directly above, suppresses that line only; a bare `sql-ok`
+   * suppresses nothing and is itself a warning (`data:sql-ok-no-reason`).
    */
-  _reportSqlConcat(result, relPath, content, masked) {
-    const hit = findSqlConcatInjection(content.split(/\r?\n/), masked)[0];
-    if (!hit) return;
-    result.addCheck(`data:sql-injection:${relPath}:${hit.line}`, false, {
-      file: relPath,
-      line: hit.line,
-      severity: 'error',
-      message: `${relPath}:${hit.line} Possible SQL injection — request data concatenated into a SQL string`,
-      suggestion: 'Use parameterized queries or prepared statements',
-    });
+  _reportSqlHits(result, relPath, lines, masked, hits) {
+    const warned = new Set();
+    for (const lineNo of [...hits.keys()].sort((x, y) => x - y)) {
+      const m = reasonedMarkerAt('sql-ok', lines, lineNo - 1, masked);
+      if (m.state === 'reasoned') continue;
+      if (m.state === 'bare' && !warned.has(m.line)) {
+        warned.add(m.line);
+        result.addCheck(`data:sql-ok-no-reason:${relPath}:${m.line}`, false, {
+          file: relPath,
+          line: m.line,
+          severity: 'warning',
+          message: `${relPath}:${m.line} \`sql-ok\` needs a reason (\`// sql-ok: <why this query is safe>\`); a bare marker suppresses nothing`,
+          suggestion: 'Write the reason after a colon, or parameterise the query',
+        });
+      }
+      const { message, column } = hits.get(lineNo);
+      result.addCheck(`data:sql-injection:${relPath}:${lineNo}`, false, {
+        file: relPath,
+        line: lineNo,
+        ...(column === undefined ? {} : { column }),
+        severity: 'error',
+        message,
+        suggestion: 'Use parameterized queries or prepared statements',
+      });
+    }
   }
 
   _checkIdempotency(projectRoot, result, migrationDirs) {

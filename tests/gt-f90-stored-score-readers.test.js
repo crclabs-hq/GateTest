@@ -200,47 +200,15 @@ function fixtureSql(rows) {
   return sql;
 }
 
-describe('/api/stats/public: the average is never inflated by a cut scan, and the count left out is said', () => {
-  class FakeResponse { static json(body, init) { return { json: body, init }; } }
-  const nextServer = { NextResponse: FakeResponse, NextRequest: class {} };
-  const publicStats = async (rows) => {
-    const sql = fixtureSql(rows);
-    const route = loadTsRoute('app/api/stats/public/route.ts', {
-      'next/server': nextServer,
-      '@/app/lib/db': { getDb: () => sql },
-      '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
-      '@/app/lib/adoption-events': { weeklyAdoption: async () => ({ state: 'not_checked', reason: 'test' }) },
-    });
-    return { body: (await route.GET({})).json, sql };
-  };
-
-  it('cut, empty and unscored scans are left out of avg_score; the count left out is in the answer', async () => {
-    const { body } = await publicStats(COMPLETED_PAID);
-    assert.equal(body.avg_score, FULL_ONLY_AVG);
-    assert.equal(body.scans_ungraded, UNGRADED);
-  });
-  it('control: with no withheld row the average is the plain mean and nothing is reported left out', async () => {
-    const { body } = await publicStats(COMPLETED_PAID.slice(0, 2));
-    assert.equal(body.avg_score, FULL_ONLY_AVG);
-    assert.equal(body.scans_ungraded, 0);
-  });
-  it('control: only withheld rows -> no average at all (null), never a number made of cut rows', async () => {
-    const { body } = await publicStats(COMPLETED_PAID.slice(2));
-    assert.equal(body.avg_score, null);
-    assert.equal(body.scans_ungraded, 4);
-  });
-  it('the statement carries the imported predicate in the AVG filter; the count queries are untouched', async () => {
-    const { sql } = await publicStats(COMPLETED_PAID);
-    const avg = sql.seen.find((t) => /AS avg_score/.test(t));
-    assert.ok(avg.includes(`AVG(score) FILTER (WHERE ${PRED})`), avg);
-    assert.ok(avg.includes(`COUNT(*) FILTER (WHERE NOT ${PRED})`), avg);
-    assert.match(avg, /WHERE status = 'completed' AND tier <> \?/, 'still completed paid scans only');
-    assert.equal(sql.seen.filter((t) => t.includes(PRED)).length, 1, 'only the score aggregate carries it');
-  });
-  it('mutation: a statement without the predicate reads the inflated number (the fake would show it)', async () => {
-    const sql = fixtureSql(COMPLETED_PAID);
-    const [row] = await sql`SELECT AVG(score) AS avg_score, COUNT(*) FILTER (WHERE NOT x)::int AS ungraded FROM scans`;
-    assert.equal(Number(row.avg_score), 94, '(90 + 80 + 100 + 100 + 100) / 5: the cut rows inflate it');
+describe('/api/stats/public: public repositories only; the average that only the paid-scans table could give is not checked', () => {
+  // (Was: the average over every completed paid scan, cut scans left out. That table records no repository
+  // visibility, so the figure mixed private repositories in; tests/private-repos-private.test.js pins the new
+  // behaviour and the cut-scan rule still holds on the admin average below.)
+  it('the route reads no scans row at all and says the average is not checked', () => {
+    const src = readRepo('website/app/api/stats/public/route.ts');
+    assert.doesNotMatch(src, /FROM scans/);
+    assert.doesNotMatch(src, /AVG\(/);
+    assert.match(src, /avg_score_state: "not_checked"/);
   });
 });
 

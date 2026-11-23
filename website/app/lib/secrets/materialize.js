@@ -3,8 +3,8 @@
  * Write the rendered secrets file atomically, or say why not.
  *
  * Default target /var/lib/gatetest/unit-env/platform.env (GATETEST_UNIT_ENV_PATH
- * overrides). gatetest-web@.service loads it as its LAST EnvironmentFile=, and
- * gatetest-secrets-apply.path watches it and runs the blue/green restart — the
+ * overrides). gatetest-web.service loads it as its LAST EnvironmentFile=, and
+ * gatetest-secrets-apply.path watches it and restarts the web unit in place — the
  * web process never restarts itself and never needs sudo.
  *
  * Sequence (each step fixes a hole in the design this was copied from):

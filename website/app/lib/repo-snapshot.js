@@ -32,7 +32,7 @@
 const zlib = require("node:zlib");
 const { githubCredential, bearerHeaderFor, bearerHeaderForRedirect } = require("./host-credential");
 const { readWithRetry } = require("./host-read");
-const { TarStreamParser, field, octal, looksBinary } = require("./tar-stream-parse");
+const { TarStreamParser, snapshotDigestsComplete, field, octal, looksBinary } = require("./tar-stream-parse");
 
 const DEFAULT_MAX_BYTES = 40 * 1024 * 1024; // compressed archive cap
 const DEFAULT_MAX_FILE_BYTES = 1024 * 1024; // single-file cap (matches GitHub Contents API's 1 MB)
@@ -66,6 +66,12 @@ function parseTar(buf, { maxFileBytes, maxFiles }) {
   const entries = new Map();
   const allPaths = [];
   const skipped = new Map(); // path -> "oversize" | "binary": listed, never read
+  // sha256 of each oversize file, hashed from the archive bytes already in memory (never loaded as text).
+  // Without it an edit to a file over the per-file limit has no digest on either side and the change
+  // detector cannot see it (measured 2026-11-21: Tallrig PR 9604 changed docs/STATUS.md, 2.98 MB, and
+  // the scan recorded 3 changed files of 4). Oversize only: a changed image is not a "not judged" PR.
+  const oversizeDigests = new Map();
+  const oversizeSizes = new Map();
   let truncated = false;
   let off = 0;
   let pendingLongName = null;
@@ -105,12 +111,18 @@ function parseTar(buf, { maxFileBytes, maxFiles }) {
     if (!rel) continue;
     allPaths.push(rel);
     // The reason a listed file is never read (Doctrine 6): reported on every verdict by gate-verdict.js.
-    if (size > maxFileBytes) { skipped.set(rel, "oversize"); continue; }
+    if (size > maxFileBytes) {
+      if (looksBinary(data)) { skipped.set(rel, "binary"); continue; }
+      skipped.set(rel, "oversize");
+      oversizeDigests.set(rel, require("crypto").createHash("sha256").update(data).digest("hex"));
+      oversizeSizes.set(rel, size);
+      continue;
+    }
     if (looksBinary(data)) { skipped.set(rel, "binary"); continue; }
     if (entries.size >= maxFiles) { truncated = true; continue; }
     entries.set(rel, Buffer.from(data));
   }
-  return { entries, allPaths, truncated, skipped };
+  return { entries, allPaths, truncated, skipped, oversizeDigests, oversizeSizes };
 }
 
 /**
@@ -191,13 +203,13 @@ async function fetchPublicRepoSnapshot(owner, repo, ref = "HEAD", opts = {}) {
     } catch (err) {
       throw new Error(`public archive for ${owner}/${repo} could not be decompressed (${err && err.message ? err.message : "gunzip failed"})`);
     }
-    const { entries, allPaths, truncated, skipped } = parseTar(tar, { maxFileBytes, maxFiles });
+    const { entries, allPaths, truncated, skipped, oversizeDigests, oversizeSizes } = parseTar(tar, { maxFileBytes, maxFiles });
     const contents = new Map();
     for (const [p, b] of entries) contents.set(p, b.toString("utf8"));
     const warning = truncated
       ? `Repository has more than ${maxFiles} text files — snapshot kept the first ${maxFiles}; scans may miss findings in the remainder.`
       : null;
-    return { paths: allPaths, contents, truncated, warning, skipped, source: token ? "tarball-auth" : "tarball" };
+    return { paths: allPaths, contents, truncated, warning, skipped, oversizeDigests, oversizeSizes, source: token ? "tarball-auth" : "tarball" };
   } finally {
     clearTimeout(timer);
   }
@@ -324,13 +336,13 @@ async function fetchPublicGitlabSnapshot(projectPath, ref, opts = {}) {
     } catch (err) {
       throw new Error(`public archive for ${target} could not be decompressed (${err && err.message ? err.message : "gunzip failed"})`);
     }
-    const { entries, allPaths, truncated, skipped } = parseTar(tar, { maxFileBytes, maxFiles });
+    const { entries, allPaths, truncated, skipped, oversizeDigests, oversizeSizes } = parseTar(tar, { maxFileBytes, maxFiles });
     const contents = new Map();
     for (const [p, b] of entries) contents.set(p, b.toString("utf8"));
     const warning = truncated
       ? `Repository has more than ${maxFiles} text files — snapshot kept the first ${maxFiles}; scans may miss findings in the remainder.`
       : null;
-    return { paths: allPaths, contents, truncated, warning, skipped, source: "gitlab-tarball" };
+    return { paths: allPaths, contents, truncated, warning, skipped, oversizeDigests, oversizeSizes, source: "gitlab-tarball" };
   } finally {
     clearTimeout(timer);
   }
@@ -443,6 +455,9 @@ async function streamArchive(res, parser, maxDownloadBytes, label, ac) {
 }
 
 function archiveWarning(p, maxFiles, maxRetainedBytes) {
+  if (p.endMissing) {
+    return "The repository archive ended without its end-of-archive marker, so it may have been cut short — the files read are real, but a file missing from it is not proven absent or unchanged; the remainder was not checked.";
+  }
   if (!p.truncated) return null;
   if (p.truncatedBy === "bytes") {
     return `Repository text is over the ${maxRetainedBytes}-byte retained limit — snapshot kept ${p.contents.size} text files; findings in the rest are not reported.`;
@@ -456,14 +471,14 @@ function archiveWarning(p, maxFiles, maxRetainedBytes) {
  * (screenshots, vendored binaries) is read without buffering the archive.
  *
  * @param {string} owner @param {string} repo @param {string} ref commit sha or branch
- * @param {{baseUrl:string, token?:string, fetchImpl?:Function, retry?:object, maxDownloadBytes?:number, maxBytes?:number, maxRetainedBytes?:number, maxFileBytes?:number, maxFiles?:number}} opts
- *   `maxDownloadBytes` (alias `maxBytes`) bounds the compressed transfer and throws; `maxRetainedBytes`
+ * @param {{baseUrl:string, token?:string, fetchImpl?:Function, retry?:object, maxDownloadBytes?:number, maxBytes?:number, maxRetainedBytes?:number, maxFileBytes?:number, maxFiles?:number, onlyPaths?:Set<string>}} opts
+ *   `onlyPaths` re-reads just those paths (no retention budget). `maxDownloadBytes` (alias `maxBytes`) bounds the compressed transfer and throws; `maxRetainedBytes`
  *   bounds kept text and only truncates. `retry` is host-read's readWithRetry deps (deadlineMs absolute, sleep, now, onThrottle, policy).
  * @returns {Promise<{ paths: string[], contents: Map<string,string>, truncated: boolean, warning: string|null, source: 'gluecron-archive' }>}
  * @throws Error with `.httpStatus` when the host refused (404, or 429/503 after the retries).
  */
 async function fetchGluecronArchiveSnapshot(owner, repo, ref, opts = {}) {
-  const { baseUrl, token = "", fetchImpl = globalThis.fetch, retry = {}, maxBytes, maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxFiles = DEFAULT_MAX_FILES, maxRetainedBytes = DEFAULT_MAX_RETAINED_BYTES } = opts;
+  const { baseUrl, token = "", fetchImpl = globalThis.fetch, retry = {}, maxBytes, maxFileBytes = DEFAULT_MAX_FILE_BYTES, maxFiles = DEFAULT_MAX_FILES, maxRetainedBytes = DEFAULT_MAX_RETAINED_BYTES, onlyPaths = null } = opts;
   const maxDownloadBytes = opts.maxDownloadBytes || maxBytes || DEFAULT_MAX_DOWNLOAD_BYTES;
   if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`invalid repository name ${owner}/${repo}`);
   if (!baseUrl) throw new Error("fetchGluecronArchiveSnapshot: a base URL is required");
@@ -480,10 +495,11 @@ async function fetchGluecronArchiveSnapshot(owner, repo, ref, opts = {}) {
       const status = typeof got.status === "number" ? got.status : undefined;
       throw httpError(`${label} ${got.kind === "absent" ? "not found (404) — the host has no such repository or ref, or no archive route" : `unavailable (${got.error || "no answer"}) after ${got.attempts} attempt(s)`}`, status);
     }
-    const parser = new TarStreamParser({ maxFileBytes, maxFiles, maxRetainedBytes });
+    const parser = new TarStreamParser({ maxFileBytes, maxFiles, maxRetainedBytes, onlyPaths });
     await streamArchive(got.response, parser, maxDownloadBytes, label, ac);
     const warning = archiveWarning(parser, maxFiles, maxRetainedBytes);
-    return { paths: parser.paths, contents: parser.contents, truncated: parser.truncated, warning, source: "gluecron-archive" };
+    // `digests`: sha256 of every text file the archive carried, kept or not (tar-stream-parse.js).
+    return { paths: parser.paths, contents: parser.contents, digests: parser.digests, truncated: parser.truncated, endMissing: parser.endMissing, warning, skipped: parser.skipped, oversizeDigests: parser.oversizeDigests, oversizeSizes: parser.oversizeSizes, source: "gluecron-archive" };
   } finally {
     clearTimeout(timer);
   }
@@ -494,6 +510,7 @@ module.exports = {
   parseTar,
   tarballUrl,
   fetchGluecronArchiveSnapshot,
+  snapshotDigestsComplete,
   gluecronArchiveUrl,
   fetchPublicGitlabSnapshot,
   gitlabTarballUrl,

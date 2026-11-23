@@ -191,7 +191,7 @@ describe('secrets:apply-chain — a half-wired panel pages instead of lurking', 
       SECRETS_APPLY_WORST_CASE,
       secretsApplyBoundSeconds,
     } = require('../website/app/lib/medic/cases');
-    const { deployWorstCase, applyUnitTimeoutSeconds, readDeployScripts, SWITCH_LINE } = require('./helpers/deploy-apply-waits');
+    const { deployWorstCase, applyUnitTimeoutSeconds, readDeployScripts, RESTART_LINE } = require('./helpers/deploy-apply-waits');
     const missingCharlie = () => {
       const running = { ...VALUES };
       delete running.CHARLIE_TOKEN;
@@ -250,13 +250,12 @@ describe('secrets:apply-chain — a half-wired panel pages instead of lurking', 
     });
 
     // Review of #6528 (2026-10-16), run directly on ab144148: an old process
-    // with an apply 1921 s ago returned fail "restart overdue" — the bound
-    // (1920) counted flock -w and the health timeout only, while the old
-    // instance keeps serving through two more curls, a health-loop overrun,
-    // the route checks and the proxy verify loop.
+    // returned fail "restart overdue" while a healthy apply was still inside
+    // a wait the bound did not count. The bound is now the scripts' own sum
+    // (the lock wait plus the unit's stop), and the ages below are the lock
+    // wait alone, the lock wait plus one second of stop, and the full sum.
     it('a healthy apply that spends every scripted wait is still pending, never "restart overdue"', async () => {
-      // The review's two ages first, then the scripts' own full worst case.
-      const ages = [() => 1921, () => 1967, () => Math.ceil(secretsApplyBoundSeconds(deployWorstCase()))];
+      const ages = [() => deployWorstCase().lockWaitSeconds, () => deployWorstCase().lockWaitSeconds + 1, () => Math.ceil(secretsApplyBoundSeconds(deployWorstCase()))];
       for (const ageOf of ages) {
         const age = ageOf();
         const v = await chainCase.probe(chainDeps({ env: missingCharlie(), now: at(age), uptime: () => ONE_DAY_S }));
@@ -276,14 +275,19 @@ describe('secrets:apply-chain — a half-wired panel pages instead of lurking', 
       );
     });
 
-    it('control: a wait added before the switch and not added to the bound fails the inventory', () => {
+    it('control: a wait added before the restart and not added to the bound fails the inventory', () => {
       const scripts = readDeployScripts();
-      const slower = (extra) => ({ ...scripts, restart: scripts.restart.replace(SWITCH_LINE, `${extra}
-${SWITCH_LINE}`) });
-      assert.throws(() => deployWorstCase(slower('curl -s -m 30 "http://${HOST}:${NEW_PORT}/api/health"')), /3 curl calls|4 curl calls/);
+      const slower = (extra) => ({ ...scripts, restart: scripts.restart.replace(RESTART_LINE, `${extra}
+${RESTART_LINE}`) });
+      assert.doesNotThrow(() => deployWorstCase(scripts), 'the untouched scripts must model cleanly (so the throws below are the planted wait)');
+      assert.throws(() => deployWorstCase(slower('curl -s -m 30 "http://127.0.0.1:3000/api/health"')), /1 curl calls/);
       assert.throws(() => deployWorstCase(slower('sleep 10')), /sleeps/);
       assert.throws(() => deployWorstCase(slower('timeout 60 true')), /blocking command/);
-      assert.throws(() => deployWorstCase(slower('X="$(curl -s "http://${HOST}:${NEW_PORT}/")"')), /curl without -m/);
+      assert.throws(() => deployWorstCase(slower('X="$(curl -s "http://127.0.0.1:3000/")"')), /curl without -m/);
+      // ...a wait added to secrets-apply.sh is caught the same way, and so is a longer stop in the unit
+      // (the unit term is READ, so the model follows it rather than failing).
+      assert.throws(() => deployWorstCase({ ...scripts, apply: scripts.apply.replace('exec /bin/bash', 'sleep 5\nexec /bin/bash') }), /sleeps/);
+      assert.equal(deployWorstCase({ ...scripts, webUnit: scripts.webUnit.replace('TimeoutStopSec=30', 'TimeoutStopSec=90') }).restartStopSeconds, 90);
       // ...while a log line that merely mentions those words is not a wait.
       assert.doesNotThrow(() => deployWorstCase(slower('log "will not wait or sleep or read"')));
     });

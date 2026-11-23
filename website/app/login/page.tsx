@@ -14,7 +14,7 @@ import { safeNext } from "@/app/lib/session-gate";
 import { signInProviders, ERROR_COPY, GENERIC_ERROR } from "@/app/lib/sign-in-providers";
 import { PASSWORD_AUTH_ENABLED } from "@/app/lib/auth-features";
 import { CLAIM_COOKIE, pendingClaim } from "@/app/lib/scan-claim-server";
-import { SignInSentence, UnavailableRow } from "@/app/components/SignInParts";
+import { SignInSentence, UnavailableRow, AuthMessage, SignInConsent, SignInScopeLine, ProviderIcon } from "@/app/components/SignInParts";
 import { siteUrl } from "@/app/lib/site-url";
 
 /**
@@ -96,9 +96,7 @@ export default async function LoginPage({
         </h1>
         <SignInSentence scanId={claim?.scanId ?? null} className="mb-8" />
         {errorMessage && (
-          <p role="alert" className="text-sm text-foreground border border-border rounded-lg px-4 py-3 mb-6">
-            {errorMessage}
-          </p>
+          <AuthMessage kind="error">{errorMessage}</AuthMessage>
         )}
         {links.length > 0 ? (
           <ul className="grid gap-3 list-none p-0 m-0" aria-label="Ways to sign in">
@@ -106,9 +104,12 @@ export default async function LoginPage({
               <li key={e.id}>
                 <a
                   href={e.href}
-                  className={`${i === 0 ? "btn-cta" : "border border-border text-foreground hover:border-foreground"} w-full min-h-11 py-3.5 text-sm block text-center rounded-xl font-semibold`}
+                  className={`${i === 0 ? "btn-cta" : "border border-border text-foreground hover:border-foreground"} w-full min-h-11 py-3.5 text-sm block text-center rounded-xl font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent`}
                 >
-                  {e.label}
+                  <span className="inline-flex items-center justify-center gap-2.5">
+                    <ProviderIcon id={e.id} />
+                    {e.label}
+                  </span>
                 </a>
               </li>
             ))}
@@ -124,9 +125,8 @@ export default async function LoginPage({
             {unavailable.map((e) => <UnavailableRow key={e.id} label={e.label} reason={e.note ?? ""} />)}
           </ul>
         )}
-        <p className="text-xs text-muted mt-6">
-          GateTest asks the provider for your login and email address only.
-        </p>
+        <SignInScopeLine className="mt-6" />
+        <SignInConsent className="mt-2" />
         <div className="mt-4">
           <Link href="/" className="inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground">
             &larr; Back to GateTest
