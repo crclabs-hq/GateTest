@@ -68,8 +68,40 @@ describe('crossFileTaint — the near misses stay quiet', () => {
     assert.deepStrictEqual(await sinks(prog('el.setAttribute("class", html);')), []);
     assert.deepStrictEqual(await sinks(prog('el["title"] = html;')), []);
   });
-  it('a jQuery import with no call also counts as evidence', async () => {
-    assert.deepStrictEqual(await sinks(prog('x.html(html);', "import jq from 'jquery';\n")), FIRES);
+  it('a jQuery import with no call counts as evidence, for a receiver assigned from $(', async () => {
+    assert.deepStrictEqual(await sinks(prog('const box = $("#a"); box.html(html);', "import jq from 'jquery';\n")), FIRES);
+    assert.deepStrictEqual(await sinks(prog('x.html(html);', "import jq from 'jquery';\n")), []);
+  });
+  it('review of 10185: ordinary .append/.after receivers in a jQuery file stay quiet', async () => {
+    const lines = [
+      'const fd = new FormData(); fd.append("k", html);',
+      'const u = new URLSearchParams(); u.append("k", html);',
+      'const h = new Headers(); h.append("k", html);',
+      'document.body.append(document.createTextNode(html));',
+      'document.body.append(html);',
+      'moment(html).before(x);',
+      'd.after(html);',
+    ];
+    for (const l of lines) assert.deepStrictEqual(await sinks(prog(l, JQ)), [], l);
+  });
+  it('review of 10185: a jQuery receiver with the value wrapped in a call stays quiet', async () => {
+    assert.deepStrictEqual(await sinks(prog('$("#a").append($("<p>").text(html));', JQ)), []);
+    assert.deepStrictEqual(await sinks(prog('$("#a").append(escapeHtml(html));', JQ)), []);
+    assert.deepStrictEqual(await sinks(prog('$("#a").append(document.createTextNode(html));', JQ)), []);
+  });
+  it('review of 10185: a chained jQuery receiver and a template argument still fire', async () => {
+    assert.deepStrictEqual(await sinks(prog('$("#a").find("p").append(`<b>${html}</b>`);', JQ)), FIRES);
+    assert.deepStrictEqual(await sinks(prog('$("#a").after("<b>" + html);', JQ)), FIRES);
+  });
+  it('review of 10185: cheerio files are not jQuery files', async () => {
+    const head = "const cheerio = require('cheerio');\n";
+    assert.deepStrictEqual(await sinks(prog('const $ = cheerio.load(page); $("p").html(html);', head)), []);
+    assert.deepStrictEqual(await sinks(prog('const $ = cheerio.load(page); $("ul").append(html);', head)), []);
+  });
+  it('review of 10185: the mime type is read from the call, not from a comment', async () => {
+    assert.deepStrictEqual(await sinks(prog('new DOMParser().parseFromString(html, "text/xml"); // not text/html')), []);
+    assert.deepStrictEqual(await sinks(prog('el.setAttribute("class", html); // srcdoc')), []);
+    assert.deepStrictEqual(await sinks(prog('new DOMParser().parseFromString(html, "text/html"); // note')), FIRES);
   });
 });
 

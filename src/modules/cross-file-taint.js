@@ -194,36 +194,102 @@ const SINKS = [
 ];
 
 // More HTML-injection sinks for dom-inject (the five above are in its `re`).
-// The sink-line scan runs on the MASKED line (string bodies blanked), so a
-// sink named by a string (`setAttribute("srcdoc", x)`, the mime type of
-// `parseFromString`) also needs the RAW line to say so, and the jQuery
-// methods share their names with other libraries (`.append`, `.html`), so
-// they count only in a file with jQuery evidence. Not covered: a computed
-// member built any other way than the two literal shapes, a mime type held in
-// a variable, a `setAttribute` name held in a variable, React's `srcDoc` prop.
+// The sink-line scan runs on the MASKED line (string and comment bodies
+// blanked, offsets kept). A sink named by a string (`setAttribute("srcdoc", x)`,
+// the mime type of `parseFromString`, `el["innerHTML"]`) is judged on the RAW
+// text of that call's own argument region (or the bracket span) only, so a
+// comment or a later string on the line cannot vouch for it.
+// jQuery (`.html .append .prepend .before .after .replaceWith`) shares its
+// method names with FormData, Headers, DOM nodes and date libraries, so it
+// fires only when the RECEIVER is directly `$(...)` / `jQuery(...)` (possibly
+// chained) or a variable assigned from one in the same file, in a file that is
+// not cheerio, and the argument is call-free (a bare name, a string or a
+// template holding it): `$(..).text(v)`, `createTextNode(v)`, `escapeHtml(v)`
+// wrap it and stay quiet. Ambiguity stays quiet. Not covered: a receiver on an
+// earlier line, a mime type or attribute name held in a variable, a computed
+// member built any other way than the two literal shapes, React's `srcDoc`.
 const DOM_EXTRA_SINKS = [
   { re: /\.setHTMLUnsafe\s*\(/ },
   { re: /\bparseHTMLUnsafe\s*\(/ },
   { re: /\.createContextualFragment\s*\(/ },
   { re: /\bdocument\s*\.\s*writeln\s*\(/ },
   { re: /\.srcdoc\s*=(?!=)/ },
-  { re: /\.parseFromString\s*\(/, raw: /text\/html/i },
-  { re: /\.setAttribute\s*\(/, raw: /\.setAttribute\s*\(\s*(["'`])srcdoc\1/i },
+  { re: /\.parseFromString\s*\(/g, call: true, args: /^[^]*,\s*(["'`])text\/html\1\s*\)?$/i },
+  { re: /\.setAttribute\s*\(/g, call: true, args: /^\s*(["'`])srcdoc\1\s*,/i },
   {
-    re: /\[\s*["'`][^"'`]*["'`]\s*(?:\+\s*["'`][^"'`]*["'`]\s*)?\]\s*=(?!=)/,
-    raw: /\[\s*(?:(["'`])(?:inner|outer)HTML\1|(["'`])(?:inner|outer)\2\s*\+\s*(["'`])HTML\3)\s*\]\s*=(?!=)/i,
+    re: /\[\s*["'`][^"'`]*["'`]\s*(?:\+\s*["'`][^"'`]*["'`]\s*)?\]\s*=(?!=)/g,
+    span: true,
+    args: /^\[\s*(?:(["'`])(?:inner|outer)HTML\1|(["'`])(?:inner|outer)\2\s*\+\s*(["'`])HTML\3)\s*\]/i,
   },
-  { re: /\.(?:html|append|prepend|before|after|replaceWith)\s*\(\s*[^\s)]/, jquery: true },
 ];
+const JQUERY_METHOD_RE = /\.(?:html|append|prepend|before|after|replaceWith)\s*\(/g;
 const JQUERY_CALL_RE = /(?<![\w$.])(?:\$|jQuery)\s*\(/;
 const JQUERY_IMPORT_RE = /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*)(["'])jquery(?:\/[\w./-]*)?\1/;
+const CHEERIO_RE = /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*)(["'])cheerio\1|=\s*cheerio\s*\.\s*load\b/;
+const JQUERY_VAR_RE = /(?<![\w$.])(?:const|let|var)\s+([\w$]+)\s*=\s*(?:\$|jQuery)\s*\(/g;
 
+// null when the file is not a jQuery file, else the set of names assigned from `$(` / `jQuery(`.
 function hasJqueryEvidence(rawText, maskedText) {
-  return JQUERY_CALL_RE.test(maskedText) || JQUERY_IMPORT_RE.test(rawText);
+  if (CHEERIO_RE.test(rawText)) return null;
+  if (!JQUERY_CALL_RE.test(maskedText) && !JQUERY_IMPORT_RE.test(rawText)) return null;
+  return new Set([...maskedText.matchAll(JQUERY_VAR_RE)].map((m) => m[1]));
+}
+
+// Index of the `(` matching the `)` at `close`, or -1.
+function openingParen(line, close) {
+  let depth = 0;
+  for (let k = close; k >= 0; k -= 1) {
+    if (line[k] === ')') depth += 1;
+    else if (line[k] === '(') { depth -= 1; if (depth === 0) return k; }
+  }
+  return -1;
+}
+
+// Is the expression ending just before `dot` a jQuery object: `$(..)`, `jQuery(..)`,
+// a chain of calls on one, or a variable assigned from one?
+function jqueryReceiver(line, dot, vars, hops = 0) {
+  let k = dot - 1;
+  while (k >= 0 && line[k] === ' ') k -= 1;
+  if (line[k] === ')') {
+    const open = openingParen(line, k);
+    if (open < 1) return false;
+    const head = line.slice(0, open).replace(/\s+$/, '');
+    if (/(?<![\w$.])(?:\$|jQuery)$/.test(head)) return true;
+    const dotAt = head.lastIndexOf('.');
+    return hops < 6 && dotAt >= 0 && /^[\w$]*$/.test(head.slice(dotAt + 1)) && jqueryReceiver(line, dotAt, vars, hops + 1);
+  }
+  const m = /(?<![\w$.])([\w$]+)$/.exec(line.slice(0, k + 1));
+  return Boolean(m) && vars.has(m[1]);
+}
+
+function jqueryHtmlSinkOnLine(maskedLine, vars) {
+  for (const m of maskedLine.matchAll(JQUERY_METHOD_RE)) {
+    const open = m.index + m[0].length - 1;
+    const close = closingParen(maskedLine, open);
+    if (close === -1) continue;
+    const arg = maskedLine.slice(open + 1, close).trim();
+    if (arg === '' || /[(]|=>|\bfunction\b/.test(arg)) continue;
+    if (jqueryReceiver(maskedLine, m.index, vars)) return true;
+  }
+  return false;
 }
 
 function domExtraSinkOnLine(maskedLine, rawLine, jquery) {
-  return DOM_EXTRA_SINKS.some((s) => (!s.jquery || jquery) && s.re.test(maskedLine) && (!s.raw || s.raw.test(rawLine)));
+  if (jquery && jqueryHtmlSinkOnLine(maskedLine, jquery)) return true;
+  return DOM_EXTRA_SINKS.some((s) => {
+    if (!s.args) return s.re.test(maskedLine);
+    s.re.lastIndex = 0;
+    for (const m of maskedLine.matchAll(s.re)) {
+      let end = m.index + m[0].length;
+      if (s.call) {
+        const close = closingParen(maskedLine, end - 1);
+        if (close === -1) continue;
+        end = close + 1;
+        if (s.args.test(rawLine.slice(m.index + m[0].length, end))) return true;
+      } else if (s.args.test(rawLine.slice(m.index, end))) return true;
+    }
+    return false;
+  });
 }
 
 // Sanitisation / validation patterns — if present on the same or prev 3 lines,
