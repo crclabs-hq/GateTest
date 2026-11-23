@@ -32,6 +32,7 @@ const {
 } = require('./no-slop-gate-product');
 const { normalizeRepoUrl } = require('./continuous-subscription-store');
 const { assertSchema } = require('./migrate/require-schema');
+const { hashCredential } = require('./credential-hash');
 
 const VALID_STATUSES = new Set(['active', 'past_due', 'canceled']);
 const KEY_PATTERN = new RegExp(`^${NO_SLOP_KEY_PREFIX}[0-9a-f]{${NO_SLOP_KEY_LENGTH - NO_SLOP_KEY_PREFIX.length}}$`);
@@ -52,9 +53,7 @@ function isNoSlopKey(key) {
 }
 
 /** The only form a key takes in the database. */
-function hashApiKey(key) {
-  return crypto.createHash('sha256').update(String(key)).digest('hex');
-}
+const hashApiKey = hashCredential;
 
 /** What may be shown about a key afterwards: gtns_ab12...wxyz. */
 function keyDisplay(key) {

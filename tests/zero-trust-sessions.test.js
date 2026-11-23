@@ -43,9 +43,9 @@ function code(src) {
 // ---- 1. mutating routes ----------------------------------------------------
 const MUTATING_EXPORT = /export\s+(?:async\s+function|function|const)\s+(?:POST|PUT|PATCH|DELETE)\b/;
 // A cookie the browser attaches on its own, read directly or through a helper that reads one.
-const READS_COOKIE = /CUSTOMER_COOKIE_NAME|SESSION_COOKIE_NAME|\b(?:req|request)\.cookies\b|\bcookies\(\)|isAdminRequestAsync\(|isAdminRouteRequestAsync\(|adminCredentialKindAsync\(|getAdminLoginFromCookiesAsync\(|verifyCustomerSession\(|requireActor\(|requireOperatorSession\(|requireAdminRouteAsync\(|requireAdminAsync\(|isAdminRequestSameOriginAsync\(|resolveFullReportAccess\(|headers\.get\(\s*["']cookie["']\s*\)/i;
+const READS_COOKIE = /CUSTOMER_COOKIE_NAME|SESSION_COOKIE_NAME|\b(?:req|request)\.cookies\b|\bcookies\(\)|isAdminRequestAsync\(|isAdminRouteRequestAsync\(|adminCredentialKindAsync\(|getAdminLoginFromCookiesAsync\(|verifyCustomerSession\(|requireActor\(|requireOperatorSession\(|requireAdminRouteAsync\(|requireAdminAsync\(|isAdminRequestSameOriginAsync\(|(?:resolveFullReportAccess(?:State)?|checkFullReportAccessState)\(|headers\.get\(\s*["']cookie["']\s*\)/i;
 // The same-origin check, directly or through a gate that runs it.
-const CHECKS_ORIGIN = /\bcsrfOk\(|requireAdminRouteAsync\(|requireAdminAsync\(|isAdminRequestSameOriginAsync\(|resolveFullReportAccess\(|checkSameOrigin\(|\bsameOrigin\(|requireOperatorSession\(|requireActor\(/;
+const CHECKS_ORIGIN = /\bcsrfOk\(|requireAdminRouteAsync\(|requireAdminAsync\(|isAdminRequestSameOriginAsync\(|(?:resolveFullReportAccess(?:State)?|checkFullReportAccessState)\(|checkSameOrigin\(|\bsameOrigin\(|requireOperatorSession\(|requireActor\(/;
 
 function classifyRoute(src) {
   const c = code(src);

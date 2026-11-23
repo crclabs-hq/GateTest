@@ -1893,7 +1893,6 @@ function initProject(projectRoot) {
     fs.writeFileSync(configPath, JSON.stringify({
       thresholds: {},
       modules: {},
-      reporting: { formats: ['json', 'html', 'console'] },
     }, null, 2) + '\n');
   }
 

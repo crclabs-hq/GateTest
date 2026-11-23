@@ -28,7 +28,7 @@ async function tick(j, twins, scanResult = clean) {
     markDone: async (...a) => { marks.push(a[3]); return { updated: true, stale: false, twins }; },
     markFailed: async () => ({ updated: true, stale: false }),
     markNotChecked: async () => ({ updated: true, stale: false }),
-    recordCallbackDelivery: async (id, d) => { recorded.push([id, d.state]); },
+    recordCallbackDelivery: async (id, d) => { recorded.push([id, d.outcome]); },
     recordCallbackVia: async (id, via) => { vias.push([id, via]); },
   };
   const sent = [];
@@ -61,7 +61,7 @@ describe('worker answers coalesced twins with one callback', () => {
     const { sent, recorded, vias } = await tick(job(), [twin(20, 2), twin(40, 4)]);
     assert.strictEqual(sent.length, 1);
     assert.deepStrictEqual(vias.sort((a, b) => a[0] - b[0]), [[7, 40], [20, 40]], 'every silent row points at the chosen twin 40');
-    assert.deepStrictEqual(recorded, [], 'a delivered callback records nothing, and silent rows get no state of their own');
+    assert.deepStrictEqual(recorded, [[40, 'delivered']], 'only the answering row records the delivery (KI 196); silent rows get no state of their own');
   });
 
   it('control: no twins, no change: the scanned row is answered under its own eventId', async () => {

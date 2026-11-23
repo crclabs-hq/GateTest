@@ -14,6 +14,7 @@ const MoneyFloatModule = require('../src/modules/money-float');
 const RetryHygieneModule = require('../src/modules/retry-hygiene');
 const DataIntegrityModule = require('../src/modules/data-integrity');
 const ShellModule = require('../src/modules/shell');
+const { diffConfig } = require('./helpers/migration-diff');
 const CookieSecurityModule = require('../src/modules/cookie-security');
 
 function makeResult() {
@@ -30,7 +31,7 @@ async function scan(Mod, root, files) {
     fs.writeFileSync(abs, source);
   }
   const result = makeResult();
-  await new Mod().run(result, { projectRoot: root });
+  await new Mod().run(result, diffConfig(root));
   return result.checks.filter((c) => !c.passed);
 }
 

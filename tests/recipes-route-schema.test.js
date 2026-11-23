@@ -22,11 +22,13 @@ function load(rows = []) {
   });
   return { route, calls };
 }
-const req = { url: 'http://x/api/recipes', headers: new Map(), json: async () => ({}) };
+const TOKEN = 'schema-test-token-0123456789abcdef';
+const req = { url: 'http://x/api/recipes', headers: new Map([['authorization', `Bearer ${TOKEN}`]]), json: async () => ({}) };
 
 describe('/api/recipes schema gate', () => {
-  beforeEach(() => ledger.at(1));
-  afterEach(() => ledger.reset());
+  let savedToken;
+  beforeEach(() => { ledger.at(1); savedToken = process.env.GATETEST_RECIPE_STORE_TOKEN; process.env.GATETEST_RECIPE_STORE_TOKEN = TOKEN; });
+  afterEach(() => { ledger.reset(); if (savedToken === undefined) delete process.env.GATETEST_RECIPE_STORE_TOKEN; else process.env.GATETEST_RECIPE_STORE_TOKEN = savedToken; });
 
   it('the source holds no DDL', () => {
     assert.doesNotMatch(fs.readFileSync(ROUTE, 'utf8'), /CREATE\s+TABLE/i);

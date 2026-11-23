@@ -26,6 +26,13 @@
  */
 function notCheckedVerdict(checks) {
   if (!Array.isArray(checks) || checks.length === 0) return null;
+  // `partial: true` beside `notChecked: true`: part of the module's job could not run (the tree
+  // was read, the history was not). It outranks the `evidence` of the part that did run, so the
+  // module is not filed passed. A finding anywhere still wins: never hide a failure.
+  const partial = checks.find((c) => c && c.notChecked === true && c.partial === true && c.passed !== false);
+  if (partial && !checks.some((c) => c && c.passed === false)) {
+    return { kind: 'not_checked', reason: `NOT CHECKED: ${String(partial.message || partial.name || 'part of the module was not checked')}` };
+  }
   const marked = [];
   for (const c of checks) {
     if (!c) continue;

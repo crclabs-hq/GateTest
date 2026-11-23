@@ -104,7 +104,7 @@ function plural(n, word) {
  * One line a status bar or output channel can show.
  * "quick scan BLOCKED — 2 errors, 3 warnings, 1 note across 12 modules (1.2s)"
  */
-function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChecked, nothingCheckedWhy, files, budget, notChecked }) {
+function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChecked, nothingCheckedWhy, files, budget, notChecked, skippedNotChecked }) {
   const parts = [plural(counts.errors, 'error'), plural(counts.warnings, 'warning'), plural(counts.notes, 'note')];
   const where = files && files.length ? ` in ${plural(files.length, 'file')}` : '';
   const secs = typeof duration === 'number' ? ` (${(duration / 1000).toFixed(1)}s)` : '';
@@ -122,7 +122,11 @@ function summaryLine({ scope, gateStatus, counts, modules, duration, nothingChec
     : '') + (loadFailed.length > 0
     ? ` — NOT CHECKED: ${loadFailed.map((m) => m.module).join(', ')} could not load, so ${loadFailed.length === 1 ? 'it' : 'they'} did not run`
     : '');
-  return `${scope} ${gateStatus} — ${parts.join(', ')}${where} across ${plural(modules.total, 'module')}${secs}${empty}${cut}${crashed}`;
+  // A module that could not look here (skipKind not_checked) is named too, beside the crashed ones.
+  const skips = Array.isArray(skippedNotChecked) && skippedNotChecked.length > 0
+    ? ` — NOT CHECKED: ${skippedNotChecked.map((m) => m.module).join(', ')} could not look here (see each reason)`
+    : '';
+  return `${scope} ${gateStatus} — ${parts.join(', ')}${where} across ${plural(modules.total, 'module')}${secs}${empty}${cut}${crashed}${skips}`;
 }
 
 /**
@@ -179,6 +183,8 @@ function buildJsonOutput(summary, ctx) {
       suggestion: f.suggestion || null,
       ignoreLine: f.ignoreLine || null,
       partial: crashedNames.has(f.module),
+      // A grouped note (sqlMigrations / dataIntegrity applied history) lists every file it covers.
+      ...(Array.isArray(c.files) && c.files.length > 0 ? { files: c.files } : {}),
     });
   }
   const counts = {
@@ -238,7 +244,7 @@ function buildJsonOutput(summary, ctx) {
     rawGateStatus: summary.rawGateStatus || gateStatus,
     exitCode: ctx.exitCode,
     nothingChecked: summary.nothingChecked === true,
-    summary: summaryLine({ scope, gateStatus, counts, modules, duration: summary.duration, nothingChecked: summary.nothingChecked === true, nothingCheckedWhy: summary.nothingCheckedWhy || null, files, budget: summary.budget || null, notChecked }),
+    summary: summaryLine({ scope, gateStatus, counts, modules, duration: summary.duration, nothingChecked: summary.nothingChecked === true, nothingCheckedWhy: summary.nothingCheckedWhy || null, files, budget: summary.budget || null, notChecked, skippedNotChecked: Array.isArray(summary.skippedNotChecked) ? summary.skippedNotChecked : [] }),
     counts,
     modules: {
       total: modules.total || 0,
@@ -303,12 +309,34 @@ function buildJsonOutput(summary, ctx) {
     ignoreFile: summary.ignoreFile || null,
     // GT-F.93: whether committed softening was believed, and how much was
     // applied or not applied. Same record as the on-disk report's `summary.trust`.
-    trust: summary.trust || null,
+    trust: withRefusedState(summary.trust, issues),
     // Files the size ceiling kept out of the scan, `{path, bytes, limitBytes,
     // message}` each — always an array, so an empty list says "none".
-    notChecked: Array.isArray(summary.notChecked) ? summary.notChecked : [],
+    notChecked: [...(Array.isArray(summary.notChecked) ? summary.notChecked : []), ...moduleNotChecked(moduleTimings, notChecked)],
     fileSizeLimit: summary.fileSizeLimit || null,
   };
+}
+
+/**
+ * Each refused suppression says whether its finding is in `issues` and whether it blocks, read from
+ * the issue itself (never restated), so a refusal can never contradict the findings list.
+ */
+function withRefusedState(trust, issues) {
+  if (!trust || typeof trust !== 'object') return trust || null;
+  const byId = new Map((Array.isArray(issues) ? issues : []).map((i) => [i.id, i]));
+  const list = (Array.isArray(trust.refusedSuppressions) ? trust.refusedSuppressions : []).map((e) => {
+    const issue = byId.get(e.findingId);
+    return { ...e, inIssues: Boolean(issue), blocking: issue ? issue.blocking === true : false };
+  });
+  return { ...trust, refusedSuppressions: list };
+}
+
+/** Modules that did not check anything (a skip that could not look, or a crash), with the reason. */
+function moduleNotChecked(timings, crashes) {
+  const why = new Map((Array.isArray(crashes) ? crashes : []).map((c) => [c.module, c.error]));
+  return (Array.isArray(timings) ? timings : [])
+    .filter((m) => m.notChecked === true && m.kind !== 'not_applicable')
+    .map((m) => ({ module: m.module, reason: m.reason || why.get(m.module) || null, kind: m.kind || (m.crashed ? 'crashed' : 'not_checked') }));
 }
 
 module.exports = { buildJsonOutput, scanExitCode, summaryLine, SEVERITIES };
