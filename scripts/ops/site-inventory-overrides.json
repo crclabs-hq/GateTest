@@ -87,6 +87,7 @@
   "/api/admin/hn-launch/poll": {"probe":"mount"},
   "/api/admin/integrations/tallrig": {"probe":"mount"},
   "/api/admin/keys": {"probe":"mount"},
+  "/api/admin/mcp-keys": {"probe":"mount"},
   "/api/admin/learning/cron": {"probe":"mount"},
   "/api/admin/learning/refresh": {"probe":"mount"},
   "/api/admin/learning": {"probe":"mount"},
@@ -208,6 +209,7 @@
   "/api/scan/status": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
   "/api/scan/url": {"probe":"mount","expect":[405]},
   "/api/scan/worker/tick": {"probe":"mount"},
+  "/api/scan/worker/running": {"probe":"mount"},
   "/api/scans/claim": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
   "/api/score": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
   "/api/slack/events": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
@@ -235,6 +237,7 @@
   "/api/wp/scan": {"probe":"declared","reason":"GET handler not proven free of side effects or unauthenticated work: never requested"},
   "/api/wp/scan/stream": {"probe":"mount","expect":[405]},
   "/badge/[owner]/[repo]": {"probe":"declared","reason":"state-changing or flow-starting GET: never requested"},
+  "/checkout/success/verify": {"probe":"read","expect":[400]},
   "/llms.txt": {"probe":"read","expect":[200]}
  },
  "expected": {}
