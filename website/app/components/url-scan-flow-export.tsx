@@ -3,19 +3,22 @@
 import { useState } from "react";
 import { type Finding, type ScanResult, type Severity } from "./url-scan-flow-types";
 import { SITE_URL } from "@/app/lib/site-url";
+import { customerSummary, summarizeNotChecked } from "@/app/lib/not-checked-copy";
+import { moduleLabel } from "@/app/lib/module-label";
 
-function formatFindingsForAgent(result: ScanResult): string {
+export function formatFindingsForAgent(result: ScanResult): string {
   const lines: string[] = [];
   lines.push(`# GateTest scan report — paste-ready for your AI coding agent`);
   lines.push("");
   lines.push(`**Site scanned:** ${result.targetUrl}`);
   lines.push(`**Health Score:** ${result.healthScore.score} / 100 (Grade ${result.healthScore.grade})`);
-  lines.push(`**Summary:** ${result.healthScore.summary}`);
+  lines.push(`**Summary:** ${customerSummary(result.healthScore.summary, result.notCheckedModules?.length ?? 0, result.totalModules ?? 0)}`);
   if (result.notCheckedModules && result.notCheckedModules.length > 0) {
     // Issue #643 — say what was not checked wherever the result is read;
     // this export is pasted verbatim into an agent's context, so it needs
     // its own explicit line rather than relying on the summary sentence.
-    lines.push(`**Not checked:** ${result.notCheckedModules.length} of ${result.totalModules ?? result.notCheckedModules.length} modules — ${result.notCheckedModules.join(", ")} (no project files or fetched page were applicable to these on this URL-only scan).`);
+    const reasons = result.notCheckedReasons && result.notCheckedReasons.length > 0 ? result.notCheckedReasons : result.notCheckedModules.map((module) => ({ module, reason: "" }));
+    lines.push(`**Not checked:** ${result.notCheckedModules.length} of ${result.totalModules ?? result.notCheckedModules.length} checks did not run on this scan: ${summarizeNotChecked(reasons).map((l) => l.text).join("; ")}.`);
   }
   lines.push("");
   lines.push(`## Task for the agent`);
@@ -37,7 +40,7 @@ function formatFindingsForAgent(result: ScanResult): string {
       const flag = f.highSignal ? " (HIGH-SIGNAL)" : "";
       const count = f.instanceCount && f.instanceCount > 1 ? ` × ${f.instanceCount}` : "";
       lines.push(`### ${i + 1}. ${f.title}${flag}${count}`);
-      lines.push(`- **Module:** \`${f.module}\``);
+      lines.push(`- **Module:** ${moduleLabel(f.module)}`);
       lines.push(`- **Rule:** \`${f.ruleKey}\``);
       if (f.body) {
         const body = f.body.split("\n").map((l) => `  ${l}`).join("\n");
@@ -88,7 +91,7 @@ export function CopyForAgentButton({ result }: { result: ScanResult }) {
           Hand this report to your AI agent
         </p>
         <p className="text-sm text-muted mt-1 leading-relaxed">
-          Copy the findings as a structured prompt ready to paste into Cursor, a CLI agent, or any chat session.
+          Copy the findings as a structured prompt ready to paste into your coding agent or any chat session.
           The agent will know the URL, the issues, the severity, and what to fix.
         </p>
       </div>

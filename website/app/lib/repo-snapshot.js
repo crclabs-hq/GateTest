@@ -33,6 +33,7 @@ const zlib = require("node:zlib");
 const { githubCredential, bearerHeaderFor, bearerHeaderForRedirect } = require("./host-credential");
 const { readWithRetry } = require("./host-read");
 const { TarStreamParser, snapshotDigestsComplete, field, octal, looksBinary } = require("./tar-stream-parse");
+const { SnapshotSpool } = require("./snapshot-spool");
 
 const DEFAULT_MAX_BYTES = 40 * 1024 * 1024; // compressed archive cap
 const DEFAULT_MAX_FILE_BYTES = 1024 * 1024; // single-file cap (matches GitHub Contents API's 1 MB)
@@ -495,11 +496,21 @@ async function fetchGluecronArchiveSnapshot(owner, repo, ref, opts = {}) {
       const status = typeof got.status === "number" ? got.status : undefined;
       throw httpError(`${label} ${got.kind === "absent" ? "not found (404) — the host has no such repository or ref, or no archive route" : `unavailable (${got.error || "no answer"}) after ${got.attempts} attempt(s)`}`, status);
     }
-    const parser = new TarStreamParser({ maxFileBytes, maxFiles, maxRetainedBytes, onlyPaths });
-    await streamArchive(got.response, parser, maxDownloadBytes, label, ac);
-    const warning = archiveWarning(parser, maxFiles, maxRetainedBytes);
-    // `digests`: sha256 of every text file the archive carried, kept or not (tar-stream-parse.js).
-    return { paths: parser.paths, contents: parser.contents, digests: parser.digests, truncated: parser.truncated, endMissing: parser.endMissing, warning, skipped: parser.skipped, oversizeDigests: parser.oversizeDigests, oversizeSizes: parser.oversizeSizes, source: "gluecron-archive" };
+    // Kept text goes to a disk spool as it streams past, never into this process's heap (snapshot-spool.js);
+    // `spool: false` keeps the old in-memory Map (tests, a caller that wants plain strings).
+    const spool = opts.spool === false ? null : new SnapshotSpool();
+    let done = false;
+    try {
+      const parser = new TarStreamParser({ maxFileBytes, maxFiles, maxRetainedBytes, onlyPaths, spool });
+      await streamArchive(got.response, parser, maxDownloadBytes, label, ac);
+      const warning = archiveWarning(parser, maxFiles, maxRetainedBytes);
+      done = true;
+      // `digests`: sha256 of every text file the archive carried, kept or not (tar-stream-parse.js).
+      // `dispose` removes the spool; the caller that ends the run with the files calls it (releaseSpoolsOf).
+      return { paths: parser.paths, contents: parser.contents, digests: parser.digests, truncated: parser.truncated, endMissing: parser.endMissing, warning, skipped: parser.skipped, oversizeDigests: parser.oversizeDigests, oversizeSizes: parser.oversizeSizes, source: "gluecron-archive", spool, dispose: () => { if (spool) spool.dispose(); } };
+    } finally {
+      if (!done && spool) spool.dispose(); // a failed read leaves nothing on disk
+    }
   } finally {
     clearTimeout(timer);
   }

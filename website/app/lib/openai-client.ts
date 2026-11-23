@@ -8,6 +8,7 @@
  * Cost note: this is invoked only from `runConsensus()` (Nuclear tier
  * opt-in via `consensus: true`). Quick / Full / Scan+Fix never call OpenAI.
  */
+import { loggedFailure } from "./api-error";
 
 interface OpenAiCallOptions {
   model: string;
@@ -99,7 +100,7 @@ export async function openAiCall(opts: OpenAiCallOptions): Promise<OpenAiRespons
       status: 0,
       text: "",
       usage: { promptTokens: 0, completionTokens: 0 },
-      rawError: err instanceof Error ? err.message : String(err),
+      rawError: loggedFailure("openai-client", err, "the provider call did not complete"),
     };
   } finally {
     clearTimeout(timer);

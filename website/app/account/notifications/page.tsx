@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { customerApiError } from "@/app/lib/api-error";
 
 interface CustomerInfo {
   login: string;
@@ -83,7 +84,7 @@ export default function NotificationSettings() {
         setOptIn(false);
       } else {
         setUnsubState("error");
-        setUnsubError(json?.error || "Could not process this unsubscribe link.");
+        setUnsubError(customerApiError(json, "Could not process this unsubscribe link."));
       }
     } catch {
       setUnsubState("error");
