@@ -98,3 +98,14 @@ describe('crossFileTaint — a deeply nested __html line costs linear time', () 
     } finally { for (const r of roots) fs.rmSync(r, { recursive: true, force: true }); }
   });
 });
+
+describe('crossFileTaint — fail closed: a generic argument does not cut the __html value short', () => {
+  it('conv<A, B>(html), guarded and unguarded, and new Map<string, string>().get(html)', async () => {
+    assert.deepStrictEqual(await sinks(page('<div dangerouslySetInnerHTML={{ __html: conv<A, B>(html) }} />')), ['taint:sink:dom-inject']);
+    assert.deepStrictEqual(await sinks(page('{state && <div dangerouslySetInnerHTML={{ __html: conv<string, number>(html) }} />}')), ['taint:sink:dom-inject']);
+    assert.deepStrictEqual(await sinks(page('{s && <div dangerouslySetInnerHTML={{ __html: new Map<string, string>().get(html) }} />}')), ['taint:sink:dom-inject']);
+  });
+  it('a constant value followed by another property stays quiet under a guard', async () => {
+    assert.deepStrictEqual(await sinks(page('{state && <div dangerouslySetInnerHTML={{ __html: READY_STYLES, }} />}')), []);
+  });
+});

@@ -440,6 +440,7 @@ function blankGuardHead(maskedLine, sink) {
 const HTML_PROP_RE = /\b__html\s*:\s*/g;
 const OTHER_DOM_SINK_RE = /\b(?:innerHTML|outerHTML)\b|insertAdjacentHTML|document\s*\.\s*write/;
 const MAX_HTML_PROPS = 16;
+const NEXT_PROP_RE = /^\s*(?:\}|[A-Za-z_$][\w$]*\s*:)/;
 
 // [start, end) of every `__html:` value on the line, or null when any does not close on it.
 function htmlValueSpans(maskedLine, starts) {
@@ -452,7 +453,7 @@ function htmlValueSpans(maskedLine, starts) {
     const ch = maskedLine[k];
     if (ch === '(' || ch === '[' || ch === '{') { depth += 1; continue; }
     if (ch !== ')' && ch !== ']' && ch !== '}' && ch !== ',') continue;
-    while (open.length > 0 && open[open.length - 1].depth >= depth) spans.push([open.pop().start, k]);
+    while (open.length > 0 && open[open.length - 1].depth >= depth) spans.push([open.pop().start, k, ch === ',']);
     if (ch !== ',') depth -= 1;
   }
   return open.length === 0 ? spans : null;
@@ -466,6 +467,13 @@ function blankToHtmlValue(maskedLine, sink, rawLine) {
   if (bare.length === 0 || bare.length > MAX_HTML_PROPS || keys !== bare.length) return maskedLine;
   const spans = htmlValueSpans(maskedLine, bare.map((m) => m.index + m[0].length));
   if (!spans) return maskedLine;
+  // Fail closed again (review of 41cdb3c2): a `<` in a value may open a generic
+  // (`conv<A, B>(html)`) whose comma is not the end of the value, and a value
+  // ended by a comma must be followed by another bare `key:` or the closing `}`.
+  for (const [a, z, comma] of spans) {
+    if (maskedLine.slice(a, z).includes('<')) return maskedLine;
+    if (comma && !NEXT_PROP_RE.test(maskedLine.slice(z + 1))) return maskedLine;
+  }
   const out = new Array(maskedLine.length).fill(' ');
   for (const [a, z] of spans) for (let k = a; k < z; k += 1) out[k] = maskedLine[k];
   return out.join('');
