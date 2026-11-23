@@ -46,13 +46,15 @@ async function buildForensicRepoReport({ findings, chains = [], hostname, askCla
   try {
     diag = await diagnoseFindings({ findings: list, hostname, askClaudeForDiagnosis: askClaude });
   } catch (err) {
-    return { ok: false, reason: `diagnosis failed: ${err && err.message ? err.message : String(err)}` };
+    console.error('[forensic-repo-report] diagnosis failed:', err && err.message ? err.message : String(err));
+    return { ok: false, reason: 'the forensic diagnosis did not complete' };
   }
   let exec;
   try {
     exec = await composeExecutiveSummary({ topFindings: list.slice(0, 10), chains, hostname, askClaudeForSummary: askClaude });
   } catch (err) {
-    exec = { ok: false, sections: null, reason: err && err.message ? err.message : 'executive summary failed' };
+    console.error('[forensic-repo-report] executive summary failed:', err && err.message ? err.message : String(err));
+    exec = { ok: false, sections: null, reason: 'the executive summary did not complete' };
   }
   const diagnosed = diag.diagnoses.filter((d) => d.ok).length;
   return {

@@ -22,6 +22,7 @@
 'use strict';
 
 const { siteUrl } = require('./site-url');
+const { loggedFailure } = require('./api-error');
 
 const GITHUB_API = 'https://api.github.com';
 const USER_AGENT = 'GateTest/1.0';
@@ -129,7 +130,7 @@ async function escalate({ decision, event, rowId, token, fetchImpl }) {
     const issueNumber = decision.kind === 'comment' ? decision.issueNumber : Number(data && data.number);
     return { escalated: true, kind: decision.kind, issueNumber, ref: (data && data.html_url) || null };
   } catch (err) {
-    return { escalated: false, reason: `git host request failed: ${err && err.message ? err.message : err}` };
+    return { escalated: false, reason: loggedFailure('feedback-escalation', err, 'git host request failed') };
   }
 }
 

@@ -52,6 +52,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateApiKey, recordApiCall } from "@/app/lib/api-key";
 import { getDb } from "@/app/lib/db";
+import { customerFailure, customerReason, customerScanSummary } from "@/app/lib/not-checked-copy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -146,7 +147,14 @@ export async function GET(req: NextRequest, ctx: Ctx) {
 
   if (publicStatus === "completed") {
     response.completedAt = row.completed_at || row.updated_at;
-    response.summary = result.summary || null;
+    // The documented object form passes through field by field (numbers only); the stored text form is the authored line.
+    const rawSummary = result.summary;
+    response.summary = rawSummary && typeof rawSummary === "object" && !Array.isArray(rawSummary)
+      ? Object.fromEntries(["errors", "warnings", "info", "modulesRun", "durationMs"].flatMap((k) => {
+          const n = (rawSummary as Record<string, unknown>)[k];
+          return typeof n === "number" && Number.isFinite(n) ? [[k, n]] : [];
+        }))
+      : result.summary ? customerScanSummary(result.summary) : null;
     response.findings = Array.isArray(result.findings) ? result.findings : [];
     // The cut, read from the engine's own verdict stored with the result
     // (engineMeta.gateStatus), through the one function every surface uses.
@@ -168,13 +176,14 @@ export async function GET(req: NextRequest, ctx: Ctx) {
     // done with zero findings. Never present findings/summary here as if a
     // scan had actually run.
     response.completedAt = row.completed_at || row.updated_at;
-    response.reason = result.reason || null;
+    response.reason = result.reason ? customerReason(result.reason, undefined, "failed") : null;
     response.findings = [];
     response.summary = null;
     response.checked = "not_checked";
     response.partial = null;
   } else if (publicStatus === "failed") {
-    response.error = result.error || row.last_error || row.error_message || "Scan failed";
+    const storedError = result.error || row.last_error || row.error_message;
+    response.error = storedError ? customerFailure(storedError) : "Scan failed";
   }
 
   // Record the API call for rate-limit accounting
