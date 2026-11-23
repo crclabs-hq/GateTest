@@ -129,6 +129,7 @@ const JUDGES = { page: judgePage, read: judgeRead, mount: judgeMount };
 
 /** An entry behind a feature flag expects its flag-off answer while the flag (read from env) is not exactly "1". */
 function forEnv(entry, env) {
+  // off-by-default: 2026-11-24 not a switch of its own: it reads the OTHER features' flags to predict their probe answer; each flag has its own row in docs/ops/FEATURE-SWITCHES.md
   if (entry.gate && (env || {})[entry.gate.env] !== '1') return { ...entry, expect: entry.expectGateOff };
   return entry;
 }
