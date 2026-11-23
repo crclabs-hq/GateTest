@@ -128,11 +128,16 @@ describe('Footer.tsx — footer link list', () => {
   const file = path.join(APP, 'components', 'Footer.tsx');
   const src = read(file);
 
-  it('every footer link carries the sized className, and none of the old bare className survives', () => {
-    const sizedCount = (src.match(/inline-flex items-center min-h-6 text-sm text-muted hover:text-foreground transition-colors/g) || []).length;
-    const bareCount = (src.match(/(?<!inline-flex items-center min-h-6 )text-sm text-muted hover:text-foreground transition-colors/g) || []).length;
-    assert.ok(sizedCount >= 30, `expected at least 30 sized footer links, found ${sizedCount}`);
-    assert.equal(bareCount, 0, `${bareCount} footer link(s) still missing the sized className`);
+  it('every footer link carries the one sized className (FOOT_LINK), and no bare className survives', () => {
+    const m = src.match(/const FOOT_LINK = "([^"]+)";/);
+    assert.ok(m, 'FOOT_LINK constant not found in Footer.tsx');
+    assert.equal(isSized(m[1]), true, `FOOT_LINK = "${m[1]}"`);
+    const bare = (src.match(/text-sm text-muted hover:text-foreground transition-colors/g) || []).length;
+    assert.equal(bare, 1, 'the class string appears once, in the constant');
+    // Every plain-string className on an anchor or Link is itself sized; the rest go through FOOT_LINK.
+    const others = src.match(/<(?:a|Link) [^>]*className="[^"]*"/g) || [];
+    for (const o of others) assert.match(o, /min-h-(6|11)/, `unsized footer link: ${o}`);
+    assert.ok((src.match(/FOOT_LINK/g) || []).length >= 6, 'footer links are rendered through FOOT_LINK');
   });
 });
 

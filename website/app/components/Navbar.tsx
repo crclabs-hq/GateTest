@@ -9,6 +9,7 @@ import { useSalesStatus } from "./useSalesStatus";
 import { AccountLink, useAccount } from "./AccountLink";
 import { Column, FeatureCard, ItemLink } from "./NavParts";
 import NavMobileSheet from "./NavMobileSheet";
+import ComingFollow from "./NavComing";
 import "./mega-nav.css";
 
 /**
@@ -59,7 +60,12 @@ export default function Navbar() {
   const clearTimer = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; } };
   const schedule = (next: string | null, delay: number) => {
     clearTimer();
-    timer.current = setTimeout(() => setOpen(next), delay);
+    timer.current = setTimeout(() => {
+      // Never close a panel under a visitor who is typing in it (the sign-up field).
+      const active = document.activeElement;
+      if (next === null && active instanceof HTMLInputElement && rootRef.current?.contains(active)) return;
+      setOpen(next);
+    }, delay);
   };
   useEffect(() => clearTimer, []);
 
@@ -108,21 +114,28 @@ export default function Navbar() {
                 <button
                   type="button"
                   data-mega-trigger={menu.label}
-                  className={`${LINK} px-3 py-2 rounded-full inline-flex items-center gap-1 hover:bg-[var(--surface)] ${isOpen || hasCurrent ? "text-foreground" : ""}`}
+                  className={`${LINK} px-3 py-2 rounded-full inline-flex items-center gap-1 hover:bg-[var(--surface)] ${isOpen || hasCurrent ? "text-foreground" : ""}${menu.tone === "coming" ? " mega-trigger-coming" : ""}`}
                   aria-expanded={isOpen}
                   aria-controls={id}
                   aria-current={hasCurrent ? "true" : undefined}
                   onClick={() => { clearTimer(); setOpen(isOpen ? null : menu.label); }}
                 >
+                  {menu.tone === "coming" && <span className="mega-ring" aria-hidden="true" />}
                   {menu.label}
                   {hasCurrent && <span className="w-1.5 h-1.5 rounded-full bg-accent" aria-hidden="true" />}
                   <svg className="mega-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
                 </button>
                 <div id={id} hidden={!isOpen} className="mega-panel">
-                  <div className="mega-card site-sheet">
-                    <div className="mega-grid" style={{ gridTemplateColumns: `${columns.map((c) => (c.compact ? "minmax(0,.85fr)" : "minmax(0,1fr)")).join(" ")} minmax(15rem,19rem)` }}>
+                  <div className={`mega-card site-sheet${menu.tone === "coming" ? " mega-card-coming" : ""}`}>
+                    {menu.intro && (
+                      <div className="mega-intro">
+                        <p className="mega-intro-title">{menu.label}</p>
+                        <p className="mega-intro-text">{menu.intro}</p>
+                      </div>
+                    )}
+                    <div className="mega-grid" style={{ gridTemplateColumns: `${columns.map((c) => (c.compact ? "minmax(0,.85fr)" : "minmax(0,1fr)")).join(" ")} ${menu.tone === "coming" ? "minmax(18rem,23rem)" : "minmax(15rem,19rem)"}` }}>
                       {columns.map((col) => <Column key={col.title} column={col} pathname={pathname} />)}
-                      <FeatureCard card={menu.featured} />
+                      {menu.tone === "coming" ? <ComingFollow /> : <FeatureCard card={menu.featured} />}
                     </div>
                     <div className="mega-foot">
                       <ItemLink item={{ ...menu.foot, label: `${menu.foot.label} →` }} compact />

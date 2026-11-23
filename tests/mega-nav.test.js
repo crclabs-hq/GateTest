@@ -19,13 +19,24 @@ const CSS = read('components', 'mega-nav.css');
 /** The part of site-nav.ts that defines the menus (above NAV_LINKS). */
 const MENUS_SRC = NAV.slice(NAV.indexOf('export const NAV_MENUS'), NAV.indexOf('export const NAV_LINKS'));
 
+const PENDING = JSON.parse(NAV.match(/PENDING_ROUTES: readonly string\[\] = (\[[^\]]*\])/)[1]);
+const PENDING_PREFIXES = JSON.parse(NAV.match(/PENDING_ROUTE_PREFIXES: readonly string\[\] = (\[[^\]]*\])/)[1]);
+
 const DYNAMIC = {
+  find: { dir: '[slug]', source: ['find', 'cwe-catalog.ts'] },
   for: { dir: '[country]', source: ['for', 'countries.ts'] },
   'use-cases': { dir: '[slug]', source: ['use-cases', 'use-cases-catalog.ts'] },
 };
 
-/** Does an internal href land on a page that exists in website/app? */
+/** A route another piece of work is building: allowed until it lands (PENDING_ROUTES). */
+function isPending(href) {
+  const clean = href.split('#')[0];
+  return PENDING.includes(clean) || PENDING_PREFIXES.some((p) => clean.startsWith(p));
+}
+
+/** Does an internal href land on a page that exists in website/app, or is it declared pending? */
 function routeExists(href) {
+  if (isPending(href)) return true;
   const clean = href.split('#')[0].replace(/^\//, '').replace(/\/$/, '');
   if (clean === '') return fs.existsSync(path.join(APP, 'page.tsx'));
   if (fs.existsSync(path.join(APP, clean, 'page.tsx'))) return true;
@@ -42,17 +53,19 @@ describe('mega-nav: every internal link is a route that exists', () => {
   it('negative control: a route that does not exist fails the resolver', () => {
     assert.equal(routeExists('/definitely-not-a-route'), false);
     assert.equal(routeExists('/for/atlantis'), false);
+    assert.equal(routeExists('/comingg'), false, 'a pending entry matches exactly, not by prefix');
+    assert.equal(routeExists('/producto'), false);
     assert.equal(routeExists('/use-cases/not-a-use-case'), false);
   });
 
   it('positive control: real routes pass, static and dynamic', () => {
-    for (const ok of ['/playground', '/for/uk', '/use-cases/ci-cd-quality-gate', '/docs/api']) {
+    for (const ok of ['/playground', '/for/uk', '/use-cases/ci-cd-quality-gate', '/docs/api', '/find/cwe-89-sql-injection', '/coming#pen-testing', '/product/quick-scan']) {
       assert.equal(routeExists(ok), true, ok);
     }
   });
 
   it('every typed href in NAV_MENUS resolves', () => {
-    assert.ok(hrefs.length >= 40, `expected a full menu, found ${hrefs.length} hrefs`);
+    assert.ok(hrefs.length >= 60, `expected a full menu, found ${hrefs.length} hrefs`);
     const dead = hrefs.filter((h) => !routeExists(h));
     assert.deepEqual(dead, []);
   });
@@ -73,12 +86,65 @@ describe('mega-nav: every internal link is a route that exists', () => {
 });
 
 describe('mega-nav: content rules', () => {
-  it('has the four groups, each with a feature card and a foot link', () => {
-    for (const label of ['Product', 'Solutions', 'Ecosystem', 'Resources']) {
-      assert.match(MENUS_SRC, new RegExp(`label: "${label}",\\n\\s+columns:`));
+  it('has the six groups, each with a feature card and a foot link', () => {
+    for (const label of ['Products', 'Platform', 'Solutions', 'Compare', 'Coming next', 'Resources']) {
+      assert.ok(MENUS_SRC.includes(`label: "${label}",`), label);
     }
-    assert.equal((MENUS_SRC.match(/featured: \{/g) || []).length, 4);
-    assert.equal((MENUS_SRC.match(/foot: \{/g) || []).length, 4);
+    assert.equal((MENUS_SRC.match(/featured: \{/g) || []).length, 6);
+    assert.equal((MENUS_SRC.match(/foot: \{/g) || []).length, 6);
+  });
+
+  it('Compare links all seven existing comparison pages', () => {
+    const dirs = fs.readdirSync(path.join(APP, 'compare'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+    assert.equal(dirs.length, 7);
+    for (const d of dirs) assert.ok(MENUS_SRC.includes(`href: "/compare/${d}"`), d);
+  });
+
+  it('the pending routes are exactly the ones other work is building', () => {
+    assert.deepEqual([...PENDING].sort(), ['/coming', '/docs', '/integrations', '/product', '/security']);
+    assert.deepEqual(PENDING_PREFIXES, ['/product/']);
+  });
+
+  it('Coming next: six items, each linked to a /coming anchor, with an honest status and never a date', () => {
+    const coming = MENUS_SRC.slice(MENUS_SRC.indexOf('label: "Coming next"'), MENUS_SRC.indexOf('label: "Resources"'));
+    const anchors = [...coming.matchAll(/href: "\/coming#([a-z-]+)"/g)].map((m) => m[1]).filter((v, i, a) => a.indexOf(v) === i);
+    assert.deepEqual(anchors.sort(), ['assurance-modes', 'detonation', 'exploit-proof', 'pen-testing', 'server-shield', 'threat-intel']);
+    const statuses = [...coming.matchAll(/status: "([^"]+)"/g)].map((m) => m[1]);
+    assert.equal(statuses.length, 6);
+    for (const st of statuses) assert.ok(['In design', 'In build', 'Planned, not scheduled'].includes(st), st);
+    assert.doesNotMatch(coming, /20\d\d|\bQ[1-4]\b|\bsoon\b|this (year|month|week)/i, 'no date or timeframe that is not on record');
+  });
+
+  it('every "In design" item is backed by a PROPOSED ADR, and "In build" is not claimed while there is no code', () => {
+    const plans = path.resolve(APP, '..', '..', 'docs', 'plans');
+    for (const f of ['ADR-005-pentest-edition.md', 'ADR-016-assurance-modes.md', 'ADR-017-threat-intel-flywheel.md', 'ADR-023-supply-chain-detonation.md', 'ADR-024-server-runtime.md']) {
+      assert.match(fs.readFileSync(path.join(plans, f), 'utf8').slice(0, 1200), /\*\*Status:\*\* PROPOSED/, f);
+    }
+    assert.doesNotMatch(MENUS_SRC, /status: "In build"/, 'nothing on the roadmap has code yet; flip this when it does');
+  });
+
+  it('the follow actions are real: the changelog route exists and the sign-up topic is accepted by /api/notify', () => {
+    assert.match(NAV, /FOLLOW = \{[^}]*href: "\/changelog"[^}]*notifyTopic: "pentest"/);
+    assert.equal(fs.existsSync(path.join(APP, 'changelog', 'page.tsx')), true);
+    const store = fs.readFileSync(path.join(APP, 'lib', 'notify-store.js'), 'utf8');
+    assert.match(store, /VALID_TOPICS = new Set\(\[[^\]]*'pentest'/);
+    assert.match(read('components', 'NavComing.tsx'), /topic=\{FOLLOW\.notifyTopic\}/);
+  });
+
+  it('a panel is never closed under a visitor typing in its sign-up field', () => {
+    assert.match(NAVBAR, /active instanceof HTMLInputElement/);
+  });
+
+  it('the footer mirrors the header: columns come from NAV_MENUS, every legal page is kept, GitHub hides while the repository is private', () => {
+    const footer = read('components', 'Footer.tsx');
+    assert.match(footer, /NAV_MENUS\.map/);
+    for (const l of ['privacy', 'terms', 'dpa', 'sub-processors', 'cookies', 'refunds', 'acceptable-use']) {
+      assert.ok(footer.includes(`href: "/legal/${l}"`), l);
+    }
+    const gate = footer.indexOf('{distribution.actionPublic && (');
+    assert.ok(gate > 0);
+    assert.ok(footer.indexOf('SOURCE_REPO_URL', gate) < footer.indexOf(')}', gate), 'the GitHub link is inside the flag');
+    assert.match(read('components', 'FooterStatus.tsx'), /Status not checked/);
   });
 
   it('pricing-bound items are salesOnly, so a paused build-out advertises no checkout', () => {

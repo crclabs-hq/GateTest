@@ -127,15 +127,17 @@ describe('D33 billing', () => {
   });
 });
 
-describe('D27 footer grid never wraps a column onto its own row', () => {
+describe('D27 footer grid: one sitemap column per header group, never a column on its own row', () => {
   const src = read('components/Footer.tsx');
-  it('the brand block takes a full row below xl; link columns equal the grid columns at lg and xl', () => {
-    assert.match(src, /lg:col-span-full xl:col-span-1/);
-    // 4 link columns (Product, Learn, Ecosystem, Company) + Resources when public
-    assert.match(src, /lg:grid-cols-5 xl:grid-cols-6/);
-    assert.match(src, /lg:grid-cols-4 xl:grid-cols-5/);
-    const links = (src.match(/<h4 className="font-semibold text-sm mb-4 text-foreground">/g) || []).length;
-    assert.equal(links, 5, 'five link columns in source: Product, Learn, Resources, Ecosystem, Company');
+  it('the grid has one column per NAV_MENUS group plus Company, filling the xl row exactly', () => {
+    assert.match(src, /NAV_MENUS\.map\(\(menu\) => <Column key=\{menu\.label\}/);
+    assert.match(src, /<Column title="Company"/);
+    // 6 menu groups + Company = 7 cells = the xl grid; the brand block has its own row above it.
+    assert.match(src, /<div className="site-footer-grid">/);
+    const css = read('components/mega-nav.css');
+    assert.match(css, /\.site-footer-grid[^}]*repeat\(2, minmax/);
+    assert.match(css, /repeat\(4, minmax[^}]*\}/);
+    assert.match(css, /repeat\(7, minmax/);
   });
 });
 

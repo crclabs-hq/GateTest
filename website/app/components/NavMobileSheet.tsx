@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { NAV_ACTIONS, NAV_MENUS, visibleColumns, type NavItem } from "./site-nav";
+import { FOLLOW, NAV_ACTIONS, NAV_MENUS, visibleColumns, type NavItem } from "./site-nav";
 import { AccountLink, type Account } from "./AccountLink";
 import { ItemLink } from "./NavParts";
 
@@ -105,6 +105,9 @@ export default function NavMobileSheet({
                     </ul>
                   </div>
                 ))}
+                {menu.tone === "coming" && (
+                  <ItemLink item={{ label: FOLLOW.label, href: FOLLOW.href, desc: "Release notes, generated from the merge history.", icon: "log" }} onClick={onClose} />
+                )}
                 <ItemLink item={{ ...menu.foot, label: `${menu.foot.label} →` }} onClick={onClose} compact />
               </div>
             </div>

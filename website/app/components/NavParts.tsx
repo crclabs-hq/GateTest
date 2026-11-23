@@ -29,6 +29,7 @@ export function ItemLink({
         <span className={`mega-title ${current ? "text-accent-light" : "text-foreground"}`}>
           {item.label}{item.external ? " ↗" : ""}
         </span>
+        {item.status && <span className="mega-chip"><span className="mega-ring" aria-hidden="true" />{item.status}</span>}
         {item.desc && !compact && <span className="mega-desc">{item.desc}</span>}
       </span>
     </>

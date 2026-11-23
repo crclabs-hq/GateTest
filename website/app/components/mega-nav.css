@@ -171,3 +171,113 @@
 .mega-acc-body[hidden] { display: none; }
 .mega-acc-col { margin-bottom: 10px; }
 .mega-acc-compact { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; }
+
+/* ── Status chip and the "not yet" ring (DESIGN.md: not checked is a hollow ring) ── */
+.mega-ring {
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 2px solid var(--sky);
+}
+.mega-chip {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 1px 9px 1px 7px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink);
+  border: 1px solid var(--g-line-color);
+  border-radius: 999px;
+  background: var(--g-fill);
+}
+.mega-chip .mega-ring { width: 8px; height: 8px; border-width: 1.5px; }
+
+/* ── The Coming next panel: its own finish, still the same glass ─────────── */
+.mega-trigger-coming { border: 1px solid var(--g-line-color); background: var(--g-fill); gap: 7px; }
+.mega-trigger-coming .mega-ring { width: 8px; height: 8px; border-width: 1.5px; }
+.mega-card-coming {
+  background:
+    radial-gradient(70% 90% at 100% 0, color-mix(in srgb, var(--blue-mark) 30%, transparent), transparent 70%),
+    radial-gradient(50% 70% at 0 100%, color-mix(in srgb, var(--sky) 12%, transparent), transparent 70%),
+    linear-gradient(180deg, var(--ground-deep), var(--mist));
+  border-color: color-mix(in srgb, var(--sky) 45%, transparent);
+}
+.mega-intro { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin: 0 10px 14px; }
+.mega-intro-title {
+  margin: 0;
+  font-size: 1.375rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  background: var(--g-text);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  padding-bottom: 0.06em;
+}
+.mega-intro-text { margin: 0; font-size: 0.9375rem; color: var(--ink-2); }
+.mega-follow {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 10px 14px;
+  border-radius: 20px;
+  background: var(--g-fill);
+  border: var(--g-line);
+}
+.mega-follow-art { display: block; border-radius: 12px; overflow: hidden; aspect-ratio: 16 / 7; background: var(--ground-deep); }
+.mega-follow-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.mega-follow .mega-feature-title, .mega-follow .mega-feature-text { margin: 0; padding: 0 6px; }
+.mega-follow form { padding: 0 6px; max-width: none; }
+.mega-follow-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--sky);
+  text-decoration: none;
+}
+.mega-follow-cta:hover { text-decoration: underline; }
+.mega-follow-cta:focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; border-radius: 8px; }
+
+/* ── Site footer: a full sitemap that mirrors the header ─────────────────── */
+.site-footer { position: relative; margin-top: 4rem; padding: 3.5rem 1.5rem 2rem; background: linear-gradient(180deg, var(--ground), var(--ground-deep)); }
+.site-footer-inner { max-width: 80rem; margin: 0 auto; }
+.site-footer-cta {
+  display: grid;
+  gap: 18px;
+  padding: 28px clamp(20px, 3vw, 40px);
+  margin-bottom: 3rem;
+  border-radius: 28px;
+  background: var(--g-fill);
+  border: var(--g-line);
+  box-shadow: var(--g-shadow);
+}
+@media (min-width: 900px) { .site-footer-cta { grid-template-columns: 1fr auto; align-items: center; } }
+.site-footer-cta h2 { margin: 0; font-size: clamp(1.375rem, 2.4vw, 1.875rem); font-weight: 600; letter-spacing: -0.025em; color: var(--ink); }
+.site-footer-cta p { margin: 6px 0 0; color: var(--ink-2); max-width: 36em; }
+.site-footer-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.site-footer-grid { display: grid; gap: 2.25rem 1.5rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 900px) { .site-footer-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (min-width: 1280px) { .site-footer-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); } }
+.site-footer-head { margin: 0 0 12px; font-size: 0.875rem; font-weight: 600; color: var(--ink); }
+.site-footer-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.site-footer-soon { display: inline-flex; align-items: center; gap: 6px; }
+.site-footer-base {
+  margin-top: 3rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--rule);
+  display: grid;
+  gap: 16px;
+}
+.site-footer-legal { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 18px; }
+.site-footer-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; }
+.site-footer-social { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.site-footer-status { display: inline-flex; align-items: center; min-height: 24px; font-size: 0.875rem; color: var(--ink-2); text-decoration: none; }
+.site-footer-status:hover { color: var(--ink); }
