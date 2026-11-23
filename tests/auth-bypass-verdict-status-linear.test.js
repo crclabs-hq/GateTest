@@ -84,3 +84,51 @@ describe('authBypass: reading the verdict\'s own status is linear in the stateme
   for (const d of QUIET) it(`QUIET: ${d}`, async () => assert.equal(await unprotected(d.includes('.end()') || d.includes(';') ? d : `${d};`), 0));
   for (const d of FIRES) it(`FIRES: ${d}`, async () => assert.equal(await unprotected(d.endsWith(';') ? d : `${d};`), 1));
 });
+
+// The declared-gate path (`modules.authBypass.gates`) reads the gate's own definition: a `return` followed by a long
+// whitespace run was cubic through FALSY_RETURN_RE (`\s*` on both sides of an optional group): 1314 ms at N=2000,
+// 9291 ms at N=4000 (review of #9982, c3698373b).
+async function declaredGateRun(definition) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-authbypass-gate-def-'));
+  try {
+    const route = [
+      definition,
+      'export async function POST(req: Request) {',
+      '  return admitOperator(req);',
+      '}',
+    ].join('\n');
+    const rel = 'src/app/api/admin/takedown/route.ts';
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), route);
+    const checks = [];
+    await new AuthBypass().run({ addCheck(id, passed, meta) { checks.push({ id, passed, meta: meta || {} }); } }, { projectRoot: root, getModuleConfig: () => ({ gates: ['admitOperator'] }) });
+    return checks.filter((c) => !c.passed && /unprotected/i.test(JSON.stringify(c))).length;
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+const gateDef = (ret) => `function admitOperator(req) { if (req.headers.x) { ${ret} } }`;
+
+describe('authBypass: reading a declared gate\'s definition is linear in a whitespace run', () => {
+  const HOSTILE = {
+    'return then spaces then a stray token': (n) => `return${' '.repeat(n)}x;`,
+    'return then tabs and newlines': (n) => `return${'\t\n '.repeat(n)}x;`,
+    'return void then spaces': (n) => `return void${' '.repeat(n)}x;`,
+  };
+  for (const [label, make] of Object.entries(HOSTILE)) {
+    it(`${label}: 8x the whitespace costs well under 8^1.5 the CPU time`, async () => {
+      await assertNotSuperlinear(
+        assert,
+        `declared gate definition ${label}`,
+        (n) => { const def = gateDef(make(n)); return () => declaredGateRun(def); },
+        { sizes: [200, 1600], samplingBudgetMs: 3000 },
+      );
+    });
+  }
+  // Control pair on the same path: a bare `return` or a falsy literal is a denial (the gate verifies), a returned expression is not.
+  for (const [ret, expected] of [['return;', 0], ['return false;', 0], ['return void 0;', 0], ['return null', 0], ['return   undefined  ;', 0], ['return x;', 1]]) {
+    it(`${expected === 1 ? 'FIRES' : 'QUIET'}: gate returns \`${ret}\``, async () => {
+      assert.equal(await declaredGateRun(gateDef(ret)), expected);
+    });
+  }
+});

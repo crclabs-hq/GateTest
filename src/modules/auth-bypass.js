@@ -712,6 +712,18 @@ const DENIAL_BODY_RE = /\.status\s*\(\s*4\d\d|\.code\s*\(\s*4\d\d|sendStatus\s*\
 /** A statement that DENIES: a return or throw of a 4xx response / error, never `next()` and never a success value. One definition for every gate shape. */
 /** `res.status(v.status)` / `res.sendStatus(v.status)`: the refusal's status is the failed verdict's own (`v` is the verifier's result binding, never another value such as `cfg.code`). */
 const isSpaceCh = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === '\v';
+/** An argument without its trailing `as <Type>` cast: cut at the first `as` that has whitespace on both sides (the lookarounds keep the scan linear, unlike `\s+as\s+[\s\S]*$`). */
+function stripAsCast(a) {
+  const i = a.search(/(?<=\s)as(?=\s)/);
+  return (i === -1 ? a : a.slice(0, i)).trim();
+}
+/** `{ ... }` with its braces and the whitespace inside them removed, by hand (a `\s*\}$` alternative is quadratic on a long whitespace run). */
+function unbrace(text) {
+  let body = text.trim();
+  if (body.startsWith('{')) body = body.slice(1).trimStart();
+  if (body.endsWith('}')) body = body.slice(0, -1).trimEnd();
+  return body;
+}
 const isIdentCh = (c) => c !== undefined && /[\w$]/.test(c);
 /**
  * Tokenised, one forward pass per `.status(` / `.sendStatus(` (no regex over whitespace, so the cost is linear in the
@@ -765,9 +777,7 @@ function refusesFailedVerdict(code, stmt, v) {
   const condLen = balancedArgs(code, open).length;
   if (!isFailedVerdict(code.slice(open + 1, open + 1 + condLen), v)) return false;
   if (/^\s*else\b/.test(code.slice(b, b + 12))) return false;
-  let body = code.slice(open + condLen + 2, b).trim();
-  if (body.startsWith('{')) body = body.slice(1).trimStart();
-  if (body.endsWith('}')) body = body.slice(0, -1).trimEnd();
+  const body = unbrace(code.slice(open + condLen + 2, b));
   const first = topStatements(body)[0];
   const stmtText = first ? body.slice(first[0], first[1]) : '';
   return isDenialStmt(stmtText, v);
@@ -808,7 +818,20 @@ function headerVerifyingGuard(def) {
 // Globals whose calls do something (log, fetch) but verify nothing about a request.
 const NON_VERIFYING_GLOBALS = new Set(['fetch', 'console', 'setTimeout', 'setInterval', 'JSON', 'Promise', 'Object', 'Array', 'Math', 'Date',
   'String', 'Number', 'Boolean', 'Error', 'Response', 'NextResponse', 'URL', 'Buffer', 'process', 'parseInt', 'parseFloat', 'structuredClone']);
-const FALSY_RETURN_RE = /^\s*return\s*(?:null|false|undefined|void\s+0)?\s*;?\s*$/;
+/** `return`, `return null|false|undefined|void 0`, each with an optional `;`, nothing else. Read by hand: a regex with `\s*` on both sides of an optional group is cubic on a long whitespace run. */
+const FALSY_RETURN_RE = {
+  test(t) {
+    const s = t.trim();
+    if (!s.startsWith('return')) return false;
+    let rest = s.slice(6).trimStart();
+    const lit = ['null', 'false', 'undefined'].find((w) => rest.startsWith(w));
+    if (lit) rest = rest.slice(lit.length);
+    else if (rest.startsWith('void') && isSpaceCh(rest[4] || 'x') && rest.slice(4).trimStart().startsWith('0')) rest = rest.slice(4).trimStart().slice(1);
+    rest = rest.trimStart();
+    if (rest.startsWith(';')) rest = rest.slice(1).trimStart();
+    return rest === '';
+  },
+};
 const INPUT_TEST_RE = /===?|!==?|[<>]=?|\?|&&|\|\||\bin\b|\binstanceof\b/;
 
 /** Identifier names in a parameter list, type annotations and defaults removed. */
@@ -914,7 +937,7 @@ function middlewareProtects(content, callExpr, declared) {
   const masked = stripStringsAndComments(callExpr);
   const open = masked.indexOf('(');
   const all = open === -1 ? [] : topArgs(balancedArgs(masked, open));
-  const args = all.slice(1, -1).map((a) => a.replace(/\s+as\s+[\s\S]*$/, '').trim()).filter((a) => /^[A-Za-z_$][\w$]*$/.test(a));
+  const args = all.slice(1, -1).map((a) => stripAsCast(a)).filter((a) => /^[A-Za-z_$][\w$]*$/.test(a));
   const fns = namedFunctionBodies(content);
   const gate = args.find((a) => declared.has(a));
   if (gate) return { kind: 'declared', name: gate };
@@ -1553,7 +1576,7 @@ function isRejectingPrecondition(t) {
   const condLen = balancedArgs(t, im[0].length - 1).length;
   const rest = t.slice(im[0].length + condLen + 1).trim();
   if (/\belse\b/.test(rest)) return false;
-  const body = rest.startsWith('{') ? rest.replace(/^\{\s*|\s*\}$/g, '') : rest;
+  const body = rest.startsWith('{') ? unbrace(rest) : rest;
   return topStatements(body).length === 1 && isRejectionStmt(body);
 }
 
@@ -1630,7 +1653,7 @@ function declaredVerdictGates(code, stmts, i, v) {
   const positive = new RegExp(`^(?:${x}|${x}\\s+instanceof\\s+(?:Next)?Response)$`).test(cond);
   if (!positive && !isFailedVerdict(cond, v)) return false;
   if (/^\s*else\b/.test(code.slice(next[1], next[1] + 12))) return false;
-  const body = code.slice(open + condLen + 2, next[1]).trim().replace(/^\{\s*|\s*\}$/g, '');
+  const body = unbrace(code.slice(open + condLen + 2, next[1]));
   const first = topStatements(body)[0];
   const head = first ? body.slice(first[0], first[1]) : '';
   // A positive test must hand the verdict back (`return r`); a failure test must DENY (same rule as a named guard).
