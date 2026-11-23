@@ -7,6 +7,7 @@ import type { LegalSection } from "../components/legal/LegalDocument";
 import * as F from "../legal/_facts";
 import fpLedgerStats from "../data/fp-ledger-stats.json";
 import { distribution, SOURCE_REPO_URL } from "../lib/distribution";
+import { OUT_OF_SCOPE, SAFE_HARBOUR, SECURITY_CONTACT } from "../security/disclosure-policy";
 
 const vendor = (name: string) => F.SUB_PROCESSORS.find((s) => s.name === name);
 const AI = vendor("Anthropic");
@@ -110,15 +111,11 @@ export const SECTIONS_2: LegalSection[] = [
     id: "responsible-disclosure",
     heading: "Found a security issue?",
     body: [
-      { p: `Please tell us. E-mail ${F.SUPPORT_EMAIL} with steps to reproduce, the impact as you understand it, and the affected URL, endpoint or package version. We aim to acknowledge every report within 5 business days, keep you informed as we investigate and fix, and credit you if you would like us to.` },
+      { p: `Please tell us. E-mail ${SECURITY_CONTACT} with steps to reproduce, the impact as you understand it, and the affected URL, endpoint or package version. The full policy, with scope, response timeline and safe harbour, is at [${F.siteUrl("/security")}](${F.siteUrl("/security")}).` },
       { h3: "Safe harbour" },
-      { p: "We will not pursue legal action against, or report to law enforcement, security research conducted in good faith that: avoids privacy violations, data destruction and any degradation of the service (including denial-of-service testing); does not access, modify or retain data belonging to other customers; stops and reports immediately on encountering such data; and gives us reasonable time to fix an issue before it is disclosed publicly. If you are unsure whether something is in scope, ask first." },
+      { p: SAFE_HARBOUR },
       { h3: "Out of scope" },
-      { list: [
-        "Findings that require a compromised customer device or credentials.",
-        "Volumetric denial-of-service, rate-limit exhaustion and automated scanning that degrades the service.",
-        "Reports against third-party services we do not operate — our git-host, payment, database and AI providers each run their own programmes.",
-      ] },
+      { list: OUT_OF_SCOPE },
       { p: `A machine-readable version of this policy is published at [${SECURITY_TXT}](${SECURITY_TXT}) in the RFC 9116 format.` },
     ],
   },

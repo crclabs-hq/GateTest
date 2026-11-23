@@ -1,0 +1,192 @@
+import "../proof-page.css";
+import Link from "next/link";
+import { NonceScript } from "@/app/lib/seo/NonceScript";
+import { breadcrumbSchema, contentMetadata, jsonLd } from "@/app/lib/seo/schema";
+import {
+  IN_SCOPE,
+  OUT_OF_SCOPE,
+  REPORT_CONTENTS,
+  RESPONSE_STEPS,
+  SAFE_HARBOUR,
+  SECURITY_CONTACT,
+  SECURITY_TXT_URL,
+} from "./disclosure-policy";
+
+export const metadata = contentMetadata({
+  title: "Report a security vulnerability | GateTest",
+  description:
+    "How to report a security issue in GateTest: where to send it, what to include, what is in scope, when you will hear back, and the safe-harbour terms for good-faith research.",
+  path: "/security",
+});
+
+const MAILTO = `mailto:${SECURITY_CONTACT}?subject=${encodeURIComponent("Security report")}`;
+
+export default function SecurityPage() {
+  return (
+    <main className="pp">
+      <NonceScript
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: jsonLd(
+            breadcrumbSchema([
+              { name: "GateTest", path: "/" },
+              { name: "Trust", path: "/trust" },
+              { name: "Report a vulnerability" },
+            ]),
+          ),
+        }}
+      />
+
+      <section className="pp-hero" aria-labelledby="sec-h1">
+        <div className="pp-hero-art" data-flip aria-hidden="true">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/images/home/scan-1600.webp" alt="" width={1600} height={895} fetchPriority="high" decoding="async" />
+        </div>
+        <div className="pp-hero-scrim" aria-hidden="true" />
+        <div className="pp-in">
+          <nav className="pp-crumbs" aria-label="Breadcrumb">
+            <ol>
+              <li><Link href="/">GateTest</Link></li>
+              <li><Link href="/trust">Trust</Link></li>
+              <li aria-current="page">Report a vulnerability</li>
+            </ol>
+          </nav>
+          <div className="pp-hero-grid">
+            <div>
+              <h1 id="sec-h1">Found a vulnerability? Tell us first</h1>
+              <p className="pp-lede">
+                We read every report, answer within five business days, and will not take action against research done in
+                good faith. This page says what to send, what is in scope, and what happens next.
+              </p>
+              <div className="pp-acts">
+                <a className="btn-primary pp-btn" href={MAILTO}>E-mail your report</a>
+                <a className="btn-secondary pp-btn" href="#safe-harbour">Read the safe harbour</a>
+              </div>
+            </div>
+            <div className="pp-plate pp-plate-pad">
+              <h2 style={{ fontSize: 23, letterSpacing: "-0.02em", maxWidth: "none" }}>Where reports go</h2>
+              <p className="pp-body" style={{ margin: "10px 0 0" }}>
+                One address, read by the people who fix things:
+              </p>
+              <p style={{ margin: "14px 0 0", font: "500 clamp(18px, 2vw, 24px) var(--font-mono)", overflowWrap: "anywhere" }}>
+                <a className="pp-link" href={MAILTO}>{SECURITY_CONTACT}</a>
+              </p>
+              <ul className="pp-rows" data-plain style={{ marginTop: 18 }}>
+                {RESPONSE_STEPS.slice(0, 1).map((s) => (
+                  <li key={s.when}>
+                    <span className="pp-orb" aria-hidden="true" />
+                    <span className="pp-v"><b style={{ color: "var(--ink)", fontWeight: 600 }}>{s.when}.</b> {s.what}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="pp-sec" data-glow="r" aria-labelledby="sec-next">
+        <div className="pp-in pp-two">
+          <div>
+            <h2 id="sec-next">What happens after you write</h2>
+            <p className="pp-sec-lede">
+              You will not be asked to wait in silence. These are the steps, in order, and the first one has a clock.
+            </p>
+          </div>
+          <div className="pp-plate pp-plate-pad">
+            <ol className="pp-steps">
+              {RESPONSE_STEPS.map((s) => (
+                <li key={s.when}>
+                  <b>{s.when}</b>
+                  <p>{s.what}</p>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      <section className="pp-sec" data-glow="l" data-band aria-labelledby="sec-include">
+        <div className="pp-in pp-two">
+          <div>
+            <h2 id="sec-include">What to put in the report</h2>
+            <p className="pp-sec-lede">
+              Plain text is fine. Do not attach other people&apos;s data: describe it, and we will ask for more if we need it.
+            </p>
+          </div>
+          <div className="pp-plate pp-plate-pad">
+            <ul className="pp-rows" data-plain>
+              {REPORT_CONTENTS.map((c) => (
+                <li key={c}>
+                  <span className="pp-orb" aria-hidden="true" />
+                  <span className="pp-v">{c}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section className="pp-sec" data-glow="r" aria-labelledby="sec-scope">
+        <div className="pp-in">
+          <h2 id="sec-scope">Scope</h2>
+          <p className="pp-sec-lede">
+            If you are unsure whether something is in scope, ask before you test it.
+          </p>
+          <div className="pp-plate pp-plate-pad" style={{ marginTop: "clamp(28px, 3vw, 44px)" }}>
+            <div className="pp-cols" data-two>
+              <div>
+                <h3><span className="pp-orb" aria-hidden="true" />In scope</h3>
+                <ul className="pp-rows" data-plain style={{ marginTop: 8 }}>
+                  {IN_SCOPE.map((c) => (
+                    <li key={c}><span className="pp-orb" aria-hidden="true" /><span className="pp-v">{c}</span></li>
+                  ))}
+                </ul>
+              </div>
+              <div>
+                <h3><span className="pp-ring" aria-hidden="true" />Out of scope</h3>
+                <ul className="pp-rows" data-plain style={{ marginTop: 8 }}>
+                  {OUT_OF_SCOPE.map((c) => (
+                    <li key={c}><span className="pp-ring" aria-hidden="true" /><span className="pp-v">{c}</span></li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="pp-sec" id="safe-harbour" data-glow="l" data-band aria-labelledby="sec-harbour">
+        <div className="pp-in pp-two">
+          <div>
+            <h2 id="sec-harbour">Safe harbour</h2>
+            <p className="pp-sec-lede">
+              Good-faith research is welcome here, and this is the promise that goes with it.
+            </p>
+          </div>
+          <div className="pp-plate pp-plate-pad">
+            <p className="pp-body" style={{ margin: 0 }}>{SAFE_HARBOUR}</p>
+          </div>
+        </div>
+      </section>
+
+      <section className="pp-close" aria-labelledby="sec-close">
+        <div className="pp-hero-art" aria-hidden="true">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/images/home/passed-1600.webp" alt="" width={1600} height={895} loading="lazy" decoding="async" />
+        </div>
+        <div className="pp-hero-scrim" aria-hidden="true" />
+        <div className="pp-in pp-close-in">
+          <h2 id="sec-close">Ready to send it?</h2>
+          <p className="pp-sec-lede">
+            The same policy is published for tools at <a className="pp-link" href={SECURITY_TXT_URL}>security.txt</a>. For what
+            we do with your code day to day, read <Link className="pp-link" href="/trust">Trust and security</Link>.
+          </p>
+          <div className="pp-acts">
+            <a className="btn-primary pp-btn" href={MAILTO}>E-mail your report</a>
+            <Link className="btn-secondary pp-btn" href="/trust">Read Trust and security</Link>
+          </div>
+        </div>
+      </section>
+    </main>
+  );
+}
