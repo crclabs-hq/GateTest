@@ -1997,6 +1997,26 @@
       "where": "Tallrig PR 9811",
       "priority": 3,
       "done": false
+    },
+    {
+      "id": "n-plus-one-promise-all-design-call-2026-11-23",
+      "title": "Design call: should a per-row query gathered with Promise.all count as an N+1?",
+      "since": "2026-11-23",
+      "unblocks": "As reported by the PR 10017 review 2026-11-23 (not re-read from Merjax by the writer): the nPlusOne rule stays quiet on per-row queries gathered through Promise.all, though N round trips remain (parallel, not batched). The review found no rule defects; the two blockers were the corpus not finishing locally (8 of 20 at ceiling) and three wall-clock speed tests, both being fixed by a builder. This is the only open decision on that PR.",
+      "step": "Say whether a Promise.all-gathered per-row query should fire (precision cost: it is a real pattern some teams accept) or stay quiet (recall cost: N round trips go unreported). Default if unanswered: stays quiet.",
+      "where": "PR 10017 (Merjax ccantynz/gatetest), src/modules/n-plus-one.js",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "d-s-cross-customer-recipes-2026-11-23",
+      "title": "Decision D-S: may a fix recipe distilled on one customer's repository serve another customer?",
+      "since": "2026-11-23",
+      "unblocks": "The flywheel work (PR 10095, ADR-033, hosted recipe lookup stage 1) is owner-scoped on purpose: a recipe is looked up only for the customer that produced it. Cross-customer sharing needs your decision because a recipe is a source snippet (Known Issue 218: the fix_recipes table records no origin repository) and Known Issue 238 records that the three recipe stores are separate. Not re-measured: the ADR text was read only as summarised in the 2026-11-23 close notes.",
+      "step": "Decide: (a) owner-scoped only, forever; (b) cross-customer for public-repository origins only; (c) cross-customer after an anonymisation step you approve. Until you answer, only (a) is built.",
+      "where": "docs/plans (ADR-033, PR 10095); docs/ROADMAP.md Known Issues 218 and 238",
+      "priority": 3,
+      "done": false
     }
   ]
 }
