@@ -175,9 +175,9 @@ describe('a saved free scan never moves a badge or a public count', () => {
       assert.match(src, /AND tier <> \$\{FREE_TIER\}/);
     });
   }
-  it('/api/stats/public filters every aggregate', () => {
+  it('/api/stats/public reads no `scans` row, so a saved free scan can not move a public count', () => {
     const src = read('app/api/stats/public/route.ts');
-    assert.equal((src.match(/tier <> \$\{FREE_TIER\}/g) || []).length, 3);
+    assert.doesNotMatch(src, /FROM scans/);
   });
   it('control: no paid tier is called "free", so the filter never hides a paid scan', () => {
     const tiers = read('app/lib/checkout-tiers.ts');

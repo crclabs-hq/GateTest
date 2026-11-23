@@ -24,6 +24,7 @@ const { TITLE_BY_ID } = require('./test-integrity-catalog');
 const { testSubjectStem } = require('./test-paths');
 const { wallClockEvidence } = require('./wall-clock-ceiling');
 const { createLive } = require('./test-integrity-live');
+const { subjectDeleted } = require('./test-integrity-deleted-subject');
 
 const { prepareHunk, changeRun, tokensOf, groupByFile, removedLineBag, consumeFromBag, focusKind, skipKind } = lang;
 
@@ -488,7 +489,10 @@ function judgeRemoval(prepared, out, p, i, used, j) {
   // The behaviour it asserted went with its own source: deleted in this change, and gone from the tree.
   const evidence = own.sourceDeleted(out, prepared, p, i, j);
   if (evidence === 'deleted') { claim(out.claimed, p, i); return; }
-  emitRemoval(out, p, i, next, evidence === 'not-checked');
+  // Or its subject was a file this change deletes outright (path, import binding), in a test that lives on.
+  const subject = j.whole ? 'none' : subjectDeleted(out, prepared, p, i, own.parts);
+  if (subject === 'deleted') { claim(out.claimed, p, i); return; }
+  emitRemoval(out, p, i, next, evidence === 'not-checked' || subject === 'not-checked');
 }
 
 /** assertion-removed: an assertion deleted with nothing replacing it, or weakened. */

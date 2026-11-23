@@ -13,6 +13,7 @@
 import crypto from "crypto";
 import type { NextRequest } from "next/server";
 import { getDb } from "./db";
+import { hashCredential } from "./credential-hash";
 
 interface ApiKeyRecord {
   id: string;
@@ -52,7 +53,7 @@ export function generateApiKey(): { plaintext: string; hash: string; prefix: str
 }
 
 function hashKey(plaintext: string): string {
-  return crypto.createHash("sha256").update(plaintext).digest("hex");
+  return hashCredential(plaintext);
 }
 
 function extractBearer(req: NextRequest): string | null {

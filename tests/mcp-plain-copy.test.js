@@ -102,7 +102,9 @@ describe('MCP copy is plain', () => {
     assert.ok(usesRetiredPhrase('MCP: plain wording in place of "eyes, ears and hands"'));
     assert.equal(isChangelogWorthy({ title: '[copy] MCP: plain wording in place of "eyes, ears and hands"', areas: { website: 3 } }), false);
     assert.equal(isChangelogWorthy({ title: '[copy] MCP: plain wording for the tool groups', areas: { website: 3 } }), true);
-    assert.match(read('website/app/changelog/page.tsx'), /usesRetiredPhrase\(e\.title\)/);
+    // The page no longer prints raw titles; every note passes the same filter inside release-notes.js.
+    assert.match(read('website/app/lib/release-notes.js'), /usesRetiredPhrase\(t\)/);
+    assert.match(read('website/app/changelog/page.tsx'), /buildReleaseNotes/);
   });
 
   it('the orphan home component is gone and nothing imports either name', () => {

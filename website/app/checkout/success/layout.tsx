@@ -5,9 +5,10 @@ import { siteUrl } from "@/app/lib/site-url";
 // server layout carries the title, description and canonical instead so the
 // route stops falling back to the generic site title.
 export const metadata: Metadata = {
-  title: "Payment Received — GateTest",
+  robots: { index: false, follow: false },
+  title: "Checkout — GateTest",
   description:
-    "Your payment went through. We are starting your GateTest scan now.",
+    "We confirm your checkout with Stripe, then start your scan or show what your subscription includes.",
   alternates: { canonical: siteUrl("/checkout/success") },
 };
 

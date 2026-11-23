@@ -50,6 +50,14 @@ const { selectProofTone, PROOF_STALE_MS } = loadProofTone();
 const NOW = Date.parse('2026-09-26T12:00:00.000Z');
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
+describe('selectProofTone plurals', () => {
+  it('one cycle reads "1 cycle ran", not "1 cycles ran"', () => {
+    const r = selectProofTone({ fixed: 0, total: 1, lastFixedAt: null }, Date.now());
+    assert.match(r.headline, /^1 cycle ran/);
+    assert.match(selectProofTone({ fixed: 0, total: 2, lastFixedAt: null }, Date.now()).headline, /^2 cycles ran/);
+  });
+});
+
 describe('selectProofTone — GT-01: the page never wears success-green over a failure', () => {
   it('0 fixed of 40 (the exact live incident) -> warning, with an honest zero-fix sentence', () => {
     const result = selectProofTone({ fixed: 0, total: 40, lastFixedAt: null }, NOW);

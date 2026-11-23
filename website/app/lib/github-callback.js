@@ -24,10 +24,11 @@
 const { siteUrl, resolveSiteUrl, SUPPORT_EMAIL } = require('./site-url');
 const { isLicensedFinding, licensedNotCheckedLines } = require('./licensed-entitlement');
 const { NO_SLOP_GATE_USD_PER_MONTH } = require('./no-slop-gate-product');
+const { isTierExclusionDeferral } = require('./tier-exclusions');
 // Every link the comment carries names its channel (?ref=, GT-D.1).
 const { withRef } = require('./attribution');
 const { GATE_SHAPES } = require('../../../src/core/gate-status.js');
-const { computeGateVerdict, commitStateOf, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, unreadChangedLines, unreadChangedStatusText, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
+const { computeGateVerdict, commitStateOf, partialSentence, readVerdictSentence, budgetCutOf, crashedModulesOf, notCheckedModulesOf, isEngineFallback, fallbackSentence, treeCoverageOf, diffScopeOf, unreadFilesOf, baseUnreadOf, unreadChangedLines, unreadChangedStatusText, namedBlockers, BLOCKERS_LISTED_MAX } = require('./gate-verdict');
 // The ONE PR-comment definition (marker, find-and-update, marks, root
 // cause) — shared with the Action, the App server, the HostBridge and the
 // Gluecron path. Relative require: this file also runs under plain node in
@@ -369,6 +370,8 @@ function notCheckedLines(scanResult, modules) {
   // The changed files that were not read, named with the reason and what to do (the count alone cost a sibling
   // platform a day): the paths go only to the PR on the repository they came from, like a finding's path.
   out.push(...unreadChangedLines(scanResult));
+  const baseUnread = baseUnreadOf(scanResult);
+  if (baseUnread) out.push(`> **Attribution:** ${baseUnread.sentence}.`);
   // ADR-020: a diff-scoped scan says what its scope was, on every comment that lists what was not checked.
   const diffScope = diffScopeOf(scanResult);
   if (diffScope) out.push(`> **Scope:** ${diffScope.sentence}.`);
@@ -803,7 +806,13 @@ function publicCoverageComplete(scanResult) {
   // scan reads a one-commit snapshot (cli-engine-runner.js seedGitRepo), so
   // prSize, prQuality and fakeFixDetector can never run there. That is the
   // standing state of every hosted scan, named by kind, not by module list.
-  return deferred.every((d) => (d && d.kind === NEEDS_HISTORY) || standing.has(d && d.module ? d.module : d));
+  // The tier's own exclusion (the free tier skips the AI modules): by design only
+  // when the module is in THAT tier's list (tier-exclusions.js, the list the
+  // dispatcher built the skip from) and the engine says it was skipped. The tier
+  // rides on engineMeta.tier; a result that does not say is not excused.
+  const tier = typeof meta.tier === 'string' ? meta.tier : null;
+  return deferred.every((d) => (d && d.kind === NEEDS_HISTORY) || standing.has(d && d.module ? d.module : d)
+    || (tier !== null && isTierExclusionDeferral(tier, d)));
 }
 
 /**
@@ -819,7 +828,7 @@ function publicCoverageComplete(scanResult) {
 function publicCommentBasis(scanResult, mode) {
   if (!scanResult || scanResult.error) return null;
   const verdict = computeGateVerdict(scanResult, mode);
-  if (verdict.state === 'error' || verdict.partial || isEngineFallback(scanResult)) return null;
+  if (verdict.state === 'error' || verdict.partial || verdict.unreadChanged || isEngineFallback(scanResult)) return null;
   if (scanResult.coverageTruncated === true) return null;
   const registry = Array.isArray(scanResult.findings)
     && scanResult.findingSummary && typeof scanResult.findingSummary === 'object';
@@ -1156,6 +1165,7 @@ async function sendGithubCallback(opts) {
   const skipped = commentResult.action === 'skipped';
   return {
     statusSent: statusResult.ok,
+    ...(Number.isInteger(statusResult.status) ? { statusCode: statusResult.status } : {}),
     commentSent: commentResult.ok && !skipped,
     ...(statusResult.reason ? { statusReason: statusResult.reason } : {}),
     ...(commentResult.reason ? { commentReason: commentResult.reason } : {}),
@@ -1167,7 +1177,23 @@ async function sendGithubCallback(opts) {
   };
 }
 
+/**
+ * The worker's three-state delivery for a sendGithubCallback result (KI 196
+ * host parity with the Merjax sender). The commit status is the verdict; a
+ * missing token is not_configured, anything else the status did not reach is
+ * undelivered. Never throws.
+ * @param {{statusSent?:boolean, statusCode?:number, reason?:string}|null|undefined} result
+ * @returns {{delivery:'delivered'|'undelivered'|'not_configured', status:number}}
+ */
+function githubDeliveryOf(result) {
+  const status = result && Number.isInteger(result.statusCode) ? result.statusCode : 0;
+  if (result && result.statusSent === true) return { delivery: 'delivered', status };
+  if (result && result.reason === 'no-token') return { delivery: 'not_configured', status: 0 };
+  return { delivery: 'undelivered', status };
+}
+
 module.exports = {
+  githubDeliveryOf,
   resolveGitHubToken,
   toCommitState,
   buildDescription,

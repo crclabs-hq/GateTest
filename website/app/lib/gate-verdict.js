@@ -51,6 +51,7 @@
 
 // ONE definition of the budget-cut sentence and the state names: the engine's
 // own gate-status.js (the console banner and the CLI summary use the same).
+const { unreadCauseText } = require('./oversize-read');
 const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
@@ -335,37 +336,32 @@ function unreadChangedSentence(scanResult) {
   const more = count - named.length;
   const list = named.length ? `: ${named.join(', ')}${more > 0 ? ` +${more} more` : ''}` : '';
   const what = count === 1 ? '1 file changed in this PR was' : `${count} files changed in this PR were`;
-  // A path carrying a recorded reason says it; a bare string path (an older result) keeps the original cause.
-  const typed = entries.length > 0 && entries.every((e) => e.reason !== null);
-  const cause = typed && entries.some((e) => e.reason === UNREAD_REASON_UNREADABLE)
-    ? 'binary, over the per-file read limit, or beyond the scan file cap'
-    : 'the scan file cap';
-  return `Not judged: ${what} not read (${cause})${list}. This is not a pass for the change.`;
+  return `Not judged: ${what} not read (${unreadCauseText(u.byReason)})${list}. This is not a pass for the change.`;
 }
 
-// Why a changed path was not read (scan-executor.ts records it where the path is collected). The executor
-// only knows that a path on both sides lost its text on one of them (it became, or stopped being, binary or
-// over the per-file read limit; the archive reader does not say which per path), so that reason is one.
-const UNREAD_REASON_UNREADABLE = 'binary-or-over-limit';
-const UNREAD_REASON_BEYOND_CAP = 'beyond-file-cap';
 /** The most changed-file paths any surface lists; the rest are counted ("and N more"). One home. */
 const UNREAD_CHANGED_LISTED_MAX = 20;
 
-/** `changedUnread.paths` entries as `{path, reason|null}`: a bare string (older result) has no reason. */
+/** `changedUnread.paths` as bare path strings (the executor's one shape); anything else is dropped. */
 function unreadEntriesOf(u) {
   const raw = u && Array.isArray(u.paths) ? u.paths : [];
-  const out = [];
-  for (const x of raw) {
-    if (typeof x === 'string' && x) out.push({ path: x, reason: null });
-    else if (x && typeof x === 'object' && typeof x.path === 'string' && x.path) out.push({ path: x.path, reason: typeof x.reason === 'string' && x.reason ? x.reason : null });
-  }
-  return out;
+  return raw.filter((x) => typeof x === 'string' && x).map((path) => ({ path }));
 }
 
-function unreadReasonText(reason) {
+/**
+ * What to do about an unread changed file, by the reasons the executor recorded for the SET
+ * (`changedUnread.byReason`; the cause words are oversize-read.js `unreadCauseText`, the one home).
+ * The executor records a count per reason, not one reason per path, so the cause and the action are the
+ * set's and are the same on every listed path rather than a guess per path.
+ */
+function unreadActionText(byReason) {
   const mib = DEFAULT_MAX_FILE_BYTES / (1024 * 1024);
-  if (reason === UNREAD_REASON_BEYOND_CAP) return { why: 'beyond the file cap', action: 'reduce how many files this change touches, or re-run' };
-  return { why: `binary, or over the per-file read limit (${mib} MiB)`, action: `text files over ${mib} MiB are not read (keep it under, or split it); binary files are never read` };
+  const keys = Object.entries(byReason || {}).filter(([, n]) => Number.isInteger(n) && n > 0).map(([r]) => r);
+  const acts = new Set();
+  if (keys.length === 0 || keys.includes('file-cap')) acts.add('reduce how many files this change touches, or re-run');
+  if (keys.some((r) => r === 'oversize-changed-over-cap' || r === 'not-readable')) acts.add(`text files over ${mib} MiB are not read (keep it under, or split it); binary files are never read`);
+  if (keys.includes('fetch-failed')) acts.add('re-run the scan');
+  return [...acts].join('; ');
 }
 
 /**
@@ -380,13 +376,14 @@ function unreadChangedFilesOf(scanResult) {
   const u = scanResult.changedUnread;
   const count = u && Number.isInteger(u.count) && u.count > 0 ? u.count : null;
   if (count === null) return null;
+  const cause = unreadCauseText(u.byReason);
+  const action = unreadActionText(u.byReason);
   const seen = new Set();
   const paths = [];
   for (const e of unreadEntriesOf(u)) {
     if (seen.has(e.path) || paths.length >= UNREAD_CHANGED_LISTED_MAX) continue;
     seen.add(e.path);
-    const t = unreadReasonText(e.reason);
-    paths.push({ path: e.path.slice(0, 500), reason: t.why, action: t.action });
+    paths.push({ path: e.path.slice(0, 500), reason: cause, action });
   }
   return { count, paths, truncated: count > paths.length };
 }
@@ -470,6 +467,19 @@ function unreadFilesOf(scanResult) {
   const total = binary + oversize + unspecified;
   if (total === 0) return null;
   return { binary, oversize, unspecified, total, sentence: `${total} file${total === 1 ? '' : 's'} not read (binary or over the per-file limit)` };
+}
+
+/**
+ * Oversize changed files that were read but whose base version could not be (over the cap, or the fetch
+ * failed): the whole file was judged as changed, so findings on lines the change did not touch may be
+ * counted as new. Said wherever unread files are (Doctrine 6). Null when there are none.
+ * @returns {{count:number, sentence:string}|null}
+ */
+function baseUnreadOf(scanResult) {
+  const b = scanResult && scanResult.baseUnread;
+  const count = b && Number.isInteger(b.count) && b.count > 0 ? b.count : 0;
+  if (count === 0) return null;
+  return { count, sentence: `${count} file${count === 1 ? "'s" : "s'"} base could not be read; the whole file was judged as changed` };
 }
 
 /** One line of display text for a repository path: control characters and Unicode line
@@ -1209,6 +1219,8 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   if (diffScope) reason += ` · ${diffScope.sentence}`;
   const unreadFiles = unreadFilesOf(scanResult);
   if (unreadFiles) reason += ` · ${unreadFiles.sentence}`;
+  const baseUnread = baseUnreadOf(scanResult);
+  if (baseUnread) reason += ` · ${baseUnread.sentence}`;
   const notChecked = notCheckedSentence(scanResult);
   if (notChecked) reason += ` · ${notChecked}`;
 
@@ -1218,7 +1230,7 @@ function computeGateVerdict(scanResult, mode = 'advisory', opts = {}) {
   if (unread) reason = `${unread} · ${reason}`;
   const finalState = unread && state === 'success' ? 'error' : state;
 
-  return { ...base, ...counts, blockers, blockedModules, blockerHeadline, state: finalState, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, unreadChanged: Boolean(unread), unreadFiles, reason };
+  return { ...base, ...counts, blockers, blockedModules, blockerHeadline, state: finalState, wouldFail, partial: cut ? cut.status : null, cut, coverage, diffScope, unreadChanged: Boolean(unread), unreadFiles, baseUnread, reason };
 }
 
 /**
@@ -1373,4 +1385,4 @@ function countBlocking(scanResult) {
   };
 }
 
-module.exports = { unreadChangedStatusText, unreadChangedFilesOf, unreadChangedLines, pathCodeSpan, UNREAD_CHANGED_LISTED_MAX, UNREAD_REASON_UNREADABLE, UNREAD_REASON_BEYOND_CAP, readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, CHANGED_READ_CLAUSE, CHANGED_READ_CLAUSE_UNDER_LIMIT, changedReadClauseFor, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, commitStateOf, unreadChangedSentence, unreadFilesOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql, notCheckedModulesOf, notCheckedSentence, neutralReason };
+module.exports = { unreadChangedStatusText, unreadChangedFilesOf, unreadChangedLines, pathCodeSpan, UNREAD_CHANGED_LISTED_MAX, readCoverageOf, readStatusOf, readVerdictSentence, isDeadlineReadPartial, readPartialOf, crashedModulesOf, crashCountsOf, completedModulesOf, crashMetadataParams, deferredModulesForStorage, engineMetaFromRow, verdictFieldsOf, storedVerdictOf, BUDGET_SKIP_REASON, gradeWithheldOf, storedGradeWithheldOf, storedScoreForRead, scoreForStorage, ungradedBadgeText, ungradedLine, computeGateVerdict, blockingFindingsOf, blockerBrief, namedBlockers, inChangeBlockersOf, BLOCKERS_LISTED_MAX, BLOCKERS_NAMED_MAX, treeCoverageOf, CHANGED_READ_CLAUSE, CHANGED_READ_CLAUSE_UNDER_LIMIT, changedReadClauseFor, diffScopeOf, diffScopeLead, isEngineFallback, fallbackSentence, partialSentence, incompleteRun, commitStateOf, unreadChangedSentence, unreadFilesOf, baseUnreadOf, budgetCutOf, partialSummaryOf, checkedOf, budgetDeferredNamesOf, budgetMetaOf, telemetryGateStatus, gateMetadataParams, engineMetaFromMetadata, storedScoreReadableSql, notCheckedModulesOf, notCheckedSentence, neutralReason };

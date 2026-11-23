@@ -337,6 +337,11 @@ describe('forensicStub outcome - deferred effects, more cases', () => {
   });
 });
 
+// The sampler climbs the window until the large run costs `targetMs` of CPU and keeps the minimum of at least two rounds; the
+// defaults (100 ms, 5 runs, 400 ms budget) cost this file over 40 s of wall clock on a box at load 150. A quadratic
+// term shows at any window, so the lighter settings keep the verdict (planted L^2/64 term in scanOutcome: caught by both the defaults and these settings; L^2/256: caught by neither).
+const LIGHT = { targetMs: 30, runs: 3, samplingBudgetMs: 150 };
+
 describe('forensicStub outcome - cost on hostile files', () => {
   // Machine-independent (Doctrine 8, 14): the rule's CPU time at two input sizes must not grow faster than
   // size^1.5, instead of a wall-clock bound that fails on a loaded runner. Input is built outside the clock.
@@ -349,7 +354,7 @@ describe('forensicStub outcome - cost on hostile files', () => {
   };
   for (const [name, build] of Object.entries(cases)) {
     it(`does not grow super-linearly: ${name}`, async () => {
-      const m = await assertNotSuperlinear(assert, name, (n) => { const src = build(n); return () => hits(A, [src]); }, { sizes: [2500, 20000] });
+      const m = await assertNotSuperlinear(assert, name, (n) => { const src = build(n); return () => hits(A, [src]); }, { sizes: [2500, 20000], ...LIGHT });
       assert.strictEqual(m.superlinear, false, `${name}: cost ratio ${m.ratio} against limit ${m.limit}`);
     });
   }
@@ -533,7 +538,7 @@ describe('forensicStub outcome - work is linear in the file, not in nesting dept
     await assertNotSuperlinear(assert, 'calls after a closed nest', (n) => {
       const src = nestedThenCalls(n, 20 * n);
       return () => scanOutcome(src, src, { notChecked: 0 });
-    }, { sizes: [100, 800] });
+    }, { sizes: [100, 800], ...LIGHT });
   });
   it('still fires on the deferred-effect shape after the change', async () => {
     await fires(B, [

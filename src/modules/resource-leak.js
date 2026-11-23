@@ -66,6 +66,7 @@
  */
 
 const fs = require('fs');
+const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
 const { scanProxyStream } = require('./resource-leak-proxy-stream');
@@ -210,6 +211,7 @@ class ResourceLeakModule extends BaseModule {
     // only in a comment are all data. Line numbers index the raw file.
     const lines = this._maskedLines(content);
     const rawLines = content.split(/\r?\n/);
+    this._entryFile = this._isEntryFile(file, projectRoot, lines, rawLines);
     let issues = 0;
     if (!isTestFile) issues += this._proxyStream(content, rel, result);
 
@@ -402,7 +404,7 @@ class ResourceLeakModule extends BaseModule {
     const exportRe = new RegExp(`\\bmodule\\.exports\\b|\\bexport\\b[^;]*\\b${escaped}\\b|\\bexports\\.\\w+\\s*=\\s*${escaped}\\b`);
     // Property-assignment escape: `this.x = varName`, `obj.x = varName`,
     // `this.y = { ..., varName }`.
-    const propAssignRe = new RegExp(`\\b(?:this|self|that|[A-Za-z_$][\\w$]*)\\.[\\w$]+\\s*=\\s*[^;]*\\b${escaped}\\b`);
+    const propAssignRe = new RegExp(`(?<![\\w$])(?:this|self|that|[A-Za-z_$][\\w$]*)\\.[\\w$]+\\s*=\\s*[^;]*\\b${escaped}\\b`);
     // Array-push escape: `arr.push(varName)`, `arr.push({ k: varName })`,
     // `map.set(key, varName)`.
     const pushRe = new RegExp(`\\.(?:push|unshift|set|add)\\s*\\([^)]*\\b${escaped}\\b`);
@@ -509,9 +511,57 @@ class ResourceLeakModule extends BaseModule {
   // signal (the string is blank on the masked line).
   _isDaemonModule(lines, rawLines) {
     if (this._daemonCache && this._daemonCache.lines === lines) return this._daemonCache.value;
-    const value = lines.some((l, i) => /\bprocess\s*\.\s*(?:on|once|addListener)\s*\(/.test(l) && DAEMON_SIGNAL_RE.test(rawLines[i] || ''));
+    const value = this._entryFile || lines.some((l, i) => /\bprocess\s*\.\s*(?:on|once|addListener)\s*\(/.test(l) && DAEMON_SIGNAL_RE.test(rawLines[i] || ''));
     this._daemonCache = { lines, value };
     return value;
+  }
+
+  // Is this file a program entry point, by evidence IN the file or the package
+  // that names it: a shebang, `require.main === module`, `import.meta.main`
+  // (all read on masked lines, so a string or comment naming them is data), or
+  // a `package.json` `bin` / `scripts` value that points at this file.
+  // A timer at the top level of an entry file, or in the function its main
+  // block calls, is the program's purpose. A path or directory name proves
+  // nothing and is never consulted.
+  _isEntryFile(file, projectRoot, lines, rawLines) {
+    if (/^#!/.test(rawLines[0] || '')) return true;
+    if (lines.some((l) => /\brequire\s*\.\s*main\s*===?\s*module\b|\bimport\s*\.\s*meta\s*\.\s*main\b/.test(l))) return true;
+    return this._packageTargets(path.dirname(file), projectRoot).has(path.resolve(file));
+  }
+
+  // Source files named by the package.json files from `dir` up to the project
+  // root: `main`, `bin` (string or map) and every path-shaped token in a script.
+  _packageTargets(dir, projectRoot) {
+    const root = path.resolve(projectRoot);
+    const cache = (this._pkgCache ||= new Map());
+    const out = new Set();
+    for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+      if (!cache.has(d)) cache.set(d, this._readPackageTargets(d));
+      for (const t of cache.get(d)) out.add(t);
+      if (d === root || path.dirname(d) === d || !d.startsWith(root)) break;
+    }
+    return out;
+  }
+
+  _readPackageTargets(dir) {
+    const targets = [];
+    let pkg;
+    try { pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf-8')); } catch { return targets; }
+    if (!pkg || typeof pkg !== 'object') return targets;
+    const add = (v) => { if (typeof v === 'string' && v) targets.push(path.resolve(dir, v)); };
+    // `main` is deliberately NOT read: it is a library's import entry, where a
+    // module-scope timer is the import-time leak this rule exists to catch.
+    // Accepted trade-off: a file with an `if (require.main === module)`
+    // self-test block or a shebang that a server also imports reports info.
+    if (typeof pkg.bin === 'string') add(pkg.bin);
+    else if (pkg.bin && typeof pkg.bin === 'object') Object.values(pkg.bin).forEach(add);
+    if (pkg.scripts && typeof pkg.scripts === 'object') {
+      for (const cmd of Object.values(pkg.scripts)) {
+        if (typeof cmd !== 'string') continue;
+        for (const tok of cmd.split(/\s+/)) if (/\.(?:[cm]?[jt]s|[jt]sx)$/.test(tok)) add(tok);
+      }
+    }
+    return targets;
   }
 
   // Walk outward through enclosing braces (on the already-masked lines, so
@@ -551,7 +601,7 @@ class ResourceLeakModule extends BaseModule {
     if (m) return m[1];
     m = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/.exec(line);
     if (m) return m[1];
-    m = /\b([A-Za-z_$][\w$]*)\s*:\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>)/.exec(line);
+    m = /(?<![\w$])\$*([A-Za-z_][\w$]*)\s*:\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>)/.exec(line);
     if (m) return m[1];
     // Class/object method shorthand: `name(...) {` — exclude control-flow
     // keywords that share the same shape.

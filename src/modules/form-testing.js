@@ -41,6 +41,7 @@
 
 const path = require('path');
 const BaseModule = require('./base-module');
+const { splitDiagnostics, diagnosticText } = require('../core/diagnostic');
 const { botUserAgent, FIXTURE_EMAIL, siteUrl } = require('../core/site-url');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
@@ -147,7 +148,7 @@ class FormTestingModule extends BaseModule {
     try {
       browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
-      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
+      this._notChecked(result, 'Browser launch failed — environment likely lacks chromium binaries.', err);
       return;
     }
 
@@ -340,7 +341,7 @@ class FormTestingModule extends BaseModule {
       await this._submitForm(page, form);
       await page.waitForTimeout(waitMs);
     } catch (err) {
-      stats.submitErrors.push({ label, pageUrl, message: err.message || String(err) });
+      stats.submitErrors.push({ label, pageUrl, error: diagnosticText(err) });
       return;
     } finally {
       page.removeListener('pageerror', onPageError);
@@ -429,7 +430,7 @@ class FormTestingModule extends BaseModule {
 
   _report(result, stats, baseUrl) {
     if (stats.pagesLoaded === 0) {
-      this._notChecked(result, `${baseUrl}: ${startPageNotLoaded(stats.start)} — forms were not tested`);
+      this._notChecked(result, `${baseUrl}: ${startPageNotLoaded(stats.start)} — forms were not tested`, stats.start && stats.start.error);
       return;
     }
     if (stats.silentFailures.length > 0) {
@@ -445,7 +446,7 @@ class FormTestingModule extends BaseModule {
       result.addCheck('form-testing:submit-errors', false, {
         severity: 'error',
         message: `${stats.submitErrors.length} form(s) threw an error on submit`,
-        details: stats.submitErrors.slice(0, 30),
+        ...splitDiagnostics(stats.submitErrors.slice(0, 30)),
       });
     }
 

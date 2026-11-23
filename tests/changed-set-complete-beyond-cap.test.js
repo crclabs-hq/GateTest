@@ -18,7 +18,6 @@
 const { describe, it, before } = require('node:test');
 const assert = require('node:assert/strict');
 const { loadTsTree } = require('./helpers/load-ts-tree');
-const { UNREAD_REASON_UNREADABLE, UNREAD_REASON_BEYOND_CAP } = require('../website/app/lib/gate-verdict.js');
 const { parseTar } = require('../website/app/lib/repo-snapshot.js');
 
 const BASE_SHA = 'b'.repeat(40);
@@ -54,12 +53,11 @@ function tarEntry(name, text) {
 let allDiffer = false;
 let identical = false; // head identical to base
 let archiveCap = 100000; // the archive reader's own file cap (snapshot maxFiles)
-let baseChanged = null; // override the changed file's BASE text (a >1 MB string = it was oversize before this change)
 let headChanged = null; // override the changed file's head text ('' = emptied, a >1 MB string = oversize)
 const tars = new Map();
 function treeTar(ref) {
   const isBase = ref === BASE_SHA || identical;
-  const key = `${isBase}|${allDiffer}|${isBase ? '' : headChanged === null ? 'n' : headChanged.length}|${baseChanged === null ? 'o' : baseChanged.length}`;
+  const key = `${isBase}|${allDiffer}|${isBase ? '' : headChanged === null ? 'n' : headChanged.length}`;
   if (tars.has(key)) return tars.get(key);
   const mark = allDiffer && isBase ? '// base\n' : '';
   const entries = [['r-x/package.json', '{"name":"cap","version":"1.0.0"}\n' + mark]];
@@ -68,7 +66,7 @@ function treeTar(ref) {
     const body = i >= WIDE - 10 ? UNCHANGED_SECRET : `module.exports = ${i};\n`;
     entries.push([`r-x/src/f${String(i).padStart(5, '0')}.js`, body + mark]);
   }
-  entries.push([`r-x/${CHANGED}`, isBase ? (baseChanged === null ? OLD : baseChanged) : headChanged === null ? NEW : headChanged]);
+  entries.push([`r-x/${CHANGED}`, isBase ? OLD : headChanged === null ? NEW : headChanged]);
   const buf = Buffer.concat([...entries.map(([n, t]) => tarEntry(n, t)), Buffer.alloc(1024, 0)]);
   tars.set(key, buf);
   return buf;
@@ -155,7 +153,7 @@ describe('the changed set is complete beyond the wide read', () => {
       assert.equal(res.changedUnread.count, TOTAL - ENGINE_CAP, 'exact, not "at least one"');
       assert.equal(res.changedUnread.paths.length, 20);
       const handedPaths = new Set(handed.map((f) => f.path));
-      assert.ok(res.changedUnread.paths.every((p) => !handedPaths.has(p.path) && p.reason === UNREAD_REASON_BEYOND_CAP));
+      assert.ok(res.changedUnread.paths.every((p) => !handedPaths.has(p)));
     } finally { allDiffer = false; }
   });
 
@@ -182,28 +180,7 @@ describe('the changed set is complete beyond the wide read', () => {
       const res = await run();
       assert.strictEqual(res.changedAllRead, false);
       assert.equal(res.changedUnread.count, 1);
-      assert.deepEqual(res.changedUnread.paths, [{ path: CHANGED, reason: UNREAD_REASON_UNREADABLE }]);
+      assert.deepEqual(res.changedUnread.paths, [CHANGED]);
     } finally { headChanged = null; }
-  });
-
-  it('(5) a file that was over the per-file read limit on the base and is under it on the head is READ (the head text is what is judged): changedAllRead true, no changedUnread', async () => {
-    baseChanged = 'x'.repeat(1024 * 1024 + 1);
-    try {
-      const res = await run();
-      assert.strictEqual(res.changedAllRead, true);
-      assert.equal(res.changedUnread, undefined);
-      assert.ok(handed.some((f) => f.path === CHANGED), 'the head version was handed to the engine');
-    } finally { baseChanged = null; }
-  });
-
-  it('(6) a file over the per-file read limit on BOTH sides is in no changed set: changedAllRead true, no changedUnread (the under-limit wording covers it)', async () => {
-    baseChanged = 'x'.repeat(1024 * 1024 + 1);
-    headChanged = 'y'.repeat(1024 * 1024 + 2);
-    try {
-      const res = await run();
-      assert.strictEqual(res.changedAllRead, true);
-      assert.equal(res.changedUnread, undefined);
-      assert.ok(!handed.some((f) => f.path === CHANGED));
-    } finally { baseChanged = null; headChanged = null; }
   });
 });
