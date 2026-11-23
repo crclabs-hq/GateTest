@@ -262,7 +262,7 @@ export default async function ScorePage({
             <div className="font-display text-6xl font-semibold text-muted/30 mb-4" aria-hidden="true">?</div>
             <h2 className="font-display text-2xl font-bold text-foreground mb-2">No scans found</h2>
             <p className="text-foreground-secondary mb-8 [overflow-wrap:anywhere]">
-              There is no public score for {owner}/{repo}. Scores are shown only for public repositories that GateTest has scanned.
+              There is no public score for {owner}/{repo}. Scores are shown only for public repositories that GateTest has scanned; a private repository&apos;s results are never shown here.
             </p>
             <a
               href={cta.href}

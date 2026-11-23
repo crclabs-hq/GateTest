@@ -218,7 +218,11 @@ describe('form and page: every state is designed and true', () => {
     assert.doesNotMatch(page, /fetch\(/, 'the page reads the store, never its own public URL');
     assert.match(page, /catch \{\s*return down;/);
     for (const s of ['Could not check just now', 'That is not a repository address', 'That host is not supported', 'There is no public score for']) assert.ok(page.includes(s), s);
-    assert.ok(!/private/i.test(page.replace(/\/\*[\s\S]*?\*\//g, '')), 'the no-scan text must not say or hint whether a repository is private');
+    // The no-scan text is one generic policy sentence, identical for a private, an unknown and a never-scanned repository
+    // (main's private-repos-private wording): it may state the rule, never anything that depends on this repository.
+    const privLines = page.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter((l) => /private/i.test(l));
+    assert.strictEqual(privLines.length, 1, 'one generic sentence mentions private, nothing else');
+    assert.match(privLines[0], /Scores are shown only for public repositories that GateTest has scanned; a private repository&apos;s results are never shown here\./);
   });
   it('long names wrap instead of overflowing', () => assert.ok((page.match(/\[overflow-wrap:anywhere\]/g) || []).length >= 3));
   it('the unavailable text never carries a grade or a zero', () => {
