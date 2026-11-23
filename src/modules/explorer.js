@@ -23,6 +23,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { splitDiagnostics, diagnosticText } = require('../core/diagnostic');
 const fs = require('fs');
 const path = require('path');
 const { FIXTURE_EMAIL, siteUrl } = require('../core/site-url');
@@ -165,7 +166,7 @@ class ExplorerModule extends BaseModule {
                     url,
                     element: interactionResult.description,
                     type: interactionResult.errorType,
-                    message: interactionResult.error,
+                    error: interactionResult.error,
                     viewport: viewport.name,
                   });
                 }
@@ -174,7 +175,7 @@ class ExplorerModule extends BaseModule {
                   url,
                   element: element.description,
                   type: 'interaction-crash',
-                  message: err.message,
+                  error: diagnosticText(err),
                   viewport: viewport.name,
                 });
               }
@@ -212,7 +213,7 @@ class ExplorerModule extends BaseModule {
             errors.push({
               url,
               type: 'page-error',
-              message: err.message,
+              error: diagnosticText(err),
               viewport: viewport.name,
             });
           }
@@ -256,7 +257,7 @@ class ExplorerModule extends BaseModule {
           for (const [type, errs] of Object.entries(grouped)) {
             result.addCheck(`explorer:${viewport.name}:${type}`, false, {
               message: `${errs.length} "${type}" error(s) at ${viewport.name} viewport`,
-              details: errs.slice(0, 15),
+              ...splitDiagnostics(errs.slice(0, 15)),
             });
           }
         }
@@ -537,7 +538,7 @@ class ExplorerModule extends BaseModule {
     } catch (err) {
       interaction.passed = false;
       interaction.errorType = 'interaction-error';
-      interaction.error = err.message;
+      interaction.error = diagnosticText(err);
     }
 
     return interaction;

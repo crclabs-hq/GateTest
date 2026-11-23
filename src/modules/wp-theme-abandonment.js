@@ -30,6 +30,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { readBoundedText } = require('../core/bounded-body');
 
@@ -101,7 +102,7 @@ class WpThemeAbandonmentModule extends BaseModule {
       result.addCheck('wp-theme:fetch-error', true, {
         severity: 'info',
         notChecked: true,
-        message: `Homepage fetch failed: ${err.message || err}. Theme detection skipped.`,
+        ...failureDetails('Homepage fetch failed. Theme detection skipped.', err),
       });
       return;
     }

@@ -71,6 +71,60 @@ const BUNDLER_PATTERNS = [
   /\bnext\s+build\b/,  // Next.js bundles server-side code
 ];
 
+// ─── Next.js keeps these external by default ───────────────────────────────
+
+/**
+ * Next.js does not bundle the packages on its default `serverExternalPackages`
+ * list into the server build; it `require`s them at runtime, so a native addon
+ * on it is not "inlined into the bundle". SOURCE (measured 2026-11-21): the
+ * file `dist/lib/server-external-packages.jsonc` of `next@16.4.5`
+ * (`website/node_modules/next`), the list `next.config` option
+ * `serverExternalPackages` (before Next 15: `experimental.serverComponentsExternalPackages`)
+ * adds to. Read from this table, not from the scanned repo's node_modules,
+ * which may be absent. Re-measure it when Next is upgraded.
+ */
+const NEXT_DEFAULT_EXTERNAL_PACKAGES = new Set([
+  '@alinea/generated', '@appsignal/nodejs', '@aws-sdk/client-s3', '@aws-sdk/s3-presigned-post',
+  '@blockfrost/blockfrost-js', '@highlight-run/node', '@huggingface/transformers',
+  '@jpg-store/lucid-cardano', '@libsql/client', '@mikro-orm/core', '@mikro-orm/knex',
+  '@node-rs/argon2', '@node-rs/bcrypt', '@prisma/client', '@react-pdf/renderer',
+  '@sentry/profiling-node', '@sparticuz/chromium', '@sparticuz/chromium-min',
+  '@statsig/statsig-node-core', '@swc/core', '@xenova/transformers', '@zenstackhq/runtime',
+  'argon2', 'autoprefixer', 'aws-crt', 'bcrypt', 'better-sqlite3', 'canvas',
+  'chromadb-default-embed', 'config', 'cpu-features', 'cypress', 'dd-trace', 'eslint', 'express',
+  'firebase-admin', 'htmlrewriter', 'import-in-the-middle', 'isolated-vm', 'jest', 'jsdom', 'keyv',
+  'libsql', 'mdx-bundler', 'mongodb', 'mongoose', 'newrelic', 'next-mdx-remote', 'next-seo',
+  'node-cron', 'node-pty', 'node-web-audio-api', 'onnxruntime-node', 'oslo', 'pg', 'pino',
+  'pino-pretty', 'pino-roll', 'playwright', 'playwright-core', 'postcss', 'prettier', 'prisma',
+  'puppeteer', 'puppeteer-core', 'ravendb', 'require-in-the-middle', 'rimraf', 'sharp', 'shiki',
+  'sqlite3', 'thread-stream', 'ts-morph', 'ts-node', 'typescript', 'vscode-oniguruma', 'webpack',
+  'websocket', 'zeromq',
+]);
+
+const NEXT_CONFIG_FILES = ['next.config.js', 'next.config.mjs', 'next.config.cjs', 'next.config.ts', 'next.config.mts'];
+
+/** Packages named in `serverExternalPackages` / `serverComponentsExternalPackages` of next.config.*. */
+function nextConfiguredExternals(projectRoot) {
+  const out = new Set();
+  for (const name of NEXT_CONFIG_FILES) {
+    let src;
+    try { src = fs.readFileSync(path.join(projectRoot, name), 'utf-8'); } catch { continue; }
+    src = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[\s{};,])\/\/.*$/gm, '$1');
+    const re = /\b(?:serverExternalPackages|serverComponentsExternalPackages)\s*:\s*\[([^\]]*)\]/g;
+    let m;
+    while ((m = re.exec(src)) !== null) {
+      for (const q of m[1].matchAll(/['"`]([^'"`]+)['"`]/g)) out.add(q[1]);
+    }
+  }
+  return out;
+}
+
+/** Does any bundler script other than `next build` run? (Next's own exemption only covers Next's bundle.) */
+function hasNonNextBundler(scripts) {
+  const others = BUNDLER_PATTERNS.filter((re) => !/next/.test(re.source));
+  return Object.values(scripts).some((s) => typeof s === 'string' && others.some((re) => re.test(s)));
+}
+
 function hasBundlerScript(scripts) {
   return Object.values(scripts).some(s =>
     typeof s === 'string' && BUNDLER_PATTERNS.some(re => re.test(s))
@@ -116,6 +170,7 @@ class NativeBundlerGuard extends BaseModule {
     if (!fs.existsSync(pkgPath)) {
       result.addCheck('native-bundler-guard:no-package-json', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No package.json found — bundler guard skipped',
       });
       return;
@@ -123,7 +178,7 @@ class NativeBundlerGuard extends BaseModule {
 
     let pkg;
     try { pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')); } catch {
-      result.addCheck('native-bundler-guard:parse-error', true, { severity: 'info', message: 'Could not parse package.json' });
+      result.addCheck('native-bundler-guard:parse-error', true, { severity: 'info', notChecked: true, message: 'NOT CHECKED: could not parse package.json' });
       return;
     }
 
@@ -131,6 +186,7 @@ class NativeBundlerGuard extends BaseModule {
     if (!hasBundlerScript(scripts)) {
       result.addCheck('native-bundler-guard:no-bundler', true, {
         severity: 'info',
+        notApplicable: true,
         message: 'No bundler scripts detected — native addon guard not applicable',
       });
       return;
@@ -144,9 +200,18 @@ class NativeBundlerGuard extends BaseModule {
     };
 
     let issueCount = 0;
+    // Next keeps its default list (and next.config's own list) external: the
+    // exemption holds only when `next build` is the SOLE bundler in play.
+    const nextOnly = Boolean(allDeps.next) && !hasNonNextBundler(scripts);
+    const nextConfigured = nextOnly ? nextConfiguredExternals(projectRoot) : new Set();
+    const externalByNext = [];
 
     for (const [pkg_name, warning] of NATIVE_PACKAGES) {
       if (allDeps[pkg_name]) {
+        if (nextOnly && (NEXT_DEFAULT_EXTERNAL_PACKAGES.has(pkg_name) || nextConfigured.has(pkg_name))) {
+          externalByNext.push(pkg_name);
+          continue;
+        }
         issueCount++;
         result.addCheck(`native-bundler-guard:${pkg_name}`, false, {
           severity: 'error',
@@ -188,12 +253,18 @@ class NativeBundlerGuard extends BaseModule {
       }
     }
 
-    if (issueCount === 0) {
-      result.addCheck('native-bundler-guard:clean', true, {
-        severity: 'info',
-        message: `No native packages found alongside bundler (${bundlerTools.join(', ')})`,
-      });
-    }
+    // Always say what was examined: a diff-scoped run drops a finding anchored in an
+    // unchanged package.json, and a module left with zero checks reads "produced no checks".
+    const kept = externalByNext.length > 0
+      ? `; ${externalByNext.join(', ')} kept external by Next.js (default serverExternalPackages or next.config)`
+      : '';
+    result.addCheck('native-bundler-guard:examined', true, {
+      severity: 'info',
+      evidence: true,
+      message: issueCount === 0
+        ? `No native packages found alongside bundler (${bundlerTools.join(', ')})${kept}`
+        : `Examined package.json dependencies against ${NATIVE_PACKAGES.size} known native packages (${bundlerTools.join(', ')})${kept}`,
+    });
   }
 }
 

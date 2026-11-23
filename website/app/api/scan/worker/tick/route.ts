@@ -28,7 +28,7 @@ import { getDb } from "@/app/lib/db";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { runScan } from "@/app/lib/scan-executor";
 import { sendGluecronCallback, retryTransient } from "@/app/lib/gluecron-callback";
-import { sendGithubCallback, buildMarkdownComment } from "@/app/lib/github-callback";
+import { sendGithubCallback, buildMarkdownComment, githubDeliveryOf } from "@/app/lib/github-callback";
 import { getAdminOrgs } from "@/app/lib/admin-platforms";
 import {
   postStatus as postGluecronStatus,
@@ -37,7 +37,7 @@ import {
   describeCommentUpsert,
   PR_COMMENT_MARKER,
 } from "@/app/lib/gluecron-client";
-import { computeGateVerdict, diffScopeLead } from "@/app/lib/gate-verdict";
+import { computeGateVerdict, commitStateOf, diffScopeLead } from "@/app/lib/gate-verdict";
 import { siteUrl } from "@/app/lib/site-url";
 import { beat } from "@/app/lib/control/stores/heartbeats";
 import { consoleSchemaState } from "@/app/lib/control/migrate";
@@ -106,7 +106,8 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
         });
       }
     }
-    await sendGithubCallback({
+    // KI 196: the worker records this three-state outcome on the scan row.
+    return githubDeliveryOf(await sendGithubCallback({
       repository: args.repository,
       sha: args.sha,
       pullRequestNumber: args.pullRequestNumber ?? null,
@@ -115,7 +116,7 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
       readRetrying: args.readRetrying === true,
       dbAdminOrgs,
       ...(appToken ? { token: appToken } : {}),
-    });
+    }));
   } else {
     // JSDoc types the .js helpers' scanResult as `object`; a null result is
     // handled inside (it becomes status 'error'), so hand it an empty object.
@@ -143,7 +144,7 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
       try {
         const verdict = computeGateVerdict(scanResult, "strict", { readRetrying: args.readRetrying === true });
         const res = await retryTransient(() => postGluecronStatus(
-          parts[0], parts[1], args.sha, verdict.state, "gatetest / scan",
+          parts[0], parts[1], args.sha, commitStateOf(scanResult, verdict), "gatetest / scan",
           `${diffScopeLead(verdict)}${verdict.reason || ""}`.slice(0, 140), "", `${siteUrl()}/scan/status`,
         ));
         if (res.status < 200 || res.status >= 300) {

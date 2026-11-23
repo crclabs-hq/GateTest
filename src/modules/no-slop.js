@@ -185,7 +185,7 @@ class NoSlopModule extends BaseModule {
 
   _mask(content, rel, kind) {
     if (kind === 'markup') return Ui.htmlMask(content);
-    return kind === 'both' ? Ui.jsxMask(content, rel) : maskSource(content, rel);
+    return maskSource(content, rel);
   }
 
   _codeHits(content, masked) {

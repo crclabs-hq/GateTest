@@ -64,6 +64,7 @@ const STEPS = Object.freeze([
   'build',
   'migrate',
   'swap',
+  'drain',
   'restart',
   'health',
 ]);

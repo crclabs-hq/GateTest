@@ -26,6 +26,7 @@ const DEFAULT_SECURITY_FILE_SCAN_BUDGET_MS = 60_000;
 const MODULE_BUDGET_SHARE = 0.75;
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const { honoured } = require('../core/inline-markers');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
@@ -64,7 +65,7 @@ const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
-const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert, secretShape } = require('../core/secret-value-shape');
+const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert, isEnvNameTableEntry, secretShape } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const http = require('http');
 const https = require('https');
@@ -392,7 +393,22 @@ function weakHashAt(code, line, callRe, weakRe) {
 // is reported only when its result reaches a signing or verification decision.
 const WEAK_ALG_SRC = 'md5|sha-?1';
 const INTEGRITY_NAME_TOKENS = new Set(['sign', 'signs', 'signed', 'signing', 'signature', 'signatures', 'verify', 'verifies', 'verified', 'verification', 'integrity', 'checksum', 'mac', 'hmac']);
-const NON_SECURITY_TOKENS = new Set(['etag', 'etags', 'cache', 'cached', 'fingerprint', 'dedupe', 'dedup', 'gravatar', 'avatar', 'oid']);
+const NON_SECURITY_TOKENS = new Set(['etag', 'etags', 'cache', 'cached', 'fingerprint', 'dedupe', 'dedup', 'gravatar', 'avatar', 'oid', 'changed', 'unchanged', 'haschanged', 'dirty', 'modified']);
+// An operand that is a provided signature / MAC / expected hash: a compare
+// against one is an integrity decision whatever change-detection words are near.
+const SIGNATURE_OPERAND_TOKENS = new Set(['sig', 'sigs', 'signature', 'signatures', 'mac', 'hmac', 'expected', 'expectedhash', 'expectedmac', 'expectedsig', 'expectedsignature', 'providedsignature']);
+const BENIGN_OPERAND_TOKENS = new Set(['etag', 'etags', 'cache', 'cached', 'fingerprint', 'dedupe', 'dedup', 'gravatar', 'avatar', 'oid']);
+const COMPARE_OPERAND_RE = /([\w$.]+)(?=\s*(?:===|!==|==|!=))|(?:===|!==|==|!=)\s*([\w$.]+)|timingSafeEqual\s*\(([^)]*)\)/g;
+function comparesAgainstSignature(text) {
+  let m;
+  COMPARE_OPERAND_RE.lastIndex = 0;
+  while ((m = COMPARE_OPERAND_RE.exec(text)) !== null) {
+    const toks = identTokens(m[1] || m[2] || m[3] || '');
+    // expectedEtag / expectedCacheKey / expectedFingerprint are not signatures.
+    if (hasToken(toks, SIGNATURE_OPERAND_TOKENS) && !hasToken(toks, BENIGN_OPERAND_TOKENS)) return true;
+  }
+  return false;
+}
 const SECRET_IDENTS = new Set(['secret', 'secretkey', 'signingkey', 'signingsecret', 'sharedkey', 'privatekey', 'hmackey', 'apikey', 'authkey']);
 
 function identTokens(text) {
@@ -443,28 +459,103 @@ function weakDigestAt(code, line, aliases) {
   return -1;
 }
 
-// WebCrypto `hash: 'SHA-1'` / `{ name: 'SHA-1' }` in a sign / verify / importKey call; real HMAC stays quiet.
+// The object literal that encloses (line i, column col), read from the masked
+// text: the innermost unclosed `{` going back and its matching `}`, at most
+// OBJECT_MAX_LINES lines in all. null when it is not found within the bound.
+const OBJECT_MAX_LINES = 12;
+function enclosingObject(masked, i, col) {
+  let depth = 0;
+  let start = null;
+  for (let l = i, c = col - 1; l >= Math.max(0, i - OBJECT_MAX_LINES + 1) && !start; l--, c = (masked[l] || '').length - 1) {
+    for (; c >= 0; c--) {
+      const ch = masked[l][c];
+      if (ch === '}') depth++;
+      else if (ch === '{') { if (depth === 0) { start = [l, c]; break; } depth--; }
+    }
+  }
+  if (!start) return null;
+  depth = 0;
+  for (let l = start[0]; l < Math.min(masked.length, start[0] + OBJECT_MAX_LINES); l++) {
+    for (let c = l === start[0] ? start[1] : 0; c < masked[l].length; c++) {
+      if (masked[l][c] === '{') depth++;
+      else if (masked[l][c] === '}' && --depth === 0) return { from: start[0], to: l, fromCol: start[1], toCol: c };
+    }
+  }
+  return null;
+}
+
+const WEBCRYPTO_SIGNATURE_NAMES = /^(?:RSASSA-PKCS1-v1_5|RSA-PSS|ECDSA)$/i;
+
+// WebCrypto `hash: 'SHA-1'` inside the algorithm object of a signature scheme
+// (RSASSA-PKCS1-v1_5, RSA-PSS, ECDSA), read as ONE object whatever its layout
+// and key order; real HMAC and any unrelated object stay quiet.
 function weakWebCryptoSignAt(masked, lines, i) {
-  const shape = /\b(?:hash|name)\s*:\s*(?:\{\s*name\s*:\s*)?(?=['"`])/g;
+  const shape = /\bhash\s*:\s*(?:\{\s*name\s*:\s*)?(?=['"`])/g;
   let at;
   while ((at = shape.exec(masked[i])) !== null) {
-    const lit = new RegExp(`['"](SHA-?1)['"]`, 'iy');
+    const lit = /['"]SHA-?1['"]/iy;
     lit.lastIndex = at.index + at[0].length;
     if (!lit.test(lines[i])) continue;
-    const lo = Math.max(0, i - 4);
-    const maskWin = masked.slice(lo, i + 5).join('\n');
-    if (!/\.(?:sign|verify|importKey|generateKey)\s*\(/.test(maskWin)) continue;
-    if (/name\s*:\s*['"]HMAC['"]/i.test(lines.slice(lo, i + 5).join('\n'))) continue;
-    return at.index;
+    const obj = enclosingObject(masked, i, at.index);
+    if (!obj) continue;
+    // The name check reads the text of THIS object only, never a neighbour on
+    // the same line (`{name:'ECDSA'}, {name:'AES-GCM', hash:'SHA-1'}`).
+    const names = [];
+    const nameRe = /\bname\s*:\s*['"]([^'"]+)['"]/g;
+    for (let l = obj.from; l <= obj.to; l++) {
+      const a = l === obj.from ? obj.fromCol : 0;
+      const b = l === obj.to ? obj.toCol + 1 : lines[l].length;
+      const raw = lines[l].slice(a, b);
+      const msk = (masked[l] || '').slice(a, b);
+      let m;
+      nameRe.lastIndex = 0;
+      while ((m = nameRe.exec(raw)) !== null) if (/\bname\s*:/.test(msk)) names.push(m[1]);
+    }
+    if (names.some((x) => /^HMAC$/i.test(x)) || !names.some((x) => WEBCRYPTO_SIGNATURE_NAMES.test(x))) continue;
+    const win = masked.slice(Math.max(0, obj.from - 4), obj.to + 5).join('\n');
+    if (/\.(?:sign|verify|importKey|generateKey)\s*\(/.test(win)) return at.index;
   }
   return -1;
+}
+
+// One definition of "a credential is being hashed" for both the credential
+// rule and the integrity rule: the credential rule owns such a line and the
+// integrity rule skips it, so each line is reported once, by one rule.
+const CREDENTIAL_STRONG_RE = /(?:password|passwd|passphrase|secret|credential|api[_-]?key)/i;
+// `token` and `salt` are not credential words on their own: a pagination token
+// in a cache key and a salted download checksum are not credential hashes
+// (review of f9344fb7b); a real one names a password, secret or key as well.
+const CREDENTIAL_WEAK_RE = /\b(?:pwd|pin)\b/i;
+// The original literal weak-hash shape, createHash('md5'|'sha1'): one definition for both rules.
+const CREATE_HASH_RE = /createHash\s*\(\s*['"`]/g;
+const WEAK_HASH_RE = /createHash\s*\(\s*['"`](md5|sha1|sha-1)['"`]/iy;
+// Is `token` or `salt` any operand inside the hashed argument of a digest call:
+// `.update(url + token)`, `subtle.digest(alg, salt + x)`, `md5(token)`?
+const DIGEST_OPERAND_RES = [/\.update\s*\(([^()]*)\)/g, /subtle\s*\.digest\s*\([^,()]*,([^()]*)\)/g, /\b(?:md5|sha-?1)\s*\(([^()]*)\)/gi];
+function hashesTokenOrSalt(text) {
+  for (const re of DIGEST_OPERAND_RES) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const arg = m[1].trim();
+      const toks = identTokens(arg);
+      if (toks.has('token') || toks.has('salt')) return true;
+    }
+  }
+  return false;
+}
+function credentialContext(lines, i) {
+  const windowText = lines.slice(Math.max(0, i - 2), i + 2).join('\n');
+  return CREDENTIAL_STRONG_RE.test(windowText) || CREDENTIAL_WEAK_RE.test(windowText);
 }
 
 // Does the digest on line i reach a signing / verification decision?
 function integrityEvidence(masked, lines, i) {
   const win = masked.slice(Math.max(0, i - 2), i + 3).join('\n');
   const toks = identTokens(win);
-  if (hasToken(toks, NON_SECURITY_TOKENS)) return null;
+  // A compare against a signature, MAC or expected hash outranks the
+  // change-detection words (`isModifiedSignature`, a stray `dirty` flag).
+  if (hasToken(toks, NON_SECURITY_TOKENS)) return comparesAgainstSignature(win) ? 'its result is compared against a provided signature or expected hash' : null;
   if (hasToken(identTokens(masked.slice(Math.max(0, i - 1), i + 2).join('\n')), INTEGRITY_NAME_TOKENS)) return 'named for signing or verification';
   const upd = /\.update\s*\(([^)]*)\)/.exec(lines[i]);
   if (upd && /\+|\$\{/.test(upd[1]) && [...identTokens(upd[1])].some((t) => SECRET_IDENTS.has(t))) return 'a secret is concatenated into the hashed input (a hand-rolled MAC)';
@@ -517,13 +608,13 @@ class SecurityModule extends BaseModule {
     return text;
   }
 
-  /** The walk is the same for the same (root, extensions, excludes) within one run; callers get their own array. */
-  _collectFiles(projectRoot, patterns, excludes = []) {
+  /** The walk is the same for the same (root, extensions, excludes, agentFiles) within one run; callers get their own array. */
+  _collectFiles(projectRoot, patterns, excludes = [], options = {}) {
     const c = this._cache;
-    if (!c) return super._collectFiles(projectRoot, patterns, excludes);
-    const key = `${projectRoot}\0${patterns.join(',')}\0${excludes.join(',')}`;
+    if (!c) return super._collectFiles(projectRoot, patterns, excludes, options);
+    const key = `${projectRoot}\0${patterns.join(',')}\0${excludes.join(',')}\0${options.agentFiles ? 'agent' : ''}`;
     let files = c.walks.get(key);
-    if (!files) { files = super._collectFiles(projectRoot, patterns, excludes); c.walks.set(key, files); }
+    if (!files) { files = super._collectFiles(projectRoot, patterns, excludes, options); c.walks.set(key, files); }
     return files.slice();
   }
 
@@ -900,7 +991,7 @@ class SecurityModule extends BaseModule {
       // false` — apollo-server ApolloServer.ts:354, the branch that CHOOSES
       // the header list — as a CRITICAL disablement (corpus, 2026-09-29).
       {
-        regex: /\bdisable\s*\(\s*['"]csrf['"]\s*\)|\w*csrf\w*\s*(?::=?|=(?!=))\s*false\b|\w*csrf\w*\s*\(\s*false\s*\)|\bcsrf\w*\s*\(\s*\)\s*\.\s*disable\s*\(|\bcsrf\s*\(\s*(?:[\w.]*::disable|\w+\s*->\s*\w+\s*\.\s*disable\s*\(\s*\))\s*\)|\bcsrf_exempt\b|\bcsrf\w*\s*:\s*\{\s*enabled\s*:\s*false\b/gi,
+        regex: /\bdisable\s*\(\s*['"]csrf['"]\s*\)|(?<!\w)(?=\w*csrf)\w+(?!\w)\s*(?::=?|=(?!=))\s*false\b|(?<!\w)(?=\w*csrf)\w+(?!\w)\s*\(\s*false\s*\)|\bcsrf\w*\s*\(\s*\)\s*\.\s*disable\s*\(|\bcsrf\s*\(\s*(?:[\w.]*::disable|\w+\s*->\s*\w+\s*\.\s*disable\s*\(\s*\))\s*\)|\bcsrf_exempt\b|\bcsrf\w*\s*:\s*\{\s*enabled\s*:\s*false\b/gi,
         name: 'CSRF protection disabled',
         severity: 'critical',
         readsStrings: true,
@@ -1303,8 +1394,6 @@ class SecurityModule extends BaseModule {
     // A weak, fast digest being constructed: the call shape is located on
     // the masked line, the algorithm name is string content read from the raw
     // line at that offset (sticky) — see weakHashAt.
-    const CREATE_HASH_RE = /createHash\s*\(\s*['"`]/g;
-    const WEAK_HASH_RE = /createHash\s*\(\s*['"`](md5|sha1|sha-1)['"`]/iy;
     // Credential-ish naming, in the hashed value or the assignment target.
     //
     // Two classes, and the distinction matters. The unambiguous words are
@@ -1314,8 +1403,6 @@ class SecurityModule extends BaseModule {
     // version of this rule). The ambiguous short words stay word-bounded,
     // because `pin` inside "spinner" and `token` inside "tokenizer" would
     // otherwise drag innocent hashes in.
-    const CREDENTIAL_STRONG_RE = /(?:password|passwd|passphrase|secret|credential|api[_-]?key)/i;
-    const CREDENTIAL_WEAK_RE = /\b(?:pwd|pin|token|salt)\b/i;
 
     for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
@@ -1325,20 +1412,32 @@ class SecurityModule extends BaseModule {
       try { content = this._read(file); } catch { continue; }
       const lines = content.split(/\r?\n/);
       const masked = this._maskedLines(content);
+      const aliases = /md5|sha-?1/i.test(content) ? weakAliases(masked, lines) : new Map();
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (this._isCommentLine(line)) continue;
-        const m = weakHashAt(masked[i] || '', line, CREATE_HASH_RE, WEAK_HASH_RE);
+        let m = weakHashAt(masked[i] || '', line, CREATE_HASH_RE, WEAK_HASH_RE);
+        // A const alias (`createHash(ALG)`) or WebCrypto `subtle.digest('SHA-1')`
+        // is the same weak digest; the algorithm is not on the literal shape.
+        if (!m && aliases.size + (/sha-?1/i.test(line) ? 1 : 0) > 0) {
+          const col = weakDigestAt(masked[i] || '', line, aliases);
+          if (col >= 0) m = { 1: 'md5 or sha-1', index: col };
+        }
         if (!m) continue;
+        // Only the ORIGINAL literal shape (`createHash('md5'|'sha1')`) is an
+        // error here. The alias / subtle.digest shapes have no measured
+        // precision (0 corpus hits), so weak-integrity-hash reports them at
+        // warning; they are promoted to error only once telemetry or a judged
+        // sample proves precision >= 0.95 (Doctrine 16).
+        if (!weakHashAt(masked[i] || '', line, CREATE_HASH_RE, WEAK_HASH_RE)) continue;
 
         // The credential can be named on this line (`.update(password)`) or
         // on the enclosing function/assignment a couple of lines up
         // (`function hashPassword(pw) {`). Keep the window tight so an
         // unrelated password mention elsewhere in the file cannot drag an
         // innocent cache-key hash into a finding.
-        const windowText = lines.slice(Math.max(0, i - 2), i + 2).join('\n');
-        if (!CREDENTIAL_STRONG_RE.test(windowText) && !CREDENTIAL_WEAK_RE.test(windowText)) continue;
+        if (!credentialContext(lines, i)) continue;
 
         const algo = m[1].toLowerCase();
         result.addCheck(`security:weak-password-hash:${relPath}:${i + 1}`, false, {
@@ -1365,7 +1464,6 @@ class SecurityModule extends BaseModule {
    */
   _checkWeakIntegrityHash(projectRoot, result) {
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|tests)\//;
-    const CREDENTIAL_RE = /(?:password|passwd|passphrase|secret|credential|api[_-]?key)|\b(?:pwd|pin|token|salt)\b/i;
     for (const file of this._within(this._collectFiles(projectRoot, JS_SOURCE_EXTS))) {
       const relPath = repoRelative(projectRoot, file);
       if (SCANNER_PATH_RE.test(relPath.replace(/\\/g, '/')) || isTestPath(relPath)) continue;
@@ -1384,9 +1482,17 @@ class SecurityModule extends BaseModule {
         if (at < 0) {
           at = weakDigestAt(code, lines[i], aliases);
           if (at < 0) continue;
-          // The credential rule owns a hash of a password-like value.
-          if (CREDENTIAL_RE.test(lines.slice(Math.max(0, i - 2), i + 2).join('\n'))) continue;
-          evidence = integrityEvidence(masked, lines, i);
+          // The credential rule (error) owns only the original literal
+          // createHash('md5'|'sha1') on a credential-like value; every other
+          // shape credentialContext recognises is reported here, at warning,
+          // until its precision is proven >= 0.95 (Doctrine 16).
+          const credential = credentialContext(lines, i);
+          if (credential && weakHashAt(code, lines[i], CREATE_HASH_RE, WEAK_HASH_RE)) continue;
+          // `token` / `salt` are credential-like only as the hashed operand
+          // itself (ruling): a nearby identifier alone stays quiet.
+          const operand = hashesTokenOrSalt(masked.slice(Math.max(0, i - 2), i + 3).join('\n'));
+          evidence = integrityEvidence(masked, lines, i)
+            || ((credential || operand) ?'a credential-like value is hashed with it; this shape is not yet measured, so it is a warning' : null);
         }
         if (!evidence) continue;
         result.addCheck(`security:weak-integrity-hash:${relPath}:${i + 1}`, false, {
@@ -1810,7 +1916,7 @@ class SecurityModule extends BaseModule {
       '.env', '.yml', '.yaml', '.json', '.toml', '.cfg', '.ini', '.conf',
     ];
     const extraExcludes = ['vendor', '__pycache__', '.next', '.nuxt'];
-    const files = this._collectFiles(projectRoot, secretExtensions, extraExcludes);
+    const files = this._collectFiles(projectRoot, secretExtensions, extraExcludes, { agentFiles: true });
 
     const secretPatterns = [
       // AWS keys
@@ -1923,6 +2029,13 @@ class SecurityModule extends BaseModule {
         if (docRe.test(trimmed)) {
           continue;
         }
+        // `// secrets-ok` on this line or the one above is the one reviewed-line
+        // marker (src/core/inline-markers.js); secrets: honours it, and a second
+        // detector that did not reported the same reviewed line (Tallrig
+        // services/sms/src/test-helpers.ts:82). Untrusted scans do not honour it.
+        if (honoured('secrets-ok', /\bsecrets-ok\b/.test(line) || (i > 0 && /\bsecrets-ok\b/.test(lines[i - 1])))) {
+          continue;
+        }
         // ANY comment line is documentation, whatever it says — a doc
         // comment reading `# api_key = "CHANGEME_XXXXXXXX"` is not a
         // credential in the binary. (sinatra's own docs blocked the gate on
@@ -1973,6 +2086,8 @@ class SecurityModule extends BaseModule {
             if (credentialIsFullyExpanded(match[0])) continue;
             if (connectionStringIsDevDefault(match[0], line)) continue;
             if (pattern.identifierKeyed && labelValue(match[0], { before: (line.slice(0, match.index).match(/[\w$]*$/) || [''])[0], readNames })) continue;
+            // A table mapping slots to the env-var names they live under.
+            if (pattern.identifierKeyed && isEnvNameTableEntry(lines, i, readNames)) continue;
             // AWS documents `AKIAIOSFODNN7EXAMPLE` as THE key to write in
             // docs; it authenticates nothing anywhere. secrets.js already
             // knew that (PUBLISHED_EXAMPLE_CREDENTIALS) — this rule reported
@@ -2106,7 +2221,7 @@ class SecurityModule extends BaseModule {
 
     } catch (err) {
       result.addCheck('security:headers', false, {
-        message: `Failed to check security headers: ${err.message}`,
+        ...failureDetails('Security headers could not be checked because the site did not respond.', err),
         suggestion: 'Ensure the URL is reachable and the server is running',
       });
     }

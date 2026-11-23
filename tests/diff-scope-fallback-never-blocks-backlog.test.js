@@ -1,5 +1,7 @@
 'use strict';
 /**
+ * (The one_hop_too_large fallback is gone: an over-limit one-hop set is bounded, see bounded-neighbour-scope.test.js.
+ * The reason string below is now a fallback that still exists.)
  * A scan whose diff scope fell back to the whole repository never fails a change on the standing backlog.
  *
  * Control pairs:
@@ -13,7 +15,7 @@ const { buildGluecronPayload } = require('../website/app/lib/gluecron-callback.j
 const { computeGateVerdict } = require('../website/app/lib/gate-verdict.js');
 
 const finding = (i, over = {}) => ({ module: 'security', rule: `r${i}`, file: `src/old${i}.js`, line: 1, blocking: true, severity: 'error', ...over });
-function result({ findings, changedFiles = 17, fallback = 'one_hop_too_large' }) {
+function result({ findings, changedFiles = 17, fallback = 'the change deletes or renames files' }) {
   return {
     status: 'complete', modules: [{ name: 'security', status: 'passed' }], totalIssues: findings.length,
     findings, findingSummary: { blocking: findings.filter((f) => f.blocking).length },
@@ -38,7 +40,7 @@ describe('fallback scans never fail on the backlog', () => {
     for (const changedFiles of [null, undefined]) {
       const v = computeGateVerdict(result({ findings: noInDiff, changedFiles }), 'strict');
       assert.equal(v.state, 'error');
-      assert.match(v.reason, /diff scope fell back.*one_hop_too_large/);
+      assert.match(v.reason, /diff scope fell back.*the change deletes or renames files/);
       assert.match(v.reason, /not a pass, not a block/);
       const p = payload(result({ findings: noInDiff, changedFiles }));
       assert.equal(p.status, 'error');

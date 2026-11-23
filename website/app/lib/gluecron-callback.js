@@ -42,9 +42,10 @@
  *   }
  */
 
-const { computeGateVerdict, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf } = require("./gate-verdict");
+const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentence, inChangeBlockersOf, diffScopeOf } = require("./gate-verdict");
 const { merjaxEnv } = require("./git-host-config");
 const { mintFindingIds, scanKeyOf } = require("../../../src/core/finding-label-id");
+const { jsonbSafeStringify } = require("../../../src/core/finding-text");
 
 const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -110,6 +111,7 @@ const intOrNull = (n) => (typeof n === "number" && Number.isFinite(n) ? n : null
  *  - scope 'diff': the engine ran in diff mode (engineMeta.diffScope); the diff fields are unchanged.
  *  - scope 'full': a whole-repo read. `fallbackReason` is present when the row was eligible for a
  *    diff scope and ran in full (engineMeta.diffScopeFallback).
+ *  - changedAllRead (scope 'full' only, when the scan knows it): every changed file was read.
  *  - attribution 'base': findings are judged against the base commit (result.changedFiles is a
  *    number); 'base_unreadable': a base was given but could not be read, so the whole repo is
  *    enforced (changedFiles null); 'none': no base was given.
@@ -132,6 +134,10 @@ function coverageOf(result) {
       filesChecked: d.filesChecked,
       filesNotChecked: d.filesNotChecked,
       repoWideChecks: d.repoWideChecks,
+      // A bounded neighbour scope (ADR-020) is still scope 'diff': a host that reads `scope` must
+      // not see a new value. The bound is stated in ADDITIONAL keys a parser may ignore.
+      ...(d.treeCapped === true ? { treeCapped: true, filesRead: d.filesRead, filesInTree: d.filesInTree } : {}),
+      ...(d.kind === "bounded-neighbours" ? { diffScope: "bounded-neighbours", neighboursChecked: d.neighboursChecked, neighboursTotal: d.neighboursTotal, scopeNote: `${d.neighboursChecked} of ${d.neighboursTotal} one-hop neighbours checked (nearest by import distance)` } : {}),
     };
   }
   const checked = intOrNull(result.filesAnalysed);
@@ -144,6 +150,10 @@ function coverageOf(result) {
     ...(typeof reason === "string" && reason ? { fallbackReason: reason } : {}),
     filesChecked: checked,
     filesNotChecked: checked !== null && inRepo !== null ? Math.max(0, inRepo - checked) : null,
+    // A capped read says whether every file this change touched was read (scan-executor.ts
+    // `changedAllRead`). Merjax passes a capped full/base read only with `true`; null (the changed
+    // set could not be established) is omitted, which the host reads as not confirmed.
+    ...(typeof result.changedAllRead === "boolean" ? { changedAllRead: result.changedAllRead } : {}),
   };
 }
 
@@ -274,10 +284,16 @@ function buildGluecronPayload({ repository, sha, ref, scanResult, readRetrying, 
   // Files no scan can read (binary, over the per-file limit) are said on every verdict that carries
   // a summary built here; the error and failure branches already carry it in verdict.reason (KI 182).
   if (verdict.unreadFiles && !summary.includes(verdict.unreadFiles.sentence)) summary = `${summary} — ${verdict.unreadFiles.sentence}`;
+  if (verdict.baseUnread && !summary.includes(verdict.baseUnread.sentence)) summary = `${summary} — ${verdict.baseUnread.sentence}`;
 
   // ADR-020: a pass on a diff-scoped scan says what it covered, in the words every surface shares
   // (a "N modules passed" line alone would read as the whole repository).
   if (verdict.diffScope && status !== "error" && status !== "pending") summary = `${summary} · ${verdict.diffScope.sentence}`;
+
+  // A module that could not look here (cveFeed with undetailed advisories) is named on a pass, so a
+  // green status never reads as "everything checked" (Doctrine 1, 6). Failure/findings branches carry it in verdict.reason.
+  const notChecked = notCheckedSentence(result);
+  if (notChecked && status === "passed" && !summary.includes(notChecked)) summary = `${summary} · ${notChecked}`;
 
   const echoedEventId = validEventId(eventId);
   const blocking = withFindingIds(inChangeBlockersOf(result), { eventId: echoedEventId, repository, sha });
@@ -470,7 +486,8 @@ async function postGluecronPayload(payload, opts = {}) {
   const target = opts.target || resolveCallbackTarget(opts.env || process.env);
   if (!target) return { sent: false, reason: "missing-config", attempts: 0 };
 
-  const body = JSON.stringify(payload);
+  // The host stores this body as jsonb too: no NUL or unpaired surrogate leaves here.
+  const body = jsonbSafeStringify(payload);
   const doFetch = opts.fetchImpl || fetch;
   const headers = { "Content-Type": "application/json" };
   if (target.bearer) {
