@@ -868,7 +868,7 @@ class CodeQualityModule extends BaseModule {
           const at = match.index + Math.max(0, match[0].search(new RegExp(`\\b${name}\\b`)));
           result.addCheck(`quality:unused-import:${relPath}:${name}`, false, {
             file: relPath,
-            line: stripped.slice(0, at).split('\n').length,
+            line: stripped.slice(0, at).split(/\r?\n/).length,
             severity: 'warning',
             message: `Import "${name}" appears unused`,
             suggestion: `Remove unused import "${name}"`,
