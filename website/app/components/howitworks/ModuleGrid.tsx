@@ -51,7 +51,7 @@ export default function ModuleGrid() {
                 </summary>
                 <div className="mt-3 pt-3 border-t border-border">
                   <div className="text-2xs uppercase tracking-wider text-accent font-semibold mb-1.5">
-                    Example finding
+                    Illustrative example finding
                   </div>
                   <code className="block text-xs text-foreground-secondary font-mono leading-relaxed break-words">
                     {mod.example}

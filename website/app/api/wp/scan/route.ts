@@ -24,7 +24,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { resolveFullReportAccessState } from "@/app/lib/full-report-auth";
+import { checkFullReportAccessState } from "@/app/lib/full-report-auth";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { paymentNotCheckedBody, PAYMENT_NOT_CHECKED_HEADERS } = require("@/app/lib/payment-not-checked.js");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -88,7 +88,7 @@ export async function POST(req: NextRequest) {
 
   // Server-side authority on fullReport — NEVER trust body.fullReport.
   // See full-report-auth.ts.
-  const access = await resolveFullReportAccessState(req, body);
+  const access = await checkFullReportAccessState(req, body);
   // A payment lookup that could not be made is NOT "unpaid": answer 503 (never the
   // preview, never 402/403), with nothing paid in the body, and let the client retry.
   if (access.access === "not_checked") {

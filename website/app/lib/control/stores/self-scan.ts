@@ -55,7 +55,7 @@ export async function record(sql: Sql | null | undefined, run: SelfScanRun, deps
   return r.persistence;
 }
 
-/** Most recent first, bounded. */
+/** Newest scan first (by the payload's scannedAt, so a replay cannot reorder it), bounded. */
 export async function history(
   sql: Sql | null | undefined,
   limit = 30,
@@ -65,7 +65,7 @@ export async function history(
   const r = await guarded(sql, deps, "self_scan history", async () => {
     return (await sql!`
       SELECT gate_status, error_count, warning_count, modules_passed_count, modules_total_count, scanned_at, commit_sha, received_at
-      FROM self_scan_runs ORDER BY received_at DESC, id DESC LIMIT ${n}
+      FROM self_scan_runs ORDER BY scanned_at DESC, received_at DESC, id DESC LIMIT ${n}
     `) as Row[];
   });
   return { persistence: r.persistence, runs: (r.value ?? []).map(toRun) };

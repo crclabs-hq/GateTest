@@ -124,7 +124,7 @@ const FAKE_RES = (body, init) => ({ status: (init && init.status) || 200, header
 function load(rel, access) {
   return loadTsRoute(rel, {
     'next/server': { NextResponse: { json: FAKE_RES } },
-    '@/app/lib/full-report-auth': { resolveFullReportAccessState: async () => access },
+    '@/app/lib/full-report-auth': { checkFullReportAccessState: async () => access },
     '@/app/lib/db-rate-limit': { dbLimiter: () => ({ guard: async () => ({ allowed: true }) }) },
     '@/app/lib/web-runtime-gate': { gateRuntimeScan: async () => ({ status: 'unavailable', reason: 'not-configured' }) },
     '@/app/lib/ssrf-guard': { resolveAndValidateUrl: async () => ({ ok: false }) },
@@ -152,10 +152,10 @@ for (const rel of ROUTES) {
   });
 }
 
-test('every caller imports the state function and none uses the boolean for a decision', () => {
+test('every caller imports the state function (checkFullReportAccessState, a name the auth-bypass module reads as a guard) and none uses the boolean for a decision', () => {
   for (const rel of ROUTES) {
     const src = fs.readFileSync(path.join(WEB, '..', rel), 'utf8');
-    assert.match(src, /resolveFullReportAccessState\(req, body\)/, rel);
+    assert.match(src, /checkFullReportAccessState\(req, body\)/, rel);
     assert.doesNotMatch(src, /[^\w]resolveFullReportAccess\(/, rel);
   }
 });

@@ -453,7 +453,7 @@ function resultActedOn(body, m, calleeBody = '') {
  */
 function delegatedAuth(content, body, paramName, bodies, seen = new Set(), depth = 0) {
   if (!paramName || depth >= 2) return false;
-  const callRe = new RegExp(`\\b([A-Za-z_$][\\w$]*)\\s*\\(\\s*${paramName}\\b`, 'g');
+  const callRe = new RegExp(`(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*\\(\\s*${paramName}\\b`, 'g');
   let m;
   while ((m = callRe.exec(body)) !== null) {
     const callee = m[1];
@@ -518,7 +518,7 @@ function balancedArgs(content, open, cap = 4000) {
  * registration. An inline `(req, res) => …`, a member expression
  * (`ctrl.list`), or a module-level `const handler = …` all still fire.
  */
-const FN_PARAMS_RE = /\b(?!if\b|for\b|while\b|switch\b|catch\b|with\b|return\b)[A-Za-z_$][\w$]*\s*(?:<[^>]*>)?\s*\(([^()]*)\)\s*(?::\s*[^{;=()]+)?\s*\{/g;
+const FN_PARAMS_RE = /(?<![\w$])\$*(?!if\b|for\b|while\b|switch\b|catch\b|with\b|return\b)[A-Za-z_][\w$]*\s*(?:<[^>]*>)?\s*\(([^()]*)\)\s*(?::\s*[^{;=()]+)?\s*\{/g;
 const ARROW_PARAMS_RE = /\(([^()]*)\)\s*(?::\s*[^{;=()]+)?\s*=>/g;
 
 function handlerIsForwardedParameter(content, callExpr, matchIdx) {

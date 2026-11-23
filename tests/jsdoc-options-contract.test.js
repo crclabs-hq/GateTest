@@ -27,6 +27,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { selectFiles } = require('./helpers/repo-files');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -46,17 +47,10 @@ const SOURCE_EXTS = new Set(['.js', '.mjs', '.cjs', '.ts']);
 
 const isTestPath = (p) => /(^|[\\/])tests?[\\/]|\.(test|spec)\./.test(p);
 
-function walk(dir, out = [], depth = 0) {
-  if (depth > 12) return out;
-  let entries;
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
-  for (const e of entries) {
-    if (EXCLUDED_DIRS.has(e.name)) continue;
-    const full = path.join(dir, e.name);
-    if (e.isDirectory()) walk(full, out, depth + 1);
-    else if (SOURCE_EXTS.has(path.extname(e.name).toLowerCase())) out.push(full);
-  }
-  return out;
+// The repository's own files (tests/helpers/repo-files.js), absolute paths: a
+// worktree left inside the checkout is a second copy of the tree, not part of it.
+function walk(dir) {
+  return selectFiles({ root: dir, skipDirs: EXCLUDED_DIRS, exts: SOURCE_EXTS }).map((rel) => path.join(dir, rel));
 }
 
 /**

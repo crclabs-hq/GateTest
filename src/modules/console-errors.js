@@ -155,7 +155,7 @@ class ConsoleErrorsModule extends BaseModule {
     try {
       browser = guardBrowser(await launchBrowser(playwright.chromium, { headless: true, timeout: 15000 }), this._isHosted(config));
     } catch (err) {
-      this._notChecked(result, `Browser launch failed (${err.message || err}) — environment likely lacks chromium binaries.`);
+      this._notChecked(result, 'Browser launch failed — environment likely lacks chromium binaries.', err);
       return;
     }
 
@@ -283,7 +283,7 @@ class ConsoleErrorsModule extends BaseModule {
     const { findings, pagesVisited, noisySuppressed, start } = stats;
     // Refused by bot protection: whatever the challenge page logged is not the site's.
     if (start && start.refused) {
-      this._notChecked(result, `${baseUrl}: ${startPageNotLoaded(start)} — console output was not checked`);
+      this._notChecked(result, `${baseUrl}: ${startPageNotLoaded(start)} — console output was not checked`, start && start.error);
       return;
     }
     const entries = Array.from(findings.values()).map((f) => ({
@@ -309,7 +309,7 @@ class ConsoleErrorsModule extends BaseModule {
     // A start page that is down or erroring keeps the console findings recorded from it (as before).
     // With none, nothing was inspected: NOT CHECKED, never a pass.
     if (pagesVisited === 0 && errors.length === 0 && warnings.length === 0) {
-      this._notChecked(result, `${baseUrl}: ${startPageNotLoaded(start)} — console output was not checked`);
+      this._notChecked(result, `${baseUrl}: ${startPageNotLoaded(start)} — console output was not checked`, start && start.error);
       return;
     }
 
