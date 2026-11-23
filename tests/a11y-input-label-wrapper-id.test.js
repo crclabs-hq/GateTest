@@ -66,4 +66,22 @@ describe('a11y:input-label — a wrapper that renders the label for the control 
     const form = "import { FieldShell } from '@acme/ui';\n" + FORM('<input id="whatYouDo" name="w" />');
     assert.deepStrictEqual(await judge({ 'src/F.tsx': form }), { blocking: 0, warning: 1, notVerified: 1 });
   });
+
+  // Review of #10154: a label that is commented out or conditional is not verified.
+  it('NOT CHECKED: a label behind `&&` or a ternary in the wrapper is conditional — a warning, not a pass', async () => {
+    for (const body of ['{label && <label htmlFor={id}>{label}</label>}', '{hint ? <label htmlFor={id}>{label}</label> : null}', '{hint ? null : (<label htmlFor={id}>{label}</label>)}']) {
+      const src = SHELL(body) + FORM('<input id="whatYouDo" name="w" />');
+      assert.deepStrictEqual(await judge({ 'src/F.tsx': src }), { blocking: 0, warning: 1, notVerified: 1 }, body);
+    }
+  });
+  it('POSITIVE: a commented-out label in the wrapper does not label anything', async () => {
+    for (const body of ['{/* <label htmlFor={id}>{label}</label> */}', '{/* old */}\n  // <label htmlFor={id}>{label}</label>']) {
+      const src = SHELL(body) + FORM('<input id="whatYouDo" name="w" />');
+      assert.deepStrictEqual(await judge({ 'src/F.tsx': src }), { blocking: 0, warning: 1, notVerified: 0 }, body);
+    }
+  });
+  it('NEGATIVE: an unconditional label still passes beside a comment', async () => {
+    const src = SHELL('{/* the label */}<label htmlFor={id}>{label}</label>') + FORM('<input id="whatYouDo" name="w" />');
+    assert.deepStrictEqual(await judge({ 'src/F.tsx': src }), { blocking: 0, warning: 0, notVerified: 0 });
+  });
 });

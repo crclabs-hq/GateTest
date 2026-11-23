@@ -411,8 +411,14 @@ class AccessibilityModule extends BaseModule {
       const def = ctx && ctx.collapse ? this._resolveComponent(name, content, ctx) : null;
       if (!def) return 'unverified';
       const attr = prop[1].replace(/[$]/g, '\\$&');
-      const renders = new RegExp(`<label\\b[^>]*\\bhtmlFor\\s*=\\s*\\{\\s*(?:props\\.)?${attr}\\s*\\}`).test(def.body);
-      return renders ? 'labelled' : null;
+      // Comments out first: a commented-out label renders nothing. Then the label must be UNCONDITIONAL: one
+      // behind `&&`, `||`, `??` or a ternary branch is shown only sometimes, so it is not verified.
+      const body = def.body.replace(/\/\*[\s\S]*?\*\/|(^|[^:])\/\/[^\n]*/g, (c, lead) => (lead || '') + ' ');
+      const labelRe = new RegExp(`<label\\b[^>]*\\bhtmlFor\\s*=\\s*\\{\\s*(?:props\\.)?${attr}\\s*\\}`);
+      const hit = labelRe.exec(body);
+      if (!hit) return null;
+      const lead = body.slice(Math.max(0, hit.index - 60), hit.index).replace(/[\s(]+$/, '');
+      return /(?:&&|\|\||\?\?|\?|:)$/.test(lead) ? 'unverified' : 'labelled';
     }
     return null;
   }
