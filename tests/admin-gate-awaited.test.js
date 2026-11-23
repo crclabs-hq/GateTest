@@ -19,7 +19,7 @@ const APP = path.join(__dirname, '..', 'website', 'app');
 const GATE_NAMES = [
   'requireAdminRouteAsync', 'adminLoginOfAsync', 'isAdminRouteRequestAsync', 'requireAdminAsync',
   'actorOfAsync', 'adminCredentialKindAsync', 'isAdminRequestSameOriginAsync', 'isAdminRequestAsync',
-  'resolveFullReportAccess', 'resolveFullReportAccessState',
+  'resolveFullReportAccess', 'resolveFullReportAccessState', 'checkFullReportAccessState',
 ];
 const CALL = new RegExp(`(?<!await )(?<!function )(?<![\\w.])(?:${GATE_NAMES.join('|')})\\(`, 'g');
 

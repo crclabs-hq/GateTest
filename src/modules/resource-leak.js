@@ -404,7 +404,7 @@ class ResourceLeakModule extends BaseModule {
     const exportRe = new RegExp(`\\bmodule\\.exports\\b|\\bexport\\b[^;]*\\b${escaped}\\b|\\bexports\\.\\w+\\s*=\\s*${escaped}\\b`);
     // Property-assignment escape: `this.x = varName`, `obj.x = varName`,
     // `this.y = { ..., varName }`.
-    const propAssignRe = new RegExp(`\\b(?:this|self|that|[A-Za-z_$][\\w$]*)\\.[\\w$]+\\s*=\\s*[^;]*\\b${escaped}\\b`);
+    const propAssignRe = new RegExp(`(?<![\\w$])(?:this|self|that|[A-Za-z_$][\\w$]*)\\.[\\w$]+\\s*=\\s*[^;]*\\b${escaped}\\b`);
     // Array-push escape: `arr.push(varName)`, `arr.push({ k: varName })`,
     // `map.set(key, varName)`.
     const pushRe = new RegExp(`\\.(?:push|unshift|set|add)\\s*\\([^)]*\\b${escaped}\\b`);
@@ -601,7 +601,7 @@ class ResourceLeakModule extends BaseModule {
     if (m) return m[1];
     m = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/.exec(line);
     if (m) return m[1];
-    m = /\b([A-Za-z_$][\w$]*)\s*:\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>)/.exec(line);
+    m = /(?<![\w$])\$*([A-Za-z_][\w$]*)\s*:\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>)/.exec(line);
     if (m) return m[1];
     // Class/object method shorthand: `name(...) {` — exclude control-flow
     // keywords that share the same shape.

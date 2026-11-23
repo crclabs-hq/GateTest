@@ -234,7 +234,7 @@ function treeResultOf(owner, repo, ref, payload) {
   if (truncated) {
     warning = atListingCap && payload.truncated !== true
       ? `Gluecron tree response holds exactly ${GLUECRON_TREE_CAP} entries, the listing cap — treated as truncated, more may exist.`
-      : `Gluecron tree response truncated — ${paths.length} paths visible, more exist.`;
+      : `Merjax tree response truncated — ${paths.length} paths visible, more exist.`;
     console.warn(`[fetchTree] ${owner}/${repo}@${ref}: ${warning}`);
   } else if (paths.length > TREE_SIZE_WARN_THRESHOLD) {
     warning = `Repository has ${paths.length} files — consider scoping via .gatetestignore.`;

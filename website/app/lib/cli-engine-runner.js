@@ -36,6 +36,7 @@ const { hostedGitEnv } = require('../../../src/core/hosted-mode.js');
 const { toPosix } = require('../../../src/core/repo-path.js');
 const { normaliseCoverage } = require('../../../src/core/tree-coverage.js');
 const { orderForHosted } = require('../../../src/core/hosted-priority.js');
+const { OVERSIZE_READ_MAX_FILE_BYTES } = require('./oversize-read.js');
 const { expandOneHop, repoWideModules, diffScopeSentence, diffScopeLimit } = require('../../../src/core/diff-scope.js');
 const { bandCountsOfResult } = require('./severity-map');
 const { scopedTrust, carriesSuppressed, carryAsFindings } = require('../../../src/core/trust-context.js');
@@ -401,7 +402,7 @@ function scopedModulesMeta(requested, rawResults, deferred) {
  * modules that cannot be narrowed by file: they read the whole tree and were held to the change
  * afterwards. `notRun` are modules the engine deferred (budget) that are repo-wide.
  */
-function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo }) {
+function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo, treeCapped = false, filesInTree = null }) {
   const results = Array.isArray(summary.results) ? summary.results : [];
   const ran = results.filter((r) => !r.skipped).map((r) => r.module || r.name).filter(Boolean);
   const deferred = (Array.isArray(summary.deferred) ? summary.deferred : []).map((d) => (d && d.module) || d);
@@ -415,7 +416,10 @@ function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo }) {
     changedFiles: scope.changed.length,
     neighbourFiles: scope.neighbours.length,
     ...(scope.bounded ? { kind: 'bounded-neighbours', bounded: true, neighboursChecked: scope.neighbours.length, neighboursTotal: scope.neighboursTotal } : {}),
-    filesNotChecked: Math.max(0, filesInRepo - scope.scanSet.length),
+    // A capped tree (planDiffScope `treeCapped`): the files never read are not in `filesInRepo` here, so they
+    // are named on their own, and neighbours were looked for only among the files read.
+    ...(treeCapped && Number.isFinite(filesInTree) ? { treeCapped: true, filesRead: filesInRepo, filesInTree } : {}),
+    filesNotChecked: Math.max(0, (treeCapped && Number.isFinite(filesInTree) ? filesInTree : filesInRepo) - scope.scanSet.length),
     repoWideChecks: {
       ranWholeTree: repoWideModules(ran, instanceOf, skipList),
       notRun: repoWideModules(deferred, instanceOf, skipList),
@@ -452,7 +456,7 @@ function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo }) {
  *   or not truncated = a complete tree, findings unchanged. `treePaths` (the loader's `paths`, the
  *   whole tree) lets a rule tell "absent" from "in the repository, not handed over" (the loader drops
  *   lockfiles, bundles and source maps even on a complete read; `presentButUnread`).
- * @param {{ base: string, changed: string[] }} [opts.diffScope]  run the engine's own diff mode (ADR-020):
+ * @param {{ base: string, changed: string[], treeCapped?: boolean, filesInTree?: number }} [opts.diffScope]  run the engine's own diff mode (ADR-020):
  *   the changed files plus their direct importers and importees (diff-scope.js `expandOneHop`) are the
  *   scan set; repo-wide modules still run on the whole tree and are held to it. Absent = a full scan.
  *   The result's `engineMeta.diffScope` says what was and was not checked.
@@ -554,6 +558,9 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // anything from this workspace (src/core/hosted-mode.js). Set here and
       // nowhere else, so CLI users are unaffected.
       hosted: true,
+      // The reader never loads a file over its 1 MiB cap, except the changed text files the executor
+      // fetched one by one (oversize-read.js); the engine's own 1 MiB ceiling would refuse exactly those.
+      maxFileSizeOverride: OVERSIZE_READ_MAX_FILE_BYTES,
       // Opt-in bounded parallel modules (GATETEST_HOSTED_PARALLEL=<n>); off by default.
       ...hostedParallelOptions(),
       // GT-F.93: explicit option, else the worker's scope; undefined = trusted.
@@ -639,7 +646,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     }
 
     const translated = translateSummary(summary);
-    const diffScopeMeta = scope ? diffScopeMetaOf({ scope, base: diffScope.base, summary, engine: summaryEngine, filesInRepo: writeStats.filesWritten }) : null;
+    const diffScopeMeta = scope ? diffScopeMetaOf({ scope, base: diffScope.base, summary, engine: summaryEngine, filesInRepo: writeStats.filesWritten, treeCapped: diffScope.treeCapped === true, filesInTree: diffScope.filesInTree }) : null;
     return {
       modules: translated.modules,
       totalIssues: translated.totalIssues,

@@ -92,7 +92,7 @@ test('_report flags an engine that fails navigation while the reference engine s
 // Issue #658 item 3: the finding's customer-visible `message` — not just
 // the internal `details` field the web-scan finding translators never
 // read — must carry the actual error text and the engine version.
-test('_report attaches the runtime error text and engine version to navigation-broken as evidence in the message', () => {
+test('_report names the failing engine and versions in the message; the runtime error text is the diagnostic', () => {
   const m = new CrossBrowserModule();
   const checks = [];
   const result = { addCheck: (name, passed, details) => checks.push({ name, passed, details }) };
@@ -106,7 +106,9 @@ test('_report attaches the runtime error text and engine version to navigation-b
   const broken = checks.find((c) => c.name === 'cross-browser:navigation-broken');
   assert.ok(broken);
   assert.match(broken.details.message, /v118\.0/);
-  assert.match(broken.details.message, /Timeout 20000ms exceeded/);
+  assert.match(broken.details.message, /firefox v118\.0/);
+  assert.doesNotMatch(broken.details.message, /Timeout 20000ms exceeded/);
+  assert.match(broken.details.diagnostic, /Timeout 20000ms exceeded/);
   assert.match(broken.details.message, /v120\.0\.1/); // reference engine version too
   assert.equal(broken.details.details[0].engineVersion, '118.0');
 });

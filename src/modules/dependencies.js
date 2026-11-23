@@ -23,6 +23,7 @@
  */
 
 const fs = require('fs');
+const { failureDetails } = require('../core/diagnostic');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
@@ -102,7 +103,7 @@ class DependenciesModule extends BaseModule {
         result.addCheck(`dependencies:parse-error:${manifest.kind}:${manifest.rel}`, false, {
           severity: 'warning',
           file: manifest.rel,
-          message: `Could not parse ${manifest.rel}: ${err.message}`,
+          ...failureDetails(`Could not parse ${manifest.rel}, so its dependencies were not checked.`, err),
         });
       }
     }

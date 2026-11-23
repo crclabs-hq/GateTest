@@ -123,7 +123,7 @@ export async function POST(req: NextRequest) {
   const repoUrl = (input?.repoUrl || "").trim();
   if (!repoUrl) {
     return NextResponse.json(
-      { ok: false, error: "repoUrl is required", hint: "Provide a public GitHub or Gluecron repo URL" },
+      { ok: false, error: "repoUrl is required", hint: "Provide a public GitHub or Merjax repo URL" },
       { status: 400 }
     );
   }

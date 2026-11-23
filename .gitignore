@@ -60,3 +60,6 @@ CLAUDE.local.md
 
 # Machine-local tool state (gh device id, caches). Never committed: PR 9249 added .local/state/gh/device-id by accident.
 /.local/
+
+# Browser-automation screenshots and console logs (several sessions write here)
+.playwright-mcp/

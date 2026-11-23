@@ -21,6 +21,11 @@ const ALLOWED = {
   // Owner's area (website/app/admin/**, another session); admin is sign-in
   // gated and a trimmed /admin/integrations is not a public path.
   '/admin/integrations': 'admin-gated, owned by the admin session',
+  // GT-D.8 grade pages are dark behind GATETEST_GRADE_PAGES_ENABLED and linked from nowhere; there is no
+  // public /r index and an owner-only path would invite probing which owners exist. Give them a parent
+  // page (or redirect) in the PR that turns the flag on.
+  '/r': 'dark grade pages (GT-D.8): no public parent while the flag is off',
+  '/r/[owner]': 'dark grade pages (GT-D.8): no public parent while the flag is off',
 };
 
 // Gaps whose fix is in another open PR (#9769, branch fix/public-index-nav,
