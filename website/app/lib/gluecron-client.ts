@@ -1238,18 +1238,35 @@ function credentialSlot(token: string): string {
 function snapshotBytes(snap: Snapshot): number {
   let n = 0;
   for (const p of snap.paths) n += p.length;
+  // A spooled snapshot's text is on disk: its size is metadata, and counting it never reads it back.
+  const spool = (snap as unknown as { spool?: { totalBytes: () => number } }).spool;
+  if (spool) return n + spool.totalBytes();
   for (const [k, v] of snap.contents) n += k.length + v.length;
   return n;
 }
 
+/** Drop a memo entry; the spool it holds (its master copy) goes with it. Readers hold clones (leaseOf), so none is cut off. */
+function dropArchiveEntry(key: string, entry: { promise: Promise<Snapshot> }): void {
+  archiveMemo.delete(key);
+  entry.promise.then((snap) => { const d = (snap as unknown as SpooledSnapshot).dispose; if (d) d(); }, () => {});
+}
+
+/** The memoised snapshot as one reader's own: its spool is a clone, so that reader's release (releaseSpoolsOf) touches nobody else's. */
+function leaseOf(snap: Snapshot): Snapshot {
+  const s = snap as unknown as { spool?: { clone: () => { contents: () => unknown; dispose: () => void } } };
+  if (!s.spool) return snap;
+  const copy = s.spool.clone();
+  return Object.assign(Object.create(snap), { contents: copy.contents(), spool: copy, dispose: () => copy.dispose() });
+}
+
 function pruneArchiveMemo(now: number, incomingEntries: number): void {
-  for (const [k, v] of archiveMemo) if (v.expires <= now) archiveMemo.delete(k);
+  for (const [k, v] of archiveMemo) if (v.expires <= now) dropArchiveEntry(k, v);
   const byAge = () => [...archiveMemo.entries()].sort((a, b) => a[1].expires - b[1].expires)[0];
   const bytes = () => [...archiveMemo.values()].reduce((a, v) => a + v.bytes, 0);
   while (archiveMemo.size > 0 && (archiveMemo.size + incomingEntries > SNAPSHOT_MEMO_MAX || bytes() > ARCHIVE_MEMO_MAX_BYTES)) {
     const oldest = byAge();
     if (!oldest) break;
-    archiveMemo.delete(oldest[0]);
+    dropArchiveEntry(oldest[0], oldest[1]);
   }
 }
 
@@ -1257,8 +1274,8 @@ function archiveSnapshot(owner: string, repo: string, ref: string, token: string
   const key = `${owner}/${repo}@${ref}#${credentialSlot(token)}#${maxFiles}`;
   const now = Date.now();
   const hit = archiveMemo.get(key);
-  if (hit && hit.expires > now) return hit.promise;
-  if (hit) archiveMemo.delete(key);
+  if (hit && hit.expires > now) return hit.promise.then(leaseOf);
+  if (hit) dropArchiveEntry(key, hit);
   pruneArchiveMemo(now, 1);
   const promise = repoSnapshot.fetchPublicRepoSnapshot(owner, repo, ref, { token, maxFiles });
   const entry = { expires: now + SNAPSHOT_TTL_MS, bytes: 0, promise };
@@ -1271,7 +1288,7 @@ function archiveSnapshot(owner: string, repo: string, ref: string, token: string
     },
     () => { if (archiveMemo.get(key) === entry) archiveMemo.delete(key); },
   );
-  return promise;
+  return promise.then(leaseOf);
 }
 
 function orderForLoad(paths: string[], filter: (p: string) => boolean, prioritize?: (p: string) => boolean): string[] {
@@ -1670,20 +1687,8 @@ export async function loadGitlabRepoFiles(
     // so a filter that drops vendor dirs still leaves `maxFiles` to load.
     maxFiles: Math.max(maxFiles * 3, maxFiles + 2000),
   });
-  const ordered = orderForLoad(snap.paths, filter, prioritize);
-  const fileContents: Array<{ path: string; content: string }> = [];
-  let loadable = 0;
-  for (const p of ordered) {
-    const c = snap.contents.get(p);
-    if (!c) continue;
-    loadable++;
-    if (fileContents.length < maxFiles) fileContents.push({ path: p, content: c });
-  }
-  const truncated = snap.truncated || loadable > fileContents.length;
-  const warning = truncated
-    ? `Repository has more text files than the ${maxFiles}-file scan cap — analysed the first ${fileContents.length}; findings in the remainder are not reported.`
-    : snap.warning;
-  return { paths: snap.paths, fileContents, source: "gitlab-archive", truncated, warning };
+  // The one converter (spooled text is read lazily and released by the run that uses it, as for every other host).
+  return resultFromSnapshot(snap, "gitlab-archive", filter, prioritize, maxFiles);
 }
 
 /** "GitHub rate-limited or forbade the request (403)" — one status → one
