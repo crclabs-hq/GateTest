@@ -520,7 +520,8 @@ test('_crawl: a navigation THROW (timeout / DNS failure) is "could not fetch", n
     assert.ok(!checks.some((c) => c.name === 'interactive-elements:broken-links'));
     const nc = checks.find((c) => c.name === 'interactiveElements:not-checked');
     assert.ok(nc && nc.notChecked === true, `expected not-checked, got: ${JSON.stringify(checks)}`);
-    assert.ok(nc.message.includes(message), 'the underlying failure must be disclosed');
+    assert.ok(!nc.message.includes(message), 'the raw failure is not part of the customer sentence');
+    assert.ok(String(nc.diagnostic).includes(message), 'the underlying failure is disclosed in diagnostic');
     assert.ok(checks.some((c) => c.name === 'interactive-elements:page-errors'), 'and disclosed as a page load failure');
   }
 });

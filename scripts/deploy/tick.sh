@@ -20,9 +20,9 @@ set -euo pipefail
 ENDPOINT="${1:?usage: tick.sh <endpoint-path>}"
 APP_DIR="${GATETEST_APP_DIR:-/opt/gatetest}"
 ENV_FILE="$APP_DIR/website/.env.local"
-# The service binds 10.0.1.1:3000 (see gatetest-web.service). Hit it directly
+# The service binds 127.0.0.1:3000 (infra/systemd/gatetest-web.service). Hit it directly
 # rather than looping out through the public hostname and back in.
-BASE="${GATETEST_TICK_BASE:-http://10.0.1.1:3000}"
+BASE="${GATETEST_TICK_BASE:-http://127.0.0.1:3000}"
 
 if [ ! -r "$ENV_FILE" ]; then
   echo "tick: cannot read $ENV_FILE" >&2

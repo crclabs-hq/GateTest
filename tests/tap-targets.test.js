@@ -142,18 +142,13 @@ describe('/testing page.tsx — CycleRow PR links', () => {
   });
 });
 
-describe('/changelog page.tsx — EntryRow + ModuleChip list', () => {
+describe('/changelog page.tsx — release notes (summaries and the history link)', () => {
   const file = path.join(APP, 'changelog', 'page.tsx');
   const src = read(file);
 
-  it('ModuleChip is sized', () => {
-    const m = src.match(/const cls = "([^"]+)";/);
-    assert.ok(m, 'ModuleChip cls not found in changelog/page.tsx');
-    assert.equal(isSized(m[1]), true, `cls = "${m[1]}"`);
-  });
-
-  it('the PR link and the commit sha link in each entry are sized', () => {
-    const count = (src.match(/inline-flex items-center min-h-6 hover:text-accent transition-colors/g) || []).length;
-    assert.equal(count, 2, `expected 2 sized links in EntryRow (PR + commit), found ${count}`);
+  it('every <summary> and the full-history link is sized', () => {
+    const tags = src.match(/<(?:summary|a) [^>]*className="[^"]+"/g) || [];
+    assert.ok(tags.length >= 3, `expected the summaries and the history link, found ${tags.length}`);
+    for (const t of tags) assert.equal(isSized(t.match(/className="([^"]+)"/)[1]), true, t);
   });
 });

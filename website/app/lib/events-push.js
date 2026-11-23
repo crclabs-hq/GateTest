@@ -44,6 +44,8 @@ const crypto = require('crypto');
 const { defaultBranchName } = require('./diff-scope');
 const { merjaxEnv } = require('./git-host-config');
 const { resendUndeliveredVerdict, validEventId } = require('./gluecron-callback');
+const { duplicateAnswer } = require('./events-push-duplicate');
+const { findPullRequestForHead, isRerequest } = require('./scan-pr-lookup');
 const { SUPERSEDES_MAX_LEN, QUEUE_REASON_MAX_LEN } = require('./scan-queue-store');
 
 // Backpressure threshold. Above this queue depth we 429.
@@ -278,6 +280,7 @@ async function processPushEvent({
   queueStore,
   fetchImpl,
   baseUrl,
+  lookupPullRequest = findPullRequestForHead,
 }) {
   const secret = merjaxEnv('EMITTER_SECRET', env);
   if (!secret) {
@@ -310,6 +313,14 @@ async function processPushEvent({
   }
   const payload = validation.payload;
   const sentEventId = parsed && typeof parsed === 'object' ? parsed.eventId : undefined;
+
+  // A re-request names no PR (Merjax sends `attempt`, not `pullRequestNumber`). The head we already
+  // scanned as a PR is that PR: carry its number so the scan is diff-scoped and coalesces with it.
+  // A push, or a re-request for a head never seen as a PR, stays PR-less.
+  if (payload.pullRequestNumber === null && isRerequest(parsed, payload)) {
+    const found = await lookupPullRequest(sql, { repository: payload.repository, sha: payload.sha, host: 'gluecron' });
+    if (found) payload.pullRequestNumber = found;
+  }
 
   // Backpressure — don't let the queue balloon past THRESHOLD.
   let depth = 0;
@@ -389,6 +400,8 @@ async function processPushEvent({
     // here (capped), so a transient refusal cannot block a merge for good.
     const resend = await resendUndeliveredVerdict({ eventId: payload.eventId, repository: payload.repository, sha: payload.sha, sql, queueStore, env, fetchImpl });
     const body = { duplicate: true, eventId: payload.eventId };
+    // The stored verdict or state, for the same repository only (events-push-duplicate.js).
+    Object.assign(body, await duplicateAnswer({ eventId: payload.eventId, repository: payload.repository, sql, queueStore }));
     if (resend.resent || resend.reason === 'resend-cap' || resend.status) body.callback = resend.resent ? 'delivered' : 'undelivered';
     return { status: 200, body };
   }

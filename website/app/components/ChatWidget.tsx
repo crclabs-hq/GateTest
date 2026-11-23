@@ -17,6 +17,7 @@ import { usePathname } from "next/navigation";
 import { SupportConversation } from "./support/SupportConversation";
 import { watchSupportOwner } from "./support/ownerWatch";
 import { chatHiddenOn } from "./chat-hidden";
+import { useLauncherAvoidance } from "./useLauncherAvoidance";
 
 
 export function ChatWidget() {
@@ -24,6 +25,9 @@ export function ChatWidget() {
   const [open, setOpen] = useState(false);
   const launcherRef = useRef<HTMLButtonElement | null>(null);
   const returnFocus = useRef(false);
+  // On a phone the closed launcher steps aside (never reflows the page) while it
+  // would cover a control or a text field has focus.
+  const away = useLauncherAvoidance(launcherRef, !open, pathname);
 
   // Every page, /support included (before the early return below): other
   // tabs' /api/auth/me reads can clear this tab's account copy.
@@ -53,6 +57,10 @@ export function ChatWidget() {
 
   return (
     <>
+      {/* The launcher is fixed over the page corner. On a phone it would sit on the last
+          control of every page, so the page gets room beneath its content for as long
+          as the launcher is drawn (the panel, when open, covers the screen anyway). */}
+      {!open && <style>{`@media (max-width: 639px) { body { padding-bottom: 5.5rem; } }`}</style>}
       {!open && (
         <button
           ref={launcherRef}
@@ -60,7 +68,10 @@ export function ChatWidget() {
           onClick={() => setOpen(true)}
           aria-label="Open support chat"
           aria-expanded={false}
-          className="fixed bottom-5 right-5 z-50 inline-flex items-center justify-center w-14 h-14 rounded-full bg-accent text-white shadow-lg hover:bg-accent-hover transition-all focus:outline-none focus-visible:ring-4 focus-visible:ring-accent/30 sm:bottom-6 sm:right-6"
+          data-chat-widget
+          inert={away}
+          aria-hidden={away || undefined}
+          className={`fixed right-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-50 inline-flex items-center justify-center w-11 h-11 rounded-full bg-accent text-white shadow-lg hover:bg-accent-hover transition-[opacity,transform,background-color] duration-200 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent/30 sm:bottom-6 sm:right-6 sm:w-14 sm:h-14 ${away ? "pointer-events-none translate-y-6 opacity-0 motion-reduce:translate-y-0" : ""}`}
         >
           <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden>
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />

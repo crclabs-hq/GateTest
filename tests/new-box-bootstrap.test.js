@@ -50,6 +50,7 @@ const HARDENING = [
   'infra/systemd/gatetest-tick.service.d-20-harden.conf',
   'infra/systemd/gatetest-watches.service.d-20-harden.conf',
   'infra/systemd/gatetest-estate-sweep.service.d-20-harden.conf',
+  'infra/systemd/gatetest-self-scan.service.d-20-harden.conf',
   'infra/systemd/gatetest-pull-deploy-onfailure.service.d-20-harden.conf',
 ];
 const OWN = [
@@ -198,6 +199,8 @@ describe('units and front door', () => {
     const d = read('infra/systemd/gatetest-pull-deploy.service.d-10-own-box.conf');
     assert.match(d, /PULL_DEPLOY_INPLACE=1/);
     assert.match(d, /GATETEST_WEB_HOST=127\.0\.0\.1/);
+    // The deploy drain's built-in default base is loopback; the drop-in pins it on the own box.
+    assert.match(d, /^Environment=GATETEST_TICK_BASE=http:\/\/127\.0\.0\.1:3000$/m);
   });
   it('the backup timer and the drill timer exist and call the installed script', () => {
     assert.match(read('infra/systemd/gatetest-db-backup.service'), /ExecStart=\/usr\/local\/sbin\/gatetest-db-backup\.sh$/m);
@@ -281,6 +284,7 @@ const SANDBOX_UNITS = {
   'infra/systemd/gatetest-tick.service.d-20-harden.conf': 'tick',
   'infra/systemd/gatetest-watches.service.d-20-harden.conf': 'tick',
   'infra/systemd/gatetest-estate-sweep.service.d-20-harden.conf': 'tick',
+  'infra/systemd/gatetest-self-scan.service.d-20-harden.conf': 'selfscan',
   'infra/systemd/gatetest-pull-deploy-onfailure.service.d-20-harden.conf': 'onfailure',
   'infra/systemd/gatetest-db-backup.service': 'backup',
   'infra/systemd/gatetest-db-verify.service': 'backup',

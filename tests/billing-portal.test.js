@@ -15,7 +15,7 @@ const Portal = require('../website/app/lib/billing-portal');
 const ledger = require('./helpers/schema-ledger');
 
 // The subscription stores' tables come from the migration runner (ADR-003): they ask the ledger.
-beforeEach(() => ledger.at(1));
+beforeEach(() => ledger.at(11)); // mcp_subscriptions key columns are migration 0011
 afterEach(() => ledger.reset());
 
 /** Fake Neon tagged-template sql — same recorder pattern as the store tests. */

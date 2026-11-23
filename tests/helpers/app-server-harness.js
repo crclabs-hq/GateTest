@@ -1,0 +1,113 @@
+'use strict';
+// Drives the REAL src/app-server.js webhook handler with no network: https
+// (GitHub API) and child_process.execFileSync (git clone, the scan child) are
+// replaced BEFORE the server loads, and every GitHub request is recorded. Used
+// by tests/app-server-commit-status.test.js (the truth table through the real
+// handler, Doctrine 3/10).
+const http = require('node:http');
+const https = require('node:https');
+const crypto = require('node:crypto');
+const childProcess = require('node:child_process');
+const path = require('node:path');
+const fs = require('node:fs');
+const { LATEST_JSON_REPORT } = require('../../src/core/report-paths');
+
+const SECRET = 'harness-secret';
+const SHA = 'a'.repeat(40);
+const calls = [];
+let scenario = null;
+
+/** A JSON report as bin/gatetest.js writes it (json-reporter.js), overridable per row. */
+function report(o = {}) {
+  const failed = o.failed || 0;
+  return {
+    gatetest: { gateStatus: o.gateStatus || 'PASSED' },
+    summary: {
+      duration: 10,
+      checks: { passed: o.passed === undefined ? 40 : o.passed, failed, total: (o.passed === undefined ? 40 : o.passed) + failed, infoFindings: 0 },
+      modules: { passed: o.modulesPassed === undefined ? 10 : o.modulesPassed, total: o.modulesTotal || 10 },
+      budget: o.budget || null,
+      deferred: o.deferred || [],
+      skippedNotChecked: o.skippedNotChecked || [],
+      notChecked: o.notChecked || [],
+      nothingChecked: o.nothingChecked === true,
+    },
+    results: o.results || [],
+    failures: o.failures || [],
+  };
+}
+
+function fakeExec(file, args) {
+  if (!scenario) throw new Error('no scenario');
+  if (file === 'git') {
+    if (scenario.cloneThrows) throw new Error('clone failed');
+    return '';
+  }
+  const dir = args[args.indexOf('--report-dir') + 1];
+  if (scenario.report) fs.writeFileSync(path.join(dir, LATEST_JSON_REPORT), JSON.stringify(scenario.report));
+  return scenario.output || '';
+}
+
+function fakeRequest(options, cb) {
+  const listeners = {};
+  let body = '';
+  const req = {
+    on(ev, fn) { listeners[ev] = fn; return req; },
+    write(b) { body += b; },
+    end() {
+      const parsed = body ? JSON.parse(body) : null;
+      calls.push({ method: options.method, path: options.path, body: parsed });
+      let status = 200; let data = {};
+      if (/access_tokens$/.test(options.path)) { status = 201; data = { token: 'tok' }; }
+      else if (/\/comments/.test(options.path)) data = options.method === 'GET' ? [] : { id: 1 };
+      const res = { statusCode: status, on(ev, fn) { if (ev === 'data') fn(Buffer.from(JSON.stringify(data))); if (ev === 'end') setImmediate(fn); return res; } };
+      setImmediate(() => cb(res));
+    },
+  };
+  return req;
+}
+
+let loaded = null;
+function load() {
+  if (loaded) return loaded;
+  const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  Object.assign(process.env, {
+    GATETEST_APP_ID: '1', GATETEST_WEBHOOK_SECRET: SECRET, PORT: String(port),
+    GATETEST_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+  });
+  https.request = fakeRequest;
+  childProcess.execFileSync = fakeExec;
+  const server = require('../../src/app-server.js');
+  loaded = { port, server: server && server.server };
+  return loaded;
+}
+
+function post(port, event, payload) {
+  const body = JSON.stringify(payload);
+  const sig = 'sha256=' + crypto.createHmac('sha256', SECRET).update(body).digest('hex');
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname: '127.0.0.1', port, path: '/webhook', method: 'POST', headers: { 'x-github-event': event, 'x-hub-signature-256': sig, 'Content-Length': Buffer.byteLength(body) } }, (res) => { res.resume(); res.on('end', resolve); });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+const statuses = () => calls.filter((c) => /\/statuses\//.test(c.path)).map((c) => c.body);
+
+/** Deliver one event under `sc` and answer the statuses posted (interim + final). */
+async function run(sc, event = 'push', waitMs = 4000) {
+  const { port } = load();
+  scenario = sc; calls.length = 0;
+  const payload = event === 'push'
+    ? { installation: { id: 1 }, repository: { name: 'r', owner: { login: 'o' } }, after: SHA, ref: 'refs/heads/main' }
+    : { action: 'opened', installation: { id: 1 }, repository: { name: 'r', owner: { login: 'o' } }, pull_request: { number: 7, head: { sha: SHA, ref: 'feat' } } };
+  await post(port, event, payload);
+  const end = Date.now() + waitMs;
+  while (Date.now() < end && !statuses().some((s) => s.state !== 'pending')) await new Promise((r) => setTimeout(r, 25));
+  return { statuses: statuses(), calls: calls.slice() };
+}
+
+const finalStatus = (r) => r.statuses.filter((s) => s.state !== 'pending').pop() || null;
+
+module.exports = { report, run, finalStatus, load };

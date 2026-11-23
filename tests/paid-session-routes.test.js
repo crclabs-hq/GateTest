@@ -37,6 +37,10 @@ let stripe; let claimTable; let calls; let state; let restore;
 function claimsSql() {
   return async (strings, ...v) => {
     const text = strings.join('?').replace(/\s+/g, ' ').trim();
+    // The stored scan the paid fix is bound to (paid-fix-worklist.js): one finding, the one fixBody() names.
+    if (text.startsWith('SELECT repo_url, status, results FROM scans')) {
+      return [{ repo_url: A, status: 'completed', results: [{ name: 'm', status: 'failed', findings: [{ rule: 'r', severity: 'error', message: 'x', file: 'a.js', line: null }] }] }];
+    }
     if (text.startsWith('INSERT INTO paid_session_claims')) {
       const [sid, kind, target, tier, max, stale] = v;
       const k = `${sid}|${kind}`; const row = claimTable.get(k);
@@ -69,11 +73,11 @@ function patchStripe() {
         const store = m[1] === 'checkout/sessions' ? stripe.sessions : stripe.pis;
         if (opts.method === 'POST') {
           for (const [k, val] of new URLSearchParams(body)) { const mm = /^metadata\[(.+)\]$/.exec(k); if (mm && store[m[2]]) store[m[2]].metadata[mm[1]] = val; }
-          return store[m[2]] || {};
+          return store[m[2]] ? { id: m[2], ...store[m[2]] } : {};
         }
-        return store[m[2]] || {};
+        return store[m[2]] ? { id: m[2], ...store[m[2]] } : {};
       };
-      const res = new EventEmitter();
+      const res = new EventEmitter(); res.statusCode = 200; // a real reply carries a status; the shared lookup reads it
       setImmediate(() => { cb(res); res.emit('data', Buffer.from(JSON.stringify(answer()))); res.emit('end'); });
     };
     return req;
@@ -111,14 +115,14 @@ function installDoubles() {
 }
 
 const req = (body) => ({ json: async () => body, headers: new Headers(), url: 'http://localhost/api/scan/x' });
-const session = (over = {}) => ({ payment_intent: 'pi_1', customer_email: 'buyer@example.com', metadata: { tier: 'scan_fix', repo_url: A }, ...over });
-const pi = (over = {}) => ({ status: 'succeeded', metadata: { tier: 'scan_fix', repo_url: A }, ...over });
+const session = (over = {}) => ({ id: 'cs_1', payment_intent: 'pi_1', customer_email: 'buyer@example.com', metadata: { tier: 'scan_fix', repo_url: A }, ...over });
+const pi = (over = {}) => ({ id: 'pi_1', status: 'succeeded', metadata: { tier: 'scan_fix', repo_url: A }, ...over });
 const fixBody = (over = {}) => ({ repoUrl: A, sessionId: 'cs_1', tier: 'scan_fix', issues: [{ file: 'a.js', issue: 'x', module: 'm' }], ...over });
 
 beforeEach(() => {
   process.env.STRIPE_SECRET_KEY = 'sk_test_fake_never_sent';
   process.env.ANTHROPIC_API_KEY = 'sk-ant-fake-never-sent'; // the route 503s without one; no model call is reachable here (https.request is a double)
-  delete process.env.DATABASE_URL; delete process.env.GITHUB_TOKEN; delete process.env.GATETEST_GITHUB_TOKEN;
+  process.env.DATABASE_URL = 'postgres://stub.invalid/none'; delete process.env.GITHUB_TOKEN; delete process.env.GATETEST_GITHUB_TOKEN;
   calls = { resolveRepoAuth: [], loadRepoFiles: [], installation: [], offHost: [] };
   state = { admin: false, gate: null, readFails: false };
   stripe = { sessions: { cs_1: session() }, pis: { pi_1: pi() } };

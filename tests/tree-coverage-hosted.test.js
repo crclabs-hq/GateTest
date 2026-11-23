@@ -70,8 +70,8 @@ describe('hosted scan over a partial tree', () => {
   it('the verdict says WHY the read was partial when the archive failed; silent when no reason is given', () => {
     const base = { status: 'complete', modules: [], findings: [], findingSummary: { total: 0 }, coverageTruncated: true, filesAnalysed: 200, filesInRepo: 6512 };
     const withWhy = treeCoverageOf({ ...base, coverageReason: 'git-host archive for o/r@HEAD not found (404)' });
-    assert.match(withWhy.sentence, /200 of 6512 files read \(the whole-repository archive was not used: git-host archive for o\/r@HEAD not found \(404\)\)/);
-    assert.strictEqual(withWhy.reason, 'git-host archive for o/r@HEAD not found (404)');
+    assert.match(withWhy.sentence, /200 of 6512 files read \(the whole-repository archive was not used: the git host answered HTTP 404\)/);
+    assert.strictEqual(withWhy.reason, 'the git host answered HTTP 404', 'the reason is customer text; the fetch error stays in the server log');
     const without = treeCoverageOf(base);
     assert.doesNotMatch(without.sentence, /archive was not used/);
   });

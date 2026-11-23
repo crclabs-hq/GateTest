@@ -30,7 +30,9 @@
  */
 
 import { NextRequest } from "next/server";
-import { resolveFullReportAccess } from "@/app/lib/full-report-auth";
+import { checkFullReportAccessState } from "@/app/lib/full-report-auth";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { paymentNotCheckedBody, PAYMENT_NOT_CHECKED_HEADERS } = require("@/app/lib/payment-not-checked.js");
 import { gateRuntimeScan } from "@/app/lib/web-runtime-gate";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { buildModuleEndEvent } = require("@/app/lib/scan-stream-events") as {
@@ -54,6 +56,9 @@ const { probeTls } = require("@/app/lib/site-grade-probe") as {
   probeTls: (targetUrl: string, opts?: { timeoutMs?: number }) => Promise<{ status: string; reason?: string }>;
 };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
+import { publicError } from "@/app/lib/api-error";
+import { customerNotCheckedList, customerModuleChecks } from "@/app/lib/not-checked-copy";
+import { customerReason } from "@/app/lib/not-checked-copy";
 
 // GT-F.43: the per-request session auth validator, ONE definition imported by
 // all four hosted URL-scan routes (web + wp, JSON + stream).
@@ -120,7 +125,15 @@ export async function POST(req: NextRequest) {
   // This streaming route previously didn't check admin status OR payment
   // at all: `const fullReport = Boolean(body.fullReport)` let any caller
   // unlock the paid report for free. See full-report-auth.ts.
-  const fullReport = await resolveFullReportAccess(req, body);
+  const access = await checkFullReportAccessState(req, body);
+  // A payment lookup that could not be made is NOT "unpaid": answer 503 (never the
+  // preview, never 402/403), with nothing paid in the body, and let the client retry.
+  if (access.access === "not_checked") {
+    return new Response(JSON.stringify(paymentNotCheckedBody()), {
+      status: 503, headers: { "Content-Type": "application/json", ...PAYMENT_NOT_CHECKED_HEADERS },
+    });
+  }
+  const fullReport = access.access === "granted";
   const sanitizedAuth = sanitizeAuth(body.auth);
   if (sanitizedAuth && "error" in sanitizedAuth) {
     return new Response(JSON.stringify({ error: sanitizedAuth.error }), {
@@ -232,7 +245,7 @@ export async function POST(req: NextRequest) {
             // process locally below.
             if (event === "module:start" || event === "module:skip") {
               const p = payload as { module?: string; name?: string; skipped?: string };
-              send(event, { module: p.module || p.name || "unknown", skipped: p.skipped });
+              send(event, { module: p.module || p.name || "unknown", skipped: p.skipped === undefined ? undefined : customerReason(p.skipped, p.module || p.name) });
               return;
             }
             if (event === "module:end") {
@@ -329,10 +342,10 @@ export async function POST(req: NextRequest) {
           // module:end above) must survive into the completed report and
           // the share-link payload, which is this same `complete` event's
           // JSON re-encoded — before this fix only the bare name did.
-          notCheckedReasons: moduleCoverage.notChecked,
+          notCheckedReasons: customerNotCheckedList(moduleCoverage.notChecked),
           // Free regardless of `preview` — check NAMES are not the paid
           // part, only the fix guidance in `findings[].body` is (item 4).
-          moduleChecks,
+          moduleChecks: customerModuleChecks(moduleChecks),
           // Issue #661 — the engine build stamp, the SAME value
           // `/api/platform-status` reports as `commit`. Carried so a
           // customer's client-side per-URL snapshot (UrlScanFlow.tsx) can
@@ -351,7 +364,7 @@ export async function POST(req: NextRequest) {
           } : null,
         });
       } catch (err) {
-        send("error", { error: err instanceof Error ? err.message : "Unexpected scan failure" });
+        send("error", publicError(err, "scan_failed", "scan stream"));
       } finally {
         process.exitCode = previousExitCode;
         try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* error-ok — temp workspace cleanup; a leftover dir cannot change the scan result */ }

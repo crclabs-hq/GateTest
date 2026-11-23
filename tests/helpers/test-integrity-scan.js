@@ -5,6 +5,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const zlib = require('node:zlib');
+const crypto = require('node:crypto');
 const { execFileSync, spawnSync } = require('node:child_process');
 
 const { makeTempDir, removeTempDir } = require('./tmp-dir');
@@ -59,15 +61,23 @@ function repoWith(base, head, subject) {
   const dir = makeTempDir('gt-ti-');
   try {
     const git = (...a) => execFileSync('git', [...GIT_FLAGS, ...a], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    git('init', '-q', '-b', 'main');
+    // The repo is written straight into .git (loose objects, refs, HEAD): the same two commits git would hold after init / add /
+    // commit / update-ref / checkout / add / commit, with no process spawned (7 spawns per repo, measured 2026-11-21, ~15 ms each).
+    const gitDir = path.join(dir, '.git');
+    fs.mkdirSync(path.join(gitDir, 'refs', 'heads'), { recursive: true });
+    fs.mkdirSync(path.join(gitDir, 'refs', 'remotes', 'origin'), { recursive: true });
+    fs.writeFileSync(path.join(gitDir, 'config'), '[core]\n\trepositoryformatversion = 0\n\tbare = false\n');
     put(dir, base);
-    git('add', '-A');
-    git('commit', '-q', '-m', 'base');
-    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
-    git('checkout', '-q', '-b', 'topic');
     put(dir, head);
-    git('add', '-A');
-    git('commit', '-q', '-m', subject);
+    const baseFiles = { ...base };
+    const headFiles = { ...base };
+    for (const [rel, content] of Object.entries(head)) { if (content === null) delete headFiles[rel]; else headFiles[rel] = content; }
+    const baseCommit = writeCommit(gitDir, writeTree(gitDir, baseFiles), null, 'base');
+    const headCommit = writeCommit(gitDir, writeTree(gitDir, headFiles), baseCommit, subject);
+    fs.writeFileSync(path.join(gitDir, 'refs', 'heads', 'main'), `${baseCommit}\n`);
+    fs.writeFileSync(path.join(gitDir, 'refs', 'remotes', 'origin', 'main'), `${baseCommit}\n`);
+    fs.writeFileSync(path.join(gitDir, 'refs', 'heads', 'topic'), `${headCommit}\n`);
+    fs.writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/heads/topic\n');
     return { dir, git };
   } catch (err) {
     removeTempDir(dir);
@@ -75,11 +85,45 @@ function repoWith(base, head, subject) {
   }
 }
 
+/** Store one loose object and return its id. */
+function writeObject(gitDir, type, body) {
+  const buf = Buffer.concat([Buffer.from(`${type} ${body.length}\0`), body]);
+  const id = crypto.createHash('sha1').update(buf).digest('hex');
+  const target = path.join(gitDir, 'objects', id.slice(0, 2), id.slice(2));
+  if (!fs.existsSync(target)) {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, zlib.deflateSync(buf));
+  }
+  return id;
+}
+
+/** The tree object of `files` (path -> content): nested trees, entries in git's order (a directory sorts as `name/`). */
+function writeTree(gitDir, files) {
+  const entries = new Map(); // name -> { blob } | { dir: files of that dir }
+  for (const [rel, content] of Object.entries(files)) {
+    const slash = rel.indexOf('/');
+    if (slash < 0) { entries.set(rel, { id: writeObject(gitDir, 'blob', Buffer.from(content)), mode: '100644' }); continue; }
+    const name = rel.slice(0, slash);
+    if (!entries.has(name)) entries.set(name, { sub: {}, mode: '40000' });
+    entries.get(name).sub[rel.slice(slash + 1)] = content;
+  }
+  const rows = [...entries].map(([name, e]) => ({ name, mode: e.mode, id: e.sub ? writeTree(gitDir, e.sub) : e.id }));
+  const key = (r) => Buffer.from(r.mode === '40000' ? `${r.name}/` : r.name);
+  rows.sort((x, y) => Buffer.compare(key(x), key(y)));
+  return writeObject(gitDir, 'tree', Buffer.concat(rows.map((r) => Buffer.concat([Buffer.from(`${r.mode} ${r.name}\0`), Buffer.from(r.id, 'hex')]))));
+}
+
+function writeCommit(gitDir, tree, parent, message) {
+  const who = 't <t@t> 0 +0000';
+  const text = `tree ${tree}\n${parent ? `parent ${parent}\n` : ''}author ${who}\ncommitter ${who}\n\n${message}\n`;
+  return writeObject(gitDir, 'commit', Buffer.from(text));
+}
+
 /**
  * Run the detector's pattern engine on a REAL repo's range, exactly as
  * `--diff` / `--pr` do: the detector reads the diff against origin/main
  * itself, then the commit log for a fix-shaped subject. Returns the failed
- * checks. About 17 process spawns per call (measured 2026-10-28), so this is
+ * checks. About 5 process spawns per call (the detector's own git reads; was 17 until the repo was written without git, 2026-11-21), so this is
  * the integration control and the cases about what git says; the rest use
  * `scan` below.
  */
@@ -91,6 +135,8 @@ async function scanThroughGit(base, head, { subject = 'Tweaks' } = {}) {
     removeTempDir(dir);
   }
 }
+// A diff is a pure function of (base, head): a case that repeats an earlier fixture reads the earlier text (261 calls, 186 distinct, measured 2026-11-21).
+const diffMemo = new Map();
 
 /** The diff a real repo gives for the same change: `git diff origin/main..HEAD`, as the detector asks for it. */
 function repoDiffOf(base, head) {
@@ -109,6 +155,12 @@ function repoDiffOf(base, head) {
  * the detector asks for. No repo, no commits.
  */
 function diffOf(base, head) {
+  const key = JSON.stringify([base, head]);
+  if (!diffMemo.has(key)) diffMemo.set(key, diffNoIndex(base, head));
+  return diffMemo.get(key);
+}
+
+function diffNoIndex(base, head) {
   const dir = makeTempDir('gt-ti-diff-');
   try {
     put(path.join(dir, 'a'), base);
