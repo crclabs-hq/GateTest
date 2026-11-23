@@ -52,7 +52,7 @@ const IMPORTANT = [
   { name: "TALLRIG_API_TOKEN", why: "pairs with TALLRIG_BASE_URL — Tallrig rejects unauthenticated dispatch" },
   { name: "TALLRIG_DISPATCH_SECRET", why: "pairs with TALLRIG_BASE_URL — signs outbound jobs and verifies Tallrig's result callbacks" },
   { name: "TALLRIG_PUSH_SECRET", why: "Tallrig's deploy-event push to POST /api/integrations/tallrig/events is refused with 503 — the admin never hears about Tallrig-side deploys. Issued by Tallrig when the push endpoint is registered" },
-  { name: "GATETEST_RECIPE_STORE_TOKEN", why: "fix-recipe WRITES (PUT /api/recipes) are refused with 503 until set — the flywheel cannot learn from CLI fixes; must equal the token CLI users set as GATETEST_RECIPE_STORE_TOKEN" },
+  { name: "GATETEST_RECIPE_STORE_TOKEN", why: "fix-recipe WRITES (PUT) and READS (GET /api/recipes) are refused with 503 until set (reads answer 401 without it; the feed is never public) — the flywheel cannot learn from CLI fixes; must equal the token CLI users set as GATETEST_RECIPE_STORE_TOKEN" },
   // ── Gluecron: the PREFERRED git host (Craig 2026-08-29 — customers may use
   // GitHub, but we steer them to Gluecron). These were classified "purely
   // optional" while GitHub was the only door, which is no longer true: this
