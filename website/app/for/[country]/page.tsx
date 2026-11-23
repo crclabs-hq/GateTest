@@ -11,6 +11,7 @@ import {
 import "../../home.css";
 import "../../home-lower.css";
 import "../country.css";
+import "../country-personal.css";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
@@ -20,10 +21,14 @@ import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 import { breadcrumbSchema, faqSchema } from "@/app/lib/seo/schema";
 import { proof, MEASURED_ON, ticked } from "@/app/components/home/home-data";
 import { HomeHeld } from "@/app/components/home/HomeHeld";
-import { HomeAnswers } from "@/app/components/home/HomeAnswers";
 import { HomeWhere } from "@/app/components/home/HomeWhere";
 import { Runs } from "@/app/preview/_components/Runs";
 import { countryFaq, countryMetadata } from "./seo";
+import { getProfile, formatDate } from "../profiles";
+import { Journey } from "../_parts/Journey";
+import { Stacks } from "../_parts/Stacks";
+import { BuiltWithYou } from "../_parts/BuiltWithYou";
+import { EnterpriseBand } from "../_parts/EnterpriseBand";
 
 interface PageParams {
   params: Promise<{ country: string }>;
@@ -59,23 +64,22 @@ const CAPABILITIES = [
   { title: "Supply chain", line: "A live advisory lookup for every pinned dependency in your lockfiles, malicious-package reports included.", href: "/modules/cve-feed", tag: "cveFeed" },
   { title: "Injection and taint", line: "User input followed to dangerous sinks, across files and module boundaries.", href: "/modules/cross-file-taint", tag: "crossFileTaint" },
   { title: "Accessibility", line: "A WCAG 2.2 automated audit: missing alt text, ARIA labels, keyboard traps and heading hierarchy.", href: "/modules/accessibility", tag: "accessibility" },
-  { title: "Performance", line: "Dependency count, bundle size and image optimisation checks.", href: "/modules/performance", tag: "performance" },
+  { title: "Performance", line: "Dependency count, bundle size and image optimisation checks.", usLine: "Dependency count, bundle size and image optimization checks.", href: "/modules/performance", tag: "performance" },
   { title: "AI-written code", line: "Unfinished work dressed as done: empty bodies, fake-success functions, filler copy and generated-UI tells.", href: "/no-slop", tag: "noSlop" },
 ];
 
-const STEPS = [
-  { title: "Connect", line: "Install the GitHub App, or run the CLI from any pipeline. Merjax repositories connect the same way." },
-  { title: "Scan every pull request", line: "The gate runs on each change and posts a commit status and a comment with the verdict." },
-  { title: "Read the report, merge the fix", line: "Every finding names the file, the line and the rule. The report is signed, and the Scan + Fix tier opens a fix pull request for you to review." },
-];
 
 export default async function CountryPage({ params }: PageParams) {
   const { country } = await params;
   const data = getCountryBySlug(country);
-  if (!data) notFound();
+  const profile = getProfile(country);
+  if (!data || !profile) notFound();
 
   const faq = countryFaq(data);
+  const org = data.ogLocale === "en_US" || data.ogLocale === "en_CA" ? "organization" : "organisation";
+  const us = org === "organization";
   const s = proof.scan;
+  const measuredOn = formatDate(MEASURED_ON, profile.dateLocale);
   const tableRows = data.complianceBullets.slice(0, 3);
   // off-by-default: 2026-11-19 launch badges are a public claim that is true only after a launch happens (class d); docs/ops/FEATURE-SWITCHES.md
   const showLaunchBadges = process.env.NEXT_PUBLIC_LAUNCH_HN === "1";
@@ -119,13 +123,12 @@ export default async function CountryPage({ params }: PageParams) {
           </nav>
           <div className="fc-prod-grid">
             <div className="fc-prod-copy">
-              <p className="fc-eyebrow">GateTest &middot; {data.name}</p>
-              <h1 className="fc-h1">One gate for every pull request.</h1>
-              <p className="fc-lede">
-                Security, supply chain, accessibility, performance and AI-written code, checked before merge. {MODULE_COUNT} modules, one verdict, and a plain list of anything the scan could not check.
-              </p>
+              <p className="fc-eyebrow">{profile.eyebrow}</p>
+              <h1 className="fc-h1">{profile.headline}</h1>
+              <p className="fc-lede">{profile.lede}</p>
+              <p className="fc-sub">{MODULE_COUNT} modules, one verdict, and a plain list of anything the scan could not check.</p>
               <div className="fc-acts">
-                <ScanCta href="/scan" className="btn-cta hm-btn" label="Run a scan" />
+                <ScanCta href="/scan" className="btn-cta hm-btn" label="Scan your repository free" />
                 <a href="#held" className="btn-secondary hm-btn">See a real report</a>
               </div>
             </div>
@@ -148,13 +151,17 @@ export default async function CountryPage({ params }: PageParams) {
                   </li>
                 ))}
               </ul>
-              <p className="fc-live-note">Measured {MEASURED_ON} with GateTest {proof.engineVersion}.</p>
+              <p className="fc-live-note">Measured {measuredOn} with GateTest {proof.engineVersion}.</p>
             </div>
           </div>
         </div>
       </header>
 
-      <section className="fc-sec fc-sec-first" aria-labelledby="fc-catch">
+      <Journey org={org} />
+      <HomeHeld />
+      <Stacks modules={profile.stackModules} note={profile.stackNote} />
+
+      <section className="fc-sec" aria-labelledby="fc-catch">
         <div className="hm-in">
           <h2 id="fc-catch" className="fc-h2 font-display">What it catches</h2>
           <p className="fc-intro">Each check names the file, the line and the rule. Open one to see what it looks for.</p>
@@ -163,7 +170,7 @@ export default async function CountryPage({ params }: PageParams) {
               <li key={c.tag}>
                 <Link href={c.href}>
                   <h3>{c.title}</h3>
-                  <p>{c.line}</p>
+                  <p>{us && "usLine" in c ? c.usLine : c.line}</p>
                   <code className="fc-mod">{c.tag}</code>
                 </Link>
               </li>
@@ -172,35 +179,23 @@ export default async function CountryPage({ params }: PageParams) {
         </div>
       </section>
 
-      <section className="fc-sec" aria-labelledby="fc-how">
-        <div className="hm-in">
-          <h2 id="fc-how" className="fc-h2 font-display">How it works</h2>
-          <ol className="fc-steps hm-plate">
-            {STEPS.map((st) => (
-              <li key={st.title}>
-                <h3>{st.title}</h3>
-                <p>{st.line}</p>
-              </li>
-            ))}
-          </ol>
-          <p className="fc-cmd"><span>Or from a terminal:</span> <code>{CLI_QUICK_COMMAND}</code></p>
-        </div>
-      </section>
 
-      <HomeHeld />
-      <HomeAnswers />
+      <BuiltWithYou teamLine={profile.teamLine} zoneNote={profile.zoneNote} />
 
       <HomeWhere>
         <Runs />
       </HomeWhere>
       <div className="hm-in"><p className="hm-note">Using Merjax? Connect a Merjax repository the same way: <a href={MERJAX_URL} rel="noopener noreferrer">merjax.com</a>.</p></div>
 
-      <section className="fc-sec" aria-labelledby="fc-built">
+      <section className="fc-sec fc-obl" aria-labelledby="fc-built">
         <div className="hm-in">
           <details className="fc-built hm-plate">
-            <summary id="fc-built">Built for teams in {data.name}<span className="fc-built-reg">{data.primaryRegulation}</span></summary>
+            <summary id="fc-built">Your obligations, mapped<span className="fc-built-reg">{data.primaryRegulation}</span></summary>
             <div className="fc-built-body">
               <p>{data.whyGateTestFits}</p>
+              {profile.regulationPages.length > 0 && (
+                <p>Read more: {profile.regulationPages.map((r, i) => (<span key={r.slug}>{i > 0 ? ", " : ""}<Link href={`/regulation/${r.slug}`}>{r.label}</Link></span>))}.</p>
+              )}
               <div className="fc-tablewrap">
                 <table className="fc-table">
                   <caption className="sr-only">GateTest checks mapped to {data.name} rules</caption>
@@ -248,6 +243,8 @@ export default async function CountryPage({ params }: PageParams) {
           </div>
         </div>
       </section>
+
+      <EnterpriseBand line={profile.enterpriseLine} />
 
       <section className="fc-close" aria-labelledby="fc-close">
         <div className="hm-in">

@@ -4,6 +4,11 @@ import { COUNTRIES } from "./countries";
 import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import "../home.css";
 import "./country.css";
+import "./country-personal.css";
+import { getProfile } from "./profiles";
+import { Journey } from "./_parts/Journey";
+import { BuiltWithYou } from "./_parts/BuiltWithYou";
+import { EnterpriseBand } from "./_parts/EnterpriseBand";
 import { FcImage } from "./FcImage";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
@@ -70,9 +75,9 @@ export default function ForIndex() {
             </ol>
           </nav>
           <div className="fc-hero-body">
-            <h1 className="fc-h1">GateTest for your market and your stack</h1>
+            <h1 className="fc-h1">Built for the team you are, wherever you ship.</h1>
             <p className="fc-lede">
-              {MODULE_COUNT} modules, one scan. Pick the country or stack closest to yours: same engine, framed for the rules you answer to.
+              One scan on every pull request, from your first command to an organization-wide record. Pick your country or stack and start from what teams like yours ship.
             </p>
             <div className="fc-acts">
               <ScanCta href="/scan" className="btn-cta hm-btn" label="Run a scan" />
@@ -85,18 +90,21 @@ export default function ForIndex() {
       <section className="fc-sec fc-sec-first" aria-labelledby="fc-countries">
         <div className="hm-in">
           <h2 id="fc-countries" className="fc-h2 font-display">By country</h2>
-          <p className="fc-intro">Each page ties GateTest modules to named clauses, with a link to the regulator or the legislation for each one.</p>
-          <ul className="fc-index hm-plate">
-            {COUNTRIES.map((c) => (
-              <li key={c.slug}>
-                <Link href={`/for/${c.slug}`}>
-                  <span className="fc-index-code">{c.flag}</span>
-                  <span className="fc-index-name">{c.name}</span>
-                  <span className="fc-index-reg">{c.primaryRegulation}</span>
-                  <span className="fc-index-go" aria-hidden="true">&rarr;</span>
-                </Link>
-              </li>
-            ))}
+          <p className="fc-intro">Each page speaks to teams there: the stacks to start with, a path from first scan to enterprise, and your local rules mapped at the end, each with a link to the regulator or the legislation.</p>
+          <ul className="fc-cards">
+            {COUNTRIES.map((c) => {
+              const prof = getProfile(c.slug);
+              return (
+                <li key={c.slug} className="hm-plate">
+                  <Link href={`/for/${c.slug}`}>
+                    <span className="fc-index-code">{c.flag}</span>
+                    <h3>{c.name}</h3>
+                    <p>{prof ? prof.headline : c.primaryRegulation}</p>
+                    <span className="fc-card-go">See the {c.name} page<span aria-hidden="true"> &rarr;</span></span>
+                  </Link>
+                </li>
+              );
+            })}
           </ul>
         </div>
       </section>
@@ -119,6 +127,10 @@ export default function ForIndex() {
           </ul>
         </div>
       </section>
+
+      <Journey />
+      <BuiltWithYou teamLine="Your repository, your pull requests, your pace. Here is how any team gets involved." zoneNote="The CLI and the GitHub Action run when your pipeline runs, in whatever time zone you work." />
+      <EnterpriseBand line="Rolling GateTest out across an organization? Enterprise is contact-based: org-wide scanning, signed reports and the compliance evidence pack, scoped with you." />
 
       <section className="fc-sec" aria-labelledby="fc-run">
         <div className="hm-in">
