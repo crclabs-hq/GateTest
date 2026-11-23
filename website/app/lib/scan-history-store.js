@@ -23,11 +23,16 @@
 const crypto = require('crypto');
 
 const { assertSchema, requireSchema } = require('./migrate/require-schema');
+const { completenessOf } = require('./health-score');
 
 const REPO_HASH_SALT = 'gatetest:scan_history:v1';
 
-/** Migration 0008 added scan_history.visibility; every read and write of it needs the ledger at this version. */
-const VISIBILITY_SCHEMA_VERSION = 8;
+/**
+ * Migration 0008 added scan_history.visibility; 0009 added repo_visibility_marks (a repository the host said went
+ * private, public-to-unknown, deleted, renamed or transferred). Every read and write of either needs the ledger here.
+ */
+const VISIBILITY_SCHEMA_VERSION = 9;
+
 
 /**
  * The visibility a row is stored with. ONLY the literal 'public' (the host's own signed statement,
@@ -35,6 +40,18 @@ const VISIBILITY_SCHEMA_VERSION = 8;
  */
 function storedVisibility(v) {
   return v === 'public' ? 'public' : 'private';
+}
+
+/**
+ * What a row is stored with: the visibility and the time the host stated it. The read compares marks to that time
+ * (not to the insert time), so it is race-free: a mark landing at any moment after the statement blocks the row,
+ * with no check-then-insert window. A public statement with no usable time is stored private (fail closed).
+ */
+function storedVisibilityAt(visibility, observedAt) {
+  const t = observedAt instanceof Date ? observedAt : new Date(observedAt);
+  const known = observedAt !== undefined && observedAt !== null && !Number.isNaN(t.getTime());
+  const vis = storedVisibility(visibility) === 'public' && known ? 'public' : 'private';
+  return { visibility: vis, observedAt: known ? t.toISOString() : null };
 }
 
 /**
@@ -102,6 +119,9 @@ async function ensureScanHistoryTable(sql) {
  * @param {number} [opts.durationMs]
  * @param {Array}  [opts.modules] - array of { name, status, issues } — stored as module_summary
  * @param {string} [opts.visibility] - 'public' only when the host stated it; anything else is stored private
+ * @param {string|Date} [opts.visibilityObservedAt] - when that statement was made (the job's enqueue time). Public
+ *   needs it: a repository marked at or after it is not public, however late the scan finishes (a scan that outlives a
+ *   privatize event must not re-open the repository). Public without a usable time is stored private.
  * @returns {Promise<{id: number|null}>}
  */
 async function saveScanResult(opts) {
@@ -114,6 +134,7 @@ async function saveScanResult(opts) {
     durationMs = null,
     modules = [],
     visibility,
+    visibilityObservedAt,
   } = opts;
 
   if (typeof sql !== 'function') throw new Error('saveScanResult: sql is required');
@@ -139,10 +160,11 @@ async function saveScanResult(opts) {
   await ensureScanHistoryTable(sql);
 
   const json = JSON.stringify(moduleSummary);
+  const stored = storedVisibilityAt(visibility, visibilityObservedAt);
   const rows = (await visibilityColumnReady())
     ? await sql`
-    INSERT INTO scan_history (repo_hash, tier, total_issues, total_modules, duration_ms, module_summary, visibility)
-    VALUES (${repoHash}, ${tier}, ${totalIssues}, ${totalModules}, ${durationMs}, ${json}::jsonb, ${storedVisibility(visibility)})
+    INSERT INTO scan_history (repo_hash, tier, total_issues, total_modules, duration_ms, module_summary, visibility, visibility_observed_at)
+    VALUES (${repoHash}, ${tier}, ${totalIssues}, ${totalModules}, ${durationMs}, ${json}::jsonb, ${stored.visibility}, ${stored.observedAt})
     RETURNING id
   `
     : await sql`
@@ -164,7 +186,7 @@ async function saveScanResult(opts) {
  * swallowed. A scan with no module list is not recorded (a row with no
  * summary could not be told from a full scan by the digest).
  */
-async function recordCompletedScan({ sql, repoUrl, tier, scanResult, visibility, log = console }) {
+async function recordCompletedScan({ sql, repoUrl, tier, scanResult, visibility, visibilityObservedAt, log = console }) {
   try {
     if (!scanResult || !Array.isArray(scanResult.modules) || scanResult.modules.length === 0) {
       log.warn('[scan-history] not recorded: scan result carries no module list');
@@ -179,6 +201,7 @@ async function recordCompletedScan({ sql, repoUrl, tier, scanResult, visibility,
       durationMs: Number.isFinite(Number(scanResult.duration)) ? Math.round(Number(scanResult.duration)) : null,
       modules: scanResult.modules,
       visibility,
+      visibilityObservedAt,
     });
     return { recorded: true, id };
   } catch (err) { // error-ok: history is a read model; the scan already finished and is reported regardless
@@ -245,6 +268,24 @@ function countModuleStatuses(summary) {
 }
 
 /**
+ * How much of a stored scan actually ran: THE reader of a stored module summary
+ * for completeness (the digest and the public score both import it). A module
+ * counts as checked only when its status normalises to passed or failed and it
+ * carries no crashed/skipped stamp. No module summary says nothing about
+ * coverage: `unknown`, which no surface shows green.
+ * @param {unknown} summary
+ */
+function completenessOfStoredModules(summary) {
+  const mods = Array.isArray(summary) ? summary : [];
+  if (mods.length === 0) return completenessOf(null);
+  const notChecked = mods.filter((m) => {
+    const s = normaliseModuleStatus(m && m.status);
+    return !(s === 'passed' || s === 'failed') || Boolean(m && (m.crashed || m.skipped));
+  });
+  return completenessOf({ totalModules: mods.length, notChecked });
+}
+
+/**
  * The hosts a scan can be recorded under. A lookup names ONE of them:
  * matching several would let a same-named repo on another host take over a
  * public score page.
@@ -298,13 +339,14 @@ async function getLatestScanForRepo(sql, owner, repo, hostIn = 'github.com') {
     SELECT repo_hash, tier, total_issues, total_modules, module_summary, visibility, "scannedAt"
     FROM (
       SELECT repo_hash, tier, total_issues, total_modules, module_summary, visibility,
-             scanned_at AS "scannedAt"
+             scanned_at AS "scannedAt", COALESCE(visibility_observed_at, scanned_at) AS observed_at
       FROM scan_history
       WHERE repo_hash = ${repoHash}
       ORDER BY scanned_at DESC
       LIMIT 1
     ) latest
     WHERE visibility = 'public'
+      AND NOT EXISTS (SELECT 1 FROM repo_visibility_marks m WHERE m.repo_hash = latest.repo_hash AND m.marked_at >= latest.observed_at)
   `;
   if (!rows || rows.length === 0) return null;
   if (rows[0].visibility !== 'public') return null;
@@ -345,22 +387,80 @@ async function getPublicScanStats(sql) {
     SELECT COUNT(*)::int AS scans, COUNT(DISTINCT h.repo_hash)::int AS repos
     FROM scan_history h
     JOIN (
-      SELECT DISTINCT ON (repo_hash) repo_hash, visibility
+      SELECT DISTINCT ON (repo_hash) repo_hash, visibility, COALESCE(visibility_observed_at, scanned_at) AS observed_at
       FROM scan_history
       ORDER BY repo_hash, scanned_at DESC
     ) latest ON latest.repo_hash = h.repo_hash
     WHERE latest.visibility = 'public'
+      AND NOT EXISTS (SELECT 1 FROM repo_visibility_marks m WHERE m.repo_hash = latest.repo_hash AND m.marked_at >= latest.observed_at)
   `;
   const r = rows && rows[0] ? rows[0] : {};
   return { scans: Number(r.scans) || 0, repos: Number(r.repos) || 0, ready: true };
 }
 
+/**
+ * Record that the host said owner/repo is no longer (or no longer known to be) public: privatized, publicized
+ * (unknown until the next signed scan, never public), deleted, renamed away from this name or transferred away.
+ * Every public read stops serving the repository at once; a later signed public scan serves it again.
+ * Throws when the ledger is behind or the write fails: the caller must not report a mark that was not written.
+ *
+ * @param {Function} sql
+ * @param {{ host?: string, repository: string, reason: string }} mark  `repository` is 'owner/repo'
+ */
+async function markRepoNotPublic(sql, { host = 'github.com', repository, reason }) {
+  if (typeof sql !== 'function') throw new Error('markRepoNotPublic: sql is required');
+  if (typeof repository !== 'string' || !/^[^/]+\/[^/]+$/.test(repository)) throw new Error('markRepoNotPublic: repository must be owner/repo');
+  await assertSchema(VISIBILITY_SCHEMA_VERSION);
+  const repoHash = hashRepoUrl(repoUrlFor(canonicalScanHost(host), repository));
+  await sql`
+    INSERT INTO repo_visibility_marks (repo_hash, reason, marked_at)
+    VALUES (${repoHash}, ${String(reason || 'unspecified').slice(0, 40)}, NOW())
+    ON CONFLICT (repo_hash) DO UPDATE SET reason = EXCLUDED.reason, marked_at = NOW()
+  `;
+}
+
+/**
+ * Of the given github.com 'owner/repo' names, those whose newest scan is public and unmarked: the bulk form of
+ * getLatestScanForRepo's read (same two clauses), for a public listing that must not count a private repository.
+ * Unknown, private, unscanned and a ledger that is behind are all absent. Never throws on a bad name.
+ *
+ * @param {Function} sql
+ * @param {string[]} names
+ * @returns {Promise<Set<string>>}
+ */
+async function publicRepoNames(sql, names, host = 'github.com') {
+  if (!Array.isArray(names) || names.length === 0) return new Set();
+  await ensureScanHistoryTable(sql);
+  if (!(await visibilityColumnReady())) return new Set();
+  const byHash = new Map();
+  for (const n of names) {
+    try { byHash.set(hashRepoUrl(repoUrlFor(canonicalScanHost(host), n)), n); } catch { /* error-ok: an unreadable name is not public */ }
+  }
+  if (byHash.size === 0) return new Set();
+  const rows = await sql`
+    SELECT repo_hash FROM (
+      SELECT DISTINCT ON (repo_hash) repo_hash, visibility, COALESCE(visibility_observed_at, scanned_at) AS observed_at
+      FROM scan_history
+      WHERE repo_hash = ANY(${[...byHash.keys()]})
+      ORDER BY repo_hash, scanned_at DESC
+    ) latest
+    WHERE latest.visibility = 'public'
+      AND NOT EXISTS (SELECT 1 FROM repo_visibility_marks m WHERE m.repo_hash = latest.repo_hash AND m.marked_at >= latest.observed_at)
+  `;
+  const open = new Set();
+  for (const r of rows || []) if (byHash.has(r.repo_hash)) open.add(byHash.get(r.repo_hash));
+  return open;
+}
+
 module.exports = {
+  markRepoNotPublic,
+  publicRepoNames,
   repoUrlIsRepo,
   getPublicScanStats,
   REPO_HASH_SALT,
   VISIBILITY_SCHEMA_VERSION,
   storedVisibility,
+  storedVisibilityAt,
   hashRepoUrl,
   normaliseRepoUrl,
   visibilityColumnReady,
@@ -370,6 +470,7 @@ module.exports = {
   getRepoHistory,
   normaliseModuleStatus,
   countModuleStatuses,
+  completenessOfStoredModules,
   SCAN_HOSTS,
   hostDomainOf,
   canonicalScanHost,

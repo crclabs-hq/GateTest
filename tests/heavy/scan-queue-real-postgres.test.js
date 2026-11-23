@@ -510,11 +510,20 @@ suite('scan queue on a real PostgreSQL', () => {
       assert.equal((typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata).reason, 'push');
     });
 
-    it('starvation guard: an ordinary row due for PRIORITY_STARVE_MINUTES goes before newer merge-gate rows', async () => {
+    it('tiers (KI 162): merge-gate rows, then the starved ordinary row, then young ordinary rows', async () => {
       await reset(9, 0);
       await put('starved', null, store.PRIORITY_STARVE_MINUTES + 1); await put('gate-1', 'merge_gate', 5); await put('gate-2', 'merge_gate', 1);
       await put('young', null, 30);
-      assert.deepEqual(await order(4), ['starved', 'gate-1', 'gate-2', 'young']);
+      assert.deepEqual(await order(4), ['gate-1', 'gate-2', 'starved', 'young']);
+    });
+
+    it('fairness: after FAIRNESS_EVERY - 1 priority claims the starved row is next, then merge-gate resumes', async () => {
+      await reset(9, 0);
+      await put('starved', null, store.PRIORITY_STARVE_MINUTES + 1);
+      const gates = [];
+      for (let i = 0; i < store.FAIRNESS_EVERY + 1; i += 1) { gates.push(`gate-${i}`); await put(`gate-${i}`, 'merge_gate', 10 - i); }
+      const got = await order(store.FAIRNESS_EVERY + 1);
+      assert.deepEqual(got, [...gates.slice(0, store.FAIRNESS_EVERY - 1), 'starved', ...gates.slice(store.FAIRNESS_EVERY - 1, store.FAIRNESS_EVERY)]);
     });
 
     it('merge-gate rows among themselves stay oldest first, and a backed-off one is not claimed early', async () => {

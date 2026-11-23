@@ -7,6 +7,7 @@ import { PreviewResults } from "./PreviewResults";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
+import { customerApiError } from "@/app/lib/api-error";
 
 interface PreviewResult {
   ok: boolean;
@@ -97,12 +98,12 @@ function PreviewPageContent() {
     try {
       const data = await fetchPreview(trimmed);
       if (!data.ok) {
-        setError(data.hint || data.error || "Preview scan failed");
+        setError(customerApiError(data, "Preview scan failed"));
       } else {
         setResult(data);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Network error — please try again");
+      setError(customerApiError(null, "Network error — please try again"));
     } finally {
       clearInterval(tick);
       setDoneModules([...quickModules]);

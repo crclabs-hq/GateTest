@@ -26,7 +26,7 @@ export async function GET(request: NextRequest) {
   const status = getGluecronOAuthConfig();
   if (!status.ok || !status.config) {
     // A page, never a JSON body naming our unset env vars (lib/auth-unavailable.ts).
-    return authUnavailable("Gluecron");
+    return authUnavailable("Merjax");
   }
 
   const { clientId, redirectUri, gluecronBaseUrl } = status.config;

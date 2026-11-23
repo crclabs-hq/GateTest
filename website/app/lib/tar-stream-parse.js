@@ -54,13 +54,16 @@ class TarStreamParser {
    * Every non-binary file within `maxFileBytes` is DIGESTED whether or not its text is kept (`digests`), so the
    * retention budget (`maxFiles`, `maxRetainedBytes`) bounds memory and never the answer to "which files differ".
    */
-  constructor({ maxFileBytes, maxFiles, maxRetainedBytes, onlyPaths = null }) {
+  constructor({ maxFileBytes, maxFiles, maxRetainedBytes, onlyPaths = null, spool = null }) {
+    // With a `spool` (snapshot-spool.js) a kept file is written to disk as it finishes and `contents` is the lazy
+    // reader over it: the retention budget below is unchanged, the text just never sits in this process's heap.
+    this.spool = spool;
     this.onlyPaths = onlyPaths;
     this.digests = new Map();
     this.maxFileBytes = maxFileBytes;
     this.maxFiles = maxFiles;
     this.maxRetainedBytes = maxRetainedBytes;
-    this.contents = new Map();
+    this.contents = spool ? spool.contents() : new Map();
     this.paths = [];
     // Listed but never read, with the reason (as parseTar's `skipped`): "oversize" | "binary".
     this.skipped = new Map();
@@ -76,6 +79,9 @@ class TarStreamParser {
     this.head = Buffer.alloc(0); // partial header block
     this.cur = null; // entry whose data is streaming: { remaining, pad, kind, name, chunks }
     this.ended = false;
+    // Set by finish(): the stream stopped at an entry boundary with no end-of-archive blocks. The files read are real,
+    // but the archive may have been cut, so a file absent from it proves nothing.
+    this.endMissing = false;
   }
 
   push(chunk) {
@@ -88,10 +94,11 @@ class TarStreamParser {
     }
   }
 
-  /** Throws when the stream stopped inside a header or a file. */
+  /** Throws when the stream stopped inside a header or a file; flags `endMissing` when it stopped between entries without the end blocks. */
   finish() {
     if (this.ended) return;
     if (this.cur || this.head.length > 0) throw new Error("tar stream ended early (cut off inside an entry)");
+    this.endMissing = true;
   }
 
   consumeHeader(buf) {
@@ -193,7 +200,7 @@ class TarStreamParser {
       const text = data.toString("utf8");
       this.digests.set(cur.name, crypto.createHash("sha256").update(text).digest("hex"));
       if (!cur.keep) return;
-      this.contents.set(cur.name, text);
+      if (this.spool) this.spool.add(cur.name, data); else this.contents.set(cur.name, text);
       this.retainedBytes += data.length;
       return;
     }
@@ -203,4 +210,14 @@ class TarStreamParser {
   }
 }
 
-module.exports = { TarStreamParser, field, octal, looksBinary, isSafeRelativePath, BLOCK };
+/**
+ * The ONE decision on whether a snapshot's digests cover the whole repository (gluecron-client.ts uses it).
+ * Not complete when a retention cap dropped files (`truncated`) or when a streamed archive had no end-of-archive
+ * blocks (`endMissing`: possibly cut at an entry boundary). `streamed` = the reader digested every file it saw.
+ */
+function snapshotDigestsComplete(snap, streamed) {
+  if (snap.endMissing === true) return false;
+  return streamed ? true : !snap.truncated;
+}
+
+module.exports = { TarStreamParser, snapshotDigestsComplete, field, octal, looksBinary, isSafeRelativePath, BLOCK };

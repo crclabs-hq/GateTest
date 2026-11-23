@@ -79,6 +79,8 @@ BaseModule (abstract)
 
 A module listed in `LICENSED_MODULES` (`src/core/licensed-modules.js`, module id to entitlement; today `noSlop` to `no-slop`) runs only when the run holds the entitlement. `resolveEntitlements` resolves once per run, in this order: a hosted dispatcher grant (`licensedModules` in the runner options, no network; a hosted run never takes the owner key or the environment key), the first-party `.gatetest.json` `owner` (`FIRST_PARTY_OWNER` in `src/core/admin-override.js`), then `GATETEST_API_KEY` verified by `src/core/license-client.js` against `POST /api/v1/license/verify` (5 s timeout). Anything else, including an unreachable verifier, is `not checked` and is recorded through the existing not-checked path (a passing info check marked `notChecked`, the module filed `skipped`); the exit code is unaffected. The key is read from the environment only, never from `.gatetest.json`, and is never logged. Local gating is a product boundary, not a cryptographic one (the engine is open JavaScript); the enforced boundary is hosted.
 
+**A failed check's message is authored; the raw error is its `diagnostic`.** A check that could not run says what could not be checked in one plain sentence (no vendor or model name, no exception text) in `message`; the caught error's text goes in the separate string field `diagnostic` on the same check, capped at 500 characters. One definition builds it, `src/core/diagnostic.js` (`failureDetails(sentence, err, extra)`, `diagnosticText(err)`, `splitDiagnostics(entries)` for a details list with one raw error per entry; `BaseModule#_notChecked(result, reason, err)` takes the error as its third argument). The CLI console and the JSON report carry `diagnostic` (the CLI runs on the user's own machine, where the raw reason is what they debug with); a hosted serializer drops it, and it is never merged into `message`, `details` or `suggestion`. The console (control characters stripped by `printableDiagnostic`, because the text can come from a hostile site) and the JSON report are the two places it is shown; the HTML, SARIF, JUnit, annotations, check-run, GitLab, compact, PR-comment and MCP outputs read `message` only and deliberately drop it, because they are shared or customer-facing and the raw text can carry runtime internals, vendor names or a third party's content. `tests/module-error-text-diagnostic.test.js` walks `src/modules` and fails on a caught error's text in one of those slots; its allow list names each exception and why.
+
 ### Stateless control-plane rules (the Vercel-era "Serverless Rules", superseded 2026-10-23)
 The serverless checklist was contradicted by the system as built — every
 hosted scan runs through `scan_queue` and the worker tick (see HOSTED SCAN
@@ -223,6 +225,7 @@ GateTest/
 | `STRIPE_SECRET_KEY` | Stripe API (sk_live_... or sk_test_...). No publishable key is read anywhere — checkout is Stripe-hosted (server-created session + redirect), so there is no Stripe.js on the client |
 | `NEXT_PUBLIC_BASE_URL` | **The one variable that decides the domain** (default `https://gatetest.io`). Every canonical, OG URL, sitemap entry, IndexNow submission, Stripe return, OAuth redirect, badge snippet and bot User-Agent derives from it. Inlined at BUILD time — changing it needs a rebuild, not a restart |
 | `GATETEST_PUBLIC_BASE_URL` | Server-side alias for the above; lower precedence. Set both to the same value |
+| `GATETEST_ENGINE_WORKER_HEAP_MB` | Hosted engine only. `--max-old-space-size` of one engine CHILD PROCESS, a positive integer in MB, default 512 (`website/app/lib/scan-memory-budget.js`, the one home of the box's memory budget). The hosted engine runs in a spawned process (`runFullEngineInChild`, `engine-child.js`), never in a worker thread and never in the web process: on Node 22 a single large allocation overshoots a thread's heap limit and V8 aborts the whole web process (KI 221). **Protocol:** the parent writes the files to the job's own temp directory and sends ONE JSON line (a path, no file text) on the child's stdin, which then stays open (closing it ends the child); the child answers on fd 3, one bounded JSON line per message (a line over 1 MiB kills the child: Node's IPC channel cannot bound a message before it parses it); its result is a file in that directory, capped at 16 MB and trimmed in a stated order (details beyond 50 per module, findings beyond 200, run notes; said in `engineMeta.resultTruncated` and the coverage note), which the parent `lstat`s (a FIFO or link is refused), opens `O_NOFOLLOW and O_NONBLOCK`, reads at most cap+1 bytes of, bounds by structural tokens (0.11 per byte, 1M) before parsing, and shape-checks. The child gets an explicit minimal environment (`engineChildEnv`), stderr capped at 64 KB, a memory heartbeat, its own process group (killed at settle, so a grandchild holding a pipe dies with the scan), `oom_score_adj` 500, and ignores SIGTERM. **Every way a child can fail to answer is not checked with a reason and the engine is never run in the web process:** `engine:out-of-memory` (V8 banner, or a SIGKILL/abort with the cgroup's `oom_kill` counter up or the last heartbeat at 60% of the limit; an operator's kill -9 is `crashed`), `engine:timeout`, `engine:result-too-large` (terminal for the queue) and `engine:memory-budget` (deferred), `engine:could-not-start`, `engine:crashed` (retried by the queue's normal attempts). While the process is shutting down an abnormal end does not settle: the shutdown gives the attempt back. **The plan** (`scan-memory-live.js`) is made at every scan start from the process's OWN cgroup (`/proc/self/cgroup`, `memory.max` and `memory.high` up the path) and the web process's RSS: two children when two fit under 92% of `memory.high`, else one, else the scan waits or defers; `/api/platform-status` `memory` shows it and `unitApplied`. Arithmetic for the old and the new unit: docs/deploy/PULL-DEPLOY.md, "The unit file". Pinned by `tests/scan-oom-isolation.test.js` |
 | `GATETEST_HOSTED_PARALLEL` | Hosted engine only, opt-in, default OFF (serial). A positive integer (max 32) runs the hosted scan's modules through the runner's bounded parallel pool with that concurrency. Measured 2026-11-20 on one worker thread: no speedup (serial 64.5 s, c2 72.2 s, c4 70.0 s), so it stays off until modules run on more than one thread. Code: `hostedParallelOptions` in `website/app/lib/cli-engine-runner.js` |
 | `GATETEST_BADGE_ORIGIN` | Origin for NEWLY generated badge/embed snippets only. Leave unset — tracks the base URL. Cannot migrate badges already pasted into customers' READMEs |
 | `GATETEST_SUPPORT_EMAIL` | Public support mailbox (default `support@gatetest.io` — mail moved to gatetest.io on 2026-09-11 once Resend verified the domain and MX delivered; the mailboxes that exist are `admin@`, `support@`, `billing@` — there is no `hello@`) |
@@ -287,6 +290,29 @@ The dispatcher derives `licensedModules` from the scan's tier (`website/app/lib/
 worker/Stripe/v1 paths ran the 23-module in-memory re-implementation on a
 50-file sample at HEAD, and even `/api/scan/run` read 50 files with 12
 extensions — a $399 Forensic scan of a 2,000-file repo analysed ~2.5% of it.
+
+### The paid fix worklist (Craig 2026-11-22; `website/app/lib/paid-fix-worklist.js`)
+
+`/api/scan/fix` fixes only findings that belong to the stored scan the customer paid for. For a
+paid checkout session (not the admin path, not a hosted-MCP key) the route, after the payment and
+the repository binding and **before the single-use claim and any model call**:
+
+1. reads the `scans` row of the session (`SELECT repo_url, status, results FROM scans WHERE session_id`, the row
+   `/api/scan/status` reads; Stripe metadata holds counts only, so it can never supply findings);
+2. refuses unless that row's repository equals the repository the session was bought for (403 `scan_other_repo`);
+3. builds the worklist from the stored findings (`issue-extractor.ts`, one identity `findingIdOf(module, file, line, message)`,
+   listed beside each stored finding by `/api/scan/status`). `findingIds` narrows it; no selection fixes all of it;
+4. refuses an id not in the stored scan, per item and named in the answer (`refusedFindings`); with nothing valid left
+   it answers 400 `no_valid_findings`: nothing claimed, nothing charged, no model call;
+5. answers 503 `not_checked` (`Retry-After`) when the row is missing, unfinished or unreadable: it never falls back to the client's list;
+6. for one release still accepts an old client's `issues` list: the text is ignored, each item is matched by (module, file, line)
+   to the stored finding, which is what is fixed, and the answer carries `legacyIssueList`.
+
+7. reads **nothing else about findings or files from the client**: `issues`, `originalFindingsByModule` and
+   `originalFileContents` are replaced (worklist, the stored scan's own detail lines, and none, so the hydrator reads the
+   repository itself). Admin and hosted-MCP callers keep supplying their own.
+
+`tests/paid-fix-stored-findings.test.js` pins it, with the model's network edge stubbed and asserted untouched on every refusal.
 
 **Diff scope and the bounded-neighbour scope (ADR-020).** A pull-request scan checks the changed files plus
 their one-hop neighbours (`src/core/diff-scope.js` `expandOneHop`). When that set is over the limit

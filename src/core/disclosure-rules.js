@@ -1,5 +1,6 @@
 'use strict';
 const { marker } = require('./inline-markers');
+const { execIdentBefore } = require('./ident-before');
 
 /**
  * Credential-exposure and disclosure rules — built against Tallrig's bug
@@ -211,10 +212,11 @@ function typedErrorGuard(lines, i) {
 // bind, and a second server on 0.0.0.0 in the same file does not inherit it.
 const LOOPBACK = '["\'`](?:127\\.0\\.0\\.1|localhost|::1)["\'`]';
 const LOOPBACK_RE = new RegExp(LOOPBACK);
-const LOOPBACK_DEFAULT_RE = new RegExp(`\\b([\\w$]+)\\s*=\\s*[^;\\n]*(?:\\?\\?|\\|\\|)\\s*${LOOPBACK}`);
-const LISTEN_RE = /\b([\w$]+)\s*\.\s*listen\s*\(/;
+// `\b([\w$]+)` + this tail, read once per identifier run (./ident-before.js).
+const LOOPBACK_DEFAULT_TAIL = new RegExp(`\\s*=\\s*[^;\\n]*(?:\\?\\?|\\|\\|)\\s*${LOOPBACK}`);
+const LISTEN_TAIL = /\s*\.\s*listen\s*\(/;
 const SERVE_OBJ_RE = /\b(?:Bun\s*\.\s*)?serve\s*\(\s*\{|\bexport\s+default\s+\{/;
-const REGISTER_RE = /\b([\w$]+)\s*\.\s*(?:get|post|put|patch|delete|all|use|onError|route|on)\s*\(/;
+const REGISTER_TAIL = /\s*\.\s*(?:get|post|put|patch|delete|all|use|onError|route|on)\s*\(/;
 
 function balanced(lines, i, open, close, cap = 60, from = 0) {
   let depth = 0; let started = false; const out = [];
@@ -230,14 +232,14 @@ function balanced(lines, i, open, close, cap = 60, from = 0) {
 /** Map: server object name → true when EVERY bind of it is loopback. */
 function serverBinds(lines) {
   const defaults = new Set();
-  for (const l of lines) { const d = LOOPBACK_DEFAULT_RE.exec(l); if (d && !isComment(l)) defaults.add(d[1]); }
+  for (const l of lines) { const d = execIdentBefore(l, LOOPBACK_DEFAULT_TAIL); if (d && !isComment(l)) defaults.add(d[1]); }
   // A host expression that can also evaluate to a wildcard is not loopback.
   const isLoop = (txt) => !/["'`](?:0\.0\.0\.0|::)["'`]/.test(txt) && (LOOPBACK_RE.test(txt) || [...txt.matchAll(/[\w$]+/g)].some((m) => defaults.has(m[0])));
   const binds = new Map();
   const note = (name, loop) => binds.set(name, (binds.has(name) ? binds.get(name) : true) && loop);
   lines.forEach((line, i) => {
     if (isComment(line)) return;
-    const l = LISTEN_RE.exec(line);
+    const l = execIdentBefore(line, LISTEN_TAIL);
     if (l) note(l[1], isLoop(balanced(lines, i, '(', ')', 4, l.index + l[0].length - 1)));
     const s = SERVE_OBJ_RE.exec(line);
     if (!s) return;
@@ -255,7 +257,7 @@ function handlerServer(lines, i) {
   for (let j = i; j >= Math.max(0, i - 250); j--) {
     if (TOP_LEVEL_FN_RE.test(lines[j])) return null;
     if (isComment(lines[j]) || /^\s*import\b/.test(lines[j])) continue;
-    const r = REGISTER_RE.exec(lines[j]);
+    const r = execIdentBefore(lines[j], REGISTER_TAIL);
     if (r) return r[1];
   }
   return null;
@@ -298,7 +300,7 @@ function caughtMessageOn(line, lines, i) {
   for (const re of shapes) {
     for (const m of line.matchAll(re)) {
       if (isDecisionUse(line, m.index, m.index + m[0].length)) continue;
-      if (isCaughtError(m[1], lines, i)) return m[1];
+      if (isCaughtError(m[1], lines, i, m.index)) return m[1];
     }
   }
   return null;
@@ -425,7 +427,64 @@ const ROLE_GATE_RE = /\b(?:is|can)(?:Operator|Admin|Staff|Internal)\b\s*\?/;
 // A caught error, by name or by its `catch (x)` binding — not `result.message`
 // of a value the code built (Tallrig: `message: claimable.message`).
 const ERROR_IDENT_RE = /^(?:err|error|e|ex|cause|caught)$/;
-function isCaughtError(name, lines, i) {
+// `kept.map((e) => ({ message: e.message }))`, `for (const e of rows)`: `e` is a
+// row the code holds, whose `.message` is a data field (Nyilo's enquiries route
+// returned a visitor's own message). Positive evidence only: the use must sit
+// INSIDE the body of an iteration callback (`.map/.forEach/.filter/…`) or a
+// for-of/in loop that binds the name. Every other binding (an error middleware's
+// first parameter, a Node callback's, `.on('error', e =>`, `.then(ok, e =>`,
+// `.catch(e =>`, a wrapper's callback) stays a caught error, and so does a name
+// whose arrow has already closed. When unsure, keep firing.
+const ITERATION_CALL_TAIL_RE = /\.(?:map|forEach|filter|find|findIndex|findLast|some|every|flatMap|reduce|reduceRight|sort)\s*\(\s*(?:async\s+)?(?:function\s*\w*\s*)?$/;
+// Is the construct whose body starts at `from` still open at the end of `pre`? One linear scan.
+function bodyOpen(pre, from) {
+  let i = from;
+  while (i < pre.length && /\s/.test(pre[i])) i++;
+  const block = pre[i] === '{';
+  let depth = 0;
+  for (; i < pre.length; i++) {
+    const c = pre[i];
+    if (c === '(' || c === '{' || c === '[') depth++;
+    else if (c === ')' || c === '}' || c === ']') { depth--; if (depth < (block ? 1 : 0)) return false; if (block && depth === 0) return false; }
+    else if (!block && depth === 0 && (c === ';' || c === ',')) return false;
+  }
+  return true;
+}
+// The index just past the `)` that closes the `(` at `open`, or -1.
+function closeParen(text, open) {
+  let depth = 0;
+  for (let k = open; k < text.length; k++) {
+    if (text[k] === '(') depth++;
+    else if (text[k] === ')' && --depth === 0) return k + 1;
+  }
+  return -1;
+}
+function bindingsOf(name, pre) {
+  const id = name.replace(/\$/g, '\\$');
+  const out = [];
+  const fn = new RegExp(`(?:\\(\\s*${id}\\b[^)]*\\)|(?<![\\w$.])${id})\\s*=>|\\bfunction\\s*\\w*\\s*\\(\\s*${id}\\b[^)]*\\)`, 'g');
+  for (const m of pre.matchAll(fn)) {
+    const tail = pre.slice(Math.max(0, m.index - 40), m.index);
+    out.push({ at: m.index, from: m.index + m[0].length, iteration: ITERATION_CALL_TAIL_RE.test(tail) });
+  }
+  const loop = new RegExp(`\\bfor\\s*\\(\\s*(?:const|let|var)\\s+${id}\\s+(?:of|in)\\b`, 'g');
+  for (const m of pre.matchAll(loop)) {
+    const end = closeParen(pre, pre.indexOf('(', m.index));
+    out.push({ at: m.index, from: end < 0 ? pre.length : end, iteration: true });
+  }
+  return out.sort((x, y) => x.at - y.at);
+}
+function rebindsAsData(name, pre) {
+  const open = bindingsOf(name, pre).filter((b) => bodyOpen(pre, b.from));
+  const last = open[open.length - 1];
+  if (!last || !last.iteration) return false;
+  const id = name.replace(/\$/g, '\\$');
+  const lastCatch = Math.max(-1, ...[...pre.matchAll(new RegExp(`\\bcatch\\s*\\(\\s*${id}\\b|\\.catch\\(\\s*(?:async\\s*)?\\(?\\s*${id}\\b`, 'g'))].map((m) => m.index));
+  return last.at > lastCatch;
+}
+function isCaughtError(name, lines, i, col = lines[i].length) {
+  const pre = (lines.slice(Math.max(0, i - 12), i).join('\n') + '\n' + lines[i].slice(0, col)).slice(-6000);
+  if (rebindsAsData(name, pre)) return false;
   if (ERROR_IDENT_RE.test(name)) return true;
   const back = lines.slice(Math.max(0, i - 12), i + 1).join('\n');
   return [...back.matchAll(/\bcatch\s*\(\s*([\w$]+)/g)].some((m) => m[1] === name);
@@ -493,7 +552,7 @@ function upstreamErrorLeak(relPath, lines, ctx = null) {
     if (isComment(line) || LOG_LINE_RE.test(line) || ROLE_GATE_RE.test(line)) continue;
     const trpcStart = lines.slice(Math.max(0, i - 4), i + 1).findIndex((l) => /new\s+TRPCError\s*\(/.test(l));
     const trpcMatch = trpcStart !== -1 && TRPC_MESSAGE_RE.exec(line);
-    const trpc = trpcMatch && isCaughtError(trpcMatch[1], lines, i) ? trpcMatch : null;
+    const trpc = trpcMatch && isCaughtError(trpcMatch[1], lines, i, trpcMatch.index) ? trpcMatch : null;
     const pickMatch = CLASSIFIED_PICK_RE.exec(line);
     const pick = pickMatch && pickMatch[2] !== 'TRPCError' ? pickMatch : null;
     if (!trpc && !pick) continue;

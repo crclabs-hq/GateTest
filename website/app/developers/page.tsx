@@ -10,6 +10,7 @@ import { ACTION_USES, distribution } from "@/app/lib/distribution";
 // Version + module count come from the generated stats, never typed here.
 // This demo line read "v1.59.0 — N modules" while the CLI printed v1.61.0.
 import siteStats from "../data/site-stats.json";
+import sampleRun from "../data/developers-sample-run.json";
 import { REPO_SCAN_TIER_COUNT, SUBSCRIPTION_TIER_COUNT } from "@/app/lib/public-facts";
 import { defaultStats } from "../components/site/StatTiles";
 import { Hero, Section, Card, Terminal } from "../components/v2";
@@ -69,24 +70,19 @@ const CATCHES = [
   { title: "Cron expression bugs", desc: "Invalid field ranges, impossible dates (Feb 30), typo aliases (@weely). The silent-failure class nobody checks.", tag: "cronExpression" },
 ];
 
-const TERMINAL_LINES = [
-  { t: "cmd",  text: "$ gatetest scan --suite quick --diff" },
-  { t: "info", text: `  GateTest v${siteStats.version} — ${siteStats.modules.total} modules loaded` },
-  { t: "info", text: "  Scanning 14 changed files vs main..." },
-  { t: "pass", text: "  [PASS] syntax" },
-  { t: "pass", text: "  [PASS] lint" },
-  { t: "fail", text: "  [FAIL] secrets        — 2 issues" },
-  { t: "fail", text: "  [FAIL] asyncIteration — 1 issue" },
-  { t: "sep",  text: "" },
-  { t: "err",  text: "  ERR  secrets › src/billing/stripe.ts:47" },
-  { t: "dim",  text: "       STRIPE_SECRET_KEY older than 90 days — rotate now" },
-  { t: "err",  text: "  ERR  secrets › .github/workflows/deploy.yml:12" },
-  { t: "dim",  text: "       Unpinned action + write GITHUB_TOKEN + shell injection" },
-  { t: "warn", text: "  WARN asyncIteration › src/jobs/process.ts:83" },
-  { t: "dim",  text: "       forEach(async ...) — errors swallowed, events out of order" },
-  { t: "sep",  text: "" },
-  { t: "sum",  text: "  3 issues · 2 errors · 1 warning · 8.3s" },
-];
+// The sample is a verbatim capture of a real run (scripts/capture-developers-sample.js
+// writes data/developers-sample-run.json: command, version, commit, date, output).
+// Nothing here is typed: the page only classifies each captured line for styling.
+function lineKind(text: string): string {
+  if (/\[PASS\]/.test(text)) return "pass";
+  if (/\[FAIL\]/.test(text)) return "fail";
+  if (/^\s*GATE:/.test(text)) return "sum";
+  if (/^\s*[✗x] /.test(text)) return "err";
+  if (/^\s*(Modules|Deferred|Not checked|Checks|Errors|Warnings|Info|Time|Slowest):/.test(text)) return "info";
+  return "dim";
+}
+const TERMINAL_LINES = sampleRun.lines.map((text) => ({ t: text.trim() === "" ? "sep" : lineKind(text), text }));
+const SAMPLE_GATE = sampleRun.lines.find((l) => /GATE:/.test(l))?.trim() ?? "";
 
 // Severity is carried by the word ([PASS], [FAIL], ERR, WARN) and by weight,
 // never by a warm or green hue (design law). The accent marks a pass only.
@@ -122,13 +118,18 @@ export default function DevelopersPage() {
             }
           >
             <div className="mt-10 max-w-2xl">
-              <Terminal label="gatetest scan --suite quick --diff" status={<span style={{ color: "var(--v2-fg)", fontWeight: 600 }}>2 issues</span>}>
-                {TERMINAL_LINES.map((l, i) =>
-                  l.t === "sep" ? <div key={i} className="h-2" /> : (
-                    <div key={i} style={T_STYLE[l.t]}>{l.text}</div>
-                  )
-                )}
+              <Terminal label={sampleRun.command} status={<span style={{ color: "var(--v2-fg)", fontWeight: 600 }}>{SAMPLE_GATE}</span>}>
+                <div className="max-h-104 overflow-auto" tabIndex={0} role="region" aria-label="Captured output of a real run">
+                  {TERMINAL_LINES.map((l, i) =>
+                    l.t === "sep" ? <div key={i} className="h-2" /> : (
+                      <div key={i} style={{ ...T_STYLE[l.t], whiteSpace: "pre" }}>{l.text}</div>
+                    )
+                  )}
+                </div>
               </Terminal>
+              <p className="mt-3 text-xs" style={{ color: "var(--v2-muted)" }}>
+                Real output, not a mock-up: <code className="v2-mono">{sampleRun.command}</code> run on {sampleRun.fixture}, GateTest v{sampleRun.version}, commit {sampleRun.commit}, captured {sampleRun.capturedAt}.
+              </p>
             </div>
           </Hero>
         </div>

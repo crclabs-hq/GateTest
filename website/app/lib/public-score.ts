@@ -14,7 +14,9 @@
 import { createSql } from "@/app/lib/db-driver.js";
 import { badgeUrl } from "@/app/lib/site-url";
 import { withRef } from "@/app/lib/attribution";
-import { getLatestScanForRepo, countModuleStatuses } from "@/app/lib/scan-history-store";
+import { getLatestScanForRepo, countModuleStatuses, canonicalScanHost, completenessOfStoredModules } from "@/app/lib/scan-history-store";
+import { partialPhrase } from "@/app/lib/health-score";
+import { gradeBandColor } from "@/app/lib/scan-grade";
 
 export function computeScore(scan: {
   issues: number;
@@ -51,12 +53,21 @@ export function computeScore(scan: {
   return Math.max(0, Math.min(100, Math.round(score)));
 }
 
-export function scoreGrade(score: number): { grade: string; label: string; color: string } {
-  if (score >= 90) return { grade: 'A', label: 'Excellent', color: '#10b981' };
-  if (score >= 75) return { grade: 'B', label: 'Good', color: '#3b82f6' };
-  if (score >= 60) return { grade: 'C', label: 'Fair', color: '#f59e0b' };
-  if (score >= 40) return { grade: 'D', label: 'Poor', color: '#f97316' };
-  return { grade: 'F', label: 'Critical', color: '#ef4444' };
+type Completeness = ReturnType<typeof completenessOfStoredModules>;
+
+/**
+ * The public grade band. The letter and label come from the score; the colour and the qualifier come from the one
+ * completeness definition (lib/health-score.js, lib/scan-grade.js `gradeBandColor`): green only when every module
+ * ran, amber "Passed, N not checked" when some did not, amber "Passed, coverage not recorded" when the stored row
+ * keeps no module summary, D/F stay their own colour. Without a completeness it is `unknown`, never green.
+ */
+export function scoreGrade(score: number, completeness?: Completeness): { grade: string; label: string; color: string; qualifier: string | null } {
+  const c = completeness && completeness.state ? completeness : completenessOfStoredModules(null);
+  const [grade, label] = score >= 90 ? ['A', 'Excellent'] : score >= 75 ? ['B', 'Good'] : score >= 60 ? ['C', 'Fair'] : score >= 40 ? ['D', 'Poor'] : ['F', 'Critical'];
+  const failing = grade === 'D' || grade === 'F';
+  const qualifier = c.state === 'partial' ? partialPhrase(grade, c.notCheckedCount)
+    : c.state === 'unknown' ? `${failing ? '' : 'Passed, '}coverage not recorded` : null;
+  return { grade, label, color: gradeBandColor(grade, c.state), qualifier };
 }
 
 /**
@@ -115,6 +126,7 @@ export async function getLatestScan(owner: string, repo: string, host: string) {
       totalModules: Number(r.total_modules) || 0,
       tier: r.tier,
       scannedAt: r.scannedAt,
+      completeness: completenessOfStoredModules(r.module_summary),
     };
   } catch {
     return null;
@@ -129,6 +141,8 @@ export type PublicScore = {
   grade: string | null;
   label?: string;
   color?: string;
+  /** "Passed, N not checked" and the like; null when every check ran. */
+  qualifier?: string | null;
   lastScan?: { tier: string; scannedAt: string; ageDays: number; issues: number };
   badge?: string;
   readme?: string;
@@ -140,13 +154,19 @@ export function noPublicScore(owner: string, repo: string): PublicScore {
   return { owner, repo, score: null, grade: null, message: "No scans found for this repo" };
 }
 
+/** `&host=<host>` for any host but the default github.com, else nothing. */
+function hostQuery(host: string): string {
+  return canonicalScanHost(host || "github.com") === "github.com" ? "" : `&host=${encodeURIComponent(host)}`;
+}
+
 /** The public score body for owner/repo, or the one "no scans" body. Never throws. */
 export async function publicScoreFor(owner: string, repo: string, host: string): Promise<PublicScore> {
   const scan = await getLatestScan(owner, repo, host);
   if (!scan) return noPublicScore(owner, repo);
   const score = computeScore(scan);
-  const { grade, label, color } = scoreGrade(score);
+  const { grade, label, color, qualifier } = scoreGrade(score, scan.completeness);
   const ageDays = Math.round((Date.now() - new Date(scan.scannedAt).getTime()) / 86400000);
+  const badge = badgeUrl(`/api/score?owner=${owner}&repo=${repo}${hostQuery(host)}&format=badge`);
   return {
     owner,
     repo,
@@ -154,8 +174,12 @@ export async function publicScoreFor(owner: string, repo: string, host: string):
     grade,
     label,
     color,
+    qualifier,
     lastScan: { tier: scan.tier, scannedAt: scan.scannedAt, ageDays, issues: scan.issues },
-    badge: badgeUrl(`/api/score?owner=${owner}&repo=${repo}&format=badge`),
-    readme: `[![GateTest Score](${badgeUrl(`/api/score?owner=${owner}&repo=${repo}&format=badge`)})](${withRef(badgeUrl(`/score/${owner}/${repo}`), "badge")})`,
+    // The badge and the link carry the host the score was read under: a Merjax score's picture must be asked for
+    // under Merjax, or it shows another repository's (or no) score beside this one.
+    badge,
+    // The ref is appended by withRef (pinned by tests/adoption-measurement.test.js), the host after it.
+    readme: `[![GateTest Score](${badge})](${withRef(badgeUrl(`/score/${owner}/${repo}`), "badge")}${hostQuery(host)})`,
   };
 }

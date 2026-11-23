@@ -26,7 +26,7 @@ export type ArenaState = "no-cycles" | "fixer-idle" | "fixes-attempted";
 
 function extractPatternId(body: string | null): string | null {
   if (!body) return null;
-  const match = body.match(/arena-cycle-marker pattern=([a-z0-9-]+)/);
+  const match = body.match(/arena-cycle-marker pattern=([A-Za-z0-9-]+)/);
   return match ? match[1] : null;
 }
 

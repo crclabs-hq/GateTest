@@ -29,7 +29,7 @@ const {
 const ledger = require('./helpers/schema-ledger');
 
 // The table and indexes are created by the migration runner (ADR-003): the store only asks the ledger.
-beforeEach(() => ledger.at(8));
+beforeEach(() => ledger.at(9));
 afterEach(() => ledger.reset());
 
 // ---------------------------------------------------------------------------

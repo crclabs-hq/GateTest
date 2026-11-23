@@ -186,6 +186,22 @@ describe('SEC-CACHE: archive snapshot cache is bound to the credential that obta
     assert.strictEqual(host.apiReads(), 1);
   });
 
+  it('a cached read hands each reader its own spool: one run releasing its files does not cut off the other', async () => {
+    const { releaseSpoolsOf } = require('../website/app/lib/snapshot-spool.js');
+    const host = makeHost({ owner: TOKEN_A });
+    global.fetch = host;
+    const { loadRepoFiles } = loadGluecronClient();
+    const first = await loadRepoFiles('acme', 'private', 'main', TOKEN_A, { host: 'github', maxFiles: 10 });
+    const second = await loadRepoFiles('acme', 'private', 'main', TOKEN_A, { host: 'github', maxFiles: 10 });
+    assert.strictEqual(host.apiReads(), 1, 'positive control: the second read came from the cache');
+    assert.strictEqual(releaseSpoolsOf(first.fileContents), 1, 'positive control: the first run owns a spool and releases it');
+    assert.match(contentOf(second), new RegExp(SECRET), 'the second run still reads its text after the first run released');
+    assert.strictEqual(releaseSpoolsOf(second.fileContents), 1);
+    const third = await loadRepoFiles('acme', 'private', 'main', TOKEN_A, { host: 'github', maxFiles: 10 });
+    assert.match(contentOf(third), new RegExp(SECRET), 'and the cache still answers after both runs released');
+    releaseSpoolsOf(third.fileContents);
+  });
+
   it('anonymous then credentialed, and credentialed then anonymous, do not cross', async () => {
     // public repo: anon works; private content only with the token
     const requests = [];

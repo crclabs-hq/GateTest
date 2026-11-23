@@ -32,7 +32,7 @@ export const TIERS: Record<string, ScanTier> = {
     name: "Quick Scan",
     priceInCents: 2900,
     modules: "syntax, lint, secrets, codeQuality",
-    description: "4 modules — syntax, linting, secrets, code quality",
+    description: "", // set below from `modules`, the one definition of the Quick tier's count
   },
   full: {
     name: "Full Scan",
@@ -102,3 +102,7 @@ export const TIERS: Record<string, ScanTier> = {
     recurring: true,
   },
 };
+
+// The Quick tier's count follows its `modules` list (site-stats `hosted.quickTierSold` is generated from the same list).
+TIERS.quick.description = `${TIERS.quick.modules.split(",").length} modules — syntax, linting, secrets, code quality`;
+

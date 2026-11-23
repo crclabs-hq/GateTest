@@ -27,25 +27,69 @@ const LATER_RE = /\b[Ii]mplement(?:ed)?\s+later\b/;
 // A marker is a note to the next reader: it opens the comment or carries a colon /
 // owner (a bracketed name, then a colon). The word inside a sentence describes
 // markers; it is not one.
-const OPENER_RE = /(?<![`'"\w])(?:\/\/+|\/\*+|#+)\s*$|^\s*\*+\s*$/;
-// An owner in brackets or a colon tags a note; a quoted message or empty brackets
-// is Kotlin's built-in call; a slash-joined run of the words is a list of markers.
-const TAGGED_RE = /^(?::|\((?!["'`)]))/;
-const WORD_LIST_RE = /^\s*[/|,]\s*(?:TODO|FIXME|XXX|HACK)\b/;
+//
+// "Opens the comment" is a decision about the text BEFORE the marker, and it is
+// made once per candidate on a line that can be one megabyte long (a minified or
+// generated file), so it must cost the size of the run it looks at, never the
+// length of the prefix. `endsWithOpener` answers it from the characters at the
+// end of the prefix. Its reference definition, kept verbatim in
+// tests/no-slop-todo-marker-linear.test.js and compared on every position of a
+// hand list and 20,000 random lines, is
+//   /(?<![`'"\w])(?:\/\/+|\/\*+|#+)\s*$|^\s*\*+\s*$/.test(prefix)
+const WS_RE = /\s/;
+const NOT_BEFORE_RE = /[`'"\w]/;
+const TAGGED_Y = /(?::|\((?!["'`)]))/y;
+const WORD_LIST_Y = /\s*[/|,]\s*(?:TODO|FIXME|XXX|HACK)\b/y;
 // `<marker>: implement` is claudeCompliance's finding (src/modules/claude-compliance.js
 // stub patterns); it is not re-reported here.
-const OWNED_ELSEWHERE_RE = /^(?:TODO|FIXME):?\s*implement\b/i;
+const OWNED_ELSEWHERE_Y = /(?:TODO|FIXME):?\s*implement\b/iy;
 
-// A marker inside a backtick span of a comment quotes the word; it does not leave one.
-const inBacktickSpan = (line, index) => (line.slice(0, index).match(/`/g) || []).length % 2 === 1;
+const stickyAt = (re, text, at) => { re.lastIndex = at; return re.test(text); };
+// The opener's first character may not follow a quote, backtick or word character.
+const freeBefore = (line, i) => i <= 0 || !NOT_BEFORE_RE.test(line[i - 1]);
+
+/** Start of the run of `ch` that ends just before `end`. */
+function runStart(line, end, ch) {
+  let r = end;
+  while (r > 0 && line[r - 1] === ch) r -= 1;
+  return r;
+}
+
+/** Does `line.slice(0, idx)` end in a comment opener (`//`, `/*`, `#`, a lone `*` line) and spaces? */
+function endsWithOpener(line, idx) {
+  let e = idx;
+  while (e > 0 && WS_RE.test(line[e - 1])) e -= 1;
+  const last = e > 0 ? line[e - 1] : '';
+  if (last === '#') {
+    const r = runStart(line, e, '#');
+    return e - r >= 2 || freeBefore(line, r);
+  }
+  if (last === '/') {
+    const r = runStart(line, e, '/');
+    const k = e - r;
+    return k >= 3 || (k === 2 && freeBefore(line, r));
+  }
+  if (last !== '*') return false;
+  const r = runStart(line, e, '*');
+  if (r > 0 && line[r - 1] === '/' && freeBefore(line, r - 1)) return true;
+  let b = r;
+  while (b > 0 && WS_RE.test(line[b - 1])) b -= 1;
+  return b === 0; // only spaces, then stars: a block comment's continuation line
+}
+
+// An owner in brackets or a colon tags a note; a quoted message or empty brackets
+// is Kotlin's built-in call; a slash-joined run of the words is a list of markers.
 
 function markerIn(line) {
   WORD_RE.lastIndex = 0;
+  let ticks = 0; // backticks before `scanned`: a marker inside a backtick span of a comment quotes the word
+  let scanned = 0;
   for (let m = WORD_RE.exec(line); m; m = WORD_RE.exec(line)) {
-    if (inBacktickSpan(line, m.index) || isSanctionedTodo(line, m.index, m[0].length)) continue;
-    const rest = line.slice(m.index + m[0].length);
-    if (OWNED_ELSEWHERE_RE.test(line.slice(m.index)) || WORD_LIST_RE.test(rest)) continue;
-    if (OPENER_RE.test(line.slice(0, m.index)) || TAGGED_RE.test(rest)) return { word: m[0], index: m.index };
+    for (; scanned < m.index; scanned += 1) if (line.charCodeAt(scanned) === 96) ticks += 1;
+    if (ticks % 2 === 1 || isSanctionedTodo(line, m.index, m[0].length)) continue;
+    const after = m.index + m[0].length;
+    if (stickyAt(OWNED_ELSEWHERE_Y, line, m.index) || stickyAt(WORD_LIST_Y, line, after)) continue;
+    if (endsWithOpener(line, m.index) || stickyAt(TAGGED_Y, line, after)) return { word: m[0], index: m.index };
   }
   const later = LATER_RE.exec(line);
   return later ? { word: later[0], index: later.index } : null;
@@ -290,6 +334,8 @@ function usesTailwind(files, readText) {
 module.exports = {
   usesTailwind,
   scanTodoMarkers,
+  markerIn,
+  endsWithOpener,
   scanEmptyBodies,
   scanFakeSuccess,
   addedDependencies,

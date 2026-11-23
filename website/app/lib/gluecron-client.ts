@@ -1,3 +1,8 @@
+// TODO(host-parity): GitHub reads are still untyped for a refused credential: a 401 is terminal only by the
+// text rule (scan-queue-store.js TERMINAL_RE), a 403 retries generically, and no operator signal is raised.
+// Give GitHub tree and archive reads the same refusedCredentialKind split (ours = getGithubToken() is retryable
+// plus signalServerCredentialRejected; the customer's installation token is terminal): it touches
+// website/app/lib/github-bridge.js and the GitHub rungs of loadRepoFiles in this file.
 /**
  * Gluecron client — HTTP wrapper the website-side routes use to talk to
  * Gluecron (our own git host). This REPLACES the GitHub App integration
@@ -248,7 +253,10 @@ export function isRepoNotFound(err: unknown): err is RepoNotFoundError {
  * used to turn EVERY failure of the host read into RepoNotFoundError, so a
  * rejected credential, a host outage and a timeout all dead-lettered as
  * "repository or ref not found" (58 of 58 hosted scans, 2026-11-11).
- *   credential_rejected  the host answered 401/403: our configuration, not the repo
+ *   credential_rejected  the host answered 401/403 to the CUSTOMER's credential (an installation or
+ *                        customer token, i.e. inside withoutServerCredential): terminal, theirs to fix
+ *   server_credential_rejected  the host answered 401/403 to OUR OWN token: an operator problem,
+ *                        retryable, and it raises the operator signal (never says "your credential")
  *   no_credential        we hold no git-host credential
  *   host_error           5xx, or 200 with no tree: the host, not the repo
  *   unreachable          network error or timeout
@@ -257,7 +265,28 @@ export function isRepoNotFound(err: unknown): err is RepoNotFoundError {
  * A plain "not found" with no readable metadata stays RepoNotFoundError.
  */
 export type GitHostReadKind =
-  | "credential_rejected" | "no_credential" | "host_error" | "unreachable" | "tree_refused" | "ref_moved";
+  | "credential_rejected" | "server_credential_rejected" | "no_credential" | "host_error" | "unreachable" | "tree_refused" | "ref_moved";
+
+/**
+ * The ONE definition of whose credential a host read used (Doctrine 4): a read inside
+ * withoutServerCredential carries only the caller's credential; a read outside it carries
+ * GateTest's own server token. A 401/403 is typed by this, here and nowhere else.
+ */
+export function refusedCredentialKind(): "credential_rejected" | "server_credential_rejected" {
+  return readScope.getStore() ? "credential_rejected" : "server_credential_rejected";
+}
+
+/** Kinds that can clear on their own, so the worker retries them instead of dead-lettering. */
+const RETRYABLE_KINDS: ReadonlySet<GitHostReadKind> = new Set<GitHostReadKind>(["host_error", "unreachable", "server_credential_rejected"]);
+
+/**
+ * The operator signal for a refused SERVER credential: one stable, greppable error line
+ * (the customer text never carries the status or any credential).
+ */
+export function signalServerCredentialRejected(target: string, httpStatus: number): void {
+  // eslint-disable-next-line no-console
+  console.error(`[operator-signal] git-host-server-credential-rejected target=${target} status=${httpStatus}: GateTest's own git-host token was refused; rotate or fix it (scans are being retried)`);
+}
 
 export type RefKind = "commit_sha" | "branch" | "head";
 
@@ -280,10 +309,13 @@ export class GitHostReadError extends Error {
   readonly target: string;
   /** the repository was not read: report "not checked", never a finding or a pass */
   readonly notChecked = true;
+  /** true when a later attempt can succeed (the worker retries), false when every attempt fails the same way */
+  readonly retryable: boolean;
   constructor(kind: GitHostReadKind, owner: string, repo: string, ref: string, httpStatus: number, detail = "") {
     const t = `${owner}/${repo}`;
     let msg: string;
-    if (kind === "credential_rejected") msg = `The git host rejected our credential for ${t} (HTTP ${httpStatus}): this is our configuration, not your repository`;
+    if (kind === "credential_rejected") msg = `The git host rejected the credential supplied for ${t} (HTTP ${httpStatus}): check that it still has access to this repository`;
+    else if (kind === "server_credential_rejected") msg = `GateTest could not read ${t} just now: its own access to the git host was refused. This is on our side, not a problem with your repository or your credentials, and the scan is being retried`;
     else if (kind === "no_credential") {
       // Under "no server credential" the missing credential is the CUSTOMER's, not ours: say the access this scan has cannot read it.
       msg = readScope.getStore()
@@ -297,6 +329,8 @@ export class GitHostReadError extends Error {
     super(msg);
     this.name = "GitHostReadError";
     this.kind = kind;
+    this.retryable = RETRYABLE_KINDS.has(kind);
+    if (kind === "server_credential_rejected") signalServerCredentialRejected(t, httpStatus);
     this.httpStatus = httpStatus;
     this.refKind = refKindOf(ref);
     this.target = t;
@@ -445,6 +479,8 @@ interface GluecronTokenResolution {
   token: string | null;
   source: GluecronAuthSource;
   error?: string;
+  /** the host refused GateTest's OWN token (an operator problem: retryable, never the customer's fault) */
+  serverCredentialRejected?: boolean;
 }
 
 /**
@@ -489,9 +525,14 @@ async function resolveGluecronJobAuth(owner: string, repo: string, deps: ReadDep
     retryDeps(deps),
   );
   if (ping.kind === "ok") return { token: glcToken, source: "gluecron" };
-  if (ping.kind === "absent") return { token: null, source: "none", error: `repository not found on Gluecron (check the owner and name): ${owner}/${repo}` };
+  if (ping.kind === "absent") return { token: null, source: "none", error: `repository not found on Merjax (check the owner and name): ${owner}/${repo}` };
   if (ping.status === 401 || ping.status === 403) {
-    return { token: null, source: "none", error: `Gluecron rejected GateTest's credential (HTTP ${ping.status}) for ${owner}/${repo}` };
+    // Whose credential was refused is decided in one place (refusedCredentialKind), as for the tree read.
+    if (refusedCredentialKind() === "credential_rejected") {
+      return { token: null, source: "none", error: `The git host rejected the credential supplied for ${owner}/${repo} (HTTP ${ping.status}): check that it still has access to this repository` };
+    }
+    signalServerCredentialRejected(`${owner}/${repo}`, ping.status);
+    return { token: null, source: "none", serverCredentialRejected: true, error: `GateTest could not read ${owner}/${repo} just now: its own access to the git host was refused. This is on our side, not a problem with your repository, and the scan is being retried` };
   }
   return { token: glcToken, source: "gluecron" };
 }
@@ -544,6 +585,7 @@ const repoSnapshot = require("./repo-snapshot") as {
     ref: string,
     opts: { baseUrl: string; token?: string; retry?: Record<string, unknown>; maxFiles?: number },
   ) => Promise<{ paths: string[]; contents: Map<string, string>; truncated: boolean; warning: string | null; source: string }>;
+  snapshotDigestsComplete: (snap: { truncated: boolean; endMissing?: boolean }, streamed: boolean) => boolean;
   fetchPublicGitlabSnapshot: (
     projectPath: string,
     ref: string,
@@ -551,6 +593,13 @@ const repoSnapshot = require("./repo-snapshot") as {
   ) => Promise<{ paths: string[]; contents: Map<string, string>; truncated: boolean; warning: string | null; source: string }>;
 };
 type Snapshot = Awaited<ReturnType<typeof repoSnapshot.fetchPublicRepoSnapshot>>;
+// A Merjax archive read keeps its text on disk (snapshot-spool.js): `contents` then reads one file at a time, and `sizeOf`
+// answers "how many bytes" without reading. The web process never holds the repository's source in its heap.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const snapshotSpool = require("./snapshot-spool") as {
+  lazyFile: (rel: string, spool: unknown) => { path: string; content: string };
+};
+type SpooledSnapshot = { contents: { sizeOf?: (p: string) => number | undefined }; spool?: unknown; dispose?: () => void };
 const SNAPSHOT_TTL_MS = 120_000;
 const SNAPSHOT_FAIL_TTL_MS = 30_000;
 const SNAPSHOT_MEMO_MAX = 16;
@@ -610,7 +659,7 @@ type HostOutcome = { kind: GitHostReadKind | "not_found"; status: number; detail
 
 /** What a git-host HTTP status means for a read, before any second probe. */
 function outcomeOfStatus(status: number): HostOutcome {
-  if (status === 401 || status === 403) return { kind: "credential_rejected", status, detail: "" };
+  if (status === 401 || status === 403) return { kind: refusedCredentialKind(), status, detail: "" };
   if (status === 404) return { kind: "not_found", status, detail: "" };
   return { kind: "host_error", status, detail: "" };
 }
@@ -706,7 +755,7 @@ async function readGluecronTree(
   ref: string,
   deps: ReadDeps,
 ): Promise<{ payload: (GluecronTreeResponse & { truncated?: boolean }) | null; failure: string | null; outcome: HostOutcome | null }> {
-  if (!getToken()) return { payload: null, failure: "no Gluecron token configured", outcome: { kind: "no_credential", status: 0, detail: "" } };
+  if (!getToken()) return { payload: null, failure: "no Merjax token configured", outcome: { kind: "no_credential", status: 0, detail: "" } };
   try {
     const read = await hostRead.readWithRetry(
       () => gluecronApi(
@@ -894,15 +943,15 @@ async function readBranchHeadCommit(
     `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?ref=${encodeURIComponent(branch)}&limit=1`,
   );
   if (res.status < 200 || res.status >= 300) {
-    return { status: res.status, reason: `Gluecron commits listing returned HTTP ${res.status}` };
+    return { status: res.status, reason: `Merjax commits listing returned HTTP ${res.status}` };
   }
   const list = res.data as unknown;
   const first = Array.isArray(list) ? (list[0] as { sha?: unknown } | undefined) : undefined;
   if (!first || typeof first.sha !== "string") {
-    return { status: res.status, reason: `Gluecron commits listing returned no commit (HTTP ${res.status})` };
+    return { status: res.status, reason: `Merjax commits listing returned no commit (HTTP ${res.status})` };
   }
   if (!/^[0-9a-f]{40}$/i.test(first.sha)) {
-    return { status: res.status, reason: `Gluecron commits listing returned a value that is not a commit sha (HTTP ${res.status})` };
+    return { status: res.status, reason: `Merjax commits listing returned a value that is not a commit sha (HTTP ${res.status})` };
   }
   return { sha: first.sha.toLowerCase() };
 }
@@ -1121,6 +1170,8 @@ interface RepoFilesResult {
   oversizeSizes?: Map<string, number>;
   /** the retained text of one path of this read, including past `maxFiles`; undefined when it was not kept */
   contentOf?: (path: string) => string | undefined;
+  /** Merjax archive: removes the on-disk copy of the text (`fileContents` entries read from it lazily, so they must not be read after). The run that ends with the files calls it (scan-engine-dispatch.ts releases them); absent when the text is in memory. */
+  dispose?: () => void;
   /**
    * Listed paths (after `filter`) this read never read: `binary` and `oversize` where the archive reader recorded the
    * reason, `unspecified` for a path with no text and no recorded reason on a snapshot whose reader dropped nothing for
@@ -1155,7 +1206,10 @@ interface LoadRepoFilesOptions {
 }
 
 const DEFAULT_EXCLUDED_SEGMENTS = ["node_modules/", ".next/", "dist/", "vendor/", ".git/"];
-const DEFAULT_EXCLUDED_FILES = /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|go\.sum)$|\.min\.(js|css)$|\.map$/;
+// Lockfiles are NOT excluded (only the binary bun.lockb is): the cveFeed module reads them from the
+// loaded tree, and dropping them here made it report "no readable lockfile" for a repo that tracks one
+// (Nyilo PR 10097, package-lock.json 323,869 bytes). One list of the names it reads: lockfile-coverage.js.
+const DEFAULT_EXCLUDED_FILES = /(^|\/)bun\.lockb$|\.min\.(js|css)$|\.map$/;
 
 function defaultRepoFileFilter(p: string): boolean {
   if (DEFAULT_EXCLUDED_SEGMENTS.some((seg) => p === seg.slice(0, -1) || p.startsWith(seg) || p.includes(`/${seg}`))) return false;
@@ -1184,18 +1238,35 @@ function credentialSlot(token: string): string {
 function snapshotBytes(snap: Snapshot): number {
   let n = 0;
   for (const p of snap.paths) n += p.length;
+  // A spooled snapshot's text is on disk: its size is metadata, and counting it never reads it back.
+  const spool = (snap as unknown as { spool?: { totalBytes: () => number } }).spool;
+  if (spool) return n + spool.totalBytes();
   for (const [k, v] of snap.contents) n += k.length + v.length;
   return n;
 }
 
+/** Drop a memo entry; the spool it holds (its master copy) goes with it. Readers hold clones (leaseOf), so none is cut off. */
+function dropArchiveEntry(key: string, entry: { promise: Promise<Snapshot> }): void {
+  archiveMemo.delete(key);
+  entry.promise.then((snap) => { const d = (snap as unknown as SpooledSnapshot).dispose; if (d) d(); }, () => {});
+}
+
+/** The memoised snapshot as one reader's own: its spool is a clone, so that reader's release (releaseSpoolsOf) touches nobody else's. */
+function leaseOf(snap: Snapshot): Snapshot {
+  const s = snap as unknown as { spool?: { clone: () => { contents: () => unknown; dispose: () => void } } };
+  if (!s.spool) return snap;
+  const copy = s.spool.clone();
+  return Object.assign(Object.create(snap), { contents: copy.contents(), spool: copy, dispose: () => copy.dispose() });
+}
+
 function pruneArchiveMemo(now: number, incomingEntries: number): void {
-  for (const [k, v] of archiveMemo) if (v.expires <= now) archiveMemo.delete(k);
+  for (const [k, v] of archiveMemo) if (v.expires <= now) dropArchiveEntry(k, v);
   const byAge = () => [...archiveMemo.entries()].sort((a, b) => a[1].expires - b[1].expires)[0];
   const bytes = () => [...archiveMemo.values()].reduce((a, v) => a + v.bytes, 0);
   while (archiveMemo.size > 0 && (archiveMemo.size + incomingEntries > SNAPSHOT_MEMO_MAX || bytes() > ARCHIVE_MEMO_MAX_BYTES)) {
     const oldest = byAge();
     if (!oldest) break;
-    archiveMemo.delete(oldest[0]);
+    dropArchiveEntry(oldest[0], oldest[1]);
   }
 }
 
@@ -1203,8 +1274,8 @@ function archiveSnapshot(owner: string, repo: string, ref: string, token: string
   const key = `${owner}/${repo}@${ref}#${credentialSlot(token)}#${maxFiles}`;
   const now = Date.now();
   const hit = archiveMemo.get(key);
-  if (hit && hit.expires > now) return hit.promise;
-  if (hit) archiveMemo.delete(key);
+  if (hit && hit.expires > now) return hit.promise.then(leaseOf);
+  if (hit) dropArchiveEntry(key, hit);
   pruneArchiveMemo(now, 1);
   const promise = repoSnapshot.fetchPublicRepoSnapshot(owner, repo, ref, { token, maxFiles });
   const entry = { expires: now + SNAPSHOT_TTL_MS, bytes: 0, promise };
@@ -1217,7 +1288,7 @@ function archiveSnapshot(owner: string, repo: string, ref: string, token: string
     },
     () => { if (archiveMemo.get(key) === entry) archiveMemo.delete(key); },
   );
-  return promise;
+  return promise.then(leaseOf);
 }
 
 function orderForLoad(paths: string[], filter: (p: string) => boolean, prioritize?: (p: string) => boolean): string[] {
@@ -1364,8 +1435,11 @@ export function resultFromSnapshot(
   const oversizeSizes = (snap as { oversizeSizes?: Map<string, number> }).oversizeSizes;
   const sizes = new Map<string, number>();
   const unreadFiles: UnreadFiles = { binary: 0, oversize: 0, unspecified: 0 };
+  const spooled = (snap as unknown as SpooledSnapshot).spool ? (snap as unknown as SpooledSnapshot) : null;
+  const sizeOf = spooled ? spooled.contents.sizeOf : undefined;
   for (const p of ordered) {
-    const c = snap.contents.get(p);
+    // Spooled: the byte count says whether the file exists and is empty without reading it; its text is read only when asked for.
+    const c = spooled && sizeOf ? (sizeOf.call(spooled.contents, p) === undefined ? undefined : "spooled") : snap.contents.get(p);
     if (c === undefined) {
       const why = reasons ? reasons.get(p) : undefined;
       if (why === "binary") unreadFiles.binary++;
@@ -1386,6 +1460,12 @@ export function resultFromSnapshot(
     }
     // An empty file is digested (a file emptied by the change is a change) but not loaded, as before.
     if (digests && !streamed) digests.set(p, crypto.createHash("sha256").update(c).digest("hex"));
+    if (spooled && sizeOf) {
+      if (!sizeOf.call(spooled.contents, p)) continue;
+      loadable++;
+      if (fileContents.length < maxFiles) fileContents.push(snapshotSpool.lazyFile(p, spooled.spool));
+      continue;
+    }
     if (!c) continue;
     loadable++;
     if (fileContents.length < maxFiles) fileContents.push({ path: p, content: c });
@@ -1394,10 +1474,10 @@ export function resultFromSnapshot(
   const warning = truncated
     ? `Repository has more text files than the ${maxFiles}-file scan cap — analysed the first ${fileContents.length}; findings in the remainder are not reported.`
     : snap.warning;
-  const base: RepoFilesResult = { paths: snap.paths, fileContents, source, truncated, warning, unreadFiles };
+  const base: RepoFilesResult = { paths: snap.paths, fileContents, source, truncated, warning, unreadFiles, ...(spooled && spooled.dispose ? { dispose: spooled.dispose } : {}) };
   if (!digests) return base;
   if (streamed) for (const p of ordered) { const d = streamed.get(p); if (d !== undefined) digests.set(p, d); }
-  return { ...base, digests, digestsComplete: streamed ? true : !snap.truncated, contentOf: (p) => snap.contents.get(p), oversizeSizes: sizes };
+  return { ...base, digests, digestsComplete: repoSnapshot.snapshotDigestsComplete(snap as { truncated: boolean; endMissing?: boolean }, !!streamed), contentOf: (p) => snap.contents.get(p), oversizeSizes: sizes };
 }
 
 /**
@@ -1607,20 +1687,8 @@ export async function loadGitlabRepoFiles(
     // so a filter that drops vendor dirs still leaves `maxFiles` to load.
     maxFiles: Math.max(maxFiles * 3, maxFiles + 2000),
   });
-  const ordered = orderForLoad(snap.paths, filter, prioritize);
-  const fileContents: Array<{ path: string; content: string }> = [];
-  let loadable = 0;
-  for (const p of ordered) {
-    const c = snap.contents.get(p);
-    if (!c) continue;
-    loadable++;
-    if (fileContents.length < maxFiles) fileContents.push({ path: p, content: c });
-  }
-  const truncated = snap.truncated || loadable > fileContents.length;
-  const warning = truncated
-    ? `Repository has more text files than the ${maxFiles}-file scan cap — analysed the first ${fileContents.length}; findings in the remainder are not reported.`
-    : snap.warning;
-  return { paths: snap.paths, fileContents, source: "gitlab-archive", truncated, warning };
+  // The one converter (spooled text is read lazily and released by the run that uses it, as for every other host).
+  return resultFromSnapshot(snap, "gitlab-archive", filter, prioritize, maxFiles);
 }
 
 /** "GitHub rate-limited or forbade the request (403)" — one status → one
@@ -1766,7 +1834,7 @@ export async function resolveBaseBranchSha(
       `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
     );
     if (repoRes.status < 200 || repoRes.status >= 300) {
-      attempts.push(describeHttpFailure("Gluecron", repoRes.status));
+      attempts.push(describeHttpFailure("Merjax", repoRes.status));
     } else {
       const defaultBranch =
         branch ||
@@ -1779,7 +1847,7 @@ export async function resolveBaseBranchSha(
       attempts.push(head.reason);
     }
   } catch (err) {
-    attempts.push(describeThrown("Gluecron", err));
+    attempts.push(describeThrown("Merjax", err));
   }
 
   // Last-ditch GitHub attempt even without a recognised token shape — many
@@ -1800,7 +1868,7 @@ export async function resolveBaseBranchSha(
   // A Gluecron-credentialed call is about a repository on that host: its own
   // failed step (with the status) is the reason, not the anonymous GitHub
   // last-ditch 404 that follows it.
-  const hostReason = !isGitHubToken(token) ? attempts.find((a) => a.startsWith("Gluecron")) : undefined;
+  const hostReason = !isGitHubToken(token) ? attempts.find((a) => a.startsWith("Merjax")) : undefined;
 
   return {
     sha: null,

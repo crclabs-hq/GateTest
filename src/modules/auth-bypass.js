@@ -453,7 +453,7 @@ function resultActedOn(body, m, calleeBody = '') {
  */
 function delegatedAuth(content, body, paramName, bodies, seen = new Set(), depth = 0) {
   if (!paramName || depth >= 2) return false;
-  const callRe = new RegExp(`\\b([A-Za-z_$][\\w$]*)\\s*\\(\\s*${paramName}\\b`, 'g');
+  const callRe = new RegExp(`(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*\\(\\s*${paramName}\\b`, 'g');
   let m;
   while ((m = callRe.exec(body)) !== null) {
     const callee = m[1];
@@ -518,7 +518,7 @@ function balancedArgs(content, open, cap = 4000) {
  * registration. An inline `(req, res) => …`, a member expression
  * (`ctrl.list`), or a module-level `const handler = …` all still fire.
  */
-const FN_PARAMS_RE = /\b(?!if\b|for\b|while\b|switch\b|catch\b|with\b|return\b)[A-Za-z_$][\w$]*\s*(?:<[^>]*>)?\s*\(([^()]*)\)\s*(?::\s*[^{;=()]+)?\s*\{/g;
+const FN_PARAMS_RE = /(?<![\w$])\$*(?!if\b|for\b|while\b|switch\b|catch\b|with\b|return\b)[A-Za-z_][\w$]*\s*(?:<[^>]*>)?\s*\(([^()]*)\)\s*(?::\s*[^{;=()]+)?\s*\{/g;
 const ARROW_PARAMS_RE = /\(([^()]*)\)\s*(?::\s*[^{;=()]+)?\s*=>/g;
 
 function handlerIsForwardedParameter(content, callExpr, matchIdx) {
@@ -645,10 +645,36 @@ function gatesWithReject(text, condTest, valueTest) {
   return false;
 }
 
+// The request's own Authorization header: `req.headers.authorization`,
+// `headers['authorization']`, `headers.get('authorization')`.
+const PRESENTED_CREDENTIAL_RE = /\bheaders\s*(?:\.\s*authorization\b|\[\s*['"`]authorization['"`]\s*\]|\.\s*get\s*\(\s*['"`]authorization['"`]\s*\))/i;
+
+/**
+ * `v = verify(<Authorization header>, <expected>)`: a call handed the presented
+ * credential AND something to check it against. Its result gating a rejection
+ * is a credential check whatever the verifier or the middleware is called
+ * (#23574: `const guard = (req, res, next) => { const a = tallrigAuth(
+ * req.headers.authorization, token); if (!a.ok) return res.status(..)..; next(); }`
+ * fired, the same body named `requireTallrigToken` did not). A one-argument
+ * call (`String(req.headers.authorization)`) only reads the header: presence
+ * verifies nothing.
+ */
+function verifiesPresentedCredential(rhs) {
+  const call = /^\s*(?:await\s+)?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.exec(rhs);
+  if (!call) return false;
+  const args = topArgs(balancedArgs(rhs, call[0].length - 1)).filter(Boolean);
+  const hasPresented = args.some((a) => PRESENTED_CREDENTIAL_RE.test(a));
+  // The other argument must be the expected value: a non-literal secret-named
+  // identifier. `parse(h, 'Bearer')` / `parse(h, {strict:false})` pass options,
+  // so their result checks presence only.
+  const isExpected = (a) => !PRESENTED_CREDENTIAL_RE.test(a) && !/^\s*(?:['"`{[]|-?\d|true\b|false\b|null\b|undefined\b)/.test(a) && CRED_WORD_RE.test(a);
+  return hasPresented && args.some(isExpected);
+}
+
 /** A credential compared/verified with the failure path rejecting. */
 function credentialEnforced(text) {
   const isCompare = (t) => COMPARE_FN_RE.test(t) || (CRED_WORD_RE.test(t) && /[!=]==?/.test(t));
-  return gatesWithReject(text, isCompare, isCompare);
+  return gatesWithReject(text, isCompare, (t) => isCompare(t) || verifiesPresentedCredential(t));
 }
 
 const ENFORCES_RE = /\breturn\b|\bthrow\b|\bnext\s*\(\s*(?:new\s+\w+|err\w*|error\w*|e)\b|\bprocess\.exit\b/;

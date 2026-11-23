@@ -33,10 +33,12 @@ import type {
   UrlScanFlowProps,
 } from "./url-scan-flow-types";
 import { SiteGradeCard } from "./SiteGradeCard";
-import { HealthScoreCard, StatCard, FindingRow, RecommendationCard, PaywallCard, ModuleChecksCard } from "./url-scan-flow-cards";
+import { customerScanError, customerSummary } from "../lib/not-checked-copy";
+import { HealthScoreCard, NotCheckedLines, StatCard, FindingRow, RecommendationCard, PaywallCard, ModuleChecksCard } from "./url-scan-flow-cards";
 import { SALES_PAUSED_LINE } from "@/app/lib/sales-pause";
 import { resultCardPlan } from "@/app/wp/result-card-plan";
-import { explainScoreChange } from "@/app/lib/health-score";
+import { completenessForCard, explainScoreChange } from "@/app/lib/health-score";
+import { PaymentNotChecked } from "@/app/components/PaymentNotChecked";
 import { encodeShareData, decodeShareData } from "@/app/lib/web-scan-share";
 import { LiveModuleTicker, ProgressTicker, RuntimePending, RuntimeUnavailable } from "./url-scan-flow-progress";
 import { CopyForAgentButton } from "./url-scan-flow-export";
@@ -104,8 +106,16 @@ function saveCoverage(targetUrl: string, result: ScanResult): void {
   }
 }
 
+/** The scan route answered 503 {state:"not_checked"}: the payment lookup could not be made. Not an error, not "unpaid". */
+class PaymentNotCheckedError extends Error {}
+
+async function readNotChecked(res: Response): Promise<boolean> {
+  if (res.status !== 503) return false;
+  try { return (await res.clone().json())?.state === "not_checked"; } catch { return false; } // error-ok: an unreadable 503 is an ordinary failure
+}
+
 export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint, placeholderUrl = "https://yoursite.com", brandLabel, initialUrl = "" }: UrlScanFlowProps) {
-  type Phase = "idle" | "scanning" | "results" | "error";
+  type Phase = "idle" | "scanning" | "results" | "error" | "payment-not-checked";
   const [phase, setPhase] = useState<Phase>("idle");
   const [url, setUrl] = useState(initialUrl);
   const [result, setResult] = useState<ScanResult | null>(null);
@@ -215,6 +225,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
       body: JSON.stringify({ url: targetUrl, ...(sessionIdRef.current ? { sessionId: sessionIdRef.current } : {}) }),
       signal: abort.signal,
     });
+    if (await readNotChecked(res)) throw new PaymentNotCheckedError();
     if (!res.ok) {
       let errMsg = `Scan failed (HTTP ${res.status})`;
       try {
@@ -285,6 +296,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url: targetUrl, ...(sessionIdRef.current ? { sessionId: sessionIdRef.current } : {}) }),
     });
+    if (await readNotChecked(res)) throw new PaymentNotCheckedError();
     const data = await res.json();
     if (!res.ok) throw new Error(data?.error || "Scan failed. Please try a different URL.");
     return data as ScanResult;
@@ -329,7 +341,11 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
         setPhase("idle");
         return;
       }
-      setError(err instanceof Error ? err.message : "Network error — please try again.");
+      if (err instanceof PaymentNotCheckedError) {
+        setPhase("payment-not-checked");
+        return;
+      }
+      setError(customerScanError(err instanceof Error ? err.message : "Network error — please try again."));
       setPhase("error");
     } finally {
       abortRef.current = null;
@@ -434,7 +450,8 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
 
       {phase === "idle" && (
         <>
-          <p className="text-center text-sm text-muted mt-6">
+          {/* max-sm:pr-20: the support launcher (components/ChatWidget.tsx, 56px + 20px inset) sits at the bottom right of a phone; the caption keeps clear of it. */}
+          <p className="text-center text-sm text-muted mt-6 max-sm:pr-20">
             Free preview — top 3 issues plus your Health Score. No signup, no install.
           </p>
           {recommendation && <RecommendationCard rec={recommendation} />}
@@ -451,11 +468,15 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
         </div>
       )}
 
+      {phase === "payment-not-checked" && (
+        <PaymentNotChecked onRetry={() => void startScan(url.trim())} sessionId={sessionIdRef.current || undefined} />
+      )}
+
       {phase === "error" && (
         <div className="mt-10 max-w-2xl mx-auto">
-          <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 ring-1 ring-rose-100" role="alert">
-            <h2 className="font-semibold text-rose-900 mb-1">We couldn&apos;t scan that URL</h2>
-            <p className="text-sm text-rose-900/80">{error}</p>
+          <div className="rounded-2xl border border-rose-400/40 bg-rose-500/10 p-6 ring-1 ring-rose-400/20" role="alert">
+            <h2 className="font-semibold text-rose-100 mb-1">We couldn&apos;t scan that URL</h2>
+            <p className="text-sm text-rose-100/90">{error}</p>
             <button
               onClick={reset}
               className="mt-4 px-4 py-2 rounded-lg bg-rose-600 text-white font-medium hover:bg-rose-700 transition-colors"
@@ -467,7 +488,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
       )}
 
       {phase === "results" && result && (
-        <div className="mt-12 max-w-4xl mx-auto space-y-8">
+        <div className="mt-12 max-w-4xl mx-auto space-y-8 text-left">
           <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
             <p className="text-muted">
               Scanned <span className="font-mono text-foreground">{result.targetUrl}</span> in{" "}
@@ -503,16 +524,12 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
           {cardPlan.score === "hidden" ? (
             // Nothing could be checked: no number and no grade (a 100 / A here is a false pass).
             <section aria-label="Scan coverage" role="status" className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6">
-              <p className="text-base font-semibold text-foreground">{result.healthScore?.summary}</p>
-              <p className="text-xs text-muted mt-2">
-                {result.notCheckedModules?.length ?? 0} of {result.totalModules ?? result.notCheckedModules?.length ?? 0} modules not checked:{" "}
-                {(result.notCheckedReasons ?? []).map((n, i) => (
-                  <span key={n.module}>
-                    {i > 0 && ", "}
-                    <span className="font-medium text-foreground">{n.module}</span> ({n.reason})
-                  </span>
-                ))}
-              </p>
+              <p className="text-base font-semibold text-foreground">{customerSummary(result.healthScore?.summary, result.notCheckedModules?.length ?? 0, result.totalModules ?? 0)}</p>
+              <NotCheckedLines
+                notCheckedModules={result.notCheckedModules}
+                notCheckedReasons={result.notCheckedReasons}
+                totalModules={result.totalModules}
+              />
             </section>
           ) : (
             <>
@@ -529,12 +546,19 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
             </>
           )}
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <StatCard label="Errors" value={result.errorCount} accent="rose" />
-            <StatCard label="Warnings" value={result.warningCount} accent="amber" />
-            <StatCard label="Root causes" value={result.totalClusters} accent="teal" />
-            <StatCard label="Raw findings" value={result.totalFindings} accent="slate" />
-          </div>
+          {(() => {
+            // When no check ran, zero would read as clean: show a dash instead.
+            const none = completenessForCard({ completeness: result.healthScore?.completeness, notCheckedModules: result.notCheckedModules, totalModules: result.totalModules }).state === "none";
+            const n = (v: number) => (none ? "\u2014" : v);
+            return (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <StatCard label="Errors" value={n(result.errorCount)} accent={none ? "muted" : "rose"} />
+                <StatCard label="Warnings" value={n(result.warningCount)} accent={none ? "muted" : "amber"} />
+                <StatCard label="Root causes" value={n(result.totalClusters)} accent={none ? "muted" : "teal"} hint="Findings grouped by what to fix" />
+                <StatCard label="Findings" value={n(result.totalFindings)} accent={none ? "muted" : "slate"} />
+              </div>
+            );
+          })()}
 
           {showRuntime && result.runtime?.status === "queued" && result.runtime.pollUrl && (
             <RuntimePending
@@ -554,7 +578,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
 
           {/* Issue #648 item 4 — free regardless of `result.preview`: check
               NAMES are not the paid part, only the fix guidance below is. */}
-          <ModuleChecksCard moduleChecks={result.moduleChecks} />
+          <ModuleChecksCard moduleChecks={result.moduleChecks} titles={Object.fromEntries(result.findings.map((f) => [f.ruleKey, f.title]))} />
 
           {result.findings.length > 0 ? (
             <div>
@@ -578,10 +602,16 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
                 <CopyForAgentButton result={result} />
               </div>
             </div>
+          ) : completenessForCard({ completeness: result.healthScore?.completeness, notCheckedModules: result.notCheckedModules, totalModules: result.totalModules }).state === "none" ? (
+            // Nothing ran: there is no "no issues" to report, and a green card would be a false pass.
+            <div className="rounded-2xl border border-border bg-[var(--surface-solid)] p-6 text-center">
+              <p className="text-foreground font-semibold">Nothing was checked, so there is nothing to report</p>
+              <p className="text-sm text-foreground-secondary mt-1">Run the scan again, or see the list above for why the checks did not run.</p>
+            </div>
           ) : (
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center">
-              <p className="text-emerald-900 font-semibold">No issues in the modules we ran 🎉</p>
-              <p className="text-sm text-emerald-900/80 mt-1">
+            <div className="rounded-2xl border border-emerald-400/40 bg-emerald-500/10 p-6 text-center">
+              <p className="text-emerald-100 font-semibold">No issues in the modules we ran</p>
+              <p className="text-sm text-emerald-100/90 mt-1">
                 Consider running a deeper suite to check more dimensions.
               </p>
             </div>

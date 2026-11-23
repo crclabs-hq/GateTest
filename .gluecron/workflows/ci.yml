@@ -29,7 +29,9 @@ name: CI — merge gate
 #     covers it. Its SARIF and JUnit uploads go to GitHub's Security tab and
 #     have no equivalent here.
 # Left out, as on GitHub: the non-blocking Heavy Tests job, the TODO count
-# and the self-scan badge publish (all advisory).
+# and the self-scan badge publish (all advisory). The badge publish now runs on
+# the production box as gatetest-self-scan.service (docs/ops/off-github.md), so it
+# needs no CI secret.
 #
 # How the runner works (Gluecron src/lib/workflow-runner.ts and
 # docs/ops/RUNNER-POOL.md): each `run` is `bash -c` on a shared runner

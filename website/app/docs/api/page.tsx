@@ -1,7 +1,7 @@
 ﻿import type { Metadata } from "next";
 import { SITE_URL, siteUrl } from "@/app/lib/site-url";
 import { appInstallUrl } from "@/app/lib/github-app-permissions";
-import { FULL_SUITE_MODULES } from "@/app/mcp/tools-data";
+import { HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { FREE_SCAN_MODULES } from "@/app/lib/public-facts";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
@@ -197,7 +197,7 @@ export default function ApiDocs() {
                   <td className="text-xs">no</td>
                   <td className="text-xs text-[var(--v2-muted)]">
                     <code className="font-mono">quick</code> (default, the {FREE_SCAN_MODULES}-module free scan) or{" "}
-                    <code className="font-mono">full</code> (the {FULL_SUITE_MODULES}-module repository suite). Both run on the hosted engine, which does not execute your test suite, mutation or chaos passes (those run in your CI). Key must be
+                    <code className="font-mono">full</code> (the {HOSTED_FULL_SCAN_MODULES}-module repository suite). Both run on the hosted engine, which does not execute your test suite, mutation or chaos passes (those run in your CI). Key must be
                     entitled.
                   </td>
                 </tr>

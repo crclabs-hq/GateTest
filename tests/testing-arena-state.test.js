@@ -108,3 +108,15 @@ describe('the page uses the classification and carries no stale claims', () => {
     assert.ok(!/FIX IN FLIGHT|fix in flight/.test(page));
   });
 });
+
+describe('arena state: the pattern id keeps its capitals', () => {
+  const body = (id) => `<!-- arena-cycle-marker pattern=${id} -->`;
+  it('control: an all-lowercase id was always read whole', () => {
+    const [cy] = A.classifyArena([pr(1, 'arena(bug): x', 0, { body: body('subtract-flip-sign') })]).cycles;
+    assert.equal(cy.patternId, 'subtract-flip-sign');
+  });
+  it('a camelCase id is read whole, not cut at its first capital ("is")', () => {
+    const [cy] = A.classifyArena([pr(2, 'arena(bug): x', 0, { body: body('isPositive-includes-zero') })]).cycles;
+    assert.equal(cy.patternId, 'isPositive-includes-zero');
+  });
+});

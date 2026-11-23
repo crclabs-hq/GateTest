@@ -29,6 +29,7 @@
 
 const os = require('os');
 const { unifiedDiff, diffStats } = require('./line-diff');
+const { diagnosticText } = require('./diagnostic');
 const { judgeDiffPatterns, isDetectorSourceFile, describePatternRules } = require('../modules/fake-fix-detector');
 
 /** The four verdicts a fix diff can carry. */
@@ -129,7 +130,7 @@ function judgeFix(fix, opts = {}) {
   try {
     findings = judgeDiffPatterns(unifiedDiff(file, fix.original, fix.fixed));
   } catch (err) {
-    return { ...counted, state: VERDICT.NOT_CHECKED, reason: `the symptom-patch detector failed: ${err && err.message ? err.message : String(err)}` };
+    return { ...counted, state: VERDICT.NOT_CHECKED, reason: 'the symptom-patch detector failed', diagnostic: diagnosticText(err) };
   }
 
   const slim = slimFindings(findings);

@@ -398,7 +398,7 @@ function isConfigDerived(before, maskedContent) {
 // Any environment object, however it is reached: `process.env["X"]`,
 // `deps.env["X"]` (an injected env), `env.X`, `ctx.env.X`, `Deno.env.get("X")`
 // (Python's `os.environ.get("X", "…")` is not a JS/TS file, so never scanned).
-const ENV_BRACKET_FALLBACK_RE = /\b(?:[A-Za-z_$][\w$]*\s*\??\.\s*)*env\s*(?:\?\.)?\s*(?:\[\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\]|\??\.\s*get\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)|\??\.\s*[A-Z][A-Z0-9_]*)\s*(?:\|\||\?\?)\s*['"`]$/;
+const ENV_BRACKET_FALLBACK_RE = /(?<![\w$])(?:[A-Za-z_$][\w$]*\s*\??\.\s*)*env\s*(?:\?\.)?\s*(?:\[\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\]|\??\.\s*get\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)|\??\.\s*[A-Z][A-Z0-9_]*)\s*(?:\|\||\?\?)\s*['"`]$/;
 // An env value that is shipped to browsers, read on the same expression as the
 // fallback: its localhost default reaches every visitor, so it is a leak.
 const PUBLIC_ENV_FALLBACK_RE = /\b(?:NEXT_PUBLIC|NUXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC|GATSBY|PUBLIC)_[A-Z0-9_]*['"`]?\s*\]?\s*\)?\s*(?:\|\||\?\?)\s*['"`]$/;
@@ -422,7 +422,7 @@ function isServerSideFile(rel, content) {
   if (CLIENT_NAME_RE.test(base)) return false;
   return !hasUseClientDirective(content);
 }
-const ENV_HELPER_CALL_RE = /\b([A-Za-z_$][\w$]*)\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*['"`]$/;
+const ENV_HELPER_CALL_RE = /(?<![\w$])\$*([A-Za-z_][\w$]*)\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*['"`]$/;
 const NAMED_DEFAULT_DECL_RE = /\b(?:const|let|var)\s+((?:[A-Z][A-Z0-9_]*_)?DEFAULT[A-Z0-9_]*)\s*(?::\s*string\s*)?=\s*['"`]$/;
 // Env helpers by name; any other function counts only if its own body reads
 // the environment (`notEnv("ABC") ?? ...` is not an env read).
@@ -498,7 +498,7 @@ function constantIsEnvFallback(name, source) {
     // Any `X ?? NAME` / `X || NAME` / `c ? y : NAME` use is a fallback: the
     // constant is a default, never the dialled address (`fetch(NAME)` is).
     let ok = fallbackBefore.some((re) => re.test(before)) || /(?:\?\?|\|\||[^?:]\s:)\s*$/.test(before);
-    const call = /\b([A-Za-z_$][\w$]*)\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*$/.exec(before);
+    const call = /(?<![\w$])\$*([A-Za-z_][\w$]*)\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*$/.exec(before);
     if (!ok && call && helperReadsEnv(call[1], source)) ok = true;
     if (!ok) return false;
     fallbackUses += 1;

@@ -21,10 +21,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { appInstallUrl } from "@/app/lib/github-app-permissions";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { lookupPaidCheckout } = require("@/app/lib/paid-checkout-lookup") as { lookupPaidCheckout: (o: { sessionId: string; stripeSecretKey: string }) => Promise<unknown> };
 import { bindPaidSession, claimPaidRun, settlePaidRun, markPaidDelivering, fixRunOutcome, type PaidSessionFacts } from "@/app/lib/paid-run-http";
 import { resolveCustomerRepoCredential } from "@/app/lib/customer-repo-credential";
 import { cookies } from "next/headers";
-import https from "https";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -98,6 +99,20 @@ import { runTier } from "@/app/lib/scan-modules";
 import { runConsensus, renderConsensusReport } from "@/app/lib/multi-agent-consensus";
 import type { ConsensusResult } from "@/app/lib/multi-agent-consensus";
 import { isOpenAiConfigured } from "@/app/lib/openai-client";
+import { publicError, redactForLog } from "@/app/lib/api-error";
+
+/** The machine code of each repository-credential refusal (the sentence for a code is api-error.js API_ERROR_COPY). */
+const CREDENTIAL_REFUSAL_CODE = {
+  no_proving_credential: "repo_credential_missing",
+  host_not_supported: "repo_host_unsupported",
+  not_checked: "repo_access_not_checked",
+} as const;
+
+/** The machine code of a payment lookup that did not come back paid. */
+function paymentRefusalCode(state: string, reason: string | undefined): string {
+  if (state === "not_checked") return "payment_not_checked";
+  return reason === "not_succeeded" || reason === "pi_not_found" ? "payment_not_completed" : "checkout_invalid";
+}
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { resolveConsensusGate } = require("@/app/lib/consensus-gate") as {
   resolveConsensusGate: (opts: { consensusRequested: boolean; tierIsNuclear: boolean; openAiConfigured: boolean }) => { useConsensus: boolean; reason: string | null };
@@ -614,6 +629,17 @@ const DEFAULT_MAX_ATTEMPTS = Number(process.env.GATETEST_FIX_MAX_ATTEMPTS) || 3;
 // Vercel Pro allows up to 300s. Fix runs 44 issues across ~10 files, each file
 // needs a Claude call + GitHub read + commit. 300s gives headroom for retries
 // without pushing browser into connection-reset territory.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { loadStoredScan, planPaidFix, withWorklistNotes, buildPaidInput } = require("@/app/lib/paid-fix-worklist") as {
+  buildPaidInput: (body: unknown, plan: object, paidTier: string) => object;
+  loadStoredScan: (sql: unknown, sessionId: string) => Promise<unknown>;
+  planPaidFix: (loaded: unknown, targetKey: string, selection: { findingIds?: unknown; issues?: unknown }) =>
+    | { ok: true; worklist: object[]; refused: object[]; legacy: boolean; baseline: Record<string, string[]> }
+    | { ok: false; status: number; headers?: Record<string, string>; body: object };
+  withWorklistNotes: (res: Response, plan: { refused: object[]; legacy: boolean }) => Promise<Response>;
+};
+/** The database for the stored-scan read; null (read as not checked) when there is none. */
+function storedScanSql(): unknown { try { return process.env.DATABASE_URL ? getDb() : null; } catch { return null; } } // error-ok: no database is "not checked"
 export const maxDuration = 300;
 export const runtime = "nodejs";
 
@@ -633,30 +659,13 @@ const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || "";
 // Stripe glue rather than sharing a client).
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
 
-function stripeApi(
-  method: string,
-  path: string,
-): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    const options: https.RequestOptions = {
-      hostname: "api.stripe.com",
-      port: 443,
-      path,
-      method,
-      headers: { Authorization: `Bearer ${STRIPE_SECRET_KEY}` },
-    };
-    const req = https.request(options, (res) => {
-      const chunks: Buffer[] = [];
-      res.on("data", (c) => chunks.push(c));
-      res.on("end", () => {
-        try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf-8"))); }
-        catch { resolve({}); }
-      });
-    });
-    req.on("error", reject);
-    req.end();
-  });
-}
+type PaidSessionLookup = {
+  customer?: string | null;
+  customer_email?: string | null;
+  customer_details?: { email?: string | null } | null;
+  // What the session was bought for (set at checkout): the repository it is bound to.
+  metadata?: Record<string, string>;
+};
 
 /**
  * Require a completed Stripe payment for a non-admin /api/scan/fix call.
@@ -675,64 +684,33 @@ async function verifyFixPayment(
     return {
       ok: false,
       response: NextResponse.json(
-        { error: "Missing sessionId — a completed checkout session is required to run auto-fix" },
+        { error: "Missing sessionId — a completed checkout session is required to run auto-fix", code: "payment_required" },
         { status: 402 },
       ),
     };
   }
-  if (!STRIPE_SECRET_KEY) {
-    return {
-      ok: false,
-      response: NextResponse.json({ error: "Payment verification unavailable" }, { status: 503 }),
-    };
+  // One bounded lookup, three states (paid-checkout-lookup.js): a provider outage, a
+  // rate limit or our own bad key is "not checked" (503), never "your checkout is invalid".
+  // Nothing is claimed or run before this answers: the single-use claim is taken after it.
+  const looked = (await lookupPaidCheckout({ sessionId, stripeSecretKey: STRIPE_SECRET_KEY })) as
+    | { state: "paid"; session: PaidSessionLookup; pi: { metadata?: Record<string, string>; status?: string } }
+    | { state: "denied" | "not_checked"; reason?: string; status: number; body: object; headers: Record<string, string> };
+  if (looked.state !== "paid") {
+    return { ok: false, response: NextResponse.json({ ...looked.body, code: paymentRefusalCode(looked.state, looked.reason) }, { status: looked.status, headers: looked.headers }) };
   }
-  try {
-    const existing = (await stripeApi("GET", `/v1/checkout/sessions/${sessionId}`)) as {
-      payment_intent?: string;
-      // Customer identity for the usage ledger (usage-ledger.js) — the
-      // e-mail is hashed before it is stored; nothing else from the
-      // session is kept.
-      customer?: string | null;
-      customer_email?: string | null;
-      customer_details?: { email?: string | null } | null;
-      // What the session was bought for (set at checkout): the repository it
-      // is bound to. Compared with the request's by bindPaidSession.
-      metadata?: Record<string, string>;
-    };
-    if (!existing.payment_intent) {
-      return {
-        ok: false,
-        response: NextResponse.json({ error: "Invalid or incomplete checkout session" }, { status: 402 }),
-      };
-    }
-    const pi = (await stripeApi("GET", `/v1/payment_intents/${existing.payment_intent}`)) as {
-      metadata?: Record<string, string>;
-      status?: string;
-    };
-    if (pi.status !== "succeeded") {
-      return {
-        ok: false,
-        response: NextResponse.json({ error: "Payment not completed" }, { status: 402 }),
-      };
-    }
-    return {
-      ok: true,
-      paidTier: pi.metadata?.tier,
-      facts: {
-        paid: true,
-        tier: existing.metadata?.tier || pi.metadata?.tier,
-        repoUrl: existing.metadata?.repo_url || pi.metadata?.repo_url,
-      },
-      customerEmail: existing.customer_details?.email || existing.customer_email || null,
-      stripeCustomerId: typeof existing.customer === "string" ? existing.customer : null,
-    };
-  } catch (err) { // error-ok — logged below; caller rejects the request rather than allowing it through
-    console.error("[GateTest] scan/fix payment verification failed:", err);
-    return {
-      ok: false,
-      response: NextResponse.json({ error: "Could not verify payment — please try again" }, { status: 503 }),
-    };
-  }
+  const existing = looked.session;
+  const pi = looked.pi;
+  return {
+    ok: true,
+    paidTier: pi.metadata?.tier,
+    facts: {
+      paid: true,
+      tier: existing.metadata?.tier || pi.metadata?.tier,
+      repoUrl: existing.metadata?.repo_url || pi.metadata?.repo_url,
+    },
+    customerEmail: existing.customer_details?.email || existing.customer_email || null,
+    stripeCustomerId: typeof existing.customer === "string" ? existing.customer : null,
+  };
 }
 
 // Circuit breaker — stops AI invocations mid-flight when the repo is
@@ -746,6 +724,15 @@ const MAX_AI_INVOCATIONS = 1000;
 // "SSL alert number 80" which hits hard when undici's keep-alive pool gets
 // poisoned by a single bad socket and subsequent parallel writes inherit the
 // failure. Retry with a fresh request (and jitter) to sidestep the pool.
+/**
+ * A failed step's customer-visible reason: the step did not complete. The exception's own text goes to the
+ * server log (redacted), never into the response, the PR body or the fix report.
+ */
+function stepFailure(step: string, err: unknown): string {
+  console.error(`[scan/fix] ${step} failed:`, redactForLog(err instanceof Error ? err.message : String(err)));
+  return "the step did not complete";
+}
+
 function isRetryableNetworkError(err: unknown): boolean {
   if (!err) return false;
   const msg = err instanceof Error ? err.message : String(err);
@@ -1264,6 +1251,9 @@ export async function POST(req: NextRequest) {
   let input: {
     repoUrl?: string;
     issues?: IssueInput[];
+    // A selection from the stored scan the customer paid for (paid-fix-worklist.js): ids as listed by
+    // /api/scan/status. Paid-session callers never supply the issue text the server trusts.
+    findingIds?: string[];
     runtimeEvents?: RuntimeEventInput[];
     originalFileContents?: OriginalFileInput[];
     originalFindingsByModule?: Record<string, string[]>;
@@ -1309,13 +1299,15 @@ export async function POST(req: NextRequest) {
   try {
     input = await req.json();
   } catch {
-    return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid request body", code: "invalid_request" }, { status: 400 });
   }
 
-  const { repoUrl, issues: rawIssues } = input;
+  const { repoUrl } = input;
+  let rawIssues: IssueInput[] | undefined = Array.isArray(input.issues) ? input.issues : undefined;
 
-  if (!repoUrl || !rawIssues || rawIssues.length === 0) {
-    return NextResponse.json({ error: "Missing repoUrl or issues" }, { status: 400 });
+  // A paid-session caller names no issue text: the worklist comes from its stored scan (below).
+  if (!repoUrl || (!input.sessionId && (!rawIssues || rawIssues.length === 0))) {
+    return NextResponse.json({ error: "Missing repoUrl or issues", code: "invalid_request" }, { status: 400 });
   }
 
   // Payment verification — no free tier on this route. Admin requests skip
@@ -1333,6 +1325,7 @@ export async function POST(req: NextRequest) {
   // runs the Full-tier fix (never a higher tier than the subscription sells).
   let mcpSubscriptionId: string | null = null;
   let paidBinding: { tier: string; targetKey: string; target?: { host: string; owner: string; name: string } } | null = null;
+  let worklistPlan: { refused: object[]; legacy: boolean } | null = null;
   const mcpEntitlement = isAdmin ? { state: "none" as const } : await verifyMcpFixEntitlement({
     headers: req.headers,
     sql: process.env.DATABASE_URL ? getDb() : null,
@@ -1340,13 +1333,13 @@ export async function POST(req: NextRequest) {
   });
   if (mcpEntitlement.state === "inactive") {
     return NextResponse.json(
-      { error: "This GateTest MCP key has no active subscription — renew at https://gatetest.io/mcp" },
+      { error: "This GateTest MCP key has no active subscription — renew at https://gatetest.io/mcp", code: "mcp_subscription_inactive" },
       { status: 402 },
     );
   }
   if (mcpEntitlement.state === "not_checked") {
     return NextResponse.json(
-      { error: `MCP subscription could not be verified right now (${mcpEntitlement.reason}) — not charged, try again` },
+      { error: `MCP subscription could not be verified right now (${mcpEntitlement.reason}) — not charged, try again`, code: "mcp_subscription_unverified" },
       { status: 503 },
     );
   }
@@ -1365,19 +1358,34 @@ export async function POST(req: NextRequest) {
     const bound = bindPaidSession("fix", paymentCheck.facts, repoUrl);
     if (!bound.ok) return bound.response;
     paidBinding = bound;
+    // The worklist is the paid scan's own stored findings (paid-fix-worklist.js): refused before the
+    // claim and before any spend when the stored scan is unreadable, another repository's, or unmatched.
+    const planned = planPaidFix(await loadStoredScan(storedScanSql(), input.sessionId as string), bound.targetKey,
+      { findingIds: input.findingIds, issues: rawIssues });
+    if (!planned.ok) {
+      return NextResponse.json(planned.body, { status: planned.status, headers: planned.headers });
+    }
+    worklistPlan = planned;
+    // From here the request is a fresh object built from an allow-list (paid-fix-worklist.js buildPaidInput):
+    // the stored worklist and baseline, the PAID tier (never the body's), no client file contents and no client
+    // runtime events. A field the client adds that the list does not name is never read.
+    if (input.tier !== bound.tier) {
+      console.warn(`[GateTest] scan/fix tier mismatch on session ${(input.sessionId || "").slice(0, 12)}... — requested ${input.tier || "<none>"}, paid ${bound.tier}. Using paid tier.`);
+    }
+    input = buildPaidInput(input, planned, bound.tier) as typeof input;
+    rawIssues = input.issues;
     ledgerEmail = paymentCheck.customerEmail;
     ledgerStripeCustomerId = paymentCheck.stripeCustomerId;
-    if (paymentCheck.paidTier && paymentCheck.paidTier !== input.tier) {
-      console.warn(
-        `[GateTest] scan/fix tier mismatch on session ${(input.sessionId || "").slice(0, 12)}... — requested ${input.tier || "<none>"}, paid ${paymentCheck.paidTier}. Using paid tier.`
-      );
-      input.tier = paymentCheck.paidTier;
-    }
   }
+
+  if (!rawIssues || rawIssues.length === 0) {
+    return NextResponse.json({ error: "Missing repoUrl or issues" }, { status: 400 });
+  }
+  const issuesIn: IssueInput[] = rawIssues;
 
   if (Array.isArray(input.originalFileContents) && input.originalFileContents.length > 500) {
     return NextResponse.json(
-      { error: "originalFileContents too large (max 500 files)" },
+      { error: "originalFileContents too large (max 500 files)", code: "fix_input_too_large" },
       { status: 400 },
     );
   }
@@ -1389,7 +1397,7 @@ export async function POST(req: NextRequest) {
     const choice = resolveModelChoice(input.model);
     if (!choice.ok) {
       return NextResponse.json(
-        { error: choice.error, allowedModels: allowedModelIds() },
+        { error: choice.error, code: "fix_model_invalid", allowedModels: allowedModelIds() },
         { status: 400 },
       );
     }
@@ -1402,7 +1410,7 @@ export async function POST(req: NextRequest) {
     : null;
   if (byokKey && !/^sk-ant-/.test(byokKey)) {
     return NextResponse.json(
-      { error: "anthropicApiKey must be a valid provider API key (sk-ant-...)" },
+      { error: "anthropicApiKey must be a valid provider API key (sk-ant-...)", code: "byok_key_invalid" },
       { status: 400 },
     );
   }
@@ -1412,7 +1420,7 @@ export async function POST(req: NextRequest) {
     // never into the customer's response (security:error-detail-leak).
     console.warn("[scan/fix] ANTHROPIC_API_KEY is not configured — AI fixing unavailable without BYOK");
     return NextResponse.json(
-      { error: "AI fixing is unavailable right now — supply anthropicApiKey (bring your own key) to run on your own key" },
+      { error: "AI fixing is unavailable right now — supply anthropicApiKey (bring your own key) to run on your own key", code: "ai_unavailable" },
       { status: 503 },
     );
   }
@@ -1425,7 +1433,7 @@ export async function POST(req: NextRequest) {
   // Callers may also pass pre-flagged `issue.live` directly; both paths
   // merge. Best-effort: correlation failure never blocks the fix flow.
   let liveCorrelation: { liveCount: number; findings: Array<Record<string, unknown>> } | null = null;
-  let issuesForClustering: IssueInput[] = rawIssues;
+  let issuesForClustering: IssueInput[] = issuesIn;
   if (Array.isArray(input.runtimeEvents) && input.runtimeEvents.length > 0) {
     try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -1436,7 +1444,7 @@ export async function POST(req: NextRequest) {
         }) => { findings: Array<{ file: string; line: number; detail: string; live: boolean }>; liveCount: number };
       };
       const corr = correlateFindingsWithRuntime({
-        findings: rawIssues.map((i) => ({
+        findings: issuesIn.map((i) => ({
           file: i.file,
           line: i.line || 0,
           severity: "error",
@@ -1449,7 +1457,7 @@ export async function POST(req: NextRequest) {
           .filter((f) => f.live)
           .map((f) => `${f.file}::${f.line || 0}::${f.detail}`),
       );
-      issuesForClustering = rawIssues.map((i) => ({
+      issuesForClustering = issuesIn.map((i) => ({
         ...i,
         live: i.live === true || liveKeys.has(`${i.file}::${i.line || 0}::${i.issue}`),
       }));
@@ -1491,6 +1499,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         status: "no_fixable",
+        code: "fix_no_fixable",
         message: `No error/warning-severity findings to fix. ${clusterResult.advisory.info.length} info-level findings were excluded as non-actionable.`,
         cluster: {
           totalIssuesIn: clusterResult.totalIssuesIn,
@@ -1554,7 +1563,7 @@ export async function POST(req: NextRequest) {
   // (repo-url.js, the one definition); a substring of the text never does.
   const parsedRepo = parseHostedRepoUrl(repoUrl);
   if (!parsedRepo) {
-    return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or merjax.com/<owner>/<repo>)" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or merjax.com/<owner>/<repo>)", code: "repo_url_invalid" }, { status: 400 });
   }
 
   const { host, owner, repo } = parsedRepo;
@@ -1562,7 +1571,7 @@ export async function POST(req: NextRequest) {
   // The session was bound to what the URL PARSER says (host/owner/name), the same
   // parse used here. A URL where the two disagree is refused.
   if (paidBinding?.target && (!boundHostMatches(host, paidBinding.target.host) || owner.toLowerCase() !== paidBinding.target.owner || repo.toLowerCase() !== paidBinding.target.name)) {
-    return NextResponse.json({ error: "Invalid repo URL", reason: "target_mismatch" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid repo URL", code: "repo_target_mismatch", reason: "target_mismatch" }, { status: 400 });
   }
 
   // Top-level guard — wraps everything from auth resolution through PR creation.
@@ -1643,6 +1652,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           error: "Supplied PAT doesn't match a recognised GitHub token shape",
+          code: "pat_invalid_shape",
           hint: "Use a classic PAT (ghp_*), fine-grained PAT (github_pat_*), or installation token (ghs_*). Generate at https://github.com/settings/tokens",
         },
         { status: 400 }
@@ -1661,19 +1671,19 @@ export async function POST(req: NextRequest) {
     });
     if (probeRes.status === 401) {
       return NextResponse.json(
-        { error: "GitHub PAT was rejected (401 unauthorised). Check the token is valid + not expired." },
+        { error: "GitHub PAT was rejected (401 unauthorised). Check the token is valid + not expired.", code: "pat_rejected" },
         { status: 401 }
       );
     }
     if (probeRes.status === 404) {
       return NextResponse.json(
-        { error: `Repo ${owner}/${repo} not found OR the PAT doesn't grant access to it.`, hint: "If the repo is private, ensure the PAT was issued with the repo selected (fine-grained) or full repo scope (classic)." },
+        { error: `Repo ${owner}/${repo} not found OR the PAT doesn't grant access to it.`, code: "repo_access_denied", hint: "If the repo is private, ensure the PAT was issued with the repo selected (fine-grained) or full repo scope (classic)." },
         { status: 404 }
       );
     }
     if (probeRes.status !== 200) {
       return NextResponse.json(
-        { error: `GitHub repo probe failed with HTTP ${probeRes.status}` },
+        { error: `GitHub repo probe failed with HTTP ${probeRes.status}`, code: "repo_probe_failed" },
         { status: 502 }
       );
     }
@@ -1693,7 +1703,7 @@ export async function POST(req: NextRequest) {
           ? "API clients: pass customerPat with a token for your own repository (scope 'repo'); a subscription key does not prove ownership."
           : cred.hint;
         return NextResponse.json(
-          { error: cred.error, hint, reason: cred.reason, installUrl: appInstallUrl() },
+          { error: cred.error, code: CREDENTIAL_REFUSAL_CODE[cred.reason], hint, reason: cred.reason, installUrl: appInstallUrl() },
           { status: cred.status },
         );
       }
@@ -1707,6 +1717,7 @@ export async function POST(req: NextRequest) {
           error:
             auth.error ||
             "No write access to this repo. Install the GateTest GitHub App OR paste a GitHub PAT (scope 'repo') in the customerPat field to authorise this one fix.",
+          code: "repo_credential_missing",
           hint: `Install: ${appInstallUrl()} — or generate a PAT at https://github.com/settings/tokens (Classic) / https://github.com/settings/personal-access-tokens (Fine-grained).`,
         },
         { status: 503 }
@@ -1751,7 +1762,7 @@ export async function POST(req: NextRequest) {
   }
 
   if (issuesByFile.size === 0) {
-    return NextResponse.json({ error: "No fixable issues (issues must have file paths)" }, { status: 400 });
+    return NextResponse.json({ error: "No fixable issues (issues must have file paths)", code: "fix_no_issues" }, { status: 400 });
   }
 
   type Fix = { file: string; original: string; fixed: string; issues: string[]; cve?: boolean };
@@ -1994,7 +2005,7 @@ export async function POST(req: NextRequest) {
           errors.push(`Could not generate ${filePath}: empty response`);
         }
       } catch (err) {
-        errors.push(`Could not generate ${filePath}: ${err instanceof Error ? err.message : "unknown"}`);
+        errors.push(`Could not generate ${filePath}: ${stepFailure("generate fix", err)}`);
       }
       return;
     }
@@ -2091,7 +2102,7 @@ export async function POST(req: NextRequest) {
                 outcome: "claude-error",
                 validationReason: null,
                 qualityIssues: [],
-                claudeError: err instanceof Error ? err.message : "unknown",
+                claudeError: stepFailure("fix attempt", err),
               });
             }
           }
@@ -2216,7 +2227,7 @@ export async function POST(req: NextRequest) {
           : `${filePath}: AI provider temporarily unavailable — queued for retry`;
         errors.push(msg);
       } else {
-        errors.push(`Failed to fix ${filePath}: ${raw}`);
+        errors.push(`Failed to fix ${filePath}: ${stepFailure("fix attempt", err)}`);
       }
     }
   });
@@ -2260,7 +2271,7 @@ export async function POST(req: NextRequest) {
       repo: `${owner}/${repo}`,
       suite: tierForCap,
       tier: tierForCap,
-      modulesRun: new Set(rawIssues.map((i) => i.module).filter(Boolean)).size,
+      modulesRun: new Set(issuesIn.map((i) => i.module).filter(Boolean)).size,
       findingsTotal: clusterResult.totalIssuesIn,
       findingsBlocking: issues.length,
       aiCalls: trackerSnap.callCount,
@@ -2447,7 +2458,7 @@ export async function POST(req: NextRequest) {
   }).catch((err) => {
     // Failing the WHOLE batch shouldn't kill the PR. Log and proceed
     // with no generated tests.
-    const message = err instanceof Error ? err.message : "test generation failed";
+    const message = stepFailure("test generation", err);
     errors.push(`Test generation failed (no regression tests added): ${message}`);
     return { tests: [] as Array<{ path: string; content: string; sourceFile: string }>, skipped: [] as Array<{ sourceFile: string; reason: string }>, summary: `test generation: failed (${message})` };
   });
@@ -2516,7 +2527,8 @@ export async function POST(req: NextRequest) {
 
     if (!baseSha) {
       return NextResponse.json({
-        error: "Could not resolve base branch SHA from Gluecron or GitHub",
+        error: "Could not resolve base branch SHA from Merjax or GitHub",
+        code: "base_branch_unresolved",
         hint: "Confirm the repository is reachable and GateTest has read access to it (GitHub App installed, or a PAT with repo scope).",
         defaultBranch,
       }, { status: 500 });
@@ -2528,13 +2540,14 @@ export async function POST(req: NextRequest) {
     // From here we write to the customer's repository: mark the paid claim 'delivering' first, so a
     // crash can never be mistaken for "nothing was delivered" and re-run into a second PR.
     if (claimKey && !(await markPaidDelivering(claimKey))) {
-      return NextResponse.json({ error: "Your purchase could not be marked for delivery right now. Nothing was written; try again in a minute.", reason: "not_checked" }, { status: 503 });
+      return NextResponse.json({ error: "Your purchase could not be marked for delivery right now. Nothing was written; try again in a minute.", code: "delivery_not_marked", reason: "not_checked" }, { status: 503 });
     }
     const branchRes = await createBranch(owner, repo, branchName, baseSha, token);
 
     if (branchRes.status !== 201) {
       return NextResponse.json({
-        error: "Could not create branch — check Gluecron token permissions",
+        error: "Could not create branch — check Merjax token permissions",
+        code: "branch_create_failed",
         details: branchRes.data,
       }, { status: 500 });
     }
@@ -2591,7 +2604,7 @@ export async function POST(req: NextRequest) {
             }
           }
         } else {
-          for (const iss of rawIssues || []) {
+          for (const iss of issuesIn) {
             cisoFindings.push({ module: iss.module, detail: iss.issue, severity: "error" });
           }
         }
@@ -2647,7 +2660,7 @@ export async function POST(req: NextRequest) {
         } catch (commitErr) {
           // Treat commit failure the same as generation failure — surface
           // in PR body as advisory, do not block the PR.
-          const msg = commitErr instanceof Error ? commitErr.message : "commit failed";
+          const msg = stepFailure("ciso commit", commitErr);
           errors.push(`CISO report commit failed (report not attached to PR): ${msg}`);
           cisoReportDescriptor = { failed: true };
           cisoReportSummary = `ciso: commit failed (${msg})`;
@@ -2665,7 +2678,7 @@ export async function POST(req: NextRequest) {
       } catch (err) {
         // Generation failed entirely — Claude error, mapping crash, etc.
         // Customer still gets the fixes; PR body gets a soft advisory.
-        const msg = err instanceof Error ? err.message : "ciso report failed";
+        const msg = stepFailure("ciso report", err);
         errors.push(`CISO report generation failed (report not attached to PR): ${msg}`);
         cisoReportDescriptor = { failed: true };
         cisoReportSummary = `ciso: failed (${msg})`;
@@ -2692,7 +2705,7 @@ export async function POST(req: NextRequest) {
           forensicSummary = `forensic: ${forensic.diagnosed} finding(s) diagnosed, ${forensic.skipped} skipped, executive summary ${forensic.executiveSummary ? "included" : "not generated"} — ${path}`;
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "forensic report failed";
+        const msg = stepFailure("forensic report", err);
         errors.push(`Forensic diagnosis report failed (report not attached to PR): ${msg}`);
         forensicSummary = `forensic: failed (${msg})`;
       }
@@ -2821,7 +2834,8 @@ export async function POST(req: NextRequest) {
       }
       fixReport.verification = verificationSection(totalIssuesFixed, remainingIssues);
     } catch (err) { // error-ok: the PR exists; the report says verification failed rather than omitting it
-      fixReport.verification = { state: "failed", reason: `re-scan error: ${err instanceof Error ? err.message : String(err)}` };
+      fixReport.verification = { state: "failed", reason: "the re-scan did not complete" };
+      console.error("[scan/fix] re-scan error:", err instanceof Error ? err.message : String(err));
     }
 
     // Phase 2.2 — architecture annotator. Runs only on the $199 tier.
@@ -2846,7 +2860,7 @@ export async function POST(req: NextRequest) {
           : `architecture: skipped (${arch.reason})`;
         fixReport.architecture = { state: "ok", markdown: renderArchitectureComment(arch) };
       } catch (err) {
-        const message = err instanceof Error ? err.message : "architecture annotator failed";
+        const message = stepFailure("architecture annotator", err);
         errors.push(`Architecture annotation failed (no report posted): ${message}`);
         architectureSummary = `architecture: failed (${message})`;
         fixReport.architecture = { state: "failed", reason: message };
@@ -2919,7 +2933,7 @@ export async function POST(req: NextRequest) {
         } catch (confErr) {
           // Non-critical — fix shipped, pair review recorded, only the
           // confidence summary failed.
-          const message = confErr instanceof Error ? confErr.message : "confidence report failed";
+          const message = stepFailure("confidence report", confErr);
           errors.push(`Confidence report failed (no comment posted): ${message}`);
           confidenceSummary = `confidence: failed (${message})`;
           fixReport.confidence = { state: "failed", reason: message };
@@ -2928,7 +2942,7 @@ export async function POST(req: NextRequest) {
         // Non-critical — PR + verification already recorded. Pair review
         // is a $199-tier value-add; if the model is degraded, the rest
         // of the deliverable still ships.
-        const message = err instanceof Error ? err.message : "pair review failed";
+        const message = stepFailure("pair review", err);
         errors.push(`Pair review failed (no critique posted): ${message}`);
         pairReviewSummary = `pair review: failed (${message})`;
         fixReport.pairReview = { state: "failed", reason: message };
@@ -3024,7 +3038,7 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return NextResponse.json({
       status: "error",
-      error: err instanceof Error ? err.message : "Failed to create PR",
+      ...publicError(err, "fix_failed", "create PR"),
       fixesGenerated: fixes.length,
       errors,
     }, { status: 500 });
@@ -3085,6 +3099,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           status: "error",
+          code: "fix_budget_exhausted",
           error: summary402.retry.message
             || "This run used its full AI budget before any fixes were ready to ship. Run the fix again from this page.",
           budget: { ...summary402, snapshot: snap },
@@ -3095,7 +3110,7 @@ export async function POST(req: NextRequest) {
     const msg = outerErr instanceof Error ? outerErr.message : "Unexpected fix-route error";
     console.error("[GateTest] scan/fix route crashed:", msg);
     return NextResponse.json(
-      { status: "error", error: "Fix failed — please try again or contact support." },
+      { status: "error", code: "fix_failed", error: "Fix failed — please try again or contact support." },
       { status: 500 }
     );
   }
@@ -3109,6 +3124,7 @@ export async function POST(req: NextRequest) {
     const settled = await fixRunOutcome(paidResponse);
     await settlePaidRun(claimKey, settled.outcome, settled.ref);
   }
-  return paidResponse;
+  // Items refused from the stored scan, and the old-client notice, ride on the answer (named, never silent).
+  return worklistPlan ? ((await withWorklistNotes(paidResponse, worklistPlan)) as NextResponse) : paidResponse;
 }
 
