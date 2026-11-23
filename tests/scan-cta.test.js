@@ -106,10 +106,10 @@ describe('ScanCta: server-rendered from the sales switch', () => {
 
   it('the server-rendered /pricing table says it is paused', () => {
     const { Pricing } = require(path.join(APP, 'components', 'v2', 'Pricing.tsx'));
-    const paused = withSwitch(undefined, () => html(React.createElement(Pricing)));
+    const paused = withSwitch(undefined, () => html(React.createElement(Pricing, { state: sales.readSalesState() })));
     assert.match(paused, /Paid scans are paused/);
     assert.ok(!paused.includes('Charged at checkout'));
-    const open = withSwitch('0', () => html(React.createElement(Pricing)));
+    const open = withSwitch('0', () => html(React.createElement(Pricing, { state: sales.readSalesState() })));
     assert.match(open, /Charged at checkout/);
     assert.ok(!open.includes('Paid scans are paused'));
   });
