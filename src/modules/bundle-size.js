@@ -2,7 +2,9 @@
  * Bundle Size Regression — flags JS bundles exceeding size budgets.
  *
  * Reads build output from:
- *   - Next.js: .next/build-manifest.json + .next/app-build-manifest.json
+ *   - Next.js: .next/app-build-manifest.json + .next/build-manifest.json, judged
+ *     per route (first load = the route's chunks + shared, gzipped; src/core/next-build.js).
+ *     A .next with no BUILD_ID is a dev build: NOT CHECKED, never a size verdict.
  *   - Webpack: webpack-stats.json / bundle-stats.json
  *   - Vite: dist/stats.json / dist/.vite/manifest.json
  *   - esbuild/tsup: dist/ directory (scans .js files)
@@ -22,6 +24,7 @@ const fs   = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule    = require('./base-module');
+const { nextFirstLoad } = require('../core/next-build');
 
 const KB = 1024;
 
@@ -33,46 +36,6 @@ const DEFAULT_BUDGETS = {
 
 function fmtKB(bytes) {
   return `${(bytes / KB).toFixed(1)} KB`;
-}
-
-// ─── Next.js build manifest parser ────────────────────────────────────────
-
-function parseNextManifest(nextDir, unreadable) {
-  const chunks = []; // { name, size, route? }
-
-  // .next/build-manifest.json — maps pages → JS chunk arrays
-  const manifestPath = path.join(nextDir, 'build-manifest.json');
-  if (fs.existsSync(manifestPath)) {
-    try {
-      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
-      for (const [page, files] of Object.entries(manifest.pages || {})) {
-        for (const file of files) {
-          const fullPath = path.join(nextDir, file);
-          if (!fullPath.endsWith('.js')) continue;
-          if (!fs.existsSync(fullPath)) continue;
-          const size = fs.statSync(fullPath).size;
-          chunks.push({ name: file, size, route: page });
-        }
-      }
-    } catch { unreadable.push('.next/build-manifest.json'); }
-  }
-
-  // static/chunks directory — scan for large chunks
-  const chunksDir = path.join(nextDir, 'static', 'chunks');
-  if (fs.existsSync(chunksDir)) {
-    try {
-      for (const f of fs.readdirSync(chunksDir)) {
-        if (!f.endsWith('.js')) continue;
-        const full = path.join(chunksDir, f);
-        const size = fs.statSync(full).size;
-        if (!chunks.find(c => c.name.includes(f))) {
-          chunks.push({ name: `static/chunks/${f}`, size, route: null });
-        }
-      }
-    } catch { /* error-ok — unreadable chunks directory — nothing to measure */ }
-  }
-
-  return chunks;
 }
 
 // ─── webpack/generic stats parser ─────────────────────────────────────────
@@ -120,13 +83,26 @@ class BundleSize extends BaseModule {
       ? { ...DEFAULT_BUDGETS, ...(config.bundleSize.budgets) }
       : DEFAULT_BUDGETS;
 
+    this._customRouteBudget = Boolean(((config.bundleSize || {}).budgets || {}).initialJsPerRoute);
     const chunks = [];
     const unreadable = []; // manifests that exist but could not be read or parsed
 
-    // Next.js
-    const nextDir = path.join(projectRoot, '.next');
-    if (fs.existsSync(nextDir)) {
-      chunks.push(...parseNextManifest(nextDir, unreadable));
+    // Next.js: judged per route from Next's own manifests, never summed across routes.
+    const next = nextFirstLoad(projectRoot);
+    if (next.state === 'dev') {
+      result.addCheck('bundle-size:dev-build', true, {
+        severity: 'info',
+        notChecked: true,
+        message: `NOT CHECKED: ${next.reason}; a dev build is unminified, so no bundle size verdict was given`,
+      });
+    }
+    let nextJudged = false;
+    if (next.state === 'prod') {
+      unreadable.push(...next.unreadable);
+      if (next.routes.length > 0) {
+        nextJudged = true;
+        this._judgeNext(result, next, budgets);
+      }
     }
 
     // Webpack stats
@@ -165,6 +141,10 @@ class BundleSize extends BaseModule {
     const overBudgetSeverity = genericDist ? 'warning' : 'error';
     const budgetNote = genericDist ? ' (no bundler manifest found — dist/ measured as generic output, so this is advisory)' : '';
 
+    if (chunks.length === 0 && nextJudged) return;
+
+    if (chunks.length === 0 && next.state === 'dev' && unreadable.length === 0) return;
+
     if (chunks.length === 0 && unreadable.length > 0) {
       result.addCheck('bundle-size:manifest-unreadable', true, {
         severity: 'info',
@@ -191,14 +171,14 @@ class BundleSize extends BaseModule {
       issueCount++;
       result.addCheck('bundle-size:largest-chunk-error', false, {
         severity: overBudgetSeverity,
-        message: `Largest JS chunk \`${largest.name}\` is ${fmtKB(largest.size)} — exceeds ${fmtKB(budgets.largestSingleChunk.error)} error budget${budgetNote}`,
+        message: `Largest JS chunk \`${largest.name}\` is ${fmtKB(largest.size)} raw — exceeds ${fmtKB(budgets.largestSingleChunk.error)} error budget${budgetNote}`,
         fix: 'Use dynamic import() to code-split this chunk. Identify large dependencies with `npm run analyze` or `npx source-map-explorer`.',
       });
     } else if (largest.size > budgets.largestSingleChunk.warning) {
       issueCount++;
       result.addCheck('bundle-size:largest-chunk-warning', false, {
         severity: 'warning',
-        message: `Largest JS chunk \`${largest.name}\` is ${fmtKB(largest.size)} — approaching ${fmtKB(budgets.largestSingleChunk.warning)} budget`,
+        message: `Largest JS chunk \`${largest.name}\` is ${fmtKB(largest.size)} raw — approaching ${fmtKB(budgets.largestSingleChunk.warning)} budget`,
         fix: 'Consider splitting this chunk with dynamic import().',
       });
     }
@@ -209,14 +189,14 @@ class BundleSize extends BaseModule {
       issueCount++;
       result.addCheck('bundle-size:total-error', false, {
         severity: overBudgetSeverity,
-        message: `Total JS output is ${fmtKB(totalSize)} — exceeds ${fmtKB(budgets.totalPageJs.error)} error budget${budgetNote}`,
+        message: `Total JS output is ${fmtKB(totalSize)} raw — exceeds ${fmtKB(budgets.totalPageJs.error)} error budget${budgetNote}`,
         fix: 'Audit large dependencies with `npx bundlephobia`. Remove unused libraries. Use tree-shakeable alternatives.',
       });
     } else if (totalSize > budgets.totalPageJs.warning) {
       issueCount++;
       result.addCheck('bundle-size:total-warning', false, {
         severity: 'warning',
-        message: `Total JS output is ${fmtKB(totalSize)} — approaching ${fmtKB(budgets.totalPageJs.warning)} budget`,
+        message: `Total JS output is ${fmtKB(totalSize)} raw — approaching ${fmtKB(budgets.totalPageJs.warning)} budget`,
         fix: 'Review large dependencies and consider lazy loading non-critical code.',
       });
     }
@@ -234,14 +214,14 @@ class BundleSize extends BaseModule {
         issueCount++;
         result.addCheck(`bundle-size:route-error:${route}`, false, {
           severity: 'error',
-          message: `Route \`${route}\` initial JS is ${fmtKB(size)} — exceeds ${fmtKB(budgets.initialJsPerRoute.error)} per-route budget`,
+          message: `Route \`${route}\` initial JS is ${fmtKB(size)} raw — exceeds ${fmtKB(budgets.initialJsPerRoute.error)} per-route budget`,
           fix: `Move non-critical code for route \`${route}\` behind dynamic import(). Split heavy components.`,
         });
       } else if (size > budgets.initialJsPerRoute.warning) {
         issueCount++;
         result.addCheck(`bundle-size:route-warning:${route}`, false, {
           severity: 'warning',
-          message: `Route \`${route}\` initial JS is ${fmtKB(size)} — approaching per-route budget`,
+          message: `Route \`${route}\` initial JS is ${fmtKB(size)} raw — approaching per-route budget`,
           fix: `Consider lazy-loading heavy components in \`${route}\`.`,
         });
       }
@@ -256,6 +236,61 @@ class BundleSize extends BaseModule {
       result.addCheck('bundle-size:within-budget', true, {
         severity: 'info',
         message: `All ${chunks.length} JS chunk(s) within size budgets (total: ${fmtKB(totalSize)})`,
+      });
+    }
+  }
+
+  _judgeNext(result, next, budgets) {
+    const gz = (n) => `${fmtKB(n)} gzip`;
+    // Next's own React baseline is ~100 KB gzip, so the generic 50 KB warning would fire on every route:
+    // unless the repo set its own per-route budget, warn at 75% of the error budget.
+    const per = this._customRouteBudget ? budgets.initialJsPerRoute : { error: budgets.initialJsPerRoute.error, warning: budgets.initialJsPerRoute.error * 0.75 };
+    let issues = 0;
+    for (const r of next.routes) {
+      if (r.js > per.error) {
+        issues++;
+        result.addCheck(`bundle-size:route-error:${r.route}`, false, {
+          severity: 'error',
+          message: `Route \`${r.route}\` first-load JS is ${gz(r.js)} (${r.router} router; its chunks plus shared, deduplicated) — exceeds ${gz(per.error)} per-route budget`,
+          fix: `Move non-critical code for route \`${r.route}\` behind dynamic import(). Split heavy components.`,
+        });
+      } else if (r.js > per.warning) {
+        issues++;
+        result.addCheck(`bundle-size:route-warning:${r.route}`, false, {
+          severity: 'warning',
+          message: `Route \`${r.route}\` first-load JS is ${gz(r.js)} (${r.router} router) — approaching ${gz(per.warning)} per-route budget`,
+          fix: `Consider lazy-loading heavy components in \`${r.route}\`.`,
+        });
+      }
+    }
+    const files = new Map();
+    for (const r of next.routes) for (const f of r.files) if (f.endsWith('.js') && !files.has(f)) files.set(f, next.sizeOf(f));
+    const [bigName, bigSize] = [...files].reduce((a, b) => (b[1] > a[1] ? b : a), ['', 0]);
+    const lc = budgets.largestSingleChunk;
+    if (bigSize > lc.error) {
+      issues++;
+      result.addCheck('bundle-size:largest-chunk-error', false, {
+        severity: 'error',
+        message: `Largest first-load JS chunk \`${bigName}\` is ${gz(bigSize)} — exceeds ${gz(lc.error)} error budget`,
+        fix: 'Use dynamic import() to code-split this chunk. Identify large dependencies with `npm run analyze` or `npx source-map-explorer`.',
+      });
+    } else if (bigSize > lc.warning) {
+      issues++;
+      result.addCheck('bundle-size:largest-chunk-warning', false, {
+        severity: 'warning',
+        message: `Largest first-load JS chunk \`${bigName}\` is ${gz(bigSize)} — approaching ${gz(lc.warning)} budget`,
+        fix: 'Consider splitting this chunk with dynamic import().',
+      });
+    }
+    const top = next.heaviestJs;
+    result.addCheck('bundle-size:summary', true, {
+      severity: 'info',
+      message: `Next.js per-route first-load JS (gzip): ${next.routes.length} route(s), heaviest \`${top.route}\` ${gz(top.js)}`,
+    });
+    if (issues === 0) {
+      result.addCheck('bundle-size:within-budget', true, {
+        severity: 'info',
+        message: `All ${next.routes.length} route(s) within first-load JS budgets (heaviest \`${top.route}\`: ${gz(top.js)})`,
       });
     }
   }
