@@ -2,148 +2,34 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
-
-const WebhookPayloadValidator = require('../src/modules/webhook-payload');
-const MoneyFloatModule = require('../src/modules/money-float');
-const SecurityModule = require('../src/modules/security');
+const { SHAPES, BIG, SMALL, DRIVERS, defineGrowthTests, cpuClock, assertNotSuperlinear } = require('./helpers/long-line-linear');
 const PerformanceModule = require('../src/modules/performance');
-const RaceConditionModule = require('../src/modules/race-condition');
-const RetryHygieneModule = require('../src/modules/retry-hygiene');
 const { execIdentBefore, leftmostMatches } = require('../src/core/ident-before');
 const { execSelfAssign, execUpdateInPlace } = require('../src/core/dotted-chain');
 const { findPasswordDefects } = require('../src/core/password-rules');
 
-// Four rule regexes read `[\w$]+` (or `\w*`) from every position of a long identifier: `.use(` in webhook-payload, `.toFixed(` in
-// money-float, `\w*csrf\w*` in security and `addEventListener(` in performance. 64 KB of `$token$`, `a$b` or plain letters took
-// 12 s, 34 s, 51 s and 55 s; 256 KB took minutes. Each is now anchored on its literal token and reads the receiver once.
-// Each module is run END TO END on a single-line file just under the 1 MiB mark: it must finish quickly, 4x the input must cost at most
-// 8x the time, and the module must really have run (checks recorded, no "too large" note). A control pair pins that the real line
-// still fires and the idiom beside it stays quiet.
-
-const SHAPES = {
-  'a $token$ run': (n) => '$token$'.repeat(Math.ceil(n / 7)).slice(0, n),
-  'an a$b run': (n) => 'a$b'.repeat(Math.ceil(n / 3)).slice(0, n),
-  'a plain-letter run': (n) => 'a'.repeat(n),
-  'an a.b.c. chain': (n) => 'a.b.c.'.repeat(Math.ceil(n / 6)).slice(0, n),
-};
-// Two more families: the password rules' `name = (a, b) => {` / `name: /re/` starts read `[\\w$]+` from every position of a long
-// identifier (the `$token$` and `a$b` shapes; 64 KB took 1.8 s and 4.5 s, 256 KB over a minute), and the race-condition lost-update and
-// retry-hygiene call-name regexes re-read a dotted chain from each of its identifiers (the `a.b.c.` shape; 4.4 s and 1.7 s at 64 KB).
-const BIG = 900 * 1024;
-const SMALL = BIG / 4;
-
-const mkResult = () => ({ checks: [], addCheck(name, passed, d = {}) { this.checks.push({ name, passed, ...d }); } });
-const cfg = (projectRoot) => ({ projectRoot, getModuleConfig() { return {}; }, get() { return null; }, config: {} });
-const noteTooLarge = (r) => r.checks.some((c) => /too large|too big|file size/i.test(`${c.name} ${c.message || ''}`));
-
-// Each driver writes `files` into a scratch repo and runs the module on it; it returns the recorded checks.
-const DRIVERS = {
-  webhookPayload: async (files) => {
-    const root = makeTempDir('gt-longline-wh-'); const r = mkResult();
-    for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
-    await new WebhookPayloadValidator().run(r, cfg(root)); removeTempDir(root); return r;
-  },
-  moneyFloat: async (files) => {
-    const root = makeTempDir('gt-longline-mf-'); const r = mkResult();
-    for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
-    await new MoneyFloatModule().run(r, cfg(root)); removeTempDir(root); return r;
-  },
-  security: async (files) => {
-    const root = makeTempDir('gt-longline-sec-'); const r = mkResult();
-    for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
-    const mod = new SecurityModule(); mod._checkDependencies = () => {};
-    await mod.run(r, cfg(root)); removeTempDir(root); return r;
-  },
-  securityPasswords: async (files) => DRIVERS.security(files),
-  raceCondition: async (files) => {
-    const root = makeTempDir('gt-longline-race-'); const r = mkResult();
-    for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
-    await new RaceConditionModule().run(r, cfg(root)); removeTempDir(root); return r;
-  },
-  retryHygiene: async (files) => {
-    const root = makeTempDir('gt-longline-retry-'); const r = mkResult();
-    for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
-    await new RetryHygieneModule().run(r, cfg(root)); removeTempDir(root); return r;
-  },
-  performance: async (files) => {
-    const root = makeTempDir('gt-longline-perf-'); const r = mkResult();
-    for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
-    new PerformanceModule()._checkMemoryLeakPatterns(root, r); removeTempDir(root); return r;
-  },
-};
-
-// What each module must have recorded for a file whose only long line is the run. A prefix keeps the module on the path that reads the
-// regex (performance counts listeners only when the file has any).
-const PREFIX = {
-  webhookPayload: () => '',
-  moneyFloat: () => 'const total = price.toFixed(2);\n',
-  security: () => '',
-  // The password rules only run on a file that names a password.
-  securityPasswords: () => 'const password = 1;\n',
-  raceCondition: () => 'row.count = row.count + 1;\nawait row.save();\n',
-  retryHygiene: () => '',
-  performance: () => 'function mount(c) {\n  window.addEventListener("keydown", onKey);\n  window.addEventListener("scroll", onScroll);\n  document.addEventListener("click", onClick);\n}\n',
-};
-// The retry rule reads the long line only inside a loop's attempt, so it is written there (`client.send(x)` keeps the loop a retry).
-const BODY = { retryHygiene: (long) => `while (true) {\n  try {\n    const x = ${long};\n    client.send(x);\n    break;\n  } catch (e) {\n    log(e);\n  }\n}\n` };
-const FILE = { webhookPayload: 'src/a.js', moneyFloat: 'src/a.js', security: 'src/a.js', securityPasswords: 'src/a.js', raceCondition: 'src/a.js', retryHygiene: 'src/a.js', performance: 'app/Feed.js' };
-const RAN = {
-  webhookPayload: (r) => r.checks.some((c) => c.name.startsWith('webhook-payload:')),
-  moneyFloat: (r) => r.checks.some((c) => c.name === 'money-float:summary' && c.fileCount === 1),
-  security: (r) => r.checks.some((c) => c.name === 'security:source-scan'),
-  securityPasswords: (r) => r.checks.some((c) => c.name === 'security:source-scan'),
-  raceCondition: (r) => r.checks.some((c) => c.name === 'race-condition:summary' && /1 file\(s\)/.test(c.message)) && r.checks.some((c) => !c.passed && c.name.startsWith('race-condition:lost-update:')),
-  retryHygiene: (r) => r.checks.some((c) => c.name === 'retry-hygiene:summary' && /1 file\(s\)/.test(c.message)) && r.checks.some((c) => !c.passed && c.name.startsWith('retry-hygiene:no-delay-loop:')),
-  performance: (r) => r.checks.some((c) => !c.passed && c.name.startsWith('perf:event-cleanup:')),
-};
-
-async function timed(name, shape, size) {
-  const long = SHAPES[shape](size);
-  const files = { [FILE[name]]: BODY[name] ? BODY[name](long) : `${PREFIX[name]()}const x = ${long};\n` };
-  const t0 = process.hrtime.bigint();
-  const r = await DRIVERS[name](files);
-  return { ms: Number(process.hrtime.bigint() - t0) / 1e6, r };
-}
-const best = async (name, shape, size, n) => {
-  let out = null;
-  for (let i = 0; i < n; i++) { const t = await timed(name, shape, size); if (!out || t.ms < out.ms) out = t; }
-  return out;
-};
-
-describe('engine modules read a 900 KB single-line file in linear time', () => {
-  for (const name of Object.keys(DRIVERS)) {
-    for (const shape of Object.keys(SHAPES)) {
-      it(`${name}: ${shape}`, async () => {
-        const small = await best(name, shape, SMALL, 2);
-        const big = await best(name, shape, BIG, 2);
-        assert.ok(RAN[name](big.r), `${name} did not run on the file: ${big.r.checks.map((c) => c.name).join()}`);
-        assert.ok(big.r.checks.length > 0, `${name} recorded no check`);
-        assert.ok(!noteTooLarge(big.r), `${name} skipped the file as too large`);
-        assert.ok(big.ms < 2000, `${name} took ${big.ms.toFixed(0)} ms on ${shape}`);
-        assert.ok(big.ms <= 8 * Math.max(small.ms, 25), `4x input cost ${(big.ms / small.ms).toFixed(1)}x (${small.ms.toFixed(0)} ms -> ${big.ms.toFixed(0)} ms) on ${shape}`);
-      });
-    }
-  }
-});
+// The 900 KB single-line linearity tests are split by module across three files (tests/helpers/long-line-linear.js holds the table):
+// this one runs the five light modules, module-long-line-linear-security / -passwords run the two that take ~9 s each.
+defineGrowthTests(describe, it, 'engine modules read a 900 KB single-line file in linear time', ['webhookPayload', 'moneyFloat', 'raceCondition', 'retryHygiene', 'performance']);
 
 describe('the shipped csrf-disabled regex is linear on every shape', () => {
   const line = fs.readFileSync(path.join(__dirname, '..', 'src', 'modules', 'security.js'), 'utf8').split('\n').find((l) => l.includes("regex: /\\bdisable\\s*\\(\\s*['\"]csrf"));
   assert.ok(line, 'csrf rule line not found');
   const body = line.trim().slice('regex: /'.length, line.trim().lastIndexOf('/gi,'));
-  const run = (text) => { const t0 = process.hrtime.bigint(); const n = [...text.matchAll(new RegExp(body, 'gi'))].length; return { n, ms: Number(process.hrtime.bigint() - t0) / 1e6 }; };
+  const count = (text) => [...text.matchAll(new RegExp(body, 'gi'))].length;
+  const cpuMs = (fn) => { const c0 = cpuClock(); fn(); return cpuClock() - c0; };
   for (const shape of Object.keys(SHAPES)) {
-    it(`csrf rule: ${shape}`, () => {
-      const small = run(SHAPES[shape](SMALL)); const big = run(SHAPES[shape](BIG));
-      assert.strictEqual(big.n, 0);
-      assert.ok(big.ms < 2000, `took ${big.ms.toFixed(0)} ms`);
-      assert.ok(big.ms <= 8 * Math.max(small.ms, 25), `${small.ms.toFixed(0)} ms -> ${big.ms.toFixed(0)} ms`);
+    it(`csrf rule: ${shape}`, async () => {
+      assert.strictEqual(count(SHAPES[shape](BIG)), 0);
+      const m = await assertNotSuperlinear(assert, `csrf rule: ${shape}`, (size) => { const text = SHAPES[shape](size); return () => count(text); }, { sizes: [SMALL, BIG], maxEscalation: 1 });
+      assert.ok(m.tLarge < 2000, `took ${m.tLarge.toFixed(0)} ms of CPU`);
+      assert.ok(m.ratio < 8, `${m.tSmall.toFixed(0)} ms -> ${m.tLarge.toFixed(0)} ms of CPU`);
     });
   }
   it('a word of repeated csrf is linear too', () => {
     const w = 'csrf'.repeat(BIG / 4);
-    assert.ok(run(w).ms < 2000);
-    assert.strictEqual(run(`${w} = false`).n, 1);
+    assert.ok(cpuMs(() => count(w)) < 2000);
+    assert.strictEqual(count(`${w} = false`), 1);
   });
 });
 
