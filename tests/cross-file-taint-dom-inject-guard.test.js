@@ -60,3 +60,41 @@ describe('crossFileTaint — several constant __html props on one line stay quie
     assert.deepStrictEqual(await sinks(page('{state && <><a dangerouslySetInnerHTML={{ __html: READY_STYLES }} /><b dangerouslySetInnerHTML={{ __html: READY_STYLES }} /></>}')), []);
   });
 });
+
+describe('crossFileTaint — fail closed: another sink-like key on the line keeps the whole line', () => {
+  const CONST = '<div dangerouslySetInnerHTML={{ __html: READY_STYLES }} />';
+  it('a quoted "__html" key beside a bare constant prop still fires', async () => {
+    assert.deepStrictEqual(await sinks(page(`${CONST}<p dangerouslySetInnerHTML={{ "__html": html }} />`)), ['taint:sink:dom-inject']);
+  });
+  it('a computed ["__html"] key beside a bare constant prop still fires', async () => {
+    assert.deepStrictEqual(await sinks(page(`${CONST}<p dangerouslySetInnerHTML={{ ["__html"]: html }} />`)), ['taint:sink:dom-inject']);
+  });
+  it('el.innerHTML = html on the same line as a bare constant prop still fires', async () => {
+    assert.deepStrictEqual(await sinks(page(`${CONST}{void (el.innerHTML = html)}`)), ['taint:sink:dom-inject']);
+  });
+  it('the original guard case stays quiet', async () => {
+    assert.deepStrictEqual(await sinks(page('{state === "ready" && <style dangerouslySetInnerHTML={{ __html: READY_STYLES }} />}')), []);
+  });
+  it('more than 16 props on one line keeps the whole line', async () => {
+    const many = Array.from({ length: 17 }, () => CONST).join('') + `{state && ${CONST}}`;
+    assert.deepStrictEqual(await sinks(page(many)), ['taint:sink:dom-inject']);
+  });
+});
+
+describe('crossFileTaint — a deeply nested __html line costs linear time', () => {
+  it('4x the nesting costs under 8x the CPU', async () => {
+    const { assertNotSuperlinear } = require('./helpers/bounded-work');
+    const roots = [];
+    const makeWork = (n) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-taint-domlin-'));
+      roots.push(root);
+      fs.mkdirSync(path.join(root, 'src'));
+      const line = `const v = <i dangerouslySetInnerHTML ${'__html: ('.repeat(n)}${')'.repeat(n)},`;
+      fs.writeFileSync(path.join(root, 'src/app.js'), `const html = req.query.html;\n${line}\n`);
+      return async () => { await new CrossFileTaint().run({ addCheck() {} }, { projectRoot: root }); };
+    };
+    try {
+      await assertNotSuperlinear(assert, 'dom-inject __html nesting', makeWork, { sizes: [3000, 12000], maxEscalation: 1 });
+    } finally { for (const r of roots) fs.rmSync(r, { recursive: true, force: true }); }
+  });
+});

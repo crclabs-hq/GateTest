@@ -428,36 +428,44 @@ function blankGuardHead(maskedLine, sink) {
 // sink's argument. `{state === "ready" && <style dangerouslySetInnerHTML={{
 // __html: READY_STYLES }} />}` read `state` (a guard, compared to a literal)
 // as the value injected (Merjax gatetest#27238, 2026-11-24). Everything on the
-// line outside the `__html` value is blanked, offsets kept. A value that does
-// not close on the line, or a line with no `__html:`, keeps the whole line.
+// line outside the `__html` values is blanked, offsets kept.
+// FAIL CLOSED (review of 5e91f372): the line is narrowed only when every
+// sink-like key on it is a bare `__html:` (counted on the raw line, where
+// quoted and computed keys are still visible, against the bare matches on the
+// masked one), no other DOM sink (innerHTML, outerHTML, insertAdjacentHTML,
+// document.write) shares it, there are at most MAX_HTML_PROPS of them and each
+// value closes on the line. Otherwise the whole line is kept, as before.
+// The masked line has string contents blanked, so brackets inside strings do
+// not count. One left-to-right pass with a stack of open values: O(line).
 const HTML_PROP_RE = /\b__html\s*:\s*/g;
+const OTHER_DOM_SINK_RE = /\b(?:innerHTML|outerHTML)\b|insertAdjacentHTML|document\s*\.\s*write/;
+const MAX_HTML_PROPS = 16;
 
-// End (exclusive) of the value starting at `start`, or -1 when it does not close on the line.
-function htmlValueEnd(maskedLine, start) {
+// [start, end) of every `__html:` value on the line, or null when any does not close on it.
+function htmlValueSpans(maskedLine, starts) {
+  const spans = [];
+  const open = [];
   let depth = 0;
-  for (let k = start; k < maskedLine.length; k += 1) {
+  let next = 0;
+  for (let k = 0; k < maskedLine.length; k += 1) {
+    if (next < starts.length && starts[next] === k) { open.push({ start: k, depth }); next += 1; }
     const ch = maskedLine[k];
-    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
-    else if (ch === ')' || ch === ']' || ch === '}' || ch === ',') {
-      if (depth === 0) return k;
-      if (ch !== ',') depth -= 1;
-    }
+    if (ch === '(' || ch === '[' || ch === '{') { depth += 1; continue; }
+    if (ch !== ')' && ch !== ']' && ch !== '}' && ch !== ',') continue;
+    while (open.length > 0 && open[open.length - 1].depth >= depth) spans.push([open.pop().start, k]);
+    if (ch !== ',') depth -= 1;
   }
-  return -1;
+  return open.length === 0 ? spans : null;
 }
 
-// Every `__html:` value on the line is kept (a second element on the same line
-// is a second sink); only what lies outside all of them is blanked.
-function blankToHtmlValue(maskedLine, sink) {
+function blankToHtmlValue(maskedLine, sink, rawLine) {
   if (sink.name !== 'dom-inject' || !/dangerouslySetInnerHTML/.test(maskedLine)) return maskedLine;
-  const spans = [];
-  for (const m of maskedLine.matchAll(HTML_PROP_RE)) {
-    const start = m.index + m[0].length;
-    const end = htmlValueEnd(maskedLine, start);
-    if (end === -1) return maskedLine;
-    spans.push([start, end]);
-  }
-  if (spans.length === 0) return maskedLine;
+  if (OTHER_DOM_SINK_RE.test(maskedLine) || OTHER_DOM_SINK_RE.test(rawLine)) return maskedLine;
+  const bare = [...maskedLine.matchAll(HTML_PROP_RE)];
+  const keys = String(rawLine).split('__html').length - 1;
+  if (bare.length === 0 || bare.length > MAX_HTML_PROPS || keys !== bare.length) return maskedLine;
+  const spans = htmlValueSpans(maskedLine, bare.map((m) => m.index + m[0].length));
+  if (!spans) return maskedLine;
   const out = new Array(maskedLine.length).fill(' ');
   for (const [a, z] of spans) for (let k = a; k < z; k += 1) out[k] = maskedLine[k];
   return out.join('');
@@ -1020,7 +1028,7 @@ class CrossFileTaintModule extends BaseModule {
         // query string, or whose target was verified by a negated guard
         // earlier in the same handler, is not an open redirect.
         let paramOnlyRedirect = false;
-        const useLine = blankToHtmlValue(blankGuardHead(sinkSafeLine, sink), sink);
+        const useLine = blankToHtmlValue(blankGuardHead(sinkSafeLine, sink), sink, raw);
         if (sink.name === 'redirect') {
           const allRefs = Array.from(tainted).filter((v) => this._lineReferencesVar(useLine, v));
           const refs = allRefs.filter((v) => !redirectSafe.has(v));
