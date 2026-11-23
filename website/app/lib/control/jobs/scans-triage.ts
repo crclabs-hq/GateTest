@@ -10,11 +10,19 @@ import { triageOf } from "../scan-triage";
 import { isScanId } from "../scan-entity-shared";
 import type { JobHandler } from "./registry";
 
+/* eslint-disable @typescript-eslint/no-require-imports */
+const { storedGradeWithheldOf } = require("@/app/lib/gate-verdict") as {
+  storedGradeWithheldOf: (r: { status?: string; score?: number | null; results?: unknown }) => "PARTIAL" | "NOT_CHECKED" | "REPORT_ONLY" | null;
+};
+/* eslint-enable @typescript-eslint/no-require-imports */
+
 export const scanTriageHandler: JobHandler = async (job, { sql }) => {
   const scanId = isRecord(job.input) ? job.input.scanId : undefined;
   if (!isScanId(scanId)) throw new Error("the job input names no scan");
   const rows = await sql`SELECT status, tier, score, results FROM scans WHERE id = ${scanId}`;
   const r = rows[0];
   if (!r) throw new Error("that scan no longer exists");
-  return triageOf(scanId, { status: String(r.status), tier: String(r.tier), score: r.score == null ? null : Number(r.score), results: r.results }, new Date());
+  const status = String(r.status);
+  const withheld = storedGradeWithheldOf({ status, score: r.score == null ? null : Number(r.score), results: r.results });
+  return triageOf(scanId, { status, tier: String(r.tier), withheld, results: r.results }, new Date());
 };

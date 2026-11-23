@@ -18,9 +18,6 @@ const { correlate, summariseLayer } = require("@/app/lib/triage/correlator.js") 
   correlate: (i: Record<string, unknown>) => Record<string, unknown>;
   summariseLayer: (raw: unknown, o: { source: string }) => Record<string, unknown>;
 };
-const { storedGradeWithheldOf } = require("@/app/lib/gate-verdict") as {
-  storedGradeWithheldOf: (r: { status?: string; score?: number | null; results?: unknown }) => "PARTIAL" | "NOT_CHECKED" | "REPORT_ONLY" | null;
-};
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 export type Layer = "source" | "server" | "browser";
@@ -35,7 +32,8 @@ export interface TriageResult {
   topFindings: TriageFinding[];
   generatedAt: string;
 }
-export interface StoredScan { status: string; tier: string; score: number | null; results: unknown }
+/** `withheld` is the stored-score rule's answer for the row (gate-verdict storedGradeWithheldOf), asked by whoever read the row. */
+export interface StoredScan { status: string; tier: string; withheld: "PARTIAL" | "NOT_CHECKED" | "REPORT_ONLY" | null; results: unknown }
 
 const NOT_RUN = "this stored scan covers one layer; the other layers were not run";
 const FINDINGS_SHOWN = 10;
@@ -59,7 +57,7 @@ const str = (v: unknown, d = ""): string => (typeof v === "string" ? v : d);
 export function triageOf(scanId: string, scan: StoredScan, now: Date): TriageResult {
   if (!Array.isArray(scan.results)) throw new Error("this scan stored no module list, so there is nothing to triage");
   const layer = layerOf(scan.tier);
-  const withheld = storedGradeWithheldOf({ status: scan.status, score: scan.score, results: scan.results });
+  const withheld = scan.withheld;
   const failed = scan.status !== "completed";
   const checked = withheld === "NOT_CHECKED" ? "not_checked" : withheld === "PARTIAL" ? "partial" : undefined;
   const issues = scan.results.reduce<number>((n, m) => n + (isRecord(m) ? num(m.issues) : 0), 0);
