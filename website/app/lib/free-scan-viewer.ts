@@ -23,6 +23,7 @@ import {
   verifyCustomerSession,
   CUSTOMER_COOKIE_NAME,
 } from "./customer-session";
+import { loggedFailure } from "./api-error";
 
 export interface FreeScanViewer {
   signedIn: boolean;
@@ -73,7 +74,7 @@ async function probePushAccess(
   } catch (err) {
     return {
       canFix: false,
-      reason: `repository access not checked (${err instanceof Error ? err.message : "probe failed"})`,
+      reason: loggedFailure("free-scan-viewer", err, "repository access not checked (the access probe failed)"),
     };
   } finally {
     clearTimeout(timer);

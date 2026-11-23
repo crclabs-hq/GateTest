@@ -273,7 +273,7 @@ async function askClaudeGuidance(issue: IssueInput, onUsage?: (u: { inputTokens:
 export async function POST(req: NextRequest) {
   let body: { issues?: unknown };
   try { body = await req.json(); } catch {
-    return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid request", code: "invalid_request" }, { status: 400 });
   }
 
   const issues = cleanGuidanceIssues(body && typeof body === "object" ? body.issues : undefined);
@@ -311,7 +311,7 @@ export async function POST(req: NextRequest) {
     const spendCheck = await checkServerSpend({});
     if (!spendCheck.allowed) {
       return NextResponse.json(
-        { error: "AI assistance is paused for today: daily budget reached", reason: spendCheck.reason },
+        { error: "AI assistance is paused for today: daily budget reached", code: "ai_budget_paused", reason: spendCheck.reason },
         { status: 503 }
       );
     }

@@ -21,6 +21,8 @@ import { changedLines, lineInChange } from "./changed-lines";
 import { planDiffScope } from "./diff-scope";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
 import { readBlob } from "./gluecron-client";
+import { customerFailure, customerReason } from "./not-checked-copy";
+import { loggedFailure } from "./api-error";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("./repo-url") as {
   parseHostedRepoUrl: (raw: unknown) => { host: "github" | "gluecron"; owner: string; repo: string } | null;
@@ -257,6 +259,9 @@ function scopedEngineFailure(requested: string[] | undefined, engineMeta?: Recor
 }
 
 function emptyResult(startTime: number, error: string, authSource?: string | null): ScanResult {
+  // `error` here is the composed internal text (typed git-host messages plus sometimes a library's detail). Every
+  // customer-visible reader routes it: the stored summary below, the dashboard and /api/scan/status
+  // (customerScanSummary), the PR comment and commit status (customerReason), the public API bodies.
   return {
     status: "failed",
     modules: [],
@@ -857,7 +862,8 @@ export async function runScanJob(params: {
       totalIssues: 0,
       totalFixed: 0,
       duration: 0,
-      error: `Scan crashed: ${(err as Error).message}`,
+      // The raw text goes to the log; the result carries the authored sentence (and is stored as such).
+      error: loggedFailure("scan-executor", err, "The scan crashed before it could finish."),
     };
   }
 
@@ -910,7 +916,8 @@ export async function runScanJob(params: {
     });
 
     if (result.error) {
-      updateParams.set("metadata[scan_error]", result.error.slice(0, 500));
+      // Payment metadata is read back by /api/scan/status: only the authored sentence (customerFailure) is written, never raw text.
+      updateParams.set("metadata[scan_error]", customerFailure(result.error).slice(0, 500));
     }
 
     await stripeApi(
@@ -943,7 +950,10 @@ export async function runScanJob(params: {
       const resultsJson = JSON.stringify([...result.modules, ...deferredModulesForStorage(result)]);
       const modulesRun = result.modules.map((m) => m.name);
       const cutSentence = partialSentence(result);
-      const summaryText = result.error || `${result.totalModules} modules, ${result.totalIssues} issues${cutSentence ? ` — ${cutSentence}` : ""}`;
+      // The customer-visible summary of a failed run is an authored sentence (dashboard and /api/scan/status print it);
+      // the raw engine text goes to the server log. No new column: the sentence is stored in `summary`, as before.
+      if (result.error) console.error("[scan-executor] scan failed:", result.error);
+      const summaryText = result.error ? customerReason(result.error, undefined, "failed") : `${result.totalModules} modules, ${result.totalIssues} issues${cutSentence ? ` — ${cutSentence}` : ""}`;
       const durationMs = result.duration;
 
       await sql`UPDATE scans SET

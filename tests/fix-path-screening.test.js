@@ -520,12 +520,13 @@ describe('oracle: one message for every refusal', () => {
 
 // ── what the customer reads ─────────────────────────────────────────────────
 describe('a dropped artifact is reported in plain words', () => {
-  it('a screened-out generated test reads "not applied", not "AI provider error"; a transport failure still reads as one (control)', async () => {
+  it('a screened-out generated test reads "not applied", not "AI provider error"; a transport failure still reads as one, without its raw text (control)', async () => {
     const fix = { file: 'src/a.js', original: 'a\n', fixed: 'b\n', issues: ['x'] };
     const screened = await TG.generateTestForFix({ fix, askClaudeForTest: async () => { throw S.screenError(S.NOT_APPLIED); } });
     assert.equal(screened.reason, S.NOT_APPLIED);
     const transport = await TG.generateTestForFix({ fix, askClaudeForTest: async () => { throw new Error('socket hang up'); } });
-    assert.equal(transport.reason, 'AI provider error: socket hang up');
+    assert.equal(transport.reason, 'AI provider error', 'the raw transport text is logged, never shown (web-result rule)');
+    assert.doesNotMatch(transport.reason, /socket hang up/);
   });
 
   it('the PR body lists the skipped file and the reason (the scan page renders the same errors[])', () => {
@@ -536,8 +537,8 @@ describe('a dropped artifact is reported in plain words', () => {
       attemptHistoryByFile: {}, syntaxGate: {}, scannerGate: { skipped: true, reason: 'x' }, testGen: { summary: '' },
       testRun: { state: 'not-run', reason: 'x' },
     });
-    assert.match(body, /Skipped src\/bad\.js[^\n]*not applied: the generated change contained what looks like a credential/);
-    assert.match(body, /No regression test for src\/ok\.js: not applied/);
+    assert.match(body, /Skipped `src\/bad\.js`[^\n]*not applied: the generated change contained what looks like a credential/);
+    assert.match(body, /No regression test for `src\/ok\.js`: not applied/);
   });
 
   it('a fix refused by the screen is never retried and the model call is the only spend (source pin: the loop stops on validation-fail)', () => {
