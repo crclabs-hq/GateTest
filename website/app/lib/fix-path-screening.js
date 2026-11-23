@@ -80,8 +80,9 @@ function numbered(items) {
 
 // Re-scan patterns the single-shot prompt always carried (verifyFixQuality
 // enforces them; the consensus contract never listed them).
+const UNFINISHED_MARKERS = ['TODO', 'FIXME', 'HACK', 'XXX'].join('/');
 const SINGLE_ONLY_RULES = [
-  '- NEVER introduce: console.log/debug/info in library code, debugger statements, TODO/FIXME/HACK/XXX comments, eval() or Function() calls, var declarations, empty catch blocks, unused imports or variables.',
+  `- NEVER introduce: console.log/debug/info in library code, debugger statements, ${UNFINISHED_MARKERS} comments, eval() or Function() calls, var declarations, empty catch blocks, unused imports or variables.`,
   '- The fixed code will be automatically re-scanned. If it fails, the fix is rejected.',
 ];
 

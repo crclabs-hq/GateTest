@@ -20,6 +20,7 @@ const { literalKindAt } = require('./source-strip');
 
 const PHRASE_CI = /\b(?:coming\s+soon|not\s+(?:yet\s+)?implemented|lorem\s+ipsum|placeholder)\b/i;
 const TODO_CS = /\bTODO\b/;
+const CODE_TOKEN_RE = /^[a-z0-9]+(?:[-_.:][a-z0-9]+)+$/i;
 // A prompt that tells a model to "use a placeholder" is an instruction, not unfinished work.
 const PROMPT_PLACEHOLDER_OK = /\bplaceholder\b(?!\s+(?:prompt|text|content)\b)/i;
 
@@ -66,11 +67,47 @@ function stringLiterals(line, budget = { steps: 0 }) {
   return out;
 }
 
-function phraseIn(text, kind) {
-  const m = PHRASE_CI.exec(text) || TODO_CS.exec(text);
-  if (!m) return null;
-  if (kind === 'prompt' && /placeholder/i.test(m[0]) && PROMPT_PLACEHOLDER_OK.test(text)) return null;
-  return m[0];
+// The sentence states the rule AGAINST the marker ("No <marker> images, <marker>, ...", "never written as
+// a <marker>", "a build that makes up ... a <marker> fails instead of shipping"). The evidence is a
+// negator tied to the phrase, never to the sentence at large (examples live in
+// tests/stub-text-negated-sentence.test.js):
+//   - a negator that opens the sentence governs the phrase only through its OWN list: the first item after
+//     it (up to the first comma) must itself hold a marker word, so a negated list of markers is one rule
+//     and "No pricing yet, <marker>" is not (the second item is copy);
+//   - a negator within 40 characters before the phrase with no comma or sentence punctuation between;
+//   - the phrase inside a subordinate clause ("a build that has a <marker>") that "fails" the build:
+//     `fails` straight after it, followed by "instead of" / "the build|gate|check" / the sentence end.
+//     "This <marker> fails gracefully" is the thing failing, not a rule, and still fires.
+// The matched words never count (a "not yet implemented" phrase is itself the stub); a negator in another
+// sentence never carries over.
+const NEGATOR = String.raw`(?:no|never|not|without|avoid|don't|do\s+not|must\s+not|mustn't|cannot|can't|reject|forbid|ban)`;
+const OPENS_NEGATED_RE = new RegExp(String.raw`^\s*(?:[-*•]\s*)?(?:please\s+)?${NEGATOR}\b`, 'i');
+const NEAR_NEGATOR_RE = new RegExp(String.raw`\b${NEGATOR}\b[^.!?;:,\n]{0,40}$`, 'i');
+const SUBORDINATE_RE = /\b(?:that|which|with|containing|using|if)\b[^.!?;:\n]*$/i;
+const FAILS_AFTER_RE = /^\s*(?:fails?\s*(?:instead\s+of\b|the\s+(?:build|gate|check|scan|review)\b|[.,;!]|$)|is\s+(?:rejected|banned|forbidden|not\s+allowed)\b|are\s+(?:rejected|banned|forbidden|not\s+allowed)\b)/i;
+const MARKER_ANY_RE = new RegExp(`${PHRASE_CI.source}|${TODO_CS.source}`, 'i');
+function negatedHere(text, at, len) {
+  const sentenceStart = Math.max(text.lastIndexOf('. ', at) + 2, text.lastIndexOf('\n', at) + 1, 0);
+  const before = text.slice(sentenceStart, at);
+  const opener = OPENS_NEGATED_RE.exec(before);
+  if (opener) {
+    const rest = before.slice(opener[0].length);
+    const firstItem = rest.slice(0, rest.indexOf(',') < 0 ? rest.length : rest.indexOf(','));
+    const sameItem = !rest.includes(',');
+    if (sameItem || MARKER_ANY_RE.test(firstItem)) return true;
+  }
+  return NEAR_NEGATOR_RE.test(before) || (SUBORDINATE_RE.test(before) && FAILS_AFTER_RE.test(text.slice(at + len)));
+}
+
+function phraseIn(text, kind, whole = text, offset = 0) {
+  const re = new RegExp(`${PHRASE_CI.source}|${TODO_CS.source}`, 'gi');
+  for (const m of text.matchAll(re)) {
+    if (/^todo$/i.test(m[0]) && m[0] !== 'TODO') continue; // no-slop-ok: the rule's own marker word
+    if (kind === 'prompt' && /placeholder/i.test(m[0]) && PROMPT_PLACEHOLDER_OK.test(text)) continue;
+    if (negatedHere(whole, offset + m.index, m[0].length)) continue;
+    return m[0];
+  }
+  return null;
 }
 
 function jsxSites(lines, ext, ok) {
@@ -83,6 +120,8 @@ function jsxSites(lines, ext, ok) {
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     for (const m of line.matchAll(JSX_TEXT_RE)) {
+      // Text directly inside <code> that is a kebab/snake/dotted token (a rule id such as `placeholder-image`) is shown, not copy; <code>Coming soon</code> is copy.
+      if (line.slice(Math.max(0, m.index - 6), m.index) === '<code>' && CODE_TOKEN_RE.test(m[1].trim())) continue;
       const phrase = phraseIn(m[1], 'jsx');
       if (phrase && ok(i, m.index)) out.push({ line: i + 1, kind: 'jsx', phrase });
     }
@@ -104,7 +143,8 @@ function windowSites(lines, maskedLines, kind, openRe, span, ok) {
     const reach = open ? span : Math.min(span, 6);
     for (let j = i; j < Math.min(lines.length, i + reach); j += 1) {
       for (const m of stringLiterals(lines[j])) {
-        const phrase = phraseIn(m.body, kind);
+        // The whole line is the negation's context: a negated list of markers on one line is one rule.
+        const phrase = phraseIn(m.body, kind, lines[j], m.index + 1);
         if (phrase && ok(j, m.index)) out.push({ line: j + 1, kind, phrase });
       }
       if (kind === 'prompt' && j > i && !/["'`]/.test(lines[j])) {

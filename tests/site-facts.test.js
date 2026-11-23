@@ -87,7 +87,8 @@ describe('module display labels', () => {
     assert.equal(moduleLabel('liveXss'), 'Live XSS');
     assert.equal(moduleLabel('wpPluginCveCheck'), 'WP Plugin CVE Check');
     assert.equal(moduleLabel('moneyFloat'), 'Money Float');
-    assert.equal(moduleLabel('syntax'), 'Syntax');
+    assert.equal(moduleLabel('syntax'), 'Syntax validation');
+    assert.equal(moduleLabel('secrets'), 'Secrets', 'the plain humaniser still applies where no customer wording is set');
   });
 
   it('no registered module renders a vendor name; the engine id is unchanged', () => {

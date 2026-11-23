@@ -8,6 +8,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
+import { customerApiError } from "@/app/lib/api-error";
 
 export default function BillingPage() {
   const [email, setEmail] = useState("");
@@ -42,10 +43,10 @@ export default function BillingPage() {
       });
       const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
       if (res.ok && data.ok) {
-        setMessage(data.message || "Check your inbox for the manage-subscription link.");
+        setMessage("Check your inbox for the manage-subscription link.");
         setPhase("sent");
       } else {
-        setMessage(data.error || "Something went wrong. Please try again.");
+        setMessage(customerApiError(data, "Something went wrong. Please try again."));
         setPhase("error");
       }
     } catch {

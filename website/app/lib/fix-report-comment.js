@@ -1,5 +1,7 @@
 'use strict';
 
+const { customerReason } = require('./not-checked-copy');
+
 /**
  * The ONE comment /api/scan/fix leaves on the fix PR it opened.
  *
@@ -58,8 +60,8 @@ function verificationSection(issuesFixed, remaining) {
 function renderSection(section) {
   if (!section) return `${STATE_MARKS.cannotTell} Not checked — this run produced no result for it.`;
   if (section.state === 'ok') return String(section.markdown || '').trim() || `${STATE_MARKS.cannotTell} Not checked — the section came back empty.`;
-  if (section.state === 'failed') return `${STATE_MARKS.failed} **Failed** — ${section.reason}`;
-  return `${STATE_MARKS.cannotTell} Not checked — ${section.reason}`;
+  if (section.state === 'failed') return `${STATE_MARKS.failed} **Failed** — ${customerReason(section.reason, undefined, 'failed')}`;
+  return `${STATE_MARKS.cannotTell} Not checked — ${customerReason(section.reason)}`;
 }
 
 /**

@@ -413,7 +413,7 @@ describe('engine output is vendor-neutral', () => {
     ];
     for (const rel of renderers) {
       const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-      assert.match(src, /reason: `AI provider error: \$\{message\}`/, `${rel} must keep the neutral failure prefix`);
+      assert.match(src, /reason: `AI provider error: \$\{message\}`|loggedFailure\([^)]*'AI provider error'\)/, `${rel} must keep the neutral failure prefix`);
       assert.doesNotMatch(src, /Claude API error/, `${rel} must not reintroduce the vendor-named prefix`);
     }
   });

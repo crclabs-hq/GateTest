@@ -536,8 +536,8 @@ export async function POST(req: NextRequest) {
           askClaudeForSummary: askClaudeMetered,
         });
       } catch (err) {
-        const message = err instanceof Error ? err.message : "executive summary failed";
-        execResult = { ok: false, sections: null, reason: message };
+        console.error("[scan/server-fix] executive summary failed:", err instanceof Error ? err.message : String(err));
+        execResult = { ok: false, sections: null, reason: "the executive summary did not complete" };
       }
       await recordForensicSpend();
       const execMarkdown = renderExecutiveSummary(execResult, { hostname });
@@ -564,9 +564,9 @@ export async function POST(req: NextRequest) {
       // the first failure but earlier calls still cost real money) — record
       // whatever was actually spent even on this failure path.
       await recordForensicSpend();
-      const message = err instanceof Error ? err.message : "diagnosis failed";
+      console.error("[scan/server-fix] diagnosis failed:", err instanceof Error ? err.message : String(err));
       return NextResponse.json({
-        error: `Nuclear diagnosis failed: ${message}`,
+        error: "Nuclear diagnosis failed: the diagnosis did not complete",
         hostname,
         tier: "nuclear",
       }, { status: 500 });

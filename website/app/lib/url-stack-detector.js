@@ -15,6 +15,7 @@
 
 const { siteUrl } = require('./site-url');
 const { guardedFetch } = require('./guarded-fetch');
+const { loggedFailure } = require('./api-error');
 
 const FETCH_TIMEOUT_MS = 8000;
 const MAX_BODY_BYTES = 200 * 1024; // 200 KB — enough for HTML <head> + early body
@@ -226,7 +227,8 @@ async function detectStackForUrl(url) {
     const profile = classify(probe);
     return { ok: true, profile, probe: { status: probe.status, responseMs: probe.responseMs, finalUrl: probe.finalUrl, redirected: probe.redirected || false } };
   } catch (err) {
-    return { ok: false, error: err && err.message ? err.message : String(err) };
+    // The SSRF guard's refusal is an authored sentence about the customer's own URL; anything else is logged.
+    return { ok: false, error: err && err.name === 'GuardedFetchError' ? err.message : loggedFailure('url-stack-detector', err, 'the stack probe did not complete') };
   }
 }
 
