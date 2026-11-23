@@ -300,7 +300,7 @@ function caughtMessageOn(line, lines, i) {
   for (const re of shapes) {
     for (const m of line.matchAll(re)) {
       if (isDecisionUse(line, m.index, m.index + m[0].length)) continue;
-      if (isCaughtError(m[1], lines, i)) return m[1];
+      if (isCaughtError(m[1], lines, i, m.index)) return m[1];
     }
   }
   return null;
@@ -427,23 +427,66 @@ const ROLE_GATE_RE = /\b(?:is|can)(?:Operator|Admin|Staff|Internal)\b\s*\?/;
 // A caught error, by name or by its `catch (x)` binding — not `result.message`
 // of a value the code built (Tallrig: `message: claimable.message`).
 const ERROR_IDENT_RE = /^(?:err|error|e|ex|cause|caught)$/;
-// `kept.map((e) => ({ message: e.message }))`, `for (const e of rows)`: `e` here
-// is a row the code holds, whose `.message` is a data field (Nyilo's
-// enquiries route returned a visitor's own message). The binding is the
-// evidence; a promise `.catch((e) => …)` is still a caught error.
-function rebindsAsData(name, back) {
-  const id = name.replace(/\$/g, '\\$');
-  const binds = [...back.matchAll(new RegExp(`(?:\\(\\s*|,\\s*)${id}\\s*(?::[^,)=]+)?(?:,[^)]*)?\\)\\s*=>|(?<![\\w$.])${id}\\s*=>|\\bfor\\s*\\(\\s*(?:const|let|var)\\s+${id}\\s+(?:of|in)\\b`, 'g'))]
-    .filter((m) => !/\.(?:catch|then)\(\s*(?:async\s*)?\(?\s*$/.test(back.slice(Math.max(0, m.index - 30), m.index + (m[0].startsWith('(') ? 1 : 0))));
-  if (!binds.length) return false;
-  const lastData = binds[binds.length - 1].index;
-  const lastCatch = Math.max(-1, ...[...back.matchAll(new RegExp(`\\bcatch\\s*\\(\\s*${id}\\b|\\.catch\\(\\s*(?:async\\s*)?\\(?\\s*${id}\\b`, 'g'))].map((m) => m.index));
-  return lastData > lastCatch;
+// `kept.map((e) => ({ message: e.message }))`, `for (const e of rows)`: `e` is a
+// row the code holds, whose `.message` is a data field (Nyilo's enquiries route
+// returned a visitor's own message). Positive evidence only: the use must sit
+// INSIDE the body of an iteration callback (`.map/.forEach/.filter/…`) or a
+// for-of/in loop that binds the name. Every other binding (an error middleware's
+// first parameter, a Node callback's, `.on('error', e =>`, `.then(ok, e =>`,
+// `.catch(e =>`, a wrapper's callback) stays a caught error, and so does a name
+// whose arrow has already closed. When unsure, keep firing.
+const ITERATION_CALL_TAIL_RE = /\.(?:map|forEach|filter|find|findIndex|findLast|some|every|flatMap|reduce|reduceRight|sort)\s*\(\s*(?:async\s+)?(?:function\s*\w*\s*)?$/;
+// Is the construct whose body starts at `from` still open at the end of `pre`? One linear scan.
+function bodyOpen(pre, from) {
+  let i = from;
+  while (i < pre.length && /\s/.test(pre[i])) i++;
+  const block = pre[i] === '{';
+  let depth = 0;
+  for (; i < pre.length; i++) {
+    const c = pre[i];
+    if (c === '(' || c === '{' || c === '[') depth++;
+    else if (c === ')' || c === '}' || c === ']') { depth--; if (depth < (block ? 1 : 0)) return false; if (block && depth === 0) return false; }
+    else if (!block && depth === 0 && (c === ';' || c === ',')) return false;
+  }
+  return true;
 }
-function isCaughtError(name, lines, i) {
-  const back = lines.slice(Math.max(0, i - 12), i + 1).join('\n');
-  if (rebindsAsData(name, back)) return false;
+// The index just past the `)` that closes the `(` at `open`, or -1.
+function closeParen(text, open) {
+  let depth = 0;
+  for (let k = open; k < text.length; k++) {
+    if (text[k] === '(') depth++;
+    else if (text[k] === ')' && --depth === 0) return k + 1;
+  }
+  return -1;
+}
+function bindingsOf(name, pre) {
+  const id = name.replace(/\$/g, '\\$');
+  const out = [];
+  const fn = new RegExp(`(?:\\(\\s*${id}\\b[^)]*\\)|(?<![\\w$.])${id})\\s*=>|\\bfunction\\s*\\w*\\s*\\(\\s*${id}\\b[^)]*\\)`, 'g');
+  for (const m of pre.matchAll(fn)) {
+    const tail = pre.slice(Math.max(0, m.index - 40), m.index);
+    out.push({ at: m.index, from: m.index + m[0].length, iteration: ITERATION_CALL_TAIL_RE.test(tail) });
+  }
+  const loop = new RegExp(`\\bfor\\s*\\(\\s*(?:const|let|var)\\s+${id}\\s+(?:of|in)\\b`, 'g');
+  for (const m of pre.matchAll(loop)) {
+    const end = closeParen(pre, pre.indexOf('(', m.index));
+    out.push({ at: m.index, from: end < 0 ? pre.length : end, iteration: true });
+  }
+  return out.sort((x, y) => x.at - y.at);
+}
+function rebindsAsData(name, pre) {
+  const open = bindingsOf(name, pre).filter((b) => bodyOpen(pre, b.from));
+  const last = open[open.length - 1];
+  if (!last || !last.iteration) return false;
+  const id = name.replace(/\$/g, '\\$');
+  const lastCatch = Math.max(-1, ...[...pre.matchAll(new RegExp(`\\bcatch\\s*\\(\\s*${id}\\b|\\.catch\\(\\s*(?:async\\s*)?\\(?\\s*${id}\\b`, 'g'))].map((m) => m.index));
+  return last.at > lastCatch;
+}
+function isCaughtError(name, lines, i, col = lines[i].length) {
+  const pre = (lines.slice(Math.max(0, i - 12), i).join('\n') + '\n' + lines[i].slice(0, col)).slice(-6000);
+  if (rebindsAsData(name, pre)) return false;
   if (ERROR_IDENT_RE.test(name)) return true;
+  const back = lines.slice(Math.max(0, i - 12), i + 1).join('\n');
   return [...back.matchAll(/\bcatch\s*\(\s*([\w$]+)/g)].some((m) => m[1] === name);
 }
 const SANITISE_CALL_RE = /\b\w*(?:safe|saniti[sz]e|redact|scrub)\w*\s*\(/i;
@@ -509,7 +552,7 @@ function upstreamErrorLeak(relPath, lines, ctx = null) {
     if (isComment(line) || LOG_LINE_RE.test(line) || ROLE_GATE_RE.test(line)) continue;
     const trpcStart = lines.slice(Math.max(0, i - 4), i + 1).findIndex((l) => /new\s+TRPCError\s*\(/.test(l));
     const trpcMatch = trpcStart !== -1 && TRPC_MESSAGE_RE.exec(line);
-    const trpc = trpcMatch && isCaughtError(trpcMatch[1], lines, i) ? trpcMatch : null;
+    const trpc = trpcMatch && isCaughtError(trpcMatch[1], lines, i, trpcMatch.index) ? trpcMatch : null;
     const pickMatch = CLASSIFIED_PICK_RE.exec(line);
     const pick = pickMatch && pickMatch[2] !== 'TRPCError' ? pickMatch : null;
     if (!trpc && !pick) continue;

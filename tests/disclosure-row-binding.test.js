@@ -51,4 +51,26 @@ describe('error-detail-leak: a row bound by an arrow parameter is not a caught e
       '}',
     ]), 1);
   });
+  // Review of #10154: every error-callback position must keep firing.
+  const mustFire = {
+    'Express error middleware': ['app.use((e, req, res, next) => res.status(500).json({ message: e.message }));'],
+    'Node callback tested like if (e)': ['fs.readFile(f, (e, d) => {', '  if (e) return res.status(500).send(e.message);', '});'],
+    "stream.on('error', (e) =>": ["stream.on('error', (e) => res.status(500).json({ message: e.message }));"],
+    "req.on('error', e =>": ["req.on('error', e => res.status(500).send(e.message));"],
+    '.then(ok, (e) =>': ['p.then(ok, (e) => res.json({ error: e.message }));'],
+    'catch(e) after a CLOSED arrow': ['try { go(); } catch (e) {', '  rows.map(e => e.id);', '  return Response.json({ message: e.message });', '}'],
+    'wrapper callback withDb(async (e) =>': ['withDb(async (e) => Response.json({ message: e.message }));'],
+    'an error callback nested inside an iteration callback': ['rows.map(e => p.then(ok, (e) => res.json({ message: e.message })));'],
+    'a for-of loop that has already ended': ['for (const e of rows) { use(e); }', 'try { go(); } catch (x) { res.json({ message: e.message }); }'],
+  };
+  for (const [label, src] of Object.entries(mustFire)) {
+    it(`control: ${label} still fires`, () => {
+      assert.equal(fire('src/app/api/c/route.ts', src), 1);
+    });
+  }
+  it('quiet: the iteration callback body (block form) and a for-of block', () => {
+    assert.equal(fire('src/a.ts', ['rows.forEach((e) => {', '  res.json({ message: e.message });', '});']), 0);
+    assert.equal(fire('src/b.ts', ['for (const e of getRows(x)) {', '  res.json({ message: e.message });', '}']), 0);
+    assert.equal(fire('src/c.ts', ['rows.map(function (e) { return { message: e.message }; });']), 0);
+  });
 });
