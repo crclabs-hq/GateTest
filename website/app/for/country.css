@@ -1,0 +1,143 @@
+/* ===================================================================== */
+/* /for: the country pages and their index (DESIGN.md glossy finish).    */
+/* Composes home.css (.hm, .hm-in, .hm-plate, marks) and gloss.css; this */
+/* file adds only the layout those do not have. Every colour is a token  */
+/* or a colour-mix of one (tests/no-hardcoded-color-literals).           */
+/* ===================================================================== */
+
+.fc { color: var(--ink); background: var(--ground); }
+.fc a:focus-visible, .fc summary:focus-visible { outline: 3px solid var(--sky); outline-offset: 3px; border-radius: 6px; }
+
+/* ── hero: the approved gate-and-cubes still, faded into the ground ── */
+.fc-hero { position: relative; overflow: hidden; background: var(--ground-deep); isolation: isolate; }
+.fc-hero-art, .fc-hero-scrim { position: absolute; inset: 0; z-index: -1; }
+.fc-hero-img { width: 100%; height: 100%; object-fit: cover; object-position: 70% 100%; }
+.fc-hero-scrim {
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 88%, transparent) 0, color-mix(in srgb, var(--ground-deep) 55%, transparent) 46%, transparent 78%),
+    linear-gradient(0deg, var(--ground) 0, transparent 22%);
+}
+.fc-hero-in { padding-top: 20px; padding-bottom: clamp(28px, 4vw, 56px); min-height: clamp(460px, 44vw, 640px); display: flex; flex-direction: column; }
+.fc-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0; padding: 0; list-style: none; font-size: 14px; color: var(--ink-2); }
+.fc-crumbs a { display: inline-flex; align-items: center; min-height: 28px; color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; }
+.fc-crumbs a:hover { color: var(--ink); }
+.fc-crumbs [aria-current] { color: var(--ink); }
+.fc-crumbs li + li::before { content: "/"; margin-right: 10px; color: var(--ink-3); }
+.fc-hero-body { margin-top: auto; padding-top: clamp(28px, 5vw, 72px); max-width: 40rem; }
+.fc-code { display: inline-flex; align-items: center; height: 30px; padding: 0 14px; border-radius: 999px; font: 500 13px var(--font-mono); letter-spacing: 0.04em; color: var(--ink); }
+.fc-h1 { margin: 18px 0 0; font-size: clamp(36px, 5vw, 72px); line-height: 1.02; letter-spacing: -0.035em; font-weight: 600; text-wrap: balance; filter: drop-shadow(0 6px 30px color-mix(in srgb, var(--ground-deep) 70%, transparent)); }
+.fc-lede { margin: 22px 0 0; max-width: 34em; font-size: clamp(17px, 1.5vw, 21px); line-height: 1.5; color: var(--ink); text-shadow: 0 2px 20px color-mix(in srgb, var(--ground-deep) 90%, transparent); }
+.fc-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 28px; }
+.fc-acts .hm-btn { height: 52px; font-size: 17px; }
+
+/* ── the figure plate: one plate, one ruled row, never separate tiles ── */
+.fc-figs { margin: clamp(-48px, -3vw, -24px) 0 0; position: relative; z-index: 2; }
+.fc-plate { border-radius: 28px; }
+.fc-figrow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; padding: 10px clamp(20px, 2.6vw, 40px); }
+.fc-figrow > div { padding: 18px 20px 18px 0; }
+.fc-figrow > div + div { padding-left: clamp(16px, 2.4vw, 32px); border-left: 1px solid var(--line-2); }
+.fc-figrow dt { font-size: 14px; line-height: 1.3; color: var(--ink-2); }
+.fc-figrow dd { margin: 6px 0 0; font-size: clamp(26px, 3vw, 42px); line-height: 1.05; font-weight: 600; letter-spacing: -0.03em; }
+.fc-figrow dd.fc-fig-text { font-size: clamp(18px, 1.7vw, 24px); line-height: 1.2; letter-spacing: -0.02em; }
+
+/* ── sections ── */
+.fc-sec { position: relative; padding: clamp(44px, 5vw, 76px) 0; border-top: 1px solid transparent; border-image: var(--hm-rule) 1; }
+.fc-sec-first { border-top: 0; border-image: none; padding-top: clamp(48px, 6vw, 88px); }
+.fc-h2 { margin: 0; max-width: 22ch; font-size: clamp(28px, 3.2vw, 46px); line-height: 1.08; letter-spacing: -0.03em; font-weight: 600; text-wrap: balance; }
+.fc-intro { margin: 18px 0 0; max-width: 40em; font-size: clamp(16px, 1.3vw, 19px); line-height: 1.5; color: var(--ink-2); }
+.fc-intro a, .fc-src a, .fc-links a { color: var(--sky); text-decoration: underline; text-underline-offset: 3px; }
+.fc-intro a { display: inline-flex; align-items: center; min-height: 28px; }
+
+/* ruled rows inside one plate (DESIGN.md: a plate is ruled, never a grid of boxes) */
+.fc-rows { list-style: none; margin: clamp(28px, 3vw, 44px) 0 0; padding: 6px 0; border-radius: 24px; }
+.fc-rows > li { display: grid; grid-template-columns: minmax(0, 11.5rem) minmax(0, 1fr); gap: 8px 28px; padding: 22px clamp(20px, 2.4vw, 34px); }
+.fc-rows > li + li { border-top: 1px solid var(--line); }
+.fc-mod { align-self: start; width: fit-content; max-width: 100%; overflow-wrap: anywhere; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line-2); background: color-mix(in srgb, var(--ground) 55%, transparent); font: 500 13.5px var(--font-mono); color: var(--ink); }
+.fc-rows h3 { margin: 0; font-size: 18px; line-height: 1.35; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
+.fc-rows p { margin: 8px 0 0; max-width: 46em; font-size: 15.5px; line-height: 1.55; color: var(--ink-2); }
+.fc-src { margin-top: 8px; font-size: 14px; }
+.fc-src a { display: inline-flex; align-items: center; min-height: 28px; }
+
+.fc-top { list-style: none; margin: clamp(28px, 3vw, 44px) 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-radius: 24px; }
+.fc-top > li + li { border-left: 1px solid var(--line); }
+.fc-top a { display: block; height: 100%; padding: 24px clamp(18px, 2vw, 30px); color: inherit; text-decoration: none; }
+.fc-top a:hover .fc-mod { border-color: var(--sky); }
+.fc-top p { margin: 14px 0 0; font-size: 15px; line-height: 1.5; color: var(--ink-2); }
+
+/* the "not checked" state: the ring mark first (DESIGN.md banners) */
+.fc-notes { margin: clamp(28px, 3vw, 44px) 0 0; padding: 24px clamp(20px, 2.4vw, 34px); border-radius: 16px; }
+.fc-notes-h { display: flex; align-items: center; gap: 12px; margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -0.01em; }
+.fc-notes ul { list-style: none; margin: 16px 0 0; padding: 0; }
+.fc-notes li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; padding: 12px 0; font-size: 15.5px; line-height: 1.55; color: var(--ink-2); }
+.fc-notes li + li { border-top: 1px solid var(--line); }
+.fc-notes li .hm-ring { margin-top: 7px; width: 9px; height: 9px; }
+
+.fc-who { list-style: none; margin: clamp(28px, 3vw, 44px) 0 0; padding: 6px 0; border-radius: 24px; }
+.fc-who li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; align-items: start; padding: 18px clamp(20px, 2.4vw, 34px); font-size: 16.5px; line-height: 1.5; color: var(--ink); }
+.fc-who li + li { border-top: 1px solid var(--line); }
+.fc-who .hm-orb { margin-top: 8px; }
+
+.fc-faq { margin: clamp(28px, 3vw, 44px) 0 0; border-radius: 24px; padding: 6px 0; }
+.fc-faq details { padding: 0 clamp(20px, 2.4vw, 34px); }
+.fc-faq details + details { border-top: 1px solid var(--line); }
+.fc-faq summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 64px; padding: 14px 0; cursor: pointer; list-style: none; font-size: 17.5px; font-weight: 600; line-height: 1.35; color: var(--ink); }
+.fc-faq summary::-webkit-details-marker { display: none; }
+.fc-faq summary::after { content: ""; flex: none; width: 10px; height: 10px; border-right: 2px solid var(--ink-2); border-bottom: 2px solid var(--ink-2); transform: rotate(45deg); transition: transform var(--v2-motion-fast) ease; }
+.fc-faq details[open] summary::after { transform: rotate(-135deg); }
+.fc-faq details p { margin: 0 0 20px; max-width: 46em; font-size: 15.5px; line-height: 1.6; color: var(--ink-2); }
+
+/* prices: the same plate, ruled columns */
+.fc-price { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: clamp(24px, 3vw, 36px) 0 0; padding: 8px clamp(20px, 2.6vw, 40px); border-radius: 28px; list-style: none; }
+.fc-price > li { padding: 18px 16px 18px 0; }
+.fc-price > li + li { padding-left: clamp(14px, 2vw, 28px); border-left: 1px solid var(--line-2); }
+.fc-price b { display: block; font-size: 14px; font-weight: 500; color: var(--ink-2); }
+.fc-price strong { display: block; margin-top: 6px; font-size: clamp(26px, 2.6vw, 38px); line-height: 1.05; letter-spacing: -0.03em; font-weight: 600; }
+.fc-price span { display: block; margin-top: 8px; font-size: 14px; line-height: 1.4; color: var(--ink-2); }
+
+/* closing band: the passed-cubes still behind one glass plate */
+.fc-close { position: relative; overflow: hidden; isolation: isolate; background: var(--ground-deep); padding: clamp(64px, 8vw, 120px) 0; }
+.fc-close-img { position: absolute; inset: 0; z-index: -2; width: 100%; height: 100%; object-fit: cover; }
+.fc-close::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(0deg, color-mix(in srgb, var(--ground-deep) 60%, transparent), color-mix(in srgb, var(--ground-deep) 82%, transparent)), linear-gradient(180deg, var(--ground) 0, transparent 20%); }
+.fc-close-plate { max-width: 44rem; padding: clamp(28px, 4vw, 52px); border-radius: 28px; }
+.fc-close-plate p { margin: 16px 0 0; font-size: 17px; line-height: 1.5; color: var(--ink-2); }
+.fc-close-plate .fc-acts { margin-top: 24px; }
+
+.fc-badges { display: flex; flex-wrap: wrap; gap: 10px; margin: 28px 0 0; padding: 0; list-style: none; font-size: 14px; color: var(--ink-2); }
+.fc-badges li { padding: 6px 14px; border-radius: 999px; border: 1px solid var(--line-2); }
+
+.fc-links { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 28px 0 0; padding: 0; list-style: none; font-size: 16px; }
+.fc-links a { display: inline-flex; align-items: center; min-height: 40px; }
+.fc-sources { margin: 24px 0 0; padding: 0; list-style: none; display: grid; gap: 2px; font-size: 15px; }
+.fc-sources a { display: inline-flex; align-items: center; min-height: 36px; color: var(--sky); text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.fc-checked { margin: 18px 0 0; font-size: 14.5px; color: var(--ink-2); }
+
+/* /for index rows */
+.fc-index { list-style: none; margin: clamp(28px, 3vw, 44px) 0 0; padding: 6px 0; border-radius: 24px; }
+.fc-index li + li { border-top: 1px solid var(--line); }
+.fc-index a { display: grid; grid-template-columns: 3.5rem minmax(0, 14rem) minmax(0, 1fr) auto; gap: 8px 24px; align-items: center; padding: 20px clamp(20px, 2.4vw, 34px); color: inherit; text-decoration: none; }
+.fc-index a:hover .fc-index-name { text-decoration: underline; text-underline-offset: 4px; }
+.fc-index-code { font: 500 13.5px var(--font-mono); color: var(--ink); }
+.fc-index-name { font-size: 19px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
+.fc-index-reg { font-size: 15px; line-height: 1.45; color: var(--ink-2); }
+.fc-index-go { color: var(--sky); font-size: 20px; }
+
+@media (max-width: 900px) {
+  .fc-hero-img { object-position: 72% 100%; }
+  .fc-hero-scrim { background: linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 70%, transparent) 0, color-mix(in srgb, var(--ground-deep) 45%, transparent) 40%, color-mix(in srgb, var(--ground-deep) 88%, transparent) 100%), linear-gradient(0deg, var(--ground) 0, transparent 18%); }
+  .fc-rows > li { grid-template-columns: minmax(0, 1fr); }
+  .fc-top { grid-template-columns: minmax(0, 1fr); }
+  .fc-top > li + li { border-left: 0; border-top: 1px solid var(--line); }
+  .fc-price { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fc-price > li:nth-child(3) { padding-left: 0; border-left: 0; }
+  .fc-price > li:nth-child(n + 3) { border-top: 1px solid var(--line-2); }
+  .fc-index a { grid-template-columns: 3rem minmax(0, 1fr) auto; }
+  .fc-index-reg { grid-column: 2 / 3; }
+}
+@media (max-width: 520px) {
+  .fc-figrow { grid-template-columns: minmax(0, 1fr); }
+  .fc-figrow > div + div { padding-left: 0; border-left: 0; border-top: 1px solid var(--line-2); }
+  .fc-acts .hm-btn { width: 100%; white-space: normal; text-align: center; height: auto; min-height: 52px; padding: 12px 20px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fc-faq summary::after { transition: none; }
+}

@@ -2,29 +2,38 @@
 import Link from "next/link";
 import { COUNTRIES } from "./countries";
 import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
-import PageHero from "../components/site/PageHero";
-import Section from "../components/site/Section";
+import "../home.css";
+import "./country.css";
+import { FcImage } from "./FcImage";
+import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
-import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { tierPrice } from "@/app/lib/format-price";
+import { breadcrumbSchema, collectionPageSchema, withDefaultOgImage } from "@/app/lib/seo/schema";
 
 // Total live module count — single source of truth, see module-count.ts.
 const MODULE_COUNT = TOTAL_MODULES;
 
+const HERO = "/images/home/hero-1800.webp";
+const HERO_SMALL = "/images/home/hero-960.webp";
+
 const FRAMEWORK_PAGES = [
-  { slug: "nextjs", name: "Next.js", note: "App Router, Server Actions, vercel.json" },
+  { slug: "nextjs", name: "Next.js", note: "App Router, Server Actions, config files" },
   { slug: "typescript", name: "TypeScript", note: "tsconfig strictness, any-leak detection" },
   { slug: "nodejs", name: "Node.js", note: "Express, Fastify, NestJS, runtime patterns" },
 ];
 
+const TITLE = "GateTest by country and stack: scans for your market";
+const DESCRIPTION = `Pick your country or stack. GateTest's ${MODULE_COUNT} modules, framed for US, UK, EU, Australian, New Zealand, Singapore and Canadian rules, plus Next.js, TypeScript and Node.js.`;
+
 export const metadata: Metadata = withDefaultOgImage({
-  title: "GateTest by country and stack — compliance scanning for your market",
-  description: `GateTest's ${MODULE_COUNT} modules tuned for your region's compliance regime — HIPAA / GDPR / Privacy Act / PDPA / PIPEDA — and your stack — Next.js, TypeScript, Node.js.`,
+  title: TITLE,
+  description: DESCRIPTION,
   alternates: {
     canonical: "/for",
   },
   openGraph: {
-    title: "GateTest by country and stack",
-    description: `Country-specific and framework-specific landing pages for GateTest's ${MODULE_COUNT}-module scan suite.`,
+    title: TITLE,
+    description: DESCRIPTION,
     url: "/for",
     siteName: "GateTest",
     type: "website",
@@ -32,71 +41,99 @@ export const metadata: Metadata = withDefaultOgImage({
 });
 
 export default function ForIndex() {
+  const breadcrumb = breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "By country and stack" }]);
+  const collection = collectionPageSchema({
+    name: "GateTest by country and stack",
+    description: DESCRIPTION,
+    path: "/for",
+    items: [
+      ...COUNTRIES.map((c) => ({ name: `GateTest for ${c.name}`, path: `/for/${c.slug}` })),
+      ...FRAMEWORK_PAGES.map((f) => ({ name: `GateTest for ${f.name}`, path: `/for/${f.slug}` })),
+    ],
+  });
+
   return (
-    <main>
-      <div className="section-alt relative z-10 -mb-8">
-        <nav aria-label="Breadcrumb" className="mx-auto max-w-7xl px-6 pt-6 flex flex-wrap items-center gap-2 text-sm text-muted">
-          <Link href="/" className="hover:text-foreground transition-colors">GateTest</Link>
-          <span aria-hidden="true">/</span>
-          <span className="text-foreground-secondary">For</span>
-        </nav>
-      </div>
+    <main className="hm fc">
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumb) }} />
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(collection) }} />
 
-      <PageHero
-        eyebrow="By country and stack"
-        title={
-          <>
-            GateTest <span className="gradient-text">for your stack and market</span>
-          </>
-        }
-        lede={<>{MODULE_COUNT} modules, one scan, AI auto-fix PRs at the Scan + Fix tier. Pick the country or stack closest to yours — same engine, different framing for the compliance regime you actually have to defend.</>}
-      />
-
-      <Section
-        title="By country"
-        lede="Each page maps GateTest modules to the specific regulation clauses devs in that country answer to."
-      >
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {COUNTRIES.map((c) => (
-            <Link key={c.slug} href={`/for/${c.slug}`} className="card block p-5">
-              <div className="mb-3">
-                <span className="font-mono text-accent text-xs">{c.flag}</span>
-              </div>
-              <h3 className="font-display text-foreground font-semibold text-lg mb-1">{c.name}</h3>
-              <p className="text-accent text-xs font-mono mb-3">{c.primaryRegulation}</p>
-              <p className="text-foreground-secondary text-xs leading-relaxed">{c.whyGateTestFits.split(".")[0]}.</p>
-            </Link>
-          ))}
+      <header className="fc-hero">
+        <div className="fc-hero-art" aria-hidden="true">
+          <FcImage className="fc-hero-img" small={HERO_SMALL} smallWidth={960} large={HERO} width={1800} height={1007} priority />
         </div>
-      </Section>
-
-      <Section
-        alt
-        title="By stack"
-        lede={<>Framework-specific landing pages. Same {MODULE_COUNT} modules, framed for the conventions you actually ship with.</>}
-      >
-        <div className="grid sm:grid-cols-3 gap-4">
-          {FRAMEWORK_PAGES.map((f) => (
-            <Link key={f.slug} href={`/for/${f.slug}`} className="card block p-5">
-              <h3 className="font-display text-foreground font-semibold text-lg mb-1">{f.name}</h3>
-              <p className="text-foreground-secondary text-xs leading-relaxed">{f.note}</p>
-            </Link>
-          ))}
+        <div className="fc-hero-scrim" aria-hidden="true" />
+        <div className="hm-in fc-hero-in">
+          <nav aria-label="Breadcrumb">
+            <ol className="fc-crumbs">
+              <li><Link href="/">GateTest</Link></li>
+              <li aria-current="page">By country and stack</li>
+            </ol>
+          </nav>
+          <div className="fc-hero-body">
+            <h1 className="fc-h1">GateTest for your market and your stack</h1>
+            <p className="fc-lede">
+              {MODULE_COUNT} modules, one scan. Pick the country or stack closest to yours: same engine, framed for the rules you answer to.
+            </p>
+            <div className="fc-acts">
+              <ScanCta href="/scan" className="btn-cta hm-btn" label="Run a scan" />
+              <Link href="/modules" className="btn-secondary hm-btn">See the modules</Link>
+            </div>
+          </div>
         </div>
-      </Section>
+      </header>
 
-      <Section>
-        <div className="rounded-2xl border border-accent/20 bg-accent/5 p-8 sm:p-10 text-center">
-          <h2 className="font-display text-3xl font-bold text-foreground mb-4">Run a scan on your repo</h2>
-          <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
-            <PaidOnly closed={<>Free preview scan, no signup. </>}>$29 Quick scan, no signup. </PaidOnly>{HOSTED_FULL_SCAN_MODULES} of {MODULE_COUNT} modules at the Full tier. AI auto-fix PR at Scan + Fix.
-          </p>
-          <ScanCta href="/scan" className="btn-cta px-8 py-4" label="Run a scan" />
-          <p className="mt-6 text-sm">
-            <Link href="/modules" className="text-muted hover:text-accent transition-colors">All modules &rarr;</Link>
-          </p>
+      <section className="fc-sec fc-sec-first" aria-labelledby="fc-countries">
+        <div className="hm-in">
+          <h2 id="fc-countries" className="fc-h2 font-display">By country</h2>
+          <p className="fc-intro">Each page ties GateTest modules to named clauses, with a link to the regulator or the legislation for each one.</p>
+          <ul className="fc-index hm-plate">
+            {COUNTRIES.map((c) => (
+              <li key={c.slug}>
+                <Link href={`/for/${c.slug}`}>
+                  <span className="fc-index-code">{c.flag}</span>
+                  <span className="fc-index-name">{c.name}</span>
+                  <span className="fc-index-reg">{c.primaryRegulation}</span>
+                  <span className="fc-index-go" aria-hidden="true">&rarr;</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
         </div>
-      </Section>
+      </section>
+
+      <section className="fc-sec" aria-labelledby="fc-stacks">
+        <div className="hm-in">
+          <h2 id="fc-stacks" className="fc-h2 font-display">By stack</h2>
+          <p className="fc-intro">Framework pages: the same {MODULE_COUNT} modules, framed for the conventions you ship with.</p>
+          <ul className="fc-index hm-plate">
+            {FRAMEWORK_PAGES.map((f) => (
+              <li key={f.slug}>
+                <Link href={`/for/${f.slug}`}>
+                  <span className="fc-index-code" aria-hidden="true">/</span>
+                  <span className="fc-index-name">{f.name}</span>
+                  <span className="fc-index-reg">{f.note}</span>
+                  <span className="fc-index-go" aria-hidden="true">&rarr;</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </section>
+
+      <section className="fc-sec" aria-labelledby="fc-run">
+        <div className="hm-in">
+          <div className="hm-plate fc-close-plate">
+            <h2 id="fc-run" className="fc-h2 font-display">Run a scan on your repo</h2>
+            <p>
+              <PaidOnly closed={<>Free preview scan, no signup. </>}>{tierPrice("quick")} Quick scan, no signup. </PaidOnly>{HOSTED_FULL_SCAN_MODULES} of {MODULE_COUNT} modules at the Full tier. AI auto-fix PR at Scan + Fix.
+            </p>
+            <div className="fc-acts">
+              <ScanCta href="/scan" className="btn-cta hm-btn" label="Run a scan" />
+              <Link href="/modules" className="btn-secondary hm-btn">All modules</Link>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
   );
 }
