@@ -44,6 +44,12 @@ describe('crossFileTaint dom-inject: the value inside the attribute still fires'
     assert.deepStrictEqual(await sinks(page('<div dangerouslySetInnerHTML={{ __html: q }} />')), ['taint:sink:dom-inject']);
     assert.deepStrictEqual(await sinks(page('{state && <div dangerouslySetInnerHTML={{\n __html: q }} />}')), ['taint:sink:dom-inject']);
   });
+  it('two elements on one line: a tainted value in either one fires', async () => {
+    const two = '<><style dangerouslySetInnerHTML={{ __html: READY_STYLES }} /><div dangerouslySetInnerHTML={{ __html: state }} /></>';
+    assert.deepStrictEqual(await sinks(page(two)), ['taint:sink:dom-inject']);
+    const guarded = '<>{state === "a" && <style dangerouslySetInnerHTML={{ __html: READY_STYLES }} />}{q === "b" && <div dangerouslySetInnerHTML={{ __html: state }} />}</>';
+    assert.deepStrictEqual(await sinks(page(guarded)), ['taint:sink:dom-inject']);
+  });
   it('innerHTML assignment is unchanged', async () => {
     assert.deepStrictEqual(await sinks('app.get("/x", (req, res) => {\n  const v = req.query.v;\n  el.innerHTML = v;\n});\n'), ['taint:sink:dom-inject']);
   });

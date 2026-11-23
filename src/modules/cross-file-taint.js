@@ -414,18 +414,22 @@ function closingParen(line, open) {
 // decides whether the element renders and is not injected. Keep just the
 // balanced attribute value; when it does not close on the line, keep the whole
 // line (its value is on a later line, so this line's evidence stands).
-const DOM_ATTR_RE = /dangerouslySetInnerHTML\s*=\s*\{/;
+const DOM_ATTR_RE = /dangerouslySetInnerHTML\s*=\s*\{/g;
 function domAttributeValue(maskedLine, sink) {
   if (sink.name !== 'dom-inject') return maskedLine;
-  const m = DOM_ATTR_RE.exec(maskedLine);
-  if (!m) return maskedLine;
-  const open = m.index + m[0].length - 1;
-  let depth = 0;
-  for (let k = open; k < maskedLine.length; k += 1) {
-    if (maskedLine[k] === '{') depth += 1;
-    else if (maskedLine[k] === '}') { depth -= 1; if (depth === 0) return maskedLine.slice(open, k + 1); }
+  const values = [];
+  for (const m of maskedLine.matchAll(DOM_ATTR_RE)) {
+    const open = m.index + m[0].length - 1;
+    let depth = 0;
+    let close = -1;
+    for (let k = open; k < maskedLine.length && close === -1; k += 1) {
+      if (maskedLine[k] === '{') depth += 1;
+      else if (maskedLine[k] === '}') { depth -= 1; if (depth === 0) close = k; }
+    }
+    if (close === -1) return maskedLine;
+    values.push(maskedLine.slice(open, close + 1));
   }
-  return maskedLine;
+  return values.length ? values.join(' ') : maskedLine;
 }
 
 function blankGuardHead(maskedLine, sink) {
