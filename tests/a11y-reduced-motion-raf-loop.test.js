@@ -37,10 +37,45 @@ describe('a11y:reduced-motion-js flags a real rAF loop only', () => {
   it('fires: class method rescheduling through an arrow', () => {
     assert.equal(fired('class A { animate(){ this.step(); this.raf = requestAnimationFrame(() => this.animate()); } }'), true);
   });
-  it('fires: nested rAF inside the callback', () => {
-    assert.equal(fired('requestAnimationFrame(() => { a(); requestAnimationFrame(() => b()); });'), true);
+  it('quiet: double-rAF idiom used once is not a loop', () => {
+    assert.equal(fired('requestAnimationFrame(() => { requestAnimationFrame(() => el.focus()); });'), false);
+  });
+  it('quiet: a one-shot named callback that schedules once', () => {
+    assert.equal(fired('function reveal(){ requestAnimationFrame(() => x()) } requestAnimationFrame(reveal)'), false);
+  });
+  it('fires: object-method loop', () => {
+    assert.equal(fired('const o = { update(){ draw(); this.id = requestAnimationFrame(this.update.bind(this)) } }; o.update()'), true);
+    assert.equal(fired('const o = { update: () => { draw(); requestAnimationFrame(o.update) } }; requestAnimationFrame(o.update)'), true);
+  });
+  it('fires: one-hop indirection', () => {
+    assert.equal(fired('function a(){ b() } function b(){ draw(); requestAnimationFrame(a) } requestAnimationFrame(a)'), true);
+  });
+  it('fires: braceless arrow', () => {
+    assert.equal(fired('const loop = t => requestAnimationFrame(loop); loop()'), true);
+  });
+  it('fires: TS return type', () => {
+    assert.equal(fired('const tick = (t: number): void => { draw(t); raf.current = requestAnimationFrame(tick) }; tick(0)'), true);
+  });
+  it('fires: default parameter with a call', () => {
+    assert.equal(fired('function tick(a = foo()){ requestAnimationFrame(tick) } requestAnimationFrame(tick)'), true);
   });
   it('quiet: a real loop with a prefers-reduced-motion guard', () => {
     assert.equal(fired('const m = matchMedia("(prefers-reduced-motion: reduce)");\nfunction tick(){ draw(); requestAnimationFrame(tick) } requestAnimationFrame(tick)'), false);
   });
+});
+
+describe('a11y:reduced-motion-js cost is linear in file size', () => {
+  const cpu = (fn) => { const s = process.cpuUsage(); fn(); const u = process.cpuUsage(s); return (u.user + u.system) / 1000; };
+  const best = (fn) => Math.min(cpu(fn), cpu(fn), cpu(fn));
+  const flat = (n) => 'function f(a){var x=a.b(c);requestAnimationFrame(function(){g(x)})}\n'.repeat(n);
+  const unbalanced = (n) => 'requestAnimationFrame(a=>{(\n'.repeat(n);
+  for (const [name, make] of [['many functions', flat], ['unbalanced brackets', unbalanced]]) {
+    it(`n to 8n: ${name}`, () => {
+      const small = make(4000); const big = make(32000);
+      fired(small);
+      const t1 = Math.max(best(() => fired(small)), 2);
+      const t8 = best(() => fired(big));
+      assert.ok(t8 < t1 * 24, `${name}: 8x input took ${(t8 / t1).toFixed(1)}x the CPU time (limit 24x)`);
+    });
+  }
 });

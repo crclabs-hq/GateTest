@@ -71,6 +71,34 @@ class SnapshotSpool {
     return fs.readFileSync(path.join(this.root, String(hit.id)), "utf8");
   }
 
+  /** Bytes of text this spool holds (metadata only, no read). */
+  totalBytes() {
+    let n = 0;
+    for (const { bytes } of this.index.values()) n += bytes;
+    return n;
+  }
+
+  /**
+   * An independent spool over the same files, made with hard links (no data is copied; the files are never rewritten),
+   * so a cache can hand every reader its own spool: a reader disposing its copy leaves the others and the original intact.
+   */
+  clone() {
+    if (this.disposed) throw new Error("snapshot spool was disposed");
+    const copy = new SnapshotSpool({ dir: path.dirname(this.root) });
+    try {
+      for (const [rel, { id, bytes }] of this.index) {
+        const to = path.join(copy.root, String(id));
+        try { fs.linkSync(path.join(this.root, String(id)), to); } catch { fs.copyFileSync(path.join(this.root, String(id)), to); }
+        copy.index.set(rel, { id, bytes });
+      }
+      copy.nextId = this.nextId;
+    } catch (err) {
+      copy.dispose();
+      throw err;
+    }
+    return copy;
+  }
+
   /** The lazy `contents` reader over this spool (the parser needs no import of this module for it). */
   contents() { return new SpoolContents(this); }
 
