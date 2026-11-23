@@ -2103,7 +2103,7 @@ class AuthBypassDetector extends BaseModule {
   _findUnauthenticatedRoutes(file, rel, content, lines) {
     const issues = [];
     const anns = realPublicAnnotations(content, lines);
-    const attached = (lineNo, context, body) => annotationBetween(anns, lineNo - (context ? context.split('\n').length : 0), lineNo + body.split(/\r?\n/).length - 1);
+    const attached = (lineNo, context, body) => annotationBetween(anns, lineNo - (context ? context.split(/\r?\n/).length : 0), lineNo + body.split(/\r?\n/).length - 1);
 
     // Check Next.js App Router exports first (method-level granularity)
     if (file.includes('/api/') || file.endsWith('route.ts') || file.endsWith('route.js')) {
