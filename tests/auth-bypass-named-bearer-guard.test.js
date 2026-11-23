@@ -104,4 +104,22 @@ describe('authBypass: a named bearer middleware called `guard` (#23574)', () => 
     ]));
     assert.equal(f.length, 1, dump(f));
   });
+
+  it('FIRES: a parser handed a scheme literal verifies nothing (presence only)', async () => {
+    const f = await findings(routes([
+      "    const t = extractToken(req.headers.authorization, 'Bearer');",
+      '    if (!t) return res.status(401).end();',
+      '    next();',
+    ]));
+    assert.equal(f.length, 1, dump(f));
+  });
+
+  it('FIRES: a parser handed an options object verifies nothing (presence only)', async () => {
+    const f = await findings(routes([
+      '    const t = parse(req.headers.authorization, {strict:false});',
+      '    if (!t) return res.status(401).end();',
+      '    next();',
+    ]));
+    assert.equal(f.length, 1, dump(f));
+  });
 });

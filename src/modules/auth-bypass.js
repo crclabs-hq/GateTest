@@ -663,7 +663,12 @@ function verifiesPresentedCredential(rhs) {
   const call = /^\s*(?:await\s+)?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.exec(rhs);
   if (!call) return false;
   const args = topArgs(balancedArgs(rhs, call[0].length - 1)).filter(Boolean);
-  return args.length >= 2 && args.some((a) => PRESENTED_CREDENTIAL_RE.test(a));
+  const hasPresented = args.some((a) => PRESENTED_CREDENTIAL_RE.test(a));
+  // The other argument must be the expected value: a non-literal secret-named
+  // identifier. `parse(h, 'Bearer')` / `parse(h, {strict:false})` pass options,
+  // so their result checks presence only.
+  const isExpected = (a) => !PRESENTED_CREDENTIAL_RE.test(a) && !/^\s*(?:['"`{[]|-?\d|true\b|false\b|null\b|undefined\b)/.test(a) && CRED_WORD_RE.test(a);
+  return hasPresented && args.some(isExpected);
 }
 
 /** A credential compared/verified with the failure path rejecting. */
