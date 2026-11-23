@@ -109,3 +109,22 @@ describe('crossFileTaint — fail closed: a generic argument does not cut the __
     assert.deepStrictEqual(await sinks(page('{state && <div dangerouslySetInnerHTML={{ __html: READY_STYLES, }} />}')), []);
   });
 });
+
+describe('crossFileTaint — fail closed: a second sink with no __html of its own keeps the line', () => {
+  const I = '<i dangerouslySetInnerHTML={{ __html: READY_STYLES }} />';
+  const withObj = (body) => `export default function P(req) {\n  const state = req.query.state;\n  const html = req.query.html;\n  const o = { __html: html };\n  const READY_STYLES = '.a{}';\n  return (<div>\n${body}\n</div>);\n}\n`;
+  const fires = async (body) => assert.deepStrictEqual(await sinks(withObj(body)), ['taint:sink:dom-inject'], body);
+  it('an object variable, in either order', async () => {
+    await fires(`{s ? ${I} : <b dangerouslySetInnerHTML={o} />}`);
+    await fires(`{s ? <b dangerouslySetInnerHTML={o} /> : ${I}}`);
+  });
+  it('a call or the value itself as the prop', async () => {
+    await fires(`{s ? ${I} : <b dangerouslySetInnerHTML={mk(html)} />}`);
+    await fires(`{s ? ${I} : <b dangerouslySetInnerHTML={html} />}`);
+  });
+  it('spread, createElement and assignment beside a constant bare __html', async () => {
+    await fires(`${I}<b {...{dangerouslySetInnerHTML: html}} />`);
+    await fires(`${I}{React.createElement("div", {dangerouslySetInnerHTML: html})}`);
+    await fires(`${I}{void (el.dangerouslySetInnerHTML = html)}`);
+  });
+});

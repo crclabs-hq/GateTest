@@ -440,6 +440,7 @@ function blankGuardHead(maskedLine, sink) {
 const HTML_PROP_RE = /\b__html\s*:\s*/g;
 const OTHER_DOM_SINK_RE = /\b(?:innerHTML|outerHTML)\b|insertAdjacentHTML|document\s*\.\s*write/;
 const MAX_HTML_PROPS = 16;
+const INLINE_HTML_OBJECT_RE = /dangerouslySetInnerHTML\s*=\s*\{\{/g;
 const NEXT_PROP_RE = /^\s*(?:\}|[A-Za-z_$][\w$]*\s*:)/;
 
 // [start, end) of every `__html:` value on the line, or null when any does not close on it.
@@ -465,6 +466,12 @@ function blankToHtmlValue(maskedLine, sink, rawLine) {
   const bare = [...maskedLine.matchAll(HTML_PROP_RE)];
   const keys = String(rawLine).split('__html').length - 1;
   if (bare.length === 0 || bare.length > MAX_HTML_PROPS || keys !== bare.length) return maskedLine;
+  // Every `dangerouslySetInnerHTML` is an inline `={{` object and there is one per
+  // bare key: a second sink with no `__html:` of its own (`={o}`, `={mk(html)}`,
+  // a spread, createElement, an assignment) is a sink this narrowing would blank.
+  const sinkTokens = maskedLine.match(/dangerouslySetInnerHTML/g).length;
+  const inlineObjects = (maskedLine.match(INLINE_HTML_OBJECT_RE) || []).length;
+  if (sinkTokens !== inlineObjects || sinkTokens !== bare.length) return maskedLine;
   const spans = htmlValueSpans(maskedLine, bare.map((m) => m.index + m[0].length));
   if (!spans) return maskedLine;
   // Fail closed again (review of 41cdb3c2): a `<` in a value may open a generic
