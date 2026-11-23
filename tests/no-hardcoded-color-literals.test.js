@@ -123,7 +123,6 @@ const SHRINKING_ALLOWLIST = {
   'scan/status/ScanResultPanels.tsx': 9,
   'scan/status/ScanStatusPanels.tsx': 1,
   'playground/page.tsx': 1, // 7 until onboarding PR 12: severity is drawn by StateGlyph now, not by rgba accents
-  'preview/_components/LiveRun.tsx': 2,
   'for/typescript/page.tsx': 1,
   'layout.tsx': 1,
 };
