@@ -10,7 +10,7 @@ import { ScanFeedback } from "@/app/components/ScanFeedback";
 import LiveScanTerminal from "@/app/components/LiveScanTerminal";
 import { extractIssuesFromModules, type UnparseableIssue } from "@/app/lib/issue-extractor";
 import { tierPrice } from "@/app/lib/format-price";
-import { FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { SalesGate } from "@/app/components/SalesGate";
 import { useSalesGate } from "@/app/components/useSalesStatus";
 import { refHeaders } from "@/app/lib/adoption-client";
@@ -456,10 +456,10 @@ export default function ScanStatus() {
                 <p className="text-sm text-muted mb-4">
                   {!clean
                     ? notAPassLine({ totalIssues: scanResult?.totalIssues, modules: scanResult?.modules ?? [], notRun: notRunAll })
-                    : params.tier === "quick" ? "Passed the Quick Scan." : `Clean across the ${FULL_SCAN_MODULES}-module repository suite.`}
+                    : params.tier === "quick" ? "Passed the Quick Scan." : `Clean across the ${HOSTED_FULL_SCAN_MODULES}-module repository suite.`}
                   {clean && params.tier === "quick" && (
                     <SalesGate closed={null}>
-                      {" "}Want to go deeper with the {FULL_SCAN_MODULES}-module Full Scan?
+                      {" "}Want to go deeper with the {HOSTED_FULL_SCAN_MODULES}-module Full Scan?
                     </SalesGate>
                   )}
                 </p>

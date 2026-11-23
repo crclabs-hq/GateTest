@@ -152,7 +152,10 @@ function signBody(rawBody, secret) {
  *
  * @param {unknown} parsed
  */
-function validateStatusPayload(parsed) {
+const MAX_SCAN_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
+
+function validateStatusPayload(parsed, nowMs) {
   if (!parsed || typeof parsed !== 'object') {
     return { ok: false, error: 'body must be a JSON object' };
   }
@@ -200,6 +203,16 @@ function validateStatusPayload(parsed) {
   if (Number.isNaN(Date.parse(/** @type {string} */ (p.scannedAt)))) {
     return { ok: false, error: 'scannedAt must be a parseable date string' };
   }
+  {
+    const now = typeof nowMs === 'number' ? nowMs : Date.now();
+    const at = Date.parse(/** @type {string} */ (p.scannedAt));
+    if (at < now - MAX_SCAN_AGE_MS) {
+      return { ok: false, error: 'scannedAt is more than 24 hours old' };
+    }
+    if (at > now + MAX_FUTURE_SKEW_MS) {
+      return { ok: false, error: 'scannedAt is in the future' };
+    }
+  }
   if (typeof p.commitSha !== 'string' || !/^[0-9a-f]{7,40}$/i.test(p.commitSha)) {
     return { ok: false, error: 'commitSha must be 7-40 hex characters' };
   }
@@ -229,7 +242,7 @@ function validateStatusPayload(parsed) {
  * @param {number} [args.nowMs]                       for testing
  * @returns {{ status: number, body: Record<string, unknown> }}
  */
-function processPublishStatus({ rawBody, signatureHeader, env, nowMs }) {
+function processPublishStatus({ rawBody, signatureHeader, env, nowMs, storedScannedAtMs }) {
   const secret = env.GATETEST_INTERNAL_TOKEN || '';
 
   // Forbidden #15 — fail closed on missing secret.
@@ -251,12 +264,22 @@ function processPublishStatus({ rawBody, signatureHeader, env, nowMs }) {
     return { status: 400, body: { error: 'malformed: invalid JSON' } };
   }
 
-  const validation = validateStatusPayload(parsed);
+  const receivedAt = typeof nowMs === 'number' ? nowMs : Date.now();
+  const validation = validateStatusPayload(parsed, receivedAt);
   if (!validation.ok) {
     return { status: 400, body: { error: `malformed: ${validation.error}` } };
   }
 
-  const receivedAt = typeof nowMs === 'number' ? nowMs : Date.now();
+  // Replay: the latest scan is the one with the newest scannedAt, so a captured
+  // older publish can never replace a newer one (a re-send of the same scan is fine).
+  const newestKnown = Math.max(
+    _latest ? Date.parse(_latest.scannedAt) : -Infinity,
+    typeof storedScannedAtMs === 'number' ? storedScannedAtMs : -Infinity,
+  );
+  if (Date.parse(validation.payload.scannedAt) < newestKnown) {
+    return { status: 409, body: { error: 'stale: scannedAt is older than the stored self-scan' } };
+  }
+
   /** @type {StoredStats} */
   const stored = { ...validation.payload, receivedAt };
 
@@ -322,7 +345,14 @@ function getHistory() {
  * `source: 'memory'` so nobody reads a cold-instance answer as durable.
  */
 async function processPublishStatusDurable({ rawBody, signatureHeader, env, nowMs, store, sql }) {
-  const out = processPublishStatus({ rawBody, signatureHeader, env, nowMs });
+  let storedScannedAtMs;
+  if (store) {
+    try {
+      const cur = await store.latest(sql);
+      if (cur.persistence.state === 'ok' && cur.run) storedScannedAtMs = Date.parse(cur.run.scannedAt);
+    } catch { /* error-ok: an unreadable store skips only the replay comparison; the record below reports its own state */ }
+  }
+  const out = processPublishStatus({ rawBody, signatureHeader, env, nowMs, storedScannedAtMs });
   if (out.status !== 200 || !store) return out;
   const row = _latest;
   let persistence;
@@ -357,6 +387,32 @@ async function getLatestStatusDurable({ store, sql, nowMs }) {
     source: 'database',
     persistence: res.persistence,
   };
+}
+
+/**
+ * When the self-scan was last published and for which commit, against the commit
+ * this build serves. Three states (Doctrine 1): current = the latest published scan is
+ * of the deployed commit; stale = published, but of another commit; not_checked =
+ * nothing real to compare (no publish yet, the answer is the build-time fallback or
+ * a memory copy, or the deployed commit is unknown). Never throws.
+ */
+function describePublication({ latest, deployedCommit }) {
+  const dep = typeof deployedCommit === 'string' ? deployedCommit.trim().toLowerCase() : '';
+  const base = { deployedCommit: dep || null, commit: null, scannedAt: null, ageMinutes: null };
+  if (!latest || latest.source !== 'database' || !latest.commitSha) {
+    const why = latest && latest.source === 'memory' ? 'the durable store is unreadable'
+      : 'no self-scan has been published since the repository moved (the site shows the build-time fallback)';
+    return { status: 'not_checked', reason: `not checked: ${why}`, ...base };
+  }
+  const pub = String(latest.commitSha).toLowerCase();
+  const out = { ...base, commit: pub, scannedAt: latest.scannedAt, ageMinutes: latest.ageMinutes, gateStatus: latest.gateStatus };
+  if (dep.length < 7 || !/^[0-9a-f]+$/.test(dep)) {
+    return { ...out, status: 'not_checked', reason: 'not checked: the deployed commit is unknown' };
+  }
+  const same = pub.startsWith(dep) || dep.startsWith(pub);
+  return same
+    ? { ...out, status: 'current', reason: 'the latest published self-scan is of the deployed commit (its gateStatus is reported beside this, not implied by it)' }
+    : { ...out, status: 'stale', reason: 'the latest published self-scan is of a different commit than the deployed one' };
 }
 
 async function getHistoryDurable({ store, sql }) {
@@ -394,7 +450,7 @@ function _resetForTests() {
  *   ariaLabel: string,
  * }}
  */
-function deriveBadgeState(data, fetchError) {
+function deriveBadgeState(data, fetchError, publication) {
   const isAwaiting =
     Boolean(fetchError) ||
     !data ||
@@ -424,16 +480,31 @@ function deriveBadgeState(data, fetchError) {
   }
 
   const d = /** @type {Record<string, unknown>} */ (data);
-  const variant = d.gateStatus === 'PASSED' ? 'passed' : 'blocked';
-  const labelText = variant === 'passed' ? 'GREEN' : 'BLOCKED';
+  let variant = d.gateStatus === 'PASSED' ? 'passed' : 'blocked';
+  let labelText = variant === 'passed' ? 'GREEN' : 'BLOCKED';
+  // Currency (describePublication): a green tick says "the commit running now passed". A pass of
+  // an older commit, or one whose currency cannot be judged, is shown neutral and says so.
+  // `publication` omitted keeps the old two-state behaviour for callers that do not know the commit.
+  const pubStatus = publication && typeof publication === 'object' ? publication.status : null;
+  const neutralNote = pubStatus === 'stale' ? 'the live commit has not been scanned yet'
+    : pubStatus === 'not_checked' ? 'whether this is the live commit is not checked' : null;
+  if (variant === 'passed' && neutralNote) {
+    variant = pubStatus === 'stale' ? 'stale' : 'unverified';
+    labelText = 'PASSED';
+  }
 
   const minutes = Number(d.ageMinutes);
   const ageText = _formatAge(Number.isFinite(minutes) ? minutes : 0);
   const sha = typeof d.commitSha === 'string' ? d.commitSha : '';
 
-  const metricLine =
+  let metricLine =
     `${d.modulesPassedCount}/${d.modulesTotalCount} modules (${SELF_SCAN_SUITE_LABEL}) · ` +
     `${d.errorCount} errors · ${d.warningCount} warnings · ${ageText}`;
+  if (variant === 'stale' || variant === 'unverified') {
+    metricLine = `passed on ${sha.slice(0, 7)}, ${ageText}; ${neutralNote}`;
+  } else if (variant === 'blocked' && pubStatus === 'stale') {
+    metricLine += ` · of an older commit than the live one`;
+  }
 
   return {
     variant,
@@ -468,6 +539,7 @@ module.exports = {
   processPublishStatusDurable,
   getLatestStatusDurable,
   getHistoryDurable,
+  describePublication,
   deriveBadgeState,
   _resetForTests,
 };

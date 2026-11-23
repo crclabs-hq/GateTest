@@ -1,5 +1,6 @@
 'use strict';
 const { marker } = require('./inline-markers');
+const { execIdentBefore } = require('./ident-before');
 
 /**
  * Credential-exposure and disclosure rules — built against Tallrig's bug
@@ -211,10 +212,11 @@ function typedErrorGuard(lines, i) {
 // bind, and a second server on 0.0.0.0 in the same file does not inherit it.
 const LOOPBACK = '["\'`](?:127\\.0\\.0\\.1|localhost|::1)["\'`]';
 const LOOPBACK_RE = new RegExp(LOOPBACK);
-const LOOPBACK_DEFAULT_RE = new RegExp(`\\b([\\w$]+)\\s*=\\s*[^;\\n]*(?:\\?\\?|\\|\\|)\\s*${LOOPBACK}`);
-const LISTEN_RE = /\b([\w$]+)\s*\.\s*listen\s*\(/;
+// `\b([\w$]+)` + this tail, read once per identifier run (./ident-before.js).
+const LOOPBACK_DEFAULT_TAIL = new RegExp(`\\s*=\\s*[^;\\n]*(?:\\?\\?|\\|\\|)\\s*${LOOPBACK}`);
+const LISTEN_TAIL = /\s*\.\s*listen\s*\(/;
 const SERVE_OBJ_RE = /\b(?:Bun\s*\.\s*)?serve\s*\(\s*\{|\bexport\s+default\s+\{/;
-const REGISTER_RE = /\b([\w$]+)\s*\.\s*(?:get|post|put|patch|delete|all|use|onError|route|on)\s*\(/;
+const REGISTER_TAIL = /\s*\.\s*(?:get|post|put|patch|delete|all|use|onError|route|on)\s*\(/;
 
 function balanced(lines, i, open, close, cap = 60, from = 0) {
   let depth = 0; let started = false; const out = [];
@@ -230,14 +232,14 @@ function balanced(lines, i, open, close, cap = 60, from = 0) {
 /** Map: server object name → true when EVERY bind of it is loopback. */
 function serverBinds(lines) {
   const defaults = new Set();
-  for (const l of lines) { const d = LOOPBACK_DEFAULT_RE.exec(l); if (d && !isComment(l)) defaults.add(d[1]); }
+  for (const l of lines) { const d = execIdentBefore(l, LOOPBACK_DEFAULT_TAIL); if (d && !isComment(l)) defaults.add(d[1]); }
   // A host expression that can also evaluate to a wildcard is not loopback.
   const isLoop = (txt) => !/["'`](?:0\.0\.0\.0|::)["'`]/.test(txt) && (LOOPBACK_RE.test(txt) || [...txt.matchAll(/[\w$]+/g)].some((m) => defaults.has(m[0])));
   const binds = new Map();
   const note = (name, loop) => binds.set(name, (binds.has(name) ? binds.get(name) : true) && loop);
   lines.forEach((line, i) => {
     if (isComment(line)) return;
-    const l = LISTEN_RE.exec(line);
+    const l = execIdentBefore(line, LISTEN_TAIL);
     if (l) note(l[1], isLoop(balanced(lines, i, '(', ')', 4, l.index + l[0].length - 1)));
     const s = SERVE_OBJ_RE.exec(line);
     if (!s) return;
@@ -255,7 +257,7 @@ function handlerServer(lines, i) {
   for (let j = i; j >= Math.max(0, i - 250); j--) {
     if (TOP_LEVEL_FN_RE.test(lines[j])) return null;
     if (isComment(lines[j]) || /^\s*import\b/.test(lines[j])) continue;
-    const r = REGISTER_RE.exec(lines[j]);
+    const r = execIdentBefore(lines[j], REGISTER_TAIL);
     if (r) return r[1];
   }
   return null;

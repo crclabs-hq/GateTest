@@ -16,6 +16,8 @@ export interface HealthScore {
   score: number;
   grade: "A" | "B" | "C" | "D" | "F";
   summary: string;
+  /** The server's one completeness verdict (lib/health-score.js); absent on an older result. */
+  completeness?: { state: "complete" | "partial" | "none" | "unknown"; notCheckedCount: number; checkedCount: number; totalCount: number; label: string | null };
 }
 
 /**
@@ -232,6 +234,11 @@ export const GRADE_COLORS: Record<"A" | "B" | "C" | "D" | "F", { bar: string; te
   D: { bar: "bg-orange-500", text: "text-orange-700", bg: "bg-orange-50", ring: "ring-orange-300" },
   F: { bar: "bg-rose-500", text: "text-rose-700", bg: "bg-rose-50", ring: "ring-rose-300" },
 };
+
+/** Band for a result with checks that did not run: amber, never a green. */
+export const PARTIAL_COLORS = { bar: "bg-amber-500", text: "text-amber-700", bg: "bg-amber-50", ring: "ring-amber-300" };
+/** Band for a result where nothing ran: neutral, no grade. */
+export const NO_GRADE_COLORS = { bar: "bg-slate-400", text: "text-slate-600", bg: "bg-slate-50", ring: "ring-slate-300" };
 
 export const SEVERITY_STYLES: Record<Severity, { badge: string; text: string; dot: string; label: string }> = {
   error: {

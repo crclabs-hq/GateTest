@@ -462,7 +462,10 @@ export async function runScan(
   // reaches the server's own token; the worker and the other callers keep resolveRepoAuth.
   const auth = opts.credential ?? await resolveRepoAuth(owner, repo, { host });
   if (!opts.credential && host === "gluecron" && !auth.token) {
-    return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Gluecron could not be read"}`, auth.source);
+    const refused = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error || "Merjax could not be read"}`, auth.source);
+    // Our own token refused: typed like the tree read's server_credential_rejected, so it retries (never terminal by its text).
+    if ("serverCredentialRejected" in auth && auth.serverCredentialRejected) refused.notCheckedReason = "git-host:server_credential_rejected";
+    return refused;
   }
   // A missing token is not fatal for a PUBLIC repo — loadRepoFiles reads the
   // anonymous archive. Private repos surface the real read failure below.
@@ -494,7 +497,7 @@ export async function runScan(
     // timeouts itself), so only the ones that cannot fix themselves carry the flag.
     if (isGitHostReadError(err)) {
       const result = emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${err.message} (not checked: no findings were produced about this repository)`, auth.source);
-      if (err.kind !== "host_error" && err.kind !== "unreachable") {
+      if (!err.retryable) {
         result.notChecked = true;
         result.notCheckedReason = `git-host:${err.kind}`;
       }
@@ -725,6 +728,8 @@ export async function runScan(
     deleted: deletedFiles,
     filesInRepo: files.length,
     truncated: loaded.truncated === true || headUnread > 0,
+    // A capped tree is diff-scoped only when the changed set is exact and every changed file was read.
+    changedSetComplete: headUnread === 0 && changedAllRead === true,
   });
   const { modules, totalIssues, engineUsed, findings, findingSummary, rootCause, engineMeta } = await runEngineForTier({
     tier: normalisedTier,
@@ -738,7 +743,7 @@ export async function runScan(
     trust: opts.trust,
     ...(opts.licensedModules ? { licensedModules: opts.licensedModules } : {}),
     ...(opts.modules ? { modules: opts.modules } : {}),
-    ...(diffPlan.scope === "diff" ? { diffScope: { base: diffPlan.base, changed: diffPlan.changed } } : {}),
+    ...(diffPlan.scope === "diff" ? { diffScope: { base: diffPlan.base, changed: diffPlan.changed, ...(diffPlan.treeCapped ? { treeCapped: true, filesInTree: files.length } : {}) } } : {}),
   });
   // An eligible row that ran in full says why, on the result (engineMeta is absent only on the in-memory fallback).
   if (opts.diffScope?.eligible === true && diffPlan.scope === "full" && engineMeta) engineMeta.diffScopeFallback = diffPlan.reason;

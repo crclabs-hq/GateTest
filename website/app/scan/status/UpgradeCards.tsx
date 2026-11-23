@@ -1,6 +1,6 @@
 "use client";
 
-import { FULL_SCAN_MODULES, TOTAL_MODULES } from "@/app/lib/module-count";
+import { HOSTED_FULL_SCAN_MODULES, HOSTED_QUICK_TIER_MODULES, TOTAL_MODULES } from "@/app/lib/module-count";
 import { tierPrice } from "@/app/lib/format-price";
 import { TIERS } from "@/app/lib/checkout-tiers";
 import { SalesGate } from "@/app/components/SalesGate";
@@ -35,7 +35,7 @@ export function UpgradeCards({ tier, totalIssues, upgrading, onUpgrade }: Upgrad
           {quick && (
             <button type="button" onClick={() => onUpgrade("full")} disabled={upgrading} className={CARD}>
               <p className="font-bold text-foreground mb-1 text-base">{TIERS.full.name} &mdash; {tierPrice("full")}</p>
-              <p className="text-xs text-muted leading-relaxed">The {FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) instead of {TIERS.quick.modules.split(",").length}. Same scan-only delivery, full coverage. You see every issue, then decide what to fix.</p>
+              <p className="text-xs text-muted leading-relaxed">The {HOSTED_FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) instead of {HOSTED_QUICK_TIER_MODULES}. Same scan-only delivery, full coverage. You see every issue, then decide what to fix.</p>
             </button>
           )}
           <button type="button" onClick={() => onUpgrade("scan_fix")} disabled={upgrading} className={CARD}>

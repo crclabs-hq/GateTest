@@ -369,8 +369,10 @@ describe('what is stored: only the host-stated literal "public" is public', () =
     await store.saveScanResult({ ...base, visibility: 'public' });
     await store.saveScanResult({ ...base });
     await store.saveScanResult({ ...base, visibility: 'false' });
-    assert.ok(seen.every((c) => /visibility\)/.test(c.text)));
-    assert.deepEqual(seen.map((c) => c.values[c.values.length - 1]), ['public', 'private', 'private']);
+    assert.ok(seen.every((c) => /visibility, visibility_observed_at\)/.test(c.text)));
+    assert.deepEqual(seen.map((c) => c.values[c.values.length - 2]), ['private', 'private', 'private'], 'public without an observed time is stored private');
+    await store.saveScanResult({ ...base, visibility: 'public', visibilityObservedAt: new Date(NOW).toISOString() });
+    assert.equal(seen[3].values[seen[3].values.length - 2], 'public');
   });
 
   it('with the ledger unreadable a read is not served (schema not checked, never a guess)', async () => {
@@ -391,7 +393,7 @@ describe('what is stored: only the host-stated literal "public" is public', () =
     assert.match(sqlText, /ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'private'/);
     assert.match(sqlText, /CHECK \(visibility IN \('public', 'private'\)\)/);
     assert.doesNotMatch(sqlText, /DROP|DELETE|TRUNCATE/i);
-    assert.equal(VISIBILITY_SCHEMA_VERSION, 8);
+    assert.equal(VISIBILITY_SCHEMA_VERSION, 9);
     assert.ok(fs.existsSync(path.join(ROOT, 'website/migrations/schema/0008_scan_history_visibility.sql')));
   });
 });

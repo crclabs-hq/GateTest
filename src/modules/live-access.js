@@ -75,22 +75,22 @@ async function pageTitle(page) {
   }
 }
 
-/** Plain-English reason for a navigation that threw (DNS, refused, TLS, timeout). */
-function unreachableReason(url, message) {
-  return `${url} could not be loaded (${String(message || 'unknown error').split(/\r?\n/)[0].slice(0, 200)}) — nothing was inspected`;
+/** Plain-English reason for a navigation that threw (DNS, refused, TLS, timeout). The error text is the caller's diagnostic. */
+function unreachableReason(url) {
+  return `${url} could not be loaded — nothing was inspected`;
 }
 
 /**
  * The reason a module that never had a finding for it says NOT CHECKED when the start page
- * did not load: "the start page did not load (HTTP 500)" / "(net::ERR_CONNECTION_REFUSED)".
+ * did not load: "the start page did not load (HTTP 500)" or just "the start page did not load" (the error text is the caller's diagnostic).
  * @param {{refused?:string|null, status?:number|null, error?:string|null}} start
  */
 function startPageNotLoaded(start) {
   const s = start || {};
   if (s.refused) return `the start page did not load (${s.refused})`;
   if (typeof s.status === 'number') return `the start page did not load (HTTP ${s.status})`;
-  const err = String(s.error || 'no response').split(/\r?\n/)[0].slice(0, 200);
-  return `the start page did not load (${err})`;
+  // The raw navigation error is the caller's `diagnostic` (src/core/diagnostic.js), never this sentence.
+  return 'the start page did not load';
 }
 
 module.exports = { accessBlock, hasChallengeSignal, unreachableReason, startPageNotLoaded, pageTitle };
