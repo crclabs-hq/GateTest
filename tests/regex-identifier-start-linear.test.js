@@ -2,6 +2,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const { cpuClock } = require('./helpers/bounded-work');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -44,11 +45,10 @@ function load(file, needle, line) {
 }
 function run(re, s) {
   re.lastIndex = 0;
-  const c0 = process.cpuUsage();
+  const c0 = cpuClock();
   const out = re.global ? [...s.matchAll(re)].length > 0 : re.test(s);
-  const c = process.cpuUsage(c0);
-  // CPU time of this process (the regex is synchronous): other processes on a loaded machine do not inflate it.
-  return { ms: (c.user + c.system) / 1e3, out };
+  // CPU time of the calling thread (the regex is synchronous): neither other processes on a loaded machine nor V8's GC helper threads inflate it.
+  return { ms: cpuClock() - c0, out };
 }
 // Best of `reps` runs: a descheduled run only ever adds time, so the minimum is the cost of the work itself.
 function best(re, s, reps = 5) {
