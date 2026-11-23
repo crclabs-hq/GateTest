@@ -58,7 +58,7 @@ function loadPost() {
   });
   const mocks = {
     'next/server': { NextResponse: { json: (body, init) => ({ status: (init && init.status) || 200, body }) } },
-    '@/app/lib/full-report-auth': { resolveFullReportAccess: async () => false },
+    '@/app/lib/full-report-auth': { resolveFullReportAccess: async () => false, checkFullReportAccessState: async () => ({ access: 'denied', reason: 'no_session' }) },
     '@/app/lib/ssrf-guard': { resolveAndValidateUrl: async (u) => ({ ok: true, url: new URL(u) }) },
     '@/app/lib/engine-build': { engineBuild: () => 'test-build' },
     '@/app/lib/engine-entry-resolver.js': { resolveEngineEntry: () => engineFile },

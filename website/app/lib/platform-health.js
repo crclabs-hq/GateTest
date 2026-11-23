@@ -34,7 +34,10 @@ const HEALTH_REASONS = Object.freeze([
 ]);
 
 /** Informational only: explain nothing false, so they live apart from healthReasons. */
-const HEALTH_NOTES = Object.freeze(['ai_unverified', 'browser_missing']);
+const HEALTH_NOTES = Object.freeze(['ai_unverified', 'browser_missing', 'self_scan_stale', 'self_scan_not_checked']);
+
+/** A self-scan publication that has not been current for this long earns a note, never a red. */
+const SELF_SCAN_NOTE_AFTER_MS = 24 * 60 * 60 * 1000;
 
 const BACKUP_REASON = Object.freeze({
   not_checked: 'backups_not_checked',
@@ -44,11 +47,11 @@ const BACKUP_REASON = Object.freeze({
 });
 
 /**
- * @param {{ verdict?: { checks?: Record<string, { status?: string }> } | null, backups?: { status?: string } | null, browser?: { state?: string } | null }} input
+ * @param {{ verdict?: { checks?: Record<string, { status?: string }> } | null, backups?: { status?: string } | null, browser?: { state?: string } | null, selfScan?: { status?: string, ageMinutes?: number | null } | null, builtAt?: string | null, nowMs?: number }} input
  * @returns {{ healthy: boolean, healthReasons: string[], healthNotes: string[] }}
  */
 function computePlatformHealth(input) {
-  const { verdict, backups, browser } = input || {};
+  const { verdict, backups, browser, selfScan, builtAt, nowMs } = input || {};
   const reasons = [];
   const notes = [];
   const checks = verdict && typeof verdict === 'object' && verdict.checks && typeof verdict.checks === 'object' ? verdict.checks : null;
@@ -60,7 +63,7 @@ function computePlatformHealth(input) {
       // The AI reading is the last recorded call (never a live paid call): `unknown` means no
       // call in the window, a quiet day, unverified rather than unhealthy. A failing reading
       // (down, degraded, missing) is still a reason; db and queue keep "unknown is not healthy".
-      if (name === 'ai' && c && c.status === 'unknown') { notes.push('ai_unverified'); continue; }
+      if (name === 'ai' && c && (c.status === 'unknown' || c.status === 'not-checked')) { notes.push('ai_unverified'); continue; }
       if (!c || c.status !== 'ok') reasons.push(`deep_${name}_not_ok`);
     }
   }
@@ -68,7 +71,25 @@ function computePlatformHealth(input) {
   if (status !== 'ok') reasons.push(BACKUP_REASON[status] || 'backups_unreadable');
   // The browser the website scan's live checks launch: a note (the site is up without it), never silent.
   if (browser && browser.state === 'missing') notes.push('browser_missing');
+  selfScanNote(selfScan, builtAt, nowMs, notes);
   return { healthy: reasons.length === 0, healthReasons: reasons, healthNotes: notes };
+}
+
+/**
+ * The self-scan publication (describePublication) not current for over 24 h: `stale` is
+ * judged by the age of the last publish, `not_checked` by the age of the running build (no
+ * publish exists to age). Informational: the unit that publishes it exits 0 on NOT CHECKED, so
+ * this is the only place a persistently silent publisher shows.
+ */
+function selfScanNote(selfScan, builtAt, nowMs, notes) {
+  if (!selfScan || typeof selfScan !== 'object') return;
+  const now = typeof nowMs === 'number' ? nowMs : Date.now();
+  if (selfScan.status === 'stale' && Number(selfScan.ageMinutes) * 60000 > SELF_SCAN_NOTE_AFTER_MS) {
+    notes.push('self_scan_stale');
+  } else if (selfScan.status === 'not_checked') {
+    const built = Date.parse(builtAt);
+    if (Number.isFinite(built) && now - built > SELF_SCAN_NOTE_AFTER_MS) notes.push('self_scan_not_checked');
+  }
 }
 
 module.exports = { computePlatformHealth, HEALTH_REASONS, HEALTH_NOTES };

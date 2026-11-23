@@ -1,3 +1,8 @@
+// TODO(host-parity): GitHub reads are still untyped for a refused credential: a 401 is terminal only by the
+// text rule (scan-queue-store.js TERMINAL_RE), a 403 retries generically, and no operator signal is raised.
+// Give GitHub tree and archive reads the same refusedCredentialKind split (ours = getGithubToken() is retryable
+// plus signalServerCredentialRejected; the customer's installation token is terminal): it touches
+// website/app/lib/github-bridge.js and the GitHub rungs of loadRepoFiles in this file.
 /**
  * Gluecron client — HTTP wrapper the website-side routes use to talk to
  * Gluecron (our own git host). This REPLACES the GitHub App integration
@@ -102,6 +107,36 @@ export interface ReadDeps {
   now?: () => number;
   policy?: Partial<{ maxAttempts: number; baseDelayMs: number; maxWaitMs: number; concurrency: number; minIntervalMs: number }>;
   pacer?: { acquire: () => Promise<void>; holdFor: (ms: number) => void };
+  /**
+   * Opt-in response byte cap for a single-file read (the bounded changed-file read, oversize-read.js).
+   * A body whose content-length is over it, or that streams past it, is cut off at the cap and answered as
+   * `unreadable` with status 413 (never buffered, never retried). Absent: no cap, as before.
+   */
+  maxBytes?: number;
+}
+
+/** The status a capped read answers with when the body is past the cap (not retried: 413 is not retryable). */
+export const RESPONSE_TOO_LARGE = 413;
+
+/**
+ * Read a fetch Response body as text, stopping at `maxBytes`: null when the declared length or the streamed
+ * bytes pass it (the rest of the body is cancelled, never held).
+ */
+async function readCappedText(res: Response, maxBytes: number): Promise<string | null> {
+  const declared = Number(res.headers.get("content-length") || 0);
+  if (declared > maxBytes) { try { await res.body?.cancel(); } catch { /* error-ok — the body is abandoned */ } return null; }
+  if (!res.body) { const t = await res.text(); return Buffer.byteLength(t) > maxBytes ? null : t; }
+  const reader = res.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) { try { await reader.cancel(); } catch { /* error-ok — the body is abandoned */ } return null; }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 /**
@@ -218,7 +253,10 @@ export function isRepoNotFound(err: unknown): err is RepoNotFoundError {
  * used to turn EVERY failure of the host read into RepoNotFoundError, so a
  * rejected credential, a host outage and a timeout all dead-lettered as
  * "repository or ref not found" (58 of 58 hosted scans, 2026-11-11).
- *   credential_rejected  the host answered 401/403: our configuration, not the repo
+ *   credential_rejected  the host answered 401/403 to the CUSTOMER's credential (an installation or
+ *                        customer token, i.e. inside withoutServerCredential): terminal, theirs to fix
+ *   server_credential_rejected  the host answered 401/403 to OUR OWN token: an operator problem,
+ *                        retryable, and it raises the operator signal (never says "your credential")
  *   no_credential        we hold no git-host credential
  *   host_error           5xx, or 200 with no tree: the host, not the repo
  *   unreachable          network error or timeout
@@ -227,7 +265,28 @@ export function isRepoNotFound(err: unknown): err is RepoNotFoundError {
  * A plain "not found" with no readable metadata stays RepoNotFoundError.
  */
 export type GitHostReadKind =
-  | "credential_rejected" | "no_credential" | "host_error" | "unreachable" | "tree_refused" | "ref_moved";
+  | "credential_rejected" | "server_credential_rejected" | "no_credential" | "host_error" | "unreachable" | "tree_refused" | "ref_moved";
+
+/**
+ * The ONE definition of whose credential a host read used (Doctrine 4): a read inside
+ * withoutServerCredential carries only the caller's credential; a read outside it carries
+ * GateTest's own server token. A 401/403 is typed by this, here and nowhere else.
+ */
+export function refusedCredentialKind(): "credential_rejected" | "server_credential_rejected" {
+  return readScope.getStore() ? "credential_rejected" : "server_credential_rejected";
+}
+
+/** Kinds that can clear on their own, so the worker retries them instead of dead-lettering. */
+const RETRYABLE_KINDS: ReadonlySet<GitHostReadKind> = new Set<GitHostReadKind>(["host_error", "unreachable", "server_credential_rejected"]);
+
+/**
+ * The operator signal for a refused SERVER credential: one stable, greppable error line
+ * (the customer text never carries the status or any credential).
+ */
+export function signalServerCredentialRejected(target: string, httpStatus: number): void {
+  // eslint-disable-next-line no-console
+  console.error(`[operator-signal] git-host-server-credential-rejected target=${target} status=${httpStatus}: GateTest's own git-host token was refused; rotate or fix it (scans are being retried)`);
+}
 
 export type RefKind = "commit_sha" | "branch" | "head";
 
@@ -252,10 +311,13 @@ export class GitHostReadError extends Error {
   readonly detail: string;
   /** the repository was not read: report "not checked", never a finding or a pass */
   readonly notChecked = true;
+  /** true when a later attempt can succeed (the worker retries), false when every attempt fails the same way */
+  readonly retryable: boolean;
   constructor(kind: GitHostReadKind, owner: string, repo: string, ref: string, httpStatus: number, detail = "") {
     const t = `${owner}/${repo}`;
     let msg: string;
-    if (kind === "credential_rejected") msg = `The git host rejected our credential for ${t} (HTTP ${httpStatus}): this is our configuration, not your repository`;
+    if (kind === "credential_rejected") msg = `The git host rejected the credential supplied for ${t} (HTTP ${httpStatus}): check that it still has access to this repository`;
+    else if (kind === "server_credential_rejected") msg = `GateTest could not read ${t} just now: its own access to the git host was refused. This is on our side, not a problem with your repository or your credentials, and the scan is being retried`;
     else if (kind === "no_credential") {
       // Under "no server credential" the missing credential is the CUSTOMER's, not ours: say the access this scan has cannot read it.
       msg = readScope.getStore()
@@ -271,6 +333,8 @@ export class GitHostReadError extends Error {
     super(msg);
     this.name = "GitHostReadError";
     this.kind = kind;
+    this.retryable = RETRYABLE_KINDS.has(kind);
+    if (kind === "server_credential_rejected") signalServerCredentialRejected(t, httpStatus);
     this.httpStatus = httpStatus;
     this.refKind = refKindOf(ref);
     this.target = t;
@@ -323,7 +387,8 @@ interface GluecronApiResponse {
 export function httpsJsonRequest(
   baseUrl: string,
   options: https.RequestOptions,
-  body?: string
+  body?: string,
+  limits: { maxBytes?: number } = {},
 ): Promise<GluecronApiResponse> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(options.path || "/", baseUrl);
@@ -336,8 +401,26 @@ export function httpsJsonRequest(
     };
     const req = handler.request(reqOpts, (res) => {
       const chunks: Buffer[] = [];
-      res.on("data", (c) => chunks.push(c));
+      const cap = limits.maxBytes;
+      // Opt-in cap: refuse on the declared length, and count the bytes as they arrive, so a host that
+      // claims little and streams a lot is cut off at the cap and never buffered. Answered 413 (terminal).
+      const tooLarge = () => {
+        res.destroy();
+        req.destroy();
+        resolve({ status: RESPONSE_TOO_LARGE, data: {}, headers: res.headers });
+      };
+      if (cap !== undefined && Number(res.headers["content-length"] || 0) > cap) { tooLarge(); return; }
+      let seen = 0;
+      let cut = false;
+      res.on("data", (c) => {
+        if (cut) return;
+        seen += c.length;
+        if (cap !== undefined && seen > cap) { cut = true; chunks.length = 0; tooLarge(); return; }
+        chunks.push(c);
+      });
+      res.on("error", () => { /* error-ok — a destroyed response after the cap; the request already settled */ });
       res.on("end", () => {
+        if (cut) return;
         const raw = Buffer.concat(chunks).toString();
         try {
           resolve({ status: res.statusCode || 0, data: JSON.parse(raw), headers: res.headers });
@@ -367,7 +450,8 @@ export function httpsJsonRequest(
 export async function gluecronApi(
   method: string,
   path: string,
-  body?: Record<string, unknown>
+  body?: Record<string, unknown>,
+  limits?: { maxBytes?: number },
 ): Promise<GluecronApiResponse> {
   const scope = readScope.getStore();
   if (scope?.host === "github") throw new Error("the git host was not consulted: a github repository is read without the server credential");
@@ -385,7 +469,7 @@ export async function gluecronApi(
     headers["Content-Type"] = "application/json";
     headers["Content-Length"] = String(Buffer.byteLength(payload));
   }
-  return httpsJsonRequest(baseUrl, { path, method, headers }, payload);
+  return httpsJsonRequest(baseUrl, { path, method, headers }, payload, limits);
 }
 
 // ── Auth resolution ────────────────────────────────────
@@ -400,6 +484,8 @@ interface GluecronTokenResolution {
   token: string | null;
   source: GluecronAuthSource;
   error?: string;
+  /** the host refused GateTest's OWN token (an operator problem: retryable, never the customer's fault) */
+  serverCredentialRejected?: boolean;
 }
 
 /**
@@ -444,9 +530,14 @@ async function resolveGluecronJobAuth(owner: string, repo: string, deps: ReadDep
     retryDeps(deps),
   );
   if (ping.kind === "ok") return { token: glcToken, source: "gluecron" };
-  if (ping.kind === "absent") return { token: null, source: "none", error: `repository not found on Gluecron (check the owner and name): ${owner}/${repo}` };
+  if (ping.kind === "absent") return { token: null, source: "none", error: `repository not found on Merjax (check the owner and name): ${owner}/${repo}` };
   if (ping.status === 401 || ping.status === 403) {
-    return { token: null, source: "none", error: `Gluecron rejected GateTest's credential (HTTP ${ping.status}) for ${owner}/${repo}` };
+    // Whose credential was refused is decided in one place (refusedCredentialKind), as for the tree read.
+    if (refusedCredentialKind() === "credential_rejected") {
+      return { token: null, source: "none", error: `The git host rejected the credential supplied for ${owner}/${repo} (HTTP ${ping.status}): check that it still has access to this repository` };
+    }
+    signalServerCredentialRejected(`${owner}/${repo}`, ping.status);
+    return { token: null, source: "none", serverCredentialRejected: true, error: `GateTest could not read ${owner}/${repo} just now: its own access to the git host was refused. This is on our side, not a problem with your repository, and the scan is being retried` };
   }
   return { token: glcToken, source: "gluecron" };
 }
@@ -499,6 +590,7 @@ const repoSnapshot = require("./repo-snapshot") as {
     ref: string,
     opts: { baseUrl: string; token?: string; retry?: Record<string, unknown>; maxFiles?: number },
   ) => Promise<{ paths: string[]; contents: Map<string, string>; truncated: boolean; warning: string | null; source: string }>;
+  snapshotDigestsComplete: (snap: { truncated: boolean; endMissing?: boolean }, streamed: boolean) => boolean;
   fetchPublicGitlabSnapshot: (
     projectPath: string,
     ref: string,
@@ -565,7 +657,7 @@ type HostOutcome = { kind: GitHostReadKind | "not_found"; status: number; detail
 
 /** What a git-host HTTP status means for a read, before any second probe. */
 function outcomeOfStatus(status: number): HostOutcome {
-  if (status === 401 || status === 403) return { kind: "credential_rejected", status, detail: "" };
+  if (status === 401 || status === 403) return { kind: refusedCredentialKind(), status, detail: "" };
   if (status === 404) return { kind: "not_found", status, detail: "" };
   return { kind: "host_error", status, detail: "" };
 }
@@ -661,7 +753,7 @@ async function readGluecronTree(
   ref: string,
   deps: ReadDeps,
 ): Promise<{ payload: (GluecronTreeResponse & { truncated?: boolean }) | null; failure: string | null; outcome: HostOutcome | null }> {
-  if (!getToken()) return { payload: null, failure: "no Gluecron token configured", outcome: { kind: "no_credential", status: 0, detail: "" } };
+  if (!getToken()) return { payload: null, failure: "no Merjax token configured", outcome: { kind: "no_credential", status: 0, detail: "" } };
   try {
     const read = await hostRead.readWithRetry(
       () => gluecronApi(
@@ -849,15 +941,15 @@ async function readBranchHeadCommit(
     `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?ref=${encodeURIComponent(branch)}&limit=1`,
   );
   if (res.status < 200 || res.status >= 300) {
-    return { status: res.status, reason: `Gluecron commits listing returned HTTP ${res.status}` };
+    return { status: res.status, reason: `Merjax commits listing returned HTTP ${res.status}` };
   }
   const list = res.data as unknown;
   const first = Array.isArray(list) ? (list[0] as { sha?: unknown } | undefined) : undefined;
   if (!first || typeof first.sha !== "string") {
-    return { status: res.status, reason: `Gluecron commits listing returned no commit (HTTP ${res.status})` };
+    return { status: res.status, reason: `Merjax commits listing returned no commit (HTTP ${res.status})` };
   }
   if (!/^[0-9a-f]{40}$/i.test(first.sha)) {
-    return { status: res.status, reason: `Gluecron commits listing returned a value that is not a commit sha (HTTP ${res.status})` };
+    return { status: res.status, reason: `Merjax commits listing returned a value that is not a commit sha (HTTP ${res.status})` };
   }
   return { sha: first.sha.toLowerCase() };
 }
@@ -900,10 +992,17 @@ type BlobAttempt = { content: string } | { failure: { status: number | string | 
 /** One credentialed GitHub contents read: content, or the refusal (null = a 404, nothing refused). */
 async function readBlobFromGitHub(owner: string, repo: string, filePath: string, ref: string, token: string, deps: ReadDeps): Promise<BlobAttempt> {
   const gh = await hostRead.readWithRetry(
-    () => paced(deps, () => fetchWithTimeout(
-      `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}?ref=${ref}`,
-      { headers: { ...githubAuth(token), "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } },
-    )),
+    () => paced(deps, async () => {
+      const res = await fetchWithTimeout(
+        `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}?ref=${ref}`,
+        { headers: { ...githubAuth(token), "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json" } },
+      );
+      if (deps.maxBytes === undefined || !res.ok) return res;
+      // Capped read: the body is read under the cap, then served to the same .json() below.
+      const text = await readCappedText(res, deps.maxBytes);
+      if (text === null) return { status: RESPONSE_TOO_LARGE, headers: res.headers, json: async () => null } as unknown as Response;
+      return { status: res.status, ok: true, headers: res.headers, json: async () => JSON.parse(text) } as unknown as Response;
+    }),
     retryDeps(deps),
   );
   if (gh.kind === "ok") {
@@ -929,6 +1028,8 @@ async function readBlobFromGluecron(owner: string, repo: string, filePath: strin
         .split("/")
         .map(encodeURIComponent)
         .join("/")}${qs}`,
+      undefined,
+      deps.maxBytes !== undefined ? { maxBytes: deps.maxBytes } : undefined,
     )),
     retryDeps(deps),
   );
@@ -948,7 +1049,7 @@ async function paced<T>(deps: ReadDeps, go: () => Promise<T>): Promise<T> {
 }
 
 /** The anonymous public rungs (archive, then raw.githubusercontent.com): GitHub-hosted reads only. */
-async function readBlobAnonymous(owner: string, repo: string, filePath: string, ref: string, isGitHub: boolean, unresolved: () => BlobRead): Promise<BlobRead> {
+async function readBlobAnonymous(owner: string, repo: string, filePath: string, ref: string, isGitHub: boolean, unresolved: () => BlobRead, deps: ReadDeps = {}): Promise<BlobRead> {
   // Every credentialed path failed - serve the blob from the anonymous public
   // archive (memoised per repo, so this is a Map lookup after the first call).
   try {
@@ -967,7 +1068,11 @@ async function readBlobAnonymous(owner: string, repo: string, filePath: string, 
         `https://raw.githubusercontent.com/${owner}/${repo}/${ref || "HEAD"}/${filePath.split("/").map(encodeURIComponent).join("/")}`,
         { headers: { "User-Agent": "GateTest" } },
       );
-      if (raw.ok) return { state: "ok", content: await raw.text(), status: 200 };
+      if (raw.ok) {
+        if (deps.maxBytes === undefined) return { state: "ok", content: await raw.text(), status: 200 };
+        const t = await readCappedText(raw, deps.maxBytes);
+        return t === null ? { state: "unreadable", content: "", status: RESPONSE_TOO_LARGE } : { state: "ok", content: t, status: 200 };
+      }
       if (raw.status === 404) return unresolved();
       return { state: "unreadable", content: "", status: raw.status };
     } catch {
@@ -992,6 +1097,8 @@ export async function readBlob(
     const a = await readBlobFromGitHub(owner, repo, filePath, ref, token, deps);
     if ("content" in a) return { state: "ok", content: a.content, status: 200 };
     failure = a.failure;
+    // A body past the response cap is terminal: no other rung is asked (the anonymous one downloads a whole archive).
+    if (failure && failure.status === RESPONSE_TOO_LARGE) return { state: "unreadable", content: "", status: RESPONSE_TOO_LARGE };
   }
   // Gluecron is PAT-only (resolveRepoAuth never selects it without a token),
   // so an unauthenticated round-trip per blob would be 60 wasted requests per
@@ -1000,13 +1107,14 @@ export async function readBlob(
     const a = await readBlobFromGluecron(owner, repo, filePath, ref, deps);
     if ("content" in a) return { state: "ok", content: a.content, status: 200 };
     failure = failure || a.failure;
+    if (failure && failure.status === RESPONSE_TOO_LARGE) return { state: "unreadable", content: "", status: RESPONSE_TOO_LARGE };
   }
   const unresolved = (): BlobRead => (failure
     ? { state: "unreadable", content: "", status: failure.status }
     : { state: "absent", content: "", status: 404 });
   // A Gluecron-hosted repo never asks a GitHub host (see fetchTreeWithMetadata).
   if (gluecronHosted) return unresolved();
-  return readBlobAnonymous(owner, repo, filePath, ref, isGitHub, unresolved);
+  return readBlobAnonymous(owner, repo, filePath, ref, isGitHub, unresolved, deps);
 }
 
 /**
@@ -1056,6 +1164,8 @@ interface RepoFilesResult {
   digests?: Map<string, string>;
   /** false when the archive reader itself dropped text files (its own cap): the digests are then a subset and prove nothing about the rest */
   digestsComplete?: boolean;
+  /** bytes of each oversize text file that carries a digest but no content (the executor's bounded changed-file read plans from it) */
+  oversizeSizes?: Map<string, number>;
   /** the retained text of one path of this read, including past `maxFiles`; undefined when it was not kept */
   contentOf?: (path: string) => string | undefined;
   /**
@@ -1297,13 +1407,26 @@ export function resultFromSnapshot(
   const streamed = (snap as { digests?: Map<string, string> }).digests;
   let loadable = 0;
   const reasons = (snap as { skipped?: Map<string, string> }).skipped;
+  const oversizeDigests = (snap as { oversizeDigests?: Map<string, string> }).oversizeDigests;
+  const oversizeSizes = (snap as { oversizeSizes?: Map<string, number> }).oversizeSizes;
+  const sizes = new Map<string, number>();
   const unreadFiles: UnreadFiles = { binary: 0, oversize: 0, unspecified: 0 };
   for (const p of ordered) {
     const c = snap.contents.get(p);
     if (c === undefined) {
       const why = reasons ? reasons.get(p) : undefined;
       if (why === "binary") unreadFiles.binary++;
-      else if (why === "oversize") unreadFiles.oversize++;
+      else if (why === "oversize") {
+        unreadFiles.oversize++;
+        // Digested but never loaded: a changed file over the per-file limit is changed AND unread
+        // (the executor reads a digest with no content as `unreadableChanged`), never absent.
+        const od = oversizeDigests && oversizeDigests.get(p);
+        if (digests && od) {
+          digests.set(p, od);
+          const sz = oversizeSizes && oversizeSizes.get(p);
+          if (typeof sz === "number") sizes.set(p, sz);
+        }
+      }
       // A path the archive reader dropped for its own file/byte cap is disclosed by `truncated`, not here.
       else if (!snap.truncated && !reasons) unreadFiles.unspecified++;
       continue;
@@ -1321,7 +1444,7 @@ export function resultFromSnapshot(
   const base: RepoFilesResult = { paths: snap.paths, fileContents, source, truncated, warning, unreadFiles };
   if (!digests) return base;
   if (streamed) for (const p of ordered) { const d = streamed.get(p); if (d !== undefined) digests.set(p, d); }
-  return { ...base, digests, digestsComplete: streamed ? true : !snap.truncated, contentOf: (p) => snap.contents.get(p) };
+  return { ...base, digests, digestsComplete: repoSnapshot.snapshotDigestsComplete(snap as { truncated: boolean; endMissing?: boolean }, !!streamed), contentOf: (p) => snap.contents.get(p), oversizeSizes: sizes };
 }
 
 /**
@@ -1690,7 +1813,7 @@ export async function resolveBaseBranchSha(
       `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`
     );
     if (repoRes.status < 200 || repoRes.status >= 300) {
-      attempts.push(describeHttpFailure("Gluecron", repoRes.status));
+      attempts.push(describeHttpFailure("Merjax", repoRes.status));
     } else {
       const defaultBranch =
         branch ||
@@ -1703,7 +1826,7 @@ export async function resolveBaseBranchSha(
       attempts.push(head.reason);
     }
   } catch (err) {
-    attempts.push(describeThrown("Gluecron", err));
+    attempts.push(describeThrown("Merjax", err));
   }
 
   // Last-ditch GitHub attempt even without a recognised token shape — many
@@ -1724,7 +1847,7 @@ export async function resolveBaseBranchSha(
   // A Gluecron-credentialed call is about a repository on that host: its own
   // failed step (with the status) is the reason, not the anonymous GitHub
   // last-ditch 404 that follows it.
-  const hostReason = !isGitHubToken(token) ? attempts.find((a) => a.startsWith("Gluecron")) : undefined;
+  const hostReason = !isGitHubToken(token) ? attempts.find((a) => a.startsWith("Merjax")) : undefined;
 
   return {
     sha: null,

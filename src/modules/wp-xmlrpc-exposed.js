@@ -29,6 +29,7 @@
  */
 
 const { guardedFetch } = require('../core/guarded-fetch');
+const { failureDetails } = require('../core/diagnostic');
 const { readBoundedText } = require('../core/bounded-body');
 const BaseModule = require('./base-module');
 const { blockedReason, addNotChecked, addWpEvidence } = require('./wp-probe-judge');
@@ -95,7 +96,7 @@ class WpXmlrpcExposedModule extends BaseModule {
       getFailed = true;
       result.addCheck('wp-xmlrpc:get-error', true, {
         severity: 'info',
-        message: `GET ${xmlrpcUrl} failed: ${err.message || err}`,
+        ...failureDetails(`GET ${xmlrpcUrl} failed.`, err),
       });
     }
 
@@ -122,7 +123,7 @@ class WpXmlrpcExposedModule extends BaseModule {
       postFailed = true;
       result.addCheck('wp-xmlrpc:post-error', true, {
         severity: 'info',
-        message: `POST ${xmlrpcUrl} failed: ${err.message || err}`,
+        ...failureDetails(`POST ${xmlrpcUrl} failed.`, err),
       });
     }
 

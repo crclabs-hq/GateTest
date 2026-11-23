@@ -83,6 +83,13 @@ describe('planDiffScope: every fallback is named, the control diff-scopes', () =
       assert.match(plan.reason, reason);
     });
   }
+  it('a capped tree stays full unless the changed set is complete; with it the plan is diff and says treeCapped', () => {
+    assert.equal(planDiffScope({ ...ok, truncated: true, changedSetComplete: false }).scope, 'full');
+    assert.equal(planDiffScope({ ...ok, truncated: true }).scope, 'full', 'absent means not complete');
+    assert.deepEqual(planDiffScope({ ...ok, truncated: true, changedSetComplete: true }), { scope: 'diff', base: BASE_SHA, changed: ['src/a.js'], treeCapped: true });
+    assert.equal(planDiffScope({ ...ok, changedSetComplete: true }).treeCapped, undefined, 'a tree that fitted is not called capped');
+    assert.match(planDiffScope({ ...ok, truncated: true, changedSetComplete: true, deleted: ['x.js'] }).reason, /deletes or renames/, 'a complete set does not lift the deletion fallback');
+  });
   it('the switch defaults ON and only 0/off/false turns it off', () => {
     assert.equal(diffScopeEnabled({}), true);
     for (const v of ['0', 'off', 'false', 'OFF']) assert.equal(diffScopeEnabled({ [DIFF_SCOPE_ENV]: v }), false);
@@ -418,6 +425,25 @@ describe('a one-hop set over the limit is bounded to the nearest neighbours and 
     assert.equal(res.engineMeta.diffScope.neighboursChecked, 1);
     assert.equal(res.engineMeta.diffScope.neighboursTotal, 4);
     assert.match(res.engineMeta.diffScope.sentence, /1 of 4 one-hop neighbours checked \(nearest by import distance\)/);
+  });
+  it('a capped tree is diff-scoped and says what was never read; an uncapped one says nothing of a cap', async () => {
+    const lib = { path: 'src/lib.js', content: 'export const x = 1;\n' };
+    const user = { path: 'src/u1.js', content: "import { x } from './lib.js';\nexport const u1 = x;\n" };
+    const filler = Array.from({ length: 20 }, (_, i) => ({ path: `src/f${i}.js`, content: `export const f${i} = ${i};\n` }));
+    const base = { suite: 'quick', fileContents: [pkg, lib, user, ...filler], deadlineMs: Date.now() + 60000 };
+    const capped = await runFullEngine({ ...base, diffScope: { base: BASE_SHA, changed: ['src/lib.js'], treeCapped: true, filesInTree: 8336 } });
+    const d = capped.engineMeta.diffScope;
+    assert.equal(d.scope, 'diff');
+    assert.equal(d.treeCapped, true);
+    assert.equal(d.filesRead, 23);
+    assert.equal(d.filesInTree, 8336);
+    assert.ok(d.filesNotChecked >= 8336 - 23, 'the never-read files count as not checked');
+    assert.match(d.sentence, /over the per-scan file cap: importing or imported files were looked for only among the 23 of 8336 files read, and the other 8313 were never read/);
+    const fits = await runFullEngine({ ...base, diffScope: { base: BASE_SHA, changed: ['src/lib.js'] } });
+    assert.equal(fits.engineMeta.diffScope.treeCapped, undefined);
+    assert.doesNotMatch(fits.engineMeta.diffScope.sentence, /file cap/);
+    const payload = buildGluecronPayload({ repository: 'acme/d', sha: 'b'.repeat(40), scanResult: { status: 'complete', modules: [{ name: 'syntax', status: 'passed', checks: 1, issues: 0 }], totalIssues: 0, duration: 1, engineMeta: { gateStatus: 'PASSED', diffScope: d } } }).coverage;
+    assert.equal(payload && payload.treeCapped, true);
   });
   it('control: the same change in a roomy repository stays diff-scoped', async () => {
     const lib = { path: 'src/lib.js', content: 'export const x = 1;\n' };

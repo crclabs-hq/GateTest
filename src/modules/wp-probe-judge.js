@@ -12,6 +12,7 @@
  */
 
 const crypto = require('crypto');
+const { failureDetails, diagnosticText } = require('../core/diagnostic');
 const fs = require('fs');
 const path = require('path');
 const { guardedFetch } = require('../core/guarded-fetch');
@@ -108,7 +109,7 @@ async function baselineProbe(probe, base, timeoutMs, kind = 'file') {
   const token = crypto.randomBytes(8).toString('hex');
   const target = kind === 'dir' ? `${base}/gt-baseline-${token}/` : `${base}/gt-baseline-${token}.php`;
   try { return { res: await probe(target, { timeoutMs }) }; } catch (err) {
-    return { err: (err && err.message) || String(err) };
+    return { err: diagnosticText(err) || 'request failed' };
   }
 }
 
@@ -120,7 +121,7 @@ async function baselineProbe(probe, base, timeoutMs, kind = 'file') {
 async function learnBaseline(probe, base, timeoutMs) {
   const tries = [await baselineProbe(probe, base, timeoutMs, 'file'), await baselineProbe(probe, base, timeoutMs, 'dir')];
   for (const t of tries) {
-    if (t.err) return { notChecked: `the baseline request failed (${t.err}), so no probe could be judged` };
+    if (t.err) return { notChecked: 'the baseline request failed, so no probe could be judged', diagnostic: t.err };
     const reason = blockedReason(t.res, true);
     if (reason) return { notChecked: reason };
   }
@@ -194,8 +195,8 @@ function addWpEvidence(result, signal) {
 }
 
 /** A passing info check the verdict (src/core/not-checked.js) files as NOT CHECKED. */
-function addNotChecked(result, name, message) {
-  result.addCheck(name, true, { severity: 'info', notChecked: true, message });
+function addNotChecked(result, name, message, err) {
+  result.addCheck(name, true, failureDetails(message, err, { severity: 'info', notChecked: true }));
 }
 
 /** GET with a bounded prefix (Range + early cancel); a redirect is returned, never followed. */

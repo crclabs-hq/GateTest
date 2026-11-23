@@ -1,7 +1,7 @@
 ﻿import type { Metadata } from "next";
 import Link from "next/link";
 import { COUNTRIES } from "./countries";
-import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import PageHero from "../components/site/PageHero";
 import Section from "../components/site/Section";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
@@ -89,7 +89,7 @@ export default function ForIndex() {
         <div className="rounded-2xl border border-accent/20 bg-accent/5 p-8 sm:p-10 text-center">
           <h2 className="font-display text-3xl font-bold text-foreground mb-4">Run a scan on your repo</h2>
           <p className="text-foreground-secondary mb-8 max-w-xl mx-auto">
-            <PaidOnly closed={<>Free preview scan, no signup. </>}>$29 Quick scan, no signup. </PaidOnly>{FULL_SCAN_MODULES} of {MODULE_COUNT} modules at the Full tier. AI auto-fix PR at Scan + Fix.
+            <PaidOnly closed={<>Free preview scan, no signup. </>}>$29 Quick scan, no signup. </PaidOnly>{HOSTED_FULL_SCAN_MODULES} of {MODULE_COUNT} modules at the Full tier. AI auto-fix PR at Scan + Fix.
           </p>
           <ScanCta href="/scan" className="btn-cta px-8 py-4" label="Run a scan" />
           <p className="mt-6 text-sm">

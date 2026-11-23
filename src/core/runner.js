@@ -999,7 +999,11 @@ class GateTestRunner extends EventEmitter {
     // BaseModule._collectFiles applies it and the summary reports what it
     // refused (src/core/scan-limits.js; .gatetest.json `maxFileSize`).
     this._scanLimits = new ScanLimits({
-      maxFileSize: this.config && typeof this.config.get === 'function' ? this.config.get('maxFileSize') : undefined,
+      // `options.maxFileSizeOverride` is the embedding host's own ceiling (the hosted runner, which hands the
+      // engine the changed text files it read past the 1 MiB default, oversize-read.js); never a repository's.
+      maxFileSize: this.options.maxFileSizeOverride !== undefined
+        ? this.options.maxFileSizeOverride
+        : (this.config && typeof this.config.get === 'function' ? this.config.get('maxFileSize') : undefined),
       projectRoot: this._projectRoot,
     });
     for (const mod of this.modules.values()) mod._scanLimits = this._scanLimits;
@@ -1031,6 +1035,11 @@ class GateTestRunner extends EventEmitter {
           projectRoot: root,
         };
       }
+    } else if (this.options.diffOnly && Array.isArray(this.options.changedFiles)) {
+      // `--diff` with nothing changed is still a diff run. Walking modules keep scanning the tree (an empty
+      // set has always meant "no narrowing"), but a module that judges NEW against APPLIED code
+      // (src/core/migration-history.js) must not read the whole repo as new: it reads this as an empty set.
+      for (const mod of this.modules.values()) mod._emptyDiffScope = true;
     }
 
     // History checks with no history to read (a one-commit repository, a

@@ -441,7 +441,7 @@ describe('?ref= is on every emitted link type', () => {
     ['playground badge snippet', 'website/app/playground/page.tsx', /withRef\(SITE_URL, "badge"\)/],
     ['playground share link', 'website/app/playground/page.tsx', /withRef\(shareUrl, "share"\)/],
     ['scan preview badge', 'website/app/scan/preview/PreviewResults.tsx', /withRef\(siteUrl\(`\/score\/\$\{repoSlug\}`\), "badge"\)/],
-    ['score API readme snippet', 'website/app/api/score/route.ts', /withRef\(badgeUrl\(`\/score\/\$\{owner\}\/\$\{repo\}`\), "badge"\)/],
+    ['score API readme snippet', 'website/app/lib/public-score.ts', /withRef\(badgeUrl\(`\/score\/\$\{owner\}\/\$\{repo\}`\), "badge"\)/],
     ['MCP badge snippet', 'bin/gatetest-mcp.mjs', /withRef\(API_BASE_URL, 'badge'\)/],
     ['MCP subscribe link', 'bin/gatetest-mcp.mjs', /withRef\(siteUrl\('\/mcp'\), 'mcp'\)/],
     ['SARIF tool URL', 'src/reporters/sarif-reporter.js', /informationUri: withRef\(siteUrl\(\), 'sarif'\)/],

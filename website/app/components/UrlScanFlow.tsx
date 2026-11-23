@@ -41,6 +41,7 @@ import { FreePreviewEnds } from "./url-scan-flow-paused";
 import { pushPermalink, restoreShared } from "./url-scan-flow-share";
 import { GradeCoverage, NotCheckedList } from "./url-scan-flow-coverage";
 import siteStats from "../data/site-stats.json";
+import { PaymentNotChecked } from "@/app/components/PaymentNotChecked";
 import { LiveModuleTicker, ProgressTicker, RuntimePending, RuntimeUnavailable } from "./url-scan-flow-progress";
 import { CopyForAgentButton } from "./url-scan-flow-export";
 import { ScanFeedback } from "./ScanFeedback";
@@ -92,8 +93,16 @@ function saveCoverage(targetUrl: string, result: ScanResult): void {
   }
 }
 
+/** The scan route answered 503 {state:"not_checked"}: the payment lookup could not be made. Not an error, not "unpaid". */
+class PaymentNotCheckedError extends Error {}
+
+async function readNotChecked(res: Response): Promise<boolean> {
+  if (res.status !== 503) return false;
+  try { return (await res.clone().json())?.state === "not_checked"; } catch { return false; } // error-ok: an unreadable 503 is an ordinary failure
+}
+
 export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint, placeholderUrl = "https://yoursite.com", brandLabel, initialUrl = "" }: UrlScanFlowProps) {
-  type Phase = "idle" | "scanning" | "results" | "error";
+  type Phase = "idle" | "scanning" | "results" | "error" | "payment-not-checked";
   const [phase, setPhase] = useState<Phase>("idle");
   const [url, setUrl] = useState(initialUrl);
   const [result, setResult] = useState<ScanResult | null>(null);
@@ -210,6 +219,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
       body: JSON.stringify({ url: targetUrl, ...(sessionIdRef.current ? { sessionId: sessionIdRef.current } : {}) }),
       signal: abort.signal,
     });
+    if (await readNotChecked(res)) throw new PaymentNotCheckedError();
     if (!res.ok) {
       let errMsg = `Scan failed (HTTP ${res.status})`;
       try {
@@ -280,6 +290,7 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url: targetUrl, ...(sessionIdRef.current ? { sessionId: sessionIdRef.current } : {}) }),
     });
+    if (await readNotChecked(res)) throw new PaymentNotCheckedError();
     const data = await res.json();
     if (!res.ok) throw new Error(data?.error || "Scan failed. Please try a different URL.");
     return data as ScanResult;
@@ -322,6 +333,10 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
     } catch (err) {
       if ((err as Error)?.name === "AbortError") {
         setPhase("idle");
+        return;
+      }
+      if (err instanceof PaymentNotCheckedError) {
+        setPhase("payment-not-checked");
         return;
       }
       setError(err instanceof Error ? err.message : "Network error — please try again.");
@@ -449,6 +464,10 @@ export function UrlScanFlow({ suite, endpoint, streamEndpoint, recommendEndpoint
             <ProgressTicker suite={suite} elapsedSec={elapsedSec} />
           )}
         </div>
+      )}
+
+      {phase === "payment-not-checked" && (
+        <PaymentNotChecked onRetry={() => void startScan(url.trim())} sessionId={sessionIdRef.current || undefined} />
       )}
 
       {phase === "error" && (

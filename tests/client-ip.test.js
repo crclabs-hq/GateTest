@@ -6,8 +6,8 @@
 // The defect (2026-10-25): five readers took the FIRST X-Forwarded-For entry,
 // which the client writes. `X-Forwarded-For: 1.2.3.4` moved every per-IP key:
 // rate limits, admin lockout, password sign-in throttling, finding feedback,
-// recipes. Production has ONE proxy in front of the app (coolify-proxy,
-// Traefik v3.6 — docs/deploy/PULL-DEPLOY.md "The real front door"); Cloudflare
+// recipes. Production has ONE proxy in front of the app (Caddy on gatetest-1 —
+// docs/deploy/PULL-DEPLOY.md "Restarts are in place, behind Caddy"); Cloudflare
 // is DNS-only. So the address that proxy appended — the RIGHTMOST entry — is
 // the only one that can be believed, and that is the default.
 //
@@ -68,7 +68,7 @@ describe('client-ip — the spoofed leftmost entry does not move the key (defaul
 
   it('the default is one hop, and an unset/blank env means the default', () => {
     assert.equal(DEFAULT_TRUSTED_PROXY_HOPS, 1);
-    assert.deepEqual(resolveTrustConfig({}), { mode: 'hops', hops: 1, problems: [] });
+    assert.deepEqual(resolveTrustConfig({}), { mode: 'hops', hops: 1, problems: [], declared: false });
     assert.equal(resolveTrustConfig({ [TRUSTED_PROXY_HOPS_ENV]: '  ' }).hops, 1);
     assert.equal(clientIp(req('9.9.9.9, 8.8.8.8')), '8.8.8.8', 'no options → process.env (the suite does not set the vars)');
   });

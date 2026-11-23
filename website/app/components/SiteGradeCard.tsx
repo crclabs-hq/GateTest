@@ -18,7 +18,8 @@ import {
   normalizeSiteGrade,
   renderGradeShareText,
 } from "@/app/lib/site-grade";
-import { GRADE_COLORS, type GradeCategoryKey, type SiteGrade, type SiteGradeCategory } from "./url-scan-flow-types";
+import { completenessOf, partialPhrase } from "@/app/lib/health-score";
+import { GRADE_COLORS, PARTIAL_COLORS, type GradeCategoryKey, type SiteGrade, type SiteGradeCategory } from "./url-scan-flow-types";
 
 // site-grade.js is untyped JS, so its key list reads as string[] here; pin it to the key type.
 const CATEGORY_IDS = CATEGORIES as readonly GradeCategoryKey[];
@@ -87,7 +88,13 @@ function MalformedGrade() {
 
 function ValidSiteGradeCard({ siteGrade, targetUrl, scannedAt, getShareUrl }: Omit<SiteGradeCardProps, "siteGrade"> & { siteGrade: SiteGrade }) {
   const [copied, setCopied] = useState(false);
-  const colors = siteGrade.grade ? GRADE_COLORS[siteGrade.grade] : null;
+  // The same completeness definition and amber band as the scan card: a grade
+  // over categories that were not all checked is amber "Passed, N not checked",
+  // never green; a failing D/F keeps rose.
+  const completeness = completenessOf({ totalModules: siteGrade.totalCategories, checkedModules: siteGrade.checkedCount, notChecked: siteGrade.notChecked });
+  const partial = completeness.state === "partial" && siteGrade.grade !== null;
+  const failing = siteGrade.grade === "D" || siteGrade.grade === "F";
+  const colors = siteGrade.grade ? (partial && !failing ? PARTIAL_COLORS : GRADE_COLORS[siteGrade.grade]) : null;
   const day = typeof scannedAt === "string" ? scannedAt.slice(0, 10) : "";
 
   async function copyShareText() {
@@ -124,7 +131,7 @@ function ValidSiteGradeCard({ siteGrade, targetUrl, scannedAt, getShareUrl }: Om
             <h2 id="site-grade-heading" className="text-xl font-bold text-foreground">Website grade</h2>
             <p className="text-sm text-muted">
               {siteGrade.grade
-                ? `${siteGrade.checkedCount} of ${siteGrade.totalCategories} categories checked`
+                ? `${siteGrade.checkedCount} of ${siteGrade.totalCategories} categories checked${partial ? ` · ${partialPhrase(siteGrade.grade, completeness.notCheckedCount)}` : ""}`
                 : `Not graded: ${siteGrade.checkedCount} of ${siteGrade.totalCategories} categories checked`}
             </p>
           </div>

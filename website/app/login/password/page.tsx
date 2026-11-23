@@ -70,7 +70,7 @@ export default async function PasswordLoginPage({
         {next && <input type="hidden" name="next" value={next} />}
         <Field id="email" label="Email address" type="email" autoComplete="email" placeholder="you@example.com" />
         <Field id="password" label="Password" type="password" autoComplete="current-password" minLength={PASSWORD_MIN_LENGTH} />
-        <SubmitButton>Sign in</SubmitButton>
+        <SubmitButton pendingLabel="Signing in...">Sign in</SubmitButton>
       </form>
     </PasswordAuthShell>
   );
