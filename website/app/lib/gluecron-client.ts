@@ -593,6 +593,13 @@ const repoSnapshot = require("./repo-snapshot") as {
   ) => Promise<{ paths: string[]; contents: Map<string, string>; truncated: boolean; warning: string | null; source: string }>;
 };
 type Snapshot = Awaited<ReturnType<typeof repoSnapshot.fetchPublicRepoSnapshot>>;
+// A Merjax archive read keeps its text on disk (snapshot-spool.js): `contents` then reads one file at a time, and `sizeOf`
+// answers "how many bytes" without reading. The web process never holds the repository's source in its heap.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const snapshotSpool = require("./snapshot-spool") as {
+  lazyFile: (rel: string, spool: unknown) => { path: string; content: string };
+};
+type SpooledSnapshot = { contents: { sizeOf?: (p: string) => number | undefined }; spool?: unknown; dispose?: () => void };
 const SNAPSHOT_TTL_MS = 120_000;
 const SNAPSHOT_FAIL_TTL_MS = 30_000;
 const SNAPSHOT_MEMO_MAX = 16;
@@ -1163,6 +1170,8 @@ interface RepoFilesResult {
   oversizeSizes?: Map<string, number>;
   /** the retained text of one path of this read, including past `maxFiles`; undefined when it was not kept */
   contentOf?: (path: string) => string | undefined;
+  /** Merjax archive: removes the on-disk copy of the text (`fileContents` entries read from it lazily, so they must not be read after). The run that ends with the files calls it (scan-engine-dispatch.ts releases them); absent when the text is in memory. */
+  dispose?: () => void;
   /**
    * Listed paths (after `filter`) this read never read: `binary` and `oversize` where the archive reader recorded the
    * reason, `unspecified` for a path with no text and no recorded reason on a snapshot whose reader dropped nothing for
@@ -1406,8 +1415,11 @@ export function resultFromSnapshot(
   const oversizeSizes = (snap as { oversizeSizes?: Map<string, number> }).oversizeSizes;
   const sizes = new Map<string, number>();
   const unreadFiles: UnreadFiles = { binary: 0, oversize: 0, unspecified: 0 };
+  const spooled = (snap as unknown as SpooledSnapshot).spool ? (snap as unknown as SpooledSnapshot) : null;
+  const sizeOf = spooled ? spooled.contents.sizeOf : undefined;
   for (const p of ordered) {
-    const c = snap.contents.get(p);
+    // Spooled: the byte count says whether the file exists and is empty without reading it; its text is read only when asked for.
+    const c = spooled && sizeOf ? (sizeOf.call(spooled.contents, p) === undefined ? undefined : "spooled") : snap.contents.get(p);
     if (c === undefined) {
       const why = reasons ? reasons.get(p) : undefined;
       if (why === "binary") unreadFiles.binary++;
@@ -1428,6 +1440,12 @@ export function resultFromSnapshot(
     }
     // An empty file is digested (a file emptied by the change is a change) but not loaded, as before.
     if (digests && !streamed) digests.set(p, crypto.createHash("sha256").update(c).digest("hex"));
+    if (spooled && sizeOf) {
+      if (!sizeOf.call(spooled.contents, p)) continue;
+      loadable++;
+      if (fileContents.length < maxFiles) fileContents.push(snapshotSpool.lazyFile(p, spooled.spool));
+      continue;
+    }
     if (!c) continue;
     loadable++;
     if (fileContents.length < maxFiles) fileContents.push({ path: p, content: c });
@@ -1436,7 +1454,7 @@ export function resultFromSnapshot(
   const warning = truncated
     ? `Repository has more text files than the ${maxFiles}-file scan cap — analysed the first ${fileContents.length}; findings in the remainder are not reported.`
     : snap.warning;
-  const base: RepoFilesResult = { paths: snap.paths, fileContents, source, truncated, warning, unreadFiles };
+  const base: RepoFilesResult = { paths: snap.paths, fileContents, source, truncated, warning, unreadFiles, ...(spooled && spooled.dispose ? { dispose: spooled.dispose } : {}) };
   if (!digests) return base;
   if (streamed) for (const p of ordered) { const d = streamed.get(p); if (d !== undefined) digests.set(p, d); }
   return { ...base, digests, digestsComplete: repoSnapshot.snapshotDigestsComplete(snap as { truncated: boolean; endMissing?: boolean }, !!streamed), contentOf: (p) => snap.contents.get(p), oversizeSizes: sizes };
