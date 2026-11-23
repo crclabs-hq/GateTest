@@ -12,6 +12,7 @@
 
 import { randomUUID } from "node:crypto";
 import { defineAction, empty, isRecord, logFailure, notChecked, ok, type Validated } from "../contracts";
+import { safeUrl } from "../read/scan-redact";
 import { isScanId, TRIAGE_ACTION, TRIAGE_KIND } from "../scan-entity-shared";
 
 interface TriageInput { scanId: string }
@@ -38,7 +39,7 @@ export const scanTriage = defineAction<TriageInput, Before>({
       if (!r) return empty<Before>("no such scan");
       const status = String(r.status);
       if (!FINISHED.includes(status)) return empty<Before>(`only a finished scan can be triaged; this one is ${status}`);
-      return ok<Before>({ scanId: input.scanId, repo: String(r.repo_url).slice(0, 200), status });
+      return ok<Before>({ scanId: input.scanId, repo: safeUrl(r.repo_url), status });
     } catch (err) {
       return notChecked<Before>(logFailure("scan_unreadable_for_triage", err));
     }
