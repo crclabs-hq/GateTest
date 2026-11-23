@@ -225,14 +225,69 @@ const DOM_EXTRA_SINKS = [
 const JQUERY_METHOD_RE = /\.(?:html|append|prepend|before|after|replaceWith)\s*\(/g;
 const JQUERY_CALL_RE = /(?<![\w$.])(?:\$|jQuery)\s*\(/;
 const JQUERY_IMPORT_RE = /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*)(["'])jquery(?:\/[\w./-]*)?\1/;
-const CHEERIO_RE = /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*)(["'])cheerio\1|=\s*cheerio\s*\.\s*load\b/;
-const JQUERY_VAR_RE = /(?<![\w$.])(?:const|let|var)\s+([\w$]+)\s*=\s*(?:\$|jQuery)\s*\(/g;
+const CHEERIO_RE = /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*)(["'])cheerio(?:\/[\w./-]*)?\1|=\s*cheerio\s*\.\s*load\b/;
+// A chain stays a jQuery object only through these (attr and prop with two
+// arguments, the setters); get, data, val, text, html, a getter, an index end it.
+const JQUERY_CHAIN_METHODS = new Set(['find', 'children', 'parent', 'parents', 'closest', 'siblings', 'next', 'prev', 'filter', 'not', 'eq', 'first', 'last', 'add', 'addClass', 'removeClass', 'toggleClass', 'css', 'attr', 'prop', 'show', 'hide', 'empty', 'on', 'off', 'each']);
+const CHAIN_LINK_RE = /^\s*\.\s*([\w$]+)\s*\(/;
+const ASSIGN_RE = /(?<![\w$.])(?:(?:const|let|var)\s+)?([\w$]+)\s*=(?![=>])\s*/g;
 
-// null when the file is not a jQuery file, else the set of names assigned from `$(` / `jQuery(`.
+function topLevelArgCount(argsText) {
+  if (argsText.trim() === '') return 0;
+  let depth = 0;
+  let count = 1;
+  for (const ch of argsText) {
+    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+    else if (ch === ')' || ch === ']' || ch === '}') depth -= 1;
+    else if (ch === ',' && depth === 0) count += 1;
+  }
+  return count;
+}
+
+// attr / prop return jQuery only as a setter (two arguments).
+function chainLinkKeepsJquery(method, argsText) {
+  if (!JQUERY_CHAIN_METHODS.has(method)) return false;
+  return method === 'attr' || method === 'prop' ? topLevelArgCount(argsText) === 2 : true;
+}
+
+// Index just past a jQuery expression starting at `from` (`$(..)` / `jQuery(..)`
+// then allowlisted chain links), or -1.
+function jqueryExpressionEnd(text, from) {
+  const head = /^\s*(?:\$|jQuery)\s*\(/.exec(text.slice(from));
+  if (!head) return -1;
+  let open = from + head[0].length - 1;
+  for (;;) {
+    const close = closingParen(text, open);
+    if (close === -1) return -1;
+    const after = close + 1;
+    const link = CHAIN_LINK_RE.exec(text.slice(after));
+    if (!link) return after;
+    const next = after + link[0].length - 1;
+    const nextClose = closingParen(text, next);
+    if (nextClose === -1 || !chainLinkKeepsJquery(link[1], text.slice(next + 1, nextClose))) return after;
+    open = next;
+  }
+}
+
+// Names bound to a jQuery object: `x = $(..)` / `jQuery(..)` plus allowlisted
+// links, ending the statement. A name also assigned anything else is dropped.
+function jqueryVariables(maskedText) {
+  const good = new Set();
+  const bad = new Set();
+  for (const line of maskedText.split('\n')) {
+    for (const m of line.matchAll(ASSIGN_RE)) {
+      const end = jqueryExpressionEnd(line, m.index + m[0].length);
+      if (end !== -1 && /^\s*(?:[;,]|$)/.test(line.slice(end))) good.add(m[1]); else bad.add(m[1]);
+    }
+  }
+  return new Set([...good].filter((n) => !bad.has(n)));
+}
+
+// null when the file is not a jQuery file, else the set of names bound to a jQuery object.
 function hasJqueryEvidence(rawText, maskedText) {
   if (CHEERIO_RE.test(rawText)) return null;
   if (!JQUERY_CALL_RE.test(maskedText) && !JQUERY_IMPORT_RE.test(rawText)) return null;
-  return new Set([...maskedText.matchAll(JQUERY_VAR_RE)].map((m) => m[1]));
+  return jqueryVariables(maskedText);
 }
 
 // Index of the `(` matching the `)` at `close`, or -1.
@@ -246,7 +301,7 @@ function openingParen(line, close) {
 }
 
 // Is the expression ending just before `dot` a jQuery object: `$(..)`, `jQuery(..)`,
-// a chain of calls on one, or a variable assigned from one?
+// allowlisted calls on one, or a variable bound to one?
 function jqueryReceiver(line, dot, vars, hops = 0) {
   let k = dot - 1;
   while (k >= 0 && line[k] === ' ') k -= 1;
@@ -256,7 +311,8 @@ function jqueryReceiver(line, dot, vars, hops = 0) {
     const head = line.slice(0, open).replace(/\s+$/, '');
     if (/(?<![\w$.])(?:\$|jQuery)$/.test(head)) return true;
     const dotAt = head.lastIndexOf('.');
-    return hops < 6 && dotAt >= 0 && /^[\w$]*$/.test(head.slice(dotAt + 1)) && jqueryReceiver(line, dotAt, vars, hops + 1);
+    const method = dotAt >= 0 ? head.slice(dotAt + 1) : '';
+    return hops < 6 && /^[\w$]+$/.test(method) && chainLinkKeepsJquery(method, line.slice(open + 1, k)) && jqueryReceiver(line, dotAt, vars, hops + 1);
   }
   const m = /(?<![\w$.])([\w$]+)$/.exec(line.slice(0, k + 1));
   return Boolean(m) && vars.has(m[1]);

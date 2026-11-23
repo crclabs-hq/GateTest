@@ -93,6 +93,37 @@ describe('crossFileTaint — the near misses stay quiet', () => {
     assert.deepStrictEqual(await sinks(prog('$("#a").find("p").append(`<b>${html}</b>`);', JQ)), FIRES);
     assert.deepStrictEqual(await sinks(prog('$("#a").after("<b>" + html);', JQ)), FIRES);
   });
+  it('review of 10185 round 2: a chain through a method that ends jQuery-ness stays quiet', async () => {
+    const lines = [
+      '$("#a").get(0).append(html);',
+      '$("#a").data("x").append(html);',
+      '$("#a").val().after(html);',
+      '$("#a").attr("x").before(html);',
+      '$("#a").prop("x").before(html);',
+      '$("#a").text().after(html);',
+      '$("#a").html().after(html);',
+      '$("#a")[0].append(html);',
+    ];
+    for (const l of lines) assert.deepStrictEqual(await sinks(prog(l, JQ)), [], l);
+  });
+  it('review of 10185 round 2: a variable bound to a DOM node or reassigned is not a jQuery object', async () => {
+    const lines = [
+      'const x = $("#a").get(0); x.append(html);',
+      'const x = $("#a")[0]; x.append(html);',
+      'const x = $("#a").data("k"); x.append(html);',
+      'let w = $("#a"); w = new FormData(); w.append("k", html);',
+    ];
+    for (const l of lines) assert.deepStrictEqual(await sinks(prog(l, JQ)), [], l);
+  });
+  it('review of 10185 round 2: allowlisted chains and variables bound to them fire', async () => {
+    assert.deepStrictEqual(await sinks(prog('$("#a").children().prepend(html);', JQ)), FIRES);
+    assert.deepStrictEqual(await sinks(prog('$("#a").find("p").html(html);', JQ)), FIRES);
+    assert.deepStrictEqual(await sinks(prog('$("#a").attr("x", "y").addClass("z").append(html);', JQ)), FIRES);
+    assert.deepStrictEqual(await sinks(prog('const box = $("#a").find("p"); box.append(html);', JQ)), FIRES);
+  });
+  it('review of 10185 round 2: a cheerio subpath import is cheerio', async () => {
+    assert.deepStrictEqual(await sinks(prog('$("p").html(html);', "const $ = require('cheerio/slim');\n")), []);
+  });
   it('review of 10185: cheerio files are not jQuery files', async () => {
     const head = "const cheerio = require('cheerio');\n";
     assert.deepStrictEqual(await sinks(prog('const $ = cheerio.load(page); $("p").html(html);', head)), []);
