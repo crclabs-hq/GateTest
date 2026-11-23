@@ -16,7 +16,7 @@ function base(over = {}) {
   return {
     now: NOW,
     build: { version: '1.64.0', commit: 'abcdef1234567', builtAt: iso(3600) },
-    readiness: { ready: true, missing_required: [], missing_important: [], invalid_placeholders: [] },
+    readiness: { ready: true, healthReasons: [], healthNotes: [], missing_required: [], missing_important: [], invalid_placeholders: [] },
     queue: { queued: 0, running: 0, dead: 0, oldest_queued_age_s: null, recent: { checked: true, done: 5, dead: 0 } },
     worker: { lastActivityAt: iso(60) },
     webhooks: { configured: true, lastDeliveryAt: iso(120) },

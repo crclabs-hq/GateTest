@@ -3,13 +3,12 @@
  * Pure scanners behind the noSlop module, UI half (rules 4 to 9); the code half
  * is no-slop-code.js and the walk is no-slop.js. Each scanner takes a file's raw
  * and masked text and returns `[{ rule, offset, severity, message, fix }]`.
- * The mask is `jsxMask` for .jsx / .tsx and `htmlMask` for .html / .vue /
+ * The mask is `maskSource` for .jsx / .tsx and `htmlMask` for .html / .vue /
  * .svelte. A "text node" is the run between a tag's closing `>` and the next
  * `<`, outside braces; that `>` must be code in the mask, so a tag inside a
  * string, template or comment, and an attribute value, is never a text node.
  */
 const { matchClose } = require('./forensic-stub-scan');
-const { maskSource } = require('../core/source-strip');
 const { scanMultipleH1 } = require('./no-slop-h1');
 const { arbitraryClasses } = require('./no-slop-tailwind');
 
@@ -19,17 +18,6 @@ function htmlMask(content) {
   return content
     .replace(/<!--[\s\S]*?-->/g, blank)
     .replace(/(<(script|style)\b[^>]*>)([\s\S]*?)(<\/\2>)/gi, (all, open, tag, body, close) => open + blank(body) + close);
-}
-
-/**
- * maskSource for .jsx / .tsx with JSX tag closers protected: the stripper reads
- * `/` after `<` or `}` as a regex literal, so `</li>)}</ul>` blanked everything
- * between the slashes (found 2026-11-04). `</x>` and `/>` are swapped for
- * same-width stand-ins before masking and back after.
- */
-function jsxMask(content, rel) {
-  const guarded = content.replace(/<\/(?=[A-Za-z>])|\/>/g, (m) => (m === '/>' ? '_>' : '<_'));
-  return maskSource(guarded, rel).replace(/<_(?=[A-Za-z>])|_>/g, (m) => (m === '_>' ? '/>' : '</'));
 }
 
 // ── text nodes ───────────────────────────────────────────────────────
@@ -261,7 +249,6 @@ const needsTextScan = (content) => TEXT_SCAN_RE.test(content); // prefilter for 
 module.exports = {
   needsTextScan,
   htmlMask,
-  jsxMask,
   textNodes,
   scanEmojiIcon,
   scanFillerCopy,

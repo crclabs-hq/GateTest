@@ -5,7 +5,7 @@
  * boxes and arrows. Designed to be scannable in ~5 seconds.
  */
 
-import { FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 type Node = {
   id: string;
   label: string;
@@ -18,7 +18,7 @@ const NODES: Node[] = [
   { id: "push", label: "Customer push", detail: "git push / merge", y: 40, variant: "input" },
   { id: "host", label: "GitHub App webhook  OR  Merjax Signal Bus", detail: "HMAC-verified, fail-closed", y: 130, variant: "input" },
   { id: "queue", label: "scan_queue (Postgres)", detail: "idempotent via delivery id", y: 220, variant: "queue" },
-  { id: "engine", label: `Worker fetches job  →  Gate runs the tier's modules`, detail: `deterministic, no AI by default · Full and Scan + Fix: ${FULL_SCAN_MODULES}`, y: 310, variant: "engine" },
+  { id: "engine", label: `Worker fetches job  →  Gate runs the tier's modules`, detail: `deterministic, no AI by default · Full and Scan + Fix: ${HOSTED_FULL_SCAN_MODULES}`, y: 310, variant: "engine" },
   { id: "cluster", label: "Findings clustered, ranked, capped per tier", detail: "root causes first, info-severity dropped", y: 410, variant: "engine" },
   { id: "fix", label: "Fix engine  ·  Recipe → AI → Gates", detail: "patch must clear syntax + re-scan gates", y: 510, variant: "fix" },
   { id: "gate", label: "Test gen  +  syntax gate  +  scanner re-validation", detail: "broken fixes never reach the PR", y: 610, variant: "fix" },
@@ -71,7 +71,7 @@ export default function ArchitectureDiagram() {
       <svg
         viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
         role="img"
-        aria-label={`GateTest scan pipeline architecture: customer push enters via GitHub App or Merjax Signal Bus, lands in a Postgres scan queue, runs through the tier's deterministic modules (${FULL_SCAN_MODULES} on Full and Scan + Fix), clusters and ranks findings, replays a promoted fix recipe or asks the AI fix engine for a fix, validates each fix through a syntax gate and scanner re-validation, adds pair review and architecture annotation for Tier 2 and up, adds cross-finding correlation, per-finding AI diagnosis, and executive summary for Tier 3 (mutation testing and chaos / fuzz pass are available via the GitHub Action where a CI runner is present), and finally opens a pull request.`}
+        aria-label={`GateTest scan pipeline architecture: customer push enters via GitHub App or Merjax Signal Bus, lands in a Postgres scan queue, runs through the tier's deterministic modules (${HOSTED_FULL_SCAN_MODULES} on Full and Scan + Fix), clusters and ranks findings, replays a promoted fix recipe or asks the AI fix engine for a fix, validates each fix through a syntax gate and scanner re-validation, adds pair review and architecture annotation for Tier 2 and up, adds cross-finding correlation, per-finding AI diagnosis, and executive summary for Tier 3 (mutation testing and chaos / fuzz pass are available via the GitHub Action where a CI runner is present), and finally opens a pull request.`}
         className="hidden sm:block w-full h-auto"
       >
         <defs>

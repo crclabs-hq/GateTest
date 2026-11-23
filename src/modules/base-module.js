@@ -7,6 +7,8 @@
 const { TEST_PATH_RE, isTestPath, harnessRootDirs } = require('../core/test-paths');
 const { maskSource } = require('../core/source-strip');
 const { repoRelative } = require('../core/repo-path');
+const { failureDetails } = require('../core/diagnostic');
+const { isGateTestOutputFile, configuredReportDirRel } = require('../core/report-paths');
 // Hosted mode (GT-3.7): the one definition of "never execute anything from the scanned repo".
 const { isHosted, assertHostedExec, isAllowedHostedExec, hostedGitEnv } = require('../core/hosted-mode');
 // Tree coverage: the one definition of "this run was given a partial tree" (src/core/tree-coverage.js).
@@ -115,13 +117,14 @@ class BaseModule {
    * @param {TestResult} result
    * @param {string} reason — plain-English, e.g. "this module reads source
    *   files, not a live URL"
+   * @param {*} [err] — the caught error, if any: its raw text goes in the check's `diagnostic`,
+   *   never in `reason` (src/core/diagnostic.js)
    */
-  _notChecked(result, reason) {
-    result.addCheck(`${this.name}:not-checked`, false, {
+  _notChecked(result, reason, err) {
+    result.addCheck(`${this.name}:not-checked`, false, failureDetails(reason, err, {
       severity: 'info',
       notChecked: true,
-      message: reason,
-    });
+    }));
   }
 
   /**
@@ -342,6 +345,8 @@ class BaseModule {
     const { getScanIgnoreMatcher, includeIgnoredFiles } = require('../core/gitignore');
     const ignoreMatcher = includeIgnoredFiles() ? null : getScanIgnoreMatcher(projectRoot, { agentFiles });
 
+    const reportDirs = configuredReportDirRel(projectRoot);
+
     // `agentFiles` (the secret modules only, src/core/walk-excludes.js
     // SECRET_SCAN_INCLUDES): read the agent directories the walk excludes, and
     // their transcript and trace file types; worktree copies stay skipped.
@@ -363,6 +368,8 @@ class BaseModule {
           walk(fullPath, inAgentDir || agentDir);
         } else if (entry.isFile()) {
           if (ignoreMatcher && ignoreMatcher(repoRelative(projectRoot, fullPath), false)) continue;
+          // GateTest's own report output is not the repository's source (report-paths.js).
+          if (isGateTestOutputFile(projectRoot, fullPath, reportDirs)) continue;
           const ext = path.extname(entry.name).toLowerCase();
           if (patterns.includes(ext) || patterns.includes('*') || (inAgentDir && inc.extensions.includes(ext))) {
             files.push(fullPath);

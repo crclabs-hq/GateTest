@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-22",
+  "updated": "2026-11-23",
   "items": [
     {
       "id": "stripe-live-delayed-payment-events",
@@ -1816,6 +1816,56 @@
       "step": "Nothing yet. After the hashing fix deploys, the lead brings the follow-up (hash the existing rows, empty the old column) for your go because it changes stored customer credentials; customers whose keys cannot be migrated would be asked to reissue.",
       "where": "Reply in the session once the fix has deployed",
       "priority": 2,
+      "done": false
+    },
+    {
+      "id": "ai-provider-key-rejected-2026-11-23",
+      "title": "Replace the production AI provider key: the deep health check says the provider rejected it",
+      "since": "2026-11-23",
+      "unblocks": "AI-assisted scans and fixes on gatetest.io. Reported 2026-11-23 by the lead session; not re-measured by the writer of this entry. `/api/health/deep` failed only its `ai` check, with the message \"AI provider rejected the key\".",
+      "step": "Put a working provider key into the GateTest secrets panel at /admin/secrets (keyboard to the panel, never through chat); then the deep health check should read healthy.",
+      "where": "gatetest.io /admin/secrets",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "wording-yes-no-pr-9860-public-claims-2026-11-23",
+      "title": "Wording decision, yes or no: PR 9860 (public claims)",
+      "since": "2026-11-23",
+      "unblocks": "A public-copy change that is a brand and marketing decision (Boss Rule 8). Reported 2026-11-23 by the lead session; not re-measured by the writer of this entry. The PR now merges cleanly at 26599627; it is unarmed and waits for your word.",
+      "step": "Read the PR on Merjax (ccantynz/gatetest 9860) and reply yes or no on the wording.",
+      "where": "Merjax ccantynz/gatetest PR 9860",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "read-pr-9141-2026-11-23",
+      "title": "Read PR 9141",
+      "since": "2026-11-23",
+      "unblocks": "The ledger lists PR 9141 as work that needs your read. Reported 2026-11-23 by the lead session; not re-measured by the writer of this entry. What it changes was not re-read for this entry.",
+      "step": "Read the PR on Merjax (ccantynz/gatetest 9141) and say merge, change or close.",
+      "where": "Merjax ccantynz/gatetest PR 9141",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "legal-second-provider-lines-2026-11-23",
+      "title": "Legal pages still describe an optional second AI provider: your or a lawyer's read, and legal draft PR 10010",
+      "since": "2026-11-23",
+      "unblocks": "PR 10006 removes the second provider path from the product, so the Terms, Privacy and DPA text and the sub-processor list would describe a service we no longer use. Reported 2026-11-23 by the lead session; not re-measured by the writer of this entry. Known Issue 215 in docs/ROADMAP.md lists the seven files under website/app/legal/. PR 10010 is the legal draft and is unarmed.",
+      "step": "Read PR 10010 and the lines in the seven files, then reply approve or the changes you want. These pages are not edited without your or a lawyer's read.",
+      "where": "Merjax ccantynz/gatetest PR 10010; docs/ROADMAP.md KI 215",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "module-count-wording-92-of-125-2026-11-23",
+      "title": "Wording decision: \"92 of 125\" versus the hosted count on README, the Marketplace listing and CLAUDE.md",
+      "since": "2026-11-23",
+      "unblocks": "The three surfaces must say the same thing (Sync Rule) about how many modules the Full Scan runs. Reported 2026-11-23 by the lead session; not re-measured by the writer of this entry. The generated figure `suites.full` lives in website/app/data/site-stats.json; which wording reaches customers is a brand call (Boss Rule 8).",
+      "step": "Choose one wording (for example \"92 of the 125 modules\" or a hosted-count phrasing) and reply; the sync tests then pin it on all surfaces in one commit.",
+      "where": "README.md, integrations/marketplace/listing.md, CLAUDE.md",
+      "priority": 3,
       "done": false
     }
   ]
