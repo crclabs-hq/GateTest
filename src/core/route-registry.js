@@ -127,20 +127,37 @@ function record(map, route, file) {
 // itself. Evidence is a server entry point or fetch-style handler in the file (`Bun.serve`, `Deno.serve`, `createServer`)
 // AND the literal compared against a pathname (`url.pathname === "/status"`, a `switch` on it,
 // `pathname.startsWith("/x/")`). A path string merely present in the file (a log line) is not one.
-// A fetch-style handler (`(req: Request): Promise<Response>`) counts too: the runner agent exports its
-// handler and a different file hands it to `Bun.serve`.
-const NATIVE_SERVER = /\b(?:Bun\.serve|Deno\.serve|(?:https?|http2)\.createServer|createServer)\s*\(|\(\s*\w+\s*:\s*Request\b[^)]*\)\s*:\s*(?:Promise\s*<\s*)?Response\b/;
+// Only a REAL server entry counts: `http`/`https`/`http2` `.createServer`, or a `createServer` imported from
+// `node:http(s)`/`http2` (a bare `createServer` is also vite's). A handler declared in one file and handed to
+// the server in another registers only when some scanned file's server entry names it (`served`).
+const SERVER_ENTRY = /\b(?:Bun\.serve|Deno\.serve|(?:https?|http2)\.createServer)\s*\(|\bcreateServer\s*\(/g;
+const NODE_HTTP_IMPORT = /(?:from\s*|require\s*\(\s*)['"](?:node:)?(?:https?|http2)['"]/;
+function serverEntries(code) {
+  const out = [];
+  let m;
+  SERVER_ENTRY.lastIndex = 0;
+  while ((m = SERVER_ENTRY.exec(code)) !== null) {
+    if (m[0].startsWith('createServer') && !NODE_HTTP_IMPORT.test(code)) continue;
+    out.push(code.slice(m.index, m.index + 1500));
+  }
+  return out;
+}
+/** Identifiers a server entry's window calls or passes along: `fetch: (req) => handle(req)`, `fetch: handle`. */
+function servedNames(code, into) {
+  for (const win of serverEntries(code)) for (const n of win.matchAll(/[A-Za-z_$][\w$]*/g)) into.add(n[0]);
+}
+const declaresServed = (code, served) => [...code.matchAll(/function\s+([A-Za-z_$][\w$]*)\s*\(/g)].some((d) => served.has(d[1]));
 const PATHNAME_ALIAS = new RegExp(`(?:const|let|var)\\s+(${ID})\\s*=\\s*[^;\\n]*?\\.pathname\\b|\\{\\s*pathname\\s*\\}\\s*=`, 'g');
-function nativeServerRoutes(code) {
-  if (!NATIVE_SERVER.test(code)) return [];
+function nativeServerRoutes(code, served) {
+  if (!serverEntries(code).length && !declaresServed(code, served)) return [];
   const names = new Set(['pathname']);
   let m;
   PATHNAME_ALIAS.lastIndex = 0;
   while ((m = PATHNAME_ALIAS.exec(code)) !== null) if (m[1]) names.add(m[1]);
-  const subject = `(?:[\\w$.?]*\\.\\s*pathname|${[...names].join('|')})`;
+  const subject = `(?<![\\w$.])(?:(?!(?:window\\s*\\.\\s*)?location\\b)[\\w$.?]*\\.\\s*pathname|${[...names].join('|')})`;
   const lit = "(['\"`])(\\/[^'\"`\\s\\\\$]*)\\1";
   const found = [];
-  for (const re of [new RegExp(`${subject}\\s*[!=]==?\\s*${lit}`, 'g'), new RegExp(`${lit}\\s*[!=]==?\\s*${subject}`, 'g')]) {
+  for (const re of [new RegExp(`${subject}\\s*===?\\s*${lit}`, 'g'), new RegExp(`${lit}\\s*===?\\s*${subject}`, 'g')]) {
     while ((m = re.exec(code)) !== null) found.push(m[2]);
   }
   const starts = new RegExp(`${subject}\\s*\\.\\s*startsWith\\s*\\(\\s*${lit}`, 'g');
@@ -195,7 +212,7 @@ function scanFile(content, file, out) {
   }
   ROUTE_OBJECT.lastIndex = 0;
   while ((m = ROUTE_OBJECT.exec(code)) !== null) record(out.routes, m[2], file);
-  for (const route of nativeServerRoutes(code)) record(out.routes, route, file);
+  for (const route of nativeServerRoutes(code, out.served)) record(out.routes, route, file);
 
   DYNAMIC_CALL.lastIndex = 0;
   while ((m = DYNAMIC_CALL.exec(code)) !== null) {
@@ -228,7 +245,7 @@ function scanBases(code, file, out) {
  */
 function discoverRoutes(mod, root) {
   VARIANTS.clear();
-  const out = { routes: new Map(), bases: new Set(), baseFiles: new Map(), mounts: new Set(), incomplete: new Set(), sourceFiles: 0, fsRoutes: 0, mounted: new Set(), factories: new Set(), routerIdents: new Set() };
+  const out = { routes: new Map(), bases: new Set(), baseFiles: new Map(), mounts: new Set(), incomplete: new Set(), sourceFiles: 0, fsRoutes: 0, mounted: new Set(), factories: new Set(), routerIdents: new Set(), served: new Set() };
   const files = mod._collectFiles(root, SOURCE_EXTS).filter((f) => !mod._isTestPath(repoRelative(root, f)));
   const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; /* error-ok — an unreadable file registers nothing */ } };
   // Pass 1: which identifiers are mounted as routers anywhere in the repo.
@@ -238,6 +255,7 @@ function discoverRoutes(mod, root) {
     let m;
     // `app.use('/v1', auth, x)` mounts x (and auth); `app.use(auth, x)` mounts x at '/'
     while ((m = MOUNTED_IDENT.exec(code)) !== null) for (const id of m[2].split(/[\s,[\]]+/).filter(Boolean)) out.mounted.add(id);
+    servedNames(code, out.served);
     for (const re of [LOCAL_FACTORY_FN, LOCAL_FACTORY_ARROW, LOCAL_FACTORY_EXPORT]) {
       re.lastIndex = 0;
       while ((m = re.exec(code)) !== null) out.factories.add(m[1]);

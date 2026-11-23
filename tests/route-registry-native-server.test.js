@@ -58,3 +58,29 @@ test('still fires: a pathname comparison in a file with no server', async () => 
   const noServer = 'export function isStatus(url: URL) { return url.pathname === "/status"; }\n';
   assert.deepStrictEqual(await mismatches({ ...OTHER, 'src/util.ts': noServer, 'scripts/runner-swap.sh': swap('/status') }), ['deploy-script-validator:mismatch:/status']);
 });
+
+test('still fires: negated comparisons (!==, !=) are not a served route', async () => {
+  const neg = 'Bun.serve({ fetch(req) { const url = new URL(req.url); if (url.pathname !== "/nx") return new Response("a"); if ("/q" != url.pathname) return new Response("b"); return new Response("c"); } });\n';
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'src/s.ts': neg, 'scripts/d.sh': swap('/nx') }), ['deploy-script-validator:mismatch:/nx']);
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'src/s.ts': neg, 'scripts/d.sh': swap('/q') }), ['deploy-script-validator:mismatch:/q']);
+});
+test('still fires: a client wrapper with a fetch-style signature serves nothing', async () => {
+  const wrap = 'export async function get(req: Request): Promise<Response> { if (new URL(req.url).pathname === "/x") return fetch("/y"); return new Response(""); }\n';
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'src/c.ts': wrap, 'scripts/d.sh': swap('/x') }), ['deploy-script-validator:mismatch:/x']);
+});
+test('still fires: vite createServer and location.pathname', async () => {
+  const vite = 'import { createServer } from "vite";\nconst s = await createServer({});\nif (location.pathname === "/x") go();\nif (window.location.pathname === "/w") go();\n';
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'src/v.ts': vite, 'scripts/d.sh': swap('/x') }), ['deploy-script-validator:mismatch:/x']);
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'src/v.ts': vite, 'scripts/d.sh': swap('/w') }), ['deploy-script-validator:mismatch:/w']);
+});
+test('quiet: a handler served from another file, and createServer imported from node:http', async () => {
+  const handler = 'export async function handleAgentRequest(req: Request): Promise<Response> { const url = new URL(req.url); if (url.pathname === "/status") return new Response("ok"); return new Response("", { status: 404 }); }\n';
+  const entry = 'import { handleAgentRequest } from "./h";\nBun.serve({ port: 1, fetch: (req) => handleAgentRequest(req) });\n';
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'src/h.ts': handler, 'src/main.ts': entry, 'scripts/d.sh': swap('/status') }), []);
+  const nodeSrv = 'import { createServer } from "node:http";\ncreateServer((req, res) => { const p = new URL(req.url, "http://x").pathname; if (p === "/up") res.end("ok"); }).listen(1);\n';
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'src/n.ts': nodeSrv, 'scripts/d.sh': swap('/up') }), []);
+});
+test('still fires: a handler no server entry references', async () => {
+  const handler = 'export async function handleAgentRequest(req: Request): Promise<Response> { const url = new URL(req.url); if (url.pathname === "/status") return new Response("ok"); return new Response(""); }\n';
+  assert.deepStrictEqual(await mismatches({ ...OTHER, 'src/h.ts': handler, 'scripts/d.sh': swap('/status') }), ['deploy-script-validator:mismatch:/status']);
+});
