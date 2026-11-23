@@ -83,7 +83,9 @@ export async function fetchArenaPRs(repo: string = ARENA_REPO): Promise<ArenaFet
     lastGoodSnapshot = { prs, fetchedAt: Date.now() };
     return { kind: "ok", prs };
   } catch (err) {
-    return { kind: "error", reason: err instanceof Error ? err.message : String(err) };
+    // The page prints `reason`: a stable code, never the exception's own text (that goes to the server log).
+    console.error("[testing] arena read failed:", err instanceof Error ? err.message : String(err));
+    return { kind: "error", reason: "github-unreachable" };
   }
 }
 

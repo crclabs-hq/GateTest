@@ -20,7 +20,7 @@
  *   5. process.exitCode, the thread, and the workspace are left clean.
  */
 
-const { describe, it } = require('node:test');
+const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -332,41 +332,62 @@ parentPort.postMessage({ type: 'done', result: { modules: [], totalIssues: 0, du
 });
 
 describe('what the dispatcher stores when the engine did not finish', () => {
+  const live = require(lib('scan-memory-live.js'));
+  // The plan must not depend on the machine the suite runs on (its cgroup, its RSS): fix it here.
+  before(() => live.setPlanOverrideForTests(() => ({ childHeapMb: 512, concurrent: 2, webRssMb: 300, cgroupHighMb: 2560, cgroupMaxMb: 2816, plannedPeakMb: 0, slots: 2, holds: true, unitApplied: true })));
+  after(() => live.setPlanOverrideForTests(null));
   const dispatch = loadTsTree('app/lib/scan-engine-dispatch.ts');
   const input = { tier: 'quick', owner: 'o', repo: 'r', files: SMALL.map((f) => f.path), fileContents: SMALL };
 
-  it('a killed worker lands in engineMeta.threadKilled, and the run says it was the lighter engine', async () => {
-    await withFakeWorker("const { parentPort } = require('worker_threads'); parentPort.postMessage({ type: 'ready' }); process.exit(9);\n", async () => {
+  /** The hosted engine is a child PROCESS (engine-child.js): swap its script for a stand-in found through the cwd. */
+  async function withFakeChild(source, fn) {
+    const dir = makeTempDir('gt-offthread-fakechild-');
+    fs.mkdirSync(path.join(dir, 'app', 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'app', 'lib', 'engine-child.js'), source);
+    const real = fs.existsSync;
+    const script = runner.resolveEngineChildScript();
+    const cwd = process.cwd();
+    fs.existsSync = (p) => (p === script ? false : real(p));
+    process.chdir(dir);
+    try { return await fn(); } finally { process.chdir(cwd); fs.existsSync = real; }
+  }
+
+  it('a child that dies is answered NOT CHECKED with its reason and the code, never the lighter engine on the web heap', async () => {
+    await withFakeChild("require('fs').writeSync(3, JSON.stringify({ type: 'ready' }) + '\\n'); process.stdin.resume(); setTimeout(() => process.exit(9), 50);\n", async () => {
       const errors = [];
       const originalError = console.error;
       console.error = (...args) => { errors.push(args.join(' ')); };
       let res;
       try { res = await dispatch.runEngineForTier(input); } finally { console.error = originalError; }
-      assert.strictEqual(res.engineUsed, 'runTier');
+      assert.strictEqual(res.engineUsed, 'cli');
       assert.strictEqual(res.engineMeta.thread, 'killed');
+      assert.strictEqual(res.engineMeta.engineReason, 'engine:crashed');
+      assert.strictEqual(res.engineMeta.gateStatus, 'NOT_CHECKED');
+      assert.deepStrictEqual(res.modules, []);
       assert.match(res.engineMeta.threadKilled, /exited with code 9/);
-      assert.ok(errors.some((e) => /CLI engine crashed/.test(e)), 'and it is logged');
+      assert.ok(errors.some((e) => /CLI engine did not finish/.test(e)), 'and it is logged');
     });
   });
 
-  it('control: a healthy run stores the worker, and no kill reason', async () => {
+  it('control: a healthy run stores the child process, and no kill reason', async () => {
     const res = await dispatch.runEngineForTier(input);
     assert.strictEqual(res.engineUsed, 'cli');
-    assert.strictEqual(res.engineMeta.thread, 'worker');
+    assert.strictEqual(res.engineMeta.thread, 'process');
     assert.strictEqual('threadKilled' in res.engineMeta, false);
   });
 
-  it('a worker that could not start stores fallback-inline and its reason', async () => {
+  it('a child that could not start is NOT CHECKED (retried by the queue), not run in the web process', async () => {
     const real = fs.existsSync;
-    const script = resolveEngineThreadScript();
+    const script = runner.resolveEngineChildScript();
     fs.existsSync = (p) => (p === script ? false : real(p));
     const originalError = console.error;
     console.error = () => {};
     let res;
     try { res = await dispatch.runEngineForTier(input); } finally { fs.existsSync = real; console.error = originalError; }
     assert.strictEqual(res.engineUsed, 'cli');
-    assert.strictEqual(res.engineMeta.thread, 'fallback-inline');
-    assert.match(res.engineMeta.threadFallbackReason, /engine worker script not found/);
+    assert.strictEqual(res.engineMeta.engineReason, 'engine:could-not-start');
+    assert.match(res.engineMeta.threadKilled, /engine child script not found/);
+    assert.deepStrictEqual(res.modules, []);
   });
 });
 

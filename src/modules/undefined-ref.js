@@ -50,7 +50,7 @@ const { honoured } = require('../core/inline-markers');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
-const { stripStringsAndComments, splitTopLevel } = require('../core/source-strip');
+const { stripStringsAndComments, splitTopLevel, REGEX_PRECEDERS, isJsxSlash } = require('../core/source-strip');
 
 let lastSrc = null;
 let lastMask = null;
@@ -767,8 +767,9 @@ UndefinedRefModule._skipTemplate = function (src, i) {
   return j;
 };
 
-// Characters after which a `/` starts a regex literal rather than a division.
-const REGEX_PRECEDERS = new Set(['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '<', '>', '~', '^']);
+// Words after which a `/` starts a regex literal. The punctuation that does,
+// and the JSX `/>` / `</X>` exception, come from source-strip.js (one
+// definition: a private copy read a JSX closer as a regex start).
 const REGEX_PRECEDING_WORDS = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'instanceof', 'new', 'delete', 'void', 'throw', 'yield', 'await']);
 
 /**
@@ -787,10 +788,10 @@ UndefinedRefModule._walkCode = function (src, onCode) {
     const code = src.charCodeAt(i);
     if (code === 47 /* / */) {
       const next = src[i + 1];
-      if (next === '/') { i = src.indexOf('\n', i); if (i === -1) break; continue; }
+      if (next === '/') { i = src.indexOf('\n', i); if (i === -1) break; lastSig = '\n'; continue; }
       if (next === '*') { const e = src.indexOf('*/', i + 2); if (e === -1) break; i = e + 2; continue; }
       const word = (src.slice(Math.max(0, i - 12), i).match(/([A-Za-z_$][\w$]*)\s*$/) || [])[1];
-      if (lastSig === '' || REGEX_PRECEDERS.has(lastSig) || REGEX_PRECEDING_WORDS.has(word)) {
+      if (!isJsxSlash(src, i, lastSig) && (lastSig === '' || REGEX_PRECEDERS.test(lastSig) || REGEX_PRECEDING_WORDS.has(word))) {
         const end = UndefinedRefModule._skipRegex(src, i);
         if (end !== -1) { i = end; lastSig = '/'; continue; }
       }

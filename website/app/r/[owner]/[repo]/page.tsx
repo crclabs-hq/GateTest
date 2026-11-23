@@ -10,6 +10,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { getDb } from "@/app/lib/db";
 import { siteUrl } from "@/app/lib/site-url";
+import { customerReason } from "@/app/lib/not-checked-copy";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { resolveGradePage } = require("@/app/lib/grade-page") as {
@@ -126,7 +127,7 @@ export default async function GradePage({ params }: { params: Params }) {
                 style={{ borderColor: "var(--border)" }}
               >
                 <span className="font-mono text-sm break-all sm:w-56 sm:shrink-0">{n.name}</span>
-                <span style={{ color: "var(--foreground-secondary)" }}>{n.reason}</span>
+                <span style={{ color: "var(--foreground-secondary)" }}>{customerReason(n.reason, n.name)}</span>
               </li>
             ))}
           </ul>

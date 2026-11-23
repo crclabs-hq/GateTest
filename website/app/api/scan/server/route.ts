@@ -26,6 +26,7 @@ import http from "http";
 import dns from "dns";
 import tls from "tls";
 import net from "net";
+import { describeConnectionError, redactForLog } from "@/app/lib/api-error";
 
 export const maxDuration = 30;
 
@@ -105,7 +106,7 @@ async function checkSSL(hostname: string, port: number): Promise<ModResult> {
 
       socket.end(); resolve(mod);
     });
-    socket.on("error", (e) => { mod.checks++; mod.issues++; mod.details.push(`error: ${e.message}`); mod.status = "failed"; resolve(mod); });
+    socket.on("error", (e) => { console.error("[scan/server] tls probe:", redactForLog(String(e && e.message))); mod.checks++; mod.issues++; mod.details.push(`error: ${describeConnectionError(e)}`); mod.status = "failed"; resolve(mod); });
     socket.setTimeout(10000, () => { mod.checks++; mod.issues++; mod.details.push("error: Timeout"); mod.status = "failed"; socket.destroy(); resolve(mod); });
   });
 }
@@ -196,7 +197,7 @@ async function checkPerformance(url: string): Promise<ModResult> {
     if (status >= 200 && status < 300) mod.details.push(`pass: HTTP ${status}`);
     else { mod.issues++; mod.details.push(`error: HTTP ${status}`); mod.status = "failed"; }
   } catch (e) {
-    mod.issues++; mod.details.push(`error: ${e instanceof Error ? e.message : "Failed"}`); mod.status = "failed";
+    console.error("[scan/server] request probe:", redactForLog(e instanceof Error ? e.message : String(e))); mod.issues++; mod.details.push(`error: ${describeConnectionError(e)}`); mod.status = "failed";
   }
 
   return mod;
@@ -252,7 +253,8 @@ export async function POST(req: NextRequest) {
 
   const modules: ModResult[] = results.map((r, i) => {
     if (r.status === "fulfilled") return r.value;
-    return { name: ["ssl", "headers", "dns", "performance"][i], label: "", status: "failed" as const, checks: 1, issues: 1, details: [`error: ${r.reason?.message || "Failed"}`] };
+    console.error("[scan/server] check failed:", r.reason instanceof Error ? r.reason.message : String(r.reason));
+    return { name: ["ssl", "headers", "dns", "performance"][i], label: "", status: "failed" as const, checks: 1, issues: 1, details: ["error: this check did not complete"] };
   });
 
   const totalIssues = modules.reduce((s, m) => s + m.issues, 0);

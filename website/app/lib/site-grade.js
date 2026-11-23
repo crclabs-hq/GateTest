@@ -168,7 +168,7 @@ function summaryLine(result) {
   if (result.grade === null) {
     return `Not graded: ${result.checkedCount} of ${CATEGORIES.length} categories checked (${result.withheldReason}).`;
   }
-  const parts = CATEGORIES.map((c) => `${CATEGORY_LABELS[c].toLowerCase()} ${result.categories[c].grade || 'not checked'}`);
+  const parts = CATEGORIES.map((c) => `${CATEGORY_LABELS[c]} ${result.categories[c].grade || 'not checked'}`);
   const missing = result.notChecked.length > 0 ? ` Graded on ${result.checkedCount} of ${CATEGORIES.length} categories; the rest were not checked.` : '';
   return `Website grade ${result.grade}: ${parts.join(', ')}.${missing}`;
 }
