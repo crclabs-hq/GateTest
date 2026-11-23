@@ -28,6 +28,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { readBoundedText } = require('../core/bounded-body');
 const crypto = require('crypto');
@@ -99,7 +100,7 @@ class WpUserEnumerateModule extends BaseModule {
     } catch (err) {
       st.errors += 1;
       st.result.addCheck(`wp-user-enum:${errName}`, true, {
-        severity: 'info', message: `Could not probe ${pathAndQuery}: ${err.message || err}`,
+        severity: 'info', ...failureDetails(`Could not probe ${pathAndQuery}.`, err),
       });
       return null;
     }

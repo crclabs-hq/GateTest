@@ -673,7 +673,7 @@ test.describe("admin tokens: the walk's own controls", () => {
   });
 });
 
-const NAV_LABELS = ["Overview", "Health", "Triage", "Compliance", "Feedback", "Support", "Learning", "Pipeline trace", "Integrations", "Secrets", "Ops app", "Launch"];
+const NAV_LABELS = ["Overview", "Health", "Triage", "Compliance", "Feedback", "Support", "Learning", "Pipeline trace", "Tallrig events", "Secrets", "Ops app", "HN launch"];
 /** The one navy ground of DESIGN.md section 2 (--ground-admin #030818), as the browser prints it. */
 const GROUND = "rgb(3, 8, 24)";
 

@@ -45,7 +45,7 @@ deploy log line `[tallrig-env-import] state=...`:
 - Values are stored in Postgres (`platform_secrets`) encrypted with AES-256-GCM
   under a dedicated master key, and rendered to one file,
   `/var/lib/gatetest/unit-env/platform.env`, which the web unit loads last.
-  A path unit sees the file change and runs the existing blue/green restart.
+  A path unit sees the file change and restarts the web unit in place.
   The web process never restarts itself and never needs sudo.
 - GateTest's vault is the source of truth for runtime secrets (ADR-007); `platform.env` is the last file the web unit loads.
 
@@ -56,17 +56,19 @@ deploy log line `[tallrig-env-import] state=...`:
    the same directory, mode 0600, fsync, read back and compared key by key,
    rename, fsync of the directory. No backup of the previous file is kept, and an
    old `platform.env.bak` is deleted on the next apply: it was a second plaintext
-   copy of every credential, and the blue/green restart already rolls back.
+   copy of every credential.
    `platform.env` itself stays plaintext by design (systemd reads it as an
    `EnvironmentFile=`), written mode 0600.
 3. `gatetest-secrets-apply.path` sees the change and starts
    `gatetest-secrets-apply.service`, which takes pull-deploy's lock and runs
-   `scripts/deploy/blue-green-restart.sh` — a new instance starts with the new
-   environment, is health-checked, the proxy switches, the old one stops.
+   `scripts/deploy/blue-green-restart.sh` (historical name: it is now
+   `systemctl restart gatetest-web`) — the unit stops (SIGTERM, 30 s at most,
+   running scans handed back to the queue) and starts with the new
+   environment; Caddy retries the upstream across the gap.
 
 ## Precedence — which value wins
 
-- `gatetest-web@.service` loads `/opt/gatetest/website/.env.local` first and
+- `gatetest-web.service` (`infra/systemd/gatetest-web.service`) loads `/opt/gatetest/website/.env.local` first and
   `platform.env` LAST. systemd reads EnvironmentFile= lines in order and a later
   assignment wins (`systemd.exec(5)`), and EnvironmentFile= overrides
   Environment=. So a stored value beats a leftover `.env.local` line.
@@ -113,8 +115,8 @@ Every value below is typed by you on the box. Nothing goes through a chat.
    ```
 
    Creates `/var/lib/gatetest/unit-env` (owner = the web unit's `User=`, 0700),
-   installs `gatetest-secrets-apply.path` + `.service` and the updated
-   `gatetest-web@.service`, enables the path unit, and tells you whether the
+   installs `gatetest-secrets-apply.path` + `.service`, enables the path unit
+   (the web unit itself is placed by `scripts/new-box/bootstrap.sh`), and tells you whether the
    master key line is present (by name only).
 
 3. The helper units now hide that directory (`InaccessiblePaths=`). Reinstall
@@ -123,12 +125,11 @@ Every value below is typed by you on the box. Nothing goes through a chat.
    ```bash
    sudo bash /opt/gatetest/scripts/deploy/install-pull-deploy.sh
    cd /opt/gatetest && sudo cp scripts/deploy/systemd/gatetest-tick.service \
-     scripts/deploy/systemd/gatetest-watches.service \
-     scripts/deploy/systemd/gatetest-empire-smoke.service /etc/systemd/system/
+     scripts/deploy/systemd/gatetest-watches.service /etc/systemd/system/
    sudo systemctl daemon-reload
    ```
 
-4. Restart onto the new template and the key (zero downtime):
+4. Restart onto the new unit file and the key (Caddy retries across the few-second gap):
 
    ```bash
    sudo bash /opt/gatetest/scripts/deploy/secrets-apply.sh

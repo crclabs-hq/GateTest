@@ -31,7 +31,9 @@
  */
 
 import { NextRequest } from "next/server";
-import { resolveFullReportAccess } from "@/app/lib/full-report-auth";
+import { checkFullReportAccessState } from "@/app/lib/full-report-auth";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { paymentNotCheckedBody, PAYMENT_NOT_CHECKED_HEADERS } = require("@/app/lib/payment-not-checked.js");
 import { gateRuntimeScan } from "@/app/lib/web-runtime-gate";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { buildModuleEndEvent } = require("@/app/lib/scan-stream-events") as {
@@ -85,7 +87,15 @@ export async function POST(req: NextRequest) {
   }
   // Server-side authority on fullReport — NEVER trust body.fullReport.
   // See full-report-auth.ts.
-  const fullReport = await resolveFullReportAccess(req, body);
+  const access = await checkFullReportAccessState(req, body);
+  // A payment lookup that could not be made is NOT "unpaid": answer 503 (never the
+  // preview, never 402/403), with nothing paid in the body, and let the client retry.
+  if (access.access === "not_checked") {
+    return new Response(JSON.stringify(paymentNotCheckedBody()), {
+      status: 503, headers: { "Content-Type": "application/json", ...PAYMENT_NOT_CHECKED_HEADERS },
+    });
+  }
+  const fullReport = access.access === "granted";
   const sanitizedAuth = sanitizeAuth(body.auth);
   if (sanitizedAuth && "error" in sanitizedAuth) {
     return new Response(JSON.stringify({ error: sanitizedAuth.error }), {

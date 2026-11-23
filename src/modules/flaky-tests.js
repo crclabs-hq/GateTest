@@ -93,6 +93,7 @@
  */
 
 const fs = require('fs');
+const { failureDetails } = require('../core/diagnostic');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
@@ -421,7 +422,7 @@ class FlakyTestsModule extends BaseModule {
     } catch (err) {
       result.addCheck('flaky-tests:test-state-leak:not-checked', true, {
         severity: 'info',
-        message: `NOT CHECKED: shared test state (import graph unavailable: ${err && err.message})`,
+        ...failureDetails('NOT CHECKED: shared test state (import graph unavailable)', err),
       });
       return 0;
     }

@@ -34,6 +34,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const { guardedFetch } = require('../core/guarded-fetch');
 const { readBoundedText } = require('../core/bounded-body');
 
@@ -159,7 +160,7 @@ class WpPhpVersionEolModule extends BaseModule {
       result.addCheck('wp-php-eol:homepage-error', true, {
         severity: 'info',
         notChecked: true,
-        message: `Could not fetch homepage: ${err.message || err}`,
+        ...failureDetails('Could not fetch the homepage.', err),
       });
     }
 

@@ -16,8 +16,11 @@ export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
       <div className="footer-accent-bar absolute top-0 left-0 right-0" aria-hidden="true" />
       <div className="mx-auto max-w-6xl">
         {stackBar && <StackBar currentProduct="GateTest" />}
-        <div className={`${stackBar ? "mt-12 " : ""}grid sm:grid-cols-2 ${distribution.actionPublic ? "lg:grid-cols-5" : "lg:grid-cols-4"} gap-10 mb-12`}>
-          <div>
+        {/* Link columns: 4 (Product, Learn, Ecosystem, Company), 5 with Resources. The brand
+            block takes its own full row until xl so no column wraps onto a second row
+            and leaves an empty band; at xl it joins the row as one more column. */}
+        <div className={`${stackBar ? "mt-12 " : ""}grid grid-cols-1 sm:grid-cols-2 ${distribution.actionPublic ? "lg:grid-cols-5 xl:grid-cols-6" : "lg:grid-cols-4 xl:grid-cols-5"} gap-10 mb-12`}>
+          <div className="sm:col-span-2 lg:col-span-full xl:col-span-1">
             <div className="flex items-center gap-2 mb-4">
               <Image src="/icon.svg" alt="" width={24} height={24} unoptimized />
               <span className="font-semibold">

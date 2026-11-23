@@ -392,7 +392,7 @@ unit_prop() { systemctl show -p "$2" --value "$1" 2>/dev/null; }
 
 gt_units() {
   local u p want
-  for u in gatetest-web gatetest-pull-deploy gatetest-tick gatetest-watches gatetest-estate-sweep gatetest-secrets-apply gatetest-db-backup gatetest-db-verify; do
+  for u in gatetest-web gatetest-pull-deploy gatetest-tick gatetest-watches gatetest-estate-sweep gatetest-self-scan gatetest-secrets-apply gatetest-db-backup gatetest-db-verify; do
     if ! systemctl cat "$u.service" >/dev/null 2>&1; then fail unit.installed "$u.service is not installed" "$u"; continue; fi
     [ "$(unit_prop "$u.service" User)" != "" ] && [ "$(unit_prop "$u.service" User)" != root ] && pass unit.user "$u runs as $(unit_prop "$u.service" User)" "$u" || fail unit.user "$u runs as root" "$u"
     for p in NoNewPrivileges=yes ProtectSystem=strict ProtectHome=yes PrivateTmp=yes PrivateDevices=yes ProtectKernelTunables=yes \

@@ -321,6 +321,11 @@ async function runDoctor(opts = {}) {
     record('info', 'GATETEST_API_KEY not set (optional: syncs your website dismissals into the noise model)');
   }
 
+  // ── 6d. Patch SLA (GT-S.18, Doctrine 15): the Node runtime against its floor ──
+  // The same pure verdict /api/platform-status serves (src/core/patch-sla.js). Postgres is the
+  // server's to report (`server_version` in platform-status), so it is not read here.
+  recordPatchSla(record);
+
   // ── 7. Disk space (lightweight check) ───────
   try {
     const diskCheck = trySh('df -h .', { cwd: projectRoot });
@@ -330,6 +335,20 @@ async function runDoctor(opts = {}) {
   } catch { /* error-ok — `df` is a nicety; the doctor report ships without the disk line */ }
 
   return { lines, summary, projectRoot };
+}
+
+/** Patch SLA line: ok / behind / breach, or the three-state "not checked" with the reason. */
+function recordPatchSla(record, opts = {}) {
+  const { computePatchBlock } = require('./patch-sla');
+  const { node } = computePatchBlock(opts);
+  if (node.state === 'ok') {
+    record('ok', `Node.js ${node.running} is at the patch floor ${node.floor}`);
+  } else if (node.state === 'not_checked') {
+    record('info', `patch SLA not checked for Node.js (${node.reason}); the floors file ships with the repo, not the npm package`);
+  } else {
+    // A warning either way: the exit code is the customer's prerequisites, not our patch clock.
+    record('warn', `Node.js ${node.running} is ${node.daysBehind} day(s) behind ${node.floor} (patch clock ${node.slaDays} days: ${node.state})`, `Install Node.js ${node.floor} or newer: https://nodejs.org`);
+  }
 }
 
 /**
@@ -374,4 +393,4 @@ function renderDoctor(result) {
   return out.join('\n');
 }
 
-module.exports = { runDoctor, renderDoctor, inspectGateWorkflow, inspectConfig };
+module.exports = { runDoctor, renderDoctor, inspectGateWorkflow, inspectConfig, recordPatchSla };

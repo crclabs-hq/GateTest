@@ -278,17 +278,15 @@ install -m 0755 "$APP_DIR/scripts/new-box/offbox-enroll.sh" /usr/local/sbin/gate
 serving_state_save   # before any installer touches caddy or the timers (lib-serving.sh)
 GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/deploy/install-pull-deploy.sh"
 GATETEST_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/deploy/install-secrets.sh"
-for u in tick watches estate-sweep; do
+for u in tick watches estate-sweep self-scan; do
   cp "$APP_DIR/scripts/deploy/systemd/gatetest-$u.service" "$APP_DIR/scripts/deploy/systemd/gatetest-$u.timer" "$SD/"
 done
 # The queue drain (GT-F.120) is a long-lived service, not a timer: installed here,
 # started with the tick timers once the app is serving (never before: it would
 # only log connection errors), and the tick timer stays as its sweeper.
 cp "$APP_DIR/scripts/deploy/systemd/gatetest-queue-drain.service" "$SD/"
-# Blue/green is not used on one box (the in-place drop-in restarts the single
-# unit), and its template would be a second, root-run copy of the web unit.
-rm -f -- "$SD/gatetest-web@.service"
-# install-secrets.sh chowns the vault directory to the template's User=root.
+# install-secrets.sh owns the vault directory by the web unit's User=; this
+# keeps it gatetest-owned and 0700 regardless.
 chown "$APP_USER:$APP_USER" /var/lib/gatetest/unit-env; chmod 0700 /var/lib/gatetest/unit-env
 install -d /etc/systemd/system/caddy.service.d
 printf '[Service]\nEnvironment=ACME_EMAIL=%s\nEnvironment=SITE_HOST=%s\n' "$ACME_EMAIL" "$SITE_HOST" > /etc/systemd/system/caddy.service.d/10-gatetest.conf

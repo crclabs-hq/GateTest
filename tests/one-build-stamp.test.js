@@ -30,6 +30,7 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 const { loadTsRoute, WEB } = require('./helpers/load-ts-route');
+const { loadHealthReader } = require('./helpers/platform-health-reader');
 
 const BUILD_INFO = path.join(WEB, 'app', 'data', 'build-info.json');
 const ENGINE_BUILD = path.join(WEB, 'app', 'lib', 'engine-build.js');
@@ -70,7 +71,7 @@ function loadPlatformStatus(consoleSchema = CONSOLE_FIXTURE) {
     '@/app/lib/tallrig-push-event-store': { lastTallrigDeploy: () => null },
     '@/app/lib/pull-deploy-status': { readLastPullDeploy: () => ({ result: 'unknown', reason: 'fixture' }) },
     '@/app/lib/db': { getDb: () => { throw new Error('no database in this fixture'); } },
-    '@/app/lib/health-deep': { getRequiredCheckResults: async () => ({}), composeHealth: require('../website/app/lib/health-composite.js').composeHealth },
+    '@/app/lib/platform-health-read': loadHealthReader(),
   }).GET;
 }
 
@@ -80,6 +81,8 @@ function loadStatus() {
     '@/app/lib/admin-auth': { isAdminRequestAsync: () => false },
     '@/app/lib/admin-signin-posture': { adminSigninPosture: () => ({ emails: false, usernames: false, password: false, note: 'fixture' }) },
     '@/app/lib/scan-worker': { isAuthorisedTick: () => false },
+    '@/app/lib/platform-health-read': loadHealthReader(),
+    '@/app/lib/db': { getDb: () => ({}) },
   }).GET;
 }
 
@@ -105,7 +108,7 @@ function writeFakeEngine() {
 
 function loadWebScanStream() {
   return loadTsRoute('app/api/web/scan/stream/route.ts', {
-    '@/app/lib/full-report-auth': { resolveFullReportAccess: async () => false },
+    '@/app/lib/full-report-auth': { resolveFullReportAccess: async () => false, checkFullReportAccessState: async () => ({ access: 'denied', reason: 'no_session' }) },
     '@/app/lib/web-runtime-gate': { gateRuntimeScan: async () => ({ status: 'unavailable', reason: 'not-configured' }) },
     '@/app/lib/ssrf-guard': { resolveAndValidateUrl: async (u) => ({ ok: true, url: new URL(u) }) },
     '@/app/lib/engine-entry-resolver.js': { resolveEngineEntry: () => engineFile },

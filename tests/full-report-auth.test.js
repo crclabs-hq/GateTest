@@ -3,7 +3,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { resolveFullReportAccess } = require('../website/app/lib/full-report-auth-core.js');
+const core = require('../website/app/lib/full-report-auth-core.js');
+const { resolveFullReportAccess } = core;
 
 test('admin request always gets fullReport, regardless of sessionId/Stripe', async () => {
   const result = await resolveFullReportAccess({
@@ -95,6 +96,31 @@ test('a non-string sessionId (e.g. client sends {sessionId: true}) is rejected b
 
 // ── defaultFetchStripeSession is exported for the .ts wrapper to use ────
 test('module exports defaultFetchStripeSession for production wiring', () => {
-  const core = require('../website/app/lib/full-report-auth-core.js');
   assert.equal(typeof core.defaultFetchStripeSession, 'function');
+});
+
+// ── a hung Stripe never hangs the request: bounded, then fail closed ────
+test('a hung Stripe lookup is destroyed at the timeout and the report stays locked (control: no hang, no pass)', async () => {
+  const http = require('node:http');
+  const https = require('node:https');
+  const orig = https.request;
+  const server = http.createServer(() => { /* never answers */ });
+  await new Promise((res) => server.listen(0, '127.0.0.1', res));
+  https.request = (opts, cb) => http.request({ ...opts, hostname: '127.0.0.1', port: server.address().port }, cb);
+  const origErr = console.error;
+  console.error = () => {};
+  try {
+    const t0 = Date.now();
+    const ok = await core.resolveFullReportAccess({
+      isAdmin: false, sessionId: 'cs_test_hung', stripeSecretKey: 'sk_test_x',
+      fetchStripeSession: (id, key) => core.defaultFetchStripeSession(id, key, 60),
+    });
+    assert.equal(ok, false);
+    assert.ok(Date.now() - t0 < 1500);
+  } finally {
+    console.error = origErr;
+    https.request = orig;
+    server.closeAllConnections();
+    await new Promise((res) => server.close(res));
+  }
 });

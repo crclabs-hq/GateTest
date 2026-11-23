@@ -120,7 +120,7 @@ class DuplicateCode extends BaseModule {
         // config lists reported as "duplicated code" (2026-08-18 audit
         // residue: string-collapse reporting). Require at least two lines
         // of actual logic in the window.
-        const CODE_LINE_RE = /\b(?:if|else|for|while|switch|return|function|def|class|import|export|const|let|var|await|async|try|catch|throw|new)\b|=>|[A-Za-z_$][\w$]*\s*\(/;
+        const CODE_LINE_RE = /\b(?:if|else|for|while|switch|return|function|def|class|import|export|const|let|var|await|async|try|catch|throw|new)\b|=>|(?<![\w$])[A-Za-z_$][\w$]*\s*\(/;
         const codeLines = window.filter(l => CODE_LINE_RE.test(l)).length;
         if (codeLines < 2) continue;
 
