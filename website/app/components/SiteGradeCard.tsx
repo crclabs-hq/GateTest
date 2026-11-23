@@ -19,7 +19,8 @@ import {
   renderGradeShareText,
 } from "@/app/lib/site-grade";
 import { completenessOf, partialPhrase } from "@/app/lib/health-score";
-import { GRADE_COLORS, PARTIAL_COLORS, type GradeCategoryKey, type SiteGrade, type SiteGradeCategory } from "./url-scan-flow-types";
+import { customerReason } from "@/app/lib/not-checked-copy";
+import { GRADE_COLORS, gradeBandClasses, type GradeCategoryKey, type SiteGrade, type SiteGradeCategory } from "./url-scan-flow-types";
 
 // site-grade.js is untyped JS, so its key list reads as string[] here; pin it to the key type.
 const CATEGORY_IDS = CATEGORIES as readonly GradeCategoryKey[];
@@ -32,6 +33,11 @@ interface SiteGradeCardProps {
   /** The result's permalink (the `?s=` link), read when the copy button is pressed. */
   getShareUrl: () => string;
 }
+
+/** A category that did not run is the amber band (a passing grade over missing checks), via the one helper. */
+const NOT_RUN = gradeBandClasses("C", "partial");
+/** The neutral band for a result with no grade, from the one helper. */
+const NOT_GRADED = gradeBandClasses(null, "none");
 
 function CategoryTile({ id, category, top }: { id: GradeCategoryKey; category: SiteGradeCategory; top: string[] }) {
   const colors = category.grade ? GRADE_COLORS[category.grade] : null;
@@ -47,7 +53,7 @@ function CategoryTile({ id, category, top }: { id: GradeCategoryKey; category: S
             {category.grade}
           </span>
         ) : (
-          <span className="text-xs font-medium rounded-full px-2.5 py-1 bg-slate-100 text-slate-700 ring-1 ring-inset ring-slate-200">
+          <span className={`text-xs font-medium rounded-full px-2.5 py-1 ring-1 ring-inset ${NOT_RUN.bg} ${NOT_RUN.text} ${NOT_RUN.ring}`}>
             Not checked
           </span>
         )}
@@ -64,7 +70,7 @@ function CategoryTile({ id, category, top }: { id: GradeCategoryKey; category: S
           )}
         </>
       ) : (
-        <p className="mt-2 text-xs text-muted">Not checked: {category.reason}</p>
+        <p className="mt-2 text-xs text-muted">Not checked: {customerReason(category.reason)}</p>
       )}
       <p className="mt-2 text-2xs leading-snug text-muted/80">{CATEGORY_MEASURES[id]}</p>
     </li>
@@ -79,7 +85,7 @@ export function SiteGradeCard({ siteGrade: raw, targetUrl, scannedAt, getShareUr
 
 function MalformedGrade() {
   return (
-    <section aria-labelledby="site-grade-heading" className="rounded-3xl border border-border bg-slate-50 p-6 ring-1 ring-slate-200">
+    <section aria-labelledby="site-grade-heading" className={`rounded-3xl border border-border p-6 ring-1 ${NOT_GRADED.bg} ${NOT_GRADED.ring}`}>
       <h2 id="site-grade-heading" className="text-xl font-bold text-foreground">Website grade</h2>
       <p className="text-sm text-muted mt-1">Not graded: this result carried no valid grade.</p>
     </section>
@@ -93,8 +99,7 @@ function ValidSiteGradeCard({ siteGrade, targetUrl, scannedAt, getShareUrl }: Om
   // never green; a failing D/F keeps rose.
   const completeness = completenessOf({ totalModules: siteGrade.totalCategories, checkedModules: siteGrade.checkedCount, notChecked: siteGrade.notChecked });
   const partial = completeness.state === "partial" && siteGrade.grade !== null;
-  const failing = siteGrade.grade === "D" || siteGrade.grade === "F";
-  const colors = siteGrade.grade ? (partial && !failing ? PARTIAL_COLORS : GRADE_COLORS[siteGrade.grade]) : null;
+  const colors = siteGrade.grade ? gradeBandClasses(siteGrade.grade, completeness.state) : null;
   const day = typeof scannedAt === "string" ? scannedAt.slice(0, 10) : "";
 
   async function copyShareText() {
@@ -111,7 +116,7 @@ function ValidSiteGradeCard({ siteGrade, targetUrl, scannedAt, getShareUrl }: Om
   return (
     <section
       aria-labelledby="site-grade-heading"
-      className={`rounded-3xl border border-border p-6 sm:p-8 ring-1 ${colors ? `${colors.bg} ${colors.ring}` : "bg-slate-50 ring-slate-200"}`}
+      className={`rounded-3xl border border-border p-6 sm:p-8 ring-1 ${colors ? `${colors.bg} ${colors.ring}` : `${NOT_GRADED.bg} ${NOT_GRADED.ring}`}`}
     >
       <div className="flex flex-col sm:flex-row sm:items-center gap-6">
         <div className="flex items-center gap-4 shrink-0">
@@ -123,7 +128,7 @@ function ValidSiteGradeCard({ siteGrade, targetUrl, scannedAt, getShareUrl }: Om
               {siteGrade.grade}
             </span>
           ) : (
-            <span className="inline-flex items-center justify-center w-20 h-20 rounded-2xl text-3xl font-bold bg-slate-200 text-slate-700" aria-label="Not graded">
+            <span className="inline-flex items-center justify-center w-20 h-20 rounded-2xl text-3xl font-bold bg-white/10 text-slate-200" aria-label="Not graded">
               ?
             </span>
           )}

@@ -1,4 +1,5 @@
 import { proof, NOT_CHECKED } from "./home-data";
+import { moduleLabel } from "@/app/lib/module-label";
 
 /**
  * Three answers, never a silent pass (CLAUDE.md Doctrine 1 and 6). Each plate
@@ -15,7 +16,7 @@ export function HomeAnswers() {
           <div className="hm-plate">
             <h3><i className="hm-orb" aria-hidden="true" />Passed</h3>
             <p>The check ran on your code and found nothing.</p>
-            <code>{ex.passed.module}, on NodeGoat</code>
+            <code>{moduleLabel(ex.passed.module)}, on NodeGoat</code>
           </div>
           <div className="hm-plate" data-finding>
             <h3 className="hm-h3-found"><i className="hm-found-mark" aria-hidden="true" />Found</h3>
@@ -30,7 +31,7 @@ export function HomeAnswers() {
                 : "The check could not run. It is named, never counted as a pass."}
             </p>
             <code>
-              {NOT_CHECKED.module}
+              {moduleLabel(NOT_CHECKED.module)}
               {NOT_CHECKED.kind === "deferred" ? `, deferred in the ${ex.suite} suite` : ""}
             </code>
           </div>
