@@ -21,6 +21,9 @@ import { HomeHow } from "./components/home/HomeHow";
 import { HomeReport } from "./components/home/HomeReport";
 import { HomeCompare } from "./components/home/HomeCompare";
 import { HomeComing } from "./components/home/HomeComing";
+import { HomeTeam } from "./components/home/HomeTeam";
+import { HomeEnterprise } from "./components/home/HomeEnterprise";
+import { HomeFollow } from "./components/home/HomeFollow";
 
 /**
  * Homepage, glossy finish (DESIGN.md; the approved draft of 2026-11-16, hero
@@ -33,10 +36,10 @@ import { HomeComing } from "./components/home/HomeComing";
  *
  * Agency build 2026-11-24 (Craig: "100K agency architectural build").
  * Sections, in order: hero + scan form + the NodeGoat result, proof bar,
- * check names, products, held at the gate (the real scan), the finding
+ * check names, products, wherever you are (first scan, team, organisation), held at the gate (the real scan), the finding
  * explained, what it catches, how it works, the real report, three answers,
  * run it yourself, where it runs (integrations), compare, numbers plate,
- * precision and questions, coming next, pricing (sales open only), closing band.
+ * precision and questions, the enterprise band, coming next, follow the build, pricing (sales open only), closing band.
  * The sample report image of the approved draft is not
  * here: it is a design of a page that is not built and prints figures that
  * are not measured (no mock data, Craig 2026-11-16).
@@ -50,6 +53,7 @@ export default function Home() {
       <HomeProofBar />
       <HomeMarquee />
       <HomeProducts />
+      <HomeTeam />
       <HomeHeld />
       <HomeProof />
       <HomeCatches />
@@ -63,7 +67,9 @@ export default function Home() {
       <HomeCompare />
       <HomeNumbers />
       <HomeCorpus />
+      <HomeEnterprise />
       <HomeComing />
+      <HomeFollow />
       <HomePricing />
       <HomeCloser />
     </main>

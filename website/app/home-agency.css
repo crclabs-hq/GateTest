@@ -113,3 +113,35 @@
   .hm-prod-card:hover, .hm-soon-card:hover { transform: none; }
 }
 .hm-hero-proof .hm-found-mark { margin-top: 7px; }
+
+/* ── wherever you are / enterprise band / follow the build ─────────── */
+.hm-h2.hm-h2-wide { max-width: 22ch; }
+.hm-team, .hm-ent, .hm-follow { background: radial-gradient(900px 520px at 90% 40%, color-mix(in srgb, var(--blue-mark) 18%, transparent) 0, transparent 62%); }
+.hm-team-grid, .hm-ent-grid, .hm-follow-grid { list-style: none; margin: clamp(32px, 4vw, 56px) 0 0; padding: 0; display: grid; gap: clamp(12px, 1.4vw, 20px); grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.hm-team-card, .hm-follow-card { display: flex; flex-direction: column; padding: 30px clamp(22px, 2.2vw, 34px) 28px; border-radius: 24px; }
+.hm-ent-card { padding: 26px clamp(22px, 2.2vw, 32px) 28px; border-radius: 22px; }
+.hm-team-card h3, .hm-ent-card h3, .hm-follow-card h3 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -0.025em; line-height: 1.15; background: var(--g-text); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; color: transparent; padding-bottom: 0.06em; }
+.hm-ent-card h3 { font-size: 21px; }
+.hm-team-card > p, .hm-ent-card p, .hm-follow-card > p { margin: 12px 0 0; font-size: 16.5px; line-height: 1.5; color: var(--ink-2); }
+.hm-team-art { position: relative; margin: 20px 0 0; padding: 16px 16px 14px; border: 1px solid var(--line-2); border-radius: 16px; background: var(--panel); min-width: 0; }
+.hm-team-art .hm-copy { position: absolute; top: 10px; right: 10px; }
+.hm-team-cmd { display: block; padding-right: 64px; font: 13.5px/1.5 var(--font-mono); color: var(--ink); overflow-wrap: anywhere; }
+.hm-team-cmd b { color: var(--sky); font-weight: 400; margin-right: 6px; }
+.hm-team-out { display: flex; align-items: center; gap: 10px; margin: 14px 0 0; font-size: 15.5px; font-weight: 600; color: var(--found-hot); }
+.hm-team-find { margin: 10px 0 0; font-size: 14.5px; line-height: 1.45; color: var(--ink); }
+.hm-team-find b { display: block; font-weight: 500; }
+.hm-team-find code { display: block; margin-top: 2px; font: 13px var(--font-mono); color: var(--ink-2); overflow-wrap: anywhere; }
+.hm-team-art small { display: block; margin-top: 12px; font-size: 13.5px; line-height: 1.4; color: var(--ink-2); }
+.hm-team-dl { display: grid; gap: 0; padding: 4px 16px; }
+.hm-team-dl > div { padding: 11px 0; }
+.hm-team-dl > div + div { border-top: 1px solid var(--line); }
+.hm-team-dl dt { font-size: 15.5px; font-weight: 600; color: var(--ink); }
+.hm-team-dl dd { margin: 3px 0 0; font-size: 14.5px; line-height: 1.45; color: var(--ink-2); }
+.hm-team-dl code, .hm-follow-cmd { font: 13px var(--font-mono); color: var(--ink); overflow-wrap: anywhere; }
+.hm-follow-cmd { display: block; margin-top: 16px; padding: 10px 14px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--panel); }
+.hm-follow-card form { margin-top: 18px; max-width: none; }
+.hm-follow-card form label, .hm-follow-card form p { color: var(--ink-2); }
+.hm-team-card .hm-prod-cta, .hm-follow-card .hm-prod-cta { display: inline-flex; align-items: center; min-height: 44px; margin-top: auto; padding-top: 18px; color: var(--sky); text-decoration: none; }
+.hm-ent-ctas { margin-top: clamp(28px, 3vw, 44px); }
+@media (max-width: 1100px) { .hm-team-grid, .hm-ent-grid, .hm-follow-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .hm-team-grid, .hm-ent-grid, .hm-follow-grid { grid-template-columns: minmax(0, 1fr); } }
