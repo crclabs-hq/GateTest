@@ -97,6 +97,86 @@ function isNonUserFacingPage(relPath) {
   return isIllustrationPath(norm) || HARNESS_DIR_RE.test(norm);
 }
 
+// E-mail templates. A message is rendered into the recipient's mail client,
+// which owns the language of what it shows: there is no browser and no screen
+// reader reading `<html lang>` off it. A directory NAME is not evidence (a real
+// page lives at `app/(marketing)/email/page.tsx`, `site/email/index.html`,
+// `mailer/index.html`), so a file is an e-mail only when it sits under an
+// e-mail-style directory AND its own content says so (Doctrine 5: segments).
+const EMAIL_TEMPLATE_DIR_RE = /(^|\/)(?:e-?mails?|mails?|mailers?|(?:e-?)?mail[-_]?templates?)\//i;
+// Imports are read by a linear scan, never `[^}]*` over the file: an
+// unterminated `import {` repeated 100k times restarted a scan to end of file
+// at each one (78.8 s on 980 KB, measured). Bounds: at most IMPORT_CAP
+// `import` words examined (a template's imports sit at the top), a specifier
+// list of at most IMPORT_SPEC_CAP characters that must close with `}` and be
+// followed by `from` and a quoted package of at most 200 characters.
+const IMPORT_CAP = 200;
+const IMPORT_SPEC_CAP = 2048;
+
+/**
+ * `import [Default,] { specifiers } from 'pkg'` statements in `text`, as
+ * `{ spec, from }`. `import type {…}`, `import * as`, `require` and anything
+ * unterminated within the caps are not imports here.
+ *
+ * @param {string} text
+ * @returns {{spec: string, from: string}[]}
+ */
+function readImports(text) {
+  const out = [];
+  let at = 0;
+  for (let n = 0; n < IMPORT_CAP; n++) {
+    at = text.indexOf('import', at);
+    if (at === -1) break;
+    let j = at + 6;
+    at = j;
+    if (/[\w$.]/.test(text[at - 7] || '')) continue;
+    const head = text.slice(j, j + 300);
+    const m = /^\s*(?:[\w$]{1,100}\s{0,20},\s{0,20})?\{/.exec(head);
+    if (!m) continue;
+    j += m[0].length;
+    const close = text.slice(j, j + IMPORT_SPEC_CAP + 1).indexOf('}');
+    if (close === -1 || close > IMPORT_SPEC_CAP) continue;
+    const tail = /^\s{0,20}from\s{0,20}(['"])([^'"\n]{1,200})\1/.exec(text.slice(j + close + 1, j + close + 260));
+    if (tail) out.push({ spec: text.slice(j, j + close), from: tail[2] });
+  }
+  return out;
+}
+
+/** Local name `Html` is imported under from `pkgTest`-matching packages, or ''. */
+function importedHtmlName(text, pkgTest) {
+  for (const imp of readImports(text)) {
+    if (!pkgTest(imp.from)) continue;
+    const spec = /(?:^|,)\s{0,20}Html(?:\s{1,20}as\s{1,20}([\w$]{1,100}))?\s{0,20}(?=,|$)/.exec(imp.spec);
+    if (spec) return spec[1] || 'Html';
+  }
+  return '';
+}
+
+const MAIL_LIBRARY_RE = /^(?:@react-email\/(?:components|html)|react-email|jsx-email|@jsx-email\/all)$/;
+function rendersMailHtml(text) {
+  const name = importedHtmlName(text, (pkg) => MAIL_LIBRARY_RE.test(pkg));
+  return !!name && new RegExp(`<${name.replace(/\$/g, '\\$')}(?=[\\s>/])`).test(text);
+}
+// Outlook conditional comments, `mso-*` CSS and the VML namespace appear only
+// in HTML written for mail clients.
+const EMAIL_CLIENT_RE = /<!--\[if[^\]]{0,200}\bmso\b|\bmso-table-[lr]space\b|xmlns:v\s*=\s*["']urn:schemas-microsoft-com:vml/i;
+
+/**
+ * True when `relPath` is an e-mail template: under an e-mail-style directory
+ * and carrying one signal of its own (a mail library's Html component rendered as the root, mail-
+ * client markup, or a table layout with no script and no stylesheet link).
+ *
+ * @param {string} relPath
+ * @param {string} content - the file's text
+ */
+function isEmailTemplate(relPath, content) {
+  if (!relPath || !EMAIL_TEMPLATE_DIR_RE.test(String(relPath).replace(/\\/g, '/'))) return false;
+  const text = String(content || '');
+  if (rendersMailHtml(text) || EMAIL_CLIENT_RE.test(text)) return true;
+  const tables = (text.match(/<table[^>]{0,500}\b(?:cellpadding|cellspacing|role\s*=\s*["']presentation)/gi) || []).length;
+  return tables >= 2 && !/<script[\s>]/i.test(text) && !/<link[^>]{1,500}rel\s{0,10}=\s{0,10}["']?stylesheet/i.test(text);
+}
+
 /**
  * A single-page-app SHELL: a full HTML document whose body is only the mount
  * point the framework renders into (`<app-root>`, `<div id="root">`,
@@ -289,6 +369,9 @@ function scanInventory(projectRoot, pathFilter = null) {
 module.exports = {
   isIllustrationPath,
   isNonUserFacingPage,
+  isEmailTemplate,
+  importedHtmlName,
+  EMAIL_TEMPLATE_DIR_RE,
   isSpaShell,
   isScriptCarrier,
   isImageRenderer,
