@@ -44,6 +44,7 @@ const crypto = require('crypto');
 const { defaultBranchName } = require('./diff-scope');
 const { merjaxEnv } = require('./git-host-config');
 const { resendUndeliveredVerdict, validEventId } = require('./gluecron-callback');
+const { duplicateAnswer } = require('./events-push-duplicate');
 const { findPullRequestForHead, isRerequest } = require('./scan-pr-lookup');
 const { SUPERSEDES_MAX_LEN, QUEUE_REASON_MAX_LEN } = require('./scan-queue-store');
 
@@ -399,6 +400,8 @@ async function processPushEvent({
     // here (capped), so a transient refusal cannot block a merge for good.
     const resend = await resendUndeliveredVerdict({ eventId: payload.eventId, repository: payload.repository, sha: payload.sha, sql, queueStore, env, fetchImpl });
     const body = { duplicate: true, eventId: payload.eventId };
+    // The stored verdict or state, for the same repository only (events-push-duplicate.js).
+    Object.assign(body, await duplicateAnswer({ eventId: payload.eventId, repository: payload.repository, sql, queueStore }));
     if (resend.resent || resend.reason === 'resend-cap' || resend.status) body.callback = resend.resent ? 'delivered' : 'undelivered';
     return { status: 200, body };
   }

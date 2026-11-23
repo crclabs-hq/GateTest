@@ -22,6 +22,7 @@
 
 const { bandOf, bandInfo } = require('./severity-map');
 const { budgetDeferredNamesOf } = require('./gate-verdict');
+const { customerRuleId } = require('./not-checked-copy');
 
 /** The free hosted run's name in every sentence a visitor reads. */
 const FREE_SUITE_LABEL = 'free suite';
@@ -79,7 +80,7 @@ function shapeFinding(f) {
   const info = bandInfo(band);
   return {
     module: String(f.module || 'unknown'),
-    rule: String(f.rule || f.module || 'unknown'),
+    rule: customerRuleId(f.rule, f.module) || 'unknown',
     band,
     severity: info.apiSeverity,
     file: f.file || null,

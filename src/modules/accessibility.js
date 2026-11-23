@@ -479,6 +479,44 @@ class AccessibilityModule extends BaseModule {
     return new RegExp(`\\b(?:for|htmlFor)\\s*=\\s*\\{?\\s*["'\`]${esc}["'\`]|aria-labelledby\\s*=\\s*\\{?\\s*["'\`][^"'\`]*\\b${esc}\\b|getElementById\\(\\s*["'\`]${esc}["'\`]|querySelector(?:All)?\\(\\s*["'\`][^"'\`]*#${esc}\\b`).test(text);
   }
 
+  /**
+   * `<Shell id="x" label="Y"><textarea id="x" /></Shell>`: the control's id is
+   * handed to a wrapper that renders the `<label htmlFor>` itself (Nyilo's
+   * FieldShell, 2 sites). Answers 'labelled' only when the nearest open
+   * uppercase component names the control's own id in a prop AND its definition
+   * (this file or a relative import) renders `<label htmlFor={thatProp}>`;
+   * 'unverified' when the wrapper carries the id and a label prop but its
+   * definition cannot be read here; null otherwise.
+   */
+  _wrapperLabelsId(behind, literalId, content, ctx) {
+    if (!literalId) return null;
+    const opens = [...behind.matchAll(/<([A-Z][\w$.]*)\b/g)];
+    for (let k = opens.length - 1; k >= 0; k--) {
+      const name = opens[k][1];
+      const rest = behind.slice(opens[k].index);
+      if (rest.includes(`</${name}>`)) continue;
+      const tagEnd = rest.search(/[^=]>/);
+      const openTag = tagEnd >= 0 ? rest.slice(0, tagEnd + 2) : rest;
+      if (/\/>\s*$/.test(openTag)) continue;
+      if (!/(^|[\s{])label\s*=/.test(openTag)) return null;
+      const esc = literalId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const prop = new RegExp(`(?:^|\\s)([A-Za-z_$][\\w$]*)\\s*=\\s*(?:"${esc}"|'${esc}'|\\{\\s*["'\`]${esc}["'\`]\\s*\\})`).exec(openTag);
+      if (!prop) return null;
+      const def = ctx && ctx.collapse ? this._resolveComponent(name, content, ctx) : null;
+      if (!def) return 'unverified';
+      const attr = prop[1].replace(/[$]/g, '\\$&');
+      // Comments out first: a commented-out label renders nothing. Then the label must be UNCONDITIONAL: one
+      // behind `&&`, `||`, `??` or a ternary branch is shown only sometimes, so it is not verified.
+      const body = def.body.replace(/\/\*[\s\S]*?\*\/|(^|[^:])\/\/[^\n]*/g, (c, lead) => (lead || '') + ' ');
+      const labelRe = new RegExp(`<label\\b[^>]*\\bhtmlFor\\s*=\\s*\\{\\s*(?:props\\.)?${attr}\\s*\\}`);
+      const hit = labelRe.exec(body);
+      if (!hit) return null;
+      const lead = body.slice(Math.max(0, hit.index - 60), hit.index).replace(/[\s(]+$/, '');
+      return /(?:&&|\|\||\?\?|\?|:)$/.test(lead) ? 'unverified' : 'labelled';
+    }
+    return null;
+  }
+
   _openLabelledComponent(behind) {
     const opens = [...behind.matchAll(/<([A-Z][\w$.]*)\b/g)];
     for (let k = opens.length - 1; k >= 0; k--) {
@@ -586,7 +624,9 @@ class AccessibilityModule extends BaseModule {
       const idNamesLabel = Boolean(idMatch) && (literalId == null || this._idIsReferenced(literalId, contentNoComments));
       const idUnreferenced = Boolean(idMatch) && !idNamesLabel;
 
-      const hasLabel = isNestedInLabel || hasLabelProp || inLabelledRenderProp ||
+      const wrapper = !isComponent && literalId
+        ? this._wrapperLabelsId(contentNoComments.slice(Math.max(0, pos - 1500), pos), literalId, content, ctx) : null;
+      const hasLabel = isNestedInLabel || hasLabelProp || inLabelledRenderProp || wrapper === 'labelled' ||
                        /aria-label\s*[={]/i.test(snippet) ||
                        /aria-labelledby\s*[={]/i.test(snippet) ||
                        // A native control's title is its accessible name of last
@@ -637,12 +677,13 @@ class AccessibilityModule extends BaseModule {
         // unchanged code the day the engine learns to read them.
         // …and an input whose only "label" is an id nothing points at, which
         // the check accepted until 2026-10-04.
-        ...(isComponent || tagName !== 'input' || idUnreferenced || hiddenAtRender || splicedAttrs || FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
+        ...(isComponent || tagName !== 'input' || idUnreferenced || wrapper === 'unverified' || hiddenAtRender || splicedAttrs || FRAGMENT_PATH_RE.test(relPath.replace(/\\/g, '/')) ? { severity: 'warning' } : {}),
         file: relPath,
         ...where,
         message: (isComponent
           ? `<${startMatch[0].slice(1)} /> has no label, aria-label or aria-labelledby prop — cannot verify that this component labels itself (unknown component)`
           : (tagName === 'input' ? `Input (type="${type}") missing accessible label` : `<${tagName}> missing accessible label`))
+          + (wrapper === 'unverified' ? ' — its id is passed to a wrapper component that may render the label, but the wrapper is not defined in this repo, so this is not verified' : '')
           + (hiddenAtRender ? ' — hidden at render (display:none), so not in the accessibility tree until a script shows it' : '')
           + (splicedAttrs ? ' — its attributes are spliced in by the template engine, so its id and label come from the template that renders it' : ''),
         suggestion: isComponent
@@ -754,7 +795,7 @@ class AccessibilityModule extends BaseModule {
       const m = defRe.exec(text);
       const first = /<(?:input|select|textarea)\b/.exec(text);
       const idx = m ? m.index + m[0].indexOf(name) : (first ? first.index : 0);
-      return { rel: repoRelative(projectRoot, abs), line: lineLocator(text)(idx).line, rendersInput: Boolean(first) };
+      return { rel: repoRelative(projectRoot, abs), line: lineLocator(text)(idx).line, rendersInput: Boolean(first), body: text.slice(idx, idx + 2500) };
     };
     if (defRe.test(content)) return locate(file, content);
 

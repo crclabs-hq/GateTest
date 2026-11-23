@@ -32,6 +32,7 @@ const { resolveAndValidateUrl } = require("@/app/lib/ssrf-guard") as {
   resolveAndValidateUrl: (input: string) => Promise<{ ok: true; url: URL } | { ok: false; reason: string }>;
 };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
+import { publicError } from "@/app/lib/api-error";
 
 // GT-F.43: the per-request session auth validator, ONE definition imported by
 // all four hosted URL-scan routes (web + wp, JSON + stream).
@@ -203,9 +204,8 @@ export async function POST(req: NextRequest) {
     process.exitCode = previousExitCode;
     // Best-effort cleanup
     try { fs.rmSync(workspace, { recursive: true, force: true }); } catch { /* error-ok — temp workspace cleanup; a leftover dir cannot change the scan result */ }
-    const msg = err instanceof Error ? err.message : "Unexpected scan failure";
     return NextResponse.json(
-      { error: `Scan failed: ${msg}. Please try again or contact support.` },
+      publicError(err, "scan_failed", "wp scan"),
       { status: 500 }
     );
   } finally {
