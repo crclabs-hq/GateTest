@@ -32,7 +32,7 @@
 const zlib = require("node:zlib");
 const { githubCredential, bearerHeaderFor, bearerHeaderForRedirect } = require("./host-credential");
 const { readWithRetry } = require("./host-read");
-const { TarStreamParser, field, octal, looksBinary } = require("./tar-stream-parse");
+const { TarStreamParser, snapshotDigestsComplete, field, octal, looksBinary } = require("./tar-stream-parse");
 
 const DEFAULT_MAX_BYTES = 40 * 1024 * 1024; // compressed archive cap
 const DEFAULT_MAX_FILE_BYTES = 1024 * 1024; // single-file cap (matches GitHub Contents API's 1 MB)
@@ -455,6 +455,9 @@ async function streamArchive(res, parser, maxDownloadBytes, label, ac) {
 }
 
 function archiveWarning(p, maxFiles, maxRetainedBytes) {
+  if (p.endMissing) {
+    return "The repository archive ended without its end-of-archive marker, so it may have been cut short — the files read are real, but a file missing from it is not proven absent or unchanged; the remainder was not checked.";
+  }
   if (!p.truncated) return null;
   if (p.truncatedBy === "bytes") {
     return `Repository text is over the ${maxRetainedBytes}-byte retained limit — snapshot kept ${p.contents.size} text files; findings in the rest are not reported.`;
@@ -496,7 +499,7 @@ async function fetchGluecronArchiveSnapshot(owner, repo, ref, opts = {}) {
     await streamArchive(got.response, parser, maxDownloadBytes, label, ac);
     const warning = archiveWarning(parser, maxFiles, maxRetainedBytes);
     // `digests`: sha256 of every text file the archive carried, kept or not (tar-stream-parse.js).
-    return { paths: parser.paths, contents: parser.contents, digests: parser.digests, truncated: parser.truncated, warning, skipped: parser.skipped, oversizeDigests: parser.oversizeDigests, oversizeSizes: parser.oversizeSizes, source: "gluecron-archive" };
+    return { paths: parser.paths, contents: parser.contents, digests: parser.digests, truncated: parser.truncated, endMissing: parser.endMissing, warning, skipped: parser.skipped, oversizeDigests: parser.oversizeDigests, oversizeSizes: parser.oversizeSizes, source: "gluecron-archive" };
   } finally {
     clearTimeout(timer);
   }
@@ -507,6 +510,7 @@ module.exports = {
   parseTar,
   tarballUrl,
   fetchGluecronArchiveSnapshot,
+  snapshotDigestsComplete,
   gluecronArchiveUrl,
   fetchPublicGitlabSnapshot,
   gitlabTarballUrl,

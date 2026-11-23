@@ -127,7 +127,7 @@ export function buildNextActions(p: OverviewPanels): NextAction[] {
       mark: "blocker",
       gatePath: true,
       title: "No push can reach the gate",
-      detail: `${p.deliveries.value.down}. Set the Gluecron emitter secret or the GitHub App credentials.`,
+      detail: `${p.deliveries.value.down}. Set the Merjax emitter secret or the GitHub App credentials.`,
       verb: "Set secret",
       href: secretHref("MERJAX_EMITTER_SECRET"),
     });

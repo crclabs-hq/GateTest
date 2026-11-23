@@ -118,22 +118,36 @@ async function failure(opts = {}, ref = SHA) {
 }
 
 describe('a failed git-host read keeps its real reason', () => {
-  it('metadata 200 + tree 401: the credential was rejected, and it is OUR configuration', async () => {
+  it('metadata 200 + tree 401 on OUR token: server_credential_rejected, retryable, operator signal, never the customer\'s fault', async () => {
     hostWorld = (m, p) => (p === META ? { status: 200, body: { default_branch: 'main' } } : { status: 401, body: { error: 'bad token' } });
     const err = await failure();
     assert.strictEqual(err.code, 'git-host-read-failed');
-    assert.strictEqual(err.kind, 'credential_rejected');
+    assert.strictEqual(err.kind, 'server_credential_rejected');
+    assert.strictEqual(err.retryable, true);
     assert.strictEqual(err.httpStatus, 401);
-    assert.match(err.message, /rejected our credential for acme\/app \(HTTP 401\).*our configuration, not your repository/i);
-    assert.doesNotMatch(err.message, /ref not found/);
+    assert.match(err.message, /own access to the git host was refused.*on our side, not a problem with your repository or your credentials/i);
+    assert.doesNotMatch(err.message, /rejected the credential supplied|ref not found/);
+    assert.ok(logged.some((l) => /^\[operator-signal\] git-host-server-credential-rejected target=acme\/app status=401/.test(l)), 'the operator signal was raised');
     assert.ok(!everyString(err.message).includes(TOKEN), 'no token in any string');
     assert.ok(!logged.join('\n').includes(TOKEN));
   });
 
-  it('403 is also a rejected credential', async () => {
+  it('CONTROL: the same 401 on the CUSTOMER credential (withoutServerCredential) is terminal credential_rejected, with no operator signal', async () => {
+    hostWorld = (m, p) => (p === META ? { status: 200, body: { default_branch: 'main' } } : { status: 401, body: { error: 'bad token' } });
+    const { loadRepoFiles, withoutServerCredential } = loadClient();
+    const err = await withoutServerCredential('gluecron', TOKEN, () => loadRepoFiles('acme', 'app', SHA, TOKEN, { host: 'gluecron', maxBlobReads: 0 })).then(() => null, (e) => e);
+    assert.ok(err, 'expected loadRepoFiles to throw');
+    assert.strictEqual(err.kind, 'credential_rejected');
+    assert.strictEqual(err.retryable, false);
+    assert.match(err.message, /rejected the credential supplied for acme\/app \(HTTP 401\)/);
+    assert.ok(!logged.some((l) => /operator-signal/.test(l)), 'a customer credential refusal is not an operator problem');
+    assert.ok(!everyString(err.message).includes(TOKEN));
+  });
+
+  it('403 on our token is also server_credential_rejected', async () => {
     hostWorld = () => ({ status: 403, body: {} });
     const err = await failure();
-    assert.strictEqual(err.kind, 'credential_rejected');
+    assert.strictEqual(err.kind, 'server_credential_rejected');
     assert.strictEqual(err.httpStatus, 403);
   });
 
@@ -184,10 +198,10 @@ describe('a failed git-host read keeps its real reason', () => {
     assert.strictEqual(err.message, 'repository or ref not found (check the owner, name and ref)');
   });
 
-  it('metadata 401 after a tree 404: the credential is rejected', async () => {
+  it('metadata 401 after a tree 404 on our token: server_credential_rejected', async () => {
     hostWorld = (m, p) => (p === META ? { status: 401, body: {} } : { status: 404, body: {} });
     const err = await failure();
-    assert.strictEqual(err.kind, 'credential_rejected');
+    assert.strictEqual(err.kind, 'server_credential_rejected');
     assert.strictEqual(err.httpStatus, 401);
   });
 });

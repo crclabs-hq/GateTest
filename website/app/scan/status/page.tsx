@@ -10,7 +10,7 @@ import { ScanFeedback } from "@/app/components/ScanFeedback";
 import LiveScanTerminal from "@/app/components/LiveScanTerminal";
 import REGISTRY_MODULES from "@/app/lib/mcp-remote-modules.json";
 import { extractIssuesFromModules, type UnparseableIssue } from "@/app/lib/issue-extractor";
-import { FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { useSalesStatus } from "@/app/components/useSalesStatus";
 import { refHeaders } from "@/app/lib/adoption-client";
 import { decideScanLink, paramsFromSearch } from "./scan-link";
@@ -464,8 +464,8 @@ export default function ScanStatus() {
               <div className="p-5 rounded-xl border border-border bg-[var(--surface-solid)]text-center">
                 <p className="text-sm text-muted mb-4">
                   {params.tier === "quick"
-                    ? `Passed the Quick Scan. Want to go deeper with the ${FULL_SCAN_MODULES}-module Full Scan?`
-                    : `Clean across the ${FULL_SCAN_MODULES}-module repository suite.`}
+                    ? `Passed the Quick Scan. Want to go deeper with the ${HOSTED_FULL_SCAN_MODULES}-module Full Scan?`
+                    : `Clean across the ${HOSTED_FULL_SCAN_MODULES}-module repository suite.`}
 
                 </p>
                 <div className="flex flex-col sm:flex-row gap-3 justify-center">

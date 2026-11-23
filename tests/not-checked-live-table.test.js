@@ -155,9 +155,12 @@ for (const [module, expected] of Object.entries(TABLE)) {
         const msg = ncOf(r)[0].message;
         if (BLOCKED.has(c)) assert.match(msg, /rate-limited|bot challenge/, `${module} on ${c}: a refusal names itself`);
         else if (['consoleErrors', 'formTesting', 'designSystemCompliance'].includes(module)) {
-          assert.match(msg, /the start page did not load \(/, `${module} on ${c}`);
+          assert.match(msg, /the start page did not load/, `${module} on ${c}`);
           if (c === 'e500') assert.match(msg, /HTTP 500/);
-          if (c === 'refused') assert.match(msg, /ERR_CONNECTION_REFUSED/);
+          if (c === 'refused') {
+            assert.doesNotMatch(msg, /ERR_CONNECTION_REFUSED/, 'the browser error text is not part of the sentence');
+            assert.match(ncOf(r)[0].diagnostic, /ERR_CONNECTION_REFUSED/);
+          }
         }
       }
     }

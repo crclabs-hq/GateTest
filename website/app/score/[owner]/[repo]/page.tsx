@@ -7,6 +7,7 @@
  * Embeddable badge available at /api/score?owner=X&repo=Y&format=badge
  */
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { SITE_URL } from "@/app/lib/site-url";
 import { publicScoreFor, noPublicScore } from "@/app/lib/public-score";
 import { canonicalScanHost, SCAN_HOSTS } from "@/app/lib/scan-history-store";
@@ -77,6 +78,11 @@ function GradeRing({ score, grade, color }: { score: number; grade: string; colo
   );
 }
 
+// A well-formed owner and repo: the characters a git host allows in a name, 1-100 long, never `.` or `..`.
+// Anything else (an encoded path, markup, a very long string) is a 404, not a page that prints it back.
+const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
+const isName = (v: string) => NAME.test(v) && v !== "." && v !== "..";
+
 export default async function ScorePage({
   params,
   searchParams,
@@ -86,6 +92,7 @@ export default async function ScorePage({
 }) {
   const { owner, repo } = await params;
   const { host } = await searchParams;
+  if (!isName(owner) || !isName(repo)) notFound();
   const data = await fetchScore(owner, repo, host);
 
   const hasScore = data.score !== null;
@@ -103,9 +110,11 @@ export default async function ScorePage({
         align="center"
         title={
           <>
-            <span className="text-muted">{owner}</span>
-            <span className="text-muted/50 mx-2">/</span>
-            <span>{repo}</span>
+            <span className="[overflow-wrap:anywhere]">
+              <span className="text-muted">{owner}</span>
+              <span className="text-muted/50 mx-2">/</span>
+              <span>{repo}</span>
+            </span>
           </>
         }
         lede="GateTest quality score · computed from the latest scan on record"
@@ -190,7 +199,7 @@ export default async function ScorePage({
           <div className="card text-center py-16 px-6">
             <div className="font-display text-6xl font-semibold text-muted/30 mb-4" aria-hidden="true">?</div>
             <h2 className="font-display text-2xl font-bold text-foreground mb-2">No scans found</h2>
-            <p className="text-foreground-secondary mb-8">
+            <p className="text-foreground-secondary mb-8 [overflow-wrap:anywhere]">
               There is no public score for {owner}/{repo}. Scores are shown only for public repositories that GateTest has scanned; a private repository&apos;s results are never shown here.
             </p>
             <a
