@@ -27,7 +27,7 @@ cp website/.env.example .env.local          # then fill in the values below
 GIT_COMMIT=$(git rev-parse HEAD) docker compose up --build
 curl -s http://localhost:3000/api/health     # {"ok":true}
 curl -s http://localhost:3000/api/health/deep   # db / queue / ai / mail / runtime verdict; 503 when a required one is down
-curl -s http://localhost:3000/api/status     # which required vars are still missing
+curl -s http://localhost:3000/api/status     # alive / ready (which required vars are missing) / healthy (the one health verdict)
 curl -s http://localhost:3000/api/platform-status   # the commit the image was built from
 ```
 
@@ -92,7 +92,7 @@ all. `/api/status` reports which of them are missing on a running app.
 | `RESEND_API_KEY`, `MAIL_FROM` | outbound e-mail (MCP API-key delivery, digests) |
 | `GATETEST_INTERNAL_TOKEN` | HMAC key CI uses to publish the self-scan badge (`/api/internal/self-scan-status`); without it the homepage shows the last committed measurement, dated |
 | `TALLRIG_BASE_URL` / `TALLRIG_API_TOKEN` / `TALLRIG_DISPATCH_SECRET` (`VAPRON_*` legacy names) | runtime-scan dispatch to the platform worker tier |
-| `GATETEST_RECIPE_STORE_TOKEN` | bearer for fix-recipe writes; writes answer 503 without it |
+| `GATETEST_RECIPE_STORE_TOKEN` | bearer for fix-recipe reads and writes; both answer 503 without it, 401 with a wrong one |
 | `INDEXNOW_KEY`, `ADMIN_TOKEN`, `GATETEST_SSH_*`, `NEXT_PUBLIC_LAUNCH_HN`, `NEXT_PUBLIC_LIVE_COUNTER`, `ARENA_REPO`, `NEXT_PUBLIC_PLATFORM_*` | optional, documented inline in `website/.env.example` |
 
 `APP_VERSION` and `NEXT_OUTPUT_STANDALONE` are build-time only: the

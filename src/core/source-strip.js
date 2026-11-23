@@ -41,6 +41,20 @@ const NL_RE = /[^\n\r]/g;
 // spaces; only a multi-line span needs the per-character replace. Same output.
 const mask = (s) => (s.indexOf('\n') < 0 && s.indexOf('\r') < 0 ? ' '.repeat(s.length) : s.replace(NL_RE, ' '));
 
+// A `/` that closes a JSX tag is never a regex. `<` and `}` are in
+// REGEX_PRECEDERS (a `<` comparison and a block end both allow a regex), so
+// `</Foo>`, `</>`, `<Foo a={1} />` and `<Foo<T> />` opened a phantom regex that
+// blanked the rest of the line (or ran on): code after `/>` read as quiet, and
+// the string contents after it read as code. Two shapes, both unambiguous:
+//   - `<` IMMEDIATELY before the `/` (no space): a closing tag or fragment;
+//     `a < /x/.test(b)` keeps its space and stays a regex;
+//   - `/>` after `}`, `>` or a line end left by a comment: the tag's own end.
+//     `a = />/.test(s)` (after `=`, `(`, `,` …) is still a regex starting `>`.
+function isJsxSlash(src, i, lastSig) {
+  if (i > 0 && src.charCodeAt(i - 1) === 60) return true;
+  return src.charCodeAt(i + 1) === 62 && (lastSig === '}' || lastSig === '>' || lastSig === '\n');
+}
+
 function stripStringsAndComments(src) {
   const n = src.length;
   const parts = [];
@@ -70,7 +84,7 @@ function stripStringsAndComments(src) {
         emitMasked(i, j); i = j;
         continue;
       }
-      if (REGEX_PRECEDERS.test(lastSig)) { // regex literal
+      if (REGEX_PRECEDERS.test(lastSig) && !isJsxSlash(src, i, lastSig)) { // regex literal
         let j = i + 1; let inClass = false;
         emitCode(i); parts.push('/'); copyFrom = i + 1;
         for (; j < n; j += 1) {

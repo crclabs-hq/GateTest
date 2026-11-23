@@ -60,7 +60,7 @@ function reportCapability(req: NextRequest): "full_report_web" | "full_report_wp
  * could not be made: show "could not confirm", never the unpaid view or an upsell).
  * Never derives `granted` from anything the client asserts about itself.
  */
-export async function resolveFullReportAccessState(
+export async function checkFullReportAccessState(
   req: NextRequest,
   body: FullReportRequestBody
 ): Promise<FullReportAccess> {
@@ -79,5 +79,5 @@ export async function resolveFullReportAccess(
   req: NextRequest,
   body: FullReportRequestBody
 ): Promise<boolean> {
-  return (await resolveFullReportAccessState(req, body)).access === "granted";
+  return (await checkFullReportAccessState(req, body)).access === "granted";
 }

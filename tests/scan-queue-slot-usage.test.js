@@ -21,6 +21,7 @@ const assert = require('node:assert/strict');
 
 const store = require('../website/app/lib/scan-queue-store.js');
 const { loadTsRoute } = require('./helpers/load-ts-route');
+const { loadHealthReader } = require('./helpers/platform-health-reader');
 
 const { classifySlotUsage, readSlotUsage, getQueueStats, SLOT_STALE_SECONDS, MAX_ATTEMPTS } = store;
 
@@ -226,6 +227,7 @@ describe('GET /api/status — queue.slots is on the wire', () => {
       '@/app/lib/admin-auth': { isAdminRequestAsync: () => true },
       '@/app/lib/admin-signin-posture': { adminSigninPosture: () => ({ emails: false, usernames: false, password: false, note: 'fixture' }) },
       '@/app/lib/scan-worker': { isAuthorisedTick: () => true },
+      '@/app/lib/platform-health-read': loadHealthReader(),
       '@/app/lib/db': { getDb: () => { if (dbThrows) throw new Error('DATABASE_URL is not set.'); return sql; } },
     });
     return GET({ url: 'https://gatetest.example/api/status', headers: { get: () => null } });

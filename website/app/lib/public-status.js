@@ -39,6 +39,7 @@ const COMPONENT_NAMES = Object.freeze([
   'Scan worker',
   'GitHub App webhooks',
   'API',
+  'AI-assisted features',
   'MCP hosted endpoint',
   'Payments',
 ]);
@@ -281,6 +282,14 @@ function mapScanWorker(worker, queue, now) {
     // An unusable or unparseable heartbeat fails closed: down, never healthy.
     const last = usable(worker) ? parseTime(worker.lastActivityAt) : null;
     const sinceMs = last === null ? NaN : now - last;
+    // The collector publishes the heartbeat rounded down to the hour (a private scan must not move a public
+    // time), so the ceiling is judged from its own flag; an exact time (older readings, tests) still counts.
+    if (usable(worker) && worker.activeWithinCeiling === true) {
+      return {
+        state: 'degraded',
+        detail: `Backlog: ${queued} waiting, oldest ${Math.floor(oldest / 60)} min; the worker is draining (activity within the last ${Math.floor(QUEUE_STALE_SECONDS / 60)} minutes).`,
+      };
+    }
     if (Number.isFinite(sinceMs) && sinceMs >= 0 && sinceMs <= QUEUE_STALE_SECONDS * 1000) {
       return {
         state: 'degraded',
@@ -331,6 +340,29 @@ function mapWebhooks(webhooks, now) {
     };
   }
   return { state: 'operational', detail: `Last delivery accepted ${formatAge(now - last)}.` };
+}
+
+/**
+ * AI-assisted features, from the SAME health verdict /api/platform-status and
+ * /api/status serve (`healthReasons` / `healthNotes`, computePlatformHealth): one
+ * answer, not a second opinion. Scans that do not use AI do not depend on it, so a
+ * failing AI reading is "degraded" (never "down") and the copy says what is
+ * unaffected. A reading that was not made is "unknown", never operational. No
+ * provider is named: this is public copy.
+ */
+function mapAi(readiness) {
+  if (!usable(readiness)) return { state: 'unknown', detail: UNKNOWN_DETAIL };
+  const reasons = readiness.healthReasons;
+  const notes = Array.isArray(readiness.healthNotes) ? readiness.healthNotes : [];
+  if (!Array.isArray(reasons)) return { state: 'unknown', detail: UNKNOWN_DETAIL };
+  if (reasons.includes('deep_ai_not_ok')) {
+    return { state: 'degraded', detail: 'AI-assisted features are unavailable; scans without AI are unaffected.' };
+  }
+  if (reasons.includes('deep_health_unreadable')) return { state: 'unknown', detail: UNKNOWN_DETAIL };
+  if (notes.includes('ai_unverified')) {
+    return { state: 'unknown', detail: 'AI-assisted features have not been used recently, so they could not be verified.' };
+  }
+  return { state: 'operational', detail: 'AI-assisted features are responding.' };
 }
 
 /**
@@ -475,6 +507,7 @@ function summarisePublicStatus(readings) {
     safely('Scan worker', () => mapScanWorker(worker, queue, now)),
     safely('GitHub App webhooks', () => mapWebhooks(webhooks, now)),
     safely('API', () => mapApi(readiness)),
+    safely('AI-assisted features', () => mapAi(readiness)),
     safely('MCP hosted endpoint', () => mapMcp(mcp)),
     safely('Payments', () => mapPayments(payments)),
   ].map((c) => ({ ...c, checkedAt }));
@@ -568,5 +601,5 @@ module.exports = {
   // exposed for tests and for /api/health/deep, whose queue sub-check reuses
   // the hosted-scans and scan-worker mappers so the staleness ceilings have
   // one home
-  _mappers: { mapWebsite, mapHostedScans, mapScanWorker, mapWebhooks, mapApi, mapMcp, mapPayments },
+  _mappers: { mapWebsite, mapHostedScans, mapScanWorker, mapWebhooks, mapApi, mapAi, mapMcp, mapPayments },
 };
