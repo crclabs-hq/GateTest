@@ -140,8 +140,9 @@ function nativeServerRoutes(code) {
   const subject = `(?:[\\w$.?]*\\.\\s*pathname|${[...names].join('|')})`;
   const lit = "(['\"`])(\\/[^'\"`\\s\\\\$]*)\\1";
   const found = [];
-  const eq = new RegExp(`${subject}\\s*[!=]==?\\s*${lit}|${lit}\\s*[!=]==?\\s*${subject}`, 'g');
-  while ((m = eq.exec(code)) !== null) found.push(m[2] || m[4]);
+  for (const re of [new RegExp(`${subject}\\s*[!=]==?\\s*${lit}`, 'g'), new RegExp(`${lit}\\s*[!=]==?\\s*${subject}`, 'g')]) {
+    while ((m = re.exec(code)) !== null) found.push(m[2]);
+  }
   const starts = new RegExp(`${subject}\\s*\\.\\s*startsWith\\s*\\(\\s*${lit}`, 'g');
   while ((m = starts.exec(code)) !== null) found.push(`${m[2].replace(/\/+$/, '')}/*`);
   const sw = new RegExp(`switch\\s*\\(\\s*${subject}\\s*\\)\\s*\\{`, 'g');
