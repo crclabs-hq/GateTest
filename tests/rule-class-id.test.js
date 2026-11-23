@@ -138,10 +138,43 @@ describe('server side: only class ids are stored; small samples are not publishe
     const { blocks, noTransaction } = parseBlocks(sql);
     assert.equal(noTransaction, false);
     assert.equal(blocks.length, 3);
-    assert.match(sql, /RAISE NOTICE '0008 telemetry_rule_class_ids: %/);
+    assert.match(sql, /RAISE NOTICE '0012 telemetry_rule_class_ids: %/);
     assert.match(sql, /vocab \? seg/, 'an enum value must be one our source spells');
     assert.match(sql, /NOT \(node \? 'm'\)/, 'an unknown root is dropped');
     assert.match(sql, /IS DISTINCT FROM \(e->>'id'\)/, 'only rows with a non-class id are rewritten');
+  });
+});
+
+describe('adversarial ids: customer text embedded in a rule id never survives', () => {
+  const cases = [
+    ['dependencies:vulnerable:lodash@4.17.20', ['lodash', '4.17.20']],
+    ['secrets:aws-key:src/config/prod.js', ['src', 'config', 'prod']],
+    ['secrets:aws-key:src.config.prod.js', ['src.config', 'prod.js']],
+    ['ssrf:host:internal.corp.example', ['internal', 'corp', 'example']],
+    ['env:missing:STRIPE_SECRET_KEY', ['STRIPE', 'SECRET']],
+  ];
+  for (const [id, needles] of cases) {
+    it(`${id} is reduced to a class id or dropped, with none of its customer text`, () => {
+      const cls = classRuleId(id);
+      for (const n of needles) assert.ok(cls === null || !cls.includes(n), `${id} leaked "${n}" as ${cls}`);
+      const rec = sanitizeRecord({ ...base, modules: [], rules: [{ id, fired: 1, silenced: 0 }] });
+      const wire = JSON.stringify(rec);
+      for (const n of needles) assert.ok(!wire.includes(n), `the uploaded record carries "${n}"`);
+    });
+  }
+
+  it('control: the class of a real rule id is kept, so the probes above are not vacuous', () => {
+    assert.equal(classRuleId('dependencies:wildcard:bundler:solid_queue'), 'dependencies:wildcard:bundler');
+  });
+
+  it('the migration embeds exactly the committed rule class table (Doctrine 4: one definition)', () => {
+    const sql = fs.readFileSync(path.join(__dirname, '..', 'website', 'migrations', 'schema', '0012_telemetry_rule_class_ids.sql'), 'utf8');
+    const m = /\$tbl\$([\s\S]*?)\$tbl\$/.exec(sql);
+    assert.ok(m, 'the migration carries the table between $tbl$ tags');
+    const committed = JSON.parse(fs.readFileSync(gen.TABLE_PATH, 'utf8'));
+    assert.deepEqual(JSON.parse(m[1]), committed, 'regenerate the embedded copy from src/core/rule-class-table.json');
+    assert.match(sql, /^-- 0012 telemetry_rule_class_ids/, 'the header names its own number');
+    assert.ok(!/\b0008\b/.test(sql), 'no stale migration number');
   });
 });
 
