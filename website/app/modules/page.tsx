@@ -2,9 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { getModulesByCategory, getTotalModuleCount } from "../components/howitworks/module-slugs";
 import { SITE_URL } from "@/app/lib/site-url";
-import { Hero, Section, Card } from "../components/v2";
-import { PaidOnly } from "@/app/components/ScanCta";
-import { tierPrice } from "@/app/lib/format-price";
+import { MarketingPage, Block } from "../components/marketing/MarketingPage";
+import { ListVisual } from "../components/marketing/visuals";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { moduleLabel } from "@/app/lib/module-label";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
@@ -47,99 +46,71 @@ export default function ModulesIndexPage() {
     ),
   };
 
+  const live = categories.filter((c) => !c.comingSoon);
   return (
-    <main>
+    <>
       <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(collectionJsonLd) }} />
-
-      <Section wrap={false}>
-        <div className="v2-wrap">
-          <Hero
-            kicker={`All ${total} modules`}
-            title={<>One scan. {total} modules. Every QA check unified.</>}
-            lede={
-              <>
-                GateTest runs {total} distinct checks against your codebase — security, infrastructure, accessibility, performance, code quality, AI-app safety, and more. Each module is the GateTest equivalent of a separate tool: Snyk, SonarQube, Semgrep, ESLint, hadolint, kube-score, axe, Lighthouse, and 20 more. One config, one bill.
-              </>
-            }
-            actions={
-              <>
-                <Link href="/#pricing" className="v2-btn v2-btn-primary">See pricing</Link>
-                <Link href="/compare/snyk" className="v2-btn">Compare to Snyk</Link>
-              </>
-            }
-          />
-        </div>
-      </Section>
-
-      <Section>
-        <p className="max-w-2xl text-base leading-relaxed text-[var(--v2-muted)] mb-10">
-          Click any module to see what it catches, example findings, pricing tiers it&apos;s included on, and how the AI auto-fix loop handles it.
-        </p>
-        <nav aria-label="Contents" className="flex flex-wrap gap-2 mb-14">
-          {categories.map((cat) => (
-            <a
-              key={cat.id}
-              href={`#${cat.id}`}
-              className="v2-kicker !text-xs px-3 py-1.5 rounded-full border border-[var(--v2-line-strong)] hover:text-[var(--v2-fg)] hover:border-[var(--v2-fg)] transition-colors"
-            >
-              {cat.title} <span className="ml-1">{cat.modules.length}</span>
-            </a>
-          ))}
-        </nav>
-
-        <div className="space-y-16">
-          {categories.map((cat) => (
-            <section key={cat.id} id={cat.id} className="scroll-mt-24">
-              <div className="mb-6">
-                <div className="flex flex-wrap items-center gap-3 mb-2">
-                  <h2 className="v2-h2 !text-2xl sm:!text-3xl">{cat.title}</h2>
-                  {cat.comingSoon && (
-                    <span className="v2-kicker !text-2xs uppercase px-2 py-0.5 rounded-full border border-[var(--v2-warn)]/40 text-[var(--v2-warn)]">
-                      Not available
-                    </span>
-                  )}
+      <MarketingPage
+        breadcrumbs={[{ name: "Home", path: "/" }, { name: "Modules" }]}
+        hero={{
+          badge: `${total} modules`,
+          title: <>{total} checks, one gate, one decision.</>,
+          lede: "Security, supply chain, accessibility, performance, infrastructure and AI-written-code checks run in one scan and report in one place.",
+          audience: "engineering and security leads who are tired of reading ten tools' dashboards to learn whether a change is safe to merge.",
+          secondary: { label: "How the scan works", href: "/how-it-works" },
+          visual: (
+            <ListVisual
+              title="Categories in the catalogue"
+              rows={categories.slice(0, 7).map((c) => ({ label: String(c.modules.length), note: c.title }))}
+              caption={<>Read from the engine&apos;s module registry. {categories.length} categories in all, listed below.</>}
+            />
+          ),
+        }}
+        features={{
+          title: "What one catalogue replaces",
+          lede: "Each module is a check you would otherwise wire up as its own tool, with its own config and its own report.",
+          items: [
+            { title: "One config", body: "A single .gatetest.json sets severity, ignores and suites for every module." },
+            { title: "Three honest answers", body: "Every module reports passed, found or not checked. A check that could not run says so, and is never counted as a pass." },
+            { title: "Findings grouped by cause", body: "Checks run in parallel and findings cluster by root cause, so one defect is one line in the report." },
+          ],
+        }}
+        faq={[
+          { q: "What is a module?", a: `A module is one check in the GateTest engine, for example SSRF tracing, secret detection or accessibility. There are ${total} in the registry; each has its own page here with what it catches and how to run it.` },
+          { q: "Do all modules run in every scan?", a: "No. Each suite runs a subset: quick, standard, full and others. A module's page says which suites and tiers include it. Modules that need a live site or a CI runner report not checked when they cannot run." },
+          { q: "Can I run a module on my own machine?", a: "Yes. Install the CLI with npm i -g @gatetest/cli and run the command shown on the module's page." },
+        ]}
+        closing={{ title: `${total} checks. One scan.`, body: "Run the free scan on a repository and see which modules found something, which passed and which could not be checked.", secondary: { label: "Compare to other tools", href: "/compare" } }}
+      >
+        <Block title="Browse the catalogue" lede="Open any module to see what it catches, an example finding and how to run it.">
+          <ul className="mk-chips" aria-label="Contents">
+            {categories.map((cat) => (
+              <li key={cat.id}><a href={`#${cat.id}`}>{cat.title} <span>{cat.modules.length}</span></a></li>
+            ))}
+          </ul>
+          <div style={{ display: "grid", gap: 56 }}>
+            {categories.map((cat) => (
+              <section key={cat.id} id={cat.id} style={{ scrollMarginTop: 96 }}>
+                <h3 className="mk-sec-h" style={{ fontSize: "clamp(24px, 2.6vw, 34px)" }}>
+                  {cat.title}
+                  {cat.comingSoon && <span className="mk-badge" style={{ marginLeft: 14, verticalAlign: "middle" }}>Not available</span>}
+                </h3>
+                <p className="mk-sec-p" style={{ marginBottom: 20 }}>{cat.blurb}{cat.comingSoon ? ` ${cat.comingSoon.reason}` : ""}</p>
+                <div className="mk-grid">
+                  {cat.modules.map((mod) => (
+                    <Link key={mod.slug} href={`/modules/${mod.slug}`} className="mk-glass mk-card">
+                      <span className="mk-mono">{mod.name}</span>
+                      <h3>{prettify(mod.name)}</h3>
+                      <p>{mod.description.slice(0, 130)}{mod.description.length > 130 ? "\u2026" : ""}</p>
+                    </Link>
+                  ))}
                 </div>
-                <p className="text-[var(--v2-muted)] leading-relaxed max-w-3xl">{cat.blurb}</p>
-                {cat.comingSoon && (
-                  <p className="text-xs text-[var(--v2-warn)] mt-2">{cat.comingSoon.reason}</p>
-                )}
-                <p className="v2-kicker mt-2">{cat.modules.length} module{cat.modules.length === 1 ? "" : "s"} in this category</p>
-              </div>
-              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {cat.modules.map((mod) => (
-                  <Link key={mod.slug} href={`/modules/${mod.slug}`} className="block min-w-0">
-                    <Card className="min-w-0 break-words">
-                      <div className="flex items-center gap-2 mb-1">
-                        <div className="text-[var(--v2-fg)] font-semibold min-w-0 break-words">{prettify(mod.name)}</div>
-                        {cat.comingSoon && (
-                          <span className="v2-kicker !text-2xs uppercase px-1.5 py-0.5 rounded-full border border-[var(--v2-warn)]/40 text-[var(--v2-warn)]">
-                            Not available
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs v2-mono text-[var(--v2-accent)] mb-2 break-all">{mod.name}</div>
-                      <div className="text-[var(--v2-muted)] text-sm leading-snug">{mod.description.slice(0, 130)}{mod.description.length > 130 ? "…" : ""}</div>
-                    </Card>
-                  </Link>
-                ))}
-              </div>
-            </section>
-          ))}
-        </div>
-
-        <section className="mt-20 v2-card !border-[var(--v2-accent)] px-6 py-10 sm:p-12 text-center">
-          <h2 className="v2-h2 mb-4">
-            {total} checks. One scan.<PaidOnly> {`From ${tierPrice("quick")}.`}</PaidOnly>
-          </h2>
-          <p className="text-[var(--v2-muted)] mb-8 max-w-xl mx-auto">
-            Per-scan pricing, not per seat — one-time scans never auto-renew. AI auto-fix PR on the Scan + Fix and Forensic Scan tiers.
-          </p>
-          <div className="flex flex-col sm:flex-row gap-3 justify-center">
-            <Link href="/#pricing" className="v2-btn v2-btn-primary">See pricing</Link>
-            <Link href="/compare/snyk" className="v2-btn">Compare to Snyk</Link>
+              </section>
+            ))}
           </div>
-        </section>
-      </Section>
-    </main>
+          <p className="mk-src">{live.length} of {categories.length} categories are available; any other is marked Not available above.</p>
+        </Block>
+      </MarketingPage>
+    </>
   );
 }

@@ -8,10 +8,10 @@ import {
   getTotalModuleCount,
   type ResolvedModule,
 } from "../../components/howitworks/module-slugs";
-import PageHero from "../../components/site/PageHero";
+import { MarketingPage, Block } from "../../components/marketing/MarketingPage";
+import { CommandVisual } from "../../components/marketing/visuals";
 import { availabilityFor } from "./availability";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
-import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 import { readSalesState } from "@/app/lib/sales-state";
 import { moduleLabel } from "@/app/lib/module-label";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
@@ -125,19 +125,7 @@ export default async function ModulePage({ params }: PageParams) {
         },
       ];
 
-  const faqJsonLd = {
-    "@context": "https://schema.org",
-    "@type": "FAQPage",
-    mainEntity: faqs.map((f) => ({
-      "@type": "Question",
-      name: f.q,
-      acceptedAnswer: { "@type": "Answer", text: f.a },
-    })),
-  };
 
-  // SoftwareApplication structured data — omit the Offer entirely when
-  // nothing purchasable runs the module (Coming Soon, or CLI/Action-only);
-  // a schema.org Offer implies it's for sale today, which would be false.
   const softwareJsonLd = {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
@@ -157,170 +145,105 @@ export default async function ModulePage({ params }: PageParams) {
     aggregateRating: undefined, // not faked
   };
 
-  const h2 = "v2-h2 !text-2xl sm:!text-3xl";
+
+  const cliLine = `${avail.cli}`;
+  const heroVisual = comingSoon ? undefined : (
+    <CommandVisual
+      title={`${mod.name} · run it locally`}
+      lines={[
+        { kind: "p", text: "npm i -g @gatetest/cli" },
+        { kind: "p", text: cliLine },
+        { kind: "d", text: avail.kind === "licensed" ? "Without a key this module reports: not checked." : avail.kind === "live" ? "Runs against a site you own." : "Runs against any local repository." },
+      ]}
+      caption={<>The command is the one this page&apos;s availability line is built from. Illustrative finding text is further down, labelled as such.</>}
+    />
+  );
 
   return (
-    <main>
-      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd) }} />
+    <>
       <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(softwareJsonLd) }} />
-
-      <PageHero
-        eyebrow={
-          <>
-            <Link href="/modules" className="hover:text-foreground transition-colors">Modules</Link>
-            <span aria-hidden="true">/</span>
-            <Link href={`/modules#${mod.category.id}`} className="hover:text-foreground transition-colors">{mod.category.title}</Link>
-            {comingSoon && <span className="text-[var(--v2-warn)]">· Not available</span>}
-          </>
-        }
-        title={pretty}
-        lede={mod.description}
-        actions={
-          comingSoon ? (
-            <p className="text-sm text-[var(--v2-muted)] leading-relaxed">Not included in any purchasable tier. {comingSoon.reason}</p>
-          ) : (
-            <p className="text-sm text-[var(--v2-muted)] leading-relaxed">
-              One of {totalModules} modules in the GateTest scan suite. Catches the issue before it reaches code review, and on paid tiers opens a pull request with the fix already written.
-            </p>
-          )
-        }
+      <MarketingPage
+        breadcrumbs={[
+          { name: "Home", path: "/" },
+          { name: "Modules", path: "/modules" },
+          { name: mod.category.title, path: `/modules#${mod.category.id}` },
+          { name: pretty },
+        ]}
+        hero={{
+          badge: comingSoon ? "Not available" : mod.category.title,
+          title: pretty,
+          lede: mod.description,
+          audience: comingSoon ? "teams following this module. It is registered in the engine but in no purchasable tier." : <>engineers who want {pretty.toLowerCase()} caught before code review, as one of {totalModules} checks in a single gate.</>,
+          primary: comingSoon ? { label: "Email me if it launches", href: `mailto:support@gatetest.io?subject=${encodeURIComponent(`Notify me: ${pretty}`)}` } : undefined,
+          secondary: { label: `See all ${totalModules} modules`, href: "/modules" },
+          visual: heroVisual,
+        }}
+        proof={{
+          figures: [
+            { value: totalModules, label: "modules in the gate this one belongs to" },
+            { value: related.length, label: `related modules in ${mod.category.title}` },
+            { value: "3", label: "answers on every report: passed, found, not checked" },
+          ],
+        }}
+        faq={faqs}
+        closing={{
+          title: comingSoon ? `${pretty} is not available` : `Scan your repo for ${pretty.toLowerCase()}`,
+          body: comingSoon ? `${comingSoon.reason} Want to hear if the penetration-testing product launches?` : "The free scan shows the headline findings. Every report says what passed, what was found and what could not be checked.",
+        }}
       >
-        {/* Example finding — what CI sees, so it stays a dark panel */}
-        <div className="rounded-2xl bg-panel border border-panel-border overflow-hidden">
-          <div className="border-b border-panel-border px-4 py-2.5 flex items-center gap-2">
-            <span className="w-3 h-3 rounded-full bg-danger/80" aria-hidden="true" />
-            <span className="w-3 h-3 rounded-full bg-warning/80" aria-hidden="true" />
-            <span className="w-3 h-3 rounded-full bg-success/80" aria-hidden="true" />
-            <span className="ml-2 text-xs text-panel-muted font-mono">Illustrative example (not captured output) · {mod.name}</span>
-          </div>
-          <pre className="p-5 text-sm font-mono text-panel-foreground whitespace-pre-wrap leading-relaxed">{mod.example}</pre>
-        </div>
-      </PageHero>
-
-      <div className="v2-wrap-narrow py-16 sm:py-20">
-        {/* Category context */}
-        <section className="mb-12">
-          <h2 className={`${h2} mb-4`}>Why we catch it</h2>
-          <p className="text-[var(--v2-muted)] leading-relaxed mb-3">{mod.category.blurb}</p>
-          <p className="text-[var(--v2-muted)] leading-relaxed">
-            The <span className="text-[var(--v2-accent)] font-medium">{pretty}</span> module sits in this category alongside {related.length} related modules. Together they form one of the layers of a GateTest scan — checks fire in parallel, findings cluster by root cause, and on paid tiers the AI auto-fix loop reads each finding, writes the fix, validates against the scanner, and opens a PR.
+        <Block title="Why we catch it" lede={mod.category.blurb}>
+          <p className="mk-prose">
+            <b>{pretty}</b> sits in this category alongside {related.length} related modules. Checks fire in parallel and findings cluster by root cause; on the fix tiers the fix engine reads each finding, writes the fix, validates it against the scanner and opens a pull request.
           </p>
-        </section>
+        </Block>
 
-        {/* How GateTest covers this */}
-        <section className="mb-12">
-          <h2 className={`${h2} mb-4`}>How GateTest covers {pretty.toLowerCase()}</h2>
+        <Block title={`How GateTest covers ${pretty.toLowerCase()}`}>
           {comingSoon ? (
-            <ul className="space-y-3 text-[var(--v2-muted)] leading-relaxed">
-              <li className="flex items-start gap-2">
-                <span className="text-[var(--v2-warn)] mt-1" aria-hidden="true">&#9679;</span>
-                <span><strong className="text-[var(--v2-fg)]">Not purchasable.</strong> {comingSoon.reason} It&apos;s registered in the engine, but no tier includes it.</span>
-              </li>
-              <li className="flex items-start gap-2">
-                <span className="text-[var(--v2-warn)] mt-1" aria-hidden="true">&#9679;</span>
-                <span><strong className="text-[var(--v2-fg)]">Would require explicit authorization.</strong> If the future product ships, live probes will only run against a target you&apos;ve proven you own.</span>
-              </li>
-            </ul>
+            <div className="mk-prose">
+              <p><strong>Not purchasable.</strong> {comingSoon.reason} It is registered in the engine, but no tier includes it.</p>
+              <p><strong>Would require explicit authorization.</strong> If the product ships, live probes will only run against a target you have proven you own.</p>
+            </div>
           ) : (
-            <ul className="space-y-3 text-[var(--v2-muted)] leading-relaxed">
-              <li className="flex items-start gap-2">
-                <span className="text-[var(--v2-accent)] mt-1" aria-hidden="true">&#10003;</span>
-                <span><strong className="text-[var(--v2-fg)]">{avail.lead}</strong> {avail.tiers}{avail.kind === "licensed" ? "" : " No additional configuration."}</span>
-              </li>
-              <li className="flex items-start gap-2">
-                <span className="text-[var(--v2-accent)] mt-1" aria-hidden="true">&#10003;</span>
-                <span><strong className="text-[var(--v2-fg)]">{avail.kind === "licensed" ? "CLI with a key." : "Free CLI."}</strong> <code className="text-[var(--v2-fg)] text-sm bg-[var(--v2-bg-alt)] border border-[var(--v2-line-strong)] px-1.5 py-0.5 rounded">npm i -g @gatetest/cli && {avail.cli}</code>{avail.kind === "live" ? " against a site you own." : " against any local repo."} {avail.kind === "licensed" ? "Without a key it reports \u201cnot checked\u201d." : "No paywall on the scanning itself."}</span>
-              </li>
-              <li className="flex items-start gap-2">
-                <span className="text-[var(--v2-accent)] mt-1" aria-hidden="true">&#10003;</span>
-                <span><strong className="text-[var(--v2-fg)]">AI auto-fix PR.</strong> {repoFix
-                  ? "Scan + Fix tier opens a pull request with the fix, a regression test, and a pair-review by a second AI reviewer. Forensic Scan tier adds per-finding diagnosis and cross-finding attack-chain correlation."
-                  : avail.kind === "live"
-                    ? "Live-URL findings come with plain-English fix instructions. Auto-fix pull requests are for repository findings on the Scan + Fix and Forensic tiers."
-                    : "On the GitHub Action, with your own ANTHROPIC_API_KEY, --auto-pr opens the fix PR from the same fix engine that powers Scan + Fix and Forensic."}</span>
-              </li>
-              <li className="flex items-start gap-2">
-                <span className="text-[var(--v2-accent)] mt-1" aria-hidden="true">&#10003;</span>
-                <span><strong className="text-[var(--v2-fg)]">Honest confidence rating.</strong> Findings come with high / medium / low confidence so noisy patterns don&apos;t block the gate. The confidence-calibrator trainer reads customer suppressions and tightens rules over time.</span>
-              </li>
-            </ul>
+            <div className="mk-prose">
+              <p><strong>{avail.lead}</strong> {avail.tiers}{avail.kind === "licensed" ? "" : " No additional configuration."}</p>
+              <p><strong>{avail.kind === "licensed" ? "CLI with a key." : "Free CLI."}</strong> <code className="mk-mono">npm i -g @gatetest/cli &amp;&amp; {avail.cli}</code>{avail.kind === "live" ? " against a site you own." : " against any local repo."} {avail.kind === "licensed" ? "Without a key it reports \u201cnot checked\u201d." : "No paywall on the scanning itself."}</p>
+              <p><strong>AI auto-fix PR.</strong> {repoFix
+                ? "The Scan + Fix tier opens a pull request with the fix, a regression test and a pair-review by a second AI reviewer. The Forensic tier adds per-finding diagnosis and cross-finding correlation."
+                : avail.kind === "live"
+                  ? "Live-URL findings come with plain-English fix instructions. Auto-fix pull requests are for repository findings on the Scan + Fix and Forensic tiers."
+                  : "On the GitHub Action, with your own ANTHROPIC_API_KEY, --auto-pr opens the fix PR from the same fix engine that powers Scan + Fix and Forensic."}</p>
+            </div>
           )}
-        </section>
+        </Block>
 
-        {/* CTA */}
-        {comingSoon ? (
-          <section className="mb-12 v2-callout text-center py-8" data-tone="warn">
-            <h2 className={`${h2} mb-3`}>{pretty} is not available</h2>
-            <p className="text-[var(--v2-muted)] mb-6">{comingSoon.reason} Want to hear if the penetration-testing product launches?</p>
-            <div className="flex flex-col sm:flex-row gap-3 justify-center">
-              <a
-                href={`mailto:support@gatetest.io?subject=${encodeURIComponent(`Notify me: ${pretty}`)}`}
-                className="v2-btn v2-btn-primary"
-              >
-                Email me if it launches
-              </a>
-              <Link href="/modules" className="v2-btn">
-                See all {totalModules} modules
-              </Link>
-            </div>
-          </section>
-        ) : (
-          <section className="mb-12 v2-callout text-center py-8">
-            <h2 className={`${h2} mb-3`}>Scan your repo for {pretty.toLowerCase()}</h2>
-            <p className="text-[var(--v2-muted)] mb-6">Free preview of the headline findings.<PaidOnly> Pay per scan, not per seat — one-time scans never auto-renew.</PaidOnly></p>
-            <div className="flex flex-col sm:flex-row gap-3 justify-center">
-              <ScanCta href="/#pricing" className="v2-btn v2-btn-primary" label="Run a scan" />
-              <Link href="/modules" className="v2-btn">
-                See all {totalModules} modules
-              </Link>
-            </div>
-          </section>
-        )}
-
-        {/* FAQ */}
-        <section className="mb-12">
-          <h2 className={`${h2} mb-6`}>Frequently asked questions</h2>
-          <div className="space-y-4">
-            {faqs.map((f) => (
-              <div key={f.q} className="v2-card">
-                <h3 className="text-[var(--v2-fg)] font-semibold mb-2 leading-snug">{f.q}</h3>
-                <p className="text-[var(--v2-muted)] text-sm leading-relaxed">{f.a}</p>
-              </div>
-            ))}
+        <Block title="What a finding looks like" lede="An illustrative example written for this page, not captured scan output. The real report for your code names the file and line.">
+          <div className="mk-glass mk-term">
+            <div className="mk-term-h"><span className="mk-mono">Illustrative example · {mod.name}</span></div>
+            <pre tabIndex={0} aria-label="Illustrative example finding">{mod.example}</pre>
           </div>
-        </section>
+        </Block>
 
-        {/* Related modules — internal linking */}
         {related.length > 0 && (
-          <section className="mb-12">
-            <h2 className={`${h2} mb-6`}>Related modules in {mod.category.title}</h2>
-            <div className="grid sm:grid-cols-2 gap-3">
+          <Block title={`Related modules in ${mod.category.title}`}>
+            <div className="mk-grid">
               {related.map((r) => (
-                <Link key={r.slug} href={`/modules/${r.slug}`} className="v2-card block">
-                  <div className="text-[var(--v2-fg)] font-semibold mb-1">{prettify(r.name)}</div>
-                  <div className="text-[var(--v2-muted)] text-sm leading-snug">{r.description.slice(0, 120)}{r.description.length > 120 ? "…" : ""}</div>
+                <Link key={r.slug} href={`/modules/${r.slug}`} className="mk-glass mk-card">
+                  <h3>{prettify(r.name)}</h3>
+                  <p>{r.description.slice(0, 120)}{r.description.length > 120 ? "\u2026" : ""}</p>
                 </Link>
               ))}
             </div>
-          </section>
+          </Block>
         )}
 
-        {/* Cross-links to comparisons */}
-        <section className="v2-card">
-          <h2 className="v2-kicker font-semibold mb-3">Comparing GateTest to another tool?</h2>
-          <div className="flex flex-wrap gap-2">
+        <Block title="Comparing GateTest to another tool?">
+          <ul className="mk-chips">
             {COMPARISONS.map((c) => (
-              <Link
-                key={c}
-                href={`/compare/${c}`}
-                className="px-3 py-1.5 rounded-full bg-[var(--v2-bg)] border border-[var(--v2-line-strong)] text-sm text-[var(--v2-muted)] hover:text-[var(--v2-fg)] hover:border-[var(--v2-accent)] transition-colors"
-              >
-                vs. {c.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}
-              </Link>
+              <li key={c}><Link href={`/compare/${c}`}>vs. {c.replace(/-/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase())}</Link></li>
             ))}
-          </div>
-        </section>
-      </div>
-    </main>
+          </ul>
+        </Block>
+      </MarketingPage>
+    </>
   );
 }
