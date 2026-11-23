@@ -862,8 +862,13 @@ class CodeQualityModule extends BaseModule {
         if (occurrences <= 1) {
           // Hygiene, not a defect: an unused import never breaks a build or
           // a user. Warning — `lint` owns the strict form via ESLint.
+          // The line of the name inside its own import statement (a
+          // multi-line `import {\n a,\n b\n}` points at the name, not the
+          // keyword) — the finding had no line at all before.
+          const at = match.index + Math.max(0, match[0].search(new RegExp(`\\b${name}\\b`)));
           result.addCheck(`quality:unused-import:${relPath}:${name}`, false, {
             file: relPath,
+            line: stripped.slice(0, at).split('\n').length,
             severity: 'warning',
             message: `Import "${name}" appears unused`,
             suggestion: `Remove unused import "${name}"`,
