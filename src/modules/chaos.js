@@ -15,6 +15,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const { guardBrowser } = require('../core/ssrf-guard');
 const { launchBrowser } = require('../core/browser-launcher');
 const { accessBlock, pageTitle } = require('./live-access');
@@ -159,7 +160,7 @@ class ChaosModule extends BaseModule {
       }
     } catch (err) {
       result.addCheck('chaos:slow-network', false, {
-        message: `Site crashes on slow network: ${err.message}`,
+        ...failureDetails('Site crashes on slow network.', err),
         suggestion: 'Add timeout handling and loading states',
       });
     } finally {
@@ -208,7 +209,7 @@ class ChaosModule extends BaseModule {
       }
     } catch (err) {
       result.addCheck('chaos:api-failures', false, {
-        message: `Site crashes when APIs fail: ${err.message}`,
+        ...failureDetails('Site crashes when APIs fail.', err),
         suggestion: 'Add try/catch around all API calls and display user-friendly errors',
       });
     } finally {
