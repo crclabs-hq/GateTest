@@ -67,18 +67,19 @@ function stringLiterals(line, budget = { steps: 0 }) {
   return out;
 }
 
-// The sentence states the rule AGAINST the phrase ("No placeholder images, lorem ipsum…", "never written as
-// a placeholder", "a build that makes up … a placeholder fails instead of shipping"). The evidence is a
-// negator tied to the phrase, never to the sentence at large:
+// The sentence states the rule AGAINST the marker ("No <marker> images, <marker>, ...", "never written as
+// a <marker>", "a build that makes up ... a <marker> fails instead of shipping"). The evidence is a
+// negator tied to the phrase, never to the sentence at large (examples live in
+// tests/stub-text-negated-sentence.test.js):
 //   - a negator that opens the sentence governs the phrase only through its OWN list: the first item after
-//     it (up to the first comma) must itself hold a marker word, so "No placeholder images, lorem ipsum"
-//     is one negated list and "No pricing yet, coming soon" is not (the second item is copy);
+//     it (up to the first comma) must itself hold a marker word, so a negated list of markers is one rule
+//     and "No pricing yet, <marker>" is not (the second item is copy);
 //   - a negator within 40 characters before the phrase with no comma or sentence punctuation between;
-//   - the phrase inside a subordinate clause ("a build that has a placeholder") that "fails" the build:
+//   - the phrase inside a subordinate clause ("a build that has a <marker>") that "fails" the build:
 //     `fails` straight after it, followed by "instead of" / "the build|gate|check" / the sentence end.
-//     "This placeholder fails gracefully" is the thing failing, not a rule, and still fires.
-// The matched words never count (`not implemented` is itself the stub); a negator in another sentence never
-// carries over.
+//     "This <marker> fails gracefully" is the thing failing, not a rule, and still fires.
+// The matched words never count (a "not yet implemented" phrase is itself the stub); a negator in another
+// sentence never carries over.
 const NEGATOR = String.raw`(?:no|never|not|without|avoid|don't|do\s+not|must\s+not|mustn't|cannot|can't|reject|forbid|ban)`;
 const OPENS_NEGATED_RE = new RegExp(String.raw`^\s*(?:[-*•]\s*)?(?:please\s+)?${NEGATOR}\b`, 'i');
 const NEAR_NEGATOR_RE = new RegExp(String.raw`\b${NEGATOR}\b[^.!?;:,\n]{0,40}$`, 'i');
@@ -101,7 +102,7 @@ function negatedHere(text, at, len) {
 function phraseIn(text, kind, whole = text, offset = 0) {
   const re = new RegExp(`${PHRASE_CI.source}|${TODO_CS.source}`, 'gi');
   for (const m of text.matchAll(re)) {
-    if (/^todo$/i.test(m[0]) && m[0] !== 'TODO') continue;
+    if (/^todo$/i.test(m[0]) && m[0] !== 'TODO') continue; // no-slop-ok: the rule's own marker word
     if (kind === 'prompt' && /placeholder/i.test(m[0]) && PROMPT_PLACEHOLDER_OK.test(text)) continue;
     if (negatedHere(whole, offset + m.index, m[0].length)) continue;
     return m[0];
@@ -142,7 +143,7 @@ function windowSites(lines, maskedLines, kind, openRe, span, ok) {
     const reach = open ? span : Math.min(span, 6);
     for (let j = i; j < Math.min(lines.length, i + reach); j += 1) {
       for (const m of stringLiterals(lines[j])) {
-        // The whole line is the negation's context: `- No placeholder images, "coming soon", TODO` is one rule.
+        // The whole line is the negation's context: a negated list of markers on one line is one rule.
         const phrase = phraseIn(m.body, kind, lines[j], m.index + 1);
         if (phrase && ok(j, m.index)) out.push({ line: j + 1, kind, phrase });
       }
