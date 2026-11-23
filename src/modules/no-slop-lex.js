@@ -56,4 +56,33 @@ function lineOf(starts, offset) {
 
 const readText = (file) => { try { return fs.readFileSync(file, 'utf-8'); } catch { return null; } };
 
-module.exports = { stringMap, lineStarts, lineOf, readText };
+/**
+ * The tracked to-do forms the rulebook sanctions (CLAUDE.md, Strategic Direction:
+ * a host-specific feature ships with its twin or with a `host-parity` note).
+ * ONE list: adding a tag later is a one-line change here. The tag is written in
+ * parentheses straight after the upper-case word and a reason must follow on the
+ * same comment.
+ */
+const SANCTIONED_TODO_TAGS = ['host-parity'];
+
+/**
+ * Is the marker word at `start` (length `len`) in `text` a sanctioned tracked form
+ * with a reason after it? Case-sensitive. A separator (a colon or whitespace) must
+ * follow the tag, then a reason with a word character inside the comment. A bare
+ * marker, a colon alone, any other tag and a tag with no reason are not sanctioned.
+ */
+function isSanctionedTodo(text, start, len) {
+  if (text.slice(start, start + len) !== 'TODO') return false; // no-slop-ok: the rule's own marker word
+  const rest = text.slice(start + len);
+  const tag = SANCTIONED_TODO_TAGS.find((t) => rest.startsWith(`(${t})`));
+  if (!tag) return false;
+  const after = rest.slice(tag.length + 2);
+  if (!(after[0] === ':' || /\s/.test(after[0] || ''))) return false; // a separator, not `(host-parity)x`
+  // The reason sits inside the comment: a block comment's text ends at its first
+  // closer, so what follows it is code. One indexOf, no backtracking.
+  const close = after.indexOf('*/');
+  const reason = close < 0 ? after : after.slice(0, close);
+  return /\w/.test(reason);
+}
+
+module.exports = { stringMap, lineStarts, lineOf, readText, SANCTIONED_TODO_TAGS, isSanctionedTodo };

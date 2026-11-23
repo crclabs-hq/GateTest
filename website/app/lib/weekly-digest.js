@@ -7,7 +7,7 @@
  *
  * Callers:
  *   - /api/digest route          — admin on-demand trigger
- *   - .github/workflows/digest-weekly.yml — Monday 08:00 UTC cron
+ *   - gatetest-digest.timer (scripts/deploy/systemd) — Monday 08:00 UTC
  *
  * Data flow:
  *   continuous_subscriptions (active, with email/slack)
@@ -20,11 +20,16 @@
 const { getRepoHistory }  = require('./scan-history-store');
 const subscriptionStore = require('./continuous-subscription-store');
 const { notifyDigest }    = require('./slack-notifier');
+const { assertSchema }    = require('./migrate/require-schema');
+
+/** digest_sends is owned by website/migrations/schema/0007 (ADR-003). */
+const DIGEST_SCHEMA_VERSION = 7;
 const { sendDigestEmail } = require('./digest-mailer');
 
 const { SITE_URL: BASE_URL } = require('./site-url');
 // ONE definition of "this stored scan was cut or partial" (GT-F.90/GT-F.15).
 const { storedGradeWithheldOf } = require('./gate-verdict');
+const { completenessOf } = require('./health-score');
 
 // ── Trend computation ─────────────────────────────────────────────────────────
 
@@ -47,8 +52,25 @@ function cutStatusOfHistoryRow(row) {
   return storedGradeWithheldOf({ score: 100, results: mods });
 }
 
+/**
+ * How much of a stored scan row actually ran, through the one completeness
+ * definition. The row keeps each module's status (not the engine's own
+ * not-checked flag), so a module that is not `passed` or `failed`, or that
+ * carries a crashed/skipped stamp, did not run. A row with no module summary
+ * says nothing about coverage: `unknown`, which the digest never shows green.
+ */
+function completenessOfHistoryRow(row) {
+  const mods = row && Array.isArray(row.module_summary) ? row.module_summary : [];
+  if (mods.length === 0) return completenessOf(null);
+  const notChecked = mods.filter((m) => {
+    const s = m && typeof m.status === 'string' ? m.status.trim().toLowerCase() : '';
+    return !(s === 'passed' || s === 'pass' || s === 'failed' || s === 'fail') || (m && (m.crashed || m.skipped));
+  });
+  return completenessOf({ totalModules: mods.length, notChecked });
+}
+
 function buildTrendFromHistory(rows, windowDays = 7) {
-  const empty = { trend: 'insufficient-data', netDelta: 0, scansInWindow: 0, cutScansInWindow: 0, topModule: null, lastGrade: null, lastScore: null, gradeNote: null };
+  const empty = { trend: 'insufficient-data', netDelta: 0, scansInWindow: 0, cutScansInWindow: 0, topModule: null, lastGrade: null, lastScore: null, gradeNote: null, completeness: completenessOf(null) };
   if (!rows || rows.length === 0) return empty;
 
   const cutoff = new Date(Date.now() - windowDays * 86_400_000);
@@ -87,7 +109,7 @@ function buildTrendFromHistory(rows, windowDays = 7) {
   const lastScore   = Math.max(0, 100 - penalty);
   const lastGrade   = lastScore >= 90 ? 'A' : lastScore >= 75 ? 'B' : lastScore >= 60 ? 'C' : lastScore >= 40 ? 'D' : 'F';
 
-  return { trend, netDelta, scansInWindow: recent.length, cutScansInWindow: 0, topModule, lastGrade, lastScore, gradeNote: null };
+  return { trend, netDelta, scansInWindow: recent.length, cutScansInWindow: 0, topModule, lastGrade, lastScore, gradeNote: null, completeness: completenessOfHistoryRow(newest) };
 }
 
 // ── Single-repo dispatch ──────────────────────────────────────────────────────
@@ -130,6 +152,7 @@ async function sendRepoDigest(opts) {
     grade:          trend.lastGrade,
     score:          trend.lastScore,
     gradeNote:      trend.gradeNote,
+    completeness:   trend.completeness,
     patterns:       [],
     dashboardUrl:   `${BASE_URL}/dashboard`,
     unsubscribeUrl: `${BASE_URL}/account/notifications`,
@@ -168,6 +191,35 @@ async function sendRepoDigest(opts) {
   return results;
 }
 
+// ── Once per week ─────────────────────────────────────────────────────────────
+
+/** ISO 8601 week key in UTC, e.g. '2026-W47'. */
+function isoWeekKey(date = new Date()) {
+  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const day = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - day);
+  const yearStart = Date.UTC(d.getUTCFullYear(), 0, 1);
+  const wk = Math.ceil(((d.getTime() - yearStart) / 86_400_000 + 1) / 7);
+  return `${d.getUTCFullYear()}-W${String(wk).padStart(2, '0')}`;
+}
+
+/** Claim (repo, week): true when this call won it, false when the digest was already claimed. */
+async function claimWeek(sql, repoUrl, week) {
+  await assertSchema(DIGEST_SCHEMA_VERSION);
+  const rows = await sql`INSERT INTO digest_sends (repo_url, week) VALUES (${repoUrl}, ${week})
+    ON CONFLICT (repo_url, week) DO NOTHING RETURNING repo_url`;
+  return Array.isArray(rows) && rows.length > 0;
+}
+
+/** A failed delivery gives the claim back so the next fire retries it. */
+async function releaseWeek(sql, repoUrl, week) {
+  try {
+    await sql`DELETE FROM digest_sends WHERE repo_url = ${repoUrl} AND week = ${week}`;
+  } catch {
+    // error-ok — a claim that could not be released only delays the retry to next week; the failure is already counted
+  }
+}
+
 // ── Full-fleet dispatch ───────────────────────────────────────────────────────
 
 /**
@@ -178,9 +230,10 @@ async function sendRepoDigest(opts) {
  * before the migration is applied.
  *
  * @param {Function} sql — injected DB tagged-template
- * @returns {Promise<{ sent: number, failed: number, skipped: number, results: Array }>}
+ * @param {Date} [now]
+ * @returns {Promise<{ sent: number, failed: number, skipped: number, alreadySent: number, week: string, results: Array }>}
  */
-async function runWeeklyDigests(sql) {
+async function runWeeklyDigests(sql, now = new Date()) {
   if (typeof sql !== 'function') throw new Error('runWeeklyDigests: sql is required');
 
   let subs = [];
@@ -212,9 +265,15 @@ async function runWeeklyDigests(sql) {
   let skipped = 0;
   const results = [];
 
+  const week = isoWeekKey(now);
+  let alreadySent = 0;
+
   for (const sub of subs) {
     const hasChannel = sub.customer_email || sub.slack_webhook_url || process.env.SLACK_WEBHOOK_URL;
     if (!hasChannel) { skipped++; continue; }
+
+    // One digest per repository per ISO week: the claim is the unique key, written before the send.
+    if (!(await claimWeek(sql, sub.repo_url, week))) { alreadySent++; continue; }
 
     try {
       const r = await sendRepoDigest({
@@ -225,7 +284,7 @@ async function runWeeklyDigests(sql) {
       });
 
       const delivered = r.email.ok || r.slack.ok;
-      if (delivered) sent++; else failed++;
+      if (delivered) sent++; else { failed++; await releaseWeek(sql, sub.repo_url, week); }
 
       results.push({
         repoUrl:  sub.repo_url,
@@ -236,14 +295,16 @@ async function runWeeklyDigests(sql) {
       });
     } catch (e) {
       failed++;
+      await releaseWeek(sql, sub.repo_url, week);
       results.push({ repoUrl: sub.repo_url, error: e.message, delivered: false });
     }
   }
 
-  return { sent, failed, skipped, results };
+  return { sent, failed, skipped, alreadySent, week, results };
 }
 
 module.exports = {
+  isoWeekKey,
   buildTrendFromHistory,
   sendRepoDigest,
   runWeeklyDigests,

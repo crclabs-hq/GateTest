@@ -25,6 +25,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
@@ -88,8 +89,8 @@ class AgenticModule extends BaseModule {
     } catch (err) {
       result.addCheck('agentic:plan-error', false, {
         severity: 'warning',
-        message: `Agentic planning failed: ${err.message}`,
-        suggestion: 'Verify ANTHROPIC_API_KEY and network access.',
+        ...failureDetails('Agentic planning could not run.', err),
+        suggestion: 'Verify the AI API key and network access.',
       });
       return;
     }
@@ -178,7 +179,7 @@ Respond ONLY with JSON in this exact shape:
     } catch (err) {
       result.addCheck(`agentic:read-error:${investigation.file}`, false, {
         severity: 'warning',
-        message: `Agentic could not read ${investigation.file}: ${err.message}`,
+        ...failureDetails(`Agentic could not read ${investigation.file}.`, err),
       });
       return;
     }
@@ -215,7 +216,7 @@ If the hypothesis is refuted (no bug found), return findings: [] and verdict: "r
     } catch (err) {
       result.addCheck(`agentic:api-error:${investigation.file}`, false, {
         severity: 'warning',
-        message: `Agentic call failed for ${investigation.file}: ${err.message}`,
+        ...failureDetails(`Agentic could not analyse ${investigation.file}.`, err),
       });
       return;
     }

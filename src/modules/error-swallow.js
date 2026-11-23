@@ -90,6 +90,14 @@
  *            chain, `return`, or call argument within the next few lines
  *            (issue #769 — `const u = await load().catch(() => null); if
  *            (!u) return 404;` is the checked-return idiom, not a swallow).
+ *            Downgrade, never suppress: such a catch is QUIET only when the
+ *            binding's first reference, in the same function scope, is `if
+ *            (!x)` / `if (x == null)` and that branch visibly handles the
+ *            failure (throws, returns an error response, calls a logger or
+ *            reporter, or returns from a function that is not a request
+ *            handler). An empty branch, a handler's bare `return;`, `?.`,
+ *            `||`, `&&`, `??`, a ternary, `typeof`, a closure's test or a
+ *            shadowed name stay this warning.
  *            (rule: `error-swallow:catch-noop:<rel>:<line>`)
  *   warning: `process.on('uncaughtException', ...)` /
  *            `'unhandledRejection'` handler that doesn't re-throw or
@@ -121,6 +129,7 @@
  */
 
 const fs = require('fs');
+const { failureDetails } = require('../core/diagnostic');
 const { marker } = require('../core/inline-markers');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
@@ -128,7 +137,7 @@ const { HARNESS_DIR_RE } = require('../core/scan-scope');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const { classifyEmptyCatch, enclosingContext, enclosingBlocks, isTeardownName, nameWords, tryBlockBefore } = require('../core/guarded-catch');
 const { createNeverRejects } = require('../core/never-rejects');
-const { compensationScopeFindings } = require('../core/compensation-scope');
+const { compensationScopeFindings, SCOPE_BUDGET_CODE } = require('../core/compensation-scope');
 
 // Directory excludes beyond what `BaseModule._collectFiles` already skips
 // (node_modules, .git, dist, build, coverage, .next, out, …). The old
@@ -295,10 +304,184 @@ function returnTailIsTypeOnly(rest) {
 }
 
 const SENTINEL_READ_LINES = 41;
-const CANCEL_CALL_RE = /([A-Za-z_$][\w$]*)\s*\??\.cancel\s*\(\s*\)\s*$/;
+const SENTINEL_CHECK_LINES = 81;
+// `reader.cancel()` and `reader.cancel(reason)`: the reason is why the stream
+// is being torn down (the failure is reported by the next statement). Linear:
+// no regex backtracks over the caller's whitespace or identifier run (a 100 KB
+// line must not cost seconds), so the call is read with indexOf and trims.
+function cancelReceiver(before) {
+  const s = before.trimEnd();
+  if (s[s.length - 1] !== ')') return null;
+  const open = s.lastIndexOf('(');
+  if (open < 0 || !/^[\w$.]*$/.test(s.slice(open + 1, -1).trim())) return null;
+  let head = s.slice(0, open).trimEnd();
+  if (!head.endsWith('.cancel')) return null;
+  head = head.slice(0, -'.cancel'.length);
+  if (head.endsWith('?')) head = head.slice(0, -1);
+  head = head.trimEnd();
+  let start = head.length;
+  while (start > 0 && head.length - start < 100 && /[\w$]/.test(head[start - 1])) start -= 1;
+  const name = head.slice(start).replace(/^\d+/, '');
+  return name || null;
+}
 function isStreamCancel(before) {
-  const m = CANCEL_CALL_RE.exec(before);
-  return Boolean(m) && nameWords(m[1]).some((w) => STREAM_RECEIVER_WORDS.has(w));
+  const name = cancelReceiver(before);
+  return name !== null && nameWords(name).some((w) => STREAM_RECEIVER_WORDS.has(w));
+}
+
+// A body read whose result is discarded is a drain: `await res.arrayBuffer()
+// .catch(noop)` lets the response finish (the CDN fill path needs it); the
+// bytes were never wanted, so a failure to read them loses nothing. The call
+// must be the whole statement: an assigned or returned read is not a drain.
+const BODY_DRAIN_RE = /^\s*(?:await\s+)?[A-Za-z_$][\w$]*(?:\s*\??\.[A-Za-z_$][\w$]*)*\s*\??\.(?:arrayBuffer|text|json|blob)\s*\(\s*\)\s*$/;
+
+// The one test that counts as handling an absent sentinel: `if (!x)` or
+// `if (x == null)` / `=== null` / `=== undefined` / `== undefined`, with the
+// branch visibly doing something about it. Everything else (`?.`, `||`, `&&`,
+// `??`, a ternary, `typeof`, an empty branch, a bare argument) keeps the
+// "checked-return idiom" warning: downgrade, never suppress, unless the test
+// visibly handles the failure.
+const NULL_WORD = '(?:null|undefined|void\\s+0)';
+const ERROR_RESPONSE_RE = /\bstatus\s*\(\s*[45]\d\d\b|\bsendStatus\s*\(\s*[45]\d\d\b|\bstatus(?:Code)?\s*[:=]\s*[45]\d\d\b|\breturn\s+(?:await\s+)?\{[^}]*\berror\b/;
+const REPORT_CALL_RE = /\bconsole\s*\.\s*(?:error|warn)\s*\(|\blogger\s*\.\s*\w+\s*\(|(?<![\w$.])(?:log|log[A-Z]\w*|report\w*|captureException|captureMessage)\s*\(|\.\s*(?:captureException|captureMessage|report\w*|error|warn)\s*\(/;
+const HANDLER_HEAD_RE = /\b(?:req|res|request|response|reply|ctx|context)\b|\(\s*c\s*[,):]|\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/;
+const CONTROL_HEAD_RE = /^\s*(?:\}\s*)?(?:else\s+)?(?:if|for|while|switch|catch|with|try|do|else)\b/;
+
+function braceIsFunction(head) {
+  const h = head.trim();
+  if (h === '') return false;
+  if (/=>\s*$/.test(h) || /\bfunction\b/.test(h)) return true;
+  return h.endsWith(')') && !CONTROL_HEAD_RE.test(h.slice(h.lastIndexOf(';') + 1));
+}
+
+// The function enclosing line `lineIdx` (null at top level): the text of its
+// head, the head's own line text before the brace, and that line's index.
+function enclosingFunction(masked, lineIdx, before) {
+  let depth = 0;
+  for (let k = lineIdx; k >= Math.max(0, lineIdx - 400); k -= 1) {
+    const text = k === lineIdx ? before : (masked[k] || '');
+    for (let c = text.length - 1; c >= 0; c -= 1) {
+      if (text[c] === '}') depth += 1;
+      else if (text[c] === '{') {
+        if (depth > 0) { depth -= 1; continue; }
+        const own = text.slice(0, c);
+        const head = own.trim() === '' || own.trim()[0] === ')'
+          ? `${masked.slice(Math.max(0, k - 4), k).join('\n')}\n${own}`
+          : own;
+        if (braceIsFunction(own.trim() === '' ? head : own)) return { head, line: k, own };
+      }
+    }
+  }
+  return null;
+}
+
+// A function handed to `app|router|server.<verb>(path, ...)` is a request
+// handler whatever its parameters are called.
+const ROUTE_REGISTER_RE = /\b(?:app|router|server)\s*\.\s*(?:get|post|put|patch|delete|all|use)\s*\([^;]*$/;
+// `(a, b)` ending a function head: the second parameter's name.
+const TWO_PARAM_RE = /\(\s*[\w$]+\s*(?::[^,)]+)?,\s*([\w$]+)\s*(?::[^,)]+)?(?:,[^)]*)?\)\s*(?::[^{]+)?(?:=>\s*)?$/;
+
+// Is the enclosing function a request handler? By its head (req/res-style
+// names, a verb-named export), by being registered on a router, or by shape:
+// two parameters, the second used as a response (`.status(`, `.json(`,
+// `.send(`, `.end(`) in the body read so far.
+function isRequestHandler(masked, lineIdx, before) {
+  const fn = enclosingFunction(masked, lineIdx, before);
+  if (!fn) return false;
+  if (HANDLER_HEAD_RE.test(fn.head)) return true;
+  const lead = `${masked.slice(Math.max(0, fn.line - 3), fn.line).join('\n')}\n${fn.own}`;
+  if (ROUTE_REGISTER_RE.test(lead)) return true;
+  const two = TWO_PARAM_RE.exec(fn.own.trimEnd());
+  if (!two) return false;
+  const name = two[1].replace(/\$/g, '\\$');
+  const body = masked.slice(fn.line, lineIdx + SENTINEL_CHECK_LINES).join('\n');
+  return new RegExp(`(?<![\\w$.])${name}\\s*\\.\\s*(?:status|json|send|end)\\s*\\(`).test(body);
+}
+
+// Index of the first reference to `name` in `tail` that is in the declaring
+// function scope: not inside a nested closure, not a shadowing inner binding,
+// not an assignment target. -1 when the declaring block closes first or the
+// first reference is inside a closure (a test there is not this function's).
+function firstScopedReference(tail, name) {
+  const stack = [];
+  let segStart = 0;
+  let pendingShadow = false;
+  for (let i = 0; i < tail.length; i += 1) {
+    const ch = tail[i];
+    if (ch === '{') {
+      stack.push({ fn: braceIsFunction(tail.slice(segStart, i)), shadow: pendingShadow });
+      pendingShadow = false;
+      segStart = i + 1;
+    } else if (ch === '}') {
+      if (stack.length === 0) return -1;
+      stack.pop();
+      segStart = i + 1;
+    } else if (ch === ';') {
+      segStart = i + 1;
+      pendingShadow = false;
+    } else if (/[A-Za-z_$]/.test(ch) && !/[\w$.]/.test(tail[i - 1] || '')) {
+      let j = i + 1;
+      while (j < tail.length && /[\w$]/.test(tail[j])) j += 1;
+      if (tail.slice(i, j) === name) {
+        const verdict = referenceKind(tail, i, j, stack);
+        if (verdict === 'skip-header') { pendingShadow = true; continue; }
+        if (verdict !== 'skip') return verdict === 'closure' ? -1 : i;
+      }
+      i = j - 1;
+    }
+  }
+  return -1;
+}
+
+function referenceKind(tail, i, j, stack) {
+  if (/\b(?:const|let|var)\s+$/.test(tail.slice(Math.max(0, i - 12), i))) {
+    if (stack.length === 0) return 'skip-header';
+    stack[stack.length - 1].shadow = true;
+    return 'skip';
+  }
+  if (/^\s*=(?![=>])/.test(tail.slice(j, j + 8))) return 'skip';
+  if (stack.some((f) => f.shadow)) return 'skip';
+  return stack.some((f) => f.fn) ? 'closure' : 'scope';
+}
+
+// The branch body that follows a condition ending at `from` in `tail`.
+function branchBody(tail, from) {
+  let i = from;
+  while (i < tail.length && /\s/.test(tail[i])) i += 1;
+  if (tail[i] === '{') {
+    let depth = 0;
+    for (let j = i; j < tail.length; j += 1) {
+      if (tail[j] === '{') depth += 1;
+      else if (tail[j] === '}' && (depth -= 1) === 0) return tail.slice(i + 1, j);
+    }
+    return null;
+  }
+  const end = tail.indexOf(';', i);
+  return tail.slice(i, end < 0 ? Math.min(tail.length, i + 300) : end + 1);
+}
+
+// Does the branch visibly handle the absence? A throw, an error response, a
+// report call, or (outside a request handler) a return from the function.
+function branchHandles(body, isHandler) {
+  if (body === null || body.trim() === '') return false;
+  if (/\bthrow\b/.test(body) || ERROR_RESPONSE_RE.test(body) || REPORT_CALL_RE.test(body)) return true;
+  return !isHandler && /\breturn\b/.test(body);
+}
+
+// `at` is the index of the first reference in `tail`. Returns true only for the
+// two accepted test shapes whose branch handles the failure.
+function firstReferenceHandles(tail, at, name, isHandler) {
+  const lead = tail.slice(Math.max(0, at - 40), at);
+  const after = tail.slice(at + name.length, at + name.length + 40);
+  let close = -1;
+  if (/\bif\s*\(\s*!\s*$/.test(lead)) {
+    const m = /^\s*\)/.exec(after);
+    if (m) close = at + name.length + m[0].length;
+  } else if (/\bif\s*\(\s*$/.test(lead)) {
+    const m = new RegExp(`^\\s*(?:===?)\\s*${NULL_WORD}\\s*\\)`).exec(after);
+    if (m) close = at + name.length + m[0].length;
+  }
+  return close >= 0 && branchHandles(branchBody(tail, close), isHandler);
 }
 
 // A fuzz driver generates inputs to break the code under test; it is a
@@ -494,7 +677,10 @@ class ErrorSwallowModule extends BaseModule {
         const guard = isHarness
           ? { guarded: false }
           : (sentinelGuard.guarded ? sentinelGuard : this._catchNoopGuard(masked, i, catchNoop, file, content));
-        issues += this._flag(result, `error-swallow:catch-noop:${rel}:${i + 1}`, this._catchNoopDetails({
+        // The function tests the sentinel itself (issue #25404): the absent
+        // value is handled where it is read, so there is nothing to report.
+        const tested = !isHarness && returnsSentinel && this._sentinelIsTested(masked, i, catchNoop);
+        if (!tested) issues += this._flag(result, `error-swallow:catch-noop:${rel}:${i + 1}`, this._catchNoopDetails({
           rel,
           line: i + 1,
           isHarness,
@@ -674,7 +860,8 @@ class ErrorSwallowModule extends BaseModule {
       // A throw (or a file over the work cap) is this FILE not checked for compensation, never a crash of the whole module.
       this._flag(this._result, `error-swallow:compensation-unchecked:${rel}:1`, {
         severity: 'info', file: rel, line: 1,
-        message: `NOT CHECKED for compensation scope: ${err && err.message ? err.message : String(err)}`,
+        // compensation-scope.js marks its own budget errors (line cap, step cap) with SCOPE_BUDGET_CODE: their text is authored, so it stays
+        ...failureDetails(err && err.code === SCOPE_BUDGET_CODE ? `NOT CHECKED for compensation scope: ${err.message}` : 'NOT CHECKED for compensation scope.', err),
         suggestion: 'The other error-swallow rules ran on this file; only the compensation analysis was skipped.',
       });
       return 0;
@@ -782,17 +969,12 @@ class ErrorSwallowModule extends BaseModule {
     // back to it so the assignment shape below sees the statement head.
     // A chain continued on its own line (`await getFlag(F)\n  .then(…)\n
     // .catch(() => false);`) belongs to the statement above it the same way.
-    const balance = (t) => (t.match(/\)/g) || []).length - (t.match(/\(/g) || []).length;
-    let head = before;
-    let probe = mline;
-    let open = balance(before);
-    for (let k = lineIdx - 1; k >= Math.max(0, lineIdx - 12); k -= 1) {
-      if (open <= 0 && !/^\s*[.)?:]/.test(probe)) break;
-      const prev = masked[k] || '';
-      open += balance(prev);
-      head = prev;
-      probe = prev;
-    }
+    const head = this._statementHead(masked, lineIdx, before);
+
+    // verdict map: `const ok = await Promise.all(xs.map((x) => x.run().catch(()
+    // => false)))` — the sentinel is one slot of a result the caller reads.
+    const mapped = this._mappedPromiseAll(masked, lineIdx, rest);
+    if (mapped) return mapped;
 
     // assignment: `const/let/var NAME = …` or `NAME = …` — scan the rest of
     // this statement plus the next dozen lines for a read of NAME, so the
@@ -850,6 +1032,109 @@ class ErrorSwallowModule extends BaseModule {
     }
 
     return { guarded: false };
+  }
+
+  /**
+   * Is the promise `n` (an escaped name) an element of a `Promise.race` /
+   * `all` / `allSettled` / `any` call in the lines after the noop catch? The
+   * race observes its rejection: the noop only stops an unhandled-rejection
+   * report for the loser that settles after the winner. The element is read
+   * up to the call's closing bracket by balance, within forty lines.
+   */
+  _racedLater(masked, lineIdx, n) {
+    const tail = masked.slice(lineIdx + 1, lineIdx + 41).join('\n');
+    const call = /\bPromise\.(?:race|all|allSettled|any)\s*\(\s*\[/g;
+    const inElement = new RegExp(`(?<![\\w$.])${n}(?![\\w$])`);
+    let m;
+    while ((m = call.exec(tail))) {
+      let depth = 1;
+      let i = m.index + m[0].length;
+      for (; i < tail.length && depth > 0; i += 1) {
+        if (tail[i] === '[') depth += 1;
+        else if (tail[i] === ']') depth -= 1;
+      }
+      if (inElement.test(tail.slice(m.index + m[0].length, i))) return true;
+    }
+    return false;
+  }
+
+  /**
+   * The line holding a statement's head. A call that spans lines (`const x =
+   * await f(\n a,\n b\n).catch(...)`) keeps its assignment on the line where
+   * the call's parens open; a chain continued on its own line belongs to the
+   * statement above it the same way. Walks back at most twelve lines.
+   */
+  _statementHead(masked, lineIdx, before) {
+    const balance = (t) => (t.match(/\)/g) || []).length - (t.match(/\(/g) || []).length;
+    let head = before;
+    let probe = masked[lineIdx] || '';
+    let open = balance(before);
+    for (let k = lineIdx - 1; k >= Math.max(0, lineIdx - 12); k -= 1) {
+      if (open <= 0 && !/^\s*[.)?:]/.test(probe)) break;
+      const prev = masked[k] || '';
+      open += balance(prev);
+      head = prev;
+      probe = prev;
+    }
+    return head;
+  }
+
+  /**
+   * `const results = await Promise.all(\n xs.map((x) =>\n x.run().catch(() =>
+   * false),\n ),\n);` followed by a read of `results`: the sentinel is the
+   * element value of a result the caller consumes (a health verdict). The
+   * catch must end its statement as a `.map` callback's expression body, the
+   * `.map` must sit inside a `Promise.all(` within a few lines, and that call
+   * must be assigned to a name read in the next lines, or returned.
+   */
+  _mappedPromiseAll(masked, lineIdx, rest) {
+    if (!/^\)*\s*(?:,\s*)?$/.test(rest)) return null;
+    let mapLine = -1;
+    for (let k = lineIdx; k >= Math.max(0, lineIdx - 3); k -= 1) {
+      if (/\.map\s*\(/.test(masked[k] || '')) { mapLine = k; break; }
+    }
+    if (mapLine < 0) return null;
+    for (let k = mapLine; k >= Math.max(0, mapLine - 3); k -= 1) {
+      const text = masked[k] || '';
+      if (!/\bPromise\.(?:all|allSettled)\s*\(/.test(text)) continue;
+      if (/^\s*return\b/.test(text)) return { guarded: true, shape: 'consumed-sentinel', context: 'a returned `Promise.all` result', consumerLine: k + 1 };
+      const asg = text.match(SENTINEL_ASSIGN_RE);
+      const name = asg && (asg[1] || asg[2]);
+      if (!name || /[.]/.test(name)) return null;
+      const readRe = new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}(?![\\w$])(?!\\s*=(?![=>]))`);
+      for (let j = lineIdx + 1; j < Math.min(masked.length, lineIdx + SENTINEL_READ_LINES); j += 1) {
+        if (readRe.test(masked[j] || '')) return { guarded: true, shape: 'consumed-sentinel', context: name, consumerLine: j + 1 };
+      }
+      return null;
+    }
+    return null;
+  }
+
+  /**
+   * Does the function itself HANDLE the sentinel the catch returns? The
+   * binding (`const data = await res.json().catch(() => null)`) is read after
+   * the statement. Quiet only when its FIRST reference, in the same function
+   * scope, is `if (!data)` / `if (data == null)` (`=== null`, `=== undefined`)
+   * and that branch visibly handles the absence: it throws, returns an error
+   * response (`return res.status(404)…`, `{ status: 500 }`, `{ error }`),
+   * calls a logger or reporter, or returns from a function that is not a
+   * request handler (a bare `return;` in a handler is a silent 200). Every
+   * other shape (an empty branch, `?.`, `||`, `&&`, `??`, a ternary, `typeof`,
+   * a bare argument) stays reported as the checked-return idiom warning:
+   * downgrade, never suppress. A reference inside a nested closure is not the
+   * test, and a shadowing inner binding is not a reference. The scan stops
+   * when the declaring block closes and reads at most `SENTINEL_CHECK_LINES`.
+   */
+  _sentinelIsTested(masked, lineIdx, match) {
+    const before = (masked[lineIdx] || '').slice(0, match.index);
+    const asg = this._statementHead(masked, lineIdx, before).match(SENTINEL_ASSIGN_RE);
+    const name = asg && asg[1];
+    if (!name) return false;
+    const tail = masked.slice(lineIdx + 1, lineIdx + SENTINEL_CHECK_LINES).join('\n');
+    const at = firstScopedReference(tail, name);
+    if (at < 0) return false;
+    const isHandler = isRequestHandler(masked, lineIdx, before);
+    return firstReferenceHandles(tail, at, name, isHandler);
   }
 
   /** The `[` enclosing the text before the catch (up to 60 lines back): its line and the text before it, or null. */
@@ -927,6 +1212,7 @@ class ErrorSwallowModule extends BaseModule {
     }
 
     if (isStreamCancel(before)) return { guarded: true, shape: 'cleanup', context: 'a stream `.cancel()`' };
+    if (BODY_DRAIN_RE.test(before)) return { guarded: true, shape: 'body-drain' };
 
     // cleanup: `x.close().catch(...)` / `destroyPool(...).catch(...)`.
     const callee = this._calleeBefore(before);
@@ -942,7 +1228,7 @@ class ErrorSwallowModule extends BaseModule {
       const n = `(?<![\\w$.])${name.replace(/[.$]/g, '\\$&')}(?![\\w$])`;
       const elsewhere = masked.filter((_, k) => k !== lineIdx).join('\n');
       const observed = new RegExp(`\\b(?:await|return|yield)\\s+${n}|${n}\\s*!?\\s*\\??\\.then\\s*\\(`).test(elsewhere);
-      if (observed) return { guarded: true, shape: 'stored-reference', context: name };
+      if (observed || this._racedLater(masked, lineIdx, n)) return { guarded: true, shape: 'stored-reference', context: name };
     }
 
     // callee-never-rejects: `audit({ … }).catch(() => {})` where `audit` is
@@ -1027,10 +1313,16 @@ class ErrorSwallowModule extends BaseModule {
     }
     if (p <= 0) return null;
     const head = t.slice(0, p);
-    const m = head.match(/([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*$/);
-    if (!m) return null;
-    if (bareOnly && /\.\s*$/.test(head.slice(0, m.index))) return null;
-    return m[1];
+    // Read backwards, not with a regex: a long identifier or whitespace run
+    // made the unanchored `([A-Za-z_$][\w$]*)\s*(?:\?\.)?\s*$` quadratic.
+    let end = head.trimEnd().length;
+    if (head.slice(0, end).endsWith('?.')) end = head.slice(0, end - 2).trimEnd().length;
+    let start = end;
+    while (start > 0 && /[\w$]/.test(head[start - 1])) start -= 1;
+    while (start < end && /\d/.test(head[start])) start += 1;
+    if (start === end) return null;
+    if (bareOnly && /\.\s*$/.test(head.slice(0, start))) return null;
+    return head.slice(start, end);
   }
 
   _catchNoopDetails({ rel, line, isHarness, guard, commentOnly, what, suggestion }) {
@@ -1186,12 +1478,128 @@ class ErrorSwallowModule extends BaseModule {
     // file. A delete in the following function (a retention sweep under a
     // destroy helper) is a different call, never reached from this catch.
     const limit = Math.min(masked.length, endIdx + 13, this._functionEndLine(masked, tryIdx) + 1);
+    const reach = this._reachableLines(masked, catchIdx, endIdx, limit);
     for (let j = endIdx + 1; j < limit; j += 1) {
-      if (/\.delete\s*\(|\bDELETE\s+FROM\b|\.destroy\s*\(|\.deleteOne\s*\(|\.deleteMany\s*\(/i.test(masked[j] || '')) {
+      if (reach[j] && /\.delete\s*\(|\bDELETE\s+FROM\b|\.destroy\s*\(|\.deleteOne\s*\(|\.deleteMany\s*\(/i.test(masked[j] || '')) {
         return { call: call[1], deleteLine: j + 1 };
       }
     }
     return null;
+  }
+
+  /**
+   * Which lines after a catch can run after it. When the catch's enclosing
+   * block is an arm of an if/else chain, the sibling `else if` / `else` arms
+   * are alternatives to that arm, never successors of it (alecrae.com
+   * snooze.ts, reported by Sazvy 2026-11-22): they are skipped, and the
+   * code after the whole chain counts again. Braces on the masked text.
+   */
+  _reachableLines(masked, catchIdx, endIdx, limit) {
+    const reach = {};
+    for (let j = endIdx + 1; j < limit; j += 1) reach[j] = true;
+    let depth = 0;
+    for (let j = endIdx + 1; j < limit; j += 1) {
+      for (let k = 0; k < (masked[j] || '').length; k += 1) {
+        const ch = masked[j][k];
+        if (ch === '{') depth += 1;
+        else if (ch !== '}') continue;
+        else if (depth > 0) depth -= 1;
+        else if (this._elseFollows(masked, j, k + 1)) {
+          const end = this._skipElseChain(masked, j, k + 1, limit);
+          if (!end) continue; // cannot tell where the arms end: stay reachable
+          for (let m = j + 1; m < end.j; m += 1) reach[m] = false;
+          if (end.j > j) reach[end.j] = (masked[end.j] || '').slice(end.k).trim() !== '';
+          j = end.j;
+          k = end.k - 1;
+        }
+      }
+    }
+    return reach;
+  }
+
+  /** True when an `else` is the next token after (j, k), within 3 blank lines. */
+  _elseFollows(masked, j, k) {
+    if (/^\s*else\b/.test((masked[j] || '').slice(k))) return true;
+    if ((masked[j] || '').slice(k).trim() !== '') return false;
+    for (let m = j + 1; m < masked.length && m < j + 4; m += 1) {
+      if ((masked[m] || '').trim() !== '') return /^\s*else\b/.test(masked[m]);
+    }
+    return false;
+  }
+
+  /** First non-space position at or after (j, k), across lines; null past limit. */
+  _skipWs(masked, j, k, limit) {
+    for (let m = j; m < limit; m += 1) {
+      const text = masked[m] || '';
+      for (let c = m === j ? k : 0; c < text.length; c += 1) {
+        if (!/\s/.test(text[c])) return { j: m, k: c };
+      }
+    }
+    return null;
+  }
+
+  /** Position just after the bracket at (j, k) closes; null when it does not. */
+  _afterBalanced(masked, j, k, limit) {
+    const open = masked[j][k];
+    const close = open === '(' ? ')' : '}';
+    let depth = 0;
+    for (let m = j; m < limit; m += 1) {
+      const text = masked[m] || '';
+      for (let c = m === j ? k : 0; c < text.length; c += 1) {
+        if (text[c] === open) depth += 1;
+        else if (text[c] === close && (depth -= 1) === 0) return { j: m, k: c + 1 };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * End of one brace-less statement starting at (j, k): its `;` at bracket
+   * depth 0, or the end of the line where it stops. A `{` inside it, or a line
+   * that may continue on the next, is not understood: null.
+   */
+  _afterStatement(masked, j, k, limit) {
+    let depth = 0;
+    for (let m = j; m < limit; m += 1) {
+      const text = masked[m] || '';
+      for (let c = m === j ? k : 0; c < text.length; c += 1) {
+        const ch = text[c];
+        if (ch === '(' || ch === '[') depth += 1;
+        else if (ch === ')' || ch === ']') depth -= 1;
+        else if (ch === '{' || depth < 0) return null;
+        else if (ch === ';' && depth === 0) return { j: m, k: c + 1 };
+      }
+      if (depth !== 0) continue;
+      if (/(?:\+\+|--)\s*$/.test(text)) return { j: m, k: text.length };
+      if (/[,=+\-&|?:.]\s*$/.test(text)) continue;
+      if (/[*/%<>!^~]\s*$/.test(text)) return null; // unclear: stay reachable
+      const next = this._skipWs(masked, m + 1, 0, limit);
+      if (next && !/^(?:\+\+|--)/.test(masked[next.j].slice(next.k)) && /^[.,?:=+\-*/%&|<>^)\]]/.test(masked[next.j].slice(next.k))) continue;
+      return { j: m, k: text.length };
+    }
+    return null;
+  }
+
+  /** End of the `else` / `else if` arms chained from (j, k); null if unclear. */
+  _skipElseChain(masked, j, k, limit) {
+    let pos = { j, k };
+    for (;;) {
+      pos = this._skipWs(masked, pos.j, pos.k, limit);
+      if (!pos || !/^else\b/.test(masked[pos.j].slice(pos.k))) return null;
+      pos = this._skipWs(masked, pos.j, pos.k + 4, limit);
+      if (pos && /^if\b/.test(masked[pos.j].slice(pos.k))) {
+        pos = this._skipWs(masked, pos.j, pos.k + 2, limit);
+        if (!pos || masked[pos.j][pos.k] !== '(') return null;
+        pos = this._afterBalanced(masked, pos.j, pos.k, limit);
+        if (pos) pos = this._skipWs(masked, pos.j, pos.k, limit);
+      }
+      if (!pos) return null;
+      pos = masked[pos.j][pos.k] === '{'
+        ? this._afterBalanced(masked, pos.j, pos.k, limit)
+        : this._afterStatement(masked, pos.j, pos.k, limit);
+      if (!pos) return null;
+      if (!this._elseFollows(masked, pos.j, pos.k)) return pos;
+    }
   }
 
   /**

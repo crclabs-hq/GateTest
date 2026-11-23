@@ -122,7 +122,7 @@ describe('buttons: lacquer, sheen, reduced motion', () => {
 
 describe('white small text sits on --blue, not --accent (4.19:1)', () => {
   it('the two labels that used bg-accent text-white now use bg-brand', () => {
-    assert.match(read('scan', 'status', 'page.tsx'), /bg-brand text-white text-2xs/);
+    assert.match(read('scan', 'status', 'UpgradeCards.tsx'), /bg-brand text-white text-2xs/);
     assert.match(read('dashboard', 'usage', 'page.tsx'), /"bg-brand text-white"/);
     assert.doesNotMatch(read('dashboard', 'usage', 'page.tsx'), /bg-accent text-white/);
   });

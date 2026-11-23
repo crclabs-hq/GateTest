@@ -30,7 +30,9 @@ function executorThrowing(err) {
 }
 
 const KINDS = [
-  ['credential_rejected', 401, /rejected our credential for acme\/app \(HTTP 401\).*our configuration/, true, true],
+  ['credential_rejected', 401, /rejected the credential supplied for acme\/app \(HTTP 401\).*still has access/, true, true],
+  // OUR token refused: retryable (not flagged not-checked, not terminal), and never "your credential".
+  ['server_credential_rejected', 401, /own access to the git host was refused.*on our side, not a problem with your repository or your credentials.*retried/, false, false],
   ['no_credential', 0, /no git-host credential configured/, true, false],
   ['host_error', 502, /HTTP 502.*not a problem with your repository/, false, false],
   ['unreachable', 0, /could not be reached/, false, false],
@@ -95,6 +97,29 @@ describe('the worker', () => {
     assert.equal(sent[0].scanResult.error, text);
   });
 
+  describe('our own token refused: the text matches the attempt', () => {
+    const text = 'Cannot access repository acme/app: GateTest could not read acme/app just now: its own access to the git host was refused. This is on our side, not a problem with your repository or your credentials, and the scan is being retried (not checked: no findings were produced about this repository)';
+    const failing = { status: 'failed', modules: [], error: text, notCheckedReason: 'git-host:server_credential_rejected' };
+    it('attempt 1: retried, and the text may say so', async () => {
+      const store = qs(job);
+      const out = await runWorkerTick({ sql: () => [], queueStore: store, runScan: async () => failing, sendCallback: async () => {} });
+      assert.equal(out.willRetry, true);
+      assert.match(store.calls.markFailed[0].err, /the scan is being retried/);
+    });
+    it('FINAL attempt: dead-lettered with "retries are exhausted ... not checked", in the row AND the host callback, never "being retried"', async () => {
+      const last = { ...job, attempts: 5 };
+      const store = qs(last);
+      const sent = [];
+      const out = await runWorkerTick({ sql: () => [], queueStore: store, runScan: async () => failing, sendCallback: async (a) => { sent.push(a); } });
+      assert.equal(out.willRetry, false);
+      assert.equal(store.calls.markFailed[0].willRetry, false);
+      assert.match(store.calls.markFailed[0].err, /retries are exhausted and the scan was not checked/);
+      assert.doesNotMatch(store.calls.markFailed[0].err, /being retried/);
+      assert.match(sent[0].scanResult.error, /retries are exhausted and the scan was not checked/);
+      assert.doesNotMatch(sent[0].scanResult.error, /being retried/);
+    });
+  });
+
   it('control: a host 5xx is retried, not dead-lettered on the first attempt', async () => {
     const store = qs(job);
     const out = await runWorkerTick({ sql: () => [], queueStore: store, runScan: async () => ({ status: 'failed', modules: [], error: 'Cannot access repository acme/app: The git host answered HTTP 500 while reading acme/app' }), sendCallback: async () => {} });
@@ -115,7 +140,7 @@ describe('terminal by the typed kind, not by a status number in the text', () =>
     for (const kind of ['tree_refused', 'ref_moved']) assert.equal(isTerminalScanResult({ notChecked: true, notCheckedReason: `git-host:${kind}`, error: 'x' }, 'x'), true, kind);
   });
   it('CONTROL: host_error, unreachable and no_credential are not terminal by kind; a plain failure falls back to the text rule', () => {
-    for (const kind of ['host_error', 'unreachable', 'no_credential']) assert.equal(isTerminalScanResult({ notCheckedReason: `git-host:${kind}`, error: 'x' }, 'x'), false, kind);
+    for (const kind of ['host_error', 'unreachable', 'no_credential', 'server_credential_rejected']) assert.equal(isTerminalScanResult({ notCheckedReason: `git-host:${kind}`, error: 'x' }, 'x'), false, kind);
     assert.equal(isTerminalScanResult({ error: 'HTTP 404' }, 'HTTP 404'), true);
     assert.equal(isTerminalScanResult(null, ''), false);
   });

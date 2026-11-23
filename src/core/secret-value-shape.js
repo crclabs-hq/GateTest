@@ -127,6 +127,9 @@ const REGEX_CONTEXT_RE = new RegExp([
   String.raw`\bre\.(?:compile|match|search|sub|subn|findall|finditer|fullmatch|split)\s*\(`,
   String.raw`=~`,
 ].join('|'));
+// Whole password slot: three or more mask glyphs, or one redaction word (optionally bracketed).
+const CONNECTION_MASK_RE = /^(?:[*\u2022\u25CF#]{3,}|[[<(]?(?:redacted|masked|hidden|removed|obfuscated)[\]>)]?)$/i;
+const CONNECTION_MASKED_HOST_RE = /^[[<(](?:redacted|masked|hidden|removed|obfuscated|host|\*+)[\]>)]$/i;
 const CONNECTION_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#\s]*)(?::([^@/?#\s]*))?@)?([^:/?#\s'"`]+)/i;
 
 // What the NAME of the assigned slot says about its value. The head noun of
@@ -213,13 +216,17 @@ function isDescriptionMapEntry(lines, i) {
   const ENTRY = /^\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*:\s*(['"`])(.+)\2\s*,?\s*(?:\/\/.*)?$/;
   const words = (v) => v.trim().split(/\s+/).length;
   const kinds = {
-    env: { min: 2, ok: (k, v) => /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(k) && words(v) >= 6 },
+    // Six words of anything, or four plain words (`clone your private GitHub
+    // repos`): a pair of consecutive ENV_NAME entries holding sentences is a
+    // label table. One entry alone is never enough (a lone passphrase fires).
+    env: { min: 2, ok: (k, v) => /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(k) && (words(v) >= 6 || (words(v) >= 4 && isProseValue(v))) },
     message: { min: 3, ok: (k, v) => /^[A-Z].*[.!?]$/.test(v.trim()) && words(v) >= 4 },
   };
   const entryOk = (idx, kind) => {
     const m = ENTRY.exec(lines[idx] || '');
     return Boolean(m) && kinds[kind].ok(m[1], m[3]);
   };
+  if (isMessageTableEntry(lines, i)) return true;
   return Object.keys(kinds).some((kind) => {
     if (!entryOk(i, kind)) return false;
     let lo = i;
@@ -228,6 +235,101 @@ function isDescriptionMapEntry(lines, i) {
     while (entryOk(hi + 1, kind)) hi += 1;
     return hi - lo + 1 >= kinds[kind].min;
   });
+}
+
+const MESSAGE_ENTRY_RE = /(?:^|[\s,{])['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*:\s*(['"`])((?:(?!\2)[^\n])+)\2/g;
+const MESSAGE_BLOCK_MAX_LINES = 400;
+
+/** A capitalised sentence of four or more words ending `.` `!` or `?`. */
+function isSentenceValue(v) {
+  const t = String(v || '').trim();
+  return /^[A-Z]/.test(t) && /[.!?]$/.test(t) && t.split(/\s+/).length >= 4;
+}
+
+/**
+ * Is line `i` an entry of a MESSAGE TABLE: an object literal (an error-code to
+ * text map) holding three or more `name: "Capitalised sentence."` entries,
+ * whose own value is one of them? Judged on the whole literal, not on a run of
+ * adjacent lines, so a table whose entries wrap, or sit between short messages
+ * with no full stop (`InvalidRequest: "Invalid Request"`), still reads as one.
+ * The entry's own value must be a sentence: `password: "Zq8vK2mRt9Lx"` in the
+ * same table is not.
+ * @param {string[]} lines
+ * @param {number} i
+ * @returns {boolean}
+ */
+function isMessageTableEntry(lines, i) {
+  const own = new RegExp(MESSAGE_ENTRY_RE.source).exec(lines[i] || '');
+  if (!own || !isSentenceValue(own[3])) return false;
+  let lo = i;
+  while (lo > 0 && i - lo < MESSAGE_BLOCK_MAX_LINES && !/[{[(]\s*$/.test(lines[lo - 1] || '') ) lo -= 1;
+  let hi = i;
+  while (hi < lines.length - 1 && hi - i < MESSAGE_BLOCK_MAX_LINES && !/^\s*[}\])]/.test(lines[hi + 1] || '')) hi += 1;
+  const block = lines.slice(lo, hi + 1).join('\n');
+  let n = 0;
+  for (const m of block.matchAll(MESSAGE_ENTRY_RE)) if (isSentenceValue(m[3])) n += 1;
+  return n >= 3;
+}
+
+const NAME_ABBREVIATIONS = new Set([
+  'db', 'id', 'url', 'uri', 'api', 'jwt', 'sql', 'tls', 'ssl', 'sms', 'dsn', 'cdn', 'dns', 'ssh', 'tcp', 'udp', 'http', 'https', 'smtp',
+  'pwd', 'pw', 'rpc', 'sdk', 'cli', 'cpu', 'gpu', 'vps', 'hmac', 'aws', 'gcp', 'npm', 'csrf', 'oidc', 'saml', 'org', 'src', 'dst', 'ttl',
+  'mfa', 'totp', 'rsa', 'ssr', 'ci', 'cd', 'ml', 'ai', 'ws', 'fs', 'tz', 'ip', 'os', 'ui',
+]);
+
+/**
+ * Is `seg` a word a person wrote: a known abbreviation, or letters (one digit
+ * may close it: `S3`) with a vowel in at least one letter of five and no run
+ * of five consonants? `JARVIS`, `WATCH`, `STRIPE`, `bearer` pass;
+ * `QWRTPSDFGHJKLZXCVBNM`, `KQXZBVNMRT`, `kqzvwjxmrtbn` do not. Judges one
+ * segment; callers require every segment of a value to pass.
+ * @param {string} seg
+ * @returns {boolean}
+ */
+function isNameWord(seg) {
+  const w = String(seg).toLowerCase();
+  if (NAME_ABBREVIATIONS.has(w)) return true;
+  const m = /^([a-z]{1,12})[0-9]?$/.exec(w);
+  if (!m) return false;
+  const letters = m[1];
+  const vowels = (letters.match(/[aeiouy]/g) || []).length;
+  return vowels * 5 >= letters.length && vowels > 0 && !/[^aeiouy]{5}/.test(letters);
+}
+
+const BARE_CREDENTIAL_SLOT_RE = /^(?:password|passwd|pwd|pass|passphrase|secret|token|key|credential|credentials)$/i;
+const ENV_TABLE_ENTRY_RE = /^\s*(?:export\s+)?(?:(?:const|let|var|final|static|readonly)\s+)?['"]?([A-Za-z_$][\w$]*)['"]?\s*(?::\s*[\w.<>[\], |]+?)?\s*[:=]\s*(['"`])([A-Z]+[0-9]?(?:_[A-Z]+[0-9]?)+)\2\s*[,;]?\s*(?:\/\/.*|#.*)?$/;
+
+/**
+ * Is line `i` one row of an ENV-NAME TABLE: a run of two or more adjacent
+ * lines, each `slot: "UPPER_CASE_NAME"` or `SLOT = "UPPER_CASE_NAME"`, that
+ * maps a slot to the environment variable (or store key) it lives under?
+ *
+ *   export const JARVIS_LINK_STORE_KEYS = {
+ *     baseUrl: "JARVIS_WATCH_URL",
+ *     bearer: "JARVIS_WATCH_TOKEN",
+ *   }
+ *   export const VAPID_PUBLIC_SECRET = "VAPID_PUBLIC_KEY";
+ *   export const VAPID_PRIVATE_SECRET = "VAPID_PRIVATE_KEY";
+ *
+ * Both the shape (letters, at most one digit closing a word: `S3_BUCKET`, never
+ * `ZQ8VK2MR_T9LX4PNW`, the words (pronounceable, never a consonant run) and the slot (never a bare `password`) must hold. Judged by the run, never by one value: `const API_KEY = "SOME_REAL_LOOKING_KEY"`
+ * alone is still a credential-shaped literal in a key slot and fires.
+ * @param {string[]} lines
+ * @param {number} i
+ * @returns {boolean}
+ */
+function isEnvNameTableEntry(lines, i, readNames) {
+  const ok = (idx) => idx >= 0 && idx < lines.length && ENV_TABLE_ENTRY_RE.test(lines[idx] || '');
+  if (!ok(i) || !(ok(i - 1) || ok(i + 1))) return false;
+  // The row's own slot must not be a BARE credential word: `password: "PROD_DB_PASSWORD"`
+  // is a password that happens to be upper-case. Compound slots (`bearer`,
+  // `VAPID_PUBLIC_SECRET`) are names of what the value is stored under.
+  const [, slot, , value] = ENV_TABLE_ENTRY_RE.exec(lines[i]);
+  if (BARE_CREDENTIAL_SLOT_RE.test(slot)) return false;
+  // "Looks like an env name" is not evidence the value IS one: every
+  // underscore-separated word must be a pronounceable word or a known
+  // abbreviation, or the file itself must read that exact name as an env var.
+  return Boolean(readNames && readNames.has(value)) || value.split('_').every(isNameWord);
 }
 
 /**
@@ -241,10 +343,58 @@ function slotAllowsProse(identifier, _value) {
   return isDescriptionSlot(identifier);
 }
 
+const PROSE_STRING_MIN_WORDS = 8;
+const CREDENTIAL_KEY_WORDS = new Set(['password', 'passwd', 'pwd', 'pass', 'passphrase', 'secret', 'token', 'key', 'credential', 'credentials', 'auth', 'bearer']);
+
+/**
+ * Is the JSON property this line opens (`"password": "..."`) itself a
+ * credential word? Then a long string after it is a value, not a note.
+ * @param {string} line
+ * @returns {boolean}
+ */
+function jsonKeyIsCredential(line) {
+  const m = /^\s*"([^"]+)"\s*:/.exec(line);
+  return Boolean(m) && slotWords(m[1]).some((w) => CREDENTIAL_KEY_WORDS.has(w));
+}
+
+/**
+ * Does the quote at `openIdx` sit INSIDE a longer string literal of another
+ * quote kind, and is that string a sentence (eight or more words)? A JSON
+ * `"action": "... grep -c '^X_TOKEN=' /opt/app/.env prints 0 ..."` holds the
+ * shell's own quotes as text, so what follows the inner `'` is the rest of a
+ * sentence, not a credential. The enclosing literal must be closed on the
+ * line, and the walk honours backslash escapes.
+ * @param {string} line
+ * @param {number} openIdx index of the value's opening quote
+ * @returns {boolean}
+ */
+function quoteInsideProseString(line, openIdx) {
+  let delim = null;
+  let start = -1;
+  for (let i = 0; i < openIdx; i++) {
+    const ch = line[i];
+    if (delim) {
+      if (ch === '\\') i++;
+      else if (ch === delim) delim = null;
+    } else if (ch === '"' || ch === "'" || ch === '`') {
+      delim = ch;
+      start = i + 1;
+    }
+  }
+  if (!delim || delim === line[openIdx]) return false;
+  let end = -1;
+  for (let i = openIdx + 1; i < line.length; i++) {
+    if (line[i] === '\\') i++;
+    else if (line[i] === delim) { end = i; break; }
+  }
+  if (end === -1) return false;
+  return line.slice(start, end).trim().split(/\s+/).length >= PROSE_STRING_MIN_WORDS;
+}
+
 /** Env-var names the file reads (`process.env.X`, `os.environ["X"]`, `getenv("X")`). */
 function envNamesReadIn(text) {
   const names = new Set();
-  const re = /(?:process\.env\.|process\.env\[\s*['"]|environ(?:\.get)?\s*[([]\s*['"]|getenv\(\s*['"]|Deno\.env\.get\(\s*['"]|\$\{?)([A-Z][A-Z0-9_]+)/g;
+  const re = /(?:process\.env\.|process\.env\[\s*['"]|environ(?:\.get)?\s*[([]\s*['"]|getenv\(\s*['"]|Deno\.env\.get\(\s*['"]|(?:Bun|import\.meta)\.env\.|\benv\(\s*['"]|\$\{?)([A-Z][A-Z0-9_]+)/g;
   let m;
   while ((m = re.exec(text || '')) !== null) names.add(m[1]);
   return names;
@@ -263,6 +413,65 @@ function envNameIsReference(identifier, value, readNames) {
   return shared >= 2;
 }
 
+const SELF_DESCRIBING_WORDS = new Set([
+  'secret', 'key', 'value', 'token', 'password', 'pass', 'pwd', 'pw', 'api', 'test', 'fake', 'dummy', 'sample',
+  'example', 'demo', 'mock', 'stub', 'default', 'fixture', 'bearer',
+]);
+const TEST_DATA_WORDS = new Set(['test', 'selftest', 'fixture', 'fake', 'mock', 'dummy', 'stub']);
+
+/**
+ * A value made ONLY of credential and stand-in words, with at most one short
+ * alphanumeric tail: `SECRET-KEY-VALUE-9f3a`, `pw-secret-x9`. Three or more
+ * segments, two or more of them from the word list; nothing else may appear.
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isSelfDescribingPlaceholder(value) {
+  const segs = String(value).split(/[-_]/);
+  if (segs.length < 3) return false;
+  const tail = segs[segs.length - 1];
+  const words = /^[A-Za-z0-9]{1,4}$/.test(tail) && !SELF_DESCRIBING_WORDS.has(tail.toLowerCase()) ? segs.slice(0, -1) : segs;
+  return words.length >= 2 && words.every((w) => SELF_DESCRIBING_WORDS.has(w.toLowerCase()));
+}
+
+/**
+ * Two to five lower-case words (12 letters at most each) joined by `-` or `_`, one of them a test-data
+ * word (`test-bearer`, `selftest-fixture-no-dns`): a value that declares
+ * itself fixture data. Any digit, capital or symbol disqualifies it, and the
+ * caller has already ruled out credential-shaped values.
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isTestDataLabel(value) {
+  // Every word at most 12 letters: a long lower-case run is random, not a word.
+  if (value.length > 40 || !/^[a-z]{1,12}(?:[-_][a-z]{1,12}){1,4}$/.test(value)) return false;
+  const words = value.split(/[-_]/);
+  // A `test-` prefix on random letters is still a secret-shaped value: every word must be a real label word.
+  return words.some((w) => TEST_DATA_WORDS.has(w)) && words.every(isNameWord);
+}
+
+/**
+ * A run of ten or more consecutive characters counting up or down
+ * (`0123456789`, `abcdefghij`, `9876543210`): nobody's generated key. Ten, not
+ * eight: `abcdefgh` is filler in other rules' own real-credential controls.
+ * @param {string} value
+ * @param {number} [min]
+ * @returns {boolean}
+ */
+function hasSequentialRun(value, min = 10) {
+  const v = String(value).toLowerCase();
+  let up = 1;
+  let down = 1;
+  for (let i = 1; i < v.length; i++) {
+    const d = v.charCodeAt(i) - v.charCodeAt(i - 1);
+    const alnum = /[0-9a-z]/.test(v[i]) && /[0-9a-z]/.test(v[i - 1]);
+    up = alnum && d === 1 ? up + 1 : 1;
+    down = alnum && d === -1 ? down + 1 : 1;
+    if (up >= min || down >= min) return true;
+  }
+  return false;
+}
+
 /**
  * Value-only form: true when `value` (the text between the quotes) names a
  * file, a credential slot, a dunder sentinel, or is a recognised negative-probe
@@ -274,7 +483,13 @@ function envNameIsReference(identifier, value, readNames) {
  */
 function valueNamesSomething(value) {
   if (typeof value !== 'string' || !value) return false;
+  // Fabricated before random: a counting run (`0123456789abcdef`) or a value
+  // made only of credential words (`SECRET-KEY-VALUE-9f3a`) has no secret in
+  // it however high its measured entropy, so these are judged FIRST.
+  // (A bare 32+ digit hex string is key-shaped whatever it spells: never a counting-run exemption.)
+  if ((hasSequentialRun(value) && !/^[0-9a-fA-F]{32,}$/.test(value)) || isSelfDescribingPlaceholder(value)) return true;
   if (isCredentialShaped(value)) return false;
+  if (isTestDataLabel(value)) return true;
   if (FILENAME_VALUE_RE.test(value)) return true;
   if (SENTINEL_VALUE_RE.test(value) || NEGATIVE_PROBE_RE.test(value)) return true;
   return LABEL_VALUE_RE.test(value) && LABEL_CREDENTIAL_WORD_RE.test(value)
@@ -329,6 +544,9 @@ function assignmentNamesSomething(identifier, value, ctx) {
   if (typeof value !== 'string' || !value) return false;
   if (valueNamesSomething(value)) return true;
   if (isCredentialShaped(value)) return false;
+  // The engine's one stand-in shape (`change-me`, `your-key`, `dummy`,
+  // `...`): secrets: applies it to the whole match, so security:secret must too.
+  if (PLACEHOLDER_VALUE_RE.test(value)) return true;
   if (proseIsExemptForSlot(identifier, value) || isFormatTemplate(value)) return true;
   if (isBrandWordInTokenSlot(identifier, value)) return true;
   if (envNameIsReference(identifier, value, ctx && ctx.readNames)) return true;
@@ -370,6 +588,7 @@ const INNERMOST_EXPANSION_RE = /\$\{[^${}]*\}/g;
 function isPlaceholderValue(value) {
   const v = String(value == null ? '' : value);
   if (!v || v === REF || INERT_DEFAULT_RE.test(v) || CREDENTIAL_REFERENCE_RE.test(v)) return true;
+  if (isSelfDescribingPlaceholder(v)) return true;
   let hit = false;
   const rest = v.replace(PLACEHOLDER_PIECES_RE, () => { hit = true; return ' '; });
   return hit && rest.split(/[\s_.:-]+/).every((w) => !w || PLACEHOLDER_FILLER_WORDS.has(w.toLowerCase()));
@@ -419,6 +638,12 @@ function connectionStringIsInert(url, line) {
   if (!m) return false;
   if (INVALID_HOST_RE.test(m[3])) return true;
   if (m[2] && CREDENTIAL_REFERENCE_RE.test(m[2])) return true;
+  // A MASKING template: `postgres://user:***@host`, `:REDACTED@<host>`,
+  // `postgres://[redacted]`. The password slot holds only mask characters or a
+  // redaction word, or (no password at all) the host is itself a bracketed
+  // redaction word. A real password sharing the URL is not a mask.
+  if (m[2] && CONNECTION_MASK_RE.test(m[2])) return true;
+  if (!m[2] && CONNECTION_MASKED_HOST_RE.test(m[3])) return true;
   return Boolean(m[2]) && ESCAPED_PLACEHOLDER_RE.test(m[2]);
 }
 
@@ -446,11 +671,16 @@ module.exports = {
   proseIsExemptForSlot,
   slotAllowsProse,
   isDescriptionMapEntry,
+  isEnvNameTableEntry,
   isFormatTemplate,
   envNamesReadIn,
+  isNameWord,
   valueNamesSomething,
   assignmentNamesSomething,
   connectionStringIsInert,
   isPlaceholderValue,
+  isSelfDescribingPlaceholder,
+  quoteInsideProseString,
+  jsonKeyIsCredential,
   resolveExpansions,
 };

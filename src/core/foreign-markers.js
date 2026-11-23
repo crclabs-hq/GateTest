@@ -351,16 +351,36 @@ function applyToResult(result, ctx) {
 }
 
 /**
+ * Which finding a refused suppression was about: identity and place, never the value
+ * (the check's `evidence` and `details[].match` are not read; only the credential TYPE is named).
+ */
+function refusedEntry(result, check, fm) {
+  const lines = linesOf(check);
+  const types = [...new Set((Array.isArray(check.details) ? check.details : []).map((d) => d && d.type).filter((t) => typeof t === 'string'))];
+  return {
+    ruleId: ruleIdentity({ ...check, module: result.module }),
+    module: result.module,
+    file: check.file || check.filePath || null,
+    line: lines.length ? Math.min(...lines) : null,
+    findingId: `${result.module}:${check.name}`,
+    suppressedBy: Array.isArray(fm.markers) ? [...fm.markers] : [],
+    reason: fm.reason || null,
+    credentialTypes: types,
+    severity: check.severity || null,
+  };
+}
+
+/**
  * The counts `summary.trust.foreignMarkers` carries, from every module's checks.
  * @param {Array<{checks:Array}>} results
  */
 function summarize(results) {
-  const out = { honoured: 0, notHonoured: 0, refused: 0, ineffective: 0, byMarker: {}, lineWide: 0 };
+  const out = { honoured: 0, notHonoured: 0, refused: 0, ineffective: 0, byMarker: {}, lineWide: 0, refusedSuppressions: [] };
   for (const r of results || []) {
     for (const c of (r && r.checks) || []) {
       const fm = c && c.foreignMarker;
       if (!fm) continue;
-      if (fm.status === 'refused') { out.refused += 1; continue; }
+      if (fm.status === 'refused') { out.refused += 1; out.refusedSuppressions.push(refusedEntry(r, c, fm)); continue; }
       if (fm.status === 'ineffective') { out.ineffective += 1; continue; }
       if (fm.status === 'not-honoured') { out.notHonoured += 1; continue; }
       out.honoured += 1;

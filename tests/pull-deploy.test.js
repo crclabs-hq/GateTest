@@ -355,32 +355,32 @@ test('deploy-box.yml only attempts the SSH deploy on workflow_dispatch, and poll
 // Production froze at one commit for ten hours on 2026-09-22/23: the box ran
 // a deploy script whose only non-flag path was blue/green, which aborts when
 // the templated unit or the active-port file is absent. A deploy script must
-// never turn "not yet installed" into "never deploys again" — it says why and
-// restarts in place instead. Static assertions: the real path needs flock and
-// a Linux box (see SKIP_REAL_RUN above); CI runs the real tests.
+// never turn "not yet installed" into "never deploys again". Blue/green was
+// removed with box 161 (2026-11-21), so the deploy has exactly one path: the
+// in-place restart. Static assertions: the real path needs flock and a Linux
+// box (see SKIP_REAL_RUN above); CI runs the real tests.
 const fallbackSrc = fs.readFileSync(SCRIPT_PATH, 'utf8').replace(/\r\n/g, '\n');
 
-test('pull-deploy.sh falls back to in-place when blue/green is not installed: checks for the templated unit', () => {
-  assert.match(fallbackSrc, /systemctl cat "\$\{PULL_DEPLOY_UNIT_TEMPLATE:-gatetest-web@\}\.service"/);
-  assert.match(fallbackSrc, /blue\/green not installed on this box/);
-});
-
-test('pull-deploy.sh falls back to in-place when blue/green is not installed: checks for the active-port file', () => {
-  assert.match(fallbackSrc, /PULL_DEPLOY_ACTIVE_PORT_FILE:-\/var\/lib\/gatetest\/pull-deploy-active-port/);
-  assert.match(fallbackSrc, /no active-port file/);
-});
-
-test('pull-deploy.sh: every fallback branch selects the same in-place restart PULL_DEPLOY_INPLACE=1 selects', () => {
-  const inPlaceAssignments = (fallbackSrc.match(/RESTART_MODE="in-place"/g) || []).length;
-  assert.equal(inPlaceAssignments, 3, 'flag, missing template, missing active-port file');
+test('pull-deploy.sh deploys in place: the one deploy invocation runs deploy-on-box.sh from origin/main', () => {
   // `env <pin>` carries PULL_DEPLOY_TARGET_COMMIT on a Gluecron origin and is
   // empty on GitHub (tests/pull-deploy-gluecron.test.js).
-  assert.match(fallbackSrc, /if \[ "\$RESTART_MODE" = "in-place" \]; then\n\s*git show origin\/main:scripts\/deploy\/deploy-on-box\.sh \| env \$\{DEPLOY_PIN_ENV\[@\]\+"\$\{DEPLOY_PIN_ENV\[@\]\}"\} GATETEST_APP_DIR="\$APP_DIR" PULL_DEPLOY_INPLACE=1 bash -s/);
+  const inPlaceAssignments = (fallbackSrc.match(/git show origin\/main:scripts\/deploy\/deploy-on-box\.sh/g) || []).length;
+  assert.equal(inPlaceAssignments, 1, 'exactly one deploy invocation, and it is the in-place one');
+  assert.match(fallbackSrc, /^git show origin\/main:scripts\/deploy\/deploy-on-box\.sh \| env \$\{DEPLOY_PIN_ENV\[@\]\+"\$\{DEPLOY_PIN_ENV\[@\]\}"\} GATETEST_APP_DIR="\$APP_DIR" PULL_DEPLOY_INPLACE=1 bash -s/m);
+  assert.match(fallbackSrc, /PULL_DEPLOY_INPLACE=1 bash -s -- [^\n]*tee "\$DEPLOY_LOG"/, 'the one deploy call keeps its output in the deploy log');
+  assert.match(fallbackSrc, /bash -s -- \$\{FORCE_BUILD_ARGS\[@\]\+"\$\{FORCE_BUILD_ARGS\[@\]\}"\}/, 'a forced build still reaches the one deploy call');
+  assert.match(fallbackSrc, /export GATETEST_OVERRIDE_RECORD="\$OVERRIDE_RECORD"\nset \+e\n/, 'the override record is exported and errexit is off for the one deploy call');
+  assert.match(fallbackSrc, /PIPE_RC=\("\$\{PIPESTATUS\[@\]\}"\)\nset -e/, 'the verdict is read from the deploy call, then errexit returns');
 });
 
-test('pull-deploy.sh: blue/green is still the default when nothing is missing', () => {
-  assert.match(fallbackSrc, /RESTART_MODE="blue-green"\n/);
-  assert.match(fallbackSrc, /GATETEST_RESTART_CMD="\$APP_DIR\/scripts\/deploy\/blue-green-restart\.sh"/);
+test('pull-deploy.sh has no blue/green path left: no template probe, no active-port file, no restart hook', () => {
+  assert.match(fallbackSrc, /DEPLOY_PIN_ENV=\(PULL_DEPLOY_TARGET_COMMIT="\$AFTER"\)/, 'a Gluecron deploy is pinned to the commit its gate judged');
+  assert.match(fallbackSrc, /^set \+e\n(?:#[^\n]*\n)*git show origin\/main:scripts\/deploy\/deploy-on-box\.sh/m, 'nothing runs between errexit going off and the one deploy call');
+  assert.doesNotMatch(fallbackSrc, /RESTART_MODE/);
+  assert.doesNotMatch(fallbackSrc, /gatetest-web@/);
+  assert.doesNotMatch(fallbackSrc, /pull-deploy-active-port/);
+  assert.doesNotMatch(fallbackSrc, /blue-green-restart/);
+  assert.doesNotMatch(fallbackSrc, /GATETEST_RESTART_CMD/);
 });
 
 // ── issue #706 part 3: consecutiveFailures / firstFailedAt, named fetch failures, OnFailure ──
