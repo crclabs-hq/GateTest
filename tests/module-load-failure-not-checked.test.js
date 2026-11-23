@@ -51,7 +51,7 @@ test('a module file that throws on require is NOT CHECKED with its reason and cl
   assert.strictEqual(summary.notCheckedModules.length, 1);
   const [nc] = summary.notCheckedModules;
   assert.strictEqual(nc.module, 'boommod');
-  assert.match(nc.error, /could not be loaded \(TypeError: planted failure\)/);
+  assert.match(nc.error, /could not load: TypeError: planted failure/);
   assert.ok(!nc.error.includes(dir), 'no absolute path in the reason');
   assert.ok(!/\n\s+at /.test(nc.error), 'no stack in the reason');
 
@@ -99,5 +99,5 @@ test('registry records the sanitised reason and never a path', () => {
   reg.paths.set('x', fixture(dir, 'x', `throw new Error('cannot open ${dir}/secret.txt');`));
   const warn = console.warn; console.warn = () => {};
   try { assert.strictEqual(reg.get('x'), undefined); } finally { console.warn = warn; }
-  assert.strictEqual(reg.loadFailure('x'), 'Error: cannot open secret.txt');
+  assert.strictEqual(reg.loadFailure('x'), 'could not load: Error: cannot open secret.txt');
 });

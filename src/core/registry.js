@@ -163,6 +163,20 @@ function describeLoadError(err) {
   return `${name}: ${message}`;
 }
 
+/**
+ * The reason a module file did not load, in the one wording every surface
+ * prints: "could not load: pngjs" for a missing package, "could not load:
+ * TypeError: msg" for anything else (Doctrine 1 and 6). A relative or absolute
+ * path in a MODULE_NOT_FOUND message is a file, not a package, so it keeps the
+ * full description.
+ */
+function loadFailureReason(err) {
+  const raw = String((err && err.message) || '');
+  const m = err && err.code === 'MODULE_NOT_FOUND' ? /Cannot find module '([^']+)'/.exec(raw) : null;
+  if (m && !/^[./\\]/.test(m[1]) && !/^[A-Za-z]:/.test(m[1])) return `could not load: ${m[1]}`;
+  return `could not load: ${describeLoadError(err)}`;
+}
+
 const MODULE_LOAD_FAILED = 'GATETEST_MODULE_LOAD_FAILED';
 
 /** The usage error for a registered module whose file threw on load: NOT CHECKED, never "unknown module". */
@@ -221,10 +235,15 @@ class ModuleRegistry {
       return instance;
     } catch (err) { // error-ok — failed module load is non-fatal; the run reports the module as not registered
       this.failed.add(name);
-      this.loadFailures.set(name, describeLoadError(err));
+      this.loadFailures.set(name, loadFailureReason(err));
       console.warn(`[GateTest] Warning: Could not load module "${name}": ${err.message}`);
       return undefined;
     }
+  }
+
+  /** Of `names`, the registered modules whose file would not load (loads each one, as the run is about to). */
+  unloadableAmong(names) {
+    return names.filter((n) => this.paths.has(n) && !this.get(n) && this.loadFailures.has(n));
   }
 
   /** One-line description without loading the module: a loaded instance wins, else the generated manifest. */
@@ -245,7 +264,7 @@ class ModuleRegistry {
         const name = path.basename(file, '.js');
         this.modules.set(name, new ModuleClass());
       } catch (err) { // error-ok — failed custom module load is non-fatal; suite runs without it
-        this.loadFailures.set(path.basename(file, '.js'), describeLoadError(err));
+        this.loadFailures.set(path.basename(file, '.js'), loadFailureReason(err));
         console.warn(`[GateTest] Warning: Could not load custom module "${file}": ${err.message}`);
       }
     }
@@ -278,4 +297,4 @@ class ModuleRegistry {
   }
 }
 
-module.exports = { ModuleRegistry, BUILT_IN_MODULES, moduleLoadFailureError, MODULE_LOAD_FAILED };
+module.exports = { ModuleRegistry, BUILT_IN_MODULES, moduleLoadFailureError, MODULE_LOAD_FAILED, loadFailureReason };
