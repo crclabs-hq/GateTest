@@ -2012,9 +2012,9 @@
       "id": "d-s-cross-customer-recipes-2026-11-23",
       "title": "Decision D-S: may a fix recipe distilled on one customer's repository serve another customer?",
       "since": "2026-11-23",
-      "unblocks": "The flywheel work (PR 10095, ADR-033, hosted recipe lookup stage 1) is owner-scoped on purpose: a recipe is looked up only for the customer that produced it. Cross-customer sharing needs your decision because a recipe is a source snippet (Known Issue 218: the fix_recipes table records no origin repository) and Known Issue 238 records that the three recipe stores are separate. Not re-measured: the ADR text was read only as summarised in the 2026-11-23 close notes.",
+      "unblocks": "The flywheel work (PR 10095, ADR-033, hosted recipe lookup stage 1) is owner-scoped on purpose: a recipe is looked up only for the customer that produced it. Cross-customer sharing needs your decision because a recipe is a source snippet (Known Issue 218: the fix_recipes table records no origin repository) and Known Issue 239 records that the three recipe stores are separate. Not re-measured: the ADR text was read only as summarised in the 2026-11-23 close notes.",
       "step": "Decide: (a) owner-scoped only, forever; (b) cross-customer for public-repository origins only; (c) cross-customer after an anonymisation step you approve. Until you answer, only (a) is built.",
-      "where": "docs/plans (ADR-033, PR 10095); docs/ROADMAP.md Known Issues 218 and 238",
+      "where": "docs/plans (ADR-033, PR 10095); docs/ROADMAP.md Known Issues 218 and 239",
       "priority": 3,
       "done": false
     }
