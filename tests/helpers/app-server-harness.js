@@ -104,7 +104,7 @@ function post(port, event, payload) {
   const body = JSON.stringify(payload);
   const sig = 'sha256=' + crypto.createHmac('sha256', SECRET).update(body).digest('hex');
   return new Promise((resolve, reject) => {
-    const req = http.request({ hostname: '127.0.0.1', port, path: '/webhook', method: 'POST', headers: { 'x-github-event': event, 'x-hub-signature-256': sig, 'Content-Length': Buffer.byteLength(body) } }, (res) => { res.resume(); res.on('end', resolve); });
+    const req = http.request({ hostname: '127.0.0.1', port, path: '/webhook', method: 'POST', agent: false, headers: { 'x-github-event': event, 'x-hub-signature-256': sig, 'Content-Length': Buffer.byteLength(body) } }, (res) => { res.resume(); res.on('end', resolve); });
     req.on('error', reject);
     req.end(body);
   });

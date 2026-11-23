@@ -15,8 +15,8 @@ const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const h = require('./helpers/app-server-harness');
-const { makeTempDir } = require('./helpers/tmp-dir');
+const h = require('../helpers/app-server-harness');
+const { makeTempDir } = require('../helpers/tmp-dir');
 
 // A planted blocking finding with no secret-shaped literal: eval of a caller string.
 const SECRET_SRC = 'function run(cmd) { return eval(cmd); }\nmodule.exports = { run };\n';
@@ -110,7 +110,7 @@ test('the scan child never receives the server secrets or GATETEST_ADMIN, and is
 });
 
 test('an ambient GATETEST_ADMIN=1 on the server does not reach the child either', () => {
-  const { scanEnv } = require('../src/app-server');
+  const { scanEnv } = require('../../src/app-server');
   const env = scanEnv('o', 'r', {}, { GATETEST_ADMIN: '1', GATETEST_TRUST: 'trusted', GATETEST_PRIVATE_KEY: 'k', PATH: '/bin' });
   assert.equal(env.GATETEST_ADMIN, undefined);
   assert.equal(env.GATETEST_PRIVATE_KEY, undefined);

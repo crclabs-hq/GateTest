@@ -6,7 +6,7 @@
 // all came out `success`. Now an unreadable or inconsistent report is `error`,
 // never a green tick. Each shape runs through the real webhook handler on both
 // events; the control is the all-clean report, still green, and a real clean
-// engine report (tests/app-server-untrusted.test.js drives the real engine).
+// engine report (tests/heavy/app-server-untrusted.test.js drives the real engine).
 
 const { test, after } = require('node:test');
 const assert = require('node:assert/strict');

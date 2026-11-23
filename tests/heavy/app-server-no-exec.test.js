@@ -15,9 +15,9 @@ const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const h = require('./helpers/app-server-harness');
-const { makeTempDir } = require('./helpers/tmp-dir');
-const { HOSTED_UNSAFE_MODULES } = require('../src/core/hosted-mode');
+const h = require('../helpers/app-server-harness');
+const { makeTempDir } = require('../helpers/tmp-dir');
+const { HOSTED_UNSAFE_MODULES } = require('../../src/core/hosted-mode');
 
 h.load();
 const BASE = { 'app.js': 'function run(cmd) { return eval(cmd); }\nmodule.exports = { run };\n' };
@@ -127,7 +127,7 @@ test('the untrusted scan runs hosted-mode: the refused modules are listed as not
 });
 
 test('the refused-module list is the hosted worker\'s: one definition, compared as parsed values (the website keeps a second copy: a one-definition follow-up)', () => {
-  const hosted = require('../website/app/lib/cli-engine-runner.js').HOSTED_UNSAFE_MODULES;
+  const hosted = require('../../website/app/lib/cli-engine-runner.js').HOSTED_UNSAFE_MODULES;
   assert.deepEqual([...HOSTED_UNSAFE_MODULES].sort(), [...hosted].sort());
 });
 
@@ -144,7 +144,7 @@ test('PATH: relative and empty entries are stripped, so a git shim in the scanne
   const dir = makeTempDir('gt-appnoexec-path-');
   const marker = path.join(dir, 'ran.txt');
   const shim = { text: `#!/bin/sh\necho ran > ${JSON.stringify(marker)}\nexec /usr/bin/git "$@"\n`, mode: 0o755 };
-  const { scanEnv } = require('../src/app-server');
+  const { scanEnv } = require('../../src/app-server');
   const dirty = `:.:bin:./x:${process.env.PATH}`;
   const env = scanEnv('o', 'r', {}, { PATH: dirty }, dir);
   assert.ok(env.PATH.split(path.delimiter).every((d) => path.isAbsolute(d)), env.PATH);
