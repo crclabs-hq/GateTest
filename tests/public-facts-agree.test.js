@@ -90,9 +90,9 @@ describe('3 No-Slop is a licensed module', () => {
   });
   it('the module page renders the key-gated bullet for an entitled module and keeps "Free CLI" for the rest', () => {
     const src = read('modules/[slug]/page.tsx');
-    assert.match(src, /avail\.entitlement \?/);
-    assert.match(src, /Key-gated\./);
-    assert.match(src, /reports <strong>not checked<\/strong>/);
+    assert.match(src, /avail\.kind === "licensed" \?/);
+    assert.match(src, /CLI with a key\./);
+    assert.match(src, /Without a key it reports/);
     assert.match(src, /Free CLI\./);
   });
 });
@@ -108,9 +108,10 @@ describe('4 /developers', () => {
     assert.doesNotMatch(src, /Auto-fix PR on every failure/);
     assert.match(src, /TIERS\.scan_fix\.name/);
   });
-  it('the demo prints the version npm serves (released.json), the one /changelog prints', () => {
-    assert.match(src, /released\.version \|\| siteStats\.version/);
-    assert.match(read('changelog/page.tsx'), /releasedVersion/);
+  it('the demo is a verbatim captured run, not typed lines (its version is the captured one)', () => {
+    assert.match(src, /developers-sample-run\.json/);
+    assert.match(src, /sampleRun\.lines\.map/);
+    assert.doesNotMatch(src, /GateTest v\$\{/);
   });
   it('the green count stays a dated measurement', () => {
     const tiles = read('components/site/StatTiles.tsx');
@@ -155,7 +156,7 @@ describe('6 /docs/api sizes', () => {
   it('the partial-run example is built from the generated Full suite, not 61 of 89', () => {
     const src = read('docs/api/page.tsx');
     assert.doesNotMatch(src, /61 of 89|"ran": 61|"intended": 89/);
-    assert.match(src, /FULL_SUITE_MODULES - EXAMPLE_DEFERRED/);
+    assert.match(src, /HOSTED_FULL_SCAN_MODULES - EXAMPLE_DEFERRED/);
     assert.match(read('mcp/tools-data.ts'), /FULL_SUITE_MODULES = SUITES\.full/);
     assert.match(read('mcp/tools-data.ts'), /const SUITES = siteStats\.suites/);
   });
@@ -201,7 +202,7 @@ describe('8 vendor-neutral: where the old guard could not see', () => {
       'noise/page.tsx': /publicRuleId\(r\.id\)/,
       'scan/preview/PreviewResults.tsx': /publicModuleName\(m\.module\)/,
       // live results carry engine ids too
-      'scan/status/page.tsx': /MODULE_LABELS\[mod\.name\] \|\| publicModuleName\(mod\.name\)/,
+      'scan/status/ScanStatusPanels.tsx': /MODULE_LABELS\[mod\.name\] \|\| publicModuleName\(mod\.name\)/,
       'components/LiveScanTerminal.tsx': /publicModuleName\(mod\.name as string\)/,
     };
     for (const [rel, re] of Object.entries(render)) assert.match(read(rel), re, rel);
