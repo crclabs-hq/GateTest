@@ -27,6 +27,7 @@
 const { guardedFetch, GuardedFetchError } = require('./guarded-fetch');
 // ONE definition of "this scan may not wear a grade" and its sentence.
 const { ungradedLine } = require('./gate-verdict');
+const { loggedFailure } = require('./api-error');
 
 // ── Block Kit builders ────────────────────────────────────────────────────────
 
@@ -237,7 +238,7 @@ async function postToWebhook(webhookUrl, blocks, text = 'GateTest scan complete'
     return response.status === 200 && answer === 'ok' ? { ok: true } : { ok: false, error: answer };
   } catch (e) {
     if (e instanceof GuardedFetchError) return { ok: false, error: `webhook refused (${e.reason})` };
-    return { ok: false, error: e && e.name === 'TimeoutError' ? 'timeout' : (e && e.message) || 'request failed' };
+    return { ok: false, error: e && e.name === 'TimeoutError' ? 'timeout' : loggedFailure('slack-notifier', e, 'request failed') };
   }
 }
 

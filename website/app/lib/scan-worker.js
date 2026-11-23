@@ -46,6 +46,7 @@ const { licensedModulesForRun } = require('./licensed-entitlement');
 const { isValidRef } = require('./forensic-scan');
 const { isDataError } = require('../../../src/core/finding-text');
 const { runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, withUnsoftenedConfigView } = require('../../../src/core/trust-context');
+const { loggedFailure } = require('./api-error');
 
 /**
  * Bounded retry for the result callback (advancement #11: "callback
@@ -776,7 +777,7 @@ async function claimAndRunNextJob({
     return {
       ok: false,
       reclaimed,
-      error: err && err.message ? err.message : 'claimNextJob failed',
+      error: loggedFailure('scan-worker', err, 'claimNextJob failed'),
     };
   }
 

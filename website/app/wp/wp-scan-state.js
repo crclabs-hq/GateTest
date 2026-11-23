@@ -26,6 +26,8 @@
 const { translateFinding } = require('../lib/scan-finding-translate');
 const { clusterAndRankUrlFindings } = require('../lib/url-finding-clusterer');
 const { computeHealthScore, deriveModuleCoverage } = require('../lib/health-score');
+const { customerNotCheckedList } = require('../lib/not-checked-copy');
+const { redactForLog } = require('../lib/api-error');
 const { salesPaused, SALES_PAUSED_LINE } = require('../lib/sales-pause');
 
 const PREVIEW_LIMIT = 3;
@@ -40,11 +42,13 @@ function deriveWpCoverage(summary) {
   const coverage = deriveModuleCoverage(results);
   const notChecked = coverage.notChecked.slice();
   const named = new Set(notChecked.map((n) => n.module));
-  const add = (module, reason) => {
+  // The runner's raw error text goes to the operator log; the list carries only the sentence.
+  const add = (module, reason, raw) => {
+    if (raw) console.error('[wp-scan-state]', module, 'not checked; raw:', redactForLog(String(raw)));
     if (!named.has(module)) { named.add(module); notChecked.push({ module, reason }); }
   };
   for (const c of Array.isArray(summary && summary.notCheckedModules) ? summary.notCheckedModules : []) {
-    if (c && c.module) add(c.module, c.error ? `the check failed to finish: ${c.error}` : 'the check failed to finish');
+    if (c && c.module) add(c.module, 'the check failed to finish', c.error);
   }
   for (const r of results) {
     if (r && r.skipKind === 'not_checked') add(r.module || r.name || '(unknown)', r.error || 'not checked');
@@ -58,7 +62,8 @@ function deriveWpCoverage(summary) {
     if (r.status === 'skipped') continue;
     ran += 1;
   }
-  return { totalModules: results.length, checkedModules: ran, notChecked };
+  // Mapped here, at the one place the list is built: /api/wp/scan and the stream's complete event both read it.
+  return { totalModules: results.length, checkedModules: ran, notChecked: customerNotCheckedList(notChecked) };
 }
 
 function wpVerdict({ checkedModules, notChecked, findingCount }) {

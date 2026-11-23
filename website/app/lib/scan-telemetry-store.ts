@@ -21,6 +21,7 @@
  */
 
 import { getDb } from "./db";
+import { loggedFailure } from "./api-error";
 // Pure PII-rejection sanitizer, shared with the unit tests (plain JS so it's
 // require()-able from node --test without compiling TS).
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -115,7 +116,7 @@ export async function recordScanBatch(rawRecords: unknown[]): Promise<IngestResu
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn("[scan-telemetry] recordScanBatch failed:", (err as Error)?.message);
-    return { ok: false, accepted: 0, rejected, reason: (err as Error)?.message || "persistence-failed" };
+    return { ok: false, accepted: 0, rejected, reason: loggedFailure("scan-telemetry", err, "persistence-failed") };
   }
 }
 
@@ -161,6 +162,6 @@ export async function readRuleNoiseRows(opts: { days?: number; limit?: number } 
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn("[scan-telemetry] readRuleNoiseRows failed:", (err as Error)?.message);
-    return { ok: false, reason: (err as Error)?.message || "read-failed", windowDays };
+    return { ok: false, reason: loggedFailure("scan-telemetry", err, "read-failed"), windowDays };
   }
 }

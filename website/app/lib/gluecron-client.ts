@@ -593,6 +593,13 @@ const repoSnapshot = require("./repo-snapshot") as {
   ) => Promise<{ paths: string[]; contents: Map<string, string>; truncated: boolean; warning: string | null; source: string }>;
 };
 type Snapshot = Awaited<ReturnType<typeof repoSnapshot.fetchPublicRepoSnapshot>>;
+// A Merjax archive read keeps its text on disk (snapshot-spool.js): `contents` then reads one file at a time, and `sizeOf`
+// answers "how many bytes" without reading. The web process never holds the repository's source in its heap.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const snapshotSpool = require("./snapshot-spool") as {
+  lazyFile: (rel: string, spool: unknown) => { path: string; content: string };
+};
+type SpooledSnapshot = { contents: { sizeOf?: (p: string) => number | undefined }; spool?: unknown; dispose?: () => void };
 const SNAPSHOT_TTL_MS = 120_000;
 const SNAPSHOT_FAIL_TTL_MS = 30_000;
 const SNAPSHOT_MEMO_MAX = 16;
@@ -1247,6 +1254,8 @@ interface RepoFilesResult {
   oversizeSizes?: Map<string, number>;
   /** the retained text of one path of this read, including past `maxFiles`; undefined when it was not kept */
   contentOf?: (path: string) => string | undefined;
+  /** Merjax archive: removes the on-disk copy of the text (`fileContents` entries read from it lazily, so they must not be read after). The run that ends with the files calls it (scan-engine-dispatch.ts releases them); absent when the text is in memory. */
+  dispose?: () => void;
   /**
    * Listed paths (after `filter`) this read never read: `binary` and `oversize` where the archive reader recorded the
    * reason, `unspecified` for a path with no text and no recorded reason on a snapshot whose reader dropped nothing for
@@ -1281,7 +1290,10 @@ interface LoadRepoFilesOptions {
 }
 
 const DEFAULT_EXCLUDED_SEGMENTS = ["node_modules/", ".next/", "dist/", "vendor/", ".git/"];
-const DEFAULT_EXCLUDED_FILES = /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|go\.sum)$|\.min\.(js|css)$|\.map$/;
+// Lockfiles are NOT excluded (only the binary bun.lockb is): the cveFeed module reads them from the
+// loaded tree, and dropping them here made it report "no readable lockfile" for a repo that tracks one
+// (Nyilo PR 10097, package-lock.json 323,869 bytes). One list of the names it reads: lockfile-coverage.js.
+const DEFAULT_EXCLUDED_FILES = /(^|\/)bun\.lockb$|\.min\.(js|css)$|\.map$/;
 
 function defaultRepoFileFilter(p: string): boolean {
   if (DEFAULT_EXCLUDED_SEGMENTS.some((seg) => p === seg.slice(0, -1) || p.startsWith(seg) || p.includes(`/${seg}`))) return false;
@@ -1310,18 +1322,35 @@ function credentialSlot(token: string): string {
 function snapshotBytes(snap: Snapshot): number {
   let n = 0;
   for (const p of snap.paths) n += p.length;
+  // A spooled snapshot's text is on disk: its size is metadata, and counting it never reads it back.
+  const spool = (snap as unknown as { spool?: { totalBytes: () => number } }).spool;
+  if (spool) return n + spool.totalBytes();
   for (const [k, v] of snap.contents) n += k.length + v.length;
   return n;
 }
 
+/** Drop a memo entry; the spool it holds (its master copy) goes with it. Readers hold clones (leaseOf), so none is cut off. */
+function dropArchiveEntry(key: string, entry: { promise: Promise<Snapshot> }): void {
+  archiveMemo.delete(key);
+  entry.promise.then((snap) => { const d = (snap as unknown as SpooledSnapshot).dispose; if (d) d(); }, () => {});
+}
+
+/** The memoised snapshot as one reader's own: its spool is a clone, so that reader's release (releaseSpoolsOf) touches nobody else's. */
+function leaseOf(snap: Snapshot): Snapshot {
+  const s = snap as unknown as { spool?: { clone: () => { contents: () => unknown; dispose: () => void } } };
+  if (!s.spool) return snap;
+  const copy = s.spool.clone();
+  return Object.assign(Object.create(snap), { contents: copy.contents(), spool: copy, dispose: () => copy.dispose() });
+}
+
 function pruneArchiveMemo(now: number, incomingEntries: number): void {
-  for (const [k, v] of archiveMemo) if (v.expires <= now) archiveMemo.delete(k);
+  for (const [k, v] of archiveMemo) if (v.expires <= now) dropArchiveEntry(k, v);
   const byAge = () => [...archiveMemo.entries()].sort((a, b) => a[1].expires - b[1].expires)[0];
   const bytes = () => [...archiveMemo.values()].reduce((a, v) => a + v.bytes, 0);
   while (archiveMemo.size > 0 && (archiveMemo.size + incomingEntries > SNAPSHOT_MEMO_MAX || bytes() > ARCHIVE_MEMO_MAX_BYTES)) {
     const oldest = byAge();
     if (!oldest) break;
-    archiveMemo.delete(oldest[0]);
+    dropArchiveEntry(oldest[0], oldest[1]);
   }
 }
 
@@ -1329,8 +1358,8 @@ function archiveSnapshot(owner: string, repo: string, ref: string, token: string
   const key = `${owner}/${repo}@${ref}#${credentialSlot(token)}#${maxFiles}`;
   const now = Date.now();
   const hit = archiveMemo.get(key);
-  if (hit && hit.expires > now) return hit.promise;
-  if (hit) archiveMemo.delete(key);
+  if (hit && hit.expires > now) return hit.promise.then(leaseOf);
+  if (hit) dropArchiveEntry(key, hit);
   pruneArchiveMemo(now, 1);
   const promise = repoSnapshot.fetchPublicRepoSnapshot(owner, repo, ref, { token, maxFiles });
   const entry = { expires: now + SNAPSHOT_TTL_MS, bytes: 0, promise };
@@ -1343,7 +1372,7 @@ function archiveSnapshot(owner: string, repo: string, ref: string, token: string
     },
     () => { if (archiveMemo.get(key) === entry) archiveMemo.delete(key); },
   );
-  return promise;
+  return promise.then(leaseOf);
 }
 
 function orderForLoad(paths: string[], filter: (p: string) => boolean, prioritize?: (p: string) => boolean): string[] {
@@ -1490,8 +1519,11 @@ export function resultFromSnapshot(
   const oversizeSizes = (snap as { oversizeSizes?: Map<string, number> }).oversizeSizes;
   const sizes = new Map<string, number>();
   const unreadFiles: UnreadFiles = { binary: 0, oversize: 0, unspecified: 0 };
+  const spooled = (snap as unknown as SpooledSnapshot).spool ? (snap as unknown as SpooledSnapshot) : null;
+  const sizeOf = spooled ? spooled.contents.sizeOf : undefined;
   for (const p of ordered) {
-    const c = snap.contents.get(p);
+    // Spooled: the byte count says whether the file exists and is empty without reading it; its text is read only when asked for.
+    const c = spooled && sizeOf ? (sizeOf.call(spooled.contents, p) === undefined ? undefined : "spooled") : snap.contents.get(p);
     if (c === undefined) {
       const why = reasons ? reasons.get(p) : undefined;
       if (why === "binary") unreadFiles.binary++;
@@ -1512,6 +1544,12 @@ export function resultFromSnapshot(
     }
     // An empty file is digested (a file emptied by the change is a change) but not loaded, as before.
     if (digests && !streamed) digests.set(p, crypto.createHash("sha256").update(c).digest("hex"));
+    if (spooled && sizeOf) {
+      if (!sizeOf.call(spooled.contents, p)) continue;
+      loadable++;
+      if (fileContents.length < maxFiles) fileContents.push(snapshotSpool.lazyFile(p, spooled.spool));
+      continue;
+    }
     if (!c) continue;
     loadable++;
     if (fileContents.length < maxFiles) fileContents.push({ path: p, content: c });
@@ -1520,7 +1558,7 @@ export function resultFromSnapshot(
   const warning = truncated
     ? `Repository has more text files than the ${maxFiles}-file scan cap — analysed the first ${fileContents.length}; findings in the remainder are not reported.`
     : snap.warning;
-  const base: RepoFilesResult = { paths: snap.paths, fileContents, source, truncated, warning, unreadFiles };
+  const base: RepoFilesResult = { paths: snap.paths, fileContents, source, truncated, warning, unreadFiles, ...(spooled && spooled.dispose ? { dispose: spooled.dispose } : {}) };
   if (!digests) return base;
   if (streamed) for (const p of ordered) { const d = streamed.get(p); if (d !== undefined) digests.set(p, d); }
   return { ...base, digests, digestsComplete: repoSnapshot.snapshotDigestsComplete(snap as { truncated: boolean; endMissing?: boolean }, !!streamed), contentOf: (p) => snap.contents.get(p), oversizeSizes: sizes };
@@ -1733,20 +1771,8 @@ export async function loadGitlabRepoFiles(
     // so a filter that drops vendor dirs still leaves `maxFiles` to load.
     maxFiles: Math.max(maxFiles * 3, maxFiles + 2000),
   });
-  const ordered = orderForLoad(snap.paths, filter, prioritize);
-  const fileContents: Array<{ path: string; content: string }> = [];
-  let loadable = 0;
-  for (const p of ordered) {
-    const c = snap.contents.get(p);
-    if (!c) continue;
-    loadable++;
-    if (fileContents.length < maxFiles) fileContents.push({ path: p, content: c });
-  }
-  const truncated = snap.truncated || loadable > fileContents.length;
-  const warning = truncated
-    ? `Repository has more text files than the ${maxFiles}-file scan cap — analysed the first ${fileContents.length}; findings in the remainder are not reported.`
-    : snap.warning;
-  return { paths: snap.paths, fileContents, source: "gitlab-archive", truncated, warning };
+  // The one converter (spooled text is read lazily and released by the run that uses it, as for every other host).
+  return resultFromSnapshot(snap, "gitlab-archive", filter, prioritize, maxFiles);
 }
 
 /** "GitHub rate-limited or forbade the request (403)" — one status → one

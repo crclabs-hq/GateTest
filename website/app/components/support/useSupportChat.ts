@@ -304,7 +304,7 @@ export function useSupportChat() {
       });
       if (!res.ok) {
         let detail = "";
-        try { const j = await res.json(); detail = j?.text || j?.error || ""; } catch { /* error-ok — the status alone is reported */ }
+        try { const j = await res.json(); detail = typeof j?.text === "string" ? j.text : "" /* the support route's own authored text; its `error` field is never shown */; } catch { /* error-ok — the status alone is reported */ }
         const failed: Turn = { role: "assistant", failed: true, content: detail || `The support agent did not answer (HTTP ${res.status}). Try again in a moment.` };
         setTurns((prev) => [...prev, failed]);
         setAnnounce(announcement(failed) || "");
@@ -330,8 +330,8 @@ export function useSupportChat() {
       };
       setTurns((prev) => [...prev, replyTurn]);
       setAnnounce(announcement(replyTurn) || "");
-    } catch (err) {
-      const failed: Turn = { role: "assistant", failed: true, content: `Could not reach the support agent (${err instanceof Error ? err.message : "network error"}). Try again in a moment.` };
+    } catch { // error-ok — the turn says the agent could not be reached; a network error string is not shown
+      const failed: Turn = { role: "assistant", failed: true, content: "Could not reach the support agent. Try again in a moment." };
       setTurns((prev) => [...prev, failed]);
       setAnnounce(announcement(failed) || "");
     } finally {

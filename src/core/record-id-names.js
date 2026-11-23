@@ -91,8 +91,21 @@ function isRowIdChainSegs(segs) {
   return !segs.slice(0, -1).some((s) => words(s).some((x) => BEARER.has(x) || SECRETISH.has(x)));
 }
 
+/**
+ * `auth.tokenId ?? null`: a trailing fallback to the literal null or undefined adds no
+ * value of its own, so the row id left of it is what is judged. Only the LAST `??` / `||`
+ * is read and only a bare null / undefined tail is dropped, so `a ?? b.token` and
+ * `a ?? null ?? b` keep their whole text and are judged as the chain they are (not one).
+ */
+function withoutAbsentFallback(text) {
+  const at = Math.max(text.lastIndexOf('??'), text.lastIndexOf('||'));
+  if (at < 0) return text;
+  const tail = text.slice(at + 2).trim();
+  return tail === 'null' || tail === 'undefined' ? text.slice(0, at) : text;
+}
+
 function isRowIdChain(text) {
-  return isRowIdChainSegs(parseChain(text));
+  return isRowIdChainSegs(parseChain(withoutAbsentFallback(text)));
 }
 
 function isUuidLiteral(v) {
@@ -132,7 +145,7 @@ function itemIsRowId(raw) {
     if (!isCleanRowIdName(pair.key)) return false;
     return isUuidLiteral(pair.value) || isRowIdChain(pair.value);
   }
-  const segs = parseChain(item);
+  const segs = parseChain(withoutAbsentFallback(item));
   return !!segs && isRowIdChainSegs(segs);
 }
 

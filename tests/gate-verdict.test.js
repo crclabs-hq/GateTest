@@ -317,7 +317,7 @@ describe('gate verdict — a module that could not look here is named beside a c
 
   it('control: a crashed module is still named as before, and is not double-named as not checked', () => {
     const v = computeGateVerdict(withModules([{ name: 'boom', status: 'skipped', checks: 0, issues: 0, duration: 1, crashed: 'threw' }]), 'strict');
-    assert.match(v.reason, /boom/);
+    assert.match(v.reason, /\(Boom\)/);
     assert.doesNotMatch(v.reason, /Not checked: `boom`/);
   });
 });

@@ -23,6 +23,7 @@
  * Tests: tests/scan-worker-tick.test.js
  */
 
+import { loggedFailure } from "@/app/lib/api-error";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
@@ -283,7 +284,7 @@ export async function POST(req: NextRequest) {
         await enqueueJob(sql as unknown as JobSql, { kind: EVENTS_PURGE_KIND, dedupeKey: purgeKey(), actor: "system" });
         jobs = await runJobs(sql as unknown as JobSql, undefined, { worker: "worker_tick" });
       } catch (err) { // error-ok — reported in the response; the scan result is already decided
-        jobs = { state: "not_checked", reason: err instanceof Error ? err.message : "job drain failed" };
+        jobs = { state: "not_checked", reason: loggedFailure("worker-tick", err, "job drain failed") };
       }
     }
     const persistence = (result as { persistence?: unknown })?.persistence ?? heartbeat;

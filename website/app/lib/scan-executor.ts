@@ -16,11 +16,15 @@ import https from "https";
 import { getDb } from "./db";
 import { loadRepoFiles, loadGitlabRepoFiles, resolveRepoAuth, isRepoNotFound, isGitHostReadError, withoutServerCredential, fetchCommitParents, fetchCommitOnBranch } from "./gluecron-client";
 import { type RepoFile, TIERS } from "./scan-modules";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { ENGINE_REASONS } = require("./scan-memory-budget") as { ENGINE_REASONS: Record<string, { terminal: boolean; text: string }> };
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
 import { changedLines, lineInChange } from "./changed-lines";
 import { planDiffScope, baseForMergeHead, mergedInParent, BASE_SOURCES } from "./diff-scope";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
 import { readBlob } from "./gluecron-client";
+import { customerFailure, customerReason } from "./not-checked-copy";
+import { loggedFailure } from "./api-error";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("./repo-url") as {
   parseHostedRepoUrl: (raw: unknown) => { host: "github" | "gluecron"; owner: string; repo: string } | null;
@@ -257,6 +261,9 @@ function scopedEngineFailure(requested: string[] | undefined, engineMeta?: Recor
 }
 
 function emptyResult(startTime: number, error: string, authSource?: string | null): ScanResult {
+  // `error` here is the composed internal text (typed git-host messages plus sometimes a library's detail). Every
+  // customer-visible reader routes it: the stored summary below, the dashboard and /api/scan/status
+  // (customerScanSummary), the PR comment and commit status (customerReason), the public API bodies.
   return {
     status: "failed",
     modules: [],
@@ -268,6 +275,20 @@ function emptyResult(startTime: number, error: string, authSource?: string | nul
     authSource: authSource ?? null,
     error,
   };
+}
+
+/**
+ * The hosted engine did not finish (scan-engine-dispatch.ts engineNotChecked): not checked, said so with the authored
+ * reason, never a pass and never a finding. A reason retrying cannot change (out of memory, result too large, time
+ * budget, box memory budget) is marked notChecked, which the queue treats as terminal; a transient one (the child
+ * could not start, crashed) keeps its reason on a failed result so the queue's normal attempts retry it.
+ */
+function engineNotCheckedResult(startTime: number, engineMeta: Record<string, unknown> | undefined, authSource?: string | null): ScanResult | null {
+  if (!engineMeta || typeof engineMeta.engineReason !== "string") return null;
+  const reason = engineMeta.engineReason;
+  const result: ScanResult = { ...emptyResult(startTime, String(engineMeta.error), authSource), notCheckedReason: reason, engineMeta };
+  if (ENGINE_REASONS[reason]?.terminal) result.notChecked = true;
+  return result;
 }
 
 /**
@@ -297,6 +318,8 @@ export async function runScanDirect(
     fileContents: capped,
     deadlineMs: startTime + ENGINE_TIME_BUDGET_MS,
   });
+  const engineStopped = engineNotCheckedResult(startTime, engineMeta, "direct");
+  if (engineStopped) return engineStopped;
 
   return {
     status: "complete",
@@ -394,6 +417,8 @@ async function runGitlabScan(
     coverage: { truncated: loaded.truncated },
     ...(scopedModules ? { modules: scopedModules } : {}),
   });
+  const engineStopped = engineNotCheckedResult(startTime, engineMeta, "gitlab");
+  if (engineStopped) return engineStopped;
   const scopedFailure = scopedEngineFailure(scopedModules, engineMeta);
   if (scopedFailure) return { ...emptyResult(startTime, scopedFailure, "gitlab"), engineMeta };
 
@@ -604,7 +629,9 @@ export async function runScan(
             if (paths.size === 0) return new Map<string, string>();
             const run = () => loadRepoFiles(owner, repo, r, token, { maxFiles: paths.size, deadlineMs, host, branchRef: opts.branchRef, onlyPaths: paths, withDigests: true });
             const got = await (opts.credential ? withoutServerCredential(host, token, run) : run());
-            return new Map(got.fileContents.map((f) => [f.path, f.content] as [string, string]));
+            const text = new Map(got.fileContents.map((f) => [f.path, f.content] as [string, string]));
+            if (got.dispose) got.dispose(); // the few re-read files are in hand: the on-disk copy is not needed
+            return text;
           };
           try {
             const [h, b] = await Promise.all([reread(ref, want.head), reread(baseRef, want.base)]);
@@ -663,14 +690,18 @@ export async function runScan(
         loaded.contentOf = undefined;
         loaded.digests = undefined;
       } else {
-        const headByPath = new Map(fileContents.map((f) => [f.path, f.content]));
+        // Compared one file at a time: a file's text may live on disk (snapshot-spool.js), so no map of every head text.
+        const headByPath = new Map(fileContents.map((f) => [f.path, f]));
         for (const f of baseLoaded.fileContents) {
-          if (headByPath.get(f.path) === f.content) sameAsHead.add(f.path);
-          else baseByPath.set(f.path, f.content);
+          const text = f.content;
+          if (headByPath.get(f.path)?.content === text) sameAsHead.add(f.path);
+          else baseByPath.set(f.path, text);
         }
       }
       const headPaths = new Set(files);
       deletedFiles = baseLoaded.paths.filter((p: string) => !headPaths.has(p));
+      // Every base text that matters is in `baseByPath` now; the base snapshot's on-disk copy goes with it.
+      if (baseLoaded.dispose) baseLoaded.dispose();
       baseLoaded = null;
       const changedAll = new Map<string, ReturnType<typeof changedLines>>();
       for (const f of readable) {
@@ -768,6 +799,8 @@ export async function runScan(
   if (opts.diffScope?.eligible === true && diffPlan.scope === "full" && engineMeta) engineMeta.diffScopeFallback = diffPlan.reason;
   // Which rule decided the row was eligible (pull-request, the real default branch, or the name list).
   if (opts.diffScope?.eligible === true && opts.diffScope.decidedBy && engineMeta) engineMeta.diffScopeDecidedBy = opts.diffScope.decidedBy;
+  const engineStopped = engineNotCheckedResult(startTime, engineMeta, auth.source);
+  if (engineStopped) return engineStopped;
   const scopedFailure = scopedEngineFailure(opts.modules, engineMeta);
   if (scopedFailure) return { ...emptyResult(startTime, scopedFailure, auth.source), engineMeta };
   if (engineTier && engineUsed !== "cli") {
@@ -786,8 +819,9 @@ export async function runScan(
     authSource: auth.source,
     filesAnalysed: fileContents.length,
     filesInRepo: files.length,
-    coverageTruncated: loaded.truncated,
-    coverageReason: loaded.archiveFallback ? loaded.archiveFallback.reason : null,
+    // A result the child had to trim to the server's cap says so here (engineMeta.resultTruncated), never silently.
+    coverageTruncated: loaded.truncated || Boolean(engineMeta && engineMeta.resultTruncated),
+    coverageReason: loaded.archiveFallback ? loaded.archiveFallback.reason : (engineMeta && engineMeta.resultTruncated ? String((engineMeta.resultTruncated as { reason?: unknown }).reason) : null),
     readCoverage: loaded.readCoverage && loaded.readCoverage.unread > 0 ? loaded.readCoverage : null,
     unreadFiles: loaded.unreadFiles && loaded.unreadFiles.binary + loaded.unreadFiles.oversize + loaded.unreadFiles.unspecified > 0 ? loaded.unreadFiles : null,
     engine: engineUsed,
@@ -876,7 +910,8 @@ export async function runScanJob(params: {
       totalIssues: 0,
       totalFixed: 0,
       duration: 0,
-      error: `Scan crashed: ${(err as Error).message}`,
+      // The raw text goes to the log; the result carries the authored sentence (and is stored as such).
+      error: loggedFailure("scan-executor", err, "The scan crashed before it could finish."),
     };
   }
 
@@ -929,7 +964,8 @@ export async function runScanJob(params: {
     });
 
     if (result.error) {
-      updateParams.set("metadata[scan_error]", result.error.slice(0, 500));
+      // Payment metadata is read back by /api/scan/status: only the authored sentence (customerFailure) is written, never raw text.
+      updateParams.set("metadata[scan_error]", customerFailure(result.error).slice(0, 500));
     }
 
     await stripeApi(
@@ -962,7 +998,10 @@ export async function runScanJob(params: {
       const resultsJson = JSON.stringify([...result.modules, ...deferredModulesForStorage(result)]);
       const modulesRun = result.modules.map((m) => m.name);
       const cutSentence = partialSentence(result);
-      const summaryText = result.error || `${result.totalModules} modules, ${result.totalIssues} issues${cutSentence ? ` — ${cutSentence}` : ""}`;
+      // The customer-visible summary of a failed run is an authored sentence (dashboard and /api/scan/status print it);
+      // the raw engine text goes to the server log. No new column: the sentence is stored in `summary`, as before.
+      if (result.error) console.error("[scan-executor] scan failed:", result.error);
+      const summaryText = result.error ? customerReason(result.error, undefined, "failed") : `${result.totalModules} modules, ${result.totalIssues} issues${cutSentence ? ` — ${cutSentence}` : ""}`;
       const durationMs = result.duration;
 
       await sql`UPDATE scans SET
