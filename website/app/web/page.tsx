@@ -24,7 +24,10 @@ export default function WebLanding() {
   return (
     <main>
       <Section wrap={false}>
-        <div className="v2-wrap">
+        {/* On a phone the empty band above the kicker pushes the form onto the fold, where the fixed support
+            launcher (components/ChatWidget.tsx) sits over the input and the Scan button; pulling the hero up
+            keeps the whole form above the launcher at 390x844. */}
+        <div className="v2-wrap v2-wrap-pull-up">
           <Hero
             align="center"
             kicker="For any website"

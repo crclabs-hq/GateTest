@@ -50,6 +50,8 @@ const { withPaidRun } = require("@/app/lib/server-spend-guard") as {
 import { sendGluecronCallback, validEventId } from "@/app/lib/gluecron-callback";
 import { extractIssuesFromModules, type ModuleLike } from "@/app/lib/issue-extractor";
 import { recordScanBatch } from "@/app/lib/scan-telemetry-store";
+import { customerReason } from "@/app/lib/not-checked-copy";
+import { redactForLog } from "@/app/lib/api-error";
 
 // GT-3.12 — a scan cut short by its time budget is partial or not checked,
 // never a pass. The one definition of that (and of the one sentence that
@@ -193,6 +195,12 @@ interface ScanRepoResult {
 // what keeps a paid scan's AI review outside the daily server-key ceiling.
 // `credential` is the customer's proving credential or anonymous (a customer request never
 // reaches the server's own token); null is the admin/operator path, which keeps resolveRepoAuth.
+/** One authored sentence for "we could not read this repository"; the detail (which may name configuration) goes to the log. */
+function accessFailure(owner: string, repo: string, detail: unknown): string {
+  if (detail) console.error("[scan/run] repository access:", redactForLog(String(detail)));
+  return `We could not read ${owner}/${repo}. If it is private, install the app or check access.`;
+}
+
 async function scanRepo(host: "github" | "gluecron", owner: string, repo: string, tier: string, paid: boolean, credential: { token: string; source: string; error?: string; host: "github" | "gluecron" } | null): Promise<ScanRepoResult> {
   const startTime = Date.now();
   const deadline = startTime + SCAN_TIME_BUDGET_MS;
@@ -240,6 +248,7 @@ async function scanRepo(host: "github" | "gluecron", owner: string, repo: string
         totalIssues: 0,
         duration: Date.now() - startTime,
         authSource: auth.source,
+        // The typed not-found message is authored (RepoNotFoundError), not a library's text.
         error: `Cannot access ${owner}/${repo}: ${err.message}`,
       };
     }
@@ -248,7 +257,8 @@ async function scanRepo(host: "github" | "gluecron", owner: string, repo: string
       totalIssues: 0,
       duration: Date.now() - startTime,
       authSource: auth.source,
-      error: `Cannot access ${owner}/${repo} (${err instanceof Error ? err.message : "tree read failed"})${auth.error ? ` — ${auth.error}` : ""}`,
+      // The access problem names environment variables and our own configuration: the customer gets one sentence.
+      error: accessFailure(owner, repo, auth.error),
     };
   }
   const { paths: files, fileContents } = loaded;
@@ -309,7 +319,7 @@ export async function POST(req: NextRequest) {
   return await _postImpl(req);
   } catch (outerErr) { // error-ok — outermost guard; inner guards should catch first
     const msg = outerErr instanceof Error ? outerErr.message : String(outerErr);
-    console.error("[GateTest] scan/run POST crashed unexpectedly:", msg);
+    console.error("[GateTest] scan/run POST crashed unexpectedly:", redactForLog(msg));
     return NextResponse.json(
       { status: "failed", error: "Scan failed — please try again or contact support." },
       { status: 500 }
@@ -493,7 +503,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
   } catch (err) { // error-ok — top-level scan crash guard; preserves Stripe hold for customer retry
     if (paidBinding && sessionId) await settlePaidRun({ sessionId, kind: "scan" }, "failed");
     const msg = err instanceof Error ? err.message : String(err);
-    console.error("[GateTest] scanRepo crashed unexpectedly:", msg);
+    console.error("[GateTest] scanRepo crashed unexpectedly:", redactForLog(msg));
     // Fire-and-forget audit write for the crash. Failure to write the audit
     // entry must never block the response.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -503,7 +513,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
       action: "scan.crashed",
       resourceType: "scan",
       resourceId: `${owner}/${repo}`,
-      metadata: { tier: tier || "quick", source: source || "web", error: msg.slice(0, 200) },
+      metadata: { tier: tier || "quick", source: source || "web", error: redactForLog(msg).slice(0, 200) },
     });
     return NextResponse.json(
       { status: "failed", error: "Scan failed — please try again or contact support." },
@@ -719,7 +729,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
     tier: paidTier,
     admin: isAdmin,
     authSource: result.authSource,
-    error: result.error,
+    error: result.error ? customerReason(result.error, undefined, "failed") : undefined,
     fixableIssues,
     shadowSummary: redacted.shadowSummary,
     // The engine's verdict, what it held back and the budget cut, carried

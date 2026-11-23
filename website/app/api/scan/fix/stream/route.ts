@@ -28,6 +28,7 @@ const { selfCallOrigin, forwardHeaders } = require("@/app/lib/self-call") as {
 };
 import { dbLimiter } from "@/app/lib/db-rate-limit";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
+import { publicError } from "@/app/lib/api-error";
 
 // The inner /api/scan/fix has its own limiter, but this wrapper is a second
 // front door onto paid work: meter it too, and deny when the store is unreadable.
@@ -154,9 +155,9 @@ export async function POST(req: NextRequest) {
       stopped = true;
       clearInterval(heartbeatInterval);
       emitter.emit("error", {
-        message: err instanceof Error ? err.message : "stream proxy failed",
+        message: publicError(err, "fix_failed", "fix stream").error,
       });
-      await emitter.end({ error: err instanceof Error ? err.message : "stream proxy failed" });
+      await emitter.end(publicError(err, "fix_failed", "fix stream end"));
     }
   })();
 

@@ -42,11 +42,18 @@ function safeEqual(a, b) {
  * @param {string} secret
  */
 function verifyGitHubSignature(rawBody, headerValue, secret) {
-  if (!secret) return false;
+  if (!secret || typeof secret !== 'string') return false;
+  // GitHub's own UI strips surrounding whitespace from a webhook secret, so a
+  // secret that starts or ends with whitespace is never intended: it is a
+  // paste artefact (trailing newline or space). Incident: the Marketplace
+  // ping redelivery at 10:16:18Z on 2026-11-23 returned 401 with the secret
+  // loaded. A whitespace-only secret fails closed.
+  const key = secret.trim();
+  if (!key) return false;
   if (!headerValue || typeof headerValue !== 'string') return false;
   const expected =
     'sha256=' +
-    crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+    crypto.createHmac('sha256', key).update(rawBody).digest('hex');
   return safeEqual(expected, headerValue);
 }
 
