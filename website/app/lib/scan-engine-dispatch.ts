@@ -39,6 +39,8 @@ const { OUT_OF_MEMORY_NOT_CHECKED, ENGINE_REASONS } = require("./scan-memory-bud
 import { runTier, type RepoFile, type ModuleResultEnvelope } from "./scan-modules";
 import { TIERS } from "./checkout-tiers";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const { releaseSpoolsOf } = require("./snapshot-spool") as { releaseSpoolsOf: (files: unknown) => number };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { redactForLog } = require("./api-error") as { redactForLog: (text: string) => string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { licensedModulesForTier, entitlementMeta } = require("./licensed-entitlement") as {
@@ -235,7 +237,20 @@ export function hostedModulesForTier(tier: string): string[] | null {
   return suite.filter((m) => !skip.has(m) && !unsafe.has(m));
 }
 
+/**
+ * Run the engine for a tier. A Merjax archive keeps the repository's text in an on-disk spool, not in this process's
+ * heap (snapshot-spool.js): this run is the end of the files' life, so whatever spool they were read from is removed
+ * when it returns, whatever it returns.
+ */
 export async function runEngineForTier(input: EngineDispatchInput): Promise<EngineDispatchResult> {
+  try {
+    return await runEngineForTierInner(input);
+  } finally {
+    releaseSpoolsOf(input.fileContents);
+  }
+}
+
+async function runEngineForTierInner(input: EngineDispatchInput): Promise<EngineDispatchResult> {
   const { tier, owner, repo, files, fileContents, token, deadlineMs, onModuleEnd, trust, modules } = input;
   const licensedModules = Array.isArray(input.licensedModules) ? input.licensedModules : licensedModulesForTier(tier);
   // A progress listener that throws must not take the scan down with it.

@@ -7,9 +7,7 @@ import type { ScanCut } from "@/app/lib/scan-outcome";
 import { notCheckedNotices } from "@/app/lib/scan-not-checked";
 import { customerDetail, customerFailure, customerFixError, customerReason } from "@/app/lib/not-checked-copy";
 import { moduleLabel } from "@/app/lib/module-label";
-import { NOT_RUN_LISTED, type FixResult, type ModuleResult, type ScanResult } from "./scan-state";
-
-type ScanParams = { id: string; repo: string; tier: string };
+import { NOT_RUN_LISTED, type FixResult, type ModuleResult, type ScanParams, type ScanResult } from "./scan-state";
 
 /** The module list: one card per module row (clean cards, not a terminal). */
 export function ModuleRows({ displayModules }: { displayModules: ModuleResult[] }) {
