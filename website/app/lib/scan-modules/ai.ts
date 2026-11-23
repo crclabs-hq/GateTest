@@ -180,8 +180,8 @@ export const aiReview: ModuleRunner = async (ctx: ModuleContext): Promise<Module
   try {
     result = await callWithRetry(apiKey, prompt);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return { checks: 1, issues: 1, details: [`AI review network error: ${msg}`] };
+    console.error("[scan-modules/ai] network error:", err instanceof Error ? err.message : String(err));
+    return { checks: 1, issues: 1, details: ["AI review network error"] };
   }
 
   if (result.status !== 200) {

@@ -23,6 +23,7 @@
 
 const { SITE_URL } = require('./site-url');
 const { withRef } = require('./attribution');
+const { customerFixError } = require('./not-checked-copy');
 
 /**
  * Render the per-file fix history table.
@@ -350,7 +351,8 @@ function renderCisoReportSection({ path, riskLevel, complianceGaps, counts, fail
  */
 function renderErrors(errors) {
   if (!Array.isArray(errors) || errors.length === 0) return '';
-  const lines = errors.map((e) => `- ${e}`);
+  // A fix run's error lines carry a library's or a model's own text; the PR body gets the customer sentence.
+  const lines = errors.map((e) => `- ${customerFixError(e, { markdown: true })}`);
   return ['### Advisory — items that did not fix cleanly', '', ...lines].join('\n');
 }
 

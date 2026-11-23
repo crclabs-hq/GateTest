@@ -37,7 +37,7 @@ test('computeShadowTier("garbage") returns "quick" (defensive fallback)', () => 
 test('redactScanResult keeps details verbatim for modules inside tierModules', () => {
   const result = {
     modules: [
-      { name: 'syntax', status: 'passed', checks: 10, issues: 0, details: ['ok'] },
+      { name: 'syntax', status: 'passed', checks: 10, issues: 0, details: ['[info] ok (a.js:1)'] },
     ],
     totalIssues: 0,
     duration: 123,
@@ -50,7 +50,7 @@ test('redactScanResult keeps details verbatim for modules inside tierModules', (
 
   const mod = redacted.modules.find((m) => m.name === 'syntax');
   assert.ok(mod, 'syntax module present');
-  assert.deepEqual(mod.details, ['ok'], 'details kept verbatim');
+  assert.deepEqual(mod.details, ['[info] ok (a.js:1)'], 'a finding line is kept as the engine wrote it');
   assert.equal(mod.redacted, undefined, 'redacted flag absent for paid module');
   assert.equal(mod.upgradeHint, undefined, 'no upgradeHint for paid module');
 });
@@ -202,5 +202,7 @@ test('a redacted CLI-engine row serialises with no path, message, rule or line; 
   for (const leak of ['creds.js', 'Stripe', 'security:secret', '"line"', 'futureField']) assert.ok(!json.includes(leak), `no ${leak}`);
   assert.equal(hidden.redacted, true);
   assert.deepEqual([hidden.status, hidden.issues, hidden.checks, hidden.bands], ['failed', 1, 5, { blocking: 1 }], 'counts and status survive');
-  assert.deepEqual(out.modules.find((m) => m.name === 'syntax'), row('syntax'), 'an in-tier module is returned as it was');
+  const { futureField, ...serialized } = row('syntax');
+  assert.deepEqual(out.modules.find((m) => m.name === 'syntax'), serialized, 'an in-tier module is returned through the one serializer: its own fields, and a field nobody listed (futureField) is dropped');
+  assert.equal(futureField, 'src/creds.js');
 });

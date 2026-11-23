@@ -9,6 +9,10 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
     await import("./sentry.server.config");
+    // Read the box's real memory limits once at start and say loudly if the configured budget does not hold
+    // (the unit file is installed by bootstrap, not by a deploy, so new code can run under old limits).
+    const { liveMemoryBudget } = await import("./app/lib/scan-memory-live");
+    liveMemoryBudget();
     // A deploy restart hands running scans back to the queue instead of
     // killing them mid-run (app/lib/scan-shutdown.js).
     const { installShutdownHandler } = await import("./app/lib/scan-shutdown");

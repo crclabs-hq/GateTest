@@ -76,7 +76,8 @@ describe('buildGluecronPayload', () => {
       scanResult: sampleScanResult({ error: 'Cannot access repo: 404' }),
     });
     assert.strictEqual(payload.status, 'error');
-    assert.match(payload.summary, /Cannot access/);
+    assert.match(payload.summary, /could not complete on this scan/);
+    assert.doesNotMatch(payload.summary, /Cannot access|404/, 'the engine text is not printed');
   });
 
   it('honours an explicit ref', () => {
