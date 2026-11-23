@@ -14,6 +14,7 @@ const { execFileSync, spawnSync } = require('child_process');
 const SqlMigrationsModule = require('../src/modules/sql-migrations');
 const DataIntegrityModule = require('../src/modules/data-integrity');
 const { diffConfig } = require('./helpers/migration-diff');
+const { cpuClock } = require('./helpers/bounded-work');
 
 const REPO = path.resolve(__dirname, '..');
 const PRISMA_DOC = 'prisma/migrations/20230912011344_reverse_document_data_relation/migration.sql';
@@ -654,16 +655,16 @@ describe('destructive migrations: new blocks, history is advisory', () => {
       'embedded nesting': "'DROP TABLE x ''' ".repeat(50000),
     };
     for (const [label, text] of Object.entries(inputs)) {
-      const t0 = Date.now();
+      const t0 = cpuClock();
       assert.doesNotThrow(() => analyzeSql(text), label);
-      // ~170 ms measured on an idle machine; the ceiling is wide so a loaded box does not flake, and far below the seconds a quadratic reader takes.
-      assert.ok(Date.now() - t0 < 2000, `${label}: ${Date.now() - t0} ms`);
+      // ~170 ms of CPU measured on an idle machine; CPU time, not the wall clock, so a busy runner does not flake, and far below the seconds a quadratic reader takes.
+      assert.ok(cpuClock() - t0 < 2000, `${label}: ${(cpuClock() - t0).toFixed(0)} ms of CPU`);
     }
     // The module itself (pg privilege reading included) on the comment input that hung on main.
     plant('migrations/0100_x.sql', '/* '.repeat(300000));
-    const t1 = Date.now();
+    const t1 = cpuClock();
     await sql(diffConfig(tmp));
-    assert.ok(Date.now() - t1 < 1500, `module on many open comments: ${Date.now() - t1} ms`);
+    assert.ok(cpuClock() - t1 < 1500, `module on many open comments: ${(cpuClock() - t1).toFixed(0)} ms of CPU`);
     fs.rmSync(path.join(tmp, 'migrations'), { recursive: true, force: true });
     // A throw outside the analysis (reading the file) is a not-checked note.
     plant('migrations/0100_x.sql', 'DROP TABLE x;\n');
