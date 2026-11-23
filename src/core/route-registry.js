@@ -123,6 +123,37 @@ function record(map, route, file) {
   map.get(route).add(file);
 }
 
+// A runtime-native server has no router object: the handler compares the request URL's pathname
+// itself. Evidence is a server entry point or fetch-style handler in the file (`Bun.serve`, `Deno.serve`, `createServer`)
+// AND the literal compared against a pathname (`url.pathname === "/status"`, a `switch` on it,
+// `pathname.startsWith("/x/")`). A path string merely present in the file (a log line) is not one.
+// A fetch-style handler (`(req: Request): Promise<Response>`) counts too: the runner agent exports its
+// handler and a different file hands it to `Bun.serve`.
+const NATIVE_SERVER = /\b(?:Bun\.serve|Deno\.serve|(?:https?|http2)\.createServer|createServer)\s*\(|\(\s*\w+\s*:\s*Request\b[^)]*\)\s*:\s*(?:Promise\s*<\s*)?Response\b/;
+const PATHNAME_ALIAS = new RegExp(`(?:const|let|var)\\s+(${ID})\\s*=\\s*[^;\\n]*?\\.pathname\\b|\\{\\s*pathname\\s*\\}\\s*=`, 'g');
+function nativeServerRoutes(code) {
+  if (!NATIVE_SERVER.test(code)) return [];
+  const names = new Set(['pathname']);
+  let m;
+  PATHNAME_ALIAS.lastIndex = 0;
+  while ((m = PATHNAME_ALIAS.exec(code)) !== null) if (m[1]) names.add(m[1]);
+  const subject = `(?:[\\w$.?]*\\.\\s*pathname|${[...names].join('|')})`;
+  const lit = "(['\"`])(\\/[^'\"`\\s\\\\$]*)\\1";
+  const found = [];
+  const eq = new RegExp(`${subject}\\s*[!=]==?\\s*${lit}|${lit}\\s*[!=]==?\\s*${subject}`, 'g');
+  while ((m = eq.exec(code)) !== null) found.push(m[2] || m[4]);
+  const starts = new RegExp(`${subject}\\s*\\.\\s*startsWith\\s*\\(\\s*${lit}`, 'g');
+  while ((m = starts.exec(code)) !== null) found.push(`${m[2].replace(/\/+$/, '')}/*`);
+  const sw = new RegExp(`switch\\s*\\(\\s*${subject}\\s*\\)\\s*\\{`, 'g');
+  while ((m = sw.exec(code)) !== null) {
+    const body = code.slice(m.index + m[0].length, m.index + m[0].length + 4000);
+    const cs = /case\s+(['"`])(\/[^'"`\s\\$]*)\1\s*:/g;
+    let c;
+    while ((c = cs.exec(body)) !== null) found.push(c[2]);
+  }
+  return found;
+}
+
 function scanFile(content, file, out) {
   const code = stripComments(content);
   const routers = new Set();
@@ -163,6 +194,7 @@ function scanFile(content, file, out) {
   }
   ROUTE_OBJECT.lastIndex = 0;
   while ((m = ROUTE_OBJECT.exec(code)) !== null) record(out.routes, m[2], file);
+  for (const route of nativeServerRoutes(code)) record(out.routes, route, file);
 
   DYNAMIC_CALL.lastIndex = 0;
   while ((m = DYNAMIC_CALL.exec(code)) !== null) {
