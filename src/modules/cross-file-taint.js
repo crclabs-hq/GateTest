@@ -430,23 +430,37 @@ function blankGuardHead(maskedLine, sink) {
 // as the value injected (Merjax gatetest#27238, 2026-11-24). Everything on the
 // line outside the `__html` value is blanked, offsets kept. A value that does
 // not close on the line, or a line with no `__html:`, keeps the whole line.
-const HTML_PROP_RE = /\b__html\s*:\s*/;
+const HTML_PROP_RE = /\b__html\s*:\s*/g;
 
-function blankToHtmlValue(maskedLine, sink) {
-  if (sink.name !== 'dom-inject' || !/dangerouslySetInnerHTML/.test(maskedLine)) return maskedLine;
-  const m = HTML_PROP_RE.exec(maskedLine);
-  if (!m) return maskedLine;
-  const start = m.index + m[0].length;
+// End (exclusive) of the value starting at `start`, or -1 when it does not close on the line.
+function htmlValueEnd(maskedLine, start) {
   let depth = 0;
   for (let k = start; k < maskedLine.length; k += 1) {
     const ch = maskedLine[k];
     if (ch === '(' || ch === '[' || ch === '{') depth += 1;
     else if (ch === ')' || ch === ']' || ch === '}' || ch === ',') {
-      if (depth === 0) return ' '.repeat(start) + maskedLine.slice(start, k) + ' '.repeat(maskedLine.length - k);
+      if (depth === 0) return k;
       if (ch !== ',') depth -= 1;
     }
   }
-  return maskedLine;
+  return -1;
+}
+
+// Every `__html:` value on the line is kept (a second element on the same line
+// is a second sink); only what lies outside all of them is blanked.
+function blankToHtmlValue(maskedLine, sink) {
+  if (sink.name !== 'dom-inject' || !/dangerouslySetInnerHTML/.test(maskedLine)) return maskedLine;
+  const spans = [];
+  for (const m of maskedLine.matchAll(HTML_PROP_RE)) {
+    const start = m.index + m[0].length;
+    const end = htmlValueEnd(maskedLine, start);
+    if (end === -1) return maskedLine;
+    spans.push([start, end]);
+  }
+  if (spans.length === 0) return maskedLine;
+  const out = new Array(maskedLine.length).fill(' ');
+  for (const [a, z] of spans) for (let k = a; k < z; k += 1) out[k] = maskedLine[k];
+  return out.join('');
 }
 
 // Where a function that other files can import is defined, on one masked line:

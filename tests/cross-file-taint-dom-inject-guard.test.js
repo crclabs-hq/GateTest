@@ -47,4 +47,16 @@ describe('crossFileTaint — a tainted __html value still fires', () => {
     assert.deepStrictEqual(await sinks(page('{ok && <div dangerouslySetInnerHTML={{ __html: `<b>${html}</b>` }} />}')), ['taint:sink:dom-inject']);
     assert.deepStrictEqual(await sinks(page('{ok && <div dangerouslySetInnerHTML={{ __html: wrap(html, 1) }} />}')), ['taint:sink:dom-inject']);
   });
+  it('two props on one line, constant first and tainted second', async () => {
+    assert.deepStrictEqual(await sinks(page('<div dangerouslySetInnerHTML={{ __html: READY_STYLES }} /><p dangerouslySetInnerHTML={{ __html: html }} />')), ['taint:sink:dom-inject']);
+  });
+  it('three props on one line, the tainted one last', async () => {
+    assert.deepStrictEqual(await sinks(page('<a dangerouslySetInnerHTML={{ __html: READY_STYLES }} /><b dangerouslySetInnerHTML={{ __html: READY_STYLES }} /><i dangerouslySetInnerHTML={{ __html: html }} />')), ['taint:sink:dom-inject']);
+  });
+});
+
+describe('crossFileTaint — several constant __html props on one line stay quiet', () => {
+  it('two constant props, with a tainted guard', async () => {
+    assert.deepStrictEqual(await sinks(page('{state && <><a dangerouslySetInnerHTML={{ __html: READY_STYLES }} /><b dangerouslySetInnerHTML={{ __html: READY_STYLES }} /></>}')), []);
+  });
 });
