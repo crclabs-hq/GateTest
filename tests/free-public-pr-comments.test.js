@@ -495,18 +495,21 @@ describe('visibility comes from the signed webhook, once, and fails closed', () 
   }
 
   it('private:false on the signed PR event is recorded as public on the queue row', async () => {
-    assert.deepStrictEqual((await enqueue({ private: false })).metadata, { repoVisibility: 'public' });
+    // `reason` rides the row too (the queue's claim tiers read it); visibility is still stated by the signed payload alone.
+    assert.deepStrictEqual((await enqueue({ private: false })).metadata, { reason: 'pull_request', repoVisibility: 'public' });
   });
   it('control: private:true is recorded as private', async () => {
-    assert.deepStrictEqual((await enqueue({ private: true })).metadata, { repoVisibility: 'private' });
+    assert.deepStrictEqual((await enqueue({ private: true })).metadata, { reason: 'pull_request', repoVisibility: 'private' });
   });
   it('control: a payload with no `private` records nothing, so the row is not public', async () => {
     const call = await enqueue({});
-    assert.ok(!('metadata' in call), 'no metadata key at all');
+    assert.deepStrictEqual(call.metadata, { reason: 'pull_request' }, 'no visibility key, so the row is not public');
+    assert.ok(!('repoVisibility' in call.metadata));
   });
   it('control: private as the string "false" records nothing', async () => {
     const call = await enqueue({ private: 'false' });
-    assert.ok(!('metadata' in call));
+    assert.deepStrictEqual(call.metadata, { reason: 'pull_request' });
+    assert.ok(!('repoVisibility' in call.metadata));
   });
 
   it('the worker hands the recorded visibility to the callback, and "not checked" when the row has none', async () => {
