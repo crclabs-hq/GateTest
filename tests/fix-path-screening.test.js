@@ -795,8 +795,8 @@ describe('cost on customer text: doubling ratio over the union of every characte
 
   it('control: the quadratic reproducer from the review fails the same harness', () => {
     const quadratic = (t) => t.replace(/<\s*\/\s*[​-‏﻿]*x/g, '');
-    const slow = best(quadratic, '</' + '﻿'.repeat(40000));
-    const fast = best(quadratic, '</' + '﻿'.repeat(20000));
+    const slow = best(quadratic, '</' + '﻿'.repeat(12000));
+    const fast = best(quadratic, '</' + '﻿'.repeat(6000));
     assert.ok(slow > FLOOR_MS && slow / Math.max(fast, 1) >= 3, `slow ${slow} fast ${fast}`);
   });
 });
