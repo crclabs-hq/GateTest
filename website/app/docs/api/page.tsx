@@ -1,7 +1,7 @@
 ﻿import type { Metadata } from "next";
 import { SITE_URL, siteUrl } from "@/app/lib/site-url";
 import { appInstallUrl } from "@/app/lib/github-app-permissions";
-import { FULL_SUITE_MODULES } from "@/app/mcp/tools-data";
+import { HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { FREE_SCAN_MODULES } from "@/app/lib/public-facts";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
@@ -45,7 +45,7 @@ const curlFullIdem = `curl -X POST ${SITE_URL}/api/v1/scan \\
 // An illustrative partial run: the suite size is the generated Full suite, 28 of
 // them deferred by the budget. Nothing here is a measurement.
 const EXAMPLE_DEFERRED = 28;
-const EXAMPLE_RAN = FULL_SUITE_MODULES - EXAMPLE_DEFERRED;
+const EXAMPLE_RAN = HOSTED_FULL_SCAN_MODULES - EXAMPLE_DEFERRED;
 
 const scanReadExample = `{
   "id": "scn_abc123",
@@ -58,10 +58,10 @@ const scanReadExample = `{
   "partial": {
     "status": "PARTIAL",
     "ran": ${EXAMPLE_RAN},
-    "intended": ${FULL_SUITE_MODULES},
+    "intended": ${HOSTED_FULL_SCAN_MODULES},
     "deferred": ${EXAMPLE_DEFERRED},
     "seconds": 240,
-    "sentence": "◐ Partial: ${EXAMPLE_RAN} of ${FULL_SUITE_MODULES} modules ran and none blocked; ${EXAMPLE_DEFERRED} never started before the 240s budget ran out — this is not a pass."
+    "sentence": "◐ Partial: ${EXAMPLE_RAN} of ${HOSTED_FULL_SCAN_MODULES} modules ran and none blocked; ${EXAMPLE_DEFERRED} never started before the 240s budget ran out — this is not a pass."
   }
 }`;
 
@@ -202,7 +202,7 @@ export default function ApiDocs() {
                   <td className="text-xs">no</td>
                   <td className="text-xs text-[var(--v2-muted)]">
                     <code className="font-mono">quick</code> (default, the {FREE_SCAN_MODULES}-module free scan) or{" "}
-                    <code className="font-mono">full</code> (the {FULL_SUITE_MODULES}-module repository suite). Both run on the hosted engine, which does not execute your test suite, mutation or chaos passes (those run in your CI). Key must be
+                    <code className="font-mono">full</code> (the {HOSTED_FULL_SCAN_MODULES}-module repository suite). Both run on the hosted engine, which does not execute your test suite, mutation or chaos passes (those run in your CI). Key must be
                     entitled.
                   </td>
                 </tr>

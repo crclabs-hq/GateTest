@@ -26,6 +26,7 @@ const DEFAULT_SECURITY_FILE_SCAN_BUDGET_MS = 60_000;
 const MODULE_BUDGET_SHARE = 0.75;
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const { honoured } = require('../core/inline-markers');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
@@ -990,7 +991,7 @@ class SecurityModule extends BaseModule {
       // false` — apollo-server ApolloServer.ts:354, the branch that CHOOSES
       // the header list — as a CRITICAL disablement (corpus, 2026-09-29).
       {
-        regex: /\bdisable\s*\(\s*['"]csrf['"]\s*\)|\w*csrf\w*\s*(?::=?|=(?!=))\s*false\b|\w*csrf\w*\s*\(\s*false\s*\)|\bcsrf\w*\s*\(\s*\)\s*\.\s*disable\s*\(|\bcsrf\s*\(\s*(?:[\w.]*::disable|\w+\s*->\s*\w+\s*\.\s*disable\s*\(\s*\))\s*\)|\bcsrf_exempt\b|\bcsrf\w*\s*:\s*\{\s*enabled\s*:\s*false\b/gi,
+        regex: /\bdisable\s*\(\s*['"]csrf['"]\s*\)|(?<!\w)(?=\w*csrf)\w+(?!\w)\s*(?::=?|=(?!=))\s*false\b|(?<!\w)(?=\w*csrf)\w+(?!\w)\s*\(\s*false\s*\)|\bcsrf\w*\s*\(\s*\)\s*\.\s*disable\s*\(|\bcsrf\s*\(\s*(?:[\w.]*::disable|\w+\s*->\s*\w+\s*\.\s*disable\s*\(\s*\))\s*\)|\bcsrf_exempt\b|\bcsrf\w*\s*:\s*\{\s*enabled\s*:\s*false\b/gi,
         name: 'CSRF protection disabled',
         severity: 'critical',
         readsStrings: true,
@@ -2220,7 +2221,7 @@ class SecurityModule extends BaseModule {
 
     } catch (err) {
       result.addCheck('security:headers', false, {
-        message: `Failed to check security headers: ${err.message}`,
+        ...failureDetails('Security headers could not be checked because the site did not respond.', err),
         suggestion: 'Ensure the URL is reachable and the server is running',
       });
     }

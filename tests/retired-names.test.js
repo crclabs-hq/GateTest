@@ -52,6 +52,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 
+const { repoFiles, selectFiles } = require('./helpers/repo-files');
 const { parseRetiredBlock, renderConfig, SOURCE_PREFIX } = require('../scripts/sync-retired-names');
 
 const REPO = path.resolve(__dirname, '..');
@@ -120,24 +121,14 @@ const hitKey = (h) => `${h.file}|${h.id}|${h.text}`;
 const SKIP_DIRS = new Set(['node_modules', '.next', '.git']);
 
 function walk(rel, exts, out) {
-  const abs = path.join(REPO, rel);
-  let st;
-  try {
-    st = fs.statSync(abs);
-  } catch { // error-ok — an optional living path that does not exist in this checkout has nothing to scan
-    return;
-  }
-  if (st.isFile()) {
+  // The repository's own files (tests/helpers/repo-files.js), never a git
+  // worktree left inside the checkout. A listed path that is not one of them
+  // (absent in this checkout) has nothing to scan.
+  if (repoFiles(REPO).files.includes(rel)) {
     out.push(rel);
     return;
   }
-  for (const name of fs.readdirSync(abs)) {
-    if (SKIP_DIRS.has(name)) continue;
-    const child = path.join(rel, name);
-    const childAbs = path.join(REPO, child);
-    if (fs.statSync(childAbs).isDirectory()) walk(child, exts, out);
-    else if (!exts || exts.includes(path.extname(name))) out.push(child);
-  }
+  out.push(...selectFiles({ root: REPO, under: rel, exts: exts ? new Set(exts) : null, skipDirs: SKIP_DIRS }));
 }
 
 function livingFiles() {

@@ -9,11 +9,17 @@
  * would not have got it.
  */
 import { TIERS } from "@/app/lib/checkout-tiers";
-import { suitesForModule, entitlementForModule } from "@/app/lib/module-suites";
+import { HOSTED_QUICK_TIER_MODULES } from "@/app/lib/module-count";
+import { suitesForModule } from "@/app/lib/module-suites";
 import { HOSTED_UNSAFE_MODULES } from "@/app/legal/_facts";
+// The licensed-module facts have one home each: which modules need an entitlement
+// (src/core/licensed-modules.js, via licensed-entitlement.js), which hosted tiers
+// grant it (ENTITLED_TIERS) and the monthly key price (no-slop-gate-product.js).
+import { LICENSED_MODULE_IDS, ENTITLED_TIERS } from "@/app/lib/licensed-entitlement";
+import { NO_SLOP_GATE_NAME, NO_SLOP_GATE_USD_PER_MONTH } from "@/app/lib/no-slop-gate-product";
 
 type Availability = {
-  kind: "quick" | "full" | "forensic" | "action" | "live" | "none" | "unknown";
+  kind: "licensed" | "quick" | "full" | "forensic" | "action" | "live" | "none" | "unknown";
   /** Answers "which tiers include this module?" */
   tiers: string;
   /** Bold lead for the coverage bullet. */
@@ -22,8 +28,6 @@ type Availability = {
   cli: string;
   /** schema.org Offer, or null when nothing purchasable runs it. */
   offer: { price: string; description: string } | null;
-  /** Licensed module (ADR-011): the entitlement it needs. Without it the module reports not checked. */
-  entitlement?: string | null;
 };
 
 const usd = (t: keyof typeof TIERS) => `$${TIERS[t].priceInCents / 100}`;
@@ -50,18 +54,15 @@ const BROWSER_MODULES = [
 ];
 
 export function availabilityFor(name: string, pretty: string, totalModules: number): Availability {
-  return { ...baseAvailability(name, pretty, totalModules), entitlement: entitlementForModule(name) };
-}
-
-function baseAvailability(name: string, pretty: string, totalModules: number): Availability {
   const suites = suitesForModule(name);
+  if (LICENSED_MODULE_IDS.includes(name)) return licensedAvailability(name, pretty);
   const repoCli = `gatetest --module ${name}`;
   const fullOffer = { price: String(TIERS.full.priceInCents / 100), description: `Full Scan — every applicable module of ${totalModules}, including ${pretty}` };
 
   if (suites === null) {
     return {
       kind: "unknown",
-      tiers: `Full (${usd("full")}), Scan + Fix (${usd("scan_fix")}) and Forensic (${usd("nuclear")}) run every module that applies to a repository; the Quick tier (${usd("quick")}) runs 4.`,
+      tiers: `Full (${usd("full")}), Scan + Fix (${usd("scan_fix")}) and Forensic (${usd("nuclear")}) run every module that applies to a repository; the Quick tier (${usd("quick")}) runs ${HOSTED_QUICK_TIER_MODULES}.`,
       lead: "Runs on the repository tiers.",
       cli: repoCli,
       offer: fullOffer,
@@ -70,10 +71,10 @@ function baseAvailability(name: string, pretty: string, totalModules: number): A
   if (QUICK_TIER_MODULES.includes(name)) {
     return {
       kind: "quick",
-      tiers: `Every repository tier — Quick (${usd("quick")}), Full (${usd("full")}), Scan + Fix (${usd("scan_fix")}) and Forensic (${usd("nuclear")}). It is one of the four modules the Quick tier runs.`,
+      tiers: `Every repository tier — Quick (${usd("quick")}), Full (${usd("full")}), Scan + Fix (${usd("scan_fix")}) and Forensic (${usd("nuclear")}). It is one of the ${HOSTED_QUICK_TIER_MODULES} modules the Quick tier runs.`,
       lead: "Runs on every tier, including Quick.",
       cli: repoCli,
-      offer: { price: String(TIERS.quick.priceInCents / 100), description: `Quick Scan — 4 modules including ${pretty}` },
+      offer: { price: String(TIERS.quick.priceInCents / 100), description: `Quick Scan — ${HOSTED_QUICK_TIER_MODULES} modules including ${pretty}` },
     };
   }
   const inFull = suites.includes("full");
@@ -96,7 +97,7 @@ function baseAvailability(name: string, pretty: string, totalModules: number): A
   if (inFull) {
     return {
       kind: "full",
-      tiers: `Full (${usd("full")}), Scan + Fix (${usd("scan_fix")}) and Forensic (${usd("nuclear")}) — every repository tier except Quick (${usd("quick")}), which runs only 4 modules.${liveNote}`,
+      tiers: `Full (${usd("full")}), Scan + Fix (${usd("scan_fix")}) and Forensic (${usd("nuclear")}) — every repository tier except Quick (${usd("quick")}), which runs only ${HOSTED_QUICK_TIER_MODULES} modules.${liveNote}`,
       lead: "Runs on every Full scan and above.",
       cli: repoCli,
       offer: fullOffer,
@@ -131,4 +132,23 @@ function baseAvailability(name: string, pretty: string, totalModules: number): A
     };
   }
   return { kind: "none", tiers: "No purchasable tier includes it yet.", lead: "Not in any tier yet.", cli: repoCli, offer: null };
+}
+
+/**
+ * A licensed module (today: noSlop) runs only with its entitlement: a GateTest
+ * API key, or a hosted scan whose tier grants it. Anything else reports "not
+ * checked", never a pass (src/core/licensed-modules.js; ADR-011).
+ */
+function licensedAvailability(name: string, pretty: string): Availability {
+  const granting = [...ENTITLED_TIERS]
+    .map((t) => (t === "forensic" ? null : (TIERS as Record<string, { name: string }>)[t]?.name))
+    .filter((n): n is string => Boolean(n));
+  const tiers = granting.length > 1 ? `${granting.slice(0, -1).join(", ")} or ${granting[granting.length - 1]}` : granting.join("");
+  return {
+    kind: "licensed",
+    tiers: `${NO_SLOP_GATE_NAME} (${pretty}) is a licensed module: it runs only with the entitlement it needs. The entitlement comes from a GateTest API key ($${NO_SLOP_GATE_USD_PER_MONTH}/mo per org) or from a hosted scan on the ${tiers} tier. Without one it reports "not checked", never a pass. Quick scans and the free public-repository PR comment never carry it.`,
+    lead: "Needs the entitlement.",
+    cli: `GATETEST_API_KEY=<your key> gatetest --module ${name}`,
+    offer: { price: String(TIERS.full.priceInCents / 100), description: `Full Scan — includes ${pretty}` },
+  };
 }

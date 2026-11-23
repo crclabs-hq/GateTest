@@ -11,7 +11,7 @@ import siteStats from "../data/site-stats.json";
 const SUITES = siteStats.suites as Record<string, number>;
 const QUICK_SUITE_MODULES = SUITES.quick;
 const STANDARD_SUITE_MODULES = SUITES.standard;
-export const FULL_SUITE_MODULES = SUITES.full;
+const FULL_SUITE_MODULES = SUITES.full; // the local MCP server runs the engine suite
 
 export const ALL_TOOLS = [
   // Free

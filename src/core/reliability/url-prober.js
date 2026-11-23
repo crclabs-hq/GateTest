@@ -28,6 +28,7 @@
 "use strict";
 
 const { guardedFetch } = require("../guarded-fetch");
+const { diagnosticText } = require("../diagnostic");
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -329,8 +330,8 @@ async function probeUrl({ url, _fetch, timeoutMs = DEFAULT_TIMEOUT_MS, authHeade
   // silently chase it. Capped at MAX_REDIRECTS. Session auth (authed scans) rides only
   // while the hop is on the original target's origin: the helper drops it, and every
   // other header it does not know, the moment a redirect leaves that origin.
-  const finding = (rule, severity, message) => ({
-    findings: [{ module: "webHeaders", severity, file: url, rule, message }],
+  const finding = (rule, severity, message, diagnostic) => ({
+    findings: [{ module: "webHeaders", severity, file: url, rule, message, ...(diagnostic ? { diagnostic } : {}) }],
     durationMs: Date.now() - startedAt,
     status: null,
   });
@@ -355,7 +356,7 @@ async function probeUrl({ url, _fetch, timeoutMs = DEFAULT_TIMEOUT_MS, authHeade
       return { ...finding("too-many-redirects", "warning", `Exceeded ${MAX_REDIRECTS} redirects while probing`), error: "too-many-redirects" };
     }
     return {
-      ...finding("request-failed", "error", `Probe request failed: ${err && err.message ? err.message : String(err)}`),
+      ...finding("request-failed", "error", "Probe request failed.", diagnosticText(err)),
       error: err && err.name === "AbortError" ? "timeout" : "fetch-error",
     };
   } finally {

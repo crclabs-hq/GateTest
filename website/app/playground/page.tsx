@@ -6,7 +6,7 @@ import { consumeSseStream } from "@/app/components/url-scan-flow-sse";
 import { withRef } from "@/app/lib/attribution";
 import { landingRef, refHeaders } from "@/app/lib/adoption-client";
 import { Hero, Section } from "../components/v2";
-import { TOTAL_MODULES, FULL_SCAN_MODULES } from "@/app/lib/module-count";
+import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES, HOSTED_FORENSIC_SCAN_MODULES } from "@/app/lib/module-count";
 import { FREE_SCAN_MODULES, QUICK_TIER_MODULES, CLI_QUICK_SUITE_MODULES } from "@/app/lib/public-facts";
 import { badgeMarkdown } from "@/app/lib/badge-embed";
 import { publicModuleName } from "@/app/lib/module-label";
@@ -65,6 +65,10 @@ const scanProgress = require("@/app/lib/scan-progress") as {
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { SHARE_RETENTION } = require("@/app/lib/share-retention") as { SHARE_RETENTION: string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const repoUrlLib = require("@/app/lib/repo-url") as {
+  parseHostedRepoUrl: (raw: unknown) => { host: "github" | "gluecron"; owner: string; repo: string } | null;
+};
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const scanError = require("@/app/lib/scan-error") as {
   scanErrorView: (code: string, opts?: { retryAt?: string }) => ScanErrorViewModel;
@@ -536,7 +540,10 @@ export default function PlaygroundPage() {
   const runScan = useCallback(async (repoUrl: string) => {
     if (scanning) return;
     const cleanUrl = repoUrl.trim().replace(/\.git$/, "");
-    if (!cleanUrl || !/github\.com\/[^/]+\/[^/?#\s]+/.test(cleanUrl)) {
+    // The one repository-URL parser (lib/repo-url.js): over-long input, spaces,
+    // userinfo and a non-GitHub host are all "not a repository URL" here, before any network work.
+    const parsed = repoUrlLib.parseHostedRepoUrl(cleanUrl);
+    if (!cleanUrl || !parsed || parsed.host !== "github") {
       setError(scanError.scanErrorView("bad-url"));
       return;
     }
@@ -1005,7 +1012,7 @@ export default function PlaygroundPage() {
                   <div className="space-y-1">
                     <p className="text-sm font-bold text-foreground">{result.upgradeNote}</p>
                     <p className="text-xs text-muted">
-                      The full scan runs the {FULL_SCAN_MODULES}-module repository suite: N+1 queries, race conditions,
+                      The full scan runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite: N+1 queries, race conditions,
                       money float bugs, TLS bypasses, secret rotation age, PR size enforcement and more.
                     </p>
                   </div>
@@ -1097,7 +1104,7 @@ export default function PlaygroundPage() {
               {
                 icon: "target",
                 title: "Real checks, real findings",
-                body: `This isn't a canned demo. It runs on the same hosted engine path as a paid Quick Scan: ${FREE_SCAN_MODULES} modules here (the Quick Scan is sold as ${QUICK_TIER_MODULES}; the difference runs only in the CLI). The CLI's quick suite is ${CLI_QUICK_SUITE_MODULES} modules on your machine. Paid Full, Scan + Fix and Forensic scans run the ${FULL_SCAN_MODULES}-module repository suite (of the ${TOTAL_MODULES}-module engine).`,
+                body: `This isn't a canned demo. It runs on the same hosted engine path as a paid Quick Scan: ${FREE_SCAN_MODULES} modules here (the Quick Scan is sold as ${QUICK_TIER_MODULES}; the difference runs only in the CLI). The CLI's quick suite is ${CLI_QUICK_SUITE_MODULES} modules on your machine. Paid Full and Scan + Fix scans run the ${HOSTED_FULL_SCAN_MODULES}-module repository suite and Forensic runs ${HOSTED_FORENSIC_SCAN_MODULES} (of the ${TOTAL_MODULES}-module engine).`,
               },
               {
                 icon: "clock",
