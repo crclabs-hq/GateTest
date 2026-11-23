@@ -12,7 +12,7 @@ import "./coming.css";
 export const metadata: Metadata = contentMetadata({
   title: "Coming next: what GateTest is building",
   description:
-    "Six things in the works at GateTest: penetration testing, exploit proof, supply-chain detonation, a runtime server shield, a threat-intel flywheel and assurance modes. Each one is labelled with where it really stands.",
+    "What GateTest is building next: exploit proof, supply-chain detonation, a runtime server shield, a threat-intel flywheel and assurance modes, plus a future separate pen-testing product that is in no current plan. Each item says where it really stands.",
   path: "/coming",
   keywords: ["gatetest roadmap", "gatetest coming soon", "exploit proof", "supply chain detonation"],
 });
@@ -84,17 +84,15 @@ export default function ComingPage() {
               <p className="cm-ground">
                 <strong>In place today.</strong> {it.groundwork}
               </p>
-              {it.notifyTopic ? (
-                <div className="cm-notify">
-                  <NotifySignup
-                    topic={it.notifyTopic}
-                    label="Email me once when penetration testing opens"
-                    note="One email when it opens, nothing else. Reply to that email to be removed."
-                    recordedText="Recorded. We will email you once, when it opens."
-                    buttonLabel="Notify me"
-                  />
-                </div>
-              ) : null}
+              <div className="cm-notify">
+                <NotifySignup
+                  topic={it.notifyTopic}
+                  label={`Email me once when ${it.title.toLowerCase()} is available`}
+                  note="One email, only about this item. Reply to that email to be removed."
+                  recordedText="Recorded. We will email you once."
+                  buttonLabel="Notify me"
+                />
+              </div>
             </div>
           </article>
         ))}
@@ -125,9 +123,8 @@ export default function ComingPage() {
           Follow along
         </h2>
         <p className="cm-p">
-          Every merge to the product is listed in the changelog, so it is the first place a new capability shows up. The
-          penetration-testing waitlist above is the one list we run today. Updates for the other five items arrive
-          through the changelog and the npm release feed.
+          Each item above has its own list: one email when that item moves. Every merge to the product is also listed
+          in the changelog, and releases of the command-line tool appear on npm.
         </p>
         <div className="cm-actions">
           <Link className="btn-cta cm-btn" href="/changelog">

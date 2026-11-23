@@ -7,6 +7,8 @@
  * nothing here may ever be labelled shipped (tests/coming-page.test.js).
  */
 
+export type ComingTopic = "pentest" | "exploit-proof" | "detonation" | "server-shield" | "threat-intel" | "assurance-modes";
+
 export type ComingStatus = "In design" | "In build" | "Planned, not scheduled";
 
 export interface ComingItem {
@@ -21,8 +23,8 @@ export interface ComingItem {
   readonly groundwork: string;
   /** The record the copy was written from. */
   readonly source: string;
-  /** A waitlist topic that /api/notify really accepts, only where one exists. */
-  readonly notifyTopic?: "pentest";
+  /** The /api/notify topic for this item's list (must be in VALID_TOPICS in lib/notify-store.js). */
+  readonly notifyTopic: ComingTopic;
   /** The image wanted for this item (listed in the PR, not yet generated). */
   readonly imageWanted: string;
 }
@@ -46,6 +48,7 @@ export const COMING_ITEMS: readonly ComingItem[] = [
   },
   {
     id: "exploit-proof",
+    notifyTopic: "exploit-proof",
     title: "Exploit proof",
     status: "In design",
     promise: "A finding stops being a pattern in your source and becomes proven on your running site.",
@@ -62,6 +65,7 @@ export const COMING_ITEMS: readonly ComingItem[] = [
   },
   {
     id: "detonation",
+    notifyTopic: "detonation",
     title: "Supply-chain detonation",
     status: "In design",
     promise: "A new dependency runs in a walled room before it ever reaches your build.",
@@ -77,6 +81,7 @@ export const COMING_ITEMS: readonly ComingItem[] = [
   },
   {
     id: "server-shield",
+    notifyTopic: "server-shield",
     title: "Runtime server shield",
     status: "In design",
     promise: "The same standard for your servers: watch the kernel, prove what is wrong, block only when we are sure.",
@@ -92,6 +97,7 @@ export const COMING_ITEMS: readonly ComingItem[] = [
   },
   {
     id: "threat-intel",
+    notifyTopic: "threat-intel",
     title: "Threat-intel flywheel",
     status: "In design",
     promise: "When the world learns about a new attack, GateTest learns with it, and every lesson is tested before it ships.",
@@ -108,6 +114,7 @@ export const COMING_ITEMS: readonly ComingItem[] = [
   },
   {
     id: "assurance-modes",
+    notifyTopic: "assurance-modes",
     title: "Assurance modes",
     status: "In design",
     promise: "You choose how much GateTest does for you: suggest only, do the work, or run on autopilot.",

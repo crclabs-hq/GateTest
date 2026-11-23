@@ -58,12 +58,15 @@ describe('/coming page', () => {
     assert.match(page, /id=\{it\.id\}/);
     assert.match(page, /BreadcrumbList|breadcrumbSchema/);
     assert.match(page, /path: "\/coming"/);
-    // every notify topic the page uses is one /api/notify accepts
+    // every item has its own list, and each topic is one the real store accepts
     const topics = [...read('coming-items.ts').matchAll(/notifyTopic: "([^"]+)"/g)].map((m) => m[1]);
-    assert.ok(topics.length >= 1);
-    const store = fs.readFileSync(path.join(WEB, 'app', 'lib', 'notify-store.js'), 'utf8');
-    const valid = /VALID_TOPICS = new Set\(\[([^\]]*)\]/.exec(store)[1];
-    for (const t of topics) assert.ok(valid.includes(`'${t}'`), `notify topic ${t} is accepted by /api/notify`);
+    assert.equal(topics.length, ANCHORS.length, 'one topic per item');
+    assert.equal(new Set(topics).size, topics.length, 'no two items share a list');
+    const Store = require(path.join(WEB, 'app', 'lib', 'notify-store.js'));
+    for (const t of topics) assert.ok(Store.VALID_TOPICS.has(t), `notify topic ${t} is in VALID_TOPICS`);
+    assert.match(page, /topic=\{it\.notifyTopic\}/, 'the page posts each item\'s own topic');
+    // control: a topic the store does not know is refused
+    assert.equal(Store.VALID_TOPICS.has('jetpacks'), false);
   });
 
   it('uses no colour literal in its stylesheet', () => {

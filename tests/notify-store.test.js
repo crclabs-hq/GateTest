@@ -246,6 +246,41 @@ describe('the removal fixture: a signup goes in, and a removal takes it out', ()
   });
 });
 
+describe('every topic can be added and removed (the five /coming lists included)', () => {
+  const TOPICS = ['pentest', 'gluecron', 'exploit-proof', 'detonation', 'server-shield', 'threat-intel', 'assurance-modes'];
+
+  test('VALID_TOPICS is exactly the known set', () => {
+    assert.deepStrictEqual([...Store.VALID_TOPICS].sort(), [...TOPICS].sort());
+  });
+
+  for (const topic of TOPICS) {
+    test(`topic ${topic}: add, list, remove, list again`, async () => {
+      const sql = tableSql();
+      assert.deepStrictEqual(await Store.addSignup(sql, { email: 'Reader@Example.com', topic }), { ok: true, alreadySignedUp: false });
+      assert.deepStrictEqual(await Store.addSignup(sql, { email: 'reader@example.com', topic }), { ok: true, alreadySignedUp: true });
+      assert.deepStrictEqual((await Store.listSignups(sql, topic)).map((r) => r.email), ['reader@example.com']);
+      assert.deepStrictEqual(await Store.removeSignup(sql, { email: 'READER@example.com', topic }), { ok: true, removed: true });
+      assert.deepStrictEqual(await Store.listSignups(sql, topic), []);
+    });
+  }
+
+  test('control: an unknown topic is refused by add, list and remove, with no query', async () => {
+    const sql = tableSql();
+    await assert.rejects(() => Store.addSignup(sql, { email: 'a@example.com', topic: 'jetpacks' }), /invalid topic/);
+    await assert.rejects(() => Store.listSignups(sql, 'jetpacks'), /invalid topic/);
+    await assert.rejects(() => Store.removeSignup(sql, { email: 'a@example.com', topic: 'jetpacks' }), /invalid topic/);
+    assert.strictEqual(sql.rows.length, 0);
+  });
+
+  test('topics are independent: removing one leaves the others', async () => {
+    const sql = tableSql();
+    for (const topic of TOPICS) await Store.addSignup(sql, { email: 'a@example.com', topic });
+    await Store.removeSignup(sql, { email: 'a@example.com', topic: 'detonation' });
+    assert.strictEqual(sql.rows.length, TOPICS.length - 1);
+    assert.ok(!sql.rows.some((r) => r.topic === 'detonation'));
+  });
+});
+
 describe('no topic collects an email it cannot remove', () => {
   const fs = require('node:fs');
   const path = require('node:path');
