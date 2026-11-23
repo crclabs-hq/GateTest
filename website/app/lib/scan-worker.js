@@ -44,6 +44,7 @@ const { diffScopeRowDecision } = require('./diff-scope');
 const { VISIBILITY } = require('../../../lib/public-pr-comment');
 const { licensedModulesForRun } = require('./licensed-entitlement');
 const { isValidRef } = require('./forensic-scan');
+const { isDataError } = require('../../../src/core/finding-text');
 const { runWithSuppressedCarried, runWithTrust, splitCarried, stripSuppressed, withUnsoftenedConfigView } = require('../../../src/core/trust-context');
 const { loggedFailure } = require('./api-error');
 
@@ -980,6 +981,18 @@ async function claimAndRunNextJob({
         '[scan-worker] markDone failed:',
         err && err.message ? err.message : err
       );
+      // A DATA error (SQLSTATE class 22) fails the same way on every attempt: end the row now,
+      // not-checked with an authored reason, instead of re-running it MAX_ATTEMPTS times.
+      // A connection error is not one: the row stays running and is reclaimed, as before.
+      if (isDataError(err)) {
+        try {
+          if (isStale(await queueStore.markNotChecked(job.id, 'result-not-storable: the scan finished but its result could not be stored', sql, { claim: claimOf(job) }))) {
+            return staleTickResult(job, reclaimed);
+          }
+        } catch (err2) { // error-ok — the row is reclaimed if even this write fails; logged, never silent
+          console.error('[scan-worker] markNotChecked (unstorable result) failed:', err2 && err2.message ? err2.message : err2);
+        }
+      }
     }
 
     // Usage ledger — what the customer just did, in their own meter.

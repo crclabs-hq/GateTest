@@ -16,10 +16,12 @@
  *     The existing `fix-recipe-store.js` enforces this at the write
  *     layer; this route is a thin transport wrapper.
  *   - Snippets are capped at 2KB per the store's MAX_SNIPPET_BYTES.
- *   - Anonymous PUT — no auth required. Customers don't need accounts.
- *     The data is safe to be anonymous because it's already anonymised
- *     by the store layer. We add an IP-based rate limit to prevent
- *     recipe-poisoning by a single malicious source.
+ *   - BOTH reads and writes need the shared recipe-store token
+ *     (GATETEST_RECIPE_STORE_TOKEN, Bearer). A snippet is source code
+ *     from whatever repository a fix was distilled on, and the table has
+ *     no tenant or repository column, so the feed is never public.
+ *     Tenant scoping of the table is a flywheel-ADR decision, not done here.
+ *     An IP-based rate limit also bounds a single malicious source.
  *   - Confidence-weighted reads — low-confidence recipes (< 0.6) are
  *     never returned, so a single bad PUT can't poison real customers.
  *
@@ -91,7 +93,25 @@ async function checkRate(req: NextRequest, method: "GET" | "PUT"): Promise<boole
   return verdict.allowed;
 }
 
-// ─── GET — return high-confidence recipes ──────────────────────────────
+// One definition of "does this request carry the recipe-store token". No token
+// configured → "unconfigured" (503, never open); absent or wrong → "denied" (401).
+function tokenVerdict(req: NextRequest): "ok" | "unconfigured" | "denied" {
+  const expectedToken = process.env.GATETEST_RECIPE_STORE_TOKEN || "";
+  if (!expectedToken) return "unconfigured";
+  const auth = req.headers.get("authorization") || "";
+  const presented = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  const a = Buffer.from(presented);
+  const b = Buffer.from(expectedToken);
+  if (!presented || a.length !== b.length || !timingSafeEqual(a, b)) return "denied";
+  return "ok";
+}
+
+const NO_STORE = { "cache-control": "no-store", vary: "Authorization" };
+
+// Per-field ceilings enforced here, before the store's own 2 KB snippet cut.
+const MAX_CONTENT_CHARS = 200_000;
+
+// ─── GET — return high-confidence recipes (token holder only) ──────────────────────────────
 //
 // Query params (all optional — filters apply if present):
 //   ?module=         filter by module name (ssrf, secrets, tlsSecurity, ...)
@@ -102,15 +122,20 @@ async function checkRate(req: NextRequest, method: "GET" | "PUT"): Promise<boole
 // All params are optional because the customer-side `recipe-store-remote`
 // does a single GET and filters client-side. Server-side filtering is
 // just a performance optimisation.
-// auth-public — the public high-confidence fix-recipe feed. Customer CLIs
-// (recipe-store-remote) and the /trust page read it with no credential; it serves
-// aggregate community recipes, never per-customer data. Rate limited above.
+// The feed is token-gated: rows hold source snippets with no tenant column.
 export async function GET(req: NextRequest) {
   if (!(await checkRate(req, "GET"))) {
     return NextResponse.json(
       { recipes: [], reason: "rate-limited" },
-      { status: 429 },
+      { status: 429, headers: NO_STORE },
     );
+  }
+  const verdict = tokenVerdict(req);
+  if (verdict === "unconfigured") {
+    return NextResponse.json({ reason: "not-available" }, { status: 503, headers: NO_STORE });
+  }
+  if (verdict === "denied") {
+    return NextResponse.json({ reason: "unauthorized" }, { status: 401, headers: NO_STORE });
   }
 
   try {
@@ -133,7 +158,7 @@ export async function GET(req: NextRequest) {
     if (!schema.ok) {
       return NextResponse.json(
         { recipes: [], state: "not_checked", reason: "schema-not-checked", detail: schema.reason },
-        { status: 503 },
+        { status: 503, headers: NO_STORE },
       );
     }
 
@@ -154,16 +179,12 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json(
       { recipes: rows },
-      {
-        headers: {
-          "cache-control": "public, max-age=60, s-maxage=60, stale-while-revalidate=120",
-        },
-      },
+      { headers: NO_STORE },
     );
   } catch (err) {
     // Best-effort: never break the customer's fix flow.
     console.error("[/api/recipes GET] error:", err);
-    return NextResponse.json({ recipes: [], error: "store-unavailable" });
+    return NextResponse.json({ recipes: [], error: "store-unavailable" }, { headers: NO_STORE });
   }
 }
 
@@ -193,15 +214,11 @@ export async function PUT(req: NextRequest) {
   // CLI / website fix consumer would then apply to customer code (recipe
   // poisoning, 2026-08-18 audit). No token configured → writes are
   // unavailable (503), never open.
-  const expectedToken = process.env.GATETEST_RECIPE_STORE_TOKEN || "";
-  if (!expectedToken) {
+  const verdict = tokenVerdict(req);
+  if (verdict === "unconfigured") {
     return NextResponse.json({ ok: false, reason: "recipe-writes-not-configured" }, { status: 503 });
   }
-  const auth = req.headers.get("authorization") || "";
-  const presented = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-  const a = Buffer.from(presented);
-  const b = Buffer.from(expectedToken);
-  if (!presented || a.length !== b.length || !timingSafeEqual(a, b)) {
+  if (verdict === "denied") {
     return NextResponse.json({ ok: false, reason: "unauthorized" }, { status: 401 });
   }
 
@@ -226,6 +243,14 @@ export async function PUT(req: NextRequest) {
   // observed successes; a client delta of +0.4 used to reach 0.9 — above the
   // 0.65 apply threshold — on first submission.
   const confidenceDelta = 0;
+
+  if (
+    beforeContent.length > MAX_CONTENT_CHARS ||
+    afterContent.length > MAX_CONTENT_CHARS ||
+    [moduleName, issue, filePath, beforeContent, afterContent].some((v) => v.includes("\u0000"))
+  ) {
+    return NextResponse.json({ ok: false, reason: "invalid-fields" }, { status: 400 });
+  }
 
   if (!moduleName || !issue || !filePath || !beforeContent || !afterContent) {
     return NextResponse.json(
