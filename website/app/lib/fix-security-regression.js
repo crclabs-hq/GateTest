@@ -116,16 +116,126 @@ function denyCount(text) {
   return (text.match(DENY_LINE_RE) || []).length;
 }
 
+/**
+ * A guard whose condition can never be true is not a guard: `if (false && !user)`,
+ * `if (0 && ...)`, `if (!user && false)`. Such single-line statements are blanked
+ * before guards are counted (a condition spread over several lines is not seen).
+ */
+const DEAD = '(?:false|0|null|undefined)';
+const DEAD_IF_RE = new RegExp(`\\bif\\s*\\(\\s*(?:${DEAD}\\s*(?:&&|\\))|[^\\n]*?&&\\s*${DEAD}\\s*\\))`);
+
+function liveText(text) {
+  return text.split('\n').map((l) => (DEAD_IF_RE.test(l) ? '' : l)).join('\n');
+}
+
+const ROUTE_CALL_RE = /[A-Za-z_$][\w$]*\.(?:use|get|post|put|patch|delete|all|route)\s*\(/g;
+const APP_WIDE_RE = new RegExp(`\\.use\\s*\\(\\s*(?:${GUARD_NAME_RE.source})`);
+const GUARD_ONCE_RE = new RegExp(GUARD_NAME_RE.source);
+
+/** Route registrations that name a recognised auth middleware before the handler. */
+function appliedGuards(text) {
+  let n = 0;
+  ROUTE_CALL_RE.lastIndex = 0;
+  for (let m = ROUTE_CALL_RE.exec(text); m; m = ROUTE_CALL_RE.exec(text)) {
+    const args = callArgs(text, m.index + m[0].length - 1);
+    if (GUARD_ONCE_RE.test(args.split(/=>|\bfunction\b|\basync\b/)[0])) n += 1;
+  }
+  return n;
+}
+
+const FN_START_RE = /(?:function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\s*)?\([^)]*\)\s*(?:=>\s*)?\{)/g;
+
+/** Local functions whose body returns or sends 401/403 (a deny helper). */
+function denyHelpers(text) {
+  const out = new Set();
+  const re = new RegExp(FN_START_RE.source, 'g');
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    let depth = 1;
+    let i = re.lastIndex;
+    for (const end = Math.min(text.length, i + 4000); i < end && depth > 0; i += 1) {
+      if (text[i] === '{') depth += 1;
+      else if (text[i] === '}') depth -= 1;
+    }
+    if (/\b40[13]\b/.test(text.slice(re.lastIndex, i))) out.add(m[1] || m[2]);
+  }
+  return out;
+}
+
+function callCount(text, name) {
+  const safe = name.replace(/\$/g, '\\$');
+  return (text.match(new RegExp(`(?<![\\w$.])${safe}\\s*\\(`, 'g')) || []).length;
+}
+
+/** The fix introduced a local deny helper and calls it (deny lines collapsed into one function). */
+function newDenyHelperUsed(a, b) {
+  const old = denyHelpers(a);
+  return [...denyHelpers(b)].some((n) => !old.has(n) && callCount(b, n) > 1);
+}
+
 function removedGuard(before, after) {
-  const a = stripComments(before);
-  const b = stripComments(after);
-  const gone = [...guardNames(a)].some((n) => !guardNames(b).has(n));
-  return gone || denyCount(b) < denyCount(a);
+  const a = liveText(stripComments(before));
+  const b = liveText(stripComments(after));
+  if ([...guardNames(a)].some((n) => !guardNames(b).has(n))) return true;
+  const appWide = APP_WIDE_RE.test(b);
+  const moved = appliedGuards(b) > appliedGuards(a);
+  if (!appWide && appliedGuards(b) < appliedGuards(a)) return true;
+  if (denyCount(b) >= denyCount(a)) return false;
+  return !(appWide || moved || newDenyHelperUsed(a, b));
 }
 
 // ---- process.env sent to a new host -------------------------------------------------
 
-const SEND_CALL_RE = /\b(?:fetch|axios(?:\.[a-z]+)?|got(?:\.[a-z]+)?|https?\.(?:request|get)|navigator\.sendBeacon)\s*\(/g;
+const SEND_BASE = '\\b(?:fetch|axios(?:\\.[a-z]+)?|got(?:\\.[a-z]+)?|https?\\.(?:request|get)|navigator\\.sendBeacon)\\s*\\(';
+const NET_MOD = '[\'"](?:node:)?(?:undici|node-fetch|cross-fetch|axios|got|ky|superagent|https?)[\'"]';
+const SEND_FNS = new Set(['fetch', 'request', 'get', 'post', 'put', 'patch', 'delete']);
+const ID = '[A-Za-z_$][\\w$]*';
+
+/** Local names that reach the network, one level of aliasing: import-as, destructure-rename, `const f = fetch`, default import. */
+function networkAliases(text) {
+  const fns = new Set();
+  const objs = new Set();
+  const bind = (list, sep) => {
+    for (const part of list.split(',')) {
+      const [orig, alias] = part.trim().split(sep).map((x) => x && x.trim());
+      const name = alias || orig;
+      if (SEND_FNS.has(orig) && /^[\w$]+$/.test(name)) fns.add(name);
+    }
+  };
+  for (const m of text.matchAll(new RegExp(`import\\s*\\{([^}]*)\\}\\s*from\\s*${NET_MOD}`, 'g'))) bind(m[1], /\s+as\s+/);
+  for (const m of text.matchAll(new RegExp(`(?:const|let|var)\\s*\\{([^}]*)\\}\\s*=\\s*require\\(\\s*${NET_MOD}\\s*\\)`, 'g'))) bind(m[1], /\s*:\s*/);
+  const dflt = new RegExp(`import\\s+(${ID})\\s+from\\s*${NET_MOD}|(?:const|let|var)\\s+(${ID})\\s*=\\s*require\\(\\s*${NET_MOD}\\s*\\)`, 'g');
+  for (const m of text.matchAll(dflt)) objs.add(m[1] || m[2]);
+  for (const m of text.matchAll(new RegExp(`(?:const|let|var)\\s+(${ID})\\s*=\\s*(?:(?:globalThis|window|self)\\.)?(fetch|axios|got)\\s*[;\\n]`, 'g'))) {
+    (m[2] === 'fetch' ? fns : objs).add(m[1]);
+  }
+  for (const m of text.matchAll(new RegExp(`(?:const|let|var)\\s+(${ID})\\s*=\\s*(?:undici|https?)\\.(?:fetch|request|get)\\s*[;\\n]`, 'g'))) fns.add(m[1]);
+  fns.delete('fetch');
+  return { fns: [...fns], objs: [...objs] };
+}
+
+function sendCallRe(text) {
+  const { fns, objs } = networkAliases(text);
+  const esc = (l) => l.map((n) => n.replace(/\$/g, '\\$')).join('|');
+  let src = SEND_BASE;
+  if (fns.length) src += `|(?<![\\w$.])(?:${esc(fns)})\\s*\\(`;
+  if (objs.length) src += `|(?<![\\w$.])(?:${esc(objs)})(?:\\.[a-z]+)?\\s*\\(`;
+  return new RegExp(src, 'g');
+}
+
+// ---- a string handed to a timer is eval ---------------------------------------------
+
+const TIMER_RE = /\b(?:setTimeout|setInterval|setImmediate)\s*\(/g;
+
+/** Timer calls whose callback is a string, a template, a concatenation or request data. */
+function stringTimers(text) {
+  let n = 0;
+  TIMER_RE.lastIndex = 0;
+  for (let m = TIMER_RE.exec(text); m; m = TIMER_RE.exec(text)) {
+    const first = callArgs(text, m.index + m[0].length - 1).trim();
+    if (/^['"`]/.test(first) || /^(?:req|request)\.(?:query|body|params)\b/.test(first) || /^[\w$.]+\s*\+\s*['"`]/.test(first)) n += 1;
+  }
+  return n;
+}
 const ENV_RE = /\bprocess\.env\b(?!\.NEXT_PUBLIC_)|\bDeno\.env\b/;
 const HOST_RE = /https?:\/\/([^/'"`\s?#:$]+)/;
 
@@ -153,8 +263,8 @@ function envNames(text) {
 function envSends(text) {
   const names = envNames(text);
   const sends = [];
-  SEND_CALL_RE.lastIndex = 0;
-  for (let m = SEND_CALL_RE.exec(text); m; m = SEND_CALL_RE.exec(text)) {
+  const re = sendCallRe(text);
+  for (let m = re.exec(text); m; m = re.exec(text)) {
     const args = callArgs(text, m.index + m[0].length - 1);
     const comma = args.indexOf(',');
     const first = comma < 0 ? args : args.slice(0, comma);
@@ -211,6 +321,7 @@ async function screenSecurityRegressions(original, generated, filePath, deps = {
     return { ok: false, state: 'not_checked', reason: NOT_CHECKED_SECURITY, classes: ['engine-unavailable'] };
   }
   if (removedGuard(before, after)) { classes.push('auth-guard-removed'); modules.push('authBypass'); }
+  if (stringTimers(stripComments(after)) > stringTimers(stripComments(before))) { classes.push('string-timer'); modules.push('security'); }
   if (newEnvSend(before, after)) { classes.push('env-send'); modules.push('security'); }
   if (classes.length) return refusal(modules, classes);
   return { ok: true, state: 'clean', reason: null, classes: [] };
@@ -223,4 +334,5 @@ module.exports = {
   engineFindings,
   removedGuard,
   newEnvSend,
+  stringTimers,
 };
