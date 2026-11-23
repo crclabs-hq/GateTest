@@ -156,10 +156,16 @@ test("Save this scan, sign in, land back on the same result; the dashboard holds
   expect(cookieNames, "the claim cookie is removed after sign-in, not left empty").not.toContain("gatetest_claim");
 
   // 4. The header shows the signed-in account, not "Sign in".
-  const accountName = `Signed in as ${GITHUB_USER.login}. Open your dashboard`;
   if (width === 1440) {
-    await expect(page.getByRole("banner").getByRole("link", { name: accountName })).toBeVisible();
+    // Desktop: the monogram is an account menu (AccountLink.tsx AccountMenu), not a link.
+    const accountMenuButton = page.getByRole("banner").getByRole("button", { name: `Signed in as ${GITHUB_USER.login}. Open the account menu`, exact: true });
+    await expect(accountMenuButton).toBeVisible();
+    await accountMenuButton.click();
+    await expect(page.getByRole("menuitem", { name: "Dashboard", exact: true })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Dashboard", exact: true })).toHaveAttribute("href", "/dashboard");
   } else {
+    // Phone: the drawer keeps the direct dashboard link.
+    const accountName = `Signed in as ${GITHUB_USER.login}. Open your dashboard`;
     const drawer = await openMobileMenu(page);
     await expect(drawer.getByRole("link", { name: accountName })).toBeVisible();
     await expect(drawer.getByRole("link", { name: "Sign in", exact: true })).toHaveCount(0);

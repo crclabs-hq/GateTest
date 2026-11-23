@@ -26,6 +26,7 @@ const DEFAULT_SECURITY_FILE_SCAN_BUDGET_MS = 60_000;
 const MODULE_BUDGET_SHARE = 0.75;
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const { honoured } = require('../core/inline-markers');
 const { SESSION_MIDDLEWARE_RE } = require('../core/route-grammar');
 const { JS_SOURCE_EXTS } = require('../core/source-extensions');
@@ -2220,7 +2221,7 @@ class SecurityModule extends BaseModule {
 
     } catch (err) {
       result.addCheck('security:headers', false, {
-        message: `Failed to check security headers: ${err.message}`,
+        ...failureDetails('Security headers could not be checked because the site did not respond.', err),
         suggestion: 'Ensure the URL is reachable and the server is running',
       });
     }

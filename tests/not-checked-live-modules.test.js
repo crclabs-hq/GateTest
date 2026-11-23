@@ -60,10 +60,10 @@ test('pageTitle never throws (a closed page has no title)', async () => {
   assert.equal(await pageTitle({}), '');
 });
 
-test('unreachableReason names the url and the first line of the error', () => {
+test('unreachableReason names the url and not the error text', () => {
   const r = unreachableReason('https://x.test/', 'net::ERR_NAME_NOT_RESOLVED\n  at foo');
   assert.match(r, /https:\/\/x\.test\//);
-  assert.match(r, /ERR_NAME_NOT_RESOLVED/);
+  assert.doesNotMatch(r, /ERR_NAME_NOT_RESOLVED/);
   assert.doesNotMatch(r, /at foo/);
 });
 
@@ -81,7 +81,9 @@ test('runtimeErrors: an unreachable page stays an error finding (a down site is 
   assert.equal(notChecked(r).length, 0);
   const nav = r.checks.find((c) => c.name === 'runtime-errors:navigation');
   assert.ok(nav && nav.passed === false && nav.severity === 'error');
-  assert.match(nav.message, /Page failed to load: net::ERR_CONNECTION_REFUSED/);
+  // The sentence is authored; the browser's raw reason is the check's diagnostic (src/core/diagnostic.js).
+  assert.equal(nav.message, 'Page failed to load.');
+  assert.match(nav.diagnostic, /net::ERR_CONNECTION_REFUSED/);
 });
 
 test('runtimeErrors: a 429 and a challenge-signalled 403 are NOT CHECKED; a plain 403 is a finding', () => {
@@ -128,7 +130,9 @@ test('consoleErrors: no page loaded is NOT CHECKED and names why; one loaded pag
   assert.match(notChecked(down)[0].message, /the start page did not load \(HTTP 500\)/);
   const refused = recorder();
   m._report(refused, { findings: new Map(), pagesVisited: 0, noisySuppressed: 0, start: { error: 'net::ERR_CONNECTION_REFUSED\n at x' } }, 'https://x.test/');
-  assert.match(notChecked(refused)[0].message, /the start page did not load \(net::ERR_CONNECTION_REFUSED\)/);
+  assert.match(notChecked(refused)[0].message, /the start page did not load — console output was not checked/);
+  assert.doesNotMatch(notChecked(refused)[0].message, /ERR_CONNECTION_REFUSED/);
+  assert.match(notChecked(refused)[0].diagnostic, /net::ERR_CONNECTION_REFUSED/);
 
   // Down, WITH console errors recorded from the error page: the finding main reported stands.
   const erroring = recorder();
@@ -232,7 +236,8 @@ test('explorer: a start page that never loads is still a blocking page-error fin
   assert.equal(notChecked(r).length, 0);
   const err = r.checks.find((c) => c.name === 'explorer:desktop:page-error');
   assert.ok(err && err.passed === false);
-  assert.match(JSON.stringify(err.details), /ERR_NAME_NOT_RESOLVED/);
+  assert.doesNotMatch(JSON.stringify(err.details), /ERR_NAME_NOT_RESOLVED/);
+  assert.match(err.diagnostic, /ERR_NAME_NOT_RESOLVED/);
 });
 
 test('chaos._preflight: a refusal is reported; a down or erroring page is null (the chaos tests report it)', async () => {

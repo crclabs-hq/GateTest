@@ -176,6 +176,8 @@ function buildJsonOutput(summary, ctx) {
       suggestion: f.suggestion || null,
       ignoreLine: f.ignoreLine || null,
       partial: crashedNames.has(f.module),
+      // A grouped note (sqlMigrations / dataIntegrity applied history) lists every file it covers.
+      ...(Array.isArray(c.files) && c.files.length > 0 ? { files: c.files } : {}),
     });
   }
   const counts = {

@@ -15,6 +15,7 @@
  */
 
 const { parseRobots, isAllowed } = require('../core/robots-txt');
+const { diagnosticText } = require('../core/diagnostic');
 const { fetchPage, stripNonNavigableRegions } = require('./live-crawler-http-helpers');
 
 const BOT_NAMES = new Set(['robots', 'googlebot', 'gatetest']);
@@ -85,7 +86,7 @@ async function loadRobots(baseUrl, { timeout, headers, guard, meter }) {
     if (res.status === 404 || res.status === 410) return { state: 'absent', robots: null };
     return { state: 'not-checked', robots: null, reason: `HTTP ${res.status}` };
   } catch (err) {
-    return { state: 'not-checked', robots: null, reason: err && err.message ? err.message : 'request failed' };
+    return { state: 'not-checked', robots: null, reason: 'request failed', diagnostic: diagnosticText(err) };
   }
 }
 

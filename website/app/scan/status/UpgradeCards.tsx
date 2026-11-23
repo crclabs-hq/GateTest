@@ -1,6 +1,6 @@
 "use client";
 
-import { FULL_SCAN_MODULES, TOTAL_MODULES } from "@/app/lib/module-count";
+import { HOSTED_FULL_SCAN_MODULES, HOSTED_QUICK_TIER_MODULES, TOTAL_MODULES } from "@/app/lib/module-count";
 
 interface UpgradeCardsProps {
   scanResult: { totalIssues: number } | null;
@@ -32,7 +32,7 @@ export function UpgradeCards({ scanResult, params, upgradingToFix, handleUpgrade
           >
             <p className="text-xs uppercase tracking-wider text-muted/70 font-semibold mb-1">Step 1</p>
             <p className="font-bold text-foreground mb-1 text-base">Full Scan &mdash; $99</p>
-            <p className="text-xs text-muted leading-relaxed">The {FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) instead of 4. Same scan-only delivery, full coverage. You see every issue, then decide what to fix.</p>
+            <p className="text-xs text-muted leading-relaxed">The {HOSTED_FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) instead of {HOSTED_QUICK_TIER_MODULES}. Same scan-only delivery, full coverage. You see every issue, then decide what to fix.</p>
           </button>
         )}
         <button
