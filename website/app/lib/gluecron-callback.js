@@ -46,6 +46,7 @@ const { computeGateVerdict, notCheckedSentence, partialSentence, fallbackSentenc
 const { merjaxEnv } = require("./git-host-config");
 const { customerReason } = require("./not-checked-copy");
 const { mintFindingIds, scanKeyOf } = require("../../../src/core/finding-label-id");
+const { jsonbSafeStringify } = require("../../../src/core/finding-text");
 
 const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -486,7 +487,8 @@ async function postGluecronPayload(payload, opts = {}) {
   const target = opts.target || resolveCallbackTarget(opts.env || process.env);
   if (!target) return { sent: false, reason: "missing-config", attempts: 0 };
 
-  const body = JSON.stringify(payload);
+  // The host stores this body as jsonb too: no NUL or unpaired surrogate leaves here.
+  const body = jsonbSafeStringify(payload);
   const doFetch = opts.fetchImpl || fetch;
   const headers = { "Content-Type": "application/json" };
   if (target.bearer) {
