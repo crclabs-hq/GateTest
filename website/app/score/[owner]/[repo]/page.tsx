@@ -21,6 +21,7 @@ interface ScoreData {
   grade: string | null;
   label: string | null;
   color: string | null;
+  qualifier?: string | null;
   lastScan?: {
     tier: string;
     scannedAt: string;
@@ -132,6 +133,7 @@ export default async function ScorePage({
               />
               <div className="flex-1 text-center sm:text-left">
                 <div className="font-display text-2xl font-bold text-foreground mb-1">{data.label}</div>
+                {data.qualifier && <div className="text-sm font-semibold mb-1" style={{ color: data.color! }}>{data.qualifier}</div>}
                 <div className="text-muted mb-4">
                   {data.lastScan?.issues} {data.lastScan?.issues === 1 ? "issue" : "issues"} ·{" "}
                   {data.lastScan?.tier ? tierLabel[data.lastScan.tier] || data.lastScan.tier : ""}

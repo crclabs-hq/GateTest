@@ -1,4 +1,5 @@
 'use strict';
+const { loggedFailure } = require('./api-error');
 /**
  * Does the signed-in customer really own this GitHub App installation?
  *
@@ -43,7 +44,7 @@ async function installationOwnership({ userToken, installationId, githubApi }) {
     }
     return { state: 'not_checked', reason: 'more installations than were paged' };
   } catch (err) { // error-ok: unverifiable is reported as not_checked, and nothing is linked
-    return { state: 'not_checked', reason: err instanceof Error ? err.message : 'request failed' };
+    return { state: 'not_checked', reason: loggedFailure('installation-claim', err, 'request failed') };
   }
 }
 

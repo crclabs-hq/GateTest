@@ -288,7 +288,8 @@ describe('escalation against the git host', () => {
     assert.deepStrictEqual(forbidden, { escalated: false, reason: 'git host returned 403' });
     const down = await esc.escalate({ decision: esc.escalationDecision(event), event, rowId: '1', token: TOKEN, fetchImpl: async () => { throw new Error('ECONNRESET'); } });
     assert.strictEqual(down.escalated, false);
-    assert.match(down.reason, /ECONNRESET/);
+    assert.equal(down.reason, "git host request failed");
+    assert.doesNotMatch(down.reason, /ECONNRESET/);
   });
 
   it('isIssueOpen is true only for an open issue', async () => {

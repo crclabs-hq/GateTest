@@ -48,15 +48,12 @@ async function fetchUsage(days: WindowDays): Promise<LoadState | "signed-out" | 
       headers: { Accept: "application/json" },
       cache: "no-store",
     });
-    // A non-JSON body is a real failure mode (proxy error page, HTML 502). Keep the
-    // reason instead of dropping the rejection, so the "unavailable" state can show it.
+    // A non-JSON body is a real failure mode (proxy error page, HTML 502): the state says the API answered
+    // with a status; the parse error and the body's own text are not shown to the visitor.
     let body: { summary?: unknown; error?: unknown; code?: unknown } | null = null;
-    let parseError: string | null = null;
     try {
       body = await res.json();
-    } catch (err) {
-      parseError = err instanceof Error ? err.message : String(err);
-    }
+    } catch { /* error-ok — a non-JSON body is reported by its HTTP status below */ }
     if (res.ok && body && body.summary) return { kind: "report", report: body as UsageReport };
     // 401 is a lapsed session. 403 email_not_verified is its own plain state: never a $0 meter.
     if (res.status === 401) return "signed-out";
@@ -64,16 +61,13 @@ async function fetchUsage(days: WindowDays): Promise<LoadState | "signed-out" | 
     return {
       kind: "unavailable",
       status: res.status,
-      message:
-        (body && typeof body.error === "string" && body.error) ||
-        (parseError ? `The usage API answered ${res.status} with a body that was not JSON (${parseError}).` : null) ||
-        (res.status === 503 ? "The usage ledger is not reachable right now." : `The usage API answered ${res.status}.`),
+      message: res.status === 503 ? "The usage ledger is not reachable right now." : `The usage API answered ${res.status}.`,
     };
   } catch (err) {
     return {
       kind: "unavailable",
       status: null,
-      message: err instanceof Error ? err.message : "The usage API could not be reached.",
+      message: "The usage API could not be reached.",
     };
   }
 }

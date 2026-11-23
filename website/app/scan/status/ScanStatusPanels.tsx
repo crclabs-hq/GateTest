@@ -5,7 +5,9 @@ import { IconLock } from "@/app/components/v2/Icons";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import type { ScanCut } from "@/app/lib/scan-outcome";
 import { notCheckedNotices } from "@/app/lib/scan-not-checked";
-import { MODULE_LABELS, NOT_RUN_LISTED, type FixResult, type ModuleResult, type ScanResult } from "./scan-state";
+import { customerDetail, customerFailure, customerFixError, customerReason } from "@/app/lib/not-checked-copy";
+import { moduleLabel } from "@/app/lib/module-label";
+import { NOT_RUN_LISTED, type FixResult, type ModuleResult, type ScanResult } from "./scan-state";
 
 type ScanParams = { id: string; repo: string; tier: string };
 
@@ -14,7 +16,7 @@ export function ModuleRows({ displayModules }: { displayModules: ModuleResult[] 
   return (
     <div className="space-y-2 mb-8">
       {displayModules.map((mod) => {
-        const label = MODULE_LABELS[mod.name] || mod.name;
+        const label = moduleLabel(mod.name);
         return (
           <div key={mod.name}
             className={`flex items-center gap-3 p-3 rounded-xl border transition-all ${
@@ -54,12 +56,12 @@ export function ModuleRows({ displayModules }: { displayModules: ModuleResult[] 
               {mod.status === "failed" && mod.details && mod.details.length > 0 && (
                 <div className="mt-1 space-y-0.5">
                   {mod.details.map((d, i) => (
-                    <p key={i} className="text-xs text-amber-500 font-mono truncate">{d}</p>
+                    <p key={i} className="text-xs text-amber-500 font-mono truncate">{customerDetail(d)}</p>
                   ))}
                 </div>
               )}
               {mod.status === "skipped" && mod.skipped && (
-                <p className="mt-1 text-xs text-slate-500 truncate">{mod.skipped}</p>
+                <p className="mt-1 text-xs text-slate-500 truncate">{customerReason(mod.skipped, mod.name)}</p>
               )}
             </div>
 
@@ -136,7 +138,7 @@ export function FixResultPanel({ fixResult, fixing, runFix }: { fixResult: FixRe
               <details className="mt-3 text-xs text-green-800/80">
                 <summary className="cursor-pointer font-medium">{fixResult.errors.length} item{fixResult.errors.length > 1 ? "s" : ""} could not be auto-fixed</summary>
                 <ul className="mt-2 space-y-0.5 pl-3 list-disc">
-                  {fixResult.errors.map((e, i) => <li key={i}>{e}</li>)}
+                  {fixResult.errors.map((e, i) => <li key={i}>{customerFixError(e)}</li>)}
                 </ul>
               </details>
             )}
@@ -147,7 +149,7 @@ export function FixResultPanel({ fixResult, fixing, runFix }: { fixResult: FixRe
                 NOT a failure. Amber stays reserved for true errors. */}
             <p className="text-sm font-bold text-slate-800 mb-1">Fix budget reached before a PR was ready</p>
             <p className="text-xs text-slate-600">
-              {fixResult.budget?.retry?.message || fixResult.error || "This run used its full AI budget before any fixes were ready to ship. Run the fix again from this page."}
+              {fixResult.budget?.retry?.message || (fixResult.error ? customerReason(fixResult.error, undefined, "failed") : "") || "This run used its full AI budget before any fixes were ready to ship. Run the fix again from this page."}
             </p>
             <button
               onClick={runFix}
@@ -159,10 +161,10 @@ export function FixResultPanel({ fixResult, fixing, runFix }: { fixResult: FixRe
           </>
         ) : (
           <>
-            <p className="text-sm font-bold text-amber-800">{fixResult.error || fixResult.message || "Fix could not complete"}</p>
+            <p className="text-sm font-bold text-amber-800">{fixResult.error ? customerReason(fixResult.error, undefined, "failed") : fixResult.message || "Fix could not complete"}</p>
             {fixResult.errors && fixResult.errors.length > 0 && (
               <ul className="mt-2 text-xs text-amber-700 space-y-0.5">
-                {fixResult.errors.slice(0, 5).map((e, i) => <li key={i}>&rarr; {e}</li>)}
+                {fixResult.errors.slice(0, 5).map((e, i) => <li key={i}>&rarr; {customerFixError(e)}</li>)}
               </ul>
             )}
             <button
@@ -293,7 +295,7 @@ export function EndStatePanels({ isExpired, isFailed, scanResult, params, onReru
     {isExpired && (
       <div className="text-center">
         <div className="p-5 rounded-xl bg-slate-50 border border-slate-200 mb-4">
-          <p className="font-bold text-slate-700">{scanResult?.error || "This checkout session expired."}</p>
+          <p className="font-bold text-slate-700">{scanResult?.error ? customerFailure(scanResult.error) : "This checkout session expired."}</p>
           <p className="text-sm text-muted mt-1">Checkout was not completed. Start a new scan when you&apos;re ready.</p>
         </div>
         <Link href="/#pricing" className="btn-primary px-6 py-3 text-sm">Start New Scan</Link>
@@ -307,7 +309,7 @@ export function EndStatePanels({ isExpired, isFailed, scanResult, params, onReru
     {isFailed && (
       <div className="text-center">
         <div className="p-5 rounded-xl bg-amber-50 border border-amber-200 mb-4">
-          <p className="font-bold text-amber-700">{scanResult?.error || "Scan failed"}</p>
+          <p className="font-bold text-amber-700">{scanResult?.error ? customerFailure(scanResult.error) : "Scan failed"}</p>
           <p className="text-sm text-muted mt-1">
             Your payment is safe — a failed run is never charged twice. Re-run it now, or{" "}
             <a

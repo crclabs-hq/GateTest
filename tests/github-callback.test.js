@@ -230,7 +230,8 @@ describe('buildMarkdownComment', () => {
 
   it('shows error message for crashed scan', () => {
     const md = buildMarkdownComment('o/r', 'a'.repeat(40), { status: 'failed', error: 'scan timeout' }, null);
-    assert.ok(md.includes('scan timeout'), `expected error message`);
+    assert.ok(md.includes('timed out before finishing'), `expected the customer sentence for a timeout`);
+    assert.ok(!md.includes('scan timeout'), 'the raw engine text is not printed');
   });
 
   it('shows auto-fix CTA on gate failure in STRICT mode', () => {
