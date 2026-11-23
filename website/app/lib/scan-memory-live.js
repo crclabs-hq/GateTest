@@ -133,12 +133,12 @@ function liveMemoryBudget(io = {}) {
   return out;
 }
 
-/** Job directories older than `maxAgeMs`: the age is in the name (`gatetest-job-<epoch ms>-<random>`), so nothing is stat'ed. */
+/** Job directories older than `maxAgeMs`: the age is in the name (`gatetest-job-<epoch ms>-<random>`, and the snapshot spool's `gatetest-spool-…`, snapshot-spool.js), so nothing is stat'ed. */
 function staleJobDirs({ dir, now, maxAgeMs }) {
   let names = [];
   try { names = fs.readdirSync(dir); } catch { return []; } // error-ok: an unreadable temp dir has nothing to sweep
   return names.filter((name) => {
-    const m = /^gatetest-job-(\d+)-/.exec(name);
+    const m = /^gatetest-(?:job|spool)-(\d+)-/.exec(name);
     return Boolean(m) && now - Number(m[1]) > maxAgeMs;
   });
 }

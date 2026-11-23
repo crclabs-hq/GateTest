@@ -1,0 +1,124 @@
+"use strict";
+
+/**
+ * Disk spool for a repository snapshot's text: the web process never holds a repository's source in its heap.
+ *
+ * WHY (measured 2026-11-23): since the engine moved into a child process (#10070) the parse, the retained text and the
+ * file map all live in the WEB process, which runs under a 640 MB heap. One Tallrig-sized read (6500 files, 220 MB
+ * uncompressed) kept 96 MiB of text as strings: 122 MB of heap after a collection, 220 MB for a pull-request scan
+ * that also reads its base, 416 MB for two of those at once, and the web process aborted on the heap limit
+ * (Reached heap limit, exit 134, 06:47Z and 07:12Z). The child already reads the files from a workspace on disk; the
+ * text only needed to pass through this process on its way there.
+ *
+ * So the tar parser writes each kept file here as it streams past and keeps METADATA only (path -> id, bytes). A
+ * consumer that wants the text reads one file, lazily, and lets it go. Nothing about what is read, skipped or over a
+ * cap changes: the same retention budget decides which files are kept (tar-stream-parse.js), only where they live.
+ *
+ * Lifetime: `dispose()` removes the directory. It is called when the run that used the files ends
+ * (`releaseSpoolsOf`, scan-engine-dispatch.ts), by a finalizer if the snapshot is dropped without it, and by the
+ * orphan sweep (scan-memory-live.js) for a process that died mid-scan.
+ */
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+/** Symbol key carried (non-enumerable) by every lazy file entry: the spool its text lives in. */
+const SPOOL_KEY = Symbol.for("gatetest.snapshot-spool");
+
+const finalizers = new FinalizationRegistry((root) => {
+  liveRoots.delete(root);
+  try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* error-ok: the orphan sweep removes it */ }
+});
+
+// Roots of spools not yet disposed (strings, so a spool the caller dropped can still be finalized): removed when the
+// process ends normally, so a clean exit never leaves a repository's text in the temp directory.
+const liveRoots = new Set();
+process.on("exit", () => {
+  for (const root of liveRoots) {
+    try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* error-ok: the orphan sweep removes it */ }
+  }
+});
+
+let swept = false;
+
+class SnapshotSpool {
+  constructor({ dir = os.tmpdir() } = {}) {
+    if (!swept) {
+      swept = true;
+      try { require("./scan-memory-live.js").sweepOrphanJobDirs(); } catch { /* error-ok: a sweep that cannot run leaves old directories for the OS */ }
+    }
+    // The time is in the name: the orphan sweep reads the age from it (scan-memory-live.js).
+    this.root = fs.mkdtempSync(path.join(dir, `gatetest-spool-${Date.now()}-`));
+    this.index = new Map(); // path -> { id, bytes }
+    this.disposed = false;
+    this.nextId = 0;
+    liveRoots.add(this.root);
+    finalizers.register(this, this.root, this);
+  }
+
+  /** Store one file's bytes under its archive path. Only metadata stays in memory. */
+  add(rel, data) {
+    if (this.disposed) throw new Error("snapshot spool was disposed");
+    const id = this.nextId++;
+    fs.writeFileSync(path.join(this.root, String(id)), data);
+    this.index.set(rel, { id, bytes: data.length });
+  }
+
+  /** The text of one stored file, read now; undefined when the path was never stored. */
+  read(rel) {
+    const hit = this.index.get(rel);
+    if (!hit) return undefined;
+    if (this.disposed) throw new Error(`snapshot spool was disposed before ${rel} was read`);
+    return fs.readFileSync(path.join(this.root, String(hit.id)), "utf8");
+  }
+
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    liveRoots.delete(this.root);
+    finalizers.unregister(this);
+    try { fs.rmSync(this.root, { recursive: true, force: true }); } catch { /* error-ok: the orphan sweep removes it */ }
+  }
+}
+
+/**
+ * The `contents` of a spooled snapshot: the read side of `Map<path, string>` that consumers use (`get`, `has`, `size`,
+ * iteration), reading from disk on demand, plus `sizeOf` (bytes, no read) so a caller can tell an empty file from a
+ * missing one without loading it.
+ */
+class SpoolContents {
+  constructor(spool) { this.spool = spool; }
+  get size() { return this.spool.index.size; }
+  has(rel) { return this.spool.index.has(rel); }
+  get(rel) { return this.spool.read(rel); }
+  sizeOf(rel) { const hit = this.spool.index.get(rel); return hit ? hit.bytes : undefined; }
+  keys() { return this.spool.index.keys(); }
+  *entries() { for (const rel of this.spool.index.keys()) yield [rel, this.spool.read(rel)]; }
+  [Symbol.iterator]() { return this.entries(); }
+  dispose() { this.spool.dispose(); }
+}
+
+/**
+ * A `{ path, content }` entry whose `content` is read from the spool each time it is asked for. Enumerable like a
+ * plain property, so a copy or a JSON encoding reads it; carries its spool under SPOOL_KEY.
+ */
+function lazyFile(rel, spool) {
+  const entry = { path: rel };
+  Object.defineProperty(entry, "content", { enumerable: true, get: () => spool.read(rel) });
+  Object.defineProperty(entry, SPOOL_KEY, { value: spool });
+  return entry;
+}
+
+/** Dispose every spool the given entries read from (each spool once). Entries that are plain objects have none. */
+function releaseSpoolsOf(files) {
+  if (!Array.isArray(files)) return 0;
+  const seen = new Set();
+  for (const f of files) {
+    const spool = f && f[SPOOL_KEY];
+    if (spool && !seen.has(spool)) { seen.add(spool); spool.dispose(); }
+  }
+  return seen.size;
+}
+
+module.exports = { SnapshotSpool, SpoolContents, lazyFile, releaseSpoolsOf, SPOOL_KEY };
