@@ -49,11 +49,14 @@
   "website/app/scan/status/FixAuthPanel.tsx": {
     "colour": 5
   },
+  "website/app/scan/status/ScanResultPanels.tsx": {
+    "colour": 4
+  },
   "website/app/scan/status/ScanStatusPanels.tsx": {
     "colour": 43
   },
   "website/app/scan/status/page.tsx": {
-    "colour": 10,
+    "colour": 6,
     "duration": 1
   },
   "website/app/scan/url/page.tsx": {

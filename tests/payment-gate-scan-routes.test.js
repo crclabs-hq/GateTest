@@ -148,11 +148,10 @@ describe('scan/fix payment gate', () => {
   });
 
   test('the paid tier from Stripe overrides the client-supplied tier (prevents claiming a higher tier than paid for)', () => {
-    assert.match(
-      scanFixSrc,
-      /paymentCheck\.paidTier\s*&&\s*paymentCheck\.paidTier\s*!==\s*input\.tier/,
-    );
-    assert.match(scanFixSrc, /input\.tier\s*=\s*paymentCheck\.paidTier;/);
+    // The paid binding's tier builds the request (paid-fix-worklist.js buildPaidInput); the body's tier is never kept.
+    // Behaviour is proved in tests/paid-fix-stored-findings.test.js (body says nuclear, session paid scan_fix).
+    assert.match(scanFixSrc, /input\s*=\s*buildPaidInput\(input,\s*planned,\s*bound\.tier\)/);
+    assert.match(scanFixSrc, /input\.tier\s*!==\s*bound\.tier/);
   });
 });
 

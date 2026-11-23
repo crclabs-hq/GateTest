@@ -291,6 +291,29 @@ worker/Stripe/v1 paths ran the 23-module in-memory re-implementation on a
 50-file sample at HEAD, and even `/api/scan/run` read 50 files with 12
 extensions — a $399 Forensic scan of a 2,000-file repo analysed ~2.5% of it.
 
+### The paid fix worklist (Craig 2026-11-22; `website/app/lib/paid-fix-worklist.js`)
+
+`/api/scan/fix` fixes only findings that belong to the stored scan the customer paid for. For a
+paid checkout session (not the admin path, not a hosted-MCP key) the route, after the payment and
+the repository binding and **before the single-use claim and any model call**:
+
+1. reads the `scans` row of the session (`SELECT repo_url, status, results FROM scans WHERE session_id`, the row
+   `/api/scan/status` reads; Stripe metadata holds counts only, so it can never supply findings);
+2. refuses unless that row's repository equals the repository the session was bought for (403 `scan_other_repo`);
+3. builds the worklist from the stored findings (`issue-extractor.ts`, one identity `findingIdOf(module, file, line, message)`,
+   listed beside each stored finding by `/api/scan/status`). `findingIds` narrows it; no selection fixes all of it;
+4. refuses an id not in the stored scan, per item and named in the answer (`refusedFindings`); with nothing valid left
+   it answers 400 `no_valid_findings`: nothing claimed, nothing charged, no model call;
+5. answers 503 `not_checked` (`Retry-After`) when the row is missing, unfinished or unreadable: it never falls back to the client's list;
+6. for one release still accepts an old client's `issues` list: the text is ignored, each item is matched by (module, file, line)
+   to the stored finding, which is what is fixed, and the answer carries `legacyIssueList`.
+
+7. reads **nothing else about findings or files from the client**: `issues`, `originalFindingsByModule` and
+   `originalFileContents` are replaced (worklist, the stored scan's own detail lines, and none, so the hydrator reads the
+   repository itself). Admin and hosted-MCP callers keep supplying their own.
+
+`tests/paid-fix-stored-findings.test.js` pins it, with the model's network edge stubbed and asserted untouched on every refusal.
+
 **Diff scope and the bounded-neighbour scope (ADR-020).** A pull-request scan checks the changed files plus
 their one-hop neighbours (`src/core/diff-scope.js` `expandOneHop`). When that set is over the limit
 (`diffScopeLimit`, `min(150, 25% of files)`) it is no longer abandoned for a whole-repository run, which

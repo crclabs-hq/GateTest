@@ -611,7 +611,9 @@ export async function runScan(
             if (paths.size === 0) return new Map<string, string>();
             const run = () => loadRepoFiles(owner, repo, r, token, { maxFiles: paths.size, deadlineMs, host, branchRef: opts.branchRef, onlyPaths: paths, withDigests: true });
             const got = await (opts.credential ? withoutServerCredential(host, token, run) : run());
-            return new Map(got.fileContents.map((f) => [f.path, f.content] as [string, string]));
+            const text = new Map(got.fileContents.map((f) => [f.path, f.content] as [string, string]));
+            if (got.dispose) got.dispose(); // the few re-read files are in hand: the on-disk copy is not needed
+            return text;
           };
           try {
             const [h, b] = await Promise.all([reread(ref, want.head), reread(baseRef, want.base)]);
@@ -670,14 +672,18 @@ export async function runScan(
         loaded.contentOf = undefined;
         loaded.digests = undefined;
       } else {
-        const headByPath = new Map(fileContents.map((f) => [f.path, f.content]));
+        // Compared one file at a time: a file's text may live on disk (snapshot-spool.js), so no map of every head text.
+        const headByPath = new Map(fileContents.map((f) => [f.path, f]));
         for (const f of baseLoaded.fileContents) {
-          if (headByPath.get(f.path) === f.content) sameAsHead.add(f.path);
-          else baseByPath.set(f.path, f.content);
+          const text = f.content;
+          if (headByPath.get(f.path)?.content === text) sameAsHead.add(f.path);
+          else baseByPath.set(f.path, text);
         }
       }
       const headPaths = new Set(files);
       deletedFiles = baseLoaded.paths.filter((p: string) => !headPaths.has(p));
+      // Every base text that matters is in `baseByPath` now; the base snapshot's on-disk copy goes with it.
+      if (baseLoaded.dispose) baseLoaded.dispose();
       baseLoaded = null;
       const changedAll = new Map<string, ReturnType<typeof changedLines>>();
       for (const f of readable) {
