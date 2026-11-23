@@ -38,11 +38,17 @@ before(async () => {
   adapter = fromUrl(pg.url, { ...process.env, GATETEST_DB_DRIVER: 'pg' });
   // The schema as it was before this change: migrations 0001..0010 only.
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-hash-'));
-  for (const f of fs.readdirSync(SCHEMA_DIR).filter((n) => !n.startsWith('0011_'))) fs.copyFileSync(path.join(SCHEMA_DIR, f), path.join(tmp, f));
-  assert.equal((await runMigrations(adapter, tmp)).status, 'applied');
+  // "Before this change" is every migration numbered below 0011. The runner refuses a gap, so a
+  // later migration (0012+) must be left out too, not just 0011 itself: copying 0012 without 0011
+  // made the runner answer not_checked ("expected 0011, found 0012") and cancelled all ten subtests.
+  const before0011 = fs.readdirSync(SCHEMA_DIR).filter((n) => /^\d{4}_/.test(n) && Number(n.slice(0, 4)) < 11);
+  for (const f of before0011) fs.copyFileSync(path.join(SCHEMA_DIR, f), path.join(tmp, f));
+  const first = await runMigrations(adapter, tmp);
+  assert.equal(first.status, 'applied', `pre-0011 schema did not apply: ${JSON.stringify(first.notChecked || first)}`);
   await pg.sql`INSERT INTO mcp_subscriptions (stripe_subscription_id, api_key, status, customer_email) VALUES ('sub_legacy', ${LEGACY}, 'active', 'old@acme.example')`;
   await pg.sql`INSERT INTO mcp_subscriptions (stripe_subscription_id, api_key, status) VALUES ('sub_legacy_b', ${LEGACY_B}, 'canceled')`;
-  assert.equal((await runMigrations(adapter, SCHEMA_DIR)).status, 'applied'); // 0011 on top of live rows
+  const second = await runMigrations(adapter, SCHEMA_DIR); // 0011 (and anything after it) on top of live rows
+  assert.equal(second.status, 'applied', `0011 over live rows did not apply: ${JSON.stringify(second.notChecked || second)}`);
   gate.useAdapterForTests(adapter);
 });
 after(() => {
