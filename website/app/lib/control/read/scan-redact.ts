@@ -23,10 +23,14 @@ export const WITHHELD = "a credential-shaped value was found here; its text is w
 const CREDENTIAL_MODULE = /secret|credential|token|passw|api[-_]?key|private[-_]?key|apikey|env/i;
 const LOCATION = /^[^\s:]{1,120}:\d{1,7}(?::\d{1,7})?:?/;
 const WORDS = "pass(?!ed\\b|ing\\b|age|through)|pwd|secret|token|key|credential|cred|auth|bearer|webhook|private|signature|dsn|salt";
-// A key word glued to an assignment or colon and a value that starts like one (so `key={item.id}` and `Object.keys(map)` are quiet).
-const KEYED_VALUE = new RegExp(`\\b(?:${WORDS})[\\w-]{0,20}\\s*(?:[:=]+|=>)\\s*["'\`\u201c]?[A-Za-z0-9+/_-]{2,}`, "i");
+// An identifier that CONTAINS a key word (DB_PASSWORD, SessionKey, accesstoken, my_salt_value): no leading boundary, the way a name is read.
+const KEY_IDENT = `[\\w-]*(?:${WORDS})[\\w-]*["'\`]?(?:\\[[^\\]]*\\])?`;
+// ...then an assignment or colon (a closing quote and one bracketed index may sit between) and a value that starts like one, so `key={item.id}` is quiet.
+const KEYED_VALUE = new RegExp(`${KEY_IDENT}\\s*(?:[:=]+|=>)\\s*["'\`“]?[A-Za-z0-9+/_-]{2,}`, "i");
+// ...or a call with a quoted literal or a digit-bearing bare token (`API_KEY('x')`); `Object.keys(map)` has neither.
+const KEYED_CALL = new RegExp(`${KEY_IDENT}\\(\\s*(?:["'\`][^"'\`]{2,}["'\`]|[^\\s)"'\`]*\\d[^\\s)]*)`, "i");
 // A key word anywhere before a quoted literal of 4 or more characters (a fallback value, an array of values).
-const KEY_THEN_QUOTED = new RegExp(`\\b(?:${WORDS})[^"'\`]*["'\`][^"'\`\\s]{4,}["'\`]`, "i");
+const KEY_THEN_QUOTED = new RegExp(`(?:${WORDS})[^"'\`]*["'\`][^"'\`\\s]{4,}["'\`]`, "i");
 const BEARER = /\bbearer\s+(?=\S*\d)[A-Za-z0-9._~+/=-]{4,}/i;
 const SINGLE_KIND_RUN = /\b(?:\d{40,}|[a-z]{40,}|[A-Z]{40,})\b/;
 const SHAPES: readonly RegExp[] = [
@@ -34,7 +38,7 @@ const SHAPES: readonly RegExp[] = [
   /\beyJ[A-Za-z0-9_-]*\./, // JWT
   /-----(?:BEGIN|END)\b/, // PEM markers
   /\b(?:[sprx]k|pk)[_-](?:live|test)?[_-]?[A-Za-z0-9]{4,}|whsec_|\bgh[pousr]_|github_pat_|\b(?:AKIA|ASIA)[0-9A-Z]{6,}|\bxox[a-z]-|gtmcp_|\bAIza[0-9A-Za-z_-]{8,}|\bglpat-|\bnpm_[A-Za-z0-9]{8,}/,
-  BEARER, SINGLE_KIND_RUN, KEYED_VALUE, KEY_THEN_QUOTED,
+  BEARER, SINGLE_KIND_RUN, KEYED_VALUE, KEYED_CALL, KEY_THEN_QUOTED,
 ];
 const OPAQUE_RUN = /[A-Za-z0-9+/=_-]{20,}/g;
 
