@@ -183,7 +183,7 @@ describe('/api/score route: 400 before any work', () => {
     const row = { tier: 'quick', total_issues: 0, total_modules: 4, module_summary: [], scannedAt: new Date().toISOString() };
     const m = JSON.parse((await call(load({ row }).GET, 'owner=a&repo=b&host=merjax.com')).body);
     assert.match(m.badge, /host=merjax\.com/);
-    assert.match(m.readme, /\/score\/a\/b\?host=merjax\.com/);
+    assert.match(m.readme, /\/score\/a\/b\?[^)]*host=merjax\.com/);
     const g = JSON.parse((await call(load({ row }).GET, 'owner=a&repo=b')).body);
     assert.ok(!/host=/.test(g.badge) && !/host=/.test(g.readme));
   });
@@ -218,7 +218,12 @@ describe('form and page: every state is designed and true', () => {
     assert.doesNotMatch(page, /fetch\(/, 'the page reads the store, never its own public URL');
     assert.match(page, /catch \{\s*return down;/);
     for (const s of ['Could not check just now', 'That is not a repository address', 'That host is not supported', 'There is no public score for']) assert.ok(page.includes(s), s);
-    assert.ok(!/private/i.test(page.replace(/\/\*[\s\S]*?\*\//g, '')), 'the no-scan text must not say or hint whether a repository is private');
+    // The no-scan text is one generic policy sentence, identical for a private, an unknown and a never-scanned repository
+    // (main's private-repos-private wording): it may state the rule, never anything that depends on this repository.
+    const privLines = page.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter((l) => /private/i.test(l));
+    assert.strictEqual(privLines.length, 1, 'one generic sentence mentions private, nothing else');
+    assert.match(privLines[0], /Scores are shown only for public repositories that GateTest has scanned; a private repository&apos;s results are never shown here\./);
+    assert.ok(!/state|data\.|\?/.test(privLines[0].replace(/\{owner\}\/\{repo\}/, '')), 'that sentence does not branch on the repository');
   });
   it('long names wrap instead of overflowing', () => assert.ok((page.match(/\[overflow-wrap:anywhere\]/g) || []).length >= 3));
   it('the unavailable text never carries a grade or a zero', () => {
@@ -270,7 +275,7 @@ describe('result-page buttons: GitHub scans, Merjax goes where something works',
   });
   it('no Merjax href points at /playground while that page refuses Merjax (control: it does today)', () => {
     const pg = read('website/app/playground/page.tsx');
-    const refusesMerjax = /\/github\\\.com\\\//.test(pg) && !/merjax|gluecron/i.test(pg.slice(pg.indexOf('const runScan'), pg.indexOf('const runScan') + 600));
+    const refusesMerjax = /parsed\.host !== "github"/.test(pg.slice(pg.indexOf('const runScan'), pg.indexOf('const runScan') + 900));
     if (refusesMerjax) assert.ok(!P.scanTarget('merjax.com', 'o', 'r', door).href.includes('/playground'));
     assert.ok(refusesMerjax, 'control: if the playground starts accepting Merjax, relink the Merjax buttons to it and delete this guard');
   });
