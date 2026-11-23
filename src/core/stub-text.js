@@ -66,11 +66,31 @@ function stringLiterals(line, budget = { steps: 0 }) {
   return out;
 }
 
-function phraseIn(text, kind) {
-  const m = PHRASE_CI.exec(text) || TODO_CS.exec(text);
-  if (!m) return null;
-  if (kind === 'prompt' && /placeholder/i.test(m[0]) && PROMPT_PLACEHOLDER_OK.test(text)) return null;
-  return m[0];
+// The sentence states the rule AGAINST the phrase ("No placeholder images, lorem ipsum…", "never written as
+// a placeholder", "a build that makes up … a placeholder fails"). The evidence is the sentence's own negator
+// tied to the phrase: a negator that opens the sentence and governs it, one within 40 characters before the
+// phrase with no sentence punctuation between, or "fails / is rejected / is banned" straight after it. The
+// matched words never count (`not implemented` is itself the stub), and a negator in another sentence never
+// carries over.
+const NEGATOR = String.raw`(?:no|never|not|without|avoid|don't|do\s+not|must\s+not|mustn't|cannot|can't|reject|forbid|ban)`;
+const OPENS_NEGATED_RE = new RegExp(String.raw`^\s*(?:[-*\u2022]\s*)?(?:please\s+)?${NEGATOR}\b`, 'i');
+const NEAR_NEGATOR_RE = new RegExp(String.raw`\b${NEGATOR}\b[^.!?;:\n]{0,40}$`, 'i');
+const FOLLOWED_NEGATED_RE = /^\s*(?:fails?|is\s+(?:rejected|banned|forbidden|not\s+allowed)|are\s+(?:rejected|banned|forbidden|not\s+allowed))\b/i;
+function negatedHere(text, at, len) {
+  const sentenceStart = Math.max(text.lastIndexOf('. ', at) + 2, text.lastIndexOf('\n', at) + 1, 0);
+  const before = text.slice(sentenceStart, at);
+  return OPENS_NEGATED_RE.test(before) || NEAR_NEGATOR_RE.test(before) || FOLLOWED_NEGATED_RE.test(text.slice(at + len));
+}
+
+function phraseIn(text, kind, whole = text, offset = 0) {
+  const re = new RegExp(`${PHRASE_CI.source}|${TODO_CS.source}`, 'gi');
+  for (const m of text.matchAll(re)) {
+    if (/^todo$/i.test(m[0]) && m[0] !== 'TODO') continue;
+    if (kind === 'prompt' && /placeholder/i.test(m[0]) && PROMPT_PLACEHOLDER_OK.test(text)) continue;
+    if (negatedHere(whole, offset + m.index, m[0].length)) continue;
+    return m[0];
+  }
+  return null;
 }
 
 function jsxSites(lines, ext, ok) {
@@ -83,6 +103,8 @@ function jsxSites(lines, ext, ok) {
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     for (const m of line.matchAll(JSX_TEXT_RE)) {
+      // Text directly inside <code> is a token being shown (a rule id such as `placeholder-image`), not copy.
+      if (line.slice(Math.max(0, m.index - 6), m.index) === '<code>') continue;
       const phrase = phraseIn(m[1], 'jsx');
       if (phrase && ok(i, m.index)) out.push({ line: i + 1, kind: 'jsx', phrase });
     }
@@ -104,7 +126,8 @@ function windowSites(lines, maskedLines, kind, openRe, span, ok) {
     const reach = open ? span : Math.min(span, 6);
     for (let j = i; j < Math.min(lines.length, i + reach); j += 1) {
       for (const m of stringLiterals(lines[j])) {
-        const phrase = phraseIn(m.body, kind);
+        // The whole line is the negation's context: `- No placeholder images, "coming soon", TODO` is one rule.
+        const phrase = phraseIn(m.body, kind, lines[j], m.index + 1);
         if (phrase && ok(j, m.index)) out.push({ line: j + 1, kind, phrase });
       }
       if (kind === 'prompt' && j > i && !/["'`]/.test(lines[j])) {
