@@ -38,7 +38,30 @@ const { signatureHeaderRead, verifiesBeforeUse, authGateBeforeUse } = require('.
 
 // Route-level verification evidence: `router.use(verifyWebhook)` registered earlier in the file, and a Nest `@UseGuards(...Signature...Guard)`.
 const SIGNATURE_MW_RE = /signature|hmac|webhook|verif/i;
-const USE_MW_RE = /\b[\w$]+\s*\.\s*use\s*\(([^)]{0,200})\)/g;
+// `<receiver>.use(<args>)`. Anchored on the literal `.use(` and the receiver read backwards, so a long identifier is read once (the
+// old `\b[\w$]+\s*\.\s*use` restarted at every position of a `$token$` run: 64 KB took 12 s). Same matches, same `index` (the
+// receiver's first `\b`).
+const USE_CALL_RE = /\.\s*use\s*\(([^)]{0,200})\)/g;
+const isWordCh = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+const isIdentCh = (c) => isWordCh(c) || c === 36;
+function useCalls(text) {
+  const out = [];
+  const re = new RegExp(USE_CALL_RE.source, 'g');
+  let floor = 0;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    let e = m.index;
+    while (e > floor && /\s/.test(text[e - 1])) e--;
+    let s = e;
+    while (s > floor && isIdentCh(text.charCodeAt(s - 1))) s--;
+    let p = s;
+    while (p < e && (p > 0 && isWordCh(text.charCodeAt(p - 1))) === isWordCh(text.charCodeAt(p))) p++;
+    if (p >= e) { re.lastIndex = m.index + 1; continue; }
+    out.push({ index: p, args: m[1] });
+    floor = re.lastIndex;
+  }
+  return out;
+}
 const GUARD_RE = /@UseGuards\s*\(([^)]{0,200})\)/g;
 
 // ─── patterns ─────────────────────────────────────────────────────────────
@@ -185,7 +208,7 @@ class WebhookPayloadValidator extends BaseModule {
       const handlerBodies = isWebhookFile
         ? [{ body: content, route: rel, line: 1, start: 0, middleware: '' }]
         : this._extractWebhookHandlers(content, masked);
-      const uses = [...masked.matchAll(USE_MW_RE)].filter((m) => SIGNATURE_MW_RE.test(m[1])).map((m) => m.index);
+      const uses = useCalls(masked).filter((m) => SIGNATURE_MW_RE.test(m.args)).map((m) => m.index);
 
       for (const { body, route, line, start, middleware: routeMw } of handlerBodies) {
         const middleware = `${routeMw} ${uses.some((u) => u < start) ? 'verifyWebhookSignature' : ''} ${this._guardsBefore(masked, start)}`;

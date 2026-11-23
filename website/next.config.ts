@@ -99,6 +99,15 @@ const REDIRECT_ONLY_ROUTES: Array<{ source: string; destination: string; permane
   { source: "/docs", destination: "/developers", permanent: false },
   { source: "/scan", destination: "/playground", permanent: false },
   { source: "/scans", destination: "/precision", permanent: false },
+  // Parent paths with no page of their own (bug-hunt 2026-11-21, kept honest
+  // by tests/parent-path-coverage.test.js). /github's children are the install
+  // page and its post-install landing, so the entry point is the install page;
+  // /connect holds one page, the Merjax door, which links the doors that work.
+  { source: "/github", destination: "/github/setup", permanent: false },
+  { source: "/connect", destination: "/connect/gluecron", permanent: false },
+  // /score/<owner> (a repo URL trimmed once) has no page; the score index is
+  // where a visitor picks a repository (page lands with PR #9769).
+  { source: "/score/:owner", destination: "/score", permanent: false },
 ];
 
 const nextConfig: NextConfig = {

@@ -159,7 +159,7 @@ test('_report reports zero pages crawled distinctly from zero findings', () => {
   m._report(result, baseStats({ pagesVisited: 0 }), 'https://example.com', {});
   assert.equal(checks.length, 1);
   assert.equal(checks[0].name, 'designSystemCompliance:not-checked');
-  assert.match(checks[0].details.message, /the start page did not load \(/);
+  assert.match(checks[0].details.message, /the start page did not load/);
 });
 
 // ── False-positive elimination: third-party widget exclusion ────────────

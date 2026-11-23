@@ -27,13 +27,10 @@ export const revalidate = 60;
 interface Fix {
   id: string;
   created_at: string;
-  repo_name: string;
-  pr_url: string | null;
   tier: string;
   errors_fixed: number;
   warnings_fixed: number;
   modules_fired: string[];
-  message: string | null;
 }
 
 interface Stats {
@@ -90,11 +87,6 @@ function formatDate(iso: string) {
   }
 }
 
-function repoShortName(repoName: string) {
-  const parts = repoName.split('/');
-  return parts[parts.length - 1] || repoName;
-}
-
 export default async function FixesPage() {
   const [{ fixes, pagination }, stats] = await Promise.all([fetchFixes(), fetchStats()]);
 
@@ -139,34 +131,16 @@ export default async function FixesPage() {
                 <div key={fix.id} className="card p-5">
                   <div className="flex items-start justify-between gap-4 flex-wrap">
                     <div className="flex items-center gap-3 min-w-0">
-                      <span className="text-foreground-secondary font-mono text-sm truncate max-w-45" title={fix.repo_name}>
-                        {repoShortName(fix.repo_name)}
-                      </span>
+                      {/* The registry names no repository: /api/fixes lists public repositories only and carries no name. */}
+                      <span className="text-foreground-secondary text-sm">Public repository</span>
                       <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${tier.color}`}>
                         {tier.label}
                       </span>
                     </div>
                     <div className="flex items-center gap-3 text-xs text-muted shrink-0">
                       <span>{formatDate(fix.created_at)}</span>
-                      {/* PR links are withheld on the public registry — they
-                          identify the customer's repo (Craig 2026-06-12). */}
-                      {fix.pr_url && (
-                        <a
-                          href={fix.pr_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-accent hover:text-accent-hover transition-colors"
-                          aria-label={`View PR for ${fix.repo_name}`}
-                        >
-                          View PR →
-                        </a>
-                      )}
                     </div>
                   </div>
-
-                  {fix.message && (
-                    <p className="text-sm text-foreground-secondary mt-2 line-clamp-2">{fix.message}</p>
-                  )}
 
                   <div className="flex items-center gap-4 mt-3 text-xs text-muted flex-wrap">
                     {fix.errors_fixed > 0 && (

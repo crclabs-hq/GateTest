@@ -14,6 +14,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { failureDetails } = require('../core/diagnostic');
 const { MemoryStore } = require('../core/memory');
 
 class MemoryModule extends BaseModule {
@@ -32,7 +33,7 @@ class MemoryModule extends BaseModule {
     } catch (err) {
       result.addCheck('memory:ingest-error', true, {
         severity: 'info',
-        message: `Memory ingest skipped: ${err.message}`,
+        ...failureDetails('Memory ingest skipped.', err),
       });
     }
 
