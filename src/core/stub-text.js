@@ -20,6 +20,7 @@ const { literalKindAt } = require('./source-strip');
 
 const PHRASE_CI = /\b(?:coming\s+soon|not\s+(?:yet\s+)?implemented|lorem\s+ipsum|placeholder)\b/i;
 const TODO_CS = /\bTODO\b/;
+const CODE_TOKEN_RE = /^[a-z0-9]+(?:[-_.:][a-z0-9]+)+$/i;
 // A prompt that tells a model to "use a placeholder" is an instruction, not unfinished work.
 const PROMPT_PLACEHOLDER_OK = /\bplaceholder\b(?!\s+(?:prompt|text|content)\b)/i;
 
@@ -67,19 +68,34 @@ function stringLiterals(line, budget = { steps: 0 }) {
 }
 
 // The sentence states the rule AGAINST the phrase ("No placeholder images, lorem ipsum…", "never written as
-// a placeholder", "a build that makes up … a placeholder fails"). The evidence is the sentence's own negator
-// tied to the phrase: a negator that opens the sentence and governs it, one within 40 characters before the
-// phrase with no sentence punctuation between, or "fails / is rejected / is banned" straight after it. The
-// matched words never count (`not implemented` is itself the stub), and a negator in another sentence never
+// a placeholder", "a build that makes up … a placeholder fails instead of shipping"). The evidence is a
+// negator tied to the phrase, never to the sentence at large:
+//   - a negator that opens the sentence governs the phrase only through its OWN list: the first item after
+//     it (up to the first comma) must itself hold a marker word, so "No placeholder images, lorem ipsum"
+//     is one negated list and "No pricing yet, coming soon" is not (the second item is copy);
+//   - a negator within 40 characters before the phrase with no comma or sentence punctuation between;
+//   - the phrase inside a subordinate clause ("a build that has a placeholder") that "fails" the build:
+//     `fails` straight after it, followed by "instead of" / "the build|gate|check" / the sentence end.
+//     "This placeholder fails gracefully" is the thing failing, not a rule, and still fires.
+// The matched words never count (`not implemented` is itself the stub); a negator in another sentence never
 // carries over.
 const NEGATOR = String.raw`(?:no|never|not|without|avoid|don't|do\s+not|must\s+not|mustn't|cannot|can't|reject|forbid|ban)`;
-const OPENS_NEGATED_RE = new RegExp(String.raw`^\s*(?:[-*\u2022]\s*)?(?:please\s+)?${NEGATOR}\b`, 'i');
-const NEAR_NEGATOR_RE = new RegExp(String.raw`\b${NEGATOR}\b[^.!?;:\n]{0,40}$`, 'i');
-const FOLLOWED_NEGATED_RE = /^\s*(?:fails?|is\s+(?:rejected|banned|forbidden|not\s+allowed)|are\s+(?:rejected|banned|forbidden|not\s+allowed))\b/i;
+const OPENS_NEGATED_RE = new RegExp(String.raw`^\s*(?:[-*•]\s*)?(?:please\s+)?${NEGATOR}\b`, 'i');
+const NEAR_NEGATOR_RE = new RegExp(String.raw`\b${NEGATOR}\b[^.!?;:,\n]{0,40}$`, 'i');
+const SUBORDINATE_RE = /\b(?:that|which|with|containing|using|if)\b[^.!?;:\n]*$/i;
+const FAILS_AFTER_RE = /^\s*(?:fails?\s*(?:instead\s+of\b|the\s+(?:build|gate|check|scan|review)\b|[.,;!]|$)|is\s+(?:rejected|banned|forbidden|not\s+allowed)\b|are\s+(?:rejected|banned|forbidden|not\s+allowed)\b)/i;
+const MARKER_ANY_RE = new RegExp(`${PHRASE_CI.source}|${TODO_CS.source}`, 'i');
 function negatedHere(text, at, len) {
   const sentenceStart = Math.max(text.lastIndexOf('. ', at) + 2, text.lastIndexOf('\n', at) + 1, 0);
   const before = text.slice(sentenceStart, at);
-  return OPENS_NEGATED_RE.test(before) || NEAR_NEGATOR_RE.test(before) || FOLLOWED_NEGATED_RE.test(text.slice(at + len));
+  const opener = OPENS_NEGATED_RE.exec(before);
+  if (opener) {
+    const rest = before.slice(opener[0].length);
+    const firstItem = rest.slice(0, rest.indexOf(',') < 0 ? rest.length : rest.indexOf(','));
+    const sameItem = !rest.includes(',');
+    if (sameItem || MARKER_ANY_RE.test(firstItem)) return true;
+  }
+  return NEAR_NEGATOR_RE.test(before) || (SUBORDINATE_RE.test(before) && FAILS_AFTER_RE.test(text.slice(at + len)));
 }
 
 function phraseIn(text, kind, whole = text, offset = 0) {
@@ -103,8 +119,8 @@ function jsxSites(lines, ext, ok) {
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     for (const m of line.matchAll(JSX_TEXT_RE)) {
-      // Text directly inside <code> is a token being shown (a rule id such as `placeholder-image`), not copy.
-      if (line.slice(Math.max(0, m.index - 6), m.index) === '<code>') continue;
+      // Text directly inside <code> that is a kebab/snake/dotted token (a rule id such as `placeholder-image`) is shown, not copy; <code>Coming soon</code> is copy.
+      if (line.slice(Math.max(0, m.index - 6), m.index) === '<code>' && CODE_TOKEN_RE.test(m[1].trim())) continue;
       const phrase = phraseIn(m[1], 'jsx');
       if (phrase && ok(i, m.index)) out.push({ line: i + 1, kind: 'jsx', phrase });
     }

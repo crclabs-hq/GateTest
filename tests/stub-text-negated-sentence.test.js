@@ -54,4 +54,19 @@ describe('stub-text: the sentence negates the phrase', () => {
   it('control: other copy inside <code> siblings still fires outside the tag', () => {
     assert.deepStrictEqual(sites('export const H = () => (\n  <li>Coming soon<code>x</code></li>\n);'), ['2:Coming soon']);
   });
+  // Review of #10154: a negator or "fails" must be tied to the phrase.
+  it('control: "No pricing yet, coming soon" — the No governs its own item, "coming soon" is copy', () => {
+    assert.deepStrictEqual(sites('export const P = () => <p>No pricing yet, coming soon</p>;'), ['1:coming soon']);
+  });
+  it('control: "This placeholder fails gracefully" and "Lorem ipsum fails to load" are stubs, not rules', () => {
+    assert.deepStrictEqual(sites('export const P = () => <p>This placeholder fails gracefully</p>;'), ['1:placeholder']);
+    assert.deepStrictEqual(sites('export const P = () => <p>Lorem ipsum fails to load</p>;'), ['1:Lorem ipsum']);
+  });
+  it('quiet: "A build that has a placeholder fails." names the phrase as the thing the rule rejects', () => {
+    assert.deepStrictEqual(sites('export const D = { description: "A build that has a placeholder fails." };'), []);
+  });
+  it('control: <code> holding UI copy still fires; only a code token is skipped', () => {
+    assert.deepStrictEqual(sites('export const H = () => (\n  <p>Status <code>Coming soon</code></p>\n);'), ['2:Coming soon']);
+    assert.deepStrictEqual(sites('export const H = () => (\n  <p><code>Lorem ipsum</code></p>\n);'), ['2:Lorem ipsum']);
+  });
 });
