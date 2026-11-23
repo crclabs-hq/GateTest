@@ -1,5 +1,8 @@
 ﻿"use client";
 
+import { customerFailure, customerReason } from "@/app/lib/not-checked-copy";
+import { customerApiError } from "@/app/lib/api-error";
+import { moduleLabel } from "@/app/lib/module-label";
 import { cutOfResponse } from "@/app/lib/scan-outcome";
 import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
@@ -229,7 +232,7 @@ export default function ScanStatus() {
       const data = await res.json() as FixResult;
       setFixResult({ ...data, httpStatus: res.status });
     } catch (err) {
-      setFixError(err instanceof Error ? err.message : "Fix failed");
+      setFixError(customerApiError(null, "Fix failed. Please try again."));
     } finally {
       setFixing(false);
     }
@@ -249,7 +252,7 @@ export default function ScanStatus() {
         window.location.href = data.checkoutUrl;
       } else {
         // Say why (e.g. sales paused) instead of silently resetting the button.
-        setUpgradeError(data.error || "Could not start checkout. Please try again.");
+        setUpgradeError(customerApiError(data, "Could not start checkout. Please try again."));
         setUpgradingToFix(false);
       }
     } catch {
@@ -341,7 +344,7 @@ export default function ScanStatus() {
                     totalIssues: data?.totalIssues || 0,
                     totalFixed: data?.totalFixed || 0,
                     duration: data?.duration || 0,
-                    error: data?.error || `Scan returned unexpected state: ${data?.status || "none"}`,
+                    error: data?.error ? customerReason(data.error, undefined, "failed") : `Scan returned unexpected state: ${data?.status || "none"}`,
                   });
                 } else {
                   setScanResult(data);
@@ -438,7 +441,7 @@ export default function ScanStatus() {
               <ForensicFindingsTable
                 state={isFailed ? "failed" : isComplete ? "complete" : "scanning"}
                 rows={forensicRowsFromModules(scanResult.modules)}
-                error={scanResult.error}
+                error={scanResult.error ? customerFailure(scanResult.error) : undefined}
               />
             )}
 
@@ -476,7 +479,7 @@ export default function ScanStatus() {
                 <ul className="space-y-1 text-xs font-mono text-slate-700 max-h-48 overflow-auto">
                   {extractUnparseableIssues(scanResult.modules).map((u, i) => (
                     <li key={i} className="truncate">
-                      <span className="text-slate-500">[{u.module}]</span> {u.detail}
+                      <span className="text-slate-500">[{moduleLabel(u.module)}]</span> {u.detail}
                     </li>
                   ))}
                 </ul>

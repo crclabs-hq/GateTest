@@ -112,7 +112,7 @@ function inspectSSL(host: string, port: number): Promise<Record<string, unknown>
         altNames: cert.subjectaltname || null,
       });
     });
-    socket.on("error", (err) => resolve({ ok: false, error: err.message }));
+    socket.on("error", () => resolve({ ok: false, error: "unreachable" }));
     socket.setTimeout(8000, () => { socket.destroy(); resolve({ ok: false, error: "timeout" }); });
   });
 }
@@ -329,11 +329,12 @@ export async function POST(req: NextRequest) {
       detail: r.headers["cache-control"] || "No Cache-Control header — every request is uncached",
     });
   } catch (err) {
+    console.error("[scan/nuclear] HTTPS request failed:", err instanceof Error ? err.message : String(err));
     findings.push({
       category: "HTTP",
       severity: "error",
       title: "HTTPS request failed",
-      detail: err instanceof Error ? err.message : "Unknown error",
+      detail: "The HTTPS request to the site did not complete.",
     });
   }
 

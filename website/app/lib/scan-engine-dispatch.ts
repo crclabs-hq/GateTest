@@ -39,6 +39,8 @@ const { OUT_OF_MEMORY_NOT_CHECKED, ENGINE_REASONS } = require("./scan-memory-bud
 import { runTier, type RepoFile, type ModuleResultEnvelope } from "./scan-modules";
 import { TIERS } from "./checkout-tiers";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const { redactForLog } = require("./api-error") as { redactForLog: (text: string) => string };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { licensedModulesForTier, entitlementMeta } = require("./licensed-entitlement") as {
   licensedModulesForTier: (tier: string, opts?: { entitlements?: string[] }) => string[];
   entitlementMeta: (tier: string, licensed: string[]) => Record<string, unknown>;
@@ -300,7 +302,7 @@ export async function runEngineForTier(input: EngineDispatchInput): Promise<Engi
       const known = typeof reason === "string" && reason in ENGINE_REASONS ? reason : "engine:crashed";
       const why = String((err as { threadKilled?: unknown } | null)?.threadKilled || (err instanceof Error ? err.message : err));
       // eslint-disable-next-line no-console
-      console.error(`[engine-dispatch] CLI engine did not finish for ${owner}/${repo} (${tier}): ${known}: ${why}`);
+      console.error(`[engine-dispatch] CLI engine did not finish for ${owner}/${repo} (${tier}): ${known}: ${redactForLog(why)}`);
       return engineNotChecked(known, why, tier, modules);
     }
   }

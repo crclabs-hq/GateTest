@@ -17,6 +17,8 @@ const { buildDescription, buildMarkdownComment } = require(path.join(LIB, 'githu
 
 const SHA = 'a'.repeat(40);
 const REASON = 'archive request answered 404';
+// What a page prints for it: the status only, never the fetch error's own text (not-checked-copy.js).
+const SHOWN = 'the git host answered HTTP 404';
 const PARTIAL = { coverageTruncated: true, filesAnalysed: 200, filesInRepo: 6512 };
 
 function result(extra = {}) {
@@ -45,14 +47,14 @@ describe('Merjax callback summary states partial coverage on every branch', () =
     it(`${name}: 200 of 6512 files and the reason, never a bare pass`, () => {
       const p = buildGluecronPayload({ repository: 'o/r', sha: SHA, scanResult: { ...r, coverageReason: REASON } });
       assert.match(p.summary, /200 of 6512 files read/);
-      assert.ok(p.summary.includes(REASON), p.summary);
+      assert.ok(p.summary.includes(SHOWN), p.summary);
       assert.doesNotMatch(p.summary, /\d modules? passed/);
     });
     it(`${name} (control: full coverage): no coverage words`, () => {
       const p = buildGluecronPayload({ repository: 'o/r', sha: SHA, scanResult: r });
       const full = buildGluecronPayload({ repository: 'o/r', sha: SHA, scanResult: { ...r, coverageTruncated: false, coverageReason: REASON } });
       assert.doesNotMatch(full.summary, /files read/);
-      assert.doesNotMatch(full.summary, new RegExp(REASON));
+      assert.doesNotMatch(full.summary, new RegExp(SHOWN));
       assert.ok(p.summary.length > full.summary.length);
     });
   }
@@ -72,7 +74,7 @@ describe('GitHub callback names the real cause of a truncated read', () => {
   it('Coverage line cites the archive failure, not the file cap', () => {
     const body = buildMarkdownComment('o/r', 'abc1234def', result({ ...PARTIAL, coverageReason: REASON }), null, 'strict');
     assert.match(body, /\*\*Coverage:\*\* 200 of 6512 files analysed/);
-    assert.ok(body.includes(REASON));
+    assert.ok(body.includes(SHOWN));
     assert.doesNotMatch(body, /over the per-scan file cap/);
   });
 

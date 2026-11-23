@@ -743,3 +743,19 @@ describe('F: the deploy keeps the installed web unit equal to the checkout', () 
     assert.match(deploy, /units: NOT CHECKED - the installed web unit differs/);
   });
 });
+
+describe('G. the customer-facing allowlist keeps the engine reasons (merge of #10043 with this change)', () => {
+  const copy = require(lib('not-checked-copy.js'));
+  it('every authored engine reason reaches the customer whole, in each reader', () => {
+    for (const [reason, { text }] of Object.entries(budget.ENGINE_REASONS)) {
+      assert.strictEqual(copy.customerReason(text, undefined, 'failed'), text, reason);
+      assert.strictEqual(copy.customerFailure(text), text, reason);
+      assert.strictEqual(copy.customerScanSummary(text), text, reason);
+    }
+    assert.match(copy.customerFailure(budget.ENGINE_REASONS[budget.OUT_OF_MEMORY_NOT_CHECKED].text), /ran out of memory on this repository, so it was not checked\. This is not a finding in your code\.$/);
+  });
+  it('control: raw engine text still does not pass (it becomes the authored failure sentence)', () => {
+    assert.notStrictEqual(copy.customerFailure('FATAL ERROR: Reached heap limit at /opt/gatetest/x.js'), 'FATAL ERROR: Reached heap limit at /opt/gatetest/x.js');
+    assert.ok(!/\/opt\//.test(copy.customerFailure('FATAL ERROR: Reached heap limit at /opt/gatetest/x.js')));
+  });
+});

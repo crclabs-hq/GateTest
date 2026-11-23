@@ -1,5 +1,6 @@
 import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
 import { formatMs } from "./report-logic";
+import { customerReason } from "@/app/lib/not-checked-copy";
 import "./report.css";
 import "./report-rows.css";
 
@@ -53,7 +54,7 @@ export function CheckTable({ rows }: { rows: readonly CheckRow[] }) {
               <tr key={r.name} data-module={r.name}>
                 <th scope="row">
                   {r.name}
-                  {r.status === "skipped" && r.skipped && <span className="rp-sub-row">{r.skipped}</span>}
+                  {r.status === "skipped" && r.skipped && <span className="rp-sub-row">{customerReason(r.skipped, r.name)}</span>}
                 </th>
                 <td><StateGlyph state={m.glyph} label={m.word} /></td>
                 <td className="num">{r.status === "skipped" ? "not read" : r.checks}</td>

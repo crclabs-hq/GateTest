@@ -68,30 +68,6 @@ export interface ScanResult {
   engineMeta?: { gateStatus?: string; deferred?: Array<{ module: string }> } | null;
 }
 
-export const MODULE_LABELS: Record<string, string> = {
-  syntax: "Syntax validation",
-  lint: "Linting checks",
-  secrets: "Secret detection",
-  codeQuality: "Code quality",
-  security: "Security scan",
-  accessibility: "Accessibility audit",
-  seo: "SEO validation",
-  links: "Link checking",
-  compatibility: "Compatibility",
-  dataIntegrity: "Data integrity",
-  documentation: "Documentation",
-  performance: "Performance",
-  aiReview: "AI code review",
-  fakeFixDetector: "Fake-fix detector",
-  dependencyFreshness: "Dependency freshness",
-  maliciousDeps: "Malicious deps (supply-chain)",
-  licenses: "License compliance",
-  iacSecurity: "IaC security (Docker/K8s/TF)",
-  ciHardening: "CI/CD hardening",
-  migrations: "SQL migration safety",
-  authFlaws: "Auth flaws",
-  flakyTests: "Flaky-test detector",
-};
 
 
 /** How many module names the partial-scan notice lists before "and N more". */
