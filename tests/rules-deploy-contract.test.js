@@ -33,7 +33,7 @@ function write(root, rel, content) {
 }
 
 // Absolute CPU budget beside the growth check (growth cannot see a constant-factor slowdown). Same 1000 ms limit as the
-// old wall-clock bound, but on CPU time and calibrated like tests/resource-leak-proxy-bounded.test.js: sixteen linear
+// old wall-clock bound, but on CPU time and calibrated like tests/resource-leak-proxy-1mb.test.js: sixteen linear
 // regex passes over 1 MB, timed just before (best of 3), say how fast this host is right now; budget = max(1000, 40 x that).
 const CPU_BUDGET_FLOOR_MS = 1000;
 const CALIBRATION_K = 40;
@@ -47,16 +47,19 @@ function referenceMs() {
   return ms;
 }
 // Best of 3 CPU runs of the 1 MB work against the calibrated budget; returns { ms, budget }.
-async function assertCpuBudget(label, thunk) {
+// `reps` is 3 for a judged run (a descheduled run only adds time, so the minimum is the cost); a control that must be OVER budget needs one,
+// because extra CPU can only push a run further over (it ran three times and burnt 4.5 budgets of CPU for nothing).
+async function assertCpuBudget(label, thunk, fixedBudget, reps = 3) {
   const ref = referenceMs();
   let ms = Infinity;
-  for (let i = 0; i < 3; i += 1) { const t = cpuClock(); await thunk(); ms = Math.min(ms, cpuClock() - t); }
-  const budget = Math.max(CPU_BUDGET_FLOOR_MS, CALIBRATION_K * ref);
+  for (let i = 0; i < reps; i += 1) { const t = cpuClock(); await thunk(); ms = Math.min(ms, cpuClock() - t); }
+  const budget = fixedBudget === undefined ? Math.max(CPU_BUDGET_FLOOR_MS, CALIBRATION_K * ref) : fixedBudget;
   assert.ok(ms < budget, `${label}: ${Math.round(ms)} ms of CPU at 1 MB, budget ${Math.round(budget)} ms (reference ${ref.toFixed(1)} ms)`);
   return { ms, budget };
 }
 // Control stub: linear, but 1.5 x the 1 MB budget of extra CPU per MB, so it is over budget at 1 MB and in proportion below.
-const slowLinear = (bytes, thunk, scale = 1.5) => async () => { await thunk(); const end = cpuClock() + scale * Math.max(CPU_BUDGET_FLOOR_MS, CALIBRATION_K * referenceMs()) * (bytes / (1 << 20)); while (cpuClock() < end); };
+// `budget` is passed in, so the burn and the judge share one number (a re-calibration between them under load made the stub fit).
+const slowLinear = (bytes, thunk, scale = 1.5, budget = Math.max(CPU_BUDGET_FLOOR_MS, CALIBRATION_K * referenceMs())) => async () => { await thunk(); const end = cpuClock() + scale * budget * (bytes / (1 << 20)); while (cpuClock() < end); };
 
 async function scan(server, script, name = 'scripts/deploy-health.sh') {
   const tmp = makeTempDir('gt-rules-deploy-contract-');
@@ -176,15 +179,16 @@ describe('deployContract: tokenised curl parse is linear', () => {
   });
 
   test('control: a linear but slow stub passes the growth check and fails the absolute CPU budget', async () => {
+    const budget = Math.max(CPU_BUDGET_FLOOR_MS, CALIBRATION_K * referenceMs()); // one calibration for burn and judge
     const mk = (flags, scale) => {
       const tmp = makeTempDir('gt-rules-deploy-contract-perf-');
       write(tmp, 'src/server.js', "app.get('/health', h);\n");
       write(tmp, 'scripts/deploy-health.sh', 'curl ' + '-s '.repeat(flags) + 'http://localhost:3000/gone-health\n');
-      return slowLinear(flags * 3, () => new DeployContract().run(makeResult(), { projectRoot: tmp }), scale);
+      return slowLinear(flags * 3, () => new DeployContract().run(makeResult(), { projectRoot: tmp }), scale, budget);
     };
     await assertNotSuperlinear(assert, 'slow linear stub', (f) => mk(f, 0.05), // small scale: growth is scale-free, keep it cheap
       { sizes: [20625, 165000], maxEscalation: 1, maxRounds: 6 });
-    await assert.rejects(assertCpuBudget('slow linear stub', mk(330000)), /budget/);
+    await assert.rejects(assertCpuBudget('slow linear stub', mk(330000), budget, 1), /budget/);
   });
 
   test('fires and stays quiet: the output-flag value is a file, the URL after it is still checked', async () => {

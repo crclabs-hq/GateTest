@@ -125,7 +125,7 @@ const DEV_GUARD_RE = /\bprocess\.env\.NODE_ENV\s*(?:===|!==|==|!=)\s*['"`](?:dev
 //   WHATWG parse base     — `new URL(req.url, 'http://localhost')`, `location.href || 'http://localhost'`: the host is discarded
 //     (prisma apps/lsp-playground/src/cli.ts:15 → :30)
 const ENV_TERNARY_RE = /\bprocess\.env\.[A-Z_][A-Z0-9_]*\s*\?[^;]*?:\s*['"`]$/;
-const SCHEMA_DEFAULT_RE = /\.(?:default|devDefault)\s*\(\s*['"`]$|\bdevDefault\s*:\s*['"`]$/;
+const SCHEMA_DEFAULT_RE = /\.(?:default|devDefault|catch)\s*\(\s*['"`]$|\bdevDefault\s*:\s*['"`]$/;
 const LISTEN_RE = /\.listen\s*\(/;
 const BARE_LOCALHOST_RE = /^https?:\/\/localhost\/?['"`]/i;
 
@@ -226,7 +226,51 @@ const PARAM_DEFAULT_RE = /\(\s*[A-Za-z_$][\w$]*(?:\s*:\s*[^=()]+)?\s*=\s*['"`]$/
 // port group only matches literal digits, so a template port leaves `host`
 // as the bare loopback name with `:${...}` (or `${...}` with no colon,
 // `localhost${suffix}`) immediately following in the RAW line.
+// `process.env.X ?? "` / `process.env.X || "` immediately before the literal.
+const ENV_NULLISH_DEFAULT_RE = /\bprocess\.env\.[A-Z_][A-Z0-9_]*\s*(?:\|\||\?\?)\s*['"`]$/;
+// `(process.env.X as string | undefined) ?? "` -> `process.env.X ?? "`: a TS
+// cast / non-null tail on the SAME env read does not change what it is.
+const TYPE_TAIL_RE = /(\bprocess\.env\.[A-Z_][A-Z0-9_]*)\s*(?:!|\s+(?:as|satisfies)\s+[^()?|]*(?:\|[^()?|]*)*)?\)?(\s*(?:\|\||\?\?)\s*['"`])$/;
+function stripTypeTail(before) {
+  const m = TYPE_TAIL_RE.exec(before);
+  return m ? `${before.slice(0, m.index)}${m[1]}${m[2]}` : before;
+}
 const DYNAMIC_PORT_RE = /^:?\$\{/;
+
+// Tallrig PR #9664: an on-box loopback default behind a configurable value is
+// not a leak, in the spellings the older rules did not read:
+//   `trimmed("X") ?? "…"`, `process.env.X?.trim() || "…"`, `opts.a ?? env(…) ?? "…"`
+//   `z.string().catch("…")`, and `const FOO_DEFAULT_URL = "…"`.
+// NOT in billing / redirect code: there a localhost fallback is the bug (it
+// sends the customer's browser to the wrong host), so evidence of one on the
+// line or the few lines above (success_url, cancel_url, returnUrl, redirect,
+// checkout) keeps every env/option exemption off. Evidence, never a path.
+const BILLING_REDIRECT_RE = /(?:success|cancel|return|redirect)[_-]?(?:url|uri|to)\b|\bredirect|\bcheckout/i;
+const MARKER_RE = /\bhardcoded-url-ok\b/;
+
+function isBillingOrRedirect(lines, i) {
+  return lines.slice(Math.max(0, i - 4), i + 1).some((l) => BILLING_REDIRECT_RE.test(l));
+}
+
+// An env read that keeps its meaning through a method tail:
+//   `process.env.X?.trim() || "…"`, `(process.env.X ?? "").trim() || "…"`
+const ENV_TAIL_FALLBACK_RE = /\b(?:process|Bun)\.env\.[A-Z_][A-Z0-9_]*(?:\s*\)?(?:\s*\??\.\s*[A-Za-z]+\s*\(\s*\))+|\s*(?:\|\||\?\?)\s*(?:""|'')\s*\)(?:\s*\.\s*[A-Za-z]+\s*\(\s*\))*)\s*(?:\|\||\?\?)\s*['"`]$/;
+// An option read at the head of a nullish chain: `opts.apiBaseUrl ?? readEnv(…) ?? "…"`
+const OPTION_CHAIN_FALLBACK_RE = /\b(?:config|cfg|conf|configuration|options|opts|settings|params|props|args)\s*\??\.[\w$.?]+\s*(?:\?\?|\|\|)[^;]*(?:\?\?|\|\|)\s*['"`]$/;
+
+/** Loopback literal behind an env read with a method tail, or an option chain: a configurable value's default. */
+function isTailOrChainFallback(before) {
+  return ENV_TAIL_FALLBACK_RE.test(before) || OPTION_CHAIN_FALLBACK_RE.test(before);
+}
+
+/** `hardcoded-url-ok` on this line, the line above, or in the comment block directly above. */
+function markerAbove(lines, i) {
+  if (MARKER_RE.test(lines[i]) || (i > 0 && MARKER_RE.test(lines[i - 1]))) return true;
+  for (let k = i - 1; k >= 0 && /^\s*(?:\/\/|\/?\*)/.test(lines[k]); k -= 1) {
+    if (MARKER_RE.test(lines[k])) return true;
+  }
+  return false;
+}
 
 // Call/assignment shapes that actually DIAL or REDIRECT to the URL —
 // these keep firing even when the string also happens to sit after a
@@ -350,7 +394,7 @@ function isConfigDerived(before, maskedContent) {
 // Any environment object, however it is reached: `process.env["X"]`,
 // `deps.env["X"]` (an injected env), `env.X`, `ctx.env.X`, `Deno.env.get("X")`
 // (Python's `os.environ.get("X", "…")` is not a JS/TS file, so never scanned).
-const ENV_BRACKET_FALLBACK_RE = /\b(?:[A-Za-z_$][\w$]*\s*\??\.\s*)*env\s*(?:\?\.)?\s*(?:\[\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\]|\??\.\s*get\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)|\??\.\s*[A-Z][A-Z0-9_]*)\s*(?:\|\||\?\?)\s*['"`]$/;
+const ENV_BRACKET_FALLBACK_RE = /(?<![\w$])(?:[A-Za-z_$][\w$]*\s*\??\.\s*)*env\s*(?:\?\.)?\s*(?:\[\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\]|\??\.\s*get\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)|\??\.\s*[A-Z][A-Z0-9_]*)\s*(?:\|\||\?\?)\s*['"`]$/;
 // An env value that is shipped to browsers, read on the same expression as the
 // fallback: its localhost default reaches every visitor, so it is a leak.
 const PUBLIC_ENV_FALLBACK_RE = /\b(?:NEXT_PUBLIC|NUXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC|GATSBY|PUBLIC)_[A-Z0-9_]*['"`]?\s*\]?\s*\)?\s*(?:\|\||\?\?)\s*['"`]$/;
@@ -374,12 +418,14 @@ function isServerSideFile(rel, content) {
   if (CLIENT_NAME_RE.test(base)) return false;
   return !hasUseClientDirective(content);
 }
-const ENV_HELPER_CALL_RE = /\b([A-Za-z_$][\w$]*)\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*['"`]$/;
+const ENV_HELPER_CALL_RE = /(?<![\w$])\$*([A-Za-z_][\w$]*)\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*['"`]$/;
 const NAMED_DEFAULT_DECL_RE = /\b(?:const|let|var)\s+((?:[A-Z][A-Z0-9_]*_)?DEFAULT[A-Z0-9_]*)\s*(?::\s*string\s*)?=\s*['"`]$/;
 // Env helpers by name; any other function counts only if its own body reads
 // the environment (`notEnv("ABC") ?? ...` is not an env read).
 const KNOWN_ENV_HELPER_RE = /^(?:env|getEnv|getenv|readEnv|requireEnv|optionalEnv|requiredEnv|envOr|envString|envInt|envVar|loadEnv)$/i;
-const ENV_READ_RE = /\b(?:process|Bun)\.env\b|\bimport\.meta\.env\b/;
+// `env[key]` / `env.X` covers a helper over an injected env object
+// (`const trimmed = (key) => env[key]?.trim()`), the shape `readFleetConfig(env)` uses.
+const ENV_READ_RE = /\b(?:process|Bun)\.env\b|\bimport\.meta\.env\b|\benv\s*(?:\?\.)?\s*(?:\[|\.[A-Z])/;
 
 /** Source with // and /* *\/ comments blanked (strings respected), so a comment never declares a fallback. */
 function stripComments(src) {
@@ -445,8 +491,10 @@ function constantIsEnvFallback(name, source) {
   while ((m = use.exec(source)) !== null) {
     const before = source.slice(Math.max(0, m.index - 160), m.index);
     if (new RegExp(String.raw`\b(?:const|let|var)\s+$`).test(before)) continue; // the declaration
-    let ok = fallbackBefore.some((re) => re.test(before));
-    const call = /\b([A-Za-z_$][\w$]*)\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*$/.exec(before);
+    // Any `X ?? NAME` / `X || NAME` / `c ? y : NAME` use is a fallback: the
+    // constant is a default, never the dialled address (`fetch(NAME)` is).
+    let ok = fallbackBefore.some((re) => re.test(before)) || /(?:\?\?|\|\||[^?:]\s:)\s*$/.test(before);
+    const call = /(?<![\w$])\$*([A-Za-z_][\w$]*)\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)\s*(?:\?\?|\|\|)\s*$/.exec(before);
     if (!ok && call && helperReadsEnv(call[1], source)) ok = true;
     if (!ok) return false;
     fallbackUses += 1;
@@ -455,7 +503,7 @@ function constantIsEnvFallback(name, source) {
 }
 
 function isLoopbackEnvOverride(rawBefore, rawSource) {
-  if (PUBLIC_ENV_FALLBACK_RE.test(rawBefore)) return false;
+  if (PUBLIC_ENV_FALLBACK_RE.test(rawBefore) || PUBLIC_ENV_FALLBACK_RE.test(stripTypeTail(rawBefore))) return false;
   const source = stripComments(rawSource);
   if (ENV_BRACKET_FALLBACK_RE.test(rawBefore)) return true;
   const h = ENV_HELPER_CALL_RE.exec(rawBefore);
@@ -567,8 +615,7 @@ class HardcodedUrlModule extends BaseModule {
       // spanning lines — the URL check below tells them apart, so no skip here.
 
       // Suppressor comment on same or previous line — a comment, so raw.
-      const prevLine = i > 0 ? lines[i - 1] : '';
-      if (honoured('hardcoded-url-ok', /\bhardcoded-url-ok\b/.test(line) || /\bhardcoded-url-ok\b/.test(prevLine))) continue;
+      if (honoured('hardcoded-url-ok', markerAbove(lines, i))) continue;
 
       // Skip lines whose identifier context says "dev URL". Raw on purpose:
       // measured behaviour also honours a `// DEV only` annotation and a
@@ -614,10 +661,15 @@ class HardcodedUrlModule extends BaseModule {
         // Env-fallback: `process.env.X || "http://localhost..."` is
         // explicitly the "use env in prod, localhost in dev" pattern.
         // A public (browser-shipped) env name, or a client-bundle file, keeps it a leak.
-        const shipsToBrowser = clientFile || PUBLIC_ENV_FALLBACK_RE.test(line.slice(Math.max(0, m.index - 120), m.index));
-        if (!shipsToBrowser && /\bprocess\.env\.[A-Z_][A-Z0-9_]*\s*(?:\|\||\?\?)\s*['"`]$/.test(before)) continue;
+        const shipsToBrowser = clientFile || [line.slice(Math.max(0, m.index - 120), m.index), stripTypeTail(line.slice(Math.max(0, m.index - 120), m.index))].some((w) => PUBLIC_ENV_FALLBACK_RE.test(w));
+        // Only a LOOPBACK default is exempt: an RFC1918 / internal-host literal
+        // behind `??` still points at somebody's network and keeps firing.
+        const loopbackHost = LOCALHOST_RE.test(host);
+        const billingFallback = isBillingOrRedirect(lines, i);
+        if (loopbackHost && !billingFallback && !shipsToBrowser && ENV_NULLISH_DEFAULT_RE.test(stripTypeTail(code.slice(Math.max(0, m.index - 120), m.index)))) continue;
         const windowBefore = `${masked.slice(Math.max(0, i - 3), i).join('\n')}\n${code.slice(0, m.index)}`;
-        if (!shipsToBrowser && /(?:\|\||\?\?)\s*['"`]$/.test(windowBefore) && isConfigDerived(windowBefore, maskedAll)) continue;
+        if (loopbackHost && !billingFallback && !shipsToBrowser && /(?:\|\||\?\?)\s*['"`]$/.test(windowBefore) && isConfigDerived(windowBefore, maskedAll)) continue;
+        if (loopbackHost && !billingFallback && !clientFile && !shipsToBrowser && isTailOrChainFallback(line.slice(Math.max(0, m.index - 160), m.index))) continue;
         // A URL named inside a sentence (error text, prompt template) is prose.
         if (isProseMention(line, code, m.index)) continue;
         // `fetch("http://localhost/…", { unix: SOCKET })` never dials that host.
@@ -634,6 +686,11 @@ class HardcodedUrlModule extends BaseModule {
           // hardcoded fetch target — UNLESS it's passed straight to a
           // network/redirect call or a `location.*` assignment, which
           // fires regardless of the shape it sits in.
+          // A fetch / probe whose PORT is an interpolated variable
+          // (`http://127.0.0.1:${port}/health`) dials an on-box service the
+          // code just allocated; exempt on the expression's own `${` port,
+          // server-side files only (a browser bundle can't reach its box).
+          if (!clientFile && DYNAMIC_PORT_RE.test(line.slice(m.index + m[0].length))) continue;
           if (!isNetworkCallSite(before)) {
             const restOfLine = line.slice(m.index + m[0].length);
             if (
@@ -645,8 +702,7 @@ class HardcodedUrlModule extends BaseModule {
               continue;
             }
           }
-          const envOverride = !offRecord && !clientFile && isLoopbackEnvOverride(line.slice(Math.max(0, m.index - 120), m.index), content);
-          issues += this._flag(result, `hardcoded-url:localhost:${rel}:${i + 1}`, {
+          const envOverride = !offRecord && !clientFile && !billingFallback && isLoopbackEnvOverride(line.slice(Math.max(0, m.index - 120), m.index), content);          issues += this._flag(result, `hardcoded-url:localhost:${rel}:${i + 1}`, {
             severity: offRecord || envOverride ? 'info' : 'error',
             file: rel,
             line: i + 1,

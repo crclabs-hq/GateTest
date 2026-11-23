@@ -17,18 +17,90 @@ const { createCallerIndex } = require('../core/caller-index');
 const { isPartialTree } = require('../core/tree-coverage');
 const zlib = require('zlib');
 
+// Every `[receiver.]addEventListener(` in `text`: { index, 1: receiver or undefined, end } where `end` is just past the `(`. Anchored on the
+// literal `addEventListener(` with the receiver chain read backwards: the optional-group regex it replaces
+// (`(?:(ident(?:\.ident)*)\s*\.\s*)?addEventListener\s*\(`) restarted at every position of a long identifier (64 KB took 55 s).
+// Same matches, same `index` (the receiver's first character, else the `addEventListener` itself).
+const LISTENER_CALL_RE = /addEventListener\s*\(/g;
+const IDENT_BODY_CH = /[\w$.]/;
+function addEventListenerCalls(text) {
+  const out = [];
+  const re = new RegExp(LISTENER_CALL_RE.source, 'g');
+  let floor = 0;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const call = { index: m.index, 1: undefined, end: re.lastIndex };
+    let d = m.index;
+    while (d > floor && /\s/.test(text[d - 1])) d--;
+    if (d > floor && text[d - 1] === '.') {
+      let e = d - 1;
+      while (e > floor && /\s/.test(text[e - 1])) e--;
+      let s = e;
+      while (s > floor && IDENT_BODY_CH.test(text[s - 1])) s--;
+      const start = chainStart(text.slice(s, e));
+      if (start >= 0) { call.index = s + start; call[1] = text.slice(s + start, e); }
+    }
+    out.push(call);
+    floor = re.lastIndex;
+  }
+  return out;
+}
+// Offset in `span` (chars of [\w$.]) of the leftmost start of `ident(.ident)*` running to its end, or -1.
+function chainStart(span) {
+  const segs = span.split('.');
+  const valid = (g) => /^[A-Za-z_$]/.test(g);
+  let j = segs.length - 1;
+  while (j >= 0 && valid(segs[j])) j--;
+  let k = j + 1;
+  let off = 0;
+  if (j >= 0) {
+    const partial = segs[j].search(/[A-Za-z_$]/);
+    if (partial >= 0) { k = j; off = partial; }
+  }
+  if (k >= segs.length) return -1;
+  let pos = 0;
+  for (let i = 0; i < k; i++) pos += segs[i].length + 1;
+  return pos + off;
+}
+
 // A pre-paint guard is a few lines that set the theme / mode on <html>
 // (django admin/js/theme.js is 1.7 KB); a script larger than this is doing
 // other work while it blocks the parser.
 const PRE_PAINT_GUARD_MAX_BYTES = 4096;
+
+// Share of the runner's per-module timeout (config._moduleTimeoutMs) this module
+// may spend before it stops reading files and reports the rest as not checked
+// (the pattern of src/modules/cross-file-taint.js). The scan is synchronous, so
+// the runner's own timeout race cannot fire while it runs: only the module can
+// stop itself. Without a budget (direct calls, tests) it runs unmetered.
+const MODULE_BUDGET_SHARE = 0.75;
 class PerformanceModule extends BaseModule {
   constructor() {
     super('performance', 'Performance & Web Vitals Analysis');
   }
 
+  _overModuleBudget() {
+    return this._budgetAt != null && Date.now() > this._budgetAt;
+  }
+
+  /** The files of one scan, in order, stopping at the module budget; the files
+   *  it did not yield are counted in `_notAnalysed` for `performance:not-checked`. */
+  *_within(files) {
+    for (let i = 0; i < files.length; i++) {
+      if (this._overModuleBudget()) {
+        this._notAnalysed += files.length - i;
+        return;
+      }
+      yield files[i];
+    }
+  }
+
   async run(result, config) {
     this._cfg = config; // read by `_absence` (tree coverage, src/core/tree-coverage.js)
     const projectRoot = config.projectRoot;
+    const budgetMs = config && config._moduleTimeoutMs;
+    this._budgetAt = typeof budgetMs === 'number' && budgetMs > 0 ? Date.now() + budgetMs * MODULE_BUDGET_SHARE : null;
+    this._notAnalysed = 0;
     const thresholds = config.config.thresholds;
     const perfConfig = config.getModuleConfig('performance');
 
@@ -47,8 +119,20 @@ class PerformanceModule extends BaseModule {
     // Check for memory leak patterns
     this._checkMemoryLeakPatterns(projectRoot, result);
 
-    // Run Lighthouse if available
-    this._runLighthouse(projectRoot, thresholds, result);
+    // Run Lighthouse if available (a browser launch: not started past the budget)
+    const lighthouseSkipped = this._overModuleBudget();
+    if (!lighthouseSkipped) this._runLighthouse(projectRoot, thresholds, result);
+
+    if (this._notAnalysed > 0 || lighthouseSkipped) {
+      result.addCheck('performance:not-checked', true, {
+        severity: 'info',
+        notChecked: true,
+        message: `Performance scan stopped at its time budget (${Math.round((budgetMs * MODULE_BUDGET_SHARE) / 1000)}s of the module's ${Math.round(budgetMs / 1000)}s): ` +
+          `${this._notAnalysed} file(s) not analysed${lighthouseSkipped ? '; Lighthouse not run' : ''}. Findings cover only the rest.`,
+        notAnalysed: this._notAnalysed,
+        lighthouseSkipped,
+      });
+    }
   }
 
   _checkBundleSize(projectRoot, thresholds, perfConfig, result) {
@@ -119,7 +203,7 @@ class PerformanceModule extends BaseModule {
 
   _checkRenderBlocking(projectRoot, result) {
     const htmlFiles = this._collectFiles(projectRoot, ['.html']);
-    for (const file of htmlFiles) {
+    for (const file of this._within(htmlFiles)) {
       const relPath = repoRelative(projectRoot, file);
       const content = fs.readFileSync(file, 'utf-8');
 
@@ -204,7 +288,7 @@ class PerformanceModule extends BaseModule {
     const imageFiles = this._collectFiles(projectRoot, ['.png', '.jpg', '.jpeg', '.gif', '.bmp']);
     const largeImages = [];
 
-    for (const file of imageFiles) {
+    for (const file of this._within(imageFiles)) {
       // Only images that could be SERVED to a user matter for web
       // performance. Docs screenshots, README art, test fixtures and design
       // sources are not on the request path (flask/fastapi docs images were
@@ -245,7 +329,7 @@ class PerformanceModule extends BaseModule {
 
   _checkLazyLoading(projectRoot, result) {
     const htmlFiles = this._collectFiles(projectRoot, ['.html', '.jsx', '.tsx']);
-    for (const file of htmlFiles) {
+    for (const file of this._within(htmlFiles)) {
       const relPath = repoRelative(projectRoot, file);
       const content = fs.readFileSync(file, 'utf-8');
 
@@ -302,7 +386,7 @@ class PerformanceModule extends BaseModule {
     // and top-level files (/website/app/lib/multi-file-refactor.js).
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/lib\/multi-file-refactor(?:\.[a-z]+)?|website\/app\/for|tests|integrations\/infra)(?:\/|$)/;
     const isExternallyReferenced = this._externalReferenceIndex(projectRoot);
-    for (const file of jsFiles) {
+    for (const file of this._within(jsFiles)) {
       const relPath = repoRelative(projectRoot, file);
       const normalised = relPath.replace(/\\/g, '/');
       if (SCANNER_PATH_RE.test('/' + normalised)) continue;
@@ -584,13 +668,11 @@ class PerformanceModule extends BaseModule {
     };
 
     let count = 0;
-    const re = /(?:([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*)?addEventListener\s*\(/g;
-    let m;
-    while ((m = re.exec(content)) !== null) {
+    for (const m of addEventListenerCalls(content)) {
       // `{ signal }` / `{ signal: c.signal }` in THIS call's argument list —
       // scanned to the matching `)` so a `signal` belonging to some later call
       // cannot exempt this one.
-      if (/\bsignal\b/.test(this._callArgs(content, re.lastIndex - 1))) continue;
+      if (/\bsignal\b/.test(this._callArgs(content, m.end - 1))) continue;
       if (isDisposable(m[1])) continue;
       const lineStart = content.lastIndexOf('\n', m.index) + 1;
       const head = content.slice(lineStart, m.index);
@@ -606,8 +688,8 @@ class PerformanceModule extends BaseModule {
       // A TypeScript method signature (`addEventListener(type: "open",
       // listener: () => void): void;` in an interface) declares, not calls.
       if (!m[1] && /^\s*$/.test(head)) {
-        const args = this._callArgs(content, re.lastIndex - 1);
-        const after = content.slice(re.lastIndex + args.length + 1, re.lastIndex + args.length + 5);
+        const args = this._callArgs(content, m.end - 1);
+        const after = content.slice(m.end + args.length + 1, m.end + args.length + 5);
         if (/^\s*:/.test(after)) continue;
       }
       count++;

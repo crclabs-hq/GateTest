@@ -62,6 +62,7 @@
 const fs = require('fs');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
+const { reasonedMarkerAt } = require('../core/inline-markers');
 const { HARNESS_DIR_RE } = require('../core/scan-scope');
 
 // Excludes beyond BaseModule._collectFiles' defaults (KI #104).
@@ -161,6 +162,55 @@ function statementText(lines, i) {
 function isSetBasedStatement(lines, i) {
   const text = statementText(lines, i);
   return /\binArray\s*\(|=\s*ANY\s*\(|\bwhereIn\s*\(|\bIN\s*\(|\.values\s*\(\s*[\w$.]+(?:\.slice\([^)]*\))?\s*\)/i.test(text);
+}
+
+// What the loop's OWN iterable expression says about how many times it runs.
+// 'bounded' only on evidence in that expression: a literal array, a literal
+// object's keys, or a literal `.limit(N)` / `.slice(0, N)` / `.take(N)` with
+// N <= 100. 'unknown' keeps today's blocking verdict. Request-scaled sources
+// (`req.body`, `params`, `query`) are never bounded by where the file lives.
+const BOUND_MAX = 100;
+const REQUEST_SCALED_RE = /\b(?:req|request|ctx|c)\s*\.\s*(?:body|params|query|json|req)\b|\b(?:body|params|searchParams)\b/;
+function loopIterable(masked, loop) {
+  const header = masked.slice(loop.headerStart, loop.start + 1).join('\n');
+  const forOf = /\bfor\s*(?:await\s*)?\(\s*(?:const|let|var)\s+[^;]*?\s+(?:of|in)\s+/.exec(header);
+  if (forOf) {
+    let depth = 1;
+    let at = forOf.index + forOf[0].length;
+    const from = at;
+    for (; at < header.length && depth > 0; at += 1) {
+      if (header[at] === '(') depth += 1;
+      else if (header[at] === ')') depth -= 1;
+    }
+    return header.slice(from, at - 1);
+  }
+  const cb = /\.(?:map|forEach|filter|reduce|some|every|flatMap)\s*\(/.exec(header);
+  if (!cb) return null;
+  const before = header.slice(0, cb.index);
+  if (before.trim()) return before;
+  const prior = masked.slice(Math.max(0, loop.headerStart - 4), loop.headerStart).join('\n');
+  return prior.slice(prior.lastIndexOf(';') + 1);
+}
+function iterableEvidence(masked, loop, rel) {
+  const it = loopIterable(masked, loop);
+  // A loop with no iterable (while, for(;;), do) has no evidence of a bound.
+  if (it == null) return 'unknown';
+  if (REQUEST_SCALED_RE.test(it)) return 'unknown';
+  // A spread pulls in a collection of unknown size, array or object alike.
+  if (/\.\.\./.test(it)) return 'unknown';
+  // The limit must be on the FINAL expression, not somewhere in the chain.
+  const lim = /\.(?:limit|take)\s*\(\s*(\d+)\s*\)[\s)]*$|\.slice\s*\(\s*0\s*,\s*(\d+)\s*\)[\s)]*$/.exec(it);
+  if (lim && Number(lim[1] || lim[2]) <= BOUND_MAX) return 'bounded';
+  if (/^\s*\(?\s*\[/.test(it) && /\]\s*\)?\s*$/.test(it)) return 'bounded';
+  if (/^\s*Object\.(?:keys|values|entries)\s*\(\s*\{[^]*\}\s*\)\s*$/.test(it)) return 'bounded';
+  if (/^scripts\//.test(rel.replace(/\\/g, '/'))) return 'bounded';
+  return 'unknown';
+}
+// Bounded only if EVERY enclosing loop is: one unknown or unbounded ancestor
+// (a pagination `while`, a loop over all users) keeps the verdict blocking.
+function allLoopsBounded(ranges, lineIdx, masked, rel) {
+  const loops = ranges.filter((r) => !r.barrier && r.start < lineIdx && lineIdx <= r.end);
+  return loops.length > 0 && loops.every((r) => iterableEvidence(masked, r, rel) === 'bounded');
 }
 
 class NPlusOneModule extends BaseModule {
@@ -295,7 +345,21 @@ class NPlusOneModule extends BaseModule {
       // prisma's 25 were `db.public.X.create(…)` in test setup. SCOPE
       // changes the severity, never the report — the finding still prints.
       const isHarness = this._isTestPath(rel) || HARNESS_DIR_RE.test(rel.replace(/\\/g, '/'));
-      const severity = isHarness || opaque || constantList ? 'warning' : 'error';
+      const boundedSet = allLoopsBounded(loopRanges, i, masked, rel);
+      // `// n-plus-one-ok: <reason>` on the line or a comment line above vouches for this
+      // line only; a bare marker suppresses nothing and is itself a warning.
+      const ok = reasonedMarkerAt('n-plus-one-ok', lines, i, masked);
+      if (ok.state === 'reasoned') continue;
+      if (ok.state === 'bare') {
+        issues += this._flag(result, `n-plus-one:ok-no-reason:${rel}:${ok.line}`, {
+          severity: 'warning',
+          file: rel,
+          line: ok.line,
+          message: `${rel}:${ok.line} \`n-plus-one-ok\` needs a reason (\`// n-plus-one-ok: <why this loop is bounded>\`); a bare marker suppresses nothing`,
+          suggestion: 'Write the reason after a colon, or batch the query',
+        });
+      }
+      const severity = isHarness || opaque || constantList || boundedSet ? 'warning' : 'error';
       const why = opaque
         ? `executes a pre-built statement per iteration (loop opens at line ${loop.headerStart + 1}) — a statement list being replayed is not an N+1, a per-row lookup is; the line cannot tell which, so verify`
         : `database query inside a loop body (loop opens at line ${loop.headerStart + 1}) — every iteration hits the database, producing an N+1 pattern that is fast in staging and slow in prod`;
@@ -308,7 +372,8 @@ class NPlusOneModule extends BaseModule {
         ...(isHarness ? { harness: true } : {}),
         ...(opaque ? { opaque: true } : {}),
         ...(constantList ? { constantList: true } : {}),
-        message: `${rel}:${i + 1} ${why}${isHarness ? ' (test/benchmark harness — warning, not a verdict)' : ''}${constantList ? ' (the loop is over a constant list fixed in source, so the count does not grow with data — warning)' : ''}`,
+        ...(boundedSet ? { boundedSet: true } : {}),
+        message: `${rel}:${i + 1} ${why}${isHarness ? ' (test/benchmark harness — warning, not a verdict)' : ''}${constantList ? ' (the loop is over a constant list fixed in source, so the count does not grow with data — warning)' : ''}${boundedSet ? ' (the loop iterable is bounded in source: a literal collection, a literal limit of at most 100, or an offline script — warning)' : ''}`,
         suggestion: 'Batch: collect the IDs first and issue one query (e.g. `prisma.user.findMany({ where: { id: { in: ids } } })`), or wrap with `await Promise.all(list.map(async (x) => ...))` to run queries in parallel. For write-heavy loops, use a bulk insert / `createMany`.',
       });
     }

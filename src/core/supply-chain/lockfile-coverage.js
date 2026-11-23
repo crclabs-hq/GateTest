@@ -1,0 +1,86 @@
+/**
+ * What the OSV lookup (src/modules/cve-feed.js) can and cannot read, stated.
+ *
+ * One definition of three things, so the module never answers "No lockfile found" about a repo
+ * that has one (measured 2026-11-22 on 20 public repos: 11 had a lockfile and read as skipped):
+ *   - READ_LOCKFILES: file names whose packages are looked up (the extractors are
+ *     `lockfilePackages` in ./policy.js, the one lockfile reader; this file only names them);
+ *   - UNREAD_LOCKFILES: lockfile formats that exist but are not read yet, each reported
+ *     NOT CHECKED with "lockfile format <name> is not read yet";
+ *   - manifests: a dependency manifest with no readable lockfile is NOT CHECKED, and only a
+ *     tree with no dependency manifest at all is "not applicable".
+ * Pure functions over a file list and a reader; no walk of its own.
+ */
+'use strict';
+
+const path = require('path');
+
+const READ_LOCKFILES = [
+  'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'poetry.lock', 'uv.lock',
+  'composer.lock', 'go.sum', 'Cargo.lock', 'Gemfile.lock', 'requirements.txt',
+];
+
+/** Lockfile formats seen in repositories that this module has no reader for. */
+const UNREAD_LOCKFILES = [
+  'bun.lockb', 'npm-shrinkwrap.json', 'Pipfile.lock', 'pdm.lock', 'gradle.lockfile', 'pubspec.lock',
+  'mix.lock', 'Podfile.lock', 'packages.lock.json', 'Package.resolved', 'conan.lock',
+];
+
+/** File extensions the one project walk is asked for (lockfiles and manifests). */
+const WALK_EXTENSIONS = ['.json', '.lock', '.lockb', '.lockfile', '.yaml', '.sum', '.txt', '.toml', '.xml', '.gradle', '.kts', '.mod', '.resolved', ''];
+
+/** Ecosystem (as the OSV query names it) -> how a manifest of that family declares dependencies. */
+const FAMILIES = [
+  { ecosystem: 'npm', label: 'npm', match: (b) => b === 'package.json', declares: (t) => npmDeclares(t) },
+  { ecosystem: 'PyPI', label: 'PyPI', match: (b) => /^requirements[^/]*\.txt$/.test(b) || b === 'pyproject.toml' || b === 'Pipfile',
+    declares: (t, b) => (b === 'pyproject.toml' ? /\bdependencies\s*=/.test(t) : b === 'Pipfile' ? /^\[packages\]/m.test(t) : /^\s*[A-Za-z0-9]/m.test(t)) },
+  { ecosystem: 'Go', label: 'Go', match: (b) => b === 'go.mod', declares: (t) => /^\s*require\b/m.test(t) },
+  { ecosystem: 'crates.io', label: 'Rust', match: (b) => b === 'Cargo.toml', declares: (t) => /^\[(?:workspace\.|dev-|build-)?dependencies/m.test(t) },
+  { ecosystem: 'RubyGems', label: 'Ruby', match: (b) => b === 'Gemfile', declares: (t) => /^\s*gem\s+['"]/m.test(t) },
+  { ecosystem: 'Packagist', label: 'PHP', match: (b) => b === 'composer.json', declares: (t) => /"require(?:-dev)?"\s*:\s*\{\s*"/.test(t) },
+  { ecosystem: 'Maven', label: 'Java', match: (b) => b === 'pom.xml' || /^build\.gradle(\.kts)?$/.test(b), declares: () => true, unreadable: true },
+];
+
+function npmDeclares(text) {
+  try {
+    const pkg = JSON.parse(text);
+    return ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
+      .some((k) => pkg[k] && typeof pkg[k] === 'object' && Object.keys(pkg[k]).length > 0);
+  } catch { return true; } // an unparseable manifest is not proof it declares nothing
+}
+
+const rel = (root, file) => path.relative(root, file).split(path.sep).join('/');
+
+/**
+ * @param {string} root      scanned project root
+ * @param {string[]} files   absolute paths from the one project walk
+ * @param {object[]} deps    pinned dependencies already read ({ ecosystem, ... })
+ * @param {(file: string) => string|null} read  reads a file's text, null when unreadable
+ * @returns {{ unreadFormats: {path:string,name:string}[], noLockfile: {label:string,manifests:string[]}[], hasManifest: boolean, hasLockfile: boolean }}
+ */
+function lockfileCoverage(root, files, deps, read) {
+  const unreadFormats = [];
+  const byEcosystem = new Set(deps.map((d) => d.ecosystem));
+  const manifests = new Map(); // ecosystem -> relative manifest paths that declare dependencies
+  let hasLockfile = false;
+  for (const f of files) {
+    const base = path.basename(f);
+    if (UNREAD_LOCKFILES.includes(base)) { unreadFormats.push({ path: rel(root, f), name: base }); hasLockfile = true; continue; }
+    if (READ_LOCKFILES.includes(base) && base !== 'requirements.txt') hasLockfile = true;
+    for (const fam of FAMILIES) {
+      if (!fam.match(base)) continue;
+      const text = fam.unreadable ? '' : read(f);
+      if (text === null || !fam.declares(text, base)) continue;
+      if (!manifests.has(fam.ecosystem)) manifests.set(fam.ecosystem, []);
+      manifests.get(fam.ecosystem).push(rel(root, f));
+    }
+  }
+  const noLockfile = [];
+  for (const fam of FAMILIES) {
+    const found = manifests.get(fam.ecosystem);
+    if (found && !byEcosystem.has(fam.ecosystem)) noLockfile.push({ label: fam.label, manifests: found.sort() });
+  }
+  return { unreadFormats, noLockfile, hasManifest: manifests.size > 0, hasLockfile };
+}
+
+module.exports = { READ_LOCKFILES, UNREAD_LOCKFILES, WALK_EXTENSIONS, lockfileCoverage };

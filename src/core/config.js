@@ -148,6 +148,7 @@ const DEFAULT_CONFIG = {
       // interactive bar on a large tree.
       'security',
       'dependencies',
+      'cveFeed',
       'dockerfile',
       'ciSecurity',
       'shell',
@@ -207,6 +208,7 @@ const DEFAULT_CONFIG = {
       'dataIntegrity',
       'documentation',
       'dependencies',
+      'cveFeed',
       'sbom',
       'dockerfile',
       'ciSecurity',
@@ -313,6 +315,7 @@ const DEFAULT_CONFIG = {
       'dataIntegrity',
       'documentation',
       'dependencies',
+      'cveFeed',
       'dockerfile',
       'ciSecurity',
       'shell',
@@ -701,7 +704,6 @@ const DEFAULT_CONFIG = {
   // Reporting
   reporting: {
     outputDir: DEFAULT_REPORT_DIR, // one definition: src/core/report-paths.js
-    formats: ['json', 'html', 'console'],
     retainReports: 30,   // days
     timestamped: true,
     // --no-artifacts / GATETEST_NO_ARTIFACTS=1 (complaint C22): suppress
@@ -965,7 +967,7 @@ const KNOWN_ROOT_KEYS = new Set([
 
 class GateTestConfig {
   constructor(projectRoot) {
-    this.projectRoot = projectRoot || process.cwd();
+    this.projectRoot = path.resolve(projectRoot || process.cwd()); // absolute: one root, however it was written
     this.configPath = path.join(this.projectRoot, '.gatetest', 'config.json');
     this.config = this._loadConfig();
     this._applyArtifactEnvOverrides();
@@ -994,6 +996,7 @@ class GateTestConfig {
     if (process.env[ENV_REPORT_DIR]) {
       this.config.reporting.outputDir = process.env[ENV_REPORT_DIR];
     }
+    // opt-out-switch: 2026-11-19 a restriction, the feature stays ON unless set (class on); docs/ops/FEATURE-SWITCHES.md
     if (process.env[ENV_NO_ARTIFACTS] === '1') {
       this.config.reporting.noArtifacts = true;
     }

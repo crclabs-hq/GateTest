@@ -142,7 +142,6 @@ const EXEMPT_SITES = [
   ["src/modules/agentic.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
   ["src/modules/ai-review.js", "https.request(", "options", VENDOR, 1],
   ["src/modules/architecture-drift.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
-  ["src/modules/cve-feed.js", "fetch(", "url", 'OSV batch endpoint constant (OSV_BATCH_URL)', 1],
   ["src/modules/fake-fix-detector.js", "https.request(", "options", VENDOR, 1],
   ["src/modules/intent-verification.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
   ["src/modules/regression-predictor.js", "https.request(", "{ hostname: anthropicEndpoint().hostname, port: anthropicEnd", VENDOR, 1],
@@ -161,7 +160,6 @@ const EXEMPT_SITES = [
   ["website/app/api/github/admin-callback/route.ts", "https.request(", "options", VENDOR, 1],
   ["website/app/lib/health-deep.ts", "fetch(", "url", OPERATOR, 1],
   ["website/app/api/scan/ci-fix/route.ts", "fetch(", "`${GH_API}/repos/${GATETEST_REPO}/actions/workflows/${REMOTE", VENDOR, 1],
-  ["website/app/api/scan/fix/route.ts", "https.request(", "options", VENDOR, 1],
   ["website/app/api/scan/fix/route.ts", "fetch(", "anthropicApiUrl()", VENDOR, 1],
   ["website/app/api/scan/fix/stream/route.ts", "fetch(", "innerUrl", OWN, 1],
   ["website/app/api/scan/fleet/route.ts", "fetch(", "`${baseUrl}/api/scan/run`", OWN, 1],
@@ -185,6 +183,7 @@ const EXEMPT_SITES = [
   ["website/app/lib/admin-fetch.ts", "fetch(", "endpoint", CLIENT, 1],
   ["website/app/lib/billing-portal.js", "https.request(", "{ hostname: 'api.stripe.com', port: 443, path, method, heade", VENDOR, 1],
   ["website/app/lib/full-report-auth-core.js", "https.request(", "{ hostname: 'api.stripe.com', port: 443, path: `/v1/checkout", VENDOR, 1],
+  ["website/app/lib/full-report-auth-core.js", "https.request(", "{ hostname: 'api.stripe.com', port: 443, path, method: 'GET'", VENDOR, 1],
   ["website/app/lib/github-app.ts", "https.request(", "options", VENDOR, 1],
   ["website/app/lib/gluecron-client.ts", "fetch(", "url", OPERATOR, 1],
   ["website/app/lib/mail-transport.js", "https.request(", "{ hostname: target.hostname, port: target.port || 443, path:", OPERATOR, 1],
@@ -199,7 +198,6 @@ const EXEMPT_SITES = [
   ["website/app/lib/vercel-analytics-client.js", "fetch(", "`${VERCEL_API_BASE}/v1/deployments/${dep.uid}/events?${event", VENDOR, 1],
   ["website/app/lib/vercel-analytics-client.js", "fetch(", "`${VERCEL_API}/v1/web-analytics/vitals?${params}`", VENDOR, 1],
   ["website/app/lib/vercel-analytics-client.js", "fetch(", "`${VERCEL_API}/v6/deployments?${params}`", VENDOR, 1],
-  ["website/app/score/[owner]/[repo]/page.tsx", "fetch(", "`${base}/api/score?owner=${owner}&repo=${repo}${host ? `&hos", OWN, 1],
 
 ];
 

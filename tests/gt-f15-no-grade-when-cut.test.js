@@ -11,7 +11,12 @@
  * grade would also pass if the code withheld every grade.
  */
 
-const { describe, it } = require('node:test');
+const { describe, it, beforeEach, afterEach } = require('node:test');
+const ledger = require('./helpers/schema-ledger');
+
+// The badge's visibility gate asks the migration ledger for 0009 (scan_history.visibility, repo_visibility_marks).
+beforeEach(() => ledger.at(9));
+afterEach(() => ledger.reset());
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
@@ -208,9 +213,9 @@ describe('host callbacks never headline a fallback or a cut as Passed', () => {
     assert.doesNotMatch(headline(comment(r)), /Passed/);
     assert.match(headline(comment(r)), /Partial scan, not a pass — engine fallback, 2 findings, none blocking/);
   });
-  it('engine fallback: the Gluecron payload says partial, keeps the receiver status', () => {
+  it('engine fallback: the Gluecron payload says partial, and its status is "error", never "passed"', () => {
     const p = buildGluecronPayload({ repository: 'o/r', sha: 'abc', ref: 'refs/heads/main', scanResult: fallback() });
-    assert.equal(p.status, 'passed');
+    assert.equal(p.status, 'error');
     assert.match(p.summary, /^Partial scan, not a pass: the full engine was unavailable/);
     assert.doesNotMatch(p.summary, /modules? passed/);
   });
@@ -223,7 +228,9 @@ describe('host callbacks never headline a fallback or a cut as Passed', () => {
       assert.match(headline(comment(r)), /Partial scan, not a pass — 1 of 4 modules ran/);
       assert.doesNotMatch(comment(r), /All checks passed|Grade/);
       assert.match(buildDescription(r, 'strict'), /^Partial — 1 of 4 modules ran/);
-      assert.match(buildGluecronPayload({ repository: 'o/r', sha: 'abc', scanResult: r }).summary, /^◐ Partial: 1 of 4 modules ran/);
+      const g = buildGluecronPayload({ repository: 'o/r', sha: 'abc', scanResult: r });
+      assert.match(g.summary, /^◐ Partial: 1 of 4 modules ran/);
+      assert.equal(g.status, 'error', 'a cut run is never "passed" to the merge gate');
     }
   });
   it('controls: a full clean scan is still "All checks passed" / "N modules passed"', () => {
@@ -275,7 +282,9 @@ describe('the two badge routes never render a letter for a cut scan', () => {
   class FakeResponse { constructor(body, init) { this.body = body; this.init = init; } }
   const nextServer = { NextResponse: FakeResponse, NextRequest: class {} };
   const badgeSvg = () => loadTsRoute('app/lib/badge-svg.ts');
-  const dbWith = (rows) => ({ getDb: () => async () => rows });
+  // Both queries a badge sends (the public-visibility gate on scan_history, then `scans`) get these rows;
+  // the repository counts as public so the stored-score behaviour under test is what is exercised.
+  const dbWith = (rows) => ({ getDb: () => async () => rows.map((r) => ({ visibility: 'public', repo_url: 'https://github.com/o/r', ...r })) });
 
   function ownerRepoGet(rows) {
     const route = loadTsRoute('app/badge/[owner]/[repo]/route.ts', {

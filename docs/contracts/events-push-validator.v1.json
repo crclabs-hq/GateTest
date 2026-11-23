@@ -1,0 +1,1252 @@
+{
+  "contract": "events-push-validator",
+  "version": 1,
+  "generatedBy": "scripts/generate-events-push-contract.js",
+  "note": "Measured by running the real validator on each probe; do not edit by hand. Refused bodies are HTTP 400 with error \"malformed: <error>\".",
+  "provenance": {
+    "sourceFile": "website/app/lib/events-push.js",
+    "sourceBlobSha": "f3786bef6b98a4a9c0aa7c2e6dc09eb6e42b1bfd"
+  },
+  "limits": {
+    "supersedesMaxLen": 200,
+    "reasonMaxLen": 32
+  },
+  "probeCount": 63,
+  "probes": [
+    {
+      "field": "shape",
+      "label": "body is not an object (null)",
+      "input": null,
+      "verdict": "refused",
+      "error": "body must be a JSON object"
+    },
+    {
+      "field": "shape",
+      "label": "body is not an object (string)",
+      "input": "x",
+      "verdict": "refused",
+      "error": "body must be a JSON object"
+    },
+    {
+      "field": "shape",
+      "label": "signal bus shape, minimal",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "eventId",
+      "label": "missing eventId, with eventType (not legacy, refused)",
+      "input": {
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "refused",
+      "error": "eventId is required"
+    },
+    {
+      "field": "eventId",
+      "label": "empty eventId, with eventType",
+      "input": {
+        "eventId": "",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "refused",
+      "error": "eventId is required"
+    },
+    {
+      "field": "eventId",
+      "label": "non-string eventId, with eventType",
+      "input": {
+        "eventId": 7,
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "refused",
+      "error": "eventId is required"
+    },
+    {
+      "field": "eventId",
+      "label": "eventId without eventType: legacy, sender id kept, eventType added",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "eventId",
+      "label": "neither eventId nor eventType: legacy, eventId derived",
+      "input": {
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "c3ca4dc4-e8cf-a4eb-bf1a-88b6d432ab06",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "eventId",
+      "label": "empty eventId without eventType: eventId derived",
+      "input": {
+        "eventId": "",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "c3ca4dc4-e8cf-a4eb-bf1a-88b6d432ab06",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "eventId",
+      "label": "non-string eventId without eventType (refused)",
+      "input": {
+        "eventId": 7,
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "refused",
+      "error": "eventId is required"
+    },
+    {
+      "field": "eventType",
+      "label": "wrong eventType",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "refused",
+      "error": "eventType must be 'push.received'"
+    },
+    {
+      "field": "eventType",
+      "label": "empty eventType: legacy, eventType added",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "repository",
+      "label": "owner/name",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "owner/name",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "owner/name",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "repository",
+      "label": "no slash",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "name",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "refused",
+      "error": "repository must be 'owner/name'"
+    },
+    {
+      "field": "repository",
+      "label": "two slashes",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "a/b/c",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "refused",
+      "error": "repository must be 'owner/name'"
+    },
+    {
+      "field": "repository",
+      "label": "non-string",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": 5,
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "refused",
+      "error": "repository must be 'owner/name'"
+    },
+    {
+      "field": "sha",
+      "label": "uppercase sha: accepted, lowercased on legacy shape only",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "repository": "o/r",
+        "sha": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "sha",
+      "label": "uppercase sha with eventType: accepted, kept as sent",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "sha",
+      "label": "39 hex",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "refused",
+      "error": "sha must be a 40-hex string"
+    },
+    {
+      "field": "sha",
+      "label": "41 hex",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "refused",
+      "error": "sha must be a 40-hex string"
+    },
+    {
+      "field": "sha",
+      "label": "non-hex",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "gggggggggggggggggggggggggggggggggggggggg",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "refused",
+      "error": "sha must be a 40-hex string"
+    },
+    {
+      "field": "sha",
+      "label": "non-string",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": 5,
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "refused",
+      "error": "sha must be a 40-hex string"
+    },
+    {
+      "field": "ref",
+      "label": "missing ref",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "refused",
+      "error": "ref is required"
+    },
+    {
+      "field": "ref",
+      "label": "empty ref",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "refused",
+      "error": "ref is required"
+    },
+    {
+      "field": "pullRequestNumber",
+      "label": "absent: null",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "pullRequestNumber",
+      "label": "null",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "pullRequestNumber": null
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "pullRequestNumber",
+      "label": "integer",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "pullRequestNumber": 7
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": 7,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "pullRequestNumber",
+      "label": "zero",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "pullRequestNumber": 0
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": 0,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "pullRequestNumber",
+      "label": "numeric string, coerced with Number()",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "pullRequestNumber": "7"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": 7,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "pullRequestNumber",
+      "label": "negative",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "pullRequestNumber": -1
+      },
+      "verdict": "refused",
+      "error": "pullRequestNumber must be an integer or null"
+    },
+    {
+      "field": "pullRequestNumber",
+      "label": "fraction",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "pullRequestNumber": 1.5
+      },
+      "verdict": "refused",
+      "error": "pullRequestNumber must be an integer or null"
+    },
+    {
+      "field": "pullRequestNumber",
+      "label": "non-numeric string",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "pullRequestNumber": "x"
+      },
+      "verdict": "refused",
+      "error": "pullRequestNumber must be an integer or null"
+    },
+    {
+      "field": "pullRequestNumber",
+      "label": "empty string coerces to 0",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "pullRequestNumber": ""
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": 0,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "baseSha",
+      "label": "absent: null",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "baseSha",
+      "label": "valid",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "baseSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "baseSha",
+      "label": "uppercase: lowercased",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "baseSha": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "baseSha",
+      "label": "null",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "baseSha": null
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "baseSha",
+      "label": "short",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "baseSha": "abc"
+      },
+      "verdict": "refused",
+      "error": "baseSha must be a 40-hex string when present"
+    },
+    {
+      "field": "baseSha",
+      "label": "non-string",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "baseSha": 5
+      },
+      "verdict": "refused",
+      "error": "baseSha must be a 40-hex string when present"
+    },
+    {
+      "field": "baseSha",
+      "label": "all-zero is refused (branch creation omits it)",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "baseSha": "0000000000000000000000000000000000000000"
+      },
+      "verdict": "refused",
+      "error": "baseSha must be omitted on branch creation, not all-zero"
+    },
+    {
+      "field": "emittedAt",
+      "label": "missing, with eventType",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main"
+      },
+      "verdict": "refused",
+      "error": "emittedAt is required"
+    },
+    {
+      "field": "emittedAt",
+      "label": "empty, with eventType",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": ""
+      },
+      "verdict": "refused",
+      "error": "emittedAt is required"
+    },
+    {
+      "field": "emittedAt",
+      "label": "non-string",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": 5
+      },
+      "verdict": "refused",
+      "error": "emittedAt is required"
+    },
+    {
+      "field": "emittedAt",
+      "label": "legacy body without emittedAt: filled with the receive time (output elided)",
+      "input": {
+        "repository": "o/r",
+        "ref": "refs/heads/main",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "source": "gluecron",
+        "mode": "async"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "c3ca4dc4-e8cf-a4eb-bf1a-88b6d432ab06",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "<receive time, ISO-8601>",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "supersedes",
+      "label": "absent: null",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "supersedes",
+      "label": "valid",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "supersedes": "evt-1"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": "evt-1",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "supersedes",
+      "label": "200 chars (max)",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "supersedes": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "supersedes",
+      "label": "201 chars",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "supersedes": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+      },
+      "verdict": "refused",
+      "error": "supersedes must be a non-empty string of at most 200 chars when present"
+    },
+    {
+      "field": "supersedes",
+      "label": "empty string",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "supersedes": ""
+      },
+      "verdict": "refused",
+      "error": "supersedes must be a non-empty string of at most 200 chars when present"
+    },
+    {
+      "field": "supersedes",
+      "label": "non-string",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "supersedes": 5
+      },
+      "verdict": "refused",
+      "error": "supersedes must be a non-empty string of at most 200 chars when present"
+    },
+    {
+      "field": "reason",
+      "label": "absent: null",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "reason",
+      "label": "merge_gate",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "reason": "merge_gate"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": "merge_gate"
+      }
+    },
+    {
+      "field": "reason",
+      "label": "mixed case: lowercased",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "reason": "ReRequest"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": "rerequest"
+      }
+    },
+    {
+      "field": "reason",
+      "label": "32 chars (max)",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+      }
+    },
+    {
+      "field": "reason",
+      "label": "33 chars",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"
+      },
+      "verdict": "refused",
+      "error": "reason must be a word of at most 32 characters (letters, digits, \"_\", \".\" or \"-\") when present"
+    },
+    {
+      "field": "reason",
+      "label": "leading underscore",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "reason": "_x"
+      },
+      "verdict": "refused",
+      "error": "reason must be a word of at most 32 characters (letters, digits, \"_\", \".\" or \"-\") when present"
+    },
+    {
+      "field": "reason",
+      "label": "space inside",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "reason": "a b"
+      },
+      "verdict": "refused",
+      "error": "reason must be a word of at most 32 characters (letters, digits, \"_\", \".\" or \"-\") when present"
+    },
+    {
+      "field": "reason",
+      "label": "empty string",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "reason": ""
+      },
+      "verdict": "refused",
+      "error": "reason must be a word of at most 32 characters (letters, digits, \"_\", \".\" or \"-\") when present"
+    },
+    {
+      "field": "reason",
+      "label": "non-string",
+      "input": {
+        "eventId": "11111111-2222-3333-4444-555555555555",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "reason": 5
+      },
+      "verdict": "refused",
+      "error": "reason must be a word of at most 32 characters (letters, digits, \"_\", \".\" or \"-\") when present"
+    },
+    {
+      "field": "legacy",
+      "label": "gate.ts shape, no eventId: derived eventId, defaults filled",
+      "input": {
+        "repository": "o/r",
+        "ref": "refs/heads/main",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "source": "gluecron",
+        "mode": "async"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "c3ca4dc4-e8cf-a4eb-bf1a-88b6d432ab06",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": null,
+        "emittedAt": "<receive time, ISO-8601>",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "legacy",
+      "label": "gate.ts shape with baseSha (uppercase lowercased)",
+      "input": {
+        "repository": "o/r",
+        "ref": "refs/heads/main",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "source": "gluecron",
+        "mode": "async",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "baseSha": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "065416a5-74b9-d4bb-604d-e1fc07eb54ba",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "supersedes": null,
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": null,
+        "reason": null
+      }
+    },
+    {
+      "field": "legacy",
+      "label": "legacy keeps reason, supersedes and defaultBranch",
+      "input": {
+        "repository": "o/r",
+        "ref": "refs/heads/main",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "source": "gluecron",
+        "mode": "async",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "reason": "merge_gate",
+        "supersedes": "evt-1",
+        "defaultBranch": "main"
+      },
+      "verdict": "accepted",
+      "normalised": {
+        "eventId": "c3ca4dc4-e8cf-a4eb-bf1a-88b6d432ab06",
+        "eventType": "push.received",
+        "repository": "o/r",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ref": "refs/heads/main",
+        "pullRequestNumber": null,
+        "baseSha": null,
+        "supersedes": "evt-1",
+        "emittedAt": "2026-01-01T00:00:00.000Z",
+        "defaultBranch": "main",
+        "reason": "merge_gate"
+      }
+    },
+    {
+      "field": "legacy",
+      "label": "legacy repository not a string stays untouched (refused)",
+      "input": {
+        "repository": 5,
+        "ref": "refs/heads/main",
+        "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "source": "gluecron",
+        "mode": "async"
+      },
+      "verdict": "refused",
+      "error": "eventId is required"
+    }
+  ]
+}

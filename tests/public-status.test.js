@@ -46,7 +46,7 @@ function healthy(overrides = {}) {
   return {
     now: NOW,
     build: { version: '1.61.1', commit: 'e101d517abcdef0123456789abcdef0123456789', builtAt: '2026-09-15T01:00:00Z' },
-    readiness: { ready: true, missing_required: [], missing_important: [], invalid_placeholders: [], stripe: { mode: 'live' } },
+    readiness: { ready: true, healthReasons: [], healthNotes: [], missing_required: [], missing_important: [], invalid_placeholders: [], stripe: { mode: 'live' } },
     queue: { queued: 2, running: 1, done: 500, dead: 0, oldest_queued_age_s: 40, recent: REC_OK },
     worker: { lastActivityAt: '2026-09-16T09:58:00Z' },
     webhooks: { configured: true, lastDeliveryAt: '2026-09-16T09:57:00Z' },
@@ -123,6 +123,40 @@ describe('Hosted scans — queue posture', () => {
   it('the detail carries the counts a customer can act on, and nothing else', () => {
     const c = byName(summarisePublicStatus(healthy({ queue: { queued: 4, running: 2, dead: 0, oldest_queued_age_s: 10, recent: REC_OK } })), 'Hosted scans');
     assert.match(c.detail, /^4 queued, 2 running, none stuck; 7 scans completed in the last 24 h, none dead-lettered; last completed scan at 2026-09-16T09:00:00\.000Z; last dead letter at never\.$/);
+  });
+
+  it('queue field: counts from the readings, prose unchanged; missing readings → null, never zeros', () => {
+    const input = { queued: 4, running: 2, dead: 0, oldest_queued_age_s: 10, recent: REC_OK };
+    const c = byName(summarisePublicStatus(healthy({ queue: input })), 'Hosted scans');
+    assert.deepStrictEqual(c.queue, { queued: 4, running: 2, anyStuck: false });
+    assert.match(c.detail, /^4 queued, 2 running, none stuck; 7 scans completed in the last 24 h/);
+    const stale = byName(summarisePublicStatus(healthy({ queue: { ...input, oldest_queued_age_s: QUEUE_STALE_SECONDS + 1 } })), 'Hosted scans');
+    assert.strictEqual(stale.queue.anyStuck, true);
+    for (const bad of [{ error: 'x' }, { queued: 'a', running: 1, dead: 0 }, { queued: 1, running: 1, dead: 0, oldest_queued_age_s: null }, { ...input, recent: { checked: false, reason: 'x' } }, null]) {
+      const u = byName(summarisePublicStatus(healthy({ queue: bad })), 'Hosted scans');
+      assert.strictEqual(u.queue, null);
+    }
+  });
+
+  it('queue field and prose agree on the same input', () => {
+    const c = byName(summarisePublicStatus(healthy({ queue: { queued: 9, running: 3, dead: 0, oldest_queued_age_s: 5, recent: { ...REC_OK, done: 41 } } })), 'Hosted scans');
+    const m = c.detail.match(/^(\d+) queued, (\d+) running, none stuck; (\d+) scans completed/);
+    assert.deepStrictEqual([c.queue.queued, c.queue.running], [Number(m[1]), Number(m[2])]);
+  });
+
+  it('queue field: work queued with the age key absent → null, never anyStuck false; nothing queued needs no age', () => {
+    const absent = { queued: 3, running: 1, dead: 0, recent: REC_OK };
+    assert.strictEqual(byName(summarisePublicStatus(healthy({ queue: absent })), 'Hosted scans').queue, null);
+    const idle = { queued: 0, running: 1, dead: 0, recent: REC_OK };
+    assert.deepStrictEqual(byName(summarisePublicStatus(healthy({ queue: idle })), 'Hosted scans').queue, { queued: 0, running: 1, anyStuck: false });
+  });
+
+  it('queue field: a throwing Hosted scans mapper → unknown with queue null (the key is still there)', () => {
+    const boom = { get queued() { throw new Error('boom'); }, running: 1, dead: 0, recent: REC_OK };
+    const c = byName(summarisePublicStatus(healthy({ queue: boom })), 'Hosted scans');
+    assert.strictEqual(c.state, 'unknown');
+    assert.ok('queue' in c);
+    assert.strictEqual(c.queue, null);
   });
 
   it('queue reading errored → unknown, with the generic sentence (no error text)', () => {

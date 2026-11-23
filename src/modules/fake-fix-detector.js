@@ -21,6 +21,7 @@
  */
 
 const BaseModule = require('./base-module');
+const { failureDetails, diagnosticText } = require('../core/diagnostic');
 const { marker } = require('../core/inline-markers');
 const { resolveDiffBase, unsafeRevisions } = require('../core/diff-base');
 const { maskSource } = require('../core/source-strip');
@@ -96,14 +97,6 @@ function estimateCostUsd(model, inputTokens, outputTokens) {
     (inputTokens / 1_000_000) * pricing.inputPerMTok +
     (outputTokens / 1_000_000) * pricing.outputPerMTok
   );
-}
-
-// The first line of a failed call's message, bounded, so it fits on a console
-// line. `_callClaude` already formats HTTP failures as "API returned <status>:
-// <provider message>", so the status code survives onto the title.
-function callErrorReason(err) {
-  const first = String((err && err.message) || err || 'unknown error').split(/\r?\n/)[0].trim();
-  return first.length > 160 ? first.slice(0, 157) + '...' : first;
 }
 
 function initCostLedger(scanId, tier) {
@@ -603,8 +596,8 @@ class FakeFixDetectorModule extends BaseModule {
       } catch (err) {
         result.addCheck('fake-fix:ai-error', false, {
           severity: 'warning',
-          message: `AI fake-fix analysis failed: ${err.message}`,
-          suggestion: 'Check ANTHROPIC_API_KEY is valid. Pattern engine results are still valid.',
+          ...failureDetails('AI fake-fix analysis could not run.', err),
+          suggestion: 'Check the AI API key is valid. Pattern engine results are still valid.',
         });
       }
     } else if (aiEnabled && !process.env.ANTHROPIC_API_KEY) {
@@ -758,7 +751,7 @@ class FakeFixDetectorModule extends BaseModule {
       // the symptom-patch shapes as string fixtures (`"it.skip('"`); the
       // quick self-scan blocked the MOVE 8 commit on its own control pair
       // (2026-10-16, test-skip-added at tests/fix-proof.test.js:91).
-      || /(?:^|\/)tests\/(?:fake-fix-detector|fake-fix-test-integrity|claude-compliance|ai-hallucination|guarded-catch|error-swallow|fix-proof)\.test\.js$/.test(file);
+      || /(?:^|\/)tests\/(?:fake-fix-detector|fake-fix-test-integrity|fake-fix-assertion-moved-proof|claude-compliance|ai-hallucination|guarded-catch|error-swallow|fix-proof)\.test\.js$/.test(file);
   }
 
   /**
@@ -801,12 +794,31 @@ class FakeFixDetectorModule extends BaseModule {
     }
   }
 
+  /**
+   * A changed file as the change leaves it, for the one question the diff cannot answer (is this added line inside a live test?).
+   * The last commit of a range is `HEAD`; an uncommitted diff is the working file. null when it cannot be read (an injected diff
+   * has no checkout): the rules then judge from the hunk alone and prove nothing the hunk does not show.
+   */
+  _headText(file) {
+    if (!this._treeRoot || !this._diffSource || this._diffSource.kind === 'injected') return null;
+    try {
+      if (this._diffSource.kind === 'range') {
+        const { stdout, exitCode } = this._execFile('git', ['show', `HEAD:${file}`], { cwd: this._treeRoot });
+        return exitCode === 0 ? stdout : null;
+      }
+      return require('fs').readFileSync(require('path').join(this._treeRoot, file), 'utf8');
+    } catch {
+      return null;
+    }
+  }
+
   _judgeTestIntegrity(hunks) {
     const judged = hunks.filter((h) => !this._isDemoFile(h.file));
     const ctx = {
       isTestPath: (f) => this._isTestPath(f),
       isSourceFile: (f) => this._isSourceFile(f),
       treeHas: (literal) => this._treeHas(literal),
+      readHead: (file) => this._headText(file),
       legacyCovers: (kind, diffLine) => kind === 'skip'
         && PATTERN_RULES.some((r) => TEST_DISABLING_RULES.has(r.id) && r.pattern.test(diffLine)),
     };
@@ -1148,8 +1160,8 @@ Be ruthless. We are building a product that kills fake fixes.`;
           file: hunk.file,
           line: hunk.lineNumber,
           severity: 'warning',
-          title: 'AI provider call failed for this hunk: ' + callErrorReason(err),
-          explanation: err.message,
+          title: 'AI analysis could not run for this hunk',
+          diagnostic: diagnosticText(err),
           suggestion: 'Pattern engine results still apply.',
         });
         // Charge a minimal amount so repeated errors still tick the meter.
@@ -1291,6 +1303,7 @@ Be ruthless. We are building a product that kills fake fixes.`;
         severity: f.severity,
         message: `[${engine === 'ai' ? 'AI' : 'PATTERN'}] ${f.title}`,
         explanation: f.explanation,
+        ...(f.diagnostic ? { diagnostic: f.diagnostic } : {}),
         suggestion: f.suggestion || 'Address the root cause instead of suppressing the symptom.',
         snippet: f.snippet,
         // The Fifty, move 14: this module is MIXED — the 'pattern' engine is

@@ -166,13 +166,33 @@ describe('one sales gate for every paid prompt', () => {
       'scan/preview/PreviewResults.tsx',     // /scan/preview upsells
       'github/setup/page.tsx',
       'github/installed/page.tsx',
-      'dashboard/page.tsx',
+      'components/NewScanLink.tsx',          // dashboard / intelligence / checkout-cancel CTA
       'checkout/page.tsx',
       'pricing/page.tsx',                    // the "charged upfront" lede
     ];
     for (const rel of surfaces) {
       assert.match(read(rel), /<SalesGate\b|useSalesGate\(|<PaidOnly\b/, `${rel} must read the one sales gate`);
     }
+  });
+
+  it('the /pricing lede says "charged upfront at checkout" only inside PaidOnly', () => {
+    // The e2e "pricing-lede · sales open" case cannot open sales from the
+    // browser since /pricing renders from the server switch (804731d5), so the
+    // open-state copy is pinned here: the sentence exists, and it sits inside
+    // <PaidOnly>, whose open/closed rendering tests/scan-cta.test.js covers.
+    // Scope: the rendered hero lede (the `lede={...}` prop). The page's
+    // metadata description is a separate surface and is not judged here.
+    const page = read('pricing/page.tsx');
+    const ledeProp = page.match(/lede=\{([\s\S]*?)\n\s*\}\n\s*\/>/);
+    assert.ok(ledeProp, 'pricing/page.tsx passes a lede to its hero');
+    const gated = ledeProp[1].match(/<PaidOnly>([\s\S]*?)<\/PaidOnly>/);
+    assert.ok(gated, 'the lede wraps a block in <PaidOnly>');
+    assert.match(gated[1], /charged upfront at checkout/, 'the open-state lede is inside the gate');
+    const outside = ledeProp[1].replace(/<PaidOnly>[\s\S]*?<\/PaidOnly>/g, '');
+    assert.doesNotMatch(outside, /charged upfront/i, 'no charging sentence in the lede outside the gate');
+    // control: the same probe flags the sentence when it is moved out of the gate
+    const leaked = 'plan. Everything is charged upfront at checkout. <PaidOnly>x</PaidOnly>';
+    assert.match(leaked.replace(/<PaidOnly>[\s\S]*?<\/PaidOnly>/g, ''), /charged upfront/i);
   });
 
   it('the quickstart sells nothing at all, so it needs no gate (onboarding PR 8)', () => {
@@ -213,10 +233,14 @@ describe('one sales gate for every paid prompt', () => {
   });
 
   it('the dashboard never links a CTA to the price table except through the gate', () => {
-    const src = read('dashboard/page.tsx');
-    const hrefs = src.match(/href=["'{`][^"'}`]*#pricing/g) || [];
-    assert.deepEqual(hrefs, [], 'a literal /#pricing href bypasses the gate');
-    assert.match(src, /gate\.state === "open" \? "\/#pricing" : "\/playground"/);
+    for (const rel of ['dashboard/page.tsx', 'dashboard/intelligence/page.tsx', 'checkout/cancel/page.tsx']) {
+      const src = read(rel);
+      const hrefs = src.match(/href=["'{`][^"'}`]*#pricing/g) || [];
+      assert.deepEqual(hrefs, [], `a literal /#pricing href in ${rel} bypasses the gate`);
+      assert.match(src, /NewScanLink/, `${rel} goes through the gated link`);
+    }
+    const gated = read('components/NewScanLink.tsx');
+    assert.match(gated, /gate\.state === "open" \? "\/#pricing" : "\/playground"/);
   });
 
   it('/checkout shows no price and makes no POST until the gate is open', () => {

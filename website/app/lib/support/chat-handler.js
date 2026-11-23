@@ -44,10 +44,12 @@ const { supportTicketCaps, ticketCapReason } = require('./budget');
  * this is exactly "1", a turn is answered statelessly from the fact sheet —
  * no database, no ticket, no model — and the rating route answers 404.
  */
+// off-by-default: 2026-11-19 same switch as supportAgentEnabled() (class d); docs/ops/FEATURE-SWITCHES.md
 const AGENT_ENABLED_ENV = 'GATETEST_SUPPORT_AGENT_ENABLED';
 function supportAgentEnabled(env) {
   // Exactly "1": no trimming, so " 1 ", "1\n" and "01" are all OFF — what
   // the comment above says, and the safe reading of a mistyped value.
+  // off-by-default: 2026-11-19 privacy text, retention window and AI spend on the server key are Craig's (class d); docs/ops/FEATURE-SWITCHES.md
   return Boolean(env) && env[AGENT_ENABLED_ENV] === '1';
 }
 

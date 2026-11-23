@@ -46,6 +46,7 @@ const STATE_STYLE: Record<ComponentState, { pill: string; dot: string; label: st
   degraded: { pill: "bg-warning/10 text-warning border-warning/30", dot: "bg-warning", label: "Degraded" },
   down: { pill: "bg-danger/10 text-danger border-danger/30", dot: "bg-danger", label: "Down" },
   unknown: { pill: "bg-surface-light text-muted border-border", dot: "bg-muted", label: "Not verified" },
+  paused: { pill: "bg-surface-light text-foreground-secondary border-border", dot: "bg-muted", label: "Paused" },
 };
 
 const OVERALL_STYLE: Record<OverallState, { band: string; dot: string }> = {
@@ -76,6 +77,13 @@ function secondsSince(iso: string, now: number): number {
   return Number.isNaN(t) ? 0 : Math.max(0, Math.round((now - t) / 1000));
 }
 
+// "156s" reads as a typo for a status page; minutes past the first one.
+function formatAgo(seconds: number): string {
+  if (seconds < 90) return `${seconds}s`;
+  const m = Math.round(seconds / 60);
+  return m < 60 ? `${m} min` : `${Math.round(m / 60)} h`;
+}
+
 function formatWhen(iso: string | null): string {
   if (!iso) return "unknown";
   const t = Date.parse(iso);
@@ -98,7 +106,7 @@ async function loadStatusView(): Promise<{ status: PublicStatus; checkedAgo: num
 export default async function StatusPage() {
   const { status, checkedAgo, incidents } = await loadStatusView();
   const overall = OVERALL_STYLE[status.overall] ?? OVERALL_STYLE.unknown;
-  const unverified = status.components.filter((c) => c.state === "unknown").length;
+  const unverified = status.components.filter((c) => c.state === "unknown" || c.state === "paused").length;
 
   return (
     <main>
@@ -140,8 +148,8 @@ export default async function StatusPage() {
             <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${overall.dot}`} aria-hidden="true" />
             {status.headline}
           </p>
-          <p className="text-xs font-mono text-foreground-secondary tabular-nums">
-            checked {checkedAgo}s ago · refreshes every {PUBLIC_STATUS_TTL_SECONDS}s
+          <p className="text-xs font-mono text-foreground-secondary tabular-nums sm:shrink-0 sm:text-right">
+            checked {formatAgo(checkedAgo)} ago · reload for the latest
           </p>
         </div>
 
@@ -165,8 +173,8 @@ export default async function StatusPage() {
           </ul>
           {unverified > 0 && (
             <p className="mt-3 text-xs text-muted max-w-[66ch] leading-relaxed">
-              &ldquo;Not verified&rdquo; means the probe behind that row could not complete within its time
-              budget just now — it is neither a pass nor a failure, and it is never shown as green.
+              &ldquo;Paused&rdquo; means a surface is switched off on purpose and is not a fault. &ldquo;Not verified&rdquo; means the probe behind that row could not complete within its time
+              budget just now — it is neither a pass nor a failure, and it is never shown as green. A component that should report regularly but has had no signal for too long (for example, no GitHub delivery for over a week) is shown the same way.
             </p>
           )}
         </section>
@@ -224,8 +232,8 @@ export default async function StatusPage() {
         <section className="mt-12 text-sm text-muted max-w-[66ch] leading-relaxed space-y-3">
           <p>
             How this page is produced: the configuration readiness probe, the build stamp, the scan queue
-            and a reachability check of the hosted MCP endpoint are read every {PUBLIC_STATUS_TTL_SECONDS}{" "}
-            seconds and mapped to four states. The mapping is a pure function with its own tests, including
+            and a reachability check of the hosted MCP endpoint are re-read when someone opens this page, reusing a reading for up to {PUBLIC_STATUS_TTL_SECONDS}{" "}
+            seconds (the page does not refresh itself, so the time above is the real age of the readings). Each is mapped to one of five states. The mapping is a pure function with its own tests, including
             one that feeds it hostile input and asserts no internal name reaches this page.
           </p>
           <p>

@@ -44,13 +44,13 @@ describe('trainer-dated-reports.sh', () => {
     git(dir, 'config', 'user.name', 't');
     git(dir, 'config', 'commit.gpgsign', 'false');
     // main has the 03:03 run of 2026-10-25.
-    write(dir, 'docs/trainer/2026-10-25-hacker-news.json', '{"generatedAt":"2026-10-25T03:03:43Z"}\n');
+    write(dir, 'docs/trainer/2031-10-25-hacker-news.json', '{"generatedAt":"2031-10-25T03:03:43Z"}\n');
     git(dir, 'add', '-A');
     git(dir, 'commit', '-q', '-m', 'main');
     // The rolling branch holds the 13:13 rerun of the same day and one unmerged night.
     git(dir, 'checkout', '-q', '-b', 'rolling');
-    write(dir, 'docs/trainer/2026-10-25-hacker-news.json', '{"generatedAt":"2026-10-25T13:13:02Z"}\n');
-    write(dir, 'docs/trainer/2026-11-15-hacker-news.json', '{"generatedAt":"2026-11-15T03:00:00Z"}\n');
+    write(dir, 'docs/trainer/2031-10-25-hacker-news.json', '{"generatedAt":"2031-10-25T13:13:02Z"}\n');
+    write(dir, 'docs/trainer/2031-11-15-hacker-news.json', '{"generatedAt":"2031-11-15T03:00:00Z"}\n');
     git(dir, 'add', '-A');
     git(dir, 'commit', '-q', '-m', 'rolling');
     // The publish rebuilds from main.
@@ -61,42 +61,42 @@ describe('trainer-dated-reports.sh', () => {
   it('carry: a dated report main already has stays as main has it', () => {
     const r = run(dir, 'carry', 'rolling', 'docs/trainer/');
     assert.equal(r.status, 0, r.stderr);
-    assert.match(read(dir, 'docs/trainer/2026-10-25-hacker-news.json'), /03:03:43/);
+    assert.match(read(dir, 'docs/trainer/2031-10-25-hacker-news.json'), /03:03:43/);
   });
 
   it('CONTROL carry: an unmerged night is still carried forward', () => {
     const r = run(dir, 'carry', 'rolling', 'docs/trainer/');
     assert.equal(r.status, 0, r.stderr);
-    assert.match(read(dir, 'docs/trainer/2026-11-15-hacker-news.json'), /2026-11-15/);
+    assert.match(read(dir, 'docs/trainer/2031-11-15-hacker-news.json'), /2031-11-15/);
     assert.match(r.stdout, /carried forward 1 unmerged report file/);
   });
 
   it('place: a second run on a date main already has does not rewrite that report', () => {
-    write(dir, 'src.json', '{"generatedAt":"2026-10-25T13:13:02Z"}\n');
-    const r = run(dir, 'place', 'src.json', 'docs/trainer/2026-10-25-hacker-news.json');
+    write(dir, 'src.json', '{"generatedAt":"2031-10-25T13:13:02Z"}\n');
+    const r = run(dir, 'place', 'src.json', 'docs/trainer/2031-10-25-hacker-news.json');
     assert.equal(r.status, 0, r.stderr);
-    assert.match(read(dir, 'docs/trainer/2026-10-25-hacker-news.json'), /03:03:43/);
-    assert.match(r.stdout, /kept docs\/trainer\/2026-10-25-hacker-news\.json/);
+    assert.match(read(dir, 'docs/trainer/2031-10-25-hacker-news.json'), /03:03:43/);
+    assert.match(r.stdout, /kept docs\/trainer\/2031-10-25-hacker-news\.json/);
   });
 
   it('CONTROL place: tonight\'s report is written, and a rerun before merge may replace it', () => {
     write(dir, 'src.json', 'first\n');
-    assert.equal(run(dir, 'place', 'src.json', 'docs/trainer/2026-11-16-hacker-news.json').status, 0);
-    assert.equal(read(dir, 'docs/trainer/2026-11-16-hacker-news.json'), 'first\n');
+    assert.equal(run(dir, 'place', 'src.json', 'docs/trainer/2031-11-16-hacker-news.json').status, 0);
+    assert.equal(read(dir, 'docs/trainer/2031-11-16-hacker-news.json'), 'first\n');
     write(dir, 'src.json', 'second\n');
-    assert.equal(run(dir, 'place', 'src.json', 'docs/trainer/2026-11-16-hacker-news.json').status, 0);
-    assert.equal(read(dir, 'docs/trainer/2026-11-16-hacker-news.json'), 'second\n');
+    assert.equal(run(dir, 'place', 'src.json', 'docs/trainer/2031-11-16-hacker-news.json').status, 0);
+    assert.equal(read(dir, 'docs/trainer/2031-11-16-hacker-news.json'), 'second\n');
   });
 
   it('carry: a night main lacks is carried even when main holds a near-identical file the rolling ref lacks', () => {
     // Review of 9996c1cc (B1): git's rename detection paired main's file with the unmerged night,
     // so --diff-filter=A dropped that night with no message.
-    write(dir, 'docs/trainer/2026-11-14-hacker-news.json', '{"generatedAt":"2026-11-15T03:00:00Z"}\n');
+    write(dir, 'docs/trainer/2031-11-14-hacker-news.json', '{"generatedAt":"2031-11-15T03:00:00Z"}\n');
     git(dir, 'add', '-A');
     git(dir, 'commit', '-q', '-m', 'main gains a night the rolling branch lacks');
     const r = run(dir, 'carry', 'rolling', 'docs/trainer/');
     assert.equal(r.status, 0, r.stderr);
-    assert.match(read(dir, 'docs/trainer/2026-11-15-hacker-news.json'), /2026-11-15/);
+    assert.match(read(dir, 'docs/trainer/2031-11-15-hacker-news.json'), /2031-11-15/);
     assert.match(r.stdout, /carried forward 1 unmerged report file/);
   });
 

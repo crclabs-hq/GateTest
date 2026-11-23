@@ -34,7 +34,7 @@ export function TraceForm({
   return (
     <TracePanel title="New trace" stamp="read-only">
         <form onSubmit={onSubmit} aria-busy={loading} className="gt-ds-form">
-          <Field id="repoUrl" label="Repo URL" value={repoUrl} onChange={onRepo} placeholder="https://github.com/owner/repo" />
+          <Field id="repoUrl" label="GitHub repo URL" value={repoUrl} onChange={onRepo} placeholder="https://github.com/owner/repo" />
           <Field id="liveUrl" label="Live URL" value={liveUrl} onChange={onLive} placeholder="https://example.com" />
           <div className="gt-ds-acts">
             <button type="submit" disabled={loading || !repoUrl.trim() || !liveUrl.trim()} className="gt-admin-btn gt-admin-btn-primary">

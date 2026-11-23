@@ -232,11 +232,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # Best-effort publish of the self-scan result to gatetest.io for
-      # the live trust badge. Fail-soft — `publish-self-scan.js` always
-      # exits 0 so a network blip or missing token never breaks CI.
+      # the live trust badge. Advisory: `|| true` keeps a network blip or
+      # missing token from breaking CI. The live publisher is the deploy's
+      # `self-scan` step on the box (docs/ops/off-github.md).
       - name: Publish self-scan stats to live badge endpoint
         if: always()
-        run: node scripts/publish-self-scan.js
+        run: node scripts/publish-self-scan.js || true   # exits 1 on a failed publish; advisory here
         env:
           GATETEST_INTERNAL_TOKEN: ${{ secrets.GATETEST_INTERNAL_TOKEN }}
           SELF_SCAN_STATUS_URL: ${{ vars.SELF_SCAN_STATUS_URL }}

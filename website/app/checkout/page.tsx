@@ -61,17 +61,36 @@ function CheckingSales() {
   );
 }
 
-/** Paused, or the status could not be read: name the plan, offer the free scan, sell nothing. */
+/**
+ * Paused, or the status could not be read: name the plan, say plainly that
+ * nothing is for sale, and show what still works. A heading and real exits,
+ * never one line and a button on an empty page. No price and no new claim:
+ * the sentence is the sales gate's own (SalesClosedNote), and the free
+ * things named are the ones that sentence names.
+ */
 function CheckoutClosed() {
   const tier = useTierFromUrl();
   const tierInfo = tier ? TIERS[tier] : undefined;
   return (
     <>
-      {tierInfo && <h2 className="v2-h1 !text-2xl sm:!text-3xl mb-4">{tierInfo.name}</h2>}
-      <SalesClosedNote className="justify-center text-left mb-6" />
+      <h2 className="v2-h1 !text-2xl sm:!text-3xl mb-2">
+        {tierInfo ? tierInfo.name : "Paid scans are not on sale"}
+      </h2>
+      {tierInfo && <p className="text-sm text-[var(--v2-muted)] mb-4">Not on sale right now.</p>}
+      <SalesClosedNote className="justify-center text-left mb-8" />
       <Link href="/playground" className="v2-btn v2-btn-primary w-full justify-center">
         Run the free scan
       </Link>
+      <div className="mt-8 text-left">
+        <h3 className="text-sm font-semibold text-[var(--v2-fg)] mb-3">What still works</h3>
+        <ul className="space-y-2 text-sm">
+          <li><Link href="/scan/preview" className="text-[var(--v2-accent)] hover:underline">Preview a public repository</Link> <span className="text-[var(--v2-muted)]">free, in your browser</span></li>
+          <li><Link href="/github/setup" className="text-[var(--v2-accent)] hover:underline">Install the GitHub App</Link> <span className="text-[var(--v2-muted)]">scans on every pull request</span></li>
+          <li><Link href="/developers" className="text-[var(--v2-accent)] hover:underline">Run the CLI yourself</Link> <span className="text-[var(--v2-muted)]">the engine is free to run</span></li>
+          <li><Link href="/pricing" className="text-[var(--v2-accent)] hover:underline">See what each plan includes</Link></li>
+          <li><Link href="/support" className="text-[var(--v2-accent)] hover:underline">Ask a question</Link></li>
+        </ul>
+      </div>
     </>
   );
 }
@@ -215,7 +234,7 @@ function CheckoutOpen() {
               </button>
             ) : (
               <Link
-                href="/#pricing"
+                href="/pricing"
                 className="v2-btn v2-btn-primary w-full justify-center"
               >
                 See plans &amp; pricing

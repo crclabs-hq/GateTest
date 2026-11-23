@@ -16,7 +16,7 @@
 //   2. `totalModuleCount()` from website/app/components/howitworks/modules-data.ts
 //   3. TOTAL_MODULES constant below.
 //
-// Last verified: 2026-05-27 (124 modules).
+// Last verified: 2026-05-27 (the count was 124 then).
 
 import { totalModuleCount } from "@/app/components/howitworks/modules-data";
 import siteStats from "@/app/data/site-stats.json";
@@ -34,9 +34,24 @@ export const TOTAL_MODULES: number = totalModuleCount();
  * the engine's `full` suite (website/app/lib/scan-engine-dispatch.ts). It is
  * NOT TOTAL_MODULES — live-URL, WordPress and mutation modules need a
  * deployed site or a CI runner, and the dormant live probes run in no suite
- * (Craig 2026-10-01: "fix the full scan 124 modules wording").
+ * (Craig 2026-10-01: "fix the full scan [N] modules wording").
  *
  * Generated: scripts/generate-site-stats.js counts the suite from a real
  * `gatetest --list` run into website/app/data/site-stats.json.
  */
 export const FULL_SCAN_MODULES: number = siteStats.suites.full;
+
+/**
+ * What the HOSTED Full Scan and Scan + Fix actually run: the engine `full`
+ * suite minus the modules the hosted engine refuses to execute because they run
+ * the customer's own code (HOSTED_UNSAFE_MODULES in cli-engine-runner.js). The
+ * engine suite (FULL_SCAN_MODULES) is the CLI / Action number; this is the
+ * number a hosted customer is sold. Generated into site-stats.json `hosted`.
+ */
+export const HOSTED_FULL_SCAN_MODULES: number = siteStats.hosted.full;
+
+/** The hosted Forensic scan: the engine `nuclear` suite minus the same modules. */
+export const HOSTED_FORENSIC_SCAN_MODULES: number = siteStats.hosted.nuclear;
+
+/** The modules the sold $29 Quick Scan runs (site-stats `hosted.quickTierSold`, counted from TIERS.quick.modules). */
+export const HOSTED_QUICK_TIER_MODULES: number = siteStats.hosted.quickTierSold;

@@ -55,6 +55,7 @@ module.exports = Object.freeze({
   "kotlin": "Kotlin Checks — !!, TODO(), println", // no-slop-ok gluecron:allow-static-scan — generated description text, not code
   "swift": "Swift Checks — fatalError, try!, force-unwrap", // no-slop-ok gluecron:allow-static-scan — generated description text, not code
   "dependencies": "Dependencies — supply-chain hygiene across package.json, requirements.txt, go.mod, Cargo.toml, Gemfile, composer.json, pom.xml, build.gradle", // no-slop-ok gluecron:allow-static-scan — generated description text, not code
+  "cveFeed": "CVE Real-Time Feed — OSV.dev live vulnerability check for all pinned dependencies", // no-slop-ok gluecron:allow-static-scan — generated description text, not code
   "sbom": "Software Bill of Materials (SBOM) — CycloneDX 1.4", // no-slop-ok gluecron:allow-static-scan — generated description text, not code
   "dockerfile": "Dockerfile Security — root user, :latest tags, curl|sh, apt hygiene, secrets-in-layers, cache bloat", // no-slop-ok gluecron:allow-static-scan — generated description text, not code
   "ciSecurity": "CI Security — action pinning, pwn-request, shell injection, secrets-in-logs, permissions, forbidden soft-fail", // no-slop-ok gluecron:allow-static-scan — generated description text, not code

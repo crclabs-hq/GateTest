@@ -79,6 +79,8 @@ BaseModule (abstract)
 
 A module listed in `LICENSED_MODULES` (`src/core/licensed-modules.js`, module id to entitlement; today `noSlop` to `no-slop`) runs only when the run holds the entitlement. `resolveEntitlements` resolves once per run, in this order: a hosted dispatcher grant (`licensedModules` in the runner options, no network; a hosted run never takes the owner key or the environment key), the first-party `.gatetest.json` `owner` (`FIRST_PARTY_OWNER` in `src/core/admin-override.js`), then `GATETEST_API_KEY` verified by `src/core/license-client.js` against `POST /api/v1/license/verify` (5 s timeout). Anything else, including an unreachable verifier, is `not checked` and is recorded through the existing not-checked path (a passing info check marked `notChecked`, the module filed `skipped`); the exit code is unaffected. The key is read from the environment only, never from `.gatetest.json`, and is never logged. Local gating is a product boundary, not a cryptographic one (the engine is open JavaScript); the enforced boundary is hosted.
 
+**A failed check's message is authored; the raw error is its `diagnostic`.** A check that could not run says what could not be checked in one plain sentence (no vendor or model name, no exception text) in `message`; the caught error's text goes in the separate string field `diagnostic` on the same check, capped at 500 characters. One definition builds it, `src/core/diagnostic.js` (`failureDetails(sentence, err, extra)`, `diagnosticText(err)`, `splitDiagnostics(entries)` for a details list with one raw error per entry; `BaseModule#_notChecked(result, reason, err)` takes the error as its third argument). The CLI console and the JSON report carry `diagnostic` (the CLI runs on the user's own machine, where the raw reason is what they debug with); a hosted serializer drops it, and it is never merged into `message`, `details` or `suggestion`. The console (control characters stripped by `printableDiagnostic`, because the text can come from a hostile site) and the JSON report are the two places it is shown; the HTML, SARIF, JUnit, annotations, check-run, GitLab, compact, PR-comment and MCP outputs read `message` only and deliberately drop it, because they are shared or customer-facing and the raw text can carry runtime internals, vendor names or a third party's content. `tests/module-error-text-diagnostic.test.js` walks `src/modules` and fails on a caught error's text in one of those slots; its allow list names each exception and why.
+
 ### Stateless control-plane rules (the Vercel-era "Serverless Rules", superseded 2026-10-23)
 The serverless checklist was contradicted by the system as built — every
 hosted scan runs through `scan_queue` and the worker tick (see HOSTED SCAN
@@ -216,11 +218,14 @@ GateTest/
 
 **Where values live (ADR-007, 2026-10-31):** GateTest's own encrypted vault, edited at `/admin/secrets`, is the single source of truth for runtime secrets; it renders `platform.env`, the web unit's last `EnvironmentFile=`. Tallrig and Merjax (formerly Gluecron) hold none and nothing is pulled from them. Load order for the web unit: `.env.local` (bootstrap only) → legacy `tallrig.env` (migration shim, absent once `scripts/deploy/import-tallrig-env.js` has run) → `platform.env`. Runbook: `docs/ops/secrets-panel.md`; decision: `docs/plans/ADR-007-secrets-platform-separation.md`.
 
+**Migration numbers (2026-11-17):** versions in `website/migrations/schema/` follow landing order, not plan order. The next PR to land takes the next free number, and every PR that adds a migration re-checks its number against `main` right before it is armed. The runner (`website/app/lib/migrate/runner.js`, `listMigrations`, lines 72 and 78) refuses a duplicate version and a gap, so a clash fails the PR's CI on the head merged onto main and the merge-train batch, never silently. Do not reserve numbers in plans. `tests/db-migrate-runner.test.js` lists the real directory and asserts it is clean.
+
 | Variable | Purpose |
 |----------|---------|
 | `STRIPE_SECRET_KEY` | Stripe API (sk_live_... or sk_test_...). No publishable key is read anywhere — checkout is Stripe-hosted (server-created session + redirect), so there is no Stripe.js on the client |
 | `NEXT_PUBLIC_BASE_URL` | **The one variable that decides the domain** (default `https://gatetest.io`). Every canonical, OG URL, sitemap entry, IndexNow submission, Stripe return, OAuth redirect, badge snippet and bot User-Agent derives from it. Inlined at BUILD time — changing it needs a rebuild, not a restart |
 | `GATETEST_PUBLIC_BASE_URL` | Server-side alias for the above; lower precedence. Set both to the same value |
+| `GATETEST_HOSTED_PARALLEL` | Hosted engine only, opt-in, default OFF (serial). A positive integer (max 32) runs the hosted scan's modules through the runner's bounded parallel pool with that concurrency. Measured 2026-11-20 on one worker thread: no speedup (serial 64.5 s, c2 72.2 s, c4 70.0 s), so it stays off until modules run on more than one thread. Code: `hostedParallelOptions` in `website/app/lib/cli-engine-runner.js` |
 | `GATETEST_BADGE_ORIGIN` | Origin for NEWLY generated badge/embed snippets only. Leave unset — tracks the base URL. Cannot migrate badges already pasted into customers' READMEs |
 | `GATETEST_SUPPORT_EMAIL` | Public support mailbox (default `support@gatetest.io` — mail moved to gatetest.io on 2026-09-11 once Resend verified the domain and MX delivered; the mailboxes that exist are `admin@`, `support@`, `billing@` — there is no `hello@`) |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing |
@@ -284,6 +289,19 @@ The dispatcher derives `licensedModules` from the scan's tier (`website/app/lib/
 worker/Stripe/v1 paths ran the 23-module in-memory re-implementation on a
 50-file sample at HEAD, and even `/api/scan/run` read 50 files with 12
 extensions — a $399 Forensic scan of a 2,000-file repo analysed ~2.5% of it.
+
+**Diff scope and the bounded-neighbour scope (ADR-020).** A pull-request scan checks the changed files plus
+their one-hop neighbours (`src/core/diff-scope.js` `expandOneHop`). When that set is over the limit
+(`diffScopeLimit`, `min(150, 25% of files)`) it is no longer abandoned for a whole-repository run, which
+nothing could attribute to the change: every changed file stays and the nearest neighbours fill the rest
+(ranked by how many changed files each is tied to, then path, so the same input gives the same set). The
+scope is declared, never hidden: `engineMeta.diffScope` carries `kind: 'bounded-neighbours'`,
+`neighboursChecked` and `neighboursTotal`, and its sentence reads "M of N one-hop neighbours checked
+(nearest by import distance)" on the PR comment, the commit status text and the Merjax callback. A bounded
+scope is a defined scan scope, the same kind of thing as the one-hop set, not a partial scan: every module
+ran over a stated file set, so it posts the normal verdict (`failed` for a blocker in a changed file,
+`passed` otherwise). The "partial never posts success" rule (#9773) stays for scans where modules did not
+complete; `error` stays for a changed set that is truly unknown.
 
 ---
 

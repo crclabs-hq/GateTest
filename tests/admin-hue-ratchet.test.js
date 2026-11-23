@@ -34,6 +34,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { selectFiles } = require('./helpers/repo-files');
 const hue = require('../website/app/lib/admin-hue.js');
 
 const ROOT = path.join(__dirname, '..');
@@ -48,7 +49,6 @@ const DESIGN = hue.parseDesignTokens(read(ROOT, 'DESIGN.md'));
 // ONLY EVER LOWER THESE. A file reaching zero leaves the list; the list
 // reaching empty is first-wave PR #12's exit criterion.
 const RATCHET = Object.freeze({
-  'integrations/tallrig/page.tsx': 3,
   'tabs/KeysTab.tsx': 4,
   'tabs/NuclearFixSnippets.tsx': 3,
   'tabs/PlatformSiblings.tsx': 10,
@@ -541,7 +541,8 @@ describe('token contract (website/app/admin/tokens.css)', () => {
     assert.match(body(tokensCss, '.gt-admin-btn'), /background:\s*var\(--gt-admin-secondary-fill\)/, 'glass secondary');
     // Passed marks are the blue mark, not the accent alias (DESIGN.md: blue means passed).
     assert.match(secrets('_ui/primitives.css'), /\.gt-mk\[data-mark="pass"\] \{ color: var\(--gt-admin-blue-mark\); \}/);
-    assert.match(secrets('secrets/secrets.css'), /\.gs-mark\.dot\.accent \{ background: var\(--gt-admin-blue-mark\); \}/);
+    // The secrets panel's own passed mark is the glossy orb (DESIGN.md section 4), never a flat blue.
+    assert.match(body(secrets('secrets/secrets.css'), '.gs-mark.dot.accent'), /background:\s*var\(--gt-admin-orb\);\s*box-shadow:\s*var\(--gt-admin-orb-glow\)/);
     assert.match(body(tokensCss, '.gt-admin-btn'), /border-radius:\s*var\(--gt-admin-radius-pill\)/);
   });
 });
@@ -732,17 +733,13 @@ describe('Schibsted Grotesk and Geist Mono self-hosted; the theme toggle is gone
   it('the retired theme names (toggle, storage key, script, palette pair) appear nowhere under website/', () => {
     assert.equal(fs.existsSync(path.join(ADMIN, 'theme-script.ts')), false, 'theme-script.ts is deleted');
     const WEBSITE = path.join(ROOT, 'website');
-    const walkWebsite = (dir, out = []) => {
-      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (['node_modules', '.next', '__screens__'].includes(e.name)) continue;
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) walkWebsite(full, out);
-        else if (/\.(tsx?|jsx?|mjs|css)$/.test(e.name)) out.push(full);
-      }
-      return out;
-    };
+    // The repository's own files (tests/helpers/repo-files.js), not whatever sits in the directory.
+    const walkWebsite = () => selectFiles({
+      under: 'website', skipDirs: new Set(['node_modules', '.next', '__screens__']),
+      exts: new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.css']),
+    }).map((rel) => path.join(ROOT, rel));
     const RETIRED = /gatetest-admin-theme|ADMIN_THEME_STORAGE_KEY|ADMIN_THEME_TOKENS|getAdminThemeScript|admin\/theme-script|readStoredAdminTheme|applyAdminTheme/;
-    const files = walkWebsite(WEBSITE);
+    const files = walkWebsite();
     assert.ok(files.length > 500, 'anti-vacuity: the website tree was walked');
     const hits = files.filter((f) => RETIRED.test(read(f))).map((f) => path.relative(WEBSITE, f));
     // The one allowed mention: admin-tokens.spec.ts plants the retired key to prove it is inert.

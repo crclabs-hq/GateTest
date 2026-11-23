@@ -36,6 +36,7 @@ export default async function AdminPage(
   const adminLogin = await getAdminLoginFromCookiesAsync(cookieStore);
   // GATETEST_CONSOLE=1: a signed-in admin gets the Mission Control Overview (ADR-008).
   // Loaded lazily, and only when the flag is on, so the legacy page never pulls the console graph.
+  // off-by-default: 2026-11-19 same switch as consoleEnabled() (class c); docs/ops/FEATURE-SWITCHES.md
   if (adminLogin && !legacy && process.env.GATETEST_CONSOLE === "1") {
     const { ConsoleOverviewPage } = await import("./(console)/ConsoleOverviewPage");
     return <ConsoleOverviewPage />;

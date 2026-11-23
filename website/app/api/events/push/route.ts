@@ -52,6 +52,9 @@
  *   - Serverless rule compliance: no in-memory state, every handler
  *     is stateless, all persistence goes through scan-queue-store.
  *
+ * The validator's rules are published as a generated contract:
+ * docs/contracts/events-push-validator.v1.json (scripts/generate-events-push-contract.js).
+ *
  * See website/app/lib/events-push.js for the pure helpers that back
  * this route; tests live at tests/events-push.test.js.
  */

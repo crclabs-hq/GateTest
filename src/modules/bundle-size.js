@@ -37,7 +37,7 @@ function fmtKB(bytes) {
 
 // ─── Next.js build manifest parser ────────────────────────────────────────
 
-function parseNextManifest(nextDir) {
+function parseNextManifest(nextDir, unreadable) {
   const chunks = []; // { name, size, route? }
 
   // .next/build-manifest.json — maps pages → JS chunk arrays
@@ -54,7 +54,7 @@ function parseNextManifest(nextDir) {
           chunks.push({ name: file, size, route: page });
         }
       }
-    } catch { /* error-ok — unreadable manifest entry — the chunk is not measured */ }
+    } catch { unreadable.push('.next/build-manifest.json'); }
   }
 
   // static/chunks directory — scan for large chunks
@@ -77,14 +77,14 @@ function parseNextManifest(nextDir) {
 
 // ─── webpack/generic stats parser ─────────────────────────────────────────
 
-function parseWebpackStats(statsPath) {
+function parseWebpackStats(statsPath, unreadable) {
   try {
     const stats  = JSON.parse(fs.readFileSync(statsPath, 'utf-8'));
     const assets = stats.assets || stats.chunks || [];
     return assets
       .filter(a => (a.name || '').endsWith('.js') && a.size)
       .map(a => ({ name: a.name, size: a.size, route: null }));
-  } catch { return []; }
+  } catch { unreadable.push(path.basename(statsPath)); return []; }
 }
 
 // ─── dist directory scanner ────────────────────────────────────────────────
@@ -121,17 +121,18 @@ class BundleSize extends BaseModule {
       : DEFAULT_BUDGETS;
 
     const chunks = [];
+    const unreadable = []; // manifests that exist but could not be read or parsed
 
     // Next.js
     const nextDir = path.join(projectRoot, '.next');
     if (fs.existsSync(nextDir)) {
-      chunks.push(...parseNextManifest(nextDir));
+      chunks.push(...parseNextManifest(nextDir, unreadable));
     }
 
     // Webpack stats
     for (const statsFile of ['webpack-stats.json', 'bundle-stats.json', 'dist/stats.json']) {
       const full = path.join(projectRoot, statsFile);
-      if (fs.existsSync(full)) chunks.push(...parseWebpackStats(full));
+      if (fs.existsSync(full)) chunks.push(...parseWebpackStats(full, unreadable));
     }
 
     // Vite manifest
@@ -147,7 +148,7 @@ class BundleSize extends BaseModule {
             }
           }
         }
-      } catch { /* error-ok — unreadable manifest — this bundler's chunks are not measured */ }
+      } catch { unreadable.push('dist/.vite/manifest.json'); }
     }
 
     // Generic dist scan (if no manifest found). Without a bundler manifest
@@ -164,10 +165,19 @@ class BundleSize extends BaseModule {
     const overBudgetSeverity = genericDist ? 'warning' : 'error';
     const budgetNote = genericDist ? ' (no bundler manifest found — dist/ measured as generic output, so this is advisory)' : '';
 
+    if (chunks.length === 0 && unreadable.length > 0) {
+      result.addCheck('bundle-size:manifest-unreadable', true, {
+        severity: 'info',
+        notChecked: true,
+        message: `NOT CHECKED: build manifest present but unreadable or unparseable (${unreadable.join(', ')}), so no bundle was measured`,
+      });
+      return;
+    }
+
     if (chunks.length === 0) {
       result.addCheck('bundle-size:no-build-output', true, {
         severity: 'info',
-        notChecked: true,
+        notApplicable: true,
         message: 'No build output found — run a build first to enable bundle size analysis',
       });
       return;

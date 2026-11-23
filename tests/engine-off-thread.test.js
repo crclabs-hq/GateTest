@@ -384,3 +384,36 @@ describe('the web process keeps its loop and its exit code', () => {
     assert.deepStrictEqual(fs.readdirSync(parent), []);
   });
 });
+
+describe('the kill line is built from the real runner callback shape', () => {
+  const { TestResult } = require('../src/core/runner.js');
+
+  it('names the in-flight module and real durations when fed the runner TestResult events', () => {
+    const tracker = runner.makeProgressTracker();
+    const names = [];
+    const hook = runner.progressHook(
+      (env) => tracker.end(env.name, env.duration),
+      (name) => { names.push(name); tracker.start(name); },
+    );
+    const done = new TestResult('syntax');
+    done.start();
+    hook('module:start', done);
+    done.endTime = done.startTime + 42;
+    done.duration = 42;
+    hook('module:end', done);
+    const hung = new TestResult('hangingMod');
+    hung.start();
+    hook('module:start', hung);
+    assert.deepStrictEqual(names, ['syntax', 'hangingMod']);
+    const text = runner.progressSummary(tracker.snapshot());
+    assert.match(text, /in flight: hangingMod for \d+ s/);
+    assert.match(text, /slowest: syntax 42 ms/);
+    assert.ok(tracker.snapshot().slowestModules[0].ms > 0);
+  });
+
+  it('control: a start event with no usable name prints unknown, never an empty string', () => {
+    const tracker = runner.makeProgressTracker();
+    runner.progressHook(() => {}, (n) => tracker.start(n))('module:start', {});
+    assert.match(runner.progressSummary(tracker.snapshot()), /in flight: unknown for/);
+  });
+});

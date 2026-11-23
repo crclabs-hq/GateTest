@@ -47,6 +47,7 @@ const SALES_OPEN_LINE = 'Paid plans are on sale.';
 
 /** @param {Record<string, string | undefined>} [env] */
 function salesPaused(env = process.env) {
+  // off-by-default: 2026-11-19 paid checkout is closed until exactly 0: prices and Stripe are Craig's (class d)
   return String(env.GATETEST_SALES_PAUSED == null ? '' : env.GATETEST_SALES_PAUSED).trim() !== '0';
 }
 
@@ -55,4 +56,7 @@ function salesPausedBody() {
   return { error: SALES_PAUSED_MESSAGE, code: 'sales_paused' };
 }
 
-module.exports = { salesPaused, salesPausedBody, SALES_PAUSED_MESSAGE, SALES_PAUSED_LINE, SALES_UNKNOWN_LINE, SALES_OPEN_LINE };
+/** The decorative mark beside a closed line: slashed circle (unavailable, paused), dashed ring (cannot tell). Shape plus word, never colour. */
+const SALES_GLYPH = { paused: '\u2298', unknown: '\u25CC' };
+
+module.exports = { SALES_GLYPH, salesPaused, salesPausedBody, SALES_PAUSED_MESSAGE, SALES_PAUSED_LINE, SALES_UNKNOWN_LINE, SALES_OPEN_LINE };

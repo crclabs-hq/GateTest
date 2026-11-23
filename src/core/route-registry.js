@@ -21,7 +21,13 @@
 
 const fs = require('fs');
 const path = require('path');
-const { resolveImport } = require('./import-graph');
+const { resolveImport, resolveImportTsEsm } = require('./import-graph');
+
+// A relative import as written, or `./x.js` written for an `x.ts` on disk (TypeScript
+// NodeNext / ESM). Without the second form every router of such an app looked unmounted,
+// so its routes were compared with the spec without their prefix (found 2026-11-19:
+// `app.route("/v1/delivery-reports", deliveryReports)` imported from "./routes/delivery-reports.js").
+const resolveLocal = (dir, spec, fileSet) => resolveImport(dir, spec, fileSet) || resolveImportTsEsm(dir, spec, fileSet);
 const { repoRelative } = require('./repo-path');
 
 const VERBS = 'get|post|put|patch|delete|all|head|options';
@@ -90,8 +96,17 @@ const OTHER_LANG_EXTS = ['.py', '.go', '.java', '.rb', '.php', '.cs', '.kt', '.r
 
 // Code with comments removed: a commented-out route is not a route. The `://`
 // guard keeps URLs inside strings intact.
+//
+// One pass, leftmost match wins, so each marker is read in the context it sits in (found
+// 2026-11-19 on a customer server.ts, where both shapes swallowed live `app.route(...)` mounts):
+//   - a `/*` inside a PATH STRING is not a comment: `app.use("/v1/reports/*", limiter)`;
+//   - a `/*` inside a line comment is not a block comment: `// the /v1/reports/* mount below`.
+// A path string is only: a quote, a `/` at once, no whitespace, the same quote closing it.
+// Quotes are deliberately NOT paired in general: an apostrophe in JSX text or a quote inside a
+// regex literal has no partner, and pairing it hid real comments behind it (review of PR 9273).
+const PATH_STRING_OR_COMMENT = /(["'`])\/(?:(?!\1)[^\s\\])*\1|\/\*[\s\S]*?\*\/|(?<![:'"`\\])\/\/.*$/gm;
 function stripComments(content) {
-  return content.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1');
+  return content.replace(PATH_STRING_OR_COMMENT, (m, quote) => (quote ? m : ''));
 }
 
 // File-system routes: Next.js App Router `app/**/route.ts`, Pages `pages/api/**`.
@@ -269,7 +284,7 @@ function clauseBindings(clause, plain) {
 function importBindings(code, dir, fileSet) {
   const map = new Map(); // local -> { file, name }
   const add = (clause, spec, plain) => {
-    const file = resolveImport(dir, spec, fileSet);
+    const file = resolveLocal(dir, spec, fileSet);
     if (file) for (const [local, name] of clauseBindings(clause, plain)) map.set(local, { file, name });
   };
   for (const m of code.matchAll(/\bimport\s+([^'"]+?)\s+from\s+['"](\.[^'"]+)['"]/g)) add(m[1], m[2], 'default');
@@ -283,7 +298,7 @@ function importBindings(code, dir, fileSet) {
 function reexportsIn(code, dir, fileSet) {
   const out = { named: new Map(), stars: [] };
   for (const m of code.matchAll(/\bexport\s*\{([^}]*)\}\s*from\s*['"](\.[^'"]+)['"]/g)) {
-    const file = resolveImport(dir, m[2], fileSet);
+    const file = resolveLocal(dir, m[2], fileSet);
     if (!file) continue;
     for (const part of m[1].split(',')) {
       const [src, exp] = part.trim().split(/\s+as\s+/);
@@ -291,11 +306,11 @@ function reexportsIn(code, dir, fileSet) {
     }
   }
   for (const m of code.matchAll(/\bexport\s*\*\s*from\s*['"](\.[^'"]+)['"]/g)) {
-    const file = resolveImport(dir, m[1], fileSet);
+    const file = resolveLocal(dir, m[1], fileSet);
     if (file) out.stars.push(file);
   }
   for (const m of code.matchAll(/\bmodule\.exports\s*=\s*require\(\s*['"](\.[^'"]+)['"]\s*\)/g)) {
-    const file = resolveImport(dir, m[1], fileSet);
+    const file = resolveLocal(dir, m[1], fileSet);
     if (file) { out.named.set('*', { file, name: '*' }); out.named.set('default', { file, name: '*' }); }
   }
   return out;
@@ -322,7 +337,7 @@ function mountEdges(file, code, fileSet, reexports) {
   const consts = constStrings(code);
   const edges = []; // { target, prefix } (prefix null = dynamic)
   const targetsOf = (ident, spec) => {
-    if (spec) { const f = resolveImport(dir, spec, fileSet); return f ? followReexports(f, '*', reexports) : []; }
+    if (spec) { const f = resolveLocal(dir, spec, fileSet); return f ? followReexports(f, '*', reexports) : []; }
     const b = imports.get(ident);
     return b ? followReexports(b.file, b.name, reexports) : [];
   };

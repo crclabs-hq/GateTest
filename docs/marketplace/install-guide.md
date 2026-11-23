@@ -51,7 +51,7 @@ When the gate blocks and an `ANTHROPIC_API_KEY` is present, the action opens a f
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `suite` | `quick` | Which suite to run: `quick` (42 modules), `standard` (48), `full` (91), `nuclear` (99). Unknown values fall back to `standard`. |
+| `suite` | `quick` | Which suite to run: `quick` (42 modules), `standard` (49), `full` (92), `nuclear` (100). Unknown values fall back to `standard`. |
 | `auto-fix` | `false` | When `true` AND the gate blocks AND `ANTHROPIC_API_KEY` is set, run the AI CI-fixer. |
 | `node-version` | `22` | Node.js version to set up on the runner. GateTest requires Node 20+. |
 | `working-directory` | `.` | Repository sub-directory to scan. Useful for monorepos. |
@@ -221,9 +221,9 @@ These are the engine suites the `suite` input accepts (sizes come from `src/core
 | Suite | Modules | What runs | Typical use |
 | --- | --- | --- | --- |
 | `quick` | 42 | Fast static checks: secrets, syntax, dependencies, lint, memory (deliberately omits `security` — too slow for the sub-10s bar; runs in `standard`/`full`/`nuclear` instead) | PR gate on every push |
-| `standard` | 48 | `quick` plus deeper code-quality, unit/integration tests, and the `security` OWASP module (injection, XSS, auth-bypass, SSRF-style probes) | Default suite (CLI default, and when an unknown suite is named) |
-| `full` | 91 | Everything that can run without a CI runner (mutation is deferred to `nuclear`) | Pre-merge to main, nightly scan |
-| `nuclear` | 99 | `full` plus mutation testing and the CI-only adversarial modules | Forensic-tier deliverables via the Action |
+| `standard` | 49 | `quick` plus deeper code-quality, unit/integration tests, and the `security` OWASP module (injection, XSS, auth-bypass, SSRF-style probes) | Default suite (CLI default, and when an unknown suite is named) |
+| `full` | 92 | Everything that can run without a CI runner (mutation is deferred to `nuclear`) | Pre-merge to main, nightly scan |
+| `nuclear` | 100 | `full` plus mutation testing and the CI-only adversarial modules | Forensic-tier deliverables via the Action |
 
 `quick` finishes in under 15 seconds on a typical repo. `full` targets under 60 seconds.
 
@@ -264,9 +264,9 @@ The action falls back to cloning the repo at runtime when `@gatetest/cli` is not
 | Tier | Price | What ships |
 | --- | --- | --- |
 | Quick Scan | $29 | 4 critical modules, single scan |
-| Full Scan | $99 | All 124 modules, single scan |
-| Scan + Fix | $199 | 124 modules + iterative AI fix loop, pair-review of every fix, architecture annotator |
-| Forensic | $399 | 124 modules + per-finding AI diagnosis, attack-chain correlation, executive summary, CISO report; mutation testing and chaos/fuzz ship via this Action (`mutation: true` / `chaos: true`), not the website-only flow |
+| Full Scan | $99 | All 125 modules, single scan |
+| Scan + Fix | $199 | 125 modules + iterative AI fix loop, pair-review of every fix, architecture annotator |
+| Forensic | $399 | 125 modules + per-finding AI diagnosis, attack-chain correlation, executive summary, CISO report; mutation testing and chaos/fuzz ship via this Action (`mutation: true` / `chaos: true`), not the website-only flow |
 | Continuous | $49/month | Unlimited push-triggered scans across every repo in your org |
 | MCP | $29/month | Hosted remote MCP endpoint + hosted scan history (the local stdio MCP server is free) |
 

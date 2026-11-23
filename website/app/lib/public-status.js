@@ -39,11 +39,17 @@ const COMPONENT_NAMES = Object.freeze([
   'Scan worker',
   'GitHub App webhooks',
   'API',
+  'AI-assisted features',
   'MCP hosted endpoint',
   'Payments',
 ]);
 
-const STATES = Object.freeze(['operational', 'degraded', 'down', 'unknown']);
+/**
+ * `paused` is a fourth, deliberate state: a component switched off on purpose
+ * (paid scans while sales are paused). It is neither a fault nor a pass, so it
+ * never drags the overall verdict (overallOf ignores it).
+ */
+const STATES = Object.freeze(['operational', 'degraded', 'down', 'unknown', 'paused']);
 const OVERALLS = Object.freeze(['operational', 'partial', 'major', 'unknown']);
 const INCIDENT_IMPACTS = Object.freeze(['none', 'minor', 'major']);
 
@@ -60,6 +66,14 @@ const QUEUE_STALE_SECONDS = 900;
  * worker that stopped ticking.
  */
 const WORKER_STALE_SECONDS = 24 * 60 * 60;
+/**
+ * GitHub deliveries arrive only when a customer pushes or opens a PR, so a
+ * quiet week is normal but a quiet fortnight is not evidence of anything. Past
+ * this ceiling the last delivery is too old to say the webhook path works
+ * today, and the honest answer is "not checked", never "operational" (the live
+ * page said "Operational: last delivery accepted 71 days ago").
+ */
+const WEBHOOK_STALE_SECONDS = 7 * 24 * 60 * 60;
 /** How far back the incident list on /status reaches. */
 const INCIDENT_WINDOW_DAYS = 14;
 
@@ -163,7 +177,10 @@ function component(name, state, detail) {
 function safely(name, fn) {
   try {
     const out = fn();
-    if (isObject(out) && typeof out.state === 'string') return component(name, out.state, out.detail);
+    if (isObject(out) && typeof out.state === 'string') {
+      const c = component(name, out.state, out.detail);
+      return 'queue' in out ? { ...c, queue: out.queue } : c;
+    }
     return component(name, 'unknown', UNKNOWN_DETAIL);
   } catch {
     return component(name, 'unknown', UNKNOWN_DETAIL);
@@ -192,6 +209,36 @@ function mapWebsite(readings) {
  * that is not coming at the usual pace.
  */
 function mapHostedScans(rawQueue) {
+  const verdict = judgeHostedScans(rawQueue);
+  return { ...verdict, queue: hostedQueueCounts(rawQueue) };
+}
+
+/**
+ * The stable machine-readable twin of the prose, from the same reading:
+ * { queued, running, anyStuck } or null when any of them cannot be read
+ * (never a fake 0 or false). `anyStuck` is a boolean, not a count: the reading
+ * carries only the oldest queued job's age, so it is true when that job has
+ * waited past the ceiling, and the whole field is null when work is queued and
+ * that age is unknown. (A completed-volume count waits on Craig: public volume.)
+ */
+function hostedQueueCounts(rawQueue) {
+  const queue = validQueue(rawQueue);
+  if (!queue) return null;
+  const recent = queue.recent;
+  if (!usable(recent) || recent.checked !== true || !isCount(recent.done) || !isCount(recent.dead)) return null;
+  const queued = asCount(queue.queued);
+  const oldest = queue.oldest_queued_age_s;
+  // With work queued, an unknown age means "stuck" is unknown: null, never a fake false.
+  if (queued > 0 && !(typeof oldest === 'number' && Number.isFinite(oldest))) return null;
+  return { queued, running: asCount(queue.running), anyStuck: queued > 0 && oldest > QUEUE_STALE_SECONDS };
+}
+
+/** The Hosted scans component always carries `queue` (null when it could not be built). */
+function withQueueField(c) {
+  return 'queue' in c ? c : { ...c, queue: null };
+}
+
+function judgeHostedScans(rawQueue) {
   const queue = validQueue(rawQueue);
   if (!queue) return { state: 'unknown', detail: UNKNOWN_DETAIL };
   const queued = asCount(queue.queued);
@@ -235,6 +282,14 @@ function mapScanWorker(worker, queue, now) {
     // An unusable or unparseable heartbeat fails closed: down, never healthy.
     const last = usable(worker) ? parseTime(worker.lastActivityAt) : null;
     const sinceMs = last === null ? NaN : now - last;
+    // The collector publishes the heartbeat rounded down to the hour (a private scan must not move a public
+    // time), so the ceiling is judged from its own flag; an exact time (older readings, tests) still counts.
+    if (usable(worker) && worker.activeWithinCeiling === true) {
+      return {
+        state: 'degraded',
+        detail: `Backlog: ${queued} waiting, oldest ${Math.floor(oldest / 60)} min; the worker is draining (activity within the last ${Math.floor(QUEUE_STALE_SECONDS / 60)} minutes).`,
+      };
+    }
     if (Number.isFinite(sinceMs) && sinceMs >= 0 && sinceMs <= QUEUE_STALE_SECONDS * 1000) {
       return {
         state: 'degraded',
@@ -278,7 +333,36 @@ function mapWebhooks(webhooks, now) {
   if (last === null) {
     return { state: 'unknown', detail: 'Configured; no deliveries recorded yet.' };
   }
+  if (now - last > WEBHOOK_STALE_SECONDS * 1000) {
+    return {
+      state: 'unknown',
+      detail: `Last delivery was ${formatAge(now - last)}; nothing newer to confirm the webhook path works today.`,
+    };
+  }
   return { state: 'operational', detail: `Last delivery accepted ${formatAge(now - last)}.` };
+}
+
+/**
+ * AI-assisted features, from the SAME health verdict /api/platform-status and
+ * /api/status serve (`healthReasons` / `healthNotes`, computePlatformHealth): one
+ * answer, not a second opinion. Scans that do not use AI do not depend on it, so a
+ * failing AI reading is "degraded" (never "down") and the copy says what is
+ * unaffected. A reading that was not made is "unknown", never operational. No
+ * provider is named: this is public copy.
+ */
+function mapAi(readiness) {
+  if (!usable(readiness)) return { state: 'unknown', detail: UNKNOWN_DETAIL };
+  const reasons = readiness.healthReasons;
+  const notes = Array.isArray(readiness.healthNotes) ? readiness.healthNotes : [];
+  if (!Array.isArray(reasons)) return { state: 'unknown', detail: UNKNOWN_DETAIL };
+  if (reasons.includes('deep_ai_not_ok')) {
+    return { state: 'degraded', detail: 'AI-assisted features are unavailable; scans without AI are unaffected.' };
+  }
+  if (reasons.includes('deep_health_unreadable')) return { state: 'unknown', detail: UNKNOWN_DETAIL };
+  if (notes.includes('ai_unverified')) {
+    return { state: 'unknown', detail: 'AI-assisted features have not been used recently, so they could not be verified.' };
+  }
+  return { state: 'operational', detail: 'AI-assisted features are responding.' };
 }
 
 /**
@@ -328,6 +412,12 @@ function mapPayments(payments) {
   const mode = typeof payments.mode === 'string' ? payments.mode : 'unknown';
   const webhook = payments.webhookConfigured === true;
   const production = payments.production === true;
+  // Paused on purpose (GATETEST_SALES_PAUSED, lib/sales-pause.js): test mode and
+  // a closed checkout are the expected posture, not a degradation. Only a hard
+  // "unset" (no payment configuration at all) is still a fault.
+  if (payments.salesPaused === true && mode !== 'unset') {
+    return { state: 'paused', detail: 'Paused: paid scans are not on sale. The free scan, App and CLI keep working.' };
+  }
   if (mode === 'unset') return { state: 'down', detail: 'Checkout is unavailable — payments are not configured.' };
   if (mode === 'test' && production) return { state: 'degraded', detail: 'Payments are in test mode — real cards are not accepted.' };
   if (mode === 'live' || mode === 'test') {
@@ -347,16 +437,19 @@ function overallOf(components) {
   if (states.includes('degraded')) return 'partial';
   // "Website" is green because this code ran — that alone is not evidence
   // the product works. With every MEASURED component unknown, say unknown.
-  const measured = components.filter((c) => c.name !== 'Website').map((c) => c.state);
+  // A paused row is a switch, not a probe: it must not count as a measurement,
+  // or one paused row beside five unverified ones would read as healthy.
+  const measured = components.filter((c) => c.name !== 'Website' && c.state !== 'paused').map((c) => c.state);
   if (measured.length === 0 || measured.every((s) => s === 'unknown')) return 'unknown';
   return 'operational';
 }
 
 function headlineOf(overall, components) {
   const unknown = components.filter((c) => c.state === 'unknown').length;
-  const suffix = unknown > 0 && overall !== 'unknown'
+  const paused = components.some((c) => c.state === 'paused');
+  const suffix = (unknown > 0 && overall !== 'unknown'
     ? ` ${unknown} component${unknown === 1 ? '' : 's'} could not be verified.`
-    : '';
+    : '') + (paused && overall !== 'unknown' ? ' Paid scans are paused.' : '');
   switch (overall) {
     case 'operational': return `All systems operational.${suffix}`;
     case 'partial': return `Partial degradation — some features are slower or limited.${suffix}`;
@@ -379,7 +472,7 @@ function headlineOf(overall, components) {
  * @param {object}   [readings.worker]    { lastActivityAt } (or { error })
  * @param {object}   [readings.webhooks]  { configured, lastDeliveryAt } (or { error })
  * @param {object}   [readings.mcp]       { reachable, status } (or { error })
- * @param {object}   [readings.payments]  { mode, webhookConfigured, production } (or { error })
+ * @param {object}   [readings.payments]  { mode, webhookConfigured, production, salesPaused } (or { error })
  * @param {number}   [readings.now]       epoch ms, for tests
  * @returns {{
  *   overall: 'operational'|'partial'|'major'|'unknown',
@@ -410,10 +503,11 @@ function summarisePublicStatus(readings) {
 
   const components = [
     safely('Website', () => mapWebsite({ build })),
-    safely('Hosted scans', () => mapHostedScans(queue)),
+    withQueueField(safely('Hosted scans', () => mapHostedScans(queue))),
     safely('Scan worker', () => mapScanWorker(worker, queue, now)),
     safely('GitHub App webhooks', () => mapWebhooks(webhooks, now)),
     safely('API', () => mapApi(readiness)),
+    safely('AI-assisted features', () => mapAi(readiness)),
     safely('MCP hosted endpoint', () => mapMcp(mcp)),
     safely('Payments', () => mapPayments(payments)),
   ].map((c) => ({ ...c, checkedAt }));
@@ -496,6 +590,7 @@ module.exports = {
   INCIDENT_IMPACTS,
   QUEUE_STALE_SECONDS,
   WORKER_STALE_SECONDS,
+  WEBHOOK_STALE_SECONDS,
   INCIDENT_WINDOW_DAYS,
   UNKNOWN_DETAIL,
   summarisePublicStatus,
@@ -506,5 +601,5 @@ module.exports = {
   // exposed for tests and for /api/health/deep, whose queue sub-check reuses
   // the hosted-scans and scan-worker mappers so the staleness ceilings have
   // one home
-  _mappers: { mapWebsite, mapHostedScans, mapScanWorker, mapWebhooks, mapApi, mapMcp, mapPayments },
+  _mappers: { mapWebsite, mapHostedScans, mapScanWorker, mapWebhooks, mapApi, mapAi, mapMcp, mapPayments },
 };

@@ -10,6 +10,8 @@
  */
 
 import { useEffect, useState } from "react";
+import { Mark, RelativeTime } from "../../_ui";
+import "../screens.css";
 
 interface TallrigEvent {
   dedupeKey: string;
@@ -57,56 +59,92 @@ export default function AdminTallrigIntegrationPage() {
     return () => { cancelled = true; };
   }, []);
 
+  // "Not checked" is not a failure: the server answered that it could not read
+  // its ledger (cannot tell, dashed, a ring). Anything else is a failed read.
+  const cannotTell = error !== null && error.startsWith("Not checked");
+
   return (
-    <main className="gt-admin-page">
-      <div className="max-w-6xl mx-auto space-y-6">
-        <div className="flex items-baseline justify-between gap-4">
-          <div>
-            <h1 className="text-lg font-semibold text-gray-900">Tallrig push events</h1>
-            <p className="text-xs text-gray-500">
-              Signed push events from the Tallrig tenant — deploy.started, deploy.finished, job.failed,
-              secret.rotated. Delivered to POST /api/integrations/tallrig/events.
-            </p>
-          </div>
-          <a href="/admin" className="text-xs text-indigo-700 hover:underline">Back to admin</a>
+    <div className="gt-scr gt-stack">
+      <header className="gt-page-h">
+        <div>
+          <h1>Tallrig push events</h1>
+          <p>
+            Signed push events from the Tallrig tenant: deploy.started, deploy.finished, job.failed,
+            secret.rotated. Delivered to POST /api/integrations/tallrig/events.
+          </p>
         </div>
+        <a href="/admin" className="gt-link">Back to admin</a>
+      </header>
 
-        {error && <p className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</p>}
-        {!error && !data && <p className="text-sm text-gray-500">Loading…</p>}
+      {error && (
+        <div className="gt-note" role={cannotTell ? "status" : "alert"} data-state={cannotTell ? "cannot-tell" : "failed"}>
+          <Mark kind={cannotTell ? "notrun" : "failed"} />
+          <span>
+            <b>{cannotTell ? "Cannot tell" : "Failed"}</b>: {error.replace(/[.\s]+$/, "")}. No event list is shown because none was read.
+          </span>
+        </div>
+      )}
+      {!error && !data && <p className="gt-loading" role="status">Loading…</p>}
 
-        {data?.events && (
-          <div className="rounded-xl border border-gray-200 bg-white overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="text-left text-gray-500 bg-gray-50">
-                  <th className="px-3 py-2 font-medium">Received</th>
-                  <th className="px-3 py-2 font-medium">Type</th>
-                  <th className="px-3 py-2 font-medium">Key id</th>
-                  <th className="px-3 py-2 font-medium">Sha</th>
-                  <th className="px-3 py-2 font-medium">Sha source</th>
-                  <th className="px-3 py-2 font-medium">Name</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.events.length === 0 && (
-                  <tr><td colSpan={6} className="px-3 py-6 text-center text-gray-500">No push events recorded yet.</td></tr>
-                )}
-                {data.events.map((e) => (
-                  <tr key={e.dedupeKey} className="border-t border-gray-100 align-top">
-                    <td className="px-3 py-2 whitespace-nowrap text-gray-600">{new Date(e.receivedAt).toLocaleString()}</td>
-                    <td className="px-3 py-2 font-mono">{e.type ?? "—"}</td>
-                    <td className="px-3 py-2 font-mono text-gray-600">{e.keyId ?? "—"}</td>
-                    <td className="px-3 py-2 font-mono text-gray-600">{e.sha ? e.sha.slice(0, 7) : "—"}</td>
-                    <td className="px-3 py-2 font-mono text-gray-600">{e.shaSource ?? "—"}</td>
-                    <td className="px-3 py-2 font-mono text-gray-600">{e.name ?? "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      {data?.events && (
+        <section className="gt-panel" aria-labelledby="tallrig-events-h">
+          <div className="gt-panel-h">
+            <h2 id="tallrig-events-h">Events</h2>
+            <span className="gt-read-stamp">
+              last 50{data.generatedAt ? <> · <RelativeTime value={data.generatedAt} prefix="read" /></> : null}
+            </span>
           </div>
-        )}
-        {data?.generatedAt && <p className="text-2xs text-gray-400">Generated {new Date(data.generatedAt).toLocaleString()}</p>}
-      </div>
-    </main>
+          <div className="gt-panel-b">
+            <EventsTable events={data.events} />
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+/** The ledger as ruled rows. An empty list is a read that worked and found nothing. */
+function EventsTable({ events }: { events: TallrigEvent[] }) {
+  return (
+    <div className="gt-ruled-wrap" role="region" aria-label="Tallrig push events" tabIndex={0}>
+      <table className="gt-ruled" data-stack>
+        <thead>
+          <tr>
+            <th scope="col">Received</th>
+            <th scope="col">Type</th>
+            <th scope="col">Key id</th>
+            <th scope="col">Sha</th>
+            <th scope="col">Sha source</th>
+            <th scope="col">Name</th>
+          </tr>
+        </thead>
+        <tbody>
+          {events.length === 0 && (
+            <tr>
+              <td className="gt-nr" colSpan={6}>
+                <span><Mark kind="pass" />No push events recorded yet. The ledger was read and holds none.</span>
+              </td>
+            </tr>
+          )}
+          {events.map((e) => (
+            <tr key={e.dedupeKey}>
+              <td data-label="Received"><RelativeTime value={e.receivedAt} /></td>
+              <td data-label="Type">
+                {e.type ? (
+                  <span className="gt-pill" data-finding={e.type === "job.failed" ? "" : undefined}>
+                    {e.type === "job.failed" ? <Mark kind="blocker" /> : null}
+                    {e.type}
+                  </span>
+                ) : "—"}
+              </td>
+              <td className="gt-m gt-dim" data-label="Key id">{e.keyId ?? "—"}</td>
+              <td className="gt-m gt-dim" data-label="Sha">{e.sha ? e.sha.slice(0, 7) : "—"}</td>
+              <td className="gt-m gt-dim" data-label="Sha source">{e.shaSource ?? "—"}</td>
+              <td className="gt-m gt-dim" data-label="Name">{e.name ?? "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
