@@ -11,6 +11,7 @@ import { contentMetadata } from "../../lib/seo/schema";
 import { SITE_URL } from "../../lib/site-url";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { PaidOnly } from "@/app/components/ScanCta";
+import { BuyLink } from "@/app/components/BuyLink";
 import { tierPrice } from "@/app/lib/format-price";
 import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
@@ -165,14 +166,15 @@ export default async function RegulationPage({ params }: PageParams) {
           <Block title="Pricing">
             <div className="mk-grid">
               {[
-                { name: "Quick", price: tierPrice("quick"), blurb: "4 essential modules" },
-                { name: "Full", price: tierPrice("full"), blurb: `${HOSTED_FULL_SCAN_MODULES} of ${TOTAL_MODULES} modules, scan only` },
-                { name: "Scan + Fix", price: tierPrice("scan_fix"), blurb: "Full scan and an AI auto-fix PR" },
-                { name: "Forensic", price: tierPrice("nuclear"), blurb: "Everything plus correlation and a report" },
+                { key: "quick", name: "Quick", price: tierPrice("quick"), blurb: "4 essential modules" },
+                { key: "full", name: "Full", price: tierPrice("full"), blurb: `${HOSTED_FULL_SCAN_MODULES} of ${TOTAL_MODULES} modules, scan only` },
+                { key: "scan_fix", name: "Scan + Fix", price: tierPrice("scan_fix"), blurb: "Full scan and an AI auto-fix PR" },
+                { key: "nuclear", name: "Forensic", price: tierPrice("nuclear"), blurb: "Everything plus correlation and a report" },
               ].map((tier) => (
                 <div key={tier.name} className="mk-glass mk-card">
                   <h3>{tier.name}</h3>
                   <p><b>{tier.price}</b> {tier.blurb}</p>
+                  <p><BuyLink tier={tier.key} label={`Buy ${tier.name}`} price={false} className="mk-more" /></p>
                 </div>
               ))}
             </div>
