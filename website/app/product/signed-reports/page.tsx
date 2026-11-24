@@ -39,15 +39,7 @@ export default function SignedReportsPage() {
     <main className="pp">
       <NonceScript
         type="application/ld+json"
-        dangerouslySetInnerHTML={{
-          __html: jsonLd(
-            breadcrumbSchema([
-              { name: "GateTest", path: "/" },
-              { name: "Product", path: "/modules" },
-              { name: "Signed reports and compliance pack" },
-            ]),
-          ),
-        }}
+        dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "Product", path: "/modules" }, { name: "Signed reports and compliance pack" }])) }} /* gluecron:allow-static-scan — ld+json built from constant literals; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */
       />
 
       <section className="pp-hero" aria-labelledby="sr-h1">

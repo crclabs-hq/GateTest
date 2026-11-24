@@ -26,15 +26,7 @@ export default function SecurityPage() {
     <main className="pp">
       <NonceScript
         type="application/ld+json"
-        dangerouslySetInnerHTML={{
-          __html: jsonLd(
-            breadcrumbSchema([
-              { name: "GateTest", path: "/" },
-              { name: "Trust", path: "/trust" },
-              { name: "Report a vulnerability" },
-            ]),
-          ),
-        }}
+        dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "Trust", path: "/trust" }, { name: "Report a vulnerability" }])) }} /* gluecron:allow-static-scan — ld+json built from constant literals; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */
       />
 
       <section className="pp-hero" aria-labelledby="sec-h1">
