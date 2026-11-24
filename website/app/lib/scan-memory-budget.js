@@ -66,6 +66,9 @@ const ENGINE_REASONS = Object.freeze({
   // Deferred, not refused: the web process grew or the unit is not installed yet; the next attempt plans again.
   'engine:memory-budget': { terminal: false, text: 'The server did not have enough free memory to run this scan right now, so it was not checked; it will be tried again. This is not a finding in your code.' },
   'engine:could-not-start': { terminal: false, text: 'The scan engine could not be started on the server, so it was not checked; it will be tried again. This is not a finding in your code.' },
+  // Not started: every child slot was held past the caller's deadline (or the budget was already spent). A visitor's
+  // free scan is told this plainly; the queue retries it. Never a zero-module "clean" answer.
+  'engine:busy': { terminal: false, text: 'Not checked: nothing was scanned because our scanners are busy. Try again in a minute, or run it locally: npx -p @gatetest/cli gatetest --suite quick' },
   'engine:crashed': { terminal: false, text: 'The scan engine stopped unexpectedly, so it was not checked; it will be tried again. This is not a finding in your code.' },
 });
 
@@ -125,6 +128,20 @@ function planChild({ slots, configuredMb = ENGINE_WORKER_HEAP_MB_DEFAULT, webRss
   return { childHeapMb: childMb, concurrent, plannedPeakMb: plannedPeakMb({ webMb, n: concurrent, childMb }), capMb, webMb, holds };
 }
 
+/**
+ * How many engine children one lane may hold at once, given the plan's `concurrent` (the ONE definition; the runner
+ * imports it). Interactive scans (a visitor's free preview, the playground) may use every slot; queue-claimed scans
+ * stop one short when there are two or more, so a slot is always free for a visitor. One slot total: no reserve is
+ * possible, both lanes share it.
+ * @param {number} concurrent plan.concurrent
+ * @param {boolean} interactive
+ * @returns {number}
+ */
+function laneChildLimit(concurrent, interactive) {
+  const n = Number.isInteger(concurrent) && concurrent > 0 ? concurrent : 1;
+  return interactive || n < 2 ? n : n - 1;
+}
+
 /** The largest worker heap that keeps `slots` workers plus the web process inside the unit's numbers (a static bound). */
 function maxWorkerHeapMb(slots) {
   const capMb = planCapMb({ highMb: UNIT_MEMORY_HIGH_MB, maxMb: UNIT_MEMORY_MAX_MB });
@@ -159,5 +176,5 @@ module.exports = {
   MARGIN_RATIO, WEB_HEADROOM_MB, WEB_FLOOR_MB, MIN_CHILD_HEAP_MB, HOST_RAM_MB, BUDGET_TABLE,
   RESULT_MAX_BYTES, RESULT_PARSE_FACTOR, RESULT_MAX_TOKENS_PER_BYTE, RESULT_MAX_TOKENS, ENGINE_REASONS,
   OUT_OF_MEMORY_NOT_CHECKED, OUT_OF_MEMORY_REASON, isTerminalEngineReason,
-  planCapMb, webPlanMb, childHeapRoomMb, plannedPeakMb, planChild, maxWorkerHeapMb, worstCaseMb,
+  laneChildLimit, planCapMb, webPlanMb, childHeapRoomMb, plannedPeakMb, planChild, maxWorkerHeapMb, worstCaseMb,
 };
