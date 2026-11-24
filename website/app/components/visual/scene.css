@@ -110,3 +110,14 @@
   animation: atm-streak 36s ease-in-out infinite alternate;
 }
 @keyframes atm-streak { from { transform: translate3d(-3%, 0, 0); } to { transform: translate3d(3%, 0, 0); } }
+
+/* ------------------------------------------------------------------ */
+/* BAND FIGURES (SceneFigures): real numbers set straight on the picture */
+/* ------------------------------------------------------------------ */
+.scn-h { margin: 0 0 clamp(24px, 3vw, 40px); max-width: 22em; font-size: clamp(26px, 3vw, 42px); font-weight: 600; letter-spacing: -0.025em; line-height: 1.1; color: var(--ink); text-wrap: balance; }
+.scn-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: clamp(20px, 3vw, 44px); }
+.scn-figs > div { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding-left: 18px; border-left: 1px solid var(--line-2); }
+.scn-fig { font-size: clamp(30px, 3.4vw, 46px); font-weight: 600; letter-spacing: -0.02em; line-height: 1.05; background: var(--g-text); -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent; padding-bottom: 0.06em; }
+.scn-fig-l { color: var(--ink-2); font-size: 15px; line-height: 1.4; }
+.scn-note { margin: 22px 0 0; font-size: 13.5px; color: var(--ink-2); max-width: 46em; }
+.scn-note a { color: var(--sky); }

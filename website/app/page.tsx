@@ -1,4 +1,5 @@
-﻿import "./home.css";
+﻿import Link from "next/link";
+import "./home.css";
 import "./home-lower.css";
 import "./home-agency.css";
 import { HeroScan, HeroInstall } from "./components/HeroScan";
@@ -24,6 +25,9 @@ import { HomeComing } from "./components/home/HomeComing";
 import { HomeTeam } from "./components/home/HomeTeam";
 import { HomeEnterprise } from "./components/home/HomeEnterprise";
 import { HomeFollow } from "./components/home/HomeFollow";
+import { AtmosphereGroup } from "./components/visual/Atmosphere";
+import { SceneFigures } from "./components/visual/SceneFigures";
+import { CHECKS, QUICK_CHECKS, CORPUS_SIZE, MEASURED_ON, SCAN_SECONDS, proof } from "./components/home/home-data";
 
 /**
  * Homepage, glossy finish (DESIGN.md; the approved draft of 2026-11-16, hero
@@ -52,25 +56,56 @@ export default function Home() {
       <HomeHero scan={<HeroScan />} install={<HeroInstall />} />
       <HomeProofBar />
       <HomeMarquee />
-      <HomeProducts />
-      <HomeTeam />
-      <HomeHeld />
-      <HomeProof />
-      <HomeCatches />
-      <HomeHow />
-      <HomeReport />
-      <HomeAnswers />
-      <HomeRun />
-      <HomeWhere>
-        <Runs />
-      </HomeWhere>
+      <AtmosphereGroup variant="glow">
+        <HomeProducts />
+        <HomeTeam />
+      </AtmosphereGroup>
+      <SceneFigures
+        scene="platform"
+        heading="One gate in front of every commit."
+        label="The gate in numbers"
+        figures={[
+          { value: CHECKS, label: "checks in one gate" },
+          { value: QUICK_CHECKS, label: "run in the quick suite" },
+          { value: "3", label: "answers on every report: passed, found, not checked" },
+        ]}
+      />
+      <AtmosphereGroup variant="grid">
+        <HomeHeld />
+        <HomeProof />
+        <HomeCatches />
+        <HomeHow />
+      </AtmosphereGroup>
+      <AtmosphereGroup variant="streaks">
+        <HomeReport />
+        <HomeAnswers />
+        <HomeRun />
+        <HomeWhere>
+          <Runs />
+        </HomeWhere>
+      </AtmosphereGroup>
       <HomeCompare />
       <HomeNumbers />
-      <HomeCorpus />
-      <HomeEnterprise />
-      <HomeComing />
-      <HomeFollow />
-      <HomePricing />
+      <SceneFigures
+        scene="security"
+        side="start"
+        heading="Measured on code we did not write."
+        label="Measured precision"
+        figures={[
+          { value: CORPUS_SIZE, label: "public codebases in the precision corpus" },
+          { value: `${SCAN_SECONDS} s`, label: `to scan ${proof.scan.files} files of a real repository, median of ${proof.scan.durationRuns} runs` },
+        ]}
+        note={<>Measured {MEASURED_ON}. See <Link href="/precision">how we measure</Link>.</>}
+      />
+      <AtmosphereGroup variant="contour">
+        <HomeCorpus />
+        <HomeEnterprise />
+      </AtmosphereGroup>
+      <AtmosphereGroup variant="glow">
+        <HomeComing />
+        <HomeFollow />
+        <HomePricing />
+      </AtmosphereGroup>
       <HomeCloser />
     </main>
   );
