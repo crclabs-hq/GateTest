@@ -137,7 +137,7 @@ function PreviewPageContent() {
       <PageHero
         eyebrow="Free preview · no card · no signup"
         title={<>Real bugs. Real repos. <span className="text-accent">Right now.</span></>}
-        lede="GateTest runs the free suite on the same engine the CLI runs and the precision page measures — against any public GitHub repo — and shows you up to 5 findings, blockers first. Scanned in memory. Never stored."
+        lede="GateTest runs the free suite on the same engine the CLI runs and the precision page measures — against any public GitHub repo — and shows you up to 5 findings, blockers first. Scanned in memory; the result is returned to you and not stored on our side."
         actions={
           <div className="w-full max-w-2xl">
             <form onSubmit={handleSubmit}>
