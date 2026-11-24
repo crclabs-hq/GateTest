@@ -258,13 +258,13 @@ export const PRODUCTS: ProductDef[] = [
     ],
     notIncluded: [
       MUTATION_CHAOS,
-      { h: "SOC 2 mapping", p: "Not part of any tier. It would be a separate product." },
-      { h: "Penetration testing", p: "Not part of any tier. GateTest reads your code; it does not attack your running systems." },
+      { h: "Attestation reports", p: "Not part of any tier. The CISO report maps findings to the OWASP Top 10 and CIS Controls v8 and to nothing else." },
+      { h: "Attacking a running system", p: "Not part of any tier. GateTest reads your code; it does not attack your running systems. Coming, parked and not scheduled: a separate paid edition (build plan GT-F.76)." },
       { h: "Modules that execute your code", p: "The hosted scan does not run a customer's own code. Those run through the command line or the Action in your CI." },
     ],
     faq: [
       { q: "How is this different from Scan + Fix?", a: "Scan + Fix finds and fixes. Forensic adds a diagnosis per finding, the attack-chain correlation and the two reports." },
-      { q: "Does it include a penetration test?", a: "No. It analyses your source code and configuration. It does not probe a running system." },
+      { q: "Does it attack my running system?", a: "No. It analyses your source code and configuration and does not probe a running system. A separate edition that would is Coming, parked and not scheduled (build plan GT-F.76)." },
       { q: "Can I run mutation testing and chaos passes?", a: "Yes, through the GitHub Action in your CI. A hosted scan cannot safely run your test suite or hold a headless browser." },
       { q: "Who is the report for?", a: "The executive summary is for a CTO. The CISO report is for a security lead or a board, and carries the 30, 60 and 90 day plan." },
     ],
