@@ -121,7 +121,7 @@ export function StateCard({ kind, title, children, actions, centered, as: Title 
   );
 }
 
-/** Placeholder rows while a list loads: bars the shape of the rows to come, no invented numbers. */
+/** Skeleton rows while a list loads: bars the shape of the rows to come, no invented numbers. */
 export function SkeletonRows({ rows = 3, label = "Loading" }: { rows?: number; label?: string }) {
   return (
     <section className="glass-card rp-card cp-card" role="status" aria-busy="true" aria-label={label} data-state="loading">

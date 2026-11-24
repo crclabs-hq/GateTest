@@ -166,7 +166,7 @@ export function ScanNotFound() {
 }
 
 function repoName(repo: string): string {
-  return repo.replace(/^https?:\/\/(www\.)?(github|merjax|gluecron)\.com\//i, "").replace(/\.git$/, "");
+  return repo.replace(/^https?:\/\/(www\.)?(github|merjax|gluecron)\.com\//i, "").replace(/\.git$/, ""); // retired-ok: the old host name still serves repo URLs
 }
 
 function verdictOf(f: { cut: ScanCut | null; isComplete: boolean; isExpired: boolean; isFailed: boolean; issues: number }): VerdictKind {
