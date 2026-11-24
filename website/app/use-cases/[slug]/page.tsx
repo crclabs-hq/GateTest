@@ -60,6 +60,7 @@ export default async function UseCasePage({ params }: PageParams) {
       <MarketingPage
         breadcrumbs={[{ name: "Home", path: "/" }, { name: "Use cases", path: "/use-cases" }, { name: uc.title }]}
         hero={{
+          scene: "resources",
           badge: "Use case",
           title: uc.title,
           lede: uc.shortDef,

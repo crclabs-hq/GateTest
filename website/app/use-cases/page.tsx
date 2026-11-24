@@ -29,6 +29,7 @@ export default function UseCasesIndexPage() {
       <MarketingPage
         breadcrumbs={[{ name: "Home", path: "/" }, { name: "Use cases" }]}
         hero={{
+          scene: "teams",
           badge: `${USE_CASES.length} jobs, each with the config`,
           title: "One gate between your code and main.",
           lede: "Block a pull request on a security finding, gate on risky dependencies, scan a monorepo, or send findings to GitHub code scanning. Each use case below ships with the config to wire it up.",

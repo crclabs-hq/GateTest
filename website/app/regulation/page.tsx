@@ -42,6 +42,7 @@ export default function RegulationIndexPage() {
       <MarketingPage
         breadcrumbs={[{ name: "Home", path: "/" }, { name: "Regulations" }]}
         hero={{
+          scene: "security",
           badge: `Maps to ${REGULATIONS.length} compliance regimes`,
           title: "Evidence from your code, before the audit asks.",
           lede: `One scan runs ${TOTAL_MODULES} checks and reports what passed, what was found and what could not be checked. Each regime page below ties the findings to its clauses, with sources.`,
