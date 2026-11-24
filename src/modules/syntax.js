@@ -453,9 +453,16 @@ class SyntaxModule extends BaseModule {
       // scoped to those filenames, so a trailing comma in an ordinary
       // `data/config.json` is still the real error it has always been, and a
       // genuinely malformed tsconfig still fails the second parse.
-      if (isJsoncPath(relPath)) {
+      // A shared tsconfig under any name (`tooling/typescript/base.json`, t3
+      // turbo) is JSONC too: the evidence is its own content, a top-level
+      // `compilerOptions` or a tsconfig `$schema`, not its filename.
+      const jsoncByName = isJsoncPath(relPath);
+      if (jsoncByName || /"compilerOptions"\s*:|schemastore\.org\/(?:tsconfig|jsconfig)/i.test(content || '')) {
         try {
-          JSON.parse(stripJsonc(content));
+          const parsed = JSON.parse(stripJsonc(content));
+          if (!jsoncByName && !(parsed && typeof parsed === 'object' && ('compilerOptions' in parsed || /(?:tsconfig|jsconfig)/i.test(String(parsed.$schema || ''))))) {
+            throw new SyntaxError(err.message);
+          }
           result.addCheck(`json:${relPath}`, true, {
             message: 'Valid JSONC (comments / trailing commas permitted in this file type)',
           });

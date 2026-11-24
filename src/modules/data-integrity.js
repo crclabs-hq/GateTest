@@ -340,6 +340,12 @@ class DataIntegrityModule extends BaseModule {
       {
         regex: /console\.(log|info|debug)\s*\(.*(?:email|password|ssn|credit.?card|phone)/gi,
         type: 'PII in logs',
+        // `console.log('Login by email link: User not found')` logs a constant
+        // message: the word "email" is prose, no PII value reaches the log.
+        // Exempt only when the call's whole argument list is ONE string
+        // literal with no interpolation and no concatenation; any other
+        // argument (`console.log('email:', email)`) still fires.
+        exempt: (line, idx) => /^console\.(?:log|info|debug)\s*\(\s*(?:'[^'\\]*'|"[^"\\]*"|`[^`\\$]*`)\s*\)/.test(line.slice(idx)),
       },
       {
         // `...` so a spread of a credential-named object reaches the judge below

@@ -164,6 +164,18 @@ const JS_WEAK_SECRET_RE =
 const LABEL_ENTRY_RE = /^\s*(?:[A-Za-z_$][\w$]*|["'][^"']+["'])\s*:\s*["'][^"']*["']\s*,?\s*$/;
 const SESSION_CONTEXT_RE = /session|cookie|csrf|jwt|auth|signing|hmac/i;
 
+// A script that exists only to feed a code generator (`packages/auth/script/
+// auth-cli.ts`: the auth library's CLI reads it to emit the database schema, it
+// never serves a request) carries dummy config. Both facts are required: the
+// file sits under a `script(s)` directory segment AND its own comments say it
+// is for generation. A secret in a server file under `scripts/` that never
+// says so keeps firing.
+const GENERATION_ONLY_COMMENT_RE = /(?:\/\/|\/\*|^\s*\*)[^\n]*\b(?:only|solely|just|purely)\b[^\n]*\b(?:generat\w*|codegen|schema)\b/im;
+function isGenerationOnlyScript(rel, text) {
+  const segs = String(rel).replace(/\\/g, '/').toLowerCase().split('/');
+  return segs.slice(0, -1).some((s) => s === 'script' || s === 'scripts') && GENERATION_ONLY_COMMENT_RE.test(text);
+}
+
 function isLabelMapEntry(value, lines, i) {
   if (value !== 'Secret') return false;
   const near = lines.slice(Math.max(0, i - 3), i + 4);
@@ -227,7 +239,7 @@ function isNonCredentialCookieName(name) {
 // NAME is a string literal or a bare identifier (resolved against a same-file
 // `const X = "literal"`).
 const COOKIE_CALL_RE =
-  /(?:\bsetCookie|\.cookie|\bcookies?\.set)\s*\(\s*(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:(['"`])([^'"`\n]+)\1|([A-Za-z_$][\w$]*))/g;
+  /(?:\bsetCookie|\.cookie|\bcookies?\.set|\)\s*\.set)\s*\(\s*(?:[A-Za-z_$][\w$]*\s*,\s*)?(?:(['"`])([^'"`\n]+)\1|([A-Za-z_$][\w$]*))/g;
 const COOKIE_LOOKBACK_LINES = 10;
 
 /** The cookie name of the nearest `setCookie(...)`-style call at or above
@@ -245,6 +257,21 @@ function cookieNameNear(lines, i, text) {
     return decl ? decl[2] : null;
   }
   return null;
+}
+
+/** Words that make a cookie a credential. A cookie whose name is resolved
+ *  and carries none of them (`_medusa_locale`, `cart_id`) is not a session
+ *  token: page JS may read it (httpOnly:false is then a choice, not a hole). */
+const CREDENTIAL_NAME_SEGMENTS = new Set([
+  'session', 'sessions', 'sess', 'sid', 'ssid', 'auth', 'authn', 'authz', 'token', 'tokens', 'jwt', 'login',
+  'access', 'refresh', 'credential', 'credentials', 'secret', 'passport', 'remember', 'identity', 'id_token',
+  'connect', 'csrf', 'xsrf', 'user', 'account', 'bearer', 'key', 'apikey', 'oauth',
+]);
+function looksLikeCredentialCookieName(name) {
+  return String(name || '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+    .some((seg) => CREDENTIAL_NAME_SEGMENTS.has(seg));
 }
 
 /** Every `Set-Cookie` header on a fetched response — a WHATWG `Headers`
@@ -588,7 +615,7 @@ class CookieSecurityModule extends BaseModule {
           // read by page JS on purpose (the live-response check already
           // exempts the CSRF name; this is the static twin).
           const cookieName = cookieNameNear(lines, i, text);
-          if (cookieName && (isCsrfTokenCookieName(cookieName) || isNonCredentialCookieName(cookieName))) continue;
+          if (cookieName && (isCsrfTokenCookieName(cookieName) || isNonCredentialCookieName(cookieName) || !looksLikeCredentialCookieName(cookieName))) continue;
         }
         result.addCheck(`cookie-sec:${rule.id}:${rel}:${i + 1}`, false, {
           severity: rule.sev === 'err' ? errSev : warnSev,
@@ -600,7 +627,7 @@ class CookieSecurityModule extends BaseModule {
       }
 
       const weakMatch = this._matchOnRaw(code, line, JS_WEAK_SECRET_SHAPE_RE, JS_WEAK_SECRET_RE);
-      if (weakMatch && !isLabelMapEntry(weakMatch[1], lines, i)) {
+      if (weakMatch && !isLabelMapEntry(weakMatch[1], lines, i) && !isGenerationOnlyScript(rel, text)) {
         result.addCheck(`cookie-sec:js-weak-secret:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: `Session secret is a known-weak placeholder ("${weakMatch[1]}") — replace before deploy.`,
