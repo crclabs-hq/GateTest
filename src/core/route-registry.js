@@ -149,7 +149,7 @@ function scanFile(content, file, out) {
     const after = code.slice(m.index + m[0].length, m.index + m[0].length + 200);
     if (verb === 'use' || verb === 'route') {
       if (follow === ',') {
-        out.mounts.add(route.replace(/\/$/, '') || '/');
+        if (!isWildcardOnly(route)) out.mounts.add(route.replace(/\/$/, '') || '/');
         // `app.use('/health', handler())` is a route; `app.use('/api', router)` only mounts one.
         const bareIdent = /^\s*[A-Za-z_$][\w$.]*\s*[,)]/.test(after);
         if (verb === 'use' && !bareIdent && isRouter(ident)) { record(out.routes, route, file); record(out.routes, route.replace(/\/$/, '') + '/*', file); }
@@ -173,12 +173,17 @@ function scanFile(content, file, out) {
   scanBases(code, file, out);
 }
 
+// `app.use("*", mw)` / `"/*"` is middleware on every route, not a mount point.
+function isWildcardOnly(p) {
+  return /^\/?\*+$/.test(String(p).trim());
+}
+
 function scanBases(code, file, out) {
   for (const pattern of [HONO_BASE, EXPRESS_USE, FASTIFY_PRE]) {
     pattern.lastIndex = 0;
     let m;
     while ((m = pattern.exec(code)) !== null) {
-      if (!m[1] || m[1] === '/') continue;
+      if (!m[1] || m[1] === '/' || isWildcardOnly(m[1])) continue;
       // `app.use('/api', x)`: x is a router when it is named like one or was assigned from a router factory.
       if (pattern === EXPRESS_USE && !m[2].split(/[\s,[\]]+/).filter(Boolean).some((id) => CONVENTIONAL_ROUTER.test(id) || out.routerIdents.has(id))) continue;
       out.bases.add(m[1]);
