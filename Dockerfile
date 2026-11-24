@@ -77,10 +77,6 @@ COPY --from=builder --chown=nextjs:nodejs /app/package.json ./
 # directory adds files, it does not replace the directory).
 COPY --from=engine-deps --chown=nextjs:nodejs /app/node_modules ./node_modules
 
-# The worker (docker-compose `worker` service runs the same image with this
-# as its command).
-COPY --chown=nextjs:nodejs scripts/sandbox-worker.js ./scripts/
-
 # Dispatches `docker run <image> --project /repo --suite quick` (CLI-flag
 # arguments) to the bundled scan engine instead of the default website
 # server; anything else execs unchanged. See docker-entrypoint.sh.

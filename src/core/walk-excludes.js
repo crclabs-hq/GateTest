@@ -99,4 +99,42 @@ function isExcludedDir(name) {
   return WALK_EXCLUDE_SET.has(name);
 }
 
-module.exports = { WALK_EXCLUDES, WALK_EXCLUDE_SET, RUNTIME_OUTPUT_DIRS, SECRET_SCAN_INCLUDES, isSecretScanPath, isExcludedDir };
+/**
+ * Plain words that name build output at a repo's top level and a route or
+ * feature folder inside its source tree (`src/app/api/v2/build/engine/stream/`,
+ * Nyilo 2026-11-23: five files imported only from there read as orphans).
+ */
+const SOURCE_NAMED_DIRS = Object.freeze(['build', 'out', 'target']);
+/** Directories whose descendants are first-party source by construction. */
+const SOURCE_ROOT_DIRS = Object.freeze(['src', 'pages', 'routes']);
+
+/**
+ * Is the directory `name`, sitting under the repo-relative ancestors
+ * `ancestors` (segments, root first), a SOURCE folder that only shares a build
+ * output's name? True only when the evidence is in the path itself: an
+ * ancestor `src`, `pages` or `routes`, or an ancestor `app` with at least one
+ * folder between it and `name` (a Next app-router route; an Android module's
+ * `app/build` has none and stays excluded). Never true for another excluded
+ * name (`node_modules`, `dist`, `vendor`).
+ * @param {string[]} ancestors
+ * @param {string} name
+ * @returns {boolean}
+ */
+function isSourceNamedDir(ancestors, name) {
+  if (!SOURCE_NAMED_DIRS.includes(name)) return false;
+  const segs = ancestors || [];
+  if (segs.some((s) => SOURCE_ROOT_DIRS.includes(s))) return true;
+  const app = segs.indexOf('app');
+  return app !== -1 && app < segs.length - 1;
+}
+
+/**
+ * Would a walk skip the directory `name` under `ancestors`? The path-aware
+ * form of `isExcludedDir`: one definition for every walker that knows where
+ * it is.
+ */
+function isExcludedDirAt(ancestors, name) {
+  return WALK_EXCLUDE_SET.has(name) && !isSourceNamedDir(ancestors, name);
+}
+
+module.exports = { WALK_EXCLUDES, WALK_EXCLUDE_SET, RUNTIME_OUTPUT_DIRS, SECRET_SCAN_INCLUDES, isSecretScanPath, isExcludedDir, isExcludedDirAt, isSourceNamedDir };

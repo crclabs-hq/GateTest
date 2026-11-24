@@ -5,8 +5,9 @@
  *
  * The token is the scan result signed by the server that ran it
  * (lib/share-token.js). Answers 200 { result } when the signature holds and
- * the scan is under 48 hours old, 410 when it has expired, 400 when it is
- * not a token this server signed — the page then renders nothing from it.
+ * the scan is under 48 hours old; otherwise 200 { verdict: "expired" | "invalid" }
+ * (it has expired, or is not a token this server signed) — the page then
+ * renders nothing from it.
  */
 
 import { NextRequest, NextResponse } from "next/server";
@@ -26,8 +27,11 @@ export async function POST(req: NextRequest) {
   if (verdict.result && (verdict.result as { shareSurface?: unknown }).shareSurface === undefined) {
     return NextResponse.json({ result: verdict.result }, { headers: { "Cache-Control": "private, max-age=300" } });
   }
+  // An expired or foreign link is an answer, not a failed request: 200 with a
+  // verdict keeps the visitor's console free of network errors (the page maps
+  // `verdict` to its own sentence and never prints `error`).
   if (verdict.error === "expired") {
-    return NextResponse.json({ error: "This shared result has expired. Run a new scan." }, { status: 410 });
+    return NextResponse.json({ verdict: "expired", error: "This shared result has expired. Run a new scan." }, { headers: { "Cache-Control": "no-store" } });
   }
-  return NextResponse.json({ error: "This link is not a result GateTest signed. Run a new scan." }, { status: 400 });
+  return NextResponse.json({ verdict: "invalid", error: "This link is not a result GateTest signed. Run a new scan." }, { headers: { "Cache-Control": "no-store" } });
 }

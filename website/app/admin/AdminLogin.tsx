@@ -73,9 +73,10 @@ export default function AdminLogin({
   const hasProviderButton = hasGitHubOAuth || hasGoogleOAuth;
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background px-6">
-      <div className="max-w-sm w-full">
-        <h1 className="text-2xl font-bold mb-2 text-center">Admin Access</h1>
+    <div className="gt-admin-login min-h-screen flex items-center justify-center bg-background px-6">
+      <div className="gt-admin-login-plate max-w-sm w-full">
+        <span className="gt-admin-login-mark" aria-hidden="true">G</span>
+        <h1 className="text-2xl mb-2 text-center">Admin Access</h1>
 
         {signedInNotAdmin && (
           <div role="alert" className="card p-4 mb-6 border-l-4 border-l-border">

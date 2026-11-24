@@ -3,7 +3,7 @@
 const http = require('http');
 const https = require('https');
 const { URL } = require('url');
-const { extractTitle } = require('../core/html-extract');
+const { extractTitle, replaceSpans, commentKind, elementKind } = require('../core/html-extract');
 
 const UA = 'GateTest/1.0 (Quality Assurance Crawler)';
 
@@ -208,16 +208,16 @@ function checkUrlOnce(url, timeout, extraHeaders, method = 'HEAD', guard) {
 // gluecron.com, which 404'd on a URL lifted from its own markdown-preview
 // script). One strip, imported by every raw-HTML extractor in this file.
 function stripNonNavigableRegions(html) {
-  let stripped = html
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-    .replace(/<template\b[^>]*>[\s\S]*?<\/template>/gi, '');
+  // One linear pass per kind, in the order the regexes ran (html-extract.js `replaceSpans`).
+  let stripped = replaceSpans(html, [commentKind]);
+  for (const name of ['script', 'style', 'template']) {
+    stripped = replaceSpans(stripped, [elementKind([name], { closer: 'plain' })]);
+  }
   // Resource hints (<link rel="preconnect"|"dns-prefetch">, and
   // rel="preload"/"modulepreload" specifically for as="font") name an
   // origin or a URL the browser should warm up — they are never a page
   // navigation, so blank the whole tag out before the href regex runs.
-  stripped = stripped.replace(/<link\b[^>]*>/gi, (tag) => (isResourceHintLinkTag(tag) ? '' : tag));
+  stripped = replaceSpans(stripped, [elementKind(['link'])], (tag) => (isResourceHintLinkTag(tag) ? '' : tag));
   return stripped;
 }
 

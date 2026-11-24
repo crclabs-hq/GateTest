@@ -40,41 +40,42 @@ const REQUIRED = [
 
 // Vars whose absence DEGRADES a feature but doesn't break the core flow.
 const IMPORTANT = [
-  { name: "STRIPE_WEBHOOK_SECRET", why: "Stripe webhooks can't be verified (subscription lifecycle)" },
-  { name: "GITHUB_CLIENT_ID", why: "customer 'Sign in with GitHub' disabled" },
-  { name: "GITHUB_CLIENT_SECRET", why: "pairs with GITHUB_CLIENT_ID" },
-  { name: "GOOGLE_CLIENT_ID", why: "customer 'Continue with Google' returns 503 (login modal button dead)" },
-  { name: "GOOGLE_CLIENT_SECRET", why: "pairs with GOOGLE_CLIENT_ID — needed for the Google token exchange" },
-  { name: "GATETEST_ADMIN_PASSWORD", why: "admin console password login disabled ('Admin access is not configured')" },
-  { name: "CRON_SECRET", why: "background cron jobs (watch tick, scan worker) exit early in prod" },
-  { name: "RESEND_API_KEY", why: "MCP $29/mo API-key emails can't send — subscriber pays, key never arrives (webhook 500s until set)" },
-  { name: "TALLRIG_BASE_URL", why: "runtime-scan dispatch to the Tallrig worker tier disabled — /web and /wp scans ship static probes only" },
-  { name: "TALLRIG_API_TOKEN", why: "pairs with TALLRIG_BASE_URL — Tallrig rejects unauthenticated dispatch" },
-  { name: "TALLRIG_DISPATCH_SECRET", why: "pairs with TALLRIG_BASE_URL — signs outbound jobs and verifies Tallrig's result callbacks" },
-  { name: "TALLRIG_PUSH_SECRET", why: "Tallrig's deploy-event push to POST /api/integrations/tallrig/events is refused with 503 — the admin never hears about Tallrig-side deploys. Issued by Tallrig when the push endpoint is registered" },
-  { name: "GATETEST_RECIPE_STORE_TOKEN", why: "fix-recipe WRITES (PUT) and READS (GET /api/recipes) are refused with 503 until set (reads answer 401 without it; the feed is never public) — the flywheel cannot learn from CLI fixes; must equal the token CLI users set as GATETEST_RECIPE_STORE_TOKEN" },
+  { name: "SENTRY_DSN", why: "server errors (scan worker, API routes) are not reported anywhere: a failing scan is silent until a customer writes in", function: "error reporting" },
+  { name: "STRIPE_WEBHOOK_SECRET", why: "Stripe webhooks can't be verified (subscription lifecycle)", function: "payment webhooks" },
+  { name: "GITHUB_CLIENT_ID", why: "customer 'Sign in with GitHub' disabled", function: "sign-in with GitHub" },
+  { name: "GITHUB_CLIENT_SECRET", why: "pairs with GITHUB_CLIENT_ID", function: "sign-in with GitHub" },
+  { name: "GOOGLE_CLIENT_ID", why: "customer 'Continue with Google' returns 503 (login modal button dead)", function: "sign-in with Google" },
+  { name: "GOOGLE_CLIENT_SECRET", why: "pairs with GOOGLE_CLIENT_ID — needed for the Google token exchange", function: "sign-in with Google" },
+  { name: "GATETEST_ADMIN_PASSWORD", why: "admin console password login disabled ('Admin access is not configured')", function: "operator sign-in" },
+  { name: "CRON_SECRET", why: "background cron jobs (watch tick, scan worker) exit early in prod", function: "scheduled jobs" },
+  { name: "RESEND_API_KEY", why: "MCP $29/mo API-key emails can't send — subscriber pays, key never arrives (webhook 500s until set)", function: "e-mail delivery" },
+  { name: "TALLRIG_BASE_URL", why: "runtime-scan dispatch to the Tallrig worker tier disabled — /web and /wp scans ship static probes only", function: "live-site scan worker" },
+  { name: "TALLRIG_API_TOKEN", why: "pairs with TALLRIG_BASE_URL — Tallrig rejects unauthenticated dispatch", function: "live-site scan worker" },
+  { name: "TALLRIG_DISPATCH_SECRET", why: "pairs with TALLRIG_BASE_URL — signs outbound jobs and verifies Tallrig's result callbacks", function: "live-site scan worker" },
+  { name: "TALLRIG_PUSH_SECRET", why: "Tallrig's deploy-event push to POST /api/integrations/tallrig/events is refused with 503 — the admin never hears about Tallrig-side deploys. Issued by Tallrig when the push endpoint is registered", function: "deploy notifications" },
+  { name: "GATETEST_RECIPE_STORE_TOKEN", why: "fix-recipe WRITES (PUT) and READS (GET /api/recipes) are refused with 503 until set (reads answer 401 without it; the feed is never public) — the flywheel cannot learn from CLI fixes; must equal the token CLI users set as GATETEST_RECIPE_STORE_TOKEN", function: "fix-recipe learning" },
   // ── Gluecron: the PREFERRED git host (Craig 2026-08-29 — customers may use
   // GitHub, but we steer them to Gluecron). These were classified "purely
   // optional" while GitHub was the only door, which is no longer true: this
   // is now the host we actively want customers on, so its ingress going dark
   // has to be visible here. Confirmed dead in production on 2026-08-29 —
   // POST /api/events/push returned 503 and nothing in this probe said so.
-  { name: "MERJAX_EMITTER_SECRET", why: "(alias GLUECRON_EMITTER_SECRET) the Merjax push ingress (POST /api/events/push) fails closed with 503 — every push from our PREFERRED git host is rejected, so no scan is ever queued for a Merjax customer" },
-  { name: "MERJAX_BASE_URL", why: "(alias GLUECRON_BASE_URL) Merjax API base URL (defaults to https://merjax.com) — set it explicitly when pointing at a non-default deployment" },
-  { name: "MERJAX_API_TOKEN", why: "(alias GLUECRON_API_TOKEN) no Merjax PAT means repo reads fall back to a GitHub token, and private Merjax repos cannot be scanned at all" },
-  { name: "MERJAX_OAUTH_CLIENT_ID", why: "(alias GLUECRON_OAUTH_CLIENT_ID) customer 'Sign in with Merjax' button is absent from /login until set (the OAuth app is registered at merjax.com/settings/applications with redirect URI {NEXT_PUBLIC_BASE_URL}/api/auth/gluecron/callback)" },
+  { name: "MERJAX_EMITTER_SECRET", why: "(alias GLUECRON_EMITTER_SECRET) the Merjax push ingress (POST /api/events/push) fails closed with 503 — every push from our PREFERRED git host is rejected, so no scan is ever queued for a Merjax customer", function: "Merjax push events" },
+  { name: "MERJAX_BASE_URL", why: "(alias GLUECRON_BASE_URL) Merjax API base URL (defaults to https://merjax.com) — set it explicitly when pointing at a non-default deployment", function: "Merjax repository reads" },
+  { name: "MERJAX_API_TOKEN", why: "(alias GLUECRON_API_TOKEN) no Merjax PAT means repo reads fall back to a GitHub token, and private Merjax repos cannot be scanned at all", function: "Merjax repository reads" },
+  { name: "MERJAX_OAUTH_CLIENT_ID", why: "(alias GLUECRON_OAUTH_CLIENT_ID) customer 'Sign in with Merjax' button is absent from /login until set (the OAuth app is registered at merjax.com/settings/applications with redirect URI {NEXT_PUBLIC_BASE_URL}/api/auth/gluecron/callback)", function: "sign-in with Merjax" },
   // ── The GitHub App credentials. Previously listed ONLY in the extras array
   // handed to findPlaceholders, so they could be reported as fake while no
   // classified list contained them — nothing could act on the finding.
   // IMPORTANT, not REQUIRED, and deliberately so: a Gluecron-only deployment
   // legitimately has no GitHub App, and flipping `ready` false there would be
   // the same over-correction this file just fixed in the other direction.
-  { name: "GATETEST_APP_ID", why: "GitHub App JWT cannot be minted — commit statuses, PR comments, and the App-installed fix path all fail" },
-  { name: "GATETEST_PRIVATE_KEY", why: "pairs with GATETEST_APP_ID. Confirmed dead in production 2026-08-31: the pasted documentation example was still in place, GitHub returned 401 Bad credentials, and EVERY private-repo scan 502'd on both hosts" },
+  { name: "GATETEST_APP_ID", why: "GitHub App JWT cannot be minted — commit statuses, PR comments, and the App-installed fix path all fail", function: "GitHub App" },
+  { name: "GATETEST_PRIVATE_KEY", why: "pairs with GATETEST_APP_ID. Confirmed dead in production 2026-08-31: the pasted documentation example was still in place, GitHub returned 401 Bad credentials, and EVERY private-repo scan 502'd on both hosts", function: "GitHub App" },
   // ── The admin secrets panel's own master key (docs/ops/secrets-panel.md).
   // Lives ONLY in the box's app env file, typed by the owner — it is a
   // reserved name the panel can never store (website/app/lib/secrets/reserved.js).
-  { name: "GATETEST_SECRETS_MASTER_KEY", why: "admin secrets panel is read-only ('store unavailable') — nothing can be stored, revealed or applied from /admin/secrets until a dedicated 32-byte key is set (openssl rand -base64 32)" },
+  { name: "GATETEST_SECRETS_MASTER_KEY", why: "admin secrets panel is read-only ('store unavailable') — nothing can be stored, revealed or applied from /admin/secrets until a dedicated 32-byte key is set (openssl rand -base64 32)", function: "secrets store" },
 ];
 
 // Purely optional integrations.
@@ -102,8 +103,6 @@ const OPTIONAL = [
   "SLACK_SIGNING_SECRET", "RESEND_FROM", "GATETEST_ADMIN_USERNAMES", "GATETEST_ADMIN_EMAILS",
   "GATETEST_ADMIN_TOTP_SECRET", "GATETEST_ADMIN_RECOVERY_CODES",
   "GATETEST_STATUS_TOKEN", "CONTROL_AUDIT_KEY",
-  "GATETEST_SSH_HOST", "GATETEST_SSH_PORT", "GATETEST_SSH_USER", "GATETEST_SSH_KEY", "GATETEST_SSH_PASSWORD",
-  "GATETEST_SSH_HOSTNAMES",
   "GATETEST_SECRETS_MASTER_KEY_NEXT",
   // The sales switch (lib/sales-pause.js) — listed so the panel shows and sets it.
   "GATETEST_SALES_PAUSED",
@@ -207,12 +206,6 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_ADMIN_TOTP_SECRET", why: "secrets-panel step-up by authenticator code is off — the admin password (or a recovery code) is the only proof" },
   { name: "GATETEST_ADMIN_RECOVERY_CODES", why: "secrets-panel step-up by recovery code is off (comma-separated hashes of single-use codes)" },
   { name: "GATETEST_STATUS_TOKEN", why: "optional total lock in front of /api/status" },
-  { name: "GATETEST_SSH_HOST", why: "self-heal SSH route disabled" },
-  { name: "GATETEST_SSH_PORT", why: "self-heal SSH port — defaults to 22" },
-  { name: "GATETEST_SSH_USER", why: "self-heal SSH user" },
-  { name: "GATETEST_SSH_KEY", why: "self-heal SSH key (preferred over the password)" },
-  { name: "GATETEST_SSH_PASSWORD", why: "self-heal SSH password fallback" },
-  { name: "GATETEST_SSH_HOSTNAMES", why: "comma list of the public hostnames GATETEST_SSH_HOST serves — self-heal runs only for a scan of one of these; unset means it never runs (so scanning someone else's domain cannot run playbooks on our box)" },
   { name: "GATETEST_SECRETS_MASTER_KEY_NEXT", why: "only during a master-key rotation: new writes use it, reads accept both (docs/ops/secrets-panel.md)" },
   { name: "GATETEST_TRUSTED_PROXY_HOPS", why: "how many proxies WE run in front of the app (lib/client-ip.js) — the client IP for every rate limit and the admin lockout is that many entries from the RIGHT of the forwarded-for chain; unset means 1 (the box's front door, Caddy, alone; Cloudflare DNS-only). Accepted 1-16; 0 or anything else is refused (warning) and 1 is used. Set 2 only if a second proxy of ours (a gateway in front of Caddy, or Cloudflare proxying) appends too" },
   { name: "GATETEST_TRUSTED_PROXY_CIDRS", why: "alternative to the hop count: comma list of our proxies' addresses/CIDRs (e.g. a CDN's published ranges); the forwarded-for chain is walked from the right past them. When set it replaces GATETEST_TRUSTED_PROXY_HOPS; unset uses the hop count" },
@@ -287,7 +280,7 @@ const IGNORED = [
   },
   {
     reason: 'non-secret tunables and build-time public flags — they belong in the app env file, not the secrets panel',
-    names: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_VERSION', 'ARENA_REPO', 'GATETEST_REPO', 'GATETEST_BADGE_ORIGIN',
+    names: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_VERSION', 'ARENA_REPO', 'GATETEST_BADGE_ORIGIN',
       'GATETEST_PUBLIC_BASE_URL', 'GATETEST_SUPPORT_EMAIL', 'GATETEST_CHEAP_MODEL', 'GATETEST_FALLBACK_MODEL',
       'GATETEST_DAILY_API_BUDGET_USD', 'GATETEST_FIX_MAX_ATTEMPTS', 'GATETEST_LOAD_AUTO_RULES', 'GATETEST_DISABLE_CLI_ENGINE',
       'GATETEST_INPUT_USD_PER_MTOK', 'GATETEST_OUTPUT_USD_PER_MTOK', 'GATETEST_FABLE_INPUT_USD_PER_MTOK',
@@ -345,6 +338,12 @@ function ready(env) {
 }
 
 /** Tier of a name in the catalogue, or null when the catalogue does not know it. */
+/** The plain words for what a setting powers (IMPORTANT entries carry `function`), or null. Never a name or a vendor. */
+function functionOf(name) {
+  const e = IMPORTANT.find((v) => v.name === name);
+  return e && e.function ? e.function : null;
+}
+
 function tierOf(name) {
   if (REQUIRED.some((v) => v.name === name)) return 'required';
   if (IMPORTANT.some((v) => v.name === name)) return 'important';
@@ -399,6 +398,7 @@ function catalogueEntries() {
 }
 
 module.exports = {
+  functionOf,
   REQUIRED, IMPORTANT, OPTIONAL, OPTIONAL_WHY, ALIASES, IGNORED,
   isSet, ready, tierOf, catalogueEntries, catalogueId, nameForCatalogueId,
 };
