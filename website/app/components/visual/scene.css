@@ -35,7 +35,7 @@
 /* wash: copy on the left and a glass plate on the right, so the whole picture sits under a veil */
 .scn-scrim[data-side="wash"] {
   background:
-    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 86%, transparent) 36%, color-mix(in srgb, var(--ground-deep) 76%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 68%, transparent) 100%),
+    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 90%, transparent) 36%, color-mix(in srgb, var(--ground-deep) 84%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 80%, transparent) 100%),
     linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 55%, transparent) 0, transparent 22%);
 }
 /* veil: the flagship hero, where the picture is the point; the glass plate carries its own legibility, the copy side stays heavy */
@@ -51,7 +51,7 @@
 /* a phone has no empty side: the whole picture sits under the copy */
 @media (max-width: 800px) {
   .scn-scrim[data-side] {
-    background: linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 76%, transparent) 0, color-mix(in srgb, var(--ground-deep) 70%, transparent) 55%, color-mix(in srgb, var(--ground-deep) 86%, transparent) 100%);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 84%, transparent) 0, color-mix(in srgb, var(--ground-deep) 80%, transparent) 55%, color-mix(in srgb, var(--ground-deep) 90%, transparent) 100%);
   }
 }
 /* the foot melts into the next band's ground, so there is no hard seam */
