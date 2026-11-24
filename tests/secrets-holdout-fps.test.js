@@ -34,6 +34,13 @@ const rotation = (files) => run(RotationModule, files).then((c) => c.filter((x) 
 const JWT = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
 
 describe('secrets holdout FPs', () => {
+  it('CONTROL: template slot followed by a real secret still fires', async () => {
+    assert.ok((await secrets({ 'emails/n.tsx': 'export default function E({ password = "{{x}}Zq8vN3xRt7Lp2Kd" }) { return null; }\n' })).length > 0);
+  });
+  it('CONTROL: .env value that merely starts with changethis is real-looking', async () => {
+    const out = await secrets({ '.env': 'SECRET_KEY=changethisZq8vN3xRt7Lp2Kd\n' });
+    assert.ok(out.some((c) => /real-looking/.test(c.message || '')), JSON.stringify(out));
+  });
   it('compose ${VAR:?msg} password is interpolation', async () => {
     assert.deepStrictEqual(await secrets({ 'compose.yml': 'services:\n  b:\n    environment:\n      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?Variable not set}@db:5432/app\n' }), []);
   });
@@ -72,19 +79,36 @@ describe('secrets holdout FPs', () => {
 });
 
 describe('secret-rotation jwt examples', () => {
-  it('JWT in a .graphql schema is an example', async () => {
-    assert.deepStrictEqual(await rotation({ 'graphql/auth.graphql': `# example\n"""\nexample: ${JWT}\n"""\ntype Token { accessToken: String }\n` }), []);
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const tok = (payload, sig = 'k3Jx9Qw2LmZp8Rt5Vb7Nc1Yd4Hs6Fg0A') => `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64(payload)}.${sig}`;
+  const EXPIRED = tok({ sub: 'u_8841', exp: 1600000000 });
+  const LEAKED = tok({ sub: 'svc-prod-admin', exp: 4102444800 });
+
+  it('expired example JWT in a .graphql schema is quiet', async () => {
+    assert.deepStrictEqual(await rotation({ 'graphql/auth.graphql': `"""\nexample: ${EXPIRED}\n"""\ntype Token { accessToken: String }\n` }), []);
   });
-  it('JWT in swagger doc comment in source is an example', async () => {
-    assert.deepStrictEqual(await rotation({ 'src/routes/auth.route.js': `/**\n * @swagger\n *   example:\n *     accessToken: ${JWT}\n */\nmodule.exports = {};\n` }), []);
+  it('jwt.io sample token (known signature) in a README is quiet', async () => {
+    assert.deepStrictEqual(await rotation({ 'README.md': `curl -H "Authorization: Bearer ${JWT}"\n` }), []);
   });
-  it('JWT in an openapi yaml is an example', async () => {
-    assert.deepStrictEqual(await rotation({ 'docs/openapi.yaml': `openapi: 3.0.0\nexample:\n  token: ${JWT}\n` }), []);
+  it('placeholder-subject JWT is quiet', async () => {
+    assert.deepStrictEqual(await rotation({ 'docs/api.md': `token: ${tok({ sub: '1234567890', name: 'John Doe', exp: 4102444800 })}\n` }), []);
+  });
+  it('unknown-signature JWT on an example: line of an OpenAPI doc is quiet', async () => {
+    assert.deepStrictEqual(await rotation({ 'docs/openapi.yaml': `openapi: 3.0.0\ncomponents:\n  schemas:\n    T:\n      example: ${LEAKED}\n` }), []);
+  });
+  it('CONTROL: leaked-looking JWT in a README curl line fires', async () => {
+    assert.ok((await rotation({ 'README.md': `curl -H "Authorization: Bearer ${LEAKED}" https://api.acme.io\n` })).length > 0);
+  });
+  it('CONTROL: live JWT in an OpenAPI doc off an example: line fires', async () => {
+    assert.ok((await rotation({ 'docs/openapi.yaml': `openapi: 3.0.0\nx-debug-token: ${LEAKED}\n` })).length > 0);
+  });
+  it('CONTROL: leaked-looking JWT in a .graphql file fires', async () => {
+    assert.ok((await rotation({ 'graphql/auth.graphql': `# token ${LEAKED}\n` })).length > 0);
   });
   it('CONTROL: JWT in source code fires', async () => {
-    assert.ok((await rotation({ 'src/auth.js': `const token = '${JWT}';\n` })).length > 0);
+    assert.ok((await rotation({ 'src/auth.js': `const token = '${LEAKED}';\n` })).length > 0);
   });
   it('CONTROL: JWT in .env fires', async () => {
-    assert.ok((await rotation({ '.env': `TOKEN=${JWT}\n` })).length > 0);
+    assert.ok((await rotation({ '.env': `TOKEN=${LEAKED}\n` })).length > 0);
   });
 });

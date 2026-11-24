@@ -87,9 +87,9 @@ const DB_URL_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#]*)(?::([^@/?#]*))?@)
 const LOOPBACK_HOST_RE = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|::1)$/i;
 // Filler the shared PLACEHOLDER_VALUE_RE does not name (holdout 2026-11-24:
 // fastapi's `.env` full of `changethis`), and values that are not secrets at all.
-const EXTRA_FILLER_RE = /change[_-]?this|your[_-][\w-]*here/i;
+const EXTRA_FILLER_RE = /(?:^|[^a-z0-9])(?:change[_-]?this|your[_-][\w-]*here)(?=[^a-z0-9]*$)/i;
 // `password = "{{ password }}"`: a template slot filled at render time.
-const TEMPLATE_SLOT_VALUE_RE = /["'`]\s*\{\{[^{}]*\}\}/;
+const TEMPLATE_SLOT_VALUE_RE = /["'`]\s*\{\{[^{}]*\}\}\s*["'`]?$/;
 // A bcrypt hash is a one-way digest, never a credential, wherever it sits.
 const BCRYPT_HASH_VALUE_RE = /["'`]\$2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}["'`]?/;
 // `${VAR:?Variable not set}`: a message with a space is an error sentence, not a value.
