@@ -109,6 +109,9 @@ async function push(queueStore, f, s, over) {
 }
 const doneRow = (cbState) => ({ id: 7, status: 'done', repository: 'o/r', sha: SHA, ref: 'refs/heads/main', result_json: RESULT, metadata: cbState ? { callback: cbState } : null });
 
+// The duplicate answer's additive state/verdict fields are pinned in events-push-duplicate-verdict.test.js.
+const answerless = (b) => { const { state, verdict, ...rest } = b; return rest; };
+
 describe('duplicate event re-sends an undelivered verdict', () => {
   it('undelivered done scan: exactly one re-send, recorded delivered', async () => {
     const q = fakeQueue(doneRow({ state: 'undelivered', status: 429, resends: 0 })); const f = seq([200]);
@@ -127,14 +130,15 @@ describe('duplicate event re-sends an undelivered verdict', () => {
     for (const other of [{ repository: 'x/y' }, { sha: 'b'.repeat(40) }]) {
       const q = fakeQueue(doneRow({ state: 'undelivered', status: 429, resends: 0 })); const f = seq([200]);
       const out = await push(q, f, null, other);
-      assert.deepStrictEqual(out.body, { duplicate: true, eventId: 'evt-1' });
+      // another tenant's row is never described; the same repository's own state may be (events-push-duplicate.js)
+      assert.deepStrictEqual(other.repository ? out.body : answerless(out.body), { duplicate: true, eventId: 'evt-1' });
       assert.strictEqual(f.calls.length, 0); assert.strictEqual(q.recorded.length, 0);
     }
   });
   it('delivered verdict: no re-send', async () => {
     const q = fakeQueue(doneRow({ state: 'delivered', status: 200 })); const f = seq([200]);
     const out = await push(q, f);
-    assert.deepStrictEqual(out.body, { duplicate: true, eventId: 'evt-1' });
+    assert.deepStrictEqual(answerless(out.body), { duplicate: true, eventId: 'evt-1' });
     assert.strictEqual(f.calls.length, 0); assert.strictEqual(q.recorded.length, 0);
   });
   it('no delivery record, or resend cap reached: no re-send', async () => {
@@ -223,7 +227,7 @@ describe('a coalesced group re-sends once, under the chosen row (KI 163)', () =>
     await push(q, f, null, { eventId: 'evt-twin' });
     const second = await push(q, f, null, { eventId: 'evt-scanned' });
     assert.strictEqual(f.calls.length, 1);
-    assert.deepStrictEqual(second.body, { duplicate: true, eventId: 'evt-scanned' });
+    assert.deepStrictEqual(answerless(second.body), { duplicate: true, eventId: 'evt-scanned' });
   });
   it('the cap is one counter per group: members cannot each spend MAX_RESENDS', async () => {
     const q = groupQueue(group()); const { f } = capture([429]);
@@ -242,7 +246,7 @@ describe('a coalesced group re-sends once, under the chosen row (KI 163)', () =>
     const q2 = groupQueue(other); const g = capture([200]);
     const out = await push(q2, g.f, null, { eventId: 'evt-twin' });
     assert.strictEqual(g.f.calls.length, 0, 'a pointer to another sha sends nothing');
-    assert.deepStrictEqual(out.body, { duplicate: true, eventId: 'evt-twin' });
+    assert.deepStrictEqual(answerless(out.body), { duplicate: true, eventId: 'evt-twin' });
   });
   it('the incoming event is still checked against its OWN row before the pointer is followed', async () => {
     const q = groupQueue(group()); const { f } = capture([200]);

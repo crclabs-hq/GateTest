@@ -189,6 +189,10 @@ const APP_LEVEL_ENDPOINTS = [
   'GET /app/installations/{id}',
   'GET /repos/{owner}/{repo}/installation',
   'GET /app',
+  // App JWT, read-only: the admin board's delivery-health check (website/app/lib/github-app-delivery-health.js).
+  'GET /app/hook/config',
+  'GET /app/hook/deliveries',
+  'GET /app/installations',
   'GET /installation/repositories',
 ];
 

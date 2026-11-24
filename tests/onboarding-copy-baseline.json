@@ -18,9 +18,6 @@
   "website/app/components/url-scan-flow-progress.tsx": {
     "colour": 12
   },
-  "website/app/components/v2/Artifacts.tsx": {
-    "duration": 1
-  },
   "website/app/components/v2/Faq.tsx": {
     "repo-count": 1
   },
@@ -36,9 +33,6 @@
   "website/app/github/installed/page.tsx": {
     "colour": 2
   },
-  "website/app/preview/_components/LiveRun.tsx": {
-    "duration": 3
-  },
   "website/app/scan/preview/PreviewResults.tsx": {
     "colour": 14,
     "duration": 1
@@ -49,11 +43,14 @@
   "website/app/scan/status/FixAuthPanel.tsx": {
     "colour": 5
   },
+  "website/app/scan/status/ScanResultPanels.tsx": {
+    "colour": 4
+  },
   "website/app/scan/status/ScanStatusPanels.tsx": {
     "colour": 43
   },
   "website/app/scan/status/page.tsx": {
-    "colour": 10,
+    "colour": 6,
     "duration": 1
   },
   "website/app/scan/url/page.tsx": {
