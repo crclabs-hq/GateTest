@@ -9,8 +9,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
  * the button so a double click cannot post twice.
  */
 
-const INPUT_CLASS =
-  "w-full min-h-11 rounded-lg bg-background border border-border px-4 py-2.5 text-sm text-foreground placeholder:text-muted focus:outline-none focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent";
+const INPUT_CLASS = "rp-field";
 
 export function Field({
   id,
@@ -31,7 +30,7 @@ export function Field({
   const isPassword = type === "password";
   return (
     <div className="text-left mb-4">
-      <label htmlFor={id} className="block text-xs font-semibold text-muted mb-1.5">{label}</label>
+      <label htmlFor={id} className="rp-label">{label}</label>
       <div className="relative">
         <input
           id={id}
@@ -49,7 +48,7 @@ export function Field({
             onClick={() => setShown((s) => !s)}
             aria-pressed={shown}
             aria-controls={id}
-            className="absolute inset-y-0 right-1 my-1 px-3 rounded-md text-xs font-semibold text-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="absolute inset-y-0 right-1 my-1 px-3 rounded-md text-sm font-semibold text-muted hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             {shown ? "Hide" : "Show"}
           </button>
@@ -78,7 +77,7 @@ export function SubmitButton({ children, pendingLabel = "Working..." }: { childr
       type="submit"
       disabled={pending}
       aria-busy={pending}
-      className="btn-cta w-full min-h-11 py-3.5 text-sm block text-center rounded-xl font-semibold disabled:opacity-70 disabled:cursor-wait"
+      className="btn-primary rp-btn w-full disabled:opacity-70 disabled:cursor-wait"
     >
       {pending ? pendingLabel : children}
     </button>
