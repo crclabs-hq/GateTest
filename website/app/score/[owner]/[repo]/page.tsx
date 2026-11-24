@@ -8,6 +8,7 @@
  */
 import Link from "next/link";
 import { cache } from "react";
+import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { SITE_URL, siteUrl } from "@/app/lib/site-url";
 import { GLUECRON_DOOR_PATH } from "@/app/lib/gluecron-door";
@@ -125,12 +126,13 @@ export default async function ScorePage({
   const host = hostRaw === undefined ? "github.com" : supportedHost(hostRaw);
   // The name is judged by its host's limits (GitHub's when the host is unknown), so an unsupported host
   // with a good name reaches its own state and not "not a repository address".
-  const nameOk = validName(owner, repo, host || "github.com");
+  // A name no host allows is a real 404 (not-found.tsx, fixed text, noindex), never a page that prints it back.
+  if (!validName(owner, repo, host || "github.com")) notFound();
   // Nothing is looked up for a name or host the lookup cannot answer for.
-  const data: ScoreData = nameOk && host
+  const data: ScoreData = host
     ? await fetchScore(owner, repo, host === "github.com" ? undefined : host)
     : { owner, repo, score: null, grade: null, label: null, color: null };
-  const state = !nameOk ? "invalid" : !host ? "unsupported-host" : data.unavailable ? "unavailable" : data.score !== null ? "result" : "no-scan";
+  const state = !host ? "unsupported-host" : data.unavailable ? "unavailable" : data.score !== null ? "result" : "no-scan";
   // GitHub: the free scan. Merjax: the Merjax door, not the playground (see scanTarget).
   const cta = scanTarget(host, owner, repo, GLUECRON_DOOR_PATH, SITE_URL);
   const hostLabel = host === "merjax.com" ? "Merjax" : "GitHub";
@@ -159,17 +161,15 @@ export default async function ScorePage({
             <span>{repo}</span>
           </span>
         }
-        lede={nameOk && host ? `GateTest quality score on ${hostLabel} · computed from the latest scan on record` : "GateTest quality score"}
+        lede={host ? `GateTest quality score on ${hostLabel} · computed from the latest scan on record` : "GateTest quality score"}
       />
 
       <div className="max-w-5xl mx-auto px-6 py-16" data-state={state}>
-        {state === "invalid" || state === "unsupported-host" ? (
+        {state === "unsupported-host" ? (
           <div className="card text-center py-16 px-6">
-            <h2 className="font-display text-2xl font-bold text-foreground mb-2">{state === "invalid" ? "That is not a repository address" : "That host is not supported"}</h2>
+            <h2 className="font-display text-2xl font-bold text-foreground mb-2">That host is not supported</h2>
             <p className="text-foreground-secondary mb-8">
-              {state === "invalid"
-                ? "A repository name can use letters, digits, dots, hyphens and underscores only. Use owner/name, for example expressjs/express."
-                : "Scores are only available for repositories on GitHub and Merjax."}
+              Scores are only available for repositories on GitHub and Merjax.
             </p>
             <Link href="/score" className="btn-cta inline-flex min-h-11 items-center px-8 py-3">Look up another repository</Link>
           </div>

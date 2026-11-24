@@ -448,8 +448,6 @@ describe('5. score pages', () => {
       '@/app/lib/gluecron-door': { GLUECRON_DOOR_PATH: '/connect/merjax' },
       'next/navigation': { notFound: () => { const e = new Error('NEXT_HTTP_ERROR_FALLBACK;404'); e.digest = 'NEXT_HTTP_ERROR_FALLBACK;404'; throw e; } },
       '@/app/lib/site-url': { SITE_URL: 'https://t.test', siteUrl: (p = '') => `https://t.test${p}`, badgeUrl: (p = '') => `https://t.test${p}` },
-      '@/app/lib/gluecron-door': { GLUECRON_DOOR_PATH: '/connect/gluecron' },
-      '../../parse-repo': require(path.join(WEB, 'app/score/parse-repo')),
       '@/app/lib/public-score': lib,
       '@/app/lib/scan-history-store': store,
       '../../../components/site/PageHero': { default: 'PageHero' },
@@ -472,16 +470,37 @@ describe('5. score pages', () => {
     assert.match(none, /No scans found/);
   });
 
-  it('a malformed owner or repo gets the designed "not a repository address" state (noindex), and nothing is looked up', async () => {
+  const BAD = [['%E2%80%A8%3Cscript%3E', 'x'], ['a b', 'x'], ['acme', '<img src=x>'], ['..', 'x'], ['acme', '.'], ['a'.repeat(101), 'x'], ['acme', 'x'.repeat(101)], ['acme', 'r%2Fs'], ['', 'x']];
+
+  it('a malformed owner or repo is a real 404 (notFound), never a page that prints it, and nothing is looked up', async () => {
     const sql = world([row('acme/open', 'public')]);
     const Page = loadPage(sql);
-    for (const [o, r] of [['%E2%80%A8%3Cscript%3E', 'x'], ['a b', 'x'], ['acme', '<img src=x>'], ['..', 'x'], ['acme', '.'], ['a'.repeat(101), 'x'], ['acme', 'x'.repeat(101)], ['acme', 'r%2Fs'], ['', 'x']]) {
-      const out = flat(await render(Page, o, r));
-      assert.match(out, /"data-state":"invalid"/, `${o} / ${r}`);
-      assert.match(out, /That is not a repository address/, `${o} / ${r}`);
-      assert.doesNotMatch(out, /Improve this score/, `${o} / ${r}`);
+    for (const [o, r] of BAD) {
+      await assert.rejects(render(Page, o, r), (e) => e.digest === 'NEXT_HTTP_ERROR_FALLBACK;404', `${o} / ${r}`);
     }
     assert.equal(sql.queries.length, 0, 'a refused name never reaches the database');
+  });
+
+  it('the 404 content is fixed text and the segment metadata never carries the input', async () => {
+    const nf = fs.readFileSync(path.join(WEB, 'app/score/[owner]/[repo]/not-found.tsx'), 'utf8');
+    assert.match(nf, /Not a repository address/);
+    assert.doesNotMatch(nf, /params|\{owner\}|\{repo\}/, 'not-found takes no input');
+    const lsrc = fs.readFileSync(path.join(WEB, 'app/score/[owner]/[repo]/layout.tsx'), 'utf8');
+    const { outputText } = ts.transpileModule(lsrc, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } });
+    const lf = path.join(WEB, 'app/score/[owner]/[repo]/layout.tsx');
+    const m = new Module(lf, module);
+    m.filename = lf; m.paths = Module._nodeModulePaths(path.dirname(lf));
+    const mocks = { '@/app/lib/site-url': { siteUrl: (p = '') => `https://t.test${p}` }, '../../parse-repo': require(path.join(WEB, 'app/score/parse-repo.js')) };
+    m.require = (id) => { if (id in mocks) return mocks[id]; throw new Error(`unmocked ${id}`); };
+    m._compile(outputText, lf);
+    for (const [o, r] of BAD.filter(([o2, r2]) => o2 !== '' && r2 !== '')) {
+      const md = await m.exports.generateMetadata({ params: Promise.resolve({ owner: o, repo: r }) });
+      const wire = JSON.stringify(md);
+      for (const v of [o, r]) if (v.length > 2) assert.ok(!wire.includes(v), `metadata echoes ${v}`);
+      assert.equal(md.robots.index, false);
+    }
+    const ok = JSON.stringify(await m.exports.generateMetadata({ params: Promise.resolve({ owner: 'acme', repo: 'open' }) }));
+    assert.match(ok, /acme\/open/, 'control: a valid name still gets its own title');
   });
 
   it('long valid names wrap instead of scrolling the page sideways (320 to 2560)', () => {
