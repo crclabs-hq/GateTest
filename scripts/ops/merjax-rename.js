@@ -3,9 +3,11 @@
 
 /**
  * The Merjax rename ratchet (Craig 2026-11-10: the old host name goes everywhere, merjax.com is the name).
- * One home for the detector: tests/retired-names.test.js imports it, and `--write` regenerates the
- * baseline (config/merjax-rename-baseline.json), which may only shrink. A line carrying `retired-ok`
- * is a deliberate compatibility identifier and is not counted.
+ * One home for the detector: tests/retired-names.test.js imports it. It is a DIFF ratchet: a file's
+ * count on HEAD is compared with its count on the merge-base with main (a renamed file against its old
+ * path), and only an INCREASE in this change's own diff fails, so a merge of main that brings in someone
+ * else's mention never turns an open branch red. A line carrying `retired-ok` is a deliberate
+ * compatibility identifier and is not counted. No usable git history means NOT CHECKED, never a pass.
  */
 
 const fs = require('fs');
@@ -14,7 +16,6 @@ const { execFileSync } = require('child_process');
 
 const REPO = path.resolve(__dirname, '..', '..');
 const CONFIG_PATH = path.join(REPO, 'config', 'merjax-rename.json');
-const BASELINE_PATH = path.join(REPO, 'config', 'merjax-rename-baseline.json');
 
 function loadConfig() {
   return JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
@@ -46,9 +47,12 @@ function countMentions(text, config) {
   return n;
 }
 
+function git(args, input) {
+  return execFileSync('git', args, { cwd: REPO, maxBuffer: 1 << 28, input, stdio: ['pipe', 'pipe', 'ignore'] });
+}
+
 function trackedFiles() {
-  const out = execFileSync('git', ['ls-files', '-z'], { cwd: REPO, maxBuffer: 1 << 28 }).toString('utf8');
-  return out.split('\0').filter(Boolean);
+  return git(['ls-files', '-z']).toString('utf8').split('\0').filter(Boolean);
 }
 
 function isText(buf) {
@@ -61,7 +65,7 @@ function measure(files = trackedFiles(), config = loadConfig()) {
   for (const f of files) {
     if (isExempt(f, config)) continue;
     let buf;
-    try { buf = fs.readFileSync(path.join(REPO, f)); } catch { continue; }
+    try { buf = fs.readFileSync(path.join(REPO, f)); } catch { continue; } // error-ok: a deleted tracked file has no mentions
     if (!isText(buf)) continue;
     const n = countMentions(buf.toString('utf8'), config);
     if (n > 0) counts[f] = n;
@@ -69,41 +73,75 @@ function measure(files = trackedFiles(), config = loadConfig()) {
   return counts;
 }
 
-/** Violations of the ratchet: a new file with a mention, or a file whose count rose. */
-function compare(current, baseline) {
+/** Violations: a file whose count on HEAD is higher than at the base (a new file counts from zero). */
+function compare(current, base, renames = {}) {
   const bad = [];
   for (const [f, n] of Object.entries(current)) {
-    const was = baseline[f] || 0;
+    const was = base[renames[f] || f] || 0;
     if (n > was) bad.push({ file: f, was, now: n });
   }
   return bad;
 }
 
-function loadBaseline() {
-  return JSON.parse(fs.readFileSync(BASELINE_PATH, 'utf8')).files;
+/** { file: count } as the tree stood at `rev`, read in one `git cat-file --batch` process. */
+function measureAt(rev, config = loadConfig()) {
+  const candidates = git(['grep', '-I', '-i', '-l', '-z', config.regex, rev, '--']).toString('utf8')
+    .split('\0').filter(Boolean).map((l) => l.slice(rev.length + 1)).filter((f) => !isExempt(f, config));
+  const out = git(['cat-file', '--batch'], candidates.map((f) => `${rev}:${f}\n`).join(''));
+  const counts = {};
+  let at = 0;
+  for (const f of candidates) {
+    const nl = out.indexOf(10, at);
+    const [, type, size] = out.subarray(at, nl).toString('utf8').split(' ');
+    if (type !== 'blob') { at = nl + 1; continue; }
+    const start = nl + 1;
+    at = start + Number(size) + 1;
+    const n = countMentions(out.subarray(start, start + Number(size)).toString('utf8'), config);
+    if (n > 0) counts[f] = n;
+  }
+  return counts;
 }
 
-function render(counts) {
-  const sorted = Object.fromEntries(Object.entries(counts).sort(([a], [b]) => (a < b ? -1 : 1)));
-  const total = Object.values(sorted).reduce((a, b) => a + b, 0);
-  return `${JSON.stringify({ generated: 'node scripts/ops/merjax-rename.js --write', total, files: sorted }, null, 1)}\n`;
+/** { newPath: oldPath } for files git sees as renamed between `base` and HEAD. */
+function renamesSince(base) {
+  const parts = git(['diff', '-M', '--name-status', '-z', base, 'HEAD']).toString('utf8').split('\0');
+  const map = {};
+  for (let i = 0; i < parts.length; i++) {
+    if (/^R/.test(parts[i])) { map[parts[i + 2]] = parts[i + 1]; i += 2; } else if (parts[i]) i += 1;
+  }
+  return map;
+}
+
+function defaultBase() {
+  return require('../../src/core/diff-base').resolveDiffBase({ projectRoot: REPO });
+}
+
+/**
+ * The verdict for this checkout: { state: 'checked', bad, base } or { state: 'not_checked', reason }.
+ * `resolveBase` is injectable for the controls; the default is the gate's one base resolver.
+ */
+function judge(resolveBase = defaultBase) {
+  let base = null;
+  try { base = resolveBase(); } catch { base = null; } // error-ok: no base is reported as NOT CHECKED below
+  if (!base || !base.mergeBase) return { state: 'not_checked', reason: 'no base ref or merge-base is available (shallow clone, or main not fetched)' };
+  try {
+    const bad = compare(measure(), measureAt(base.mergeBase), renamesSince(base.mergeBase));
+    return { state: 'checked', bad, base: base.ref };
+  } catch (err) {
+    return { state: 'not_checked', reason: `the base could not be read: ${String(err && err.message).slice(0, 120)}` };
+  }
 }
 
 function main() {
   const current = measure();
-  if (process.argv.includes('--write')) {
-    const first = !fs.existsSync(BASELINE_PATH);
-    const bad = first ? [] : compare(current, loadBaseline());
-    if (bad.length) {
-      process.stderr.write(`refusing to raise the baseline: ${JSON.stringify(bad)}\n`);
-      process.exit(1);
-    }
-    fs.writeFileSync(BASELINE_PATH, render(current));
-  }
   const total = Object.values(current).reduce((a, b) => a + b, 0);
   process.stdout.write(`${total} mentions in ${Object.keys(current).length} files\n`);
+  const v = judge();
+  process.stdout.write(v.state === 'checked'
+    ? `vs ${v.base}: ${v.bad.length} file(s) gained mentions ${JSON.stringify(v.bad)}\n`
+    : `NOT CHECKED: ${v.reason}\n`);
 }
 
 if (require.main === module) main();
 
-module.exports = { measure, compare, countMentions, isExempt, loadConfig, loadBaseline, render, BASELINE_PATH };
+module.exports = { measure, measureAt, compare, judge, renamesSince, countMentions, isExempt, loadConfig };

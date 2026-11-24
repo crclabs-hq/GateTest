@@ -342,23 +342,33 @@ describe('customer-visible sign-in copy never says the retired host name', () =>
 
 // The Merjax rename ratchet (Craig 2026-11-10: "full sweep rename to merjax.com").
 // STRICT for the old host name in every living tracked file: a new mention, or a file whose count
-// rises, fails; later rename phases only shrink config/merjax-rename-baseline.json. A literal
+// rises, fails; only an increase in a change's own diff fails. A literal
 // compatibility identifier carries `retired-ok` on its line; dated history is exempt
 // (config/merjax-rename.json `exempt`). One detector: scripts/ops/merjax-rename.js.
-describe('the old host name is ratcheted down (config/merjax-rename-baseline.json)', () => {
+describe('the old host name is ratcheted down (a diff ratchet, scripts/ops/merjax-rename.js)', () => {
   const rename = require('../scripts/ops/merjax-rename');
   const config = rename.loadConfig();
   const OLD = ['glue', 'cron'].join(''); // built at runtime so this file's own count stays honest
 
-  it('no living file gains a mention or a higher count than the baseline', () => {
-    const bad = rename.compare(rename.measure(), rename.loadBaseline());
-    assert.deepEqual(bad, [], `new mentions of the old host name (rename to merjax, or mark a literal compatibility identifier with retired-ok): ${JSON.stringify(bad)}`);
+  it('this change adds no mention: no file has a higher count than on the merge-base with main', (t) => {
+    const v = rename.judge();
+    if (v.state === 'not_checked') return t.skip(`NOT CHECKED: ${v.reason}`); // never a pass without history
+    assert.deepEqual(v.bad, [], `new mentions of the old host name in this change (rename to merjax, or mark a literal compatibility identifier with retired-ok): ${JSON.stringify(v.bad)}`);
   });
 
-  it('the baseline is not stale: a file that shrank or went to zero is recorded (regenerate with --write)', () => {
-    const current = rename.measure();
-    const stale = Object.entries(rename.loadBaseline()).filter(([f, n]) => (current[f] || 0) < n).map(([f]) => f);
-    assert.deepEqual(stale, [], `run node scripts/ops/merjax-rename.js --write: ${stale.join(', ')}`);
+  it('control: with no base to compare against the verdict is not_checked, never a pass', () => {
+    assert.equal(rename.judge(() => null).state, 'not_checked');
+    assert.equal(rename.judge(() => ({ ref: 'x' })).state, 'not_checked');
+    assert.equal(rename.judge(() => { throw new Error('no git'); }).state, 'not_checked');
+    assert.equal(rename.judge(() => ({ ref: 'nope', mergeBase: '0'.repeat(40) })).state, 'not_checked');
+  });
+
+  it('control: someone else\'s mention arriving by merge is not this change\'s (the base moves with it); a rename keeps its count', () => {
+    // the base already holds 5; HEAD has 5 (inherited), 2 in a moved file that had 2, and 0 in a file that shrank
+    assert.deepEqual(rename.compare({ 'a.md': 5, 'new/b.md': 2 }, { 'a.md': 5, 'old/b.md': 2, 'c.md': 3 }, { 'new/b.md': 'old/b.md' }), []);
+    // but a moved file that GAINED one, and an untouched file that gained one, fail
+    assert.deepEqual(rename.compare({ 'new/b.md': 3, 'a.md': 6 }, { 'a.md': 5, 'old/b.md': 2 }, { 'new/b.md': 'old/b.md' }),
+      [{ file: 'new/b.md', was: 2, now: 3 }, { file: 'a.md', was: 5, now: 6 }]);
   });
 
   it('control: a new mention fails, in a new file and in a file whose count rises', () => {
