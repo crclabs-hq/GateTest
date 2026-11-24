@@ -21,7 +21,7 @@ export function SceneHero({
 }: {
   scene: SceneKey;
   children: ReactNode;
-  side?: "start" | "end" | "center";
+  side?: "start" | "end" | "center" | "wash";
   motion?: "drift" | "still";
   /** The flagship treatment: taller, with the picture given more room. */
   tall?: boolean;

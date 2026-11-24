@@ -17,7 +17,7 @@ export function SceneBackdrop({
 }: {
   scene: SceneKey;
   priority?: boolean;
-  side?: "start" | "end" | "center";
+  side?: "start" | "end" | "center" | "wash";
   motion?: "drift" | "still";
   sizes?: string;
 }) {
