@@ -7,6 +7,7 @@
 const { EventEmitter } = require('events');
 const fs = require('fs');
 const path = require('path');
+const { BoundedLru } = require('./bounded-lru');
 const { repoRelative, toPosix } = require('./repo-path');
 const { historyGate } = require('./git-history');
 const { NO_MODULE_RAN } = require('./history-checks');
@@ -169,10 +170,14 @@ const HEAVY_MODULES = new Set(['mutation', 'e2e', 'visual', 'visualRegression', 
  * scoring asks for it, then reuses for subsequent lookups. Shared
  * across all TestResult instances in a single run via the runner.
  */
+const SOURCE_CACHE_MAX_ENTRIES = 20000;
+const SOURCE_CACHE_MAX_CHARS = 32 * 1024 * 1024; // characters of file text kept (one-byte strings: about this many bytes)
+
 class SourceCache {
   constructor(projectRoot) {
     this.projectRoot = projectRoot || process.cwd();
-    this.cache = new Map();
+    // Bounded: the hosted engine child has a 512 MB heap. A re-read after eviction returns the same text.
+    this.cache = new BoundedLru({ maxEntries: SOURCE_CACHE_MAX_ENTRIES, maxWeight: SOURCE_CACHE_MAX_CHARS, weigh: (v) => (typeof v === 'string' ? v.length : 1) });
   }
 
   read(filePath) {
