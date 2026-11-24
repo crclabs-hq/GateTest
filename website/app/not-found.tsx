@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 
 export const metadata: Metadata = {
   title: "Page Not Found — GateTest",
@@ -15,13 +16,20 @@ export default function NotFound() {
           The page you&apos;re looking for doesn&apos;t exist or has been moved.
         </p>
         <div className="flex flex-col sm:flex-row gap-3 justify-center">
-          <Link href="/" className="btn-primary px-6 py-3 text-sm text-center">
-            Back to Home
+          <Link href="/" className="v2-btn v2-btn-primary px-6 py-3 text-sm text-center">
+            Back to home
           </Link>
-          <Link href="/dashboard" className="btn-secondary px-6 py-3 text-sm text-center">
-            My Scans
+          <Link href="/playground" className="v2-btn px-6 py-3 text-sm text-center">
+            Run a free scan
+          </Link>
+          <Link href="/status" className="v2-btn px-6 py-3 text-sm text-center">
+            System status
           </Link>
         </div>
+        <p className="text-muted text-sm mt-8">
+          Followed a link that should work? Tell us at{" "}
+          <a className="underline text-accent" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
+        </p>
       </div>
     </div>
   );
