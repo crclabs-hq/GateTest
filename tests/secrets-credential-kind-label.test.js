@@ -1,0 +1,75 @@
+'use strict';
+
+// Merjax PR 10341 / 10337 (src/lib/security/credential-label.ts, workflow-branch-alert.ts): a map from credential
+// KINDS to English nouns (`deploy_token: "a deploy token"`) was blocked as a hardcoded "Token". The exemption is
+// tied to the value's own evidence: a lower-case article, plain letters-only words, the last a credential noun.
+// Never the file name or the variable name; vendor-prefixed and high-entropy values keep firing.
+
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const SecretsModule = require('../src/modules/secrets');
+const { namesACredentialKind } = require('../src/core/secret-value-shape');
+
+async function fires(source) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-kind-label-'));
+  try {
+    fs.mkdirSync(path.join(root, 'src'));
+    fs.writeFileSync(path.join(root, 'src/a.ts'), source);
+    const checks = [];
+    await new SecretsModule().run({ checks, addCheck(name, passed, meta) { checks.push({ name, passed, ...(meta || {}) }); } }, { projectRoot: root });
+    return checks.some((c) => !c.passed && c.name === 'secrets:src/a.ts');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// Synthetic bodies, never real credentials.
+const RANDOM40 = ['k9Qz', 'Xp2L', 'mR7v', 'Tn4W', 'b8Yd', 'H3cF', 'j6Ns', 'U5aE', 'q1Gh', 'Zc0P'].join('');
+const GHP = `ghp_${RANDOM40.slice(0, 36)}`; // gluecron:allow-secret synthetic test fixture, not a credential
+const GLPAT = `glpat-${RANDOM40.slice(0, 20)}`; // gluecron:allow-secret synthetic test fixture, not a credential
+
+describe('credential-kind label map', () => {
+  it('QUIET: the Merjax map (kind -> English noun)', async () => {
+    assert.equal(await fires([
+      'const CREDENTIAL_LABELS: Record<string, string> = {',
+      '  pat: "a personal access token",',
+      '  install_token: "an app installation token",',
+      '  deploy_token: "a deploy token",',
+      '  repo_token: "a repository token",',
+      '  workflow_token: "a CI workflow token",',
+      '  oauth: "an OAuth app grant",',
+      '  session: "a signed-in web session",',
+      '};', ''].join('\n')), false);
+  });
+  it('FIRES: a vendor-prefixed value in the same slots', async () => {
+    assert.equal(await fires(`const m = { pat: "${GHP}" };\n`), true);
+    assert.equal(await fires(`const m = { deploy_token: "${GLPAT}" };\n`), true);
+    assert.equal(await fires(`const m = { install_token: "${GHP}" };\n`), true);
+  });
+  it('FIRES: a high-entropy 32+ character value', async () => {
+    assert.equal(await fires(`const m = { deploy_token: "${RANDOM40}" };\n`), true);
+  });
+  it('FIRES: a single-word value with entropy', async () => {
+    assert.equal(await fires('const m = { deploy_token: "kQzXpLmRtNvWbYdH" };\n'), true);
+  });
+  it('FIRES: an article phrase that hides a key-length run or a digit', async () => {
+    assert.equal(await fires(`const m = { deploy_token: "a deploy ${RANDOM40} token" };\n`), true);
+    assert.equal(await fires('const m = { deploy_token: "a deploy9 token" };\n'), true);
+  });
+  it('FIRES: a phrase that does not end in a credential noun', async () => {
+    assert.equal(await fires('const m = { deploy_token: "a correct horse battery staple" };\n'), true);
+  });
+});
+
+describe('namesACredentialKind (the shape, alone)', () => {
+  for (const v of ['a deploy token', 'an SSH key', 'a CI workflow token', 'an OAuth app grant', 'a signed-in web session']) {
+    it(`label: ${v}`, () => assert.equal(namesACredentialKind(v), true));
+  }
+  for (const v of ['deploy token', 'a token', 'A deploy token', GHP, GLPAT, RANDOM40, 'a deploy_token', 'a deploy token 2', 'a xK9qZ token', 'the quick brown fox']) {
+    it(`not a label: ${v.slice(0, 30)}`, () => assert.equal(namesACredentialKind(v), false));
+  }
+});

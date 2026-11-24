@@ -527,6 +527,31 @@ function isBrandWordInTokenSlot(identifier, value) {
   return (value.match(/[A-Z]/g) || []).length <= 2;
 }
 
+// The last word of a phrase that NAMES a kind of credential (`a deploy token`, `an SSH key`, `a signed-in web session`).
+const CREDENTIAL_KIND_NOUNS = new Set(['token', 'tokens', 'key', 'keys', 'secret', 'secrets', 'credential', 'credentials', 'grant', 'session', 'password', 'passphrase', 'cookie', 'certificate', 'login']);
+// One plain word: lower case, Capitalised, an acronym (`CI`, `SSH`) or an acronym then lower case (`OAuth`); letters only, so no digit,
+// underscore or interior capital run can be key material, and at most 16 characters so no key-length run hides in it.
+const KIND_WORD_RE = /^(?:[a-z]+|[A-Z][a-z]+|[A-Z]{2,5}|[A-Z]{2,5}[a-z]+)$/;
+
+/**
+ * `a personal access token`, `an app installation token`, `a CI workflow token`: a label that names the KIND of credential a
+ * map entry stands for (`deploy_token: "a deploy token"`). Judged on the value alone: a lower-case article, then two to five
+ * plain words (hyphenated compounds allowed), the last a credential noun. Any digit, underscore, interior capital run, word
+ * over 16 characters or word beyond that shape is not a label, so a vendor-prefixed or high-entropy value never passes
+ * (`ghp_...`, `glpat-...` carry no spaces at all). Stated limit: a passphrase spelled as an article phrase ending in
+ * a credential noun (`the quick brown key`) is read as a label.
+ * @param {string} value
+ * @returns {boolean}
+ */
+function namesACredentialKind(value) {
+  if (typeof value !== 'string' || value.length > 80 || isCredentialShaped(value)) return false;
+  const words = value.split(' ');
+  if (words.length < 3 || words.length > 6 || !/^(?:a|an|the)$/.test(words[0])) return false;
+  const plain = (w) => w.length <= 16 && w.split('-').every((part) => KIND_WORD_RE.test(part));
+  if (!words.every(plain)) return false;
+  return CREDENTIAL_KIND_NOUNS.has(words[words.length - 1].toLowerCase());
+}
+
 /**
  * Slot-aware form. `valueNamesSomething`, plus, by what the slot is:
  *   - prose in a description slot, or a sentence about a credential (not a
@@ -544,6 +569,7 @@ function assignmentNamesSomething(identifier, value, ctx) {
   if (typeof value !== 'string' || !value) return false;
   if (valueNamesSomething(value)) return true;
   if (isCredentialShaped(value)) return false;
+  if (namesACredentialKind(value)) return true;
   // The engine's one stand-in shape (`change-me`, `your-key`, `dummy`,
   // `...`): secrets: applies it to the whole match, so security:secret must too.
   if (PLACEHOLDER_VALUE_RE.test(value)) return true;
@@ -660,6 +686,7 @@ function secretShape(matchText) {
 
 module.exports = {
   secretShape,
+  namesACredentialKind,
   FILENAME_VALUE_RE,
   CREDENTIAL_SHAPE_MIN_LENGTH,
   shannonEntropy,
