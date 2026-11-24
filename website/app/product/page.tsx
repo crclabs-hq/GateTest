@@ -8,6 +8,8 @@ import { tierPrice } from "@/app/lib/format-price";
 import { FREE_SCAN_HREF, FREE_SCAN_LABEL, PaidOnly, SalesLine } from "@/app/components/ScanCta";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { PRODUCTS } from "./product-data";
+import { SceneBackdrop } from "@/app/components/visual/SceneBackdrop";
+import { Atmosphere } from "@/app/components/visual/Atmosphere";
 
 export const metadata = contentMetadata({
   title: "GateTest products: five ways to check a repository",
@@ -31,6 +33,7 @@ export default function ProductIndex() {
         dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "Product" }])) }}
       />
       <section className="pt-index-head" aria-labelledby="pt-h1">
+        <SceneBackdrop scene="product" priority side="start" />
         <div className="hm-in">
           <h1 id="pt-h1">Choose how deep to look.</h1>
           <p className="pt-lede">
@@ -46,7 +49,8 @@ export default function ProductIndex() {
           </PaidOnly>
         </div>
       </section>
-      <section className="hm-section" aria-label="Products">
+      <section className="atm-host hm-section" aria-label="Products">
+      <Atmosphere variant="grid" />
         <div className="hm-in">
           <ul className="pt-index">
             {PRODUCTS.map((p) => (

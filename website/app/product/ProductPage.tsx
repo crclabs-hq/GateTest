@@ -11,6 +11,10 @@ import { BuyLink } from "@/app/components/BuyLink";
 import { FREE_SCAN_HREF, FREE_SCAN_LABEL, PaidOnly, SalesLine } from "@/app/components/ScanCta";
 import { productBySlug, type ProductDef } from "./product-data";
 import { ProductSample } from "./ProductSamples";
+import { SceneBackdrop } from "@/app/components/visual/SceneBackdrop";
+import { Atmosphere } from "@/app/components/visual/Atmosphere";
+import type { SceneKey } from "@/app/components/visual/scenes";
+
 
 /**
  * One template for the five tier pages. The first viewport sells the
@@ -46,9 +50,18 @@ function Schema({ p }: { p: ProductDef }) {
   );
 }
 
+const SCENE_BY_PRODUCT: Record<string, SceneKey> = {
+  "quick-scan": "start",
+  "full-scan": "product",
+  "scan-and-fix": "resources",
+  forensic: "security",
+  continuous: "platform",
+};
+
 function Hero({ p }: { p: ProductDef }) {
   return (
     <section className="pt-hero" aria-labelledby="pt-h1">
+      <SceneBackdrop scene={SCENE_BY_PRODUCT[p.slug] ?? "product"} priority side="wash" />
       <div className="hm-in pt-hero-in">
         <div className="pt-hero-copy">
           <nav aria-label="Breadcrumb" className="pt-crumb">
@@ -85,7 +98,8 @@ function Hero({ p }: { p: ProductDef }) {
 
 function Included({ p }: { p: ProductDef }) {
   return (
-    <section className="hm-section" aria-labelledby="pt-inc-h">
+    <section className="atm-host hm-section" aria-labelledby="pt-inc-h">
+      <Atmosphere variant="grid" />
       <div className="hm-in pt-two">
         <h2 id="pt-inc-h" className="hm-h2">{p.includedHeading}</h2>
         <ul className="pt-rows hm-plate">
@@ -103,7 +117,8 @@ function Included({ p }: { p: ProductDef }) {
 
 function Runs({ p }: { p: ProductDef }) {
   return (
-    <section className="hm-section" aria-labelledby="pt-run-h">
+    <section className="atm-host hm-section" aria-labelledby="pt-run-h">
+      <Atmosphere variant="contour" />
       <div className="hm-in">
         <h2 id="pt-run-h" className="hm-h2">{p.runsHeading}</h2>
         <ol className="pt-steps">
@@ -122,7 +137,8 @@ function Runs({ p }: { p: ProductDef }) {
 
 function NotIncluded({ p }: { p: ProductDef }) {
   return (
-    <section className="hm-section" aria-labelledby="pt-not-h">
+    <section className="atm-host hm-section" aria-labelledby="pt-not-h">
+      <Atmosphere variant="glow" />
       <div className="hm-in pt-two">
         <div>
           <h2 id="pt-not-h" className="hm-h2">What it does not do.</h2>
@@ -143,7 +159,8 @@ function NotIncluded({ p }: { p: ProductDef }) {
 
 function FaqBand({ p }: { p: ProductDef }) {
   return (
-    <section className="hm-section" aria-labelledby="pt-faq-h">
+    <section className="atm-host hm-section" aria-labelledby="pt-faq-h">
+      <Atmosphere variant="grid" />
       <div className="hm-in">
         <h2 id="pt-faq-h" className="hm-h2">Questions.</h2>
         <dl className="pt-faq hm-plate">
@@ -158,7 +175,8 @@ function FaqBand({ p }: { p: ProductDef }) {
 
 function Closer({ p }: { p: ProductDef }) {
   return (
-    <section className="hm-section pt-close" aria-labelledby="pt-close-h">
+    <section className="atm-host hm-section pt-close" aria-labelledby="pt-close-h">
+      <Atmosphere variant="contour" />
       <div className="hm-in">
         <h2 id="pt-close-h" className="hm-h2">See it on your code.</h2>
         <p className="hm-lede">The free scan reads a repository and returns a real result, with no card.</p>
@@ -180,7 +198,8 @@ export function ProductPage({ slug }: { slug: string }) {
       <Schema p={p} />
       <Hero p={p} />
       <Included p={p} />
-      <section id="pt-sample" className="hm-section pt-sample-band" aria-labelledby="pt-sample-h">
+      <section id="pt-sample" className="atm-host hm-section pt-sample-band" aria-labelledby="pt-sample-h">
+      <Atmosphere variant="glow" />
         <div className="hm-in"><ProductSample sample={p.sample} /></div>
       </section>
       <Runs p={p} />
