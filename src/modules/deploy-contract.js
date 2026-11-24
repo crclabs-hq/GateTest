@@ -145,18 +145,18 @@ class DeployContractModule extends BaseModule {
     const routeFiles = (this._routeFiles && this._routeFiles.get(route)) || new Set();
     const owners = new Set([...entries.map(e => e.file), ...routeFiles]);
     const appDirs = new Set([...owners].map(f => this._packageDir(root, f)));
-    const ownerDirs = new Set([...owners].map(f => path.dirname(f)));
-    // A package below the root owns its whole tree; at the root only the app's own files and their directory do.
-    const inApp = (f) => owners.has(f) || ownerDirs.has(path.dirname(f))
-      || [...appDirs].some(d => d !== root && f.startsWith(d + path.sep));
+    // The app's package owns every file whose nearest package.json is its own;
+    // a listener in a DIFFERENT package is another service. Directories inside
+    // one package say nothing (routes in src/routes, listen in src/server.ts).
     const appPorts = new Set();
     const foreign = new Set();
-    for (const f of this._collectFiles(root, ['.ts', '.tsx', '.js', '.mjs', '.cjs', '.json'])) {
+    for (const f of this._collectFiles(root, ['.ts', '.tsx', '.js', '.mjs', '.cjs'])) {
       if (this._isTestPath(f)) continue;
       let text;
       try { text = fs.readFileSync(f, 'utf8'); } catch { continue; }
       if (text.length > 400000) continue;
-      for (const p of listenPorts(text)) (inApp(f) ? appPorts : foreign).add(p);
+      const mine = appDirs.has(this._packageDir(root, f));
+      for (const p of listenPorts(registry.stripComments(text))) (mine ? appPorts : foreign).add(p);
     }
     if (appPorts.size > 0) return !appPorts.has(port);
     return foreign.has(port);

@@ -42,6 +42,33 @@ describe('deploy-contract basepath: probe pairs with the app by port', () => {
   });
 });
 
+describe('deploy-contract basepath: one package, listen in another directory still fires', () => {
+  const p3 = probe('curl http://localhost:3000/health');
+  test('CONTROL: routes in src/routes/api.ts, app.listen(3000) in src/server.ts, root package', async () => {
+    assert.deepStrictEqual(await errors({
+      'package.json': '{"name":"app"}',
+      'src/routes/api.ts': "const app = new Hono().basePath('/api');\napp.get('/health', (c) => c.text('ok'));\n",
+      'src/server.ts': "import { app } from './routes/api';\napp.listen(3000);\n",
+      ...p3,
+    }), ['deploy-contract:basepath:/health']);
+  });
+  test('CONTROL: routes in src/api.ts, listen(3000) in a root index.js', async () => {
+    assert.deepStrictEqual(await errors({
+      'package.json': '{"name":"app"}',
+      'src/api.ts': "const app = new Hono().basePath('/api');\napp.get('/health', (c) => c.text('ok'));\n",
+      'index.js': "require('./src/api').app.listen(3000);\n",
+      ...p3,
+    }), ['deploy-contract:basepath:/health']);
+  });
+  test('CONTROL: a port in a comment of another package is not a listener', async () => {
+    assert.deepStrictEqual(await errors({
+      ...API,
+      'services/deploy-agent/src/index.ts': "// port: 3000 (documented, not listened)\nBun.serve({ port: 9099, fetch() { return new Response('ok'); } });\n",
+      ...probe('curl http://127.0.0.1:3000/health'),
+    }), ['deploy-contract:basepath:/health']);
+  });
+});
+
 describe('deploy-contract basepath: `*` is middleware, not a mount', () => {
   const files = (use) => ({
     'src/server.ts': `import express from 'express';\nconst app = express();\nconst apiRouter = express.Router();\n${use}\napp.get('/health', (q, r) => r.send('ok'));\napp.listen(3000);\n`,

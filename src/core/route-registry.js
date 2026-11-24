@@ -493,4 +493,4 @@ function pathMatches(urlPath, route) {
   return VARIANTS.get(route).some((v) => segmentsMatch(u, v));
 }
 
-module.exports = { discoverRoutes, expandRoutes, assessRegistry, pathMatches, fileSystemRoute, analyseMounts, joinUrl };
+module.exports = { discoverRoutes, expandRoutes, assessRegistry, pathMatches, fileSystemRoute, analyseMounts, joinUrl, stripComments };
