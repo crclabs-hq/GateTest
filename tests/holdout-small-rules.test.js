@@ -54,17 +54,33 @@ describe('tlsSecurity py: an explicit verify opt-out branch', () => {
     const r = await scan('tls', { 'lib/config.py': 'import ssl\nif debug:\n    ctx.check_hostname = False\n    ctx.verify_mode = ssl.CERT_NONE\n' });
     assert.ok(has(r, /py-check-hostname-false/) && has(r, /py-cert-none/));
   });
+  it('FIRES: the verifying arm of `if verify:` / `if not insecure:`', async () => {
+    const a = await scan('tls', { 'a.py': 'import ssl\ndef f(verify):\n    if verify:\n        ctx.check_hostname = False\n' });
+    assert.ok(has(a, /py-check-hostname-false/));
+    const b = await scan('tls', { 'a.py': 'import ssl\ndef f(insecure):\n    if not insecure:\n        ctx.verify_mode = ssl.CERT_NONE\n' });
+    assert.ok(has(b, /py-cert-none/));
+  });
+  it('QUIET: `if not verify:` and `if insecure:`', async () => {
+    const a = await scan('tls', { 'a.py': 'import ssl\ndef f(verify):\n    if not verify:\n        ctx.check_hostname = False\n' });
+    const b = await scan('tls', { 'a.py': 'import ssl\ndef f(insecure):\n    if insecure:\n        ctx.check_hostname = False\n' });
+    assert.deepStrictEqual(a.concat(b).filter((n) => /py-check-hostname/.test(n)), []);
+  });
   it('FIRES: unconditional verify=False and unverified context', async () => {
     const r = await scan('tls', { 'lib/a.py': 'import requests, ssl\nrequests.get(u, verify=False)\nc = ssl._create_unverified_context()\n' });
     assert.ok(has(r, /py-verify-false/) && has(r, /py-unverified-context/));
   });
 });
 
-const EMAIL = '<!doctype html><html><head><title>x</title></head><body><table><tr><td>Hi</td></tr></table></body></html>';
+const EMAIL = '<!doctype html><html><head><title>x</title></head><body><!--[if mso | IE]><table><tr><td><![endif]--><table><tr><td>Hi</td></tr></table></body></html>';
+const PAGE = '<!doctype html><html lang="en"><head><title>x</title></head><body><div>inbox</div></body></html>';
 describe('a11y landmark-main + seo description: e-mail templates', () => {
   it('QUIET: email-templates directory', async () => {
     assert.deepStrictEqual((await scan('a11y', { 'backend/app/email-templates/reset.html': EMAIL })).filter((n) => /landmark-main/.test(n)), []);
     assert.deepStrictEqual((await scan('seo', { 'index.html': EMAIL.replace('Hi', 'Hello'), 'backend/app/email-templates/reset.html': EMAIL })).filter((n) => /seo:description:backend/.test(n)), []);
+  });
+  it('FIRES: a full page under a mail/ directory with no e-mail markup', async () => {
+    assert.ok(has(await scan('a11y', { 'public/mail/index.html': PAGE }), /landmark-main/));
+    assert.ok(has(await scan('a11y', { 'mailer/inbox.html': PAGE }), /landmark-main/));
   });
   it('FIRES: the same page under public/', async () => {
     assert.ok(has(await scan('a11y', { 'public/terms.html': EMAIL }), /landmark-main/));
@@ -113,6 +129,7 @@ describe('moneyFloat arithmetic: division that is only displayed', () => {
     assert.ok((await arith('const unit = price / item.quantity;\n')).length > 0);
     assert.ok((await arith('function f(item) { return price * item.qty; }\n')).length > 0);
     assert.ok((await arith('const s = `${price / 100}`;\n')).length > 0);
+    assert.ok((await arith('const stored = toAmount(price / 3);\nawait db.save(stored);\n')).length > 0);
     assert.ok((await arith('db.save({ amount: price / item.quantity });\n')).length > 0);
   });
 });
@@ -126,6 +143,16 @@ describe('cookieSecurity', () => {
   it('FIRES: a session cookie with httpOnly:false', async () => {
     const r = await cookies('res.cookie("session_id", v, { httpOnly: false });\n');
     assert.ok(has(r, /js-httponly-false/));
+  });
+  it('FIRES: single-token session cookie names', async () => {
+    for (const n of ['PHPSESSID', 'JSESSIONID', '.ASPXAUTH', 'uid', 'ticket', 'sid', 'connect.sid']) {
+      assert.ok(has(await cookies(`res.cookie('${n}', v, { httpOnly: false });\n`), /js-httponly-false/), n);
+    }
+  });
+  it('QUIET: preference cookies', async () => {
+    for (const n of ['locale', 'lang', 'theme', 'consent']) {
+      assert.deepStrictEqual((await cookies(`res.cookie('${n}', v, { httpOnly: false });\n`)).filter((x) => /httponly/.test(x)), [], n);
+    }
   });
   it('FIRES: unresolved cookie name', async () => {
     assert.ok(has(await cookies('res.cookie(name, v, { httpOnly: false });\n'), /js-httponly-false/));
@@ -144,6 +171,9 @@ describe('dataIntegrity PII in logs: constant message', () => {
   it('QUIET: a constant string', async () => {
     const r = await scan('pii', { 'controllers/user.js': "exports.f = () => {\n  console.log('Login by email link: User not found');\n};\n" });
     assert.deepStrictEqual(r.filter((n) => /PII in logs/.test(n)), []);
+  });
+  it('FIRES: a constant call beside a logged value on one line', async () => {
+    assert.ok(has(await scan('pii', { 'a.js': "console.log('hello'); console.log(user.email);\n" }), /PII in logs/));
   });
   it('FIRES: a logged email value and an interpolated template', async () => {
     assert.ok(has(await scan('pii', { 'a.js': "console.log('email:', user.email);\n" }), /PII in logs/));

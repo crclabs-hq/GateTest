@@ -345,7 +345,12 @@ class DataIntegrityModule extends BaseModule {
         // Exempt only when the call's whole argument list is ONE string
         // literal with no interpolation and no concatenation; any other
         // argument (`console.log('email:', email)`) still fires.
-        exempt: (line, idx) => /^console\.(?:log|info|debug)\s*\(\s*(?:'[^'\\]*'|"[^"\\]*"|`[^`\\$]*`)\s*\)/.test(line.slice(idx)),
+        // Every console call on the line is judged on its own arguments.
+        exempt: (line, idx) => {
+          const rest = line.slice(idx);
+          const calls = [...rest.matchAll(/console\.(?:log|info|debug)\s*\(/g)];
+          return calls.length > 0 && calls.every((c) => /^console\.(?:log|info|debug)\s*\(\s*(?:'[^'\\]*'|"[^"\\]*"|`[^`\\$]*`)\s*\)/.test(rest.slice(c.index)));
+        },
       },
       {
         // `...` so a spread of a credential-named object reaches the judge below

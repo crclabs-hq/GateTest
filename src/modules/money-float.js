@@ -929,7 +929,7 @@ function isMinorUnitsDisplay(line, mArith, opIdx) {
 // `${` or `(` must still be open at the division — a divide that merely
 // follows a formatter on the line does not count, and an assignment, a
 // return or a call to any other function still fires.
-const FORMATTER_CALL_RE = /(?:\b(?:format|convert|to)[A-Za-z]*(?:Locale|Currency|Money|Price|Amount)[A-Za-z]*|\bformat\b|\.toLocaleString|\.toFixed|\bIntl\.NumberFormat)\s*\(\s*$/;
+const FORMATTER_CALL_RE = /(?:\bformat[A-Za-z]*|\b[A-Za-z]*Formatter|\bconvert[A-Za-z]*Locale|\.toLocaleString|\bIntl\.NumberFormat)\s*\(\s*$/;
 function isDisplayDivision(line, mArith) {
   if (mArith[2] !== '/') return false;
   const before = line.slice(0, mArith.index);

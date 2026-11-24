@@ -193,6 +193,18 @@ const PY_UNVERIFIED_CTX_RE = /\bssl\._create_unverified_context\s*\(/;
 const PY_CHECK_HOSTNAME_FALSE_RE = /\.check_hostname\s*=\s*False\b/;
 // A branch condition that names the caller's TLS opt-out parameter.
 const PY_OPT_OUT_COND_RE = /\b(?:verify|verify_ssl|ssl_verify|verify_tls|insecure|insecure_ssl|no_verify|skip_verify|disable_verify)\b/i;
+// Which arm of `if <cond>:` is the caller's opt-out? `if not verify:` /
+// `if verify is False:` and `else` of `if verify:` are; `if verify:` itself is
+// the verifying arm and stays a finding. A condition naming an insecure flag
+// reads the other way round (`if insecure:` is the opt-out arm).
+const PY_NEGATED_RE = /\bnot\s+(?:\w+\.)*\w*(?:verify|insecure|no_verify|skip_verify)\w*|\b\w*(?:verify|insecure)\w*\s*(?:is|==)\s*(?:False|None)\b|!\s*\w*(?:verify|insecure)/i;
+const PY_INSECURE_COND_RE = /\b(?:insecure|insecure_ssl|no_verify|skip_verify|disable_verify)\b/i;
+function pyArmIsOptOut(head, elseArm) {
+  if (!PY_OPT_OUT_COND_RE.test(head)) return false;
+  const negated = PY_NEGATED_RE.test(head);
+  const optOutWhenTrue = PY_INSECURE_COND_RE.test(head) ? !negated : negated;
+  return elseArm ? !optOutWhenTrue : optOutWhenTrue;
+}
 const PY_CERT_NONE_RE = /\bssl\.CERT_NONE\b|cert_reqs\s*=\s*['"]CERT_NONE['"]/;
 const PY_DISABLE_WARNINGS_RE =
   /\burllib3\.disable_warnings\s*\([^)]*InsecureRequestWarning/;
@@ -429,17 +441,18 @@ class TlsSecurityModule extends BaseModule {
       if (ind >= cur) continue;
       cur = ind;
       let head = l.trim();
+      let elseArm = false;
       if (/^(else|try|finally)\s*:/.test(head) || /^except\b/.test(head)) {
         if (!/^else\s*:/.test(head)) continue;
         // Join with the if/elif chain at the same indent.
         let k = j - 1;
         for (; k >= 0; k -= 1) {
           if (!lines[k].trim()) continue;
-          if (indentOf(lines[k]) === ind && /^\s*(if|elif)\b/.test(lines[k])) { head = lines[k].trim(); break; }
+          if (indentOf(lines[k]) === ind && /^\s*(if|elif)\b/.test(lines[k])) { head = lines[k].trim(); elseArm = true; break; }
           if (indentOf(lines[k]) < ind) break;
         }
       }
-      if (/^(if|elif)\b/.test(head) && PY_OPT_OUT_COND_RE.test(head)) return true;
+      if (/^(if|elif)\b/.test(head) && pyArmIsOptOut(head, elseArm)) return true;
     }
     return false;
   }

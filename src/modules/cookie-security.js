@@ -259,19 +259,19 @@ function cookieNameNear(lines, i, text) {
   return null;
 }
 
-/** Words that make a cookie a credential. A cookie whose name is resolved
- *  and carries none of them (`_medusa_locale`, `cart_id`) is not a session
- *  token: page JS may read it (httpOnly:false is then a choice, not a hole). */
-const CREDENTIAL_NAME_SEGMENTS = new Set([
-  'session', 'sessions', 'sess', 'sid', 'ssid', 'auth', 'authn', 'authz', 'token', 'tokens', 'jwt', 'login',
-  'access', 'refresh', 'credential', 'credentials', 'secret', 'passport', 'remember', 'identity', 'id_token',
-  'connect', 'csrf', 'xsrf', 'user', 'account', 'bearer', 'key', 'apikey', 'oauth',
-]);
-function looksLikeCredentialCookieName(name) {
-  return String(name || '')
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
-    .some((seg) => CREDENTIAL_NAME_SEGMENTS.has(seg));
+/** A cookie is exempt from `httpOnly:false` only when its resolved name reads
+ *  as a PREFERENCE (`locale`, `_medusa_locale`, `theme`, `consent`) and
+ *  carries no credential stem anywhere in it. The stems are matched as
+ *  substrings of the lower-cased name with separators removed, so the
+ *  single-token session names (`PHPSESSID`, `JSESSIONID`, `.ASPXAUTH`, `uid`,
+ *  `ticket`) are credentials. Any other name keeps firing. */
+const PREFERENCE_NAME_SEGMENTS = new Set(['locale', 'lang', 'language', 'theme', 'consent', 'currency', 'timezone', 'tz', 'region', 'country']);
+const CREDENTIAL_STEM_RE = /sess|sid|auth|token|jwt|ticket|login|secret|passw|credential|remember|uid|identity|account|bearer|apikey|oauth|csrf|xsrf|user/;
+function isPreferenceCookieName(name) {
+  const flat = String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  if (CREDENTIAL_STEM_RE.test(flat)) return false;
+  return String(name || '').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+    .split(/[^a-z0-9]+/).filter(Boolean).some((seg) => PREFERENCE_NAME_SEGMENTS.has(seg));
 }
 
 /** Every `Set-Cookie` header on a fetched response — a WHATWG `Headers`
@@ -615,7 +615,7 @@ class CookieSecurityModule extends BaseModule {
           // read by page JS on purpose (the live-response check already
           // exempts the CSRF name; this is the static twin).
           const cookieName = cookieNameNear(lines, i, text);
-          if (cookieName && (isCsrfTokenCookieName(cookieName) || isNonCredentialCookieName(cookieName) || !looksLikeCredentialCookieName(cookieName))) continue;
+          if (cookieName && (isCsrfTokenCookieName(cookieName) || isNonCredentialCookieName(cookieName) || isPreferenceCookieName(cookieName))) continue;
         }
         result.addCheck(`cookie-sec:${rule.id}:${rel}:${i + 1}`, false, {
           severity: rule.sev === 'err' ? errSev : warnSev,

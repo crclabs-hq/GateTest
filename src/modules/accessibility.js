@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const PROPS_SPREAD_RE = /\{\s*\.\.\.\s*(?:props|rest|restProps|otherProps|inputProps|\$\$restProps|attrs)\s*\}/;
-const { isNonUserFacingPage, isEmailTemplate, EMAIL_TEMPLATE_DIR_RE, importedHtmlName, isSpaShell, isImageRenderer, isScriptCarrier, replaceMarkupComments } = require('../core/scan-scope');
+const { isNonUserFacingPage, isEmailTemplate, importedHtmlName, isSpaShell, isImageRenderer, isScriptCarrier, replaceMarkupComments } = require('../core/scan-scope');
 const { maskSource } = require('../core/source-strip');
 const { lineLocator } = require('../core/line-at');
 const { isApiEndpointPath } = require('../core/api-path');
@@ -1003,7 +1003,7 @@ class AccessibilityModule extends BaseModule {
     // audit; whatever it shows is rendered at runtime (as an SPA shell's).
     if (isScriptCarrier(content)) return;
     // An e-mail template is read by a mail client, which has no landmarks.
-    if (EMAIL_TEMPLATE_DIR_RE.test(String(relPath).replace(/\\/g, '/'))) return;
+    if (isEmailTemplate(String(relPath).replace(/\\/g, '/'), content)) return;
 
     const landmarks = ['<main', 'role="main"', '<nav', 'role="navigation"'];
     const hasMain = landmarks.slice(0, 2).some(l => content.includes(l));
