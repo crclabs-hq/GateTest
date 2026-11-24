@@ -84,7 +84,7 @@ describe('default-deny classification (control pair)', () => {
   });
 
   it('a state-changing GET marked probe-able fails: the floor, and the source tripwire', () => {
-    for (const p of ['/api/watches/tick', '/api/scan/worker/tick', '/api/auth/callback', '/api/auth/gluecron', '/api/badge', '/api/badge/[repo]', '/api/github/callback', '/badge/[owner]/[repo]']) {
+    for (const p of ['/api/watches/tick', '/api/scan/worker/tick', '/api/auth/callback', '/api/auth/gluecron', '/api/badge', '/api/badge/[repo]', '/api/github/callback', '/badge/[owner]/[repo]']) { // retired-ok: real route path
       const bad = { id: `route:${p}`, kind: 'route', path: p, methods: ['GET'], probe: 'read' };
       assert.ok(inv.entryProblems(bad, noGuard).length > 0, `${p} must never be a real read`);
     }

@@ -37,7 +37,7 @@ const REFUSAL_STATUSES = Object.freeze([400, 401, 403, 405]);
 const NEVER_READ = Object.freeze([
   /^\/api\/(watches|scan\/worker)\/tick$/,
   /^\/api\/.*callback$/,
-  /^\/api\/auth\/(github|gitlab|google|gluecron)$/,
+  /^\/api\/auth\/(github|gitlab|google|gluecron)$/, // retired-ok: real route name
   /^\/api\/github\/admin-login$/,
   /^\/api\/integrations\/sentry\/connect$/,
   /^\/api\/badge(\/|$)/,

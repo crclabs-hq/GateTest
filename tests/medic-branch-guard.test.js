@@ -107,7 +107,7 @@ describe('only propose.js reaches the host client write surface', () => {
     .filter((l) => !/^\s*\/\//.test(l))
     .join('\n');
   const WRITE = /\b(createBranch|upsertFile|openPullRequest)\b/;
-  const CLIENT_IMPORT = /(?:require\(|from\s+)['"][^'"]*(?:gluecron-client|gluecron-bridge|github-bridge|host-bridge)/;
+  const CLIENT_IMPORT = /(?:require\(|from\s+)['"][^'"]*(?:gluecron-client|gluecron-bridge|github-bridge|host-bridge)/; // retired-ok: real module file names
 
   it('control: the walk sees propose.js, the surgeon, the fixer and the heal store', () => {
     for (const f of ['propose', 'surgeon', 'fixer', 'run']) assert.ok(files.includes(`website/app/lib/medic/${f}.js`), f);
@@ -126,7 +126,7 @@ describe('only propose.js reaches the host client write surface', () => {
   }
 
   it('positive control: the patterns catch every shape they name', () => {
-    for (const s of ['await client.createBranch(a)', 'upsertFile(x)', 'openPullRequest(', "require('../gluecron-client')", "import { x } from '@/app/lib/gluecron-bridge'", "require('../../../src/core/github-bridge.js')"]) {
+    for (const s of ['await client.createBranch(a)', 'upsertFile(x)', 'openPullRequest(', "require('../gluecron-client')", "import { x } from '@/app/lib/gluecron-bridge'", "require('../../../src/core/github-bridge.js')"]) { // retired-ok: real module file names
       assert.ok(WRITE.test(s) || CLIENT_IMPORT.test(s), s);
     }
     assert.ok(!WRITE.test('const createBranchName = 1'), 'a longer identifier is not a call');

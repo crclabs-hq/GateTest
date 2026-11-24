@@ -155,7 +155,7 @@ describe('the target is loopback only, and no request carries a credential', () 
     }
     const never = INV.entries.filter((e) => !inventory.REQUESTED_CLASSES.includes(e.probe)).map((e) => e.request || e.path);
     for (const p of never) assert.ok(!asked.has(p), `${p} is declared or a unit and must never be requested`);
-    for (const p of ['/api/auth/callback', '/api/badge', '/api/auth/gluecron', '/api/github/callback']) assert.ok(!asked.has(p), p);
+    for (const p of ['/api/auth/callback', '/api/badge', '/api/auth/gluecron', '/api/github/callback']) assert.ok(!asked.has(p), p); // retired-ok: real route path
   });
 });
 
