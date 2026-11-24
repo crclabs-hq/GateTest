@@ -23,6 +23,7 @@ const path = require('path');
 const crypto = require('crypto');
 const BaseModule = require('./base-module');
 const { parseBunLock } = require('../core/lockfiles/bun-lock');
+const { diagnosticText, failureDetails } = require('../core/diagnostic');
 const { repoRelative } = require('../core/repo-path');
 const { resolveMemoryRoot, artifactsDisabled } = require('../core/report-paths');
 
@@ -55,7 +56,7 @@ class SbomModule extends BaseModule {
         if (foundLock === 'bun.lock') {
           const bun = this._bunLockRead(path.join(root, 'bun.lock'));
           if (bun.ok) components.push(...this._bunComponents(bun, npmComponents));
-          else this._bunNotChecked(result, bun.reason, warnings);
+          else this._bunNotChecked(result, bun, warnings);
         }
         result.addCheck('sbom:npm', true, { message: `npm: ${npmComponents.length} packages inventoried` });
       }
@@ -213,7 +214,7 @@ class SbomModule extends BaseModule {
   }
 
   _bunLockRead(lockPath) {
-    try { return parseBunLock(fs.readFileSync(lockPath, 'utf8')); } catch (err) { return { ok: false, reason: `bun.lock could not be read (${err.message})` }; }
+    try { return parseBunLock(fs.readFileSync(lockPath, 'utf8')); } catch (err) { return { ok: false, reason: 'bun.lock could not be read', diagnostic: diagnosticText(err) }; }
   }
 
   /** Every resolved registry package in a bun.lock, workspace links excluded. */
@@ -235,12 +236,11 @@ class SbomModule extends BaseModule {
     return bun.ok ? this._bunComponents(bun) : [];
   }
 
-  _bunNotChecked(result, reason, warnings) {
-    result.addCheck('sbom:not-checked:bun.lock', false, {
+  _bunNotChecked(result, bun, warnings) {
+    result.addCheck('sbom:not-checked:bun.lock', false, failureDetails(`bun.lock NOT checked: ${bun.reason}; its packages are not in the SBOM`, bun.diagnostic, {
       severity: 'info',
       notChecked: true,
-      message: `bun.lock NOT checked: ${reason}; its packages are not in the SBOM`,
-    });
+    }));
     warnings.push('bun.lock not read');
   }
 

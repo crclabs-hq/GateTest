@@ -1,4 +1,7 @@
 'use strict';
+
+const { diagnosticText } = require('../diagnostic');
+
 /**
  * bun.lock reader: the one definition (Doctrine 4). Bun >= 1.2 writes the lockfile as
  * text JSONC (trailing commas, comments allowed); `bun.lockb` is the older binary format
@@ -57,7 +60,7 @@ function parseBunLock(text) {
   try {
     lock = JSON.parse(stripJsonc(String(text).replace(/^\uFEFF/, '')));
   } catch (err) {
-    return { ok: false, reason: `bun.lock could not be parsed (${err.message})` };
+    return { ok: false, reason: 'bun.lock could not be parsed', diagnostic: diagnosticText(err) };
   }
   if (!lock || typeof lock !== 'object' || Array.isArray(lock)) return { ok: false, reason: 'bun.lock is not an object' };
   if (!lock.packages || typeof lock.packages !== 'object' || Array.isArray(lock.packages)) {

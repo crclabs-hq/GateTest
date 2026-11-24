@@ -757,12 +757,11 @@ class DependenciesModule extends BaseModule {
     if (!fs.existsSync(full)) return;
     const lock = parseBunLock(fs.readFileSync(full, 'utf-8'));
     if (lock.ok) return;
-    result.addCheck('dependencies:lockfile:not-checked:bun.lock', false, {
+    result.addCheck('dependencies:lockfile:not-checked:bun.lock', false, failureDetails(`bun.lock NOT checked: ${lock.reason}`, lock.diagnostic, {
       severity: 'info',
       notChecked: true,
       file: 'bun.lock',
-      message: `bun.lock NOT checked: ${lock.reason}`,
-    });
+    }));
   }
 }
 
