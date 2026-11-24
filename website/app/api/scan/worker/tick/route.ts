@@ -26,6 +26,7 @@
 import { loggedFailure } from "@/app/lib/api-error";
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/app/lib/db";
+import { captureWorkerError } from "@/app/lib/worker-capture";
 import { isAdminRequestSameOriginAsync } from "@/app/lib/admin-auth-origin";
 import { runScan } from "@/app/lib/scan-executor";
 import { sendGluecronCallback, retryTransient } from "@/app/lib/gluecron-callback";
@@ -101,6 +102,7 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
         const resolved = await resolveGithubToken(slashParts[0], slashParts[1]);
         if (resolved.token) appToken = resolved.token;
       } catch (err) {
+        captureWorkerError(err, "scan-worker-tick:app-token");
         console.error("[worker-tick] App token resolution failed", {
           repository: args.repository,
           error: err instanceof Error ? err.message : String(err),
@@ -242,6 +244,7 @@ export async function POST(req: NextRequest) {
       }
       // error-ok — any other ensure failure must not stop a tick that might still drain older rows
       console.error("[scan-worker/tick] schema ensure failed (continuing):", err);
+      captureWorkerError(err, "scan-worker-tick:schema-ensure");
     }
 
     // Ticks do not migrate (ADR-015 A06). The console schema is asserted by one read-only,
@@ -292,6 +295,7 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     const msg = err instanceof Error ? err.message : "worker tick crashed";
     console.error("[scan-worker/tick] crashed:", msg);
+    captureWorkerError(err, "scan-worker-tick:crashed");
     return NextResponse.json({ ok: false, error: msg }, { status: 200 });
   }
 }

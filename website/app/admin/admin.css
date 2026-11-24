@@ -582,3 +582,48 @@ body:has(.gt-admin-scope) {
 .gt-admin-qw-row { min-width: 0; }
 .gt-admin-qw-row dt { font-size: 12px; color: var(--gt-admin-ink-2); }
 .gt-admin-qw-row dd { margin: 0.125rem 0 0; font-size: 15px; font-weight: 500; color: var(--gt-admin-ink-1); overflow-wrap: anywhere; }
+
+/* The signed-out login screen: the same glass plate and glow as the rest of
+   the admin (DESIGN.md sections 4 and 8). Class names only; the form, the
+   password check and the session handling are untouched. */
+.gt-admin-login {
+  background: var(--gt-admin-glow-a), var(--gt-admin-glow-b), var(--gt-admin-navy-0);
+  background-attachment: fixed;
+}
+
+.gt-admin-login-plate {
+  position: relative;
+  overflow: hidden;
+  background: var(--gt-admin-glass);
+  border: 1px solid var(--gt-admin-panel-line);
+  border-radius: var(--gt-admin-radius-panel);
+  box-shadow: var(--gt-admin-glass-shadow);
+  -webkit-backdrop-filter: var(--gt-admin-blur);
+  backdrop-filter: var(--gt-admin-blur);
+  padding: 2rem 1.75rem 1.5rem;
+}
+
+.gt-admin-login-mark {
+  width: 2.25rem;
+  height: 2.25rem;
+  margin: 0 auto 1rem;
+  border-radius: 10px;
+  background: var(--gt-admin-brand-fill);
+  box-shadow: inset 0 1px 0 var(--gt-admin-lacquer-line), 0 10px 26px -10px var(--gt-admin-blue-mark);
+  color: var(--gt-admin-white);
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.gt-admin-login-plate h1 {
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  padding-bottom: 0.06em;
+  background: var(--gt-admin-g-text);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}

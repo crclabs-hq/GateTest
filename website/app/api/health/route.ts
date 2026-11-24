@@ -1,8 +1,7 @@
 /**
  * Bare liveness ping — GET /api/health
  *
- * docker-compose.yml's `app` healthcheck and scripts/sandbox-worker.js's
- * readiness loop both polled this path, and it did not exist: production
+ * docker-compose.yml's `app` healthcheck polled this path, and it did not exist: production
  * answered 404 on 2026-09-14, so `docker compose up` could never mark the
  * app healthy and the worker never started. This answers the one question
  * an orchestrator asks — is the process serving requests — and nothing else.

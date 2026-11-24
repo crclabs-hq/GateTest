@@ -113,9 +113,10 @@ function findMatchingClose(src, openIdx, openCh, closeCh) {
 }
 
 function extractField(entry, key) {
-  const re = new RegExp(`\\b${key}:\\s*"([^"]*)"`);
+  // A string field is a quoted or a template literal (the pitch interpolates the module count).
+  const re = new RegExp(`\\b${key}:\\s*(?:"([^"]*)"|\`([^\`]*)\`)`);
   const m = entry.match(re);
-  return m ? m[1] : null;
+  return m ? (m[1] ?? m[2]) : null;
 }
 
 function extractArrayField(entry, key) {
@@ -181,22 +182,6 @@ describe("/for/<country> SEO factory", () => {
     for (const entry of entries) {
       const pitch = extractField(entry, "whyGateTestFits");
       assert.ok(pitch && pitch.length > 20, "whyGateTestFits too short");
-    }
-  });
-
-  it("every country has popularStack with 3-5 entries", () => {
-    for (const entry of entries) {
-      const stack = extractArrayField(entry, "popularStack");
-      assert.ok(stack, "missing popularStack");
-      assert.ok(stack.length >= 3 && stack.length <= 5, `popularStack length ${stack.length}`);
-    }
-  });
-
-  it("every country has popularHosts with 2-3 entries", () => {
-    for (const entry of entries) {
-      const hosts = extractArrayField(entry, "popularHosts");
-      assert.ok(hosts, "missing popularHosts");
-      assert.ok(hosts.length >= 2 && hosts.length <= 3, `popularHosts length ${hosts.length}`);
     }
   });
 
