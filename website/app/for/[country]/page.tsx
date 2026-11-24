@@ -37,10 +37,9 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
   if (!data) {
     return { title: "Country not found — GateTest" };
   }
-  const stackHint = data.popularStack.slice(0, 2).join("/");
-  const title = `GateTest for ${data.name} — ${data.primaryRegulation} compliance, ${stackHint} stack`;
+  const title = `GateTest for ${data.name} — ${data.primaryRegulation} compliance`;
   const description = truncate(
-    `${MODULE_COUNT} GateTest modules built for ${data.name} dev shops — catches the technical findings ${data.primaryRegulation} auditors look for across ${data.popularStack.slice(0, 3).join(", ")}.`,
+    `${MODULE_COUNT} GateTest modules built for ${data.name} dev shops — catches the technical findings ${data.primaryRegulation} auditors look for.`,
     160,
   );
   const canonical = `/for/${data.slug}`;
@@ -52,7 +51,6 @@ export async function generateMetadata({ params }: PageParams): Promise<Metadata
       `${data.primaryRegulation.toLowerCase()} scanner`,
       `${data.name.toLowerCase()} security scanning`,
       `${data.name.toLowerCase()} ci/cd gate`,
-      ...data.popularStack.map((s) => `${s.toLowerCase()} scanner`),
     ],
     alternates: { canonical },
     openGraph: {
@@ -131,7 +129,6 @@ const TAG_COLORS: Record<string, string> = {
   Reliability: "text-warning bg-warning/10 border-warning/20",
 };
 
-const PILL = "px-3 py-1.5 rounded-full text-xs font-mono border";
 
 export default async function CountryPage({ params }: PageParams) {
   const { country } = await params;
@@ -222,35 +219,6 @@ export default async function CountryPage({ params }: PageParams) {
           </>
         }
       />
-
-      {/* Stack */}
-      <Section
-        title={<>What devs in {data.name} build with</>}
-        lede={<>Stack and host shapes we see across the {data.name} dev market — GateTest is tuned for all of them.</>}
-      >
-        <div className="space-y-6">
-          <div>
-            <div className="text-xs uppercase tracking-wider text-muted mb-3">Popular stack</div>
-            <div className="flex flex-wrap gap-2">
-              {data.popularStack.map((s) => (
-                <span key={s} className={`${PILL} text-accent border-accent/20 bg-accent/5`}>
-                  {s}
-                </span>
-              ))}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs uppercase tracking-wider text-muted mb-3">Popular hosts</div>
-            <div className="flex flex-wrap gap-2">
-              {data.popularHosts.map((h) => (
-                <span key={h} className={`${PILL} text-foreground-secondary border-border bg-surface-solid`}>
-                  {h}
-                </span>
-              ))}
-            </div>
-          </div>
-        </div>
-      </Section>
 
       {/* Top 3 modules */}
       <Section
