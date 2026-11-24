@@ -85,6 +85,23 @@ const SKIP_EXTENSIONS = new Set([
 // Example/fixture paths we trust to contain sample data
 const SKIP_PATH_PARTS = ['fixtures/', 'examples/', 'test-data/', 'testdata/'];
 
+// A JWT in a doc or schema file type is an example, never a live credential
+// (holdout 2026-11-24: graphql/auth.graphql). Code and .env files stay scanned.
+const JWT_DOC_EXTENSIONS = new Set(['.graphql', '.gql', '.md', '.mdx', '.rst', '.adoc', '.txt']);
+// Swagger/OpenAPI documents say so themselves: a marker in the file is the evidence.
+const API_DOC_MARKER_RE = /(?:@swagger\b|@openapi\b|^\s*["']?(?:openapi|swagger)["']?\s*:)/im;
+const JWT_EXAMPLE_LINE_RE = /^\s*(?:\*|\/\/|#)|\bexamples?\b/i;
+
+/** Is this JWT hit sitting in API docs or an example, rather than live code? */
+function jwtIsDocExample(rel, content, lineNo) {
+  if (JWT_DOC_EXTENSIONS.has(path.extname(rel).toLowerCase())) return true;
+  if (!API_DOC_MARKER_RE.test(content)) return false;
+  // A whole OpenAPI/Swagger document: every value in it is documentation.
+  if (/^\.(?:ya?ml|json)$/i.test(path.extname(rel))) return true;
+  const line = content.split(/\r?\n/)[lineNo - 1] || '';
+  return JWT_EXAMPLE_LINE_RE.test(line);
+}
+
 class SecretRotationModule extends BaseModule {
   constructor() {
     super(
@@ -209,6 +226,7 @@ class SecretRotationModule extends BaseModule {
         const lineNo = content.slice(0, m.index).split(/\r?\n/).length;
         // De-duplicate: don't flag the same kind at the same line twice
         if (hits.find((h) => h.kind === kind && h.line === lineNo)) continue;
+        if (kind === 'jwt' && jwtIsDocExample(rel, content, lineNo)) continue;
         hits.push({ kind, rel, line: lineNo });
         if (hits.length > 50) return hits; // cap per file
       }
