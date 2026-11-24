@@ -122,10 +122,10 @@ checks in "Security model":
 1. It asks
    `GET /api/v2/repos/ccantynz/gatetest/actions/runs?head_sha=<new main>&per_page=100`
    whether the gate passed on **exactly** that commit
-   (`scripts/deploy/gluecron-ci-verdict.js`). Only runs named exactly like the
-   merge gate count: the name is the `name:` of `.gluecron/workflows/ci.yml`
+   (`scripts/deploy/gluecron-ci-verdict.js`). Only runs named exactly like the <!-- retired-ok: compatibility name -->
+   merge gate count: the name is the `name:` of `.gluecron/workflows/ci.yml` <!-- retired-ok: compatibility name -->
    at that commit (one definition, never typed twice), and
-   `PULL_DEPLOY_GLUECRON_WORKFLOW` selects another workflow file or a run
+   `PULL_DEPLOY_GLUECRON_WORKFLOW` selects another workflow file or a run <!-- retired-ok: compatibility name -->
    name. Other workflows' runs on the commit never count either way. (Not the
    per-workflow `.../workflows/ci.yml/runs` route: Merjax resolves that
    basename to a deleted workflow record with no runs, which stalled every

@@ -442,7 +442,7 @@ fail() {
   exit "${2:-1}"
 }
 
-# PULL_DEPLOY_GLUECRON_WORKFLOW selects the gate by workflow file name (default
+# PULL_DEPLOY_GLUECRON_WORKFLOW selects the gate by workflow file name (default # retired-ok: compatibility name
 # ci.yml; its `name:` is read from the commit) or by the run name itself. The
 # runs list is repository-wide; the verdict counts only runs of that name.
 # Gluecron's verdict on $AFTER. Returns only when a successful run of the
@@ -487,7 +487,7 @@ gluecron_ci_gate() {
   fi
 
   local verdict_line=""
-  if ! verdict_line="$(node "$APP_DIR/scripts/deploy/gluecron-ci-verdict.js" "$AFTER" "$workflow" "$APP_DIR" < "$body_file")"; then
+  if ! verdict_line="$(node "$APP_DIR/scripts/deploy/gluecron-ci-verdict.js" "$AFTER" "$workflow" "$APP_DIR" < "$body_file")"; then # retired-ok: compatibility name
     rm -f "$body_file" 2>/dev/null
     fail "could not read the Gluecron runs API answer for $short (scripts/deploy/gluecron-ci-verdict.js failed)"
   fi

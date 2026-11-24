@@ -40,7 +40,7 @@ const SHA_B = 'b'.repeat(40);
 // ── the verdict (pure) ───────────────────────────────────────────────────────
 
 const GATE = 'CI — merge gate';
-const run = (o) => ({ id: 'r1', name: GATE, head_sha: SHA_A, event: 'push', status: 'success', conclusion: 'success', html_url: 'https://gluecron.com/ccantynz/gatetest/actions/runs/r1', ...o });
+const run = (o) => ({ id: 'r1', name: GATE, head_sha: SHA_A, event: 'push', status: 'success', conclusion: 'success', html_url: 'https://gluecron.com/ccantynz/gatetest/actions/runs/r1', ...o }); // retired-ok: compatibility name
 
 test('verdict: a run with status AND conclusion success on the sha is green', () => {
   const v = verdictFor({ workflow_runs: [run({})] }, SHA_A, GATE);
@@ -93,7 +93,7 @@ test('verdict: only the merge gate counts — other workflows on the same sha ar
 });
 
 test('gate name comes from the workflow file (one definition), not a second typed copy', () => {
-  const { nameFromYaml, gateNameFor } = require('../scripts/deploy/gluecron-ci-verdict.js');
+  const { nameFromYaml, gateNameFor } = require('../scripts/deploy/gluecron-ci-verdict.js'); // retired-ok: compatibility name
   assert.equal(nameFromYaml('name: "CI — merge gate"\r\non: push\n'), 'CI — merge gate');
   assert.equal(gateNameFor('CI — merge gate', SHA_A, ROOT), 'CI — merge gate', 'a non-file selector is the name');
   assert.equal(gateNameFor('ci.yml', SHA_A, ROOT), 'CI — merge gate', 'the real ci.yml in this checkout');
@@ -183,8 +183,8 @@ function makeBox() {
   git(box, 'config', 'user.email', 't@example.invalid');
   git(box, 'config', 'user.name', 't');
   fs.mkdirSync(path.join(box, 'scripts', 'deploy'), { recursive: true });
-  fs.mkdirSync(path.join(box, '.gluecron', 'workflows'), { recursive: true });
-  fs.writeFileSync(path.join(box, '.gluecron', 'workflows', 'ci.yml'), `name: ${GATE}\non: push\n`);
+  fs.mkdirSync(path.join(box, '.gluecron', 'workflows'), { recursive: true }); // retired-ok: compatibility name
+  fs.writeFileSync(path.join(box, '.gluecron', 'workflows', 'ci.yml'), `name: ${GATE}\non: push\n`); // retired-ok: compatibility name
   fs.writeFileSync(path.join(box, 'app.txt'), 'v1\n');
   fs.writeFileSync(path.join(box, 'scripts', 'deploy', 'deploy-on-box.sh'), STUB);
   // The box runs ITS OWN copy of the verdict helper, as on the real box.
@@ -241,7 +241,7 @@ function runDeploy(b, { runs, rawBody, code = '200', extra = {} } = {}) {
   };
 }
 
-const greenRun = (sha) => [{ id: 'g1', name: GATE, head_sha: sha, event: 'push', status: 'success', conclusion: 'success', html_url: 'https://gluecron.com/ccantynz/gatetest/actions/runs/g1' }];
+const greenRun = (sha) => [{ id: 'g1', name: GATE, head_sha: sha, event: 'push', status: 'success', conclusion: 'success', html_url: 'https://gluecron.com/ccantynz/gatetest/actions/runs/g1' }]; // retired-ok: compatibility name
 
 test('CONTROL: green merge gate on the new commit deploys exactly that commit; token travels on stdin, not argv', { skip: SKIP_REAL_RUN }, () => {
   const b = makeBox();
@@ -340,10 +340,10 @@ test('other workflows on the same commit never decide: a red one does not block,
   } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
 });
 
-test('PULL_DEPLOY_GLUECRON_WORKFLOW selects by run name too', { skip: SKIP_REAL_RUN }, () => {
+test('PULL_DEPLOY_GLUECRON_WORKFLOW selects by run name too', { skip: SKIP_REAL_RUN }, () => { // retired-ok: compatibility name
   const b = makeBox();
   try {
-    const out = runDeploy(b, { runs: [{ ...greenRun(b.after)[0], name: 'Other gate' }], extra: { PULL_DEPLOY_GLUECRON_WORKFLOW: 'Other gate' } });
+    const out = runDeploy(b, { runs: [{ ...greenRun(b.after)[0], name: 'Other gate' }], extra: { PULL_DEPLOY_GLUECRON_WORKFLOW: 'Other gate' } }); // retired-ok: compatibility name
     assert.equal(out.status.result, 'deployed', out.r.stdout + out.r.stderr);
   } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
 });

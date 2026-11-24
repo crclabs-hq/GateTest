@@ -4,12 +4,12 @@
 // say whether that commit may deploy. Called by pull-deploy.sh when the box's
 // origin is Gluecron (docs/deploy/PULL-DEPLOY.md "Deploying from Gluecron").
 //
-//   node scripts/deploy/gluecron-ci-verdict.js <sha> [workflow] [repo-dir] < runs.json
+//   node scripts/deploy/gluecron-ci-verdict.js <sha> [workflow] [repo-dir] < runs.json // retired-ok: compatibility name
 //
 // Input: the body of
 //   GET /api/v2/repos/:owner/:repo/actions/runs?head_sha=<sha>&per_page=100
 // ({ total_count, workflow_runs: [{ id, name, head_sha, status, conclusion,
-// event, html_url, created_at }] } — Gluecron src/routes/api-v2.ts serializeRun).
+// event, html_url, created_at }] } — Gluecron src/routes/api-v2.ts serializeRun). // retired-ok: compatibility name
 // It is the repository-wide runs list, NOT .../workflows/ci.yml/runs: Merjax
 // resolves the ci.yml basename to a deleted workflow record (path
 // .merjax/workflows/ci.yml) that has no runs, so that endpoint answered
@@ -17,7 +17,7 @@
 //
 // Only runs of the merge gate count. <workflow> is a workflow file name
 // (default ci.yml): its `name:` is read from .merjax/workflows then
-// .gluecron/workflows at <sha> in <repo-dir> (working tree as fallback), the
+// .gluecron/workflows at <sha> in <repo-dir> (working tree as fallback), the // retired-ok: compatibility name
 // ONE spelling of the gate's name. Any other value is taken as the name.
 // Other workflows' runs on the same commit (Blocking on Craig, the precision
 // run) never count, green or red. A name that cannot be resolved exits 2.
@@ -77,7 +77,7 @@ function gateNameFor(selector, sha, repoDir) {
   const { execFileSync } = require('child_process');
   const fs = require('fs');
   const path = require('path');
-  for (const dir of ['.merjax/workflows', '.gluecron/workflows']) {
+  for (const dir of ['.merjax/workflows', '.gluecron/workflows']) { // retired-ok: compatibility name
     const rel = `${dir}/${path.basename(selector)}`;
     let text = null;
     try {
