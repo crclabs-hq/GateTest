@@ -172,7 +172,7 @@ class UnitTestsModule extends BaseModule {
 
       // Missing package / missing binary / blocked network fetch with no
       // parsed test failure: the scan box, not the code (holdout 2026-11-24).
-      const envLine = failures.length === 0 ? environmentFailureLine(out) : null;
+      const envLine = failures.length === 0 ? environmentFailureLine(out, projectRoot) : null;
       if (envLine) {
         result.addCheck('unit-tests:run', true, {
           severity: 'info',

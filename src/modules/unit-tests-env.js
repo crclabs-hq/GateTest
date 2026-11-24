@@ -99,20 +99,67 @@ function offlineEnv(env) {
   };
 }
 
-const ENV_FAILURE_RE = /Cannot find package ['"][^'"]+['"]|ERR_MODULE_NOT_FOUND|command not found|\bENOTFOUND\b|\bEAI_AGAIN\b|\bECONNREFUSED\b|\bENETUNREACH\b|\bETIMEDOUT\b|\bECONNRESET\b|fetch failed|getaddrinfo|FailedToOpenSocket|ConnectionRefused|ERR_SOCKET_CONNECTION_TIMEOUT|ENOTCACHED|offline mode|Unable to connect|network is unreachable/i;
+const MISSING_PKG_RE = /Cannot find (?:package|module) ['"]([^'"]+)['"]|ERR_MODULE_NOT_FOUND[^\n]*['"]([^'"]+)['"]/i;
+const MISSING_BIN_RE = /command not found/i;
+// A network error counts only when it names an install/registry step: a
+// customer test that opens its own socket and fails is the customer's result.
+const NETWORK_RE = /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|ETIMEDOUT|ECONNRESET|ENOTCACHED)\b|fetch failed|getaddrinfo|FailedToOpenSocket|ConnectionRefused|network is unreachable|offline mode/i;
+const INSTALL_STEP_RE = /registry|npm (?:ERR|error)|\bnpx\b|\bbunx\b|bun (?:install|add)|pnpm|yarn|tarball|\.tgz|packument|ENOTCACHED/i;
+// Output that shows a test actually ran and failed: never an environment signal.
+const TEST_RAN_FAILED_RE = /AssertionError|^\s*not ok \d+|\(fail\)|--- FAIL:|\b\d+ failing\b|Tests:\s+[1-9]\d* failed|[✗✕]\s|FAIL\s+\S+\.(?:test|spec)\./m;
+
+/** Package name of a bare specifier ('@a/b/deep' -> '@a/b'); null for relative, absolute or node: specifiers. */
+function bareName(spec) {
+  if (!spec || /^(?:\.|\/|node:|file:)/.test(spec)) return null;
+  const parts = spec.split('/');
+  return spec.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
+}
+
+/** Every manifest (root + workspaces) as {dir, pkg}. */
+function manifests(projectRoot) {
+  const root = readJson(path.join(projectRoot, 'package.json'));
+  if (!root) return [];
+  const members = workspaceDirs(projectRoot, workspacePatterns(projectRoot, root))
+    .map((dir) => ({ dir, pkg: readJson(path.join(dir, 'package.json')) })).filter((m) => m.pkg);
+  return [{ dir: projectRoot, pkg: root }, ...members];
+}
+
+/** True only when `name` is DECLARED in a manifest and NOT installed anywhere it could resolve from. */
+function declaredButNotInstalled(projectRoot, name) {
+  const all = manifests(projectRoot);
+  const declaredIn = all.filter(({ pkg }) => ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
+    .some((k) => pkg[k] && Object.prototype.hasOwnProperty.call(pkg[k], name)));
+  if (declaredIn.length === 0) return false; // undeclared import: the customer's defect
+  const installedAt = (dir) => fs.existsSync(path.join(dir, 'node_modules', ...name.split('/')));
+  return !declaredIn.some(({ dir }) => installedAt(dir) || installedAt(projectRoot));
+}
 
 /**
  * The first output line that shows the scan box, not the code, stopped the
- * run: a package that was never installed, a missing binary, or a blocked
- * network fetch. Null when nothing like that is in the output. Call it only
- * when no genuine test failure was parsed from the same output.
+ * run, WITH evidence: a package the manifest declares but nothing installed, a
+ * missing binary, or a network error on an install/registry step. A bare
+ * "Cannot find package" is not enough: an import of a package the project never
+ * declared is the customer's defect, and output that shows a test ran and
+ * failed is never an environment signal. Null otherwise.
  * @param {string} out
+ * @param {string} [projectRoot]
  * @returns {string|null}
  */
-function environmentFailureLine(out) {
-  const lines = String(out || '').split(/\r?\n/).filter((l) => !isPassingTestLine(l));
-  const hit = lines.find((l) => ENV_FAILURE_RE.test(l));
-  return hit ? hit.trim().slice(0, 200) : null;
+function environmentFailureLine(out, projectRoot) {
+  const text = String(out || '');
+  if (TEST_RAN_FAILED_RE.test(text)) return null;
+  const lines = text.split(/\r?\n/).filter((l) => !isPassingTestLine(l));
+  for (const l of lines) {
+    const m = MISSING_PKG_RE.exec(l);
+    if (m) {
+      const name = bareName(m[1] || m[2]);
+      if (name && projectRoot && declaredButNotInstalled(projectRoot, name)) return l.trim().slice(0, 200);
+      continue;
+    }
+    if (MISSING_BIN_RE.test(l)) return l.trim().slice(0, 200);
+    if (NETWORK_RE.test(l) && INSTALL_STEP_RE.test(l)) return l.trim().slice(0, 200);
+  }
+  return null;
 }
 
 module.exports = { dependenciesMissing, offlineEnv, environmentFailureLine, workspaceDirs, workspacePatterns };

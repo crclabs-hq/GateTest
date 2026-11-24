@@ -87,9 +87,11 @@ describe('unitTests — environment failure is NOT CHECKED, a real failure still
     ['Cannot find package', "error: Cannot find package '@playwright/test' from '/r/frontend/playwright.config.ts'"],
     ['command not found', 'sh: 1: playwright: command not found'],
     ['network fetch failure', 'npm ERR! code ENOTFOUND\nnpm ERR! request to https://registry.npmjs.org/x failed'],
+    ['declared but not installed package', "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'left-pad' imported from /r/a.js"],
   ]) {
     it(`${label} is NOT CHECKED with the reason printed`, async () => {
-      write(tmp, 'package.json', JSON.stringify({ scripts: { test: 'run-it' } }));
+      write(tmp, 'package.json', JSON.stringify({ scripts: { test: 'run-it' }, devDependencies: { 'left-pad': '1', '@playwright/test': '1' } }));
+      fs.mkdirSync(path.join(tmp, 'node_modules'));
       const { result } = await runWith(out);
       const c = result.checks.find((x) => x.name === 'unit-tests:run');
       assert.strictEqual(c.notChecked, true, JSON.stringify(c));
@@ -103,6 +105,24 @@ describe('unitTests — environment failure is NOT CHECKED, a real failure still
     const { result } = await runWith('TAP version 13\nnot ok 1 - adds\n  ---\n  error: \'expected 3\'\n  ...\n');
     const c = result.checks.find((x) => x.passed === false && !x.notChecked);
     assert.ok(c, JSON.stringify(result.checks));
+  });
+
+  it('CONTROL: a failing assertion that also prints Cannot find package still blocks (installed tree)', async () => {
+    write(tmp, 'package.json', JSON.stringify({ scripts: { test: 'run-it' }, devDependencies: { x: '1' } }));
+    fs.mkdirSync(path.join(tmp, 'node_modules'));
+    const { result } = await runWith("AssertionError [ERR_ASSERTION]: 1 == 2\nCannot find package 'x' imported from /r/t.js\n");
+    assert.ok(result.checks.some((c) => c.passed === false && !c.notChecked), JSON.stringify(result.checks));
+  });
+
+  it('CONTROL: customer code importing an UNDECLARED package is a real defect and blocks', async () => {
+    write(tmp, 'package.json', JSON.stringify({ scripts: { test: 'run-it' }, devDependencies: { other: '1' } }));
+    fs.mkdirSync(path.join(tmp, 'node_modules'));
+    const { result } = await runWith("Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'undeclared-pkg' imported from /r/src/a.js\n");
+    assert.ok(result.checks.some((c) => c.passed === false && !c.notChecked), JSON.stringify(result.checks));
+  });
+
+  it('CONTROL: a customer test failing on its own socket (no install step) is not an environment signal', () => {
+    assert.strictEqual(environmentFailureLine('Error: connect ECONNREFUSED 10.0.0.5:5432', tmp), null);
   });
 
   it('the spawn env is offline: no registry fetch can happen (control pair c)', async () => {
