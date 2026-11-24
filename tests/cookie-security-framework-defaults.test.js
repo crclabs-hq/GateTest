@@ -222,6 +222,54 @@ describe('cookieSecurity — FastAPI httponly=False on the CSRF double-submit co
     assert.strictEqual(fired(await run(tmp), KW).length, 0);
   });
 
+  it('FIRES: every way to rebind a constant after CSRF = "csrf" (fail-closed allow-list)', async () => {
+    const call = 'resp.set_cookie(CSRF, v, httponly=False)\n';
+    const rebinds = [
+      'CSRF, X = "sessionid", 1\n',
+      'X, CSRF = 1, "sessionid"\n',
+      '(CSRF := "sessionid")\n',
+      'for CSRF in ["sessionid"]:\n    pass\n',
+      'with open(f) as CSRF:\n    pass\n',
+      'try:\n    pass\nexcept E as CSRF:\n    pass\n',
+      'from cfg import SESS as CSRF\n',
+      'globals()["CSRF"] = "sessionid"\n',
+      'setattr(mod, "CSRF", "sessionid")\n',
+      'X = 1; CSRF = "sessionid"\n',
+      'def f(CSRF="sessionid"):\n    pass\n',
+      'def f(x, CSRF):\n    pass\n',
+      'A = CSRF = "sessionid"\n',
+      'CSRF += "x"\n',
+      'if prod:\n    CSRF = "sessionid"\n',
+      '(CSRF,\n X) = "sessionid", 1\n',
+      'globals().update(CSRF="sessionid")\n',
+      'ys = [1 for CSRF in range(3)]\n',
+    ];
+    rebinds.forEach((r, k) => write(tmp, `rb${k}.py`, `CSRF = "csrf"\n${r}${call}`));
+    const got = new Set(fired(await run(tmp), KW).map((c) => c.name.split(':')[2]));
+    assert.deepStrictEqual(rebinds.map((_, k) => `rb${k}.py`).filter((f) => !got.has(f)), []);
+  });
+
+  it('QUIET controls: DavenRoe CSRF_COOKIE with its other reads, app_csrf_token, an imported name', async () => {
+    write(tmp, 'q1.py', [
+      'SESSION_COOKIE = "davenroe_session"',
+      'CSRF_COOKIE = "davenroe_csrf"',
+      'def set_session(response, token, csrf, common):',
+      '    response.set_cookie(SESSION_COOKIE, token, httponly=True, **common)',
+      '    response.set_cookie(CSRF_COOKIE, csrf, httponly=False, **common)',
+      'def clear_session(response):',
+      '    for name in (SESSION_COOKIE, CSRF_COOKIE):',
+      '        response.delete_cookie(name, path="/")',
+      'def check(request):',
+      '    cookie = request.cookies.get(CSRF_COOKIE) or ""',
+      '    return cookie',
+      '',
+    ].join('\n'));
+    write(tmp, 'q2.py', 'r.set_cookie("app_csrf_token", v, httponly=False)\n');
+    write(tmp, 'q3.py', 'from cfg import CSRF_TOKEN\nresp.set_cookie(CSRF_TOKEN, v, httponly=False)\n');
+    write(tmp, 'q4.py', 'CSRF = "csrf"\nresp.set_cookie(\n    CSRF,\n    v, httponly=False)\n');
+    assert.strictEqual(fired(await run(tmp), KW).length, 0);
+  });
+
   it('FIRES: compound session words before csrf', async () => {
     write(tmp, 'k.py', [
       'r.set_cookie("sessionid_csrf", v, httponly=False)',
@@ -245,7 +293,8 @@ describe('cookieSecurity — FastAPI httponly=False on the CSRF double-submit co
     out.push('S = "sessionid"', 'resp.set_cookie(S, v, httponly=False)'); // positive control: the file IS scanned
     write(tmp, 'cookies_big.py', out.join('\n') + '\n');
     const t0 = Date.now();
-    // The runner hands every module its size ceiling; the 1 MB default would skip this 3 MB file.
+    // The runner's default maxFileSize is 1 MiB (src/core/runner.js), which would skip this 3 MB file;
+    // the 8 MB here is an explicit opt-in, as a customer's .gatetest.json `maxFileSize` would give.
     const mod = new CookieSecurityModule();
     mod._scanLimits = new (require('../src/core/scan-limits').ScanLimits)({ maxFileSize: '8mb', projectRoot: tmp });
     const r = makeResult();
