@@ -7,6 +7,7 @@ import { PreviewResults } from "./PreviewResults";
 import PageHero from "../../components/site/PageHero";
 import Section from "../../components/site/Section";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
+import { customerApiError } from "@/app/lib/api-error";
 
 interface PreviewResult {
   ok: boolean;
@@ -97,12 +98,12 @@ function PreviewPageContent() {
     try {
       const data = await fetchPreview(trimmed);
       if (!data.ok) {
-        setError(data.hint || data.error || "Preview scan failed");
+        setError(customerApiError(data, "Preview scan failed"));
       } else {
         setResult(data);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Network error — please try again");
+      setError(customerApiError(null, "Network error — please try again"));
     } finally {
       clearInterval(tick);
       setDoneModules([...quickModules]);
@@ -136,7 +137,7 @@ function PreviewPageContent() {
       <PageHero
         eyebrow="Free preview · no card · no signup"
         title={<>Real bugs. Real repos. <span className="text-accent">Right now.</span></>}
-        lede="GateTest runs the free suite on the same engine the CLI runs and the precision page measures — against any public GitHub repo — and shows you up to 5 findings, blockers first. Scanned in memory. Never stored."
+        lede="GateTest runs the free suite on the same engine the CLI runs and the precision page measures — against any public GitHub repo — and shows you up to 5 findings, blockers first. Scanned in memory; the result is returned to you and not stored on our side."
         actions={
           <div className="w-full max-w-2xl">
             <form onSubmit={handleSubmit}>

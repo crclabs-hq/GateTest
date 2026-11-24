@@ -1,4 +1,5 @@
 'use strict';
+const { plural, bandCount } = require('./plural');
 /**
  * Free-scan progress — the ONE definition of "how far along is this scan"
  * for the /playground stream (docs/onboarding-audit/05-synthesis.md §3
@@ -20,6 +21,7 @@
 // `module:end` carries per-band counts, and the row says them in the map's
 // own words and shape (onboarding PR 12). Nothing here decides a band.
 const { BAND_ORDER, bandInfo } = require('./severity-map');
+const { customerReason } = require('./not-checked-copy');
 
 /** @typedef {'pass'|'blocking'|'high'|'medium'|'low'|'notChecked'|'failed'|'running'} RowGlyph */
 /** @typedef {{ name: string, status?: string, checks?: number, issues?: number, severity?: string, skipped?: string, bands?: Record<string, number> }} ModuleEnd */
@@ -73,8 +75,6 @@ function reduceProgress(state, event, data) {
   return state;
 }
 
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
 /**
  * "1 blocking · 3 warning" from the engine's per-band counts, worst band
  * first, in the severity map's words; null when the counts are absent or
@@ -90,7 +90,7 @@ function bandedOutcome(bands) {
     const n = count(bands[band]);
     if (n === 0) continue;
     worst = worst || band;
-    parts.push(`${n} ${bandInfo(band).word}`);
+    parts.push(bandCount(n, band));
   }
   return worst ? { glyph: /** @type {RowGlyph} */ (bandInfo(worst).glyphState), word: parts.join(' · ') } : null;
 }
@@ -107,7 +107,7 @@ function bandedOutcome(bands) {
 function moduleOutcome(m) {
   const issues = count(m.issues);
   if (m.status === 'passed') return { glyph: 'pass', word: 'passed' };
-  if (m.status === 'skipped') return { glyph: 'notChecked', word: m.skipped ? `not checked: ${m.skipped}` : 'not checked' };
+  if (m.status === 'skipped') return { glyph: 'notChecked', word: m.skipped ? `not checked: ${customerReason(m.skipped, m.name)}` : 'not checked' };
   if (m.status === 'failed' && count(m.checks) === 0) return { glyph: 'failed', word: 'failed to run' };
   if (m.status === 'failed') {
     const banded = bandedOutcome(m.bands);
@@ -137,7 +137,7 @@ function progressView(state) {
   return {
     now,
     max,
-    text: `${now} of ${max} modules done`,
+    text: `${now} of ${plural(max, 'module')} done`,
     rows,
     notInSuite: state.notInSuite,
   };

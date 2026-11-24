@@ -57,7 +57,7 @@ const { classifyUses, statementUses } = require('./import-elision');
 // carry its own list AND skip every dot-directory, so `.storybook/`,
 // `.configs/` and trpc's `examples/.experimental/` were invisible to the
 // graph while every module walking with BaseModule scanned them.
-const { WALK_EXCLUDE_SET: EXCLUDE_DIRS } = require('./walk-excludes');
+const { WALK_EXCLUDE_SET: EXCLUDE_DIRS, isExcludedDirAt } = require('./walk-excludes');
 
 const JS_EXTS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'];
 const JS_EXT_SET = new Set(JS_EXTS);
@@ -156,8 +156,9 @@ function collectSourceFiles(root) {
     } catch {
       return; // error-ok — unreadable dir is skipped, never fatal
     }
+    const ancestors = path.relative(root, dir).split(path.sep).filter(Boolean);
     for (const e of entries) {
-      if (EXCLUDE_DIRS.has(e.name)) continue;
+      if (EXCLUDE_DIRS.has(e.name) && (!e.isDirectory() || isExcludedDirAt(ancestors, e.name))) continue;
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
         walk(full);

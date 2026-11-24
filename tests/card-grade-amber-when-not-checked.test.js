@@ -9,13 +9,22 @@ const src = fs.readFileSync(path.join(__dirname, '../website/app/components/url-
 
 test('HealthScoreCard takes its band from completenessOf, never green when partial', () => {
   assert.match(src, /completenessForCard/);
-  assert.match(src, /partial && grade !== "D" && grade !== "F" \? PARTIAL_COLORS/);
-  assert.match(src, /noGrade \? NO_GRADE_COLORS/);
+  // the Tailwind band choice has one home (gradeBandClasses, url-scan-flow-types.ts)
+  assert.match(src, /gradeBandClasses\(grade, completeness\.state\)/);
   assert.match(src, /completeness\.label/);
 });
 
+function loadTypes() {
+  const ts = require(path.join(__dirname, '../website/node_modules/typescript'));
+  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../website/app/components/url-scan-flow-types.ts'), 'utf8'), { compilerOptions: { module: 'commonjs', target: 'es2020' } }).outputText;
+  const m = { exports: {} };
+  new Function('module', 'exports', 'require', code)(m, m.exports, require);
+  return m.exports;
+}
+
 test('complete state still uses the grade palette (control)', () => {
-  assert.match(src, /GRADE_COLORS\[grade\]/);
+  const { gradeBandClasses, GRADE_COLORS } = loadTypes();
+  assert.equal(gradeBandClasses('B', 'complete'), GRADE_COLORS.B);
 });
 
 test('"Passed" is never said over a failing grade', () => {

@@ -6,9 +6,10 @@ import { FindingDismiss } from "./FindingDismiss";
 import { StateGlyph, type GlyphState } from "./StateGlyph";
 import { ReportTabs, type ReportTab } from "./report/ReportTabs";
 import { CheckTable } from "./report/CheckTable";
-import { buildFindings, MODULE_LABELS, type Finding, type ModuleResult } from "./findings-parse";
+import { buildFindings, type Finding, type ModuleResult } from "./findings-parse";
 import "./report/report.css";
 import "./report/report-rows.css";
+import { moduleLabel } from "@/app/lib/module-label";
 
 export { buildFindings };
 export type { Finding };
@@ -125,7 +126,7 @@ export default function FindingsPanel({ modules, repoUrl, tier, onUpgradeToFix, 
           <label className="sr-only" htmlFor="findings-module">Filter by module</label>
           <select id="findings-module" value={moduleFilter} onChange={(e) => setModuleFilter(e.target.value)} className="rp-field" style={{ flex: "0 1 14rem", width: "auto", fontFamily: "var(--font-sans)" }}>
             <option value="all">All modules</option>
-            {availableModules.map((m) => <option key={m} value={m}>{MODULE_LABELS[m] || m}</option>)}
+            {availableModules.map((m) => <option key={m} value={m}>{moduleLabel(m)}</option>)}
           </select>
         </>
       )}

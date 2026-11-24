@@ -66,7 +66,7 @@ describe('GT-F.110 route uses the shared helpers', () => {
   });
   it('an unknown host is refused with 400 by checking SCAN_HOSTS', () => {
     assert.match(src, /SCAN_HOSTS/);
-    assert.match(route, /status: 400 \}\);\s*\}\s*\n\s*\/\/ Public scans only[^\n]*\n\s*const body = await publicScoreFor/);
+    assert.match(route, /canonicalScanHost\(host\)[^\n]*\n\s*return refuse\(format, [^\n]*, 400\);\s*\}[\s\S]*await publicScoreFor\(owner, repo, host\)/);
   });
 });
 

@@ -436,11 +436,11 @@ describe('?ref= is on every emitted link type', () => {
   // TypeScript, a .mjs server or a CLI entry that cannot be required in a plain
   // test, so each is pinned at its source: the emitting line names its channel.
   const SITES = [
-    ['README badge page', 'website/app/badge/page.tsx', /withRef\(siteUrl\("\/playground"\), "badge"\)/],
-    ['playground badge snippet', 'website/app/playground/page.tsx', /withRef\(SITE_URL, "badge"\)/],
+    ['README badge embeds (the badge page and the playground print these)', 'website/app/lib/badge-embed.js', /withRef\(siteUrl\(`\$\{BADGE_LINK_PATH\}\/\$\{ownerRepo\}`\), 'badge'\)/],
+    ['playground badge snippet', 'website/app/playground/page.tsx', /badgeMarkdown\(/],
     ['playground share link', 'website/app/playground/page.tsx', /withRef\(shareUrl, "share"\)/],
-    ['scan preview badge', 'website/app/scan/preview/PreviewResults.tsx', /withRef\(siteUrl\(`\/score\/\$\{repoSlug\}`\), "badge"\)/],
-    ['score API readme snippet', 'website/app/lib/public-score.ts', /withRef\(badgeUrl\(`\/score\/\$\{owner\}\/\$\{repo\}`\), "badge"\)/],
+    ['scan preview badge', 'website/app/scan/preview/PreviewResults.tsx', /badgeEmbedMarkdown\(repoSlug\)/],
+    ['score API readme snippet', 'website/app/lib/public-score.ts', /withRef\(badgeUrl\(`\/score\/\$\{owner\}\/\$\{repo\}(\$\{pageHostQ\})?`\), "badge"\)/],
     ['MCP badge snippet', 'bin/gatetest-mcp.mjs', /withRef\(API_BASE_URL, 'badge'\)/],
     ['MCP subscribe link', 'bin/gatetest-mcp.mjs', /withRef\(siteUrl\('\/mcp'\), 'mcp'\)/],
     ['SARIF tool URL', 'src/reporters/sarif-reporter.js', /informationUri: withRef\(siteUrl\(\), 'sarif'\)/],

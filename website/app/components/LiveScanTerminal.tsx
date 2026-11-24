@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import { TIERS } from "@/app/lib/checkout-tiers";
+import { publicModuleName } from "@/app/lib/module-label";
 import {
   classifyScanResponse,
   readJsonBody,
@@ -70,8 +71,8 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
           const details = (mod.details as string[]) || [];
           const issues = (mod.issues as number) || 0;
           if (mod.status !== "failed" || issues === 0) continue;
-          addLog({ type: "module-fail", module: mod.name as string, message: `${mod.name} — ${issues} issue${issues > 1 ? "s" : ""} found` });
-          for (const d of details.slice(0, 5)) addLog({ type: "issue", module: mod.name as string, message: d });
+          addLog({ type: "module-fail", module: publicModuleName(mod.name as string), message: `${publicModuleName(mod.name as string)} — ${issues} issue${issues > 1 ? "s" : ""} found` });
+          for (const d of details.slice(0, 5)) addLog({ type: "issue", module: publicModuleName(mod.name as string), message: d });
           if (details.length > 5) addLog({ type: "info", message: `  ...${details.length - 5} more` });
         }
 
@@ -82,11 +83,11 @@ export default function LiveScanTerminal({ repoUrl, tier, sessionId, onComplete,
         onComplete(scanResultForCaller(body, result));
       })
       .catch((err) => {
-        const msg = err instanceof Error ? err.message : "the scan request failed";
-        addLog({ type: "error", message: `\nGATE: FAILED — ${msg}` });
+        console.error("[live-scan-terminal] scan request failed:", err instanceof Error ? err.message : String(err));
+        addLog({ type: "error", message: "\nGATE: FAILED — the scan request failed" });
         setOutcome("failed");
         setRunning(false);
-        onError(msg);
+        onError("the scan request failed");
       });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoUrl, tier, onComplete, onError]);

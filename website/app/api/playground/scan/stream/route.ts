@@ -73,7 +73,10 @@ import { loadRepoFiles, resolveBaseBranchSha, withoutServerCredential, type Read
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { resolveFreeScanViewer, type FreeScanViewer } from "@/app/lib/free-scan-viewer";
 import { CUSTOMER_COOKIE_NAME } from "@/app/lib/customer-session";
-import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
+import { createFreeSuiteGuard } from "@/app/lib/free-suite-limit";
+import { visitorLimitBody } from "../../limit-body";
+import { customerModules } from "@/app/lib/customer-scan-payload";
+import { customerReason } from "@/app/lib/not-checked-copy";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
   parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
@@ -179,7 +182,7 @@ export async function POST(req: NextRequest) {
   const limit = await freeSuiteGuard(req);
   if (!limit.allowed) {
     return new Response(
-      JSON.stringify({ error: `Too many free scans — wait and try again (${freeSuiteLimitWords()}).` }),
+      JSON.stringify(visitorLimitBody()),
       { status: 429, headers: { "Content-Type": "application/json", ...(limit.headers || {}) } }
     );
   }
@@ -272,7 +275,7 @@ export async function POST(req: NextRequest) {
             sha: null as string | null,
             defaultBranch: "",
             source: "none" as const,
-            reason: err instanceof Error ? `sha resolution crashed (${err.message})` : "sha resolution crashed",
+            reason: "sha resolution crashed",
           })
         );
 
@@ -341,7 +344,7 @@ export async function POST(req: NextRequest) {
               ...(result.bands ? { bands: result.bands } : {}),
               // Why a module did not run (budget, nothing to inspect): the
               // progress row says "not checked: <reason>" (onboarding PR 3).
-              ...(result.skipped ? { skipped: result.skipped } : {}),
+              ...(result.skipped ? { skipped: customerReason(String(result.skipped), String(result.name || "")) } : {}),
             });
           },
         });
@@ -385,7 +388,7 @@ export async function POST(req: NextRequest) {
           engineNote: ran.engineNote,
           partial,
           checked: gateVerdict.checkedOf(judged),
-          modules,
+          modules: customerModules(modules),
           totalModules,
           freeModules: ran.freeModules,
           totalIssues,
