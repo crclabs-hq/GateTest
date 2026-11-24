@@ -36,4 +36,24 @@ function needsSignInNotice(owner, repo) {
   };
 }
 
-module.exports = { withReadCoverage, needsSignInNotice };
+/**
+ * What the free scan answers for a Merjax URL the public gate (gluecron-client.ts `gatePublicMerjaxRepo`) did
+ * not clear for reading: private or unknown keeps the sign-in notice exactly as before; busy and empty are
+ * their own honest states, never a pass. Null means the repository is public and has a head: scan it.
+ * @param {{state: string}} gate
+ * @param {string} owner
+ * @param {string} repo
+ * @returns {{status: number, code: string, error: string, hint: string, retryAfter?: number}|null}
+ */
+function merjaxGateRefusal(gate, owner, repo) {
+  if (gate.state === 'public') return null;
+  if (gate.state === 'busy') {
+    return { status: 429, code: 'rate-limit', error: 'Merjax is busy, try again in a minute', hint: 'The git host limits how fast anonymous readers can ask; nothing was scored.', retryAfter: 60 };
+  }
+  if (gate.state === 'empty') {
+    return { status: 422, code: 'no-source', error: `${owner}/${repo} is public on Merjax but has no commits yet, so there is nothing to scan`, hint: 'Push some code to the default branch and scan again.' };
+  }
+  return { status: 403, code: 'private_repo_sign_in', ...needsSignInNotice(owner, repo) };
+}
+
+module.exports = { withReadCoverage, needsSignInNotice, merjaxGateRefusal };
