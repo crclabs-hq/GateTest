@@ -283,6 +283,63 @@ function withoutDocumentedExamples(text, examples) {
   }
   return out;
 }
+// A slot with one of these words never takes the sentence exemption: a word list
+// (a mnemonic, a diceware phrase) is a credential there.
+const PASSPHRASE_SLOT_WORDS = new Set(['password', 'passwd', 'pwd', 'pw', 'pass', 'passcode', 'passphrase', 'phrase', 'secret', 'secrets',
+  'credential', 'credentials', 'cred', 'creds', 'seed', 'mnemonic', 'recovery', 'wallet']);
+// A slot that names a MESSAGE for a person (`InvalidProviderToken`), not a credential slot.
+const MESSAGE_LEAD_WORDS = new Set(['invalid', 'expired', 'missing', 'bad', 'unknown', 'unexpected', 'wrong', 'failed', 'rejected', 'denied']);
+const MESSAGE_ANY_WORDS = new Set(['error', 'errors', 'message', 'msg', 'description', 'desc', 'label', 'title', 'hint', 'reason', 'text', 'help', 'tooltip', 'placeholder', 'caption']);
+// What a next line may start with if the literal was the whole value: it closes the structure, or it
+// positively begins a new entry (a key followed by `:`, `=` or `=>`) or a statement that cannot continue an
+// expression. Anything else (a word operator such as and/or/if/in/instanceof/not, any symbol operator, a
+// quote, a call) may carry the expression on, so the literal is then not the whole value.
+const NEXT_LINE_ENDS_ENTRY_RE = new RegExp([
+  String.raw`^[)\]},;]`,
+  String.raw`^(?:[A-Za-z_$][\w$-]*|"[^"]*"|'[^']*')\s*(?::|=>|=(?!=))`,
+  String.raw`^(?:const|let|var|return|export|import|function|class|def|end|fi|done)\b`,
+].join('|'));
+const LITERAL_LOOKAHEAD_LINES = 20;
+
+/**
+ * Is the string literal that closes on this line the WHOLE right-hand side? Positive and total:
+ * after the closing quote, closers `) ] }`, whitespace, complete `/* c *\/` comments and `as const`
+ * are skipped, then a line comment (`//`, `#`) ends the line. What remains must be empty or begin with
+ * `,` or `;` (the entry ended). When it is empty the NEXT non-blank, non-comment-only line decides: it
+ * must close the structure or positively start a new entry (NEXT_LINE_ENDS_ENTRY_RE: a closer, `,`, `;`, a
+ * key followed by `:`, `=` or `=>`, or a statement keyword). An accept list: a word operator (and, or, if, in,
+ * instanceof) or any symbol operator is not prose. So are twenty lines of blanks and comments, an
+ * unterminated `/*`, or code after the literal (a false alarm, never a false quiet).
+ * @param {string} after text after the closing quote
+ * @param {string[]} lines the file's lines
+ * @param {number} i index of the line holding the literal
+ * @returns {boolean}
+ */
+function literalIsWholeValue(after, lines, i) {
+  let rest = String(after).replace(/\r/g, '');
+  for (;;) {
+    rest = rest.replace(/^[\s)\]}]+/, '');
+    if (rest.startsWith('/*')) {
+      const close = rest.indexOf('*/');
+      if (close < 0) return false;
+      rest = rest.slice(close + 2);
+    } else if (/^as\s+const\b/.test(rest)) {
+      rest = rest.replace(/^as\s+const\b/, '');
+    } else break;
+  }
+  if (rest.startsWith('//') || rest.startsWith('#')) rest = '';
+  if (rest.startsWith(',') || rest.startsWith(';')) return true;
+  if (rest !== '') return false;
+  for (let j = i + 1; j <= i + LITERAL_LOOKAHEAD_LINES; j++) {
+    if (j >= lines.length) return true;
+    let t = String(lines[j]).replace(/\r/g, '').trim();
+    while (t.startsWith('/*') && t.includes('*/')) t = t.slice(t.indexOf('*/') + 2).trim();
+    if (t.startsWith('/*')) return false;
+    if (t === '' || t.startsWith('//') || t.startsWith('#')) continue;
+    return NEXT_LINE_ENDS_ENTRY_RE.test(t);
+  }
+  return false;
+}
 const SYNTHETIC_RUN_RE = /(.)\1{5,}|(.{2,4})\2{3,}/;
 const KEY_MATERIAL_RE = /[A-Za-z0-9+/=]{48,}/g;
 const SEQUENTIAL_RUN = 8;
@@ -348,6 +405,7 @@ const {
   FILENAME_VALUE_RE, CREDENTIAL_SHAPE_MIN_LENGTH, isCredentialShaped, assignmentNamesSomething,
   connectionStringIsInert, isPlaceholderValue, resolveExpansions, secretShape, proseIsExemptForSlot, slotAllowsProse, isDescriptionMapEntry, isEnvNameTableEntry, envNamesReadIn, quoteInsideProseString, jsonKeyIsCredential,
 } = require('../core/secret-value-shape');
+const { isMessageText } = require('../core/message-vocabulary');
 
 /**
  * Words that mark an env-var NAME as secret-bearing for the Fallback Secret
@@ -1144,6 +1202,48 @@ class SecretsModule extends BaseModule {
     return value;
   }
 
+  /** The assigned name and the whole quoted value of a Token match, through the closing quote. */
+  _tokenSlotHoldsProse(scanLine, m, lines, i) {
+    const quote = (m[0].match(/(['"])[^'"]*$/) || [])[1];
+    if (!quote) return false;
+    const rest = scanLine.slice(m.index + m[0].length);
+    const end = rest.indexOf(quote);
+    // No closing quote on the line, or the literal is not the whole right-hand side (`'a' + 'b'`,
+    // `.concat(`, `% x`, `.format(`, `'a' 'b'`, a `\` continuation, `|| 'b'`, an operand on a later line):
+    // the first literal is then not the whole value.
+    if (end < 0 || !literalIsWholeValue(rest.slice(end + 1), lines || [], i)) return false;
+    const value = m[0].slice(m[0].lastIndexOf(quote) + 1) + rest.slice(0, end);
+    const before = (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0];
+    return this._isProseTokenValue(before + m[0].match(/^[\w$]*/)[0], value);
+  }
+
+  /**
+   * `InvalidProviderToken: "APNS_KEY_ID / APNS_TEAM_ID do not match the .p8 key, or the key was revoked"`
+   * (Sazvy, alecrae.com PR 9980): an error-message map whose KEY ends in `Token` and whose value is
+   * a sentence for a person. The test is inverted: the value is prose only when EVERY token of it
+   * is positively known to be an ordinary message word (src/core/message-vocabulary.js), so any
+   * digit, symbol, underscore, dot, non-ASCII letter, unlisted word or interior capital makes it a
+   * candidate credential, reported as before. All of these are also needed:
+   *   - the slot names a message (leads with Invalid/Expired/Missing/Bad/Unknown..., or holds
+   *     error/message/description/label/title/hint/reason...) and holds no passphrase word
+   *     (password, secret(s), cred(s), pw, passcode, phrase, seed, mnemonic, recovery, wallet);
+   *   - at least three words, with function words (the, is, to, your, please...) in a quarter.
+   * Stated limits: a secret that is itself a sentence of the vocabulary's own words, under a
+   * message-named slot, is judged prose; messages in other languages, with product names or with
+   * unusual words keep being reported (a false alarm is the accepted cost). Closed exceptions: a
+   * lone symbol, an interpolation slot (`{name}`, `%s`), a file extension from a short
+   * list (`.p8`), and an ALL_CAPS name the same file reads from the environment.
+   * @param {string} identifier the assigned name, e.g. `InvalidProviderToken`
+   * @param {string} value the full quoted value
+   * @returns {boolean}
+   */
+  _isProseTokenValue(identifier, value) {
+    const slot = String(identifier).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.toLowerCase());
+    if (slot.some((w) => PASSPHRASE_SLOT_WORDS.has(w))) return false;
+    if (!(MESSAGE_LEAD_WORDS.has(slot[0]) || slot.some((w) => MESSAGE_ANY_WORDS.has(w)))) return false;
+    return isMessageText(value, this._readNames);
+  }
+
   _looksLikeProse(match, scanLine, m, lines, lineIdx) {
     const q = match.match(/['"]([^'"]*)$/);
     if (!q) return false;
@@ -1400,6 +1500,7 @@ class SecretsModule extends BaseModule {
               // matches never reach here: an AKIA key in a comment is still
               // a key.
               if (this._isLabelValue(m[0], scanLine, m)) continue;
+              if (pattern.type === 'Token' && this._tokenSlotHoldsProse(scanLine, m, lines, i)) continue;
               // A table mapping slots to the env-var names they live under.
               if (isEnvNameTableEntry(lines, i, this._readNames)) continue;
               if (this._valueQuoteClosesString(scanLine, m)) continue;

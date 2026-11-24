@@ -107,7 +107,6 @@ const EXTRA_ADMIN_ROUTES = [
   'website/app/api/dissent/route.ts',
   'website/app/api/dashboard/intelligence/route.ts',
   'website/app/api/scan/history/route.ts',
-  'website/app/api/heal/ssh/route.ts',
 ];
 const LOGIN = 'website/app/api/admin/auth/route.ts';
 const BEARER_ONLY_GET = 'website/app/api/admin/learning/cron/route.ts'; // GET-only cron trigger: not mutating-by-method

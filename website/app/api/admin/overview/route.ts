@@ -20,6 +20,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAdminRouteAsync } from "@/app/lib/admin-guard";
 import { getOverviewFacts } from "@/app/lib/admin-overview";
 import { failedReads } from "@/app/lib/admin-overview-model";
+import { classifyGithubAppHealth, fetchGithubAppRaw } from "@/app/lib/github-app-delivery-health";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -29,7 +30,12 @@ export async function GET(req: NextRequest) {
   if (refused) return refused;
 
   const requestId = `ov_${randomUUID()}`;
-  const facts = await getOverviewFacts();
+  // GitHub's delivery log is read in parallel with the DB reads, then judged against our own newest accepted push.
+  const [facts, rawGithub] = await Promise.all([getOverviewFacts(), fetchGithubAppRaw()]);
+  const queue = facts.panels?.queue;
+  facts.githubApp = classifyGithubAppHealth(rawGithub, {
+    lastAcceptedAt: queue && queue.state === "ok" ? queue.value.lastDeliveryAt : null,
+  });
   for (const f of failedReads(facts.panels)) console.error(`[admin-overview] ${requestId} ${f.at} read failed: ${f.reason}`);
   return NextResponse.json(facts, { headers: { "Cache-Control": "no-store", "x-request-id": requestId } });
 }

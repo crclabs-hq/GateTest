@@ -216,7 +216,10 @@ describe('/playground copy: the free suite has one definition, generated from th
 
   it('the page renders the engine field: a run the engine did not judge shows a cannot-tell panel', () => {
     assert.match(page, /result\.engine/, 'page.tsx reads `engine` from the result');
-    assert.match(page, /data-engine-verdict/, 'and renders a verdict panel for it');
+    // The panel lives in ResultVerdict (rendered in tests/playground-result-verdict.test.js); the page must use it.
+    const verdict = fs.readFileSync(path.join(__dirname, '..', 'website/app/playground/_components/ResultVerdict.tsx'), 'utf8');
+    assert.match(verdict, /data-engine-verdict="not-engine"/, 'the component renders a verdict panel for it');
+    assert.match(page, /<VerdictNotices notEngine=\{resultNotEngine\}/, 'and the page renders that component');
   });
 });
 

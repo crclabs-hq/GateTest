@@ -8,7 +8,7 @@ const { failureDetails } = require('../core/diagnostic');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { isNonUserFacingPage, isEmailTemplate, importedHtmlName, isSpaShell, isImageRenderer, isScriptCarrier } = require('../core/scan-scope');
+const { isNonUserFacingPage, isEmailTemplate, importedHtmlName, isSpaShell, isImageRenderer, isScriptCarrier, replaceMarkupComments } = require('../core/scan-scope');
 const { maskSource } = require('../core/source-strip');
 const { lineLocator } = require('../core/line-at');
 const { isApiEndpointPath } = require('../core/api-path');
@@ -549,8 +549,7 @@ class AccessibilityModule extends BaseModule {
     // comments: `accept="image/*"` mid-line must not open a "comment".
     // Newlines are kept so line numbers stay true.
     const isScript = /\.(?:[cm]?[jt]sx?)$/i.test(relPath);
-    const contentNoComments = content
-      .replace(/<!--[\s\S]*?-->|\{\s*\/\*(?:(?!\*\/)[\s\S])*\*\/\s*\}/g, (m) => m.replace(/[^\n]/g, ' '))
+    const contentNoComments = replaceMarkupComments(content, (m) => m.replace(/[^\n]/g, ' '))
       .replace(isScript ? /^[ \t]*\/\*[\s\S]*?\*\/|^[ \t]*\/\/[^\n]*/gm : /(?!)/g, (m) => m.replace(/[^\n]/g, ' '))
       // A code SAMPLE held in a top-level `const EXAMPLE = \`…\`;` is a
       // string a docs page prints, not markup it renders (Tallrig
