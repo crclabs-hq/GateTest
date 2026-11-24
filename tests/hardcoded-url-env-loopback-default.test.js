@@ -42,6 +42,13 @@ describe('hardcodedUrl: loopback fallback of a server-side env read is not a lea
     notError(await severities('src/lib/s.ts', `import 'server-only';\n${line}`));
     notError(await severities('src/lib/t.server.ts', line));
   });
+  it('FIRES: a client wrapper under src/api/ is not server-only (NEXT_PUBLIC, VITE, import.meta.env)', async () => {
+    for (const code of [
+      'export const a = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";\n',
+      'export const a = process.env.VITE_API_URL ?? "http://localhost:4000";\n',
+      'export const a = import.meta.env.VITE_API_URL || "http://localhost:4000";\n',
+    ]) assert.deepStrictEqual(await severities('src/api/client.ts', code), ['error'], code);
+  });
   it('FIRES: a NEXT_PUBLIC_* fallback in a shared lib is inlined into the client bundle', async () => {
     assert.deepStrictEqual(await severities('src/lib/api.ts', 'export const a = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";\n'), ['error']);
     assert.deepStrictEqual(await severities('src/lib/util/env.ts', 'export const a = process.env.NEXT_PUBLIC_BASE_URL ?? "https://localhost:8000";\n'), ['error']);

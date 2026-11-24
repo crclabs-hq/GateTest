@@ -451,7 +451,7 @@ const ENV_BRACKET_FALLBACK_RE = /(?<![\w$])(?:[A-Za-z_$][\w$]*\s*\??\.\s*)*env\s
 // An env value that is shipped to browsers, read on the same expression as the
 // fallback: its localhost default reaches every visitor, so it is a leak, unless the file is provably server-only.
 const PUBLIC_ENV_FALLBACK_RE = /\b(?:NEXT_PUBLIC|NUXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC|GATSBY|PUBLIC)_[A-Z0-9_]*['"`]?\s*\]?\s*\)?\s*(?:\|\||\?\?)\s*['"`]$/;
-const SERVER_ONLY_DIRS = new Set(['server', 'api']);
+const SERVER_ONLY_DIRS = new Set(['server']);
 const SERVER_ONLY_NAME_RE = /^route\.[^/]+$|^next\.config\.[^/]+$|\.server\.[^/]+$/;
 const SERVER_ONLY_IMPORT_RE = /^\s*import\s+['"]server-only['"]|require\(\s*['"]server-only['"]\s*\)/m;
 /** Provably never bundled for browsers: by path segment/name or an explicit `server-only` import; never by guess. */
@@ -461,7 +461,9 @@ function isProvablyServerOnly(rel, content) {
   const base = parts[parts.length - 1];
   if (/\.d\.ts$/.test(base)) return false;
   if (SERVER_ONLY_NAME_RE.test(base) || SERVER_ONLY_IMPORT_RE.test(content)) return true;
-  return parts.slice(0, -1).some((p) => SERVER_ONLY_DIRS.has(p));
+  const dirs = parts.slice(0, -1);
+  // `pages/api/**` only: a bare `api/` directory is as often a client wrapper (`src/api/client.ts`).
+  return dirs.some((p, k) => SERVER_ONLY_DIRS.has(p) || (p === 'api' && dirs[k - 1] === 'pages'));
 }
 // The exemption is for code that is CLEARLY server-side; everything else keeps
 // the error (a browser-shipped localhost default reaches every visitor).
@@ -729,7 +731,8 @@ class HardcodedUrlModule extends BaseModule {
         // unless the file is provably server-only (route handler, next.config, server/ or api/ dir, 'server-only', *.server.*).
         const nearBefore = line.slice(Math.max(0, m.index - 120), m.index);
         const publicFallback = [nearBefore, stripTypeTail(nearBefore)].some((w) => PUBLIC_ENV_FALLBACK_RE.test(w));
-        const serverOnly = isProvablyServerOnly(rel, content);
+        // Vite / `import.meta.env` reads are bundled for the browser by definition: never server-only by directory.
+        const serverOnly = !/\bimport\.meta\.env\b|\bVITE_/.test(nearBefore) && isProvablyServerOnly(rel, content);
         const shipsToBrowser = (clientFile || publicFallback) && !serverOnly;
         // Only a LOOPBACK default is exempt: an RFC1918 / internal-host literal
         // behind `??` still points at somebody's network and keeps firing.
