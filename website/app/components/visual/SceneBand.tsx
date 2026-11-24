@@ -16,7 +16,7 @@ export function SceneBand({
 }: {
   scene: SceneKey;
   children: ReactNode;
-  side?: "start" | "end" | "center" | "wash";
+  side?: "start" | "end" | "center" | "wash" | "veil";
   className?: string;
   /** Accessible name when the band holds a self-contained message. */
   label?: string;
