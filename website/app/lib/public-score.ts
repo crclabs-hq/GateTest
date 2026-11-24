@@ -100,7 +100,8 @@ export function scoreGrade(score: number, completeness?: Completeness): { grade:
  */
 export async function getLatestScan(owner: string, repo: string, host: string) {
   const dbUrl = process.env.DATABASE_URL;
-  if (!dbUrl) return null;
+  // Not configured, or the lookup threw: "could not check", never "no scan".
+  if (!dbUrl) return UNAVAILABLE;
 
   try {
     const sql = createSql(dbUrl);
@@ -129,9 +130,11 @@ export async function getLatestScan(owner: string, repo: string, host: string) {
       completeness: completenessOfStoredModules(r.module_summary),
     };
   } catch {
-    return null;
+    return UNAVAILABLE;
   }
 }
+
+const UNAVAILABLE = Symbol("score lookup unavailable");
 
 
 export type PublicScore = {
@@ -147,6 +150,8 @@ export type PublicScore = {
   badge?: string;
   readme?: string;
   message?: string;
+  /** The lookup could not run: never a score and never "no scans". */
+  unavailable?: boolean;
 };
 
 /** What a repository with no public score answers. Private, unknown-visibility and never-scanned are all this. */
@@ -162,6 +167,7 @@ function hostQuery(host: string): string {
 /** The public score body for owner/repo, or the one "no scans" body. Never throws. */
 export async function publicScoreFor(owner: string, repo: string, host: string): Promise<PublicScore> {
   const scan = await getLatestScan(owner, repo, host);
+  if (scan === UNAVAILABLE) return { ...noPublicScore(owner, repo), message: "Score lookup unavailable", unavailable: true };
   if (!scan) return noPublicScore(owner, repo);
   const score = computeScore(scan);
   const { grade, label, color, qualifier } = scoreGrade(score, scan.completeness);

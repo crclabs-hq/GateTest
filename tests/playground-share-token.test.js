@@ -23,9 +23,11 @@ describe('share token', () => {
   it('a hand-edited grade does not verify', () => {
     const t = signShare(result, key);
     const [body, mac] = t.split('.');
-    const forged = JSON.parse(Buffer.from(body.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString());
+    const zlib = require('zlib');
+    assert.equal(body[0], 'z', 'the current token body is the compressed form');
+    const forged = JSON.parse(zlib.inflateRawSync(Buffer.from(body.slice(1).replace(/-/g, '+').replace(/_/g, '/'), 'base64')).toString());
     forged.grade = 'A';
-    const forgedBody = Buffer.from(JSON.stringify(forged)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const forgedBody = 'z' + zlib.deflateRawSync(JSON.stringify(forged)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     assert.equal(verifyShare(`${forgedBody}.${mac}`, { key, now }).error, 'invalid');
   });
   it('a token signed with another key, an old unsigned link, or garbage does not verify', () => {
