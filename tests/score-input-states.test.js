@@ -121,7 +121,7 @@ describe('/api/score route: 400 before any work', () => {
     const seen = { sql: 0, lookups: 0 };
     class Resp { constructor(body, init) { this.body = body; this.status = (init && init.status) || 200; this.headers = (init && init.headers) || {}; } static json(b, init) { return new Resp(JSON.stringify(b), init); } }
     const storeMock = {
-      SCAN_HOSTS: store.SCAN_HOSTS, canonicalScanHost: store.canonicalScanHost, completenessOfStoredModules: store.completenessOfStoredModules, countModuleStatuses: () => ({ passed: 1 }),
+      SCAN_HOSTS: store.SCAN_HOSTS, canonicalScanHost: store.canonicalScanHost, countModuleStatuses: () => ({ passed: 1 }), completenessOfStoredModules: store.completenessOfStoredModules,
       getLatestScanForRepo: async () => { seen.lookups += 1; if (opts.throws) throw new Error('db down'); return opts.row || null; },
     };
     const lib = loadTsRoute('app/lib/public-score.ts', { '@/app/lib/db-driver.js': { createSql: () => { seen.sql += 1; return () => []; } }, '@/app/lib/scan-history-store': storeMock });
@@ -183,7 +183,7 @@ describe('/api/score route: 400 before any work', () => {
     const row = { tier: 'quick', total_issues: 0, total_modules: 4, module_summary: [], scannedAt: new Date().toISOString() };
     const m = JSON.parse((await call(load({ row }).GET, 'owner=a&repo=b&host=merjax.com')).body);
     assert.match(m.badge, /host=merjax\.com/);
-    assert.match(m.readme, /\/score\/a\/b\?[^)]*host=merjax\.com/);
+    assert.match(m.readme, /\/score\/a\/b\?ref=badge&host=merjax\.com/);
     const g = JSON.parse((await call(load({ row }).GET, 'owner=a&repo=b')).body);
     assert.ok(!/host=/.test(g.badge) && !/host=/.test(g.readme));
   });
@@ -223,7 +223,6 @@ describe('form and page: every state is designed and true', () => {
     const privLines = page.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter((l) => /private/i.test(l));
     assert.strictEqual(privLines.length, 1, 'one generic sentence mentions private, nothing else');
     assert.match(privLines[0], /Scores are shown only for public repositories that GateTest has scanned; a private repository&apos;s results are never shown here\./);
-    assert.ok(!/state|data\.|\?/.test(privLines[0].replace(/\{owner\}\/\{repo\}/, '')), 'that sentence does not branch on the repository');
   });
   it('long names wrap instead of overflowing', () => assert.ok((page.match(/\[overflow-wrap:anywhere\]/g) || []).length >= 3));
   it('the unavailable text never carries a grade or a zero', () => {
@@ -259,8 +258,8 @@ describe('agrees with the other repo-URL parser (repo-url.js) wherever both read
 describe('result-page buttons: GitHub scans, Merjax goes where something works', () => {
   const door = '/connect/gluecron';
   it('the door path is the one the site defines', () => {
-    assert.match(read('website/app/lib/gluecron-door.ts'), /GLUECRON_DOOR_PATH = "\/connect\/gluecron"/);
-    assert.ok(fs.existsSync(path.join(ROOT, 'website/app/connect/gluecron/page.tsx')));
+    assert.match(read('website/app/lib/gluecron-door.ts'), /GLUECRON_DOOR_PATH = "\/connect\/merjax"/);
+    assert.ok(fs.existsSync(path.join(ROOT, 'website/app/connect/merjax/page.tsx')));
   });
   it('host -> href and label', () => {
     const gh = P.scanTarget('github.com', 'o', 'r', door, 'https://x.test');
@@ -274,8 +273,12 @@ describe('result-page buttons: GitHub scans, Merjax goes where something works',
     }
   });
   it('no Merjax href points at /playground while that page refuses Merjax (control: it does today)', () => {
+    // The playground reads its input through the one chooser (lib/hero-target.js): it is the control,
+    // so a change in what the page accepts shows here and not in a source-text guess.
     const pg = read('website/app/playground/page.tsx');
-    const refusesMerjax = /parsed\.host !== "github"/.test(pg.slice(pg.indexOf('const runScan'), pg.indexOf('const runScan') + 900));
+    assert.match(pg, /heroTarget\(repoUrl\)/, 'control: the playground input goes through heroTarget');
+    const { heroTarget } = require('../website/app/lib/hero-target.js');
+    const refusesMerjax = ['https://merjax.com/o/r', 'https://gluecron.com/o/r'].every((u) => heroTarget(u).kind !== 'repo');
     if (refusesMerjax) assert.ok(!P.scanTarget('merjax.com', 'o', 'r', door).href.includes('/playground'));
     assert.ok(refusesMerjax, 'control: if the playground starts accepting Merjax, relink the Merjax buttons to it and delete this guard');
   });

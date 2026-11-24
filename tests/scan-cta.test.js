@@ -92,7 +92,7 @@ describe('ScanCta: server-rendered from the sales switch', () => {
   });
 
   it('SalesLine says paused, and nothing while open', () => {
-    assert.match(withSwitch(undefined, () => html(React.createElement(cta.SalesLine))), /Paid scans are paused/);
+    assert.match(withSwitch(undefined, () => html(React.createElement(cta.SalesLine))), /Paid plans are not on sale yet/);
     assert.equal(withSwitch('0', () => html(React.createElement(cta.SalesLine))), '');
     assert.ok(SALES_UNKNOWN_LINE.length > 0);
   });
@@ -107,11 +107,11 @@ describe('ScanCta: server-rendered from the sales switch', () => {
   it('the server-rendered /pricing table says it is paused', () => {
     const { Pricing } = require(path.join(APP, 'components', 'v2', 'Pricing.tsx'));
     const paused = withSwitch(undefined, () => html(React.createElement(Pricing)));
-    assert.match(paused, /Paid scans are paused/);
+    assert.match(paused, /Paid plans are not on sale yet/);
     assert.ok(!paused.includes('Charged at checkout'));
     const open = withSwitch('0', () => html(React.createElement(Pricing)));
     assert.match(open, /Charged at checkout/);
-    assert.ok(!open.includes('Paid scans are paused'));
+    assert.ok(!open.includes('Paid plans are not on sale yet'));
   });
 });
 

@@ -15,12 +15,12 @@ export default function ScoreIndexPage() {
     <main>
       <NonceScript
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "Score" }])) }}
+        dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "Score" }])) }} /* gluecron:allow-static-scan — ld+json built from constant literals; jsonLd() escapes < (website/app/lib/seo/schema.ts:240) */
       />
       <PageHero
         eyebrow="Score"
         title="A repository's public quality score"
-        lede="Every repository GateTest has scanned has a score, a letter grade and the date of its last scan, at one address you can link to or embed as a badge. A repository that has not been scanned yet says so instead of showing a grade."
+        lede="Every public repository GateTest has scanned has a score, a letter grade and the date of its last scan, at one address you can link to or embed as a badge. A private repository&apos;s score is never shown publicly, and a repository that has not been scanned yet says so instead of showing a grade."
       />
       <Section>
         <ScoreForm />
