@@ -26,6 +26,8 @@ const SCOPE_FILES = [
   'integrations/marketplace/listing.md',
   'website/app/lib/mcp-remote-modules.json',
   'src/core/module-manifest.js',
+  'bin/gatetest.js', // CLI --help text a customer reads
+  'bin/gatetest-mcp.mjs',
 ];
 const EXCLUDE = [
   /^website\/app\/lib\//,
