@@ -518,10 +518,33 @@ export interface NextAction {
   href: string | null;
 }
 
+/** GitHub's own delivery log (lib/github-app-delivery-health.js): green, red with reasons, or not checked. */
+export type GithubAppHealth =
+  | { state: "not-checked"; reason: string }
+  | {
+      state: "ok";
+      verdict: "green" | "red";
+      reasons: string[];
+      facts: {
+        hookHost: string | null;
+        hookIsOurs: boolean;
+        hookPathIsOurs: boolean;
+        installations: number;
+        newestDeliveredAt: string | null;
+        statusClasses: Record<string, number>;
+        newestFailure: { event: string; statusCode: number } | null;
+        failedOfLast: number;
+        lastCount: number;
+        note: string | null;
+      };
+    };
+
 export interface OverviewFacts {
   generatedAt: string;
   windowHours: number;
   panels: OverviewPanels;
+  /** GitHub's side of the webhook; absent on a payload from before this read existed. Not a panel: it is an outside call. */
+  githubApp?: GithubAppHealth;
   /** Built on the server from `panels` (lib/admin-next-actions.ts), ranked. */
   actions: NextAction[];
 }

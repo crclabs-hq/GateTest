@@ -6,7 +6,7 @@ import { Hero, Section, Card } from "../components/v2";
 import { PaidOnly } from "@/app/components/ScanCta";
 import { tierPrice } from "@/app/lib/format-price";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
-import { moduleLabel } from "@/app/lib/module-label";
+import { moduleLabel, publicModuleName } from "@/app/lib/module-label";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
 export const metadata: Metadata = withDefaultOgImage({
@@ -117,7 +117,8 @@ export default function ModulesIndexPage() {
                           </span>
                         )}
                       </div>
-                      <div className="text-xs v2-mono text-[var(--v2-accent)] mb-2 break-all">{mod.name}</div>
+                      {/* The engine id, except where it names a vendor: that one shows only its public label above. */}
+                      {publicModuleName(mod.name) === mod.name && <div className="text-xs v2-mono text-[var(--v2-accent)] mb-2 break-all">{mod.name}</div>}
                       <div className="text-[var(--v2-muted)] text-sm leading-snug">{mod.description.slice(0, 130)}{mod.description.length > 130 ? "…" : ""}</div>
                     </Card>
                   </Link>
