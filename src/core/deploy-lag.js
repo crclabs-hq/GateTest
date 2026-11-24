@@ -18,6 +18,18 @@ const THRESHOLD_MINUTES = 30;
 const LIVE_URL = 'https://gatetest.io/api/platform-status';
 const FORGE = 'https://merjax.com/api/v2/repos/ccantynz/gatetest';
 const GATE_NAME = 'CI — merge gate';
+// The same credential pull-deploy.sh reads on the box (its default path and variable); one name here.
+const TOKEN_FILE_DEFAULT = '/etc/gatetest/gluecron-ci-read.token';
+
+/** The forge read token: GLUECRON_PAT, else the pull-deploy token file; '' when neither is readable. */
+function forgeToken(env = process.env, readFile = require('fs').readFileSync) {
+  if (env.GLUECRON_PAT) return env.GLUECRON_PAT.trim();
+  try {
+    return String(readFile(env.PULL_DEPLOY_GLUECRON_TOKEN_FILE || TOKEN_FILE_DEFAULT, 'utf8')).trim();
+  } catch {
+    return '';
+  }
+}
 
 async function getJson(fetchImpl, url, { headers, timeoutMs, init }) {
   const res = await fetchImpl(url, { ...(init || {}), headers, signal: AbortSignal.timeout(timeoutMs) });
@@ -31,6 +43,7 @@ const notChecked = (source, err) => ({
   main: null,
   behind_minutes: null,
   reason: `${source} unreadable: ${err && err.message ? err.message : String(err)}`,
+  code: 'unreadable',
 });
 
 /**
@@ -42,7 +55,10 @@ async function readDeployLag(opts = {}) {
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
   const now = opts.now || new Date();
   const timeoutMs = opts.timeoutMs || 8000;
-  const pat = opts.pat === undefined ? process.env.GLUECRON_PAT : opts.pat;
+  const pat = opts.pat === undefined ? forgeToken() : opts.pat;
+  if (!pat) {
+    return { state: 'not_checked', live: null, main: null, behind_minutes: null, code: 'no_forge_token', reason: 'no forge token (GLUECRON_PAT or the pull-deploy token file); the forge answers 404 without one' };
+  }
   const forge = opts.forge || FORGE;
   const auth = pat ? { authorization: `Bearer ${pat}` } : {};
   const headers = { accept: 'application/json', ...auth };
@@ -58,8 +74,8 @@ async function readDeployLag(opts = {}) {
 
   let main;
   try {
-    const body = await getJson(fetchImpl, `${forge}/commits/main`, { headers, timeoutMs, init: opts.init });
-    main = body && body.sha;
+    const body = await getJson(fetchImpl, `${forge}/commits?ref=main&limit=1`, { headers, timeoutMs, init: opts.init });
+    main = Array.isArray(body) && body[0] ? body[0].sha : null;
     if (typeof main !== 'string' || !/^[0-9a-f]{40}$/.test(main)) throw new Error('no sha in the answer');
   } catch (err) {
     return { ...notChecked('Merjax main head', err), live };
@@ -77,8 +93,10 @@ async function readDeployLag(opts = {}) {
   } catch (err) {
     return { ...notChecked('Merjax CI runs', err), live, main };
   }
-  // Main is not green yet: not lag, the deployer is right to wait. Say so.
-  if (greenAt === null) return { state: 'ok', live, main, behind_minutes: 0, note: 'main has no green merge-gate run yet' };
+  // No green merge-gate run on main's head (or no run at all): we cannot tell, and that is the incident's shape.
+  if (greenAt === null) {
+    return { state: 'not_checked', live, main, behind_minutes: null, code: 'no_green_gate_run', reason: 'main has no green merge-gate run (none, or the runs list is empty)' };
+  }
 
   const minutes = Math.max(0, Math.floor((now.getTime() - greenAt) / 60000));
   return { state: minutes >= THRESHOLD_MINUTES ? 'behind' : 'ok', live, main, behind_minutes: minutes };
@@ -93,4 +111,4 @@ function describe(r) {
   return { code: 3, line: `not_checked: ${r.reason}` };
 }
 
-module.exports = { readDeployLag, describe, THRESHOLD_MINUTES, LIVE_URL, FORGE, GATE_NAME };
+module.exports = { readDeployLag, forgeToken, describe, THRESHOLD_MINUTES, LIVE_URL, FORGE, GATE_NAME };

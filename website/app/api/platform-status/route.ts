@@ -165,7 +165,7 @@ function readMemoryBudget() {
 async function readDeploy(commit: string) {
   try {
     const own = commit && commit !== "unknown" ? commit : null;
-    if (!own) return { live: null, main: null, behind_minutes: null, state: "not_checked" as const };
+    if (!own) return { live: null, main: null, behind_minutes: null, state: "not_checked" as const, reason: "no_build_stamp" };
     const r = await Promise.race([
       deployLag.readDeployLag({
         // The build stamp is the live commit: no self-fetch of this very route.
@@ -176,12 +176,12 @@ async function readDeploy(commit: string) {
         init: { next: { revalidate: 60 } },
         timeoutMs: 1800,
       }),
-      new Promise<{ state: "not_checked"; live: string; main: null; behind_minutes: null }>((resolve) =>
-        setTimeout(() => resolve({ state: "not_checked", live: own, main: null, behind_minutes: null }), 1900),
+      new Promise<{ state: "not_checked"; live: string; main: null; behind_minutes: null; code: string }>((resolve) =>
+        setTimeout(() => resolve({ state: "not_checked", live: own, main: null, behind_minutes: null, code: "timeout" }), 1900),
       ),
     ]);
-    return { live: r.live, main: r.main, behind_minutes: r.behind_minutes, state: r.state };
+    return { live: r.live, main: r.main, behind_minutes: r.behind_minutes, state: r.state, reason: r.state === "ok" || r.state === "behind" ? null : r.code };
   } catch {
-    return { live: null, main: null, behind_minutes: null, state: "not_checked" as const };
+    return { live: null, main: null, behind_minutes: null, state: "not_checked" as const, reason: "unreadable" };
   }
 }

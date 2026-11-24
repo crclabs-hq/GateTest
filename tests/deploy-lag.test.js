@@ -10,9 +10,9 @@ const NOW = new Date('2026-11-24T10:00:00Z');
 const minsAgo = (m) => new Date(NOW.getTime() - m * 60000).toISOString();
 
 /** A stub fetch keyed by URL fragment; a value of null is a down endpoint. */
-function stub({ live = { commit: LIVE }, main = { sha: MAIN }, runs }) {
+function stub({ live = { commit: LIVE }, main = [{ sha: MAIN }], runs }) {
   return async (url) => {
-    const body = /platform-status/.test(url) ? live : /commits\/main/.test(url) ? main : runs;
+    const body = /platform-status/.test(url) ? live : /commits\?ref=main/.test(url) ? main : runs;
     if (body === null) return { ok: false, status: 503, json: async () => ({}) };
     return { ok: true, status: 200, json: async () => body };
   };
@@ -20,7 +20,7 @@ function stub({ live = { commit: LIVE }, main = { sha: MAIN }, runs }) {
 const green = (m, name = 'CI — merge gate') => ({
   workflow_runs: [{ name, head_sha: MAIN, status: 'success', conclusion: 'success', updated_at: minsAgo(m) }],
 });
-const run = (o) => readDeployLag({ fetchImpl: stub(o), now: NOW, pat: '' });
+const run = (o) => readDeployLag({ fetchImpl: stub(o), now: NOW, pat: 'tok' });
 
 describe('deploy lag verdict', () => {
   it('ok: live equals main', async () => {
@@ -41,10 +41,25 @@ describe('deploy lag verdict', () => {
     assert.equal(r.state, 'ok');
     assert.equal(r.behind_minutes, 10);
   });
-  it('control: a green run of another workflow does not start the clock', async () => {
+  it('not_checked, never ok, when main has no green merge-gate run (another workflow does not count)', async () => {
     const r = await run({ runs: green(300, 'Precision corpus') });
-    assert.equal(r.state, 'ok');
-    assert.match(r.note, /no green merge-gate run/);
+    assert.equal(r.state, 'not_checked');
+    assert.equal(r.code, 'no_green_gate_run');
+  });
+  it('not_checked when the runs list is empty', async () => {
+    const r = await run({ runs: { total_count: 0, workflow_runs: [] } });
+    assert.equal(r.state, 'not_checked');
+    assert.equal(r.code, 'no_green_gate_run');
+  });
+  it('not_checked with no forge token, without calling the network', async () => {
+    const r = await readDeployLag({ fetchImpl: () => { throw new Error('network'); }, now: NOW, pat: '' });
+    assert.equal(r.code, 'no_forge_token');
+  });
+  it('forgeToken: env wins, then the pull-deploy file, else empty', () => {
+    const { forgeToken } = require('../src/core/deploy-lag');
+    assert.equal(forgeToken({ GLUECRON_PAT: ' a ' }, () => 'f'), 'a');
+    assert.equal(forgeToken({}, () => 'f\n'), 'f');
+    assert.equal(forgeToken({}, () => { throw new Error('ENOENT'); }), '');
   });
   it('not_checked when the status endpoint is down, naming it', async () => {
     const r = await run({ live: null, runs: green(60) });
