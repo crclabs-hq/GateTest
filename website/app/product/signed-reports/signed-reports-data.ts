@@ -1,6 +1,7 @@
 /**
  * Data for /product/signed-reports. Every line below was produced by a real
- * run on 2026-11-23 of GateTest 1.64.0 (`--suite quick --compliance`) over a
+ * run on 2026-11-23 of a local build of GateTest 1.64.0 (not on npm; `npx @gatetest/cli`
+ * installs 1.63.0 as of 2026-11-24) (`--suite quick --compliance`) over a
  * small fixture (an Express route with a hard-coded password, a string
  * concatenated into SQL and an eval of a query parameter), then checked with
  * `gatetest verify-report`. Reproduce it with the commands on the page. Local
@@ -12,7 +13,7 @@
 export type Status = "pass" | "fail" | "warn";
 
 export const CAPTION =
-  "Produced on 2026-11-23 by GateTest 1.64.0, quick suite, over a small fixture project that we wrote, with a hard-coded password, SQL built by string concatenation and an eval of a query parameter planted in one file. Nothing here is a customer's code. Paths are left out; every value is as the tool printed it.";
+  "Produced on 2026-11-23 by GateTest 1.64.0, quick suite, over a small fixture project that we wrote, with a hard-coded password, SQL built by string concatenation and an eval of a query parameter planted in one file. Nothing here is a customer's code. Paths are left out; every value is as the tool printed it. The run used a local build of 1.64.0, which is not published yet: npx @gatetest/cli currently installs 1.63.0, so the engine line and digest you see will differ from this sample.";
 
 export const VERIFY_STEPS: Array<{ why: string; cmd: string; verdict: string; detail: string; found: boolean }> = [
   {
