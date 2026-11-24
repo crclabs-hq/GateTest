@@ -62,7 +62,7 @@
   .hm-hero { aspect-ratio: auto; max-height: none; min-height: 0; background: var(--ground); }
   .hm-hero-art, .hm-hero-scrim { inset: 0 0 auto 0; height: 62vw; }
   .hm-hero-img, .hm-film { object-position: 62% 100%; }
-  .hm-hero-scrim { background: linear-gradient(0deg, var(--ground) 0, transparent 45%); }
+  .hm-hero-scrim { background: linear-gradient(0deg, var(--ground) 0, var(--ground) 22%, color-mix(in srgb, var(--ground) 70%, transparent) 40%, transparent 72%); }
   .hm-hero-in { height: auto; padding-top: 52vw; padding-bottom: 28px; }
   .hm-hero h1 { margin-top: 0; }
   .hm-hero-b { grid-template-columns: minmax(0, 1fr); gap: 24px; margin-top: 28px; }

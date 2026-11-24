@@ -132,7 +132,7 @@
 .scn-fig { font-size: clamp(30px, 3.4vw, 46px); font-weight: 600; letter-spacing: -0.02em; line-height: 1.05; background: var(--g-text); -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent; padding-bottom: 0.06em; }
 .scn-fig-l { color: var(--ink-2); font-size: 15px; line-height: 1.4; }
 .scn-note { margin: 22px 0 0; font-size: 13.5px; color: var(--ink-2); max-width: 46em; }
-.scn-note a { color: var(--sky); }
+.scn-note a { color: var(--sky); text-decoration: underline; text-underline-offset: 0.15em; }
 
 /* a glass plate that sits over a picture gets a navy backing under its glass, so its text keeps 4.5:1 whatever the render below it */
 :is(.mk-hero, .rs-hero, .fc-prod, .fc-hero, .pt-hero, .pt-index-head, .scn):has(> .scn-back) :is(.mk-glass, [class*="plate"], .hm-plate) {

@@ -77,10 +77,10 @@
 .hm-film[hidden] { display: none; }
 .hm-hero-scrim {
   background:
-    linear-gradient(90deg, color-mix(in srgb, var(--hm-scrim) 78%, transparent) 0, color-mix(in srgb, var(--hm-scrim) 35%, transparent) 40%, transparent 62%),
+    linear-gradient(90deg, color-mix(in srgb, var(--hm-scrim) 94%, transparent) 0, color-mix(in srgb, var(--hm-scrim) 88%, transparent) 36%, color-mix(in srgb, var(--hm-scrim) 40%, transparent) 54%, transparent 70%),
     linear-gradient(0deg, var(--ground) 0, transparent 14%),
     /* the text band: keeps the sentence and the chips at 4.5:1 over the cubes' reflections */
-    linear-gradient(0deg, color-mix(in srgb, var(--hm-scrim) 82%, transparent) 0, transparent 34%);
+    linear-gradient(0deg, color-mix(in srgb, var(--hm-scrim) 94%, transparent) 0, color-mix(in srgb, var(--hm-scrim) 90%, transparent) 30%, transparent 52%);
 }
 .hm-hero-in { position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column; padding-bottom: clamp(20px, 3vw, 40px); }
 .hm-hero h1 {
