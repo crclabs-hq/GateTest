@@ -9,6 +9,8 @@ import NewScanLink from "@/app/components/NewScanLink";
 import { TIERS } from "@/app/lib/checkout-tiers";
 import { SupportConversation } from "@/app/components/support/SupportConversation";
 import { useSupportMode } from "@/app/components/support/useSupportChat";
+import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
+import { FigurePlate, PanelHead, PanelMessage, PanelShell, SkeletonRows, StateCard, type Figure } from "@/app/components/panel/PanelParts";
 
 // CommonJS interop — clears the support conversation's browser copy on sign-out.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -154,305 +156,223 @@ export default function Dashboard() {
 
   if (auth === "loading") {
     return (
-      <div className="flex-1 flex items-center justify-center bg-background py-24">
-        <div className="w-8 h-8 border-2 border-accent border-t-transparent rounded-full animate-spin" />
-      </div>
+      <PanelShell width="narrow" inLayout>
+        <SkeletonRows rows={1} label="Checking your sign-in" />
+      </PanelShell>
     );
   }
 
   if (auth === "unreachable") {
     return (
-      <div className="flex-1 flex items-center justify-center bg-background px-6 py-16 sm:py-24">
-        <div className="max-w-sm w-full text-center" role="alert">
-          <h1 className="font-display text-2xl font-bold tracking-tight text-foreground mb-2">Could not check your sign-in</h1>
-          <p className="text-muted text-sm mb-6">GateTest did not answer in time. Your scans are safe; try again.</p>
-          <button type="button" onClick={() => { setAuth("loading"); setAttempt((n) => n + 1); }} className="btn-primary px-6 py-3 text-sm">Try again</button>
-        </div>
-      </div>
+      <PanelShell width="center" inLayout>
+        <StateCard
+          kind="notChecked"
+          as="h1"
+          centered
+          title="Could not check your sign-in"
+          actions={<button type="button" onClick={() => { setAuth("loading"); setAttempt((n) => n + 1); }} className="btn-primary rp-btn">Try again</button>}
+        >
+          <p>GateTest did not answer in time. Your scans are safe; try again.</p>
+        </StateCard>
+      </PanelShell>
     );
   }
 
   // Not logged in — the one sign-in page offers every provider
   if (!customer) {
     return (
-      <div className="flex-1 flex items-center justify-center bg-background px-6 py-16 sm:py-24">
-        <div className="max-w-sm w-full text-center">
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground mb-2">Sign in to GateTest</h1>
-          <p className="text-muted text-sm mb-8">
-            View your scan history and detailed results.
-          </p>
-          <Link href="/login?next=%2Fdashboard" className="btn-cta w-full py-3.5 text-sm block text-center rounded-xl font-semibold">
-            Sign in
-          </Link>
-          <div className="mt-6">
-            <Link href="/" className="text-sm text-muted hover:text-foreground">
-              &larr; Back to GateTest
-            </Link>
-          </div>
-        </div>
-      </div>
+      <PanelShell width="center" inLayout>
+        <StateCard
+          kind="signedOut"
+          as="h1"
+          centered
+          title="Sign in to GateTest"
+          actions={
+            <>
+              <Link href="/login?next=%2Fdashboard" className="btn-primary rp-btn">Sign in</Link>
+              <Link href="/" className="btn-secondary rp-btn">Back to GateTest</Link>
+            </>
+          }
+        >
+          <p>View your scan history and detailed results.</p>
+        </StateCard>
+      </PanelShell>
     );
   }
 
   // Logged in — dashboard
   const scans = data?.scans || [];
   const totalSpent = scans.reduce((sum, s) => sum + Number(s.tier_price_usd || 0), 0);
+  const completed = scans.filter((s) => s.status === "completed").length;
+  const latest = scans[0];
+  // "Total Spent" is a receipt, shown only when something was spent: a "$0"
+  // figure on a free account reads as a price tag.
+  const figures: Figure[] = [
+    { label: "Scans", value: scans.length },
+    { label: "Completed", value: completed },
+    { label: "Latest score", value: latest?.score != null ? latest.score : null, note: latest?.score == null ? scoreNote(latest) : undefined },
+    ...(totalSpent > 0 ? [{ label: "Total spent", value: `$${totalSpent.toFixed(0)}` }] : []),
+  ];
 
   return (
-    <div className="flex-1 bg-background px-6 py-12 sm:py-16">
-      <div className="max-w-4xl mx-auto">
-        {/* Page header (the site header is rendered by the layout) */}
-        <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
-          <div>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground">Dashboard</h1>
-            <p className="text-sm text-muted">
-              Signed in as <span className="font-mono font-medium">{customer.login}</span>
-            </p>
-          </div>
-          <div className="flex items-center gap-4">
-            {customer.admin && (
-              <Link href="/admin" className="text-sm text-muted hover:text-foreground">
-                Admin
-              </Link>
-            )}
-            <NewScanLink className="btn-primary px-5 py-2.5 text-sm">New Scan</NewScanLink>
-            <button
-              onClick={logout}
-              className="text-sm text-muted hover:text-foreground"
-            >
-              Sign out
-            </button>
-          </div>
-        </div>
-        {logoutError && (
-          <p role="alert" className="card p-4 mb-4 border-l-4 border-l-border text-sm text-foreground font-medium">
-            {logoutError}
+    <PanelShell inLayout>
+      <PanelHead
+        title="Dashboard"
+        sub={<>Signed in as <code>{customer.login}</code></>}
+        actions={
+          <>
+            {customer.admin && <Link href="/admin" className="cp-link cp-link-quiet">Admin</Link>}
+            <button type="button" onClick={logout} className="cp-link cp-link-quiet">Sign out</button>
+            <NewScanLink className="btn-primary rp-btn">New scan</NewScanLink>
+          </>
+        }
+      />
+      {logoutError && <div className="mb-4"><PanelMessage tone="found" role="alert">{logoutError}</PanelMessage></div>}
+
+      {scansState === "ready" && scans.length > 0 && <FigurePlate figures={figures} label="Your scans in numbers" />}
+
+      {scansState === "loading" && <SkeletonRows rows={3} label="Loading your scans" />}
+
+      {scansState === "error" && (
+        <StateCard
+          kind="error"
+          title="Could not load your scans"
+          actions={<button type="button" onClick={() => { setScansState("loading"); void loadScans(); }} className="btn-primary rp-btn">Try again</button>}
+        >
+          <p>Your scans are not lost; the list did not load. Try again.</p>
+        </StateCard>
+      )}
+
+      {scansState === "unverified" && (
+        <StateCard kind="unverified" title="Verify your e-mail to see your scans" markWord="Not checked">
+          <p>
+            The address on this sign-in has not been verified by the provider, so GateTest does not match it to any scan history. Sign in with a provider that verifies your e-mail.
           </p>
-        )}
+        </StateCard>
+      )}
 
-        {/* Stats. "Total Spent" is a receipt, shown only when something was
-            spent: a "$0" tile on a free account reads as a price tag. */}
-        {scansState === "ready" && scans.length > 0 && (
-          <div className={`grid grid-cols-2 ${totalSpent > 0 ? "sm:grid-cols-4" : "sm:grid-cols-3"} gap-4 mb-8`}>
-            <div className="card p-4 text-center">
-              <p className="text-2xl font-bold">{scans.length}</p>
-              <p className="text-xs text-muted">Total Scans</p>
-            </div>
-            <div className="card p-4 text-center">
-              <p className="text-2xl font-bold">
-                {scans.filter((s) => s.status === "completed").length}
-              </p>
-              <p className="text-xs text-muted">Completed</p>
-            </div>
-            <div className="card p-4 text-center">
-              <p className="text-2xl font-bold">
-                {scans[0]?.score != null ? scans[0].score : "—"}
-              </p>
-              <p className="text-xs text-muted">Latest Score</p>
-            </div>
-            {totalSpent > 0 && (
-              <div className="card p-4 text-center">
-                <p className="text-2xl font-bold">${totalSpent.toFixed(0)}</p>
-                <p className="text-xs text-muted">Total Spent</p>
-              </div>
-            )}
-          </div>
-        )}
-
-        {scansState === "loading" && (
-          <div role="status" className="card p-12 text-center text-sm text-muted">Loading your scans&hellip;</div>
-        )}
-
-        {scansState === "error" && (
-          <div role="alert" className="card p-8 text-center">
-            <p className="text-lg font-bold mb-2">Could not load your scans</p>
-            <p className="text-muted text-sm mb-6">Your scans are not lost; the list did not load. Try again.</p>
-            <button type="button" onClick={() => { setScansState("loading"); void loadScans(); }} className="btn-primary px-6 py-3 text-sm">Try again</button>
-          </div>
-        )}
-
-        {scansState === "unverified" && (
-          <div role="status" className="card p-8 text-center">
-            <p className="text-lg font-bold mb-2">Verify your e-mail to see your scans</p>
-            <p className="text-muted text-sm">
-              The address on this sign-in has not been verified by the provider, so GateTest does not match it to any scan history. Sign in with a provider that verifies your e-mail.
+      {/* Empty state: only once the list has really loaded */}
+      {scansState === "ready" && scans.length === 0 && (
+        <div className="space-y-6">
+          <StateCard
+            kind="empty"
+            title="No scans yet"
+            actions={<NewScanLink className="btn-primary rp-btn">Scan your first repo</NewScanLink>}
+          >
+            <p>Scans you start from this site appear here.</p>
+            <p className="cp-small">
+              Scans the GitHub or Merjax integration runs on your pushes and pull requests are reported on the commit and the pull request themselves, not in this list.
             </p>
-          </div>
-        )}
+          </StateCard>
+          <SiblingProducts />
+        </div>
+      )}
 
-        {/* Empty state: only once the list has really loaded */}
-        {scansState === "ready" && scans.length === 0 && (
-          <div className="space-y-6">
-            <div className="card p-12 text-center">
-              <p className="text-lg font-bold mb-2">No scans yet</p>
-              <p className="text-muted text-sm mb-2">
-                Scans you start from this site appear here.
-              </p>
-              <p className="text-muted text-xs mb-6">
-                Scans the GitHub or Merjax integration runs on your pushes and pull requests are reported on the commit and the pull request themselves, not in this list.
-              </p>
-              <NewScanLink className="btn-primary px-6 py-3 text-sm inline-block">
-                Scan Your First Repo
-              </NewScanLink>
-            </div>
-            <SiblingProducts />
-          </div>
-        )}
-
-        {/* Scan list */}
-        {scansState === "ready" && scans.length > 0 && (
-          <div className="space-y-3">
-            <h2 className="text-lg font-bold">Your Scans</h2>
-            {scans.map((scan) => {
-              const isExpanded = expandedScan === scan.id;
-              const modules = Array.isArray(
-                (scan.results as Record<string, unknown>)?.modules
-              )
-                ? ((scan.results as Record<string, unknown>).modules as Array<Record<string, unknown>>)
-                : [];
-
-              return (
-                <div key={scan.id} className="card overflow-hidden">
-                  {/* Scan header — clickable */}
-                  <button
-                    onClick={() =>
-                      setExpandedScan(isExpanded ? null : scan.id)
-                    }
-                    className="w-full p-5 text-left hover:bg-[var(--background-alt)] transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="font-mono text-sm font-medium truncate max-w-3/5">
-                        {repoLabel(scan.repo_url)}
-                      </span>
-                      <span
-                        className={`text-xs font-bold px-2.5 py-1 rounded-full ${
-                          scan.status === "completed"
-                            ? "bg-success/15 text-success"
-                            : scan.status === "failed"
-                              ? "bg-danger/15 text-danger"
-                              : "bg-warning/15 text-warning"
-                        }`}
-                      >
-                        {statusLabel(scan.status)}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-4 text-xs text-muted">
-                      <span>{tierLabel(scan.tier)}</span>
-                      {scan.score != null && <span>Score: {scan.score}</span>}
-                      {scan.grade_withheld && <span>Not graded: {scan.grade_withheld_text}</span>}
-                      {scan.duration_ms && (
-                        <span>{(scan.duration_ms / 1000).toFixed(1)}s</span>
-                      )}
-                      {scan.tier_price_usd && (
-                        <span>${Number(scan.tier_price_usd).toFixed(0)}</span>
-                      )}
-                      <span className="ml-auto">
-                        {scan.created_at
-                          ? new Date(scan.created_at).toLocaleDateString()
-                          : ""}
-                      </span>
-                      <span className="text-accent">
-                        {isExpanded ? "▲" : "▼"}
-                      </span>
-                    </div>
-                  </button>
-
-                  {/* Expanded: module results */}
-                  {isExpanded && (
-                    <div className="border-t border-border px-5 py-4 bg-[var(--background-alt)]">
-                      {scan.summary && (
-                        <p className="text-sm text-muted mb-4">
-                          {customerScanSummary(scan.summary)}
-                        </p>
-                      )}
-
-                      {modules.length > 0 ? (
-                        <div className="space-y-4">
-                          {/* Module summary grid */}
-                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                            {modules.map((mod) => {
-                              const status = mod.status as string;
-                              const issues = (mod.issues as number) || 0;
-                              const name = mod.name as string;
-                              return (
-                                <div
-                                  key={name}
-                                  className={`flex items-center gap-2 p-2.5 rounded-lg border text-xs ${
-                                    status === "passed"
-                                      ? "border-border bg-[var(--surface-solid)]"
-                                      : status === "failed"
-                                        ? "border-danger/40 bg-danger/10"
-                                        : "border-border bg-[var(--surface-solid)]"
-                                  }`}
-                                >
-                                  <span
-                                    className={`w-5 h-5 rounded-md flex items-center justify-center font-bold text-2xs ${
-                                      status === "passed"
-                                        ? "bg-success/15 text-success"
-                                        : status === "failed"
-                                          ? "bg-danger/15 text-danger"
-                                          : "bg-[var(--surface)] text-muted"
-                                    }`}
-                                  >
-                                    {status === "passed"
-                                      ? "✓"
-                                      : status === "failed"
-                                        ? "!"
-                                        : "–"}
-                                  </span>
-                                  <span className="font-medium text-foreground truncate flex-1">
-                                    {name}
-                                  </span>
-                                  {issues > 0 && (
-                                    <span className="text-danger font-semibold">
-                                      {issues}
-                                    </span>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-
-                          {/* Beautiful findings panel */}
-                          <FindingsPanel
-                            modules={modules as unknown as ModuleSummary[]}
-                            repoUrl={scan.repo_url}
-                          />
-                        </div>
-                      ) : (
-                        <p className="text-sm text-muted">
-                          Detailed module results not available for this scan.
-                        </p>
-                      )}
-
-                      {/* Link to full results */}
-                      <div className="mt-4 pt-3 border-t border-border">
-                        <a
-                          href={`/scan/status?session_id=${scan.session_id}&repo_url=${encodeURIComponent(scan.repo_url)}&tier=${scan.tier}`}
-                          className="text-sm text-accent hover:underline"
-                        >
-                          View full scan results →
-                        </a>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {/* The support agent, with this account's own scans and
-            subscriptions as its account facts (lib/support/account.js) —
-            when the agent is on. Off, it answers from the published
-            information only, and the heading says what it can do. */}
-        <section aria-labelledby="dashboard-support-heading" className="mt-10 space-y-3">
-          <h2 id="dashboard-support-heading" className="text-lg font-bold">{supportMode === "agent" ? "Questions about your account" : "Questions about GateTest"}</h2>
-          <div className="card p-0 overflow-hidden">
-            <SupportConversation variant="panel" />
+      {/* Scan list */}
+      {scansState === "ready" && scans.length > 0 && (
+        <section aria-labelledby="dashboard-scans-heading">
+          <h2 id="dashboard-scans-heading" className="cp-h2">Your scans</h2>
+          <div className="glass-card rp-card cp-card">
+            <ul className="cp-rows">
+              {scans.map((scan) => <ScanRow key={scan.id} scan={scan} expanded={expandedScan === scan.id} onToggle={() => setExpandedScan(expandedScan === scan.id ? null : scan.id)} />)}
+            </ul>
           </div>
         </section>
-      </div>
-    </div>
+      )}
+
+      {/* The support agent, with this account's own scans and
+          subscriptions as its account facts (lib/support/account.js) —
+          when the agent is on. Off, it answers from the published
+          information only, and the heading says what it can do. */}
+      <section aria-labelledby="dashboard-support-heading" className="cp-section">
+        <h2 id="dashboard-support-heading" className="cp-h2">{supportMode === "agent" ? "Questions about your account" : "Questions about GateTest"}</h2>
+        <div className="glass-card rp-card cp-card">
+          <SupportConversation variant="panel" />
+        </div>
+      </section>
+    </PanelShell>
+  );
+}
+
+/** The honest words for a missing score: why there is none, never a dash. */
+function scoreNote(scan: ScanRecord | undefined): string | undefined {
+  if (!scan) return undefined;
+  if (scan.grade_withheld) return "Not graded";
+  if (scan.status !== "completed") return "Scan not finished";
+  return "No score recorded";
+}
+
+type RowState = { glyph: GlyphState; word: string };
+
+/** One state per scan, from what the record carries: a finished scan with no readable results is "not read", never a pass. */
+function rowState(scan: ScanRecord, issues: number | null): RowState {
+  if (scan.status === "failed") return { glyph: "failed", word: "Failed" };
+  if (scan.status === "running") return { glyph: "running", word: "Running" };
+  if (scan.status === "pending" || scan.status === "queued") return { glyph: "queued", word: statusLabel(scan.status) };
+  if (scan.status !== "completed") return { glyph: "notChecked", word: statusLabel(scan.status) };
+  if (scan.grade_withheld) return { glyph: "notChecked", word: "Not graded" };
+  if (issues === null) return { glyph: "notChecked", word: "Result not read" };
+  if (issues > 0) return { glyph: "blocking", word: `${issues} issue${issues === 1 ? "" : "s"} found` };
+  return { glyph: "pass", word: "Passed" };
+}
+
+function ScanRow({ scan, expanded, onToggle }: { scan: ScanRecord; expanded: boolean; onToggle: () => void }) {
+  const raw = (scan.results as Record<string, unknown> | null)?.modules;
+  const modules = Array.isArray(raw) ? (raw as Array<Record<string, unknown>>) : [];
+  const issues = modules.length > 0 ? modules.reduce((n, m) => n + (Number(m.issues) || 0), 0) : null;
+  const state = rowState(scan, issues);
+  const panelId = `scan-detail-${scan.id}`;
+  return (
+    <li>
+      <button type="button" onClick={onToggle} aria-expanded={expanded} aria-controls={panelId} className="cp-scan-btn">
+        <span className="cp-repo">{repoLabel(scan.repo_url)}</span>
+        <span className="inline-flex items-center gap-3"><StateGlyph state={state.glyph} label={state.word} /><span className="cp-chev" aria-hidden="true" /></span>
+        <span className="cp-facts">
+          <span>{tierLabel(scan.tier)}</span>
+          {scan.score != null && <span>Score {scan.score}</span>}
+          {scan.grade_withheld && <span>Not graded: {scan.grade_withheld_text}</span>}
+          {scan.duration_ms ? <span>{(scan.duration_ms / 1000).toFixed(1)} s</span> : null}
+          {scan.tier_price_usd && <span>${Number(scan.tier_price_usd).toFixed(0)}</span>}
+          <span className="when">{scan.created_at ? new Date(scan.created_at).toLocaleDateString() : "Date not read"}</span>
+        </span>
+      </button>
+      {expanded && (
+        <div className="cp-detail" id={panelId}>
+          {scan.summary && <p>{customerScanSummary(scan.summary)}</p>}
+          {modules.length > 0 ? (
+            <>
+              <ul className="cp-mods" aria-label="Checks in this scan">
+                {modules.map((mod) => {
+                  const status = mod.status as string;
+                  const count = (mod.issues as number) || 0;
+                  const name = mod.name as string;
+                  const glyph: GlyphState = status === "passed" ? "pass" : status === "failed" ? "blocking" : "notChecked";
+                  return (
+                    <li key={name}>
+                      <span className="name">{name}</span>
+                      <span className="inline-flex items-center gap-2">
+                        {count > 0 && <span className="n">{count}</span>}
+                        <StateGlyph state={glyph} label={status === "passed" ? "passed" : status === "failed" ? "found" : "not checked"} />
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+              <div className="mt-6"><FindingsPanel modules={modules as unknown as ModuleSummary[]} repoUrl={scan.repo_url} /></div>
+            </>
+          ) : (
+            <p>Not read: detailed module results are not available for this scan.</p>
+          )}
+          <div className="cp-detail-foot">
+            <a
+              href={`/scan/status?session_id=${scan.session_id}&repo_url=${encodeURIComponent(scan.repo_url)}&tier=${scan.tier}`}
+              className="cp-link"
+            >
+              View full scan results
+            </a>
+          </div>
+        </div>
+      )}
+    </li>
   );
 }
