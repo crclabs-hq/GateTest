@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import "./marketing.css";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
-import { breadcrumbSchema, faqSchema } from "@/app/lib/seo/schema";
+import { breadcrumbSchema, faqSchema, jsonLd } from "@/app/lib/seo/schema";
 import { FREE_SCAN_HREF, FREE_SCAN_LABEL } from "@/app/components/ScanCta";
 import { BuyLink, PriceNote } from "@/app/components/BuyLink";
 import { CHECKS, CORPUS_SIZE, QUICK_CHECKS } from "../home/home-data";
@@ -99,9 +99,9 @@ export function MarketingPage({ breadcrumbs, hero, proof, features, children, fa
   const proofSource = proof === false ? null : proof?.source;
   return (
     <main className="mk">
-      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbSchema(breadcrumbs)) }} />
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbSchema(breadcrumbs)) }} /* gluecron:allow-static-scan — ld+json from the page's constant breadcrumb and FAQ data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */ />
       {faq && faq.length > 0 && (
-        <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqSchema(faq)) }} />
+        <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(faqSchema(faq)) }} /* gluecron:allow-static-scan — ld+json from the page's constant breadcrumb and FAQ data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */ />
       )}
 
       <header className="mk-hero">
