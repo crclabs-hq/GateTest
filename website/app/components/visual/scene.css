@@ -35,7 +35,13 @@
 /* wash: copy on the left and a glass plate on the right, so the whole picture sits under a veil */
 .scn-scrim[data-side="wash"] {
   background:
-    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 92%, transparent) 36%, color-mix(in srgb, var(--ground-deep) 90%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 88%, transparent) 100%),
+    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 88%, transparent) 36%, color-mix(in srgb, var(--ground-deep) 80%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 74%, transparent) 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 55%, transparent) 0, transparent 22%);
+}
+/* veil: the flagship hero, where the picture is the point; the glass plate carries its own legibility, the copy side stays heavy */
+.scn-scrim[data-side="veil"] {
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 80%, transparent) 34%, color-mix(in srgb, var(--ground-deep) 60%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 52%, transparent) 100%),
     linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 55%, transparent) 0, transparent 22%);
 }
 /* veil: the flagship hero, where the picture is the point; the glass plate carries its own legibility, the copy side stays heavy */
@@ -121,3 +127,8 @@
 .scn-fig-l { color: var(--ink-2); font-size: 15px; line-height: 1.4; }
 .scn-note { margin: 22px 0 0; font-size: 13.5px; color: var(--ink-2); max-width: 46em; }
 .scn-note a { color: var(--sky); }
+
+/* a glass plate that sits over a picture gets a navy backing under its glass, so its text keeps 4.5:1 whatever the render below it */
+:is(.mk-hero, .rs-hero, .fc-prod, .fc-hero, .pt-hero, .pt-index-head, .scn):has(> .scn-back) :is(.mk-glass, [class*="plate"], .hm-plate) {
+  background: var(--g-fill), color-mix(in srgb, var(--ground-deep) 90%, transparent);
+}
