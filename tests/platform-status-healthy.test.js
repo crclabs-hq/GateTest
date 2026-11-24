@@ -107,6 +107,7 @@ describe('the route', () => {
   function route({ required, backups, throws = false }) {
     return loadTsRoute('app/api/platform-status/route.ts', {
       'next/server': { NextResponse: { json: (body, init) => ({ body, init }) } },
+      '../../../../src/core/deploy-lag': { readDeployLag: async () => ({ state: 'ok', live: 'a'.repeat(40), main: 'a'.repeat(40), behind_minutes: 0 }) },
       '@/app/lib/platform-siblings': { siblingUrlMap: () => ({}) },
       '@/app/lib/db': { getDb: () => ({}) },
       '@/app/lib/tallrig-push-event-store': { lastTallrigDeploy: () => null },
