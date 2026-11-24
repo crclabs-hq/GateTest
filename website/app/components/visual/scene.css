@@ -1,0 +1,123 @@
+/* ===================================================================== */
+/* IMAGERY SYSTEM (2026-11-24): scenes and atmosphere. Tokens only, from  */
+/* tokens.css: every colour is a token or a color-mix of one. No green,   */
+/* and amber is never used here (amber means a finding).                  */
+/* ===================================================================== */
+
+.scn { position: relative; isolation: isolate; overflow: hidden; background: var(--ground-deep); color: var(--ink); }
+.scn-back { position: absolute; inset: 0; z-index: -2; pointer-events: none; }
+.scn-media { position: absolute; inset: 0; overflow: hidden; }
+.scn-img { object-fit: cover; }
+
+/* the one slow move: a drift of a few percent over a minute, reduced-motion off */
+.scn-media[data-motion="drift"] .scn-img { animation: scn-drift 48s ease-in-out infinite alternate; transform-origin: 62% 50%; will-change: transform; }
+@keyframes scn-drift {
+  from { transform: scale(1.02) translate3d(0, 0, 0); }
+  to { transform: scale(1.1) translate3d(-1.2%, -0.8%, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scn-media[data-motion="drift"] .scn-img { animation: none; transform: none; will-change: auto; }
+  .atm[data-v="streaks"]::after { animation: none; }
+}
+
+/* scrims: the copy side is heavy enough that --ink-2 on the brightest pixel of any render stays above 4.5:1 */
+.scn-scrim { position: absolute; inset: 0; }
+.scn-scrim[data-side="start"] {
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 84%, transparent) 36%, color-mix(in srgb, var(--ground-deep) 38%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 14%, transparent) 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 55%, transparent) 0, transparent 22%);
+}
+.scn-scrim[data-side="end"] {
+  background:
+    linear-gradient(270deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 84%, transparent) 36%, color-mix(in srgb, var(--ground-deep) 38%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 14%, transparent) 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 55%, transparent) 0, transparent 22%);
+}
+/* wash: copy on the left and a glass plate on the right, so the whole picture sits under a veil */
+.scn-scrim[data-side="wash"] {
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 86%, transparent) 36%, color-mix(in srgb, var(--ground-deep) 76%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 68%, transparent) 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 55%, transparent) 0, transparent 22%);
+}
+/* veil: the flagship hero, where the picture is the point; the glass plate carries its own legibility, the copy side stays heavy */
+.scn-scrim[data-side="veil"] {
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 80%, transparent) 34%, color-mix(in srgb, var(--ground-deep) 60%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 52%, transparent) 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 55%, transparent) 0, transparent 22%);
+}
+.scn-scrim[data-side="center"] {
+  background:
+    radial-gradient(ellipse 80% 90% at 50% 50%, color-mix(in srgb, var(--ground-deep) 88%, transparent) 0, color-mix(in srgb, var(--ground-deep) 62%, transparent) 70%, color-mix(in srgb, var(--ground-deep) 40%, transparent) 100%);
+}
+/* a phone has no empty side: the whole picture sits under the copy */
+@media (max-width: 800px) {
+  .scn-scrim[data-side] {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 76%, transparent) 0, color-mix(in srgb, var(--ground-deep) 70%, transparent) 55%, color-mix(in srgb, var(--ground-deep) 86%, transparent) 100%);
+  }
+}
+/* the foot melts into the next band's ground, so there is no hard seam */
+.scn-floor { position: absolute; left: 0; right: 0; bottom: 0; height: 22%; background: linear-gradient(180deg, transparent 0, var(--ground) 100%); }
+.scn-band .scn-floor { height: 14%; }
+
+.scn-in { position: relative; z-index: 1; max-width: var(--scn-max, 1320px); margin: 0 auto; padding: 0 var(--scn-gutter, clamp(16px, 5vw, 72px)); min-width: 0; }
+.scn-hero { padding: clamp(104px, 12vw, 168px) 0 clamp(48px, 7vw, 104px); border-bottom: 1px solid var(--rule); }
+.scn-hero[data-tall] { min-height: min(92vh, 900px); display: flex; align-items: center; }
+.scn-hero[data-tall] > .scn-in { width: 100%; }
+.scn-band { padding: clamp(56px, 8vw, 120px) 0; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+
+/* ------------------------------------------------------------------ */
+/* ATMOSPHERE: glows, a fine grid or contour lines, grain, light       */
+/* ------------------------------------------------------------------ */
+.atm-host { position: relative; isolation: isolate; }
+.atm { position: absolute; inset: 0; z-index: -1; pointer-events: none; overflow: hidden;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, var(--ink) 24%, var(--ink) 76%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, var(--ink) 24%, var(--ink) 76%, transparent 100%); }
+.atm::before { content: ""; position: absolute; inset: 0; }
+.atm::after { content: ""; position: absolute; inset: 0; opacity: 0.07; mix-blend-mode: soft-light; background-size: 180px 180px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+
+.atm[data-v="glow"]::before {
+  background:
+    radial-gradient(900px 520px at 85% 8%, color-mix(in srgb, var(--blue-mark) 20%, transparent) 0, transparent 66%),
+    radial-gradient(720px 460px at 4% 92%, color-mix(in srgb, var(--blue) 16%, transparent) 0, transparent 66%),
+    radial-gradient(1200px 300px at 50% 100%, color-mix(in srgb, var(--sky) 6%, transparent) 0, transparent 70%);
+}
+.atm[data-v="grid"]::before {
+  background:
+    radial-gradient(900px 520px at 80% 0%, color-mix(in srgb, var(--blue-mark) 18%, transparent) 0, transparent 66%),
+    linear-gradient(color-mix(in srgb, var(--sky) 6%, transparent) 1px, transparent 1px) 0 0 / 64px 64px,
+    linear-gradient(90deg, color-mix(in srgb, var(--sky) 6%, transparent) 1px, transparent 1px) 0 0 / 64px 64px;
+  -webkit-mask-image: radial-gradient(ellipse 90% 80% at 60% 20%, var(--ink) 0, transparent 100%);
+  mask-image: radial-gradient(ellipse 90% 80% at 60% 20%, var(--ink) 0, transparent 100%);
+}
+.atm[data-v="contour"]::before {
+  background:
+    radial-gradient(800px 480px at 90% 20%, color-mix(in srgb, var(--blue-mark) 22%, transparent) 0, transparent 64%),
+    repeating-radial-gradient(circle at 92% 18%, transparent 0 46px, color-mix(in srgb, var(--sky) 7%, transparent) 46px 47px);
+  -webkit-mask-image: linear-gradient(270deg, var(--ink) 0, transparent 85%);
+  mask-image: linear-gradient(270deg, var(--ink) 0, transparent 85%);
+}
+.atm[data-v="streaks"]::before {
+  background:
+    radial-gradient(900px 480px at 15% 0%, color-mix(in srgb, var(--blue-mark) 18%, transparent) 0, transparent 64%),
+    radial-gradient(700px 420px at 100% 100%, color-mix(in srgb, var(--blue) 18%, transparent) 0, transparent 64%);
+}
+/* streaks: two thin lit lines crossing the section at a slant, drifting slowly */
+.atm[data-v="streaks"]::after {
+  opacity: 0.55; mix-blend-mode: screen; background-size: 200% 100%; background-repeat: no-repeat; background-image: none;
+  background:
+    linear-gradient(104deg, transparent 38%, color-mix(in srgb, var(--sky) 10%, transparent) 40%, transparent 42%),
+    linear-gradient(104deg, transparent 58%, color-mix(in srgb, var(--blue-mark) 12%, transparent) 59%, transparent 61%);
+  animation: atm-streak 36s ease-in-out infinite alternate;
+}
+@keyframes atm-streak { from { transform: translate3d(-3%, 0, 0); } to { transform: translate3d(3%, 0, 0); } }
+
+/* ------------------------------------------------------------------ */
+/* BAND FIGURES (SceneFigures): real numbers set straight on the picture */
+/* ------------------------------------------------------------------ */
+.scn-h { margin: 0 0 clamp(24px, 3vw, 40px); max-width: 22em; font-size: clamp(26px, 3vw, 42px); font-weight: 600; letter-spacing: -0.025em; line-height: 1.1; color: var(--ink); text-wrap: balance; }
+.scn-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: clamp(20px, 3vw, 44px); }
+.scn-figs > div { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding-left: 18px; border-left: 1px solid var(--line-2); }
+.scn-fig { font-size: clamp(30px, 3.4vw, 46px); font-weight: 600; letter-spacing: -0.02em; line-height: 1.05; background: var(--g-text); -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent; padding-bottom: 0.06em; }
+.scn-fig-l { color: var(--ink-2); font-size: 15px; line-height: 1.4; }
+.scn-note { margin: 22px 0 0; font-size: 13.5px; color: var(--ink-2); max-width: 46em; }
+.scn-note a { color: var(--sky); }
