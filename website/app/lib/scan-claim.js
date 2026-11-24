@@ -58,7 +58,9 @@ function claimFromResult(result) {
   const repoUrl = str(result.repo_url, 300);
   if (typeof scanId !== 'string' || !SCAN_ID_RE.test(scanId) || !repoUrl) return null;
   if (!Number.isFinite(Date.parse(result.scannedAt))) return null;
-  const modules = Array.isArray(result.modules) ? result.modules : [];
+  // A share token's display trim (lib/share-view.js) may have collapsed or dropped module cards;
+  // the names the claim records ride separately as `claimModules`, taken from the untrimmed result.
+  const modules = Array.isArray(result.claimModules) ? result.claimModules.map((name) => ({ name })) : (Array.isArray(result.modules) ? result.modules : []);
   return {
     kind: 'claim',
     scanId,
