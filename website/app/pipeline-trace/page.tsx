@@ -97,7 +97,7 @@ const LIMITATIONS = [
   {
     title: "Sees deploy registrations, not build logs",
     body:
-      "The deploy stage reads the GitHub Deployments API — Vercel, Netlify, Render, and anything else that registers there is visible. We see the conclusion / state of a deploy, not the contents of the build log. If your host doesn't register deployments, the deploy stage will be empty.",
+      "The deploy stage reads the GitHub Deployments API — Netlify, Render, and anything else that registers there is visible. We see the conclusion / state of a deploy, not the contents of the build log. If your host doesn't register deployments, the deploy stage will be empty.",
   },
   {
     title: "Live stage probes via HTTP",
@@ -178,7 +178,7 @@ const STAGES = [
   {
     name: "DEPLOY",
     role: "Latest deployment registration",
-    detail: "GitHub Deployments API — Vercel / Netlify / Render / Cloudflare register here.",
+    detail: "GitHub Deployments API — Netlify / Render / Cloudflare and other hosts register here.",
     color: "from-orange-500/15 to-orange-500/5",
     border: "border-orange-500/30",
     text: "text-orange-700",
