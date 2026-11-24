@@ -7,7 +7,10 @@
 #   trainer-dated-reports.sh carry <rolling-ref> <dir>
 #       Check out, from <rolling-ref>, every file under <dir> that HEAD does
 #       not have: the unmerged nights. A file HEAD already has stays as main
-#       has it.
+#       has it. When a workflow file differs between HEAD and <rolling-ref>,
+#       the job token could not push the rebuilt branch: HEAD is reset to
+#       <rolling-ref> instead (stacked), main is kept as refs/trainer/main,
+#       and `place` checks it too.
 #   trainer-dated-reports.sh place <src> <dest>
 #       Copy <src> to <dest>, unless <dest> is already in HEAD's tree: a dated
 #       report that main holds is kept, and the run says so.
@@ -172,6 +175,28 @@ case "$1" in
     fi
     LIST="$(mktemp)"
     trap 'rm -f "$LIST"' EXIT
+    # STACKED MODE. The job token cannot change workflow files; the server
+    # refuses the whole push. Rebuilt from main, the branch changes every file
+    # main changed since the rolling tip, so once main changes a workflow the
+    # push is refused every night (run 39, 2026-11-24, at 16e1e12). Then the
+    # night is stacked on the rolling tip instead: HEAD (the branch) is reset
+    # to it, and `place` also checks main through refs/trainer/main. Where the
+    # tip holds a different copy of a dated report main has, main's is taken.
+    WF="$(git diff --name-only HEAD "$REF" -- .github/workflows .gluecron/workflows)"
+    if [ -n "$WF" ]; then
+      MAIN="$(git rev-parse --verify HEAD)"
+      git update-ref refs/trainer/main "$MAIN"
+      echo "main changed workflow files since the rolling tip, which the job token cannot push:"
+      printf '%s\n' "$WF" | sed 's/^/  - /'
+      git reset -q --hard "$REF"
+      git diff --no-renames --name-only --diff-filter=M -z HEAD "$MAIN" -- "$DIR" > "$LIST"
+      while IFS= read -r -d '' f; do
+        git checkout "$MAIN" -- "$f"
+        N=$((N + 1))
+      done < "$LIST"
+      echo "so tonight is stacked on the previous tip; ${N} dated report(s) set back to main's copy. Update the branch from main with a personal credential and the next night rebuilds from main"
+      exit 0
+    fi
     # Files present on the rolling ref and absent from HEAD (main). --no-renames:
     # with rename detection a file only main has pairs with a similar unmerged
     # night, and --diff-filter=A then drops that night silently.
@@ -192,6 +217,9 @@ case "$1" in
     DEST="$3"
     if git cat-file -e "HEAD:${DEST}" 2>/dev/null; then
       echo "kept ${DEST}: main already has it, and a dated report on main is never rewritten"
+    elif git rev-parse --verify --quiet refs/trainer/main >/dev/null && git cat-file -e "refs/trainer/main:${DEST}" 2>/dev/null; then
+      git checkout refs/trainer/main -- "$DEST"
+      echo "kept ${DEST}: main already has it (stacked publish), and a dated report on main is never rewritten"
     else
       mkdir -p "$(dirname "$DEST")"
       cp "$SRC" "$DEST"
