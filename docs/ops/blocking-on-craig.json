@@ -1822,7 +1822,7 @@
       "id": "ai-provider-key-rejected-2026-11-23",
       "title": "Replace the production AI provider key: the deep health check says the provider rejected it",
       "since": "2026-11-23",
-      "unblocks": "AI-assisted scans and fixes on gatetest.io. Reported 2026-11-23 by the lead session; not re-measured by the writer of this entry. `/api/health/deep` failed only its `ai` check, with the message \"AI provider rejected the key\".",
+      "unblocks": "AI-assisted scans and fixes on gatetest.io. Reported 2026-11-23 by the lead session; not re-measured by the writer of this entry. `/api/health/deep` failed only its `ai` check, with the message \"AI provider rejected the key\". Still failing at 2026-11-23 close: the scheduled Empire/Readiness probe on main fails every 30 minutes with gatetest-status healthy=false deep_ai_not_ok (reported, not re-measured).",
       "step": "Put a working provider key into the GateTest secrets panel at /admin/secrets (keyboard to the panel, never through chat); then the deep health check should read healthy.",
       "where": "gatetest.io /admin/secrets",
       "priority": 1,
@@ -1852,7 +1852,7 @@
       "id": "legal-second-provider-lines-2026-11-23",
       "title": "Legal pages still describe an optional second AI provider: your or a lawyer's read, and legal draft PR 10010",
       "since": "2026-11-23",
-      "unblocks": "PR 10006 removes the second provider path from the product, so the Terms, Privacy and DPA text and the sub-processor list would describe a service we no longer use. Reported 2026-11-23 by the lead session; not re-measured by the writer of this entry. Known Issue 215 in docs/ROADMAP.md lists the seven files under website/app/legal/. PR 10010 is the legal draft and is unarmed.",
+      "unblocks": "PR 10006 removes the second provider path from the product, so the Terms, Privacy and DPA text and the sub-processor list would describe a service we no longer use. Reported 2026-11-23 by the lead session; not re-measured by the writer of this entry. Known Issue 215 in docs/ROADMAP.md lists the seven files under website/app/legal/. Reported again 2026-11-23: three lines still name OpenAI consensus as an opt-in sub-processor, `website/app/legal/_facts.js:93` (the sub-processor row), `privacy-content-2.ts:27` and `dpa-content-2.ts:16`; that is now false and overstates data sharing (a Boss Rule 9 legal copy matter), so it belongs next to PR 10010. PR 10010 is the legal draft and is unarmed.",
       "step": "Read PR 10010 and the lines named in this item, then reply approve or the changes you want. Places that still describe a second-provider consensus opt-in (read from the tree 2026-11-23, main 30da6047): the sub-processor row at website/app/legal/_facts.js:93, website/app/legal/privacy/privacy-content-2.ts:27 and the DPA text at website/app/legal/dpa/dpa-content-2.ts:16 (Boss Rule 9). After PR 10006 that opt-in no longer exists, so these lines overstate data sharing. Once they are edited, check /admin/secrets for the removed provider's API key variable and delete it (never paste a value into chat). These pages are not edited without your or a lawyer's read.",
       "where": "Merjax ccantynz/gatetest PR 10010; website/app/legal/_facts.js:93, privacy-content-2.ts:27, dpa-content-2.ts:16; docs/ROADMAP.md KI 215",
       "priority": 2,
@@ -2036,6 +2036,36 @@
       "step": "Check the key in the Anthropic console, paste a fresh one into /admin/secrets as ANTHROPIC_API_KEY, then restart gatetest-web. Health recovers within about 15 minutes (900 s cache).",
       "where": "gatetest.io/admin/secrets; the Anthropic console",
       "priority": 1,
+      "done": false
+    },
+    {
+      "id": "nyilo-report-only-lock-decision-2026-11-23",
+      "title": "Decision: should Nyilo be exempt from the Merjax repository lock so it can use GateTest report-only mode?",
+      "since": "2026-11-23",
+      "unblocks": "Merjax PR 8915 now locks every ccantynz repository by user id, with an opt-out by repository id. GateTest's outside read needs ccantynz/gatetest, ccantynz/merjax.com and sazvy locked; Nyilo is the intended report-only user, so it would need an opt-out entry. Reported 2026-11-23 by the lead session; not re-measured by the writer of this entry.",
+      "step": "Reply yes (Nyilo gets an opt-out entry by repository id) or no (Nyilo stays locked like the rest).",
+      "where": "merjax.com PR 8915; reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-promise-all-per-row-queries-pr-10017-2026-11-23",
+      "title": "Design call from PR 10017: per-row queries gathered with Promise.all stay quiet in the nPlusOne rule",
+      "since": "2026-11-23",
+      "unblocks": "PR 10017 (nPlusOne rule). Its review found no rule defects; the seed exemption is evidence-based. Left open by design: a query per row gathered with Promise.all is not flagged, so N round trips remain unreported. Reported 2026-11-23 by the lead session; not re-measured by the writer of this entry.",
+      "step": "Say whether Promise.all-gathered per-row queries should stay quiet (fewer false positives, a known recall gap) or be flagged as a warning after a corpus run.",
+      "where": "Merjax ccantynz/gatetest PR 10017",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "npm-token-merjax-2026-11-24",
+      "title": "Set NPM_TOKEN on merjax.com so v1.64.0 can publish to npm",
+      "since": "2026-11-24",
+      "unblocks": "Publishing @gatetest/cli 1.64.0. The v1.64.0 tag's publish run 1e379d5f (2026-11-18) passed its tests, then failed with 'NPM_TOKEN is not set in Gluecron secrets' (quoted run output, retired-ok). npm still has @gatetest/cli 1.63.0, so the documentation's 125 modules and 92 in the full suite are ahead of what customers install.",
+      "step": "On merjax.com, repository ccantynz/gatetest, Settings, Secrets: set NPM_TOKEN to an npm token that bypasses 2FA. After that the lead re-dispatches 'Publish to npm' on v1.64.0 with dry_run=false.",
+      "where": "merjax.com ccantynz/gatetest Settings, Secrets",
+      "priority": 2,
       "done": false
     }
   ]

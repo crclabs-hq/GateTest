@@ -1,0 +1,161 @@
+/* ===================================================================== */
+/* PROOF PAGES: /product/signed-reports and /security.                   */
+/* One stylesheet for the two pages, DESIGN.md (glossy finish). Tokens   */
+/* only (tokens.css); no colour literal lives here. Amber appears only   */
+/* on a finding (data-found). State is a shape as well as a colour.      */
+/* ===================================================================== */
+
+.pp {
+  --pp-orb: radial-gradient(circle at 32% 28%, color-mix(in srgb, var(--sky) 45%, white) 0, var(--blue-mark) 48%, color-mix(in srgb, var(--blue) 60%, black) 100%);
+  --pp-orb-glow: 0 0 12px color-mix(in srgb, var(--blue-mark) 90%, transparent);
+  --pp-found: linear-gradient(160deg, color-mix(in srgb, var(--found-hot) 70%, white) 0, var(--found) 55%, color-mix(in srgb, var(--found) 78%, black) 100%);
+  --pp-found-glow: 0 0 12px color-mix(in srgb, var(--found) 85%, transparent);
+  --pp-rule: linear-gradient(90deg, transparent, var(--line-2) 30%, color-mix(in srgb, var(--sky) 45%, transparent) 50%, var(--line-2) 70%, transparent);
+  color: var(--ink);
+  background: var(--ground);
+}
+.pp a:focus-visible,
+.pp button:focus-visible { outline: 3px solid var(--sky); outline-offset: 3px; }
+
+.pp-in { width: 100%; max-width: 1560px; margin: 0 auto; padding-left: clamp(16px, 5vw, 72px); padding-right: clamp(16px, 5vw, 72px); }
+
+/* ── breadcrumb ───────────────────────────────────────────────────── */
+.pp-crumbs { margin: 0 0 clamp(20px, 2.4vw, 32px); font-size: 15px; color: var(--ink-2); }
+.pp-crumbs ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.pp-crumbs li + li::before { content: "/"; margin-right: 10px; color: var(--ink-3); }
+.pp-crumbs a { color: var(--ink-2); text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; display: inline-flex; align-items: center; min-height: 28px; }
+.pp-crumbs a:hover, .pp-crumbs a:focus-visible { color: var(--ink); text-decoration-color: var(--sky); }
+
+/* ── hero ─────────────────────────────────────────────────────────── */
+.pp-hero { position: relative; overflow: hidden; background: var(--ground-deep); padding: clamp(28px, 4vw, 56px) 0 clamp(56px, 7vw, 120px); }
+.pp-hero-art { position: absolute; inset: 0; pointer-events: none; }
+.pp-hero-art img { width: 100%; height: 100%; object-fit: cover; object-position: 100% 60%; }
+.pp-hero-art[data-flip] img { transform: scaleX(-1); object-position: 0 40%; }
+.pp-hero-scrim {
+  position: absolute; inset: 0; pointer-events: none;
+  background:
+    linear-gradient(90deg, var(--ground-deep) 0, color-mix(in srgb, var(--ground-deep) 78%, transparent) 36%, transparent 70%),
+    linear-gradient(0deg, var(--ground) 0, transparent 22%);
+}
+.pp-hero-grid { position: relative; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: clamp(28px, 4vw, 80px); align-items: center; }
+.pp h1 {
+  margin: 0; font-size: clamp(40px, 5vw, 82px); line-height: 1.02; letter-spacing: -0.035em; font-weight: 600; max-width: 11ch; text-wrap: balance;
+  background: var(--g-text); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; color: transparent; padding-bottom: 0.06em;
+  filter: drop-shadow(0 6px 30px color-mix(in srgb, var(--ground-admin) 70%, transparent));
+}
+.pp-lede { margin: 24px 0 0; font-size: clamp(18px, 1.5vw, 22px); line-height: 1.5; color: var(--ink-2); max-width: 30em; }
+.pp-acts { display: flex; flex-wrap: wrap; gap: 14px; margin-top: clamp(28px, 3vw, 40px); }
+.pp-btn { display: inline-flex; align-items: center; justify-content: center; height: 52px; padding: 0 28px; font-size: 17px; text-decoration: none; }
+.pp-fine { margin: 18px 0 0; font-size: 15px; line-height: 1.5; color: var(--ink-2); max-width: 36em; }
+
+/* ── the glass plate (DESIGN.md section 4) ────────────────────────── */
+.pp-plate {
+  position: relative; isolation: isolate; overflow: hidden; border-radius: 28px;
+  background: var(--g-fill); border: var(--g-line); box-shadow: var(--g-shadow);
+  backdrop-filter: var(--g-blur); -webkit-backdrop-filter: var(--g-blur);
+  --muted: var(--ink-2); --v2-muted: var(--ink-2);
+}
+/* Over a picture a plate carries a solid navy base under the glass fill, so no render shows through a line of text. */
+.pp-hero .pp-plate { background: var(--g-fill), color-mix(in srgb, var(--ground-deep) 88%, transparent); }
+.pp-plate::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--g-sheen); pointer-events: none; }
+.pp-plate-pad { padding: clamp(18px, 2.2vw, 32px); }
+
+/* ── marks ────────────────────────────────────────────────────────── */
+.pp-orb, .pp-sq, .pp-ring, .pp-dia { display: inline-block; flex: none; width: 10px; height: 10px; }
+.pp-orb { border-radius: 50%; background: var(--pp-orb); box-shadow: var(--pp-orb-glow); }
+.pp-sq { border-radius: 2px; background: var(--pp-found); box-shadow: var(--pp-found-glow); }
+.pp-dia { background: var(--warn); transform: rotate(45deg) scale(0.85); }
+.pp-ring { border-radius: 50%; border: 2px solid var(--ink-2); }
+
+/* ── the terminal ─────────────────────────────────────────────────── */
+.pp-term { font: 14px/1.6 var(--font-mono); color: var(--ink); }
+.pp-term pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.pp-term .pp-cmd { color: var(--ink); }
+.pp-term .pp-cmd::before { content: "$ "; color: var(--ink-2); }
+.pp-term .pp-out { color: var(--ink-2); }
+.pp-term .pp-verdict { display: flex; align-items: center; gap: 10px; color: var(--ink); font-weight: 500; }
+.pp-term .pp-verdict[data-found] { color: var(--found-ink); }
+.pp-term-step { padding: 16px 0; border-top: 1px solid var(--rule); }
+.pp-term-step:first-child { border-top: 0; padding-top: 4px; }
+.pp-term-step:last-child { padding-bottom: 4px; }
+.pp-term-why { margin: 0 0 8px; font: 500 15px/1.4 var(--font-sans); color: var(--ink); }
+
+/* ── sections ─────────────────────────────────────────────────────── */
+.pp-sec { position: relative; padding: clamp(64px, 8vw, 130px) 0; border-top: 1px solid transparent; border-image: var(--pp-rule) 1; }
+.pp-sec[data-glow="r"] { background: radial-gradient(900px 520px at 92% 30%, color-mix(in srgb, var(--blue-mark) 20%, transparent) 0, transparent 62%); }
+.pp-sec[data-glow="l"] { background: radial-gradient(900px 520px at 4% 60%, color-mix(in srgb, var(--blue-mark) 18%, transparent) 0, transparent 62%); }
+.pp-sec[data-band] { background-color: var(--mist); }
+.pp h2 {
+  margin: 0; font-size: clamp(32px, 4vw, 56px); line-height: 1.05; letter-spacing: -0.03em; font-weight: 600; max-width: 18ch; text-wrap: balance;
+  background: var(--g-text); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; color: transparent; padding-bottom: 0.06em;
+}
+.pp h3 { margin: 0; font-size: 23px; line-height: 1.2; letter-spacing: -0.02em; font-weight: 600; color: var(--ink); }
+.pp-sec-lede { margin: 20px 0 0; font-size: clamp(17px, 1.4vw, 20px); line-height: 1.5; color: var(--ink-2); max-width: 36em; }
+.pp-body { font-size: 17px; line-height: 1.55; color: var(--ink-2); max-width: 36em; }
+.pp-body p { margin: 0 0 14px; }
+.pp-body a, .pp-link { color: var(--sky); text-decoration: underline; text-underline-offset: 3px; }
+.pp-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: clamp(28px, 4vw, 80px); align-items: start; }
+.pp code, .pp-code { font: 500 0.92em var(--font-mono); color: var(--ink); overflow-wrap: anywhere; }
+
+/* ── ruled rows inside a plate ────────────────────────────────────── */
+.pp-rows { list-style: none; margin: 0; padding: 0; }
+.pp-rows li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 16px; align-items: baseline; padding: 18px 0; border-top: 1px solid var(--rule); }
+.pp-rows li:first-child { border-top: 0; }
+.pp-rows .pp-k { font: 500 15px var(--font-mono); color: var(--ink); min-width: 9.5em; }
+.pp-rows .pp-v { font-size: 16.5px; line-height: 1.5; color: var(--ink-2); }
+.pp-rows[data-plain] li { grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+.pp-rows[data-plain] .pp-orb, .pp-rows[data-plain] .pp-sq, .pp-rows[data-plain] .pp-ring { margin-top: 7px; }
+
+/* ── the sample table ─────────────────────────────────────────────── */
+.pp-tablewrap { overflow-x: auto; }
+.pp-table { width: 100%; border-collapse: collapse; font-size: 15px; }
+.pp-table caption { text-align: left; padding: 0 0 14px; font-size: 15px; color: var(--ink-2); }
+.pp-table th { text-align: left; font-weight: 500; font-size: 14px; color: var(--ink-2); padding: 10px 14px 10px 0; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+.pp-table td { padding: 13px 14px 13px 0; border-bottom: 1px solid var(--line); vertical-align: top; color: var(--ink-2); }
+.pp-table tr:last-child td { border-bottom: 0; }
+.pp-table .pp-ctl { font: 500 14px var(--font-mono); color: var(--ink); white-space: nowrap; }
+.pp-status { display: inline-flex; align-items: center; gap: 9px; color: var(--ink); white-space: nowrap; }
+.pp-status[data-found] { color: var(--found-ink); }
+.pp-num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+/* ── the three answers, and the not-covered list ──────────────────── */
+.pp-cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; }
+.pp-cols[data-two] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.pp-cols > div { padding: 6px clamp(18px, 2.4vw, 36px); border-left: 1px solid var(--rule); }
+.pp-cols > div:first-child { border-left: 0; padding-left: 0; }
+.pp-cols > div:last-child { padding-right: 0; }
+.pp-cols h3 { display: flex; align-items: center; gap: 12px; }
+.pp-cols p { margin: 12px 0 0; font-size: 16.5px; line-height: 1.5; color: var(--ink-2); }
+
+.pp-steps { list-style: none; margin: 0; padding: 0; counter-reset: pp-step; }
+.pp-steps li { counter-increment: pp-step; display: grid; grid-template-columns: 2.4em minmax(0, 1fr); gap: 6px 14px; padding: 22px 0; border-top: 1px solid var(--rule); }
+.pp-steps li:first-child { border-top: 0; }
+.pp-steps li::before { content: counter(pp-step); font: 500 15px var(--font-mono); color: var(--ink-2); padding-top: 4px; }
+.pp-steps b { font-size: 19px; font-weight: 600; color: var(--ink); }
+.pp-steps p { margin: 6px 0 0; font-size: 16.5px; line-height: 1.5; color: var(--ink-2); grid-column: 2; }
+.pp-steps .pp-cmdline { grid-column: 2; margin-top: 10px; }
+.pp-cmdline { display: block; padding: 12px 16px; border-radius: 12px; background: color-mix(in srgb, var(--ground-admin) 55%, transparent); border: 1px solid var(--line-2); font: 14px/1.5 var(--font-mono); color: var(--ink); overflow-wrap: anywhere; user-select: all; }
+
+/* ── closing band ─────────────────────────────────────────────────── */
+.pp-close { position: relative; overflow: hidden; padding: clamp(64px, 8vw, 130px) 0; background: var(--ground-deep); border-top: 1px solid transparent; border-image: var(--pp-rule) 1; }
+.pp-close .pp-hero-art img { object-position: 100% 50%; opacity: 0.8; }
+.pp-close-in { position: relative; }
+.pp-close h2 { max-width: 16ch; }
+.pp-close .pp-sec-lede { max-width: 26em; }
+
+/* ── narrow screens ───────────────────────────────────────────────── */
+@media (max-width: 900px) {
+  .pp-hero-grid, .pp-two { grid-template-columns: minmax(0, 1fr); }
+  .pp-hero-art { inset: 0 0 auto 0; height: 70vw; }
+  .pp-hero-scrim { background: linear-gradient(0deg, var(--ground-deep) 0, color-mix(in srgb, var(--ground-deep) 70%, transparent) 40%, color-mix(in srgb, var(--ground-deep) 45%, transparent) 100%); }
+  .pp-hero { background: var(--ground-deep); }
+  .pp-btn { height: 52px; flex: 1 1 100%; }
+  .pp-cols, .pp-cols[data-two] { grid-template-columns: minmax(0, 1fr); }
+  .pp-cols > div { border-left: 0; border-top: 1px solid var(--rule); padding: 22px 0; }
+  .pp-cols > div:first-child { border-top: 0; padding-top: 6px; }
+  .pp-rows li { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pp * { transition: none !important; animation: none !important; }
+}

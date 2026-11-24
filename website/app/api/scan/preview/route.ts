@@ -124,7 +124,7 @@ export async function POST(req: NextRequest) {
   const repoUrl = (input?.repoUrl || "").trim();
   if (!repoUrl) {
     return NextResponse.json(
-      { ok: false, error: "repoUrl is required", code: "repo_url_invalid", hint: "Provide a public GitHub or Merjax repo URL" },
+      { ok: false, error: "repoUrl is required", code: "repo_url_invalid", hint: "Provide a public Merjax or GitHub repo URL" },
       { status: 400 }
     );
   }
@@ -134,7 +134,7 @@ export async function POST(req: NextRequest) {
   const parsed = parseHostedRepoUrl(repoUrl);
   if (!parsed) {
     return NextResponse.json(
-      { ok: false, error: "expected a github.com or merjax.com URL", code: "repo_url_invalid", hint: "e.g. https://github.com/vercel/next.js" },
+      { ok: false, error: "expected a merjax.com or github.com URL", code: "repo_url_invalid", hint: "e.g. https://github.com/vercel/next.js" },
       { status: 400 }
     );
   }
