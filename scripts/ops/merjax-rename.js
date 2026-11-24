@@ -116,17 +116,42 @@ function defaultBase() {
   return require('../../src/core/diff-base').resolveDiffBase({ projectRoot: REPO });
 }
 
+const MAINLINE_MERGE_RE = /^Merge pull request #\d+/;
+
+/**
+ * `head`'s first parent when `head` (default HEAD) is a mainline-shaped merge ("Merge pull request #N", what a merge-train
+ * batch and main itself are made of) and that parent is newer than `mergeBase`; otherwise null.
+ * Why: the train's shared checkout can carry an origin/main one merge or more behind the batch's real
+ * base (run #3301, 2026-11-24: origin/main 16e1e12c4, batch base 20f9b5e0a), and every mention main gained
+ * in between (#9945's ADR-030) was then charged to this change. The batch's first parent IS main, so the
+ * last merge is judged against it. A PR head ("Merge remote-tracking branch ...") never takes this path:
+ * its first parent is the PR's own tip and would hide the PR's own mentions.
+ */
+function mainlineParentBase(mergeBase, head = 'HEAD') {
+  try {
+    const [subject] = git(['log', '-1', '--format=%s', head]).toString('utf8').split('\n');
+    if (!MAINLINE_MERGE_RE.test(subject)) return null;
+    const first = git(['rev-parse', '--verify', '--quiet', `${head}^1^{commit}`]).toString('utf8').trim();
+    if (!first || first === mergeBase) return null;
+    git(['merge-base', '--is-ancestor', mergeBase, first]); // throws when the base is not older than the parent
+    return first;
+  } catch { return null; } // error-ok: not a merge, no parent, or a base that is not older keeps the resolved base
+}
+
 /**
  * The verdict for this checkout: { state: 'checked', bad, base } or { state: 'not_checked', reason }.
  * `resolveBase` is injectable for the controls; the default is the gate's one base resolver.
+ * `mainlineParent` is injectable for the controls; the default reads HEAD (see mainlineParentBase).
  */
-function judge(resolveBase = defaultBase) {
+function judge(resolveBase = defaultBase, mainlineParent = mainlineParentBase) {
   let base = null;
   try { base = resolveBase(); } catch { base = null; } // error-ok: no base is reported as NOT CHECKED below
   if (!base || !base.mergeBase) return { state: 'not_checked', reason: 'no base ref or merge-base is available (shallow clone, or main not fetched)' };
   try {
-    const bad = compare(measure(), measureAt(base.mergeBase), renamesSince(base.mergeBase));
-    return { state: 'checked', bad, base: base.ref };
+    const parent = mainlineParent(base.mergeBase);
+    const from = parent || base.mergeBase;
+    const bad = compare(measure(), measureAt(from), renamesSince(from));
+    return { state: 'checked', bad, base: parent ? `HEAD^1 (${parent.slice(0, 9)}; ${base.ref} was older)` : base.ref };
   } catch (err) {
     return { state: 'not_checked', reason: `the base could not be read: ${String(err && err.message).slice(0, 120)}` };
   }
@@ -144,4 +169,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { measure, measureAt, compare, judge, renamesSince, countMentions, isExempt, loadConfig };
+module.exports = { measure, measureAt, compare, judge, renamesSince, mainlineParentBase, countMentions, isExempt, loadConfig };

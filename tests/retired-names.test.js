@@ -375,6 +375,32 @@ describe('the old host name is ratcheted down (a diff ratchet, scripts/ops/merja
       [{ file: 'new/b.md', was: 2, now: 3 }, { file: 'a.md', was: 5, now: 6 }]);
   });
 
+  // Merge-train run #3301 (2026-11-24): the shared checkout's origin/main was 16e1e12c4, one merge behind
+  // the batch's base 20f9b5e0a (#9945), so #9945's ADR-030 mention was charged to #10205 and the train
+  // stalled. Replayed on the real history: a mainline merge is judged against its own first parent.
+  it('control pair: a mainline merge is judged against its first parent, a PR-head merge is not (run #3301)', (t) => {
+    const { execFileSync } = require('child_process');
+    const has = (rev) => { try { execFileSync('git', ['cat-file', '-e', `${rev}^{commit}`], { cwd: REPO, stdio: 'ignore' }); return true; } catch { return false; } }; // error-ok: absent history is NOT CHECKED below
+    const MAIN_9945 = '20f9b5e0a3e0ff5feaed74c651cd7d36f73ad180'; // "Merge pull request #9945", first parent 16e1e12c4
+    const STALE = 'd7854ef5e'; // older than MAIN_9945^1, the shape of a stale origin/main
+    const PR_HEAD = '2f08ecd87cdca33a07894397c8d65e41c44cd019'; // a "Merge remote-tracking branch ..." commit on this PR's own branch
+    if (![MAIN_9945, STALE, PR_HEAD].every(has)) return t.skip('NOT CHECKED: the replayed commits are not in this clone');
+    const parent = execFileSync('git', ['rev-parse', `${MAIN_9945}^1`], { cwd: REPO }).toString().trim();
+    const staleBase = execFileSync('git', ['rev-parse', STALE], { cwd: REPO }).toString().trim();
+    assert.equal(rename.mainlineParentBase(staleBase, MAIN_9945), parent, 'a mainline merge over a stale base takes its first parent');
+    assert.equal(rename.mainlineParentBase(parent, MAIN_9945), null, 'no newer parent: the resolved base stands');
+    assert.equal(rename.mainlineParentBase(staleBase, PR_HEAD), null, 'control: a PR-head merge keeps the resolved base, so its own mentions still count');
+  });
+
+  it('control: the judge uses the mainline parent when it is given one, and says so', () => {
+    const head = require('child_process').execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO }).toString().trim();
+    const v = rename.judge(() => ({ ref: 'origin/main', mergeBase: head }), () => head);
+    assert.equal(v.state, 'checked');
+    assert.deepEqual(v.bad, []);
+    assert.match(v.base, /^HEAD\^1 \(/);
+    assert.equal(rename.judge(() => ({ ref: 'origin/main', mergeBase: head }), () => null).base, 'origin/main');
+  });
+
   it('control: a new mention fails, in a new file and in a file whose count rises', () => {
     const text = `see https://${OLD}.com/x\n`;
     assert.equal(rename.countMentions(text, config), 1);
