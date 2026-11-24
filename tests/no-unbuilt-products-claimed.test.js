@@ -99,6 +99,9 @@ const ALLOWLIST = {
   ],
   'website/app/components/site-nav.ts': [
     { includes: 'notifyTopic: "pentest",', reason: 'notify-me topic id for the not-available pen testing list, not copy' },
+    { includes: '{ label: "Pen testing", href: "/coming#pen-testing"', reason: 'Coming-next menu row, labelled Planned, not scheduled' },
+    { includes: 'title: "Pen testing, consent first",', reason: 'Coming-next featured card for a product that has not opened; its text says one email when it opens' },
+    { includes: 'href: "/coming#pen-testing",', reason: 'link to the coming page anchor, not copy' },
   ],
   'website/app/lib/notify-store.js': [
     { includes: "const VALID_TOPICS = new Set(['pentest', 'gluecron']);", reason: 'topic id for the "Penetration Testing — not available" notify-me list (gluecron is the Gluecron door); stores emails, sells nothing' },
