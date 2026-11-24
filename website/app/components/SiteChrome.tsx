@@ -3,6 +3,7 @@
 import { usePathname } from "next/navigation";
 import Navbar from "./Navbar";
 import Footer from "./Footer";
+import type { ServerSalesState } from "../lib/sales-state";
 
 /**
  * The site shell, rendered once from app/layout.tsx. Every public page gets
@@ -32,8 +33,8 @@ export function SiteHeader() {
   return <Navbar />;
 }
 
-export function SiteFooter() {
+export function SiteFooter({ salesState }: { salesState: ServerSalesState }) {
   const pathname = usePathname();
   if (bare(pathname)) return null;
-  return <Footer stackBar={!underAny(pathname, NO_STACK_PREFIXES)} />;
+  return <Footer stackBar={!underAny(pathname, NO_STACK_PREFIXES)} salesState={salesState} />;
 }
