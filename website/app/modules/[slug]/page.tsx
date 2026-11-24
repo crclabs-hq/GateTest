@@ -170,6 +170,7 @@ export default async function ModulePage({ params }: PageParams) {
           { name: pretty },
         ]}
         hero={{
+          scene: "security",
           badge: comingSoon ? "Not available" : mod.category.title,
           title: pretty,
           lede: mod.description,

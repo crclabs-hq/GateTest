@@ -32,7 +32,8 @@ export function SceneImage({
       alt={describe || !s.decorative ? s.alt : ""}
       fill
       sizes={sizes}
-      priority={priority}
+      preload={priority}
+      fetchPriority={priority ? "high" : undefined}
       style={{ objectPosition: s.focal }}
     />
   );

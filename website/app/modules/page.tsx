@@ -53,6 +53,7 @@ export default function ModulesIndexPage() {
       <MarketingPage
         breadcrumbs={[{ name: "Home", path: "/" }, { name: "Modules" }]}
         hero={{
+          scene: "platform",
           badge: `${total} modules`,
           title: <>{total} checks, one gate, one decision.</>,
           lede: "Security, supply chain, accessibility, performance, infrastructure and AI-written-code checks run in one scan and report in one place.",

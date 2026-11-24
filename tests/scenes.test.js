@@ -83,6 +83,8 @@ describe('scene components', () => {
   it('the hero image is the LCP: SceneHero asks for priority, SceneBand stays lazy', () => {
     assert.match(read('SceneHero.tsx'), /<SceneBackdrop[^>]*\bpriority\b/);
     assert.doesNotMatch(read('SceneBand.tsx'), /\bpriority\b\s*[/>]/);
+    assert.match(read('SceneImage.tsx'), /preload=\{priority\}/);
+    assert.match(read('SceneImage.tsx'), /fetchPriority=\{priority \? "high"/);
     assert.match(read('SceneImage.tsx'), /\bfill\b/);
     assert.match(read('SceneImage.tsx'), /\bsizes=/);
   });

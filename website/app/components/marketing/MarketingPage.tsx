@@ -7,6 +7,9 @@ import { FREE_SCAN_HREF, FREE_SCAN_LABEL } from "@/app/components/ScanCta";
 import { BuyLink, PriceNote } from "@/app/components/BuyLink";
 import { CHECKS, CORPUS_SIZE, QUICK_CHECKS } from "../home/home-data";
 import { ReportVisual } from "./visuals";
+import { Atmosphere, type AtmosphereVariant } from "../visual/Atmosphere";
+import { SceneBackdrop } from "../visual/SceneBackdrop";
+import type { SceneKey } from "../visual/scenes";
 
 /**
  * The one page template for the product and solution family (Sweep A,
@@ -40,6 +43,8 @@ export interface MarketingPageProps {
     buy?: Buy;
     /** A real product visual. Defaults to the real NodeGoat report. */
     visual?: ReactNode;
+    /** The photographic scene behind the hero (mood imagery only; the product visual stays real). Without one the hero gets the atmosphere layer. */
+    scene?: SceneKey;
   };
   /** Figures on one plate. Defaults to the generated platform counts. */
   proof?: { figures: Fig[]; source?: ReactNode } | false;
@@ -52,7 +57,7 @@ export interface MarketingPageProps {
    * "Pay per scan" line; pass `buy` to name another product, or `buy: false`
    * for a page whose product is not sold (an item that is only coming).
    */
-  closing?: { title: string; body?: ReactNode; primary?: Cta; secondary?: Cta; buy?: Buy | false; priceTier?: string };
+  closing?: { scene?: SceneKey | false; title: string; body?: ReactNode; primary?: Cta; secondary?: Cta; buy?: Buy | false; priceTier?: string };
 }
 
 export function defaultProofFigures(): Fig[] {
@@ -76,9 +81,10 @@ function Actions({ primary, secondary, buy }: { primary?: Cta; secondary?: Cta; 
 }
 
 /** A heading block for a section a page adds itself; pair with <Block>. */
-export function Block({ id, title, lede, children }: { id?: string; title: ReactNode; lede?: ReactNode; children?: ReactNode }) {
+export function Block({ id, title, lede, children, atmosphere = "glow" }: { id?: string; title: ReactNode; lede?: ReactNode; children?: ReactNode; atmosphere?: AtmosphereVariant | false }) {
   return (
-    <section id={id} className="mk-sec" style={{ scrollMarginTop: 96 }}>
+    <section id={id} className="mk-sec atm-host" style={{ scrollMarginTop: 96 }}>
+      {atmosphere && <Atmosphere variant={atmosphere} />}
       <div className="mk-in">
         <h2 className="mk-sec-h">{title}</h2>
         {lede && <p className="mk-sec-p">{lede}</p>}
@@ -99,6 +105,7 @@ export function MarketingPage({ breadcrumbs, hero, proof, features, children, fa
       )}
 
       <header className="mk-hero">
+        {hero.scene ? <SceneBackdrop scene={hero.scene} priority side="wash" /> : <Atmosphere variant="contour" />}
         <div className="mk-in">
           <nav className="mk-crumbs" aria-label="Breadcrumb">
             <ol>
@@ -123,7 +130,8 @@ export function MarketingPage({ breadcrumbs, hero, proof, features, children, fa
       </header>
 
       {figures && (
-        <section className="mk-proof" aria-label="By the numbers">
+        <section className="mk-proof atm-host" aria-label="By the numbers">
+          <Atmosphere variant="glow" />
           <div className="mk-in">
             <div className="mk-glass mk-proof-plate">
               {figures.map((f, i) => (
@@ -139,7 +147,7 @@ export function MarketingPage({ breadcrumbs, hero, proof, features, children, fa
       )}
 
       {features && (
-        <Block title={features.title} lede={features.lede}>
+        <Block title={features.title} lede={features.lede} atmosphere="grid">
           <div className="mk-glass mk-feat" data-cols={features.cols === 2 ? "2" : "3"}>
             {features.items.map((f) => (
               <div key={f.title}>
@@ -168,6 +176,7 @@ export function MarketingPage({ breadcrumbs, hero, proof, features, children, fa
       )}
 
       <section className="mk-close" aria-label="Get started">
+        {closing?.scene === false ? <Atmosphere variant="streaks" /> : <SceneBackdrop scene={closing?.scene ?? "verify"} side="center" motion="still" />}
         <div className="mk-in">
           <h2 className="mk-sec-h">{closing?.title ?? "See what your repository says."}</h2>
           <p className="mk-sec-p">{closing?.body ?? "Paste a repository address and read the three-state report: what passed, what was found, and what could not be checked."}</p>

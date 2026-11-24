@@ -27,7 +27,7 @@
 
 /* hero */
 .mk-hero {
-  position: relative; overflow: hidden; border-bottom: 1px solid var(--rule);
+  position: relative; isolation: isolate; overflow: hidden; border-bottom: 1px solid var(--rule);
   background:
     radial-gradient(900px 520px at 88% 30%, color-mix(in srgb, var(--blue-mark) 24%, transparent) 0, transparent 62%),
     radial-gradient(700px 420px at 0% 0%, color-mix(in srgb, var(--blue) 16%, transparent) 0, transparent 62%),
@@ -93,6 +93,9 @@
 
 /* sections */
 .mk-sec { padding: clamp(56px, 8vw, 112px) 0 0; }
+/* alternate sections mirror their glow, so the page does not repeat one light */
+.mk-sec:nth-of-type(even) > .atm { transform: scaleX(-1); }
+.mk-sec .mk-in, .mk-proof .mk-in { position: relative; z-index: 1; }
 .mk-sec-h {
   margin: 0; font-weight: 600; letter-spacing: -0.03em; line-height: 1.08; font-size: clamp(30px, 3.6vw, 52px); text-wrap: balance; max-width: 18em;
   background: var(--g-text); -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent; padding-bottom: 0.06em;
@@ -163,9 +166,11 @@ a.mk-card:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
 
 /* closing */
 .mk-close {
+  position: relative; isolation: isolate; overflow: hidden;
   margin-top: clamp(64px, 9vw, 120px); padding: clamp(56px, 8vw, 104px) 0; text-align: center; border-top: 1px solid var(--rule);
   background: radial-gradient(900px 420px at 50% 100%, color-mix(in srgb, var(--blue-mark) 26%, transparent) 0, transparent 66%), var(--ground-deep);
 }
+.mk-close .mk-in { position: relative; z-index: 1; }
 .mk-close .mk-sec-h { margin: 0 auto; }
 .mk-close .mk-sec-p { margin: 18px auto 0; }
 .mk-close .mk-acts { justify-content: center; }
