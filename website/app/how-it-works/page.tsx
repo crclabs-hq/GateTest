@@ -1,7 +1,6 @@
 import Link from "next/link";
 import ArchitectureDiagram from "../components/howitworks/ArchitectureDiagram";
 import FlywheelTable from "../components/howitworks/FlywheelTable";
-import CostTrendChart from "../components/howitworks/CostTrendChart";
 import ModuleGrid from "../components/howitworks/ModuleGrid";
 import TierTable from "../components/howitworks/TierTable";
 import { MODULE_CATEGORIES, totalModuleCount } from "../components/howitworks/modules-data";
@@ -188,16 +187,15 @@ export default function HowItWorksPage() {
         <FlywheelTable />
 
         <div className="card mt-10 p-4 sm:p-6">
-          <h3 className="text-base font-semibold text-foreground mb-2">Cost trend as recipes accumulate</h3>
+          <h3 className="text-base font-semibold text-foreground mb-2">Recipes replay without an AI call</h3>
           <p className="text-sm text-foreground-secondary mb-4 max-w-2xl leading-relaxed">
             When the AI layer solves something and the diff is small and templatey, the
             <code className={`mx-1 ${CODE}`}>auto-distill</code>
             step can record a recipe in your local store. A recipe replays — with no AI call at all — once
             it has been confirmed enough times to be promoted to stable; an unproven patch never auto-applies.
-            The chart below is the design goal: repeat shapes stop reaching the AI layer, so the paid share
-            falls as promoted recipes accumulate.
+            Repeat shapes therefore stop reaching the AI layer. We publish no cost curve until the recipe-hit
+            rate is measured on real runs.
           </p>
-          <CostTrendChart />
         </div>
       </Section>
 

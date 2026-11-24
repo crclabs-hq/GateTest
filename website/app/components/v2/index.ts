@@ -9,7 +9,6 @@ export { Rail, STAGES } from "./Rail";
 export { Numbers } from "./Numbers";
 export { Faq } from "./Faq";
 export { Pricing } from "./Pricing";
-export { Artifacts } from "./Artifacts";
 export { Section } from "./Section";
 export { Card } from "./Card";
 export { Terminal } from "./Terminal";
