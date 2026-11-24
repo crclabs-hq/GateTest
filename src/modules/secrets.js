@@ -290,7 +290,14 @@ const PASSPHRASE_SLOT_WORDS = new Set(['password', 'passwd', 'pwd', 'pw', 'pass'
 // A UI-copy slot (`create_api_key`, `api_key_label`) or the copy map holding it (`FOO_COPY`): the slot, never the value alone.
 const COPY_SLOT_LEAD_WORDS = new Set(['create', 'new', 'add', 'get', 'generate', 'copy', 'show', 'your', 'enter', 'revoke', 'rotate', 'delete', 'remove', 'view', 'manage', 'edit', 'update', 'regenerate', 'reveal', 'paste']);
 const COPY_SLOT_TRAIL_WORDS = new Set(['label', 'hint', 'title', 'copy', 'text', 'message', 'placeholder', 'description', 'help', 'cta']);
-const COPY_MAP_NAME_RE = /(?:COPY|LABELS|MESSAGES|STRINGS|TEXT|I18N)$/i;
+// Stated limit: a passphrase made only of ordinary message words under a verb-led slot
+// (`your_api_key`, `new_api_key`) is accepted; a bare `apiKey` slot never is.
+const COPY_MAP_LAST_WORDS = new Set(['copy', 'labels', 'messages', 'strings', 'text', 'i18n']);
+/** Is the LAST WORD of the object name (split on `_`, `$`, camelCase) a copy-map word? `CONTEXT` and `pretext` are not. */
+const isCopyMapName = (name) => {
+  const w = String(name).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean);
+  return w.length > 0 && COPY_MAP_LAST_WORDS.has(w[w.length - 1].toLowerCase());
+};
 const MAP_OPEN_RE = /(?:^|[\s,(])([A-Za-z_$][\w$]*)\s*(?::[^=]*)?=\s*\{\s*$/;
 // A slot that names a MESSAGE for a person (`InvalidProviderToken`), not a credential slot.
 const MESSAGE_LEAD_WORDS = new Set(['invalid', 'expired', 'missing', 'bad', 'unknown', 'unexpected', 'wrong', 'failed', 'rejected', 'denied']);
@@ -1253,7 +1260,7 @@ class SecretsModule extends BaseModule {
     if (words.length > 1 && (COPY_SLOT_LEAD_WORDS.has(words[0]) || COPY_SLOT_TRAIL_WORDS.has(words[words.length - 1]))) return true;
     // `const API_KEY_COPY = { apiKey: "..." }`: the map opens earlier on this very line.
     const inline = MAP_OPEN_RE.exec(String(sameLinePrefix).replace(/\{[^{}]*$/, '{'));
-    if (inline !== null && COPY_MAP_NAME_RE.test(inline[1]) && /\{[^{}]*$/.test(sameLinePrefix)) return true;
+    if (inline !== null && isCopyMapName(inline[1]) && /\{[^{}]*$/.test(sameLinePrefix)) return true;
     let depth = 0;
     for (let k = i - 1; k >= 0 && k >= i - 200; k--) {
       const line = lines[k];
@@ -1263,7 +1270,7 @@ class SecretsModule extends BaseModule {
       }
       if (depth < 0) {
         const open = MAP_OPEN_RE.exec(line);
-        return open !== null && COPY_MAP_NAME_RE.test(open[1]);
+        return open !== null && isCopyMapName(open[1]);
       }
     }
     return false;

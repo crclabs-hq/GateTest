@@ -82,6 +82,20 @@ describe('API Key pattern: an English sentence value is not a key', () => {
     assert.equal(await fires('const OTHER = {\n  apiKey: "I am the one",\n}\n'), true);
   });
 
+  it('FIRES: an object name that merely ends in the letters of a copy word (CONTEXT, pretext)', async () => {
+    assert.equal(await fires('const CONTEXT = { apiKey: "let me in" }\n'), true);
+    assert.equal(await fires('const CONTEXT = {\n  apiKey: "let me in",\n}\n'), true);
+    assert.equal(await fires('const context = { api_key: "let me in" }\n'), true);
+    assert.equal(await fires('const pretext = {\n  api_key: "let me in",\n}\n'), true);
+    assert.equal(await fires('const textbox = { apiKey: "let me in" }\n'), true);
+    assert.equal(await fires('const newer_api_key = "let me in"\n'), true);
+  });
+
+  it('QUIET: whole-word copy names, camelCase and snake', async () => {
+    assert.equal(await fires('const settingsText = { apiKey: "Your API key" }\n'), false);
+    assert.equal(await fires('const BILLING_LABELS = {\n  apiKey: "Your API key",\n}\n'), false);
+  });
+
   it('FIRES: the same sentences in Python and YAML (a .env file is flagged as tracked regardless of value, so it proves nothing here)', async () => {
     assert.equal(await fires('api_key = "let me in"\n', 'app/a.py'), true);
     assert.equal(await fires('API_KEY = "you are not allowed"\n', 'app/a.py'), true);
