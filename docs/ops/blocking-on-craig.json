@@ -2067,6 +2067,80 @@
       "where": "merjax.com ccantynz/gatetest Settings, Secrets",
       "priority": 2,
       "done": false
+    },
+    {
+      "id": "marketplace-request-publish-2026-11-24",
+      "title": "GitHub Marketplace: press 'Request publish' (needs GitHub's sudo passkey)",
+      "since": "2026-11-24",
+      "unblocks": "Listing the GitHub App on the Marketplace. The App passed an end-to-end scan of a private repo on 2026-11-24, everything else is ready, and the live listing copy was corrected 2026-11-24 (detailed description 1911 chars, under GitHub's 2000 limit). An agent cannot do the passkey step.",
+      "step": "At github.com/marketplace/gatetest-hq/edit confirm with the sudo passkey and press Request publish.",
+      "where": "github.com/marketplace/gatetest-hq/edit",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "marketplace-no-slop-line-copy-2026-11-24",
+      "title": "Decide: the No-Slop Gate line is left out of the live Marketplace detailed description",
+      "since": "2026-11-24",
+      "unblocks": "Brand copy call (Boss Rule 8). Adding the No-Slop Gate line takes the live detailed description to about 2151 chars, over GitHub's 2000 limit, so the live text omits it. integrations/marketplace/listing.md keeps it because tests/no-slop-gate-surfaces.test.js requires it.",
+      "step": "Reply: keep it omitted on the live listing (default), or name a line to cut so it fits in 2000 chars.",
+      "where": "Reply in the session",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "advisory-status-blocking-secret-2026-11-24",
+      "title": "Decide: a repo with no paid plan gets 'success (advisory)' even with a blocking secret",
+      "since": "2026-11-24",
+      "unblocks": "Product decision. In the 2026-11-24 private-repo E2E the commit status 'gatetest / scan' read success (advisory) while the comment flagged line 4 of src/config.js as a blocking secret. Advisory mode is by design for unpaid repos; whether a secret should turn the status red regardless is yours.",
+      "step": "Reply: keep advisory for all findings, or fail the status on secrets even without a plan.",
+      "where": "Reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "wordpress-org-upload-0-1-1-2026-11-24",
+      "title": "Upload the WordPress plugin 0.1.1 zip to wordpress.org",
+      "since": "2026-11-24",
+      "unblocks": "GateTest in the wordpress.org plugin directory. Supersedes the 1.61.1 route in wordpress-org-submit: 0.1.1 is GPLv2-or-later with honest claims (plugin PR 10335, armed).",
+      "step": "After 10335 merges, upload gatetest-health-check-0.1.1.zip (sha256 e7ee1047...; the lead hands you the file, built by the plugin's versioned zip script) at wordpress.org/plugins/developers/add/ and submit for review.",
+      "where": "https://wordpress.org/plugins/developers/add/",
+      "priority": 3,
+      "done": false,
+      "after": [
+        "wordpress-org-submit"
+      ]
+    },
+    {
+      "id": "vercel-github-app-uninstall-2026-11-24",
+      "title": "Uninstall the Vercel GitHub App (closing the Vercel account does not remove it)",
+      "since": "2026-11-24",
+      "unblocks": "No retired host keeps read access to repos. The App may still be installed at github.com/settings/installations/140636561.",
+      "step": "Open that page, check it is Vercel, and Uninstall.",
+      "where": "github.com/settings/installations/140636561",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "retire-davenroe-github-mirror-2026-11-24",
+      "title": "Retire the DavenRoe GitHub mirror or webhook",
+      "since": "2026-11-24",
+      "unblocks": "You said DavenRoe now uses only Merjax, but its GitHub repo ccantynz-alt/DavenRoe still sends push events, so GitHub-side activity keeps running for a platform that left GitHub.",
+      "step": "Delete the webhook (or archive the mirror) on ccantynz-alt/DavenRoe, or tell the lead to.",
+      "where": "github.com/ccantynz-alt/DavenRoe settings",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "rotate-dead-box-github-token-2026-11-24",
+      "title": "Optional: rotate or remove the dead box GITHUB_TOKEN (KI 112)",
+      "since": "2026-11-24",
+      "unblocks": "Hygiene only. Callbacks now use the GitHub App installation token (PR 10342), so the old token on the box is unused; a follow-up still has resolveGithubToken preferring it in two files until the lead lands the fix.",
+      "step": "Remove GITHUB_TOKEN from the secrets panel at /admin/secrets, or revoke the token on GitHub, once the follow-up lands.",
+      "where": "gatetest.io /admin/secrets",
+      "priority": 3,
+      "done": false,
+      "after": []
     }
   ]
 }
