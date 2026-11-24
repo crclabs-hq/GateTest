@@ -52,6 +52,18 @@ function readDeclaredDeps(pkgDir) {
 
 const IMPORT_RE = /(?:^|\n)\s*(?:import\s+.*?from\s+|(?:const|let|var)\s+.*?=\s*require\s*\(\s*)['"]([^'"]+)['"]/g;
 
+// One definition of "erased at build time" (rules 1 and 4): `import type`,
+// `export type ... from`, or a braced import whose every specifier is `type X`.
+// A mixed `{ type X, y }` still emits a runtime import, so it is NOT type-only.
+function isTypeOnlyImport(lineText) {
+  const t = String(lineText || '');
+  if (/^\s*(?:import|export)\s+type\b/.test(t)) return true;
+  const m = /^\s*import\s+(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\b/.exec(t);
+  if (!m || /^\s*import\s+[\w$]+\s*,/.test(t)) return false;
+  const specs = m[1].split(',').map((x) => x.trim()).filter(Boolean);
+  return specs.length > 0 && specs.every((x) => /^type\s+\S/.test(x));
+}
+
 // ─── module ────────────────────────────────────────────────────────────────
 
 class MonorepoConstraints extends BaseModule {
@@ -131,10 +143,14 @@ class MonorepoConstraints extends BaseModule {
           if (!target || target === source) continue;
           const targetName = target.name || target.rel;
 
-          // Rule 1: apps/* → apps/* is forbidden
+          // Rule 1: apps/* → apps/* is forbidden. A type-only import is erased
+          // at build time (the tRPC `import type { AppRouter }` client pattern).
           if (source.layer === 'apps' && target.layer === 'apps') {
+            if (isTypeOnlyImport(lineText)) continue;
             issueCount++;
-            result.addCheck(`monorepo-constraints:cross-app:${rel}:${specifier}`, false, {
+            // Keyed on the resolved target app's directory, not the package
+            // scope, so a workspace scope rename (@vapron -> @tallrig) keeps ids.
+            result.addCheck(`monorepo-constraints:cross-app:${rel}:${path.posix.basename(target.rel)}`, false, {
               severity: 'error',
               message: `${source.rel} imports directly from ${target.rel} — cross-app imports forbidden. Move shared code to packages/.`,
               file: rel,
@@ -163,7 +179,7 @@ class MonorepoConstraints extends BaseModule {
           // `import type` is erased at runtime: the MODULE_NOT_FOUND rule 4
           // warns about cannot happen (apollo-server's plugin-response-cache
           // imports only a type from @apollo/cache-control-types, 2026-09-05).
-          const typeOnly = /^\s*import\s+type\b/.test(lineText);
+          const typeOnly = isTypeOnlyImport(lineText);
 
           // Rule 3 (objective, any layer): a relative path that walks into a
           // sibling workspace member bypasses that member's public surface —
