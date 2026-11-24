@@ -45,7 +45,7 @@ export function countryFaq(data: Country): { q: string; a: string }[] {
     },
     {
       q: "Where does GateTest run?",
-      a: "As a GitHub App on every push and pull request, from the command line with npx, in a VS Code extension, as an MCP server for AI agents, in GitLab, CircleCI and Bitbucket pipelines, and on Merjax repositories you connect.",
+      a: "As a GitHub App on every push and pull request, from the command line with npx, in a VS Code extension, as an MCP server for AI agents, in GitLab, CircleCI and Bitbucket pipelines, and in the CI workflow of a Merjax repository (the one-click Merjax connect is not open yet).",
     },
     {
       q: `Does GateTest make a ${data.name} team compliant with ${data.primaryRegulation}?`,

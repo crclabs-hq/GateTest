@@ -191,7 +191,7 @@ export default async function CountryPage({ params }: PageParams) {
       <HomeWhere>
         <Runs />
       </HomeWhere>
-      <div className="hm-in"><p className="hm-note">Using Merjax? Connect a Merjax repository the same way: <a href={MERJAX_URL} rel="noopener noreferrer">merjax.com</a>.</p></div>
+      <div className="hm-in"><p className="hm-note">Using Merjax? Run the CLI in your repository's CI workflow today; the one-click connect is not open yet (<a href="/connect/merjax">status</a>). Host: <a href={MERJAX_URL} rel="noopener noreferrer">merjax.com</a>.</p></div>
 
       <section className="atm-host fc-sec fc-obl" aria-labelledby="fc-built">
         <Atmosphere variant="contour" />
