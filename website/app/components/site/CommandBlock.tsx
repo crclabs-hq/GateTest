@@ -22,7 +22,7 @@ export default function CommandBlock({
 }) {
   return (
     <div className="mb-2 flex items-start justify-between gap-3 rounded-lg border border-panel-border bg-panel px-4 py-3">
-      <code className="min-w-0 whitespace-pre-wrap break-all font-[var(--font-mono)] text-xs text-panel-foreground sm:text-sm">
+      <code className="min-w-0 overflow-x-auto whitespace-pre font-[var(--font-mono)] text-xs text-panel-foreground sm:text-sm">
         {prompt && <span className="select-none text-panel-muted" aria-hidden="true">$ </span>}
         {command}
       </code>

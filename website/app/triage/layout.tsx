@@ -16,6 +16,8 @@ export const metadata: Metadata = withDefaultOgImage({
     "deploy skew",
     "GateTest triage",
   ],
+  // A staff-run tool, linked from nowhere and not in the sitemap: reachable, not indexed.
+  robots: { index: false, follow: true },
   alternates: {
     canonical: "/triage",
   },
