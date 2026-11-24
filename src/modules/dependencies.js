@@ -13,7 +13,7 @@
  *   - typosquats of popular npm / PyPI names (offline, dated list)
  *   - lockfile drift (package.json vs package-lock.json / yarn.lock / pnpm-lock.yaml)
  *   - malware-shaped install scripts in packages already in node_modules
- *     (OSV `MAL-` advisories are matched by src/modules/cve-feed.js, which is NOT registered, so they are not checked)
+ *     (OSV `MAL-` advisories are matched by src/modules/cve-feed.js, which is registered)
  *
  * Zero dependencies, zero network calls (nothing is installed or executed). This is pattern + heuristic only —
  * the paid-for network CVE lookups are the `security` module's job.
@@ -27,6 +27,7 @@ const { failureDetails } = require('../core/diagnostic');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const BaseModule = require('./base-module');
+const { parseBunLock } = require('../core/lockfiles/bun-lock');
 const { checkTyposquat } = require('../core/supply-chain/typosquat');
 const { scanInstallScripts } = require('../core/supply-chain/install-scripts');
 const { npmLockDrift, yarnLockDrift, pnpmLockDrift } = require('../core/supply-chain/lockfile-drift');
@@ -126,7 +127,7 @@ class DependenciesModule extends BaseModule {
   _discoverManifests(projectRoot) {
     const out = [];
     const candidates = [
-      { file: 'package.json', kind: 'npm', lockfiles: ['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb'] },
+      { file: 'package.json', kind: 'npm', lockfiles: ['package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb'] },
       { file: 'requirements.txt', kind: 'pip' },
       { file: 'Pipfile', kind: 'pipenv', lockfiles: ['Pipfile.lock'] },
       { file: 'pyproject.toml', kind: 'pyproject', lockfiles: ['poetry.lock', 'uv.lock'] },
@@ -686,8 +687,12 @@ class DependenciesModule extends BaseModule {
       }
       for (const f of found) this._reportDrift(f, file, manifest, result);
     }
-    if (!any && fs.existsSync(path.join(projectRoot, 'bun.lockb'))) {
-      result.addCheck('dependencies:lockfile-drift:not-checked:bun.lockb', true, { severity: 'info', file: 'bun.lockb', message: 'lockfile drift: not checked for bun.lockb (binary lockfile)' });
+    if (!any) {
+      for (const [bun, why] of [['bun.lock', 'drift is not computed for bun lockfiles'], ['bun.lockb', 'binary lockfile']]) {
+        if (fs.existsSync(path.join(projectRoot, bun))) {
+          result.addCheck(`dependencies:lockfile-drift:not-checked:${bun}`, true, { severity: 'info', file: bun, message: `lockfile drift: not checked for ${bun} (${why})` });
+        }
+      }
     }
   }
 
@@ -734,7 +739,9 @@ class DependenciesModule extends BaseModule {
   _checkLockfile(manifest, projectRoot, result) {
     if (!manifest.lockfiles || manifest.lockfiles.length === 0) return;
     const found = manifest.lockfiles.some((lf) => fs.existsSync(path.join(projectRoot, lf)));
-    if (!found) {
+    if (found) {
+      this._checkBunLockReadable(projectRoot, result);
+    } else {
       this._absence(result, this._cfg, `dependencies:no-lockfile:${manifest.kind}:${manifest.rel}`, {
         severity: 'warning',
         file: manifest.rel,
@@ -742,6 +749,19 @@ class DependenciesModule extends BaseModule {
         suggestion: `Generate and commit a lockfile so every CI run uses the same versions.`,
       }, 'lockfile', manifest.lockfiles);
     }
+  }
+
+  /** A present bun.lock that cannot be read is not checked; it is never "no lockfile" and never a pass. */
+  _checkBunLockReadable(projectRoot, result) {
+    const full = path.join(projectRoot, 'bun.lock');
+    if (!fs.existsSync(full)) return;
+    const lock = parseBunLock(fs.readFileSync(full, 'utf-8'));
+    if (lock.ok) return;
+    result.addCheck('dependencies:lockfile:not-checked:bun.lock', false, failureDetails(`bun.lock NOT checked: ${lock.reason}`, lock.diagnostic, {
+      severity: 'info',
+      notChecked: true,
+      file: 'bun.lock',
+    }));
   }
 }
 

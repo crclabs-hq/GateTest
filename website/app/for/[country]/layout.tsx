@@ -29,10 +29,9 @@ export async function generateMetadata({ params }: LayoutParams): Promise<Metada
   if (!data) {
     return { title: "Country not found — GateTest" };
   }
-  const stackHint = data.popularStack.slice(0, 2).join("/");
-  const title = `GateTest for ${data.name} — ${data.primaryRegulation} compliance, ${stackHint} stack`;
+  const title = `GateTest for ${data.name} — ${data.primaryRegulation} compliance`;
   const description = truncate(
-    `${MODULE_COUNT} GateTest modules built for ${data.name} dev shops — catches the technical findings ${data.primaryRegulation} auditors look for across ${data.popularStack.slice(0, 3).join(", ")}.`,
+    `${MODULE_COUNT} GateTest modules built for ${data.name} dev shops — catches the technical findings ${data.primaryRegulation} auditors look for.`,
     160,
   );
   const canonical = `/for/${data.slug}`;
