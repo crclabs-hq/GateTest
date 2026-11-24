@@ -118,6 +118,7 @@ const freeSuite = require("@/app/lib/free-suite") as {
   FREE_SUITE_LABEL: string;
   FREE_SUITE_TIER: string;
   FREE_SUITE_MAX_FILES: number;
+  emptyRunReasonOf: (r: unknown) => "busy" | "budget" | null;
   isFreeSuiteSource: (path: string) => boolean;
   tallyBands: (findings: PreviewFinding[]) => BandCounts;
   describeFreeRun: (
@@ -332,6 +333,7 @@ export async function POST(req: NextRequest) {
           fileContents,
           token,
           deadlineMs: startedAt + ENGINE_BUDGET_MS,
+          interactive: true,
           onModuleEnd: (result: ModuleResultEnvelope) => {
             send("module:end", {
               name: result.name,
@@ -350,6 +352,12 @@ export async function POST(req: NextRequest) {
         });
         // A file the host refused is unread, never clean (read-coverage.js).
         const judged = withReadCoverage(engine, readCoverage);
+        // A run that scanned nothing is never a result: the visitor is told so, with a retry (scan-error.js `busy`).
+        if (freeSuite.emptyRunReasonOf(engine)) {
+          console.warn(`[playground/stream] ${owner}/${repo}: not checked, ${freeSuite.emptyRunReasonOf(engine)}: no module ran`);
+          send("error", scanError.scanErrorEvent("busy"));
+          return;
+        }
         const { modules, totalIssues } = engine;
 
         // What ran is read from the run: the locked list, the counts and the

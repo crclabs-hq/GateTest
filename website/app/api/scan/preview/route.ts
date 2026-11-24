@@ -43,6 +43,7 @@ const freeSuite = require("@/app/lib/free-suite") as {
   FREE_SUITE_LABEL: string;
   FREE_SUITE_TIER: string;
   FREE_SUITE_MAX_FILES: number;
+  emptyRunReasonOf: (r: unknown) => "busy" | "budget" | null;
   isFreeSuiteSource: (path: string) => boolean;
   tallyBands: (findings: PreviewFinding[]) => Record<SeverityBand, number>;
 };
@@ -215,6 +216,7 @@ export async function POST(req: NextRequest) {
       fileContents,
       token,
       deadlineMs: deadline,
+      interactive: true,
     });
   } catch (err) {
     console.error("[api/scan/preview] PREVIEW_ENGINE_FAILED:", err instanceof Error ? err.message : String(err));
@@ -236,6 +238,22 @@ export async function POST(req: NextRequest) {
   // `engine: "runTier"` says which engine ran.
   // A file the host refused is unread, never clean: the verdict says so.
   scanResult = withReadCoverage(scanResult, readCoverage);
+  // A run that scanned nothing is never `ok: true` with zero findings: that reads as a clean repo (doctrine 1).
+  const emptyReason = freeSuite.emptyRunReasonOf(scanResult);
+  if (emptyReason) {
+    console.warn(`[api/scan/preview] ${owner}/${repo}: not_checked (${emptyReason}) after ${Date.now() - startTime}ms`);
+    return NextResponse.json(
+      {
+        ok: false,
+        code: "not_checked",
+        reason: emptyReason,
+        message: `Not checked: nothing was scanned because our scanners are busy. Try again in a minute, or run it locally: ${LOCAL_CLI}`,
+        checked: "not_checked",
+        durationMs: Date.now() - startTime,
+      },
+      { status: 503, headers: { "Retry-After": "30" } }
+    );
+  }
   const findings: PreviewFinding[] = freeSuiteResultFindings(scanResult);
   const counts = freeSuite.tallyBands(findings);
   const blocking = counts.blocking;
