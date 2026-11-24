@@ -3,8 +3,7 @@
 import { useState } from "react";
 import { CLI_QUICK_COMMAND, INSTALL_SCRIPT_CMD, distribution } from "@/app/lib/distribution";
 import Link from "next/link";
-import { siteUrl, badgeUrl as badgeUrlFor } from "@/app/lib/site-url";
-import { withRef } from "@/app/lib/attribution";
+import { badgeImageUrl, badgeMarkdown as badgeEmbedMarkdown } from "@/app/lib/badge-embed";
 import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
 import { FindingWrong } from "@/app/components/FindingWrong";
@@ -113,8 +112,8 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
     const slug = /^[\w.-]+\/[\w.-]+$/.test(fromResult) ? fromResult : fromUrl;
     return /^[\w.-]+\/[\w.-]+$/.test(slug) ? slug : null;
   })();
-  const badgeImage = repoSlug ? badgeUrlFor(`/badge/${repoSlug}.svg`) : "";
-  const badgeMarkdown = repoSlug ? `[![GateTest](${badgeImage})](${withRef(siteUrl(`/score/${repoSlug}`), "badge")})` : "";
+  const badgeImage = repoSlug ? badgeImageUrl(repoSlug) : "";
+  const badgeMarkdown = repoSlug ? badgeEmbedMarkdown(repoSlug) : "";
   const hasErrors = result.findings?.some((f) => f.severity === "error");
   const issueCount = result.total ?? 0;
   // A preview the budget cut short: the engine's sentence, never "[PASS]" or
@@ -242,7 +241,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
           <p className="text-sm text-muted mb-4">{result.nextStep?.message}</p>
           <SalesGate closed={<SalesClosedNote className="mb-4" />}>
             <div className="mb-3">
-              <Link href="/#pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
+              <Link href="/pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
                 See full results — from $29 →
               </Link>
             </div>
@@ -263,7 +262,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
           <p className="text-sm text-muted mb-4">
             {modulesRunLabel} checked. Full scan ($99) runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
           </p>
-          <Link href="/#pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
+          <Link href="/pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
             Run full scan — $99 →
           </Link>
         </div>
@@ -278,7 +277,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
           <p className="text-sm text-muted mb-4">
             Scan + Fix ($199) opens a pull request with fixes written, pair-reviewed, and regression-tested. You review, you merge.
           </p>
-          <Link href="/#pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
+          <Link href="/pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
             Fix these issues — Scan + Fix $199 →
           </Link>
         </div>

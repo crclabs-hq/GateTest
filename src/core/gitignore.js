@@ -31,7 +31,7 @@ const { safeReadFile } = require('./safe-fs');
 // machine-wide .gitignore. Customer can never override (no point: scanning
 // .git/HEAD generates noise nobody wants).
 // One definition of what a walk skips (src/core/walk-excludes.js).
-const { WALK_EXCLUDE_SET: HARD_SKIP_DIRS, SECRET_SCAN_INCLUDES } = require('./walk-excludes');
+const { WALK_EXCLUDE_SET: HARD_SKIP_DIRS, SECRET_SCAN_INCLUDES, isSourceNamedDir } = require('./walk-excludes');
 
 /**
  * Compile one gitignore line into a regex matcher.
@@ -156,8 +156,9 @@ function buildIgnoreMatcher(root, { admitHardSkip = [] } = {}) {
   return function matches(relativePath, isDir = false) {
     // Hard skips win — a customer can't .gitignore-negate node_modules back in
     const segs = relativePath.split('/');
-    for (const seg of segs) {
-      if (HARD_SKIP_DIRS.has(seg) && !admitHardSkip.includes(seg)) return true;
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      if (HARD_SKIP_DIRS.has(seg) && !admitHardSkip.includes(seg) && !isSourceNamedDir(segs.slice(0, i), seg)) return true;
     }
     // Dotfiles at any depth — gitignore-style we already auto-skip dot-dirs
     // in the walker, but a stray dotfile (e.g. `.envrc`) we leave to the
@@ -299,7 +300,7 @@ function getScanIgnoreMatcher(root, { agentFiles = false } = {}) {
     if (!isDir && isEnvContractFile(relativePath)) return false;
     if (gitignoreMatches(relativePath, isDir)) return true;
     const segs = String(relativePath).replace(/\\/g, '/').split('/');
-    return segs.some(isBuildOutputSegment);
+    return segs.some((s, i) => isBuildOutputSegment(s) && !isSourceNamedDir(segs.slice(0, i), s));
   };
   _scanMatcherCache.set(key, matcher);
   return matcher;
