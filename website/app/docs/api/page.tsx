@@ -42,6 +42,11 @@ const curlFullIdem = `curl -X POST ${SITE_URL}/api/v1/scan \\
     "tier": "full"
   }'`;
 
+// An illustrative partial run: the suite size is the generated Full suite, 28 of
+// them deferred by the budget. Nothing here is a measurement.
+const EXAMPLE_DEFERRED = 28;
+const EXAMPLE_RAN = HOSTED_FULL_SCAN_MODULES - EXAMPLE_DEFERRED;
+
 const scanReadExample = `{
   "id": "scn_abc123",
   "status": "completed",
@@ -52,11 +57,11 @@ const scanReadExample = `{
   "checked": "partial",
   "partial": {
     "status": "PARTIAL",
-    "ran": 61,
-    "intended": 89,
-    "deferred": 28,
+    "ran": ${EXAMPLE_RAN},
+    "intended": ${HOSTED_FULL_SCAN_MODULES},
+    "deferred": ${EXAMPLE_DEFERRED},
     "seconds": 240,
-    "sentence": "◐ Partial: 61 of 89 modules ran and none blocked; 28 never started before the 240s budget ran out — this is not a pass."
+    "sentence": "◐ Partial: ${EXAMPLE_RAN} of ${HOSTED_FULL_SCAN_MODULES} modules ran and none blocked; ${EXAMPLE_DEFERRED} never started before the 240s budget ran out — this is not a pass."
   }
 }`;
 
