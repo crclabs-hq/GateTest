@@ -7,13 +7,13 @@
  * Embeddable badge available at /api/score?owner=X&repo=Y&format=badge
  */
 import Link from "next/link";
-import { notFound } from "next/navigation";
 import { cache } from "react";
+import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import { SITE_URL, siteUrl } from "@/app/lib/site-url";
 import { GLUECRON_DOOR_PATH } from "@/app/lib/gluecron-door";
 import { publicScoreFor, noPublicScore } from "@/app/lib/public-score";
-import { canonicalScanHost, SCAN_HOSTS } from "@/app/lib/scan-history-store";
+import { canonicalScanHost, repoUrlFor, SCAN_HOSTS } from "@/app/lib/scan-history-store";
 import PageHero from "../../../components/site/PageHero";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { validName, supportedHost, scanTarget } = require("../../parse-repo") as {
@@ -114,7 +114,6 @@ function GradeRing({ score, grade, color }: { score: number; grade: string; colo
 
 // A well-formed owner and repo: the characters a git host allows in a name, 1-100 long, never `.` or `..`.
 // Anything else (an encoded path, markup, a very long string) is a 404, not a page that prints it back.
-// A name that passes this but exceeds its own host's limits reaches the "invalid" state below.
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 const isName = (v: string) => NAME.test(v) && v !== "." && v !== "..";
 
@@ -126,8 +125,10 @@ export default async function ScorePage({
   searchParams: Promise<{ host?: string | string[] }>;
 }) {
   const { owner, repo } = await params;
-  if (!isName(owner) || !isName(repo)) notFound();
   const { host: hostParam } = await searchParams;
+  // A name no git host allows is a 404, never a page that prints it back (hosts differ in their limits, so the
+  // per-host check below still decides the finer cases).
+  if (!isName(owner) || !isName(repo)) notFound();
   const hostRaw = Array.isArray(hostParam) ? hostParam[0] : hostParam;
   const host = hostRaw === undefined ? "github.com" : supportedHost(hostRaw);
   // The name is judged by its host's limits (GitHub's when the host is unknown), so an unsupported host
@@ -143,6 +144,10 @@ export default async function ScorePage({
   const hostLabel = host === "merjax.com" ? "Merjax" : "GitHub";
 
   const hasScore = data.score !== null;
+  // The free scan reads public github.com repositories only, so the link is built for the page's own
+  // host (never a github.com URL for a repository on another host) and is left out where it cannot read it.
+  const pageHost = canonicalScanHost(host || "github.com");
+  const freeScanUrl = pageHost === "github.com" ? repoUrlFor(pageHost, `${owner}/${repo}`) : null;
   const tierLabel: Record<string, string> = {
     quick: "Quick Scan ($29)",
     full: "Full Scan ($99)",
@@ -266,12 +271,23 @@ export default async function ScorePage({
             <p className="text-foreground-secondary mb-8 [overflow-wrap:anywhere]">
               There is no public score for {owner}/{repo}. Scores are shown only for public repositories that GateTest has scanned; a private repository&apos;s results are never shown here.
             </p>
-            <a
-              href={cta.href}
-              className="btn-cta inline-block px-8 py-3"
-            >
-              {cta.scanLabel}
-            </a>
+            {/* The free scan, started for this repository: nothing here is for sale, so no pricing link.
+                A repository on another host goes to that host's own door (scanTarget), never to a scan that cannot start. */}
+            {freeScanUrl ? (
+              <Link
+                href={`/playground?repo=${encodeURIComponent(freeScanUrl)}`}
+                className="btn-cta inline-block px-8 py-3"
+              >
+                Scan this repo free →
+              </Link>
+            ) : (
+              <a
+                href={cta.href}
+                className="btn-cta inline-block px-8 py-3"
+              >
+                {cta.scanLabel}
+              </a>
+            )}
           </div>
         )}
         <p className="mt-8 text-center text-sm text-muted">

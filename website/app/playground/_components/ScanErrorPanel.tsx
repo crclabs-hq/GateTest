@@ -6,7 +6,7 @@ import { CLI_QUICK_COMMAND } from "@/app/lib/distribution";
 
 /**
  * A free-scan error (docs/onboarding-audit/05-synthesis.md §3 Errors, §7
- * PR 3): one sentence and its code under `role="alert"`, then one next step.
+ * PR 3): one plain sentence under `role="alert"` (the code is a data attribute for tests, never printed), then one next step.
  * The sentence comes from lib/scan-error.js by code, so no server string and
  * no raw JSON is ever rendered here.
  *
@@ -39,7 +39,6 @@ export function ScanErrorPanel({
         <p className="text-sm text-foreground">
           <StateGlyph state={view.glyph} label={view.sentence} className="items-start" />
         </p>
-        <p className="font-mono text-xs text-muted">code: {view.code}</p>
       </div>
       {(view.local || (view.retry && onRetry)) && (
         <div className="space-y-2">
@@ -57,7 +56,7 @@ export function ScanErrorPanel({
             <button
               type="button"
               onClick={onRetry}
-              className="btn-secondary min-h-9 px-4 py-2 rounded-xl text-sm font-semibold"
+              className="btn-secondary min-h-11 px-5 py-2.5 rounded-xl text-sm font-semibold"
             >
               Try again
             </button>
