@@ -105,7 +105,7 @@ const OPTIONAL = [
   "GATETEST_STATUS_TOKEN", "CONTROL_AUDIT_KEY",
   "GATETEST_SECRETS_MASTER_KEY_NEXT",
   // The sales switch (lib/sales-pause.js) — listed so the panel shows and sets it.
-  "GATETEST_SALES_PAUSED",
+  "GATETEST_SALES_PAUSED", "GATETEST_AI_MODE",
   // Added 2026-10-01: read through an injected `env` object or platformEnv(),
   // which the drift test could not see until then — TALLRIG_PUSH_SECRET was
   // read in production and listed nowhere.
@@ -138,6 +138,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_CONSOLE", why: "set to 1 to serve the Mission Control console at /admin (the legacy admin moves to /admin/legacy); unset or anything else keeps the legacy admin and 404s the console routes (ADR-008)" },
   { name: "GATETEST_SHARE_SIGNING_KEY", why: "signs playground share links; unset, a key derived from SESSION_SECRET signs them" },
   { name: "GATETEST_SALES_PAUSED", why: "the sales switch: paid checkout is CLOSED unless this is exactly 0 — unset keeps every paid plan off sale (Craig 2026-10-01)" },
+  { name: "GATETEST_AI_MODE", why: "set to byok to declare server AI off on purpose (customers bring their own key): with no server key the health check reads not-checked instead of down; unset or anything else keeps a missing key a failure" },
   { name: "TALLRIG_PUSH_KEY_ID", why: "pairs with TALLRIG_PUSH_SECRET — when set, a Tallrig push whose X-Tallrig-Key-Id differs is refused (key rotation)" },
   { name: "TALLRIG_API_KEY", why: "Tallrig platform mail transport bearer (MAIL_PROVIDER=tallrig) — falls back to TALLRIG_API_TOKEN when unset" },
   { name: "MAIL_PROVIDER", why: "which service sends e-mail: 'resend' or 'tallrig' — unset sends through Resend while RESEND_API_KEY is set" },
