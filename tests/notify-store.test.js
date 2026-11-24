@@ -247,7 +247,7 @@ describe('the removal fixture: a signup goes in, and a removal takes it out', ()
 });
 
 describe('every topic can be added and removed (the five /coming lists included)', () => {
-  const TOPICS = ['pentest', 'gluecron', 'exploit-proof', 'detonation', 'server-shield', 'threat-intel', 'assurance-modes'];
+  const TOPICS = ['pentest', 'gluecron', 'exploit-proof', 'detonation', 'server-shield', 'threat-intel', 'assurance-modes'];  // retired-ok: the stored notify-topic id
 
   test('VALID_TOPICS is exactly the known set', () => {
     assert.deepStrictEqual([...Store.VALID_TOPICS].sort(), [...TOPICS].sort());

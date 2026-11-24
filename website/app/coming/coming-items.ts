@@ -104,7 +104,7 @@ export const COMING_ITEMS: readonly ComingItem[] = [
     will: [
       "GateTest will watch public advisories, exploited-vulnerability lists, malicious-package records, security research and breach reports, and turn what matters into reviewable candidates: a proposed rule, a patch alert or an indicator of compromise.",
       "No candidate will ship on a model's say-so. It becomes a rule only through the gate every rule passes: a control pair, then the real-world corpus, then independent review.",
-      "Two numbers will keep it honest: the time from disclosure to a rule shipped, and the precision of the candidates.",
+      "Two numbers will be published: the time from disclosure to a rule shipped, and the precision of the candidates.",
     ],
     groundwork:
       "Our own scans already feed per-rule counts back into precision, and the live vulnerability check already reads a public advisory feed at scan time.",

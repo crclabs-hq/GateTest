@@ -6,7 +6,7 @@ import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { NPM_CLI_URL } from "@/app/lib/distribution";
 import NotifySignup from "../components/NotifySignup";
 import { COMING_ITEMS, SHIPPED_RECENTLY } from "./coming-items";
-import heroGate from "./hero-gate.jpg";
+const HERO_GATE = "/images/coming/hero-gate.jpg";
 import "./coming.css";
 
 export const metadata: Metadata = contentMetadata({
@@ -22,13 +22,11 @@ export default function ComingPage() {
     <main className="cm">
       <NonceScript
         type="application/ld+json"
-        dangerouslySetInnerHTML={{
-          __html: jsonLd(breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "Coming next" }])),
-        }}
+        dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "Coming next" }])) }} /* gluecron:allow-static-scan — ld+json built from constant literals; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */
       />
 
-      <header className="cm-hero">
-        <Image src={heroGate} alt="" fill priority sizes="100vw" className="cm-hero-img" />
+      <section className="cm-hero">
+        <Image src={HERO_GATE} alt="" fill priority sizes="100vw" className="cm-hero-img" />
         <div className="cm-hero-scrim" aria-hidden="true" />
         <div className="cm-wrap cm-hero-copy">
           <p className="cm-eyebrow">Coming next</p>
@@ -46,9 +44,9 @@ export default function ComingPage() {
             </Link>
           </div>
         </div>
-      </header>
+      </section>
 
-      <nav className="cm-wrap cm-jump" aria-label="Jump to an item">
+      <nav className="cm-wrap cm-jump" aria-label="On this page">
         <ul>
           {COMING_ITEMS.map((it) => (
             <li key={it.id}>
