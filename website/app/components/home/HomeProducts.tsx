@@ -20,7 +20,7 @@ export function HomeProducts() {
     { id: "continuous", title: "Continuous", text: "A gate on every push and pull request, across every repository under your organisation.", href: "/github/setup", cta: "Set up the GitHub App", price: `${tierPrice("continuous").replace("/mo", "")} a month for every repository in the organisation` },
     { id: "no-slop", title: "No-Slop Gate", text: "Stops empty stubs, fake success and filler before they merge. Built for code an AI wrote.", href: "/no-slop", cta: "See the rules", price: `${buyPrice(NO_SLOP_TIER).replace("/mo", "")} a month per organisation` },
     { id: "mcp", title: "MCP server", text: `${TOOL_COUNT} tools that let your AI agent scan, explain, fix and verify its own work.`, href: "/mcp", cta: "Add it to your agent", price: `Free on your machine. Hosted, ${tierPrice("mcp").replace("/mo", "")} a month` },
-    { id: "cli", title: "CLI", text: "One command on your machine or in any pipeline. Open source, and it runs offline.", href: "/developers", cta: "Read the docs", mono: CLI_QUICK_COMMAND },
+    { id: "cli", title: "CLI", text: "One command on your machine or in any pipeline. Free to run yourself, and it runs offline.", href: "/developers", cta: "Read the docs", mono: CLI_QUICK_COMMAND },
     { id: "signed", title: "Signed reports", text: "Every JSON report carries its provenance and a signature, so anyone can check it was not edited.", href: "/developers", cta: "Verify a report", mono: "gatetest verify-report <file>" },
   ];
   return (

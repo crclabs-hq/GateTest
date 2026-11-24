@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { heroTarget, heroTargetFor, HERO_EXAMPLES } from "../lib/hero-target";
-import { GLUECRON_DOOR_PATH } from "../lib/gluecron-door";
+import { GLUECRON_DOOR_PATH } from "../lib/gluecron-door"; // retired-ok: compatibility module name
 import { appInstallUrl } from "../lib/github-app-permissions";
 import { CLI_QUICK_COMMAND } from "../lib/distribution";
 import { copyToClipboard } from "./CopyButton";
@@ -144,7 +144,7 @@ export function HeroInstall() {
 
   return (
     <div className="hm-install">
-      <Link href={GLUECRON_DOOR_PATH} className="v2-btn hm-install-btn hm-install-merjax" data-install="merjax">Connect Merjax</Link>
+      <Link href={GLUECRON_DOOR_PATH} className="v2-btn hm-install-btn hm-install-merjax" data-install="merjax">Connect Merjax</Link>{/* retired-ok: GLUECRON_DOOR_PATH is the compatibility constant name */}
       <a href={appInstallUrl()} className="v2-btn hm-install-btn" data-install="github">Install the GitHub App</a>
       <span className="hm-install-cmd">
         <code className="v2-mono">{CLI_QUICK_COMMAND}</code>

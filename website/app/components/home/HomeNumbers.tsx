@@ -17,7 +17,7 @@ import { proof, QUICK_CHECKS, TESTS_PASSING, SCAN_SECONDS, PACKAGE_MB, NODE_MAJO
 export function HomeNumbers() {
   const p = proof.package;
   const figures: { big: string; text: string; src: string }[] = [
-    { big: String(QUICK_CHECKS), text: `checks in the quick suite, ${siteStats.suites.full} in the full suite`, src: "site-stats.json" },
+    { big: String(QUICK_CHECKS), text: `checks in the quick suite, ${siteStats.suites.full} in the engine's full suite`, src: "site-stats.json" },
     { big: `${SCAN_SECONDS} s`, text: `to scan NodeGoat's ${proof.scan.files} files, median of ${proof.scan.durationRuns} runs`, src: "home-proof.json" },
     { big: String(p.runtimeDependencies), text: `runtime dependencies${p.installScripts ? "" : ", and no install scripts"}`, src: "package.json" },
     { big: p.license, text: "license. Read every rule before you run it", src: "package.json" },

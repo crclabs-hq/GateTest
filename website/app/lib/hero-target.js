@@ -86,8 +86,8 @@ function heroTarget(raw) {
   return { kind: 'site', target: url.href, href: `/web?url=${encodeURIComponent(url.href)}` };
 }
 
-// A Merjax (or legacy gluecron.com) address anywhere in what was typed.
-const MERJAX_ADDRESS = /(^|\/\/|@)(www\.)?(merjax|gluecron)\.com([/:]|$)/i;
+// A Merjax (or legacy gluecron.com) address anywhere in what was typed. (retired-ok: legacy host)
+const MERJAX_ADDRESS = /(^|\/\/|@)(www\.)?(merjax|gluecron)\.com([/:]|$)/i; // retired-ok: legacy host addresses still accepted
 
 /**
  * The hero's host chooser (Merjax first, GitHub second) on top of `heroTarget`.

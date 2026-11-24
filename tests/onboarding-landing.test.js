@@ -212,7 +212,7 @@ describe('heroTargetFor: Merjax first, GitHub unchanged', () => {
 
   it('a Merjax address in any spelling reaches the score page of that repository', () => {
     for (const input of ['merjax.com/ccantynz/gatetest', 'https://merjax.com/ccantynz/gatetest', 'https://www.merjax.com/ccantynz/gatetest.git',
-      'https://merjax.com/ccantynz/gatetest/pull/3', 'https://gluecron.com/ccantynz/gatetest']) {
+      'https://merjax.com/ccantynz/gatetest/pull/3', 'https://gluecron.com/ccantynz/gatetest']) { // retired-ok: legacy host URL still accepted
       const t = heroTargetFor(input, 'github');
       assert.equal(t.kind, 'merjax-score', input);
       assert.equal(t.target, 'https://merjax.com/ccantynz/gatetest');
@@ -246,12 +246,12 @@ describe('heroTargetFor: Merjax first, GitHub unchanged', () => {
     assert.equal(heroTarget('https://merjax.com/a/b').code, 'other-host');
   });
 
-  it('the hero form wires the chooser: Merjax listed first, Connect Merjax beside the GitHub App, no Gluecron name', () => {
+  it('the hero form wires the chooser: Merjax listed first, Connect Merjax beside the GitHub App, no old host name', () => {
     const src = read('website/app/components/HeroScan.tsx');
     assert.ok(src.indexOf('id: "merjax"') < src.indexOf('id: "github"'), 'Merjax is first in the chooser');
     assert.match(src, /heroTargetFor\(value, host\)/);
     assert.ok(src.indexOf('>Connect Merjax<') < src.indexOf('>Install the GitHub App<'), 'Connect Merjax leads the install row');
-    assert.match(src, /GLUECRON_DOOR_PATH/);
-    assert.ok(!/gluecron\.com|Gluecron/.test(src.replace(/GLUECRON_DOOR\w*/g, '')), 'copy says Merjax');
+    assert.match(src, /GLUECRON_DOOR_PATH/); // retired-ok: compatibility constant name
+    assert.ok(!/gluecron\.com|Gluecron/.test(src.replace(/GLUECRON_DOOR\w*/g, '')), 'copy says Merjax'); // retired-ok: the old name is what this asserts absent
   });
 });
