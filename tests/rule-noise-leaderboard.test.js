@@ -39,7 +39,9 @@ test('GET /api/noise (the Fifty, move 08): worst-first table, sampleSize/candida
 });
 
 test('the leaderboard is reachable from the footer and from /precision', () => {
-  assert.match(read('website/app/components/Footer.tsx'), /href="\/noise"/);
+  // The footer's columns are generated from the header's NAV_MENUS (one definition).
+  assert.match(read('website/app/components/Footer.tsx'), /NAV_MENUS\.map/);
+  assert.match(read('website/app/components/site-nav.ts'), /href: "\/noise"/);
   assert.match(read('website/app/precision/page.tsx'), /href="\/noise"/);
 });
 
