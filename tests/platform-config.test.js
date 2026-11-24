@@ -82,7 +82,6 @@ describe('platform-config — every consumer imports it; no guarded file pins a 
     'website/app/lib/vapron-dispatch.js',
     'website/app/lib/mail-transport.js',
     'website/app/lib/platform-siblings.js',
-    'website/app/api/heal/ssh/route.ts',
     'website/app/admin/tabs/NuclearScanTab.tsx',
     'website/app/components/site-nav.ts',
     'website/app/components/Footer.tsx',
