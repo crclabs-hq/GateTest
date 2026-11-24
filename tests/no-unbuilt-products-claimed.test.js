@@ -92,6 +92,14 @@ const ALLOWLIST = {
   'website/app/modules/[slug]/page.tsx': [
     { includes: 'Want to hear if the penetration-testing product launches?', reason: 'only rendered for the NOT-available category; says the product has not launched' },
   ],
+  'website/app/components/NavComing.tsx': [
+    { includes: '<p className="mega-feature-title">Pen testing, consent first</p>', reason: 'header Coming-next panel: notify-me for a product that has not opened; the next line says one email when it opens' },
+    { includes: 'label="Email me when pen testing opens"', reason: 'notify-me button label for a product that has not opened; says "when it opens"' },
+    { includes: 'recordedText="Recorded. You will get one email when pen testing opens."', reason: 'notify-me confirmation for a product that has not opened' },
+  ],
+  'website/app/components/site-nav.ts': [
+    { includes: 'notifyTopic: "pentest",', reason: 'notify-me topic id for the not-available pen testing list, not copy' },
+  ],
   'website/app/lib/notify-store.js': [
     { includes: "const VALID_TOPICS = new Set(['pentest', 'gluecron']);", reason: 'topic id for the "Penetration Testing — not available" notify-me list (gluecron is the Gluecron door); stores emails, sells nothing' },
   ],
