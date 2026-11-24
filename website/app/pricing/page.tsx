@@ -8,6 +8,7 @@ import { NO_SLOP_GATE_NAME } from "@/app/lib/no-slop-gate-product";
 import { breadcrumbSchema, contentMetadata, jsonLd } from "../lib/seo/schema";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { PaidOnly } from "@/app/components/ScanCta";
+import { readSalesState } from "@/app/lib/sales-state";
 
 /**
  * /pricing — the canonical pricing URL.
@@ -55,7 +56,7 @@ function countWord(n: number): string {
   return COUNT_WORDS[n] ?? String(n);
 }
 
-// Derived from the same TIERS table <V2Pricing /> renders, so the sentence
+// Derived from the same TIERS table <V2Pricing state={readSalesState()} /> renders, so the sentence
 // can never disagree with the table below it (it said "Four" over six rows).
 const ONE_TIME_TIERS = Object.values(TIERS).filter((t) => !t.recurring).length;
 // The No-Slop Gate has its own checkout (per org, key-based), so it is a table
@@ -141,7 +142,7 @@ export default function PricingPage() {
             checkout-tiers.ts source — this page and /preview can never
             disagree on a price. */}
         <Section tight>
-          <V2Pricing />
+          <V2Pricing state={readSalesState()} />
         </Section>
 
         <AfterFree />

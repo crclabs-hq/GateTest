@@ -98,7 +98,7 @@ describe('checkout repoUrl check: before and after', () => {
       it(`refuses ${JSON.stringify(bad)} with the existing validation error, before any Stripe call`, async () => {
         const res = await post({ tier: 'quick', repoUrl: bad });
         assert.equal(res.status, 400);
-        assert.equal(res.body.error, 'A valid GitHub or Merjax repository URL is required');
+        assert.equal(res.body.error, 'A valid Merjax or GitHub repository URL is required');
       });
     }
     it('pin: the check is the strict parser, not a substring', () => {

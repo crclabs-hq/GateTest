@@ -19,7 +19,7 @@
  * logs, history, Referer) and no outcome shown: a leak and a silent failure
  * (PR #6496 review). Without JavaScript the visitor is told so.
  *
- * Rehabilitated 2026-10-15 for /connect/gluecron (onboarding PR 9). It had no
+ * Rehabilitated 2026-10-15 for /connect/merjax (onboarding PR 9). It had no
  * caller before that; the module pages' penetration-testing notice uses mail.
  */
 

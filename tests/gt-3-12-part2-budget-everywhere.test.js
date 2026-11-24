@@ -218,14 +218,21 @@ describe('GT-3.12 part 2 — the playground (stream and non-streaming)', () => {
     assert.equal(full.verdict.score, 100);
   });
 
-  it('the /playground page shows the notice and no grade for a cut run, and drops the "rest are not in the free suite" line that would be false for it', () => {
+  it('the /playground page wires the cut notice and the no-grade ring from the component that decides them (rendered in tests/playground-result-verdict.test.js)', () => {
     const page = read('website/app/playground/page.tsx');
-    assert.match(page, /const resultCut = result && result\.partial && \(result\.partial\.status === "PARTIAL" \|\| result\.partial\.status === "NOT_CHECKED"\) \? result\.partial : null;/);
-    assert.match(page, /\{resultCut && \(\s+<div role="status" data-engine-verdict="cut"[\s\S]*?\{resultCut\.sentence && <p className="text-xs text-muted">\{resultCut\.sentence\}<\/p>\}/);
-    assert.match(page, /\{result\.totalModules && !resultCut \? \(/);
+    const comp = read('website/app/playground/_components/ResultVerdict.tsx');
+    // The page derives both decisions from the one component, never inline.
+    assert.match(page, /const resultCut = result \? cutOf\(result\.partial\) : null;/);
+    assert.match(page, /<VerdictNotices notEngine=\{resultNotEngine\} engineNote=\{result\.engineNote\} cut=\{resultCut\} \/>/);
+    assert.match(page, /<GradeRing\s+grade=\{result\.grade\}\s+score=\{result\.healthScore\}/);
+    // The component keeps the cut statuses and the sentence line.
+    assert.match(comp, /partial\.status === "PARTIAL" \|\| partial\.status === "NOT_CHECKED"/);
+    assert.match(comp, /\{cut\.sentence && <p className="text-xs text-muted">\{cut\.sentence\}<\/p>\}/);
+    // The "N of M modules ran. The rest are not in the free suite" line is the component's, dropped for a cut run (rendered in the verdict test).
+    assert.match(page, /<ModulesRanNote ran=\{result\.freeModules \?\? result\.modules\.length\} total=\{result\.totalModules\} cut=\{resultCut\} suiteLabel=\{FREE_SUITE_LABEL\} \/>/);
+    // CONTROL: the line a full run shows is still there.
+    assert.match(comp, /modules ran\. The rest are not in the \{suiteLabel\}\./);
     assert.match(page, /if \(completed\.partial\?\.sentence\) addLine\("info", completed\.partial\.sentence\);/);
-    // CONTROL: the line a full run shows is still there, and a result with no `partial` is never claimed cut.
-    assert.match(page, /modules ran\. The rest are not in the \{FREE_SUITE_LABEL\}\./);
   });
 });
 
@@ -591,7 +598,7 @@ describe('GT-3.12 part 2 — the paid scan DB branch of /api/scan/status (real h
     const page = read('website/app/scan/status/page.tsx') + read('website/app/scan/status/ScanStatusPanels.tsx'); // the page and the panels it renders
     assert.match(page, /const notRun = cut \? \(scanResult\?\.engineMeta\?\.deferred \?\? \[\]\)\.map\(\(d\) => d\.module\) : \[\];/);
     assert.match(page, /Did not run: \{notRun\.slice\(0, NOT_RUN_LISTED\)\.join\(", "\)\}/);
-    assert.match(page, /Rerun the scan, or contact\{" "\}\s*<a className="underline" href=\{`mailto:\$\{SUPPORT_EMAIL\}`\}>/);
+    assert.match(page, /Rerun the scan, or contact\{" "\}\s*<a href=\{`mailto:\$\{SUPPORT_EMAIL\}`\}>/);
     assert.doesNotMatch(page, /for a refund/, 'no refund promise on the page: refunds are the owner\'s, at the discretion the refund policy states');
     assert.match(page, /\? \(cut \? \(cut\.status === "NOT_CHECKED" \? "Not Checked" : "Partial Scan"\) : "All Clear"\)/, 'All Clear only without a cut');
     assert.doesNotMatch(page, /support@gatetest|Claude|Anthropic/, 'no address literal and no vendor name');

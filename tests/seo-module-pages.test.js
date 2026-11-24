@@ -49,8 +49,11 @@ test("modules/[slug]/page.tsx: exports generateStaticParams + generateMetadata",
 });
 
 test("modules/[slug]/page.tsx: emits FAQPage + SoftwareApplication structured data", () => {
+  // The page hands its FAQ to the shared marketing template, which emits the FAQPage data.
   const src = fs.readFileSync(MODULE_PAGE_PATH, "utf8");
-  assert.match(src, /@type":\s*"FAQPage"/);
+  const template = fs.readFileSync(path.join(path.dirname(MODULE_PAGE_PATH), "..", "..", "components", "marketing", "MarketingPage.tsx"), "utf8");
+  assert.match(src, /faq=\{faqs\}/);
+  assert.match(template, /faqSchema\(faq\)/);
   assert.match(src, /@type":\s*"SoftwareApplication"/);
 });
 

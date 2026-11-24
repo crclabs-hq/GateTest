@@ -7,6 +7,7 @@
 const { EventEmitter } = require('events');
 const fs = require('fs');
 const path = require('path');
+const { BoundedLru } = require('./bounded-lru');
 const { repoRelative, toPosix } = require('./repo-path');
 const { historyGate } = require('./git-history');
 const { NO_MODULE_RAN } = require('./history-checks');
@@ -170,10 +171,14 @@ const HEAVY_MODULES = new Set(['mutation', 'e2e', 'visual', 'visualRegression', 
  * scoring asks for it, then reuses for subsequent lookups. Shared
  * across all TestResult instances in a single run via the runner.
  */
+const SOURCE_CACHE_MAX_ENTRIES = 20000;
+const SOURCE_CACHE_MAX_CHARS = 32 * 1024 * 1024; // characters of file text kept (one-byte strings: about this many bytes)
+
 class SourceCache {
   constructor(projectRoot) {
     this.projectRoot = projectRoot || process.cwd();
-    this.cache = new Map();
+    // Bounded: the hosted engine child has a 512 MB heap. A re-read after eviction returns the same text.
+    this.cache = new BoundedLru({ maxEntries: SOURCE_CACHE_MAX_ENTRIES, maxWeight: SOURCE_CACHE_MAX_CHARS, weigh: (v) => (typeof v === 'string' ? v.length : 1) });
   }
 
   read(filePath) {
@@ -282,9 +287,17 @@ class TestResult {
     // one defect two blocking units, so a failing rollup is a note: it keeps
     // the count visible and never adds a blocker (report honesty, 2026-10-31).
     if (!passed && details.rollup === true) severity = Severity.INFO;
+    let severityFloor = null;
     // Only a failing error/warning is re-levelled; an info note stays a note.
     if (!passed && this._severityOverride && (severity === Severity.ERROR || severity === Severity.WARNING)) {
       severity = this._severityOverride;
+      // Doctrine 16: a protected family is never below warning, whatever the
+      // config says. The family list has one home (rule-standing.js).
+      const family = _ruleStanding ? _ruleStanding.protectedFamilyFor({ module: this.module }) : null;
+      if (family && severity === Severity.INFO) {
+        severity = Severity.WARNING;
+        severityFloor = `modules.${this.module}.severity "info" raised to warning: protected family "${family}" is never below warning`;
+      }
     }
 
     // Field-measured demotion (the Fifty, move 08): applied here — the one
@@ -373,6 +386,10 @@ class TestResult {
       wouldBlock: wouldBlockFinding({ severity, confidence, passed }, this._blockThreshold),
     };
     if (demotedBy) check.demotedBy = demotedBy;
+    if (severityFloor) {
+      check.severityFloor = severityFloor;
+      if (typeof check.message === 'string') check.message += ` [${severityFloor}]`;
+    }
     // ADR-021: stamp the rule's standing after `severity` and `wouldBlock`
     // are final; under enforcement (Stage 1) the one decision lowers a
     // finding of a rule that has not earned blocking, or labels it as
@@ -1210,14 +1227,14 @@ class GateTestRunner extends EventEmitter {
       // the gate blocks: zero work is never a pass (Doctrine #1).
       const loadFailure = this._loadFailures && this._loadFailures.get(name);
       const message = loadFailure
-        ? `Module "${name}" could not be loaded (${loadFailure}) — nothing was checked`
+        ? `Module "${name}" ${loadFailure} — NOT CHECKED, nothing was checked`
         : `Module "${name}" not registered — nothing was checked`;
       result.start();
       result.addCheck('module:not-registered', false, { severity: 'error', message });
       result.fail(message);
       // A load failure is the module crashing before it began: same NOT CHECKED
       // plumbing (console, JSON notCheckedModules, SARIF), and the gate closes.
-      if (loadFailure) result.crashed = true;
+      if (loadFailure) { result.crashed = true; result.loadFailed = true; }
       this.emit('module:end', result);
       return result;
     }
@@ -1673,7 +1690,14 @@ class GateTestRunner extends EventEmitter {
     const passed = this.results.filter(r => r.status === 'passed');
     const failed = this.results.filter(r => r.status === 'failed');
     // Modules that threw: named NOT CHECKED beside the verdict. They close the gate like any failed module.
-    const notCheckedModules = failed.filter(r => r.crashed === true).map(r => ({ module: r.module, error: String(r.error) }));
+    // A module whose file would not load never ran: it is listed (`loadFailed`) and closes the gate, but is
+    // not one of the "N modules" that ran (modules.total / modules.failed below).
+    const notCheckedModules = failed.filter(r => r.crashed === true).map(r => ({
+      module: r.module,
+      error: String(r.error),
+      ...(r.loadFailed === true ? { loadFailed: true } : {}),
+    }));
+    const notLoadedCount = notCheckedModules.filter(m => m.loadFailed === true).length;
     const skipped = this.results.filter(r => r.status === 'skipped');
     // Modules that could not look here (not_checked, not "nothing of this kind"): named beside the verdict so a
     // clean run that skipped one is never read as "everything passed" (Doctrine 1 and 6).
@@ -2162,10 +2186,11 @@ class GateTestRunner extends EventEmitter {
       flaky,
       flake,
       modules: {
-        total: this.results.length,
+        total: this.results.length - notLoadedCount,
         passed: passed.length,
-        failed: failed.length,
+        failed: failed.length - notLoadedCount,
         skipped: skipped.length,
+        notLoaded: notLoadedCount,
       },
       checks: {
         total: totalChecks,
