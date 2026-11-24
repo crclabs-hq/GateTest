@@ -50,30 +50,27 @@ const VERIFIED = [
 ];
 const VERIFIED_401 = VERIFIED.map((l) => l.replace('a.status || 401', '401'));
 
-async function fires(body, name) { return (await findings(routes(body, name))).length; }
-
 describe('authBypass: a named bearer middleware called `guard` (#23574)', () => {
   it('QUIET: `guard` verifies the Authorization header and returns 401 on failure', async () => {
-    assert.equal(await fires(VERIFIED_401), 0);
+    const f = await findings(routes(VERIFIED_401));
+    assert.equal(f.length, 0, dump(f));
   });
   it('QUIET: the same middleware named `requireTallrigToken` (the name is not the verdict)', async () => {
-    assert.equal(await fires(VERIFIED_401, 'requireTallrigToken'), 0);
+    const f = await findings(routes(VERIFIED_401, 'requireTallrigToken'));
+    assert.equal(f.length, 0, dump(f));
   });
   it('QUIET: bracket header read, awaited verifier, braced return', async () => {
-    assert.equal(await fires([
+    const f = await findings(routes([
       "    const v = await checkBearer(req.headers['authorization'], token);",
       '    if (!v.ok) { return res.status(401).end(); }',
       '    next();',
-    ]), 0);
+    ]));
+    assert.equal(f.length, 0, dump(f));
   });
 
   const FIRING = {
-    'the verdict is computed and never acted on': [
-      '    const a = tallrigAuth(req.headers.authorization, token);', '    next();'],
     'the failure branch only logs, then next()': [
       '    const a = tallrigAuth(req.headers.authorization, token);', "    if (!a.ok) { console.log('bad'); }", '    next();'],
-    'header presence only, one argument': [
-      '    const h = String(req.headers.authorization);', '    if (!h) return res.status(400).end();', '    next();'],
     'an early conditional `return next()` before the check': [
       '    if (req.query.skip) return next();',
       '    const a = tallrigAuth(req.headers.authorization, token);',
@@ -102,9 +99,63 @@ describe('authBypass: a named bearer middleware called `guard` (#23574)', () => 
   };
   for (const [why, body] of Object.entries(FIRING)) {
     it(`FIRES: ${why}`, async () => {
-      assert.equal(await fires(body), 1);
+      const f = await findings(routes(body));
+      assert.equal(f.length, 1, dump(f));
     });
   }
+
+  it('FIRES: the verdict is computed but never acted on', async () => {
+    const f = await findings(routes([
+      '    const a = tallrigAuth(req.headers.authorization, token);',
+      '    next();',
+    ]));
+    assert.equal(f.length, 1, dump(f));
+  });
+
+  it('FIRES: the failure branch calls next() and lets the request through', async () => {
+    const f = await findings(routes([
+      '    const a = tallrigAuth(req.headers.authorization, token);',
+      '    if (!a.ok) { log(a.error); }',
+      '    next();',
+    ]));
+    assert.equal(f.length, 1, dump(f));
+  });
+
+  it('FIRES: header presence only (nothing compares it to a secret)', async () => {
+    const f = await findings(routes([
+      '    const h = String(req.headers.authorization);',
+      '    if (!h) return res.status(400).end();',
+      '    next();',
+    ]));
+    assert.equal(f.length, 1, dump(f));
+  });
+
+  it('FIRES: the header is only logged', async () => {
+    const f = await findings(routes([
+      '    const a = logHeader(req.method);',
+      '    if (!a) return res.status(400).end();',
+      '    next();',
+    ]));
+    assert.equal(f.length, 1, dump(f));
+  });
+
+  it('FIRES: a parser handed a scheme literal verifies nothing (presence only)', async () => {
+    const f = await findings(routes([
+      "    const t = extractToken(req.headers.authorization, 'Bearer');",
+      '    if (!t) return res.status(401).end();',
+      '    next();',
+    ]));
+    assert.equal(f.length, 1, dump(f));
+  });
+
+  it('FIRES: a parser handed an options object verifies nothing (presence only)', async () => {
+    const f = await findings(routes([
+      '    const t = parse(req.headers.authorization, {strict:false});',
+      '    if (!t) return res.status(401).end();',
+      '    next();',
+    ]));
+    assert.equal(f.length, 1, dump(f));
+  });
 
   it('QUIET: the guard is the only argument before an inline handler', async () => {
     const f = await findings([
@@ -151,7 +202,8 @@ describe('authBypass: a refusal status taken from the verdict, and a handler tha
     ['res.status(a.status || 401)', '    if (!a.ok) return res.status(a.status || 401).end();'],
   ]) {
     it(`QUIET: named guard denying with ${label}`, async () => {
-      assert.equal(await fires([...VERDICT, stmt, '    next();']), 0);
+      const f = await findings(routes([...VERDICT, stmt, '    next();']));
+      assert.equal(f.length, 0, dump(f));
     });
     it(`QUIET: inline handler denying with ${label}`, async () => {
       assert.equal(await fireCount(inline([...VERDICT, stmt])), 0);
@@ -170,7 +222,8 @@ describe('authBypass: a refusal status taken from the verdict, and a handler tha
   };
   for (const [label, rest] of Object.entries(FIRING)) {
     it(`FIRES: named guard, ${label}`, async () => {
-      assert.equal(await fires([...VERDICT, ...rest, '    next();']), 1);
+      const f = await findings(routes([...VERDICT, ...rest, '    next();']));
+      assert.equal(f.length, 1, dump(f));
     });
     it(`FIRES: inline handler, ${label}`, async () => {
       assert.equal(await fireCount(inline([...VERDICT, ...rest])), 1);
