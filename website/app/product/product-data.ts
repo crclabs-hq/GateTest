@@ -3,7 +3,6 @@ import {
   HOSTED_FULL_SCAN_MODULES,
   HOSTED_FORENSIC_SCAN_MODULES,
   HOSTED_QUICK_TIER_MODULES,
-  FULL_SCAN_MODULES,
 } from "@/app/lib/module-count";
 
 /**
@@ -150,7 +149,7 @@ export const PRODUCTS: ProductDef[] = [
       { h: "Modules that execute your code", p: "The hosted scan does not run a customer's own code. Those modules run through the command line or the Action in your CI." },
     ],
     faq: [
-      { q: "Why not all of the modules?", a: `Some modules need a deployed site, a headless browser or your own test suite. Full Scan runs the ${HOSTED_FULL_SCAN_MODULES} that apply to a repository. The engine's full suite on the command line runs ${FULL_SCAN_MODULES}.` },
+      { q: "Why not all of the modules?", a: `Some modules need a deployed site, a headless browser or your own test suite. Full Scan runs the ${HOSTED_FULL_SCAN_MODULES} that apply to a repository; the rest run through the command line or the Action in your CI.` },
       { q: "Will it flood me with old findings?", a: "On the command line a baseline records today's findings so a gate fails only on new ones. A hosted report lists everything it finds, located." },
       { q: "How do I know the rules are accurate?", a: "Precision is measured on pinned third-party repositories and published on the precision page, including the rules that fire too often." },
       { q: "What does the AI do in a scan?", a: "Nothing in the default scan; the checks are deterministic and reproducible. A model writes patches only on the fix tiers." },

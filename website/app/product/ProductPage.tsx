@@ -44,7 +44,7 @@ function Schema({ p }: { p: ProductDef }) {
   return (
     <>
       {[breadcrumbSchema(crumbs), product, faqSchema(p.faq)].map((o, i) => (
-        <NonceScript key={i} type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(o) }} />
+        <NonceScript key={i} type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(o) }} /* gluecron:allow-static-scan — ld+json built from constant product data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */ />
       ))}
     </>
   );

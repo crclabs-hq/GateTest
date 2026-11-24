@@ -30,7 +30,7 @@ export default function ProductIndex() {
     <main className="hm pt">
       <NonceScript
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "Product" }])) }}
+        dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: "Product" }])) }} /* gluecron:allow-static-scan — ld+json built from constant product data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */
       />
       <section className="pt-index-head" aria-labelledby="pt-h1">
         <SceneBackdrop scene="product" priority side="start" />
