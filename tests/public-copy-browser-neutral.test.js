@@ -92,11 +92,6 @@ const GLOBAL_ALLOW = [];
 const PER_FILE_ALLOW = {
   // The customer's own e2e stack, named as what we ingest — not our plumbing.
   'website/app/components/HomeKills.tsx': ['Cypress/Playwright suites'],
-  // A dated measurement record: the comment documents HOW the 44-dropped-
-  // frames number was measured (iPad Pro 11 emulation, 2.5s scroll). Naming
-  // the instrument is part of the record; rewriting it falsifies evidence
-  // (same principle as the Sync Rule's "never rewrite dated evidence").
-  'website/app/preview/_components/LiveRun.tsx': ['an iPad Pro 11 (WebKit) with Playwright'],
 };
 
 function walk(dir, out = []) {
@@ -127,7 +122,6 @@ describe('website copy is browser-tooling-neutral', () => {
       'website/app/how-it-works/page.tsx',
       'website/app/components/howitworks/modules-data.ts',
       'website/app/components/HomeKills.tsx',
-      'website/app/preview/_components/LiveRun.tsx',
       'website/app/web/page.tsx',
       'website/app/lib/support/copy.js',
       'website/app/lib/mcp-remote-core.cjs',

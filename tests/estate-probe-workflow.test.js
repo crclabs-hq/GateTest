@@ -5,7 +5,7 @@
 // =============================================================================
 // GT-0.1 (2026-10-26) merged readiness-probe.yml, empire-smoke.yml and
 // medic-heartbeat.yml - 144 scheduled runs a day on the shared Gluecron lane -
-// into ONE run every 30 minutes (48 a day). The merge is only safe if no probe
+// into ONE run (every 30 minutes, 48 a day, until 2026-11-24; every 3 hours, 8 a day, since). The merge is only safe if no probe
 // lost a side effect and no probe's failure can hide the next one, so this file
 // pins both, each rule as a predicate so the control can run it on a mutated
 // copy of the real file (Doctrine #3: a probe that reports silence needs its
@@ -160,6 +160,7 @@ describe('the scheduled-run diet (GT-0.1)', () => {
     assert.equal(runsPerDay('*/30 * * * *'), 48);
     assert.equal(runsPerDay('13,43 * * * *'), 48);
     assert.equal(runsPerDay('11,41 * * * *'), 48);
+    assert.equal(runsPerDay('11 */3 * * *'), 8);
     assert.equal(runsPerDay('0 * * * *'), 24);
     assert.equal(runsPerDay('20 2 * * *'), 1);
     assert.equal(runsPerDay('0 8 * * 1'), 1 / 7);
@@ -168,10 +169,10 @@ describe('the scheduled-run diet (GT-0.1)', () => {
     assert.throws(() => runsPerDay('* * * *'), /five-field/);
   });
 
-  it('flywheel-train is daily, estate-probe is every 30 minutes, docker-build is not scheduled', () => {
+  it('flywheel-train is daily, estate-probe is every 3 hours, docker-build is not scheduled', () => {
     const s = schedulesByFile();
     assert.deepEqual(s['flywheel-train.yml'].map(runsPerDay), [1]);
-    assert.deepEqual(s['estate-probe.yml'].map(runsPerDay), [48]);
+    assert.deepEqual(s['estate-probe.yml'].map(runsPerDay), [8]);
     assert.equal(s['docker-build.yml'], undefined);
   });
 
