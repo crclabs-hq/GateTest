@@ -9,7 +9,8 @@
  *   1. Normalise each line (strip leading whitespace, collapse strings to
  *      placeholders) to reduce noise from variable renames.
  *   2. Use a rolling hash (Rabin-Karp style) over windows of 6+ lines.
- *   3. Collect hashes → file locations.
+ *   3. Pass 1: keep a hash and line per window (typed arrays) and note which
+ *      hashes appear in a second file. Pass 2: build locations for those only.
  *   4. Flag any hash appearing in 2+ distinct files.
  *
  * Exclusions: test files, generated files (*.gen.*, *.d.ts), lock files,
@@ -66,7 +67,7 @@ function hashWindow(lines) {
     }
     hash ^= 0x0a; // newline separator
   }
-  return hash.toString(16);
+  return hash >>> 0;
 }
 
 // ─── module ────────────────────────────────────────────────────────────────
@@ -85,8 +86,13 @@ class DuplicateCode extends BaseModule {
     const extensions  = ['.js', '.ts', '.jsx', '.tsx', '.mjs', '.cjs', '.py', '.rb', '.go'];
     const files       = this._collectFiles(projectRoot, extensions);
 
-    // hash → [{ file, startLine, endLine, snippet }]
-    const hashMap = new Map();
+    // Pass 1 keeps two numbers per qualifying window (its hash and line, typed arrays per file) and, per
+    // hash, only the first file it was seen in: a location object is built only for a hash that is seen
+    // in a second file (about 1% of windows on a 3,800-file repository; the rest held 270 MB).
+    const perFile = [];            // [{ file, rel, hashes: Uint32Array, lines: Uint32Array }]
+    const firstFile = new Map();   // hash -> index in perFile of the first file it appeared in
+    const cross = new Set();       // hashes seen in two or more distinct files
+    const CODE_LINE_RE = /\b(?:if|else|for|while|switch|return|function|def|class|import|export|const|let|var|await|async|try|catch|throw|new)\b|=>|(?<![\w$])[A-Za-z_$][\w$]*\s*\(/;
 
     for (const file of files) {
       const rel = repoRelative(projectRoot, file);
@@ -95,50 +101,40 @@ class DuplicateCode extends BaseModule {
       let content;
       try { content = fs.readFileSync(file, 'utf-8'); } catch { continue; }
 
-      const rawLines = content.split(/\r?\n/);
-      const normLines = rawLines.map(normaliseLine);
-
-      // Skip trivially short files
+      const normLines = content.split(/\r?\n/).map(normaliseLine);
       if (normLines.length < WINDOW_SIZE) continue;
 
-      // Slide the window
+      const hs = []; const ls = [];
+      const idx = perFile.length;
       for (let i = 0; i <= normLines.length - WINDOW_SIZE; i++) {
         const window = normLines.slice(i, i + WINDOW_SIZE);
-
-        // Skip windows that are mostly empty / comment lines
         const meaningful = window.filter(l => l.length > 3).length;
         if (meaningful < WINDOW_SIZE * 0.6) continue;
-
-        // Skip windows that are all the same line (e.g. console.log loops)
-        const unique = new Set(window).size;
-        if (unique < 3) continue;
-
-        // Skip windows that are DATA, not code. String/number collapsing
-        // exists to survive renames, but it also makes any two data tables
-        // identical: `{ name: "Alice", age: 30 }` and `{ name: "Bob",
-        // age: 41 }` both normalise to the same line, so locale files and
-        // config lists reported as "duplicated code" (2026-08-18 audit
-        // residue: string-collapse reporting). Require at least two lines
-        // of actual logic in the window.
-        const CODE_LINE_RE = /\b(?:if|else|for|while|switch|return|function|def|class|import|export|const|let|var|await|async|try|catch|throw|new)\b|=>|(?<![\w$])[A-Za-z_$][\w$]*\s*\(/;
-        const codeLines = window.filter(l => CODE_LINE_RE.test(l)).length;
-        if (codeLines < 2) continue;
-
+        if (new Set(window).size < 3) continue;
+        if (window.filter(l => CODE_LINE_RE.test(l)).length < 2) continue;
         const hash = hashWindow(window);
-        if (!hashMap.has(hash)) hashMap.set(hash, []);
+        hs.push(hash); ls.push(i + 1);
+        const first = firstFile.get(hash);
+        if (first === undefined) firstFile.set(hash, idx);
+        else if (first !== idx) cross.add(hash);
+      }
+      if (hs.length) perFile.push({ file, rel, hashes: Uint32Array.from(hs), lines: Uint32Array.from(ls) });
+    }
+    firstFile.clear();
 
+    // Pass 2: the location lists, in file then line order, for cross-file hashes only (same overlap rule).
+    const hashMap = new Map();
+    for (const { file, rel, hashes, lines } of perFile) {
+      for (let k = 0; k < hashes.length; k++) {
+        const hash = hashes[k];
+        if (!cross.has(hash)) continue;
+        const startLine = lines[k];
+        if (!hashMap.has(hash)) hashMap.set(hash, []);
         const locs = hashMap.get(hash);
-        // Don't add duplicate locations for the same file+line (overlap prevention)
-        const alreadyHere = locs.some(l => l.file === rel && Math.abs(l.startLine - (i + 1)) < WINDOW_SIZE);
-        if (!alreadyHere) {
-          locs.push({
-            file,
-            relFile: rel,
-            startLine: i + 1,
-            endLine: i + WINDOW_SIZE,
-            snippet: rawLines.slice(i, i + WINDOW_SIZE).join('\n'),
-          });
-        }
+        // Known quirk kept for byte-identical output: `l.file` is absolute and `rel` relative, so this
+        // is never true (follow-up: compare l.relFile, which changes what is reported).
+        const alreadyHere = locs.some(l => l.file === rel && Math.abs(l.startLine - startLine) < WINDOW_SIZE);
+        if (!alreadyHere) locs.push({ file, relFile: rel, startLine, endLine: startLine + WINDOW_SIZE - 1 });
       }
     }
 

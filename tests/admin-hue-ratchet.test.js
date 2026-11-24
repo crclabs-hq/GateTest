@@ -444,8 +444,9 @@ describe('token contract (website/app/admin/tokens.css)', () => {
     for (const file of adminSources().filter((f) => notConsole(f))) {
       const n = (read(file).match(/var\(--gt-admin-g-text\)/g) || []).length;
       // DESIGN.md section 3 allows the gradient on page titles AND status sentences: the Overview's
-      // verdict sentence is the one status sentence, and it is the only other use.
-      const allowed = { 'admin.css': 1, 'overview/overview.css': 1 }[rel(file)] || 0;
+      // verdict sentence is the one status sentence, and it is the only other use. admin.css holds two page titles: the shell's
+      // and the signed-out login screen's.
+      const allowed = { 'admin.css': 2, 'overview/overview.css': 1 }[rel(file)] || 0;
       assert.equal(n, allowed, `${rel(file)}: the headline gradient is used on the page title and the Overview verdict sentence only`);
     }
     // The one other use: the Overview verdict's own text, and it is switched off for a verdict that is a finding.
