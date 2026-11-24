@@ -22,7 +22,7 @@ import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { tierPrice } from "@/app/lib/format-price";
 import { CLI_QUICK_COMMAND } from "@/app/lib/distribution";
 import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
-import { breadcrumbSchema, faqSchema } from "@/app/lib/seo/schema";
+import { breadcrumbSchema, faqSchema, jsonLd } from "@/app/lib/seo/schema";
 import { proof, MEASURED_ON, ticked } from "@/app/components/home/home-data";
 import { HomeHeld } from "@/app/components/home/HomeHeld";
 import { HomeWhere } from "@/app/components/home/HomeWhere";
@@ -112,9 +112,9 @@ export default async function CountryPage({ params }: PageParams) {
 
   return (
     <main className="hm fc">
-      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(softwareJsonLd) }} />
-      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbJsonLd) }} />
-      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqSchema(faq)) }} />
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(softwareJsonLd) }} /* gluecron:allow-static-scan — ld+json built from this page's constant data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */ />
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumbJsonLd) }} /* gluecron:allow-static-scan — ld+json built from this page's constant data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */ />
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(faqSchema(faq)) }} /* gluecron:allow-static-scan — ld+json built from this page's constant data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */ />
 
       <section className="fc-prod">
         <SceneBackdrop scene="country" priority side="veil" />
@@ -191,7 +191,7 @@ export default async function CountryPage({ params }: PageParams) {
       <HomeWhere>
         <Runs />
       </HomeWhere>
-      <div className="hm-in"><p className="hm-note">Using Merjax? Run the CLI in your repository's CI workflow today; the one-click connect is not open yet (<a href="/connect/merjax">status</a>). Host: <a href={MERJAX_URL} rel="noopener noreferrer">merjax.com</a>.</p></div>
+      <div className="hm-in"><p className="hm-note">Using Merjax? Run the CLI in your repository&apos;s CI workflow today; the one-click connect is not open yet (<a href="/connect/merjax">status</a>). Host: <a href={MERJAX_URL} rel="noopener noreferrer">merjax.com</a>.</p></div>
 
       <section className="atm-host fc-sec fc-obl" aria-labelledby="fc-built">
         <Atmosphere variant="contour" />

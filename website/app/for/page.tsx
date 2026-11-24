@@ -16,7 +16,7 @@ import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 import { BuyLink } from "@/app/components/BuyLink";
 import { PaidPlans } from "./_parts/PaidPlans";
 import { tierPrice } from "@/app/lib/format-price";
-import { breadcrumbSchema, collectionPageSchema, withDefaultOgImage } from "@/app/lib/seo/schema";
+import { breadcrumbSchema, collectionPageSchema, jsonLd, withDefaultOgImage } from "@/app/lib/seo/schema";
 
 // Total live module count — single source of truth, see module-count.ts.
 const MODULE_COUNT = TOTAL_MODULES;
@@ -60,8 +60,8 @@ export default function ForIndex() {
 
   return (
     <main className="hm fc">
-      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumb) }} />
-      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(collection) }} />
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(breadcrumb) }} /* gluecron:allow-static-scan — ld+json built from this page's constant data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */ />
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(collection) }} /* gluecron:allow-static-scan — ld+json built from this page's constant data; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */ />
 
       <section className="fc-hero">
         <SceneBackdrop scene="country" priority side="start" />
