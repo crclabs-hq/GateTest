@@ -54,9 +54,27 @@ app.use((req, res, next) => {
     const cs = await run({ 'app.js': APP, 'controllers/user.js': "exports.login = (req, res) => { res.redirect(req.session.returnTo || '/'); };\n" });
     assert.strictEqual(named(cs, 'security:open redirect risk').length, 0);
   });
-  it('quiet: req.originalUrl and the Referer header', async () => {
-    const cs = await run({ 'a.js': "app.get('/x', (req, res) => { res.redirect(req.originalUrl); });\napp.get('/y', (req, res) => { res.redirect(req.get('Referrer') || '/'); });\n" });
+  it('quiet: req.originalUrl, and a read-only destructure of the session', async () => {
+    const cs = await run({ 'a.js': "app.get('/x', (req, res) => { res.redirect(req.originalUrl); });\n" });
     assert.strictEqual(named(cs, 'security:open redirect risk').length, 0);
+  });
+  it('FIRES: the Referer header is attacker-influenced, not same-origin', async () => {
+    const cs = await run({ 'a.js': "app.get('/y', (req, res) => { res.redirect(req.get('Referer') || '/'); });\napp.get('/z', (req, res) => { res.redirect(req.headers.referer); });\n" });
+    assert.strictEqual(named(cs, 'security:open redirect risk').length, 2);
+  });
+  it('FIRES: a session write the scanner cannot read (Object.assign, alias, spread, dynamic key)', async () => {
+    const reads = "exports.login = (req, res) => { res.redirect(req.session.rt || '/'); };\n";
+    const writers = {
+      assign: "app.get('/a', (req, res) => { Object.assign(req.session, { rt: req.query.next }); res.send('x'); });\n",
+      destructure: "app.get('/a', (req, res) => { const { session } = req; session.rt = req.query.next; res.send('x'); });\n",
+      alias: "app.get('/a', (req, res) => { const s = req.session; s.rt = req.query.next; res.send('x'); });\n",
+      spread: "app.get('/a', (req, res) => { req.session = { ...req.session, rt: req.query.next }; res.send('x'); });\n",
+      dynamic: "app.get('/a', (req, res) => { req.session[req.query.k] = req.query.next; res.send('x'); });\n",
+    };
+    for (const [k, w] of Object.entries(writers)) {
+      const cs = await run({ 'app.js': APP.replace(/returnTo/g, 'rt'), 'w.js': w, 'r.js': reads });
+      assert.ok(named(cs, 'security:open redirect risk').length >= 1, k);
+    }
   });
   it('FIRES: res.redirect(req.query.next) is still an open redirect', async () => {
     const cs = await run({ 'a.js': "app.get('/x', (req, res) => { res.redirect(req.query.next); });\n" });
@@ -83,8 +101,13 @@ app.use((req, res, next) => {
 
 describe('security:secret — error codes, seed values, comments, vectors, doc examples', () => {
   it('quiet: an error code or enum of the slot\'s own name', async () => {
-    const src = "const t = {\n  password: 'incorrectPassword',\n  oldPassword: 'missingOldPassword',\n  RESET_PASSWORD: 'resetPassword',\n};\n";
+    const src = "throw this.invalid({\n  status: 422,\n  errors: {\n    password: 'incorrectPassword',\n    oldPassword: 'missingOldPassword',\n  },\n});\nconst m = cond ? {\n  email: 'incorrectEmailOrPassword',\n  password: 'incorrectEmailOrPassword',\n} : {};\nconst tokenTypes = {\n  RESET_PASSWORD: 'resetPassword',\n};\n";
     assert.strictEqual(named(await run({ 'src/auth.service.ts': src }), 'security:secret:').length, 0);
+  });
+  it('FIRES: weak literal passwords that merely look like words or digits', async () => {
+    for (const src of ["const c = { password: '12345678' };\n", "const c = { password: 'adminPassword' };\n", "const c = { token: 'bearerToken' };\n", "const c = { secret: '1234567890' };\n", "const c = {\n  password: 'adminPassword',\n  email: 'x@y.z',\n};\n"]) {
+      assert.strictEqual(named(await run({ 'src/x.ts': src }), 'security:secret:').length, 1, src);
+    }
   });
   it('FIRES: digits, symbols and vendor shapes are not error codes', async () => {
     for (const src of ["const c = { password: 'secretpass1' };\n", "const apiKey = 'sk_live_" + 'a1B2c3D4e5F6g7H8i9J0k1L2' + "';\n", "const cfg = { token: 'hunterTwo99' };\n"]) {
@@ -92,7 +115,7 @@ describe('security:secret — error codes, seed values, comments, vectors, doc e
     }
   });
   it('quiet: a counting-run placeholder; FIRES a random 10-digit value', async () => {
-    assert.strictEqual(named(await run({ 'script/cli.ts': 'const c = { clientSecret: "1234567890" };\n' }), 'security:secret:').length, 0);
+    assert.strictEqual(named(await run({ 'script/cli.ts': 'const c = {\n  discordClientId: "1234567890",\n  discordClientSecret: "1234567890",\n};\n' }), 'security:secret:').length, 0);
     assert.strictEqual(named(await run({ 'script/cli.ts': 'const c = { clientSecret: "4821970356" };\n' }), 'security:secret:').length, 1);
   });
   it('quiet: a seed file\'s dev login; FIRES the same in src and a credential-shaped value in a seed', async () => {

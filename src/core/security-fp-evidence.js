@@ -19,25 +19,57 @@ function nameTokens(name) {
     .map((t) => t.toLowerCase());
 }
 
-/**
- * An error code or enum member: the value is a camelCase identifier made of
- * two or more letter-only words (no digit, no symbol) and one of those words
- * is a credential word of the slot's own name. `password: 'incorrectPassword'`,
- * `RESET_PASSWORD: 'resetPassword'`. `password: 'hunter2'`, `secretpass1` and
- * `apiKey: 'sk_live_...'` are not this shape and keep firing.
- */
-function valueIsErrorCodeOfSlot(slotName, value) {
-  if (!/^[a-z]+(?:[A-Z][a-z]+)+$/.test(value) || isCredentialShaped(value)) return false;
-  const slot = new Set(nameTokens(slotName).filter((t) => CREDENTIAL_TOKENS.has(t)));
-  return nameTokens(value).some((t) => slot.has(t));
+const camelOf = (upper) => upper.toLowerCase().replace(/_([a-z0-9])/g, (_m, c) => c.toUpperCase());
+
+/** Another line within a few lines assigns the SAME literal to a slot that is not a credential (`email: 'x'`, `clientId: '1234567890'`). */
+function siblingHasSameValue(lines, i, value) {
+  const re = /^\s*['"]?([A-Za-z_$][\w$]*)['"]?\s*[:=]\s*(['"])([^'"]*)\2/;
+  for (let k = Math.max(0, i - 4); k <= Math.min(lines.length - 1, i + 4); k++) {
+    if (k === i) continue;
+    const m = re.exec(lines[k]);
+    if (m && m[3] === value && !nameTokens(m[1]).some((t) => CREDENTIAL_TOKENS.has(t))) return true;
+  }
+  return false;
 }
 
-/** `1234567890`, `123456789`, `0987654321`: a counting run of eight or more digits, nobody's generated key. */
-function isCountingDigits(value) {
+/** The literal sits in an error map: under `errors:`/`details:` or as the argument of an `...Exception(`/`...Error(` call. */
+function isInsideErrorMap(lines, i) {
+  const indent = (l) => (l.match(/^\s*/) || [''])[0].length;
+  const own = indent(lines[i] || '');
+  for (let k = i - 1; k >= 0 && i - k < 12; k--) {
+    const l = lines[k];
+    if (!l.trim() || indent(l) >= own) continue;
+    return /\b(?:errors?|details)\s*:\s*\{\s*$|\b\w*(?:Exception|Error)\s*\(\s*\{\s*$/.test(l);
+  }
+  return false;
+}
+
+/**
+ * An error code or enum member, never a value handed to an auth parameter.
+ * Two proofs, nothing looser: (a) an UPPER_SNAKE enum slot whose value is that
+ * slot's own camelCase (`RESET_PASSWORD: 'resetPassword'`); (b) a camelCase,
+ * letters-only value that repeats a credential word of the slot AND sits in an
+ * error map or is repeated verbatim on a non-credential sibling
+ * (`errors: { password: 'incorrectPassword' }`, `email: 'x', password: 'x'`).
+ * `password: 'adminPassword'` and `token: 'bearerToken'` are neither and fire.
+ */
+function valueIsErrorCodeOfSlot(slotName, value, ctx) {
+  if (!/^[a-z]+(?:[A-Z][a-z]+)+$/.test(value) || isCredentialShaped(value)) return false;
+  if (/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(slotName) && camelOf(slotName) === value) return true;
+  const slot = new Set(nameTokens(slotName).filter((t) => CREDENTIAL_TOKENS.has(t)));
+  if (!nameTokens(value).some((t) => slot.has(t))) return false;
+  return Boolean(ctx) && (isInsideErrorMap(ctx.lines, ctx.i) || siblingHasSameValue(ctx.lines, ctx.i, value));
+}
+
+/**
+ * `1234567890`: a counting run of eight or more digits, quiet ONLY when the same
+ * literal also fills a non-credential sibling (`clientId: '1234567890'`), which
+ * proves it is dummy filler. `password: '12345678'` alone is a weak password.
+ */
+function isCountingDigits(value, ctx) {
   if (!/^\d{8,}$/.test(value)) return false;
-  const up = '12345678901234567890';
-  const down = '98765432109876543210';
-  return up.includes(value) || down.includes(value);
+  if (!('12345678901234567890'.includes(value) || '98765432109876543210'.includes(value))) return false;
+  return Boolean(ctx) && siblingHasSameValue(ctx.lines, ctx.i, value);
 }
 
 /** A seed or fixture FILE or directory: whole path tokens (`seed.ts`, `db/seeds/`, `fixtures/`), never a substring. */
@@ -112,13 +144,23 @@ function assignmentIsSameOrigin(content, lines, i, rhs) {
 /**
  * The argument of a `res.redirect(` call, when it is nothing but one of the
  * three same-origin-by-construction sources, optionally with a literal
- * fallback: `req.originalUrl`, the browser's `Referer` header, or a session
- * property the caller proves (returned as `{ sessionProp }`).
+ * fallback: `req.originalUrl`, or a session property the caller proves
+ * (returned as `{ sessionProp }`). The Referer header is attacker-influenced and
+ * is NOT here.
  */
 function redirectSource(line) {
-  const m = /res\.redirect\s*\(\s*(?:\d{3}\s*,\s*)?(req\.originalUrl|req\.(?:get|header)\(\s*['"][Rr]eferr?er['"]\s*\)|req\.headers\.[Rr]eferr?er|req\.session\.([A-Za-z_$][\w$]*))\s*(?:\|\|\s*(['"`])[^'"`$\\]*\3\s*)?\)/.exec(line);
+  const m = /res\.redirect\s*\(\s*(?:\d{3}\s*,\s*)?(req\.originalUrl|req\.session\.([A-Za-z_$][\w$]*))\s*(?:\|\|\s*(['"`])[^'"`$\\]*\3\s*)?\)/.exec(line);
   if (!m) return null;
   return m[2] ? { sessionProp: m[2] } : { safe: true };
+}
+
+/**
+ * A write to the session this module cannot read, which makes every session
+ * property unprovable: `Object.assign(req.session, …)`, a spread, a dynamic key,
+ * an alias (`const { session } = req`, `s = req.session`), or `session.X =` on one.
+ */
+function hasUnreadableSessionWrite(content) {
+  return /Object\.assign\s*\(\s*(?:req\.)?session\b|\.\.\.\s*(?:req\.)?session\b|\breq\.session\[\s*(?!['"])|\{[^}]*\bsession\b[^}]*\}\s*=\s*req\b|\b[A-Za-z_$][\w$]*\s*=\s*req\.session\s*[;,)\n]|(?<![\w.])session\.[A-Za-z_$][\w$]*\s*[+\-*/|&?]{0,3}=(?!=)|\breq\.session\s*=(?!=)/.test(content);
 }
 
 /**
@@ -185,6 +227,7 @@ function envUrlCarriesNoPassword(value) {
 }
 
 module.exports = {
+  hasUnreadableSessionWrite,
   envUrlCarriesNoPassword,
   envFileHoldsRealValues,
   isUrlParserVector,

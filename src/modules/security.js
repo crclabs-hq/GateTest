@@ -49,7 +49,7 @@ const { scanHardcodedHosts } = require('../core/hardcoded-host-rules');
 const { scanLifecycle } = require('../core/lifecycle-rules');
 const { isTestPath } = require('../core/test-paths');
 const {
-  valueIsErrorCodeOfSlot, isCountingDigits, innerHtmlIsQrSvg, isUrlParserVector, envFileHoldsRealValues, envUrlCarriesNoPassword, isSeedOrFixturePath, isDocExampleLine, sessionAssignments, redirectSource,
+  valueIsErrorCodeOfSlot, isCountingDigits, innerHtmlIsQrSvg, isUrlParserVector, hasUnreadableSessionWrite, envFileHoldsRealValues, envUrlCarriesNoPassword, isSeedOrFixturePath, isDocExampleLine, sessionAssignments, redirectSource,
 } = require('../core/security-fp-evidence');
 const { findPasswordDefects, hashesPasswordOnModel } = require('../core/password-rules');
 const { findMarkedSanitize } = require('../core/marked-sanitize');
@@ -964,7 +964,7 @@ class SecurityModule extends BaseModule {
       { regex: /(?:\b(?:child_process|childProcess|cp)\.|(?<![\w$.]))(?:exec|execSync)\s*\(\s*(?!\[)[^)]*(?:\+|\$\{)/g, name: 'shell exec with interpolated input', severity: 'critical' },
       { regex: /\$\{.*req\.(params|query|body)/g, name: 'unsanitized user input in template', severity: 'critical' },
       // Not a redirect to an attacker's choice when the target is the request's own
-      // path (`req.originalUrl`), the browser's Referer, or a session property
+      // path (`req.originalUrl`), or a session property
       // that EVERY assignment in the project writes only a literal, the request
       // path, or a value tested by a same-file sanitiser first (hackathon-starter
       // app.js:183-187, 17 holdout findings). `req.query.next` still fires.
@@ -1055,6 +1055,8 @@ class SecurityModule extends BaseModule {
       for (const f of files) {
         let c;
         try { c = this._read(f); } catch { continue; }
+        if (!c.includes('session') || this._isTestPath(repoRelative(projectRoot, f).replace(/\\/g, '/'))) continue;
+        if (hasUnreadableSessionWrite(c)) { sessionMemo.set(prop, false); return false; }
         if (c.includes(prop)) writes.push(...sessionAssignments(c, prop));
       }
       const ok = writes.length > 0 && writes.every(Boolean);
@@ -2029,7 +2031,7 @@ class SecurityModule extends BaseModule {
       // An error code or enum member of the slot's own name
       // (`password: 'incorrectPassword'`, `RESET_PASSWORD: 'resetPassword'`) and a
       // counting run (`'1234567890'`) are labels and filler, not credentials.
-      if (valueIsErrorCodeOfSlot(slot, q[1]) || isCountingDigits(q[1])) return true;
+      if (valueIsErrorCodeOfSlot(slot, q[1], ctx) || isCountingDigits(q[1], ctx)) return true;
       return assignmentNamesSomething(slot, q[1], ctx);
     };
 
@@ -2134,7 +2136,7 @@ class SecurityModule extends BaseModule {
             // password position is checked explicitly.
             if (credentialIsFullyExpanded(match[0])) continue;
             if (connectionStringIsDevDefault(match[0], line)) continue;
-            if (pattern.identifierKeyed && labelValue(match[0], { before: (line.slice(0, match.index).match(/[\w$]*$/) || [''])[0], readNames })) continue;
+            if (pattern.identifierKeyed && labelValue(match[0], { before: (line.slice(0, match.index).match(/[\w$]*$/) || [''])[0], readNames, lines, i })) continue;
             // A table mapping slots to the env-var names they live under.
             if (pattern.identifierKeyed && isEnvNameTableEntry(lines, i, readNames)) continue;
             // AWS documents `AKIAIOSFODNN7EXAMPLE` as THE key to write in
