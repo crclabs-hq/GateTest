@@ -296,3 +296,25 @@ export async function installationTokenForRepo(
     return { token: null, installationId: null, error: `GitHub App auth failed: ${err instanceof Error ? err.message : "unknown"}` };
   }
 }
+
+/**
+ * The token a commit status and PR comment are written with. The App installation that covers the repository
+ * comes FIRST (the job's own installation id when the webhook stated one), because the box-wide PAT is dead
+ * (ROADMAP KI 112) and resolveGithubToken prefers it: on 2026-11-24 every status and comment for a private
+ * repo answered 401. The PAT / App lookup in resolveGithubToken stays the fallback for a self-hosted server
+ * with a live PAT and no installation. Never throws.
+ */
+export async function githubCallbackToken(
+  owner: string,
+  repo: string,
+  installationId?: number | null,
+  deps: {
+    installationTokenForRepo: typeof installationTokenForRepo;
+    resolveGithubToken: typeof resolveGithubToken;
+  } = { installationTokenForRepo, resolveGithubToken }
+): Promise<TokenResolution> {
+  const inst = await deps.installationTokenForRepo(owner, repo, installationId);
+  if (inst.token) return { token: inst.token, source: "app" };
+  const fallback = await deps.resolveGithubToken(owner, repo);
+  return fallback.token ? fallback : { ...fallback, error: fallback.error || inst.error };
+}

@@ -38,6 +38,22 @@ describe('GitHub worker job credential', () => {
     assert.deepStrictEqual(seen[0].credential, { token: 'ghs_install', source: 'github-app' });
   });
 
+  it('the status and comment callback carries the job\'s installation id; control: a row without one carries none', async () => {
+    const app = fakeApp({ token: 'ghs_install', installationId: 133653881 });
+    const sent = [];
+    await runWorkerTick({
+      sql: SQL, queueStore: queue(job({ metadata: { installationId: 133653881 } })),
+      runScan: async () => ok, sendCallback: async (a) => { sent.push(a); return { sent: true }; }, githubApp: app,
+    });
+    assert.strictEqual(sent[0].installationId, 133653881);
+    const none = [];
+    await runWorkerTick({
+      sql: SQL, queueStore: queue(job({ metadata: {} })),
+      runScan: async () => ok, sendCallback: async (a) => { none.push(a); return { sent: true }; }, githubApp: fakeApp({ token: null }),
+    });
+    assert.strictEqual('installationId' in none[0], false);
+  });
+
   it('control: a Merjax job never calls the GitHub App and carries no credential', async () => {
     const app = fakeApp({ token: 'ghs_x', installationId: 1 });
     const seen = [];
