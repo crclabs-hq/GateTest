@@ -333,7 +333,7 @@ class BaseModule {
     const path = require('path');
     const files = [];
 
-    const { WALK_EXCLUDES: defaultExcludes, SECRET_SCAN_INCLUDES } = require('../core/walk-excludes');
+    const { WALK_EXCLUDES: defaultExcludes, SECRET_SCAN_INCLUDES, isSourceNamedDir } = require('../core/walk-excludes');
     const allExcludes = [...defaultExcludes, ...excludes];
 
     // Issue #767: a repo's .gitignore (root + nested) plus a built-in
@@ -360,7 +360,8 @@ class BaseModule {
       }
       for (const entry of entries) {
         const agentDir = Boolean(inc) && entry.isDirectory() && inc.dirs.includes(entry.name);
-        if (allExcludes.includes(entry.name) && !agentDir) continue;
+        if (allExcludes.includes(entry.name) && !agentDir
+          && !(entry.isDirectory() && isSourceNamedDir(repoRelative(projectRoot, dir).split('/').filter(Boolean), entry.name))) continue;
         if (inAgentDir && entry.isDirectory() && inc && inc.skipUnder.includes(entry.name)) continue;
         const fullPath = path.join(dir, entry.name);
         if (entry.isDirectory()) {

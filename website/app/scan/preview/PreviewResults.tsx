@@ -3,8 +3,7 @@
 import { useState } from "react";
 import { CLI_QUICK_COMMAND, INSTALL_SCRIPT_CMD, distribution } from "@/app/lib/distribution";
 import Link from "next/link";
-import { siteUrl, badgeUrl as badgeUrlFor } from "@/app/lib/site-url";
-import { withRef } from "@/app/lib/attribution";
+import { badgeImageUrl, badgeMarkdown as badgeEmbedMarkdown } from "@/app/lib/badge-embed";
 import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
 import { FindingWrong } from "@/app/components/FindingWrong";
@@ -113,8 +112,8 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
     const slug = /^[\w.-]+\/[\w.-]+$/.test(fromResult) ? fromResult : fromUrl;
     return /^[\w.-]+\/[\w.-]+$/.test(slug) ? slug : null;
   })();
-  const badgeImage = repoSlug ? badgeUrlFor(`/badge/${repoSlug}.svg`) : "";
-  const badgeMarkdown = repoSlug ? `[![GateTest](${badgeImage})](${withRef(siteUrl(`/score/${repoSlug}`), "badge")})` : "";
+  const badgeImage = repoSlug ? badgeImageUrl(repoSlug) : "";
+  const badgeMarkdown = repoSlug ? badgeEmbedMarkdown(repoSlug) : "";
   const hasErrors = result.findings?.some((f) => f.severity === "error");
   const issueCount = result.total ?? 0;
   // A preview the budget cut short: the engine's sentence, never "[PASS]" or
