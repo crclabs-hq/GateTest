@@ -34,7 +34,7 @@ const BASELINE_FILE = path.join(__dirname, 'onboarding-copy-baseline.json');
 const BASELINE = JSON.parse(fs.readFileSync(BASELINE_FILE, 'utf8'));
 // The baseline total on 2026-10-07 (origin/main 10bdbc5f). Lower it whenever
 // the baseline goes down; raising it is the one edit this guard exists to stop.
-const BASELINE_CEILING = 236; // 236 on 2026-11-17: FindingsPanel dropped its 23 colour hits for the glossy report kit; 259 on 2026-10-25: the support agent's ChatWidget rebuild dropped its 4 colour hits; 321 at landing; 302 after onboarding PR 8 (quickstart, github/setup); 291 after PR 3 (scanner progress and errors); 289 with PR 9 (NotifySignup hues gone); 263 measured 2026-10-23 with PR 12 (severity by shape on /playground and the preview) merged over PR 3/9 — /playground's last 9 colour hits and its typed duration are gone, so its entry is dropped
+const BASELINE_CEILING = 130; // 130 on 2026-11-24: the customer panel (dashboard, usage, account, billing, scan status, the scan terminal) moved onto the panel kit and dropped its 106 colour hits; 236 on 2026-11-17: FindingsPanel dropped its 23 colour hits for the glossy report kit; 259 on 2026-10-25: the support agent's ChatWidget rebuild dropped its 4 colour hits; 321 at landing; 302 after onboarding PR 8 (quickstart, github/setup); 291 after PR 3 (scanner progress and errors); 289 with PR 9 (NotifySignup hues gone); 263 measured 2026-10-23 with PR 12 (severity by shape on /playground and the preview) merged over PR 3/9 — /playground's last 9 colour hits and its typed duration are gone, so its entry is dropped
 
 const CATEGORIES = ['colour', 'duration', 'percent', 'repo-count', 'vendor'];
 

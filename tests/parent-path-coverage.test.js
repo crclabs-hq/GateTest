@@ -32,7 +32,10 @@ const ALLOWED = {
 // adds the /legal and /score index pages). They are tolerated here and NEVER
 // fail as stale, so main stays green whichever PR merges first; a stale entry
 // only prints a note. Delete this set once #9769 is on main (added 2026-11-21).
-const FIXED_ELSEWHERE = new Set(['/legal', '/score']);
+// '/product': this branch (design/reports-security-pages, #10188) adds /product/signed-reports;
+// the /product index page is added by #10190 (design/product-tier-pages, website/app/product/page.tsx).
+// Delete '/product' here once #10190 is on main (added 2026-11-24).
+const FIXED_ELSEWHERE = new Set(['/legal', '/score', '/product']);
 
 function scratch(files) {
   const root = makeTempDir('parent-paths-');

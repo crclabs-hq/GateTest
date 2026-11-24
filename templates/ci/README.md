@@ -7,8 +7,8 @@ Do not edit these files; change the generator and run the script.
 
 | Host | Command | File |
 |---|---|---|
+| Gluecron | `npx -p @gatetest/cli gatetest --ci-init gluecron` | [`.gluecron/workflows/gatetest.yml`](gluecron/.gluecron/workflows/gatetest.yml) |
 | GitHub Actions | `npx -p @gatetest/cli gatetest --ci-init github` | [`.github/workflows/gatetest.yml`](github/.github/workflows/gatetest.yml) |
 | GitLab CI | `npx -p @gatetest/cli gatetest --ci-init gitlab` | [`.gitlab-ci.yml`](gitlab/.gitlab-ci.yml) |
 | CircleCI | `npx -p @gatetest/cli gatetest --ci-init circleci` | [`.circleci/config.yml`](circleci/.circleci/config.yml) |
 | Bitbucket Pipelines | `npx -p @gatetest/cli gatetest --ci-init bitbucket` | [`bitbucket-pipelines.yml`](bitbucket/bitbucket-pipelines.yml) |
-| Gluecron | `npx -p @gatetest/cli gatetest --ci-init gluecron` | [`.gluecron/workflows/gatetest.yml`](gluecron/.gluecron/workflows/gatetest.yml) |

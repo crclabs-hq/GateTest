@@ -222,7 +222,7 @@ function TierCard({
     if (!expanded) { setExpanded(true); return; }
     const url = repo.trim();
     if (!(url.includes("github.com") || url.includes("merjax.com") || url.includes("gluecron.com"))) { // retired-ok: old host URLs still pasted
-      setError("Enter a public GitHub or Merjax repo URL.");
+      setError("Enter a public Merjax or GitHub repo URL.");
       return;
     }
     setBusy(true);
