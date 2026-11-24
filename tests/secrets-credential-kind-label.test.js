@@ -86,3 +86,31 @@ describe('namesACredentialKind (the shape, alone)', () => {
     it(`not a label: ${v.slice(0, 30)}`, () => assert.equal(namesACredentialKind(v), false));
   }
 });
+
+describe('action label (verb + article phrase), Sazvy create_api_key: "create an API key"', () => {
+  it('QUIET: the verb is the slot first word', async () => {
+    assert.equal(await fires([
+      'const L = {',
+      '  create_api_key: "create an API key",',
+      '  revoke_token: "revoke the deploy token",',
+      '  rotate_secret: "rotate a webhook secret",',
+      '};', ''].join('\n')), false);
+  });
+  it('FIRES: the verb is not in the slot, or the slot is a password', async () => {
+    assert.equal(await fires('const m = { api_key: "create an API key" };\n'), true);
+    assert.equal(await fires('const m = { token: "use the admin key" };\n'), true);
+    assert.equal(await fires('const m = { password: "reset the admin password" };\n'), true);
+    assert.equal(await fires('const m = { reset_password: "reset the admin password" };\n'), true);
+  });
+  it('FIRES: no article, title case, or diceware of 5+ words after the verb', async () => {
+    assert.equal(await fires('const m = { token: "rotate correct horse battery key" };\n'), true);
+    assert.equal(await fires('const m = { rotate_token: "rotate correct horse battery key" };\n'), true);
+    assert.equal(await fires('const m = { secret: "Create An Api Key" };\n'), true);
+    assert.equal(await fires('const m = { create_secret: "create a correct horse battery staple key" };\n'), true);
+  });
+  it('shape alone', () => {
+    assert.equal(namesACredentialKind('create an API key', 'createApiKey'), true);
+    assert.equal(namesACredentialKind('create an API key', 'api_key'), false);
+    assert.equal(namesACredentialKind('create an API key'), false);
+  });
+});
