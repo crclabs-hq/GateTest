@@ -1202,19 +1202,40 @@ class SecretsModule extends BaseModule {
     return value;
   }
 
-  /** The assigned name and the whole quoted value of a Token match, through the closing quote. */
-  _tokenSlotHoldsProse(scanLine, m, lines, i) {
+  /** The assigned name and the whole quoted value of a name-keyed match, through the closing quote; null when the literal is not the whole right-hand side. */
+  _wholeQuotedSlotValue(scanLine, m, lines, i) {
     const quote = (m[0].match(/(['"])[^'"]*$/) || [])[1];
-    if (!quote) return false;
+    if (!quote) return null;
     const rest = scanLine.slice(m.index + m[0].length);
     const end = rest.indexOf(quote);
     // No closing quote on the line, or the literal is not the whole right-hand side (`'a' + 'b'`,
     // `.concat(`, `% x`, `.format(`, `'a' 'b'`, a `\` continuation, `|| 'b'`, an operand on a later line):
     // the first literal is then not the whole value.
-    if (end < 0 || !literalIsWholeValue(rest.slice(end + 1), lines || [], i)) return false;
+    if (end < 0 || !literalIsWholeValue(rest.slice(end + 1), lines || [], i)) return null;
     const value = m[0].slice(m[0].lastIndexOf(quote) + 1) + rest.slice(0, end);
     const before = (scanLine.slice(0, m.index).match(/[\w$]*$/) || [''])[0];
-    return this._isProseTokenValue(before + m[0].match(/^[\w$]*/)[0], value);
+    return { identifier: before + m[0].match(/^[\w$]*/)[0], value };
+  }
+
+  _tokenSlotHoldsProse(scanLine, m, lines, i) {
+    const slot = this._wholeQuotedSlotValue(scanLine, m, lines, i);
+    return slot !== null && this._isProseTokenValue(slot.identifier, slot.value);
+  }
+
+  /**
+   * `create_api_key: "create an API key"` (Sazvy, apps/api verified-email.ts): a UI-copy map whose
+   * KEY names an API key and whose value is an English sentence. The evidence is the value's own
+   * shape, never the slot's name: the whole quoted value is a sentence of ordinary message words
+   * (src/core/message-vocabulary.js: every token positively known, function words in a quarter), so
+   * any digit, symbol, unlisted word or interior capital keeps it a candidate key. A slot that
+   * names a passphrase (password, secret, seed...) never takes it.
+   */
+  _apiKeySlotHoldsProse(scanLine, m, lines, i) {
+    const slot = this._wholeQuotedSlotValue(scanLine, m, lines, i);
+    if (slot === null) return false;
+    const words = String(slot.identifier).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.toLowerCase());
+    if (words.some((w) => PASSPHRASE_SLOT_WORDS.has(w))) return false;
+    return isMessageText(slot.value, this._readNames);
   }
 
   /**
@@ -1501,6 +1522,7 @@ class SecretsModule extends BaseModule {
               // a key.
               if (this._isLabelValue(m[0], scanLine, m)) continue;
               if (pattern.type === 'Token' && this._tokenSlotHoldsProse(scanLine, m, lines, i)) continue;
+              if (pattern.type === 'API Key' && this._apiKeySlotHoldsProse(scanLine, m, lines, i)) continue;
               // A table mapping slots to the env-var names they live under.
               if (isEnvNameTableEntry(lines, i, this._readNames)) continue;
               if (this._valueQuoteClosesString(scanLine, m)) continue;
