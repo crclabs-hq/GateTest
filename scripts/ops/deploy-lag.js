@@ -7,7 +7,7 @@
  *   node scripts/ops/deploy-lag.js [--json]
  *
  * Exit 0 ok, 1 behind (main green 30+ min and live differs), 3 not_checked.
- * Two GETs and one list: cheap enough for a session Stop hook. Uses MERJAX_PAT (alias GLUECRON_PAT)
+ * Two GETs and one list: cheap enough for a session Stop hook. Uses MERJAX_PAT (alias GLUECRON_PAT; retired-ok: compatibility env name)
  * when present. Logic lives in src/core/deploy-lag.js (one definition).
  */
 

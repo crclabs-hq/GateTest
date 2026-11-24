@@ -57,7 +57,7 @@ describe('deploy lag verdict', () => {
   });
   it('forgeToken: env wins, then the pull-deploy file, else empty', () => {
     const { forgeToken } = require('../src/core/deploy-lag');
-    assert.equal(forgeToken({ GLUECRON_PAT: ' a ' }, () => 'f'), 'a');
+    assert.equal(forgeToken({ GLUECRON_PAT: ' a ' }, () => 'f'), 'a'); // retired-ok: compatibility env alias
     assert.equal(forgeToken({}, () => 'f\n'), 'f');
     assert.equal(forgeToken({}, () => { throw new Error('ENOENT'); }), '');
   });

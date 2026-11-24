@@ -21,14 +21,14 @@ const GATE_NAME = 'CI — merge gate';
 // The same credential pull-deploy.sh reads on the box (its default path and variable); one name here.
 const { merjaxEnv } = require('./git-host-config');
 
-const TOKEN_FILE_DEFAULT = '/etc/gatetest/gluecron-ci-read.token';
+const TOKEN_FILE_DEFAULT = '/etc/gatetest/gluecron-ci-read.token'; // retired-ok: the box file keeps its pre-rename name
 
-/** The forge read token: MERJAX_PAT (alias GLUECRON_PAT), else the pull-deploy token file; '' when neither is readable. */
+/** The forge read token: MERJAX_PAT (alias GLUECRON_PAT; retired-ok: compatibility env name), else the pull-deploy token file; '' when neither is readable. */
 function forgeToken(env = process.env, readFile = require('fs').readFileSync) {
   const pat = merjaxEnv('PAT', env);
   if (pat) return pat.trim();
   try {
-    return String(readFile(env.PULL_DEPLOY_GLUECRON_TOKEN_FILE || TOKEN_FILE_DEFAULT, 'utf8')).trim();
+    return String(readFile(env.PULL_DEPLOY_GLUECRON_TOKEN_FILE || TOKEN_FILE_DEFAULT, 'utf8')).trim(); // retired-ok: compatibility env name
   } catch {
     return '';
   }
@@ -60,7 +60,7 @@ async function readDeployLag(opts = {}) {
   const timeoutMs = opts.timeoutMs || 8000;
   const pat = opts.pat === undefined ? forgeToken() : opts.pat;
   if (!pat) {
-    return { state: 'not_checked', live: null, main: null, behind_minutes: null, code: 'no_forge_token', reason: 'no forge token (MERJAX_PAT / GLUECRON_PAT or the pull-deploy token file); the forge answers 404 without one' };
+    return { state: 'not_checked', live: null, main: null, behind_minutes: null, code: 'no_forge_token', reason: 'no forge token (MERJAX_PAT / GLUECRON_PAT or the pull-deploy token file); the forge answers 404 without one' }; // retired-ok: compatibility env name
   }
   const forge = opts.forge || FORGE;
   const auth = pat ? { authorization: `Bearer ${pat}` } : {};
