@@ -241,7 +241,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
           <p className="text-sm text-muted mb-4">{result.nextStep?.message}</p>
           <SalesGate closed={<SalesClosedNote className="mb-4" />}>
             <div className="mb-3">
-              <Link href="/#pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
+              <Link href="/pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
                 See full results — from $29 →
               </Link>
             </div>
@@ -262,7 +262,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
           <p className="text-sm text-muted mb-4">
             {modulesRunLabel} checked. Full scan ($99) runs the {HOSTED_FULL_SCAN_MODULES}-module repository suite (of the {TOTAL_MODULES}-module engine) — security, supply chain, auth flaws, CI hardening.
           </p>
-          <Link href="/#pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
+          <Link href="/pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
             Run full scan — $99 →
           </Link>
         </div>
@@ -277,7 +277,7 @@ export function PreviewResults({ result, repoUrl, onTryAnother, exampleRepos }: 
           <p className="text-sm text-muted mb-4">
             Scan + Fix ($199) opens a pull request with fixes written, pair-reviewed, and regression-tested. You review, you merge.
           </p>
-          <Link href="/#pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
+          <Link href="/pricing" className="btn-cta inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-xl">
             Fix these issues — Scan + Fix $199 →
           </Link>
         </div>

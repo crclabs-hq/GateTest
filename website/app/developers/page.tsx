@@ -7,15 +7,12 @@
 
 import Link from "next/link";
 import { ACTION_USES, distribution } from "@/app/lib/distribution";
-// Module count comes from the generated stats, never typed here. The version
-// is the one a customer gets from npm (released.json, scripts/record-released-version.js),
-// the same reading /changelog prints: the repository's own version can be a
-// prepared release that is not published yet. The demo line once read
-// "v1.59.0 — N modules" while the CLI printed v1.61.0.
+// Module count comes from the generated stats, never typed here. The terminal sample is a
+// captured run (data/developers-sample-run.json) and carries its own version.
 import siteStats from "../data/site-stats.json";
+import sampleRun from "../data/developers-sample-run.json";
 import { REPO_SCAN_TIER_COUNT, SUBSCRIPTION_PLAN_COUNT } from "@/app/lib/public-facts";
 import { TIERS } from "@/app/lib/checkout-tiers";
-import sampleRun from "../data/developers-sample-run.json";
 import { defaultStats } from "../components/site/StatTiles";
 import { Hero, Section, Card, Terminal } from "../components/v2";
 import CopyButton from "../components/CopyButton";

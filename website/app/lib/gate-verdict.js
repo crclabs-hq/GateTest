@@ -58,7 +58,7 @@ const { ruleIdentity } = require('../../../src/core/rule-identity.js');
 const { budgetVerdictSentence, cutStatusOf, gradeWithheldReason, GATE_LABELS, GATE_SHAPES, BUDGET_SKIP_REASON } = require('../../../src/core/gate-status.js');
 
 const { LICENSED_MODULE_IDS } = require('./licensed-entitlement');
-const { DEFAULT_MAX_FILE_BYTES } = require('./repo-snapshot');
+const { DEFAULT_MAX_FILE_BYTES } = require('./snapshot-limits');
 
 const ENFORCING_MODES = new Set(['strict', 'admin']);
 
