@@ -199,6 +199,45 @@ const PY_FRAMEWORK_DEFAULTS_RE = /(?:^|\/)(?:global_settings|default_settings|se
 // in the DOM regardless. Written out explicitly it is worth a look, not a gate.
 const PY_CSRF_HTTPONLY_SETTING = 'CSRF_COOKIE_HTTPONLY';
 
+// A cookie that IS the double-submit CSRF token must be readable by page JS:
+// the client copies it into a request header. The exemption rests on the
+// cookie's own NAME, the first argument of the set_cookie call, read as
+// segments (csrf_token, davenroe_csrf, XSRF-TOKEN, csrfToken). A segment that
+// names a credential (session, auth, refresh, access, jwt, sid, login) cancels
+// it, so `csrf_session` keeps firing, and so does any unrelated name.
+const PY_SET_COOKIE_OPEN_RE = /\bset_cookie\s*\(/;
+const CREDENTIAL_NAME_SEGMENTS = new Set(['session', 'sess', 'sid', 'auth', 'refresh', 'access', 'jwt', 'login', 'bearer']);
+
+function nameSegments(name) {
+  return String(name)
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+/** True when `name` (an identifier or a quoted cookie name) names a CSRF token cookie only. */
+function isCsrfCookieName(name) {
+  const segs = nameSegments(name);
+  return segs.some((s) => CSRF_NAME_SEGMENTS.has(s)) && !segs.some((s) => CREDENTIAL_NAME_SEGMENTS.has(s));
+}
+
+/**
+ * The first argument of the `set_cookie(` call whose `httponly=False` sits on
+ * lines[i] (the call may open up to 8 lines earlier). null when the call
+ * cannot be located, so the rule keeps firing.
+ */
+function setCookieFirstArg(lines, i) {
+  for (let k = i; k >= Math.max(0, i - 8); k -= 1) {
+    const open = PY_SET_COOKIE_OPEN_RE.exec(lines[k]);
+    if (!open) continue;
+    const rest = [lines[k].slice(open.index + open[0].length), ...lines.slice(k + 1, i + 1)].join('\n');
+    const m = /^\s*(?:key\s*=\s*)?(?:(["'])([^"']*)\1|([A-Za-z_][\w.]*))\s*[,)]/.exec(rest);
+    return m ? (m[2] !== undefined ? m[2] : m[3]) : null;
+  }
+  return null;
+}
+
 /** A double-submit CSRF token cookie is read by page JS on purpose (the
  *  token is echoed back in a header), so HttpOnly on it would break the
  *  pattern. Matches on the cookie NAME only, by `[-_]` segment — `csrf_token`,
@@ -681,6 +720,10 @@ class CookieSecurityModule extends BaseModule {
         issues += 1;
       }
       if (PY_HTTPONLY_KWARG_FALSE_RE.test(codeLine)) {
+        // The CSRF double-submit cookie is meant to be read by page JS; only
+        // this httponly rule is exempted, and only by the cookie's own name.
+        const cookieName = setCookieFirstArg(lines, i);
+        if (cookieName !== null && isCsrfCookieName(cookieName)) continue;
         result.addCheck(`cookie-sec:py-fastapi-httponly-false:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: `\`httponly=False\` on a Response.set_cookie / Starlette cookie — readable from JS.${defaultsNote}`,

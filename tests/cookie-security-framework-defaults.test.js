@@ -141,3 +141,56 @@ describe('cookieSecurity — CSRF_COOKIE_HTTPONLY = False is Django\'s documente
     assert.deepStrictEqual(bySetting, { CSRF_COOKIE_HTTPONLY: 'warning', SESSION_COOKIE_HTTPONLY: 'error' });
   });
 });
+
+describe('cookieSecurity — FastAPI httponly=False on the CSRF double-submit cookie', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-cookie-csrf-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const KW = 'cookie-sec:py-fastapi-httponly-false';
+
+  it('QUIET: the DavenRoe pair (session httponly=True, CSRF cookie httponly=False)', async () => {
+    write(tmp, 'app/session_cookie.py', [
+      'def set_session(response, token):',
+      '    common = {"path": "/", "secure": True, "samesite": "lax"}',
+      '    response.set_cookie(SESSION_COOKIE, token, httponly=True, **common)',
+      '    response.set_cookie(CSRF_COOKIE, csrf, httponly=False, **common)',
+      '',
+    ].join('\n'));
+    assert.strictEqual(fired(await run(tmp), KW).length, 0);
+  });
+
+  it('QUIET: quoted names csrftoken / XSRF-TOKEN and a multi-line call', async () => {
+    write(tmp, 'a.py', [
+      'response.set_cookie("csrftoken", t, httponly=False)',
+      'response.set_cookie("XSRF-TOKEN", t, httponly=False)',
+      'response.set_cookie(',
+      '    "davenroe_csrf",',
+      '    t,',
+      '    httponly=False,',
+      ')',
+      '',
+    ].join('\n'));
+    assert.strictEqual(fired(await run(tmp), KW).length, 0);
+  });
+
+  it('FIRES: a session, auth or refresh cookie with httponly=False', async () => {
+    write(tmp, 'b.py', [
+      'response.set_cookie(SESSION_COOKIE, token, httponly=False)',
+      'response.set_cookie("auth_token", t, httponly=False)',
+      'response.set_cookie("refresh_token", t, httponly=False)',
+      'response.set_cookie("theme", t, httponly=False)',
+      '',
+    ].join('\n'));
+    assert.strictEqual(fired(await run(tmp), KW).length, 4);
+  });
+
+  it('FIRES: a cookie whose name mixes csrf with a credential word', async () => {
+    write(tmp, 'c.py', 'response.set_cookie("csrf_session", t, httponly=False)\n');
+    assert.strictEqual(fired(await run(tmp), KW).length, 1);
+  });
+
+  it('FIRES: a call that cannot be located keeps the finding', async () => {
+    write(tmp, 'd.py', 'kw = dict(a=1, httponly=False)\n');
+    assert.strictEqual(fired(await run(tmp), KW).length, 1);
+  });
+});
