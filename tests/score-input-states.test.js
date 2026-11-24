@@ -214,10 +214,11 @@ describe('form and page: every state is designed and true', () => {
   });
   it('the result page validates name and host before it fetches, bounds the fetch, and tells down from none', () => {
     assert.ok(page.indexOf('validName(owner, repo, host)') < page.indexOf('await fetchScore(owner, repo, host === "github.com"'));
-    assert.match(page, /nameOk && host/);
+    assert.match(page, /if \(!validName\(owner, repo, host \|\| "github\.com"\)\) notFound\(\);/);
+    assert.ok(page.indexOf('notFound();') < page.lastIndexOf('await fetchScore(owner, repo, host === "github.com"'), 'a refused name is a 404 before any lookup');
     assert.doesNotMatch(page, /fetch\(/, 'the page reads the store, never its own public URL');
     assert.match(page, /catch \{\s*return down;/);
-    for (const s of ['Could not check just now', 'That is not a repository address', 'That host is not supported', 'There is no public score for']) assert.ok(page.includes(s), s);
+    for (const s of ['Could not check just now', 'That host is not supported', 'There is no public score for']) assert.ok(page.includes(s), s);
     // The no-scan text is one generic policy sentence, identical for a private, an unknown and a never-scanned repository
     // (main's private-repos-private wording): it may state the rule, never anything that depends on this repository.
     const privLines = page.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter((l) => /private/i.test(l));
@@ -290,8 +291,10 @@ describe('result-page buttons: GitHub scans, Merjax goes where something works',
 describe('an unsupported host with a good name reaches its own state', () => {
   const page = read('website/app/score/[owner]/[repo]/page.tsx');
   it('name validity falls back to GitHub limits when the host is unknown, and the state order picks unsupported-host', () => {
-    assert.match(page, /const nameOk = validName\(owner, repo, host \|\| "github\.com"\)/);
-    assert.match(page, /!nameOk \? "invalid" : !host \? "unsupported-host"/);
+    assert.match(page, /if \(!validName\(owner, repo, host \|\| "github\.com"\)\) notFound\(\);/);
+    assert.match(page, /const state = !host \? "unsupported-host"/);
+    assert.ok(!/state === "invalid"|"invalid"/.test(page), 'the page has no invalid state: that is the 404 (not-found.tsx)');
+    assert.ok(read('website/app/score/[owner]/[repo]/not-found.tsx').includes('That is not a repository address'));
     // Mirror the decision with the real functions: good name + gitlab.com -> unsupported; bad name -> invalid.
     const decide = (o, r, hostParam) => { const host = hostParam === undefined ? 'github.com' : P.supportedHost(hostParam); return !P.validName(o, r, host || 'github.com') ? 'invalid' : !host ? 'unsupported-host' : 'ok'; };
     assert.strictEqual(decide('o', 'r', 'gitlab.com'), 'unsupported-host');
