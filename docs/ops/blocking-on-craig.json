@@ -2057,6 +2057,16 @@
       "where": "Merjax ccantynz/gatetest PR 10017",
       "priority": 3,
       "done": false
+    },
+    {
+      "id": "npm-token-merjax-2026-11-24",
+      "title": "Set NPM_TOKEN on merjax.com so v1.64.0 can publish to npm",
+      "since": "2026-11-24",
+      "unblocks": "Publishing @gatetest/cli 1.64.0. The v1.64.0 tag's publish run 1e379d5f (2026-11-18) passed its tests, then failed with 'NPM_TOKEN is not set in Gluecron secrets' (quoted run output, retired-ok). npm still has @gatetest/cli 1.63.0, so the documentation's 125 modules and 92 in the full suite are ahead of what customers install.",
+      "step": "On merjax.com, repository ccantynz/gatetest, Settings, Secrets: set NPM_TOKEN to an npm token that bypasses 2FA. After that the lead re-dispatches 'Publish to npm' on v1.64.0 with dry_run=false.",
+      "where": "merjax.com ccantynz/gatetest Settings, Secrets",
+      "priority": 2,
+      "done": false
     }
   ]
 }

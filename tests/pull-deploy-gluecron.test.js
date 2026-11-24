@@ -39,43 +39,65 @@ const SHA_B = 'b'.repeat(40);
 
 // ── the verdict (pure) ───────────────────────────────────────────────────────
 
-const run = (o) => ({ id: 'r1', head_sha: SHA_A, event: 'push', status: 'success', conclusion: 'success', html_url: 'https://gluecron.com/ccantynz/gatetest/actions/runs/r1', ...o });
+const GATE = 'CI — merge gate';
+const run = (o) => ({ id: 'r1', name: GATE, head_sha: SHA_A, event: 'push', status: 'success', conclusion: 'success', html_url: 'https://gluecron.com/ccantynz/gatetest/actions/runs/r1', ...o }); // retired-ok: compatibility name
 
 test('verdict: a run with status AND conclusion success on the sha is green', () => {
-  const v = verdictFor({ workflow_runs: [run({})] }, SHA_A);
+  const v = verdictFor({ workflow_runs: [run({})] }, SHA_A, GATE);
   assert.equal(v.verdict, 'green');
   assert.match(v.detail, /actions\/runs\/r1/);
 });
 
 test('verdict: a failed run is red; a later green run on the same sha wins', () => {
-  assert.equal(verdictFor({ workflow_runs: [run({ status: 'failure', conclusion: 'failure' })] }, SHA_A).verdict, 'red');
-  assert.equal(verdictFor({ workflow_runs: [run({ status: 'failure', conclusion: 'timeout' })] }, SHA_A).verdict, 'red');
+  assert.equal(verdictFor({ workflow_runs: [run({ status: 'failure', conclusion: 'failure' })] }, SHA_A, GATE).verdict, 'red');
+  assert.equal(verdictFor({ workflow_runs: [run({ status: 'failure', conclusion: 'timeout' })] }, SHA_A, GATE).verdict, 'red');
   const both = [run({ id: 'r2' }), run({ status: 'failure', conclusion: 'failure' })];
-  assert.equal(verdictFor({ workflow_runs: both }, SHA_A).verdict, 'green');
+  assert.equal(verdictFor({ workflow_runs: both }, SHA_A, GATE).verdict, 'green');
 });
 
 test('verdict: queued or running is pending, and pending outranks an earlier failure', () => {
-  assert.equal(verdictFor({ workflow_runs: [run({ status: 'queued', conclusion: null })] }, SHA_A).verdict, 'pending');
+  assert.equal(verdictFor({ workflow_runs: [run({ status: 'queued', conclusion: null })] }, SHA_A, GATE).verdict, 'pending');
   const retry = [run({ id: 'r2', status: 'running', conclusion: null }), run({ status: 'failure', conclusion: 'failure' })];
-  assert.equal(verdictFor({ workflow_runs: retry }, SHA_A).verdict, 'pending');
+  assert.equal(verdictFor({ workflow_runs: retry }, SHA_A, GATE).verdict, 'pending');
 });
 
 test('verdict: no run, another sha\'s run, a cancelled run and a "not needed" skip are none, never green', () => {
-  assert.equal(verdictFor({ workflow_runs: [] }, SHA_A).verdict, 'none');
-  assert.equal(verdictFor({ workflow_runs: [run({ head_sha: SHA_B })] }, SHA_A).verdict, 'none');
-  assert.equal(verdictFor({ workflow_runs: [run({ status: 'cancelled', conclusion: 'superseded' })] }, SHA_A).verdict, 'none');
-  assert.equal(verdictFor({ workflow_runs: [run({ status: 'failure', conclusion: 'runner_restarted' })] }, SHA_A).verdict, 'none');
-  assert.equal(verdictFor({ workflow_runs: [run({ conclusion: 'skipped' })] }, SHA_A).verdict, 'none');
+  assert.equal(verdictFor({ workflow_runs: [] }, SHA_A, GATE).verdict, 'none');
+  assert.equal(verdictFor({ workflow_runs: [run({ head_sha: SHA_B })] }, SHA_A, GATE).verdict, 'none');
+  assert.equal(verdictFor({ workflow_runs: [run({ status: 'cancelled', conclusion: 'superseded' })] }, SHA_A, GATE).verdict, 'none');
+  assert.equal(verdictFor({ workflow_runs: [run({ status: 'failure', conclusion: 'runner_restarted' })] }, SHA_A, GATE).verdict, 'none');
+  assert.equal(verdictFor({ workflow_runs: [run({ conclusion: 'skipped' })] }, SHA_A, GATE).verdict, 'none');
 });
 
 test('verdict: an answer without workflow_runs is not "no runs" — it is unreadable (null, CLI exit 2)', () => {
-  assert.equal(verdictFor({ error: 'Not Found' }, SHA_A), null);
-  assert.equal(verdictFor(null, SHA_A), null);
-  const r = spawnSync(process.execPath, [VERDICT_PATH, SHA_A], { input: '{"error":"Not Found"}', encoding: 'utf8' });
+  assert.equal(verdictFor({ error: 'Not Found' }, SHA_A, GATE), null);
+  assert.equal(verdictFor(null, SHA_A, GATE), null);
+  const r = spawnSync(process.execPath, [VERDICT_PATH, SHA_A, GATE], { input: '{"error":"Not Found"}', encoding: 'utf8' });
   assert.equal(r.status, 2);
-  const ok = spawnSync(process.execPath, [VERDICT_PATH, SHA_A], { input: JSON.stringify({ workflow_runs: [run({})] }), encoding: 'utf8' });
+  const ok = spawnSync(process.execPath, [VERDICT_PATH, SHA_A, GATE], { input: JSON.stringify({ workflow_runs: [run({})] }), encoding: 'utf8' });
   assert.equal(ok.status, 0);
   assert.match(ok.stdout, /^green /);
+});
+
+test('verdict: only the merge gate counts — other workflows on the same sha are ignored both ways', () => {
+  const other = (o) => run({ id: 'o1', name: 'Blocking on Craig', ...o });
+  // a red other workflow beside a green gate: green; beside no gate: none (not red)
+  assert.equal(verdictFor({ workflow_runs: [other({ status: 'failure', conclusion: 'failure' }), run({})] }, SHA_A, GATE).verdict, 'green');
+  assert.equal(verdictFor({ workflow_runs: [other({ status: 'failure', conclusion: 'failure' })] }, SHA_A, GATE).verdict, 'none');
+  // a green other workflow with no gate run is NOT green
+  assert.equal(verdictFor({ workflow_runs: [other({})] }, SHA_A, GATE).verdict, 'none');
+  // a red gate beside a green other workflow is red
+  assert.equal(verdictFor({ workflow_runs: [other({}), run({ status: 'failure', conclusion: 'failure' })] }, SHA_A, GATE).verdict, 'red');
+  assert.equal(verdictFor({ workflow_runs: [] }, SHA_A, GATE).verdict, 'none');
+  assert.equal(verdictFor({ workflow_runs: [run({})] }, SHA_A, ''), null, 'no gate name is unreadable, never "count everything"');
+});
+
+test('gate name comes from the workflow file (one definition), not a second typed copy', () => {
+  const { nameFromYaml, gateNameFor } = require('../scripts/deploy/gluecron-ci-verdict.js'); // retired-ok: compatibility name
+  assert.equal(nameFromYaml('name: "CI — merge gate"\r\non: push\n'), 'CI — merge gate');
+  assert.equal(gateNameFor('CI — merge gate', SHA_A, ROOT), 'CI — merge gate', 'a non-file selector is the name');
+  assert.equal(gateNameFor('ci.yml', SHA_A, ROOT), 'CI — merge gate', 'the real ci.yml in this checkout');
+  assert.equal(gateNameFor('nope.yml', SHA_A, ROOT), null);
 });
 
 // ── the shell helpers, extracted from the script itself ─────────────────────
@@ -161,6 +183,8 @@ function makeBox() {
   git(box, 'config', 'user.email', 't@example.invalid');
   git(box, 'config', 'user.name', 't');
   fs.mkdirSync(path.join(box, 'scripts', 'deploy'), { recursive: true });
+  fs.mkdirSync(path.join(box, '.gluecron', 'workflows'), { recursive: true }); // retired-ok: compatibility name
+  fs.writeFileSync(path.join(box, '.gluecron', 'workflows', 'ci.yml'), `name: ${GATE}\non: push\n`); // retired-ok: compatibility name
   fs.writeFileSync(path.join(box, 'app.txt'), 'v1\n');
   fs.writeFileSync(path.join(box, 'scripts', 'deploy', 'deploy-on-box.sh'), STUB);
   // The box runs ITS OWN copy of the verdict helper, as on the real box.
@@ -217,7 +241,7 @@ function runDeploy(b, { runs, rawBody, code = '200', extra = {} } = {}) {
   };
 }
 
-const greenRun = (sha) => [{ id: 'g1', head_sha: sha, event: 'push', status: 'success', conclusion: 'success', html_url: 'https://gluecron.com/ccantynz/gatetest/actions/runs/g1' }];
+const greenRun = (sha) => [{ id: 'g1', name: GATE, head_sha: sha, event: 'push', status: 'success', conclusion: 'success', html_url: 'https://gluecron.com/ccantynz/gatetest/actions/runs/g1' }]; // retired-ok: compatibility name
 
 test('CONTROL: green merge gate on the new commit deploys exactly that commit; token travels on stdin, not argv', { skip: SKIP_REAL_RUN }, () => {
   const b = makeBox();
@@ -227,7 +251,7 @@ test('CONTROL: green merge gate on the new commit deploys exactly that commit; t
     assert.equal(out.status.result, 'deployed');
     assert.equal(out.stubRan, true);
     assert.match(out.stubRecord, new RegExp(`^PULL_DEPLOY_TARGET_COMMIT=${b.after}$`, 'm'));
-    assert.match(out.curlArgv, new RegExp(`/api/v2/repos/ccantynz/gatetest/actions/workflows/ci\\.yml/runs\\?head_sha=${b.after}`));
+    assert.match(out.curlArgv, new RegExp(`/api/v2/repos/ccantynz/gatetest/actions/runs\\?head_sha=${b.after}`));
     assert.doesNotMatch(out.curlArgv, /glc_test_not_a_real_token/, 'the token must never be on curl\'s command line'); // gluecron:allow-secret
     assert.match(out.curlStdin, /Authorization: Bearer glc_test_not_a_real_token/); // gluecron:allow-secret
     assert.equal(git(b.box, 'rev-parse', 'HEAD'), b.after);
@@ -297,6 +321,30 @@ test('no verdict past the wait limit is a failure, not an endless quiet wait', {
     assert.equal(out.status.result, 'failed');
     assert.match(out.status.reason, /no successful Gluecron CI run/);
     assert.equal(out.stubRan, false);
+  } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
+});
+
+test('other workflows on the same commit never decide: a red one does not block, a green one does not deploy', { skip: SKIP_REAL_RUN }, () => {
+  const b = makeBox();
+  try {
+    const bocRed = { ...greenRun(b.after)[0], id: 'x1', name: 'Blocking on Craig', status: 'failure', conclusion: 'failure' };
+    const ok = runDeploy(b, { runs: [bocRed, ...greenRun(b.after)] });
+    assert.equal(ok.status.result, 'deployed', ok.r.stdout + ok.r.stderr);
+    const b2 = makeBox();
+    try {
+      const bocGreen = { ...greenRun(b2.after)[0], id: 'x2', name: 'Blocking on Craig' };
+      const no = runDeploy(b2, { runs: [bocGreen] });
+      assert.equal(no.status.result, 'waiting-for-ci');
+      assert.equal(no.stubRan, false);
+    } finally { fs.rmSync(b2.tmp, { recursive: true, force: true }); }
+  } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
+});
+
+test('PULL_DEPLOY_GLUECRON_WORKFLOW selects by run name too', { skip: SKIP_REAL_RUN }, () => { // retired-ok: compatibility name
+  const b = makeBox();
+  try {
+    const out = runDeploy(b, { runs: [{ ...greenRun(b.after)[0], name: 'Other gate' }], extra: { PULL_DEPLOY_GLUECRON_WORKFLOW: 'Other gate' } }); // retired-ok: compatibility name
+    assert.equal(out.status.result, 'deployed', out.r.stdout + out.r.stderr);
   } finally { fs.rmSync(b.tmp, { recursive: true, force: true }); }
 });
 

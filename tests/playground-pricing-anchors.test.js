@@ -28,7 +28,9 @@ describe('no dead #pricing anchors on the four pages', () => {
     assert.ok(fs.existsSync(path.join(root, 'website/app/pricing/page.tsx')));
   });
   it('the pricing links go to /pricing, never to a hash', () => {
-    assert.match(read('website/app/modules/[slug]/page.tsx'), /<ScanCta href="\/pricing"/);
+    // The module page is on the shared marketing template: its paid action is a BuyLink straight to checkout (no hash), behind PaidOnly.
+    assert.match(read('website/app/modules/[slug]/page.tsx'), /buy: comingSoon \? undefined : \{ tier: "full", label: "Buy a Full Scan" \}/);
+    assert.match(read('website/app/components/BuyLink.tsx'), /: `\/checkout\?tier=\$\{tier\}`;/);
     assert.equal((read('website/app/scan/preview/PreviewResults.tsx').match(/href="\/pricing"/g) || []).length, 3);
     assert.match(read('website/app/playground/page.tsx'), /href="\/pricing"/);
   });

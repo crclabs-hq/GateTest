@@ -29,7 +29,7 @@ function validateCheckoutInput(body) {
   const source = typeof body.owner === 'string' && body.owner ? body.owner : body.repoUrl;
   const ownerScope = normalizeOwnerScope(typeof source === 'string' ? source : '');
   if (!ownerScope) {
-    return { ok: false, status: 400, error: 'A GitHub or Merjax owner (or a repository URL under it) is required' };
+    return { ok: false, status: 400, error: 'A Merjax or GitHub owner (or a repository URL under it) is required' };
   }
   const rawEmail = typeof body.email === 'string' ? body.email.trim() : '';
   if (rawEmail && !isValidEmail(rawEmail)) {
