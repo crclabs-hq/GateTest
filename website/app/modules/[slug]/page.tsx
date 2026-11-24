@@ -13,6 +13,8 @@ import { CommandVisual } from "../../components/marketing/visuals";
 import { availabilityFor } from "./availability";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { readSalesState } from "@/app/lib/sales-state";
+import { SALES_PAUSED_LINE, SALES_UNKNOWN_LINE } from "@/app/lib/sales-pause";
+import { tierPrice } from "@/app/lib/format-price";
 import { moduleLabel } from "@/app/lib/module-label";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
@@ -81,7 +83,12 @@ export default async function ModulePage({ params }: PageParams) {
   const comingSoon = mod.category.comingSoon;
   // Which tiers really run this module — from the engine's suite table and
   // the Stripe tier table, so the page cannot promise a tier that skips it.
-  const avail = availabilityFor(mod.name, pretty, totalModules);
+  const salesState = readSalesState();
+  const open = salesState === "open";
+  const avail = availabilityFor(mod.name, pretty, totalModules, open);
+  // Paid-plan wording follows the server sales switch; prices come from the one tier table.
+  const scanFixTier = open ? `Scan + Fix tier (${tierPrice("scan_fix")}) and Forensic Scan tier (${tierPrice("nuclear")})` : "Scan + Fix and Forensic Scan tiers";
+  const notOnSale = open ? "" : ` ${salesState === "paused" ? SALES_PAUSED_LINE : SALES_UNKNOWN_LINE}`;
   const repoFix = avail.kind !== "live" && avail.kind !== "action";
 
   // FAQPage structured data — 4 questions per module
@@ -108,10 +115,10 @@ export default async function ModulePage({ params }: PageParams) {
         {
           q: `Does GateTest fix ${pretty} issues automatically?`,
           a: repoFix
-            ? `Yes — on the Scan + Fix tier ($199) and Forensic Scan tier ($399), the fix engine reads the finding, writes the fix, validates against the scanner, writes a regression test, and opens a pull request for your review.`
+            ? `Yes — on the ${scanFixTier}, the fix engine reads the finding, writes the fix, validates against the scanner, writes a regression test, and opens a pull request for your review.${notOnSale}`
             : avail.kind === "live"
-              ? `Live-URL findings ship with plain-English fix instructions and, where the platform allows it, a generated config file. Auto-fix pull requests are written for repository findings on the Scan + Fix ($199) and Forensic ($399) tiers.`
-              : `On the GitHub Action, with your own AI provider key, \`--auto-pr\` opens the fix PR from the same fix engine. The hosted Scan + Fix ($199) and Forensic ($399) tiers auto-fix the repository findings they run.`,
+              ? `Live-URL findings ship with plain-English fix instructions and, where the platform allows it, a generated config file. Auto-fix pull requests are written for repository findings on the ${open ? `Scan + Fix (${tierPrice("scan_fix")}) and Forensic (${tierPrice("nuclear")})` : "Scan + Fix and Forensic"} tiers.${notOnSale}`
+              : `On the GitHub Action, with your own AI provider key, \`--auto-pr\` opens the fix PR from the same fix engine. The hosted ${open ? `Scan + Fix (${tierPrice("scan_fix")}) and Forensic (${tierPrice("nuclear")})` : "Scan + Fix and Forensic"} tiers auto-fix the repository findings they run.${notOnSale}`,
         },
         {
           q: `Which tiers include the ${pretty} module?`,
