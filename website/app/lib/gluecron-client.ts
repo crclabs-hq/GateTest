@@ -473,7 +473,7 @@ export async function gluecronApi(
 // access. Returns a shape compatible with TokenResolution so call sites
 // can swap with minimal diffs.
 
-type GluecronAuthSource ="gluecron" | "github-pat" | "none";
+type GluecronAuthSource ="gluecron" | "github-pat" | "github-app" | "none";
 
 interface GluecronTokenResolution {
   token: string | null;
@@ -481,6 +481,20 @@ interface GluecronTokenResolution {
   error?: string;
   /** the host refused GateTest's OWN token (an operator problem: retryable, never the customer's fault) */
   serverCredentialRejected?: boolean;
+}
+
+type InstallationLookup = (owner: string, repo: string) => Promise<{ token: string | null }>;
+
+/** The GitHub App installation token for a repo, or "" when none can be minted (never throws). */
+async function githubInstallationToken(owner: string, repo: string, lookup?: InstallationLookup): Promise<string> {
+  try {
+    const fn = lookup || (require("./github-app") as { installationTokenForRepo: InstallationLookup }).installationTokenForRepo;
+    const r = await fn(owner, repo);
+    return r && r.token ? r.token : "";
+  } catch {
+    // error-ok: no App configured or not installed reads as "no installation"; the PAT / anonymous path follows.
+    return "";
+  }
 }
 
 /**
@@ -494,13 +508,17 @@ interface GluecronTokenResolution {
 export async function resolveRepoAuth(
   owner: string,
   repo: string,
-  opts: { host: "gluecron" | "github"; readDeps?: ReadDeps },
+  opts: { host: "gluecron" | "github"; readDeps?: ReadDeps; installationTokenForRepo?: InstallationLookup },
 ): Promise<GluecronTokenResolution> {
   const host = hostOf({ host: opts && opts.host }, "resolveRepoAuth");
   if (host === "gluecron") return resolveGluecronJobAuth(owner, repo, opts.readDeps || {});
   // A GitHub-hosted job: the Gluecron host is never pinged (the customer's
   // owner/repo must not be sent to another platform, nor a same-named Gluecron
   // repo supply the content). The GitHub credential, or anonymous for a public repo.
+  // The App installation that covers the repository comes first: the box-wide PAT is dead (ROADMAP KI 112), so a
+  // set PAT must never shadow a working installation. The PAT stays the fallback (self-hosted server, no installation).
+  const inst = await githubInstallationToken(owner, repo, opts.installationTokenForRepo);
+  if (inst) return { token: inst, source: "github-app" };
   const pat = process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
   return pat ? { token: pat, source: "github-pat" } : { token: null, source: "none", error: "No GitHub token configured (GITHUB_TOKEN); only a public repository can be read." };
 }
