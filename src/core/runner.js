@@ -1209,14 +1209,14 @@ class GateTestRunner extends EventEmitter {
       // the gate blocks: zero work is never a pass (Doctrine #1).
       const loadFailure = this._loadFailures && this._loadFailures.get(name);
       const message = loadFailure
-        ? `Module "${name}" could not be loaded (${loadFailure}) — nothing was checked`
+        ? `Module "${name}" ${loadFailure} — NOT CHECKED, nothing was checked`
         : `Module "${name}" not registered — nothing was checked`;
       result.start();
       result.addCheck('module:not-registered', false, { severity: 'error', message });
       result.fail(message);
       // A load failure is the module crashing before it began: same NOT CHECKED
       // plumbing (console, JSON notCheckedModules, SARIF), and the gate closes.
-      if (loadFailure) result.crashed = true;
+      if (loadFailure) { result.crashed = true; result.loadFailed = true; }
       this.emit('module:end', result);
       return result;
     }
@@ -1672,7 +1672,14 @@ class GateTestRunner extends EventEmitter {
     const passed = this.results.filter(r => r.status === 'passed');
     const failed = this.results.filter(r => r.status === 'failed');
     // Modules that threw: named NOT CHECKED beside the verdict. They close the gate like any failed module.
-    const notCheckedModules = failed.filter(r => r.crashed === true).map(r => ({ module: r.module, error: String(r.error) }));
+    // A module whose file would not load never ran: it is listed (`loadFailed`) and closes the gate, but is
+    // not one of the "N modules" that ran (modules.total / modules.failed below).
+    const notCheckedModules = failed.filter(r => r.crashed === true).map(r => ({
+      module: r.module,
+      error: String(r.error),
+      ...(r.loadFailed === true ? { loadFailed: true } : {}),
+    }));
+    const notLoadedCount = notCheckedModules.filter(m => m.loadFailed === true).length;
     const skipped = this.results.filter(r => r.status === 'skipped');
     // Modules that could not look here (not_checked, not "nothing of this kind"): named beside the verdict so a
     // clean run that skipped one is never read as "everything passed" (Doctrine 1 and 6).
@@ -2161,10 +2168,11 @@ class GateTestRunner extends EventEmitter {
       flaky,
       flake,
       modules: {
-        total: this.results.length,
+        total: this.results.length - notLoadedCount,
         passed: passed.length,
-        failed: failed.length,
+        failed: failed.length - notLoadedCount,
         skipped: skipped.length,
+        notLoaded: notLoadedCount,
       },
       checks: {
         total: totalChecks,

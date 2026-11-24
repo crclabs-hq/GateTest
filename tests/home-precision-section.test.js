@@ -31,7 +31,8 @@ describe('homepage precision + honesty sections', () => {
     assert.match(corpus, /precision\.repos as Repo\[\]/);
     assert.match(corpus, /withCeiling\.map\(/, 'a row per pinned repository');
     // The corpus is not in the per-push gate (ci.yml has no corpus step); precision.yml runs it nightly.
-    assert.match(corpus, /Measured nightly on \{CORPUS_SIZE\} pinned commits/, 'the lede says when the corpus runs');
+    assert.match(corpus, /Measured on \{CORPUS_SIZE\} pinned commits/, 'the lede states what was measured, not a cadence the data file may not keep');
+    assert.ok(!/nightly/i.test(corpus), 'no cadence word on the homepage: the date and engine come from precision.json (lib/data-freshness.js)');
     assert.ok(!/Every push runs/.test(corpus), 'the corpus is not run on every push');
     assert.match(corpus, /href="\/precision"/, 'the corpus reaches /precision');
   });

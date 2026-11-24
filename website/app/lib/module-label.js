@@ -71,4 +71,15 @@ function publicModuleName(name) {
   return Object.prototype.hasOwnProperty.call(VENDOR_NEUTRAL_LABELS, name) ? VENDOR_NEUTRAL_LABELS[name] : name;
 }
 
-module.exports = { moduleLabel, publicModuleName, ACRONYMS, VENDOR_NEUTRAL_LABELS, CUSTOMER_LABELS };
+/**
+ * A rule id ("module:rule", or a bare module id) as shown to a customer: the
+ * module head goes through publicModuleName, so a vendor-named module id never
+ * reaches a table on /noise.
+ */
+function publicRuleId(id) {
+  const s = String(id == null ? '' : id);
+  const i = s.indexOf(':');
+  return i < 0 ? publicModuleName(s) : `${publicModuleName(s.slice(0, i))}${s.slice(i)}`;
+}
+
+module.exports = { moduleLabel, publicModuleName, publicRuleId, ACRONYMS, VENDOR_NEUTRAL_LABELS, CUSTOMER_LABELS };
