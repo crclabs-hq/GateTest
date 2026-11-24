@@ -39,7 +39,7 @@ npm install -g @gatetest/cli
 gatetest --suite quick
 ```
 
-To gate pull requests and the main branch, `gatetest --ci-init github|gitlab|circleci|bitbucket|gluecron` writes a complete, self-contained pipeline that runs the published CLI; see [Wire it into CI](#wire-it-into-ci--github-gitlab-circleci-bitbucket-or-gluecron).
+To gate pull requests and the main branch, `gatetest --ci-init gluecron|github|gitlab|circleci|bitbucket` writes a complete, self-contained pipeline that runs the published CLI; see [Wire it into CI](#wire-it-into-ci--merjax-github-gitlab-circleci-or-bitbucket).
 
 **Your first full run passes.** Turning a gate on against an existing codebase would otherwise fail on years of backlog nobody wrote this week, so a full-repo run that finds no `.gatetest/baseline.json` snapshots what is already there and exits green. Commit that file and every run after it fails on **new** findings only — pull requests are judged on the files they change from the very first run. Details under [baseline mode](#onboarding-a-mature-repo--baseline-mode).
 
@@ -325,16 +325,16 @@ Works with Claude Code, Cursor, Windsurf, Continue, and Cline. See [`@gatetest/m
 
 Visit [gatetest.io/web](https://gatetest.io/web) and paste any URL. You get a free preview and a paid full report. For WordPress sites use [gatetest.io/wp](https://gatetest.io/wp).
 
-### Wire it into CI — GitHub, GitLab, CircleCI, Bitbucket or Gluecron
+### Wire it into CI — Merjax, GitHub, GitLab, CircleCI or Bitbucket
 
 Don't hand-write the pipeline. One command scaffolds a complete, conventional config:
 
 ```bash
+gatetest --ci-init gluecron   # Merjax: .gluecron/workflows/gatetest.yml
 gatetest --ci-init github     # .github/workflows/gatetest.yml
 gatetest --ci-init gitlab     # .gitlab-ci.yml
 gatetest --ci-init circleci   # .circleci/config.yml
 gatetest --ci-init bitbucket  # bitbucket-pipelines.yml
-gatetest --ci-init gluecron   # .gluecron/workflows/gatetest.yml
 ```
 
 Each generated config gates the right thing at the right time rather than running
