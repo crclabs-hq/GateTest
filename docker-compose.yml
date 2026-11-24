@@ -56,25 +56,5 @@ services:
       retries: 6
       start_period: 30s
 
-  worker:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        GIT_COMMIT: ${GIT_COMMIT:-unknown}
-    restart: unless-stopped
-    # Absolute: the image's WORKDIR is /app/website, the worker is /app/scripts.
-    command: ["node", "/app/scripts/sandbox-worker.js"]
-    env_file:
-      - path: .env.local
-        required: false
-    environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-gatetest}:${POSTGRES_PASSWORD:-gatetest}@postgres:5432/${POSTGRES_DB:-gatetest}?sslmode=disable
-      GATETEST_BASE_URL: http://app:3000
-      NODE_ENV: production
-    depends_on:
-      app:
-        condition: service_healthy
-
 volumes:
   postgres_data:
