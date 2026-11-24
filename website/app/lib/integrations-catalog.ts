@@ -4,7 +4,7 @@
 // lib/cli-invocation (the strings the CLI prints), the App's permissions and
 // webhook events from lib/github-app-permissions (src/core/github-app-
 // permissions.js), the editor listings from lib/distribution, the Merjax door
-// from lib/gluecron-door. A channel that is not public yet says so with the
+// from lib/gluecron-door (retired-ok: file name). A channel that is not public yet says so with the
 // "not public" or "not open" state instead of being hidden or dressed up as
 // live; the Action and the Marketplace listing flip on distribution.actionPublic
 // together with every other surface that reads it.
@@ -14,7 +14,7 @@
 
 import { ACTION_USES, distribution, GITHUB_ACTION_MARKETPLACE_URL, NPM_CLI_URL, SURFACES } from "./distribution";
 import { APP_PERMISSIONS, WEBHOOK_EVENTS, appInstallUrl } from "./github-app-permissions";
-import { GLUECRON_DOOR } from "./gluecron-door";
+import { GLUECRON_DOOR } from "./gluecron-door"; // retired-ok: the module keeps its compatibility name
 import { CLI_PACKAGE, ciScanLine, npxCommand } from "./cli-invocation";
 import { SITE_URL } from "./site-url";
 
@@ -122,7 +122,7 @@ export const INTEGRATIONS: Integration[] = [
     title: "Merjax",
     summary: "A native merge check on your Merjax repositories. The install is not open yet; the CLI already opens a fix pull request when the remote is Merjax.",
     state: "not-open",
-    stateWord: GLUECRON_DOOR.stateWord,
+    stateWord: GLUECRON_DOOR.stateWord, // retired-ok: compatibility export name
     snippet: {
       label: "Fix pull request on a Merjax remote",
       code: `export MERJAX_API_TOKEN=<your token>\n${npxCommand("--suite standard --auto-pr")}`,
