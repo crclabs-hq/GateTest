@@ -377,10 +377,9 @@ describe('Build bar — age is only a problem when main has moved on', () => {
 
   async function statusFor(compareStatus, behindBy) {
     const realFetch = global.fetch;
-    global.fetch = async () => ({
-      ok: true,
-      json: async () => ({ status: compareStatus, behind_by: behindBy, base_commit: { sha: 'm'.repeat(40) } }),
-    });
+    const deployed = 'a'.repeat(40);
+    const shas = compareStatus === 'identical' ? [deployed] : [...Array.from({ length: behindBy }, () => 'c'.repeat(40)), deployed];
+    global.fetch = async () => ({ ok: true, status: 200, json: async () => shas.map((sha) => ({ sha })) });
     try {
       const { getBuildStatus } = loadTs('app/lib/admin-build-status.ts', {
         // The build stamp is one definition (app/lib/engine-build.js,
@@ -388,6 +387,7 @@ describe('Build bar — age is only a problem when main has moved on', () => {
         '@/app/lib/engine-build': {
           buildStamp: () => ({ version: '1.0.0', commit: 'a'.repeat(40), builtAt: new Date(Date.now() - 3 * DAY).toISOString() }),
         },
+        '@/app/lib/git-host-config': { merjaxEnv: () => 'tok', gitHostBaseUrl: () => 'https://merjax.test' },
       });
       return await getBuildStatus();
     } finally {
