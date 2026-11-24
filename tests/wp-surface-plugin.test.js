@@ -77,11 +77,11 @@ describe('plugin paywall follows the server sales state', () => {
   });
 
   it('paused: no link, no price, the server paused line', () => {
-    const data = { ...base, paywall: { state: 'paused', remainingCount: 4, message: 'Paid scans are paused. The free scan, App and CLI keep working.' } };
+    const data = { ...base, paywall: { state: 'paused', remainingCount: 4, message: 'Paid plans are not on sale yet. The free scan, App and CLI keep working.' } };
     const html = buildReportHtml(data, {}, 'https://gatetest.io');
     assert.ok(!html.includes('<a '));
     assert.ok(!html.includes('$'));
-    assert.match(html, /Paid scans are paused/);
+    assert.match(html, /Paid plans are not on sale yet/);
     assert.equal(checkoutUrl(data, 'https://gatetest.io'), '');
   });
 
