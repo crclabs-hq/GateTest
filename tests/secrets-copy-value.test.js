@@ -15,14 +15,14 @@ const path = require('node:path');
 
 const SecretsModule = require('../src/modules/secrets');
 
-async function fires(source) {
+async function fires(source, file = 'src/a.ts') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-copy-value-'));
   try {
-    fs.mkdirSync(path.join(root, 'src'));
-    fs.writeFileSync(path.join(root, 'src/a.ts'), source);
+    fs.mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), source);
     const checks = [];
     await new SecretsModule().run({ checks, addCheck(name, passed, meta) { checks.push({ name, passed, ...(meta || {}) }); } }, { projectRoot: root });
-    return checks.some((c) => !c.passed && c.name === 'secrets:src/a.ts');
+    return checks.some((c) => !c.passed && c.name === `secrets:${file}`);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -37,7 +37,8 @@ const GHP = ['gh', 'p_', 'Zk4Qm8Wn2Xc6Vb0Ty3Ru7Ei1Op5As9Df2Gh'].join('');
 describe('API Key pattern: an English sentence value is not a key', () => {
   it('QUIET: the Sazvy line and its siblings', async () => {
     assert.equal(await fires('  create_api_key: "create an API key",\n'), false);
-    assert.equal(await fires('  apiKey: "Your API key",\n'), false);
+    assert.equal(await fires('const API_KEY_COPY = { apiKey: "Your API key" }\n'), false);
+    assert.equal(await fires('const API_KEY_COPY = {\n  apiKey: "Your API key",\n}\n'), false);
     assert.equal(await fires('  api_key_label: "API key (optional)",\n'), false);
     assert.equal(await fires('  api_key: "abc def",\n'), false);
   });
@@ -68,5 +69,23 @@ describe('API Key pattern: an English sentence value is not a key', () => {
     assert.equal(await fires(`  create_api_key: "create an API key " + "${RANDOM32}",\n`), true);
     // a passphrase slot never takes the exemption
     assert.equal(await fires('  api_key_secret: "enter your API key here",\n'), true);
+  });
+
+  it('FIRES: a bare key slot never takes the exemption, whatever the sentence (adversarial review of 09c30cb)', async () => {
+    assert.equal(await fires('  apiKey: "Your API key",\n'), true);
+    assert.equal(await fires('api_key: "let me in"\n'), true);
+    assert.equal(await fires('apiKey = "you are not allowed"\n'), true);
+    assert.equal(await fires("api_key = 'Let Me In'\n"), true);
+    assert.equal(await fires('const x = { apiKey: "password is the key" }\n'), true);
+    assert.equal(await fires('const x = { x_api_key: "who are you" }\n'), true);
+    assert.equal(await fires('apiKey = "let me in" // sk\n'), true);
+    assert.equal(await fires('const OTHER = {\n  apiKey: "I am the one",\n}\n'), true);
+  });
+
+  it('FIRES: the same sentences in Python and YAML (a .env file is flagged as tracked regardless of value, so it proves nothing here)', async () => {
+    assert.equal(await fires('api_key = "let me in"\n', 'app/a.py'), true);
+    assert.equal(await fires('API_KEY = "you are not allowed"\n', 'app/a.py'), true);
+    assert.equal(await fires('api_key: "let me in"\n', 'conf/a.yml'), true);
+    assert.equal(await fires('api_key: "let me in"\n', 'conf/a.yaml'), true);
   });
 });

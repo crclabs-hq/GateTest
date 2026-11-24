@@ -287,6 +287,11 @@ function withoutDocumentedExamples(text, examples) {
 // (a mnemonic, a diceware phrase) is a credential there.
 const PASSPHRASE_SLOT_WORDS = new Set(['password', 'passwd', 'pwd', 'pw', 'pass', 'passcode', 'passphrase', 'phrase', 'secret', 'secrets',
   'credential', 'credentials', 'cred', 'creds', 'seed', 'mnemonic', 'recovery', 'wallet']);
+// A UI-copy slot (`create_api_key`, `api_key_label`) or the copy map holding it (`FOO_COPY`): the slot, never the value alone.
+const COPY_SLOT_LEAD_WORDS = new Set(['create', 'new', 'add', 'get', 'generate', 'copy', 'show', 'your', 'enter', 'revoke', 'rotate', 'delete', 'remove', 'view', 'manage', 'edit', 'update', 'regenerate', 'reveal', 'paste']);
+const COPY_SLOT_TRAIL_WORDS = new Set(['label', 'hint', 'title', 'copy', 'text', 'message', 'placeholder', 'description', 'help', 'cta']);
+const COPY_MAP_NAME_RE = /(?:COPY|LABELS|MESSAGES|STRINGS|TEXT|I18N)$/i;
+const MAP_OPEN_RE = /(?:^|[\s,(])([A-Za-z_$][\w$]*)\s*(?::[^=]*)?=\s*\{\s*$/;
 // A slot that names a MESSAGE for a person (`InvalidProviderToken`), not a credential slot.
 const MESSAGE_LEAD_WORDS = new Set(['invalid', 'expired', 'missing', 'bad', 'unknown', 'unexpected', 'wrong', 'failed', 'rejected', 'denied']);
 const MESSAGE_ANY_WORDS = new Set(['error', 'errors', 'message', 'msg', 'description', 'desc', 'label', 'title', 'hint', 'reason', 'text', 'help', 'tooltip', 'placeholder', 'caption']);
@@ -1235,7 +1240,33 @@ class SecretsModule extends BaseModule {
     if (slot === null) return false;
     const words = String(slot.identifier).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.toLowerCase());
     if (words.some((w) => PASSPHRASE_SLOT_WORDS.has(w))) return false;
+    if (!this._isCopySlot(words, lines, i, scanLine.slice(0, m.index))) return false;
     return isMessageText(slot.value, this._readNames);
+  }
+
+  /**
+   * Is the slot shaped like UI copy: its key leads with an action verb or ends with a copy
+   * suffix, or the object holding it is named like a copy map? A bare `apiKey` / `api_key` /
+   * `x_api_key` slot never is, whatever its value (`apiKey = "let me in"` is a passphrase).
+   */
+  _isCopySlot(words, lines, i, sameLinePrefix) {
+    if (words.length > 1 && (COPY_SLOT_LEAD_WORDS.has(words[0]) || COPY_SLOT_TRAIL_WORDS.has(words[words.length - 1]))) return true;
+    // `const API_KEY_COPY = { apiKey: "..." }`: the map opens earlier on this very line.
+    const inline = MAP_OPEN_RE.exec(String(sameLinePrefix).replace(/\{[^{}]*$/, '{'));
+    if (inline !== null && COPY_MAP_NAME_RE.test(inline[1]) && /\{[^{}]*$/.test(sameLinePrefix)) return true;
+    let depth = 0;
+    for (let k = i - 1; k >= 0 && k >= i - 200; k--) {
+      const line = lines[k];
+      for (let c = line.length - 1; c >= 0; c--) {
+        if (line[c] === '}') depth += 1;
+        else if (line[c] === '{') depth -= 1;
+      }
+      if (depth < 0) {
+        const open = MAP_OPEN_RE.exec(line);
+        return open !== null && COPY_MAP_NAME_RE.test(open[1]);
+      }
+    }
+    return false;
   }
 
   /**
