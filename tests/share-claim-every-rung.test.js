@@ -24,12 +24,12 @@ const key = crypto.randomBytes(32);
 const rnd = (n) => crypto.randomBytes(Math.ceil(n * 0.75)).toString('base64').replace(/[+/=]/g, 'x').slice(0, n);
 
 /** A result shaped like the stream route's payload, sized by `nModules` / `nFindings` / `len`. */
-function result({ nModules, nFindings, len }) {
+function result({ nModules, nFindings, len }, at = scannedAt) {
   const names = ['syntax', 'lint', 'secrets', 'codeQuality', 'dependencies', 'docs', 'imports', 'deps'];
   return {
     status: 'complete', repo_url: 'https://github.com/acme/app', tier: 'free', grade: 'B', gradeColor: '#2563eb', healthScore: 84,
     totalModules: 125, totalIssues: 28, blockingCount: 0, warningCount: 25, countLabel: '0 blocking · 3 errors · 25 warnings',
-    counts: { blocking: 0, held: 3, warning: 25, info: 40 }, duration: 9000, scanId: 'scn_0123456789abcdef01', scannedAt, commitSha: 'a1b2c3d4e5f6', branch: 'main',
+    counts: { blocking: 0, held: 3, warning: 25, info: 40 }, duration: 9000, scanId: 'scn_0123456789abcdef01', scannedAt: at, commitSha: 'a1b2c3d4e5f6', branch: 'main',
     scopeLabel: 'Read 412 of 1,300 files.', resultHeader: 'acme/app @ a1b2c3d4e5f6 · 2026-11-22 08:00 UTC · report id scn_0123456789abcdef01',
     gradeSummary: 'Grade B: no blocking findings. ' + 'x'.repeat(100), upgradeNote: 'The free suite checked 38 of 125 modules.',
     coverage: { filesAnalysed: 412, filesInRepo: 1300, source: rnd(len), wallMs: 12000, engineMs: 9000, fetchMs: 800, scanned: 412, total: 1300, partial: true },
@@ -89,7 +89,8 @@ describe('the claim does not depend on the display trim', () => {
 
 describe('the real /api/scans/claim route accepts a last-rung token', () => {
   it('POST with a headline-only share token answers pending with the scan id and a claim cookie', async () => {
-    const r = result(SIZES[5]);
+    // The route verifies against the real clock, so this scan must be recent, never the fixed 2026-11-22 time (it expired).
+    const r = result(SIZES[5], new Date(Date.now() - 60_000).toISOString());
     const token = signShare(r); // default key from SESSION_SECRET, as the route verifies
     assert.equal(verifyShare(token).result.shareTrim.essentialsOnly, true);
     const { POST } = loadRoute('website/app/api/scans/claim/route.ts', {
