@@ -221,7 +221,7 @@ export default async function CountryPage({ params }: PageParams) {
                 </table>
               </div>
               <ul className="fc-notes-list">
-                <li>GateTest is a code-quality and security scanner, not a compliance auditor. It offers no SOC 2 compliance scan and no penetration testing, and any audit needs a qualified human assessor.</li>
+                <li>GateTest is a code-quality and security scanner, not a compliance auditor, and it offers no SOC 2 compliance scan and no penetration testing. Any audit needs a qualified human assessor.</li>
                 {data.countryCaveats.map((c) => (<li key={c}>{c}</li>))}
               </ul>
               <ul className="fc-sources">

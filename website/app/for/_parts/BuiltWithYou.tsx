@@ -1,14 +1,12 @@
 import Link from "next/link";
 
 /**
- * The team-feel section. Only mechanisms that exist: /coming (with its
- * notify list), /changelog, the free public-repo PR comment, and the local
+ * The team-feel section. Only mechanisms that exist: /changelog, the free public-repo PR comment, and the local
  * MCP server (free where it runs on your machine, CLAUDE.md MCP row). No
  * community size, no member counts, no quotes.
  */
 export function BuiltWithYou({ teamLine, zoneNote }: { teamLine: string; zoneNote: string }) {
   const items = [
-    { href: "/coming", title: "Follow what is coming", line: "Pen testing, exploit proof and more, each with an honest status. Leave your email for pen testing and we write once, when it opens." },
     { href: "/changelog", title: "Read every release", line: "The public changelog lists what changed and when, so you see the product move." },
     { href: "/github/setup", title: "Free on public repositories", line: "On every pull request, through the App and the Action: one comment, only new findings, silent when clean." },
     { href: "/mcp", title: "The local MCP server is free", line: "Run GateTest inside your own AI tools, on your machine, at no charge." },
