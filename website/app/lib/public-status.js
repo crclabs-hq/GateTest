@@ -1,5 +1,6 @@
 'use strict';
 const { judgeRecentQueue } = require('./queue-recency');
+const { SALES_PAUSED_LEAD } = require('./sales-pause');
 /**
  * Public status summary — the PURE mapper behind /status and
  * GET /api/status/public (Fifty move 22, Craig 2026-09-16: "best customer
@@ -380,8 +381,11 @@ function mapApi(readiness) {
     return { state: 'down', detail: 'Core configuration is incomplete — scans, sign-in or checkout may fail.' };
   }
   if (missingImportant > 0 || placeholders > 0) {
-    const n = missingImportant + placeholders;
-    return { state: 'degraded', detail: `Responding; ${n} optional integration${n === 1 ? ' is' : 's are'} not fully configured.` };
+    // The plain function comes from the env catalogue (the one definition), through /api/status; never a name.
+    const entries = [...(readiness.missing_important || []), ...(readiness.invalid_placeholders || [])];
+    const functions = [...new Set(entries.map((e) => (e && e.function) || 'another integration'))];
+    const n = functions.length;
+    return { state: 'degraded', detail: `Responding; ${n} integration${n === 1 ? ' is' : 's are'} not configured: ${functions.join(', ')}.` };
   }
   return { state: 'operational', detail: 'Responding; configuration complete.' };
 }
@@ -449,7 +453,7 @@ function headlineOf(overall, components) {
   const paused = components.some((c) => c.state === 'paused');
   const suffix = (unknown > 0 && overall !== 'unknown'
     ? ` ${unknown} component${unknown === 1 ? '' : 's'} could not be verified.`
-    : '') + (paused && overall !== 'unknown' ? ' Paid scans are paused.' : '');
+    : '') + (paused && overall !== 'unknown' ? ` ${SALES_PAUSED_LEAD}.` : '');
   switch (overall) {
     case 'operational': return `All systems operational.${suffix}`;
     case 'partial': return `Partial degradation — some features are slower or limited.${suffix}`;

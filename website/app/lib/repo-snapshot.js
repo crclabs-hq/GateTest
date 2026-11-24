@@ -36,7 +36,7 @@ const { TarStreamParser, snapshotDigestsComplete, field, octal, looksBinary } = 
 const { SnapshotSpool } = require("./snapshot-spool");
 
 const DEFAULT_MAX_BYTES = 40 * 1024 * 1024; // compressed archive cap
-const DEFAULT_MAX_FILE_BYTES = 1024 * 1024; // single-file cap (matches GitHub Contents API's 1 MB)
+const { DEFAULT_MAX_FILE_BYTES } = require("./snapshot-limits");
 const DEFAULT_MAX_FILES = 20_000;
 const DEFAULT_DEADLINE_MS = 20_000;
 const BLOCK = 512;

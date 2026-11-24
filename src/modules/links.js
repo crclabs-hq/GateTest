@@ -16,6 +16,7 @@ const { isImageRenderer, isNonUserFacingPage } = require('../core/scan-scope');
 // link TARGETS here — `links.excludePatterns` (KI #52).
 const { compilePatterns } = require('../core/scan-paths');
 const { maskSource, literalKindAt } = require('../core/source-strip');
+const { replaceSpans, commentKind, delimitedKind, elementKind, patternPairKind } = require('../core/html-extract');
 
 const JS_COMMENT_EXTS = new Set(['.jsx', '.tsx']);
 
@@ -41,6 +42,23 @@ function stripMarkdownCode(md) {
     .replace(/```[\s\S]*?```/g, (block) => block.replace(/[^\n]/g, ' '))
     .replace(/~~~[\s\S]*?~~~/g, (block) => block.replace(/[^\n]/g, ' '))
     .replace(/`[^`\n]*`/g, (span) => ' '.repeat(span.length));
+}
+
+/**
+ * The text a reader of a page sees, for "does this page offer bookmarklets":
+ * script / style bodies, HTML, `{# #}` and `{% comment %}` template comments and
+ * href values blanked. One linear pass per kind (html-extract.js), never a regex
+ * restarted from every unterminated opener.
+ */
+function pageTextOf(content) {
+  const blankSpan = () => ' ';
+  return [
+    elementKind(['script', 'style'], { closer: 'ws' }),
+    commentKind,
+    delimitedKind('{#', '#}'),
+    patternPairKind(/\{%-?\s*comment\s*-?%\}/g, /\{%-?\s*endcomment\s*-?%\}/g),
+  ].reduce((text, kind) => replaceSpans(text, [kind], blankSpan), content)
+    .replace(/href\s*=\s*(?:"[^"]*"|'[^']*')/gi, ' ');
 }
 
 class LinksModule extends BaseModule {
@@ -310,12 +328,7 @@ class LinksModule extends BaseModule {
       // template comment, not in a <script>/<style> body, not inside an
       // href — or in the file's own NAME (review of #6978: an ancestor
       // `bookmarklets/` directory says nothing about a settings page).
-      const pageText = content
-        .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
-        .replace(/<!--[\s\S]*?-->/g, ' ')
-        .replace(/\{#[\s\S]*?#\}/g, ' ')
-        .replace(/\{%-?\s*comment\s*-?%\}[\s\S]*?\{%-?\s*endcomment\s*-?%\}/g, ' ')
-        .replace(/href\s*=\s*(?:"[^"]*"|'[^']*')/gi, ' ');
+      const pageText = pageTextOf(content);
       const offersBookmarklets = /bookmarklet/i.test(pageText) || /bookmarklet/i.test(path.basename(file));
       const isBookmarklet = (value) => offersBookmarklets
         && /^javascript:\s*(?:void\s*)?\(\s*(?:function\s*\w*\s*\(|\([^()]*\)\s*=>|[\w$]+\s*=>)/i.test(value)
@@ -468,3 +481,4 @@ class LinksModule extends BaseModule {
 }
 
 module.exports = LinksModule;
+module.exports.pageTextOf = pageTextOf;
