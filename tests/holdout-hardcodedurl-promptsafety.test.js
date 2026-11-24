@@ -28,15 +28,27 @@ const capSev = async (rel, code) => (await runModule(PromptSafetyModule, { [rel]
 const noBlock = (out) => assert.ok(!out.includes('error'), JSON.stringify(out));
 
 describe('hardcodedUrl:localhost holdout shapes', () => {
-  it('QUIET: NEXT_PUBLIC env fallback (|| and ??) in a server-side module', async () => {
-    noBlock(await urlSev('src/lib/util/env.ts', 'export const BASE = process.env.NEXT_PUBLIC_BASE_URL || "https://localhost:8000";\n'));
-    noBlock(await urlSev('src/lib/util/env2.ts', 'export const BASE = process.env.NEXT_PUBLIC_BASE_URL ?? "https://localhost:8000";\n'));
+  it('QUIET: NEXT_PUBLIC env fallback (|| and ??) in a provably server-only module', async () => {
+    noBlock(await urlSev('server/util/env.ts', 'export const BASE = process.env.NEXT_PUBLIC_BASE_URL || "https://localhost:8000";\n'));
+    noBlock(await urlSev('app/api/env2/route.ts', 'export const BASE = process.env.NEXT_PUBLIC_BASE_URL ?? "https://localhost:8000";\n'));
   });
   it('QUIET: let default overridden under an env check', async () => {
     noBlock(await urlSev('src/lib/config.ts', 'let URL = "http://localhost:9000";\nif (process.env.MEDUSA_URL) URL = process.env.MEDUSA_URL;\nexport default URL;\n'));
   });
   it('QUIET: non-production arm of an env comparison ternary', async () => {
     noBlock(await urlSev('src/lib/base.ts', 'export const base = env.VERCEL_ENV === "production" ? "https://app.example.org" : "http://localhost:3000";\n'));
+  });
+  it('FIRES: env compare ternaries where localhost is the production arm, or a bare env flag', async () => {
+    assert.deepStrictEqual(await urlSev('src/lib/b1.ts', 'export const base = env.NODE_ENV === "test" ? "https://x.io" : "http://localhost:4000";\n'), ['error']);
+    assert.deepStrictEqual(await urlSev('src/lib/b2.ts', 'export const base = env.FLAG ? "https://prod.io" : "http://localhost:4000";\n'), ['error']);
+    assert.deepStrictEqual(await urlSev('src/lib/b3.ts', 'export const base = env.VERCEL_ENV === "production" ? "http://localhost:4000" : "https://x.io";\n'), ['error']);
+  });
+  it('QUIET: localhost on the then arm of a development compare, or the else of !== production', async () => {
+    noBlock(await urlSev('src/lib/b4.ts', 'export const base = env.NODE_ENV === "development" ? "http://localhost:4000" : "https://x.io";\n'));
+    noBlock(await urlSev('src/lib/b5.ts', 'export const base = env.NODE_ENV !== "production" ? "http://localhost:4000" : "https://x.io";\n'));
+  });
+  it('FIRES: a let whose env-guarded branch does not read env into it', async () => {
+    assert.deepStrictEqual(await urlSev('src/lib/c2.ts', 'let URL = "http://localhost:9000";\nif (process.env.X) URL = "http://other";\nexport const go = () => fetch(URL);\n'), ['error']);
   });
   it('QUIET: dummy base for a Unix socket request', async () => {
     noBlock(await urlSev('lib/adapters/http.js', 'const target = socketPath ? "http://localhost" : config.baseURL;\n'));
