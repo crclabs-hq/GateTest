@@ -89,8 +89,8 @@ describe('the outside monitor workflow — fail-closed shape', () => {
     'utf8',
   );
 
-  it('is scheduled every 30 minutes (off the :00/:30 pile) and dispatchable for proof runs', () => {
-    assert.match(wf, /cron: '11,41 \* \* \* \*'/);
+  it('is scheduled every 3 hours (off the :00/:30 pile) and dispatchable for proof runs', () => {
+    assert.match(wf, /cron: '11 \*\/3 \* \* \*'/);
     assert.match(wf, /workflow_dispatch/);
   });
 
