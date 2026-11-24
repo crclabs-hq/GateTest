@@ -42,7 +42,7 @@ describe('GitHub worker job credential', () => {
     const app = fakeApp({ token: 'ghs_x', installationId: 1 });
     const seen = [];
     await runWorkerTick({
-      sql: SQL, queueStore: queue(job({ host: 'gluecron' })),
+      sql: SQL, queueStore: queue(job({ host: 'gluecron' })), // retired-ok: compatibility host value, the queue's stored name
       runScan: async (url, tier, opts) => { seen.push(opts); return ok; },
       sendCallback: async () => ({ sent: true }), githubApp: app,
     });
