@@ -126,7 +126,7 @@ function Runs({ p }: { p: ProductDef }) {
             <li key={s.h} className="hm-plate">
               <span className="pt-step-n" aria-hidden="true">{i + 1}</span>
               <h3>{s.h}</h3>
-              <p>{s.p}</p>
+              <p>{s.p}{s.link ? <> <Link href={s.link.href}>{s.link.label}</Link></> : null}</p>
             </li>
           ))}
         </ol>

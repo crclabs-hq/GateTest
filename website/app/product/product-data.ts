@@ -20,14 +20,14 @@ import {
  * tier).
  */
 
-export type Step = { h: string; p: string };
+export type Step = { h: string; p: string; link?: { label: string; href: string } };
 export type Item = { h: string; p: string };
 export type Faq = { q: string; a: string };
 
 export type Sample =
   | { kind: "findings"; heading: string; lede: string }
   | { kind: "catalogue"; heading: string; lede: string }
-  | { kind: "outline"; heading: string; lede: string; items: Item[]; note: string };
+  | { kind: "outline"; heading: string; lede: string; items: Item[]; note: string; noteLink?: { label: string; href: string } };
 
 export type ProductDef = {
   slug: string;
@@ -302,11 +302,12 @@ export const PRODUCTS: ProductDef[] = [
         { h: "Only the findings in your change", p: "A finding that was already in the repository is not blamed on the pull request." },
         { h: "What was not checked", p: "Skipped checks are listed in the comment with the reason." },
       ],
-      note: "On GitHub this arrives through the App. On Merjax the gate is built into the git host.",
+      note: "On GitHub this arrives through the App. On Merjax, the CLI can run in your repository's CI workflow today; the one-click connect is not open yet.",
+      noteLink: { label: "Merjax connect status", href: "/connect/merjax" },
     },
     runsHeading: "How Continuous runs",
     steps: [
-      { h: "You connect the GitHub App or Merjax", p: "Scoped permissions and short-lived tokens. Every webhook is signature-verified and fails closed." },
+      { h: "You connect the GitHub App", p: "Scoped permissions and short-lived tokens. Every webhook is signature-verified and fails closed. On Merjax, the one-click connect is not open yet: the CLI runs in your repository's CI workflow today.", link: { label: "Merjax connect status", href: "/connect/merjax" } },
       { h: "A push or pull request arrives", p: "It is placed on a queue and claimed by a worker." },
       { h: "The scan runs on the change", p: "Deterministic checks first; the deeper scan while the AI allowance lasts." },
       { h: "The result is posted", p: "A commit status and a pull-request comment." },

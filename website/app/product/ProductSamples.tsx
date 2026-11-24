@@ -90,7 +90,7 @@ function OutlineSample({ sample }: { sample: Extract<Sample, { kind: "outline" }
           </li>
         ))}
       </ol>
-      <p className="hm-note">{sample.note}</p>
+      <p className="hm-note">{sample.note}{sample.noteLink ? <> <Link href={sample.noteLink.href}>{sample.noteLink.label}</Link></> : null}</p>
     </>
   );
 }
