@@ -18,6 +18,7 @@ import { SupportConversation } from "./support/SupportConversation";
 import { watchSupportOwner } from "./support/ownerWatch";
 import { chatHiddenOn } from "./chat-hidden";
 import { useLauncherAvoidance } from "./useLauncherAvoidance";
+import "./chat-launcher.css";
 
 
 export function ChatWidget() {
@@ -71,11 +72,12 @@ export function ChatWidget() {
           data-chat-widget
           inert={away}
           aria-hidden={away || undefined}
-          className={`fixed right-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-50 inline-flex items-center justify-center w-11 h-11 rounded-full bg-accent text-white shadow-lg hover:bg-accent-hover transition-[opacity,transform,background-color] duration-200 focus:outline-none focus-visible:ring-4 focus-visible:ring-accent/30 sm:bottom-6 sm:right-6 sm:w-14 sm:h-14 ${away ? "pointer-events-none translate-y-6 opacity-0 motion-reduce:translate-y-0" : ""}`}
+          className={`fixed right-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-50 chat-launcher inline-flex items-center justify-center w-11 h-11 rounded-full transition-[opacity,transform,box-shadow,border-color] duration-200 focus:outline-none sm:bottom-6 sm:right-6 sm:w-14 sm:h-14 ${away ? "pointer-events-none translate-y-6 opacity-0 motion-reduce:translate-y-0" : ""}`}
         >
-          <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden>
+          <svg className="w-5 h-5 sm:w-6 sm:h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden>
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
           </svg>
+          <span className="chat-launcher-label" aria-hidden>Ask us</span>
         </button>
       )}
 

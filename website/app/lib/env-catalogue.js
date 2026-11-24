@@ -40,6 +40,7 @@ const REQUIRED = [
 
 // Vars whose absence DEGRADES a feature but doesn't break the core flow.
 const IMPORTANT = [
+  { name: "SENTRY_DSN", why: "server errors (scan worker, API routes) are not reported anywhere: a failing scan is silent until a customer writes in", function: "error reporting" },
   { name: "STRIPE_WEBHOOK_SECRET", why: "Stripe webhooks can't be verified (subscription lifecycle)", function: "payment webhooks" },
   { name: "GITHUB_CLIENT_ID", why: "customer 'Sign in with GitHub' disabled", function: "sign-in with GitHub" },
   { name: "GITHUB_CLIENT_SECRET", why: "pairs with GITHUB_CLIENT_ID", function: "sign-in with GitHub" },
