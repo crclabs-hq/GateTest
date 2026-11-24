@@ -48,6 +48,9 @@ const { scanBodyIdentity } = require('../core/body-identity-rules');
 const { scanHardcodedHosts } = require('../core/hardcoded-host-rules');
 const { scanLifecycle } = require('../core/lifecycle-rules');
 const { isTestPath } = require('../core/test-paths');
+const {
+  valueIsErrorCodeOfSlot, isCountingDigits, innerHtmlIsQrSvg, isUrlParserVector, envFileHoldsRealValues, envUrlCarriesNoPassword, isSeedOrFixturePath, isDocExampleLine, sessionAssignments, redirectSource,
+} = require('../core/security-fp-evidence');
 const { findPasswordDefects, hashesPasswordOnModel } = require('../core/password-rules');
 const { findMarkedSanitize } = require('../core/marked-sanitize');
 const { isIllustrationPath } = require('../core/scan-scope');
@@ -66,7 +69,7 @@ const { peerMetaDrift, cspEvalConflict } = require('../core/project-config-rules
 // The published-example list lives with the module that owns the doctrine
 // (secrets.js PUBLISHED_EXAMPLE_CREDENTIALS) — one list, two rules.
 const { PUBLISHED_EXAMPLE_CREDENTIALS } = require('./secrets');
-const { valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert, isEnvNameTableEntry, secretShape } = require('../core/secret-value-shape');
+const { isCredentialShaped, valueNamesSomething, assignmentNamesSomething, envNamesReadIn, connectionStringIsInert, isEnvNameTableEntry, secretShape } = require('../core/secret-value-shape');
 const { vendoredBundle, asVendoredFinding } = require('../core/vendored');
 const http = require('http');
 const https = require('https');
@@ -911,7 +914,7 @@ class SecurityModule extends BaseModule {
         regex: new RegExp(INNER_HTML_ASSIGN_RE.source, 'g'),
         name: 'innerHTML assignment',
         severity: 'high',
-        safeIf: (line, allLines, at) => this._innerHtmlAssignmentIsSafe(line, allLines, at),
+        safeIf: (line, allLines, at) => this._innerHtmlAssignmentIsSafe(line, allLines, at) || innerHtmlIsQrSvg(allLines, at),
       },
       { regex: /document\.write\s*\(/g, name: 'document.write()', severity: 'high' },
       { regex: /child_process.*exec\s*\(/g, name: 'shell exec without sanitization', severity: 'high' },
@@ -960,7 +963,21 @@ class SecurityModule extends BaseModule {
       // flagged got's RegExp because `[^)]*` ran through the regex body.
       { regex: /(?:\b(?:child_process|childProcess|cp)\.|(?<![\w$.]))(?:exec|execSync)\s*\(\s*(?!\[)[^)]*(?:\+|\$\{)/g, name: 'shell exec with interpolated input', severity: 'critical' },
       { regex: /\$\{.*req\.(params|query|body)/g, name: 'unsanitized user input in template', severity: 'critical' },
-      { regex: /res\.redirect\s*\(\s*req\./g, name: 'open redirect risk', severity: 'high' },
+      // Not a redirect to an attacker's choice when the target is the request's own
+      // path (`req.originalUrl`), the browser's Referer, or a session property
+      // that EVERY assignment in the project writes only a literal, the request
+      // path, or a value tested by a same-file sanitiser first (hackathon-starter
+      // app.js:183-187, 17 holdout findings). `req.query.next` still fires.
+      {
+        regex: /res\.redirect\s*\(\s*req\./g,
+        name: 'open redirect risk',
+        severity: 'high',
+        safeIf: (line, _lines, _i, ctx) => {
+          const src = redirectSource(line);
+          if (!src) return false;
+          return src.safe === true || ctx.sessionPropIsSameOrigin(src.sessionProp);
+        },
+      },
       { regex: /\.createReadStream\s*\(\s*req\./g, name: 'path traversal risk', severity: 'critical' },
       // Math.random() is a SECURITY finding only when the value is a
       // credential — see `mathRandomIsSecuritySensitive` at the top of this
@@ -1028,6 +1045,22 @@ class SecurityModule extends BaseModule {
     // exactly `app.use(helmet…)` / `app.use(csrf())` sitting inside a
     // /* block comment */, which a naive grep counts as protection.
     const posture = { express: false, sessionMw: false, mutatingRoute: false, csrf: false, helmet: false };
+
+    // `req.session.<prop>`: is every write to it, anywhere in the scanned
+    // files, same-origin by construction? At least one write must exist.
+    const sessionMemo = new Map();
+    const sessionPropIsSameOrigin = (prop) => {
+      if (sessionMemo.has(prop)) return sessionMemo.get(prop);
+      const writes = [];
+      for (const f of files) {
+        let c;
+        try { c = this._read(f); } catch { continue; }
+        if (c.includes(prop)) writes.push(...sessionAssignments(c, prop));
+      }
+      const ok = writes.length > 0 && writes.every(Boolean);
+      sessionMemo.set(prop, ok);
+      return ok;
+    };
 
     for (const file of this._within(files)) {
       const relPath = repoRelative(projectRoot, file);
@@ -1106,7 +1139,7 @@ class SecurityModule extends BaseModule {
             // rule is looking for. Controls live in
             // tests/security-innerhtml-escaping.test.js — a suppression with
             // no positive control is indistinguishable from a broken rule.
-            if (pattern.safeIf && pattern.safeIf(line, lines, i)) continue;
+            if (pattern.safeIf && pattern.safeIf(line, lines, i, { sessionPropIsSameOrigin })) continue;
             result.addCheck(`security:${pattern.name}:${relPath}:${i + 1}`, false, asVendoredFinding({
               file: relPath,
               line: i + 1,
@@ -1849,11 +1882,21 @@ class SecurityModule extends BaseModule {
     }
   }
 
+  _isGitTracked(projectRoot, rel) {
+    if (!fs.existsSync(path.join(projectRoot, '.git'))) return false;
+    return this._execFile('git', ['ls-files', '--error-unmatch', '--', rel], { cwd: projectRoot }).exitCode === 0;
+  }
+
   _checkFilePermissions(projectRoot, result) {
     const sensitiveFiles = ['.env', 'key.pem', 'cert.pem', 'id_rsa', 'credentials.json'];
     for (const filename of sensitiveFiles) {
       const filePath = path.join(projectRoot, filename);
       if (fs.existsSync(filePath)) {
+        // Git records the exec bit and nothing else: the mode of a TRACKED file
+        // is the clone's umask, not a fact about the repository (fastapi
+        // full-stack template `.env`, 644, 2026-11-24). Only an untracked
+        // sensitive file has a mode of its own to report.
+        if (this._isGitTracked(projectRoot, filename)) continue;
         try {
           const stats = fs.statSync(filePath);
           const mode = (stats.mode & 0o777).toString(8);
@@ -1982,7 +2025,12 @@ class SecurityModule extends BaseModule {
       const q = matched.match(/['"]([^'"]*)['"]\s*$/);
       if (!q) return false;
       if (LABEL_RE.test(q[1]) || valueNamesSomething(q[1])) return true;
-      return assignmentNamesSomething(((ctx && ctx.before) || '') + matched.match(/^[\w$]*/)[0], q[1], ctx);
+      const slot = ((ctx && ctx.before) || '') + matched.match(/^[\w$]*/)[0];
+      // An error code or enum member of the slot's own name
+      // (`password: 'incorrectPassword'`, `RESET_PASSWORD: 'resetPassword'`) and a
+      // counting run (`'1234567890'`) are labels and filler, not credentials.
+      if (valueIsErrorCodeOfSlot(slot, q[1]) || isCountingDigits(q[1])) return true;
+      return assignmentNamesSomething(slot, q[1], ctx);
     };
 
     let totalFindings = 0;
@@ -2099,6 +2147,17 @@ class SecurityModule extends BaseModule {
             // value. Same column on the raw line — the mask is length-
             // preserving.
             if (masked && literalKindAt(lines, masked, i, match.index) === 'regex') continue;
+            // Prose inside a block comment whose lines carry no `*` leader
+            // (ky source/types/options.ts:409, `token: 'secret123'` in a doc example).
+            if (masked && literalKindAt(lines, masked, i, match.index) === 'comment') continue;
+            // A seed file's dev login (`const password = 'admin123'`): quiet unless
+            // the value is itself credential-shaped (long, high entropy).
+            if (pattern.identifierKeyed && isSeedOrFixturePath(relPath)
+              && !isCredentialShaped(((match[0].match(/['"]([^'"]*)['"]\s*$/) || [])[1] || ''))) continue;
+            // An example JWT under an OpenAPI `example:` block documents a response shape.
+            // A URL-parser test-vector table (WHATWG urltestdata.json): the URL is the input being parsed.
+            if (pattern.name === 'Database Connection String with Credentials' && /\.json$/i.test(basename) && isUrlParserVector(lines, i)) continue;
+            if (pattern.name === 'JWT Token' && /\.(?:ya?ml|json)$/i.test(basename) && isDocExampleLine(lines, i)) continue;
             // `'jwtSecret' in options` — the quoted text is a property NAME
             // being tested for, not a value being assigned (prisma
             // packages/3-extensions/supabase/src/runtime/supabase.ts:183).
@@ -2433,7 +2492,10 @@ class SecurityModule extends BaseModule {
         cwd: projectRoot,
       });
 
-      if (exitCode === 0) {
+      // A tracked `.env` is a template, not a leak, when it holds only
+      // stand-ins and plain settings: say nothing then. One real-looking value
+      // and it fires as before.
+      if (exitCode === 0 && envFileHoldsRealValues(fs.readFileSync(envPath, 'utf-8'))) {
         result.addCheck(`security:env-tracked:${envFile}`, false, {
           file: envFile,
           severity: 'error',
@@ -2453,7 +2515,7 @@ class SecurityModule extends BaseModule {
         if (match) {
           const value = match[2].trim().replace(/^['"]|['"]$/g, '');
           // Flag values that look like real secrets (high entropy, not placeholders)
-          if (value.length > 20 && !/^(your_|changeme|placeholder|example|xxx|test|dummy)/i.test(value)) {
+          if (value.length > 20 && !envUrlCarriesNoPassword(value) && !/^(your_|changeme|placeholder|example|xxx|test|dummy)/i.test(value)) {
             if (/[A-Za-z]/.test(value) && /[0-9]/.test(value) && /[^A-Za-z0-9]/.test(value)) {
               result.addCheck(`security:env-secret:${envFile}:${match[1]}`, false, {
                 file: envFile,
