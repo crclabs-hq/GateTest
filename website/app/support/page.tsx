@@ -6,37 +6,49 @@
  * the address comes from the one definition (lib/site-url SUPPORT_EMAIL).
  * What the header says the assistant can do follows the mode the chat
  * reports (components/support/SupportScope, lib/support/client pageScope).
- * <main> is w-full: mx-auto in the layout's flex column would otherwise
- * size it fit-content, floored at its widest child's min-content.
+ * The page uses the standard shell (PageHero + Section, the v2 column) like
+ * every other route; <main> is w-full because mx-auto in the layout's flex
+ * column would otherwise size it fit-content, floored at its widest child's
+ * min-content.
  */
-import type { Metadata } from "next";
+import Link from "next/link";
 import { SupportConversation } from "../components/support/SupportConversation";
 import { SupportScope } from "../components/support/SupportScope";
-import { siteUrl, SUPPORT_EMAIL } from "@/app/lib/site-url";
+import PageHero from "../components/site/PageHero";
+import Section from "../components/site/Section";
+import { SUPPORT_EMAIL } from "@/app/lib/site-url";
+import { contentMetadata } from "../lib/seo/schema";
 
-export const metadata: Metadata = {
-  alternates: { canonical: siteUrl("/support") },
+export const metadata = contentMetadata({
   title: "Support — GateTest",
   description: "Ask GateTest's AI support assistant about scans, prices and policies, or reach a person by e-mail.",
-};
+  path: "/support",
+});
 
 export default function SupportPage() {
   return (
-    <main className="w-full max-w-3xl mx-auto px-4 sm:px-6 py-12 space-y-6">
-      <div className="space-y-2">
-        <h1 className="text-3xl font-bold">Support</h1>
-        <SupportScope className="text-muted" />
-        <p className="text-muted">
-          You can also e-mail <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
+    <main className="w-full">
+      <PageHero
+        eyebrow="Support"
+        title="Ask a question, get an answer"
+        lede={
+          <>
+            The assistant answers from the product&rsquo;s own facts. You can also e-mail{" "}
+            <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a> and a person will reply.
+          </>
+        }
+      />
+      <Section>
+        <SupportScope className="mb-4 text-muted" />
+        <section aria-label="Support assistant" className="card p-0 overflow-hidden">
+          <SupportConversation variant="page" />
+        </section>
+        <p className="mt-6 text-sm text-muted">
+          Policies: <Link className="underline" href="/legal/refunds">Refund &amp; Cancellation</Link> ·{" "}
+          <Link className="underline" href="/legal/terms">Terms</Link> · <Link className="underline" href="/legal/privacy">Privacy</Link> ·{" "}
+          <Link className="underline" href="/legal">All policies</Link>
         </p>
-      </div>
-      <section aria-label="Support assistant" className="card p-0 overflow-hidden">
-        <SupportConversation variant="page" />
-      </section>
-      <p className="text-sm text-muted">
-        Policies: <a className="underline" href="/legal/refunds">Refund &amp; Cancellation</a> ·{" "}
-        <a className="underline" href="/legal/terms">Terms</a> · <a className="underline" href="/legal/privacy">Privacy</a>
-      </p>
+      </Section>
     </main>
   );
 }

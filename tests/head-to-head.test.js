@@ -541,7 +541,8 @@ describe('stalenessSentence', () => {
     const sentence = stalenessSentence(doc, late);
     assert.ok(sentence, 'a 15-day-old document must get a sentence');
     assert.match(sentence, /15 days ago/);
-    assert.match(sentence, /weekly run/);
+    assert.match(sentence, /no schedule on the git host/);
+    assert.doesNotMatch(sentence, /weekly|every Monday/i, 'the only schedule is on the frozen mirror');
   });
 
   it('negative control: a document within STALE_AFTER_DAYS gets no sentence', () => {
@@ -582,7 +583,7 @@ describe('/precision — the head-to-head section reads the file through the sha
   it('has the section and its honest framing', () => {
     assert.match(src, /Head to head/);
     assert.match(src, /not comparable one-to-one/);
-    assert.match(src, /cell\.text/, 'cells render the builder text — that is what cannot be blank');
+    assert.match(src, /compactCell\(cell\)/, 'cells render the builder text through compactCell (which keeps it whole when there is no reason to split) — that is what cannot be blank');
   });
 
   it('types no measured count into the JSX', () => {

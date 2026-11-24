@@ -8,7 +8,7 @@ import { proof, CHECKS, QUICK_CHECKS, CORPUS_SIZE, TESTS_PASSING, SCAN_SECONDS, 
  *   scan seconds        data/home-proof.json (median of the measured runs)
  *   dependencies        root package.json `dependencies`, install scripts checked
  *   licence             root package.json `license` (and the LICENSE file)
- *   public codebases    data/precision.json (the corpus, regenerated nightly)
+ *   public codebases    data/precision.json (the corpus; refreshed when published, its date is printed on /precision)
  *   tests               data/site-stats.json `tests.displayPassing` (rounded down)
  *   package size        npm `dist.unpackedSize` of the published version
  *   offline             the `--offline` flag in bin/gatetest.js
