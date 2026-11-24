@@ -91,6 +91,16 @@ describe('planDiffScope: every fallback is named, the control diff-scopes', () =
   it('a deletion or rename stays diff-scoped and names the deleted paths (ADR-020 section 4)', () => {
     assert.deepEqual(planDiffScope({ ...ok, deleted: ['src/gone.js'] }), { scope: 'diff', base: BASE_SHA, changed: ['src/a.js'], deleted: ['src/gone.js'] });
   });
+  it('a deleted non-JS file: a small repository gets a full scan, a large one stays diff-scoped and says its importers were not looked for', () => {
+    const small = planDiffScope({ ...ok, deleted: ['svc/gone.py'], filesInRepo: FULL_SCAN_MAX_FILES - 1 });
+    assert.equal(small.scope, 'full');
+    assert.match(small.reason, /cannot follow \(svc\/gone\.py\).*small enough to scan in full/);
+    const large = planDiffScope({ ...ok, deleted: ['svc/gone.py', 'src/gone.js', 'data/x.json'], filesInRepo: 3846 });
+    assert.equal(large.scope, 'diff');
+    assert.deepEqual(large.deletedNotLookedFor, ['svc/gone.py', 'data/x.json']);
+    assert.equal(planDiffScope({ ...ok, deleted: ['src/gone.js'], filesInRepo: 3846 }).deletedNotLookedFor, undefined, 'control: a JS deletion has nothing unlooked');
+    assert.equal(planDiffScope({ ...ok, deleted: ['src/gone.ts'], filesInRepo: 50 }).scope, 'diff', 'control: a JS/TS deletion in a small repository is unchanged');
+  });
   it('an oversized change stays diff-scoped, flagged oversized, once the repository is too big to scan whole', () => {
     const many = Array.from({ length: 162 }, (_, i) => `src/f${i}.js`);
     const plan = planDiffScope({ ...ok, changed: many, filesInRepo: 3846 });
@@ -584,6 +594,17 @@ describe('oversized changes and deletions stay diff-scoped (ADR-020 section 4), 
     assert.ok(!flagged(control, 'src/user.js'));
     const full = await run(fc);
     assert.ok(flagged(full, 'src/user.js'), 'a full scan of the same fixture finds the same finding');
+  });
+
+  it('the report names the deleted non-JS paths whose importers were not looked for', async () => {
+    const fc = [pkg, ...filler, { path: 'src/changed.js', content: LOG }];
+    const res = await run(fc, { base: BASE_SHA, changed: ['src/changed.js'], deleted: ['svc/gone.py', 'src/gone.js'], deletedNotLookedFor: ['svc/gone.py'] });
+    const d = res.engineMeta.diffScope;
+    assert.deepEqual(d.deletedNotLookedFor, ['svc/gone.py']);
+    assert.match(d.sentence, /importers of 1 deleted non-JS file were not looked for: svc\/gone\.py/);
+    const control = await run(fc, { base: BASE_SHA, changed: ['src/changed.js'], deleted: ['src/gone.js'] });
+    assert.equal(control.engineMeta.diffScope.deletedNotLookedFor, undefined);
+    assert.doesNotMatch(control.engineMeta.diffScope.sentence, /not looked for/);
   });
 
   it('a deleted-path importer that is itself changed is not counted twice', async () => {
