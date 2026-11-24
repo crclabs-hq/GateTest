@@ -31,6 +31,30 @@ function makeMockSql() {
     }
     const lower = text.toLowerCase();
 
+    if (lower.includes('insert into medic_board') && lower.includes('unnest(')) {
+      const [ids, statuses, reasons, evidences, times, reds] = values;
+      ids.forEach((id, i) => {
+        const existing = state.board.get(id);
+        state.board.set(id, {
+          case_id: id, status: statuses[i], reason: reasons[i], evidence_json: evidences[i], checked_at: new Date(times[i]),
+          red_since: statuses[i] === 'fail' ? (existing && existing.red_since) || new Date(reds[i]) : null,
+        });
+      });
+      return [];
+    }
+
+    if (lower.includes('insert into medic_controls')) {
+      const [key, next, , expected] = values;
+      const held = state.controls.get(key);
+      if (lower.includes('where medic_controls.value')) {
+        if (held !== undefined && held !== expected) return [];
+        state.controls.set(key, next);
+        return [{ key }];
+      }
+      state.controls.set(key, next);
+      return [];
+    }
+
     if (lower.includes('insert into medic_board')) {
       const [caseId, status, reason, evidenceJson, now, redSinceInsert] = values;
       const existing = state.board.get(caseId);
@@ -50,7 +74,10 @@ function makeMockSql() {
     }
 
     if (lower.includes('from medic_board')) {
-      return [...state.board.values()].sort((a, b) => a.case_id.localeCompare(b.case_id));
+      const site = lower.includes('not like') ? false : lower.includes(' like ');
+      return [...state.board.values()]
+        .filter((r) => (lower.includes(' like ') ? r.case_id.startsWith('site:') === site : true))
+        .sort((a, b) => a.case_id.localeCompare(b.case_id));
     }
 
     if (lower.includes('insert into medic_runs')) {
