@@ -359,7 +359,7 @@
       "title": "List the GitHub App on the Marketplace (Free plan)",
       "since": "2026-05-14",
       "unblocks": "GitHub Marketplace App page — the install path the listing, the install page and marketplace-sync.test.js all describe. Rejected once on 2026-05-14; scripts/marketplace-preflight.js exists so the second submission is not.",
-      "step": "Done 19 Sep: description, Contents + Commit statuses write, Checks removed, workflow_run + issue_comment subscribed, new permissions accepted on the org installation; `node scripts/marketplace-preflight.js` prints READY TO SUBMIT, 0 blockers. Remaining: https://github.com/marketplace/new → gatetest-hq → Free plan only → copy from integrations/marketplace/listing.md → submit for review. Later: make the stale duplicate App gatetesthq (3322634) private and uninstall it; never delete gatetest-hq (3766251). 2026-10-26 (Craig): publisher verification for the crclabs-hq org is submitted and pending GitHub's review (display name GateTest, New Zealand, support@gatetest.io, 2FA on); Marketplace billing on the App stays off during the build-out; the listing stays Free-only. Submit once GitHub verifies the publisher.",
+      "step": "Done 19 Sep: description, Contents + Commit statuses write, Checks removed, workflow_run + issue_comment subscribed, new permissions accepted on the org installation; `node scripts/marketplace-preflight.js` prints READY TO SUBMIT, 0 blockers. Remaining: https://github.com/marketplace/new → gatetest-hq → Free plan only → copy from integrations/marketplace/listing.md → submit for review. Later: make the stale duplicate App gatetesthq (3322634) private and uninstall it; never delete gatetest-hq (3766251). 2026-10-26 (Craig): publisher verification for the crclabs-hq org is submitted and pending GitHub's review (display name GateTest, New Zealand, support@gatetest.io, 2FA on); Marketplace billing on the App stays off during the build-out; the listing stays Free-only. Submit once GitHub verifies the publisher. 2026-11-24 (lead): both webhooks return 2xx; the listing checklist is all green on github.com/marketplace/gatetest-hq/edit. scripts/marketplace-preflight.js on main f0ef08e1c has 1 blocker: App gatetest-hq lacks Actions: Read-only, which the workflow_run handler's run, jobs and log calls need. Craig's yes to add it (existing installs are asked to accept) gates Request publish.",
       "where": "https://github.com/settings/apps (App 3766251) then https://github.com/marketplace/new",
       "priority": 2,
       "done": false
@@ -442,10 +442,10 @@
       "title": "Marketplace webhook secret in the listing and in the box env",
       "since": "2026-09-19",
       "unblocks": "Marketplace purchase events: website/app/api/marketplace/webhook answers 503 until GITHUB_MARKETPLACE_WEBHOOK_SECRET is set (#619).",
-      "step": "Generate one value; paste it in the Marketplace listing webhook form and set GITHUB_MARKETPLACE_WEBHOOK_SECRET in the box env; restart gatetest-web; the route then answers 401 to an unsigned POST instead of 503.",
-      "where": "github.com/marketplace/gatetest-hq/edit → Webhook; box 161 env file",
+      "step": "Resolved 2026-11-24 12:10Z. Craig generated a fresh value and set it in the listing's webhook form and in /admin/secrets. The lead checked fingerprints (sha256 prefix only): clipboard, vault file and app all matched, and the HMAC of GitHub's exact 1,369-byte ping matched GitHub's signature. GitHub's redelivery at 12:10:21Z got 200. Open question, not blocking: the process started by the panel restart at 12:03:49Z rejected that same signed body. The process started by the 12:09:38Z deploy accepted it. Cause not found; if a secret saved in the panel is ever not honoured, restart gatetest-web and replay.",
+      "where": "github.com/marketplace/gatetest-hq/hook; /admin/secrets",
       "priority": 1,
-      "done": false
+      "done": true
     },
     {
       "id": "dup-app-retire",
@@ -1694,10 +1694,10 @@
       "title": "GitHub App: the public status page shows the last GitHub webhook delivery 72 days ago; check the App's webhook URL, recent deliveries and installations",
       "since": "2026-11-22",
       "unblocks": "GitHub-installed customers get no PR scans if deliveries stopped. The status page reads a last delivery 72 days old (reported by the lead, 2026-11-22; not re-measured here). Until checked, the GitHub path is unproven; Merjax PRs are unaffected.",
-      "step": "github.com/settings/apps (App gatetest-hq, 3766251), Advanced tab: confirm the webhook URL is the gatetest.io webhook, read Recent Deliveries for failures, and check the installations list. Tell the lead what you see; the lead fixes the cause.",
+      "step": "Resolved 2026-11-24 12:00Z (lead, measured). Cause: the App's webhook secret on GitHub differed from the vault's GITHUB_WEBHOOK_SECRET, so every delivery got 401 (about 1,880 in the 48 h before the fix, including push and pull_request; Caddy access log). The route was proven correct first: a loopback ping signed with the vault value got 200 and a bad signature got 401. Fix: the App hook secret was set to the vault value through PATCH /app/hook/config with the App JWT on the box (the value never left the box). Proof: redelivery of the latest push got 202. A stale second GITHUB_WEBHOOK_SECRET with a different value was removed from /opt/gatetest/website/.env.local (backup in /root on the box), where ADR-007 says it does not belong.",
       "where": "https://github.com/settings/apps (App 3766251)",
       "priority": 1,
-      "done": false
+      "done": true
     },
     {
       "id": "github-app-repository-event-2026-11-22",
