@@ -92,6 +92,17 @@ const ALLOWLIST = {
   'website/app/modules/[slug]/page.tsx': [
     { includes: 'Want to hear if the penetration-testing product launches?', reason: 'only rendered for the NOT-available category; says the product has not launched' },
   ],
+  'website/app/components/NavComing.tsx': [
+    { includes: '<p className="mega-feature-title">Pen testing, consent first</p>', reason: 'header Coming-next panel: notify-me for a product that has not opened; the next line says one email when it opens' },
+    { includes: 'label="Email me when pen testing opens"', reason: 'notify-me button label for a product that has not opened; says "when it opens"' },
+    { includes: 'recordedText="Recorded. You will get one email when pen testing opens."', reason: 'notify-me confirmation for a product that has not opened' },
+  ],
+  'website/app/components/site-nav.ts': [
+    { includes: 'notifyTopic: "pentest",', reason: 'notify-me topic id for the not-available pen testing list, not copy' },
+    { includes: '{ label: "Pen testing", href: "/coming#pen-testing"', reason: 'Coming-next menu row, labelled Planned, not scheduled' },
+    { includes: 'title: "Pen testing, consent first",', reason: 'Coming-next featured card for a product that has not opened; its text says one email when it opens' },
+    { includes: 'href: "/coming#pen-testing",', reason: 'link to the coming page anchor, not copy' },
+  ],
   'website/app/product/signed-reports/signed-reports-data.ts': [
     { includes: 'There is no SOC 2 mapping and no penetration testing in this pack or in any plan.', reason: 'signed-reports page: states the pack has NO SOC 2 mapping and NO pen testing, each a separate future product' },
   ],
