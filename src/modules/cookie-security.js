@@ -219,7 +219,9 @@ const PY_CSRF_HTTPONLY_SETTING = 'CSRF_COOKIE_HTTPONLY';
 // string or comment mention) fires. The name heuristic applies only to a name
 // with no binding in the file, i.e. imported (`from cfg import CSRF_TOKEN`).
 // That residual is a documented limit: an imported constant is judged by its
-// name alone, because its value lives in another file.
+// name alone, because its value lives in another file. A second residual: a
+// name BUILT at run time (`globals()["CS" + "RF"]`, `exec("CS" + "RF=...")`)
+// has no whole-token occurrence to find, so it is not seen.
 const PY_SET_COOKIE_OPEN_RE = /\bset_cookie\s*\(/;
 const CREDENTIAL_NAME_STEMS = ['sess', 'sid', 'auth', 'token', 'jwt', 'refresh', 'access', 'login', 'bearer'];
 const CSRF_TOKEN_TAILS = [['csrf'], ['csrftoken'], ['csrf', 'token'], ['xsrf'], ['xsrftoken'], ['xsrf', 'token']];
@@ -285,13 +287,30 @@ function forTargetSpan(m) {
  *   (b) a read: code (not a string or comment), not an attribute, not followed
  *       by `=`, on a line with no `;` `:=` `as` `lambda` `def` `class` `global`
  *       `nonlocal` `del` `import` `case`, on the right of the last top-level `=`,
- *       outside a `for TARGET in` span, not on a line that continues another
- *       statement; inside brackets only as the first argument of `set_cookie(`.
+ *       outside a `for TARGET in` span (backslash continuations are joined
+ *       into one statement first); inside brackets only as the first argument of `set_cookie(`.
  * Anything else marks the name `bad` and the cookie is not exempted.
  * Returns name -> { bad, bindings: [literal | null for an import] }.
  */
-function buildNameIndex(text, lines) {
-  const masked = maskSource(text, 'cookies.py').split(/\r?\n/);
+function buildNameIndex(text, physicalLines) {
+  let lines = physicalLines;
+  // Physical lines that end in a backslash are ONE statement: join them (the
+  // backslash becomes a space, so offsets stay) before anything is classified.
+  const maskedPhysical = maskSource(text, 'cookies.py').split(/\r?\n/);
+  const joined = [];
+  const masked = [];
+  for (let n = 0; n < lines.length; n += 1) {
+    let r = lines[n];
+    let mk = maskedPhysical[n] === undefined ? '' : maskedPhysical[n];
+    while (/\\\s*$/.test(mk) && n + 1 < lines.length) {
+      r = r.replace(/\\\s*$/, ' ') + ' ' + lines[n + 1];
+      mk = mk.replace(/\\\s*$/, ' ') + ' ' + (maskedPhysical[n + 1] === undefined ? '' : maskedPhysical[n + 1]);
+      n += 1;
+    }
+    joined.push(r);
+    masked.push(mk);
+  }
+  lines = joined;
   const index = new Map();
   const note = (name) => {
     if (!index.has(name)) index.set(name, { bad: false, bindings: [] });
@@ -299,13 +318,12 @@ function buildNameIndex(text, lines) {
   };
   let depth = 0;
   let prevCode = '';
-  let prevBackslash = false;
   for (let n = 0; n < lines.length; n += 1) {
     const raw = lines[n];
     const m = masked[n] === undefined ? '' : masked[n];
     const startDepth = depth;
-    const lit = startDepth === 0 && !prevBackslash ? PY_BINDING_LITERAL_RE.exec(raw) : null;
-    const imp = startDepth === 0 && !prevBackslash ? PY_PLAIN_IMPORT_RE.exec(raw) : null;
+    const lit = startDepth === 0 ? PY_BINDING_LITERAL_RE.exec(raw) : null;
+    const imp = startDepth === 0 ? PY_PLAIN_IMPORT_RE.exec(raw) : null;
     const importNames = imp ? new Set(imp[1].split(',').map((x) => x.trim())) : null;
     const banned = !lit && !imp && PY_BANNED_LINE_RE.test(m);
     const span = forTargetSpan(m);
@@ -333,7 +351,6 @@ function buildNameIndex(text, lines) {
       const read = isCode && !imp && !lit && !banned && span !== false
         && before[before.length - 1] !== '.'
         && !(nextCh === '=' && afterNext !== '=')
-        && !prevBackslash
         && col > eq
         && !(span && col >= span[0] && col < span[1])
         && (startDepth === 0 || (setCookieFirst && firstTok && firstTok.index === col))
@@ -341,7 +358,6 @@ function buildNameIndex(text, lines) {
       if (!read) note(name).bad = true;
     }
     depth = endDepth;
-    prevBackslash = /\\\s*$/.test(m);
     if (m.trim()) prevCode = m.trim();
   }
   return index;

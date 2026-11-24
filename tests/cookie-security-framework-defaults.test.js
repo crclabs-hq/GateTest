@@ -243,6 +243,9 @@ describe('cookieSecurity — FastAPI httponly=False on the CSRF double-submit co
       '(CSRF,\n X) = "sessionid", 1\n',
       'globals().update(CSRF="sessionid")\n',
       'ys = [1 for CSRF in range(3)]\n',
+      'CSRF \\\n = "sessionid"\n',
+      'CSRF, \\\n b = "sessionid", 1\n',
+      'CSRF \\\n += "x"\n',
     ];
     rebinds.forEach((r, k) => write(tmp, `rb${k}.py`, `CSRF = "csrf"\n${r}${call}`));
     const got = new Set(fired(await run(tmp), KW).map((c) => c.name.split(':')[2]));
