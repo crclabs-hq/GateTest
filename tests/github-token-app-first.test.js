@@ -18,7 +18,7 @@ const PAT = 'ghp_' + 'b'.repeat(36);
 const INST = 'ghs_' + 'c'.repeat(36);
 
 function loadClient() {
-  const src = path.join(ROOT, 'website/app/lib/gluecron-client.ts');
+  const src = path.join(ROOT, 'website/app/lib/gluecron-client.ts'); // retired-ok: compatibility file name of the git-host client
   const { outputText } = ts.transpileModule(fs.readFileSync(src, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
     fileName: src,
