@@ -15,7 +15,7 @@ export function Crumbs({ current, path }: { current: string; path: string }) {
   const data = breadcrumbSchema([{ name: "GateTest", path: "/" }, { name: current, path }]);
   return (
     <>
-      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(data) }} />
+      <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(data) }} /* gluecron:allow-static-scan — ld+json breadcrumb from page-constant props; jsonLd() escapes < (website/app/lib/seo/schema.ts:240); retired-ok: the host pragma keeps its old namespace */ />
       <nav aria-label="Breadcrumb" className="hb-crumbs">
         <Link href="/">GateTest</Link>
         <span aria-hidden="true">/</span>
