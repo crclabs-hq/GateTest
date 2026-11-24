@@ -1559,6 +1559,10 @@ export async function loadRepoFiles(
   const attempts = gluecronHosted ? [] : boxWide ? [anonAttempt, authAttempt] : archiveToken ? [authAttempt, anonAttempt] : [anonAttempt];
   let publicArchive404 = false;
   let credentialRefused = false;
+  // A credentialed archive that failed for a reason other than a 404 (a 415, a 5xx): the anonymous 404 below
+  // proves only that a stranger cannot see the repository, never that it does not exist (2026-11-24: the
+  // installation token's 415 plus the anonymous 404 read "repository or ref not found" for a private repo).
+  let credentialedFailedUnproven = false;
   for (const attempt of attempts) {
     if (boxWide && attempt.tok && publicArchive404) break; // never send the box-wide token after a public 404
     try {
@@ -1571,6 +1575,7 @@ export async function loadRepoFiles(
       const status = archiveStatus(err);
       if (!attempt.tok && status === 404) publicArchive404 = true;
       if (attempt.tok && (status === 401 || status === 403)) credentialRefused = true;
+      else if (attempt.tok && status !== 404 && !boxWide) credentialedFailedUnproven = true;
     }
   }
 
@@ -1578,7 +1583,7 @@ export async function loadRepoFiles(
   // on GitHub can answer differently, but Gluecron may hold a repo GitHub does
   // not: if it is configured, ask it (with no GitHub credential). Otherwise,
   // or if it cannot see the repo either, the answer is "not found".
-  const publicNotFound = publicArchive404 && !credentialRefused;
+  const publicNotFound = publicArchive404 && !credentialRefused && !credentialedFailedUnproven;
   if (publicNotFound) throw new RepoNotFoundError(owner, repo, ref);
 
   // 3: tree + capped blob reads (the historical path).

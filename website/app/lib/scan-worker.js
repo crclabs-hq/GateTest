@@ -144,6 +144,16 @@ function parseJobMetadata(job) {
 }
 
 /**
+ * The App installation the webhook stated for this job, as a callback argument ({} when it stated none),
+ * so the commit status and PR comment are written with that installation's token (never the box PAT).
+ */
+function installationIdArgOf(row) {
+  const meta = parseJobMetadata(row);
+  const id = meta && meta.installationId ? Number(meta.installationId) : 0;
+  return Number.isInteger(id) && id > 0 ? { installationId: id } : {};
+}
+
+/**
  * The read credential for a GitHub-hosted job: the App installation that covers the repository, so a
  * private repo the customer granted is readable. { credential } on success; { note } when no installation
  * could be used (the server PAT / anonymous read then remains the fallback, and a failed read says why).
@@ -492,6 +502,7 @@ async function tryReadRetry({ job, scanResult, sql, queueStore, sendCallback, re
         host: job.host || 'gluecron',
         repoVisibility: jobRepoVisibility(job),
         ...eventIdArgOf(job),
+        ...installationIdArgOf(job),
         scanResult,
         readRetrying: true,
       }));
@@ -672,6 +683,7 @@ async function notifyReclaimDeadLetters({ rows, sendCallback }) {
         pullRequestNumber: row.pull_request_number,
         host,
         ...eventIdArgOf(row),
+        ...installationIdArgOf(row),
         scanResult: workerLostScanResult(row.last_error),
       }));
       out.sent += 1;
@@ -1101,6 +1113,7 @@ async function claimAndRunNextJob({
           host: job.host || 'gluecron',
           repoVisibility: jobRepoVisibility(target),
           ...eventIdArgOf(target),
+          ...installationIdArgOf(target),
           scanResult,
         }));
       }
@@ -1166,6 +1179,7 @@ async function claimAndRunNextJob({
           host: job.host || 'gluecron',
           repoVisibility: jobRepoVisibility(job),
           ...eventIdArgOf(job),
+          ...installationIdArgOf(job),
           scanResult,
         }));
       }
