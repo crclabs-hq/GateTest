@@ -138,6 +138,12 @@ describe('D27 footer grid: one sitemap column per header group, never a column o
     assert.match(css, /\.site-footer-grid[^}]*repeat\(2, minmax/);
     assert.match(css, /repeat\(4, minmax[^}]*\}/);
     assert.match(css, /repeat\(8, minmax/);
+    // The column count is pinned, as the five-column source count was before: top-level NAV_MENUS groups minus `footer: false`, plus Company.
+    const nav = read('components/site-nav.ts');
+    const menus = nav.slice(nav.indexOf('export const NAV_MENUS'));
+    const body = menus.slice(0, menus.search(/\n\];/));
+    const links = (body.match(/^ {4}label: "/gm) || []).length - (body.match(/^ {4}footer: false/gm) || []).length;
+    assert.equal(links, 7, 'seven link columns from NAV_MENUS (footer: false excluded); with Company that fills the 8-column xl grid');
   });
 });
 
