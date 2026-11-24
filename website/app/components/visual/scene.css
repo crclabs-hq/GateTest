@@ -20,40 +20,28 @@
   .atm[data-v="streaks"]::after { animation: none; }
 }
 
-/* scrims: the copy side is heavy enough that --ink-2 on the brightest pixel of any render stays above 4.5:1 */
+/* scrims: light, so the render keeps its gloss; the small copy carries its own local backing (.scn-figs, .scn-note) instead of the whole frame being darkened */
 .scn-scrim { position: absolute; inset: 0; }
 .scn-scrim[data-side="start"] {
   background:
-    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 84%, transparent) 36%, color-mix(in srgb, var(--ground-deep) 38%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 14%, transparent) 100%),
+    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 78%, transparent) 0, color-mix(in srgb, var(--ground-deep) 60%, transparent) 36%, color-mix(in srgb, var(--ground-deep) 26%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 8%, transparent) 100%),
     linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 55%, transparent) 0, transparent 22%);
 }
 .scn-scrim[data-side="end"] {
   background:
-    linear-gradient(270deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 84%, transparent) 36%, color-mix(in srgb, var(--ground-deep) 38%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 14%, transparent) 100%),
+    linear-gradient(270deg, color-mix(in srgb, var(--ground-deep) 78%, transparent) 0, color-mix(in srgb, var(--ground-deep) 60%, transparent) 36%, color-mix(in srgb, var(--ground-deep) 26%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 8%, transparent) 100%),
     linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 55%, transparent) 0, transparent 22%);
 }
 /* wash: copy on the left and a glass plate on the right, so the whole picture sits under a veil */
 .scn-scrim[data-side="wash"] {
   background:
-    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 88%, transparent) 36%, color-mix(in srgb, var(--ground-deep) 80%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 74%, transparent) 100%),
+    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 80%, transparent) 0, color-mix(in srgb, var(--ground-deep) 66%, transparent) 36%, color-mix(in srgb, var(--ground-deep) 48%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 36%, transparent) 100%),
     linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 55%, transparent) 0, transparent 22%);
 }
 /* veil: the flagship hero, where the picture is the point; the glass plate carries its own legibility, the copy side stays heavy */
 .scn-scrim[data-side="veil"] {
   background:
-    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 80%, transparent) 34%, color-mix(in srgb, var(--ground-deep) 60%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 52%, transparent) 100%),
-    linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 55%, transparent) 0, transparent 22%);
-}
-/* veil: the flagship hero, where the picture is the point; the glass plate carries its own legibility, the copy side stays heavy */
-.scn-scrim[data-side="veil"] {
-  background:
-    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 80%, transparent) 34%, color-mix(in srgb, var(--ground-deep) 60%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 52%, transparent) 100%),
-    linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 55%, transparent) 0, transparent 22%);
-}
-/* veil: the flagship hero, where the picture is the point; the glass plate carries its own legibility, the copy side stays heavy */
-.scn-scrim[data-side="veil"] {
-  background:
-    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 80%, transparent) 34%, color-mix(in srgb, var(--ground-deep) 60%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 52%, transparent) 100%),
+    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 80%, transparent) 0, color-mix(in srgb, var(--ground-deep) 58%, transparent) 36%, color-mix(in srgb, var(--ground-deep) 36%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 26%, transparent) 100%),
     linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 55%, transparent) 0, transparent 22%);
 }
 .scn-scrim[data-side="center"] {
@@ -63,7 +51,7 @@
 /* a phone has no empty side: the whole picture sits under the copy */
 @media (max-width: 800px) {
   .scn-scrim[data-side] {
-    background: linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 84%, transparent) 0, color-mix(in srgb, var(--ground-deep) 80%, transparent) 55%, color-mix(in srgb, var(--ground-deep) 90%, transparent) 100%);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 66%, transparent) 0, color-mix(in srgb, var(--ground-deep) 58%, transparent) 55%, color-mix(in srgb, var(--ground-deep) 76%, transparent) 100%);
   }
 }
 /* the foot melts into the next band's ground, so there is no hard seam */
@@ -128,13 +116,26 @@
 /* ------------------------------------------------------------------ */
 .scn-h { margin: 0 0 clamp(24px, 3vw, 40px); max-width: 22em; font-size: clamp(26px, 3vw, 42px); font-weight: 600; letter-spacing: -0.025em; line-height: 1.1; color: var(--ink); text-wrap: balance; }
 .scn-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: clamp(20px, 3vw, 44px); }
-.scn-figs > div { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding-left: 18px; border-left: 1px solid var(--line-2); }
+.scn-figs > div { position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; padding-left: 18px; border-left: 1px solid var(--line-2); }
+.scn-figs > div::before, .scn-note::before { content: ""; position: absolute; inset: -12px -16px -10px 4px; z-index: -1; border-radius: 28px; background: color-mix(in srgb, var(--ground-deep) 78%, transparent); filter: blur(14px); pointer-events: none; }
 .scn-fig { font-size: clamp(30px, 3.4vw, 46px); font-weight: 600; letter-spacing: -0.02em; line-height: 1.05; background: var(--g-text); -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent; padding-bottom: 0.06em; }
 .scn-fig-l { color: var(--ink-2); font-size: 15px; line-height: 1.4; }
-.scn-note { margin: 22px 0 0; font-size: 13.5px; color: var(--ink-2); max-width: 46em; }
+.scn-note { position: relative; margin: 22px 0 0; font-size: 13.5px; color: var(--ink-2); max-width: 46em; }
 .scn-note a { color: var(--sky); text-decoration: underline; text-underline-offset: 0.15em; }
 
 /* a glass plate that sits over a picture gets a navy backing under its glass, so its text keeps 4.5:1 whatever the render below it */
 :is(.mk-hero, .rs-hero, .fc-prod, .fc-hero, .pt-hero, .pt-index-head, .scn):has(> .scn-back) :is(.mk-glass, [class*="plate"], .hm-plate) {
   background: var(--g-fill), color-mix(in srgb, var(--ground-deep) 90%, transparent);
+}
+
+/* small copy over a render carries its own feathered navy backing, so the render keeps its gloss and the text keeps 4.5:1 */
+:is(.mk-hero, .rs-hero, .fc-prod, .fc-hero, .pt-hero, .pt-index-head, .mk-close, .scn):has(> .scn-back) :is(.mk-lede, .mk-who, .mk-sec-p, .mk-proof-src, .mk-fig-l, .mk-bandfig > div, .mk-crumbs) {
+  position: relative;
+  isolation: isolate;
+}
+:is(.mk-hero, .rs-hero, .fc-prod, .fc-hero, .pt-hero, .pt-index-head, .mk-close, .scn):has(> .scn-back) :is(.mk-lede, .mk-who, .mk-sec-p, .mk-proof-src, .mk-fig-l, .mk-bandfig > div, .mk-crumbs)::before {
+  content: ""; position: absolute; inset: -10px -18px -8px -18px; z-index: -1; border-radius: 24px; background: color-mix(in srgb, var(--ground-deep) 76%, transparent); filter: blur(14px); pointer-events: none;
+}
+:is(.mk-hero, .rs-hero, .fc-prod, .fc-hero, .pt-hero, .pt-index-head, .mk-close, .scn):has(> .scn-back) .btn-secondary {
+  background-color: color-mix(in srgb, var(--ground-deep) 72%, transparent);
 }

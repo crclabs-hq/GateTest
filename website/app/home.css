@@ -76,12 +76,17 @@
 .hm-hero-img, .hm-film { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 100%; }
 .hm-film[hidden] { display: none; }
 .hm-hero-scrim {
+  /* a narrow scrim behind the headline only: it fades out before the arch, so the render keeps its gloss; the small text carries its own backing below */
   background:
-    linear-gradient(90deg, color-mix(in srgb, var(--hm-scrim) 94%, transparent) 0, color-mix(in srgb, var(--hm-scrim) 88%, transparent) 36%, color-mix(in srgb, var(--hm-scrim) 40%, transparent) 54%, transparent 70%),
-    linear-gradient(0deg, var(--ground) 0, transparent 14%),
-    /* the text band: keeps the sentence and the chips at 4.5:1 over the cubes' reflections */
-    linear-gradient(0deg, color-mix(in srgb, var(--hm-scrim) 94%, transparent) 0, color-mix(in srgb, var(--hm-scrim) 90%, transparent) 30%, transparent 52%);
+    linear-gradient(90deg, color-mix(in srgb, var(--hm-scrim) 62%, transparent) 0, color-mix(in srgb, var(--hm-scrim) 34%, transparent) 22%, transparent 40%),
+    linear-gradient(0deg, var(--ground) 0, transparent 14%);
 }
+/* local backing: the lede, the proof plate and the chips each sit on their own feathered navy, never on a frame-wide darkening */
+.hm-hero-l { position: relative; }
+.hm-hero-l::before { content: ""; position: absolute; inset: -14px -30px -10px -48px; z-index: -1; border-radius: 40px; background: color-mix(in srgb, var(--hm-scrim) 80%, transparent); filter: blur(16px); pointer-events: none; }
+.hm-hero .hm-hero-proof { background: linear-gradient(color-mix(in srgb, var(--hm-scrim) 74%, transparent), color-mix(in srgb, var(--hm-scrim) 74%, transparent)), var(--g-fill); }
+.hm-hero .hm-field { background: linear-gradient(color-mix(in srgb, var(--hm-scrim) 70%, transparent), color-mix(in srgb, var(--hm-scrim) 70%, transparent)), var(--lacquer-glass); }
+.hm-hero .hm-chips { width: fit-content; padding: 4px 8px 4px 14px; border-radius: 999px; background: color-mix(in srgb, var(--hm-scrim) 78%, transparent); }
 .hm-hero-in { position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column; padding-bottom: clamp(20px, 3vw, 40px); }
 .hm-hero h1 {
   margin: clamp(24px, 4vw, 64px) 0 0;
