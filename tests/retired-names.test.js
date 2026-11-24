@@ -343,3 +343,125 @@ describe('customer-visible sign-in copy never says the retired host name', () =>
     assert.doesNotMatch('permanentRedirect("/connect/gluecron")', /permanentRedirect\((GLUECRON_DOOR_PATH|"\/connect\/merjax")\)/, 'control: a redirect to the old route is rejected');
   });
 });
+
+// The Merjax rename ratchet (Craig 2026-11-10: "full sweep rename to merjax.com").
+// STRICT for the old host name in every living tracked file: a new mention, or a file whose count
+// rises, fails; only an increase in a change's own diff fails. A literal
+// compatibility identifier carries `retired-ok` on its line; dated history is exempt
+// (config/merjax-rename.json `exempt`). One detector: scripts/ops/merjax-rename.js.
+describe('the old host name is ratcheted down (a diff ratchet, scripts/ops/merjax-rename.js)', () => {
+  const rename = require('../scripts/ops/merjax-rename');
+  const config = rename.loadConfig();
+  const OLD = ['glue', 'cron'].join(''); // built at runtime so this file's own count stays honest
+
+  it('this change adds no mention: no file has a higher count than on the merge-base with main', (t) => {
+    const v = rename.judge();
+    if (v.state === 'not_checked') return t.skip(`NOT CHECKED: ${v.reason}`); // never a pass without history
+    assert.deepEqual(v.bad, [], `new mentions of the old host name in this change (rename to merjax, or mark a literal compatibility identifier with retired-ok): ${JSON.stringify(v.bad)}`);
+  });
+
+  it('control: with no base to compare against the verdict is not_checked, never a pass', () => {
+    assert.equal(rename.judge(() => null).state, 'not_checked');
+    assert.equal(rename.judge(() => ({ ref: 'x' })).state, 'not_checked');
+    assert.equal(rename.judge(() => { throw new Error('no git'); }).state, 'not_checked');
+    assert.equal(rename.judge(() => ({ ref: 'nope', mergeBase: '0'.repeat(40) })).state, 'not_checked');
+  });
+
+  it('control: someone else\'s mention arriving by merge is not this change\'s (the base moves with it); a rename keeps its count', () => {
+    // the base already holds 5; HEAD has 5 (inherited), 2 in a moved file that had 2, and 0 in a file that shrank
+    assert.deepEqual(rename.compare({ 'a.md': 5, 'new/b.md': 2 }, { 'a.md': 5, 'old/b.md': 2, 'c.md': 3 }, { 'new/b.md': 'old/b.md' }), []);
+    // but a moved file that GAINED one, and an untouched file that gained one, fail
+    assert.deepEqual(rename.compare({ 'new/b.md': 3, 'a.md': 6 }, { 'a.md': 5, 'old/b.md': 2 }, { 'new/b.md': 'old/b.md' }),
+      [{ file: 'new/b.md', was: 2, now: 3 }, { file: 'a.md', was: 5, now: 6 }]);
+  });
+
+  // Merge-train run #3301 (2026-11-24): the shared checkout's origin/main was 16e1e12c4, one merge behind
+  // the batch's base 20f9b5e0a (#9945), so #9945's ADR-030 mention was charged to #10205 and the train
+  // stalled. A batch run judges its last merge against HEAD^1; nothing a commit says can switch that on.
+  describe('a merge-train batch is judged against its first parent, and only a batch (run #3301)', () => {
+    const { execFileSync } = require('child_process');
+    const { makeTempDir } = require('./helpers/tmp-dir');
+    const PR = { GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/heads/feature' };
+    const BATCH = { GITHUB_EVENT_NAME: 'merge_group', GITHUB_REF: `refs/${OLD}-train/main/batch` };
+    const dir = makeTempDir('gt-rename-train-');
+    const g = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    const write = (f, text) => fs.writeFileSync(path.join(dir, f), text);
+    g('init', '-q', '-b', 'main');
+    write('README.md', 'hello\n'); g('add', '.'); g('commit', '-q', '-m', 'base');
+    const stale = g('rev-parse', 'HEAD'); // what a stale origin/main points at
+    write('main.md', `see ${OLD}.com\n`); g('add', '.'); g('commit', '-q', '-m', 'Merge pull request #9: main gains a mention');
+    const mainTip = g('rev-parse', 'HEAD');
+    g('checkout', '-q', '-b', 'feature', stale);
+    write('pr.md', `see ${OLD}.com\n`); g('add', '.'); g('commit', '-q', '-m', 'the PR adds a mention');
+    g('commit', '-q', '--allow-empty', '-m', 'Merge pull request #1 x'); // the spoof: a mainline subject, one parent
+    const spoof = g('rev-parse', 'HEAD');
+    g('merge', '-q', '--no-ff', '-m', 'Merge pull request #2 y', 'main'); // a real two-parent merge on the PR branch
+    const prMerge = g('rev-parse', 'HEAD');
+    g('checkout', '-q', 'main');
+    g('merge', '-q', '--no-ff', '-m', 'Merge pull request #3: the batch', 'feature');
+    const batch = g('rev-parse', 'HEAD');
+    const mentionsAt = (rev, f) => { try { return rename.countMentions(g('show', `${rev}:${f}`), config); } catch { return 0; } }; // error-ok: absent file has none
+    const pick = (head, env) => rename.mainlineParentBase(stale, { head, env, cwd: dir });
+
+    it('control: on a PR run an empty commit with a mainline subject keeps the resolved base, and the PR\'s mention still fails', () => {
+      assert.equal(pick(spoof, PR), null);
+      const from = pick(spoof, PR) || stale;
+      assert.deepEqual(rename.compare({ 'pr.md': mentionsAt(spoof, 'pr.md') }, { 'pr.md': mentionsAt(from, 'pr.md') }), [{ file: 'pr.md', was: 0, now: 1 }]);
+    });
+
+    it('control: on a PR run a real two-parent "Merge pull request" commit keeps the resolved base', () => {
+      assert.equal(pick(prMerge, PR), null);
+      assert.equal(mentionsAt(prMerge, 'pr.md') > mentionsAt(stale, 'pr.md'), true, 'the mention is still judged against the base');
+    });
+
+    it('control: even on a batch run a single-parent spoof is not a merge', () => {
+      assert.equal(pick(spoof, BATCH), null);
+    });
+
+    it('a batch run with a real merge takes HEAD^1, so main\'s own mention is not charged to the batch', () => {
+      assert.equal(pick(batch, BATCH), mainTip);
+      assert.equal(mentionsAt(mainTip, 'main.md'), mentionsAt(batch, 'main.md'), 'main.md is unchanged against HEAD^1');
+      assert.equal(mentionsAt(stale, 'main.md') < mentionsAt(batch, 'main.md'), true, 'against the stale base it would have been charged');
+    });
+
+    it('control: the batch path needs both the merge_group event and the train ref', () => {
+      assert.equal(pick(batch, PR), null);
+      assert.equal(pick(batch, { ...BATCH, GITHUB_EVENT_NAME: 'pull_request' }), null);
+      assert.equal(pick(batch, { ...BATCH, GITHUB_REF: 'refs/heads/main' }), null);
+      assert.equal(pick(batch, {}), null);
+      assert.equal(rename.mainlineParentBase(mainTip, { head: batch, env: BATCH, cwd: dir }), null, 'no newer parent: the resolved base stands');
+    });
+  });
+
+  it('control: the judge uses the mainline parent when it is given one, and says so', () => {
+    const head = require('child_process').execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO }).toString().trim();
+    const v = rename.judge(() => ({ ref: 'origin/main', mergeBase: head }), () => head);
+    assert.equal(v.state, 'checked');
+    assert.deepEqual(v.bad, []);
+    assert.match(v.base, /^HEAD\^1 \(/);
+    assert.equal(rename.judge(() => ({ ref: 'origin/main', mergeBase: head }), () => null).base, 'origin/main');
+  });
+
+  it('control: a new mention fails, in a new file and in a file whose count rises', () => {
+    const text = `see https://${OLD}.com/x\n`;
+    assert.equal(rename.countMentions(text, config), 1);
+    assert.deepEqual(rename.compare({ 'docs/new.md': 1 }, {}), [{ file: 'docs/new.md', was: 0, now: 1 }]);
+    assert.deepEqual(rename.compare({ 'a.md': 3 }, { 'a.md': 2 }), [{ file: 'a.md', was: 2, now: 3 }]);
+  });
+
+  it('control: a marked compatibility identifier, a fall, and a clean file pass', () => {
+    const marked = `const ENV = '${OLD.toUpperCase()}_TOKEN'; // retired-ok: compatibility env name\n`;
+    assert.equal(rename.countMentions(marked, config), 0);
+    assert.deepEqual(rename.compare({ 'a.md': 1 }, { 'a.md': 2 }), []);
+    assert.equal(rename.countMentions('Merjax and merjax.com only\n', config), 0);
+  });
+
+  it('control: dated history is exempt, living docs and code are not', () => {
+    for (const f of ['docs/HISTORY.md', 'docs/handoff/x.chatlog.md', 'docs/proofs/a.md', 'docs/benchmarks/b.md', 'docs/trainer/c.md', 'reliability-corpus/real-world.json', 'docs/plans/GROWTH-PLAN-2026-10-27.md', 'docs/marketing/copy-2026-09-26.md']) {
+      assert.equal(rename.isExempt(f, config), true, f);
+    }
+    for (const f of ['docs/handoff/LEDGER.json', 'src/core/registry.js', 'docs/ops/off-github.md', 'website/app/page.tsx', 'tests/x.test.js']) {
+      assert.equal(rename.isExempt(f, config), false, f);
+    }
+  });
+});
