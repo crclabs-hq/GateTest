@@ -30,6 +30,7 @@ if (isMainThread || !parentPort) {
 }
 
 const { runFullEngine } = require('./cli-engine-runner.js');
+const { captureWorkerError } = require('./worker-capture');
 
 /**
  * Post a message; if a value in it is not structured-cloneable, convert the
@@ -55,6 +56,7 @@ async function main() {
     });
     post({ type: 'done', result });
   } catch (err) {
+    captureWorkerError(err, 'engine-thread');
     post({ type: 'error', name: (err && err.name) || 'Error', message: (err && err.message) || String(err) });
   }
 }

@@ -284,7 +284,6 @@ const EXTRA_ADMIN_ROUTES = [
   'website/app/api/dissent/route.ts',
   'website/app/api/dashboard/intelligence/route.ts',
   'website/app/api/scan/history/route.ts',
-  'website/app/api/heal/ssh/route.ts',
 ];
 
 /**
