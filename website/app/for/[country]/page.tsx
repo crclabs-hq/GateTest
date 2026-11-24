@@ -116,7 +116,7 @@ export default async function CountryPage({ params }: PageParams) {
       <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbJsonLd) }} />
       <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqSchema(faq)) }} />
 
-      <header className="fc-prod">
+      <section className="fc-prod">
         <SceneBackdrop scene="country" priority side="veil" />
         <div className="hm-in">
           <nav aria-label="Breadcrumb">
@@ -160,7 +160,7 @@ export default async function CountryPage({ params }: PageParams) {
             </div>
           </div>
         </div>
-      </header>
+      </section>
 
       <Journey org={org} />
       <HomeHeld />
@@ -272,14 +272,14 @@ export default async function CountryPage({ params }: PageParams) {
           {showLaunchBadges && (
             <ul className="fc-badges"><li>As featured on Hacker News &amp; Product Hunt</li></ul>
           )}
-          <nav aria-label="Other countries">
+          <aside aria-label="Other countries">
             <ul className="fc-links">
               <li>Also for:</li>
               {COUNTRIES.filter((c) => c.slug !== data.slug).map((c) => (
                 <li key={c.slug}><Link href={`/for/${c.slug}`}>{c.name}</Link></li>
               ))}
             </ul>
-          </nav>
+          </aside>
         </div>
       </section>
     </main>

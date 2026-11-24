@@ -63,7 +63,7 @@ export default function ForIndex() {
       <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumb) }} />
       <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(collection) }} />
 
-      <header className="fc-hero">
+      <section className="fc-hero">
         <SceneBackdrop scene="country" priority side="start" />
         <div className="hm-in fc-hero-in">
           <nav aria-label="Breadcrumb">
@@ -83,7 +83,7 @@ export default function ForIndex() {
             </div>
           </div>
         </div>
-      </header>
+      </section>
 
       <section className="atm-host fc-sec fc-sec-first" aria-labelledby="fc-countries">
         <Atmosphere variant="grid" />
