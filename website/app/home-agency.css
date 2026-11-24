@@ -166,3 +166,5 @@
   .hm-field-input { font-size: 13px; }
   .hm-scan-go { padding: 0 18px; font-size: 16px; }
 }
+/* the selected host is marked by a dot as well as colour */
+.hm-host[data-on]::before { content: ""; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--sky); }
