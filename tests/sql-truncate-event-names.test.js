@@ -40,6 +40,10 @@ describe('real TRUNCATE statements still fire', () => {
     'EXECUTE format': "DO $$ BEGIN EXECUTE format('TRUNCATE %I', t); END $$;",
     'after a RAISE statement': "DO $$ BEGIN RAISE NOTICE 'clearing'; EXECUTE 'TRUNCATE audit_log'; END $$;",
     'next to a trigger': 'CREATE TRIGGER t BEFORE TRUNCATE ON a FOR EACH STATEMENT EXECUTE FUNCTION f();\nTRUNCATE b;',
+    'concatenated prefix': "DO $$ BEGIN EXECUTE 'TRUNCATE ' || tbl; END $$;",
+    'quote_ident prefix': "DO $$ BEGIN EXECUTE 'TRUNCATE ' || quote_ident(t); END $$;",
+    'assigned then executed': "DO $$ DECLARE x text; BEGIN x := 'TRUNCATE t'; EXECUTE x; END $$;",
+    'TABLE prefix': "DO $$ BEGIN EXECUTE 'TRUNCATE TABLE ' || tbl; END $$;",
     'after a breakpoint comment': 'DROP TRIGGER IF EXISTS t ON a\n--> statement-breakpoint\nTRUNCATE b',
   };
   for (const [name, sql] of Object.entries(loud)) it(`FIRES: ${name}`, () => assert.equal(truncates(sql), 1));

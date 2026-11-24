@@ -29,8 +29,8 @@ async function fires(source) {
 
 // Synthetic bodies, never real credentials.
 const RANDOM40 = ['k9Qz', 'Xp2L', 'mR7v', 'Tn4W', 'b8Yd', 'H3cF', 'j6Ns', 'U5aE', 'q1Gh', 'Zc0P'].join('');
-const GHP = `ghp_${RANDOM40.slice(0, 36)}`; // gluecron:allow-secret synthetic test fixture, not a credential
-const GLPAT = `glpat-${RANDOM40.slice(0, 20)}`; // gluecron:allow-secret synthetic test fixture, not a credential
+const GHP = `ghp_${RANDOM40.slice(0, 36)}`; // secrets-ok synthetic test fixture, not a credential
+const GLPAT = `glpat-${RANDOM40.slice(0, 20)}`; // secrets-ok synthetic test fixture, not a credential
 
 describe('credential-kind label map', () => {
   it('QUIET: the Merjax map (kind -> English noun)', async () => {
@@ -60,16 +60,29 @@ describe('credential-kind label map', () => {
     assert.equal(await fires(`const m = { deploy_token: "a deploy ${RANDOM40} token" };\n`), true);
     assert.equal(await fires('const m = { deploy_token: "a deploy9 token" };\n'), true);
   });
+  it('FIRES: passphrases in any slot, article phrases ending in a credential noun included', async () => {
+    assert.equal(await fires('const m = { password: "an admin password" };\n'), true);
+    assert.equal(await fires('const m = { password: "a deploy token" };\n'), true);
+    assert.equal(await fires('const m = { deploy_token: "the correct horse battery key" };\n'), true);
+    assert.equal(await fires('const m = { deploy_token: "a correct horse battery staple secret" };\n'), true);
+    assert.equal(await fires('const m = { deploy_token: "a Zebra Quartz Mango Plum token" };\n'), true);
+    assert.equal(await fires('const m = { deploy_token: "a Zebra Quartz token" };\n'), true);
+    assert.equal(await fires('const m = { deploy_token: "an xkcdhorsebattery token" };\n'), true);
+  });
   it('FIRES: a phrase that does not end in a credential noun', async () => {
     assert.equal(await fires('const m = { deploy_token: "a correct horse battery staple" };\n'), true);
   });
 });
 
 describe('namesACredentialKind (the shape, alone)', () => {
+  it('a password-named slot never takes the label exemption', () => {
+    for (const slot of ['password', 'userPassword', 'DB_PASSWD', 'pwd', 'passphrase']) assert.equal(namesACredentialKind('a deploy token', slot), false);
+    assert.equal(namesACredentialKind('a deploy token', 'deploy_token'), true);
+  });
   for (const v of ['a deploy token', 'an SSH key', 'a CI workflow token', 'an OAuth app grant', 'a signed-in web session']) {
     it(`label: ${v}`, () => assert.equal(namesACredentialKind(v), true));
   }
-  for (const v of ['deploy token', 'a token', 'A deploy token', GHP, GLPAT, RANDOM40, 'a deploy_token', 'a deploy token 2', 'a xK9qZ token', 'the quick brown fox']) {
+  for (const v of ['deploy token', 'a token', 'A deploy token', GHP, GLPAT, RANDOM40, 'a deploy_token', 'a deploy token 2', 'a xK9qZ token', 'the quick brown fox', 'an admin password', 'the correct horse battery key', 'a Zebra Quartz Mango token', 'an xkcdhorsebattery token']) {
     it(`not a label: ${v.slice(0, 30)}`, () => assert.equal(namesACredentialKind(v), false));
   }
 });

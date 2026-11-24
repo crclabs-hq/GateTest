@@ -47,12 +47,16 @@ function blankComments(text) {
 // A string literal or quoted "identifier" that BEGINS with a destructive statement is that statement
 // (an `EXECUTE '...'` body, a migration language's `execute("...")` in a .sql file), not data or a name.
 // A TRUNCATE statement names a table, so the bare word (`'TRUNCATE'`, `IF TG_OP = 'TRUNCATE'`) is a value, not a statement.
-const EMBEDDED_STATEMENT_RE = /^(?:drop\s+table\b|truncate\s+(?:(?:table|only)\s+)*[A-Za-z_"`[%])/i; // anchored, whitespace runs of any length: no character cap
+// A string that ends right after the keyword and a space (`'TRUNCATE ' || tbl`) is a concatenated prefix: a statement.
+const EMBEDDED_STATEMENT_RE = /^(?:drop\s+table\b|truncate\s+(?:(?:table|only)\s+)*(?:[A-Za-z_"`[%]|$))/i; // anchored, whitespace runs of any length: no character cap
 
 /** Is the string about to be read a message or a compared value (`RAISE ... '...'`, `x = '...'`, `USING MESSAGE = '...'`), never executed? */
 function stringIsData(out) {
   const prev = out[out.length - 1];
-  if (prev && prev.t === 'p' && (prev.v === '=' || prev.v === '<' || prev.v === '>' || prev.v === '!')) return true;
+  const before = out[out.length - 2];
+  // `:=` assigns (the string is then run by EXECUTE) and `=>` names an argument; neither compares.
+  const assigns = before && before.t === 'p' && ((prev.v === '=' && before.v === ':') || (prev.v === '>' && before.v === '='));
+  if (prev && prev.t === 'p' && !assigns && (prev.v === '=' || prev.v === '<' || prev.v === '>' || prev.v === '!')) return true;
   for (let k = out.length - 1; k >= 0 && !(out[k].t === 'p' && out[k].v === ';'); k -= 1) {
     if (out[k].t === 'w' && out[k].u === 'RAISE') return true; // the format string of a RAISE is text for a person
   }

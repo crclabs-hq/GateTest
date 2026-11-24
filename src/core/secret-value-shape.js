@@ -528,27 +528,31 @@ function isBrandWordInTokenSlot(identifier, value) {
 }
 
 // The last word of a phrase that NAMES a kind of credential (`a deploy token`, `an SSH key`, `a signed-in web session`).
-const CREDENTIAL_KIND_NOUNS = new Set(['token', 'tokens', 'key', 'keys', 'secret', 'secrets', 'credential', 'credentials', 'grant', 'session', 'password', 'passphrase', 'cookie', 'certificate', 'login']);
-// One plain word: lower case, Capitalised, an acronym (`CI`, `SSH`) or an acronym then lower case (`OAuth`); letters only, so no digit,
-// underscore or interior capital run can be key material, and at most 16 characters so no key-length run hides in it.
-const KIND_WORD_RE = /^(?:[a-z]+|[A-Z][a-z]+|[A-Z]{2,5}|[A-Z]{2,5}[a-z]+)$/;
+// `password` and `passphrase` are not here: a phrase ending in one is a candidate secret, never a kind label.
+const CREDENTIAL_KIND_NOUNS = new Set(['token', 'tokens', 'key', 'keys', 'secret', 'secrets', 'credential', 'credentials', 'grant', 'session', 'cookie', 'certificate', 'login']);
+// The acronyms a kind label may carry in capitals (`a CI workflow token`, `an OAuth app grant`, `an SSH key`).
+const KIND_ACRONYMS = new Set(['CI', 'SSH', 'OAuth', 'API', 'PAT', 'GPG', 'TLS', 'JWT', 'SSO', 'SAML', 'OIDC', 'CLI', 'SDK', 'MFA', 'TOTP', 'SMS', 'ID', 'AWS', 'GCP']);
+// A slot that holds a human-chosen secret: never read as a label holder.
+const PASSPHRASE_SLOT_RE_WORDS = new Set(['password', 'passwd', 'pwd', 'passphrase', 'pass']);
 
 /**
  * `a personal access token`, `an app installation token`, `a CI workflow token`: a label that names the KIND of credential a
- * map entry stands for (`deploy_token: "a deploy token"`). Judged on the value alone: a lower-case article, then two to five
- * plain words (hyphenated compounds allowed), the last a credential noun. Any digit, underscore, interior capital run, word
- * over 16 characters or word beyond that shape is not a label, so a vendor-prefixed or high-entropy value never passes
- * (`ghp_...`, `glpat-...` carry no spaces at all). Stated limit: a passphrase spelled as an article phrase ending in
- * a credential noun (`the quick brown key`) is read as a label.
+ * map entry stands for (`deploy_token: "a deploy token"`). Judged on the value, and never in a password or passphrase slot: a
+ * lower-case article, then one to three more words (hyphenated compounds allowed), each lower case (at most 12 letters) or a
+ * known acronym, the last a credential noun. Capitalised words, digits, underscores, a long run or any other shape is not a
+ * label, so a vendor-prefixed or high-entropy value never passes (`ghp_...`, `glpat-...` carry no spaces at all).
+ * Stated limit: a four-word passphrase spelled as an article phrase ending in a credential noun is read as a label.
  * @param {string} value
+ * @param {string} [identifier] the full assigned name, when known
  * @returns {boolean}
  */
-function namesACredentialKind(value) {
-  if (typeof value !== 'string' || value.length > 80 || isCredentialShaped(value)) return false;
+function namesACredentialKind(value, identifier) {
+  if (typeof value !== 'string' || value.length > 60 || isCredentialShaped(value)) return false;
+  if (slotWords(identifier).some((w) => PASSPHRASE_SLOT_RE_WORDS.has(w))) return false;
   const words = value.split(' ');
-  if (words.length < 3 || words.length > 6 || !/^(?:a|an|the)$/.test(words[0])) return false;
-  const plain = (w) => w.length <= 16 && w.split('-').every((part) => KIND_WORD_RE.test(part));
-  if (!words.every(plain)) return false;
+  if (words.length < 3 || words.length > 4 || !/^(?:a|an|the)$/.test(words[0])) return false;
+  const plain = (w) => w.split('-').every((part) => /^[a-z]{1,12}$/.test(part) || KIND_ACRONYMS.has(part));
+  if (!words.slice(1).every(plain)) return false;
   return CREDENTIAL_KIND_NOUNS.has(words[words.length - 1].toLowerCase());
 }
 
@@ -569,7 +573,7 @@ function assignmentNamesSomething(identifier, value, ctx) {
   if (typeof value !== 'string' || !value) return false;
   if (valueNamesSomething(value)) return true;
   if (isCredentialShaped(value)) return false;
-  if (namesACredentialKind(value)) return true;
+  if (namesACredentialKind(value, identifier)) return true;
   // The engine's one stand-in shape (`change-me`, `your-key`, `dummy`,
   // `...`): secrets: applies it to the whole match, so security:secret must too.
   if (PLACEHOLDER_VALUE_RE.test(value)) return true;
