@@ -1,0 +1,17 @@
+{
+  "widths": [960, 1600, 2400],
+  "budgetBytes": 256000,
+  "scenes": {
+    "enterprise": { "source": "t1", "alt": "A dark data hall with a lit gate frame at the end of a long aisle of server racks.", "focal": "50% 48%", "decorative": true },
+    "teams": { "source": "sections/engineers", "alt": "A glass laptop showing code beside a lit gate arch on a navy ground.", "focal": "72% 55%", "decorative": true },
+    "start": { "source": "m1", "alt": "A row of glass code blocks passing through a lit gate arch; two are held back.", "focal": "62% 52%", "decorative": true },
+    "country": { "source": "q1", "alt": "An abstract steel-grey gate arch over a row of code blocks, rendered in architectural light.", "focal": "66% 52%", "decorative": true },
+    "product": { "source": "t4", "alt": "Glass code blocks on a rail approaching a luminous gate, two held at the threshold.", "focal": "68% 50%", "decorative": true },
+    "security": { "source": "t3", "alt": "A close view of a circuit board with a single bright trace crossing it.", "focal": "55% 45%", "decorative": true },
+    "platform": { "source": "t2", "alt": "Lines of code streaming through a thin plane of light.", "focal": "50% 50%", "decorative": true },
+    "resources": { "source": "sections/merge", "alt": "Branches of code blocks merging onto one rail that passes through a gate.", "focal": "60% 55%", "decorative": true },
+    "verify": { "source": "sections/passed", "alt": "A single lit gate arch at the right of a quiet navy field.", "focal": "85% 55%", "decorative": true },
+    "estate": { "source": "sections/enterprise", "alt": "A glass case holding code blocks and a gate arch inside a dim data hall.", "focal": "50% 55%", "decorative": true },
+    "web": { "source": "sections/sites", "alt": "A glass browser window held inside a gate arch, one panel marked as a finding.", "focal": "68% 52%", "decorative": true }
+  }
+}

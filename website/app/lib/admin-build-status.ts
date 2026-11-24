@@ -17,13 +17,15 @@
  * its own) else the git SHA `scripts/generate-build-info.js` bakes into
  * `app/data/build-info.json` at build time.
  *
- * `origin/main`'s current tip is read from the GitHub REST "compare" API —
+ * Main's tip is read from MERJAX (the code of record; the GitHub mirror is
+ * frozen and its 401 was the "compare API answered 401" header) —
  * best-effort, bounded by a short timeout, and NEVER allowed to fail the
  * caller: a network hiccup or rate limit yields `unknown`, not a thrown
  * error (Doctrine #1 — three-state, never a silent wrong answer).
  */
 
 import * as engineBuild from "@/app/lib/engine-build";
+import * as gitHostConfig from "@/app/lib/git-host-config";
 
 export interface BuildStatus {
   deployedCommit: string;
@@ -58,63 +60,60 @@ export interface DeployRelation {
 }
 
 const COMPARE_TIMEOUT_MS = 2500;
+/** Merjax's commits listing is capped; the deployed commit is searched in main's latest page. */
+const MAIN_WINDOW = 100;
+/** The code of record (CLAUDE.md): the GitHub mirror is frozen and is never read for this. */
+const MAIN_REPO = "ccantynz/gatetest";
 
-function repoSlug(): string {
-  return process.env.GATETEST_REPO || "crclabs-hq/GateTest";
+function notRead(reason: string): BuildStatus["main"] {
+  return { status: "unknown", behindBy: null, aheadBy: null, commit: null, checked: false, reason };
 }
 
+/**
+ * Deployed commit vs Merjax `main`, from the git host's commits listing
+ * (GET /api/v2/repos/:o/:r/commits?ref=main&limit=100, the same call
+ * gluecron-client.ts uses for a branch head). The app uses no Merjax compare
+ * endpoint, so: head = deployed -> identical; deployed at index N in main's
+ * latest page -> N behind; deployed not in that page -> "diverged", count not
+ * read (it may be ahead, on a branch, or further behind).
+ */
 async function compareToMain(commit: string): Promise<BuildStatus["main"]> {
-  if (!commit || commit === "unknown") {
-    return { status: "unknown", behindBy: null, aheadBy: null, commit: null, checked: false, reason: "deployed commit unknown" };
-  }
+  if (!commit || commit === "unknown") return notRead("deployed commit unknown");
+  const token = gitHostConfig.merjaxEnv("API_TOKEN") || "";
+  if (!token) return notRead("not read: no git host read token is configured (MERJAX_API_TOKEN)");
+  const base = gitHostConfig.gitHostBaseUrl().replace(/\/+$/, "");
+  const [owner, repo] = MAIN_REPO.split("/");
+  const url = `${base}/api/v2/repos/${owner}/${repo}/commits?ref=main&limit=${MAIN_WINDOW}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), COMPARE_TIMEOUT_MS);
   try {
-    const token = process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
-    const res = await fetch(`https://api.github.com/repos/${repoSlug()}/compare/main...${commit}`, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        "User-Agent": "GateTest-Admin/1.0",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
+    const res = await fetch(url, {
+      headers: { Accept: "application/json", "User-Agent": "GateTest-Admin/1.0", Authorization: `Bearer ${token}` },
       signal: controller.signal,
       cache: "no-store",
     });
-    if (!res.ok) {
-      return { status: "unknown", behindBy: null, aheadBy: null, commit: null, checked: false, reason: `the compare API answered ${res.status}` };
-    }
-    const body = (await res.json()) as {
-      status?: string;
-      behind_by?: number;
-      ahead_by?: number;
-      base_commit?: { sha?: string };
-    };
-    const mainSha = body.base_commit?.sha ?? null;
-    // GitHub's compare direction here is base(main)...head(deployed): a
-    // deployed commit that is "ahead" of main (status: "ahead") means
-    // deployed has commits main doesn't — this deployment runs a branch or
-    // an unmerged commit. "behind" means main has moved past what's
-    // deployed. Both are deployed ≠ main, so both are stale (isBuildStale).
-    const status =
-      body.status === "ahead" || body.status === "behind" || body.status === "identical" || body.status === "diverged"
-        ? body.status
-        : "unknown";
+    if (res.status === 401 || res.status === 403) return notRead("not read: the git host refused the read token");
+    if (!res.ok) return notRead(`not read: the git host answered ${res.status}`);
+    const list = (await res.json()) as unknown;
+    const shas = (Array.isArray(list) ? list : [])
+      .map((c) => (c && typeof (c as { sha?: unknown }).sha === "string" ? (c as { sha: string }).sha.toLowerCase() : ""))
+      .filter((x) => /^[0-9a-f]{40}$/.test(x));
+    if (shas.length === 0) return notRead("not read: the git host returned no commits for main");
+    const mainSha = shas[0];
+    const idx = shas.indexOf(commit.toLowerCase());
+    if (idx === 0) return { status: "identical", behindBy: 0, aheadBy: 0, commit: mainSha, checked: true };
+    if (idx > 0) return { status: "behind", behindBy: idx, aheadBy: 0, commit: mainSha, checked: true };
     return {
-      status,
-      behindBy: typeof body.behind_by === "number" ? body.behind_by : null,
-      aheadBy: typeof body.ahead_by === "number" ? body.ahead_by : null,
-      commit: mainSha,
-      checked: true,
-    };
-  } catch (err) {
-    return {
-      status: "unknown",
+      status: "diverged",
       behindBy: null,
       aheadBy: null,
-      commit: null,
-      checked: false,
-      reason: err instanceof Error ? err.message : "compare failed",
+      commit: mainSha,
+      checked: true,
+      reason: `the deployed commit is not in main's latest ${MAIN_WINDOW}; count not read`,
     };
+  } catch (err) {
+    const aborted = err instanceof Error && err.name === "AbortError";
+    return notRead(aborted ? `not read: the git host did not answer within ${COMPARE_TIMEOUT_MS} ms` : `not read: ${err instanceof Error ? err.message : "the read failed"}`);
   } finally {
     clearTimeout(timer);
   }

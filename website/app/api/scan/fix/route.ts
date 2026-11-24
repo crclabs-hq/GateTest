@@ -1563,7 +1563,7 @@ export async function POST(req: NextRequest) {
   // (repo-url.js, the one definition); a substring of the text never does.
   const parsedRepo = parseHostedRepoUrl(repoUrl);
   if (!parsedRepo) {
-    return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or merjax.com/<owner>/<repo>)", code: "repo_url_invalid" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid repo URL (expected merjax.com/<owner>/<repo> or github.com/<owner>/<repo>)", code: "repo_url_invalid" }, { status: 400 });
   }
 
   const { host, owner, repo } = parsedRepo;
