@@ -3,7 +3,7 @@
 /**
  * 2026-11-24: commit statuses and PR comments for a private repo answered 401 because the worker wrote them with the
  * box-wide PAT (dead, ROADMAP KI 112): resolveGithubToken prefers a set PAT over the App. githubCallbackToken puts the
- * job's App installation first. Harness: github-app.ts transpiled like tests/gluecron-client-archive-not-found.test.js,
+ * job's App installation first. Harness: github-app.ts transpiled like the archive not-found test beside it,
  * with the two token sources injected (no network).
  */
 const { describe, it } = require('node:test');
