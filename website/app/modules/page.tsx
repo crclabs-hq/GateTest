@@ -5,7 +5,7 @@ import { SITE_URL } from "@/app/lib/site-url";
 import { MarketingPage, Block } from "../components/marketing/MarketingPage";
 import { ListVisual } from "../components/marketing/visuals";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
-import { moduleLabel } from "@/app/lib/module-label";
+import { moduleLabel, publicModuleName } from "@/app/lib/module-label";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
 
 export const metadata: Metadata = withDefaultOgImage({
@@ -101,7 +101,7 @@ export default function ModulesIndexPage() {
                 <div className="mk-grid">
                   {cat.modules.map((mod) => (
                     <Link key={mod.slug} href={`/modules/${mod.slug}`} className="mk-glass mk-card">
-                      <span className="mk-mono">{mod.name}</span>
+                      {publicModuleName(mod.name) === mod.name && <span className="mk-mono">{mod.name}</span>}
                       <h3>{prettify(mod.name)}</h3>
                       <p>{mod.description.slice(0, 130)}{mod.description.length > 130 ? "\u2026" : ""}</p>
                     </Link>
