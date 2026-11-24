@@ -10,7 +10,6 @@ import { distribution, SOURCE_REPO_URL } from "../lib/distribution";
 
 const vendor = (name: string) => F.SUB_PROCESSORS.find((s) => s.name === name);
 const AI = vendor("Anthropic");
-const AI_ALT = vendor("OpenAI");
 const PAY = vendor("Stripe");
 const MON = vendor("Sentry");
 const SECURITY_TXT = F.siteUrl("/.well-known/security.txt");
@@ -67,7 +66,7 @@ export const SECTIONS_2: LegalSection[] = [
         "**Bring your own key.** If you supply your own provider API key, it is used for that request only and is never stored, logged or echoed back. Requests made with your key are billed to you by the provider directly.",
         "**Prompt-injection guard.** Repository content is screened for instructions aimed at the model before it is placed in a prompt; a suspicious file is flagged rather than trusted.",
         "**Output screening.** Model output is screened for leaked secrets and credentials before it is used in a fix or shown to a user.",
-        `**Optional second opinion.** On Forensic scans you may opt in to a consensus review by ${AI_ALT ? AI_ALT.name : "a second provider"}, which then receives the same files for those fixes. It is off unless you turn it on.`,
+        `**Optional second opinion.** On Forensic scans you may opt in to a consensus review by an independent second AI reviewer from another provider (named in the sub-processor list), which then receives the same files for those fixes. It is off unless you turn it on.`,
       ] },
     ],
   },
