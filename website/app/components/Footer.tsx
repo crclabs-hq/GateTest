@@ -1,7 +1,8 @@
 import { PLATFORM_NAME, PLATFORM_SITE_URL } from "../lib/platform-config";
 import Image from "next/image";
 import Link from "next/link";
-import { PaidOnly, SalesLine } from "./ScanCta";
+import { PaidOnly, SalesLine } from "./ScanCtaView";
+import type { ServerSalesState } from "../lib/sales-state";
 import StackBar from "./StackBar";
 import { distribution } from "../lib/distribution";
 
@@ -10,7 +11,7 @@ import { distribution } from "../lib/distribution";
  * part-way through signing in or paying is not shown the sister-product
  * banner (onboarding audit 05-synthesis.md §2 and PR 6).
  */
-export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
+export default function Footer({ stackBar = true, salesState }: { stackBar?: boolean; salesState: ServerSalesState }) {
   return (
     <footer className="relative mt-16 py-12 px-6 bg-background">
       <div className="footer-accent-bar absolute top-0 left-0 right-0" aria-hidden="true" />
@@ -108,7 +109,7 @@ export default function Footer({ stackBar = true }: { stackBar?: boolean }) {
           <p className="text-xs text-muted">
             &copy; {new Date().getFullYear()} GateTest. All rights reserved.
           </p>
-          <PaidOnly closed={<SalesLine className="!text-xs" />}>
+          <PaidOnly state={salesState} closed={<SalesLine state={salesState} className="!text-xs" />}>
             <p className="text-xs text-muted">
               Hosted scans billed per run.
             </p>
