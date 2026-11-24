@@ -106,7 +106,7 @@ describe('the committed ledger', () => {
   });
   it('no junk id from a quoted marker enters the ledger', () => {
     const l = JSON.parse(fs.readFileSync(LEDGER, 'utf8'));
-    const fromMarkerAlone = l.rules.filter((r) => r.observed === 0 && r.n === 0);
+    const fromMarkerAlone = l.rules.filter((r) => r.observed === 0 && r.n === 0 && !r.judged); // a judged row comes from a verdicts file, not a marker
     assert.ok(fromMarkerAlone.length > 0);
     for (const r of fromMarkerAlone) assert.match(r.ruleId, /^[A-Za-z][A-Za-z0-9:_.-]*$/);
   });

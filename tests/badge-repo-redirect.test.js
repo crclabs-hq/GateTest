@@ -37,8 +37,8 @@ describe('/badge page snippets', () => {
   const src = read('website/app/badge/page.tsx');
   it('use the graded per-repo route, built from site-url', () => {
     assert.doesNotMatch(src, /api\/badge\?repo=/, 'the ungraded ?repo= form must not be offered');
-    assert.match(src, /badgeUrlFor\(`\/badge\/\$\{exampleRepo\}\.svg`\)/);
-    assert.match(src, /import \{ siteUrl, badgeUrl as badgeUrlFor \} from "@\/app\/lib\/site-url";/);
+    assert.match(src, /lib\/badge-embed/);
+    assert.match(read('website/app/lib/badge-embed.js'), /badgeUrl\(`\/badge\/\$\{ownerRepo\}\.svg`\)/);
   });
   it('carry no hardcoded domain', () => {
     assert.doesNotMatch(src, /https:\/\/gatetest\.(io|ai)/);
@@ -49,9 +49,10 @@ describe('free-scan results end with the repo badge', () => {
   const src = read('website/app/scan/preview/PreviewResults.tsx');
   it('derive owner/repo, render the badge image and the markdown to copy', () => {
     assert.match(src, /const repoSlug = /);
-    assert.match(src, /badgeUrlFor\(`\/badge\/\$\{repoSlug\}\.svg`\)/);
-    // The link target names its channel (?ref=badge, GT-D.1).
-    assert.match(src, /\[!\[GateTest\]\(\$\{badgeImage\}\)\]\(\$\{withRef\(siteUrl\(`\/score\/\$\{repoSlug\}`\), "badge"\)\}\)/);
+    assert.match(src, /badgeImageUrl\(repoSlug\)/);
+    // The link target names its channel (?ref=badge, GT-D.1) and is the repo's score page: one definition.
+    assert.match(src, /badgeEmbedMarkdown\(repoSlug\)/);
+    assert.match(read('website/app/lib/badge-embed.js'), /withRef\(siteUrl\(`\$\{BADGE_LINK_PATH\}\/\$\{ownerRepo\}`\), 'badge'\)/);
     assert.match(src, /<CopyButton text=\{badgeMarkdown\} \/>/);
   });
   it('shows nothing when the repo cannot be identified', () => {
