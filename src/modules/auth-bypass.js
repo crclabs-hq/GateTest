@@ -51,6 +51,7 @@ const { isPublicDiscoveryRoute } = require('../core/public-discovery-routes');
 const { isHttpClientCall } = require('../core/http-client-calls');
 const { isPythonRouteFile, findPythonRoutes, appLevelProtectedRouters } = require('../core/python-routes');
 const { maskSource } = require('../core/source-strip');
+const { reasonIsSubstantive, isSpaceCh, stripAsCast, unbrace, takesVerdictStatus, declaredNoteMeta, nextRoutePath } = require('../core/auth-bypass-text');
 const {
   findSessionIdentityWrites, regeneratingFunctions, adminDestinations, adminGates, gateAliases, ungatedAdminRoutes,
 } = require('../core/session-auth-rules');
@@ -572,19 +573,6 @@ const ANY_METHOD_REASON_RE = /\b(?:health[- ]?check|webhook signature (?:is )?ve
 // on purpose. It is read only from a real comment token (never a string or template), and the reason is
 // REQUIRED: at least three DISTINCT words of three or more letters that are not stopwords or stand-ins.
 const PUBLIC_ANNOTATION_RE = /\bgatetest:\s*public-by-design\s*:\s*(\S[^\n]*)/i;
-const REASON_STOPWORDS = new Set(('the and for are but not you your our their this that these those here there with from into onto upon '
-  + 'was were been being have has had its may can will would should could must just very some any all too also yet '
-  + 'okay fine sure ok yes nah because reason reasons given sorry tbd none nothing whatever stuff things thing '
-  + 'trust please obviously public design intended intentional purpose open noted see above below etc').split(' '));
-// The stub markers are stand-ins too, so "to-do fix-me" can never count as a reason. They are assembled from
-// pieces so this list does not itself read as a marker left in the code (the added-line banned-pattern rule).
-for (const marker of ['to' + 'do', 'fix' + 'me', 'x'.repeat(3)]) REASON_STOPWORDS.add(marker);
-
-/** Does the stated reason carry at least three distinct content words? */
-function reasonIsSubstantive(reason) {
-  const words = new Set((reason.toLowerCase().match(/[a-z]{3,}/g) || []).filter((w) => !REASON_STOPWORDS.has(w)));
-  return words.size >= 3;
-}
 
 /** Annotations with a substantive reason that sit in a real comment: [{ line, reason }] (1-based lines). */
 function realPublicAnnotations(content, lines) {
@@ -603,28 +591,6 @@ function realPublicAnnotations(content, lines) {
 /** The annotation attached to a handler spanning `from`..`to` (its preceding comment block, its own lines), or null. */
 const annotationBetween = (anns, from, to) => anns.find((a) => a.line >= from && a.line <= to) || null;
 
-/** The report line for a declared-public or trusted-by-declaration handler. Mutating public handlers are a warning, never silent. */
-function declaredNoteMeta(n) {
-  const where = `${String(n.method).toUpperCase()} ${n.route} in ${n.rel}, line ${n.line}`;
-  if (n.kind === 'trusted') {
-    return { severity: 'info', file: n.rel, line: n.line, route: n.route, method: String(n.method).toUpperCase(),
-      message: `trusted by declaration: ${n.gate} guards ${where} (named in modules.authBypass.gates; GateTest did not verify it)` };
-  }
-  const mutating = MUTATING.has(String(n.method).toUpperCase());
-  return { severity: mutating ? 'warning' : 'info', file: n.rel, line: n.line, route: n.route, method: String(n.method).toUpperCase(),
-    message: `declared public: ${n.reason} (${where}; not checked, taken from the repo's own annotation${mutating ? '; this route changes state with no authentication check, review the reason' : ''})`,
-    ...(mutating ? { fix: 'Confirm the reason still holds, or add an authentication check; remove the annotation once the route is protected.' } : {}) };
-}
-
-/** The route of a Next.js file: the app dir may be nested, so everything up to the LAST `app/` / `pages/` segment goes. */
-function nextRoutePath(rel) {
-  return rel.replace(/\\/g, '/')
-    .replace(/^(?:.*\/)?(?:app|pages)\//, '/')
-    .replace(/^app$/, '/')
-    .replace(/\/route\.(ts|js|tsx|jsx)$/, '')
-    .replace(/\/\(.*?\)/g, '') // remove Next.js route groups
-    || '/';
-}
 
 function isControlRoute(route) { return CONTROL_ROUTE_RE.test(route); }
 
@@ -710,54 +676,6 @@ const PRESENTED_CREDENTIAL_RE = /\bheaders\s*(?:\??\.\s*authorization\b|\[\s*['"
 const VERIFYING_CALLEE_RE = /auth|verif|check|valid|compar|equal|match|bearer|token|secret|signature|credential/i;
 const DENIAL_BODY_RE = /\.status\s*\(\s*4\d\d|\.code\s*\(\s*4\d\d|sendStatus\s*\(\s*4\d\d|,\s*4\d\d\s*\)|\bunauthori[sz]ed\b|\bforbidden\b|\bnew\s+\w*Error\b|\bnext\s*\(\s*(?:new\b|err\w*|error\w*)/i;
 /** A statement that DENIES: a return or throw of a 4xx response / error, never `next()` and never a success value. One definition for every gate shape. */
-/** `res.status(v.status)` / `res.sendStatus(v.status)`: the refusal's status is the failed verdict's own (`v` is the verifier's result binding, never another value such as `cfg.code`). */
-const isSpaceCh = (c) => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === '\v';
-/** An argument without its trailing `as <Type>` cast: cut at the first `as` that has whitespace on both sides (the lookarounds keep the scan linear, unlike `\s+as\s+[\s\S]*$`). */
-function stripAsCast(a) {
-  const i = a.search(/(?<=\s)as(?=\s)/);
-  return (i === -1 ? a : a.slice(0, i)).trim();
-}
-/** `{ ... }` with its braces and the whitespace inside them removed, by hand (a `\s*\}$` alternative is quadratic on a long whitespace run). */
-function unbrace(text) {
-  let body = text.trim();
-  if (body.startsWith('{')) body = body.slice(1).trimStart();
-  if (body.endsWith('}')) body = body.slice(0, -1).trimEnd();
-  return body;
-}
-const isIdentCh = (c) => c !== undefined && /[\w$]/.test(c);
-/**
- * Tokenised, one forward pass per `.status(` / `.sendStatus(` (no regex over whitespace, so the cost is linear in the
- * statement): `<call>( <v> [?]. status|statusCode [(||| ??) 4xx] )`, whitespace skipped once between tokens.
- */
-function takesVerdictStatus(t, v) {
-  const skip = (i) => { let k = i; while (k < t.length && isSpaceCh(t[k])) k += 1; return k; };
-  const word = (i) => { let k = i; while (isIdentCh(t[k])) k += 1; return k; };
-  for (let at = t.indexOf('.'); at !== -1; at = t.indexOf('.', at + 1)) {
-    const name = t.slice(at + 1, word(at + 1));
-    if (name !== 'status' && name !== 'sendStatus') continue;
-    let i = skip(word(at + 1));
-    if (t[i] !== '(') continue;
-    i = skip(i + 1);
-    const idEnd = word(i);
-    if (t.slice(i, idEnd) !== v) continue;
-    i = skip(idEnd);
-    if (t[i] === '?') i += 1;
-    if (t[i] !== '.') continue;
-    i = skip(i + 1);
-    const fEnd = word(i);
-    const field = t.slice(i, fEnd);
-    if (field !== 'status' && field !== 'statusCode') continue;
-    i = skip(fEnd);
-    const op = t.slice(i, i + 2);
-    if (op === '||' || op === '??') {
-      i = skip(i + 2);
-      if (!/^4\d\d$/.test(t.slice(i, i + 3)) || isIdentCh(t[i + 3])) continue;
-      i = skip(i + 3);
-    }
-    if (t[i] === ')') return true;
-  }
-  return false;
-}
 const isDenialStmt = (t, v) => /^\s*(?:return|throw)\b/.test(t) && !/\bnext\s*\(\s*\)/.test(t) && (isRejectionStmt(t) || DENIAL_BODY_RE.test(t) || (v !== undefined && takesVerdictStatus(t, v)));
 
 /** `!v`, `!v.ok`, `v === false|null|undefined`, `v.ok === false`, `v.ok !== true`: the verdict FAILED. */
@@ -1918,7 +1836,7 @@ class AuthBypassDetector extends BaseModule {
 
       for (const n of this._notes) {
         if (n.kind === 'public') declaredPublic += 1; else trustedByDeclaration += 1;
-        result.addCheck(`auth-bypass:${n.kind === 'public' ? 'declared-public' : 'trusted-by-declaration'}:${n.rel}:${n.line}`, !(n.kind === 'public' && MUTATING.has(String(n.method).toUpperCase())), declaredNoteMeta(n));
+        result.addCheck(`auth-bypass:${n.kind === 'public' ? 'declared-public' : 'trusted-by-declaration'}:${n.rel}:${n.line}`, !(n.kind === 'public' && MUTATING.has(String(n.method).toUpperCase())), declaredNoteMeta(n, MUTATING));
       }
       this._notes = [];
 
