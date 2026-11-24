@@ -120,9 +120,16 @@ gate") has passed on that exact commit.
 checks in "Security model":
 
 1. It asks
-   `GET /api/v2/repos/ccantynz/gatetest/actions/workflows/ci.yml/runs?head_sha=<new main>`
+   `GET /api/v2/repos/ccantynz/gatetest/actions/runs?head_sha=<new main>&per_page=100`
    whether the gate passed on **exactly** that commit
-   (`scripts/deploy/gluecron-ci-verdict.js`). Status and conclusion must both
+   (`scripts/deploy/gluecron-ci-verdict.js`). Only runs named exactly like the
+   merge gate count: the name is the `name:` of `.gluecron/workflows/ci.yml`
+   at that commit (one definition, never typed twice), and
+   `PULL_DEPLOY_GLUECRON_WORKFLOW` selects another workflow file or a run
+   name. Other workflows' runs on the commit never count either way. (Not the
+   per-workflow `.../workflows/ci.yml/runs` route: Merjax resolves that
+   basename to a deleted workflow record with no runs, which stalled every
+   deploy from 2026-11-24 02:22Z.) Status and conclusion must both
    be `success`. A skipped run, a cancelled run or a run on another commit
    does not count.
 2. **Green:** it deploys that commit, pinned. `deploy-on-box.sh` gets

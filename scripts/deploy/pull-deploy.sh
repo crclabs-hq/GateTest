@@ -442,6 +442,9 @@ fail() {
   exit "${2:-1}"
 }
 
+# PULL_DEPLOY_GLUECRON_WORKFLOW selects the gate by workflow file name (default
+# ci.yml; its `name:` is read from the commit) or by the run name itself. The
+# runs list is repository-wide; the verdict counts only runs of that name.
 # Gluecron's verdict on $AFTER. Returns only when a successful run of the
 # merge gate exists on that exact commit; otherwise records why and exits:
 #   - no token / API unreachable / unreadable answer  -> failed (exit 1)
@@ -458,7 +461,7 @@ gluecron_ci_gate() {
   local token_file="${PULL_DEPLOY_GLUECRON_TOKEN_FILE:-/etc/gatetest/gluecron-ci-read.token}"
   local max_wait_min="${PULL_DEPLOY_CI_MAX_WAIT_MIN:-180}"
   local short="${AFTER:0:12}"
-  local url="$api/api/v2/repos/$repo/actions/workflows/$workflow/runs?head_sha=$AFTER&per_page=100"
+  local url="$api/api/v2/repos/$repo/actions/runs?head_sha=$AFTER&per_page=100"
 
   if [ ! -r "$token_file" ] || [ ! -s "$token_file" ]; then
     fail "Gluecron CI check needs a read token in $token_file (docs/deploy/PULL-DEPLOY.md, 'Deploying from Gluecron'); refusing to deploy $short without knowing its CI result"
@@ -484,7 +487,7 @@ gluecron_ci_gate() {
   fi
 
   local verdict_line=""
-  if ! verdict_line="$(node "$APP_DIR/scripts/deploy/gluecron-ci-verdict.js" "$AFTER" < "$body_file")"; then
+  if ! verdict_line="$(node "$APP_DIR/scripts/deploy/gluecron-ci-verdict.js" "$AFTER" "$workflow" "$APP_DIR" < "$body_file")"; then
     rm -f "$body_file" 2>/dev/null
     fail "could not read the Gluecron runs API answer for $short (scripts/deploy/gluecron-ci-verdict.js failed)"
   fi
