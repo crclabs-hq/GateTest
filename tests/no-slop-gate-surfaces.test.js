@@ -20,7 +20,7 @@ describe('/pricing renders v2/Pricing, which carries a No-Slop Gate row', () => 
 
   it('the page renders the v2 table (so a row there is on gatetest.io/pricing)', () => {
     assert.match(read('website/app/pricing/page.tsx'), /Pricing as V2Pricing/);
-    assert.match(read('website/app/pricing/page.tsx'), /<V2Pricing \/>/);
+    assert.match(read('website/app/pricing/page.tsx'), /<V2Pricing(\s[^>]*)?\/>/);
   });
 
   it('the row is built from the constant and links to the product page', () => {

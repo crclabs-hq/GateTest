@@ -157,6 +157,23 @@ const DEFAULT_EXCLUDE_PATTERNS = [
   /\.spec\.(?:js|jsx|mjs|cjs|ts|tsx|mts|cts)$/,
 ];
 
+// A generated baseline is a data file a script writes, not code a human reviews line by line.
+// The exemption is keyed on an explicit header the generator writes as the first JSON field,
+// `"generated": "node scripts/<generator>.js --write"`, and only while that generator script exists
+// in the tree: never on a filename glob, so a hand-written file of the same size is still counted.
+const GENERATED_HEADER_RE = /^\s*\{\s*"generated"\s*:\s*"node (scripts\/[\w./-]+\.js) --write"/;
+function isGeneratedBaseline(projectRoot, relPath) {
+  const rel = String(relPath).replace(/\\/g, '/');
+  if (!rel.endsWith('.json')) return false;
+  try {
+    const head = fs.readFileSync(path.join(projectRoot, rel), 'utf8').slice(0, 300);
+    const m = GENERATED_HEADER_RE.exec(head);
+    return !!m && fs.existsSync(path.join(projectRoot, m[1]));
+  } catch {
+    return false; // error-ok: a deleted or unreadable file is simply counted
+  }
+}
+
 const DEFAULTS = {
   maxFilesChangedWarning: 50,
   maxFilesChangedError: 100,
@@ -229,8 +246,9 @@ class PrSizeModule extends BaseModule {
     // Partition: counted vs excluded. Excluded files still surface in
     // summary so the developer knows why the gate treated a big diff
     // as small, but they don't contribute to gate enforcement.
-    const counted = files.filter((f) => !this._isExcluded(f.path, allExcludes));
-    const excluded = files.filter((f) => this._isExcluded(f.path, allExcludes));
+    const isOut = (f) => this._isExcluded(f.path, allExcludes) || isGeneratedBaseline(projectRoot, f.path);
+    const counted = files.filter((f) => !isOut(f));
+    const excluded = files.filter((f) => isOut(f));
 
     const totalFiles = counted.length;
     const totalAdded = counted.reduce((s, f) => s + f.added, 0);
@@ -686,3 +704,4 @@ class PrSizeModule extends BaseModule {
 }
 
 module.exports = PrSizeModule;
+module.exports.isGeneratedBaseline = isGeneratedBaseline;
