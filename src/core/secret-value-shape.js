@@ -532,6 +532,8 @@ function isBrandWordInTokenSlot(identifier, value) {
 const CREDENTIAL_KIND_NOUNS = new Set(['token', 'tokens', 'key', 'keys', 'secret', 'secrets', 'credential', 'credentials', 'grant', 'session', 'cookie', 'certificate', 'login']);
 // The acronyms a kind label may carry in capitals (`a CI workflow token`, `an OAuth app grant`, `an SSH key`).
 const KIND_ACRONYMS = new Set(['CI', 'SSH', 'OAuth', 'API', 'PAT', 'GPG', 'TLS', 'JWT', 'SSO', 'SAML', 'OIDC', 'CLI', 'SDK', 'MFA', 'TOTP', 'SMS', 'ID', 'AWS', 'GCP']);
+// The imperative verbs an action-label map may open with (`create_api_key: "create an API key"`); the slot must start with the same verb.
+const ACTION_VERBS = new Set(['create', 'generate', 'rotate', 'revoke', 'delete', 'regenerate', 'issue', 'copy', 'view', 'reveal', 'add', 'remove', 'reset', 'refresh', 'manage', 'use', 'enter', 'paste']);
 // A slot that holds a human-chosen secret: never read as a label holder.
 const PASSPHRASE_SLOT_RE_WORDS = new Set(['password', 'passwd', 'pwd', 'passphrase', 'pass']);
 
@@ -549,7 +551,11 @@ const PASSPHRASE_SLOT_RE_WORDS = new Set(['password', 'passwd', 'pwd', 'passphra
 function namesACredentialKind(value, identifier) {
   if (typeof value !== 'string' || value.length > 60 || isCredentialShaped(value)) return false;
   if (slotWords(identifier).some((w) => PASSPHRASE_SLOT_RE_WORDS.has(w))) return false;
-  const words = value.split(' ');
+  let words = value.split(' ');
+  // An action label (`create_api_key: "create an API key"`): one closed-list imperative verb, then the article phrase. The
+  // slot's own first word must be that same verb, so `token: "use the admin key"` (no verb in the slot) is still a candidate.
+  const verbed = ACTION_VERBS.has(words[0]) && slotWords(identifier)[0] === words[0];
+  if (verbed) words = words.slice(1);
   if (words.length < 3 || words.length > 4 || !/^(?:a|an|the)$/.test(words[0])) return false;
   const plain = (w) => w.split('-').every((part) => /^[a-z]{1,12}$/.test(part) || KIND_ACRONYMS.has(part));
   if (!words.slice(1).every(plain)) return false;
