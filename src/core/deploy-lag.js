@@ -19,11 +19,14 @@ const LIVE_URL = 'https://gatetest.io/api/platform-status';
 const FORGE = 'https://merjax.com/api/v2/repos/ccantynz/gatetest';
 const GATE_NAME = 'CI — merge gate';
 // The same credential pull-deploy.sh reads on the box (its default path and variable); one name here.
+const { merjaxEnv } = require('./git-host-config');
+
 const TOKEN_FILE_DEFAULT = '/etc/gatetest/gluecron-ci-read.token';
 
-/** The forge read token: GLUECRON_PAT, else the pull-deploy token file; '' when neither is readable. */
+/** The forge read token: MERJAX_PAT (alias GLUECRON_PAT), else the pull-deploy token file; '' when neither is readable. */
 function forgeToken(env = process.env, readFile = require('fs').readFileSync) {
-  if (env.GLUECRON_PAT) return env.GLUECRON_PAT.trim();
+  const pat = merjaxEnv('PAT', env);
+  if (pat) return pat.trim();
   try {
     return String(readFile(env.PULL_DEPLOY_GLUECRON_TOKEN_FILE || TOKEN_FILE_DEFAULT, 'utf8')).trim();
   } catch {
@@ -48,7 +51,7 @@ const notChecked = (source, err) => ({
 
 /**
  * @param {{fetchImpl?: Function, now?: Date, pat?: string, timeoutMs?: number,
- *          liveUrl?: string, forge?: string, init?: object}} [opts]
+ *          liveUrl?: string, liveCommit?: string, forge?: string, init?: object}} [opts]
  *   `init` is merged into the Merjax requests only (the website passes a revalidate hint).
  */
 async function readDeployLag(opts = {}) {
@@ -57,19 +60,20 @@ async function readDeployLag(opts = {}) {
   const timeoutMs = opts.timeoutMs || 8000;
   const pat = opts.pat === undefined ? forgeToken() : opts.pat;
   if (!pat) {
-    return { state: 'not_checked', live: null, main: null, behind_minutes: null, code: 'no_forge_token', reason: 'no forge token (GLUECRON_PAT or the pull-deploy token file); the forge answers 404 without one' };
+    return { state: 'not_checked', live: null, main: null, behind_minutes: null, code: 'no_forge_token', reason: 'no forge token (MERJAX_PAT / GLUECRON_PAT or the pull-deploy token file); the forge answers 404 without one' };
   }
   const forge = opts.forge || FORGE;
   const auth = pat ? { authorization: `Bearer ${pat}` } : {};
   const headers = { accept: 'application/json', ...auth };
 
-  let live;
+  let live = opts.liveCommit || null;
   try {
+    if (live) throw Object.assign(new Error('given'), { given: true });
     const body = await getJson(fetchImpl, opts.liveUrl || LIVE_URL, { headers: { accept: 'application/json' }, timeoutMs });
     live = body && body.commit;
     if (typeof live !== 'string' || !/^[0-9a-f]{7,40}$/.test(live)) throw new Error('no commit field in the answer');
   } catch (err) {
-    return notChecked('live /api/platform-status', err);
+    if (!err.given) return notChecked('live /api/platform-status', err);
   }
 
   let main;
@@ -80,7 +84,7 @@ async function readDeployLag(opts = {}) {
   } catch (err) {
     return { ...notChecked('Merjax main head', err), live };
   }
-  if (main.startsWith(live) || live.startsWith(main)) return { state: 'ok', live, main, behind_minutes: 0 };
+  if (main.startsWith(live) || live.startsWith(main)) return { state: 'ok', live, main, behind_minutes: 0, code: null };
 
   let greenAt = null;
   try {
@@ -99,7 +103,7 @@ async function readDeployLag(opts = {}) {
   }
 
   const minutes = Math.max(0, Math.floor((now.getTime() - greenAt) / 60000));
-  return { state: minutes >= THRESHOLD_MINUTES ? 'behind' : 'ok', live, main, behind_minutes: minutes };
+  return { state: minutes >= THRESHOLD_MINUTES ? 'behind' : 'ok', live, main, behind_minutes: minutes, code: null };
 }
 
 /** The one-line verdict and the process exit code (0 ok, 1 behind, 3 not_checked). */

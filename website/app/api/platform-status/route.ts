@@ -169,10 +169,7 @@ async function readDeploy(commit: string) {
     const r = await Promise.race([
       deployLag.readDeployLag({
         // The build stamp is the live commit: no self-fetch of this very route.
-        fetchImpl: (url: string, init: RequestInit) =>
-          /platform-status/.test(url)
-            ? Promise.resolve(new Response(JSON.stringify({ commit: own }), { status: 200 }))
-            : fetch(url, init),
+        liveCommit: own,
         init: { next: { revalidate: 60 } },
         timeoutMs: 1800,
       }),
@@ -180,7 +177,7 @@ async function readDeploy(commit: string) {
         setTimeout(() => resolve({ state: "not_checked", live: own, main: null, behind_minutes: null, code: "timeout" }), 1900),
       ),
     ]);
-    return { live: r.live, main: r.main, behind_minutes: r.behind_minutes, state: r.state, reason: r.state === "ok" || r.state === "behind" ? null : r.code };
+    return { live: r.live, main: r.main, behind_minutes: r.behind_minutes, state: r.state, reason: r.code };
   } catch {
     return { live: null, main: null, behind_minutes: null, state: "not_checked" as const, reason: "unreadable" };
   }
