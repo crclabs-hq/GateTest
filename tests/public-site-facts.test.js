@@ -77,7 +77,6 @@ const LITERAL_TIERS = /\b(?:[1-9]|(?:two|three|four|five|six|seven|eight|nine|te
 const ALLOWED = [
   /The 3 modules most relevant/,            // /for/[country]: a list of exactly three cards, counted by the page's own array
   /Top 3 modules/,                           // the comment above it
-  /61 of 89 modules ran/,                    // /docs/api: a dated example payload, labelled as an example response
   /When three modules flag the same line/,   // /how-it-works: a worked example of de-duplication, not a product count
 ];
 const isComment = (l) => /^\s*(?:\/\/|\*|\/\*|\{\/\*)/.test(l);
