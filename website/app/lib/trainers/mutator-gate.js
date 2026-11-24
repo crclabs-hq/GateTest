@@ -262,6 +262,16 @@ function countBy(report, wantError) {
   return out;
 }
 
+/**
+ * Why the gate's lint step produced no verdict in `report`, or null when it ran. ESLint that could not start or ran out of
+ * time (a loaded runner, a missing thread) is reported by the gate as one WARNING, never an error, so a mutant run in that state
+ * looks exactly like a lint miss: counting it as a coverage hole reports a measurement that was never taken.
+ */
+function lintDidNotRun(report) {
+  const hit = issueList(report).find((c) => c && c.module === 'lint' && c.ruleId === 'lint:eslint' && /^ESLint (could not run|timed out)/.test(String(c.message || '')));
+  return hit ? String(hit.message).split('\n')[0].slice(0, 200) : null;
+}
+
 function errorCountByRule(report) {
   return countBy(report, true);
 }
@@ -318,6 +328,7 @@ module.exports = {
   SIDECAR_SKIPPED: SKIPPED,
   LINT_STYLE_MODULES,
   errorCountByRule,
+  lintDidNotRun,
   classifyMutant,
   mutationWasCaught,
   parseCheck,

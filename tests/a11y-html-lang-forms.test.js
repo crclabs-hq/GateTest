@@ -16,6 +16,10 @@ const path = require('path');
 const AccessibilityModule = require('../src/modules/accessibility');
 const { makeTempDir } = require('./helpers/tmp-dir');
 
+// Budgets are CPU time (process.cpuUsage), not the wall clock: on a busy shared runner a
+// linear scan that is descheduled for a second reads as "slow" (CI run 2925: 1708 ms).
+function cpuNow() { const u = process.cpuUsage(); return (u.user + u.system) / 1000; }
+
 function fires(rel, content) {
   const checks = [];
   new AccessibilityModule()._checkLanguageAttribute(rel, content, { addCheck(n, p, d = {}) { checks.push({ n, p, ...d }); } });
@@ -176,9 +180,9 @@ describe('a11y:html-lang — hostile input is linear and bounded', () => {
   const mod = new AccessibilityModule();
   function timed(rel, src) {
     const checks = [];
-    const t = Date.now();
+    const t = cpuNow();
     mod._checkLanguageAttribute(rel, src + '<head></head>', { addCheck(n, p, d = {}) { checks.push({ n, p, ...d }); } });
-    return { ms: Date.now() - t, checks };
+    return { ms: cpuNow() - t, checks };
   }
   for (const [label, rel, src] of [
     ['a 1 MB tag', 'a.html', '<html ' + 'data-a="b" '.repeat(80000) + '>'],
@@ -201,34 +205,41 @@ describe('a11y:html-lang — hostile input is linear and bounded', () => {
 });
 
 describe('a11y:html-lang — e-mail evidence reading is linear under emails/ and mail/', () => {
-  const MB = 1 << 20;
+  // CPU time of the measuring thread, not the wall clock (merge gate, 2026-11-23: a 500 ms wall bound failed on a saturated shared
+  // runner with no slow path). Each case is the same hostile unit repeated n and 8n times: 8x the input must cost less than
+  // bounded-work's 8^1.5 (about 22.6x; linear is 8x, a quadratic read is 64x), and the 8n run keeps an absolute CPU ceiling.
+  const { assertNotSuperlinear } = require('./helpers/long-line-linear');
+  const N_SMALL = 12500;
+  const N_BIG = 100000;
+  const CPU_CEILING_MS = 500;
   const hostile = {
-    'import { Html  x ~1 MB': 'import { Html '.repeat(Math.ceil(MB / 14)),
-    'import { x 100k': 'import { '.repeat(100000),
-    '<Html x 100k': '<Html '.repeat(100000),
-    '<table x 100k': '<table '.repeat(100000),
-    '<link x 100k': '<link '.repeat(100000),
-    'import {} from x 100k': "import {a} from 'x';\n".repeat(100000),
+    'import { Html  x ~1 MB': (n) => 'import { Html '.repeat(Math.ceil(n * (1 << 20) / 14 / N_BIG)),
+    'import { x 100k': (n) => 'import { '.repeat(n),
+    '<Html x 100k': (n) => '<Html '.repeat(n),
+    '<table x 100k': (n) => '<table '.repeat(n),
+    '<link x 100k': (n) => '<link '.repeat(n),
+    'import {} from x 100k': (n) => "import {a} from 'x';\n".repeat(n),
   };
   for (const dir of ['emails', 'mail']) {
     for (const [label, body] of Object.entries(hostile)) {
-      it(`${dir}/ ${label} through a full module run finishes under 500 ms`, async () => {
-        const root = makeTempDir('html-lang-perf-');
-        fs.mkdirSync(path.join(root, dir), { recursive: true });
-        fs.writeFileSync(path.join(root, dir, 'a.html'), `${body}\n<html><head></head>`);
-        const result = { addCheck() {}, addError() {}, addWarning() {}, addInfo() {}, addNotChecked() {}, addSkip() {} };
-        const t = Date.now();
-        await new AccessibilityModule().run(result, { projectRoot: root });
-        assert.ok(Date.now() - t < 500, `${label} took ${Date.now() - t} ms`);
+      it(`${dir}/ ${label} through a full module run is linear and bounded in CPU time`, async () => {
+        const makeWork = (n) => {
+          const root = makeTempDir('html-lang-perf-');
+          fs.mkdirSync(path.join(root, dir), { recursive: true });
+          fs.writeFileSync(path.join(root, dir, 'a.html'), `${body(n)}\n<html><head></head>`);
+          const result = { addCheck() {}, addError() {}, addWarning() {}, addInfo() {}, addNotChecked() {}, addSkip() {} };
+          return async () => { await new AccessibilityModule().run(result, { projectRoot: root }); };
+        };
+        const m = await assertNotSuperlinear(assert, `${dir}/ ${label}`, makeWork, { sizes: [N_SMALL, N_BIG], maxEscalation: 1 });
+        assert.ok(m.tLarge < CPU_CEILING_MS, `${label} took ${m.tLarge.toFixed(0)} ms of CPU`);
       });
     }
   }
-  it('the MSO, table and stylesheet-link signals are bounded on their own (isEmailTemplate)', () => {
+  it('the MSO, table and stylesheet-link signals are bounded on their own (isEmailTemplate)', async () => {
     const { isEmailTemplate } = require('../src/core/scan-scope');
-    for (const body of ['<!--[if '.repeat(100000), '<table '.repeat(100000), '<link '.repeat(100000)]) {
-      const t = Date.now();
-      isEmailTemplate('emails/a.html', body);
-      assert.ok(Date.now() - t < 500, `${body.slice(0, 8)} took ${Date.now() - t} ms`);
+    for (const [label, unit] of Object.entries({ MSO: '<!--[if ', table: '<table ', link: '<link ' })) {
+      const m = await assertNotSuperlinear(assert, `isEmailTemplate ${label}`, (n) => { const text = unit.repeat(n); return () => isEmailTemplate('emails/a.html', text); }, { sizes: [N_SMALL, N_BIG], maxEscalation: 1 });
+      assert.ok(m.tLarge < CPU_CEILING_MS, `${label} took ${m.tLarge.toFixed(0)} ms of CPU`);
     }
   });
   it('import reading honours its caps and still finds the real import at the top', () => {
