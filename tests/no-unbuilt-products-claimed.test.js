@@ -92,6 +92,9 @@ const ALLOWLIST = {
   'website/app/modules/[slug]/page.tsx': [
     { includes: 'Want to hear if the penetration-testing product launches?', reason: 'only rendered for the NOT-available category; says the product has not launched' },
   ],
+  'website/app/product/signed-reports/signed-reports-data.ts': [
+    { includes: 'There is no SOC 2 mapping and no penetration testing in this pack or in any plan.', reason: 'signed-reports page: states the pack has NO SOC 2 mapping and NO pen testing, each a separate future product' },
+  ],
   'website/app/lib/notify-store.js': [
     { includes: "const VALID_TOPICS = new Set(['pentest', 'gluecron']);", reason: 'topic id for the "Penetration Testing — not available" notify-me list (gluecron is the Gluecron door); stores emails, sells nothing' },
   ],
