@@ -400,10 +400,26 @@ function envNamesReadIn(text) {
   return names;
 }
 
+const KEY_NAME_CRED_WORDS = new Set(['secret', 'token', 'password', 'passwd', 'credential', 'credentials']);
+const KEY_NAME_VALUE_TAILS = new Set(['token', 'secret', 'key', 'password', 'passwd', 'pwd']);
+
+/** `X_<TOKEN|SECRET|...>_KEY = "Y_TOKEN"`: the constant holds the NAME the credential is stored under. */
+function isKeyNameConstant(identifier, value) {
+  if (typeof identifier !== 'string' || !ENV_SLOT_NAME_RE.test(identifier) || !ENV_NAME_VALUE_RE.test(value)) return false;
+  const w = slotWords(identifier);
+  if (w.length < 3 || w[w.length - 1] !== 'key' || !KEY_NAME_CRED_WORDS.has(w[w.length - 2])) return false;
+  const v = value.toLowerCase().split('_');
+  return KEY_NAME_VALUE_TAILS.has(v[v.length - 1]);
+}
+
 function envNameIsReference(identifier, value, readNames) {
   if (!ENV_NAME_VALUE_RE.test(value)) return false;
   if (isReferenceSlot(identifier)) return true;
   if (readNames && readNames.has(value)) return true;
+  // A key-NAME constant: an UPPER_SNAKE `<credential word>_KEY` constant (the key a secret is stored under) holding an
+  // UPPER_SNAKE env-var name that ends in a credential word (`MERJAX_LEGACY_TOKEN_SECRET_KEY = "OLDHOST_API_TOKEN"`).
+  // Narrow on purpose: a plain `API_KEY = "SOME_REAL_LOOKING_KEY"` or random upper-case words in a key slot still fire.
+  if (isKeyNameConstant(identifier, value)) return true;
   const slot = slotWords(identifier);
   const val = value.toLowerCase().split('_');
   const norm = (a) => a.join('');
