@@ -104,11 +104,34 @@ function deliveriesCell(f: OverviewFacts): Cell {
   };
 }
 
+/** GitHub's own delivery log, read live per request: green, red with the reasons, or cannot tell with the reason. */
+function githubAppCell(f: OverviewFacts): Cell {
+  const label = "GitHub App webhook";
+  const g = f.githubApp;
+  if (!g) return { state: "cannot-tell", label: labelled(null, label), detail: "this payload carries no GitHub delivery read", href: PANEL_HREFS.deliveries };
+  if (g.state !== "ok") return { state: "cannot-tell", label: labelled(null, label), detail: g.reason, href: PANEL_HREFS.deliveries };
+  const secretMismatch = g.reasons.some((r) => r.includes("GITHUB_WEBHOOK_SECRET"));
+  const href = secretMismatch ? secretHref("GITHUB_WEBHOOK_SECRET") : PANEL_HREFS.deliveries;
+  if (g.verdict === "red") {
+    const more = g.reasons.length > 1 ? ` · ${g.reasons.length - 1} more` : "";
+    return { state: "ok", label: labelled("blocker", label), value: "Not receiving", detail: `${g.reasons[0]}${more}`, href };
+  }
+  const n = g.facts.installations;
+  return {
+    state: "ok",
+    label: labelled("pass", label),
+    value: g.facts.newestDeliveredAt ? <RelativeTime value={g.facts.newestDeliveredAt} prefix="Last delivery" /> : "No deliveries",
+    detail: g.facts.note ?? `${n} installation${n === 1 ? "" : "s"} · ${g.facts.statusClasses["2xx"] ?? 0} accepted`,
+    href,
+  };
+}
+
 const CELLS = [
   ["readiness", readinessCell],
   ["worker", workerCell],
   ["queue", queueCell],
   ["deliveries", deliveriesCell],
+  ["githubApp", githubAppCell],
 ] as const;
 
 export function ReadinessPanel({ page }: { page: ReadView<OverviewFacts> }) {

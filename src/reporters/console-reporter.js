@@ -304,7 +304,8 @@ class ConsoleReporter {
     // A module that CRASHED did not check anything: say so beside the verdict,
     // with the error. It blocks the gate; never a green tick for work that did not happen.
     for (const nc of summary.notCheckedModules || []) {
-      console.log(`  ${COLORS.bold}${COLORS.yellow}⚠ NOT CHECKED — ${nc.module} crashed: ${nc.error}${COLORS.reset}`);
+      const what = nc.loadFailed === true ? 'did not run' : 'crashed';
+      console.log(`  ${COLORS.bold}${COLORS.yellow}⚠ NOT CHECKED — ${nc.module} ${what}: ${nc.error}${COLORS.reset}`);
     }
     // A module that could not look here is named beside the verdict, so a green gate never reads as "all checked".
     for (const nc of summary.skippedNotChecked || []) {

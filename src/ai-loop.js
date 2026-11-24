@@ -27,6 +27,7 @@ const { URL } = require('url');
 const fs = require('fs');
 const path = require('path');
 const { writableReportDir } = require('./core/report-paths');
+const { replaceSpans, tagKind } = require('./core/html-extract');
 
 const MAX_PAGES = 200;
 const TIMEOUT = 15000;
@@ -114,7 +115,7 @@ async function main() {
       }
 
       // Check for empty/blank pages
-      const textContent = body.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+      const textContent = replaceSpans(body, [tagKind(0)]).replace(/\s+/g, ' ').trim();
       if (textContent.length < 50) {
         results.emptyPages.push({
           url: pageUrl,
