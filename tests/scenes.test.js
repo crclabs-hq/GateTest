@@ -102,7 +102,7 @@ describe('scene components', () => {
     const first = css.match(/data-side="start"\] \{\s*background:\s*linear-gradient\(90deg, color-mix\(in srgb, var\(--ground-deep\) (\d+)%/);
     assert.ok(first && Number(first[1]) >= 70 && Number(first[1]) <= 85, 'the copy edge of the scrim is 70 to 85% navy, not a frame-wide darkening');
     assert.match(css, /\.scn-figs > div::before, \.scn-note::before \{[^}]*filter: blur/, 'figures and the note carry a feathered backing');
-    assert.match(css, /\.mk-lede[^{]*::before \{[^}]*filter: blur/, 'hero copy carries a feathered backing');
+    assert.match(css, /\[class\*="-lede"\][^{]*::before \{[^}]*filter: blur/, 'hero copy carries a feathered backing');
   });
 
   it('uses design tokens only: no colour literal in the scene styles (control: the checker sees one)', () => {
