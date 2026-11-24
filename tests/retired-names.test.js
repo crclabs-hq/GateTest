@@ -377,19 +377,60 @@ describe('the old host name is ratcheted down (a diff ratchet, scripts/ops/merja
 
   // Merge-train run #3301 (2026-11-24): the shared checkout's origin/main was 16e1e12c4, one merge behind
   // the batch's base 20f9b5e0a (#9945), so #9945's ADR-030 mention was charged to #10205 and the train
-  // stalled. Replayed on the real history: a mainline merge is judged against its own first parent.
-  it('control pair: a mainline merge is judged against its first parent, a PR-head merge is not (run #3301)', (t) => {
+  // stalled. A batch run judges its last merge against HEAD^1; nothing a commit says can switch that on.
+  describe('a merge-train batch is judged against its first parent, and only a batch (run #3301)', () => {
     const { execFileSync } = require('child_process');
-    const has = (rev) => { try { execFileSync('git', ['cat-file', '-e', `${rev}^{commit}`], { cwd: REPO, stdio: 'ignore' }); return true; } catch { return false; } }; // error-ok: absent history is NOT CHECKED below
-    const MAIN_9945 = '20f9b5e0a3e0ff5feaed74c651cd7d36f73ad180'; // "Merge pull request #9945", first parent 16e1e12c4
-    const STALE = 'd7854ef5e'; // older than MAIN_9945^1, the shape of a stale origin/main
-    const PR_HEAD = '2f08ecd87cdca33a07894397c8d65e41c44cd019'; // a "Merge remote-tracking branch ..." commit on this PR's own branch
-    if (![MAIN_9945, STALE, PR_HEAD].every(has)) return t.skip('NOT CHECKED: the replayed commits are not in this clone');
-    const parent = execFileSync('git', ['rev-parse', `${MAIN_9945}^1`], { cwd: REPO }).toString().trim();
-    const staleBase = execFileSync('git', ['rev-parse', STALE], { cwd: REPO }).toString().trim();
-    assert.equal(rename.mainlineParentBase(staleBase, MAIN_9945), parent, 'a mainline merge over a stale base takes its first parent');
-    assert.equal(rename.mainlineParentBase(parent, MAIN_9945), null, 'no newer parent: the resolved base stands');
-    assert.equal(rename.mainlineParentBase(staleBase, PR_HEAD), null, 'control: a PR-head merge keeps the resolved base, so its own mentions still count');
+    const { makeTempDir } = require('./helpers/tmp-dir');
+    const PR = { GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/heads/feature' };
+    const BATCH = { GITHUB_EVENT_NAME: 'merge_group', GITHUB_REF: `refs/${OLD}-train/main/batch` };
+    const dir = makeTempDir('gt-rename-train-');
+    const g = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    const write = (f, text) => fs.writeFileSync(path.join(dir, f), text);
+    g('init', '-q', '-b', 'main');
+    write('README.md', 'hello\n'); g('add', '.'); g('commit', '-q', '-m', 'base');
+    const stale = g('rev-parse', 'HEAD'); // what a stale origin/main points at
+    write('main.md', `see ${OLD}.com\n`); g('add', '.'); g('commit', '-q', '-m', 'Merge pull request #9: main gains a mention');
+    const mainTip = g('rev-parse', 'HEAD');
+    g('checkout', '-q', '-b', 'feature', stale);
+    write('pr.md', `see ${OLD}.com\n`); g('add', '.'); g('commit', '-q', '-m', 'the PR adds a mention');
+    g('commit', '-q', '--allow-empty', '-m', 'Merge pull request #1 x'); // the spoof: a mainline subject, one parent
+    const spoof = g('rev-parse', 'HEAD');
+    g('merge', '-q', '--no-ff', '-m', 'Merge pull request #2 y', 'main'); // a real two-parent merge on the PR branch
+    const prMerge = g('rev-parse', 'HEAD');
+    g('checkout', '-q', 'main');
+    g('merge', '-q', '--no-ff', '-m', 'Merge pull request #3: the batch', 'feature');
+    const batch = g('rev-parse', 'HEAD');
+    const mentionsAt = (rev, f) => { try { return rename.countMentions(g('show', `${rev}:${f}`), config); } catch { return 0; } }; // error-ok: absent file has none
+    const pick = (head, env) => rename.mainlineParentBase(stale, { head, env, cwd: dir });
+
+    it('control: on a PR run an empty commit with a mainline subject keeps the resolved base, and the PR\'s mention still fails', () => {
+      assert.equal(pick(spoof, PR), null);
+      const from = pick(spoof, PR) || stale;
+      assert.deepEqual(rename.compare({ 'pr.md': mentionsAt(spoof, 'pr.md') }, { 'pr.md': mentionsAt(from, 'pr.md') }), [{ file: 'pr.md', was: 0, now: 1 }]);
+    });
+
+    it('control: on a PR run a real two-parent "Merge pull request" commit keeps the resolved base', () => {
+      assert.equal(pick(prMerge, PR), null);
+      assert.equal(mentionsAt(prMerge, 'pr.md') > mentionsAt(stale, 'pr.md'), true, 'the mention is still judged against the base');
+    });
+
+    it('control: even on a batch run a single-parent spoof is not a merge', () => {
+      assert.equal(pick(spoof, BATCH), null);
+    });
+
+    it('a batch run with a real merge takes HEAD^1, so main\'s own mention is not charged to the batch', () => {
+      assert.equal(pick(batch, BATCH), mainTip);
+      assert.equal(mentionsAt(mainTip, 'main.md'), mentionsAt(batch, 'main.md'), 'main.md is unchanged against HEAD^1');
+      assert.equal(mentionsAt(stale, 'main.md') < mentionsAt(batch, 'main.md'), true, 'against the stale base it would have been charged');
+    });
+
+    it('control: the batch path needs both the merge_group event and the train ref', () => {
+      assert.equal(pick(batch, PR), null);
+      assert.equal(pick(batch, { ...BATCH, GITHUB_EVENT_NAME: 'pull_request' }), null);
+      assert.equal(pick(batch, { ...BATCH, GITHUB_REF: 'refs/heads/main' }), null);
+      assert.equal(pick(batch, {}), null);
+      assert.equal(rename.mainlineParentBase(mainTip, { head: batch, env: BATCH, cwd: dir }), null, 'no newer parent: the resolved base stands');
+    });
   });
 
   it('control: the judge uses the mainline parent when it is given one, and says so', () => {
