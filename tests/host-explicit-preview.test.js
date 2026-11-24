@@ -18,8 +18,9 @@ beforeEach(() => { savedFetch = global.fetch; });
 afterEach(() => { global.fetch = savedFetch; if (restoreEnv) restoreEnv(); });
 
 // The only request is the anonymous visibility check: no Authorization header, so the server's token never leaves.
+const isVisibilityCheck = (u) => /\/api\/v2\/repos\/o\/r$/.test(u);
 const anonymousOnly = (log) => {
-  assert.ok(log.gluecron.every((u) => /\/api\/v2\/repos\/o\/r$/.test(u)), `unexpected Merjax requests: ${log.gluecron}`);
+  assert.ok(log.gluecron.every(isVisibilityCheck), `unexpected Merjax requests: ${log.gluecron}`);
   assert.ok(log.gluecronAuth.every((a) => a.auth === null), 'a Merjax request carried a credential');
 };
 
@@ -48,6 +49,9 @@ describe('POST /api/scan/preview: the host is the pasted URL\'s parsed host, and
       const { post, log } = previewPost({ glcAnswer: () => ping });
       const { body } = await post('https://gluecron.com/o/r');
       assert.equal(log.github.length, 0, `GitHub contacted: ${log.github}`);
+      // The old claim, kept whole: nothing but the one anonymous visibility check reached Merjax.
+      assert.equal(log.gluecron.length - log.gluecron.filter(isVisibilityCheck).length, 0, `the server's Gluecron token was used: ${log.gluecron}`);
+      assert.equal(log.gluecronAuth.filter((a) => a.auth !== null).length, 0, 'the server\'s Merjax token was sent');
       anonymousOnly(log);
       assert.equal(body.ok, false, 'an unreadable repository is an error, never a scan of other content');
       assert.match(body.error, /is on a git host that needs sign-in to read: the free scan reads anonymously and cannot see it/);
