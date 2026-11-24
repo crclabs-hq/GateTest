@@ -16,6 +16,10 @@ const path = require('path');
 const AccessibilityModule = require('../src/modules/accessibility');
 const { makeTempDir } = require('./helpers/tmp-dir');
 
+// Budgets are CPU time (process.cpuUsage), not the wall clock: on a busy shared runner a
+// linear scan that is descheduled for a second reads as "slow" (CI run 2925: 1708 ms).
+function cpuNow() { const u = process.cpuUsage(); return (u.user + u.system) / 1000; }
+
 function fires(rel, content) {
   const checks = [];
   new AccessibilityModule()._checkLanguageAttribute(rel, content, { addCheck(n, p, d = {}) { checks.push({ n, p, ...d }); } });
@@ -176,9 +180,9 @@ describe('a11y:html-lang — hostile input is linear and bounded', () => {
   const mod = new AccessibilityModule();
   function timed(rel, src) {
     const checks = [];
-    const t = Date.now();
+    const t = cpuNow();
     mod._checkLanguageAttribute(rel, src + '<head></head>', { addCheck(n, p, d = {}) { checks.push({ n, p, ...d }); } });
-    return { ms: Date.now() - t, checks };
+    return { ms: cpuNow() - t, checks };
   }
   for (const [label, rel, src] of [
     ['a 1 MB tag', 'a.html', '<html ' + 'data-a="b" '.repeat(80000) + '>'],
