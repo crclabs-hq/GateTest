@@ -51,7 +51,7 @@ function BuyBox() {
     setError(null);
     const url = repo.trim();
     if (!(url.includes("github.com") || url.includes("merjax.com") || url.includes("gluecron.com"))) {
-      setError("Enter a GitHub or Merjax repository URL in your org.");
+      setError("Enter a Merjax or GitHub repository URL in your org.");
       return;
     }
     setBusy(true);

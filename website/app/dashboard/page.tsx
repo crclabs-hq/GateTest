@@ -261,7 +261,7 @@ export default function Dashboard() {
           >
             <p>Scans you start from this site appear here.</p>
             <p className="cp-small">
-              Scans the GitHub or Merjax integration runs on your pushes and pull requests are reported on the commit and the pull request themselves, not in this list.
+              Scans the Merjax or GitHub integration runs on your pushes and pull requests are reported on the commit and the pull request themselves, not in this list.
             </p>
           </StateCard>
           <SiblingProducts />

@@ -61,7 +61,7 @@ export default function ScoreForm() {
           {pending ? "Looking up…" : "Show score"}
         </button>
       </div>
-      <p id="score-repo-hint" className="mt-2 text-sm text-muted">Works for repositories on GitHub and Merjax.</p>
+      <p id="score-repo-hint" className="mt-2 text-sm text-muted">Works for repositories on Merjax and GitHub.</p>
       {reason && <p id="score-repo-error" role="alert" className="mt-2 text-sm text-danger">{repoInput.REASON_TEXT[reason] || repoInput.REASON_TEXT.bad_url}</p>}
     </form>
   );

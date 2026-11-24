@@ -1315,7 +1315,7 @@ function makeLineReader(maxLine, onLine, onOverflow) {
  * @param {Parameters<typeof runFullEngine>[0] & { threadKillGraceMs?: number, threadHeapMb?: number, allowAiKey?: boolean, resultMaxBytes?: number, threadExecPath?: string, threadPlan?: Function, oomKillReader?: Function }} opts
  * @returns {ReturnType<typeof runFullEngine>}
  */
-async function runFullEngineInChild(opts) {
+async function runFullEngineInChildOnce(opts) {
   const { onModuleEnd, trust, threadKillGraceMs, threadHeapMb, allowAiKey, resultMaxBytes, threadExecPath, threadPlan, oomKillReader, fileContents, ...rest } = opts || {};
   if (!Array.isArray(fileContents)) throw new TypeError('fileContents must be an array of { path, content }');
   const live = require('./scan-memory-live.js'); // eslint-disable-line global-require
@@ -1494,11 +1494,71 @@ async function runFullEngineInChild(opts) {
   });
 }
 
+/** The reason a module the engine child died in is reported as not checked. */
+const OOM_NOT_CHECKED_REASON = 'out of memory';
+
+/** The module list for the retry without `name`: `skipModules` for a suite run, the filtered list for a module-scoped run. */
+function retryOptionsWithout(opts, name) {
+  if (Array.isArray(opts.modules)) {
+    const left = opts.modules.filter((m) => m !== name);
+    return left.length > 0 ? { ...opts, modules: left } : null;
+  }
+  return { ...opts, skipModules: [...new Set([...(Array.isArray(opts.skipModules) ? opts.skipModules : []), name])] };
+}
+
+/**
+ * The envelope a skipped-for-memory module wears: skipped, NOT CHECKED with its reason. `crashed` is what makes the verdict
+ * read the run as partial (gate-verdict.js crashedModulesOf: never a green tick, never a failed scan); `notChecked` is the
+ * same reason for readers of the not-checked list.
+ */
+function oomNotCheckedEnvelope(name) {
+  return { name, status: 'skipped', checks: 0, issues: 0, duration: 0, details: [], bands: bandCountsOfResult({}), skipped: `not checked: ${OOM_NOT_CHECKED_REASON}`, notChecked: OOM_NOT_CHECKED_REASON, crashed: OOM_NOT_CHECKED_REASON };
+}
+
+/**
+ * runFullEngineInChild with one honest retry. A child that dies of memory while a module is in flight loses the whole
+ * scan, though that module is the one at fault. When the child's own progress events name it, run once more WITHOUT it
+ * and report it as NOT CHECKED ("out of memory"): never a pass, and the other modules' results stand. The retry is
+ * once: a second out-of-memory (or any other failure) rejects with its own `engineReason`, exactly as before (the
+ * executor turns it into a not-checked or retried result). No module in flight (the child died before the first
+ * module started) is not retried: nothing to skip.
+ * @type {typeof runFullEngineInChildOnce}
+ */
+async function runFullEngineInChild(opts) {
+  const seen = new Set();
+  const first = { ...opts, ...(typeof (opts && opts.onModuleEnd) === 'function' ? { onModuleEnd: (e) => { if (e && e.name) seen.add(e.name); return opts.onModuleEnd(e); } } : {}) };
+  try {
+    return await runFullEngineInChildOnce(first);
+  } catch (err) {
+    const name = err && err.engineReason === 'engine:out-of-memory' && err.inFlightModule ? String(err.inFlightModule.name || '') : '';
+    const retry = name && name !== 'unknown' ? retryOptionsWithout(opts, name) : null;
+    if (!retry) throw err;
+    console.warn(`[engine-child] out of memory in ${name}; retrying once without it (it will be reported as not checked)`);
+    // A streaming caller already saw the modules the first attempt finished: not told twice.
+    if (typeof retry.onModuleEnd === 'function') retry.onModuleEnd = (e) => { if (!(e && seen.has(e.name))) opts.onModuleEnd(e); };
+    let result;
+    try {
+      result = await runFullEngineInChildOnce(retry);
+    } catch (second) {
+      if (second && typeof second === 'object') second.firstAttemptOutOfMemoryIn = name;
+      throw second;
+    }
+    const envelope = oomNotCheckedEnvelope(name);
+    if (typeof opts.onModuleEnd === 'function') { try { opts.onModuleEnd(envelope); } catch { /* error-ok: a failing progress hook never stops the scan */ } }
+    result.modules = [...(Array.isArray(result.modules) ? result.modules : []), envelope];
+    result.engineMeta = { ...(result.engineMeta || {}), outOfMemory: { modules: [name], reason: OOM_NOT_CHECKED_REASON, retried: true } };
+    return result;
+  }
+}
+
 module.exports = {
   runFullEngine,
   hostedParallelOptions,
   runFullEngineOffThread,
   runFullEngineInChild,
+  runFullEngineInChildOnce,
+  oomNotCheckedEnvelope,
+  OOM_NOT_CHECKED_REASON,
   resolveEngineChildScript,
   engineChildEnv,
   readBoundedResult,

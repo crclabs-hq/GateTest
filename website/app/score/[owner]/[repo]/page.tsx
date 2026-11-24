@@ -169,7 +169,7 @@ export default async function ScorePage({
           <div className="card text-center py-16 px-6">
             <h2 className="font-display text-2xl font-bold text-foreground mb-2">That host is not supported</h2>
             <p className="text-foreground-secondary mb-8">
-              Scores are only available for repositories on GitHub and Merjax.
+              Scores are only available for repositories on Merjax and GitHub.
             </p>
             <Link href="/score" className="btn-cta inline-flex min-h-11 items-center px-8 py-3">Look up another repository</Link>
           </div>
