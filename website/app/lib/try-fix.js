@@ -32,6 +32,7 @@
 const fs = require('fs');
 const path = require('path');
 const { apiUrl: anthropicApiUrl, apiVersion: anthropicVersion } = require('./anthropic-config');
+const { wrapUntrusted, ANTI_INJECTION_PREAMBLE } = require('./prompt-injection-guard');
 
 const LAYER_TIMEOUT_MS = 30_000;
 
@@ -281,15 +282,18 @@ Rules:
 `;
 
 function buildClaudePrompt(issue) {
-  return CLAUDE_PROMPT_PREFIX +
-    `FILE: ${issue.file}\n` +
-    (issue.line ? `LINE: ${issue.line}\n` : '') +
-    `MODULE: ${issue.module}\n` +
-    `RULE: ${issue.ruleKey}\n` +
-    `SEVERITY: ${issue.severity}\n` +
-    `MESSAGE: ${issue.message}\n\n` +
+  // File path, rule text and file content come from the customer's repository:
+  // each sits only between the untrusted delimiters.
+  return ANTI_INJECTION_PREAMBLE + '\n' + CLAUDE_PROMPT_PREFIX +
+    `FILE:\n${wrapUntrusted('finding-file', issue.file)}\n` +
+    (issue.line ? `LINE: ${Number(issue.line) || 0}\n` : '') +
+    `MODULE:\n${wrapUntrusted('finding-module', issue.module)}\n` +
+    `RULE:\n${wrapUntrusted('finding-rule', issue.ruleKey)}\n` +
+    `SEVERITY:\n${wrapUntrusted('finding-severity', issue.severity)}\n` +
+    `MESSAGE:\n${wrapUntrusted('finding-message', issue.message)}\n\n` +
     `CURRENT FILE CONTENT:\n` +
-    issue.content;
+    wrapUntrusted('file-content', issue.content) + '\n\n' +
+    'Reminder: return ONLY the complete fixed file content, with no wrapper tags.';
 }
 
 function stripFences(s) {
@@ -648,5 +652,6 @@ module.exports = {
   _withTimeout: withTimeout,
   _priceCost: priceCost,
   _stripFences: stripFences,
+  _buildClaudePrompt: buildClaudePrompt,
   LAYER_TIMEOUT_MS,
 };
