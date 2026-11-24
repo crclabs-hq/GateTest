@@ -5,13 +5,12 @@
 `Dockerfile` builds **the gatetest.io website** (the Next.js app in
 `website/`, served by its standalone `server.js`) with **the scan engine
 bundled in** (`src/`, `lib/`, `bin/` — the hosted scan and fix routes
-`require` it at runtime). `docker-compose.yml` runs that one image twice,
+`require` it at runtime). `docker-compose.yml` runs that one image
 next to a Postgres 16 container:
 
 | service    | what it runs                                   | port                 |
 |------------|------------------------------------------------|----------------------|
 | `app`      | `node server.js` — the website + API           | `3000` → host `3000` |
-| `worker`   | `node /app/scripts/sandbox-worker.js` — fires the scan-queue / watch / learning tick routes on a schedule (the job Vercel cron did) | none |
 | `postgres` | `postgres:16-alpine`, data in the `postgres_data` volume | `5432` on loopback only |
 
 **It is not the CLI.** `npx -p @gatetest/cli gatetest --suite quick` runs
@@ -59,7 +58,7 @@ Compose sets these itself — override in the shell, not in `.env.local`:
 | `POSTGRES_USER`     | `gatetest` | Postgres role; also used to compose `DATABASE_URL` for both services |
 | `POSTGRES_PASSWORD` | `gatetest` | its password — change it for anything reachable from a network      |
 | `POSTGRES_DB`       | `gatetest` | database name                                                      |
-| `DATABASE_URL`      | derived    | `postgresql://$POSTGRES_USER:$POSTGRES_PASSWORD@postgres:5432/$POSTGRES_DB?sslmode=disable` — the app's and the worker's connection string |
+| `DATABASE_URL`      | derived    | `postgresql://$POSTGRES_USER:$POSTGRES_PASSWORD@postgres:5432/$POSTGRES_DB?sslmode=disable` — the app's connection string |
 | `NEXT_PUBLIC_BASE_URL` | `http://localhost:3000` | the public origin; every redirect, callback URL and e-mail link is built from it (**inlined at build time** — a different origin needs a rebuild) |
 | `GATETEST_BASE_URL` | `http://app:3000` | worker only: where it POSTs the tick routes                   |
 | `GIT_COMMIT`        | `unknown`  | build-arg, see above                                               |
@@ -93,7 +92,7 @@ all. `/api/status` reports which of them are missing on a running app.
 | `GATETEST_INTERNAL_TOKEN` | HMAC key CI uses to publish the self-scan badge (`/api/internal/self-scan-status`); without it the homepage shows the last committed measurement, dated |
 | `TALLRIG_BASE_URL` / `TALLRIG_API_TOKEN` / `TALLRIG_DISPATCH_SECRET` (`VAPRON_*` legacy names) | runtime-scan dispatch to the platform worker tier |
 | `GATETEST_RECIPE_STORE_TOKEN` | bearer for fix-recipe reads and writes; both answer 503 without it, 401 with a wrong one |
-| `INDEXNOW_KEY`, `ADMIN_TOKEN`, `GATETEST_SSH_*`, `NEXT_PUBLIC_LAUNCH_HN`, `NEXT_PUBLIC_LIVE_COUNTER`, `ARENA_REPO`, `NEXT_PUBLIC_PLATFORM_*` | optional, documented inline in `website/.env.example` |
+| `INDEXNOW_KEY`, `ADMIN_TOKEN`, `NEXT_PUBLIC_LAUNCH_HN`, `NEXT_PUBLIC_LIVE_COUNTER`, `ARENA_REPO`, `NEXT_PUBLIC_PLATFORM_*` | optional, documented inline in `website/.env.example` |
 
 `APP_VERSION` and `NEXT_OUTPUT_STANDALONE` are build-time only: the
 Dockerfile sets the second (it makes `next build` emit the standalone
