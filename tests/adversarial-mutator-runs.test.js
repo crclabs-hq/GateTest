@@ -137,3 +137,44 @@ test('a wall budget that runs out is NOT CHECKED, naming what was not reached', 
   const report = await AM.run({ repoRoot: repo, maxFiles: 2, maxMutationsPerFile: 1, gateBin: slowGate, budgetMs: 1 });
   assert.ok(report.notChecked.some((n) => n.input === 'budget'), JSON.stringify(report.notChecked));
 });
+
+// A gate whose lint step could not run (ESLint out of time or out of threads on a loaded runner) reports ONE WARNING and no error. That is
+// no measurement: a mutant run in that state must be "no verdict" (NOT CHECKED), never a coverage hole. Fake gates keep this independent
+// of machine speed; the control pair below is a lint that ran clean, where the same mutants ARE holes.
+function fakeGate(lintStates) {
+  const dir = makeTempDir('gt-am-fake-');
+  const counter = path.join(dir, 'calls');
+  const gate = path.join(dir, 'gate.js');
+  fs.writeFileSync(gate, [
+    "const fs = require('fs');",
+    `const counter = ${JSON.stringify(counter)};`,
+    "let n = 0; try { n = Number(fs.readFileSync(counter, 'utf8')); } catch { /* first call */ }",
+    "fs.writeFileSync(counter, String(n + 1));",
+    `const states = ${JSON.stringify(lintStates)};`,
+    "const state = states[Math.min(n, states.length - 1)];",
+    "const issues = state === 'did-not-run' ? [{ module: 'lint', ruleId: 'lint:eslint', severity: 'warning', message: 'ESLint timed out after 180s — the project is larger than the default budget covers' }] : [];",
+    "process.stdout.write(JSON.stringify({ issues }));",
+  ].join('\n'));
+  return gate;
+}
+
+test('a mutant whose lint step did not run is NOT CHECKED, not a hole; the same mutants with a lint that ran are holes', async () => {
+  const unrun = await AM.run({ repoRoot: tinyRepo(), maxFiles: 1, maxMutationsPerFile: 5, gateBin: fakeGate(['ran', 'did-not-run']) });
+  assert.deepStrictEqual(unrun.coverageHoles, [], 'a lint that never ran says nothing about the mutant');
+  assert.ok(unrun.mutationsErrored >= 1, JSON.stringify(unrun));
+  assert.ok(unrun.notChecked.some((n) => n.input === 'gate-runs'), JSON.stringify(unrun.notChecked));
+  assert.match(AM.renderMarkdown(unrun), /NOT CHECKED/);
+  assert.match(unrun.errors.join('\n'), /lint step did not run \(ESLint timed out/);
+
+  const control = await AM.run({ repoRoot: tinyRepo(), maxFiles: 1, maxMutationsPerFile: 5, gateBin: fakeGate(['ran']) });
+  assert.ok(control.coverageHoles.length >= 1, 'a clean lint that ran leaves the mutants as holes');
+  assert.strictEqual(control.mutationsErrored, 0);
+  assert.deepStrictEqual(control.notChecked, []);
+});
+
+test('a baseline whose lint step did not run is NOT CHECKED and no mutation is tried', async () => {
+  const report = await AM.run({ repoRoot: tinyRepo(), maxFiles: 1, maxMutationsPerFile: 5, gateBin: fakeGate(['did-not-run']) });
+  assert.strictEqual(report.mutationsTried, 0);
+  assert.deepStrictEqual(report.coverageHoles, []);
+  assert.ok(report.notChecked.some((n) => n.input === 'gate-baseline' && /lint step did not run/.test(n.reason)), JSON.stringify(report.notChecked));
+});

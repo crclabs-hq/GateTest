@@ -12,6 +12,10 @@
  *   website/app/data/precision.json         the published per-rule table (rules seen on the corpus)
  *   tests/**  `// control-pair: <rule>`     src/core/control-pairs.js
  *   data/rule-demotions.json                field-measured demotions
+ *   reliability-corpus/verdicts/*.json      human-judged findings on code we did not write
+ *                                           (real / acceptable / false-positive, with source
+ *                                           repo, sha, judge and date); `apply` names the rules
+ *                                           whose standing the evidence may move
  * The output is deterministic (no timestamp), so a test can regenerate it and
  * compare: tests/rule-standing.test.js.
  *
@@ -48,13 +52,25 @@ function loadPlantedHits(corpusDir, manifest) {
   return hits;
 }
 
-/** Gather the inputs from the repo at `root` and build the ledger. */
-function generate(root = ROOT) {
+/** The judged-source documents under reliability-corpus/verdicts/, in name order. */
+function loadJudgedSources(corpusDir) {
+  const dir = path.join(corpusDir, 'verdicts');
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort().map((f) => readJson(path.join(dir, f)));
+}
+
+/**
+ * Gather the inputs from the repo at `root` and build the ledger.
+ * @param {string} [root]
+ * @param {{judgedSources?: object[]}} [opts] replaces the committed judged sources (tests)
+ */
+function generate(root = ROOT, opts = {}) {
   const corpusDir = path.join(root, 'reliability-corpus');
   const precision = readJson(path.join(root, 'website', 'app', 'data', 'precision.json'));
   const demotionsPath = path.join(root, 'data', 'rule-demotions.json');
   return buildLedger({
     verdicts: readJson(path.join(corpusDir, 'verdicts.json')).verdicts || [],
+    judgedSources: opts.judgedSources || loadJudgedSources(corpusDir),
     plantedHits: loadPlantedHits(corpusDir, readJson(path.join(corpusDir, 'real-world.json'))),
     precisionRules: precision.rules || [],
     controlPairs: controlPairCounts(path.join(root, 'tests')),
@@ -92,4 +108,4 @@ function main(argv) {
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 
-module.exports = { generate, render, loadPlantedHits };
+module.exports = { generate, render, loadPlantedHits, loadJudgedSources };
