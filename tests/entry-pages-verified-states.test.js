@@ -129,15 +129,15 @@ describe('D33 billing', () => {
 
 describe('D27 footer grid: one sitemap column per header group, never a column on its own row', () => {
   const src = read('components/Footer.tsx');
-  it('the grid has one column per NAV_MENUS group plus Company, filling the xl row exactly', () => {
-    assert.match(src, /NAV_MENUS\.map\(\(menu\) => <Column key=\{menu\.label\}/);
+  it('the grid has one column per footer NAV_MENUS group plus Company, filling the xl row exactly', () => {
+    assert.match(src, /NAV_MENUS\.map\(\(menu\) => \(menu\.footer === false \? null : <Column key=\{menu\.label\}/);
     assert.match(src, /<Column title="Company"/);
-    // 6 menu groups + Company = 7 cells = the xl grid; the brand block has its own row above it.
+    // 7 footer menu groups (Enterprise is a header panel only, `footer: false`) + Company = 8 cells = the xl grid; the brand block has its own row above it.
     assert.match(src, /<div className="site-footer-grid">/);
     const css = read('components/mega-nav.css');
     assert.match(css, /\.site-footer-grid[^}]*repeat\(2, minmax/);
     assert.match(css, /repeat\(4, minmax[^}]*\}/);
-    assert.match(css, /repeat\(7, minmax/);
+    assert.match(css, /repeat\(8, minmax/);
   });
 });
 
