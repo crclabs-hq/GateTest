@@ -3,11 +3,12 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { consumeSseStream } from "@/app/components/url-scan-flow-sse";
-import { SITE_URL, badgeUrl } from "@/app/lib/site-url";
 import { withRef } from "@/app/lib/attribution";
 import { landingRef, refHeaders } from "@/app/lib/adoption-client";
 import { Hero, Section } from "../components/v2";
 import { TOTAL_MODULES, HOSTED_FULL_SCAN_MODULES, HOSTED_FORENSIC_SCAN_MODULES } from "@/app/lib/module-count";
+import { FREE_SCAN_MODULES, QUICK_TIER_MODULES, CLI_QUICK_SUITE_MODULES } from "@/app/lib/public-facts";
+import { badgeMarkdown } from "@/app/lib/badge-embed";
 import { SAMPLE_REPORT_LINK } from "@/app/lib/sample-report";
 import { distribution, SOURCE_REPO_URL } from "@/app/lib/distribution";
 import { useSalesGate } from "@/app/components/useSalesStatus";
@@ -829,7 +830,7 @@ export default function PlaygroundPage() {
                   </p>
                   {/* True per lib/share-token.js: the signed link verifies for SHARE_RETENTION. */}
                   {result.shareToken && (
-                    <p className="text-xs text-muted">This link keeps the result for {SHARE_RETENTION}. Save it to keep it.</p>
+                    <p className="text-xs text-muted">This link opens the result for {SHARE_RETENTION}; we do not store it. Save it to keep it.</p>
                   )}
                 </div>
 
@@ -1065,9 +1066,10 @@ export default function PlaygroundPage() {
                     )}
                   </p>
                   <div className="rounded-xl bg-panel text-panel-foreground border border-panel-border p-3 font-mono text-xs overflow-x-auto">
-                    {`[![GateTest${result.coverage?.partial ? " (partial coverage)" : ""}](${badgeUrl(`/badge/${
-                      result.repo_url.replace("https://github.com/", "")
-                    }`)})](${withRef(SITE_URL, "badge")})`}
+                    {badgeMarkdown(
+                      result.repo_url.replace("https://github.com/", ""),
+                      `GateTest${result.coverage?.partial ? " (partial coverage)" : ""}`,
+                    )}
                   </div>
                 </div>
 
@@ -1094,12 +1096,12 @@ export default function PlaygroundPage() {
               {
                 icon: "target",
                 title: "Real checks, real findings",
-                body: `This isn't a canned demo — it runs the same checks a paid Quick Scan does against your actual code. Paid Full and Scan + Fix scans run the ${HOSTED_FULL_SCAN_MODULES}-module repository suite and Forensic runs ${HOSTED_FORENSIC_SCAN_MODULES} (of the ${TOTAL_MODULES}-module engine) on top.`,
+                body: `This isn't a canned demo. It runs on the same hosted engine path as a paid Quick Scan: ${FREE_SCAN_MODULES} modules here (the Quick Scan is sold as ${QUICK_TIER_MODULES}; the difference runs only in the CLI). The CLI's quick suite is ${CLI_QUICK_SUITE_MODULES} modules on your machine. Paid Full and Scan + Fix scans run the ${HOSTED_FULL_SCAN_MODULES}-module repository suite and Forensic runs ${HOSTED_FORENSIC_SCAN_MODULES} (of the ${TOTAL_MODULES}-module engine).`,
               },
               {
                 icon: "clock",
-                title: `Kept for ${SHARE_RETENTION}`,
-                body: `A result's link keeps it for ${SHARE_RETENTION}. Save it to your dashboard to keep it.`,
+                title: `Link works for ${SHARE_RETENTION}`,
+                body: `We do not store the scan on our side: a result's link carries it, signed, and stops opening after ${SHARE_RETENTION}. Save it to your dashboard to keep it.`,
               },
             ] satisfies Array<{ icon: "modules" | "target" | "clock"; title: string; body: string }>).map((card) => (
               <div key={card.title} className="card p-5 space-y-2">

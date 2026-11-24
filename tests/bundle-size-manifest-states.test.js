@@ -27,7 +27,7 @@ describe('bundleSize manifest states', () => {
 
   it('corrupt next manifest: not checked, with the reason', async () => {
     const checks = await runIn((tmp) => {
-      fs.mkdirSync(path.join(tmp, '.next'));
+      fs.mkdirSync(path.join(tmp, '.next')); fs.writeFileSync(path.join(tmp, '.next', 'BUILD_ID'), 'b');
       fs.writeFileSync(path.join(tmp, '.next', 'build-manifest.json'), '{ not json');
     });
     const c = checks.find((k) => k.name === 'bundle-size:manifest-unreadable');
