@@ -26,7 +26,7 @@ export default function GlobalError({
 
   const ref = error.digest ? String(error.digest).slice(0, 24) : null;
   const subject = encodeURIComponent(ref ? `Error ${ref}` : "Error on gatetest.io");
-  const button = { padding: "12px 24px", font: "inherit", cursor: "pointer", border: "1px solid currentColor", borderRadius: 8, background: "Canvas", color: "CanvasText", textDecoration: "none" } as const;
+  const button = { padding: "12px 24px", font: "inherit", cursor: "pointer", border: "1px solid currentColor", borderRadius: 8, background: "Canvas", color: "CanvasText", textDecoration: "none", whiteSpace: "nowrap" } as const;
 
   return (
     <html lang="en">

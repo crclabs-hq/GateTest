@@ -15,14 +15,14 @@ export default function NotFound() {
         <p className="text-muted mb-8">
           The page you&apos;re looking for doesn&apos;t exist or has been moved.
         </p>
-        <div className="flex flex-col sm:flex-row gap-3 justify-center">
-          <Link href="/" className="v2-btn v2-btn-primary px-6 py-3 text-sm text-center">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap gap-3 justify-center">
+          <Link href="/" className="v2-btn v2-btn-primary px-6 py-3 text-sm whitespace-nowrap text-center">
             Back to home
           </Link>
-          <Link href="/playground" className="v2-btn px-6 py-3 text-sm text-center">
+          <Link href="/playground" className="v2-btn px-6 py-3 text-sm whitespace-nowrap text-center">
             Run a free scan
           </Link>
-          <Link href="/status" className="v2-btn px-6 py-3 text-sm text-center">
+          <Link href="/status" className="v2-btn px-6 py-3 text-sm whitespace-nowrap text-center">
             System status
           </Link>
         </div>

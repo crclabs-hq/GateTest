@@ -7,32 +7,38 @@
  * Supervisor and engine thread are not the Next server, so no client exists there; the helper starts the
  * same SDK with the same scrubber, no PII and no local variables.
  *
- * What leaves the process is a FRESH error: a plain name, the message run through the shared redactor
- * (lib/feedback-redact.js) with paths and URLs replaced, no stack (a stack is file paths) and one tag.
- * Never the original error object, its cause, repo contents, tokens or paths.
+ * What leaves the process is a FRESH error of fixed text: an allow-listed class, an allow-listed code and the
+ * place. NEVER the message (it can quote file content, a customer regex, owner/repo or a path), the stack or the cause.
  */
 
-const { redactFeedbackText } = require('./feedback-redact');
 const { scrubEvent, scrubBreadcrumb } = require('./sentry-scrubber');
 
-const MAX_MESSAGE = 300;
+// Only these leave the process about an error. The free-text message never does: it can quote a file's
+// content, a customer's regex, an owner/repo or a relative path, and no redactor can know which words are private.
+const NAMES = new Set(['Error', 'TypeError', 'SyntaxError', 'RangeError', 'ReferenceError', 'URIError', 'EvalError', 'AggregateError', 'DataCloneError', 'AbortError', 'TimeoutError']);
+const CODE = /^(?:E[A-Z0-9]{2,20}|ERR_[A-Z0-9_]{1,60})$/;
 
-/** The message an event may carry: redacted, paths and URLs removed, bounded. */
-function safeMessage(err) {
-  const raw = err && typeof err === 'object' && 'message' in err ? err.message : err;
-  const text = String(raw == null ? '' : raw)
-    .replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]')
-    .replace(/(?:[A-Za-z]:)?(?:[\\/][^\s\\/:'"]+){2,}/g, '[path]')
-    .slice(0, 2000);
-  return (redactFeedbackText(text) || '[unreadable]').slice(0, MAX_MESSAGE);
+/** The error class, from the allow-list; anything else is just "Error". */
+function safeName(err) {
+  return err && typeof err.name === 'string' && NAMES.has(err.name) ? err.name : 'Error';
 }
 
-/** The sanitised Error that is sent in place of the original. */
+/** The error code (ENOENT, ETIMEDOUT, ERR_*) when it has that exact shape, else null. */
+function safeCode(err) {
+  return err && typeof err.code === 'string' && CODE.test(err.code) ? err.code : null;
+}
+
+function safeWhere(where) {
+  return String(where).replace(/[^\w:.-]/g, '').slice(0, 60);
+}
+
+/** The fixed-text Error sent in place of the original: class, code and place only. No message, no stack, no cause. */
 function sanitisedError(err, where) {
-  const name = err && typeof err.name === 'string' && /^[A-Za-z0-9_]{1,60}$/.test(err.name) ? err.name : 'Error';
-  const out = new Error(safeMessage(err));
+  const name = safeName(err);
+  const code = safeCode(err);
+  const out = new Error(`worker failure: ${name}${code ? ` ${code}` : ''} in ${safeWhere(where)}`);
   out.name = name;
-  out.stack = `${name}: ${out.message}\n    at ${String(where).replace(/[^\w:.-]/g, '').slice(0, 60)}`;
+  out.stack = `${name}: ${out.message}`;
   return out;
 }
 
@@ -62,11 +68,12 @@ function captureWorkerError(err, where, deps = {}) {
   try {
     const Sentry = deps.sentry || sdk();
     if (!deps.sentry) ensureClient(Sentry, env);
-    Sentry.captureException(sanitisedError(err, where), { tags: { where: String(where).slice(0, 60) } });
+    const e = sanitisedError(err, where);
+    Sentry.captureException(e, { tags: { where: safeWhere(where) }, fingerprint: ['scan-worker', safeWhere(where), e.name, safeCode(err) || 'nocode'] });
     return { state: 'sent' };
   } catch (e) { // error-ok — capture is best effort and must never fail the worker path it reports on
     return { state: 'not_checked', reason: `capture failed: ${e && e.name ? e.name : 'Error'}` };
   }
 }
 
-module.exports = { captureWorkerError, sanitisedError, safeMessage };
+module.exports = { captureWorkerError, sanitisedError };

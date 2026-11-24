@@ -10,7 +10,7 @@ const path = require('node:path');
 
 const APP = path.join(__dirname, '..', 'website', 'app');
 const read = (p) => fs.readFileSync(path.join(APP, p), 'utf8');
-const { captureWorkerError, safeMessage } = require(path.join(APP, 'lib', 'worker-capture.js'));
+const { captureWorkerError, sanitisedError } = require(path.join(APP, 'lib', 'worker-capture.js'));
 const { IMPORTANT, REQUIRED, OPTIONAL } = require(path.join(APP, 'lib', 'env-catalogue.js'));
 
 describe('error pages', () => {
@@ -53,23 +53,37 @@ describe('worker capture', () => {
     assert.equal(calls.length, 0);
   });
 
-  test('DSN set: sends a fresh error, redacted, no path, no url, no stack frames of ours', () => {
-    calls.length = 0;
-    const err = new Error(`failed ${secret} at /home/deploy/repos/acme/app/src/x.js via https://x:tok@github.com/acme/app.git`);
-    const r = captureWorkerError(err, 'scan-worker:loop', { env: { SENTRY_DSN: 'https://k@o.example/1' }, sentry });
-    assert.equal(r.state, 'sent');
-    assert.equal(calls.length, 1);
-    const sent = calls[0].e;
-    assert.notEqual(sent, err, 'the original error object is never sent');
-    const blob = `${sent.message}\n${sent.stack}`;
-    assert.ok(!blob.includes(secret), 'token removed');
-    assert.ok(!blob.includes('/home/deploy'), 'path removed');
-    assert.ok(!blob.includes('github.com/acme'), 'repo url removed');
-    assert.deepEqual(calls[0].o, { tags: { where: 'scan-worker:loop' } });
-  });
+  const LEAKS = [
+    ['JSON.parse quote', () => { try { JSON.parse('Acme payroll export'); } catch (e) { return e; } }, ['Acme', 'payro']],
+    ['regex source', () => { try { return new RegExp('customer-secret-pattern('); } catch (e) { return e; } }, ['customer-secret-pattern']],
+    ['owner/repo', () => new Error('acme-corp/payroll-system not accessible'), ['acme-corp', 'payroll-system']],
+    ['relative path', () => new Error('ENOENT payroll/clients.csv and src/payments/stripe-secret.js'), ['payroll', 'clients.csv', 'stripe-secret']],
+    ['token', () => new Error('failed ' + secret), ['sk_live_']],
+  ];
+  for (const [label, make, words] of LEAKS) {
+    test(`DSN set: ${label} never appears in the payload`, () => {
+      calls.length = 0;
+      const err = make();
+      err.stack = 'at /home/deploy/repos/acme/app/src/x.js';
+      const r = captureWorkerError(err, 'scan-worker:loop', { env: { SENTRY_DSN: 'https://k@o.example/1' }, sentry });
+      assert.equal(r.state, 'sent');
+      assert.equal(calls.length, 1);
+      assert.notEqual(calls[0].e, err);
+      const blob = JSON.stringify([calls[0].e.message, calls[0].e.stack, calls[0].e.name, calls[0].o]);
+      for (const w of words) assert.ok(!blob.includes(w), `${label}: "${w}" leaked into ${blob}`);
+      assert.ok(!blob.includes('/home/deploy'));
+    });
+  }
 
-  test('control: plain prose survives redaction', () => {
-    assert.equal(safeMessage(new Error('scan child wrote an unreadable answer')), 'scan child wrote an unreadable answer');
+  test('control: an allow-listed class and code and the place are sent, nothing else', () => {
+    const err = Object.assign(new TypeError('private words here'), { code: 'ERR_INVALID_ARG_TYPE' });
+    const e = sanitisedError(err, 'engine-thread');
+    assert.equal(e.name, 'TypeError');
+    assert.equal(e.message, 'worker failure: TypeError ERR_INVALID_ARG_TYPE in engine-thread');
+  });
+  test('a name or code outside the allow-list is not sent', () => {
+    const err = Object.assign(new Error('x'), { name: 'AcmePayrollError', code: 'payroll/clients.csv' });
+    assert.equal(sanitisedError(err, 'w').message, 'worker failure: Error in w');
   });
 
   test('a throwing SDK never reaches the caller', () => {

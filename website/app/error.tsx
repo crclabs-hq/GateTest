@@ -37,17 +37,17 @@ export default function RouteError({
         ) : (
           <div className="mb-8" />
         )}
-        <div className="flex flex-col sm:flex-row gap-3 justify-center">
-          <button type="button" onClick={() => reset()} className="v2-btn v2-btn-primary px-6 py-3 text-sm">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap gap-3 justify-center">
+          <button type="button" onClick={() => reset()} className="v2-btn v2-btn-primary px-6 py-3 text-sm whitespace-nowrap">
             Try again
           </button>
-          <Link href="/" className="v2-btn px-6 py-3 text-sm text-center">
+          <Link href="/" className="v2-btn px-6 py-3 text-sm whitespace-nowrap text-center">
             Back to home
           </Link>
-          <Link href="/playground" className="v2-btn px-6 py-3 text-sm text-center">
+          <Link href="/playground" className="v2-btn px-6 py-3 text-sm whitespace-nowrap text-center">
             Run a free scan
           </Link>
-          <Link href="/status" className="v2-btn px-6 py-3 text-sm text-center">
+          <Link href="/status" className="v2-btn px-6 py-3 text-sm whitespace-nowrap text-center">
             System status
           </Link>
         </div>
