@@ -177,7 +177,7 @@ export default async function ScorePage({
             <p className="text-foreground-secondary mb-8">
               {state === "invalid"
                 ? "A repository name can use letters, digits, dots, hyphens and underscores only. Use owner/name, for example expressjs/express."
-                : "Scores are only available for repositories on GitHub and Merjax."}
+                : "Scores are only available for repositories on Merjax and GitHub."}
             </p>
             <Link href="/score" className="btn-cta inline-flex min-h-11 items-center px-8 py-3">Look up another repository</Link>
           </div>
