@@ -69,7 +69,9 @@ Consumers, all through `gate-verdict.js` `diffScopeOf`:
 
 ## 4. Fallbacks to a full scan (each named in `engineMeta.diffScopeFallback`)
 
-`planDiffScope` (`src/core/diff-scope.js`, the one decision) returns `full` with a reason when: the switch is off; the row is not eligible; there is no base commit (initial push, unreadable base); the base tree could not be compared; the head read was capped or partial; no changed file was found; the change **deletes or renames a file** (the head tree no longer has the edge to the removed path, so the callers of a deleted file cannot be found; full is the honest answer); or the change is over 150 files or 25 % of the repository, or **its one-hop scan set is over the same limit** (`one_hop_too_large`, decided in the engine runner after the import graph is built: a change to a widely imported file is not a narrow scan); or the subscription lookup threw (the tier is unknown, so the row is never narrowed).
+`planDiffScope` (`src/core/diff-scope.js`, the one decision) returns `full` with a reason when: the switch is off; the row is not eligible; there is no base commit (initial push, unreadable base); the base tree could not be compared; the head read was capped or partial; no changed file was found; the change is over 150 files or 25 % of the repository **and the repository is small enough to scan whole** (fewer than `FULL_SCAN_MAX_FILES` = 1800 files, measured 2026-11-24: merjax.com at ~3600 files finished a whole-tree scan in 196-221 s of a ~230 s budget, and at ~3846 files 74 whole-tree fallbacks in 3 days averaged 244 s and ran out of budget, against 113 s for diff scopes); or the subscription lookup threw (the tier is unknown, so the row is never narrowed).
+
+**What no longer falls back (2026-11-24).** An **oversized change** (over 150 files or 25 %) in a repository of 1800 files or more stays diff-scoped: `planDiffScope` returns `{ scope: 'diff', oversized: true }`, every changed file is scanned, and one-hop neighbours are added only while they fit the same limit (`expandOneHop` `limit`). The report says so (`engineMeta.diffScope.oversized`, `limit`, and the sentence "N changed files is over the diff-scope limit of L, so every changed file was scanned and neighbours were limited to M"). A change that **deletes or renames files** stays diff-scoped too: `planDiffScope` carries `deleted`, and `expandOneHop` adds every head file that imports a deleted or renamed path to the scan set (the deleted paths join the one import graph's file set, so the one resolver finds the importers; they are reported as `deletedImporters`). One-hop neighbours of a change that deletes a file are the same one-hop set as before. A one-hop set over the limit is still bounded, never abandoned. Reason: merjax.com PRs 9905 (162 files), 10178 and 10210 (deletions) fell back to whole-tree scans that no longer fit the hosted budget, so every retry returned could-not-judge.
 
 ## 5. Who is diff-scoped, and who is not
 
@@ -108,7 +110,7 @@ So **no paid tier delivers less than the pricing table says.** The free public-r
 
 - **A recorded default branch.** The eligibility rule uses a name list because no event carries the default branch (section 5). Carrying it on the event (Merjax gate body, GitHub `repository.default_branch`) would replace the list.
 - **Skipping repo-wide modules on very large diffs, or making `undefinedRef`, `secrets` and `duplicateCode` walk only the scan set.** About half of the remaining time. Needs the corpus to prove no loss.
-- **Two-hop neighbours, base-tree importers of deleted files.** Deleted files fall back to full instead.
+- **Two-hop neighbours.** Importers of deleted files are now scanned (section 4); two hops are still not followed.
 - **Forcing full on a manifest change** (`package.json`, lockfiles, workspace config), see the coupling note in section 2.
 
 ## 10. Cost, risks, alternatives rejected

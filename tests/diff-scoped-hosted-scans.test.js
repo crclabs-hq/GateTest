@@ -16,7 +16,7 @@ const { describe, it, before } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
 const { loadTsTree } = require('./helpers/load-ts-tree');
-const { planDiffScope, diffScopeEnabled, DIFF_SCOPE_ENV } = require('../src/core/diff-scope');
+const { planDiffScope, diffScopeEnabled, DIFF_SCOPE_ENV, FULL_SCAN_MAX_FILES } = require('../src/core/diff-scope');
 const { buildGluecronPayload } = require('../website/app/lib/gluecron-callback.js');
 const { runWorkerTick } = require('../website/app/lib/scan-worker.js');
 const { processPushEvent } = require('../website/app/lib/events-push.js');
@@ -73,8 +73,7 @@ describe('planDiffScope: every fallback is named, the control diff-scopes', () =
     ['base tree unreadable', { changed: null }, /could not be compared/],
     ['capped read', { truncated: true }, /file cap/],
     ['empty change', { changed: [] }, /no changed files/],
-    ['deleted files', { deleted: ['src/gone.js'] }, /deletes or renames/],
-    ['a huge change', { changed: Array.from({ length: 60 }, (_, i) => `f${i}.js`) }, /over the diff-scope limit/],
+    ['a huge change in a repository small enough to scan whole', { changed: Array.from({ length: 60 }, (_, i) => `f${i}.js`) }, /over the diff-scope limit.*small enough to scan in full/],
     ['the switch is off', { env: { [DIFF_SCOPE_ENV]: '0' } }, /switched off/],
   ]) {
     it(`${why}: full, and says why`, () => {
@@ -88,7 +87,19 @@ describe('planDiffScope: every fallback is named, the control diff-scopes', () =
     assert.equal(planDiffScope({ ...ok, truncated: true }).scope, 'full', 'absent means not complete');
     assert.deepEqual(planDiffScope({ ...ok, truncated: true, changedSetComplete: true }), { scope: 'diff', base: BASE_SHA, changed: ['src/a.js'], treeCapped: true });
     assert.equal(planDiffScope({ ...ok, changedSetComplete: true }).treeCapped, undefined, 'a tree that fitted is not called capped');
-    assert.match(planDiffScope({ ...ok, truncated: true, changedSetComplete: true, deleted: ['x.js'] }).reason, /deletes or renames/, 'a complete set does not lift the deletion fallback');
+  });
+  it('a deletion or rename stays diff-scoped and names the deleted paths (ADR-020 section 4)', () => {
+    assert.deepEqual(planDiffScope({ ...ok, deleted: ['src/gone.js'] }), { scope: 'diff', base: BASE_SHA, changed: ['src/a.js'], deleted: ['src/gone.js'] });
+  });
+  it('an oversized change stays diff-scoped, flagged oversized, once the repository is too big to scan whole', () => {
+    const many = Array.from({ length: 162 }, (_, i) => `src/f${i}.js`);
+    const plan = planDiffScope({ ...ok, changed: many, filesInRepo: 3846 });
+    assert.equal(plan.scope, 'diff');
+    assert.equal(plan.oversized, true);
+    assert.equal(plan.changed.length, 162, 'every changed file stays');
+    assert.equal(planDiffScope({ ...ok, changed: many, filesInRepo: FULL_SCAN_MAX_FILES - 1 }).scope, 'full', 'control: under the threshold the whole tree is still the answer');
+    assert.equal(planDiffScope({ ...ok, changed: many, filesInRepo: FULL_SCAN_MAX_FILES }).scope, 'diff');
+    assert.equal(planDiffScope({ ...ok, filesInRepo: 3846 }).oversized, undefined, 'an in-limit change is not called oversized');
   });
   it('the switch defaults ON and only 0/off/false turns it off', () => {
     assert.equal(diffScopeEnabled({}), true);
@@ -170,9 +181,10 @@ describe('what stays a full scan', () => {
     assert.ok(files(noBase).has('src/unrelated.js'));
   });
 
-  it('a change that deletes a file falls back to full', () => {
-    assert.equal(deletes.engineMeta.diffScope, undefined);
-    assert.match(deletes.engineMeta.diffScopeFallback, /deletes or renames/);
+  it('a change that deletes a file stays diff-scoped (nothing imports the deleted file here)', () => {
+    assert.equal(deletes.engineMeta.diffScope.scope, 'diff');
+    assert.equal(deletes.engineMeta.diffScopeFallback, undefined);
+    assert.equal(deletes.engineMeta.diffScope.deletedImporters, undefined);
   });
 
   it('the off switch restores the full scan', async () => {
@@ -527,3 +539,57 @@ describe('the callback says "diff-scoped" in `coverage`, never as a failed read'
 });
 
 void path;
+
+describe('oversized changes and deletions stay diff-scoped (ADR-020 section 4), with the scope said plainly', () => {
+  const pkg = { path: 'package.json', content: '{"name":"t","version":"1.0.0"}\n' };
+  const filler = Array.from({ length: 30 }, (_, i) => ({ path: `src/f${i}.js`, content: `export const f${i} = ${i};\n` }));
+  const run = (fileContents, diffScope) => runFullEngine({ suite: 'quick', fileContents, deadlineMs: Date.now() + 60000, ...(diffScope ? { diffScope } : {}) });
+  const flagged = (res, file) => (res.findings || []).some((f) => f.file === file);
+
+  it('an over-limit change scans every changed file, reports its finding, and the report says so', async () => {
+    // 45 files: limit = min(150, 25% of 45) = 11; 13 changed files is over it, and the last file only imports one.
+    const changedFiles = Array.from({ length: 13 }, (_, i) => ({ path: `src/c${i}.js`, content: i === 0 ? LOG : `export const c${i} = ${i};\n` }));
+    const nearby = { path: 'src/near.js', content: "import { c1 } from './c1.js';\n" + LOG };
+    const fc = [pkg, ...filler, ...changedFiles, nearby];
+    const changed = changedFiles.map((f) => f.path);
+    const diff = await run(fc, { base: BASE_SHA, changed, oversized: true });
+    const d = diff.engineMeta.diffScope;
+    assert.equal(diff.engineMeta.diffScopeFallback, undefined);
+    assert.equal(d.scope, 'diff');
+    assert.equal(d.oversized, true);
+    assert.equal(d.changedFiles, 13);
+    assert.equal(d.neighbourFiles, 0, 'no room left under the limit: neighbours are limited to what fits');
+    assert.match(d.sentence, /13 changed files is over the diff-scope limit of 11, so every changed file was scanned and neighbours were limited to 0/);
+    assert.ok(flagged(diff, 'src/c0.js'), 'a finding in a changed file is reported');
+    assert.ok(!flagged(diff, 'src/near.js'), 'the neighbour that did not fit is outside the scan');
+    // Positive control: the same fixture scanned in full reports the same finding.
+    const full = await run(fc);
+    assert.ok(flagged(full, 'src/c0.js'), 'a full scan of the same fixture finds the same finding');
+    assert.ok(flagged(full, 'src/near.js'));
+  });
+
+  it('a file importing a deleted path is scanned and its finding reported; a full scan finds the same finding', async () => {
+    const importer = { path: 'src/user.js', content: "import { gone } from './gone.js';\nexport const u = gone;\n" + LOG };
+    const fc = [pkg, ...filler, importer, { path: 'src/changed.js', content: LOG }];
+    const diffScope = { base: BASE_SHA, changed: ['src/changed.js'], deleted: ['src/gone.js'] };
+    const diff = await run(fc, diffScope);
+    const d = diff.engineMeta.diffScope;
+    assert.equal(d.scope, 'diff');
+    assert.deepEqual(d.deletedImporters, ['src/user.js']);
+    assert.match(d.sentence, /1 file importing a deleted or renamed path scanned/);
+    assert.ok(flagged(diff, 'src/user.js'), 'the importer of the deleted file is scanned');
+    assert.ok(!flagged(diff, 'src/f3.js'));
+    const control = await run(fc, { base: BASE_SHA, changed: ['src/changed.js'] });
+    assert.equal(control.engineMeta.diffScope.deletedImporters, undefined, 'control: without the deleted path the importer is not pulled in');
+    assert.ok(!flagged(control, 'src/user.js'));
+    const full = await run(fc);
+    assert.ok(flagged(full, 'src/user.js'), 'a full scan of the same fixture finds the same finding');
+  });
+
+  it('a deleted-path importer that is itself changed is not counted twice', async () => {
+    const fc = [pkg, ...filler, { path: 'src/user.js', content: "import './gone.js';\n" + LOG }];
+    const res = await run(fc, { base: BASE_SHA, changed: ['src/user.js'], deleted: ['src/gone.js'] });
+    assert.equal(res.engineMeta.diffScope.deletedImporters, undefined);
+    assert.equal(res.engineMeta.diffScope.changedFiles, 1);
+  });
+});
