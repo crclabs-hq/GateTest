@@ -56,6 +56,8 @@ const PROTECTED_FAMILIES = Object.freeze({
 // A control-pair marker is read with `\S+` (control-pairs.js), so a test that
 // quotes the marker inside a string yields `secrets"`. Only an id shaped like a
 // rule identity may enter the ledger from a marker alone.
+// A judged-only rule id must look stable: lower-case segments joined by ':', no digit runs of 4+ (model ids, dates).
+const STABLE_RULE_ID = /^[a-z][a-z0-9-]*(:[a-z0-9._-]+){0,2}$/;
 const PLAUSIBLE_RULE_ID = /^[A-Za-z][A-Za-z0-9:_.-]*$/;
 
 const DEFAULT_LEDGER_PATH = path.join(__dirname, '..', '..', 'website', 'app', 'data', 'rule-standing.json');
@@ -187,6 +189,11 @@ function computeStanding(input) {
     notes.push('stepped down one standing by field-measured demotion');
   }
   const family = protectedFamilyFor({ module, rule: input.rule, cls: input.cls });
+  if (input.evidenceNote) {
+    notes.push(input.evidenceNote);
+    // Precision is not the cause when the bound clears the warning bar: only the precondition is missing.
+    if (!controlPair && bound !== null && bound >= WARNING_BOUND) notes.push('not checked because it has no control pair, not because of its precision');
+  }
   if (family && standing === 'unproven') {
     standing = 'warning';
     notes.push(`protected family "${family}": never below warning`);
@@ -228,7 +235,8 @@ function explain(entry) {
  * control pair (a precondition, not a verdict on precision), is not enough.
  */
 function hasEnoughEvidence(stamp) {
-  if (!stamp || stamp.n < MIN_JUDGED) return false;
+  if (!stamp) return false;
+  if (stamp.n < MIN_JUDGED) return false;
   if (!stamp.controlPair && stamp.bound !== null && stamp.bound >= PROVEN_BOUND) return false;
   return true;
 }
@@ -285,12 +293,56 @@ function enforcementOn({ explicit, hosted, env = process.env } = {}) {
 }
 
 /**
+ * Fold one human-judged source (reliability-corpus/verdicts/*.json) into the
+ * per-rule accumulator `get(rule, module)`. `acceptable` (a true finding the
+ * owner lives with) counts as a true positive, `real` likewise, `false-positive`
+ * as a false one. Evidence moves a rule's standing only when the rule is in the
+ * source's `apply` AND has at least MIN_JUDGED judged findings (two findings
+ * must not silence a rule, ADR-021), or is in a protected family (its floor
+ * holds, so evidence cannot demote it). Every other judged rule is recorded
+ * with its counts and `held`, its standing and effect untouched. Rows carry no
+ * repository name, sha or path: the source is "one estate repository".
+ */
+function applyJudgedSource(src, get) {
+  const apply = new Set(src.apply || []);
+  const groups = new Map();
+  for (const v of src.verdicts || []) {
+    const g = groups.get(v.rule) || { module: v.module, real: 0, acceptable: 0, fp: 0 };
+    if (v.verdict === 'real') g.real += 1;
+    else if (v.verdict === 'acceptable') g.acceptable += 1;
+    else if (v.verdict === 'false-positive') g.fp += 1;
+    groups.set(v.rule, g);
+  }
+  const s = src.source || {};
+  const skipped = [];
+  for (const [rule, g] of groups) {
+    // A rule named by an explicit `apply` entry is always kept; any other id must be a stable
+    // lower-case shape (no message text, no data names, no digit runs such as model ids).
+    if (!apply.has(rule) && (!STABLE_RULE_ID.test(rule) || /\d{4,}/.test(rule))) { skipped.push(rule); continue; }
+    const e = get(rule, g.module);
+    const n = g.real + g.acceptable + g.fp;
+    (e.judged = e.judged || []).push({ source: src.id, judgedOn: s.judgedOn, n, real: g.real, acceptable: g.acceptable, falsePositive: g.fp });
+    const protectedRule = protectedFamilyFor({ module: g.module, rule });
+    if ((apply.has(rule) && n >= MIN_JUDGED) || protectedRule) {
+      e.tp += g.real + g.acceptable;
+      e.fp += g.fp;
+      if (apply.has(rule)) e.evidenceNote = `judged on ${n} findings from one estate repository (${s.judgedOn}): ${g.real} real, ${g.acceptable} acceptable (counted true), ${g.fp} false positive`;
+    } else {
+      const why = apply.has(rule) ? `held: n=${n} of the ${MIN_JUDGED} needed` : 'held: not in the apply list';
+      e.held = { reason: why, evidence: { n, tp: g.real + g.acceptable, fp: g.fp, lowerBound: round4(wilsonLowerBound(g.real + g.acceptable, n)) } };
+    }
+  }
+  return skipped;
+}
+
+/**
  * The generated ledger, from evidence. Pure.
  * @param {object} inputs
  * @param {Array<{rule:string, module?:string, verdict:string}>} inputs.verdicts judged corpus verdicts
  * @param {Array<{rule:string, module?:string}>} inputs.plantedHits planted vulnerabilities credited to exactly one rule
  * @param {Array<{rule:string, module?:string, findings?:number}>} inputs.precisionRules the published per-rule table
  * @param {Map<string, number>} inputs.controlPairs rule id to marker count
+ * @param {Array<object>} [inputs.judgedSources] human-judged verdict documents (applyJudgedSource)
  * @param {Object<string, object>} [inputs.demotions] active field demotions
  * @param {string} [inputs.engineVersion]
  * @param {string} [inputs.sourceGeneratedAt]
@@ -309,13 +361,20 @@ function buildLedger(inputs) {
     else if (v.verdict === 'false-positive') get(v.rule, v.module).fp += 1;
   }
   for (const p of inputs.plantedHits || []) get(p.rule, p.module).tp += 1;
+  const judgedSkipped = [];
+  for (const src of inputs.judgedSources || []) judgedSkipped.push(...applyJudgedSource(src, get));
   for (const [rule, count] of inputs.controlPairs || []) if (count > 0 && PLAUSIBLE_RULE_ID.test(rule)) get(rule, null);
   const demotions = inputs.demotions || {};
   const rules = [...byRule.values()]
     .map((e) => {
       const controlPairs = (inputs.controlPairs && inputs.controlPairs.get(e.rule)) || 0;
       const demoted = Object.prototype.hasOwnProperty.call(demotions, e.rule);
-      return { ...computeStanding({ ...e, controlPairs, demoted }), controlPairs, demoted, observed: e.observed };
+      const c = computeStanding({ ...e, controlPairs, demoted });
+      if (e.held) c.reason = `${c.reason}; ${e.held.reason}`;
+      return {
+        ...c, controlPairs, demoted, observed: e.observed,
+        ...(e.judged ? { judged: e.judged } : {}), ...(e.evidenceNote ? { evidenceNote: e.evidenceNote } : {}), ...(e.held ? { held: e.held } : {}),
+      };
     })
     .sort((a, b) => (a.ruleId < b.ruleId ? -1 : a.ruleId > b.ruleId ? 1 : 0));
   return {
@@ -326,6 +385,7 @@ function buildLedger(inputs) {
     thresholds: { z: Z, minJudged: MIN_JUDGED, provenBound: PROVEN_BOUND, warningBound: WARNING_BOUND },
     protectedFamilies: PROTECTED_FAMILIES,
     counts: countStandings(rules),
+    ...(judgedSkipped.length ? { judgedRulesSkippedUnstableId: judgedSkipped.length } : {}),
     // Ids that embed message text: a rename of the message forks the rule's
     // evidence (ADR-021 2.2 "Unstable ids"; the stable-id map is a later stage).
     unstableIds: rules.filter((r) => /\s/.test(r.ruleId)).map((r) => r.ruleId),
@@ -394,7 +454,7 @@ function standingFor(ruleId, module, opts = {}) {
     // Recomputed from the ledger's evidence with the module the finding came
     // from, so a protected family's floor holds even for a rule the ledger
     // learned from a control-pair marker alone (module unknown there).
-    const c = computeStanding({ rule: ruleId, module: e.module || module, tp: e.tp, fp: e.fp, controlPairs: e.controlPairs, demoted: e.demoted, cls: opts.cls });
+    const c = computeStanding({ rule: ruleId, module: e.module || module, tp: e.tp, fp: e.fp, controlPairs: e.controlPairs, demoted: e.demoted, cls: opts.cls, evidenceNote: e.evidenceNote });
     stamp = Object.freeze({ state: c.standing, n: c.n, fp: c.fp, bound: c.lowerBound, controlPair: c.controlPair, reason: c.reason });
     loaded.memo.set(key, stamp);
   }

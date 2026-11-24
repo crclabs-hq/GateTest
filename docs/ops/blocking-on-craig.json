@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-23",
+  "updated": "2026-11-24",
   "items": [
     {
       "id": "stripe-live-delayed-payment-events",
@@ -1333,7 +1333,7 @@
       "id": "higgsfield-pro-reconnect-2026-11-16",
       "title": "Reconnect Higgsfield with the Pro account",
       "since": "2026-11-16",
-      "unblocks": "Craig approved Higgsfield for brand imagery and a hero film on 16 Nov. The connected account is the free plan (10 credits) and both image models refused with \"Requires basic plan or higher\".",
+      "unblocks": "Craig approved Higgsfield for brand imagery and a hero film on 16 Nov. The connected account is the free plan (10 credits) and both image models refused with \"Requires basic plan or higher\". Updated 2026-11-24: Craig wants pages that are not flat blue on white; a photographic and atmospheric imagery layer is being built on the design/imagery-system branch, and the dedicated scenes listed in ~/gatetest-backup/design-2026-11-24/HIGGSFIELD-PROMPTS.md need the Pro account to generate.",
       "step": "claude.ai, Settings, Connectors: disconnect Higgsfield and connect it again while signed in to the Pro login.",
       "where": "claude.ai connector settings",
       "priority": 2,
@@ -1832,8 +1832,8 @@
       "id": "wording-yes-no-pr-9860-public-claims-2026-11-23",
       "title": "Wording decision, yes or no: PR 9860 (public claims)",
       "since": "2026-11-23",
-      "unblocks": "A public-copy change that is a brand and marketing decision (Boss Rule 8). Reported 2026-11-23 by the lead session; not re-measured by the writer of this entry. The PR now merges cleanly at 26599627; it is unarmed and waits for your word.",
-      "step": "Read the PR on Merjax (ccantynz/gatetest 9860) and reply yes or no on the wording.",
+      "unblocks": "A public-copy change that is a brand and marketing decision (Boss Rule 8). Reported 2026-11-23 by the lead session; not re-measured by the writer of this entry. Update from the lead session 2026-11-23 (as reported, not re-read by the writer): the PR (head dacd52aa5, branch fix/public-site-claims-and-layout) passed code review and is held (merge hold, scope \"craig: brand copy\"); its body says some positioning wording on /developers, /mcp and the CWE pages needs your yes or no. You read the page-copy diff, then the lead re-arms. (Earlier note: it merged cleanly at 26599627 and was unarmed.)",
+      "step": "Read the page-copy diff of PR 9860 on Merjax (ccantynz/gatetest) and reply yes or no on the /developers, /mcp and CWE wording; the lead then re-arms.",
       "where": "Merjax ccantynz/gatetest PR 9860",
       "priority": 2,
       "done": false
@@ -1853,8 +1853,8 @@
       "title": "Legal pages still describe an optional second AI provider: your or a lawyer's read, and legal draft PR 10010",
       "since": "2026-11-23",
       "unblocks": "PR 10006 removes the second provider path from the product, so the Terms, Privacy and DPA text and the sub-processor list would describe a service we no longer use. Reported 2026-11-23 by the lead session; not re-measured by the writer of this entry. Known Issue 215 in docs/ROADMAP.md lists the seven files under website/app/legal/. PR 10010 is the legal draft and is unarmed.",
-      "step": "Read PR 10010 and the lines in the seven files, then reply approve or the changes you want. These pages are not edited without your or a lawyer's read.",
-      "where": "Merjax ccantynz/gatetest PR 10010; docs/ROADMAP.md KI 215",
+      "step": "Read PR 10010 and the lines named in this item, then reply approve or the changes you want. Places that still describe a second-provider consensus opt-in (read from the tree 2026-11-23, main 30da6047): the sub-processor row at website/app/legal/_facts.js:93, website/app/legal/privacy/privacy-content-2.ts:27 and the DPA text at website/app/legal/dpa/dpa-content-2.ts:16 (Boss Rule 9). After PR 10006 that opt-in no longer exists, so these lines overstate data sharing. Once they are edited, check /admin/secrets for the removed provider's API key variable and delete it (never paste a value into chat). These pages are not edited without your or a lawyer's read.",
+      "where": "Merjax ccantynz/gatetest PR 10010; website/app/legal/_facts.js:93, privacy-content-2.ts:27, dpa-content-2.ts:16; docs/ROADMAP.md KI 215",
       "priority": 2,
       "done": false
     },
@@ -1869,33 +1869,173 @@
       "done": false
     },
     {
+      "id": "open-sales-switch",
+      "title": "Open the sales switch: set GATETEST_SALES_PAUSED=0 on production",
+      "since": "2026-11-24",
+      "unblocks": "Craig 2026-11-24: \"we are setting this up for customer release ... set this up as though it's live now\". Every page is designed in its on-sale state (prices and buy buttons). Flipping production to GATETEST_SALES_PAUSED=0 is Craig's switch (Boss Rule 3 and 9, money); it must not happen before the prerequisites below have merged and deployed.",
+      "step": "Prerequisites, in order: (1) PR 10213 (sales-state hydration fix) merged and live; (2) PR 10220 (/playground node:fs fix) merged and live; (3) stripe-live-delayed-payment-events done, with one paid purchase on production. Then set GATETEST_SALES_PAUSED=0 in /admin/secrets and confirm /api/platform-status commit equals Merjax main. PR states reported by the lead 2026-11-24, not re-read by the writer.",
+      "where": "gatetest.io/admin/secrets",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "ai-key-rejected-2026-11-22",
+      "title": "Replace the AI provider key on production: the provider rejects it, so every AI feature on our own key is down",
+      "since": "2026-11-22",
+      "unblocks": "Fix PRs, AI review and chat on our own key cannot work until it is replaced (BYOK requests are unaffected). Re-measured 2026-11-23: GET /api/platform-status reads healthy false, healthReasons [deep_ai_not_ok], commit 30da6047706216a6034c4f3f87895440d83cbfc2 (equal to Merjax main). First recorded 2026-11-22 11:01Z (PR 10007): /api/health/deep ai down, \"AI provider rejected the key\". Separate from anthropic-key-rotate (the 2026-09-10 exposure rotation).",
+      "step": "In the AI provider console create a new API key, enter it as ANTHROPIC_API_KEY at /admin/secrets (or the box env file), restart gatetest-web, then re-read /api/health/deep until ai reads ok and /api/platform-status reads healthy true. Delete the rejected key in the console. The value never goes through chat.",
+      "where": "AI provider console, gatetest.io /admin/secrets",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "vultr-orphans-2026-11-22",
+      "title": "Five unused Vultr servers are still billing: the old gatetest-1 in the main account and Merjax's four released temp runners in GateTest's account",
+      "since": "2026-11-22",
+      "unblocks": "Carried on 2026-11-23 from the stale owner-doc PR 9990 and 10007; as that PR recorded it on 2026-11-22, NOT re-measured here unless a sentence says so. About $29/month (old gatetest-1 with backups) plus the four temp runners (merjax-temp-runner-1 to -4, released by the Merjax lead 2026-11-20); Merjax boxes billing to GateTest's account breaks the platforms-separate rule. Production served from the new gatetest-1 on its box-local database (backups, offbox and verify ok at 2026-11-22 04:31Z).",
+      "step": "(1) GateTest's Vultr account: delete merjax-temp-runner-1 to -4 after checking each against the Merjax release log. (2) Main account: delete the older gatetest-1 (ssh alias gatetest-1-old) once you have confirmed the owner-Mac restore drill of an off-box backup. Box addresses are deliberately not committed.",
+      "where": "Vultr panel, both accounts",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "browser-binaries-gatetest-1-2026-11-22",
+      "title": "Install the browser binaries on gatetest-1: the hosted browser checks do not run on production",
+      "since": "2026-11-22",
+      "unblocks": "Carried on 2026-11-23 from the stale owner-doc PR 10007; as that PR recorded it on 2026-11-22, NOT re-measured here unless a sentence says so. Ten browser checks report not checked on every website scan because Chromium, Firefox and WebKit are missing from the service user's ms-playwright cache; scripts/new-box/bootstrap.sh has no install step, so a rebuilt box has the same gap.",
+      "step": "On gatetest-1 as root: cd /opt/gatetest/website && runuser -u gatetest -- env HOME=/var/lib/gatetest npx playwright install chromium firefox webkit; if a browser then fails to launch, run npx playwright install-deps once. Restart gatetest-web, run one website scan and confirm the ten checks read checked, then tell the lead so the bootstrap step is added.",
+      "where": "gatetest-1 (ssh as root)",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "free-first-scan-decisions-2026-11-22",
+      "title": "Answer the nine questions in ADR-031: the first scan is free",
+      "since": "2026-11-22",
+      "unblocks": "Carried on 2026-11-23 from the stale owner-doc PR 10007; as that PR recorded it on 2026-11-22, NOT re-measured here unless a sentence says so. PR 9996 (ADR-031 section 12) cannot be built until its nine questions are answered. Your words 2026-11-22: the first scan is free and the $29 Quick Scan \"seems a bit redundant\" once it is; scope is the deterministic tier with zero model spend. Pricing is yours (Boss Rule 3).",
+      "step": "Reply yes, or your answer, to each question in PR 9996 section 12 (each carries the ADR's recommendation); one-word replies are enough.",
+      "where": "Reply in the session (PR 9996 on Merjax)",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "ai-keys-billing-decisions-2026-11-22",
+      "title": "Answer the open questions in ADR-032: AI keys and billing",
+      "since": "2026-11-22",
+      "unblocks": "Carried on 2026-11-23 from the stale owner-doc PR 10007; as that PR recorded it on 2026-11-22, NOT re-measured here unless a sentence says so. PR 9998 (ADR-032 section 13) has eleven questions. Decided by you 2026-11-22: one AI provider at all times (removal is PR 10006) and a 20% markup on managed AI top-ups; the ADR itself recommends 30% because 20% goes negative (about -2.6%) if we absorb every failed attempt, so the credit-back for failed repairs is the term to re-measure.",
+      "step": "Answer the remaining questions in PR 9998 section 13 (the ADR's numbering and recommendations).",
+      "where": "Reply in the session (PR 9998 on Merjax)",
+      "priority": 1,
+      "done": false
+    },
+    {
+      "id": "web-result-two-scores-2026-11-22",
+      "title": "Choose the headline number on a website result: Website grade or Health Score",
+      "since": "2026-11-22",
+      "unblocks": "Carried on 2026-11-23 from the stale owner-doc PR 10007; as that PR recorded it on 2026-11-22, NOT re-measured here unless a sentence says so. A website result shows two headline numbers, Website grade (four categories) and Health Score (all findings), which can disagree. Layout is yours (Boss Rule 8).",
+      "step": "Reply with one of: headline the Website grade and move the Health Score into the detail (the lead's recommendation); headline the Health Score; or keep both. The lead then builds it with the amber not-checked state (ADR-029).",
+      "where": "Reply in the session",
+      "priority": 3,
+      "done": false
+    },
+    {
       "id": "tallrig-gatetest-project-retire",
       "title": "Retire the Tallrig-hosted \"gatetest\" project (gatetest.tallrig.app, answering 503), which builds from a private GitHub repository",
       "since": "2026-11-21",
+      "unblocks": "Carried on 2026-11-23 from the stale owner-doc PR 9754; as that PR recorded it on 2026-11-21, NOT re-measured here unless a sentence says so. Craig 2026-11-21 (relayed by tallrig-36): \"we should not be using github only merjax\". GateTest serves from its own box and builds from Merjax main; a second deployment building from the frozen GitHub mirror could process the shared queue with stale code (CLAUDE.md quality bar 12).",
+      "step": "Say yes to retiring the Tallrig project (the lead's recommendation) rather than repointing it at Merjax.",
+      "where": "Tallrig dashboard, project \"gatetest\"",
       "priority": 2,
-      "where": "Tallrig dashboard, project \"gatetest\" (relayed by tallrig-36 2026-11-21)",
-      "unblocks": "Craig 2026-11-21 (relayed by tallrig-36): \"we should not be using github only merjax\". GateTest serves from its own box gatetest-1 (ADR-009) and builds from Merjax ccantynz/gatetest main. A second deployment building GateTest from the frozen GitHub mirror could process the shared queue with stale code (CLAUDE.md quality bar §12).",
-      "step": "Retire the Tallrig project (the lead's recommendation), rather than repointing it at Merjax.",
       "done": false
     },
     {
       "id": "protected-platforms-gatetest-source",
-      "title": "PROTECTED PLATFORMS: point `gatetest_source` at Merjax instead of github.com/ccantynz-alt/gatetest",
+      "title": "PROTECTED PLATFORMS: point gatetest_source at Merjax instead of github.com/ccantynz-alt/gatetest",
       "since": "2026-11-21",
-      "priority": 3,
-      "where": "CLAUDE.md PROTECTED PLATFORMS section; the Tallrig and Merjax repos' .gatetest.json and gatetest-gate.yml",
-      "unblocks": "The section names github.com/ccantynz-alt/gatetest (frozen at 9b42cb60 since 2026-10-12) as the source both protected repos pull. Under the rules, touching the section needs Craig's go. tallrig-36 is moving Tallrig's own references to https://merjax.com/ccantynz/gatetest.",
+      "unblocks": "Carried on 2026-11-23 from the stale owner-doc PR 9754; as that PR recorded it on 2026-11-21, NOT re-measured here unless a sentence says so. CLAUDE.md PROTECTED PLATFORMS still names the GitHub repo (frozen at 9b42cb60 since 2026-10-12) as the source both protected repos pull; touching that section needs your go.",
       "step": "Say go to update the section (and integrations/ docs if they name it) to https://merjax.com/ccantynz/gatetest.",
+      "where": "CLAUDE.md PROTECTED PLATFORMS; the Tallrig and Merjax .gatetest.json and gatetest-gate.yml",
+      "priority": 3,
       "done": false
     },
     {
       "id": "privacy-telemetry-rule-class-wording",
       "title": "Privacy page: telemetry sends rule CLASS identifiers, never a dependency, file, host or variable name",
       "since": "2026-11-21",
+      "unblocks": "Carried on 2026-11-23 from the stale owner-doc PR 9754; as that PR recorded it on 2026-11-21, NOT re-measured here unless a sentence says so. The telemetry fix (branch fix/telemetry-rule-id-privacy) stops rule ids that embedded customer dependency names from leaving the machine; the proposed privacy wording makes the page match (Boss Rule 9). Read it together with legal-second-provider-lines-2026-11-23.",
+      "step": "Approve replacing \"module names, rule identifiers, integer counts\" with \"module names, rule class identifiers (the name of the rule, never a dependency, file, host or variable name from your repository), integer counts\" in website/app/legal/privacy/privacy-content.ts.",
+      "where": "website/app/legal/privacy/privacy-content.ts",
       "priority": 2,
-      "where": "website/app/legal/privacy/privacy-content.ts line 41 (Boss Rule 9)",
-      "unblocks": "The telemetry fix (branch fix/telemetry-rule-id-privacy) stops rule ids that embedded customer dependency names (e.g. `dependencies:wildcard:bundler:<package>`) from leaving the machine or appearing on /noise. The proposed wording makes the privacy page match.",
-      "step": "Approve replacing \"module names, rule identifiers, integer counts\" with \"module names, rule class identifiers (the name of the rule, such as `dependencies:wildcard:bundler`, never a dependency, file, host or variable name from your repository), integer counts\".",
+      "done": false
+    },
+    {
+      "id": "decision-changelog-wording-9803-2026-11-21",
+      "title": "Approve the public changelog wording in PR 9803",
+      "since": "2026-11-21",
+      "unblocks": "Carried on 2026-11-23 from the stale owner-doc PR 9890; as that PR recorded it on 2026-11-21, NOT re-measured here unless a sentence says so. PR 9803 puts per-version release notes on the public changelog, each line individually approved; each line is public-facing communication.",
+      "step": "Say yes to the approach and the first release's lines, or edit them.",
+      "where": "Merjax PR ccantynz/gatetest#9803",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "scan-fix-trusts-client-issue-list-2026-11-21",
+      "title": "Decide how /api/scan/fix should stop trusting the client's issue list",
+      "since": "2026-11-21",
+      "unblocks": "Carried on 2026-11-23 from the stale owner-doc PR 9890; as that PR recorded it on 2026-11-21, NOT re-measured here unless a sentence says so. /api/scan/fix takes the issues to fix from the request body, so a caller can ask a paid fix run to rewrite files for findings the scanner never raised. Closing it fully means reading findings from the stored scan by id, a product-contract change on a paid route. The hosted-MCP-key and admin fix paths have the same shape and no stored scan to bind to (Known Issue 232).",
+      "step": "Say: bind the fix to the stored scan's findings (the lead's recommendation; callers outside the website must then pass a scan id), or keep the client list and add a signed-list check.",
+      "where": "Reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "decision-hosted-green-when-checks-never-run-2026-11-21",
+      "title": "Decide what the hosted status posts when some checks never run",
+      "since": "2026-11-21",
+      "unblocks": "Carried on 2026-11-23 from the stale owner-doc PR 9890; as that PR recorded it on 2026-11-21, NOT re-measured here unless a sentence says so. A hosted status can read green while the summary says N files were not checked or modules never ran. The open question is whether \"not checked\" blocks the merge or is only shown; Doctrine 1 and 6 say the third state is printed.",
+      "step": "Say: a scan with unchecked checks posts a neutral \"partial\" state that does not block (recommended), or blocks until the unchecked set is empty.",
+      "where": "Reply in the session",
+      "priority": 2,
+      "done": false
+    },
+    {
+      "id": "tallrig-9811-slice-limits-e7-2026-11-21",
+      "title": "Accept or refuse the Tallrig #9811 slice limits (E7)",
+      "since": "2026-11-21",
+      "unblocks": "Carried on 2026-11-23 from the stale owner-doc PR 9890; as that PR recorded it on 2026-11-21, NOT re-measured here unless a sentence says so. Tallrig PR 9811 sets what Tallrig sends GateTest to scan; the limits interact with estate-uncapped-scan-capacity. The limits themselves were not read here.",
+      "step": "Accept the limits as written, or name the change, in the session; the Tallrig lead applies it.",
+      "where": "Tallrig PR 9811",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "n-plus-one-promise-all-design-call-2026-11-23",
+      "title": "Design call: should a per-row query gathered with Promise.all count as an N+1?",
+      "since": "2026-11-23",
+      "unblocks": "As reported by the PR 10017 review 2026-11-23 (not re-read from Merjax by the writer): the nPlusOne rule stays quiet on per-row queries gathered through Promise.all, though N round trips remain (parallel, not batched). The review found no rule defects; the two blockers were the corpus not finishing locally (8 of 20 at ceiling) and three wall-clock speed tests, both being fixed by a builder. This is the only open decision on that PR.",
+      "step": "Say whether a Promise.all-gathered per-row query should fire (precision cost: it is a real pattern some teams accept) or stay quiet (recall cost: N round trips go unreported). Default if unanswered: stays quiet.",
+      "where": "PR 10017 (Merjax ccantynz/gatetest), src/modules/n-plus-one.js",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "d-s-cross-customer-recipes-2026-11-23",
+      "title": "Decision D-S: may a fix recipe distilled on one customer's repository serve another customer?",
+      "since": "2026-11-23",
+      "unblocks": "The flywheel work (PR 10095, ADR-033, hosted recipe lookup stage 1) is owner-scoped on purpose: a recipe is looked up only for the customer that produced it. Cross-customer sharing needs your decision because a recipe is a source snippet (Known Issue 218: the fix_recipes table records no origin repository) and Known Issue 239 records that the three recipe stores are separate. Not re-measured: the ADR text was read only as summarised in the 2026-11-23 close notes.",
+      "step": "Decide: (a) owner-scoped only, forever; (b) cross-customer for public-repository origins only; (c) cross-customer after an anonymisation step you approve. Until you answer, only (a) is built.",
+      "where": "docs/plans (ADR-033, PR 10095); docs/ROADMAP.md Known Issues 218 and 239",
+      "priority": 3,
+      "done": false
+    },
+    {
+      "id": "prod-anthropic-key-rejected",
+      "title": "Replace the AI provider key on production: /api/health/deep reports the AI check down with \"AI provider rejected the key\"",
+      "since": "2026-11-24",
+      "unblocks": "Every server-key AI path is down: review, fix, chat and heal. Measured 2026-11-24 about 00:30Z: production /api/health/deep reports the AI check as down with \"AI provider rejected the key\" (HTTP 401/403 from GET /v1/models). BYOK requests are unaffected.",
+      "step": "Check the key in the Anthropic console, paste a fresh one into /admin/secrets as ANTHROPIC_API_KEY, then restart gatetest-web. Health recovers within about 15 minutes (900 s cache).",
+      "where": "gatetest.io/admin/secrets; the Anthropic console",
+      "priority": 1,
       "done": false
     }
   ]
