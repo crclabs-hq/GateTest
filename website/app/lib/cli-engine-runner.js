@@ -429,7 +429,7 @@ function scopedModulesMeta(requested, rawResults, deferred) {
  * modules that cannot be narrowed by file: they read the whole tree and were held to the change
  * afterwards. `notRun` are modules the engine deferred (budget) that are repo-wide.
  */
-function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo, treeCapped = false, filesInTree = null, oversized = false, limit = null }) {
+function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo, treeCapped = false, filesInTree = null, oversized = false, limit = null, deletedNotLookedFor = [] }) {
   const results = Array.isArray(summary.results) ? summary.results : [];
   const ran = results.filter((r) => !r.skipped).map((r) => r.module || r.name).filter(Boolean);
   const deferred = (Array.isArray(summary.deferred) ? summary.deferred : []).map((d) => (d && d.module) || d);
@@ -446,6 +446,7 @@ function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo, treeCapped
     // neighbours fill only what fits. Said plainly, never a silent narrowing (ADR-020 section 4).
     ...(oversized ? { oversized: true, limit } : {}),
     ...(Array.isArray(scope.deletedImporters) && scope.deletedImporters.length > 0 ? { deletedImporters: [...scope.deletedImporters] } : {}),
+    ...(deletedNotLookedFor.length > 0 ? { deletedNotLookedFor: [...deletedNotLookedFor] } : {}),
     ...(scope.bounded ? { kind: 'bounded-neighbours', bounded: true, neighboursChecked: scope.neighbours.length, neighboursTotal: scope.neighboursTotal } : {}),
     // A capped tree (planDiffScope `treeCapped`): the files never read are not in `filesInRepo` here, so they
     // are named on their own, and neighbours were looked for only among the files read.
@@ -487,7 +488,7 @@ function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo, treeCapped
  *   or not truncated = a complete tree, findings unchanged. `treePaths` (the loader's `paths`, the
  *   whole tree) lets a rule tell "absent" from "in the repository, not handed over" (the loader drops
  *   lockfiles, bundles and source maps even on a complete read; `presentButUnread`).
- * @param {{ base: string, changed: string[], treeCapped?: boolean, filesInTree?: number, oversized?: boolean, deleted?: string[] }} [opts.diffScope]  run the engine's own diff mode (ADR-020):
+ * @param {{ base: string, changed: string[], treeCapped?: boolean, filesInTree?: number, oversized?: boolean, deleted?: string[], deletedNotLookedFor?: string[] }} [opts.diffScope]  run the engine's own diff mode (ADR-020):
  *   the changed files plus their direct importers and importees (diff-scope.js `expandOneHop`) are the
  *   scan set; repo-wide modules still run on the whole tree and are held to it. Absent = a full scan.
  *   The result's `engineMeta.diffScope` says what was and was not checked.
@@ -680,7 +681,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     }
 
     const translated = translateSummary(summary);
-    const diffScopeMeta = scope ? diffScopeMetaOf({ scope, base: diffScope.base, summary, engine: summaryEngine, filesInRepo: writeStats.filesWritten, treeCapped: diffScope.treeCapped === true, filesInTree: diffScope.filesInTree, oversized: diffScope.oversized === true, limit: diffScopeLimit(writeStats.filesWritten) }) : null;
+    const diffScopeMeta = scope ? diffScopeMetaOf({ scope, base: diffScope.base, summary, engine: summaryEngine, filesInRepo: writeStats.filesWritten, treeCapped: diffScope.treeCapped === true, filesInTree: diffScope.filesInTree, oversized: diffScope.oversized === true, deletedNotLookedFor: Array.isArray(diffScope.deletedNotLookedFor) ? diffScope.deletedNotLookedFor : [], limit: diffScopeLimit(writeStats.filesWritten) }) : null;
     return {
       modules: relativiseResult(translated.modules, rootsOf(workspaceRoot)),
       totalIssues: translated.totalIssues,

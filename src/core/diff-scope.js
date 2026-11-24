@@ -38,6 +38,21 @@ const MAX_CHANGED_FRACTION = 0.25;
  */
 const FULL_SCAN_MAX_FILES = 1800;
 
+/** How many not-looked-for paths a sentence names before it says "and N more". */
+const NOT_LOOKED_FOR_LISTED_MAX = 10;
+
+/**
+ * The deleted or renamed paths the import graph cannot find importers of: it follows JS/TS edges only
+ * (import-graph.js `JS_EXTS`), so a deleted `.py`, `.go`, JSON, asset or config file has importers it
+ * cannot see. The one definition of "resolvable by the graph" is the graph's own extension list.
+ * @param {string[]} deleted repo-relative
+ * @returns {string[]}
+ */
+function deletedNotResolvable(deleted) {
+  const { JS_EXTS } = require('./import-graph');
+  return (Array.isArray(deleted) ? deleted : []).filter((p) => !JS_EXTS.includes(path.extname(String(p)).toLowerCase()));
+}
+
 /**
  * Branch names that are treated as a default branch when the event does not say which branch is the
  * default (neither the Merjax merge-gate body nor the GitHub push carries it, 2026-11-18: events-push.js
@@ -106,7 +121,7 @@ function diffScopeEnabled(env = process.env) {
  *   finish inside the hosted time budget (Tallrig, 8336 files, 2026-11-22: inventory modules never started), so
  *   with a complete changed set the plan is `diff` and says `treeCapped`; without it a cap still means `full`.
  * @param {object} [input.env]
- * @returns {{scope:'diff', base:string, changed:string[], oversized?:true, deleted?:string[], treeCapped?:true} | {scope:'full', reason:string}}
+ * @returns {{scope:'diff', base:string, changed:string[], oversized?:true, deleted?:string[], deletedNotLookedFor?:string[], treeCapped?:true} | {scope:'full', reason:string}}
  */
 function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, truncated = false, changedSetComplete = false, env = process.env }) {
   if (!diffScopeEnabled(env)) return { scope: 'full', reason: `switched off (${DIFF_SCOPE_ENV}=0)` };
@@ -115,6 +130,8 @@ function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, tru
   if (!Array.isArray(changed)) return { scope: 'full', reason: 'the base tree could not be compared' };
   if (truncated && changedSetComplete !== true) return { scope: 'full', reason: 'the repository is over the per-scan file cap' };
   if (changed.length === 0) return { scope: 'full', reason: 'no changed files found' };
+  const unlooked = deletedNotResolvable(deleted);
+  if (unlooked.length > 0 && filesInRepo < FULL_SCAN_MAX_FILES) return { scope: 'full', reason: `the change deletes or renames ${unlooked.length} file${unlooked.length === 1 ? '' : 's'} the import graph cannot follow (${unlooked.slice(0, 3).join(', ')}), so their importers can only be found by a full scan, and the whole repository (${filesInRepo} files) is small enough to scan in full` };
   const limit = diffScopeLimit(filesInRepo);
   const oversized = changed.length > limit;
   if (oversized && filesInRepo < FULL_SCAN_MAX_FILES) return { scope: 'full', reason: `${changed.length} changed files is over the diff-scope limit of ${limit}, and the whole repository (${filesInRepo} files) is small enough to scan in full` };
@@ -122,6 +139,7 @@ function planDiffScope({ eligible, base, changed, deleted = [], filesInRepo, tru
     scope: 'diff', base, changed: [...changed],
     ...(oversized ? { oversized: true } : {}),
     ...(deleted.length > 0 ? { deleted: [...deleted] } : {}),
+    ...(unlooked.length > 0 ? { deletedNotLookedFor: unlooked } : {}),
     ...(truncated ? { treeCapped: true } : {}),
   };
 }
@@ -216,8 +234,10 @@ function diffScopeSentence(d) {
     ? `; ${n} changed files is over the diff-scope limit of ${d.limit}, so every changed file was scanned and neighbours were limited to ${d.neighbourFiles}` : '';
   const del = Array.isArray(d.deletedImporters) && d.deletedImporters.length > 0
     ? `; ${d.deletedImporters.length} file${d.deletedImporters.length === 1 ? '' : 's'} importing a deleted or renamed path scanned` : '';
+  const nl = Array.isArray(d.deletedNotLookedFor) && d.deletedNotLookedFor.length > 0
+    ? `; importers of ${d.deletedNotLookedFor.length} deleted non-JS file${d.deletedNotLookedFor.length === 1 ? '' : 's'} were not looked for: ${d.deletedNotLookedFor.slice(0, NOT_LOOKED_FOR_LISTED_MAX).join(', ')}${d.deletedNotLookedFor.length > NOT_LOOKED_FOR_LISTED_MAX ? ` and ${d.deletedNotLookedFor.length - NOT_LOOKED_FOR_LISTED_MAX} more` : ''}` : '';
   const wide = `${ran} repo-wide check${ran === 1 ? '' : 's'} ran on the whole tree` + (notRun > 0 ? ` and ${notRun} ${notRun === 1 ? 'was' : 'were'} not run` : '');
-  return `diff-scoped: ${n} changed file${n === 1 ? '' : 's'}${near} checked${over}${del}${bound}${cap}; ${wide}; the other ${d.filesNotChecked} file${d.filesNotChecked === 1 ? ' was' : 's were'} outside this scan`;
+  return `diff-scoped: ${n} changed file${n === 1 ? '' : 's'}${near} checked${over}${del}${nl}${bound}${cap}; ${wide}; the other ${d.filesNotChecked} file${d.filesNotChecked === 1 ? ' was' : 's were'} outside this scan`;
 }
 
-module.exports = { DEFAULT_BRANCH_NAMES, defaultBranchName, diffScopeRowDecision, diffScopeLimit, isDiffScopeRow, DIFF_SCOPE_ENV, MAX_CHANGED_FILES, MAX_CHANGED_FRACTION, FULL_SCAN_MAX_FILES, diffScopeEnabled, planDiffScope, expandOneHop, repoWideModules, diffScopeSentence };
+module.exports = { DEFAULT_BRANCH_NAMES, defaultBranchName, diffScopeRowDecision, diffScopeLimit, isDiffScopeRow, DIFF_SCOPE_ENV, MAX_CHANGED_FILES, MAX_CHANGED_FRACTION, FULL_SCAN_MAX_FILES, deletedNotResolvable, diffScopeEnabled, planDiffScope, expandOneHop, repoWideModules, diffScopeSentence };
