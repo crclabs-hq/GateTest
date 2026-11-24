@@ -206,10 +206,18 @@ const PY_CSRF_HTTPONLY_SETTING = 'CSRF_COOKIE_HTTPONLY';
 // csrf-token, XSRF-TOKEN, csrfToken, or `<prefix>_csrf` / `<prefix>_csrf_token`
 // (and the xsrf spellings). A csrf segment alone proves nothing (`csrf_id`,
 // `csrf_user` are identifiers). A prefix that names a credential (session,
-// auth, refresh, access, jwt, sid, login) cancels it, and any non-ASCII
-// character left after NFKC means no exemption (a look-alike `ѕession_csrf`).
+// auth, token, refresh, access, jwt, sid, login, bearer) cancels it: the stems
+// are matched as SUBSTRINGS of each prefix segment, so `sessionid_csrf`,
+// `JSESSIONID_csrf` and `PHPSESSID_csrf` fire. Any non-ASCII character left
+// after NFKC means no exemption (a look-alike `ѕession_csrf`).
+// An identifier first argument is judged by the literal it is assigned. Every
+// same-file assignment to the name is counted, once per file: more than one
+// value, or any non-literal value, is ambiguous and FIRES. The name heuristic
+// applies only when the name has NO same-file assignment at all, i.e. it is
+// imported (`from cfg import CSRF_TOKEN`). That residual is a documented
+// limit: an imported constant is judged by its name alone.
 const PY_SET_COOKIE_OPEN_RE = /\bset_cookie\s*\(/;
-const CREDENTIAL_NAME_SEGMENTS = new Set(['session', 'sess', 'sid', 'auth', 'refresh', 'access', 'jwt', 'login', 'bearer']);
+const CREDENTIAL_NAME_STEMS = ['sess', 'sid', 'auth', 'token', 'jwt', 'refresh', 'access', 'login', 'bearer'];
 const CSRF_TOKEN_TAILS = [['csrf'], ['csrftoken'], ['csrf', 'token'], ['xsrf'], ['xsrftoken'], ['xsrf', 'token']];
 
 function nameSegments(name) {
@@ -232,25 +240,33 @@ function isCsrfCookieName(name) {
   const segs = nameSegments(norm);
   const tail = endsWithTokenTail(segs);
   if (!tail) return false;
-  return !segs.slice(0, segs.length - tail.length).some((s) => CREDENTIAL_NAME_SEGMENTS.has(s));
+  return !segs.slice(0, segs.length - tail.length).some((s) => CREDENTIAL_NAME_STEMS.some((stem) => s.includes(stem)));
 }
 
-/** A same-file `NAME = "literal"` assignment; null when absent or ambiguous. */
-function resolveStringConstant(lines, ident) {
-  const re = new RegExp('^\\s*' + ident.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*(?::\\s*[\\w.\\[\\]]+\\s*)?=\\s*(["\'])([^"\']*)\\1\\s*(?:#.*)?$');
-  const found = new Set();
+const PY_ASSIGN_RE = /^\s*([A-Za-z_]\w*)\s*(?::[^=\n]+)?(\/\/|\*\*|>>|<<|[-+*/%|&^@])?=(?!=)\s*(.*)$/;
+const PY_STRING_LITERAL_RE = /^(["'])([^"'\\]*)\1\s*(?:#.*)?$/;
+
+/**
+ * name -> every value assigned to it in this file, in ONE pass: a string for a
+ * literal assignment, null for anything else (call, expression, augmented).
+ */
+function assignmentMap(lines) {
+  const map = new Map();
   for (const line of lines) {
-    const m = re.exec(line);
-    if (m) found.add(m[2]);
+    const m = PY_ASSIGN_RE.exec(line);
+    if (!m) continue;
+    const lit = m[2] ? null : PY_STRING_LITERAL_RE.exec(m[3]);
+    if (!map.has(m[1])) map.set(m[1], []);
+    map.get(m[1]).push(lit ? lit[2] : null);
   }
-  return found.size === 1 ? [...found][0] : null;
+  return map;
 }
 
-/** Judge the first argument: a literal, a resolvable constant, or an UPPER_CASE token-named constant. */
-function isCsrfCookieArg(lines, arg) {
+/** Judge the first argument: a literal, a constant with ONE literal value, or an imported token-named constant. */
+function isCsrfCookieArg(assigned, arg) {
   if (arg.quoted) return isCsrfCookieName(arg.text);
-  const literal = resolveStringConstant(lines, arg.text);
-  if (literal !== null) return isCsrfCookieName(literal);
+  const values = assigned.get(arg.text);
+  if (values) return values.length === 1 && values[0] !== null && isCsrfCookieName(values[0]);
   if (!/^[A-Z][A-Z0-9_]*$/.test(arg.text)) return false;
   const segs = nameSegments(arg.text).filter((s) => s !== 'cookie' && s !== 'name');
   return segs.length > 0 && isCsrfCookieName(segs.join('_'));
@@ -718,6 +734,7 @@ class CookieSecurityModule extends BaseModule {
     let issues = 0;
     let inDocstring = false;
     let docQuote = null;
+    let assigned = null; // name -> values, built once per file on first need
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
@@ -774,7 +791,10 @@ class CookieSecurityModule extends BaseModule {
         // The CSRF double-submit cookie is meant to be read by page JS; only
         // this httponly rule is exempted, and only by the cookie's own name.
         const cookieArg = setCookieFirstArg(lines, i);
-        if (cookieArg !== null && isCsrfCookieArg(lines, cookieArg)) continue;
+        if (cookieArg !== null) {
+          if (!assigned) assigned = assignmentMap(lines);
+          if (isCsrfCookieArg(assigned, cookieArg)) continue;
+        }
         result.addCheck(`cookie-sec:py-fastapi-httponly-false:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: `\`httponly=False\` on a Response.set_cookie / Starlette cookie — readable from JS.${defaultsNote}`,

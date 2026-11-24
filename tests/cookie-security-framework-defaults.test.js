@@ -203,6 +203,59 @@ describe('cookieSecurity — FastAPI httponly=False on the CSRF double-submit co
     assert.strictEqual(fired(await run(tmp), KW).length, 1);
   });
 
+  it('FIRES: an ambiguous constant (two literals, either order, branches, non-literal)', async () => {
+    const cases = {
+      'i1.py': 'CSRF = "csrf"\nCSRF = "sessionid"\nresp.set_cookie(CSRF, v, httponly=False)\n',
+      'i2.py': 'CSRF = "sessionid"\nCSRF = "csrf"\nresp.set_cookie(CSRF, v, httponly=False)\n',
+      'i3.py': 'if prod:\n    CSRF = "csrf"\nelse:\n    CSRF = "sessionid"\nresp.set_cookie(CSRF, v, httponly=False)\n',
+      'i4.py': 'def a():\n    CSRF = "csrf"\ndef b():\n    CSRF = "sessionid"\n    resp.set_cookie(CSRF, v, httponly=False)\n',
+      'i5.py': 'CSRF = "csrf"\nCSRF = os.environ["C"]\nresp.set_cookie(CSRF, v, httponly=False)\n',
+      'i6.py': 'CSRF_TOKEN = os.environ["C"]\nresp.set_cookie(CSRF_TOKEN, v, httponly=False)\n',
+    };
+    for (const [f, src] of Object.entries(cases)) write(tmp, f, src);
+    assert.strictEqual(fired(await run(tmp), KW).length, Object.keys(cases).length);
+  });
+
+  it('QUIET control: one literal assignment, and an imported token-named constant', async () => {
+    write(tmp, 'j1.py', 'CSRF = "csrf"\nresp.set_cookie(CSRF, v, httponly=False)\n');
+    write(tmp, 'j2.py', 'from cfg import CSRF_TOKEN\nresp.set_cookie(CSRF_TOKEN, v, httponly=False)\n');
+    assert.strictEqual(fired(await run(tmp), KW).length, 0);
+  });
+
+  it('FIRES: compound session words before csrf', async () => {
+    write(tmp, 'k.py', [
+      'r.set_cookie("sessionid_csrf", v, httponly=False)',
+      'r.set_cookie("JSESSIONID_csrf", v, httponly=False)',
+      'r.set_cookie("PHPSESSID_csrf", v, httponly=False)',
+      'r.set_cookie("mysessid_csrf", v, httponly=False)',
+      '',
+    ].join('\n'));
+    assert.strictEqual(fired(await run(tmp), KW).length, 4);
+  });
+
+  it('QUIET control: davenroe_csrf and app_csrf_token', async () => {
+    write(tmp, 'l.py', 'r.set_cookie("davenroe_csrf", v, httponly=False)\nr.set_cookie("app_csrf_token", v, httponly=False)\n');
+    assert.strictEqual(fired(await run(tmp), KW).length, 0);
+  });
+
+  it('PERF: 50k identifier set_cookie calls over 10k constants stay linear', async () => {
+    const out = [];
+    for (let n = 0; n < 10000; n += 1) out.push(`C${n} = "app_csrf"`);
+    for (let n = 0; n < 50000; n += 1) out.push(`resp.set_cookie(C${n % 10000}, v, httponly=False)`);
+    out.push('S = "sessionid"', 'resp.set_cookie(S, v, httponly=False)'); // positive control: the file IS scanned
+    write(tmp, 'cookies_big.py', out.join('\n') + '\n');
+    const t0 = Date.now();
+    // The runner hands every module its size ceiling; the 1 MB default would skip this 3 MB file.
+    const mod = new CookieSecurityModule();
+    mod._scanLimits = new (require('../src/core/scan-limits').ScanLimits)({ maxFileSize: '8mb', projectRoot: tmp });
+    const r = makeResult();
+    await mod.run(r, { projectRoot: tmp });
+    const ms = Date.now() - t0;
+    assert.strictEqual(fired(r, KW).length, 1, 'only the session cookie fires');
+    assert.ok(ms < 3000, `took ${ms} ms`);
+    console.log(`# perf: ${ms} ms`);
+  });
+
   it('FIRES: a look-alike (Cyrillic) credential prefix', async () => {
     write(tmp, 'g.py', 'resp.set_cookie("\u0455ession_csrf", sid, httponly=False)\n');
     assert.strictEqual(fired(await run(tmp), KW).length, 1);
