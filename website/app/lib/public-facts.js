@@ -19,6 +19,7 @@
 
 const siteStats = require('../data/site-stats.json');
 const { TIERS } = require('./checkout-tiers.ts');
+const { NO_SLOP_GATE_PRODUCT } = require('./no-slop-gate-product');
 
 /** What the hosted free scan really runs: the quick tier minus modules the host refuses to execute (generated: scripts/generate-site-stats.js `hosted.free`). */
 const FREE_SCAN_MODULES = siteStats.hosted.free;
@@ -37,6 +38,13 @@ const REPO_SCAN_TIER_COUNT = ENTRIES.filter((t) => !t.recurring && t.target !== 
 /** Monthly plans in the tier table: Continuous and hosted MCP. */
 const SUBSCRIPTION_TIER_COUNT = ENTRIES.filter((t) => t.recurring).length;
 
+/**
+ * Every monthly plan /pricing lists: the recurring tiers above plus the No-Slop
+ * Gate, which is a subscription with its own product module (ADR-011) and no
+ * row in the tier table. /developers said "2 subscriptions" beside three cards.
+ */
+const SUBSCRIPTION_PLAN_COUNT = SUBSCRIPTION_TIER_COUNT + (NO_SLOP_GATE_PRODUCT ? 1 : 0);
+
 const WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
 
 /** A count as a lower-case word up to ten, digits after. */
@@ -50,5 +58,6 @@ module.exports = {
   CLI_QUICK_SUITE_MODULES,
   REPO_SCAN_TIER_COUNT,
   SUBSCRIPTION_TIER_COUNT,
+  SUBSCRIPTION_PLAN_COUNT,
   countWordOf,
 };

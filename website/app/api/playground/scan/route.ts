@@ -32,7 +32,8 @@ import { trackFunnel } from "@/app/lib/adoption-track";
 import { resolveBaseBranchSha, withoutServerCredential } from "@/app/lib/gluecron-client";
 import { MODULE_CATEGORIES, totalModuleCount } from "@/app/components/howitworks/modules-data";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
-import { createFreeSuiteGuard, freeSuiteLimitWords } from "@/app/lib/free-suite-limit";
+import { createFreeSuiteGuard } from "@/app/lib/free-suite-limit";
+import { visitorLimitBody } from "../limit-body";
 import { customerReason } from "@/app/lib/not-checked-copy";
 import { customerModules } from "@/app/lib/customer-scan-payload";
 
@@ -116,8 +117,8 @@ export async function POST(req: NextRequest) {
   if (!limit.allowed) {
     return NextResponse.json(
       {
-        error: `Too many free scans — wait and try again (${freeSuiteLimitWords()}).`,
-        code: "free_scan_limited",
+        ...visitorLimitBody(),
+        code: "free_scan_limited", // the API's one code for this meaning (api-error.js); the MCP renders its authored sentence from it
         // A number, never free text: the MCP tools render "try again in about N seconds" from it.
         ...(typeof limit.body?.retryAfter === "number" ? { retryAfter: limit.body.retryAfter } : {}),
       },

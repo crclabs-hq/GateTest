@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-23",
+  "updated": "2026-11-24",
   "items": [
     {
       "id": "stripe-live-delayed-payment-events",
@@ -1333,7 +1333,7 @@
       "id": "higgsfield-pro-reconnect-2026-11-16",
       "title": "Reconnect Higgsfield with the Pro account",
       "since": "2026-11-16",
-      "unblocks": "Craig approved Higgsfield for brand imagery and a hero film on 16 Nov. The connected account is the free plan (10 credits) and both image models refused with \"Requires basic plan or higher\".",
+      "unblocks": "Craig approved Higgsfield for brand imagery and a hero film on 16 Nov. The connected account is the free plan (10 credits) and both image models refused with \"Requires basic plan or higher\". Updated 2026-11-24: Craig wants pages that are not flat blue on white; a photographic and atmospheric imagery layer is being built on the design/imagery-system branch, and the dedicated scenes listed in ~/gatetest-backup/design-2026-11-24/HIGGSFIELD-PROMPTS.md need the Pro account to generate.",
       "step": "claude.ai, Settings, Connectors: disconnect Higgsfield and connect it again while signed in to the Pro login.",
       "where": "claude.ai connector settings",
       "priority": 2,
@@ -1869,6 +1869,16 @@
       "done": false
     },
     {
+      "id": "open-sales-switch",
+      "title": "Open the sales switch: set GATETEST_SALES_PAUSED=0 on production",
+      "since": "2026-11-24",
+      "unblocks": "Craig 2026-11-24: \"we are setting this up for customer release ... set this up as though it's live now\". Every page is designed in its on-sale state (prices and buy buttons). Flipping production to GATETEST_SALES_PAUSED=0 is Craig's switch (Boss Rule 3 and 9, money); it must not happen before the prerequisites below have merged and deployed.",
+      "step": "Prerequisites, in order: (1) PR 10213 (sales-state hydration fix) merged and live; (2) PR 10220 (/playground node:fs fix) merged and live; (3) stripe-live-delayed-payment-events done, with one paid purchase on production. Then set GATETEST_SALES_PAUSED=0 in /admin/secrets and confirm /api/platform-status commit equals Merjax main. PR states reported by the lead 2026-11-24, not re-read by the writer.",
+      "where": "gatetest.io/admin/secrets",
+      "priority": 1,
+      "done": false
+    },
+    {
       "id": "ai-key-rejected-2026-11-22",
       "title": "Replace the AI provider key on production: the provider rejects it, so every AI feature on our own key is down",
       "since": "2026-11-22",
@@ -2016,6 +2026,16 @@
       "step": "Decide: (a) owner-scoped only, forever; (b) cross-customer for public-repository origins only; (c) cross-customer after an anonymisation step you approve. Until you answer, only (a) is built.",
       "where": "docs/plans (ADR-033, PR 10095); docs/ROADMAP.md Known Issues 218 and 239",
       "priority": 3,
+      "done": false
+    },
+    {
+      "id": "prod-anthropic-key-rejected",
+      "title": "Replace the AI provider key on production: /api/health/deep reports the AI check down with \"AI provider rejected the key\"",
+      "since": "2026-11-24",
+      "unblocks": "Every server-key AI path is down: review, fix, chat and heal. Measured 2026-11-24 about 00:30Z: production /api/health/deep reports the AI check as down with \"AI provider rejected the key\" (HTTP 401/403 from GET /v1/models). BYOK requests are unaffected.",
+      "step": "Check the key in the Anthropic console, paste a fresh one into /admin/secrets as ANTHROPIC_API_KEY, then restart gatetest-web. Health recovers within about 15 minutes (900 s cache).",
+      "where": "gatetest.io/admin/secrets; the Anthropic console",
+      "priority": 1,
       "done": false
     }
   ]
