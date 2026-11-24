@@ -258,3 +258,41 @@ export async function resolveGithubToken(
     };
   }
 }
+
+export interface RepoInstallationToken {
+  token: string | null;
+  installationId: number | null;
+  error?: string;
+}
+
+/**
+ * The read token for a repository from the App installation that covers it (never the server PAT).
+ * Prefers the installation id the webhook stated; when that is absent or refused, asks GitHub which
+ * installation covers owner/repo. Never throws: no installation reads { token: null, error }.
+ */
+export async function installationTokenForRepo(
+  owner: string,
+  repo: string,
+  installationId?: number | null
+): Promise<RepoInstallationToken> {
+  if (!GATETEST_APP_ID || !process.env.GATETEST_PRIVATE_KEY) {
+    return { token: null, installationId: null, error: "GitHub App credentials are not configured on this server" };
+  }
+  try {
+    if (installationId) {
+      try {
+        return { token: await getInstallationToken(installationId), installationId };
+      } catch {
+        // error-ok: a stale id falls through to the repo lookup below.
+      }
+    }
+    const instRes = await githubApi("GET", `/repos/${owner}/${repo}/installation`, createAppJwt());
+    const id = instRes.status === 200 ? (instRes.data as { id?: number }).id : undefined;
+    if (!id) {
+      return { token: null, installationId: null, error: `the GitHub App is not installed on ${owner}/${repo} (status ${instRes.status})` };
+    }
+    return { token: await getInstallationToken(id), installationId: id };
+  } catch (err) {
+    return { token: null, installationId: null, error: `GitHub App auth failed: ${err instanceof Error ? err.message : "unknown"}` };
+  }
+}
