@@ -53,7 +53,22 @@ const BROWSER_MODULES = [
   "crossBrowser",
 ];
 
-export function availabilityFor(name: string, pretty: string, totalModules: number): Availability {
+/**
+ * Prices are a paid prompt: while sales are not open a page names no price
+ * ("Full ($99), Scan + Fix ($199)" reads "Full, Scan + Fix"). One strip, so the
+ * priced and unpriced wording can never drift apart.
+ */
+export function withoutPrices(a: Availability): Availability {
+  const strip = (x: string) => x.replace(/ \(\$[\d.]+(?:\/mo per org| full report)?\)/g, "");
+  return { ...a, tiers: strip(a.tiers), offer: null };
+}
+
+export function availabilityFor(name: string, pretty: string, totalModules: number, priced = true): Availability {
+  const a = availabilityPriced(name, pretty, totalModules);
+  return priced ? a : withoutPrices(a);
+}
+
+function availabilityPriced(name: string, pretty: string, totalModules: number): Availability {
   const suites = suitesForModule(name);
   if (LICENSED_MODULE_IDS.includes(name)) return licensedAvailability(name, pretty);
   const repoCli = `gatetest --module ${name}`;

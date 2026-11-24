@@ -14,11 +14,11 @@
 
 /** @type {ReadonlyArray<CiHost>} */
 const CI_HOSTS = Object.freeze([
+  require('./gluecron'), // Merjax first (Craig 2026-11-24): the order every listing of hosts follows
   require('./github'),
   require('./gitlab'),
   require('./circleci'),
   require('./bitbucket'),
-  require('./gluecron'),
 ]);
 
 const CI_HOST_IDS = Object.freeze(CI_HOSTS.map((h) => h.id));
