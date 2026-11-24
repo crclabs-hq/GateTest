@@ -9,7 +9,8 @@ import { getProfile } from "./profiles";
 import { Journey } from "./_parts/Journey";
 import { BuiltWithYou } from "./_parts/BuiltWithYou";
 import { EnterpriseBand } from "./_parts/EnterpriseBand";
-import { FcImage } from "./FcImage";
+import { SceneBackdrop } from "../components/visual/SceneBackdrop";
+import { Atmosphere } from "../components/visual/Atmosphere";
 import { NonceScript } from "@/app/lib/seo/NonceScript";
 import { ScanCta, PaidOnly } from "@/app/components/ScanCta";
 import { BuyLink } from "@/app/components/BuyLink";
@@ -20,8 +21,6 @@ import { breadcrumbSchema, collectionPageSchema, withDefaultOgImage } from "@/ap
 // Total live module count — single source of truth, see module-count.ts.
 const MODULE_COUNT = TOTAL_MODULES;
 
-const HERO = "/images/home/hero-1800.webp";
-const HERO_SMALL = "/images/home/hero-960.webp";
 
 const FRAMEWORK_PAGES = [
   { slug: "nextjs", name: "Next.js", note: "App Router, Server Actions, config files" },
@@ -65,10 +64,7 @@ export default function ForIndex() {
       <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(collection) }} />
 
       <header className="fc-hero">
-        <div className="fc-hero-art" aria-hidden="true">
-          <FcImage className="fc-hero-img" small={HERO_SMALL} smallWidth={960} large={HERO} width={1800} height={1007} priority />
-        </div>
-        <div className="fc-hero-scrim" aria-hidden="true" />
+        <SceneBackdrop scene="country" priority side="start" />
         <div className="hm-in fc-hero-in">
           <nav aria-label="Breadcrumb">
             <ol className="fc-crumbs">
@@ -89,7 +85,8 @@ export default function ForIndex() {
         </div>
       </header>
 
-      <section className="fc-sec fc-sec-first" aria-labelledby="fc-countries">
+      <section className="atm-host fc-sec fc-sec-first" aria-labelledby="fc-countries">
+        <Atmosphere variant="grid" />
         <div className="hm-in">
           <h2 id="fc-countries" className="fc-h2 font-display">By country</h2>
           <p className="fc-intro">Each page speaks to teams there: the stacks to start with, a path from first scan to enterprise, and your local rules mapped at the end, each with a link to the regulator or the legislation.</p>
@@ -111,7 +108,8 @@ export default function ForIndex() {
         </div>
       </section>
 
-      <section className="fc-sec" aria-labelledby="fc-stacks">
+      <section className="atm-host fc-sec" aria-labelledby="fc-stacks">
+        <Atmosphere variant="contour" />
         <div className="hm-in">
           <h2 id="fc-stacks" className="fc-h2 font-display">By stack</h2>
           <p className="fc-intro">Framework pages: the same {MODULE_COUNT} modules, framed for the conventions you ship with.</p>
@@ -136,7 +134,8 @@ export default function ForIndex() {
 
       <PaidPlans team="organisation" />
 
-      <section className="fc-sec" aria-labelledby="fc-run">
+      <section className="atm-host fc-sec" aria-labelledby="fc-run">
+        <Atmosphere variant="glow" />
         <div className="hm-in">
           <div className="hm-plate fc-close-plate">
             <h2 id="fc-run" className="fc-h2 font-display">Run a scan on your repo</h2>

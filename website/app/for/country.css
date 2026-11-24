@@ -17,6 +17,7 @@
 
 /* ── hero: the product, with a real scan beside it ── */
 .fc-prod {
+  position: relative; isolation: isolate; overflow: hidden;
   padding: 20px 0 clamp(40px, 5vw, 72px);
   background:
     radial-gradient(900px 520px at 88% 30%, color-mix(in srgb, var(--blue-mark) 26%, transparent) 0, transparent 62%),
@@ -170,3 +171,7 @@
 @media (prefers-reduced-motion: reduce) {
   .fc-faq summary::after { transition: none; }
 }
+
+/* the section atmosphere sits behind each block; its content stays above it */
+.fc-sec { position: relative; }
+.fc-sec > .hm-in, .fc-sec > .fc-in { position: relative; z-index: 1; }

@@ -8,6 +8,8 @@ import {
   getAllCountrySlugs,
   getCountryBySlug,
 } from "../countries";
+import { SceneBackdrop } from "../../components/visual/SceneBackdrop";
+import { Atmosphere } from "../../components/visual/Atmosphere";
 import "../../home.css";
 import "../../home-lower.css";
 import "../country.css";
@@ -115,6 +117,7 @@ export default async function CountryPage({ params }: PageParams) {
       <NonceScript type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(faqSchema(faq)) }} />
 
       <header className="fc-prod">
+        <SceneBackdrop scene="country" priority side="veil" />
         <div className="hm-in">
           <nav aria-label="Breadcrumb">
             <ol className="fc-crumbs">
@@ -163,7 +166,8 @@ export default async function CountryPage({ params }: PageParams) {
       <HomeHeld />
       <Stacks modules={profile.stackModules} note={profile.stackNote} />
 
-      <section className="fc-sec" aria-labelledby="fc-catch">
+      <section className="atm-host fc-sec" aria-labelledby="fc-catch">
+        <Atmosphere variant="grid" />
         <div className="hm-in">
           <h2 id="fc-catch" className="fc-h2 font-display">What it catches</h2>
           <p className="fc-intro">Each check names the file, the line and the rule. Open one to see what it looks for.</p>
@@ -189,7 +193,8 @@ export default async function CountryPage({ params }: PageParams) {
       </HomeWhere>
       <div className="hm-in"><p className="hm-note">Using Merjax? Connect a Merjax repository the same way: <a href={MERJAX_URL} rel="noopener noreferrer">merjax.com</a>.</p></div>
 
-      <section className="fc-sec fc-obl" aria-labelledby="fc-built">
+      <section className="atm-host fc-sec fc-obl" aria-labelledby="fc-built">
+        <Atmosphere variant="contour" />
         <div className="hm-in">
           <details className="fc-built hm-plate">
             <summary id="fc-built">Your obligations, mapped<span className="fc-built-reg">{data.primaryRegulation}</span></summary>
@@ -232,7 +237,8 @@ export default async function CountryPage({ params }: PageParams) {
         </div>
       </section>
 
-      <section className="fc-sec" aria-labelledby="fc-faq">
+      <section className="atm-host fc-sec" aria-labelledby="fc-faq">
+        <Atmosphere variant="glow" />
         <div className="hm-in">
           <h2 id="fc-faq" className="fc-h2 font-display">Questions from {data.name} teams</h2>
           <div className="fc-faq hm-plate">
