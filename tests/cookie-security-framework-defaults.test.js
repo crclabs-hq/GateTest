@@ -159,18 +159,64 @@ describe('cookieSecurity — FastAPI httponly=False on the CSRF double-submit co
     assert.strictEqual(fired(await run(tmp), KW).length, 0);
   });
 
-  it('QUIET: quoted names csrftoken / XSRF-TOKEN and a multi-line call', async () => {
+  it('QUIET: quoted names, a resolved constant, and a multi-line call', async () => {
     write(tmp, 'a.py', [
+      'CSRF_COOKIE = "davenroe_csrf"',
       'response.set_cookie("csrftoken", t, httponly=False)',
       'response.set_cookie("XSRF-TOKEN", t, httponly=False)',
+      'response.set_cookie("csrf_token", t, httponly=False)',
+      'response.set_cookie("app_csrf_token", t, httponly=False)',
+      'response.set_cookie(CSRF_COOKIE, t, httponly=False)',
       'response.set_cookie(',
       '    "davenroe_csrf",',
-      '    t,',
-      '    httponly=False,',
+      '    t, httponly=False,',
       ')',
       '',
     ].join('\n'));
     assert.strictEqual(fired(await run(tmp), KW).length, 0);
+  });
+
+  it('FIRES: the same multi-line shape with a session cookie', async () => {
+    write(tmp, 'a2.py', [
+      'response.set_cookie(',
+      '    "session",',
+      '    t, httponly=False,',
+      ')',
+      '',
+    ].join('\n'));
+    assert.strictEqual(fired(await run(tmp), KW).length, 1);
+  });
+
+  it('FIRES: csrf as one segment of an identifier-like name', async () => {
+    write(tmp, 'e.py', [
+      'resp.set_cookie("csrf_id", sid, httponly=False)',
+      'resp.set_cookie("csrf_user", sid, httponly=False)',
+      'resp.set_cookie("csrf_userid", sid, httponly=False)',
+      'resp.set_cookie("csrf_remember_me", sid, httponly=False)',
+      '',
+    ].join('\n'));
+    assert.strictEqual(fired(await run(tmp), KW).length, 4);
+  });
+
+  it('FIRES: a constant named CSRF that resolves to a session cookie name', async () => {
+    write(tmp, 'f.py', 'CSRF = "sessionid"\nresp.set_cookie(CSRF, sid, httponly=False)\n');
+    assert.strictEqual(fired(await run(tmp), KW).length, 1);
+  });
+
+  it('FIRES: a look-alike (Cyrillic) credential prefix', async () => {
+    write(tmp, 'g.py', 'resp.set_cookie("\u0455ession_csrf", sid, httponly=False)\n');
+    assert.strictEqual(fired(await run(tmp), KW).length, 1);
+  });
+
+  it('FIRES: httponly=False in a separate call after a closed CSRF set_cookie', async () => {
+    write(tmp, 'h.py', [
+      'resp.set_cookie("csrf_token", t, secure=True)',
+      'foo(',
+      '    a,',
+      '    x, httponly=False)',
+      '',
+    ].join('\n'));
+    assert.strictEqual(fired(await run(tmp), KW).length, 1);
   });
 
   it('FIRES: a session, auth or refresh cookie with httponly=False', async () => {

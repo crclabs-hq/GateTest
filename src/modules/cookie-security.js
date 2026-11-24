@@ -201,12 +201,16 @@ const PY_CSRF_HTTPONLY_SETTING = 'CSRF_COOKIE_HTTPONLY';
 
 // A cookie that IS the double-submit CSRF token must be readable by page JS:
 // the client copies it into a request header. The exemption rests on the
-// cookie's own NAME, the first argument of the set_cookie call, read as
-// segments (csrf_token, davenroe_csrf, XSRF-TOKEN, csrfToken). A segment that
-// names a credential (session, auth, refresh, access, jwt, sid, login) cancels
-// it, so `csrf_session` keeps firing, and so does any unrelated name.
+// cookie's own NAME, resolved from the set_cookie call's first argument, and
+// the WHOLE name must be a token-cookie name: csrf, csrftoken, csrf_token,
+// csrf-token, XSRF-TOKEN, csrfToken, or `<prefix>_csrf` / `<prefix>_csrf_token`
+// (and the xsrf spellings). A csrf segment alone proves nothing (`csrf_id`,
+// `csrf_user` are identifiers). A prefix that names a credential (session,
+// auth, refresh, access, jwt, sid, login) cancels it, and any non-ASCII
+// character left after NFKC means no exemption (a look-alike `ѕession_csrf`).
 const PY_SET_COOKIE_OPEN_RE = /\bset_cookie\s*\(/;
 const CREDENTIAL_NAME_SEGMENTS = new Set(['session', 'sess', 'sid', 'auth', 'refresh', 'access', 'jwt', 'login', 'bearer']);
+const CSRF_TOKEN_TAILS = [['csrf'], ['csrftoken'], ['csrf', 'token'], ['xsrf'], ['xsrftoken'], ['xsrf', 'token']];
 
 function nameSegments(name) {
   return String(name)
@@ -216,24 +220,71 @@ function nameSegments(name) {
     .filter(Boolean);
 }
 
-/** True when `name` (an identifier or a quoted cookie name) names a CSRF token cookie only. */
+function endsWithTokenTail(segs) {
+  return CSRF_TOKEN_TAILS.find((tail) => tail.length <= segs.length
+    && tail.every((t, k) => segs[segs.length - tail.length + k] === t));
+}
+
+/** True when `name` (a cookie name literal) is, as a whole, a CSRF token cookie name. */
 function isCsrfCookieName(name) {
-  const segs = nameSegments(name);
-  return segs.some((s) => CSRF_NAME_SEGMENTS.has(s)) && !segs.some((s) => CREDENTIAL_NAME_SEGMENTS.has(s));
+  const norm = String(name).normalize('NFKC');
+  if (/[^\x00-\x7f]/.test(norm)) return false;
+  const segs = nameSegments(norm);
+  const tail = endsWithTokenTail(segs);
+  if (!tail) return false;
+  return !segs.slice(0, segs.length - tail.length).some((s) => CREDENTIAL_NAME_SEGMENTS.has(s));
+}
+
+/** A same-file `NAME = "literal"` assignment; null when absent or ambiguous. */
+function resolveStringConstant(lines, ident) {
+  const re = new RegExp('^\\s*' + ident.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*(?::\\s*[\\w.\\[\\]]+\\s*)?=\\s*(["\'])([^"\']*)\\1\\s*(?:#.*)?$');
+  const found = new Set();
+  for (const line of lines) {
+    const m = re.exec(line);
+    if (m) found.add(m[2]);
+  }
+  return found.size === 1 ? [...found][0] : null;
+}
+
+/** Judge the first argument: a literal, a resolvable constant, or an UPPER_CASE token-named constant. */
+function isCsrfCookieArg(lines, arg) {
+  if (arg.quoted) return isCsrfCookieName(arg.text);
+  const literal = resolveStringConstant(lines, arg.text);
+  if (literal !== null) return isCsrfCookieName(literal);
+  if (!/^[A-Z][A-Z0-9_]*$/.test(arg.text)) return false;
+  const segs = nameSegments(arg.text).filter((s) => s !== 'cookie' && s !== 'name');
+  return segs.length > 0 && isCsrfCookieName(segs.join('_'));
+}
+
+/** Parentheses still open after `text`, from depth 1; strings blanked. 0 means the call closed. */
+function parenDepthAfter(text, depth) {
+  let d = depth;
+  for (const ch of maskSource(text, 'call.py')) {
+    if (ch === '(') d += 1;
+    else if (ch === ')') { d -= 1; if (d <= 0) return 0; }
+  }
+  return d;
 }
 
 /**
- * The first argument of the `set_cookie(` call whose `httponly=False` sits on
- * lines[i] (the call may open up to 8 lines earlier). null when the call
- * cannot be located, so the rule keeps firing.
+ * The first argument of the `set_cookie(` call that is still OPEN where the
+ * `httponly=False` on lines[i] sits (the call may open up to 8 lines earlier):
+ * { quoted, text }, or null when no such call is found, so the rule keeps firing.
  */
 function setCookieFirstArg(lines, i) {
+  const hit = PY_HTTPONLY_KWARG_FALSE_RE.exec(lines[i]);
   for (let k = i; k >= Math.max(0, i - 8); k -= 1) {
     const open = PY_SET_COOKIE_OPEN_RE.exec(lines[k]);
     if (!open) continue;
-    const rest = [lines[k].slice(open.index + open[0].length), ...lines.slice(k + 1, i + 1)].join('\n');
-    const m = /^\s*(?:key\s*=\s*)?(?:(["'])([^"']*)\1|([A-Za-z_][\w.]*))\s*[,)]/.exec(rest);
-    return m ? (m[2] !== undefined ? m[2] : m[3]) : null;
+    const parts = [lines[k].slice(open.index + open[0].length), ...lines.slice(k + 1, i + 1)];
+    if (hit && lines[i][hit.index] === '(') return null; // the kwarg belongs to a nested call
+    if (hit && k === i) parts[0] = lines[i].slice(open.index + open[0].length, hit.index);
+    else if (hit) parts[parts.length - 1] = lines[i].slice(0, hit.index);
+    const rest = parts.join('\n');
+    if (parenDepthAfter(rest, 1) === 0) return null;
+    const m = /^\s*(?:key\s*=\s*)?(?:(["'])([^"']*)\1|([A-Za-z_]\w*))\s*[,)]/.exec(rest);
+    if (!m) return null;
+    return m[2] !== undefined ? { quoted: true, text: m[2] } : { quoted: false, text: m[3] };
   }
   return null;
 }
@@ -722,8 +773,8 @@ class CookieSecurityModule extends BaseModule {
       if (PY_HTTPONLY_KWARG_FALSE_RE.test(codeLine)) {
         // The CSRF double-submit cookie is meant to be read by page JS; only
         // this httponly rule is exempted, and only by the cookie's own name.
-        const cookieName = setCookieFirstArg(lines, i);
-        if (cookieName !== null && isCsrfCookieName(cookieName)) continue;
+        const cookieArg = setCookieFirstArg(lines, i);
+        if (cookieArg !== null && isCsrfCookieArg(lines, cookieArg)) continue;
         result.addCheck(`cookie-sec:py-fastapi-httponly-false:${rel}:${i + 1}`, false, {
           severity: errSev,
           message: `\`httponly=False\` on a Response.set_cookie / Starlette cookie — readable from JS.${defaultsNote}`,
