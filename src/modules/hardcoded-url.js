@@ -124,7 +124,43 @@ const DEV_GUARD_RE = /\bprocess\.env\.NODE_ENV\s*(?:===|!==|==|!=)\s*['"`](?:dev
 //     (prisma apps/lsp-playground/src/cli.ts:256-257) — a server announcing where it is listening
 //   WHATWG parse base     — `new URL(req.url, 'http://localhost')`, `location.href || 'http://localhost'`: the host is discarded
 //     (prisma apps/lsp-playground/src/cli.ts:15 → :30)
-const ENV_TERNARY_RE = /\bprocess\.env\.[A-Z_][A-Z0-9_]*\s*\?[^;]*?:\s*['"`]$/;
+const ENV_TERNARY_RE = /\b(?:process\.)?env\.[A-Z_][A-Z0-9_]*\s*\?[^;]*?:\s*['"`]$/;
+// A ternary on an env read whose OTHER branch is the loopback: `env.VERCEL_ENV === "production" ? "https://…" : "http://localhost:3000"`.
+// The loopback is the non-production arm. The comparison is read on the masked text (string contents blanked).
+const ENV_COMPARE_TERNARY_RE = /\b(?:process\.)?env\.[A-Z_][A-Z0-9_]*\s*(?:===|!==|==|!=)[^;?]*\?[^;]*?:\s*['"`]$/;
+// `socketPath ? 'http://localhost' : …` — the host is a dummy base for a Unix-socket request (axios lib/adapters/http.js).
+const SOCKET_BASE_RE = /\bsocket(?:Path)?\s*\?\s*['"`]$/;
+// Writing the address into a `.env` file: `fs.writeFileSync('.env', `URL=http://localhost:3000`)` is a setup script producing dev config.
+const ENV_WRITE_CALL_RE = /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|outputFile|outputFileSync)\s*\(\s*[^,)]*\.env\b/;
+
+/** Is line `i` inside the argument list of a call that writes a `.env*` file? (raw lines find the call; masked text counts parens) */
+function isInsideEnvFileWrite(lines, masked, i, pos) {
+  for (let s = i; s >= Math.max(0, i - 12); s -= 1) {
+    const hit = ENV_WRITE_CALL_RE.exec(lines.slice(s, s + 3).join('\n'));
+    if (!hit || hit.index >= lines[s].length) continue;
+    let depth = 0;
+    let closed = false;
+    for (let l = s; l <= i && !closed; l += 1) {
+      const text = masked[l] || '';
+      const from = l === s ? hit.index + hit[0].indexOf('(') : 0;
+      const to = l === i ? pos : text.length;
+      for (let c = from; c < to && !closed; c += 1) {
+        if (text[c] === '(') depth += 1;
+        else if (text[c] === ')') { depth -= 1; if (depth === 0) closed = true; }
+      }
+    }
+    if (!closed) return true;
+  }
+  return false;
+}
+
+/** `let URL = "http://localhost:9000"; if (process.env.X) URL = …` — a dev default the code overrides from the environment. */
+function isLetOverriddenFromEnv(before, maskedAll) {
+  const d = /\b(?:let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*string\s*)?=\s*['"`]$/.exec(before);
+  if (!d) return false;
+  const n = d[1].replace(/\$/g, '\\$');
+  return new RegExp(String.raw`\bif\s*\([^)]*\benv\b[^)]*\)\s*\{?\s*${n}\s*=[^=]`).test(maskedAll);
+}
 const SCHEMA_DEFAULT_RE = /\.(?:default|devDefault|catch)\s*\(\s*['"`]$|\bdevDefault\s*:\s*['"`]$/;
 const LISTEN_RE = /\.listen\s*\(/;
 const BARE_LOCALHOST_RE = /^https?:\/\/localhost\/?['"`]/i;
@@ -395,9 +431,7 @@ function isConfigDerived(before, maskedContent) {
 // `deps.env["X"]` (an injected env), `env.X`, `ctx.env.X`, `Deno.env.get("X")`
 // (Python's `os.environ.get("X", "…")` is not a JS/TS file, so never scanned).
 const ENV_BRACKET_FALLBACK_RE = /(?<![\w$])(?:[A-Za-z_$][\w$]*\s*\??\.\s*)*env\s*(?:\?\.)?\s*(?:\[\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\]|\??\.\s*get\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)|\??\.\s*[A-Z][A-Z0-9_]*)\s*(?:\|\||\?\?)\s*['"`]$/;
-// An env value that is shipped to browsers, read on the same expression as the
-// fallback: its localhost default reaches every visitor, so it is a leak.
-const PUBLIC_ENV_FALLBACK_RE = /\b(?:NEXT_PUBLIC|NUXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC|GATSBY|PUBLIC)_[A-Z0-9_]*['"`]?\s*\]?\s*\)?\s*(?:\|\||\?\?)\s*['"`]$/;
+// A public env name (`NEXT_PUBLIC_*`) is an env read like any other; only a client-bundle FILE keeps its fallback a leak.
 // The exemption is for code that is CLEARLY server-side; everything else keeps
 // the error (a browser-shipped localhost default reaches every visitor).
 // Server-side means: a .ts/.js/.mjs/.cjs file (never .tsx/.jsx), outside the
@@ -503,7 +537,6 @@ function constantIsEnvFallback(name, source) {
 }
 
 function isLoopbackEnvOverride(rawBefore, rawSource) {
-  if (PUBLIC_ENV_FALLBACK_RE.test(rawBefore) || PUBLIC_ENV_FALLBACK_RE.test(stripTypeTail(rawBefore))) return false;
   const source = stripComments(rawSource);
   if (ENV_BRACKET_FALLBACK_RE.test(rawBefore)) return true;
   const h = ENV_HELPER_CALL_RE.exec(rawBefore);
@@ -661,7 +694,8 @@ class HardcodedUrlModule extends BaseModule {
         // Env-fallback: `process.env.X || "http://localhost..."` is
         // explicitly the "use env in prod, localhost in dev" pattern.
         // A public (browser-shipped) env name, or a client-bundle file, keeps it a leak.
-        const shipsToBrowser = clientFile || [line.slice(Math.max(0, m.index - 120), m.index), stripTypeTail(line.slice(Math.max(0, m.index - 120), m.index))].some((w) => PUBLIC_ENV_FALLBACK_RE.test(w));
+        // A public env name (`NEXT_PUBLIC_*`) is still an env read: the fallback only applies when the variable is unset at build time, so it is the same dev default as any other env fallback (holdout 2026-11-24). Only a client-bundle FILE keeps it a leak.
+        const shipsToBrowser = clientFile;
         // Only a LOOPBACK default is exempt: an RFC1918 / internal-host literal
         // behind `??` still points at somebody's network and keeps firing.
         const loopbackHost = LOCALHOST_RE.test(host);
@@ -675,6 +709,8 @@ class HardcodedUrlModule extends BaseModule {
         // `fetch("http://localhost/…", { unix: SOCKET })` never dials that host.
         if (isUnixSocketCall(before, masked, i, m.index)) continue;
         if (ENV_TERNARY_RE.test(windowBefore)) continue;
+        if (loopbackHost && !billingFallback && (ENV_COMPARE_TERNARY_RE.test(windowBefore) || SOCKET_BASE_RE.test(before))) continue;
+        if (loopbackHost && !billingFallback && !offRecord && (isInsideEnvFileWrite(lines, masked, i, m.index) || isLetOverriddenFromEnv(before, maskedAll))) continue;
         if (SCHEMA_DEFAULT_RE.test(before)) continue;
         if (LISTEN_RE.test(windowBefore)) continue;
         if (BARE_LOCALHOST_RE.test(line.slice(m.index)) && isUrlParseBase(line, before, masked.join('\n'))) continue;

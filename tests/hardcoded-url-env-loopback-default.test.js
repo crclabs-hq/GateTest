@@ -34,9 +34,11 @@ describe('hardcodedUrl: loopback fallback of a server-side env read is not a lea
   it('FIRES: a bare fetch to localhost', async () => {
     assert.deepStrictEqual(await severities('server/x.ts', 'export const r = () => fetch("http://localhost:3000/api");\n'), ['error']);
   });
-  it('FIRES: a NEXT_PUBLIC_* fallback ships to browsers', async () => {
-    assert.deepStrictEqual(await severities('server/y.ts', 'export const a = process.env.NEXT_PUBLIC_API || "http://localhost:3000";\n'), ['error']);
-    assert.deepStrictEqual(await severities('server/z.ts', 'export const a = process.env["NEXT_PUBLIC_API"] || "http://localhost:3000";\n'), ['error']);
+  it('QUIET: a NEXT_PUBLIC_* fallback in a server-side file is an env fallback (holdout 2026-11-24)', async () => {
+    assert.deepStrictEqual(await severities('server/y.ts', 'export const a = process.env.NEXT_PUBLIC_API || "http://localhost:3000";\n'), []);
+    notError(await severities('server/z.ts', 'export const a = process.env["NEXT_PUBLIC_API"] || "http://localhost:3000";\n'));
+    // control: the same public fallback in a client-bundle file keeps firing
+    assert.deepStrictEqual(await severities('components/P.tsx', 'export const a = process.env.NEXT_PUBLIC_API || "http://localhost:3000";\n'), ['error']);
   });
   it('FIRES: a client-bundle path even with an env fallback', async () => {
     assert.deepStrictEqual(await severities('components/Foo.tsx', 'export const a = process.env.API_URL || "http://localhost:3000";\n'), ['error']);
