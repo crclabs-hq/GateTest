@@ -35,7 +35,13 @@
 /* wash: copy on the left and a glass plate on the right, so the whole picture sits under a veil */
 .scn-scrim[data-side="wash"] {
   background:
-    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 86%, transparent) 36%, color-mix(in srgb, var(--ground-deep) 76%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 68%, transparent) 100%),
+    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 92%, transparent) 36%, color-mix(in srgb, var(--ground-deep) 90%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 88%, transparent) 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 55%, transparent) 0, transparent 22%);
+}
+/* veil: the flagship hero, where the picture is the point; the glass plate carries its own legibility, the copy side stays heavy */
+.scn-scrim[data-side="veil"] {
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--ground-deep) 94%, transparent) 0, color-mix(in srgb, var(--ground-deep) 80%, transparent) 34%, color-mix(in srgb, var(--ground-deep) 60%, transparent) 68%, color-mix(in srgb, var(--ground-deep) 52%, transparent) 100%),
     linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 55%, transparent) 0, transparent 22%);
 }
 /* veil: the flagship hero, where the picture is the point; the glass plate carries its own legibility, the copy side stays heavy */
@@ -51,7 +57,7 @@
 /* a phone has no empty side: the whole picture sits under the copy */
 @media (max-width: 800px) {
   .scn-scrim[data-side] {
-    background: linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 76%, transparent) 0, color-mix(in srgb, var(--ground-deep) 70%, transparent) 55%, color-mix(in srgb, var(--ground-deep) 86%, transparent) 100%);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--ground-deep) 84%, transparent) 0, color-mix(in srgb, var(--ground-deep) 80%, transparent) 55%, color-mix(in srgb, var(--ground-deep) 90%, transparent) 100%);
   }
 }
 /* the foot melts into the next band's ground, so there is no hard seam */
@@ -77,13 +83,13 @@
 
 .atm[data-v="glow"]::before {
   background:
-    radial-gradient(900px 520px at 85% 8%, color-mix(in srgb, var(--blue-mark) 20%, transparent) 0, transparent 66%),
-    radial-gradient(720px 460px at 4% 92%, color-mix(in srgb, var(--blue) 16%, transparent) 0, transparent 66%),
-    radial-gradient(1200px 300px at 50% 100%, color-mix(in srgb, var(--sky) 6%, transparent) 0, transparent 70%);
+    radial-gradient(900px 520px at 85% 8%, color-mix(in srgb, var(--blue-mark) 12%, transparent) 0, transparent 66%),
+    radial-gradient(720px 460px at 4% 92%, color-mix(in srgb, var(--blue) 10%, transparent) 0, transparent 66%),
+    radial-gradient(1200px 300px at 50% 100%, color-mix(in srgb, var(--sky) 4%, transparent) 0, transparent 70%);
 }
 .atm[data-v="grid"]::before {
   background:
-    radial-gradient(900px 520px at 80% 0%, color-mix(in srgb, var(--blue-mark) 18%, transparent) 0, transparent 66%),
+    radial-gradient(900px 520px at 80% 0%, color-mix(in srgb, var(--blue-mark) 11%, transparent) 0, transparent 66%),
     linear-gradient(color-mix(in srgb, var(--sky) 6%, transparent) 1px, transparent 1px) 0 0 / 64px 64px,
     linear-gradient(90deg, color-mix(in srgb, var(--sky) 6%, transparent) 1px, transparent 1px) 0 0 / 64px 64px;
   -webkit-mask-image: radial-gradient(ellipse 90% 80% at 60% 20%, var(--ink) 0, transparent 100%);
@@ -91,15 +97,15 @@
 }
 .atm[data-v="contour"]::before {
   background:
-    radial-gradient(800px 480px at 90% 20%, color-mix(in srgb, var(--blue-mark) 22%, transparent) 0, transparent 64%),
-    repeating-radial-gradient(circle at 92% 18%, transparent 0 46px, color-mix(in srgb, var(--sky) 7%, transparent) 46px 47px);
+    radial-gradient(800px 480px at 90% 20%, color-mix(in srgb, var(--blue-mark) 13%, transparent) 0, transparent 64%),
+    repeating-radial-gradient(circle at 92% 18%, transparent 0 46px, color-mix(in srgb, var(--sky) 4%, transparent) 46px 47px);
   -webkit-mask-image: linear-gradient(270deg, var(--ink) 0, transparent 85%);
   mask-image: linear-gradient(270deg, var(--ink) 0, transparent 85%);
 }
 .atm[data-v="streaks"]::before {
   background:
-    radial-gradient(900px 480px at 15% 0%, color-mix(in srgb, var(--blue-mark) 18%, transparent) 0, transparent 64%),
-    radial-gradient(700px 420px at 100% 100%, color-mix(in srgb, var(--blue) 18%, transparent) 0, transparent 64%);
+    radial-gradient(900px 480px at 15% 0%, color-mix(in srgb, var(--blue-mark) 11%, transparent) 0, transparent 64%),
+    radial-gradient(700px 420px at 100% 100%, color-mix(in srgb, var(--blue) 11%, transparent) 0, transparent 64%);
 }
 /* streaks: two thin lit lines crossing the section at a slant, drifting slowly */
 .atm[data-v="streaks"]::after {
