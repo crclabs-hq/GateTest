@@ -235,7 +235,7 @@ describe('heroTargetFor: Merjax first, GitHub unchanged', () => {
   });
 
   it('a malformed Merjax address starts nothing and says why', () => {
-    for (const input of ['merjax.com/ccantynz', 'merjax.com/a/b/c', 'https://merjax.com/a b/c']) {
+    for (const input of ['merjax.com/a', 'merjax.com/ccantynz', 'merjax.com/a/b/c', 'https://merjax.com/a b/c']) {
       const t = heroTargetFor(input, 'merjax');
       assert.equal(t.kind, 'invalid', input);
       assert.ok(t.reason.length > 0 && !('href' in t));
