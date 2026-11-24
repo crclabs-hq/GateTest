@@ -36,7 +36,7 @@ describe('the handler registry', () => {
   });
 
   it('has one empty-or-declared list per owner', () => {
-    assert.deepEqual(Object.keys(registry.OWNERS).sort(), []);
+    assert.deepEqual(Object.keys(registry.OWNERS).sort(), ['scans']);
     for (const o of Object.keys(registry.OWNERS)) assert.ok(fs.existsSync(path.join(WEB, 'app/lib/control/jobs', `${o}.ts`)));
   });
 
