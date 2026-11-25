@@ -14,13 +14,13 @@ name: Answer keys — Nightly
 # not be fetched, verified or scanned is NOT CHECKED and the run is red on
 # purpose), a non-judging evidence upload, and a verdict step. Facts it relies
 # on (as precision.yml's header measured them): a step is capped at 30 minutes
-# on Gluecron's shared pool, dispatch inputs arrive as INPUT_<NAME>, workflow
+# on Merjax's shared pool, dispatch inputs arrive as INPUT_<NAME>, workflow
 # env is dropped (so GATETEST_NO_TELEMETRY is exported in the step), no secrets.
 # Measured locally 2026-11-25: the three datasets scan in under a minute each
 # once fetched; the fetch is ~80 MB (BenchmarkJava) and is cached per pinned
 # SHA in GATETEST_ANSWER_KEY_DIR.
 #
-# Registration: Gluecron registers a cron by reading this file on a push that
+# Registration: Merjax registers a cron by reading this file on a push that
 # touches it (docs/ops/off-github.md, the precision.yml re-sync note). Whether
 # the schedule registers is NOT verified until the first scheduled run exists.
 
