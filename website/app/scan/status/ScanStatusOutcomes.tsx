@@ -3,9 +3,11 @@
 import Link from "next/link";
 import { StateGlyph } from "@/app/components/StateGlyph";
 import { ReportNote } from "@/app/components/report/VerdictHero";
+import { moduleLabel } from "@/app/lib/module-label";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { customerFailure, customerFixError, customerReason } from "@/app/lib/not-checked-copy";
-import type { FixResult, ScanParams, ScanResult } from "./scan-state";
+import NewScanLink from "@/app/components/NewScanLink";
+import { hasPaidSession, type FixResult, type ScanParams, type ScanResult } from "./scan-state";
 
 /** The fix run's result: pull request opened, budget reached, or could not complete. */
 export function FixResultPanel({ fixResult, fixing, runFix }: { fixResult: FixResult | null; fixing: boolean; runFix: () => void }) {
@@ -65,7 +67,7 @@ export function FixResultPanel({ fixResult, fixing, runFix }: { fixResult: FixRe
           <p className="font-medium !mb-1">{fixResult.refusedFindings.length} selected item{fixResult.refusedFindings.length > 1 ? "s were" : " was"} not part of the scan you paid for, so {fixResult.refusedFindings.length > 1 ? "they were" : "it was"} skipped:</p>
           <ul className="mt-1 space-y-1 pl-4 list-disc break-words">
             {fixResult.refusedFindings.slice(0, 10).map((r, i) => (
-              <li key={i}>{r.id ? r.id : `${r.file || "(no file)"}${r.line ? `:${r.line}` : ""}${r.module ? ` (${r.module})` : ""}`}</li>
+              <li key={i}>{r.id ? r.id : `${r.file || "(no file)"}${r.line ? `:${r.line}` : ""}${r.module ? ` (${moduleLabel(r.module)})` : ""}`}</li>
             ))}
           </ul>
         </div>
@@ -87,7 +89,7 @@ export function EndStatePanels({ isExpired, isFailed, scanResult, params, onReru
         <p className="cp-state-top"><StateGlyph state="notChecked" label="Nothing ran" /></p>
         <h2>{scanResult?.error ? customerFailure(scanResult.error) : "This checkout session expired."}</h2>
         <p>Checkout was not completed. Start a new scan when you&apos;re ready.</p>
-        <div className="cp-acts"><Link href="/#pricing" className="btn-primary rp-btn">Start New Scan</Link></div>
+        <div className="cp-acts"><NewScanLink className="btn-primary rp-btn">Start New Scan</NewScanLink></div>
       </section>
     )}
 
@@ -100,19 +102,21 @@ export function EndStatePanels({ isExpired, isFailed, scanResult, params, onReru
         <p className="cp-state-top"><StateGlyph state="failed" label="Failed to run" /></p>
         <h2>{scanResult?.error ? customerFailure(scanResult.error) : "Scan failed"}</h2>
         <p>
-          Your payment is safe — a failed run is never charged twice. Re-run it now, or{" "}
+          {hasPaidSession(params.id)
+            ? "Your payment is safe — a failed run is never charged twice. Re-run it now, or "
+            : "Nothing was charged for this scan. Re-run it now, or "}
           <a
             href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(`Scan failed — session ${params.id || "unknown"}`)}&body=${encodeURIComponent(`Repo: ${params.repo || "?"}\nTier: ${params.tier || "?"}\nSession: ${params.id || "?"}\nError: ${scanResult?.error || "?"}`)}`}
           >
             email support with this session
-          </a>{" "}
-          for a manual re-run or a credit.
+          </a>
+          {hasPaidSession(params.id) ? " for a manual re-run or a credit." : "."}
         </p>
         <div className="cp-acts">
           {params.repo && params.id ? (
             <button type="button" className="btn-primary rp-btn" onClick={onRerun}>Re-run this scan</button>
           ) : (
-            <Link href="/#pricing" className="btn-primary rp-btn">Start a new scan</Link>
+            <NewScanLink className="btn-primary rp-btn">Start a new scan</NewScanLink>
           )}
           <Link href="/" className="btn-secondary rp-btn">Back to GateTest</Link>
         </div>
