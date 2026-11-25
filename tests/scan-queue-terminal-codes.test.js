@@ -13,7 +13,7 @@ const queue = require('../website/app/lib/scan-queue-store');
 function load(treeError) {
   return loadTsTree('app/lib/scan-executor.ts', {
     './db': { getDb: () => { throw new Error('no database in this test'); } },
-    './gluecron-client': {
+    './gluecron-client': {  // retired-ok: compatibility identifier
       loadRepoFiles: async () => { throw treeError; },
       loadGitlabRepoFiles: async () => { throw new Error('not used'); },
       resolveRepoAuth: async () => ({ token: '', source: 'none' }),

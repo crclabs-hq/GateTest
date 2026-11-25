@@ -315,19 +315,50 @@ describe('web-scan-share.js — reportUrl', () => {
     try { assert.equal(share.decodeShareData(old), null); } finally { Date.now = realNow; }
   });
 
+  // web-scan-share.js compacts a result whose signed token is too long for our own server. The signer main ships now trims
+  // to its own 1800-character budget first (the real-signer test below), so the module's own fallback is exercised with a
+  // plain signer here: the same payload and the same assertions as before the signer changed.
+  function shareWithPlainSigner() {
+    const wp = require.resolve('../website/app/lib/web-scan-share');
+    const tp = require.resolve('../website/app/lib/share-token');
+    const savedShare = require.cache[wp];
+    const real = require.cache[tp].exports;
+    require.cache[tp].exports = {
+      ...real,
+      signShare: (r) => Buffer.from(JSON.stringify(r)).toString('base64url'),
+      verifyShare: (t) => { try { return { result: JSON.parse(Buffer.from(t, 'base64url').toString('utf8')) }; } catch { return { error: 'invalid' }; } },
+    };
+    delete require.cache[wp];
+    try { return require(wp); } finally { require.cache[tp].exports = real; delete require.cache[wp]; if (savedShare) require.cache[wp] = savedShare; }
+  }
+
   it('a full report too long for our own server is compacted, not handed out unusable', () => {
+    const share = shareWithPlainSigner(); // shadows the real-signer module for this test
     const big = {
       scanId: 'scn_big',
       healthScore: { score: 40, grade: 'F', summary: 's' },
-      // Incompressible bodies: the share signer deflates the result, so a repeated character would fit without ever reaching the compact path.
+      findings: Array.from({ length: 40 }, (_, i) => ({ title: `finding ${i}`, module: 'seo', body: 'x'.repeat(600) })),
+      moduleChecks: [{ module: 'seo', checks: Array.from({ length: 200 }, (_, i) => ({ name: `c${i}` })) }],
+    };
+    const url = share.buildReportUrl(big, 'https://gatetest.example');
+    assert.ok(url.length <= share.MAX_REPORT_URL_LENGTH, `${url.length} chars`);
+    const restored = share.decodeShareData(url.split('?s=')[1].split('&')[0]);
+    assert.equal(restored.findings.length, 40, 'every finding title survives');
+    assert.equal(restored.findings[0].body, '');
+    assert.equal(restored.healthScore.grade, 'F');
+  });
+
+  it('with the real signer a large result is trimmed to its token budget: the link still verifies on its own surface and says it was cut', () => {
+    const big = {
+      scanId: 'scn_big',
+      healthScore: { score: 40, grade: 'F', summary: 's' },
+      // Incompressible bodies: the signer deflates the result, so a repeated character would fit without reaching the cut.
       findings: Array.from({ length: 40 }, (_, i) => ({ title: `finding ${i}`, module: 'seo', body: require('node:crypto').randomBytes(300).toString('hex') })),
       moduleChecks: [{ module: 'seo', checks: Array.from({ length: 200 }, (_, i) => ({ name: `c${i}` })) }],
     };
     const url = share.buildReportUrl(big, 'https://gatetest.example');
     assert.ok(url.length <= share.MAX_REPORT_URL_LENGTH, `${url.length} chars`);
     const restored = share.decodeShareData(url.split('?s=')[1].split('&')[0]);
-    // The signer (lib/share-token.js, lib/share-view.js) keeps the token under its own budget and says when it cut: the old
-    // contract (all 40 titles survive, bodies emptied) is gone, so the link is pinned by what it still guarantees.
     assert.ok(restored, 'a compacted link still verifies on its own surface (the surface stamp survives the headline-only form)');
     assert.equal(restored.shareSurface, 'web');
     assert.equal(restored.healthScore.grade, 'F');

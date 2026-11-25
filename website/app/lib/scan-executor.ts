@@ -536,7 +536,7 @@ export async function runScan(
     }
     // Two of the host-ping outcomes are curated sentences about the customer's own repository; the rest
     // ("No Merjax token configured (MERJAX_API_TOKEN ...)") name our configuration and become the closed sentence.
-    const curated = typeof auth.error === "string" && /^(repository not found on (?:Merjax|Gluecron) \(check the owner and name\)|The git host rejected the credential supplied for \S+ \(HTTP \d{3}\))/.test(auth.error);
+    const curated = typeof auth.error === "string" && /^(repository not found on (?:Merjax|Gluecron) \(check the owner and name\)|The git host rejected the credential supplied for \S+ \(HTTP \d{3}\))/.test(auth.error);  // retired-ok: the host still says its old name in this sentence
     if (curated) return emptyResult(startTime, `Cannot access repository ${owner}/${repo}: ${auth.error}`, auth.source);
     return failureResult(startTime, `Cannot access repository ${owner}/${repo}: `, auth.error || "Merjax could not be read", auth.source, { owner, repo });
   }

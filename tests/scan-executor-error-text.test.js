@@ -21,7 +21,7 @@ const FILES = { paths: ['package.json'], fileContents: [{ path: 'package.json', 
 function load({ treeError, authError } = {}) {
   return loadTsTree('app/lib/scan-executor.ts', {
     './db': { getDb: () => { throw new Error('no database in this test'); } },
-    './gluecron-client': {
+    './gluecron-client': {  // retired-ok: compatibility identifier
       loadRepoFiles: async () => { if (treeError) throw treeError; return FILES; },
       loadGitlabRepoFiles: async () => { throw new Error('not used'); },
       resolveRepoAuth: async () => ({ token: '', source: 'none', ...(authError ? { error: authError } : {}) }),
@@ -61,13 +61,13 @@ describe('scan-executor: no raw cause in result.error', () => {
     assert.match(res.error, /repository not found \(check the owner and name\)/);
   });
 
-  it('a Gluecron job with no token configured does not name our environment variables; a curated not-found does keep its sentence', async () => {
-    const leak = 'No Merjax token configured (MERJAX_API_TOKEN; GLUECRON_API_TOKEN still works); this repository is hosted on Merjax and is never read from another host.';
-    const a = await load({ authError: leak }).runScan('https://gluecron.com/o/r', 'quick', {});
-    assert.doesNotMatch(a.error, /MERJAX_API_TOKEN|GLUECRON_API_TOKEN/);
+  it('a Gluecron job with no token configured does not name our environment variables; a curated not-found does keep its sentence', async () => {  // retired-ok: compatibility identifier
+    const leak = 'No Merjax token configured (MERJAX_API_TOKEN; GLUECRON_API_TOKEN still works); this repository is hosted on Merjax and is never read from another host.';  // retired-ok: compatibility identifier
+    const a = await load({ authError: leak }).runScan('https://gluecron.com/o/r', 'quick', {});  // retired-ok: compatibility identifier
+    assert.doesNotMatch(a.error, /MERJAX_API_TOKEN|GLUECRON_API_TOKEN/);  // retired-ok: compatibility identifier
     assert.ok(scanError.isScanErrorCode(a.errorCode));
-    const b = await load({ authError: 'repository not found on Gluecron (check the owner and name): o/r' }).runScan('https://gluecron.com/o/r', 'quick', {});
-    assert.match(b.error, /repository not found on Gluecron \(check the owner and name\): o\/r/);
+    const b = await load({ authError: 'repository not found on Gluecron (check the owner and name): o/r' }).runScan('https://gluecron.com/o/r', 'quick', {});  // retired-ok: compatibility identifier
+    assert.match(b.error, /repository not found on Gluecron \(check the owner and name\): o\/r/);  // retired-ok: compatibility identifier
   });
 
   it('the paid-job crash path (executePaidScan) builds its result from the closed sentence, never err.message', () => {
@@ -86,7 +86,7 @@ describe('scan-executor: no raw cause in result.error', () => {
 });
 
 describe('typed git-host read failures: the curated sentence stays, the raw network detail never reaches the result', () => {
-  const { GitHostReadError } = loadTsTree('app/lib/gluecron-client.ts', { './db': { getDb: () => { throw new Error('no database'); } } });
+  const { GitHostReadError } = loadTsTree('app/lib/gluecron-client.ts', { './db': { getDb: () => { throw new Error('no database'); } } });  // retired-ok: compatibility identifier
   const ADDR = /10\.0\.1\.1|db\.internal|upstream/;
   for (const [kind, status, detail, expect] of [
     ['unreachable', 0, 'connect ECONNREFUSED 10.0.1.1:443 db.internal', /could not be reached while reading acme\/app \(network error\)/],
@@ -119,7 +119,7 @@ describe('consumers of result.error: the retry rule reads the code, the text rul
   });
   it('no consumer parses the old "Scan crashed:" / raw text (grep of website/app and lib)', () => {
     const root = path.join(__dirname, '..');
-    for (const rel of ['website/app/lib/scan-worker.js', 'website/app/lib/gate-verdict.js', 'website/app/lib/gluecron-callback.js', 'website/app/api/playground/scan/route.ts', 'website/app/api/v1/scan/route.ts']) {
+    for (const rel of ['website/app/lib/scan-worker.js', 'website/app/lib/gate-verdict.js', 'website/app/lib/gluecron-callback.js', 'website/app/api/playground/scan/route.ts', 'website/app/api/v1/scan/route.ts']) {  // retired-ok: compatibility identifier
       const src = fs.readFileSync(path.join(root, rel), 'utf8');
       assert.doesNotMatch(src, /Scan crashed|\.error\.(?:match|test|includes|startsWith)|error\)?\.match\(/, rel);
     }
@@ -133,7 +133,7 @@ describe('POST /api/playground/scan with a throwing engine: the payload carries 
       'next/server': { NextResponse: { json: (body, init) => ({ status: (init && init.status) || 200, body }) } },
       '@/app/lib/scan-executor': { runScan },
       '@/app/lib/adoption-track': { trackFunnel: async () => {} },
-      '@/app/lib/gluecron-client': { resolveBaseBranchSha: async () => ({ sha: null, defaultBranch: '', source: 'none', reason: 'x' }), withoutServerCredential: async (_h, _t, fn) => fn() },
+      '@/app/lib/gluecron-client': { resolveBaseBranchSha: async () => ({ sha: null, defaultBranch: '', source: 'none', reason: 'x' }), withoutServerCredential: async (_h, _t, fn) => fn() },  // retired-ok: compatibility identifier
       '@/app/components/howitworks/modules-data': { MODULE_CATEGORIES: [], totalModuleCount: () => 125 },
       '@/app/lib/preview-finding': { freeSuiteResultFindings: () => [] },
       '@/app/lib/free-suite-limit': { createFreeSuiteGuard: () => async () => ({ allowed: true }), freeSuiteLimitWords: () => 'x' },

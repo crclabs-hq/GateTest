@@ -14,7 +14,7 @@ Free health check from wp-admin: security, performance, accessibility and SEO is
 
 **GateTest Health Check** runs the gatetest.io WordPress audit against your site from the **Tools → GateTest** page and shows the result in plain language. No account, no API key, no charge.
 
-It is an **audit layer**: it tells you what is wrong, where, and how to fix it. It sits beside your firewall, SEO and caching plugins and does not replace them. The audit suite has 31 modules; the report lists every module that could not run on your site and why, so a partial result is never shown as a clean one.
+It is an **audit layer**: it tells you what is wrong, where, and how to fix it. It sits beside your firewall, SEO and caching plugins and does not replace them. The audit suite has 30 modules; the report lists every module that could not run on your site and why, so a partial result is never shown as a clean one.
 
 = What it checks =
 
