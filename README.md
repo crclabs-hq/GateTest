@@ -4,10 +4,6 @@
 
 **AI-powered code quality. Pay per scan via Stripe.**
 
-<!-- Our own live GateTest grade — the flagship example of the embeddable
-     badge at /badge/:owner/:repo (dynamic SVG, cached 5 min, "not scanned"
-     fallback when no scan is on record yet — see website/app/badge). -->
-[![GateTest](https://gatetest.io/badge/crclabs-hq/GateTest)](https://gatetest.io)
 [![npm](https://img.shields.io/npm/v/@gatetest/cli.svg)](https://www.npmjs.com/package/@gatetest/cli)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Modules](https://img.shields.io/badge/modules-125-purple.svg)](#what-it-replaces)

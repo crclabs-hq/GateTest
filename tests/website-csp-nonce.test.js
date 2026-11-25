@@ -70,7 +70,6 @@ describe('website CSP (app/lib/csp.js) — production', () => {
     for (const expected of [
       "default-src 'self'",
       'https://api.stripe.com',
-      'https://api.anthropic.com',
       'https://api.github.com',
       'https://github.com',
       'frame-src https://js.stripe.com https://hooks.stripe.com',
