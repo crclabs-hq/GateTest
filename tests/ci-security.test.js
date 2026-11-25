@@ -915,7 +915,9 @@ describe('CiSecurityModule — inputs.* injection and address-named echo (KI 187
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ci-')); });
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
   const hits = (r, rule) => r.checks.filter((c) => !c.passed && c.name.startsWith(`ci-security:${rule}:`)).map((c) => Number(c.name.split(':').pop()));
-  const wf = (steps) => ['on: workflow_dispatch', 'jobs:', '  j:', '    runs-on: ubuntu-latest', '    steps:', ...steps].join('\n') + '\n';
+  // GT-F.263: a dispatch-only workflow's inputs are maintainer-typed and quiet; the string-input
+  // controls need an outsider event (issue_comment) on the same workflow to stay real defects.
+  const wf = (steps) => ['on: [workflow_dispatch, issue_comment]', 'jobs:', '  j:', '    runs-on: ubuntu-latest', '    steps:', ...steps].join('\n') + '\n';
 
   it('fires on ${{ inputs.label }} in a run script', async () => {
     writeWorkflow(tmp, 'a.yml', wf(['      - run: echo "${{ inputs.label }}"']));
@@ -931,7 +933,7 @@ describe('CiSecurityModule — inputs.* injection and address-named echo (KI 187
   });
   it('a choice/boolean input is quiet, a string input beside it still fires (trpc release-manual.yml)', async () => {
     writeWorkflow(tmp, 'a.yml', [
-      'on:', '  workflow_dispatch:', '    inputs:',
+      'on:', '  issue_comment:', '  workflow_dispatch:', '    inputs:',
       '      bump:', '        type: choice', '        options:', "          - 'patch'",
       '      dry:', '        type: boolean',
       '      label:', '        type: string',
@@ -939,7 +941,7 @@ describe('CiSecurityModule — inputs.* injection and address-named echo (KI 187
       '      - run: lerna publish ${{ inputs.bump }} ${{ inputs.dry }}',
       '      - run: echo "${{ inputs.label }}"',
     ].join('\n') + '\n');
-    assert.deepStrictEqual(hits(await run(tmp), 'shell-injection'), [17]);
+    assert.deepStrictEqual(hits(await run(tmp), 'shell-injection'), [18]);
   });
   it('echo of an address-named variable is quiet; of a credential it fires', async () => {
     writeWorkflow(tmp, 'a.yml', wf([
