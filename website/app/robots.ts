@@ -1,5 +1,5 @@
 import type { MetadataRoute } from "next";
-import { SITE_URL, siteUrl } from "./lib/site-url";
+import { siteUrl } from "./lib/site-url";
 
 /**
  * robots.txt
@@ -53,6 +53,5 @@ export default function robots(): MetadataRoute.Robots {
       })),
     ],
     sitemap: siteUrl("/sitemap.xml"),
-    host: SITE_URL,
   };
 }

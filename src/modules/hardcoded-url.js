@@ -129,6 +129,59 @@ const DEV_GUARD_RE = /\bprocess\.env\.NODE_ENV\s*(?:===|!==|==|!=)\s*['"`](?:dev
 //   WHATWG parse base     — `new URL(req.url, 'http://localhost')`, `location.href || 'http://localhost'`: the host is discarded
 //     (prisma apps/lsp-playground/src/cli.ts:15 → :30)
 const ENV_TERNARY_RE = /\bprocess\.env\.[A-Z_][A-Z0-9_]*\s*\?[^;]*?:\s*['"`]$/;
+// A ternary on an env COMPARISON whose loopback arm is the non-production one:
+//   `env.VERCEL_ENV === "production" ? "https://…" : "http://localhost:3000"`.
+// Read on the RAW text (the compared value is string content). The loopback is quiet only when
+// the compare says which arm runs outside production; any other compare or a bare env flag fires.
+const PROD_VALUES = new Set(['production', 'prod']);
+const DEV_VALUES = new Set(['development', 'dev', 'local', 'test']);
+const CMP_ELSE_RE = /\b(?:process\.)?env\.[A-Z_][A-Z0-9_]*\s*(===|==|!==|!=)\s*['"`]([A-Za-z]+)['"`]\s*\?[^;?]*?:\s*['"`]$/;
+const CMP_THEN_RE = /\b(?:process\.)?env\.[A-Z_][A-Z0-9_]*\s*(===|==|!==|!=)\s*['"`]([A-Za-z]+)['"`]\s*\?\s*['"`]$/;
+function isNonProdTernaryArm(rawWindow) {
+  const t = CMP_THEN_RE.exec(rawWindow);
+  const e = t ? null : CMP_ELSE_RE.exec(rawWindow);
+  const hit = t || e;
+  if (!hit) return false;
+  const eq = hit[1] === '===' || hit[1] === '==';
+  const value = hit[2].toLowerCase();
+  const holds = t ? eq : !eq; // is the compare's EQUALITY true on the arm the loopback sits in?
+  if (PROD_VALUES.has(value)) return !holds;
+  if (DEV_VALUES.has(value)) return holds;
+  return false;
+}
+// `socketPath ? 'http://localhost' : …` — the host is a dummy base for a Unix-socket request (axios lib/adapters/http.js).
+const SOCKET_BASE_RE = /\bsocket(?:Path)?\s*\?\s*['"`]$/;
+// Writing the address into a `.env` file: `fs.writeFileSync('.env', `URL=http://localhost:3000`)` is a setup script producing dev config.
+const ENV_WRITE_CALL_RE = /\b(?:writeFile|writeFileSync|appendFile|appendFileSync|outputFile|outputFileSync)\s*\(\s*[^,)]*\.env\b/;
+
+/** Is line `i` inside the argument list of a call that writes a `.env*` file? (raw lines find the call; masked text counts parens) */
+function isInsideEnvFileWrite(lines, masked, i, pos) {
+  for (let s = i; s >= Math.max(0, i - 12); s -= 1) {
+    const hit = ENV_WRITE_CALL_RE.exec(lines.slice(s, s + 3).join('\n'));
+    if (!hit || hit.index >= lines[s].length) continue;
+    let depth = 0;
+    let closed = false;
+    for (let l = s; l <= i && !closed; l += 1) {
+      const text = masked[l] || '';
+      const from = l === s ? hit.index + hit[0].indexOf('(') : 0;
+      const to = l === i ? pos : text.length;
+      for (let c = from; c < to && !closed; c += 1) {
+        if (text[c] === '(') depth += 1;
+        else if (text[c] === ')') { depth -= 1; if (depth === 0) closed = true; }
+      }
+    }
+    if (!closed) return true;
+  }
+  return false;
+}
+
+/** `let URL = "http://localhost:9000"; if (process.env.X) URL = …` — a dev default the code overrides from the environment. */
+function isLetOverriddenFromEnv(before, maskedAll) {
+  const d = /\b(?:let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*string\s*)?=\s*['"`]$/.exec(before);
+  if (!d) return false;
+  const n = d[1].replace(/\$/g, '\\$');
+  return new RegExp(String.raw`\bif\s*\([^)]*\benv\b[^)]*\)\s*\{?\s*${n}\s*=(?!=)[^;\n]*\benv\b`).test(maskedAll);
+}
 const SCHEMA_DEFAULT_RE = /\.(?:default|devDefault|catch)\s*\(\s*['"`]$|\bdevDefault\s*:\s*['"`]$/;
 const LISTEN_RE = /\.listen\s*\(/;
 const BARE_LOCALHOST_RE = /^https?:\/\/localhost\/?['"`]/i;
@@ -400,8 +453,22 @@ function isConfigDerived(before, maskedContent) {
 // (Python's `os.environ.get("X", "…")` is not a JS/TS file, so never scanned).
 const ENV_BRACKET_FALLBACK_RE = /(?<![\w$])(?:[A-Za-z_$][\w$]*\s*\??\.\s*)*env\s*(?:\?\.)?\s*(?:\[\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\]|\??\.\s*get\s*\(\s*['"`][A-Z][A-Z0-9_]*['"`]\s*\)|\??\.\s*[A-Z][A-Z0-9_]*)\s*(?:\|\||\?\?)\s*['"`]$/;
 // An env value that is shipped to browsers, read on the same expression as the
-// fallback: its localhost default reaches every visitor, so it is a leak.
+// fallback: its localhost default reaches every visitor, so it is a leak, unless the file is provably server-only.
 const PUBLIC_ENV_FALLBACK_RE = /\b(?:NEXT_PUBLIC|NUXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC|GATSBY|PUBLIC)_[A-Z0-9_]*['"`]?\s*\]?\s*\)?\s*(?:\|\||\?\?)\s*['"`]$/;
+const SERVER_ONLY_DIRS = new Set(['server']);
+const SERVER_ONLY_NAME_RE = /^route\.[^/]+$|^next\.config\.[^/]+$|\.server\.[^/]+$/;
+const SERVER_ONLY_IMPORT_RE = /^\s*import\s+['"]server-only['"]|require\(\s*['"]server-only['"]\s*\)/m;
+/** Provably never bundled for browsers: by path segment/name or an explicit `server-only` import; never by guess. */
+function isProvablyServerOnly(rel, content) {
+  if (hasUseClientDirective(content)) return false;
+  const parts = rel.split('/');
+  const base = parts[parts.length - 1];
+  if (/\.d\.ts$/.test(base)) return false;
+  if (SERVER_ONLY_NAME_RE.test(base) || SERVER_ONLY_IMPORT_RE.test(content)) return true;
+  const dirs = parts.slice(0, -1);
+  // `pages/api/**` only: a bare `api/` directory is as often a client wrapper (`src/api/client.ts`).
+  return dirs.some((p, k) => SERVER_ONLY_DIRS.has(p) || (p === 'api' && dirs[k - 1] === 'pages'));
+}
 // The exemption is for code that is CLEARLY server-side; everything else keeps
 // the error (a browser-shipped localhost default reaches every visitor).
 // Server-side means: a .ts/.js/.mjs/.cjs file (never .tsx/.jsx), outside the
@@ -506,8 +573,8 @@ function constantIsEnvFallback(name, source) {
   return fallbackUses > 0;
 }
 
-function isLoopbackEnvOverride(rawBefore, rawSource) {
-  if (PUBLIC_ENV_FALLBACK_RE.test(rawBefore) || PUBLIC_ENV_FALLBACK_RE.test(stripTypeTail(rawBefore))) return false;
+function isLoopbackEnvOverride(rawBefore, rawSource, serverOnly) {
+  if (!serverOnly && (PUBLIC_ENV_FALLBACK_RE.test(rawBefore) || PUBLIC_ENV_FALLBACK_RE.test(stripTypeTail(rawBefore)))) return false;
   const source = stripComments(rawSource);
   if (ENV_BRACKET_FALLBACK_RE.test(rawBefore)) return true;
   const h = ENV_HELPER_CALL_RE.exec(rawBefore);
@@ -694,13 +761,19 @@ class HardcodedUrlModule extends BaseModule {
 
         // Env-fallback: `process.env.X || "http://localhost..."` is
         // explicitly the "use env in prod, localhost in dev" pattern.
-        // A public (browser-shipped) env name, or a client-bundle file, keeps it a leak.
-        const shipsToBrowser = clientFile || [line.slice(Math.max(0, m.index - 120), m.index), stripTypeTail(line.slice(Math.max(0, m.index - 120), m.index))].some((w) => PUBLIC_ENV_FALLBACK_RE.test(w));
+        // A public (browser-shipped) env name, or a client-bundle file, keeps it a leak
+        // unless the file is provably server-only (route handler, next.config, server/ or api/ dir, 'server-only', *.server.*).
+        const nearBefore = line.slice(Math.max(0, m.index - 120), m.index);
+        const publicFallback = [nearBefore, stripTypeTail(nearBefore)].some((w) => PUBLIC_ENV_FALLBACK_RE.test(w));
+        // Vite / `import.meta.env` reads are bundled for the browser by definition: never server-only by directory.
+        const serverOnly = !/\bimport\.meta\.env\b|\bVITE_/.test(nearBefore) && isProvablyServerOnly(rel, content);
+        const shipsToBrowser = (clientFile || publicFallback) && !serverOnly;
         // Only a LOOPBACK default is exempt: an RFC1918 / internal-host literal
         // behind `??` still points at somebody's network and keeps firing.
         const loopbackHost = LOCALHOST_RE.test(host);
         const billingFallback = isBillingOrRedirect(lines, i);
         if (loopbackHost && !billingFallback && !shipsToBrowser && ENV_NULLISH_DEFAULT_RE.test(stripTypeTail(code.slice(Math.max(0, m.index - 120), m.index)))) continue;
+        const rawWindowBefore = `${lines.slice(Math.max(0, i - 3), i).join('\n')}\n${line.slice(0, m.index)}`;
         const windowBefore = `${masked.slice(Math.max(0, i - 3), i).join('\n')}\n${code.slice(0, m.index)}`;
         if (loopbackHost && !billingFallback && !shipsToBrowser && /(?:\|\||\?\?)\s*['"`]$/.test(windowBefore) && isConfigDerived(windowBefore, maskedAll)) continue;
         if (loopbackHost && !billingFallback && !clientFile && !shipsToBrowser && isTailOrChainFallback(line.slice(Math.max(0, m.index - 160), m.index))) continue;
@@ -709,6 +782,8 @@ class HardcodedUrlModule extends BaseModule {
         // `fetch("http://localhost/…", { unix: SOCKET })` never dials that host.
         if (isUnixSocketCall(before, masked, i, m.index)) continue;
         if (ENV_TERNARY_RE.test(windowBefore)) continue;
+        if (loopbackHost && !billingFallback && (isNonProdTernaryArm(rawWindowBefore) || SOCKET_BASE_RE.test(before))) continue;
+        if (loopbackHost && !billingFallback && !offRecord && (isInsideEnvFileWrite(lines, masked, i, m.index) || isLetOverriddenFromEnv(before, maskedAll))) continue;
         if (SCHEMA_DEFAULT_RE.test(before)) continue;
         if (LISTEN_RE.test(windowBefore)) continue;
         if (BARE_LOCALHOST_RE.test(line.slice(m.index)) && isUrlParseBase(line, before, masked.join('\n'))) continue;
@@ -737,7 +812,7 @@ class HardcodedUrlModule extends BaseModule {
             }
           }
           if (!isNetworkCallSite(before) && isDeadProxyValue(host, content.split(/\r?\n/).slice(Math.max(0, i - 2), i).concat(line.slice(0, m.index)).join('\n'), content)) continue;
-          const envOverride = !offRecord && !clientFile && !billingFallback && isLoopbackEnvOverride(line.slice(Math.max(0, m.index - 120), m.index), content);          issues += this._flag(result, `hardcoded-url:localhost:${rel}:${i + 1}`, {
+          const envOverride = !offRecord && !clientFile && !billingFallback && isLoopbackEnvOverride(line.slice(Math.max(0, m.index - 120), m.index), content, serverOnly);          issues += this._flag(result, `hardcoded-url:localhost:${rel}:${i + 1}`, {
             severity: offRecord || envOverride ? 'info' : 'error',
             file: rel,
             line: i + 1,

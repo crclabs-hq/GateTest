@@ -451,7 +451,7 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; branchRef?: string; baseRef?: string; diffScope?: { eligible: boolean; decidedBy?: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; credential?: { token: string | null; source: string; error?: string } } = {}
+  opts: { ref?: string; branchRef?: string; baseRef?: string; diffScope?: { eligible: boolean; decidedBy?: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; publicMerjax?: boolean; credential?: { token: string | null; source: string; error?: string } } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
   // Scan the commit that was pushed, not whatever HEAD is by the time the
@@ -510,6 +510,8 @@ export async function runScan(
       deadlineMs,
       host,
       branchRef: opts.branchRef,
+      // The free scan has just proved this Merjax repository public (gatePublicMerjaxRepo): read its archive with no credential.
+      ...(opts.publicMerjax === true && host === "gluecron" ? { anonymousPublic: true } : {}),  // retired-ok: compatibility identifier
       withDigests: engineTier && !!baseRef,
     });
     // A caller that supplied a credential (even the anonymous one) reads with NO server credential,
@@ -774,7 +776,7 @@ export async function runScan(
     trust: opts.trust,
     ...(opts.licensedModules ? { licensedModules: opts.licensedModules } : {}),
     ...(opts.modules ? { modules: opts.modules } : {}),
-    ...(diffPlan.scope === "diff" ? { diffScope: { base: diffPlan.base, changed: diffPlan.changed, ...(diffPlan.treeCapped ? { treeCapped: true, filesInTree: files.length } : {}) } } : {}),
+    ...(diffPlan.scope === "diff" ? { diffScope: { base: diffPlan.base, changed: diffPlan.changed, ...(diffPlan.oversized ? { oversized: true } : {}), ...(diffPlan.deleted ? { deleted: diffPlan.deleted } : {}), ...(diffPlan.deletedNotLookedFor ? { deletedNotLookedFor: diffPlan.deletedNotLookedFor } : {}), ...(diffPlan.treeCapped ? { treeCapped: true, filesInTree: files.length } : {}) } } : {}),
   });
   // An eligible row that ran in full says why, on the result (engineMeta is absent only on the in-memory fallback).
   if (opts.diffScope?.eligible === true && diffPlan.scope === "full" && engineMeta) engineMeta.diffScopeFallback = diffPlan.reason;
