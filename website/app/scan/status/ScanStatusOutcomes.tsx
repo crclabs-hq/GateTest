@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { StateGlyph } from "@/app/components/StateGlyph";
 import { ReportNote } from "@/app/components/report/VerdictHero";
+import { moduleLabel } from "@/app/lib/module-label";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { customerFailure, customerFixError, customerReason } from "@/app/lib/not-checked-copy";
 import NewScanLink from "@/app/components/NewScanLink";
@@ -66,7 +67,7 @@ export function FixResultPanel({ fixResult, fixing, runFix }: { fixResult: FixRe
           <p className="font-medium !mb-1">{fixResult.refusedFindings.length} selected item{fixResult.refusedFindings.length > 1 ? "s were" : " was"} not part of the scan you paid for, so {fixResult.refusedFindings.length > 1 ? "they were" : "it was"} skipped:</p>
           <ul className="mt-1 space-y-1 pl-4 list-disc break-words">
             {fixResult.refusedFindings.slice(0, 10).map((r, i) => (
-              <li key={i}>{r.id ? r.id : `${r.file || "(no file)"}${r.line ? `:${r.line}` : ""}${r.module ? ` (${r.module})` : ""}`}</li>
+              <li key={i}>{r.id ? r.id : `${r.file || "(no file)"}${r.line ? `:${r.line}` : ""}${r.module ? ` (${moduleLabel(r.module)})` : ""}`}</li>
             ))}
           </ul>
         </div>
