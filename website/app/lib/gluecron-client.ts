@@ -975,7 +975,7 @@ async function readBranchHeadCommit(
 }
 
 /**
- * The parent shas of one commit, from the host that holds it (Gluecron: the commits listing's
+ * The parent shas of one commit, from the host that holds it (Merjax: the commits listing's
  * `parentShas`; GitHub: GET /commits/:sha `parents`). Read-only. Never throws: `{ reason }` names why
  * the parents are not known, so the caller can say "not checked" instead of guessing a single parent.
  */
@@ -984,14 +984,14 @@ export async function fetchCommitParents(
   repo: string,
   sha: string,
   token: string,
-  host: "github" | "gluecron",
+  host: "github" | "gluecron",  // retired-ok: compatibility identifier
 ): Promise<{ parents: string[] } | { reason: string }> {
   try {
-    if (host === "gluecron") {
-      const res = await gluecronApi("GET", `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?ref=${encodeURIComponent(sha)}&limit=1`);
-      if (res.status < 200 || res.status >= 300) return { reason: describeHttpFailure("Gluecron", res.status) };
+    if (host === "gluecron") {  // retired-ok: compatibility identifier
+      const res = await gluecronApi("GET", `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?ref=${encodeURIComponent(sha)}&limit=1`);  // retired-ok: compatibility identifier
+      if (res.status < 200 || res.status >= 300) return { reason: describeHttpFailure("Merjax", res.status) };
       const first = Array.isArray(res.data) ? (res.data[0] as { sha?: unknown; parentShas?: unknown } | undefined) : undefined;
-      if (!first || String(first.sha).toLowerCase() !== sha.toLowerCase() || !Array.isArray(first.parentShas)) return { reason: "Gluecron commits listing did not return this commit's parents" };
+      if (!first || String(first.sha).toLowerCase() !== sha.toLowerCase() || !Array.isArray(first.parentShas)) return { reason: "Merjax commits listing did not return this commit's parents" };
       return { parents: first.parentShas.filter((p): p is string => typeof p === "string" && /^[0-9a-f]{40}$/i.test(p)) };
     }
     const headers: Record<string, string> = { "User-Agent": "GateTest", Accept: "application/vnd.github.v3+json", ...githubAuth(token) };
@@ -1001,13 +1001,13 @@ export async function fetchCommitParents(
     if (!Array.isArray(data.parents)) return { reason: "GitHub returned the commit with no parents field" };
     return { parents: data.parents.map((p) => p.sha).filter((p): p is string => typeof p === "string" && /^[0-9a-f]{40}$/i.test(p)) };
   } catch (err) { // error-ok: a failed parent read is reported as `reason`, never thrown
-    return { reason: describeThrown(host === "github" ? "GitHub" : "Gluecron", err) };
+    return { reason: describeThrown(host === "github" ? "GitHub" : "Merjax", err) };
   }
 }
 
 /** Merjax: how far down the target branch's history a commit is looked for (pages of 100). */
-const GLUECRON_ANCESTRY_PAGE = 100;
-const GLUECRON_ANCESTRY_PAGES = 5;
+const MERJAX_ANCESTRY_PAGE = 100;
+const MERJAX_ANCESTRY_PAGES = 5;
 
 /**
  * Is `sha` ON the target branch: the branch's tip, or an ancestor of it? Only a PROVEN yes may narrow a
@@ -1026,7 +1026,7 @@ export async function fetchCommitOnBranch(
   sha: string,
   branch: string,
   token: string,
-  host: "github" | "gluecron",
+  host: "github" | "gluecron",  // retired-ok: compatibility identifier
 ): Promise<{ onTarget: boolean } | { reason: string }> {
   try {
     if (host === "github") {
@@ -1043,18 +1043,18 @@ export async function fetchCommitOnBranch(
     if (!("sha" in tip)) return { reason: tip.reason };
     const want = sha.toLowerCase();
     if (tip.sha === want) return { onTarget: true };
-    const base = `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?ref=${encodeURIComponent(tip.sha)}&limit=${GLUECRON_ANCESTRY_PAGE}`;
-    for (let page = 0; page < GLUECRON_ANCESTRY_PAGES; page++) {
-      const res = await gluecronApi("GET", `${base}&offset=${page * GLUECRON_ANCESTRY_PAGE}`);
-      if (res.status < 200 || res.status >= 300) return { reason: describeHttpFailure("Gluecron", res.status) };
-      if (!Array.isArray(res.data)) return { reason: "Gluecron commits listing was not a list" };
+    const base = `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?ref=${encodeURIComponent(tip.sha)}&limit=${MERJAX_ANCESTRY_PAGE}`;
+    for (let page = 0; page < MERJAX_ANCESTRY_PAGES; page++) {
+      const res = await gluecronApi("GET", `${base}&offset=${page * MERJAX_ANCESTRY_PAGE}`);  // retired-ok: compatibility identifier
+      if (res.status < 200 || res.status >= 300) return { reason: describeHttpFailure("Merjax", res.status) };
+      if (!Array.isArray(res.data)) return { reason: "Merjax commits listing was not a list" };
       const list = res.data as Array<{ sha?: unknown }>;
       if (list.some((c) => typeof c.sha === "string" && c.sha.toLowerCase() === want)) return { onTarget: true };
-      if (list.length < GLUECRON_ANCESTRY_PAGE) break;
+      if (list.length < MERJAX_ANCESTRY_PAGE) break;
     }
-    return { reason: `commit ${want.slice(0, 7)} not found in the first ${GLUECRON_ANCESTRY_PAGE * GLUECRON_ANCESTRY_PAGES} commits of ${branch}` };
+    return { reason: `commit ${want.slice(0, 7)} not found in the first ${MERJAX_ANCESTRY_PAGE * MERJAX_ANCESTRY_PAGES} commits of ${branch}` };
   } catch (err) { // error-ok: a failed ancestry read is reported as `reason`, never thrown
-    return { reason: describeThrown(host === "github" ? "GitHub" : "Gluecron", err) };
+    return { reason: describeThrown(host === "github" ? "GitHub" : "Merjax", err) };
   }
 }
 
