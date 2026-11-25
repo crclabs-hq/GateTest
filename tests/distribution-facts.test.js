@@ -70,14 +70,10 @@ describe('GT-D.2 distribution facts', () => {
     }
   });
 
-  it('while the source repository is not public, no public page claims the engine is open source', () => {
+  it('no public page claims the engine is open source', () => {
     const dist = fs.readFileSync(path.join(APP, 'lib', 'distribution.ts'), 'utf8');
     assert.match(dist, /\{ actionPublic: false \}/, 'repo is not public; this guard is for that state');
-    const bad = hits(/open[- ]source/i).filter((h) => !/site-nav\.ts/.test(h));
-    assert.deepStrictEqual(bad, []);
-    // site-nav may say it only on the actionPublic branch
-    const nav = fs.readFileSync(path.join(APP, 'components', 'site-nav.ts'), 'utf8');
-    assert.match(nav, /actionPublic\s*\n?\s*\? \{[^}]*Open source/);
+    assert.deepStrictEqual(hits(/open[- ]source/i), []);
   });
 
   it('control: the open-source detector fires on a real line and stays quiet beside it', () => {

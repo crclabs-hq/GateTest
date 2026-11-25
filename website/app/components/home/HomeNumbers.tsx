@@ -19,7 +19,7 @@ export function HomeNumbers() {
     { big: String(CHECKS), text: `checks in one engine, ${QUICK_CHECKS} in the quick suite`, src: "site-stats.json" },
     { big: `${SCAN_SECONDS} s`, text: `to scan NodeGoat's ${proof.scan.files} files, median of ${proof.scan.durationRuns} runs`, src: "home-proof.json" },
     { big: String(p.runtimeDependencies), text: `runtime dependencies${p.installScripts ? "" : ", and no install scripts"}`, src: "package.json" },
-    { big: p.license, text: "license. Read every rule before you run it", src: "package.json" },
+    { big: "Proprietary", text: "free to run locally via CLI, commercial terms on gatetest.io", src: "LICENSE" },
     { big: String(CORPUS_SIZE), text: "public codebases the engine is measured against, results published", src: "precision.json" },
     { big: TESTS_PASSING, text: "tests passing on our own repository", src: "site-stats.json" },
     { big: `${PACKAGE_MB} MB`, text: `unpacked, as published to npm. Node ${NODE_MAJOR} or later`, src: "npm view dist.unpackedSize" },
