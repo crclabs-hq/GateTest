@@ -1,0 +1,118 @@
+{
+ "_comment": [
+  "Human-judged verdicts on code we did not write: a GateTest reviewer read blocking findings of GateTest on public third-party repositories that no rule was tuned on (an unseen-repository holdout). Each entry is module, rule, verdict and an opaque index; the repository, file, line, fingerprint and reason of every finding are in the sibling detail file under docs/precision/.",
+  "Mapping: TP-block and TP-warn are `real`; FP is `false-positive`; unsure (U) findings are not recorded. The schema has no severity field, so the split between a real finding that should block and one that should only warn is lost here (recorded in the detail file as judgedAs).",
+  "`apply` is empty: no rule has MIN_JUDGED (20) judged findings in this one file, so every rule is HELD (counts recorded, standing and effect unchanged). Rules the standing ledger has no row for are left out of this file and kept in the detail file.",
+  "Left out on purpose: money-float:arithmetic, secrets and security:secret. The estate file already judges them, and the standing generator keeps one `held` record per rule (the last source wins) and applies a protected family's evidence from every source; the existing pinned tests (tests/rule-standing-judged-verdicts.test.js) fail with both. Their per-finding verdicts are in the detail file; folding them in needs a decision on the generator."
+ ],
+ "schemaVersion": 2,
+ "id": "holdout-a-2026-11-25",
+ "source": {
+  "repository": "20 public third-party repositories (first holdout)",
+  "judge": "GateTest integration reviewer",
+  "judgedOn": "2026-11-25",
+  "engine": "1.64.0 (integration build of eight precision PRs on main 68ef6bb9)",
+  "suite": "quick gate",
+  "judgedIndividually": 28,
+  "skippedUnsure": 11
+ },
+ "apply": [],
+ "verdicts": [
+  {
+   "i": 1,
+   "module": "dockerfile",
+   "rule": "dockerfile:curl-pipe-sh",
+   "verdict": "real"
+  },
+  {
+   "i": 2,
+   "module": "accessibility",
+   "rule": "a11y:contrast-static",
+   "verdict": "real"
+  },
+  {
+   "i": 3,
+   "module": "accessibility",
+   "rule": "a11y:html-lang",
+   "verdict": "real"
+  },
+  {
+   "i": 4,
+   "module": "accessibility",
+   "rule": "a11y:html-lang",
+   "verdict": "real"
+  },
+  {
+   "i": 5,
+   "module": "accessibility",
+   "rule": "a11y:landmark-main",
+   "verdict": "real"
+  },
+  {
+   "i": 6,
+   "module": "accessibility",
+   "rule": "a11y:landmark-main",
+   "verdict": "real"
+  },
+  {
+   "i": 7,
+   "module": "importCycle",
+   "rule": "import-cycle:cycle",
+   "verdict": "real"
+  },
+  {
+   "i": 8,
+   "module": "codeQuality",
+   "rule": "quality:innerHTML assignment detected — use textContent or sanitize",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 9,
+   "module": "hardcodedUrl",
+   "rule": "hardcoded-url:localhost",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 10,
+   "module": "hardcodedUrl",
+   "rule": "hardcoded-url:localhost",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 11,
+   "module": "hardcodedUrl",
+   "rule": "hardcoded-url:localhost",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 12,
+   "module": "security",
+   "rule": "security:open redirect risk",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 13,
+   "module": "hardcodedUrl",
+   "rule": "hardcoded-url:localhost",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 14,
+   "module": "hardcodedUrl",
+   "rule": "hardcoded-url:localhost",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 15,
+   "module": "hardcodedUrl",
+   "rule": "hardcoded-url:localhost",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 16,
+   "module": "accessibility",
+   "rule": "a11y:input-label",
+   "verdict": "false-positive"
+  }
+ ]
+}

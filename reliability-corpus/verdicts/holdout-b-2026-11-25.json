@@ -1,0 +1,904 @@
+{
+ "_comment": [
+  "Human-judged verdicts on code we did not write: a GateTest reviewer read blocking findings of GateTest on public third-party repositories that no rule was tuned on (an unseen-repository holdout). Each entry is module, rule, verdict and an opaque index; the repository, file, line, fingerprint and reason of every finding are in the sibling detail file under docs/precision/.",
+  "Mapping: TP-block and TP-warn are `real`; FP is `false-positive`; unsure (U) findings are not recorded. The schema has no severity field, so the split between a real finding that should block and one that should only warn is lost here (recorded in the detail file as judgedAs).",
+  "`apply` is empty: no rule has MIN_JUDGED (20) judged findings in this one file, so every rule is HELD (counts recorded, standing and effect unchanged). Rules the standing ledger has no row for are left out of this file and kept in the detail file.",
+  "Left out on purpose: money-float:arithmetic, secrets and security:secret. The estate file already judges them, and the standing generator keeps one `held` record per rule (the last source wins) and applies a protected family's evidence from every source; the existing pinned tests (tests/rule-standing-judged-verdicts.test.js) fail with both. Their per-finding verdicts are in the detail file; folding them in needs a decision on the generator."
+ ],
+ "schemaVersion": 2,
+ "id": "holdout-b-2026-11-25",
+ "source": {
+  "repository": "19 public third-party repositories (holdout3)",
+  "judge": "GateTest precision judges (two)",
+  "judgedOn": "2026-11-25",
+  "engine": "1.64.0 (main 68ef6bb9)",
+  "suite": "quick gate",
+  "judgedIndividually": 232,
+  "skippedUnsure": 28
+ },
+ "apply": [],
+ "verdicts": [
+  {
+   "i": 1,
+   "module": "accessibility",
+   "rule": "a11y:img-alt",
+   "verdict": "real"
+  },
+  {
+   "i": 2,
+   "module": "accessibility",
+   "rule": "a11y:img-alt",
+   "verdict": "real"
+  },
+  {
+   "i": 3,
+   "module": "accessibility",
+   "rule": "a11y:img-alt",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 4,
+   "module": "accessibility",
+   "rule": "a11y:img-alt",
+   "verdict": "real"
+  },
+  {
+   "i": 5,
+   "module": "accessibility",
+   "rule": "a11y:img-alt",
+   "verdict": "real"
+  },
+  {
+   "i": 6,
+   "module": "accessibility",
+   "rule": "a11y:html-lang",
+   "verdict": "real"
+  },
+  {
+   "i": 7,
+   "module": "accessibility",
+   "rule": "a11y:html-lang",
+   "verdict": "real"
+  },
+  {
+   "i": 8,
+   "module": "bashSafety",
+   "rule": "bash-safety:set-e-disabled",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 9,
+   "module": "bashSafety",
+   "rule": "bash-safety:set-e-disabled",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 10,
+   "module": "bashSafety",
+   "rule": "bash-safety:set-e-disabled",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 11,
+   "module": "bashSafety",
+   "rule": "bash-safety:set-e-disabled",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 12,
+   "module": "resourceLeak",
+   "rule": "resource-leak:setinterval",
+   "verdict": "real"
+  },
+  {
+   "i": 13,
+   "module": "resourceLeak",
+   "rule": "resource-leak:setinterval",
+   "verdict": "real"
+  },
+  {
+   "i": 14,
+   "module": "resourceLeak",
+   "rule": "resource-leak:setinterval",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 15,
+   "module": "errorSwallow",
+   "rule": "error-swallow:empty-catch",
+   "verdict": "real"
+  },
+  {
+   "i": 16,
+   "module": "errorSwallow",
+   "rule": "error-swallow:empty-catch",
+   "verdict": "real"
+  },
+  {
+   "i": 17,
+   "module": "errorSwallow",
+   "rule": "error-swallow:empty-catch",
+   "verdict": "real"
+  },
+  {
+   "i": 18,
+   "module": "errorSwallow",
+   "rule": "error-swallow:empty-catch",
+   "verdict": "real"
+  },
+  {
+   "i": 19,
+   "module": "errorSwallow",
+   "rule": "error-swallow:empty-catch",
+   "verdict": "real"
+  },
+  {
+   "i": 20,
+   "module": "errorSwallow",
+   "rule": "error-swallow:empty-catch",
+   "verdict": "real"
+  },
+  {
+   "i": 21,
+   "module": "errorSwallow",
+   "rule": "error-swallow:empty-catch",
+   "verdict": "real"
+  },
+  {
+   "i": 22,
+   "module": "errorSwallow",
+   "rule": "error-swallow:empty-catch",
+   "verdict": "real"
+  },
+  {
+   "i": 23,
+   "module": "errorSwallow",
+   "rule": "error-swallow:empty-catch",
+   "verdict": "real"
+  },
+  {
+   "i": 24,
+   "module": "performance",
+   "rule": "perf:interval-cleanup",
+   "verdict": "real"
+  },
+  {
+   "i": 25,
+   "module": "security",
+   "rule": "security:marked-sanitize-option",
+   "verdict": "real"
+  },
+  {
+   "i": 26,
+   "module": "syntax",
+   "rule": "html:unclosed:body",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 27,
+   "module": "hardcodedUrl",
+   "rule": "hardcoded-url:localhost",
+   "verdict": "real"
+  },
+  {
+   "i": 28,
+   "module": "redos",
+   "rule": "redos:user-controlled-regex",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 29,
+   "module": "accessibility",
+   "rule": "a11y:input-label",
+   "verdict": "real"
+  },
+  {
+   "i": 30,
+   "module": "accessibility",
+   "rule": "a11y:input-label",
+   "verdict": "real"
+  },
+  {
+   "i": 31,
+   "module": "accessibility",
+   "rule": "a11y:input-label",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 32,
+   "module": "accessibility",
+   "rule": "a11y:input-label",
+   "verdict": "real"
+  },
+  {
+   "i": 33,
+   "module": "accessibility",
+   "rule": "a11y:input-label",
+   "verdict": "real"
+  },
+  {
+   "i": 34,
+   "module": "accessibility",
+   "rule": "a11y:input-label",
+   "verdict": "real"
+  },
+  {
+   "i": 35,
+   "module": "accessibility",
+   "rule": "a11y:input-label",
+   "verdict": "real"
+  },
+  {
+   "i": 36,
+   "module": "accessibility",
+   "rule": "a11y:input-label",
+   "verdict": "real"
+  },
+  {
+   "i": 37,
+   "module": "accessibility",
+   "rule": "a11y:input-label",
+   "verdict": "real"
+  },
+  {
+   "i": 38,
+   "module": "accessibility",
+   "rule": "a11y:input-label",
+   "verdict": "real"
+  },
+  {
+   "i": 39,
+   "module": "accessibility",
+   "rule": "a11y:reduced-motion-js",
+   "verdict": "real"
+  },
+  {
+   "i": 40,
+   "module": "importCycle",
+   "rule": "import-cycle:cycle",
+   "verdict": "real"
+  },
+  {
+   "i": 41,
+   "module": "importCycle",
+   "rule": "import-cycle:cycle",
+   "verdict": "real"
+  },
+  {
+   "i": 42,
+   "module": "importCycle",
+   "rule": "import-cycle:cycle",
+   "verdict": "real"
+  },
+  {
+   "i": 43,
+   "module": "importCycle",
+   "rule": "import-cycle:cycle",
+   "verdict": "real"
+  },
+  {
+   "i": 44,
+   "module": "importCycle",
+   "rule": "import-cycle:cycle",
+   "verdict": "real"
+  },
+  {
+   "i": 45,
+   "module": "importCycle",
+   "rule": "import-cycle:cycle",
+   "verdict": "real"
+  },
+  {
+   "i": 46,
+   "module": "importCycle",
+   "rule": "import-cycle:cycle",
+   "verdict": "real"
+  },
+  {
+   "i": 47,
+   "module": "importCycle",
+   "rule": "import-cycle:cycle",
+   "verdict": "real"
+  },
+  {
+   "i": 48,
+   "module": "importCycle",
+   "rule": "import-cycle:cycle",
+   "verdict": "real"
+  },
+  {
+   "i": 49,
+   "module": "importCycle",
+   "rule": "import-cycle:cycle",
+   "verdict": "real"
+  },
+  {
+   "i": 50,
+   "module": "authBypass",
+   "rule": "auth-bypass",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 51,
+   "module": "authBypass",
+   "rule": "auth-bypass",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 52,
+   "module": "accessibility",
+   "rule": "a11y:landmark-main",
+   "verdict": "real"
+  },
+  {
+   "i": 53,
+   "module": "accessibility",
+   "rule": "a11y:landmark-main",
+   "verdict": "real"
+  },
+  {
+   "i": 54,
+   "module": "accessibility",
+   "rule": "a11y:landmark-main",
+   "verdict": "real"
+  },
+  {
+   "i": 55,
+   "module": "accessibility",
+   "rule": "a11y:landmark-main",
+   "verdict": "real"
+  },
+  {
+   "i": 56,
+   "module": "accessibility",
+   "rule": "a11y:landmark-main",
+   "verdict": "real"
+  },
+  {
+   "i": 57,
+   "module": "accessibility",
+   "rule": "a11y:landmark-main",
+   "verdict": "real"
+  },
+  {
+   "i": 58,
+   "module": "envVars",
+   "rule": "env-vars:missing-from-example",
+   "verdict": "real"
+  },
+  {
+   "i": 59,
+   "module": "envVars",
+   "rule": "env-vars:missing-from-example",
+   "verdict": "real"
+  },
+  {
+   "i": 60,
+   "module": "envVars",
+   "rule": "env-vars:missing-from-example",
+   "verdict": "real"
+  },
+  {
+   "i": 61,
+   "module": "envVars",
+   "rule": "env-vars:missing-from-example",
+   "verdict": "real"
+  },
+  {
+   "i": 62,
+   "module": "envVars",
+   "rule": "env-vars:missing-from-example",
+   "verdict": "real"
+  },
+  {
+   "i": 63,
+   "module": "envVars",
+   "rule": "env-vars:missing-from-example",
+   "verdict": "real"
+  },
+  {
+   "i": 64,
+   "module": "tlsSecurity",
+   "rule": "tls-security:config-bypass",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 65,
+   "module": "tlsSecurity",
+   "rule": "tls-security:config-bypass",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 66,
+   "module": "python",
+   "rule": "python:eval",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 67,
+   "module": "dockerfile",
+   "rule": "dockerfile:curl-pipe-sh",
+   "verdict": "real"
+  },
+  {
+   "i": 68,
+   "module": "visual",
+   "rule": "visual:viewport",
+   "verdict": "real"
+  },
+  {
+   "i": 69,
+   "module": "visual",
+   "rule": "visual:viewport",
+   "verdict": "real"
+  },
+  {
+   "i": 70,
+   "module": "visual",
+   "rule": "visual:viewport",
+   "verdict": "real"
+  },
+  {
+   "i": 71,
+   "module": "visual",
+   "rule": "visual:viewport",
+   "verdict": "real"
+  },
+  {
+   "i": 72,
+   "module": "raceCondition",
+   "rule": "race-condition:fs-toctou",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 73,
+   "module": "errorSwallow",
+   "rule": "error-swallow:catch-noop",
+   "verdict": "real"
+  },
+  {
+   "i": 74,
+   "module": "errorSwallow",
+   "rule": "error-swallow:catch-noop",
+   "verdict": "real"
+  },
+  {
+   "i": 75,
+   "module": "errorSwallow",
+   "rule": "error-swallow:catch-noop",
+   "verdict": "real"
+  },
+  {
+   "i": 76,
+   "module": "errorSwallow",
+   "rule": "error-swallow:catch-noop",
+   "verdict": "real"
+  },
+  {
+   "i": 77,
+   "module": "errorSwallow",
+   "rule": "error-swallow:catch-noop",
+   "verdict": "real"
+  },
+  {
+   "i": 78,
+   "module": "errorSwallow",
+   "rule": "error-swallow:catch-noop",
+   "verdict": "real"
+  },
+  {
+   "i": 79,
+   "module": "errorSwallow",
+   "rule": "error-swallow:catch-noop",
+   "verdict": "real"
+  },
+  {
+   "i": 80,
+   "module": "errorSwallow",
+   "rule": "error-swallow:catch-noop",
+   "verdict": "real"
+  },
+  {
+   "i": 81,
+   "module": "errorSwallow",
+   "rule": "error-swallow:catch-noop",
+   "verdict": "real"
+  },
+  {
+   "i": 82,
+   "module": "errorSwallow",
+   "rule": "error-swallow:catch-noop",
+   "verdict": "real"
+  },
+  {
+   "i": 83,
+   "module": "ciSecurity",
+   "rule": "ci-security:shell-injection",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 84,
+   "module": "ciSecurity",
+   "rule": "ci-security:shell-injection",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 85,
+   "module": "ciSecurity",
+   "rule": "ci-security:shell-injection",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 86,
+   "module": "ciSecurity",
+   "rule": "ci-security:shell-injection",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 87,
+   "module": "ciSecurity",
+   "rule": "ci-security:shell-injection",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 88,
+   "module": "ciSecurity",
+   "rule": "ci-security:shell-injection",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 89,
+   "module": "ciSecurity",
+   "rule": "ci-security:shell-injection",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 90,
+   "module": "ciSecurity",
+   "rule": "ci-security:shell-injection",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 91,
+   "module": "ciSecurity",
+   "rule": "ci-security:shell-injection",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 92,
+   "module": "ciSecurity",
+   "rule": "ci-security:shell-injection",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 93,
+   "module": "ciSecurity",
+   "rule": "ci-security:shell-injection",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 94,
+   "module": "ciSecurity",
+   "rule": "ci-security:shell-injection",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 95,
+   "module": "security",
+   "rule": "security:innerHTML assignment",
+   "verdict": "real"
+  },
+  {
+   "i": 96,
+   "module": "security",
+   "rule": "security:innerHTML assignment",
+   "verdict": "real"
+  },
+  {
+   "i": 97,
+   "module": "security",
+   "rule": "security:innerHTML assignment",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 98,
+   "module": "security",
+   "rule": "security:innerHTML assignment",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 99,
+   "module": "security",
+   "rule": "security:innerHTML assignment",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 100,
+   "module": "security",
+   "rule": "security:innerHTML assignment",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 101,
+   "module": "security",
+   "rule": "security:innerHTML assignment",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 102,
+   "module": "security",
+   "rule": "security:innerHTML assignment",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 103,
+   "module": "security",
+   "rule": "security:innerHTML assignment",
+   "verdict": "real"
+  },
+  {
+   "i": 104,
+   "module": "codeQuality",
+   "rule": "quality:console.log/debug/info found",
+   "verdict": "real"
+  },
+  {
+   "i": 105,
+   "module": "codeQuality",
+   "rule": "quality:console.log/debug/info found",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 106,
+   "module": "codeQuality",
+   "rule": "quality:console.log/debug/info found",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 107,
+   "module": "codeQuality",
+   "rule": "quality:console.log/debug/info found",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 108,
+   "module": "codeQuality",
+   "rule": "quality:console.log/debug/info found",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 109,
+   "module": "codeQuality",
+   "rule": "quality:console.log/debug/info found",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 110,
+   "module": "codeQuality",
+   "rule": "quality:console.log/debug/info found",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 111,
+   "module": "codeQuality",
+   "rule": "quality:console.log/debug/info found",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 112,
+   "module": "codeQuality",
+   "rule": "quality:console.log/debug/info found",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 113,
+   "module": "codeQuality",
+   "rule": "quality:console.log/debug/info found",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 114,
+   "module": "codeQuality",
+   "rule": "quality:console.log/debug/info found",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 115,
+   "module": "codeQuality",
+   "rule": "quality:console.log/debug/info found",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 116,
+   "module": "performance",
+   "rule": "perf:event-cleanup",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 117,
+   "module": "performance",
+   "rule": "perf:event-cleanup",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 118,
+   "module": "performance",
+   "rule": "perf:event-cleanup",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 119,
+   "module": "performance",
+   "rule": "perf:event-cleanup",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 120,
+   "module": "performance",
+   "rule": "perf:event-cleanup",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 121,
+   "module": "performance",
+   "rule": "perf:event-cleanup",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 122,
+   "module": "performance",
+   "rule": "perf:event-cleanup",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 123,
+   "module": "performance",
+   "rule": "perf:event-cleanup",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 124,
+   "module": "performance",
+   "rule": "perf:event-cleanup",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 125,
+   "module": "performance",
+   "rule": "perf:event-cleanup",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 126,
+   "module": "performance",
+   "rule": "perf:event-cleanup",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 127,
+   "module": "performance",
+   "rule": "perf:event-cleanup",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 128,
+   "module": "performance",
+   "rule": "perf:event-cleanup",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 129,
+   "module": "bashSafety",
+   "rule": "bash-safety:pipe-true",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 130,
+   "module": "bashSafety",
+   "rule": "bash-safety:pipe-true",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 131,
+   "module": "bashSafety",
+   "rule": "bash-safety:pipe-true",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 132,
+   "module": "bashSafety",
+   "rule": "bash-safety:pipe-true",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 133,
+   "module": "bashSafety",
+   "rule": "bash-safety:pipe-true",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 134,
+   "module": "bashSafety",
+   "rule": "bash-safety:pipe-true",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 135,
+   "module": "bashSafety",
+   "rule": "bash-safety:pipe-true",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 136,
+   "module": "bashSafety",
+   "rule": "bash-safety:pipe-true",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 137,
+   "module": "bashSafety",
+   "rule": "bash-safety:pipe-true",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 138,
+   "module": "bashSafety",
+   "rule": "bash-safety:devnull-swallow",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 139,
+   "module": "bashSafety",
+   "rule": "bash-safety:devnull-swallow",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 140,
+   "module": "bashSafety",
+   "rule": "bash-safety:devnull-swallow",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 141,
+   "module": "bashSafety",
+   "rule": "bash-safety:devnull-swallow",
+   "verdict": "real"
+  },
+  {
+   "i": 142,
+   "module": "bashSafety",
+   "rule": "bash-safety:devnull-swallow",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 143,
+   "module": "bashSafety",
+   "rule": "bash-safety:devnull-swallow",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 144,
+   "module": "bashSafety",
+   "rule": "bash-safety:devnull-swallow",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 145,
+   "module": "bashSafety",
+   "rule": "bash-safety:devnull-swallow",
+   "verdict": "real"
+  },
+  {
+   "i": 146,
+   "module": "bashSafety",
+   "rule": "bash-safety:devnull-swallow",
+   "verdict": "false-positive"
+  },
+  {
+   "i": 147,
+   "module": "bashSafety",
+   "rule": "bash-safety:devnull-swallow",
+   "verdict": "real"
+  }
+ ]
+}
