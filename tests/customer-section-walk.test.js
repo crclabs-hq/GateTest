@@ -99,7 +99,9 @@ describe('6. /dashboard/intelligence is on the dashboard shell', () => {
     assert.match(page, /max-w-4xl mx-auto/);
     assert.doesNotMatch(page, /Brain/);
     assert.doesNotMatch(page, /max-w-5xl/);
-    assert.match(app('dashboard/page.tsx'), /max-w-4xl mx-auto/);
+    // The dashboard column is the panel kit's (components/panel/panel.css): 1040px less the 72px gutters, the same 896px as max-w-4xl.
+    assert.match(app('dashboard/page.tsx'), /<PanelShell inLayout>/);
+    assert.match(app('components/panel/panel.css'), /\.cp-wrap \{ max-width: 1040px;/);
   });
   it('the placeholder names Merjax too; the lookup hashes any host URL', () => {
     assert.match(page, /placeholder="https:\/\/merjax\.com\/owner\/repo"/);

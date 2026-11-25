@@ -1,5 +1,9 @@
 "use client";
 
+import { StateGlyph, type GlyphState } from "@/app/components/StateGlyph";
+import "./panel/panel.css";
+import "./report/report.css";
+
 /**
  * <UsageMeter> — the customer's usage report, rendered.
  *
@@ -119,15 +123,15 @@ export function formatUsd(usd: number | null | undefined): string {
 
 export function formatInt(n: number | null | undefined): string {
   const v = Number(n);
-  return Number.isFinite(v) ? Math.round(v).toLocaleString("en-US") : "—";
+  return Number.isFinite(v) ? Math.round(v).toLocaleString("en-US") : "Not read";
 }
 
 function dayOf(iso: string | null | undefined): string {
-  return typeof iso === "string" && iso.length >= 10 ? iso.slice(0, 10) : "—";
+  return typeof iso === "string" && iso.length >= 10 ? iso.slice(0, 10) : "Not read";
 }
 
 function whenOf(iso: string | null | undefined): string {
-  if (typeof iso !== "string") return "—";
+  if (typeof iso !== "string") return "Not read";
   const t = new Date(iso);
   if (Number.isNaN(t.getTime())) return iso.slice(0, 16);
   return t.toISOString().slice(0, 16).replace("T", " ");
@@ -150,26 +154,18 @@ function surfaceLabel(name: string): string {
 
 // BYOK and metered are the two states of "who paid for the model call".
 // Semantic, not accent: a label, not a brand highlight.
-const KEY_PILL: Record<UsageEvent["keyOwner"], { pill: string; label: string }> = {
-  byok: { pill: "bg-success/10 text-success border-success/30", label: "BYOK" },
-  gatetest: { pill: "bg-surface-light text-muted border-border", label: "Metered" },
-};
+const KEY_LABEL: Record<UsageEvent["keyOwner"], string> = { byok: "BYOK", gatetest: "Metered" };
 
 function KeyPill({ owner }: { owner: UsageEvent["keyOwner"] }) {
-  const s = KEY_PILL[owner] || KEY_PILL.gatetest;
-  return (
-    <span className={`inline-block text-2xs font-semibold px-2 py-0.5 rounded-full border ${s.pill}`}>
-      {s.label}
-    </span>
-  );
+  return <span className="cp-pill">{KEY_LABEL[owner] || KEY_LABEL.gatetest}</span>;
 }
 
 function Tile({ value, label, sub }: { value: string; label: string; sub?: string }) {
   return (
-    <div className="card p-4 text-center">
-      <p className="text-2xl font-bold tabular-nums">{value}</p>
-      <p className="text-xs text-muted">{label}</p>
-      {sub && <p className="text-2xs text-muted mt-0.5">{sub}</p>}
+    <div>
+      <dt>{label}</dt>
+      <dd>{value}</dd>
+      {sub && <dd className="note">{sub}</dd>}
     </div>
   );
 }
@@ -181,11 +177,11 @@ const CEILING_LABEL: Record<string, string> = {
   "continuous-ai-allowance": "Continuous AI allowance (monthly)",
 };
 
-const CEILING_STYLE: Record<CeilingLevel, { badge: string; bar: string; word: string }> = {
-  ok: { badge: "bg-success/10 text-success border-success/30", bar: "bg-success", word: "OK" },
-  notice: { badge: "bg-accent/10 text-accent border-accent/30", bar: "bg-accent", word: "Over half used" },
-  warn: { badge: "bg-warning/10 text-warning border-warning/30", bar: "bg-warning", word: "Over 80% used" },
-  exceeded: { badge: "bg-danger/10 text-danger border-danger/30", bar: "bg-danger", word: "Limit reached" },
+const CEILING_STYLE: Record<CeilingLevel, { glyph: GlyphState; word: string }> = {
+  ok: { glyph: "pass", word: "OK" },
+  notice: { glyph: "low", word: "Over half used" },
+  warn: { glyph: "medium", word: "Over 80% used" },
+  exceeded: { glyph: "blocking", word: "Limit reached" },
 };
 
 function CeilingBar({ c }: { c: UsageCeiling }) {
@@ -195,15 +191,14 @@ function CeilingBar({ c }: { c: UsageCeiling }) {
   const label = CEILING_LABEL[c.name] || c.name;
   const resets = typeof c.resetsAt === "string" ? dayOf(c.resetsAt) : null;
   return (
-    <div className="rounded-xl border border-border bg-[var(--background-alt)] p-4" data-ceiling-level={c.level}>
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+    <div className="cp-ceiling" data-ceiling-level={c.level}>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <span className="text-sm font-semibold">{label}</span>
-        <span className={`inline-block text-2xs font-semibold px-2 py-0.5 rounded-full border ${st.badge}`}>
-          {st.word}
-        </span>
+        <StateGlyph state={st.glyph} label={st.word} />
       </div>
       <div
-        className="h-2 rounded-full bg-surface-light overflow-hidden"
+        className="cp-meter"
+        data-level={c.level}
         role="progressbar"
         aria-label={label}
         aria-valuemin={0}
@@ -211,19 +206,19 @@ function CeilingBar({ c }: { c: UsageCeiling }) {
         aria-valuenow={Math.round(fill)}
         aria-valuetext={`${pct}% used — ${st.word}`}
       >
-        <div className={`h-full rounded-full ${st.bar}`} style={{ width: `${fill}%` }} />
+        <i style={{ width: `${fill}%` }} />
       </div>
-      <p className="mt-2 text-xs text-muted tabular-nums">
+      <p className="mt-3 text-xs text-muted tabular-nums">
         {formatUsd(c.spentUsd)} of {formatUsd(c.limitUsd)} used · {pct}%
         {resets ? ` · resets ${resets} (UTC)` : ""}
       </p>
       {c.level === "exceeded" && (
-        <p className="mt-1 text-xs text-danger">
+        <p className="mt-1 text-xs text-foreground">
           AI reviews are paused until the allowance resets. Deterministic scans continue as normal.
         </p>
       )}
       {c.level === "warn" && (
-        <p className="mt-1 text-xs text-warning">
+        <p className="mt-1 text-xs text-foreground">
           Past 80%. At 100% AI reviews pause; deterministic scans keep running.
         </p>
       )}
@@ -235,27 +230,30 @@ function Ceilings({ report }: { report: UsageReport }) {
   const ceilings = Array.isArray(report.ceilings) ? report.ceilings : [];
   if (report.ceilingsChecked === false) {
     return (
-      <p className="text-xs text-muted" data-ceilings-state="not-checked">
-        Usage ceilings: not checked — the allowance lookup could not run for this account right now.
+      <p className="cp-msg" data-ceilings-state="not-checked">
+        <span className="rp-ring" aria-hidden="true" />
+        <span>Usage ceilings: not checked — the allowance lookup could not run for this account right now.</span>
       </p>
     );
   }
   if (ceilings.length === 0) return null;
   return (
     <section data-ceilings-state="checked">
-      <h2 className="text-base font-bold mb-3">Usage ceilings</h2>
-      <div className="grid grid-cols-1 gap-3">
-        {ceilings.map((c) => (
-          <CeilingBar key={c.name} c={c} />
-        ))}
+      <h2 className="cp-h2">Usage ceilings</h2>
+      <div className="glass-card rp-card cp-card">
+        <ul className="cp-rows">
+          {ceilings.map((c) => (
+            <li key={c.name} className="p-5"><CeilingBar c={c} /></li>
+          ))}
+        </ul>
       </div>
     </section>
   );
 }
 
-const TH = "px-3 py-2 text-left text-2xs font-semibold uppercase tracking-wide text-muted";
-const TD = "px-3 py-2 text-sm";
-const NUM = "text-right tabular-nums";
+const TH = "px-4 py-3 text-left text-sm font-semibold text-muted";
+const TD = "px-4 py-3 text-sm";
+const NUM = "text-right tabular-nums font-mono";
 
 export default function UsageMeter({ report }: { report: UsageReport }) {
   const s = report.summary;
@@ -266,14 +264,15 @@ export default function UsageMeter({ report }: { report: UsageReport }) {
     return (
       <div className="space-y-8">
         <Ceilings report={report} />
-        <div className="card p-12 text-center">
-          <p className="text-lg font-bold mb-2">No usage recorded yet</p>
-          <p className="text-muted text-sm max-w-md mx-auto">
+        <section className="glass-card rp-card cp-state" data-state="empty">
+          <p className="cp-state-top"><span>Nothing recorded</span></p>
+          <h2>No usage recorded yet</h2>
+          <p>
             Nothing ran under this account between {windowLabel}. Scans and fixes you run on any
             surface — website, CLI, GitHub Action, MCP, editor — appear here once they finish,
             whether they used your own model API key (BYOK) or a GateTest key.
           </p>
-        </div>
+        </section>
       </div>
     );
   }
@@ -283,11 +282,10 @@ export default function UsageMeter({ report }: { report: UsageReport }) {
   const surfaces = Object.entries(report.bySurface || {}).sort((a, b) => (b[1].events || 0) - (a[1].events || 0));
   const activeDays = (report.series || []).filter((d) => (Number(d.events) || 0) > 0);
   const quietDays = (report.series || []).length - activeDays.length;
-  const maxDayMicros = Math.max(1, ...activeDays.map((d) => Math.round((Number(d.usdEstimated) || 0) * 1e6)));
   const recent = report.recent || [];
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-10">
       <p className="text-sm text-muted">
         Window <span className="font-mono text-foreground">{windowLabel}</span> · {formatInt(events)} run
         {events === 1 ? "" : "s"} recorded
@@ -296,47 +294,49 @@ export default function UsageMeter({ report }: { report: UsageReport }) {
       {/* Ceilings — before the totals so a limit about to bite is the first thing read */}
       <Ceilings report={report} />
 
-      {/* Totals */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        <Tile value={formatInt(s.scans)} label="Scans" sub={`${formatInt(s.modulesRun)} modules run`} />
-        <Tile value={formatInt(s.fixes)} label="Fixes" sub={`${formatInt(s.aiCalls)} AI calls`} />
-        <Tile value={formatInt(s.findingsTotal)} label="Findings" sub={`${formatInt(s.findingsBlocking)} blocking`} />
-        <Tile
-          value={formatInt(s.tokensTotal)}
-          label="AI tokens"
-          sub={`${formatInt(s.tokensIn)} in · ${formatInt(s.tokensOut)} out`}
-        />
-      </div>
+      {/* Totals: one plate, one ruled row */}
+      <section className="glass-card rp-card cp-plate" aria-label="Totals for the window" style={{ ["--cp-n" as string]: 4 }}>
+        <dl className="cp-figs">
+          <Tile value={formatInt(s.scans)} label="Scans" sub={`${formatInt(s.modulesRun)} modules run`} />
+          <Tile value={formatInt(s.fixes)} label="Fixes" sub={`${formatInt(s.aiCalls)} AI calls`} />
+          <Tile value={formatInt(s.findingsTotal)} label="Findings" sub={`${formatInt(s.findingsBlocking)} blocking`} />
+          <Tile
+            value={formatInt(s.tokensTotal)}
+            label="AI tokens"
+            sub={`${formatInt(s.tokensIn)} in · ${formatInt(s.tokensOut)} out`}
+          />
+        </dl>
+      </section>
 
       {/* BYOK vs metered — the split the customer asked for */}
-      <section className="card p-5">
-        <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
-          <h2 className="text-base font-bold">Estimated cost</h2>
-          <p className="text-2xl font-bold tabular-nums">{formatUsd(s.usdEstimated)}</p>
+      <section className="glass-card rp-card cp-card p-6">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 mb-5">
+          <h2 className="cp-h2 !mb-0">Estimated cost</h2>
+          <p className="text-3xl font-semibold tabular-nums">{formatUsd(s.usdEstimated)}</p>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="rounded-xl border border-success/30 bg-success/5 p-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-5">
+          <div>
             <div className="flex items-center justify-between gap-2 mb-1">
               <span className="text-sm font-semibold">BYOK — your own model API key</span>
               <KeyPill owner="byok" />
             </div>
-            <p className="text-xl font-bold tabular-nums">{formatUsd(s.usdByok)}</p>
-            <p className="text-xs text-muted">
+            <p className="text-2xl font-semibold tabular-nums">{formatUsd(s.usdByok)}</p>
+            <p className="text-xs text-muted mt-1">
               {formatInt(byok)} run{byok === 1 ? "" : "s"} · billed by your model provider, recorded here so you can see it
             </p>
           </div>
-          <div className="rounded-xl border border-border bg-[var(--background-alt)] p-4">
+          <div className="sm:border-l sm:pl-8 border-[var(--rp-hair)]">
             <div className="flex items-center justify-between gap-2 mb-1">
               <span className="text-sm font-semibold">Metered — GateTest key</span>
               <KeyPill owner="gatetest" />
             </div>
-            <p className="text-xl font-bold tabular-nums">{formatUsd(s.usdGatetestPaid)}</p>
-            <p className="text-xs text-muted">
+            <p className="text-2xl font-semibold tabular-nums">{formatUsd(s.usdGatetestPaid)}</p>
+            <p className="text-xs text-muted mt-1">
               {formatInt(metered)} run{metered === 1 ? "" : "s"} · AI usage on a key GateTest provided
             </p>
           </div>
         </div>
-        <p className="text-2xs text-muted mt-3">
+        <p className="text-xs text-muted mt-5">
           Estimates are derived from the token counts each run recorded. This page is a meter, not an invoice.
         </p>
       </section>
@@ -344,20 +344,18 @@ export default function UsageMeter({ report }: { report: UsageReport }) {
       {/* Per day */}
       {activeDays.length > 0 && (
         <section>
-          <h2 className="text-base font-bold mb-3">
+          <h2 className="cp-h2">
             By day{" "}
             <span className="text-sm font-normal text-muted">
               · {activeDays.length} active day{activeDays.length === 1 ? "" : "s"}
               {quietDays > 0 ? `, ${quietDays} quiet` : ""}
             </span>
           </h2>
-          <div className="card overflow-hidden">
-            <ul className="divide-y divide-border">
+          <div className="glass-card rp-card cp-card">
+            <ul className="cp-rows">
               {[...activeDays].reverse().map((d) => {
-                const micros = Math.round((Number(d.usdEstimated) || 0) * 1e6);
-                const pct = Math.max(2, Math.round((micros / maxDayMicros) * 100));
                 return (
-                  <li key={d.day} className="px-4 py-3">
+                  <li key={d.day} className="px-5 py-4">
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
                       <span className="font-mono w-24">{d.day}</span>
                       <span className="text-muted">
@@ -366,9 +364,6 @@ export default function UsageMeter({ report }: { report: UsageReport }) {
                       <span className="text-muted">{formatInt(d.findingsTotal)} findings</span>
                       <span className="text-muted">{formatInt(d.tokensIn + d.tokensOut)} tokens</span>
                       <span className={`ml-auto font-semibold ${NUM}`}>{formatUsd(d.usdEstimated)}</span>
-                    </div>
-                    <div className="mt-2 h-1.5 rounded-full bg-[var(--background-alt)] overflow-hidden" aria-hidden="true">
-                      <div className="h-full rounded-full bg-accent/70" style={{ width: `${pct}%` }} />
                     </div>
                   </li>
                 );
@@ -381,10 +376,10 @@ export default function UsageMeter({ report }: { report: UsageReport }) {
       {/* Per surface */}
       {surfaces.length > 0 && (
         <section>
-          <h2 className="text-base font-bold mb-3">By surface</h2>
-          <div className="card overflow-x-auto">
-            <table className="w-full min-w-140">
-              <thead className="border-b border-border">
+          <h2 className="cp-h2">By surface</h2>
+          <div className="glass-card rp-card cp-card cp-tw" tabIndex={0} role="region" aria-label="Usage by surface, scrollable">
+            <table className="rp-table min-w-140">
+              <thead>
                 <tr>
                   <th className={TH}>Surface</th>
                   <th className={`${TH} text-right`}>Runs</th>
@@ -395,7 +390,7 @@ export default function UsageMeter({ report }: { report: UsageReport }) {
                   <th className={`${TH} text-right`}>BYOK runs</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border">
+              <tbody>
                 {surfaces.map(([name, v]) => (
                   <tr key={name}>
                     <td className={TD}>
@@ -419,15 +414,15 @@ export default function UsageMeter({ report }: { report: UsageReport }) {
       {/* Recent runs */}
       {recent.length > 0 && (
         <section>
-          <h2 className="text-base font-bold mb-3">
+          <h2 className="cp-h2">
             Recent runs{" "}
             <span className="text-sm font-normal text-muted">
               · newest first, {recent.length} shown{report.nextCursor != null ? ", more in the window" : ""}
             </span>
           </h2>
-          <div className="card overflow-x-auto">
-            <table className="w-full min-w-180">
-              <thead className="border-b border-border">
+          <div className="glass-card rp-card cp-card cp-tw" tabIndex={0} role="region" aria-label="Recent runs, scrollable">
+            <table className="rp-table min-w-180">
+              <thead>
                 <tr>
                   <th className={TH}>When (UTC)</th>
                   <th className={TH}>Surface</th>
@@ -440,13 +435,13 @@ export default function UsageMeter({ report }: { report: UsageReport }) {
                   <th className={TH}>Key</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-border">
+              <tbody>
                 {recent.map((e, i) => (
                   <tr key={e.id ?? `${e.occurredAt}-${i}`}>
                     <td className={`${TD} font-mono text-xs`}>{whenOf(e.occurredAt)}</td>
                     <td className={TD}>{surfaceLabel(e.surface)}</td>
-                    <td className={`${TD} font-mono text-xs`}>{e.repo || "—"}</td>
-                    <td className={TD}>{e.suite || e.tier || "—"}</td>
+                    <td className={`${TD} font-mono text-xs`}>{e.repo || "Not recorded"}</td>
+                    <td className={TD}>{e.suite || e.tier || "Not recorded"}</td>
                     <td className={`${TD} ${NUM}`}>{formatInt(e.findingsTotal)}</td>
                     <td className={`${TD} ${NUM}`}>{formatInt(e.aiCalls)}</td>
                     <td className={`${TD} ${NUM}`}>{formatInt(e.tokensIn + e.tokensOut)}</td>

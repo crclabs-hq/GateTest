@@ -409,6 +409,39 @@ function closingParen(line, open) {
   return -1;
 }
 
+// A JSX `dangerouslySetInnerHTML={...}` injects only what sits inside its braces.
+// A name read before it (`state === "ready" && <style dangerouslySetInnerHTML=...`)
+// decides whether the element renders and is not injected. Keep just the
+// balanced attribute value; when it does not close on the line, keep the whole
+// line (its value is on a later line, so this line's evidence stands).
+const DOM_ATTR_RE = /dangerouslySetInnerHTML\s*=\s*\{/g;
+function domAttributeValue(maskedLine, sink) {
+  if (sink.name !== 'dom-inject') return maskedLine;
+  const values = [];
+  for (const m of maskedLine.matchAll(DOM_ATTR_RE)) {
+    const open = m.index + m[0].length - 1;
+    let depth = 0;
+    let close = -1;
+    for (let k = open; k < maskedLine.length && close === -1; k += 1) {
+      if (maskedLine[k] === '{') depth += 1;
+      else if (maskedLine[k] === '}') { depth -= 1; if (depth === 0) close = k; }
+    }
+    if (close === -1) return maskedLine;
+    values.push(maskedLine.slice(open, close + 1));
+  }
+  return values.length ? values.join(' ') : maskedLine;
+}
+
+// dom-inject: judge the `__html` value alone (blankToHtmlValue, which fails closed
+// and keeps the whole line); when the line carries no `__html` key and no other
+// DOM sink (`dangerouslySetInnerHTML={expr}`), judge the attribute value.
+function narrowDomInject(maskedLine, sink, rawLine) {
+  const narrowed = blankToHtmlValue(maskedLine, sink, rawLine);
+  if (narrowed !== maskedLine || sink.name !== 'dom-inject') return narrowed;
+  if (/__html/.test(rawLine) || OTHER_DOM_SINK_RE.test(maskedLine) || OTHER_DOM_SINK_RE.test(rawLine)) return maskedLine;
+  return domAttributeValue(maskedLine, sink);
+}
+
 function blankGuardHead(maskedLine, sink) {
   if (GUARD_EXEMPT_SINKS.has(sink.name)) return maskedLine;
   const head = GUARD_HEAD_RE.exec(maskedLine);
@@ -422,6 +455,68 @@ function blankGuardHead(maskedLine, sink) {
   if (!GUARD_TO_CALL_RE.test(maskedLine.slice(close + 1, call.index))) return maskedLine;
   if (closingParen(maskedLine, call.index + call[0].length - 1) === -1) return maskedLine;
   return maskedLine.slice(0, open + 1) + ' '.repeat(close - open - 1) + maskedLine.slice(close);
+}
+
+// dom-inject through React: only the expression assigned to `__html` is the
+// sink's argument. `{state === "ready" && <style dangerouslySetInnerHTML={{
+// __html: READY_STYLES }} />}` read `state` (a guard, compared to a literal)
+// as the value injected (Merjax gatetest#27238, 2026-11-24). Everything on the
+// line outside the `__html` values is blanked, offsets kept.
+// FAIL CLOSED (review of 5e91f372): the line is narrowed only when every
+// sink-like key on it is a bare `__html:` (counted on the raw line, where
+// quoted and computed keys are still visible, against the bare matches on the
+// masked one), no other DOM sink (innerHTML, outerHTML, insertAdjacentHTML,
+// document.write) shares it, there are at most MAX_HTML_PROPS of them and each
+// value closes on the line. Otherwise the whole line is kept, as before.
+// The masked line has string contents blanked, so brackets inside strings do
+// not count. One left-to-right pass with a stack of open values: O(line).
+const HTML_PROP_RE = /\b__html\s*:\s*/g;
+const OTHER_DOM_SINK_RE = /\b(?:innerHTML|outerHTML)\b|insertAdjacentHTML|document\s*\.\s*write/;
+const MAX_HTML_PROPS = 16;
+const INLINE_HTML_OBJECT_RE = /dangerouslySetInnerHTML\s*=\s*\{\{/g;
+const NEXT_PROP_RE = /^\s*(?:\}|[A-Za-z_$][\w$]*\s*:)/;
+
+// [start, end) of every `__html:` value on the line, or null when any does not close on it.
+function htmlValueSpans(maskedLine, starts) {
+  const spans = [];
+  const open = [];
+  let depth = 0;
+  let next = 0;
+  for (let k = 0; k < maskedLine.length; k += 1) {
+    if (next < starts.length && starts[next] === k) { open.push({ start: k, depth }); next += 1; }
+    const ch = maskedLine[k];
+    if (ch === '(' || ch === '[' || ch === '{') { depth += 1; continue; }
+    if (ch !== ')' && ch !== ']' && ch !== '}' && ch !== ',') continue;
+    while (open.length > 0 && open[open.length - 1].depth >= depth) spans.push([open.pop().start, k, ch === ',']);
+    if (ch !== ',') depth -= 1;
+  }
+  return open.length === 0 ? spans : null;
+}
+
+function blankToHtmlValue(maskedLine, sink, rawLine) {
+  if (sink.name !== 'dom-inject' || !/dangerouslySetInnerHTML/.test(maskedLine)) return maskedLine;
+  if (OTHER_DOM_SINK_RE.test(maskedLine) || OTHER_DOM_SINK_RE.test(rawLine)) return maskedLine;
+  const bare = [...maskedLine.matchAll(HTML_PROP_RE)];
+  const keys = String(rawLine).split('__html').length - 1;
+  if (bare.length === 0 || bare.length > MAX_HTML_PROPS || keys !== bare.length) return maskedLine;
+  // Every `dangerouslySetInnerHTML` is an inline `={{` object and there is one per
+  // bare key: a second sink with no `__html:` of its own (`={o}`, `={mk(html)}`,
+  // a spread, createElement, an assignment) is a sink this narrowing would blank.
+  const sinkTokens = maskedLine.match(/dangerouslySetInnerHTML/g).length;
+  const inlineObjects = (maskedLine.match(INLINE_HTML_OBJECT_RE) || []).length;
+  if (sinkTokens !== inlineObjects || sinkTokens !== bare.length) return maskedLine;
+  const spans = htmlValueSpans(maskedLine, bare.map((m) => m.index + m[0].length));
+  if (!spans) return maskedLine;
+  // Fail closed again (review of 41cdb3c2): a `<` in a value may open a generic
+  // (`conv<A, B>(html)`) whose comma is not the end of the value, and a value
+  // ended by a comma must be followed by another bare `key:` or the closing `}`.
+  for (const [a, z, comma] of spans) {
+    if (maskedLine.slice(a, z).includes('<')) return maskedLine;
+    if (comma && !NEXT_PROP_RE.test(maskedLine.slice(z + 1))) return maskedLine;
+  }
+  const out = new Array(maskedLine.length).fill(' ');
+  for (const [a, z] of spans) for (let k = a; k < z; k += 1) out[k] = maskedLine[k];
+  return out.join('');
 }
 
 // Where a function that other files can import is defined, on one masked line:
@@ -981,7 +1076,7 @@ class CrossFileTaintModule extends BaseModule {
         // query string, or whose target was verified by a negated guard
         // earlier in the same handler, is not an open redirect.
         let paramOnlyRedirect = false;
-        const useLine = blankGuardHead(sinkSafeLine, sink);
+        const useLine = narrowDomInject(blankGuardHead(sinkSafeLine, sink), sink, raw);
         if (sink.name === 'redirect') {
           const allRefs = Array.from(tainted).filter((v) => this._lineReferencesVar(useLine, v));
           const refs = allRefs.filter((v) => !redirectSafe.has(v));
@@ -1103,7 +1198,7 @@ class CrossFileTaintModule extends BaseModule {
             if (refs.length > 0 && this._sqlTaintIsBound(raw, codeLine, sink, refs)) continue;
           }
           const isPath = PATH_SINKS.has(sink.name);
-          const refLine = isPath ? blankDigests(codeLine, digestFns) : codeLine;
+          const refLine = isPath ? blankDigests(codeLine, digestFns) : domAttributeValue(codeLine, sink);
           for (const [name, idx] of activeFn.origin) {
             if (isPath && activeFn.pathSafe.get(name) === scopes.idAt(lineStart[i])) continue;
             if (!this._lineReferencesVar(refLine, name)) continue;

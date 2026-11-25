@@ -44,6 +44,7 @@
 
 const fs = require('fs');
 const _markers = require('./inline-markers');
+const { BoundedLru } = require('./bounded-lru');
 const { marker } = _markers;
 const path = require('path');
 const { repoRelative } = require('./repo-path');
@@ -57,7 +58,7 @@ const { classifyUses, statementUses } = require('./import-elision');
 // carry its own list AND skip every dot-directory, so `.storybook/`,
 // `.configs/` and trpc's `examples/.experimental/` were invisible to the
 // graph while every module walking with BaseModule scanned them.
-const { WALK_EXCLUDE_SET: EXCLUDE_DIRS } = require('./walk-excludes');
+const { WALK_EXCLUDE_SET: EXCLUDE_DIRS, isExcludedDirAt } = require('./walk-excludes');
 
 const JS_EXTS = ['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'];
 const JS_EXT_SET = new Set(JS_EXTS);
@@ -156,8 +157,9 @@ function collectSourceFiles(root) {
     } catch {
       return; // error-ok — unreadable dir is skipped, never fatal
     }
+    const ancestors = path.relative(root, dir).split(path.sep).filter(Boolean);
     for (const e of entries) {
-      if (EXCLUDE_DIRS.has(e.name)) continue;
+      if (EXCLUDE_DIRS.has(e.name) && (!e.isDirectory() || isExcludedDirAt(ancestors, e.name))) continue;
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
         walk(full);
@@ -342,8 +344,10 @@ const EMPTY_SET = new Set();
 // One parse per file per process. Three quick-suite modules (importCycle,
 // deadCode, spineHealth) each build the graph; the file has not changed
 // between them. Keyed on size + mtime so a --watch rescan sees edits.
-const fileEdgeCache = new Map();
-const FILE_EDGE_CACHE_MAX = 50000;
+// Bounded by LRU: measured 2026-11-24 about 3 KB of heap per entry (3781 entries = 17.7 MB with the graph), so the old
+// 50000 could hold ~150 MB of a 512 MB hosted-engine heap. A miss re-parses the file: the same edges.
+const FILE_EDGE_CACHE_MAX = 8192;
+const fileEdgeCache = new BoundedLru({ maxEntries: FILE_EDGE_CACHE_MAX });
 
 /**
  * Extract every outgoing edge from one file, tagged by kind.
@@ -362,7 +366,6 @@ function edgesForFile(absPath, fileSet, ctx = {}, full = true) {
   }
   const out = edgesForFileUncached(absPath, fileSet, ctx, full);
   if (cacheKey) {
-    if (fileEdgeCache.size >= FILE_EDGE_CACHE_MAX) fileEdgeCache.clear();
     fileEdgeCache.set(cacheKey, { edges: out.map((e) => ({ ...e })), unchecked: out.unchecked || null, pending: !!out.pending, skipped: out.skipped || null, dynamic: out.dynamic || null, externals: [...(out.externals || [])] });
   }
   return out;

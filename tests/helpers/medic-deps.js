@@ -193,6 +193,18 @@ function greenGluecron() {
   };
 }
 
+/** What GET /api/health/deep answers: every check ok unless named. One definition for the medic tests. */
+function deepHealth(overrides = {}) {
+  const checks = { db: 'ok', queue: 'ok', ai: 'ok', mail: 'ok', runtime: 'ok', ...overrides };
+  const failing = Object.entries(checks).filter(([, s]) => s !== 'ok').map(([n]) => n);
+  return {
+    ok: failing.length === 0,
+    status: failing.length === 0 ? 'ok' : 'degraded',
+    failing,
+    checks: Object.fromEntries(Object.entries(checks).map(([n, status]) => [n, { status }])),
+  };
+}
+
 function healthyDeps(sql, overrides = {}) {
   return {
     sql,
@@ -201,7 +213,7 @@ function healthyDeps(sql, overrides = {}) {
     now: new Date('2026-10-09T12:00:00Z'),
     mailTransport,
     deliver: async () => ({ ok: true, id: 'receipt-1', provider: 'resend' }),
-    fetchJson: async () => ({ status: 'ok', failing: [] }),
+    fetchJson: async () => deepHealth(),
     // secrets:apply-chain fakes — a healthy, fully installed chain.
     secretsCrypto: { loadKeyring: () => ({}) },
     secretsMaterialize: { unitEnvPath: () => '/var/lib/gatetest/unit-env/platform.env' },
@@ -211,4 +223,4 @@ function healthyDeps(sql, overrides = {}) {
   };
 }
 
-module.exports = { withQueue, withHealLog, withUsageLedger, healthyDeps, greenGluecron };
+module.exports = { deepHealth, withQueue, withHealLog, withUsageLedger, healthyDeps, greenGluecron };

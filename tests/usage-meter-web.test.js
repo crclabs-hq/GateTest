@@ -212,7 +212,7 @@ describe('ceiling alerts (50 / 80 / 100%) — Move 51', () => {
     assert.ok(component.includes('aria-valuenow'));
     assert.ok(component.includes('data-ceiling-level={c.level}'));
     for (const level of ['ok', 'notice', 'warn', 'exceeded']) {
-      assert.match(component, new RegExp(`\\b${level}: \\{ badge:`), `a style for ${level}`);
+      assert.match(component, new RegExp(`\\b${level}: \\{ glyph:`), `a mark and a word for ${level}`);
     }
     assert.ok(component.includes('<Ceilings report={report} />'));
   });

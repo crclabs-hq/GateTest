@@ -18,6 +18,8 @@
  */
 'use strict';
 
+const { parseBunLock } = require('../lockfiles/bun-lock');
+
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function normName(ecosystem, name) {
@@ -106,14 +108,11 @@ function yarnLock(text) {
   return found;
 }
 
-/** bun.lock (text, JSONC): each `"key": ["name@version", ...]` line in `packages`. */
+/** bun.lock (text, JSONC): read by the one reader; unreadable text is not checked, never empty. */
 function bunLock(text) {
-  const found = [];
-  for (const line of text.split(/\r?\n/)) {
-    const m = /^\s+"[^"]+":\s*\["((?:@[^/"@]+\/)?[^@"]+)@([^"]+)"/.exec(line);
-    if (m) found.push(out('npm', m[1], m[2]));
-  }
-  return found;
+  const lock = parseBunLock(text);
+  if (!lock.ok) throw new Error(lock.reason);
+  return lock.packages.map((p) => out('npm', p.name, p.version));
 }
 
 function pnpmLock(text) {
