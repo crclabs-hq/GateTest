@@ -2,7 +2,7 @@
  * POST /api/scan/preview
  *
  * Free, no-auth, deliberately limited preview scan. Runs the quick tier
- * (syntax / lint / secrets / codeQuality) against a public repo and returns
+ * (syntax / dependencies / secrets / codeQuality) against a public repo and returns
  * the top 5 findings. Designed to be invoked by an MCP client on behalf of a
  * user inside a chat.
  *
