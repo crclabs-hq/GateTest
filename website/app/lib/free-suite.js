@@ -21,7 +21,7 @@
  */
 
 const { bandOf, bandInfo } = require('./severity-map');
-const { budgetDeferredNamesOf } = require('./gate-verdict');
+const { budgetDeferredNamesOf, checkedOf } = require('./gate-verdict');
 const { customerRuleId } = require('./not-checked-copy');
 
 /** The free hosted run's name in every sentence a visitor reads. */
@@ -205,7 +205,22 @@ function describeFreeRun(run, catalogue, totalModules) {
   };
 }
 
+/**
+ * Why a free run scanned NOTHING, or null when at least one module ran. The ONE definition both free surfaces
+ * (preview, playground stream) read, so neither answers a zero-module run as a clean 200 (doctrine 1).
+ * 'busy' = every engine slot was held until the deadline (engine:busy); 'budget' = any other run that checked nothing.
+ * @param {{ modules?: unknown[], engineMeta?: Record<string, unknown> }} scanResult
+ * @returns {'busy'|'budget'|null}
+ */
+function emptyRunReasonOf(scanResult) {
+  const modules = scanResult && Array.isArray(scanResult.modules) ? scanResult.modules : [];
+  if (modules.length > 0 || checkedOf(scanResult) !== 'not_checked') return null;
+  const meta = (scanResult && scanResult.engineMeta) || {};
+  return meta.engineReason === 'engine:busy' || meta.notCheckedReason === 'engine:busy' ? 'busy' : 'budget';
+}
+
 module.exports = {
+  emptyRunReasonOf,
   FREE_SUITE_LABEL,
   FREE_SUITE_TIER,
   FREE_SUITE_MAX_FILES,
