@@ -34,7 +34,7 @@ export function HomeProof() {
             <span>{ex.file}</span>
             <a href={source} rel="noopener noreferrer">OWASP NodeGoat, {proof.target.license}</a>
           </figcaption>
-          <pre aria-label={`Lines ${first} to ${last} of ${ex.file}`}>
+          <pre tabIndex={0} aria-label={`Lines ${first} to ${last} of ${ex.file}`}>
             {ex.lines.map((l) => (
               <span key={l.n} className="hm-l" data-finding={l.n === ex.line ? "" : undefined}>
                 <i>{l.n}</i>
