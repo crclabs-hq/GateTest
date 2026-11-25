@@ -4,6 +4,8 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
 const TerraformModule = require('../src/modules/terraform');
 
 async function scan(root) {
@@ -131,21 +133,30 @@ describe('terraform: hostile input is parsed in linear time and never throws', (
   beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-ri-tf-p-')); });
   afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
   const rep = (s, n) => s.repeat(n);
+  // Each shape is a builder of size n (growth, not milliseconds: tests/helpers/growth-guard.js); the large size is the old input.
   const cases = {
-    '30k unterminated openers with a body': rep('resource "a" "b" {\n  acl = "x"\n', 30000),
-    '50k bare openers': rep('resource "a" "b" {', 50000),
-    '500k nested braces': rep('{', 500000),
-    'an unterminated string': 'resource "a" "b" { x = "' + rep('y', 300000),
-    'an unterminated heredoc': 'resource "a" "b" {\n x = <<EOT\n' + rep('line\n', 100000),
-    '60k heredocs': rep('x = <<E\nb\nE\n', 60000), // ~700 KB: under the scan size limit, so it is really parsed
-    '100k nested interpolations': 'x = "' + rep('${"', 100000),
+    '30k unterminated openers with a body': [(n) => rep('resource "a" "b" {\n  acl = "x"\n', n), 30000],
+    '50k bare openers': [(n) => rep('resource "a" "b" {', n), 50000],
+    '500k nested braces': [(n) => rep('{', n), 500000],
+    'an unterminated string': [(n) => 'resource "a" "b" { x = "' + rep('y', n), 300000],
+    'an unterminated heredoc': [(n) => 'resource "a" "b" {\n x = <<EOT\n' + rep('line\n', n), 100000],
+    '60k heredocs': [(n) => rep('x = <<E\nb\nE\n', n), 60000], // ~700 KB: under the scan size limit, so it is really parsed
+    '100k nested interpolations': [(n) => 'x = "' + rep('${"', n), 100000],
   };
-  for (const [name, hcl] of Object.entries(cases)) {
-    it(`${name} completes under 1 s`, async () => {
-      fs.writeFileSync(path.join(tmp, 'main.tf'), hcl);
-      const t0 = Date.now();
+  for (const [name, [build, large]] of Object.entries(cases)) {
+    it(`${name} never throws and scales linearly`, async () => {
+      fs.writeFileSync(path.join(tmp, 'main.tf'), build(large));
       await assert.doesNotReject(scan(tmp));
-      assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`);
+      // One scratch directory per size, so the small and the large thunk each scan their own input.
+      const dirs = [];
+      try {
+        await assertGrowsLinearly(assert, name, (n) => {
+          const dir = makeTempDir('gt-ri-tf-g-');
+          dirs.push(dir);
+          fs.writeFileSync(path.join(dir, 'main.tf'), build(n));
+          return () => scan(dir);
+        }, { sizes: [large / 8, large] });
+      } finally { for (const d of dirs) removeTempDir(d); }
     });
   }
 });

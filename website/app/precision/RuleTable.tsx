@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { sortRules } from "../lib/precision-rules";
+import { moduleLabel } from "../lib/module-label";
 
 type RuleSortKey = "findings" | "onZeroCeilingRepos" | "controlPairs";
 
@@ -61,7 +62,7 @@ export default function RuleTable({ rules }: { rules: PrecisionRule[] }) {
           {rows.map((r) => (
             <tr key={r.rule}>
               <td className="font-medium v2-mono">{r.rule}</td>
-              <td className="text-[var(--v2-muted)]">{r.module ?? "unknown"}</td>
+              <td className="text-[var(--v2-muted)]">{r.module ? moduleLabel(r.module) : "unknown"}</td>
               <td className={numCell}>{r.findings}</td>
               <td className={`${numCell} ${r.onZeroCeilingRepos > 0 ? "text-[var(--v2-warn)]" : "text-[var(--v2-muted)]"}`}>
                 {r.onZeroCeilingRepos}

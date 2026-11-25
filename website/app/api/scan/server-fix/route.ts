@@ -6,6 +6,15 @@
  *
  * Returns config snippets the user can paste into their server setup.
  * Covers: security headers, HSTS, CSP, DMARC, SPF, compression, redirects.
+ *
+ * Model output here is NOT put through lib/fix-path-screening: this route
+ * commits nothing to a repository. Its config snippets are deterministic
+ * templates; its only model text is the Forensic executive summary, correlation
+ * and diagnosis, returned to an admin-authenticated, same-origin caller (an
+ * operator, not a customer artifact). Those prompts are built by modules that
+ * wrap their input and run scanOutputForLeaks on the reply (critical hits are
+ * suppressed). If this route ever returns model text to a customer or writes
+ * it to a repository, it must call screenGeneratedArtifact first.
  */
 
 import { NextRequest, NextResponse } from "next/server";

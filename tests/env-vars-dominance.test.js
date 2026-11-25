@@ -3,11 +3,13 @@
 // platform variables are exact names; every lookup is one pass per file.
 // Every QUIET case sits beside the FIRES twin that differs in exactly the
 // property the rule is about (the control pair, Doctrine 3).
-const { describe, it } = require('node:test');
+const { describe, it, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
 const EnvVarsModule = require('../src/modules/env-vars');
 
 async function findings(files) {
@@ -211,27 +213,34 @@ describe('envVars Python block reads keep their guard, and the guard must name t
 });
 
 describe('envVars is one pass per file (no quadratic lookup)', () => {
-  async function timed(files) {
-    const t = Date.now();
-    await findings(files);
-    return Date.now() - t;
-  }
-  it('20,000 `const tN = process.env.KN; use(tN);` pairs (0.9 MB) in under 2 s', async () => {
-    const src = Array.from({ length: 20000 }, (_, i) => `const t${i} = process.env.K${i};\nuse(t${i});\n`).join('');
-    assert.ok(await timed({ 'src/a.js': src }) < 2000);
+  // Growth at 8x the input, not a millisecond ceiling (tests/helpers/growth-guard.js): the scratch repo is built outside the clock.
+  const roots = [];
+  after(() => { for (const r of roots) removeTempDir(r); });
+  const growth = (label, make, sizes) => assertGrowsLinearly(assert, label, (n) => {
+    const root = makeTempDir('gt-env-dom-');
+    roots.push(root);
+    fs.writeFileSync(path.join(root, '.env.example'), 'DATABASE_URL=\n');
+    for (const [rel, text] of Object.entries(make(n))) {
+      fs.mkdirSync(path.join(root, path.dirname(rel)), { recursive: true });
+      fs.writeFileSync(path.join(root, rel), text);
+    }
+    return () => new EnvVarsModule().run({ addCheck() {} }, { projectRoot: root });
+  }, { sizes });
+  it('20,000 `const tN = process.env.KN; use(tN);` pairs (0.9 MB) grow linearly', async () => {
+    await growth('const/use pairs', (n) => ({ 'src/a.js': Array.from({ length: n }, (_, i) => `const t${i} = process.env.K${i};\nuse(t${i});\n`).join('') }), [2500, 20000]);
   });
-  it('40,000 reads on ONE line (0.9 MB) in under 2 s', async () => {
-    assert.ok(await timed({ 'src/a.js': `${'a(process.env.XXX_KEY);'.repeat(40000)}\n` }) < 2000);
+  it('40,000 reads on ONE line (0.9 MB) grow linearly', async () => {
+    await growth('reads on one line', (n) => ({ 'src/a.js': `${'a(process.env.XXX_KEY);'.repeat(n)}\n` }), [5000, 40000]);
   });
-  it('30,000 reads on separate lines in under 2 s', async () => {
-    assert.ok(await timed({ 'src/a.js': 'connect(process.env.XXX_KEY);\n'.repeat(30000) }) < 2000);
+  it('30,000 reads on separate lines grow linearly', async () => {
+    await growth('reads on separate lines', (n) => ({ 'src/a.js': 'connect(process.env.XXX_KEY);\n'.repeat(n) }), [3750, 30000]);
   });
-  it('20,000 module-level bindings tested at the end, and 20,000 unmatched `if (` openers, in under 2 s', async () => {
-    assert.ok(await timed({ 'src/a.js': `const tok = process.env.XXX_TOKEN;\n${'x();\n'.repeat(180000)}` }) < 2000);
-    assert.ok(await timed({ 'src/b.js': `${'if (a(b(c(d('.repeat(20000)}\nconnect(process.env.XXX_KEY);\n` }) < 2000);
+  it('module-level bindings tested at the end, and unmatched `if (` openers, grow linearly', async () => {
+    await growth('module-level bindings', (n) => ({ 'src/a.js': `const tok = process.env.XXX_TOKEN;\n${'x();\n'.repeat(n)}` }), [22500, 180000]);
+    await growth('unmatched if openers', (n) => ({ 'src/b.js': `${'if (a(b(c(d('.repeat(n)}\nconnect(process.env.XXX_KEY);\n` }), [2500, 20000]);
   });
-  it('an unbalanced runtimeEnv brace run and 80,000 indented Python reads in under 2 s', async () => {
-    assert.ok(await timed({ 'src/a.js': `foo({ runtimeEnv: {${' a: {'.repeat(100000)}\n` }) < 2000);
-    assert.ok(await timed({ 'app/a.py': `import os\n${'    a = os.environ["XXX_KEY"]\n'.repeat(30000)}` }) < 2000);
+  it('an unbalanced runtimeEnv brace run and indented Python reads grow linearly', async () => {
+    await growth('runtimeEnv brace run', (n) => ({ 'src/a.js': `foo({ runtimeEnv: {${' a: {'.repeat(n)}\n` }), [12500, 100000]);
+    await growth('indented python reads', (n) => ({ 'app/a.py': `import os\n${'    a = os.environ["XXX_KEY"]\n'.repeat(n)}` }), [3750, 30000]);
   });
 });
