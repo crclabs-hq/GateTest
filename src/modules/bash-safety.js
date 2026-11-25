@@ -608,6 +608,30 @@ function isLiteralFileRm(codeLine) {
   return !/\.\./.test(m[2]);
 }
 
+/**
+ * Teardown by NAME: `wp plugin deactivate x`, `wp plugin uninstall x`, `wp post delete 1`.
+ * Removing what may already be gone fails exactly as often as the thing is absent, so the
+ * `|| true` hides nothing the script goes on to use (wp-graphql bin/setup-wp-env.sh,
+ * install-acf.sh, 2026-11-25). Read on the command words, quoted text blanked. `install`,
+ * `activate`, `migrate` and `deploy` are NOT here: they bring state into being.
+ */
+const TEARDOWN_VERB_RE = /(?:^|[\s;&|(])(?:wp(?:\s+\S+)*?\s+(?:deactivate|uninstall|delete)|(?:[\w.-]+\s+)?(?:deactivate|uninstall))(?=\s|$)/;
+/** Work that brings state into being: a swallow after one keeps its severity wherever the line sits. */
+const STATE_CREATING_RE = /(?<![A-Za-z])(?:build|tests?|deploy|install|migrate|publish|release|provision|apply|push|compile|bundle|activate|restart|start|make|cargo|pytest|jest|vitest|mvn|gradle|pg_dump|mysqldump|rsync|scp|cp|mv|tar|dd)(?![A-Za-z])/;
+/**
+ * Build, test, deploy, install, copy and service-start work. `2>/dev/null || true` after one of
+ * these stays an error (hiding stderr never makes a failed deploy harmless); after anything
+ * else `devnull-swallow` is a warning. `activate` and `provision` are left to the
+ * warning (wp-graphql `wp plugin activate x 2>/dev/null || true`, 2026-11-25).
+ */
+const BLOCKING_WORK_RE = /(?<![A-Za-z])(?:build|tests?|deploy|install|migrate|publish|release|apply|push|compile|bundle|make|cargo|pytest|jest|vitest|mvn|gradle|pg_dump|mysqldump|rsync|scp|cp|mv|tar|dd|exec)(?![A-Za-z])|git\s+(?:clone|pull|fetch|checkout|reset)\b|systemctl\s+(?:re)?start\b/;
+/** `command -v tool >/dev/null && tool args || true`: use the tool when it is installed. */
+const OPTIONAL_TOOL_RE = /^\s*(?:-\s+)?(?:run:\s*)?(?:command\s+-v|which|type(?:\s+-[Pp])?)\s+(["']?)([\w./-]+)\1\s*(?:&>\s*\/dev\/null|>\s*\/dev\/null(?:\s+2>&1)?|2>\s*\/dev\/null)?\s*&&\s*["']?\$?\{?\2\b/;
+/** A read-only dump of a log or file: the thing a failure path prints before it exits. */
+const DIAGNOSTIC_DUMP_RE = /^\s*(?:-\s+)?(?:run:\s*)?(?:(?:cat|tail|head|journalctl|dmesg)\b|(?:"[^"]*"|\S+)\s+(?:container\s+|compose\s+)?logs\b)/;
+/** Functions whose whole job is teardown: their body is cleanup scope. */
+const CLEANUP_FUNCTION_RE = /^(?:cleanup|clean_up|teardown|tear_down|shutdown|on_exit|atexit|_?cleanup_\w+|\w+_cleanup|\w+_teardown|stop_\w+|kill_\w+)$/i;
+
 const RULES = [
   {
     code: 'pipe-true',
@@ -619,7 +643,9 @@ const RULES = [
   {
     code: 'devnull-swallow',
     pattern: DEVNULL_SWALLOW_RE,
-    severity: 'error',
+    // Warning-grade by measurement (go-gitea, wp-graphql, monica holdout, 2026-11-25: 7 of 10
+    // were teardown or optional steps, the other 3 are hidden failures worth a look, not a block).
+    severity: 'warning',
     swallowGuard: true,
     message: (line) => `"2>/dev/null || true" hides stderr AND swallows exit code — undetectable failure: ${line.trim()}`,
   },
@@ -662,6 +688,10 @@ function guardedCommandHead(masked) {
   let seg = masked.slice(0, at)
     .replace(/(^|\s)\d*(>>?|<)\s*\S+/g, ' ')  // drop redirections: > f, 2>/dev/null, 2>&1
     .replace(/[)"']+\s*$/, '');               // drop a closing $( ) / quote
+  // A `$( )` that closed before the `|| true` is an ARGUMENT of the command the swallow guards
+  // (`kill $(cat pid) || true`), not the command it wraps: read the head with it blanked.
+  const argsBlanked = masked.slice(0, at).replace(/\$\([^()]*\)/g, ' ').replace(/(^|\s)\d*(>>?|<)\s*\S+/g, ' ');
+  if (argsBlanked.trim() !== seg.trim() && /^\s*(?:sudo\s+)?[A-Za-z][\w.-]*(?:\s|$)/.test(argsBlanked.split(/\|\||&&|[;&(`]/).pop())) seg = argsBlanked;
   const parts = seg.split(/\|\||&&|\$\(|[|;&(`]/);
   const stages = seg.split(/\|\||&&|\$\(|[;&(`]/).pop().split('|').map((t) => t.trim().replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, ''));
   if (isGrepFilterPipeline(stages)) return 'grep';
@@ -802,6 +832,7 @@ class BashSafetyModule extends BaseModule {
     const lines = content.split(/\r?\n/);
     if (mode === 'shell') this._reportParamApostrophes(content, lines, rel, result);
     const trapLines = mode === 'shell' ? this._trapHandlerLines(lines) : new Set();
+    const cleanupLines = this._cleanupFunctionLines(lines);
     const tempVars = new Set();
     for (const l of lines) {
       const m = /^\s*(?:local\s+|export\s+)?([A-Za-z_]\w*)=["']?\$\(\s*mktemp\b/.exec(l) || /^\s*(?:local\s+|export\s+)?([A-Za-z_]\w*)=["']?`\s*mktemp\b/.exec(l);
@@ -832,6 +863,7 @@ class BashSafetyModule extends BaseModule {
         if (rule.code === 'pipe-true' && isLiteralFileRm(codeLine)) continue;
         if ((rule.code === 'pipe-true' || rule.code === 'devnull-swallow') && SHELL_OPTION_PROBE_RE.test(codeLine)) continue;
         if (rule.code === 'devnull-swallow' && !devnullSwallowSurvives(codeLine, rawLine, idx > 0 && /\\\s*$/.test(lines[idx - 1]))) continue;
+        if (rule.swallowGuard && this._quietSwallow(lines, idx, codeLine, cleanupLines)) continue;
         if (rule.code === 'set-e-disabled' && this._errexitHandled(lines, idx, mode)) continue;
 
         // `message` + rel path + line are what the finding registry, the
@@ -869,9 +901,11 @@ class BashSafetyModule extends BaseModule {
         // bookkeeping append to a results file.
         const housekeeping = (inspected || tested || bestEffort || metadataOnly || teardown || notifyOnly || selfReporting)
           ? null : this._housekeepingReason(rawLine, this._continuedCommand(lines, idx), trapLines.has(idx), tempVars);
+        // devnull-swallow is warning-grade except after build/test/deploy/install/copy work.
+        const baseSeverity = rule.code === 'devnull-swallow' && BLOCKING_WORK_RE.test(this._continuedCommand(lines, idx)) ? 'error' : rule.severity;
         const downgraded = inspected || tested || bestEffort || metadataOnly || teardown || notifyOnly || selfReporting || housekeeping !== null;
         result.addCheck(`bash-safety:${rule.code}:${rel}:${lineNum}`, false, {
-          severity: downgraded ? 'warning' : rule.severity,
+          severity: downgraded ? 'warning' : baseSeverity,
           file: rel,
           line: lineNum,
           message: rule.message(rawLine)
@@ -980,6 +1014,83 @@ class BashSafetyModule extends BaseModule {
     return out;
   }
 
+  /** Body lines of functions named like teardown (`cleanup`, `teardown`, `stop_server`): cleanup scope. */
+  _cleanupFunctionLines(lines) {
+    const out = new Set();
+    lines.forEach((raw, i) => {
+      const m = raw.match(FUNCTION_DEF_RE);
+      if (!m || !CLEANUP_FUNCTION_RE.test(m[1] || m[2])) return;
+      const defIndent = raw.match(/^\s*/)[0].length;
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (lines[j].trim() && lines[j].match(/^\s*/)[0].length <= defIndent && /^\s*\}/.test(lines[j])) break;
+        out.add(j);
+      }
+    });
+    return out;
+  }
+
+  /**
+   * A swallow that is not a hidden failure at all, judged on this command's own evidence
+   * (every shape comes from a real file, wp-graphql / go-gitea / caddy holdout 2026-11-25):
+   *  - an optional tool: `command -v restorecon && restorecon -v x || true`;
+   *  - teardown by name (`wp plugin deactivate`, `uninstall`, `wp post delete`) that creates nothing;
+   *  - anything but build/test/deploy/install/copy work inside a function named for teardown;
+   *  - a log or file dumped to stderr on a path whose next statement is `exit N` / `return N`;
+   *  - a helper this file defines that counts its own failures into a counter the script exits on
+   *    (`run_test ... || true` keeping set -e alive so the summary can report them all).
+   * Build, test, deploy, install and copy commands never reach a return true here.
+   */
+  _quietSwallow(lines, idx, codeLine, cleanupLines) {
+    const cont = this._continuedCommand(lines, idx);
+    if (OPTIONAL_TOOL_RE.test(cont)) return true;
+    if (TEARDOWN_VERB_RE.test(cont) && !STATE_CREATING_RE.test(cont)) return true;
+    if (cleanupLines.has(idx) && !STATE_CREATING_RE.test(cont)) return true;
+    if (DIAGNOSTIC_DUMP_RE.test(cont) && />&2\b/.test(cont) && this._failsNext(lines, idx)) return true;
+    const head = guardedCommandHead(cont);
+    return head !== null && this._countsFailures(lines, head);
+  }
+
+  /** Is the next code line `exit N` / `return N` with N non-zero? */
+  _failsNext(lines, idx) {
+    for (let i = idx + 1; i < lines.length && i <= idx + 3; i += 1) {
+      const code = stripShellLiterals(lines[i]).trim();
+      if (!code || code.startsWith('#')) continue;
+      return /^(?:exit|return)\s+[1-9]\d*\b/.test(code);
+    }
+    return false;
+  }
+
+  /**
+   * `head` is a function this file defines whose body (or a function it calls) increments a
+   * failure counter, and the file later exits non-zero on a counter: `log_error() { FAILED=$((FAILED + 1)); }`
+   * then `if [ $FAILED -gt 0 ]; then exit 1; fi`. The `|| true` only keeps errexit from
+   * stopping the remaining checks; the failure reaches the exit status.
+   */
+  _countsFailures(lines, head) {
+    if (!/^[A-Za-z_][\w-]*$/.test(head)) return false;
+    const COUNTER_RE = /\b([A-Za-z_]\w*)=\$\(\(\s*\1\s*\+\s*1\s*\)\)|\(\(\s*\+*([A-Za-z_]\w*)\s*(?:\+\+|\+=\s*1)|\blet\s+\w+\+\+/;
+    const bodyOf = (name) => {
+      for (let i = 0; i < lines.length; i++) {
+        const m = lines[i].match(FUNCTION_DEF_RE);
+        if (!m || (m[1] || m[2]) !== name) continue;
+        const defIndent = lines[i].match(/^\s*/)[0].length;
+        const body = [];
+        for (let j = i + 1; j < lines.length; j++) {
+          if (lines[j].trim() && lines[j].match(/^\s*/)[0].length <= defIndent && /^\s*\}/.test(lines[j])) break;
+          body.push(stripShellLiterals(lines[j]));
+        }
+        return body;
+      }
+      return null;
+    };
+    const body = bodyOf(head);
+    if (!body) return false;
+    const counts = (b) => b.some((l) => COUNTER_RE.test(l));
+    const callees = body.flatMap((l) => (l.match(/[A-Za-z_][\w-]*/g) || [])).filter((w) => w !== head);
+    const increments = counts(body) || [...new Set(callees)].some((w) => { const b = bodyOf(w); return b && counts(b); });
+    return increments && lines.some((l) => /^\s*(?:exit\s+(?:[1-9]|\$)|.*\bexit\s+1\b)/.test(stripShellLiterals(l)));
+  }
+
   /** The command ending at `idx`, joined back across `\` line continuations, literals stripped. */
   _continuedCommand(lines, idx) {
     let start = idx;
@@ -1012,6 +1123,37 @@ class BashSafetyModule extends BaseModule {
   }
 
   /**
+   * The step's own exit status is a captured one: `rc=$?` after the work, then `exit $rc`
+   * before the step or script ends (caddy ci.yml: `set +e`, the remote test run through a
+   * heredoc, `test_result=$?`, `exit $test_result`). `rc=$?` with no `exit $rc` does not
+   * qualify. ACCEPTED RESIDUAL: a failure of an earlier command in the region that the
+   * captured status does not cover is not reported.
+   */
+  _statusReraised(lines, idx, mode) {
+    const captured = new Set();
+    for (let i = idx + 1; i < lines.length; i++) {
+      if (mode === 'yaml' && /^\s*-\s+(name|uses|run|id|if|with|env):/.test(lines[i])) break;
+      const raw = lines[i];
+      const cap = /^\s*([A-Za-z_]\w*)=\$\?\s*$/.exec(raw);
+      if (cap) captured.add(cap[1]);
+      const ex = /^\s*exit\s+"?\$\{?([A-Za-z_]\w*)\}?"?\s*$/.exec(raw);
+      if (ex && captured.has(ex[1])) return true;
+    }
+    return false;
+  }
+
+  /** A comment directly above `set +e` that says the region is best-effort by design. */
+  _declaredBestEffort(lines, idx) {
+    for (let i = idx - 1; i >= 0 && i >= idx - 3; i--) {
+      const t = lines[i].trim();
+      if (!t) continue;
+      if (!t.startsWith('#')) return false;
+      if (/best[- ]effort|don'?t abort|do not abort|failures? (?:are|is) (?:ok|fine|ignored|tolerated)/i.test(t)) return true;
+    }
+    return false;
+  }
+
+  /**
    * `set +e` is only a swallow when nothing downstream looks at the exit code.
    * The legitimate pattern — used by every retry/report step in this repo —
    * is: disable errexit, run, capture `$?`, then re-raise it (`exit $code`,
@@ -1028,6 +1170,7 @@ class BashSafetyModule extends BaseModule {
     // `|| { ... }` / `|| exit`, or a condition (`if ! cmd`). An unrelated `$?`
     // forty lines on, or a `|| {` on some other command, handles nothing here.
     // A call to a function this file defines that exits on failure is its own handling.
+    if (this._statusReraised(lines, idx, mode) || this._declaredBestEffort(lines, idx)) return true;
     const exiting = this._exitingFunctions(lines);
     const inStep = (n) => !(mode === 'yaml' && /^\s*-\s+(name|uses|run|id|if|with|env):/.test(lines[n]));
     for (let i = idx + 1; i < lines.length && inStep(i);) {
