@@ -368,7 +368,7 @@ describe('the status page tells no invented story', () => {
     assert.match(preview, /Public GitHub repos only\. A private repo, or one on Merjax/);
     // CONTROL: the code behind the copy.
     const route = read('website/app/api/scan/preview/route.ts');
-    assert.match(route, /if \(host === "gluecron"\) \{[\s\S]{0,200}needsSignInNotice[\s\S]{0,80}403/);
+    assert.match(route, /if \(host === "gluecron"\) \{[\s\S]{0,200}merjaxGateRefusal\(gate, owner, repo\)/);  // retired-ok: compatibility identifier
   });
 
   it('the preview shows the real error text, not a raw parser message', () => {
@@ -417,7 +417,7 @@ describe('class strings: no two utilities joined without a space', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// What /scan/preview really accepts (route.ts:130-144): the parser reads github.com AND merjax.com / gluecron.com
+// What /scan/preview really accepts (route.ts:130-144): the parser reads github.com AND merjax.com / gluecron.com  // retired-ok: compatibility identifier
 // (repo-url.js:14-21), then the route refuses every Merjax-hosted URL with 403 before any fetch, because the free scan
 // reads anonymously and Merjax reads nothing without a credential. The page copy says exactly that.
 describe('/scan/preview: the copy matches the route', () => {
@@ -426,7 +426,8 @@ describe('/scan/preview: the copy matches the route', () => {
     try {
       const { client, log } = loadRecordingClient({ glcAnswer: () => 200 });
       const { POST } = loadRoute('website/app/api/scan/preview/route.ts', {
-        '@/app/lib/gluecron-client': fastClient(client),
+        // A Merjax repository is read only when the host itself calls it public (gatePublicMerjaxRepo); the host here says private.
+        '@/app/lib/gluecron-client': { ...fastClient(client), gatePublicMerjaxRepo: async () => ({ state: 'private' }) },  // retired-ok: compatibility identifier
         '@/app/lib/scan-engine-dispatch': { hostedModulesForTier: () => [], runEngineForTier: async () => ({ engineUsed: 'cli', modules: [], findings: [] }) },
         '@/app/lib/free-suite-limit': { createFreeSuiteGuard: () => async () => ({ allowed: true }), freeSuiteLimitWords: () => '', FREE_SUITE_RATE_LIMIT_MS: 0 },
       });
@@ -435,12 +436,12 @@ describe('/scan/preview: the copy matches the route', () => {
     } finally { restore(); }
   }
 
-  it('a public Merjax repo is refused with the sign-in notice and no host is contacted', async () => {
-    for (const url of ['https://merjax.com/acme/public-repo', 'https://gluecron.com/acme/public-repo']) {
+  it('a Merjax repo the host does not call public is refused with the sign-in notice and nothing is read', async () => {
+    for (const url of ['https://merjax.com/acme/public-repo', 'https://gluecron.com/acme/public-repo']) {  // retired-ok: compatibility identifier
       const r = await post(url);
       assert.equal(r.status, 403, url);
       assert.match(r.body.error, /needs sign-in to read/);
-      assert.deepEqual([r.log.gluecron.length, r.log.github.length], [0, 0]);
+      assert.deepEqual([r.log.gluecron.length, r.log.github.length], [0, 0]);  // retired-ok: compatibility identifier
     }
   });
 
