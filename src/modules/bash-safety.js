@@ -593,6 +593,21 @@ function devnullSwallowSurvives(masked, raw, continued) {
   return false;
 }
 
+/**
+ * `rm composer.lock || true` / `rm -f dist/stale.map || true`: removing named,
+ * literal, repo-relative files so the next step starts fresh. A file that is
+ * already gone is the expected case and the only failure `rm` has there, so
+ * the guard hides nothing. Narrow on purpose: no recursion (`-r`), no
+ * variable, glob, `~`, absolute or `..` path, and the line must carry nothing
+ * after the guard but a comment. `rm -rf "$DIR" || true` and the same with a
+ * `2>/dev/null` (tests/infra-oracles.test.js) keep firing.
+ */
+function isLiteralFileRm(codeLine) {
+  const m = /^\s*(?:-\s+)?(?:run:\s*)?(?:sudo\s+)?rm((?:\s+-[fiv]+)*)((?:\s+[A-Za-z0-9_][\w./+@%-]*)+)\s*\|\|\s*true\s*$/.exec(codeLine.replace(/\s+#.*$/, ''));
+  if (!m) return false;
+  return !/\.\./.test(m[2]);
+}
+
 const RULES = [
   {
     code: 'pipe-true',
@@ -814,6 +829,7 @@ class BashSafetyModule extends BaseModule {
         // `2>/dev/null || true` is reported once, as devnull-swallow — the
         // same line under pipe-true too doubled every such finding.
         if (rule.code === 'pipe-true' && DEVNULL_SWALLOW_RE.test(codeLine)) continue;
+        if (rule.code === 'pipe-true' && isLiteralFileRm(codeLine)) continue;
         if ((rule.code === 'pipe-true' || rule.code === 'devnull-swallow') && SHELL_OPTION_PROBE_RE.test(codeLine)) continue;
         if (rule.code === 'devnull-swallow' && !devnullSwallowSurvives(codeLine, rawLine, idx > 0 && /\\\s*$/.test(lines[idx - 1]))) continue;
         if (rule.code === 'set-e-disabled' && this._errexitHandled(lines, idx, mode)) continue;

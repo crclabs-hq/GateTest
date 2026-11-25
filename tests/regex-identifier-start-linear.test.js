@@ -37,7 +37,8 @@ function literalsOf(line) {
 }
 function load(file, needle, line) {
   const text = fs.readFileSync(path.join(ROOT, file), 'utf8').split('\n');
-  const l = line ? text[line - 1] : text.find((x) => x.includes(needle));
+  // `line` is a 1-based number, or a string that starts the wanted line (found by content, so an edit above it cannot move it).
+  const l = typeof line === 'string' ? text.find((x) => x.includes(line) && x.includes(needle)) : line ? text[line - 1] : text.find((x) => x.includes(needle));
   assert.ok(l && l.includes(needle), `${file}: needle not found: ${needle}`);
   const lit = literalsOf(l).find((x) => x.source.includes(needle));
   assert.ok(lit, `${file}: no regex literal holding ${needle}`);
@@ -73,8 +74,8 @@ const CASES = [
   ['src/core/lifecycle-rules.js', '(?<![\\w$])\\$*[A-Za-z_][\\w$]*\\s*:\\s*(?:async', 'onSave: async (x) => {', 'onSave: 1,'],
   ['src/core/webhook-verification.js', '(?:(?<![\\w$])([A-Za-z_$][\\w$]*)|\\{', 'const x = y', 'x == y', true],
   ['src/core/guard-coverage.js', '(?<![\\w$])([A-Za-z_$][\\w$]*)\\s*=(?![=>])', 'const x = y', 'x == y', true],
-  ['src/modules/hardcoded-url.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*\\(', 'x = env("API_URL") ?? \'', 'x = env("api_url") ?? \'', false, 425],
-  ['src/modules/hardcoded-url.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*\\(', 'cfg("FOO") || ', 'cfg("foo") || ', false, 501],
+  ['src/modules/hardcoded-url.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*\\(', 'x = env("API_URL") ?? \'', 'x = env("api_url") ?? \'', false, 'const ENV_HELPER_CALL_RE = '],
+  ['src/modules/hardcoded-url.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*\\(', 'cfg("FOO") || ', 'cfg("foo") || ', false, 'const call = /'],
   ['src/modules/hardcoded-url.js', '(?<![\\w$])(?:[A-Za-z_$][\\w$]*\\s*\\??\\.\\s*)*env', 'process.env.API_URL || \'', 'process.env.api || \''],
   ['src/modules/resource-leak.js', '(?<![\\w$])\\$*([A-Za-z_][\\w$]*)\\s*:\\s*(?:async\\s+)?(?:function', 'tick: () => 1', 'tick: 1'],
   ['src/modules/retry-hygiene.js', '(?<![\\w$])\\$*[A-Za-z_][\\w$]*\\s*(?:\\+\\+|--)', 'i++ < max) break', 'i++ < max) log'],
@@ -96,7 +97,7 @@ const MAKERS = {
 
 describe('rule regexes read a long identifier once', () => {
   for (const [file, needle, hit, miss, unanchored, line] of CASES) {
-    const name = `${file} ${line ? `:${line}` : needle.slice(0, 40)}`;
+    const name = `${file} ${line ? `:${typeof line === 'string' ? line.trim() : line}` : needle.slice(0, 40)}`;
     it(`${name}: still fires, stays quiet beside it, and is linear`, () => {
       const re = load(file, needle, line);
       assert.ok(re.source.includes('(?<![\\w$])'), 'the identifier start must be anchored with (?<![\\w$])');
