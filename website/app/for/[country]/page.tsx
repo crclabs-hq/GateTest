@@ -21,6 +21,7 @@ import { PaidPlans } from "../_parts/PaidPlans";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 import { tierPrice } from "@/app/lib/format-price";
 import { CLI_QUICK_COMMAND } from "@/app/lib/distribution";
+import { moduleLabel } from "@/app/lib/module-label";
 import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 import { breadcrumbSchema, faqSchema, jsonLd } from "@/app/lib/seo/schema";
 import { proof, MEASURED_ON, ticked } from "@/app/components/home/home-data";
@@ -177,7 +178,7 @@ export default async function CountryPage({ params }: PageParams) {
                 <Link href={c.href}>
                   <h3>{c.title}</h3>
                   <p>{us && "usLine" in c ? c.usLine : c.line}</p>
-                  <code className="fc-mod">{c.tag}</code>
+                  <code className="fc-mod">{moduleLabel(c.tag)}</code>
                 </Link>
               </li>
             ))}
@@ -213,7 +214,7 @@ export default async function CountryPage({ params }: PageParams) {
                     {tableRows.map((b) => (
                       <tr key={b.clause}>
                         <th scope="row">{b.clause}</th>
-                        <td><code className="fc-mod">{b.module}</code> {b.explanation}</td>
+                        <td><code className="fc-mod">{moduleLabel(b.module)}</code> {b.explanation}</td>
                         <td><a href={b.source} rel="noopener noreferrer" target="_blank">Read<span className="sr-only"> the source for {b.clause} (opens in a new tab)</span></a></td>
                       </tr>
                     ))}

@@ -81,7 +81,7 @@ export const COUNTRIES: Country[] = [
         clause: "HIPAA Security Rule, 45 CFR 164.308(a)(5)(ii)(D): password management",
         module: "secretRotation",
         explanation:
-          "The Security Rule lists procedures for creating, changing and safeguarding passwords. secretRotation dates committed credentials from git history and flags those older than 90 days (error) or 30 days (warning). It covers credentials in the repository, not your identity provider's password policy.",
+          "The Security Rule lists procedures for creating, changing and safeguarding passwords. Secret Rotation dates committed credentials from git history and flags those older than 90 days (error) or 30 days (warning). It covers credentials in the repository, not your identity provider's password policy.",
         source: "https://www.ecfr.gov/current/title-45/subtitle-A/subchapter-C/part-164/subpart-C",
       },
       {
@@ -113,7 +113,7 @@ export const COUNTRIES: Country[] = [
         clause: "SOX section 404: internal control over financial reporting",
         module: "prSize",
         explanation:
-          "Section 404 does not name change management; auditors commonly test it as an IT general control. prSize caps the files and lines in a pull request so a change stays reviewable, which is the kind of evidence that testing looks for.",
+          "Section 404 does not name change management; auditors commonly test it as an IT general control. PR Size caps the files and lines in a pull request so a change stays reviewable, which is the kind of evidence that testing looks for.",
         source: "https://www.congress.gov/bill/107th-congress/house-bill/3763/text",
       },
       {
@@ -121,7 +121,7 @@ export const COUNTRIES: Country[] = [
         clause: "HIPAA Security Rule, 45 CFR 164.312(b): audit controls",
         module: "logPii",
         explanation:
-          "Audit controls record activity in systems that hold electronic health information. Logs that record activity can also capture the payload. logPii flags log calls that write passwords, tokens, request bodies or whole user objects, so the audit trail does not become another copy of the data it protects.",
+          "Audit controls record activity in systems that hold electronic health information. Logs that record activity can also capture the payload. Log PII flags log calls that write passwords, tokens, request bodies or whole user objects, so the audit trail does not become another copy of the data it protects.",
         source: "https://www.ecfr.gov/current/title-45/subtitle-A/subchapter-C/part-164/subpart-C",
       },
     ],
@@ -170,7 +170,7 @@ export const COUNTRIES: Country[] = [
         clause: "UK GDPR Article 32: web-layer controls",
         module: "webHeaders",
         explanation:
-          "webHeaders reads your config files for a CSP that allows unsafe-eval, HSTS shorter than 180 days, wildcard CORS with credentials and a missing X-Content-Type-Options header. These are findings in how the site is configured, not a statement that Article 32 requires a specific header.",
+          "Web Headers reads your config files for a CSP that allows unsafe-eval, HSTS shorter than 180 days, wildcard CORS with credentials and a missing X-Content-Type-Options header. These are findings in how the site is configured, not a statement that Article 32 requires a specific header.",
         source: "https://www.legislation.gov.uk/eur/2016/679/contents",
       },
       {
@@ -178,7 +178,7 @@ export const COUNTRIES: Country[] = [
         clause: "UK GDPR Article 5(1)(f): integrity and confidentiality",
         module: "logPii",
         explanation:
-          "Personal data should be processed with appropriate security. logPii flags logger calls that write request bodies, passwords, tokens, cookies or sessions, a common way personal data ends up somewhere it was never meant to be.",
+          "Personal data should be processed with appropriate security. Log PII flags logger calls that write request bodies, passwords, tokens, cookies or sessions, a common way personal data ends up somewhere it was never meant to be.",
         source: "https://www.legislation.gov.uk/eur/2016/679/contents",
       },
       {
@@ -186,7 +186,7 @@ export const COUNTRIES: Country[] = [
         clause: "UK GDPR Article 25: data protection by design and by default",
         module: "envVars",
         explanation:
-          "envVars compares .env.example with the environment variables your code reads, and flags NEXT_PUBLIC_*, VITE_* and REACT_APP_* names that carry secrets into client-side bundles.",
+          "Env Vars compares .env.example with the environment variables your code reads, and flags NEXT_PUBLIC_*, VITE_* and REACT_APP_* names that carry secrets into client-side bundles.",
         source: "https://www.legislation.gov.uk/eur/2016/679/contents",
       },
       {
@@ -242,7 +242,7 @@ export const COUNTRIES: Country[] = [
         clause: "GDPR Article 5(1)(f): integrity and confidentiality",
         module: "logPii",
         explanation:
-          "logPii flags logger calls that write passwords, tokens, request bodies, whole user objects or template-string interpolations of sensitive identifiers.",
+          "Log PII flags logger calls that write passwords, tokens, request bodies, whole user objects or template-string interpolations of sensitive identifiers.",
         source: "https://eur-lex.europa.eu/eli/reg/2016/679/oj",
       },
       {
@@ -250,7 +250,7 @@ export const COUNTRIES: Country[] = [
         clause: "GDPR Article 25: data protection by design and by default",
         module: "envVars",
         explanation:
-          "envVars flags NEXT_PUBLIC_*, VITE_* and REACT_APP_* names that bundle secrets into client-side code, and variables declared but never read, which often mark abandoned configuration.",
+          "Env Vars flags NEXT_PUBLIC_*, VITE_* and REACT_APP_* names that bundle secrets into client-side code, and variables declared but never read, which often mark abandoned configuration.",
         source: "https://eur-lex.europa.eu/eli/reg/2016/679/oj",
       },
       {
@@ -266,7 +266,7 @@ export const COUNTRIES: Country[] = [
         clause: "DORA Article 9(3)(a): security of the means of transfer of data",
         module: "tlsSecurity",
         explanation:
-          "tlsSecurity flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0 and Python verify=False, which switch off the certificate checks that protect data in transit.", // merjax:allow-static-scan — product copy naming the pattern the rule detects; no TLS call
+          "TLS Security flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0 and Python verify=False, which switch off the certificate checks that protect data in transit.", // merjax:allow-static-scan — product copy naming the pattern the rule detects; no TLS call
         source: "https://eur-lex.europa.eu/eli/reg/2022/2554/oj",
       },
     ],
@@ -313,7 +313,7 @@ export const COUNTRIES: Country[] = [
         clause: "Australian Privacy Principle 11.1: protection in transit",
         module: "tlsSecurity",
         explanation:
-          "tlsSecurity flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0 and Python verify=False, which switch off the certificate checks that protect personal information in transit.", // merjax:allow-static-scan — product copy naming the pattern the rule detects; no TLS call
+          "TLS Security flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0 and Python verify=False, which switch off the certificate checks that protect personal information in transit.", // merjax:allow-static-scan — product copy naming the pattern the rule detects; no TLS call
         source: "https://www.oaic.gov.au/privacy/australian-privacy-principles/australian-privacy-principles-guidelines/chapter-11-app-11-security-of-personal-information",
       },
       {
@@ -321,7 +321,7 @@ export const COUNTRIES: Country[] = [
         clause: "Australian Privacy Principle 11.2: destroying or de-identifying information",
         module: "logPii",
         explanation:
-          "APP 11.2 asks entities to destroy or de-identify personal information they no longer need. Personal information written into application logs is easy to forget and slow to clean up; logPii flags log calls that write it.",
+          "APP 11.2 asks entities to destroy or de-identify personal information they no longer need. Personal information written into application logs is easy to forget and slow to clean up; Log PII flags log calls that write it.",
         source: "https://www.oaic.gov.au/privacy/australian-privacy-principles/australian-privacy-principles-guidelines/chapter-11-app-11-security-of-personal-information",
       },
       {
@@ -376,7 +376,7 @@ export const COUNTRIES: Country[] = [
         clause: "Privacy Act 2020, IPP 5: personal information in logs",
         module: "logPii",
         explanation:
-          "logPii flags personal data written to console, logger, structlog or pino calls, including JSON.stringify(req.body) and template-string interpolation of passwords and tokens.",
+          "Log PII flags personal data written to console, logger, structlog or pino calls, including JSON.stringify(req.body) and template-string interpolation of passwords and tokens.",
         source: "https://www.legislation.govt.nz/act/public/2020/0031/latest/LMS23223.html",
       },
       {
@@ -384,7 +384,7 @@ export const COUNTRIES: Country[] = [
         clause: "Privacy Act 2020, sections 114 and 115: notifiable privacy breaches",
         module: "errorSwallow",
         explanation:
-          "You can only notify a breach you know about. errorSwallow flags empty catch blocks, .catch(() => {}) on promise chains and callbacks that ignore err, the shapes that let a failure pass unseen.",
+          "You can only notify a breach you know about. Error Swallow flags empty catch blocks, .catch(() => {}) on promise chains and callbacks that ignore err, the shapes that let a failure pass unseen.",
         source: "https://www.legislation.govt.nz/act/public/2020/0031/latest/LMS23223.html",
       },
       {
@@ -392,7 +392,7 @@ export const COUNTRIES: Country[] = [
         clause: "NZISM section 14.5: web application development",
         module: "webHeaders",
         explanation:
-          "NZISM 14.5 asks that security mechanisms are built into web applications by design. webHeaders flags a CSP that allows unsafe-eval or unsafe-inline, missing or short HSTS, wildcard CORS with credentials and a missing X-Content-Type-Options header.",
+          "NZISM 14.5 asks that security mechanisms are built into web applications by design. Web Headers flags a CSP that allows unsafe-eval or unsafe-inline, missing or short HSTS, wildcard CORS with credentials and a missing X-Content-Type-Options header.",
         source: "https://nzism.gcsb.govt.nz/ism-document/pdf/Section/15160",
       },
       {
@@ -447,7 +447,7 @@ export const COUNTRIES: Country[] = [
         clause: "PDPA section 24: session cookie settings",
         module: "cookieSecurity",
         explanation:
-          "cookieSecurity flags httpOnly: false, secure: false, weak session secrets such as changeme and keyboard cat, and Python SESSION_COOKIE_HTTPONLY = False.",
+          "Cookie Security flags httpOnly: false, secure: false, weak session secrets such as changeme and keyboard cat, and Python SESSION_COOKIE_HTTPONLY = False.",
         source: "https://sso.agc.gov.sg/Act/PDPA2012",
       },
       {
@@ -462,7 +462,7 @@ export const COUNTRIES: Country[] = [
         clause: "PDPA section 26D: notifying a data breach",
         module: "errorSwallow",
         explanation:
-          "A notifiable breach must be reported to the PDPC within 3 calendar days of assessing it as notifiable. errorSwallow flags empty catch blocks, swallowed promise rejections and callbacks that drop err, the shapes that let a failure pass unseen.",
+          "A notifiable breach must be reported to the PDPC within 3 calendar days of assessing it as notifiable. Error Swallow flags empty catch blocks, swallowed promise rejections and callbacks that drop err, the shapes that let a failure pass unseen.",
         source: "https://www.pdpc.gov.sg/Report-Data-Breach/Before-You-Report-A-Data-Breach-3/Info",
       },
       {
@@ -516,7 +516,7 @@ export const COUNTRIES: Country[] = [
         clause: "PIPEDA Schedule 1, clause 4.7.3: technological measures for sessions",
         module: "cookieSecurity",
         explanation:
-          "cookieSecurity flags httpOnly: false, secure: false and weak session secrets such as changeme, default and mysecret across Express, Next.js, FastAPI, Starlette and Django.",
+          "Cookie Security flags httpOnly: false, secure: false and weak session secrets such as changeme, default and mysecret across Express, Next.js, FastAPI, Starlette and Django.",
         source: "https://laws-lois.justice.gc.ca/eng/acts/p-8.6/",
       },
       {
@@ -531,14 +531,14 @@ export const COUNTRIES: Country[] = [
         clause: "PIPEDA section 10.1: breaches of security safeguards",
         module: "logPii",
         explanation:
-          "PIPEDA requires reporting breaches of security safeguards that pose a real risk of significant harm. Personal data written into logs widens what a breach exposes; logPii flags log calls that write it.",
+          "PIPEDA requires reporting breaches of security safeguards that pose a real risk of significant harm. Personal data written into logs widens what a breach exposes; Log PII flags log calls that write it.",
         source: "https://www.priv.gc.ca/en/privacy-topics/privacy-laws-in-canada/the-personal-information-protection-and-electronic-documents-act-pipeda/",
       },
       {
         clause: "PIPEDA section 10.1: noticing a breach",
         module: "errorSwallow",
         explanation:
-          "You can only report a breach you know about. errorSwallow flags empty catch blocks, swallowed promise rejections and callbacks that drop err, the shapes that let a failure pass unseen.",
+          "You can only report a breach you know about. Error Swallow flags empty catch blocks, swallowed promise rejections and callbacks that drop err, the shapes that let a failure pass unseen.",
         source: "https://www.priv.gc.ca/en/privacy-topics/privacy-laws-in-canada/the-personal-information-protection-and-electronic-documents-act-pipeda/",
       },
     ],
