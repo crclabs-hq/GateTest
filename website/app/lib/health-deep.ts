@@ -13,7 +13,8 @@ import { getDb } from "@/app/lib/db";
 
 const composite = require("@/app/lib/health-composite") as {
   AI_RECENT_HOURS: number;
-  judgeAi: (i: { keyConfigured: boolean; provider: "alive" | "dead" | "cannot-tell"; lastCallAt?: string | null; now?: number }) => Reading;
+  aiModeByok: (env: Record<string, string | undefined>) => boolean;
+  judgeAi: (i: { keyConfigured: boolean; byok?: boolean; provider: "alive" | "dead" | "cannot-tell"; lastCallAt?: string | null; now?: number }) => Reading;
   HEALTH_TTL_SECONDS: number;
   runChecks: (
     probes: Record<string, () => Promise<Reading>>,
@@ -172,7 +173,7 @@ async function lastAiCall(): Promise<string | null> {
 
 async function probeAi(): Promise<Reading> {
   const keyConfigured = envSet("ANTHROPIC_API_KEY");
-  if (!keyConfigured) return composite.judgeAi({ keyConfigured, provider: "cannot-tell" });
+  if (!keyConfigured) return composite.judgeAi({ keyConfigured, byok: composite.aiModeByok(process.env), provider: "cannot-tell" });
   const provider = (await askProvider()) as "alive" | "dead" | "cannot-tell";
   const lastCallAt = provider === "cannot-tell" ? await lastAiCall() : null;
   return composite.judgeAi({ keyConfigured, provider, lastCallAt });
