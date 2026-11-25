@@ -1,8 +1,27 @@
 "use client";
 
 import type { ScanCut } from "@/app/lib/scan-outcome";
+import REGISTRY_MODULES from "@/app/lib/mcp-remote-modules.json";
+import { ModuleRows } from "./ScanStatusPanels";
 import { formatMs } from "@/app/components/report/report-logic";
-import { cutFallbackSentence, fixScopeSentence, notAPassLine, type FixResult, type ScanResult } from "./scan-state";
+import { cutFallbackSentence, fixScopeSentence, notAPassLine, type FixResult, type ModuleResult, type ScanResult } from "./scan-state";
+
+/** The Quick tier's four modules; every other tier runs the registry's list (the hosted MCP manifest, generated from src/core/registry.js). */
+const QUICK_MODULES = ["syntax", "lint", "secrets", "codeQuality"];
+
+/**
+ * The modules this scan will run, every one "result pending". The engine reports every module together when it
+ * finishes, so nothing here moves: no timer, no percentage, no bar, no row ticking to passed.
+ */
+export function PendingModules({ loading, scanResult, isComplete, isFailed, tier }: {
+  loading: boolean; scanResult: ScanResult | null; isComplete: boolean; isFailed: boolean; tier: string;
+}) {
+  // A failed, expired or finished run has its own panels: a list of pending modules under them would read as still running.
+  if (loading || isFailed || isComplete || scanResult?.status === "expired") return null;
+  const names = tier === "quick" ? QUICK_MODULES : (REGISTRY_MODULES.modules as Array<{ name: string }>).map((m) => m.name);
+  const rows: ModuleResult[] = names.map((name) => ({ name, status: "pending", checks: 0, issues: 0, duration: 0 }));
+  return <ModuleRows modules={rows} pending />;
+}
 
 /** The result summary card and the one-click fix hero for a completed scan. */
 export function ResultSummary({ scanResult, cut, notRunAll, clean, totalIssues, fixTier, fixableCount, fixResult, fixing, runFix }: {

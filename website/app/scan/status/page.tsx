@@ -39,8 +39,7 @@ import NewScanLink from "@/app/components/NewScanLink";
 import { FixAuthPanel } from "./FixAuthPanel";
 import { UpgradeCards } from "./UpgradeCards";
 import { ReportNote } from "@/app/components/report/VerdictHero";
-import { ResultSummary } from "./ScanResultPanels";
-import { PendingModules } from "./PendingModules";
+import { PendingModules, ResultSummary } from "./ScanResultPanels";
 import { LookupFailed, ModuleRows, ScanHeader, ScanNotFound, WaitPanel } from "./ScanStatusPanels";
 import { EndStatePanels, FixResultPanel } from "./ScanStatusOutcomes";
 import "@/app/components/panel/panel.css";
@@ -322,7 +321,7 @@ export default function ScanStatus() {
         {busy && (
           <>
             <WaitPanel phase={waitPhase} ageSeconds={wait ? wait.ageSeconds : null} elapsed={elapsed} tier={params.tier} />
-            <PendingModules tier={params.tier} />
+            <PendingModules loading={loading} scanResult={scanResult} isComplete={isComplete} isFailed={isFailed} tier={params.tier} />
           </>
         )}
 

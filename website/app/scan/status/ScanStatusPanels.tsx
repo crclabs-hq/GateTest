@@ -17,7 +17,11 @@ import { formatAge, formatDuration, headlineOf, isDelayed, NOT_RUN_LISTED, notRu
 
 /** The mark and word for one module row. A module whose result is not in yet is pending: never a pass, never a time-driven state. */
 function rowMark(mod: ModuleResult, pending: boolean): { glyph: GlyphState; word: string } {
-  if (pending) return { glyph: "queued", word: "result pending" };
+  if (pending) {
+    // A row that claims "passed" before the engine has answered is still not a pass.
+    if (mod.status === "passed") return { glyph: "notChecked", word: "result pending" };
+    return { glyph: "queued", word: "result pending" };
+  }
   if (mod.status === "passed") return { glyph: "pass", word: "passed" };
   if (mod.status === "failed") return { glyph: "blocking", word: `${mod.issues} issue${mod.issues === 1 ? "" : "s"}` };
   return { glyph: "notChecked", word: "not checked" };

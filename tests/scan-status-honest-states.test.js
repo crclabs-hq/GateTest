@@ -269,11 +269,11 @@ describe('the status page tells no invented story', () => {
   });
 
   it('D04: a run this page starts shows the same honest wait as a server-reported one: pending rows, no percentage, no bar, no timer', () => {
-    assert.match(page, /\{busy && \(\s*<>\s*<WaitPanel[\s\S]{0,200}<PendingModules tier=\{params\.tier\} \/>/, 'one wait state for both kinds of run');
-    const pending = read('website/app/scan/status/PendingModules.tsx');
-    assert.doesNotMatch(pending, /setInterval|setTimeout|useEffect|useState|%|Math\./, 'nothing moves and nothing is computed');
-    assert.doesNotMatch(read('website/app/scan/status/ScanResultPanels.tsx'), /ProgressBar|rp-progress|rp-fill/);
-    const html = text(React.createElement(loadComponent('app/scan/status/PendingModules.tsx').PendingModules, { tier: 'quick' }));
+    assert.match(page, /\{busy && \(\s*<>\s*<WaitPanel[\s\S]{0,200}<PendingModules loading=\{loading\}/, 'one wait state for both kinds of run');
+    const result = read('website/app/scan/status/ScanResultPanels.tsx');
+    assert.doesNotMatch(result, /setInterval|setTimeout|useEffect|useState|ProgressBar|rp-progress|rp-fill|displayProgress/, 'nothing moves and nothing is computed');
+    const html = text(React.createElement(resultPanels.PendingModules, { loading: false, scanResult: null, isComplete: false, isFailed: false, tier: 'quick' }));
+    assert.equal(text(React.createElement(resultPanels.PendingModules, { loading: false, scanResult: null, isComplete: false, isFailed: true, tier: 'quick' })).trim(), '', 'CONTROL: a failed run shows no pending list');
     assert.match(html, /Syntax[\s\S]*result pending/);
     assert.doesNotMatch(html, /passed|%/, 'a pending row is never a pass and carries no figure');
   });

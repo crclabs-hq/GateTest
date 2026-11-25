@@ -75,10 +75,14 @@ describe('customer panel: every state is drawn and says what it is', () => {
     assert.doesNotMatch(read('dashboard/page.tsx'), /"—"/);
     assert.doesNotMatch(read('components/UsageMeter.tsx'), /"—"/);
   });
-  it('the scan page: a run in flight lists its modules as "result pending" and shows no progress bar, percentage or timer', () => {
+  it('the scan page: the pending rows never wear the pass orb, and a failed or finished run shows no pending list', () => {
     const rows = read('scan/status/ScanStatusPanels.tsx');
-    assert.match(rows, /if \(pending\) return \{ glyph: "queued", word: "result pending" \}/);
-    assert.doesNotMatch(read('scan/status/ScanResultPanels.tsx'), /ProgressBar|rp-progress|displayProgress/);
+    assert.match(rows, /if \(mod\.status === "passed"\) return \{ glyph: "notChecked", word: "result pending" \}/);
+    assert.match(rows, /if \(pending\) \{/);
+    const bar = read('scan/status/ScanResultPanels.tsx');
+    assert.match(bar, /if \(loading \|\| isFailed \|\| isComplete \|\| scanResult\?\.status === "expired"\) return null;/);
+    // No progress bar, percentage or timer anywhere on the page.
+    assert.doesNotMatch(bar, /ProgressBar|rp-progress|rp-fill|displayProgress|setInterval|setTimeout/);
     assert.doesNotMatch(read('scan/status/page.tsx'), /displayProgress|animIndex|setInterval\([^)]*95/);
   });
   it('loading and pending cards are polite status regions; error and failed cards are alerts', () => {
