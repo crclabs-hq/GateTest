@@ -85,6 +85,18 @@ const MASKED_VALUE_RE = /[\u2022*]{3,}/;
  */
 const DB_URL_PARTS_RE = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@/?#]*)(?::([^@/?#]*))?@)?(\[[^\]]+\]|[^:/?#]+)/i;
 const LOOPBACK_HOST_RE = /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|::1)$/i;
+// Filler the shared PLACEHOLDER_VALUE_RE does not name (holdout 2026-11-24:
+// fastapi's `.env` full of `changethis`), and values that are not secrets at all.
+const EXTRA_FILLER_RE = /(?:^|[^a-z0-9])(?:change[_-]?this|your[_-][\w-]*here)(?=[^a-z0-9]*$)/i;
+// `password = "{{ password }}"`: a template slot filled at render time.
+const TEMPLATE_SLOT_VALUE_RE = /["'`]\s*\{\{[^{}]*\}\}\s*["'`]?$/;
+// A bcrypt hash is a one-way digest, never a credential, wherever it sits.
+const BCRYPT_HASH_VALUE_RE = /["'`]\$2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}["'`]?/;
+// `${VAR:?Variable not set}`: a message with a space is an error sentence, not a value.
+// One word (`${P:?RealPw99}`) could be the password itself and stays judged.
+const ERROR_EXPANSION_RE = /\$\{([A-Za-z_]\w*):?\?[^}\s]*\s[^}]*\}/g;
+const isFillerValue = (v) => PLACEHOLDER_VALUE_RE.test(v) || EXTRA_FILLER_RE.test(v);
+
 const PLACEHOLDER_HOST_RE = /^(?:host|hostname|server|db[-_]?host|your[-_]?host|my[-_]?host|(?:[a-z0-9-]+\.)*example\.(?:com|org|net))$/i;
 const COMPOSE_SAME_DEFAULT_RE = /^[a-z][a-z0-9+.-]*:\/\/\$\{[A-Za-z_]\w*:?-([A-Za-z0-9_]+)\}:\$\{[A-Za-z_]\w*:?-\1\}@[a-z0-9_-]+(?::\d+)?(?:[/?#]|$)/i;
 const QUERY_PASSWORD_PARAM_RE = /(?:password|passwd|pwd|pass)$/i;
@@ -755,6 +767,8 @@ class SecretsModule extends BaseModule {
     if (!parts) return false;
     const [, user = '', password = '', host = ''] = parts;
     const loopback = LOOPBACK_HOST_RE.test(host);
+    // No userinfo at all (`mongodb://mongodb:27017/x`): nothing in it can authenticate.
+    if (/^[a-z][a-z0-9+.-]*:\/\/[^@:/?#\s]+(?::\d+)?(?:[/?#]|$)/i.test(url)) return true;
     if (!password) {
       // `user@host` with no password is still no credential.
       return loopback || PLACEHOLDER_HOST_RE.test(host);
@@ -1358,7 +1372,7 @@ class SecretsModule extends BaseModule {
       //   const K = process.env.NODE_ENV === 'production' ? 'sk_live_…' : …
       // which is a live key the module has an explicit pattern for.
       // Strip the operands; whatever literal is left is still a literal.
-      let scanLine = this._stripComparisonLiterals(line);
+      let scanLine = this._stripComparisonLiterals(line).replace(ERROR_EXPANSION_RE, '${$1}');
 
       // A vendor-DOCUMENTED example credential (exact value, see
       // PUBLISHED_EXAMPLE_CREDENTIALS) authenticates nothing anywhere: it is
@@ -1459,7 +1473,8 @@ class SecretsModule extends BaseModule {
             // contains the substring — including AWS's canonical
             // AKIAIOSFODNN7EXAMPLE — and a secrets module must fail
             // toward detection, never toward silence.
-            if (PLACEHOLDER_VALUE_RE.test(pattern.type === 'Database URL' ? urlWithoutCredentialValues(m[0]) : val)) continue;
+            if (isFillerValue(pattern.type === 'Database URL' ? urlWithoutCredentialValues(m[0]) : val)) continue;
+            if (TEMPLATE_SLOT_VALUE_RE.test(m[0]) || BCRYPT_HASH_VALUE_RE.test(m[0])) continue;
             // A masked display value — `secret: "whsec_••••••••"` — shows
             // bullets/asterisks standing in for the real bytes. See
             // MASKED_VALUE_RE.
@@ -1793,7 +1808,7 @@ class SecretsModule extends BaseModule {
         const v = m[1].replace(/^['"]|['"]$/g, '').trim();
         if (v.length < 8) return false;
         if (/^\$\{?[A-Za-z_]/.test(v)) return false;           // ${VAR} / $VAR reference
-        return !PLACEHOLDER_VALUE_RE.test(v);
+        return !isFillerValue(v);
       });
       return live
         ? { severity: 'error', message: `${tracked} and holds at least one real-looking value` }
