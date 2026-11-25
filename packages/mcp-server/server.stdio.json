@@ -9,7 +9,7 @@
     {
       "registryType": "npm",
       "identifier": "@gatetest/mcp-server",
-      "version": "1.1.3",
+      "version": "1.3.1",
       "transport": {
         "type": "stdio",
         "command": "npx",
@@ -18,14 +18,14 @@
       "environmentVariables": [
         {
           "name": "GATETEST_API_KEY",
-          "description": "Premium MCP subscription key ($29/mo at gatetest.io/mcp). Unlocks full 125-module scans, AI fix, screenshots, production errors, and verify_fix, run_tests, stream_logs, query_db, http_request. Free tools work without a key: check_health, list_modules, get_badge, scan_url, scan_local (quick suite only).",
+          "description": "Not needed: this local stdio server is fully free and runs without a key. The key ($29/mo at gatetest.io/mcp) is only for the hosted endpoint.",
           "isRequired": false,
           "isSecret": true,
           "format": "string"
         },
         {
           "name": "ANTHROPIC_API_KEY",
-          "description": "YOUR OWN Claude API key (bring-your-own-key) — enables fix_issue and explain_finding (AI auto-fix and diagnosis; you control the spend, pick the model per call: sonnet | opus | fable). Optional; all scan and screenshot tools work without it.",
+          "description": "AI provider API key (bring-your-own-key) — enables fix_issue and explain_finding tools (AI-driven auto-fix and diagnosis). Optional; all scan and screenshot tools work without it.",
           "isRequired": false,
           "isSecret": true,
           "format": "string"
