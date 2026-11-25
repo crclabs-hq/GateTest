@@ -69,6 +69,8 @@ interface CallbackArgs {
   host?: string;
   /** public | private | "not checked": what the signed webhook stated (GT-D.7). */
   repoVisibility?: string;
+  /** The GitHub App installation the signed webhook named for this job: its token writes the status and comment. */
+  installationId?: number;
   scanResult: unknown;
   /** The worker re-queued this job once for a deadline-partial read: post pending, not error. */
   readRetrying?: boolean;
@@ -93,13 +95,15 @@ async function dispatchCallback(args: CallbackArgs): Promise<Delivery | void> {
     // their own repo would see nothing post. resolveGithubToken returns the
     // env PAT if one is set (unchanged for the self-hosted path) or mints an
     // App token via the private key; null when neither is available, in
-    // which case sendGithubCallback logs and skips. (KI #29.)
+    // which case sendGithubCallback logs and skips. (KI #29.) The job's own
+    // installation token comes first: the box PAT is dead (KI 112), and a
+    // status written with it answered 401 on every private repo (2026-11-24).
     let appToken: string | undefined;
     const slashParts = args.repository.split("/");
     if (slashParts.length === 2) {
       try {
-        const { resolveGithubToken } = await import("@/app/lib/github-app");
-        const resolved = await resolveGithubToken(slashParts[0], slashParts[1]);
+        const { githubCallbackToken } = await import("@/app/lib/github-app");
+        const resolved = await githubCallbackToken(slashParts[0], slashParts[1], args.installationId ?? null);
         if (resolved.token) appToken = resolved.token;
       } catch (err) {
         captureWorkerError(err, "scan-worker-tick:app-token");

@@ -255,6 +255,9 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         // would hide a public repository's score behind an unstated-visibility row.
         visibility: visibilityOf(p.repository),
         visibilityObservedAt: observedAtOf(p.repository && p.repository.pushed_at, null),
+        // The signed payload's own installation: the worker mints its read token from it (a private repo is
+        // unreadable without the installation the customer granted).
+        installationId: installationIdOf(p),
       },
     };
   }
@@ -308,6 +311,7 @@ function extractGitHubEvent(eventType, delivery, parsed) {
         visibility: visibilityOf(repo),
         visibilityObservedAt: observedAtOf(null, pr.updated_at),
         defaultBranch: defaultBranchName(repo && repo.default_branch),
+        installationId: installationIdOf(p),
       },
     };
   }
@@ -328,12 +332,19 @@ function observedAtOf(seconds, iso) {
   return Number.isFinite(ms) && ms > 0 && !Number.isNaN(new Date(ms).getTime()) ? new Date(ms).toISOString() : null;
 }
 
+/** The App installation id the signed payload states, as a positive integer, else null (never guessed). */
+function installationIdOf(p) {
+  const id = p && p.installation && typeof p.installation === 'object' ? p.installation.id : null;
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
 /** The queue row's metadata: the stated visibility and default branch, when the host stated them. */
 function enqueueMetadata(payload) {
   const meta = {};
   // What produced the row, by the names the queue already uses for `reason` (stats and the claim read it).
   if (payload.reason) meta.reason = payload.reason;
   if (payload.visibility === VISIBILITY.PUBLIC || payload.visibility === VISIBILITY.PRIVATE) meta.repoVisibility = payload.visibility;
+  if (payload.installationId) meta.installationId = payload.installationId;
   if (payload.defaultBranch) meta.defaultBranch = payload.defaultBranch;
   if (payload.baseSource && payload.baseSource !== BASE_SOURCES.UNKNOWN) meta.baseSource = payload.baseSource;
   if (meta.repoVisibility && payload.visibilityObservedAt) meta.repoVisibilityObservedAt = payload.visibilityObservedAt;

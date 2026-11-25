@@ -473,7 +473,7 @@ export async function gluecronApi(
 // access. Returns a shape compatible with TokenResolution so call sites
 // can swap with minimal diffs.
 
-type GluecronAuthSource ="gluecron" | "github-pat" | "none";
+type GluecronAuthSource ="gluecron" | "github-pat" | "github-app" | "none";
 
 interface GluecronTokenResolution {
   token: string | null;
@@ -481,6 +481,20 @@ interface GluecronTokenResolution {
   error?: string;
   /** the host refused GateTest's OWN token (an operator problem: retryable, never the customer's fault) */
   serverCredentialRejected?: boolean;
+}
+
+type InstallationLookup = (owner: string, repo: string) => Promise<{ token: string | null }>;
+
+/** The GitHub App installation token for a repo, or "" when none can be minted (never throws). */
+async function githubInstallationToken(owner: string, repo: string, lookup?: InstallationLookup): Promise<string> {
+  try {
+    const fn = lookup || (require("./github-app") as { installationTokenForRepo: InstallationLookup }).installationTokenForRepo;
+    const r = await fn(owner, repo);
+    return r && r.token ? r.token : "";
+  } catch {
+    // error-ok: no App configured or not installed reads as "no installation"; the PAT / anonymous path follows.
+    return "";
+  }
 }
 
 /**
@@ -494,13 +508,17 @@ interface GluecronTokenResolution {
 export async function resolveRepoAuth(
   owner: string,
   repo: string,
-  opts: { host: "gluecron" | "github"; readDeps?: ReadDeps },
+  opts: { host: "gluecron" | "github"; readDeps?: ReadDeps; installationTokenForRepo?: InstallationLookup },
 ): Promise<GluecronTokenResolution> {
   const host = hostOf({ host: opts && opts.host }, "resolveRepoAuth");
   if (host === "gluecron") return resolveGluecronJobAuth(owner, repo, opts.readDeps || {});
   // A GitHub-hosted job: the Gluecron host is never pinged (the customer's
   // owner/repo must not be sent to another platform, nor a same-named Gluecron
   // repo supply the content). The GitHub credential, or anonymous for a public repo.
+  // The App installation that covers the repository comes first: the box-wide PAT is dead (ROADMAP KI 112), so a
+  // set PAT must never shadow a working installation. The PAT stays the fallback (self-hosted server, no installation).
+  const inst = await githubInstallationToken(owner, repo, opts.installationTokenForRepo);
+  if (inst) return { token: inst, source: "github-app" };
   const pat = process.env.GITHUB_TOKEN || process.env.GATETEST_GITHUB_TOKEN || "";
   return pat ? { token: pat, source: "github-pat" } : { token: null, source: "none", error: "No GitHub token configured (GITHUB_TOKEN); only a public repository can be read." };
 }
@@ -1643,6 +1661,10 @@ export async function loadRepoFiles(
   const attempts = gluecronHosted ? [] : boxWide ? [anonAttempt, authAttempt] : archiveToken ? [authAttempt, anonAttempt] : [anonAttempt];
   let publicArchive404 = false;
   let credentialRefused = false;
+  // A credentialed archive that failed for a reason other than a 404 (a 415, a 5xx): the anonymous 404 below
+  // proves only that a stranger cannot see the repository, never that it does not exist (2026-11-24: the
+  // installation token's 415 plus the anonymous 404 read "repository or ref not found" for a private repo).
+  let credentialedFailedUnproven = false;
   for (const attempt of attempts) {
     if (boxWide && attempt.tok && publicArchive404) break; // never send the box-wide token after a public 404
     try {
@@ -1655,6 +1677,7 @@ export async function loadRepoFiles(
       const status = archiveStatus(err);
       if (!attempt.tok && status === 404) publicArchive404 = true;
       if (attempt.tok && (status === 401 || status === 403)) credentialRefused = true;
+      else if (attempt.tok && status !== 404 && !boxWide) credentialedFailedUnproven = true;
     }
   }
 
@@ -1662,7 +1685,7 @@ export async function loadRepoFiles(
   // on GitHub can answer differently, but Gluecron may hold a repo GitHub does
   // not: if it is configured, ask it (with no GitHub credential). Otherwise,
   // or if it cannot see the repo either, the answer is "not found".
-  const publicNotFound = publicArchive404 && !credentialRefused;
+  const publicNotFound = publicArchive404 && !credentialRefused && !credentialedFailedUnproven;
   if (publicNotFound) throw new RepoNotFoundError(owner, repo, ref);
 
   // 3: tree + capped blob reads (the historical path).
