@@ -179,7 +179,7 @@ function engineSuiteForTier(tier: string): string {
 
 /**
  * The modules a tier is SOLD as, from the checkout tier table (one
- * definition, imported): "syntax, lint, secrets, codeQuality" for Quick.
+ * definition, imported): "syntax, dependencies, secrets, codeQuality" for Quick.
  * `null` for tiers sold as "all-applicable" — the suite decides.
  */
 function tierModuleAllowList(tier: string): string[] | null {
