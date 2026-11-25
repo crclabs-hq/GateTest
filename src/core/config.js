@@ -9,6 +9,7 @@ const { INNER_HTML_ASSIGN_RE, innerHtmlAssignmentIsSafe } = require('./inner-htm
 const { everyEvalIsFixedLiteral } = require('./static-literal');
 const { ENV_REPORT_DIR, ENV_NO_ARTIFACTS, DEFAULT_REPORT_DIR } = require('./report-paths');
 const { findUnknownKeys, describeUnknownKey } = require('./config-keys');
+const { findUnreadConfigFiles } = require('./unread-config');
 
 /**
  * Modules a suite deliberately does NOT run, and where they run instead.
@@ -1028,6 +1029,8 @@ class GateTestConfig {
       }
     }
 
+    this.unreadConfigFiles = findUnreadConfigFiles(this.projectRoot);
+    for (const u of this.unreadConfigFiles) console.error(`[GateTest] Warning: ${u.message}.`);
     this.unknownKeyHints = {};
     this.unknownKeys = sourcePath ? this._reportUnknownKeys(fileConfig, sourcePath) : [];
 
@@ -1088,17 +1091,23 @@ class GateTestConfig {
    * @returns {{name:string, passed:boolean, severity:string, message:string, keys:string[], hints:Object}|null}
    */
   getUnknownKeysCheck() {
-    if (!Array.isArray(this.unknownKeys) || this.unknownKeys.length === 0) return null;
+    const unread = Array.isArray(this.unreadConfigFiles) ? this.unreadConfigFiles : [];
+    const unknown = Array.isArray(this.unknownKeys) ? this.unknownKeys : [];
+    if (unknown.length === 0 && unread.length === 0) return null;
     const hints = this.unknownKeyHints || {};
     const entries = this.unknownKeyEntries || [];
     const parts = entries.map(describeUnknownKey);
-    const n = this.unknownKeys.length;
+    const n = unknown.length;
+    const messages = [];
+    if (n > 0) messages.push(`.gatetest.json sets ${n} key(s) this version does not read: ${parts.join('; ')}. They have no effect on this scan.`);
+    for (const u of unread) messages.push(`${u.message}.`);
     return {
       name: 'config:unknown-keys',
       passed: false,
       severity: 'info',
-      message: `.gatetest.json sets ${n} key(s) this version does not read: ${parts.join('; ')}. They have no effect on this scan.`,
-      keys: [...this.unknownKeys],
+      message: messages.join(' '),
+      keys: [...unknown, ...unread.map((u) => u.file)],
+      unreadFiles: unread.map((u) => ({ file: u.file, suggestion: u.suggestion })),
       hints: { ...hints },
       notes: entries.filter((e) => e.note).map((e) => ({ key: e.path, note: e.note })),
     };
