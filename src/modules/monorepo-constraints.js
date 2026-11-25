@@ -52,6 +52,37 @@ function readDeclaredDeps(pkgDir) {
 
 const IMPORT_RE = /(?:^|\n)\s*(?:import\s+.*?from\s+|(?:const|let|var)\s+.*?=\s*require\s*\(\s*)['"]([^'"]+)['"]/g;
 
+// One definition of "erased" (rules 1 and 4): `import type`, `export type ...
+// from`, or a braced import whose every specifier is `type X`. "Erased" holds
+// under default TS settings only: under `verbatimModuleSyntax` or
+// `preserveValueImports`, `import { type X } from 'a'` still emits
+// `import {} from 'a'`, a bare runtime import. We accept that as the common
+// case (the tRPC `import type { AppRouter }` pattern).
+// The helper anchors to the WHOLE statement on the physical line: after the
+// specifier only `;` and a comment may follow. A second import, export or
+// require on the same line means a real runtime import may hide there, so the
+// line is NOT type-only. A mixed `{ type X, y }` is NOT type-only either.
+const STMT_END = '\\s*from\\s*[\'"][^\'"]+[\'"]\\s*;?\\s*(?:\\/\\/.*|\\/\\*.*?\\*\\/\\s*)?$';
+const TYPE_STMT_RE = new RegExp('^\\s*(?:import|export)\\s+type\\b[^;]*?' + STMT_END);
+const BRACED_IMPORT_RE = new RegExp('^\\s*import\\s*\\{([^}]*)\\}' + STMT_END);
+
+// `type X` / `type X as Y` / `type as` / `type as as Y` are type specifiers.
+// `type`, `type as y` (value `type` aliased) and `type,` are value specifiers.
+function isTypeSpecifier(spec) {
+  const t = spec.trim().split(/\s+/);
+  if (t[0] !== 'type' || t.length < 2) return false;
+  return t.length === 2 || (t.length === 4 && t[2] === 'as');
+}
+
+function isTypeOnlyImport(lineText) {
+  const t = String(lineText || '');
+  if (TYPE_STMT_RE.test(t)) return true;
+  const m = BRACED_IMPORT_RE.exec(t);
+  if (!m) return false;
+  const specs = m[1].split(',').map((x) => x.trim()).filter(Boolean);
+  return specs.length > 0 && specs.every(isTypeSpecifier);
+}
+
 // ─── module ────────────────────────────────────────────────────────────────
 
 class MonorepoConstraints extends BaseModule {
@@ -131,10 +162,17 @@ class MonorepoConstraints extends BaseModule {
           if (!target || target === source) continue;
           const targetName = target.name || target.rel;
 
-          // Rule 1: apps/* → apps/* is forbidden
+          // Rule 1: apps/* → apps/* is forbidden. A type-only import is erased
+          // under default TS settings (the tRPC `import type { AppRouter }` client pattern).
           if (source.layer === 'apps' && target.layer === 'apps') {
+            if (isTypeOnlyImport(lineText)) continue;
             issueCount++;
-            result.addCheck(`monorepo-constraints:cross-app:${rel}:${specifier}`, false, {
+            // Keyed on the resolved target app's directory, not the package
+            // scope, so a workspace scope rename (@vapron -> @tallrig) keeps ids.
+            // Consequence: several imports of one app in one file share ONE
+            // id, so suppressing that id also hides any later import of the
+            // same app in that file.
+            result.addCheck(`monorepo-constraints:cross-app:${rel}:${path.posix.basename(target.rel)}`, false, {
               severity: 'error',
               message: `${source.rel} imports directly from ${target.rel} — cross-app imports forbidden. Move shared code to packages/.`,
               file: rel,
@@ -163,7 +201,7 @@ class MonorepoConstraints extends BaseModule {
           // `import type` is erased at runtime: the MODULE_NOT_FOUND rule 4
           // warns about cannot happen (apollo-server's plugin-response-cache
           // imports only a type from @apollo/cache-control-types, 2026-09-05).
-          const typeOnly = /^\s*import\s+type\b/.test(lineText);
+          const typeOnly = isTypeOnlyImport(lineText);
 
           // Rule 3 (objective, any layer): a relative path that walks into a
           // sibling workspace member bypasses that member's public surface —

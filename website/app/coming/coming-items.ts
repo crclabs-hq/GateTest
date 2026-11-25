@@ -143,17 +143,17 @@ export const SHIPPED_RECENTLY: readonly ShippedItem[] = [
   {
     date: "2026-11-19",
     title: "Live vulnerability and malicious-package check",
-    note: "Module 125, cveFeed: pinned lockfile dependencies are checked against a public advisory feed. Offline, it says not checked, never passed.",
+    note: "Module 125, CVE Feed: pinned lockfile dependencies are checked against a public advisory feed. Offline, it says not checked, never passed.",
   },
   {
     date: "2026-11-04",
     title: "No-Slop Gate",
-    note: "Module 124, noSlop: ten rules that refuse stubs and fake success. Licensed, and not checked without its key.",
+    note: "Module 124, No Slop: ten rules that refuse stubs and fake success. Licensed, and not checked without its key.",
   },
   {
     date: "2026-11-04",
     title: "Honesty checks across the repository",
-    note: "Module 123, forensicStub: mock fallbacks, hollow routes, dead UI wiring and drift bypasses.",
+    note: "Module 123, Forensic Stub: mock fallbacks, hollow routes, dead UI wiring and drift bypasses.",
   },
   {
     date: "2026-09-29",

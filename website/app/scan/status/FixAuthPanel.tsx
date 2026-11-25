@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { isGithubRepo } from "./scan-state";
 
 interface FixAuthPanelProps {
+  repoUrl: string;
   signedInUser: { login: string; email?: string } | null;
   showPatInput: boolean;
   setShowPatInput: (v: boolean) => void;
@@ -10,32 +12,43 @@ interface FixAuthPanelProps {
   setCustomerPat: (v: string) => void;
 }
 
-/** Authentication for fix-PR creation: signed-in notice, sign-in button, or the one-shot token field. */
-export function FixAuthPanel({ signedInUser, showPatInput, setShowPatInput, customerPat, setCustomerPat }: FixAuthPanelProps) {
+/**
+ * How the fix PR gets write access, as the code really works. Sign-in asks GitHub for `read:user user:email`
+ * only, so it proves who you are but cannot write to a repository. The write goes through the GateTest GitHub
+ * App installed on the repository (the signed-in owner's installation) or a one-shot token you paste. Fix PRs
+ * are opened on GitHub repositories; for a repository on another git host the integration installed on that
+ * repository is the path.
+ */
+export function FixAuthPanel({ repoUrl, signedInUser, showPatInput, setShowPatInput, customerPat, setCustomerPat }: FixAuthPanelProps) {
+  const github = isGithubRepo(repoUrl);
   return (
     <>
-    {/* Authentication for fix-PR creation. Three paths, in
-        order of preference:
-          1. Signed in via GitHub OAuth — token used automatically
-          2. GateTest GitHub App installed on the repo — falls through
-          3. One-shot PAT pasted by the customer */}
     <div className="mt-5 pt-5 border-t border-[var(--rp-hair)]">
+      {!github && repoUrl && (
+        <p role="note" className="rp-help" style={{ marginTop: 0, marginBottom: 12 }}>
+          The fix PR is opened on GitHub repositories from this page. For a repository on another git host, use the GateTest
+          integration installed on that repository.
+        </p>
+      )}
       {signedInUser ? (
         <div className="rp-note" style={{ marginTop: 0 }} role="status">
           <span className="sg-mark sg-orb" aria-hidden="true" style={{ marginTop: 2 }} />
           <div>
             <p><strong>Signed in as <code className="cp-mono">{signedInUser.login}</code></strong></p>
             <p>
-              The fix PR will open on your repo using your GitHub OAuth token.
-              No PAT needed.
+              Signing in proves who you are; it does not give GateTest write access to your repositories. The fix PR is opened through
+              the GateTest GitHub App installed on this repository. If it is not installed, the run says so before it changes anything.{" "}
+              <Link href="/github/setup">Install the GitHub App</Link>.
             </p>
           </div>
         </div>
       ) : !showPatInput ? (
         <div className="space-y-2">
-          <p className="rp-label">
-            To get the auto-fix PR on your repo:
-          </p>
+          <p className="rp-label">To get the auto-fix PR on your repo:</p>
+          <ol className="rp-help" style={{ listStyle: "decimal", paddingLeft: 20 }}>
+            <li><Link href="/github/setup">Install the GateTest GitHub App</Link> on the repository.</li>
+            <li>Sign in as the repository owner, so we can see that the installation is yours.</li>
+          </ol>
           <div className="flex flex-col sm:flex-row gap-2">
             <a
               href={`/api/auth/github?next=${encodeURIComponent(typeof window !== "undefined" ? window.location.pathname + window.location.search : "/")}`}
@@ -51,12 +64,11 @@ export function FixAuthPanel({ signedInUser, showPatInput, setShowPatInput, cust
               onClick={() => setShowPatInput(true)}
               className="cp-link cp-link-quiet sm:self-center"
             >
-              or paste a one-shot PAT instead
+              or paste a one-shot token instead
             </button>
           </div>
           <p className="rp-help">
-            Sign-in uses GitHub OAuth — we get a token scoped to your repos,
-            you stay in control. See <Link href="/trust">/trust</Link>.
+            Sign-in reads your GitHub profile and e-mail address only. See <Link href="/trust">/trust</Link>.
           </p>
         </div>
       ) : (

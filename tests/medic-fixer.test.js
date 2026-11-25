@@ -658,7 +658,7 @@ describe('fixer — under both budgets', () => {
     // the model saw the cleaned log tail as untrusted data, and the source excerpt
     const prompt = fetch.bodies[0].messages[0].content;
     assert.equal(fetch.bodies[0].model, CHEAP_MODEL);
-    assert.match(prompt, /<untrusted_ci_log>/);
+    assert.match(prompt, /<untrusted_ci_log_[0-9a-f]{24}>/);
     assert.doesNotMatch(prompt, /\x1b\[/);
     assert.match(prompt, /Cannot read properties of undefined/);
     assert.match(prompt, new RegExp(`SOURCE \\(${FILE_PATH.replace(/[/.]/g, '\\$&')}`));
@@ -941,7 +941,7 @@ describe('fixer — under both budgets', () => {
     const fetch = modelFetch(reply(GOOD_PATCH));
     await sweep(sql, { fetch, gluecron: fakeGluecron({ logs }) });
     const prompt = fetch.bodies[0].messages[0].content;
-    const wrapped = /<untrusted_ci_log>\n([\s\S]*?)\n<\/untrusted_ci_log>/.exec(prompt);
+    const wrapped = /<untrusted_ci_log_[0-9a-f]{24}>\n([\s\S]*?)\n<\/untrusted_ci_log_[0-9a-f]{24}>/.exec(prompt);
     assert.ok(wrapped, 'the log is wrapped as untrusted');
     assert.ok(wrapped[1].length <= ciLog.LOG_TAIL_MAX_CHARS, `prompt log ${wrapped[1].length} > cap`);
     assert.ok(wrapped[1].includes('[exit 1 in 1234ms]'), 'the end of the log is kept');
@@ -1141,7 +1141,7 @@ describe('fixer follow-ups (review 04c91058)', () => {
     const gluecron = fakeGluecron();
     await sweep(sql, { fetch, gluecron });
     const prompt = fetch.bodies[0].messages[0].content;
-    const wrapped = /<untrusted_ci_log>\n([\s\S]*?)\n<\/untrusted_ci_log>/.exec(prompt);
+    const wrapped = /<untrusted_ci_log_[0-9a-f]{24}>\n([\s\S]*?)\n<\/untrusted_ci_log_[0-9a-f]{24}>/.exec(prompt);
     assert.equal(wrapped[1], ciLog.stripAnsi(LOG), 'nothing but ANSI removed');
     assert.doesNotMatch(prompt, /\[REDACTED /);
     const pr = gluecron.calls.find((c) => c.name === 'openPullRequest');
@@ -1338,7 +1338,7 @@ describe('fixer follow-ups, round two (review 5e02c04d)', () => {
     const prompt = fetch.bodies[0].messages[0].content;
     assert.doesNotMatch(prompt, new RegExp(KEY.slice(-40)), 'no fragment of the key');
     assert.doesNotMatch(prompt, /c3c3c3c3/);
-    const wrapped = /<untrusted_ci_log>\n([\s\S]*?)\n<\/untrusted_ci_log>/.exec(prompt);
+    const wrapped = /<untrusted_ci_log_[0-9a-f]{24}>\n([\s\S]*?)\n<\/untrusted_ci_log_[0-9a-f]{24}>/.exec(prompt);
     assert.ok(wrapped[1].length <= ciLog.LOG_TAIL_MAX_CHARS);
     assert.ok(wrapped[1].includes('[exit 1 in 1234ms]'));
     // control: the same log without the key is cut at the same place
@@ -1347,7 +1347,7 @@ describe('fixer follow-ups, round two (review 5e02c04d)', () => {
     clean.data.jobs[0].logs = `${junk} ${'k'.repeat(KEY.length)}${padding}${tailAfterKey}`;
     const fetch2 = modelFetch(reply(GOOD_PATCH));
     await sweep(sql2, { fetch: fetch2, gluecron: fakeGluecron({ logs: clean }) });
-    const wrapped2 = /<untrusted_ci_log>\n([\s\S]*?)\n<\/untrusted_ci_log>/.exec(fetch2.bodies[0].messages[0].content);
+    const wrapped2 = /<untrusted_ci_log_[0-9a-f]{24}>\n([\s\S]*?)\n<\/untrusted_ci_log_[0-9a-f]{24}>/.exec(fetch2.bodies[0].messages[0].content);
     assert.equal(wrapped2[1], ciLog.tailOf(ciLog.stripAnsi(clean.data.jobs[0].logs)), 'byte-identical to the plain (ANSI-stripped) tail');
     const src = read('website/app/lib/medic/fixer.js');
     assert.match(src, /ciLog\.tailOf\(redactSecrets\(ciLog\.stripAnsi\(/, 'redact, then cap');
