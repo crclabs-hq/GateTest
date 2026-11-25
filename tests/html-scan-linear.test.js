@@ -10,7 +10,7 @@
 //
 // Measured on CPU time (process.cpuUsage): the ratio between an input and 8x
 // that input (linear ~8, quadratic ~64), never wall-clock on a shared machine.
-// The 1,000,000-byte absolute guard runs in a child process so a regression
+// The 1,000,000-byte growth and hang guard runs in a child process so a regression
 // that hangs fails by timeout instead of hanging the suite.
 const fs = require('fs');
 const os = require('os');
@@ -62,8 +62,14 @@ if (process.argv[2] === '--guard') {
     for (const unit of ALL) {
       for (const ext of ['html', 'tsx']) {
         for (const wrapped of [false, true]) {
-          const ms = await cpuOf(AccessibilityModule, ext, build(unit, 1000000, wrapped));
-          worst.push({ unit: label(unit), ext, wrapped, ms });
+          // Best of two at each size (the minimum is the least disturbed), 1/8 of the bytes against all of them.
+          let msSmall = Infinity;
+          let ms = Infinity;
+          for (let i = 0; i < 2; i++) {
+            msSmall = Math.min(msSmall, await cpuOf(AccessibilityModule, ext, build(unit, 125000, wrapped)));
+            ms = Math.min(ms, await cpuOf(AccessibilityModule, ext, build(unit, 1000000, wrapped)));
+          }
+          worst.push({ unit: label(unit), ext, wrapped, msSmall, ms });
         }
       }
     }
@@ -76,6 +82,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const AccessibilityModule = require('../src/modules/accessibility');
 const S = require('../src/core/scan-scope');
+const { HANG_GUARD_MS } = require('./helpers/growth-guard');
 
 const SMALL = 24 * 1024;
 const BIG = SMALL * 8;
@@ -100,13 +107,16 @@ describe('html scans are linear (CPU-time growth, 8x input)', () => {
     }
   }
 
-  it('1,000,000 bytes of each shape runs through accessibility.run in under 1 s of CPU', () => {
+  it('1,000,000 bytes of each shape runs through accessibility.run in linear time (8x growth, hang guard)', () => {
     const r = spawnSync(process.execPath, [__filename, '--guard'], { encoding: 'utf8', timeout: 240000, maxBuffer: 1 << 24 });
     assert.strictEqual(r.status, 0, `guard child did not finish (status ${r.status}, signal ${r.signal})`);
     const rows = JSON.parse(r.stdout);
     assert.strictEqual(rows.length, ALL.length * 4);
     for (const row of rows) {
-      assert.ok(row.ms < 1000, `${row.unit} .${row.ext} wrapped=${row.wrapped}: ${row.ms.toFixed(0)} ms CPU for 1,000,000 bytes`);
+      // Growth at 8x (125,000 -> 1,000,000 bytes) plus a hang guard; never an absolute ceiling on a loaded runner.
+      const ratio = row.ms / Math.max(row.msSmall, FLOOR_MS);
+      assert.ok(ratio < MAX_RATIO, `${row.unit} .${row.ext} wrapped=${row.wrapped}: ${row.msSmall.toFixed(1)} ms -> ${row.ms.toFixed(1)} ms for 8x input (ratio ${ratio.toFixed(1)}, linear is ~8)`);
+      assert.ok(row.ms < HANG_GUARD_MS, `${row.unit} .${row.ext} wrapped=${row.wrapped}: ${row.ms.toFixed(0)} ms CPU for 1,000,000 bytes (hang guard ${HANG_GUARD_MS} ms)`);
     }
   });
 });
@@ -214,7 +224,8 @@ describe('scan-scope helpers called directly are linear (CPU-time growth, 8x inp
         const ratio = big / Math.max(small, FLOOR_MS);
         assert.ok(ratio < MAX_RATIO, `${name} on ${label(unit)}: ${small.toFixed(1)} ms -> ${big.toFixed(1)} ms for 8x input (ratio ${ratio.toFixed(1)})`);
       }
-      assert.ok(cpu(fn, build(ALL[1], 1000000, false)) < 1000);
+      const hang = cpu(fn, build(ALL[1], 1000000, false));
+      assert.ok(hang < HANG_GUARD_MS, `${name}: ${hang.toFixed(0)} ms CPU for 1,000,000 bytes (hang guard ${HANG_GUARD_MS} ms)`);
     });
   }
 });

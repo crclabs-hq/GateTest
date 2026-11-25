@@ -5,6 +5,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const { stripStringsAndComments: m } = require('../src/core/source-strip');
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
 
 function check(src, expected) {
   const out = m(src);
@@ -60,13 +61,10 @@ test('controls: division stays division', () => {
   check('x = a / b / c; go("s")', 'x = a / b / c; go(" ")');
 });
 
-test('linear on a 1 MB line', () => {
+test('linear on a long line (8x growth, hang guard at 1 MB)', async () => {
   for (const unit of ['<Foo />', 'a / b ']) {
-    const src = unit.repeat(Math.ceil(1000000 / unit.length));
-    const t = process.hrtime.bigint();
-    const out = m(src);
-    const ms = Number(process.hrtime.bigint() - t) / 1e6;
-    assert.strictEqual(out.length, src.length);
-    assert.ok(ms < 3000, `1 MB of ${unit} took ${ms} ms`);
+    const make = (n) => unit.repeat(Math.ceil(n / unit.length));
+    assert.strictEqual(m(make(1000)).length, make(1000).length);
+    await assertGrowsLinearly(assert, `1 MB line of ${unit}`, (n) => { const src = make(n); return () => m(src); }, { sizes: [125000, 1000000] });
   }
 });

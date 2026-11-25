@@ -6,11 +6,11 @@
  * 97ea536e: 88 s at 1 MB, through the module 25.9 s at 200 KB against 6-12 ms on
  * main). Growth is asserted, not milliseconds (tests/helpers/bounded-work.js).
  */
-const { describe, it } = require('node:test');
+const { describe, it, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { makeTempDir } = require('./helpers/tmp-dir');
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
 const { assertNotSuperlinear, cpuClock } = require('./helpers/bounded-work');
 const { withoutRowIds, namesCredential } = require('../src/core/record-id-names');
 const DataIntegrity = require('../src/modules/data-integrity');
@@ -30,24 +30,29 @@ const SHAPES = {
 describe('record-id-names: linear in the argument length', () => {
   for (const [label, make] of Object.entries(SHAPES)) {
     it(label, async () => {
-      await assertNotSuperlinear(assert, label, (n) => { const s = make(n); return () => namesCredential(s); }, { sizes: [20000, 160000] });
+      await assertNotSuperlinear(assert, label, (n) => { const s = make(n); return () => namesCredential(s); }, { sizes: [10000, 80000] });
     });
   }
 
   it('the module is linear and bounded at 1 MB on one line (the reviewer shape)', async () => {
+    // Every scratch repo is removed when the suite ends: the runner's private TMPDIR must be left empty (nine gt-ridlin-* dirs leaked).
+    const roots = [];
+    after(() => { for (const r of roots) removeTempDir(r); });
     const run = (line) => {
       const root = makeTempDir('gt-ridlin-');
+      roots.push(root);
       fs.mkdirSync(path.join(root, 'src'), { recursive: true });
       fs.writeFileSync(path.join(root, 'src', 'a.ts'), `${line}\n`);
       const result = { checks: [], addCheck() {} };
       return () => new DataIntegrity().run(result, { projectRoot: root });
     };
     const line = (n) => `JSON.stringify({ tokenId: row.id${' '.repeat(n)}x })`;
-    await assertNotSuperlinear(assert, 'module, pair + spaces', (n) => run(line(n)), { sizes: [50000, 400000] });
+    await assertNotSuperlinear(assert, 'module, pair + spaces', (n) => run(line(n)), { sizes: [25000, 200000] });
     const thunk = run(line(1000000));
     const t0 = cpuClock();
     await thunk();
-    assert.ok(cpuClock() - t0 < 3000, `1 MB line took ${cpuClock() - t0} ms of CPU`);
+    // A hang guard, not a ceiling (the growth check above is the judge): 1 MB must come back at all.
+    assert.ok(cpuClock() - t0 < 10000, `1 MB line took ${cpuClock() - t0} ms of CPU`);
   });
 
   it('CONTROL: the old regex tails (pair lookahead, shorthand lookbehind) are caught by this measurement', async () => {

@@ -100,7 +100,7 @@ describe('pages say "not on sale" instead of selling', () => {
     assert.ok(callers.length >= 4, `control: found ${callers.length} checkout callers`);
     for (const f of callers) {
       const s = fs.readFileSync(f, 'utf8');
-      assert.ok(/useSalesStatus\(|sales_paused/.test(s), `${path.relative(APP, f)} must say when sales are paused`);
+      assert.ok(/useSalesStatus\(|useSalesGate\(|sales_paused/.test(s), `${path.relative(APP, f)} must say when sales are paused`);
     }
   });
 

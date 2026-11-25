@@ -617,7 +617,7 @@ describe('GT-3.12 part 2 — the paid scan DB branch of /api/scan/status (real h
 
   it('CONTROL: a pending row is not cut, and a failed row is not read as one', async () => {
     const pending = await get({ ...rowFor(PAID_CUT), status: 'pending', results: null, score: null });
-    assert.equal(pending.status, 'scanning');
+    assert.equal(pending.status, 'queued'); // a pending row is queued (not "scanning": nothing says a worker has it)
     assert.equal(pending.partial, undefined);
     const failed = await get({ ...rowFor(PAID_CUT), status: 'failed' });
     assert.equal(failed.status, 'failed');
@@ -655,7 +655,8 @@ describe('GT-3.12 part 2 — the paid scan DB branch of /api/scan/status (real h
     assert.match(page, /Did not run: \{notRun\.slice\(0, NOT_RUN_LISTED\)\.join\(", "\)\}/);
     assert.match(page, /Rerun the scan, or contact\{" "\}\s*<a href=\{`mailto:\$\{SUPPORT_EMAIL\}`\}>/);
     assert.doesNotMatch(page, /for a refund/, 'no refund promise on the page: refunds are the owner\'s, at the discretion the refund policy states');
-    assert.match(page, /\? \(cut \? \(cut\.status === "NOT_CHECKED" \? "Not Checked" : "Partial Scan"\) : "All Clear"\)/, 'All Clear only without a cut');
+    assert.match(page, /headlineOf\(\{ totalIssues: scanResult\?\.totalIssues, clean, cut, ran:/, 'All Clear only without a cut'); // the headline is scan-state headlineOf over isClean (tests/scan-status-honest-states.test.js holds its truth table)
+    assert.match(read('website/app/scan/status/scan-state.ts'), /if \(a\.cut\) return a\.cut\.status === "NOT_CHECKED" \? "Not Checked" : "Partial Scan";/, 'All Clear only without a cut');
     assert.doesNotMatch(page, /support@gatetest|Claude|Anthropic/, 'no address literal and no vendor name');
   });
 });
