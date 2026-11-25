@@ -108,7 +108,7 @@ export default function CopyButton({
         disabled={state === "pending"}
         aria-label={aria}
         title={tooltip}
-        className={`inline-flex items-center gap-1.5 min-h-6 px-3 py-1.5 rounded-lg text-xs font-semibold border bg-[var(--v2-bg)] transition-all ${
+        className={`inline-flex items-center justify-center gap-1.5 min-h-11 min-w-11 px-3 py-1.5 rounded-lg text-xs font-semibold border bg-[var(--v2-bg)] transition-all ${
           state === "copied"
             ? "border-accent text-accent"
             : state === "error"

@@ -291,6 +291,28 @@ const WRAPPER_CAP_FIELD_RE = /\b(?:max_tokens|maxTokens|max_output_tokens)\s*[:=
  * comma. Stops at a top-level `,`/`;`/newline, or a closing bracket that
  * would take the depth negative (the end of an enclosing object/call).
  */
+/**
+ * Is `idx` inside a `while (true)` / `for (;;)` / `do {…} while (true)` body?
+ * Evidence of unbounded spend: the loop has no condition of its own. Brace
+ * depth is counted from the loop's opening brace to the call.
+ */
+function isInUnboundedLoop(content, idx) {
+  const head = content.slice(0, idx);
+  const re = /\b(?:while\s*\(\s*(?:true|1|!0)\s*\)|for\s*\(\s*;\s*;\s*\))\s*\{/g;
+  let m;
+  let open = -1;
+  while ((m = re.exec(head)) !== null) {
+    let depth = 0;
+    for (let k = m.index + m[0].length - 1; k < head.length; k += 1) {
+      if (head[k] === '{') depth += 1;
+      else if (head[k] === '}') depth -= 1;
+      if (depth === 0) break;
+    }
+    if (depth > 0) open = m.index;
+  }
+  return open >= 0;
+}
+
 function _captureAssignmentExpr(content, startIdx) {
   let depth = 0;
   let i = startIdx;
@@ -1036,7 +1058,7 @@ class PromptSafetyModule extends BaseModule {
       // trace for the #669/#680 wrapper-aware downgrade. Without this
       // exclusion the same call matched both kinds and produced two findings.
       { re: /(?<![.\w$])(?:generateText|streamText|generateObject|streamObject)\s*\(\s*\{([\s\S]*?)\}\s*\)/g,
-        kind: 'ai-sdk', cap: /max(?:Output)?Tokens\s*:/, bodyGroup: 1 },
+        kind: 'ai-sdk', cap: /\bmax(?:Output)?Tokens\b(?!\w)/, bodyGroup: 1 },
       // #680: the generic SDK kind — a customer's own in-repo gateway client
       // (imported under whatever name they gave it, e.g. `gatewayClient`)
       // exposing the same method names the Vercel AI SDK and various
@@ -1049,7 +1071,7 @@ class PromptSafetyModule extends BaseModule {
         kind: 'generic-sdk', cap: /max_?(?:output_?)?tokens\s*[:=]/i, identifierGroup: 1, bodyGroup: 2 },
       // LangChain: new ChatOpenAI({ maxTokens }) / ChatAnthropic({ maxTokens }) / ChatBedrock / ChatGoogleGenerativeAI
       { re: /\bnew\s+Chat(?:OpenAI|Anthropic|Bedrock|GoogleGenerativeAI|VertexAI|Groq|Mistral)\s*\(\s*\{([\s\S]*?)\}\s*\)/g,
-        kind: 'langchain', cap: /max_?[tT]okens|maxOutputTokens/, bodyGroup: 1 },
+        kind: 'langchain', cap: /\bmax(?:_?[tT]okens|OutputTokens)\b/, bodyGroup: 1 },
       // (?<!new\s) — the JS form is `new ChatOpenAI({…})`, matched above; the
       // Python constructor has no `new` and takes kwargs, not an object.
       { re: /(?<!new\s)\bChat(?:OpenAI|Anthropic|Bedrock|GoogleGenerativeAI|VertexAI|Groq|MistralAI)\s*\(([\s\S]*?)\)/g,
@@ -1080,8 +1102,15 @@ class PromptSafetyModule extends BaseModule {
         // API call is never itself nested inside another string literal.
         if (!isCode(lineNo - 1, idx - lineStart)) continue;
 
-        let severity = isTest ? 'warning' : 'error';
-        let message = `${kind} call sets no output cap (${CAP_FIELD_NAME[kind] || 'max_tokens'}) — an attacker crafting a long prompt can run up your bill indefinitely`;
+        // The finding is true (no explicit cap) but a call without one is still
+        // bounded by the model's own default output limit, so it is a warning.
+        // It blocks only on evidence of unbounded spend: the call sits in a
+        // loop that has no exit condition of its own (holdout 2026-11-24).
+        const unboundedLoop = !isTest && isInUnboundedLoop(content, idx);
+        let severity = unboundedLoop ? 'error' : 'warning';
+        let message = unboundedLoop
+          ? `${kind} call sets no output cap (${CAP_FIELD_NAME[kind] || 'max_tokens'}) and runs inside a loop with no exit condition — spend grows with every iteration`
+          : `${kind} call sets no output cap (${CAP_FIELD_NAME[kind] || 'max_tokens'}) — each response is limited only by the model's own default maximum, so output length and cost per call are not under your control`;
         let suggestion = `Always set ${CAP_FIELD_NAME[kind] || 'max_tokens'} to the smallest value that fits your use case. This also caps worst-case latency.`;
 
         // #669/#680: this call site is only a real cost-DoS bug if the client

@@ -8,7 +8,8 @@ const { failureDetails } = require('../core/diagnostic');
 const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
-const { isNonUserFacingPage, isEmailTemplate, importedHtmlName, isSpaShell, isImageRenderer, isScriptCarrier } = require('../core/scan-scope');
+const PROPS_SPREAD_RE = /\{\s*\.\.\.\s*(?:props|rest|restProps|otherProps|inputProps|\$\$restProps|attrs)\s*\}/;
+const { isNonUserFacingPage, isEmailTemplate, importedHtmlName, isSpaShell, isImageRenderer, isScriptCarrier, replaceMarkupComments } = require('../core/scan-scope');
 const { maskSource } = require('../core/source-strip');
 const { lineLocator } = require('../core/line-at');
 const { isApiEndpointPath } = require('../core/api-path');
@@ -549,8 +550,7 @@ class AccessibilityModule extends BaseModule {
     // comments: `accept="image/*"` mid-line must not open a "comment".
     // Newlines are kept so line numbers stay true.
     const isScript = /\.(?:[cm]?[jt]sx?)$/i.test(relPath);
-    const contentNoComments = content
-      .replace(/<!--[\s\S]*?-->|\{\s*\/\*(?:(?!\*\/)[\s\S])*\*\/\s*\}/g, (m) => m.replace(/[^\n]/g, ' '))
+    const contentNoComments = replaceMarkupComments(content, (m) => m.replace(/[^\n]/g, ' '))
       .replace(isScript ? /^[ \t]*\/\*[\s\S]*?\*\/|^[ \t]*\/\/[^\n]*/gm : /(?!)/g, (m) => m.replace(/[^\n]/g, ' '))
       // A code SAMPLE held in a top-level `const EXAMPLE = \`…\`;` is a
       // string a docs page prints, not markup it renders (Tallrig
@@ -627,7 +627,12 @@ class AccessibilityModule extends BaseModule {
 
       const wrapper = !isComponent && literalId
         ? this._wrapperLabelsId(contentNoComments.slice(Math.max(0, pos - 1500), pos), literalId, content, ctx) : null;
-      const hasLabel = isNestedInLabel || hasLabelProp || inLabelledRenderProp || wrapper === 'labelled' ||
+      // A generic input primitive (`<input {...props} />`) forwards its
+      // caller's attributes, aria-label / id included: the label is supplied
+      // where the primitive is used, not defined here. Only a spread of a
+      // props-shaped identifier counts, never `{...register('x')}`.
+      const forwardsProps = !isComponent && PROPS_SPREAD_RE.test(snippet);
+      const hasLabel = isNestedInLabel || hasLabelProp || inLabelledRenderProp || forwardsProps || wrapper === 'labelled' ||
                        /aria-label\s*[={]/i.test(snippet) ||
                        /aria-labelledby\s*[={]/i.test(snippet) ||
                        // A native control's title is its accessible name of last
@@ -889,7 +894,7 @@ class AccessibilityModule extends BaseModule {
     // No space before = so we don't match TypeScript type declarations like
     // `type Role = "user"` which the case-insensitive flag would otherwise
     // turn into a false-positive "role = user".
-    const roleRegex = /\brole=["'](\w+)["']/gi;
+    const roleRegex = /(?<![\w-])role=["'](\w+)["']/gi;
     // WAI-ARIA 1.2 concrete roles (+ `comment`). The abstract roles (command,
     // composite, input, landmark, range, roletype, section, sectionhead,
     // select, structure, widget, window) are deliberately absent: authors
@@ -997,6 +1002,8 @@ class AccessibilityModule extends BaseModule {
     // popup_response.html closes itself) — has no landmarks in the file to
     // audit; whatever it shows is rendered at runtime (as an SPA shell's).
     if (isScriptCarrier(content)) return;
+    // An e-mail template is read by a mail client, which has no landmarks.
+    if (isEmailTemplate(String(relPath).replace(/\\/g, '/'), content)) return;
 
     const landmarks = ['<main', 'role="main"', '<nav', 'role="navigation"'];
     const hasMain = landmarks.slice(0, 2).some(l => content.includes(l));

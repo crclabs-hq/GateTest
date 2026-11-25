@@ -99,8 +99,7 @@ class WpAdminProtectionModule extends BaseModule {
   async run(result, config) {
     const moduleConfig = (config && config.wpAdminProtection) || {};
     const url = moduleConfig.url
-      || (config && config.targetUrl)
-      || (config && config.wpUrl);
+      || this._liveTargetUrl(config);
     if (!url) {
       addNotChecked(result, 'wp-admin-protection:no-url',
         'wpAdminProtection: NOT CHECKED — no site URL was provided (this module probes a live WordPress site, not a checkout).');

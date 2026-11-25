@@ -342,6 +342,17 @@ class DataIntegrityModule extends BaseModule {
       {
         regex: /console\.(log|info|debug)\s*\(.*(?:email|password|ssn|credit.?card|phone)/gi,
         type: 'PII in logs',
+        // `console.log('Login by email link: User not found')` logs a constant
+        // message: the word "email" is prose, no PII value reaches the log.
+        // Exempt only when the call's whole argument list is ONE string
+        // literal with no interpolation and no concatenation; any other
+        // argument (`console.log('email:', email)`) still fires.
+        // Every console call on the line is judged on its own arguments.
+        exempt: (line, idx) => {
+          const rest = line.slice(idx);
+          const calls = [...rest.matchAll(/console\.(?:log|info|debug)\s*\(/g)];
+          return calls.length > 0 && calls.every((c) => /^console\.(?:log|info|debug)\s*\(\s*(?:'[^'\\]*'|"[^"\\]*"|`[^`\\$]*`)\s*\)/.test(rest.slice(c.index)));
+        },
       },
       {
         // `...` so a spread of a credential-named object reaches the judge below

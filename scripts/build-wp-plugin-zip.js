@@ -2,7 +2,7 @@
 'use strict';
 
 // =============================================================================
-// BUILD THE WORDPRESS PLUGIN ZIP — wp-plugin/ → dist/gatetest-health-check.zip
+// BUILD THE WORDPRESS PLUGIN ZIP — wp-plugin/ → dist/gatetest-health-check-<version>.zip
 // =============================================================================
 // WordPress installs a plugin from a zip whose top level is the plugin folder
 // (`gatetest-health-check/gatetest-health-check.php`, …); a zip of the bare
@@ -14,11 +14,11 @@
 // Excluded: dotfiles (.gitkeep, .DS_Store, .git*), source maps, and the dev
 // files a plugin directory never ships (tests/, composer/npm manifests).
 //
-//   node scripts/build-wp-plugin-zip.js            → dist/gatetest-health-check.zip
+//   node scripts/build-wp-plugin-zip.js            → dist/gatetest-health-check-<version>.zip
 //   node scripts/build-wp-plugin-zip.js --out X    → X
 //
-// Timestamps come from SOURCE_DATE_EPOCH when set so a release build is
-// byte-for-byte reproducible; otherwise the build time is used.
+// Deterministic: entries are sorted and carry a fixed timestamp (or
+// SOURCE_DATE_EPOCH when set), so the same files give the same sha256.
 // =============================================================================
 
 const fs = require('node:fs');
@@ -28,7 +28,17 @@ const zlib = require('node:zlib');
 const REPO_ROOT = path.resolve(__dirname, '..');
 const PLUGIN_SLUG = 'gatetest-health-check';
 const PLUGIN_DIR = path.join(REPO_ROOT, 'wp-plugin');
-const DEFAULT_OUT = path.join(REPO_ROOT, 'dist', `${PLUGIN_SLUG}.zip`);
+
+/** The plugin version, from the one place it is declared: the main file's header. */
+function pluginVersion(pluginDir = PLUGIN_DIR, slug = PLUGIN_SLUG) {
+  const head = fs.readFileSync(path.join(pluginDir, `${slug}.php`), 'utf8');
+  const m = /^ \* Version:\s*(\d+\.\d+\.\d+)\s*$/m.exec(head);
+  if (!m) throw new Error(`${slug}.php has no semver "Version:" header`);
+  return m[1];
+}
+const DEFAULT_OUT = path.join(REPO_ROOT, 'dist', `${PLUGIN_SLUG}-${pluginVersion()}.zip`);
+// Fixed entry time so the same files always give the same bytes: 2026-01-01T00:00:00Z.
+const FIXED_EPOCH_SECONDS = 1767225600;
 
 const EXCLUDED_DIRS = new Set(['node_modules', 'tests', 'test', 'vendor']);
 const EXCLUDED_FILES = new Set(['composer.json', 'composer.lock', 'package.json', 'package-lock.json', 'phpcs.xml', 'phpunit.xml']);
@@ -184,13 +194,13 @@ function buildPluginZip({ pluginDir = PLUGIN_DIR, outFile = DEFAULT_OUT, slug = 
   if (!rel.includes(`${slug}.php`)) {
     throw new Error(`${pluginDir} has no ${slug}.php — the main plugin file must be named after the slug`);
   }
-  const epoch = process.env.SOURCE_DATE_EPOCH ? Number(process.env.SOURCE_DATE_EPOCH) * 1000 : Date.now();
+  const epoch = (process.env.SOURCE_DATE_EPOCH ? Number(process.env.SOURCE_DATE_EPOCH) : FIXED_EPOCH_SECONDS) * 1000;
   const files = rel.map((p) => ({ name: `${slug}/${p}`, data: fs.readFileSync(path.join(pluginDir, p)) }));
   const entries = writeZip(outFile, files, new Date(epoch));
   return { outFile, entries };
 }
 
-module.exports = { buildPluginZip, collectPluginFiles, listZipEntries, PLUGIN_DIR, PLUGIN_SLUG };
+module.exports = { buildPluginZip, pluginVersion, collectPluginFiles, listZipEntries, PLUGIN_DIR, PLUGIN_SLUG };
 
 if (require.main === module) {
   const args = process.argv.slice(2);
@@ -198,6 +208,8 @@ if (require.main === module) {
   const outFile = outIdx >= 0 && args[outIdx + 1] ? path.resolve(args[outIdx + 1]) : DEFAULT_OUT;
   const { entries } = buildPluginZip({ outFile });
   const bytes = fs.statSync(outFile).size;
+  const sha256 = require('node:crypto').createHash('sha256').update(fs.readFileSync(outFile)).digest('hex');
   console.log(`${path.relative(process.cwd(), outFile)} — ${entries.length} files, ${bytes} bytes`);
+  console.log(`sha256 ${sha256}`);
   for (const e of listZipEntries(outFile)) console.log(`  ${String(e.size).padStart(7)}  ${e.name}`);
 }
