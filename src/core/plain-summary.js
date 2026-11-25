@@ -169,6 +169,11 @@ function plainSummaryLines(summary, ctx = {}, { color = true } = {}) {
   }
 
   if (summary.gateStatus === 'PASSED') {
+    // `--diff` with no changed file: say so before the verdict. (nothingChecked stays false on
+    // purpose: modules that walk the whole tree still ran, so "nothing ran" would be untrue.)
+    if (summary.diffOnly === true && Array.isArray(summary.changedFiles) && summary.changedFiles.length === 0) {
+      lines.push(`  ${c.y}${c.bold}0 files changed:${c.off} no changed file was scanned. Checks that read the whole tree still ran.`);
+    }
     lines.push(`  ${c.g}${c.bold}✓ You're good.${c.off} Nothing${baselined > 0 ? ' NEW' : ''} is blocking this commit.`);
     const licensedLine = licensedNotRunSentence(summary);
     if (licensedLine) lines.push(`  ${c.dim}${licensedLine}${c.off}`);

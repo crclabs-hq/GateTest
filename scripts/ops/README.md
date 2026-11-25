@@ -8,6 +8,7 @@ or installs into a temp dir. None needs a secret.
 | Script | Asks | Workflow |
 |---|---|---|
 | `readiness-probe.js` | Is gatetest.io serving the product right now? | `estate-probe.yml` (every 3 hours, Readiness steps) |
+| `deploy-lag.js` | Is production on Merjax main? `ok` (0), `behind` (1: main green 30+ min, live differs), `not_checked` (3). Cheap (two GETs and a run list), so the session Stop hook and the sweep (step 10) call it; the same verdict is `deploy` in `/api/platform-status`. | the sweep, the Stop hook |
 | `smoke-published.js` | Does every PUBLISHED artifact install and run for a stranger? | `post-publish-smoke.yml` (every 6 h + after each publish) |
 | `mail-test.js` | Does the platform mail transport deliver from the box? | run by hand on the box |
 | `fire-test-webhook.js` | Does the webhook path accept a signed event? | run by hand |

@@ -216,7 +216,6 @@ interface TerminalLine {
 
 const EXAMPLE_REPOS = [
   { label: "facebook/react", url: "https://github.com/facebook/react" },
-  { label: "vercel/next.js", url: "https://github.com/vercel/next.js" },
   { label: "expressjs/express", url: "https://github.com/expressjs/express" },
   // Our own repository is a chip only once it is public: before that a visitor
   // would be offered a scan of a repository they cannot open.

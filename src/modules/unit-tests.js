@@ -11,6 +11,7 @@ const { repoRelative } = require('../core/repo-path');
 const { diagnosticText } = require('../core/diagnostic');
 const { planTestRun } = require('../core/test-impact');
 const { customerSuiteEnv } = require('../core/suite-env');
+const { dependenciesMissing, offlineEnv, environmentFailureLine } = require('./unit-tests-env');
 const flakyLedger = require('../core/flaky-ledger');
 const { parseTestOutcomes } = require('../core/test-outcomes');
 
@@ -76,11 +77,12 @@ class UnitTestsModule extends BaseModule {
     // failed here in 523ms because mocha wasn't installed, and it was one of
     // the 5 findings that BLOCKED the gate on a repo whose suite is green
     // upstream. Skip honestly instead of failing dishonestly.
-    if (this._dependenciesMissing(projectRoot)) {
+    const depsState = dependenciesMissing(projectRoot);
+    if (depsState.missing) {
       result.addCheck('unit-tests:run', true, {
         severity: 'info',
         notChecked: true,
-        message: 'Skipped — dependencies are not installed, so the test runner cannot start',
+        message: `Skipped — ${depsState.reason}, so the test runner cannot start; nothing was run or downloaded`,
         suggestion: 'Run "npm ci" (or your package manager\'s install) before scanning to include test results',
       });
       this._checkCoverage(projectRoot, config, result);
@@ -96,7 +98,9 @@ class UnitTestsModule extends BaseModule {
     // a subtest of the OUTER runner instead of a standalone process, which exits
     // 0 regardless of its own failures (same fix already applied to the fix
     // engine's own test runner in cli-fix-orchestrator.js's _runTests).
-    const env = customerSuiteEnv();
+    // Offline: the customer's script never gets to install or fetch on our box
+    // (what is and is not enforced: src/modules/unit-tests-env.js offlineEnv).
+    const env = offlineEnv(customerSuiteEnv());
     // `--diff`: run only the test files the import graph says the diff can
     // touch (src/core/test-impact.js). Null when the scan is not narrowed.
     let command = testCommand.command;
@@ -165,6 +169,20 @@ class UnitTestsModule extends BaseModule {
       // gives the check a real file/line, and details.failures[] gives the
       // fix pipeline the test name, assertion message and expected/actual.
       const failures = this._parseTestFailures(out, projectRoot);
+
+      // Missing package / missing binary / blocked network fetch with no
+      // parsed test failure: the scan box, not the code (holdout 2026-11-24).
+      const envLine = failures.length === 0 ? environmentFailureLine(out, projectRoot) : null;
+      if (envLine) {
+        result.addCheck('unit-tests:run', true, {
+          severity: 'info',
+          notChecked: true,
+          message: `Skipped — the test command could not run in this environment (${envLine}); not checked`,
+          suggestion: 'Install the project dependencies before scanning (the scan runs offline) to include test results',
+        });
+        this._checkCoverage(projectRoot, config, result);
+        return;
+      }
 
       // GT-14b (#771): a build/transform tool (esbuild/tsc/babel/node
       // itself) that broke BEFORE any test ran is not the product's test
@@ -380,18 +398,7 @@ class UnitTestsModule extends BaseModule {
    * @returns {boolean}
    */
   _dependenciesMissing(projectRoot) {
-    const pkgPath = path.join(projectRoot, 'package.json');
-    if (!fs.existsSync(pkgPath)) return false;
-    let pkg;
-    try {
-      pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-    } catch {
-      return false; // unparseable package.json is a different module's finding
-    }
-    const declares = Object.keys(pkg.dependencies || {}).length > 0
-      || Object.keys(pkg.devDependencies || {}).length > 0;
-    if (!declares) return false;
-    return !fs.existsSync(path.join(projectRoot, 'node_modules'));
+    return dependenciesMissing(projectRoot).missing;
   }
 
   _detectTestCommand(projectRoot) {
