@@ -166,6 +166,10 @@ class ConsoleReporter {
   }
 
   _onModuleStart(result) {
+    // --parallel: every module starts in one burst, so a dangling "[RUN] name "
+    // per module lands on one line and the status of each is orphaned. The
+    // module name is written with its own result in _onModuleEnd instead.
+    if (this._parallelRun) return;
     process.stdout.write(`  ${COLORS.blue}[RUN]${COLORS.reset} ${result.module} `);
   }
 
@@ -195,6 +199,9 @@ class ConsoleReporter {
     const errors = result.errorChecks.length;
     const warnings = result.warningChecks.length;
     const fixes = result.fixes.length;
+
+    // --parallel: name and status share one line (see _onModuleStart).
+    if (this._parallelRun) process.stdout.write(`  ${COLORS.blue}[DONE]${COLORS.reset} ${result.module} `);
 
     // Nothing to check, or unable to check: said out loud, never a green tick.
     if (result.status === 'skipped') {
