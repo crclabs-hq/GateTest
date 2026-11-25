@@ -28,9 +28,15 @@ export function paramsFromSearch(search: string): ScanLinkParams {
 // The page cannot see the query string until its first effect has run, so the
 // empty initial params mean "not read yet", never "no scan". Only a link that
 // has been read and names neither a repo nor an id is "none".
+//
+// A link that names a session is ALWAYS looked up first, even when it also
+// carries the repo (the paid redirect does): the stored scan decides whether it
+// is shown, polled, or (only when none has begun) started. Starting from the
+// link alone re-POSTed /api/scan/run on every reload, and the replay of a
+// finished purchase carries no module rows (a revisit lost every finding).
 export function decideScanLink(params: ScanLinkParams, paramsRead: boolean): ScanLinkDecision {
   if (!paramsRead) return "waiting";
-  if (params.repo) return "start";
   if (params.id) return "lookup";
+  if (params.repo) return "start";
   return "none";
 }
