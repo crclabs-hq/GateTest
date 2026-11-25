@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
 import type { Country } from "../countries";
+import { moduleLabel } from "@/app/lib/module-label";
 import { TOTAL_MODULES } from "@/app/lib/module-count";
 
 /**
@@ -37,7 +38,7 @@ export function countryMetadata(data: Country): Metadata {
 
 /** Real questions a buyer in this country asks, answered from the page's own data. */
 export function countryFaq(data: Country): { q: string; a: string }[] {
-  const mods = data.topThreeModules.join(", ");
+  const mods = data.topThreeModules.map((m) => moduleLabel(m)).join(", ");
   return [
     {
       q: "What does GateTest check?",
