@@ -37,7 +37,7 @@ function needsSignInNotice(owner, repo) {
 }
 
 /**
- * What the free scan answers for a Merjax URL the public gate (gluecron-client.ts `gatePublicMerjaxRepo`) did
+ * What the free scan answers for a Merjax URL the public gate (gluecron-client.ts `gatePublicMerjaxRepo`) did (retired-ok: compatibility file name)
  * not clear for reading: private or unknown keeps the sign-in notice exactly as before; busy and empty are
  * their own honest states, never a pass. Null means the repository is public and has a head: scan it.
  * @param {{state: string}} gate

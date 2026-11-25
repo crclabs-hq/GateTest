@@ -511,7 +511,7 @@ export async function runScan(
       host,
       branchRef: opts.branchRef,
       // The free scan has just proved this Merjax repository public (gatePublicMerjaxRepo): read its archive with no credential.
-      ...(opts.publicMerjax === true && host === "gluecron" ? { anonymousPublic: true } : {}),
+      ...(opts.publicMerjax === true && host === "gluecron" ? { anonymousPublic: true } : {}),  // retired-ok: compatibility identifier
       withDigests: engineTier && !!baseRef,
     });
     // A caller that supplied a credential (even the anonymous one) reads with NO server credential,

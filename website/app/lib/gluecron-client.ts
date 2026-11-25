@@ -991,14 +991,14 @@ export type PublicMerjaxGate =
  * full sha; a branch with no commit is an empty repository. Runs with no credential on any rung.
  */
 export function gatePublicMerjaxRepo(owner: string, repo: string): Promise<PublicMerjaxGate> {
-  return readScope.run({ host: "gluecron", supplied: "" }, async (): Promise<PublicMerjaxGate> => {
+  return readScope.run({ host: "gluecron", supplied: "" }, async (): Promise<PublicMerjaxGate> => {  // retired-ok: compatibility identifier
     try {
-      const meta = await gluecronApi("GET", `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
+      const meta = await gluecronApi("GET", `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);  // retired-ok: compatibility identifier
       if (meta.status === 429) return { state: "busy" };
       const data = meta.data as { isPrivate?: unknown; defaultBranch?: unknown } | null;
       if (meta.status !== 200 || !data || typeof data !== "object" || data.isPrivate !== false) return { state: "private" };
       const branch = typeof data.defaultBranch === "string" && /^[A-Za-z0-9._\/-]{1,255}$/.test(data.defaultBranch) ? data.defaultBranch : "main";
-      const commits = await gluecronApi("GET", `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?ref=${encodeURIComponent(branch)}&limit=1`);
+      const commits = await gluecronApi("GET", `/api/v2/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?ref=${encodeURIComponent(branch)}&limit=1`);  // retired-ok: compatibility identifier
       if (commits.status === 429) return { state: "busy" };
       if (commits.status === 200 && Array.isArray(commits.data) && commits.data.length === 0) return { state: "empty", defaultBranch: branch };
       const first = Array.isArray(commits.data) ? (commits.data[0] as { sha?: unknown } | undefined) : undefined;
@@ -1576,8 +1576,8 @@ export async function loadRepoFiles(
   const gluecronHosted = onGluecron(readDeps);
   // Only with a Gluecron credential in hand: a load that holds none (a paid
   // session that must not use the server's token) never asks the host at all.
-  const anonymousPublic = gluecronHosted && opts.anonymousPublic === true && !hostCredential.isGluecronToken(token);
-  if (gluecronHosted && (anonymousPublic || hostCredential.isGluecronToken(token))) {
+  const anonymousPublic = gluecronHosted && opts.anonymousPublic === true && !hostCredential.isGluecronToken(token);  // retired-ok: compatibility identifier
+  if (gluecronHosted && (anonymousPublic || hostCredential.isGluecronToken(token))) {  // retired-ok: compatibility identifier
     const archiveStart = Date.now();
     try {
       const snap = await repoSnapshot.fetchGluecronArchiveSnapshot(owner, repo, ref || "HEAD", {

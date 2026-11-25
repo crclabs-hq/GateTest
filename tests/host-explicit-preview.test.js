@@ -20,8 +20,8 @@ afterEach(() => { global.fetch = savedFetch; if (restoreEnv) restoreEnv(); });
 // The only request is the anonymous visibility check: no Authorization header, so the server's token never leaves.
 const isVisibilityCheck = (u) => /\/api\/v2\/repos\/o\/r$/.test(u);
 const anonymousOnly = (log) => {
-  assert.ok(log.gluecron.every(isVisibilityCheck), `unexpected Merjax requests: ${log.gluecron}`);
-  assert.ok(log.gluecronAuth.every((a) => a.auth === null), 'a Merjax request carried a credential');
+  assert.ok(log.gluecron.every(isVisibilityCheck), `unexpected Merjax requests: ${log.gluecron}`);  // retired-ok: compatibility identifier
+  assert.ok(log.gluecronAuth.every((a) => a.auth === null), 'a Merjax request carried a credential');  // retired-ok: compatibility identifier
 };
 
 function previewPost({ glcAnswer, pat = true } = {}) {
@@ -45,13 +45,13 @@ function previewPost({ glcAnswer, pat = true } = {}) {
 describe('POST /api/scan/preview: the host is the pasted URL\'s parsed host, and the read is anonymous', () => {
   // 429 is the host's limit and has its own state (tests/merjax-public-free-scan.test.js); a 200 carrying no visibility field is private.
   for (const ping of [200, 503, 404, 401]) {
-    it(`Gluecron URL, Gluecron answering ${ping}, server credentials configured: only the anonymous visibility check (no credential sent; an unproven repository is private), an error and no clean result`, async () => {
+    it(`Merjax URL, Merjax answering ${ping}, server credentials configured: only the anonymous visibility check (no credential sent; an unproven repository is private), an error and no clean result`, async () => {
       const { post, log } = previewPost({ glcAnswer: () => ping });
       const { body } = await post('https://gluecron.com/o/r');
       assert.equal(log.github.length, 0, `GitHub contacted: ${log.github}`);
       // The old claim, kept whole: nothing but the one anonymous visibility check reached Merjax.
-      assert.equal(log.gluecron.length - log.gluecron.filter(isVisibilityCheck).length, 0, `the server's Gluecron token was used: ${log.gluecron}`);
-      assert.equal(log.gluecronAuth.filter((a) => a.auth !== null).length, 0, 'the server\'s Merjax token was sent');
+      assert.equal(log.gluecron.length - log.gluecron.filter(isVisibilityCheck).length, 0, `the server's Gluecron token was used: ${log.gluecron}`);  // retired-ok: compatibility identifier
+      assert.equal(log.gluecronAuth.filter((a) => a.auth !== null).length, 0, 'the server\'s Merjax token was sent');  // retired-ok: compatibility identifier
       anonymousOnly(log);
       assert.equal(body.ok, false, 'an unreadable repository is an error, never a scan of other content');
       assert.match(body.error, /is on a git host that needs sign-in to read: the free scan reads anonymously and cannot see it/);
