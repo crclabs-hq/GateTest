@@ -348,16 +348,17 @@ describe('GT-3.12 part 2 — the real /api/scan/preview handler, engine cut vs f
     '@/app/lib/scan-engine-dispatch': dispatchDouble(mode),
   }).POST;
 
-  it('cut: not_checked, the engine sentence in partial and in the next step, no findings that read as a pass', async () => {
+  it('cut before any module ran: a 503 not_checked with the one busy sentence, never a 200 with no findings', async () => {
+    // A run that scanned nothing is not a result (free-suite.js emptyRunReasonOf): it is answered as not checked.
     const res = await post('cut')(freeRequest('198.51.100.51', { repoUrl: 'https://github.com/o/r' }));
     const body = await res.json();
-    assert.equal(body.ok, true);
+    assert.equal(res.status, 503);
+    assert.equal(body.ok, false);
+    assert.equal(body.code, 'not_checked');
+    assert.equal(body.reason, 'busy');
     assert.equal(body.checked, 'not_checked');
-    assert.equal(body.partial.status, 'NOT_CHECKED');
-    assert.match(body.partial.sentence, /Not checked/);
-    assert.ok(body.nextStep.message.startsWith(body.partial.sentence), 'the next step leads with the one sentence');
-    assert.deepEqual(body.modulesRun, []);
-    assert.equal(body.total, 0);
+    assert.ok(body.message.startsWith(require('../website/app/lib/scan-error').scanErrorView('busy').sentence), 'the sentence is the one definition');
+    assert.equal(body.findings, undefined, 'no findings list that could read as a pass');
   });
 
   it('CONTROL full: checked "full", partial null, the next step is the unchanged one', async () => {
@@ -383,18 +384,13 @@ describe('GT-3.12 part 2 — the real /api/playground/scan/stream handler, engin
     return { events, complete: (events.find((e) => e.event === 'complete') || {}).data };
   };
 
-  it('cut: no grade, no score, the sentence as the summary, partial + not_checked, and no module is "locked" for being unreached', async () => {
+  it('cut before any module ran: an error event with the busy sentence, no complete event, no grade', async () => {
     const { events, complete } = await run('cut', '198.51.100.61');
-    assert.ok(complete, JSON.stringify(events.filter((e) => e.event === 'error')));
-    assert.equal(complete.checked, 'not_checked');
-    assert.equal(complete.partial.status, 'NOT_CHECKED');
-    assert.equal(complete.grade, '—');
-    assert.equal(complete.healthScore, null);
-    assert.ok(complete.gradeSummary.startsWith(complete.partial.sentence));
-    const deferred = new Set(realDispatch.hostedModulesForTier('quick') || []);
-    const locked = events.filter((e) => e.event === 'module:locked').map((e) => e.data.name);
-    for (const name of deferred) assert.ok(!locked.includes(name), `${name} was never reached, not paid`);
-    assert.ok(locked.length > 0, 'control: modules outside the free suite are still locked');
+    assert.equal(complete, undefined, 'a run that scanned nothing is never a complete event');
+    const err = events.find((e) => e.event === 'error');
+    assert.ok(err, 'an error event is sent');
+    assert.equal(err.data.code, 'busy');
+    assert.equal(err.data.error, require('../website/app/lib/scan-error').scanErrorView('busy').sentence);
   });
 
   it('CONTROL full: graded, partial null, checked "full"', async () => {

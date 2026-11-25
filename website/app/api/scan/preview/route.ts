@@ -62,6 +62,10 @@ const { withReadCoverage, needsSignInNotice } = require("@/app/lib/read-coverage
 // is `partial` / `checked: "partial" | "not_checked"`, never a clean "0
 // findings". The one definition (and the one sentence) is gate-verdict.js.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+// The one "scanners are busy" sentence (scan-error.js), shared with the playground stream.
+const scanError = require("@/app/lib/scan-error") as {
+  scanErrorView: (code: string) => { sentence: string };
+};
 const gateVerdict = require("@/app/lib/gate-verdict") as {
   partialSummaryOf: (r: unknown) => { status: "PARTIAL" | "NOT_CHECKED"; sentence: string } | null;
   checkedOf: (r: unknown) => "full" | "partial" | "not_checked";
@@ -247,7 +251,7 @@ export async function POST(req: NextRequest) {
         ok: false,
         code: "not_checked",
         reason: emptyReason,
-        message: `Not checked: nothing was scanned because our scanners are busy. Try again in a minute, or run it locally: ${LOCAL_CLI}`,
+        message: `${scanError.scanErrorView("busy").sentence} Or run it locally: ${LOCAL_CLI}`,
         checked: "not_checked",
         durationMs: Date.now() - startTime,
       },
