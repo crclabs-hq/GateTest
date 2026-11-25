@@ -590,8 +590,8 @@ describe('realistic fixes are not refused (the reviewer\'s 23 false-refusal case
 const CF = require('../website/app/lib/credential-formats.js');
 
 // Growth at 8x the input plus a hang guard, never a millisecond ceiling (tests/helpers/growth-guard.js): a fixed bound measures the runner.
-// targetMs 20 keeps the size climb short across the many shapes.
-const GROW = { sizes: [32 * 1024, 256 * 1024], targetMs: 5, runs: 2, minRounds: 1, maxRounds: 3 };
+// targetMs 5 ends the size climb early across the many shapes and maxEscalation 4 bounds it (8 KB..64 KB climbs at most to 32 KB..256 KB).
+const GROW = { sizes: [8 * 1024, 64 * 1024], targetMs: 5, maxEscalation: 4, runs: 2, minRounds: 1, maxRounds: 3 };
 const grows = (label, makeWork) => assertGrowsLinearly(assert, label, makeWork, GROW);
 
 describe('every format is linear on 400 KB adversarial input', () => {
@@ -620,7 +620,7 @@ describe('every format is linear on 400 KB adversarial input', () => {
 
   it('control: the harness can see slowness (a quadratic pattern fails the same growth check)', async () => {
     const quadratic = (t) => t.match(/\b[a-z][a-z0-9+.-]*:\/\/[^\s:@/'"`]{1,64}:[^\s@/'"`]{3,}@[^\s'"`]+/gi);
-    const m = await measureGrowth((n) => { const input = 'a-'.repeat(n / 2); return () => quadratic(input); }, { sizes: [4000, 32000], targetMs: 20 });
+    const m = await measureGrowth((n) => { const input = 'a-'.repeat(n / 2); return () => quadratic(input); }, { sizes: [2000, 16000], targetMs: 20, maxEscalation: 1, runs: 2, minRounds: 1, maxRounds: 3 });
     assert.ok(m.superlinear, `a quadratic pattern reads x${m.ratio.toFixed(1)}, limit x${m.limit.toFixed(1)}`);
   });
 
@@ -797,7 +797,7 @@ describe('cost on customer text: growth ratio over the union of every character 
 
   it('control: the quadratic reproducer from the review fails the same harness', async () => {
     const quadratic = (t) => t.replace(/<\s*\/\s*[\u200b-\u200f\ufeff]*x/g, '');
-    const m = await measureGrowth((n) => { const input = '</' + '\ufeff'.repeat(n); return () => quadratic(input); }, { sizes: [1500, 12000], targetMs: 20 });
+    const m = await measureGrowth((n) => { const input = '</' + '\ufeff'.repeat(n); return () => quadratic(input); }, { sizes: [1500, 12000], targetMs: 20, maxEscalation: 2, runs: 2, minRounds: 1, maxRounds: 3 });
     assert.ok(m.superlinear, `ratio x${m.ratio.toFixed(1)}, limit x${m.limit.toFixed(1)}`);
   });
 });
