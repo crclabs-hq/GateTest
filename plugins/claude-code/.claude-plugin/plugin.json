@@ -6,7 +6,7 @@
   "author": { "name": "GateTest" },
   "homepage": "https://gatetest.io",
   "repository": "https://github.com/crclabs-hq/gatetest",
-  "license": "MIT",
+  "license": "Proprietary",
   "keywords": ["quality-gate", "testing", "security", "stop-hook", "mcp"],
   "userConfig": {
     "install_check": {

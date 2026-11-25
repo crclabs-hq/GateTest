@@ -20,7 +20,7 @@ export function HomeNumbers() {
     { big: String(QUICK_CHECKS), text: `checks in the quick suite, ${siteStats.suites.full} in the engine's full suite`, src: "site-stats.json" },
     { big: `${SCAN_SECONDS} s`, text: `to scan NodeGoat's ${proof.scan.files} files, median of ${proof.scan.durationRuns} runs`, src: "home-proof.json" },
     { big: String(p.runtimeDependencies), text: `runtime dependencies${p.installScripts ? "" : ", and no install scripts"}`, src: "package.json" },
-    { big: p.license, text: "license. Read every rule before you run it", src: "package.json" },
+    { big: "Proprietary", text: "free to run locally via CLI, commercial terms on gatetest.io", src: "LICENSE" },
     { big: String(siteStats.mcpTools.count), text: "tools in the MCP server, free on your own keys", src: "site-stats.json" },
     { big: TESTS_PASSING, text: "tests passing on our own repository", src: "site-stats.json" },
     { big: `${PACKAGE_MB} MB`, text: `unpacked, as published to npm. Node ${NODE_MAJOR} or later`, src: "npm view dist.unpackedSize" },
