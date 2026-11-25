@@ -168,3 +168,16 @@ Decisions (the lead, 2026-11-18, under the rewritten Boss Rule): Stage 1 goes ah
 | Labels | `check.standingEffect` / `finding.standingEffect` carry the label ("unproven — blocking under grace until DATE", "not blocking: unproven rule (...)", "not checked: unproven rule (...)"); `summary.standing` counts them; shown in the console, `provenance.ruleStanding` (`enforcement: 'enforced'`, `grace`) and the PR comment (`lib/pr-comment.js` `renderStandingLines`, used by the Action script and the hosted comment). |
 
 Not built in Stage 1: the Merjax callback `details.notBlocking` list, the `/precision` columns, the stable-id map, the telemetry demotion cadence, the ratchet tests on thresholds. After the grace date, a rule that never reaches 20 judged findings stops blocking: the evidence program (section 3) must deliver before 2027-01-17, or the date is extended by a recorded decision.
+
+## 13. Accumulation of judged verdicts across files (2026-11-25, GT-F.263)
+
+**Defect.** `applyJudgedSource` folded one verdict file at a time and kept one `held` record per rule, so the `MIN_JUDGED` (20) threshold was checked inside each file: a rule judged 13 + 13 + 10 times by three independent runs stayed "held" for ever, while a protected family (which takes evidence from every source) did accumulate. The two paths disagreed.
+
+**Decision.** `applyJudgedSources` (`src/core/rule-standing.js`) folds all of `reliability-corpus/verdicts/*.json` once, then applies the threshold to the per-rule total.
+- **Duplicates.** A finding judged in several files counts once. Identity: `fingerprint` where the row has one, else (repo, file, line, rule), else the row is distinct per (source id, index) because it carries no location (the estate files carry only an opaque index, so they cannot be deduplicated against each other). On a disagreement between a true verdict (`real`, `acceptable`) and `false-positive` on one finding, the later `judgedOn` wins (ties: the later source id) and the ledger reports it as `judgedConflicts: [{rule, n}]`.
+- **Opt-in (`apply`).** The simplest rule that keeps "evidence can demote, only apply-listed evidence can promote": a rule's standing moves when its accumulated, deduplicated count is at least `MIN_JUDGED` AND at least one source lists it in `apply` (the union of the lists), or when it is in a protected family. A rule with 25 verdicts and no `apply` anywhere does not move. A repo-level "all files apply" switch was considered and not built: it would let one file promote every rule it mentions without a human naming it, which is the failure `apply` exists to stop. Telemetry is unchanged: it can demote, never promote.
+- **Protected families.** Unchanged: the warning floor holds whatever accumulates.
+- **Determinism.** Sources are processed in (`judgedOn`, `id`) order and rules in name order, so the ledger is byte-identical whatever order the files are read in (tested by reversal).
+- **Provenance.** `judged` still lists one row per contributing source (its deduplicated share); `evidenceNote` says "N judging runs" when more than one source contributed.
+
+Measured on main (2026-11-25): one verdict file exists, so the regenerated ledger is unchanged (0 proven, 55 warning, 86 unproven of 141). The change takes effect when a second file lands.

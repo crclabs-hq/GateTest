@@ -293,46 +293,94 @@ function enforcementOn({ explicit, hosted, env = process.env } = {}) {
 }
 
 /**
- * Fold one human-judged source (reliability-corpus/verdicts/*.json) into the
- * per-rule accumulator `get(rule, module)`. `acceptable` (a true finding the
- * owner lives with) counts as a true positive, `real` likewise, `false-positive`
- * as a false one. Evidence moves a rule's standing only when the rule is in the
- * source's `apply` AND has at least MIN_JUDGED judged findings (two findings
- * must not silence a rule, ADR-021), or is in a protected family (its floor
- * holds, so evidence cannot demote it). Every other judged rule is recorded
- * with its counts and `held`, its standing and effect untouched. Rows carry no
- * repository name, sha or path: the source is "one estate repository".
+ * Identity of one judged finding, so the same finding judged in two files counts once:
+ * its fingerprint where it has one, else (repo, file, line, rule). A row with neither
+ * (the estate files carry only an opaque index) is distinct per source and index.
  */
-function applyJudgedSource(src, get) {
-  const apply = new Set(src.apply || []);
-  const groups = new Map();
-  for (const v of src.verdicts || []) {
-    const g = groups.get(v.rule) || { module: v.module, real: 0, acceptable: 0, fp: 0 };
-    if (v.verdict === 'real') g.real += 1;
-    else if (v.verdict === 'acceptable') g.acceptable += 1;
-    else if (v.verdict === 'false-positive') g.fp += 1;
-    groups.set(v.rule, g);
+function verdictKey(v, src, position) {
+  if (v.fingerprint) return `fp:${v.fingerprint}`;
+  const repo = v.repo || (src.source || {}).repository;
+  if (repo && v.file && v.line !== undefined && v.line !== null) return `loc:${repo}\u0000${v.file}\u0000${v.line}\u0000${v.rule}`;
+  return `src:${src.id}\u0000${v.i !== undefined ? v.i : position}\u0000${v.rule}`;
+}
+
+const judgedOnOf = (src) => String((src.source || {}).judgedOn || '');
+/** Total order over sources (date, then id): the one place file order stops mattering. */
+const bySourceOrder = (a, b) => {
+  const da = judgedOnOf(a), db = judgedOnOf(b);
+  if (da !== db) return da < db ? -1 : 1;
+  return String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0;
+};
+const isTrue = (verdict) => verdict === 'real' || verdict === 'acceptable';
+
+/**
+ * Fold every human-judged source (reliability-corpus/verdicts/*.json) into the
+ * per-rule accumulator `get(rule, module)`, ONCE, across all files (ADR-021
+ * "Accumulation"). `acceptable` (a true finding the owner lives with) counts as a
+ * true positive, `real` likewise, `false-positive` as a false one.
+ *  - Duplicates: a finding judged in several files counts once (verdictKey); if the
+ *    files disagree the later `judgedOn` (then later id) wins and the conflict is returned.
+ *  - Opt-in: a rule's standing moves only when the accumulated count reaches
+ *    MIN_JUDGED AND at least one source lists it in `apply` (the union of the lists),
+ *    or the rule is in a protected family (its floor holds, so evidence cannot demote it).
+ *    Every other judged rule is recorded with its counts and `held`.
+ *  - Order: sources are processed in (judgedOn, id) order, so the result does not
+ *    depend on the order the files were read.
+ * Rows carry no repository name, sha or path: the source is "one estate repository".
+ * @returns {{skipped: string[], conflicts: Array<{rule:string, n:number}>}}
+ */
+function applyJudgedSources(sources, get) {
+  const srcs = [...sources].sort(bySourceOrder);
+  const apply = new Set();
+  for (const src of srcs) for (const r of src.apply || []) apply.add(r);
+  const winners = new Map();
+  const conflicts = new Map();
+  for (const src of srcs) {
+    (src.verdicts || []).forEach((v, position) => {
+      const key = verdictKey(v, src, position);
+      const prior = winners.get(key);
+      if (prior && prior.verdict !== v.verdict && isTrue(prior.verdict) !== isTrue(v.verdict)) conflicts.set(v.rule, (conflicts.get(v.rule) || 0) + 1);
+      winners.set(key, { rule: v.rule, module: v.module, verdict: v.verdict, src }); // sorted order: a later source overwrites
+    });
   }
-  const s = src.source || {};
+  const groups = new Map();
+  for (const w of winners.values()) {
+    const g = groups.get(w.rule) || { module: null, total: { real: 0, acceptable: 0, fp: 0 }, by: new Map() };
+    if (!g.module && w.module) g.module = w.module;
+    const sg = g.by.get(w.src) || { real: 0, acceptable: 0, fp: 0 };
+    const field = w.verdict === 'real' ? 'real' : w.verdict === 'acceptable' ? 'acceptable' : w.verdict === 'false-positive' ? 'fp' : null;
+    if (field) { sg[field] += 1; g.total[field] += 1; g.by.set(w.src, sg); }
+    groups.set(w.rule, g);
+  }
   const skipped = [];
-  for (const [rule, g] of groups) {
+  for (const rule of [...groups.keys()].sort()) {
+    const g = groups.get(rule);
     // A rule named by an explicit `apply` entry is always kept; any other id must be a stable
     // lower-case shape (no message text, no data names, no digit runs such as model ids).
     if (!apply.has(rule) && (!STABLE_RULE_ID.test(rule) || /\d{4,}/.test(rule))) { skipped.push(rule); continue; }
     const e = get(rule, g.module);
-    const n = g.real + g.acceptable + g.fp;
-    (e.judged = e.judged || []).push({ source: src.id, judgedOn: s.judgedOn, n, real: g.real, acceptable: g.acceptable, falsePositive: g.fp });
+    const { real, acceptable, fp } = g.total;
+    const n = real + acceptable + fp;
+    e.judged = e.judged || [];
+    for (const src of srcs) {
+      const sg = g.by.get(src);
+      if (sg) e.judged.push({ source: src.id, judgedOn: (src.source || {}).judgedOn, n: sg.real + sg.acceptable + sg.fp, real: sg.real, acceptable: sg.acceptable, falsePositive: sg.fp });
+    }
     const protectedRule = protectedFamilyFor({ module: g.module, rule });
     if ((apply.has(rule) && n >= MIN_JUDGED) || protectedRule) {
-      e.tp += g.real + g.acceptable;
-      e.fp += g.fp;
-      if (apply.has(rule)) e.evidenceNote = `judged on ${n} findings from one estate repository (${s.judgedOn}): ${g.real} real, ${g.acceptable} acceptable (counted true), ${g.fp} false positive`;
+      e.tp += real + acceptable;
+      e.fp += fp;
+      if (apply.has(rule)) {
+        const from = g.by.size === 1 ? 'one estate repository' : `${g.by.size} judging runs`;
+        const last = srcs.filter((x) => g.by.has(x)).pop();
+        e.evidenceNote = `judged on ${n} findings from ${from} (${(last.source || {}).judgedOn}): ${real} real, ${acceptable} acceptable (counted true), ${fp} false positive`;
+      }
     } else {
       const why = apply.has(rule) ? `held: n=${n} of the ${MIN_JUDGED} needed` : 'held: not in the apply list';
-      e.held = { reason: why, evidence: { n, tp: g.real + g.acceptable, fp: g.fp, lowerBound: round4(wilsonLowerBound(g.real + g.acceptable, n)) } };
+      e.held = { reason: why, evidence: { n, tp: real + acceptable, fp, lowerBound: round4(wilsonLowerBound(real + acceptable, n)) } };
     }
   }
-  return skipped;
+  return { skipped, conflicts: [...conflicts].map(([rule, n]) => ({ rule, n })).sort((x, y) => (x.rule < y.rule ? -1 : 1)) };
 }
 
 /**
@@ -361,8 +409,7 @@ function buildLedger(inputs) {
     else if (v.verdict === 'false-positive') get(v.rule, v.module).fp += 1;
   }
   for (const p of inputs.plantedHits || []) get(p.rule, p.module).tp += 1;
-  const judgedSkipped = [];
-  for (const src of inputs.judgedSources || []) judgedSkipped.push(...applyJudgedSource(src, get));
+  const { skipped: judgedSkipped, conflicts: judgedConflicts } = applyJudgedSources(inputs.judgedSources || [], get);
   for (const [rule, count] of inputs.controlPairs || []) if (count > 0 && PLAUSIBLE_RULE_ID.test(rule)) get(rule, null);
   const demotions = inputs.demotions || {};
   const rules = [...byRule.values()]
@@ -386,6 +433,7 @@ function buildLedger(inputs) {
     protectedFamilies: PROTECTED_FAMILIES,
     counts: countStandings(rules),
     ...(judgedSkipped.length ? { judgedRulesSkippedUnstableId: judgedSkipped.length } : {}),
+    ...(judgedConflicts.length ? { judgedConflicts } : {}),
     // Ids that embed message text: a rename of the message forks the rule's
     // evidence (ADR-021 2.2 "Unstable ids"; the stable-id map is a later stage).
     unstableIds: rules.filter((r) => /\s/.test(r.ruleId)).map((r) => r.ruleId),
