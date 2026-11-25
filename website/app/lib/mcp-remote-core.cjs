@@ -158,8 +158,8 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        owner: { type: 'string', description: 'GitHub owner/org, e.g. "vercel"' },
-        repo: { type: 'string', description: 'Repository name, e.g. "next.js"' },
+        owner: { type: 'string', description: 'GitHub owner/org, e.g. "octocat"' },
+        repo: { type: 'string', description: 'Repository name, e.g. "Hello-World"' },
       },
       required: ['owner', 'repo'],
     },
