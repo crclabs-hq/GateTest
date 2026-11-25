@@ -53,8 +53,7 @@ class WpUserEnumerateModule extends BaseModule {
   async run(result, config) {
     const moduleConfig = (config && config.wpUserEnumerate) || {};
     const url = moduleConfig.url
-      || (config && config.targetUrl)
-      || (config && config.wpUrl);
+      || this._liveTargetUrl(config);
     if (!url) {
       addNotChecked(result, 'wp-user-enum:no-url',
         'wpUserEnumerate: NOT CHECKED — no site URL was provided (this module probes a live WordPress site, not a checkout).');

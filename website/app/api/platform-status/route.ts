@@ -30,6 +30,7 @@ function readBrowserBlock(): { state: string } {
     return { state: "not_checked" }; // error-ok — the engine tree is not readable here: three-state, never ok
   }
 }
+import * as deployLag from "../../../../src/core/deploy-lag";
 import * as dbHealth from "@/app/lib/db-health";
 import * as schemaStatus from "@/app/lib/migrate/status";
 import * as migrateAdapter from "@/app/lib/migrate/adapter";
@@ -121,6 +122,8 @@ export async function GET() {
   // never `healthy` (tests/platform-status-healthy.test.js).
   const { backups, selfScan, healthy, healthReasons, healthNotes } = await readPlatformHealth({ sql: patchSql, commit, builtAt, browser });
 
+  const deploy = await readDeploy(commit);
+
   return NextResponse.json(
     {
       product: PRODUCT,
@@ -134,6 +137,9 @@ export async function GET() {
       siblings: siblingUrlMap(),
       lastTallrigDeploy,
       lastPullDeploy,
+      // Deploy lag: is this build on Merjax main? ok / behind (main green 30+ min and we differ) /
+      // not_checked (a source unreadable). Computed per request, never held in memory.
+      deploy,
       // ADR-009: ok / stale / failed / not_checked from the box's backup
       // health files; never throws (a missing file is not_checked).
       backups,
@@ -169,5 +175,31 @@ function readMemoryBudget() {
     };
   } catch {
     return { holds: "not_checked" as const, unitApplied: "not_checked" as const };
+  }
+}
+
+/**
+ * `deploy` for the status document: `live` is this build's own stamp, `main` Merjax's head. The Merjax
+ * reads carry a 60 s Next data-cache hint (no in-memory state) and the whole read a 1.8 s ceiling.
+ * Never throws: any failure is `not_checked` with the reason.
+ */
+async function readDeploy(commit: string) {
+  try {
+    const own = commit && commit !== "unknown" ? commit : null;
+    if (!own) return { live: null, main: null, behind_minutes: null, state: "not_checked" as const, reason: "no_build_stamp" };
+    const r = await Promise.race([
+      deployLag.readDeployLag({
+        // The build stamp is the live commit: no self-fetch of this very route.
+        liveCommit: own,
+        init: { next: { revalidate: 60 } },
+        timeoutMs: 1800,
+      }),
+      new Promise<{ state: "not_checked"; live: string; main: null; behind_minutes: null; code: string }>((resolve) =>
+        setTimeout(() => resolve({ state: "not_checked", live: own, main: null, behind_minutes: null, code: "timeout" }), 1900),
+      ),
+    ]);
+    return { live: r.live, main: r.main, behind_minutes: r.behind_minutes, state: r.state, reason: r.code };
+  } catch {
+    return { live: null, main: null, behind_minutes: null, state: "not_checked" as const, reason: "unreadable" };
   }
 }

@@ -97,8 +97,7 @@ class WpExposedFilesModule extends BaseModule {
   async run(result, config) {
     const moduleConfig = (config && config.wpExposedFiles) || {};
     const url = moduleConfig.url
-      || (config && config.targetUrl)
-      || (config && config.wpUrl);
+      || this._liveTargetUrl(config);
     const projectRoot = (config && config.projectRoot) || process.cwd();
 
     if (url) {

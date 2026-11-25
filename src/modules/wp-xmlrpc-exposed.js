@@ -49,8 +49,7 @@ class WpXmlrpcExposedModule extends BaseModule {
   async run(result, config) {
     const moduleConfig = (config && config.wpXmlrpcExposed) || {};
     const url = moduleConfig.url
-      || (config && config.targetUrl)
-      || (config && config.wpUrl);
+      || this._liveTargetUrl(config);
     if (!url) {
       addNotChecked(result, 'wp-xmlrpc:no-url',
         'wpXmlrpcExposed: NOT CHECKED — no site URL was provided (this module probes a live WordPress site, not a checkout).');

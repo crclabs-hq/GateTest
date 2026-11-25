@@ -19,7 +19,7 @@
  * no host. The checks themselves are not echoed (/api/health/deep has them).
  */
 
-const { REQUIRED_CHECKS } = require('./health-composite');
+const { REQUIRED_CHECKS, AI_BYOK_REASON } = require('./health-composite');
 
 const HEALTH_REASONS = Object.freeze([
   'deep_health_unreadable',
@@ -34,7 +34,7 @@ const HEALTH_REASONS = Object.freeze([
 ]);
 
 /** Informational only: explain nothing false, so they live apart from healthReasons. */
-const HEALTH_NOTES = Object.freeze(['ai_unverified', 'browser_missing', 'self_scan_stale', 'self_scan_not_checked']);
+const HEALTH_NOTES = Object.freeze(['ai_unverified', 'ai_byok', 'browser_missing', 'self_scan_stale', 'self_scan_not_checked']);
 
 /** A self-scan publication that has not been current for this long earns a note, never a red. */
 const SELF_SCAN_NOTE_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -63,6 +63,7 @@ function computePlatformHealth(input) {
       // The AI reading is the last recorded call (never a live paid call): `unknown` means no
       // call in the window, a quiet day, unverified rather than unhealthy. A failing reading
       // (down, degraded, missing) is still a reason; db and queue keep "unknown is not healthy".
+      if (name === 'ai' && c && c.status === 'not-checked' && c.reason === AI_BYOK_REASON) { notes.push('ai_byok'); continue; }
       if (name === 'ai' && c && (c.status === 'unknown' || c.status === 'not-checked')) { notes.push('ai_unverified'); continue; }
       if (!c || c.status !== 'ok') reasons.push(`deep_${name}_not_ok`);
     }
