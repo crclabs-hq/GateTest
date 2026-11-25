@@ -191,6 +191,11 @@ describe('8 vendor-neutral: where the old guard could not see', () => {
     assert.equal(publicModuleName('syntax'), 'syntax');
     assert.doesNotMatch(publicRuleId('claudeCompliance:mock-data'), FORBIDDEN);
     assert.equal(publicRuleId('secrets:aws-key'), 'secrets:aws-key');
+    // the kebab spelling is what check names carry, and what /noise printed
+    assert.match('claude-compliance:mock-data', /claude/i);
+    assert.equal(publicRuleId('claude-compliance:mock-data'), 'ai-output-compliance:mock-data');
+    assert.equal(publicRuleId('claude-compliance'), 'ai-output-compliance');
+    assert.doesNotMatch(publicRuleId('claude-compliance:any-density'), FORBIDDEN);
   });
   it('every component that prints a catalogue module id passes it through publicModuleName / publicRuleId', () => {
     // The old guard strips identifiers (a module id is "not prose") and so cannot see an id
