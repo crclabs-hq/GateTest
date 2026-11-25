@@ -15,6 +15,14 @@
  *   gatetest --init             Initialize GateTest in a project
  */
 
+// A scan runs in a supervised child so a kill ends it even when a module is stuck in
+// synchronous work, and installs its own signal handlers before anything else (GT-F.263).
+const interruptSupervisor = require('../src/core/interrupt-supervisor');
+// The child re-runs the SAME entry script (the first-party wrapper takes its grant in-process, so
+// re-running bin/gatetest.js itself would lose it).
+if (interruptSupervisor.superviseScan(process.argv.slice(2), process.argv[1] || __filename)) return;
+const interrupts = interruptSupervisor.installInterruptHandlers(process.argv.slice(2));
+
 const path = require('path');
 const fs = require('fs');
 const { GateTest } = require('../src/index');
@@ -1030,6 +1038,7 @@ async function main() {
     ...(budgetMs !== null ? { budgetMs } : {}),
   });
 
+  interrupts.attach(gatetest);
   gatetest.init();
 
   // An unknown --module or --suite is a usage error before anything runs:
@@ -1326,22 +1335,6 @@ async function main() {
     process.stdout.write(`${JSON.stringify(doc)}\n`, () => process.exit(exitCode));
   };
 
-  // A kill is a cut, not a disappearance (GT-F.263): the first SIGINT/SIGTERM
-  // stops starting modules, marks the one in flight "interrupted" and the
-  // rest not checked, then the normal report (console, JSON) is written with
-  // the completed modules as they are. Exit is 128 + signal, never 0. A
-  // second signal exits at once. A module stuck in synchronous work cannot
-  // be preempted: the handler runs when it yields.
-  let interruptExit = null;
-  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
-    process.on(signal, () => {
-      if (gatetest.interruptedBy()) process.exit(code);
-      interruptExit = code;
-      console.error(`[GateTest] ${signal} received: writing a partial report; unfinished modules are NOT CHECKED (interrupted).`);
-      gatetest.interrupt(signal);
-    });
-  }
-
   let summary;
   if (args.module) {
     summary = await runNamedModules(gatetest, args.modules);
@@ -1431,7 +1424,7 @@ async function main() {
   // PARTIAL exits 0, NOT_CHECKED (nothing ran) exits 3, and under --strict
   // either is a USAGE failure (exit 2, same family as a bad --project path).
   // One exit-code definition: src/core/json-output.js `scanExitCode`.
-  const exitCode = interruptExit !== null ? interruptExit : scanExitCode(summary, { strict: args.strict === true });
+  const exitCode = interrupts.exitCode() !== null ? interrupts.exitCode() : scanExitCode(summary, { strict: args.strict === true });
   if (exitCode === USAGE_EXIT_CODE) {
     // Say the actual cause: a budget cut, or a licensed module the caller asked for that could not run.
     const unlicensed = Array.isArray(summary.licenseNotChecked) ? summary.licenseNotChecked : [];

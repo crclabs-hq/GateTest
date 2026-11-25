@@ -70,6 +70,8 @@ class JsonReporter {
         // budget was set (runner.js `_buildSummary`; `gateStatus` is then
         // PARTIAL or NOT_CHECKED, never PASSED).
         budget: summary.budget || null,
+        // A signal (SIGTERM / SIGINT) cut this run short: { signal, running, notStarted }, or null.
+        interrupted: summary.interrupted || null,
         // `.gatetest.json` keys this scan ignored; always an array.
         config: { ignoredKeys: (summary.configCheck && summary.configCheck.keys) || [] },
         // Root cause on every red run (move 12) — why, which commit

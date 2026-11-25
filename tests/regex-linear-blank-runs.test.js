@@ -8,6 +8,7 @@ const assert = require('node:assert');
 const { findSqlConcatInjection } = require('../src/core/request-sink-rules');
 const { carriers, guardCoversSink, splitOrCall } = require('../src/core/guard-coverage');
 const { norm } = require('../src/core/guard-text');
+const { beforeDot } = require('../src/core/test-integrity-live');
 
 const SIZES = [8500, 50000, 1000000];
 const LIMIT_MS = 50;
@@ -72,6 +73,10 @@ describe('guard-coverage: blank runs stay linear', () => {
     for (const n of SIZES) assert.ok(timed(() => norm('x' + ' '.repeat(n) + 'y')).ms < LIMIT_MS);
     assert.strictEqual(norm('a . b\n .  c   d'), 'a.b.c d');
     assert.strictEqual(norm('  req . query .name '), ' req.query.name ');
+  });
+  it('beforeDot: linear on a blank run, same answer as the split it replaced', () => {
+    for (const n of SIZES) assert.ok(timed(() => beforeDot('x' + ' '.repeat(n) + 'y')).ms < LIMIT_MS);
+    for (const t of ['a.b', 'a  .  b.c', '  a ', 'a\n.b', '.b', 'plain', 'x \t.']) assert.strictEqual(beforeDot(t), t.split(/\s*\.\s*/)[0], JSON.stringify(t));
   });
   it('splitOrCall: FIRES on `A || abort(res);`, QUIET on shapes without a trailing call', () => {
     assert.deepStrictEqual(splitOrCall('  ok(v) || abort(res);'), ['  ok(v) || abort(res);', '  ', 'ok(v)', 'abort', 'res']);
