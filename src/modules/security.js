@@ -124,6 +124,41 @@ const INTERPOLATION_RE = /\$\{[^}\n]*\}|\{\{[^}\n]*\}\}|\$\([^)\n]*\)|%[A-Za-z_]
 // `credentialIsFullyExpanded` handles that case.
 const INTERPOLATION_MASK = '\u0001';
 
+/**
+ * A source an attacker controls, written where it can be read: the page address, the referrer,
+ * the cookie jar, the window name, a URL search parameter, or a request body / query / params.
+ * (`.data` of a message event counts only in a file that listens for messages: see
+ * innerHtmlRhsTainted.)
+ */
+const DOM_TAINT_RE = /\blocation\s*\.\s*(?:hash|search|href|pathname)\b|\bdocument\s*\.\s*(?:URL|documentURI|referrer|cookie)\b|\bwindow\s*\.\s*name\b|\bURLSearchParams\b|\bsearchParams\b/;
+const MESSAGE_DATA_RE = /\b(?:event|evt|ev|e|msg|message)\s*\.\s*data\b/;
+const MESSAGE_LISTENER_RE = /addEventListener\s*\(\s*['"]message['"]|\bonmessage\b|\.on\s*\(\s*['"]message['"]/;
+
+/**
+ * Does the right-hand side of the `.innerHTML =` at line `i` visibly carry an attacker-controlled
+ * value, directly or through one same-file variable assigned within the 40 lines above?
+ * Everything else the rule still reports, as a warning: HTML from the app's own server or
+ * from a helper is worth a look, it is not a demonstrated injection.
+ */
+function innerHtmlRhsTainted(lines, i) {
+  const m = /\.innerHTML\s*=(?!=)/.exec(lines[i]);
+  if (!m) return false;
+  let rhs = lines[i].slice(m.index + m[0].length);
+  for (let j = i + 1; j < lines.length && j <= i + 8 && !/;\s*$/.test(rhs); j += 1) rhs += ` ${lines[j]}`;
+  const listens = lines.some((l) => MESSAGE_LISTENER_RE.test(l));
+  const tainted = (text) => DOM_TAINT_RE.test(text) || REQUEST_DATA_RE.test(text) || (listens && MESSAGE_DATA_RE.test(text));
+  if (tainted(rhs)) return true;
+  const idents = new Set([...rhs.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\b(?!\s*[:(])/g)].map((x) => x[1]));
+  for (const id of idents) {
+    const assign = new RegExp(String.raw`(?:^|[\s;(,])(?:(?:const|let|var)\s+)?${id.replace(/\$/g, '\\$')}\s*=(?!=)([^;]*)`);
+    for (let j = i - 1; j >= 0 && j >= i - 40; j -= 1) {
+      const a = assign.exec(lines[j]);
+      if (a && tainted(a[1])) return true;
+    }
+  }
+  return false;
+}
+
 function maskInterpolations(line) {
   return line.replace(INTERPOLATION_RE, (m) => INTERPOLATION_MASK.repeat(m.length));
 }
@@ -915,6 +950,10 @@ class SecurityModule extends BaseModule {
         name: 'innerHTML assignment',
         severity: 'high',
         safeIf: (line, allLines, at) => this._innerHtmlAssignmentIsSafe(line, allLines, at) || innerHtmlIsQrSvg(allLines, at),
+        // Warning unless the right-hand side visibly carries attacker-controlled data
+        // (GT-F.263, 49 holdout findings: 0 demonstrated injections; HTML from the app's own
+        // server or a helper is a review item, not a block).
+        severityOf: (_line, allLines, at) => (innerHtmlRhsTainted(allLines, at) ? {} : { severity: 'warning' }),
       },
       { regex: /document\.write\s*\(/g, name: 'document.write()', severity: 'high' },
       { regex: /child_process.*exec\s*\(/g, name: 'shell exec without sanitization', severity: 'high' },
@@ -1146,6 +1185,7 @@ class SecurityModule extends BaseModule {
               file: relPath,
               line: i + 1,
               ...(pattern.identifierKeyed && this._isTestPath(normalisedPath) ? { severity: 'warning' } : {}),
+              ...(pattern.severityOf ? pattern.severityOf(line, lines, i) : {}),
               // Carried so the confidence scorer can judge the exact
               // position rather than falling back to a whole-line guess.
               column: match.index,
