@@ -26,11 +26,13 @@
 
 const { spawn } = require('child_process');
 const os = require('os');
+const { Worker } = require('worker_threads');
 
 const SIGNALS = ['SIGINT', 'SIGTERM'];
 const DEFAULT_GRACE_MS = 10000;
 const ENV_SUPERVISED = 'GATETEST_SUPERVISED';
 const ENV_GRACE = 'GATETEST_INTERRUPT_GRACE_MS';
+const ORPHAN_POLL_MS = 250;
 
 // Invocations that are not a scan: they are short, and default signal handling is right for them.
 const NOT_A_SCAN_FLAGS = new Set([
@@ -70,17 +72,17 @@ function superviseScan(argv, script, env = process.env) {
   });
   let signalled = null;
   let timer = null;
-  const hardStop = (signal) => {
+  const hardStop = (signal, why) => {
     try { child.kill('SIGKILL'); } catch { /* error-ok — the child is already gone */ }
-    console.error(`[GateTest] ${signal} received and the scan did not finish within ${graceMs(env)} ms: stopped. NOT CHECKED, not a pass.`);
+    console.error(`[GateTest] ${signal} received ${why}: scan stopped. NOT CHECKED, not a pass.`);
     process.exit(exitCodeFor(signal));
   };
   for (const signal of SIGNALS) {
     process.on(signal, () => {
-      if (signalled) return hardStop(signal);
+      if (signalled) return hardStop(signal, 'a second time');
       signalled = signal;
       try { child.kill(signal); } catch { /* error-ok — the child is already gone */ }
-      timer = setTimeout(() => hardStop(signal), graceMs(env));
+      timer = setTimeout(() => hardStop(signal, `and the scan did not finish within ${graceMs(env)} ms`), graceMs(env));
     });
   }
   child.on('error', (err) => {
@@ -96,6 +98,24 @@ function superviseScan(argv, script, env = process.env) {
 }
 
 /**
+ * The supervisor can itself be SIGKILLed (`timeout -s KILL`, an OOM kill, a CI
+ * cancel). The child then ends too: a watchdog THREAD (it runs while the main
+ * thread is stuck in synchronous work) polls the parent pid and SIGKILLs the
+ * process the moment it is re-parented. Nothing is reported, so nothing reads
+ * as a pass. Unref'd: it never keeps a finished scan alive.
+ */
+function watchParent(parentPid = process.ppid, pollMs = ORPHAN_POLL_MS) {
+  const code = `
+    const { workerData: { parentPid, pollMs, pid } } = require('worker_threads');
+    setInterval(() => { if (process.ppid !== parentPid) process.kill(pid, 'SIGKILL'); }, pollMs);
+  `;
+  const worker = new Worker(code, { eval: true, workerData: { parentPid, pollMs, pid: process.pid } });
+  worker.unref();
+  worker.on('error', () => { /* error-ok — no watchdog thread: the parent's own kill still applies */ });
+  return worker;
+}
+
+/**
  * Child side: handlers installed at CLI start, before discovery and config.
  * `attach(gatetest)` hands the run over once it exists; a signal that came
  * earlier is applied then, so the report says everything was not checked.
@@ -103,6 +123,7 @@ function superviseScan(argv, script, env = process.env) {
  */
 function installInterruptHandlers(argv) {
   const state = { signal: null, target: null };
+  if (typeof process.env[ENV_SUPERVISED] === 'string') watchParent();
   if (!isScanInvocation(argv)) {
     return { attach() {}, exitCode: () => null, interrupted: () => null };
   }
@@ -124,4 +145,4 @@ function installInterruptHandlers(argv) {
   };
 }
 
-module.exports = { superviseScan, installInterruptHandlers, isScanInvocation, graceMs, exitCodeFor, ENV_GRACE, ENV_SUPERVISED };
+module.exports = { superviseScan, watchParent, installInterruptHandlers, isScanInvocation, graceMs, exitCodeFor, ENV_GRACE, ENV_SUPERVISED };

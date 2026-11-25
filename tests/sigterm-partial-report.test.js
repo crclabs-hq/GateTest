@@ -34,7 +34,7 @@ function fixture(slowBody) {
   put('neverReached', "result.addCheck('never', true);");
   return root;
 }
-const MARK = (root) => `require('fs').writeFileSync(${JSON.stringify(path.join(root, 'started'))}, '1');`;
+const MARK = (root) => `require('fs').writeFileSync(${JSON.stringify(path.join(root, 'started'))}, String(process.pid));`;
 const ASYNC_SLOW = (root) => `${MARK(root)} await new Promise((r) => setTimeout(r, 30000));`;
 const SYNC_BUSY = (root) => `${MARK(root)} for (;;) { /* synchronous busy loop */ }`;
 
@@ -106,6 +106,34 @@ describe('a scan stuck in synchronous work still dies on one SIGTERM', () => {
       assert.equal(code, signal === 'SIGTERM' ? 143 : 130);
       assert.ok(ms < GRACE + 1000, `took ${ms} ms`);
       assert.doesNotMatch(out, /PASSED/);
+    });
+  }
+});
+
+function alive(pid) {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+describe('a SIGKILLed supervisor does not orphan the scan', () => {
+  for (const [name, body] of [['an event-loop module', ASYNC_SLOW], ['a synchronous busy loop', SYNC_BUSY]]) {
+    test(`the scan child is gone within 2 s of SIGKILL on the parent (${name})`, async () => {
+      const dir = fixture(body);
+      const parent = spawn(process.execPath, [CLI, '--project', dir, '--module', MODULES, '--no-artifacts', '--format', 'json'],
+        { env: { ...process.env, GATETEST_NO_TELEMETRY: '1' }, stdio: 'ignore' });
+      const started = path.join(dir, 'started');
+      const deadline = Date.now() + 30000;
+      while (!fs.existsSync(started) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+      await new Promise((r) => setTimeout(r, 50));
+      const childPid = Number(fs.readFileSync(started, 'utf8'));
+      assert.ok(childPid > 0 && childPid !== parent.pid && alive(childPid), 'the scan runs in its own child process');
+      parent.kill('SIGKILL');
+      const killedAt = Date.now();
+      try {
+        while (alive(childPid) && Date.now() - killedAt < 2000) await new Promise((r) => setTimeout(r, 25));
+        assert.equal(alive(childPid), false, `child ${childPid} still alive ${Date.now() - killedAt} ms after its parent was SIGKILLed`);
+      } finally {
+        if (alive(childPid)) process.kill(childPid, 'SIGKILL');
+      }
     });
   }
 });
