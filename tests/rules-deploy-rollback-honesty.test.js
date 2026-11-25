@@ -829,7 +829,7 @@ describe('rollbackHonesty: cost is linear in the file, and a pathological file i
         dirs.push(tmp);
         fs.writeFileSync(path.join(tmp, 'deploy.sh'), build(n));
         return () => new RollbackHonesty().run(makeResult(), { projectRoot: tmp });
-      }, { sizes: [Math.floor(large / 8), large], maxEscalation: 1 });
+      }, { sizes: [Math.floor(large / 8), large], maxEscalation: 1, targetMs: 20 });
       const ms = grew1.tLarge;
       assert(ms < HANG_GUARD_MS, `${name}: ${ms} ms (1-minute load ${load})`); // no climb: a bigger file passes the 1 MiB scan ceiling and is skipped
       assert(r.r.checks.length > 0, 'the file was read: at least one check');
