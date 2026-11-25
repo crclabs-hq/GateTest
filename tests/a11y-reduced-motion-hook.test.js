@@ -39,7 +39,7 @@ const LOOP = `
 `;
 const withHook = (imp, body) => `${imp}\nexport function Loop() {\n${body}\n${LOOP}\n}\n`;
 
-const { cpuClock } = require('./helpers/bounded-work');
+const { assertGrowsLinearly, HANG_GUARD_MS } = require('./helpers/growth-guard');
 
 describe('a11y:reduced-motion-js — a reduced-motion hook is the guard only when used as one', () => {
   it('quiet: framer-motion useReducedMotion, value tested', () => {
@@ -128,11 +128,10 @@ describe('a11y:reduced-motion-js — a reduced-motion hook is the guard only whe
     assert.equal(fired(withHook(imp, `const r = useReducedMotion(); if (r) return null;`),
       { 'src/hooks/useReducedMotion.ts': `export const useReducedMotion = () => useMediaQuery('(prefers-reduced-motion: reduce)');` }), false);
   });
-  it('a hostile file is judged in linear time: 16000 bare import lines and a 1 MB file (CPU clock)', () => {
-    const t0 = cpuClock();
-    fired('import x\n'.repeat(16000) + LOOP);
-    fired(('const a = 1; // pad\n'.repeat(50000)) + 'import x\n'.repeat(5000) + LOOP);
-    const ms = cpuClock() - t0;
-    assert.ok(ms < 3000, `took ${ms} ms of CPU`);
+  it('a hostile file is judged in linear time: bare import lines and a padded file (growth, CPU clock)', async () => {
+    const grew1 = await assertGrowsLinearly(assert, 'bare import lines', (n) => { const src = 'import x\n'.repeat(n) + LOOP; return () => fired(src); }, { sizes: [2000, 16000] });
+    assert.ok(grew1.tLarge < HANG_GUARD_MS, `growth run ended in ${grew1.tLarge.toFixed(0)} ms of CPU (hang guard)`);
+    const grew2 = await assertGrowsLinearly(assert, 'padded file', (n) => { const src = ('const a = 1; // pad\n'.repeat(n * 3)) + 'import x\n'.repeat(n) + LOOP; return () => fired(src); }, { sizes: [625, 5000] });
+    assert.ok(grew2.tLarge < HANG_GUARD_MS, `growth run ended in ${grew2.tLarge.toFixed(0)} ms of CPU (hang guard)`);
   });
 });
