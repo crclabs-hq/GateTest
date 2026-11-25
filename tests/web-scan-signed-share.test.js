@@ -40,11 +40,15 @@ describe('signed web share link', () => {
   });
 
   it('a tampered body (grade edited after signing) fails', () => {
+    const zlib = require('node:zlib');
     const token = share.encodeShareData(RESULT, 'web');
     const [body, mac] = token.split('.');
-    const edited = JSON.parse(Buffer.from(body.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
+    assert.equal(body[0], 'z', 'the current body is deflated (lib/share-token.js)');
+    const unb64 = (t) => Buffer.from(t.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    const edited = JSON.parse(zlib.inflateRawSync(unb64(body.slice(1))).toString('utf8'));
+    assert.equal(edited.healthScore.grade, 'D', 'CONTROL: the edit starts from the signed grade');
     edited.healthScore.grade = 'A';
-    const forgedBody = Buffer.from(JSON.stringify(edited)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const forgedBody = 'z' + zlib.deflateRawSync(JSON.stringify(edited), { level: 9 }).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     assert.equal(share.decodeShareData(`${forgedBody}.${mac}`, 'web'), null);
   });
 
@@ -105,8 +109,15 @@ describe('the two share verifiers are bound to their own surface, both ways', ()
   it('POST /api/playground/share: a /web token is refused, a playground token still verifies (CONTROL)', async () => {
     const POST = loadTsRoute('app/api/playground/share/route.ts', mocks()).POST;
     const jsonReq = (t) => ({ json: async () => ({ t }) });
-    assert.equal((await POST(jsonReq(share.encodeShareData(RESULT, 'web')))).status, 400);
-    assert.equal((await POST(jsonReq(signShare(RESULT)))).status, 200);
+    // A foreign link is an answer, not a failed request (the route says 200 with a verdict so the visitor's console stays clean).
+    const foreign = await POST(jsonReq(share.encodeShareData(RESULT, 'web')));
+    assert.equal(foreign.status, 200);
+    const foreignBody = foreign.body;
+    assert.equal(foreignBody.verdict, 'invalid');
+    assert.equal(foreignBody.result, undefined, 'a /web result is never rendered on the playground');
+    const own = await POST(jsonReq(signShare(RESULT)));
+    assert.equal(own.status, 200);
+    assert.ok(own.body.result, 'CONTROL: a playground token still returns its result');
   });
 
   it('POST /api/web/share: an oversized body is refused (413) before it is read, and the shared limiter is consulted', async () => {

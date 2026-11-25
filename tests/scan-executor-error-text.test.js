@@ -137,6 +137,8 @@ describe('POST /api/playground/scan with a throwing engine: the payload carries 
       '@/app/components/howitworks/modules-data': { MODULE_CATEGORIES: [], totalModuleCount: () => 125 },
       '@/app/lib/preview-finding': { freeSuiteResultFindings: () => [] },
       '@/app/lib/free-suite-limit': { createFreeSuiteGuard: () => async () => ({ allowed: true }), freeSuiteLimitWords: () => 'x' },
+      // The route's 429 body (api/playground/limit-body.ts): not reached by this test, but the route imports it.
+      '../limit-body': { visitorLimitBody: () => ({ code: 'free_scan_limited', windowSeconds: 30, error: 'x' }) },
     };
     const POST = loadTsRoute('app/api/playground/scan/route.ts', mocks).POST;
     const req = { headers: { get: () => null }, json: async () => ({ repo_url: 'https://github.com/acme/app' }) };

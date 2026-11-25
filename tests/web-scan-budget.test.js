@@ -319,14 +319,19 @@ describe('web-scan-share.js — reportUrl', () => {
     const big = {
       scanId: 'scn_big',
       healthScore: { score: 40, grade: 'F', summary: 's' },
-      findings: Array.from({ length: 40 }, (_, i) => ({ title: `finding ${i}`, module: 'seo', body: 'x'.repeat(600) })),
+      // Incompressible bodies: the share signer deflates the result, so a repeated character would fit without ever reaching the compact path.
+      findings: Array.from({ length: 40 }, (_, i) => ({ title: `finding ${i}`, module: 'seo', body: require('node:crypto').randomBytes(300).toString('hex') })),
       moduleChecks: [{ module: 'seo', checks: Array.from({ length: 200 }, (_, i) => ({ name: `c${i}` })) }],
     };
     const url = share.buildReportUrl(big, 'https://gatetest.example');
     assert.ok(url.length <= share.MAX_REPORT_URL_LENGTH, `${url.length} chars`);
     const restored = share.decodeShareData(url.split('?s=')[1].split('&')[0]);
-    assert.equal(restored.findings.length, 40, 'every finding title survives');
-    assert.equal(restored.findings[0].body, '');
+    // The signer (lib/share-token.js, lib/share-view.js) keeps the token under its own budget and says when it cut: the old
+    // contract (all 40 titles survive, bodies emptied) is gone, so the link is pinned by what it still guarantees.
+    assert.ok(restored, 'a compacted link still verifies on its own surface (the surface stamp survives the headline-only form)');
+    assert.equal(restored.shareSurface, 'web');
     assert.equal(restored.healthScore.grade, 'F');
+    assert.ok(restored.shareTrim, 'the cut is recorded, never silent');
+    assert.ok((restored.topFindings || []).length <= 8, 'a shared view keeps at most 8 findings');
   });
 });
