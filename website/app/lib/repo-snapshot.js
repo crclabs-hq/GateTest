@@ -36,7 +36,7 @@ const { TarStreamParser, snapshotDigestsComplete, field, octal, looksBinary } = 
 const { SnapshotSpool } = require("./snapshot-spool");
 
 const DEFAULT_MAX_BYTES = 40 * 1024 * 1024; // compressed archive cap
-const DEFAULT_MAX_FILE_BYTES = 1024 * 1024; // single-file cap (matches GitHub Contents API's 1 MB)
+const { DEFAULT_MAX_FILE_BYTES } = require("./snapshot-limits");
 const DEFAULT_MAX_FILES = 20_000;
 const DEFAULT_DEADLINE_MS = 20_000;
 const BLOCK = 512;
@@ -127,6 +127,16 @@ function parseTar(buf, { maxFileBytes, maxFiles }) {
 }
 
 /**
+ * The Accept header of a GitHub archive request. api.github.com answers an `application/octet-stream`
+ * Accept on /tarball/ with HTTP 415 (measured 2026-11-24 on the box, installation token, private repo:
+ * octet-stream 415; no Accept, a wildcard and the vnd.github media type all 302), so the credentialed
+ * endpoint is asked with GitHub's own media type; codeload's anonymous archive keeps octet-stream.
+ */
+function tarballAccept(url) {
+  return new URL(url).hostname === "api.github.com" ? "application/vnd.github+json" : "application/octet-stream";
+}
+
+/**
  * Download + parse a public repo snapshot.
  *
  * @returns {Promise<{ paths: string[], contents: Map<string,string>, truncated: boolean, warning: string|null, source: 'tarball' }>}
@@ -153,7 +163,7 @@ async function fetchPublicRepoSnapshot(owner, repo, ref = "HEAD", opts = {}) {
   let res;
   try {
     const url = tarballUrl(owner, repo, ref, token);
-    const headers = { "User-Agent": "GateTest", Accept: "application/octet-stream", ...bearerHeaderFor(url, token) };
+    const headers = { "User-Agent": "GateTest", Accept: tarballAccept(url), ...bearerHeaderFor(url, token) };
     res = await fetchImpl(url, {
       headers,
       redirect: "follow",

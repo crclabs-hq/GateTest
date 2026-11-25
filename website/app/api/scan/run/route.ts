@@ -361,7 +361,7 @@ async function _postImpl(req: NextRequest): Promise<ReturnType<typeof NextRespon
   // "gluecron.com/..." anywhere in the URL.
   const parsedRepo = parseHostedRepoUrl(repoUrl);
   if (!parsedRepo) {
-    return NextResponse.json({ error: "Invalid repo URL (expected github.com/<owner>/<repo> or merjax.com/<owner>/<repo>)" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid repo URL (expected merjax.com/<owner>/<repo> or github.com/<owner>/<repo>)" }, { status: 400 });
   }
 
   const owner = parsedRepo.owner;

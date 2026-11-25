@@ -8,7 +8,7 @@ Two kinds of actor write to Craig's repositories:
 
 | Actor | Runs on | Branches |
 |---|---|---|
-| **medic** — the autonomous site medic (jarvis-platform; Tallrig's own medic on box B) | its own API key, on a schedule | always `medic/…` |
+| **medic** — the autonomous site medic (GateTest's own medic, `website/app/lib/medic`) | its own API key, on a schedule | always `medic/…` |
 | **session** — a Claude Code session on Craig's subscription | Craig's account | anything except `medic/…` |
 
 Both follow the same rule on every platform (GitHub and Merjax (formerly Gluecron) repos):

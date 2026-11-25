@@ -11,6 +11,7 @@ import ForensicFindingsTable, { forensicRowsFromModules } from "@/app/components
 import { isForensicModule } from "@/app/lib/forensic-scan";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
 import LiveScanTerminal from "@/app/components/LiveScanTerminal";
+import REGISTRY_MODULES from "@/app/lib/mcp-remote-modules.json";
 import { extractIssuesFromModules, type UnparseableIssue } from "@/app/lib/issue-extractor";
 import { tierPrice } from "@/app/lib/format-price";
 import { HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
@@ -38,8 +39,11 @@ import {
 import NewScanLink from "@/app/components/NewScanLink";
 import { FixAuthPanel } from "./FixAuthPanel";
 import { UpgradeCards } from "./UpgradeCards";
-import { ResultSummary, StatsGrid } from "./ScanResultPanels";
-import { EndStatePanels, FixResultPanel, LookupFailed, ModuleRows, ScanHeader, ScanNotFound, WaitPanel } from "./ScanStatusPanels";
+import { ReportNote } from "@/app/components/report/VerdictHero";
+import { ProgressBar, ResultSummary } from "./ScanResultPanels";
+import { LookupFailed, ModuleRows, ScanHeader, ScanNotFound, WaitPanel } from "./ScanStatusPanels";
+import { EndStatePanels, FixResultPanel } from "./ScanStatusOutcomes";
+import "@/app/components/panel/panel.css";
 
 const EMPTY_RESULT = { modules: [] as ModuleResult[], totalModules: 0, completedModules: 0, totalIssues: 0, totalFixed: 0, duration: 0 };
 
@@ -61,6 +65,11 @@ export default function ScanStatus() {
   const [pollTick, setPollTick] = useState(0);
   useEffect(() => { setHydrated(true); }, []);
   const [elapsed, setElapsed] = useState(0);
+  // The estimate shown while THIS page runs the scan (startRun): the engine reports every module together when it
+  // finishes, so the rows are labelled estimates and never wear the pass mark. A scan the server reports as queued or
+  // running shows the wait panel instead, with no percentage.
+  const [animModules, setAnimModules] = useState<ModuleResult[]>([]);
+  const [animIndex, setAnimIndex] = useState(0);
   const [fixing, setFixing] = useState(false);
   const [fixResult, setFixResult] = useState<FixResult | null>(null);
   const [fixError, setFixError] = useState("");
@@ -171,6 +180,31 @@ export default function ScanStatus() {
   }, [paramsRead, params.id, pollTick]);
 
   const formatTime = formatDuration;
+  const estimating = startRun && !scanResult && Boolean(params.repo);
+
+  // The in-progress module grid comes from the REAL registry (the hosted MCP manifest is generated from src/core/registry.js).
+  useEffect(() => {
+    if (!params.tier) return;
+    const names = params.tier === "quick"
+      ? ["syntax", "lint", "secrets", "codeQuality"]
+      : (REGISTRY_MODULES.modules as Array<{ name: string }>).map((m) => m.name);
+    setAnimModules(names.map((n) => ({ name: n, status: "pending" as const, checks: 0, issues: 0, duration: 0 })));
+  }, [params.tier]);
+
+  // Walk the estimate while this page's own run is in flight. Progress only: checks and duration stay 0 until the real
+  // result arrives, and no row reads as passed (ModuleRows draws estimate rows as "result pending").
+  useEffect(() => {
+    if (!estimating || animModules.length === 0) return;
+    const t = setInterval(() => {
+      setAnimIndex((prev) => {
+        const next = prev + 1;
+        if (next >= animModules.length) return prev;
+        setAnimModules((mods) => mods.map((m, i) => ({ ...m, status: i < next ? "passed" : i === next ? "running" : "pending" })));
+        return next;
+      });
+    }, 1200);
+    return () => clearInterval(t);
+  }, [estimating, animModules.length]);
 
   async function runFix() {
     if (!scanResult || !params.repo) return;
@@ -303,21 +337,26 @@ export default function ScanStatus() {
   const fixTier = params.tier === "scan_fix" || params.tier === "nuclear";
   const totalIssues = scanResult?.totalIssues || 0;
   const waitPhase = wait ? wait.phase : "starting";
+  const displayProgress = scanResult ? 100 : Math.min(Math.round((animIndex / Math.max(animModules.length, 1)) * 95) + 5, 95);
   const delayed = isDelayed(wait?.phase ?? null, wait?.ageSeconds);
   if (noScan && !scanResult) return <ScanNotFound />;
 
   return (
-    <main className="flex-1 bg-background px-6 py-12 sm:py-16">
-      <div className={`${isComplete && totalIssues > 0 ? "max-w-4xl" : "max-w-3xl"} mx-auto transition-all duration-300`}>
-        <ScanHeader cut={cut} isComplete={isComplete} isExpired={isExpired} isFailed={isFailed} delayed={delayed} loading={loading} lookupError={lookupError} queued={wait?.phase === "queued"} repo={params.repo} notRun={notRun} notRunAll={notRunAll} clean={clean} scanResult={scanResult} />
+    <main className="rp cp">
+      <div className="cp-wrap" data-width={isComplete && totalIssues > 0 ? undefined : "narrow"}>
+        <ScanHeader cut={cut} isComplete={isComplete} isExpired={isExpired} isFailed={isFailed} delayed={delayed} loading={loading} lookupError={lookupError} queued={wait?.phase === "queued"} repo={params.repo} tier={params.tier} notRun={notRun} notRunAll={notRunAll} clean={clean} scanResult={scanResult} />
 
         {lookupError && !scanResult && (
           <LookupFailed message={lookupError} onRetry={() => { setLookupError(null); setPollTick((t) => t + 1); }} />
         )}
 
         {/* Not finished — only what the server reported, never an invented percentage or module list */}
-        {busy && (
+        {busy && !estimating && (
           <WaitPanel phase={waitPhase} ageSeconds={wait ? wait.ageSeconds : null} elapsed={elapsed} tier={params.tier} />
+        )}
+
+        {estimating && (
+          <ProgressBar loading={loading} scanResult={scanResult} animIndex={animIndex} animModules={animModules} displayProgress={displayProgress} scanning={estimating} isComplete={isComplete} isFailed={isFailed} elapsed={elapsed} formatTime={(sec) => formatDuration(sec * 1000)} />
         )}
 
         {/* The run this page started: one POST /api/scan/run, made by the terminal */}
@@ -336,14 +375,13 @@ export default function ScanStatus() {
           </div>
         )}
 
-        {/* Module list — only rows the engine really reported */}
-        {scanResult && scanResult.modules.length > 0 && <ModuleRows modules={scanResult.modules} />}
-
-        {scanResult && scanResult.modules.length > 0 && <StatsGrid scanResult={scanResult} totalIssues={totalIssues} notRunAll={notRunAll} formatTime={formatTime} />}
+        {/* Module list — estimate rows while this page's run is in flight, then only rows the engine really reported */}
+        {estimating && animModules.length > 0 && <ModuleRows modules={animModules} estimate />}
+        {scanResult && scanResult.modules.length > 0 && !isFailed && !isExpired && <ModuleRows modules={scanResult.modules} />}
 
         {/* Completion section */}
         {isComplete && (
-          <div className="space-y-4">
+          <div className="rp-stack">
             <ResultSummary scanResult={scanResult} cut={cut} notRunAll={notRunAll} clean={clean} totalIssues={totalIssues} fixTier={fixTier} fixableCount={fixableCount} fixResult={fixResult} fixing={fixing} runFix={runFix} />
 
             {/* Forensic modules (forensicStub, errorSwallow) get their own table */}
@@ -375,43 +413,43 @@ export default function ScanStatus() {
             {/* Manual-review surfacing — findings whose file location couldn't
                 be parsed go HERE rather than being silently dropped. */}
             {unparseable.length > 0 && (
-              <div className="p-5 rounded-xl border border-border bg-[var(--surface-solid)]">
-                <h2 className="font-bold text-foreground mb-1">
+              <section className="glass-card rp-card rp-panel" data-state="manual-review">
+                <h2>
                   {unparseable.length} issue{unparseable.length > 1 ? "s" : ""} need manual review
                 </h2>
-                <p className="text-xs text-muted mb-3">
+                <p>
                   No file location could be parsed from the finding text — these
                   won&apos;t be in the auto-fix PR. Triage manually:
                 </p>
-                <ul className="space-y-1 text-xs font-mono text-foreground max-h-48 overflow-auto">
+                <ul className="rp-mods" style={{ maxHeight: 192, overflow: "auto" }}>
                   {unparseable.map((u: UnparseableIssue, i: number) => (
-                    <li key={i} className="truncate">
-                      <span className="text-muted">[{moduleLabel(u.module)}]</span> {u.detail}
+                    <li key={i} style={{ padding: "9px 0" }}>
+                      <span className="name"><span style={{ color: "var(--ink-2)" }}>[{moduleLabel(u.module)}]</span> {u.detail}</span>
                     </li>
                   ))}
                 </ul>
-              </div>
+              </section>
             )}
 
             {/* What's next — AI fix CTA. Only paid fix tiers (scan_fix / nuclear) get the fix button.
                 Quick / Full are scan-only tiers; they see the upgrade card instead (when sales are open). */}
             {totalIssues > 0 && fixTier && (
-              <div className="p-5 rounded-xl border border-border bg-[var(--surface-solid)]">
-                <h2 className="font-bold text-foreground mb-2">Or let GateTest fix it for you</h2>
-                <p className="text-sm text-muted mb-4">
+              <section className="glass-card rp-card rp-panel" data-state="fix-offer">
+                <h2>Or let GateTest fix it for you</h2>
+                <p>
                   Skip the copy-paste — the fix engine reads each finding, generates the fix, re-validates against the scanner, writes a regression test, and opens a pull request on your repo. Included with your {params.tier === "nuclear" ? "Forensic Scan" : "Scan + Fix"} tier.
                 </p>
 
                 {!fixResult && !fixing && (
                   <>
-                    <p className="text-sm text-foreground mb-3" data-fix-scope>{fixScopeSentence(totalIssues, fixableCount)}</p>
-                    <div className="flex flex-col sm:flex-row gap-3">
+                    <p data-fix-scope>{fixScopeSentence(totalIssues, fixableCount)}</p>
+                    <div className="rp-acts-row">
                       {fixableCount > 0 && (
-                        <button onClick={runFix} className="btn-primary px-6 py-3 text-sm text-center">
+                        <button onClick={runFix} className="btn-primary rp-btn">
                           Fix {fixableCount} Issue{fixableCount > 1 ? "s" : ""} with AI
                         </button>
                       )}
-                      <NewScanLink className="btn-secondary px-6 py-3 text-sm text-center">Scan Another Repo</NewScanLink>
+                      <NewScanLink className="btn-secondary rp-btn">Scan Another Repo</NewScanLink>
                     </div>
                     <FixAuthPanel
                       repoUrl={params.repo}
@@ -425,34 +463,34 @@ export default function ScanStatus() {
                 )}
 
                 {fixing && (
-                  <div className="flex items-center gap-3 p-4 rounded-lg bg-[var(--surface-solid)] border border-border">
-                    <span className="w-4 h-4 border-2 border-accent border-t-transparent rounded-full animate-spin" aria-hidden />
+                  <div className="rp-note" style={{ marginTop: 0 }} role="status" aria-busy="true">
+                    <span className="rp-vb" data-mark="running" style={{ width: 18, height: 18 }} aria-hidden="true" />
                     <div>
-                      <p className="text-sm font-semibold text-foreground">The fix engine is reading your code and generating fixes…</p>
-                      <p className="text-xs text-muted mt-0.5">Typically 30&ndash;90 seconds. Each fix is re-scanned before commit.</p>
+                      <p><strong>The fix engine is reading your code and generating fixes…</strong></p>
+                      <p>Typically 30&ndash;90 seconds. Each fix is re-scanned before commit.</p>
                     </div>
                   </div>
                 )}
 
                 {fixError && (
-                  <p role="alert" className="mt-3 text-sm text-foreground">{fixError}</p>
+                  <p className="cp-msg mt-3" role="alert" data-tone="found"><span className="rp-ring" aria-hidden="true" /><span>{fixError}</span></p>
                 )}
 
                 <FixResultPanel fixResult={fixResult} runFix={runFix} fixing={fixing} />
-              </div>
+              </section>
             )}
 
             {/* Upgrade offer for Quick / Full (scan-only tiers) — a paid prompt, shown only while sales are open. */}
             {upgradeError && (
-              <p role="status" className="text-sm text-foreground p-4 rounded-xl border border-border bg-[var(--surface-solid)]">{upgradeError}</p>
+              <ReportNote tone="found" role="alert">{upgradeError}</ReportNote>
             )}
             {totalIssues > 0 && (params.tier === "quick" || params.tier === "full") && (
               <UpgradeCards tier={params.tier} totalIssues={totalIssues} upgrading={upgradingToFix} onUpgrade={handleUpgradeToFix} />
             )}
 
             {(scanResult?.totalIssues || 0) === 0 && !cut && (
-              <div className="p-5 rounded-xl border border-border bg-[var(--surface-solid)] text-center">
-                <p className="text-sm text-muted mb-4">
+              <section className="glass-card rp-card rp-panel" data-state="next-step">
+                <p>
                   {!clean
                     ? notAPassLine({ totalIssues: scanResult?.totalIssues, modules: scanResult?.modules ?? [], notRun: notRunAll })
                     : params.tier === "quick" ? "Passed the Quick Scan." : `Clean across the ${HOSTED_FULL_SCAN_MODULES}-module repository suite.`}
@@ -462,35 +500,35 @@ export default function ScanStatus() {
                     </SalesGate>
                   )}
                 </p>
-                <div className="flex flex-col sm:flex-row gap-3 justify-center">
+                <div className="rp-acts-row">
                   {params.tier === "quick" && (
                     <SalesGate closed={null}>
-                      <button type="button" onClick={() => handleUpgradeToFix("full")} disabled={upgradingToFix} className="btn-primary px-6 py-3 text-sm text-center disabled:opacity-60">
+                      <button type="button" onClick={() => handleUpgradeToFix("full")} disabled={upgradingToFix} className="btn-primary rp-btn disabled:opacity-60">
                         Run Full Scan — {tierPrice("full")}
                       </button>
                     </SalesGate>
                   )}
-                  <NewScanLink className="btn-secondary px-6 py-3 text-sm text-center">Scan Another Repo</NewScanLink>
+                  <NewScanLink className="btn-secondary rp-btn">Scan Another Repo</NewScanLink>
                 </div>
-              </div>
+              </section>
             )}
 
             {/* Save & access later */}
-            <div className="p-4 rounded-xl border border-border bg-background-alt text-center">
-              <p className="text-sm text-muted">
-                Bookmark this page to revisit your results, or view all your scans at{" "}
-                <Link href="/dashboard" className="text-accent font-medium hover:underline">My Scans</Link>.
-              </p>
-            </div>
-
-            {/* Branding */}
-            <p className="text-center text-xs text-muted pt-2">
-              Scanned by GateTest &middot; gatetest.io
+            <p className="cp-foot !mt-2">
+              Bookmark this page to revisit your results, or view all your scans at{" "}
+              <Link href="/dashboard">My Scans</Link>. Scanned by GateTest &middot; gatetest.io
             </p>
           </div>
         )}
 
-        <EndStatePanels isExpired={isExpired} isFailed={isFailed} error={scanResult?.error} id={params.id} repo={params.repo} tier={params.tier} onRerun={rerunThisScan} />
+        <EndStatePanels isExpired={isExpired} isFailed={isFailed} scanResult={scanResult} params={params} onRerun={rerunThisScan} />
+
+        {/* Scanning notice */}
+        {busy && (
+          <p className="cp-foot !mt-4">
+            One-time payment per scan via Stripe.
+          </p>
+        )}
       </div>
     </main>
   );

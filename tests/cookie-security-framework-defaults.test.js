@@ -141,3 +141,207 @@ describe('cookieSecurity — CSRF_COOKIE_HTTPONLY = False is Django\'s documente
     assert.deepStrictEqual(bySetting, { CSRF_COOKIE_HTTPONLY: 'warning', SESSION_COOKIE_HTTPONLY: 'error' });
   });
 });
+
+describe('cookieSecurity — FastAPI httponly=False on the CSRF double-submit cookie', () => {
+  let tmp;
+  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-cookie-csrf-')); });
+  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const KW = 'cookie-sec:py-fastapi-httponly-false';
+
+  it('QUIET: the DavenRoe pair (session httponly=True, CSRF cookie httponly=False)', async () => {
+    write(tmp, 'app/session_cookie.py', [
+      'def set_session(response, token):',
+      '    common = {"path": "/", "secure": True, "samesite": "lax"}',
+      '    response.set_cookie(SESSION_COOKIE, token, httponly=True, **common)',
+      '    response.set_cookie(CSRF_COOKIE, csrf, httponly=False, **common)',
+      '',
+    ].join('\n'));
+    assert.strictEqual(fired(await run(tmp), KW).length, 0);
+  });
+
+  it('QUIET: quoted names, a resolved constant, and a multi-line call', async () => {
+    write(tmp, 'a.py', [
+      'CSRF_COOKIE = "davenroe_csrf"',
+      'response.set_cookie("csrftoken", t, httponly=False)',
+      'response.set_cookie("XSRF-TOKEN", t, httponly=False)',
+      'response.set_cookie("csrf_token", t, httponly=False)',
+      'response.set_cookie("app_csrf_token", t, httponly=False)',
+      'response.set_cookie(CSRF_COOKIE, t, httponly=False)',
+      'response.set_cookie(',
+      '    "davenroe_csrf",',
+      '    t, httponly=False,',
+      ')',
+      '',
+    ].join('\n'));
+    assert.strictEqual(fired(await run(tmp), KW).length, 0);
+  });
+
+  it('FIRES: the same multi-line shape with a session cookie', async () => {
+    write(tmp, 'a2.py', [
+      'response.set_cookie(',
+      '    "session",',
+      '    t, httponly=False,',
+      ')',
+      '',
+    ].join('\n'));
+    assert.strictEqual(fired(await run(tmp), KW).length, 1);
+  });
+
+  it('FIRES: csrf as one segment of an identifier-like name', async () => {
+    write(tmp, 'e.py', [
+      'resp.set_cookie("csrf_id", sid, httponly=False)',
+      'resp.set_cookie("csrf_user", sid, httponly=False)',
+      'resp.set_cookie("csrf_userid", sid, httponly=False)',
+      'resp.set_cookie("csrf_remember_me", sid, httponly=False)',
+      '',
+    ].join('\n'));
+    assert.strictEqual(fired(await run(tmp), KW).length, 4);
+  });
+
+  it('FIRES: a constant named CSRF that resolves to a session cookie name', async () => {
+    write(tmp, 'f.py', 'CSRF = "sessionid"\nresp.set_cookie(CSRF, sid, httponly=False)\n');
+    assert.strictEqual(fired(await run(tmp), KW).length, 1);
+  });
+
+  it('FIRES: an ambiguous constant (two literals, either order, branches, non-literal)', async () => {
+    const cases = {
+      'i1.py': 'CSRF = "csrf"\nCSRF = "sessionid"\nresp.set_cookie(CSRF, v, httponly=False)\n',
+      'i2.py': 'CSRF = "sessionid"\nCSRF = "csrf"\nresp.set_cookie(CSRF, v, httponly=False)\n',
+      'i3.py': 'if prod:\n    CSRF = "csrf"\nelse:\n    CSRF = "sessionid"\nresp.set_cookie(CSRF, v, httponly=False)\n',
+      'i4.py': 'def a():\n    CSRF = "csrf"\ndef b():\n    CSRF = "sessionid"\n    resp.set_cookie(CSRF, v, httponly=False)\n',
+      'i5.py': 'CSRF = "csrf"\nCSRF = os.environ["C"]\nresp.set_cookie(CSRF, v, httponly=False)\n',
+      'i6.py': 'CSRF_TOKEN = os.environ["C"]\nresp.set_cookie(CSRF_TOKEN, v, httponly=False)\n',
+    };
+    for (const [f, src] of Object.entries(cases)) write(tmp, f, src);
+    assert.strictEqual(fired(await run(tmp), KW).length, Object.keys(cases).length);
+  });
+
+  it('QUIET control: one literal assignment, and an imported token-named constant', async () => {
+    write(tmp, 'j1.py', 'CSRF = "csrf"\nresp.set_cookie(CSRF, v, httponly=False)\n');
+    write(tmp, 'j2.py', 'from cfg import CSRF_TOKEN\nresp.set_cookie(CSRF_TOKEN, v, httponly=False)\n');
+    assert.strictEqual(fired(await run(tmp), KW).length, 0);
+  });
+
+  it('FIRES: every way to rebind a constant after CSRF = "csrf" (fail-closed allow-list)', async () => {
+    const call = 'resp.set_cookie(CSRF, v, httponly=False)\n';
+    const rebinds = [
+      'CSRF, X = "sessionid", 1\n',
+      'X, CSRF = 1, "sessionid"\n',
+      '(CSRF := "sessionid")\n',
+      'for CSRF in ["sessionid"]:\n    pass\n',
+      'with open(f) as CSRF:\n    pass\n',
+      'try:\n    pass\nexcept E as CSRF:\n    pass\n',
+      'from cfg import SESS as CSRF\n',
+      'globals()["CSRF"] = "sessionid"\n',
+      'setattr(mod, "CSRF", "sessionid")\n',
+      'X = 1; CSRF = "sessionid"\n',
+      'def f(CSRF="sessionid"):\n    pass\n',
+      'def f(x, CSRF):\n    pass\n',
+      'A = CSRF = "sessionid"\n',
+      'CSRF += "x"\n',
+      'if prod:\n    CSRF = "sessionid"\n',
+      '(CSRF,\n X) = "sessionid", 1\n',
+      'globals().update(CSRF="sessionid")\n',
+      'ys = [1 for CSRF in range(3)]\n',
+      'CSRF \\\n = "sessionid"\n',
+      'CSRF, \\\n b = "sessionid", 1\n',
+      'CSRF \\\n += "x"\n',
+    ];
+    rebinds.forEach((r, k) => write(tmp, `rb${k}.py`, `CSRF = "csrf"\n${r}${call}`));
+    const got = new Set(fired(await run(tmp), KW).map((c) => c.name.split(':')[2]));
+    assert.deepStrictEqual(rebinds.map((_, k) => `rb${k}.py`).filter((f) => !got.has(f)), []);
+  });
+
+  it('QUIET controls: DavenRoe CSRF_COOKIE with its other reads, app_csrf_token, an imported name', async () => {
+    write(tmp, 'q1.py', [
+      'SESSION_COOKIE = "davenroe_session"',
+      'CSRF_COOKIE = "davenroe_csrf"',
+      'def set_session(response, token, csrf, common):',
+      '    response.set_cookie(SESSION_COOKIE, token, httponly=True, **common)',
+      '    response.set_cookie(CSRF_COOKIE, csrf, httponly=False, **common)',
+      'def clear_session(response):',
+      '    for name in (SESSION_COOKIE, CSRF_COOKIE):',
+      '        response.delete_cookie(name, path="/")',
+      'def check(request):',
+      '    cookie = request.cookies.get(CSRF_COOKIE) or ""',
+      '    return cookie',
+      '',
+    ].join('\n'));
+    write(tmp, 'q2.py', 'r.set_cookie("app_csrf_token", v, httponly=False)\n');
+    write(tmp, 'q3.py', 'from cfg import CSRF_TOKEN\nresp.set_cookie(CSRF_TOKEN, v, httponly=False)\n');
+    write(tmp, 'q4.py', 'CSRF = "csrf"\nresp.set_cookie(\n    CSRF,\n    v, httponly=False)\n');
+    assert.strictEqual(fired(await run(tmp), KW).length, 0);
+  });
+
+  it('FIRES: compound session words before csrf', async () => {
+    write(tmp, 'k.py', [
+      'r.set_cookie("sessionid_csrf", v, httponly=False)',
+      'r.set_cookie("JSESSIONID_csrf", v, httponly=False)',
+      'r.set_cookie("PHPSESSID_csrf", v, httponly=False)',
+      'r.set_cookie("mysessid_csrf", v, httponly=False)',
+      '',
+    ].join('\n'));
+    assert.strictEqual(fired(await run(tmp), KW).length, 4);
+  });
+
+  it('QUIET control: davenroe_csrf and app_csrf_token', async () => {
+    write(tmp, 'l.py', 'r.set_cookie("davenroe_csrf", v, httponly=False)\nr.set_cookie("app_csrf_token", v, httponly=False)\n');
+    assert.strictEqual(fired(await run(tmp), KW).length, 0);
+  });
+
+  it('PERF: 50k identifier set_cookie calls over 10k constants stay linear', async () => {
+    const out = [];
+    for (let n = 0; n < 10000; n += 1) out.push(`C${n} = "app_csrf"`);
+    for (let n = 0; n < 50000; n += 1) out.push(`resp.set_cookie(C${n % 10000}, v, httponly=False)`);
+    out.push('S = "sessionid"', 'resp.set_cookie(S, v, httponly=False)'); // positive control: the file IS scanned
+    write(tmp, 'cookies_big.py', out.join('\n') + '\n');
+    const t0 = Date.now();
+    // The runner's default maxFileSize is 1 MiB (src/core/runner.js), which would skip this 3 MB file;
+    // the 8 MB here is an explicit opt-in, as a customer's .gatetest.json `maxFileSize` would give.
+    const mod = new CookieSecurityModule();
+    mod._scanLimits = new (require('../src/core/scan-limits').ScanLimits)({ maxFileSize: '8mb', projectRoot: tmp });
+    const r = makeResult();
+    await mod.run(r, { projectRoot: tmp });
+    const ms = Date.now() - t0;
+    assert.strictEqual(fired(r, KW).length, 1, 'only the session cookie fires');
+    assert.ok(ms < 3000, `took ${ms} ms`);
+    console.log(`# perf: ${ms} ms`);
+  });
+
+  it('FIRES: a look-alike (Cyrillic) credential prefix', async () => {
+    write(tmp, 'g.py', 'resp.set_cookie("\u0455ession_csrf", sid, httponly=False)\n');
+    assert.strictEqual(fired(await run(tmp), KW).length, 1);
+  });
+
+  it('FIRES: httponly=False in a separate call after a closed CSRF set_cookie', async () => {
+    write(tmp, 'h.py', [
+      'resp.set_cookie("csrf_token", t, secure=True)',
+      'foo(',
+      '    a,',
+      '    x, httponly=False)',
+      '',
+    ].join('\n'));
+    assert.strictEqual(fired(await run(tmp), KW).length, 1);
+  });
+
+  it('FIRES: a session, auth or refresh cookie with httponly=False', async () => {
+    write(tmp, 'b.py', [
+      'response.set_cookie(SESSION_COOKIE, token, httponly=False)',
+      'response.set_cookie("auth_token", t, httponly=False)',
+      'response.set_cookie("refresh_token", t, httponly=False)',
+      'response.set_cookie("theme", t, httponly=False)',
+      '',
+    ].join('\n'));
+    assert.strictEqual(fired(await run(tmp), KW).length, 4);
+  });
+
+  it('FIRES: a cookie whose name mixes csrf with a credential word', async () => {
+    write(tmp, 'c.py', 'response.set_cookie("csrf_session", t, httponly=False)\n');
+    assert.strictEqual(fired(await run(tmp), KW).length, 1);
+  });
+
+  it('FIRES: a call that cannot be located keeps the finding', async () => {
+    write(tmp, 'd.py', 'kw = dict(a=1, httponly=False)\n');
+    assert.strictEqual(fired(await run(tmp), KW).length, 1);
+  });
+});

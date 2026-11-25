@@ -55,9 +55,11 @@ describe('/scan/status — a missing or unknown id is not a failed paid run', ()
 describe('/modules grid children cannot overflow at 320px', () => {
   const src = read('website/app/modules/page.tsx');
   it('link and card carry min-w-0, long tokens wrap', () => {
-    assert.match(src, /className="block min-w-0"/);
-    assert.match(src, /<Card className="min-w-0 break-words">/);
-    assert.match(src, /v2-mono[^"]*break-all/);
+    // The grid moved onto the marketing template: the card class carries min-width: 0 and long module names wrap.
+    const css = read('website/app/components/marketing/marketing.css');
+    assert.match(src, /className="mk-glass mk-card"/);
+    assert.match(css, /\.mk-card \{[^}]*min-width: 0/);
+    assert.match(css, /\.mk-card \.mk-mono \{[^}]*overflow-wrap: anywhere/);
   });
 });
 

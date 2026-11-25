@@ -30,7 +30,8 @@
  *     calls Checks — while this script printed OK.
  *
  * Usage:  node scripts/marketplace-preflight.js [--base https://gatetest.io]
- * Exit 0 = safe to submit. Exit 1 = at least one BLOCKER.
+ * Exit 0 = safe to submit. Exit 1 = at least one BLOCKER. Exit 2 = nothing
+ * failed but a check could not run (NOT CHECKED): not a pass.
  *
  * `gh`-dependent checks degrade to SKIP (not failure) when gh is unavailable
  * or unauthenticated, so the script still runs in a bare environment.
@@ -93,7 +94,13 @@ const LIVE_MODULE_COUNT = Object.keys(BUILT_IN_MODULES).length;
 const PAID_PLAN_RE = /pay per scan|subscription|\$\d|nuclear/i;
 
 // Strings that must never appear in customer-facing legal copy.
-const LEGAL_URLS = ['/legal/privacy', '/legal/terms', '/legal/refunds', '/legal/acceptable-use', '/legal/dpa', '/legal/sub-processors', '/legal/cookies'];
+// The legal routes are DISCOVERED from the page files under website/app/legal
+// (the site's one route definition, lib/seo/static-routes.js, which also feeds
+// the sitemap), never typed here: a new legal page is checked the day it exists.
+const { discoverStaticRoutes } = require('../website/app/lib/seo/static-routes.js');
+function legalRoutes() {
+  return discoverStaticRoutes(path.join(ROOT, 'website', 'app')).filter((r) => r.startsWith('/legal/'));
+}
 const FORBIDDEN_LEGAL = [/\bDRAFT\b/i, /requires attorney review/i, /\bTBD\b/, /to be confirmed at launch/i];
 
 // Env vars whose absence breaks a function the listing explicitly promises.
@@ -107,7 +114,8 @@ function record(level, name, detail) {
   results.push({ level, name, detail });
   const tag = level === 'BLOCKER' ? '\x1b[31mBLOCK\x1b[0m'
     : level === 'WARN' ? '\x1b[33m WARN\x1b[0m'
-      : level === 'SKIP' ? '\x1b[90m SKIP\x1b[0m' : '\x1b[32m   OK\x1b[0m';
+      : level === 'SKIP' ? '\x1b[90m SKIP\x1b[0m'
+        : level === 'NOT CHECKED' ? '\x1b[33m N/C \x1b[0m' : '\x1b[32m   OK\x1b[0m';
   console.log(`  ${tag}  ${name}${detail ? `\n         ${detail}` : ''}`);
 }
 
@@ -122,31 +130,48 @@ function gh(args) {
 
 // ---------------------------------------------------------------------------
 
-async function checkLegal() {
-  console.log('\nLegal pages (a reviewer opens these first)');
-  for (const p of LEGAL_URLS) {
-    const url = `${BASE}${p}`;
+// A page that could not be asked is NOT CHECKED, never a pass and never a
+// page failure: only a real answer (404, draft markers) fails a page.
+const UNREACHABLE_STATUSES = new Set([502, 503, 504]);
+
+async function checkLegalPages({ base, routes, fetchPage, emit }) {
+  if (!routes.length) {
+    emit('NOT CHECKED', 'no legal pages found under website/app/legal', 'the legal URLs were not checked');
+    return;
+  }
+  for (const p of routes) {
     let r;
     try {
-      r = await get(url);
+      r = await fetchPage(`${base}${p}`);
     } catch (err) {
-      record('BLOCKER', `${p} unreachable`, String(err && err.message));
+      emit('NOT CHECKED', `${p} could not be reached`, `${String(err && err.message)} — the site did not answer, so this page was not checked`);
+      continue;
+    }
+    if (UNREACHABLE_STATUSES.has(r.status)) {
+      emit('NOT CHECKED', `${p} could not be reached (HTTP ${r.status})`, 'the site did not answer, so this page was not checked');
       continue;
     }
     if (r.status !== 200) {
-      record('BLOCKER', `${p} returned HTTP ${r.status}`, 'Marketplace requires a reachable privacy policy + terms URL.');
+      emit('BLOCKER', `${p} returned HTTP ${r.status}`, 'Marketplace requires a reachable privacy policy + terms URL.');
       continue;
     }
     // Strip tags so we only match text a human actually sees.
     const visible = r.body.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<[^>]+>/g, ' ');
     const hits = FORBIDDEN_LEGAL.filter((re) => re.test(visible)).map((re) => String(re));
     if (hits.length) {
-      record('BLOCKER', `${p} shows unfinished-legal markers`, `matched ${hits.join(', ')} — a reviewer reading "should not be treated as final legal terms" is the single most likely rejection trigger`);
+      emit('BLOCKER', `${p} shows unfinished-legal markers`, `matched ${hits.join(', ')} — a reviewer reading "should not be treated as final legal terms" is the single most likely rejection trigger`);
     } else {
-      record('OK', `${p} clean`);
+      emit('OK', `${p} clean`);
     }
   }
 }
+
+async function checkLegal() {
+  console.log('\nLegal pages (a reviewer opens these first)');
+  await checkLegalPages({ base: BASE, routes: legalRoutes(), fetchPage: get, emit: record });
+}
+
+// ---------------------------------------------------------------------------
 
 async function checkEnv() {
   console.log('\nProduction environment (drives the functionality the listing promises)');
@@ -485,8 +510,14 @@ async function main() {
   checkCronArmed();
 
   const blockers = results.filter((r) => r.level === 'BLOCKER');
+  const notChecked = results.filter((r) => r.level === 'NOT CHECKED');
   const warns = results.filter((r) => r.level === 'WARN');
   console.log(`\n${'─'.repeat(70)}`);
+  if (blockers.length === 0 && notChecked.length > 0) {
+    console.log(`\x1b[33mNOT CHECKED\x1b[0m — 0 blockers, but ${notChecked.length} check(s) could not run, so this is NOT a pass:\n`);
+    for (const n of notChecked) console.log(`  • ${n.name}\n      ${n.detail || ''}`);
+    process.exit(2);
+  }
   if (blockers.length === 0) {
     console.log(`\x1b[32mREADY TO SUBMIT\x1b[0m — 0 blockers, ${warns.length} warning(s).`);
     process.exit(0);
@@ -505,4 +536,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { appPermissionRecords };
+module.exports = { appPermissionRecords, legalRoutes, checkLegalPages };

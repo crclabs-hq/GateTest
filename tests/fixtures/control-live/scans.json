@@ -1,0 +1,15 @@
+{
+  "owner": "scans (A23)",
+  "actions": [
+    {
+      "name": "scan.triage",
+      "test": "tests/scan-triage.test.js"
+    }
+  ],
+  "jobs": [
+    {
+      "kind": "scan_triage",
+      "test": "tests/scan-triage.test.js"
+    }
+  ]
+}

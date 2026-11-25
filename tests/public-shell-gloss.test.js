@@ -124,7 +124,8 @@ describe('white small text sits on --blue, not --accent (4.19:1)', () => {
   it('the two labels that used bg-accent text-white now use bg-brand', () => {
     // The scan page's "Most popular" label was removed (nothing measures it); white text there sits on bg-brand, never bg-accent.
     assert.doesNotMatch(read('scan', 'status', 'UpgradeCards.tsx'), /bg-accent text-white/);
-    assert.match(read('dashboard', 'usage', 'page.tsx'), /"bg-brand text-white"/);
+    // The usage window switch is the panel kit's lit pill: a token gradient, not a flat accent fill under white text.
+    assert.match(read('components', 'panel', 'panel.css'), /\.cp-seg button\[aria-pressed="true"\] \{[^}]*linear-gradient/);
     assert.doesNotMatch(read('dashboard', 'usage', 'page.tsx'), /bg-accent text-white/);
   });
 

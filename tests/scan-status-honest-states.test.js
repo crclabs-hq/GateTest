@@ -240,7 +240,8 @@ describe('the status page tells no invented story', () => {
   const page = read('website/app/scan/status/page.tsx');
   const panels = read('website/app/scan/status/ScanStatusPanels.tsx');
   const terminal = read('website/app/components/LiveScanTerminal.tsx');
-  const all = page + panels; // the page and the panels it renders (header, end states, fix result live in the panels)
+  const outcomes = read('website/app/scan/status/ScanStatusOutcomes.tsx');
+  const all = page + panels + outcomes; // the page and the panels it renders (the header and rows live in the panels, the end states and fix result in the outcomes)
 
   it('D02: the page itself never POSTs a run; a session link is looked up first and a reload starts nothing', () => {
     assert.doesNotMatch(page, /fetch\("\/api\/scan\/run"/, 'the only run POST is the terminal\'s, mounted only for not_started or a re-run');
@@ -260,15 +261,20 @@ describe('the status page tells no invented story', () => {
     assert.match(page, /data\.cached === true && \(!data\.modules \|\| data\.modules\.length === 0\) && params\.id/);
   });
 
-  it('D04: no timer ticks modules green, no percentage is computed from time', () => {
-    assert.doesNotMatch(page, /animIndex|animModules|setAnimModules|REGISTRY_MODULES/);
-    assert.doesNotMatch(page, /Math\.min\([^)]*95\)/);
-    assert.doesNotMatch(page, /displayProgress/);
+  it('D04: no timer ticks modules green; the only timer-driven progress is the labelled estimate of the run THIS page started', () => {
+    // main's /scan/status design (customer-panel-kit.test.js) keeps an estimate strip for the page's own run; it is reconciled
+    // with D04 by scope: the estimate exists only while this page runs the scan, its rows are "result pending" (never the
+    // pass mark), and a scan the server reports as queued or running shows the wait panel, which has no percentage.
+    assert.match(page, /const estimating = startRun && !scanResult && Boolean\(params\.repo\);/);
+    assert.match(page, /if \(!estimating \|\| animModules\.length === 0\) return;/, 'the walk runs only while the run is in flight');
+    assert.match(page, /\{busy && !estimating && \(\s*<WaitPanel/, 'a server-reported wait has no percentage');
+    assert.match(panels, /if \(mod\.status === "passed"\) return \{ glyph: "notChecked", word: "result pending" \}/, 'an estimate row never wears the pass mark');
+    assert.match(read('website/app/scan/status/ScanResultPanels.tsx'), /· estimate`/, 'the bar says it is an estimate');
     assert.doesNotMatch(terminal, /Math\.min\([^)]*95\)/);
   });
 
   it('D04: while waiting, the panel shows no module rows and no percentage, only what the server said', () => {
-    const wait = panels.slice(panels.indexOf('export function WaitPanel'), panels.indexOf('const ROW_TONE'));
+    const wait = panels.slice(panels.indexOf('export function WaitPanel'), panels.indexOf('function repoName'));
     assert.doesNotMatch(wait, /%|ModuleRows|\.map\(/);
     assert.match(wait, /no per-module progress to show/);
   });
@@ -284,20 +290,20 @@ describe('the status page tells no invented story', () => {
     assert.match(panels, /Taking longer than usual/);
     assert.match(panels, /data-phase=\{delayed \? "delayed" : phase\}/);
     assert.match(all, /data-skipped-modules/);
-    assert.match(panels, /NOT CHECKED/);
+    assert.match(panels, /word: "not checked"/);
     assert.doesNotMatch(panels, /SKIPPED/);
   });
 
   it('D17: a failed scan is not drawn green: the bar is gone and the failure panel is state-coloured', () => {
     assert.doesNotMatch(all, /#059669/);
     assert.doesNotMatch(all, /bg-amber-50|bg-green-50|text-amber-|text-green-/);
-    assert.match(all, /isFailed \? "bg-foreground"/, 'the failed dot is not a pass colour');
-    assert.match(all, /p-5 rounded-xl bg-\[var\(--surface-solid\)\] border-border border-l-4 border-l-accent mb-4/, 'the failure panel is drawn by shape and weight');
+    assert.match(panels, /if \(f\.isFailed\) return "failed"/, 'a failed scan is the failed verdict, never the passed one');
+    assert.match(outcomes, /data-state="failed" role="alert"[\s\S]{0,200}<StateGlyph state="failed"/, 'the failure panel is drawn by the failed mark, not a pass colour');
     assert.doesNotMatch(all, /(?:bg|border|text)-(?:danger|warning)/, 'the onboarding copy guard: severity is shape, not a colour utility');
   });
 
   it('D13: "payment is safe" appears only for a paid session', () => {
-    assert.match(all, /hasPaidSession\(id\)\s*\?\s*"Your payment is safe/);
+    assert.match(all, /hasPaidSession\(params\.id\)\s*\?\s*"Your payment is safe/);
     assert.match(all, /: "Nothing was charged for this scan\./);
   });
 
@@ -601,7 +607,7 @@ describe('chip and headline say different things', () => {
     const states = { queued: { queued: true }, scanning: {}, failed: { isFailed: true }, expired: { isExpired: true }, delayed: { queued: true, delayed: true } };
     for (const [name, over] of Object.entries(states)) {
       const html = render(React.createElement(panels.ScanHeader, { ...base, ...over }));
-      const chip = (html.match(/rounded-full text-sm font-medium[^>]*>(?:<span[^>]*><\/span>)?([^<]*)</) || [])[1].trim();
+      const chip = ((html.match(/<div class="rp-crumb">(.*?)<\/div>/) || [])[1] || '').replace(/<[^>]+>/g, '').split(' / ').pop().trim();
       const h1 = (html.match(/<h1[^>]*>([^<]*)</) || [])[1].trim();
       assert.notEqual(chip.toLowerCase(), h1.toLowerCase(), `${name}: chip "${chip}" and headline "${h1}" repeat`);
     }
@@ -611,7 +617,7 @@ describe('chip and headline say different things', () => {
 describe('a crashed module row is drawn as not checked', () => {
   it('ModuleRows renders a row stamped crashed as NOT CHECKED with the reason, never as a failure with "0 issues"', () => {
     const html = text(React.createElement(panels.ModuleRows, { modules: [MOD('secrets', 'failed', { crashed: 'timed out', checks: 0, duration: 0 }), MOD('lint')] }));
-    assert.match(html, /Secrets timed out before finishing NOT CHECKED/);
+    assert.match(html, /Secrets timed out before finishing not checked/);
     assert.doesNotMatch(html, /0 issue/);
     // CONTROL: a real failure with findings still shows its issues.
     assert.match(text(React.createElement(panels.ModuleRows, { modules: [MOD('lint', 'failed', { issues: 2, details: ['a.js:1 x'] })] })), /2 issues/);
@@ -648,7 +654,7 @@ describe('a crashed module is NOT CHECKED with an authored class sentence, never
       if (!raw) continue; // a falsy stamp is not a crash row (notRunNames reads `crashed` as truthy)
       const mod = MOD(nameOf(raw), 'failed', { crashed: raw, skipped: `did not complete: ${raw}`, checks: 0, duration: 0 });
       const html = text(React.createElement(panels.ModuleRows, { modules: [mod] }));
-      assert.ok(html.includes(sentence + ' NOT CHECKED'), `${String(raw)} -> ${html}`);
+      assert.ok(html.includes(sentence + ' not checked'), `${String(raw)} -> ${html}`);
       assert.doesNotMatch(html, RAW, 'the raw error is not on the page');
       assert.equal(customerReason(sentence), sentence, 'a renderer that passes the sentence through customerReason keeps it');
     }
@@ -656,7 +662,7 @@ describe('a crashed module is NOT CHECKED with an authored class sentence, never
 
   it('CONTROL: a module that ran and failed shows its finding line, and an engine skip keeps its authored reason', () => {
     assert.match(text(React.createElement(panels.ModuleRows, { modules: [MOD('lint', 'failed', { issues: 1, details: ['a.js:3 unused variable'] })] })), /1 issue/);
-    assert.match(text(React.createElement(panels.ModuleRows, { modules: [MOD('lint', 'skipped', { skipped: 'the site did not answer' })] })), /the site did not answer NOT CHECKED/);
+    assert.match(text(React.createElement(panels.ModuleRows, { modules: [MOD('lint', 'skipped', { skipped: 'the site did not answer' })] })), /the site did not answer not checked/);
   });
 });
 
@@ -688,19 +694,19 @@ describe('clean is positive: the lines for each not-a-pass shape, and the crashe
   const rowText = (row) => text(React.createElement(panels.ModuleRows, { modules: [row] }));
   it('rendered: crashed string, crashed true with a real finding in details, crashed true with none', () => {
     const b = rowText(MOD('security', 'failed', { crashed: 'timed out', checks: 0, duration: 0 }));
-    assert.match(b, /Security timed out before finishing NOT CHECKED/);
+    assert.match(b, /Security timed out before finishing not checked/);
     const a = rowText(MOD('security', 'failed', { crashed: true, details: ['src/config.js:12: hardcoded API key'], checks: 0, duration: 0 }));
-    assert.match(a, /Security stopped with an internal error NOT CHECKED/);
+    assert.match(a, /Security stopped with an internal error not checked/);
     assert.doesNotMatch(a, /\btrue\b|hardcoded/, 'neither a boolean nor a finding is the reason');
     const c = rowText(MOD('security', 'failed', { crashed: true, checks: 0, duration: 0 }));
-    assert.match(c, /Security stopped with an internal error NOT CHECKED/);
+    assert.match(c, /Security stopped with an internal error not checked/);
     assert.doesNotMatch(c, /\btrue\b|: NOT/);
   });
 
-  it('rendered: a row with an unknown status is NOT CHECKED, a passed one is Passed, a failed one shows its issues', () => {
-    assert.match(rowText(MOD('security', 'weird')), /no result was reported NOT CHECKED/);
-    assert.match(rowText(MOD('security', 'error')), /NOT CHECKED/);
-    assert.match(rowText(MOD('security', 'passed', { checks: 0, duration: 0 })), /Passed/);
+  it('rendered: a row with an unknown status is NOT CHECKED, a passed one is passed, a failed one shows its issues', () => {
+    assert.match(rowText(MOD('security', 'weird')), /no result was reported not checked/);
+    assert.match(rowText(MOD('security', 'error')), /not checked/);
+    assert.match(rowText(MOD('security', 'passed', { checks: 0, duration: 0 })), /passed/);
     assert.match(rowText(MOD('security', 'failed', { issues: 3, details: ['a.js:1 x'] })), /3 issues/);
   });
 });
@@ -758,8 +764,8 @@ describe('a crashed row as the real runner and serialiser produce it', () => {
     const header = text(React.createElement(panels.ScanHeader, { cut, isComplete: true, isExpired: false, isFailed: false, delayed: false, loading: false, lookupError: null, queued: false, repo: 'https://github.com/a/b', notRun: [], notRunAll, clean, scanResult }));
     assert.match(header, /3 Issues Found \(partial scan\)/);
     const rows = text(React.createElement(panels.ModuleRows, { modules }));
-    assert.match(rows, /Warn Then Throw ran out of memory · 2 findings recorded before it stopped NOT CHECKED/);
-    assert.match(rows, /Crash Only stopped with an internal error NOT CHECKED/);
+    assert.match(rows, /Warn Then Throw ran out of memory · 2 findings recorded before it stopped not checked/);
+    assert.match(rows, /Crash Only stopped with an internal error not checked/);
     const findings = text(React.createElement(FindingsPanel, { modules, notChecked: notRunAll, incomplete: false }));
     assert.match(findings, /Errors\s*1/);
     assert.match(findings, /Warnings\s*2/);

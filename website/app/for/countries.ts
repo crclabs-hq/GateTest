@@ -14,6 +14,7 @@
  *     NOT "compliant with regulation X" — because the audit itself
  *     requires a human assessor.
  */
+import { TOTAL_MODULES } from "@/app/lib/module-count";
 export interface Country {
   /** URL-safe lowercase slug used at /for/<slug>. */
   slug: string;
@@ -27,10 +28,6 @@ export interface Country {
   regulationLink: string;
   /** Optional internal slug if a /regulation/<slug> page exists from the sibling agent. */
   regulationInternalSlug?: string;
-  /** 3-5 stack items the average dev there uses. */
-  popularStack: string[];
-  /** 2-3 hosting platforms popular in that market. */
-  popularHosts: string[];
   /** Optional factual one-line market-size note. Omit if we can't source it. */
   marketSize?: string;
   /** 1-2 sentence pitch tailored to the country. */
@@ -54,10 +51,8 @@ export const COUNTRIES: Country[] = [
     flag: "US",
     primaryRegulation: "HIPAA + CCPA + SOX + PCI-DSS",
     regulationLink: "https://www.hhs.gov/hipaa/for-professionals/security/index.html",
-    popularStack: ["Next.js", "TypeScript", "Postgres", "Stripe", "Vercel"],
-    popularHosts: ["Vercel", "AWS", "Cloudflare"],
     whyGateTestFits:
-      "US dev shops live inside four overlapping regimes — HIPAA for health, CCPA for consumer data, SOX for finance, PCI-DSS for cards. GateTest's 125 modules catch the technical findings each auditor looks for, in one scan, before code ships.",
+      `US dev shops live inside four overlapping regimes — HIPAA for health, CCPA for consumer data, SOX for finance, PCI-DSS for cards. GateTest's ${TOTAL_MODULES} modules catch the technical findings each auditor looks for, in one scan, before code ships.`,
     topThreeModules: ["secrets", "logPii", "dependencies"],
     complianceBullets: [
       {
@@ -98,7 +93,7 @@ export const COUNTRIES: Country[] = [
       },
     ],
     useCases: [
-      "Series A health-tech shipping a HIPAA-bound EHR integration on Vercel",
+      "Series A health-tech shipping a HIPAA-bound EHR integration on a managed hosting platform",
       "Fintech building card-present flows that need PCI-DSS technical evidence before SAQ-D",
       "Mid-market SaaS with a CCPA private-right-of-action exposure window",
     ],
@@ -114,10 +109,8 @@ export const COUNTRIES: Country[] = [
     flag: "UK",
     primaryRegulation: "UK GDPR + Cyber Essentials",
     regulationLink: "https://ico.org.uk/for-organisations/uk-gdpr-guidance-and-resources/",
-    popularStack: ["Node.js", "TypeScript", "Postgres", "Stripe", "Next.js"],
-    popularHosts: ["AWS London (eu-west-2)", "Vercel", "Cloudflare"],
     whyGateTestFits:
-      "UK GDPR and the NCSC's Cyber Essentials scheme set a high bar for software shipped to UK customers. GateTest's 125 modules surface the technical findings the ICO and Cyber Essentials assessors care about — secret hygiene, dependency safety, error swallowing, PII in logs.",
+      `UK GDPR and the NCSC's Cyber Essentials scheme set a high bar for software shipped to UK customers. GateTest's ${TOTAL_MODULES} modules surface the technical findings the ICO and Cyber Essentials assessors care about — secret hygiene, dependency safety, error swallowing, PII in logs.`,
     topThreeModules: ["logPii", "secrets", "webHeaders"],
     complianceBullets: [
       {
@@ -136,7 +129,7 @@ export const COUNTRIES: Country[] = [
         clause: "Cyber Essentials — secure configuration",
         module: "webHeaders",
         explanation:
-          "webHeaders reads next.config / vercel.json / netlify.toml / nginx.conf and flags CSP unsafe-eval, wildcard CORS with credentials, HSTS below 180 days, missing X-Content-Type-Options — the headers Cyber Essentials Plus testers actually check.",
+          "webHeaders reads next.config / hosting config files / netlify.toml / nginx.conf and flags CSP unsafe-eval, wildcard CORS with credentials, HSTS below 180 days, missing X-Content-Type-Options — the headers Cyber Essentials Plus testers actually check.",
       },
       {
         clause: "Cyber Essentials — software updates / patch management",
@@ -168,10 +161,8 @@ export const COUNTRIES: Country[] = [
     flag: "EU",
     primaryRegulation: "GDPR + NIS2 + DORA",
     regulationLink: "https://gdpr.eu/",
-    popularStack: ["Next.js", "TypeScript", "Postgres", "Stripe", "Node.js"],
-    popularHosts: ["Hetzner", "Vercel (eu region)", "AWS Frankfurt (eu-central-1)"], // retired-ok: Hetzner is a host customers use, not our retired box
     whyGateTestFits:
-      "GDPR is the floor. NIS2 widened the scope to thousands more 'essential' and 'important' entities in 2024. DORA hit financial entities in January 2025. GateTest's 125 modules cover the technical-control evidence each one asks for, without forcing a tool sprawl.",
+      `GDPR is the floor. NIS2 widened the scope to thousands more 'essential' and 'important' entities in 2024. DORA hit financial entities in January 2025. GateTest's ${TOTAL_MODULES} modules cover the technical-control evidence each one asks for, without forcing a tool sprawl.`,
     topThreeModules: ["logPii", "envVars", "secrets"],
     complianceBullets: [
       {
@@ -211,7 +202,7 @@ export const COUNTRIES: Country[] = [
       "Paris e-commerce shop needing CNIL-defensible technical controls",
     ],
     countryCaveats: [
-      "Data-residency in the EU is a host-level concern — Vercel, AWS and Cloudflare all offer EU-only regions; GateTest doesn't verify your deployment region.",
+      "Data-residency in the EU is a host-level concern — AWS, Cloudflare and most managed hosts offer EU-only regions; GateTest doesn't verify your deployment region.",
       "Member-state implementations of NIS2 differ on penalties and timelines; check your national transposition.",
     ],
     ogLocale: "en_GB",
@@ -222,10 +213,8 @@ export const COUNTRIES: Country[] = [
     flag: "AU",
     primaryRegulation: "Privacy Act 1988 + Essential Eight",
     regulationLink: "https://www.oaic.gov.au/privacy/australian-privacy-principles",
-    popularStack: ["Next.js", "TypeScript", "Postgres", "Stripe", "Node.js"],
-    popularHosts: ["AWS Sydney (ap-southeast-2)", "Vercel", "Cloudflare"],
     whyGateTestFits:
-      "The Privacy Act 1988 (as amended) and the ACSC Essential Eight together set the technical bar for Australian software. GateTest's 125 modules cover the secret-hygiene, dependency-safety, logging-discipline and configuration-hardening findings the OAIC and ACSC assessors look for.",
+      `The Privacy Act 1988 (as amended) and the ACSC Essential Eight together set the technical bar for Australian software. GateTest's ${TOTAL_MODULES} modules cover the secret-hygiene, dependency-safety, logging-discipline and configuration-hardening findings the OAIC and ACSC assessors look for.`,
     topThreeModules: ["secrets", "dependencies", "tlsSecurity"],
     complianceBullets: [
       {
@@ -276,8 +265,6 @@ export const COUNTRIES: Country[] = [
     flag: "NZ",
     primaryRegulation: "Privacy Act 2020 + NZISM",
     regulationLink: "https://www.privacy.org.nz/privacy-act-2020/",
-    popularStack: ["Next.js", "TypeScript", "Postgres", "Stripe", "Node.js"],
-    popularHosts: ["Cloudflare", "Vercel", "AWS Sydney (ap-southeast-2)"],
     whyGateTestFits:
       "GateTest is built in Aotearoa. The Privacy Act 2020 and the NZISM together set the technical baseline for any product holding NZ personal information. We catch the technical findings the OPC and NZISM assessors care about — and our home-market customers get the closest support loop.",
     topThreeModules: ["secrets", "logPii", "webHeaders"],
@@ -330,10 +317,8 @@ export const COUNTRIES: Country[] = [
     flag: "SG",
     primaryRegulation: "PDPA + IM8",
     regulationLink: "https://www.pdpc.gov.sg/overview-of-pdpa/the-legislation/personal-data-protection-act",
-    popularStack: ["Next.js", "TypeScript", "Postgres", "Stripe", "Node.js"],
-    popularHosts: ["AWS Singapore (ap-southeast-1)", "Vercel", "Cloudflare"],
     whyGateTestFits:
-      "The PDPA and the IM8 Instruction Manual together govern what Singapore software must do at the technical layer. GateTest's 125 modules catch the secret-hygiene, configuration-hardening, and dependency-safety findings the PDPC and IM8 assessors look for in one scan.",
+      `The PDPA and the IM8 Instruction Manual together govern what Singapore software must do at the technical layer. GateTest's ${TOTAL_MODULES} modules catch the secret-hygiene, configuration-hardening, and dependency-safety findings the PDPC and IM8 assessors look for in one scan.`,
     topThreeModules: ["secrets", "tlsSecurity", "dependencies"],
     complianceBullets: [
       {
@@ -384,10 +369,8 @@ export const COUNTRIES: Country[] = [
     flag: "CA",
     primaryRegulation: "PIPEDA + Bill C-26",
     regulationLink: "https://www.priv.gc.ca/en/privacy-topics/privacy-laws-in-canada/the-personal-information-protection-and-electronic-documents-act-pipeda/",
-    popularStack: ["Next.js", "TypeScript", "Postgres", "Stripe", "Node.js"],
-    popularHosts: ["Vercel", "AWS Canada (ca-central-1)", "Cloudflare"],
     whyGateTestFits:
-      "PIPEDA is the federal floor; Bill C-26 (the Critical Cyber Systems Protection Act) is layering critical-infrastructure obligations on top. GateTest's 125 modules cover the technical-control findings the OPC and CSE assessors look for under both regimes.",
+      `PIPEDA is the federal floor; Bill C-26 (the Critical Cyber Systems Protection Act) is layering critical-infrastructure obligations on top. GateTest's ${TOTAL_MODULES} modules cover the technical-control findings the OPC and CSE assessors look for under both regimes.`,
     topThreeModules: ["secrets", "logPii", "dependencies"],
     complianceBullets: [
       {

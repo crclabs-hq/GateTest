@@ -11,7 +11,8 @@
  * with the reason). An unreadable board is NEVER an empty green one.
  */
 
-const { readBoard } = require('./store');
+const { readBoard, readSiteBoard, readControl, CONTROL_SITE_LAST } = require('./store');
+const inventory = require('./inventory');
 
 async function readLastActions(sql) {
   const rows = await sql`
@@ -65,6 +66,24 @@ async function medicBoardView(sql, { now = new Date() } = {}) {
   }
 }
 
+/**
+ * The whole-site coverage (ADR-028): how many of the inventory's pages, routes and
+ * units hold a fresh verdict, how many are not checked and why, and what the last
+ * slice did (including a back-off). Three-state like the board: `ok`, or
+ * `not_checked` with the reason when the rows could not be read.
+ */
+async function siteCoverageView(sql, { now = new Date(), inv = inventory.loadInventory() } = {}) {
+  try {
+    const [rows, lastRaw] = await Promise.all([readSiteBoard(sql), readControl(sql, CONTROL_SITE_LAST)]);
+    let lastSlice = null;
+    try { lastSlice = lastRaw ? JSON.parse(lastRaw) : null; } catch { lastSlice = null; }
+    return { state: 'ok', ...inventory.coverage(inv, rows, now), lastSlice };
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    return { state: 'not_checked', reason: `the site coverage could not be read: ${reason}` };
+  }
+}
+
 /** "5m", "3h 10m", "2d 4h" — a compact age; null is "never". */
 function formatAge(ms) {
   if (ms == null) return 'never';
@@ -76,4 +95,4 @@ function formatAge(ms) {
   return `${Math.floor(h / 24)}d ${h % 24}h`;
 }
 
-module.exports = { medicBoardView, formatAge };
+module.exports = { medicBoardView, siteCoverageView, formatAge };

@@ -1,0 +1,26 @@
+/* The support launcher: the header's glass (.site-bar), not a solid accent disc.
+   Tokens only (tokens.css); the plate sits on --bar-base so no page text ghosts through. */
+.chat-launcher {
+  background-color: var(--bar-base);
+  background-image: var(--g-fill);
+  border: var(--g-line);
+  box-shadow: var(--g-shadow);
+  backdrop-filter: var(--g-blur);
+  -webkit-backdrop-filter: var(--g-blur);
+  color: var(--foreground);
+  min-width: 44px;
+  min-height: 44px;
+  gap: 0.5rem;
+}
+/* The unlayered box-shadow here beats Tailwind's ring utilities, so the focus ring is an outline. */
+.chat-launcher:focus-visible { outline: 3px solid var(--accent-light); outline-offset: 3px; }
+.chat-launcher:hover {
+  border-color: var(--accent);
+  box-shadow: var(--g-shadow), 0 0 22px -4px var(--accent);
+}
+.chat-launcher .chat-launcher-label { display: none; font-size: 0.9375rem; font-weight: 600; }
+@media (min-width: 640px) {
+  /* From 640px the plate is a pill (icon plus label); this unlayered rule wins over the w-/h- utilities. */
+  .chat-launcher { width: auto; height: 3rem; padding: 0 1.25rem 0 1rem; }
+  .chat-launcher .chat-launcher-label { display: inline; }
+}

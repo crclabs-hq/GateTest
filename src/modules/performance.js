@@ -16,6 +16,7 @@ const { writesRootAtEvaluation } = require('../core/pre-paint-guard');
 const { createCallerIndex } = require('../core/caller-index');
 const { isPartialTree } = require('../core/tree-coverage');
 const zlib = require('zlib');
+const { nextFirstLoad, notCheckedReason } = require('../core/next-build');
 
 // Every `[receiver.]addEventListener(` in `text`: { index, 1: receiver or undefined, end } where `end` is just past the `(`. Anchored on the
 // literal `addEventListener(` with the receiver chain read backwards: the optional-group regex it replaces
@@ -135,7 +136,45 @@ class PerformanceModule extends BaseModule {
     }
   }
 
+  // A Next.js app is judged per route from Next's own manifests (src/core/next-build.js), never as one summed bundle;
+  // a .next without BUILD_ID is a dev build and gets no size verdict. Returns true when it answered.
+  _checkNextBundle(projectRoot, thresholds, perfConfig, result) {
+    const next = nextFirstLoad(projectRoot);
+    if (next.state === 'none') return false;
+    const why = notCheckedReason(next);
+    if (next.state === 'dev' || next.routes.length === 0) {
+      for (const name of ['perf:bundle-js', 'perf:bundle-css']) {
+        result.addCheck(name, true, { severity: 'info', notChecked: true, message: `NOT CHECKED: ${why}` });
+      }
+      return true;
+    }
+    if (why) result.addCheck('perf:bundle-partial', true, { severity: 'info', notChecked: true, message: `NOT CHECKED: part of the build: ${why}` });
+    const budget = perfConfig.budget || {};
+    const judge = (kind, key, limit, label) => {
+      const top = next[key];
+      const unit = 'gzip';
+      const actual = `${(top[kind] / 1024).toFixed(1)}KB ${unit}`;
+      const name = `perf:bundle-${kind}`;
+      if (top[kind] > limit) {
+        result.addCheck(name, false, {
+          expected: `<= ${(limit / 1024).toFixed(0)}KB ${unit} first load on the heaviest route`,
+          actual,
+          message: `${label} first load of the heaviest route (\`${top.route}\`, ${top.router} router) exceeds budget`,
+          suggestion: 'Analyze bundle with "npx @next/bundle-analyzer" and split the route with dynamic import()',
+        });
+      } else {
+        result.addCheck(name, true, {
+          message: `${label} first load, heaviest route \`${top.route}\`: ${actual} / ${(limit / 1024).toFixed(0)}KB ${unit} (per route, ${next.routes.length} route(s))`,
+        });
+      }
+    };
+    judge('js', 'heaviestJs', budget.js || thresholds.maxBundleSizeJs, 'JS');
+    judge('css', 'heaviestCss', budget.css || thresholds.maxBundleSizeCss, 'CSS');
+    return true;
+  }
+
   _checkBundleSize(projectRoot, thresholds, perfConfig, result) {
+    if (this._checkNextBundle(projectRoot, thresholds, perfConfig, result)) return;
     const distDirs = ['dist', 'build', 'out', '.next', 'public'];
     let distDir = null;
 
