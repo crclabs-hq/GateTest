@@ -115,17 +115,43 @@ function splitArgs(src) {
   return out;
 }
 
-/** Is this Sprintf argument a name from the request, or a local assigned from one? */
+const ASSIGN_RE = /^\s*(?:var\s+)?([A-Za-z_][\w]*(?:\s*,\s*[A-Za-z_][\w]*)*)(?:\[[^\]]*\]|\.[\w]+)*\s*(?::=|=)(?!=)\s*(.+)$/;
+const DECODE_INTO_RE = /&\s*([A-Za-z_]\w*)/g;
+
+/**
+ * Names in the function around `ctx.index` that carry request data, to a
+ * fixpoint: a name assigned from a request marker, from an expression using a
+ * tainted name (any number of hops, through calls, concatenation, indexing and
+ * map/slice stores), or filled by a decode/bind of the request (`&req`).
+ */
+function taintedNames(ctx) {
+  let from = ctx.index;
+  while (from > 0 && ctx.index - from < 400 && !/^func\b/.test(ctx.maskedLines[from])) from -= 1;
+  const stmts = [];
+  for (let k = from; k <= ctx.index; k += 1) {
+    const line = ctx.rawLines[k];
+    const m = ASSIGN_RE.exec(line);
+    if (m) stmts.push({ lhs: m[1].split(',').map((x) => x.trim()), rhs: m[2] });
+    if (TAINT_RE.test(line)) for (const d of line.matchAll(DECODE_INTO_RE)) stmts.push({ lhs: [d[1]], rhs: line });
+  }
+  const tainted = new Set();
+  const uses = (text) => TAINT_RE.test(text) || (text.match(/[A-Za-z_]\w*/g) || []).some((t) => tainted.has(t));
+  for (let pass = 0; pass < 12; pass += 1) {
+    let grew = false;
+    for (const { lhs, rhs } of stmts) {
+      if (!uses(rhs)) continue;
+      for (const n of lhs) if (!tainted.has(n)) { tainted.add(n); grew = true; }
+    }
+    if (!grew) break;
+  }
+  return { tainted, uses };
+}
+
+/** Is this Sprintf argument a name from the request, directly or through any chain of local assignments? */
 function argIsTainted(ctx, arg) {
   if (TAINT_RE.test(arg)) return true;
-  if (!/^[A-Za-z_]\w*$/.test(arg)) return false;
-  const assign = new RegExp(`(?:^|[\\s,(])${arg}\\s*(?::=|=)\\s*(.+)$`);
-  for (let k = ctx.index; k >= 0 && k > ctx.index - 60; k -= 1) {
-    if (k < ctx.index && /^func\b/.test(ctx.maskedLines[k])) break;
-    const m = assign.exec(k === ctx.index ? '' : ctx.rawLines[k]);
-    if (m && TAINT_RE.test(m[1])) return true;
-  }
-  return false;
+  if (!ctx.taintCache || ctx.taintCache.index !== ctx.index || ctx.taintCache.lines !== ctx.rawLines) ctx.taintCache = { index: ctx.index, lines: ctx.rawLines, value: taintedNames(ctx) };
+  return ctx.taintCache.value.uses(arg);
 }
 
 /**

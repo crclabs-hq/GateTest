@@ -634,3 +634,53 @@ describe('perf:event-cleanup — GT-F.263 review: an alias of a page-lifetime ta
     assert.deepStrictEqual(run({ 'src/t.js': src, ...caller }), []);
   });
 });
+
+describe('perf:event-cleanup — GT-F.263 review round 2: reassigned receivers, loop targets, refs, callers that pass a global', () => {
+  const three = (r) => [`  ${r}.addEventListener('a', x);`, `  ${r}.addEventListener('b', y);`, `  ${r}.addEventListener('c', z);`].join('\n');
+  const caller = { 'src/caller.js': "import { init } from './t.js'; document.addEventListener('turbo:load', () => init());" };
+  const t = (src, files = caller) => run({ 'src/t.js': src, ...files });
+  const FIRES = ['perf:event-cleanup:src/t.js'];
+
+  it('FIRE: a parameter the body reassigns to document.body', () => {
+    assert.deepStrictEqual(t(`export function init(el) {\n  el = document.body;\n${three('el')}\n}`), FIRES);
+  });
+  it('QUIET pair: a parameter reassigned to a queried element', () => {
+    assert.deepStrictEqual(t(`export function init(el) {\n  el = document.querySelector('.panel');\n${three('el')}\n}`), []);
+  });
+  it('FIRE: a parameter reassigned to window in one branch', () => {
+    assert.deepStrictEqual(t(`export function init(el) {\n  if (!el) el = window;\n${three('el')}\n}`), FIRES);
+  });
+  it('FIRE: for (const t of [window, document])', () => {
+    assert.deepStrictEqual(t(`export function init() {\n  for (const t of [window, document]) {\n${three('t')}\n  }\n}`), FIRES);
+  });
+  it('FIRE: for (const t of targets) where targets is unknown', () => {
+    assert.deepStrictEqual(t(`export function init() {\n  for (const t of targets) {\n${three('t')}\n  }\n}`), FIRES);
+  });
+  it('QUIET pair: for (const el of document.querySelectorAll(...)) and a const bound to it', () => {
+    assert.deepStrictEqual(t(`export function init() {\n  for (const el of document.querySelectorAll('.b')) {\n${three('el')}\n  }\n}`), []);
+    assert.deepStrictEqual(t(`export function init() {\n  const els = document.querySelectorAll('.b');\n  for (const el of els) {\n${three('el')}\n  }\n}`), []);
+  });
+  it('FIRE: `store.current` is not a ref', () => {
+    assert.deepStrictEqual(t(`export function init() {\n  const w = store.current;\n${three('w')}\n}`), FIRES);
+  });
+  it('FIRE: a useRef that holds document.body', () => {
+    assert.deepStrictEqual(t(`import { useRef, useEffect } from 'react';\nexport function P() {\n  const r = useRef(document.body);\n  useEffect(() => {\n    const n = r.current;\n${three('n')}\n  }, []);\n}`), FIRES);
+  });
+  it('QUIET pair: a useRef(null) node', () => {
+    assert.deepStrictEqual(t(`import { useRef, useEffect } from 'react';\nexport function P() {\n  const r = useRef(null);\n  useEffect(() => {\n    const n = r.current;\n${three('n')}\n  }, []);\n}`), []);
+  });
+  const el3 = `export function init(el) {\n${three('el')}\n}`;
+  it('FIRE: init(el) called with document.body from a turbo:load handler', () => {
+    assert.deepStrictEqual(t(el3, { 'src/caller.js': "import { init } from './t.js'; document.addEventListener('turbo:load', () => init(document.body));" }), FIRES);
+  });
+  it('FIRE: init(el) called with window', () => {
+    assert.deepStrictEqual(t(el3, { 'src/caller.js': "import { init } from './t.js'; window.addEventListener('load', () => init(window));" }), FIRES);
+  });
+  it('QUIET pair: init(el) called only with a queried element', () => {
+    assert.deepStrictEqual(t(el3, { 'src/caller.js': "import { init } from './t.js'; document.addEventListener('turbo:load', () => init(document.querySelector('.panel')));" }), []);
+  });
+  it('QUIET pair: a name only a comment or a string passes a global to', () => {
+    assert.deepStrictEqual(t(el3, { 'src/caller.js': "import { init } from './t.js';\n// init(document.body)\nconst s = 'init(window)';\ndocument.addEventListener('turbo:load', () => init(document.querySelector('.p')));" }), []);
+  });
+});
+

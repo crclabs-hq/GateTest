@@ -83,4 +83,27 @@ describe('go:sql-sprintf — a bound query naming its table is a warning, a valu
       assert.deepStrictEqual(sev(body), { 'sql-sprintf': 'error' });
     });
   }
+
+  // GT-F.263 review round 2: taint is transitive (fixpoint) through calls, concatenation, indexing and map stores.
+  const Q = (a) => `\tdb.Query(fmt.Sprintf("SELECT * FROM %s WHERE id=?", ${a}), id)`;
+  const chains = {
+    'two hops (b := a; c := b)': `\ta := r.URL.Query().Get("t")\n\tb := a\n\tc := b\n${Q('c')}`,
+    'five hops': `\ta := r.FormValue("t")\n\tb := a\n\tc := b\n\td := c\n\te := d\n\tf := e\n${Q('f')}`,
+    'concatenation': `\ta := r.URL.Query().Get("t")\n\tb := "x_" + a\n${Q('b')}`,
+    'a call (strings.TrimSpace)': `\ta := r.FormValue("t")\n\tb := strings.TrimSpace(a)\n${Q('b')}`,
+    'mux.Vars local, then an index': `\tv := mux.Vars(r)\n${Q('v["t"]')}`,
+    'a map literal built from it': `\tv := mux.Vars(r)\n\tm := map[string]string{"t": v["t"]}\n${Q('m["t"]')}`,
+    'a map store (m["t"] = ...)': `\tm := map[string]string{}\n\tm["t"] = mux.Vars(r)["t"]\n${Q('m["t"]')}`,
+    'a struct filled by a decode of the body': `\tvar q Req\n\tjson.NewDecoder(r.Body).Decode(&q)\n${Q('q.Table')}`,
+  };
+  for (const [label, body] of Object.entries(chains)) {
+    it(`FIRE: taint through ${label} stays an error`, () => {
+      assert.deepStrictEqual(sev(body), { 'sql-sprintf': 'error' });
+    });
+  }
+  it('QUIET pair: the same chains from the code\'s own constant are only a warning', () => {
+    for (const body of [`\ta := "users"\n\tb := a\n\tc := b\n${Q('c')}`, `\ta := tableFor(kind)\n\tb := "x_" + a\n${Q('b')}`, `\tm := map[string]string{"t": "users"}\n${Q('m["t"]')}`]) {
+      assert.deepStrictEqual(sev(body), { 'sql-sprintf-identifier': 'warning' });
+    }
+  });
 });

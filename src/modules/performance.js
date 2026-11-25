@@ -10,10 +10,10 @@ const fs = require('fs');
 const path = require('path');
 const { repoRelative } = require('../core/repo-path');
 const { maskSource } = require('../core/source-strip');
-const { createLifetimeOracle, createReceiverResolver } = require('../core/listener-lifetime');
-const { matchForward, matchBackward, insideLoop } = require('../core/js-functions');
+const { createLifetimeOracle, createReceiverResolver, kindOfExpr: kindOfExprPublic } = require('../core/listener-lifetime');
+const { matchForward, matchBackward, insideLoop, rawArg } = require('../core/js-functions');
 const { writesRootAtEvaluation } = require('../core/pre-paint-guard');
-const { createCallerIndex } = require('../core/caller-index');
+const { createCallerIndex, readProjectTexts } = require('../core/caller-index');
 const { isPartialTree } = require('../core/tree-coverage');
 const zlib = require('zlib');
 const { nextFirstLoad, notCheckedReason } = require('../core/next-build');
@@ -429,6 +429,7 @@ class PerformanceModule extends BaseModule {
     // and top-level files (/website/app/lib/multi-file-refactor.js).
     const SCANNER_PATH_RE = /(?:^|\/)(?:src\/modules|src\/core|website\/app\/lib\/scan-modules|website\/app\/lib\/multi-file-refactor(?:\.[a-z]+)?|website\/app\/for|tests|integrations\/infra)(?:\/|$)/;
     const isExternallyReferenced = this._externalReferenceIndex(projectRoot);
+    const callerPassesGlobal = this._callerArgIndex(projectRoot);
     for (const file of this._within(jsFiles)) {
       const relPath = repoRelative(projectRoot, file);
       const normalised = relPath.replace(/\\/g, '/');
@@ -451,6 +452,7 @@ class PerformanceModule extends BaseModule {
       const addCount = (this._isServiceWorker(content) || isWorkerScript(content, raw)) ? 0 : this._leakyListenerCount(content, {
         raw,
         isExternallyReferenced: (name) => isExternallyReferenced(name, file),
+        callerPassesGlobal: (fn, n) => callerPassesGlobal(fn, n, file),
       });
       const removeCount = (content.match(/removeEventListener\s*\(/g) || []).length;
 
@@ -710,7 +712,7 @@ class PerformanceModule extends BaseModule {
       return new RegExp(`(?:\\b(?:const|let|var)\\s+|(?<![\\w$.]))${n}\\s*(?::[^=;]+)?=\\s*document\\s*\\.\\s*createElement(?:NS)?\\s*\\(`).test(scope);
     };
 
-    const receivers = createReceiverResolver(content, raw, lifetime);
+    const receivers = createReceiverResolver(content, raw, lifetime, { callerPassesGlobal: ctx.callerPassesGlobal });
     // A Worker built at module level exists once for the page; one built inside
     // a function that can re-run is a new worker (and new listeners) per call.
     const isModuleWorker = (receiver) => {
@@ -754,6 +756,39 @@ class PerformanceModule extends BaseModule {
       if (onElement) elementCount++; else count++;
     }
     return count > 0 ? count + elementCount : 0;
+  }
+
+  /**
+   * Does any non-test file call this function with a page-lifetime target
+   * (`init(document.body)`, `init(window)`) as the argument that becomes its
+   * parameter? Then a listener on that parameter is a listener on the page.
+   * Reads the same project texts as the caller index; blind or unreadable
+   * means it cannot be ruled out, so the answer is yes.
+   */
+  _callerArgIndex(projectRoot) {
+    let texts = null;
+    const answers = new Map();
+    return (fn, argIndex, fromFile) => {
+      const names = [fn.name, fn.declName, fn.methodName].filter(Boolean);
+      if (!names.length) return false;
+      const key = `${names[0]}\0${argIndex}\0${fromFile}`;
+      if (answers.has(key)) return answers.get(key);
+      if (!texts) texts = readProjectTexts(projectRoot, (rel) => this._isTestPath(rel), { incomplete: isPartialTree(this._cfg) });
+      let hit = texts.blind;
+      for (const src of texts.sources) {
+        if (hit) break;
+        const text = JS_SOURCE_EXTS.includes(path.extname(src.file)) ? maskSource(src.text, src.rel) : src.text;
+        for (const name of names) {
+          const re = new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}\\s*\\(`, 'g');
+          for (let m = re.exec(text); m && !hit; m = re.exec(text)) {
+            const arg = rawArg(text, src.text.length === text.length ? src.text : text, m.index + m[0].length - 1, argIndex);
+            if (arg && kindOfExprPublic(arg) === 'global') hit = true;
+          }
+        }
+      }
+      answers.set(key, hit);
+      return hit;
+    };
   }
 
   /** See src/core/caller-index.js. */

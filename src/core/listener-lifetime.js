@@ -417,8 +417,22 @@ function kindOfExpr(expr) {
   const e = normaliseExpr(expr);
   if (GLOBAL_EXPR_RE.test(e) || GLOBAL_API_RE.test(e) || MEDIA_RE.test(e) || OWNER_RE.test(e) || GLOBAL_LOOKUP_RE.test(e)) return 'global';
   if (/^(?:await\s+)?new\b/.test(e)) return 'new';
-  if (ELEMENT_CALL_RE.test(e) || /\.current$/.test(e)) return 'element';
+  if (ELEMENT_CALL_RE.test(e)) return 'element';
   return null;
+}
+
+/** Top-level comma split of a short expression list. */
+function splitTop(src) {
+  const out = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of src) {
+    if ('([{'.includes(ch)) depth++;
+    else if (')]}'.includes(ch)) depth--;
+    if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; } else cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
 }
 
 /**
@@ -426,7 +440,7 @@ function kindOfExpr(expr) {
  * @param {string} raw    the same source, unmasked
  * @param {object} oracle the createLifetimeOracle() of the same text
  */
-function createReceiverResolver(masked, raw, oracle) {
+function createReceiverResolver(masked, raw, oracle, hooks = {}) {
   const text = raw.length === masked.length ? raw : masked;
   const sliceRaw = (a, b) => text.slice(a, b);
 
@@ -459,18 +473,34 @@ function createReceiverResolver(masked, raw, oracle) {
     return m ? sliceRaw(fn.head + m.index + m[0].length - m[1].length, fn.head + m.index + m[0].length).trim() : null;
   };
 
-  /** `{ kind }` or `{ text }` for a plain identifier used inside the function at `idx`; null when no local binding. */
+  /**
+   * What a plain identifier used inside the function at `idx` is bound to:
+   * `{ kind }` (resolved), `{ texts }` (every expression assigned to it before
+   * `idx`: its declaration and any later `name = …`), or null when it is no
+   * local binding. A reassigned parameter or local resolves through ALL of
+   * its values.
+   */
   function binding(name, idx) {
     for (let fn = oracle.enclosingFunction(idx); fn; fn = oracle.enclosingFunction(fn.head)) {
-      if (fn.params.includes(name)) {
-        const dflt = paramDefault(fn, name);
-        return dflt ? { text: dflt } : { kind: 'element' };
+      const scope = masked.slice(fn.bodyStart, idx);
+      const assigned = [];
+      for (const a of scope.matchAll(new RegExp(`(?<![\\w$.])${esc(name)}\\s*=(?![=>])\\s*([^;\\n]+)`, 'g'))) {
+        assigned.push(sliceRaw(fn.bodyStart + a.index + a[0].length - a[1].length, fn.bodyStart + a.index + a[0].length).trim());
       }
-      const scopeStart = fn.bodyStart;
-      const scope = masked.slice(scopeStart, idx);
-      if (new RegExp(`\\bfor\\s*(?:await\\s*)?\\(\\s*(?:const|let|var)\\s+${esc(name)}\\s+(?:of|in)\\b`).test(scope)) return { kind: 'element' };
-      const d = new RegExp(`\\b(?:const|let|var)\\s+${esc(name)}\\b(?:\\s*:[^=;]+)?\\s*=[ \\t]*(?![ \\t=])([^;\\n]+)`).exec(scope);
-      if (d) return { text: sliceRaw(scopeStart + d.index + d[0].length - d[1].length, scopeStart + d.index + d[0].length) };
+      if (fn.params.includes(name)) {
+        const n = fn.params.indexOf(name);
+        if (hooks.callerPassesGlobal && hooks.callerPassesGlobal(fn, n)) return { kind: 'global' };
+        const dflt = paramDefault(fn, name);
+        return { texts: [dflt || null, ...assigned].map((t) => t || '\u0000element') };
+      }
+      const loop = new RegExp(`\\bfor\\s*(?:await\\s*)?\\(\\s*(?:const|let|var)\\s+${esc(name)}\\s+(?:of|in)\\s+([^)]+)\\)`).exec(scope);
+      if (loop) return { texts: [`\u0000iter ${sliceRaw(fn.bodyStart + loop.index + loop[0].length - loop[1].length - 1, fn.bodyStart + loop.index + loop[0].length - 1).trim()}`] };
+      if (new RegExp(`\\b(?:const|let|var)\\s+${esc(name)}\\b`).test(scope)) {
+        const d = new RegExp(`\\b(?:const|let|var)\\s+${esc(name)}\\b(?:\\s*:[^=;]+)?\\s*=[ \\t]*(?![ \\t=])([^;\\n]+)`).exec(scope);
+        const texts = d ? [sliceRaw(fn.bodyStart + d.index + d[0].length - d[1].length, fn.bodyStart + d.index + d[0].length).trim()] : [];
+        // a declaration without a value, or filled later: only the assignments say what it is
+        return { texts: [...texts, ...assigned.filter((t) => !texts.includes(t))] };
+      }
     }
     return null;
   }
@@ -489,12 +519,33 @@ function createReceiverResolver(masked, raw, oracle) {
     return any ? kind : 'element'; // a typed field never assigned here is assigned elsewhere from what the class was handed
   }
 
+  const REF_RE = /^(?:React\.)?(?:useRef|createRef)\s*(?:<[^>]*>)?\s*\(\s*([^)]*)\)/;
+
+  /** Combine the kinds of several values: any global wins, any unknown makes it unknown, else element. */
+  function combine(kinds) {
+    if (kinds.includes('global')) return 'global';
+    if (kinds.includes('new')) return 'new';
+    if (!kinds.length || kinds.some((k) => k !== 'element')) return null;
+    return 'element';
+  }
+
   function resolveText(expr, idx, depth = 0) {
+    if (expr === '\u0000element') return 'element';
+    if (depth > 6) return null;
+    // `for (const t of ITER)`: an element only when every item of ITER is one.
+    if (expr.startsWith('\u0000iter ')) {
+      const it = normaliseExpr(expr.slice(6));
+      if (it.startsWith('[') && matchForward(it, 0) === it.length - 1) {
+        const items = splitTop(it.slice(1, -1));
+        return combine(items.map((x) => resolveText(x, idx, depth + 1)));
+      }
+      return resolveText(it, idx, depth + 1);
+    }
     const e = normaliseExpr(expr);
     const direct = kindOfExpr(e);
     if (direct) return direct;
     const m = /^([A-Za-z_$][\w$]*)((?:\.[\w$]+)*)$/.exec(e);
-    if (!m || depth > 3) return null;
+    if (!m) return null;
     const [, root, rest] = m;
     if (root === 'this') {
       const prop = /^\.([\w$]+)/.exec(rest);
@@ -502,11 +553,19 @@ function createReceiverResolver(masked, raw, oracle) {
     }
     const b = binding(root, idx);
     if (!b) return null;
-    if (b.text) return resolveText(b.text + rest, idx, depth + 1);
-    return b.kind;
+    if (b.kind) return b.kind;
+    // `ref.current` is an element only when `ref` is a useRef/createRef holding one (or nothing yet).
+    if (rest === '.current') {
+      return combine(b.texts.map((t) => {
+        const r = REF_RE.exec(t);
+        if (!r) return null;
+        return r[1].trim() && r[1].trim() !== 'null' && r[1].trim() !== 'undefined' ? (kindOfExpr(r[1]) === 'global' ? 'global' : 'element') : 'element';
+      }));
+    }
+    return combine(b.texts.map((t) => (t.startsWith('\u0000') ? resolveText(t, idx, depth + 1) : resolveText(t + rest, idx, depth + 1))));
   }
 
   return { exprBefore, resolve: (expr, idx) => resolveText(expr, idx) };
 }
 
-module.exports = { createLifetimeOracle, createReceiverResolver };
+module.exports = { createLifetimeOracle, createReceiverResolver, kindOfExpr };
