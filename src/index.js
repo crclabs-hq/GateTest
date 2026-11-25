@@ -199,6 +199,15 @@ class GateTest {
     }));
   }
 
+  /** Cut the run in flight short (SIGTERM / SIGINT): the report is still written, the rest is not checked. */
+  interrupt(signal) {
+    this._interruptedBy = this._interruptedBy || signal || 'SIGTERM';
+    if (this._runner) this._runner.interrupt(this._interruptedBy);
+  }
+
+  /** The signal that interrupted this run, or null. */
+  interruptedBy() { return this._interruptedBy || null; }
+
   async _run(moduleNames, runOpts = {}) {
     const runner = new GateTestRunner(this.config, {
       ...this.options,
@@ -211,6 +220,9 @@ class GateTest {
       moduleName: runOpts.module || null,
       requestedModules: runOpts.requested || null,
     });
+
+    this._runner = runner;
+    if (this._interruptedBy) runner.interrupt(this._interruptedBy);
 
     // Register modules
     // Only the modules this run names are required (GT-F.106): the rest stay
