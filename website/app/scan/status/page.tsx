@@ -11,7 +11,6 @@ import ForensicFindingsTable, { forensicRowsFromModules } from "@/app/components
 import { isForensicModule } from "@/app/lib/forensic-scan";
 import { ScanFeedback } from "@/app/components/ScanFeedback";
 import LiveScanTerminal from "@/app/components/LiveScanTerminal";
-import REGISTRY_MODULES from "@/app/lib/mcp-remote-modules.json";
 import { extractIssuesFromModules, type UnparseableIssue } from "@/app/lib/issue-extractor";
 import { tierPrice } from "@/app/lib/format-price";
 import { HOSTED_FULL_SCAN_MODULES } from "@/app/lib/module-count";
@@ -40,7 +39,8 @@ import NewScanLink from "@/app/components/NewScanLink";
 import { FixAuthPanel } from "./FixAuthPanel";
 import { UpgradeCards } from "./UpgradeCards";
 import { ReportNote } from "@/app/components/report/VerdictHero";
-import { ProgressBar, ResultSummary } from "./ScanResultPanels";
+import { ResultSummary } from "./ScanResultPanels";
+import { PendingModules } from "./PendingModules";
 import { LookupFailed, ModuleRows, ScanHeader, ScanNotFound, WaitPanel } from "./ScanStatusPanels";
 import { EndStatePanels, FixResultPanel } from "./ScanStatusOutcomes";
 import "@/app/components/panel/panel.css";
@@ -65,11 +65,6 @@ export default function ScanStatus() {
   const [pollTick, setPollTick] = useState(0);
   useEffect(() => { setHydrated(true); }, []);
   const [elapsed, setElapsed] = useState(0);
-  // The estimate shown while THIS page runs the scan (startRun): the engine reports every module together when it
-  // finishes, so the rows are labelled estimates and never wear the pass mark. A scan the server reports as queued or
-  // running shows the wait panel instead, with no percentage.
-  const [animModules, setAnimModules] = useState<ModuleResult[]>([]);
-  const [animIndex, setAnimIndex] = useState(0);
   const [fixing, setFixing] = useState(false);
   const [fixResult, setFixResult] = useState<FixResult | null>(null);
   const [fixError, setFixError] = useState("");
@@ -180,32 +175,6 @@ export default function ScanStatus() {
   }, [paramsRead, params.id, pollTick]);
 
   const formatTime = formatDuration;
-  const estimating = startRun && !scanResult && Boolean(params.repo);
-
-  // The in-progress module grid comes from the REAL registry (the hosted MCP manifest is generated from src/core/registry.js).
-  useEffect(() => {
-    if (!params.tier) return;
-    const names = params.tier === "quick"
-      ? ["syntax", "lint", "secrets", "codeQuality"]
-      : (REGISTRY_MODULES.modules as Array<{ name: string }>).map((m) => m.name);
-    setAnimModules(names.map((n) => ({ name: n, status: "pending" as const, checks: 0, issues: 0, duration: 0 })));
-  }, [params.tier]);
-
-  // Walk the estimate while this page's own run is in flight. Progress only: checks and duration stay 0 until the real
-  // result arrives, and no row reads as passed (ModuleRows draws estimate rows as "result pending").
-  useEffect(() => {
-    if (!estimating || animModules.length === 0) return;
-    const t = setInterval(() => {
-      setAnimIndex((prev) => {
-        const next = prev + 1;
-        if (next >= animModules.length) return prev;
-        setAnimModules((mods) => mods.map((m, i) => ({ ...m, status: i < next ? "passed" : i === next ? "running" : "pending" })));
-        return next;
-      });
-    }, 1200);
-    return () => clearInterval(t);
-  }, [estimating, animModules.length]);
-
   async function runFix() {
     if (!scanResult || !params.repo) return;
     const { fixable: issues } = extractIssuesFromModules(scanResult.modules);
@@ -337,7 +306,6 @@ export default function ScanStatus() {
   const fixTier = params.tier === "scan_fix" || params.tier === "nuclear";
   const totalIssues = scanResult?.totalIssues || 0;
   const waitPhase = wait ? wait.phase : "starting";
-  const displayProgress = scanResult ? 100 : Math.min(Math.round((animIndex / Math.max(animModules.length, 1)) * 95) + 5, 95);
   const delayed = isDelayed(wait?.phase ?? null, wait?.ageSeconds);
   if (noScan && !scanResult) return <ScanNotFound />;
 
@@ -351,12 +319,11 @@ export default function ScanStatus() {
         )}
 
         {/* Not finished — only what the server reported, never an invented percentage or module list */}
-        {busy && !estimating && (
-          <WaitPanel phase={waitPhase} ageSeconds={wait ? wait.ageSeconds : null} elapsed={elapsed} tier={params.tier} />
-        )}
-
-        {estimating && (
-          <ProgressBar loading={loading} scanResult={scanResult} animIndex={animIndex} animModules={animModules} displayProgress={displayProgress} scanning={estimating} isComplete={isComplete} isFailed={isFailed} elapsed={elapsed} formatTime={(sec) => formatDuration(sec * 1000)} />
+        {busy && (
+          <>
+            <WaitPanel phase={waitPhase} ageSeconds={wait ? wait.ageSeconds : null} elapsed={elapsed} tier={params.tier} />
+            <PendingModules tier={params.tier} />
+          </>
         )}
 
         {/* The run this page started: one POST /api/scan/run, made by the terminal */}
@@ -375,8 +342,7 @@ export default function ScanStatus() {
           </div>
         )}
 
-        {/* Module list — estimate rows while this page's run is in flight, then only rows the engine really reported */}
-        {estimating && animModules.length > 0 && <ModuleRows modules={animModules} estimate />}
+        {/* Module list — only rows the engine really reported */}
         {scanResult && scanResult.modules.length > 0 && !isFailed && !isExpired && <ModuleRows modules={scanResult.modules} />}
 
         {/* Completion section */}

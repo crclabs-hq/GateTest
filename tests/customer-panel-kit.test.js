@@ -75,11 +75,11 @@ describe('customer panel: every state is drawn and says what it is', () => {
     assert.doesNotMatch(read('dashboard/page.tsx'), /"—"/);
     assert.doesNotMatch(read('components/UsageMeter.tsx'), /"—"/);
   });
-  it('the scan page: the estimate rows never wear the pass orb, and a failed or finished run shows no progress bar', () => {
+  it('the scan page: a run in flight lists its modules as "result pending" and shows no progress bar, percentage or timer', () => {
     const rows = read('scan/status/ScanStatusPanels.tsx');
-    assert.match(rows, /if \(mod\.status === "passed"\) return \{ glyph: "notChecked", word: "result pending" \}/);
-    const bar = read('scan/status/ScanResultPanels.tsx');
-    assert.match(bar, /if \(loading \|\| isFailed \|\| isComplete \|\| scanResult\?\.status === "expired"\) return null;/);
+    assert.match(rows, /if \(pending\) return \{ glyph: "queued", word: "result pending" \}/);
+    assert.doesNotMatch(read('scan/status/ScanResultPanels.tsx'), /ProgressBar|rp-progress|displayProgress/);
+    assert.doesNotMatch(read('scan/status/page.tsx'), /displayProgress|animIndex|setInterval\([^)]*95/);
   });
   it('loading and pending cards are polite status regions; error and failed cards are alerts', () => {
     const kit = read('components/panel/PanelParts.tsx');

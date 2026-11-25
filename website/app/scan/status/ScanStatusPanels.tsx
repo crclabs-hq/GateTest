@@ -15,61 +15,57 @@ import { tierScopeLine } from "@/app/lib/scan-outcome";
 import NewScanLink from "@/app/components/NewScanLink";
 import { formatAge, formatDuration, headlineOf, isDelayed, NOT_RUN_LISTED, notRunReason, ranCount, recordedBeforeStop, repoSlugOf, type ModuleResult, type ScanParams, type ScanPhase, type ScanResult } from "./scan-state";
 
-/** The mark and word for one module row. A row from the start-up animation is an estimate: it is never a pass. */
-function rowMark(mod: ModuleResult, estimate: boolean): { glyph: GlyphState; word: string } {
-  if (estimate) {
-    if (mod.status === "running") return { glyph: "running", word: "running" };
-    if (mod.status === "passed") return { glyph: "notChecked", word: "result pending" };
-    return { glyph: "queued", word: "queued" };
-  }
+/** The mark and word for one module row. A module whose result is not in yet is pending: never a pass, never a time-driven state. */
+function rowMark(mod: ModuleResult, pending: boolean): { glyph: GlyphState; word: string } {
+  if (pending) return { glyph: "queued", word: "result pending" };
   if (mod.status === "passed") return { glyph: "pass", word: "passed" };
   if (mod.status === "failed") return { glyph: "blocking", word: `${mod.issues} issue${mod.issues === 1 ? "" : "s"}` };
   return { glyph: "notChecked", word: "not checked" };
 }
 
 /**
- * One ruled row per module in one glass card. While this page runs the scan (`estimate`) the rows walk a timer,
- * so none of them wears the pass orb; once the result is in, each row is the engine's own answer: passed, found
+ * One ruled row per module in one glass card. Before the engine answers (`pending`) every row reads "result pending":
+ * nothing is timed or animated, so none of them wears the pass orb; once the result is in, each row is the engine's own answer: passed, found
  * and not checked are drawn differently by shape as well as colour, and a module that did not run (skipped,
  * crashed, or a status this page does not know) is "not checked" with its reason, never a pass and never "0 issues".
  */
-export function ModuleRows({ modules, estimate = false }: { modules: ModuleResult[]; estimate?: boolean }) {
+export function ModuleRows({ modules, pending = false }: { modules: ModuleResult[]; pending?: boolean }) {
   if (modules.length === 0) return null;
   return (
-    <section className="glass-card rp-card mb-8" aria-label={estimate ? "Modules in this run" : "Checks that ran"} data-scanning-modules={estimate ? "" : undefined}>
-      <div className="rp-tw" tabIndex={0} role="region" aria-label={estimate ? "Modules in this run, scrollable" : "Check results, scrollable"} style={{ marginTop: 0, maxHeight: estimate ? 420 : undefined, overflowY: estimate ? "auto" : undefined }}>
+    <section className="glass-card rp-card mb-8" aria-label={pending ? "Modules in this run" : "Checks that ran"} data-scanning-modules={pending ? "" : undefined}>
+      <div className="rp-tw" tabIndex={0} role="region" aria-label={pending ? "Modules in this run, scrollable" : "Check results, scrollable"} style={{ marginTop: 0, maxHeight: pending ? 420 : undefined, overflowY: pending ? "auto" : undefined }}>
         <table className="rp-table">
           <thead>
             <tr>
               <th scope="col">Module</th>
-              <th scope="col">{estimate ? "Estimate" : "Result"}</th>
-              {!estimate && <th scope="col" className="num">Checks</th>}
-              {!estimate && <th scope="col" className="num">Time</th>}
+              <th scope="col">{pending ? "Result" : "Result"}</th>
+              {!pending && <th scope="col" className="num">Checks</th>}
+              {!pending && <th scope="col" className="num">Time</th>}
             </tr>
           </thead>
           <tbody>
             {modules.map((row) => {
               // A module stamped `crashed` threw or timed out: it did not run to completion, whatever status it carries.
-              const crashed = !estimate && (row as { crashed?: unknown }).crashed;
-              const gaveResult = !crashed && (estimate || row.status === "passed" || row.status === "failed" || row.status === "skipped");
+              const crashed = !pending && (row as { crashed?: unknown }).crashed;
+              const gaveResult = !crashed && (pending || row.status === "passed" || row.status === "failed" || row.status === "skipped");
               const mod: ModuleResult = gaveResult ? row : { ...row, status: "skipped", skipped: (crashed ? customerCrash(crashed) : notRunReason(row)) + recordedBeforeStop(row) };
-              const mark = rowMark(mod, estimate);
+              const mark = rowMark(mod, pending);
               return (
                 <tr key={mod.name} data-module={mod.name}>
                   <th scope="row">
                     {moduleLabel(mod.name)}
-                    {!estimate && mod.status === "failed" && mod.details && mod.details.length > 0 && (
+                    {!pending && mod.status === "failed" && mod.details && mod.details.length > 0 && (
                       <span className="rp-sub-row">
                         {mod.details.map((d, i) => <span key={i} style={{ display: "block" }}>{customerDetail(d)}</span>)}
                       </span>
                     )}
-                    {!estimate && mod.status === "skipped" && mod.skipped && (
+                    {!pending && mod.status === "skipped" && mod.skipped && (
                       <span className="rp-sub-row">{gaveResult ? customerReason(mod.skipped, mod.name) : mod.skipped}</span>
                     )}
                   </th>
                   <td><StateGlyph state={mark.glyph} label={mark.word} /></td>
-                  {!estimate && <td className="num">{mod.status === "skipped" ? "Not run" : mod.checks}</td>}
-                  {!estimate && <td className="num">{mod.status === "skipped" ? "Not run" : formatMs(mod.duration)}</td>}
+                  {!pending && <td className="num">{mod.status === "skipped" ? "Not run" : mod.checks}</td>}
+                  {!pending && <td className="num">{mod.status === "skipped" ? "Not run" : formatMs(mod.duration)}</td>}
                 </tr>
               );
             })}
@@ -121,7 +117,7 @@ export function LookupFailed({ message, onRetry }: { message: string; onRetry: (
 interface WaitPanelProps {
   phase: ScanPhase | "starting";
   ageSeconds: number | null;
-  /** Seconds this page has been open: a clock, not a progress estimate. */
+  /** Seconds this page has been open: a clock, not a progress pending. */
   elapsed: number;
   tier: string;
 }

@@ -261,16 +261,21 @@ describe('the status page tells no invented story', () => {
     assert.match(page, /data\.cached === true && \(!data\.modules \|\| data\.modules\.length === 0\) && params\.id/);
   });
 
-  it('D04: no timer ticks modules green; the only timer-driven progress is the labelled estimate of the run THIS page started', () => {
-    // main's /scan/status design (customer-panel-kit.test.js) keeps an estimate strip for the page's own run; it is reconciled
-    // with D04 by scope: the estimate exists only while this page runs the scan, its rows are "result pending" (never the
-    // pass mark), and a scan the server reports as queued or running shows the wait panel, which has no percentage.
-    assert.match(page, /const estimating = startRun && !scanResult && Boolean\(params\.repo\);/);
-    assert.match(page, /if \(!estimating \|\| animModules\.length === 0\) return;/, 'the walk runs only while the run is in flight');
-    assert.match(page, /\{busy && !estimating && \(\s*<WaitPanel/, 'a server-reported wait has no percentage');
-    assert.match(panels, /if \(mod\.status === "passed"\) return \{ glyph: "notChecked", word: "result pending" \}/, 'an estimate row never wears the pass mark');
-    assert.match(read('website/app/scan/status/ScanResultPanels.tsx'), /· estimate`/, 'the bar says it is an estimate');
+  it('D04: no timer ticks modules green, no percentage is computed from time', () => {
+    assert.doesNotMatch(page, /animIndex|animModules|setAnimModules|REGISTRY_MODULES/);
+    assert.doesNotMatch(page, /Math\.min\([^)]*95\)/);
+    assert.doesNotMatch(page, /displayProgress/);
     assert.doesNotMatch(terminal, /Math\.min\([^)]*95\)/);
+  });
+
+  it('D04: a run this page starts shows the same honest wait as a server-reported one: pending rows, no percentage, no bar, no timer', () => {
+    assert.match(page, /\{busy && \(\s*<>\s*<WaitPanel[\s\S]{0,200}<PendingModules tier=\{params\.tier\} \/>/, 'one wait state for both kinds of run');
+    const pending = read('website/app/scan/status/PendingModules.tsx');
+    assert.doesNotMatch(pending, /setInterval|setTimeout|useEffect|useState|%|Math\./, 'nothing moves and nothing is computed');
+    assert.doesNotMatch(read('website/app/scan/status/ScanResultPanels.tsx'), /ProgressBar|rp-progress|rp-fill/);
+    const html = text(React.createElement(loadComponent('app/scan/status/PendingModules.tsx').PendingModules, { tier: 'quick' }));
+    assert.match(html, /Syntax[\s\S]*result pending/);
+    assert.doesNotMatch(html, /passed|%/, 'a pending row is never a pass and carries no figure');
   });
 
   it('D04: while waiting, the panel shows no module rows and no percentage, only what the server said', () => {

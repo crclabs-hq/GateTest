@@ -2,44 +2,7 @@
 
 import type { ScanCut } from "@/app/lib/scan-outcome";
 import { formatMs } from "@/app/components/report/report-logic";
-import { cutFallbackSentence, fixScopeSentence, notAPassLine, type FixResult, type ModuleResult, type ScanResult } from "./scan-state";
-
-/**
- * The progress strip for the run THIS page started (one POST /api/scan/run, made by the terminal). The bar is an
- * estimate and says so; a scan the server reports as queued or running shows the wait panel instead, which has no
- * percentage at all.
- */
-export function ProgressBar({ loading, scanResult, animIndex, animModules, displayProgress, scanning, isComplete, isFailed, elapsed, formatTime }: {
-  loading: boolean; scanResult: ScanResult | null; animIndex: number; animModules: ModuleResult[];
-  displayProgress: number; scanning: boolean; isComplete: boolean; isFailed: boolean;
-  elapsed: number; formatTime: (s: number) => string;
-}) {
-  // A failed or expired run has no progress to show: a bar at 100% under "Scan Failed" would read as done.
-  // A finished run has the verdict and the tally above; a full bar under them says nothing the hero does not.
-  if (loading || isFailed || isComplete || scanResult?.status === "expired") return null;
-  const label = scanResult ? `${scanResult.completedModules} modules` : `Module ${animIndex + 1} of ${animModules.length} · estimate`;
-  const outcome = isComplete ? "Scan finished." : scanning ? "Scan running." : "";
-  return (
-    <div className="rp-progress" data-progress>
-      <div className="rp-progress-top">
-        <span>{label}</span>
-        <span className="pct">{displayProgress}%</span>
-        <span className="clk">{formatTime(elapsed)}</span>
-      </div>
-      <div
-        className="rp-track"
-        role="progressbar"
-        aria-label={scanning ? "Scan progress (estimate)" : "Scan progress"}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={displayProgress}
-      >
-        <div className="rp-fill" style={{ width: `${displayProgress}%` }} />
-      </div>
-      <p className="sr-only" role="status" aria-live="polite">{outcome}</p>
-    </div>
-  );
-}
+import { cutFallbackSentence, fixScopeSentence, notAPassLine, type FixResult, type ScanResult } from "./scan-state";
 
 /** The result summary card and the one-click fix hero for a completed scan. */
 export function ResultSummary({ scanResult, cut, notRunAll, clean, totalIssues, fixTier, fixableCount, fixResult, fixing, runFix }: {
