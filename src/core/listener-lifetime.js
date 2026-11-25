@@ -39,7 +39,7 @@
  * text at the same offsets.
  */
 
-const { IDENT, esc, matchForward, findFunctions, enclosingCall, rawArg, isIife, insideLoop } = require('./js-functions');
+const { IDENT, esc, matchForward, matchBackward, findFunctions, enclosingCall, rawArg, isIife, insideLoop } = require('./js-functions');
 
 // Methods that run a callback synchronously, once per element of a finite
 // collection, while the caller runs (`items.forEach(cb)`, `Array.from(x, cb)`,
@@ -380,4 +380,192 @@ function createLifetimeOracle(masked, raw = masked, opts = {}) {
   };
 }
 
-module.exports = { createLifetimeOracle };
+
+// ---------------------------------------------------------------------------
+// What does `X.addEventListener` listen ON? (GT-F.263)
+//
+// A listener only piles up on a target that OUTLIVES the registering code. The
+// answer is read from the receiver expression and the binding it names:
+//   'global'  window / document / globalThis / self, `document.body`,
+//             `documentElement`, `defaultView`, `ownerDocument`, `matchMedia()`,
+//             `querySelector('body' | 'html' | '#app')`, and any alias of one
+//             (`const w = window`, `init(w = window)`, `this.w = window`);
+//   'element' a node this run was handed or looked up: a parameter without a
+//             default, a `for (const el of …)` variable, a binding from
+//             `querySelector` / `getElementById` / `closest`, a ref's `.current`;
+//   'new'     an object built with `new` (judged by the resource rules);
+//   null      cannot be resolved (`getDoc()`, an import, a module binding).
+// Only 'element' is quiet. null NEVER defaults to quiet.
+// ---------------------------------------------------------------------------
+const GLOBAL_EXPR_RE = /^(?:window|document|globalThis|self|top|parent|opener|frames)(?:\.(?:document|body|documentElement|defaultView|top|parent|opener|visualViewport|screen|fonts|navigator|scrollingElement|head))*$/;
+const GLOBAL_API_RE = /^(?:(?:window|globalThis|self)\.)?(?:screen|navigator|visualViewport|performance|history|location)(?:\.[\w$]+)*$/;
+const MEDIA_RE = /^(?:(?:window|globalThis|self)\.)?matchMedia\s*\(/;
+const OWNER_RE = /(?:^|\.)(?:ownerDocument|defaultView)$/;
+const GLOBAL_LOOKUP_RE = /(?:querySelector|getElementById|getElementsByTagName|getElementsByClassName)\s*(?:<[^>]*>)?\s*\(\s*(['"`])(?:body|html|head|#?app|#?root|#__next)\1/;
+const ELEMENT_CALL_RE = /(?:querySelector(?:All)?|getElementById|getElementsBy\w+|closest|createElement(?:NS)?|cloneNode|\$|jQuery|find|item|parentElement|parentNode|firstElementChild|lastElementChild|nextElementSibling|previousElementSibling)\s*(?:<[^>]*>)?\s*\(/;
+
+/** Strip optional-chain / non-null marks, a trailing index, and outer `( … as T)` parens. */
+function normaliseExpr(expr) {
+  let e = String(expr).replace(/\s+/g, ' ').trim();
+  for (let guard = 0; guard < 4 && e.startsWith('(') && matchForward(e, 0) === e.length - 1; guard++) {
+    e = e.slice(1, -1).trim().replace(/\s+as\s+[\w$.<>[\]| ]+$/, '').replace(/^<[^>]*>\s*/, '').trim();
+  }
+  return e.replace(/\?\./g, '.').replace(/!(?=\.|\[|$)/g, '').replace(/\[\s*\d+\s*\]$/, '');
+}
+
+function kindOfExpr(expr) {
+  const e = normaliseExpr(expr);
+  if (GLOBAL_EXPR_RE.test(e) || GLOBAL_API_RE.test(e) || MEDIA_RE.test(e) || OWNER_RE.test(e) || GLOBAL_LOOKUP_RE.test(e)) return 'global';
+  if (/^(?:await\s+)?new\b/.test(e)) return 'new';
+  if (ELEMENT_CALL_RE.test(e)) return 'element';
+  return null;
+}
+
+/** Top-level comma split of a short expression list. */
+function splitTop(src) {
+  const out = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of src) {
+    if ('([{'.includes(ch)) depth++;
+    else if (')]}'.includes(ch)) depth--;
+    if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; } else cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+/**
+ * @param {string} masked source with strings/comments blanked (offsets kept)
+ * @param {string} raw    the same source, unmasked
+ * @param {object} oracle the createLifetimeOracle() of the same text
+ */
+function createReceiverResolver(masked, raw, oracle, hooks = {}) {
+  const text = raw.length === masked.length ? raw : masked;
+  const sliceRaw = (a, b) => text.slice(a, b);
+
+  /** The receiver expression of the `addEventListener` whose name starts at `nameAt`, or null for a bare call (window's). */
+  function exprBefore(nameAt) {
+    let i = nameAt - 1;
+    while (i >= 0 && /\s/.test(masked[i])) i--;
+    if (masked[i] !== '.') return null;
+    i--;
+    while (i >= 0 && (masked[i] === '?' || masked[i] === '!' || /\s/.test(masked[i]))) i--;
+    let end = i + 1;
+    if (masked[i] === ']') { const open = matchBackward(masked, i); if (open < 0) return ''; i = open - 1; end = open; }
+    if (masked[i] === ')') {
+      const open = matchBackward(masked, i);
+      if (open < 0) return '';
+      let j = open - 1;
+      while (j >= 0 && /\s/.test(masked[j])) j--;
+      if (masked[j] === '>') { const lt = masked.lastIndexOf('<', j); if (lt >= 0) j = lt - 1; }
+      let k = j;
+      while (k >= 0 && /[\w$.?!]/.test(masked[k])) k--;
+      return sliceRaw(k + 1, i + 1) || sliceRaw(open, i + 1);
+    }
+    let k = i;
+    while (k >= 0 && /[\w$.]/.test(masked[k])) k--;
+    return sliceRaw(k + 1, end);
+  }
+
+  const paramDefault = (fn, name) => {
+    const m = new RegExp(`(?<![\\w$])${esc(name)}\\s*(?::[^=,)]+)?=(?!=)\\s*([^,)]+)`).exec(masked.slice(fn.head, fn.bodyStart));
+    return m ? sliceRaw(fn.head + m.index + m[0].length - m[1].length, fn.head + m.index + m[0].length).trim() : null;
+  };
+
+  /**
+   * What a plain identifier used inside the function at `idx` is bound to:
+   * `{ kind }` (resolved), `{ texts }` (every expression assigned to it before
+   * `idx`: its declaration and any later `name = …`), or null when it is no
+   * local binding. A reassigned parameter or local resolves through ALL of
+   * its values.
+   */
+  function binding(name, idx) {
+    for (let fn = oracle.enclosingFunction(idx); fn; fn = oracle.enclosingFunction(fn.head)) {
+      const scope = masked.slice(fn.bodyStart, idx);
+      const assigned = [];
+      for (const a of scope.matchAll(new RegExp(`(?<![\\w$.])${esc(name)}\\s*=(?![=>])\\s*([^;\\n]+)`, 'g'))) {
+        assigned.push(sliceRaw(fn.bodyStart + a.index + a[0].length - a[1].length, fn.bodyStart + a.index + a[0].length).trim());
+      }
+      if (fn.params.includes(name)) {
+        const n = fn.params.indexOf(name);
+        if (hooks.callerPassesGlobal && hooks.callerPassesGlobal(fn, n)) return { kind: 'global' };
+        const dflt = paramDefault(fn, name);
+        return { texts: [dflt || null, ...assigned].map((t) => t || '\u0000element') };
+      }
+      const loop = new RegExp(`\\bfor\\s*(?:await\\s*)?\\(\\s*(?:const|let|var)\\s+${esc(name)}\\s+(?:of|in)\\s+([^)]+)\\)`).exec(scope);
+      if (loop) return { texts: [`\u0000iter ${sliceRaw(fn.bodyStart + loop.index + loop[0].length - loop[1].length - 1, fn.bodyStart + loop.index + loop[0].length - 1).trim()}`] };
+      if (new RegExp(`\\b(?:const|let|var)\\s+${esc(name)}\\b`).test(scope)) {
+        const d = new RegExp(`\\b(?:const|let|var)\\s+${esc(name)}\\b(?:\\s*:[^=;]+)?\\s*=[ \\t]*(?![ \\t=])([^;\\n]+)`).exec(scope);
+        const texts = d ? [sliceRaw(fn.bodyStart + d.index + d[0].length - d[1].length, fn.bodyStart + d.index + d[0].length).trim()] : [];
+        // a declaration without a value, or filled later: only the assignments say what it is
+        return { texts: [...texts, ...assigned.filter((t) => !texts.includes(t))] };
+      }
+    }
+    return null;
+  }
+
+  function thisMember(prop, depth) {
+    const re = new RegExp(`\\bthis\\s*\\.\\s*${esc(prop)}\\s*(?::[^=;]+)?=(?!=)\\s*([^;\\n]+)`, 'g');
+    let any = false;
+    let kind = 'element';
+    for (const a of masked.matchAll(re)) {
+      any = true;
+      const rhs = sliceRaw(a.index + a[0].length - a[1].length, a.index + a[0].length).replace(/^(?:[\w$.]+\s*=\s*)+/, '').trim();
+      const k = kindOfExpr(rhs) || (/^[A-Za-z_$][\w$]*$/.test(rhs) && depth < 3 ? resolveText(rhs, a.index, depth + 1) : null);
+      if (k === 'global' || k === 'new') return k;
+      if (k !== 'element') kind = null;
+    }
+    return any ? kind : 'element'; // a typed field never assigned here is assigned elsewhere from what the class was handed
+  }
+
+  const REF_RE = /^(?:React\.)?(?:useRef|createRef)\s*(?:<[^>]*>)?\s*\(\s*([^)]*)\)/;
+
+  /** Combine the kinds of several values: any global wins, any unknown makes it unknown, else element. */
+  function combine(kinds) {
+    if (kinds.includes('global')) return 'global';
+    if (kinds.includes('new')) return 'new';
+    if (!kinds.length || kinds.some((k) => k !== 'element')) return null;
+    return 'element';
+  }
+
+  function resolveText(expr, idx, depth = 0) {
+    if (expr === '\u0000element') return 'element';
+    if (depth > 6) return null;
+    // `for (const t of ITER)`: an element only when every item of ITER is one.
+    if (expr.startsWith('\u0000iter ')) {
+      const it = normaliseExpr(expr.slice(6));
+      if (it.startsWith('[') && matchForward(it, 0) === it.length - 1) {
+        const items = splitTop(it.slice(1, -1));
+        return combine(items.map((x) => resolveText(x, idx, depth + 1)));
+      }
+      return resolveText(it, idx, depth + 1);
+    }
+    const e = normaliseExpr(expr);
+    const direct = kindOfExpr(e);
+    if (direct) return direct;
+    const m = /^([A-Za-z_$][\w$]*)((?:\.[\w$]+)*)$/.exec(e);
+    if (!m) return null;
+    const [, root, rest] = m;
+    if (root === 'this') {
+      const prop = /^\.([\w$]+)/.exec(rest);
+      return prop ? thisMember(prop[1], depth) : null;
+    }
+    const b = binding(root, idx);
+    if (!b) return null;
+    if (b.kind) return b.kind;
+    // `ref.current` is an element only when `ref` is a useRef/createRef holding one (or nothing yet).
+    if (rest === '.current') {
+      return combine(b.texts.map((t) => {
+        const r = REF_RE.exec(t);
+        if (!r) return null;
+        return r[1].trim() && r[1].trim() !== 'null' && r[1].trim() !== 'undefined' ? (kindOfExpr(r[1]) === 'global' ? 'global' : 'element') : 'element';
+      }));
+    }
+    return combine(b.texts.map((t) => (t.startsWith('\u0000') ? resolveText(t, idx, depth + 1) : resolveText(t + rest, idx, depth + 1))));
+  }
+
+  return { exprBefore, resolve: (expr, idx) => resolveText(expr, idx) };
+}
+
+module.exports = { createLifetimeOracle, createReceiverResolver, kindOfExpr };
