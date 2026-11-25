@@ -56,7 +56,7 @@ const faqItems = [
   },
   {
     q: "Does GateTest support TypeScript like ESLint does?",
-    a: "Yes. GateTest's typescriptStrictness module goes beyond @typescript-eslint: it catches tsconfig regressions (strict: false, noImplicitAny: false), @ts-ignore abuse, and any-type leaks in exported signatures; the deadCode module catches unused exports. The lint module runs ESLint for TypeScript-specific style rules in the CLI and GitHub Action.",
+    a: "Yes. GateTest's TypeScript Strictness module goes beyond @typescript-eslint: it catches tsconfig regressions (strict: false, noImplicitAny: false), @ts-ignore abuse, and any-type leaks in exported signatures; the Dead Code module catches unused exports. The Lint module runs ESLint for TypeScript-specific style rules in the CLI and GitHub Action.",
   },
 ];
 
@@ -212,7 +212,7 @@ export default function EsLintPage() {
               },
               {
                 title: "Security that ESLint plugins miss",
-                body: "eslint-plugin-security exists and it's useful — but it's limited to simple patterns. GateTest's security modules use data-flow analysis: tracking taint from req.body to fetch() to flag SSRF, following variable assignments across functions to find TLS bypass, detecting when cookie options flow into response headers without httpOnly: true.",
+                body: "eslint-plugin-security exists and it's useful — but it's limited to simple patterns. GateTest's Security modules use data-flow analysis: tracking taint from req.body to fetch() to flag SSRF, following variable assignments across functions to find TLS bypass, detecting when cookie options flow into response headers without httpOnly: true.",
               },
               {
                 title: "Zero-config, cross-language",
