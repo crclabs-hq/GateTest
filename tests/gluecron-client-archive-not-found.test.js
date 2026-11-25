@@ -94,9 +94,9 @@ function makeGithub(world) {
   const stub = async function fetchStub(url, options = {}) {
     const u = String(url);
     const auth = (options.headers || {}).Authorization || '';
-    requests.push({ url: u, auth });
+    requests.push({ url: u, auth, accept: (options.headers || {}).Accept || '' });
     if (u.startsWith('https://codeload.github.com/')) return world.anonArchive();
-    if (u.includes('api.github.com') && u.includes('/tarball/')) return world.authArchive(auth);
+    if (u.includes('api.github.com') && u.includes('/tarball/')) return world.authArchive(auth, (options.headers || {}).Accept || '');
     if (u.includes('/git/trees/')) return auth ? world.authTree() : world.anonTree();
     return jsonResponse(404, { message: 'Not Found' });
   };
@@ -310,6 +310,46 @@ describe('control pair: only a 404 short-circuits; every other failure keeps its
       return true;
     });
     assert.ok(stub.requests.some((r) => r.auth === `Bearer ${BOX_TOKEN}`), 'only a 404 stops the credentialed retry');
+  });
+});
+
+const loadClient = loadGluecronClient; // retired-ok: the module's file name
+describe('2026-11-24: the credentialed archive is asked the way api.github.com accepts (it answers an octet-stream Accept with 415)', () => {
+  // GitHub-faithful: measured on the box with a live installation token, octet-stream was a 415 and the vnd.github media type a 302.
+  const faithful = (auth, accept) => {
+    if (auth !== `Bearer ${INSTALL_TOKEN}`) return archiveResponse(401);
+    return accept === 'application/octet-stream' ? archiveResponse(415) : archiveResponse(200, GOOD_TARBALL);
+  };
+
+  it('a private repo with a live installation token loads through the credentialed archive', async () => {
+    noEnv();
+    const stub = makeGithub({ anonArchive: () => archiveResponse(404), authArchive: faithful, authTree: () => jsonResponse(401, {}), anonTree: () => jsonResponse(404, {}) });
+    global.fetch = stub;
+    const { loadRepoFiles } = loadClient();
+    const result = await loadRepoFiles('acme', 'private-repo', 'HEAD', INSTALL_TOKEN, { host: 'github', maxFiles: 10, readDeps: NO_SLEEP });
+    assert.strictEqual(result.source, 'archive');
+    const api = stub.requests.find((r) => r.url.includes('api.github.com') && r.url.includes('/tarball/'));
+    assert.ok(api, 'positive control: the credentialed archive was asked');
+    assert.notStrictEqual(api.accept, 'application/octet-stream');
+  });
+
+  it('control: the anonymous codeload archive keeps its octet-stream Accept', async () => {
+    noEnv();
+    const stub = makeGithub({ anonArchive: () => archiveResponse(200, GOOD_TARBALL), authArchive: faithful, authTree: () => jsonResponse(401, {}), anonTree: () => jsonResponse(404, {}) });
+    global.fetch = stub;
+    const { loadRepoFiles } = loadClient();
+    await loadRepoFiles('acme', 'public-repo', 'HEAD', '', { host: 'github', maxFiles: 10, readDeps: NO_SLEEP });
+    assert.strictEqual(stub.requests[0].accept, 'application/octet-stream');
+  });
+
+  it('a credentialed archive that fails for a non-404 reason (415) plus an anonymous 404 is never "repository not found"', async () => {
+    noEnv();
+    global.fetch = makeGithub({ anonArchive: () => archiveResponse(404), authArchive: () => archiveResponse(415), authTree: () => jsonResponse(500, {}), anonTree: () => jsonResponse(404, {}) });
+    const { loadRepoFiles, isRepoNotFound } = loadClient();
+    await assert.rejects(loadRepoFiles('acme', 'private-repo', 'HEAD', INSTALL_TOKEN, { host: 'github', maxFiles: 10, readDeps: NO_SLEEP }), (err) => {
+      assert.ok(!isRepoNotFound(err), `a 415 on our own read must not read "not found": ${err && err.message}`);
+      return true;
+    });
   });
 });
 

@@ -43,34 +43,33 @@ export default function sitemap(): MetadataRoute.Sitemap {
   // different host than the pages actually serve on is how you ask Google to
   // index a domain you no longer own.
   const base = SITE_URL;
-  const now = new Date();
+
+  // No lastmod on purpose: every entry used to carry the build time, which is
+  // a date the page did not change on. An omitted lastmod is honest; a false
+  // one teaches crawlers to ignore the field.
 
   // Every fixed-path public page, discovered from the page files (the one
   // definition, lib/seo/static-routes.js): a new page is listed the day it is
   // created, and the pages left out are named there with a reason.
   const staticPages: MetadataRoute.Sitemap = sitemapStaticRoutes().map((route) => ({
     url: route === "/" ? base : `${base}${route}`,
-    lastModified: now,
     ...routeMeta(route),
   }));
 
   const glossaryPages: MetadataRoute.Sitemap = getAllGlossarySlugs().map((slug) => ({
     url: `${base}/glossary/${slug}`,
-    lastModified: now,
     changeFrequency: "monthly" as const,
     priority: 0.7,
   }));
 
   const useCasePages: MetadataRoute.Sitemap = getAllUseCaseSlugs().map((slug) => ({
     url: `${base}/use-cases/${slug}`,
-    lastModified: now,
     changeFrequency: "monthly" as const,
     priority: 0.75,
   }));
 
   const blogPages: MetadataRoute.Sitemap = getAllBlogSlugs().map((slug) => ({
     url: `${base}/blog/${slug}`,
-    lastModified: now,
     changeFrequency: "monthly" as const,
     priority: 0.7,
   }));
@@ -79,7 +78,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
   const countrySlugs = getAllCountrySlugs();
   const countryPages: MetadataRoute.Sitemap = countrySlugs.map((slug) => ({
     url: `${base}/for/${slug}`,
-    lastModified: now,
     changeFrequency: "monthly" as const,
     priority: 0.7,
   }));
@@ -90,7 +88,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
   const moduleSlugs = getAllModuleSlugs();
   const modulePages: MetadataRoute.Sitemap = moduleSlugs.map((slug) => ({
     url: `${base}/modules/${slug}`,
-    lastModified: now,
     changeFrequency: "monthly" as const,
     priority: 0.75,
   }));
@@ -100,7 +97,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
   const cweSlugs = getAllCweSlugs();
   const cwePages: MetadataRoute.Sitemap = cweSlugs.map((slug) => ({
     url: `${base}/find/${slug}`,
-    lastModified: now,
     changeFrequency: "monthly" as const,
     priority: 0.8,
   }));
@@ -111,7 +107,6 @@ export default function sitemap(): MetadataRoute.Sitemap {
   const regulationSlugs = getAllRegulationSlugs();
   const regulationPages: MetadataRoute.Sitemap = regulationSlugs.map((slug) => ({
     url: `${base}/regulation/${slug}`,
-    lastModified: now,
     changeFrequency: "monthly" as const,
     priority: 0.7,
   }));

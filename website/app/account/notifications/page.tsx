@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { customerApiError } from "@/app/lib/api-error";
+import { StateGlyph } from "@/app/components/StateGlyph";
+import { PanelHead, PanelMessage, PanelShell, SkeletonRows, StateCard } from "@/app/components/panel/PanelParts";
 
 interface CustomerInfo {
   login: string;
@@ -119,69 +121,67 @@ export default function NotificationSettings() {
 
   if (loading) {
     return (
-      <div className="flex-1 flex items-center justify-center bg-background py-24">
-        <div className="w-8 h-8 border-2 border-accent border-t-transparent rounded-full animate-spin" />
-      </div>
+      <PanelShell width="form">
+        <SkeletonRows rows={1} label="Checking your sign-in" />
+      </PanelShell>
     );
   }
 
   // Unsubscribe-link landing — shown whether or not the visitor is signed in.
   if (unsubscribeToken) {
     return (
-      <div className="flex-1 flex items-center justify-center bg-background px-6 py-16 sm:py-24">
-        <div className="max-w-sm w-full text-center">
-          <h1 className="font-display text-2xl font-bold tracking-tight text-foreground mb-2">
-            Unsubscribe from release notes
-          </h1>
-          {unsubState === "done" ? (
-            <p className="text-muted text-sm">You will not receive any more release-notes e-mails.</p>
-          ) : (
-            <>
-              <p className="text-muted text-sm mb-6">
-                Stop receiving GateTest release-notes e-mails at the address this link was sent to.
-              </p>
+      <PanelShell width="center">
+        <StateCard
+          kind={unsubState === "error" ? "error" : "empty"}
+          as="h1"
+          centered
+          markWord={unsubState === "done" ? "Done" : unsubState === "error" ? "Not done" : "Release notes"}
+          title={unsubState === "done" ? "You are unsubscribed" : "Unsubscribe from release notes"}
+          actions={
+            unsubState === "done" ? undefined : (
               <button
                 type="button"
                 onClick={confirmUnsubscribe}
                 disabled={unsubState === "working"}
-                className="btn-cta w-full py-3.5 text-sm rounded-xl font-semibold disabled:opacity-60"
+                className="btn-primary rp-btn"
               >
                 {unsubState === "working" ? "Working…" : "Confirm unsubscribe"}
               </button>
-              {unsubState === "error" && (
-                <p className="text-red-400 text-xs mt-3">{unsubError}</p>
-              )}
-            </>
+            )
+          }
+        >
+          {unsubState === "done" ? (
+            <p>You will not receive any more release-notes e-mails.</p>
+          ) : (
+            <p>Stop receiving GateTest release-notes e-mails at the address this link was sent to.</p>
           )}
-        </div>
-      </div>
+          {unsubState === "error" && <p>{unsubError}</p>}
+        </StateCard>
+      </PanelShell>
     );
   }
 
   if (!customer) {
     return (
-      <div className="flex-1 flex items-center justify-center bg-background px-6 py-16 sm:py-24">
-        <div className="max-w-sm w-full text-center">
-          <h1 className="font-display text-2xl font-bold tracking-tight text-foreground mb-2">Sign in to GateTest</h1>
-          <p className="text-muted text-sm mb-8">Sign in to manage your notification settings.</p>
-          <Link
-            href="/login?next=%2Faccount%2Fnotifications"
-            className="btn-cta w-full py-3.5 text-sm block text-center rounded-xl font-semibold"
-          >
-            Sign in
-          </Link>
-        </div>
-      </div>
+      <PanelShell width="center">
+        <StateCard
+          kind="signedOut"
+          as="h1"
+          centered
+          title="Sign in to GateTest"
+          actions={<Link href="/login?next=%2Faccount%2Fnotifications" className="btn-primary rp-btn">Sign in</Link>}
+        >
+          <p>Sign in to manage your notification settings.</p>
+        </StateCard>
+      </PanelShell>
     );
   }
 
   return (
-    <div className="flex-1 bg-background px-6 py-16 sm:py-24">
-      <div className="max-w-lg mx-auto">
-        <h1 className="font-display text-2xl font-bold tracking-tight text-foreground mb-2">Notification settings</h1>
-        <p className="text-muted text-sm mb-8">{customer.email}</p>
-
-        <label className="flex items-start gap-3 p-4 rounded-xl border border-border bg-surface cursor-pointer">
+    <PanelShell width="form">
+      <PanelHead title="Notification settings" size="md" sub={customer.email} />
+      <div className="glass-card rp-card cp-form">
+        <label className="cp-switch">
           <input
             type="checkbox"
             id="release-emails-opt-in"
@@ -189,33 +189,37 @@ export default function NotificationSettings() {
             checked={optIn}
             disabled={saving || prefState !== "loaded"}
             onChange={(e) => toggle(e.target.checked)}
-            className="mt-1 h-4 w-4 accent-accent"
           />
           <span>
-            <span className="block text-sm font-semibold text-foreground">Email me release notes</span>
-            <span className="block text-xs text-muted mt-1">
+            <b>Email me release notes</b>
+            <small>
               A short e-mail when a new GateTest CLI version ships — what changed and how to update. Off by default.
-            </span>
+            </small>
           </span>
         </label>
 
-        {prefState === "loading" && <p role="status" className="text-muted text-xs mt-3">Loading your setting&hellip;</p>}
-        {prefState === "failed" && (
-          <p role="alert" className="text-danger text-xs mt-3">
-            Could not load your current setting, so it is not shown.{" "}
-            <button type="button" className="underline" onClick={() => { setPrefState("loading"); setAttempt((n) => n + 1); }}>Try again</button>
-          </p>
-        )}
-        {message && <p role="alert" className="text-danger text-xs mt-3">{message}</p>}
-        {saved && !message && <p role="status" className="text-success text-xs mt-3">Saved.</p>}
-
-        <p className="text-xs text-muted mt-8">
-          Release notes is the only e-mail preference GateTest stores for your account.
-          Subscriptions and card details are managed on{" "}
-          <Link href="/billing" className="text-accent hover:underline">Subscription and billing</Link>;{" "}
-          <Link href="/account" className="text-accent hover:underline">back to account settings</Link>.
-        </p>
+        <div className="mt-4 space-y-2">
+          {prefState === "loading" && <p role="status" className="cp-msg"><span className="rp-ring" aria-hidden="true" /><span>Loading your setting&hellip;</span></p>}
+          {prefState === "failed" && (
+            <p role="alert" className="cp-msg">
+              <span className="rp-ring" aria-hidden="true" />
+              <span>
+                Not read: your current setting could not be loaded, so it is not shown.{" "}
+                <button type="button" className="cp-link" onClick={() => { setPrefState("loading"); setAttempt((n) => n + 1); }}>Try again</button>
+              </span>
+            </p>
+          )}
+          {message && <PanelMessage tone="found" role="alert">{message}</PanelMessage>}
+          {saved && !message && <p role="status" className="cp-msg"><StateGlyph state="pass" label="Saved" /></p>}
+        </div>
       </div>
-    </div>
+
+      <p className="cp-foot">
+        Release notes is the only e-mail preference GateTest stores for your account.
+        Subscriptions and card details are managed on{" "}
+        <Link href="/billing">Subscription and billing</Link>;{" "}
+        <Link href="/account">back to account settings</Link>.
+      </p>
+    </PanelShell>
   );
 }

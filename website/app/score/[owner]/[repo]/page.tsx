@@ -112,10 +112,6 @@ function GradeRing({ score, grade, color }: { score: number; grade: string; colo
   );
 }
 
-// A well-formed owner and repo: the characters a git host allows in a name, 1-100 long, never `.` or `..`.
-// Anything else (an encoded path, markup, a very long string) is a 404, not a page that prints it back.
-const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
-const isName = (v: string) => NAME.test(v) && v !== "." && v !== "..";
 
 export default async function ScorePage({
   params,
@@ -126,19 +122,17 @@ export default async function ScorePage({
 }) {
   const { owner, repo } = await params;
   const { host: hostParam } = await searchParams;
-  // A name no git host allows is a 404, never a page that prints it back (hosts differ in their limits, so the
-  // per-host check below still decides the finer cases).
-  if (!isName(owner) || !isName(repo)) notFound();
   const hostRaw = Array.isArray(hostParam) ? hostParam[0] : hostParam;
   const host = hostRaw === undefined ? "github.com" : supportedHost(hostRaw);
   // The name is judged by its host's limits (GitHub's when the host is unknown), so an unsupported host
   // with a good name reaches its own state and not "not a repository address".
-  const nameOk = validName(owner, repo, host || "github.com");
+  // A name no host allows is a real 404 (not-found.tsx, fixed text, noindex), never a page that prints it back.
+  if (!validName(owner, repo, host || "github.com")) notFound();
   // Nothing is looked up for a name or host the lookup cannot answer for.
-  const data: ScoreData = nameOk && host
+  const data: ScoreData = host
     ? await fetchScore(owner, repo, host === "github.com" ? undefined : host)
     : { owner, repo, score: null, grade: null, label: null, color: null };
-  const state = !nameOk ? "invalid" : !host ? "unsupported-host" : data.unavailable ? "unavailable" : data.score !== null ? "result" : "no-scan";
+  const state = !host ? "unsupported-host" : data.unavailable ? "unavailable" : data.score !== null ? "result" : "no-scan";
   // GitHub: the free scan. Merjax: the Merjax door, not the playground (see scanTarget).
   const cta = scanTarget(host, owner, repo, GLUECRON_DOOR_PATH, SITE_URL);
   const hostLabel = host === "merjax.com" ? "Merjax" : "GitHub";
@@ -167,17 +161,15 @@ export default async function ScorePage({
             <span>{repo}</span>
           </span>
         }
-        lede={nameOk && host ? `GateTest quality score on ${hostLabel} · computed from the latest scan on record` : "GateTest quality score"}
+        lede={host ? `GateTest quality score on ${hostLabel} · computed from the latest scan on record` : "GateTest quality score"}
       />
 
       <div className="max-w-5xl mx-auto px-6 py-16" data-state={state}>
-        {state === "invalid" || state === "unsupported-host" ? (
+        {state === "unsupported-host" ? (
           <div className="card text-center py-16 px-6">
-            <h2 className="font-display text-2xl font-bold text-foreground mb-2">{state === "invalid" ? "That is not a repository address" : "That host is not supported"}</h2>
+            <h2 className="font-display text-2xl font-bold text-foreground mb-2">That host is not supported</h2>
             <p className="text-foreground-secondary mb-8">
-              {state === "invalid"
-                ? "A repository name can use letters, digits, dots, hyphens and underscores only. Use owner/name, for example expressjs/express."
-                : "Scores are only available for repositories on GitHub and Merjax."}
+              Scores are only available for repositories on Merjax and GitHub.
             </p>
             <Link href="/score" className="btn-cta inline-flex min-h-11 items-center px-8 py-3">Look up another repository</Link>
           </div>

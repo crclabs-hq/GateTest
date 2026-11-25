@@ -40,6 +40,7 @@ const REQUIRED = [
 
 // Vars whose absence DEGRADES a feature but doesn't break the core flow.
 const IMPORTANT = [
+  { name: "SENTRY_DSN", why: "server errors (scan worker, API routes) are not reported anywhere: a failing scan is silent until a customer writes in", function: "error reporting" },
   { name: "STRIPE_WEBHOOK_SECRET", why: "Stripe webhooks can't be verified (subscription lifecycle)", function: "payment webhooks" },
   { name: "GITHUB_CLIENT_ID", why: "customer 'Sign in with GitHub' disabled", function: "sign-in with GitHub" },
   { name: "GITHUB_CLIENT_SECRET", why: "pairs with GITHUB_CLIENT_ID", function: "sign-in with GitHub" },
@@ -96,17 +97,16 @@ const OPTIONAL = [
   "GITHUB_WEBHOOK_SECRET", "GITHUB_MARKETPLACE_WEBHOOK_SECRET",
   "GITHUB_TOKEN", "GATETEST_GITHUB_TOKEN", "GITHUB_OAUTH_REDIRECT_URI",
   "MERJAX_CALLBACK_SECRET", "MERJAX_CALLBACK_URL",
+  "MERJAX_PAT", "PULL_DEPLOY_GLUECRON_TOKEN_FILE", // retired-ok: compatibility env name
   "GATETEST_INTERNAL_TOKEN", "GATETEST_INTERNAL_API_KEY",
   "INTEGRATIONS_SECRET", "INDEXNOW_KEY", "OPENAI_API_KEY",
   "SENTRY_CLIENT_ID", "SENTRY_CLIENT_SECRET", "SENTRY_WEBHOOK_SECRET_HEAL",
   "SLACK_SIGNING_SECRET", "RESEND_FROM", "GATETEST_ADMIN_USERNAMES", "GATETEST_ADMIN_EMAILS",
   "GATETEST_ADMIN_TOTP_SECRET", "GATETEST_ADMIN_RECOVERY_CODES",
   "GATETEST_STATUS_TOKEN", "CONTROL_AUDIT_KEY",
-  "GATETEST_SSH_HOST", "GATETEST_SSH_PORT", "GATETEST_SSH_USER", "GATETEST_SSH_KEY", "GATETEST_SSH_PASSWORD",
-  "GATETEST_SSH_HOSTNAMES",
   "GATETEST_SECRETS_MASTER_KEY_NEXT",
   // The sales switch (lib/sales-pause.js) — listed so the panel shows and sets it.
-  "GATETEST_SALES_PAUSED",
+  "GATETEST_SALES_PAUSED", "GATETEST_AI_MODE",
   // Added 2026-10-01: read through an injected `env` object or platformEnv(),
   // which the drift test could not see until then — TALLRIG_PUSH_SECRET was
   // read in production and listed nowhere.
@@ -139,6 +139,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_CONSOLE", why: "set to 1 to serve the Mission Control console at /admin (the legacy admin moves to /admin/legacy); unset or anything else keeps the legacy admin and 404s the console routes (ADR-008)" },
   { name: "GATETEST_SHARE_SIGNING_KEY", why: "signs playground share links; unset, a key derived from SESSION_SECRET signs them" },
   { name: "GATETEST_SALES_PAUSED", why: "the sales switch: paid checkout is CLOSED unless this is exactly 0 — unset keeps every paid plan off sale (Craig 2026-10-01)" },
+  { name: "GATETEST_AI_MODE", why: "set to byok to declare server AI off on purpose (customers bring their own key): with no server key the health check reads not-checked instead of down; unset or anything else keeps a missing key a failure" },
   { name: "TALLRIG_PUSH_KEY_ID", why: "pairs with TALLRIG_PUSH_SECRET — when set, a Tallrig push whose X-Tallrig-Key-Id differs is refused (key rotation)" },
   { name: "TALLRIG_API_KEY", why: "Tallrig platform mail transport bearer (MAIL_PROVIDER=tallrig) — falls back to TALLRIG_API_TOKEN when unset" },
   { name: "MAIL_PROVIDER", why: "which service sends e-mail: 'resend' or 'tallrig' — unset sends through Resend while RESEND_API_KEY is set" },
@@ -191,6 +192,8 @@ const OPTIONAL_WHY_LIST = [
   { name: "GITHUB_OAUTH_REDIRECT_URI", why: "admin GitHub OAuth redirect override — unset derives it from NEXT_PUBLIC_BASE_URL" },
   { name: "MERJAX_CALLBACK_SECRET", why: "bearer for the scan-result callback to Merjax — without it (or MERJAX_CALLBACK_URL) the callback is skipped" },
   { name: "MERJAX_CALLBACK_URL", why: "where scan results are posted back to Merjax — unset skips the callback" },
+  { name: "MERJAX_PAT", why: "(alias GLUECRON_PAT) read-only Merjax token for scripts/ops/deploy-lag.js and the deploy-lag field of /api/platform-status; unset makes that field not_checked (no_forge_token), never ok" }, // retired-ok: compatibility env name
+  { name: "PULL_DEPLOY_GLUECRON_TOKEN_FILE", why: "path of the read-only Merjax token file the pull-deploy script also reads (default /etc/gatetest/gluecron-ci-read.token); deploy-lag falls back to it when MERJAX_PAT is unset" }, // retired-ok: compatibility env name
   { name: "GATETEST_INTERNAL_TOKEN", why: "internal /api/fixes and /api/releases/notify fall back to the admin password as their bearer" },
   { name: "GATETEST_INTERNAL_API_KEY", why: "Slack events route calls the scan API without an Authorization bearer" },
   { name: "INTEGRATIONS_SECRET", why: "external integration credentials cannot be encrypted — the integrations store refuses to save" },
@@ -207,12 +210,6 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_ADMIN_TOTP_SECRET", why: "secrets-panel step-up by authenticator code is off — the admin password (or a recovery code) is the only proof" },
   { name: "GATETEST_ADMIN_RECOVERY_CODES", why: "secrets-panel step-up by recovery code is off (comma-separated hashes of single-use codes)" },
   { name: "GATETEST_STATUS_TOKEN", why: "optional total lock in front of /api/status" },
-  { name: "GATETEST_SSH_HOST", why: "self-heal SSH route disabled" },
-  { name: "GATETEST_SSH_PORT", why: "self-heal SSH port — defaults to 22" },
-  { name: "GATETEST_SSH_USER", why: "self-heal SSH user" },
-  { name: "GATETEST_SSH_KEY", why: "self-heal SSH key (preferred over the password)" },
-  { name: "GATETEST_SSH_PASSWORD", why: "self-heal SSH password fallback" },
-  { name: "GATETEST_SSH_HOSTNAMES", why: "comma list of the public hostnames GATETEST_SSH_HOST serves — self-heal runs only for a scan of one of these; unset means it never runs (so scanning someone else's domain cannot run playbooks on our box)" },
   { name: "GATETEST_SECRETS_MASTER_KEY_NEXT", why: "only during a master-key rotation: new writes use it, reads accept both (docs/ops/secrets-panel.md)" },
   { name: "GATETEST_TRUSTED_PROXY_HOPS", why: "how many proxies WE run in front of the app (lib/client-ip.js) — the client IP for every rate limit and the admin lockout is that many entries from the RIGHT of the forwarded-for chain; unset means 1 (the box's front door, Caddy, alone; Cloudflare DNS-only). Accepted 1-16; 0 or anything else is refused (warning) and 1 is used. Set 2 only if a second proxy of ours (a gateway in front of Caddy, or Cloudflare proxying) appends too" },
   { name: "GATETEST_TRUSTED_PROXY_CIDRS", why: "alternative to the hop count: comma list of our proxies' addresses/CIDRs (e.g. a CDN's published ranges); the forwarded-for chain is walked from the right past them. When set it replaces GATETEST_TRUSTED_PROXY_HOPS; unset uses the hop count" },
@@ -287,7 +284,7 @@ const IGNORED = [
   },
   {
     reason: 'non-secret tunables and build-time public flags — they belong in the app env file, not the secrets panel',
-    names: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_VERSION', 'ARENA_REPO', 'GATETEST_REPO', 'GATETEST_BADGE_ORIGIN',
+    names: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_VERSION', 'ARENA_REPO', 'GATETEST_BADGE_ORIGIN',
       'GATETEST_PUBLIC_BASE_URL', 'GATETEST_SUPPORT_EMAIL', 'GATETEST_CHEAP_MODEL', 'GATETEST_FALLBACK_MODEL',
       'GATETEST_DAILY_API_BUDGET_USD', 'GATETEST_FIX_MAX_ATTEMPTS', 'GATETEST_LOAD_AUTO_RULES', 'GATETEST_DISABLE_CLI_ENGINE',
       'GATETEST_INPUT_USD_PER_MTOK', 'GATETEST_OUTPUT_USD_PER_MTOK', 'GATETEST_FABLE_INPUT_USD_PER_MTOK',

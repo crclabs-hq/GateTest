@@ -241,7 +241,7 @@ class WebHeadersModule extends BaseModule {
   constructor() {
     super(
       'webHeaders',
-      'Web Headers — CSP/HSTS/XFO/CORS misconfig across Next.js, Vercel, Netlify, nginx, Apache, Caddy and server source in any language',
+      'Web Headers — CSP/HSTS/XFO/CORS misconfig across Next.js, nginx, Apache, Caddy, hosting-platform config files and server source in any language',
     );
   }
 

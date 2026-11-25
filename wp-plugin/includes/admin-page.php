@@ -164,7 +164,7 @@ function gatetest_hc_render_admin_page() {
             <?php // Always rendered: admin.js fills it on page load (stored result) and after every scan. ?>
             <div class="gatetest-hc-panel">
                 <h2><?php esc_html_e('Latest report', 'gatetest-health-check'); ?></h2>
-                <p id="gatetest-hc-last-scan-time" class="gatetest-hc-last-scan-time"<?php echo ($lastResult && $lastScanAt) ? '' : ' hidden'; ?>>
+                <p id="gatetest-hc-last-scan-time" class="gatetest-hc-last-scan-time"<?php echo ($lastResult && $lastScanAt) ? '' : esc_attr(' hidden'); ?>>
                     <?php
                     if ($lastResult && $lastScanAt) {
                         printf(
@@ -191,7 +191,7 @@ function gatetest_hc_render_admin_page() {
                             </th>
                             <td>
                                 <input
-                                    type="text"
+                                    type="password"
                                     id="gatetest_hc_api_key"
                                     name="gatetest_hc_api_key"
                                     value="<?php echo esc_attr($apiKey); ?>"

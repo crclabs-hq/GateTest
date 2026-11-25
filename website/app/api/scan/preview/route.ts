@@ -29,7 +29,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { type RepoFile } from "@/app/lib/scan-modules";
 import { runEngineForTier, hostedModulesForTier } from "@/app/lib/scan-engine-dispatch";
-import { loadRepoFiles, withoutServerCredential, type ReadCoverage } from "@/app/lib/gluecron-client";
+import { loadRepoFiles, withoutServerCredential, gatePublicMerjaxRepo, isGitHostReadError, type ReadCoverage } from "@/app/lib/gluecron-client";
 import { freeSuiteResultFindings, type PreviewFinding, type SeverityBand } from "@/app/lib/preview-finding";
 import { SUPPORT_EMAIL } from "@/app/lib/site-url";
 import { createFreeSuiteGuard, freeSuiteLimitWords, FREE_SUITE_RATE_LIMIT_MS } from "@/app/lib/free-suite-limit";
@@ -52,9 +52,9 @@ const { parseHostedRepoUrl } = require("@/app/lib/repo-url") as {
   parseHostedRepoUrl: (u: unknown) => { host: "gluecron" | "github"; owner: string; repo: string } | null;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { withReadCoverage, needsSignInNotice } = require("@/app/lib/read-coverage") as {
+const { withReadCoverage, merjaxGateRefusal } = require("@/app/lib/read-coverage") as {
   withReadCoverage: <T>(result: T, readCoverage: ReadCoverage | null) => T;
-  needsSignInNotice: (owner: string, repo: string) => { error: string; hint: string };
+  merjaxGateRefusal: (gate: { state: string }, owner: string, repo: string) => { status: number; code: string; error: string; hint: string; retryAfter?: number } | null;
 };
 
 // GT-3.12 — the engine stops at HARD_DEADLINE_MS and says so: a preview it cut
@@ -124,7 +124,7 @@ export async function POST(req: NextRequest) {
   const repoUrl = (input?.repoUrl || "").trim();
   if (!repoUrl) {
     return NextResponse.json(
-      { ok: false, error: "repoUrl is required", code: "repo_url_invalid", hint: "Provide a public GitHub or Merjax repo URL" },
+      { ok: false, error: "repoUrl is required", code: "repo_url_invalid", hint: "Provide a public Merjax or GitHub repo URL" },
       { status: 400 }
     );
   }
@@ -134,14 +134,22 @@ export async function POST(req: NextRequest) {
   const parsed = parseHostedRepoUrl(repoUrl);
   if (!parsed) {
     return NextResponse.json(
-      { ok: false, error: "expected a github.com or merjax.com URL", code: "repo_url_invalid", hint: "e.g. https://github.com/vercel/next.js" },
+      { ok: false, error: "expected a merjax.com or github.com URL", code: "repo_url_invalid", hint: "e.g. https://github.com/vercel/next.js" },
       { status: 400 }
     );
   }
   const { host, owner, repo } = parsed;
+  // Merjax: anonymous reads never use the server token, so only a repository the host itself calls public is read
+  // (gatePublicMerjaxRepo); private or unknown keeps the sign-in notice, busy and empty are said honestly.
+  let merjaxRef: string | null = null;
   if (host === "gluecron") {
-    // Anonymous reads never use the server token, and Gluecron reads nothing without a credential.
-    return NextResponse.json({ ok: false, ...needsSignInNotice(owner, repo) }, { status: 403 });
+    const gate = await gatePublicMerjaxRepo(owner, repo);
+    const refusal = merjaxGateRefusal(gate, owner, repo);
+    if (refusal) {
+      const { status, retryAfter, ...refusalBody } = refusal;
+      return NextResponse.json({ ok: false, ...refusalBody }, { status, ...(retryAfter ? { headers: { "Retry-After": String(retryAfter) } } : {}) });
+    }
+    merjaxRef = gate.state === "public" ? gate.ref : null;
   }
 
   const startTime = Date.now();
@@ -161,7 +169,8 @@ export async function POST(req: NextRequest) {
   let fileContents: RepoFile[] = [];
   let readCoverage: ReadCoverage | null = null;
   try {
-    const loaded = await withoutServerCredential(host, token, () => loadRepoFiles(owner, repo, "HEAD", token, {
+    const loaded = await withoutServerCredential(host, token, () => loadRepoFiles(owner, repo, merjaxRef || "HEAD", token, {
+      ...(merjaxRef ? { anonymousPublic: true } : {}),
       maxFiles: freeSuite.FREE_SUITE_MAX_FILES,
       filter: freeSuite.isFreeSuiteSource,
       deadlineMs: deadline,
@@ -172,6 +181,10 @@ export async function POST(req: NextRequest) {
     readCoverage = loaded.readCoverage ?? null;
   } catch (err) {
     console.error("[api/scan/preview] PREVIEW_TREE_UNAVAILABLE:", err instanceof Error ? err.message : String(err));
+    if (merjaxRef && isGitHostReadError(err) && err.kind === "host_busy") {
+      const busy = merjaxGateRefusal({ state: "busy" }, owner, repo);
+      if (busy) return NextResponse.json({ ok: false, code: busy.code, error: busy.error, hint: busy.hint }, { status: 429, headers: { "Retry-After": "60" } });
+    }
     return NextResponse.json(
       {
         ok: false,
