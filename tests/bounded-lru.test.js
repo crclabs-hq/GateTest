@@ -58,9 +58,10 @@ describe('the three engine caches are bounded', () => {
     const dir = makeTempDir('gt-lru-graph-');
     fs.writeFileSync(path.join(dir, 'a.js'), "const b = require('./b');\nmodule.exports = b;\n");
     fs.writeFileSync(path.join(dir, 'b.js'), "module.exports = 1;\n");
-    const first = JSON.stringify(ig.buildImportGraph(dir), (k, v) => (v instanceof Map ? [...v] : v instanceof Set ? [...v] : v));
-    const second = JSON.stringify(ig.buildImportGraph(dir), (k, v) => (v instanceof Map ? [...v] : v instanceof Set ? [...v] : v));
+    const first = JSON.stringify(ig.buildImportGraph({ projectRoot: dir }), (k, v) => (v instanceof Map ? [...v] : v instanceof Set ? [...v] : v));
+    const second = JSON.stringify(ig.buildImportGraph({ projectRoot: dir }), (k, v) => (v instanceof Map ? [...v] : v instanceof Set ? [...v] : v));
     assert.strictEqual(second, first, 'a cache hit gives the same graph as the parse');
     assert.ok(first.includes('b.js'), 'control: the graph has the edge');
+    assert.ok(!first.includes('src/core'), 'the graph is of the fixture, never of the working directory');
   });
 });
