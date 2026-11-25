@@ -266,7 +266,7 @@ export const COUNTRIES: Country[] = [
         clause: "DORA Article 9(3)(a): security of the means of transfer of data",
         module: "tlsSecurity",
         explanation:
-          "tlsSecurity flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0 and Python verify=False, which switch off the certificate checks that protect data in transit.",
+          "tlsSecurity flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0 and Python verify=False, which switch off the certificate checks that protect data in transit.", // merjax:allow-static-scan — product copy naming the pattern the rule detects; no TLS call
         source: "https://eur-lex.europa.eu/eli/reg/2022/2554/oj",
       },
     ],
@@ -313,7 +313,7 @@ export const COUNTRIES: Country[] = [
         clause: "Australian Privacy Principle 11.1: protection in transit",
         module: "tlsSecurity",
         explanation:
-          "tlsSecurity flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0 and Python verify=False, which switch off the certificate checks that protect personal information in transit.",
+          "tlsSecurity flags rejectUnauthorized: false, NODE_TLS_REJECT_UNAUTHORIZED=0 and Python verify=False, which switch off the certificate checks that protect personal information in transit.", // merjax:allow-static-scan — product copy naming the pattern the rule detects; no TLS call
         source: "https://www.oaic.gov.au/privacy/australian-privacy-principles/australian-privacy-principles-guidelines/chapter-11-app-11-security-of-personal-information",
       },
       {
