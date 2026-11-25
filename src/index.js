@@ -142,14 +142,14 @@ class GateTest {
   /**
    * Run a specific module by name.
    */
-  async runModule(moduleName) {
+  async runModule(moduleName, opts = {}) {
     // Unregistered used to become a [SKIP] under GATE: PASSED with 0 checks.
     if (!this.registry.get(moduleName)) {
       const reason = this.registry.loadFailure(moduleName);
       if (reason) throw moduleLoadFailureError(moduleName, reason);
       throw unknownNameError('module', moduleName, this.registry.list());
     }
-    return this._run([moduleName], { module: moduleName });
+    return this._run([moduleName], { module: moduleName, noRepositoryFileSet: opts.noRepositoryFileSet === true });
   }
 
   /**
@@ -163,6 +163,7 @@ class GateTest {
       deferred: opts.deferred || [],
       suite: opts.suite || null,
       module: opts.module || null,
+      noRepositoryFileSet: opts.noRepositoryFileSet === true,
     });
   }
 
@@ -210,6 +211,8 @@ class GateTest {
       suite: runOpts.suite || null,
       moduleName: runOpts.module || null,
       requestedModules: runOpts.requested || null,
+      // A crawl scans a URL, not the repository: the summary does not count the working directory's ignored files.
+      ...(runOpts.noRepositoryFileSet ? { noRepositoryFileSet: true } : {}),
     });
 
     // Register modules

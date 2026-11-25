@@ -2185,11 +2185,12 @@ async function runCrawl(gatetest, url, maxPages, crawlOptions = {}, jsonMode = f
   const extraModules = selection.modules.filter((m) => m !== 'liveCrawler');
   let summary;
   if (extraModules.length === 0 && selection.skipped.length === 0) {
-    summary = await gatetest.runModule('liveCrawler');
+    summary = await gatetest.runModule('liveCrawler', { noRepositoryFileSet: true });
   } else {
     if (extraModules.length > 0) await wireCrawlTarget(gatetest, url, authConfig);
     summary = await gatetest.runModules(['liveCrawler', ...extraModules], {
       module: 'liveCrawler',
+      noRepositoryFileSet: true,
       deferred: selection.skipped.map((module) => ({
         module,
         reason: `not crawl-capable (${selection.requestedBy} with --crawl)`,
@@ -2290,7 +2291,7 @@ async function runCrawlLoop(gatetest, url, maxPages, authConfig = {}) {
     console.log(`[GateTest] Testing: ${url}`);
     console.log(`${'='.repeat(50)}\n`);
 
-    const summary = await gatetest.runModule('liveCrawler');
+    const summary = await gatetest.runModule('liveCrawler', { noRepositoryFileSet: true });
     gatetest._lastCrawlSummary = summary;
     printOwnCrawlReport(gatetest, url);
 

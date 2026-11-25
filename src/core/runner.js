@@ -705,6 +705,9 @@ function configCounts(withheld) {
   return counts;
 }
 
+/** What a summary says in place of a number when the run had no repository file set to count. */
+const NOT_COUNTED_NO_REPO_SCAN = 'not counted (no repository scan)';
+
 class GateTestRunner extends EventEmitter {
   constructor(config, options = {}) {
     super();
@@ -1681,7 +1684,11 @@ class GateTestRunner extends EventEmitter {
     // same matcher per-module for the actual filtering — this is reporting
     // only, so it must not multiply the number by how many modules ran).
     const { includeIgnoredFiles, countIgnoredFiles } = require('./gitignore');
-    const gitignoreSkipCount = (!includeIgnoredFiles() && this.config && this.config.projectRoot)
+    // A crawl runs against a live URL and reads no repository file: walking the working directory's ignore tree
+    // would be slow (a checkout with worktrees beside it is tens of GB) and the count would describe files nobody
+    // scanned. It is reported as not counted, never as 0 (Doctrine #1).
+    const noRepoFiles = this.options.noRepositoryFileSet === true;
+    const gitignoreSkipCount = (!noRepoFiles && !includeIgnoredFiles() && this.config && this.config.projectRoot)
       ? countIgnoredFiles(this.config.projectRoot)
       : 0;
 
@@ -2146,7 +2153,9 @@ class GateTestRunner extends EventEmitter {
       // nothing was skipped or --include-ignored was passed, a count
       // otherwise, so the console/JSON summary can say gitignored paths
       // were deliberately out of scope rather than leaving it unsaid.
-      gitignoreSkip: gitignoreSkipCount > 0 ? { count: gitignoreSkipCount } : null,
+      gitignoreSkip: noRepoFiles
+        ? { count: null, notCounted: NOT_COUNTED_NO_REPO_SCAN }
+        : (gitignoreSkipCount > 0 ? { count: gitignoreSkipCount } : null),
       confidenceThreshold: this._blockThreshold,
       incremental: this._incrementalMode
         ? { fileCount: this._incrementalFileSet ? this._incrementalFileSet.size : 0 }
