@@ -2,7 +2,8 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { SHAPES, BIG, SMALL, DRIVERS, defineGrowthTests, cpuClock, assertNotSuperlinear } = require('./helpers/long-line-linear');
+const { SHAPES, BIG, SMALL, DRIVERS, defineGrowthTests, assertNotSuperlinear } = require('./helpers/long-line-linear');
+const { assertGrowsLinearly, HANG_GUARD_MS } = require('./helpers/growth-guard');
 const PerformanceModule = require('../src/modules/performance');
 const { execIdentBefore, leftmostMatches } = require('../src/core/ident-before');
 const { execSelfAssign, execUpdateInPlace } = require('../src/core/dotted-chain');
@@ -17,18 +18,18 @@ describe('the shipped csrf-disabled regex is linear on every shape', () => {
   assert.ok(line, 'csrf rule line not found');
   const body = line.trim().slice('regex: /'.length, line.trim().lastIndexOf('/gi,'));
   const count = (text) => [...text.matchAll(new RegExp(body, 'gi'))].length;
-  const cpuMs = (fn) => { const c0 = cpuClock(); fn(); return cpuClock() - c0; };
   for (const shape of Object.keys(SHAPES)) {
     it(`csrf rule: ${shape}`, async () => {
       assert.strictEqual(count(SHAPES[shape](BIG)), 0);
       const m = await assertNotSuperlinear(assert, `csrf rule: ${shape}`, (size) => { const text = SHAPES[shape](size); return () => count(text); }, { sizes: [SMALL, BIG], maxEscalation: 1 });
-      assert.ok(m.tLarge < 2000, `took ${m.tLarge.toFixed(0)} ms of CPU`);
+      assert.ok(m.tLarge < HANG_GUARD_MS, `took ${m.tLarge.toFixed(0)} ms of CPU (hang guard)`);
       assert.ok(m.ratio < 8, `${m.tSmall.toFixed(0)} ms -> ${m.tLarge.toFixed(0)} ms of CPU`);
     });
   }
-  it('a word of repeated csrf is linear too', () => {
+  it('a word of repeated csrf is linear too', async () => {
     const w = 'csrf'.repeat(BIG / 4);
-    assert.ok(cpuMs(() => count(w)) < 2000);
+    const grew1 = await assertGrowsLinearly(assert, 'a word of repeated csrf', (size) => { const text = 'csrf'.repeat(size / 4); return () => count(text); }, { sizes: [SMALL, BIG], maxEscalation: 1 });
+    assert.ok(grew1.tLarge < HANG_GUARD_MS, `growth run ended in ${grew1.tLarge.toFixed(0)} ms of CPU (hang guard)`);
     assert.strictEqual(count(`${w} = false`), 1);
   });
 });

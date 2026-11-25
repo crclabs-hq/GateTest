@@ -95,7 +95,7 @@ describe('POST /api/scan/preview dispatches through the one engine chooser', () 
     const page = read('website/app/scan/preview/page.tsx');
     assert.doesNotMatch(page, /const QUICK_MODULES = \["syntax", "lint", "secrets", "codeQuality"\]/);
     assert.doesNotMatch(page, /runs four modules/);
-    assert.match(page, /fetch\("\/api\/scan\/preview"\)/, 'the module list is fetched from the endpoint');
+    assert.match(page, /fetch\("\/api\/scan\/preview", \{ signal/, 'the module list is fetched from the endpoint');
   });
 });
 
