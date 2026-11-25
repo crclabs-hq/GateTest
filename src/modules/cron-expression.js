@@ -134,6 +134,12 @@ const K8S_SCHEDULE_RE = /^\s*schedule\s*:\s*(['"]?)([^'"#\n]+?)\1\s*(?:#.*)?$/;
 // vercel.json: "schedule": "..."
 const VERCEL_CRON_RE = /"schedule"\s*:\s*"([^"]+)"/;
 
+// A template placeholder (ERB `<%= %>`, Jinja / Helm / Handlebars / Actions `{{ }}`) is filled in
+// before the schedule runs: counting its words as cron fields reads
+// `'<%= Random.rand(0..59) %> <%= Random.rand(3..5) %> * * *'` as 11 fields (mastodon
+// config/sidekiq.yml, 4 of 4 findings, 2026-11-25). The rendered expression is not in the file.
+const TEMPLATED_RE = /<%|\{\{/;
+
 class CronExpressionModule extends BaseModule {
   constructor() {
     super('cronExpression', 'Cron-expression validator — catches invalid / impossible / too-frequent cron strings');
@@ -153,6 +159,7 @@ class CronExpressionModule extends BaseModule {
 
     let harvested = 0;
     let issues = 0;
+    let templated = 0;
 
     for (const abs of files) {
       const rel = repoRelative(projectRoot, abs);
@@ -175,6 +182,18 @@ class CronExpressionModule extends BaseModule {
           (line > 1 && lines[line - 2] && SUPPRESS_RE.test(lines[line - 2]));
         if (suppressed) continue;
 
+        if (TEMPLATED_RE.test(expr)) {
+          templated += 1;
+          result.addCheck(`cron:not-checked:${rel}:${line}`, true, {
+            severity: 'info',
+            notChecked: true,
+            message: `Cron expression "${expr}" contains a template placeholder that is only filled in at render time, so its fields were not validated`,
+            file: rel,
+            line,
+            expression: expr,
+          });
+          continue;
+        }
         const inTest = this._isTestPath(rel);
         issues += this._validateCron(expr, rel, line, result, inTest);
       }
@@ -182,7 +201,7 @@ class CronExpressionModule extends BaseModule {
 
     result.addCheck('cron:summary', true, {
       severity: 'info',
-      message: `${harvested} cron expression(s) validated, ${issues} issue(s)`,
+      message: `${harvested - templated} cron expression(s) validated, ${issues} issue(s)${templated ? `, ${templated} templated expression(s) not checked` : ''}`,
       expressions: harvested,
       issueCount: issues,
     });
