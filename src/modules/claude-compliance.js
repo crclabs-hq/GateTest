@@ -113,7 +113,7 @@ const STUB_PATTERNS = [
  * The `stub` rule judges a repository against ITS OWN Claude conventions (unfinished work an
  * assistant left behind), so it applies only where the repository has such conventions: a
  * `CLAUDE.md` at the root, a `.claude/CLAUDE.md` or a `.claude/` directory (`AGENTS.md` is not one), or `.gatetest.json` `modules.claudeCompliance.stub: true`. On a
- * repository with neither, `raise NotImplementedError` and `throw new Error("not implemented")`
+ * repository with neither, `raise NotImplementedError` and a thrown error that says the method is abstract
  * are the language's abstract-method idiom (attrs, wagtail: 10 of 10 findings, 2026-11-25).
  * `modules.claudeCompliance.stub: false` switches it off even with a CLAUDE.md.
  */

@@ -134,7 +134,7 @@ const K8S_SCHEDULE_RE = /^\s*schedule\s*:\s*(['"]?)([^'"#\n]+?)\1\s*(?:#.*)?$/;
 // vercel.json: "schedule": "..."
 const VERCEL_CRON_RE = /"schedule"\s*:\s*"([^"]+)"/;
 
-// A template placeholder (ERB `<%= %>`, Jinja / Helm / Handlebars / Actions `{{ }}`) is filled in
+// A template slot (ERB `<%= %>`, Jinja / Helm / Handlebars / Actions `{{ }}`) is filled in
 // before the schedule runs: counting its words as cron fields reads
 // `'<%= Random.rand(0..59) %> <%= Random.rand(3..5) %> * * *'` as 11 fields (mastodon
 // config/sidekiq.yml, 4 of 4 findings, 2026-11-25). The rendered expression is not in the file.
