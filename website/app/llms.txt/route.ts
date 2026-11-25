@@ -109,6 +109,7 @@ function buildLlmsTxt(): string {
   lines.push("## Optional");
   lines.push("");
   lines.push(`- [Pricing](${BASE}/#pricing)`);
+  lines.push(`- [Connect Merjax](${BASE}/connect/merjax)`);
   lines.push(`- [Install the GitHub App](${BASE}/github/setup)`);
   lines.push(`- [Sitemap](${BASE}/sitemap.xml)`);
   lines.push("");

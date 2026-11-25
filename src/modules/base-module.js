@@ -201,6 +201,25 @@ class BaseModule {
   }
 
   /**
+   * One definition (Doctrine §4) of "which live site is this run pointed at?"
+   * for the WordPress probes. The hosted routes write `targetUrl` / `wpUrl`
+   * through `GateTestConfig#set()`, which nests them under `config.config`, so
+   * `config.targetUrl` is `undefined` on a real instance and only `get()` sees
+   * them. Before this reader existed every wp-* probe read the bare property,
+   * so a hosted WordPress scan reported nine probes "no URL provided" and ran
+   * the tenth (wpExposedFiles) against an empty temp directory and passed it.
+   * A bare test object with no `.get()` still works through the property.
+   *
+   * @param {GateTestConfig|object} config
+   * @returns {string|undefined}
+   */
+  _liveTargetUrl(config) {
+    if (!config) return undefined;
+    const read = (key) => (typeof config.get === 'function' ? config.get(key) : undefined) || config[key];
+    return read('targetUrl') || read('wpUrl') || undefined;
+  }
+
+  /**
    * Issue #768 item 3: is the live page a JSON API response rather than an
    * HTML document? `seo`, `accessibility`, `links` and the crawl-based
    * modules (`liveCrawler`, `interactiveElements`) all assume a DOM — a
