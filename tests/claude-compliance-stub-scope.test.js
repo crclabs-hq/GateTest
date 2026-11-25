@@ -11,7 +11,7 @@ const ClaudeCompliance = require('../src/modules/claude-compliance');
 async function scan(files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gt-cc-scope-'));
   try {
-    for (const [rel, body] of Object.entries(files)) fs.writeFileSync(path.join(root, rel), body);
+    for (const [rel, body] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); }
     const checks = [];
     await new ClaudeCompliance().run({ addCheck(name, passed, meta) { checks.push({ name, passed, ...(meta || {}) }); } }, { projectRoot: root });
     return checks;
@@ -41,6 +41,13 @@ describe('claudeCompliance stub rule applies only to repositories with Claude co
   it('QUIET: an explicit opt-out wins over a CLAUDE.md', async () => {
     const c = await scan({ 'b.js': JS, 'CLAUDE.md': '#\n', '.gatetest.json': '{"modules":{"claudeCompliance":{"stub":false}}}' });
     assert.equal(stubs(c).length, 0);
+  });
+  it('FIRES: .claude/CLAUDE.md and a .claude/ directory are Claude conventions too', async () => {
+    assert.equal(stubs(await scan({ 'b.js': JS, '.claude/CLAUDE.md': '# rules\n' })).length, 1);
+    assert.equal(stubs(await scan({ 'b.js': JS, '.claude/settings.json': '{}\n' })).length, 1);
+  });
+  it('QUIET: AGENTS.md alone is not a Claude convention', async () => {
+    assert.equal(stubs(await scan({ 'b.js': JS, 'AGENTS.md': '# agents\n' })).length, 0);
   });
   it('the other rules still run without a CLAUDE.md', async () => {
     const c = await scan({ 'a.js': 'const user = { name: "John Doe" };\nmodule.exports = user;\n' });

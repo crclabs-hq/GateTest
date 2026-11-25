@@ -617,18 +617,18 @@ function isLiteralFileRm(codeLine) {
  */
 const TEARDOWN_VERB_RE = /(?:^|[\s;&|(])(?:wp(?:\s+\S+)*?\s+(?:deactivate|uninstall|delete)|(?:[\w.-]+\s+)?(?:deactivate|uninstall))(?=\s|$)/;
 /** Work that brings state into being: a swallow after one keeps its severity wherever the line sits. */
-const STATE_CREATING_RE = /(?<![A-Za-z])(?:build|tests?|deploy|install|migrate|publish|release|provision|apply|push|compile|bundle|activate|restart|start|make|cargo|pytest|jest|vitest|mvn|gradle|pg_dump|mysqldump|rsync|scp|cp|mv|tar|dd)(?![A-Za-z])/;
+const STATE_CREATING_RE = /(?<![A-Za-z])(?:build|tests?|deploy|install|migrate|publish|release|provision|apply|push|compile|bundle|activate|restart|start|make|cargo|pytest|jest|vitest|mvn|gradle|pg_dump|mysqldump|rsync|scp|cp|mv|tar|dd|npm\s+ci|psql|mysql|dropdb|helm\s+(?:upgrade|install)|ansible-playbook|aws\s+s3\s+sync|git\s+(?:merge|rebase|commit)|docker\s+run|curl\b[^|;&\n]*-X\s*(?:POST|PUT|DELETE))(?![A-Za-z])/;
 /**
  * Build, test, deploy, install, copy and service-start work. `2>/dev/null || true` after one of
  * these stays an error (hiding stderr never makes a failed deploy harmless); after anything
  * else `devnull-swallow` is a warning. `activate` and `provision` are left to the
  * warning (wp-graphql `wp plugin activate x 2>/dev/null || true`, 2026-11-25).
  */
-const BLOCKING_WORK_RE = /(?<![A-Za-z])(?:build|tests?|deploy|install|migrate|publish|release|apply|push|compile|bundle|make|cargo|pytest|jest|vitest|mvn|gradle|pg_dump|mysqldump|rsync|scp|cp|mv|tar|dd|exec)(?![A-Za-z])|git\s+(?:clone|pull|fetch|checkout|reset)\b|systemctl\s+(?:re)?start\b/;
+const BLOCKING_WORK_RE = /(?<![A-Za-z])(?:build|tests?|deploy|install|migrate|publish|release|apply|push|compile|bundle|make|cargo|pytest|jest|vitest|mvn|gradle|pg_dump|mysqldump|rsync|scp|cp|mv|tar|dd|exec|npm\s+ci|psql|mysql|dropdb|helm\s+(?:upgrade|install)|ansible-playbook|aws\s+s3\s+sync|git\s+(?:merge|rebase|commit)|docker\s+run|curl\b[^|;&\n]*-X\s*(?:POST|PUT|DELETE))(?![A-Za-z])|git\s+(?:clone|pull|fetch|checkout|reset)\b|systemctl\s+(?:re)?start\b/;
 /** The command without wp-env container names (`tests-cli`, `tests-wordpress`): they are not test runs. */
 const workWords = (cmd) => cmd.replace(/\btests?-(?:cli|wordpress|mysql|db)\b/g, ' ');
 /** `command -v tool >/dev/null && tool args || true`: use the tool when it is installed. */
-const OPTIONAL_TOOL_RE = /^\s*(?:-\s+)?(?:run:\s*)?(?:command\s+-v|which|type(?:\s+-[Pp])?)\s+(["']?)([\w./-]+)\1\s*(?:&>\s*\/dev\/null|>\s*\/dev\/null(?:\s+2>&1)?|2>\s*\/dev\/null)?\s*&&\s*["']?\$?\{?\2\b/;
+const OPTIONAL_TOOL_RE = /^\s*(?:-\s+)?(?:run:\s*)?(?:command\s+-v|which|type(?:\s+-[Pp])?)\s+(["']?)([\w./-]+)\1\s*(?:&>\s*\/dev\/null|>\s*\/dev\/null(?:\s+2>&1)?|2>\s*\/dev\/null)?\s*&&\s*["']?\$?\{?\2\b(?:[^&;|]|2>&1|&>)*(?:\|\|\s*true\s*)?$/;
 /** A read-only dump of a log or file: the thing a failure path prints before it exits. */
 const DIAGNOSTIC_DUMP_RE = /^\s*(?:-\s+)?(?:run:\s*)?(?:(?:cat|tail|head|journalctl|dmesg)\b|(?:"[^"]*"|\S+)\s+(?:container\s+|compose\s+)?logs\b)/;
 /** Functions whose whole job is teardown: their body is cleanup scope. */
@@ -1044,7 +1044,8 @@ class BashSafetyModule extends BaseModule {
    */
   _quietSwallow(lines, idx, codeLine, cleanupLines) {
     const cont = this._continuedCommand(lines, idx);
-    if (OPTIONAL_TOOL_RE.test(cont)) return true;
+    // One optional tool, one command: no second `&&`/`;` step, and not build/test/deploy/state work.
+    if (OPTIONAL_TOOL_RE.test(cont) && !STATE_CREATING_RE.test(workWords(cont)) && !BLOCKING_WORK_RE.test(workWords(cont))) return true;
     if (TEARDOWN_VERB_RE.test(cont) && !STATE_CREATING_RE.test(workWords(cont))) return true;
     if (cleanupLines.has(idx) && !STATE_CREATING_RE.test(workWords(cont))) return true;
     if (DIAGNOSTIC_DUMP_RE.test(cont) && />&2\b/.test(cont) && this._failsNext(lines, idx)) return true;

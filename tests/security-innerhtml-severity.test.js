@@ -50,6 +50,45 @@ describe('security: innerHTML severity follows the source of the markup', () => 
   it('FIRES as an error: a request body echoed back', async () => {
     assert.deepStrictEqual(await sev('el.innerHTML = req.body.html;\n'), ['error']);
   });
+  const FIRE = {
+    'input.value': 'out.innerHTML = input.value;\n',
+    'e.target.value in an input handler': 'input.addEventListener("input", (e) => { out.innerHTML = e.target.value; });\n',
+    'localStorage': 'out.innerHTML = localStorage.getItem("x");\n',
+    'sessionStorage': 'out.innerHTML = sessionStorage.getItem("x");\n',
+    'useParams destructured': 'const { id } = useParams();\nout.innerHTML = id;\n',
+    'useRouter().query': 'out.innerHTML = useRouter().query.q;\n',
+    'useSearchParams().get': 'const sp = useSearchParams();\nout.innerHTML = sp.get("q");\n',
+    'this.$route.query': 'out.innerHTML = this.$route.query.q;\n',
+    'this.$route.params': 'out.innerHTML = this.$route.params.id;\n',
+    'clipboardData': 'out.innerHTML = e.clipboardData.getData("text/html");\n',
+    'dataTransfer': 'out.innerHTML = ev.dataTransfer.getData("text");\n',
+    'fetched JSON': 'fetch(userUrl).then(r => r.json()).then(d => { el.innerHTML = d.html; });\n',
+    'bare window.location': 'out.innerHTML = window.location;\n',
+    'two hops': 'const a = location.hash;\nconst b = a.slice(1);\nout.innerHTML = b;\n',
+    'destructured req.body': 'const { html } = req.body;\nout.innerHTML = html;\n',
+    'wrapped sink, tainted call site far away': `function render(h) {\n  out.innerHTML = h;\n}\n${'// pad\n'.repeat(30)}render(location.hash);\n`,
+    'wrapped sink, two-level wrapper': 'function a(h) { out.innerHTML = h; }\nfunction b(x) { a(x); }\nb(location.hash);\n',
+    'message handler param under another name': 'window.addEventListener("message", (m) => { const d = m.data; out.innerHTML = d; });\n',
+  };
+  for (const [label, src] of Object.entries(FIRE)) {
+    it(`FIRES as an error: ${label}`, async () => {
+      assert.deepStrictEqual(await sev(src), ['error']);
+    });
+  }
+  for (const [label, src] of Object.entries({
+    'props.html': 'out.innerHTML = props.html;\n',
+    'dataset': 'out.innerHTML = el.dataset.html;\n',
+    'getAttribute': 'out.innerHTML = el.getAttribute("title");\n',
+    'xhr.responseText': 'out.innerHTML = xhr.responseText;\n',
+    'history.state': 'out.innerHTML = history.state.x;\n',
+    'prompt()': 'out.innerHTML = prompt("x");\n',
+    'wrapped sink, only untainted call sites': 'function render(h) { out.innerHTML = h; }\nrender(buildHtml());\n',
+    'wrapped sink, no call site in the file': 'export function render(h) { out.innerHTML = h; }\n',
+  })) {
+    it(`QUIET (warning): ${label}`, async () => {
+      assert.deepStrictEqual(await sev(src), ['warning']);
+    });
+  }
   it('QUIET: a variable that is not tainted stays a warning', async () => {
     assert.deepStrictEqual(await sev('const q = compute();\nel.innerHTML = "<b>" + q + "</b>";\n'), ['warning']);
   });

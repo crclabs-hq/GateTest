@@ -125,20 +125,71 @@ const INTERPOLATION_RE = /\$\{[^}\n]*\}|\{\{[^}\n]*\}\}|\$\([^)\n]*\)|%[A-Za-z_]
 const INTERPOLATION_MASK = '\u0001';
 
 /**
- * A source an attacker controls, written where it can be read: the page address, the referrer,
- * the cookie jar, the window name, a URL search parameter, or a request body / query / params.
- * (`.data` of a message event counts only in a file that listens for messages: see
- * innerHtmlRhsTainted.)
+ * A source an attacker controls, written where it can be read: the page address (any
+ * `location`), the referrer, the cookie jar, the window name, URL search parameters, form
+ * and input values, web storage, router and route params, clipboard and drag data, a
+ * request body / query / params, and fetched JSON. (`.data` of a message event counts only in
+ * a file that listens for messages: see innerHtmlRhsTainted.) Props, `dataset`,
+ * `getAttribute`, `responseText`, `history.state` and `prompt()` are not listed on purpose:
+ * they stay warnings.
  */
-const DOM_TAINT_RE = /\blocation\s*\.\s*(?:hash|search|href|pathname)\b|\bdocument\s*\.\s*(?:URL|documentURI|referrer|cookie)\b|\bwindow\s*\.\s*name\b|\bURLSearchParams\b|\bsearchParams\b/;
-const MESSAGE_DATA_RE = /\b(?:event|evt|ev|e|msg|message)\s*\.\s*data\b/;
+const DOM_TAINT_RE = new RegExp([
+  String.raw`(?<![\w$])location\b`,
+  String.raw`\bdocument\s*\.\s*(?:URL|documentURI|referrer|cookie)\b`,
+  String.raw`\bwindow\s*\.\s*name\b`,
+  String.raw`\bURLSearchParams\b|\bsearchParams\b`,
+  String.raw`\.\s*value\b|\.\s*val\s*\(\s*\)`,
+  String.raw`\b(?:localStorage|sessionStorage)\b`,
+  String.raw`\buse(?:Params|Router|SearchParams|Location|Route)\s*\(`,
+  String.raw`\$route\b|\$router\b`,
+  String.raw`\b(?:clipboardData|dataTransfer)\b`,
+  String.raw`\.\s*getData\s*\(`,
+  String.raw`\.\s*(?:query|params)\b`,
+].join('|'));
 const MESSAGE_LISTENER_RE = /addEventListener\s*\(\s*['"]message['"]|\bonmessage\b|\.on\s*\(\s*['"]message['"]/;
+const FETCHED_JSON_RE = /\.\s*json\s*\(\s*\)|\bawait\s+fetch\b|\.\s*then\s*\(/;
+
+const escapeRe = (id) => id.replace(/\$/g, '\\$');
+const identsOf = (text) => new Set([...text.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\b(?!\s*[:(])/g)].map((x) => x[1]));
+
+/** Right-hand sides that assign `id` on a line: `id = ...`, `const {a, id} = ...`, `const [id] = ...`. */
+function assignedFrom(line, id) {
+  const e = escapeRe(id);
+  const plain = new RegExp(String.raw`(?:^|[\s;(,])(?:(?:const|let|var)\s+)?${e}\s*=(?!=)([^;]*)`).exec(line);
+  if (plain) return plain[1];
+  const destr = new RegExp(String.raw`(?:const|let|var)\s*[{\[][^}\]]*\b${e}\b[^}\]]*[}\]]\s*=(?!=)([^;]*)`).exec(line);
+  return destr ? destr[1] : null;
+}
+
+/** Call-site argument text of every `name(...)` call (not the definition) in the file. */
+function callArgs(lines, name) {
+  const re = new RegExp(String.raw`(?<![\w$.])${escapeRe(name)}\s*\(([^;]*)`, 'g');
+  const out = [];
+  lines.forEach((l, k) => {
+    if (new RegExp(String.raw`function\s+${escapeRe(name)}\b`).test(l)) return;
+    for (const m of l.matchAll(re)) out.push({ line: k, args: m[1] });
+  });
+  return out;
+}
+
+/** The function whose parameter list names `id`, and that function's name, looking up from `i`. */
+function enclosingFunctionOf(lines, i, id) {
+  const e = escapeRe(id);
+  const fnRe = new RegExp(String.raw`(?:function\s+([\w$]+)\s*\([^)]*\b${e}\b[^)]*\)|(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s*)?(?:function\s*)?\([^)]*\b${e}\b[^)]*\)\s*(?:=>|\{))`);
+  for (let j = i; j >= 0 && j >= i - 40; j -= 1) {
+    const m = fnRe.exec(lines[j]);
+    if (m) return m[1] || m[2];
+  }
+  return null;
+}
 
 /**
- * Does the right-hand side of the `.innerHTML =` at line `i` visibly carry an attacker-controlled
- * value, directly or through one same-file variable assigned within the 40 lines above?
- * Everything else the rule still reports, as a warning: HTML from the app's own server or
- * from a helper is worth a look, it is not a demonstrated injection.
+ * Does the right-hand side of the `.innerHTML =` at line `i` carry an attacker-controlled
+ * value: directly, through variables assigned above (any number of hops, destructuring
+ * included), through the parameter of a function every one of whose same-file call sites is
+ * judged the same way, or as fetched JSON? Everything else the rule still reports, as a
+ * warning: HTML from the app's own server or from a helper is worth a look, it is not a
+ * demonstrated injection.
  */
 function innerHtmlRhsTainted(lines, i) {
   const m = /\.innerHTML\s*=(?!=)/.exec(lines[i]);
@@ -146,17 +197,36 @@ function innerHtmlRhsTainted(lines, i) {
   let rhs = lines[i].slice(m.index + m[0].length);
   for (let j = i + 1; j < lines.length && j <= i + 8 && !/;\s*$/.test(rhs); j += 1) rhs += ` ${lines[j]}`;
   const listens = lines.some((l) => MESSAGE_LISTENER_RE.test(l));
-  const tainted = (text) => DOM_TAINT_RE.test(text) || REQUEST_DATA_RE.test(text) || (listens && MESSAGE_DATA_RE.test(text));
-  if (tainted(rhs)) return true;
-  const idents = new Set([...rhs.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\b(?!\s*[:(])/g)].map((x) => x[1]));
-  for (const id of idents) {
-    const assign = new RegExp(String.raw`(?:^|[\s;(,])(?:(?:const|let|var)\s+)?${id.replace(/\$/g, '\\$')}\s*=(?!=)([^;]*)`);
-    for (let j = i - 1; j >= 0 && j >= i - 40; j -= 1) {
-      const a = assign.exec(lines[j]);
-      if (a && tainted(a[1])) return true;
-    }
+  const msgParams = new Set(['event', 'evt', 'ev', 'e', 'msg', 'message']);
+  for (const l of lines) {
+    const h = /(?:['"]message['"]\s*,|\bonmessage\s*=)\s*(?:async\s*)?(?:function\s*\w*\s*)?\(?\s*([A-Za-z_$][\w$]*)/.exec(l);
+    if (h) msgParams.add(h[1]);
   }
-  return false;
+  const msgData = (text) => [...msgParams].some((n) => new RegExp(String.raw`(?<![\w$.])${escapeRe(n)}\s*\.\s*data\b`).test(text));
+  const direct = (text) => DOM_TAINT_RE.test(text) || REQUEST_DATA_RE.test(text) || (listens && msgData(text));
+  const seen = new Set();
+  const taintedText = (text, at, depth) => {
+    if (direct(text)) return true;
+    if (depth > 4) return false;
+    for (const id of identsOf(text)) {
+      if (seen.has(`${id}@${at}`)) continue;
+      seen.add(`${id}@${at}`);
+      if (identTainted(id, at, depth)) return true;
+    }
+    return false;
+  };
+  const identTainted = (id, at, depth) => {
+    for (let j = at; j >= 0 && j >= at - 40; j -= 1) {
+      const from = assignedFrom(lines[j], id);
+      if (from !== null && taintedText(from, j, depth + 1)) return true;
+    }
+    for (let j = at; j >= 0 && j >= at - 12; j -= 1) {
+      if (FETCHED_JSON_RE.test(lines[j]) && new RegExp(String.raw`(?:\(\s*|[,\s])${escapeRe(id)}\s*(?:\)|,)?\s*=>|\bfunction\s*\([^)]*\b${escapeRe(id)}\b`).test(lines.slice(j, at + 1).join(' ')) && /fetch\b|\.json\s*\(/.test(lines.slice(Math.max(0, j - 4), at + 1).join(' '))) return true;
+    }
+    const fn = enclosingFunctionOf(lines, at, id);
+    return !!fn && callArgs(lines, fn).some((c) => taintedText(c.args, c.line, depth + 1));
+  };
+  return taintedText(rhs, i, 0);
 }
 
 function maskInterpolations(line) {

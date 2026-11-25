@@ -112,7 +112,7 @@ const STUB_PATTERNS = [
 /**
  * The `stub` rule judges a repository against ITS OWN Claude conventions (unfinished work an
  * assistant left behind), so it applies only where the repository has such conventions: a
- * `CLAUDE.md` at the root, or `.gatetest.json` `modules.claudeCompliance.stub: true`. On a
+ * `CLAUDE.md` at the root, a `.claude/CLAUDE.md` or a `.claude/` directory (`AGENTS.md` is not one), or `.gatetest.json` `modules.claudeCompliance.stub: true`. On a
  * repository with neither, `raise NotImplementedError` and `throw new Error("not implemented")`
  * are the language's abstract-method idiom (attrs, wagtail: 10 of 10 findings, 2026-11-25).
  * `modules.claudeCompliance.stub: false` switches it off even with a CLAUDE.md.
@@ -125,7 +125,8 @@ function stubRuleApplies(projectRoot) {
     if (typeof v === 'boolean') optIn = v;
   } catch { /* no readable config: judged on CLAUDE.md alone */ }
   if (optIn !== undefined) return optIn;
-  try { return fs.statSync(path.join(projectRoot, 'CLAUDE.md')).isFile(); } catch { return false; }
+  const has = (rel, kind) => { try { return fs.statSync(path.join(projectRoot, rel))[kind](); } catch { return false; } };
+  return has('CLAUDE.md', 'isFile') || has('.claude/CLAUDE.md', 'isFile') || has('.claude', 'isDirectory');
 }
 
 const STUB_TEXT_WHERE = { jsx: 'a JSX text node', response: 'an HTTP response body', prompt: 'an LLM prompt string', copy: 'a user-facing copy string' };

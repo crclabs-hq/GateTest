@@ -96,3 +96,32 @@ describe('bash-safety holdout 3: set +e', () => {
     assert.deepEqual(await findings(y(''), '.github/workflows/c.yml'), ['set-e-disabled/error']);
   });
 });
+
+describe('bash-safety holdout 3 review: exemptions that must not hide real work', () => {
+  const fires = {
+    'optional tool then docker build': 'command -v docker >/dev/null && docker build . || true',
+    'optional tool then pytest': 'which pytest && pytest || true',
+    'optional tool chained into npm test': 'command -v foo && foo && npm test || true',
+    'psql in a cleanup function': 'cleanup() {\n  psql -c "DROP TABLE users" || true\n}',
+    'npm ci in a cleanup function': 'cleanup() {\n  npm ci || true\n}',
+    'helm upgrade in teardown': 'teardown() {\n  helm upgrade app ./chart || true\n}',
+    'curl -X POST in cleanup': 'cleanup() {\n  curl -X POST https://api/release || true\n}',
+    'git commit in cleanup': 'cleanup() {\n  git commit -m x || true\n}',
+    'aws s3 sync in cleanup': 'cleanup() {\n  aws s3 sync dist s3://prod || true\n}',
+    'docker run in cleanup': 'cleanup() {\n  docker run img || true\n}',
+    'ansible-playbook in cleanup': 'cleanup() {\n  ansible-playbook site.yml || true\n}',
+  };
+  for (const [label, src] of Object.entries(fires)) {
+    it(`FIRES: ${label}`, async () => {
+      assert.deepEqual(await findings(sh(src)), ['pipe-true/error']);
+    });
+  }
+  for (const cmd of ['psql -f schema.sql', 'mysql < dump.sql', 'dropdb prod', 'npm ci', 'helm install a ./c', 'ansible-playbook s.yml', 'aws s3 sync . s3://b', 'git merge x', 'git rebase main', 'git commit -m x', 'docker run img', 'curl -X DELETE https://a/b']) {
+    it(`FIRES: ${cmd} 2>/dev/null || true stays an error`, async () => {
+      assert.deepEqual(await findings(sh(`${cmd} 2>/dev/null || true`)), ['devnull-swallow/error']);
+    });
+  }
+  it('QUIET: a single optional tool with plain arguments', async () => {
+    assert.deepEqual(await findings(sh('command -v jq >/dev/null && jq . x.json || true')), []);
+  });
+});
