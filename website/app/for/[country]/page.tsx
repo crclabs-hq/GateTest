@@ -17,6 +17,7 @@ import { QUICK_TIER_MODULES } from "@/app/lib/public-facts";
 import { tierPrice } from "@/app/lib/format-price";
 import { offersWhenOpen, schemaPrice } from "@/app/lib/seo/offers";
 import { withDefaultOgImage } from "@/app/lib/seo/schema";
+import { moduleLabel } from "@/app/lib/module-label";
 
 interface PageParams {
   params: Promise<{ country: string }>;
@@ -97,7 +98,7 @@ const MODULE_BLURBS: Record<string, string> = {
   dependencies:
     "Supply-chain hygiene across npm, pip, Pipenv, Poetry, go.mod, Cargo, Bundler, Composer, Maven, Gradle.",
   webHeaders:
-    "CSP / HSTS / XFO / CORS misconfig across Next.js, Vercel, Netlify, Express, Fastify, nginx.",
+    "CSP / HSTS / XFO / CORS misconfig across Next.js, Netlify, Express, Fastify, nginx.",
   tlsSecurity:
     "rejectUnauthorized: false, verify=False, NODE_TLS_REJECT_UNAUTHORIZED=0 and other MITM-shipping shapes.",
   cookieSecurity:
@@ -266,7 +267,7 @@ export default async function CountryPage({ params }: PageParams) {
             <div key={b.clause} className="card p-5">
               <div className="flex flex-col sm:flex-row items-start gap-3">
                 <code className="text-accent text-xs font-mono shrink-0 mt-0.5">
-                  {b.module}
+                  {moduleLabel(b.module)}
                 </code>
                 <div>
                   <div className="text-foreground font-semibold text-sm mb-2 leading-snug">

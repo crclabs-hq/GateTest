@@ -360,6 +360,9 @@ function mapAi(readiness) {
     return { state: 'degraded', detail: 'AI-assisted features are unavailable; scans without AI are unaffected.' };
   }
   if (reasons.includes('deep_health_unreadable')) return { state: 'unknown', detail: UNKNOWN_DETAIL };
+  if (notes.includes('ai_byok')) {
+    return { state: 'paused', detail: 'Server-side AI is off by design: AI-assisted features run on your own key (BYOK). Scans without AI are unaffected.' };
+  }
   if (notes.includes('ai_unverified')) {
     return { state: 'unknown', detail: 'AI-assisted features have not been used recently, so they could not be verified.' };
   }

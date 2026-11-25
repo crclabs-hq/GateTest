@@ -16,6 +16,7 @@
  */
 
 const { runsFromAnswer, latestCompletedRun, classifyRun } = require('../heal/ci-run');
+const { computePlatformHealth } = require('../platform-health');
 
 /** Oldest queued row may wait this long before the queue counts as stuck. */
 const QUEUE_STUCK_MINUTES = 15;
@@ -66,10 +67,17 @@ function verdict(status, reason, evidence) {
 }
 
 /**
- * platform:readiness — the deep health route's own composite verdict
- * (db/queue/ai required; mail/runtime optional — health-composite.js is the
- * one definition and this case deliberately consumes it over HTTP exactly
- * as an outside monitor would, so a broken route IS a broken case).
+ * platform:readiness — the deep health route's own readings (db/queue/ai
+ * required; mail/runtime optional — health-composite.js is the one definition
+ * and this case deliberately consumes it over HTTP exactly as an outside
+ * monitor would, so a broken route IS a broken case).
+ *
+ * The verdict is judged by computePlatformHealth, the same function behind
+ * `healthy` on /api/platform-status, so the two agree on what `unknown` means
+ * (ADR-028 Stage 1a; the case was red on every quiet day for 42 days because
+ * it failed on `ai: unknown`). An unknown AI reading is "not checked": never a
+ * failure, never a pass. Backups are platform-status's own reading, not deep
+ * health's, so only the `deep_*` reasons are used here.
  */
 async function probeReadiness(deps) {
   let body;
@@ -80,10 +88,12 @@ async function probeReadiness(deps) {
       error: err instanceof Error ? err.message : String(err),
     });
   }
-  if (!body || typeof body.status !== 'string') {
+  if (!body || typeof body.status !== 'string' || !body.checks || typeof body.checks !== 'object') {
     return verdict('not_checked', 'deep health answered an unrecognised shape', { body: null });
   }
-  if (body.status === 'ok') return verdict('pass', 'all required checks ok');
+  const health = computePlatformHealth({ verdict: body, backups: { status: 'ok' } });
+  const failing = health.healthReasons.filter((r) => r.startsWith('deep_'));
+  if (failing.length > 0) return verdict('fail', `readiness ${body.status}`, { failing: Array.isArray(body.failing) ? body.failing : failing });
   // not-checked: nothing failing, but a check could not be judged. Not a red
   // (it would page for an idle site) and not a pass: the third state.
   if (body.status === 'not-checked') {
@@ -91,9 +101,10 @@ async function probeReadiness(deps) {
       notChecked: Array.isArray(body.notChecked) ? body.notChecked : [],
     });
   }
-  return verdict('fail', `readiness ${body.status}`, {
-    failing: Array.isArray(body.failing) ? body.failing : [],
-  });
+  if (health.healthNotes.includes('ai_unverified')) {
+    return verdict('not_checked', 'required checks ok; ai unverified (no AI call recorded in the window)', { notes: health.healthNotes });
+  }
+  return verdict('pass', 'all required checks ok');
 }
 
 /** queue:drain — queued work must not sit beyond the worker's cadence. */

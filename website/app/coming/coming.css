@@ -1,0 +1,61 @@
+/* /coming. Every colour is a token from tokens.css (DESIGN.md sections 2 and 4).
+   Amber is not used: nothing here is a finding. The "not built yet" mark is the
+   hollow ring; the "shipped" mark is the filled blue orb. */
+
+.cm { background: var(--ground); color: var(--ink); }
+.cm-wrap { width: min(1120px, 100% - 32px); margin-inline: auto; }
+
+/* Hero: the approved gate scene, faded into the ground. */
+.cm-hero { position: relative; isolation: isolate; overflow: hidden; background: var(--ground-deep); padding: clamp(72px, 12vw, 168px) 0 clamp(56px, 8vw, 104px); }
+.cm-hero-img { object-fit: cover; object-position: 55% 50%; z-index: -2; left: auto !important; width: 58% !important; }
+@media (max-width: 860px) { .cm-hero-img { width: 100% !important; opacity: 0.45; } }
+.cm-hero-scrim { position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, var(--ground-deep) 42%, transparent 62%), linear-gradient(180deg, transparent 55%, var(--ground) 100%); }
+@media (max-width: 720px) { .cm-hero-scrim { background: linear-gradient(180deg, var(--ground-deep) 20%, transparent 130%), linear-gradient(180deg, transparent 55%, var(--ground) 100%); } }
+.cm-eyebrow { margin: 0 0 20px; color: var(--sky); font-size: 15px; font-weight: 500; letter-spacing: 0.01em; }
+.cm-h1 { margin: 0; max-width: 16ch; font-size: clamp(40px, 5.6vw, 84px); line-height: 1.02; font-weight: 600; letter-spacing: -0.03em; text-wrap: balance; background: var(--g-text); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; padding-bottom: 0.06em; }
+.cm-lede { margin: 24px 0 0; max-width: 30em; font-size: clamp(17px, 1.5vw, 21px); line-height: 1.5; color: var(--ink-2); }
+.cm-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
+.cm-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 46px; padding: 0 24px; font-size: 16px; text-decoration: none; }
+
+/* Jump rail */
+.cm-jump { margin-top: -8px; padding: 14px 0 8px; }
+.cm-jump ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.cm-jump a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 18px; border-radius: 999px; border: var(--g-line); background: var(--lacquer-glass); color: var(--ink); font-size: 15px; font-weight: 500; text-decoration: none; }
+.cm-jump a:hover { border-color: var(--sky); }
+
+/* Items: one ruled glass plate each. */
+.cm-items { display: grid; gap: 24px; padding: 40px 0 24px; }
+.cm-item { position: relative; overflow: hidden; display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: clamp(24px, 4vw, 56px); padding: clamp(24px, 4vw, 48px); border-radius: 24px; border: var(--g-line); background: var(--g-fill); box-shadow: var(--g-shadow); -webkit-backdrop-filter: var(--g-blur); backdrop-filter: var(--g-blur); scroll-margin-top: 96px; }
+.cm-item::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: var(--g-sheen); }
+.cm-item > * { position: relative; }
+@media (max-width: 860px) { .cm-item { grid-template-columns: minmax(0, 1fr); } }
+
+.cm-status { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.cm-ring { flex: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--ink-2); }
+.cm-ring-pass { border: 0; background: radial-gradient(circle at 32% 28%, var(--sky) 0, var(--blue-mark) 48%, var(--blue) 100%); margin-top: 5px; }
+.cm-status-word { font-size: 16px; font-weight: 600; color: var(--ink); }
+.cm-badge { padding: 3px 12px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--ink-2); font-size: 14px; font-weight: 500; }
+.cm-source { margin: 16px 0 0; font-size: 14px; line-height: 1.5; color: var(--ink-2); overflow-wrap: anywhere; }
+.cm-source code { font-family: var(--font-mono); font-size: 13px; color: var(--ink-2); }
+
+.cm-h2 { margin: 0; font-size: clamp(30px, 3.4vw, 48px); line-height: 1.08; font-weight: 600; letter-spacing: -0.03em; text-wrap: balance; background: var(--g-text); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; padding-bottom: 0.06em; }
+.cm-promise { margin: 14px 0 0; max-width: 28em; font-size: clamp(19px, 1.8vw, 24px); line-height: 1.35; font-weight: 500; color: var(--ink); }
+.cm-p { margin: 16px 0 0; max-width: 34em; font-size: 17px; line-height: 1.55; color: var(--ink-2); }
+.cm-ground { margin: 22px 0 0; padding-top: 18px; max-width: 34em; border-top: 1px solid var(--line); font-size: 16px; line-height: 1.5; color: var(--ink-2); }
+.cm-ground strong { color: var(--ink); font-weight: 600; }
+.cm-notify { margin-top: 24px; }
+.cm-notify form { max-width: 28rem; }
+
+/* Shipped strip */
+.cm-shipped { padding: 56px 0 24px; }
+.cm-shipped-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 40px; margin: 24px 0 0; padding: 0; list-style: none; }
+.cm-shipped-list li { display: flex; gap: 14px; padding: 18px 0; border-top: 1px solid var(--rule); }
+.cm-shipped-title { margin: 0; font-size: 17px; font-weight: 600; color: var(--ink); }
+.cm-shipped-title time { margin-left: 8px; font-family: var(--font-mono); font-size: 13px; font-weight: 400; color: var(--ink-2); white-space: nowrap; }
+.cm-shipped-note { margin: 6px 0 0; font-size: 15px; line-height: 1.5; color: var(--ink-2); }
+@media (max-width: 760px) { .cm-shipped-list { grid-template-columns: minmax(0, 1fr); } }
+
+.cm-follow { padding: 48px 0 clamp(72px, 10vw, 128px); }
+
+.cm a:focus-visible, .cm button:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .cm * { transition: none !important; } }

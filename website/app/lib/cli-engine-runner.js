@@ -429,7 +429,7 @@ function scopedModulesMeta(requested, rawResults, deferred) {
  * modules that cannot be narrowed by file: they read the whole tree and were held to the change
  * afterwards. `notRun` are modules the engine deferred (budget) that are repo-wide.
  */
-function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo, treeCapped = false, filesInTree = null }) {
+function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo, treeCapped = false, filesInTree = null, oversized = false, limit = null, deletedNotLookedFor = [] }) {
   const results = Array.isArray(summary.results) ? summary.results : [];
   const ran = results.filter((r) => !r.skipped).map((r) => r.module || r.name).filter(Boolean);
   const deferred = (Array.isArray(summary.deferred) ? summary.deferred : []).map((d) => (d && d.module) || d);
@@ -442,6 +442,11 @@ function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo, treeCapped
     filesChecked: scope.scanSet.length,
     changedFiles: scope.changed.length,
     neighbourFiles: scope.neighbours.length,
+    // A change over the diff-scope limit stays diff-scoped: every changed file was scanned and the
+    // neighbours fill only what fits. Said plainly, never a silent narrowing (ADR-020 section 4).
+    ...(oversized ? { oversized: true, limit } : {}),
+    ...(Array.isArray(scope.deletedImporters) && scope.deletedImporters.length > 0 ? { deletedImporters: [...scope.deletedImporters] } : {}),
+    ...(deletedNotLookedFor.length > 0 ? { deletedNotLookedFor: [...deletedNotLookedFor] } : {}),
     ...(scope.bounded ? { kind: 'bounded-neighbours', bounded: true, neighboursChecked: scope.neighbours.length, neighboursTotal: scope.neighboursTotal } : {}),
     // A capped tree (planDiffScope `treeCapped`): the files never read are not in `filesInRepo` here, so they
     // are named on their own, and neighbours were looked for only among the files read.
@@ -483,7 +488,7 @@ function diffScopeMetaOf({ scope, base, summary, engine, filesInRepo, treeCapped
  *   or not truncated = a complete tree, findings unchanged. `treePaths` (the loader's `paths`, the
  *   whole tree) lets a rule tell "absent" from "in the repository, not handed over" (the loader drops
  *   lockfiles, bundles and source maps even on a complete read; `presentButUnread`).
- * @param {{ base: string, changed: string[], treeCapped?: boolean, filesInTree?: number }} [opts.diffScope]  run the engine's own diff mode (ADR-020):
+ * @param {{ base: string, changed: string[], treeCapped?: boolean, filesInTree?: number, oversized?: boolean, deleted?: string[], deletedNotLookedFor?: string[] }} [opts.diffScope]  run the engine's own diff mode (ADR-020):
  *   the changed files plus their direct importers and importees (diff-scope.js `expandOneHop`) are the
  *   scan set; repo-wide modules still run on the whole tree and are held to it. Absent = a full scan.
  *   The result's `engineMeta.diffScope` says what was and was not checked.
@@ -636,7 +641,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
       // checked") and is a defined scan scope like the one-hop set itself, not a partial scan: modules
       // all ran over a stated file set, so it posts the normal status. The partial-never-success rule
       // (#9773) stays for scans where modules did not complete.
-      scope = expandOneHop(workspaceRoot, diffScope.changed, { limit: diffScopeLimit(writeStats.filesWritten) });
+      scope = expandOneHop(workspaceRoot, diffScope.changed, { limit: diffScopeLimit(writeStats.filesWritten), deleted: Array.isArray(diffScope.deleted) ? diffScope.deleted : [] });
       opts.diffOnly = true;
       opts.changedFiles = scope.scanSet;
     }
@@ -676,7 +681,7 @@ async function runFullEngine({ fileContents, suite = DEFAULT_SUITE, deadlineMs, 
     }
 
     const translated = translateSummary(summary);
-    const diffScopeMeta = scope ? diffScopeMetaOf({ scope, base: diffScope.base, summary, engine: summaryEngine, filesInRepo: writeStats.filesWritten, treeCapped: diffScope.treeCapped === true, filesInTree: diffScope.filesInTree }) : null;
+    const diffScopeMeta = scope ? diffScopeMetaOf({ scope, base: diffScope.base, summary, engine: summaryEngine, filesInRepo: writeStats.filesWritten, treeCapped: diffScope.treeCapped === true, filesInTree: diffScope.filesInTree, oversized: diffScope.oversized === true, deletedNotLookedFor: Array.isArray(diffScope.deletedNotLookedFor) ? diffScope.deletedNotLookedFor : [], limit: diffScopeLimit(writeStats.filesWritten) }) : null;
     return {
       modules: relativiseResult(translated.modules, rootsOf(workspaceRoot)),
       totalIssues: translated.totalIssues,
@@ -1310,7 +1315,7 @@ function makeLineReader(maxLine, onLine, onOverflow) {
  * @param {Parameters<typeof runFullEngine>[0] & { threadKillGraceMs?: number, threadHeapMb?: number, allowAiKey?: boolean, resultMaxBytes?: number, threadExecPath?: string, threadPlan?: Function, oomKillReader?: Function }} opts
  * @returns {ReturnType<typeof runFullEngine>}
  */
-async function runFullEngineInChild(opts) {
+async function runFullEngineInChildOnce(opts) {
   const { onModuleEnd, trust, threadKillGraceMs, threadHeapMb, allowAiKey, resultMaxBytes, threadExecPath, threadPlan, oomKillReader, fileContents, ...rest } = opts || {};
   if (!Array.isArray(fileContents)) throw new TypeError('fileContents must be an array of { path, content }');
   const live = require('./scan-memory-live.js'); // eslint-disable-line global-require
@@ -1489,11 +1494,71 @@ async function runFullEngineInChild(opts) {
   });
 }
 
+/** The reason a module the engine child died in is reported as not checked. */
+const OOM_NOT_CHECKED_REASON = 'out of memory';
+
+/** The module list for the retry without `name`: `skipModules` for a suite run, the filtered list for a module-scoped run. */
+function retryOptionsWithout(opts, name) {
+  if (Array.isArray(opts.modules)) {
+    const left = opts.modules.filter((m) => m !== name);
+    return left.length > 0 ? { ...opts, modules: left } : null;
+  }
+  return { ...opts, skipModules: [...new Set([...(Array.isArray(opts.skipModules) ? opts.skipModules : []), name])] };
+}
+
+/**
+ * The envelope a skipped-for-memory module wears: skipped, NOT CHECKED with its reason. `crashed` is what makes the verdict
+ * read the run as partial (gate-verdict.js crashedModulesOf: never a green tick, never a failed scan); `notChecked` is the
+ * same reason for readers of the not-checked list.
+ */
+function oomNotCheckedEnvelope(name) {
+  return { name, status: 'skipped', checks: 0, issues: 0, duration: 0, details: [], bands: bandCountsOfResult({}), skipped: `not checked: ${OOM_NOT_CHECKED_REASON}`, notChecked: OOM_NOT_CHECKED_REASON, crashed: OOM_NOT_CHECKED_REASON };
+}
+
+/**
+ * runFullEngineInChild with one honest retry. A child that dies of memory while a module is in flight loses the whole
+ * scan, though that module is the one at fault. When the child's own progress events name it, run once more WITHOUT it
+ * and report it as NOT CHECKED ("out of memory"): never a pass, and the other modules' results stand. The retry is
+ * once: a second out-of-memory (or any other failure) rejects with its own `engineReason`, exactly as before (the
+ * executor turns it into a not-checked or retried result). No module in flight (the child died before the first
+ * module started) is not retried: nothing to skip.
+ * @type {typeof runFullEngineInChildOnce}
+ */
+async function runFullEngineInChild(opts) {
+  const seen = new Set();
+  const first = { ...opts, ...(typeof (opts && opts.onModuleEnd) === 'function' ? { onModuleEnd: (e) => { if (e && e.name) seen.add(e.name); return opts.onModuleEnd(e); } } : {}) };
+  try {
+    return await runFullEngineInChildOnce(first);
+  } catch (err) {
+    const name = err && err.engineReason === 'engine:out-of-memory' && err.inFlightModule ? String(err.inFlightModule.name || '') : '';
+    const retry = name && name !== 'unknown' ? retryOptionsWithout(opts, name) : null;
+    if (!retry) throw err;
+    console.warn(`[engine-child] out of memory in ${name}; retrying once without it (it will be reported as not checked)`);
+    // A streaming caller already saw the modules the first attempt finished: not told twice.
+    if (typeof retry.onModuleEnd === 'function') retry.onModuleEnd = (e) => { if (!(e && seen.has(e.name))) opts.onModuleEnd(e); };
+    let result;
+    try {
+      result = await runFullEngineInChildOnce(retry);
+    } catch (second) {
+      if (second && typeof second === 'object') second.firstAttemptOutOfMemoryIn = name;
+      throw second;
+    }
+    const envelope = oomNotCheckedEnvelope(name);
+    if (typeof opts.onModuleEnd === 'function') { try { opts.onModuleEnd(envelope); } catch { /* error-ok: a failing progress hook never stops the scan */ } }
+    result.modules = [...(Array.isArray(result.modules) ? result.modules : []), envelope];
+    result.engineMeta = { ...(result.engineMeta || {}), outOfMemory: { modules: [name], reason: OOM_NOT_CHECKED_REASON, retried: true } };
+    return result;
+  }
+}
+
 module.exports = {
   runFullEngine,
   hostedParallelOptions,
   runFullEngineOffThread,
   runFullEngineInChild,
+  runFullEngineInChildOnce,
+  oomNotCheckedEnvelope,
+  OOM_NOT_CHECKED_REASON,
   resolveEngineChildScript,
   engineChildEnv,
   readBoundedResult,

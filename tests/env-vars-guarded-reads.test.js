@@ -61,9 +61,9 @@ describe('envVars guarded reads: JavaScript, quiet', () => {
     const src = 'const client = process.env.UNSEND_KEY_F\n  ? new Client(process.env.UNSEND_KEY_F)\n  : null;\n';
     assert.deepStrictEqual(await js(src), []);
   });
-  it('the FIRST name of an A || B chain has a fallback; the last one does not (rallly sentry, ai-chatbot constants)', async () => {
+  it('the FIRST name of an A || B chain has a fallback; the last one does not (rallly sentry); inside Boolean(...) every operand is a presence test (ai-chatbot constants)', async () => {
     const src = 'const dsn = process.env.SENTRY_DSN_G || process.env.NEXT_PUBLIC_SENTRY_DSN_G;\nexport const t = Boolean(\n  process.env.PLAYWRIGHT_URL_G ||\n    process.env.CI_PLAYWRIGHT_G\n);\n';
-    assert.deepStrictEqual(await js(src), ['CI_PLAYWRIGHT_G', 'NEXT_PUBLIC_SENTRY_DSN_G']);
+    assert.deepStrictEqual(await js(src), ['NEXT_PUBLIC_SENTRY_DSN_G']);
   });
   it('a module-level binding tested far below (rallly login-email-form.tsx)', async () => {
     const pad = Array.from({ length: 30 }, (_, k) => `const filler${k} = ${k};`).join('\n');

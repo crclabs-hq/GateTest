@@ -11,7 +11,7 @@ import { withDefaultOgImage } from "@/app/lib/seo/schema";
 const MODULE_COUNT = TOTAL_MODULES;
 
 const FRAMEWORK_PAGES = [
-  { slug: "nextjs", name: "Next.js", note: "App Router, Server Actions, vercel.json" },
+  { slug: "nextjs", name: "Next.js", note: "App Router, Server Actions, hosting config" },
   { slug: "typescript", name: "TypeScript", note: "tsconfig strictness, any-leak detection" },
   { slug: "nodejs", name: "Node.js", note: "Express, Fastify, NestJS, runtime patterns" },
 ];

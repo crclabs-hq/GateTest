@@ -42,13 +42,14 @@ function loadTsTree(file, mocks = {}) {
     const realRequire = m.require.bind(m);
     m.require = (id) => {
       if (Object.prototype.hasOwnProperty.call(mocks, id)) return mocks[id];
+      if (/\.css$/.test(id)) return {};
       const resolved = resolveFile(abs, id);
       if (!resolved) return realRequire(id);
       return /\.tsx?$/.test(resolved) ? load(resolved) : realRequire(resolved);
     };
     if (/\.tsx?$/.test(abs)) {
       const { outputText } = ts.transpileModule(fs.readFileSync(abs, 'utf8'), {
-        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true, resolveJsonModule: true },
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true, resolveJsonModule: true, jsx: ts.JsxEmit.ReactJSX },
         fileName: abs,
       });
       m._compile(outputText, abs);
