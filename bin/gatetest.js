@@ -554,7 +554,7 @@ const HELP = `
     --monitor <url>    Continuous monitoring: polls every 60s, alerts on downtime/slowness/stale content
     --monitor-interval <n>  Polling interval in seconds (default: 60)
     --monitor-heal     Auto-apply safe fixes (cache flush) when issues detected
-    --flush <url>      Flush CDN cache: tries Vercel, Cloudflare, custom webhook, then gives manual steps
+    --flush <url>      Flush CDN cache: tries common CDN/hosting purge APIs, then a custom webhook, then gives manual steps
 
   EXAMPLES
     gatetest                          Run standard checks
