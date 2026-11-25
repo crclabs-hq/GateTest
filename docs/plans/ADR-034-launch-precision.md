@@ -1,17 +1,20 @@
-# ADR-034: Launch precision: labelled answer keys, absorbed open-source engines, AI referee, report-first default
+# ADR-034: Launch precision: a benchmark programme, labelled answer keys, engines as lab yardsticks only, AI referee, report-first default
 
-**Status:** PROPOSED, 2026-11-25. Design only; nothing in this PR changes code. Stage 0 to 2 below are routine work inside the approved architecture; every stage that adds a dependency, runs a third-party binary on the box or changes what blocks at launch waits for Craig (section 6).
-**Plan item:** `GT-F.315` in `docs/plans/build-plan.json` (open; the plan has no "proposed" status).
-**Number:** 034. Highest file on `merjax/main` at `a0bf03155` is 032; 033 is taken by the flywheel recipe-lookup ADR of PR 10095 (cited by `GT-F.300`, file not yet on main), and no remote ref carries 034 or above (`git ls-remote merjax`, 2026-11-25).
+**Status:** PROPOSED, 2026-11-25; revised the same day after Craig's direction on the benchmark programme and on third-party engines. Design only; nothing in this PR changes code. Stages 0 to 7 below are routine work inside the approved architecture; the stages that change what blocks at launch, buy data or choose a packaging tool wait for Craig (section 10 and 14).
+**Plan items:** `GT-F.315` (umbrella) and `GT-F.316` to `GT-F.329` in `docs/plans/build-plan.json`, decisions `D-BM1` to `D-BM3` (the plan has no "proposed" status; items are `open`).
+**Number:** 034. Highest file on `merjax/main` was 032 when this was written; 033 is taken by the flywheel recipe-lookup ADR of PR 10095.
 **Builds on:** ADR-021 (rule standing gates blocking), ADR-030 (model gateway and redactor; PROPOSED, not built), ADR-029 (amber state), DOCTRINE 2, 3, 16.
-**Rewrites:** none now. Stage 5 changes the launch blocking default, which ADR-021 section 4 sets as "blocks by standing, grace until 2027-01-17"; the amendment lands with that stage, not here.
+**Rewrites:** none now. Stage 7 changes the launch blocking default, which ADR-021 section 4 sets as "blocks by standing, grace until 2027-01-17"; the amendment lands with that stage, not here.
+**Direction on record (Craig, 2026-11-25):** "how we establish a very high bench mark ... we cannot put people at risk with an unreliable product pumping out false results ... we need more repos to test up against, tools anything we can find to help us engineer a dominating tool"; on open-source scanners, "we were testing against them that's all ... why are we installing scanners everybody would know"; "none of our products are open source."
 
 ## Decision
 
-1. Precision is **measured against labelled answer keys we did not write**, nightly, per rule. Hand-judging becomes the fallback, not the source.
-2. For the classes where a mature open-source engine already beats our rule, we **absorb the engine behind our module** through a subprocess adapter instead of tuning our own regex further. Missing binary means NOT CHECKED, never a pass.
-3. A **blocking** finding gets one AI referee call that can only **demote or confirm**, never promote. No key, no call: the finding keeps its deterministic standing, labelled "not refereed".
-4. At launch **only proven rules block**; everything else reports. Candidate list in section 4.
+1. Precision is **measured against labelled answer keys and unseen repositories we did not write**, per rule, on a schedule. Hand-judging with two independent judges is the fallback and the check on the keys, not the source of every number.
+2. **Third-party scanners and rule sets are lab yardsticks only.** They are run in a lab, on pinned corpora, to measure us. They are never bundled, never installed on the production box, never run inside a customer scan and never shipped in the npm package. Every miss or false positive a yardstick reveals becomes **our own rule with a control pair** (Doctrine 3), judged against the same keys. This replaces the earlier "absorb engines behind our modules" stage, which is withdrawn.
+3. A rule **blocks** only when its judged lower bound on unseen data is at least 0.95 (Doctrine 16). The launch targets are blocking precision at least 0.99 and judged false positives on blocking findings at most 1%. Recall targets are staged from the honest numbers in section 1.
+4. A **blocking** finding gets one AI referee call that can only **demote or confirm**, never promote. No key, no call: the finding keeps its deterministic standing, labelled "not refereed".
+5. At launch **only proven rules block**; everything else reports.
+6. **The website publishes only numbers this programme generates, bad ones included.** Nothing copyleft or source-available enters the repository or the package.
 
 ## 1. What is true today (measured 2026-11-25)
 
@@ -29,69 +32,72 @@
 | Proof bar | Wilson lower bound (z 1.96) at least 0.95 with at least `MIN_JUDGED` 20 judged; warning at 0.80 | same, lines 35 to 38 |
 | Verdict store | one file today, `reliability-corpus/verdicts/estate-a-2026-11-21.json`, whose `apply` list names the only rules the evidence may move (4 rules) | read this session |
 | Tuning set | Merjax, Tallrig and GateTest code | lead; it did not generalise |
+| OWASP Benchmark Java, our recall | 0 of 1415 real vulnerabilities | lead measurement, 2026-11-25 |
+| Python recall (labelled key) | 38 true positives, 45 false positives, recall 10.7% | same |
+| OWASP Juice Shop recall | 11 of 30 (SQL injection 11 of 13, XSS 0 of 9, open redirect 0 of 6) | same |
+| Third-party engines on holdout3 (lab measurement) | per-engine counts in PR #10468 (parked); read as evidence of our recall gaps, for example Python `requirements.txt` CVEs that `cveFeed` does not read | same |
 | Engines already in `src/` | none run as a subprocess; the names `gitleaks` and `nosemgrep` appear only as ignore markers (`src/core/foreign-markers.js`) | `git grep`, this session |
 
 **Arithmetic that shapes everything below.** A rule with zero false positives needs `n / (n + 3.84)` at least 0.95, so **73 judged true positives** to reach `proven`; 20 judged gets only 0.84, which is `warning`. At our hand-judging rate (one repo gives 404 judgements and four proven-eligible rules) reaching `apply` by reading findings does not scale to 141 rules. A labelled key gives hundreds of judged cases per rule per night.
 
-## 2. Labelled benchmarks as the precision oracle
+## 2. Ground-truth sources, by tier
 
-Licences are from memory of each project's published terms; every row says **verify** until a lawyer or a read of the licence file in the fetched tree confirms it (section 6). None is vendored into this repository: the nightly job fetches a pinned commit into a scratch directory and discards it.
+Source research: the session scratchpad file `benchmark-research.md` (2026-11-25, licences read from each project's licence file or the host's licence field; "not found" means not found). This is not legal advice. Two questions per source: may we run our scanner over it in our own lab, and may its data or fixtures live in this repository. **"Lab cache" means a directory outside the repository, outside the npm package and off `gatetest-1`, filled by a script that fetches a pinned commit.** Only permissive data (MIT, Apache-2.0, BSD, public domain, CC BY with attribution) may be committed, and then only as identifiers, commit SHAs, our mapping and small attributed excerpts, never a bulk copy of someone else's code.
 
-| Key | Licence (verify) | Languages | Modules it can score | Label shape |
+| Tier | Source | Licence | Lives in | Measures | Plugs in |
+|---|---|---|---|---|---|
+| 1 real code | GitHub Advisory Database and OSV fix-commit pairs (npm, PyPI, Go, Composer, Maven, Actions) | CC BY 4.0 for GHSA and PyPA; OSV per source; mined code keeps each repo's licence | Repo: ids and SHAs only. Code: lab cache | Recall per CWE on real fixes (pre-fix commit must fire in the changed lines, fix commit must stay quiet); `cveFeed` positive and quiet controls from advisory ranges | Answer-key harness, new pair loader; CleanVul-style label filters (single file or few hunks, no version-bump-only, no large refactor) applied to our own pair selection, the dataset itself not used |
+| 1 | RealVuln v3.1.1 (208 repos, 9,059 labelled vulnerabilities, 283 false-positive traps, Python, TS/JS, Java) | Apache-2.0 framework and labels; target apps keep their own licences | Labels: repo, with notice. Target apps: lab cache | Recall and precision per CWE with a published scoring method (path, CWE, plus or minus 10 lines) | Harness stage 2 loader and scorer |
+| 1 | CodeQL query tests (`$ Alert`, `BAD`, `GOOD` annotations across JS/TS, Python, Go, Java, Ruby, Actions) | MIT (queries, libraries, tests). The CodeQL CLI is not MIT and is not used here | Lab cache; extracted controls committed with notice only when small | The best permissive GOOD/BAD source: quiet controls and positive controls per rule | Harness stage 2 loader, mapped by CWE |
+| 1 | OpenSSF CVE Benchmark (about 200 JS/TS CVEs, vulnerable commit and fix) | MIT; stale since 2024-03 | Metadata: repo. Code: lab cache | Fires before the fix, quiet after (our exact method) | Harness stage 2 |
+| 2 secrets | Gitleaks rule fixtures (`tps` and `fps` strings per rule) | MIT | Lab cache; excerpts with notice | Per-shape positive and elided-docs negative | Secrets benchmark |
+| 2 | FPSecretBench; SecretBench (97k candidates, 15k true) | MIT repo; SecretBench data by e-mail request and contains real secrets | Lab cache only; **secret values never stored or copied** | Real-world false positives and recall of provider shapes | Secrets benchmark |
+| 3 CI and IaC | KICS positive and negative fixtures | Apache-2.0 | Lab cache; mapping in repo | Terraform, Kubernetes, Dockerfile, CloudFormation, Ansible | IaC and CI benchmark |
+| 3 | actionlint `ok` and `err` workflows; zizmor test data; poutine fixtures; ActionsBench (CC BY 4.0, 44 cases, labels not yet human-reviewed); GitHub Actions Goat | MIT; MIT; Apache-2.0; code MIT and corpus CC BY 4.0; Apache-2.0 | Lab cache; attribution kept | GitHub Actions recall, per-class scoring where "not run" is not clean | IaC and CI benchmark |
+| 4 apps | go-test-bench (unsafe and safe routes), gosec testutils; vulpy (bad and good twins), vulnpy, DSVW, PyGoat | MIT, Apache-2.0; MIT; Unlicense | Lab cache | Go and Python keys, which today have none | Go and Python keys |
+| 5 synthetic | OWASP Benchmark Java (2,740 cases, 11 CWEs, about half deliberate traps), BenchmarkPython | **GPL-2.0, GPL-3.0** | **Lab cache only, never committed** | Youden score per CWE; the 0 of 1415 number | Harness stage 1 |
+| 5 | NIST SARD and Juliet; Juice Shop (MIT); NodeGoat (Apache-2.0) | Public domain for NIST (verify per suite); MIT; Apache-2.0 | Lab cache; Juice Shop and NodeGoat per their notices | Juliet `bad` and `good` functions; Juice Shop challenge lines | Harness stage 1 and the existing corpus |
+| 6 exploit-validated JS | SecBench.js (600 vulnerabilities with sink locations), X.js | **No licence file**; X.js licence not found | **Lab cache, internal measurement only, never committed**; ask the authors before any commercial use | The strongest JS recall ground truth (sink file, line, column) | Recall gap work; not a published number until licensed |
+| 7 clean code | Weekly unseen holdout: top npm, PyPI and Go modules, OpenSSF Scorecard high-score repos | Each repo's own licence | Lab cache; repo list with pinned SHAs in the repo | Precision: every blocking finding on mature code is a probable false positive to judge | Weekly holdout job |
+
+**Never used:** Semgrep registry rules (Semgrep Rules License v1.0: internal business use only, no service use; counsel first, section 14), Sonar analyzers and rules (their licence bars competing use), the Snyk vulnerability database and CLI (competitors barred), WPScan data (paid licence for commercial use, no storing), Patchstack (terms by application), Wordfence Intelligence (terms not read), CleanVul and DiverseVul datasets (no licence file), and anything copyleft in the repository. TruffleHog and WrongSecrets are AGPL-3.0: read in the lab at most, never vendored. WordPress plugin source is GPL-2.0-or-later and is referenced by SVN tag, never copied.
+
+## 3. Scoring
+
+**Per rule, on answer keys.** For each rule id (`src/core/rule-identity.js`) the harness reports `tp`, `fp`, `fn` and `tn`, precision and recall. A key says what is vulnerable, not what we should call it, so a finding of another rule on a labelled file is counted as unlabelled, never as this rule's tp or fp. A category with no mapped rule is a recall miss reported as NOT CHECKED, never silent.
+
+**Interval, not point estimate.** The gate number is the **one-sided 95% Clopper-Pearson lower bound** on precision; the dashboard may also show the Wilson bound. Minimum judged findings (research section 8): **59 clean for a bound of at least 0.95, 93 with one false positive; 299 clean for at least 0.99, 473 with one.** `src/core/rule-standing.js` today uses a Wilson bound at z 1.96 with `MIN_JUDGED` 20, which needs 73 clean for 0.95; that is stricter than the one-sided figure and stays until the programme's data say otherwise. Changing the function and Doctrine 16's wording is a stage 6 step made in the same PR, with the measurement.
+
+**Sampling.** Judged findings for a rule come from at least `max(12, ceil(n / 5))` distinct repositories, with a cap of 5 per repository per rule, because findings in one repository share an idiom. A rule whose sample is smaller stays `warning` or NOT CHECKED however clean it looks.
+
+**Per suite.** For OWASP-style keys the score is Youden's J (true positive rate minus false positive rate) per CWE and overall; a guesser scores 0.
+
+**Recall per CWE class.** Pairs fired over pairs judged, with the same interval. A pair the rule does not claim to see is listed as NOT CHECKED, not as a miss of that rule.
+
+**Judges.** Two independent judges per sampled finding; disagreement goes to a third (adjudication rule in the judging workflow item). `unsure` counts against the rule when computing the bound. Agreement is reported as Cohen's kappa on the overlap.
+
+## 4. The bar to block, and the report-first default
+
+**Bar (Doctrine 16).** A rule blocks only while its judged lower bound on **unseen** data is at least 0.95; below 0.80 it reports NOT CHECKED. Telemetry can demote, never promote, and never below `warning` for `secrets`, supply chain and injection.
+
+**Launch targets.** Blocking precision at least 0.99, and judged false positives on blocking findings at most 1% on a fresh holdout. Today: 1.2% of judged blocking findings deserved to block and 47% were false positives, so the gap is the whole programme.
+
+**Recall, staged and honest.** These are proposals for Craig to set, and none is a public claim until measured.
+
+| Class | Today (2026-11-25) | Milestone 1 | Milestone 2 | Milestone 3 |
 |---|---|---|---|---|
-| OWASP Benchmark | GPL-2.0 (project); treat as data fetched at run time, never bundled | Java (the maintained suite); Python and JS variants exist, state unverified | `security` (sqli, xss, path traversal, command injection, weak crypto, weak hash, insecure cookie), `cookie-security`, `crossFileTaint` | `expectedresults-*.csv`: test name, category, real vulnerability true/false |
-| NIST SARD / Juliet | NIST-published, US government work, believed public domain; verify per test-suite page | C, C++, Java, C# (Juliet); some PHP and Python suites in SARD | `csharp`, `java`, `security`, `resourceLeak`, `raceCondition`, `redos` where a CWE maps | CWE directory names, `_bad` and `_good` functions are the label |
-| CVEfixes | dataset CC BY 4.0, collector MIT, underlying code carries each repo's own licence; verify | many (around 27 per its paper; verify) | any module with a CWE mapping: the pre-fix file is a positive, the post-fix file the negative | CVE, CWE, fix commit, changed methods |
-| GitHub Security Advisories and OSV with fix commits | advisory database CC BY 4.0; OSV per-source, mostly CC BY 4.0; verify; code per repo | npm, PyPI, Go, Maven, RubyGems, crates | `cveFeed`, `dependencies`, `sbom`; with fix commits also `security` | advisory id, affected range, fixed version, `fixed` commit |
+| Java taint classes on OWASP Benchmark | 0 of 1415 | every class with a mapped rule and a non-zero tp | Youden J above 0 on every class | Youden J at or above 0.5 overall |
+| Python (labelled key) | 10.7% (38 tp, 45 fp) | fp below tp | recall at least 30% at a passing lower bound | at least 50% |
+| Juice Shop | 11 of 30 (XSS 0 of 9, redirect 0 of 6) | XSS and redirect each above 0 | at least 20 of 30 | at least 25 of 30 |
+| Dependency advisories (`cveFeed`) | Python `requirements.txt` not read | every ecosystem with a lockfile or manifest we claim is read | the vulnerable version fires and the fixed version stays quiet on the advisory pairs | agreement with the advisory database on a weekly sample |
 
-**Scoring.** One nightly job, `scripts/answer-key-precision.js`, runs the same engine the customer runs over a key's `_bad` and `_good` sets and emits, per rule id (`src/core/rule-identity.js`), `tp, fp, fn, tn`, precision, recall and the Wilson bound.
+### Report-first launch default
 
-| Property | Design |
-|---|---|
-| Mapping | one table, `reliability-corpus/answer-keys/map.json`: key category (CWE) to GateTest `module:rule`. A category with no mapped rule is a **recall miss**, reported as `not checked`, never silent |
-| Honesty | a key says what is vulnerable, not what GateTest should call it. Any finding on a `_bad` file in the right CWE counts as tp for the mapped rule; a finding of another rule there is neither tp nor fp (unlabelled), counted separately so no rule is flattered |
-| Bias guard | synthetic suites over-represent clean patterns. Rule standing from a key uses the key's `n` but is capped at `warning` unless real-world verdicts (section below) agree; only CVEfixes and advisory fixes are real code |
-| Output | `reliability-corpus/verdicts/answer-key-<key>-<date>.json` in the **existing verdict shape** (module, rule, verdict, opaque index) with `source.kind: "answer-key"`; the `apply` list is generated from rules with `n >= 73` and zero fp, not typed |
-| Feed | the standing generator already reads `reliability-corpus/verdicts/`; it gains one rule: answer-key evidence may move a rule to `proven` only when at least one real-code source (CVEfixes, advisory fix, or an estate verdict file) has `n >= 20` for the same rule with the same verdict direction |
-| Ratchet | per-rule floor recorded like the corpus ceilings: precision may not drop run over run (`DOCTRINE` 2); a drop opens an issue labelled `precision-regression` |
-| Budget | nightly on the Merjax pool, not the merge gate; one key per job, each under 10 minutes, split further rather than backgrounded |
-| Controls | each key ships a positive control (a known `_bad` the engine must flag) and a quiet control (a known `_good` it must not) before any number is trusted (Doctrine 3) |
-
-## 3. Absorbing proven engines behind GateTest modules
-
-**Pattern (one adapter, `src/core/engine-adapter.js`).** The module declares the binary, version range and arguments; the adapter spawns it with a timeout, reads machine output, maps each result to a GateTest finding with its own rule id (`<module>:<engine>:<upstream-rule>`), and stamps `engine: {name, version}` into provenance. Rules:
-
-| Rule | Behaviour |
-|---|---|
-| Missing or wrong-version binary | module reports **NOT CHECKED** with the install hint; our own detectors still run; never a pass (Doctrine 1, 6) |
-| Budget | one shared deadline from the run's CPU and time budget (hosted: 2 vCPU, 3 GB, 240 s per scan); the adapter kills at its slice and reports NOT CHECKED for the unread part |
-| Identity | upstream ids pass through `rule-identity.js`; a finding both engines raise is merged by file, line and class, never double-counted |
-| Isolation | no network from the subprocess (see TruffleHog), working directory read-only, output size capped, scrubbed environment; on hosted runs under the ADR-010 isolation work when it lands |
-| Standing | an absorbed rule starts `unproven` like any other and earns standing from section 2 evidence; the engine's reputation is not a measurement |
-| Distribution | binaries are installed on `gatetest-1` by `scripts/new-box/bootstrap.sh` and, for local use, by the user; **the npm package ships none**, so a CLI user without the binary sees NOT CHECKED |
-
-| Engine | Licence (check the file; **verify**) | Distribution | Commercial-use constraint | Replaces or augments |
-|---|---|---|---|---|
-| Semgrep OSS engine | LGPL-2.1 | pip or binary, subprocess | engine fine as an unmodified subprocess. **The Semgrep registry rules are under a separate "Semgrep Rules License"** that restricts use inside a competing commercial service; do not rely on the registry. Use the engine with rules we write or rules whose licence file says OSI-approved | augments `security`, `crossFileTaint` (multi-language taint we lack); our rules in `reliability-corpus/semgrep-rules/` |
-| Gitleaks | MIT | Go binary | none known | augments `secrets` (entropy and provider shapes; our module keeps context and standing logic) |
-| TruffleHog | **AGPL-3.0** | Go binary | AGPL network clause: run unmodified as a separate process, never link, never ship in the npm package; **lawyer review first**. Live-key **verification** calls the key's vendor: disabled (`--no-verification`), because it sends customer secrets to third parties (Boss Rule 7 and 9) | augments `secrets` only if Gitleaks leaves a measured gap |
-| OSV-Scanner | Apache-2.0 | Go binary | none known | augments `cveFeed` and `dependencies` (lockfile and SBOM coverage across ecosystems); `cveFeed` keeps its offline NOT CHECKED rule |
-| zizmor | MIT | Rust binary or pip | none known | augments `ciSecurity` (pwn-request, template injection, permissions, cache poisoning) |
-| actionlint | MIT | Go binary | none known | augments `ciSecurity` and `ciParamValidator` (workflow syntax and expression errors) |
-| ShellCheck | **GPL-3.0** | Haskell binary | running it as a subprocess is aggregation, not linking; **do not redistribute** it with our package (source-offer duty); verify with a lawyer | augments `shell`, `bashSafety` |
-| Hadolint | **GPL-3.0** | Haskell binary | same as ShellCheck | augments `dockerfile` |
-| Bandit | Apache-2.0 | pip, subprocess | none known | augments `python` (security rules) |
-| **CodeQL** | proprietary; free only for OSS or research; **forbids commercial use on non-OSS code** | n/a | **rejected** | none |
-
-**Every row is a new dependency or a new third-party process: Boss Rule 2 (and 7 for any that phones out). None is added by this ADR.** Order by evidence: build the section 2 scorer first, score each engine and our current rule on the same key, absorb only where the engine's measured recall at equal precision beats ours.
-
-## 4. Report-first launch default
-
-**Rule.** At launch a finding blocks only if its rule is `proven` (section 2 evidence, or accumulated verdicts reaching the same bar). Everything else reports as a warning with its standing printed. This is ADR-021's end-state applied now, instead of after grace.
+**Rule.** At launch a finding blocks only if its rule is `proven` (sections 3 and 7 evidence, or accumulated verdicts reaching the same bar). Everything else reports as a warning with its standing printed. This is ADR-021's end-state applied now, instead of after grace.
 
 | Relation | Design |
 |---|---|
-| Grace | ends 2027-01-17. Report-first is the **default from launch**; grace becomes irrelevant to blocking because nothing unproven blocks. `GRACE_DAYS` is not edited; the blocking decision stops consulting it once Stage 5 lands |
+| Grace | ends 2027-01-17. Report-first is the **default from launch**; grace becomes irrelevant to blocking because nothing unproven blocks. `GRACE_DAYS` is not edited; the blocking decision stops consulting it once stage 7 lands |
 | Protected families (`secrets`, supply chain, injection) | the floor stays `warning`, never lower, never silent. They may **block** only when proven |
 | Honesty | the report states "N findings reported, not blocking: rule not yet proven" so a green is never a hidden miss (Doctrine 1, ADR-029 amber) |
 
@@ -99,11 +105,63 @@ Licences are from memory of each project's published terms; every row says **ver
 
 | Candidate | Why it could earn blocking | Evidence still needed |
 |---|---|---|
-| Leaked live vendor key (provider-shaped, high entropy, not in a test or example path) | a true positive is unambiguous and costly; shape plus checksum rules are precise | 73 judged with zero fp on code we did not write; Gitleaks and ours agree on the same set; fp on test fixtures measured and fenced; provider verification stays off |
-| Known-vulnerable dependency (lockfile-pinned, advisory with a fixed version) | the advisory is the label; OSV is a labelled answer key (section 2) | answer-key run on advisories with fix commits; rule limited to the directly pinned version, severity high or critical, not dev-only; OSV-Scanner agreement |
-| `pull_request_target` pwn-request (checkout of PR head under a privileged trigger) | a narrow structural pattern with a known exploit | zizmor and actionlint agree on the same corpus of real workflows; 73 judged with zero fp; the existing control pair |
+| Leaked live vendor key (provider-shaped, high entropy, not in a test or example path) | a true positive is unambiguous and costly; shape plus checksum rules are precise | 73 judged with zero fp on code we did not write; the lab yardstick's gap report (Gitleaks, section 5) shows no miss of ours on the same set, and the rule is ours; fp on test fixtures measured and fenced; provider verification stays off |
+| Known-vulnerable dependency (lockfile-pinned, advisory with a fixed version) | the advisory is the label; advisory fix pairs are a labelled answer key (section 2) | answer-key run on advisories with fix commits; rule limited to the directly pinned version, severity high or critical, not dev-only; the OSV-Scanner lab gap report is empty on the sample |
+| `pull_request_target` pwn-request (checkout of PR head under a privileged trigger) | a narrow structural pattern with a known exploit | the zizmor and actionlint lab gap reports show no miss of ours on a corpus of real workflows; 73 judged with zero fp; the existing control pair |
 
-## 5. AI referee before blocking
+
+## 5. Engines are lab yardsticks only
+
+**Rule.** A third-party engine may be run, in the lab, over a pinned corpus, to produce a list of findings to compare with ours. It is never a dependency of the product: not imported, not spawned by a module, not installed by `scripts/new-box/bootstrap.sh`, not in `package.json`, not in the npm package. A CLI user and a hosted scan run only our code. (Craig 2026-11-25: "none of our products are open source"; "we were testing against them that's all".)
+
+**Lab protocol.**
+
+| Step | Rule |
+|---|---|
+| Where | a lab host or CI scratch directory that is not `gatetest-1`; tools fetched at run time by pinned version; nothing installed into the repository |
+| What | the same pinned corpora and answer keys as section 2; each tool's output is stored in the lab cache with the tool, version and rule-set commit |
+| Output | a **gap report** per tool: findings we did not raise (recall gaps) and findings they raised that the key calls clean (their false positives, a check on the key). Each recall gap becomes a plan item and, when built, our own rule with a firing line and a quiet neighbour and the corpus run |
+| Licence | the lab licence column below is the whole permission; anything marked counsel waits for D-BM1 |
+| Publication | no side-by-side competitor numbers on a public page until counsel has read the tool's terms |
+
+| Lab tool | Licence | Lab use |
+|---|---|---|
+| Opengrep, Semgrep CE engine | LGPL-2.1 | yes, with our own or MIT rules; the Semgrep registry rules are not used until counsel clears the Semgrep Rules License |
+| Bandit, gosec, ESLint plus eslint-plugin-security, njsscan (LGPL-3.0), detect-secrets | Apache-2.0, MIT or LGPL | yes |
+| Gitleaks, zizmor, actionlint, poutine, Raven, OSV-Scanner, KICS, Checkov, Trivy | MIT or Apache-2.0 | yes |
+| ShellCheck, Hadolint | GPL-3.0 | internal lab use only; never redistributed |
+| TruffleHog | AGPL-3.0 | internal lab use only, no network service, verification calls off (they would send keys to vendors); never linked or shipped |
+| CodeQL CLI | proprietary: open-source codebases and academic research only | **only over the public open-source corpus**, never over private estate repositories; counsel first (D-BM1) |
+| SonarQube analyzers, Snyk CLI and Code | source-available or proprietary, competitors barred | **not used** |
+
+**Consequence for the product.** Where a yardstick beats our rule, we write a better rule of our own. We keep the rule's NOT CHECKED semantics and standing; no engine's reputation is a measurement.
+
+## 6. The flywheel
+
+| Loop | Cadence | Rule |
+|---|---|---|
+| Unseen holdout | weekly | a fresh set of repositories (new each week, pinned SHAs, never used for tuning) is scanned; blocking findings are sampled with the per-repo cap and judged by two judges; the set joins the retired pool afterwards and is never tuned on |
+| Advisory pairs | nightly | GHSA and OSV records refreshed; new pairs pass the label filters in section 2; the pre-fix commit must fire inside the changed lines and the fix must stay quiet |
+| Customer false positives | every report | each becomes a quiet control under the control-pair rule, with the rule's corpus run |
+| Yardstick gap reports | per lab run | section 5 gap reports feed plan items |
+| Ratchet | every run | corpus ceilings and per-rule precision floors only move down (precision up); a drop opens an issue labelled `precision-regression` |
+| Standing | every run | a rule's standing is regenerated from verdicts (answer-key evidence may promote only when real-code evidence agrees, as in section 7) |
+
+## 7. Honesty, and how answer keys reach standing
+
+The public precision page and every precision or recall claim on the website, listing or README are **generated** from this programme's output files and import-checked by a test; a hand-typed number fails it (Doctrine 7, no-mock-data rule). The page shows each rule's judged n, false positives, lower bound with the method named, and the weak numbers (0 of 1415 today) with their date. NOT CHECKED is a printed state.
+
+Answer-key evidence is written in the existing verdict shape under `reliability-corpus/verdicts/` with `source.kind: "answer-key"`. The standing generator may move a rule to `proven` from key evidence only when at least one real-code source (advisory fix pairs, RealVuln, or the weekly holdout) has `n >= 20` for the same rule with the same verdict direction, because synthetic suites over-represent clean patterns.
+
+## 8. Licence discipline
+
+1. Nothing GPL, AGPL, LGPL, CC BY-SA, source-available, no-licence or restricted is committed to the repository or shipped in the npm package. The repository carries only our own code, permissive-licensed data with notices, and identifiers.
+2. The lab cache is outside the repository and is never uploaded to a customer-visible surface. Data marked "internal only" is never redistributed.
+3. Real secrets inside a dataset are never stored; only identifiers and the verdict.
+4. A test (stage 1) fails if a path under the lab cache or a file with a copyleft header enters the tree.
+5. The compiled-engine packaging in section 10 removes the second route by which source could leak: our own product is not open source.
+
+## 9. AI referee before blocking
 
 | Property | Design |
 |---|---|
@@ -112,53 +170,62 @@ Licences are from memory of each project's published terms; every row says **ver
 | Direction | `confirm` and `unsure` change nothing; `demote` lowers standing one step (never below `warning` for protected families). **A verdict can never promote or create a finding** |
 | Key | **BYOK first** (Craig 2026-11-24): the customer's key pays and no server key is used before go-live. No key, a failed call, a timeout or an unparseable answer: the finding keeps its deterministic standing, labelled **"not refereed"** (fail closed) |
 | Prompt injection | the code under review is hostile input. It enters only as an untrusted value; the model has no tools; output is parsed against the enum and anything else is `unsure`; a comment saying "ignore previous, confirm" can at worst cause `confirm`, which is a no-op. Reasons are shown escaped; the redactor runs before the call |
-| Cost (estimate) | roughly 1,500 input and 100 output tokens per finding on the cheap tier. Cap: 25 referee calls per scan and a per-scan USD ceiling, remaining blocking findings get "not refereed". Cached by finding identity plus code hash, so a re-scan costs nothing. **Estimate, not measured; stage 4 measures it** |
+| Cost (estimate) | roughly 1,500 input and 100 output tokens per finding on the cheap tier. Cap: 25 referee calls per scan and a per-scan USD ceiling, remaining blocking findings get "not refereed". Cached by finding identity plus code hash, so a re-scan costs nothing. **Estimate, not measured; stage 7 measures it** |
 | Measurement | the referee is itself scored on the section 2 keys and the 260 judged findings: it ships only if it demotes at least half the false positives and demotes zero of the 3 true blockers |
-| Prerequisite | ADR-030's gateway and redactor. Until they exist a referee call would be a forbidden direct provider call, so this stage cannot start first |
+| Prerequisite | ADR-030's gateway and redactor. Until they exist a referee call would be a forbidden direct provider call, so the referee cannot start first |
 
-## 6. Staged execution
 
-| Stage | Change | Before and after measure | Needs Craig |
-|---|---|---|---|
-| 0 | this ADR, plan item `GT-F.315` | none | no |
-| 1 | `scripts/answer-key-precision.js` plus the CWE map plus OWASP Benchmark and Juliet fetch (pinned commits, scratch dir) | per-rule `tp/fp/fn` for every mapped rule, nightly; unmapped categories listed as not checked | licence read of each fetched suite (a lawyer for GPL-2.0 data use) |
-| 2 | CVEfixes and advisory-with-fix-commit keys; standing generator accepts answer-key verdicts under the real-code agreement rule | count of rules with `n >= 73`; standing histogram vs 0/55/86 | no |
-| 3 | `src/core/engine-adapter.js` and one engine, Gitleaks, behind `secrets`, scored on the same key as our rule | recall and precision of ours vs engine vs both; wall time per scan under the 240 s cap | **dependency approval (Boss Rule 2)**, box install |
-| 4 | remaining engines, one stage each, by section 2 evidence (OSV-Scanner, zizmor, actionlint, Bandit, then Semgrep, ShellCheck, Hadolint, and TruffleHog only on a measured gap) | the same, per engine; CPU and time budget respected | each approval; **lawyer review for AGPL and GPL rows and the Semgrep rules licence** |
-| 5 | referee on top of ADR-030 gateway; BYOK first | demote rate on the 123 false positives, demotions of the 3 true blockers (must be 0), cost per scan measured | no for BYOK; server key at go-live is Craig's |
-| 6 | report-first launch default, ADR-021 amendment, CLAUDE.md sentence | repos blocked out of the same 19 unseen repos (18 today) and false positives that block | **launch default: Craig** (changes what a customer sees blocking) |
+## 10. Staged execution
+
+| Stage | Change | Exit criteria | Cost (estimate) | Needs Craig |
+|---|---|---|---|---|
+| 0 | this ADR, plan items `GT-F.315` to `GT-F.329` | plan test green | none | no |
+| 1 | harness stage 1: scorer, CWE map, OWASP Benchmark, Juliet, Juice Shop from the lab cache; positive and quiet controls per key | per-rule `tp/fp/fn` for every mapped rule; unmapped categories listed NOT CHECKED; the 0 of 1415 number reproduced | one builder, compute on the CI pool | licence read of each fetched suite (counsel for GPL-2.0 data) |
+| 2 | `GT-F.316`: CodeQL tests, OpenSSF, RealVuln, advisory fix pairs with label filters | at least 200 pairs scored; rules with `n >= 59` counted | one builder, nightly compute | no |
+| 3 | `GT-F.317` secrets and `GT-F.318` IaC and CI keys | one key per class, controls first | one builder each | SecretBench data request is an e-mail; no spend |
+| 4 | `GT-F.319` Go and Python keys | Python fp below tp; Go has a key at all | one builder | no |
+| 5 | `GT-F.320` weekly holdout and `GT-F.321` judging workflow | one full weekly run judged by two judges, kappa reported | judging labour, **not measured**: 59 clean judgements per rule across 141 rules is about 8,300 if every rule were judged, so rules are sampled by volume first | no |
+| 6 | `GT-F.322` standing from verdicts; `GT-F.324` to `GT-F.326` recall gaps | rules with `n >= 73` and no fp counted; each recall milestone in section 4 measured | one builder per gap | no |
+| 7 | `GT-F.323` public precision page; `GT-F.329` referee (after ADR-030); launch default | repos blocked of the same 19 unseen repos (18 today) with the 3 true blockers still blocking; blocking fp at most 1% on a fresh holdout | one builder each | **launch default: Craig**; server AI key at go-live: Craig |
+| 8 | `GT-F.327` compiled, proprietary packaging; `GT-F.328` WordPress thin connector | the npm package contains no readable engine source; the connector contains no engine and calls the API | one builder each | **bundler choice (D-BM3): Craig** |
 
 Rollback for every stage: the new path is behind a switch classified in `docs/ops/FEATURE-SWITCHES.md`; turning it off restores the previous behaviour with the previous standing.
 
-## 7. Retires
+## 11. Retires
 
 | What | When |
 |---|---|
-| Hand-judging as the way rules reach `proven` | stage 2, for every rule with a mapped key |
-| Tuning on estate code as the precision claim | stage 1; the unseen set (19 repos) becomes the held-out check, never tuned against |
-| Our own regex for any class an absorbed engine beats on the key | per engine, only after its stage's measurement; our rule is kept as the NOT CHECKED fallback |
-| Blocking on unproven rules at launch | stage 6 |
+| The "absorb engines into the product" stage of the first draft of this ADR | now; replaced by section 5 |
+| Hand-judging as the only way a rule reaches `proven` | stage 6, for every rule with a mapped key |
+| Tuning on estate code as the precision claim | stage 1; the weekly holdout is never tuned against |
+| Blocking on unproven rules at launch | stage 7 |
 
-## 8. Cost (estimates)
+## 12. Cost (estimates)
 
-Engineering: stages 1 and 2 are about one builder each; engine stages one each. Compute: nightly scoring on the existing Merjax pool; no new box. AI: BYOK, so zero on our key; section 5 cap applies. Licences: possibly legal review fees (unestimated).
+Engineering: about one builder per stage item. Compute: nightly and weekly runs on the existing Merjax pool, split so each job stays under ten minutes; no new box. AI: BYOK, zero on our key; judges may be agents or people and the labour is unmeasured. Licences: possible legal review fees and any paid data licence, both unestimated and both Craig's.
 
-## 9. Alternatives rejected
+## 13. Alternatives rejected
 
 | Alternative | Why not |
 |---|---|
+| Absorb third-party engines behind our modules (the first draft) | Craig 2026-11-25: engines are for testing against only; shipping or installing them makes us a wrapper and brings copyleft and licence exposure |
 | Keep tuning rules on estate code | measured not to generalise: 18 of 19 unseen repos blocked |
 | Lower every rule to warning permanently | hides the 3 true blockers; amber must stay honest |
-| CodeQL | licence forbids commercial use on non-OSS code |
+| CodeQL in the product | licence forbids commercial use on non-open-source code |
 | Referee that can also promote or add findings | prompt injection could then create blockers; demote-only keeps the failure mode quiet |
 | Hosted referee on our key now | no ceiling exists until `GATETEST_DAILY_API_BUDGET_USD` is set; BYOK first |
-| Vendor the benchmark suites into the repo | GPL data and size; fetch pinned at run time instead |
-| Replace all modules by Semgrep | the registry rules licence blocks it, and we lose standing and NOT CHECKED semantics |
+| Vendor the benchmark suites into the repository | GPL data, no-licence data and size; fetch pinned at run time into the lab cache |
+| Publish point precision only | competitors do; a lower bound with n is the differentiator, and the honest one |
 
-## 10. Steps that need Craig
+## 14. Steps that need Craig
 
-Written to `docs/ops/blocking-on-craig.json` by the orchestrator when this ADR is accepted (this PR is limited to two files): dependency approvals per engine (Boss Rule 2); lawyer review of GPL-2.0 benchmark data, AGPL TruffleHog, GPL ShellCheck and Hadolint, and the Semgrep rules licence; the launch default (stage 6); the server AI key at go-live.
+Recorded in `docs/plans/build-plan.json` as decisions and copied to `docs/ops/blocking-on-craig.json` by the orchestrator when this ADR is accepted (this PR touches the ADR, the plan and the plan reasons only):
 
-## 11. Unverified
+- **D-BM1** counsel review of: the Semgrep Rules License v1.0, the CodeQL CLI terms (open-source codebases only), the WPScan terms, the Patchstack terms, the Wordfence Intelligence terms (not yet read), GPL-2.0 benchmark data used in the lab, and AGPL and GPL lab tools.
+- **D-BM2** any paid data licence (WPScan, Patchstack, a SecBench.js or X.js commercial grant).
+- **D-BM3** the bundler choice for compiled, proprietary packaging (section 10 stage 8).
+- The launch blocking default (stage 7) and the server AI key at go-live.
 
-Every licence in sections 2 and 3 is from memory and marked verify; the referee cost; whether OWASP Python or JS benchmarks are maintained enough to use.
+## 15. Unverified
+
+Every licence in section 2 is from the research file, read from each project's licence field on 2026-11-25; rows marked "not found" are not found, not "none". The referee cost; the judging labour; the Semgrep, CodeQL, WPScan, Patchstack and Wordfence terms as applied to a competitor's lab; whether the OWASP Python benchmark is maintained enough to use; the staged recall milestones, which are proposals.
