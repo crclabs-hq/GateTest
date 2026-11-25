@@ -58,8 +58,8 @@ test('buildDiagnosisPrompt: includes the log and the failing-file list', () => {
   assert.match(prompt, /- a\.js/);
   assert.match(prompt, /- b\.ts/);
   // Untrusted wrap is on
-  assert.match(prompt, /<untrusted_ci_log>/);
-  assert.match(prompt, /<untrusted_failing_file_list>/);
+  assert.match(prompt, /<untrusted_ci_log_[0-9a-f]{24}>/);
+  assert.match(prompt, /<untrusted_failing_file_list_[0-9a-f]{24}>/);
 });
 
 test('diagnose: returns stub on empty file list', async () => {

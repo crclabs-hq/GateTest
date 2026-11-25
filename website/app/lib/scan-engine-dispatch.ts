@@ -94,6 +94,9 @@ interface EngineDispatchInput {
   coverage?: { truncated: boolean };
   /** ADR-020: run the engine's diff mode over these changed files (and their one-hop neighbours). Absent = a full scan. */
   diffScope?: { base: string; changed: string[] };
+  /** A visitor's free scan (preview, playground): may use every engine slot. Absent = a queue or paid scan, which
+   *  stops one slot short so a visitor never waits behind it (scan-memory-budget.js laneChildLimit). */
+  interactive?: boolean;
 }
 
 export interface RankedFinding {
@@ -156,6 +159,7 @@ interface CliEngineRunner {
     licensedModules?: string[];
     coverage?: { truncated: boolean; filesAnalysed: number; filesInRepo: number; treePaths: string[] };
     diffScope?: { base: string; changed: string[] };
+    interactive?: boolean;
   }) => Promise<{
     modules: ModuleResultEnvelope[];
     totalIssues: number;
@@ -284,6 +288,7 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
         suite: engineSuiteForTier(tier),
         deadlineMs,
         skipModules: skipModulesForTier(tier),
+        interactive: input.interactive === true,
         onModuleEnd: notify,
         trust,
         licensedModules,
@@ -298,6 +303,10 @@ async function runEngineForTierInner(input: EngineDispatchInput): Promise<Engine
       // (`engineMeta.gateStatus === "NOT_CHECKED"`, GT-3.12). It is returned as it is: zero modules, not checked.
       const budgetNotChecked =
         cliResult.modules.length === 0 && cliResult.engineMeta?.gateStatus === "NOT_CHECKED";
+      if (budgetNotChecked) {
+        // eslint-disable-next-line no-console
+        console.warn(`[engine-dispatch] not checked: the time budget ended before any module started for ${owner}/${repo} (${tier}, ${input.interactive === true ? "interactive" : "queue"})`);
+      }
       if (cliResult.modules.length > 0 || budgetNotChecked || modules) {
         return {
           modules: cliResult.modules,

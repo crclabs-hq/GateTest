@@ -326,6 +326,24 @@ class CodeQualityModule extends BaseModule {
   ]);
 
   /**
+   * A dev script named for what it is: the WHOLE file stem is `playground`,
+   * `sandbox`, `scratch`, `demo(s)` or `example(s)` (date-fns
+   * `pkgs/tz/playground.mjs`: 46 of 47 blocking console.log findings). The
+   * directory form (`examples/`, `playground/`) is already judged by
+   * `isIllustrationPath`; this applies that SAME definition to the file's own
+   * stem. A stem that merely CONTAINS the word (`sandbox-runtime.js`,
+   * `demo-mode.js`, `examples.controller.js`) is a module, and anything under
+   * a library directory (`lib`, `api`, `http`, `core`, `server`, `service(s)`)
+   * stays library code.
+   */
+  static _isDevScriptName(relFwd) {
+    const segs = relFwd.split('/');
+    if (segs.slice(0, -1).some((d) => /^(?:lib|api|http|core|server|services?)$/i.test(d))) return false;
+    const stem = segs[segs.length - 1].replace(/\.[^.]+$/, '');
+    return /^(?:playground|sandbox|scratch|demos?|examples?)$/i.test(stem) && isIllustrationPath(`${stem}/`);
+  }
+
+  /**
    * Is this path library code — the thing a consumer imports — as opposed to a
    * demo, CLI, test or script?
    *
@@ -341,6 +359,7 @@ class CodeQualityModule extends BaseModule {
     // "smoke test passed!" line was a blocking error (corpus6, 2026-09-05).
     if (this._isTestPath(relFwd) || isIllustrationPath(relFwd) || HARNESS_DIR_RE.test(relFwd)) return false;
     if (relFwd.split('/').some(seg => CodeQualityModule.NON_LIBRARY_DIRS.has(seg.toLowerCase()))) return false;
+    if (CodeQualityModule._isDevScriptName(relFwd)) return false;
     if (!projectRoot) return true;
     const pkg = this._nearestPackage(projectRoot, relFwd);
     return pkg ? this._isPublishedPath(pkg, relFwd) : true;

@@ -95,7 +95,6 @@ export const NAV_MENUS: NavMenu[] = [
         items: [
           { label: "Run your first scan", href: "/playground", desc: "Paste a public repository. A real report, no signup.", icon: "rocket" },
           { label: "Quickstart", href: "/quickstart", desc: "First result, baseline, first gated pull request.", icon: "terminal" },
-          { label: "Free for public repos", href: "/playground", desc: "Scan any public repository with no signup.", icon: "search" },
         ],
       },
       {
@@ -143,7 +142,7 @@ export const NAV_MENUS: NavMenu[] = [
         title: "Build it into your workflow",
         items: [
           distribution.actionPublic
-            ? { label: "CLI & GitHub Action", href: "/developers", desc: "Open source. Runs in your own CI.", icon: "terminal" }
+            ? { label: "CLI & GitHub Action", href: "/developers", desc: "Runs in your own terminal or CI.", icon: "terminal" }
             : { label: "CLI", href: "/developers", desc: "One npx command. Runs in your own terminal or CI.", icon: "terminal" },
           { label: "MCP server", href: "/mcp", desc: "Free local server for Cursor, Windsurf and any MCP client.", icon: "plug" },
           {
@@ -241,12 +240,11 @@ export const NAV_MENUS: NavMenu[] = [
         ],
       },
       {
-        title: "By stack and regulation",
+        title: "By stack",
         items: [
           { label: "Next.js", href: "/for/nextjs", desc: "Code quality for Next.js apps.", icon: "stack" },
           { label: "Node.js", href: "/for/nodejs", desc: "Security and quality scanning.", icon: "stack" },
           { label: "TypeScript", href: "/for/typescript", desc: "Strict mode and tsconfig regressions.", icon: "stack" },
-          { label: "By regulation", href: "/regulation", desc: "Every regime mapped to the findings that evidence it.", icon: "scale" },
         ],
       },
       { title: "By region", compact: true, items: regionItems },
@@ -306,8 +304,7 @@ export const NAV_MENUS: NavMenu[] = [
       {
         title: "Evidence",
         items: [
-          { label: "Signed reports", href: "/product/signed-reports", desc: "Sign every JSON report with a key only you hold, then verify it.", icon: "lock" },
-          { label: "Compliance evidence pack", href: "/product/signed-reports", desc: "Findings filed under OWASP Top 10 and CIS Controls v8.", icon: "file" },
+          { label: "Signed reports", href: "/product/signed-reports", desc: "Sign every JSON report with a key only you hold, then verify it. The compliance pack files findings under OWASP Top 10 and CIS Controls v8.", icon: "lock" },
           { label: "Findings by regulation", href: "/regulation", desc: "Every regime mapped to the findings that evidence it.", icon: "scale" },
         ],
       },

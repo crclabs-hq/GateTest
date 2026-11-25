@@ -5,6 +5,7 @@ const path = require('path');
 const os = require('os');
 
 const DataIntegrityModule = require('../src/modules/data-integrity');
+const { assertGrowsLinearly, HANG_GUARD_MS } = require('./helpers/growth-guard');
 
 // The SQL-assignment regex in src/core/request-sink-rules.js began every match at a `\b` and then read
 // `[A-Za-z_$][\w$]*` to the end of the identifier; `$` is not a word character, so a long `$`-containing
@@ -32,24 +33,25 @@ describe('data-integrity sql assignment: linear on long $ identifiers', () => {
     await new DataIntegrityModule().run(result, { projectRoot: tmp });
     return result.checks.filter((c) => !c.passed && c.name.startsWith('data:sql-injection'));
   }
-  const timed = async (source) => {
-    const t0 = process.hrtime.bigint();
-    const found = await scan(source);
-    return { ms: Number(process.hrtime.bigint() - t0) / 1e6, found };
-  };
   const longLine = (bytes) => `const ${'$token$'.repeat(Math.ceil(bytes / 7))} = 1;\n`;
+  // Builds the file outside the clock; the thunk is the module run alone.
+  const workAt = (bytes) => {
+    fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'src/db.js'), longLine(bytes));
+    fs.writeFileSync(path.join(tmp, 'package.json'), '{"name":"t","version":"1.0.0"}\n');
+    return () => new DataIntegrityModule().run(makeResult(), { projectRoot: tmp });
+  };
 
-  it('a 1 MB $token$-repeated identifier is scanned in under 2 s', async () => {
-    const { ms, found } = await timed(longLine(1024 * 1024));
+  it('a long $token$-repeated identifier is scanned in linear time and raises nothing', async () => {
+    const found = await scan(longLine(256 * 1024));
     assert.strictEqual(found.length, 0);
-    assert.ok(ms < 2000, `took ${ms.toFixed(0)} ms`);
+    const grew1 = await assertGrowsLinearly(assert, '$token$ identifier', workAt, { sizes: [64 * 1024, 512 * 1024] });
+    assert.ok(grew1.tLarge < HANG_GUARD_MS, `growth run ended in ${grew1.tLarge.toFixed(0)} ms of CPU (hang guard)`);
   });
 
-  it('4x the input takes at most 8x the time', async () => {
-    await timed(longLine(64 * 1024)); // warm up
-    const small = await timed(longLine(256 * 1024));
-    const big = await timed(longLine(1024 * 1024));
-    assert.ok(big.ms < Math.max(small.ms, 25) * 8, `256 KB ${small.ms.toFixed(0)} ms, 1 MB ${big.ms.toFixed(0)} ms`);
+  it('8x the input takes well under quadratic time (growth ratio)', async () => {
+    const grew2 = await assertGrowsLinearly(assert, '$token$ identifier ratio', workAt, { sizes: [32 * 1024, 256 * 1024] });
+    assert.ok(grew2.tLarge < HANG_GUARD_MS, `growth run ended in ${grew2.tLarge.toFixed(0)} ms of CPU (hang guard)`);
   });
 
   it('control: a concatenated SQL string assigned from request data still fires', async () => {

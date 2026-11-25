@@ -142,14 +142,14 @@ class GateTest {
   /**
    * Run a specific module by name.
    */
-  async runModule(moduleName) {
+  async runModule(moduleName, opts = {}) {
     // Unregistered used to become a [SKIP] under GATE: PASSED with 0 checks.
     if (!this.registry.get(moduleName)) {
       const reason = this.registry.loadFailure(moduleName);
       if (reason) throw moduleLoadFailureError(moduleName, reason);
       throw unknownNameError('module', moduleName, this.registry.list());
     }
-    return this._run([moduleName], { module: moduleName });
+    return this._run([moduleName], { module: moduleName, noRepositoryFileSet: opts.noRepositoryFileSet === true });
   }
 
   /**
@@ -163,6 +163,7 @@ class GateTest {
       deferred: opts.deferred || [],
       suite: opts.suite || null,
       module: opts.module || null,
+      noRepositoryFileSet: opts.noRepositoryFileSet === true,
     });
   }
 
@@ -199,6 +200,15 @@ class GateTest {
     }));
   }
 
+  /** Cut the run in flight short (SIGTERM / SIGINT): the report is still written, the rest is not checked. */
+  interrupt(signal) {
+    this._interruptedBy = this._interruptedBy || signal || 'SIGTERM';
+    if (this._runner) this._runner.interrupt(this._interruptedBy);
+  }
+
+  /** The signal that interrupted this run, or null. */
+  interruptedBy() { return this._interruptedBy || null; }
+
   async _run(moduleNames, runOpts = {}) {
     const runner = new GateTestRunner(this.config, {
       ...this.options,
@@ -210,7 +220,12 @@ class GateTest {
       suite: runOpts.suite || null,
       moduleName: runOpts.module || null,
       requestedModules: runOpts.requested || null,
+      // A crawl scans a URL, not the repository: the summary does not count the working directory's ignored files.
+      ...(runOpts.noRepositoryFileSet ? { noRepositoryFileSet: true } : {}),
     });
+
+    this._runner = runner;
+    if (this._interruptedBy) runner.interrupt(this._interruptedBy);
 
     // Register modules
     // Only the modules this run names are required (GT-F.106): the rest stay

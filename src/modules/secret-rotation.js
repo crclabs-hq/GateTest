@@ -37,9 +37,8 @@
  * checks degrade to the file's mtime — which is still more signal
  * than zero.
  *
- * TODO(gluecron): when Gluecron ships a hosted scan API, wire the
- * git-blame calls to hit that so we don't need a local clone for
- * mature-project scans.
+ * Hosted scans without a local clone are tracked as Known Issue 262
+ * (docs/ROADMAP.md): the git-blame calls need a Merjax hosted scan API.
  */
 
 const fs = require('fs');
@@ -84,6 +83,36 @@ const SKIP_EXTENSIONS = new Set([
 
 // Example/fixture paths we trust to contain sample data
 const SKIP_PATH_PARTS = ['fixtures/', 'examples/', 'test-data/', 'testdata/'];
+
+// A JWT is judged by its OWN evidence, never by the file it sits in: a leaked
+// token pasted into a README must still fire. Documentation tokens declare
+// themselves: the jwt.io sample signature, an `exp` already in the past, a
+// sample subject/name (a documentation identity), or an `example:` key on that exact line of an
+// OpenAPI/Swagger document.
+const JWT_IO_SAMPLE_SIGNATURE = 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+const SAMPLE_JWT_SUBJECT_RE = /^(?:1234567890|0123456789|123456|john\s+doe|jane\s+doe|user[-_ ]?id)$/i;
+const API_DOC_MARKER_RE = /(?:@swagger\b|@openapi\b|^\s*["']?(?:openapi|swagger)["']?\s*:)/im;
+const JWT_EXAMPLE_KEY_RE = /\bexamples?["']?\s*:/i;
+
+function jwtPayload(token) {
+  try {
+    return JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf-8'));
+  } catch {
+    return null;
+  }
+}
+
+/** Does this JWT (and its line) show it is documentation or already dead? */
+function jwtIsDocExample(token, content, lineNo, nowMs = Date.now()) {
+  if (token.split('.')[2] === JWT_IO_SAMPLE_SIGNATURE) return true;
+  const payload = jwtPayload(token);
+  if (payload && typeof payload === 'object') {
+    if (typeof payload.exp === 'number' && payload.exp * 1000 < nowMs) return true;
+    if ([payload.sub, payload.name].some((v) => typeof v === 'string' && SAMPLE_JWT_SUBJECT_RE.test(v.trim()))) return true;
+  }
+  const line = content.split(/\r?\n/)[lineNo - 1] || '';
+  return API_DOC_MARKER_RE.test(content) && JWT_EXAMPLE_KEY_RE.test(line);
+}
 
 class SecretRotationModule extends BaseModule {
   constructor() {
@@ -209,6 +238,7 @@ class SecretRotationModule extends BaseModule {
         const lineNo = content.slice(0, m.index).split(/\r?\n/).length;
         // De-duplicate: don't flag the same kind at the same line twice
         if (hits.find((h) => h.kind === kind && h.line === lineNo)) continue;
+        if (kind === 'jwt' && jwtIsDocExample(m[0], content, lineNo)) continue;
         hits.push({ kind, rel, line: lineNo });
         if (hits.length > 50) return hits; // cap per file
       }

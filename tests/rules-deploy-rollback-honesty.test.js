@@ -15,11 +15,12 @@
 // file.
 // =============================================================================
 
-const { test, describe } = require('node:test');
+const { test, describe, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { makeTempDir } = require('./helpers/tmp-dir');
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
+const { assertGrowsLinearly, HANG_GUARD_MS } = require('./helpers/growth-guard');
 
 const RollbackHonesty = require('../src/modules/rollback-honesty');
 
@@ -804,28 +805,33 @@ describe('rollbackHonesty: a database restore after a failed deploy announces', 
 });
 
 describe('rollbackHonesty: cost is linear in the file, and a pathological file is NOT CHECKED', () => {
-  const os = require('node:os');
   const SIZE = 990 * 1024;
-  const timeIt = async (content) => {
-    const t0 = Date.now();
-    const r = await scan({ 'deploy.sh': content });
-    return { ms: Date.now() - t0, r, load: os.loadavg()[0].toFixed(1) };
-  };
+  const dirs = [];
+  after(() => { for (const d of dirs) removeTempDir(d); });
+  const timeIt = async (content) => ({ r: await scan({ 'deploy.sh': content }) });
+  // Each shape is a builder of size n (growth, not milliseconds: tests/helpers/growth-guard.js); the large size is the old input.
   const SHAPES = {
-    '20,000 announce lines': () => 'echo "rolled back"\n'.repeat(20000),
-    '8,000 rollback functions': () => 'rollback() {\n  echo "rolled back"\n}\n'.repeat(8000),
-    '4,000 nested unclosed ifs': () => 'if true; then\n  echo "rolled back"\n'.repeat(4000),
-    'a 990 KB rollback() file': () => `rollback() {\n${'  echo "rolled back"\n  git checkout "$PREV"\n'.repeat(Math.floor(SIZE / 48))}}\n`,
-    'a 990 KB file of rollback() functions': () => 'rollback() {\n echo "rolled back"\n}\n'.repeat(Math.floor(SIZE / 36)),
-    'a 990 KB nested-if file': () => 'if true; then\n echo "rolled back"\n'.repeat(Math.floor(SIZE / 34)),
-    'one 990 KB logical line': () => 'echo rolled back; '.repeat(Math.floor(SIZE / 18)),
+    '20,000 announce lines': [(n) => 'echo "rolled back"\n'.repeat(n), 20000],
+    '8,000 rollback functions': [(n) => 'rollback() {\n  echo "rolled back"\n}\n'.repeat(n), 8000],
+    '4,000 nested unclosed ifs': [(n) => 'if true; then\n  echo "rolled back"\n'.repeat(n), 4000],
+    'a 990 KB rollback() file': [(n) => `rollback() {\n${'  echo "rolled back"\n  git checkout "$PREV"\n'.repeat(Math.floor(n / 48))}}\n`, SIZE],
+    'a 990 KB file of rollback() functions': [(n) => 'rollback() {\n echo "rolled back"\n}\n'.repeat(Math.floor(n / 36)), SIZE],
+    'a 990 KB nested-if file': [(n) => 'if true; then\n echo "rolled back"\n'.repeat(Math.floor(n / 34)), SIZE],
+    'one 990 KB logical line': [(n) => 'echo rolled back; '.repeat(Math.floor(n / 18)), SIZE],
   };
-  for (const [name, make] of Object.entries(SHAPES)) {
-    test(`${name}: under 2 s, no throw`, async () => {
-      const content = make();
+  for (const [name, [build, large]] of Object.entries(SHAPES)) {
+    test(`${name}: scales linearly, no throw`, async () => {
+      const content = build(large);
       assert(content.length < 1048576, `${name} must stay under the scan size ceiling (${content.length})`);
-      const { ms, r, load } = await timeIt(content);
-      assert(ms < 2000, `${name}: ${ms} ms (1-minute load ${load})`);
+      const { r, load } = await timeIt(content);
+      const grew1 = await assertGrowsLinearly(assert, name, (n) => {
+        const tmp = makeTempDir('gt-rules-rollback-lin-');
+        dirs.push(tmp);
+        fs.writeFileSync(path.join(tmp, 'deploy.sh'), build(n));
+        return () => new RollbackHonesty().run(makeResult(), { projectRoot: tmp });
+      }, { sizes: [Math.floor(large / 8), large], maxEscalation: 1, targetMs: 20 });
+      const ms = grew1.tLarge;
+      assert(ms < HANG_GUARD_MS, `${name}: ${ms} ms (1-minute load ${load})`); // no climb: a bigger file passes the 1 MiB scan ceiling and is skipped
       assert(r.r.checks.length > 0, 'the file was read: at least one check');
     });
   }
@@ -837,21 +843,20 @@ describe('rollbackHonesty: cost is linear in the file, and a pathological file i
     assert.match(nc.message, /deploy\.sh/);
   });
 
-  test('the per-file visit budget is enforced: a lowered budget turns a judged file into NOT CHECKED, within the time bound', async () => {
+  test('the per-file visit budget is enforced: a lowered budget turns a judged file into NOT CHECKED', async () => {
     const tmp = makeTempDir('gt-rules-budget-');
     fs.writeFileSync(path.join(tmp, 'deploy.sh'), 'echo "rolled back"\n\n'.repeat(500));
     const run = async (budget) => {
       const r = makeResult();
       const m = new RollbackHonesty();
       if (budget !== undefined) m._workBudget = budget;
-      const t0 = Date.now();
       await m.run(r, { projectRoot: tmp });
-      return { r, ms: Date.now() - t0 };
+      return { r };
     };
     const small = await run(50);
     assert(small.r.checks.some(c => c.name === 'rollback:not-checked:deploy.sh' && c.notChecked === true), 'over the budget: not checked');
     assert(!small.r.checks.some(c => c.name.startsWith('rollback:announces-without-action')), 'and nothing is judged');
-    assert(small.ms < 2000);
+    assert(small.r.checks.length > 0, 'the lowered-budget run still reports');
     const full = await run();
     // control: the default budget judges all 500 (25 listed + one summary that states the total)
     assert.strictEqual(full.r.checks.filter(c => c.name.startsWith('rollback:announces-without-action:')).length, 25);

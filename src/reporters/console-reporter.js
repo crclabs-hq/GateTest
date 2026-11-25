@@ -387,7 +387,9 @@ class ConsoleReporter {
     // Issue #767 — never silent about what was deliberately out of scope:
     // gitignored paths (and the built-in build-output name set) are skipped
     // by default, so the not-checked/deferred part of the summary says so.
-    if (summary.gitignoreSkip) {
+    if (summary.gitignoreSkip && summary.gitignoreSkip.count === null) {
+      console.log(`${COLORS.dim}  Not checked: gitignored paths ${summary.gitignoreSkip.notCounted}${COLORS.reset}`);
+    } else if (summary.gitignoreSkip) {
       console.log(`${COLORS.dim}  Not checked: ${summary.gitignoreSkip.count} gitignored path(s) skipped (--include-ignored to scan them)${COLORS.reset}`);
     }
     console.log(`  ${modulesLine(summary)}`);

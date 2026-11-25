@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { makeTempDir } = require('./helpers/tmp-dir');
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
 const ForensicStubModule = require('../src/modules/forensic-stub');
 
 const A = 'command-result-discarded';
@@ -414,10 +415,10 @@ describe('forensicStub outcome - the budget scales with the file', () => {
     await fires(A, [...bulk, ...defect]);
   });
   it('fires: a real defect after 14,000 assigned calls inside ONE function (0.6 MB)', async () => {
-    const bulk = ['async function big(u) {', ...Array.from({ length: 14000 }, (_, i) => `  const r${i} = await run(["rm", "-f", u]);`), '}'];
-    const t = Date.now();
-    await fires(A, [...bulk, ...defect]);
-    assert.ok(Date.now() - t < 2000);
+    const bulk = (n) => ['async function big(u) {', ...Array.from({ length: n }, (_, i) => `  const r${i} = await run(["rm", "-f", u]);`), '}'];
+    await fires(A, [...bulk(14000), ...defect]);
+    // Growth, not milliseconds (tests/helpers/growth-guard.js): 8x the calls must cost about 8x, and the defect is still found each time. No size climb (maxEscalation: 1): a climbed file would pass the scan size ceiling and read 0 hits.
+    await assertGrowsLinearly(assert, 'assigned calls inside one function', (n) => { const src = [...bulk(n), ...defect]; return () => fires(A, src); }, { sizes: [1750, 14000], maxEscalation: 1 });
   });
   it('counts a file the rules could not read once in the summary', async () => {
     fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });

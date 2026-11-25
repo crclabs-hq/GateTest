@@ -276,7 +276,7 @@ const CASES = [
   { id: 'session-length', message: 'Why do I keep getting logged out?', script: [choose(['session.length'])],
     expect: { state: 'answered', calls: 1, includes: ['30 days'] } },
   { id: 'free-cli', message: 'Is the CLI free?', script: [choose(['refunds.free-cli-tool'])],
-    expect: { state: 'answered', calls: 1, includes: ['free and open source'] } },
+    expect: { state: 'answered', calls: 1, includes: ['free to run locally'] } },
   { id: 'sales-paused-runtime', env: { GATETEST_SALES_PAUSED: '1' }, mode: 'model_off', message: 'Can I buy a Full Scan today?', script: [],
     expect: { state: 'facts_only', calls: 0, includes: ['not on sale yet'] } },
 

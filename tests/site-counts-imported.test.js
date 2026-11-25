@@ -86,6 +86,7 @@ const TIER_WORD = /\b(?:Full Scan|Full tier|Scan\s*(?:\+|&nbsp;\+&nbsp;)\s*Fix|F
 const ENGINE_FILES = new Set([
   'website/app/mcp/tools-data.ts', // the MCP server runs the engine on your machine
   'website/app/components/HomeModuleBreakdown.tsx', // labelled "the engine's full suite"
+  'website/app/components/home/HomeNumbers.tsx', // labelled "the engine's full suite"
 ]);
 const SUITE_KEYS = new Set(['full', 'nuclear']);
 
