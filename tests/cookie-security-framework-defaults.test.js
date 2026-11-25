@@ -28,6 +28,8 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const CookieSecurityModule = require('../src/modules/cookie-security');
+const { assertGrowsLinearly } = require('./helpers/growth-guard');
+const { makeTempDir, removeTempDir } = require('./helpers/tmp-dir');
 
 function makeResult() {
   return { checks: [], addCheck(name, passed, details = {}) { this.checks.push({ name, passed, ...details }); } };
@@ -289,23 +291,31 @@ describe('cookieSecurity — FastAPI httponly=False on the CSRF double-submit co
     assert.strictEqual(fired(await run(tmp), KW).length, 0);
   });
 
-  it('PERF: 50k identifier set_cookie calls over 10k constants stay linear', async () => {
-    const out = [];
-    for (let n = 0; n < 10000; n += 1) out.push(`C${n} = "app_csrf"`);
-    for (let n = 0; n < 50000; n += 1) out.push(`resp.set_cookie(C${n % 10000}, v, httponly=False)`);
-    out.push('S = "sessionid"', 'resp.set_cookie(S, v, httponly=False)'); // positive control: the file IS scanned
-    write(tmp, 'cookies_big.py', out.join('\n') + '\n');
-    const t0 = Date.now();
-    // The runner's default maxFileSize is 1 MiB (src/core/runner.js), which would skip this 3 MB file;
-    // the 8 MB here is an explicit opt-in, as a customer's .gatetest.json `maxFileSize` would give.
-    const mod = new CookieSecurityModule();
-    mod._scanLimits = new (require('../src/core/scan-limits').ScanLimits)({ maxFileSize: '8mb', projectRoot: tmp });
-    const r = makeResult();
-    await mod.run(r, { projectRoot: tmp });
-    const ms = Date.now() - t0;
-    assert.strictEqual(fired(r, KW).length, 1, 'only the session cookie fires');
-    assert.ok(ms < 3000, `took ${ms} ms`);
-    console.log(`# perf: ${ms} ms`);
+  it('PERF: identifier set_cookie calls over constants stay linear (growth at 8x, 50k calls at the top)', async () => {
+    let last = null;
+    const dirs = [];
+    try {
+    await assertGrowsLinearly(assert, 'set_cookie identifiers', (calls) => {
+      const root = makeTempDir('gt-cookie-perf-');
+      dirs.push(root);
+      const consts = Math.max(1, Math.floor(calls / 5));
+      const out = [];
+      for (let n = 0; n < consts; n += 1) out.push(`C${n} = "app_csrf"`);
+      for (let n = 0; n < calls; n += 1) out.push(`resp.set_cookie(C${n % consts}, v, httponly=False)`);
+      out.push('S = "sessionid"', 'resp.set_cookie(S, v, httponly=False)'); // positive control: the file IS scanned
+      write(root, 'cookies_big.py', out.join('\n') + '\n');
+      return async () => {
+        // The runner's default maxFileSize is 1 MiB (src/core/runner.js), which would skip this 3 MB file;
+        // the 8 MB here is an explicit opt-in, as a customer's .gatetest.json `maxFileSize` would give.
+        const mod = new CookieSecurityModule();
+        mod._scanLimits = new (require('../src/core/scan-limits').ScanLimits)({ maxFileSize: '8mb', projectRoot: root });
+        const r = makeResult();
+        await mod.run(r, { projectRoot: root });
+        last = r;
+      };
+    }, { sizes: [6250, 50000] });
+    } finally { for (const d of dirs) removeTempDir(d); }
+    assert.strictEqual(fired(last, KW).length, 1, 'only the session cookie fires');
   });
 
   it('FIRES: a look-alike (Cyrillic) credential prefix', async () => {
