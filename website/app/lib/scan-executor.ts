@@ -19,7 +19,7 @@ import { type RepoFile, TIERS } from "./scan-modules";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { ENGINE_REASONS } = require("./scan-memory-budget") as { ENGINE_REASONS: Record<string, { terminal: boolean; text: string }> };
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
-import { changedLines, lineInChange } from "./changed-lines";
+import { changedLines, lineInChange, renameSources } from "./changed-lines";
 import { planDiffScope, baseForMergeHead, mergedInParent, BASE_SOURCES } from "./diff-scope";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
 import { readBlob } from "./gluecron-client";
@@ -702,6 +702,16 @@ export async function runScan(
       }
       const headPaths = new Set(files);
       deletedFiles = baseLoaded.paths.filter((p: string) => !headPaths.has(p));
+      // A path new at the head may be a git rename (-M50%) of one the change removed: its old lines are the
+      // rename source's, not new in this change (changed-lines.js `renameSources`, the one definition).
+      const newPaths = readable.filter((f) => !baseByPath.has(f.path) && !sameAsHead.has(f.path));
+      if (newPaths.length > 0 && deletedFiles.length > 0) {
+        const removedTexts: Array<{ path: string; content: string }> = [];
+        const bl = baseLoaded;
+        const baseText = byDigest && baseContentOf ? baseContentOf : (p: string) => bl.fileContents.find((f) => f.path === p)?.content;
+        for (const p of deletedFiles) { const t = baseText(p); if (typeof t === "string") removedTexts.push({ path: p, content: t }); }
+        for (const [p, t] of renameSources(newPaths, removedTexts)) baseByPath.set(p, t);
+      }
       // Every base text that matters is in `baseByPath` now; the base snapshot's on-disk copy goes with it.
       if (baseLoaded.dispose) baseLoaded.dispose();
       baseLoaded = null;
