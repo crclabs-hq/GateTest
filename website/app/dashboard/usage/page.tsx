@@ -17,6 +17,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import UsageMeter, { type UsageReport } from "@/app/components/UsageMeter";
+import { PanelHead, PanelShell, SkeletonRows, StateCard } from "@/app/components/panel/PanelParts";
 
 interface CustomerInfo {
   login: string;
@@ -89,6 +90,8 @@ export default function UsagePage() {
     fetch("/api/auth/me", { signal: ctl.signal })
       .then((r) => (r.ok ? r.json() : r.status === 401 ? null : Promise.reject(new Error(String(r.status)))))
       .then((d) => {
+        // A later answer clears an earlier failure: the first request of a re-run effect is aborted and lands in the catch below.
+        setAuthFailed(false);
         if (d?.login) setCustomer(d);
         setAuthChecked(true);
       })
@@ -115,129 +118,117 @@ export default function UsagePage() {
 
   if (!authChecked) {
     return (
-      <div className="flex-1 flex items-center justify-center bg-background py-24">
-        <div className="w-8 h-8 border-2 border-accent border-t-transparent rounded-full animate-spin" />
-      </div>
+      <PanelShell width="narrow" inLayout>
+        <SkeletonRows rows={1} label="Checking your sign-in" />
+      </PanelShell>
     );
   }
 
   if (authFailed) {
     return (
-      <div className="flex-1 flex items-center justify-center bg-background px-6 py-16 sm:py-24">
-        <div className="max-w-sm w-full text-center" role="alert">
-          <h1 className="font-display text-2xl font-bold tracking-tight text-foreground mb-2">Could not check your sign-in</h1>
-          <p className="text-muted text-sm mb-6">GateTest did not answer in time. Try again.</p>
-          <button type="button" onClick={() => { setAuthFailed(false); setAuthChecked(false); setAttempt((n) => n + 1); }} className="btn-primary px-6 py-3 text-sm">Try again</button>
-        </div>
-      </div>
+      <PanelShell width="center" inLayout>
+        <StateCard
+          kind="notChecked"
+          as="h1"
+          centered
+          title="Could not check your sign-in"
+          actions={<button type="button" onClick={() => { setAuthFailed(false); setAuthChecked(false); setAttempt((n) => n + 1); }} className="btn-primary rp-btn">Try again</button>}
+        >
+          <p>GateTest did not answer in time. Try again.</p>
+        </StateCard>
+      </PanelShell>
     );
   }
 
   if (customer && unverified) {
     return (
-      <div className="flex-1 flex items-center justify-center bg-background px-6 py-16 sm:py-24">
-        <div className="max-w-sm w-full text-center" role="status">
-          <h1 className="font-display text-2xl font-bold tracking-tight text-foreground mb-2">Verify your e-mail to see usage</h1>
-          <p className="text-muted text-sm">The address on this sign-in has not been verified by the provider, so GateTest does not match it to any usage. Sign in with a provider that verifies your e-mail.</p>
-        </div>
-      </div>
+      <PanelShell width="center" inLayout>
+        <StateCard kind="unverified" as="h1" centered title="Verify your e-mail to see usage">
+          <p>The address on this sign-in has not been verified by the provider, so GateTest does not match it to any usage. Sign in with a provider that verifies your e-mail.</p>
+        </StateCard>
+      </PanelShell>
     );
   }
 
   if (!customer) {
     return (
-      <div className="flex-1 flex items-center justify-center bg-background px-6 py-16 sm:py-24">
-        <div className="max-w-sm w-full text-center">
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground mb-2">
-            Sign in to see your usage
-          </h1>
-          <p className="text-muted text-sm mb-8">
-            Scans, fixes, AI tokens and estimated cost across every surface — BYOK and metered runs listed separately.
-          </p>
-          <Link href="/login?next=%2Fdashboard%2Fusage" className="btn-cta w-full py-3.5 text-sm block text-center rounded-xl font-semibold">
-            Sign in
-          </Link>
-          <div className="mt-6">
-            <Link href="/dashboard" className="text-sm text-muted hover:text-foreground">
-              &larr; Back to the dashboard
-            </Link>
-          </div>
-        </div>
-      </div>
+      <PanelShell width="center" inLayout>
+        <StateCard
+          kind="signedOut"
+          as="h1"
+          centered
+          title="Sign in to see your usage"
+          actions={
+            <>
+              <Link href="/login?next=%2Fdashboard%2Fusage" className="btn-primary rp-btn">Sign in</Link>
+              <Link href="/dashboard" className="btn-secondary rp-btn">Back to the dashboard</Link>
+            </>
+          }
+        >
+          <p>Scans, fixes, AI tokens and estimated cost across every surface, with BYOK and metered runs listed separately.</p>
+        </StateCard>
+      </PanelShell>
     );
   }
 
   return (
-    <div className="flex-1 bg-background px-6 py-12 sm:py-16">
-      <div className="max-w-4xl mx-auto">
-        <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
-          <div>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground">Usage</h1>
-            <p className="text-sm text-muted">
-              Signed in as <span className="font-mono font-medium">{customer.login}</span> · every surface, one meter
-            </p>
+    <PanelShell inLayout>
+      <PanelHead
+        title="Usage"
+        sub={<>Signed in as <code>{customer.login}</code> · every surface, one meter</>}
+        actions={
+          <div className="cp-seg" role="group" aria-label="Window">
+            {WINDOWS.map((w) => (
+              <button
+                key={w}
+                type="button"
+                onClick={() => {
+                  if (w === days) return;
+                  setState({ kind: "loading" });
+                  setDays(w);
+                }}
+                aria-pressed={days === w}
+              >
+                {w}d
+              </button>
+            ))}
           </div>
-          <div className="flex items-center gap-4">
-            <div className="inline-flex rounded-lg border border-border overflow-hidden" role="group" aria-label="Window">
-              {WINDOWS.map((w) => (
-                <button
-                  key={w}
-                  type="button"
-                  onClick={() => {
-                    if (w === days) return;
-                    setState({ kind: "loading" });
-                    setDays(w);
-                  }}
-                  aria-pressed={days === w}
-                  className={`px-3 py-1.5 text-sm font-medium transition-colors ${
-                    days === w ? "bg-brand text-white" : "text-muted hover:text-foreground hover:bg-[var(--background-alt)]"
-                  }`}
-                >
-                  {w}d
-                </button>
-              ))}
-            </div>
-            <Link href="/dashboard" className="text-sm text-muted hover:text-foreground">
-              Scans
-            </Link>
-          </div>
-        </div>
+        }
+      />
 
-        {state.kind === "loading" && (
-          <div className="flex items-center justify-center py-24">
-            <div className="w-8 h-8 border-2 border-accent border-t-transparent rounded-full animate-spin" />
-          </div>
-        )}
+      {state.kind === "loading" && <SkeletonRows rows={3} label="Reading your usage" />}
 
-        {state.kind === "unavailable" && (
-          <div className="card p-8 border-warning/40">
-            <p className="text-xs font-semibold uppercase tracking-wide text-warning mb-2">Not checked</p>
-            <p className="text-lg font-bold mb-1">Your usage could not be read</p>
-            <p className="text-sm text-muted mb-4">
-              {state.message}
-              {state.status != null ? ` (HTTP ${state.status})` : ""} No numbers are shown because none were verified.
-            </p>
+      {state.kind === "unavailable" && (
+        <StateCard
+          kind="notChecked"
+          markWord="Not checked"
+          title="Your usage could not be read"
+          actions={
             <button
               type="button"
               onClick={() => {
                 setState({ kind: "loading" });
                 setReload((n) => n + 1);
               }}
-              className="btn-primary px-5 py-2.5 text-sm"
+              className="btn-primary rp-btn"
             >
               Try again
             </button>
-          </div>
-        )}
+          }
+        >
+          <p>
+            {state.message}
+            {state.status != null ? ` (HTTP ${state.status})` : ""} No numbers are shown because none were verified.
+          </p>
+        </StateCard>
+      )}
 
-        {state.kind === "report" && <UsageMeter report={state.report} />}
+      {state.kind === "report" && <UsageMeter report={state.report} />}
 
-        <p className="mt-10 text-xs text-muted">
-          The same report on the command line:{" "}
-          <code className="font-mono text-foreground">gatetest usage</code> (reads your{" "}
-          <code className="font-mono">GATETEST_API_KEY</code>; add <code className="font-mono">--json</code> for the raw report).
-        </p>
-      </div>
-    </div>
+      <p className="cp-foot">
+        The same report on the command line: <code className="cp-mono">gatetest usage</code> (reads your{" "}
+        <code className="cp-mono">GATETEST_API_KEY</code>; add <code className="cp-mono">--json</code> for the raw report).
+      </p>
+    </PanelShell>
   );
 }

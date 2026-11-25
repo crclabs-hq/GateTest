@@ -40,6 +40,7 @@ const REQUIRED = [
 
 // Vars whose absence DEGRADES a feature but doesn't break the core flow.
 const IMPORTANT = [
+  { name: "SENTRY_DSN", why: "server errors (scan worker, API routes) are not reported anywhere: a failing scan is silent until a customer writes in", function: "error reporting" },
   { name: "STRIPE_WEBHOOK_SECRET", why: "Stripe webhooks can't be verified (subscription lifecycle)", function: "payment webhooks" },
   { name: "GITHUB_CLIENT_ID", why: "customer 'Sign in with GitHub' disabled", function: "sign-in with GitHub" },
   { name: "GITHUB_CLIENT_SECRET", why: "pairs with GITHUB_CLIENT_ID", function: "sign-in with GitHub" },
@@ -96,6 +97,7 @@ const OPTIONAL = [
   "GITHUB_WEBHOOK_SECRET", "GITHUB_MARKETPLACE_WEBHOOK_SECRET",
   "GITHUB_TOKEN", "GATETEST_GITHUB_TOKEN", "GITHUB_OAUTH_REDIRECT_URI",
   "MERJAX_CALLBACK_SECRET", "MERJAX_CALLBACK_URL",
+  "MERJAX_PAT", "PULL_DEPLOY_GLUECRON_TOKEN_FILE", // retired-ok: compatibility env name
   "GATETEST_INTERNAL_TOKEN", "GATETEST_INTERNAL_API_KEY",
   "INTEGRATIONS_SECRET", "INDEXNOW_KEY", "OPENAI_API_KEY",
   "SENTRY_CLIENT_ID", "SENTRY_CLIENT_SECRET", "SENTRY_WEBHOOK_SECRET_HEAL",
@@ -104,7 +106,7 @@ const OPTIONAL = [
   "GATETEST_STATUS_TOKEN", "CONTROL_AUDIT_KEY",
   "GATETEST_SECRETS_MASTER_KEY_NEXT",
   // The sales switch (lib/sales-pause.js) — listed so the panel shows and sets it.
-  "GATETEST_SALES_PAUSED",
+  "GATETEST_SALES_PAUSED", "GATETEST_AI_MODE",
   // Added 2026-10-01: read through an injected `env` object or platformEnv(),
   // which the drift test could not see until then — TALLRIG_PUSH_SECRET was
   // read in production and listed nowhere.
@@ -137,6 +139,7 @@ const OPTIONAL_WHY_LIST = [
   { name: "GATETEST_CONSOLE", why: "set to 1 to serve the Mission Control console at /admin (the legacy admin moves to /admin/legacy); unset or anything else keeps the legacy admin and 404s the console routes (ADR-008)" },
   { name: "GATETEST_SHARE_SIGNING_KEY", why: "signs playground share links; unset, a key derived from SESSION_SECRET signs them" },
   { name: "GATETEST_SALES_PAUSED", why: "the sales switch: paid checkout is CLOSED unless this is exactly 0 — unset keeps every paid plan off sale (Craig 2026-10-01)" },
+  { name: "GATETEST_AI_MODE", why: "set to byok to declare server AI off on purpose (customers bring their own key): with no server key the health check reads not-checked instead of down; unset or anything else keeps a missing key a failure" },
   { name: "TALLRIG_PUSH_KEY_ID", why: "pairs with TALLRIG_PUSH_SECRET — when set, a Tallrig push whose X-Tallrig-Key-Id differs is refused (key rotation)" },
   { name: "TALLRIG_API_KEY", why: "Tallrig platform mail transport bearer (MAIL_PROVIDER=tallrig) — falls back to TALLRIG_API_TOKEN when unset" },
   { name: "MAIL_PROVIDER", why: "which service sends e-mail: 'resend' or 'tallrig' — unset sends through Resend while RESEND_API_KEY is set" },
@@ -189,6 +192,8 @@ const OPTIONAL_WHY_LIST = [
   { name: "GITHUB_OAUTH_REDIRECT_URI", why: "admin GitHub OAuth redirect override — unset derives it from NEXT_PUBLIC_BASE_URL" },
   { name: "MERJAX_CALLBACK_SECRET", why: "bearer for the scan-result callback to Merjax — without it (or MERJAX_CALLBACK_URL) the callback is skipped" },
   { name: "MERJAX_CALLBACK_URL", why: "where scan results are posted back to Merjax — unset skips the callback" },
+  { name: "MERJAX_PAT", why: "(alias GLUECRON_PAT) read-only Merjax token for scripts/ops/deploy-lag.js and the deploy-lag field of /api/platform-status; unset makes that field not_checked (no_forge_token), never ok" }, // retired-ok: compatibility env name
+  { name: "PULL_DEPLOY_GLUECRON_TOKEN_FILE", why: "path of the read-only Merjax token file the pull-deploy script also reads (default /etc/gatetest/gluecron-ci-read.token); deploy-lag falls back to it when MERJAX_PAT is unset" }, // retired-ok: compatibility env name
   { name: "GATETEST_INTERNAL_TOKEN", why: "internal /api/fixes and /api/releases/notify fall back to the admin password as their bearer" },
   { name: "GATETEST_INTERNAL_API_KEY", why: "Slack events route calls the scan API without an Authorization bearer" },
   { name: "INTEGRATIONS_SECRET", why: "external integration credentials cannot be encrypted — the integrations store refuses to save" },

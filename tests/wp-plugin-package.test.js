@@ -20,7 +20,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { buildPluginZip, collectPluginFiles, listZipEntries, PLUGIN_DIR, PLUGIN_SLUG } = require('../scripts/build-wp-plugin-zip');
+const { buildPluginZip, pluginVersion, collectPluginFiles, listZipEntries, PLUGIN_DIR, PLUGIN_SLUG } = require('../scripts/build-wp-plugin-zip');
 
 const read = (rel) => fs.readFileSync(path.join(PLUGIN_DIR, rel), 'utf8');
 const header = (text, key) => (new RegExp(`^ \\* ${key}:\\s*(.+?)\\s*$`, 'm').exec(text) || [])[1];
@@ -119,6 +119,66 @@ describe('wp-plugin copy describes the offer that exists', () => {
   });
 });
 
+describe('wp-plugin meets the wordpress.org licence, naming and claims rules', () => {
+  const main = read(`${PLUGIN_SLUG}.php`);
+  const readme = read('readme.txt');
+  const phpFiles = collectPluginFiles(PLUGIN_DIR).filter((f) => f.endsWith('.php'));
+  // Third-party products the copy must never name (the control below proves the matcher fires).
+  const VENDORS = /\b(wordfence|yoast|wp[ -]?rocket|sucuri|updraftplus|cloudflare|jetpack|akismet|all in one seo|rank math)\b/i;
+
+  it('is licensed GPLv2 or later in the header and in readme.txt, with the standard notice', () => {
+    assert.equal(header(main, 'License'), 'GPLv2 or later');
+    assert.equal(header(main, 'License URI'), 'https://www.gnu.org/licenses/gpl-2.0.html');
+    assert.equal(readmeField(readme, 'License'), 'GPLv2 or later');
+    assert.equal(readmeField(readme, 'License URI'), 'https://www.gnu.org/licenses/gpl-2.0.html');
+    assert.match(main, /GNU General Public License as published by the Free\s+\*\s+Software Foundation; either version 2/);
+    assert.ok(!/\bMIT\b/.test(main + readme), 'the MIT licence is not GPL-compatible for the directory flow as declared; it must not be named');
+  });
+
+  it('names no third-party product in readme.txt or any plugin file (control: the matcher fires on a real name)', () => {
+    assert.ok(VENDORS.test('use Wordfence for the firewall'), 'control: matcher must fire on a vendor name');
+    assert.ok(!VENDORS.test('your firewall, SEO and caching plugins'), 'control: matcher must stay quiet on neutral wording');
+    for (const f of ['readme.txt', ...collectPluginFiles(PLUGIN_DIR)]) {
+      const hit = VENDORS.exec(read(f));
+      assert.ok(!hit, `${f} names a third-party product (${hit && hit[0]})`);
+    }
+  });
+
+  it('the version is the same in the header, the constant, Stable tag and the top changelog entry', () => {
+    const version = header(main, 'Version');
+    assert.equal(pluginVersion(), version);
+    const changelog = readme.split('== Changelog ==')[1].split(/^== /m)[0];
+    assert.equal((/^= (\d+\.\d+\.\d+) =$/m.exec(changelog) || [])[1], version, 'the first changelog entry must be the current version');
+    const upgrade = readme.split('== Upgrade Notice ==')[1] || '';
+    assert.ok(upgrade.includes(`= ${version} =`), 'Upgrade Notice must carry the current version');
+  });
+
+  it('every PHP file has the ABSPATH guard (uninstall.php uses the WP_UNINSTALL_PLUGIN guard)', () => {
+    assert.ok(phpFiles.length >= 5, `found ${phpFiles.length} PHP files`);
+    for (const f of phpFiles) {
+      const guard = f === 'uninstall.php' ? /defined\('WP_UNINSTALL_PLUGIN'\)/ : /defined\('ABSPATH'\)/;
+      assert.match(read(f), guard, `${f} lacks its direct-access guard`);
+    }
+  });
+
+  it('readme.txt has the sections the directory requires and no Screenshots section without screenshots', () => {
+    for (const h of ['== Description ==', '== Installation ==', '== Frequently Asked Questions ==', '== Changelog ==', '== Upgrade Notice ==', '== External services ==']) {
+      assert.ok(readme.includes(h), `readme.txt lacks ${h}`);
+    }
+    assert.ok(!readme.includes('== Screenshots =='), 'a Screenshots section needs screenshot files, and none ship');
+  });
+
+  it('readme.txt states the module count only as the wp suite size, and claims no check the engine lacks', () => {
+    const count = require('../src/core/config').DEFAULT_CONFIG.suites.wp.length;
+    const stated = [...readme.matchAll(/\b(\d+)[- ]modules?\b/g)].map((m) => Number(m[1]));
+    assert.ok(stated.includes(count), `readme.txt must state the ${count}-module suite size`);
+    for (const n of stated) assert.equal(n, count, `readme.txt states ${n} modules; the wp suite has ${count}`);
+    for (const falseClaim of ['axe-core', 'curated 2024-2026', 'Core Web Vitals', 'known theme CVEs', 'TLS configuration']) {
+      assert.ok(!readme.includes(falseClaim), `readme.txt claims "${falseClaim}", which the hosted wp scan does not do`);
+    }
+  });
+});
+
 describe('the plugin zip unpacks to one plugin folder', () => {
   it('every entry is under gatetest-health-check/, the main file is at its root, and no dev files ride along', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-wp-zip-'));
@@ -137,6 +197,27 @@ describe('the plugin zip unpacks to one plugin folder', () => {
       assert.ok(listed.includes(`${PLUGIN_SLUG}/uninstall.php`), 'uninstall.php must ship');
       // A wp.org build must be small; the readme says "less than 50KB".
       assert.ok(fs.statSync(outFile).size < 50 * 1024, 'zip must stay under 50KB');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the plugin zip is deterministic and versioned', () => {
+  it('two builds are byte-identical, and the default file name carries the version', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gatetest-wp-zip-det-'));
+    try {
+      const saved = process.env.SOURCE_DATE_EPOCH;
+      delete process.env.SOURCE_DATE_EPOCH;
+      try {
+        buildPluginZip({ outFile: path.join(dir, 'a.zip') });
+        buildPluginZip({ outFile: path.join(dir, 'b.zip') });
+      } finally {
+        if (saved !== undefined) process.env.SOURCE_DATE_EPOCH = saved;
+      }
+      assert.ok(fs.readFileSync(path.join(dir, 'a.zip')).equals(fs.readFileSync(path.join(dir, 'b.zip'))), 'same files must give the same bytes');
+      const src = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'build-wp-plugin-zip.js'), 'utf8');
+      assert.match(src, /\$\{PLUGIN_SLUG\}-\$\{pluginVersion\(\)\}\.zip/, 'default output name must carry the version');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
