@@ -41,14 +41,64 @@ function deferInLoop(ctx) {
   return false;
 }
 
-/** `fmt.Sprintf("SELECT … %s", x)` — SQL text built with a string verb. */
-function sqlSprintf(ctx) {
-  return codeMatches(ctx, /\bfmt\.Sprintf\s*\(/g).some(({ end }) => {
-    const text = stringLiteralAt(ctx.raw, end);
-    // %d / %f cannot carry a quote; %s %v %q can.
-    return text !== null && SQL_SHAPE_RE.test(text) && /%[-+# 0-9.]*[sqv]/.test(text);
-  });
+// A `%s`/`%v`/`%q` verb. %d / %f cannot carry a quote; these can.
+const SQL_VERB_RE = /%[-+# 0-9.]*[sqv]/g;
+// Where a verb stands as a NAME, not a value: after a clause keyword that takes
+// a table or sequence (`FROM %s`, `INSERT INTO %s`, `UPDATE %s`), inside a
+// quoted identifier (`` `%s` ``, `"%s"`), as a qualifier (`%s.max_index`), or as
+// the sequence argument of setval/nextval/currval.
+const IDENT_BEFORE_RE = /\b(?:FROM|INTO|UPDATE|JOIN|TABLE|SEQUENCE|REFERENCES)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?$/i;
+const SEQ_BEFORE_RE = /\b(?:setval|nextval|currval)\s*\(\s*'$/i;
+
+function verbIsIdentifier(text, at, len) {
+  const before = text.slice(0, at);
+  const after = text.slice(at + len);
+  if (IDENT_BEFORE_RE.test(before) || /^\.[A-Za-z_]/.test(after)) return true;
+  if (/[`"]$/.test(before) && /^[`"]/.test(after)) return true;
+  return SEQ_BEFORE_RE.test(before) && after.startsWith("'");
 }
+
+/**
+ * The SQL text of a Sprintf call: its first literal plus the literals of the
+ * lines it continues onto with `"..." +` (gofmt keeps a long query that way).
+ */
+function sqlTextAt(ctx, end) {
+  let text = stringLiteralAt(ctx.raw, end);
+  if (text === null) return null;
+  let line = ctx.raw;
+  for (let k = ctx.index + 1; k < ctx.rawLines.length && k < ctx.index + 8 && /"\s*\+\s*$/.test(line); k += 1) {
+    line = ctx.rawLines[k];
+    const more = stringLiteralAt(line, 0);
+    if (more === null) break;
+    text += more;
+  }
+  return text;
+}
+
+/**
+ * Classify the verbs of one `fmt.Sprintf("<SQL>", ...)`: 'value' when any verb
+ * stands where a value goes (it can carry a quote), 'identifier' when every
+ * verb names a table or sequence AND the query binds its values with `?` /
+ * `$n`, else 'value' (an identifier with nothing bound is not proven benign).
+ */
+function sprintfSqlKind(ctx) {
+  let kind = null;
+  for (const { end } of codeMatches(ctx, /\bfmt\.Sprintf\s*\(/g)) {
+    const first = stringLiteralAt(ctx.raw, end);
+    if (first === null || !SQL_SHAPE_RE.test(first) || !/%[-+# 0-9.]*[sqv]/.test(first)) continue;
+    const text = sqlTextAt(ctx, end);
+    const verbs = [...text.matchAll(SQL_VERB_RE)];
+    const identOnly = verbs.length > 0 && verbs.every((v) => verbIsIdentifier(text, v.index, v[0].length)) && /\?|\$\d/.test(text);
+    if (!identOnly) return 'value';
+    kind = 'identifier';
+  }
+  return kind;
+}
+
+/** `fmt.Sprintf("SELECT … %s", x)` — SQL text built with a string verb in a VALUE position. */
+const sqlSprintf = (ctx) => sprintfSqlKind(ctx) === 'value';
+/** The same call where every verb is a table / sequence name and the values are bound: not injection of a value, still a name that must be trusted. */
+const sqlSprintfIdentifier = (ctx) => sprintfSqlKind(ctx) === 'identifier';
 
 const GO_SPEC = {
   name: 'go',
@@ -90,6 +140,9 @@ const GO_SPEC = {
     { name: 'sql-sprintf', detect: sqlSprintf, severity: 'error',
       message: 'SQL built with fmt.Sprintf and a string verb — SQL injection risk (CWE-89)',
       suggestion: 'Pass values as query arguments: db.Query("… WHERE name = $1", name).' },
+    { name: 'sql-sprintf-identifier', detect: sqlSprintfIdentifier, severity: 'warning',
+      message: 'SQL built with fmt.Sprintf: a table or sequence NAME is interpolated, values are bound — safe only while the name is a constant of yours',
+      suggestion: 'Keep the name from a fixed allow-list or constant; never from a request.' },
     { name: 'tls-insecure-skip-verify', pattern: /\bInsecureSkipVerify\s*(?::|=)\s*true\b/, severity: 'error',
       message: 'TLS certificate verification disabled (InsecureSkipVerify: true) — CWE-295',
       suggestion: 'Remove it, or pin the expected certificate with RootCAs / VerifyPeerCertificate.' },

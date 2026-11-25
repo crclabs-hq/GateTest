@@ -326,6 +326,20 @@ class CodeQualityModule extends BaseModule {
   ]);
 
   /**
+   * A dev script named for what it is: `playground.mjs`, `demo.js`,
+   * `sandbox.ts`, `foo.example.js`, `scratch_run.js` (date-fns
+   * `pkgs/tz/playground.mjs`: 46 of 47 blocking console.log findings). The
+   * directory form (`examples/`, `playground/`) is already judged by
+   * `isIllustrationPath`; this applies that SAME definition to the file's own
+   * name tokens, split on `-`, `_` and `.`. Only the tokens that say "not
+   * shipped" (not `sample` or `fixture`, which name real modules too).
+   */
+  static _isDevScriptName(relFwd) {
+    const base = path.posix.basename(relFwd).replace(/\.[^.]+$/, '');
+    return base.split(/[-_.]/).some((t) => /^(?:playground|sandbox|scratch|demos?|examples?)$/i.test(t) && isIllustrationPath(`${t}/`));
+  }
+
+  /**
    * Is this path library code — the thing a consumer imports — as opposed to a
    * demo, CLI, test or script?
    *
@@ -341,6 +355,7 @@ class CodeQualityModule extends BaseModule {
     // "smoke test passed!" line was a blocking error (corpus6, 2026-09-05).
     if (this._isTestPath(relFwd) || isIllustrationPath(relFwd) || HARNESS_DIR_RE.test(relFwd)) return false;
     if (relFwd.split('/').some(seg => CodeQualityModule.NON_LIBRARY_DIRS.has(seg.toLowerCase()))) return false;
+    if (CodeQualityModule._isDevScriptName(relFwd)) return false;
     if (!projectRoot) return true;
     const pkg = this._nearestPackage(projectRoot, relFwd);
     return pkg ? this._isPublishedPath(pkg, relFwd) : true;

@@ -92,6 +92,7 @@ const WIDGET_OBJECT = [
   '            link.addEventListener("click", open);',
   '            document.addEventListener("keyup", function (e) { if (e.key === "Escape") close(inp); });',
   '            document.addEventListener("keydown", function (e) { trap(inp, e); });',
+        '            window.addEventListener("blur", function () { close(inp); });',
   '        },',
   '    };',
   '    window.addEventListener("load", Shortcuts.init);',
@@ -220,9 +221,16 @@ describe('perf:event-cleanup — a node the registering code just created owns i
     assert.deepStrictEqual(run({ 'static/gis/js/widget.js': control('document.createElement("div")') }), []);
   });
 
-  it('POSITIVE: the same listeners on an element LOOKED UP (it existed before, and can be listened on again) still fire', () => {
-    assert.deepStrictEqual(run({ 'static/gis/js/widget.js': control('document.getElementById(options.target)') }), ['perf:event-cleanup:static/gis/js/widget.js']);
+  it('NEGATIVE (GT-F.263): the same listeners on an element LOOKED UP in this function go with that element (go-gitea LabelEdit.ts)', () => {
+    assert.deepStrictEqual(run({ 'static/gis/js/widget.js': control('document.getElementById(options.target)') }), []);
   });
+
+  it('POSITIVE: the same constructor registering on `document` (alive for the whole page) still fires', () => {
+    const src = control('document.createElement("div")').replace(/element\.addEventListener|options\.clearLink\.addEventListener/g, 'document.addEventListener');
+    assert.deepStrictEqual(run({ 'static/gis/js/widget.js': src }), ['perf:event-cleanup:static/gis/js/widget.js']);
+  });
+
+
 });
 
 describe('perf:event-cleanup — a per-operation receiver is discarded with its listeners', () => {
@@ -246,9 +254,10 @@ describe('perf:event-cleanup — a per-operation receiver is discarded with its 
     assert.deepStrictEqual(run({ 'app/javascript/upload.js': DELEGATE('xhr') }), []);
   });
 
-  it('POSITIVE: the same listeners on a receiver that is not a request (`target`) still fire', () => {
-    assert.deepStrictEqual(run({ 'app/javascript/upload.js': DELEGATE('target') }), ['perf:event-cleanup:app/javascript/upload.js']);
+  it('NEGATIVE (GT-F.263): the same listeners on any element the caller hands over (`target`) die with that element', () => {
+    assert.deepStrictEqual(run({ 'app/javascript/upload.js': DELEGATE('target') }), []);
   });
+
 
   it('NEGATIVE: listeners on single-use objects the file constructs (XMLHttpRequest, FileReader, Image)', () => {
     const src = [
@@ -519,4 +528,54 @@ describe('perf:event-cleanup — review c3237121: callers the index used not to 
   it('POSITIVE: a caller in built output (dist/)', () => {
     assert.deepStrictEqual(runBuf({ 'src/a.js': SETUP, 'dist/index.html': CALLER }), ['perf:event-cleanup:src/a.js']);
   });
+});
+
+describe('perf:event-cleanup — GT-F.263: only a listener on a page-lifetime target can pile up', () => {
+  const G3 = (recv) => ['export function initThing() {', `  ${recv}.addEventListener('click', a);`, `  ${recv}.addEventListener('keydown', b);`, `  ${recv}.addEventListener('focus', c);`, '}'].join('\n');
+  const other = { 'src/caller.js': "import { initThing } from './thing.js'; document.addEventListener('turbo:load', () => initThing());" };
+  const fires = (src, extra = other) => run({ 'src/thing.js': src, ...extra });
+
+  it('FIRE: three document listeners in an exported init that a repeating event re-runs', () => {
+    assert.deepStrictEqual(fires(G3('document')), ['perf:event-cleanup:src/thing.js']);
+  });
+  it('FIRE: the same on window', () => {
+    assert.deepStrictEqual(fires(G3('window')), ['perf:event-cleanup:src/thing.js']);
+  });
+  it('FIRE: a React effect adding document listeners with no cleanup', () => {
+    const src = ["import { useEffect } from 'react';", 'export function Panel() {', '  useEffect(() => {', "    document.addEventListener('click', a);", "    document.addEventListener('keydown', b);", "    window.addEventListener('resize', c);", '  }, []);', '  return null;', '}'].join('\n');
+    assert.deepStrictEqual(run({ 'src/Panel.tsx': src }), ['perf:event-cleanup:src/Panel.tsx']);
+  });
+  it('QUIET: the same three listeners on an element the function queried', () => {
+    const src = ['export function initThing() {', "  const elModal = document.querySelector('.modal');", "  elModal.addEventListener('click', a);", "  elModal.addEventListener('keydown', b);", "  elModal.addEventListener('focus', c);", '}'].join('\n');
+    assert.deepStrictEqual(fires(src), []);
+  });
+  it('QUIET: listeners on a callback parameter and on a call-result / optional-chain element', () => {
+    const src = ['export function initThing() {', "  queryElems(document, '.btn', (btn) => btn.addEventListener('click', a));", "  document.querySelector('#a')!.addEventListener('change', b);", "  document.querySelector('#b')?.addEventListener('input', c);", '}'].join('\n');
+    assert.deepStrictEqual(fires(src), []);
+  });
+  it('QUIET: listeners on the loop variable of `for (const el of els)`', () => {
+    const src = ['export function initThing() {', "  for (const el of document.querySelectorAll('.b')) {", "    el.addEventListener('click', a);", "    el.addEventListener('keydown', b);", "    el.addEventListener('focus', c);", '  }', '}'].join('\n');
+    assert.deepStrictEqual(fires(src), []);
+  });
+  it('QUIET: a shared worker\'s own scope (self.onconnect) is not a page', () => {
+    const src = ["self.addEventListener('connect', a);", "self.addEventListener('error', b);", "self.addEventListener('message', c);", 'self.onconnect = () => {};'].join('\n');
+    assert.deepStrictEqual(run({ 'src/user.sharedworker.ts': 'export function boot() {\n' + src + '\n}' }), []);
+  });
+  it('FIRE: the same three `self` listeners in a page script that is not a worker', () => {
+    const src = ['export function boot() {', "  self.addEventListener('online', a);", "  self.addEventListener('offline', b);", "  self.addEventListener('resize', c);", '}'].join('\n');
+    assert.deepStrictEqual(run({ 'src/page.ts': src, 'src/caller.js': "import { boot } from './page.js'; document.addEventListener('turbo:load', () => boot());" }), ['perf:event-cleanup:src/page.ts']);
+  });
+  it('QUIET: a component\'s own element (`this.el`) goes with the instance (go-gitea ComboMarkdownEditor.ts)', () => {
+    const src = ['export class W {', '  mount() {', "    this.el.addEventListener('click', a);", "    this.el.addEventListener('keydown', b);", "    this.el.addEventListener('focus', c);", '  }', '}'].join('\n');
+    assert.deepStrictEqual(run({ 'src/W.js': src }), []);
+  });
+  it('FIRE: the same member built with `new WebSocket` and never closed is the leak', () => {
+    const src = ['export class W {', '  mount() {', '    this.sock = new WebSocket(url);', "    this.sock.addEventListener('open', a);", "    this.sock.addEventListener('message', b);", "    this.sock.addEventListener('error', c);", '  }', '}'].join('\n');
+    assert.deepStrictEqual(run({ 'src/W.js': src }), ['perf:event-cleanup:src/W.js']);
+  });
+  it('QUIET: a Worker the page starts once (go-gitea worker.ts)', () => {
+    const src = ['export function initWorker() {', "  const sharedWorker = new SharedWorker('/w.js');", "  sharedWorker.addEventListener('error', a);", "  sharedWorker.port.addEventListener('messageerror', b);", "  sharedWorker.port.addEventListener('message', c);", '}'].join('\n');
+    assert.deepStrictEqual(run({ 'src/worker.ts': src }), []);
+  });
+
 });
