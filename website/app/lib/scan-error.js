@@ -223,7 +223,9 @@ function classifyRepoReadFailure(message) {
   // The git host itself refused the tree read (gluecron-client.ts retried it): a
   // limit on OUR reads, whatever the GitHub archive rung said about a repo it
   // never had (every Gluecron-only repo 404s there).
-  if (/git host returned HTTP 429/i.test(m)) return 'rate-limit';
+  if (/git host returned HTTP 429|Merjax is busy/i.test(m)) return 'rate-limit';
+  // A public Merjax repository whose archive the host does not have: nothing to read, not a credential fault.
+  if (/is public but the git host returned no archive/i.test(m)) return 'no-source';
   if (/public archive for \S+ not found \(404\)|repository is private|requires a credential to view|does not exist or is private|could not find the repository \(404\)/i.test(m)) {
     return 'private-or-missing';
   }
