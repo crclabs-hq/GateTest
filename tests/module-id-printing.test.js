@@ -19,12 +19,11 @@ const ID_RE = new RegExp(`\\b(${IDS.join('|')})\\b`);
 
 const OPERATOR = /^app\/(admin|api)\//;
 const CODE_SAMPLES = [
-  { file: 'app/components/v2/Artifacts.tsx', why: 'a sample PR comment: shows the ignore syntax with a real id' },
   { file: 'app/docs/api/page.tsx', why: 'a sample API response' },
   { file: 'app/docs/configuration/page.tsx', why: 'the .gatetestignore and noise-report syntax: ids are what a customer types' },
   { file: 'app/lib/checkout-tiers.ts', why: 'the machine list of a tier\'s module ids (scan-outcome.ts splits it on commas); never printed' },
   { file: 'app/mcp/tools-data.ts', why: 'the MCP tool description lists the CLI suite by id' },
-  { file: 'app/preview/_components/LiveRun.tsx', why: 'a sample CLI run and ignore line' },
+  { file: 'app/product/signed-reports/signed-reports-data.ts', why: 'verbatim output of a real run (dated evidence): the ids are the engine\'s own, never edited' },
 ];
 
 function walk(dir, out = []) {
