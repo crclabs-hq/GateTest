@@ -19,7 +19,7 @@ import { type RepoFile, TIERS } from "./scan-modules";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { ENGINE_REASONS } = require("./scan-memory-budget") as { ENGINE_REASONS: Record<string, { terminal: boolean; text: string }> };
 import { runEngineForTier, CLI_ENGINE_TIERS, type RankedFinding, type FindingSummary, type RootCause } from "./scan-engine-dispatch";
-import { changedLines, lineInChange } from "./changed-lines";
+import { changedLines, lineInChange, renameSources } from "./changed-lines";
 import { planDiffScope } from "./diff-scope";
 import { HOSTED_SCAN_BUDGET_MS } from "./scan-queue-store";
 import { readBlob } from "./gluecron-client";
@@ -451,7 +451,7 @@ async function runGitlabScan(
 export async function runScan(
   repoUrl: string,
   tier: string,
-  opts: { ref?: string; branchRef?: string; baseRef?: string; diffScope?: { eligible: boolean; decidedBy?: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; credential?: { token: string | null; source: string; error?: string } } = {}
+  opts: { ref?: string; branchRef?: string; baseRef?: string; diffScope?: { eligible: boolean; decidedBy?: string }; trust?: "trusted" | "untrusted"; modules?: string[]; licensedModules?: string[]; publicMerjax?: boolean; credential?: { token: string | null; source: string; error?: string } } = {}
 ): Promise<ScanResult> {
   const startTime = Date.now();
   // Scan the commit that was pushed, not whatever HEAD is by the time the
@@ -510,6 +510,8 @@ export async function runScan(
       deadlineMs,
       host,
       branchRef: opts.branchRef,
+      // The free scan has just proved this Merjax repository public (gatePublicMerjaxRepo): read its archive with no credential.
+      ...(opts.publicMerjax === true && host === "gluecron" ? { anonymousPublic: true } : {}),  // retired-ok: compatibility identifier
       withDigests: engineTier && !!baseRef,
     });
     // A caller that supplied a credential (even the anonymous one) reads with NO server credential,
@@ -682,6 +684,16 @@ export async function runScan(
       }
       const headPaths = new Set(files);
       deletedFiles = baseLoaded.paths.filter((p: string) => !headPaths.has(p));
+      // A path new at the head may be a git rename (-M50%) of one the change removed: its old lines are the
+      // rename source's, not new in this change (changed-lines.js `renameSources`, the one definition).
+      const newPaths = readable.filter((f) => !baseByPath.has(f.path) && !sameAsHead.has(f.path));
+      if (newPaths.length > 0 && deletedFiles.length > 0) {
+        const removedTexts: Array<{ path: string; content: string }> = [];
+        const bl = baseLoaded;
+        const baseText = byDigest && baseContentOf ? baseContentOf : (p: string) => bl.fileContents.find((f) => f.path === p)?.content;
+        for (const p of deletedFiles) { const t = baseText(p); if (typeof t === "string") removedTexts.push({ path: p, content: t }); }
+        for (const [p, t] of renameSources(newPaths, removedTexts)) baseByPath.set(p, t);
+      }
       // Every base text that matters is in `baseByPath` now; the base snapshot's on-disk copy goes with it.
       if (baseLoaded.dispose) baseLoaded.dispose();
       baseLoaded = null;
@@ -774,7 +786,7 @@ export async function runScan(
     trust: opts.trust,
     ...(opts.licensedModules ? { licensedModules: opts.licensedModules } : {}),
     ...(opts.modules ? { modules: opts.modules } : {}),
-    ...(diffPlan.scope === "diff" ? { diffScope: { base: diffPlan.base, changed: diffPlan.changed, ...(diffPlan.treeCapped ? { treeCapped: true, filesInTree: files.length } : {}) } } : {}),
+    ...(diffPlan.scope === "diff" ? { diffScope: { base: diffPlan.base, changed: diffPlan.changed, ...(diffPlan.oversized ? { oversized: true } : {}), ...(diffPlan.deleted ? { deleted: diffPlan.deleted } : {}), ...(diffPlan.deletedNotLookedFor ? { deletedNotLookedFor: diffPlan.deletedNotLookedFor } : {}), ...(diffPlan.treeCapped ? { treeCapped: true, filesInTree: files.length } : {}) } } : {}),
   });
   // An eligible row that ran in full says why, on the result (engineMeta is absent only on the in-memory fallback).
   if (opts.diffScope?.eligible === true && diffPlan.scope === "full" && engineMeta) engineMeta.diffScopeFallback = diffPlan.reason;

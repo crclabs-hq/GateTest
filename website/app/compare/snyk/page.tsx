@@ -48,7 +48,7 @@ const faqItems = [
   },
   {
     q: "Does GateTest include AI-app safety scanning?",
-    a: "Yes. GateTest's promptSafety module catches: browser-bundled API keys (NEXT_PUBLIC_* / VITE_* with AI keys), LLM API calls without max_tokens limits (cost DoS vector), user-input interpolation in prompt templates without delimiters (injection surface), and deprecated AI model ids. Snyk does not advertise a dedicated AI / LLM safety SKU at time of writing.",
+    a: "Yes. GateTest's Prompt Safety module catches: browser-bundled API keys (NEXT_PUBLIC_* / VITE_* with AI keys), LLM API calls without max_tokens limits (cost DoS vector), user-input interpolation in prompt templates without delimiters (injection surface), and deprecated AI model ids. Snyk does not advertise a dedicated AI / LLM safety SKU at time of writing.",
   },
   {
     q: "Can GateTest fix vulnerabilities automatically?",
@@ -205,7 +205,7 @@ export default function SnykPage() {
               },
               {
                 title: "AI safety — the gap Snyk ignores",
-                body: "GateTest's promptSafety module catches the new generation of AI app vulnerabilities: browser-exposed API keys, missing max_tokens limits that enable cost DoS attacks, prompt injection surfaces, and deprecated AI models. No other security tool covers this.",
+                body: "GateTest's Prompt Safety module catches the new generation of AI app vulnerabilities: browser-exposed API keys, missing max_tokens limits that enable cost DoS attacks, prompt injection surfaces, and deprecated AI models. No other security tool covers this.",
               },
               {
                 title: "Auto-fix for source code bugs",
